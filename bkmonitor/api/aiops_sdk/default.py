@@ -11,6 +11,7 @@ specific language governing permissions and limitations under the License.
 from django.conf import settings
 from rest_framework import serializers
 
+from bkmonitor.strategy.strict_kpi import BKFARA_RESOURCE, KPI_BKM
 from core.drf_resource import APIResource
 
 
@@ -104,6 +105,14 @@ class KpiSdkResource(SdkResource):
 
 
 class BKFaraGrayMixin:
+    def before_request(self, kwargs):
+        body = kwargs.get("json", {})
+        config = body.get("serving_config", {})
+        if BKFARA_RESOURCE in config:
+            # Resource selects the upstream; the model server only consumes its serving config.
+            kwargs["json"] = {**body, "serving_config": {k: v for k, v in config.items() if k != BKFARA_RESOURCE}}
+        return super().before_request(kwargs)
+
     def get_request_url(self, validated_request_data):
         """根据灰度参数动态选择服务地址和 action 路径"""
         # 从 serving_config 中获取控制参数
@@ -112,13 +121,18 @@ class BKFaraGrayMixin:
 
         # 灰度开启
         if grey_to_bkfara:
+            resource = (
+                settings.BKFARA_AIOPS_STRICT_KPI_RESOURCE
+                if serving_config.get(BKFARA_RESOURCE) == KPI_BKM
+                else self.name
+            )
             # 不同集群走网关分发
             if settings.BKFARA_AIOPS_SERVICE_USE_APIGW:
                 base_url = settings.BKFARA_AIOPS_SERVICE_APIGW_HOST
-                action = self.action.replace("/api/aiops/", f"/algorithm/serving/{self.name}/")
+                action = self.action.replace("/api/aiops/", f"/algorithm/serving/{resource}/")
             # 相同集群直接访问service
             else:
-                base_url = f"http://{settings.BKFARA_AIOPS_SERVICE_HOST_PREFIX}-{self.name}:8000"
+                base_url = f"http://{settings.BKFARA_AIOPS_SERVICE_HOST_PREFIX}-{resource}:8000"
                 action = self.action.replace("/api/aiops/", "/aiops/serving/")
         else:
             base_url = self.base_url

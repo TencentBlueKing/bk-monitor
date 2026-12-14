@@ -109,10 +109,11 @@
 
       /**
        * 右缘吸附：时间点贴近右边界时气泡橙色本体右缘对齐三角右缘，
-       * 三角改由右缘定位，padding box 右缘即时间线 + 半箭头宽，right: 0 使其中点对准时间线、右缘贴合气泡本体
+       * 三角改由右缘定位，padding box 右缘即时间线 + 半箭头宽 + 圆角半径；
+       * 内缩一个圆角半径使三角落在气泡底边的直线段上，避免与圆角之间露出缝隙
        */
       &.anchor-right.has-arrow::after {
-        right: 0;
+        right: 4px;
         left: auto;
         transform: none;
       }
@@ -273,6 +274,12 @@
         color: #49576b;
         text-align: left;
         white-space: nowrap;
+
+        /** 阶段名下方点状下划线，对应设计稿 row-label 文本的 DOTTED UNDERLINE */
+        .text {
+          text-decoration: underline dotted 1px;
+          text-underline-offset: 2px;
+        }
       }
 
       .row-duration {
@@ -357,12 +364,21 @@
       align-items: center;
 
       .milestone-tag {
+        display: inline-flex;
+        gap: 3px;
+        align-items: center;
         padding: 2px 8px;
         font-size: 12px;
         line-height: 20px;
         color: #fff;
         background-color: #7b8ba8;
         border-radius: 999px;
+
+        /** 里程碑名称下方白色点状下划线，对应设计稿该文本段的 DOTTED UNDERLINE，数值段不带 */
+        .milestone-tag-label {
+          text-decoration: underline dotted 1px;
+          text-underline-offset: 2px;
+        }
       }
     }
   }
@@ -378,12 +394,6 @@
 
     .waterfall-head {
       background-color: #f7f9fc;
-    }
-
-    /** 阶段名下方点状下划线，对应设计稿 row-label 文本的 DOTTED UNDERLINE，complex 风格不带 */
-    .waterfall-row .row-label .text {
-      text-decoration: underline dotted 1px;
-      text-underline-offset: 2px;
     }
   }
 }

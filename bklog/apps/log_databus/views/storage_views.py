@@ -27,6 +27,7 @@ from apps.generic import APIViewSet
 from apps.iam import ActionEnum, ResourceEnum
 from apps.iam.handlers.drf import (
     BusinessActionPermission,
+    IAMPermission,
     InstanceActionPermission,
     ViewBusinessPermission,
     insert_permission_field,
@@ -54,9 +55,18 @@ class StorageViewSet(APIViewSet):
     def get_permissions(self):
         if self.action == "create":
             return [BusinessActionPermission([ActionEnum.CREATE_ES_SOURCE])]
-        if self.action in ["update", "update_visible_config"]:
+        if self.action in ["update", "update_visible_config", "destroy"]:
             return [InstanceActionPermission([ActionEnum.MANAGE_ES_SOURCE], ResourceEnum.ES_SOURCE)]
         return [ViewBusinessPermission()]
+
+    def _get_detect_target(self):
+        data = self.params_valid(StorageDetectSerializer)
+        cluster_id = data.pop("cluster_id", None)
+        if not cluster_id:
+            IAMPermission(
+                [ActionEnum.CREATE_ES_SOURCE], [ResourceEnum.BUSINESS.create_instance(data["bk_biz_id"])]
+            ).has_permission(self.request, self)
+        return cluster_id, data
 
     @list_route(methods=["GET"], url_path="cluster_groups")
     @insert_permission_field(
@@ -586,12 +596,7 @@ class StorageViewSet(APIViewSet):
             "result": true
         }
         """
-        data = self.params_valid(StorageDetectSerializer)
-        cluster_id = None
-        if data.get("cluster_id"):
-            cluster_id = data["cluster_id"]
-            del data["cluster_id"]
-
+        cluster_id, data = self._get_detect_target()
         return Response(StorageHandler(cluster_id).connectivity_detect(**data))
 
     @list_route(methods=["POST"], url_path="node_attrs")
@@ -624,12 +629,7 @@ class StorageViewSet(APIViewSet):
             "result": true
         }
         """
-        data = self.params_valid(StorageDetectSerializer)
-        cluster_id = None
-        if data.get("cluster_id"):
-            cluster_id = data["cluster_id"]
-            del data["cluster_id"]
-
+        cluster_id, data = self._get_detect_target()
         return Response(StorageHandler(cluster_id).list_node_attrs(**data))
 
     @list_route(methods=["GET"], url_path="log_cluster")

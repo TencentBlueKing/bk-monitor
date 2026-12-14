@@ -20,6 +20,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, OutputWrapper
 from django.core.management.color import Style
 
+from api.unify_query.query_user import backend_query_batch
 from bkm_space.api import SpaceApi
 from bkmonitor.data_source import load_data_source, UnifyQuery
 from bkmonitor.data_source.data_source import DataSource, LogSearchTimeSeriesDataSource
@@ -137,6 +138,7 @@ class Command(BaseCommand):
             help="直接指定策略 ID 列表，例如：--strategy-ids 100 101 102（指定时仅对账这些策略）",
         )
 
+    @backend_query_batch(warm=False)
     def handle(self, *args, **options) -> None:
         """命令执行入口"""
         bk_biz_ids: list[int] | None = options["biz_ids"]

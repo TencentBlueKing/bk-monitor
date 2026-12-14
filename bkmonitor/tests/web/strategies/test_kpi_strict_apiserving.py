@@ -4,11 +4,13 @@ from unittest.mock import Mock
 
 import pytest
 from django.conf import settings
+from django.db import connections
+from django.test.utils import CaptureQueriesContext
 from rest_framework.exceptions import ValidationError
 
 from alarm_backends.core.cache.strategy import StrategyCacheManager
 from alarm_backends.service.access.data.processor import AccessDataProcess
-from bkmonitor.models.strategy import AlgorithmModel, ItemModel, QueryConfigModel
+from bkmonitor.models.strategy import AlgorithmModel, ItemModel, QueryConfigModel, StrategyHistoryModel, StrategyModel
 from bkmonitor.strategy.new_strategy import KPI_STRICT_LEGACY_ROUTE_KEY, Item, Strategy
 from constants.aiops import SDKDetectStatus
 from constants.data_source import DataSourceLabel, DataTypeLabel
@@ -217,6 +219,19 @@ def access_window(item, checkpoint):
 
 
 @pytest.mark.parametrize("delay", [0, 120])
+def test_bkm_companion_without_legacy_flow_keeps_query_window(strict_strategy, monkeypatch, delay):
+    monkeypatch.setattr(
+        "alarm_backends.service.access.data.processor.Checkpoint", lambda *a: Mock(get=lambda *a, **k: 1200)
+    )
+    monkeypatch.setattr(settings, "ACCESS_DATA_TIME_DELAY", 0)
+    item = strict_strategy.items[0]
+    item.time_delay = delay
+    item.algorithms.append(SimpleNamespace(type="Threshold", config={}))
+    item.query_configs[0].intelligent_detect = {"use_sdk": True, "strict_mode": True, "bkfara_resource": "kpi-bkm"}
+    assert access_window(item, 1200)[1][1] == 1800 - delay
+
+
+@pytest.mark.parametrize("delay", [0, 120])
 @pytest.mark.parametrize("legacy_interval", [None, 300])
 @pytest.mark.parametrize(
     "companions", [("Threshold",), ("AdvancedYearRound", "AdvancedRingRatio"), ("Threshold", "Threshold")]
@@ -281,6 +296,27 @@ def test_unswitched_query_in_other_item_keeps_legacy_route(strict_strategy):
     before = deepcopy(strict_strategy.items)
     strict_strategy.check_aiops_access()
     assert strict_strategy.items == before
+
+
+@pytest.mark.parametrize("reason", ["disabled", "shared", "multi_query", "missing_table", "other_source", "ordinary"])
+def test_algorithm_save_leaves_ineligible_query_unchanged(strict_strategy, settings, reason):
+    item = strict_strategy.items[0]
+    query = item.query_configs[0]
+    if reason == "disabled":
+        settings.IS_ACCESS_BK_DATA = False
+    elif reason == "shared":
+        item.algorithms.append(SimpleNamespace(type="TimeSeriesForecasting", config={}))
+    elif reason == "multi_query":
+        item.query_configs.append(deepcopy(query))
+    elif reason == "missing_table":
+        query.result_table_id = ""
+    elif reason == "other_source":
+        query.data_source_label = DataSourceLabel.CUSTOM
+    else:
+        item.algorithms[0].config["plan_id"] = 1
+    before = deepcopy(item)
+    assert not strict_strategy.configure_saved_kpi_route(None)
+    assert item == before
 
 
 @pytest.mark.django_db
@@ -355,6 +391,68 @@ def test_prefilled_sdk_route_requires_matching_previous_metric(strict_strategy):
         strict_strategy.check_aiops_access(previous)
 
 
+@pytest.mark.django_db(transaction=True, databases=["default", "monitor_api"])
+def test_full_strict_save_on_routed_database(settings, monkeypatch):
+    settings.DATABASE_ROUTERS = ["bkmonitor.db_routers.BackendRouter"]
+    settings.IS_ACCESS_BK_DATA = False
+    settings.AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS = set()
+    legacy_route = {"use_sdk": False, "data_flow_id": 1}
+    strategy = Strategy(
+        bk_biz_id=1,
+        name="synthetic routed strategy",
+        scenario="os",
+        items=[
+            {
+                "name": "synthetic metric",
+                "no_data_config": {},
+                "query_configs": [
+                    {
+                        "alias": "a",
+                        "data_source_label": DataSourceLabel.BK_DATA,
+                        "data_type_label": DataTypeLabel.TIME_SERIES,
+                        "result_table_id": "synthetic_input",
+                        "metric_field": "metric",
+                        "agg_interval": 60,
+                        "agg_method": "AVG",
+                        "agg_dimension": [],
+                        "agg_condition": [],
+                        "intelligent_detect": legacy_route.copy(),
+                    }
+                ],
+                "algorithms": [{"type": "IntelligentDetect", "level": 1, "config": {"plan_id": 5, "args": {}}}],
+            }
+        ],
+        notice={"config": {"template": []}},
+    )
+    strategy.save(audit_operator="test")
+    settings.IS_ACCESS_BK_DATA = True
+    settings.AIOPS_KPI_STRICT_SDK_STRATEGY_IDS = {str(strategy.id)}
+    strategy.name = "updated synthetic strategy"
+    connection = connections["monitor_api"]
+    with CaptureQueriesContext(connection) as queries:
+        strategy.save(audit_operator="test")
+    if connection.features.has_select_for_update:
+        assert any(StrategyModel._meta.db_table in q["sql"] and "FOR UPDATE" in q["sql"].upper() for q in queries)
+
+    saved = StrategyModel.objects.get(pk=strategy.id)
+    assert saved._state.db == "monitor_api"
+    assert saved.name == strategy.name
+    route = Strategy.from_models([saved])[0].items[0].query_configs[0].intelligent_detect
+    assert route["use_sdk"] and route[KPI_STRICT_LEGACY_ROUTE_KEY]["intelligent_detect"] == legacy_route
+
+    def fail_item_save():
+        raise ValueError("synthetic child write failure")
+
+    monkeypatch.setattr(strategy.items[0], "save", fail_item_save)
+    strategy.name = "must roll back"
+    with pytest.raises(ValueError, match="synthetic child write failure"):
+        strategy.save(audit_operator="test")
+    saved.refresh_from_db()
+    assert saved.name == "updated synthetic strategy"
+    history = StrategyHistoryModel.objects.filter(strategy_id=strategy.id).latest("id")
+    assert not history.status and "synthetic child write failure" in history.message
+
+
 @pytest.mark.parametrize(
     "plan,route,grey,expected",
     [
@@ -406,3 +504,106 @@ def test_init_and_predict_use_existing_kpi_endpoints(plan, route, grey, expected
     for resource, args in [(KpiInitDependResource(), init_args), (KpiPredictResource(), predict_args)]:
         assert resource.get_request_url(args) == resource.get_request_url({"serving_config": {"grey_to_bkfara": grey}})
     assert config["service_name"] == "custom"
+
+
+@pytest.mark.parametrize("gateway", [False, True])
+def test_grey_disabled_keeps_sdk_urls_with_deployment_marker(settings, monkeypatch, gateway):
+    from api.aiops_sdk.default import KpiInitDependResource, KpiPredictResource
+
+    settings.BKFARA_AIOPS_SERVICE_USE_APIGW = gateway
+    for resource in (KpiInitDependResource(), KpiPredictResource()):
+        monkeypatch.setattr(resource, "base_url", "https://legacy.invalid")
+        request = {
+            "serving_config": {"grey_to_bkfara": False, "bkfara_resource": "kpi-bkm", "service_name": "strict_mode"}
+        }
+        assert resource.get_request_url(request) == "https://legacy.invalid/" + resource.action.lstrip("/")
+
+
+@pytest.mark.parametrize("gateway", [False, True])
+@pytest.mark.parametrize("configured_resource", ["kpi-bkm", "synthetic-strict"])
+@pytest.mark.parametrize(
+    "plan,model,route,upstream,expected_model",
+    [
+        (1, "strict_mode", {"strict_mode": True, "bkfara_resource": "kpi-bkm"}, "kpi-bkm", "strict"),
+        (5, "default", {"strict_mode": True, "bkfara_resource": "kpi-bkm"}, "kpi-bkm", "strict"),
+        (5, "default", {"strict_mode": True}, "kpi", "strict"),
+        (1, "strict_mode", {}, "kpi", "strict_mode"),
+        (1, "default", {}, "kpi", "default"),
+    ],
+)
+def test_kpi_request_target_model_and_tenant(
+    monkeypatch, settings, gateway, configured_resource, plan, model, route, upstream, expected_model
+):
+    from alarm_backends.core.control.mixins.detect import algorithm_extra_config
+    from alarm_backends.service.detect.strategy.intelligent_detect import IntelligentDetect
+    from alarm_backends.service.preparation.aiops import processor
+    from api.aiops_sdk.default import KpiInitDependResource, KpiPredictResource
+    from core.drf_resource import APIResource
+
+    settings.BKFARA_AIOPS_SERVICE_USE_APIGW = gateway
+    settings.BKFARA_AIOPS_SERVICE_APIGW_HOST = "https://gateway.invalid"
+    settings.BKFARA_AIOPS_SERVICE_HOST_PREFIX = "synthetic"
+    settings.BKFARA_AIOPS_STRICT_KPI_RESOURCE = configured_resource
+    if upstream == "kpi-bkm":
+        upstream = configured_resource
+    config = {"plan_id": plan, "args": {}, "service_name": model, "grey_to_bkfara": True}
+    algorithm = {"type": "IntelligentDetect", "config": config}
+    strategy = SimpleNamespace(id=1, name="synthetic", bk_biz_id=1, bk_tenant_id="tenant-a" if gateway else "tenant-b")
+    axes = ["a", "b", "c"]
+    item = SimpleNamespace(
+        id=1,
+        strategy=strategy,
+        bk_tenant_id=strategy.bk_tenant_id,
+        algorithms=[algorithm],
+        query_configs=[
+            {
+                "agg_interval": 60,
+                "agg_dimension": ["axis"],
+                "intelligent_detect": {"use_sdk": True, "status": SDKDetectStatus.READY, **route},
+            }
+        ],
+        query_record=lambda *args: [{"axis": axis, "_time_": 60, "_result_": 1} for axis in axes],
+    )
+    strategy.items = [item]
+    batches, predictions = [], []
+
+    def transport(resource, request):
+        assert resource.get_headers()["X-Bk-Tenant-Id"] == strategy.bk_tenant_id
+        prefix = (
+            f"https://gateway.invalid/algorithm/serving/{upstream}"
+            if gateway
+            else f"http://synthetic-{upstream}:8000/aiops/serving"
+        )
+        init = isinstance(resource, KpiInitDependResource)
+        assert resource.get_request_url(request) == f"{prefix}/{'init_depend' if init else 'default'}/"
+        payload = resource.before_request({"json": request})["json"]
+        assert payload["serving_config"] == {
+            "service_name": expected_model,
+            "grey_to_bkfara": True,
+            "enable_week_compare": False,
+        }
+        if init:
+            batches.append([series["dimensions"] for series in payload["dependency_data"]])
+            return []
+        predictions.append(payload["dimensions"])
+        return [dict(point, is_anomaly=0) for point in payload["data"]]
+
+    monkeypatch.setattr(APIResource, "perform_request", transport)
+    monkeypatch.setitem(processor.INIT_DEPEND_MAPPINGS, "IntelligentDetect", KpiInitDependResource().request)
+    monkeypatch.setattr(processor, "DEPEND_DATA_MAX_INIT_COUNT", 2)
+    monkeypatch.setattr(processor, "check_lock_updated", lambda *args, **kwargs: False)
+    proc = processor.TsDependPreparationProcess()
+    now = int(processor.time.time())
+    monkeypatch.setattr(proc, "generate_depend_time_range", lambda *args: (now - 60, now))
+    proc.refresh_strategy_depend_data(strategy, set())
+    detector = IntelligentDetect(config=config, extra_config=algorithm_extra_config(algorithm, item))
+    monkeypatch.setattr(detector, "PREDICT_FUNC", KpiPredictResource().request)
+    monkeypatch.setattr("alarm_backends.service.detect.strategy.metrics", Mock())
+    points = [
+        SimpleNamespace(item=item, dimensions={"axis": axis}, timestamp=120, value=2, record_id=axis) for axis in axes
+    ]
+    detector.pre_detect(points)
+    assert sorted(map(len, batches)) == [1, 2]
+    expected = [{"strategy_id": strategy.id, "axis": axis} for axis in axes]
+    assert sorted((dims for batch in batches for dims in batch), key=lambda d: d["axis"]) == expected
+    assert sorted(predictions, key=lambda d: d["axis"]) == expected

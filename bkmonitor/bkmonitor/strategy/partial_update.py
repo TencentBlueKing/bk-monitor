@@ -164,6 +164,11 @@ class StrategyConfigUpdater:
                 item.normalize_query_dimensions(candidate.bk_biz_id)
                 item.align_no_data_dimensions(candidate.bk_biz_id)
 
+        if any("algorithms" in item_patch for item_patch in validated_patch.get("items", [])):
+            candidate.configure_saved_kpi_route(current)
+        elif query_item_patches:
+            candidate.configure_saved_kpi_route(current, keep_deployment=True)
+
         # 完整序列化器检查字段之间的约束，其默认值不用于回写。优先级分组键留到差异判断后按需计算。
         strategy_dict: dict[str, Any] = candidate.to_dict(convert_dashboard=False, generate_priority_group_key=False)
         # 数据库允许旧策略的这些字段为 null，校验视图使用空值，未传字段仍不参与保存。
@@ -376,10 +381,12 @@ class StrategyConfigUpdater:
                 ):
                     change.fields.add(field_name)
             # 查询配置保留顺序语义；算法和检测配置按无序集合比较，数据库 ID 不参与内容比较。
-            if "query_configs" in item_patch and (
+            if ("query_configs" in item_patch or "algorithms" in item_patch) and (
                 [cls._without_id(config.to_dict()) for config in current_item.query_configs]
             ) != ([cls._without_id(config.to_dict()) for config in candidate_item.query_configs]):
                 change.query_configs = True
+            if current_item.time_delay != candidate_item.time_delay:
+                change.fields.add("time_delay")
             if current_item.no_data_config != candidate_item.no_data_config:
                 change.fields.add("no_data_config")
             if "algorithms" in item_patch and cls._normalize_collection(

@@ -247,4 +247,6 @@ export default {
   了解采集配置: 'Learn about collection configuration',
   申请创建权限: 'Request creation permissions',
   查看完整说明: 'View the full guide',
+  停用聚类: 'Disable clustering',
+  重新获取: 'Reload',
 };

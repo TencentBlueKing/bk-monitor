@@ -19,6 +19,7 @@ We undertake not to change the open source license (MIT license) applicable to t
 the project delivered to anyone in the future.
 """
 
+import copy
 import json
 
 from django.conf import settings
@@ -144,8 +145,8 @@ class ItsmHandler:
             return
         if self._ticket_is_finish(ticket_info):
             if self._ticket_approve_result(ticket_detail_info):
-                collector_process.set_itsm_success()
                 self._create_task(collector_process.collector_config_id, ticket_info.get("sn"))
+                collector_process.set_itsm_success()
                 return
             collector_process.set_itsm_fail()
 
@@ -154,17 +155,29 @@ class ItsmHandler:
         if not itsm_etl_config:
             logger.error(f"itsm etl config not found, ticket_sn: {sn} {collect_id}")
             return
-        request_param = itsm_etl_config.request_param
+        request_param = copy.deepcopy(itsm_etl_config.request_param or {})
         from apps.log_databus.handlers.etl import EtlHandler
         from apps.log_databus.handlers.collector.base import CollectorHandler
 
         for key in ["need_assessment", "assessment_config"]:
             request_param.pop(key, None)
+        storage_only = request_param.pop("storage_only", False)
         etl_handler = EtlHandler.get_instance(collect_id)
         collector_handler = CollectorHandler.get_instance(collect_id)
         labels = collector_handler.build_scene_labels()
-        request_param["labels"] = labels
-        result = etl_handler.update_or_create(**request_param)
+        if storage_only:
+            result = etl_handler.patch_update(
+                storage_cluster_id=request_param.get("storage_cluster_id"),
+                retention=request_param.get("retention"),
+                allocation_min_days=request_param.get("allocation_min_days"),
+                storage_replies=request_param.get("storage_replies"),
+                es_shards=request_param.get("es_shards"),
+                sync_result_table=request_param.get("sync_result_table", False),
+                labels=labels,
+            )
+        else:
+            request_param["labels"] = labels
+            result = etl_handler.update_or_create(**request_param)
         index_set_id = (result or {}).get("index_set_id") or etl_handler.data.index_set_id
         CollectorHandler.sync_scene_tags_to_index_set(index_set_id, labels)
 

@@ -11,7 +11,7 @@ specific language governing permissions and limitations under the License.
 import uuid
 
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
 from django.db.transaction import atomic
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
@@ -182,6 +182,10 @@ class ApmApplication(AbstractRecordModel):
             self.send_datasource_apply_alert(TelemetryDataType.TRACE.value)
             raise e
 
+        if trace_storage_config:
+            # 存储集群可能已切换，开启了尾部采样的应用需让 Flow 的 ES 写入目标跟随
+            self._sync_tail_sampling_es_storage()
+
         try:
             # Metric
             MetricDataSource.apply_datasource(
@@ -221,6 +225,19 @@ class ApmApplication(AbstractRecordModel):
             from apm.task.tasks import create_virtual_metric
 
             create_virtual_metric.delay(self.bk_biz_id, self.app_name)
+
+    def _sync_tail_sampling_es_storage(self) -> None:
+        """异步对齐尾部采样 Flow 的 ES 写入目标：Flow 停启需等待 BKBase 调和，不阻塞存储配置保存。"""
+        from apm.core.handlers.bk_data.tail_sampling import TailSamplingFlow
+        from apm.task.tasks import sync_tail_sampling_es_storage
+
+        if not TailSamplingFlow.should_sync_v4_es_storage(self.bk_biz_id, self.app_name):
+            return
+        bk_biz_id, app_name = self.bk_biz_id, self.app_name
+        # 在结果表存储切换提交后再投递，保证任务读到新集群。
+        transaction.on_commit(
+            lambda: sync_tail_sampling_es_storage.delay(bk_biz_id, app_name), using=DATABASE_CONNECTION_NAME
+        )
 
     def send_datasource_apply_alert(self, data_type):
         EventReportHelper.report(

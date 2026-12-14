@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 from django.http import HttpResponse, QueryDict
 from django.urls import reverse
+from opentelemetry.trace import StatusCode
 from rest_framework.test import APIRequestFactory
 
 from apm.models import ProfileDataSource
@@ -89,6 +90,7 @@ from apm_web.profile.doris.converter import DorisProfileConverter
 from apm_web.profile.views import ProfileQueryViewSet
 from apm_web.tasks import check_active_profiling_lag
 from bkmonitor.iam.drf import ViewBusinessPermission
+from bkmonitor.trace.django import response_hook
 
 PROCESS_PREVIEW_REQUEST = {
     "bk_biz_id": 2,
@@ -801,7 +803,7 @@ def beat_plugin_status(mocker):
 
 def test_check_plugin_version_passes_when_all_hosts_meet_min_version(beat_plugin_status):
     assert CheckPluginVersionResource().request(PLUGIN_VERSION_CHECK_REQUEST) == {
-        "result": True,
+        "is_valid": True,
         "plugin_version": {"bkmonitorbeat": "2.10.0"},
         "invalid_host": {},
     }
@@ -825,7 +827,7 @@ def test_check_plugin_version_reports_hosts_below_min_version(beat_plugin_status
 
     result = CheckPluginVersionResource().request(PLUGIN_VERSION_CHECK_REQUEST)
 
-    assert result["result"] is False
+    assert result["is_valid"] is False
     assert result["plugin_version"] == {"bkmonitorbeat": "2.10.0"}
     assert dict(result["invalid_host"]) == {"bkmonitorbeat": [("127.0.0.2", 0)]}
 
@@ -843,7 +845,20 @@ def test_check_plugin_version_falls_back_to_ipv6_for_hosts_without_ipv4(beat_plu
 def test_check_plugin_version_skips_hosts_unknown_to_nodeman(beat_plugin_status):
     beat_plugin_status.return_value = []
 
-    assert CheckPluginVersionResource().request(PLUGIN_VERSION_CHECK_REQUEST)["result"] is True
+    assert CheckPluginVersionResource().request(PLUGIN_VERSION_CHECK_REQUEST)["is_valid"] is True
+
+
+def test_check_plugin_version_failure_is_not_traced_as_request_error(mocker, beat_plugin_status):
+    """Trace 响应钩子把返回值里的 result 当作请求成败，版本不满足属于正常结果，不能让 Span 记成异常"""
+    beat_plugin_status.return_value[1]["plugin_status"] = []
+    data = CheckPluginVersionResource().request(PLUGIN_VERSION_CHECK_REQUEST)
+    span = mocker.Mock()
+
+    response_hook(span, SimpleNamespace(user=None), SimpleNamespace(data=data))
+
+    span.set_status.assert_called_once()
+    assert span.set_status.call_args.args[0].status_code == StatusCode.OK
+    span.record_exception.assert_not_called()
 
 
 @pytest.mark.parametrize(

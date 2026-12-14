@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making BK-LOG 蓝鲸日志平台 available.
 Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
@@ -19,9 +18,11 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 We undertake not to change the open source license (MIT license) applicable to the current version of
 the project delivered to anyone in the future.
 """
+
 from apps.generic import ModelViewSet
 from apps.iam import ActionEnum
 from apps.iam.handlers.drf import BusinessActionPermission, IAMPermission
+from apps.log_desensitize.constants import DesensitizeRuleTypeEnum
 from apps.log_desensitize.exceptions import DesensitizeRuleNotExistException
 from apps.log_desensitize.handlers.desensitize import DesensitizeRuleHandler
 from apps.log_desensitize.models import DesensitizeRule
@@ -34,7 +35,7 @@ from apps.log_desensitize.serializers import (
     DesensitizeRuleRegexDebugSerializer,
     DesensitizeRuleMatchSerializer,
     DesensitizeRulePreviewSerializer,
-    DesensitizeRuleDebugSerializer
+    DesensitizeRuleDebugSerializer,
 )
 from apps.utils.drf import list_route, detail_route
 
@@ -43,6 +44,7 @@ class DesensitizeRuleViesSet(ModelViewSet):
     """
     脱敏规则
     """
+
     lookup_field = "id"
     model = DesensitizeRule
 
@@ -53,16 +55,13 @@ class DesensitizeRuleViesSet(ModelViewSet):
         """
         if self.action in ["retrieve", "list"]:
             if self.action == "list":
-                is_public = self.request.query_params.get("is_public")
+                is_public = self.request.query_params.get("rule_type") == DesensitizeRuleTypeEnum.PUBLIC.value
                 space_uid = self.request.query_params.get("space_uid")
-                is_public = True if str(is_public).lower() == "true" else False
             else:
                 rule_id = self.kwargs[self.lookup_field]
                 rule_obj = DesensitizeRule.objects.filter(id=int(rule_id)).first()
                 if not rule_obj:
-                    raise DesensitizeRuleNotExistException(
-                        DesensitizeRuleNotExistException.MESSAGE.format(id=rule_id)
-                    )
+                    raise DesensitizeRuleNotExistException(DesensitizeRuleNotExistException.MESSAGE.format(id=rule_id))
                 is_public = rule_obj.is_public
                 space_uid = rule_obj.space_uid
             if is_public:
@@ -77,9 +76,7 @@ class DesensitizeRuleViesSet(ModelViewSet):
                 rule_id = self.kwargs[self.lookup_field]
                 rule_obj = DesensitizeRule.objects.filter(id=int(rule_id)).first()
                 if not rule_obj:
-                    raise DesensitizeRuleNotExistException(
-                        DesensitizeRuleNotExistException.MESSAGE.format(id=rule_id)
-                    )
+                    raise DesensitizeRuleNotExistException(DesensitizeRuleNotExistException.MESSAGE.format(id=rule_id))
                 is_public = rule_obj.is_public
                 space_uid = rule_obj.space_uid
 
@@ -398,10 +395,8 @@ class DesensitizeRuleViesSet(ModelViewSet):
         }
         """
         data = self.params_valid(DesensitizeRuleMatchSerializer)
-        return Response(DesensitizeRuleHandler().match_rule(
-            space_uid=data["space_uid"],
-            logs=data["logs"],
-            fields=data["fields"])
+        return Response(
+            DesensitizeRuleHandler().match_rule(space_uid=data["space_uid"], logs=data["logs"], fields=data["fields"])
         )
 
     @list_route(methods=["POST"], url_path="preview")
@@ -486,8 +481,8 @@ class DesensitizeRuleViesSet(ModelViewSet):
         }
         """
         data = self.params_valid(DesensitizeRulePreviewSerializer)
-        return Response(DesensitizeRuleHandler().preview(
-            logs=data["logs"],
-            field_configs=data["field_configs"],
-            text_fields=data["text_fields"])
+        return Response(
+            DesensitizeRuleHandler().preview(
+                logs=data["logs"], field_configs=data["field_configs"], text_fields=data["text_fields"]
+            )
         )

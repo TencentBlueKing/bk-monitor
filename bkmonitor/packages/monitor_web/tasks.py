@@ -34,6 +34,7 @@ from django.forms import model_to_dict
 from django.utils.translation import gettext as _
 from rest_framework.exceptions import ValidationError
 
+from api.unify_query.query_user import backend_query_batch
 from bk_dataview.api import get_or_create_org, get_or_create_user
 from bkmonitor.aiops.alert.maintainer import AIOpsStrategyMaintainer
 from bkmonitor.dataflow.constant import (
@@ -987,6 +988,7 @@ def refresh_dashboard_strategy_snapshot():
 
 
 @shared_task(ignore_result=True)
+@backend_query_batch()
 def collect_metric(collect):
     """
     异步执行采集任务
@@ -1760,6 +1762,7 @@ def task_postrun_handler(sender=None, headers=None, body=None, **kwargs):
 
 
 @shared_task(ignore_result=True)
+@backend_query_batch()
 def update_target_detail(bk_biz_id=None, strategies_ids=None):
     """
     对启用了缓存的业务ID，更新监控目标详情缓存

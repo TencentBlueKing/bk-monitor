@@ -168,7 +168,11 @@ class ChatSessionViewSet(APIViewSet, AIAssistantPermissionMixin):
 
         """
         params = self.params_valid(UpdateChatSessionSerializer)
-        return JsonResponse(aidev_interface.update_chat_session(session_code=kwargs["session_code"], params=params))
+        return JsonResponse(
+            aidev_interface.update_chat_session(
+                session_code=kwargs["session_code"], params=params, username=request.user.username
+            )
+        )
 
     def retrieve(self, request, *args, **kwargs):
         """
@@ -178,7 +182,11 @@ class ChatSessionViewSet(APIViewSet, AIAssistantPermissionMixin):
         @apiGroup AIAssistant
 
         """
-        return JsonResponse(aidev_interface.retrieve_chat_session(session_code=kwargs["session_code"]))
+        return JsonResponse(
+            aidev_interface.retrieve_owned_chat_session(
+                session_code=kwargs["session_code"], username=request.user.username
+            )
+        )
 
     def destroy(self, request, *args, **kwargs):
         """
@@ -188,7 +196,9 @@ class ChatSessionViewSet(APIViewSet, AIAssistantPermissionMixin):
         @apiGroup AIAssistant
 
         """
-        return JsonResponse(aidev_interface.destroy_chat_session(session_code=kwargs["session_code"]))
+        return JsonResponse(
+            aidev_interface.destroy_chat_session(session_code=kwargs["session_code"], username=request.user.username)
+        )
 
     @action(methods=["post"], detail=True)
     def ai_rename(self, request, *args, **kwargs):
@@ -199,7 +209,9 @@ class ChatSessionViewSet(APIViewSet, AIAssistantPermissionMixin):
         @apiGroup AIAssistant
 
         """
-        return JsonResponse(aidev_interface.rename_chat_session(session_code=kwargs["session_code"]))
+        return JsonResponse(
+            aidev_interface.rename_chat_session(session_code=kwargs["session_code"], username=request.user.username)
+        )
 
 
 class ChatSessionContentViewSet(APIViewSet, AIAssistantPermissionMixin):
@@ -217,7 +229,11 @@ class ChatSessionContentViewSet(APIViewSet, AIAssistantPermissionMixin):
 
         """
         params = self.params_valid(GetChatSessionContentsSerializer)
-        return JsonResponse(aidev_interface.get_chat_session_contents(session_code=params["session_code"]))
+        username = request.user.username
+        aidev_interface.retrieve_owned_chat_session(params["session_code"], username=username)
+        return JsonResponse(
+            aidev_interface.get_chat_session_contents(session_code=params["session_code"], username=username)
+        )
 
     def create(self, request, *args, **kwargs):
         """
@@ -228,7 +244,9 @@ class ChatSessionContentViewSet(APIViewSet, AIAssistantPermissionMixin):
 
         """
         params = self.params_valid(CreateChatSessionContentSerializer)
-        return JsonResponse(aidev_interface.create_chat_session_content(params=params))
+        username = request.user.username
+        aidev_interface.retrieve_owned_chat_session(params["session_code"], username=username)
+        return JsonResponse(aidev_interface.create_chat_session_content(params=params, username=username))
 
     def update(self, request, *args, **kwargs):
         """
@@ -239,7 +257,7 @@ class ChatSessionContentViewSet(APIViewSet, AIAssistantPermissionMixin):
 
         """
         params = self.params_valid(UpdateChatSessionContentSerializer)
-        return JsonResponse(aidev_interface.update_chat_session_content(params=params))
+        return JsonResponse(aidev_interface.update_chat_session_content(params=params, username=request.user.username))
 
     def destroy(self, request, *args, **kwargs):
         """
@@ -249,7 +267,9 @@ class ChatSessionContentViewSet(APIViewSet, AIAssistantPermissionMixin):
         @apiGroup AIAssistant
 
         """
-        return JsonResponse(aidev_interface.destroy_chat_session_content(id=kwargs["pk"]))
+        return JsonResponse(
+            aidev_interface.destroy_chat_session_content(id=kwargs["pk"], username=request.user.username)
+        )
 
     @action(methods=["post"], detail=False)
     def batch_delete(self, request, *args, **kwargs):
@@ -261,7 +281,9 @@ class ChatSessionContentViewSet(APIViewSet, AIAssistantPermissionMixin):
 
         """
         params = self.params_valid(BatchDeleteSessionContentSerializer)
-        return JsonResponse(aidev_interface.batch_delete_session_contents(params=params))
+        return JsonResponse(
+            aidev_interface.batch_delete_session_contents(params=params, username=request.user.username)
+        )
 
 
 class SessionFeedbackViewSet(APIViewSet, AIAssistantPermissionMixin):

@@ -286,6 +286,30 @@ def test_execute_failure_keeps_policy_id_and_retries(nodeman_v3):
     assert nodeman_v3["update_deploy_policy"].call_count == 1
 
 
+def test_execute_failure_after_update_clears_fingerprint(nodeman_v3):
+    _deploy()
+    record = BkCollectorDeployPolicy.objects.get(scene=BkCollectorDeployScene.APM_PLATFORM)
+    last_workflow_id = record.last_workflow_id
+    assert record.fingerprint
+
+    nodeman_v3["execute_deploy_policy"].side_effect = ValueError("boom")
+    with pytest.raises(ValueError):
+        _deploy(context={"token": "changed"})
+
+    # 节点管理中的策略已更新但执行提交失败：指纹置空，任务 ID 仍是上一轮的
+    record.refresh_from_db()
+    assert nodeman_v3["update_deploy_policy"].call_count == 1
+    assert record.fingerprint == ""
+    assert record.last_workflow_id == last_workflow_id
+
+    # 下一轮刷新按指纹不一致重试
+    nodeman_v3["execute_deploy_policy"].side_effect = None
+    _deploy(context={"token": "changed"})
+    record.refresh_from_db()
+    assert record.fingerprint
+    assert nodeman_v3["update_deploy_policy"].call_count == 2
+
+
 def test_withdraw_clears_scopes_and_keeps_specs(nodeman_v3):
     _deploy()
     record = BkCollectorDeployPolicy.objects.get(scene=BkCollectorDeployScene.APM_PLATFORM)
@@ -417,7 +441,8 @@ def test_v3_delivery_never_touches_v2_nodeman_api(nodeman_v3):
     }
 
 
-def _policy(scene, resource_key, deploy_policy_id, last_workflow_id=""):
+def _policy(scene, resource_key, deploy_policy_id, last_workflow_id="", host_ids=(), fingerprint="applied"):
+    # 默认模拟已成功执行过的策略（执行成功后才写入指纹）
     return BkCollectorDeployPolicy.objects.create(
         bk_tenant_id=TENANT,
         scene=scene,
@@ -425,142 +450,9 @@ def _policy(scene, resource_key, deploy_policy_id, last_workflow_id=""):
         policy_name=BkCollectorDeployPolicy.build_policy_name(scene, resource_key),
         deploy_policy_id=deploy_policy_id,
         last_workflow_id=last_workflow_id,
+        bk_host_ids=list(host_ids),
+        fingerprint=fingerprint,
     )
-
-
-@pytest.fixture
-def refresh_entries():
-    with ExitStack() as stack:
-        yield {
-            "list_tenant": stack.enter_context(
-                mock.patch.object(api.bk_login, "list_tenant", return_value=[{"id": TENANT}])
-            ),
-            "platform": stack.enter_context(mock.patch.object(PlatformConfig, "refresh")),
-            "custom_report": stack.enter_context(
-                mock.patch.object(CustomReportSubscription, "refresh_collector_custom_conf")
-            ),
-            "ping_server": stack.enter_context(mock.patch("metadata.task.ping_server.refresh_ping_conf")),
-        }
-
-
-def test_command_refresh_runs_scenes_and_only_executes_unchanged_policies(nodeman_v3, refresh_entries):
-    from django.core.management import call_command
-
-    unchanged = _policy(BkCollectorDeployScene.APM_APPLICATION, "2-app", 1, "wf-a")
-    refreshed = _policy(BkCollectorDeployScene.APM_PLATFORM, "platform", 2, "wf-b")
-    _policy(BkCollectorDeployScene.CUSTOM_LOG, "2-log", None)  # 历史失败留下的空记录
-
-    def refresh_platform(bk_tenant_id):
-        BkCollectorDeployPolicy.objects.filter(id=refreshed.id).update(last_workflow_id="wf-b2")
-
-    def refresh_custom_report(**kwargs):
-        _policy(BkCollectorDeployScene.CUSTOM_REPORT, "0-1001", 3, "wf-c")
-
-    refresh_entries["platform"].side_effect = refresh_platform
-    refresh_entries["custom_report"].side_effect = refresh_custom_report
-
-    call_command("execute_bk_collector_deploy_policies", "--refresh")
-
-    refresh_entries["platform"].assert_called_once_with(TENANT)
-    refresh_entries["custom_report"].assert_called_once_with(bk_tenant_id=TENANT, deploy_targets=("node_man",))
-    refresh_entries["ping_server"].assert_called_once_with("bk-collector", bk_tenant_id=None)
-    # 刷新中已执行（refreshed）和新建（custom_report）的策略不重复执行，只补执行未变化的策略
-    nodeman_v3["execute_deploy_policy"].assert_called_once_with(bk_tenant_id=TENANT, deploy_policy_id=1)
-    unchanged.refresh_from_db()
-    assert unchanged.last_workflow_id == "wf-1"
-
-
-def test_command_refresh_scene_filter(nodeman_v3, refresh_entries):
-    from django.core.management import call_command
-
-    call_command("execute_bk_collector_deploy_policies", "--refresh", "--scene", BkCollectorDeployScene.CUSTOM_REPORT)
-
-    refresh_entries["custom_report"].assert_called_once()
-    refresh_entries["platform"].assert_not_called()
-    refresh_entries["ping_server"].assert_not_called()
-
-
-def test_command_without_refresh_only_executes_existing(nodeman_v3, refresh_entries):
-    from django.core.management import call_command
-
-    _policy(BkCollectorDeployScene.APM_PLATFORM, "platform", 2, "wf-b")
-
-    call_command("execute_bk_collector_deploy_policies")
-
-    refresh_entries["platform"].assert_not_called()
-    nodeman_v3["execute_deploy_policy"].assert_called_once_with(bk_tenant_id=TENANT, deploy_policy_id=2)
-
-
-def test_command_refuses_when_v3_disabled(nodeman_v3):
-    from django.core.management import CommandError, call_command
-
-    with override_settings(ENABLE_BK_COLLECTOR_NODEMAN_V3=False), pytest.raises(CommandError):
-        call_command("execute_bk_collector_deploy_policies", "--refresh")
-    nodeman_v3["execute_deploy_policy"].assert_not_called()
-
-
-def test_command_refresh_ping_server_only_touches_given_tenant(nodeman_v3):
-    """指定租户 A 刷新 PingServer 时，不能创建、更新或撤回租户 B 的策略"""
-    from django.core.management import call_command
-
-    from api.cmdb.define import Host
-    from metadata.task.ping_server import refresh_ping_conf
-
-    def host(bk_host_id, bk_biz_id, ip):
-        return Host({"bk_host_id": bk_host_id, "bk_biz_id": bk_biz_id, "bk_cloud_id": 0, "bk_host_innerip": ip})
-
-    tenant_hosts = {"tenant_a": [host(1, 2, "127.0.0.1")], "tenant_b": [host(2, 3, "127.0.0.2")]}
-    # 租户 B 已有一条策略，刷新 A 时不能被改动
-    tenant_b_policy = BkCollectorDeployPolicy.objects.create(
-        bk_tenant_id="tenant_b",
-        scene=BkCollectorDeployScene.PING_SERVER,
-        resource_key="biz3-cloud0-host2",
-        policy_name="bkmonitor-collector-ping_server-biz3-cloud0-host2",
-        deploy_policy_id=88,
-        last_workflow_id="wf-b",
-    )
-
-    def refresh_by_cloud(bk_tenant_id, bk_cloud_id, plugin_name, target_ips):
-        # 模拟按云区域下发：为传入租户写一条策略
-        BkCollectorDeployPolicy.objects.update_or_create(
-            bk_tenant_id=bk_tenant_id,
-            scene=BkCollectorDeployScene.PING_SERVER,
-            resource_key=f"cloud{bk_cloud_id}-{bk_tenant_id}",
-            defaults={"policy_name": f"ping-{bk_tenant_id}", "deploy_policy_id": 99, "last_workflow_id": "wf-new"},
-        )
-
-    with (
-        override_settings(ENABLE_PING_ALARM=True),
-        mock.patch.object(
-            api.bk_login, "list_tenant", return_value=[{"id": "tenant_a"}, {"id": "tenant_b"}]
-        ) as list_tenant,
-        mock.patch(
-            "alarm_backends.core.cache.cmdb.host.HostManager.all",
-            side_effect=lambda bk_tenant_id: tenant_hosts[bk_tenant_id],
-        ) as all_hosts,
-        mock.patch("metadata.task.ping_server._refresh_ping_conf_by_cloud_id", side_effect=refresh_by_cloud),
-    ):
-        call_command(
-            "execute_bk_collector_deploy_policies",
-            "--refresh",
-            "--scene",
-            BkCollectorDeployScene.PING_SERVER,
-            "--bk_tenant_id",
-            "tenant_a",
-        )
-
-        list_tenant.assert_not_called()
-        assert [c.kwargs["bk_tenant_id"] for c in all_hosts.call_args_list] == ["tenant_a"]
-        assert set(BkCollectorDeployPolicy.objects.values_list("bk_tenant_id", flat=True)) == {"tenant_a", "tenant_b"}
-        assert BkCollectorDeployPolicy.objects.filter(bk_tenant_id="tenant_b").count() == 1
-        tenant_b_policy.refresh_from_db()
-        assert tenant_b_policy.last_workflow_id == "wf-b"
-        nodeman_v3["execute_deploy_policy"].assert_not_called()
-
-        # 定时任务不传租户，仍遍历全部租户
-        all_hosts.reset_mock()
-        refresh_ping_conf("bk-collector")
-        assert [c.kwargs["bk_tenant_id"] for c in all_hosts.call_args_list] == ["tenant_a", "tenant_b"]
 
 
 def test_execute_in_batches_waits_between_batches(nodeman_v3):
@@ -592,11 +484,607 @@ def test_execute_in_batches_disabled_when_batch_size_zero(nodeman_v3):
     assert nodeman_v3["execute_deploy_policy"].call_count == 3
 
 
-def test_command_batches_refresh_and_final_executions(nodeman_v3, refresh_entries):
+class FakeNodemgr:
+    """内存中的节点管理：任务提交后立即结束，子配置只写入有 V3 进程且缺失该子配置的主机"""
+
+    def __init__(self):
+        self.v2: dict[int, str] = {}
+        self.v3: dict[int, str] = {}
+        self.configs: dict[int, set[int]] = {}
+        # (步骤, 主机) -> 操作最终状态，未设置时操作成功
+        self.failures: dict[tuple[str, int], str] = {}
+        self.workflows: dict[str, dict] = {}
+        self.calls: list[tuple[str, list[int]]] = []
+
+    @staticmethod
+    def _page(items, key="items"):
+        return {"total": len(items), key: items}
+
+    def _processes(self, statuses, exact_include_conditions):
+        host_ids = exact_include_conditions.get("bk_host_id") or list(statuses)
+        return self._page(
+            [
+                {
+                    "bk_host_id": host_id,
+                    "bk_biz_id": 2,
+                    "process_info": {"status": statuses[host_id], "auto_start": statuses[host_id] == "running"},
+                }
+                for host_id in host_ids
+                if host_id in statuses
+            ]
+        )
+
+    def list_v2_processes(self, bk_tenant_id, page, exact_include_conditions):
+        return self._processes(self.v2, exact_include_conditions)
+
+    def list_processes(self, bk_tenant_id, page, exact_include_conditions):
+        return self._processes(self.v3, exact_include_conditions)
+
+    def _plugin_workflow(self, step, host_ids, apply, action_name=None):
+        workflow_id = f"wf-{len(self.workflows) + 1}"
+        operations = []
+        for host_id in host_ids:
+            state = self.failures.get((step, host_id), "success")
+            # 操作结束时停在的动作名，默认与步骤同名
+            action = action_name(host_id) if action_name else step
+            if state == "success":
+                apply(host_id)
+            operations.append(
+                {
+                    "plugin_deployment_info": {"bk_host_id": host_id},
+                    "latest_oper_inst_brief_data": {
+                        "life_cycle": {"state": state},
+                        "latest_action_inst_brief_data": {"name": action},
+                    },
+                }
+            )
+        success = all(op["latest_oper_inst_brief_data"]["life_cycle"]["state"] == "success" for op in operations)
+        self.workflows[workflow_id] = {
+            "workflow_id": workflow_id,
+            "status": "success" if success else "failed",
+            "operations": operations,
+        }
+        self.calls.append((step, list(host_ids)))
+        return {"workflow_id": workflow_id}
+
+    def install_plugin_no_start(self, bk_tenant_id, plugin):
+        return self._plugin_workflow("install", [p["bk_host_id"] for p in plugin], self._set_v3("stopped"))
+
+    def stop_plugin_v2(self, bk_tenant_id, plugin):
+        # 与节点管理一致：GSE 上 V2 未运行时直接结束任务，操作停在提前结束的动作上
+        return self._plugin_workflow(
+            "stop_v2",
+            [p["bk_host_id"] for p in plugin],
+            self._set_v2("stopped"),
+            action_name=lambda host_id: (
+                "stop_v2" if self.v2.get(host_id) == "running" else "finish_if_plugin_process_not_alive_v2"
+            ),
+        )
+
+    def start_plugin(self, bk_tenant_id, plugin):
+        return self._plugin_workflow("start", [p["bk_host_id"] for p in plugin], self._set_v3("running"))
+
+    def _set_v2(self, status):
+        # 节点管理按 GSE 实际状态停止 V2，只更新已有记录，不会新建记录
+        return lambda host_id: host_id in self.v2 and self.v2.__setitem__(host_id, status)
+
+    def _set_v3(self, status):
+        return lambda host_id: self.v3.__setitem__(host_id, status)
+
+    def execute_deploy_policy(self, bk_tenant_id, deploy_policy_id):
+        policy = BkCollectorDeployPolicy.objects.get(deploy_policy_id=deploy_policy_id)
+        # 与节点管理一致：只给有 V3 进程且子配置缺失的主机下发，已存在且无变化的不重复下发
+        host_ids = [
+            host_id
+            for host_id in policy.bk_host_ids
+            if host_id in self.v3 and deploy_policy_id not in self.configs.get(host_id, set())
+        ]
+        child = self._plugin_workflow(
+            "sub_config", host_ids, lambda host_id: self.configs.setdefault(host_id, set()).add(deploy_policy_id)
+        )
+        parent_id = f"dp-{len(self.workflows) + 1}"
+        self.workflows[parent_id] = {
+            "workflow_id": parent_id,
+            "status": "success",
+            "children": [{"type": "plugin", "workflow_id": child["workflow_id"]}],
+        }
+        return {"workflow_id": parent_id}
+
+    def list_workflows(self, bk_tenant_id, page, exact_include_conditions):
+        return self._page([self.workflows[w] for w in exact_include_conditions["workflow_id"] if w in self.workflows])
+
+    def list_plugin_workflow_operations(self, bk_tenant_id, page, workflow_id, exact_include_conditions):
+        host_ids = exact_include_conditions["bk_host_id"]
+        operations = self.workflows[workflow_id]["operations"]
+        return self._page(
+            [op for op in operations if op["plugin_deployment_info"]["bk_host_id"] in host_ids], key="operations"
+        )
+
+    def list_plugin_config_files(self, bk_tenant_id, bk_host_id, plugin_name):
+        items = [{"name": "bk-collector.conf", "set": "default", "is_main_config": True}]
+        # 文件名格式随节点管理版本不同，策略以 set 字段为准
+        items += [
+            {
+                "name": f"bk-collector-platform_deploy_{policy_id}"
+                + (f"_host_{bk_host_id}" if policy_id % 2 else "")
+                + ".conf",
+                "set": f"deploy_policy_{policy_id}",
+                "is_main_config": False,
+            }
+            for policy_id in sorted(self.configs.get(bk_host_id, set()))
+        ]
+        return {"items": items}
+
+
+@pytest.fixture
+def nodemgr(nodeman_v3):
+    fake = FakeNodemgr()
+    apis = {
+        "list_v2_processes": fake.list_v2_processes,
+        "list_processes": fake.list_processes,
+        "install_plugin_no_start": fake.install_plugin_no_start,
+        "stop_plugin_v2": fake.stop_plugin_v2,
+        "start_plugin": fake.start_plugin,
+        "list_plugin_workflows": fake.list_workflows,
+        "list_deploy_policy_workflows": fake.list_workflows,
+        "list_plugin_workflow_operations": fake.list_plugin_workflow_operations,
+        "list_plugin_config_files": fake.list_plugin_config_files,
+    }
+    with ExitStack() as stack:
+        for name, side_effect in apis.items():
+            stack.enter_context(mock.patch.object(api.node_man_v3, name, side_effect=side_effect))
+        nodeman_v3["execute_deploy_policy"].side_effect = fake.execute_deploy_policy
+        yield fake
+
+
+@pytest.fixture
+def refresh_entries():
+    with ExitStack() as stack:
+        yield {
+            "list_tenant": stack.enter_context(
+                mock.patch.object(api.bk_login, "list_tenant", return_value=[{"id": TENANT}])
+            ),
+            "platform": stack.enter_context(mock.patch.object(PlatformConfig, "refresh")),
+            "custom_report": stack.enter_context(
+                mock.patch.object(CustomReportSubscription, "refresh_collector_custom_conf")
+            ),
+            "ping_server": stack.enter_context(mock.patch("metadata.task.ping_server.refresh_ping_conf")),
+        }
+
+
+def _upgrade(*args, tenant=TENANT):
+    from io import StringIO
+
     from django.core.management import call_command
 
+    out = StringIO()
+    tenant_args = ["--bk_tenant_id", tenant] if tenant else []
+    call_command("upgrade_bk_collector_nodeman_v3", *tenant_args, *args, stdout=out, stderr=out)
+    return out.getvalue()
+
+
+def test_upgrade_dry_run_only_prints_plan(nodeman_v3, nodemgr, refresh_entries):
+    _policy(BkCollectorDeployScene.APM_PLATFORM, "platform", 1, host_ids=[101, 201])
+    nodemgr.v2.update({101: "running", 102: "running"})
+    nodemgr.v3[201] = "running"
+
+    out = _upgrade("--refresh")
+
+    assert nodemgr.calls == []
+    nodeman_v3["execute_deploy_policy"].assert_not_called()
+    refresh_entries["platform"].assert_not_called()
+    assert "host=101 biz=2 v2=running v3=- policies={'apm_platform': 1} action=upgrade" in out
+    assert "host=102 biz=2 v2=running v3=- policies={} action=skip no deploy policy covers this host" in out
+    assert "host=201 biz=2 v2=- v3=running policies={'apm_platform': 1} action=sub_config" in out
+    assert "dry run only" in out
+
+
+def test_upgrade_delivers_sub_configs_before_switching_v2_to_v3(nodeman_v3, nodemgr):
+    _policy(BkCollectorDeployScene.APM_PLATFORM, "platform", 1, host_ids=[101, 201])
+    _policy(BkCollectorDeployScene.CUSTOM_REPORT, "2-1001", 2, host_ids=[101])
+    nodemgr.v2.update({101: "running", 102: "running"})
+    nodemgr.v3[201] = "running"
+
+    out = _upgrade("--confirm")
+
+    # 先装 V3 不启动，子配置写入后才停 V2、拉起 V3；不在任何策略内的 102 不动
+    assert nodemgr.calls == [
+        ("install", [101]),
+        ("sub_config", [101, 201]),
+        ("sub_config", [101]),
+        ("stop_v2", [101]),
+        ("start", [101]),
+    ]
+    assert nodemgr.v2 == {101: "stopped", 102: "running"}
+    assert nodemgr.v3 == {101: "running", 201: "running"}
+    assert nodemgr.configs == {101: {1, 2}, 201: {1}}
+    assert "host=101 biz=2 v2=stopped v3=running" in out
+    assert "upgraded: V2 stopped, V3 started" in out
+    assert "sub configs ensured" in out
+
+
+def test_upgrade_prepare_only_keeps_v2_running_then_resumes(nodeman_v3, nodemgr):
+    _policy(BkCollectorDeployScene.APM_PLATFORM, "platform", 1, host_ids=[101])
+    nodemgr.v2[101] = "running"
+
+    out = _upgrade("--confirm", "--prepare_only", "--bk_host_ids", "101")
+
+    # 只装 V3 不启动并写入子配置，V2 不动
+    assert nodemgr.calls == [("install", [101]), ("sub_config", [101])]
+    assert nodemgr.v2 == {101: "running"}
+    assert nodemgr.v3 == {101: "stopped"}
+    assert nodemgr.configs == {101: {1}}
+    assert "prepared: V3 stopped with sub configs, V2 not touched" in out
+
+    # 对比完成后去掉 --prepare_only 重跑：不重装，子配置已齐不再执行策略，直接切换
+    nodemgr.calls.clear()
+    nodeman_v3["execute_deploy_policy"].reset_mock()
+    out = _upgrade("--confirm", "--bk_host_ids", "101")
+    assert nodeman_v3["execute_deploy_policy"].call_count == 0
+    assert nodemgr.calls == [("stop_v2", [101]), ("start", [101])]
+    assert nodemgr.v2 == {101: "stopped"}
+    assert nodemgr.v3 == {101: "running"}
+    assert "upgraded: V2 stopped, V3 started" in out
+
+
+def test_upgrade_keeps_v2_running_until_sub_configs_ready(nodeman_v3, nodemgr):
+    from django.core.management import CommandError
+
+    _policy(BkCollectorDeployScene.APM_PLATFORM, "platform", 1, host_ids=[101])
+    nodemgr.v2[101] = "running"
+    nodemgr.failures[("sub_config", 101)] = "failed"
+
+    with pytest.raises(CommandError):
+        _upgrade("--confirm")
+    assert nodemgr.calls == [("install", [101]), ("sub_config", [101])]
+    assert nodemgr.v2 == {101: "running"}
+    assert nodemgr.v3 == {101: "stopped"}
+
+    # 重跑时不重装 V3，从子配置继续
+    nodemgr.failures.clear()
+    nodemgr.calls.clear()
+    _upgrade("--confirm")
+    assert nodemgr.calls == [("sub_config", [101]), ("stop_v2", [101]), ("start", [101])]
+    assert nodemgr.v3 == {101: "running"}
+
+
+def test_upgrade_only_executes_policies_missing_on_hosts(nodeman_v3, nodemgr):
+    for deploy_policy_id in (1, 2, 3):
+        _policy(BkCollectorDeployScene.APM_APPLICATION, f"2-app{deploy_policy_id}", deploy_policy_id, host_ids=[101])
+    nodemgr.v2[101] = "running"
+    nodemgr.v3[101] = "stopped"
+    nodemgr.configs[101] = {1, 2}
+
+    out = _upgrade("--confirm", "--prepare_only")
+
+    # 已有子配置的策略不重复执行，只补齐缺失的
+    assert [c.kwargs["deploy_policy_id"] for c in nodeman_v3["execute_deploy_policy"].call_args_list] == [3]
+    assert nodemgr.configs == {101: {1, 2, 3}}
+    assert "[sub_config] 2/3 sub configs already delivered" in out
+
+
+def test_upgrade_retries_transient_query_errors(nodeman_v3, nodemgr):
+    _policy(BkCollectorDeployScene.APM_PLATFORM, "platform", 1, host_ids=[101])
+    nodemgr.v2[101] = "running"
+    list_operations = api.node_man_v3.list_plugin_workflow_operations.side_effect
+    errors = iter([RuntimeError("502 Bad Gateway"), RuntimeError("504 Gateway Timeout")])
+
+    def flaky(**kwargs):
+        error = next(errors, None)
+        if error:
+            raise error
+        return list_operations(**kwargs)
+
+    api.node_man_v3.list_plugin_workflow_operations.side_effect = flaky
+    with mock.patch("apm.management.commands.upgrade_bk_collector_nodeman_v3.time.sleep") as sleep:
+        out = _upgrade("--confirm", "--prepare_only")
+
+    # 只读查询临时失败后重试成功，不中断升级
+    assert [c.args[0] for c in sleep.call_args_list if c.args[0] != 5] == [10, 20]
+    assert nodemgr.v3 == {101: "stopped"}
+    assert nodemgr.configs == {101: {1}}
+    assert "prepared: V3 stopped with sub configs, V2 not touched" in out
+
+
+def test_upgrade_resumes_start_after_v2_stopped(nodeman_v3, nodemgr):
+    from django.core.management import CommandError
+
+    _policy(BkCollectorDeployScene.APM_PLATFORM, "platform", 1, host_ids=[101])
+    nodemgr.v2[101] = "running"
+    nodemgr.failures[("start", 101)] = "failed"
+
+    with pytest.raises(CommandError):
+        _upgrade("--confirm")
+    nodemgr.failures.clear()
+    nodemgr.calls.clear()
+
+    out = _upgrade("--confirm")
+    assert nodemgr.calls == [("stop_v2", [101]), ("start", [101])]
+    assert nodemgr.v3 == {101: "running"}
+    assert "upgraded: V2 stopped, V3 started" in out
+
+
+def test_upgrade_stops_next_host_batches_after_failure_then_resumes(nodeman_v3, nodemgr):
+    from django.core.management import CommandError
+
+    _policy(BkCollectorDeployScene.APM_PLATFORM, "platform", 1, host_ids=[101, 102, 103])
+    nodemgr.v2.update({101: "running", 102: "running", 103: "running"})
+    nodemgr.failures[("stop_v2", 102)] = "failed"
+
+    with pytest.raises(CommandError):
+        _upgrade("--confirm", "--host_batch_size", "2")
+
+    # 第一批 101 成功、102 失败，第二批 103 不执行，V2 保持运行
+    assert nodemgr.v2 == {101: "stopped", 102: "running", 103: "running"}
+    assert nodemgr.v3 == {101: "running", 102: "stopped"}
+    assert nodemgr.configs == {101: {1}, 102: {1}}
+
+    # 修复后重跑：101 已完成只核对子配置，102 从 stop_v2 续跑，103 从安装开始
+    nodemgr.failures.clear()
+    nodemgr.calls.clear()
+    nodeman_v3["execute_deploy_policy"].reset_mock()
+    out = _upgrade("--confirm", "--host_batch_size", "2")
+    assert nodemgr.calls == [
+        ("stop_v2", [102]),
+        ("start", [102]),
+        ("install", [103]),
+        ("sub_config", [103]),
+        ("stop_v2", [103]),
+        ("start", [103]),
+    ]
+    assert nodemgr.v3 == {101: "running", 102: "running", 103: "running"}
+    assert "[host batch 2/2] hosts: [103]" in out
+
+
+def test_upgrade_reexecutes_policy_when_latest_execution_failed_on_host(nodeman_v3, nodemgr):
+    # 策略刚被刷新，最近一次执行在 101 上失败：主机上已有的同名子配置可能还是旧内容
+    _policy(BkCollectorDeployScene.APM_PLATFORM, "platform", 1, last_workflow_id="dp-latest", host_ids=[101])
+    nodemgr.workflows["wf-latest"] = {
+        "workflow_id": "wf-latest",
+        "status": "partial_failed",
+        "operations": [
+            {
+                "plugin_deployment_info": {"bk_host_id": 101},
+                "latest_oper_inst_brief_data": {
+                    "life_cycle": {"state": "failed"},
+                    "latest_action_inst_brief_data": {"name": "sub_config"},
+                },
+            }
+        ],
+    }
+    nodemgr.workflows["dp-latest"] = {
+        "workflow_id": "dp-latest",
+        "status": "success",
+        "children": [{"type": "plugin", "workflow_id": "wf-latest"}],
+    }
+    nodemgr.v2[101] = "running"
+    nodemgr.v3[101] = "stopped"
+    nodemgr.configs[101] = {1}
+
+    out = _upgrade("--confirm")
+
+    # 停 V2 之前重新执行该策略并核对
+    assert [c.kwargs["deploy_policy_id"] for c in nodeman_v3["execute_deploy_policy"].call_args_list] == [1]
+    assert "1/1 sub configs already delivered, 1 need re-execution" in out
+    assert [step for step, _ in nodemgr.calls] == ["sub_config", "stop_v2", "start"]
+    assert nodemgr.v3 == {101: "running"}
+
+
+def test_upgrade_keeps_v2_until_updated_policy_executed(nodeman_v3, nodemgr):
+    from django.core.management import CommandError
+
+    # 策略在节点管理已更新但执行提交失败：上一轮执行成功、主机上的同名子配置都是旧内容
+    _policy(
+        BkCollectorDeployScene.APM_PLATFORM, "platform", 1, last_workflow_id="dp-old", host_ids=[101], fingerprint=""
+    )
+    nodemgr.workflows["wf-old"] = {
+        "workflow_id": "wf-old",
+        "status": "success",
+        "operations": [
+            {
+                "plugin_deployment_info": {"bk_host_id": 101},
+                "latest_oper_inst_brief_data": {
+                    "life_cycle": {"state": "success"},
+                    "latest_action_inst_brief_data": {"name": "sub_config"},
+                },
+            }
+        ],
+    }
+    nodemgr.workflows["dp-old"] = {
+        "workflow_id": "dp-old",
+        "status": "success",
+        "children": [{"type": "plugin", "workflow_id": "wf-old"}],
+    }
+    nodemgr.v2[101] = "running"
+    nodemgr.v3[101] = "stopped"
+    nodemgr.configs[101] = {1}
+
+    # 本轮重新执行仍提交失败：不停 V2
+    nodeman_v3["execute_deploy_policy"].side_effect = ValueError("boom")
+    with pytest.raises(CommandError):
+        _upgrade("--confirm")
+    assert [step for step, _ in nodemgr.calls] == []
+    assert nodemgr.v2 == {101: "running"}
+
+    # 重新执行成功并核对后才切换
+    nodeman_v3["execute_deploy_policy"].side_effect = nodemgr.execute_deploy_policy
+    out = _upgrade("--confirm")
+    assert "1/1 sub configs already delivered, 1 need re-execution" in out
+    assert [step for step, _ in nodemgr.calls] == ["sub_config", "stop_v2", "start"]
+    assert nodemgr.v3 == {101: "running"}
+
+
+def test_upgrade_warns_when_stop_v2_skipped_as_v2_not_running(nodeman_v3, nodemgr):
+    # GSE 上 V2 未运行时节点管理直接结束 stop_v2，未托管的遗留进程也会如此，需提示上机确认
+    _policy(BkCollectorDeployScene.APM_PLATFORM, "platform", 1, host_ids=[101])
+
+    out = _upgrade("--confirm")
+
+    assert nodemgr.v3 == {101: "running"}
+    assert "upgraded: V2 stopped, V3 started WARN: GSE reported V2 not running" in out
+
+
+def test_upgrade_keeps_recovery_info_when_interrupted_after_stop_v2(nodeman_v3, nodemgr):
+    from io import StringIO
+
+    from django.core.management import CommandError, call_command
+
+    _policy(BkCollectorDeployScene.APM_PLATFORM, "platform", 1, host_ids=[101, 102])
+    nodemgr.v2.update({101: "running", 102: "running"})
+    list_v2_processes = api.node_man_v3.list_v2_processes.side_effect
+
+    def list_v2_after_stop(**kwargs):
+        # stop_v2 成功后核对 V2 状态的查询持续失败
+        if any(step == "stop_v2" for step, _ in nodemgr.calls):
+            raise RuntimeError("502 Bad Gateway")
+        return list_v2_processes(**kwargs)
+
+    api.node_man_v3.list_v2_processes.side_effect = list_v2_after_stop
+    out = StringIO()
+    with mock.patch("apm.management.commands.upgrade_bk_collector_nodeman_v3.time.sleep"):
+        with pytest.raises(CommandError):
+            call_command(
+                "upgrade_bk_collector_nodeman_v3",
+                "--bk_tenant_id",
+                TENANT,
+                "--confirm",
+                "--host_batch_size",
+                "1",
+                stdout=out,
+                stderr=out,
+            )
+
+    # 不中断结果输出：标出断数主机、最后确认的步骤和任务 ID，后续批次不执行
+    output = out.getvalue()
+    assert nodemgr.v2 == {101: "stopped", 102: "running"}
+    assert "host=101" in output and "FAILED: V2 STOPPED BUT V3 NOT RUNNING, interrupted after stop_v2" in output
+    assert "[last confirmed: stop_v2; workflows: install_no_start=wf-1, stop_v2=wf-4]" in output
+    assert "not executed: previous host batch failed" in output
+
+
+def test_upgrade_reports_data_gap_when_v3_start_fails(nodeman_v3, nodemgr):
+    from io import StringIO
+
+    from django.core.management import CommandError, call_command
+
+    _policy(BkCollectorDeployScene.APM_PLATFORM, "platform", 1, host_ids=[101])
+    nodemgr.v2[101] = "running"
+    nodemgr.failures[("start", 101)] = "failed"
+
+    out = StringIO()
+    with pytest.raises(CommandError):
+        call_command("upgrade_bk_collector_nodeman_v3", "--bk_tenant_id", TENANT, "--confirm", stdout=out)
+    assert "FAILED: V2 STOPPED BUT V3 NOT RUNNING, start workflow" in out.getvalue()
+
+
+def test_upgrade_hosts_of_policies_without_v2_process_records(nodeman_v3, nodemgr):
+    """目标主机以监控策略为准，节点管理没有 V2 进程记录（数据未迁移）时照常升级"""
+    _policy(BkCollectorDeployScene.CUSTOM_REPORT, "2-1001", 1, host_ids=[101])
+
+    out = _upgrade("--confirm", "--bk_host_ids", "101")
+
+    assert nodemgr.calls == [("install", [101]), ("sub_config", [101]), ("stop_v2", [101]), ("start", [101])]
+    assert nodemgr.v2 == {}
+    assert nodemgr.v3 == {101: "running"}
+    assert "upgraded: V2 stopped, V3 started" in out
+
+
+def test_command_refresh_runs_scenes_of_each_tenant(nodeman_v3, nodemgr, refresh_entries):
+    _upgrade("--refresh", "--confirm", tenant=None)
+
+    refresh_entries["list_tenant"].assert_called_once()
+    refresh_entries["platform"].assert_called_once_with(TENANT)
+    refresh_entries["custom_report"].assert_called_once_with(bk_tenant_id=TENANT, deploy_targets=("node_man",))
+    refresh_entries["ping_server"].assert_called_once_with("bk-collector", bk_tenant_id=TENANT)
+
+
+def test_command_refuses_when_v3_disabled(nodeman_v3):
+    from django.core.management import CommandError, call_command
+
+    with override_settings(ENABLE_BK_COLLECTOR_NODEMAN_V3=False), pytest.raises(CommandError):
+        call_command("upgrade_bk_collector_nodeman_v3", "--refresh", "--confirm")
+    nodeman_v3["execute_deploy_policy"].assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--batch_size", "-1"],
+        ["--host_batch_size", "-1"],
+        ["--timeout", "0"],
+        ["--bk_host_ids", "101"],
+        ["--bk_host_ids", "a"],
+    ],
+)
+def test_command_rejects_invalid_args(nodeman_v3, args):
+    from django.core.management import CommandError, call_command
+
+    with pytest.raises(CommandError):
+        call_command("upgrade_bk_collector_nodeman_v3", *args)
+    nodeman_v3["execute_deploy_policy"].assert_not_called()
+
+
+def test_command_refresh_ping_server_only_touches_given_tenant(nodeman_v3, nodemgr):
+    """指定租户 A 刷新 PingServer 时，不能创建、更新或撤回租户 B 的策略"""
+    from api.cmdb.define import Host
+    from metadata.task.ping_server import refresh_ping_conf
+
+    def host(bk_host_id, bk_biz_id, ip):
+        return Host({"bk_host_id": bk_host_id, "bk_biz_id": bk_biz_id, "bk_cloud_id": 0, "bk_host_innerip": ip})
+
+    tenant_hosts = {"tenant_a": [host(1, 2, "127.0.0.1")], "tenant_b": [host(2, 3, "127.0.0.2")]}
+    # 租户 B 已有一条策略，刷新 A 时不能被改动
+    tenant_b_policy = BkCollectorDeployPolicy.objects.create(
+        bk_tenant_id="tenant_b",
+        scene=BkCollectorDeployScene.PING_SERVER,
+        resource_key="biz3-cloud0-host2",
+        policy_name="bkmonitor-collector-ping_server-biz3-cloud0-host2",
+        deploy_policy_id=88,
+        last_workflow_id="wf-b",
+    )
+
+    def refresh_by_cloud(bk_tenant_id, bk_cloud_id, plugin_name, target_ips):
+        # 模拟按云区域下发：为传入租户写一条策略
+        BkCollectorDeployPolicy.objects.update_or_create(
+            bk_tenant_id=bk_tenant_id,
+            scene=BkCollectorDeployScene.PING_SERVER,
+            resource_key=f"cloud{bk_cloud_id}-{bk_tenant_id}",
+            defaults={"policy_name": f"ping-{bk_tenant_id}", "deploy_policy_id": 99, "last_workflow_id": "wf-new"},
+        )
+
+    with (
+        override_settings(ENABLE_PING_ALARM=True),
+        mock.patch.object(
+            api.bk_login, "list_tenant", return_value=[{"id": "tenant_a"}, {"id": "tenant_b"}]
+        ) as list_tenant,
+        mock.patch.object(PlatformConfig, "refresh"),
+        mock.patch.object(CustomReportSubscription, "refresh_collector_custom_conf"),
+        mock.patch(
+            "alarm_backends.core.cache.cmdb.host.HostManager.all",
+            side_effect=lambda bk_tenant_id: tenant_hosts[bk_tenant_id],
+        ) as all_hosts,
+        mock.patch("metadata.task.ping_server._refresh_ping_conf_by_cloud_id", side_effect=refresh_by_cloud),
+    ):
+        _upgrade("--refresh", "--confirm", tenant="tenant_a")
+
+        list_tenant.assert_not_called()
+        assert [c.kwargs["bk_tenant_id"] for c in all_hosts.call_args_list] == ["tenant_a"]
+        assert set(BkCollectorDeployPolicy.objects.values_list("bk_tenant_id", flat=True)) == {"tenant_a", "tenant_b"}
+        assert BkCollectorDeployPolicy.objects.filter(bk_tenant_id="tenant_b").count() == 1
+        tenant_b_policy.refresh_from_db()
+        assert tenant_b_policy.last_workflow_id == "wf-b"
+        nodeman_v3["execute_deploy_policy"].assert_not_called()
+
+        # 定时任务不传租户，仍遍历全部租户
+        all_hosts.reset_mock()
+        refresh_ping_conf("bk-collector")
+        assert [c.kwargs["bk_tenant_id"] for c in all_hosts.call_args_list] == ["tenant_a", "tenant_b"]
+
+
+def test_command_batches_refresh_and_sub_config_executions(nodeman_v3, nodemgr, refresh_entries):
     for i in range(3):
-        _policy(BkCollectorDeployScene.APM_APPLICATION, f"2-app{i}", 10 + i, f"wf-{i}")
+        _policy(BkCollectorDeployScene.APM_APPLICATION, f"2-app{i}", 10 + i, f"wf-{i}", host_ids=[101])
+    nodemgr.v3[101] = "running"
 
     def refresh_platform(bk_tenant_id):
         # 刷新中新建策略的立即执行同样计入分批
@@ -605,16 +1093,8 @@ def test_command_batches_refresh_and_final_executions(nodeman_v3, refresh_entrie
     refresh_entries["platform"].side_effect = refresh_platform
 
     with mock.patch("metadata.models.bk_collector.time.sleep") as sleep:
-        call_command("execute_bk_collector_deploy_policies", "--refresh", "--batch_size", "2", "--batch_interval", "3")
+        _upgrade("--refresh", "--confirm", "--batch_size", "2", "--batch_interval", "3")
 
-    # 刷新中新建 1 条 + 补执行未变化的 3 条，共 4 次执行分 2 批
-    assert nodeman_v3["execute_deploy_policy"].call_count == 4
-    assert sleep.call_args_list == [mock.call(3)]
-
-
-def test_command_rejects_negative_batch_args(nodeman_v3):
-    from django.core.management import CommandError, call_command
-
-    with pytest.raises(CommandError):
-        call_command("execute_bk_collector_deploy_policies", "--batch_size", "-1")
-    nodeman_v3["execute_deploy_policy"].assert_not_called()
+    # 刷新中新建 1 条 + 补齐 101 子配置执行覆盖它的 4 条，共 5 次执行分 3 批
+    assert nodeman_v3["execute_deploy_policy"].call_count == 5
+    assert sleep.call_args_list == [mock.call(3), mock.call(3)]

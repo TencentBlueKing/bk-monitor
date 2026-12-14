@@ -99,5 +99,8 @@
   },
   "engines": {
     "node": "^24.22.2"
+  },
+  "dependencies": {
+    "@blueking/rum-web": "0.1.11"
   }
 }

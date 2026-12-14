@@ -20,6 +20,7 @@ from django.db.models import Count, Q
 from django.utils import timezone
 
 from alarm_backends.core.lock.service_lock import share_lock
+from api.unify_query.query_user import backend_query_batch
 from bkmonitor.models import (
     BCSBase,
     BCSCluster,
@@ -650,6 +651,7 @@ def sync_bcs_pod_monitor(bcs_cluster_id):
 
 
 @share_lock(ttl=3600, identify="bcs_sync_bcs_cluster_resource")
+@backend_query_batch()
 def sync_bcs_cluster_resource():
     """同步cluster的资源使用率 ."""
     cluster_models = BCSCluster.objects.all()
@@ -675,6 +677,7 @@ def sync_bcs_workload_resource():
 
 
 @share_lock(ttl=3600, identify="bcs_sync_bcs_service_resource")
+@backend_query_batch()
 def sync_bcs_service_resource():
     cluster_models = BCSCluster.objects.all()
     for cluster_model in cluster_models:
@@ -687,6 +690,7 @@ def sync_bcs_service_resource():
 
 
 @share_lock(ttl=3600, identify="bcs_sync_bcs_pod_resource")
+@backend_query_batch()
 def sync_bcs_pod_resource():
     cluster_models = BCSCluster.objects.all()
     for cluster_model in cluster_models:
@@ -699,6 +703,7 @@ def sync_bcs_pod_resource():
 
 
 @share_lock(ttl=3600, identify="bcs_sync_bcs_container_resource")
+@backend_query_batch()
 def sync_bcs_container_resource():
     cluster_models = BCSCluster.objects.all()
     for cluster_model in cluster_models:
@@ -711,6 +716,7 @@ def sync_bcs_container_resource():
 
 
 @share_lock(ttl=3600, identify="bcs_sync_bcs_node_resource")
+@backend_query_batch()
 def sync_bcs_node_resource():
     cluster_models = BCSCluster.objects.all()
     for cluster_model in cluster_models:
@@ -723,6 +729,7 @@ def sync_bcs_node_resource():
 
 
 @share_lock(ttl=3600, identify="bcs_sync_bcs_service_monitor_resource")
+@backend_query_batch()
 def sync_bcs_service_monitor_resource():
     cluster_models = BCSCluster.objects.all()
     for cluster_model in cluster_models:
@@ -735,6 +742,7 @@ def sync_bcs_service_monitor_resource():
 
 
 @share_lock(ttl=3600, identify="bcs_sync_bcs_pod_monitor_resource")
+@backend_query_batch()
 def sync_bcs_pod_monitor_resource():
     cluster_models = BCSCluster.objects.all()
     for cluster_model in cluster_models:

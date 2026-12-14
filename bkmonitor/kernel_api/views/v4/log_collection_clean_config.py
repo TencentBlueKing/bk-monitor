@@ -2,7 +2,10 @@
 
 from bkmonitor.iam import ActionEnum
 from core.drf_resource.viewsets import ResourceRoute, ResourceViewSet
-from kernel_api.resource.log_collection_clean_config import UpdateLogCollectorCleanConfigResource
+from kernel_api.resource.log_collection_clean_config import (
+    UpdateLogCollectorCleanConfigResource,
+    UpdateLogCollectorStorageResource,
+)
 from kernel_api.views.v4.log_collection_permissions import CanonicalBusinessActionPermission
 
 
@@ -12,4 +15,5 @@ class LogCollectionCleanConfigViewSet(ResourceViewSet):
 
     resource_routes = [
         ResourceRoute("POST", UpdateLogCollectorCleanConfigResource, endpoint="update_clean_config"),
+        ResourceRoute("POST", UpdateLogCollectorStorageResource, endpoint="update_storage"),
     ]

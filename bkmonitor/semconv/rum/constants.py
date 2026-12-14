@@ -300,12 +300,94 @@ class BlankScreenReason(CachedEnum):
 
     EMPTY_VIEWPORT = "empty_viewport"
     MISSING_ROOT = "missing_root"
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+    ACTIVITY_TIMEOUT = "activity_timeout"
 
     @cached_property
     def label(self) -> str:
         return {
             self.EMPTY_VIEWPORT: _("空白视口"),
             self.MISSING_ROOT: _("根元素缺失"),
+            self.INSUFFICIENT_EVIDENCE: _("有效采样不足"),
+            self.ACTIVITY_TIMEOUT: _("页面活动等待超时"),
+        }.get(self, self.value)
+
+    @classmethod
+    def choices(cls) -> list[tuple[str, str]]:
+        return [(member.value, member.label) for member in cls]
+
+
+class BlankScreenPhase(CachedEnum):
+    """白屏记录阶段"""
+
+    DETECTED = "detected"
+    RECOVERED = "recovered"
+    OBSERVATION = "observation"
+
+    @cached_property
+    def label(self) -> str:
+        return {
+            self.DETECTED: _("确认白屏"),
+            self.RECOVERED: _("已恢复"),
+            self.OBSERVATION: _("观测"),
+        }.get(self, self.value)
+
+    @classmethod
+    def choices(cls) -> list[tuple[str, str]]:
+        return [(member.value, member.label) for member in cls]
+
+
+class CspDisposition(CachedEnum):
+    """CSP 处置方式"""
+
+    ENFORCE = "enforce"
+    REPORT = "report"
+
+    @cached_property
+    def label(self) -> str:
+        return {
+            self.ENFORCE: _("拦截"),
+            self.REPORT: _("仅报告"),
+        }.get(self, self.value)
+
+    @classmethod
+    def choices(cls) -> list[tuple[str, str]]:
+        return [(member.value, member.label) for member in cls]
+
+
+class WebSocketPhase(CachedEnum):
+    """WebSocket 连接阶段"""
+
+    CONNECT = "connect"
+    OPEN = "open"
+    ERROR = "error"
+    CLOSE = "close"
+
+    @cached_property
+    def label(self) -> str:
+        return {
+            self.CONNECT: _("发起连接"),
+            self.OPEN: _("连接成功"),
+            self.ERROR: _("发生错误"),
+            self.CLOSE: _("连接关闭"),
+        }.get(self, self.value)
+
+    @classmethod
+    def choices(cls) -> list[tuple[str, str]]:
+        return [(member.value, member.label) for member in cls]
+
+
+class WebSocketErrorPhase(CachedEnum):
+    """WebSocket 出错阶段"""
+
+    CONNECT = "connect"
+    RUNTIME = "runtime"
+
+    @cached_property
+    def label(self) -> str:
+        return {
+            self.CONNECT: _("建立连接时"),
+            self.RUNTIME: _("连接建立后"),
         }.get(self, self.value)
 
     @classmethod

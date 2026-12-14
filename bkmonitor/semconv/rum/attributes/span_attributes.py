@@ -11,7 +11,7 @@ specific language governing permissions and limitations under the License.
 from django.utils.translation import gettext_lazy as _
 
 from semconv.constants import FieldDisplayType, FieldUnit, SpanKind
-from semconv.rum import composite
+from semconv.rum import composite, hover
 from semconv.rum.field import FieldSpec
 
 # ── Span 根级字段 ──────────────────────────────────────────────────────────────
@@ -31,7 +31,9 @@ SPAN_NAME = FieldSpec(
 )
 SPAN_ID = FieldSpec(field_name="span_id", field_alias="Span ID")
 PARENT_SPAN_ID = FieldSpec(field_name="parent_span_id", field_alias=_("父 Span ID"))
-KIND = FieldSpec(field_name="kind", field_alias=_("调用类型"), option_values=SpanKind)
+KIND = FieldSpec(
+    field_name="kind", field_alias=_("调用类型"), option_values=SpanKind, extra_config={"hover": hover.SPAN_KIND}
+)
 
 # 时间字段
 START_TIME = FieldSpec(

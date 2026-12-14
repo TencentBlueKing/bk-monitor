@@ -509,6 +509,7 @@ class SearchHostMetricResource(ApiAuthResource):
         end_time: int = None,
         fail_on_incomplete: bool = False,
         push_host_target: bool = True,
+        check_nodeman: bool = True,
     ):
         """
         获取Agent状态
@@ -520,6 +521,7 @@ class SearchHostMetricResource(ApiAuthResource):
             end_time=end_time,
             fail_on_incomplete=fail_on_incomplete,
             push_host_target=push_host_target,
+            check_nodeman=check_nodeman,
         )
         for bk_host_id, status in agent_statuses.items():
             if bk_host_id not in data:

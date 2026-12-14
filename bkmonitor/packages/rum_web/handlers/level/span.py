@@ -13,15 +13,15 @@ from typing import Any
 from django.utils.translation import gettext_lazy as _
 from rest_framework.exceptions import ValidationError
 
-from bkmonitor.data_source.utils import types
-from bkmonitor.data_source.utils.apm import FilterOperator, TraceDatasourceTarget
 from bkmonitor.data_source.format import flatten_dict_data
-from semconv.rum.constants import SPAN_TYPE_COMMON_DISPLAY_FIELDS, RumSpanType, ViewPhase
-from rum_web.handlers.level.base import BaseRumLevelHandler
-from rum_web.handlers.query.span import SpanQuery
+from bkmonitor.data_source.utils.apm import TraceDatasourceTarget
+from rum_web.handlers.builder.lifecycle import view_time_range
 from rum_web.handlers.builder.timeline import build as build_timeline
 from rum_web.handlers.builder.timeline import summary as build_timeline_summary
-from rum_web.handlers.builder.utils import get_safe_number
+from rum_web.handlers.level.base import BaseRumLevelHandler
+from rum_web.handlers.query.base import equal_filter
+from rum_web.handlers.query.span import SpanQuery
+from semconv.rum.constants import SPAN_TYPE_COMMON_DISPLAY_FIELDS, RumSpanType
 
 
 class SpanLevelHandler(BaseRumLevelHandler):
@@ -63,36 +63,15 @@ class SpanLevelHandler(BaseRumLevelHandler):
         return config
 
     def timeline(self, session_id: str | None = None, view_id: str | None = None) -> dict[str, Any]:
-        """查询会话或单个 View 的时间线，单次最多读取 10000 条原始 Span，不分页。"""
+        """查询会话或单个 View 的时间线，最多用 10000 条 Span 组装结果。"""
         record_id = session_id or view_id
         if not record_id:
             raise ValidationError(_("session_id 和 view_id 至少提供一个"))
 
-        filters: list[types.Filter] = [
-            {
-                "key": "attributes.session.id" if session_id else "attributes.view.id",
-                "value": [record_id],
-                "operator": FilterOperator.EQUAL,
-            }
-        ]
-        if view_id:
-            filters.append(
-                {
-                    "key": "attributes.span_type",
-                    "value": [RumSpanType.SESSION.value],
-                    "operator": FilterOperator.NOT_EQUAL,
-                }
-            )
-        spans = self.query.query_list(
-            start_time=None,
-            end_time=None,
-            offset=0,
-            limit=10000,
-            filters=filters,
-            sort=["start_time", "span_id"],
-        )
+        scope_field = "attributes.session.id" if session_id else "attributes.view.id"
+        spans = self.query.query_timeline([equal_filter(scope_field, [record_id])], include_session=not view_id)
         if not spans:
-            raise ValidationError(_("{} = {} 记录不存在").format(filters[0]["key"], record_id))
+            raise ValidationError(_("{} = {} 记录不存在").format(scope_field, record_id))
         timeline = build_timeline(spans)
         if view_id:
             timeline["start_time"], timeline["end_time"] = self._view_time_range(spans)
@@ -100,20 +79,11 @@ class SpanLevelHandler(BaseRumLevelHandler):
         return timeline
 
     @staticmethod
-    def _view_time_range(spans: list[dict[str, Any]]) -> tuple[int | None, int | None]:
-        """开始取最早导航时间（ms → us），结束取结束快照的最晚退出时间。"""
-        start_times: list[int | float] = []
-        end_times: list[int | float] = []
-        for span in spans:
-            view = flatten_dict_data(span)
-            if view.get("attributes.span_type") != RumSpanType.VIEW.value:
-                continue
-            if (started_at := get_safe_number(view.get("attributes.view.started_at"), None)) is not None:
-                start_times.append(started_at)
-            if view.get("attributes.view.phase") == ViewPhase.END.value:
-                if (end_time := get_safe_number(view.get("end_time"), None)) is not None:
-                    end_times.append(end_time)
-        return (
-            int(min(start_times) * 1000) if start_times else None,
-            int(max(end_times)) if end_times else None,
-        )
+    def _view_time_range(spans: list[dict[str, Any]]) -> tuple[int | float | None, int | float | None]:
+        """开始取最早 View 快照的起点，结束取 end 快照的最晚终点。"""
+        views = [
+            view
+            for span in spans
+            if (view := flatten_dict_data(span)).get("attributes.span_type") == RumSpanType.VIEW.value
+        ]
+        return view_time_range(views)

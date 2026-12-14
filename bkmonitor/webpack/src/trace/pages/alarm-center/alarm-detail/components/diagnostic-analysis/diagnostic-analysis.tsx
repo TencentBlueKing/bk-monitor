@@ -23,121 +23,64 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { defineComponent, shallowRef, Teleport } from 'vue';
+import { defineComponent, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
 
+import { storeToRefs } from 'pinia';
 import { useI18n } from 'vue-i18n';
 
-import AiDiagnosticInfoCard from './ai-diagnostic-info-card';
-import AnalysisPanel from './analysis-panel';
-import { DiagnosticTypeEnum } from './constant';
+import { getAiWhale } from '@/components/ai-whale/handle';
+import { useAlarmCenterDetailStore } from '@/store/modules/alarm-center-detail';
+
+import type { AiWhaleDockHandle } from 'monitor-pc/components/ai-whale/types';
 
 import './diagnostic-analysis.scss';
+
+/** 小鲸选择侧边栏模式时在告警详情右侧的占位区域，全局唯一的 AI 小鲸停靠到这里 */
 export default defineComponent({
   name: 'DiagnosticAnalysis',
   emits: ['close'],
   setup(_, { emit }) {
     const { t } = useI18n();
-    /** 是否全部展开 */
-    const isAllExpand = shallowRef(true);
-    /** 是否固定 */
-    const isFixed = shallowRef(false);
+    const { alarmId, bizId } = storeToRefs(useAlarmCenterDetailStore());
+    const placeholderRef = shallowRef<HTMLElement>();
+    let dockHandle: AiWhaleDockHandle | null = null;
+    let disposed = false;
 
-    /** 分析面板 ref 映射 */
-    const analysisPanelRefs = shallowRef<Map<string, InstanceType<typeof AnalysisPanel>>>(new Map());
+    const undock = () => {
+      dockHandle?.undock();
+      dockHandle = null;
+    };
 
-    /**
-     * 设置 ref
-     * @param el 组件实例
-     * @param type 诊断类型
-     */
-    const setItemRef = (el: InstanceType<typeof AnalysisPanel> | null, type: string) => {
-      if (el) {
-        analysisPanelRefs.value.set(type, el);
-      } else {
-        analysisPanelRefs.value.delete(type);
+    const dock = async () => {
+      const whale = await getAiWhale().catch(() => null);
+      const el = placeholderRef.value;
+      if (disposed || !el || !whale) return;
+      // 详情关闭时告警信息会先被清空
+      if (!alarmId.value) {
+        undock();
+        return;
       }
+      // 切换告警时直接重新停靠，避免浮窗闪现
+      dockHandle = whale.dock({ el, alarmId: alarmId.value, bizId: bizId.value, onClose: () => emit('close') });
     };
 
-    const handleAllExpandChange = () => {
-      isAllExpand.value = !isAllExpand.value;
-      for (const item of analysisPanelRefs.value.values()) {
-        item?.toggleExpand(isAllExpand.value);
-      }
-    };
+    watch([alarmId, bizId], dock);
+    onMounted(dock);
+    onBeforeUnmount(() => {
+      disposed = true;
+      undock();
+    });
 
-    const handleFixedChange = () => {
-      isFixed.value = !isFixed.value;
-    };
-
-    const handleClosed = () => {
-      emit('close');
-    };
-
-    return {
-      t,
-      DiagnosticTypeEnum,
-      isAllExpand,
-      isFixed,
-      setItemRef,
-      handleAllExpandChange,
-      handleFixedChange,
-      handleClosed,
-    };
+    return { placeholderRef, t };
   },
   render() {
     return (
-      <Teleport
-        disabled={!this.isFixed}
-        to='body'
+      <section
+        ref='placeholderRef'
+        class='diagnostic-analysis-panel-comp'
       >
-        <div class={['diagnostic-analysis-panel-comp', { fixed: this.isFixed }]}>
-          <div class='diagnostic-analysis-wrapper'>
-            <div class='diagnostic-analysis-wrapper-header'>
-              <div class='title'>{this.t('诊断分析')}</div>
-              <div class='tool-btns'>
-                <i
-                  class={['icon-monitor', 'expand-icon', this.isAllExpand ? 'icon-zhankai-2' : 'icon-shouqi3']}
-                  v-bk-tooltips={{
-                    content: this.isAllExpand ? this.t('全部收起') : this.t('全部展开'),
-                  }}
-                  onClick={this.handleAllExpandChange}
-                />
-                <i
-                  class={['icon-monitor', 'fixed-icon', this.isFixed ? 'icon-a-pinnedtuding' : 'icon-a-pintuding']}
-                  v-bk-tooltips={{
-                    content: this.isFixed ? this.t('取消固定') : this.t('固定在界面上'),
-                  }}
-                  onClick={this.handleFixedChange}
-                />
-                <i
-                  class='icon-monitor icon-mc-close-copy close-icon'
-                  v-bk-tooltips={{
-                    content: this.t('关闭'),
-                  }}
-                  onClick={this.handleClosed}
-                />
-              </div>
-            </div>
-            <div class='diagnostic-analysis-wrapper-content'>
-              <AiDiagnosticInfoCard />
-
-              {[
-                this.DiagnosticTypeEnum.DIMENSION,
-                this.DiagnosticTypeEnum.LINK,
-                this.DiagnosticTypeEnum.LOG,
-                this.DiagnosticTypeEnum.EVENT,
-                this.DiagnosticTypeEnum.METRIC,
-              ].map(type => (
-                <AnalysisPanel
-                  key={type}
-                  ref={el => this.setItemRef(el as InstanceType<typeof AnalysisPanel>, type)}
-                  type={type}
-                />
-              ))}
-            </div>
-          </div>
-        </div>
-      </Teleport>
+        {this.t('加载中…')}
+      </section>
     );
   },
 });

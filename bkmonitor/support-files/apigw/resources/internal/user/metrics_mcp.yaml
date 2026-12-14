@@ -196,7 +196,7 @@ paths:
   /mcp/find_metrics/:
     post:
       operationId: find_metrics
-      description: 'Find time-series metrics visible to a business by keyword, result table or alert, and return PromQL names plus ready-to-run PromQL templates for execute_range_query. keyword fuzzy-matches metric name, alias, result table ID and data label; table_id lists metrics of one result table; alert_id returns the alert''s own metrics, related_tables, label_filters from alert dimensions, strategy_promqls for PromQL strategies and a suggested time_range (30 minutes before the alert begins until it ends, capped at 1 day). With alert_id plus keyword or table_id, the keyword/table decides the metrics and the alert only supplies label filters and time range. metric_type is inferred from the metric name suffix (_bucket histogram; _total/_count/_sum counter; others gauge). 按关键字、结果表或告警查找业务可见的时序指标，返回 PromQL 指标名和可直接交给 execute_range_query 的 PromQL 模板。keyword 模糊匹配指标名、别名、结果表 ID 和 data_label；table_id 列出某张结果表的指标；alert_id 返回告警自身的指标、related_tables、由告警维度得到的 label_filters、PromQL 策略的原始查询 strategy_promqls 和建议时间窗（告警开始前 30 分钟到结束，最长 1 天）。alert_id 同时带 keyword 或 table_id 时，由关键字或结果表决定指标，告警只提供标签过滤和时间窗。metric_type 按指标名后缀推断（_bucket 为直方图，_total/_count/_sum 为计数器，其余为瞬时值）。'
+      description: 'Find time-series metrics visible to a business by keyword, result table or alert, and return PromQL names plus ready-to-run PromQL templates for execute_range_query. When mode is omitted or "legacy", legacy fields (total, metrics, alert) remain unchanged. Set mode="diagnostic" for alert troubleshooting across three paths without active series probing: (1) alert_id only returns trigger_metrics, parsed strategy_promqls across all items, strict entities, non-triggering alert_object_metrics (builtin system/K8s + related table), related_tables, and full fault analysis_window split into <=24h segments; (2) alert_id + keyword (or keyword only) supports multi-term cross-field search (up to 4 terms, including description within bounded scan) plus traceable synonym expansion and emits entity PromQL only for entity-bound candidates; (3) table_id (with optional alert_id and/or keyword) strictly filters within that visible table and distinguishes unknown/inaccessible table, known empty table, and partial results. 按关键字、结果表或告警查找业务可见的时序指标，返回 PromQL 指标名和可直接交给 execute_range_query 的 PromQL 模板。省略 mode 或为 legacy 时保持旧返回契约不变；显式传 mode="diagnostic" 进入第一期告警排查只读目录模式（默认不做主动曲线探测），支持三条路径：(1) 仅传 alert_id 返回触发依据、全策略项 PromQL 解析、严格实体身份、不预给指标的同实体非触发候选 alert_object_metrics、关联表与 <=24h 故障窗分段；(2) 传 keyword 支持最多 4 词跨字段检索与可追溯同义扩展，仅对完整实体绑定的候选生成实体 PromQL；(3) 传 table_id（可叠加 alert_id 与 keyword）严格在当前空间可见表内过滤并区分未知表、空表和截断状态。'
       tags:
       - metrics_mcp
       requestBody:
@@ -212,10 +212,10 @@ paths:
                   description: Business ID 业务ID
                 keyword:
                   type: string
-                  description: 'Keyword such as kafka, cpu, bk_apm_count or a PromQL name like custom:table:metric. 关键字，例如 kafka、cpu、bk_apm_count，或 custom:表:指标 形式的 PromQL 名称。'
+                  description: 'Keyword such as kafka, "kafka lag", bk_apm_count or a PromQL name like custom:table:metric. In diagnostic mode supports up to 4 whitespace-separated terms across metric fields and descriptions. 关键字，例如 kafka、"kafka lag"、bk_apm_count，或 custom:表:指标 形式的 PromQL 名称。diagnostic 模式支持最多 4 个空格分词跨字段检索。'
                 table_id:
                   type: string
-                  description: 'Result table ID, e.g. system.cpu_summary or 2_bkapm_metric_demo.__default__; may come from alert.related_tables. 结果表 ID，例如 system.cpu_summary 或 2_bkapm_metric_demo.__default__；可取自 alert.related_tables。'
+                  description: 'Result table ID, e.g. system.cpu_summary or 2_bkapm_metric_demo.__default__; may come from alert.related_tables. When provided in diagnostic mode, filtering stays strictly within this table. 结果表 ID，例如 system.cpu_summary 或 2_bkapm_metric_demo.__default__；可取自 alert.related_tables。在 diagnostic 模式下即使同时传 alert_id 和 keyword 也严格限定在该表内过滤。'
                 alert_id:
                   type: string
                   description: Alert ID in this business. Requires alert query permission in addition to metric permission. 本业务下的告警 ID；除指标权限外还需要告警查看权限。
@@ -228,18 +228,43 @@ paths:
                     - custom
                     - bk_data
                     - bk_log_search
-                  description: 'Optional data sources: bk_monitor (collector/plugin/K8s), custom (custom report/APM), bk_data, bk_log_search. 可选数据源：bk_monitor（采集器、插件、K8s）、custom（自定义上报、APM）、bk_data、bk_log_search。'
+                  description: 'Optional data sources: bk_monitor (collector/plugin/K8s), custom (custom report/APM), bk_data, bk_log_search. Non-relaxable in diagnostic mode. 可选数据源：bk_monitor（采集器、插件、K8s）、custom（自定义上报、APM）、bk_data、bk_log_search。在 diagnostic 模式下不可放宽。'
                 page:
                   type: integer
                   minimum: 1
                   default: 1
-                  description: Page number, starts from 1. 页码，从 1 开始。
+                  description: Page number for legacy mode, starts from 1. legacy 模式页码，从 1 开始。
                 page_size:
                   type: integer
                   minimum: 1
                   maximum: 50
                   default: 20
-                  description: Items per page, at most 50. 每页条数，最多 50。
+                  description: Items per page for legacy mode, at most 50. legacy 模式每页条数，最多 50。
+                mode:
+                  type: string
+                  enum:
+                  - legacy
+                  - diagnostic
+                  default: legacy
+                  description: 'Query mode. Omit or use "legacy" for original contract; set "diagnostic" for alert entity metric diagnosis without active probing. 检索模式：省略或传 legacy 保持旧契约；传 diagnostic 进入告警实体指标诊断模式（默认无主动探测）。'
+                candidate_limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 20
+                  default: 5
+                  description: 'Diagnostic mode budget: maximum candidates returned per group (default 5, max 20). diagnostic 模式每组候选上限（默认 5，最大 20）。'
+                include_all_templates:
+                  type: boolean
+                  default: false
+                  description: 'Diagnostic mode: false returns only the most relevant template per candidate; true returns all templates. diagnostic 模式：false 仅返回每项最相关的 1 条模板；true 返回全部模板。'
+                window_page:
+                  type: integer
+                  minimum: 1
+                  default: 1
+                  description: 'Diagnostic mode: page number for <=24h fault analysis_window segments (page 1 prioritizes fault onset and latest segment). diagnostic 模式：<=24h 故障分析窗分段页码（第 1 页优先故障起点和最近时段）。'
+                entity_ref:
+                  type: string
+                  description: 'Diagnostic mode: explicit entity_ref chosen from entities[] when an alert has multiple candidate entities. diagnostic 模式：当告警存在多实体候选时，从 entities[] 选定的实体引用。'
         required: true
         description: ''
       x-bk-apigateway-resource:

@@ -17,8 +17,10 @@ import secrets
 import socket
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Barrier
 from types import ModuleType, SimpleNamespace as NS
 from unittest.mock import Mock
 
@@ -320,11 +322,35 @@ def test_mcp_resource_without_serializer_still_passes_through(validated_log_reso
     assert validated_log_resource.resource().validate_request_data(args) is args
 
 
+def test_registry_safe_loaders_preserve_catalog_and_all_tool_contracts(monkeypatch):
+    actual = registry.load_tool_registry()
+    monkeypatch.delattr(yaml, "CSafeLoader", raising=False)
+    fallback = registry.load_tool_registry()
+    assert actual.catalog_version == fallback.catalog_version
+    assert actual.list() == fallback.list()
+
+
+def test_concurrent_first_queries_share_one_registry_build(monkeypatch):
+    start = Barrier(4)
+    load = Mock(wraps=registry.load_tool_registry)
+    monkeypatch.setattr(registry, "load_tool_registry", load)
+
+    def query():
+        start.wait(timeout=10)
+        return registry.get_tool_registry()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(query) for _ in range(4)]
+        catalogs = [future.result(timeout=15) for future in futures]
+    assert all(catalog is catalogs[0] for catalog in catalogs)
+    load.assert_called_once_with(native_tools=registry.native_tool_names())
+
+
 def test_catalog_defaults_and_opt_in_change_version(monkeypatch):
     native = registry.get_tool_registry()
     tool = native.get("search_logs")
-    assert len(native) == 144
-    assert sum(bool(tool.native_permission) for tool in native.list()) == 136
+    assert len(native) == 148
+    assert sum(bool(tool.native_permission) for tool in native.list()) == 140
     assert native.get("llm_mcp_search_spans").native_permission["resource_type"] == "apm_application"
     assert {
         tool.name for tool in native.list() if not tool.permission_exempt and tool.category != "recording_rule"
@@ -410,7 +436,7 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
     )
     # Active profiling follows the Profiling page: business access for both queries and collection.
     add(registry.ACTIVE_PROFILING_TOOL_NAMES, "view_business_v2")
-    add(("get_dashboard_tree_list",), "view_dashboard_v2")
+    add(("get_dashboard_tree_list", "get_dashboard_variable_value"), "view_dashboard_v2")
     add(
         ("get_dashboard_detail_by_uid",),
         "view_single_dashboard",
@@ -432,9 +458,11 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
     add(
         (
             "list_log_collectors",
+            "find_log_collectors",
             "get_log_collector",
             "get_log_index_set",
             "list_third_party_es_clusters",
+            "list_log_storage_clusters",
             "list_result_tables",
             "list_log_index_set_groups",
         ),
@@ -468,6 +496,7 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
     add(
         (
             "update_log_collector_clean_config",
+            "update_log_collector_storage",
             "fast_create_log_collector",
             "create_custom_report",
             "create_bkdata_index_set",
@@ -1098,8 +1127,9 @@ def test_bkbase_result_table_fails_closed_when_metadata_is_unavailable(bkbase_ta
     from requests.exceptions import Timeout
 
     bkbase_table_lookup.get_table.side_effect = Timeout
-    with pytest.raises(auth.AuthorizationUnavailable, match="metadata is unavailable"):
+    with pytest.raises(auth.AuthorizationUnavailable, match="metadata is unavailable") as error:
         bkbase_table_lookup.validate(2, "2_synthetic")
+    assert error.value.get_codes() == "bkbase_metadata_unavailable"
 
 
 def test_apm_and_dashboard_resources_are_resolved_inside_the_requested_business(monkeypatch):
@@ -3568,6 +3598,7 @@ def direct_gateway(monkeypatch, request_factory, native_http, io):
             auth=NS(authenticate=lambda **kw: user),
             is_match_api_token=ordinary,
             get_admin_username=lambda *a: "admin",
+            get_backend_username=lambda **kw: "admin",
             **common,
         )
         middleware = NS(
@@ -3951,10 +3982,11 @@ def test_profile_export_personal_token_uses_the_configured_permissions(
         io.dispatch.assert_not_called()
 
 
-def test_direct_legacy_checks_additional_actions(monkeypatch, direct_gateway, io):
+@pytest.mark.parametrize("tool_name", ["list_log_collectors", "find_log_collectors"])
+def test_direct_legacy_checks_additional_actions(monkeypatch, direct_gateway, io, tool_name):
     monkeypatch.setattr(settings, "MCP_NATIVE_PERMISSION_TOOLS", [])
     io.monitor.iam_client.is_allowed.side_effect = lambda query: query.action.id == "using_log_collection_mcp"
-    response, _, permission, _ = direct_gateway("list_log_collectors", {"bk_biz_id": "2"})
+    response, _, permission, _ = direct_gateway(tool_name, {"bk_biz_id": "2", "keyword": "demo"})
     assert response.status_code == 403
     assert [c.args[1] for c in permission.is_allowed_by_biz.call_args_list] == [
         "using_log_collection_mcp",
@@ -4136,6 +4168,7 @@ MIGRATED_READ_ARGS = {
     "search_spaces": {"space_name": "demo"},
     "get_dashboard_tree_list": {"bk_biz_id": "2"},
     "get_dashboard_detail_by_uid": {"bk_biz_id": "2", "dashboard_uid": "dash-1"},
+    "get_dashboard_variable_value": {"bk_biz_id": "2", "type": "collect", "scenario": "os", "params": {}},
     "list_apm_services": {"bk_biz_id": "2", "app_name": "demo"},
     "calculate_by_range": {
         "bk_biz_id": "2",
@@ -4390,6 +4423,7 @@ def test_mcp_read_viewset_registers_only_the_shared_read_resources():
         ListSpacesResource="spaces",
         GetDirectoryTree="dashboard-tree",
         GetDashboardDetail="dashboard-detail",
+        GetDashboardVariableValueResource="dashboard-variable",
         ServiceListResource="apm-services",
         CalculateByRangeResource="apm-calculation",
         LLMListTracesResource="llm-traces",
@@ -4406,6 +4440,7 @@ def test_mcp_read_viewset_registers_only_the_shared_read_resources():
         "spaces",
         "dashboard-tree",
         "dashboard-detail",
+        "dashboard-variable",
         "apm-services",
         "apm-calculation",
         "llm-traces",
@@ -4512,8 +4547,13 @@ def test_mcp_read_routes_resolve_through_real_drf_router():
         ListSpacesResource=Resource,
         GetDirectoryTree=Resource,
         GetDashboardDetail=Resource,
+        GetDashboardVariableValueResource=Resource,
         ServiceListResource=Resource,
         CalculateByRangeResource=Resource,
+        LLMListTracesResource=Resource,
+        LLMListFlowsResource=Resource,
+        LLMListSpansResource=Resource,
+        LLMCalculateByRangeResource=Resource,
     )
     endpoint.generate_endpoint()
     basename = source_method(

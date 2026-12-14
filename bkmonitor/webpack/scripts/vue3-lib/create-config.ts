@@ -76,11 +76,16 @@ import type { Plugin as PostcssPlugin } from 'postcss';
 import type { UserConfig, Plugin as VitePlugin } from 'vite';
 
 const traceDir = resolve(__dirname, '../../src/trace');
+/**
+ * trace 使用的 bkui-vue。chat-x 等依赖引用的 bkui-vue（含 `bkui-vue/dist/index.esm.js` 整包入口）
+ * 统一指向这里，保证产物里只有一份 bkui-vue，运行时前缀配置才能对所有组件生效。
+ */
+const traceBkuiDir = resolve(traceDir, 'node_modules/bkui-vue');
 
 /** 单个发布包的差异项，其余构建选项由本工厂统一给出 */
 interface Vue3LibOptions {
-  /** 库入口源文件绝对路径 */
-  entry: string;
+  /** 库入口源文件绝对路径；传对象时按键名输出多个入口（需包含 index） */
+  entry: Record<string, string> | string;
   /** 产物目录绝对路径（JS / CSS / chunk） */
   outputDir: string;
   /**
@@ -139,6 +144,8 @@ export function createVue3LibConfig({
         { find: '@store', replacement: resolve(traceDir, 'store') },
         { find: '@', replacement: traceDir },
         { find: 'trace', replacement: traceDir },
+        { find: /^bkui-vue(?:\/dist\/index\.esm\.js)?$/, replacement: resolve(traceBkuiDir, 'lib/index.js') },
+        { find: /^bkui-vue\//, replacement: `${traceBkuiDir}/` },
         /**
          * 精确匹配裸 `vue`（不影响 `vue-router` / `vue-i18n` 等），连同内联依赖（bkui-vue、tdesign 等）
          * 一起改为从 VUE_RUNTIME_PACKAGE 取运行时，保证产物里只有一个 Vue3 实例来源。
@@ -204,7 +211,7 @@ export function createVue3LibConfig({
          * 无后缀子路径也带扩展名，会整包报错。`.js` 在未声明 `"type":"module"` 的目录下按
          * javascript/auto 处理，与主站其它 TS 入口一致。
          */
-        fileName: () => 'index.js',
+        fileName: (_format, entryName) => (typeof entry === 'string' ? 'index.js' : `${entryName}.js`),
         cssFileName: 'index',
         formats: ['es'],
       },

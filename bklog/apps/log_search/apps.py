@@ -27,7 +27,7 @@ from django.contrib.auth.signals import user_logged_in
 from django.db.models.signals import post_migrate
 
 from apps.iam.model_sync import migrate_iam_models
-from apps.utils.local import activate_request, single_tenant_backend_username
+from apps.utils.local import single_tenant_backend_username, temporary_request
 from apps.utils.log import logger
 from apps.utils.thread import generate_request
 
@@ -92,7 +92,6 @@ class ApiConfig(AppConfig):
         is_deploy_monitor = False
         is_deploy_bkdata = False
         if settings.IS_K8S_DEPLOY_MODE:
-            activate_request(generate_request())
             from apps.api import BKPAASApi
 
             uni_apps_query_by_id_part_params = {"format": "bk_std_json", "include_deploy_info": True}
@@ -110,15 +109,16 @@ class ApiConfig(AppConfig):
                 return deploy_info.get("prod", {}).get("deployed", False)
 
             try:
-                result = BKPAASApi.uni_apps_query_by_id(
-                    {"id": settings.SAAS_MONITOR, **uni_apps_query_by_id_part_params}
-                )
-                is_deploy_monitor = uni_apps_is_exist(result)
+                with temporary_request(generate_request()):
+                    result = BKPAASApi.uni_apps_query_by_id(
+                        {"id": settings.SAAS_MONITOR, **uni_apps_query_by_id_part_params}
+                    )
+                    is_deploy_monitor = uni_apps_is_exist(result)
 
-                result = BKPAASApi.uni_apps_query_by_id(
-                    {"id": settings.SAAS_BKDATA, **uni_apps_query_by_id_part_params}
-                )
-                is_deploy_bkdata = uni_apps_is_exist(result)
+                    result = BKPAASApi.uni_apps_query_by_id(
+                        {"id": settings.SAAS_BKDATA, **uni_apps_query_by_id_part_params}
+                    )
+                    is_deploy_bkdata = uni_apps_is_exist(result)
             except Exception as e:  # pylint: disable=broad-except
                 # 忽略这个API请求的错误, 避免错误导致整个APP启动失败
                 # 错误情况下，记录下日志，同时认为对应的APP未部署

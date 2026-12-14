@@ -390,7 +390,7 @@
                     >
                       <terminal-instance
                         :animation="false"
-                        :consoles="handleConsolesData(item.data)"
+                        :consoles="item.data"
                       />
                     </div>
                   </li>
@@ -479,7 +479,6 @@ import { deepClone } from 'monitor-common/utils/utils';
 
 import VerifyInput from '../../../../components/verify-input/verify-input.vue';
 import formLabelMixin from '../../../../mixins/formLabelMixin';
-import { transformJobUrl } from '../../../../utils/index';
 import MetricDimensionDialog from '../../components/metric-dimension-dialog';
 import TerminalInstance from '../terminal-instance/terminal-instance';
 import ImportFile from './components/import-file';
@@ -1457,15 +1456,6 @@ export default {
     handleImportError(msg, item) {
       item.isError = !!msg;
       item.errorMessage = msg;
-    },
-    handleConsolesData(data) {
-      return data.map(item => {
-        const text = transformJobUrl(item.text);
-        return {
-          ...item,
-          text,
-        };
-      });
     },
     handleTagInput(item, key, val) {
       item.default[key] = val;

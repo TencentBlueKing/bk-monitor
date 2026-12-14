@@ -11,8 +11,14 @@ specific language governing permissions and limitations under the License.
 from functools import partial
 
 from bkmonitor.data_source.unify_query.builder import QueryConfigBuilder
+from bkmonitor.utils.thread_backend import ThreadPool
 from rum_web.constants import RumQueryMode
-from rum_web.handlers.builder.utils import select_latest_vitals
+from rum_web.handlers.builder.utils import (
+    VIEW_SNAPSHOT_PHASE_FIELD,
+    VIEW_SNAPSHOT_PHASE_ORDER,
+    select_latest_vitals,
+    view_snapshot_key,
+)
 from rum_web.handlers.query.fallback import BaseFallbackRumQuery, Record, Summaries, SummaryTasks
 from semconv.rum.constants import RumSpanType, ViewPhase, VitalMetric
 from semconv.rum.view import ViewSpec
@@ -23,10 +29,25 @@ class ViewQuery(BaseFallbackRumQuery):
     RECORD_ID_FIELD = "attributes.view.id"
     SPEC = ViewSpec
     ANALYSIS_PHASE = ViewPhase.START.value
-    SNAPSHOT_SORT = ("-attributes.view.version", "-end_time")
+    SNAPSHOT_DISPLAY_FIELDS = ("attributes.view.loading_time", "attributes.view.loading_type")
 
     def _add_summary_tasks(self, ids: list[str], q: QueryConfigBuilder, tasks: SummaryTasks) -> None:
         tasks.append(partial(self._query_vitals, ids, q))
+
+    def _query_snapshot(self, ids: list[str], q: QueryConfigBuilder) -> Summaries:
+        # 按阶段分别折叠，避免同时间的快照在合并前被丢弃。无阶段过滤的查询覆盖历史快照。
+        queries = [q]
+        queries.extend(q.filter(**{VIEW_SNAPSHOT_PHASE_FIELD: [phase]}) for phase in VIEW_SNAPSHOT_PHASE_ORDER)
+        latest: Summaries = {}
+        query_snapshot = partial(super()._query_snapshot, ids)
+        with ThreadPool(processes=len(queries)) as pool:
+            for summaries in pool.imap(query_snapshot, queries):
+                for record_id, summary in summaries.items():
+                    previous = latest.get(record_id)
+                    snapshot_key = view_snapshot_key(summary["snapshot"])
+                    if previous is None or snapshot_key > view_snapshot_key(previous["snapshot"]):
+                        latest[record_id] = summary
+        return latest
 
     def _query_vitals(self, ids: list[str], q: QueryConfigBuilder) -> Summaries:
         metrics: tuple[str, ...] = (

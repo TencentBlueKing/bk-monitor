@@ -161,8 +161,10 @@ class PreviewProcessesResource(Resource):
 
 
 class CheckPluginVersionResource(Resource):
-    """校验目标主机的插件是否满足主动 Profiling 的最低版本；只提示不拦截，返回结构与采集配置的
-    check_plugin_version 一致。节点管理查不到的主机不参与校验"""
+    """校验目标主机的插件是否满足主动 Profiling 的最低版本；只提示不拦截，plugin_version、invalid_host
+    与采集配置的 check_plugin_version 一致。节点管理查不到的主机不参与校验。
+    校验结论用 is_valid 而不是 result：Trace 的响应钩子把 Resource 返回值里的 result 当作请求成败，
+    版本不满足会被记成请求异常"""
 
     RequestSerializer = PluginVersionCheckRequestSerializer
 
@@ -182,7 +184,7 @@ class CheckPluginVersionResource(Resource):
                 invalid_host[plugin_name].append(
                     (host.get("inner_ip") or host.get("inner_ipv6") or "", host["bk_cloud_id"])
                 )
-        return {"result": not invalid_host, "plugin_version": PLUGIN_MIN_VERSION, "invalid_host": invalid_host}
+        return {"is_valid": not invalid_host, "plugin_version": PLUGIN_MIN_VERSION, "invalid_host": invalid_host}
 
 
 class ListTasksResource(Resource):

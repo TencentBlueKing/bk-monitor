@@ -82,7 +82,6 @@ from metadata.service.result_table_storage_status import (
     MIN_BATCH_TOTAL_TIMEOUT,
     ResultTableStorageStatusBatchService,
 )
-from metadata.task.bcs import refresh_dataid_resource
 from metadata.utils.bcs import get_bcs_dataids
 from metadata.utils.bkbase import sync_bkbase_result_table_meta
 from metadata.utils.data_link import get_record_rule_metrics_by_biz_id
@@ -2297,6 +2296,8 @@ class RegisterBCSClusterResource(Resource):
         bk_env = serializers.CharField(required=False, default="", label="配置来源标签")
 
     def perform_request(self, validated_request_data):
+        from metadata.task.bcs import refresh_dataid_resource
+
         # 注册集群
         cluster = BCSClusterInfo.register_cluster(**validated_request_data)
         cluster.init_resource()

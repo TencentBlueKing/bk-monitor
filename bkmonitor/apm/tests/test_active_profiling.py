@@ -68,7 +68,7 @@ def enable_apis(mocker):
         ]
     }
     mocks["apply_datasource"] = mocker.patch.object(ProfileDataSource, "apply_datasource")
-    mocks["refresh_consul"] = mocker.patch("apm.resources.refresh_active_profiling_consul_config.delay")
+    mocks["refresh_consul"] = mocker.patch("apm.task.tasks.refresh_active_profiling_consul_config.delay")
     return mocks
 
 

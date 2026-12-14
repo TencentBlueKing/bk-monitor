@@ -25,6 +25,19 @@ from tests.web.monitor.test_access_incident_processor import (
 
 
 class TestHostOwnershipDocument(SimpleTestCase):
+    def test_event_revision_round_trips_through_es_object_field(self):
+        incident = IncidentDocument(extra_info={NOTICE_SOURCE_KEY: BKFARA_NOTICE_SOURCE})
+        event = {
+            NOTICE_SOURCE_KEY: BKFARA_NOTICE_SOURCE,
+            "incident_info": {"extra_info": {ASSIGNEE_SOURCE_KEY: None}},
+            "event_id": "ownership-reset",
+            "aggregate_revision": 2,
+        }
+        self.assertFalse(AccessIncidentProcess.duplicate_host_ownership_event(event, incident))
+        AccessIncidentProcess.remember_host_ownership_event(event, incident)
+        self.assertEqual(incident.extra_info[HOST_OWNERSHIP_REVISION_KEY], 2)
+        self.assertTrue(AccessIncidentProcess.duplicate_host_ownership_event(event, incident))
+
     def test_snapshot_refresh_preserves_explicit_bkfara_host_owners(self):
         incident = IncidentDocument(
             assignees=["host-owner"],

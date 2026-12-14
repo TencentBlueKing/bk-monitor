@@ -35,6 +35,7 @@ logger = logging.getLogger("fta_action.run")
 
 # 单次出图渲染上限（秒），须远小于消息队列的 consumer 超时，否则卡住的渲染会拖死整个 worker
 RENDER_TIMEOUT = 30
+SCRIPT_JSON_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026"})
 
 
 async def render_html(html_file_path: str) -> bytes | None:
@@ -73,7 +74,7 @@ def get_chart_image(chart_data) -> str:
     try:
         template_path = os.path.join(settings.BASE_DIR, "alarm_backends", "templates", "image_exporter")
         template = get_template("image_exporter/graph.html")
-        html_string = template.render({"context": json.dumps(chart_data)})
+        html_string = template.render({"context": json.dumps(chart_data).translate(SCRIPT_JSON_ESCAPES)})
 
         # 将html写入临时文件，并使用浏览器渲染（Chrome/pyppeteer）
         with tempfile.NamedTemporaryFile(prefix="tmp_chart_image_", dir=template_path, suffix=".html") as f:

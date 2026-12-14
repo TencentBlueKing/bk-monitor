@@ -28,6 +28,7 @@ import { Component, Mixins, Watch } from 'vue-property-decorator';
 import bus from 'monitor-common/utils/event-bus';
 import draggable from 'vuedraggable';
 
+import aiWhale from '../../../../components/ai-whale/ai-whale-bridge';
 import UserConfigMixin from '../../../../mixins/userStoreConfig';
 import { HANDLE_MENU_CHANGE } from '../../../../pages/nav-tools';
 import { type IRouteConfigItem, GLOBAL_FEATURE_LIST } from '../../../../router/router-config';
@@ -230,7 +231,7 @@ export default class RecentFavoritesTab extends Mixins(UserConfigMixin) {
     }
     event.preventDefault();
     // 打开小鲸聊天框
-    aiWhaleStore.sendMessage(event.target.innerText);
+    aiWhale.sendMessage(event.target.innerText);
     event.target.innerText = '';
   }
 

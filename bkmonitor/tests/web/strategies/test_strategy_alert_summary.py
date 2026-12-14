@@ -10,11 +10,20 @@ specific language governing permissions and limitations under the License.
 
 from unittest import mock
 
+import pytest
+from django.core.cache import cache
 from elasticsearch_dsl import Search
 from elasticsearch_dsl.response import Response
 
 from bkmonitor.documents import AlertDocument
 from monitor_web.strategies.resources import GetStrategyAlertSummaryV2Resource, GetStrategyListV2Resource
+
+
+@pytest.fixture(autouse=True)
+def clear_alert_summary_cache():
+    cache.clear()
+    yield
+    cache.clear()
 
 
 def mock_alert_search(*pages):
@@ -37,22 +46,100 @@ def get_filters(request_body):
     return request_body["query"]["bool"]["filter"]
 
 
-def test_alert_summary_pushes_down_candidates_in_one_request():
-    patcher, requests = mock_alert_search({"buckets": [bucket(1, 3, 1), bucket(2, 2, 2)]})
+def test_alert_summary_caches_by_biz_and_filters_candidates():
+    patcher, requests = mock_alert_search({"buckets": [bucket(1, 3, 1), bucket(2, 2, 2), bucket(9, 5, 0)]})
     with patcher:
         summary = GetStrategyListV2Resource.get_alert_summary(2, [1, 2, 3])
+        # 修改返回值不得污染缓存
+        summary[1]["alert_count"] = 999
+        # 同业务下不同候选策略（模拟翻页/场景视图）直接命中缓存，不再请求 ES
+        second_summary = GetStrategyListV2Resource.get_alert_summary(2, [1, 9])
+        full_summary = GetStrategyListV2Resource.get_alert_summary(2)
 
     # 未屏蔽数 = 未恢复总数 - 已屏蔽数，is_shielded 为 false 或缺失的告警都计入未屏蔽
-    assert summary == {
+    assert second_summary == {
+        1: {"alert_count": 2, "shield_alert_count": 1},
+        9: {"alert_count": 5, "shield_alert_count": 0},
+    }
+    assert full_summary == {
         1: {"alert_count": 2, "shield_alert_count": 1},
         2: {"alert_count": 0, "shield_alert_count": 2},
+        9: {"alert_count": 5, "shield_alert_count": 0},
     }
     assert len(requests) == 1
     filters = get_filters(requests[0])
     assert {"term": {"event.bk_biz_id": 2}} in filters
     assert {"term": {"status": "ABNORMAL"}} in filters
-    assert [sorted(f["terms"]["strategy_id"]) for f in filters if "terms" in f] == [[1, 2, 3]]
+    assert all("terms" not in f for f in filters)
     assert requests[0]["aggs"]["strategy_id"]["aggs"]["shielded"] == {"filter": {"term": {"is_shielded": True}}}
+
+
+def test_alert_summary_pushes_down_candidates_when_biz_is_none():
+    patcher, requests = mock_alert_search(
+        {"buckets": [bucket(1, 3, 1), bucket(2, 2, 2)]},
+        {"buckets": [bucket(1, 3, 1)]},
+    )
+    with patcher:
+        first = GetStrategyListV2Resource.get_alert_summary(None, [1, 2, 3])
+        second = GetStrategyListV2Resource.get_alert_summary(None, [1])
+
+    assert first == {
+        1: {"alert_count": 2, "shield_alert_count": 1},
+        2: {"alert_count": 0, "shield_alert_count": 2},
+    }
+    assert second == {1: {"alert_count": 2, "shield_alert_count": 1}}
+    assert len(requests) == 2
+    filters = get_filters(requests[0])
+    assert {"term": {"status": "ABNORMAL"}} in filters
+    assert [sorted(f["terms"]["strategy_id"]) for f in filters if "terms" in f] == [[1, 2, 3]]
+
+
+def test_alert_summary_isolates_biz_cache_and_falls_back_on_cache_error():
+    patcher, requests = mock_alert_search(
+        {"buckets": [bucket(1, 3, 0)]},
+        {"buckets": [bucket(2, 4, 1)]},
+    )
+    with patcher:
+        biz2 = GetStrategyListV2Resource.get_alert_summary(2, [1, 2])
+        biz3 = GetStrategyListV2Resource.get_alert_summary(3, [1, 2])
+
+    assert biz2 == {1: {"alert_count": 3, "shield_alert_count": 0}}
+    assert biz3 == {2: {"alert_count": 3, "shield_alert_count": 1}}
+    assert len(requests) == 2
+
+    # 缓存读写异常时降级直查 ES，不影响返回结果
+    patcher2, requests2 = mock_alert_search({"buckets": [bucket(7, 2, 1)]})
+    with (
+        patcher2,
+        mock.patch("monitor_web.strategies.resources.v2.cache.get", side_effect=RuntimeError("redis down")),
+        mock.patch("monitor_web.strategies.resources.v2.cache.set", side_effect=RuntimeError("redis down")),
+    ):
+        degraded = GetStrategyListV2Resource.get_alert_summary(2, [7])
+
+    assert degraded == {7: {"alert_count": 1, "shield_alert_count": 1}}
+    assert len(requests2) == 1
+
+
+def test_alert_summary_uses_explicit_tenant_id_in_worker_thread():
+    patcher, requests = mock_alert_search({"buckets": [bucket(1, 4, 1)]})
+    with (
+        patcher,
+        mock.patch("monitor_web.strategies.resources.v2.get_request_tenant_id", return_value="tenant_a") as mock_tenant,
+    ):
+        req_thread_summary = GetStrategyListV2Resource.get_alert_summary(2, [1])
+
+    # 模拟线程池子线程无请求上下文：传入显式 bk_tenant_id 时直接命中请求线程写入的缓存，不再调用 get_request_tenant_id
+    with (
+        patcher,
+        mock.patch("monitor_web.strategies.resources.v2.get_request_tenant_id", return_value=None) as worker_tenant,
+    ):
+        worker_summary = GetStrategyListV2Resource.get_alert_summary(2, [1], bk_tenant_id="tenant_a")
+
+    assert req_thread_summary == {1: {"alert_count": 3, "shield_alert_count": 1}}
+    assert worker_summary == req_thread_summary
+    assert len(requests) == 1
+    assert mock_tenant.call_count == 1
+    worker_tenant.assert_not_called()
 
 
 def test_alert_summary_aggregates_by_biz_and_paginates_for_many_candidates():

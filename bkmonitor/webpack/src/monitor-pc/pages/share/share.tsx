@@ -30,6 +30,7 @@ import { Component as tsc } from 'vue-tsx-support';
 import { activated, deactivated, loadApp } from '@blueking/bk-weweb';
 import { getShareParams } from 'monitor-api/modules/share';
 import { ALARM_CENTER_DETAIL_ROUTE_NAME, getAlarmCenterDetailUrl } from 'monitor-common/utils/alarm-center-router';
+import { isBkHostId } from 'monitor-common/utils/host-monitor-url';
 
 import './share.scss';
 
@@ -90,9 +91,19 @@ export default class SharePage extends tsc<object> {
       // trace 处理
       const host = has_permission ? location.origin + location.pathname : data.weWebData.host;
       const path = !has_permission && process.env.NODE_ENV === 'production' ? `${location.pathname}trace/` : '';
-      if (data.name === ALARM_CENTER_DETAIL_ROUTE_NAME && data.params?.alarmId) {
-        // 告警详情：历史分享的 path 存的是路由模板（/trace/alarm-center/detail/:alarmId），
-        // 统一按命名路由 + params 还原实际路径，兼容新旧分享数据
+      if (data.name === 'host') {
+        const { id, ...params } = data.params || {};
+        const nodeId = String(id ?? '');
+        const query = { ...data.query };
+        if (isBkHostId(nodeId)) {
+          params.id = nodeId;
+        } else if (nodeId) {
+          // 拓扑节点放在 query，避免负数实例 ID 被识别为旧版 ip-云区域。
+          query.nodeId = nodeId;
+        }
+        const { route } = this.$router.resolve({ name: data.name, params, query });
+        url = `${host}${path}?bizId=${this.$store.getters.bizId}#${route.fullPath}`;
+      } else if (data.name === ALARM_CENTER_DETAIL_ROUTE_NAME && data.params?.alarmId) {
         const { route } = this.$router.resolve({
           name: data.name,
           params: data.params,

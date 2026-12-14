@@ -310,7 +310,14 @@ export default defineComponent({
      * @returns
      */
     const handleGetLogList = async () => {
-      if (recordData.loading || recordData.scrollLoading || recordError.value || recordData.lastLogOffset === recordData.offset || recordData.isEnd) return;
+      if (
+        recordData.loading ||
+        recordData.scrollLoading ||
+        recordError.value ||
+        recordData.lastLogOffset === recordData.offset ||
+        recordData.isEnd
+      )
+        return;
       const current = ++requestId;
       const offset = recordData.offset;
       if (recordData.list.length) recordData.scrollLoading = true;
@@ -404,7 +411,14 @@ export default defineComponent({
       noticeStatusDialogState.actionId = actionId;
     };
 
-    const openLink = (url: string) => {
+    const canOpenActionUrl = (url?: null | string) => {
+      if (!url || url === 'null') return false;
+      // 拦截 https://xxx/null 这类地址
+      return !url.includes('null');
+    };
+
+    const openLink = (url?: null | string) => {
+      if (!canOpenActionUrl(url)) return;
       window.open(url, '_blank');
     };
 
@@ -461,7 +475,8 @@ export default defineComponent({
     });
 
     return {
-      recordError, retryRecords,
+      recordError,
+      retryRecords,
       circulationFilter,
       checked,
       recordData,
@@ -470,6 +485,7 @@ export default defineComponent({
       handleGotoShieldStrategy,
       beforeCollapseChange,
       handleNoticeDetail,
+      canOpenActionUrl,
       openLink,
       handleCheckedChange,
       handleOperation,
@@ -562,10 +578,11 @@ export default defineComponent({
               </span>
             );
           } else {
+            const canOpen = this.canOpenActionUrl(item.url);
             link = (
               <span
-                class='can-click m0'
-                onClick={() => this.openLink(item.url)}
+                class={{ 'can-click': canOpen, m0: true }}
+                onClick={canOpen ? () => this.openLink(item.url) : undefined}
               >
                 {' '}
                 {textList[1]}{' '}
@@ -715,9 +732,20 @@ export default defineComponent({
           style={{ display: this.recordData.list.length && !this.recordError ? 'flex' : 'none' }}
           class='table-scroll-loading'
         >
-          <span>{this.recordData.isEnd ? this.$t('到底了') : this.recordData.scrollLoading ? this.$t('正加载更多内容…') : ''}</span>
+          <span>
+            {this.recordData.isEnd
+              ? this.$t('到底了')
+              : this.recordData.scrollLoading
+                ? this.$t('正加载更多内容…')
+                : ''}
+          </span>
         </div>
-        {this.recordError && <DetailLoadStatus error onRetry={this.retryRecords} />}
+        {this.recordError && (
+          <DetailLoadStatus
+            error
+            onRetry={this.retryRecords}
+          />
+        )}
         <NoticeStatusDialog
           actionId={this.noticeStatusDialogState.actionId}
           alarmBizId={this.detail.bk_biz_id}

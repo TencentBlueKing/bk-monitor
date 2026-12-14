@@ -671,35 +671,61 @@ class GetVariableValue(Resource):
 
         return [{"label": k, "value": v} for v, k in value_dict.items()]
 
-    def query_dimension(self, bk_biz_id: int, params: dict[str, Any]) -> list[dict[str, Any]]:
+    @classmethod
+    def resolve_dimension_target(cls, bk_biz_id: int, params: dict[str, Any]) -> dict[str, Any]:
         """
-        查询维度
+        解析维度查询的实际数据源、结果表、指标字段与维度字段，供应用与 MCP 权限校验共用。
         """
+        resolved_params = dict(params)
+        resolved_params["field"] = str(resolved_params.get("field", "")).replace("tags.", "")
+        normalized_source = resolved_params.get("data_source_label", "")
+        normalized_type = resolved_params.get("data_type_label", "")
+        if "data_source_label" in resolved_params and "data_type_label" in resolved_params:
+            if not normalized_type:
+                normalized_type = "time_series"
+            if normalized_source == "log":
+                normalized_source = "bk_log_search"
+
         # 1、如果指标与待查询维度相同，则返回空
-        if params["metric_field"] == params["field"]:
-            return []
+        if resolved_params["metric_field"] == resolved_params["field"]:
+            return {
+                "early_return": True,
+                "static_result": [],
+                "params": resolved_params,
+                "fields": [],
+                "data_source_label": normalized_source,
+                "data_type_label": normalized_type,
+                "index_set_id": resolved_params.get("index_set_id"),
+            }
 
         # 2、支持多维度字段值的查询，如果没传维度则返回空
-        fields = [field for field in params["field"].split("|") if field]
+        fields = [field for field in resolved_params["field"].split("|") if field]
         if not fields:
-            return []
+            return {
+                "early_return": True,
+                "static_result": [],
+                "params": resolved_params,
+                "fields": [],
+                "data_source_label": normalized_source,
+                "data_type_label": normalized_type,
+                "index_set_id": resolved_params.get("index_set_id"),
+            }
 
         # 3、做以下兼容情况
         # 3.1 兼容grafana旧数据
-        if not params["data_type_label"]:
-            params["data_type_label"] = "time_series"
-        if params["data_source_label"] == "log":
-            params["data_source_label"] = "bk_log_search"
-
-        # 3.2 兼容没有传入data_source_label及data_type_label的情况
-        if "data_source_label" in params and "data_type_label" in params:
-            data_source_label = params["data_source_label"]
-            data_type_label = params["data_type_label"]
+        if "data_source_label" in resolved_params and "data_type_label" in resolved_params:
+            if not resolved_params["data_type_label"]:
+                resolved_params["data_type_label"] = "time_series"
+            if resolved_params["data_source_label"] == "log":
+                resolved_params["data_source_label"] = "bk_log_search"
+            data_source_label = resolved_params["data_source_label"]
+            data_type_label = resolved_params["data_type_label"]
         else:
+            # 3.2 兼容没有传入data_source_label及data_type_label的情况
             metric = MetricListCache.objects.filter(
-                result_table_id=params["result_table_id"],
-                data_label=params.get("data_label", ""),
-                metric_field=params["metric_field"],
+                result_table_id=resolved_params["result_table_id"],
+                data_label=resolved_params.get("data_label", ""),
+                metric_field=resolved_params["metric_field"],
                 bk_biz_id__in=[0, bk_biz_id],
                 bk_tenant_id=get_request_tenant_id(),
             ).first()
@@ -709,20 +735,22 @@ class GetVariableValue(Resource):
             else:
                 data_source_label = DataSourceLabel.BK_MONITOR_COLLECTOR
                 data_type_label = DataTypeLabel.TIME_SERIES
+        resolved_params["data_source_label"] = data_source_label
+        resolved_params["data_type_label"] = data_type_label
 
         # 3.3 兼容日志关键字查询
         if data_source_label == DataSourceLabel.BK_LOG_SEARCH and data_type_label == DataTypeLabel.LOG:
-            params["metric_field"] = "_index"
+            resolved_params["metric_field"] = "_index"
 
         # 3.4 日志平台使用index_set_id查询
         index_set_id = None
         if data_source_label == DataSourceLabel.BK_LOG_SEARCH:
-            if params.get("index_set_id"):
-                index_set_id = params["index_set_id"]
+            if resolved_params.get("index_set_id"):
+                index_set_id = resolved_params["index_set_id"]
             else:
                 metric = MetricListCache.objects.filter(
                     data_source_label=DataSourceLabel.BK_LOG_SEARCH,
-                    result_table_id=params["result_table_id"],
+                    result_table_id=resolved_params["result_table_id"],
                     bk_biz_id=bk_biz_id,
                     bk_tenant_id=get_request_tenant_id(),
                 ).first()
@@ -730,24 +758,71 @@ class GetVariableValue(Resource):
                     index_set_id = metric.extend_fields.get("index_set_id")
 
         # 3.5 http拨测，响应码和响应消息指标转换处理
-        params = self.metric_filed_translate(params)
+        resolved_params = cls.metric_filed_translate(resolved_params)
 
         # 3.6 事件型特殊处理
-        if params["result_table_id"] == SYSTEM_EVENT_RT_TABLE_ID:
+        if resolved_params["result_table_id"] == SYSTEM_EVENT_RT_TABLE_ID:
             # 特殊处理corefile signal的维度可选值
-            if params["metric_field"] == "corefile-gse" and params["field"] == "signal":
-                return [{"value": item, "label": item} for item in CORE_FILE_SIGNAL_LIST]
-            elif params["metric_field"] in EVENT_QUERY_CONFIG_MAP:
-                params.update(EVENT_QUERY_CONFIG_MAP[params["metric_field"]])
+            if resolved_params["metric_field"] == "corefile-gse" and resolved_params["field"] == "signal":
+                return {
+                    "early_return": True,
+                    "static_result": [{"value": item, "label": item} for item in CORE_FILE_SIGNAL_LIST],
+                    "params": resolved_params,
+                    "fields": fields,
+                    "data_source_label": data_source_label,
+                    "data_type_label": data_type_label,
+                    "index_set_id": index_set_id,
+                }
+            elif resolved_params["metric_field"] in EVENT_QUERY_CONFIG_MAP:
+                resolved_params.update(EVENT_QUERY_CONFIG_MAP[resolved_params["metric_field"]])
                 data_type_label = DataTypeLabel.TIME_SERIES
             else:
-                return []
+                return {
+                    "early_return": True,
+                    "static_result": [],
+                    "params": resolved_params,
+                    "fields": fields,
+                    "data_source_label": data_source_label,
+                    "data_type_label": data_type_label,
+                    "index_set_id": index_set_id,
+                }
 
         # 3.7 如果是要查询"拓扑节点名称(bk_inst_id)"，则需要把"拓扑节点类型(bk_obj_id)"一并带上
         if "bk_inst_id" in fields:
             # 确保bk_obj_id在bk_inst_id之前，为后面的dimensions翻译做准备
             fields = [f for f in fields if f != "bk_obj_id"]
             fields.insert(0, "bk_obj_id")
+
+        return {
+            "early_return": False,
+            "static_result": None,
+            "params": resolved_params,
+            "fields": fields,
+            "data_source_label": data_source_label,
+            "data_type_label": data_type_label,
+            "index_set_id": index_set_id,
+        }
+
+    def query_dimension_from_resolved(
+        self,
+        bk_biz_id: int,
+        resolved: dict[str, Any],
+        *,
+        allow_cookies_filter: bool = True,
+        restrict_translation_to_biz: bool = False,
+        space_uid: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        基于已解析的维度目标执行查询。
+        """
+        if resolved["early_return"]:
+            return resolved["static_result"]
+
+        params = dict(resolved["params"])
+        fields = list(resolved["fields"])
+        data_source_label = resolved["data_source_label"]
+        data_type_label = resolved["data_type_label"]
+        index_set_id = resolved["index_set_id"]
 
         # 4、获取查询起止时间和时间间隔，支持传入参数，也支持不传参数，没传参数时，基于当前时间作为结束时间来获取起止时间和时间间隔
         timestamp = int(time.time() // 60 * 60)
@@ -767,11 +842,13 @@ class GetVariableValue(Resource):
         end_time += interval
 
         # 5、提取cookies中的符合规则的字段作为过滤条件
-        cookies_filter = get_cookies_filter()
-        if cookies_filter:
-            if "filter_dict" not in params:
-                params["filter_dict"] = {}
-            params["filter_dict"]["cookies"] = cookies_filter
+        if allow_cookies_filter:
+            filter_dict = dict(params["filter_dict"]) if isinstance(params.get("filter_dict"), dict) else {}
+            cookies_filter = get_cookies_filter()
+            if cookies_filter:
+                filter_dict["cookies"] = cookies_filter
+        else:
+            filter_dict = {}
 
         # 6、查询维度的值，通过调用 UnifyQuery 的 query_dimensions 方法查询
         # 其中，CustomTimeSeriesDataSource和BkMonitorTimeSeriesDataSource是
@@ -784,7 +861,7 @@ class GetVariableValue(Resource):
             data_label=params.get("data_label", ""),
             metrics=[{"field": params["metric_field"], "method": "COUNT"}],
             where=params["where"],
-            filter_dict=params.get("filter_dict", {}),
+            filter_dict=filter_dict,
             group_by=fields,
             index_set_id=index_set_id,
             query_string=params.get("query_string", ""),
@@ -795,14 +872,17 @@ class GetVariableValue(Resource):
             data_sources=[data_source],
             expression="",
         )
-        records = query.query_dimensions(
-            dimension_field=fields,
-            limit=GRAPH_MAX_SLIMIT,
-            start_time=start_time * 1000,
-            end_time=end_time * 1000,
-            slimit=GRAPH_MAX_SLIMIT,
-            interval=interval,
-        )
+        query_kwargs: dict[str, Any] = {
+            "dimension_field": fields,
+            "limit": GRAPH_MAX_SLIMIT,
+            "start_time": start_time * 1000,
+            "end_time": end_time * 1000,
+            "slimit": GRAPH_MAX_SLIMIT,
+            "interval": interval,
+        }
+        if space_uid:
+            query_kwargs["space_uid"] = space_uid
+        records = query.query_dimensions(**query_kwargs)
 
         # 7、对维度的返回字段进行组装，使得其支持多字段查询
         dimensions = self.assemble_dimensions(fields, records)
@@ -812,9 +892,18 @@ class GetVariableValue(Resource):
             dimensions = set(dimensions) | set(DEFAULT_K8S_EVENT_NAME)
 
         # 9、对维度值进行翻译并返回
-        return self.dimension_translate(bk_biz_id, params, list(dimensions))
+        return self.dimension_translate(
+            bk_biz_id, params, list(dimensions), restrict_to_biz=restrict_translation_to_biz
+        )
 
-    def query_promql(self, bk_biz_id, params):
+    def query_dimension(self, bk_biz_id: int, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """
+        查询维度
+        """
+        resolved = self.resolve_dimension_target(bk_biz_id, params)
+        return self.query_dimension_from_resolved(bk_biz_id, resolved, allow_cookies_filter=True)
+
+    def query_promql(self, bk_biz_id, params, *, allow_cookies_filter: bool = True):
         """
         查询promql label_values
         {
@@ -832,14 +921,28 @@ class GetVariableValue(Resource):
             if not query.strip():
                 continue
 
-            all_dimensions.update(
-                resource.grafana.dimension_promql_query(
-                    bk_biz_id=bk_biz_id,
-                    promql=query,
-                    start_time=params["start_time"],
-                    end_time=params["end_time"],
+            if allow_cookies_filter:
+                all_dimensions.update(
+                    resource.grafana.dimension_promql_query(
+                        bk_biz_id=bk_biz_id,
+                        promql=query,
+                        start_time=params["start_time"],
+                        end_time=params["end_time"],
+                    )
                 )
-            )
+            else:
+                from monitor_web.grafana.resources.unify_query import DimensionPromqlQueryResource
+
+                dim_resource = DimensionPromqlQueryResource()
+                validated = dim_resource.validate_request_data(
+                    {
+                        "bk_biz_id": bk_biz_id,
+                        "promql": query,
+                        "start_time": params["start_time"],
+                        "end_time": params["end_time"],
+                    }
+                )
+                all_dimensions.update(dim_resource.execute_dimension_query(validated, allow_cookies_filter=False))
         return [{"label": d, "value": d} for d in all_dimensions]
 
     @staticmethod
@@ -892,7 +995,7 @@ class GetVariableValue(Resource):
         return query_params
 
     @staticmethod
-    def dimension_translate(bk_biz_id: int, params: dict[str, Any], dimensions: list):
+    def dimension_translate(bk_biz_id: int, params: dict[str, Any], dimensions: list, *, restrict_to_biz: bool = False):
         """
         维度翻译
         """
@@ -928,7 +1031,13 @@ class GetVariableValue(Resource):
                 result.append({"label": id_to_names.get(str(v), value), "value": value})
         elif dimension_field == "bcs_cluster_id":
             # 显示集群名称
-            cluster_infos = api.kubernetes.fetch_k8s_cluster_list(bk_tenant_id=bk_tenant_id)
+            if restrict_to_biz:
+                try:
+                    cluster_infos = BCSCluster.objects.filter_by_biz_id(bk_biz_id).values("bcs_cluster_id", "name")
+                except EmptyResultSet:
+                    cluster_infos = []
+            else:
+                cluster_infos = api.kubernetes.fetch_k8s_cluster_list(bk_tenant_id=bk_tenant_id)
             cluster_id_to_name = {cluster["bcs_cluster_id"]: cluster["name"] for cluster in cluster_infos}
             result = []
             for v in sorted(dimensions):
@@ -940,10 +1049,13 @@ class GetVariableValue(Resource):
             bk_biz_ids = []
             for dimension in dimensions:
                 try:
-                    bk_biz_ids.append(int(dimension))
+                    biz_val = int(dimension)
                 except (TypeError, ValueError):
-                    pass
-            business = api.cmdb.get_business(bk_biz_ids=bk_biz_ids)
+                    continue
+                if restrict_to_biz and biz_val != int(bk_biz_id):
+                    continue
+                bk_biz_ids.append(biz_val)
+            business = api.cmdb.get_business(bk_biz_ids=bk_biz_ids) if bk_biz_ids else []
             biz_dict = {str(biz.bk_biz_id): biz.bk_biz_name for biz in business}
             for biz_id in dimensions:
                 result.append({"label": biz_dict.get(biz_id, biz_id), "value": biz_id})

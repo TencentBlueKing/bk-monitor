@@ -23,7 +23,7 @@ from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 
 from apps.generic import APIViewSet
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from bkm_space.utils import space_uid_to_bk_biz_id
 from apps.log_databus.serializers import (
@@ -69,6 +69,18 @@ class LogAccessPermission(ViewBusinessPermission):
 class LogAccessViewSet(APIViewSet):
     permission_classes = [LogAccessPermission]
 
+    @list_route(methods=["POST"], url_path="collector")
+    def collector(self, request):
+        data = self.params_valid(LogCollectorSerializer)
+        if not data["visible_collectors_only"]:
+            return self._list_collectors(data)
+        if not getattr(request.user, "username", ""):
+            raise PermissionDenied(_("查询采集项需要用户身份"))
+        result = LogCollectorHandler(data["space_uid"]).find_visible_collectors(
+            data["keyword"], data["page"], data["pagesize"]
+        )
+        return Response(result)
+
     @insert_permission_field(
         id_field=lambda d: d.get("collector_config_id"),
         data_field=lambda d: d["list"],
@@ -81,9 +93,7 @@ class LogAccessViewSet(APIViewSet):
         actions=[ActionEnum.SEARCH_LOG, ActionEnum.MANAGE_INDICES],
         resource_meta=ResourceEnum.INDICES,
     )
-    @list_route(methods=["POST"], url_path="collector")
-    def collector(self, request):
-        data = self.params_valid(LogCollectorSerializer)
+    def _list_collectors(self, data):
         result = LogCollectorHandler(data["space_uid"]).get_log_collectors(data)
         return Response(result)
 
