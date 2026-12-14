@@ -448,6 +448,57 @@
         "visual"
       ],
       "regressionTest": "migration-contracts/scenarios/retrieve/warning-setting.yaml"
+    },
+    {
+      "id": "FM-RETRIEVAL-APPEND-LOADING",
+      "status": "RESOLVED",
+      "ruleId": "retrieval/separate-append-precondition-from-request-ownership",
+      "symptom": "日志检索分页成功，row_keys 已增长，但 is_loading 和 is_pagination_loading 仍为 true。排查时先区分请求未完成和数据已写入但状态未释放。",
+      "rootCause": "requestIndexSetQueryAction 用同一个判断保护写入和 finally。追加前要求起始行数等于当前行数，追加成功后行数必然变化，导致请求把自己误判为过期并跳过收尾。",
+      "fixPattern": "写入前用 isCurrentSearchRequest 校验请求归属和起始行数；finally 在清除请求 ID 前仅按查询意图、索引上下文、查询键和请求 ID 判断归属，由当前请求释放两种加载状态。异步读取布局样本后、写回前再次核对归属。不要用本次写入会改变的行数或游标判定收尾权限，也不要无条件清除新查询的 loading。",
+      "scope": [
+        "app/state/actions/retrieve-search-actions.js",
+        "features/retrieval/workbench/search-result-panel/log-result/log-rows.tsx"
+      ],
+      "tags": [
+        "retrieval",
+        "pagination",
+        "append",
+        "loading",
+        "stale-response"
+      ],
+      "regressionTest": "tests/application-query-lifecycle-native.test.mjs：连续追加至短末页，逐页校验 begin、startSeq、行键与两种加载状态；新查询替换旧分页或首屏读取时，旧任务不得覆盖新结果或提前结束新查询。",
+      "evidence": [
+        "src/app/state/actions/retrieve-search-actions.js#requestIndexSetQueryAction",
+        "合成单测修复前首次追加后仍处于加载中，修复后连续分页与查询替换断言通过。"
+      ]
+    },
+    {
+      "id": "FM-RETRIEVAL-LOAD-MORE-LOST-INTERSECTION",
+      "status": "RESOLVED",
+      "ruleId": "retrieval/recheck-visible-footer-after-append",
+      "symptom": "日志检索结果快速滚动到底后不再加载更多，底部仍在视口内却没有下一页请求。常见于约 200 行，合成数据在 150 行也能复现，不是固定行数上限。",
+      "rootCause": "新行已显示时，上一页可能还在等待 IndexedDB 活跃查询键读取，或定时器尚未解除加载锁。此时触底只复用旧 Promise 或直接返回。底部持续可见时 IntersectionObserver 不会再次通知进入视口，解锁后也就没有新请求。",
+      "fixPattern": "缓存清理放到后台；滚轮预加载与触底共用一个在途分页请求，按实际请求和行读取任务结束释放锁，不用固定延时猜测。每个新渲染版本在请求、读缓存及布局完成后只补查一次：结合 Observer 状态和滚动容器可视区域确认底部仍可见，再继续加载。先展开本地缓存，保留服务端末页标记；仅成功响应推进分页，失败、取消或无新增行时不得因持续可见而循环重试。",
+      "scope": [
+        "features/retrieval/workbench/search-result-panel/log-result/log-rows.tsx",
+        "features/retrieval/workbench/search-result-panel/log-result/use-lazy-render.tsx",
+        "app/state/actions/retrieve-search-actions.js"
+      ],
+      "tags": [
+        "retrieval",
+        "pagination",
+        "infinite-scroll",
+        "IntersectionObserver",
+        "wheel",
+        "IndexedDB"
+      ],
+      "regressionTest": "tests/application-query-lifecycle-native.test.mjs 覆盖缓存维护挂起。涉及无限滚动、预加载或异步渲染的变更，还需验证手停在底部后能自动续载、并发触发不重复请求、短末页和整页后的空页均能结束加载。",
+      "evidence": [
+        "src/features/retrieval/workbench/search-result-panel/log-result/log-rows.tsx#loadMoreTableData",
+        "src/features/retrieval/workbench/search-result-panel/log-result/use-lazy-render.tsx#isLoadMoreVisible",
+        "Chromium 合成数据验证：第 200、300 行延迟解锁后无需再次滚动即可续载；连续加载到 541 行和 300 行整页后返回空页均正常结束，无重复偏移。"
+      ]
     }
   ]
 }
