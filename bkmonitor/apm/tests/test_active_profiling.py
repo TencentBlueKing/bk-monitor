@@ -3052,6 +3052,76 @@ def test_queries_fall_back_to_es_when_mysql_has_no_rows(query_rows, event_es, fa
     assert all("switched to es" in args[0] and args[1] == "no_rows" for args in fallback_signals.warnings())
 
 
+def colliding_planned_and_immediate_events():
+    """同一业务同一毫秒只有 Event 的两次执行：计划 77 的一次执行（主机 456），
+    以及执行行 id 恰好也是 77 的一次立即执行（主机 457）；计划 ID 与执行行 id 取值空间不同，数值可能相同"""
+    immediate = {"bk_host_id": 457, "target": "127.0.0.2", "schedule_type": "immediate", **PLANNED_EVENT_KWARGS}
+    return [
+        finished_event("succeed", PLANNED_AT + 1000, PLANNED_AT + 32000, **PLANNED_EVENT_KWARGS),
+        started_event(PLANNED_AT + 1000, **PLANNED_EVENT_KWARGS),
+        finished_event("failed", PLANNED_AT + 1000, PLANNED_AT + 2000, message="no process", **immediate),
+        started_event(PLANNED_AT + 1000, **immediate),
+    ]
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize(
+    ("schedule_type", "bk_host_ids"),
+    [
+        ("cron", [456]),
+        ("immediate", [457]),
+        # 不传执行方式时保持原行为，按时间与 task_id 回查
+        (None, [456, 457]),
+    ],
+)
+def test_es_detail_separates_colliding_task_id_by_schedule_type(
+    query_rows, event_es, fallback_signals, schedule_type, bk_host_ids
+):
+    event_es.events.extend(colliding_planned_and_immediate_events())
+    request = {"bk_biz_id": 2, "task_id": 77, "scheduled_at": PLANNED_AT}
+    if schedule_type:
+        request["schedule_type"] = schedule_type
+
+    detail = QueryActiveProfilingExecutionDetailResource().request(request)
+
+    assert [host["bk_host_id"] for host in detail["hosts"]] == bk_host_ids
+    if schedule_type:
+        assert detail["schedule_type"] == schedule_type
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_mysql_detail_filters_task_id_by_schedule_type(query_rows, event_es, fallback_signals):
+    # 立即执行的 task_id 是执行行 id；按计划执行查同一 task_id 时不能命中这次立即执行，执行表查不到再回查 Event
+    execution = create_execution(
+        [
+            {
+                "bk_host_id": 456,
+                "ip": "127.0.0.1",
+                "status": "succeed",
+                "started_at": PLANNED_AT + 1000,
+                "finished_at": PLANNED_AT + 31000,
+            }
+        ],
+        schedule_type="immediate",
+        scheduled_at=PLANNED_AT,
+        task_name="adhoc",
+        collection_method="perf",
+        collection_type="native_cpu",
+        execution_status="succeed",
+    )
+    execution.task_id = execution.id
+    execution.save(update_fields=["task_id"])
+    request = {"bk_biz_id": 2, "task_id": execution.id, "scheduled_at": PLANNED_AT}
+
+    assert QueryActiveProfilingExecutionDetailResource().request({**request, "schedule_type": "immediate"})["id"] == (
+        execution.id
+    )
+    with pytest.raises(ValueError):
+        QueryActiveProfilingExecutionDetailResource().request({**request, "schedule_type": "cron"})
+    # 不传执行方式时保持原行为
+    assert QueryActiveProfilingExecutionDetailResource().request(request)["id"] == execution.id
+
+
 @pytest.mark.django_db(databases="__all__")
 def test_fallback_signals_only_when_es_has_data(query_rows, event_es, fallback_signals):
     # MySQL 与 ES 都没有数据：不算切换；页内只有真 unknown、ES 也没有 finished：不算校正

@@ -23,6 +23,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import copy
+import logging
 import time
 from datetime import datetime
 
@@ -51,6 +52,8 @@ from kernel_api.resource.apm import (
     user_facing_errors,
     validate_page_request,
 )
+
+logger = logging.getLogger(__name__)
 
 # 只有成功结束、且已过数据刷盘窗口（parsing）的主机才有可查询的结果
 RESULT_READY_STATUSES = ACTIVE_PROFILING_SUCCEED_STATUSES
@@ -114,15 +117,15 @@ def build_execution_key(validated_request_data):
 
 
 def get_execution_detail(execution_key):
-    """在本进程直接调用后台执行详情，按业务、计划时间与 task_id 精确查找（MySQL 查不到时后台按 Event 回查），
-    执行不属于该业务或不存在时后台抛 ValueError，转为 400。task_id 按执行行 id 与计划 ID 共同匹配，
-    再核对执行方式，避免按立即执行传入计划 ID 时查到计划执行。
+    """在本进程直接调用后台执行详情，按业务、执行方式、计划时间与 task_id 精确查找（MySQL 查不到时后台按 Event 回查，
+    两边都按执行方式过滤，计划 ID 与立即执行的执行行 id 数值相同时也不会混在一起）。
+    执行不属于该业务或不存在时后台抛 ValueError，转为 400；Event 回查失败也会表现为不存在，
+    立即执行由下发接口同步写入执行表，不经过回查，计划执行才可能暂时查不到。
     下发失败时主机信息是作业平台的原始异常，对外只给固定说明，失败类型仍保留在 error_type"""
     ensure_active_profiling_enabled(execution_key["bk_biz_id"])
     with user_facing_errors():
-        detail = QueryActiveProfilingExecutionDetailResource().request(
-            {key: value for key, value in execution_key.items() if key != "schedule_type"}
-        )
+        detail = QueryActiveProfilingExecutionDetailResource().request(execution_key)
+    # 后台已按执行方式过滤，这里再核对一次作为兜底
     if detail.get("schedule_type", execution_key["schedule_type"]) != execution_key["schedule_type"]:
         raise ValidationError({"detail": _("执行记录不存在")})
     for host in detail["hosts"]:
@@ -213,10 +216,18 @@ class StartActiveProfilingAppResource(ActiveProfilingAppMixin, Resource):
         validate_page_request(TaskSubmitRequestSerializer, payload)
         with user_facing_errors():
             submitted = active_collection.SubmitTaskResource().request(**payload)
+        # 采集已下发，取不到 task_id（如滚动升级时请求到旧版本后台）也不能报错，否则调用方重试会重复采集
+        task_id = (submitted or {}).get("task_id")
+        if task_id is None:
+            logger.warning(
+                "[ActiveProfiling] submit returned no task_id, bk_biz_id->[%s], scheduled_at->[%s]",
+                validated_request_data["bk_biz_id"],
+                scheduled_at,
+            )
         return {
             "schedule_type": "immediate",
             "scheduled_at": scheduled_at,
-            "task_id": submitted["task_id"],
+            "task_id": task_id,
             "name": name,
             "collection_type": payload["collection_type"],
             "collector_config": payload["collector_config"],

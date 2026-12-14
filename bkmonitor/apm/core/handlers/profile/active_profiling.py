@@ -401,7 +401,11 @@ class ActiveProfilingExecutionQueryHandler:
         """单次执行及其全部主机，按执行定位键查找；计划执行的执行行由预计算建，查不到时按 Event 回查"""
         try:
             execution = ActiveProfilingExecution.get_execution(
-                self.bk_tenant_id, self.bk_biz_id, params["scheduled_at"], params.get("task_id")
+                self.bk_tenant_id,
+                self.bk_biz_id,
+                params["scheduled_at"],
+                params.get("task_id"),
+                schedule_type=params.get("schedule_type"),
             )
         except ValueError:
             detail = self._query_es("query_execution_detail", params, default=None, reason="no_rows")

@@ -91,16 +91,24 @@ def _detail(*hosts, execution_id=TASK_ID, schedule_type="immediate"):
     }
 
 
-def _backend_detail(bk_biz_id, scheduled_at, task_id=None, **_kwargs):
-    """后台按业务、计划时间与 task_id 精确查找：业务 2 在 SCHEDULED_AT 有两次立即执行与计划 7 的一次执行，
-    不带 task_id 时取该毫秒的第一次立即执行；查不到时抛 ValueError"""
-    if bk_biz_id != 2 or scheduled_at != SCHEDULED_AT:
+# 业务 2 在 SCHEDULED_AT 的执行：两次立即执行（task_id 即执行行 id），计划 7 的一次执行（执行行 id 40）
+EXECUTIONS = [
+    {"id": TASK_ID, "task_id": TASK_ID, "schedule_type": "immediate"},
+    {"id": OTHER_TASK_ID, "task_id": OTHER_TASK_ID, "schedule_type": "immediate"},
+    {"id": 40, "task_id": PLAN_ID, "schedule_type": "cron"},
+]
+
+
+def _backend_detail(bk_biz_id, scheduled_at, task_id=None, schedule_type=None, **_kwargs):
+    """按后台 get_execution 的规则过滤：不带 task_id 时只找立即执行，带 task_id 时按 task_id，
+    传入执行方式时再按执行方式过滤；按执行方式的过滤在后台的真实逻辑见 apm 侧的撞号用例"""
+    rows = [row for row in EXECUTIONS if bk_biz_id == 2 and scheduled_at == SCHEDULED_AT]
+    rows = [row for row in rows if row["schedule_type"] == "immediate"] if task_id is None else rows
+    rows = [row for row in rows if task_id is None or row["task_id"] == task_id]
+    rows = [row for row in rows if not schedule_type or row["schedule_type"] == schedule_type]
+    if not rows:
         raise ValueError("执行记录不存在")
-    if task_id is None or task_id in (TASK_ID, OTHER_TASK_ID):
-        return _detail(execution_id=task_id or TASK_ID)
-    if task_id == PLAN_ID:
-        return _detail(execution_id=40, schedule_type="cron")
-    raise ValueError("执行记录不存在")
+    return _detail(execution_id=rows[0]["id"], schedule_type=rows[0]["schedule_type"])
 
 
 @pytest.fixture
@@ -178,6 +186,14 @@ START_ARGS = {
 }
 
 # -------------------- 下发 -------------------- #
+
+
+def test_start_without_task_id_from_backend_still_returns(web, cmdb):
+    # 采集已下发，取不到 task_id（如滚动升级时请求到旧版本后台）也不能报错，否则调用方重试会重复采集
+    web.returns["SubmitTaskResource"] = None
+    result = app_api.StartActiveProfilingAppResource().request(**START_ARGS)
+    assert result["task_id"] is None
+    assert len(web.calls["SubmitTaskResource"]) == 1
 
 
 def test_start_returns_task_id_without_confirmation_or_user(web, cmdb):
@@ -301,8 +317,8 @@ def _table():
 
 
 def _backend_key(**overrides):
-    """后台执行详情的定位参数：不含执行方式，按业务、计划时间与 task_id 查找"""
-    key = {"bk_biz_id": 2, "scheduled_at": SCHEDULED_AT, "task_id": TASK_ID, **overrides}
+    """传给后台执行详情的定位参数：执行方式一并下传，后台在执行表与 Event 回查中都按它过滤"""
+    key = {"bk_biz_id": 2, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT, "task_id": TASK_ID, **overrides}
     return {field: value for field, value in key.items() if value is not None}
 
 
@@ -323,7 +339,7 @@ def test_query_locates_immediate_execution_by_task_id_without_listing(web):
         {"task_id": 99},
         # 执行不属于请求的业务时后台同样查不到
         {"bk_biz_id": 9},
-        # 按立即执行传入计划 ID，后台按 task_id 查到计划执行，执行方式不一致按不存在处理
+        # 按立即执行传入计划 ID：执行方式下传给后台，查不到计划执行
         {"task_id": PLAN_ID},
     ],
 )
@@ -345,8 +361,9 @@ def test_query_planned_execution_requires_task_id(web):
     result = app_api.QueryActiveProfilingAppResource().request(
         bk_biz_id=2, schedule_type="cron", scheduled_at=SCHEDULED_AT, task_id=PLAN_ID
     )
-    assert web.calls["BackendExecutionDetail"] == [_backend_key(task_id=PLAN_ID)]
+    assert web.calls["BackendExecutionDetail"] == [_backend_key(schedule_type="cron", task_id=PLAN_ID)]
     assert result["schedule_type"] == "cron"
+    assert result["id"] == 40
 
 
 def test_query_succeeded_host_returns_top_functions_filtered_by_task_id(web):

@@ -5,6 +5,7 @@
 - 返回执行状态 `execution_status` 与全部主机的状态、失败原因。
 - 传 `bk_host_id` 或 `ip` 且该主机成功结束采集、数据已入库时，`result` 为该主机采集结果的函数 TopN；其余情况 `result` 为 null。
 - **必须带上 `apm_start_active_profiling` 返回的 `task_id`**：同一业务同一毫秒可能有多次立即执行，不带 `task_id` 时只按 `scheduled_at` 定位，并发下发时可能查到另一次执行。
+- 本 API 只下发立即执行；`once_at` / `cron` 执行由计划触发（本 API 不创建计划），查询时需要计划的执行方式、计划执行时间与计划 ID。
 
 #### 轮询方式
 
@@ -26,15 +27,24 @@
 {"host": {...}, "data_types": [], "items": []}
 ```
 
-此时请继续轮询，直到 `result.data_types` 非空或达到整体超时；不要立即导出，也不要立即判定本次没有采到样本。达到整体超时仍为空，再按没有采到样本处理。
+此时请继续轮询，直到 `result.data_types` 非空或达到整体超时；不要立即导出，也不要立即判定本次没有采到样本。达到整体超时仍为空，只能说明截止时还没有查到结果，可能是没有采到样本，也可能是入库延迟，由调用方决定如何处理。
+
+#### 返回「执行记录不存在」时
+
+- 立即执行：执行记录在 `apm_start_active_profiling` 返回前已同步写入，带着它返回的 `task_id` 仍查不到，说明请求参数有误，不要重试。
+- `once_at` / `cron` 执行：执行记录由后台按上报的 Event 异步生成，生成落后或 Event 查询失败时可能暂时查不到，可在整体超时内重试。
+
+#### 已知限制
+
+采集样本按计划执行时间、主机与 `task_id` 定位，不区分执行方式。同一毫秒、同一主机上，计划 ID 与某次立即执行的 ID 恰好相同时，两次采集的样本无法区分（极少见）。
 
 ### 请求参数
 
 | 字段名           | 类型  | 是否必选 | 描述                                                                 |
 |---------------|-----|------|--------------------------------------------------------------------|
 | bk_biz_id     | int | 是    | 业务ID                                                               |
-| schedule_type | str | 是    | 执行方式：`immediate`、`once_at`、`cron`，原样取自 `apm_start_active_profiling` 的返回 |
-| scheduled_at  | int | 是    | 执行定位键，即计划执行时间(毫秒)，原样取自 `apm_start_active_profiling` 的返回               |
+| schedule_type | str | 是    | 执行方式：`immediate`、`once_at`、`cron`；立即执行原样取自 `apm_start_active_profiling` 的返回 |
+| scheduled_at  | int | 是    | 执行定位键，即计划执行时间(毫秒)；立即执行原样取自 `apm_start_active_profiling` 的返回       |
 | task_id       | int | 否    | 立即执行为 `apm_start_active_profiling` 返回的 `task_id`，API 调用必须传入以避免并发下发时定位错误；`once_at` / `cron` 执行为计划 ID，必传 |
 | bk_host_id    | int | 否    | 要查看结果的主机 ID                                                        |
 | ip            | str | 否    | 要查看结果的主机 IP，取返回的 `hosts[].ip`                                       |
@@ -70,7 +80,9 @@
 
 | 字段               | 类型         | 描述                                                                               |
 |------------------|------------|----------------------------------------------------------------------------------|
-| id               | int        | 执行记录 ID，立即执行时与 `task_id` 相同                                                     |
+| id               | int        | 执行记录 ID，立即执行时与 `task_id` 相同；执行记录尚未生成、按上报的 Event 回查时为 null              |
+| task_id          | int        | 计划执行时为计划 ID；立即执行只在按 Event 回查时返回（即传入的 `task_id`）                          |
+| source_task_id   | int        | 从页面计划「立即执行」时的触发计划 ID，其余情况不返回                                              |
 | task_name        | str        | 任务名称                                                                             |
 | schedule_type    | str        | 执行方式                                                                             |
 | scheduled_at     | int        | 计划执行时间(毫秒)                                                                       |
@@ -99,6 +111,7 @@
 | processes   | list[dict] | 本次采集到的进程，元素含 `process_name`、`pid`                      |
 | started_at  | int        | 开始时间(毫秒)                                               |
 | finished_at | int        | 结束时间(毫秒)                                               |
+| duration_ms | int        | 采集时长(毫秒)，Go Heap 等即时快照为 null                             |
 
 #### result
 
@@ -123,7 +136,7 @@
   "code": 200,
   "message": "OK",
   "data": {
-    "id": 1,
+    "id": 31,
     "task_name": "native_cpu_20231115063320",
     "schedule_type": "immediate",
     "scheduled_at": 1700000000000,

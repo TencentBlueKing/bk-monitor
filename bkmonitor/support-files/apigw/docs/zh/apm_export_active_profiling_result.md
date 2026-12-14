@@ -4,15 +4,15 @@
 
 接口返回限时下载链接，请在 15 分钟内下载并按 `filename` 保存。主机须已成功结束采集且数据已入库：请先用 `apm_query_active_profiling_result` 轮询到主机状态为 `succeed` / `partial_succeed` 且 `result.data_types` 非空，再调用导出。主机状态为 `parsing` 时导出会提示数据仍在入库；状态成功但数据尚未入库时导出会提示没有可导出的 Profiling 数据，请继续轮询后重试。
 
-**必须带上 `apm_start_active_profiling` 返回的 `task_id`**，否则并发下发时可能导出另一次执行的结果。
+**必须带上 `apm_start_active_profiling` 返回的 `task_id`**，否则并发下发时可能导出另一次执行的结果。返回「执行记录不存在」时的重试边界与已知限制，见 `apm_query_active_profiling_result` 文档。
 
 ### 请求参数
 
 | 字段名           | 类型  | 是否必选 | 描述                                                                 |
 |---------------|-----|------|--------------------------------------------------------------------|
 | bk_biz_id     | int | 是    | 业务ID                                                               |
-| schedule_type | str | 是    | 执行方式：`immediate`、`once_at`、`cron`，原样取自 `apm_start_active_profiling` 的返回 |
-| scheduled_at  | int | 是    | 执行定位键，即计划执行时间(毫秒)，原样取自 `apm_start_active_profiling` 的返回               |
+| schedule_type | str | 是    | 执行方式：`immediate`、`once_at`、`cron`；立即执行原样取自 `apm_start_active_profiling` 的返回 |
+| scheduled_at  | int | 是    | 执行定位键，即计划执行时间(毫秒)；立即执行原样取自 `apm_start_active_profiling` 的返回       |
 | task_id       | int | 否    | 立即执行为 `apm_start_active_profiling` 返回的 `task_id`，API 调用必须传入以避免并发下发时定位错误；`once_at` / `cron` 执行为计划 ID，必传 |
 | bk_host_id    | int | 否    | 主机 ID，与 `ip` 至少传一个                                                  |
 | ip            | str | 否    | 主机 IP，取 `apm_query_active_profiling_result` 返回的 `hosts[].ip`，与 `bk_host_id` 至少传一个 |
