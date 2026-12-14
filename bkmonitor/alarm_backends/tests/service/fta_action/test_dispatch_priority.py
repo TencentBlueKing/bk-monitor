@@ -89,7 +89,7 @@ def test_each_type_wins_its_own_tier(monkeypatch, runtime):
         [
             rule(1, 100, action("notice"), user_groups=[1], alert_severity=2),
             rule(2, 100, action("notice"), user_type="follower", user_groups=[2]),
-            rule(3, 100, action("noise")),
+            rule(3, 100, action("noise", noise_scopes=["dispatch"])),
         ],
         [
             rule(
@@ -150,7 +150,11 @@ def test_high_noise_stops_runtime_and_explains_lower_candidates_in_preview(monke
     preview = run_preview(tiers, explain=True)
     for manager in (runtime, preview):
         assert [match.rule_id for match in manager.matched_rules] == [1]
-        assert manager.matched_rule_info["dispatch_result"] == {"ai_analysis": None, "noise": True}
+        assert manager.matched_rule_info["dispatch_result"] == {
+            "ai_analysis": None,
+            "noise": False,
+            "noise_scopes": ["dispatch", "ai"],
+        }
         assert not manager.get_notice_user_groups() and not manager.get_itsm_actions()
     assert preview.matched_rule_info["matched_rules"][-1]["suppressed_actions"] == {
         "notice": "noise_won",
@@ -190,7 +194,9 @@ def test_new_alert_freezes_suppressed_config_without_adding_it_to_runtime_snapsh
     assert stored["extra_info"]["custom"] == "kept"
     assert stored["extra_info"]["dispatch_evaluation"]["status"] == "matched"
     assert record["history_complete"] is True
-    assert record["dispatch_result"] == {"ai_analysis": None, "noise": True}
+    assert record["dispatch_result"] == {"ai_analysis": None, "noise": False, "noise_scopes": ["dispatch", "ai"]}
+    assert not alarm.is_dispatch_noise and alarm.is_dispatch_suppressed
+    assert {item["key"] for item in stored["assign_tags"]} == {"is_ai_suppressed", "is_dispatch_suppressed"}
     assert set(record["rule_snaps"]) == {"1", "2"}
     assert record["rule_snaps"]["2"]["actions"] == [action("ai_analysis", user_groups=[41])]
     assert record["rule_snaps"]["2"]["configured_conditions"] == configured
@@ -232,7 +238,11 @@ def test_history_read_failure_preserves_winning_noise_and_marks_partial_history(
     manager = BackendAssignMatchManager(alert(), cmdb_attrs={}, record_history=True)
     manager.run_match()
     assert manager.matched_rule_info["history_complete"] is False
-    assert manager.matched_rule_info["dispatch_result"] == {"ai_analysis": None, "noise": True}
+    assert manager.matched_rule_info["dispatch_result"] == {
+        "ai_analysis": None,
+        "noise": False,
+        "noise_scopes": ["dispatch", "ai"],
+    }
     assert [item["rule_id"] for item in manager.matched_rule_info["matched_rules"]] == [1]
     assert set(manager.alert.extra_info["rule_snaps"]) == {"1"}
     assert not manager.get_notice_user_groups() and not manager.get_itsm_actions()
@@ -265,7 +275,7 @@ def test_unreadable_lower_group_in_same_batch_preserves_noise_winner(monkeypatch
     for history in (False, True):
         manager = BackendAssignMatchManager(alert(), cmdb_attrs={}, record_history=history)
         manager.run_match()
-        assert manager.matched_rule_info["dispatch_result"]["noise"]
+        assert manager.matched_rule_info["dispatch_result"]["noise_scopes"] == ["dispatch", "ai"]
         if history:
             assert manager.matched_rule_info["history_complete"] is False
 
@@ -297,7 +307,7 @@ def test_in_process_cache_supports_the_same_bulk_lookup(monkeypatch):
     monkeypatch.setattr(AssignCacheManager, "cache", cache)
     manager = BackendAssignMatchManager(alert(), cmdb_attrs={})
     manager.run_match()
-    assert manager.matched_rule_info["dispatch_result"]["noise"]
+    assert manager.matched_rule_info["dispatch_result"]["noise_scopes"] == ["dispatch", "ai"]
 
 
 def test_warm_matching_skips_lower_tiers_but_preserves_history_and_new_priorities(monkeypatch):
@@ -425,7 +435,7 @@ def test_empty_legacy_rule_allows_lower_actions_and_keeps_first_tier_attributes(
     assert manager.matched_rule_info["severity"] == manager.origin_severity
 
     noise = run_preview([[empty], [rule(4, 90, action("noise"))]])
-    assert noise.matched_rule_info["dispatch_result"]["noise"]
+    assert noise.matched_rule_info["dispatch_result"]["noise_scopes"] == ["dispatch", "ai"]
     assert noise.matched_group_info["group_id"] == 90
 
 
@@ -563,8 +573,88 @@ def test_legacy_ai_tag_yields_to_explicit_dispatch_without_inventing_receivers(k
     assert result["additional_tags"] == ([] if kind else [tag])
     assert result["dispatch_result"] == {
         "ai_analysis": {"user_groups": []} if kind == "ai_analysis" else None,
-        "noise": kind == "noise",
+        "noise": False,
+        **({"noise_scopes": ["dispatch", "ai"]} if kind == "noise" else {}),
     }
+
+
+def test_same_tier_notice_only_releases_dispatch_and_lower_itsm():
+    tiers = [
+        [rule(1, 100, action("notice"), user_groups=[7]), rule(2, 100, action("noise"))],
+        [rule(3, 90, action("ai_analysis", alert_chat_ids=["a"], incident_chat_ids=["i"]))],
+        [rule(4, 80, action("itsm", action_id=42))],
+    ]
+    result = run_preview(tiers, explain=True).matched_rule_info
+    assert result["notice_appointees"] == [7]
+    assert result["itsm_actions"] == {42: []}
+    assert result["dispatch_result"] == {"ai_analysis": None, "noise": False, "noise_scopes": ["ai"]}
+    assert result["matched_rules"][1]["noise_scopes"] == ["ai"]
+    assert result["matched_rules"][1]["suppressed_noise_scopes"] == {"dispatch": "ordinary_at_same_priority"}
+    assert result["matched_rules"][2]["suppressed_actions"] == {"ai_analysis": "noise_won"}
+
+
+def test_dispatch_suppression_keeps_ai_and_merges_only_winning_chat_lists():
+    tiers = [
+        [rule(1, 100, action("noise", noise_scopes=["dispatch"]))],
+        [
+            rule(2, 90, action("notice"), action("ai_analysis", alert_chat_ids=["a"], incident_chat_ids=["i"])),
+            rule(3, 90, action("ai_analysis", alert_chat_ids=["a", "b"], incident_chat_ids=["j", "i"])),
+            rule(4, 90, action("ai_analysis", user_groups=[17])),
+        ],
+        [rule(5, 80, action("ai_analysis", alert_chat_ids=["other"], incident_chat_ids=["other"]))],
+    ]
+    result = run_preview(tiers, explain=True).matched_rule_info
+    assert result["dispatch_result"] == {
+        "ai_analysis": {"alert_chat_ids": ["a", "b"], "incident_chat_ids": ["i", "j"], "user_groups": [17]},
+        "noise": False,
+        "noise_scopes": ["dispatch"],
+    }
+    assert result["matched_rules"][1]["suppressed_actions"] == {"notice": "noise_won"}
+    assert result["matched_rules"][-1]["suppressed_actions"] == {"ai_analysis": "higher_priority_same_type"}
+
+
+def test_notice_mode_and_cache_cannot_skip_independent_ai_noise(monkeypatch):
+    tiers = [
+        [rule(1, 100, action("notice"), user_groups=[8], alert_severity=1)],
+        [rule(2, 90, action("noise"))],
+    ]
+    cache_rules(monkeypatch, tiers)
+    only = BackendAssignMatchManager(alert(), assign_mode=[AssignMode.ONLY_NOTICE], cmdb_attrs={}, record_history=True)
+    only.run_match()
+    assert not only.get_notice_user_groups() and not only.severity
+    assert only.matched_rule_info["dispatch_result"]["noise_scopes"] == ["ai"]
+    warm = BackendAssignMatchManager(alert(), cmdb_attrs={})
+    warm.run_match()
+    assert warm.get_notice_user_groups() == {8}
+    assert warm.matched_rule_info["dispatch_result"]["noise_scopes"] == ["ai"]
+
+
+def test_only_notice_evaluates_ai_without_assigning_notice_or_changing_attributes():
+    chat = {"alert_chat_ids": ["a"], "incident_chat_ids": ["i"]}
+    mixed = rule(1, 100, action("notice"), action("ai_analysis", **chat), user_groups=[8], alert_severity=1)
+    result = run_preview([[mixed]], assign_mode=[AssignMode.ONLY_NOTICE], explain=True).matched_rule_info
+    assert result["dispatch_result"]["ai_analysis"] == chat
+    assert result["severity"] == 0 and not result["notice_appointees"]
+    assert result["matched_rules"][0]["suppressed_actions"] == {"notice": "strategy_only_notice"}
+
+
+def test_followup_cannot_reverse_frozen_ai_decision_or_add_ai_tag(monkeypatch):
+    tiers = [
+        [rule(1, 100, action("noise", noise_scopes=["ai"]))],
+        [rule(2, 90, action("ai_analysis", alert_chat_ids=["a"], incident_chat_ids=["i"]))],
+        [rule(3, 80, action("notice"), additional_tags=[{"key": "is_ai_analyze", "value": "true"}])],
+    ]
+    cache_rules(monkeypatch, tiers)
+    monkeypatch.setattr("alarm_backends.service.fta_action.tasks.alert_assign.get_backend_cmdb_attrs", lambda _: {})
+    doc = alert()
+    doc.is_dispatch_suppressed = False
+    doc.assign_tags = [{"key": "is_ai_suppressed", "value": "true"}]
+    followup = AlertAssigneeManager(doc, assign_mode=[AssignMode.BY_RULE]).match_manager
+    assert [hit.rule_id for hit in followup.matched_rules] == [3]
+    assert doc.assign_tags == [{"key": "is_ai_suppressed", "value": "true"}]
+    assert "dispatch_evaluation" not in json.loads(followup.get_alert_log()["description"])
+    doc.is_dispatch_suppressed = True
+    assert AlertAssigneeManager(doc, assign_mode=[AssignMode.BY_RULE]).match_manager is None
 
 
 def test_only_winning_notice_rule_can_upgrade_and_cached_rules_are_immutable():

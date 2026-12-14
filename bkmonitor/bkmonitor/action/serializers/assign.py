@@ -16,7 +16,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
 from bkmonitor.models import AlertAssignGroup, AlertAssignRule
-from constants.action import GLOBAL_BIZ_ID, ActionPluginType, AssignActionType, UserGroupType
+from constants.action import GLOBAL_BIZ_ID, ActionPluginType, AssignActionType, NoiseScope, UserGroupType
 from constants.alert import AlertAssignSeverity
 from constants.strategy import DATALINK_SOURCE
 
@@ -99,17 +99,42 @@ class AssignActionSerializer(serializers.Serializer):
         return super().to_representation(instance)
 
 
+class ChatIDsField(serializers.ListField):
+    child = serializers.CharField()
+
+    def to_internal_value(self, data):
+        if not isinstance(data, list) or not all(isinstance(item, str) for item in data):
+            raise ValidationError(_("群 ID 必须为字符串列表"))
+        return list(dict.fromkeys(super().to_internal_value(data)))
+
+
 class AIAnalysisSerializer(serializers.Serializer):
-    # 省略时沿用本条分派规则的告警组，显式空列表表示不指定结果接收组。
+    # 旧用户组配置只接受原样回存，必须在拿到原规则后再校验。
     user_groups = serializers.ListField(
         label="分析结果通知组", child=serializers.IntegerField(min_value=1), required=False
     )
+    alert_chat_ids = ChatIDsField(label="告警分析群", allow_empty=False, required=False)
+    incident_chat_ids = ChatIDsField(label="故障分析群", allow_empty=False, required=False)
+
+    def validate(self, attrs):
+        if "alert_chat_ids" in attrs or "incident_chat_ids" in attrs:
+            if "user_groups" in attrs or not (attrs.get("alert_chat_ids") and attrs.get("incident_chat_ids")):
+                raise ValidationError(_("请同时配置告警分析群和故障分析群，不能混用告警组"))
+        return attrs
 
 
 class DispatchConfigSerializer(serializers.Serializer):
     ai_analysis = AIAnalysisSerializer(label="AI 分析", allow_null=True, default=None)
     noise = serializers.BooleanField(label="标记为噪声", default=False)
+    noise_scopes = serializers.ListField(
+        label="降噪方向", child=serializers.ChoiceField(choices=NoiseScope.ALL), allow_empty=False, required=False
+    )
     noise_remark = serializers.CharField(label="噪声规则备注", required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        if "noise_scopes" in attrs and not attrs.get("noise"):
+            raise ValidationError(_("请先开启标记为噪声"))
+        return attrs
 
 
 def split_dispatch_actions(actions):
@@ -119,9 +144,13 @@ def split_dispatch_actions(actions):
         action_type = action["action_type"]
         if action_type == AssignActionType.AI_ANALYSIS:
             if action.get("is_enabled"):
-                dispatch["ai_analysis"] = {"user_groups": action["user_groups"]} if "user_groups" in action else {}
+                dispatch["ai_analysis"] = {
+                    key: action[key] for key in ("user_groups", "alert_chat_ids", "incident_chat_ids") if key in action
+                }
         elif action_type == AssignActionType.NOISE:
             dispatch["noise"] = bool(action.get("is_enabled"))
+            if dispatch["noise"]:
+                dispatch["noise_scopes"] = list(action.get("noise_scopes", NoiseScope.ALL))
             if dispatch["noise"] and action.get("remark"):
                 dispatch["noise_remark"] = action["remark"]
         else:
@@ -132,12 +161,14 @@ def split_dispatch_actions(actions):
 def normalize_rule_actions(rule, existing_actions=(), existing_user_groups=()):
     """合并客户端显式提交的配置与已存规则，生成缓存和匹配器共用的 actions。"""
     rule = rule.copy()
-    ordinary, dispatch = split_dispatch_actions(existing_actions)
+    ordinary, existing = split_dispatch_actions(existing_actions)
     if "actions" in rule:
         # PATCH 会跳过嵌套字段的默认值，但替换整个动作列表时其启用默认值仍为 True。
         ordinary = [{"is_enabled": True, **action} for action in rule["actions"]]
-    dispatch = rule.pop("dispatch_config", dispatch)
+    dispatch = rule.pop("dispatch_config", existing)
     ai_analysis = dispatch.get("ai_analysis")
+    if ai_analysis is not None and "alert_chat_ids" not in ai_analysis and ai_analysis != existing["ai_analysis"]:
+        raise ValidationError({"dispatch_config": _("请同时配置告警分析群和故障分析群")})
     noise = dispatch.get("noise", False)
     ordinary_enabled = any(action.get("is_enabled", True) for action in ordinary)
     if noise and (ordinary_enabled or ai_analysis is not None):
@@ -149,7 +180,13 @@ def normalize_rule_actions(rule, existing_actions=(), existing_user_groups=()):
     if ai_analysis is not None:
         actions.append({"action_type": AssignActionType.AI_ANALYSIS, "is_enabled": True, **ai_analysis})
     if noise:
-        noise_action = {"action_type": AssignActionType.NOISE, "is_enabled": True}
+        # 老表单省略方向时保留原选择，防止单向被扩大成双向。
+        scopes = dispatch.get("noise_scopes", existing.get("noise_scopes", NoiseScope.ALL))
+        noise_action = {
+            "action_type": AssignActionType.NOISE,
+            "is_enabled": True,
+            "noise_scopes": [scope for scope in NoiseScope.ALL if scope in scopes],
+        }
         if dispatch.get("noise_remark"):
             noise_action["remark"] = dispatch["noise_remark"]
         actions.append(noise_action)
@@ -272,6 +309,7 @@ class AssignGroupSlz(serializers.ModelSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         data["edit_allowed"] = False if instance.source == DATALINK_SOURCE else True
+        data["dispatch_config_version"] = 2
         return data
 
 
@@ -336,10 +374,8 @@ class BatchAssignRulesSlz(serializers.Serializer):
 
     @staticmethod
     def normalize_rules(rules, group_id, *, bk_biz_id=None, lock=False):
-        # 只需为省略旧/新动作字段的已有规则取回配置。按组批量读取，避免逐行查询。
-        rule_ids = [
-            rule["id"] for rule in rules if rule.get("id") and ("dispatch_config" not in rule or "actions" not in rule)
-        ]
+        # 即使表单提交了全部字段，兼容旧 AI 和单向降噪时也要与同业务同组的原值核对。
+        rule_ids = [rule["id"] for rule in rules if rule.get("id")]
         queryset = AlertAssignRule.objects.filter(assign_group_id=group_id, id__in=rule_ids)
         if bk_biz_id is not None:
             queryset = queryset.filter(bk_biz_id=bk_biz_id)
