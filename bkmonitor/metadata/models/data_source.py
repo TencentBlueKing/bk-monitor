@@ -384,7 +384,7 @@ class DataSource(models.Model):
             **source["spec"],
             "bizId": bk_biz_id,
             "alias": alias or (default_alias if len(default_alias) >= 2 else name),
-            "description": description or f"来源于监控平台的 DataID {self.bk_data_id}",
+            "description": description if description is not None else f"来源于监控平台的 DataID {self.bk_data_id}",
         }
         if not (spec.get("predefined") or {}).get("topic"):
             # 动态申请或未显式指定 topic 的 DataId，复用源项目实际绑定的通道和 topic。
