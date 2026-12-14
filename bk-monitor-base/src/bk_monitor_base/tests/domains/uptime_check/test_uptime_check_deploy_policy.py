@@ -733,15 +733,41 @@ def test_start_stop_blocked_while_any_host_running(task, policies, v3_enabled, a
 
 
 def test_page_delete_of_running_task_withdraws_once(task, policies, v3_enabled):
-    """页面删除运行中的任务先停用再删除：停用已提交反相执行，删除不再重复执行。"""
+    """页面删除运行中的任务先停用再删除：停用提交的反相执行还在进行，删除不再叠加一次。"""
     TaskManager(task=task).deploy()
-
     TaskManager(task=_reload(task)).stop(operator="admin")
+    policies.execution_state.return_value = ExecutionState(
+        DeployState.RUNNING, [HostDeployState(101, DeployState.RUNNING)]
+    )
+
     TaskManager(task=_reload(task)).delete(operator="admin")
 
     policies.ensure_absent.assert_called_once_with(DEFAULT_TENANT_ID, 88)
     assert policies.execute.call_count == 2  # 下发一次、反相一次
     assert UptimeCheckTaskDeployPolicy.objects.get(uptimecheck_id=task.pk).last_workflow_id == "wf-2"
+
+
+@pytest.mark.parametrize(
+    "case,state",
+    [
+        ("反相已成功结束", ExecutionState(DeployState.SUCCESS)),
+        ("反相执行失败", ExecutionState(DeployState.FAILED, [HostDeployState(101, DeployState.FAILED, "inst-101")])),
+        ("查询反相状态失败", TimeoutError("state timeout")),
+    ],
+)
+def test_delete_retries_withdraw_after_previous_one_finished(task, policies, v3_enabled, case, state):
+    """停用的反相执行已结束（包括失败）或状态查不到时，删除照常再执行一次反相，保留重试清理的路径。"""
+    TaskManager(task=task).deploy()
+    TaskManager(task=_reload(task)).stop(operator="admin")
+    if isinstance(state, Exception):
+        policies.execution_state.side_effect = state
+    else:
+        policies.execution_state.return_value = state
+
+    TaskManager(task=_reload(task)).delete(operator="admin")
+
+    assert policies.ensure_absent.call_count == 2, case
+    assert UptimeCheckTaskDeployPolicy.objects.get(uptimecheck_id=task.pk).last_workflow_id == "wf-3", case
 
 
 def test_delete_retries_withdraw_when_stop_failed_before_submit(task, policies, v3_enabled):
@@ -756,3 +782,32 @@ def test_delete_retries_withdraw_when_stop_failed_before_submit(task, policies, 
 
     assert policies.ensure_absent.call_count == 2
     assert UptimeCheckTaskDeployPolicy.objects.get(uptimecheck_id=task.pk).last_workflow_id == "wf-3"
+
+
+@patch("bk_monitor_base.domains.uptime_check.services.task_manager.update_subscription")
+@patch("bk_monitor_base.domains.uptime_check.services.task_manager.switch_subscription")
+@patch("bk_monitor_base.domains.uptime_check.services.task_manager.create_subscription")
+def test_task_on_subscriptions_withdraws_recovered_orphan_policy(
+    mock_create_subscription: Mock, mock_switch_subscription: Mock, mock_update_subscription: Mock, task, policies
+):
+    """创建策略超时（远端已建）后，因节点管理不可用回退为 V2 订阅；之后找回遗留策略时不改路由，直接切为反相清理。"""
+    policies.save.side_effect = TimeoutError("create timeout")
+    with patch(f"{MODULE}.nodeman_v3_enabled", return_value=True), pytest.raises(TimeoutError):
+        TaskManager(task=task).deploy()
+    policies.find_policy_id.side_effect = TimeoutError("nodeman unavailable")
+    mock_create_subscription.side_effect = [{"subscription_id": 9527}, {"subscription_id": 9528}]
+    with patch(f"{MODULE}.nodeman_v3_enabled", return_value=False):
+        TaskManager(task=_reload(task)).deploy()
+    policies.save.reset_mock()
+
+    # 节点管理恢复后编辑任务：继续走订阅，遗留策略被切为反相
+    policies.find_policy_id.side_effect = None
+    policies.find_policy_id.return_value = 77
+    with patch(f"{MODULE}.nodeman_v3_enabled", return_value=False):
+        TaskManager(task=_reload(task)).deploy()
+
+    policies.save.assert_not_called()
+    assert mock_update_subscription.call_count == 2
+    policies.ensure_absent.assert_called_once_with(DEFAULT_TENANT_ID, 77)
+    policies.execute.assert_called_once_with(DEFAULT_TENANT_ID, 77)
+    assert UptimeCheckTaskDeployPolicy.objects.get(uptimecheck_id=task.pk).deploy_policy_id is None

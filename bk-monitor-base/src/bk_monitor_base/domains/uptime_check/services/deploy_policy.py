@@ -98,6 +98,8 @@ class UptimeCheckDeployPolicy:
         首次创建策略的请求超时也可能已在节点管理侧生效，远端是一条启用的正向策略，节点管理的定时任务
         会继续执行它。找回后写入绑定，任务按部署策略停用、删除和下发，避免任务删除或回退订阅后远端策略
         仍在下发。只对空绑定查询；查询失败不阻断操作（关闭开关回退订阅时节点管理 V3 可能不可用）。
+
+        任务已经回退为 V2 订阅时不改路由，直接把找回的策略切为反相并执行，避免 V2、V3 重复采集。
         """
         record = self.binding()
         if not record or record.deploy_policy_id:
@@ -107,10 +109,27 @@ class UptimeCheckDeployPolicy:
         except Exception as e:  # noqa: BLE001
             logger.warning("uptime check task(%s) recover deploy policy failed: %s", self.task.pk, e)
             return
-        if policy_id:
-            record.deploy_policy_id = policy_id
-            record.save(update_fields=["deploy_policy_id", "update_time"])
-            logger.info("uptime check task(%s) recovered deploy policy(%s) by name", self.task.pk, policy_id)
+        if not policy_id:
+            return
+        if UptimeCheckTaskSubscription.objects.filter(uptimecheck_id=self.task.pk, is_deleted=False).exists():
+            try:
+                self.policies.ensure_absent(record.bk_tenant_id, policy_id)
+                self.policies.execute(record.bk_tenant_id, policy_id)
+            except Exception as e:  # noqa: BLE001
+                # 下次操作还会找回并再次清理
+                logger.warning(
+                    "uptime check task(%s) withdraw orphan deploy policy(%s) failed: %s", self.task.pk, policy_id, e
+                )
+                return
+            logger.info(
+                "uptime check task(%s) already on subscriptions, withdrew orphan deploy policy(%s)",
+                self.task.pk,
+                policy_id,
+            )
+            return
+        record.deploy_policy_id = policy_id
+        record.save(update_fields=["deploy_policy_id", "update_time"])
+        logger.info("uptime check task(%s) recovered deploy policy(%s) by name", self.task.pk, policy_id)
 
     def deploy(self, template_name: str, context: dict[str, Any], bk_host_ids: list[int]) -> str:
         """正向声明并执行。

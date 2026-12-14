@@ -598,10 +598,10 @@ class TaskManager:
         if self._use_deploy_policy():
             # 部署策略没有删除接口，切换为反相后保留，由节点管理持续确保子配置不存在
             record = self.deploy_policy.binding()
-            if record and record.ensure_absent and record.last_workflow_id:
-                # 已经提交过反相执行（页面删除运行中的任务会先停用再删除），不再重复执行；
-                # 停用在提交执行前失败时没有执行记录，这里照常执行反相
-                logger.info(f"拨测任务已提交反相执行，删除时不再重复: task_id={self.task.pk}")
+            if record and record.ensure_absent and record.last_workflow_id and self._withdraw_in_progress():
+                # 反相执行还在进行（页面删除运行中的任务会先停用再删除），不再叠加一次；
+                # 已结束（包括失败）或停用在提交前失败时照常执行反相，保留重试清理的路径
+                logger.info(f"拨测任务的反相执行仍在进行，删除时不再重复: task_id={self.task.pk}")
                 return
             self.deploy_policy.withdraw()
             return
@@ -714,14 +714,31 @@ class TaskManager:
         self.deploy_policy.recover_policy_id()
         return use_deploy_policy(self.task.pk)
 
+    def _policy_execution_running(self) -> bool:
+        """部署策略最近一次执行是否还在进行。
+
+        汇总状态失败优先于执行中，部分主机失败时其他主机可能仍在执行，需要逐台判断。
+        """
+        state = self.deploy_policy.execution_state()
+        return bool(
+            state
+            and (
+                state.state in (DeployState.DISPATCHING, DeployState.RUNNING)
+                or any(host.state is DeployState.RUNNING for host in state.hosts)
+            )
+        )
+
+    def _withdraw_in_progress(self) -> bool:
+        """删除前判断已提交的反相执行是否还在进行；查询失败时按已结束处理，宁可再执行一次反相。"""
+        try:
+            return self._policy_execution_running()
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"查询拨测任务反相执行状态失败，删除时重新执行反相: task_id={self.task.pk}, error={e}")
+            return False
+
     def _check_policy_not_running(self) -> None:
         """部署策略最近一次执行未结束时不允许启停，与订阅的前置检查一致。"""
-        state = self.deploy_policy.execution_state()
-        # 汇总状态失败优先于执行中，部分主机失败时其他主机可能仍在执行，需要逐台判断
-        if state and (
-            state.state in (DeployState.DISPATCHING, DeployState.RUNNING)
-            or any(host.state is DeployState.RUNNING for host in state.hosts)
-        ):
+        if self._policy_execution_running():
             raise DeployTaskError(_("存在运行中的启停任务，请稍后再试"))
 
     def _start_by_policy(self, operator: str) -> str:
