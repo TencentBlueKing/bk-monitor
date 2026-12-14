@@ -174,7 +174,9 @@ export default defineComponent({
       ([content, queryTab]) => {
         const activeTab = Array.isArray(queryTab) ? queryTab[0] : queryTab;
         if (!content || !activeTab) return;
-        if (activeTab === 'FailureTopo' || activeTab === 'FailureView') {
+        if (activeTab === 'AlarmDetail') {
+          content.goAlertDetail({});
+        } else if (activeTab === 'FailureTopo' || activeTab === 'FailureView') {
           content.handleChangeActive(activeTab);
         }
         const restQuery = { ...route.query };
