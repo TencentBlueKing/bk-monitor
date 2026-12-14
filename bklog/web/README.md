@@ -9,10 +9,10 @@ nvm use 26.12.1
 node --version # 应输出 v26.12.1
 corepack enable
 corepack prepare pnpm@10.32.1 --activate
-pnpm --dir packages/web-v3 --ignore-workspace install
+pnpm install
 ```
 
-不要在 `bklog/web` 根目录执行 `npm ci`。根目录没有 `package-lock.json`，锁文件在 `packages/web-v3/pnpm-lock.yaml`。`packages/web-v2/package-lock.json` 是封版 Vue 2，里面包含 `bk-magic-vue`（MagicBox）。
+V3 与 `scripts` 工具包共用 `bklog/web/pnpm-lock.yaml`，根包只编排命令。在 `bklog/web` 执行 `pnpm --filter @bklog/web-v3 add <包名>` 更新 V3 依赖，开发工具使用 `pnpm --filter @bklog/web-tools add -D <包名>`。提交前执行 `pnpm install --frozen-lockfile --prod=false` 和 `pnpm check:workspace`。生产构建只安装 V3 所需依赖；V1、V2 分别在各自目录使用 npm 和独立的 `package-lock.json`。
 
 如果您尚未安装过 `nodejs` [详细安装参见](https://nodejs.org/zh-cn/download/)
 

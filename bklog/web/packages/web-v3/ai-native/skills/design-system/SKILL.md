@@ -43,12 +43,12 @@ description: BKLog Web V3 UI & design-token implementation standard. Use WHEN cr
 每次改动 `packages/web-v3/src/features/**/*.{scss,css,vue}` 后，**必须**执行增量门禁并自动修复所有 `error`（及评估每条 `warn`）：
 
 ```bash
-pnpm --dir bklog/web/packages/web-v3 --ignore-workspace check:design-tokens:diff
+pnpm --dir bklog/web/packages/web-v3 check:design-tokens:diff
 ```
 
 - 命中 `legacy-magicbox-hex`（`error`）时，直接按输出中的 `suggestion` 替换为规范 Token 后重跑直至退出码 `0`。
-- 若同时修改了 `src/shared/styles/theme/`，额外执行 `pnpm --dir bklog/web/packages/web-v3 --ignore-workspace check:theme` 与 `node --test tests/design-tokens-standard.test.mjs`。
-- 需要盘点存量模块债务时，执行 `pnpm --dir bklog/web/packages/web-v3 --ignore-workspace check:design-tokens`（只读统计，不阻断存量）。
+- 若同时修改了 `src/shared/styles/theme/`，额外执行 `pnpm --dir bklog/web/packages/web-v3 check:theme` 与 `node --test tests/design-tokens-standard.test.mjs`。
+- 需要盘点存量模块债务时，执行 `pnpm --dir bklog/web/packages/web-v3 check:design-tokens`（只读统计，不阻断存量）。
 
 ### Step 4 · Visual & Acceptance Self-Check
 - 有可见 UI 变更时，按项目测试约定完成路由/组件验证，重点核对：文字层级对比度、hover/active 品牌色（`#3974ff` / `#6190ff`）、4px/6px 圆角一致性、500 字重、以及管理页/抽屉底栏对齐。

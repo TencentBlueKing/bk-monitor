@@ -3,23 +3,23 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@10.32.1",
   "description": "BKLog Vue 3 workspace package",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "analyze:bundle": "node --max-old-space-size=8192 tools/analyze-bundle.mjs",
-    "build": "node --max-old-space-size=8192 ./node_modules/vite/bin/vite.js build && node tools/verify-legacy-deployment.mjs && node tools/verify-production-build.mjs",
-    "test": "pnpm --ignore-workspace i18n:compile && node --test tests/*.test.mjs",
-    "typecheck": "pnpm --ignore-workspace i18n:compile && vue-tsc --noEmit",
+    "build": "node tools/check-workspace.mjs && node --max-old-space-size=8192 ./node_modules/vite/bin/vite.js build && node tools/verify-legacy-deployment.mjs && node tools/verify-production-build.mjs",
+    "test": "pnpm i18n:compile && node --test tests/*.test.mjs",
+    "typecheck": "pnpm i18n:compile && vue-tsc --noEmit",
     "ai:check": "node tools/ai-native.mjs check",
     "ai:context": "node tools/ai-native.mjs context",
     "ai:impact": "node tools/ai-native.mjs impact",
     "ai:index": "node tools/ai-native.mjs index",
     "typecheck:regression": "node tools/typecheck-regression.mjs",
-    "verify": "pnpm --ignore-workspace check:native-state && pnpm --ignore-workspace check:boundaries && pnpm --ignore-workspace check:theme && pnpm --ignore-workspace ai:check && pnpm --ignore-workspace test && pnpm --ignore-workspace build",
+    "verify": "pnpm check:native-state && pnpm check:boundaries && pnpm check:theme && pnpm ai:check && pnpm test && pnpm build",
     "build:apm": "MONITOR_APP=apm node --max-old-space-size=8192 ./node_modules/vite/bin/vite.js build --config vite.monitor.config.ts && node tools/verify-monitor-build.mjs apm",
     "build:trace": "MONITOR_APP=trace node --max-old-space-size=8192 ./node_modules/vite/bin/vite.js build --config vite.monitor.config.ts && node tools/verify-monitor-build.mjs trace",
     "check:source": "node tools/check-source-layout.mjs",
+    "check:workspace": "node tools/check-workspace.mjs",
     "package:apm": "node tools/package-monitor.mjs apm",
     "package:trace": "node tools/package-monitor.mjs trace",
     "i18n:compile": "node tools/compile-messages.mjs",
@@ -116,30 +116,10 @@
     "sass": "^1.106.1",
     "typescript": "^5.7.3",
     "vite": "^6.0.11",
-    "vue-tsc": "^3.3.13"
+    "vue-tsc": "^3.3.13",
+    "yaml": "2.9.1"
   },
   "imports": {
     "#paraglide/*": "./.paraglide/*"
-  },
-  "pnpm": {
-    "ignoredBuiltDependencies": [
-      "@parcel/watcher",
-      "core-js",
-      "esbuild",
-      "protobufjs",
-      "vue-demi",
-      "vuex-module-decorators"
-    ],
-    "peerDependencyRules": {
-      "ignoreMissing": [
-        "bkui-vue",
-        "bk-magic-vue",
-        "babel-plugin-import-bk-magic-vue"
-      ],
-      "allowedVersions": {
-        "vue": "3",
-        "vue-router": "4"
-      }
-    }
   }
 }

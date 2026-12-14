@@ -12,4 +12,4 @@
 
 业务行为以原组件源码、现有测试和真实页面为准。来源对应关系见 `../ai-native/source-map.json`。
 
-维护前先从包目录运行 `pnpm --ignore-workspace ai:context --module=retrieval --limit=30`；变更后运行 `ai:impact`、`ai:index`、`ai:check`、`test`、`build`，并验证相关页面。命令及限制见 `../ai-native/README.md`。
+维护前先从包目录运行 `pnpm ai:context --module=retrieval --limit=30`；变更后运行 `ai:impact`、`ai:index`、`ai:check`、`test`、`build`，并验证相关页面。命令及限制见 `../ai-native/README.md`。

@@ -1,4 +1,23 @@
-/* Copyright (C) 2021 THL A29 Limited, a Tencent company, MIT License. */
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -56,7 +75,7 @@ test('legacy interpolation preserves zero, false, null, structured values and un
 
 test('V3 package installation excludes the old translation engine, including SDK transitive declarations', async () => {
   const { createRequire } = await import('node:module');
-  const { hooks } = createRequire(import.meta.url)('../.pnpmfile.cjs');
+  const { hooks } = createRequire(import.meta.url)('../../../.pnpmfile.cjs');
   const manifest = read('../package.json');
   for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
     assert.equal(manifest[field]?.['vue-i18n'], undefined);
@@ -64,7 +83,7 @@ test('V3 package installation excludes the old translation engine, including SDK
     assert.equal(filtered[field]['vue-i18n'], undefined);
     assert.equal(filtered[field].vue, '3.0.0');
   }
-  assert.doesNotMatch(readFileSync(new URL('../pnpm-lock.yaml', import.meta.url), 'utf8'), /vue-i18n|@intlify\//);
+  assert.doesNotMatch(readFileSync(new URL('../../../pnpm-lock.yaml', import.meta.url), 'utf8'), /vue-i18n|@intlify\//);
 });
 
 test('internal HTTP transports send X-Bk-Language-Code and dev proxy merges blueking_language cookie', async () => {

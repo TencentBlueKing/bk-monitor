@@ -35,15 +35,17 @@
 
 | 目录 | 定位 | 技术栈 | 包管理器与锁文件 | 默认开发端口 |
 | --- | --- | --- | --- | --- |
-| `packages/web-v3` | **默认主开发应用**（当前演进主线） | Vue 3 + Vite 6 + Pinia + Vue Router 4 + TDesign Vue Next + Paraglide i18n | `pnpm@10.32.1`（`--ignore-workspace`），锁文件 `packages/web-v3/pnpm-lock.yaml` | `4175` |
+| `packages/web-v3` | **默认主开发应用**（当前演进主线） | Vue 3 + Vite 6 + Pinia + Vue Router 4 + TDesign Vue Next + Paraglide i18n | `pnpm@10.32.1` Workspace，唯一锁文件 `bklog/web/pnpm-lock.yaml` | `4175` |
 | `packages/web-v2` | **封版 Vue 2 应用**（仅对照、历史维护与同步 `master`） | Vue 2 + Webpack + Vuex + Vue Router 3 + MagicBox (`bk-magic-vue`) | `npm`，锁文件 `packages/web-v2/package-lock.json` | `8001` |
 | `packages/web-v1` | 历史旧版独立包（`@blueking/log-web`） | Vue 2 + Webpack | `npm` | — |
-| `scripts/` | 统一双构建、版本选择器与本地版本联调脚本 | Node.js ESM (`>= 20`，项目固定 `26.12.1`) | — | — |
+| `scripts/` | 统一双构建、版本选择器与本地工程工具 | Node.js ESM (`>= 20`，项目固定 `26.12.1`) | `@bklog/web-tools`，共用根锁 | — |
 
 **包管理硬约束**：
 - **禁止**在 `bklog/web` 根目录执行 `npm ci`（根目录无 `package-lock.json`）。
-- **禁止**将 `packages/web-v2` 加入 pnpm workspace 或在 `packages/web-v2` 下执行 `pnpm install`。
-- Node.js 版本以 `package.json#engines.node`（`26.12.1`）及 `.nvmrc` 为准，V3 依赖安装使用 `pnpm --dir packages/web-v3 --ignore-workspace install`。
+- V1、V2 保持独立 npm 安装，禁止加入 pnpm Workspace。
+- Node.js 版本以 `package.json#engines.node`（`26.12.1`）及 `.nvmrc` 为准。在 `bklog/web` 执行 `pnpm install`。根包只做命令编排，开发工具在 `scripts/package.json` 声明；V3 业务及构建依赖在 `packages/web-v3/package.json` 声明，使用 `pnpm --filter @bklog/web-v3 add <包名>` 更新。
+- pnpm 10 的过滤安装仍包含根包。生产入口只安装 V3 及其构建依赖，禁止在根包声明依赖或依赖本地工具提升。调整边界后用 `pnpm check:workspace` 校验，应用构建默认执行该检查。
+- 依赖变更须同步提交根锁文件，并在 `bklog/web` 执行 `pnpm install --frozen-lockfile --prod=false`。禁止绕过 Workspace 或生成 V3 独立锁文件。
 
 ---
 
