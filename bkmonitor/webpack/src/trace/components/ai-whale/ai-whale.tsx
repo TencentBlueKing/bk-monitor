@@ -95,6 +95,7 @@ import { createLogPreview } from './log-records-preview';
 import Nimbus from './nimbus';
 import SessionHistory from './session-history';
 import { fillSelectedText, getSelectionShortcuts, toChatShortcut } from './shortcuts';
+import ToolCallDetail from './tool-call-detail';
 import { useAiWhaleChat } from './use-ai-whale-chat';
 import { type ResizeEdge, useWindowFrame } from './use-window-frame';
 
@@ -934,12 +935,37 @@ export default defineComponent({
     // 在编辑器处理 Tab 前接收按键。Vue 支持 Capture 后缀，JSX 的 HTMLAttributes 只列出冒泡事件。
     const messageEvents = { onClickCapture: this.handleLegacyFollowup, onKeydownCapture: handleSuggestionTab };
     const renderMessage = (slotProps: MessageSlotProps) => {
-      const last = chat.messages.value.at(-1);
-      const isLast = last === slotProps.message || (last?.messageId && last.messageId === slotProps.message.messageId);
+      const { message } = slotProps;
+      // chat-x 已按调用 ID 关联结果。仅接管普通工具，保留正文、附件和 SDK 的过程折叠。
+      const calls = message.role === 'assistant' ? message.toolCalls : undefined;
+      const custom =
+        calls?.length &&
+        calls.every(
+          ({ function: fn }) => fn?.name && !fn.mcpName && (!fn.function_type || fn.function_type === 'function')
+        );
+      const last = chat.displayMessages.value.at(-1);
+      const isLast = last === message || (!!last?.messageId && last.messageId === message.messageId);
       const showSuggestions = isLast && chat.canFillSuggestion.value && chat.suggestions.value.length > 0;
       return (
         <>
-          <MessageRender {...slotProps} />
+          {custom && message.role === 'assistant' ? (
+            <>
+              <MessageRender
+                {...slotProps}
+                message={{ ...message, toolCalls: [] }}
+              />
+              {calls.map(call => (
+                <ToolCallDetail
+                  key={call.id}
+                  call={call}
+                  pending={isLast && chat.messageStatus.value === 'streaming'}
+                  status={message.status}
+                />
+              ))}
+            </>
+          ) : (
+            <MessageRender {...slotProps} />
+          )}
           {showSuggestions && (
             <fieldset class='ai-whale-suggestions'>
               <legend>{this.t('你可能想问')}</legend>

@@ -190,6 +190,10 @@ const createChatSession = (
         const content = item.content.replace(CARD_CONTEXT_SUFFIX, '');
         return content === item.content ? item : { ...item, content };
       }
+      // chat-x 分组时会写入 status 和 toolMessage，不能改到历史与重发使用的原始消息。
+      if (item.role === 'assistant' && item.toolCalls?.length) {
+        return { ...item, toolCalls: item.toolCalls.map(call => ({ ...call })) };
+      }
       // chat-x 按毫秒取余展示时长，先按毫秒舍入，避免浮点尾数和秒进位错误。
       if (
         'duration' in item &&

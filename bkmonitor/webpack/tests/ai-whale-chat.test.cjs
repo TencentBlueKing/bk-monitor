@@ -496,6 +496,8 @@ function setupWindow(t) {
     createElement(_tag, props) {
       if (props?.onKeydownCapture) bindings.keydown = props.onKeydownCapture;
       if (props?.['v-slots']?.message) bindings.slot = props['v-slots'].message;
+      if (props?.call) (bindings.calls ??= []).push(props.call);
+      if (props?.message) bindings.renderedMessage = props.message;
       if (props?.['aria-keyshortcuts'] === 'Tab') bindings.click = props.onClick;
     },
   };
@@ -508,7 +510,7 @@ function setupWindow(t) {
   const view = scope.run(() => mod.default.setup({}, { emit() {}, expose(api) { handle = api; } }));
   const renderSuggestions = () => {
     mod.default.render.call(vue.proxyRefs(view));
-    bindings.slot({ message: chat.session.messages.value.at(-1) });
+    bindings.slot({ message: chat.session.displayMessages.value.at(-1) });
     return bindings;
   };
   return { chat, view, handle, state, biz, shortcuts, Element, location, renderSuggestions };
@@ -665,6 +667,35 @@ test('工具与思考耗时只在展示时舍入，保留亚毫秒精度及原�
   state.helpers[0].message.list.value = rows;
   assert.deepEqual(chat.session.displayMessages.value.map(row => row.duration), [1235, 60000, 0.123, 25, undefined]);
   assert.deepEqual(chat.session.messages.value.map(row => row.duration), durations);
+});
+
+test('工具按原顺序渲染一次，分组挂载结果不影响原始会话，正文和附件继续交给 SDK', t => {
+  const { chat, state, renderSuggestions, handle } = setupWindow(t);
+  handle.dock({ alarmId: 'a', bizId: 12, el: { isConnected: true } });
+  const toolCalls = ['first', 'second'].map(id => ({ id, function: { name: 'execute_tool' } }));
+  const original = { role: 'assistant', status: 'complete', content: '说明', toolCalls, property: { artifacts: [] } };
+  state.helpers[0].message.list.value = [original];
+  const projected = chat.session.displayMessages.value[0];
+  projected.status = 'error';
+  projected.toolCalls[1].toolMessage = { error: true };
+  const { renderedMessage, calls } = renderSuggestions();
+  assert.equal(renderedMessage.content, original.content);
+  assert.deepEqual(renderedMessage.property, original.property);
+  assert.deepEqual(renderedMessage.toolCalls, []);
+  assert.deepEqual(calls.map(call => call.id), ['first', 'second']);
+  assert.equal(calls[1].toolMessage.error, true);
+  assert.equal(original.status, 'complete');
+  assert.equal(original.toolCalls[1].toolMessage, undefined);
+});
+
+test('非普通工具保留 SDK 原有渲染', t => {
+  const { state, renderSuggestions, handle } = setupWindow(t);
+  handle.dock({ alarmId: 'a', bizId: 12, el: { isConnected: true } });
+  const toolCalls = [{ id: 'other', function: { name: 'example', function_type: 'skill' } }];
+  state.helpers[0].message.list.value = [{ role: 'assistant', toolCalls }];
+  const { renderedMessage, calls } = renderSuggestions();
+  assert.deepEqual(renderedMessage.toolCalls, toolCalls);
+  assert.equal(calls, undefined);
 });
 
 test('删除旧轮或删除失败后保留当前建议，删除最后一轮后清理建议', async t => {

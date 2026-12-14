@@ -880,3 +880,129 @@
     }
   }
 }
+
+.ai-whale-window .whale-call {
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: #313238;
+  text-align: left;
+  overflow-wrap: anywhere;
+
+  .whale-call-head,
+  .whale-call-toggle {
+    padding: 0;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    background: none;
+    border: 0;
+    border-radius: 4px;
+  }
+
+  .whale-call-head {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    width: 100%;
+    min-height: 36px;
+    padding: 4px 8px;
+    color: inherit;
+
+    &::before {
+      flex: none;
+      width: 6px;
+      height: 6px;
+      color: #63656e;
+      content: '';
+      border-right: 1.5px solid;
+      border-bottom: 1.5px solid;
+      transform: rotate(-45deg);
+    }
+
+    &[aria-expanded='true']::before {
+      transform: rotate(45deg);
+    }
+
+    &:hover,
+    &[aria-expanded='true'] {
+      background: #f5f7fa;
+    }
+  }
+
+  .whale-call-title {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .whale-call-state,
+  .whale-call-time {
+    flex: none;
+    font-size: 12px;
+    color: #63656e;
+    white-space: nowrap;
+  }
+
+  .whale-call-time {
+    min-width: 54px;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  &.is-success .whale-call-state {
+    color: #127343;
+  }
+
+  &.is-pending .whale-call-state,
+  .whale-call-toggle {
+    color: #155bc5;
+  }
+
+  &.is-error .whale-call-state,
+  &.is-error .whale-call-summary {
+    color: #b42318;
+  }
+
+  .whale-call-body {
+    padding: 6px 8px 10px 26px;
+    color: #4d4f56;
+  }
+
+  .whale-call-toggle {
+    min-height: 28px;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
+
+  .whale-call-head:focus-visible,
+  .whale-call-toggle:focus-visible {
+    outline: 2px solid #1761cf;
+    outline-offset: 1px;
+  }
+
+  .whale-call-raw {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    margin-top: 4px;
+
+    pre,
+    code {
+      font: 13px/1.6 monospace;
+      color: #313238;
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+    }
+
+    pre {
+      max-height: 220px;
+      padding: 8px 12px;
+      margin: 4px 0 0;
+      overflow: auto;
+      background: #f5f7fa;
+      border-radius: 4px;
+    }
+  }
+}
