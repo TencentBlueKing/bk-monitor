@@ -118,7 +118,7 @@ export default ({
 
   const debounceComputeRect = debounce(computeRect, 300);
 
-  useIntersectionObserver(refLoadMoreElement, inter => {
+  const { isIntersecting: isLoadMoreVisible } = useIntersectionObserver(refLoadMoreElement, inter => {
     if (inter.isIntersecting) {
       loadMoreFn?.();
     }
@@ -131,6 +131,7 @@ export default ({
   return {
     scrollToTop,
     getScrollElement,
+    isLoadMoreVisible,
     hasScrollX,
     computeRect: debounceComputeRect,
     /**

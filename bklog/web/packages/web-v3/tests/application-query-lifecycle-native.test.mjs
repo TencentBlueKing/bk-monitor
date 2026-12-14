@@ -73,6 +73,7 @@ const mod = loadTypeScript(new URL('../src/app/state/actions/retrieve-search-act
   },
   '@/platform/persistence/utils/retrieve-field-meta': { normalizeRetrieveFields: (data) => data.fields ?? [] },
   '@/platform/persistence/utils/normalize-search-total': { normalizeSearchTotal: (x) => Number(x) || 0 },
+  '@/features/retrieval/core/grade-options': { getDefaultGradeOption: () => ({ disabled: true }) },
   '../helper.ts': {
     isSceneRetrieve: (state) => state.indexItem.retrieve_type === 'scene',
     formatAdditionalFields: (_state, list) => list,
@@ -138,7 +139,13 @@ const useQuery = defineStore('fixture.query', {
     requestPool: new Pool(),
   }),
   getters: {
-    retrieveParams: () => ({ size: 10, format: 'date', addition: [], sort_list: [], table_id_conditions: [] }),
+    retrieveParams: (state) => ({
+      size: state.indexItem.size ?? 10,
+      format: 'date',
+      addition: [],
+      sort_list: [],
+      table_id_conditions: [],
+    }),
     requestAddition: () => [],
   },
   actions: {
@@ -272,6 +279,96 @@ test('query cancellation, stale responses and request IDs remain scoped to the o
     globalThis.document = previousDocument;
   }
 });
+
+test('a superseded first page cannot publish rows after waiting for layout samples', async (t) => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  globalThis.window = { AJAX_URL_PREFIX: '/api' };
+  globalThis.document = { cookie: '' };
+  try {
+    jobs.length = 0;
+    const a = app();
+    const layout = Promise.withResolvers();
+    const read = t.mock.method(rowCache, 'getRows', () => layout.promise, { times: 1 });
+    const first = mod.requestIndexSetQueryAction(a);
+    jobs[0].resolve(response(['old']));
+    await Promise.resolve();
+    assert.equal(read.mock.callCount(), 1);
+    const next = mod.requestIndexSetQueryAction(a);
+    layout.resolve([]);
+    assert.equal((await first).ignored, true);
+    assert.deepEqual(a.indexSetQueryResult.row_keys, []);
+    assert.equal(a.indexSetQueryResult.is_loading, true);
+    jobs[1].resolve(response(['current']));
+    await next;
+    assert.deepEqual(a.indexSetQueryResult.row_keys, ['current']);
+    assert.equal(a.indexSetQueryResult.is_loading, false);
+  } finally {
+    globalThis.window = previousWindow;
+    globalThis.document = previousDocument;
+  }
+});
+
+test('successful appends release loading on every page, including a short final page', async () => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  globalThis.window = { AJAX_URL_PREFIX: '/api' };
+  globalThis.document = { cookie: '' };
+  try {
+    jobs.length = 0;
+    const a = app();
+    a.indexItem.size = 50;
+    const keys = Array.from({ length: 317 }, (_, i) => `row-${i}`);
+    for (let begin = 0; begin < keys.length; begin += a.indexItem.size) {
+      const pending = mod.requestIndexSetQueryAction(a, { isPagination: begin > 0 });
+      const job = jobs.at(-1);
+      assert.equal(job.options.body.begin, begin);
+      assert.equal(job.options.startSeq, begin);
+      assert.equal(a.indexSetQueryResult.is_pagination_loading, begin > 0);
+      job.options.onProgress({ stage: 'meta', meta: { total: keys.length } });
+      const batch = keys.slice(begin, begin + a.indexItem.size);
+      job.resolve(response(batch, keys.length));
+      assert.equal((await pending).length, batch.length);
+      assert.deepEqual(a.indexSetQueryResult.row_keys, keys.slice(0, begin + batch.length));
+      assert.equal(a.indexSetQueryResult.is_loading, false, `offset ${begin}`);
+      assert.equal(a.indexSetQueryResult.is_pagination_loading, false);
+    }
+  } finally {
+    globalThis.window = previousWindow;
+    globalThis.document = previousDocument;
+  }
+});
+
+test('pending cache maintenance does not hold pagination or let an old append finish a new search', async (t) => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  globalThis.window = { AJAX_URL_PREFIX: '/api' };
+  globalThis.document = { cookie: '' };
+  const maintenance = Promise.withResolvers();
+  try {
+    jobs.length = 0;
+    const a = app();
+    const first = mod.requestIndexSetQueryAction(a);
+    jobs[0].resolve(response(['first']));
+    await first;
+    t.mock.method(health, 'getActiveQueryKeys', () => maintenance.promise);
+    const more = mod.requestIndexSetQueryAction(a, { isPagination: true });
+    jobs[1].resolve(response(['second']));
+    const result = await Promise.race([more, new Promise((resolve) => setImmediate(() => resolve(null)))]);
+    assert.equal(result?.result, true);
+    const old = mod.requestIndexSetQueryAction(a, { isPagination: true });
+    const next = mod.requestIndexSetQueryAction(a);
+    jobs[2].resolve(response(['stale']));
+    assert.equal((await old).ignored, true);
+    assert.equal(a.indexSetQueryResult.is_loading, true);
+    assert.deepEqual(a.indexSetQueryResult.row_keys, []);
+    jobs[3].resolve(response(['new']));
+    await next;
+    assert.deepEqual(a.indexSetQueryResult.row_keys, ['new']);
+  } finally {
+    maintenance.resolve([]);
+    globalThis.window = previousWindow;
+    globalThis.document = previousDocument;
+  }
+});
+
 test('canceled load-more restores cached rows and totals without presenting an empty error', async () => {
   const previousWindow = globalThis.window,
     previousDocument = globalThis.document;
