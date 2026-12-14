@@ -164,7 +164,7 @@ const createChatSession = (
   let sessionQueue: Promise<unknown> = Promise.resolve();
 
   /** 会话的创建、切换、删除按顺序执行，避免消息列表被过期请求覆盖 */
-  const enqueue = <T>(task: () => Promise<T>) => {
+  const enqueue = <T>(task: () => Promise<T> | T) => {
     const result = sessionQueue.then(task);
     sessionQueue = result.catch(noop);
     return result;
