@@ -64,8 +64,8 @@ def collector(scenario="row", **overrides):
     return SimpleNamespace(**(values | overrides))
 
 
-def subscription(bk_biz_id=2, enabled=True):
-    item = collector()
+def subscription(bk_biz_id=2, enabled=True, scenario="row"):
+    item = collector(scenario)
     return {
         "id": item.subscription_id,
         "enable": enabled,
@@ -97,11 +97,19 @@ class BusinessMigrationPlanTest(SimpleTestCase):
         self.assertTrue(row["configured_scopes"])
         self.assertEqual(row["candidate_policy"]["scopes"], [])
 
-    def test_reports_default_syslog_host_guard_without_stopping_other_planning(self):
-        row = migration_plan._collector_plan("test-tenant", collector("syslog"), None, subscription(), False)
-        self.assertNotIn("candidate_policy", row)
-        self.assertTrue(any("context.local[0].host" in issue for issue in row["issues"]))
+    def test_default_syslog_host_translates_both_source_and_candidate(self):
+        source = subscription(scenario="syslog")
+        row = migration_plan._collector_plan("test-tenant", collector("syslog"), None, source, False)
+        self.assertEqual(row["issues"], [])
+        self.assertEqual(row["candidate_policy"]["templates"], [f"{LogPluginInfo.NAME}_syslog.conf"])
         self.assertEqual(row["expected_host_ids"], [10, 11])
+
+    def test_explicit_syslog_host_can_replace_default_in_old_subscription(self):
+        item = collector("syslog")
+        item.params["syslog_monitor_host"] = "localhost"
+        row = migration_plan._collector_plan("test-tenant", item, None, subscription(scenario="syslog"), False)
+        self.assertEqual(row["issues"], [migration_execute.CONFIG_DRIFT])
+        self.assertIn("candidate_policy", row)
 
     def test_reports_cross_business_scope_and_reordered_host_list_is_not_drift(self):
         item = collector()
