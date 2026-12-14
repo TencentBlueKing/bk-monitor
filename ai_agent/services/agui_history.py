@@ -162,11 +162,10 @@ class AguiSessionHistory:
             self._flush_text()
             call_id = event["toolCallId"]
             if call_id not in self.tools and call_id not in self.written:
-                self.tools[call_id] = {
-                    "id": call_id,
-                    "type": "function",
-                    "function": {"name": event["toolCallName"], "arguments": ""},
-                }
+                function = {"name": event["toolCallName"], "arguments": ""}
+                if event.get("description"):
+                    function["description"] = event["description"]
+                self.tools[call_id] = {"id": call_id, "type": "function", "function": function}
         elif kind == "TOOL_CALL_ARGS" and event["toolCallId"] in self.tools:
             self.tools[event["toolCallId"]]["function"]["arguments"] += event["delta"]
         elif kind == "TOOL_CALL_RESULT":

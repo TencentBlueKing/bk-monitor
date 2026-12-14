@@ -33,6 +33,7 @@ from ai_agent.services.generative_ui import (
     normalize_bk_biz_id,
 )
 from ai_agent.services.query_summary import compact_query_result
+from kernel_api.unified_mcp.registry import TITLES
 
 TOOL_RESULT_DISPLAY_LIMIT = 16000
 DEFAULT_TOOL_RESULT_MODEL_LIMIT = 24000
@@ -115,8 +116,14 @@ def sanitize_value(value):
     return value
 
 
-def tool_display_name(tool_name: str) -> str:
-    return TOOL_DISPLAY_NAMES.get(str(tool_name or ""), str(tool_name or ""))
+def tool_display_name(tool_name: str, arguments=None) -> str:
+    # 只展示目录内的标题。模型传入的未知工具名和查询参数不拼进描述。
+    if tool_name in ("lookup_tool_schema", "execute_tool") and isinstance(arguments, dict):
+        target = arguments.get("tool_name")
+        if isinstance(target, str) and (title := TITLES.get(target)):
+            return f"查看参数 · {title}" if tool_name == "lookup_tool_schema" else title
+    name = str(tool_name or "")
+    return TOOL_DISPLAY_NAMES.get(name, name)
 
 
 def _compact_json_len(value) -> int:
