@@ -1,6 +1,6 @@
 <!-- eslint-disable perfectionist/sort-imports -->
 <script setup>
-  import { computed, defineAsyncComponent, watch, ref } from 'vue';
+  import { computed, defineAsyncComponent } from 'vue';
 
   import useLocale from '@/shared/composables/use-locale';
 
@@ -33,17 +33,6 @@
   // #endif
 
   const { $t } = useLocale();
-
-  const propIsShow = computed(() => props.isShow);
-  const localIsShow = ref(false);
-
-  watch(propIsShow, () => {
-    localIsShow.value = propIsShow.value;
-  });
-
-  watch(localIsShow, () => {
-    emit('update:isShow', localIsShow.value);
-  });
 
   const nodeType = computed(() => {
     // 当前选择的ip类型
@@ -94,14 +83,17 @@
 <template>
   <div>
     {{ showText }}
-    <!-- 目标选择器 -->
-    <LogIpSelector
-      :key="bkBizId"
-      :height="670"
-      v-model:show-dialog="localIsShow"
-      :value="value"
-      mode="dialog"
-      @change="handleIpSelectorValueChange"
-    />
+    <!-- 标签点击会打开弹窗，弹窗内部的点击不能冒泡回标签。 -->
+    <Teleport to="body">
+      <LogIpSelector
+        :key="bkBizId"
+        :height="670"
+        :show-dialog="isShow"
+        :value="value"
+        mode="dialog"
+        @change="handleIpSelectorValueChange"
+        @update:show-dialog="emit('update:isShow', $event)"
+      />
+    </Teleport>
   </div>
 </template>
