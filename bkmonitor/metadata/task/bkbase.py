@@ -667,16 +667,19 @@ def sync_bkbase_rt_meta_info_all():
         for tenant, biz_id in spaces.values_list("bk_tenant_id", "space_id"):
             businesses[tenant or DEFAULT_TENANT_ID].append(biz_id)
         for tenant, biz_ids in businesses.items():
-            pages = api.bkdata.iter_result_table_pages(
-                tenant, biz_ids, settings.SYNC_BKBASE_META_SUPPORTED_STORAGE_TYPES
-            )
-            for idx, tables in enumerate(pages, start=1):
-                sync_bkbase_result_table_meta(
-                    round_iter=idx,
-                    bkbase_rt_meta_list=tables,
-                    biz_id_list=list({table["bk_biz_id"] for table in tables}),
-                    bk_tenant_id=tenant,
+            try:
+                pages = api.bkdata.iter_result_table_pages(
+                    tenant, biz_ids, settings.SYNC_BKBASE_META_SUPPORTED_STORAGE_TYPES
                 )
+                for idx, tables in enumerate(pages, start=1):
+                    sync_bkbase_result_table_meta(
+                        round_iter=idx,
+                        bkbase_rt_meta_list=tables,
+                        biz_id_list=list({table["bk_biz_id"] for table in tables}),
+                        bk_tenant_id=tenant,
+                    )
+            except Exception:  # pylint: disable=broad-except
+                logger.exception("sync_bkbase_rt_meta_info_all: failed to sync tenant->[%s]", tenant)
     else:
         _sync_bkbase_rt_meta_v3(list(spaces.values_list("space_id", flat=True)))
 

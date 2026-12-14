@@ -13,6 +13,7 @@ import json
 import pytest
 
 from api.bkdata import default as bkdata
+from core.errors.api import BKAPIError
 from metadata import models
 from metadata.resources.resources import SyncBkBaseRtMetaByBizIdResource
 from metadata.task.bkbase import sync_bkbase_rt_meta_info_all
@@ -64,3 +65,35 @@ def test_sync_v4_pages_by_tenant(settings, mocker):
         assert models.ResultTableField.objects.get(**key, field_name="value").tag == "metric"
         option = models.ResultTableOption.objects.get(**key, name="bkbase_rt_storage_types")
         assert set(json.loads(option.value)) == {"mysql", "hdfs"}
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_sync_v4_continues_after_tenant_page_failure(settings, mocker):
+    settings.ENABLE_SYNC_BKBASE_META_TASK = True
+    settings.ENABLE_BKBASE_RESULT_TABLE_V4 = True
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    settings.SYNC_BKBASE_META_SUPPORTED_STORAGE_TYPES = ["mysql"]
+    spaces = mocker.patch.object(models.Space.objects, "filter").return_value.exclude.return_value
+    spaces.values_list.return_value = [("alpha", "1"), ("beta", "2")]
+    mocker.patch.object(bkdata._ResultTableNamespaces, "request", return_value=[{"metadata": {"name": "example"}}])
+    page = mocker.patch.object(
+        bkdata._ResultTablePage,
+        "request",
+        side_effect=[
+            BKAPIError(result="timeout"),
+            [
+                {
+                    "metadata": {"name": "sample", "namespace": "example", "labels": {"result_table_id": "2_sample"}},
+                    "spec": {"bizId": 2},
+                    "storages": {"mysql": {}},
+                }
+            ],
+        ],
+    )
+    log = mocker.patch("metadata.task.bkbase.logger.exception")
+
+    sync_bkbase_rt_meta_info_all.__wrapped__()
+
+    assert [call.kwargs["bk_tenant_id"] for call in page.call_args_list] == ["alpha", "beta"]
+    log.assert_called_once_with(mocker.ANY, "alpha")
+    assert models.ResultTable.objects.filter(bk_tenant_id="beta", table_id="2_sample.__default__").exists()
