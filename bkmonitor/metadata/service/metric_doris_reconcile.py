@@ -29,10 +29,9 @@ logger = logging.getLogger("metadata")
 
 
 def component_ready(component):
-    if component.status == "Ok":
-        return True
+    # 原地更新会复用组件，本地 Ok 可能仍是上一次下发的状态。
     status = component.component_status
-    if status:
+    if status and status != component.status:
         component.status = status
         component.save(update_fields=["status"])
     return status == "Ok"

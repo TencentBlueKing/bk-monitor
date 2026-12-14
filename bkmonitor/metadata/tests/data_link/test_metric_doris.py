@@ -17,9 +17,9 @@ from metadata.models.data_link.constants import DataLinkKind
 from metadata.models.data_link.metric_options import MetricAggregateOption, MetricIngestOption
 from metadata.models.data_link.utils import find_registered_bkdata_data_id_name
 from metadata.resources.resources import CreateResultTableResource, ModifyResultTableResource
-from metadata.service import doris_job
+from metadata.service import doris_job, metric_doris_reconcile
 from metadata.service.metric_aggregate import successful_cutover
-from metadata.service.metric_doris import compose_metric_configs
+from metadata.service.metric_doris import binding_for, compose_metric_configs
 from metadata.service.metric_doris_reconcile import reconcile_pipeline
 
 pytestmark = pytest.mark.django_db(databases=[DATABASE_CONNECTION_NAME])
@@ -230,6 +230,49 @@ def test_independent_ingest_and_multiple_aggregates(setup_links, mocker):
     assert transfer_tables.isdisjoint({RAW, AGG, "another.__default__"})
     assert DataBusConfig.objects.get(name="original_shipper").consumer_group == "existing_vm_group"
     assert remote["bkmonitor", "dataids", "primary_metrics"]["spec"].get("eventType") is None
+
+
+@pytest.mark.parametrize("kind", ["dorisbindings", "databuses"])
+def test_ingest_update_waits_for_remote_status_despite_cached_ok(setup_links, mocker, kind):
+    _, remote = setup_links
+    mocker.patch("metadata.service.doris_job.connect_cluster")
+    mocker.patch.object(metric_doris_reconcile, "sync_retention")
+    create(RAW)
+    modify(RAW, option={"metric_ingest": INGEST})
+    raw = pipeline(RAW)
+    reconcile_pipeline(raw.pk)
+    create(AGG)
+    modify(AGG, option={"metric_aggregate": AGGREGATE})
+    MetricDorisPipeline.objects.filter(source_id=raw.pk).update(phase="")
+
+    updated = {**INGEST, "dimensions": {**INGEST["dimensions"], "region": "region"}}
+    modify(RAW, option={"metric_ingest": updated})
+    raw.refresh_from_db()
+    bus = DataBusConfig.objects.get(data_link_name=raw.data_link_id)
+    assert raw.output.status == binding_for(raw.output).status == bus.status == "Ok"
+    key = (raw.output.namespace, kind, raw.output.name)
+    apply = DataLink.apply_data_link
+
+    def apply_pending(link, **kwargs):
+        apply(link, **kwargs)
+        remote[key]["status"]["phase"] = "Pending"
+
+    mocker.patch.object(DataLink, "apply_data_link", apply_pending)
+    publish = mocker.spy(metric_doris_reconcile, "publish_storage")
+    routes = mocker.patch.object(metric_doris_reconcile, "refresh_routes")
+    reconcile_pipeline(raw.pk)
+    raw.refresh_from_db()
+    assert (raw.phase, raw.status_reason) == ("wait", "")
+    publish.assert_not_called()
+    routes.assert_not_called()
+    assert pipeline(AGG).phase == ""
+
+    remote[key]["status"]["phase"] = "Ok"
+    reconcile_pipeline(raw.pk)
+    publish.assert_called_once()
+    routes.assert_called_once()
+    assert pipeline(RAW).phase == ""
+    assert pipeline(AGG).phase == "plan"
 
 
 def test_retry_and_cluster_selection_keep_the_consumer(setup_links, mocker):
