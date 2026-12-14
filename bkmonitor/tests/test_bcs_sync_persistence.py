@@ -105,7 +105,6 @@ class PersistenceTests(unittest.TestCase):
 
             class Meta:
                 app_label = "bcs_sync_regression"
-                unique_together = [("key", "value")]
 
         class Relation(models.Model):
             resource = models.ForeignKey(Resource, db_constraint=False, on_delete=models.CASCADE)
@@ -310,9 +309,27 @@ class PersistenceTests(unittest.TestCase):
     def test_label_hash_conflict_is_not_accepted(self):
         hash_id = self.Resource.md5str("app:demo")
         self.Label.objects.using(DATABASE).create(hash_id=hash_id, key="different", value="value")
-        with self.assertRaisesRegex(ValueError, "matching label"):
+        with self.assertRaisesRegex(ValueError, "conflicts with different key/value"):
             self.sync([self.row("new", labels={"app": "demo"})])
         self.assertEqual(self.Resource._base_manager.using(DATABASE).count(), 0)
+
+    def test_shared_labels_are_not_locked_and_case_variants_coexist(self):
+        from django.db.models.query import QuerySet
+
+        self.sync([self.row("first", labels={"managed-by": "Helm"})])
+        query_filter = QuerySet.filter
+        locked = []
+
+        def record_label_locks(query, *args, **kwargs):
+            if query.model is self.Label and query.query.select_for_update:
+                locked.append(kwargs)
+            return query_filter(query, *args, **kwargs)
+
+        with patch.object(QuerySet, "filter", record_label_locks):
+            self.sync([self.row("first", labels={"managed-by": "Helm"}), self.row("second", labels={"managed-by": "helm"})])
+        self.assertEqual(locked, [])
+        self.assertEqual(sorted(self.Label.objects.using(DATABASE).values_list("value", flat=True)), ["Helm", "helm"])
+        self.assertEqual(self.Relation.objects.using(DATABASE).count(), 2)
 
     def test_label_unique_race_reads_matching_committed_row(self):
         from django.db.models.query import QuerySet
