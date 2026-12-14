@@ -373,11 +373,32 @@ def test_preview_binds_self_and_resolves_external_selector(public_context, exist
     assert result["deployment_check"]["source_count"] == 2
     assert preview["self_reference"]
     assert preview["self_reference_source"] == output
-    assert preview["metricql"] == public_context.check_promql.return_value["data"][0]["metricql"]
+    assert preview["metricql"] == (
+        public_context.check_promql.return_value["data"][0]["metricql"] if existing else value["rules"][0]["expr"]
+    )
     assert set(preview["src_vm_table_ids"]) == ({SOURCE_VM_TABLE_ID, output} if existing else {SOURCE_VM_TABLE_ID})
-    assert public_context.check_promql.call_args.kwargs["promql"] == value["rules"][0]["expr"]
+    checked = public_context.check_promql.call_args.kwargs["promql"]
+    if existing:
+        assert f"bkmonitor:{rule['table_id']}:cpu_avg" in checked
+    else:
+        assert checked == "sample_input"
     assert all(not q["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for q in queries)
     public_context.apply_data_link.assert_not_called()
+
+
+def test_first_preview_shared_label_counts_pending_output_once(public_context):
+    value = group()
+    value["bkmonitor"]["data_label"] = "shared"
+    value["rules"] = [
+        {"record": "avg_cpu", "expr": 'max_over_time(seed{zone="west"}[5m]) or avg_cpu'},
+        {"record": "max_cpu", "expr": "max_over_time(bkmonitor:shared:max_cpu[1h])"},
+    ]
+    result = call(api.PreviewConfigResource, config=value)
+    assert result["deployment_check"]["source_count"] == 2
+    assert all(record["self_reference_source"] == "<recording_rule_output>" for record in result["records"])
+    public_context.check_promql.assert_called_once()
+    assert public_context.check_promql.call_args.kwargs["promql"] == 'seed{zone="west"}'
+    assert not RecordRuleV4.objects.exists()
 
 
 def test_preview_self_selector_identity_and_errors(public_context):
@@ -387,29 +408,35 @@ def test_preview_self_selector_identity_and_errors(public_context):
     assert not call(api.PreviewConfigResource, config=value)["records"][0]["self_reference"]
     entry["expr"] = 'max_over_time({__name__="cpu_avg"}[1h])'
     result = call(api.PreviewConfigResource, config=value)["records"][0]
-    assert result["self_reference"] and result["src_vm_table_ids"] == [SOURCE_VM_TABLE_ID]
+    assert result["self_reference"] and result["src_vm_table_ids"] == []
+    public_context.check_promql.assert_called_once()  # 纯自引用不查询未创建的输出表
     entry["expr"] += " or missing_input"
     public_context.check_promql.side_effect = RuntimeError("unknown input")
     with pytest.raises(api.RecordingRulePreviewError, match=r"config.rules\[0\].*unknown input"):
         call(api.PreviewConfigResource, config=value)
 
 
-@pytest.mark.parametrize("reported", ["external", "both", "self", "edit"])
-def test_apply_self_reference_keeps_external_sources_and_metricql(public_context, reported):
+@pytest.mark.parametrize("reported", ["both", "self", "edit"])
+def test_apply_self_reference_keeps_external_sources_and_metricql(public_context, mocker, reported):
+    mocker.patch("metadata.models.record_rule.v4.resolver.sleep")
     value = group()
     existing_id = call(api.CreateConfigResource, config=value, apply=True)["rule"]["id"] if reported == "edit" else None
     value["rules"][0]["expr"] = "sample_input or max_over_time(cpu_avg[2h])"
 
     # 新建后资源名才确定，模拟 check 返回的空间路由，可同时包含同名外部来源。
     def check(**params):
-        output = RecordRuleV4.objects.get().dst_vm_table_id
+        rule = RecordRuleV4.objects.get()
+        output = rule.dst_vm_table_id
+        assert f"bkmonitor:{rule.table_id}:cpu_avg" in params["promql"]
         tables = {
-            "external": [SOURCE_VM_TABLE_ID],
             "both": [SOURCE_VM_TABLE_ID, output],
             "self": [output],
             "edit": [SOURCE_VM_TABLE_ID, output],
         }
-        return build_check_result("resolved_expression", tables[reported])
+        return {
+            **build_check_result("resolved_expression", tables[reported]),
+            "route_info": [{"metric_name": "cpu_avg", "table_id": rule.table_id}],
+        }
 
     public_context.check_promql.side_effect = check
     if existing_id:
@@ -487,28 +514,30 @@ def test_preview_sibling_reference_does_not_request_self_source(public_context):
     [
         (
             r'sum by (cpu_avg) (max_over_time(cpu_avg{cpu_avg="cpu_avg",note="a\"b"}[30m] offset 2m)) or on(cpu_avg) cpu_avg_other',
-            r'sum by (cpu_avg) (max_over_time(bkmonitor:example:cpu_avg{cpu_avg="cpu_avg",note="a\"b"}[30m] offset 2m)) or on(cpu_avg) cpu_avg_other',
+            r'sum by (cpu_avg) (max_over_time({__name__="SELF",cpu_avg="cpu_avg",note="a\"b"}[30m] offset 2m)) or on(cpu_avg) cpu_avg_other',
         ),
         (
             'max_over_time({__name__="cpu_avg",zone!="west"}[12h] @ 1234) or cpu_avg',
-            'max_over_time({__name__="bkmonitor:example:cpu_avg",zone!="west"}[12h] @ 1234) or bkmonitor:example:cpu_avg',
+            'max_over_time({__name__="SELF",zone!="west"}[12h] @ 1234) or {__name__="SELF"}',
         ),
         (
             r'{__name__="cpu_avg",note=~"a.*" or __name__="other",note!~"cpu_avg"}',
-            r'{__name__="bkmonitor:example:cpu_avg",note=~"a.*" or __name__="other",note!~"cpu_avg"}',
+            r'{__name__="SELF",note=~"a.*" or __name__="other",note!~"cpu_avg"}',
         ),
         (
             'label_replace(cpu_avg, "target", "cpu_avg", "source", "(.*)") + bkmonitor:other:cpu_avg',
-            'label_replace(bkmonitor:example:cpu_avg, "target", "cpu_avg", "source", "(.*)") + bkmonitor:other:cpu_avg',
+            'label_replace({__name__="SELF"}, "target", "cpu_avg", "source", "(.*)") + bkmonitor:other:cpu_avg',
         ),
-        ("bkmonitor:example:cpu_avg", "bkmonitor:example:cpu_avg"),
+        ("bkmonitor:example:cpu_avg", '{__name__="SELF"}'),
     ],
 )
 def test_preview_qualifies_only_self_selectors(public_context, expr, expected):
     value = group()
     value["bkmonitor"]["data_label"] = "example"
+    rule = call(api.CreateConfigResource, config=value, apply=True)["rule"]
+    expected = expected.replace("SELF", f"bkmonitor:{rule['table_id']}:cpu_avg")
     value["rules"][0]["expr"] = expr
-    result = call(api.PreviewConfigResource, config=value)
+    result = call(api.PreviewConfigResource, config=value, id=rule["id"])
     assert result["records"][0]["self_reference"]
     assert result["config"]["rules"][0]["expr"] == expr
     checked = public_context.check_promql.call_args.kwargs["promql"]
@@ -534,15 +563,20 @@ def test_apply_qualifies_self_without_changing_declaration(public_context, mocke
     wait.assert_called_once_with(1)
     assert created["config"]["rules"][0]["expr"] == value["rules"][0]["expr"]
     checked = public_context.check_promql.call_args.kwargs["promql"]
-    assert checked == promql.parse("sample_input or max_over_time(bkmonitor:example:cpu_avg[10m])").prettify()
+    target = created["rule"]["table_id"]
+    assert (
+        checked
+        == promql.parse(f'sample_input or max_over_time({{__name__="bkmonitor:{target}:cpu_avg"}}[10m])').prettify()
+    )
 
 
 @pytest.mark.parametrize("ready_on_retry", [True, False])
-def test_cold_self_route_retries_only_missing_record(public_context, mocker, ready_on_retry):
+@pytest.mark.parametrize("label", ["fresh", ""])
+def test_cold_self_route_retries_only_missing_record(public_context, mocker, ready_on_retry, label):
     events = []
     mocker.patch("metadata.models.record_rule.v4.resolver.sleep", side_effect=lambda seconds: events.append(seconds))
     value = group()
-    value["bkmonitor"]["data_label"] = "fresh"
+    value["bkmonitor"]["data_label"] = label
     value["rules"] = [{"record": name, "expr": f"seed or {name}"} for name in ("first_output", "second_output")]
 
     def check(**params):
@@ -580,10 +614,10 @@ def test_existing_label_and_preview_do_not_wait(public_context, mocker):
     value["bkmonitor"]["data_label"] = "renamed"
     call(api.PreviewConfigResource, config=value, id=rule_id)
     wait.assert_not_called()
-    # 改用新标签后再次进入冷启动路径。
+    # 改名不改变输出表，仍直接检查表路由。
     result = call(api.UpdateConfigResource, id=rule_id, config=value, apply=True)
     assert not result["execution"]["succeeded"]
-    assert [args.args for args in wait.call_args_list] == [(1,), (1,)]
+    wait.assert_not_called()
 
 
 def test_manual_retry_after_cold_failure_checks_route_without_sleep(public_context, mocker):
