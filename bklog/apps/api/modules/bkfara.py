@@ -81,6 +81,15 @@ class _BkFaraApi:
             after_request=bkfara_after_request,
             no_query_params=True,
         )
+        self.get_clustering_operation = _BkFaraDataAPI(
+            method="GET",
+            url=bkfara_api_url + "/ct/v1/operations/{operation_id}",
+            module=self.MODULE,
+            description="查询聚类异步操作状态",
+            url_keys=["operation_id"],
+            after_request=bkfara_after_request,
+            no_query_params=True,
+        )
         self.configure_clustering = _BkFaraDataAPI(
             method="PUT",
             url=bkfara_api_url + "/ct/v1/tasks/{task_id}/clustering",

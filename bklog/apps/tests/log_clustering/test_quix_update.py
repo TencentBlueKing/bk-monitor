@@ -1,3 +1,5 @@
+import base64
+import json
 from unittest.mock import MagicMock, Mock, patch
 
 from django.test import TestCase
@@ -382,10 +384,27 @@ class TestQuixClusteringHandlerUpdate(TestCase):
         result = QuixClusteringHandler(self.index_set).update({"filter_rules": ERROR_RULES, "max_log_length": 2000})
         operation = LogClusteringOperation.objects.get(operation_id=result)
         self.assertEqual(operation.operation_type, ClusteringOperationTypeEnum.UPDATE_MODEL.value)
-        self.assertEqual(operation.request_snapshot["model_parameters"]["max_log_length"], 2000)
+        self.assertEqual(operation.request_snapshot["model_parameters"], {"max_log_length": 2000})
         self.runtime.refresh_from_db()
         self.assertIsNone(self.runtime.pending_config)
         mock_delay.assert_called_once_with(result)
+
+    def test_length_update_ignores_equivalent_regex_encoding(self, mock_delay):
+        rules = ["JOB:任务", r"ID:\d+"]
+        stored = base64.b64encode(json.dumps(rules, ensure_ascii=True, indent=2).encode()).decode()
+        submitted = base64.b64encode(json.dumps(rules, ensure_ascii=False, separators=(",", ":")).encode()).decode()
+        ClusteringConfig.objects.filter(index_set_id=INDEX_SET_ID).update(predefined_varibles=stored)
+        handler = QuixClusteringHandler(self.index_set)
+
+        self.assertIsNone(handler.update({"predefined_varibles": submitted, "max_log_length": 1000}))
+        params = {"predefined_varibles": submitted, "max_log_length": 2000}
+        operation_id = handler.update(params)
+        mock_delay.assert_called_once_with(operation_id)
+        self.assertEqual(handler.update(params), operation_id)
+        operation = LogClusteringOperation.objects.get(operation_id=operation_id)
+        self.assertEqual(operation.request_snapshot["model_parameters"], {"max_log_length": 2000})
+        self.assertEqual(operation.request_snapshot["business_fields"], {"max_log_length": 2000})
+        self.assertEqual(ClusteringConfig.objects.get(index_set_id=INDEX_SET_ID).predefined_varibles, stored)
 
     @patch("apps.log_clustering.handlers.quix.operation.TransferApi")
     @patch("apps.log_clustering.handlers.quix.operation.BkFaraApi")
@@ -405,11 +424,6 @@ class TestQuixClusteringHandlerUpdate(TestCase):
             "delimeter": "encoded-delimiter",
             "max_log_length": 2000,
             "is_case_sensitive": 1,
-            "depth": 7,
-            "max_dist_list": "0.5",
-            "st_list": "0.875",
-            "max_child": 100,
-            "use_offline_model": 0,
         }
         # 异步执行使用已提交的快照，不读取后来变化的页面配置。
         ClusteringConfig.objects.filter(index_set_id=INDEX_SET_ID).update(delimeter="later-change")
@@ -424,11 +438,65 @@ class TestQuixClusteringHandlerUpdate(TestCase):
         self.assertEqual(ClusteringConfig.objects.get(index_set_id=INDEX_SET_ID).delimeter, "encoded-delimiter")
 
     @patch("apps.log_clustering.handlers.quix.operation.BkFaraApi")
+    def test_regex_update_preserves_runtime_parameter_values(self, bkfara, mock_delay):
+        config = ClusteringConfig.objects.filter(index_set_id=INDEX_SET_ID)
+        saved_distances = "0.1,0.3,0.5,0.7,0.9"
+        config.update(max_dist_list=saved_distances)
+        handler = QuixClusteringHandler(self.index_set)
+        params = {"predefined_varibles": "encoded-regex", "max_log_length": 1000, "filter_rules": ERROR_RULES}
+
+        operation_id = handler.update(params)
+        expected = {"predefined_variables": "encoded-regex"}
+        bkfara.update_task_parameters.return_value = {"operation_id": "remote-update", "status": "WAITING"}
+        bkfara.get_clustering_operation.side_effect = [{"status": "WAITING"}, {"status": "SUCCEEDED"}]
+        bkfara.get_task_parameters.side_effect = [
+            {"control_version": 4},
+            {
+                "control_version": 5,
+                "training": {
+                    "parameters": {
+                        **expected,
+                        "max_log_length": 1000,
+                        "max_dist_list": "0.5",
+                        "max_child": 128,
+                        "min_members": 2,
+                    }
+                },
+            },
+        ]
+
+        self.assertEqual(QuixClusteringOperationRunner(operation_id).run(), POLL_INTERVAL_SECONDS)
+        bkfara.get_task_parameters.assert_called_once()
+        self.assertEqual(config.get().predefined_varibles, "")
+
+        self.assertIsNone(QuixClusteringOperationRunner(operation_id).run())
+        bkfara.update_task_parameters.assert_called_once()
+        bkfara.get_clustering_operation.assert_called_with({"operation_id": "remote-update"})
+        self.assertEqual(bkfara.update_task_parameters.call_args.args[0]["training"]["parameters"], expected)
+        self.assertEqual(LogClusteringOperation.objects.get(operation_id=operation_id).status, "success")
+        self.assertEqual(config.get().predefined_varibles, "encoded-regex")
+        self.assertEqual(config.get().max_dist_list, saved_distances)
+        self.assertIsNone(handler.update(params))
+        mock_delay.assert_called_once_with(operation_id)
+
+    @patch("apps.log_clustering.handlers.quix.operation.BkFaraApi")
+    def test_superseded_shared_rule_operation_does_not_save_config(self, bkfara, mock_delay):
+        operation_id = QuixClusteringHandler(self.index_set).update({"max_log_length": 2000})
+        bkfara.get_task_parameters.return_value = {"control_version": 4}
+        bkfara.update_task_parameters.return_value = {"operation_id": "remote-update", "status": "WAITING"}
+        bkfara.get_clustering_operation.return_value = {"status": "SUPERSEDED"}
+
+        self.assertIsNone(QuixClusteringOperationRunner(operation_id).run())
+        self.assertEqual(LogClusteringOperation.objects.get(operation_id=operation_id).status, "canceled")
+        self.assertEqual(ClusteringConfig.objects.get(index_set_id=INDEX_SET_ID).max_log_length, 1000)
+
+    @patch("apps.log_clustering.handlers.quix.operation.BkFaraApi")
     def test_close_requires_readback_after_model_write(self, bkfara, mock_delay):
         from apps.log_clustering.handlers.quix.operation import MAX_STEP_RETRIES
 
         handler = QuixClusteringHandler(self.index_set)
         operation_id = handler.update({"max_log_length": 2000})
+        bkfara.update_task_parameters.return_value = {"status": "SUCCEEDED"}
         bkfara.get_task_parameters.side_effect = [
             {"control_version": 3},
             *[RuntimeError("readback unavailable")] * MAX_STEP_RETRIES,
@@ -507,6 +575,26 @@ class TestQuixClusteringHandlerUpdate(TestCase):
         with self.assertRaises(QuixClusteringParamsInvalidException):
             handler.update({"delimeter": "new", "regex_template_id": 3})
         self.assertEqual(ClusteringConfig.objects.get(index_set_id=INDEX_SET_ID).delimeter, "")
+
+    def test_existing_full_parameter_snapshot_can_be_resumed(self, mock_delay):
+        from apps.log_clustering.handlers.dataflow.dataflow_handler import DataFlowHandler
+
+        handler = QuixClusteringHandler(self.index_set)
+        params = {"max_log_length": 2000}
+        operation_id = handler.update(params)
+        operation = LogClusteringOperation.objects.get(operation_id=operation_id)
+        config = ClusteringConfig.objects.get(index_set_id=INDEX_SET_ID)
+        config.max_log_length = params["max_log_length"]
+        full_parameters = DataFlowHandler.get_clustering_training_params(config)
+        operation.request_snapshot["model_parameters"] = full_parameters
+        operation.status = ClusteringOperationStatusEnum.FAILED.value
+        operation.save(update_fields=["request_snapshot", "status"])
+
+        self.assertEqual(handler.update(params), operation_id)
+        operation.refresh_from_db()
+        self.assertEqual(operation.request_snapshot["model_parameters"], full_parameters)
+        with self.assertRaises(QuixClusteringParamsInvalidException):
+            handler.update({"max_log_length": 3000})
 
     def test_inflight_update_cannot_silently_revert_business_filter(self, mock_delay):
         first_id = QuixClusteringHandler(self.index_set).update({"filter_rules": WARN_RULES})

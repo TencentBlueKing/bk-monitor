@@ -504,6 +504,8 @@ class QuixClusteringOperationRunner:
     def _step_update_model_parameters(self) -> bool:
         if not self.operation.request_snapshot.get("update_model"):
             return True
+        if self.operation.request_snapshot.get("bkfara_parameter_operation_id"):
+            return True
 
         def build_payload():
             current = BkFaraApi.get_task_parameters({"task_id": self.runtime.bkfara_task_id})
@@ -515,24 +517,45 @@ class QuixClusteringOperationRunner:
 
         # 固定版本和请求体；超时重试沿用幂等键，不创建任务或重置已有模型。
         payload = self.operation.get_request_payload("update_model_parameters", build_payload)
+        parameters = payload["training"]["parameters"]
+        shared_rules = bool(parameters) and parameters.keys() <= {"predefined_variables", "max_log_length"}
         try:
-            BkFaraApi.update_task_parameters(
+            result = BkFaraApi.update_task_parameters(
                 {**payload, "Idempotency-Key": self.operation.get_idempotency_key("update_model_parameters")}
             )
         except ApiRequestError as exc:
             if exc.http_status == 409:
-                current = BkFaraApi.get_task_parameters({"task_id": self.runtime.bkfara_task_id})
-                actual = (current.get("training") or {}).get("parameters") or {}
-                if all(actual.get(key) == value for key, value in payload["training"]["parameters"].items()):
-                    return True
+                # 共享规则仅确认训练参数不足以证明预测端已采用。
+                if not shared_rules:
+                    current = BkFaraApi.get_task_parameters({"task_id": self.runtime.bkfara_task_id})
+                    actual = (current.get("training") or {}).get("parameters") or {}
+                    if all(actual.get(key) == value for key, value in parameters.items()):
+                        return True
             elif exc.http_status != 422:
                 raise
             raise ModelParameterRejected(str(exc)) from exc
+        if shared_rules:
+            status = result.get("status")
+            if status in ("FAILED", "SUPERSEDED"):
+                raise ModelParameterRejected(f"BKFara parameter update: {status}")
+            if status != "SUCCEEDED":
+                operation_id = result.get("operation_id")
+                if not isinstance(operation_id, str) or not operation_id:
+                    raise RuntimeError("BKFara parameter update response is missing the operation ID")
+                self.operation.request_snapshot["bkfara_parameter_operation_id"] = operation_id
+                self.operation.save(update_fields=["request_snapshot", "updated_at", "updated_by"])
         return True
 
     def _step_confirm_model_parameters(self) -> bool:
         if not self.operation.request_snapshot.get("update_model"):
             return True
+        operation_id = self.operation.request_snapshot.get("bkfara_parameter_operation_id")
+        if operation_id:
+            status = BkFaraApi.get_clustering_operation({"operation_id": operation_id})["status"]
+            if status in ("FAILED", "SUPERSEDED"):
+                raise ModelParameterRejected(f"BKFara parameter update: {status}")
+            if status != "SUCCEEDED":
+                return False
         current = BkFaraApi.get_task_parameters({"task_id": self.runtime.bkfara_task_id})
         expected = self.operation.request_snapshot["model_parameters"]
         actual = (current.get("training") or {}).get("parameters") or {}

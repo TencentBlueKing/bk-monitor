@@ -19,6 +19,9 @@ We undertake not to change the open source license (MIT license) applicable to t
 the project delivered to anyone in the future.
 """
 
+import base64
+import json
+
 from django.db import transaction
 from django.utils import timezone
 from django.utils.translation import gettext as _
@@ -78,6 +81,18 @@ ACCESS_STATUS_STEPS = {
     "flow_create": ("create_task", "read_binding"),
     "flow_run": ("enable_clustering", "metadata_set", "register_query_routes", "finish"),
 }
+
+
+def _same_regex_rules(previous: str, incoming: str) -> bool:
+    if previous == incoming:
+        return True
+    try:
+        old_rules, new_rules = (
+            json.loads(base64.b64decode(value, validate=True)) if value else [] for value in (previous, incoming)
+        )
+    except (RecursionError, ValueError):
+        return False
+    return isinstance(old_rules, list) and all(isinstance(rule, str) for rule in old_rules) and old_rules == new_rules
 
 
 class QuixClusteringHandler:
@@ -212,22 +227,34 @@ class QuixClusteringHandler:
                     clustering_fields=clustering_fields,
                 )
             business_fields = {field: params[field] for field in BUSINESS_UPDATE_FIELDS if field in params}
-            previous_fields = {field: getattr(business_config, field) for field in business_fields}
-            for field, value in business_fields.items():
-                setattr(business_config, field, value)
-            model_parameters = DataFlowHandler.get_clustering_training_params(business_config)
             operation = LogClusteringOperation.objects.filter(
                 index_set_id=self.index_set_id,
                 status__in=ClusteringOperationStatusEnum.unfinished_statuses(),
             ).first()
+            pending_parameters = operation.request_snapshot.get("model_parameters", {}) if operation else {}
+            if (
+                "predefined_varibles" in business_fields
+                and "predefined_variables" not in pending_parameters
+                and _same_regex_rules(business_config.predefined_varibles, business_fields["predefined_varibles"])
+            ):
+                business_fields.pop("predefined_varibles")
+            previous_fields = {field: getattr(business_config, field) for field in business_fields}
+            for field, value in business_fields.items():
+                setattr(business_config, field, value)
+            model_parameters = DataFlowHandler.get_clustering_training_params(business_config)
+            model_changes = {key: value for key, value in model_parameters.items() if value != original_model[key]}
             if operation:
+                # 旧操作可能保存了全量参数。重试继续使用原快照，已确认的字段也要与目标值一致。
+                requested_parameters = {
+                    key: model_parameters.get(key) for key in pending_parameters.keys() | model_changes.keys()
+                }
                 if (
                     operation.operation_type
                     not in (ClusteringOperationTypeEnum.UPDATE.value, ClusteringOperationTypeEnum.UPDATE_MODEL.value)
                     or (runtime.pending_config or runtime.active_config)["input_mapping"]
                     != clustering_config["input_mapping"]
                     or operation.request_snapshot.get("filter_rules") != filter_rules
-                    or operation.request_snapshot.get("model_parameters") != model_parameters
+                    or pending_parameters != requested_parameters
                     or (
                         operation.request_snapshot.get("update_model")
                         and any(
@@ -246,7 +273,7 @@ class QuixClusteringHandler:
                     operation = self._resume_failed_operation(operation.operation_type)
             else:
                 binding_changed = clustering_config != runtime.active_config
-                model_changed = model_parameters != original_model
+                model_changed = bool(model_changes)
                 if binding_changed or model_changed:
                     runtime, operation = LogClusteringRuntime.start_operation(
                         self.index_set_id,
@@ -255,7 +282,7 @@ class QuixClusteringHandler:
                         else ClusteringOperationTypeEnum.UPDATE_MODEL.value,
                         {
                             "filter_rules": filter_rules,
-                            "model_parameters": model_parameters,
+                            "model_parameters": model_changes,
                             "update_model": model_changed,
                             "business_fields": business_fields if model_changed else {},
                         },
