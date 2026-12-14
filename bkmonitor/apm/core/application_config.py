@@ -14,6 +14,7 @@ import logging
 from collections import defaultdict
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from jinja2.sandbox import SandboxedEnvironment as Environment
 from opentelemetry import trace
 
@@ -357,6 +358,7 @@ class ApplicationConfig(BkCollectorConfig):
         profiles_drop_sampler_config = self.get_profiles_drop_sampler_config()
         traces_drop_sampler_config = self.get_traces_drop_sampler_config()
         metrics_filter_config = self.get_metrics_filter_config()
+        otp_histogram_buckets = self.get_otp_histogram_buckets()
 
         if apdex_config:
             config["apdex_config"] = apdex_config.get(self._application.app_name)
@@ -392,6 +394,9 @@ class ApplicationConfig(BkCollectorConfig):
 
         if metrics_filter_config:
             config["metrics_filter_config"] = metrics_filter_config
+
+        if otp_histogram_buckets:
+            config["otp_histogram_buckets"] = otp_histogram_buckets
 
         # 覆盖优先级：GLOBAL < APP，确保 all_app_config 可以做覆盖式更新。
         self.merge_config(config, self.get_global_config())
@@ -463,13 +468,23 @@ class ApplicationConfig(BkCollectorConfig):
 
         return json.loads(json_value)
 
-    def get_metrics_filter_config(self) -> dict:
-        params = {"bk_biz_id": self._application.bk_biz_id, "app_name": self._application.app_name}
+    def get_normal_type_value(self, config_type: str) -> str | None:
         if self.config_cache:
-            json_value = self.config_cache.get_normal_type_value(**params, config_type=ConfigTypes.CODE_RELABEL_CONFIG)
-        else:
-            json_value = NormalTypeValueConfig.get_app_value(**params, config_type=ConfigTypes.CODE_RELABEL_CONFIG)
+            return self.config_cache.get_normal_type_value(self.bk_biz_id, self.app_name, config_type)
+        return NormalTypeValueConfig.get_app_value(self.bk_biz_id, self.app_name, config_type)
 
+    def get_otp_histogram_buckets(self) -> list[dict]:
+        value = self.get_normal_type_value(ConfigTypes.OTP_HISTOGRAM_BUCKETS)
+        if not value:
+            return []
+        try:
+            return NormalTypeValueConfig.parse_otp_histogram_buckets(value)
+        except ValidationError:
+            logger.warning("忽略无效的 OTP 分桶配置，应用 ID: %s", self.application_id)
+            return []
+
+    def get_metrics_filter_config(self) -> dict:
+        json_value = self.get_normal_type_value(ConfigTypes.CODE_RELABEL_CONFIG)
         if not json_value:
             return {}
 
