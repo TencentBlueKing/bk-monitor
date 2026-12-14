@@ -35,7 +35,7 @@ def public_tool_call(call, phase):
     return {
         "id": call.id,
         "name": raw_name,
-        "display_name": tool_display_name(raw_name),
+        "display_name": tool_display_name(raw_name, getattr(call, "arguments", None)),
         "phase": phase,
         "arguments": arguments,
         "result": content,
@@ -196,7 +196,10 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                         fence_filter = GenerativeFenceStreamFilter()
                 if call_id not in seen_calls:
                     seen_calls.add(call_id)
-                    yield emit({"type": "TOOL_CALL_START", "toolCallId": call_id, "toolCallName": call["name"]})
+                    start = {"type": "TOOL_CALL_START", "toolCallId": call_id, "toolCallName": call["name"]}
+                    if call.get("display_name") and call["display_name"] != call["name"]:
+                        start["description"] = call["display_name"]
+                    yield emit(start)
                     yield emit({"type": "TOOL_CALL_ARGS", "toolCallId": call_id, "delta": call["arguments"]})
                 if phase == "end":
                     seen_results.add(call_id)

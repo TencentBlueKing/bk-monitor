@@ -32,6 +32,7 @@ from ai_agent.services.generative_ui import (
     _safe_close_old_connections,
     normalize_bk_biz_id,
 )
+from ai_agent.services.query_summary import compact_query_result
 
 TOOL_RESULT_DISPLAY_LIMIT = 16000
 DEFAULT_TOOL_RESULT_MODEL_LIMIT = 24000
@@ -114,8 +115,17 @@ def sanitize_value(value):
     return value
 
 
-def tool_display_name(tool_name: str) -> str:
-    return TOOL_DISPLAY_NAMES.get(str(tool_name or ""), str(tool_name or ""))
+def tool_display_name(tool_name: str, arguments=None) -> str:
+    # 只展示目录内的标题。模型传入的未知工具名和查询参数不拼进描述。
+    if tool_name in ("lookup_tool_schema", "execute_tool") and isinstance(arguments, dict):
+        # 只有挂载内联观测工具时才依赖监控的工具目录。
+        from kernel_api.unified_mcp.registry import TITLES
+
+        target = arguments.get("tool_name")
+        if isinstance(target, str) and (title := TITLES.get(target)):
+            return f"查看参数 · {title}" if tool_name == "lookup_tool_schema" else title
+    name = str(tool_name or "")
+    return TOOL_DISPLAY_NAMES.get(name, name)
 
 
 def _compact_json_len(value) -> int:
@@ -284,6 +294,9 @@ def bound_tool_result_for_model(result, *, limit: int | None = None, result_ref:
     if _compact_json_len(payload) <= max_chars:
         return payload
 
+    if view := compact_query_result(payload, lambda candidate: _compact_json_len(candidate) <= max_chars):
+        return view
+
     if payload.get("tool_name") == "get_trace_detail" and isinstance(data, dict) and data.get("trace_summary"):
         # 裁掉原始属性时仍保留入口、异常及最慢子调用，避免一条大 Span 挤掉所有证据。
         compact = {**payload, "data": {"trace_summary": data["trace_summary"]}, "truncated": True}
@@ -433,8 +446,22 @@ def build_runtime_system_prompt(
             '- 已知 APM 应用和 Trace ID：`tool_name="get_trace_detail"`，'
             '`tool_args={"app_name":"<应用>","trace_id":"<Trace ID>"}`，无需先搜索 Span。'
             "先看 trace_summary 的入口候选 root_samples、错误样本 error_samples 和最慢子调用，足以回答时不要再查 Span。\n"
+            "- AI 问答耗时：已知 app_name、service_name 时用 llm_mcp_search_traces 和顶层 time_range 选一轮，"
+            "再用 llm_mcp_search_flows（app_name、group_field=trace_id、group_id 用本轮查到的 Trace ID）。"
+            "只分析耗时、状态或用量时传 include_input_output=false，无需正文。\n"
             "- search_event_log 未返回 total 时只列本页样本及查询时间范围，不能按样本数发卡或推断总数。\n"
             "- get_dashboard_tree_list 按可访问的仪表盘逐条返回，直接引用 title 和 folder，未查配置时仅按名称推测用途。\n"
+            "- 解释任一面板时直接用 get_dashboard_detail_by_uid（dashboard_uid），选首个能说明查询的面板。"
+            "无变量也是有效答案，只有用户指定变量时才继续查找。配置摘要省略的字段不能当成未配置。\n"
+            "- 查已启用策略用 search_alarm_strategies，conditions 传 "
+            '[{"key":"strategy_status","value":["ON"]}]，按需追加 label、query 或 metric_field，'
+            "只找一条时 page_size=1。核实 is_enabled 与指标，缺字段再按 strategy_id 查 get_alarm_strategy。\n"
+            "- 查可用采样服务直接调 get_profile_application_service（{}）。"
+            "query_graph_profile 返回 profile_summary 时按原窗口报告热点和 self 占比，说明采样覆盖率未知。"
+            "不要把帧数当样本数，不要为读取整张图反复缩短窗口。\n"
+            "- 日志按级别统计时优先用 get_index_set_fields（index_set_id）确认字段，按级别精确过滤。"
+            "clustering_enabled=false 时跳过聚类；标志缺失代表未知。仅要求按报错归类且样本充足时直接归纳，"
+            "注明样本数与总命中数。聚类失败或为空不代表没有错误，不把样本归纳当成聚类统计，聚类数不能代替级别命中数。\n"
             "- `execute_tool` 的 `bk_biz_id` 由宿主强制绑定当前业务，切勿在 `tool_args` 中伪造或跨业务传参；"
             '含 `start_time`/`end_time` 的查询一律用顶层 `time_range`（如 `{"lookback":15,"unit":"minutes"}`），勿手算时间戳。\n'
             "- 目录结果较大时可传 `row_keyword` 过滤；遇到 `permission_denied` 直接向用户说明缺失权限与 `apply_url`，不要重试。\n"
@@ -454,6 +481,8 @@ def build_runtime_system_prompt(
         "- 用业务语言说明结论与依据，不向用户打印原始 HTTP 请求参数、工具 Schema、内部函数签名或冗长调试模板。\n"
         "- 权限不足或工具调用失败时如实说明原因和缺失信息，不要反复重试同一失败调用。\n\n"
         "回复规范（前文角色设定若要求打印工具参数、原始返回数据或固定长章节模板，以本规范为准）：\n"
+        "- 常规取数直接调用工具，不逐步复述计划。必要的进度说明和最终回复均使用简体中文，"
+        "保留技术名词，不输出英文操作旁白或内部工具选择过程。\n"
         "- 第一句直接给结论；简单查询 1–3 句讲清即可，默认控制在 300 字以内，用户要求展开时再详细说明。\n"
         "- 仅在分析具体告警或故障且未发布结构化卡片时，可用 **现象** / **时间点** / **原因与依据** 简短分段（各 1–2 句）；普通数据查询直接回答，不硬套模板。\n"
         "- 本轮已成功调用 `publish_*` 发布卡片时，正文豁免长段展开：只用 1–2 句给出核心判断、作用范围或缺失证据，不在正文重复抄写卡片明细、建议或表格。\n"

@@ -15,12 +15,27 @@ from django.conf import settings
 import pytest
 
 from ai_agent.services import observability_tools as obs
+from ai_agent.services.agui import public_tool_call
 from ai_agent.services.alert_diagnosis_cards import load_and_project_alert_diagnosis
 from ai_agent.services.generative_ui import TurnEvidenceStore, TurnPublicationCollector
 from ai_agent.services.hermes_executor import run_sync_with_timeout
 from ai_agent.services import tool_presentation
 from kernel_api.unified_mcp import permissions as auth
 from kernel_api.unified_mcp.registry import NATIVE_PERMISSIONS, ToolDefinition
+
+
+@pytest.mark.parametrize(
+    ("name", "target", "expected"),
+    [
+        ("lookup_tool_schema", "list_alerts", "查看参数 · 查询告警列表"),
+        ("execute_tool", "list_alerts", "查询告警列表"),
+        ("execute_tool", "not_a_registered_tool", "执行监控查询"),
+        ("execute_tool", ["list_alerts"], "执行监控查询"),
+    ],
+)
+def test_public_tool_title_uses_only_registered_names(name, target, expected):
+    call = SimpleNamespace(id="call", name=name, arguments={"tool_name": target})
+    assert public_tool_call(call, "start")["display_name"] == expected
 
 
 def _fake_user(username="alice", tenant_id="default", is_authenticated=True):
@@ -1302,3 +1317,58 @@ def test_event_samples_do_not_claim_total_or_publish_unverified_counts():
     assert view["sample_count"] == 1 and view["total"] is None
     with pytest.raises(CardNormalizationError, match="未返回事件总数"):
         extract_observability_from_evidence("event_records", {"tool_name": "search_event_log", "data": data})
+
+
+@pytest.mark.parametrize("enabled", [False, True, None])
+def test_log_clustering_hint_uses_only_explicit_field_configuration(monkeypatch, patched_env, enabled):
+    tool = _sample_readonly_tool(name="get_index_set_fields", category="log", with_time_range=False)
+    monkeypatch.setattr(obs, "get_tool_registry", lambda: _FakeRegistry([tool]))
+    monkeypatch.setattr(
+        obs,
+        "session_permission_state",
+        lambda *a, **kw: {"state": "granted", "authorization_source": "native", "matched_action_id": "read"},
+    )
+    config = [{"name": "clustering_config", "is_active": enabled}] if enabled is not None else []
+    fields = [{"field_name": "detail", "description": "x" * 4000}, {"field_name": "severity"}]
+    dispatch = Mock(return_value={"config": config, "fields": fields})
+    monkeypatch.setattr(obs, "dispatch_tool", dispatch)
+    session = obs.InlineObservabilitySession(user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=7)
+    result = session.call("execute_tool", {"tool_name": tool.name, "tool_args": {"index_set_id": 3}})
+    view = tool_presentation.bound_tool_result_for_model(result, limit=1000)
+    assert view["data"]["fields"][0]["field_name"] == "severity"
+    assert view.get("host_evidence", {}) == ({"clustering_enabled": enabled} if enabled is not None else {})
+    assert dispatch.call_count == 1
+
+
+@pytest.mark.parametrize("code,known", [("36102005", True), (36102001, True), (500, False)])
+def test_log_clustering_error_preserves_failure_without_echoing_details(code, known):
+    error = RuntimeError("do-not-echo")
+    error.data = {"code": code, "message": "do-not-echo"}
+    result = obs._format_inline_error(error, "search_log_clustering_pattern")
+    assert result["isError"] and "do-not-echo" not in str(result)
+    assert (result["error"] == "log_clustering_unavailable") is known
+    assert obs._format_inline_error(error, "search_logs")["error"] == "tool_execution_failed"
+    denied = obs.PermissionDenied()
+    denied.data = error.data
+    assert obs._format_inline_error(denied, "search_log_clustering_pattern")["error"] == "permission_denied"
+
+
+def test_query_prompt_only_lists_shortcuts_when_execution_is_available():
+    prompt = tool_presentation.build_runtime_system_prompt(mounted_tool_names={"execute_tool"})
+    for key in (
+        "clustering_enabled",
+        "profile_summary",
+        "strategy_status",
+        "include_input_output=false",
+        "无变量也是有效答案",
+    ):
+        assert key in prompt
+    assert "进度说明和最终回复均使用简体中文" in prompt
+    assert "clustering_enabled" not in tool_presentation.build_runtime_system_prompt()
+
+
+def test_upstream_size_rejection_is_not_a_schema_error():
+    error = obs.ValidationError({"reason": "result_too_large", "message": "do-not-echo"})
+    result = obs._format_inline_error(error, "query_graph_profile")
+    assert result["isError"] and result["error"] == "result_too_large"
+    assert "实际窗口" in result["message"] and "do-not-echo" not in str(result)
