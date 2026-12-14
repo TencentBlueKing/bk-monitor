@@ -24,17 +24,11 @@ from django.test import SimpleTestCase, TestCase
 from apps.log_desensitize.constants import DesensitizeOperator
 from apps.log_desensitize.handlers.desensitize import DesensitizeHandler, DesensitizeRuleHandler
 from apps.log_desensitize.models import DesensitizeRule
-from apps.log_desensitize.path_match import (
-    MAX_JSON_CONTAINER_BYTES,
-    collect_field_texts,
-    is_field_path_matched,
-)
+from apps.log_desensitize.path_match import collect_field_texts_by_field, is_field_path_matched
 
 IP_PATTERN = r"\d{1,3}(?:\.\d{1,3}){3}"
 SPACE_UID = "bkcc__2"
 OTHER_SPACE_UID = "bkcc__99"
-CLIENT_JSON = '{"ip":"10.20.30.40","port":12345}'
-
 NESTED_LOG = {
     "log": "client ip 10.20.30.40",
     "__ext_json": {"trace_id": "t-001", "http": {"client": {"ip": "10.20.30.40", "port": 12345}}},
@@ -60,106 +54,8 @@ def build_rule_config(rule_id, field_name, sort_index=0):
     }
 
 
-class TestFieldPathUtils(SimpleTestCase):
-    """字段路径文本收集与路径匹配判定"""
-
-    def test_collect_nested_log_field_texts(self):
-        texts = collect_field_texts(NESTED_LOG)
-        self.assertEqual(
-            set(texts),
-            {
-                "log",
-                "__ext_json",
-                "__ext_json.http",
-                "__ext_json.http.client",
-                "__ext_json.http.client.ip",
-                "__ext_json.http.client.port",
-                "__ext_json.trace_id",
-            },
-        )
-        self.assertEqual(texts["log"], "client ip 10.20.30.40")
-        self.assertEqual(texts["__ext_json.trace_id"], "t-001")
-        self.assertEqual(texts["__ext_json.http.client.ip"], "10.20.30.40")
-        self.assertEqual(texts["__ext_json.http.client.port"], "12345")
-        self.assertEqual(texts["__ext_json.http.client"], "10.20.30.40 12345")
-        self.assertEqual(texts["__ext_json.http"], "10.20.30.40 12345")
-        self.assertEqual(texts["__ext_json"], "t-001 10.20.30.40 12345")
-
-    def test_collect_empty_object_node_is_kept(self):
-        self.assertEqual(collect_field_texts({"a": {}, "b": "x"}), {"b": "x", "a": "{}"})
-
-    def test_collect_dotted_key_log(self):
-        texts = collect_field_texts(FLAT_LOG)
-        self.assertEqual(texts["__ext_json.http.client.ip"], "10.20.30.40")
-        self.assertEqual(texts["__ext_json.http.client.port"], "12345")
-        self.assertEqual(texts["__ext_json.http.client"], "10.20.30.40 12345")
-        self.assertEqual(texts["__ext_json"], "10.20.30.40 12345")
-        self.assertEqual(texts["log"], "client ip 10.20.30.40")
-
-    def test_collect_json_string_value_keeps_original(self):
-        texts = collect_field_texts({"__ext_json.http.client": CLIENT_JSON, "log": "ok"})
-        self.assertEqual(texts["__ext_json.http.client"], CLIENT_JSON)
-        self.assertEqual(texts["__ext_json"], CLIENT_JSON)
-        self.assertEqual(texts["log"], "ok")
-
-    def test_collect_json_string_container_expands_parent_paths(self):
-        log = {"__ext_json": '{"http":{"client":' + CLIENT_JSON + '}}'}
-        texts = collect_field_texts(log)
-        self.assertEqual(texts["__ext_json.http.client.ip"], "10.20.30.40")
-        self.assertEqual(texts["__ext_json.http.client"], "10.20.30.40 12345")
-        self.assertEqual(texts["__ext_json.http.client.port"], "12345")
-        self.assertEqual(texts["__ext_json.http"], "10.20.30.40 12345")
-
-    def test_collect_json_string_parse_failure_keeps_original(self):
-        texts = collect_field_texts({"__ext_json": '{"broken":'})
-        self.assertEqual(texts, {"__ext_json": '{"broken":'})
-
-    def test_collect_json_string_over_size_limit_keeps_original(self):
-        oversized = '{"ip":"' + "x" * MAX_JSON_CONTAINER_BYTES + '"}'
-        texts = collect_field_texts({"__ext_json": oversized})
-        self.assertEqual(texts, {"__ext_json": oversized})
-
-    def test_dotted_field_name_does_not_create_unrequested_parent(self):
-        log = {"top.bottom": "secret-123"}
-        self.assertEqual(collect_field_texts(log, {"top.bottom"}), {"top.bottom": "secret-123"})
-        self.assertEqual(collect_field_texts(log), {"top.bottom": "secret-123", "top": "secret-123"})
-
-    def test_nested_object_with_leaf_does_not_add_parent(self):
-        log = {"top": {"bottom": "secret-123"}}
-        self.assertEqual(collect_field_texts(log, {"top.bottom"}), {"top.bottom": "secret-123"})
-
-    def test_existing_parent_key_is_never_overwritten(self):
-        log = {"top": "abc", "top.bottom": "secret-123"}
-        self.assertEqual(
-            collect_field_texts(log, {"top", "top.bottom"}),
-            {"top": "abc", "top.bottom": "secret-123"},
-        )
-
-    def test_dotted_key_with_dict_value_expands_to_leaf(self):
-        log = {"top.bottom": {"x": 1}}
-        self.assertEqual(collect_field_texts(log, {"top.bottom.x"}), {"top.bottom.x": "1"})
-
-    def test_dotted_key_with_json_string_value_creates_no_parent(self):
-        log = {"top.bottom": '{"x":1}'}
-        self.assertEqual(collect_field_texts(log, {"top.bottom"}), {"top.bottom": '{"x":1}'})
-
-    def test_requested_parent_path_is_still_generated(self):
-        texts = collect_field_texts(NESTED_LOG, {"__ext_json.http.client"})
-        self.assertEqual(texts["__ext_json.http.client"], "10.20.30.40 12345")
-        self.assertEqual(texts["__ext_json.http.client.ip"], "10.20.30.40")
-
-    def test_parent_path_text_is_leaf_aggregate(self):
-        texts = collect_field_texts({"a": {"b": "10.20.30.40", "c": 12345}})
-        self.assertEqual(texts["a"], "10.20.30.40 12345")
-        self.assertEqual(texts["a.b"], "10.20.30.40")
-        self.assertEqual(texts["a.c"], "12345")
-
-    def test_collect_null_list_and_empty_log(self):
-        self.assertEqual(collect_field_texts({}), {})
-        texts = collect_field_texts({"a": {"b": None}, "c": [1, 2]})
-        self.assertEqual(texts["a.b"], "")
-        self.assertEqual(texts["a"], "")
-        self.assertEqual(texts["c"], "[1, 2]")
+class TestFieldScopeMatch(SimpleTestCase):
+    """规则声明字段范围的判定"""
 
     def test_is_field_path_matched_exact(self):
         self.assertIs(is_field_path_matched("serverIp", ["serverIp"]), True)
@@ -189,41 +85,6 @@ class TestFieldPathUtils(SimpleTestCase):
         self.assertIs(is_field_path_matched("a.b", []), False)
         self.assertIs(is_field_path_matched("a.b", ["", None]), False)
 
-    def test_requested_parent_text_is_stable_across_wanted_fields(self):
-        parent = "__ext_json.http.client"
-        for wanted in (
-            None,
-            {parent},
-            {parent, "__ext_json"},
-            {parent, "__ext_json.http"},
-        ):
-            texts = collect_field_texts(NESTED_LOG, wanted)
-            self.assertEqual(texts[parent], "10.20.30.40 12345")
-        self.assertEqual(
-            set(collect_field_texts(NESTED_LOG, {parent})),
-            {
-                "log",
-                "__ext_json.trace_id",
-                "__ext_json.http.client.ip",
-                "__ext_json.http.client.port",
-                parent,
-            },
-        )
-
-    def test_deep_empty_object_keeps_leaf_free_ancestors(self):
-        self.assertEqual(
-            collect_field_texts({"a": {"b": {}}}),
-            {"a.b": "{}", "a": '{"b": {}}'},
-        )
-
-    def test_mixed_nested_and_flat_log_keeps_top_level_keys(self):
-        log = {"a": "scalar", "a.b": "flat", "c": {"d": 1}}
-        texts = collect_field_texts(log, {"a", "a.b", "c", "c.d"})
-        self.assertEqual(texts["a"], "scalar")
-        self.assertEqual(texts["a.b"], "flat")
-        self.assertEqual(texts["c.d"], "1")
-        self.assertEqual(texts["c"], "1")
-
     def test_dotted_field_name_rejects_ancestor_rule(self):
         self.assertIs(is_field_path_matched("top.bottom", ["top"]), False)
         self.assertIs(is_field_path_matched("a.b.c", ["a"]), False)
@@ -233,6 +94,83 @@ class TestFieldPathUtils(SimpleTestCase):
         self.assertIs(is_field_path_matched("top.bottom", ["top.bottom"]), True)
         self.assertIs(is_field_path_matched("top.bottom", ["bottom"]), False)
         self.assertIs(is_field_path_matched("top.bottom", ["other"]), False)
+
+
+class TestFieldTextsByField(SimpleTestCase):
+    """按字段收集执行语料"""
+
+    def test_nested_object_registers_leaf_on_self_and_ancestors(self):
+        texts = collect_field_texts_by_field(
+            {"__ext_json": {"http": {"client": {"ip": "10.20.30.40", "port": 12345}}}},
+            {
+                "__ext_json",
+                "__ext_json.http",
+                "__ext_json.http.client",
+                "__ext_json.http.client.ip",
+                "__ext_json.http.client.port",
+                "not_exists",
+            },
+        )
+        self.assertEqual(
+            texts,
+            {
+                "__ext_json": ["10.20.30.40", "12345"],
+                "__ext_json.http": ["10.20.30.40", "12345"],
+                "__ext_json.http.client": ["10.20.30.40", "12345"],
+                "__ext_json.http.client.ip": ["10.20.30.40"],
+                "__ext_json.http.client.port": ["12345"],
+                "not_exists": [],
+            },
+        )
+
+    def test_dotted_key_registers_self_and_ancestors_only(self):
+        texts = collect_field_texts_by_field(
+            {"top.bottom": "secret-123"},
+            {"top", "top.bottom", "top.other"},
+        )
+        self.assertEqual(
+            texts,
+            {"top": ["secret-123"], "top.bottom": ["secret-123"], "top.other": []},
+        )
+
+    def test_field_name_prefix_is_not_an_ancestor(self):
+        texts = collect_field_texts_by_field(
+            {"ab": "x", "a": {"c": "y"}},
+            {"a", "ab"},
+        )
+        self.assertEqual(texts, {"a": ["y"], "ab": ["x"]})
+
+    def test_values_use_execution_text(self):
+        texts = collect_field_texts_by_field(
+            {"list": ["x", "y"], "none": None, "empty": "", "num": 1, "flag": True, "empty_list": []},
+            {"list", "none", "empty", "num", "flag", "empty_list"},
+        )
+        self.assertEqual(
+            texts,
+            {
+                "list": ["['x', 'y']"],
+                "none": [""],
+                "empty": [""],
+                "num": ["1"],
+                "flag": ["True"],
+                "empty_list": ["[]"],
+            },
+        )
+
+    def test_json_string_container_is_not_expanded(self):
+        log = {"__ext_json": '{"http":{"client":{"ip":"10.20.30.40"}}}'}
+        texts = collect_field_texts_by_field(
+            log,
+            {"__ext_json", "__ext_json.http.client", "__ext_json.http.client.ip"},
+        )
+        self.assertEqual(
+            texts,
+            {
+                "__ext_json": [log["__ext_json"]],
+                "__ext_json.http.client": [],
+                "__ext_json.http.client.ip": [],
+            },
+        )
 
 
 class TestMatchRuleWithRealRecords(TestCase):
@@ -515,6 +453,136 @@ class TestMatchRuleWithRealRecords(TestCase):
             fields=["top.bottom"],
         )
         self.assertEqual(result, {"top.bottom": []})
+
+    def test_anchored_pattern_still_recommends_parent_field(self):
+        """锚点正则按叶子命中，不依赖聚合文本。"""
+        rule = self._create_rule(
+            "anchored", ["__ext_json.http.client"], match_pattern=r"^\d{1,3}(?:\.\d{1,3}){3}$"
+        )
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[NESTED_LOG],
+            fields=["__ext_json.http.client"],
+        )
+        self.assertEqual(len(result["__ext_json.http.client"]), 1)
+        self.assertEqual(result["__ext_json.http.client"][0]["rule_id"], rule.id)
+        handler = DesensitizeHandler([build_rule_config(rule.id, "__ext_json.http.client")])
+        self.assertEqual(
+            handler.transform_dict({"__ext_json.http.client.ip": "10.20.30.40"}),
+            {"__ext_json.http.client.ip": "[IP]"},
+        )
+
+    def test_cross_value_pattern_does_not_recommend_parent_field(self):
+        """正则只在跨字段拼接文本上命中时不应推荐。"""
+        self._create_rule("cross-value", ["__ext_json.http.client"], match_pattern=r"10\.20\.30\.40 12345")
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[NESTED_LOG],
+            fields=["__ext_json.http.client"],
+        )
+        self.assertEqual(result, {"__ext_json.http.client": []})
+
+    def test_anchored_pattern_recommendation_is_order_independent(self):
+        """子字段顺序变化不影响锚点正则的推荐结果。"""
+        rule = self._create_rule("anchored-order", ["__ext_json.http.client"], match_pattern=r"^10\.20\.30\.40")
+        log = {"__ext_json": {"http": {"client": {"port": 12345, "ip": "10.20.30.40"}}}}
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[log],
+            fields=["__ext_json.http.client"],
+        )
+        self.assertEqual(len(result["__ext_json.http.client"]), 1)
+        self.assertEqual(result["__ext_json.http.client"][0]["rule_id"], rule.id)
+
+    def test_field_only_rule_not_recommended_without_field_text(self):
+        """纯字段规则只在字段存在且有叶子文本时推荐。"""
+        self._create_rule("field-only-missing", ["not_exists"], match_pattern="")
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[{"a": "x"}],
+            fields=["not_exists"],
+        )
+        self.assertEqual(result, {"not_exists": []})
+
+        DesensitizeRule.origin_objects.all().delete()
+        self._create_rule("field-only-empty", ["a.b"], match_pattern="")
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[{"a": {"b": {}}}],
+            fields=["a.b"],
+        )
+        self.assertEqual(result, {"a.b": []})
+
+    def test_json_string_container_anchored_pattern_not_recommended(self):
+        """JSON 字符串容器不展开子路径，锚点正则不应推荐。"""
+        self._create_rule(
+            "json-string-anchored",
+            ["__ext_json"],
+            match_pattern=r"^\d{1,3}(?:\.\d{1,3}){3}$",
+        )
+        log = {"__ext_json": '{"http":{"client":{"ip":"10.20.30.40"}}}'}
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[log],
+            fields=["__ext_json"],
+        )
+        self.assertEqual(result, {"__ext_json": []})
+
+    def test_json_string_container_substring_pattern_recommended_and_masks(self):
+        """JSON 字符串容器上的子串正则仍可推荐，且执行阶段能替换。"""
+        rule = self._create_rule(
+            "json-string-substr",
+            ["__ext_json"],
+            match_pattern=r"\d{1,3}(?:\.\d{1,3}){3}",
+        )
+        log = {"__ext_json": '{"http":{"client":{"ip":"10.20.30.40"}}}'}
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[log],
+            fields=["__ext_json"],
+        )
+        self.assertEqual(len(result["__ext_json"]), 1)
+        self.assertEqual(result["__ext_json"][0]["rule_id"], rule.id)
+        handler = DesensitizeHandler([build_rule_config(rule.id, "__ext_json")])
+        self.assertEqual(
+            handler.transform_dict({"__ext_json": log["__ext_json"]}),
+            {"__ext_json": '{"http":{"client":{"ip":"[IP]"}}}'},
+        )
+
+    def test_json_string_subpath_field_not_recommended(self):
+        """JSON 字符串内部子路径在执行阶段不可寻址，不应推荐。"""
+        self._create_rule(
+            "json-string-subpath",
+            ["__ext_json.http.client"],
+            match_pattern=r"^\d{1,3}(?:\.\d{1,3}){3}$",
+        )
+        log = {"__ext_json": '{"http":{"client":{"ip":"10.20.30.40"}}}'}
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[log],
+            fields=["__ext_json.http.client"],
+        )
+        self.assertEqual(result, {"__ext_json.http.client": []})
+
+    def test_list_field_uses_execution_text(self):
+        """列表字段按执行阶段的 str() 文本匹配，双引号 JSON 写法不应推荐。"""
+        self._create_rule("list-json-quote", ["a"], match_pattern=r'"x"')
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[{"a": ["x", "y"]}],
+            fields=["a"],
+        )
+        self.assertEqual(result, {"a": []})
+
+        DesensitizeRule.origin_objects.all().delete()
+        rule = self._create_rule("list-python-quote", ["a"], match_pattern=r"'x'")
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[{"a": ["x", "y"]}],
+            fields=["a"],
+        )
+        self.assertEqual(len(result["a"]), 1)
+        self.assertEqual(result["a"][0]["rule_id"], rule.id)
 
 
 class TestSavedConfigEffectiveness(TestCase):

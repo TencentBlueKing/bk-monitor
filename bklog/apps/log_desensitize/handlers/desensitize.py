@@ -36,7 +36,7 @@ from apps.log_desensitize.exceptions import (
 )
 from apps.log_desensitize.handlers.desensitize_operator import OPERATOR_MAPPING
 from apps.log_desensitize.models import DesensitizeFieldConfig, DesensitizeRule
-from apps.log_desensitize.path_match import collect_field_texts, is_field_path_matched
+from apps.log_desensitize.path_match import collect_field_texts_by_field, is_field_path_matched
 from apps.log_desensitize.utils import DesensitizeHit, expand_nested_data, merge_nested_data, sync_text_fields
 from apps.log_search.constants import CollectorScenarioEnum
 from apps.log_search.models import LogIndexSet, Scenario
@@ -561,9 +561,19 @@ class DesensitizeRuleHandler:
 
         desensitize_rule_info = [model_to_dict(_obj) for _obj in desensitize_rule_objs]
         wanted_fields = set(fields) if desensitize_rule_info else None
-        log_texts_list = (
-            [collect_field_texts(log, wanted_fields) for log in logs] if desensitize_rule_info else []
+        # 推荐按「字段自身 + 后代叶子」逐条判定，与执行阶段逐字段匹配保持一致；
+        # 不使用祖先拼接文本，避免跨值命中与锚点正则漏命中
+        log_field_texts = (
+            [collect_field_texts_by_field(log, wanted_fields or set()) for log in logs]
+            if desensitize_rule_info
+            else []
         )
+
+        def _regex_hit(text: str, pattern: str) -> bool:
+            try:
+                return re.search(pattern, text) is not None
+            except re.error:
+                return False
 
         res = dict()
 
@@ -573,9 +583,9 @@ class DesensitizeRuleHandler:
             _hit_rule_ids = set()
             if not desensitize_rule_info:
                 continue
-            for _texts in log_texts_list:
-                _text = _texts.get(_field)
-                if _text is None:
+            for _field_texts in log_field_texts:
+                _candidate_texts = _field_texts.get(_field)
+                if not _candidate_texts:
                     continue
                 for _rule in desensitize_rule_info:
                     match_fields = _rule["match_fields"]
@@ -583,16 +593,10 @@ class DesensitizeRuleHandler:
                     if match_fields and not is_field_path_matched(_field, match_fields):
                         continue
                     if match_fields and match_pattern:
-                        try:
-                            if not _text or not re.search(match_pattern, _text):
-                                continue
-                        except re.error:
+                        if not any(_text and _regex_hit(_text, match_pattern) for _text in _candidate_texts):
                             continue
                     elif not match_fields and match_pattern:
-                        try:
-                            if not re.search(match_pattern, _text):
-                                continue
-                        except re.error:
+                        if not any(_regex_hit(_text, match_pattern) for _text in _candidate_texts):
                             continue
                     elif not match_fields:
                         continue
