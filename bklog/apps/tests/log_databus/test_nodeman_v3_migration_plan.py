@@ -368,7 +368,12 @@ class BusinessCutoverTest(SimpleTestCase):
     def test_execution_excludes_completed_collectors_and_orders_shared_host_cutover(
         self,
     ):
-        installed = {"current_backend": "v3", "collector_config_id": 6}
+        installed = {
+            "current_backend": "v3",
+            "collector_config_id": 6,
+            "existing_deploy_policy_id": 71,
+            "subscription_id": None,
+        }
         v2_items = [
             {"current_backend": "v2", "collector_config_id": 7},
             {"current_backend": "v2", "collector_config_id": 8},
@@ -378,6 +383,11 @@ class BusinessCutoverTest(SimpleTestCase):
             "v3_default_plugin_version": "1.0",
         }
         journal = Mock()
+        journal.operations.order_by.return_value.values_list.return_value = [
+            {"phase": "stop_v2", "workflow_id": "existing-stop", "succeeded_hosts": [10]},
+            {"phase": "registry_handoff", "stop_workflows": {"10": "existing-stop"}},
+            {"phase": "start_v3", "workflow_id": "existing-start", "succeeded_hosts": [10]},
+        ]
         first = {
             "hosts": {10, 11},
             "collector": SimpleNamespace(collector_scenario_id="row"),
@@ -554,6 +564,211 @@ class BusinessCutoverTest(SimpleTestCase):
             executor._config_matches(item, strict=False)
 
 
+class MigrationSafetyTest(TestCase):
+    def setUp(self):
+        self.api = Mock(tenant_id="test-tenant")
+        for target in ("migration_plan", "migration_execute", "reconciler"):
+            client = patch(f"apps.log_databus.nodeman_v3.{target}.get_client", return_value=self.api)
+            client.start()
+            self.addCleanup(client.stop)
+        self.executor = migration_execute.BusinessMigration("test-tenant", 2, 60, 5, Mock())
+        self.api.list_deploy_policy_workflows.return_value = {
+            "items": [{"workflow_id": "cleanup", "status": "success"}]
+        }
+        self.api.execute_deploy_policy.return_value = {"workflow_id": "cleanup"}
+
+    @staticmethod
+    def binding(collector_id, policy_id, tenant="test-tenant", resource_type=migration_execute.MIGRATION_RESOURCE):
+        return migration_execute.NodeManV3Binding.objects.create(
+            bk_tenant_id=tenant,
+            bk_biz_id=2,
+            collector_config_id=collector_id,
+            resource_type=resource_type,
+            resource_key=f"collector_config:{collector_id}",
+            deploy_policy_id=policy_id,
+            generation=1,
+            desired_scopes=migration_execute.build_scopes(2, "INSTANCE", [{"bk_host_id": 10}]),
+        )
+
+    def test_cleanup_last_deleted_collector_is_scoped_and_idempotent(self):
+        stale = self.binding(7, 71)
+        other = self.binding(8, 81, tenant="other")
+        self.api.list_config_files.return_value = {"items": [{"set": "deploy_policy_81"}]}
+        plan = migration_plan.build_business_migration_plan("test-tenant", 2)
+        self.assertEqual(plan["stale_prepared_collector_ids"], [7])
+        self.api.update_deploy_policy.assert_not_called()
+        self.executor.run(True)
+        self.executor.run(False)
+        stale.refresh_from_db()
+        other.refresh_from_db()
+        self.assertFalse(stale.is_enabled)
+        self.assertEqual(stale.desired_scopes, [])
+        self.assertTrue(other.is_enabled)
+        self.api.execute_deploy_policy.assert_called_once_with(71)
+        self.api.list_config_files.assert_called_once_with(10, LogPluginInfo.NAME)
+        update = self.api.update_deploy_policy.call_args.args[0]
+        self.assertEqual(update["fields"], {"scopes": True, "specs": False})
+        self.assertEqual(update["deploy_policies"][0]["scopes"], [])
+
+    def test_cleanup_must_be_verified_before_shared_host_cutover(self):
+        stale = self.binding(7, 71)
+        plan = {"collectors": [{"current_backend": "v2"}], "stale_prepared_collector_ids": [7]}
+        with (
+            patch.object(migration_execute, "build_business_migration_plan", return_value=plan),
+            patch.object(self.executor, "_load_items", return_value=[{"hosts": {10}}]),
+            patch.object(self.executor, "_prepare_hosts") as prepare,
+        ):
+            for files in (
+                {},
+                {"items": [{"set": "deploy_policy_71"}]},
+                {"items": [{"template_name": "example.conf", "name": "example_deploy_71_host_10.conf"}]},
+            ):
+                self.api.list_config_files.return_value = files
+                with self.assertRaisesRegex(CommandError, "Cannot verify removal"):
+                    self.executor.run(False)
+                stale.refresh_from_db()
+                self.assertTrue(stale.is_enabled)
+                self.assertTrue(stale.desired_scopes)
+            prepare.assert_not_called()
+        self.api.list_config_files.return_value = {"items": []}
+        self.executor.run(False)
+        stale.refresh_from_db()
+        self.assertFalse(stale.is_enabled)
+
+    def test_inflight_cleanup_is_awaited_without_a_second_dispatch(self):
+        stale = self.binding(7, 71)
+        operation = stale.operations.create(operation_type="remove", status="running")
+        operation.workflows.create(parent_workflow_id="cleanup")
+        self.api.list_config_files.return_value = {"items": [{"name": "example_deploy_710.conf"}]}
+        self.executor.run(False)
+        stale.refresh_from_db()
+        self.assertFalse(stale.is_enabled)
+        self.api.list_deploy_policy_workflows.assert_called_once()
+        self.api.update_deploy_policy.assert_not_called()
+        self.api.execute_deploy_policy.assert_not_called()
+
+    def test_resumed_running_host_can_only_reuse_the_verified_staged_policy(self):
+        config = collector()
+        policy = migration_execute.MigrationPolicy(config)
+        binding = self.binding(1, 71)
+        payload = {"scopes": binding.desired_scopes, "specs": []}
+        binding.policy_fingerprint = migration_execute.calculate_fingerprint(payload)
+        binding.save()
+        operation = binding.operations.create(
+            operation_type="reconcile",
+            generation=1,
+            status="success",
+            request_summary={"fingerprint": binding.policy_fingerprint},
+        )
+        operation.workflows.create(parent_workflow_id="prepared")
+        item = {
+            "policy": policy,
+            "collector": config,
+            "staged": payload,
+            "hosts": {10},
+            "entry": {"v2_subscription_enabled": False},
+        }
+        self.executor.resumed_hosts = {10}
+        with self.assertRaisesRegex(CommandError, "Cannot stage a new subscription"):
+            self.executor._prepare_policy(item)
+        binding.operations.create(
+            operation_type="reconcile",
+            status="success",
+            request_summary={"phase": "disable_v2", "subscription_id": config.subscription_id},
+        )
+        with patch.object(self.executor, "_config_matches", side_effect=[True, False]):
+            self.executor._prepare_policy(item)
+            self.assertEqual(item["workflow_id"], "prepared")
+            with self.assertRaisesRegex(CommandError, "Cannot restage"):
+                self.executor._prepare_policy(item)
+        self.api.execute_deploy_policy.assert_not_called()
+
+    def test_stale_policy_shared_with_formal_binding_is_not_cleared(self):
+        self.binding(7, 71)
+        self.binding(8, 71, resource_type=migration_execute.RESOURCE_TYPE_COLLECTOR_CONFIG)
+        self.api.list_v2_processes.return_value = self.api.list_processes.return_value = {"items": [], "total": 0}
+        with self.assertRaisesRegex(CommandError, "conflicts with a V3 binding"):
+            self.executor.run(True)
+        self.api.update_deploy_policy.assert_not_called()
+
+    def test_conflicted_v3_binding_blocks_even_if_no_v2_collectors_are_pending(self):
+        binding = self.binding(1, 71, resource_type=migration_execute.RESOURCE_TYPE_COLLECTOR_CONFIG)
+        for tenant, policy, source, failed, reason in [
+            ("other", 71, subscription(enabled=False), False, "tenant_differs"),
+            ("test-tenant", None, subscription(enabled=False), False, "missing_policy"),
+            ("test-tenant", 71, subscription(), False, "still_enabled"),
+            ("test-tenant", 71, None, True, "query_failed"),
+            ("test-tenant", 71, None, False, "not_returned"),
+            ("test-tenant", 71, subscription(enabled=None), False, "unknown_state"),
+        ]:
+            binding.bk_tenant_id, binding.deploy_policy_id = tenant, policy
+            entry = migration_plan._collector_plan("test-tenant", collector(), binding, source, failed)
+            for entries in ([entry], [entry, {"current_backend": "v2"}]):
+                with (
+                    patch.object(
+                        migration_execute, "build_business_migration_plan", return_value={"collectors": entries}
+                    ),
+                    self.assertRaisesRegex(CommandError, reason),
+                ):
+                    self.executor.run(False)
+
+    def test_duplicate_tenant_binding_cannot_be_hidden_by_query_order(self):
+        migration_plan.CollectorConfig.objects.create(
+            **vars(collector(subscription_id=None)), collector_config_name="example"
+        )
+        self.api.list_v2_processes.return_value = self.api.list_processes.return_value = {"items": [], "total": 0}
+        self.binding(1, 42, tenant="other", resource_type=migration_execute.RESOURCE_TYPE_COLLECTOR_CONFIG)
+        self.binding(1, 71, resource_type=migration_execute.RESOURCE_TYPE_COLLECTOR_CONFIG)
+        with self.assertRaisesRegex(CommandError, "v3_binding_ambiguous"):
+            self.executor.run(False)
+
+    def test_running_v3_without_migration_history_blocks_preparation(self):
+        migration_plan.CollectorConfig.objects.create(**vars(collector()), collector_config_name="example")
+        for fetch, status in [(self.api.list_v2_processes, "stopped"), (self.api.list_processes, "running")]:
+            fetch.return_value = {
+                "total": 2,
+                "items": [
+                    {
+                        "bk_host_id": host,
+                        "bk_biz_id": 2,
+                        "plugin_name": LogPluginInfo.NAME,
+                        "process_info": {"status": status},
+                    }
+                    for host in [10, 11]
+                ],
+            }
+        self.api.list_release_plugin_brief.return_value = {"items": [{"version": "1.0.0"}]}
+        with patch.object(migration_plan.NodeApi, "get_subscription_info", return_value=[subscription()]):
+            with self.assertRaisesRegex(CommandError, "Unverified running V3"):
+                self.executor.run(True)
+        self.api.create_deploy_policy.assert_not_called()
+        self.api.execute_deploy_policy.assert_not_called()
+        self.api.install_plugin_no_start.assert_not_called()
+
+    def test_resume_requires_start_after_latest_stop_and_handoff_per_host(self):
+        journal = self.binding(7, 71)
+
+        def record(phase, **summary):
+            journal.operations.create(operation_type="reconcile", request_summary={"phase": phase, **summary})
+
+        def verify():
+            return self.executor._verified_running_hosts(journal, {10}, {10: "running"})
+
+        record("stop_v2", workflow_id="stop", succeeded_hosts=[10, 11])
+        record("registry_handoff", stop_workflows={"10": "stop", "11": "stop"})
+        with self.assertRaisesRegex(CommandError, "Unverified"):
+            verify()
+        record("start_v3", workflow_id="start", succeeded_hosts=[10])
+        self.assertEqual(verify(), {10})
+        with self.assertRaisesRegex(CommandError, "Unverified"):
+            self.executor._verified_running_hosts(journal, {11}, {11: "running"})
+        record("stop_v2", workflow_id="new-stop", succeeded_hosts=[10])
+        record("registry_handoff", stop_workflows={"10": "stop"})
+        record("start_v3", workflow_id="new-start", succeeded_hosts=[10])
+        with self.assertRaisesRegex(CommandError, "Unverified"):
+            verify()
+
+
 class MigrationPublicationTest(TestCase):
     def test_handoff_writes_v3_binding_and_preserves_data_id_and_config(self):
         config = migration_execute.CollectorConfig.objects.create(
@@ -599,7 +814,14 @@ class MigrationPublicationTest(TestCase):
                 migration_execute,
                 "build_business_migration_plan",
                 return_value={
-                    "collectors": [{"current_backend": "v3", "collector_config_id": config.pk}],
+                    "collectors": [
+                        {
+                            "current_backend": "v3",
+                            "collector_config_id": config.pk,
+                            "existing_deploy_policy_id": binding.deploy_policy_id,
+                            "subscription_id": None,
+                        }
+                    ],
                     "issues": ["v2_process_inventory_unavailable"],
                 },
             ):

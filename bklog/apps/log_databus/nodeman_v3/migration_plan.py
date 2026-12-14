@@ -49,6 +49,7 @@ from apps.log_databus.nodeman_v3.targets import expand_target_hosts
 from apps.log_databus.nodeman_v3.versions import resolve_plugin_version
 from apps.utils.local import del_local_param, get_local_param, set_local_param
 
+MIGRATION_RESOURCE = "collector_migration"
 SUBSCRIPTION_BATCH_SIZE = 100
 PROCESS_PAGE_SIZE = 100
 
@@ -172,6 +173,8 @@ def _collector_plan(bk_tenant_id, collector, binding, source, subscription_error
                 issues.append("v2_subscription_enabled_state_differs")
             if binding and source.get("enable") is True:
                 issues.append("v2_subscription_still_enabled_for_v3_collector")
+            elif binding and source.get("enable") is not False:
+                issues.append("v2_subscription_unknown_state_for_v3_collector")
 
     try:
         entry["configured_scopes"] = _target_scopes(collector, source, issues)
@@ -246,12 +249,14 @@ def build_business_migration_plan(bk_tenant_id, bk_biz_id):
 
 
 def _build_business_migration_plan(bk_tenant_id, bk_biz_id):
-    bindings = {
-        binding.collector_config_id: binding
-        for binding in NodeManV3Binding.objects.filter(
-            bk_biz_id=bk_biz_id, resource_type=RESOURCE_TYPE_COLLECTOR_CONFIG
-        ).order_by("collector_config_id", "bk_tenant_id")
-    }
+    bindings = {}
+    ambiguous = set()
+    for binding in NodeManV3Binding.objects.filter(
+        bk_biz_id=bk_biz_id, resource_type=RESOURCE_TYPE_COLLECTOR_CONFIG
+    ).order_by("collector_config_id", "bk_tenant_id"):
+        if binding.collector_config_id in bindings:
+            ambiguous.add(binding.collector_config_id)
+        bindings[binding.collector_config_id] = binding
     collectors = list(
         CollectorConfig.objects.filter(
             Q(subscription_id__gt=0) | Q(collector_config_id__in=bindings), bk_biz_id=bk_biz_id
@@ -268,6 +273,9 @@ def _build_business_migration_plan(bk_tenant_id, bk_biz_id):
             subscriptions.get(collector.subscription_id),
             collector.subscription_id in failed_ids,
         )
+        if collector.collector_config_id in ambiguous:
+            entry["existing_deploy_policy_id"] = None
+            entry["issues"].append("v3_binding_ambiguous")
         if subscription_uses[collector.subscription_id] > 1:
             entry["issues"].append("v2_subscription_shared_between_collectors")
         entries.append(entry)
@@ -278,12 +286,28 @@ def _build_business_migration_plan(bk_tenant_id, bk_biz_id):
         "collectors": entries,
         "issues": [],
     }
+    # A V2 deletion does not know about configurations staged by --prepare_only.
+    pending_ids = [entry["collector_config_id"] for entry in entries if entry["current_backend"] == "v2"]
+    stale_ids = sorted(
+        NodeManV3Binding.objects.filter(
+            bk_tenant_id=bk_tenant_id,
+            bk_biz_id=bk_biz_id,
+            resource_type=MIGRATION_RESOURCE,
+            collector_config_id__gt=0,
+            is_enabled=True,
+        )
+        .exclude(collector_config_id__in=pending_ids)
+        .values_list("collector_config_id", flat=True)
+    )
+    if stale_ids:
+        plan["stale_prepared_collector_ids"] = stale_ids
     orphan_bindings = sorted(set(bindings) - {collector.collector_config_id for collector in collectors})
     if orphan_bindings:
         plan["orphan_v3_binding_collector_ids"] = orphan_bindings
         plan["issues"].append("orphan_v3_bindings")
     if not collectors and not bindings:
-        plan["issues"].append("no_bklog_subscriptions_or_v3_bindings")
+        if not stale_ids:
+            plan["issues"].append("no_bklog_subscriptions_or_v3_bindings")
         return plan
     client = get_client(bk_biz_id, bk_tenant_id=bk_tenant_id)
     if subscription_uses:

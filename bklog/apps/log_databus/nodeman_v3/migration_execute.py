@@ -26,6 +26,7 @@ from copy import deepcopy
 
 from django.core.management.base import CommandError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.api import NodeApi
@@ -34,6 +35,8 @@ from apps.log_databus.models import CollectorConfig
 from apps.log_databus.nodeman_v3.client import get_client
 from apps.log_databus.nodeman_v3.constants import (
     RESOURCE_TYPE_COLLECTOR_CONFIG,
+    SCOPE_TYPE_INSTANCE,
+    SUB_CONFIG_NAME_DEPLOY_INFIX,
     NodeManV3DispatchStatus,
     NodeManV3OperationStatus,
     NodeManV3OperationType,
@@ -41,6 +44,7 @@ from apps.log_databus.nodeman_v3.constants import (
 from apps.log_databus.nodeman_v3.identity import build_sub_config_name, sub_config_names_for_host
 from apps.log_databus.nodeman_v3.installer import NodeManV3CollectorInstaller
 from apps.log_databus.nodeman_v3.migration_plan import (
+    MIGRATION_RESOURCE,
     _read_processes,
     _read_v2_subscriptions,
     build_business_migration_plan,
@@ -52,14 +56,13 @@ from apps.log_databus.nodeman_v3.models import (
     NodeManV3SubConfigTarget,
 )
 from apps.log_databus.nodeman_v3.policy import calculate_fingerprint
-from apps.log_databus.nodeman_v3.reconciler import CollectorPolicyReconciler
+from apps.log_databus.nodeman_v3.reconciler import CollectorPolicyReconciler, PolicyReconcilerBase
 from apps.log_databus.nodeman_v3.scopes import build_scopes
 from apps.log_databus.nodeman_v3.status import PAGE_LIMIT, iter_paged
 from apps.log_databus.nodeman_v3.targets import expand_target_hosts
 from apps.utils.local import get_backend_username
 from apps.utils.lock import RedisLock
 
-MIGRATION_RESOURCE = "collector_migration"
 V2_STOPPED = {"stopped", "unregister"}
 TERMINAL_WORKFLOWS = {"success", "failed", "partial_failed"}
 CONFIG_DRIFT = "v2_subscription_config_differs_from_current_bklog_config"
@@ -83,6 +86,27 @@ class MigrationPolicy(CollectorPolicyReconciler):
 
     def dispatch(self, payload):
         return self._apply_desired_state(payload, operation_type=NodeManV3OperationType.RECONCILE, force=True)
+
+
+class PreparedPolicyCleanup(PolicyReconcilerBase):
+    """Only clear the existing policy's scope, without reconciling the shared plugin."""
+
+    def clear_targets(self, binding):
+        operation = binding.operations.create(
+            operation_type=NodeManV3OperationType.REMOVE,
+            generation=binding.generation,
+            status=NodeManV3OperationStatus.PENDING,
+            request_summary={"phase": "cleanup_prepared_policy"},
+        )
+        payload = {"name": binding.policy_name, "description": "", "enabled": True, "specs": [], "scopes": []}
+        self._dispatch(
+            binding,
+            operation,
+            payload,
+            calculate_fingerprint(payload),
+            update_fields={"scopes": True, "specs": False},
+        )
+        return operation
 
 
 def execute_business_migration(
@@ -133,12 +157,25 @@ class BusinessMigration:
         self.report = report
         self.handoff = handoff or {}
         self.retry_unsubmitted = set(retry_unsubmitted)
+        self.resumed_hosts = set()
         self.client = get_client(biz_id, bk_tenant_id=tenant)
 
     def run(self, prepare_only):
         plan = build_business_migration_plan(self.tenant, self.biz_id)
         pending = [item for item in plan["collectors"] if item["current_backend"] == "v2"]
         skipped = len(plan["collectors"]) - len(pending)
+        for entry in plan["collectors"]:
+            if entry["current_backend"] != "v3":
+                continue
+            # The plan withholds ambiguous or cross-tenant policy IDs.
+            if not entry["existing_deploy_policy_id"] or (
+                entry["subscription_id"] and entry["v2_subscription_enabled"] is not False
+            ):
+                raise CommandError(f"Cannot skip collector {entry['collector_config_id']}: {entry['issues']}")
+
+        items = self._load_items(plan, pending) if pending else []
+        for collector_id in plan.get("stale_prepared_collector_ids", []):
+            self._cleanup_prepared_policy(collector_id)
         if not pending:
             return {
                 "mode": "prepare" if prepare_only else "execute",
@@ -146,7 +183,6 @@ class BusinessMigration:
                 "skipped": skipped,
             }
 
-        items = self._load_items(plan, pending)
         hosts = set().union(*(item["hosts"] for item in items))
         journal, _ = NodeManV3Binding.objects.get_or_create(
             bk_tenant_id=self.tenant,
@@ -196,7 +232,8 @@ class BusinessMigration:
         self._require_process_state(self.client.list_v2_processes, hosts, V2_STOPPED, "V2 stop")
 
         v3 = self._processes(self.client.list_processes)
-        to_start = {host for host in hosts if v3.get(host) != "running"}
+        running = self._verified_running_hosts(journal, hosts, v3)
+        to_start = hosts - running
         self._verify_registry_handoff(journal, hosts, windows_event_hosts)
         self._host_batches(journal, "start_v3", self._client_method("start_plugin"), to_start)
         self._require_process_state(self.client.list_processes, hosts, {"running"}, "V3 start")
@@ -325,12 +362,37 @@ class BusinessMigration:
             )
         return items
 
+    @staticmethod
+    def _verified_running_hosts(journal, hosts, states):
+        running = {host for host in hosts if states.get(host) == "running"}
+        if not running:
+            return set()
+        # A successful host in a partially failed batch can resume. A new stop invalidates
+        # both the prior handoff and the start, even if the host ID has not changed.
+        stopped, handed_off, started = {}, set(), set()
+        for summary in journal.operations.order_by("created_at").values_list("request_summary", flat=True):
+            phase = summary.get("phase")
+            succeeded = set(summary.get("succeeded_hosts") or []) & running
+            if phase == "stop_v2" and summary.get("workflow_id"):
+                stopped.update(dict.fromkeys(succeeded, summary["workflow_id"]))
+                handed_off -= succeeded
+                started -= succeeded
+            elif phase == "registry_handoff":
+                receipts = summary["stop_workflows"]
+                handed_off.update(host for host, stop in stopped.items() if receipts.get(str(host)) == stop)
+            elif phase == "start_v3" and summary.get("workflow_id"):
+                started.update(succeeded & handed_off)
+        if running - started:
+            raise CommandError(f"Unverified running V3 processes on hosts {sorted(running - started)}")
+        return running
+
     def _prepare_hosts(self, journal, hosts, version):
         if not hosts:
             return
         if not version:
             raise CommandError("No verified default V3 collector version")
         v3 = self._processes(self.client.list_processes)
+        self._verified_running_hosts(journal, hosts, v3)
         failed = self._failed_install_hosts(journal)
         retryable = {host for host in hosts & failed if v3.get(host) == "init"}
         unknown = {host for host in hosts & v3.keys() if v3[host] not in {"running", "stopped"}} - retryable
@@ -343,7 +405,10 @@ class BusinessMigration:
             (hosts - v3.keys()) | retryable,
             version,
         )
-        self._require_process_state(self.client.list_processes, hosts, {"running", "stopped"}, "V3 preparation")
+        current = self._require_process_state(
+            self.client.list_processes, hosts, {"running", "stopped"}, "V3 preparation"
+        )
+        self.resumed_hosts = self._verified_running_hosts(journal, hosts, current)
 
     @staticmethod
     def _failed_install_hosts(journal):
@@ -364,10 +429,79 @@ class BusinessMigration:
                 failed.update(set(summary["hosts"]) - succeeded)
         return failed
 
+    def _cleanup_prepared_policy(self, collector_id):
+        """Reconcile only the temporary policy; retain its hosts until removal is verified."""
+        self._check_deadline("clean up staged policy")
+        binding = NodeManV3Binding.objects.get(
+            bk_tenant_id=self.tenant,
+            bk_biz_id=self.biz_id,
+            resource_type=MIGRATION_RESOURCE,
+            collector_config_id=collector_id,
+            is_enabled=True,
+        )
+        if CollectorConfig.objects.filter(pk=collector_id, bk_biz_id=self.biz_id, subscription_id__gt=0).exists():
+            raise CommandError(f"Collector {collector_id} is no longer stale; rerun the migration")
+        previous = binding.operations.order_by("-created_at").first()
+        resuming_removal = False
+        if previous and previous.status == NodeManV3OperationStatus.RUNNING:
+            self._wait_policy(previous)
+            resuming_removal = previous.operation_type == NodeManV3OperationType.REMOVE
+
+        reconciler = PreparedPolicyCleanup(self.biz_id)
+        if not binding.deploy_policy_id and binding.generation:
+            binding.deploy_policy_id = reconciler.recover_deploy_policy_id(binding)
+            if not binding.deploy_policy_id:
+                raise CommandError(f"Cannot identify staged policy for collector {collector_id}")
+        if binding.deploy_policy_id:
+            if NodeManV3Binding.objects.filter(
+                Q(collector_config_id=collector_id) | Q(deploy_policy_id=binding.deploy_policy_id),
+                resource_type=RESOURCE_TYPE_COLLECTOR_CONFIG,
+                bk_biz_id=self.biz_id,
+            ).exists():
+                raise CommandError(f"Staged policy for collector {collector_id} conflicts with a V3 binding")
+            hosts = set()
+            for scope in binding.desired_scopes or []:
+                target = scope["scope"]
+                if scope["type"] != SCOPE_TYPE_INSTANCE or target["bk_biz_id"] != self.biz_id:
+                    raise CommandError(f"Unexpected staged scope for collector {collector_id}")
+                hosts.update(target["instance_ids"])
+            if not hosts:
+                raise CommandError(f"No staged hosts to verify for collector {collector_id}")
+            if not resuming_removal:
+                self._wait_policy(reconciler.clear_targets(binding))
+            self._verify_removal(binding, hosts)
+        binding.desired_scopes = []
+        binding.is_enabled = False
+        binding.save(update_fields=["desired_scopes", "is_enabled", "updated_at"])
+        self.report(f"cleared staged targets for collector {collector_id}")
+
+    def _verify_removal(self, binding, hosts):
+        policy_id = binding.deploy_policy_id
+        # Deleted collectors no longer have a template. Match both NodeMan filename variants.
+        suffix = re.compile(rf"{SUB_CONFIG_NAME_DEPLOY_INFIX}{policy_id}(?:_host_[0-9]+)?(?:[.][^.]*)?$")
+        for host in sorted(hosts):
+            self._check_deadline("verify staged policy cleanup")
+            files = self.client.list_config_files(host, LogPluginInfo.NAME).get("items")
+            if not isinstance(files, list) or any(
+                row.get("bk_host_id", host) != host
+                or row.get("set") == f"deploy_policy_{policy_id}"
+                or suffix.search(row.get("name") or "")
+                for row in files
+            ):
+                raise CommandError(
+                    f"Cannot verify removal of staged collector {binding.collector_config_id} on host {host}"
+                )
+
     def _prepare_policy(self, item):
         policy = item["policy"]
         binding = policy.get_or_create_binding()
         item["binding"] = binding
+        resumed = item["hosts"] & self.resumed_hosts
+        if resumed and (
+            item["entry"]["v2_subscription_enabled"] is not False
+            or not self._disable_recorded(binding, item["collector"].subscription_id)
+        ):
+            raise CommandError(f"Cannot stage a new subscription on running V3 hosts {sorted(resumed)}")
         payload = item["staged"]
         fingerprint = calculate_fingerprint(payload)
         operation = (
@@ -384,6 +518,8 @@ class BusinessMigration:
             and operation.status == NodeManV3OperationStatus.SUCCESS
             and self._config_matches(item, strict=False)
         ):
+            if resumed:
+                raise CommandError(f"Cannot restage changed configuration on running V3 hosts {sorted(resumed)}")
             self._check_deadline("stage collector")
             operation = policy.dispatch(payload)
             binding.refresh_from_db()
@@ -395,8 +531,9 @@ class BusinessMigration:
         workflow = operation.workflows.first()
         if not workflow or not workflow.parent_workflow_id:
             raise CommandError(f"Missing deployment workflow for operation {operation.pk}")
+        phase = "clear" if operation.operation_type == NodeManV3OperationType.REMOVE else "prepare"
         self.report(
-            f"prepare V3 config workflow {workflow.parent_workflow_id}, collector {operation.binding.collector_config_id}"
+            f"{phase} V3 config workflow {workflow.parent_workflow_id}, collector {operation.binding.collector_config_id}"
         )
         parent = self._wait_workflow(self.client.list_deploy_policy_workflows, workflow.parent_workflow_id)
         children = [child["workflow_id"] for child in parent.get("children") or [] if child.get("type") == "plugin"]
@@ -813,6 +950,6 @@ class BusinessMigration:
             current = self._processes(fetch)
             unexpected = {host: current.get(host) for host in sorted(hosts) if current.get(host) not in states}
             if not unexpected:
-                return
+                return current
             self._check_deadline(f"{phase} process readback on {unexpected}")
             time.sleep(POLL_INTERVAL)
