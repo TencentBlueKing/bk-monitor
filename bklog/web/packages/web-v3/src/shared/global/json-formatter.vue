@@ -106,6 +106,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   } from '../../platform/persistence/utils/retrieve-render-meta';
   import { clearWordSplitSourceCache } from '../composables/use-json-formatter';
   import useJsonRoot from '../composables/use-json-root';
+  import { resultRenderSettingsKey } from '../composables/result-render-settings';
 
   import { BK_LOG_STORAGE } from '../../app/state/store.type.ts';
   import RetrieveHelper, { RetrieveEvent } from '../../features/retrieval/retrieve-helper';
@@ -153,6 +154,10 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
       type: Boolean,
       default: false,
     },
+    useRowSettings: {
+      type: Boolean,
+      default: false,
+    },
   });
 
   const bigJson = JSONBig({ useNativeBigInt: true });
@@ -174,10 +179,15 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   const isRowIntersecting = inject('isRowIntersecting', ref(false));
   const isResolved = ref(isRowIntersecting.value);
 
-  const isFormatDateField = computed(() => store.isFormatDate);
+  const rowSettings = props.useRowSettings ? inject(resultRenderSettingsKey, undefined) : undefined;
+  const isFormatDateField = computed(() => rowSettings ? rowSettings.value.formatDate : store.isFormatDate);
   const isWrap = computed(() => store.storage[BK_LOG_STORAGE.TABLE_LINE_IS_WRAP]);
-  const isLimitExpandText = computed(() => store.storage[BK_LOG_STORAGE.IS_LIMIT_EXPAND_VIEW]);
-  const formatJson = computed(() => store.storage[BK_LOG_STORAGE.TABLE_JSON_FORMAT]);
+  const isLimitExpandText = computed(() =>
+    rowSettings ? rowSettings.value.expandLongFields : store.storage[BK_LOG_STORAGE.IS_LIMIT_EXPAND_VIEW],
+  );
+  const formatJson = computed(() =>
+    rowSettings ? rowSettings.value.parseJson : store.storage[BK_LOG_STORAGE.TABLE_JSON_FORMAT],
+  );
   const isOriginalMode = computed(() => props.originalMode);
   const limitRowNumber = computed(() => {
     // KV 等场景传入 'auto'：不限制行高，也不展示「更多」
@@ -583,11 +593,13 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
     }
   };
 
-  const resetAllWordSplitFlags = () => {
+  const resetAllWordSplitFlags = (fieldNames?: ReadonlySet<string>) => {
     const root = refJsonFormatterCell.value as HTMLElement | undefined;
     const elements = root?.querySelectorAll?.('.field-value[data-has-word-split]') ?? [];
     for (const element of Array.from(elements) as HTMLElement[]) {
-      resetWordSplitFlag(element);
+      if (!fieldNames || fieldNames.has(element.getAttribute('data-field-name') ?? '')) {
+        resetWordSplitFlag(element);
+      }
     }
   };
 
@@ -685,7 +697,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
       });
     });
   };
-  const { updateRootFieldOperator, setExpand, setEditor, destroy } = useJsonRoot({
+  const { updateRootFieldOperator, refreshRootFields, setExpand, setEditor, destroy } = useJsonRoot({
     fields: fieldList.value,
     onSegmentClick,
     onSegmentRenderUpdate: scheduleSetIsOverflowY,
@@ -720,11 +732,13 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   const getDateFieldValue = (field: { field_type: string; }, content: unknown, formatDate: boolean) => {
     if (formatDate && ['date_nanos', 'date'].includes(field.field_type)) {
       const timezone = store.indexItem.timezone;
-      return RetrieveHelper.formatTimeZoneValue(content, field.field_type, timezone);
+      return RetrieveHelper.formatTimeZoneValue(content as string | number, field.field_type, timezone);
     }
 
     return content !== null && content !== undefined && content !== '' ? content : '--';
   };
+  const stripDisplayMarks = (value: unknown) =>
+    typeof value === 'string' ? value.replace(/<\/?mark>/gim, '') : value;
 
   /** 原始字段值：不做 JSON 解析，供长度判定 / 展示文本等场景避免重复 parse */
   const getRawFieldValue = (field: Object) => {
@@ -770,20 +784,22 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
     return val;
   };
 
-  const getFieldFormatter = (field: { field_type: string; is_virtual_obj_node: any; }, formatDate: boolean) => {
+  const getFieldFormatter = (field: { field_name: string; field_type: string; is_virtual_obj_node?: boolean; }) => {
     const [objValue, val, primitiveMarks] = getFieldValue(field);
     const isJsonValue = objValue !== null && typeof objValue === 'object' && objValue !== undefined;
     // 仅 String/Text 等非 Object 字段「看起来像 JSON」时才算 parsedFromJsonString
     const isObjectLikeField =
       field?.field_type === 'object' || field?.field_type === 'nested' || !!field?.is_virtual_obj_node;
     const parsedFromJsonString = !isObjectLikeField && typeof val === 'string' && isJsonValue;
-    const strVal = getDateFieldValue(field, getCellRender(val, isJsonValue), formatDate);
+    const rawDisplayValue = getCellRender(val, isJsonValue);
+    const strVal = getDateFieldValue(field, rawDisplayValue, false);
     return {
       ref: ref(),
       isJson: isJsonValue,
       // value 必须保留原始值：时间格式化只影响展示；添加到检索时回取时间戳
       value: formatEmptyObject(objValue),
-      stringValue: strVal?.replace?.(/<\/?mark>/gim, '') ?? strVal,
+      stringValue: stripDisplayMarks(strVal),
+      rawDisplayValue,
       field,
       parsedFromJsonString,
       primitiveMarks,
@@ -799,11 +815,18 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
     return buildHighlightHtml({ text: String(getFieldName(fieldName) ?? '') });
   };
 
-  const rootList = computed(() => {
+  // Match the existing formatter route, not the shape of an arbitrary number or string.
+  // The original-log time column separately handles the index's configured time field.
+  const timeFieldNames = computed(() => new Set<string>(
+    fieldList.value
+      .filter(field => ['date', 'date_nanos'].includes(field.field_type) && (field.__is_virtual_root__ || isOriginalMode.value))
+      .map(field => field.field_name),
+  ));
+  const formatTimeFields = computed(() => timeFieldNames.value.size > 0 && isFormatDateField.value);
+
+  const unformattedRootList = computed(() => {
     return fieldList.value.map((f: any) => {
-      const shouldFormatDate = isFormatDateField.value && (!!f.__is_virtual_root__ || isOriginalMode.value);
-      const isDateField = ['date', 'date_nanos'].includes(f.field_type);
-      const formatter = getFieldFormatter(f, shouldFormatDate);
+      const formatter = getFieldFormatter(f);
       /**
        * Origin 模式根级 1000 截断（最高优先级，不可移除）：
        * - 未开启 JSON 解析：整段 VALUE 超长则截断 + 更多，分词只渲染前 1000
@@ -813,13 +836,6 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
        */
       const shouldUseOriginalValueText =
         isOriginalMode.value && isOriginalValueTruncated(f.field_name) && !(formatJson.value && formatter.isJson);
-      /**
-       * precomputedSegments 策略：
-       * 时间格式化只应让 date/date_nanos 跳过预分词（展示值已重算）。
-       * 若对 Object/文本等非时间字段也跳过，会落入 getSplitList 非 analyzed
-       * 单段 isMark 回退，把子字段命中放大成整 Column <mark>。
-       */
-      const shouldSkipPrecomputedSegments = shouldFormatDate && isDateField;
       return {
         name: f.field_name,
         type: f.field_type,
@@ -835,7 +851,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
           // 与截断展示同源的完整原文：仅用于分词→字段路径绑定，不参与 DOM 截断渲染。
           // 惰性求值，避免每轮 rootList 重算都把全部 segment 拼成带 mark 的长串
           segmentResolveText: () => getSegmentResolveText(f.field_name),
-          precomputedSegments: shouldSkipPrecomputedSegments ? undefined : getOriginalValueSegments(f),
+          precomputedSegments: getOriginalValueSegments(f),
           // JSON 解析开启时：叶子长字符串启用 1000/更多（Origin & Table 均生效）
           enableLeafTruncate: formatJson.value,
           parsedFromJsonString: formatter.parsedFromJsonString,
@@ -851,18 +867,53 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
     });
   });
 
-  const depth = computed(() => store.storage[BK_LOG_STORAGE.TABLE_JSON_FORMAT_DEPTH]);
+  const rootList = computed(() => {
+    const roots = unformattedRootList.value;
+    if (!formatTimeFields.value) return roots;
 
-  const debounceUpdate = debounce(() => {
-    updateRootFieldOperator(rootList.value as any, depth.value);
-    setEditor(depth.value);
+    return roots.map(item => {
+      if (!timeFieldNames.value.has(item.name)) return item;
+      const value = getDateFieldValue(item.formatter.field, item.formatter.rawDisplayValue, true);
+      return {
+        ...item,
+        formatter: {
+          ...item.formatter,
+          stringValue: item.originalValueMeta.isTruncated
+            ? item.formatter.stringValue
+            : stripDisplayMarks(value),
+          // A formatted value no longer shares offsets with the raw segments.
+          precomputedSegments: undefined,
+        },
+      };
+    });
+  });
+
+  const depth = computed(() =>
+    rowSettings ? rowSettings.value.jsonDepth : store.storage[BK_LOG_STORAGE.TABLE_JSON_FORMAT_DEPTH],
+  );
+
+  let needsFullUpdate = false;
+  let afterRenderTimer: ReturnType<typeof setTimeout>;
+  const flushRender = debounce(() => {
+    if (needsFullUpdate) {
+      needsFullUpdate = false;
+      updateRootFieldOperator(rootList.value as any, depth.value);
+      setEditor(depth.value);
+    } else {
+      refreshRootFields(rootList.value.filter(item => timeFieldNames.value.has(item.name)) as any, depth.value);
+    }
     isResolved.value = true;
-    setTimeout(() => {
+    clearTimeout(afterRenderTimer);
+    afterRenderTimer = setTimeout(() => {
       RetrieveHelper.highlightElement(refJsonFormatterCell.value);
       hasRenderedOnce = true;
       setIsOverflowY();
     });
   });
+  const debounceUpdate = () => {
+    needsFullUpdate = true;
+    flushRender();
+  };
 
   /**
    * 横向跳过渲染分两步，顺序不能颠倒：
@@ -1066,8 +1117,17 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   );
 
   watch(
-    () => isFormatDateField.value,
+    () => rowSettings ? formatTimeFields.value : isFormatDateField.value,
     () => {
+      if (rowSettings) {
+        if (!timeFieldNames.value.size || !isResolved.value) return;
+        resetAllWordSplitFlags(timeFieldNames.value);
+        hasScrollY.value = false;
+        resetLazyPaint();
+        flushRender();
+        return;
+      }
+
       // 时间格式化开关变化后，必须清掉分词标记并强制重渲染；
       // 否则 DOM 仍保留旧的 data-has-word-split 文本，看起来像开关失效。
       pruneOriginalValueExpandedFields();
@@ -1117,6 +1177,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   watch(
     () => [depth.value],
     () => {
+      if (rowSettings && needsFullUpdate) return;
       setExpand(depth.value);
     },
   );
@@ -1148,6 +1209,8 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   });
 
   onBeforeUnmount(() => {
+    flushRender.cancel();
+    clearTimeout(afterRenderTimer);
     refJsonFormatterCell.value?.removeEventListener('contentvisibilityautostatechange', handleContentVisibilityChange);
     unbindCollapseAnchor();
     destroy();

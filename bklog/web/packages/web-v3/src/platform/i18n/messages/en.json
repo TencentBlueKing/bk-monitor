@@ -2559,6 +2559,7 @@
   "content_chunks_e9244855f12c": "Chunks",
   "content_reading_full_data_224c520d0b21": "Reading full data...",
   "content_reading_full_data_5973eea4fba0": "Reading full data...",
+  "content_full_row_read_failed": "Could not load the full log",
   "content_full_data_for_the_current_row_was_not_found_show_84f5a0242b47": "Full data for the current row was not found. Showing rendered data instead.",
   "content_failed_to_read_full_data_showing_rendered_data_i_209dc249683c": "Failed to read full data. Showing rendered data instead.",
   "content_bk_assistant_517c6b2b4ec4": "BK Assistant",

@@ -503,23 +503,15 @@
     z-index: var(--bklog-z-float-fixed);
     width: max-content;
     min-width: 0;
-    pointer-events: none;
     overflow: visible;
-    opacity: 0;
     transform: translate(-50%, -100%);
-    transition: opacity 0.16s ease-out;
 
     &.is-below {
       transform: translate(-50%, 0);
     }
 
-    &.is-show {
-      pointer-events: auto;
-      opacity: 1;
-    }
-
-    /* 伸进当前行 4px，移上去时 relatedTarget 不会掉进空隙导致显隐抖动 */
-    &.is-show::after {
+    /* 桥接行与工具栏之间的鼠标移动；滚动时工具栏连同命中区一并卸载。 */
+    &::after {
       position: absolute;
       top: 100%;
       right: 0;
@@ -528,7 +520,7 @@
       content: '';
     }
 
-    &.is-below.is-show::after {
+    &.is-below::after {
       top: auto;
       bottom: 100%;
     }

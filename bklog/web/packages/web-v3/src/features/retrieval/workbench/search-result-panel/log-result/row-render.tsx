@@ -23,9 +23,11 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { defineComponent, nextTick, provide, type Ref, ref } from 'vue';
+import { defineComponent, onBeforeUnmount, onMounted, provide, type PropType, ref, shallowRef } from 'vue';
 
-import useIntersectionObserver from '@/shared/composables/use-intersection-observer';
+import { resultRenderSettingsKey } from '@/shared/composables/result-render-settings';
+
+import type { ResultSettingsViewport } from './use-result-settings-viewport';
 
 import './row-render.scss';
 
@@ -35,23 +37,31 @@ export default defineComponent({
       type: Number,
       default: 0,
     },
+    settingsViewport: {
+      type: Object as PropType<ResultSettingsViewport>,
+      required: true,
+    },
   },
-  emits: ['row-click', 'row-visible', 'row-mousedown', 'row-mouseup', 'row-mouseenter', 'row-mouseleave', "rowClick", "rowMousedown", "rowMouseup", "rowMouseenter", "rowMouseleave", "rowVisible"],
+  emits: ['row-click', 'row-visible', 'row-mousedown', 'row-mouseup', 'rowClick', 'rowMousedown', 'rowMouseup', 'rowVisible'],
   setup(props, { slots, emit }) {
     const refRootContainer= ref<HTMLElement>();
     const refRowNodeRoot= ref<HTMLElement>();
     const isRowIntersecting = ref(false);
     provide('isRowIntersecting', isRowIntersecting);
 
-    const { destroyObserver } = useIntersectionObserver(
-      () => refRootContainer.value,
-      entry => {
-        if (entry.isIntersecting) {
-          isRowIntersecting.value = true;
-          nextTick(destroyObserver);
-        }
-      },
-    );
+    const settings = shallowRef(props.settingsViewport.settings.value);
+    provide(resultRenderSettingsKey, settings);
+
+    let unregister: (() => void) | undefined;
+    onMounted(() => {
+      if (!refRootContainer.value) return;
+      unregister = props.settingsViewport.observe(refRootContainer.value, snapshot => {
+        settings.value = snapshot;
+        // This is a first-render latch, not the current visibility of the row.
+        isRowIntersecting.value = true;
+      });
+    });
+    onBeforeUnmount(() => unregister?.());
 
     const handleRowClick = (e: MouseEvent) => {
       emit('row-click', e);
@@ -65,14 +75,6 @@ export default defineComponent({
       emit('row-mouseup', e);
     };
 
-    const handleRowMouseenter = (e: MouseEvent) => {
-      emit('row-mouseenter', e);
-    };
-
-    const handleRowMouseleave = (e: MouseEvent) => {
-      emit('row-mouseleave', e);
-    };
-
     const renderRowVNode = () => {
       return (
         <div
@@ -80,8 +82,6 @@ export default defineComponent({
           data-row-index={props.rowIndex}
           onClick={handleRowClick}
           onMousedown={handleRowMousedown}
-          onMouseenter={handleRowMouseenter}
-          onMouseleave={handleRowMouseleave}
           onMouseup={handleRowMouseup}
         >
           <div

@@ -117,25 +117,37 @@ export default ({ fields: initialFields, onSegmentClick, onSegmentRenderUpdate }
     return initEditPromise;
   };
 
+  const renderField = (value: RootFieldOperator, depth: number) => {
+    if (!value.editor) {
+      value.editor = new UseJsonFormatter(buildFormatterConfig(value));
+    } else {
+      value.editor.update(buildFormatterConfig(value));
+    }
+
+    if (value.isJson && value.ref.value) {
+      value.editor.initEditor(depth);
+      value.editor.setValue.call(value.editor, depth);
+    }
+
+    if (!value.isJson) {
+      // 优先用 stringValue 渲染（时间格式化后的展示串）；jsonValue 仍保留原始 value
+      value.editor.initStringAsValue((value.stringValue ?? value.value) as string);
+    }
+  };
+
   const setEditor = (depth: number) => {
     for (const value of rootFieldOperator.values()) {
-      if (!value.editor) {
-        value.editor = new UseJsonFormatter(buildFormatterConfig(value));
-      } else {
-        value.editor.update(buildFormatterConfig(value));
-      }
+      renderField(value, depth);
+    }
+  };
 
-      if (value.isJson && value.ref.value) {
-        value.editor?.initEditor(depth);
-        value.editor?.setValue.call(value.editor, depth);
-      }
-
-      if (!value.isJson) {
-        // 优先用 stringValue 渲染（时间格式化后的展示串）；jsonValue 仍保留原始 value
-        const displayText =
-          value.stringValue !== undefined && value.stringValue !== null ? value.stringValue : value.value;
-        value.editor?.initStringAsValue(displayText as string);
-      }
+  // Time-format toggles do not add fields or change the raw JSON schema.
+  const refreshRootFields = (rootFields: RootField[], depth: number) => {
+    for (const { name, formatter } of rootFields) {
+      const current = rootFieldOperator.get(name);
+      if (!current) continue;
+      Object.assign(current, formatter);
+      renderField(current, depth);
     }
   };
 
@@ -210,6 +222,7 @@ export default ({ fields: initialFields, onSegmentClick, onSegmentRenderUpdate }
 
   return {
     updateRootFieldOperator,
+    refreshRootFields,
     setExpand,
     setEditor,
     destroy,
