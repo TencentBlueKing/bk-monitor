@@ -24,16 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import {
-  clusteringFilterLabels,
-  defaultMatchMissing,
-  hasValidFilterValue,
-  isNoValueFilter,
-  isNumberFilter,
-  isWildcardFilter,
-  supportsMissingValueFilter,
-  valuesAfterFilterOperatorChange,
-} from '@/components/filter-rule/operators';
+import { clusteringFilterLabels } from '@/components/filter-rule/operators';
 import { Component, Prop, Emit, Ref, ModelSync, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
@@ -98,8 +89,10 @@ export default class FilterRule extends tsc<IProps> {
 
   get isShowAddFilterIcon() {
     const rules = this.formData.filter_rules;
-    const last = rules.at(-1);
-    return !last || (!!last.fields_name && hasValidFilterValue(last.op, last.value));
+    if (!rules.length || (rules.at(-1)?.fields_name !== '' && rules.length === 1) || rules.at(-1)?.value.length > 0) {
+      return true;
+    }
+    return false;
   }
   get showFieldAlias() {
     return this.$store.state.storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS];
@@ -125,7 +118,7 @@ export default class FilterRule extends tsc<IProps> {
 
   @Watch('localFilterRule', { deep: true, immediate: true })
   handleFilterRuleChange(val) {
-    if (Array.isArray(val)) {
+    if (val.length) {
       this.formData.filter_rules = val;
     }
   }
@@ -141,7 +134,6 @@ export default class FilterRule extends tsc<IProps> {
       ...field,
       value: [],
     });
-    this.$set(this.formData.filter_rules[index], 'match_missing', undefined);
     const requestFields = this.fieldsKeyStrList();
     this.queryValueList(requestFields);
   }
@@ -198,14 +190,7 @@ export default class FilterRule extends tsc<IProps> {
   }
   fieldsKeyStrList() {
     const fieldsStrList = this.formData.filter_rules
-      .filter(
-        item =>
-          !isNoValueFilter(item.op) &&
-          !isNumberFilter(item.op) &&
-          !isWildcardFilter(item.op) &&
-          item.field_type !== 'text' &&
-          item.es_doc_values,
-      )
+      .filter(item => item.field_type !== 'text' && item.es_doc_values)
       .map(item => item.fields_name);
     return Array.from(new Set(fieldsStrList));
   }
@@ -218,14 +203,7 @@ export default class FilterRule extends tsc<IProps> {
     if (this.formData.filter_rules.length === 1 && !this.formData.filter_rules[0].fields_name) {
       return true;
     }
-    return this.formData.filter_rules.every(item => item.fields_name && hasValidFilterValue(item.op, item.value));
-  }
-  handleOperatorChange(item, op: string) {
-    item.value = valuesAfterFilterOperatorChange(item.op, op, item.value);
-    item.op = op;
-    if (!supportsMissingValueFilter(op)) {
-      this.$set(item, 'match_missing', undefined);
-    }
+    return this.formData.filter_rules.every(item => !!item.value.length && item.fields_name);
   }
   checkLIKERules() {
     this.isLikeCorrect = this.formData.filter_rules.every(item => {
@@ -333,10 +311,9 @@ export default class FilterRule extends tsc<IProps> {
                 {!!item.fields_name && (
                   <bk-select
                     class='icon-box condition mr-neg1'
+                    v-model={item.op}
                     clearable={false}
                     popover-min-width={100}
-                    value={item.op}
-                    on-change={op => this.handleOperatorChange(item, op)}
                   >
                     {this.conditionList.map(option => (
                       <bk-option
@@ -347,40 +324,20 @@ export default class FilterRule extends tsc<IProps> {
                     ))}
                   </bk-select>
                 )}
-                {!!item.fields_name && !isNoValueFilter(item.op) && (
+                {!!item.fields_name && (
                   <div onClick={() => (this.operateIndex = index)}>
-                    {isNumberFilter(item.op) ? (
-                      <bk-input
-                        placeholder={$i18n.t('请输入一个数值')}
-                        value={item.value[0] ?? ''}
-                        on-change={value => {
-                          item.value = [value];
-                        }}
-                      />
-                    ) : (
-                      <bk-tag-input
-                        class={['min-100 above mr-neg1', { 'is-not-error': !!item.value.length }]}
-                        v-model={item.value}
-                        content-width={232}
-                        list={isWildcardFilter(item.op) ? [] : item.valueList}
-                        placeholder={$i18n.t(
-                          isWildcardFilter(item.op) ? '支持通配符 * 和 ?，使用反斜杠转义' : '请输入',
-                        )}
-                        trigger='focus'
-                        allow-auto-match
-                        allow-create
-                        on-blur={v => this.handleValueBlur(item, v)}
-                      />
-                    )}
+                    <bk-tag-input
+                      class={['min-100 above mr-neg1', { 'is-not-error': !!item.value.length }]}
+                      v-model={item.value}
+                      content-width={232}
+                      list={item.valueList}
+                      placeholder={$i18n.t('请输入')}
+                      trigger='focus'
+                      allow-auto-match
+                      allow-create
+                      on-blur={v => this.handleValueBlur(item, v)}
+                    />
                   </div>
-                )}
-                {!!item.fields_name && supportsMissingValueFilter(item.op) && (
-                  <bk-checkbox
-                    value={item.match_missing ?? defaultMatchMissing(item.op, item.fields_name)}
-                    on-change={value => this.$set(item, 'match_missing', value)}
-                  >
-                    {$i18n.t('字段不存在时也匹配')}
-                  </bk-checkbox>
                 )}
               </div>
             ))}

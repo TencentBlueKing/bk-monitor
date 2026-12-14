@@ -31,9 +31,7 @@ import './index.scss';
 
 interface FieldInfo {
   field_name: string;
-  fields_name?: string;
   logic_operator: string;
-  match_missing?: boolean;
   op: string;
   value: string[];
 }
@@ -75,7 +73,8 @@ export default defineComponent({
 
     const handleConfirmConfig = (rule: FieldInfo, index?: number) => {
       if (index !== undefined) {
-        filterRules.value.splice(index, 1, { ...filterRules.value[index], ...rule });
+        // 修改
+        Object.assign(filterRules.value[index], rule);
         return;
       }
       // 新增

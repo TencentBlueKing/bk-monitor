@@ -194,8 +194,6 @@
 </template>
 
 <script>
-  import { clusteringFilterValues, serializeClusteringFilterRules } from '@/components/filter-rule/operators';
-
   import FilterRule from '../search-result-panel/log-clustering/components/quick-open-cluster-step/filter-rule.tsx';
   import RuleTable from './rule-table';
 
@@ -305,7 +303,7 @@
           const newFilterRules = filterRules.map(item => ({
             ...(this.totalFields.find(tItem => tItem.field_name === item.fields_name) ?? {}),
             ...item,
-            value: clusteringFilterValues(item.op, item.value),
+            value: Array.isArray(item.value) ? [...item.value] : [item.value],
           }));
           this.defaultVaribles = predefinedVaribles;
           const assignObj = {
@@ -415,7 +413,14 @@
           max_log_length,
           is_case_sensitive,
           clustering_fields,
-          filter_rules: serializeClusteringFilterRules(filterRules),
+          filter_rules: filterRules
+            .filter(item => item.value.length)
+            .map(item => ({
+              fields_name: item.fields_name,
+              logic_operator: item.logic_operator,
+              op: item.op,
+              value: item.value,
+            })),
           regex_rule_type: this.$refs.ruleTableRef.getRuleType(),
           regex_template_id: this.$refs.ruleTableRef.getTemplateID(),
         };

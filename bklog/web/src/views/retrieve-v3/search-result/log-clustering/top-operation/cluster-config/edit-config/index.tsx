@@ -27,7 +27,6 @@ import { inject, defineComponent, onMounted, ref, computed, watch } from 'vue';
 import TextHighlight from 'vue-text-highlight';
 
 import FilterRule from '@/components/filter-rule';
-import { clusteringFilterValues, serializeClusteringFilterRules } from '@/components/filter-rule/operators';
 import RuleConfigOperate from '@/components/rule-config-operate';
 import RuleTable from '@/components/rule-table';
 import { quixPage } from '../../../quix-page';
@@ -162,7 +161,7 @@ export default defineComponent({
           return {
             ...sameFieldItem,
             ...item,
-            value: clusteringFilterValues(item.op, item.value),
+            value: Array.isArray(item.value) ? [...item.value] : [item.value],
           };
         });
         // defaultVaribles.value = predefined_varibles;
@@ -197,6 +196,10 @@ export default defineComponent({
       formRef.value
         .validate()
         .then(() => {
+          formData.value.filter_rules = formData.value.filter_rules.map(item => ({
+            ...item,
+            fields_name: item.field_name,
+          }));
           const { index_set_id, bk_biz_id } = indexSetItem.value;
           const { max_dist_list, max_log_length, clustering_fields, filter_rules: filterRules } = formData.value;
           const ruleInfo = ruleOperateRef.value.getRuleInfo();
@@ -205,7 +208,12 @@ export default defineComponent({
             predefined_varibles: ruleTableRef.value.getRuleListBase64(),
             max_log_length,
             clustering_fields,
-            filter_rules: serializeClusteringFilterRules(filterRules),
+            filter_rules: filterRules.map(item => ({
+              fields_name: item.fields_name,
+              logic_operator: item.logic_operator,
+              op: item.op,
+              value: item.value,
+            })),
             regex_rule_type: ruleInfo.type,
             regex_template_id: ruleInfo.id,
           };

@@ -35,13 +35,7 @@ from apps.log_clustering.constants import (
     ClusteringOperationTypeEnum,
 )
 from apps.log_clustering.handlers.pattern import PatternHandler
-from apps.log_clustering.filter_rules import (
-    NEGATIVE_OPS,
-    UNARY_OPS,
-    WILDCARD_OPS,
-    match_missing,
-    validate_filter_rule,
-)
+from apps.log_clustering.handlers.quix.adapter import FILTER_OP_TO_METHOD
 from apps.log_clustering.models import LogClusteringOperation, LogClusteringRuntime
 from apps.log_clustering.utils.pattern import to_placeholder_pattern
 from apps.log_search.handlers.index_set import BaseIndexSetHandler
@@ -72,58 +66,29 @@ class ClusteringPreviewQuery(UnifyQueryHandler):
 
     _LUCENE_LITERAL = str.maketrans({char: "\\" + char for char in r'\.?+*|{}[]()"#@&<>~^$'})
 
-    def _wildcard_regex(self, pattern):
-        escaped = False
-        pieces = ["^"]
-        for char in pattern:
-            if not escaped and char == "\\":
-                escaped = True
-                continue
-            if not escaped and char in "*?":
-                pieces.append(".*" if char == "*" else ".")
-            else:
-                pieces.append(char.translate(self._LUCENE_LITERAL))
-            escaped = False
-        return "".join([*pieces, "$"])
-
     def _transform_additions(self, index_info):
         fields, conditions = [], []
         for rule in self.search_params["addition"]:
-            if not isinstance(rule, dict):
+            if not isinstance(rule, dict) or rule.get("operator") not in FILTER_OP_TO_METHOD:
                 raise ValidationError("不支持的预览过滤条件")
+            values = rule.get("value")
             field = rule.get("field")
-            value = rule.get("value")
-            condition = rule.get("condition") or "and"
-            config = {"fields_name": field, "op": rule.get("operator"), "value": value, "logic_operator": condition}
-            if "match_missing" in rule:
-                config["match_missing"] = rule["match_missing"]
-            try:
-                operator, values = validate_filter_rule(config)
-            except ValueError as error:
-                raise ValidationError(str(error)) from error
+            if not isinstance(field, str) or not field or not isinstance(values, list) or not values:
+                raise ValidationError("预览过滤条件缺少字段或值")
             if fields:
-                conditions.append(condition.lower())
-            if operator in {"exists", "not_exists"}:
-                op = "existed" if operator == "exists" else "nexisted"
-                values = [""]
-            elif operator in UNARY_OPS:
-                op = "eq"
-                values = ["true" if operator == "is_true" else "false"]
-            elif operator in BASE_OP_MAP:
+                condition = str(rule.get("condition") or "and").lower()
+                if condition not in ("and", "or"):
+                    raise ValidationError("不支持的预览过滤条件连接符")
+                conditions.append(condition)
+            operator = rule["operator"]
+            values = [str(value) for value in values]
+            if operator in BASE_OP_MAP:
                 op = BASE_OP_MAP[operator]
-            elif operator in WILDCARD_OPS:
-                op = "nreq" if operator == "not_wildcard" else "req"
-                values = [self._wildcard_regex(value) for value in values]
-            elif operator in {"starts_with", "not_starts_with", "ends_with", "not_ends_with"}:
-                # ES regexp matches an entire indexed term. Preserve literal prefix and suffix semantics.
+            else:
+                # ES regexp 在整个索引词上匹配。转义 Lucene 保留字符，以锚点让 UnifyQuery 生成前缀或后缀表达式。
                 op = "nreq" if operator.startswith("not_") else "req"
                 values = [value.translate(self._LUCENE_LITERAL) for value in values]
                 values = ["^" + value if operator.endswith("starts_with") else value + "$" for value in values]
-            else:
-                raise ValidationError("不支持的预览过滤条件")
-            if operator in NEGATIVE_OPS and not match_missing(config, operator, nested="." in field):
-                fields.append({"field_name": field, "op": "existed", "value": [""]})
-                conditions.append("and")
             fields.append({"field_name": field, "op": op, "value": values})
         return {"field_list": fields, "condition_list": conditions}
 

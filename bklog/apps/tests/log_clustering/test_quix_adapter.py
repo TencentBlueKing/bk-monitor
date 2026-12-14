@@ -53,64 +53,6 @@ class TestConvertFilterRules(SimpleTestCase):
                     result = convert_filter_rules([{"fields_name": "log", "op": op, "value": [pattern]}])
                     self.assertEqual(result, [{"key": "log", "method": expected, "value": ["error"], "condition": ""}])
 
-    def test_extended_operators_with_and_without_values(self):
-        rules = [
-            {"fields_name": "meta.flag", "op": "exists"},
-            {"fields_name": "meta.disabled", "op": "does not exists", "value": []},
-            {"fields_name": "meta.ready", "op": "is true"},
-            {"fields_name": "meta.expired", "op": "is_false", "value": []},
-            {"fields_name": "score", "op": ">=", "value": "9007199254740993"},
-            {"fields_name": "name", "op": "wildcard", "value": [r"prefix\*?", "other*"]},
-            {"fields_name": "name", "op": "not_wildcard", "value": "internal*"},
-        ]
-        log_filter = convert_filter_rules(rules)
-        self.assertEqual(
-            [item["method"] for item in log_filter],
-            ["exists", "not_exists", "is_true", "is_false", "gte", "wildcard", "not_wildcard"],
-        )
-        self.assertEqual([item["value"] for item in log_filter[:4]], [[], [], [], []])
-        self.assertEqual(log_filter[4]["value"], ["9007199254740993"])
-        self.assertEqual(log_filter[5]["value"], [r"prefix\*?", "other*"])
-
-    def test_migrated_nested_negation_is_grouped_without_bypassing_primary_filter(self):
-        positive = {"fields_name": "class", "op": "=", "value": "wanted"}
-        for paths in (["meta.ignored"], ["meta.ignored", "tags.category", "meta.component"]):
-            negative = [{"fields_name": path, "op": "!=", "value": "skip", "logic_operator": "and"} for path in paths]
-            output = convert_filter_rules([positive, *negative])
-            self.assertEqual(output[0]["method"], "eq")
-            self.assertEqual(
-                output[1:],
-                [
-                    {
-                        "condition": "and",
-                        "rules": [
-                            {"key": path, "method": "not_exists", "value": [], "condition": ""},
-                            {"key": path, "method": "neq", "value": ["skip"], "condition": "or"},
-                        ],
-                    }
-                    for path in paths
-                ],
-            )
-
-        strict = {"fields_name": "meta.ignored", "op": "!=", "value": "skip", "match_missing": False}
-        self.assertEqual(convert_filter_rules([strict])[0]["method"], "neq")
-        flat = {"fields_name": "name", "op": "not contains", "value": "skip", "match_missing": True}
-        self.assertEqual(convert_filter_rules([flat])[0]["rules"][1]["method"], "exclude")
-        self.assertEqual(convert_filter_rules([{"fields_name": "count", "op": "=", "value": 3}])[0]["value"], ["3"])
-
-    def test_rejects_invalid_extended_rules(self):
-        for config in (
-            {"op": "exists", "value": ["unused"]},
-            {"op": ">=", "value": ["NaN"]},
-            {"op": "<", "value": ["1e1025"]},
-            {"op": ">", "value": ["1", "2"]},
-            {"op": "wildcard", "value": ["trailing\\"]},
-            {"op": "=", "value": "x", "match_missing": True},
-            {"value": "x"},
-        ):
-            with self.subTest(config=config), self.assertRaises(QuixClusteringParamsInvalidException):
-                convert_filter_rules([{"fields_name": "quantity", **config}])
-
     def test_prefix_suffix_operators(self):
         for op in ("starts_with", "not_starts_with", "ends_with", "not_ends_with"):
             with self.subTest(op=op):
@@ -200,3 +142,76 @@ class TestBuildBinding(SimpleTestCase):
         runtime = LogClusteringRuntime(index_set_id=1, kafka_binding=KAFKA_BINDING)
 
         self.assertNotIn("max_message_bytes", build_binding(runtime, build_clustering_config("log", [])))
+
+
+class TestNestedNegativeFilterCompatibility(SimpleTestCase):
+    def test_keeps_missing_field_branch_inside_its_original_condition(self):
+        conditions = [
+            {"fields_name": "category", "op": "=", "value": "wanted"},
+            {"fields_name": "meta.disabled", "op": "!=", "value": ["yes", "unknown"], "logic_operator": "and"},
+            {"fields_name": "labels.name", "op": "not contains", "value": "fixture", "logic_operator": "or"},
+            {"fields_name": "info.partition", "op": "not_starts_with", "value": "tmp-", "logic_operator": "and"},
+        ]
+
+        converted = convert_filter_rules(conditions)
+
+        self.assertEqual(converted[0], {"key": "category", "method": "eq", "value": ["wanted"], "condition": ""})
+        for pos, method, values in (
+            (1, "neq", ["yes", "unknown"]),
+            (2, "exclude", ["fixture"]),
+            (3, "not_starts_with", ["tmp-"]),
+        ):
+            condition = conditions[pos]
+            key = condition["fields_name"]
+            self.assertEqual(
+                converted[pos],
+                {
+                    "condition": condition["logic_operator"],
+                    "rules": [
+                        {"key": key, "method": "not_exists", "value": [], "condition": ""},
+                        {"key": key, "method": method, "value": values, "condition": "or"},
+                    ],
+                },
+            )
+
+    def test_legacy_not_like_is_grouped_using_the_resolved_method(self):
+        for pattern, method in (
+            ("token", "neq"),
+            ("%token%", "exclude"),
+            ("token%", "not_starts_with"),
+            ("%token", "not_ends_with"),
+        ):
+            with self.subTest(pattern=pattern):
+                key = "info.name"
+                positive = convert_filter_rules([{"fields_name": key, "op": "LIKE", "value": pattern}])[0]
+                negative = convert_filter_rules([{"fields_name": key, "op": "NOT LIKE", "value": pattern}])[0]
+                self.assertNotIn("rules", positive)
+                self.assertEqual(positive["value"], ["token"])
+                self.assertEqual(negative["condition"], "")
+                self.assertEqual(
+                    negative["rules"],
+                    [
+                        {"key": key, "method": "not_exists", "value": [], "condition": ""},
+                        {"key": key, "method": method, "value": ["token"], "condition": "or"},
+                    ],
+                )
+
+    def test_top_level_is_strict_and_explicit_boolean_can_override_default(self):
+        top = {"fields_name": "label", "op": "!=", "value": "discard"}
+        nested = {**top, "fields_name": "meta.label", "match_missing": False}
+        self.assertEqual(convert_filter_rules([top])[0]["method"], "neq")
+        self.assertEqual(convert_filter_rules([nested])[0]["method"], "neq")
+        self.assertEqual(convert_filter_rules([{**top, "match_missing": True}])[0]["rules"][0]["method"], "not_exists")
+        for rule in ({**top, "match_missing": "false"}, {**top, "match_missing": True, "op": "="}):
+            with self.subTest(rule=rule), self.assertRaises(QuixClusteringParamsInvalidException):
+                convert_filter_rules([rule])
+
+    def test_leaf_limit_accounts_for_expansion(self):
+        negative = {"fields_name": "meta.label", "op": "not_ends_with", "value": "suffix"}
+        positive = {"fields_name": "class", "op": "=", "value": "wanted"}
+        self.assertEqual(len(convert_filter_rules([negative] * 25)), 25)
+        with self.assertRaises(QuixClusteringParamsInvalidException):
+            convert_filter_rules([negative] * 25 + [positive])
+        self.assertEqual(len(convert_filter_rules([positive] * 50)), 50)
+        with self.assertRaises(QuixClusteringParamsInvalidException):
+            convert_filter_rules([positive] * 51)

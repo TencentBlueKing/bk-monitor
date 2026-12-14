@@ -20,15 +20,22 @@ the project delivered to anyone in the future.
 """
 
 from apps.log_clustering.exceptions import QuixClusteringParamsInvalidException
-from apps.log_clustering.filter_rules import (
-    EXTENDED_OPS,
-    FILTER_OP_TO_METHOD,
-    match_missing,
-    normalize_op,
-    validate_filter_rule,
-)
 from apps.log_clustering.models import LogClusteringRuntime
 from apps.log_search.models import LogIndexSet
+
+# 日志平台过滤操作符 -> BKBase LogClusteringSink 过滤方法
+FILTER_OP_TO_METHOD = {
+    "=": "eq",
+    "!=": "neq",
+    "contains": "include",
+    "not contains": "exclude",
+    "starts_with": "starts_with",
+    "not_starts_with": "not_starts_with",
+    "ends_with": "ends_with",
+    "not_ends_with": "not_ends_with",
+}
+FILTER_CONDITIONS = ("and", "or")
+DEFAULT_FILTER_CONDITION = "and"
 
 # 首版每个索引只启用一个距离档位
 DISTANCE_THRESHOLD = "0.5"
@@ -50,17 +57,16 @@ def convert_filter_rules(filter_rules: list[dict]) -> list[dict]:
     log_filter = []
     for index, rule in enumerate(filter_rules or []):
         position = index + 1
-        try:
-            raw_value = rule.get("value")
-            raw_values = raw_value if isinstance(raw_value, list) else [raw_value]
-            op_name = rule.get("op")
-            if isinstance(op_name, str) and normalize_op(op_name) not in EXTENDED_OPS:
-                # Stored rules can predate serializer validation. Preserve legacy conversion to strings.
-                rule = {**rule, "value": [str(item) if item is not None else None for item in raw_values]}
-            op, values = validate_filter_rule(rule)
-        except ValueError as error:
-            raise _invalid(f"filter rule #{position}: {error}") from error
-        key = rule["fields_name"]
+        key = rule.get("fields_name")
+        if not key:
+            raise _invalid(f"filter rule #{position} fields_name is empty")
+
+        value = rule.get("value")
+        values = value if isinstance(value, list) else [value]
+        if not values or any(item is None for item in values):
+            raise _invalid(f"filter rule #{position} value is empty")
+
+        op = rule.get("op")
         if op in ("LIKE", "NOT LIKE"):
             methods, literals = set(), []
             for item in values:
@@ -95,18 +101,30 @@ def convert_filter_rules(filter_rules: list[dict]) -> list[dict]:
             if not method:
                 raise _invalid(f"filter rule #{position} op({op}) is not supported")
 
-        condition = (rule.get("logic_operator") or "and").lower() if index else ""
-        leaf = {"key": key, "method": method, "value": values, "condition": condition}
-        if match_missing(rule, op, nested="." in key):
-            # Keep this OR inside the leaf's original AND/OR position.
-            leaf = {
+        condition = ""
+        if index > 0:
+            condition = (rule.get("logic_operator") or DEFAULT_FILTER_CONDITION).lower()
+            if condition not in FILTER_CONDITIONS:
+                raise _invalid(f"filter rule #{position} logic_operator({rule.get('logic_operator')}) is not supported")
+
+        legacy_negative = method in ("neq", "exclude", "not_starts_with", "not_ends_with")
+        match_missing = rule.get("match_missing", legacy_negative and "." in key)
+        negative = method in ("neq", "exclude") or method.startswith("not_")
+        if type(match_missing) is not bool or (match_missing and not negative):
+            raise _invalid(f"filter rule #{position} match_missing requires a boolean on a negative condition")
+
+        predicate = {"key": key, "method": method, "value": [str(item) for item in values], "condition": condition}
+        if match_missing:
+            # V3 negative comparisons on nested fields accept missing values.
+            # Keep their OR inside the original condition so it cannot bypass other predicates.
+            predicate = {
                 "condition": condition,
                 "rules": [
                     {"key": key, "method": "not_exists", "value": [], "condition": ""},
-                    {**leaf, "condition": "or"},
+                    {**predicate, "condition": "or"},
                 ],
             }
-        log_filter.append(leaf)
+        log_filter.append(predicate)
     if sum(len(rule["rules"]) if "rules" in rule else 1 for rule in log_filter) > 50:
         raise _invalid("log_filter cannot exceed 50 conditions after expanding missing-field rules")
     return log_filter
