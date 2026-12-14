@@ -1,6 +1,6 @@
 ### 功能描述
 
-【APM】主动 Profiling 立即执行一次采集，供流水线等外部系统调用。
+主动 Profiling 立即执行一次采集，供流水线等外部系统调用。
 
 调用前业务须已在 Profiling 页面开通主动采集。接口返回执行定位键（`schedule_type`、`scheduled_at`）与目标主机，后续用 `apm_query_active_profiling_result` 轮询状态和查看结果，用 `apm_export_active_profiling_result` 导出 pprof。
 

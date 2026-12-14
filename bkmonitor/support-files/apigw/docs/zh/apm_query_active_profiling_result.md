@@ -1,6 +1,6 @@
 ### 功能描述
 
-【APM】查询主动 Profiling 单次执行，可直接用于轮询。
+查询主动 Profiling 单次执行，可直接用于轮询。
 
 - 返回执行状态 `execution_status` 与全部主机的状态、失败原因。
 - 传 `bk_host_id` 或 `ip` 且该主机已结束采集时，`result` 为该主机采集结果的函数 TopN；未指定主机或主机还在采集中时 `result` 为 null。

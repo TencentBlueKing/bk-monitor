@@ -1,6 +1,6 @@
 ### 功能描述
 
-【APM】将主动 Profiling 单台主机一次采集的结果导出为 gzip 压缩的 pprof 文件，用于流水线归档或 `go tool pprof` 等离线分析。
+将主动 Profiling 单台主机一次采集的结果导出为 gzip 压缩的 pprof 文件，用于流水线归档或 `go tool pprof` 等离线分析。
 
 接口返回限时下载链接，请在 15 分钟内下载并按 `filename` 保存；主机须已结束采集。
 
