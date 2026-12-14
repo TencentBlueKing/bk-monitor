@@ -50,6 +50,17 @@ from bkmonitor.utils.thread_backend import InheritParentThread, ThreadPool, run_
 from bkmonitor.utils.time_tools import TIME_ABBREVIATION_MATCH
 
 
+def _has_final_answer(raw_spans: list[dict[str, Any]], entity_set: EntitySet) -> bool | None:
+    """在正文被预览裁剪前判定。跨服务 Trace 以主 Agent 所属服务的协议为准。"""
+    agent = TraceSummary.main_agent(raw_spans)
+    if not agent:
+        return None
+    service_name = (agent.get(OtlpKey.RESOURCE) or {}).get(ResourceAttributes.SERVICE_NAME, "")
+    if resolve_product(entity_set, service_name) != LLMProduct.DEFAULT.value:
+        return None
+    return TraceSummary.has_final_answer(agent)
+
+
 class ListTracesResource(Resource):
     """按指定字段折叠查询 Agent Trace。"""
 
@@ -113,6 +124,10 @@ class ListTracesResource(Resource):
         root_first: list[str] = (
             ["attributes.langfuse.internal.is_app_root desc"] if product == LLMProduct.LANGFUSE.value else []
         )
+        # 保留纯模型 Trace 的首尾预览；时间相同时优先选覆盖范围更大的外层 Agent。
+        is_default = product == LLMProduct.DEFAULT.value
+        input_sort = ["start_time asc", "end_time desc"] if is_default else [*root_first, "start_time asc"]
+        output_sort = ["end_time desc", "start_time asc"] if is_default else [*root_first, "end_time desc"]
         # 统计按需查询并去重；get() 传播异常，不能把失败伪装成空预览或零 Token。
         cal_types = tuple(dict.fromkeys(cal_types))
         preview_options: dict[str, Any] = {}
@@ -122,6 +137,7 @@ class ListTracesResource(Resource):
                     (
                         *flow_query_fields(include_input_output, input_output_preview, products=(product,)),
                         resolve_query_field(product, "attributes.gen_ai.conversation.id"),
+                        *(["attributes.gen_ai.output.messages"] if is_default else []),
                     )
                 )
             )
@@ -129,7 +145,7 @@ class ListTracesResource(Resource):
             input_preview = pool.apply_async(
                 span_query.query_trace_preview,
                 (trace_ids,),
-                {"extra_filter": extra_filter, "sort": [*root_first, "start_time asc"], **preview_options},
+                {"extra_filter": extra_filter, "sort": input_sort, **preview_options},
             )
             output_preview = pool.apply_async(
                 span_query.query_trace_preview,
@@ -139,7 +155,7 @@ class ListTracesResource(Resource):
                     "extra_filter": extra_filter & Q(span_name__neq=["agent.execution"])
                     if product == LLMProduct.AIDEV.value
                     else extra_filter,
-                    "sort": [*root_first, "end_time desc"],
+                    "sort": output_sort,
                     **preview_options,
                 },
             )
@@ -174,6 +190,7 @@ class ListTracesResource(Resource):
                 continue
             raw_spans: list[dict[str, Any]] = list(spans.values())
             del spans
+            has_final_answer = _has_final_answer(raw_spans, entity_set) if is_default else None
             converted_spans = (
                 adapt_spans(raw_spans, entity_set)
                 if include_input_output and not input_output_preview
@@ -187,6 +204,7 @@ class ListTracesResource(Resource):
                 converted_spans,
                 {name: tokens_by_trace[trace_id].get(name, 0) for name in token_results},
                 has_error=trace_id in error_trace_ids,
+                has_final_answer=has_final_answer,
             )
             if input_output_preview:
                 item["input"] = item["input"][:PREVIEW_LENGTH]
@@ -199,6 +217,7 @@ class ListTracesResource(Resource):
         group_field: str,
         group_ids: list[Any],
         childs_by_group: dict[Any, list[dict[str, Any]]],
+        product: str = "",
     ) -> list[dict[str, Any]]:
         """用已经算好的 compact child 拼分页顺序的 group item，不再碰 raw Span。"""
         items: list[dict[str, Any]] = []
@@ -221,14 +240,18 @@ class ListTracesResource(Resource):
             first_input = min(
                 (child for child in childs if child["input"]), key=lambda child: child["start_time"], default=None
             )
-            last_output = max(
-                (child for child in childs if child["output"]), key=lambda child: child["end_time"], default=None
-            )
+            if product == LLMProduct.DEFAULT.value and group_field == "attributes.gen_ai.conversation.id":
+                # 末轮中断时不借用历史回答，也不让历史异常覆盖本轮结果。
+                status = childs[0]["status"]
+                last_output = childs[0]
+            else:
+                status = "error" if any(child["status"] == "error" for child in childs) else "success"
+                last_output = next((child for child in childs if child["output"]), None)
             items.append(
                 {
                     "group_id": group_id,
                     "group_field": group_field,
-                    "status": "error" if any(child["status"] == "error" for child in childs) else "success",
+                    "status": status,
                     "input": first_input["input"] if first_input else "",
                     "output": last_output["output"] if last_output else "",
                     "input_tokens": sum(child["input_tokens"] for child in childs),
@@ -338,7 +361,7 @@ class ListTracesResource(Resource):
             product=product,
         ):
             childs_by_group[trace_group_map[child["trace_id"]]].append(child)
-        result["items"] = self._assemble_group_items(group_field, group_ids, childs_by_group)
+        result["items"] = self._assemble_group_items(group_field, group_ids, childs_by_group, product)
         return result
 
 
@@ -478,17 +501,23 @@ class ListFlowsResource(Resource):
         entity_set: EntitySet | None = None,
         include_input_output: bool = True,
         input_output_preview: bool = False,
+        include_status: bool = True,
     ) -> FlowBuilder | None:
         """按需加载单个 Trace 的 Span 字段，执行线与 Agent Token 统计共用一次构造。"""
         application = Application.objects.get(bk_biz_id=bk_biz_id, app_name=app_name)
         if entity_set is None:
             entity_set = EntitySet(bk_biz_id=bk_biz_id, app_name=app_name)
+        products = tuple(resolve_product(entity_set, service) for service in entity_set.service_names)
+        check_answer = include_status and LLMProduct.DEFAULT.value in products
         fields = flow_query_fields(
             include_input_output,
             # 正文加载阶段同时计数，响应仍可使用轻量预览。
             input_output_preview=False,
-            products=tuple(resolve_product(entity_set, service) for service in entity_set.service_names),
+            products=products,
         )
+        if check_answer and not include_input_output:
+            # 结构模式仅补取判定所需的输出，prepare_flow_spans 会在响应前丢弃正文。
+            fields = (*fields, "attributes.gen_ai.output.messages")
         span_query = get_query(application.build_data_sources())
         raw_spans: list[dict[str, Any]] = span_query.query_by_group_ids(
             group_field=OtlpKey.TRACE_ID,
@@ -510,6 +539,7 @@ class ListFlowsResource(Resource):
                 seen.add(key)
             unique_spans.append(span)
         raw_spans = unique_spans
+        has_final_answer = _has_final_answer(raw_spans, entity_set) if check_answer else None
         token_usage = TokenUsageBuilder() if include_input_output else None
         spans = prepare_flow_spans(
             raw_spans,
@@ -519,6 +549,7 @@ class ListFlowsResource(Resource):
             token_usage=token_usage,
         )
         builder = FlowBuilder(raw_spans, spans)
+        builder.has_final_answer = has_final_answer
         if token_usage is not None:
             builder.token_matrix = token_usage.build()
         builder.build()
@@ -600,6 +631,7 @@ class ListFlowsResource(Resource):
                 has_error=any(
                     (span.get(OtlpKey.STATUS) or {}).get("code") == StatusCode.ERROR.value for span in builder.raw_spans
                 ),
+                has_final_answer=builder.has_final_answer,
             )
             item["flow"] = builder.flow
             if builder.token_matrix is not None:
@@ -642,6 +674,7 @@ class TokenStatisticsResource(Resource):
             validated_request_data["app_name"],
             trace_id,
             include_input_output=False,
+            include_status=False,
         )
         return {"trace_id": trace_id, "statistics": builder.statistics if builder else {}}
 
