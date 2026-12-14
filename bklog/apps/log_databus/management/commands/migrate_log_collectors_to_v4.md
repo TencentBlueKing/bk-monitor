@@ -1,6 +1,6 @@
 # BKLog 存量采集项 V4 迁移操作手册
 
-**Transfer 清洗链路 · BKLog 4.7 → 4.9**　｜　关联变更 [BKLog #13812](https://github.com/TencentBlueKing/bk-monitor/pull/13812)、[#13813](https://github.com/TencentBlueKing/bk-monitor/pull/13813)、[#13814](https://github.com/TencentBlueKing/bk-monitor/pull/13814)　｜　2026-12-14
+**Transfer 清洗链路 · BKLog 4.7 → 4.9**　｜　2026-12-14
 
 在原结果表上重存 Transfer 清洗配置，保留采集项、DataID 和索引集。运行中的采集项切换到 V4，停用项只预置规则，保持停用。一次处理一个租户，可选单条采集项、同业务多条、整个业务或整个租户。
 
@@ -191,4 +191,4 @@ PUT /<物理索引>/_settings
 | `--all` | 关闭 | 指定租户下全部符合条件的采集项 |
 | `--confirm` | 关闭 | 省略时仅预演，指定后正式写入 |
 
-[命令入口](https://github.com/TencentBlueKing/bk-monitor/blob/master/bklog/apps/log_databus/management/commands/migrate_log_collectors_to_v4.py) · [迁移测试](https://github.com/TencentBlueKing/bk-monitor/blob/master/bklog/apps/tests/log_databus/test_migrate_log_collectors_to_v4.py)
+命令入口 `migrate_log_collectors_to_v4.py` · 迁移测试 `bklog/apps/tests/log_databus/test_migrate_log_collectors_to_v4.py`

@@ -1,6 +1,6 @@
 # BKLog 日志采集器迁移操作手册
 
-**bkunifylogbeat · NodeMan V2 → V3**　｜　关联变更 [BKLog #13804](https://github.com/TencentBlueKing/bk-monitor/pull/13804)　｜　2026-12-14
+**bkunifylogbeat · NodeMan V2 → V3**　｜　2026-12-14
 
 一次迁移一个租户下的**整个业务**。保留原采集项和 DataID，将 V2 订阅管理的采集配置交给 V3 部署策略。覆盖行日志、段日志、Windows 事件日志、Redis 慢日志、Syslog 和 Kafka。以实际查到的 V2 订阅和 V3 绑定为准，不按 DataID、采集项或单台主机选择迁移范围。
 
