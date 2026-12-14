@@ -92,6 +92,26 @@ class UptimeCheckDeployPolicy:
         """当前任务的部署策略绑定。"""
         return UptimeCheckTaskDeployPolicy.objects.filter(uptimecheck_id=self.task.pk).first()
 
+    def recover_policy_id(self) -> None:
+        """空绑定按策略名找回远端策略。
+
+        首次创建策略的请求超时也可能已在节点管理侧生效，远端是一条启用的正向策略，节点管理的定时任务
+        会继续执行它。找回后写入绑定，任务按部署策略停用、删除和下发，避免任务删除或回退订阅后远端策略
+        仍在下发。只对空绑定查询；查询失败不阻断操作（关闭开关回退订阅时节点管理 V3 可能不可用）。
+        """
+        record = self.binding()
+        if not record or record.deploy_policy_id:
+            return
+        try:
+            policy_id = self.policies.find_policy_id(record.bk_tenant_id, record.policy_name)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("uptime check task(%s) recover deploy policy failed: %s", self.task.pk, e)
+            return
+        if policy_id:
+            record.deploy_policy_id = policy_id
+            record.save(update_fields=["deploy_policy_id", "update_time"])
+            logger.info("uptime check task(%s) recovered deploy policy(%s) by name", self.task.pk, policy_id)
+
     def deploy(self, template_name: str, context: dict[str, Any], bk_host_ids: list[int]) -> str:
         """正向声明并执行。
 
@@ -115,6 +135,14 @@ class UptimeCheckDeployPolicy:
             defaults={"bk_tenant_id": self.bk_tenant_id, "policy_name": self.policy_name(self.task.pk)},
         )
         self._discard_last_execution(record)
+        target_host_ids = set(bk_host_ids)
+        # 声明前先记下可能留有本策略子配置的主机：声明、执行请求超时也可能已在节点管理侧生效，
+        # 下一轮据此统计移出范围主机的清理结果。执行提交后下发主机再改为本轮目标
+        record.removed_host_ids = sorted(
+            (set(record.bk_host_ids or []) | set(record.removed_host_ids or [])) - target_host_ids
+        )
+        record.bk_host_ids = sorted(set(record.bk_host_ids or []) | target_host_ids)
+        record.save(update_fields=["bk_host_ids", "removed_host_ids", "update_time"])
         declaration = SubConfigDeclaration(
             name=record.policy_name,
             description=f"bkmonitor uptime check task {self.task.pk} ({self.task.protocol})",
@@ -128,22 +156,17 @@ class UptimeCheckDeployPolicy:
         record.ensure_absent = False
         record.save(update_fields=["deploy_policy_id", "ensure_absent", "update_time"])
 
-        target_host_ids = set(bk_host_ids)
-        removed_host_ids = sorted(
-            (set(record.bk_host_ids or []) | set(record.removed_host_ids or [])) - target_host_ids
-        )
         workflow_id = self.policies.execute(self.bk_tenant_id, deploy_policy_id)
         record.last_workflow_id = workflow_id
         record.bk_host_ids = sorted(target_host_ids)
-        record.removed_host_ids = removed_host_ids
-        record.save(update_fields=["last_workflow_id", "bk_host_ids", "removed_host_ids", "update_time"])
+        record.save(update_fields=["last_workflow_id", "bk_host_ids", "update_time"])
         logger.info(
             "uptime check task(%s) deploy policy(%s) executed, workflow_id=%s, hosts=%s, removed_hosts=%s",
             self.task.pk,
             deploy_policy_id,
             workflow_id,
             record.bk_host_ids,
-            removed_host_ids,
+            record.removed_host_ids,
         )
         return workflow_id
 

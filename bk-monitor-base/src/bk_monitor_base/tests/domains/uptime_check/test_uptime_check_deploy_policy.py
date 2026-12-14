@@ -50,6 +50,7 @@ def policies() -> Iterator[Mock]:
     fake.execution_state.return_value = ExecutionState(DeployState.SUCCESS)
     fake.failure_logs.return_value = []
     fake.hosts_without_plugin.return_value = []
+    fake.find_policy_id.return_value = None
     with patch(f"{MODULE}.sub_config_policies", fake):
         yield fake
 
@@ -646,3 +647,112 @@ def test_readded_node_leaves_removed_hosts(task, policies, v3_enabled):
 
     binding = UptimeCheckTaskDeployPolicy.objects.get(uptimecheck_id=task.pk)
     assert (binding.bk_host_ids, binding.removed_host_ids) == ([101, 202], [])
+
+
+@patch("bk_monitor_base.domains.uptime_check.services.task_manager.create_subscription")
+def test_empty_binding_recovers_policy_created_remotely(mock_create_subscription: Mock, task, policies):
+    """首次创建策略时响应超时、远端已创建：删除时按策略名找回并切换为反相；关闭开关后也继续走部署策略。"""
+    policies.save.side_effect = TimeoutError("create timeout")
+    with patch(f"{MODULE}.nodeman_v3_enabled", return_value=True), pytest.raises(TimeoutError):
+        TaskManager(task=task).deploy()
+    assert UptimeCheckTaskDeployPolicy.objects.get(uptimecheck_id=task.pk).deploy_policy_id is None
+    policies.find_policy_id.return_value = 77
+    policies.save.side_effect = None
+    policies.save.return_value = 77
+
+    # 关闭开关后重新下发：找回策略，仍走部署策略，不创建订阅
+    with patch(f"{MODULE}.nodeman_v3_enabled", return_value=False):
+        TaskManager(task=_reload(task)).deploy()
+    mock_create_subscription.assert_not_called()
+    policies.find_policy_id.assert_called_with(DEFAULT_TENANT_ID, f"bkmonitor-uptimecheck-{task.pk}")
+    assert policies.save.call_args.args[2] == 77
+
+
+def test_delete_with_empty_binding_withdraws_recovered_policy(task, policies, v3_enabled):
+    """首次创建超时后直接删除任务：找回远端策略并执行反相，避免节点管理的定时任务继续下发。"""
+    policies.save.side_effect = TimeoutError("create timeout")
+    with pytest.raises(TimeoutError):
+        TaskManager(task=task).deploy()
+    policies.find_policy_id.return_value = 77
+
+    TaskManager(task=_reload(task)).delete(operator="admin")
+
+    policies.ensure_absent.assert_called_once_with(DEFAULT_TENANT_ID, 77)
+    policies.execute.assert_called_once_with(DEFAULT_TENANT_ID, 77)
+    binding = UptimeCheckTaskDeployPolicy.objects.get(uptimecheck_id=task.pk)
+    assert (binding.deploy_policy_id, binding.ensure_absent) == (77, True)
+
+
+def test_recover_policy_failure_does_not_block(task, policies, v3_enabled):
+    """按名称找回失败（节点管理不可用）时不阻断操作，空绑定按原规则处理。"""
+    policies.save.side_effect = TimeoutError("create timeout")
+    with pytest.raises(TimeoutError):
+        TaskManager(task=task).deploy()
+    policies.find_policy_id.side_effect = TimeoutError("list timeout")
+
+    TaskManager(task=_reload(task)).delete(operator="admin")
+
+    policies.ensure_absent.assert_not_called()
+
+
+def test_execute_timeout_after_expansion_keeps_new_host_tracked(task, policies, v3_enabled):
+    """原来只有 A，扩容为 A、B 时执行超时（节点管理可能已向 B 下发），之后缩回 A：B 的清理结果要统计。"""
+    node_b = UptimeCheckNodeModel.objects.get(bk_host_id=202)
+    task.nodes.remove(node_b)  # pyright: ignore[reportAttributeAccessIssue]
+    policies.execute.side_effect = ["wf-1", TimeoutError("execute timeout"), "wf-3"]
+    TaskManager(task=_reload(task)).deploy()
+
+    task.nodes.add(node_b)  # pyright: ignore[reportAttributeAccessIssue]
+    with pytest.raises(TimeoutError):
+        TaskManager(task=_reload(task)).deploy()
+    binding = UptimeCheckTaskDeployPolicy.objects.get(uptimecheck_id=task.pk)
+    assert (binding.last_workflow_id, binding.bk_host_ids) == ("", [101, 202])
+
+    task.nodes.remove(node_b)  # pyright: ignore[reportAttributeAccessIssue]
+    TaskManager(task=_reload(task)).deploy()
+    binding.refresh_from_db()
+    assert (binding.last_workflow_id, binding.bk_host_ids, binding.removed_host_ids) == ("wf-3", [101], [202])
+
+
+@pytest.mark.parametrize("action", ["stop", "start"])
+def test_start_stop_blocked_while_any_host_running(task, policies, v3_enabled, action):
+    """一台失败、另一台仍在执行时汇总为失败，但不能放行新的启停。"""
+    TaskManager(task=task).deploy()
+    if action == "start":
+        TaskManager(task=_reload(task)).stop(operator="admin")
+    policies.execution_state.return_value = ExecutionState(
+        DeployState.FAILED,
+        [HostDeployState(101, DeployState.FAILED, "inst-101"), HostDeployState(202, DeployState.RUNNING, "inst-202")],
+    )
+    ensure_absent_calls, execute_calls = policies.ensure_absent.call_count, policies.execute.call_count
+
+    with pytest.raises(DeployTaskError):
+        getattr(TaskManager(task=_reload(task)), action)(operator="admin")
+
+    assert (policies.ensure_absent.call_count, policies.execute.call_count) == (ensure_absent_calls, execute_calls)
+
+
+def test_page_delete_of_running_task_withdraws_once(task, policies, v3_enabled):
+    """页面删除运行中的任务先停用再删除：停用已提交反相执行，删除不再重复执行。"""
+    TaskManager(task=task).deploy()
+
+    TaskManager(task=_reload(task)).stop(operator="admin")
+    TaskManager(task=_reload(task)).delete(operator="admin")
+
+    policies.ensure_absent.assert_called_once_with(DEFAULT_TENANT_ID, 88)
+    assert policies.execute.call_count == 2  # 下发一次、反相一次
+    assert UptimeCheckTaskDeployPolicy.objects.get(uptimecheck_id=task.pk).last_workflow_id == "wf-2"
+
+
+def test_delete_retries_withdraw_when_stop_failed_before_submit(task, policies, v3_enabled):
+    """停用在提交反相执行前失败：删除时照常执行反相。"""
+    TaskManager(task=task).deploy()
+    policies.execute.side_effect = [TimeoutError("execute timeout"), "wf-3"]
+    with pytest.raises(TimeoutError):
+        TaskManager(task=_reload(task)).stop(operator="admin")
+    assert _reload(task).status == UptimeCheckTaskStatus.STOP_FAILED.value
+
+    TaskManager(task=_reload(task)).delete(operator="admin")
+
+    assert policies.ensure_absent.call_count == 2
+    assert UptimeCheckTaskDeployPolicy.objects.get(uptimecheck_id=task.pk).last_workflow_id == "wf-3"
