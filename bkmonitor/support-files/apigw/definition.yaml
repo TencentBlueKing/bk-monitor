@@ -5,11 +5,11 @@ spec_version: 2
 release:
   # 发布版本号；
   # 资源配置更新，需更新此版本号才会发布资源版本，此版本号和 sdk 版本号一致，错误设置会影响调用方使用
-  version: 0.0.22
+  version: 0.0.23
   # 版本标题
-  title: "新增 AsCode 用户态接口"
+  title: "新增主动 Profiling 外部应用态接口"
   # 版本描述
-  comment: "新增 /user/as_code/import_config/ 与 /user/as_code/export_config/ 用户态接口，支持个人 access_token 并按配置类型校验业务 IAM 权限。"
+  comment: "新增 /app/apm/active_profiling/ 下的立即采集、结果查询与 pprof 导出应用态接口，供流水线等外部系统调用。"
 
 # 定义网关基本信息，用于命令 `sync_apigw_config`
 apigateway:

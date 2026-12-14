@@ -1,0 +1,153 @@
+### 功能描述
+
+【APM】查询主动 Profiling 单次执行，可直接用于轮询。
+
+- 返回执行状态 `execution_status` 与全部主机的状态、失败原因。
+- 传 `bk_host_id` 或 `ip` 且该主机已结束采集时，`result` 为该主机采集结果的函数 TopN；未指定主机或主机还在采集中时 `result` 为 null。
+- 主机状态为 `parsing` 表示采集已结束、数据仍在入库，此时 `result.items` 为空，请稍后重试。
+
+### 请求参数
+
+| 字段名           | 类型  | 是否必选 | 描述                                                                 |
+|---------------|-----|------|--------------------------------------------------------------------|
+| bk_biz_id     | int | 是    | 业务ID                                                               |
+| schedule_type | str | 是    | 执行方式：`immediate`、`once_at`、`cron`，原样取自 `apm_start_active_profiling` 的返回 |
+| scheduled_at  | int | 是    | 执行定位键，即计划执行时间(毫秒)，原样取自 `apm_start_active_profiling` 的返回               |
+| task_id       | int | 否    | 计划 ID，`once_at` / `cron` 执行必传，立即执行忽略                                  |
+| bk_host_id    | int | 否    | 要查看结果的主机 ID                                                        |
+| ip            | str | 否    | 要查看结果的主机 IP，取返回的 `hosts[].ip`                                       |
+| data_type     | str | 否    | 采样类型，如 `cpu/nanoseconds`、`inuse_space/bytes`，默认取第一个可用类型                |
+| pid           | int | 否    | 进程 PID，取自 `hosts[].processes`，只看该进程；多进程的 Perf 采集默认合并全部进程                 |
+| sort_by       | str | 否    | 排序字段：`self` 为函数自身耗用，`total` 含被调用函数，默认 `self`                          |
+| limit         | int | 否    | 返回的函数数，最大 500，默认 50                                                 |
+
+`data_type`、`pid`、`sort_by`、`limit` 只在指定主机时生效。
+
+### 请求参数示例
+
+```json
+{
+  "bk_biz_id": 2,
+  "schedule_type": "immediate",
+  "scheduled_at": 1700000000000,
+  "ip": "127.0.0.1"
+}
+```
+
+### 响应参数
+
+| 字段      | 类型   | 描述     |
+|---------|------|--------|
+| result  | bool | 请求是否成功 |
+| code    | int  | 返回的状态码 |
+| message | str  | 描述信息   |
+| data    | dict | 数据     |
+
+#### data
+
+| 字段               | 类型         | 描述                                                                               |
+|------------------|------------|----------------------------------------------------------------------------------|
+| id               | int        | 执行记录 ID                                                                          |
+| task_name        | str        | 任务名称                                                                             |
+| schedule_type    | str        | 执行方式                                                                             |
+| scheduled_at     | int        | 计划执行时间(毫秒)                                                                       |
+| collection_method | str       | 采集方式                                                                             |
+| collection_type  | str        | 采集类型                                                                             |
+| creator          | str        | 创建人                                                                              |
+| started_at       | int        | 开始时间(毫秒)，未开始时为 null                                                             |
+| finished_at      | int        | 结束时间(毫秒)，未结束时为 null                                                             |
+| duration_ms      | int        | 采集时长(毫秒)                                                                         |
+| execution_status | str        | 执行状态：`running`、`succeed`、`partial_succeed`、`failed`、`timeout`、`cancelled`、`unknown`、`outdate` |
+| status_summary   | dict       | 各状态的主机数                                                                          |
+| total_hosts      | int        | 主机数                                                                              |
+| config           | dict       | 本次执行的采集配置                                                                        |
+| hosts            | list[dict] | 全部主机，见下方说明                                                                       |
+| result           | dict       | 指定主机的采集结果，见下方说明；未指定主机或主机未结束时为 null                                               |
+
+#### hosts
+
+| 字段          | 类型         | 描述                                                     |
+|-------------|------------|--------------------------------------------------------|
+| bk_host_id  | int        | 主机 ID                                                  |
+| ip          | str        | 主内网 IP                                                 |
+| status      | str        | 主机状态，在执行状态之外还有 `parsing`（已结束、数据入库中）                     |
+| error_type  | str        | 失败类型                                                   |
+| message     | str        | 执行信息或失败原因                                              |
+| processes   | list[dict] | 本次采集到的进程，元素含 `process_name`、`pid`                      |
+| started_at  | int        | 开始时间(毫秒)                                               |
+| finished_at | int        | 结束时间(毫秒)                                               |
+
+#### result
+
+| 字段             | 类型         | 描述                                                         |
+|----------------|------------|------------------------------------------------------------|
+| host           | dict       | 主机摘要：`bk_host_id`、`ip`、`status`、`started_at`、`finished_at`、`processes` |
+| data_types     | list[str]  | 本次采集包含的全部采样类型，为空表示数据仍在入库                                   |
+| data_type      | str        | 本次返回的采样类型                                                  |
+| unit           | str        | 数值单位                                                       |
+| total          | int        | 全部样本的总量                                                    |
+| sort_by        | str        | 排序字段                                                       |
+| function_count | int        | 函数总数                                                       |
+| truncated      | bool       | 是否因 `limit` 截断                                             |
+| items          | list[dict] | 函数 TopN，元素含 `name`、`self`、`self_percent`、`total`、`total_percent`；同名函数来自不同文件时带 `id` |
+| pid            | int        | 传了 `pid` 时返回                                               |
+
+### 响应参数示例
+
+```json
+{
+  "result": true,
+  "code": 200,
+  "message": "OK",
+  "data": {
+    "id": 1,
+    "task_name": "native_cpu_20231115063320",
+    "schedule_type": "immediate",
+    "scheduled_at": 1700000000000,
+    "collection_method": "perf",
+    "collection_type": "native_cpu",
+    "creator": "admin",
+    "started_at": 1700000001000,
+    "finished_at": 1700000031000,
+    "duration_ms": 30000,
+    "execution_status": "succeed",
+    "status_summary": {"succeed": 1},
+    "total_hosts": 1,
+    "config": {},
+    "hosts": [
+      {
+        "bk_host_id": 1,
+        "ip": "127.0.0.1",
+        "status": "succeed",
+        "error_type": "",
+        "message": "采集成功",
+        "processes": [{"process_name": "demo-server", "pid": 1234}],
+        "started_at": 1700000001000,
+        "finished_at": 1700000031000,
+        "duration_ms": 30000
+      }
+    ],
+    "result": {
+      "host": {
+        "bk_host_id": 1,
+        "ip": "127.0.0.1",
+        "status": "succeed",
+        "started_at": 1700000001000,
+        "finished_at": 1700000031000,
+        "processes": [{"process_name": "demo-server", "pid": 1234}]
+      },
+      "data_types": ["cpu/nanoseconds"],
+      "data_type": "cpu/nanoseconds",
+      "unit": "nanoseconds",
+      "total": 1000,
+      "sort_by": "self",
+      "function_count": 2,
+      "truncated": false,
+      "items": [
+        {"name": "main.work", "self": 800, "self_percent": 80.0, "total": 900, "total_percent": 90.0},
+        {"name": "main.main", "self": 200, "self_percent": 20.0, "total": 1000, "total_percent": 100.0}
+      ]
+    }
+  }
+}
+```
