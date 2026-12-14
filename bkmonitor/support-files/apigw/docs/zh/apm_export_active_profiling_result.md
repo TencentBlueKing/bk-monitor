@@ -2,7 +2,9 @@
 
 将主动 Profiling 单台主机一次采集的结果导出为 gzip 压缩的 pprof 文件，用于流水线归档或 `go tool pprof` 等离线分析。
 
-接口返回限时下载链接，请在 15 分钟内下载并按 `filename` 保存；主机须已结束采集。
+接口返回限时下载链接，请在 15 分钟内下载并按 `filename` 保存。主机须已成功结束采集且数据已入库，即 `apm_query_active_profiling_result` 返回的主机状态为 `succeed` / `partial_succeed`；状态为 `parsing` 时请继续轮询后再导出。
+
+**必须带上 `apm_start_active_profiling` 返回的 `task_id`**，否则并发下发时可能导出另一次执行的结果。
 
 ### 请求参数
 
@@ -11,7 +13,7 @@
 | bk_biz_id     | int | 是    | 业务ID                                                               |
 | schedule_type | str | 是    | 执行方式：`immediate`、`once_at`、`cron`，原样取自 `apm_start_active_profiling` 的返回 |
 | scheduled_at  | int | 是    | 执行定位键，即计划执行时间(毫秒)，原样取自 `apm_start_active_profiling` 的返回               |
-| task_id       | int | 否    | 计划 ID，`once_at` / `cron` 执行必传，立即执行忽略                                  |
+| task_id       | int | 否    | 立即执行为 `apm_start_active_profiling` 返回的 `task_id`，API 调用必须传入以避免并发下发时定位错误；`once_at` / `cron` 执行为计划 ID，必传 |
 | bk_host_id    | int | 否    | 主机 ID，与 `ip` 至少传一个                                                  |
 | ip            | str | 否    | 主机 IP，取 `apm_query_active_profiling_result` 返回的 `hosts[].ip`，与 `bk_host_id` 至少传一个 |
 | data_type     | str | 否    | 采样类型，如 `cpu/nanoseconds`、`inuse_space/bytes`，默认导出第一个可用类型               |
@@ -24,6 +26,7 @@
   "bk_biz_id": 2,
   "schedule_type": "immediate",
   "scheduled_at": 1700000000000,
+  "task_id": 31,
   "ip": "127.0.0.1",
   "data_type": "cpu/nanoseconds"
 }

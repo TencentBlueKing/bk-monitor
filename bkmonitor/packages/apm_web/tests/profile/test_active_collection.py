@@ -976,6 +976,9 @@ def test_active_collection_routes_are_registered():
             ExecutionDetailRequestSerializer,
             {"bk_biz_id": 2, "schedule_type": "immediate", "scheduled_at": 1788310800000},
         ),
+        # 立即执行的 task_id 是执行行 id，可选传入以精确定位同一毫秒的多次立即执行
+        (ExecutionDetailRequestSerializer, {**EXECUTION_DETAIL_REQUEST, "schedule_type": "immediate"}),
+        (ExecutionCancelRequestSerializer, {**CANCEL_REQUEST, "schedule_type": "immediate"}),
         (ExecutionCancelRequestSerializer, CANCEL_REQUEST),
         (
             ExecutionCancelRequestSerializer,
@@ -1074,14 +1077,9 @@ def test_request_serializers_accept_doc_payload(serializer_cls, params):
         ),
         (
             ExecutionDetailRequestSerializer,
-            {**EXECUTION_DETAIL_REQUEST, "schedule_type": "immediate"},
-        ),
-        (
-            ExecutionDetailRequestSerializer,
             {"bk_biz_id": 2, "schedule_type": "cron", "scheduled_at": 1788310800000},
         ),
         (ExecutionCancelRequestSerializer, {**CANCEL_REQUEST, "hosts": []}),
-        (ExecutionCancelRequestSerializer, {**CANCEL_REQUEST, "schedule_type": "immediate"}),
         (ResultQueryRequestSerializer, {**RESULT_QUERY_REQUEST, "diagram_types": []}),
         (ResultQueryRequestSerializer, {**RESULT_QUERY_REQUEST, "diagram_types": ["tendency"]}),
         (ResultQueryRequestSerializer, {**RESULT_QUERY_REQUEST, "finished_at": None}),
@@ -1421,7 +1419,6 @@ def test_backend_queries_forward_query_source(mocker, resource_cls, api_name, re
 @pytest.mark.parametrize(
     ("resource_cls", "api_name", "request_data"),
     [
-        (SubmitTaskResource, "submit_active_profiling_task", IMMEDIATE_TASK_SUBMIT_REQUEST),
         (EditTaskResource, "edit_active_profiling_task", {**TASK_SUBMIT_REQUEST, "task_id": 123}),
         (DeleteTaskResource, "delete_active_profiling_task", {"bk_biz_id": 2, "task_id": 123}),
         (SwitchTaskResource, "switch_active_profiling_task", {"bk_biz_id": 2, "task_id": 123, "enabled": False}),
@@ -1438,6 +1435,16 @@ def test_backend_operations_forward_request_and_return_nothing(mocker, resource_
 
     assert resource_cls().request(request_data) is None
 
+    assert backend_api.call_args.kwargs["bk_biz_id"] == 2
+
+
+def test_task_submit_returns_task_id_from_backend(mocker):
+    backend_api = mocker.patch(
+        "core.drf_resource.api.apm_api.submit_active_profiling_task", return_value={"task_id": 31}
+    )
+
+    # 页面不使用返回值；外部接口按它精确定位立即执行
+    assert SubmitTaskResource().request(IMMEDIATE_TASK_SUBMIT_REQUEST) == {"task_id": 31}
     assert backend_api.call_args.kwargs["bk_biz_id"] == 2
 
 

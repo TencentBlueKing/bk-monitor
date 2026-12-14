@@ -410,13 +410,12 @@ class ExecutionKeySerializer(serializers.Serializer):
     bk_biz_id = serializers.IntegerField(label="业务 ID")
     schedule_type = serializers.ChoiceField(label="执行方式", choices=SCHEDULE_TYPE_CHOICES)
     scheduled_at = serializers.IntegerField(label="执行计划时间")
+    # 立即执行的 task_id 是执行行 id，可选：前端不传时按立即执行与计划时间定位，
+    # 外部接口传入后可区分同一毫秒提交的多次立即执行
     task_id = serializers.IntegerField(label="任务 ID", required=False)
 
     def validate(self, attrs):
-        if attrs["schedule_type"] == "immediate":
-            if "task_id" in attrs:
-                raise serializers.ValidationError("immediate 不传 task_id")
-        elif "task_id" not in attrs:
+        if attrs["schedule_type"] != "immediate" and "task_id" not in attrs:
             raise serializers.ValidationError("once_at/cron 必须传 task_id")
         return attrs
 

@@ -3,8 +3,22 @@
 查询主动 Profiling 单次执行，可直接用于轮询。
 
 - 返回执行状态 `execution_status` 与全部主机的状态、失败原因。
-- 传 `bk_host_id` 或 `ip` 且该主机已结束采集时，`result` 为该主机采集结果的函数 TopN；未指定主机或主机还在采集中时 `result` 为 null。
-- 主机状态为 `parsing` 表示采集已结束、数据仍在入库，此时 `result.items` 为空，请稍后重试。
+- 传 `bk_host_id` 或 `ip` 且该主机成功结束采集、数据已入库时，`result` 为该主机采集结果的函数 TopN；其余情况 `result` 为 null。
+- **必须带上 `apm_start_active_profiling` 返回的 `task_id`**：同一业务同一毫秒可能有多次立即执行，不带 `task_id` 时只按 `scheduled_at` 定位，并发下发时可能查到另一次执行。
+
+#### 轮询方式
+
+按指定主机的 `hosts[].status` 判断下一步：
+
+| 主机状态                           | 含义                         | 下一步                                       |
+|--------------------------------|----------------------------|-------------------------------------------|
+| `running`                      | 采集中                        | 继续轮询                                      |
+| `parsing`                      | 采集已结束，数据仍在入库（约 30 秒），此时查不到结果 | 继续轮询，`result` 为 null                      |
+| `succeed` / `partial_succeed`  | 采集成功，数据已入库                 | 读取 `result`，或调用 `apm_export_active_profiling_result` 导出；`result.data_types` 为空表示本次没有采到样本 |
+| `failed` / `timeout` / `cancelled` / `unknown` | 采集未成功                | 终止轮询，原因见 `error_type` 与 `message`               |
+| `outdate`                      | 结果已超过 Profiling 数据保留期       | 终止轮询，数据已不可查                               |
+
+建议轮询间隔不小于 5 秒，并按采集时长设置整体超时。
 
 ### 请求参数
 
@@ -13,7 +27,7 @@
 | bk_biz_id     | int | 是    | 业务ID                                                               |
 | schedule_type | str | 是    | 执行方式：`immediate`、`once_at`、`cron`，原样取自 `apm_start_active_profiling` 的返回 |
 | scheduled_at  | int | 是    | 执行定位键，即计划执行时间(毫秒)，原样取自 `apm_start_active_profiling` 的返回               |
-| task_id       | int | 否    | 计划 ID，`once_at` / `cron` 执行必传，立即执行忽略                                  |
+| task_id       | int | 否    | 立即执行为 `apm_start_active_profiling` 返回的 `task_id`，API 调用必须传入以避免并发下发时定位错误；`once_at` / `cron` 执行为计划 ID，必传 |
 | bk_host_id    | int | 否    | 要查看结果的主机 ID                                                        |
 | ip            | str | 否    | 要查看结果的主机 IP，取返回的 `hosts[].ip`                                       |
 | data_type     | str | 否    | 采样类型，如 `cpu/nanoseconds`、`inuse_space/bytes`，默认取第一个可用类型                |
@@ -30,6 +44,7 @@
   "bk_biz_id": 2,
   "schedule_type": "immediate",
   "scheduled_at": 1700000000000,
+  "task_id": 31,
   "ip": "127.0.0.1"
 }
 ```
@@ -47,7 +62,7 @@
 
 | 字段               | 类型         | 描述                                                                               |
 |------------------|------------|----------------------------------------------------------------------------------|
-| id               | int        | 执行记录 ID                                                                          |
+| id               | int        | 执行记录 ID，立即执行时与 `task_id` 相同                                                     |
 | task_name        | str        | 任务名称                                                                             |
 | schedule_type    | str        | 执行方式                                                                             |
 | scheduled_at     | int        | 计划执行时间(毫秒)                                                                       |
@@ -62,7 +77,7 @@
 | total_hosts      | int        | 主机数                                                                              |
 | config           | dict       | 本次执行的采集配置                                                                        |
 | hosts            | list[dict] | 全部主机，见下方说明                                                                       |
-| result           | dict       | 指定主机的采集结果，见下方说明；未指定主机或主机未结束时为 null                                               |
+| result           | dict       | 指定主机的采集结果，见下方说明；未指定主机或主机不是 `succeed` / `partial_succeed` 时为 null                     |
 
 #### hosts
 
@@ -70,8 +85,8 @@
 |-------------|------------|--------------------------------------------------------|
 | bk_host_id  | int        | 主机 ID                                                  |
 | ip          | str        | 主内网 IP                                                 |
-| status      | str        | 主机状态，在执行状态之外还有 `parsing`（已结束、数据入库中）                     |
-| error_type  | str        | 失败类型                                                   |
+| status      | str        | 主机状态，取值与含义见上方「轮询方式」                                    |
+| error_type  | str        | 失败类型，如 `dispatch_failed`（采集作业下发失败）                         |
 | message     | str        | 执行信息或失败原因                                              |
 | processes   | list[dict] | 本次采集到的进程，元素含 `process_name`、`pid`                      |
 | started_at  | int        | 开始时间(毫秒)                                               |
@@ -82,7 +97,7 @@
 | 字段             | 类型         | 描述                                                         |
 |----------------|------------|------------------------------------------------------------|
 | host           | dict       | 主机摘要：`bk_host_id`、`ip`、`status`、`started_at`、`finished_at`、`processes` |
-| data_types     | list[str]  | 本次采集包含的全部采样类型，为空表示数据仍在入库                                   |
+| data_types     | list[str]  | 本次采集包含的全部采样类型，为空表示本次没有采到样本                                 |
 | data_type      | str        | 本次返回的采样类型                                                  |
 | unit           | str        | 数值单位                                                       |
 | total          | int        | 全部样本的总量                                                    |

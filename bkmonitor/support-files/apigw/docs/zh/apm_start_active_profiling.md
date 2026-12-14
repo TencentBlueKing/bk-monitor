@@ -2,7 +2,9 @@
 
 主动 Profiling 立即执行一次采集，供流水线等外部系统调用。
 
-调用前业务须已在 Profiling 页面开通主动采集。接口返回执行定位键（`schedule_type`、`scheduled_at`）与目标主机，后续用 `apm_query_active_profiling_result` 轮询状态和查看结果，用 `apm_export_active_profiling_result` 导出 pprof。
+调用前业务须已在 Profiling 页面开通主动采集。接口返回执行定位键（`schedule_type`、`scheduled_at`、`task_id`）与目标主机，后续用 `apm_query_active_profiling_result` 轮询状态和查看结果，用 `apm_export_active_profiling_result` 导出 pprof。
+
+**后续查询与导出必须原样带上返回的 `task_id`**：同一业务可能在同一毫秒下发多次立即执行（如多条流水线并发触发），只按 `scheduled_at` 定位可能查到另一次执行的状态或结果。
 
 ### 请求参数
 
@@ -87,6 +89,7 @@ config 字段：
 |------------------|------------|--------------------------------------------|
 | schedule_type    | str        | 执行方式，固定为 `immediate`                       |
 | scheduled_at     | int        | 执行定位键，即计划执行时间(毫秒)，后续查询与导出须原样传入             |
+| task_id          | int        | 本次立即执行的 ID（即任务历史中的执行 ID），后续查询与导出必须原样传入，用于区分同一毫秒的多次执行 |
 | name             | str        | 任务名称                                       |
 | collection_type  | str        | 采集类型                                       |
 | collector_config | dict       | 实际生效的采集参数                                  |
@@ -102,6 +105,7 @@ config 字段：
   "data": {
     "schedule_type": "immediate",
     "scheduled_at": 1700000000000,
+    "task_id": 31,
     "name": "native_cpu_20231115063320",
     "collection_type": "native_cpu",
     "collector_config": {

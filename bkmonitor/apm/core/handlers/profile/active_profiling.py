@@ -1335,6 +1335,7 @@ class ActiveProfilingImmediateHandler(ActiveProfilingDeployMixin):
         self.creator = get_request_username()
 
     def execute(self, validated_data):
+        """返回本次立即执行的 task_id，即执行行 id"""
         # 业务未开通、触发计划不存在时在建行前报错
         profile_data_id = self._get_profile_data_id(self.bk_biz_id)
         event_data_id = self._get_event_group(self.bk_biz_id).bk_data_id
@@ -1368,6 +1369,7 @@ class ActiveProfilingImmediateHandler(ActiveProfilingDeployMixin):
                 continue
 
             self._write(writer.write_started, bk_host_id, int(time.time() * 1000))
+        return writer.execution.task_id
 
     def _write(self, operation, bk_host_id, *args):
         """写库失败只记日志：已受理的主机由采集端上报的 finished 经 BMW 补上终态，
