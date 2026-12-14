@@ -2264,6 +2264,7 @@ class BaseIndexSetHandler:
                             e,
                         )
 
+                has_any_table_info = False
                 for data_label in data_label_list:
                     # 获取索引列表
                     if index_set.is_group:
@@ -2286,6 +2287,7 @@ class BaseIndexSetHandler:
                         )
                     # 如果有索引列表，则创建路由
                     if table_info_list:
+                        has_any_table_info = True
                         request_params = {
                             "data_label": data_label,
                             "space_id": index_set.space_uid.split("__")[-1],
@@ -2299,6 +2301,9 @@ class BaseIndexSetHandler:
                             params=request_params,
                         )
                         routed_index_sets[data_label] = index_set
+                # 当索引组或索引集的所有子表都被移除时，联动清理残留路由，避免脏虚拟表留存
+                if not has_any_table_info:
+                    cls.clean_router(index_set)
             except Exception as e:
                 logger.exception("create or update index set(%s) router failed：%s", index_set.index_set_id, e)
                 if index_set.is_platform_index or raise_exception:
@@ -2475,9 +2480,53 @@ class BaseIndexSetHandler:
         self.index_set_obj.delete()
         StorageClusterRecord.objects.filter(index_set_id=self.index_set_obj.index_set_id).delete()
 
+    @classmethod
+    def clean_router(cls, index_set: LogIndexSet) -> None:
+        """删除索引集或清空其全部子表后，清理对应的 Metadata 日志查询路由（默认、分析、聚类）。"""
+        if not index_set:
+            return
+
+        space_type, space_id = ("", "")
+        if getattr(index_set, "space_uid", "") and "__" in index_set.space_uid:
+            space_type, space_id = index_set.space_uid.split("__", 1)
+        elif getattr(index_set, "bk_biz_id", None):
+            space_type, space_id = "bkcc", str(index_set.bk_biz_id)
+
+        if not (space_type and space_id):
+            logger.warning(
+                "clean index set(%s) router skipped: invalid space_uid(%s)",
+                index_set.index_set_id,
+                getattr(index_set, "space_uid", ""),
+            )
+            return
+
+        base_data_label = cls.get_data_label(index_set.index_set_id)
+        data_label_list = [
+            base_data_label,
+            f"{base_data_label}_analysis",
+            f"{base_data_label}_clustered",
+        ]
+
+        for data_label in data_label_list:
+            params = {
+                "data_label": data_label,
+                "space_type": space_type,
+                "space_id": space_id,
+            }
+            try:
+                TransferApi.clean_log_router(params)
+            except Exception as e:  # pylint: disable=broad-except
+                logger.exception(
+                    "clean index set(%s) router(%s) failed: %s",
+                    index_set.index_set_id,
+                    data_label,
+                    e,
+                )
+
     def post_delete(self, index_set):
+        # 清理 Metadata 日志查询路由，避免脏路由影响场景化检索与导出
+        self.clean_router(index_set)
         # @TODO 调用auth模块删除权限
-        pass
 
     def is_trace_log_pre_check(self):
         if self.is_trace_log:

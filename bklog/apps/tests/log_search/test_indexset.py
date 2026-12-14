@@ -3469,6 +3469,130 @@ class TestPlatformIndexListAndRouter(TestCase):
             BaseIndexSetHandler.sync_router(platform)
         self.assertTrue(mock_router.called)
 
+    def test_delete_index_set_cleans_log_routers(self):
+        """删除索引集时联动清理默认、分析、聚类三类 Metadata 路由。"""
+        index_set = self._index_set_with_rt(index_set_name="router_delete_clean")
+        index_set_id = index_set.index_set_id
+        space_type, space_id = self.OWNER_SPACE.split("__", 1)
+
+        with patch(
+            "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+        ) as mock_clean_router:
+            handler = BaseIndexSetHandler(
+                index_set_name=index_set.index_set_name,
+                space_uid=index_set.space_uid,
+                storage_cluster_id=index_set.storage_cluster_id,
+                view_roles=index_set.view_roles,
+                action="delete",
+            )
+            handler.delete_index_set(index_set)
+
+        expected_calls = [
+            (
+                {
+                    "data_label": f"bklog_index_set_{index_set_id}",
+                    "space_type": space_type,
+                    "space_id": space_id,
+                },
+            ),
+            (
+                {
+                    "data_label": f"bklog_index_set_{index_set_id}_analysis",
+                    "space_type": space_type,
+                    "space_id": space_id,
+                },
+            ),
+            (
+                {
+                    "data_label": f"bklog_index_set_{index_set_id}_clustered",
+                    "space_type": space_type,
+                    "space_id": space_id,
+                },
+            ),
+        ]
+        self.assertEqual([c.args for c in mock_clean_router.call_args_list], expected_calls)
+        self.assertFalse(LogIndexSet.objects.filter(index_set_id=index_set_id).exists())
+
+    def test_delete_index_set_clean_router_failure_does_not_block_delete(self):
+        """清理路由调用失败时记录异常日志但不阻塞索引集删除，且依次尝试全部三类路由。"""
+        index_set = self._index_set_with_rt(index_set_name="router_delete_clean_fail")
+        index_set_id = index_set.index_set_id
+
+        with patch(
+            "apps.log_search.handlers.index_set.TransferApi.clean_log_router",
+            side_effect=Exception("metadata unavailable"),
+        ) as mock_clean_router:
+            handler = BaseIndexSetHandler(
+                index_set_name=index_set.index_set_name,
+                space_uid=index_set.space_uid,
+                storage_cluster_id=index_set.storage_cluster_id,
+                view_roles=index_set.view_roles,
+                action="delete",
+            )
+            handler.delete_index_set(index_set)
+
+        self.assertEqual(mock_clean_router.call_count, 3)
+        self.assertFalse(LogIndexSet.objects.filter(index_set_id=index_set_id).exists())
+
+    def test_sync_router_cleans_when_all_tables_removed(self):
+        """索引组或索引集清空全部子表后，sync_router 应触发 clean_log_router 清理残留路由。"""
+        empty_group = LogIndexSet.objects.create(
+            index_set_name="router_empty_group",
+            space_uid=self.OWNER_SPACE,
+            scenario_id=Scenario.ES,
+            is_group=True,
+        )
+        space_type, space_id = self.OWNER_SPACE.split("__", 1)
+
+        with (
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router", return_value={}
+            ) as mock_bulk_router,
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router,
+        ):
+            BaseIndexSetHandler.sync_router(empty_group)
+
+        mock_bulk_router.assert_not_called()
+        self.assertEqual(
+            [c.args for c in mock_clean_router.call_args_list],
+            [
+                (
+                    {
+                        "data_label": f"bklog_index_set_{empty_group.index_set_id}",
+                        "space_type": space_type,
+                        "space_id": space_id,
+                    },
+                ),
+                (
+                    {
+                        "data_label": f"bklog_index_set_{empty_group.index_set_id}_analysis",
+                        "space_type": space_type,
+                        "space_id": space_id,
+                    },
+                ),
+                (
+                    {
+                        "data_label": f"bklog_index_set_{empty_group.index_set_id}_clustered",
+                        "space_type": space_type,
+                        "space_id": space_id,
+                    },
+                ),
+            ],
+        )
+
+    def test_clean_router_skips_when_space_uid_invalid(self):
+        """缺少有效 space_uid 时直接跳过清理，避免触发 tenant_getter ValueError 噪声日志。"""
+        orphan = LogIndexSet.objects.create(
+            index_set_name="router_no_space",
+            space_uid="",
+            scenario_id=Scenario.ES,
+        )
+        with patch("apps.log_search.handlers.index_set.TransferApi.clean_log_router") as mock_clean_router:
+            BaseIndexSetHandler.clean_router(orphan)
+        mock_clean_router.assert_not_called()
+
     def test_resolve_search_bk_biz_id(self):
         platform = LogIndexSet(
             is_platform_index=True,
