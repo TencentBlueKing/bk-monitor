@@ -36,12 +36,12 @@ const { parse, compileScript } = require('@vue/compiler-sfc');
 const parser = require('@babel/parser');
 // Execute the actual script-setup business handlers without rendering controls
 // or issuing HTTP requests. Component/render behavior is verified in browser.
-export function loadScriptSetup(file, bindings) {
+export function loadScriptSetup(file, bindings, { inlineTemplate = false } = {}) {
   const dependencies = { ...bindings };
   if (bindings.useStore && !bindings.useApplicationStore) dependencies.useApplicationStore = () => nativeStateFixture(bindings.useStore());
   if (bindings.$http?.request) dependencies.ServicesInstance = createServiceFixture(bindings.$http.request);
   const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: fileURLToPath(file) });
-  let code = compileScript(descriptor, { id: 'source-contract' }).content;
+  let code = compileScript(descriptor, { id: 'source-contract', inlineTemplate }).content;
   const ast = parser.parse(code, {
     sourceType: 'module',
     plugins: descriptor.scriptSetup?.lang === 'ts' ? ['typescript'] : [],
