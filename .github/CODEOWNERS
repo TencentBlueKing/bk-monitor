@@ -48,15 +48,8 @@
 /bkmonitor/kernel_api/views/v4/apm.py @EASYGOING45
 /bkmonitor/kernel_api/views/v4/utils.py @EASYGOING45
 
-# 监控小鲸与共享 Agent 运行时
+# 监控小鲸后端与共享 Agent 运行时
 /bkmonitor/ai_whale/ @EASYGOING45
 /ai_agent/ @EASYGOING45
 /bkmonitor/scripts/*ai_agent_runtime*.py @EASYGOING45
 /.github/workflows/ai-agent-agui.yml @EASYGOING45
-
-# 小鲸前端要保留原 webpack 负责人。GitHub 只采用最后一条命中规则。
-/bkmonitor/webpack/**/*ai-whale* @liangling0628 @EASYGOING45
-/bkmonitor/webpack/**/ai-whale*/** @liangling0628 @EASYGOING45
-/bkmonitor/webpack/**/aiWhale.png @liangling0628 @EASYGOING45
-/bkmonitor/webpack/src/trace/components/ai-blueking-icon/ @liangling0628 @EASYGOING45
-/bkmonitor/webpack/src/trace/pages/alarm-center/alarm-detail/components/diagnostic-analysis/ @liangling0628 @EASYGOING45
