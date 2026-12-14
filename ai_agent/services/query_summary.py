@@ -4,10 +4,54 @@ from collections.abc import Callable
 import json
 
 from ai_agent.services.profile_summary import compact_profile
+from ai_agent.services.trace_summary import compact_trace_result
 
 
 def _pick(data, *keys):
     return {k: data[k] for k in keys if k in data}
+
+
+def _successful_data(result: dict) -> dict | None:
+    data = result.get("data")
+    if (
+        not isinstance(data, dict)
+        or result.get("isError")
+        or result.get("error")
+        or result.get("status", "success") != "success"
+        or any(data.get(flag) for flag in ("error", "isError", "is_partial"))
+    ):
+        return None
+    return data
+
+
+def enrich_strategy_result(result: dict, values: dict) -> dict:
+    """在本地关键字过滤和裁剪前记录上游的筛选范围、页码和本页行数。"""
+    if result.get("tool_name") != "search_alarm_strategies":
+        return result
+    data = _successful_data(result)
+    if data is None or not isinstance(data.get("strategy_config_list"), list):
+        return result
+
+    # values 已过工具 Schema 校验。仅说明使用的筛选字段，不回显人员、目标等条件值。
+    keys = {c["key"].lower() for c in values.get("conditions", []) if any(str(v).strip() for v in c["value"])}
+    if values.get("scenario"):
+        keys.add("scenario")
+    page, size = values.get("page", 1), values.get("page_size", 10)
+    scope = {
+        "filter_keys": sorted(keys),
+        "page": page,
+        "page_size": size,
+        "page_rows": len(data["strategy_config_list"]),
+        "total_scope": "total 只统计上游筛选命中数。row_keyword 仅过滤当前页，跨页按策略 ID 去重。",
+    }
+    total = data.get("total")
+    if type(total) is int and total >= 0:
+        scope["next_page"] = page + 1 if page * size < total else None
+    if keys & {"query", "name", "strategy_name"}:
+        scope["total_scope"] += "关键字或名称命中仅作候选，未命中不能排除按表达式引用的策略。"
+    elif "metric_id" in keys:
+        scope["total_scope"] += "只覆盖指定 metric_id，可能漏掉表达式中引用该指标的策略。"
+    return {**result, "strategy_scope": scope}
 
 
 def _strategy(config):
@@ -64,16 +108,12 @@ def _dashboard(detail):
 
 def compact_query_result(result: dict, fits: Callable[[dict], bool]) -> dict | None:
     """只对超限的成功查询做投影。保留外层查询信息、证据引用和原始计数，不修改证据。"""
-    data = result.get("data")
-    if (
-        not isinstance(data, dict)
-        or result.get("isError")
-        or result.get("error")
-        or result.get("status", "success") != "success"
-        or any(data.get(flag) for flag in ("error", "isError", "is_partial"))
-    ):
+    data = _successful_data(result)
+    if data is None:
         return None
     tool = result.get("tool_name")
+    if tool in {"get_trace_detail", "search_spans", "get_span_detail"}:
+        return compact_trace_result(result, fits)
     if tool == "query_graph_profile":
         summary = compact_profile(data)
         if not summary:
@@ -92,9 +132,9 @@ def compact_query_result(result: dict, fits: Callable[[dict], bool]) -> dict | N
 
     if tool == "search_alarm_strategies" and isinstance(data.get("strategy_config_list"), list):
         key = "strategy_config_list"
-        rows = [_strategy(s) for s in data[key] if isinstance(s, dict)]
+        rows = [_strategy(s) for s in data[key][:100] if isinstance(s, dict)]
         info = _pick(data, "total")
-        hint = "只展示当前页的策略要点，未展示的字段不能视为未配置。按 ID 查详情用 get_alarm_strategy。"
+        hint = "当前页有策略未展示。请减小 page_size 从首页重新分页，未展示的字段不能视为未配置。"
     elif tool == "get_dashboard_detail_by_uid":
         info = _dashboard(data)
         if info is None:
@@ -113,8 +153,19 @@ def compact_query_result(result: dict, fits: Callable[[dict], bool]) -> dict | N
         return None
 
     # 以完整策略或面板为单位取样，不能把表达式截到一半。保留可继续查详情的定位信息。
-    original_count = result.get("original_count", len(rows))
+    original_count = result.get("original_count", len(data[key]) if key == "strategy_config_list" else len(rows))
     view = {**result, "data": info, "truncated": True, "original_count": original_count, "truncation_hint": hint}
+    if key == "strategy_config_list":
+        # 仅侧栏或策略详情超限时，尽量整页保留，避免翻到下一页时跳过尚未展示的策略。
+        view["rows_truncated"] = len(rows) < original_count
+        if not view["rows_truncated"]:
+            view["truncation_hint"] = "只省略字段，未展示的字段不能视为未配置。按 ID 查详情用 get_alarm_strategy。"
+        info[key] = rows
+        view["returned"] = len(rows)
+        if fits(view):
+            return view
+        view["rows_truncated"] = True
+        view["truncation_hint"] = hint
     for headings_only in (False, True):
         # 大面板可能只有一条查询就超过预算，此时仍应尝试后面较小的完整面板。
         info[key] = []
@@ -131,6 +182,9 @@ def compact_query_result(result: dict, fits: Callable[[dict], bool]) -> dict | N
             if not fits(view):
                 info[key].pop()
                 view["returned"] -= 1
+        if headings_only and key == "strategy_config_list" and view["returned"] == original_count:
+            view["rows_truncated"] = False
+            view["truncation_hint"] = "只保留策略索引。按 ID 查详情用 get_alarm_strategy。"
         if (info[key] or not rows) and fits(view):
             return view
     return None

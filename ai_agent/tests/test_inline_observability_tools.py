@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 import sys
 import threading
 import time
@@ -21,7 +22,7 @@ from ai_agent.services.generative_ui import TurnEvidenceStore, TurnPublicationCo
 from ai_agent.services.hermes_executor import run_sync_with_timeout
 from ai_agent.services import tool_presentation
 from kernel_api.unified_mcp import permissions as auth
-from kernel_api.unified_mcp.registry import NATIVE_PERMISSIONS, ToolDefinition
+from kernel_api.unified_mcp.registry import NATIVE_PERMISSIONS, ToolDefinition, load_tool_registry
 
 
 @pytest.mark.parametrize(
@@ -1275,7 +1276,7 @@ def test_large_trace_retains_root_error_and_slowest_child_at_both_limits():
         {"span_id": "child", "parent_span_id": "root", "elapsed_time": 40, "status": {"code": 2}},
         {"span_id": "orphan", "parent_span_id": "absent", "resource": []},
     ]
-    summary = obs._trace_detail_summary({"trace_data": rows})
+    summary = obs.annotate_trace_result("get_trace_detail", {"trace_data": rows})["trace_summary"]
     assert summary["root_samples"] == [{"spanId": "root", "serviceName": "sample", "start_time": 12345}]
     assert summary["error_samples"][0]["spanId"] == "child"
     assert summary["slowest_children"][0]["duration_us"] == 40
@@ -1360,6 +1361,9 @@ def test_query_prompt_only_lists_shortcuts_when_execution_is_available():
         "profile_summary",
         "strategy_status",
         "include_input_output=false",
+        "timing_only=true",
+        "strategy_scope.next_page",
+        "status.code 只有 2 是错误",
         "无变量也是有效答案",
     ):
         assert key in prompt
@@ -1372,3 +1376,181 @@ def test_upstream_size_rejection_is_not_a_schema_error():
     result = obs._format_inline_error(error, "query_graph_profile")
     assert result["isError"] and result["error"] == "result_too_large"
     assert "实际窗口" in result["message"] and "do-not-echo" not in str(result)
+
+
+@pytest.fixture
+def query_session(monkeypatch, patched_env):
+    # 使用实际只读目录和参数契约，只替换鉴权与取数，不访问外部系统。
+    monkeypatch.setattr(settings, "BASE_DIR", str(Path(__file__).resolve().parents[2] / "bkmonitor"), raising=False)
+    registry = load_tool_registry(native_tools=())
+    monkeypatch.setattr(obs, "get_tool_registry", lambda: registry)
+
+    def build():
+        return obs.InlineObservabilitySession(user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=7)
+
+    permission = Mock(return_value={"state": "granted", "authorization_source": "native", "matched_action_id": "read"})
+    dispatch = Mock()
+    monkeypatch.setattr(obs, "session_permission_state", permission)
+    monkeypatch.setattr(obs, "dispatch_tool", dispatch)
+    return build, permission, dispatch
+
+
+def test_same_turn_uses_one_clock_for_keyword_and_field_queries(monkeypatch, query_session):
+    build, _, dispatch = query_session
+    dispatch.return_value = {"list": []}
+
+    class Clock(datetime):
+        ticks = iter([10, 15, 20])
+
+        @classmethod
+        def now(cls, tz):
+            return cls(2030, 1, 1, 0, 1, next(cls.ticks), tzinfo=tz)
+
+    monkeypatch.setattr(obs, "datetime", Clock)
+    session = build()
+    query = {
+        "tool_name": "search_logs",
+        "time_range": {"lookback": 2, "unit": "minutes"},
+        "tool_args": {"index_set_id": 4},
+    }
+    first = session.call("execute_tool", query)
+    query["tool_args"]["conditions"] = {"field_list": [{"field_name": "level", "op": "eq", "value": ["warn"]}]}
+    second = session.call("execute_tool", query)
+    assert first["host_query"]["time_window"] == second["host_query"]["time_window"]
+    assert dispatch.call_args_list[0].args[1]["end_time"] == dispatch.call_args_list[1].args[1]["end_time"]
+    assert build().call("execute_tool", query)["host_query"] != first["host_query"]
+    query["time_range"] = {"start": "2029-01-01T00:00:00Z", "end": "2029-01-01T00:01:00Z"}
+    assert session.call("execute_tool", query)["host_query"]["time_window"]["end_utc"] == "2029-01-01T00:01:00+00:00"
+
+
+def test_filtered_spans_and_mcp_summary_use_same_status_rules(query_session):
+    build, _, dispatch = query_session
+    session = build()
+    rows = [{"span_id": "slow", "status.code": 1}, {"span_id": "failed", "status.code": 2}]
+
+    def oversized(name, args):
+        summarize = obs.get_request().inline_trace_summary
+        return {"summary_only": True, "trace_summary": summarize({"trace_data": rows})}
+
+    dispatch.side_effect = oversized
+    result = session.call(
+        "execute_tool", {"tool_name": "get_trace_detail", "tool_args": {"app_name": "sample", "trace_id": "trace"}}
+    )
+    assert result["truncated"] and result["data"]["trace_summary"]["app_name"] == "sample"
+    assert result["data"]["trace_summary"]["error_samples"][0]["spanId"] == "failed"
+    dispatch.side_effect = None
+    dispatch.return_value = {"data": rows, "columns": ["slow" * 200]}
+    filtered = session.call(
+        "execute_tool",
+        {
+            "tool_name": "search_spans",
+            "tool_args": {"app_name": "sample"},
+            "row_keyword": "slow",
+            "time_range": {"lookback": 1, "unit": "minutes"},
+        },
+    )
+    assert filtered["data"]["trace_summary"]["ok_count"] == 1
+    assert filtered["data"]["trace_summary"]["error_count"] == 0
+    assert "failed" not in str(filtered)
+
+
+def test_strategy_scope_and_metric_stat_reach_the_model_and_card(query_session):
+    _, _, dispatch = query_session
+    store = TurnEvidenceStore(session_code="turn", username="sample", bk_biz_id=7)
+    tools = obs.build_inline_observability_tools(bk_biz_id=7, evidence_store=store, request=_fake_request())
+    execute = next(tool for tool in tools if tool.name == "execute_tool").handler
+    dispatch.return_value = {"strategy_config_list": [{"id": 1}], "total": 3}
+    result = execute(tool_name="search_alarm_strategies", tool_args={"page": 2, "page_size": 1})
+    assert result["strategy_scope"]["next_page"] == 3
+    t = 1800000000000
+    dispatch.return_value = {"series": [{"datapoints": [[5, t]], "stat": {"last": [t + 1000, 8]}}]}
+    result = execute(
+        tool_name="execute_range_query",
+        tool_args={"promql": "demo_total"},
+        time_range={"lookback": 3, "unit": "minutes"},
+    )
+    assert store.get(result["result_ref"])["data"] == result["data"]
+    assert result["data"]["series"][0]["stat"]["last"] == [t, 5]
+
+
+def test_timing_directory_reuses_only_authorized_results_in_this_turn(query_session):
+    build, permission, dispatch = query_session
+    session = build()
+    dispatch.return_value = [
+        {"service_name": "other"},
+        {"service_name": "demo", "system": {"is_support_llm": True}, "log_relations": ["hidden"]},
+    ]
+    args = {"tool_name": "list_apm_services", "tool_args": {"app_name": "one"}, "timing_only": True}
+    first = session.call("execute_tool", {**args, "row_keyword": "demo"})
+    assert first["data"] == [{"service_name": "demo", "is_support_llm": True}]
+    assert len(session.call("execute_tool", args)["data"]) == 2
+    assert dispatch.call_count == 1 and permission.call_count == 2
+    session.call("execute_tool", {**args, "tool_args": {"app_name": "two"}})
+    assert "log_relations" in session.call("execute_tool", {**args, "timing_only": False})["data"][1]
+    build().call("execute_tool", args)
+    assert dispatch.call_count == 4
+    permission.return_value = {"state": "denied"}
+    with pytest.raises(obs.InlinePermissionDenied):
+        session.call("execute_tool", args)
+    assert dispatch.call_count == 4
+
+
+def test_timing_only_excludes_bodies_and_distinguishes_parallel_and_missing_durations(query_session):
+    build, _, dispatch = query_session
+    session = build()
+    dispatch.return_value = {"items": [{"trace_id": "x", "input": "hidden", "output": "hidden", "user_id": "hidden"}]}
+    query = {
+        "tool_name": "llm_mcp_search_traces",
+        "timing_only": True,
+        "tool_args": {"app_name": "demo", "service_name": "sample"},
+        "time_range": {"lookback": 1, "unit": "hours"},
+    }
+    result = session.call("execute_tool", query)
+    assert result["data"]["items"] == [{"trace_id": "x", "has_output": True}]
+    assert dispatch.call_args.args[1]["group_field"] == "trace_id"
+    calls = [
+        {"span_type": "LLM", "elapsed_time": 60, "status": {"code": 1}},
+        {"span_type": "LLM", "elapsed_time": 70, "attributes": {"body": "hidden"}},
+        {"span_type": "TOOL", "span_name": "test", "status": {"code": 2, "message": "hidden"}},
+    ]
+    trace = {"trace_id": "x", "elapsed_time": 100, "flow": [{"span_type": "AGENT", "childs": calls}], "input": "hidden"}
+    dispatch.return_value = {"group_field": "trace_id", "traces": [trace, {"flow": []}]}
+    args = {
+        "tool_name": "llm_mcp_search_flows",
+        "tool_args": {"app_name": "demo", "group_id": "x"},
+        "timing_only": True,
+    }
+    result = session.call("execute_tool", args)
+    assert dispatch.call_args.args[1]["include_input_output"] is False and "hidden" not in str(result)
+    one, empty = result["data"]["traces"]
+    assert "span_timing" not in empty and empty["timing_hint"]
+    group = one["span_timing"]
+    assert one["elapsed_time"] == 100 and group["LLM"]["sum_us"] == 130 and group["LLM"]["max_us"] == 70
+    assert group["LLM"]["status_counts"] == {"OK": 1, "UNKNOWN": 1}
+    assert group["TOOL"]["count"] == 1 and group["TOOL"]["timed_count"] == 0
+    assert group["TOOL"]["error_samples"] == [{"span_name": "test"}]
+
+
+def test_timing_directory_does_not_cache_failures_or_application_config(query_session):
+    build, _, dispatch = query_session
+    session = build()
+    args = {"tool_name": "list_apm_applications", "tool_args": {}, "timing_only": True}
+    dispatch.side_effect = [
+        {"error": "unavailable"},
+        [{"app_name": "example", "trace_config": {"extra": "x" * obs.MAX_RESPONSE_BYTES}}],
+    ]
+    with pytest.raises(obs.InlineObservabilityError, match="Agent"):
+        session.call("execute_tool", args)
+    for _ in range(2):
+        assert session.call("execute_tool", args)["data"] == [{"app_name": "example"}]
+    assert dispatch.call_count == 2
+    with pytest.raises(obs.InlineObservabilityError, match="trace_id"):
+        session.call(
+            "execute_tool",
+            {
+                **args,
+                "tool_name": "llm_mcp_search_flows",
+                "tool_args": {"group_field": "attributes.gen_ai.conversation.id"},
+            },
+        )
+    assert dispatch.call_count == 2

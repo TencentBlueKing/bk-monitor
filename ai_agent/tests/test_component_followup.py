@@ -106,7 +106,7 @@ def test_followup_reuses_absolute_window_and_trace_aggregates_before_host_limit(
         {"span_id": "2", "parent_span_id": "1", "elapsed_time": 200, "status": {"code": 0}},
         {"span_id": "3", "parent_span_id": "1", "elapsed_time": 3000, "status": {"code": 2}},
     ]
-    summary = observability_tools._trace_detail_summary({"trace_data": spans})
+    summary = observability_tools.annotate_trace_result("get_trace_detail", {"trace_data": spans})["trace_summary"]
     assert summary["span_count"] == 3 and summary["error_count"] == 1
     assert [row["spanId"] for row in summary["slowest_children"]] == ["3", "2"]
 
