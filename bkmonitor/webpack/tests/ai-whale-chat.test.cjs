@@ -475,7 +475,10 @@ function setupWindow(t) {
     '@blueking/ai-whale-cards/generative-ui/vue': { createWhaleCardsGenerativeUi: () => ({ registry: { 'alert.conclusion': {} } }) },
     'monitor-common/utils/timezone': { getTimezone() {} },
     './log-records-preview': { createLogPreview: component => component },
-    './use-window-frame': { useWindowFrame: () => ({ follow() {}, stopFollow() {}, fullScreen: vue.shallowRef(false) }) },
+    './use-window-frame': { useWindowFrame: () => ({
+      follow() {}, stopFollow() {}, fullScreen: vue.shallowRef(false),
+      style: vue.shallowRef({}), animating: vue.shallowRef(false), compressed: vue.shallowRef(false),
+    }) },
     './use-ai-whale-chat': { useAiWhaleChat: () => ({
       ...chat,
       get session() {
@@ -487,14 +490,28 @@ function setupWindow(t) {
   const mod = {};
   class Element {}
   const location = new URL('https://example.org/app/?space=demo#/detail');
-  new Function('exports', 'require', 'document', 'Element', 'location', windowComponent)(
-    mod, id => deps[id] || {}, { body: {} }, Element, location
+  // 复用上面的 TSX 转换结果，仅记录实际渲染出的交互入口。
+  const bindings = {};
+  const jsx = {
+    createElement(_tag, props) {
+      if (props?.onKeydownCapture) bindings.keydown = props.onKeydownCapture;
+      if (props?.['v-slots']?.message) bindings.slot = props['v-slots'].message;
+      if (props?.['aria-keyshortcuts'] === 'Tab') bindings.click = props.onClick;
+    },
+  };
+  new Function('exports', 'require', 'document', 'Element', 'location', 'HTMLElement', 'React', windowComponent)(
+    mod, id => deps[id] || {}, { body: {} }, Element, location, Element, jsx
   );
   let handle;
   const scope = vue.effectScope();
   t.after(() => scope.stop());
   const view = scope.run(() => mod.default.setup({}, { emit() {}, expose(api) { handle = api; } }));
-  return { chat, view, handle, state, biz, shortcuts, Element, location };
+  const renderSuggestions = () => {
+    mod.default.render.call(vue.proxyRefs(view));
+    bindings.slot({ message: chat.session.messages.value.at(-1) });
+    return bindings;
+  };
+  return { chat, view, handle, state, biz, shortcuts, Element, location, renderSuggestions };
 }
 
 const settleWindow = () => new Promise(resolve => setImmediate(resolve));
@@ -514,6 +531,57 @@ test('跨空间浮窗关闭后回到宿主，重新打开并从首页提问不�
   await settleWindow();
   assert.equal(state.chats.at(-1).bizId, 12);
   assert.equal(state.chats.at(-1).property, undefined);
+});
+
+test('手动停靠同业务普通会话只切换面板，正在生成的主回答不被中断', async t => {
+  const { chat, handle, state } = setupWindow(t);
+  await chat.session.send('普通提问');
+  const original = chat.session;
+  const agent = state.helpers[0].agent;
+  agent.isChatting.value = true;
+  const first = handle.dock({ alarmId: 'a', bizId: 12, el: { isConnected: true } });
+  handle.dock({ alarmId: 'b', bizId: 12, el: { isConnected: true } });
+  first.undock();
+  assert.equal(chat.session, original);
+  assert.equal(agent.isChatting.value, true);
+  assert.equal(chat.session.alertContext.value.alarmId, 'b');
+  agent.isChatting.value = false;
+  await chat.session.send('普通追问');
+  assert.equal(state.chats[1].sessionCode, state.chats[0].sessionCode);
+  assert.equal(state.chats[1].property?.extra?.context, undefined);
+  handle.diagnoseAlert({ alarmId: 'b', bizId: 12 });
+  await settleWindow();
+  assert.notEqual(state.chats[2].sessionCode, state.chats[0].sessionCode);
+  assert.equal(alertFields(state.chats[2].property).alert_id, 'b');
+});
+
+test('普通会话正在创建时停靠，晚到的创建结果不能变成诊断会话', async t => {
+  const { chat, state } = setup(t);
+  const pending = deferred();
+  state.beforeCreate = () => pending.promise;
+  const first = chat.session.send('普通提问');
+  await settleWindow();
+  const target = { alarmId: 'a', bizId: 12 };
+  chat.setDockContext(target);
+  pending.resolve();
+  await first;
+  await chat.ask('诊断', target);
+  assert.equal(state.chats.length, 2);
+  assert.notEqual(state.chats[1].sessionCode, state.chats[0].sessionCode);
+});
+
+test('切到普通历史后改停靠目标，切回旧诊断不会错绑新告警', async t => {
+  const { chat, state, client } = setup(t);
+  const [old] = seedHistory(state, client, [12]);
+  await chat.ask('诊断', { alarmId: 'a', bizId: 12 });
+  const first = chat.session.currentSessionCode.value;
+  await chat.session.loadHistory();
+  await chat.session.switchSession(old.sessionCode);
+  chat.setDockContext({ alarmId: 'b', bizId: 12 });
+  await chat.session.switchSession(first);
+  await chat.session.send('继续');
+  assert.equal(state.chats.at(-1).sessionCode, first);
+  assert.equal(state.chats.at(-1).property?.extra?.context, undefined);
 });
 
 test('离开停靠仍可见时保留跨空间诊断和流，最终关闭后恢复宿主', async t => {
@@ -581,13 +649,22 @@ test('卡片追问只隐藏用户消息末尾的协议标记，原文可重发',
   const { chat, state } = setup(t);
   const marker = '\n\n[卡片上下文](#whale-context=' + 'a'.repeat(32) + '.0)';
   const rows = [
-    { role: 'user', content: '追问' + marker },
+    { role: 'user', content: '追问' + marker, duration: 1.25 },
     { role: 'user', content: '例子' + marker + '结束' },
     { role: 'assistant', content: '说明' + marker },
   ];
   state.helpers.at(-1).message.list.value = rows;
   assert.deepEqual(chat.session.displayMessages.value.map(m => m.content), ['追问', rows[1].content, rows[2].content]);
   assert.equal(chat.session.messages.value[0].content, '追问' + marker);
+});
+
+test('工具与思考耗时只在展示时舍入，保留亚毫秒精度及原始消息', t => {
+  const { chat, state } = setup(t);
+  const durations = [1234.567, 59999.75, 0.123456, 25, undefined];
+  const rows = durations.map((duration, i) => ({ role: i === 1 ? 'reasoning' : 'tool', duration }));
+  state.helpers[0].message.list.value = rows;
+  assert.deepEqual(chat.session.displayMessages.value.map(row => row.duration), [1235, 60000, 0.123, 25, undefined]);
+  assert.deepEqual(chat.session.messages.value.map(row => row.duration), durations);
 });
 
 test('删除旧轮或删除失败后保留当前建议，删除最后一轮后清理建议', async t => {
@@ -644,6 +721,27 @@ test('点击建议直接在当前会话发送一次，保留告警上下文', as
   assert.equal(state.chats[1].sessionCode, code);
   assert.deepEqual(alertFields(state.chats[1].property), { alert_id: 'example', bk_biz_id: '12' });
   assert.equal(session.inputValue.value, '');
+});
+
+test('推荐问题的 Tab 只填写，按钮双击只发一次且输入框不会闪现填充内容', async t => {
+  const { chat, handle, state, Element, renderSuggestions } = setupWindow(t);
+  handle.dock({ alarmId: 'a', bizId: 12, el: { isConnected: true } });
+  await chat.session.send('提问');
+  state.helpers[0].message.list.value = [{ role: 'assistant', content: '回答' }];
+  chat.session.suggestions.value = ['追问'];
+  const { keydown, click } = renderSuggestions();
+  const target = new Element();
+  target.matches = () => true;
+  keydown({ key: 'Tab', target, preventDefault() {}, stopPropagation() {} });
+  assert.equal(chat.session.inputValue.value, '追问');
+  assert.equal(state.chats.length, 1);
+  chat.session.inputValue.value = '';
+  const drafts = [];
+  const stop = vue.watch(chat.session.inputValue, text => drafts.push(text), { flush: 'sync' });
+  await Promise.all([click(), click()]);
+  stop();
+  assert.deepEqual(drafts, []);
+  assert.deepEqual(state.chats.map(call => call.content), ['提问', '追问']);
 });
 
 test('已有草稿或过期的追问按钮不会提交消息', async t => {
@@ -938,6 +1036,18 @@ for (const action of ['切换', '新建', '临时指令']) {
     assert.deepEqual(chat.session.suggestions.value, []);
   });
 }
+
+test('手动停靠同业务普通会话不会中断编辑重发流', async t => {
+  const { chat, source, edit, release, stream } = await beginPendingEdit(t);
+  release.resolve();
+  await edit;
+  chat.setDockContext({ alarmId: 'a', bizId: 12 });
+  assert.equal(chat.session.currentSessionCode.value, source.sessionCode);
+  assert.equal(chat.session.messageStatus.value, 'streaming');
+  assert.equal(stream().agent.aborted, false);
+  stream().message.plusMessage({ role: 'assistant', content: '改写后的回答' });
+  assert.equal(chat.session.messages.value.at(-1).content, '改写后的回答');
+});
 
 test('编辑流启动失败时封口，允许用户继续提问', async t => {
   const { chat, state, edit, release } = await beginPendingEdit(t, true);

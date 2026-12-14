@@ -173,17 +173,34 @@ const createChatSession = (
   const currentSessionCode = computed(() => session.current.value?.sessionCode || '');
   // 只有从当前告警入口创建的会话才能继续诊断。历史标题可改名，不能用它判断归属。
   let alertSessionCode: null | string = null;
-  const currentAlert = () => (currentSessionCode.value === alertSessionCode ? alertContext.value : null);
+  // 停靠目标可以随页面变化，不能据此改写已有诊断会话的告警归属。
+  const sessionAlarmId = shallowRef('');
+  const currentAlert = () =>
+    currentSessionCode.value === alertSessionCode && alertContext.value?.alarmId === sessionAlarmId.value
+      ? alertContext.value
+      : null;
   const currentEdit = computed(() => editStreams.get(currentSessionCode.value));
   // 展示和操作始终读取同一份原始消息，编辑流可能在切回后替换整个列表。
   const activeMessages = computed(() => (currentEdit.value ?? helper).message.list.value);
   const messages = computed(() => activeMessages.value as unknown as Message[]);
-  // 仅投影展示文本；原始消息仍用于鉴权追问、重发与历史持久化。
+  // 仅处理展示字段，保留原始消息供鉴权追问、重发与历史持久化使用。
   const displayMessages = computed(() =>
     messages.value.map(item => {
-      if (item.role !== MessageRole.User || typeof item.content !== 'string') return item;
-      const content = item.content.replace(CARD_CONTEXT_SUFFIX, '');
-      return content === item.content ? item : { ...item, content };
+      if (item.role === MessageRole.User && typeof item.content === 'string') {
+        const content = item.content.replace(CARD_CONTEXT_SUFFIX, '');
+        return content === item.content ? item : { ...item, content };
+      }
+      // chat-x 按毫秒取余展示时长，先按毫秒舍入，避免浮点尾数和秒进位错误。
+      if (
+        'duration' in item &&
+        typeof item.duration === 'number' &&
+        item.duration > 0 &&
+        !Number.isInteger(item.duration)
+      ) {
+        const duration = item.duration < 1 ? Number(item.duration.toFixed(3)) : Math.round(item.duration);
+        return { ...item, duration };
+      }
+      return item;
     })
   );
   watch(currentSessionCode, clearSuggestions, { flush: 'sync' });
@@ -363,11 +380,12 @@ const createChatSession = (
 
   const createSession = async (isTemporary: boolean, title?: string) => {
     if (!active || bizId === null) throw new Error(t('请选择空间'));
+    const bindAlert = Boolean(title || currentAlert());
     const sessionCode = createSessionCode(bizId);
     await session.createSession({ isTemporary, sessionCode, sessionName: title || t('新会话') });
     if (!isTemporary) {
       persistentSessionCode = sessionCode;
-      if (title || alertContext.value) alertSessionCode = sessionCode;
+      if (bindAlert) alertSessionCode = sessionCode;
       if (!title) pendingRename.add(sessionCode);
     }
     return sessionCode;
@@ -848,6 +866,7 @@ const createChatSession = (
     sendExternal,
     sendShortcut,
     sendSuggestion,
+    sessionAlarmId,
     sessions,
     shortcuts,
     stop,
@@ -864,14 +883,12 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
   const create = (bizId: null | number, restoreLatest: boolean) =>
     scope.run(() => createChatSession(bizId, restoreLatest, options, t))!;
   const active = shallowRef(create(normalizeBizId(options.getBizId()), true));
-  let lastAlarmId = '';
 
   // 每个业务/告警持有独立的请求器、队列和响应式状态。延迟返回的旧请求无法覆盖新会话。
   const replaceSession = (bizId: null | number, restoreLatest = false) => {
     scope.stop();
     scope = effectScope(true);
     active.value = create(bizId, restoreLatest);
-    lastAlarmId = '';
   };
   onScopeDispose(() => scope.stop());
 
@@ -882,17 +899,20 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
     return true;
   };
 
-  const selectAlert = ({ alarmId, bizId }: AiWhaleAlertContext) => {
+  const selectAlert = ({ alarmId, bizId }: AiWhaleAlertContext, action: 'ask' | 'dock') => {
     const id = normalizeBizId(bizId);
     if (id === null || !alarmId) return null;
     const current = active.value;
-    // 同业务也可能已恢复普通历史，或仍在等待历史请求，不能把诊断追加到该会话。
-    if (current.bizId !== id || (lastAlarmId && alarmId !== lastAlarmId) || !current.canDiagnose()) {
+    // 同业务普通会话手动停靠只更新面板位置。真正点击诊断时再隔离历史和正在进行的请求。
+    const canDiagnose = current.canDiagnose();
+    if (action === 'dock' && current.bizId === id && !canDiagnose) return { alarmId, bizId: id };
+    const owner = current.sessionAlarmId.value;
+    if (current.bizId !== id || (owner && alarmId !== owner) || !canDiagnose) {
       const docked = current.alertContext.value;
       replaceSession(id);
       if (docked?.alarmId === alarmId && docked.bizId === id) active.value.alertContext.value = docked;
     }
-    lastAlarmId = alarmId;
+    active.value.sessionAlarmId.value = alarmId;
     return { alarmId, bizId: id };
   };
 
@@ -901,7 +921,7 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
       active.value.alertContext.value = null;
       return;
     }
-    const selected = selectAlert(context);
+    const selected = selectAlert(context, 'dock');
     if (!selected) {
       replaceSession(null);
       return;
@@ -911,7 +931,7 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
   };
 
   const ask = (content: string, context: AiWhaleAlertContext) => {
-    const selected = selectAlert(context);
+    const selected = selectAlert(context, 'ask');
     if (selected) return active.value.ask(content, selected);
     options.onError(t('请选择空间'));
   };
