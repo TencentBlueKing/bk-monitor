@@ -12,7 +12,6 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from bk_monitor_base.strategy import update_strategy_query_config
 from django.conf import settings
 from django.db import router, transaction
 
@@ -26,7 +25,7 @@ from alarm_backends.core.lock.service_lock import (
 )
 from alarm_backends.service.preparation.base import BasePreparationProcess
 from bkmonitor.models import AlgorithmModel, QueryConfigModel, StrategyModel
-from bkmonitor.strategy.strict_kpi import BKFARA_RESOURCE, KPI_BKM, kpi_resource_control
+from bkmonitor.strategy.strict_kpi import kpi_resource_control
 from bkmonitor.utils.thread_backend import ThreadPool
 from bkmonitor.utils.time_tools import (
     parse_time_compare_abbreviation,
@@ -58,22 +57,43 @@ class TsDependPreparationProcess(BasePreparationProcess):
     def process(self, strategy_id: int, update_time: int = None, force: bool = False) -> None:
         logger.info(f"Start to refresh depend data for strategy({strategy_id})")
 
-        processed_dimensions = set()
         with refresh_service_lock(self.prepare_key, update_time, strategy_id=strategy_id):
             strategy = Strategy(strategy_id)
-            query_config = strategy.config["items"][0]["query_configs"][0]
-            # 只有使用SDK进行检测的智能监控策略才进行历史依赖数据的初始化
-            if query_config.get("intelligent_detect") and query_config["intelligent_detect"].get("use_sdk", False):
-                # 历史依赖准备就绪才开始检测
-                if force or query_config["intelligent_detect"]["status"] == SDKDetectStatus.PREPARING:
-                    self.refresh_strategy_depend_data(strategy, processed_dimensions, update_time)
+            item_configs = strategy.config.get("items", [])
+            runtime_items = getattr(strategy, "items", [])
+            for item_index, item_config in enumerate(item_configs):
+                query_configs = item_config.get("query_configs", [])
+                if not query_configs:
+                    continue
+                sdk_routes = [
+                    (query_config, query_config.get("intelligent_detect") or {})
+                    for query_config in query_configs
+                    if (query_config.get("intelligent_detect") or {}).get("use_sdk", False)
+                ]
+                if not sdk_routes:
+                    continue
+                preparing_routes = [
+                    (query_config, route)
+                    for query_config, route in sdk_routes
+                    if force or route.get("status") == SDKDetectStatus.PREPARING
+                ]
+                if not preparing_routes:
+                    continue
+
+                item = runtime_items[item_index] if item_index < len(runtime_items) else None
+                processed_dimensions = set()
+                self.refresh_strategy_depend_data(
+                    strategy, processed_dimensions, update_time, item=item
+                )
+                for query_config, _ in preparing_routes:
                     if not self.mark_ready(strategy_id, query_config):
-                        logger.info("Discard obsolete preparation for strategy(%s)", strategy_id)
-                        return
-                    logger.info(
-                        f"Finish to refresh depend data for strategy({strategy_id}),"
-                        f"total dimensions: {len(processed_dimensions)}"
-                    )
+                        logger.info(
+                            "Discard obsolete preparation for strategy(%s) query(%s)", strategy_id, query_config.get("id")
+                        )
+                logger.info(
+                    f"Finish to refresh depend data for strategy({strategy_id}) item({item_config.get('id')}),"
+                    f"total dimensions: {len(processed_dimensions)}"
+                )
 
     @staticmethod
     def mark_ready(strategy_id, query_config):
@@ -86,12 +106,6 @@ class TsDependPreparationProcess(BasePreparationProcess):
             queries = QueryConfigModel.objects.using(db).filter(strategy_id=strategy_id)
             expected = query_config["intelligent_detect"]
             ready = {"intelligent_detect": {**expected, "status": SDKDetectStatus.READY}}
-            if (
-                expected.get(BKFARA_RESOURCE) != KPI_BKM
-                and not queries.filter(config__intelligent_detect__bkfara_resource=KPI_BKM).exists()
-            ):
-                update_strategy_query_config(strategy_id=strategy_id, config=ready)
-                return True
             query = queries.select_for_update().filter(pk=query_config["id"]).first()
             if not query or query.config.get("intelligent_detect") != expected:
                 return False
@@ -100,14 +114,14 @@ class TsDependPreparationProcess(BasePreparationProcess):
             return True
 
     def refresh_strategy_depend_data(
-        self, strategy: Strategy, processed_dimensions: set, update_time: int = None
+        self, strategy: Strategy, processed_dimensions: set, update_time: int = None, *, item: Item = None
     ) -> None:
         """根据同步信息，从Cache中获取策略的配置，并调用SDK初始化历史依赖数据.
 
         :param strategy: 策略
         """
         logger.info(f"Start to init depend data for intelligent strategy({strategy.id})")
-        item: Item = strategy.items[0]
+        item = item or strategy.items[0]
 
         for algorithm in item.algorithms:
             algorithm_type = algorithm["type"]
@@ -126,7 +140,14 @@ class TsDependPreparationProcess(BasePreparationProcess):
             start_time, end_time = self.generate_depend_time_range(item, extra_config)
 
             self.init_depend_data(
-                strategy, init_depend_api_func, start_time, end_time, processed_dimensions, update_time, extra_config
+                strategy,
+                init_depend_api_func,
+                start_time,
+                end_time,
+                processed_dimensions,
+                update_time,
+                extra_config,
+                item=item,
             )
 
             # 如果初始化完历史依赖后发现当前时间过长，则再添补刷新过程中的时间范围（如果超过12小时）
@@ -142,6 +163,7 @@ class TsDependPreparationProcess(BasePreparationProcess):
                     processed_dimensions,
                     update_time,
                     extra_config,
+                    item=item,
                 )
 
     def generate_depend_time_range(self, item: Item, extra_config: dict | None = None) -> tuple[int, int]:
@@ -171,8 +193,10 @@ class TsDependPreparationProcess(BasePreparationProcess):
         processed_dimensions: set,
         update_time: int = None,
         extra_config: dict = None,
+        *,
+        item: Item = None,
     ) -> None:
-        item: Item = strategy.items[0]
+        item = item or strategy.items[0]
 
         # 先查询5min估算大概数据量
         minute_step = 5
@@ -222,6 +246,7 @@ class TsDependPreparationProcess(BasePreparationProcess):
                         strategy_records=item_records,
                         processed_dimensions=processed_dimensions,
                         extra_config=extra_config,
+                        item=item,
                     )
                 )
                 if start_time < step_end_time:
@@ -255,8 +280,10 @@ class TsDependPreparationProcess(BasePreparationProcess):
         strategy_records: list[dict],
         processed_dimensions: set,
         extra_config: dict = None,
+        *,
+        item: Item = None,
     ) -> None:
-        item: Item = strategy.items[0]
+        item = item or strategy.items[0]
         extra_config = extra_config or {}
 
         depend_data_by_dimensions = {}

@@ -666,7 +666,7 @@ def report_aiops_access_metrics(base_labels: dict, result: str, exception: str =
 
 
 @shared_task(ignore_result=True, queue="celery_resource")
-def access_aiops_by_strategy_id(strategy_id):
+def access_aiops_by_strategy_id(strategy_id, item_id=None, query_config_id=None):
     """
     根据策略ID接入智能检测算法
     """
@@ -680,18 +680,31 @@ def access_aiops_by_strategy_id(strategy_id):
 
     # 1. 根据策略ID获取智能检测算法(AIOPS)配置，如果没有配置则直接返回
     strategy = StrategyModel.objects.get(id=strategy_id, is_enabled=True)
-    item = ItemModel.objects.filter(strategy_id=strategy_id).first()
-    if not item:
-        logger.info("strategy_id({}) does not config item, skipped", strategy_id)
-        return
-
-    detect_algorithm = AlgorithmModel.objects.filter(
-        strategy_id=strategy_id,
-        item_id=item.pk,
-        type__in=AlgorithmModel.AIOPS_ALGORITHMS,
-    ).first()
-    if not detect_algorithm:
-        logger.info("strategy_id({}) does not config intelligent detect, skipped", strategy_id)
+    item_queryset = ItemModel.objects.filter(strategy_id=strategy_id)
+    if item_id is not None:
+        item_queryset = item_queryset.filter(id=item_id)
+    item = detect_algorithm = rt_query_config_model = None
+    for candidate_item in item_queryset.order_by("id"):
+        candidate_algorithm = AlgorithmModel.objects.filter(
+            strategy_id=strategy_id,
+            item_id=candidate_item.pk,
+            type__in=AlgorithmModel.AIOPS_ALGORITHMS,
+        ).order_by("id").first()
+        if not candidate_algorithm:
+            continue
+        query_queryset = QueryConfigModel.objects.filter(strategy_id=strategy_id, item_id=candidate_item.pk)
+        if query_config_id is not None:
+            query_queryset = query_queryset.filter(id=query_config_id)
+        for candidate_query in query_queryset.order_by("id"):
+            route = (candidate_query.config or {}).get("intelligent_detect") or {}
+            if route.get("use_sdk") is True or candidate_algorithm.config.get("grey_to_bkfara") is True:
+                continue
+            item, detect_algorithm, rt_query_config_model = candidate_item, candidate_algorithm, candidate_query
+            break
+        if rt_query_config_model:
+            break
+    if not item or not detect_algorithm or not rt_query_config_model:
+        logger.info("strategy_id({}) has no legacy Flow item/query, skipped", strategy_id)
         return
 
     # 设置租户id
@@ -713,9 +726,7 @@ def access_aiops_by_strategy_id(strategy_id):
     plan_args = detect_algorithm.config.get("args")
 
     # 3. 获取查询配置，并更新算法接入状态为"已创建"
-    rt_query_config = QueryConfig.from_models(
-        list(QueryConfigModel.objects.filter(strategy_id=strategy_id, item_id=item.pk))
-    )[0]
+    rt_query_config = QueryConfig.from_models([rt_query_config_model])
     rt_query_config.intelligent_detect["status"] = AccessStatus.CREATED
     rt_query_config.save()
 
@@ -840,7 +851,9 @@ def access_aiops_by_strategy_id(strategy_id):
             retries += 1
             err_msg = f"create intelligent detect by strategy_id({strategy.id}) failed: {e}, retrying: {retries}/{AIOPS_ACCESS_MAX_RETRIES}"
             logger.exception(err_msg)
-            access_aiops_by_strategy_id.apply_async(args=(strategy_id,), countdown=AIOPS_ACCESS_RETRY_INTERVAL)
+            access_aiops_by_strategy_id.apply_async(
+                args=(strategy_id, item.pk, rt_query_config.id), countdown=AIOPS_ACCESS_RETRY_INTERVAL
+            )
             rt_query_config.intelligent_detect["status"] = AccessStatus.RUNNING
             rt_query_config.intelligent_detect["retries"] = retries
             rt_query_config.intelligent_detect["message"] = err_msg

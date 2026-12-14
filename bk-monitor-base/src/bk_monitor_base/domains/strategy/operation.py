@@ -110,6 +110,8 @@ def update_strategy_query_config(
     strategy_id: int,
     config: dict[str, Any] | None = None,
     *,
+    item_id: int | None = None,
+    query_config_id: int | None = None,
     alias: str | None = None,
     metric_id: str | None = None,
 ) -> dict[str, Any]:
@@ -138,7 +140,12 @@ def update_strategy_query_config(
         if not exists:
             raise StrategyNotExistError()
 
-        query_configs = list(QueryConfigModel.objects.filter(strategy_id=strategy_id))
+        query_queryset = QueryConfigModel.objects.filter(strategy_id=strategy_id)
+        if item_id is not None:
+            query_queryset = query_queryset.filter(item_id=item_id)
+        if query_config_id is not None:
+            query_queryset = query_queryset.filter(id=query_config_id)
+        query_configs = list(query_queryset)
         if not query_configs:
             logger.warning("update_strategy_query_config: no query config found, strategy_id=%s", strategy_id)
             return {"strategy_id": strategy_id, "updated_count": 0}
