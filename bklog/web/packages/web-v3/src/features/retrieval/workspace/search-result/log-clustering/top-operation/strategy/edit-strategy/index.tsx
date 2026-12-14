@@ -380,7 +380,7 @@ export default defineComponent({
               filterable
               onChange={(value: unknown) => (formData.value.user_groups = value)}
             >
-              {groupSelectList.value.map(item => (
+              {() => groupSelectList.value.map(item => (
                 <t-option
                   value={item.id}
                   label={String(item.name ?? item.id ?? '')}

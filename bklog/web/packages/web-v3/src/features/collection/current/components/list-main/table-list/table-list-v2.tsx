@@ -718,6 +718,7 @@ export default defineComponent({
         list: [{ label: t('全部'), value: '' }, ...data],
         confirmEvents: ['onChange'],
         popupProps: {
+          attach: 'body',
           overlayInnerClassName: 't-table__list-filter-input--sticky custom-filter-popup',
         },
       };
@@ -2658,7 +2659,7 @@ export default defineComponent({
                 }}
                 onChange={(value: string) => handleToolbarSortChange(sortConfig.value.sortBy || 'name', value)}
               >
-                {sortDirectionOptions.value.map(item => (
+                {() => sortDirectionOptions.value.map(item => (
                   <TOption
                     key={item.id}
                     value={item.id}

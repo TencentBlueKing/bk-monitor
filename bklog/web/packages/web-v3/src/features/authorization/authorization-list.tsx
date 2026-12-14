@@ -35,7 +35,7 @@ import { Component, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import BizMenuSelect from '@/shared/global/bk-space-choice/index';
-import { Checkbox, CheckboxGroup, Select, Option, Input, Popup, Skeleton, Table } from 'tdesign-vue-next';
+import { Checkbox, CheckboxGroup, Select, Input, Popup, Skeleton, Table } from 'tdesign-vue-next';
 import { SearchIcon, SettingIcon } from 'tdesign-icons-vue-next';
 import { allocateOverlayZIndex } from '@/shared/global/overlay/use-overlay-z-index';
 import type { CheckboxGroupValue, FilterValue, PageInfo, PrimaryTableCol, SortInfo, TableSort } from 'tdesign-vue-next';
@@ -1074,16 +1074,9 @@ export default class AuthorizationList extends tsc<object> {
                 <Select
                   class='member-input'
                   v-model={this.memberValue}
-                  searchable
-                >
-                  {this.bizCMDBRoleList.map(item => (
-                    <Option
-                      id={item}
-                      key={item}
-                      name={item}
-                    />
-                  ))}
-                </Select>
+                  filterable
+                  options={this.bizCMDBRoleList.map(item => ({ value: item, label: item }))}
+                />
                 <Button
                   class='member-btn'
                   {...({ title: 'primary' } satisfies import('vue').HTMLAttributes)}

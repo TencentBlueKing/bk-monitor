@@ -948,6 +948,7 @@ export default defineComponent({
           </div>
         );
       }
+      const hasObjectChildren = row.field_type === 'object' && (row.children?.length ?? 0) > 0;
       return (
         <div
           class={{
@@ -956,13 +957,13 @@ export default defineComponent({
             'participle-form-item': true,
           }}
         >
-          {row.field_type === 'object' && row.children?.length && !row.expand && (
+          {hasObjectChildren && !row.expand && (
             <span
               class='ext-btn rotate bklog-icon bklog-arrow-down-filled'
               onClick={() => expandObject(row, true)}
             />
           )}
-          {row.field_type === 'object' && row.children?.length && row.expand && (
+          {hasObjectChildren && row.expand && (
             <span
               class='ext-btn bklog-icon bklog-arrow-down-filled'
               onClick={() => expandObject(row, false)}
@@ -1126,7 +1127,7 @@ export default defineComponent({
                 emit('change', newList);
               }}
             >
-              {(globalsData.value.field_data_type || []).map((option: Object) => (
+              {() => (globalsData.value.field_data_type || []).map((option: Object) => (
                 <t-option
                   value={option.id}
                   key={option.id}

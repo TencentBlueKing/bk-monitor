@@ -508,7 +508,7 @@ export default defineComponent({
                     handleDataChange(updatedItem, ind);
                   }}
                 >
-                  {(globalsData.value?.data_encoding || []).map((option: { id: string; name: string }) => (
+                  {() => (globalsData.value?.data_encoding || []).map((option: { id: string; name: string }) => (
                     <t-option
                       value={option.id}
                       key={option.id}

@@ -455,7 +455,7 @@ export default defineComponent({
                           value={formData.target_snapshot_repository_name}
                           onChange={(val: string) => (formData.target_snapshot_repository_name = val)}
                         >
-                          {renderRepositoryOptions()}
+                          {renderRepositoryOptions}
                         </t-select>
                       </t-form-item>
 
@@ -488,7 +488,7 @@ export default defineComponent({
                           value={formData.snapshot_days}
                           onChange={(val: string) => (formData.snapshot_days = val)}
                         >
-                          {renderRetentionDaysOptions()}
+                          {renderRetentionDaysOptions}
                         </t-select>
                       </t-form-item>
 

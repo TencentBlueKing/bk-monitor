@@ -400,7 +400,7 @@ export default class LogFilter extends tsc<LogFilterProps> {
             v-model={row.op}
             clearable={false}
           >
-            {this.operatorShowSelectList.map(option => (
+            {() => this.operatorShowSelectList.map(option => (
               <t-option
                 value={option.id}
                 key={option.id}
@@ -461,7 +461,7 @@ export default class LogFilter extends tsc<LogFilterProps> {
                     v-model={this.separator}
                     clearable={false}
                   >
-                    {this.globalDataDelimiter.map((option: { id: any; name: any; }) => (
+                    {() => this.globalDataDelimiter.map((option: { id: any; name: any; }) => (
                       <t-option
                         value={option.id}
                         key={option.id}

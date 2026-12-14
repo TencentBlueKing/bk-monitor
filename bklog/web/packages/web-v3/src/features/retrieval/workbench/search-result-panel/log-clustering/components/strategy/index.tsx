@@ -494,7 +494,7 @@ export default class Strategy extends tsc<StrategyProps> {
               multiple
               filterable
             >
-              {this.groupSelectList.map(item => (
+              {() => this.groupSelectList.map(item => (
                 <t-option
                   value={item.id}
                   key={item.id}

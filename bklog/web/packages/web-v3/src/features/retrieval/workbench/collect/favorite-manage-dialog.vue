@@ -231,6 +231,7 @@ import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import {
   Dialog as TDialog,
+  MessagePlugin as TDesignMessage,
   Popup as TPopup,
   Form as TForm,
   FormItem as TFormItem,
@@ -573,6 +574,7 @@ const handleDelete = (row: FavoriteRecord) => {
         params: { favorite_id: row.id },
       });
       if (res.result) {
+        TDesignMessage('success', { content: $t('删除成功') });
         allGroupList.value = allGroupList.value.filter((item) => item.id !== row.id);
         selectFavoriteList.value = selectFavoriteList.value.filter((item) => item.id !== row.id);
         if (curClickRow.value?.id === row.id) {

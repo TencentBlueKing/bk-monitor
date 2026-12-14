@@ -569,16 +569,16 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
         return [...this.tableList, ...this.builtFields];
       },
       changeTableList() {
-        const currentTableList = this.builtFieldVisible ? this.tableAllList : this.tableList;
+        let currentTableList = this.builtFieldVisible ? this.tableAllList : this.tableList;
         if (this.keyword) {
           const query = this.keyword.toLowerCase();
-          return currentTableList.filter(
+          currentTableList = currentTableList.filter(
             item =>
               item.field_name.toLowerCase().includes(query) ||
               (item.query_alias?.toLowerCase().includes(query) ?? false),
           );
         }
-        return currentTableList;
+        return currentTableList.flatMap(row => (row.expand && row.children?.length ? [row, ...row.children] : [row]));
       },
       getParticipleWidth() {
         return useApplicationStore().isEnLanguage ? '65' : '50';
@@ -771,12 +771,9 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
       },
       getAllData() {
         const data = cloneReactiveData(this.tableAllList);
+        // 子行只在展示时展开，原始列表始终只包含父行。
         data.forEach(field => {
-          if (Object.prototype.hasOwnProperty.call(field, 'expand')) {
-            if (field.expand === false) {
-              data.push(...field.children);
-            }
-          }
+          if (field.children?.length) data.push(...field.children);
         });
         data.forEach(item => {
           if (Object.prototype.hasOwnProperty.call(item, 'fieldErr')) {
@@ -1031,17 +1028,6 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
       // },
       expandObject(row, show) {
         row.expand = show;
-        const index = this.changeTableList.findIndex(item => item.field_name === row.field_name);
-        if (show) {
-          if (index !== -1) {
-            this.changeTableList.splice(index + 1, 0, ...row.children);
-          }
-        } else {
-          if (index !== -1) {
-            const childrenCount = row.children.length;
-            this.changeTableList.splice(index + 1, childrenCount);
-          }
-        }
       },
       addObject() {
         const fieldsObjectData = cloneReactiveData(
@@ -1054,7 +1040,7 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
             if (builtField.field_type === 'object' && name === builtField.field_name?.split('.')[0]) {
               if (!Array.isArray(builtField.children)) {
                 builtField.children = [];
-                this.$set(builtField, 'expand', false);
+                builtField.expand = false;
               }
               builtField.children.push(item);
             }

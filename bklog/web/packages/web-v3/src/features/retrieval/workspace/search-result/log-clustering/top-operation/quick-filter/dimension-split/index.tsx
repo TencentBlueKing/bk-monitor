@@ -25,7 +25,7 @@
  */
 
 import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
-import { Alert as TAlert, Checkbox as TCheckbox, Button as TButton, Popup as TPopup } from 'tdesign-vue-next';
+import { Alert as TAlert, Button as TButton, Popup as TPopup } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { computed, defineComponent, onMounted, ref } from 'vue';
@@ -208,19 +208,12 @@ export default defineComponent({
                       dimension.value = val;
                     }}
                   >
-                    {dimensionList.value.map((option: { id: string; name: any; }) => (
+                    {() => dimensionList.value.map((option: { id: string; name: any; }) => (
                       <t-option
                         value={option.id}
                         key={option.id}
                         label={String(option.name ?? option.id ?? '')}
-                      >
-                        <TCheckbox
-                          checked={dimension.value.includes(option.id)}
-                          title={option.name}
-                        >
-                          {option.name}
-                        </TCheckbox>
-                      </t-option>
+                      />
                     ))}
                   </t-select>
                 </div>

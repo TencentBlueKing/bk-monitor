@@ -666,7 +666,7 @@ export default defineComponent({
                             handleChangeCluster(val);
                           }}
                         >
-                          {renderEsClusterOptions()}
+                          {renderEsClusterOptions}
                         </t-select>
                         {/* 显示ES集群来源 */}
                         {esClusterSource.value && (

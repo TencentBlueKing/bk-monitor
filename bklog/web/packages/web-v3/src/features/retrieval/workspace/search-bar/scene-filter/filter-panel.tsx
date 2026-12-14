@@ -958,6 +958,7 @@ export default defineComponent({
               <div class='field-input-placeholder' />
               <t-select
                 value={getSelectValue(field)}
+                options={options.map(opt => ({ value: opt.id, label: String(opt.name ?? opt.id ?? '') }))}
                 placeholder={field.placeholder || t('请选择')}
                 multiple={field.multiple}
                 clearable={true}
@@ -979,15 +980,7 @@ export default defineComponent({
                     deactivateField(field.key);
                   }
                 }}
-              >
-                {options.map(opt => (
-                  <t-option
-                    value={opt.id}
-                    label={String(opt.name ?? opt.id ?? '')}
-                    key={opt.id}
-                  />
-                ))}
-              </t-select>
+              />
             </div>
           </div>
         );

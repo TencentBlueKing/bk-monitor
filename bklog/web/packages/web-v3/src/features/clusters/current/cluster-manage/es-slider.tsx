@@ -1120,7 +1120,7 @@ export default defineComponent({
                                 handleChangeSource(String(val));
                               }}
                             >
-                              {(globalsData.value.es_source_type || []).map((option: any) => (
+                              {() => (globalsData.value.es_source_type || []).map((option: any) => (
                                 <TOption value={option.id} key={option.id} label={option.name} />
                               ))}
                             </TSelect>
