@@ -18,7 +18,7 @@ import yaml
 from rest_framework.exceptions import ValidationError
 from schema import SchemaError
 
-from bk_dataview.api import get_or_create_org
+from bk_dataview.api import get_or_create_org, get_or_create_user, sync_user_role
 from bkmonitor.action.serializers import (
     ActionConfigDetailSlz,
     BatchSaveAssignRulesSlz,
@@ -51,6 +51,7 @@ from bkmonitor.models import (
 )
 from bkmonitor.strategy.new_strategy import Strategy
 from bkmonitor.utils.dict import nested_update
+from bkmonitor.utils.user import get_user_display_name
 from constants.action import ActionPluginType
 from core.drf_resource import api
 
@@ -351,11 +352,20 @@ def convert_rules(
     return records
 
 
-def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]):
+def sync_grafana_dashboards(
+    bk_biz_id: int, dashboards: dict[str, dict], dashboard_operator: tuple[str, str] | None = None
+):
     """
     同步Grafana仪表盘配置
     """
     org_id = get_or_create_org(bk_biz_id)["id"]
+    # 用户可能从未打开过 Grafana，先按已授权的业务角色同步组织成员。
+    username = "admin"
+    if dashboard_operator:
+        username, role = dashboard_operator
+        user = get_or_create_user(username, display_name=get_user_display_name(username))
+        sync_user_role(org_id, user["id"], role)
+
     folders = api.grafana.search_folder_or_dashboard(type="dash-folder", org_id=org_id)["data"]
     folder_names_to_ids = {folder["title"].replace("/", "-"): folder["id"] for folder in folders}
 
@@ -390,7 +400,7 @@ def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]):
         elif folder in folder_names_to_ids:
             folder_id = folder_names_to_ids[folder]
         else:
-            result = api.grafana.create_folder(org_id=org_id, title=folder)
+            result = api.grafana.create_folder(org_id=org_id, title=folder, username=username)
             if not result["result"]:
                 raise ValueError(f"create folder{folder} failed, {result['message']}")
             folder_id = result["data"]["id"]
@@ -413,9 +423,11 @@ def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]):
             inputs.append({"name": input_field["name"], **datasource})
 
         dashboard.pop("id", None)
-        api.grafana.import_dashboard(
-            dashboard=dashboard, org_id=org_id, inputs=inputs, overwrite=True, folderId=folder_id
+        result = api.grafana.import_dashboard(
+            dashboard=dashboard, org_id=org_id, inputs=inputs, overwrite=True, folderId=folder_id, username=username
         )
+        if not result["result"]:
+            raise ValueError(f"import dashboard {path} failed, {result['message']}")
 
 
 def convert_assign_groups(
@@ -582,7 +594,14 @@ def save_notice_and_action_records(records, app: str) -> None:
         )
 
 
-def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwrite: bool = False, incremental=False):
+def import_code_config(
+    bk_biz_id: int,
+    app: str,
+    configs: dict[str, str],
+    overwrite: bool = False,
+    incremental=False,
+    dashboard_operator: tuple[str, str] | None = None,
+):
     # 配置分类
     rule_configs = {}
     rule_snippets = {}
@@ -822,4 +841,4 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
         ).exclude(id__in=saved_action_ids).update(app="", snippet="", hash="", path="")
 
     if dashboards:
-        sync_grafana_dashboards(bk_biz_id, dashboards)
+        sync_grafana_dashboards(bk_biz_id, dashboards, dashboard_operator)

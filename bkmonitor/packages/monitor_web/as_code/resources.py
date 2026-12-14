@@ -90,6 +90,7 @@ class ImportConfigResource(Resource):
             configs=params["configs"],
             overwrite=params["overwrite"],
             incremental=params["incremental"],
+            dashboard_operator=params.get("dashboard_operator"),
         )
 
         try:
