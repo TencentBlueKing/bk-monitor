@@ -18,6 +18,10 @@ from django.http import HttpRequest
 from jsonschema import Draft7Validator, Draft202012Validator, ValidationError as JsonSchemaValidationError
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from ai_agent.services.agent_timing import DIRECTORY_TOOLS, TIMING_TOOLS, project_timing
+from ai_agent.services.metric_series import normalize_metric_series
+from ai_agent.services.query_summary import compact_query_result, enrich_strategy_result
+from ai_agent.services.trace_summary import annotate_trace_result, trace_detail_summary
 from bkmonitor.utils.local import local
 from bkmonitor.utils.request import get_request, set_request
 from constants.common import DEFAULT_TENANT_ID
@@ -82,59 +86,20 @@ def _result_rows(result: Any):
     if isinstance(data, list):
         return data, lambda rows: {**result, "data": rows}
     if isinstance(data, dict):
+        # 策略列表还包含通知组、标签等筛选项，不能把这些目录当作策略行。
+        primary = {
+            "search_alarm_strategies": "strategy_config_list",
+            "get_index_set_fields": "fields",
+            "get_trace_detail": "trace_data",
+            "search_spans": "data",
+        }.get(result.get("tool_name"))
+        if primary and isinstance(data.get(primary), list):
+            return data[primary], lambda rows: {**result, "data": {**data, primary: rows}}
         lists = [(key, value) for key, value in data.items() if isinstance(value, list) and value]
         if lists:
             key = max(lists, key=lambda item: _json_size(item[1]))[0]
             return data[key], lambda rows: {**result, "data": {**data, key: rows}}
     return None, None
-
-
-def _trace_detail_summary(data: dict) -> dict | None:
-    rows = data.get("trace_data")
-    if not isinstance(rows, list) or not rows:
-        return None
-    spans = [row for row in rows if isinstance(row, dict)]
-    if not spans:
-        return None
-    span_ids = {row["span_id"] for row in spans if isinstance(row.get("span_id"), str) and row["span_id"]}
-    children = [
-        row
-        for row in spans
-        if isinstance(row.get("parent_span_id"), str)
-        and row["parent_span_id"] in span_ids
-        and type(row.get("elapsed_time")) in (int, float)
-        and row["elapsed_time"] >= 0
-    ]
-    slowest = sorted(children, key=lambda row: row["elapsed_time"], reverse=True)[:8]
-
-    def sample(row):
-        resource = row.get("resource")
-        status = row.get("status")
-        fields = {
-            "spanId": row.get("span_id"),
-            "traceId": row.get("trace_id"),
-            "serviceName": resource.get("service.name") if isinstance(resource, dict) else None,
-            "spanName": row.get("span_name"),
-            "start_time": row.get("start_time"),
-            "duration_us": row.get("elapsed_time"),
-            "status_code": status.get("code") if isinstance(status, dict) else None,
-        }
-        return {
-            key: value[:160] if isinstance(value, str) else value
-            for key, value in fields.items()
-            if type(value) in (str, float, int)
-        }
-
-    # 仅显式无父节点的 Span 可作为入口候选。缺失父 Span 可能是采样造成的。
-    roots = [row for row in spans if row.get("parent_span_id") in ("", "0000000000000000")]
-    errors = [row for row in spans if isinstance(row.get("status"), dict) and row["status"].get("code") in (2, "2")]
-    return {
-        "span_count": len(spans),
-        "error_count": len(errors),
-        "root_samples": [sample(row) for row in roots[:3]],
-        "error_samples": [sample(row) for row in errors[:5]],
-        "slowest_children": [sample(row) for row in slowest],
-    }
 
 
 def _dashboard_rows(folders):
@@ -284,6 +249,10 @@ INLINE_OBSERVABILITY_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "tool_name": {"type": "string", "maxLength": 128},
                 "tool_args": {"type": "object"},
                 "time_range": TIME_RANGE_SCHEMA,
+                "timing_only": {
+                    "type": "boolean",
+                    "description": "仅查 Agent 耗时时用于 APM 应用、服务、问答列表和执行线，精简目录并省略消息正文。",
+                },
                 "row_keyword": {
                     "type": "string",
                     "minLength": 1,
@@ -435,15 +404,14 @@ class InlineObservabilitySession:
         self.user_ctx = user_ctx
         self.biz_id_int = _parse_strict_biz_id(bk_biz_id)
         self.biz_id = str(self.biz_id_int)
-        self.time_anchor = time_anchor
+        # 每轮创建独立会话。固定相对时间的终点，让关键词查询、结构化过滤和聚类可比较。
+        self.time_anchor = time_anchor or datetime.now(timezone.utc)
         self.followup_context = followup_context or {}
         self._lock = threading.RLock()
         self._unavailable_tools: dict[str, str] = {}
+        self._timing_directories: dict[tuple, list] = {}
         self._direct_alert_id = direct_alert_id
         self._authorized_graph = None
-
-    def _now(self) -> datetime:
-        return self.time_anchor or datetime.now(timezone.utc)
 
     def _time_values(
         self,
@@ -458,7 +426,7 @@ class InlineObservabilitySession:
             )
         try:
             if "lookback" in time_range:
-                end = self._now()
+                end = self.time_anchor
                 seconds = (
                     int(time_range["lookback"])
                     * {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400}[time_range["unit"]]
@@ -675,7 +643,9 @@ class InlineObservabilitySession:
                 "next_step": "请用户按 apply_url 申请权限后重试" if missing else "",
             }
 
-    def _apply_row_keyword_and_cap(self, result: dict[str, Any], row_keyword: str | None) -> dict[str, Any]:
+    def _apply_row_keyword_and_cap(
+        self, result: dict[str, Any], row_keyword: str | None, *, app_name: str = ""
+    ) -> dict[str, Any]:
         if row_keyword:
             rows, rebuild = _result_rows(result)
             if rows is None:
@@ -693,13 +663,20 @@ class InlineObservabilitySession:
                     "upstream_rows": len(rows),
                 },
             }
+        # 限定在已授权且匹配的行内统计，避免摘要包含被过滤掉的 Span。
+        if result.get("status", "success") == "success" and result.get("tool_name") in {
+            "get_trace_detail",
+            "search_spans",
+            "get_span_detail",
+        }:
+            result = {
+                **result,
+                "data": annotate_trace_result(result["tool_name"], result.get("data"), app_name=app_name),
+            }
         if _json_size(result) <= MAX_RESPONSE_BYTES:
             return result
-        data = result.get("data")
-        if result.get("tool_name") == "get_trace_detail" and isinstance(data, dict) and data.get("trace_summary"):
-            summary = {**result, "data": {"trace_summary": data["trace_summary"]}, "truncated": True}
-            if _json_size(summary) <= MAX_RESPONSE_BYTES:
-                return summary
+        if view := compact_query_result(result, lambda candidate: _json_size(candidate) <= MAX_RESPONSE_BYTES):
+            return view
         rows, rebuild = _result_rows(result)
         if rows is None:
             raise InlineObservabilityError(
@@ -729,6 +706,28 @@ class InlineObservabilitySession:
                 ),
             },
         }
+
+    def _query_timing(self, tool_name: str, values: dict, state: dict):
+        # 每次都先完成当前用户、资源及权限校验。只在同一轮复用小目录，按权限来源隔离。
+        key = None
+        if tool_name in DIRECTORY_TOOLS:
+            key = (
+                tool_name,
+                state["authorization_source"],
+                state["matched_action_id"],
+                json.dumps(values, sort_keys=True),
+            )
+            if key in self._timing_directories:
+                return deepcopy(self._timing_directories[key])
+
+        raw = dispatch_tool(tool_name, dict(values))
+        try:
+            data = project_timing(tool_name, raw)
+        except ValueError as exc:
+            raise InlineObservabilityError("invalid_timing_result", "未取得有效的 Agent 耗时数据。") from exc
+        if key and data and len(self._timing_directories) < 8 and _json_size(data) <= MAX_RESPONSE_BYTES:
+            self._timing_directories[key] = deepcopy(data)
+        return data
 
     def execute_tool(self, args: dict[str, Any]) -> dict[str, Any]:
         # 只有标准趋势追问的宿主能绑定原图。沿用指标范围查询的目录、参数、时间及权限检查，
@@ -839,6 +838,15 @@ class InlineObservabilitySession:
                 f"工具 {tool_name} 不接收时间窗口参数，请去掉 time_range 后重试。",
             )
 
+        timing_only = args.get("timing_only", False)
+        if timing_only:
+            if tool_name not in TIMING_TOOLS:
+                raise InlineObservabilityError("unsupported_timing_query", "此工具不支持 timing_only，请移除该参数。")
+            if tool_name not in DIRECTORY_TOOLS and values.setdefault("group_field", "trace_id") != "trace_id":
+                raise InlineObservabilityError("unsupported_timing_query", "耗时统计请按 trace_id 查询单轮执行线。")
+            if tool_name == "llm_mcp_search_flows":
+                values["include_input_output"] = False
+
         # Validate tool_args against Draft7 JSON Schema
         normalize_biz_id_arg(values)
         schema_errors = sorted(
@@ -884,6 +892,9 @@ class InlineObservabilitySession:
             scoped_request.mcp_permission_action = state["matched_action_id"]
             if tool.native_permission:
                 scoped_request.native_mcp_tool = tool.name
+            if tool_name == "get_trace_detail" and not args.get("row_keyword"):
+                # 仅本次进程内查询可在 MCP 超限时改为同一批 Span 的摘要，不能跳过本地行过滤。
+                scoped_request.inline_trace_summary = trace_detail_summary
             if graph:
                 data = _read_alert_graph(
                     alert_id=self._direct_alert_id,
@@ -892,6 +903,8 @@ class InlineObservabilitySession:
                     end_time=int(values["end_time"]),
                 )
                 tool_name = "alert_graph_query"
+            elif timing_only:
+                data = self._query_timing(tool_name, values, state)
             else:
                 data = dispatch_tool(tool_name, dict(values))
 
@@ -901,17 +914,15 @@ class InlineObservabilitySession:
             data = project_spans(data)
         if tool_name == "get_dashboard_tree_list" and isinstance(data, list):
             data = _dashboard_rows(data)
-        if tool_name == "get_trace_detail" and isinstance(data, dict):
-            if trace_summary := _trace_detail_summary(data):
-                trace_summary["app_name"] = values.get("app_name", "")
-                data = {**data, "trace_summary": trace_summary}
-
         raw_result: dict[str, Any] = {
             "status": "success",
             "tool_name": tool_name,
             "data": data,
             "meta": {"truncated": False},
         }
+        if tool_name == "get_trace_detail" and isinstance(data, dict) and data.get("summary_only") is True:
+            raw_result["truncated"] = True
+            raw_result["data"] = {"trace_summary": {**data["trace_summary"], "app_name": values.get("app_name", "")}}
         if isinstance(data, dict) and data.get("is_partial") is True:
             raw_result["status"] = "partial_result"
             reasons = data.get("partial_reasons")
@@ -925,10 +936,29 @@ class InlineObservabilitySession:
                         if isinstance(scope, str)
                     }
                 )
-        bounded = self._apply_row_keyword_and_cap(raw_result, args.get("row_keyword"))
+        elif tool_name == "execute_range_query":
+            raw_result["data"] = normalize_metric_series(data)
+        raw_result = enrich_strategy_result(raw_result, values)
+        bounded = self._apply_row_keyword_and_cap(
+            raw_result, args.get("row_keyword"), app_name=values.get("app_name", "")
+        )
 
         facts: dict[str, Any] = {}
+        if timing_only and tool_name not in DIRECTORY_TOOLS:
+            facts["timing_scope"] = (
+                "elapsed_time 单位为微秒。has_output 仅表示有输出预览。span_timing 只统计返回的节点，"
+                "sum_us 仅含 timed_count 个有耗时的节点，可能并行或嵌套，不能相加当作整轮耗时。"
+            )
         final_data = bounded.get("data")
+        if tool_name == "get_index_set_fields" and isinstance(data, dict) and isinstance(data.get("config"), list):
+            for item in data["config"]:
+                if (
+                    isinstance(item, dict)
+                    and item.get("name") == "clustering_config"
+                    and type(item.get("is_active")) is bool
+                ):
+                    facts["clustering_enabled"] = item["is_active"]
+                    break
         if tool_name == "get_alert_info" and bounded["status"] == "success" and not bounded.get("host_truncation"):
             from ai_agent.services.alert_metric_query import alert_metric_query
 
@@ -1070,6 +1100,21 @@ def _format_inline_error(error: Exception, tool_name: str) -> dict[str, Any]:
             payload["expected_input"] = error.expected_input
         return payload
     if isinstance(error, ValidationError):
+        if isinstance(error.detail, dict) and error.detail.get("reason") == "result_too_large":
+            if tool_name == "get_trace_detail":
+                return {
+                    "error": "result_too_large",
+                    "isError": True,
+                    "tool_name": tool_name,
+                    "message": "未取得整条 Trace。按 trace_id 用 search_spans 查询样本，不能据此推断整条链的状态或根因。",
+                }
+            return {
+                "error": "result_too_large",
+                "isError": True,
+                "tool_name": tool_name,
+                "message": "上游结果超过返回上限，未收到数据。优先按对象或字段过滤，不要原样重试。"
+                "若只能查询更短的时段，必须列明实际窗口，不能推断原时段的整体结果。",
+            }
         return {
             "error": "validation_error",
             "isError": True,
@@ -1077,6 +1122,16 @@ def _format_inline_error(error: Exception, tool_name: str) -> dict[str, Any]:
             "message": str(error.detail) if hasattr(error, "detail") else str(error),
             "hint": "请检查参数是否符合工具 Schema 要求后修正重试一次。",
         }
+    # 日志平台已明确返回聚类未开放或配置不存在。不要回显原异常中的请求详情。
+    if tool_name == "search_log_clustering_pattern":
+        response = getattr(error, "data", None)
+        if isinstance(response, dict) and str(response.get("code")) in {"36102001", "36102005"}:
+            return {
+                "error": "log_clustering_unavailable",
+                "isError": True,
+                "tool_name": tool_name,
+                "message": "该索引的聚类未开放或未配置。不要重试聚类，按原条件查询日志并标明仅按样本归纳。",
+            }
     logger.warning(
         "Inline observability tool [%s] failed (%s)",
         tool_name,

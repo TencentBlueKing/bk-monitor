@@ -61,21 +61,30 @@ def test_apply_to_namespace(mocker, settings, source, multi_tenant):
     metadata = {"namespace": "shared", "name": name, "labels": {"bk_biz_id": "2"}}
     if multi_tenant:
         metadata["tenant"] = source.bk_tenant_id
+    expected_spec = {
+        **spec,
+        "bizId": 591,
+        "alias": source.data_name,
+        "description": f"来源于监控平台的 DataID {source.bk_data_id}",
+    }
     apply.assert_called_with(
-        config=[{"kind": "DataId", "metadata": metadata, "spec": {**spec, "bizId": 591}}],
+        config=[{"kind": "DataId", "metadata": metadata, "spec": expected_spec}],
         bk_tenant_id=source.bk_tenant_id,
     )
     assert spec["bizId"] == 2
+    assert spec["alias"] == "原日志源"
     assert list(records.filter(namespace="shared").values_list("name", "bk_biz_id")) == [(name, 591)]
     assert records.get(namespace="bklog", name=name).bk_biz_id == 2
 
 
 @pytest.mark.django_db(databases="__all__")
 @pytest.mark.parametrize(
-    ("biz_field", "annotations", "expected_topic"),
-    [("bkBizId", {"topic": "original_topic"}, "original_topic"), ("bk_biz_id", {}, "existing_metric2")],
+    ("biz_field", "annotations", "expected_topic", "description"),
+    [("bkBizId", {"topic": "original_topic"}, "original_topic", "共享描述"), ("bk_biz_id", {}, "existing_metric2", "")],
 )
-def test_share_allocated_data_id_without_explicit_business(mocker, source, biz_field, annotations, expected_topic):
+def test_share_allocated_data_id_without_explicit_business(
+    mocker, source, biz_field, annotations, expected_topic, description
+):
     name = "existing_metric"
     models.DataIdConfig.objects.create(
         bk_tenant_id=source.bk_tenant_id, bk_data_id=source.bk_data_id, namespace="bkmonitor", name=name, bk_biz_id=2
@@ -92,10 +101,12 @@ def test_share_allocated_data_id_without_explicit_business(mocker, source, biz_f
         ],
     )
     apply = mocker.patch("metadata.models.data_source.api.bkdata.apply_data_link")
-    source.apply_to_namespace("shared")
+    source.apply_to_namespace("shared", alias="共享别名", description=description)
     project.assert_called_once_with(bk_tenant_id=source.bk_tenant_id, name="shared")
     spec = apply.call_args.kwargs["config"][0]["spec"]
     assert spec["bizId"] == 591
+    assert spec["alias"] == "共享别名"
+    assert spec["description"] == description
     assert spec["predefined"]["dataId"] == source.bk_data_id
     assert spec["predefined"]["topic"] == expected_topic
     assert spec["predefined"]["channel"] == channel
@@ -119,16 +130,26 @@ def test_get_namespace_url(settings, multi_tenant, tenant):
 def test_resource_tenant_scope(mocker, source):
     get = mocker.patch.object(models.DataSource.objects, "get", return_value=source)
     apply = mocker.patch.object(source, "apply_to_namespace", return_value={"name": "bkm_did_960001_src"})
-    params = dict(bk_tenant_id="system", bk_data_id=960001, target_namespace="shared", bk_biz_id=591)
+    params = dict(
+        bk_tenant_id="system",
+        bk_data_id=960001,
+        target_namespace="shared",
+        bk_biz_id=591,
+        alias="共享别名",
+        description="共享描述",
+    )
     assert ApplyDataSourceResource().perform_request(params) == {"name": "bkm_did_960001_src"}
     get.assert_called_once_with(bk_tenant_id="system", bk_data_id=960001)
-    apply.assert_called_once_with(target_namespace="shared", bk_biz_id=591)
+    apply.assert_called_once_with(target_namespace="shared", bk_biz_id=591, alias="共享别名", description="共享描述")
     get.side_effect = models.DataSource.DoesNotExist
     with pytest.raises(ValueError, match="数据源不存在"):
         ApplyDataSourceResource().perform_request(params)
 
 
-@pytest.mark.parametrize("optional", [{}, {"bk_biz_id": 591}])
+@pytest.mark.parametrize(
+    "optional",
+    [{}, {"bk_biz_id": 591}, {"alias": "别名"}, {"description": ""}, {"alias": "名" * 100, "description": "述" * 256}],
+)
 def test_resource_parameters_without_source(mocker, optional):
     mocker.patch("bkmonitor.utils.serializers.get_request_tenant_id", return_value="system")
     serializer = ApplyDataSourceResource.RequestSerializer(
@@ -138,6 +159,16 @@ def test_resource_parameters_without_source(mocker, optional):
     assert serializer.validated_data == dict(
         bk_tenant_id="system", bk_data_id=960001, target_namespace="shared", **optional
     )
+
+
+@pytest.mark.parametrize(("field", "value"), [("alias", "a"), ("alias", "a" * 101), ("description", "d" * 257)])
+def test_reject_invalid_display_length(mocker, field, value):
+    mocker.patch("bkmonitor.utils.serializers.get_request_tenant_id", return_value="system")
+    serializer = ApplyDataSourceResource.RequestSerializer(
+        data={"bk_data_id": 960001, "target_namespace": "shared", field: value}
+    )
+    assert not serializer.is_valid()
+    assert field in serializer.errors
 
 
 @pytest.mark.parametrize("namespace", ["bkmonitor", "bklog", " bkmonitor ", " bklog "])

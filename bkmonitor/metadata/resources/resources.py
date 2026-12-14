@@ -669,6 +669,8 @@ class ApplyDataSourceResource(Resource):
         bk_data_id = serializers.IntegerField(required=True, min_value=1, label="数据源ID")
         target_namespace = serializers.CharField(required=True, max_length=64, label="目标命名空间")
         bk_biz_id = serializers.IntegerField(required=False, min_value=1, label="目标项目所属业务ID")
+        alias = serializers.CharField(required=False, min_length=2, max_length=100, label="目标数据源别名")
+        description = serializers.CharField(required=False, allow_blank=True, max_length=256, label="目标数据源描述")
 
         def validate_target_namespace(self, value):
             if value in _MANAGED_DATA_SOURCE_NAMESPACES:
@@ -683,7 +685,10 @@ class ApplyDataSourceResource(Resource):
         except models.DataSource.DoesNotExist:
             raise ValueError(_("数据源不存在，请确认后重试"))
         return data_source.apply_to_namespace(
-            target_namespace=request_data["target_namespace"], bk_biz_id=request_data.get("bk_biz_id")
+            target_namespace=request_data["target_namespace"],
+            bk_biz_id=request_data.get("bk_biz_id"),
+            alias=request_data.get("alias"),
+            description=request_data.get("description"),
         )
 
 
@@ -3647,6 +3652,7 @@ class SyncBkBaseRtMetaByBizIdResource(Resource):
     """
 
     class RequestSerializer(PageSerializer):
+        bk_tenant_id = TenantIdField(label="租户ID", allow_blank=True)
         bk_biz_id = serializers.CharField(label="业务ID")
 
     def perform_request(self, validated_request_data):
@@ -3655,8 +3661,18 @@ class SyncBkBaseRtMetaByBizIdResource(Resource):
         # 同步指定存储类型的数据
         storages = settings.SYNC_BKBASE_META_SUPPORTED_STORAGE_TYPES
         logger.info("SyncBkBaseRtMetaByBizIdResource: start sync bkbase meta for biz_id->[%s]", bk_biz_id)
-        bkbase_rt_meta_list = api.bkdata.bulk_list_result_table(bk_biz_id=[bk_biz_id], storages=storages)
-        sync_bkbase_result_table_meta(round_iter=0, bkbase_rt_meta_list=bkbase_rt_meta_list, biz_id_list=[bk_biz_id])
+        tenant = DEFAULT_TENANT_ID
+        if settings.ENABLE_BKBASE_RESULT_TABLE_V4:
+            tenant = (
+                validated_request_data.get("bk_tenant_id")
+                or models.Space.objects.get(space_type_id=SpaceTypes.BKCC.value, space_id=bk_biz_id).bk_tenant_id
+            )
+        bkbase_rt_meta_list = api.bkdata.bulk_list_result_table(
+            bk_tenant_id=tenant, bk_biz_id=[bk_biz_id], storages=storages
+        )
+        sync_bkbase_result_table_meta(
+            round_iter=0, bkbase_rt_meta_list=bkbase_rt_meta_list, biz_id_list=[bk_biz_id], bk_tenant_id=tenant
+        )
         logger.info("SyncBkBaseRtMetaByBizIdResource: end sync bkbase meta for biz_id->[%s]", bk_biz_id)
 
 

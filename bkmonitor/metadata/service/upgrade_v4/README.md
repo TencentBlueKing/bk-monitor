@@ -1,12 +1,41 @@
-# 单租户 V4 升级散件
+# 单租户 V4 升级工具
 
-用于 3.9.x 单租户原地升级。只提供检查、注册、分场景建链、路由发布和显式收尾函数，第四步支持按基线跨场景批量迁移，不自动串联前置准备、验收与收尾，也没有定时迁移入口。数据迁移指链路及元数据接入，不搬迁历史样本，不转换 Grafana/策略，也不创建旧查询别名。
+**运维人员和业务验收人员请先看[升级操作手册](RUNBOOK.md)。** 按手册使用 `python manage.py upgrade_v4` 即可，无需调用下面的 Python 函数。
 
-配套分步命令：`python manage.py upgrade_v4 <step>`，详见 [执行手册](RUNBOOK.md)。建链命令默认不查 status、不刷路由，分别通过 `--check-status`、`--route-refresh` 显式选择；原 Python 函数默认行为保持不变。
+本文供开发和排障使用。工具面向 3.9.x 单租户原地升级，逐步替换 Transfer，指标切到 VM，事件和普通 APM Trace 沿用原 ES。不搬迁历史样本，不创建旧查询别名，不改写 Grafana 或策略。
 
-前三步按顺序单独执行：`check`（基础配置、BKBase 查询及 unify-query 连通性）→ `prepare-storage`（Kafka/ES 注册及默认 VM 检查）→ `inventory`（迁移前盘点）。存储准备默认有限等待就绪，支持 `--skip-status` 与独立 `storage-status`；不自动进入建链。
+## 命令与报告
 
-第四步按场景使用 `migrate --scenes ... --from-inventory ... --output ...`，全量须显式 `--all`，独立 `verify` 检查组件、Kafka，并通过 unify-query 验证目标输出及查询路由。两者均支持 DataID、业务、场景筛选；迁移默认 VM 可通过 `--vm-cluster-name` 覆盖。详见手册第六节。
+常规顺序为 `check` → `prepare-storage` → `inventory --capture-baseline` → `migrate`。之后按需检查状态、刷新路由、验收和显式收尾。命令不会串跑，也不会根据历史成功记录自动跳过。
+
+| 入口 | 选择范围与默认行为 |
+| --- | --- |
+| `check` | 检查运行依赖、基本配置、BKBase V4 和 unify-query。可用 `--all` 或指定 `--storage-cluster-ids`、`--data-ids` 追加注册与来源检查 |
+| `prepare-storage`、`storage-status` | 所有被引用的 Kafka/ES 和默认 VM。前者可写入配置，后者只读。单次 HTTP 请求的超时仍由 API 客户端控制 |
+| `register-kafka`、`register-clusters` | 单独排障用。前者向 GSE 注册 Kafka，后者向 BKBase 注册集群。都要求 `--storage-cluster-ids`，后者可指定 `--namespaces` |
+| `inventory` | `--scene` 按主场景筛选，可与 `--data-ids`、`--biz-ids` 组合。基线采集可用 `--skip-kafka`、`--skip-output`、`--window`、`--workers` |
+| `migrate` | 要求 `--from-inventory` 和 `--output`。明确指定筛选条件或 `--all`，执行时重读来源。按需选择 VM，支持 `--check-status` 和 `--route-refresh` |
+| `prepare` | 不经基线直接处理一个场景，适合定向排障。与 `migrate` 一样，默认不查状态、不刷新路由。`--check-status` 只查一次 |
+| `status`、`sync-metrics`、`routes` | `--from-report` 可读多份 `prepare` 或 `migrate` 报告，仅取成功且未跳过项。前两者按 `target_data_ids` 或原编号选取，后者按表和空间去重 |
+| `verify` | 要求 `--from-inventory`。可按范围检查，也可以加一份 `--from-migration` 限定成功目标和查询起点，仅接受 `migrate` 报告 |
+| `finalize` | 只接受显式 `--data-ids`，默认查组件状态，不刷新路由。仅在已独立核验时考虑 `--skip-status-check`，本地检查仍生效 |
+
+### 直接使用 prepare
+
+`prepare <scene>` 的 `--all` 仅作用于当前场景，不能和范围参数混用。以下 VM 参数指 `--vm-cluster-name`。普通 APM Trace 使用 `migrate --scenes apm`。
+
+| 场景 | 可选范围 | 需要 VM 参数 |
+| --- | --- | --- |
+| `host`、`system-event` | 固定共享 DataID，无需范围参数 | 仅主机指标需要 |
+| `system-process`、`plugin` | `--data-ids` 或 `--all` | 是 |
+| `custom-metric`、`custom-event` | `--data-ids`、`--biz-ids` 或 `--all` | 仅指标需要 |
+| `custom-format` | `--table-ids` 或 `--all` | 否，沿用清洗配置 |
+| `container` | `--bcs-cluster-ids`、`--biz-ids` 或 `--all`，可指定 `--kind metrics/events/both` | 包含指标时需要 |
+| `uptimecheck` | `--task-ids`、`--biz-ids` 或 `--all` | 是 |
+| `builtin-metric` | 只接受明确的 `--data-ids` | 是 |
+| `legacy-component` | `--data-ids` 或 `--all`，执行停用并清理旧配置 | 否 |
+
+系统内置场景可用 `--data-bk-biz-id` 指定计算平台业务。空对象、错误范围或无适用目标的路由刷新会报错。刷新失败时优先重试 `routes`，可以显式指定 `--table-ids` 或 `--spaces`（格式为 `type__id`）。`--no-publish` 透传 `is_publish=False`，BMW 模式仍遵循原发布逻辑。
 
 ## 调用约定
 
@@ -31,7 +60,7 @@
 | `inventory()` | 按来源合并使用方的迁移前盘点；支持场景/DataID，明确日志跳过 |
 | `check_settings()` | 只读返回单租户、V4 开关和默认计算平台业务 |
 | `check_cluster_registration(cluster_ids=None)` | 从 BKBase 查询选中集群实际注册状态；Kafka 检查 `bkmonitor`、`bklog`，同 kind/namespace 只查询一次；不会读取或返回集群凭据 |
-| `check_data_sources(data_ids=None)` | 只读列出 ETL、启用状态、归属、Kafka 和 Topic；缺失 Topic 等异常向调用者抛出 |
+| `check_data_sources(data_ids=None)` | 只读列出 ETL、启用状态、归属、Kafka 和 Topic；缺失 KafkaTopicInfo 时返回 `topic_config_missing=True` |
 | `register_kafka_to_gse(cluster_ids)` | 显式注册选定 Kafka 到 GSE；不串联 BKBase 注册 |
 | `register_clusters(cluster_ids, namespaces=None)` | 将选定集群重复 apply 到 BKBase；不改变默认集群；可选择 namespace，空列表不执行 |
 | `check_data_link(data_id)` | 查询已登记 DataId 和该 DataID 下各链路组件的远端状态；不等待、不做数据验收或收尾 |
@@ -57,6 +86,7 @@ upgrade.register_clusters(cluster_ids=[1], namespaces=["bkmonitor", "bklog"])
 | `migrate_system_events()` | settings 指定的系统事件 DataID，使用原 ES 集群和表 |
 | `migrate_plugins(data_ids=None, vm_cluster_name=...)` | `bk_exporter` / `bk_standard` 普通插件；支持默认表和旧多表字段准备；复用原命令字段整理，不执行其兼容别名、路由和清理流程 |
 | `prepare_plugin(data_id, vm_cluster_name=...)` | 仅准备默认表/TimeSeriesGroup/指标维度，返回准备上下文；不申请 Databus |
+| `sync_metric_metadata(data_ids, ...)` | 同步已接 VM 时序组的指标发现元数据，默认不刷新路由。指标数量不代表样本验收结果 |
 | `migrate_metric(data_id, vm_cluster_name=...)` | 单个标准时序/插件 DataID 接入；不刷新路由，供调用者组合 |
 | `migrate_custom_metrics(data_ids=None, bk_biz_ids=None, vm_cluster_name=...)` | 选中 TimeSeriesGroup 的标准时序接入；也可用于业务进程指标组；不支持的 ETL 逐项报错 |
 | `migrate_builtin_metrics(data_ids, vm_cluster_name=...)` | 按明确的环境 DataID 清单接入平台自监控/统计指标 |
@@ -77,7 +107,7 @@ upgrade.register_clusters(cluster_ids=[1], namespaces=["bkmonitor", "bklog"])
 
 ## 废弃内置组件
 
-`disable_legacy_components(data_ids=None)` 仅停用五种 `bk_component_mysql/redis/apache/nginx/tomcat` 旧 ETL 来源并清理对应 Transfer 配置，保留结果表和存储。第四步 migrate --all 跳过这份名单；仅显式 --scenes legacy-component 处理；独立命令为 `prepare legacy-component --all` 或 `--data-ids`。已停用来源仍可重试清理；新版 plugin 和其他无输入来源不在名单中。
+`disable_legacy_components(data_ids=None)` 仅停用五种旧 ETL 来源并清理对应 Transfer 配置，保留结果表和存储。精确名单为 `bk_component_mysql`、`bk_component_redis`、`bk_component_apache`、`bk_component_nginx`、`bk_component_tomcat`。第四步 `migrate --all` 跳过这份名单。仅显式 `--scenes legacy-component` 处理。独立命令为 `prepare legacy-component --all` 或 `--data-ids`。已停用来源仍可重试清理；新版 plugin 和其他无输入来源不在名单中。
 
 ## 路由刷新
 
@@ -119,6 +149,10 @@ upgrade.refresh_routes(spaces=[("bkcc", "2")], mode="all")
 
 ## 验证边界
 
-定向测试覆盖副作用、失败重入、批次局部失败、路由模式、空列表、空间去重、显式收尾和拨测停用状态。使用隔离 Django 配置，BKBase、Redis、GSE、节点管理等外部接口被 mock；不代表真实环境入库、消费连续性或采集部署已验收。正常项目测试启动在当前环境有既有 `URLField` JSON 序列化错误，未通过修改业务配置绕开。
+- `inventory` 以 DataID 为单位，按 `primary_scene` 筛选，不依据 `created_from` 判断迁移进度。明确的 bklog 命名和 APM 预计算直写 ES 来源排除。旧标准事件缺少 `es_unique_field_list` 时补空列表，保留已有选项。
+- Kafka 按 GSE 实际路由手动分配分区，抽取每个非空分区末条消息，不加入业务消费组、不提交 offset。最近 180 秒内的业务时间视为近期，时间超前超过 60 秒报错。`--window` 调整输出查询窗口，不改变 Kafka 判定范围。
+- `status`、`verify` 和默认 `finalize` 共用组件检查。要求 DataLink、DataId、ResultTable、Databus 及存储绑定存在且已登记组件全部 Ok。收尾还要求当前盘点为 `pending`、来源启用、本地 DataLink 和 DataIdConfig 存在。归属已保存而 Consul 清理失败时，可再次执行清理。
+- 插件按迁移报告目标表验收，未传报告时仅检查已接 VM 的表。普通和共享 APM Trace 复用原 ES，保留既有 JSON 配置。拨测切换前检查本地 DataLink 和 AccessVMRecord。
+- 样本通过 unify-query 按目标表和对应空间查询。公共表用单租户全局空间，事件使用标准化表名，指标聚合后只检查样本存在性，零值有效，null 补点无效。响应错误或部分结果按查询失败处理。常量探测通过后实际查询仍报错时，检查运行中的 unify-query 到 BKBase 的 `query_sync` 路径和网关版本。临时配置变更需另行记录和纳入发布配置。
 
-`sync_metric_metadata` / `upgrade_v4 sync-metrics`：显式同步已接 VM 时序组的指标发现元数据，供新建拨测等来源补齐查询字段；可按 DataID 或迁移报告执行，默认不刷新路由，支持 `--route-refresh`。样本验收仍使用统一查询。
+定向测试位于 `metadata/tests/service/upgrade_v4/`。命令测试覆盖选取范围、部分失败、独立重试和报告引用。真实数据库集成用例 `test_db_integration.py` 使用合成模型记录，覆盖单租户保护、组件组装、插件重入和收尾检查，隔离外部 I/O。现场仍需独立验证上报、查询和采集部署。

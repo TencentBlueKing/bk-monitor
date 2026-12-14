@@ -32,6 +32,7 @@ from ai_agent.services.generative_ui import (
     _safe_close_old_connections,
     normalize_bk_biz_id,
 )
+from ai_agent.services.query_summary import compact_query_result
 
 TOOL_RESULT_DISPLAY_LIMIT = 16000
 DEFAULT_TOOL_RESULT_MODEL_LIMIT = 24000
@@ -114,8 +115,17 @@ def sanitize_value(value):
     return value
 
 
-def tool_display_name(tool_name: str) -> str:
-    return TOOL_DISPLAY_NAMES.get(str(tool_name or ""), str(tool_name or ""))
+def tool_display_name(tool_name: str, arguments=None) -> str:
+    # 只展示目录内的标题。模型传入的未知工具名和查询参数不拼进描述。
+    if tool_name in ("lookup_tool_schema", "execute_tool") and isinstance(arguments, dict):
+        # 只有挂载内联观测工具时才依赖监控的工具目录。
+        from kernel_api.unified_mcp.registry import TITLES
+
+        target = arguments.get("tool_name")
+        if isinstance(target, str) and (title := TITLES.get(target)):
+            return f"查看参数 · {title}" if tool_name == "lookup_tool_schema" else title
+    name = str(tool_name or "")
+    return TOOL_DISPLAY_NAMES.get(name, name)
 
 
 def _compact_json_len(value) -> int:
@@ -284,11 +294,8 @@ def bound_tool_result_for_model(result, *, limit: int | None = None, result_ref:
     if _compact_json_len(payload) <= max_chars:
         return payload
 
-    if payload.get("tool_name") == "get_trace_detail" and isinstance(data, dict) and data.get("trace_summary"):
-        # 裁掉原始属性时仍保留入口、异常及最慢子调用，避免一条大 Span 挤掉所有证据。
-        compact = {**payload, "data": {"trace_summary": data["trace_summary"]}, "truncated": True}
-        if _compact_json_len(compact) <= max_chars:
-            return compact
+    if view := compact_query_result(payload, lambda candidate: _compact_json_len(candidate) <= max_chars):
+        return view
 
     if compact := _compact_metric_result(payload, max_chars):
         return compact
@@ -419,12 +426,12 @@ def build_runtime_system_prompt(
             '没有原图查询时再用 `find_metrics` 的 `{"mode":"diagnostic","alert_id":"<告警ID>"}`，'
             "核对实体绑定、策略条件和时间分段，复用 analysis_window.segments 中的 time_range。"
             "用返回的 PromQL 模板和策略过滤条件调用 `execute_range_query`（promql、step、顶层 time_range）。"
-            "series_summary 是按曲线统计的摘要，发卡用原 result_ref。空序列不可放宽条件冒充原指标，不拿告警触发值当实测峰值。\n"
+            "series_summary 按曲线统计，末值取图上最后一个有效点并标注时间，不用查询结束时间代替。发卡用原 result_ref。空序列不可放宽条件冒充原指标，不拿告警触发值当实测峰值。\n"
             "- 告警日志：优先用 `get_alert_log_relations`（alert_id）定位索引，已知索引可直接用 `search_logs`"
             "（index_set_id、query_string、limit、顶层 time_range）。索引集精确过滤先核对字段，再传"
             ' conditions={"field_list":[{"field_name":"<字段>","op":"eq","value":["<值>"]}],"condition_list":[]}。'
             "多个条件用 and 连接。row_keyword 仅过滤返回样本，不改变上游 total。"
-            "仅关键词命中时明确说是关键词匹配，不当作精确级别统计。"
+            "关键词与精确级别统计须用相同索引和 time_range，分别标明筛选口径，不把关键词命中当作精确级别统计。"
             "问告警期间日志时按详情 begin_time 到 end_time 查询，不沿用关联发现或趋势图的扩展时间。"
             "关联索引可能由多个服务共享，核对告警目标和服务字段。未能限定服务时明确说明，"
             "不要把其他服务或恢复后的日志归为该告警错误。\n"
@@ -432,9 +439,33 @@ def build_runtime_system_prompt(
             '- 查日志索引目录：`tool_name="list_index_sets"`，`tool_args={}`；row_keyword 匹配整行。按名称查询须再逐条核对 index_set_name，不匹配的不列出。\n'
             '- 已知 APM 应用和 Trace ID：`tool_name="get_trace_detail"`，'
             '`tool_args={"app_name":"<应用>","trace_id":"<Trace ID>"}`，无需先搜索 Span。'
-            "先看 trace_summary 的入口候选 root_samples、错误样本 error_samples 和最慢子调用，足以回答时不要再查 Span。\n"
+            "先看 trace_summary 的入口候选 root_samples、错误样本 error_samples 和最慢子调用，足以回答时不要再查 Span。"
+            "status.code 只有 2 是错误，1 正常，0 未设置。耗时高、Apdex 不满意不等于失败。"
+            "详情超限后用 search_spans 或 get_span_detail 仅报告已核实的样本，不推断整条链的错误数、入口或根因。\n"
+            "- AI 问答耗时：仅分析耗时时，以下每次 execute_tool 都传顶层 timing_only=true。"
+            "应用或服务未知时各查一次 list_apm_applications（{}）和 list_apm_services（app_name），"
+            "选 is_support_llm=true 的服务。llm_mcp_search_traces 用 app_name、service_name、group_field=trace_id、"
+            "limit=5 和顶层 time_range。只需一个示例时优先选一条有输出且状态成功的记录，"
+            "用 llm_mcp_search_flows（app_name、group_field=trace_id、group_id 用本轮查到的 Trace ID、"
+            "include_input_output=false）查一次即可。根据 span_timing 区分模型与工具，不累加并行时长。\n"
             "- search_event_log 未返回 total 时只列本页样本及查询时间范围，不能按样本数发卡或推断总数。\n"
             "- get_dashboard_tree_list 按可访问的仪表盘逐条返回，直接引用 title 和 folder，未查配置时仅按名称推测用途。\n"
+            "- 解释任一面板时直接用 get_dashboard_detail_by_uid（dashboard_uid），选首个能说明查询的面板。"
+            "变量名（含 $）用行内代码展示。无变量也是有效答案，只有用户指定变量时才继续查找。配置摘要省略的字段不能当成未配置。\n"
+            "- 查已启用策略用 search_alarm_strategies，conditions 传 "
+            '[{"key":"strategy_status","value":["ON"]}]，精确匹配指标 ID 时用 find_metrics 核实后追加 '
+            '{"key":"metric_id","value":["<指标ID>"]}。query 仅找候选，按 ID 也会漏掉 PromQL 引用。'
+            "统计某类全部启用策略时仅按 ON 筛选，从 page=1、page_size=5 按 strategy_scope.next_page 翻页，"
+            "核实 is_enabled、query_configs 中的指标与 PromQL，区分主机、单核和容器。"
+            "rows_truncated=true 时减小页长从首页重查；只缺字段时用 get_alarm_strategy，"
+            'conditions=[{"key":"strategy_id","value":["<ID>"]}]。'
+            "候选总数稳定且跨页去重 ID 数与 total 一致才算查全，否则注明范围。\n"
+            "- 查可用采样服务直接调 get_profile_application_service（{}）。"
+            "query_graph_profile 返回 profile_summary 时按原窗口报告热点和 self 占比，说明采样覆盖率未知。"
+            "不要把帧数当样本数，不要为读取整张图反复缩短窗口。\n"
+            "- 日志按级别统计时优先用 get_index_set_fields（index_set_id）确认字段，按级别精确过滤。"
+            "clustering_enabled=false 时跳过聚类；标志缺失代表未知。仅要求按报错归类且样本充足时直接归纳，"
+            "注明样本数与总命中数。聚类失败或为空不代表没有错误，不把样本归纳当成聚类统计，聚类数不能代替级别命中数。\n"
             "- `execute_tool` 的 `bk_biz_id` 由宿主强制绑定当前业务，切勿在 `tool_args` 中伪造或跨业务传参；"
             '含 `start_time`/`end_time` 的查询一律用顶层 `time_range`（如 `{"lookback":15,"unit":"minutes"}`），勿手算时间戳。\n'
             "- 目录结果较大时可传 `row_keyword` 过滤；遇到 `permission_denied` 直接向用户说明缺失权限与 `apply_url`，不要重试。\n"
@@ -454,6 +485,8 @@ def build_runtime_system_prompt(
         "- 用业务语言说明结论与依据，不向用户打印原始 HTTP 请求参数、工具 Schema、内部函数签名或冗长调试模板。\n"
         "- 权限不足或工具调用失败时如实说明原因和缺失信息，不要反复重试同一失败调用。\n\n"
         "回复规范（前文角色设定若要求打印工具参数、原始返回数据或固定长章节模板，以本规范为准）：\n"
+        "- 常规取数直接调用工具，不逐步复述计划。必要的进度说明和最终回复均使用简体中文，"
+        "保留技术名词，不输出英文操作旁白或内部工具选择过程。\n"
         "- 第一句直接给结论；简单查询 1–3 句讲清即可，默认控制在 300 字以内，用户要求展开时再详细说明。\n"
         "- 仅在分析具体告警或故障且未发布结构化卡片时，可用 **现象** / **时间点** / **原因与依据** 简短分段（各 1–2 句）；普通数据查询直接回答，不硬套模板。\n"
         "- 本轮已成功调用 `publish_*` 发布卡片时，正文豁免长段展开：只用 1–2 句给出核心判断、作用范围或缺失证据，不在正文重复抄写卡片明细、建议或表格。\n"

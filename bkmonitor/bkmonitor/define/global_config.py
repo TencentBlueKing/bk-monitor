@@ -466,6 +466,7 @@ ADVANCED_OPTIONS = OrderedDict(
             "SYNC_BKBASE_META_BLACK_BIZ_ID_LIST",
             slz.ListField(label="同步计算平台RT元信息时的黑名单业务ID列表", default=[]),
         ),
+        ("ENABLE_BKBASE_RESULT_TABLE_V4", slz.BooleanField(label="使用 BKBase v4 查询结果表列表及详情", default=False)),
         ("ENABLE_SYNC_BKBASE_META_TASK", slz.BooleanField(label="是否开启计算平台RT元信息同步任务", default=False)),
         (
             "SYNC_BKBASE_META_SUPPORTED_STORAGE_TYPES",

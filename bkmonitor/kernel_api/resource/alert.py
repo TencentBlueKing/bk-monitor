@@ -21,6 +21,7 @@ from bkmonitor.documents import AlertDocument
 from bkmonitor.models import ActionConfig, DutyRule, Shield, StrategyModel, UserGroup
 from bkmonitor.strategy.new_strategy import IssueConfig, Strategy, get_metric_id
 from constants.action import MAX_ACTION_EXECUTE_TIMEOUT
+from constants.alert import DEFAULT_NOTICE_MESSAGE_TEMPLATE
 from constants.shield import ShieldEndPolicy
 from constants.strategy import DATALINK_SOURCE
 from core.drf_resource import resource
@@ -439,10 +440,8 @@ def build_strategy_from_simplified_request(request_data: dict[str, Any]) -> dict
             "need_poll": True,
             "notify_interval": 3600,
             "interval_notify_mode": "standard",
-            "template": [
-                {"signal": "abnormal", "message_tmpl": "", "title_tmpl": ""},
-                {"signal": "recovered", "message_tmpl": "", "title_tmpl": ""},
-            ],
+            # 网页编辑时会校验模板标题，实际通知时机仍由 notice.signal 控制。
+            "template": deepcopy(DEFAULT_NOTICE_MESSAGE_TEMPLATE),
         },
     }
     request_data["actions"] = [

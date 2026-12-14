@@ -1,426 +1,451 @@
-# 单租户原地升级：分步骤执行手册
+# 监控平台 3.9.x 单租户原地升级操作手册
 
-本文配套 `python manage.py upgrade_v4`。命令每次只执行一个步骤，没有自动串跑、自动回滚或“执行全部步骤”的选项。适用于本模块覆盖的 3.9.x → V4 单租户链路升级，不搬迁历史样本。
+**什么时候用这份手册？** 监控平台已经从 3.9.x 升级到新版，采集的数据还由旧服务 Transfer 处理。现在需要把这部分工作交给新服务 BKBase V4。
 
-## 1. 使用前提与参数约定
+切换后，新指标写入 VictoriaMetrics（简称 VM），事件和普通 APM 调用链记录仍写入原来的 Elasticsearch（ES）。历史指标留在 InfluxDB，本次不搬迁。升级后查询旧时间段可能看不到原来的曲线。
 
-在已部署本模块的 Metadata Django 环境执行，使用该环境原有的数据库、GSE、BKBase 和 Redis 配置。准备好目标 VM、原 Kafka/ES、对应 API 权限和单租户默认业务；不需要为运行本命令重新初始化租户。
+**第一次操作**，先按第 1～3 步检查环境、准备存储、保存升级前的清单。第 4 步先选一个正在上报的自定义指标，确认页面持续出现新数据，再分批处理其他来源。
+
+| 你要做什么 | 从哪里开始 |
+| --- | --- |
+| 只做升级前检查，不改配置 | 运行第 1 步和第 3 步。第 2 步只用 `storage-status` 查看现状 |
+| 第一次切换一个数据源 | [开始前的准备](#开始前的准备)，然后按顺序执行第 1～4 步 |
+| 已经试过一个，准备批量切换 | [按业务或场景分批](#按业务或场景分批) |
+| 有拨测任务 | [拨测任务怎么切换](#拨测任务怎么切换)，需要多做一次任务下发 |
+| 执行中断、报错或查不到数据 | [出错后从哪里继续](#出错后从哪里继续) |
+| 只负责业务验收，没有后台权限 | [在页面上确认数据](#在页面上确认数据) |
+
+> **先看清哪些操作会影响现网。** 第 2 步会更新存储配置。第 4 步执行 `migrate` 后，新服务就可能开始接收数据，和旧服务 Transfer 分担处理任务。请在安排好的变更时间内执行。脚本不会自动回退，也不保证新旧两边都收到完整数据。
+
+## 开始前的准备
+
+- 请部署人员确认这是**单租户**环境，已部署完整升级版本和 BKBase V4，已准备好 VM，原来使用的消息队列 Kafka 和 ES 仍可用。
+- 运维人员进入目标环境的监控 API 容器，在有 `manage.py` 的目录执行命令。使用容器原有的 Python 和配置。需要进入容器时可参考[如何进入执行环境](#如何进入执行环境)。先确认目标集群、备份和故障联系人。
+- 业务人员选好一个近期持续出数、影响范围小的指标，记下所在空间、指标名、常用筛选条件、上报间隔和最近一次数据时间。稍后用同样的条件复查。
+
+先确认能看到升级命令，再建立本次报告目录。除备份外，请在同一个终端操作。**每次只执行一个代码块**，核对结果后再往下做。
 
 ```bash
 python manage.py upgrade_v4 --help
-python manage.py upgrade_v4 prepare --help
-mkdir -p ./upgrade-reports
 ```
 
-示例中的 DataID `123/124`、存储集群 ID `1/2/3`、业务 `2`、BCS 集群和任务 ID 均应替换为本次实际对象。
-
-- `prepare` 按 DataID、表、BCS 集群、任务或业务选择对象；`--all` 只指当前场景，不指全部场景或全部步骤。大批次建议保存明确 ID 清单，避免重跑 `--all` 时将后来新增的对象纳入范围。
-- `prepare` **默认不查 status、不刷新路由、不清理 Transfer**。只有显式加 `--check-status` 才查询组件；只有显式加 `--route-refresh` 才刷新路由。
-- `finalize` 默认检查 status；仅已另行验收的批次可显式加 `--skip-status-check` 跳过远端检查，组件未就绪的对象会失败并保留 Transfer，其余项继续。
-- JSON 报告包含本次参数、时间（UTC）、逐项结果、路由目标。`--output` 建议每次使用新文件名；它保存记录，不根据历史结果跳过操作，也不证明数据已正常入库。
-- 批次某项异常不会阻止其他项执行；报告落盘后命令返回非零退出码。不要因为收到非零退出码就认为整个批次没有执行。
-- 没有匹配对象时 `matched_count=0`；停用对象可能被场景筛选排除或标记 skipped，不能将其当成迁移完成。
-- 全部步骤均可单独调用。`prepare` 重跑会按已有身份重新 apply，可能再次进入 Pending；只是等待就绪时应重跑 `status`，不要反复执行 `prepare`。
-
-> 建链会下发 Databus 并可能立即消费。保留 `created_from` 和 Transfer 配置不代表旧链路完全不受影响；复用同一消费组时，新旧消费者会分摊分区。消费交接窗口由操作人安排，`prepare` 不是 dry-run。
-
-## 2. 步骤和默认副作用
-
-| 步骤 | 行为 | status | 路由 |
-|---|---|---|---|
-| `check` | 第一步：基础配置、BKBase V4 及 unify-query 连通性 | 实际调用组件查询及 vector(1) 常量探测 | 不刷新 |
-| `prepare-storage` | 第二步：注册使用中的 Kafka/ES，缺默认 VM 时选用 vm_default | 默认有限等待，可 `--skip-status` | 不刷新 |
-| `storage-status` | 只读重查第二步的存储状态 | 默认有限等待，不重新注册 | 不刷新 |
-| `inventory` | 第三步：全量或局部迁移前盘点 | 不查远端就绪，不建链 | 不刷新 |
-| `register-kafka` | 选定 Kafka 注册到 GSE | 不额外检查 BKBase status | 不刷新 |
-| `register-clusters` | 选定存储注册到 BKBase | 不轮询就绪；需要时另跑 check | 不刷新 |
-| `prepare <scene>` | 当前场景建链/更新 | 默认不查，`--check-status` 可选 | 默认 none，可按参数刷新 |
-| `status` | 读取选定 DataID 已登记组件状态 | 只查一次，不等待/重建 | 不刷新 |
-| `routes` | 选定 RT、标签、空间刷新 | 不查 | `--mode` 显式指定 |
-| `finalize` | 选定 DataID 改为 BKDATA 并清理 Transfer | 默认检查，`--skip-status-check` 可跳过远端检查 | 不刷新 |
-| `switch-uptime` | 切换指定拨测任务独立 DataID 标志 | 强制检查本地 DataLink/VM 接入记录，不查远端 | 不刷新 |
-| `deploy-uptime` | 请求部署指定拨测任务 | 返回接口响应，不等待部署完成 | 不刷新 |
-
-以下每个代码块是独立步骤示例，不应直接拼接成一次性脚本。
-
-## 3. 第一步：检查基础环境
+看到 `check`、`prepare-storage`、`inventory`、`migrate` 和 `verify` 后继续。如果提示找不到命令，请部署人员确认容器和版本。
 
 ```bash
-python manage.py upgrade_v4 check --output ./upgrade-reports/01-check.json
+REPORTS=$(mktemp -d /tmp/upgrade-v4.XXXXXX)
+echo "$REPORTS"
 ```
 
-检查升级依赖方法签名（需完整部署 DataSource 与 task 配套改动）、单租户模式、V4 开关、默认计算平台业务配置，并实际调用 BKBase V4 的 Kafka/VM/ES 查询接口，覆盖注册所需 namespace；另通过 unify-query 的 `vector(1)` 常量查询检查统一查询服务可达性，结果单列在 `unify_query_api`；超时、接口错误、响应错误状态或部分结果均使 check 失败并返回非零。常量查询不验证存储样本，报告保留 `sample_query_verified=false`，真实存储路由与样本由第四步 verify 验收。逐项输出成功或异常，失败返回非零；不注册任何资源。接口可查询不代表存储就绪，也不证明拥有写权限，写权限由第二步真实注册验证。
+记下打印的目录。它位于容器临时目录，请在第 3 步完成后和每批操作后[备份报告](#备份报告和恢复终端)。已有持久目录时可以直接把 `REPORTS` 设为其中一个新的空目录。
 
-保留高级用法 `check --all` 或 `--storage-cluster-ids` / `--data-ids`，额外读取已有注册和来源；注册存在性不代替第二步就绪判定。
+**怎么看命令结果**　命令会在屏幕显示结果，同时把报告写入 `--output` 指定的文件。先看最外层的 `success`，再按每一步的提示核对。最外层 `success` 为 `false` 或出现 `CommandError` 时先停下来，已经成功的项目仍然生效。**同名文件会覆盖，重试请换文件名。**
 
-## 4. 第二步：准备存储集群
+## 第 1 步　检查监控服务能否正常访问
+
+只读。检查升级程序是否完整、单租户配置、BKBase V4 接口和监控页面使用的统一查询服务（unify-query）。
 
 ```bash
-python manage.py upgrade_v4 prepare-storage --output ./upgrade-reports/02-storage.json
+python manage.py upgrade_v4 check --output "$REPORTS/check.json"
 ```
 
-无需手工列集群：从全部 DataSource 的 Kafka 引用和 ESStorage 的 ES 引用去重选取，不按 created_from 或停用状态排除引用。Kafka 只在缺少有效 GSE streamToId 时先注册 GSE，然后将 Kafka/ES 注册到 BKBase 所需 namespace。VM 必须已由新环境初始化：若没有默认 VM，则将同租户、VM 类型、名称为 `vm_default` 的已有集群设为默认；已有默认 VM 时不覆盖，也不任意选择其他 VM。找不到默认 VM 和 `vm_default` 时明确失败，不创建或重新注册 VM。
+**可以继续**　最外层 `success: true`。这里用一个固定算式测试查询服务是否响应，所以 `sample_query_verified: false` 是正常的。真正的数据在第 4 步检查。
 
-对本批选中的 Kafka，若 `domain_name` 恰为 `bk-kafka`，自动修正为标准部署地址 `bk-kafka.blueking.svc.cluster.local`，保存后重新注册到 BKBase 所需 namespace；其他主机名不改。已标记注册成功的集群仍会重新 apply，因此地址修正后注册失败可原命令重跑恢复。默认 VM 和地址修正在逐项 `changes` 中记录。
+**检查失败**　找到失败项，修复后重新执行本步。
 
-同名注册可重复执行；只在缺少默认 VM 时补默认标记。一项失败继续其他集群，报告保留逐项结果；整体失败返回非零。可通过 `--storage-cluster-ids` 指定 Kafka/ES 局部重试，默认 VM 仍检查。
-
-默认等待 60 秒，每 5 秒查询一次状态；参数可调：
-
-```bash
-python manage.py upgrade_v4 prepare-storage --wait-timeout 30 --poll-interval 5
-```
-
-超时仍 Pending 或缺失时，`status.problems` 列出集群 ID、名称、类型、namespace、状态和远端原因，提示检查后重跑 `storage-status`，返回非零。超时控制重查等待，不中断一次正在进行的 HTTP 请求；单次请求超时由已有 API 客户端控制。
-
-大规模注册可 `--skip-status`，报告明确标记未验证就绪；之后单独查状态，不再次注册：
-
-```bash
-python manage.py upgrade_v4 prepare-storage --skip-status
-python manage.py upgrade_v4 storage-status --wait-timeout 60 --poll-interval 5
-```
-
-`--wait-timeout 0` 表示只查一次。`storage-status` 是只读命令，可反复执行，不补默认 VM、不修地址、不重新注册。
-
-只读盘点可在人工明确接受某个存储 Pending 时继续，但这不使该存储通过，也不授权开始依赖它的建链。本工具不自动跳过失败继续下一步骤。
-
-低层 `register-kafka`、`register-clusters` 仍保留供单项排障，不要求普通执行者逐条调用。
-
-## 5. 第三步：迁移前盘点
-
-```bash
-python manage.py upgrade_v4 inventory --output ./upgrade-reports/03-inventory.json
-```
-
-默认按 BKBase V4 新部署、存量尚未迁移的前提，只读遍历 DataSource，关联 RT、指标/事件组、容器集群及拨测任务。不因 `created_from=bkdata` 就跳过，也不把默认集群已注册当成数据链路已迁移。
-
-每个 DataID 只输出一项，保留多场景和全部已发现使用方，标注共享来源。展示当前 ETL、业务、Kafka、表与现有存储、目标默认 VM/事件 ES。状态为 pending（待迁移）、skipped（停用/无启用表或使用方）、blocked（缺配置或不支持）、excluded（不在本次范围），并列出原因。日志按来源名/表名的明确 bklog 前缀识别，交由日志平台正常变更流程处理，本脚本暂时跳过；不单凭 bk_flat_batch ETL 判断日志。APM 普通 Trace 沿用已有清洗声明迁往原 ES，直接写 ES 的预计算来源排除；其他专用入口单独标注，不混同日志。自定义格式目标沿用既有配置，不推测清洗规则。
-
-```bash
-python manage.py upgrade_v4 inventory --scene plugin
-python manage.py upgrade_v4 inventory --data-ids 123 124
-```
-
-两种筛选同时提供时取交集，但不截断选中 DataID 的其他表或使用方。来源不存在时列在 `missing_data_ids`；拨测未找到来源的任务列在 `tasks_without_source`。`success` 只表示盘点读取成功，不代表所有对象可迁移或已存在有效样本；必须阅读 summary 和各项原因。本步骤不发起注册、建链、采集部署或路由刷新，重复执行读取最新状态。
-
-## 6. 第四步：按基线分批迁移与独立验收
-
-第三步先保存可复用的基线，报告放在仓库外、容器重建后仍可找回的执行目录：
-
-```bash
-python manage.py upgrade_v4 inventory --capture-baseline --workers 4 \
-  --output /path/outside-repo/before.json
-```
-
-默认依据 GSE 实际路由读取 Kafka 每个非空分区的末尾一条样本，并检查近 5 分钟 ES 样本；可用 `--window`、`--workers` 控制窗口/并发，`--skip-kafka`、`--skip-output` 单独跳过。Kafka 使用手动分区分配，不加入业务消费组、不保存或提交 offset；路由缺失、非空分区读取超时或消息解码失败均报告 error，不能当成 no_data。stale 仅说明抽到的业务时间较旧，不能证明来源已经停止。报告仅保存状态、时间和计数，不保存消息或文档正文。InfluxDB 记录 unavailable/has_data=null，不把无法查询当作无数据。按需加 `--data-ids`、`--biz-ids`、`--scene` 限定第三步范围。
-
-每个代码块均独立执行，不自动串到后续步骤。以下 DataID 和业务数字均为合成示例，替换为实际基线对象：
-
-```bash
-python manage.py upgrade_v4 migrate --from-inventory /path/outside-repo/before.json \
-  --scenes custom-metric --biz-ids 2 --output /path/outside-repo/metric-batch.json
-```
-
-默认使用默认 VM，不等待 Ready、不刷新路由、不清理 Transfer。不传筛选条件时必须显式加 `--all` 才按基线全部适用来源逐项执行；`--all` 与筛选条件互斥。旧组件不随全量迁移自动停用。默认 VM 应在第二步确认。全量配置迁移命令：
-
-```bash
-python manage.py upgrade_v4 migrate --all --from-inventory /path/outside-repo/before.json \
-  --output /path/outside-repo/all-migration.json
-```
-
-给其他已登记 VM 分配部分来源时，显式选择对象并指定名称：
-
-```bash
-python manage.py upgrade_v4 migrate --from-inventory /path/outside-repo/before.json \
-  --data-ids 123 124 --vm-cluster-name another_vm \
-  --output /path/outside-repo/other-vm-batch.json
-```
-
-`--data-ids`、`--biz-ids`、`--scenes` 同时给出时取交集。业务筛选按来源关联表/使用方判断，选中共享 DataID 后保留其全部表；固定共享系统来源不应拆成某个业务的部分表。日志 excluded 与停用 skipped 明确跳过；不支持或缺配置的 blocked 明确失败，不用其他场景静默绕过。
-
-旧标准事件缺少 `es_unique_field_list` 时，迁移仅补空列表，沿用旧 Transfer 的语义；已有配置原样保留。
-
-默认每个 DataID 只执行一次。容器优先使用其集群关联；APM 指标走标准时序到 VM，Trace 复用页面生成的清洗声明并走独立日志型 DataLink 到原 ES，保留 Transfer 到显式收尾。APM 预计算来源不等同于应用 Trace：已在 APM pre_calculate_config 中登记且仅对应这些表的来源，由应用直接写 ES，不经过 Transfer，盘点标为 excluded/unchanged；其余非 Trace 来源仍明确阻塞，不能按名称猜测清洗规则。
-
-选定批次可显式等待组件：
-
-```bash
-python manage.py upgrade_v4 migrate --from-inventory /path/outside-repo/before.json \
-  --data-ids 123 --check-status --wait-timeout 60 --poll-interval 5 \
-  --output /path/outside-repo/checked-batch.json
-```
-
-不等待时先让各批配置到位，可单独检查组件。尚未刷新查询路由时，可用 `verify --skip-output` 检查组件和 Kafka，但不能据此宣称样本验收通过。
-
-```bash
-python manage.py upgrade_v4 status --from-report /path/outside-repo/metric-batch.json
-```
-
-新建拨测等时序组在首批上报后可能尚无指标字段，统一查询会报告选表/字段路由错误。使用独立步骤同步指标发现结果，此步骤只同步元数据，下一步统一刷新路由：
-
-```bash
-python manage.py upgrade_v4 sync-metrics --from-report /path/outside-repo/metric-batch.json \
-  --output /path/outside-repo/metric-metadata.json
-```
-
-也可使用 `--data-ids` 只同步部分来源，或显式 `--route-refresh rt` 合并本批 RT 刷新。默认不刷新空间、不等待 Ready、不切归属；重复执行更新同一指标记录。该步骤调用 BKBase 指标发现元数据接口，不作为样本验收；`metric_count=0` 不表示已有数据，仍需 verify。无启用时序组的来源跳过，未接 VM 或接口失败逐项报错。创建新 DataID 时可能已按当前版本归属 BKData，不能用归属判断是否已下发采集或通过验收。
-
-平台共享来源没有显式 SpaceDataSource 关联时，迁移报告也会收集适用空间；空间仅在 `space/all` 模式按批次去重刷新，不逐个来源刷新。
-
-在样本验收前刷新本批 RT/标签，再按需合并多个批次刷新空间。每个代码块是独立步骤：
-
-```bash
-python manage.py upgrade_v4 routes --from-report /path/outside-repo/metric-batch.json \
-  --mode rt_and_data_label
-```
-
-合并多个批次后统一刷新空间：
-
-```bash
-python manage.py upgrade_v4 routes --from-report /path/outside-repo/metric-batch.json \
-  /path/outside-repo/other-vm-batch.json --mode space
-```
-
-完成所需指标同步和路由刷新后，再独立验收：
-
-```bash
-python manage.py upgrade_v4 verify --from-inventory /path/outside-repo/before.json \
-  --from-migration /path/outside-repo/metric-batch.json \
-  --wait-timeout 60 --poll-interval 5 --workers 4 \
-  --output /path/outside-repo/metric-verification.json
-```
-
-`verify` 不建链、不重新注册、不刷新路由。默认检查组件记录及状态、Kafka 尾部、目标 ES/VM 输出；支持 `--skip-components`、`--skip-kafka`、`--skip-output`。`--wait-timeout 0` 只查一次；超时后明确未就绪/查询失败对象。`--from-migration` 只取成功且未跳过对象，并使用迁移开始时间限定输出窗口；也可不传迁移报告，按第三步范围或局部筛选批量检查。
-
-验收结果含义：
-
-| 结果 | 含义 |
+| 失败项 | 请谁检查什么 |
 | --- | --- |
-| has_output | 选定窗口内目标有样本，不等于全部字段/策略已验收 |
-| no_data_before_and_after / no_input_before_and_after | 基线和当前均无数据/输入，空输出合理；不宣称真实写入已验证 |
-| not_ready | 组件缺失或非 Ok |
-| query_error | 查询失败；不能当成空结果 |
-| input_without_output | Kafka 有近期输入但目标无输出，需排查 |
-| output_lost | 基线有输出，当前无输出 |
-| inconclusive | 基线未知或缺少检查，不能宣告数据验收通过 |
-| no_records_observed | Kafka 收到进程消息，但抽样中的实际记录为空；不宣称已验证真实写入 |
-| input_time_invalid | 样本业务时间超前超过一分钟，需核对上报时区或时钟，不能据此判定链路丢数 |
+| `config` | 部署人员确认单租户、V4 开关和默认计算平台业务配置 |
+| `runtime` | 部署人员检查是否完整发布了升级版本，单独复制命令文件会缺少配套代码 |
+| `bkbase_api` | 计算平台管理员检查报告中失败的接口、网络和权限 |
+| `unify_query_api` | 监控管理员检查统一查询服务、访问地址和超时原因 |
 
-组件就绪后，Kafka 消费分配及存储出数仍可能需要时间；出现 input_without_output 时，先保留报告并只读复验，可增大 --wait-timeout，不要直接重复建链。
+## 第 2 步　让新服务识别原有存储
 
-配置失败与组件未就绪分别记录。重复运行原迁移命令会复用来源及组件身份再次 apply；一项失败不阻断其余项。只等待组件时重跑 verify，路由失败只重跑 routes。进程被终止时，报告可能不完整；以原第三步范围重跑该批，而不是依赖残缺报告猜测已完成对象。
+> **只做检查的人员请跳过注册命令**，直接运行本节的 `storage-status`。
 
-### 原散件入口 prepare
+**注册会修改配置。** 不需要手工整理集群编号。脚本根据监控中已有的引用找出 Kafka 和 ES，按需先把 Kafka 登记到采集服务 GSE，再将 Kafka 和 ES 注册到 BKBase，并检查默认 VM。
 
-以下保留按场景直接调用的低层入口，适合精确排障；常规流程优先使用引用基线的 migrate/verify。
+执行前确认两项自动调整适用于本环境。
 
-
-| scene | 局部范围 | 全部范围 | VM 参数 |
-|---|---|---|---|
-| `host` | 固定共享基础采集 DataID，不拆其中某张表 | 不需要 `--all` | 必须 |
-| `system-process` | `--data-ids`（性能/端口内置 ID） | `--all` | 必须 |
-| `system-event` | 固定共享系统事件 DataID | 不需要 `--all` | 不需要，沿用原 ES |
-| `plugin` | `--data-ids` | `--all` | 必须 |
-| `custom-metric` | `--data-ids`、`--biz-ids`，同时提供时取交集 | `--all` | 必须 |
-| `custom-event` | `--data-ids`、`--biz-ids` | `--all` | 不需要 |
-| `custom-format` | `--table-ids` | `--all` | 使用既有清洗配置中的目标 |
-| `container` | `--bcs-cluster-ids`、`--biz-ids` | `--all` | 包含指标时必须 |
-| `uptimecheck` | `--task-ids`、`--biz-ids` | `--all` | 必须 |
-| `builtin-metric` | 显式 `--data-ids` 清单 | 不支持无清单全量 | 必须 |
-
-系统场景可加 `--data-bk-biz-id` 指定计算平台业务。容器可用 `--kind metrics/events/both` 选择类型；仅事件不需要 VM。
+- 已有默认 VM 时保持原样。没有默认 VM 时，脚本会选用已存在的 `vm_default`。两者都没有时，请部署人员先完成 VM 初始化。
+- Kafka 地址恰好为 `bk-kafka` 时，会改为 `bk-kafka.blueking.svc.cluster.local` 并重新注册。如果使用其他命名空间或集群域名，先让部署人员确认这个地址可用。其他地址保持原样。
 
 ```bash
-python manage.py upgrade_v4 prepare plugin --data-ids 123 124 --vm-cluster-name vm_default \
-  --output ./upgrade-reports/plugin-batch01.json
+python manage.py upgrade_v4 prepare-storage --output "$REPORTS/storage.json"
 ```
 
-这是大规模执行的默认模式：不追加 status 和路由请求。另一个业务的事件批次可独立执行：
+**可以继续**　最外层 `success: true`，`status.problems` 为空。自动调整的内容记录在对应集群的 `changes` 中。
+
+**还在等待**　默认每 5 秒重查一次，等待时间设为 60 秒。如果注册已成功，只是状态为 `Pending`，稍后执行下面的只读命令。无需再次注册。
 
 ```bash
-python manage.py upgrade_v4 prepare custom-event --biz-ids 2 \
-  --output ./upgrade-reports/event-biz2.json
+python manage.py upgrade_v4 storage-status --output "$REPORTS/storage-status.json"
 ```
 
-需要当前批次就绪状态和 RT/标签刷新时显式选择：
+**仍未就绪**　将 `status.problems` 里的集群名称、类型、`namespace`、`phase` 和 `message` 交给存储或计算平台管理员。若 `results` 中有注册失败项，修复后再重试注册。可以先做第 3 步盘点，依赖异常集群的数据源先不要切换。
+
+## 第 3 步　保存升级前的清单和数据情况
+
+只读。**在第一次切换前执行并保存好 `before.json`**。这份清单记录每个数据源的编号（DataID）、谁在使用它、升级前是否有上报，以及当时能否查到事件等数据。后面每批都引用这份文件。
 
 ```bash
-python manage.py upgrade_v4 prepare container --bcs-cluster-ids BCS-K8S-00001 \
-  --kind metrics --vm-cluster-name vm_default --check-status --route-refresh rt_and_data_label \
-  --output ./upgrade-reports/container-batch01.json
+python manage.py upgrade_v4 inventory --capture-baseline --output "$REPORTS/before.json"
 ```
 
-`--check-status` 只查询本批成功且未跳过的 DataID；Pending 返回非零，但已完成建链的 `results` 保留。路由是独立选项，即使部分对象失败，也只刷新成功对象的目标。如果路由异常，报告保留 `route_error`、已完成 `results` 和 `targets`，后续只执行 routes。
+**先看清单。** `success: true` 表示盘点完成。查看 `summary.states`，按下表处理。报告太长时可用[清单摘要命令](#快速查看大报告)，直接列出试切候选和需处理的来源。
 
-固定 schema 默认表、联邦拓扑等不支持按普通链路处理的对象沿用散件的范围限制；不要用其他 scene 绕过。自定义格式必须事先具备清洗配置，本命令不猜测规则。
+| 清单状态 | 怎么处理 |
+| --- | --- |
+| `pending` | 可以纳入本次计划。重复盘点时，已切换的来源也可能显示这个状态，请用迁移和收尾报告核对进度 |
+| `blocked` | 查看 `reasons`，交给监控管理员处理。其他互不影响的来源可以单独切换 |
+| `skipped` | 已停用、没有启用的表或没有活跃使用方，先保留 |
+| `excluded` | 例如日志平台负责的来源、APM 自行写入 ES 的数据，跟随原流程 |
+| `retired` | 废弃内置组件，单独核准后才能停用，见[旧组件处理](#旧组件处理) |
 
-## 7. 可选的独立状态检查与数据验收
+**再选一个试切对象。** 优先选 `scene` 为 `custom-metric`、`shared` 为 `false`，且业务人员能在页面找到的来源。没有候选时，从 `items` 里选其他有持续上报、影响范围明确的普通指标。用 `data_id` 对照 `baseline.results` 中的 `kafka.state`，`has_data` 表示近期有上报。找不到合适对象时先确认采集是否正常，不要直接扩大到全量。
 
-可检查明确 ID，或读取一个/多个建链报告的成功对象：
+- 旧 InfluxDB 显示 `unavailable` 属于预期，表示没有检查旧指标样本。ES 默认检查最近 5 分钟。遇到 `error` 是检查失败，不能据此认定原来没有数据。
+- 查看 `missing_data_ids` 和 `tasks_without_source`，记录未找到的来源和拨测任务。`shared: true` 表示存在多个表或使用方，先确认全部影响范围。
+- 备份 `before.json`。再次盘点请另存文件，切换后生成的清单无法还原切换前的情况。
+
+## 第 4 步　先切换一个数据源
+
+下面用一个持续上报的普通指标走完一轮。每一批都依次做**下发配置、检查状态、更新查询、核对数据、交接和复查**。拨测在检查状态后有额外操作。
+
+### 4.1 确认编号并下发配置
+
+把引号内的中文替换为上一步选定的数字编号。这里要填**数据源编号**，不要填业务编号。先查看它关联的表（`tables`）、使用方（`consumers`）和目标存储（`target_storage`）。
 
 ```bash
-python manage.py upgrade_v4 status --data-ids 123 124 --output ./upgrade-reports/status-batch01.json
+DATA_ID='填写数据源编号'
+BATCH="$REPORTS/batch-01"
+mkdir "$BATCH"
+python manage.py upgrade_v4 inventory --data-ids "$DATA_ID"
+```
+
+确认只有一项、状态为 `pending`、名称和业务正确，指标目标为 `vm`。下面的命令开始实际切换，默认使用第 2 步确认的 VM。
+
+```bash
+python manage.py upgrade_v4 migrate --from-inventory "$REPORTS/before.json" \
+  --data-ids "$DATA_ID" --output "$BATCH/migrate.json"
+```
+
+**可以继续**　试切时 `matched_count` 为 1，`configuration_success` 为 `true`，`results` 中该编号成功且没有 `skipped`。默认不等待服务就绪，`ready_checked: false` 正常。保留 `migrate.json`，后续命令会用它确定本批范围。
+
+**有失败或跳过**　查看该项的 `error` 或 `skipped`。后面按迁移报告检查时只会选中成功且未跳过的项目，务必单独记下遗漏项。
+
+### 4.2 检查新服务是否就绪
+
+```bash
+python manage.py upgrade_v4 status --from-report "$BATCH/migrate.json" \
+  --output "$BATCH/status.json"
+```
+
+**可以继续**　每个目标的 `components_ok` 都为 `true`。普通数据源继续 4.3。拨测先去[切换任务并下发](#拨测任务怎么切换)。
+
+**还没就绪**　这条命令只查一次。看到 `Pending`，稍后只重查 `status`。持续失败时查看该项 `result` 中的 `missing`、`error` 和 `components` 中的失败原因。先不要重复执行 `migrate`。
+
+### 4.3 让监控页面查到新的数据
+
+更新查询服务记录的表、标签和可见空间。单批试切执行一次即可。`--mode all` 只刷新报告关联的对象。多批操作按[批量刷新方法](#按业务或场景分批)合并，避免反复刷新同一空间。
+
+```bash
+python manage.py upgrade_v4 routes --from-report "$BATCH/migrate.json" \
+  --mode all --output "$BATCH/routes.json"
+```
+
+**可以继续**　`success: true`，`targets.table_ids` 中有预期的表。新增表还要核对 `targets.spaces` 是否覆盖使用方。刷新失败只重试本步。
+
+### 4.4 核对上报和查询结果
+
+等至少一个上报周期，再运行以下命令。它会检查服务状态、Kafka 中的上报，以及通过统一查询服务能否查到新数据。默认查最近 5 分钟，起点最早到本批迁移开始时间。
+
+```bash
+python manage.py upgrade_v4 verify --from-inventory "$REPORTS/before.json" \
+  --from-migration "$BATCH/migrate.json" --wait-timeout 60 \
+  --output "$BATCH/verify.json"
+```
+
+**看 `summary` 和每个来源的 `assessment.state`。** 多个来源可用[验收摘要命令](#快速查看大报告)。即便命令成功，以下几种情况也要分开记录。
+
+| 看到的结果 | 是否可以交接 |
+| --- | --- |
+| `has_output` | 目标表有数据。继续在页面核对新数据的时间、对象和数值 |
+| `no_input_before_and_after`、`no_data_before_and_after` | 前后都为空，暂记「待样本」。等真实上报或事件发生后复查 |
+| `skipped`、`not_checked` | 本次没有完整检查，查明原因后补验 |
+| 其他结果或命令失败 | 暂停该来源的交接，按[报错处理表](#出错后从哪里继续)排查 |
+
+### 在页面上确认数据
+
+请业务人员进入原来的业务或空间，把时间范围调到切换之后，按升级前记录的条件查询。**重点看最新时间是否继续往前走**，避免把旧曲线当成新数据。
+
+| 采集内容 | 请业务人员确认 |
+| --- | --- |
+| 主机、进程、插件、自定义指标 | 同一台主机、进程或实例的曲线仍在更新，数值和单位合理，常用筛选条件仍有效 |
+| 系统事件、自定义事件 | 新发生的事件可以找到，时间、对象和内容正确。期间没有事件就登记待验 |
+| 容器 | 选择原集群和命名空间，指标和事件分开检查 |
+| APM | 同一应用有新的指标点，能检索到新请求对应的调用链 |
+| 拨测 | 任务仍在运行，每种使用中的协议都能看到新的探测结果 |
+
+抽查常用 Grafana 面板和告警策略的查询结果。只有发现表名、指标名、字段或维度确实变化时，才调整受影响的配置。无需统一改写仪表盘和告警策略。
+
+### 4.5 交接给新服务并复查
+
+> **这一步会删除所选数据源的旧 Transfer 配置。** 只填写已核对通过、全部使用方都可以交接的编号。待样本、已跳过、失败和旧共享拨测来源先保留。命令会检查服务状态，但不会替你判断数据是否正常。
+
+重新填写本批通过验收的编号。多项交接时，将下面命令中的中文连同引号一起换成空格分隔的数字列表。此命令不会停止整个 Transfer 服务，也不会删除历史数据。
+
+```bash
+python manage.py upgrade_v4 finalize --data-ids '填写已验收的数据源编号' \
+  --output "$BATCH/finalize.json"
+```
+
+**逐项核对**　`results` 中的 `item` 是交接的编号，`success: true` 表示该项已完成。记下完成时间。只对本次实际交接成功的编号复查。
+
+持续上报的指标可在交接完成 **3 分钟后**查最近 **2 分钟**，让查询范围完全落在交接之后。低频数据要等新的上报，并相应增大 `--window`（秒），避免包含交接前的数据。
+
+```bash
+python manage.py upgrade_v4 verify --from-inventory "$REPORTS/before.json" \
+  --from-migration "$BATCH/migrate.json" --data-ids '填写本批交接成功的编号' \
+  --window 120 --output "$BATCH/after.json"
+```
+
+**本批完成**　确认交接成功的编号和复查结果逐个对应，`has_output` 且页面仍有新数据，再扩大范围。出现断流时停止下一批，保留报告，联系监控管理员按现场恢复方案处理。
+
+每批交接时留下这份记录，方便下一位值班人员接手。
+
+| 批次和时间 | 已交接并复查通过的编号 | 已下发但待验的编号和原因 | 跳过或失败项、跟进人 | 报告位置 |
+| --- | --- | --- | --- | --- |
+|  |  |  |  |  |
+
+## 按业务或场景分批
+
+试切通过后，沿用第 3 步的 `before.json`。每一批用一个新目录，以下从第 2 批开始。**这里只替换 4.1 的选取范围**，每批仍需检查、刷新、验收和交接。
+
+```bash
+BATCH="$REPORTS/batch-02"
+mkdir "$BATCH"
+```
+
+例如，只迁移一个业务下的自定义指标。先预览当前关联的来源，再与原清单核对。注意盘点用单数 `--scene`，迁移用复数 `--scenes`。
+
+```bash
+BIZ_ID='填写业务编号'
+python manage.py upgrade_v4 inventory --scene custom-metric --biz-ids "$BIZ_ID"
 ```
 
 ```bash
-python manage.py upgrade_v4 status --from-report ./upgrade-reports/plugin-batch01.json \
-  --output ./upgrade-reports/status-batch01-retry.json
+python manage.py upgrade_v4 migrate --from-inventory "$REPORTS/before.json" \
+  --scenes custom-metric --biz-ids "$BIZ_ID" --output "$BATCH/migrate.json"
 ```
 
-只有本次读取到的链路和组件非空、各组件 status 都为 Ok 时，`components_ok=true`。它只描述**已登记组件**，不证明组件清单完整、Kafka 消费连续、VM/ES 已入库或告警正常。规模较大时按 DataID 抽查/分批检查，不需要每次建链都调用。
+需要换范围时，替换上例的 `--scenes custom-metric --biz-ids "$BIZ_ID"`。同时指定多个条件时，来源必须全部满足。**选中的是整个数据源**，按业务筛选也会影响同一个数据源下的其他使用方。
 
-对新数据进行查询、维度及告警验收后，再决定路由发布和旧链路收尾。DataID 共用多个表/使用方时必须整体核对；不要仅凭某个表完成就清理该 DataID 的 Transfer。
+| 想处理的范围 | 迁移时用的参数 |
+| --- | --- |
+| 指定几个数据源 | `--data-ids` 后依次填写数字，空格分隔 |
+| 主机系统指标、系统进程、系统事件 | 分别用 `--scenes host`、`--scenes system-process`、`--scenes system-event`。共享来源先确认全部使用方 |
+| 采集插件、平台内置指标 | 分别用 `--scenes plugin`、`--scenes builtin-metric` |
+| 自定义指标、事件、格式 | 分别用 `--scenes custom-metric`、`--scenes custom-event`、`--scenes custom-format`。自定义格式沿用已有清洗配置 |
+| 容器指标和事件 | `--scenes container`，只做其中一种时按清单挑选对应的 `data_id` |
+| APM 指标和普通调用链 | `--scenes apm`，指标去 VM，调用链沿用原 ES。专用采样链路单独处理 |
+| 拨测 | `--scenes uptimecheck`，随后按下节切换任务 |
+| 为部分指标指定其他 VM | 在本批范围参数后加 `--vm-cluster-name` 和已注册、已就绪的集群名称。第 2 步默认只检查默认 VM |
 
-## 8. 路由刷新独立执行
+**一次下发整份清单**也是独立选择。仅在整份清单都允许重新下发时，把范围参数换成 `--all`，不要同时传业务、场景或编号。此前试切成功的来源也会再次处理，已按不同 VM 分配的来源请继续分批执行。旧组件不会自动停用，阻塞项会报错，其余项仍可能成功。
 
-| mode | 刷新内容 |
-|---|---|
-| `none` | 不刷新 |
-| `rt` | 指定 RT 详情 |
-| `data_label` | 指定 RT 关联的 data_label |
-| `rt_and_data_label` | RT 及标签 |
-| `space` | **仅指定/报告关联的空间**，不重复刷 RT/标签 |
-| `all` | 指定 RT、标签及关联空间；不是全租户 |
-
-多个建链报告可以合并，自动去重 RT 和空间；仅取成功且未跳过的对象。空结果不会触发底层全量刷新。
+以下命令与上面的分批操作二选一。它只下发配置，之后仍要从 4.2 开始检查。
 
 ```bash
-python manage.py upgrade_v4 routes --from-report ./upgrade-reports/plugin-batch01.json \
-  --mode rt_and_data_label --output ./upgrade-reports/routes-batch01.json
+BATCH="$REPORTS/batch-all"
+mkdir "$BATCH" && python manage.py upgrade_v4 migrate --all \
+  --from-inventory "$REPORTS/before.json" --output "$BATCH/migrate.json"
 ```
 
-完成多个批次后，仅统一刷 space：
+### 多批怎样减少等待和刷新次数
+
+- 存储较多时，`prepare-storage` 可加 `--skip-status`，之后用 `storage-status` 集中确认。只查一次可加 `--wait-timeout 0`。
+- `migrate` 默认只下发配置。需要等待时加 `--check-status --wait-timeout 60 --poll-interval 5`。多批可以按下面的方式统一检查。
+- 以下示例假设第 2、3 批都已下发。把路径换成本次**尚未刷新**的批次，不要把已经验收的试切批次再加进来。
 
 ```bash
-python manage.py upgrade_v4 routes \
-  --from-report ./upgrade-reports/plugin-batch01.json ./upgrade-reports/event-biz2.json \
-  --mode space --output ./upgrade-reports/routes-spaces.json
+python manage.py upgrade_v4 status --from-report \
+  "$REPORTS/batch-02/migrate.json" "$REPORTS/batch-03/migrate.json" \
+  --output "$REPORTS/status-02-03.json"
 ```
 
-也可以明确指定目标，不依赖结果文件：
+确认就绪后，合在一起刷新一次。相同表和空间会自动去重。
 
 ```bash
-python manage.py upgrade_v4 routes --table-ids plugin_name.__default__ --mode rt
-python manage.py upgrade_v4 routes --spaces bkcc__2 bkcc__3 --mode space
+python manage.py upgrade_v4 routes --mode all --from-report \
+  "$REPORTS/batch-02/migrate.json" "$REPORTS/batch-03/migrate.json" \
+  --output "$REPORTS/routes-02-03.json"
 ```
 
-空间参数使用实际 `type__id`。共享系统数据源或历史数据缺少空间关联时，需显式提供实际受影响空间；命令不会为此扫描全租户。插件的公共采集空间沿用散件已有发现逻辑。
+若每批已用 `--mode rt_and_data_label` 刷新表和标签，上例只用 `--mode space` 补刷空间。单独刷新表或标签可选 `rt` 或 `data_label`。无需逐个来源刷新空间。
 
-`--no-publish` 透传原路由接口的 `is_publish=False`，不改变 BMW 模式下原接口的发布语义。不要将本次 `--output` 指向输入的 `--from-report` 文件；命令会拒绝覆盖输入。
+回到 4.4，**每次将 `BATCH` 指向一个批次**，逐批运行 `verify`。它一次接受一份 `--from-migration` 报告，检查其中所有成功且未跳过的目标。大批量可调整 `--workers`（默认 4）和 `--window`（默认 300 秒）。`--skip-components`、`--skip-kafka`、`--skip-output` 可用于单项排查，正式验收时请做完整检查。
 
-## 8.1 废弃的最早期内置组件
+## 拨测任务怎么切换
 
-以下五种精确 ETL 已确认废弃：`bk_component_mysql`、`bk_component_redis`、`bk_component_apache`、`bk_component_nginx`、`bk_component_tomcat`。盘点显示 `scene=legacy-component`、`state=retired`、当前 `enabled` 和目标 `disabled`；不会按 MySQL/Redis 等名字模糊匹配新版 plugin。
+拨测多了一步。系统会按业务和协议准备独立的数据源，还需要让运行中的任务改用新编号上报。
 
-第四步整批 `migrate --all` 跳过这些来源。仅显式 `migrate --scenes legacy-component` 或以下独立步骤才执行停用，不创建 VM 链路：
+1. 在第 3 步清单里找到 `scene` 为 `uptimecheck` 的来源，从 `consumers` 里核对任务编号 `task_id`、业务和协议。共享来源可能关联多个业务。
+2. 完成 4.1 和 4.2。用迁移报告里的 `target_data_ids` 确认新编号，`status --from-report` 会自动检查这些目标。**此时任务尚未切换，新编号可能还没有数据。**
+3. 从本批迁移报告的内层 `results` 中核对 `task_ids`，只选本次确认要切换且正在运行的任务。下列命令使用**任务编号**。
+
+```bash
+python manage.py upgrade_v4 switch-uptime --task-ids '填写运行中的任务编号' \
+  --deploy-running --output "$BATCH/uptime-switch.json"
+```
+
+检查 `deploy_requested` 和 `response`。前者为 `true` 表示已申请下发。确认节点管理中的部署任务执行成功、拨测任务恢复运行。若一直在启动或没有实例，先检查节点管理中的部署任务。只有确认部署失败并修好原因后，才对该任务重试。
+
+> **谨慎重试。** `deploy-uptime` 可能启动已停用的任务。切换标志可能在下发失败前已经生效，请先核对实际状态。
+
+```bash
+python manage.py upgrade_v4 deploy-uptime --task-ids '填写需要重新下发的任务编号' \
+  --output "$BATCH/uptime-retry.json"
+```
+
+任务正常运行后，等待一个上报周期。新编号缺少指标字段时，按下节同步。接着执行 4.3、4.4，用原迁移报告检查新编号。**保留旧共享来源**，单个业务完成后不要用旧编号执行 4.5。全部任务退出旧来源后再单独评估清理。
+
+## 已有上报但找不到指标字段
+
+新建拨测等指标组首次上报后，页面可能暂时找不到字段。需要确认上报时可以执行下面的只读检查，看对应编号的 `kafka.state` 是否为 `has_data`。这次跳过了查询，之后仍要完整验收。
+
+```bash
+python manage.py upgrade_v4 verify --from-inventory "$REPORTS/before.json" \
+  --from-migration "$BATCH/migrate.json" --skip-output --output "$BATCH/input.json"
+```
+
+已有上报时，用本批迁移报告同步指标列表。
+
+```bash
+python manage.py upgrade_v4 sync-metrics --from-report "$BATCH/migrate.json" \
+  --output "$BATCH/metrics.json"
+```
+
+查看对应的 `metric_count`。为 0 时请先检查采集和指标发现。同步到字段后，再刷新表和标签并复验。如果还没执行过 4.3，直接按 4.3 刷新一次即可。已经刷新过空间且关联没变时，仅补刷表和标签。
+
+```bash
+python manage.py upgrade_v4 routes --from-report "$BATCH/migrate.json" \
+  --mode rt_and_data_label --output "$BATCH/routes-metrics.json"
+```
+
+## 出错后从哪里继续
+
+先保留报告，找出失败的编号。**只重试失败的那一步**。重试写操作时保持原来的编号、目标 VM 和选项，给新报告另取文件名。若重新下发了迁移配置，后续 `--from-report` 和 `--from-migration` 都改用新报告。
+
+| 现象或验收结果 | 先做什么 | 修复后从哪里继续 |
+| --- | --- | --- |
+| 存储持续 `Pending` | 查看 `status.problems`，确认是否有集群异常 | 只查 `storage-status` |
+| 注册确实失败 | 查看 `results` 中的错误，修复权限或配置 | `prepare-storage --storage-cluster-ids` 后填失败的 Kafka 或 ES 编号 |
+| `matched_count` 为 0 或全是 `skipped` | 对照原清单的编号、主场景和启停状态 | 重新选择范围，不要直接改用全量 |
+| 配置部分失败 | 已成功项保留原报告，失败项单独成批 | 用原清单和失败的 `--data-ids` 重做 4.1 |
+| `not_ready` 或组件 `Pending` | 查 4.2 的缺失项和错误信息，持续异常联系计算平台管理员 | 先重查 `status`，就绪后继续 |
+| 路由刷新失败 | 核对迁移报告中成功项的表和空间 | 只重做 4.3 |
+| `query_error` | 分别看 `kafka.error` 和 `outputs` 中的 `error`。前者查上报读取，后者查统一查询和表、空间是否已刷新 | 修好后重做 4.4，查询报错不能算没有数据 |
+| `input_without_output` | 有近期上报，目标没有完整输出。等一个采集周期，核对路由和指标字段 | 重做 4.4，仍异常则停止扩大范围 |
+| `output_lost` | 升级前有数据，新窗口缺少输出。核对上报周期和目标存储 | 暂停交接，请监控管理员排查后再验 |
+| `no_records_observed` | 收到了进程消息，但消息里没有实际进程记录 | 确认进程采集对象和上报内容后再验 |
+| `input_time_invalid` | 核对上报机器的时间和时区 | 恢复后等新样本再验 |
+| `no_targets`、`inconclusive` | 检查是否有启用的目标表、是否拿错报告或缺少样本 | 补齐检查条件后再验 |
+| 交接部分失败 | 核对 `finalize.json` 中的失败编号 | 仅对失败项重做 4.5，已改归属的也会继续清理 |
+| 命令中断或报告不完整 | 恢复原范围及参数，不用残缺报告判断进度 | 迁移可按原范围重新下发。拨测部署先查实际任务状态 |
+
+反复执行 `migrate` 会复用原来的配置身份，也会再次下发，组件可能重新进入等待状态。原本没有上报、只看到旧消息（`stale`）或时间无法判断（`unknown_time`）的对象，单独登记待复核，不据此停用。
+
+需要协助时，提供步骤名、时间、受影响的编号、错误字段和最后一次正常出数时间。报告时间使用 UTC，北京时间需加 8 小时。环境修复另记操作时间、修改前后内容和恢复办法。不要公开原始报告、凭据或完整配置。
+
+## 旧组件处理
+
+仅针对最早期内置 MySQL、Redis、Apache、Nginx、Tomcat。先用以下只读命令核对 `etl_config` 和编号。新版采集插件和旧共享拨测都不在这份名单中。
 
 ```bash
 python manage.py upgrade_v4 inventory --scene legacy-component \
-  --output /path/outside-repo/legacy-inventory.json
-python manage.py upgrade_v4 prepare legacy-component --all \
-  --output /path/outside-repo/legacy-disable.json
+  --output "$REPORTS/legacy-list.json"
 ```
 
-支持 `--data-ids` 局部执行；显式传入非名单来源会报错。动作先保存 `is_enable=False`，再删除该来源 Transfer 配置；即使上次清理失败、标志已停用，重跑仍继续清理。保留结果表、历史存储、样本和来源归属，不刷新路由。报告用 `action=disabled_legacy_component` 记录实际动作，`skipped` 只表示不建 V4 链路。可选组件检查对此类对象不适用，不调用 BKBase 状态接口。
-
-旧共享拨测、GSE 自定义字符串及其他暂无输入来源不属于这份停用名单，先保留供复核，不因无样本自动停用。
-
-## 9. Transfer 显式收尾
-
-没有 `--all`、不会自动读取成功报告决定收尾对象。必须明确传入已经完成交接与验收的 DataID。
+只有在确认不再使用后，才执行下列独立操作。它会停用选中的来源并删除其旧 Transfer 配置，保留表和存储。不要按名称相似或最近无数据来选取对象。
 
 ```bash
-python manage.py upgrade_v4 finalize --data-ids 123 124 \
-  --output ./upgrade-reports/finalize-batch01.json
+python manage.py upgrade_v4 prepare legacy-component --data-ids '填写已核准的旧组件编号' \
+  --output "$REPORTS/legacy-disable.json"
 ```
 
-默认在收尾前检查组件完整性与就绪状态。检查与 `verify` 共用入口：除已存在组件全部 Ok 外，还要求 DataLink、DataId、ResultTable、Databus 和存储绑定存在，缺失时不收尾。已完成独立验收的大批次可以显式 `--skip-status-check` 跳过远端检查；内部仅允许盘点状态为 pending 的启用来源收尾；blocked、日志及其他排除场景、缺少本地 DataLink/DataId 登记的来源均拒绝。
+核对 `success: true` 和 `action: disabled_legacy_component`。这里的 `skipped` 表示无需创建新链路，停用动作已执行。
+
+## 快速查看大报告
+
+下面两段只读取已保存的文件，不会调用升级接口。选择需要查看的报告，整段复制到执行命令的终端即可。
+
+**第 3 步的清单摘要**　列出各类数量、有近期上报的非共享自定义指标，以及暂时不能处理的来源。
 
 ```bash
-python manage.py upgrade_v4 finalize --data-ids 123 124 --skip-status-check \
-  --output ./upgrade-reports/finalize-batch01-skip-status.json
+python - "$REPORTS/before.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    report = json.load(f)
+print("按状态统计", report["summary"]["states"])
+inputs = {r["data_id"]: r.get("kafka", {}).get("state") for r in report["baseline"]["results"]}
+for row in report["items"]:
+    if row["state"] == "blocked":
+        print("需处理", row["data_id"], row["scene"], *row["reasons"])
+    if (row["state"] == "pending" and row["scene"] == "custom-metric"
+            and not row["shared"] and inputs.get(row["data_id"]) == "has_data"):
+        print("试切候选", row["data_id"], row["data_name"], "业务编号", [t["biz_id"] for t in row["tables"] if t["enabled"]])
+PY
 ```
 
-收尾逐 DataID 执行。一项失败会继续下一项；已经变成 BKDATA 但 Consul 清理失败时，重跑仍会执行清理，不会跳过。此步骤不刷新路由、不停止整个 Transfer 服务，也不删除 InfluxDB 历史数据。
-
-收尾后还需再次验收新输入和输出，不能只看收尾前报告。记录 finalize 完成时间，待查询窗口完全落在收尾之后再执行 verify，例如持续上报场景使用 `--window 120`，至少经过两分钟再查；低频事件应按实际周期延长。统一查询可能存在采样回看；用于证明完全收尾后的指标写入时，查询窗口外再留出一分钟边界。若重跑 migrate 验证重入，继续使用新的迁移报告验收，同时回查归属仍为 BKData、Transfer 配置未恢复。
-
-## 10. 拨测分别切换与部署
-
-`prepare uptimecheck` 只准备独立链路，不修改任务标志或部署任务。验收后切换选定任务：
+**第 4 步的验收摘要**　按编号列出上报、查询和验收结果。复查交接结果时，把 `verify.json` 改成 `after.json`。还需对照迁移清单，确认哪些来源没有进入验收。
 
 ```bash
-python manage.py upgrade_v4 switch-uptime --task-ids 11 12 \
-  --output ./upgrade-reports/uptime-switch.json
+python - "$BATCH/verify.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    report = json.load(f)
+print("验收统计", report["summary"])
+for row in report["results"]:
+    print("编号", row["data_id"], "上报", row.get("kafka", {}).get("state", "未检查"),
+          "查询", [t["state"] for t in row.get("outputs", [])], "结果", row["assessment"]["state"])
+PY
 ```
 
-可加 `--deploy-running`，仅请求部署当前仍为 running 的任务。下发失败后状态可能已变化，需对确定需要重新下发的任务显式重试：
+## 如何进入执行环境
+
+使用 Kubernetes 时，请在已授权的运维终端确认目标集群和命名空间。下面的中文均需替换为实际值。
 
 ```bash
-python manage.py upgrade_v4 deploy-uptime --task-ids 11 \
-  --output ./upgrade-reports/uptime-deploy-retry.json
+kubectl --context '目标集群上下文' -n '监控所在命名空间' get pods
 ```
 
-下发后若新 RT 尚无指标字段，按第六节执行 `sync-metrics`、RT 路由刷新及 verify。指标同步读取发现元数据，不代表样本验收通过。
+选择正在运行的监控 API Pod，进入其中的 API 容器。无法确定 Pod 或容器名时，请部署人员确认。
 
-显式部署可能启动选定的停用任务，因此不要将全部停用任务纳入该清单。返回的是接口响应和请求结果，不是部署完成状态；需要另行检查实际任务运行。starting/PENDING 且实例列表为空时，应进一步检查节点管理订阅任务的错误和流水线状态；不能据此持续重复下发。现场曾出现 PolicyStepAdapter 缺少 plugin_name、任务无流水线的依赖错误，应先修复节点管理侧，再继续采集链路验收。旧共享拨测 DataID 只有在所有使用任务都退出后才可收尾，不能用单个业务完成作为清理依据。
+```bash
+kubectl --context '目标集群上下文' -n '监控所在命名空间' exec -it \
+  '监控API的Pod名' -c '监控API容器名' -- sh
+```
 
-## 11. 失败与重入速查
+进入后用 `ls manage.py` 确认工作目录，再回到[开始前的准备](#开始前的准备)。
 
-| 情况 | 下一次执行 |
-|---|---|
-| 前置集群未注册 | 按缺失项执行注册，再单独 check |
-| 注册或建链中途失败 | 用原对象清单重跑该步，或仅传报告中的失败 ID；同名/已登记身份复用 |
-| 建链成功，组件 Pending | 仅重跑 status；无需重新 apply |
-| 建链成功，路由失败 | 用原 prepare 报告或明确 RT/空间重跑 routes |
-| 大量批次 RT/标签已刷，space 未刷 | 合并多个报告，执行 routes --mode space |
-| Transfer 清理部分失败 | 仅传失败 DataID 重跑 finalize，已切归属也会继续清理 |
-| 拨测部署失败 | 显式 deploy-uptime 选定任务，不靠当前 running 状态自动筛选 |
-| 命令被终止、报告不完整 | 不将残缺报告作为完成依据；用记录的原对象范围重新执行该步，再读最新状态 |
+## 备份报告和恢复终端
 
-报告是结果记录，**不会隐式校验后执行其他步骤，也不会通过 hash、锁或历史完成标志决定跳过**。失败/重入可能重复请求远端 apply，但复用现有资源身份；不保证消费无间断，不自动撤销部分成功的远端操作。
+在执行容器里用 `echo "$REPORTS"` 查看本次目录。将整个目录复制到受控的持久位置，保留 `before.json` 和每一批的子目录。不要把报告放入代码仓库。
 
-只在确有表、指标、维度或字段语义变化时调整相关 Grafana/告警配置；单纯替换清洗或存储不要求批量修改配置。
+使用 Kubernetes 时，可在**有该环境访问权限的运维终端**执行以下示例，替换所有中文内容。目标用新的本地目录。容器中需要有 `tar`。
 
-## 12. 验证边界
+```bash
+kubectl --context '目标集群上下文' -n '监控所在命名空间' cp -c '监控API容器名' \
+  '监控API的Pod名:容器内报告目录绝对路径' '本地备份目录'
+```
 
-按显式要求先完成配置交接的来源，仍需保留以下数据验收缺口；“缺少样本”不等于“尚未切换”。常规流程的默认步骤和状态检查不因此自动跳过。
+换终端后，若原目录仍在，重新设置以下两个变量。Pod 已重建时，先将备份目录复制回新容器，使用实际恢复路径。
 
-当前升级模块 215 项测试通过；此前 438 项关联 metadata 回归是另一轮验证范围，不应相加或理解为最新完整回归。
+```bash
+REPORTS='填写容器内本次报告目录的绝对路径'
+BATCH="$REPORTS/batch-01"
+ls "$REPORTS" "$BATCH"
+```
 
-隔离测试覆盖命令解析、可选状态检查、局部失败与重试、路由聚合、基础接口失败、存储重复注册、Pending 超时、场景筛选、未知基线和输出故障。测试使用从零构造的合成对象和外部接口替身，不替代真实环境验证。合入最新主干后，API 角色下使用独立命名的本地临时 MySQL 库，438 项 upgrade_v4 及受影响 metadata 测试通过（含 48 项真实 DB 集成用例），包含数据库筛选、注册重入、日志/事件链路、聚类、自定义格式和 ES/Doris 绑定回归。测试使用 --nomigrations 按模型建表并隔离无关的应用启动钩子；不代表完整数据库迁移或全仓测试通过。
-
-| 场景 / 能力 | 已有真实验证证据 | 尚未完成 |
-| --- | --- | --- |
-| 前三步 | 查询接口、存储重复注册、Pending 非零退出、只读状态重查、基线保存 | 无法检查旧 InfluxDB 样本，只记录 unavailable |
-| 自定义指标与事件 | 两类空间迁移与输出、整批重跑、Transfer 收尾及重复收尾；已收尾后重跑迁移未恢复旧配置 | 持续观察与其他来源覆盖 |
-| APM Trace / Metric | 两类空间迁移；Ready 超时后独立 verify 通过；Transfer 收尾及重复执行成功 | 特殊尾采及预计算来源不按普通 Trace 自动处理 |
-| 中断重入 | 远端 apply 后 / VM 映射前、归属保存后 / Transfer 清理前两处注入异常，均可原范围重跑恢复 | 其他失败位置仍需继续覆盖 |
-| 主机指标 | 完成收尾，旧配置不存在，收尾后新窗口有输出 | 更长周期稳定性观察 |
-| 系统事件 | 组件就绪；当前验证窗口与基线均无事件 | 已按显式要求先完成配置交接，但缺少真实新事件样本，不能把交接当作完整数据验收 |
-| 平台内置指标及自监控 | 活跃来源完成收尾，公共表按精确 RT 跨业务查询，收尾后新窗口有输出；进程事件来源也已验收 | 无输入或陈旧样本来源单列保留；进程事件不替代进程性能/端口验收 |
-| 系统进程 | 组件 Ok | Kafka 有近期消息，但实际进程记录为空、目标无输出，真实写入验收未完成 |
-| 容器指标 / 事件 | 三来源完成收尾，旧配置不存在；收尾后新窗口 Kafka 有输入、VM/ES 有输出 | 另一集群存在非预期格式输入及无指标字段来源，未验收；先前环境的 OOM/扩容记录不代表当前环境状态 |
-| 拨测 | HTTP/TCP/UDP/ICMP 按业务准备独立来源；分步切换与部署流水线成功，指标元数据同步后，四种协议 Kafka 与统一查询均有实时数据 | 旧共享来源按存量清单保留，不随单业务完成自动清理 |
-| 插件 | 多表转换、选项保留与重入有真实 DB 测试；现场存量配置和重跑复用身份 | 专项插件安装因节点管理业务集定位失败受阻；存量来源缺新样本，均不能宣称真实写入通过 |
-| 批量路由 | 合并测试批次，定向刷新 RT/标签及去重后的相关空间 | 平台来源适用空间已纳入迁移报告，仍需显式执行 space/all 刷新 |
-
-组件 Ok 只证明控制面状态，不能代替写入及查询检查。VM/ES 查询失败应保留 query_error；旧基线为空也不能把当前 unavailable/unsupported 当作验收成功。
-
-如出现存储 OOM、组件持续崩溃、网络或 Databus 执行故障，应停止扩大该链路迁移范围和 Transfer 收尾，单独记录环境问题及已执行操作。恢复后先只读 verify，确认新数据连续输出，再继续收尾；无需因环境查询失败重做已成功配置。环境修复操作记录与通用手册分开保存，真实标识和原始报告不得进入代码仓库。
-
-### 评审修复后的执行边界
-
-所有升级写入口只允许单租户；storage-status 与其底层存储检查函数同样限定单租户。prepare/routes 未匹配到对象返回失败，不作为成功批次。status --from-report 使用实际 target_data_ids，适用于拨测拆分后的目标。拨测 switch-uptime 在切任务前要求目标 DataLink 和 AccessVMRecord 均存在。
-
-插件 verify --from-migration 仅检查迁移报告目标表；未提供迁移报告时只检查已接 VM 的插件表，保留的旧分表不计入新链路验收。APM Trace 使用原 ES，不依赖默认 VM；共享 Trace 来源同样适用，升级保留已有链路 JSON 配置字段。
-
-集成用例位于 `metadata/tests/service/upgrade_v4/test_db_integration.py`：直接创建 Django 模型记录，真实执行注册、组件组装、元数据回填和重试；只隔离 BKBase/Consul 等外部 I/O，不替换 ORM、迁移函数或 DataLink 组装方法。覆盖单租户写保护、收尾范围与默认状态检查、显式全量范围、旧组件独立停用、插件准备中断/重复执行、空间保留、APM ES/共享配置、拨测切换前置链路、真实目标表验收、空对象/时间窗边界和 Topic 缺失。
-
-### 统一查询入口与临时环境配置
-
-指标、事件及 Trace 样本均通过 unify-query 查询，不直调 BKBase QueryEngine 或 ES 客户端；BKBase 用于组件/集群注册、状态查询和显式指标发现元数据同步。指标按目标逻辑 RT 查询并在存储端 count 聚合，只取有无样本，避免大表返回全部维度，事件按精确 RT 查询（无点 RT 使用路由标准后缀 `.__default__`，避免共享 data_label 混入其他来源），始终绑定所属业务/非业务空间；公共表仅在单租户模式下使用统一查询的全局空间入口，仍以精确 RT 限定范围，避免把业务 0 或其他业务的数据过滤掉。0 值算有效指标点，null 补点不算；统一查询报错、响应 status 携带错误码或返回部分结果按 query_error 处理。
-
-样本验收前先让查询路由生效：migrate 默认不刷新时，可先用 verify --skip-output 检查组件和 Kafka，再运行 routes --from-report <迁移报告> --mode rt_and_data_label。新增插件 default 表或空间关联还需统一刷新相关 space，可在整批完成后执行一次 --mode all。未刷新路由时的查询失败不能据此断言存储没有写入。
-
-BKBase V4 的 query_sync 地址由运行中的 unify-query 配置决定。例如网关只发布 V4 路径时，将 ConfigMap 中 runcfg 的 bk_data.uri_path 从 api/bk-base/prod/v3/queryengine 改为 api/bk-base/prod/v4，再滚动重启对应 unify-query Deployment；服务会追加 query_sync/。只改该字段，记录原值用于回退。临时 ConfigMap 修改不等于更新 Helm 发布配置，后续发布应同步保留；包含凭据的完整配置不得进入仓库。
+把 `batch-01` 换成要继续的批次。确认文件齐全并核对报告里的 `step`、`parameters` 和已完成项。不要重新生成 `before.json` 覆盖原始清单。

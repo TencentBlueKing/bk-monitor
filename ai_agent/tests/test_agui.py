@@ -65,6 +65,21 @@ def tool(phase="start", *, is_error=False):
     }
 
 
+def test_tool_title_is_display_only_in_stream_and_history(storage):
+    name, title = "lookup_permissions", "核验用户权限"
+    call = SimpleNamespace(id="call", name=name, arguments={"category": "alert"}, result="{}")
+    stream, *_ = setup(storage, [frame("think", tool_call=public_tool_call(call, "end")), frame("done")])
+    start = next(event for event in events(stream) if event["type"] == "TOOL_CALL_START")
+    assert start["description"] == title and start["toolCallName"] == name
+    saved = storage.records[0]["property"]["builtin_property"]["tool_calls"][0]["function"]
+    assert saved["description"] == title
+    _, restored, _ = convert_session_context(
+        [{"role": "user", "content": "查询"}, *storage.records, {"role": "user", "content": "继续"}]
+    )
+    assistant = next(item for item in restored if item.get("tool_calls"))
+    assert assistant["tool_calls"][0]["function"] == {"name": name, "arguments": json.dumps(call.arguments)}
+
+
 def test_text_tool_text_persists_once_and_restores_model_history(storage):
     chunks = [
         frame("text", content="先查询"),

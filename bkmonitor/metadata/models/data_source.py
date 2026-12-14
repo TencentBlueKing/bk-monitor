@@ -352,7 +352,14 @@ class DataSource(models.Model):
         # data list 在consul中的作用被废弃，不再使用
         pass
 
-    def apply_to_namespace(self, target_namespace: str, bk_biz_id: int | None = None) -> dict:
+    def apply_to_namespace(
+        self,
+        target_namespace: str,
+        bk_biz_id: int | None = None,
+        *,
+        alias: str | None = None,
+        description: str | None = None,
+    ) -> dict:
         """将已登记的 DataId 共享到目标项目，保留原始 Kafka 通道与 topic。"""
         from metadata.models.data_link import DataIdConfig, utils
 
@@ -375,7 +382,13 @@ class DataSource(models.Model):
         source = api.bkdata.get_data_link(
             bk_tenant_id=self.bk_tenant_id, namespace=source_namespace, kind="dataids", name=name
         )
-        spec = {**source["spec"], "bizId": bk_biz_id}
+        default_alias = self.data_name.strip()[:100]
+        spec = {
+            **source["spec"],
+            "bizId": bk_biz_id,
+            "alias": alias or (default_alias if len(default_alias) >= 2 else name),
+            "description": description if description is not None else f"来源于监控平台的 DataID {self.bk_data_id}",
+        }
         spec["predefined"] = self.get_registered_predefined(source_namespace, name, source["spec"])
 
         metadata = {"name": name, "namespace": target_namespace, "labels": source["metadata"].get("labels", {})}
