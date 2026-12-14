@@ -30,7 +30,7 @@ from apps.log_databus.nodeman_v3.constants import (
 
 def build_sub_config_name(template_name: str, deploy_policy_id: int) -> str:
     """
-    推导采集项子配置在主机上的落地文件名。
+    生成策略级文件名，作为主机目标快照的稳定键。
 
     同机多个采集项共用 bkunifylogbeat 且子配置都来自同名模板（如 bkunifylogbeat.conf），
     子配置身份由节点管理按「模板名 + 部署策略 ID」生成，规则见 NodeMan
@@ -38,12 +38,16 @@ def build_sub_config_name(template_name: str, deploy_policy_id: int) -> str:
     `<模板名去扩展名>_deploy_<deploy_policy_id><扩展名>`。
     因为「一个采集项一个部署策略」，策略 ID 就构成了采集项之间的隔离。
 
-    这里复刻该规则只用于状态对账与精确删除（list_config_files / remove_subconfig 都按文件名对齐），
-    下发时不需要我们指定文件名。这是与 NodeMan 的隐式契约耦合点：若对方改了命名规则，
-    对账会失配（表现为「已下发但查不到生效」），需要同步本函数。
+    NodeMan 在按主机下发时还可能追加目标后缀，回读时通过 sub_config_names_for_host 匹配。
     """
     stem, ext = os.path.splitext(template_name)
     return f"{stem}{SUB_CONFIG_NAME_DEPLOY_INFIX}{deploy_policy_id}{ext}"
+
+
+def sub_config_names_for_host(policy_name: str, bk_host_id: int) -> tuple[str, str]:
+    """兼容旧策略文件名和 NodeMan genTargetSubConfigName 生成的主机文件名。"""
+    stem, ext = os.path.splitext(policy_name)
+    return policy_name, f"{stem}_host_{bk_host_id}{ext}"
 
 
 def build_policy_name(collector_config_id: int) -> str:
