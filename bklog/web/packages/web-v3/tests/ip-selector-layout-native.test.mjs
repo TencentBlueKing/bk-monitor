@@ -26,19 +26,28 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createZIndexManager } from '../src/shared/global/overlay/z-index-manager.js';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 
 const { createBlock, createRenderer, h, nextTick, openBlock, ref, useAttrs } =
   loadTypeScript(new URL('../src/platform/compat/vue-runtime.mjs', import.meta.url));
 
-test('IP selector Vue3 wrapper supplies the host message handler and keeps MODE 3', () => {
+test('IP selector Vue3 wrapper allocates pagination layers on demand and keeps host messages and MODE 3', () => {
   const props = { mode: { type: String, default: 'dialog' } };
   const emits = ['change', 'close-dialog'];
   const setup = () => () => null;
   const messages = [];
+  const manager = createZIndexManager();
+  const initialLayer = manager.getCurrent();
   let receivedOptions = null;
 
   const factory = loadTypeScript(new URL('../src/features/collection/ip-selector/bk-ip-selector-vue3.ts', import.meta.url), {
+    '@/shared/global/overlay': {
+      allocateOverlayZIndex(layer) {
+        assert.equal(layer, 'DROPDOWN');
+        return manager.nextLayerZIndex(layer);
+      },
+    },
     '@/shared/lib/message': { showMessage: message => messages.push(message) },
     '@blueking/ip-selector-vue3/dist/index.js': options => {
       receivedOptions = options;
@@ -54,8 +63,13 @@ test('IP selector Vue3 wrapper supplies the host message handler and keeps MODE 
   const options = { version: '3', serviceConfigError: false };
   const component = factory(options);
 
-  const { messageHandler, ...receivedConfig } = receivedOptions;
+  const { messageHandler, paginationZIndex, ...receivedConfig } = receivedOptions;
   assert.deepEqual(receivedConfig, options);
+  assert.equal(manager.getCurrent(), initialLayer);
+  const dialog = manager.nextLayerZIndex('DIALOG');
+  assert.ok(paginationZIndex() > dialog);
+  const nestedDialog = manager.nextLayerZIndex('DIALOG');
+  assert.ok(paginationZIndex() > nestedDialog);
   const feedback = { message: 'Copied', theme: 'success', delay: 3000 };
   messageHandler(feedback);
   assert.deepEqual(messages, [feedback]);
