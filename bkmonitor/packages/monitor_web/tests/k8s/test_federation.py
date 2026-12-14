@@ -13,7 +13,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth.models import AnonymousUser
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import resolve
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
@@ -38,6 +38,7 @@ from monitor_web.k8s.resources import (
 from monitor_web.k8s.views import ResourcesViewSet
 
 
+@override_settings(K8S_LIST_QUERY_OPTIMIZE_ENABLED=True, K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST=[])
 class TestFederatedResources(TestCase):
     databases = {"default", "monitor_api"}
     proxy, member_a, member_b, standalone, foreign, removed = (f"BCS-K8S-{number}" for number in range(92001, 92007))

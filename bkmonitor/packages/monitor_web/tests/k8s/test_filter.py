@@ -9,7 +9,8 @@ specific language governing permissions and limitations under the License.
 """
 
 from unittest import mock
-from django.test import TestCase
+
+from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from bkmonitor.models import BCSCluster
@@ -626,6 +627,7 @@ class TestWorkloadOverview(TestCase):
         self.assertEqual(expect_result, actual_result)
 
 
+@override_settings(K8S_LIST_QUERY_OPTIMIZE_ENABLED=True, K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST=[])
 class TestK8sListResources(TestCase):
     databases = {"default", "monitor_api"}
 

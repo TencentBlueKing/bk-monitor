@@ -899,7 +899,7 @@ STANDARD_CONFIGS = OrderedDict(
         # K8S列表与趋势PromQL查询优化灰度配置
         (
             "K8S_LIST_QUERY_OPTIMIZE_ENABLED",
-            slz.BooleanField(label=_("是否开启K8S列表与趋势PromQL查询优化"), default=True),
+            slz.BooleanField(label=_("是否开启K8S列表与趋势PromQL查询优化"), default=False),
         ),
         (
             "K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST",

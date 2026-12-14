@@ -8,6 +8,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import logging
 import math
 import re
 from typing import Any
@@ -20,10 +21,25 @@ from bkmonitor.utils.time_tools import time_interval_align
 from core.drf_resource import api, resource
 from monitor_web.grafana.utils import get_cookies_filter
 
+logger = logging.getLogger(__name__)
+
 # 最新态查询（method=sum/count）短尾窗宽度（秒），覆盖采集周期与上报抖动
 K8S_SHORT_WINDOW_SECONDS = 600
 # 默认基础步长（秒）
 K8S_BASE_STEP_SECONDS = 60
+
+# 自适应步长阶梯：(窗口时长上限秒数, 步长秒数)，保证常见窗口内步数稳定在 60~180 之间
+K8S_ADAPTIVE_STEP_LADDER = (
+    (1 * 3600, 60),  # ≤ 1h   -> 1m
+    (6 * 3600, 300),  # ≤ 6h   -> 5m
+    (24 * 3600, 900),  # ≤ 24h  -> 15m
+    (72 * 3600, 1800),  # ≤ 72h  -> 30m
+    (7 * 86400, 3600),  # ≤ 7d   -> 1h
+    (14 * 86400, 7200),  # ≤ 14d  -> 2h
+    (30 * 86400, 14400),  # ≤ 30d  -> 4h
+)
+# 超过阶梯末档（>30d）统一使用的步长，防止超长窗口步数失控
+K8S_MAX_STEP_SECONDS = 21600
 
 # 与 UnifyQuery.RE_DIMENSION_SUFFIX 保持一致：剥离多表关联后缀 "_tableN"
 RE_DIMENSION_SUFFIX = re.compile(r"_table\d+$")
@@ -35,7 +51,7 @@ def is_k8s_list_query_optimize_enabled(bk_biz_id: int | str) -> bool:
     - K8S_LIST_QUERY_OPTIMIZE_ENABLED=True：全量开启
     - K8S_LIST_QUERY_OPTIMIZE_ENABLED=False：仅对 K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST 内业务灰度开启
     """
-    if getattr(settings, "K8S_LIST_QUERY_OPTIMIZE_ENABLED", True):
+    if getattr(settings, "K8S_LIST_QUERY_OPTIMIZE_ENABLED", False):
         return True
     white_list = getattr(settings, "K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST", None) or []
     return str(bk_biz_id) in {str(biz_id) for biz_id in white_list}
@@ -78,18 +94,11 @@ def get_k8s_adaptive_step(start_time: int, end_time: int) -> int:
     不复用 apm_web.utils.get_interval_number(..., interval="auto")，
     因为后者在 >72h 时会直接跳到 1d，粒度过粗导致子查询/统计结果严重失真。
     """
-    duration = max(int(end_time) - int(start_time), 0)
-    if duration <= 3600:
-        return 60
-    if duration <= 6 * 3600:
-        return 300
-    if duration <= 24 * 3600:
-        return 900
-    if duration <= 72 * 3600:
-        return 1800
-    if duration <= 7 * 86400:
-        return 3600
-    return 7200
+    duration = max(int(end_time) - int(start_time), K8S_BASE_STEP_SECONDS)
+    for max_duration, step in K8S_ADAPTIVE_STEP_LADDER:
+        if duration <= max_duration:
+            return step
+    return K8S_MAX_STEP_SECONDS
 
 
 def format_promql_duration(seconds: int) -> str:
@@ -125,8 +134,16 @@ def _extract_dimensions(row: dict[str, Any]) -> dict[str, Any]:
     return dimensions
 
 
-def _normalize_timestamp_ms(raw_time: Any) -> int:
-    ts = int(raw_time)
+def _normalize_timestamp_ms(raw_time: Any) -> int | None:
+    """统一时间戳单位。秒级（10 位）补成毫秒，已是毫秒的原样返回。
+
+    unify-query 在个别异常序列上可能返回空值或非数值时间戳，
+    解析失败时返回 None，由调用方跳过该点，避免单点畸形数据打崩整个 series 转换。
+    """
+    try:
+        ts = int(raw_time)
+    except (TypeError, ValueError, OverflowError):
+        return None
     if 0 < ts < 10**11:
         return ts * 1000
     return ts
@@ -155,13 +172,28 @@ def format_unify_query_promql_series(raw_series: list[dict[str, Any]] | None) ->
             value_idx = 1
 
         datapoints: list[list[Any]] = []
+        skipped_point_count = 0
         for point in row.get("values") or []:
             if len(point) <= max(time_idx, value_idx):
+                skipped_point_count += 1
+                continue
+            timestamp_ms = _normalize_timestamp_ms(point[time_idx])
+            if timestamp_ms is None:
+                # 时间戳缺失/非法：跳过该点，避免污染后续末点筛选与排序
+                skipped_point_count += 1
                 continue
             val = point[value_idx]
             if isinstance(val, float) and math.isnan(val):
                 val = None
-            datapoints.append([val, _normalize_timestamp_ms(point[time_idx])])
+            datapoints.append([val, timestamp_ms])
+
+        if skipped_point_count:
+            logger.warning(
+                "skip %s invalid promql datapoints, name=%s, dimensions=%s",
+                skipped_point_count,
+                row.get("name"),
+                dimensions,
+            )
 
         formatted.append({"dimensions": dimensions, "datapoints": datapoints})
     return formatted

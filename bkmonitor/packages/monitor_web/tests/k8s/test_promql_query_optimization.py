@@ -9,8 +9,11 @@ specific language governing permissions and limitations under the License.
 """
 
 import re
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
+
+from django.conf import settings
 
 try:
     import promql_parser
@@ -31,6 +34,7 @@ from monitor_web.k8s.core.meta import (
 )
 from monitor_web.k8s.core.promql_query import (
     K8S_SHORT_WINDOW_SECONDS,
+    _normalize_timestamp_ms,
     format_promql_duration,
     format_unify_query_promql_series,
     get_k8s_adaptive_step,
@@ -76,13 +80,21 @@ class TestAdaptiveStepAndFormatter(TestCase):
             (0, 72 * 3600, 1800, "30m"),
             (0, FIVE_DAYS, 3600, "1h"),
             (0, SEVEN_DAYS, 3600, "1h"),
-            (0, 30 * 86400, 7200, "2h"),
+            (0, 14 * 86400, 7200, "2h"),
+            (0, 30 * 86400, 14400, "4h"),
+            (0, 60 * 86400, 21600, "6h"),
         ]
         for start, end, expected_step, expected_label in cases:
             with self.subTest(duration=end - start):
                 step = get_k8s_adaptive_step(start, end)
                 self.assertEqual(step, expected_step)
                 self.assertEqual(format_promql_duration(step), expected_label)
+
+    def test_adaptive_step_floors_tiny_and_inverted_windows(self):
+        # 窗口为 0 / 负值时兜底 60s，避免拼出 0s 非法 PromQL
+        for start, end in ((END_TS, END_TS), (END_TS, END_TS - 100), (END_TS - 30, END_TS)):
+            with self.subTest(start=start, end=end):
+                self.assertEqual(get_k8s_adaptive_step(start, end), 60)
 
     def test_short_window_clamps_to_start_time(self):
         self.assertEqual(get_k8s_short_window(END_TS - SEVEN_DAYS, END_TS), (END_TS - K8S_SHORT_WINDOW_SECONDS, END_TS))
@@ -116,6 +128,42 @@ class TestAdaptiveStepAndFormatter(TestCase):
                 }
             ],
         )
+
+    def test_format_unify_query_promql_series_skips_invalid_timestamp(self):
+        # 时间戳为 None / 非数值 / NaN 时跳过该点，不抛异常、不污染 datapoints
+        raw = [
+            {
+                "name": "_result0",
+                "columns": ["_time", "_value"],
+                "group_keys": ["pod_name"],
+                "group_values": ["pod-b"],
+                "values": [
+                    [None, 1.0],
+                    ["not-a-number", 2.0],
+                    [float("nan"), 3.0],
+                    [1700000180000, 4.0],
+                ],
+            }
+        ]
+        formatted = format_unify_query_promql_series(raw)
+        self.assertEqual(
+            formatted,
+            [
+                {
+                    "dimensions": {"pod_name": "pod-b"},
+                    "datapoints": [[4.0, 1700000180000]],
+                }
+            ],
+        )
+
+    def test_normalize_timestamp_ms_handles_invalid_values(self):
+        self.assertIsNone(_normalize_timestamp_ms(None))
+        self.assertIsNone(_normalize_timestamp_ms(""))
+        self.assertIsNone(_normalize_timestamp_ms("abc"))
+        self.assertIsNone(_normalize_timestamp_ms(float("nan")))
+        self.assertIsNone(_normalize_timestamp_ms(float("inf")))
+        self.assertEqual(_normalize_timestamp_ms(1700000000), 1700000000000)
+        self.assertEqual(_normalize_timestamp_ms("1700000000000"), 1700000000000)
 
     def test_query_data_by_promql_serializer_accepts_instant(self):
         for payload in (
@@ -174,6 +222,12 @@ class TestAdaptiveStepAndFormatter(TestCase):
 
 
 class TestListResourcesPromqlStrategy(TestCase):
+    def setUp(self):
+        # 该模块为纯 unittest.TestCase，无法使用 Django override_settings，直接在运行时开启灰度
+        patcher = patch.object(settings, "K8S_LIST_QUERY_OPTIMIZE_ENABLED", True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_sum_short_window_hit_skips_full_window_fallback(self):
         meta = _make_meta(K8sContainerMeta)
         start_ts = END_TS - SEVEN_DAYS
@@ -485,6 +539,12 @@ class TestListResourcesPromqlStrategy(TestCase):
 
 
 class TestResourceTrendPromqlStrategy(TestCase):
+    def setUp(self):
+        # 该模块为纯 unittest.TestCase，无法使用 Django override_settings，直接在运行时开启灰度
+        patcher = patch.object(settings, "K8S_LIST_QUERY_OPTIMIZE_ENABLED", True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_trend_sum_uses_short_window_only_and_handles_empty_or_stale_series(self):
         start_ts = END_TS - SEVEN_DAYS
         latest_ms = END_TS * 1000
@@ -606,6 +666,10 @@ class TestResourceTrendPromqlStrategy(TestCase):
             self.assertFalse(is_k8s_list_query_optimize_enabled(BIZ_ID))
             self.assertTrue(is_k8s_list_query_optimize_enabled(99))
             self.assertTrue(is_k8s_list_query_optimize_enabled("99"))
+
+        # 配置项缺失（例如升级后未下发动态配置）时应默认关闭，保持旧链路
+        with patch("monitor_web.k8s.core.promql_query.settings", SimpleNamespace()):
+            self.assertFalse(is_k8s_list_query_optimize_enabled(BIZ_ID))
 
         meta = _make_meta(K8sContainerMeta)
         start_ts = END_TS - FIVE_DAYS
