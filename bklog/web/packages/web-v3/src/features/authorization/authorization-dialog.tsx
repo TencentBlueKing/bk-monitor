@@ -419,7 +419,7 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
               disabled={!!this.rowData}
               onChange={this.handleActionChange}
             >
-              {this.actionList.map(item => (
+              {() => this.actionList.map(item => (
                 <t-option
                   value={item.id}
                   key={item.id}
@@ -448,7 +448,7 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
               multiple
               filterable
             >
-              {this.resourceList.map(item => (
+              {() => this.resourceList.map(item => (
                 <t-option
                   value={item.uid}
                   key={item.uid}
@@ -485,7 +485,7 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
               filterable
               onChange={this.handleSelectExportConfig}
             >
-              {this.authorizedFilterUsersList.map(item => (
+              {() => this.authorizedFilterUsersList.map(item => (
                 <t-option
                   value={item.id}
                   key={item.id}
@@ -569,7 +569,7 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
                   filterable
                   onChange={(v: ResourceId[]) => this.handleSelectAction(v, action)}
                 >
-                  {action.list.map((item: { uid: any; text: any; }) => (
+                  {() => action.list.map((item: { uid: any; text: any; }) => (
                     <t-option
                       value={item.uid}
                       key={item.uid}

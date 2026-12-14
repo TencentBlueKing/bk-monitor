@@ -660,7 +660,7 @@ export default defineComponent({
                 handleNameSpaceSelect(option);
               }}
             >
-              {showNameSpacesSelectList().map(oItem => (
+              {() => showNameSpacesSelectList().map(oItem => (
                 <t-option
                   value={oItem.id}
                   key={oItem.id}

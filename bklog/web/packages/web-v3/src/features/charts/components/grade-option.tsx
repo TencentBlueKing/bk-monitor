@@ -334,7 +334,7 @@ export default defineComponent({
                     filterable
                     onChange={val => handleSettingFieldChange(val)}
                   >
-                    {fieldList.value.map((option: { field_name: string|number|bigint|boolean|symbol|undefined; field_alias: any; }) => (
+                    {() => fieldList.value.map((option: { field_name: string|number|bigint|boolean|symbol|undefined; field_alias: any; }) => (
                       <Option
                         value={option.field_name}
                         key={option.field_name}

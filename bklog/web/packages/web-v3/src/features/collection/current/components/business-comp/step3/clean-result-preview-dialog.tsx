@@ -560,7 +560,7 @@ export default defineComponent({
               value={row.field_type}
               onChange={(val: string) => handleTypeChange(row, val)}
             >
-              {fieldTypeOptions.value.map((opt: { id: any; name?: any; }) => (
+              {() => fieldTypeOptions.value.map((opt: { id: any; name?: any; }) => (
                 <t-option
                   key={opt.id}
                   value={opt.id}

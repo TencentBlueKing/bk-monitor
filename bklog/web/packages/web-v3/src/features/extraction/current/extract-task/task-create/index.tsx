@@ -546,7 +546,7 @@ export default defineComponent({
                   value={linkId.value}
                   onChange={(val: number) => (linkId.value = val)}
                 >
-                  {extractLinks.value.map(link => (
+                  {() => extractLinks.value.map(link => (
                     <t-option
                       value={link.link_id}
                       key={link.link_id}

@@ -420,6 +420,11 @@
         overflow: auto;
       }
 
+      // 刷新时仅隔离表体，让骨架屏覆盖固定列，同时保留表头筛选弹层的层级。
+      .management-list-loading.is-loading .t-table__body {
+        isolation: isolate;
+      }
+
       .collection-name-cell {
         display: flex;
         gap: 8px;

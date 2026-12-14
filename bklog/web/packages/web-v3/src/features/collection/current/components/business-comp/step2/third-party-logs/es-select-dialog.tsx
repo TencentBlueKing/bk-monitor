@@ -546,7 +546,7 @@ export default defineComponent({
               disabled={timeFields.value.length === 0}
               onChange={handleSelectedTimeField}
             >
-              {(timeFields.value || []).map(item => (
+              {() => (timeFields.value || []).map(item => (
                 <t-option
                   value={item.field_name}
                   key={item.field_name}

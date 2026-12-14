@@ -325,7 +325,7 @@ export default class FilterRule extends tsc<IProps> {
                   }}
                   onChange={(fieldsName: string) => this.handleFieldChange(fieldsName, index)}
                 >
-                  {this.filterSelectList.map(option => (
+                  {() => this.filterSelectList.map(option => (
                     <t-option
                       key={option.id}
                       value={option.id}

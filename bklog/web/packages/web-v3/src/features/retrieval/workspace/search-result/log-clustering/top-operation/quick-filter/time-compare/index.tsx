@@ -57,25 +57,19 @@ export default defineComponent({
   setup(props, { emit, expose }) {
     const { t } = useLocale();
 
-    const patternSize = ref(0);
     const yearOnYearHour = ref(1);
-    const isNear24 = ref(false);
     const isShowPopoverInstance = ref(false);
     const yearSwitch = ref(false);
 
+    const syncYearCompare = () => {
+      yearSwitch.value = props.fingerOperateData.yearSwitch;
+      yearOnYearHour.value = props.fingerOperateData.yearOnYearHour;
+    };
+
     watch(
-      () => [props.fingerOperateData, props.requestData.show_new_pattern],
-      () => {
-        const finger = props.fingerOperateData;
-        isNear24.value = props.requestData.show_new_pattern;
-        patternSize.value = finger.patternSize;
-        yearSwitch.value = finger.yearSwitch;
-        yearOnYearHour.value = finger.yearOnYearHour;
-      },
-      {
-        immediate: true,
-        deep: true,
-      },
+      [() => props.fingerOperateData.yearSwitch, () => props.fingerOperateData.yearOnYearHour],
+      syncYearCompare,
+      { immediate: true },
     );
 
     const changeCustomizeState = (val: boolean) => {
@@ -84,6 +78,8 @@ export default defineComponent({
 
     const cancelPopover = () => {
       isShowPopoverInstance.value = false;
+      syncYearCompare();
+      if (!props.fingerOperateData.isShowCustomize) changeCustomizeState(true);
     };
 
     const openPopover = () => {
@@ -107,7 +103,11 @@ export default defineComponent({
           return;
         }
       }
-      isShowPopoverInstance.value = visible;
+      if (visible) {
+        isShowPopoverInstance.value = true;
+      } else {
+        cancelPopover();
+      }
     };
 
     const handleConfirm = () => {
@@ -123,7 +123,7 @@ export default defineComponent({
         },
         true,
       );
-      cancelPopover();
+      isShowPopoverInstance.value = false;
     };
 
     // 同比自定义输入
@@ -191,20 +191,16 @@ export default defineComponent({
                                   <span>{t('自定义')}</span>
                                 </div>
                               ) : (
-                                <div>
-                                  <t-input
-                                    placeholder={t('输入自定义同比，按 Enter 确认')}
-                                    onEnter={handleEnterCompared}
-                                  />
-                                  <div class='compared-select-icon'>
-                                    <span
-                                      class='top-end'
+                                <t-input
+                                  placeholder={t('输入自定义同比，按 Enter 确认')}
+                                  suffixIcon={() => (
+                                    <i
+                                      class='bklog-icon bklog-help'
                                       v-log-tooltip={t('自定义输入格式: 如 1h 代表一小时 h小时')}
-                                    >
-                                      <i class='bklog-icon bklog-help'></i>
-                                    </span>
-                                  </div>
-                                </div>
+                                    />
+                                  )}
+                                  onEnter={handleEnterCompared}
+                                />
                               )}
                             </div>
                           </div>
@@ -218,7 +214,7 @@ export default defineComponent({
                       onPopupVisibleChange={toggleYearSelect}
                       onChange={(val: number) => (yearOnYearHour.value = val)}
                     >
-                      {props.fingerOperateData.comparedList.map((option: { id: any; name: any; }) => (
+                      {() => props.fingerOperateData.comparedList.map((option: { id: any; name: any; }) => (
                         <t-option
                           value={option.id}
                           key={option.id}
@@ -248,6 +244,7 @@ export default defineComponent({
           ),
         }}
         overlayClassName='quick-filter-panel-popover'
+        destroyOnClose
         disabled={!props.clusterSwitch}
         showArrow={false}
         trigger='manual'

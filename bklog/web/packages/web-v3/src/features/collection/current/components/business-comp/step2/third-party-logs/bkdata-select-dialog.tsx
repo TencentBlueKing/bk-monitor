@@ -223,7 +223,7 @@ export default defineComponent({
               filterable
               onChange={handleChoose}
             >
-              {(collectionList.value || []).map(item => (
+              {() => (collectionList.value || []).map(item => (
                 <t-option
                   value={item.result_table_id}
                   key={item.result_table_id}

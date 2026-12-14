@@ -989,7 +989,7 @@ export default defineComponent({
             ),
           }}
         >
-          {showGroupSelectLabelList.value.map(item => (
+          {() => showGroupSelectLabelList.value.map(item => (
             <TOption
               key={item.tag_id}
               value={item.tag_id}

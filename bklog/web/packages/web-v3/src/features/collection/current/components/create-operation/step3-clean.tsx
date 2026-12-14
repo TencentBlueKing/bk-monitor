@@ -1159,7 +1159,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
                   formData.value.etl_params.separator = val;
                 }}
               >
-                {globalDataDelimiter.value.map(option => (
+                {() => globalDataDelimiter.value.map(option => (
                   <t-option
                     value={option.id}
                     key={option.id}
@@ -1569,7 +1569,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
                 value={cleanCollectorId.value}
                 onChange={props.isTempField ? handleTemplateDebugSourceChange : handleCollectorChange}
               >
-                {renderCollectorOptions()}
+                {renderCollectorOptions}
               </t-select>
             </div>
           </div>
@@ -1986,7 +1986,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
                       formData.value.field_name = val;
                     }}
                   >
-                    {formData.value.etl_fields.map(item => (
+                    {() => formData.value.etl_fields.map(item => (
                       <t-option
                         value={item.field_name}
                         key={`${item.field_index}${item.field_name}`}

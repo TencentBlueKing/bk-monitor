@@ -469,6 +469,7 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
           }
 
           > li.bklog-choice-value-item {
+            flex-shrink: 0;
             margin-top: 0;
           }
         }

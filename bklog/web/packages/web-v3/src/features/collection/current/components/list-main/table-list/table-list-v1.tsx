@@ -806,7 +806,7 @@ export default defineComponent({
                 }
               }}
             >
-              {(props.indexGroupList || []).map((option: IListItemData) => (
+              {() => (props.indexGroupList || []).map((option: IListItemData) => (
                 <t-option
                   key={option.index_set_id}
                   value={option.index_set_id}

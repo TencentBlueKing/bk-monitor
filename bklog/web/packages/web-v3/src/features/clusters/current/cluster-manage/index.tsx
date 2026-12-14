@@ -37,6 +37,8 @@ import {
   Checkbox as TCheckbox,
   type PrimaryTableCol,
   type FilterValue,
+  type SortInfo,
+  type TableSort,
 } from 'tdesign-vue-next';
 import { Progress as TProgress } from 'tdesign-vue-next';
 
@@ -64,7 +66,7 @@ import './index.scss';
 
 /** Source API row fields consumed by cluster actions and storage cells. */
 interface ClusterActionRow {
-  cluster_config: { cluster_id: number; domain_name: string };
+  cluster_config: { cluster_id: number; domain_name: string; create_time?: string };
   permission: Record<string, boolean>;
   storage_usage: number;
 }
@@ -93,6 +95,19 @@ export default defineComponent({
     const tableLoading = ref(true); // 表格加载状态
     const tableDataOrigin = ref([]); // 原始数据
     const tableDataSearched = ref([]); // 搜索过滤数据
+    const tableSort = ref<SortInfo>();
+    const tableDataSorted = computed(() => {
+      const sort = tableSort.value;
+      const rows = tableDataSearched.value;
+      if (sort?.sortBy !== 'cluster_config.create_time') return rows;
+
+      const direction = sort.descending ? -1 : 1;
+      return rows.slice().sort((a: ClusterActionRow, b: ClusterActionRow) => {
+        const left = String(a.cluster_config.create_time ?? '');
+        const right = String(b.cluster_config.create_time ?? '');
+        return direction * left.localeCompare(right);
+      });
+    });
     const tableDataPaged = ref([]); // 前端分页
     const pagination = ref({
       count: 0,
@@ -188,6 +203,7 @@ export default defineComponent({
         tableFilters.value = { source_type: '', 'cluster_config.cluster_id': '' };
         filterParams.value = {};
         isFilterSearch.value = false;
+        tableSort.value = undefined;
         tableDataOrigin.value = [];
         tableDataSearched.value = [];
         tableDataPaged.value = [];
@@ -409,7 +425,13 @@ export default defineComponent({
       const { current, limit } = pagination.value;
       const start = (current - 1) * limit;
       const end = pagination.value.current * pagination.value.limit;
-      tableDataPaged.value = tableDataSearched.value.slice(start, end);
+      tableDataPaged.value = tableDataSorted.value.slice(start, end);
+    };
+
+    const handleSortChange = (sort?: TableSort) => {
+      tableSort.value = Array.isArray(sort) ? sort[0] : sort;
+      pagination.value.current = 1;
+      computePageData();
     };
 
     // 新建ES源
@@ -851,8 +873,7 @@ export default defineComponent({
               title: t('创建时间'),
               width: '190',
               className: 'filter-column',
-              sorter: (a, b) =>
-                String(a.cluster_config.create_time ?? '').localeCompare(String(b.cluster_config.create_time ?? '')),
+              sorter: true,
             } satisfies PrimaryTableCol,
           ]
         : []),
@@ -980,6 +1001,8 @@ export default defineComponent({
                 ),
               }}
               data={tableDataPaged.value}
+              sort={tableSort.value}
+              onSortChange={handleSortChange}
               data-test-id='esAccessBox_table_esAccessTableBox'
               pagination={tableDataPaged.value.length && pagination.value.count > 0 ? {
                 current: pagination.value.current,

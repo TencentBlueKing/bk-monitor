@@ -275,7 +275,7 @@ export default defineComponent({
               configData.value.data_link_id = val;
             }}
           >
-            {linkConfigurationList.value.map(item => (
+            {() => linkConfigurationList.value.map(item => (
               <t-option
                 value={item.data_link_id}
                 key={item.data_link_id}
@@ -328,7 +328,7 @@ export default defineComponent({
                     configData.value.target_fields = value;
                   }}
                 >
-                  {targetFieldOptions.value.map(option => (
+                  {() => targetFieldOptions.value.map(option => (
                     <t-option
                       class={{ 'is-missing-target-field': !targetFieldSelectMap.value.has(option.id) }}
                       value={option.id}
