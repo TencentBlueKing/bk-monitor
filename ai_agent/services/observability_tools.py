@@ -18,6 +18,7 @@ from django.http import HttpRequest
 from jsonschema import Draft7Validator, Draft202012Validator, ValidationError as JsonSchemaValidationError
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from ai_agent.services.query_summary import compact_query_result
 from bkmonitor.utils.local import local
 from bkmonitor.utils.request import get_request, set_request
 from constants.common import DEFAULT_TENANT_ID
@@ -82,6 +83,12 @@ def _result_rows(result: Any):
     if isinstance(data, list):
         return data, lambda rows: {**result, "data": rows}
     if isinstance(data, dict):
+        # 策略列表还包含通知组、标签等筛选项，不能把这些目录当作策略行。
+        primary = {"search_alarm_strategies": "strategy_config_list", "get_index_set_fields": "fields"}.get(
+            result.get("tool_name")
+        )
+        if primary and isinstance(data.get(primary), list):
+            return data[primary], lambda rows: {**result, "data": {**data, primary: rows}}
         lists = [(key, value) for key, value in data.items() if isinstance(value, list) and value]
         if lists:
             key = max(lists, key=lambda item: _json_size(item[1]))[0]
@@ -695,6 +702,8 @@ class InlineObservabilitySession:
             }
         if _json_size(result) <= MAX_RESPONSE_BYTES:
             return result
+        if view := compact_query_result(result, lambda candidate: _json_size(candidate) <= MAX_RESPONSE_BYTES):
+            return view
         data = result.get("data")
         if result.get("tool_name") == "get_trace_detail" and isinstance(data, dict) and data.get("trace_summary"):
             summary = {**result, "data": {"trace_summary": data["trace_summary"]}, "truncated": True}
@@ -929,6 +938,15 @@ class InlineObservabilitySession:
 
         facts: dict[str, Any] = {}
         final_data = bounded.get("data")
+        if tool_name == "get_index_set_fields" and isinstance(data, dict) and isinstance(data.get("config"), list):
+            for item in data["config"]:
+                if (
+                    isinstance(item, dict)
+                    and item.get("name") == "clustering_config"
+                    and type(item.get("is_active")) is bool
+                ):
+                    facts["clustering_enabled"] = item["is_active"]
+                    break
         if tool_name == "get_alert_info" and bounded["status"] == "success" and not bounded.get("host_truncation"):
             from ai_agent.services.alert_metric_query import alert_metric_query
 
@@ -1070,6 +1088,14 @@ def _format_inline_error(error: Exception, tool_name: str) -> dict[str, Any]:
             payload["expected_input"] = error.expected_input
         return payload
     if isinstance(error, ValidationError):
+        if isinstance(error.detail, dict) and error.detail.get("reason") == "result_too_large":
+            return {
+                "error": "result_too_large",
+                "isError": True,
+                "tool_name": tool_name,
+                "message": "上游结果超过返回上限，未收到数据。优先按对象或字段过滤，不要原样重试。"
+                "若只能查询更短的时段，必须列明实际窗口，不能推断原时段的整体结果。",
+            }
         return {
             "error": "validation_error",
             "isError": True,
@@ -1077,6 +1103,16 @@ def _format_inline_error(error: Exception, tool_name: str) -> dict[str, Any]:
             "message": str(error.detail) if hasattr(error, "detail") else str(error),
             "hint": "请检查参数是否符合工具 Schema 要求后修正重试一次。",
         }
+    # 日志平台已明确返回聚类未开放或配置不存在。不要回显原异常中的请求详情。
+    if tool_name == "search_log_clustering_pattern":
+        response = getattr(error, "data", None)
+        if isinstance(response, dict) and str(response.get("code")) in {"36102001", "36102005"}:
+            return {
+                "error": "log_clustering_unavailable",
+                "isError": True,
+                "tool_name": tool_name,
+                "message": "该索引的聚类未开放或未配置。不要重试聚类，按原条件查询日志并标明仅按样本归纳。",
+            }
     logger.warning(
         "Inline observability tool [%s] failed (%s)",
         tool_name,
