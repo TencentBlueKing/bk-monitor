@@ -560,14 +560,18 @@ export async function requestIndexSetQueryAction(
   const requestCurrentRowKeys = payload.isPagination ? state.indexSetQueryResult.row_keys || [] : [];
   const requestStartSeq = payload.isPagination ? requestCurrentRowKeys.length : 0;
   let isStaleSearchResponse = false;
+  let thisMainSearchRequestId = '';
+  // 追加会改变 row_keys.length。起始行只用于写入前校验，收尾必须按请求归属判断。
+  const ownsSearchRequest = () =>
+    isCurrentIntent() &&
+    (!session.currentMainSearchRequestId || session.currentMainSearchRequestId === thisMainSearchRequestId) &&
+    requestRowQueryKey === (payload.isPagination
+      ? state.indexSetQueryResult.row_query_key
+      : session.currentRetrieveRowQueryKey);
   const isCurrentSearchRequest = () =>
-    isCurrentIntent() && (payload.isPagination
-      ? requestRowQueryKey === state.indexSetQueryResult.row_query_key &&
-        requestStartSeq === (state.indexSetQueryResult.row_keys || []).length
-      : requestRowQueryKey === querySession(application).currentRetrieveRowQueryKey);
+    ownsSearchRequest() && (!payload.isPagination || requestStartSeq === (state.indexSetQueryResult.row_keys?.length ?? 0));
 
   const searchHeaders = buildSearchRequestHeaders(state);
-  let thisMainSearchRequestId = '';
 
   return retrieveSearchWorkerService
     .searchStream({
@@ -578,7 +582,7 @@ export async function requestIndexSetQueryAction(
       headers: searchHeaders,
       onRequestId: (requestId) => {
         thisMainSearchRequestId = requestId;
-        querySession(application).currentMainSearchRequestId = requestId;
+        session.currentMainSearchRequestId = requestId;
       },
       onProgress: (progress) => {
         if (!isCurrentSearchRequest()) return;
@@ -634,6 +638,10 @@ export async function requestIndexSetQueryAction(
 
         if (!payload?.isPagination) {
           const layoutRows = await retrieveRowCacheService.getRows(rowKeys.slice(0, Math.min(rowKeys.length, 10)));
+          if (!ownsSearchRequest()) {
+            isStaleSearchResponse = true;
+            return { result: false, ignored: true };
+          }
           application.updateIsSetDefaultTableColumn({ list: layoutRows });
         }
         application.updateSqlQueryFieldList([]);
@@ -652,11 +660,12 @@ export async function requestIndexSetQueryAction(
           .catch((error) => {
             console.warn('[store-cache] cache search meta failed', error);
           });
-        const activeQueryKeys = await storageHealthService.getActiveQueryKeys();
-        retrieveRowCacheService
-          .gc({
+        // 行已可见，不让 IndexedDB 清理占用分页锁，阻塞下一次触底。
+        storageHealthService
+          .getActiveQueryKeys()
+          .then((activeQueryKeys) => retrieveRowCacheService.gc({
             excludeQueryKeys: Array.from(new Set([requestRowQueryKey, ...activeQueryKeys])),
-          })
+          }))
           .catch(() => undefined);
 
         // logRetrieveSearchIngest('info', 'search stream result applied on main thread', {
@@ -731,10 +740,11 @@ export async function requestIndexSetQueryAction(
       });
     })
     .finally(() => {
-      if (querySession(application).currentMainSearchRequestId === thisMainSearchRequestId) {
-        querySession(application).currentMainSearchRequestId = '';
+      const shouldFinish = !isStaleSearchResponse && ownsSearchRequest();
+      if (session.currentMainSearchRequestId === thisMainSearchRequestId) {
+        session.currentMainSearchRequestId = '';
       }
-      if (!isStaleSearchResponse && isCurrentSearchRequest()) {
+      if (shouldFinish) {
         application.updateIndexSetQueryResult({
           is_loading: false,
           is_pagination_loading: false,
