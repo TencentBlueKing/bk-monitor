@@ -181,6 +181,12 @@ class TraceHandler:
     SPAN_DETAIL_THRESHOLD = 500
 
     @staticmethod
+    def span_app_key(span: dict[str, Any], bk_biz_id: int) -> tuple[str, str]:
+        """存量 Span 可能缺少业务 ID，和 Span 详情一样回退到当前业务。"""
+        biz_id = span.get("bk_biz_id")
+        return str(bk_biz_id if biz_id in (None, "") else biz_id), span.get("app_name") or ""
+
+    @staticmethod
     def _is_span_in_context(span: dict[str, Any], bk_biz_id: int, app_name: str) -> bool:
         span_bk_biz_id: Any = span.get("bk_biz_id")
         span_app_name: str | None = span.get("app_name")
@@ -203,9 +209,15 @@ class TraceHandler:
 
     @classmethod
     def sanitize_span_details(
-        cls, trace_detail: dict[str, Any], bk_biz_id: int, app_name: str, detail_span_ids: set[str] | None = None
+        cls,
+        trace_detail: dict[str, Any],
+        bk_biz_id: int,
+        app_name: str,
+        detail_span_ids: set[str] | None = None,
+        error_message_permissions: dict[tuple[str, str], bool] | None = None,
     ) -> None:
         detail_span_ids = detail_span_ids or set()
+        error_message_permissions = error_message_permissions or {}
         original_spans: list[dict[str, Any]] = trace_detail.get("original_data") or []
         trace_tree: dict[str, Any] = trace_detail.get("trace_tree") or {}
         trace_tree_spans: list[dict[str, Any]] = trace_tree.get("spans") or []
@@ -239,7 +251,8 @@ class TraceHandler:
             span["message"] = ""
 
         for span in original_spans:
-            if cls._is_span_in_context(span, bk_biz_id, app_name) and span.get("span_id") not in detail_span_ids:
+            in_context = cls._is_span_in_context(span, bk_biz_id, app_name)
+            if in_context and span.get("span_id") not in detail_span_ids:
                 continue
 
             resource: dict[str, Any] = span.get(OtlpKey.RESOURCE) or {}
@@ -248,8 +261,17 @@ class TraceHandler:
                 ResourceAttributes.SERVICE_NAME: resource.get(ResourceAttributes.SERVICE_NAME, "")
             }
             span[OtlpKey.EVENTS] = []
-            if not cls._is_span_in_context(span, bk_biz_id, app_name) and span.get(OtlpKey.STATUS):
-                span[OtlpKey.STATUS]["message"] = ""
+            status: dict[str, Any] | None = span.get(OtlpKey.STATUS)
+            if in_context or not status:
+                continue
+            if status.get("code") != StatusCode.ERROR.value or not status.get("message"):
+                status["message"] = ""
+                continue
+            allowed = error_message_permissions.get(cls.span_app_key(span, bk_biz_id))
+            if allowed is False:
+                status["message"] = _("无权查看错误信息，请点击 Span 详情申请应用查看权限")
+            elif allowed is not True:
+                status["message"] = ""
 
     @classmethod
     def handle_span(cls, app_name, span):
