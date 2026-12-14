@@ -669,6 +669,8 @@ class ApplyDataSourceResource(Resource):
         bk_data_id = serializers.IntegerField(required=True, min_value=1, label="数据源ID")
         target_namespace = serializers.CharField(required=True, max_length=64, label="目标命名空间")
         bk_biz_id = serializers.IntegerField(required=False, min_value=1, label="目标项目所属业务ID")
+        alias = serializers.CharField(required=False, min_length=2, max_length=100, label="目标数据源别名")
+        description = serializers.CharField(required=False, allow_blank=True, max_length=256, label="目标数据源描述")
 
         def validate_target_namespace(self, value):
             if value in _MANAGED_DATA_SOURCE_NAMESPACES:
@@ -683,7 +685,10 @@ class ApplyDataSourceResource(Resource):
         except models.DataSource.DoesNotExist:
             raise ValueError(_("数据源不存在，请确认后重试"))
         return data_source.apply_to_namespace(
-            target_namespace=request_data["target_namespace"], bk_biz_id=request_data.get("bk_biz_id")
+            target_namespace=request_data["target_namespace"],
+            bk_biz_id=request_data.get("bk_biz_id"),
+            alias=request_data.get("alias"),
+            description=request_data.get("description"),
         )
 
 
