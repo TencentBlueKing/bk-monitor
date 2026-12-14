@@ -256,7 +256,7 @@ def parent(status: str, *children: str) -> dict[str, Any]:
             {1: DeployState.SUCCESS, 2: DeployState.RUNNING},
         ),
         (
-            "共享子任务里其他策略的主机不参与汇总",
+            "子任务里不在统计范围内的主机不参与汇总",
             parent("success", "wf-1"),
             [{"workflow_id": "wf-1", "status": "failed", "bk_host_id": [1, 99]}],
             [operation(1, "success"), operation(99, "failed")],
