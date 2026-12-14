@@ -271,6 +271,8 @@ def import_strategy(bk_biz_id, import_history_instance, strategy_config_list, is
             if is_overwrite_mode and create_config["name"] in existed_name_to_id:
                 create_config["id"] = existed_name_to_id[create_config["name"]]
             else:
+                # Imported configurations may retain the source strategy ID.
+                create_config["id"] = 0
                 # 策略重名增加后缀
                 while create_config["name"] in existed_name_to_id:
                     create_config["name"] = f"{create_config['name']}_clone"

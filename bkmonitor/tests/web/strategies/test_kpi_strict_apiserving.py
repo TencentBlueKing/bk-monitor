@@ -425,6 +425,11 @@ def test_full_strict_save_on_routed_database(settings, monkeypatch):
         notice={"config": {"template": []}},
     )
     strategy.save(audit_operator="test")
+    # Seed the persisted legacy route independently of new KPI routing.
+    query = QueryConfigModel.objects.get(strategy_id=strategy.id)
+    query.config["intelligent_detect"] = legacy_route.copy()
+    query.save(update_fields=["config"])
+    strategy = Strategy.from_models(StrategyModel.objects.filter(id=strategy.id))[0]
     settings.IS_ACCESS_BK_DATA = True
     settings.AIOPS_KPI_STRICT_SDK_STRATEGY_IDS = {str(strategy.id)}
     strategy.name = "updated synthetic strategy"
