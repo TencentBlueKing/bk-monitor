@@ -27,6 +27,8 @@
 import { Component, Prop, Emit, Ref, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
+import { serializeClusteringFilterRules } from '@/components/filter-rule/operators';
+
 import $http from '../../../../../../api';
 import clusterImg from '../../../../../../images/cluster-img/cluster.png';
 import FilterRule from './filter-rule';
@@ -116,14 +118,7 @@ export default class QuickOpenCluster extends tsc<IProps> {
         const data = {
           bk_biz_id: this.bkBizId,
           clustering_fields: this.formData.clustering_fields,
-          filter_rules: this.formData.filter_rules
-            .filter(item => item.value.length)
-            .map(item => ({
-              fields_name: item.fields_name,
-              logic_operator: item.logic_operator,
-              op: item.op,
-              value: item.value[0],
-            })),
+          filter_rules: serializeClusteringFilterRules(this.formData.filter_rules),
         };
         const res = await $http.request('retrieve/createClusteringConfig', {
           params: {
