@@ -278,6 +278,8 @@ class BCSBase(models.Model):
         database = using or router.db_for_write(cls)
         labels = BCSLabel.objects.using(database)
         relations = cls.labels.through.objects.using(database)
+        key_limit = BCSLabel._meta.get_field("key").max_length
+        value_limit = BCSLabel._meta.get_field("value").max_length
         expected = {}
         resource_labels = {}
         for item in items:
@@ -295,6 +297,11 @@ class BCSBase(models.Model):
             for key, value in api_labels.items():
                 if key in IGNORE_LABEL_KEYS:
                     continue
+                # MySQL 非严格模式可能截断超长字段，使落库内容与原文计算的 hash_id 不一致。
+                if len(key) > key_limit:
+                    raise ValueError(f"label key exceeds max_length={key_limit}")
+                if len(value) > value_limit:
+                    raise ValueError(f"label value exceeds max_length={value_limit}")
                 hash_id = cls.md5str(key + ":" + value)
                 if hash_id in expected and expected[hash_id] != (key, value):
                     raise ValueError("different label values share a hash")

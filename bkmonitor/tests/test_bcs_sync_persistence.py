@@ -313,6 +313,20 @@ class PersistenceTests(unittest.TestCase):
             self.sync([self.row("new", labels={"app": "demo"})])
         self.assertEqual(self.Resource._base_manager.using(DATABASE).count(), 0)
 
+    def test_label_length_limit_and_oversized_batch_rollback(self):
+        key, value = "a" * 63 + "/" + "b" * 63, "v" * 127
+        self.sync([self.row("old", labels={key: value})])
+        original = self.Relation.objects.using(DATABASE).get()
+        long_key = "a" * 63 + "." + "b" * 63 + "/label"
+        for field, labels in (("key", {long_key: "demo"}), ("value", {"app": value + "x"})):
+            with self.subTest(field=field):
+                with self.assertRaisesRegex(ValueError, f"label {field} exceeds"):
+                    self.sync([self.row("old", biz=2), self.row("new", labels=labels)])
+                self.assertEqual(self.Resource._base_manager.using(DATABASE).get().bk_biz_id, 1)
+                saved = self.Label.objects.using(DATABASE).get()
+                self.assertEqual((saved.key, saved.value), (key, value))
+                self.assertEqual(self.Relation.objects.using(DATABASE).get(), original)
+
     def test_shared_labels_are_not_locked_and_case_variants_coexist(self):
         from django.db.models.query import QuerySet
 
