@@ -13,6 +13,9 @@ def reset_lock_wait_timeout(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
+    # MySQL 不能回滚 DDL，原子迁移会把 RunPython 单独包进事务，schema_editor.execute 在事务内会拒绝执行
+    atomic = False
+
     dependencies = [("bkmonitor", "0213_incident_notice_delivery")]
 
     operations = [

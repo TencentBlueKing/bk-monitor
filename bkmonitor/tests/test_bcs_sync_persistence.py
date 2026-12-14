@@ -326,10 +326,50 @@ class PersistenceTests(unittest.TestCase):
             return query_filter(query, *args, **kwargs)
 
         with patch.object(QuerySet, "filter", record_label_locks):
-            self.sync([self.row("first", labels={"managed-by": "Helm"}), self.row("second", labels={"managed-by": "helm"})])
+            self.sync(
+                [self.row("first", labels={"managed-by": "Helm"}), self.row("second", labels={"managed-by": "helm"})]
+            )
         self.assertEqual(locked, [])
         self.assertEqual(sorted(self.Label.objects.using(DATABASE).values_list("value", flat=True)), ["Helm", "helm"])
         self.assertEqual(self.Relation.objects.using(DATABASE).count(), 2)
+
+    def test_label_unique_migration_runs_without_transactional_ddl(self):
+        import importlib.util
+
+        from django.db import connections, models
+        from django.db.migrations.state import ModelState, ProjectState
+
+        path = ROOT / "bkmonitor/migrations/0214_bcslabel_drop_key_value_unique.py"
+        spec = importlib.util.spec_from_file_location("drop_label_unique", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        fields = [("hash_id", models.CharField(max_length=64, primary_key=True))]
+        fields += [(name, models.CharField(max_length=127)) for name in ("key", "value")]
+        state = ProjectState()
+        state.add_model(ModelState("bkmonitor", "BCSLabel", fields, options={"unique_together": {("key", "value")}}))
+        connection = connections[DATABASE]
+        with connection.schema_editor() as editor:
+            editor.create_model(state.apps.get_model("bkmonitor", "BCSLabel"))
+        session_sql = []
+
+        def skip_mysql_session_sql(execute, sql, params, many, context):
+            if sql.startswith("SET SESSION"):
+                session_sql.append(sql)
+                return None
+            return execute(sql, params, many, context)
+
+        migration = module.Migration("0214_bcslabel_drop_key_value_unique", "bkmonitor")
+        with (
+            patch.object(connection, "vendor", "mysql"),
+            patch.object(connection.features, "can_rollback_ddl", False),
+            connection.execute_wrapper(skip_mysql_session_sql),
+            connection.schema_editor(atomic=migration.atomic) as editor,
+        ):
+            migration.apply(state, editor)
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(cursor, "bkmonitor_bcslabel").values()
+        self.assertEqual(session_sql, ["SET SESSION lock_wait_timeout = 5", "SET SESSION lock_wait_timeout = DEFAULT"])
+        self.assertFalse([item for item in constraints if item["unique"] and not item["primary_key"]])
 
     def test_label_unique_race_reads_matching_committed_row(self):
         from django.db.models.query import QuerySet
