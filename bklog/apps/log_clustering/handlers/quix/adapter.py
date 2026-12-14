@@ -20,20 +20,15 @@ the project delivered to anyone in the future.
 """
 
 from apps.log_clustering.exceptions import QuixClusteringParamsInvalidException
+from apps.log_clustering.filter_rules import (
+    EXTENDED_OPS,
+    FILTER_OP_TO_METHOD,
+    normalize_op,
+    validate_filter_rule,
+)
 from apps.log_clustering.models import LogClusteringRuntime
 from apps.log_search.models import LogIndexSet
 
-# 日志平台过滤操作符 -> BKBase LogClusteringSink 过滤方法
-FILTER_OP_TO_METHOD = {
-    "=": "eq",
-    "!=": "neq",
-    "contains": "include",
-    "not contains": "exclude",
-    "starts_with": "starts_with",
-    "not_starts_with": "not_starts_with",
-    "ends_with": "ends_with",
-    "not_ends_with": "not_ends_with",
-}
 FILTER_CONDITIONS = ("and", "or")
 DEFAULT_FILTER_CONDITION = "and"
 
@@ -57,16 +52,17 @@ def convert_filter_rules(filter_rules: list[dict]) -> list[dict]:
     log_filter = []
     for index, rule in enumerate(filter_rules or []):
         position = index + 1
-        key = rule.get("fields_name")
-        if not key:
-            raise _invalid(f"filter rule #{position} fields_name is empty")
-
-        value = rule.get("value")
-        values = value if isinstance(value, list) else [value]
-        if not values or any(item is None for item in values):
-            raise _invalid(f"filter rule #{position} value is empty")
-
-        op = rule.get("op")
+        try:
+            raw_value = rule.get("value")
+            raw_values = raw_value if isinstance(raw_value, list) else [raw_value]
+            op_name = rule.get("op")
+            if isinstance(op_name, str) and normalize_op(op_name) not in EXTENDED_OPS:
+                # Stored rules can predate serializer validation. Preserve legacy conversion to strings.
+                rule = {**rule, "value": [str(item) if item is not None else None for item in raw_values]}
+            op, values = validate_filter_rule(rule)
+        except ValueError as error:
+            raise _invalid(f"filter rule #{position}: {error}") from error
+        key = rule["fields_name"]
         if op in ("LIKE", "NOT LIKE"):
             methods, literals = set(), []
             for item in values:

@@ -428,6 +428,31 @@ def test_all_filter_methods_are_saved_and_forwarded(method, clustering_datalink,
     assert configs[-1]["spec"]["clustering"]["binding"]["log_filter"] == [rule]
 
 
+def test_grouped_and_typed_filters_are_saved_and_forwarded(clustering_datalink, bkbase):
+    set_config()
+    attach_remotely(bkbase)
+    binding = copy.deepcopy(BINDING)
+    rules = [
+        {"key": "entry.marker", "method": "exists"},
+        {
+            "condition": "and",
+            "rules": [
+                {"key": "entry.label", "method": "not_exists", "value": []},
+                {"key": "entry.label", "method": "not_wildcard", "value": [r"demo\**"], "condition": "or"},
+            ],
+        },
+        {"key": "ready", "method": "is_true", "condition": "and"},
+        {"key": "score", "method": "gte", "value": ["9007199254740993"], "condition": "and"},
+    ]
+    binding["log_filter"] = rules
+
+    set_config(binding=binding)
+
+    assert get_sink().binding["log_filter"] == rules
+    (configs,), _ = bkbase["apply_data_link"].call_args
+    assert configs[-1]["spec"]["clustering"]["binding"]["log_filter"] == rules
+
+
 def test_retry_after_failed_apply_reapplies_whole_datalink(clustering_datalink, bkbase):
     bkbase["apply_log_datalink"].side_effect = RuntimeError("bkbase apply failed")
     with pytest.raises(RuntimeError):

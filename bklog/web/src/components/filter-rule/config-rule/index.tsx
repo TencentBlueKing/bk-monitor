@@ -34,7 +34,17 @@ import { storeRuntimeCacheService } from '@/store/services/runtime-cache.service
 import { BK_LOG_STORAGE } from '@/store/store.type';
 
 import ControlOperate from './control-operate';
-import { clusteringFilterLabels } from '../operators';
+import {
+  clusteringFilterLabels,
+  clusteringFilterValues,
+  defaultMatchMissing,
+  hasValidFilterValue,
+  isNoValueFilter,
+  isNumberFilter,
+  isWildcardFilter,
+  supportsMissingValueFilter,
+  valuesAfterFilterOperatorChange,
+} from '../operators';
 import RuleTrigger from './rule-trigger';
 
 import './index.scss';
@@ -67,13 +77,14 @@ export default defineComponent({
     const contentInputWrapperRef = ref(null);
     const formData = ref({
       op: '',
-      values: [],
+      values: [] as string[],
+      match_missing: undefined as boolean | undefined,
     });
     const localFormData = ref({
       field_alias: '',
       field_name: '',
       op: '',
-      values: [],
+      values: [] as string[],
     });
 
     const searchValue = ref('');
@@ -100,15 +111,23 @@ export default defineComponent({
         (regExp.test(field.field_alias) || regExp.test(field.field_name) || regExp.test(field.query_alias));
       return fieldList.value.filter(filterFn);
     });
-    const isConfirmEnable = computed(() => formData.value.op && formData.value.values.length);
     const currentFieldInfo = computed(() => filterFieldList.value[activeIndex.value]);
+    const isConfirmEnable = computed(
+      () =>
+        !!currentFieldInfo.value &&
+        !!formData.value.op &&
+        hasValidFilterValue(formData.value.op, formData.value.values),
+    );
+    const matchMissing = computed(
+      () => formData.value.match_missing ?? defaultMatchMissing(formData.value.op, currentFieldInfo.value?.field_name),
+    );
     const fieldAggsItems = computed(() => {
       void store.state.fieldAggsItemsVersion;
       return storeRuntimeCacheService.getFieldAggsItems(store.state.indexId || 'default');
     });
 
     const activeItemMatchList = computed(() => {
-      return (fieldAggsItems.value[currentFieldInfo.value.field_name] ?? []).filter(
+      return (fieldAggsItems.value[currentFieldInfo.value?.field_name] ?? []).filter(
         item => !(formData.value.values ?? []).includes(item),
       );
     });
@@ -125,8 +144,8 @@ export default defineComponent({
       ],
       values: [
         {
-          validator: (values: string[]) => !!values.length,
-          message: t('必填项'),
+          validator: (values: string[]) => hasValidFilterValue(formData.value.op, values),
+          message: t('请输入有效的过滤值'),
           trigger: 'blur',
         },
       ],
@@ -142,35 +161,34 @@ export default defineComponent({
     };
 
     const restoreFieldValues = (fieldName?: string) => {
-      formData.value.values = [...(fieldValueCache.value[fieldName] ?? [])];
+      const values = [...(fieldValueCache.value[fieldName] ?? [])];
+      formData.value.values = valuesAfterFilterOperatorChange(formData.value.op, formData.value.op, values);
     };
 
     const initData = () => {
-      if (props.data && filterFieldList.value.length) {
-        activeIndex.value =
-          filterFieldList.value.findIndex(
-            item => item.field_name === props.data.field_name || item.field_name === props.data.fields_name,
-          ) || 0;
-
-        hoverIndex.value = activeIndex.value;
-        formData.value = {
-          op: props.data.op,
-          values: props.data.value,
-        };
-
-        const fieldInfo = filterFieldList.value[activeIndex.value];
-        localFormData.value = {
-          op: props.data.op,
-          values: props.data.value,
-          field_name: fieldInfo.field_name,
-          field_alias: fieldInfo.field_alias,
-        };
-        fieldValueCache.value[fieldInfo.field_name] = [...(props.data.value ?? [])];
+      if (!props.data?.op) {
+        return;
       }
+      const fieldName = props.data.fields_name || props.data.field_name;
+      activeIndex.value = filterFieldList.value.findIndex(item => item.field_name === fieldName);
+      hoverIndex.value = Math.max(activeIndex.value, 0);
+      const values = clusteringFilterValues(props.data.op, props.data.value);
+      formData.value = {
+        op: props.data.op,
+        values,
+        match_missing: props.data.match_missing,
+      };
+      localFormData.value = {
+        op: props.data.op,
+        values,
+        field_name: fieldName,
+        field_alias: currentFieldInfo.value?.field_alias || '',
+      };
+      fieldValueCache.value[fieldName] = [...values];
     };
 
     watch(
-      () => [props.data, filterFieldList.value],
+      () => [props.data, fieldList.value],
       () => {
         initData();
       },
@@ -190,7 +208,13 @@ export default defineComponent({
     };
 
     const checkAndRequestEgges = () => {
-      if (isValidateEgges(currentFieldInfo.value)) {
+      if (
+        currentFieldInfo.value &&
+        !isNoValueFilter(formData.value.op) &&
+        !isNumberFilter(formData.value.op) &&
+        !isWildcardFilter(formData.value.op) &&
+        isValidateEgges(currentFieldInfo.value)
+      ) {
         isMatchListShown.value = true;
         setIsRequesting(true);
         requestFieldEgges(currentFieldInfo.value);
@@ -203,12 +227,16 @@ export default defineComponent({
         activeIndex.value = index;
         hoverIndex.value = index;
         restoreFieldValues(currentFieldInfo.value?.field_name);
+        formData.value.match_missing = undefined;
       }
 
       checkAndRequestEgges();
     };
 
     const handelClickConfirm = () => {
+      if (!isConfirmEnable.value) {
+        return;
+      }
       formRef.value
         .validate()
         .then(() => {
@@ -221,8 +249,10 @@ export default defineComponent({
 
           const result = {
             field_name: currentFieldInfo.value.field_name,
+            fields_name: currentFieldInfo.value.field_name,
             op: formData.value.op,
-            value: formData.value.values,
+            value: clusteringFilterValues(formData.value.op, formData.value.values),
+            match_missing: supportsMissingValueFilter(formData.value.op) ? formData.value.match_missing : undefined,
           };
           emit('confirm', result);
           handleClickCancel();
@@ -260,6 +290,7 @@ export default defineComponent({
         cacheCurrentFieldValues();
         activeIndex.value = hoverIndex.value;
         restoreFieldValues(currentFieldInfo.value?.field_name);
+        formData.value.match_missing = undefined;
         checkAndRequestEgges();
       }
     };
@@ -281,6 +312,7 @@ export default defineComponent({
       formRef.value?.clearError();
       controlOperateRef.value.bindKeyEvent();
       isMatchListShown.value = true;
+      searchValue.value = '';
       initData();
       setTimeout(() => {
         const selectItemDom = fieldListMainRef.value.querySelector('.is-active');
@@ -353,7 +385,10 @@ export default defineComponent({
                     value={searchValue.value}
                     clearable
                     on-change={value => {
+                      const fieldName = currentFieldInfo.value?.field_name;
                       searchValue.value = value;
+                      activeIndex.value = filterFieldList.value.findIndex(field => field.field_name === fieldName);
+                      hoverIndex.value = Math.max(activeIndex.value, 0);
                     }}
                   />
                 </div>
@@ -432,7 +467,16 @@ export default defineComponent({
                         clearable={false}
                         value={formData.value.op}
                         on-change={value => {
+                          formData.value.values = valuesAfterFilterOperatorChange(
+                            formData.value.op,
+                            value,
+                            formData.value.values,
+                          );
+                          if (!supportsMissingValueFilter(value)) {
+                            formData.value.match_missing = undefined;
+                          }
                           formData.value.op = value;
+                          formRef.value?.clearError();
                         }}
                       >
                         {conditionList.map(option => (
@@ -445,58 +489,84 @@ export default defineComponent({
                       </bk-select>
                     </div>
                   </bk-form-item>
-                  <bk-form-item
-                    label={t('检索值')}
-                    property='values'
-                    required
-                  >
-                    <div
-                      ref={contentInputWrapperRef}
-                      class='content-input-wraper'
+                  {!isNoValueFilter(formData.value.op) && (
+                    <bk-form-item
+                      label={t('检索值')}
+                      property='values'
+                      required
                     >
-                      <bk-tag-input
-                        clearable={false}
-                        content-width={232}
-                        placeholder={t('请输入')}
-                        separator='\n'
-                        trigger='focus'
-                        value={formData.value.values}
-                        allow-auto-match
-                        allow-create
-                        free-paste
-                        on-change={value => {
-                          formData.value.values = value;
-                          cacheCurrentFieldValues();
-                        }}
-                        on-focus={handleShowMatchList}
-                      />
-                      {isValidateItem.value && (
-                        <div
-                          class='match-list-main'
-                          style={{ display: isMatchListShown.value ? 'block' : 'none' }}
-                          v-bkloading={{
-                            isLoading: isRequesting.value,
-                            size: 'small',
-                          }}
-                        >
-                          {activeItemMatchList.value.length > 0 ? (
-                            activeItemMatchList.value.map(item => (
-                              <div
-                                key={item}
-                                class='match-item'
-                                v-bk-overflow-tips
-                                on-click={e => handleChooseMatchItem(e, item)}
-                              >
-                                {item}
-                              </div>
-                            ))
-                          ) : (
-                            <span style='padding-left:8px'>{t('暂无数据')}</span>
+                      <div
+                        ref={contentInputWrapperRef}
+                        class='content-input-wraper'
+                      >
+                        {isNumberFilter(formData.value.op) ? (
+                          <bk-input
+                            placeholder={t('请输入一个数值')}
+                            value={formData.value.values[0] ?? ''}
+                            on-change={value => {
+                              formData.value.values = [value];
+                            }}
+                          />
+                        ) : (
+                          <bk-tag-input
+                            clearable={false}
+                            content-width={232}
+                            placeholder={t(
+                              isWildcardFilter(formData.value.op) ? '支持通配符 * 和 ?，使用反斜杠转义' : '请输入',
+                            )}
+                            separator='\n'
+                            trigger='focus'
+                            value={formData.value.values}
+                            allow-auto-match
+                            allow-create
+                            free-paste
+                            on-change={value => {
+                              formData.value.values = value;
+                              cacheCurrentFieldValues();
+                            }}
+                            on-focus={handleShowMatchList}
+                          />
+                        )}
+                        {!isNumberFilter(formData.value.op) &&
+                          !isWildcardFilter(formData.value.op) &&
+                          isValidateItem.value && (
+                            <div
+                              class='match-list-main'
+                              style={{ display: isMatchListShown.value ? 'block' : 'none' }}
+                              v-bkloading={{
+                                isLoading: isRequesting.value,
+                                size: 'small',
+                              }}
+                            >
+                              {activeItemMatchList.value.length > 0 ? (
+                                activeItemMatchList.value.map(item => (
+                                  <div
+                                    key={item}
+                                    class='match-item'
+                                    v-bk-overflow-tips
+                                    on-click={e => handleChooseMatchItem(e, item)}
+                                  >
+                                    {item}
+                                  </div>
+                                ))
+                              ) : (
+                                <span style='padding-left:8px'>{t('暂无数据')}</span>
+                              )}
+                            </div>
                           )}
-                        </div>
-                      )}
-                    </div>
-                  </bk-form-item>
+                      </div>
+                    </bk-form-item>
+                  )}
+                  {supportsMissingValueFilter(formData.value.op) && (
+                    <bk-checkbox
+                      value={matchMissing.value}
+                      on-change={value => {
+                        formData.value.match_missing = value;
+                      }}
+                    >
+                      {t('字段不存在时也匹配')}
+                    </bk-checkbox>
+                  )}
                 </bk-form>
               </div>
             </div>

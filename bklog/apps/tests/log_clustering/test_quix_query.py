@@ -95,12 +95,29 @@ class TestQuixPatternQuery(TestCase):
             "addition": [{"field": "log", "operator": op, "value": ["a.*%_!", "z"], "condition": "or"} for op in ops]
         }
         conditions = query._transform_additions({})
-        self.assertEqual(conditions["condition_list"], ["or", "or", "or"])
+        self.assertEqual(conditions["condition_list"], ["or", "and", "or", "or", "and"])
         fields = conditions["field_list"]
-        self.assertEqual([item["op"] for item in fields], ["req", "nreq", "req", "nreq"])
+        self.assertEqual([item["op"] for item in fields], ["req", "existed", "nreq", "req", "existed", "nreq"])
         self.assertTrue(all(item["field_name"] == "log" for item in fields))
         prefix, suffix = [r"^a\.\*%_!", "^z"], [r"a\.\*%_!$", "z$"]
-        self.assertEqual([item["value"] for item in fields], [prefix, prefix, suffix, suffix])
+        self.assertEqual([item["value"] for item in fields], [prefix, [""], prefix, suffix, [""], suffix])
+
+    def test_preview_extended_operators_without_required_value(self):
+        query = object.__new__(ClusteringPreviewQuery)
+        query.search_params = {
+            "addition": [
+                {"field": "meta.marker", "operator": "not_exists"},
+                {"field": "decision", "operator": "is_false", "value": [], "condition": "and"},
+                {"field": "score", "operator": ">", "value": ["10"], "condition": "or"},
+                {"field": "component", "operator": "not_wildcard", "value": [r"a\*?*"], "condition": "and"},
+            ]
+        }
+        result = query._transform_additions({})
+        self.assertEqual(result["condition_list"], ["and", "or", "and", "and"])
+        self.assertEqual(
+            [(x["op"], x["value"]) for x in result["field_list"]],
+            [("nexisted", [""]), ("eq", ["false"]), ("gt", ["10"]), ("existed", [""]), ("nreq", [r"^a\*..*$"])],
+        )
 
     def start_patch(self, target, **kwargs):
         p = patch(target, **kwargs)

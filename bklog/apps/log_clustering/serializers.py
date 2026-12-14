@@ -32,6 +32,7 @@ from apps.log_clustering.constants import (
     StrategiesAlarmLevelEnum,
     StrategiesType,
 )
+from apps.log_clustering.filter_rules import UNARY_OPS, normalize_op, validate_filter_rule
 from apps.log_clustering.handlers.dataflow.constants import OnlineTaskTrainingArgs
 from apps.utils.drf import DateTimeFieldWithEpoch
 from bkm_space.serializers import SpaceUIDField
@@ -122,8 +123,6 @@ class StringOrListField(serializers.Field):
             return [data]
 
         if isinstance(data, list):
-            if not data:
-                raise serializers.ValidationError("The list cannot be empty.")
             if not all(isinstance(item, str) for item in data):
                 raise serializers.ValidationError("All items in the list must be strings.")
             return data
@@ -137,8 +136,20 @@ class StringOrListField(serializers.Field):
 class FilerRuleSerializer(serializers.Serializer):
     fields_name = serializers.CharField()
     op = serializers.CharField()
-    value = StringOrListField()
+    value = StringOrListField(required=False)
     logic_operator = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    match_missing = serializers.BooleanField(required=False)
+
+    def validate(self, attrs):
+        if attrs.get("value") == [] and normalize_op(attrs["op"]) not in UNARY_OPS:
+            raise serializers.ValidationError({"value": "The list cannot be empty."})
+        try:
+            op, _ = validate_filter_rule(attrs)
+        except ValueError as error:
+            raise serializers.ValidationError(str(error)) from error
+        if attrs["op"] != op:
+            attrs["op"] = op
+        return attrs
 
 
 class ClusteringConfigSerializer(serializers.Serializer):
