@@ -205,7 +205,8 @@ class SubmitTaskResource(Resource):
     RequestSerializer = TaskSubmitRequestSerializer
 
     def perform_request(self, validated_request_data):
-        api.apm_api.submit_active_profiling_task(**validated_request_data)
+        # 返回 {"task_id": ...}，页面不使用；外部接口靠它精确定位立即执行
+        return api.apm_api.submit_active_profiling_task(**validated_request_data)
 
 
 class EditTaskResource(Resource):

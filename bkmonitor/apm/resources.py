@@ -2168,14 +2168,16 @@ class SubmitActiveProfilingTaskResource(Resource):
     RequestSerializer = ActiveProfilingTaskSubmitRequestSerializer
 
     def perform_request(self, validated_request_data):
+        """返回本次提交的 task_id：立即执行为执行行 id，计划为计划 ID。
+        立即执行按计划时间定位时同一毫秒可能有多次执行，调用方带上 task_id 才能精确定位"""
         bk_biz_id = validated_request_data["bk_biz_id"]
         if validated_request_data["schedule"]["type"] == "immediate":
-            ActiveProfilingImmediateHandler(bk_biz_id).execute(validated_request_data)
-            return
+            return {"task_id": ActiveProfilingImmediateHandler(bk_biz_id).execute(validated_request_data)}
 
         handler = ActiveProfilingNodeManHandler(bk_biz_id)
         task = ActiveProfilingTask.create_task(bk_biz_id, validated_request_data)
         handler.deploy(task)
+        return {"task_id": task.id}
 
 
 class EditActiveProfilingTaskResource(Resource):
