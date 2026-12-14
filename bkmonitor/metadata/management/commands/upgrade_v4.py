@@ -10,6 +10,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.core.serializers.json import DjangoJSONEncoder
 
 from metadata.service import upgrade_v4 as upgrade
+from metadata.service.upgrade_v4 import workflow
 from metadata.service.upgrade_v4.routes import ROUTE_MODES
 from metadata.service.upgrade_v4.common import require_single_tenant
 from metadata.service.upgrade_v4.migration import migrate_items, select_items
@@ -76,7 +77,7 @@ def check_status(ids):
 
 
 class Command(BaseCommand):
-    help = "单租户 V4 升级：检查/注册/建链/状态/路由/收尾分别执行，不提供一键全跑"
+    help = "单租户 V4 升级：preflight 前置检查与存储准备 → apply 批量迁移 → results 验收"
 
     def add_arguments(self, parser):
         steps = parser.add_subparsers(dest="step", required=True)
@@ -85,6 +86,41 @@ class Command(BaseCommand):
             child = steps.add_parser(name, help=help)
             child.add_argument("--output", help="保存本次 JSON 结果；建议每次使用新文件名")
             return child
+
+        def scope(child):
+            child.add_argument("--data-ids", nargs="+", type=int)
+            child.add_argument("--biz-ids", nargs="+", type=int)
+            child.add_argument("--scenes", nargs="+", choices=[*SCENES, "apm"])
+
+        for name, description in (
+            ("preflight", "检查环境、注册存储、列出可选 VM 并保存迁移前清单"),
+            ("apply", "按清单批量迁移，整批只刷新一次路由，不等待单个来源"),
+            ("results", "统一检查本批组件和输入输出，可显式交接旧配置"),
+        ):
+            phase = steps.add_parser(name, help=description, description=description)
+            phase.add_argument("directory", help="本次升级专用报告目录，三个步骤使用同一路径")
+            if name == "apply":
+                scope(phase)
+                phase.add_argument("--all", action="store_true", help="迁移全部适用来源，不停用旧组件")
+                phase.add_argument("--preview", action="store_true", help="只预览本批范围和存储分配")
+                phase.add_argument("--vm-cluster-name", help="本批指标统一使用的 VM 名称，默认使用环境默认 VM")
+                for selector in ("scene", "biz", "data-id"):
+                    phase.add_argument(
+                        f"--vm-for-{selector}",
+                        nargs=2,
+                        action="append",
+                        default=[],
+                        metavar=(selector.upper(), "VM"),
+                        help="为指定范围分配 VM，可重复传入",
+                    )
+                phase.add_argument("--route-refresh", choices=sorted(ROUTE_MODES), default="all")
+            else:
+                phase.add_argument("--workers", type=int, default=4)
+                phase.add_argument("--window", type=int, default=300)
+                phase.add_argument("--wait-timeout", type=float, default=300, help="批量等待秒数，0 只查一次")
+                phase.add_argument("--poll-interval", type=float, default=5)
+            if name == "results":
+                phase.add_argument("--finalize", action="store_true", help="验收成功后清理有输出的非拨测来源旧配置")
 
         check = step("check", "第一步：只读检查基础配置、BKBase V4 及 unify-query 连通性")
         check.add_argument("--storage-cluster-ids", nargs="+", type=int)
@@ -122,9 +158,7 @@ class Command(BaseCommand):
         ):
             phase = step(name, description)
             phase.add_argument("--from-inventory", required=True)
-            phase.add_argument("--data-ids", nargs="+", type=int)
-            phase.add_argument("--biz-ids", nargs="+", type=int)
-            phase.add_argument("--scenes", nargs="+", choices=[*SCENES, "apm"])
+            scope(phase)
             phase.add_argument("--wait-timeout", type=float, default=0)
             phase.add_argument("--poll-interval", type=float, default=5)
             if name == "migrate":
@@ -198,8 +232,28 @@ class Command(BaseCommand):
         deploy.add_argument("--task-ids", nargs="+", type=int, required=True)
 
     def handle(self, *args, **options):
+        step = options["step"]
+        if options.get("directory"):
+            directory = Path(options["directory"])
+            try:
+                require_single_tenant()
+                if step == "preflight":
+                    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            except (ValueError, OSError) as error:
+                raise CommandError(str(error)) from error
+            if step in {"apply", "results"}:
+                options["from_inventory"] = str(directory / "inventory.json")
+            if step == "apply":
+                preflight = directory / "preflight.json"
+                if not preflight.exists() or not json.loads(preflight.read_text()).get("success"):
+                    raise CommandError(f"请先在同一目录完成 preflight：{directory}")
+                step = "preview" if options["preview"] else "migrate"
+            elif step == "results":
+                options["from_migration"] = str(directory / "migrate.json")
+                step = "verify"
+            options["output"] = str(directory / (step + ".json"))
         report = {
-            "step": options["step"],
+            "step": step,
             "started_at": datetime.now(timezone.utc).isoformat(),
             "parameters": {
                 key: value
@@ -231,7 +285,15 @@ class Command(BaseCommand):
             if output:
                 output.write(encoded + "\n")
                 output.flush()
-            self.stdout.write(encoded)
+            if options.get("directory"):
+                for key, value in report.get("display", report.get("summary", {})).items():
+                    self.stdout.write(f"{key}：{value}")
+                self.stdout.write("执行成功" if report.get("success") else "执行未完成")
+                self.stdout.write(f"详细报告：{options['output']}")
+                if report.get("error"):
+                    self.stderr.write(str(report["error"]))
+            else:
+                self.stdout.write(encoded)
         finally:
             if output:
                 output.close()
@@ -242,6 +304,8 @@ class Command(BaseCommand):
         step = options["step"]
         if step not in {"check", "inventory", "status", "verify"}:
             require_single_tenant()
+        if step == "preflight":
+            return self.preflight(options)
         if step == "check":
             return self.check_prerequisites(options)
         if step in {"prepare-storage", "storage-status"}:
@@ -279,7 +343,7 @@ class Command(BaseCommand):
                     workers=options["workers"],
                 )
             return report
-        if step in {"migrate", "verify"}:
+        if step in {"migrate", "verify", "apply", "results"}:
             return self.migrate_or_verify(options)
         if step == "prepare":
             return self.prepare(options)
@@ -355,13 +419,90 @@ class Command(BaseCommand):
         if options.get("wait_timeout", 0) < 0 or options.get("poll_interval", 1) <= 0:
             raise CommandError("--wait-timeout 必须 >= 0，--poll-interval 必须 > 0")
 
+    def preflight(self, options):
+        self.validate_inspection(options)
+        check = self.check_prerequisites({"all": False})
+        if not check["success"]:
+            return {"success": False, "check": check, "error": "基础环境检查失败，请查看报告中的 check"}
+        storage = upgrade.prepare_storage(wait_timeout=options["wait_timeout"], poll_interval=options["poll_interval"])
+        if not storage["success"]:
+            return {
+                "success": False,
+                "storage": storage,
+                "error": "存储准备失败，请查看 storage.results 和 storage.status.problems",
+            }
+        baseline = Path(options["directory"]) / "inventory.json"
+        if baseline.exists():
+            inventory = json.loads(baseline.read_text())
+        else:
+            inventory = upgrade.inventory()
+            inventory["step"] = "inventory"
+            inventory["baseline"] = inspect_items(
+                inventory["items"], before_migration=True, window=options["window"], workers=options["workers"]
+            )
+            baseline.write_text(json.dumps(inventory, ensure_ascii=False, indent=2, cls=DjangoJSONEncoder))
+        choices = workflow.vm_choices()
+        return {
+            "success": True,
+            "check": check,
+            "storage": storage,
+            "vm_choices": choices,
+            "summary": {
+                "默认 VM": choices["default"],
+                "可用 VM": choices["available"],
+                "未就绪 VM": choices["unavailable"],
+                "升级前清单": str(baseline),
+                "可迁移": inventory["summary"]["states"].get("pending", 0),
+                "需单独处理": [item["data_id"] for item in inventory["items"] if item["state"] == "blocked"],
+            },
+        }
+
+    def apply_batch(self, live, options):
+        pending, plan = workflow.plan_batch(live, options)
+        if not pending:
+            return {**plan, "success": False, "error": "本批没有可迁移的来源"}
+        if options["preview"]:
+            plan["summary"]["来源与 VM"] = plan["vm_by_data_id"]
+            return {**plan, "success": True}
+
+        report = migrate_items(pending, vm_by_data_id=plan["vm_by_data_id"])
+        report.update(plan, matched_count=len(live), configuration_success=report["success"], ready_checked=False)
+        active = successful_items(report)
+        report["targets"] = route_targets(active)
+        report["summary"].update(
+            {
+                "配置成功": len(active),
+                "配置失败": [r["data_id"] for r in report["results"] if not r["success"]],
+            }
+        )
+        if not active:
+            return {**report, "success": False, "error": "没有成功迁移的来源，请查看 results"}
+        try:
+            tasks = workflow.uptime_tasks(active, pending)
+            if tasks:
+                switched = run_items(tasks, lambda task_id: upgrade.switch_uptimecheck_tasks([task_id], deploy=True))
+                report["uptime"] = switched
+                report["success"] &= switched["success"]
+                report["summary"]["拨测切换失败"] = [r["item"] for r in switched["results"] if not r["success"]]
+            ids = [target for r in active for target in r.get("target_data_ids", [r["data_id"]])]
+            report["metrics"] = upgrade.sync_metric_metadata(ids)
+            report["success"] &= report["metrics"]["success"]
+            report["summary"]["指标同步失败"] = [r["item"] for r in report["metrics"]["results"] if not r["success"]]
+            if options["route_refresh"] != "none":
+                report["routes"] = upgrade.refresh_routes(**report["targets"], mode=options["route_refresh"])
+        except Exception as error:
+            report.update(success=False, error=str(error))
+        return report
+
     def migrate_or_verify(self, options):
         self.validate_inspection(options)
-        if options["step"] == "migrate":
+        if options["step"] in {"migrate", "apply"}:
             selected = any(options.get(key) for key in ("data_ids", "biz_ids", "scenes"))
             if bool(options.get("all")) == selected:
-                raise CommandError("migrate 必须指定筛选条件或 --all，二者不能同时使用")
+                raise CommandError(f"{options['step']} 必须指定筛选条件或 --all，二者不能同时使用")
         baseline = json.loads(Path(options["from_inventory"]).read_text())
+        if options.get("directory") and not baseline.get("success"):
+            raise CommandError("请先完成 preflight")
         if baseline.get("step") != "inventory":
             raise CommandError("--from-inventory 必须是第三步 inventory 报告")
         selected = select_items(
@@ -375,7 +516,10 @@ class Command(BaseCommand):
         if missing:
             raise CommandError(f"DataID 不在基线中，请重新盘点：{sorted(missing)}")
         # 基线限定范围，执行时重读启停、表与使用方；基线不是跳过操作的完成标记。
-        live = upgrade.inventory([item["data_id"] for item in selected])["items"]
+        if options["step"] == "apply":
+            return self.apply_batch(workflow.batch_sources(selected), options)
+        if not options.get("from_migration"):
+            live = upgrade.inventory([item["data_id"] for item in selected])["items"]
         since = None
         if options["step"] == "migrate":
             if not options.get("output"):
@@ -441,7 +585,25 @@ class Command(BaseCommand):
                 if "plugin" in item["scenes"]:
                     item["verification_table_ids"] = targets_by_id[item["data_id"]]
             since = datetime.fromisoformat(migration["started_at"]).timestamp()
-        return self.verify_wait(live, baseline, options, since=since)
+        result = self.verify_wait(live, baseline, options, since=since)
+        if options["step"] == "results":
+            if not migration.get("success"):
+                result.update(success=False, error="本批迁移未全部成功，已检查成功项，请先修复迁移失败项")
+            if options["finalize"] and result["success"]:
+                ids = workflow.verified_sources(successful_items(migration), result)
+                finalized = run_items(ids, lambda data_id: upgrade.finalize_transfer([data_id]))
+                result["finalize"] = finalized
+                result["success"] &= finalized["success"]
+            result["display"] = {
+                "已查到数据": result["summary"].get("has_output", 0),
+                "待复查编号": [r["data_id"] for r in result["results"] if r["assessment"]["state"] != "has_output"],
+                "需单独处理": list(migration.get("blocked", {})),
+            }
+            if "finalize" in result:
+                rows = result["finalize"]["results"]
+                result["display"]["已交接"] = sum(row["success"] for row in rows)
+                result["display"]["交接失败编号"] = [row["item"] for row in rows if not row["success"]]
+        return result
 
     def verify_wait(self, items, baseline, options, *, components_only=False, since=None):
         previous = {item["data_id"]: item for item in baseline.get("baseline", {}).get("results", [])}

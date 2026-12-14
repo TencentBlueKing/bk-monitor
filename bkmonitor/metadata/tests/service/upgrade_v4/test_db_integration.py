@@ -748,3 +748,189 @@ def test_storage_registration_retry_after_address_saved(records, mocker):
     assert kafka.domain_name == "bk-kafka.blueking.svc.cluster.local"
     remote.side_effect = apply
     assert prerequisites.prepare_storage([kafka.pk], check_status=False)["success"]
+
+
+def run_phase(phase, directory, *args):
+    command = Command(stdout=StringIO(), stderr=StringIO())
+    options = vars(command.create_parser("manage.py", "upgrade_v4").parse_args([phase, str(directory), *args]))
+    command.handle(**options)
+    return command.stdout.getvalue()
+
+
+@pytest.fixture
+def phase_io(records, mocker):
+    """仅模拟集群、查询、Kafka 和路由外部接口，实际执行 ORM、分配和命令报告读写。"""
+    kafka = models.ClusterInfo.objects.get(cluster_type="kafka")
+    kafka.gse_stream_to_id = 7
+    kafka.save(update_fields=["gse_stream_to_id"])
+    other = models.ClusterInfo.objects.create(
+        cluster_name="synthetic_other",
+        cluster_type=models.ClusterInfo.TYPE_VM,
+        domain_name="localhost",
+        port=81,
+        is_default_cluster=False,
+    )
+    statuses = {kafka.cluster_name: "Ok", records[1].cluster_name: "Ok", other.cluster_name: "Ok"}
+
+    def list_clusters(**kwargs):
+        return [{"metadata": {"name": name}, "status": {"phase": status}} for name, status in statuses.items()]
+
+    mocker.patch.object(api.bkdata, "list_data_link", side_effect=list_clusters)
+    mocker.patch.object(api.unify_query, "query_data_by_promql", return_value={})
+    mocker.patch.object(
+        api.unify_query, "query_data", return_value={"series": [{"columns": ["_value"], "values": [[1]]}]}
+    )
+    mocker.patch.object(verification, "tail_partitions", return_value=[])
+    mocker.patch.object(routes.UpgradeRouter, "push_table_id_detail")
+    mocker.patch.object(routes.UpgradeRouter, "push_data_label_table_ids")
+    mocker.patch.object(routes.UpgradeRouter, "push_space_table_ids")
+    return other, statuses
+
+
+def test_phases_real_storage_plan_apply_verify_and_finalize(phase_io, records, tmp_path, mocker):
+    other, _ = phase_io
+    readiness = mocker.spy(verification, "component_status")
+    create, default = records
+    first, one = create()
+    second, two = create(702, "synthetic_second")
+    create(703, "synthetic_old", etl="bk_component_mysql")
+    create(704, "synthetic_special", etl="synthetic_unsupported")
+    overview = run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    assert default.cluster_name in overview and other.cluster_name in overview
+    assert not models.DataLink.objects.exists()
+    baseline = (tmp_path / "inventory.json").read_text()
+    assert json.loads(baseline)["baseline"]["results"]
+    options = [
+        "--all",
+        "--vm-for-scene",
+        "builtin-metric",
+        other.cluster_name,
+        "--vm-for-biz",
+        "2",
+        default.cluster_name,
+        "--vm-for-data-id",
+        str(first.pk),
+        other.cluster_name,
+    ]
+    run_phase("apply", tmp_path, *options, "--preview")
+    preview = json.loads((tmp_path / "preview.json").read_text())
+    assert preview["vm_by_data_id"] == {"701": other.cluster_name, "702": default.cluster_name}
+    assert "704" in preview["blocked"]
+    assert not models.DataLink.objects.exists()
+    assert not (tmp_path / "migrate.json").exists()
+
+    for attempt in range(2):
+        run_phase("apply", tmp_path, *options)
+        migration_report = json.loads((tmp_path / "migrate.json").read_text())
+        assert migration_report["vm_by_data_id"] == preview["vm_by_data_id"]
+        assert set(migration_report["targets"]["table_ids"]) == {one.table_id, two.table_id}
+        assert models.DataLink.objects.filter(bk_data_id__in=[first.pk, second.pk]).count() == 2
+        assert models.AccessVMRecord.objects.get(result_table_id=one.table_id).vm_cluster_id == other.pk
+        assert models.AccessVMRecord.objects.get(result_table_id=two.table_id).vm_cluster_id == default.pk
+        assert routes.UpgradeRouter.push_table_id_detail.call_count == attempt + 1
+        assert routes.UpgradeRouter.push_data_label_table_ids.call_count == attempt + 1
+    readiness.assert_not_called()
+    models.DataSource.delete_consul_config.assert_not_called()
+    run_phase("results", tmp_path, "--wait-timeout", "0")
+    assert readiness.call_count == 2
+    models.DataSource.delete_consul_config.assert_not_called()
+    run_phase("results", tmp_path, "--wait-timeout", "0", "--finalize")
+    result = json.loads((tmp_path / "verify.json").read_text())
+    assert result["summary"]["has_output"] == 2
+    assert result["display"]["已交接"] == 2
+    assert models.DataSource.delete_consul_config.call_count == 2
+    assert (tmp_path / "inventory.json").read_text() == baseline
+    assert models.DataSource.objects.get(bk_data_id=703).is_enable
+
+
+def test_phases_reject_unready_vm_before_writes(phase_io, records, tmp_path):
+    other, statuses = phase_io
+    records[0]()
+    statuses[other.cluster_name] = "Pending"
+    run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    assert json.loads((tmp_path / "preflight.json").read_text())["vm_choices"]["unavailable"] == [other.cluster_name]
+    for args in (
+        [],
+        ["--all", "--data-ids", "701"],
+        ["--all", "--vm-cluster-name", other.cluster_name],
+        ["--all", "--vm-for-data-id", "999", other.cluster_name],
+    ):
+        with pytest.raises(CommandError):
+            run_phase("apply", tmp_path, *args)
+    assert not models.DataLink.objects.exists()
+    routes.UpgradeRouter.push_table_id_detail.assert_not_called()
+    statuses[other.cluster_name] = "Ok"
+    run_phase(
+        "apply", tmp_path, "--data-ids", "701", "--vm-cluster-name", other.cluster_name, "--route-refresh", "none"
+    )
+    assert models.AccessVMRecord.objects.get().vm_cluster_id == other.pk
+    routes.UpgradeRouter.push_table_id_detail.assert_not_called()
+
+
+def test_phases_no_output_or_query_failure_cannot_finalize(phase_io, records, tmp_path):
+    records[0]()
+    run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    run_phase("apply", tmp_path, "--all")
+    api.unify_query.query_data.return_value = {"series": []}
+    run_phase("results", tmp_path, "--wait-timeout", "0", "--finalize")
+    result = json.loads((tmp_path / "verify.json").read_text())
+    assert result["summary"]["no_input_before_and_after"] == 1
+    api.unify_query.query_data.side_effect = RuntimeError("synthetic query failure")
+    with pytest.raises(CommandError):
+        run_phase("results", tmp_path, "--wait-timeout", "0", "--finalize")
+    models.DataSource.delete_consul_config.assert_not_called()
+
+
+@pytest.mark.parametrize("phase", ["preflight", "apply", "results"])
+def test_phases_reject_multitenant_before_writes(settings, tmp_path, phase):
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    with pytest.raises(CommandError, match="单租户"):
+        run_phase(phase, tmp_path)
+    assert not list(tmp_path.iterdir())
+    api.bkdata.apply_data_link.assert_not_called()
+
+
+def test_phases_uptime_reentry_keeps_targets_without_redeploy(phase_io, records, tmp_path, mocker):
+    from monitor_web.models.uptime_check import UptimeCheckTask
+    from monitor_web.commons.data_access import UptimecheckDataAccessor
+
+    deploy = mocker.patch("bk_monitor_base.uptime_check.control_task", return_value={})
+    mocker.patch.object(api.bkdata, "query_metric_and_dimension", return_value={"metrics": []})
+    task = UptimeCheckTask.objects.create(
+        bk_biz_id=2, name="synthetic", protocol="TCP", status=UptimeCheckTask.Status.RUNNING, indepentent_dataid=False
+    )
+    accessor = UptimecheckDataAccessor(task)
+    original = accessor.DATAID_MAP["TCP"]
+    records[0](original, "synthetic_shared", etl="bk_uptimecheck_tcp")
+    run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    snapshot = (tmp_path / "inventory.json").read_text()
+    source, table = records[0](name=accessor.data_name)
+    models.TimeSeriesGroup.objects.create(
+        bk_data_id=source.pk, bk_biz_id=2, table_id=table.table_id, time_series_group_name="synthetic", is_enable=True
+    )
+    for _ in range(2):
+        run_phase("apply", tmp_path, "--all")
+        report = json.loads((tmp_path / "migrate.json").read_text())
+        assert report["results"][0]["target_data_ids"] == [source.pk]
+        assert report["results"][0]["data_id"] == original
+        deploy.assert_called_once()
+    run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    assert (tmp_path / "inventory.json").read_text() == snapshot
+    run_phase("results", tmp_path, "--finalize", "--wait-timeout", "0")
+    result = json.loads((tmp_path / "verify.json").read_text())
+    assert result["results"][0]["data_id"] == source.pk
+    assert result["display"]["已交接"] == 0
+    models.DataSource.delete_consul_config.assert_not_called()
+
+
+def test_phases_storage_failure_stops_before_migration(phase_io, records, tmp_path):
+    _, statuses = phase_io
+    records[0]()
+    run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    statuses[records[1].cluster_name] = "Pending"
+    with pytest.raises(CommandError):
+        run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    with pytest.raises(CommandError, match="preflight"):
+        run_phase("apply", tmp_path, "--all")
+    assert not models.DataLink.objects.exists()
+    assert not (tmp_path / "migrate.json").exists()

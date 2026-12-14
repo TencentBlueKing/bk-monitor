@@ -128,16 +128,23 @@ def migrate_item(item, vm_name, *, include_legacy=False):
     }
 
 
-def migrate_items(items, *, vm_cluster_name=None, include_legacy=False):
+def migrate_items(items, *, vm_cluster_name=None, include_legacy=False, vm_by_data_id=None):
     require_single_tenant()
     vm_name = None
     results = []
     for item in items:
         result = {"data_id": item["data_id"], "scenes": item["scenes"]}
         try:
-            if item["state"] == "pending" and item["target_storage"]["type"] == "vm" and vm_name is None:
-                vm_name = resolve_vm(vm_cluster_name)
-            result.update({"success": True, **migrate_item(item, vm_name, include_legacy=include_legacy)})
+            target_vm = None
+            if item["state"] == "pending" and item["target_storage"]["type"] == "vm":
+                if vm_by_data_id is not None:
+                    target_vm = vm_by_data_id[item["data_id"]]
+                else:
+                    if vm_name is None:
+                        vm_name = resolve_vm(vm_cluster_name)
+                    target_vm = vm_name
+                result["vm_cluster_name"] = target_vm
+            result.update({"success": True, **migrate_item(item, target_vm, include_legacy=include_legacy)})
         except Exception as error:
             result.update(success=False, error=str(error))
         results.append(result)

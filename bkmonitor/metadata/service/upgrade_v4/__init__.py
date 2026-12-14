@@ -1,4 +1,4 @@
-"""3.9.x 单租户原地升级散件；分步命令与执行手册见同目录 README，不自动串联跨场景流程。"""
+"""3.9.x 单租户原地升级。三步操作见 RUNBOOK.md，独立函数及命令参数见 README.md。"""
 
 from .builtin import migrate_host_metrics, migrate_system_events, migrate_system_processes
 from .common import check_data_link, finalize_transfer
