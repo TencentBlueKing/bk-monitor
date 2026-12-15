@@ -33,7 +33,7 @@ class NoCsrfSessionAuthentication(SessionAuthentication):
 
 def is_internal_dev_origin(request, **kwargs) -> bool:
     """CORS 信号和会话 CSRF 共用同一条规则，只允许指定来源变更端口。"""
-    if settings.ROLE != "web" or settings.ENVIRONMENT_CODE != "bkop" or settings.WEB_SECURITY_MODE != "internal_dev":
+    if settings.ROLE != "web" or settings.WEB_SECURITY_MODE != "internal_dev":
         return False
 
     origin = request.META.get("HTTP_ORIGIN", "")

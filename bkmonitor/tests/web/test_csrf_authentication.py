@@ -57,9 +57,9 @@ def test_cookie_write_uses_session_csrf(browser_request, with_token):
             web_request(browser_request).user
 
 
-@pytest.fixture
-def dev_request(settings, browser_request):
-    settings.ENVIRONMENT_CODE = "bkop"
+@pytest.fixture(params=["bkop", "external"])
+def dev_request(request, settings, browser_request):
+    settings.ENVIRONMENT_CODE = request.param
     settings.WEB_SECURITY_MODE = "internal_dev"
     settings.INTERNAL_DEV_ORIGIN = "http://local.example.com"
     settings.CORS_ALLOWED_ORIGINS = settings.CSRF_TRUSTED_ORIGINS = ["http://local.example.com:7001"]
@@ -126,7 +126,6 @@ def test_internal_dev_rejects_other_origins_even_with_valid_token(dev_request, o
     ("key", "value"),
     [
         ("ROLE", "api"),
-        ("ENVIRONMENT_CODE", "external"),
         ("WEB_SECURITY_MODE", "strict"),
         ("WEB_SECURITY_MODE", "unknown"),
         ("INTERNAL_DEV_ORIGIN", ""),
