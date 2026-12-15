@@ -75,6 +75,82 @@
     height: calc(100vh - 52px);
   }
 
+  /* 标题栏的会话 / 页面跳转入口 */
+  .title-jumps {
+    display: inline-flex;
+    gap: 16px;
+    align-items: center;
+    margin-left: 8px;
+  }
+
+  .title-jump {
+    display: inline-flex;
+    gap: 2px;
+    align-items: center;
+    font-size: 14px;
+    color: #3a84ff;
+    cursor: pointer;
+
+    &:hover {
+      color: #699dff;
+    }
+
+    .title-jump-icon {
+      font-size: 12px;
+    }
+  }
+
+  /* 顶部「原始数据」开关：复用标题栏按钮的排版，开关在上、文案在下 */
+  .origin-data-switch {
+    gap: 2px;
+
+    .origin-data-switch-text {
+      cursor: pointer;
+      user-select: none;
+    }
+  }
+
+  /* 原始数据视图：整体替换常规详情区，沿用 Tracing 的深色 JSON 样式 */
+  .rum-detail-origin-json {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    color: #c4c6cc;
+    background: #313238;
+
+    /* 复制按钮固定在外层右上角，不随 JSON 内容滚动 */
+    .origin-json-copy {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      z-index: 1;
+      font-size: 16px;
+      color: #979ba5;
+      cursor: pointer;
+
+      &:hover {
+        color: #3a84ff;
+      }
+    }
+
+    .origin-json-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+    }
+
+    .vjs-tree {
+      padding: 20px;
+
+      .vjs-key {
+        white-space: nowrap;
+      }
+    }
+  }
+
   .detail-loading,
   .detail-empty {
     padding-top: 120px;

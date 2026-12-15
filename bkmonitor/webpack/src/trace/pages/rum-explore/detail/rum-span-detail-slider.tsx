@@ -33,10 +33,11 @@ import {
   toRef,
   watch,
 } from 'vue';
-import type { Component, PropType } from 'vue';
+import type { FunctionalComponent, PropType } from 'vue';
 
-import { Alert, Button, Exception, Sideslider } from 'bkui-vue';
+import { Alert, Button, Exception, Sideslider, Switcher } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
+import VueJsonPretty from 'vue-json-pretty';
 
 import { RUM_RECORD_ID_FIELD_MAP, RumModeEnum } from '../constants';
 import DetailHeader from './components/detail-header/detail-header';
@@ -142,16 +143,23 @@ export default defineComponent({
     const { t } = useI18n();
     /** 列表侧切换上一个 / 下一个时保留当前 tab */
     const activeTab = shallowRef<RumDetailTabType>(RumDetailTabEnum.BASIC);
-    const spanType = computed(() => props.context?.span_type || '');
     const isFullscreen = shallowRef(false);
+    /** 顶部「原始数据」开关：开启后常规详情区整体切换为原始 JSON 视图 */
+    const showOriginData = shallowRef(false);
+    const spanType = computed(() => props.context?.span_type || '');
     /** Error 影响面统计沿用页面所选时间范围，详情上下文里已带上 */
     const timeRange = computed<IRumTimeRange>(() => ({
       start_time: props.context?.start_time ?? 0,
       end_time: props.context?.end_time ?? 0,
     }));
 
-    /** 详情视角：嵌套抽屉展示的是链路上下文里的单个 Span（record_id 为 span_id），固定按 Span 语义查询与渲染 */
-    const detailMode = computed<RumModeType>(() => (props.nested ? RumModeEnum.SPAN : props.mode));
+    /**
+     * 详情视角：嵌套抽屉默认展示链路上下文里的单个 Span（record_id 为 span_id），
+     * 顶部 Session / View 入口跳转时由上下文显式指定层级，避免按 Span 语义取数。
+     */
+    const detailMode = computed<RumModeType>(() =>
+      props.nested ? props.context?.mode ?? RumModeEnum.SPAN : props.mode
+    );
     /** 是否为会话层级详情：会话的第二个 Tab 是时间轴，基础信息不渲染 span 区块 */
     const isSession = computed(() => detailMode.value === RumModeEnum.SESSION);
     /** 会话时间轴的取数维度 */
@@ -215,6 +223,24 @@ export default defineComponent({
       const fromOverview = detail.value?.overview?.items?.find(item => item.field_name === 'attributes.view.id')?.value;
       return String(fromOrigin ?? fromOverview ?? '');
     });
+
+    /** 当前记录所属的 Session，标题栏跳转会话详情用（与会话时间轴的取数维度区分开） */
+    const ownerSessionId = computed(() => {
+      const fromOrigin = originData.value.attributes?.['session.id'];
+      const fromOverview = detail.value?.overview?.items?.find(item => item.field_name === 'attributes.session.id')
+        ?.value;
+      return String(fromOrigin ?? fromOverview ?? '');
+    });
+
+    /** 标题栏的会话 / 页面跳转入口：打开所在层级的详情抽屉；与当前记录相同时不重复展示 */
+    const jumpLinks = computed(() =>
+      (
+        [
+          { id: RumModeEnum.SESSION, label: t('Session'), value: ownerSessionId.value },
+          { id: RumModeEnum.VIEW, label: t('View'), value: viewId.value },
+        ] as Array<{ id: RumModeType; label: string; value: string }>
+      ).filter(link => !!link.value && link.value !== recordId.value)
+    );
 
     /** 链路上下文的滚动容器：作为行可见性观察的 root */
     const traceContextScrollRef = shallowRef<HTMLElement | null>(null);
@@ -290,7 +316,7 @@ export default defineComponent({
     );
 
     /** 链路上下文打开的嵌套抽屉，复用本组件定义递归渲染 */
-    const ChildSlider = getCurrentInstance()?.type as Component;
+    const ChildSlider = getCurrentInstance()?.type as unknown as FunctionalComponent<Record<string, unknown>> | undefined;
     const childContext = shallowRef<IRumDetailContext | null>(null);
     const childShow = shallowRef(false);
 
@@ -306,6 +332,8 @@ export default defineComponent({
         /** 切换到其他 Span 时关闭上一层 Trace 详情，避免展示上一个 Span 的关联 Trace */
         traceSliderShow.value = false;
         activeTraceInfo.value = null;
+        /** 切换记录时原始数据视图回到常规详情 */
+        showOriginData.value = false;
         /** 嵌套抽屉被替换成另一个 Span 时，与首次打开一致展示基础信息 */
         if (props.nested) activeTab.value = RumDetailTabEnum.BASIC;
       }
@@ -330,6 +358,7 @@ export default defineComponent({
         locateActive.value = false;
         traceSliderShow.value = false;
         activeTraceInfo.value = null;
+        showOriginData.value = false;
       }
     );
 
@@ -354,7 +383,13 @@ export default defineComponent({
 
     const handleTimelineSpanClick = (span: IRumTimelineSpanVM) => {
       if (!props.context) return;
-      const context: IRumDetailContext = { ...props.context, record_id: span.spanId, span_type: span.spanType };
+      /** 时间轴行统一按 Span 语义取数，避免继承上一层抽屉的层级 */
+      const context: IRumDetailContext = {
+        ...props.context,
+        record_id: span.spanId,
+        span_type: span.spanType,
+        mode: RumModeEnum.SPAN,
+      };
       if (props.nested) {
         emit('spanOpen', context);
         return;
@@ -366,7 +401,29 @@ export default defineComponent({
     /** 链路上下文头部点击「View 详情」，与 Span 行点击一致打开嵌套抽屉 */
     const handleTimelineViewClick = (view: IRumTimelineViewVM) => {
       if (!props.context) return;
-      const context: IRumDetailContext = { ...props.context, record_id: view.spanId, span_type: 'view' };
+      const context: IRumDetailContext = {
+        ...props.context,
+        record_id: view.spanId,
+        span_type: 'view',
+        mode: RumModeEnum.SPAN,
+      };
+      if (props.nested) {
+        emit('spanOpen', context);
+        return;
+      }
+      childContext.value = context;
+      childShow.value = true;
+    };
+
+    /** 顶部标题栏的会话 / 页面入口：打开所在层级的详情抽屉，只按点击的 ID 取数 */
+    const handleJumpLinkClick = (link: { id: RumModeType; value: string }) => {
+      if (!props.context) return;
+      const context: IRumDetailContext = {
+        ...props.context,
+        record_id: link.value,
+        span_type: link.id,
+        mode: link.id,
+      };
       if (props.nested) {
         emit('spanOpen', context);
         return;
@@ -400,6 +457,41 @@ export default defineComponent({
                     )}
                   </span>
                 ) : null}
+                {/* 会话 / 页面入口：点击打开所在层级的详情抽屉，不再生成检索条件 */}
+                {jumpLinks.value.length ? (
+                  <span class='title-jumps'>
+                    {jumpLinks.value.map(link => (
+                      <span
+                        key={link.id}
+                        class='title-jump'
+                        onClick={() => handleJumpLinkClick(link)}
+                      >
+                        {link.label}
+                        <i class='icon-monitor icon-Jump title-jump-icon' />
+                      </span>
+                    ))}
+                  </span>
+                ) : null}
+              </div>
+            ),
+            actions: () => (
+              <div class='btn-group-item origin-data-switch'>
+                <Switcher
+                  modelValue={showOriginData.value}
+                  size='small'
+                  theme='primary'
+                  onUpdate:modelValue={(value: string | number | boolean) => {
+                    showOriginData.value = !!value;
+                  }}
+                />
+                <span
+                  class='btn-text origin-data-switch-text'
+                  onClick={() => {
+                    showOriginData.value = !showOriginData.value;
+                  }}
+                >
+                  {t('原始数据')}
+                </span>
               </div>
             ),
           }}
@@ -579,6 +671,21 @@ export default defineComponent({
             scene='part'
             type='empty'
           />
+        );
+      }
+      /** 原始数据视图：整体替换常规详情区（含公共信息与 Tab），关闭后恢复原详情 */
+      if (showOriginData.value) {
+        return (
+          <div class='rum-detail-origin-json'>
+            <span
+              class='icon-monitor icon-mc-copy origin-json-copy'
+              v-bk-tooltips={{ content: t('复制') }}
+              onClick={() => copyText(JSON.stringify(originData.value, null, 2))}
+            />
+            <div class='origin-json-scroll'>
+              <VueJsonPretty data={originData.value} />
+            </div>
+          </div>
         );
       }
       return (
