@@ -365,7 +365,7 @@ export default defineComponent({
      * @param onlyNoScrollBar 为 true 时仅处理无滚动条场景（大屏内容未撑满视口），避免数据追加后仍粘在底部而重复触发
      */
     const handleScrollToEnd = (target?: HTMLElement, onlyNoScrollBar = false) => {
-      if (!props.hasMore || !target) {
+      if (!props.hasMore || !target || props.loading || props.scrollLoading || isRequestingLock) {
         return;
       }
       const { scrollHeight, scrollTop, clientHeight } = target;
@@ -373,26 +373,24 @@ export default defineComponent({
       const noScrollBar = scrollHeight < clientHeight + 1;
       const shouldRequest = onlyNoScrollBar ? noScrollBar : noScrollBar || isEnd;
       if (!shouldRequest) return;
-      if (!(props.loading || props.scrollLoading || isRequestingLock)) {
-        // 记录触底前的滚动位置，请求完成后还原
-        if (isEnd) {
-          scrollTopBeforeLoad = scrollTop;
-        }
-        // 在父组件更新 scrollLoading 前先锁住触底事件。
-        isRequestingLock = true;
-        emit('scrollToEnd');
+      // 记录触底前的滚动位置，请求完成后还原
+      if (isEnd) {
+        scrollTopBeforeLoad = scrollTop;
       }
+      // 在父组件更新 scrollLoading 前先锁住触底事件。
+      isRequestingLock = true;
+      emit('scrollToEnd');
     };
 
-    /** 滚动时关闭统计 popover 与单元格条件菜单（避免 popover 与单元格错位），触底时触发加载更多 */
+    /** 滚动时关闭统计面板、单元格悬浮提示和条件菜单，同时取消延迟展示，触底时加载更多。 */
     useTableScrollOptimize({
       targetElement: tableRef,
       scrollContainerElement: props.scrollContainerSelector,
-      onScroll: (event: Event) => {
+      onBeforeScroll: event => handleScrollToEnd(event.target as HTMLElement),
+      onScroll: () => {
         destroyPopover();
         hoverPopoverTools.hidePopover();
         hideMenu();
-        handleScrollToEnd(event.target as HTMLElement);
       },
     });
 
