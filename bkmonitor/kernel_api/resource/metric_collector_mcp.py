@@ -82,6 +82,14 @@ def _get_visible_plugin(*, bk_tenant_id: str, bk_biz_id: int, plugin_id: str) ->
     return plugin
 
 
+def _qcloud_plugin_candidates(*, bk_tenant_id: str, bk_biz_id: int, plugin_id: str):
+    plugins = CollectorPluginMeta.objects.filter(bk_tenant_id=bk_tenant_id, plugin_id=plugin_id)
+    if plugin_id == settings.TENCENT_CLOUD_METRIC_PLUGIN_ID:
+        return plugins.filter(bk_biz_id__in=[0, bk_biz_id]).exclude(plugin_type__in=EXCLUDED_COLLECT_TYPES)
+    # 业务后缀 ID 受租户内唯一约束，查询时需保留被其他业务占用的记录。
+    return plugins
+
+
 def _qcloud_related_conf_count(*, bk_tenant_id: str, bk_biz_id: int) -> int:
     plugin_id = settings.TENCENT_CLOUD_METRIC_PLUGIN_ID
     return CollectConfigMeta.objects.filter(
@@ -121,13 +129,8 @@ def _qcloud_plugin_entry(
         )
     ):
         return None
-    # 若业务可见范围内存在同名非 K8S 普通插件，由 DB 查询正常返回，避免列表出现重复 plugin_id
     if (
-        CollectorPluginMeta.objects.filter(
-            bk_tenant_id=bk_tenant_id,
-            bk_biz_id__in=[0, bk_biz_id],
-            plugin_id=plugin_id,
-        )
+        _qcloud_plugin_candidates(bk_tenant_id=bk_tenant_id, bk_biz_id=bk_biz_id, plugin_id=plugin_id)
         .exclude(plugin_type=PluginType.K8S)
         .exists()
     ):
@@ -424,25 +427,29 @@ class GetMetricCollectorPluginResource(MetricCollectorMCPMixin, MCPResource):
         plugin_id = validated_request_data["plugin_id"]
 
         if is_qcloud_plugin(plugin_id, bk_biz_id):
-            existing = CollectorPluginMeta.objects.filter(
+            existing = _qcloud_plugin_candidates(
                 bk_tenant_id=user.tenant_id,
-                bk_biz_id__in=[0, bk_biz_id],
+                bk_biz_id=bk_biz_id,
                 plugin_id=plugin_id,
             ).first()
+            if existing is not None and existing.bk_biz_id not in (0, bk_biz_id):
+                raise serializers.ValidationError({"plugin_id": f"采集插件 {plugin_id} 不存在或当前业务无权使用"})
             if existing is None or existing.plugin_type == PluginType.K8S:
-                config_error = qcloud_plugin_config_error(settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG)
-                if config_error:
-                    raise serializers.ValidationError({"plugin_id": config_error})
-                detail = (
-                    existing.get_plugin_detail()
-                    if existing is not None
-                    else _qcloud_virtual_detail(plugin_id, bk_biz_id=bk_biz_id)
-                )
-                if existing is None and plugin_id == settings.TENCENT_CLOUD_METRIC_PLUGIN_ID:
-                    detail["related_conf_count"] = _qcloud_related_conf_count(
-                        bk_tenant_id=user.tenant_id,
-                        bk_biz_id=bk_biz_id,
-                    )
+                config = settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG
+                if existing is None:
+                    config_error = qcloud_plugin_config_error(config)
+                    if config_error:
+                        raise serializers.ValidationError({"plugin_id": config_error})
+                    detail = _qcloud_virtual_detail(plugin_id, bk_biz_id=bk_biz_id)
+                    if plugin_id == settings.TENCENT_CLOUD_METRIC_PLUGIN_ID:
+                        detail["related_conf_count"] = _qcloud_related_conf_count(
+                            bk_tenant_id=user.tenant_id,
+                            bk_biz_id=bk_biz_id,
+                        )
+                else:
+                    if not isinstance(config, dict) or not config:
+                        raise serializers.ValidationError({"plugin_id": "当前环境未启用腾讯云指标采集插件"})
+                    detail = existing.get_plugin_detail()
                 detail.pop("logo", None)
                 detail.pop("signature", None)
                 new_form_definition(detail)
@@ -644,11 +651,7 @@ class CreateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
         is_configmap = isinstance(plugin_params, dict) and plugin_params.get("config_mode") == "configmap"
         is_qcloud = is_qcloud_plugin(plugin_id, bk_biz_id)
         has_non_k8s_same_name = (
-            CollectorPluginMeta.objects.filter(
-                bk_tenant_id=user.tenant_id,
-                bk_biz_id__in=[0, bk_biz_id],
-                plugin_id=plugin_id,
-            )
+            _qcloud_plugin_candidates(bk_tenant_id=user.tenant_id, bk_biz_id=bk_biz_id, plugin_id=plugin_id)
             .exclude(plugin_type=PluginType.K8S)
             .exists()
             if is_qcloud

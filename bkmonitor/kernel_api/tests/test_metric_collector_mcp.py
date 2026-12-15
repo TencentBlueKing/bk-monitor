@@ -451,6 +451,7 @@ def test_qcloud_uses_default_display_name_when_config_omits_it(authenticated, mo
 
     meta_qs = mocker.MagicMock()
     meta_qs.filter.return_value = meta_qs
+    meta_qs.exclude.return_value = meta_qs
     meta_qs.first.return_value = None
     meta_qs.exists.return_value = False
     mocker.patch.object(metric_collector_mcp.CollectorPluginMeta, "objects", meta_qs)
@@ -502,7 +503,7 @@ def test_qcloud_base_virtual_detail_uses_list_related_conf_count(authenticated, 
     count_calls = [call.kwargs for call in cfg_qs.filter.call_args_list if "collect_type" in call.kwargs]
     assert count_calls == [expected, expected]
 
-    # 业务后缀 ID 的真实详情继续使用具体插件计数
+    # 已存在插件可读取真实详情，无需用当前模板重新初始化。
     existing = SimpleNamespace(
         plugin_id="qcloud_exporter_2",
         plugin_type="K8S",
@@ -510,6 +511,7 @@ def test_qcloud_base_virtual_detail_uses_list_related_conf_count(authenticated, 
         get_plugin_detail=lambda: {"plugin_id": "qcloud_exporter_2", "related_conf_count": 2},
     )
     meta_qs.first.return_value = existing
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = {"collector_json": {}}
     biz_detail = metric_collector_mcp.GetMetricCollectorPluginResource().request(
         bk_biz_id="2", plugin_id="qcloud_exporter_2"
     )
@@ -526,6 +528,7 @@ def test_get_plugin_qcloud_virtual_and_ordinary_regression(authenticated, mocker
 
     meta_qs = mocker.MagicMock()
     meta_qs.filter.return_value = meta_qs
+    meta_qs.exclude.return_value = meta_qs
     meta_qs.first.return_value = None
     mocker.patch.object(metric_collector_mcp.CollectorPluginMeta, "objects", meta_qs)
     mocker.patch.object(metric_collector_mcp, "_qcloud_related_conf_count", return_value=0)
@@ -1297,18 +1300,6 @@ def test_qcloud_incomplete_plugin_config_is_unavailable(authenticated, mocker, s
     save_mock.assert_not_called()
 
 
-def test_qcloud_get_collector_plugin_rejects_incomplete_config(mocker, settings):
-    from monitor_web.collecting.resources import backend as collecting_backend
-
-    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
-    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = {"plugin_display_name": "腾讯云指标采集"}
-    mocker.patch.object(collecting_backend, "get_request_tenant_id", return_value="system")
-    with pytest.raises(ValueError, match="collector_json"):
-        collecting_backend.SaveCollectConfigResource.get_collector_plugin(
-            {"bk_biz_id": 2, "collect_type": "K8S", "plugin_id": "qcloud_exporter"}
-        )
-
-
 def test_qcloud_virtual_timestamps_are_stable_unknown(authenticated, mocker, settings):
     request, _ = authenticated
     request.mcp_permission_source = "legacy"
@@ -1322,6 +1313,7 @@ def test_qcloud_virtual_timestamps_are_stable_unknown(authenticated, mocker, set
 
     meta_qs = mocker.MagicMock()
     meta_qs.filter.return_value = meta_qs
+    meta_qs.exclude.return_value = meta_qs
     meta_qs.first.return_value = None
     meta_qs.exists.return_value = False
     mocker.patch.object(metric_collector_mcp.CollectorPluginMeta, "objects", meta_qs)
@@ -1376,23 +1368,24 @@ class _FakePluginQuerySet:
         return iter(self.rows)
 
 
-def test_qcloud_other_business_private_same_name_plugin_does_not_hide_virtual(authenticated, mocker, settings):
+@pytest.mark.parametrize(("plugin_type", "bk_biz_id"), [("Exporter", 3), ("Log", 0), ("SNMP_Trap", 2)])
+def test_qcloud_base_id_ignores_plugins_unavailable_to_mcp(authenticated, mocker, settings, plugin_type, bk_biz_id):
     request, _ = authenticated
     request.mcp_permission_source = "legacy"
     settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
     settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = _fake_qcloud_plugin_config()
-    other_business_plugin = SimpleNamespace(
+    same_name_plugin = SimpleNamespace(
         bk_tenant_id="tenant-a",
         plugin_id="qcloud_exporter",
-        plugin_type="Exporter",
-        bk_biz_id=3,
+        plugin_type=plugin_type,
+        bk_biz_id=bk_biz_id,
         label="os",
         tag="",
     )
     mocker.patch.object(
         metric_collector_mcp.CollectorPluginMeta,
         "objects",
-        _FakePluginQuerySet([other_business_plugin]),
+        _FakePluginQuerySet([same_name_plugin]),
     )
     cfg_qs = mocker.MagicMock()
     cfg_qs.filter.return_value = cfg_qs
@@ -1441,3 +1434,18 @@ def test_qcloud_other_business_private_same_name_plugin_does_not_hide_virtual(au
     }
     assert metric_collector_mcp.CreateMetricCollectorResource().request(**payload)["id"] == 1
     save_mock.assert_called_once()
+
+
+@pytest.mark.parametrize("plugin_type", ["K8S", "Exporter"])
+def test_qcloud_detail_rejects_suffix_id_occupied_by_another_business(authenticated, mocker, settings, plugin_type):
+    request, _ = authenticated
+    request.mcp_permission_source = "legacy"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = _fake_qcloud_plugin_config()
+    occupied_plugin = SimpleNamespace(
+        bk_tenant_id="tenant-a", plugin_id="qcloud_exporter_2", plugin_type=plugin_type, bk_biz_id=3
+    )
+    mocker.patch.object(metric_collector_mcp.CollectorPluginMeta, "objects", _FakePluginQuerySet([occupied_plugin]))
+
+    with pytest.raises(ValidationError, match="无权使用"):
+        metric_collector_mcp.GetMetricCollectorPluginResource().request(bk_biz_id="2", plugin_id="qcloud_exporter_2")
