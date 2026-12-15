@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making BK-LOG 蓝鲸日志平台 available.
 Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
@@ -20,6 +19,7 @@ We undertake not to change the open source license (MIT license) applicable to t
 the project delivered to anyone in the future.
 """
 
+from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 
 from apps.api.base import DataAPI
@@ -32,13 +32,14 @@ class _BKPAASApi:
     MODULE = _("PaaS平台")
 
     def __init__(self):
-        self.get_app_info = DataAPI(
-            method="GET",
-            url=BK_PAAS_APIGATEWAY_ROOT + "get_app_info/",
-            module=self.MODULE,
-            description="获取app信息",
-            before_request=add_esb_info_before_request,
-        )
+        if not settings.ESB_DISABLED:
+            self.get_app_info = DataAPI(
+                method="GET",
+                url=BK_PAAS_APIGATEWAY_ROOT + "get_app_info/",
+                module=self.MODULE,
+                description="获取app信息",
+                before_request=add_esb_info_before_request,
+            )
 
         # ####### 下面是apigw上的 PAAS V3 接口 ###########
         self.get_minimal_app_list = DataAPI(

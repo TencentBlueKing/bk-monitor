@@ -264,7 +264,24 @@ class BackendUsernameTest(SimpleTestCase):
                 self.assertEqual(outer.request_id, request_id)
                 self.assertEqual(settings.FEATURE_TOGGLE["scenario_bkdata"], "off")
 
-    @override_settings(RUN_VER="open", IS_K8S_DEPLOY_MODE=False, MENUS=[{"id": "monitor"}], FEATURE_TOGGLE={})
+    @override_settings(RUN_VER="open", IS_K8S_DEPLOY_MODE=False, ESB_DISABLED=True, MENUS=[], FEATURE_TOGGLE={})
+    def test_binary_startup_without_esb_probes_paas_gateway(self):
+        from apps.api import BKPAASApi
+        from apps.log_search.apps import ApiConfig
+
+        with (
+            patch("apps.log_search.apps.get_client_by_user", create=True) as legacy,
+            patch.object(BKPAASApi, "uni_apps_query_by_id", side_effect=[[{"id": "app"}], []]) as probe,
+        ):
+            ApiConfig.check_feature(None)
+            legacy.assert_not_called()
+            self.assertEqual(probe.call_count, 2)
+            self.assertEqual(settings.FEATURE_TOGGLE["monitor_report"], "on")
+            self.assertEqual(settings.FEATURE_TOGGLE["scenario_bkdata"], "off")
+
+    @override_settings(
+        RUN_VER="open", IS_K8S_DEPLOY_MODE=False, ESB_DISABLED=False, MENUS=[{"id": "monitor"}], FEATURE_TOGGLE={}
+    )
     def test_startup_can_continue_without_paas_discovery(self):
         from apps.exceptions import ApiResultError
         from apps.log_search.apps import ApiConfig

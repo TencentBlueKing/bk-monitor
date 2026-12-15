@@ -85,8 +85,9 @@ class PolicyMigrator:
             asynchronous=resource["asynchronous"],
             expired_at=resource["expired_at"],
         )
-        result = self._batch_path_authorization(request, bk_username=single_tenant_backend_username("admin"))
-        return result
+        if settings.ESB_DISABLED:
+            return self.iam_client.batch_grant_or_revoke_path_permission(request)
+        return self._batch_path_authorization(request, bk_username=single_tenant_backend_username("admin"))
 
     def grant_resource(self, resource):
         paths = resource["resources"][0]["paths"]

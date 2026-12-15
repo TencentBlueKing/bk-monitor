@@ -55,3 +55,39 @@ def test_explicit_answer_is_returned(monkeypatch: pytest.MonkeyPatch, answer: li
     _answer_with(monkeypatch, answer)
 
     assert api.get_app_cluster_namespace(bk_tenant_id="tenant-a", app_code="demo-app") == answer
+
+
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize(
+    ("switch", "template", "override", "expected"),
+    [
+        (None, "", "", None),
+        ("true", "", "", None),
+        ("false", "", "", "https://api.example.test/api/bkpaas3/prod"),
+        ("false", "https://{api_name}.example.test/", "", "https://bkpaas3.example.test/prod"),
+        ("false", "", "https://custom.example.test/", "https://custom.example.test"),
+    ],
+)
+def test_namespace_gateway(
+    monkeypatch: pytest.MonkeyPatch, multi: bool, switch: str | None, template: str, override: str, expected: str | None
+) -> None:
+    """显式禁用时向网关发送完整路径，未设置时保留两种租户原有的行为。"""
+    from bk_monitor_base.config import get_config
+    from bk_monitor_base.config.blueking import BlueKingConfig
+    from bk_monitor_base.infras.third_party_api.bk_paas.client import GetAppClusterNamespace
+
+    monkeypatch.delenv("BKPAAS_ESB_ENABLED", raising=False)
+    if switch is not None:
+        monkeypatch.setenv("BKPAAS_ESB_ENABLED", switch)
+    monkeypatch.setenv("BK_COMPONENT_API_URL", "https://api.example.test")
+    monkeypatch.setenv("BKAPP_PAASV3_APIGW_BASE_URL", override)
+    monkeypatch.setenv("BK_API_URL_TMPL", template)
+    config = get_config().model_copy(update={"blueking": BlueKingConfig(enable_multi_tenancy=multi, api_configs={})})
+    params = {"app_code": "demo"}
+    url = GetAppClusterNamespace(config=config)._get_api_url(params)
+    if expected is None and multi:
+        assert url == "https://api.example.test"
+        return
+    root = expected or "https://api.example.test/api/c/compapi/v2/bk_paas"
+    assert url == root + "/system/bkapps/applications/demo/cluster_namespaces/"
+    assert "app_code" not in params

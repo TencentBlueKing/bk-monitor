@@ -34,5 +34,20 @@ class GetAppClusterNamespace(BKPAASClient):
     esb_path: ClassVar[str] = "system/bkapps/applications/{app_code}/cluster_namespaces/"
     apigw_path: ClassVar[str] = ""
 
+    @override
+    def _get_api_url(self, params: dict[str, Any]) -> str:
+        """仅显式禁用 ESB 时切换，保留缺省开关下已有的单、多租户选路。"""
+        config = self.config.blueking
+        if config.esb_enabled:
+            return super()._get_api_url(params)
+
+        module = config.api_configs.get(self.module_name)
+        base = (module and module.custom_api_url) or config.paasv3_apigw_base_url
+        if not base:
+            template = config.api_url_template or self.bk_api_url.rstrip("/") + "/api/{api_name}"
+            base = template.format(api_name="bkpaas3").rstrip("/") + "/prod"
+        path = self._format_path(self.esb_path, self.esb_path_keys, params)
+        return f"{str(base).rstrip('/')}/{path}"
+
 
 get_app_cluster_namespace_client = GetAppClusterNamespace()

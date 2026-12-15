@@ -179,14 +179,23 @@ class LoginSettingsCompatibilityTest(SimpleTestCase):
         }
         script = """
 import json
+from unittest.mock import patch
 from django.conf import settings
 template = settings.BK_API_URL_TMPL
+if settings.ESB_DISABLED:
+    from blueapps.account.apps import AccountConfig
+    with patch("blueapps.account.apps.cache") as cache, patch("blueapps.utils.get_client_by_user") as client:
+        AccountConfig.get_api_public_key()
+        cache.get.assert_not_called()
+        client.assert_not_called()
 from blueapps.account.components.bk_token.verification_strategy import is_esb_enabled, get_apigw_url
-print(json.dumps([is_esb_enabled(), get_apigw_url("bk-login", "/verify/")]))
+print(json.dumps([is_esb_enabled(), get_apigw_url("bk-login", "/verify/"), settings.APIGW_ENABLED]))
 """
         for switch, multi, custom, expected_esb, expected_url in [
             (None, False, True, True, "https://custom.example.test/bk-login//prod/verify/"),
             (None, True, True, False, "https://custom.example.test/bk-login//prod/verify/"),
+            ("true", False, True, True, "https://custom.example.test/bk-login//prod/verify/"),
+            ("false", True, True, False, "https://custom.example.test/bk-login/prod/verify/"),
             ("false", False, True, False, "https://custom.example.test/bk-login/prod/verify/"),
             ("false", False, False, False, "https://chart.example.test/bk-login/prod/verify/"),
         ]:
@@ -200,4 +209,41 @@ print(json.dumps([is_esb_enabled(), get_apigw_url("bk-login", "/verify/")]))
                 if custom:
                     env["BKAPP_API_URL_TMPL"] = "https://custom.example.test/{api_name}/"
                 output = subprocess.check_output([sys.executable, "-c", script], cwd=app_root, env=env, text=True)
-                self.assertEqual(json.loads(output.splitlines()[-1]), [expected_esb, expected_url])
+                self.assertEqual(
+                    json.loads(output.splitlines()[-1]), [expected_esb, expected_url, not multi and switch != "false"]
+                )
+
+
+class IAMGatewayTest(SimpleTestCase):
+    @override_settings(ESB_DISABLED=True, BK_IAM_APIGATEWAY_URL="https://iam.example.test/prod/")
+    def test_v3_batch_grant_is_tenant_scoped_and_propagates_failure(self):
+        from apps.api.modules.iam import _IAMApi
+        from apps.iam.backends.v3.exceptions import V3GrantError
+        from apps.iam.backends.v3.writer import V3AuthorizationWriter
+
+        api = _IAMApi()
+        writer = V3AuthorizationWriter(Mock(), bk_tenant_id="tenant-a", grant_path_api=api.batch_path)
+        with patch("iam.api.client.http_post", autospec=True, return_value=(True, "", {"code": 0, "data": []})) as post:
+            self.assertEqual(writer.grant_space_access(space_id="1", subject_id="owner"), [])
+            url, payload = post.call_args.args
+            self.assertEqual(url, "https://iam.example.test/prod/api/v1/open/authorization/batch_path/")
+            self.assertEqual(payload["subject"], {"type": "user", "id": "owner"})
+            self.assertEqual(payload["resources"][0]["paths"][0][0]["id"], "1")
+            self.assertEqual(post.call_args.kwargs["headers"]["X-Bk-Tenant-Id"], "tenant-a")
+            post.return_value = (True, "", {"code": 1, "message": "denied"})
+            with self.assertRaisesRegex(V3GrantError, "denied"):
+                api.batch_instance({}, bk_tenant_id="tenant-b")
+            self.assertEqual(
+                post.call_args.args[0], "https://iam.example.test/prod/api/v1/open/authorization/batch_instance/"
+            )
+            self.assertEqual(post.call_args.kwargs["headers"]["X-Bk-Tenant-Id"], "tenant-b")
+
+    @override_settings(ESB_DISABLED=False)
+    def test_v3_legacy_grants_keep_their_routes(self):
+        from apps.api.modules.iam import _IAMApi
+        from config.domains import IAM_APIGATEWAY_ROOT_V2
+
+        api = _IAMApi()
+        self.assertEqual(api.batch_path.url, IAM_APIGATEWAY_ROOT_V2 + "authorization/batch_path/")
+        self.assertEqual(api.batch_instance.url, IAM_APIGATEWAY_ROOT_V2 + "authorization/batch_instance/")
+        self.assertEqual(api.share_system_info.url, IAM_APIGATEWAY_ROOT_V2 + "share/systems/{system_id}/")
