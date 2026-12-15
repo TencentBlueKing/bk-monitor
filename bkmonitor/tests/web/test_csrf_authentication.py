@@ -61,7 +61,7 @@ def test_cookie_write_uses_session_csrf(browser_request, with_token):
 def dev_request(request, settings, browser_request):
     settings.ENVIRONMENT_CODE = request.param
     settings.WEB_SECURITY_MODE = "internal_dev"
-    settings.INTERNAL_DEV_ORIGIN = "http://local.example.com"
+    settings.INTERNAL_DEV_ORIGIN = "http://appdev.example.com|http://local.example.com"
     settings.CORS_ALLOWED_ORIGINS = settings.CSRF_TRUSTED_ORIGINS = ["http://local.example.com:7001"]
     settings.CORS_ALLOWED_ORIGIN_REGEXES = []
     browser_request.META["HTTP_ORIGIN"] = "http://local.example.com:8123"
@@ -80,9 +80,10 @@ def assert_origin_rejected(request):
         web_request(request).user
 
 
+@pytest.mark.parametrize("host", ["appdev.example.com", "local.example.com"])
 @pytest.mark.parametrize("suffix", ["", ":1", ":7002", ":8123", ":65535"])
-def test_internal_dev_accepts_exact_origin_on_any_port(dev_request, settings, suffix):
-    origin = f"http://local.example.com{suffix}"
+def test_internal_dev_accepts_exact_origin_on_any_port(dev_request, settings, host, suffix):
+    origin = f"http://{host}{suffix}"
     dev_request.META["HTTP_ORIGIN"] = origin
     preflight = RequestFactory().options("/", HTTP_ORIGIN=origin, HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST")
     for request in (preflight, dev_request):
@@ -91,6 +92,16 @@ def test_internal_dev_accepts_exact_origin_on_any_port(dev_request, settings, su
         assert response["Access-Control-Allow-Credentials"] == "true"
     assert web_request(dev_request).user is dev_request.user
     assert settings.CSRF_TRUSTED_ORIGINS == ["http://local.example.com:7001"]
+
+
+@pytest.mark.parametrize(
+    "origins",
+    ["http://local.example.com", "https://other.example.com | http://local.example.com |"],
+)
+def test_internal_dev_single_origin_and_whitespace(dev_request, settings, origins):
+    settings.INTERNAL_DEV_ORIGIN = origins
+    assert cors_response(dev_request)["Access-Control-Allow-Origin"] == dev_request.META["HTTP_ORIGIN"]
+    assert web_request(dev_request).user is dev_request.user
 
 
 @pytest.mark.parametrize("missing", [True, False])
@@ -106,6 +117,8 @@ def test_internal_dev_still_checks_session_csrf_token(dev_request, missing):
 @pytest.mark.parametrize(
     "origin",
     [
+        "http://other.example.com:8123",
+        "http://appdev.example.co:8123",
         "https://local.example.com:8123",
         "http://sub.local.example.com:8123",
         "http://local.example.com.invalid:8123",
@@ -131,6 +144,7 @@ def test_internal_dev_rejects_other_origins_even_with_valid_token(dev_request, o
         ("INTERNAL_DEV_ORIGIN", ""),
         ("INTERNAL_DEV_ORIGIN", "http://*.example.com"),
         ("INTERNAL_DEV_ORIGIN", "http://local.example.com:8123"),
+        ("INTERNAL_DEV_ORIGIN", "http://appdev.example.com|http://*.example.com|"),
     ],
 )
 def test_internal_dev_fails_closed(dev_request, settings, key, value):
