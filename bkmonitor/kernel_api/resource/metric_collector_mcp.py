@@ -12,6 +12,8 @@ from rest_framework import serializers
 from bkmonitor.iam import ActionEnum, Permission
 from bkmonitor.utils.request import get_request
 from bkmonitor.utils.time_tools import utc2biz_str
+from constants.cmdb import TargetNodeType, TargetObjectType
+from core.errors.collecting import CollectConfigParamsError
 from kernel_api.resource.mcp_response import MCPResource, check_json_size, get_max_response_bytes
 from kernel_api.unified_mcp.permissions import _principal
 from monitor_web.collecting.resources.backend import (
@@ -76,12 +78,43 @@ def _get_visible_plugin(*, bk_tenant_id: str, bk_biz_id: int, plugin_id: str) ->
     return plugin
 
 
-def _qcloud_plugin_entry(*, bk_tenant_id: str, bk_biz_id: int) -> dict[str, Any] | None:
+def _qcloud_related_conf_count(*, bk_tenant_id: str, bk_biz_id: int) -> int:
+    plugin_id = settings.TENCENT_CLOUD_METRIC_PLUGIN_ID
+    return CollectConfigMeta.objects.filter(
+        bk_tenant_id=bk_tenant_id,
+        bk_biz_id=bk_biz_id,
+        collect_type=CollectConfigMeta.CollectType.K8S,
+        plugin_id__in=[plugin_id, f"{plugin_id}_{bk_biz_id}"],
+    ).count()
+
+
+def _qcloud_plugin_entry(
+    *,
+    bk_tenant_id: str,
+    bk_biz_id: int,
+    plugin_type: str | None = None,
+    labels: list[str] | tuple[str, ...] = (),
+    status: str = PluginVersionHistory.Stage.RELEASE,
+    search_key: str = "",
+) -> dict[str, Any] | None:
     """腾讯云采集是虚拟插件，仅在环境配置后作为发现入口注入。"""
     config = settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG
     if not config:
         return None
     plugin_id = settings.TENCENT_CLOUD_METRIC_PLUGIN_ID
+    plugin_display_name = str(config.get("plugin_display_name") or plugin_id)
+    search_key_lower = search_key.lower()
+    if (
+        (plugin_type and plugin_type != PluginType.K8S)
+        or (labels and config.get("label", "os") not in labels)
+        or status != PluginVersionHistory.Stage.RELEASE
+        or (
+            search_key_lower
+            and search_key_lower not in plugin_id.lower()
+            and search_key_lower not in plugin_display_name.lower()
+        )
+    ):
+        return None
     # 若租户内存在同名非 K8S 普通插件，由 DB 查询正常返回，避免列表出现重复 plugin_id
     if (
         CollectorPluginMeta.objects.filter(bk_tenant_id=bk_tenant_id, plugin_id=plugin_id)
@@ -92,7 +125,7 @@ def _qcloud_plugin_entry(*, bk_tenant_id: str, bk_biz_id: int) -> dict[str, Any]
     now_time = utc2biz_str(datetime.now())
     return {
         "plugin_id": plugin_id,
-        "plugin_display_name": str(config.get("plugin_display_name") or plugin_id),
+        "plugin_display_name": plugin_display_name,
         "plugin_type": PluginType.K8S,
         "bk_biz_id": 0,
         "label": config.get("label", "os"),
@@ -101,11 +134,7 @@ def _qcloud_plugin_entry(*, bk_tenant_id: str, bk_biz_id: int) -> dict[str, Any]
         "config_version": 1,
         "info_version": 1,
         "is_support_remote": False,
-        "related_conf_count": CollectConfigMeta.objects.filter(
-            bk_tenant_id=bk_tenant_id,
-            bk_biz_id=bk_biz_id,
-            plugin_id__in=[plugin_id, f"{plugin_id}_{bk_biz_id}"],
-        ).count(),
+        "related_conf_count": _qcloud_related_conf_count(bk_tenant_id=bk_tenant_id, bk_biz_id=bk_biz_id),
         "update_user": "system",
         "update_time": now_time,
     }
@@ -150,6 +179,46 @@ def _validate_qcloud_configmap_params(params: dict[str, Any]) -> None:
         validate_configmap_params(params)
     except serializers.ValidationError as exc:
         raise serializers.ValidationError({"params": exc.detail}) from None
+
+
+def _validate_qcloud_target_fields(data: dict[str, Any]) -> None:
+    errors = {}
+    if data["target_object_type"] != TargetObjectType.CLUSTER:
+        errors["target_object_type"] = "腾讯云 ConfigMap 采集对象类型必须为 CLUSTER"
+    if data["target_node_type"] != TargetNodeType.CLUSTER:
+        errors["target_node_type"] = "腾讯云 ConfigMap 采集目标类型必须为 CLUSTER"
+    if data["target_nodes"]:
+        errors["target_nodes"] = "腾讯云 ConfigMap 采集使用平台集群，target_nodes 必须为空数组"
+    if errors:
+        raise serializers.ValidationError(errors)
+
+
+def _mcp_credential_error_message(exc: CollectConfigParamsError) -> str | None:
+    data = exc.data
+    if not isinstance(data, dict):
+        return None
+    errors = data.get("errors") or next(
+        (row.get("errors") for row in data.get("files") or [] if isinstance(row, dict) and row.get("errors")),
+        [],
+    )
+    if not isinstance(errors, list) or not errors or not isinstance(errors[0], dict):
+        return None
+    error = errors[0]
+    code, path, message = error.get("code"), error.get("path"), error.get("message")
+    if code != "CREDENTIAL_IN_CONFIGMAP" or not isinstance(message, str) or not message:
+        return None
+    return f"{code} ({path}): {message}"
+
+
+def _save_collect_config(save_resource: Any, payload: dict[str, Any]) -> Any:
+    try:
+        return save_resource.request(**payload)
+    except CollectConfigParamsError as exc:
+        # 仅 MCP 入口补充凭据修正引导，保持共享校验与 Web 返回文案不变。
+        msg = _mcp_credential_error_message(exc)
+        if msg is None:
+            raise
+        raise CollectConfigParamsError(msg=msg, data=exc.data, extra=getattr(exc, "extra", None)) from None
 
 
 def _validate_qcloud_configmaps_size(configmaps: Any) -> None:
@@ -222,22 +291,14 @@ class ListMetricCollectorPluginsResource(MetricCollectorMCPMixin, MCPResource):
         search_key = validated_request_data["search_key"].strip()
         labels = [label.strip() for label in validated_request_data["labels"].split(",") if label.strip()]
 
-        virtual = _qcloud_plugin_entry(bk_tenant_id=bk_tenant_id, bk_biz_id=bk_biz_id)
-        if virtual is not None:
-            keep = (
-                (
-                    not validated_request_data.get("plugin_type")
-                    or validated_request_data["plugin_type"] == virtual["plugin_type"]
-                )
-                and (not labels or virtual["label"] in labels)
-                and validated_request_data["status"] == PluginVersionHistory.Stage.RELEASE
-                and (
-                    not search_key
-                    or search_key.lower() in virtual["plugin_id"].lower()
-                    or search_key.lower() in virtual["plugin_display_name"].lower()
-                )
-            )
-            virtual = virtual if keep else None
+        virtual = _qcloud_plugin_entry(
+            bk_tenant_id=bk_tenant_id,
+            bk_biz_id=bk_biz_id,
+            plugin_type=validated_request_data.get("plugin_type"),
+            labels=labels,
+            status=validated_request_data["status"],
+            search_key=search_key,
+        )
 
         plugins = CollectorPluginMeta.objects.filter(
             bk_tenant_id=bk_tenant_id,
@@ -577,10 +638,13 @@ class CreateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
         ):
             if not settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG:
                 raise serializers.ValidationError({"plugin_id": "当前环境未启用腾讯云指标采集插件"})
+            _validate_qcloud_target_fields(validated_request_data)
             _validate_qcloud_configmap_params(validated_request_data["params"])
             _validate_qcloud_configmaps_size(plugin_params.get("configmaps"))
             expected_bk_biz_id = bk_biz_id
         elif is_qcloud and not has_non_k8s_same_name and plugin_id == settings.TENCENT_CLOUD_METRIC_PLUGIN_ID:
+            if not settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG:
+                raise serializers.ValidationError({"plugin_id": "当前环境未启用腾讯云指标采集插件"})
             if collect_type != CollectConfigMeta.CollectType.K8S:
                 raise serializers.ValidationError({"collect_type": "腾讯云指标采集必须使用 K8S 采集方式"})
             raise serializers.ValidationError(
@@ -599,10 +663,13 @@ class CreateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
 
         payload = dict(validated_request_data)
         payload.pop("confirm", None)
-        return SaveCollectConfigResource(
-            expected_plugin_type=PluginType.K8S if expected_bk_biz_id is not None else None,
-            expected_bk_biz_id=expected_bk_biz_id,
-        ).request(**payload)
+        return _save_collect_config(
+            SaveCollectConfigResource(
+                expected_plugin_type=PluginType.K8S if expected_bk_biz_id is not None else None,
+                expected_bk_biz_id=expected_bk_biz_id,
+            ),
+            payload,
+        )
 
 
 class UpdateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
@@ -646,11 +713,12 @@ class UpdateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
             and isinstance(plugin_params, dict)
             and plugin_params.get("config_mode") == "configmap"
         ):
+            _validate_qcloud_target_fields(validated_request_data)
             _validate_qcloud_configmap_params(validated_request_data["params"])
             _validate_qcloud_configmaps_size(plugin_params.get("configmaps"))
         payload = dict(validated_request_data)
         payload.pop("confirm", None)
-        return SaveCollectConfigResource().request(**payload)
+        return _save_collect_config(SaveCollectConfigResource(), payload)
 
 
 class ToggleMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):

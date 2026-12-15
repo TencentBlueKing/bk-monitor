@@ -843,6 +843,37 @@ def test_qcloud_credential_rejection_messages_are_actionable():
     assert "credential.region" in err["message"]
     assert "凭据字段" in err["message"]
 
+    with pytest.raises(CollectConfigParamsError) as credential_exc:
+        validated_files(
+            {
+                "collector": {"period": 60, "timeout": 60},
+                "plugin": {
+                    "config_mode": "configmap",
+                    "access_key": "fake-secret-ak-value",
+                    "secret_key": "fake-secret-sk-value",
+                    "configmaps": [
+                        {
+                            "uid": uid,
+                            "filename": "a.yaml",
+                            "content": _fake_qcloud_configmap_yaml(access_key="ak-in-yaml"),
+                        }
+                    ],
+                },
+            }
+        )
+    msg = str(credential_exc.value)
+    assert "CREDENTIAL_IN_CONFIGMAP" in msg
+    assert "qcloud.yml.credential.access_key" in msg
+    assert "credential.region" not in msg
+    assert "ak-in-yaml" not in msg
+    assert "fake-secret-ak-value" not in msg
+
+    from kernel_api.exceptions import api_exception_handler
+
+    direct = api_exception_handler(credential_exc.value, {}).data
+    assert "CREDENTIAL_IN_CONFIGMAP" in direct["message"]
+    assert "凭据字段" not in direct["message"]
+
     with pytest.raises(CollectConfigParamsError) as exc_info:
         validated_files(
             {
@@ -864,3 +895,241 @@ def test_qcloud_credential_rejection_messages_are_actionable():
     msg = str(exc_info.value)
     assert "凭据字段" in msg
     assert "页面" not in msg
+    assert "fake-secret-ak-value" not in msg
+
+
+def test_list_plugins_skips_virtual_lookup_when_filter_not_matched(authenticated, mocker, settings):
+    request, _ = authenticated
+    request.mcp_permission_source = "legacy"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = _fake_qcloud_plugin_config()
+    meta_qs = mocker.MagicMock()
+    meta_qs.filter.return_value = meta_qs
+    meta_qs.exclude.return_value = meta_qs
+    meta_qs.exists.return_value = False
+    meta_qs.values_list.return_value = []
+    mocker.patch.object(metric_collector_mcp.CollectorPluginMeta, "objects", meta_qs)
+    cfg_qs = mocker.MagicMock()
+    mocker.patch.object(metric_collector_mcp.CollectConfigMeta, "objects", cfg_qs)
+
+    result = metric_collector_mcp.ListMetricCollectorPluginsResource().request(bk_biz_id="2", status="debug")
+    assert result["count"] == 0
+    assert meta_qs.filter.call_count == 1
+    cfg_qs.filter.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["create", "update"])
+def test_mcp_enriches_only_credential_validation_error(authenticated, mocker, settings, mode):
+    from core.errors.collecting import CollectConfigParamsError
+    from kernel_api.exceptions import api_exception_handler
+    from kernel_api.unified_mcp.errors import build_mcp_error
+
+    request, _ = authenticated
+    request.mcp_permission_source = "legacy"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = _fake_qcloud_plugin_config()
+    meta_qs = mocker.MagicMock()
+    meta_qs.filter.return_value = meta_qs
+    meta_qs.exclude.return_value = meta_qs
+    meta_qs.exists.return_value = False
+    mocker.patch.object(metric_collector_mcp.CollectorPluginMeta, "objects", meta_qs)
+    payload = {
+        "bk_biz_id": "2",
+        "name": "qcloud-demo",
+        "collect_type": "K8S",
+        "plugin_id": "qcloud_exporter",
+        "target_object_type": "CLUSTER",
+        "target_node_type": "CLUSTER",
+        "target_nodes": [],
+        "params": {
+            "collector": {"period": 60, "timeout": 60},
+            "plugin": {
+                "config_mode": "configmap",
+                "access_key": "fake-ak",
+                "secret_key": "fake-sk",
+                "configmaps": [
+                    {
+                        "uid": "550e8400-e29b-41d4-a716-446655440000",
+                        "filename": "demo.yaml",
+                        "content": _fake_qcloud_configmap_yaml(),
+                    }
+                ],
+            },
+        },
+        "label": "os",
+        "confirm": True,
+    }
+    if mode == "update":
+        mocker.patch.object(
+            metric_collector_mcp,
+            "_get_owned_collect_config",
+            return_value=SimpleNamespace(id=10, bk_biz_id=2, collect_type="K8S", plugin_id="qcloud_exporter_2"),
+        )
+        payload.update(id=10, plugin_id="qcloud_exporter_2", deployment_id=1)
+        resource = metric_collector_mcp.UpdateMetricCollectorResource()
+    else:
+        resource = metric_collector_mcp.CreateMetricCollectorResource()
+
+    guidance = "凭据不要写入 ConfigMap YAML：保留 credential.region，请在采集表单的凭据字段填写"
+    error_data = {
+        "valid": False,
+        "errors": [],
+        "files": [
+            {
+                "uid": "550e8400-e29b-41d4-a716-446655440000",
+                "valid": False,
+                "errors": [
+                    {
+                        "code": "CREDENTIAL_IN_CONFIGMAP",
+                        "path": "qcloud.yml.credential.access_key",
+                        "message": guidance,
+                    }
+                ],
+            }
+        ],
+    }
+    save_mock = mocker.patch.object(
+        metric_collector_mcp.SaveCollectConfigResource,
+        "request",
+        side_effect=CollectConfigParamsError(
+            msg="CREDENTIAL_IN_CONFIGMAP (qcloud.yml.credential.access_key)", data=error_data
+        ),
+    )
+    with pytest.raises(CollectConfigParamsError) as exc_info:
+        resource.request(**payload)
+    msg = str(exc_info.value)
+    assert "CREDENTIAL_IN_CONFIGMAP (qcloud.yml.credential.access_key)" in msg
+    assert guidance in msg
+    status, route_status, mcp_message, mcp_data = build_mcp_error(exc_info.value)
+    assert status == 400 and route_status == "invalid_params"
+    assert guidance in mcp_message
+    assert mcp_data["error_code"] == CollectConfigParamsError.code
+    assert "files" not in mcp_data
+    direct = api_exception_handler(exc_info.value, {}).data
+    assert direct["code"] == CollectConfigParamsError.code
+    assert guidance in direct["message"]
+    assert "files" not in (direct.get("data") or {})
+    save_mock.assert_called_once()
+
+    save_mock.side_effect = CollectConfigParamsError(
+        msg="QCLOUD_CONFIG_INVALID (qcloud.yml.products)",
+        data={
+            "valid": False,
+            "errors": [],
+            "files": [
+                {
+                    "uid": "550e8400-e29b-41d4-a716-446655440000",
+                    "valid": False,
+                    "errors": [
+                        {
+                            "code": "QCLOUD_CONFIG_INVALID",
+                            "path": "qcloud.yml.products",
+                            "message": "至少配置一个产品",
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+    with pytest.raises(CollectConfigParamsError) as other_exc:
+        resource.request(**payload)
+    assert "QCLOUD_CONFIG_INVALID (qcloud.yml.products)" in str(other_exc.value)
+    assert "至少配置一个产品" not in str(other_exc.value)
+
+
+@pytest.mark.parametrize("mode", ["create", "update"])
+@pytest.mark.parametrize(
+    ("field", "value", "expected"),
+    [
+        ("target_object_type", "HOST", "必须为 CLUSTER"),
+        ("target_node_type", "INSTANCE", "必须为 CLUSTER"),
+        ("target_nodes", [{"bcs_cluster_id": "synthetic-cluster"}], "必须为空数组"),
+    ],
+)
+def test_qcloud_configmap_target_fields_validated_before_save(
+    authenticated, mocker, settings, mode, field, value, expected
+):
+    request, _ = authenticated
+    request.mcp_permission_source = "legacy"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = _fake_qcloud_plugin_config()
+    meta_qs = mocker.MagicMock()
+    meta_qs.filter.return_value = meta_qs
+    meta_qs.exclude.return_value = meta_qs
+    meta_qs.exists.return_value = False
+    mocker.patch.object(metric_collector_mcp.CollectorPluginMeta, "objects", meta_qs)
+    save_mock = mocker.patch.object(metric_collector_mcp.SaveCollectConfigResource, "request")
+    payload = {
+        "bk_biz_id": "2",
+        "name": "qcloud-demo",
+        "collect_type": "K8S",
+        "plugin_id": "qcloud_exporter",
+        "target_object_type": "CLUSTER",
+        "target_node_type": "CLUSTER",
+        "target_nodes": [],
+        "params": {
+            "collector": {"period": 60, "timeout": 60},
+            "plugin": {
+                "config_mode": "configmap",
+                "access_key": "fake-ak",
+                "secret_key": "fake-sk",
+                "configmaps": [
+                    {
+                        "uid": "550e8400-e29b-41d4-a716-446655440000",
+                        "filename": "demo.yaml",
+                        "content": _fake_qcloud_configmap_yaml(),
+                    }
+                ],
+            },
+        },
+        "label": "os",
+        "confirm": True,
+    }
+    payload[field] = value
+    if mode == "update":
+        mocker.patch.object(
+            metric_collector_mcp,
+            "_get_owned_collect_config",
+            return_value=SimpleNamespace(id=10, bk_biz_id=2, collect_type="K8S", plugin_id="qcloud_exporter_2"),
+        )
+        payload.update(id=10, plugin_id="qcloud_exporter_2", deployment_id=1)
+        resource = metric_collector_mcp.UpdateMetricCollectorResource()
+    else:
+        resource = metric_collector_mcp.CreateMetricCollectorResource()
+
+    with pytest.raises(ValidationError) as exc_info:
+        resource.request(**payload)
+    assert field in exc_info.value.detail
+    assert expected in str(exc_info.value.detail[field])
+    save_mock.assert_not_called()
+
+
+def test_qcloud_disabled_error_takes_precedence_for_base_plugin_id(authenticated, mocker, settings):
+    request, _ = authenticated
+    request.mcp_permission_source = "legacy"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = {}
+    meta_qs = mocker.MagicMock()
+    meta_qs.filter.return_value = meta_qs
+    meta_qs.exclude.return_value = meta_qs
+    meta_qs.exists.return_value = False
+    mocker.patch.object(metric_collector_mcp.CollectorPluginMeta, "objects", meta_qs)
+    save_mock = mocker.patch.object(metric_collector_mcp.SaveCollectConfigResource, "request")
+    payload = {
+        "bk_biz_id": "2",
+        "name": "qcloud-demo",
+        "collect_type": "Exporter",
+        "plugin_id": "qcloud_exporter",
+        "target_object_type": "CLUSTER",
+        "target_node_type": "CLUSTER",
+        "target_nodes": [],
+        "params": {"collector": {"period": 60}, "plugin": {}},
+        "label": "os",
+        "confirm": True,
+    }
+    with pytest.raises(ValidationError, match="未启用"):
+        metric_collector_mcp.CreateMetricCollectorResource().request(**payload)
+    payload["collect_type"] = "K8S"
+    with pytest.raises(ValidationError, match="未启用"):
+        metric_collector_mcp.CreateMetricCollectorResource().request(**payload)
+    save_mock.assert_not_called()

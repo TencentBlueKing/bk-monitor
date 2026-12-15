@@ -1192,11 +1192,13 @@ class SaveCollectConfigResource(Resource):
                     # MySQL 比较默认忽略大小写，安装器按精确 ID 分流，这里显式拒绝变体
                     if existing.plugin_id != plugin_id:
                         raise CollectConfigParamsError(
-                            msg=f"插件 {existing.plugin_id} 与预期 ID {plugin_id} 大小写不一致"
+                            msg=_("插件 %(existing_id)s 与预期 ID %(expected_id)s 大小写不一致")
+                            % {"existing_id": existing.plugin_id, "expected_id": plugin_id}
                         )
                     if existing.plugin_type != expected_plugin_type or existing.bk_biz_id != expected_bk_biz_id:
                         raise CollectConfigParamsError(
-                            msg=f"插件 {existing.plugin_id} 归属或类型与当前腾讯云采集不匹配"
+                            msg=_("插件 %(existing_id)s 归属或类型与当前腾讯云采集不匹配")
+                            % {"existing_id": existing.plugin_id}
                         )
                     plugin_manager = PluginManagerFactory.get_manager(
                         bk_tenant_id=bk_tenant_id, plugin=existing, plugin_type=PluginType.K8S
