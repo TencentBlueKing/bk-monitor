@@ -80,6 +80,7 @@ def test_suggestions_wait_for_run_and_reuse_only_owned_session_entry(monkeypatch
 
 
 def test_direct_questions_require_exact_intent_and_suggest_only_available_panels():
+    from ai_agent.services.alert_log_query import trace_log_alert_id
     from ai_agent.services.direct_diagnosis import REPORT_REPLY, diagnosis_arguments, report_suggestions
     from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY
 
@@ -98,10 +99,24 @@ def test_direct_questions_require_exact_intent_and_suggest_only_available_panels
     assert "Span" in questions[1]
     record["property"]["extra"][GENERATIVE_UI_EXTRA_KEY].append({"card_type": "alert_log"})
     questions = report_suggestions(exchange, record)
-    assert "trace_id" in questions[1]
+    assert trace_log_alert_id(questions[1]) == "42"
     assert all("42" in q and diagnosis_arguments(q) is None for q in questions)
     assert report_suggestions({**exchange, "answer": "测试数据"}, record) is None
     assert report_suggestions(exchange, {}) is None
+
+
+def test_report_history_keeps_legacy_answers_and_only_accepts_known_question_types():
+    from ai_agent.services.direct_diagnosis import report_suggestions
+
+    exchange = {
+        "question": "分析告警 42",
+        "answer": "这条告警还没有独立分析任务。以下是监控记录的时间线。\n\n告警 42 已恢复。",
+    }
+    assert report_suggestions(exchange, {})
+    record = {"property": {"extra": {"alert_queries": ["unknown", "logs", "logs", "trend", "查看告警 99"]}}}
+    assert report_suggestions(exchange, record, ["查看告警 42 的指标趋势"]) == ["告警 42 期间有哪些异常日志？"]
+    record["property"]["extra"]["alert_queries"] = []
+    assert report_suggestions(exchange, record) == []
 
 
 def test_direct_followups_fit_client_limit_and_address_current_alert():

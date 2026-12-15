@@ -1148,7 +1148,18 @@ def test_timeline_separates_events_from_recovery_and_merges_equal_times():
     for duration in (60, "1m"):
         assert show(duration=duration) == show(duration="1m")
         assert "告警持续时间 1m" in show(duration=duration)
-        assert "到恢复用时" not in show(duration=duration)
+        assert "首次异常至最近一次事件相隔 40s" in show(duration=duration)
+        assert "从告警开始到恢复用时 2m" in show(duration=duration)
+        assert "最近一次事件到恢复相隔 1m 20s" in show(duration=duration)
+    assert "告警持续时间 1m（首次异常至最近一次事件）" in show(duration=60, first_anomaly_time=1699999980)
+    assert "最近一次事件到失效相隔 1m 20s" in show(status="CLOSED")
+    # 详情的持续时间可能已截断到分钟，间隔仍按独立时间点精确计算。
+    long_span = show(first_anomaly_time=1699996317, duration="1h 2m")
+    assert "首次异常至最近一次事件相隔 1h 2m 3s" in long_span
+    for latest in (None, 1699999999, 1700000120, 1700000121):
+        assert "最近一次事件到恢复" not in show(latest_time=latest)
+    conflict = show(first_anomaly_time=1700000041)
+    assert "首次异常至最近一次事件" not in conflict and "最近一次事件到恢复" not in conflict
     assert "告警持续时间 1h 2m" in show(duration=3723, status="ABNORMAL")
     assert "告警持续时间 3m" in show(duration="3m", status="CLOSED")
     for invalid in (None, False, -1, 1700000000000, "3m\nextra", "unknown", [], {}):

@@ -806,7 +806,7 @@ def test_direct_report_only_offers_timeline_from_verified_document(settings, mon
     elif status in ("running", "not_found", "missing_task"):
         assert not public_result["is_error"] and "alert_summary" not in public_result["result"]
         assert done["direct_answer"] and "告警持续时间 1m 15s" in answer and "告警恢复" in answer
-        assert {"running": "仍在分析", "not_found": "暂时没有", "missing_task": "还没有独立分析任务"}[status] in answer
+        assert {"running": "仍在分析", "not_found": "暂时没有", "missing_task": "暂未查到"}[status] in answer
         assert questions and all(alert_id in q and "时间线" not in q for q in questions)
     else:
         assert public_result["is_error"] and "时间线" not in public_result["result"]
@@ -896,7 +896,9 @@ def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, m
     assert rows[-1]["content"] == REPORT_REPLY
     assert "合成异常" in "".join(item.get("delta", "") for item in frames)
     questions = report_suggestions({"question": question, "answer": REPORT_REPLY}, rows[-1])
-    assert len(questions) == 3
+    assert questions == ["查看告警 42 的时间线"]
+    assert turn.attributes["bk.alert_analysis.answer_kind"] == "report"
+    assert 0 <= turn.attributes["bk.alert_analysis.first_evidence_seconds"] <= first_text
     assert frames[-3]["type"] == "TEXT_MESSAGE_END"
     assert frames[-2]["type"] == "CUSTOM" and frames[-2]["name"] == "monitor.report_suggestions"
     assert frames[-2]["value"] == {"threadId": "session", "messageId": frames[-3]["messageId"], "questions": questions}

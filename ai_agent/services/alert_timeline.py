@@ -52,8 +52,7 @@ def alert_timeline(data, *, alert_id, bk_biz_id):
     from bkmonitor.utils.time_tools import hms_string
 
     header = f"告警 {alert_id} {_STATUS[status]}（北京时间）"
-    # 告警文档保存秒数，详情接口返回 hms_string。普通告警的持续时间止于最近一次事件，
-    # 关联告警另有计算规则，不能统一用恢复时间减去开始时间。
+    # 保留平台的持续时间。普通告警有最短时长，关联告警另有计算规则，均不能用恢复时间反推。
     duration = data.get("duration")
     if type(duration) is int and 0 <= duration < 10**11:
         duration = hms_string(duration)
@@ -61,12 +60,28 @@ def alert_timeline(data, *, alert_id, bk_biz_id):
         duration = None
     if duration:
         header += f"，告警持续时间 {duration}"
-    if status in ("RECOVERED", "CLOSED"):
+    first, latest = seconds("first_anomaly_time"), seconds("latest_time")
+    ended = status in ("RECOVERED", "CLOSED")
+    # 仅用顺序可信的时间点计算间隔。详情里的 duration 可能已省略秒数，不用它做减法。
+    valid_latest = (
+        latest is not None
+        and start <= latest
+        and (first is None or first <= latest)
+        and (not ended or (end is not None and latest <= end))
+    )
+    if valid_latest and first and first < latest:
+        span = hms_string(latest - first, display_num=4)
+        if span == duration:
+            header += "（首次异常至最近一次事件）"
+        else:
+            header += f"，首次异常至最近一次事件相隔 {span}"
+    if ended:
         if end and end >= start:
-            events.setdefault(end, []).append("告警恢复" if status == "RECOVERED" else "告警失效")
-            if not duration:
-                action = "恢复" if status == "RECOVERED" else "失效"
-                header += f"，从告警开始到{action}用时 {hms_string(end - start)}"
+            action = "恢复" if status == "RECOVERED" else "失效"
+            events.setdefault(end, []).append(f"告警{action}")
+            header += f"。从告警开始到{action}用时 {hms_string(end - start, display_num=4)}"
+            if valid_latest and start < latest < end:
+                header += f"，最近一次事件到{action}相隔 {hms_string(end - latest, display_num=4)}"
         else:
             header += "，无法确认结束时间"
     lines = [header + "。", ""]

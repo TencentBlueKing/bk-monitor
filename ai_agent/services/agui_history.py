@@ -56,6 +56,7 @@ class AguiSessionHistory:
         self.previous_exchange = None
         self.alert_context = None
         self.direct_alert_id = None
+        self.alert_queries = None
         self.recent_questions = frozenset()
         self.agent_trace_id = ""
 
@@ -127,6 +128,9 @@ class AguiSessionHistory:
             self.pending_publications = []
         if include_publications and self.agent_trace_id:
             extra[AGENT_TRACE_ID_KEY] = self.agent_trace_id
+        if include_publications and self.alert_queries is not None:
+            # 只保存推荐问题的种类。点击后必须重新鉴权和查询，不能复用上次权限。
+            extra["alert_queries"] = self.alert_queries
         if parts or extra:
             return self._write(
                 "assistant", "".join(parts), message_id, status=status, extra=extra or None, tool_calls=[]
