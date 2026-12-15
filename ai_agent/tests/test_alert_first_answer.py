@@ -1,6 +1,7 @@
 """告警首答按当前权限补查一次原图，历史回放只复用追问类型。"""
 
 import json
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 from opentelemetry import trace
@@ -9,10 +10,11 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 import pytest
 
-from ai_agent.services import agui_api, hermes_executor, prompt_suggestions, tool_presentation
+from ai_agent.services import agui_api, direct_diagnosis, hermes_executor, prompt_suggestions, tool_presentation
 from ai_agent.services import observability_tools as obs
 from ai_agent.services.agent_trace import trace_footer
 from ai_agent.services.alert_diagnosis_cards import project_alert_analysis_result
+from ai_agent.services.generative_ui import GENERATIVE_UI_PUBLICATION_MARKER
 from ai_agent.tests.test_alert_instances import _service
 from ai_agent.tests.test_generative_ui import _fake_api, _install_fake_hermes
 from ai_agent.tests.test_inline_observability_tools import _FakeRegistry, _fake_request, _sample_readonly_tool
@@ -55,6 +57,8 @@ def spans(monkeypatch):
     ],
 )
 def test_report_first_answer(settings, monkeypatch, spans, case, expected):
+    for feature in ("TOOL_CONTENT", "TOOL_DEFINITIONS"):
+        monkeypatch.setenv(f"BKAI_OTEL_HERMES_CAPTURE_{feature}", "false")
     _install_fake_hermes(monkeypatch)
     settings.AI_AGENT_OTEL_ENABLED = case != "forbidden"
     settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
@@ -163,12 +167,43 @@ def test_report_first_answer(settings, monkeypatch, spans, case, expected):
     answer = rows[-1]["content"]
     if case == "forbidden":
         lookup.assert_not_called()
+        assert not any("gen_ai.operation.name" in s.attributes for s in spans.get_finished_spans())
         assert not checks and not detail.called and not graph.called
         assert "无权" in answer and not rows[-1]["property"].get("extra")
         assert not any(f["type"] == "CUSTOM" for f in frames)
         return
 
-    (turn,) = [s.attributes for s in spans.get_finished_spans() if s.name.startswith("invoke_agent")]
+    finished = spans.get_finished_spans()
+    (root,) = [s for s in finished if s.name.startswith("invoke_agent")]
+    turn = root.attributes
+    assert turn["gen_ai.agent.id"] == "agent" and "未调用模型" in turn["gen_ai.agent.description"]
+    assert not any(s.attributes.get("gen_ai.operation.name") == "chat" for s in finished)
+    assert not any(k.startswith(("gen_ai.usage.", "gen_ai.request.model", "gen_ai.system")) for k in turn)
+    tools = [s for s in finished if s.attributes.get("gen_ai.operation.name") == "execute_tool"]
+    ids = [frame["toolCallId"] for frame in frames if frame["type"] == "TOOL_CALL_START"]
+    assert [s.attributes["gen_ai.tool.call.id"] for s in tools] == ids
+    assert tools[0].name == "execute_tool publish_alert_diagnosis"
+    for tool in tools:
+        assert tool.parent.span_id == root.context.span_id
+        assert tool.attributes["gen_ai.conversation.id"] == turn["gen_ai.conversation.id"]
+        assert tool.attributes["gen_ai.tool.description"]
+        assert not {"gen_ai.tool.call.arguments", "gen_ai.tool.call.result", "gen_ai.tool.definitions"} & set(
+            tool.attributes
+        )
+    if case == "missing":
+        assert [s.attributes["gen_ai.tool.name"] for s in tools] == [
+            "publish_alert_diagnosis",
+            "get_alert_info",
+            "alert_graph_query",
+        ]
+        assert tools[0].attributes["bk.observability.outcome"] == "analysis_task_missing"
+        assert all(s.status.is_ok for s in tools)
+    if case in {"error", "timeout", "denied"}:
+        assert tools[-1].status.status_code == trace.StatusCode.ERROR
+        assert (
+            tools[-1].attributes["error.type"]
+            == {"error": "alert_analysis_upstream_error", "timeout": "timeout", "denied": "permission_denied"}[case]
+        )
     assert turn.get("bk.alert_analysis.supplement") == expected
     assert turn["bk.turn.outcome"] == "complete"
     kind = "metric" if expected == "verified" else "report" if case == "ready" else "timeline_only"
@@ -234,12 +269,141 @@ def test_report_first_answer(settings, monkeypatch, spans, case, expected):
         graph.assert_not_called()
 
 
+@pytest.fixture
+def executor(settings):
+    settings.AI_AGENT_OTEL_ENABLED = True
+    executor = hermes_executor.HermesChatExecutor(None, "session", "agent", "alice", [], None)
+    executor.agui_history = Mock(turn_id="turn")
+    return executor
+
+
+def test_direct_stream_closed_before_execution_creates_no_tool(spans, executor):
+    def events(question, span):
+        yield from direct_diagnosis._read(tool, {"tool_name": "get_alert_info", "tool_args": {"id": "42"}})
+
+    tool = Mock()
+    stream = executor._direct_stream(events)
+    next(stream)
+    stream.close()
+    tool.handler.assert_not_called()
+    (turn,) = spans.get_finished_spans()
+    assert turn.attributes["bk.turn.outcome"] == "cancelled"
+
+
+@pytest.mark.parametrize(("definitions", "content"), [(False, True), (True, False), (True, True)])
+def test_direct_tool_capture_switches_and_redaction(spans, executor, monkeypatch, definitions, content):
+    pytest.importorskip("bkai_otel_hermes")
+    monkeypatch.setenv("BKAI_OTEL_HERMES_CAPTURE_MESSAGES", "false")
+    monkeypatch.setenv("BKAI_OTEL_HERMES_CAPTURE_TOOL_DEFINITIONS", str(definitions).lower())
+    monkeypatch.setenv("BKAI_OTEL_HERMES_CAPTURE_TOOL_CONTENT", str(content).lower())
+    monkeypatch.setenv("BKAI_OTEL_HERMES_MAX_CONTENT_LENGTH", "1024")
+    target = _sample_readonly_tool("get_alert_info", extra_props={"id": {"type": "string"}})
+    monkeypatch.setattr(registry, "get_tool_registry", lambda: _FakeRegistry([target]))
+    tool = SimpleNamespace(
+        name="execute_tool",
+        handler=Mock(return_value={"status": "success", "data": "private-data", "result_ref": "private-ref"}),
+    )
+    with executor._turn_span(direct=True):
+        query = {"tool_name": target.name, "tool_args": {"id": "private-id"}}
+        start, end = direct_diagnosis._read(tool, query)
+        (execution,) = spans.get_finished_spans()
+        assert execution.attributes["gen_ai.tool.call.id"] == start["tool_call"]["id"] == end["tool_call"]["id"]
+    attrs = execution.attributes
+    assert "private-" not in str(dict(attrs))
+    assert ("gen_ai.tool.definitions" in attrs) == definitions
+    if definitions:
+        (definition,) = json.loads(attrs["gen_ai.tool.definitions"])
+        assert definition["description"] == target.description
+        assert definition["parameters"] == target.input_schema
+    assert ("gen_ai.tool.call.arguments" in attrs) == ("gen_ai.tool.call.result" in attrs) == content
+    if content:
+        assert json.loads(attrs["gen_ai.tool.call.arguments"]) == {"id": "[REDACTED]"}
+        assert json.loads(attrs["gen_ai.tool.call.result"]) == {"status": "success"}
+
+
+@pytest.mark.parametrize("result", [{"status": "partial_result"}, {"status": "success", "host_truncation": True}])
+def test_direct_tool_preserves_partial_result(spans, executor, result):
+    tool = SimpleNamespace(name="execute_tool", handler=Mock(return_value=result))
+    with executor._turn_span(direct=True):
+        list(direct_diagnosis._read(tool, {"tool_name": "search_logs", "tool_args": {}}))
+    execution, _ = spans.get_finished_spans()
+    assert execution.attributes["bk.observability.outcome"] == "partial_result"
+
+
+def test_failed_direct_tool_does_not_export_exception_or_leak_context(spans, executor):
+    tool = SimpleNamespace(name="execute_tool", handler=Mock(side_effect=RuntimeError("private-error")))
+    query = {"tool_name": "get_alert_info", "tool_args": {"id": "42"}}
+    with pytest.raises(RuntimeError, match="private-error"), executor._turn_span(direct=True):
+        list(direct_diagnosis._read(tool, query))
+    execution, root = spans.get_finished_spans()
+    assert execution.status.status_code == root.status.status_code == trace.StatusCode.ERROR
+    assert execution.attributes["error.type"] == "tool_execution_failed"
+    assert not execution.events and not root.events
+    assert all("private-error" not in s.to_json() for s in (execution, root))
+    tool.handler.side_effect = None
+    tool.handler.return_value = {"status": "success"}
+    list(direct_diagnosis._read(tool, query))
+    assert len(spans.get_finished_spans()) == 2
+
+
+@pytest.mark.parametrize("case", ["expired", "report", "metric"])
+def test_first_evidence_timing_with_slow_event_consumer(case, monkeypatch, settings):
+    settings.USE_TZ = True
+    clock = Mock()
+    clock.monotonic.return_value = 10
+    monkeypatch.setattr(direct_diagnosis, "time", clock)
+    alert = _service()
+    summary = {key: alert[key] for key in ("status", "begin_time", "end_time")}
+    summary.update(alert_id="42", timeline="告警 42 已恢复。")
+
+    async def publish(**kwargs):
+        clock.monotonic.return_value += 0.25
+        if case == "report":
+            return json.dumps({GENERATIVE_UI_PUBLICATION_MARKER: True, "card_count": 1})
+        return json.dumps({"error": "analysis_task_missing", "alert_summary": summary})
+
+    store = {}
+
+    def execute(tool_name, tool_args):
+        clock.monotonic.return_value += 0.25
+        data = alert if tool_name == "get_alert_info" else {"series": [{"datapoints": [[9, alert["begin_time"]]]}]}
+        store[tool_name] = {"tool_name": tool_name, "arguments": tool_args, "bk_biz_id": 7, "data": data}
+        return {"status": "success", "result_ref": tool_name}
+
+    observations = Mock(return_value=[SimpleNamespace(name="execute_tool", handler=execute)])
+    attributes = {}
+    span = Mock(set_attribute=Mock(side_effect=attributes.__setitem__), is_recording=Mock(return_value=False))
+    events = direct_diagnosis.diagnosis_events(
+        SimpleNamespace(name="publish_alert_diagnosis", handler=publish),
+        {"alert_id": "42", "components": ["report"]},
+        "分析告警 42",
+        span,
+        observations=observations,
+        collector=SimpleNamespace(bk_biz_id=7, evidence_store=store),
+    )
+    assert next(events)["tool_call"]["phase"] == "start"
+    clock.monotonic.return_value += 4 if case == "expired" else 1
+    assert next(events)["tool_call"]["duration"] == 250
+    if case == "metric":
+        for _ in range(2):
+            assert next(events)["tool_call"]["phase"] == "start"
+            assert next(events)["tool_call"]["duration"] == 250
+    # 写入最后一个工具的历史记录耗时很长，证据此时已经返回。
+    if case != "expired":
+        clock.monotonic.return_value += 5
+    assert list(events)[-1]["event"] == "done"
+    if case != "metric":
+        observations.assert_not_called()
+    if case == "expired":
+        assert attributes["bk.alert_analysis.supplement"] == "timeout"
+        assert "bk.alert_analysis.first_evidence_seconds" not in attributes
+    else:
+        assert attributes["bk.alert_analysis.first_evidence_seconds"] == (1.25 if case == "report" else 1.75)
+
+
 @pytest.mark.parametrize("is_mock", [True, False])
 def test_report_uses_only_shown_evidence_without_another_read(is_mock):
-    from types import SimpleNamespace
-
     from ai_agent.services.direct_diagnosis import diagnosis_events, direct_questions
-    from ai_agent.services.generative_ui import GENERATIVE_UI_PUBLICATION_MARKER
 
     async def publish(**kwargs):
         return json.dumps(
