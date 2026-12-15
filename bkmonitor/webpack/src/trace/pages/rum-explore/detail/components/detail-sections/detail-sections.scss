@@ -36,6 +36,7 @@
 
   .section-sub-title {
     font-size: 12px;
+    font-weight: 400;
     line-height: 20px;
     color: #8f9fbd;
   }
@@ -53,7 +54,7 @@
 
     &.is-bordered {
       overflow: hidden;
-      border: 1px solid #c1cde5;
+      border: 1px solid #dde3f0;
       border-radius: 4px;
     }
   }

@@ -32,3 +32,8 @@ class BaseTGPAException(BaseException):
 class TGPAFileResponseError(BaseTGPAException):
     ERROR_CODE = "001"
     MESSAGE = _("TransceiverTool 返回内容非文件")
+
+
+class TGPAFileOwnershipLookupError(BaseTGPAException):
+    ERROR_CODE = "002"
+    MESSAGE = _("暂时无法校验客户端日志文件的业务归属")

@@ -127,6 +127,8 @@ from apps.utils.time_handler import format_user_time_zone
 from bkm_space.utils import bk_biz_id_to_space_uid
 
 COLLECTOR_RE = re.compile(r".*\d{6,8}$")
+NAMESPACE_DATA_SOURCE_ALIAS_MAX_LENGTH = 100
+NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH = 256
 
 
 class CollectorHandler:
@@ -306,7 +308,26 @@ class CollectorHandler:
         collector_config.update({"table_id_prefix": table_id_prefix + "_", "table_id": table_id})
 
         if "result_table_config" in result and "result_table_storage" in result:
-            if self.data.table_id in result["result_table_storage"]:
+            result_table_storage = result["result_table_storage"] or {}
+            if self.data.table_id not in result_table_storage:
+                # 若 metadata 已切换默认存储类型而本地 storage_cluster_type 尚未同步，按结果表实际存储类型兜底查询
+                actual_storage_type = (result["result_table_config"] or {}).get("default_storage")
+                if actual_storage_type and actual_storage_type != self.storage_cluster_type:
+                    try:
+                        fallback_storage = TransferApi.get_result_table_storage(
+                            params={"result_table_list": self.data.table_id, "storage_type": actual_storage_type}
+                        )
+                        if isinstance(fallback_storage, dict) and self.data.table_id in fallback_storage:
+                            result_table_storage = fallback_storage
+                            collector_config["storage_cluster_type"] = actual_storage_type
+                    except Exception as err:  # pylint: disable=broad-except
+                        logger.warning(
+                            "[databus retrieve] fallback get_result_table_storage failed, table_id=%s, storage_type=%s, error=%s",
+                            self.data.table_id,
+                            actual_storage_type,
+                            err,
+                        )
+            if self.data.table_id in result_table_storage:
                 self.data.etl_config = EtlStorage.get_etl_config(
                     result["result_table_config"], default=self.data.etl_config
                 )
@@ -314,7 +335,7 @@ class CollectorHandler:
                 collector_config.update(
                     etl_storage.parse_result_table_config(
                         result_table_config=result["result_table_config"],
-                        result_table_storage=result["result_table_storage"][self.data.table_id],
+                        result_table_storage=result_table_storage[self.data.table_id],
                         fields_dict=self.get_fields_dict(self.data.collector_config_id),
                     )
                 )
@@ -457,6 +478,8 @@ class CollectorHandler:
         启动采集配置
         :return: task_id
         """
+        # 与停用态 V4 预置串行，并读取预置完成后的 enable_v4。
+        self.data = CollectorConfig.objects.select_for_update().get(pk=self.data.pk)
         self._itsm_start_judge()
 
         self._apply_clean_template_before_start()
@@ -499,6 +522,7 @@ class CollectorHandler:
         停止采集配置
         :return: task_id
         """
+        self.data = CollectorConfig.objects.select_for_update().get(pk=self.data.pk)
         self.data.is_active = False
         self.data.save()
 
@@ -1221,6 +1245,29 @@ class CollectorHandler:
             return settings.DEFAULT_KAFKA_HOST
         return broker_url
 
+    def _namespace_display_params(self):
+        """生成授权数据源的别名和描述。"""
+        name = (self.data.collector_config_name or "").strip()
+        name_en = (self.data.collector_config_name_en or "").strip()
+        alias = name[:NAMESPACE_DATA_SOURCE_ALIAS_MAX_LENGTH]
+        params = {}
+        if len(alias) >= 2:
+            params["alias"] = alias
+
+        prefix = "来源于日志平台，采集项：" if name else "来源于日志平台"
+        suffix = "，采集项 ID：{}".format(self.data.collector_config_id)
+        if self.data.index_set_id is not None:
+            suffix += "，索引集 ID：{}".format(self.data.index_set_id)
+        budget = max(0, NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH - len(prefix) - len(suffix))
+        display_name = name[:budget]
+        remaining = budget - len(display_name)
+        # 括号段至少需要「（」、1 个字符的英文名和「）」，放不下时整段省略
+        bracket = ""
+        if name and name_en and remaining >= 3:
+            bracket = "（{}）".format(name_en[: remaining - 2])
+        params["description"] = "{}{}{}{}".format(prefix, display_name, bracket, suffix)
+        return params
+
     def _namespace_data_id(self):
         if settings.ENABLE_MULTI_TENANT_MODE and (
             Space.get_tenant_id(bk_biz_id=self.data.bk_biz_id, is_need_default=False) != get_request_tenant_id()
@@ -1272,6 +1319,7 @@ class CollectorHandler:
         params = {"bk_data_id": data_id, "target_namespace": name}
         if namespaces[name]["bk_biz_id"] is not None:
             params["bk_biz_id"] = namespaces[name]["bk_biz_id"]
+        params.update(self._namespace_display_params())
         result = TransferApi.apply_data_source(
             params,
             bk_tenant_id=tenant,

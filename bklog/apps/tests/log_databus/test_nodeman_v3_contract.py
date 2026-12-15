@@ -174,23 +174,63 @@ class SpecTranslationTest(TestCase):
         self.assertEqual(context["dataid"], 9527)
         self.assertEqual(context["local"], [{"paths": ["/data/log/x.log"]}])
 
-    def test_syslog_default_host_with_nested_cmdb_template_fails_closed(self):
-        # V2 scenario 默认写入 '{{ cmdb_instance.host.bk_host_innerip }}:514'，依赖 nested_render。
-        # V3 尚无两阶段渲染契约，不能把表达式或空地址静默下发。
+    @staticmethod
+    def _syslog_steps(protocol="UDP", **params):
         from apps.log_databus.handlers.collector_scenario import CollectorScenario
-        from apps.log_search.constants import CollectorScenarioEnum
 
         scenario = CollectorScenario.get_instance(collector_scenario_id=CollectorScenarioEnum.SYSLOG.value)
-        steps = scenario.get_subscription_steps(
-            2001,
-            {"conditions": {"type": "none"}, "syslog_protocol": "UDP", "syslog_port": 514},
-            9001,
-            None,
-        )
-        raw_host = steps[0]["params"]["context"]["local"][0]["host"]
-        self.assertIn("cmdb_instance.host.bk_host_innerip", raw_host)
+        return scenario.get_subscription_steps(2001, {"syslog_protocol": protocol, "syslog_port": 514, **params})
 
+    def test_syslog_listener_is_passed_to_nodeman_unchanged(self):
+        default = "{{ cmdb_instance.host.bk_host_innerip }}:514"
+        for protocol, params, expected in (
+            ("UDP", {}, default),
+            ("TCP", {"syslog_monitor_host": ""}, default),
+            ("TCP", {"syslog_monitor_host": "localhost"}, "localhost:514"),
+        ):
+            with self.subTest(protocol=protocol, params=params):
+                steps = self._syslog_steps(protocol, **params)
+                specs = SubscriptionStepsTranslator().build_specs(steps)
+                local = specs[0]["param"]["custom_config_context"]["local"][0]
+                self.assertEqual(local["host"], expected)
+                self.assertEqual(local["protocol"], protocol.lower())
+                self.assertEqual(steps[0]["params"]["context"]["local"][0]["host"], expected)
+
+    def test_syslog_rejects_other_expressions_and_invalid_ports(self):
+        for host in (
+            "{{ cmdb_instance.host.bk_host_name }}:514",
+            "{{ cmdb_instance.host.bk_host_innerip }}:514{{ other }}",
+            "{{ cmdb_instance.host.bk_host_innerip }}:0",
+            "{{ cmdb_instance.host.bk_host_innerip }}:65536",
+        ):
+            with self.subTest(host=host):
+                steps = self._syslog_steps()
+                steps[0]["params"]["context"]["local"][0]["host"] = host
+                with self.assertRaisesRegex(NodeManV3CapabilityBlocked, r"context\.local\[0\]\.host"):
+                    SubscriptionStepsTranslator().build_specs(steps)
+
+    def test_syslog_exception_does_not_extend_to_other_fields_or_templates(self):
+        steps = self._syslog_steps()
+        local = steps[0]["params"]["context"]["local"][0]
+        local["labels"] = {"host": local["host"]}
+        with self.assertRaisesRegex(NodeManV3CapabilityBlocked, r"labels\.host"):
+            SubscriptionStepsTranslator().build_specs(steps)
+
+        row_steps = build_steps()
+        row_steps[-1]["params"]["context"]["local"][0]["host"] = local["host"]
         with self.assertRaisesRegex(NodeManV3CapabilityBlocked, r"context\.local\[0\]\.host"):
+            SubscriptionStepsTranslator().build_specs(row_steps)
+
+    def test_default_listener_requires_the_exact_syslog_field_and_template(self):
+        steps = self._syslog_steps()
+        context = steps[0]["params"]["context"]
+        context["local[0].host"] = context["local"][0]["host"]
+        with self.assertRaises(NodeManV3CapabilityBlocked):
+            SubscriptionStepsTranslator().build_specs(steps)
+
+        steps = self._syslog_steps()
+        steps[0]["config"]["config_templates"].append({"name": f"{PLUGIN_NAME}.conf"})
+        with self.assertRaises(NodeManV3CapabilityBlocked):
             SubscriptionStepsTranslator().build_specs(steps)
 
     def test_dynamic_cmdb_label_fails_closed(self):

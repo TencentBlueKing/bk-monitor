@@ -49,6 +49,7 @@ from alarm_backends.service.access.data.fullers import TopoNodeFuller
 from alarm_backends.service.access.data.records import DataRecord, calculate_record_id, get_value_from_raw_data
 from alarm_backends.service.access.priority import PriorityChecker
 from alarm_backends.core.circuit_breaking.manager import AccessDataCircuitBreakingManager
+from api.unify_query.query_user import backend_query_batch
 from bkmonitor.utils.common_utils import count_md5, get_local_ip
 from bkmonitor.utils.consul import BKConsul
 from bkmonitor.utils.local import local
@@ -1029,6 +1030,7 @@ class AccessDataProcess(BaseAccessDataProcess):
 
         return True
 
+    @backend_query_batch()
     def _detect_and_push_abnormal(self, records=None, output_client=None):
         """
         在 access 模块直接执行静态阈值检测，并推送异常数据。

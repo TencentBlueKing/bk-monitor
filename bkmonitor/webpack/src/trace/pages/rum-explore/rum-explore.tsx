@@ -86,6 +86,7 @@ import RumSpanDetailSlider from './detail';
 import { OVERVIEW_ISOLATED_LINK_FIELDS } from './detail/constants';
 import { getApplicationList } from './services/rum-application';
 import EmptyStatus from '@/components/empty-status/empty-status';
+import { useLatch } from '@/hooks/use-latch';
 
 import type { TimeRangeType } from '../../components/time-range/utils';
 import type { ConditionChangeEvent } from '../trace-explore/typing';
@@ -128,6 +129,8 @@ export default defineComponent({
     const isCollapsed = shallowRef(false);
     /** 表格 Trace 抽屉使用全局检索命中的应用和业务，空值时关闭。 */
     const activeTraceInfo = shallowRef<IRumTraceInfo | null>(null);
+    /** Trace 抽屉首次打开后保持挂载，关闭只隐藏，避免 isShow 变化前被父级卸载 */
+    const traceSliderOpened = useLatch(() => activeTraceInfo.value !== null);
     const applicationLoading = shallowRef(true);
     const applicationError = shallowRef(false);
     let disposed = false;
@@ -854,6 +857,7 @@ export default defineComponent({
       applicationLoading,
       activeRowCtx,
       activeTraceInfo,
+      traceSliderOpened,
       eventsDrawerCtx,
       applicationError,
       initialize,
@@ -1055,22 +1059,12 @@ export default defineComponent({
                           error={tableCtx.error.value}
                           onRetry={tableCtx.retry}
                         />
-                        {this.configLoading ? null : (
-                          <RumTrendChart
-                            v-slots={{ headerExtra: this.isSpanMode ? undefined : ellipsisModeNode }}
-                            commonParams={queryCtx.commonParams.value}
-                            expanded={displayPreferences.trendExpanded.value}
-                            showRestore={this.showTrendRestore}
-                            onCollapseChange={displayPreferences.changeTrendExpanded}
-                            onDataZoomChange={this.handleTrendDataZoomChange}
-                            onRestore={this.handleTrendRestore}
-                          />
-                        )}
                         <RumExploreView
                           ref='rumExploreViewRef'
                           v-slots={{
-                            affixedTop: this.isSpanMode
-                              ? () => (
+                            beforeTable: () => (
+                              <>
+                                {this.isSpanMode && (
                                   <RumSpanTypeFilter
                                     v-slots={{ extra: ellipsisModeNode }}
                                     list={spanTypeCtx.chipList.value}
@@ -1078,8 +1072,20 @@ export default defineComponent({
                                     value={spanTypeCtx.activeSpanType.value}
                                     onChange={this.handleSpanTypeChange}
                                   />
-                                )
-                              : undefined,
+                                )}
+                                {!this.configLoading && (
+                                  <RumTrendChart
+                                    v-slots={{ headerExtra: this.isSpanMode ? undefined : ellipsisModeNode }}
+                                    commonParams={queryCtx.commonParams.value}
+                                    expanded={displayPreferences.trendExpanded.value}
+                                    showRestore={this.showTrendRestore}
+                                    onCollapseChange={displayPreferences.changeTrendExpanded}
+                                    onDataZoomChange={this.handleTrendDataZoomChange}
+                                    onRestore={this.handleTrendRestore}
+                                  />
+                                )}
+                              </>
+                            ),
                             default: () =>
                               this.configLoading ? (
                                 <RumExploreSkeleton kind='table' />
@@ -1087,8 +1093,7 @@ export default defineComponent({
                                 <RumExploreTable
                                   headerAffixedTop={{
                                     container: () => this.rumExploreViewRef?.$el,
-                                    // span 模式下表格上方有 RumSpanTypeFilter 吸顶区域（高度 56px：padding 12 + chip 32 + padding 12）
-                                    offsetTop: this.isSpanMode ? 56 : 0,
+                                    offsetTop: 0,
                                   }}
                                   activeColKey={eventsDrawerCtx.show.value ? eventsDrawerCtx.colKey.value : ''}
                                   activeRowKey={activeRowCtx.activeRowKey.value}
@@ -1105,6 +1110,7 @@ export default defineComponent({
                                   horizontalScrollAffixedBottom={{ container: () => this.rumExploreViewRef?.$el }}
                                   loading={tableCtx.loading.value}
                                   mode={this.store.mode}
+                                  refreshKey={spanTypeCtx.activeSpanType.value}
                                   scrollLoading={tableCtx.scrollLoading.value}
                                   showSettings={!this.isSpanSpecialPerspective}
                                   sort={tableCtx.sortParams.value}
@@ -1143,7 +1149,9 @@ export default defineComponent({
           isShow={detailDrawer.isShow.value}
           mode={detailDrawer.mode.value}
           retrievalFieldNames={this.retrievalFieldNames}
+          showLocate={detailDrawer.showLocate.value}
           showRecordNavigation={detailDrawer.showRecordNavigation.value}
+          sourceSpanId={detailDrawer.sourceSpanId.value}
           onConditionAdd={(key, value) =>
             this.handleRumSpanDetailConditionAdd({ key, method: EMethod.eq, value }, false)
           }
@@ -1152,12 +1160,12 @@ export default defineComponent({
           onUpdate:isShow={detailDrawer.handleShowChange}
         />
 
-        {this.activeTraceInfo && (
+        {this.traceSliderOpened && (
           <TraceSlider
-            appName={this.activeTraceInfo.app_name}
-            bizId={this.activeTraceInfo.bk_biz_id ?? window.cc_biz_id}
-            isShow={true}
-            traceId={this.activeTraceInfo.trace_id}
+            appName={this.activeTraceInfo?.app_name ?? ''}
+            bizId={this.activeTraceInfo?.bk_biz_id ?? window.cc_biz_id}
+            isShow={!!this.activeTraceInfo}
+            traceId={this.activeTraceInfo?.trace_id ?? ''}
             onSliderClose={() => (this.activeTraceInfo = null)}
           />
         )}

@@ -1,22 +1,18 @@
 .rum-explore-view {
   position: relative;
   display: flex;
+  flex: 1;
   flex-direction: column;
-  height: 100%;
+  min-height: 0;
   overflow: hidden auto;
 
-  .rum-explore-view-affixed-top {
-    position: sticky;
-    top: 0;
-    z-index: 100;
+  .rum-explore-view-before-table {
     flex-shrink: 0;
-    background: #fff;
   }
 
   .rum-explore-view-table {
     display: flex;
-    flex-grow: 1;
-    flex-basis: auto;
+    flex: 1 0 auto;
     flex-direction: column;
     width: 100%;
   }

@@ -56,7 +56,7 @@ class ResultTableHandler(APIModel):
         self.username = bk_username if bk_username else get_request_username()
         self.bk_biz_id = bk_biz_id
 
-    def list(self, bk_biz_id=None, result_table_id=None):
+    def list(self, bk_biz_id=None, result_table_id=None, *, with_storage=True):
         """
         查询索引列表
         :param bk_biz_id:
@@ -72,7 +72,7 @@ class ResultTableHandler(APIModel):
                 "indices": result_table_id,
                 "scenario_id": self.scenario_id,
                 "storage_cluster_id": self.storage_cluster_id,
-                "with_storage": True,
+                "with_storage": with_storage,
             },
         )
         bk_biz_ids = [bk_biz_id]
@@ -90,7 +90,7 @@ class ResultTableHandler(APIModel):
                     "indices": result_table_id,
                     "scenario_id": self.scenario_id,
                     "storage_cluster_id": self.storage_cluster_id,
-                    "with_storage": True,
+                    "with_storage": with_storage,
                 },
             )
             bk_biz_ids.append(related_bk_biz_id)

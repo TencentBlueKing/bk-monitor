@@ -16,7 +16,8 @@ from rest_framework.response import Response
 from io import BytesIO, TextIOWrapper
 
 from apps.generic import APIViewSet
-from apps.iam.handlers.drf import ViewBusinessPermission
+from apps.iam import ActionEnum, ResourceEnum
+from apps.iam.handlers.drf import PlatformAwareIndexSearchPermission, ViewBusinessPermission
 from apps.log_search.constants import FieldDataTypeEnum
 from apps.log_search.exceptions import GetMultiResultFailException
 from apps.log_search.handlers.search.search_handlers_esquery import UnionSearchHandler
@@ -42,15 +43,27 @@ class FieldViewSet(APIViewSet):
 
     serializer_class = serializers.Serializer
 
-    def get_permissions(self):
+    def _has_trusted_gateway_app(self):
         if settings.BKAPP_IS_BKLOG_API:
             # 只在后台部署时做白名单校验
             auth_info = Permission.get_auth_info(self.request, raise_exception=False)
             # ESQUERY白名单不需要鉴权
             if auth_info and auth_info["bk_app_code"] in settings.ESQUERY_WHITE_LIST:
-                return []
+                return True
+        return False
 
+    def get_permissions(self):
+        if self._has_trusted_gateway_app():
+            return []
         return [ViewBusinessPermission()]
+
+    def _get_field_query(self, serializer):
+        query = self.params_valid(serializer)
+        if not self._has_trusted_gateway_app():
+            permission = PlatformAwareIndexSearchPermission([ActionEnum.SEARCH_LOG], ResourceEnum.INDICES)
+            for index_set_id in dict.fromkeys(query["index_set_ids"]):
+                permission.has_index_permission(self.request, index_set_id)
+        return query
 
     @list_route(methods=["POST"], url_path="fetch_distinct_count_list")
     def fetch_distinct_count_list(self, request, *args, **kwargs):
@@ -59,7 +72,7 @@ class FieldViewSet(APIViewSet):
         @apiName fetch_topk_list
         """
         count_list = []
-        params = self.params_valid(QueryFieldBaseSerializer)
+        params = self._get_field_query(QueryFieldBaseSerializer)
         fields_result = UnionSearchHandler().unifyquery_union_search_fields(params)
         # 去除非聚合字段和text类型字段
         fields_list = [
@@ -92,7 +105,7 @@ class FieldViewSet(APIViewSet):
         @api {get} /field/index_set/fetch_topk_list/ 获取字段topk计数列表
         @apiName fetch_topk_list
         """
-        params = self.params_valid(FetchTopkListSerializer)
+        params = self._get_field_query(FetchTopkListSerializer)
         query_handler = UnifyQueryFieldHandler(params)
         total_count = query_handler.get_total_count()
         field_count = query_handler.get_field_count()
@@ -117,7 +130,7 @@ class FieldViewSet(APIViewSet):
         @api {get} /field/index_set/fetch_value_list/ 获取字段值列表
         @apiName fetch_value_list
         """
-        params = self.params_valid(FetchValueListSerializer)
+        params = self._get_field_query(FetchValueListSerializer)
         index = "_".join(params["result_table_ids"]).replace(".", "_")
         query_handler = UnifyQueryFieldHandler(params)
         value_list = query_handler.get_value_list(params["limit"])
@@ -142,7 +155,7 @@ class FieldViewSet(APIViewSet):
         @api {get} /field/index_set/statistics/info/ 获取字段统计信息
         @apiName fetch_statistics_info
         """
-        params = self.params_valid(FetchStatisticsInfoSerializer)
+        params = self._get_field_query(FetchStatisticsInfoSerializer)
         query_handler = UnifyQueryFieldHandler(params)
 
         total_count = query_handler.get_total_count()
@@ -175,7 +188,7 @@ class FieldViewSet(APIViewSet):
         @api {get} /field/index_set/statistics/total/ 获取索引集日志总条数
         @apiName fetch_total_count
         """
-        params = self.params_valid(QueryFieldBaseSerializer)
+        params = self._get_field_query(QueryFieldBaseSerializer)
         handler = UnifyQueryFieldHandler(params, allow_partial_results=True)
         total_count = handler.get_total_count()
         return Response({"total_count": total_count})
@@ -186,7 +199,7 @@ class FieldViewSet(APIViewSet):
         @api {get} /field/index_set/statistics/graph/ 获取字段统计图表
         @apiName fetch_statistics_graph
         """
-        params = self.params_valid(FetchStatisticsGraphSerializer)
+        params = self._get_field_query(FetchStatisticsGraphSerializer)
         query_handler = UnifyQueryFieldHandler(params)
         if FIELD_TYPE_MAP.get(params["field_type"], "") == FieldDataTypeEnum.INT.value:
             if params["distinct_count"] < params["threshold"]:

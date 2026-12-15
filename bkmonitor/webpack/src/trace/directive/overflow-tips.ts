@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import type { ObjectDirective } from 'vue';
+import { type ObjectDirective, isVNode, render } from 'vue';
 
 import tippy, { type Instance, type Props } from 'tippy.js';
 
@@ -38,12 +38,21 @@ type OverflowElement = HTMLElement & {
   unObserverFunc: typeof noop;
 };
 const DelayMs = 300;
+type OverflowTipsOptions = Omit<Props, 'content'> & { content?: unknown };
+// tippy 的 content 只接受 string / Element，JSX 传入的 content 是 VNode，需要先渲染成真实 DOM
+function toTippyContent(content: unknown): Props['content'] {
+  if (!isVNode(content)) return content as Props['content'];
+  const container = document.createElement('div');
+  render(content, container);
+  return container;
+}
 const OverflowTips: ObjectDirective<OverflowElement, Props & { disabled: boolean; text?: string }> = {
   mounted(el, binding) {
     let instance: Instance<Props> = null;
     let isMouseenter = false;
-    function getIsEllipsis(el: Element) {
-      return el.scrollWidth > el.clientWidth;
+    function getIsEllipsis(el: HTMLElement) {
+      // 省略文本组件中间省略会截断 DOM，截断后不再溢出，改按组件留下的完整文本标记判断
+      return !!el.dataset.fullText || el.scrollWidth > el.clientWidth;
     }
     function mouseenter(event?: MouseEvent) {
       event?.stopPropagation();
@@ -53,10 +62,10 @@ const OverflowTips: ObjectDirective<OverflowElement, Props & { disabled: boolean
       }
       isMouseenter = true;
       if (!instance) {
-        instance = tippy(el, {
+        const options: OverflowTipsOptions = {
           trigger: 'mouseenter',
           delay: [DelayMs, 0],
-          content: binding.value?.text || binding.value?.content || el.innerText,
+          content: binding.value?.text || binding.value?.content || el.dataset.fullText || el.innerText,
           placement: binding.value?.placement || 'auto',
           onShow: () => {
             if (!getIsEllipsis(el)) {
@@ -69,7 +78,8 @@ const OverflowTips: ObjectDirective<OverflowElement, Props & { disabled: boolean
             instance = null;
           },
           ...binding.value,
-        });
+        };
+        instance = tippy(el, { ...options, content: toTippyContent(options.content) });
         // 初始化第一次进入时 tippy 可能出现不展示的情况 这里直接延时处理
         setTimeout(() => {
           if (instance && isMouseenter && getIsEllipsis(el) && !instance.state.isShown) {

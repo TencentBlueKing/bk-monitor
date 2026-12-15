@@ -64,6 +64,11 @@ from apps.utils.time_handler import timestamp_to_datetime
 API_AUTH_KEYS = ["bk_app_code", "bk_app_secret", "bk_username", "bk_token", "access_token", "bk_ticket"]
 
 
+def _strip_query_username_on_redirect(response, **kwargs):
+    if response.is_redirect:
+        response.request.headers.pop("X-Bk-Query-Username", None)
+
+
 def get_request_api_headers(params, *, use_implicit_user_auth=True):
     """
     获取api网关鉴权认证请求头
@@ -559,6 +564,8 @@ class DataAPI:
             for key in self.header_keys:
                 params.pop(key, None)
             session.headers.update(**headers)
+            if "X-Bk-Query-Username" in headers:
+                session.hooks["response"].append(_strip_query_username_on_redirect)
 
         if self.SEND_TENANT_HEADER:
             # 多租户模式下添加租户ID

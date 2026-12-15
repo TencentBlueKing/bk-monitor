@@ -13,6 +13,7 @@ from .action_config import *  # noqa
 from .alert import *  # noqa
 from .apm import *  # noqa
 from .ascode import *  # noqa
+from .user_ascode import *  # noqa
 from .assign import *  # noqa
 from .bcs import *  # noqa
 from .bkm_cli import *  # noqa
@@ -35,6 +36,7 @@ from .openclaw import *  # noqa
 from .operation import *  # noqa
 from .plugin import *  # noqa
 from .relation import *  # noqa
+from .resource_find import *  # noqa
 from .recording_rule import *  # noqa
 from .recording_rule_mcp import *  # noqa
 from .shield import *  # noqa

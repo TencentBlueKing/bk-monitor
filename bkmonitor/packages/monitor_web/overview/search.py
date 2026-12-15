@@ -381,27 +381,24 @@ class TraceSearchItem(SearchItem):
     def _query_precalc_apps_by_trace_ids(
         cls, bk_tenant_id: str, trace_ids: list[str], table_id: str
     ) -> list[dict[str, Any]]:
-        """每张预计算表批量聚合应用，TraceID 放在最外层分桶以保留独立覆盖。"""
+        """批量直查预计算摘要，TraceID 在单个物理索引内即文档 ID。"""
         datasource = BkApmTraceDataSource(
             bk_tenant_id=bk_tenant_id,
             table=table_id,
             filter_dict={f"{OtlpKey.TRACE_ID}__eq": trace_ids},
             time_field=PreCalculateSpecificField.MIN_START_TIME,
-            group_by=[PreCalculateSpecificField.BIZ_ID, PreCalculateSpecificField.APP_NAME, OtlpKey.TRACE_ID],
-            metrics=[{"field": OtlpKey.TRACE_ID, "method": "COUNT", "alias": "count"}],
-            is_time_agg=False,
+            select=[OtlpKey.TRACE_ID, PreCalculateSpecificField.APP_NAME, PreCalculateSpecificField.BIZ_ID],
             use_full_index_names=True,
         )
         query = UnifyQuery(bk_biz_id=None, bk_tenant_id=bk_tenant_id, data_sources=[datasource], expression="")
-        # UQ ES 的 limit 限制各级分桶；旧 ES 回退路径还会全局截断结果，需交由调用方按 TraceID 截取。
-        limit: int | None = max(len(trace_ids), cls._PRECALC_LIMIT_PER_TRACE) if query.use_unify_query() else None
-        now = int(time.time())
-        return query.query_reference(
-            start_time=int((now - timedelta(days=7).total_seconds()) * 1000),
-            end_time=now * 1000,
-            limit=limit,
+        end_time = int(time.time()) * 1000
+        rows, _ = query.query_log(
+            start_time=end_time - int(timedelta(days=7).total_seconds()) * 1000,
+            end_time=end_time,
+            limit=len(trace_ids) * cls._PRECALC_LIMIT_PER_TRACE,
             time_alignment=False,
         )
+        return rows
 
     @classmethod
     def _load_precalc_table_ids(cls) -> list[str]:
@@ -424,7 +421,7 @@ class TraceSearchItem(SearchItem):
         trace_stop: threading.Event,
         deadline: float,
     ) -> Generator[tuple[str, Application], None, None]:
-        """使用同一滑动窗口查询预计算表，每个 TraceID 保留独立的候选上限。"""
+        """并发查询各预计算表，按业务和应用解析命中记录。"""
         if cls._should_stop(stop_event, trace_stop, deadline):
             return
         table_ids: list[str] = cls._load_precalc_table_ids()
@@ -453,18 +450,13 @@ class TraceSearchItem(SearchItem):
             trace_stop=trace_stop,
             deadline=deadline,
         ):
-            per_trace_count: dict[str, int] = {}
             for info in app_infos:
                 if cls._should_stop(stop_event, trace_stop, deadline):
                     return
                 trace_id: str = info[OtlpKey.TRACE_ID]
-                count = per_trace_count.get(trace_id, 0)
-                if count >= cls._PRECALC_LIMIT_PER_TRACE:
-                    continue
-                per_trace_count[trace_id] = count + 1
                 try:
-                    bk_biz_id = int(info[PreCalculateSpecificField.BIZ_ID])
-                except (TypeError, ValueError, KeyError):
+                    bk_biz_id = int(info.get("bk_biz_id", info.get(PreCalculateSpecificField.BIZ_ID)))
+                except (TypeError, ValueError):
                     continue
                 app_name: str | None = info.get("app_name")
                 if not app_name:

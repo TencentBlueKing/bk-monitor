@@ -16,6 +16,7 @@ import pytest
 
 from alarm_backends.service.preparation.aiops import processor as processor_module
 from alarm_backends.service.preparation.aiops.processor import TsDependPreparationProcess
+from api.unify_query.query_user import backend_query_batch, get_backend_query_username
 from constants.aiops import SDKDetectStatus
 
 
@@ -85,6 +86,29 @@ def test_prefetch_failure_is_propagated_from_time_range_worker(monkeypatch):
         )
 
 
+def test_prefetch_uses_the_same_backend_account_as_the_first_query(mocker):
+    process = TsDependPreparationProcess()
+    mocker.patch.object(processor_module, "check_lock_updated", return_value=False)
+    mocker.patch.object(process, "init_depend_data_by_records")
+    mocker.patch("bkmonitor.utils.user.get_cached_backend_username", return_value="uid-a")
+    accounts = []
+
+    def query_record(start, end):
+        accounts.append(get_backend_query_username("tenant-a"))
+        return [make_record()]
+
+    with backend_query_batch():
+        process.init_depend_data(
+            strategy=make_strategy(query_record),
+            init_depend_api_func=None,
+            start_time=0,
+            end_time=600,
+            processed_dimensions=set(),
+        )
+    assert len(accounts) >= 2
+    assert set(accounts) == {"uid-a"}
+
+
 def test_failed_initialization_does_not_mark_strategy_ready(monkeypatch):
     intelligent_detect = {"use_sdk": True, "status": SDKDetectStatus.PREPARING}
     strategy = SimpleNamespace(config={"items": [{"query_configs": [{"intelligent_detect": intelligent_detect}]}]})
@@ -96,7 +120,7 @@ def test_failed_initialization_does_not_mark_strategy_ready(monkeypatch):
     monkeypatch.setattr(processor_module, "Strategy", lambda _strategy_id: strategy)
     monkeypatch.setattr(processor_module, "refresh_service_lock", fake_service_lock)
     update_query_config = mock.Mock()
-    monkeypatch.setattr(processor_module, "update_strategy_query_config", update_query_config)
+    monkeypatch.setattr(TsDependPreparationProcess, "mark_ready", update_query_config)
 
     process = TsDependPreparationProcess()
     process.refresh_strategy_depend_data = mock.Mock(side_effect=RuntimeError("initialization failed"))

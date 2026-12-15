@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from bk_monitor_base.strategy import update_strategy_query_config
 from django.conf import settings
+from django.db import router, transaction
 
 from alarm_backends.core.cache import key
 from alarm_backends.core.control.item import Item
@@ -24,7 +25,9 @@ from alarm_backends.core.lock.service_lock import (
     refresh_service_lock,
 )
 from alarm_backends.service.preparation.base import BasePreparationProcess
-from bkmonitor.models import AlgorithmModel
+from bkmonitor.models import AlgorithmModel, QueryConfigModel, StrategyModel
+from bkmonitor.strategy.strict_kpi import BKFARA_RESOURCE, KPI_BKM, kpi_resource_control
+from bkmonitor.utils.thread_backend import ThreadPool
 from bkmonitor.utils.time_tools import (
     parse_time_compare_abbreviation,
     timestamp2datetime,
@@ -64,15 +67,37 @@ class TsDependPreparationProcess(BasePreparationProcess):
                 # 历史依赖准备就绪才开始检测
                 if force or query_config["intelligent_detect"]["status"] == SDKDetectStatus.PREPARING:
                     self.refresh_strategy_depend_data(strategy, processed_dimensions, update_time)
-                    query_config["intelligent_detect"]["status"] = SDKDetectStatus.READY
-                    update_strategy_query_config(
-                        strategy_id=strategy_id,
-                        config={"intelligent_detect": query_config["intelligent_detect"]},
-                    )
+                    if not self.mark_ready(strategy_id, query_config):
+                        logger.info("Discard obsolete preparation for strategy(%s)", strategy_id)
+                        return
                     logger.info(
                         f"Finish to refresh depend data for strategy({strategy_id}),"
                         f"total dimensions: {len(processed_dimensions)}"
                     )
+
+    @staticmethod
+    def mark_ready(strategy_id, query_config):
+        # A save can switch endpoint/history while init_depend is in flight. Serialize only the
+        # final write with strategy saves and never restore the worker's obsolete route.
+        db = router.db_for_write(StrategyModel)
+        with transaction.atomic(using=db):
+            if not StrategyModel.objects.using(db).select_for_update().filter(pk=strategy_id).exists():
+                return False
+            queries = QueryConfigModel.objects.using(db).filter(strategy_id=strategy_id)
+            expected = query_config["intelligent_detect"]
+            ready = {"intelligent_detect": {**expected, "status": SDKDetectStatus.READY}}
+            if (
+                expected.get(BKFARA_RESOURCE) != KPI_BKM
+                and not queries.filter(config__intelligent_detect__bkfara_resource=KPI_BKM).exists()
+            ):
+                update_strategy_query_config(strategy_id=strategy_id, config=ready)
+                return True
+            query = queries.select_for_update().filter(pk=query_config["id"]).first()
+            if not query or query.config.get("intelligent_detect") != expected:
+                return False
+            query.config = {**query.config, **ready}
+            query.save(using=db, update_fields=["config"])
+            return True
 
     def refresh_strategy_depend_data(
         self, strategy: Strategy, processed_dimensions: set, update_time: int = None
@@ -202,7 +227,7 @@ class TsDependPreparationProcess(BasePreparationProcess):
                 if start_time < step_end_time:
                     tasks.append(
                         executor.submit(
-                            self.prefetch_item_records,
+                            ThreadPool.get_func_with_local(self.prefetch_item_records),
                             item=item,
                             prefetch_results=prefetch_results,
                             start_time=max(step_end_time - minute_step * 60, start_time),
@@ -265,6 +290,12 @@ class TsDependPreparationProcess(BasePreparationProcess):
                 }
             )
 
+        serving_config = {
+            "grey_to_bkfara": extra_config.get("grey_to_bkfara", False),
+            "service_name": extra_config.get("service_name", "default"),
+            "enable_week_compare": extra_config.get("enable_week_compare", False),
+            **kpi_resource_control(extra_config),
+        }
         tasks = []
         with ThreadPoolExecutor(max_workers=settings.AIOPS_SDK_INIT_CONCURRENCY) as executor:
             init_data = []
@@ -279,12 +310,6 @@ class TsDependPreparationProcess(BasePreparationProcess):
                 )
 
                 if len(init_data) >= DEPEND_DATA_MAX_INIT_COUNT:
-                    # 将 extra_config 中的控制参数放入 serving_config 传递给 API
-                    serving_config = {
-                        "grey_to_bkfara": extra_config.get("grey_to_bkfara", False),
-                        "service_name": extra_config.get("service_name", "default"),
-                        "enable_week_compare": extra_config.get("enable_week_compare", False),
-                    }
                     tasks.append(
                         executor.submit(
                             init_depend_api_func,
@@ -298,12 +323,6 @@ class TsDependPreparationProcess(BasePreparationProcess):
                 processed_dimensions.add(dimensions_key)
 
             if len(init_data) > 0:
-                # 将 extra_config 中的控制参数放入 serving_config 传递给 API
-                serving_config = {
-                    "grey_to_bkfara": extra_config.get("grey_to_bkfara", False),
-                    "service_name": extra_config.get("service_name", "default"),
-                    "enable_week_compare": extra_config.get("enable_week_compare", False),
-                }
                 tasks.append(
                     executor.submit(
                         init_depend_api_func,

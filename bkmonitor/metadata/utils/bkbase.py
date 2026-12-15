@@ -11,17 +11,21 @@ specific language governing permissions and limitations under the License.
 import json
 import logging
 import time
+
 from django.db import transaction
+
+from constants.common import DEFAULT_TENANT_ID
 from metadata import models
 from metadata.models import ClusterInfo
-from metadata.task.constants import BKBASE_RT_STORAGE_TYPES_OPTION_NAME
 
 logger = logging.getLogger("metadata")
+BKBASE_RT_STORAGE_TYPES_OPTION_NAME = "bkbase_rt_storage_types"
 
 
-def sync_bkbase_result_table_meta(round_iter, bkbase_rt_meta_list, biz_id_list):
+def sync_bkbase_result_table_meta(round_iter, bkbase_rt_meta_list, biz_id_list, bk_tenant_id=DEFAULT_TENANT_ID):
     """
     同步BkBase RT元信息至Metadata
+    @param bk_tenant_id: 结果表所属租户
     @param round_iter: 当前任务轮次
     @param bkbase_rt_meta_list: BkBase RT元信息列表
     @param biz_id_list: 本轮处理的业务ID列表
@@ -51,14 +55,17 @@ def sync_bkbase_result_table_meta(round_iter, bkbase_rt_meta_list, biz_id_list):
         existing_bkbase_result_tables = {
             result_table.table_id: result_table
             for result_table in models.ResultTable.objects.filter(
-                default_storage=ClusterInfo.TYPE_BKDATA, bk_biz_id__in=biz_id_list, table_id__in=target_table_ids
+                bk_tenant_id=bk_tenant_id,
+                default_storage=ClusterInfo.TYPE_BKDATA,
+                bk_biz_id__in=biz_id_list,
+                table_id__in=target_table_ids,
             )
         }
         existing_bkbase_rt_fields = set()
         if target_table_ids and target_field_names:
             existing_bkbase_rt_fields = set(
                 models.ResultTableField.objects.filter(
-                    table_id__in=target_table_ids, field_name__in=target_field_names
+                    bk_tenant_id=bk_tenant_id, table_id__in=target_table_ids, field_name__in=target_field_names
                 ).values_list("table_id", "field_name")
             )
 
@@ -79,6 +86,7 @@ def sync_bkbase_result_table_meta(round_iter, bkbase_rt_meta_list, biz_id_list):
             if bkmonitor_result_table_id not in existing_bkbase_result_tables:
                 result_table_to_create.append(
                     models.ResultTable(
+                        bk_tenant_id=bk_tenant_id,
                         table_id=bkmonitor_result_table_id,
                         table_name_zh=data.get("result_table_name"),
                         is_custom_table=False,
@@ -105,6 +113,7 @@ def sync_bkbase_result_table_meta(round_iter, bkbase_rt_meta_list, biz_id_list):
                 if (bkmonitor_result_table_id, field_name) not in existing_bkbase_rt_fields:
                     result_table_field_to_create.append(
                         models.ResultTableField(
+                            bk_tenant_id=bk_tenant_id,
                             table_id=bkmonitor_result_table_id,
                             field_name=field_name,
                             field_type=field_type,
@@ -120,6 +129,7 @@ def sync_bkbase_result_table_meta(round_iter, bkbase_rt_meta_list, biz_id_list):
                 {
                     "table_id": bkmonitor_result_table_id,
                     "name": BKBASE_RT_STORAGE_TYPES_OPTION_NAME,
+                    "bk_tenant_id": bk_tenant_id,
                     "value_type": "list",
                     "value": json.dumps(storage_types),
                     "creator": "system",
@@ -127,7 +137,9 @@ def sync_bkbase_result_table_meta(round_iter, bkbase_rt_meta_list, biz_id_list):
             )
 
         existing_options = models.ResultTableOption.objects.filter(
-            name=BKBASE_RT_STORAGE_TYPES_OPTION_NAME, table_id__in=[opt["table_id"] for opt in result_table_options]
+            bk_tenant_id=bk_tenant_id,
+            name=BKBASE_RT_STORAGE_TYPES_OPTION_NAME,
+            table_id__in=[opt["table_id"] for opt in result_table_options],
         )
 
         existing_options_dict = {opt.table_id: opt for opt in existing_options}

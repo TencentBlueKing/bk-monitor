@@ -67,6 +67,28 @@
         line-height: 19px;
       }
 
+      .column-item-promql {
+        align-items: flex-start;
+        padding-top: 6px;
+        padding-bottom: 6px;
+
+        .column-label {
+          line-height: 19px;
+        }
+      }
+
+      .item-promql {
+        flex: 1;
+        min-width: 0;
+        max-height: 160px;
+        overflow-x: hidden;
+        overflow-y: auto;
+        line-height: 19px;
+        word-break: break-all;
+        overflow-wrap: break-word;
+        white-space: pre-wrap;
+      }
+
       .column-agg-dimension {
         height: 32px;
         padding: 7px 12px 9px 12px;

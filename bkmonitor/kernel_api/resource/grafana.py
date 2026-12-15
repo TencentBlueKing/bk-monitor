@@ -9,14 +9,17 @@ specific language governing permissions and limitations under the License.
 """
 
 import logging
+
+from bkmonitor.utils.request import get_request
+from bkmonitor.utils.serializers import BkBizIdSerializer
+from bkmonitor.views import serializers
+from kernel_api.resource.mcp_response import MCPResource as Resource
+from kernel_api.resource.user_as_code import get_dashboard_import_operator
+from monitor_web.as_code.resources import ImportConfigResource
 from packages.monitor_web.grafana.resources.unify_query import (
     GraphUnifyQueryResource,
     UnifyQueryRawResource,
 )
-from bkmonitor.utils.serializers import BkBizIdSerializer
-from packages.monitor_web.as_code.resources import ImportConfigResource
-from kernel_api.resource.mcp_response import MCPResource as Resource
-from bkmonitor.views import serializers
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +60,13 @@ class DashboardConfigSerializer(BkBizIdSerializer):
         return filtered_configs
 
 
+class DashboardImportResource(ImportConfigResource):
+    def validate_request_data(self, request_data):
+        params = super().validate_request_data(request_data)
+        params["dashboard_operator"] = get_dashboard_import_operator(get_request().user, params["bk_biz_id"])
+        return params
+
+
 class CreateDashboardResource(Resource):
     """
     创建仪表盘配置（不覆盖同名配置）
@@ -68,7 +78,7 @@ class CreateDashboardResource(Resource):
         bk_biz_id = validated_request_data["bk_biz_id"]
         logger.info("CreateDashboardResource: try to create dashboard, bk_biz_id: %s", bk_biz_id)
 
-        return ImportConfigResource()(
+        return DashboardImportResource()(
             bk_biz_id=bk_biz_id,
             configs=validated_request_data["configs"],
             app="bkmonitor-mcp-app",
@@ -88,7 +98,7 @@ class UpdateDashboardResource(Resource):
         bk_biz_id = validated_request_data["bk_biz_id"]
         logger.info("UpdateDashboardResource: try to update dashboard, bk_biz_id: %s", bk_biz_id)
 
-        return ImportConfigResource()(
+        return DashboardImportResource()(
             bk_biz_id=bk_biz_id,
             configs=validated_request_data["configs"],
             app="bkmonitor-mcp-app",

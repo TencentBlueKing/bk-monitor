@@ -33,6 +33,11 @@ from kernel_api.resource.apm import (
     UpdateActiveProfilingExecutionNameResource,
     UpdateActiveProfilingPlanResource,
 )
+from kernel_api.resource.apm_active_profiling import (
+    ExportActiveProfilingAppResource,
+    QueryActiveProfilingAppResource,
+    StartActiveProfilingAppResource,
+)
 
 
 class ApmProfileQueryWebViewSet(ProfileQueryViewSet):
@@ -112,4 +117,16 @@ class ApmMcpViewSet(ResourceViewSet):
         ResourceRoute(
             "POST", UpdateActiveProfilingExecutionNameResource, endpoint="update_active_profiling_execution_name"
         ),
+    ]
+
+
+class ApmActiveProfilingViewSet(ResourceViewSet):
+    """
+    主动 Profiling 外部应用态 API，供流水线等外部系统调用
+    """
+
+    resource_routes = [
+        ResourceRoute("POST", StartActiveProfilingAppResource, endpoint="start"),
+        ResourceRoute("POST", QueryActiveProfilingAppResource, endpoint="query_result"),
+        ResourceRoute("POST", ExportActiveProfilingAppResource, endpoint="export_result"),
     ]

@@ -4,11 +4,12 @@
 
 Databus 尚未引用聚类 Sink 时按日志链路完整下发（Databus.spec.sinks 改为引用聚类 Sink，原存储绑定作为 raw_sink）；
 已引用时下发 Pattern、可选独立结果表的 ResultTable／ES Binding 和聚类 Sink，默认回写时同步源 ResultTable 字段声明，不重复下发 Databus，raw_sink 取本链路当前唯一的 ES 存储绑定，无法唯一确定时仍按日志链路完整下发。
-运行集群与远端 Databus.spec.preferCluster 不一致时也完整下发，使其与 clustering.runtime_cluster 一致。
+首次接入时，`runtime_cluster` 设置 Databus 的 `spec.preferCluster`。如果重试时 Sink 已挂载，但 Databus 仍在普通集群，完整下发以补齐首次选群。已在聚类集群的任务沿用 BKBase 当前的调度配置，换群使用 BKBase 运维入口。
+省略 `runtime_cluster` 时由 BKBase 沿用已有分配，尚无分配时由 BKBase 自动选群。
 接口不等待 BKBase 排空，也不代表 Runtime 已采用新配置。
 
 同一链路的本地绑定在行锁内落库；同一索引集的变更由调用方串行发起。
-下发失败时，调用方重试同一请求即可；下发范围按远端 Databus 的实际引用重新判断。
+下发失败时，调用方可重试同一请求。下发范围按远端 Databus 的 Sink 引用及集群分配重新判断。
 
 ### 请求参数
 
@@ -18,7 +19,7 @@ Databus 尚未引用聚类 Sink 时按日志链路完整下发（Databus.spec.si
 | table_id          | string | 是  | 日志采集项对应的监控结果表ID                                                          |
 | binding           | dict   | 是  | 聚类绑定配置                                                                   |
 | kafka_cluster_id | int | 是 | 与创建 BKFara 任务相同的源 Kafka 集群 ID。metadata 按租户和源链路命名空间解析 KafkaChannel。 |
-| runtime_cluster | dict | 是 | 已登记的 DatabusCluster 引用，同时用于 Databus.spec.preferCluster |
+| runtime_cluster | dict | 否 | 已登记的 DatabusCluster 引用，用于首次接入时设置 Databus.spec.preferCluster，重试时可补齐首次选群 |
 | recovery_resource | dict | 否 | 已登记的 ElasticSearch 引用，用于结果关联上下文存储 |
 | result_mode | string | 否 | update_original（默认）或 append；省略时沿用已登记模式，是否允许切换由调用方决定 |
 | pattern_store | dict | 是 | Pattern 表：`table_id`（metadata 结果表 ID）、`cluster_id`（ES 集群 ID） |
@@ -34,7 +35,7 @@ Pattern 字段为 index_set_id、distance_threshold、signature、pattern、patt
 
 独立结果表保留原日志字段，并追加 `__log_signature`（string）和 `__log_cluster_publish_revision`（long）；字段分词配置、轮转和保留设置沿用源日志。默认回写时，metadata 为源日志表登记这两个字段，在首次接入及重新下发时准备索引和写别名。关闭、重开不删除字段。
 
-调用方声明的 `cluster_id` 与已登记存储不同时，metadata 复用同一实体表和物理名，在目标集群登记或复用 Binding，记录新的 StorageClusterRecord，并更新 Sink 引用；旧分段保留，不复制历史数据。metadata 不跟随源日志表自动切换，也不修改或发布查询路由。查询路由和 `signature` 别名由调用方通过现有日志路由接口注册，`origin_table_id` 指向实体表即可复用其历史分段。
+调用方声明的 `cluster_id` 与已登记存储不同时，metadata 复用同一实体表、物理名和原 Binding 名称，原地更新目标集群，并记录新的 StorageClusterRecord；旧分段保留，不复制历史数据。metadata 不跟随源日志表自动切换，也不修改或发布查询路由。查询路由和 `signature` 别名由调用方通过现有日志路由接口注册，`origin_table_id` 指向实体表即可复用其历史分段。
 
 #### binding
 
@@ -69,7 +70,6 @@ Pattern 字段为 index_set_id、distance_threshold、signature、pattern、patt
         "distance_threshold": "0.5"
     },
     "kafka_cluster_id": 12345,
-    "runtime_cluster": {"kind": "DatabusCluster", "namespace": "bklog", "name": "quix_runtime"},
     "pattern_store": {"table_id": "2_bklog.42_pattern", "cluster_id": 3}
 }
 ```

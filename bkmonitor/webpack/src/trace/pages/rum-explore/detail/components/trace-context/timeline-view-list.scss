@@ -1,17 +1,31 @@
 .rum-timeline {
   display: flex;
   flex-direction: column;
+  gap: 16px;
 }
 
-.rum-timeline-row {
+/* 首尾分隔条：两侧线段夹居中文本，开始条展示开始日期、结束条展示总时长（时长加粗） */
+.timeline-range-divider {
   display: flex;
-  gap: 12px;
-  align-items: stretch;
-}
+  gap: 16px;
+  align-items: center;
+  height: 20px;
 
-/* 卡片下留出间距，时间轴竖线由轴列伸展的下连线跨过，保持整列连续 */
-.rum-timeline-main {
-  flex: 1;
-  min-width: 0;
-  margin-bottom: 16px;
+  .divider-line {
+    flex: 1;
+    height: 0;
+    border-top: 1px solid #dde3f0;
+  }
+
+  .divider-text {
+    flex-shrink: 0;
+    font-size: 12px;
+    line-height: 20px;
+    color: #49576b;
+    white-space: nowrap;
+  }
+
+  .divider-strong {
+    font-weight: 600;
+  }
 }

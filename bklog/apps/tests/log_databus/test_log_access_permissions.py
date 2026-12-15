@@ -10,7 +10,7 @@ from iam import Resource
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.iam import ActionEnum
-from apps.iam.exceptions import PermissionDeniedError
+from apps.iam.exceptions import IAMDependencyError, PermissionDeniedError
 from apps.iam.handlers.resources import ResourceEnum
 from apps.log_databus.handlers.collector_handler.log import LogCollectorHandler
 from apps.log_databus.models import CollectorConfig
@@ -97,6 +97,11 @@ class LogAccessViewSetPermissionTests(TestCase):
                 ResourceEnum.BUSINESS.system_id, ResourceEnum.BUSINESS.id, str(bk_biz_id), {}
             )
             handler.return_value.get_log_collectors.return_value = {"total": 0, "list": []}
+            handler.return_value.find_visible_collectors.return_value = {
+                "visible_collectors_only": True,
+                "total": 0,
+                "list": [],
+            }
             handler.return_value.get_collector_field_enums.return_value = {"created_by": []}
             handler.get_collector_status.return_value = []
 
@@ -122,6 +127,133 @@ class LogAccessViewSetPermissionTests(TestCase):
         create_instance.assert_called_once_with(CURRENT_BIZ_ID)
         handler.assert_called_once_with("bkcc__2")
         handler.return_value.get_log_collectors.assert_called_once()
+
+    def test_find_collectors_checks_business_permission(self):
+        payload, client, create_instance, handler = self.call_view(
+            "POST", {"space_uid": "bkcc__2", "keyword": "demo", "visible_collectors_only": True}, allowed=False
+        )
+
+        self.assertFalse(payload["result"])
+        create_instance.assert_called_once_with(CURRENT_BIZ_ID)
+        client.is_allowed.assert_called_once()
+        handler.assert_not_called()
+
+    def test_find_collectors_uses_opt_in_query(self):
+        payload, client, create_instance, handler = self.call_view(
+            "POST", {"space_uid": "bkcc__2", "keyword": "demo", "visible_collectors_only": True}
+        )
+
+        self.assertTrue(payload["result"])
+        self.assertEqual(payload["data"], {"visible_collectors_only": True, "total": 0, "list": []})
+        create_instance.assert_called_once_with(CURRENT_BIZ_ID)
+        client.is_allowed.assert_called_once()
+        handler.return_value.find_visible_collectors.assert_called_once_with("demo", 1, 10)
+        handler.return_value.get_log_collectors.assert_not_called()
+        client.batch_is_allowed.assert_not_called()
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_find_collectors_filters_business_display_and_instance_before_pagination(self):
+        CollectorConfig.objects.filter(bk_biz_id=CURRENT_BIZ_ID).update(collector_config_name_en="demo_suffix")
+        CollectorConfig.objects.filter(collector_config_id=91).update(collector_config_name_en="demo")
+        CollectorConfig.objects.create(
+            collector_config_name="demo hidden",
+            bk_biz_id=CURRENT_BIZ_ID,
+            is_display=False,
+        )
+        CollectorConfig.objects.create(
+            collector_config_id=99,
+            collector_config_name="demo",
+            bk_biz_id=CURRENT_BIZ_ID,
+        )
+        action = ActionEnum.VIEW_COLLECTION
+        client = Mock()
+        client.batch_is_allowed.return_value = {
+            "90": {action.id: True},
+            "92": {action.id: False},
+            "99": {action.id: True},
+        }
+        handler = LogCollectorHandler("bkcc__2")
+        with patch("apps.log_databus.handlers.collector_handler.log.Permission", return_value=client):
+            first_page = handler.find_visible_collectors("demo", 1, 1)
+            last_page = handler.find_visible_collectors("demo", 2, 1)
+            past_end = handler.find_visible_collectors("demo", 3, 1)
+
+        self.assertEqual(
+            first_page,
+            {
+                "visible_collectors_only": True,
+                "total": 2,
+                "list": [{"id": 99, "name": "demo", "matched_by": "name"}],
+            },
+        )
+        self.assertEqual(last_page["list"], [{"id": 90, "name": "collector_90", "matched_by": "name_en"}])
+        self.assertEqual(past_end["list"], [])
+        for call in client.batch_is_allowed.call_args_list:
+            self.assertEqual(call.args[0], [action])
+            self.assertEqual({group[0].id for group in call.args[1]}, {"90", "92", "99"})
+            self.assertEqual(call.kwargs, {"fail_on_dependency_error": True})
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_find_collectors_hides_unreadable_matches_and_reports_incomplete_iam(self):
+        action = ActionEnum.VIEW_COLLECTION
+        client = Mock()
+        client.batch_is_allowed.side_effect = ({"90": {action.id: False}}, {})
+        handler = LogCollectorHandler("bkcc__2")
+        with patch("apps.log_databus.handlers.collector_handler.log.Permission", return_value=client):
+            result = handler.find_visible_collectors("90", 1, 10)
+            with self.assertRaises(IAMDependencyError):
+                handler.find_visible_collectors("90", 1, 10)
+
+        self.assertEqual(result, {"visible_collectors_only": True, "total": 0, "list": []})
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_find_collectors_reads_past_entire_unauthorized_batch(self):
+        capacity = LogCollectorHandler.FIND_AUTH_BATCH_SIZE
+        denied = range(1000, 1000 + capacity)
+        allowed = [denied.stop, denied.stop + 1]
+        CollectorConfig.objects.bulk_create(
+            [
+                CollectorConfig(
+                    collector_config_id=collector_id,
+                    collector_config_name=f"batch fixture {collector_id}",
+                    bk_biz_id=CURRENT_BIZ_ID,
+                )
+                for collector_id in (*denied, *allowed)
+            ]
+        )
+        action = ActionEnum.VIEW_COLLECTION
+        client = Mock()
+        client.batch_is_allowed.side_effect = (
+            {str(collector_id): {action.id: False} for collector_id in denied},
+            {str(collector_id): {action.id: True} for collector_id in allowed},
+        )
+
+        with patch("apps.log_databus.handlers.collector_handler.log.Permission", return_value=client):
+            result = LogCollectorHandler("bkcc__2").find_visible_collectors("batch fixture", 1, 1)
+
+        self.assertEqual(
+            result,
+            {
+                "visible_collectors_only": True,
+                "total": 2,
+                "list": [{"id": allowed[0], "name": f"batch fixture {allowed[0]}", "matched_by": "name"}],
+            },
+        )
+        self.assertEqual(
+            [[group[0].id for group in call.args[1]] for call in client.batch_is_allowed.call_args_list],
+            [[str(collector_id) for collector_id in batch] for batch in (denied, allowed)],
+        )
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    def test_find_collectors_denies_space_outside_request_tenant(self):
+        client = Mock()
+        handler = LogCollectorHandler("bkcc__2")
+        with (
+            patch("apps.log_databus.handlers.collector_handler.log.Permission", return_value=client),
+            self.assertRaises(PermissionDeniedError),
+        ):
+            handler.find_visible_collectors("demo", 1, 10)
+        client.batch_is_allowed.assert_not_called()
 
     def test_collector_field_enums_uses_query_space_instead_of_body(self):
         payload, _client, create_instance, handler = self.call_view(

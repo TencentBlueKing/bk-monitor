@@ -11,12 +11,15 @@ specific language governing permissions and limitations under the License.
 import abc
 import copy
 import logging
+from collections import defaultdict
 from functools import partial
 from typing import Any
 
+from django.db.models import Q
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy as _lazy
 from opentelemetry.semconv.resource import ResourceAttributes
+from opentelemetry.trace import StatusCode
 from rest_framework import serializers
 
 from apm_web.constants import DEFAULT_DIFF_TRACE_MAX_NUM, CategoryEnum, QueryMode
@@ -50,9 +53,11 @@ from apm_web.trace.serializers import (
 )
 from bkmonitor.data_source.format import flatten_dict_data
 from bkmonitor.data_source.utils.apm import LogicSupportOperator
+from bkmonitor.iam import ActionEnum, Permission, ResourceEnum
 from bkmonitor.utils.cache import CacheType, using_cache
 from bkmonitor.utils.common_utils import count_md5
 from bkmonitor.utils.elasticsearch.handler import QueryStringGenerator
+from bkmonitor.utils.request import get_request
 from constants.otel_query import OperatorEnum
 from constants.apm import (
     CallSide,
@@ -473,6 +478,53 @@ class TraceDetailResource(Resource):
             required=False, default=False, label="超过 500 个 Span 时按需加载详情"
         )
 
+    @staticmethod
+    def _get_error_message_permissions(
+        spans: list[dict[str, Any]], bk_biz_id: int, app_name: str
+    ) -> dict[tuple[str, str], bool]:
+        """仅查询有错误正文的跨应用实例；无明确授权时沿用原有裁剪行为。"""
+        targets: dict[str, set[str]] = defaultdict(set)
+        for span in spans:
+            status = span.get(OtlpKey.STATUS) or {}
+            if status.get("code") != StatusCode.ERROR.value or not status.get("message"):
+                continue
+            biz, name = TraceHandler.span_app_key(span, bk_biz_id)
+            if name and (biz, name) != (str(bk_biz_id), app_name):
+                targets[biz].add(name)
+        if not targets:
+            return {}
+
+        request = get_request(peaceful=True)
+        # 临时分享的操作豁免不能用于放开其他应用的错误正文。
+        if not request or getattr(request, "token", None):
+            return {}
+        try:
+            permission = Permission(request=request)
+            query = Q()
+            for biz, names in targets.items():
+                query |= Q(bk_biz_id=biz, app_name__in=names)
+            rows = Application.objects.filter(query, bk_tenant_id=permission.bk_tenant_id).values(
+                "application_id", "bk_biz_id", "app_name"
+            )
+            # 与 Span 详情的 get_application_id_by_app_name 一致，按模型默认顺序取首条。
+            apps: dict[tuple[str, str], dict[str, Any]] = {}
+            for row in rows:
+                apps.setdefault((str(row["bk_biz_id"]), row["app_name"]), row)
+            if not apps:
+                return {}
+            action = ActionEnum.VIEW_APM_APPLICATION
+            resources = [[ResourceEnum.APM_APPLICATION.create_instance_by_info(app)] for app in apps.values()]
+            decisions = permission.batch_is_allowed([action], resources)
+            result: dict[tuple[str, str], bool] = {}
+            for key, app in apps.items():
+                allowed = decisions.get(str(app["application_id"]), {}).get(action.id)
+                if isinstance(allowed, bool):
+                    result[key] = allowed
+            return result
+        except Exception:
+            logger.exception("批量校验跨应用 Span 错误信息查看权限失败")
+            return {}
+
     def perform_request(self, validated_request_data):
         data = api.apm_api.query_trace_detail(
             {
@@ -529,6 +581,9 @@ class TraceDetailResource(Resource):
             validated_request_data["bk_biz_id"],
             validated_request_data["app_name"],
             detail_span_ids=detail_span_ids,
+            error_message_permissions=self._get_error_message_permissions(
+                handled_data["original_data"], validated_request_data["bk_biz_id"], validated_request_data["app_name"]
+            ),
         )
         if entity_set is not None:
             attach_llm_detail(

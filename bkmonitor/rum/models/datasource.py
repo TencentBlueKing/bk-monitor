@@ -148,6 +148,9 @@ class RumDataSourceConfigBase(models.Model):
     def create_or_update_result_table(self, **option):
         pass
 
+    def apply_datalink(self) -> None:
+        """应用数据链路，默认数据源类型无需额外处理。"""
+
     def to_json(self):
         return {"bk_data_id": self.bk_data_id, "result_table_id": self.result_table_id}
 
@@ -167,6 +170,8 @@ class RumDataSourceConfigBase(models.Model):
             # 关闭
             obj.stop(bk_biz_id, app_name)
             return
+
+        obj.apply_datalink()
 
 
 class MetricDataSource(RumDataSourceConfigBase):
@@ -295,11 +300,153 @@ class RumDataSource(RumDataSourceConfigBase):
 
     DEFAULT_ES_WARM_RETENTION_RATIO = 0.5
 
+    OUTER_FIELDS = {
+        "iterationIndex",
+        "__ext",
+        "bk_host_id",
+        "cloudId",
+        "gseIndex",
+        "path",
+        "serverIp",
+        "dtEventTimeStamp",
+        "time",
+        "log",
+    }
+    FIELD_TYPE_MAP = {
+        ("object", "object"): "dict",
+        ("long", "long"): "long",
+        ("nested", "nested"): "nested",
+        ("int", "integer"): "long",
+        ("string", "keyword"): "string",
+        ("timestamp", "date"): "long",
+    }
+
     index_set_id = models.IntegerField("索引集id", null=True)
     index_set_name = models.CharField("索引集名称", max_length=512, null=True)
 
     def to_json(self):
         return {**super().to_json(), "index_set_id": self.index_set_id}
+
+    def _build_result_table_option(self, use_bkbase_v4_link: bool) -> dict[str, Any]:
+        """构建结果表 option，新应用通过日志 V4 通用配置声明 RUM 数据链路。"""
+        option = dict(RUM_RESULT_TABLE_OPTION)
+        if use_bkbase_v4_link:
+            option[metadata_models.ResultTableOption.OPTION_ENABLE_V4_LOG_DATA_LINK] = True
+            option[metadata_models.ResultTableOption.OPTION_V4_LOG_DATA_LINK] = self._build_v4_datalink_option()
+        return option
+
+    @classmethod
+    def _build_v4_datalink_option(cls) -> dict[str, Any]:
+        return {
+            "clean_rules": cls._build_clean_rules(RumDataSourceConfig.RUM_FIELD_LIST),
+            "es_storage_config": {
+                "unique_field_list": RUM_RESULT_TABLE_OPTION["es_unique_field_list"],
+                "json_field_list": [],
+            },
+            "doris_storage_config": None,
+        }
+
+    @classmethod
+    def _build_clean_rules(cls, field_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """将 RUM 上报的 items 数组转换为 BKBase V4 ResultTable 字段。"""
+        rules: list[dict[str, Any]] = [
+            {
+                "input_id": "__raw_data",
+                "output_id": "json_data",
+                "operator": {"type": "json_de"},
+            },
+            {
+                "input_id": "json_data",
+                "output_id": "items",
+                "operator": {"type": "get", "key_index": [{"type": "key", "value": "items"}]},
+            },
+            {
+                "input_id": "items",
+                "output_id": "iter_item",
+                "operator": {"type": "iter"},
+            },
+            {
+                "input_id": "json_data",
+                "output_id": "time",
+                "operator": {
+                    "type": "assign",
+                    "key_index": "time",
+                    "output_type": "long",
+                    "alias": "time",
+                    "in_place_time_parsing": {
+                        "from": {"format": "Unix Timestamp", "zone": None},
+                        "to": "millis",
+                        "interval_format": None,
+                        "now_if_parse_failed": True,
+                    },
+                },
+            },
+        ]
+
+        for field in field_list:
+            field_name = field.get("field_name", "")
+            if not field_name or field_name in cls.OUTER_FIELDS or field.get("is_disabled"):
+                continue
+
+            bkm_type = field.get("field_type") or field.get("type", "string")
+            es_type = field.get("option", {}).get("es_type", "keyword")
+            output_type = cls.FIELD_TYPE_MAP.get((bkm_type, es_type))
+            if output_type is None:
+                logger.warning(
+                    "_build_clean_rules: unmapped type combo (bkm_type=%s, es_type=%s) for field '%s', "
+                    "falling back to 'string'",
+                    bkm_type,
+                    es_type,
+                    field_name,
+                )
+                output_type = "string"
+
+            rules.append(
+                {
+                    "input_id": "iter_item",
+                    "output_id": field_name,
+                    "operator": {
+                        "type": "assign",
+                        "key_index": field_name,
+                        "output_type": output_type,
+                        "alias": field.get("description") or field.get("alias_name") or field_name,
+                        "default_value": None,
+                    },
+                }
+            )
+        return rules
+
+    @classmethod
+    def _has_v4_datalink_option(cls, table_id: str, bk_tenant_id: str) -> bool:
+        enabled_option = metadata_models.ResultTableOption.objects.filter(
+            bk_tenant_id=bk_tenant_id,
+            table_id=table_id,
+            name=metadata_models.ResultTableOption.OPTION_ENABLE_V4_LOG_DATA_LINK,
+        ).first()
+        return bool(enabled_option and enabled_option.get_value())
+
+    def _should_enable_bkdata_datalink(self, table_id: str, bk_tenant_id: str) -> bool:
+        """新应用默认启用 V4；存量应用仅在已经迁移后保留 V4，避免隐式切链。"""
+        if self._has_v4_datalink_option(table_id=table_id, bk_tenant_id=bk_tenant_id):
+            return True
+        if self.result_table_id:
+            return False
+        return settings.ENABLE_NEW_RUM_APP_BKDATA
+
+    def apply_datalink(self) -> None:
+        """委托 metadata 层创建 RUM 日志 V4 DataLink。"""
+        bk_tenant_id = bk_biz_id_to_bk_tenant_id(self.bk_biz_id)
+        if not self._has_v4_datalink_option(table_id=self.result_table_id, bk_tenant_id=bk_tenant_id):
+            return
+
+        try:
+            result_table = metadata_models.ResultTable.objects.get(
+                bk_tenant_id=bk_tenant_id, table_id=self.result_table_id
+            )
+        except metadata_models.ResultTable.DoesNotExist:
+            logger.warning("apply_datalink: ResultTable not found for table_id=%s, skip", self.result_table_id)
+            return
+        result_table.apply_datalink()
 
     @property
     def table_id(self) -> str:
@@ -325,6 +472,7 @@ class RumDataSource(RumDataSourceConfigBase):
             )
 
         bk_tenant_id = bk_biz_id_to_bk_tenant_id(self.bk_biz_id)
+        use_bkbase_v4_link = self._should_enable_bkdata_datalink(table_id=table_id, bk_tenant_id=bk_tenant_id)
         params = {
             "bk_data_id": self.bk_data_id,
             "table_id": table_id,
@@ -353,7 +501,7 @@ class RumDataSource(RumDataSourceConfigBase):
             "is_time_field_only": True,
             "bk_biz_id": self.bk_biz_id,
             "label": "application_check",
-            "option": RUM_RESULT_TABLE_OPTION,
+            "option": self._build_result_table_option(use_bkbase_v4_link=use_bkbase_v4_link),
             "time_option": {
                 "es_type": "date",
                 "es_format": "epoch_millis",

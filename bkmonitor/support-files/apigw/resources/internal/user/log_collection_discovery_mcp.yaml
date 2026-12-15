@@ -1,4 +1,41 @@
 paths:
+  /mcp/list_log_storage_clusters/:
+    get:
+      operationId: list_log_storage_clusters
+      description: >-
+        List business-visible storage clusters for log collectors. Prefer Elasticsearch for real-time search;
+        select Doris for archive/analytics when requested (about 5 minutes of flush latency).
+        查询业务可见的日志采集存储集群。实时检索优先选 ES；用户明确需要归档分析时选 Doris，刷盘延迟约 5 分钟。
+      tags: [log_collection_mcp]
+      parameters:
+      - in: query
+        name: bk_biz_id
+        required: true
+        schema: {type: integer}
+        description: Business ID. 业务ID。
+      - in: query
+        name: cluster_type
+        required: false
+        schema: {type: string, default: all, enum: [all, elasticsearch, doris]}
+        description: Storage engine filter. 存储集群类型，默认全部。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /api/v4/log_collection/list_storage_clusters/
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
   /mcp/list_third_party_es_clusters/:
     get:
       operationId: list_third_party_es_clusters

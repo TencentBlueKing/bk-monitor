@@ -1,12 +1,15 @@
 """聚类 Pattern 结果表注册及存储历史，复用 metadata 的实体表和资源配置。"""
 
 import json
+import logging
 
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
 from metadata.config import DATABASE_CONNECTION_NAME
+
+logger = logging.getLogger("metadata")
 
 PATTERN_FIELDS = {
     "index_set_id": "string",
@@ -91,6 +94,53 @@ def prepare_clustering_stores(sink):
             raise RuntimeError(f"{sink.table_id} ES 索引或写别名未准备完成")
     sink.save(update_fields=["pattern_store", "result"])
     return configs
+
+
+def _is_valid_es_binding_name(binding_name, base_name):
+    """校验 Binding 名称为固定名或历史 ``{base_name}_{cluster_id}`` 格式。"""
+    if not binding_name:
+        return False
+    if binding_name == base_name:
+        return True
+    prefix = f"{base_name}_"
+    if not binding_name.startswith(prefix):
+        return False
+    suffix = binding_name[len(prefix) :]
+    return suffix.isascii() and suffix.isdigit()
+
+
+def _resolve_es_binding_name(tenant, namespace, name, table_id, target):
+    """解析聚类表的 ESStorageBinding 名称：优先沿用本表最早绑定名，新建使用固定名。
+
+    BKBase 会校验聚类任务关联的 ES Binding 身份，切换 ES 集群时必须原地更新同一 Binding 的
+    storage 配置而非按 cluster_id 换名；同时兼容存量已建成的 ``{name}_{cluster_id}`` 绑定名。
+    优先取本表最早落库的 Binding，使旧代码切集群失败并已改写 target 引用的存量配置重新保存即可恢复。
+    """
+    from metadata import models
+
+    declared_name = (target.get("es_binding") or {}).get("name")
+    existing_binding = (
+        models.ESStorageBindingConfig.objects.filter(
+            bk_tenant_id=tenant,
+            namespace=namespace,
+            data_link_name=name,
+            table_id=table_id,
+        )
+        .order_by("id")
+        .first()
+    )
+    if existing_binding is not None:
+        if declared_name and declared_name != existing_binding.name:
+            logger.warning(
+                "log clustering es_binding ref drifted for table_id->[%s]: declared->[%s], recover to->[%s]",
+                table_id,
+                declared_name,
+                existing_binding.name,
+            )
+        return existing_binding.name
+    if _is_valid_es_binding_name(declared_name, name):
+        return declared_name
+    return name
 
 
 def _prepare_store(sink, suffix, fields, target, *, es_config=None):
@@ -214,10 +264,11 @@ def _prepare_store(sink, suffix, fields, target, *, es_config=None):
                 for index, (field, kind) in enumerate(fields.items())
             ]
         )
+        binding_name = _resolve_es_binding_name(tenant, sink.namespace, name, table_id, target)
         binding, _ = models.ESStorageBindingConfig.objects.update_or_create(
             bk_tenant_id=tenant,
             namespace=sink.namespace,
-            name=f"{name}_{cluster.cluster_id}",
+            name=binding_name,
             defaults={
                 "data_link_name": name,
                 "bk_biz_id": sink.bk_biz_id,

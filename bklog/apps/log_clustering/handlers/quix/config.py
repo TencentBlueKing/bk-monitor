@@ -27,32 +27,25 @@ from apps.log_clustering.exceptions import QuixClusteringConfigInvalidException
 
 QUIX_FEATURE_CONFIG_KEY = "bkbase_quix"
 
-REQUIRED_RESOURCE_KEYS = ("kind", "namespace", "name")
-
 
 def get_quix_config() -> dict:
     """
     读取 MINI_CLUSTERING_CONFIG 开关 feature_config 中的 bkbase_quix 配置，结构：
     {
         "profile": "...",               # BKFara 部署方登记的聚类任务 Profile 名称
-        "runtime_cluster": {"kind": "DatabusCluster", "namespace": "...", "name": "..."},
+        "runtime_cluster": {...},         # 已分配到普通集群的任务首次开启聚类时使用
         "max_message_bytes": 1048576,     # 可选
         "result_modes": {"42": "append"}, # 可选，按索引集选择独立表；仅首次开启读取
     }
-    任务模板、Worker Profile 和 Kafka 绑定由 BKFara 解析；这里保留 BKBase 所需的资源引用。
+    任务模板、Worker Profile 和 Kafka 绑定由 BKFara 解析。
     """
     feature = FeatureToggleObject.toggle(MINI_CLUSTERING_CONFIG)
     feature_config = (feature.feature_config if feature else None) or {}
     config = copy.deepcopy(feature_config.get(QUIX_FEATURE_CONFIG_KEY) or {})
 
-    missing = [] if config.get("profile") else ["profile"]
-
-    resource = config.get("runtime_cluster") or {}
-    missing.extend(f"runtime_cluster.{key}" for key in REQUIRED_RESOURCE_KEYS if not resource.get(key))
-
-    if missing:
+    if not config.get("profile"):
         raise QuixClusteringConfigInvalidException(
-            QuixClusteringConfigInvalidException.MESSAGE.format(detail=f"missing {', '.join(missing)}")
+            QuixClusteringConfigInvalidException.MESSAGE.format(detail="missing profile")
         )
 
     return config

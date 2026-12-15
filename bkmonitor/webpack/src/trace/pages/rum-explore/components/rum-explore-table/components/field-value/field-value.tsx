@@ -99,7 +99,13 @@ export default defineComponent({
      * @returns 当前展示位置的文本节点
      */
     const renderText = () =>
-      renderCellText(text, placement, this.ellipsisMode, rule.itemTextClass, getTooltip ? undefined : tools);
+      renderCellText(
+        text,
+        placement,
+        this.ellipsisMode,
+        [rule.itemTextClass, modeRule?.itemTextClass].filter(Boolean).join(' ') || undefined,
+        getTooltip ? undefined : tools
+      );
 
     if (modeRule?.drillDown) {
       return (
@@ -130,8 +136,8 @@ export default defineComponent({
        * @param event 当前字段节点的鼠标移入事件
        */
       onMouseenter: (event: MouseEvent) => {
-        const { content, theme } = getTooltip(this.context, text, this.t);
-        tools.showPopover(event, content, { theme });
+        const { content, tippyOptions } = getTooltip(this.context, text, this.t);
+        tools.showPopover(event, content, tippyOptions);
       },
       onMouseleave: tools.clearPopoverTimer,
     };
@@ -145,6 +151,7 @@ export default defineComponent({
           badgeStyle?.className,
           icon && 'rum-icon-text',
           getRatingClass(field, value),
+          rule.valueClass?.(this.context),
           canOpenDetail && 'rum-field-detail-trigger',
         ]}
         action={canOpenDetail ? this.handleOpenDetail : undefined}

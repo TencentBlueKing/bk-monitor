@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+from collections.abc import Iterable
 from typing import Tuple, Union, Dict, List
 
 from bkm_space import api
@@ -32,6 +33,33 @@ def space_uid_to_bk_biz_id(space_uid: str, id: int = None) -> int:
         return 0
 
     return -int(space.id)
+
+
+def batch_space_uid_to_bk_biz_id(space_uids: Iterable[str | None]) -> dict[str | None, int]:
+    """批量转换空间唯一标识，非业务空间统一查询空间自增 ID。"""
+    bk_biz_ids = {}
+    non_bkcc_space_uids = set()
+    for space_uid in set(space_uids):
+        if not isinstance(space_uid, str) or not space_uid:
+            bk_biz_ids[space_uid] = 0
+            continue
+        try:
+            space_type, space_id = parse_space_uid(space_uid)
+        except ValueError:
+            bk_biz_ids[space_uid] = 0
+            continue
+        if space_type == SpaceTypeEnum.BKCC.value:
+            bk_biz_ids[space_uid] = int(space_id)
+        else:
+            non_bkcc_space_uids.add(space_uid)
+
+    if non_bkcc_space_uids:
+        space_details = api.SpaceApi.batch_get_space_detail(non_bkcc_space_uids)
+        for space_uid in non_bkcc_space_uids:
+            space = space_details.get(space_uid)
+            bk_biz_ids[space_uid] = -int(space.id) if space else 0
+
+    return bk_biz_ids
 
 
 def bk_biz_id_to_space_uid(bk_biz_id: Union[str, int]) -> str:

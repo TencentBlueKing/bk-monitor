@@ -5,13 +5,16 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 
-  /* 开头省略：direction: rtl 把省略号移到左侧；LRM 零宽字符避免纯数字 / 下划线文本被反向排列 */
+  /* 开头省略：direction: rtl 把省略号移到左侧；LRM 零宽字符避免纯数字 / 下划线文本被反向排列。
+   * 用 unquote 输出纯 ASCII 的转义写法：生产压缩时 Sass 遇到非 ASCII 会把 @charset 换成 U+FEFF，
+   * 该 BOM 会粘在紧随其后的选择器前使规则整体失效（本文件是压缩产物的首个模块）。 */
   &.is-start {
     text-align: left;
     direction: rtl;
 
     &::before {
-      content: '\200e';
+      /* stylelint-disable-next-line scss/no-global-function-names */
+      content: unquote('"\\200e"');
     }
   }
 }

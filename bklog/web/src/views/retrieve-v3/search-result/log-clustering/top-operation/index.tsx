@@ -178,6 +178,7 @@ export default defineComponent({
                 indexId={props.indexId}
                 total-fields={props.totalFields}
                 isExternal={isExternal}
+                on-status-change={() => emit('status-change')}
               />
             )}
           </div>

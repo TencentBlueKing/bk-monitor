@@ -32,18 +32,15 @@ export interface IAuthorizedNamespace {
   alias: string | null;
   bk_biz_id: number | null;
   is_authorized: boolean;
-}
-
-export interface INamespaceAuthorizationResult {
-  name: string;
-  bk_data_id: number;
-  data_source_name: string;
-  is_authorized: boolean;
+  bk_data_id?: number;
 }
 
 export const namespaceLabel = (item: IAuthorizedNamespace): string => item.alias || item.name;
 
-export const namespaceDataSourceUrl = (baseUrl: string, data: INamespaceAuthorizationResult): string => {
+export const namespaceDataSourceUrl = (
+  baseUrl: string,
+  data: { name: string; bk_data_id: number | string },
+): string => {
   const params = new URLSearchParams({
     project_id: data.name,
     search: JSON.stringify({ raw_data_id: String(data.bk_data_id) }),
@@ -92,8 +89,8 @@ export const useNamespaceAuthorization = () => {
     }
   };
 
-  const authorize = async (): Promise<INamespaceAuthorizationResult | null> => {
-    if (submitting.value || loading.value || !selectedNamespace.value || !collectorId) return null;
+  const authorize = async () => {
+    if (submitting.value || loading.value || !selectedNamespace.value || !collectorId) return;
     const name = selectedName.value;
     submitting.value = true;
     try {
@@ -108,13 +105,13 @@ export const useNamespaceAuthorization = () => {
         res.data.bk_data_id === null ||
         res.data.bk_data_id === undefined
       ) {
-        return null;
+        return;
       }
-      namespaces.value = namespaces.value.map(item => (item.name === name ? { ...item, is_authorized: true } : item));
-      return res.data as INamespaceAuthorizationResult;
+      namespaces.value = namespaces.value.map(item =>
+        item.name === name ? { ...item, is_authorized: true, bk_data_id: res.data.bk_data_id } : item,
+      );
     } catch {
       // 请求层已处理错误，此处仅保留选项并恢复提交状态。
-      return null;
     } finally {
       submitting.value = false;
     }

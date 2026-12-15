@@ -11,11 +11,18 @@ specific language governing permissions and limitations under the License.
 from django.utils.translation import gettext_lazy as _
 
 from semconv.constants import SpanStatusCode
+from semconv.rum import hover
 from semconv.rum.field import FieldSpec
 
 
 class Status(FieldSpec):
     """status.*（Span 状态字段）"""
 
-    CODE = FieldSpec(field_name="code", field_alias=_("状态"), field_type="long", option_values=SpanStatusCode)
+    CODE = FieldSpec(
+        field_name="code",
+        field_alias=_("状态"),
+        field_type="long",
+        option_values=SpanStatusCode,
+        extra_config={"hover": hover.STATUS_CODE},
+    )
     MESSAGE = FieldSpec(field_name="message", field_alias=_("状态消息"))

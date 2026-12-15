@@ -32,12 +32,13 @@ from metadata.models import (
     DataSourceOption,
 )
 from metadata.config import DATABASE_CONNECTION_NAME
+from metadata.models.constants import DataIdCreatedFromSystem
 from metadata.models.data_link import DataLink, utils as data_link_utils
 from metadata.models.data_link.constants import DataLinkResourceStatus
 from metadata.models.data_link.utils import (
     get_registered_bkdata_data_id_name,
 )
-from metadata.models.space.constants import EtlConfigs, SpaceTypes
+from metadata.models.space.constants import UPTIMECHECK_V4_ETL_CONFIGS, EtlConfigs, SpaceTypes
 from metadata.models.vm.bk_data import BkDataAccessor, access_vm
 from metadata.models.vm.config import BkDataStorageWithDataID
 from metadata.models.vm.constants import (
@@ -777,6 +778,15 @@ def create_bkbase_data_link(
             data_link_strategy = DataLink.BK_EXPORTER_TIME_SERIES
         elif data_source.etl_config == EtlConfigs.BK_STANDARD.value:
             data_link_strategy = DataLink.BK_STANDARD_TIME_SERIES
+        elif (
+            data_source.created_from == DataIdCreatedFromSystem.BKDATA.value
+            and data_source.etl_config in UPTIMECHECK_V4_ETL_CONFIGS
+        ):
+            data_link_strategy = DataLink.UPTIMECHECK_TIME_SERIES
+
+    if data_link_strategy == DataLink.UPTIMECHECK_TIME_SERIES:
+        # created_from 表示选用 V4。旧拨测 DataId 仍需在 BKBase 按原 topic 登记为 log。
+        data_source.register_to_bkbase(bk_biz_id=bk_biz_id, namespace=namespace)
 
     logger.info(
         "create_bkbase_data_link:try to access bkbase,data_id->[%s],storage_cluster_name->[%s],data_link_strategy->["

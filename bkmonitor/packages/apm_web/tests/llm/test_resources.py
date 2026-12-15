@@ -2336,7 +2336,7 @@ class ListFlowsResourceTestCase(TestCase):
             for index, trace_id in enumerate(("trace-1", "trace-2"), 1)
         ]
         span_query.query_trace_preview.return_value = list(reversed(spans))
-        # 错误来自未参与预览的 Span。
+        # 未参与预览的子 Span 报错，但两轮主 Agent 都有终答。
         span_query.query_trace_errors.return_value = [{"trace_id": "trace-2"}]
         entity_set = mock.Mock(service_names=["agent-service"])
         entity_set.get_system.return_value = {"is_support_llm": True, "product": "default"}
@@ -2394,7 +2394,7 @@ class ListFlowsResourceTestCase(TestCase):
                 (trace["start_time"], trace["end_time"], trace["elapsed_time"]), (index * 100, index * 100 + 50, 50)
             )
             self.assertEqual((trace["conversation_id"], trace["user_id"]), ("session-1", "user-1"))
-            self.assertEqual(trace["status"], "error" if index == 2 else "success")
+            self.assertEqual(trace["status"], "success")
         span_query.query_group_trace_list.assert_called_once_with(
             group_field=group_field,
             group_ids=["session-1"],

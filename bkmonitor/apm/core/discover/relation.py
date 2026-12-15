@@ -10,6 +10,7 @@ specific language governing permissions and limitations under the License.
 
 from collections import defaultdict
 import logging
+from typing import Any
 
 from opentelemetry.semconv.trace import SpanAttributes
 
@@ -66,30 +67,36 @@ class RelationDiscover(CachedDiscoverMixin, DiscoverBase):
             instance_data.to_topo_key_category,
         )
 
-    def get_relation_map(self, origin_data):
-        relation_mapping = defaultdict(lambda: {"from": None, "to": [], "kind": ""})
+    def get_relation_map(self, origin_data: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+        """按 (trace_id, span_id) 聚合跨服务调用关系，隔离不同 Trace 的同 ID Span。"""
+        relation_mapping: defaultdict[tuple[str, str], dict[str, Any]] = defaultdict(
+            lambda: {"from": None, "to": [], "kind": ""}
+        )
 
         for span in origin_data:
-            span_kind = span[OtlpKey.KIND]
-            if span_kind in [SpanKind.SPAN_KIND_CLIENT, SpanKind.SPAN_KIND_PRODUCER]:
-                relation_mapping[span[OtlpKey.SPAN_ID]]["from"] = span
+            trace_id: str | None = span.get(OtlpKey.TRACE_ID)
+            if not trace_id:
+                continue
 
-                if span_kind == SpanKind.SPAN_KIND_CLIENT:
-                    relation_mapping[span[OtlpKey.SPAN_ID]]["kind"] = TopoRelation.RELATION_KIND_SYNC
-                else:
-                    relation_mapping[span[OtlpKey.SPAN_ID]]["kind"] = TopoRelation.RELATION_KIND_ASYNC
+            span_kind: int = span[OtlpKey.KIND]
+            if span_kind in (SpanKind.SPAN_KIND_CLIENT, SpanKind.SPAN_KIND_PRODUCER):
+                span_id: str | None = span.get(OtlpKey.SPAN_ID)
+                if not span_id:
+                    continue
 
-            elif span_kind in [SpanKind.SPAN_KIND_CONSUMER, SpanKind.SPAN_KIND_SERVER]:
-                relation_mapping[span[OtlpKey.PARENT_SPAN_ID]]["to"].append(span)
+                relation: dict[str, Any] = relation_mapping[(trace_id, span_id)]
+                relation["from"] = span
+                relation["kind"] = TopoRelation.KIND_MAPPING[span_kind]
 
-                # priority depends on from span
-                if not relation_mapping[span[OtlpKey.PARENT_SPAN_ID]]["kind"]:
-                    if span_kind == SpanKind.SPAN_KIND_SERVER:
-                        relation_mapping[span[OtlpKey.PARENT_SPAN_ID]]["kind"] = TopoRelation.RELATION_KIND_SYNC
-                    else:
-                        relation_mapping[span[OtlpKey.PARENT_SPAN_ID]]["kind"] = TopoRelation.RELATION_KIND_ASYNC
+            elif span_kind in (SpanKind.SPAN_KIND_CONSUMER, SpanKind.SPAN_KIND_SERVER):
+                parent_span_id: str | None = span.get(OtlpKey.PARENT_SPAN_ID)
+                if not parent_span_id:
+                    continue
 
-        return {_: i for _, i in relation_mapping.items() if i["from"]}
+                relation = relation_mapping[(trace_id, parent_span_id)]
+                relation["to"].append(span)
+
+        return {key: item for key, item in relation_mapping.items() if item["from"]}
 
     def find_relation_by_single_span(self, component_rules, from_key, from_span, kind, service_edges):
         relation_kind = TopoRelation.KIND_MAPPING[kind]

@@ -242,6 +242,16 @@ export interface IRumTtfbBreakdownVM {
   itemsTotalText: string;
 }
 
+/** 瀑布图的一个阶段分组视图模型 */
+export interface IRumWaterfallGroupVM {
+  /** 组名，省略时不渲染组标题 */
+  alias?: string;
+  key: string;
+  /** 被本组合并掉的阶段名（如 DNS、TCP、TLS），由瀑布图组件拼装成说明文案 */
+  mergedNames?: string[];
+  rows: IRumWaterfallRowVM[];
+}
+
 export interface IRumWaterfallMarkerVM {
   color?: string;
   /** 该标记的 hover 展示信息 */
@@ -274,13 +284,14 @@ export interface IRumWaterfallVM {
   behavior?: 'complex' | 'simplicity';
   /** 总耗时 */
   durationTotal: number;
+  /** 阶段分组，渲染层按组展示、组标题取 alias */
+  groups: IRumWaterfallGroupVM[];
   /** 时间点标记 */
   markers?: Array<IRumWaterfallMarkerVM>;
-  /** 被合并掉的阶段名（如 DNS、TCP、TLS），由瀑布图组件拼装成说明文案 */
-  mergedNames?: string[];
   /** 累计里程碑 */
   milestones?: Array<{ hover?: IRumHoverInfo; key: string; name: string; value: string }>;
+  /** 各组阶段行的扁平化结果，供时间线迷你瀑布与显隐判空复用 */
   rows: IRumWaterfallRowVM[];
-  /** TTFB 分解说明，后端缺少 TTFB 时间点或子项时为空 */
-  ttfbBreakdown?: IRumTtfbBreakdownVM;
+  /** 阶段耗时单位，时间刻度文案按其换算展示（如 us / ms） */
+  unit: string;
 }

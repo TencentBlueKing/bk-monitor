@@ -42,6 +42,14 @@
 
 ### 返回结果
 
+每条 `data.records[]` 返回布尔字段 `self_reference`。PromQL 选择器明确引用当前 record 时为 `true`。`self_reference_source` 返回自引用的输出 VMRT，首次预览未分配输出表时返回 `<recording_rule_output>`，普通规则返回 null。占位值仅用于预览，实际来源列表只包含已知 VMRT。
+
+自引用只能读取求值时 VM 中已可查询的样本。首次运行时历史分支可能为空；例如 `sample_input or max_over_time(sample_output[1h])` 可以由输入指标提供首个值。后续样本的可见时间取决于调度间隔与写入延迟，没有固定一个周期的保证。自引用按单条 record 识别。裸指标名和显式使用本组 data_label 的同名指标都绑定到本组完整输出表名（含 `.__default__`），例如 `{__name__="bkmonitor:<table_id>:<record>"}`。其他来源的同名指标可显式指定其他 data_label。原始声明保持不变。
+
+首次预览尚未分配输出表时，只查询外部选择器，组内所有自引用共计一个待创建的来源。此时自引用规则的 `metricql` 暂时返回原始 PromQL。首次正式执行会先创建输出表并发布路由，有自引用时等待 1 秒再解析完整表达式。未命中输出路由的自引用再等 1 秒重试一次。已有输出表时直接解析，无需等待。正式解析未命中本组输出路由时不下发。
+
+同组 B 引用 A 不会触发这项来源补充，组内配置顺序也不保证 B 能读到 A 本轮的结果。
+
 返回结构和 `/app/recording_rule/preview_config/` 相同，外层使用 `result`、`code`、`message`、`data` 标准响应。
 
 新建、修改的 `apply` 默认 `false`；保存成功与下发成功分别返回，需检查 `execution.succeeded`。后台仍遵循 `auto_refresh`。详情的 `with_status` 默认 `false`；启用时观测错误单独返回。软删除后规则立即对 MCP 不可见，Flow 删除失败由后台重试，历史保留。

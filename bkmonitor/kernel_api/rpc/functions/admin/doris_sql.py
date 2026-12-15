@@ -8,6 +8,9 @@ import pymysql
 import sqlparse
 from sqlparse import tokens as T
 
+from django.conf import settings
+
+from bkmonitor.utils.request import get_request
 from core.drf_resource.exceptions import CustomException
 from kernel_api.rpc import KernelRPCRegistry
 from kernel_api.rpc.functions.admin.common import build_response, get_bk_tenant_id
@@ -72,7 +75,7 @@ def serialize_cell(value):
         "sql": "SQL 语句或脚本",
         "database": "可选默认库",
         "confirmed": "变更二次确认",
-        "readonly": "由 Admin 环境配置确定",
+        "readonly": "由 Admin 环境配置限制，变更还需部署端授予该应用写权限",
         "max_rows": "默认500，最大5000",
     },
     example_params={"bk_tenant_id": "system", "cluster_id": 40, "sql": "SHOW DATABASES"},
@@ -86,6 +89,15 @@ def execute_doris_sql(params):
     classifications = [classify_statement(statement) for statement in statements]
     kind = classifications[-1][0]
     requires_confirmation = any(changes for _, changes in classifications)
+    if requires_confirmation:
+        jwt = getattr(get_request(peaceful=True), "jwt", None)
+        if not (
+            params.get("readonly") is False
+            and getattr(jwt, "is_valid", False)
+            and jwt.app.get("verified") is True
+            and jwt.app.get("app_code") in settings.KERNEL_RPC_DORIS_WRITE_APP_CODES
+        ):
+            raise CustomException(message="当前环境只读，不能执行变更 SQL")
     try:
         cluster_id = int(params.get("cluster_id"))
         max_rows = int(params.get("max_rows", 500))
@@ -96,8 +108,6 @@ def execute_doris_sql(params):
     cluster = models.ClusterInfo.objects.get(
         bk_tenant_id=tenant, cluster_id=cluster_id, cluster_type=models.ClusterInfo.TYPE_DORIS
     )
-    if requires_confirmation and params.get("readonly") is not False:
-        raise CustomException(message="当前环境只读，不能执行变更 SQL")
     result = {
         "status": "confirmation_required",
         "statement_type": kind,

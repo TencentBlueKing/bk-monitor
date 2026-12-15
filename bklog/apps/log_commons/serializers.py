@@ -71,7 +71,7 @@ class FrontendEventSerializer(serializers.Serializer):
 
 class CreateOrUpdateTokenSerializer(serializers.Serializer):
     space_uid = serializers.CharField(required=True, label="空间ID")
-    type = serializers.CharField(required=True, label="鉴权类型")
+    type = serializers.ChoiceField(choices=(ApiTokenAuthType.SEARCH.value.lower(),), label="鉴权类型")
     expire_time = serializers.IntegerField(required=True, label="过期时间")
     expire_period = serializers.CharField(required=True, label="有效期")
     token = serializers.CharField(required=False, label="鉴权令牌")

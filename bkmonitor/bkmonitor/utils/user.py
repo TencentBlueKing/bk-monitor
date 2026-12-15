@@ -11,6 +11,7 @@ specific language governing permissions and limitations under the License.
 import logging
 import re
 from collections.abc import Iterable
+from contextvars import ContextVar
 from functools import lru_cache
 from typing import Any
 
@@ -25,6 +26,7 @@ from constants.common import DEFAULT_TENANT_ID
 from core.errors.common import UserInfoMissing
 
 logger = logging.getLogger(__name__)
+_cache_only = ContextVar("backend_username_cache_only", default=False)
 
 
 LOGIN_NAME_WITH_DISPLAY_NAME_PATTERN = re.compile(r"^([A-Za-z][A-Za-z0-9._-]*)\(")
@@ -86,6 +88,10 @@ def _single_tenant_admin_username(login_name: str) -> str:
 
 
 def _lookup_admin_username(bk_tenant_id: str, login_name: str) -> str | None:
+    # 只有原有 LRU 未命中时才到这里。抛出异常可避免把未命中缓存成空账号。
+    if _cache_only.get():
+        raise LookupError
+
     from core.drf_resource import api
 
     # 获取管理员用户
@@ -111,6 +117,17 @@ def get_backend_username(peaceful=True, bk_tenant_id: str = "") -> str | None:
 
         return get_admin_username(bk_tenant_id)
     return single_tenant_backend_username(getattr(settings, "COMMON_USERNAME", None))
+
+
+def get_cached_backend_username(bk_tenant_id: str) -> str | None:
+    """仅返回本地可用的后台账号，不请求用户服务。"""
+    token = _cache_only.set(True)
+    try:
+        return get_backend_username(bk_tenant_id=bk_tenant_id)
+    except LookupError:
+        return None
+    finally:
+        _cache_only.reset(token)
 
 
 def get_global_user(peaceful=True, bk_tenant_id: str = ""):

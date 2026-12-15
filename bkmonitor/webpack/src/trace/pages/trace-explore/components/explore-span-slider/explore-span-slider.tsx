@@ -23,11 +23,12 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { defineComponent, reactive, shallowRef, watch } from 'vue';
+import { defineComponent, nextTick, onBeforeUnmount, reactive, shallowRef, watch } from 'vue';
 
 import { spanDetail } from 'monitor-api/modules/apm_trace';
 
 import transformTraceTree from '../../../../components/trace-view/model/transform-trace-data';
+import useRequestAbort from '../../../../hooks/useRequestAbort';
 import { useTraceStore } from '../../../../store/modules/trace';
 import SpanDetails from '../../../main/span-details';
 
@@ -35,7 +36,7 @@ import type { Span } from '../../../../components/trace-view/typings';
 export default defineComponent({
   name: 'ExploreSpanSlider',
   props: {
-    /* 是否显示组件 */
+    /** 是否显示组件 */
     isShow: {
       type: Boolean,
       required: true,
@@ -55,48 +56,73 @@ export default defineComponent({
   setup(props, { emit }) {
     const store = useTraceStore();
 
+    /** Span 详情数据 */
     const spanDetails = reactive<Partial<Span>>({});
+    /** Span 详情请求 loading */
     const spanDetailLoading = shallowRef(false);
-
-    watch(
-      () => props.isShow,
-      val => {
-        if (val && props.spanId) {
-          getSpanDetails();
-        }
-      },
-      {
-        immediate: true,
-      }
+    const { run: runSpanDetail, abort: abortSpanDetail } = useRequestAbort(
+      (params: { app_name?: string; span_id?: string }, { signal }) => spanDetail(params, { signal })
     );
+    /** 当前 Span 详情请求序号，用于丢弃关闭或重开后的旧响应 */
+    let spanDetailRequestSeq = 0;
 
     /**
-     * @description 获取 Span 详情数据
-     *
+     * @description 中止当前 Span 详情请求并复位 loading，避免关闭或重开时旧响应回填
+     * @returns {void}
+     */
+    function cancelPending() {
+      abortSpanDetail();
+      spanDetailRequestSeq += 1;
+      spanDetailLoading.value = false;
+    }
+
+    /**
+     * @description 等待 show=false 提交后清空缓存数据，避免隐藏态触发详情补算
+     * @returns {Promise<void>}
+     */
+    async function clearOnClose() {
+      cancelPending();
+      await nextTick();
+      if (props.isShow) return;
+      for (const key of Object.keys(spanDetails)) {
+        delete spanDetails[key];
+      }
+    }
+
+    /**
+     * @description 获取 Span 详情数据；关闭后返回的旧响应会被请求序号丢弃
+     * @returns {Promise<void>}
      */
     async function getSpanDetails() {
+      cancelPending();
+      // cancelPending 已生成新序号；旧响应据此丢弃，避免关闭/重开竞态
+      const requestSeq = spanDetailRequestSeq;
       const params = {
         app_name: props.appName,
         span_id: props.spanId,
       };
       spanDetailLoading.value = true;
-      await spanDetail(params)
-        .then(result => {
-          // TODO：这里是东凑西凑出来的数据，代码并不严谨，后期需要调整。
-          store.setSpanDetailData(result);
+      try {
+        const result = await runSpanDetail(params);
+        if (requestSeq !== spanDetailRequestSeq || !props.isShow) return;
+        // TODO：这里是东凑西凑出来的数据，代码并不严谨，后期需要调整。
+        store.setSpanDetailData(result);
 
-          result.trace_tree.traceID = result?.trace_tree?.spans?.[0]?.traceID;
-          Object.assign(spanDetails, transformTraceTree(result.trace_tree)?.spans?.[0]);
-        })
-        .catch(() => {})
-        .finally(() => {
+        result.trace_tree.traceID = result?.trace_tree?.spans?.[0]?.traceID;
+        Object.assign(spanDetails, transformTraceTree(result.trace_tree)?.spans?.[0]);
+      } catch {
+        // 请求中止或失败时保持关闭态，避免回填隐藏详情
+      } finally {
+        if (requestSeq === spanDetailRequestSeq) {
           spanDetailLoading.value = false;
-        });
+        }
+      }
     }
 
     /**
      * @description 关闭侧边栏回调
-     *
+     * @param {boolean} isShow 侧边栏显隐状态
+     * @returns {void}
      */
     function handleSliderShowChange(isShow: boolean) {
       if (isShow) {
@@ -104,6 +130,22 @@ export default defineComponent({
       }
       emit('sliderClose');
     }
+
+    watch(
+      () => props.isShow,
+      val => {
+        if (val && props.spanId) {
+          getSpanDetails();
+          return;
+        }
+        void clearOnClose();
+      },
+      {
+        immediate: true,
+      }
+    );
+
+    onBeforeUnmount(cancelPending);
 
     return {
       spanDetails,
