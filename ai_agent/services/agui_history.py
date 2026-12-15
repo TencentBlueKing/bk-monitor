@@ -56,6 +56,7 @@ class AguiSessionHistory:
         self.previous_exchange = None
         self.alert_context = None
         self.direct_alert_id = None
+        self.suggested_alert_id = None
         self.alert_queries = None
         self.recent_questions = frozenset()
         self.agent_trace_id = ""

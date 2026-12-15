@@ -625,7 +625,7 @@ def _publication_tool_handler(handler):
     return invoke
 
 
-def build_generative_ui_tools(collector: TurnPublicationCollector):
+def build_generative_ui_tools(collector: TurnPublicationCollector, *, suggested_alert_id: str | None = None):
     """Build the 6 reviewed HermesTool instances for controlled Generative UI publishing."""
     from hermes_core import HermesTool
 
@@ -646,6 +646,10 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
             return _err("permission_denied", "当前会话缺少已验证的用户或业务空间。")
 
         resolved_alert_id = str(alert_id).strip() if isinstance(alert_id, str) and alert_id.strip() else ""
+        if suggested_alert_id:
+            if resolved_alert_id and resolved_alert_id != suggested_alert_id:
+                return _err("alert_target_mismatch", "追问目标与上一轮已确认的告警不一致。")
+            resolved_alert_id = suggested_alert_id
         if not resolved_alert_id:
             candidates = GenerativeUIPublicationStore.latest_bound_alert_ids(
                 session_code=collector.session_code,
@@ -754,6 +758,10 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
         alert_id: str = "",
         title: str = "",
     ) -> str:
+        if suggested_alert_id:
+            if alert_id and str(alert_id).strip() != suggested_alert_id:
+                return _err("alert_target_mismatch", "追问目标与上一轮已确认的告警不一致。")
+            alert_id = suggested_alert_id
         verified_refs = []
         if evidence_refs:
             for ref_id in evidence_refs:

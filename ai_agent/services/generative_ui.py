@@ -847,6 +847,14 @@ class TurnEvidenceStore:
             }
             return ref_id
 
+    def latest_result(self, tool_name: str):
+        """仅查本轮已登记的工具结果，避免从模型回答推断查询对象。"""
+        with self._lock:
+            for entry in reversed(self._entries.values()):
+                if entry["tool_name"] == tool_name:
+                    return None if entry["is_error"] else deepcopy(entry["data"])
+        return None
+
     def get(self, ref_id: str) -> dict | None:
         if not isinstance(ref_id, str) or not ref_id.strip():
             return None

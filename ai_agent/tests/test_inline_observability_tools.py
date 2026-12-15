@@ -1114,13 +1114,16 @@ def test_timeline_stream_reads_only_current_authorized_alert(settings, monkeypat
     assert "告警持续时间 1m 20s" in rows[-1]["content"]
     assert "06:15:20　告警恢复" in rows[-1]["content"]
     assert frames[-2]["name"] == "monitor.report_suggestions"
-    monkeypatch.setattr(prompt_suggestions, "_call_model", lambda *args: pytest.fail("unexpected model"))
-    questions = prompt_suggestions.suggest_for_session(
-        interface, session_code="session", username="alice", agent_code="agent"
-    )
-    assert questions == frames[-2]["value"]["questions"]
+    questions = frames[-2]["value"]["questions"]
     assert len(questions) == 3
     assert ("查看告警 42 的指标趋势" in questions) == (case != "after_trend")
+    model = Mock(return_value='[{"intent":"trend","question":"恢复前指标有波动吗？"}]')
+    monkeypatch.setattr(prompt_suggestions, "_call_model", model)
+    result = prompt_suggestions.suggest_for_session(
+        interface, session_code="session", username="alice", agent_code="agent", bk_biz_id=7
+    )
+    assert result == ([] if case == "after_trend" else ["恢复前指标有波动吗？"])
+    assert ("trend" in model.call_args.args[2]["capabilities"]) == (case != "after_trend")
 
 
 def test_timeline_separates_events_from_recovery_and_merges_equal_times():

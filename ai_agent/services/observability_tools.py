@@ -775,6 +775,11 @@ class InlineObservabilitySession:
 
         schema = tool.input_schema
         properties = schema.get("properties") or {}
+        if self.followup_context.get("dynamic_alert"):
+            # 动态推荐只继承服务端确认的告警，不能让模型提供的参数替换查询目标。
+            fields = ("alert_id", "id") if tool_name == "get_alert_info" else ("alert_id",)
+            if any(key in values and values[key] != self.followup_context["alert_id"] for key in fields):
+                raise InlineObservabilityError("alert_target_mismatch", "追问目标与上一轮已确认的告警不一致。")
         for key in ("alert_id", "app_name", "trace_id", "span_id", "index_set_id"):
             if key in properties and key in self.followup_context:
                 values.setdefault(key, self.followup_context[key])

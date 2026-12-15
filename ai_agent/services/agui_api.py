@@ -8,7 +8,7 @@ from rest_framework.exceptions import NotFound
 
 from ai_agent.services.agui import ChatRun
 from ai_agent.services.agui_history import AguiSessionHistory
-from ai_agent.services.alert_questions import record_recent_question, short_question_template
+from ai_agent.services.alert_questions import record_recent_question
 from ai_agent.services.card_followup import resolve_followup, split_followup_input
 from ai_agent.services.generative_ui import hydrate_history_records
 
@@ -91,11 +91,16 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
         record_recent_question(recent_questions, record)
         if record.get("role") == "user":
             previous = None
+            # 动态推荐的问题没有固定句式。这里只保留相邻记录，是否属于本轮推荐由服务端校验。
+            text = record.get("content")
             if (
                 user
                 and last
                 and last.get("role") in ("assistant", "ai")
-                and short_question_template(record.get("content"))
+                and isinstance(text, str)
+                and 0 < len(text) <= 60
+                and "\n" not in text
+                and "\r" not in text
             ):
                 previous = (user, last)
             user = record

@@ -732,7 +732,7 @@ def test_direct_report_only_offers_timeline_from_verified_document(settings, mon
     from unittest.mock import Mock
 
     from ai_agent.services import observability_tools
-    from ai_agent.services.direct_diagnosis import diagnosis_events, report_suggestions
+    from ai_agent.services.direct_diagnosis import diagnosis_events, report_options
     from ai_agent.services.tool_presentation import build_generative_ui_tools
     from kernel_api.unified_mcp import permissions, registry
 
@@ -796,7 +796,8 @@ def test_direct_report_only_offers_timeline_from_verified_document(settings, mon
     fetch.assert_called_once_with(alert_id=alert_id, bk_biz_id=7, bk_username="alice")
     assert not collector.refs
     answer = done["content"]
-    questions = report_suggestions({"question": question, "answer": answer}, {})
+    options = report_options({"question": question, "answer": answer}, {})
+    questions = list(options.values()) if options is not None else None
     if status in ("timeout", 503):
         assert public_result["is_error"] and "alert_summary" not in public_result["result"]
         assert done["direct_answer"] and "暂时无法确认原因" in answer and "告警恢复" in answer
@@ -820,7 +821,7 @@ def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, m
     from unittest.mock import Mock
 
     from ai_agent.services import agui_api, hermes_executor, observability_tools, tool_presentation
-    from ai_agent.services.direct_diagnosis import REPORT_REPLY, report_suggestions
+    from ai_agent.services.direct_diagnosis import REPORT_REPLY, report_options
     from kernel_api.unified_mcp import permissions, registry
 
     if authorized:
@@ -895,7 +896,7 @@ def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, m
     )
     assert rows[-1]["content"] == REPORT_REPLY
     assert "合成异常" in "".join(item.get("delta", "") for item in frames)
-    questions = report_suggestions({"question": question, "answer": REPORT_REPLY}, rows[-1])
+    questions = list(report_options({"question": question, "answer": REPORT_REPLY}, rows[-1]).values())
     assert questions == ["查看告警 42 的时间线"]
     assert turn.attributes["bk.alert_analysis.answer_kind"] == "report"
     assert 0 <= turn.attributes["bk.alert_analysis.first_evidence_seconds"] <= first_text

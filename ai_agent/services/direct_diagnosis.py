@@ -59,9 +59,15 @@ def diagnosis_arguments(question):
     return None
 
 
-def report_suggestions(exchange, last_record, recent_questions=()):
+def report_options(exchange, last_record, recent_questions=()):
     extra = (last_record.get("property") or {}).get("extra") or {}
-    return direct_questions(
+    if "alert_queries" in extra and not diagnosis_arguments(exchange["question"]):
+        # 自然语言追问没有固定问法，目标由上一轮绑定校验，不能从模型答复恢复。
+        kinds = extra["alert_queries"]
+        if not isinstance(kinds, list):
+            return {}
+        return {kind: template for kind, template in _REPORT_QUERIES.items() if kind in kinds}
+    return _direct_options(
         exchange["question"],
         exchange["answer"],
         extra.get(GENERATIVE_UI_EXTRA_KEY) or [],
@@ -71,7 +77,13 @@ def report_suggestions(exchange, last_record, recent_questions=()):
 
 
 def direct_questions(question, answer, refs, recent_questions=(), *, alert_queries=None):
-    """实时与历史回复使用相同的告警 ID。不要向用户重复推荐刚看的内容。"""
+    """兼容直接消费流事件的客户端，主回答流不等待推荐模型。"""
+    options = _direct_options(question, answer, refs, recent_questions, alert_queries=alert_queries)
+    return None if options is None else list(options.values())[:3]
+
+
+def _direct_options(question, answer, refs, recent_questions, *, alert_queries):
+    """共享可查范围。保留所有可选方向供模型排序，旧版流事件仍使用带编号的问法。"""
     cards = {ref.get("card_type") for ref in refs if isinstance(ref, dict)}
     question = suggestion_question(question, answer)
     recent = {alert_question_key(item) for item in recent_questions}
@@ -82,9 +94,12 @@ def direct_questions(question, answer, refs, recent_questions=(), *, alert_queri
         if alert_queries is not None:
             # 仅复用服务端判定的查询类型，目标始终来自用户问题。旧记录继续按原协议识别。
             if not isinstance(alert_queries, list) or view != "report":
-                return []
-            choices = [template.format(alert_id) for kind, template in _REPORT_QUERIES.items() if kind in alert_queries]
-            return [item for item in choices if alert_question_key(item) not in recent][:3]
+                return {}
+            return {
+                kind: template.format(alert_id)
+                for kind, template in _REPORT_QUERIES.items()
+                if kind in alert_queries and alert_question_key(template.format(alert_id)) not in recent
+            }
         if (
             view == "report"
             and not cards
@@ -123,39 +138,41 @@ def direct_questions(question, answer, refs, recent_questions=(), *, alert_queri
     else:
         return None
 
-    target = f"告警 {alert_id}"
-    timeline = f"查看{target} 的时间线"
-    trend = f"查看{target} 的指标趋势"
-    logs = f"{target} 期间有哪些异常日志？"
-    affected = f"{target} 影响了哪些实例？"
-    changes = f"{target} 发生前后有哪些变更？"
     if view == "instances":
-        candidates = [timeline, trend, logs, changes]
+        candidates = ["timeline", "trend", "logs", "changes"]
     elif view in ("logs", "trace_match"):
-        candidates = [timeline, trend, affected, changes]
+        candidates = ["timeline", "trend", "instances", "changes"]
         if view == "logs" and "log_records" in cards and "个不同的 Trace ID" in answer:
-            candidates.insert(0, f"{target} 的错误日志能和 Trace 对上吗？")
+            candidates.insert(0, "trace_match")
     elif view == "trend":
-        candidates = [timeline, logs, affected, changes]
+        candidates = ["timeline", "logs", "instances", "changes"]
     elif view == "threshold":
-        candidates = [trend, timeline, logs, affected, changes]
+        candidates = ["trend", "timeline", "logs", "instances", "changes"]
     elif view == "timeline":
-        candidates = [trend, logs, affected, changes]
+        candidates = ["trend", "logs", "instances", "changes"]
     else:
-        candidates = [timeline, _evidence_question(cards, target), trend, logs, affected]
-    return [item for item in candidates if alert_question_key(item) not in recent][:3]
+        candidates = ["timeline", _evidence_kind(cards), "trend", "logs", "instances"]
+    templates = {
+        **_REPORT_QUERIES,
+        "changes": "告警 {} 发生前后有哪些变更？",
+        "log_samples": "哪些错误日志只在告警 {} 期间出现？",
+        "dimensions": "告警 {} 集中在哪些实例？其他实例同期表现如何？",
+        "verify": "如何验证告警 {} 的原因？",
+    }
+    options = {kind: templates[kind].format(alert_id) for kind in candidates}
+    return {kind: text for kind, text in options.items() if alert_question_key(text) not in recent}
 
 
-def _evidence_question(cards, target):
+def _evidence_kind(cards):
     if {"alert_trace", "alert_log"} <= cards:
-        return f"{target} 的错误日志能和 Trace 对上吗？"
+        return "trace_match"
     if "alert_trace" in cards:
-        return f"{target} 的错误 Span 有哪些共同点？"
+        return "trace_samples"
     if "alert_log" in cards:
-        return f"哪些错误日志只在{target} 期间出现？"
+        return "log_samples"
     if "alert_dimension" in cards:
-        return f"{target} 集中在哪些实例？其他实例同期表现如何？"
-    return f"如何验证{target} 的原因？"
+        return "dimensions"
+    return "verify"
 
 
 def _reply(receipt, component):

@@ -442,7 +442,11 @@ def create_chat_completion(
         raise ValueError("会话与用户历史不一致")
     collector = None
     genui_tools = []
+    plain_turn = False
+    suggested_alert_id = None
     if agui_history is not None and execute_kwargs.get("stream", False) and generative_ui_enabled():
+        from ai_agent.services.alert_followup import resolve_suggested_alert
+
         user_context = capture_user_context()
         collector = TurnPublicationCollector(
             session_code=session_code,
@@ -451,16 +455,17 @@ def create_chat_completion(
             turn_id=getattr(agui_history, "turn_id", ""),
             tenant_id=user_context.tenant_id if user_context else "",
         )
-        genui_tools = [*build_generative_ui_tools(collector), *build_component_tools(collector)]
+        plain_turn = not (switch_agent_by_scene or agui_history.followup_context or agui_history.has_input_context)
+        if plain_turn and user_context and user_context.username == username:
+            suggested_alert_id = resolve_suggested_alert(agui_history, collector)
+        genui_tools = [
+            *build_generative_ui_tools(collector, suggested_alert_id=suggested_alert_id),
+            *build_component_tools(collector),
+        ]
 
     # prepare_history 已校验归属、轮次及最新用户消息。仅普通会话的固定问法可跳过模型装配。
     direct_events = None
-    if (
-        collector is not None
-        and not switch_agent_by_scene
-        and not agui_history.followup_context
-        and not agui_history.has_input_context
-    ):
+    if plain_turn and not suggested_alert_id:
         from ai_agent.services.alert_followup import resolve_short_question
         from ai_agent.services.alert_instances import instance_alert_id
         from ai_agent.services.alert_log_query import log_alert_id, trace_log_alert_id
@@ -555,6 +560,9 @@ def create_chat_completion(
             else TurnEvidenceStore(session_code=session_code, username=username, bk_biz_id=bk_biz_id)
         )
         followup = getattr(agui_history, "followup_context", None)
+        if suggested_alert_id:
+            agui_history.suggested_alert_id = suggested_alert_id
+            followup = {"dynamic_alert": True, "alert_id": suggested_alert_id}
         # 复杂原图回到模型时仍需完整的工具上下文。
         inline_obs_tools = []
         if getattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True) and bk_biz_id is not None:
@@ -569,7 +577,12 @@ def create_chat_completion(
             mounted_tool_names=[tool.name for tool in extra_tools],
             include_generative_ui=bool(genui_tools),
         )
-        if followup:
+        if suggested_alert_id:
+            extra_system_prompt += (
+                f"\n\n本轮是上一条告警的推荐追问，目标限定为 alert_id={suggested_alert_id}。"
+                "保留用户问题中的分析要求，先用 get_alert_info 重新鉴权核对告警，再用只读工具取证。不得改用其他告警，不得复用历史权限。"
+            )
+        elif followup:
             if followup.get("dimensions") and "execute_tool" in {tool.name for tool in inline_obs_tools}:
                 extra_system_prompt += (
                     "\n异常维度卡片的告警清单追问：直接查看 list_alerts 的参数，用选中维度和原时间窗查询。"
