@@ -11,7 +11,7 @@ from django.conf import settings
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from rest_framework.exceptions import PermissionDenied
 
-from ai_agent.services.alert_timeline import alert_timeline
+from ai_agent.services.alert_timeline import alert_event_times, alert_timeline
 from ai_agent.services.generative_ui import normalize_bk_biz_id
 
 logger = logging.getLogger("ai_whale")
@@ -1202,17 +1202,17 @@ def _report_completion(raw: dict) -> tuple[str, datetime] | None:
     return label or "独立分析", completed
 
 
-def _report_note(completion: tuple[str, datetime], doc) -> str:
+def _report_note(completion: tuple[str, datetime], data: dict) -> str:
     label, completed = completion
     note = f"{label}报告完成于北京时间 {completed:%Y-%m-%d %H:%M:%S}。"
     # 完成时间不是证据截止时间，只提示可核实的后续变化。
-    start, end, latest = (getattr(doc, key, None) for key in ("begin_time", "end_time", "latest_time"))
+    start, end, _, latest = alert_event_times(data)
     completed_at = completed.timestamp()
-    if type(start) is not int or not 0 < start <= completed_at:
+    if not start or start > completed_at:
         return note
-    if getattr(doc, "status", None) == "RECOVERED" and type(end) is int and completed_at < end < 10**11:
+    if data["status"] == "RECOVERED" and end and completed_at < end:
         return note + "报告完成后，监控记录到告警恢复。"
-    if type(latest) is int and completed_at < latest < 10**11:
+    if latest and completed_at < latest:
         return note + "报告完成后，监控还记录到新的告警事件。"
     return note
 
@@ -1376,9 +1376,15 @@ def load_and_project_alert_diagnosis(
     if standalone["status"] in {"permission_denied", "alert_analysis_subject_mismatch"}:
         return standalone
 
+    timeline_data = {
+        "id": clean_alert_id,
+        "bk_biz_id": alert_biz,
+        "status": getattr(alert_doc, "status_detail", alert_summary["status"]),
+        **{key: getattr(alert_doc, key, None) for key in _TIMELINE_FIELDS},
+    }
     completion = standalone.pop("_completion", None)
     if standalone["status"] == "ready" and completion:
-        alert_summary["report_note"] = _report_note(completion, alert_doc)
+        alert_summary["report_note"] = _report_note(completion, timeline_data)
 
     # Only the verified document supplies timestamps. Missing analysis never triggers a new task.
     if (
@@ -1394,13 +1400,8 @@ def load_and_project_alert_diagnosis(
             )
         )
     ):
-        data = {
-            "id": clean_alert_id,
-            "bk_biz_id": alert_biz,
-            "status": getattr(alert_doc, "status_detail", alert_summary["status"]),
-            **{key: getattr(alert_doc, key, None) for key in _TIMELINE_FIELDS},
-        }
-        if timeline := alert_timeline(data, alert_id=clean_alert_id, bk_biz_id=req_biz):
+        if timeline := alert_timeline(timeline_data, alert_id=clean_alert_id, bk_biz_id=req_biz):
+            alert_summary["status"] = timeline_data["status"]
             alert_summary["timeline"] = timeline
             if note := _trigger_note(alert_summary["severity"], getattr(event, "target_type", None)):
                 alert_summary["trigger_note"] = note

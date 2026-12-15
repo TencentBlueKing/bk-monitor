@@ -15,7 +15,7 @@ from ai_agent.services.alert_instances import InstanceQuery, instance_alert_id
 from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id, trace_log_alert_id
 from ai_agent.services.alert_metric_query import graph_unit, threshold_alert_id, threshold_comparison, trend_alert_id
 from ai_agent.services.alert_questions import alert_question_key, suggestion_question
-from ai_agent.services.alert_timeline import alert_timeline, timeline_alert_id
+from ai_agent.services.alert_timeline import alert_status, alert_timeline, timeline_alert_id
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, GENERATIVE_UI_PUBLICATION_MARKER
 
 logger = logging.getLogger("ai_whale")
@@ -238,9 +238,16 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
                 facts, queries, outcome = yield from _supplement(summary, collector, observations(deadline=deadline))
             else:
                 outcome = "timeout"
-        answer = f"{note}{_TIMELINE_INTRO}{timeline}"
-        if facts or summary.get("trigger_note"):
+        if outcome == "changed":
+            # 两次读取不能混用，旧的触发对象和时间线都不代表补查时的状态。
+            if facts:
+                answer = f"{note}补查时告警状态或时间范围已变化，以下是最新时间线。\n\n{facts}"
+            else:
+                answer = f"{note}补查未能核实最新状态，以下是首次读取的时间线。\n\n{timeline}"
+        elif facts or summary.get("trigger_note"):
             answer = "\n\n".join(filter(None, (facts, note + summary.get("trigger_note", ""), timeline)))
+        else:
+            answer = f"{note}{_TIMELINE_INTRO}{timeline}"
         failed = False
         kind = "metric" if outcome == "verified" else "timeline_only"
         if span is not None:
@@ -313,8 +320,10 @@ def _supplement(summary, collector, tools):
     if not alert:
         return _supplement_failure(result)
     # 两次读取期间可能发生恢复或重开，不能把另一时间窗的曲线拼到先前的时间线上。
-    if any(alert.get(key) != summary.get(key) for key in ("begin_time", "end_time", "status")):
-        return "", [], "changed"
+    if alert_status(alert) != summary.get("status") or any(
+        alert.get(key) != summary.get(key) for key in ("begin_time", "end_time")
+    ):
+        return alert_timeline(alert, alert_id=alert_id, bk_biz_id=biz), [], "changed"
     try:
         scope = AlertLogScope.from_alert(alert, alert_id, biz)
         instance = InstanceQuery.from_alert(alert, alert_id, biz) if scope else None

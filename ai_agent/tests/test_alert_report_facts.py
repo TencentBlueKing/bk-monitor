@@ -65,6 +65,35 @@ def test_auto_report_only_mentions_verified_later_events(lookup, latest, newer):
     assert "恢复" not in note
 
 
+@pytest.mark.parametrize("status", ["RECOVERED", "CLOSED"])
+@pytest.mark.parametrize("end", [None, False, 0, 1699999999, 1700000050, 1700000060000])
+def test_ended_alert_requires_valid_end_covering_latest_event(lookup, status, end):
+    doc, _, load = lookup
+    doc.status, doc.end_time, doc.latest_time = status, end, 1700000061
+    assert load()["alert_summary"]["report_note"] == "手动分析报告完成于北京时间 2023-11-15 06:14:20。"
+
+
+@pytest.mark.parametrize("latest, newer", [(1700000120, True), (1700000121, False)])
+def test_closed_alert_includes_event_at_but_not_after_end(lookup, latest, newer):
+    doc, _, load = lookup
+    doc.status, doc.latest_time = "CLOSED", latest
+    assert ("新的告警事件" in load()["alert_summary"]["report_note"]) == newer
+
+
+def test_report_does_not_use_latest_before_first_anomaly(lookup):
+    doc, _, load = lookup
+    doc.status, doc.first_anomaly_time, doc.latest_time = "ABNORMAL", 1700000100, 1700000061
+    assert "新的告警事件" not in load()["alert_summary"]["report_note"]
+
+
+def test_missing_report_preserves_recovering_status_for_supplement(lookup):
+    doc, raw, load = lookup
+    doc.status, doc.status_detail = "ABNORMAL", "RECOVERING"
+    raw["status"] = "running"
+    summary = load()["alert_summary"]
+    assert summary["status"] == "RECOVERING" and "恢复中" in summary["timeline"]
+
+
 @pytest.mark.parametrize(
     "extra",
     [

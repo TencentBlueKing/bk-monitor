@@ -11,6 +11,7 @@ import pytest
 
 from ai_agent.services import agui_api, hermes_executor, prompt_suggestions, tool_presentation
 from ai_agent.services import observability_tools as obs
+from ai_agent.services.agent_trace import trace_footer
 from ai_agent.services.alert_diagnosis_cards import project_alert_analysis_result
 from ai_agent.tests.test_alert_instances import _service
 from ai_agent.tests.test_generative_ui import _fake_api, _install_fake_hermes
@@ -33,6 +34,11 @@ def spans(monkeypatch):
     [
         ("missing", "verified"),
         ("changed", "changed"),
+        ("recovered", "changed"),
+        ("reopened", "changed"),
+        ("recovering", "changed"),
+        ("other_biz", "changed"),
+        ("other_alert", "changed"),
         ("denied", "unauthorized"),
         ("detail_denied", "unauthorized"),
         ("partial", "incomplete"),
@@ -94,6 +100,16 @@ def test_report_first_answer(settings, monkeypatch, spans, case, expected):
     result = {"status": "analysis_task_missing", "alert_summary": summary}
     if case == "changed":
         alert["end_time"] += 60
+    if case in ("recovered", "recovering"):
+        summary.update(status="ABNORMAL", end_time=0, timeline="告警 42 未恢复。")
+    if case == "recovering":
+        alert.update(status="ABNORMAL", end_time=0, extra_info={"is_recovering": True})
+    if case in ("reopened", "other_biz", "other_alert"):
+        alert.update(status="ABNORMAL", end_time=0)
+        if case == "other_biz":
+            alert["bk_biz_id"] = 8
+        if case == "other_alert":
+            alert["id"] = "43"
     if case == "unsupported":
         alert["hide_graph"] = True
     if case == "running":
@@ -169,7 +185,26 @@ def test_report_first_answer(settings, monkeypatch, spans, case, expected):
     if case == "timeout":
         assert "补查监控数据超时" in answer
     assert ("报告已更新" in answer) == (case == "ready")
-    assert ("告警对象为服务" in answer and "已恢复" in answer) == (case != "ready")
+    if expected == "changed":
+        streamed = "".join(f["delta"] for f in frames if f["type"] == "TEXT_MESSAGE_CONTENT")
+        assert streamed == f"{answer}\n\n{trace_footer(history.agent_trace_id)}"
+        assert "告警对象为服务" not in answer
+        if case in ("other_biz", "other_alert"):
+            assert "首次读取" in answer and "告警 42 已恢复。" in answer
+            assert "未恢复" not in answer and "最新时间线" not in answer and "告警 43" not in answer
+        else:
+            assert "已变化" in answer and "最新时间线" in answer
+            assert summary["timeline"] not in answer
+            if case == "changed":
+                assert "06:15:20　告警恢复" in answer
+            if case == "recovered":
+                assert "告警 42 已恢复" in answer and "06:14:20　告警恢复" in answer and "未恢复" not in answer
+            if case == "reopened":
+                assert "告警 42 未恢复" in answer and "已恢复" not in answer
+            if case == "recovering":
+                assert "告警 42 恢复中" in answer and "未恢复" not in answer
+    else:
+        assert ("告警对象为服务" in answer and "已恢复" in answer) == (case != "ready")
 
     queries = {
         "verified": ["trend", "instances", "logs"],
@@ -187,7 +222,7 @@ def test_report_first_answer(settings, monkeypatch, spans, case, expected):
         == questions
     )
     lookup.assert_called_once()
-    expected_reads = ["get_alert_info"] if case in ("changed", "detail_denied", "unsupported") else []
+    expected_reads = ["get_alert_info"] if expected == "changed" or case in ("detail_denied", "unsupported") else []
     read_graph = case in ("missing", "partial", "conflict", "ambiguous", "empty", "running")
     if read_graph or case == "denied":
         expected_reads = ["get_alert_info", "execute_range_query"]
