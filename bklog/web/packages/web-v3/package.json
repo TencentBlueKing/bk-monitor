@@ -35,7 +35,7 @@
     "@blueking/bk-user-display-name": "1.0.3-beta.5",
     "@blueking/bk-user-selector": "0.0.38-beta.5",
     "@blueking/bkui-library": "0.0.0-beta.5",
-    "@blueking/date-picker-js": "0.0.3",
+    "@blueking/date-picker-js": "0.0.4",
     "@blueking/ip-selector-vue3": "0.0.14",
     "@blueking/log-web": "0.0.19",
     "@blueking/login-modal": "1.0.1",
