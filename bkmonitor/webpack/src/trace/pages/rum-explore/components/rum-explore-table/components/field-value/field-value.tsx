@@ -99,7 +99,13 @@ export default defineComponent({
      * @returns 当前展示位置的文本节点
      */
     const renderText = () =>
-      renderCellText(text, placement, this.ellipsisMode, rule.itemTextClass, getTooltip ? undefined : tools);
+      renderCellText(
+        text,
+        placement,
+        this.ellipsisMode,
+        [rule.itemTextClass, modeRule?.itemTextClass].filter(Boolean).join(' ') || undefined,
+        getTooltip ? undefined : tools
+      );
 
     if (modeRule?.drillDown) {
       return (
@@ -145,6 +151,7 @@ export default defineComponent({
           badgeStyle?.className,
           icon && 'rum-icon-text',
           getRatingClass(field, value),
+          rule.valueClass?.(this.context),
           canOpenDetail && 'rum-field-detail-trigger',
         ]}
         action={canOpenDetail ? this.handleOpenDetail : undefined}
