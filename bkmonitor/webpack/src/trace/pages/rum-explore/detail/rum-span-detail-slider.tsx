@@ -682,7 +682,9 @@ export default defineComponent({
               v-bk-tooltips={{ content: t('复制') }}
               onClick={() => copyText(JSON.stringify(originData.value, null, 2))}
             />
-            <VueJsonPretty data={originData.value} />
+            <div class='origin-json-scroll'>
+              <VueJsonPretty data={originData.value} />
+            </div>
           </div>
         );
       }

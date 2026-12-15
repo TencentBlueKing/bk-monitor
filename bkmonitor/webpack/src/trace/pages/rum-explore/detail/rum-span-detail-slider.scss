@@ -113,11 +113,15 @@
   /* 原始数据视图：整体替换常规详情区，沿用 Tracing 的深色 JSON 样式 */
   .rum-detail-origin-json {
     position: relative;
+    display: flex;
     flex: 1;
-    overflow: auto;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
     color: #c4c6cc;
     background: #313238;
 
+    /* 复制按钮固定在外层右上角，不随 JSON 内容滚动 */
     .origin-json-copy {
       position: absolute;
       top: 8px;
@@ -130,6 +134,12 @@
       &:hover {
         color: #3a84ff;
       }
+    }
+
+    .origin-json-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
     }
 
     .vjs-tree {
