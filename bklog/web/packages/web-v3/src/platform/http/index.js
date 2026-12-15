@@ -62,29 +62,36 @@ export const axiosInstance = axios.create({
   baseURL,
 });
 
+function getRequestContext() {
+  const store = useApplicationStore();
+  const isRetrievePage = /^#\/retrieve(?:\/|\?|$)/.test(window.location.hash);
+  return {
+    spaceUid: store.spaceUid,
+    timezone: isRetrievePage ? store.indexItem?.timezone : store.userMeta?.time_zone,
+  };
+}
+
 /**
  * request interceptor
  */
 axiosInstance.interceptors.request.use(
   config => {
+    const context = config.fromCache && config.cacheContext ? config.cacheContext : getRequestContext();
     const isRelativeUrl = !/^(https?:)?\/\//.test(config.url || '');
     if (isRelativeUrl && !config.headers['X-Bk-Language-Code']) {
-      config.headers['X-Bk-Language-Code'] = i18n.getLocale();
+      config.headers['X-Bk-Language-Code'] = context.locale ?? i18n.getLocale();
     }
     // 平台级索引集的所有检索子接口都需要请求空间，统一通过 header 传递
-    if (useApplicationStore().spaceUid) {
-      config.headers['X-Bk-Space-Uid'] = useApplicationStore().spaceUid;
+    if (context.spaceUid) {
+      config.headers['X-Bk-Space-Uid'] = context.spaceUid;
     }
     // if (window.__IS_MONITOR_COMPONENT__) {
     // 监控上层并没有使用 OT 这里直接自己生成traceparent id
     const traceparent = `00-${random(32, 'abcdef0123456789')}-${random(16, 'abcdef0123456789')}-01`;
     config.headers.Traceparent = traceparent;
     // }
-    // 检索模块使用时间选择器设置的时区，其它模块使用用户个人设置的时区
-    const isRetrievePage = /^#\/retrieve(?:\/|\?|$)/.test(window.location.hash);
-    const timezone = isRetrievePage ? useApplicationStore().indexItem?.timezone : useApplicationStore().userMeta?.time_zone;
-    if (timezone) {
-      config.headers['X-BKLOG-TIMEZONE'] = timezone;
+    if (context.timezone) {
+      config.headers['X-BKLOG-TIMEZONE'] = context.timezone;
     }
     return config;
   },
@@ -184,6 +191,30 @@ function getRequest(method) {
   return (url, data, config) => getPromise(method, url, data, config);
 }
 
+// 每个 requestId 仍只保留最近一份缓存，按 ID 清理的契约不变。请求参数不进入队列或诊断 ID。
+const cacheScopes = new WeakMap();
+function getCacheScope(method, url, data, config) {
+  // 私有取消、请求头和自定义传输不能与其他调用方共享。
+  if (config.signal || config.cancelToken || config.headers || config.auth || data?.ext) return;
+  const { bkBizId, userMeta } = useApplicationStore();
+  try {
+    return JSON.stringify([
+      method, url, bkBizId, userMeta?.bk_tenant_id, window.space_uid, window.bk_biz_id,
+      data, { ...config, clearCache: false },
+    ], (_, value) => {
+      if (typeof value === 'function' || typeof value === 'symbol' ||
+        (typeof value === 'number' && !Number.isFinite(value)) ||
+        (value && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype)) {
+        throw new TypeError('Unsupported cache value');
+      }
+      return value;
+    });
+  } catch {
+    // 非普通参数（如 FormData、循环引用）无法可靠比较，仍按正常请求发送。
+    return undefined;
+  }
+}
+
 /**
  * 实际发起 http 请求的函数，根据配置调用缓存的 promise 或者发起新的请求
  *
@@ -197,11 +228,14 @@ function getRequest(method) {
 function getPromise(method, url, data, userConfig = {}) {
   const config = initConfig(method, url, userConfig);
   const { requestId, fromCache } = config;
+  // Axios 拦截器在微任务中执行，必须使用与缓存判定相同的空间、时区和语言。
+  if (fromCache) config.cacheContext = { ...getRequestContext(), locale: i18n.getLocale() };
+  const scope = fromCache && getCacheScope(method, url, data, config);
   if (config.clearCache) {
     http.cache.delete(requestId);
-  } else if (fromCache) {
+  } else if (scope) {
     const cached = http.cache.get(requestId);
-    if (cached) return cached;
+    if (cached && cacheScopes.get(cached) === scope) return cached;
   }
 
   // 默认 ID 只是服务操作名，不代表同一组参数或同一个调用方。
@@ -242,7 +276,10 @@ function getPromise(method, url, data, userConfig = {}) {
     },
   };
   http.queue.set(request);
-  if (fromCache) http.cache.set(requestId, promise);
+  if (scope) {
+    cacheScopes.set(promise, scope);
+    http.cache.set(requestId, promise);
+  }
 
   // Axios 拦截器拿到的是配置副本，且组合服务会触发多次；只在外层 Promise 结束时收尾。
   const finish = () => {

@@ -312,6 +312,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       });
       setTimeout(() => {
         store.requestIndexSetFieldInfo().then(resp => {
+          if (resp?.ignored) return;
           if (resp?.data?.fields?.length) {
             store.requestIndexSetQuery();
             RetrieveHelper.fire(RetrieveEvent.TREND_GRAPH_SEARCH);

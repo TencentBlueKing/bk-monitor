@@ -346,6 +346,7 @@ export default defineComponent({
 
         // 场景化检索模式下，先请求字段列表数据，再执行查询
         store.requestIndexSetFieldInfo().then((resp: any) => {
+          if (resp?.ignored) return;
           if (resp?.data?.fields?.length) {
             store.requestIndexSetQuery();
             RetrieveHelper.fire(RetrieveEvent.SEARCH_VALUE_CHANGE);

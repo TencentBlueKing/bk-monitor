@@ -381,7 +381,8 @@ export const useFavorite = () => {
       cached_count: 0,
     });
 
-    store.requestIndexSetFieldInfo().then(() => {
+    store.requestIndexSetFieldInfo().then(resp => {
+      if (resp?.ignored) return;
       RetrieveHelper.setFavoriteActive({ ...activeFavorite.value, search_mode: searchMode });
       store.requestIndexSetQuery();
     });

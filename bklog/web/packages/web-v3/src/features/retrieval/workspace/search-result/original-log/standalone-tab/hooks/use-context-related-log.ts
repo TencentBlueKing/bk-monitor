@@ -13,6 +13,8 @@ import {
   resolveRelatedLogTargetRow,
 } from './resolve-related-log-target-row';
 
+let contextInstance = 0;
+
 export const useContextRelatedLog = (options: {
   indexSetId: Ref<number>;
   targetRow: Ref<Record<string, any>>;
@@ -29,7 +31,7 @@ export const useContextRelatedLog = (options: {
   let scrollTimer: ReturnType<typeof setTimeout> | undefined;
   let bindScrollTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const contentLogRequestId = 'retrieve_getContentLog_contextStandaloneTab';
+  const contentLogRequestId = `retrieve_getContentLog_contextStandaloneTab_${++contextInstance}`;
 
   const buildBaseData = (direction?: 'top' | 'down') => {
     const params = flattenLogParams(options.targetRow.value);

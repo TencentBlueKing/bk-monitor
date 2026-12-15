@@ -56,7 +56,7 @@ import { computed } from 'vue';
     if (!(store.isSceneMode && store.isSceneFilterEmpty)) {
       // 检索条件有变更时先加载字段信息
       if (store.indexItem.isSceneFilterChanged) {
-        await store.requestIndexSetFieldInfo();
+        if ((await store.requestIndexSetFieldInfo())?.ignored) return;
       }
       store.requestIndexSetQuery();
       RetrieveHelper.fire(RetrieveEvent.SEARCH_TIME_ZONE_CHANGE, timezone);
@@ -71,7 +71,7 @@ import { computed } from 'vue';
     setRouteParams();
     // 场景化检索模式下条件为空时跳过检索请求
     if (!(store.isSceneMode && store.isSceneFilterEmpty)) {
-      await store.requestIndexSetFieldInfo();
+      if ((await store.requestIndexSetFieldInfo())?.ignored) return;
       store.requestIndexSetQuery();
     }
     RetrieveHelper.fire(RetrieveEvent.SEARCH_TIME_CHANGE, val);
