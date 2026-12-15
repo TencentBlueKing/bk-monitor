@@ -1,16 +1,20 @@
 import json
+from importlib import import_module
 from unittest.mock import Mock, patch
 
 import jwt
+import requests
 from cryptography.hazmat.primitives.asymmetric import rsa
 from django.apps import apps
+from django.db.migrations.state import ProjectState
+from django.dispatch import Signal
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from apps.log_measure.apps import repair_monitor_configs
 from apps.log_measure.constants import DATA_NAMES
 from apps.middleware.apigw import ApiGatewayJWTProvider, JWTTokenInvalid
 from bk_monitor.api.client import Client
-from bk_monitor.exceptions import MonitorReportResultException
+from bk_monitor.exceptions import MonitorReportRequestException, MonitorReportResultException
 from bk_monitor.handler.monitor import CustomReporter
 from bk_monitor.models import MonitorReportConfig
 
@@ -55,11 +59,25 @@ class MonitorGatewayTest(SimpleTestCase):
                         headers = send.call_args.kwargs["headers"]
                         self.assertEqual(json.loads(headers["X-Bkapi-Authorization"])["bk_username"], "operator")
                         if disabled:
+                            self.assertEqual(send.call_args.kwargs["timeout"], (5, 60))
                             self.assertEqual(url, f"https://bk-monitor.example.test/prod/app/{gateway}/")
                             self.assertEqual(headers["X-Bk-Tenant-Id"], "tenant-a")
                         else:
+                            self.assertIsNone(send.call_args.kwargs["timeout"])
                             self.assertEqual(url, f"https://legacy.example.test/{legacy}/")
                             self.assertNotIn("X-Bk-Tenant-Id", headers)
+
+    def test_gateway_read_timeout_aborts_repair_before_creating_data_source(self):
+        row = MonitorReportConfig(data_name="metric", bk_biz_id=1)
+        with (
+            patch.object(MonitorReportConfig.objects, "get", return_value=row),
+            patch("requests.get", side_effect=requests.ReadTimeout) as get,
+            patch("requests.post") as post,
+            self.assertRaises(MonitorReportRequestException),
+        ):
+            CustomReporter(self.client_api, 1, "app").migrate(DATA_NAMES[:1], sync_enabled=False)
+        self.assertEqual(get.call_args.kwargs["timeout"], (5, 60))
+        post.assert_not_called()
 
     def test_report_keeps_proxy(self):
         with patch("bk_monitor.api.client.http_post", autospec=True, return_value={"result": True}) as send:
@@ -123,6 +141,35 @@ class MonitorGatewayTest(SimpleTestCase):
 
 @override_settings(ESB_DISABLED=True)
 class ReportRepairTest(SimpleTestCase):
+    @override_settings(DEBUG=True)
+    @patch("apps.log_measure.apps.FeatureToggleObject.switch")
+    def test_flush_signal_without_migration_state_is_ignored(self, switch):
+        measure = apps.get_app_config("log_measure")
+        with patch("apps.log_measure.apps.post_migrate", new_callable=Signal) as signal:
+            measure.ready()
+            with patch("sys.argv", ["manage.py", "flush"]):
+                responses = signal.send(
+                    sender=measure, app_config=measure, using="default", interactive=False, verbosity=0
+                )
+            self.assertEqual(responses, [(repair_monitor_configs, None)])
+        switch.assert_not_called()
+
+    @patch("sys.argv", ["manage.py", "migrate", "bk_monitor", "0001"])
+    @patch("apps.log_measure.apps.FeatureToggleObject.switch", return_value=True)
+    def test_initial_schema_skips_repair_until_report_type_exists(self, switch):
+        initial = import_module("bk_monitor.migrations.0001_initial").Migration("0001_initial", "bk_monitor")
+        state = initial.mutate_state(ProjectState())
+        config = state.apps.get_model("bk_monitor", "MonitorReportConfig")
+        with patch.object(config.objects, "filter") as query:
+            repair_monitor_configs(None, "default", state.apps, plan=[(initial, False)])
+            query.assert_not_called()
+
+    @patch("sys.argv", ["manage.py", "migrate"])
+    @patch("apps.log_measure.apps.FeatureToggleObject.switch", return_value=True)
+    def test_rollback_skips_repair_even_with_current_schema(self, switch):
+        repair_monitor_configs(None, "default", apps, plan=[(Mock(), True)])
+        switch.assert_not_called()
+
     @patch("sys.argv", ["manage.py", "migrate"])
     @patch("apps.log_measure.apps.FeatureToggleObject.switch", return_value=True)
     @patch("apps.log_measure.constants.BK_MONITOR_CLIENT", new_callable=Mock)

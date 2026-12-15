@@ -15,6 +15,8 @@ logger = logging.getLogger("bk_monitor")
 class Client:
     """api请求client"""
 
+    GATEWAY_TIMEOUT = (5, 60)  # 连接、读取超时（秒）
+
     # 网关资源与旧组件的路径不同，新增接口必须显式指定对应关系。
     GATEWAY_PATHS = {
         "metadata_get_data_id/": "metadata/get_data_id/",
@@ -55,6 +57,8 @@ class Client:
             host = settings.BK_API_URL_TMPL.format(api_name="bk-monitor").rstrip("/") + "/prod/app/"
             path = self.GATEWAY_PATHS[path]
             headers["X-Bk-Tenant-Id"] = get_request_tenant_id()
+            if timeout is None:
+                timeout = self.GATEWAY_TIMEOUT
         return self._call_api(http_func, host, path, data, headers, timeout=timeout)
 
     def _call_api(self, http_func, host, path, data, headers, timeout=None):

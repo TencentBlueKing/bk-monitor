@@ -32,19 +32,27 @@ from apps.utils.log import logger
 from apps.utils.prometheus import REGISTRY
 
 
-def repair_monitor_configs(sender, using, apps, **kwargs):
+def repair_monitor_configs(sender, using, apps=None, plan=(), **kwargs):
     """旧迁移会吞掉初始化错误。每次部署补齐缺项，网关异常交给 migrate 报错并允许重试。"""
     if not settings.ESB_DISABLED or using != "default" or "migrate" not in sys.argv:
+        return
+    # flush 也会发出 post_migrate，但没有迁移状态。回退时不应重新创建上报配置。
+    if apps is None or any(backwards for _, backwards in plan):
         return
     if not FeatureToggleObject.switch("monitor_report"):
         return
 
     from apps.log_measure.constants import BK_MONITOR_CLIENT, DATA_NAMES
+    from bk_monitor.models import MonitorReportConfig
 
     try:
         config = apps.get_model("bk_monitor", "MonitorReportConfig")
     except LookupError:
         # 单独迁移其他应用或回退到建表之前。
+        return
+    # 补偿逻辑用当前模型读写，部分迁移的历史表可能还缺列（如 0001 缺 custom_report_type）。
+    columns = {field.column for field in config._meta.concrete_fields}
+    if any(field.column not in columns for field in MonitorReportConfig._meta.concrete_fields):
         return
     names = [item["name"] for item in DATA_NAMES]
     rows = config.objects.filter(data_name__in=names)
