@@ -561,6 +561,39 @@
   white-space: pre-wrap;
 }
 
+// 部署详情与一键检测的输出区固定为深色，标题栏仍跟随应用主题。
+.bklog-collection-console {
+  box-sizing: border-box;
+  min-height: 100%;
+  padding: var(--bklog-space-24);
+  font-family: Menlo, Monaco, Consolas, monospace;
+  font-size: var(--bklog-font-special);
+  line-height: var(--bklog-line-height-action);
+  color: var(--td-gray-color-2);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  background-color: var(--td-gray-color-14);
+
+  pre,
+  code {
+    margin: 0;
+    font: inherit;
+    color: inherit;
+    white-space: inherit;
+    background: transparent;
+  }
+
+  a {
+    color: var(--bk-color-brand-04);
+    text-decoration: underline;
+    text-underline-offset: var(--bklog-space-2);
+
+    &:hover {
+      color: var(--bk-color-brand-06);
+    }
+  }
+}
+
 .quick-create-subscription-slider .footer-bar {
   display: flex;
   flex-wrap: wrap;
