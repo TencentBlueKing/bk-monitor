@@ -21,6 +21,7 @@ from alarm_backends.service.alert.enricher.rule_assign import AssignInfoEnricher
 from alarm_backends.service.alert.manager.checker.upgrade import UpgradeChecker
 from alarm_backends.service.fta_action.tasks.alert_assign import AlertAssigneeManager, BackendAssignMatchManager
 from bkmonitor.action.alert_assign import AlertAssignMatchManager
+from bkmonitor.documents import AlertDocument
 from bkmonitor.models import AlertAssignGroup, AlertAssignRule
 from bkmonitor.utils.cache import InstanceCache
 from bkmonitor.utils.local import local
@@ -194,7 +195,8 @@ def test_new_alert_freezes_suppressed_config_without_adding_it_to_runtime_snapsh
     assert stored["extra_info"]["custom"] == "kept"
     assert stored["extra_info"]["dispatch_evaluation"]["status"] == "matched"
     assert record["history_complete"] is True
-    assert record["dispatch_result"] == {"ai_analysis": None, "noise": False, "noise_scopes": ["dispatch", "ai"]}
+    # 无方向的存量噪声规则仍需让只认 noise 的执行端停发。新端只按方向处理。
+    assert record["dispatch_result"] == {"ai_analysis": None, "noise": True, "noise_scopes": ["dispatch", "ai"]}
     assert not alarm.is_dispatch_noise and alarm.is_dispatch_suppressed
     assert {item["key"] for item in stored["assign_tags"]} == {"is_ai_suppressed", "is_dispatch_suppressed"}
     assert set(record["rule_snaps"]) == {"1", "2"}
@@ -636,6 +638,42 @@ def test_only_notice_evaluates_ai_without_assigning_notice_or_changing_attribute
     assert result["dispatch_result"]["ai_analysis"] == chat
     assert result["severity"] == 0 and not result["notice_appointees"]
     assert result["matched_rules"][0]["suppressed_actions"] == {"notice": "strategy_only_notice"}
+
+
+@pytest.mark.parametrize("receiver", ["notice", "empty"])
+def test_followup_keeps_first_tier_attributes_when_only_ai_is_suppressed(monkeypatch, receiver):
+    high = {"key": "team", "value": "high"}
+    low = {"key": "team", "value": "low"}
+    tiers = [
+        [rule(1, 100, action("noise", noise_scopes=["ai"]), alert_severity=1, additional_tags=[high])],
+        [
+            rule(
+                2,
+                90,
+                actions=[action("notice")] if receiver == "notice" else [],
+                user_groups=[8],
+                alert_severity=3,
+                additional_tags=[low],
+            )
+        ],
+    ]
+    cache_rules(monkeypatch, tiers)
+    monkeypatch.setattr("alarm_backends.service.fta_action.tasks.alert_assign.get_backend_cmdb_attrs", lambda _: {})
+    doc = AlertDocument(
+        id="alert", alert_name="test", severity=3, event={"bk_biz_id": 2, "tags": [], "metric": []}, extra_info={}
+    )
+    first = BackendAssignMatchManager(doc, cmdb_attrs={}, record_history=True)
+    first.run_match()
+    assert doc.severity == 1 and doc.to_dict()["assign_tags"] == [high]
+    assert first.matched_rule_info["dispatch_result"]["noise_scopes"] == ["ai"]
+    doc.extra_info["matched_rule_info"] = first.matched_rule_info
+
+    # 后续通知沿用建档属性；低层普通通知仍能生效，低层空动作不能抢占默认通知。
+    monkeypatch.setattr(AlertAssigneeManager, "get_notice_appointees_object", lambda _: None)
+    followup = AlertAssigneeManager(doc, assign_mode=[AssignMode.BY_RULE, AssignMode.ONLY_NOTICE])
+    assert doc.severity == 1 and doc.to_dict()["assign_tags"] == [high]
+    assert followup.overrides_notice is (receiver == "notice")
+    assert followup.match_manager.get_notice_user_groups() == ({8} if receiver == "notice" else set())
 
 
 def test_followup_cannot_reverse_frozen_ai_decision_or_add_ai_tag(monkeypatch):

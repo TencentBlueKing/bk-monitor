@@ -264,7 +264,8 @@ class AlertDocument(BaseDocument):
     @property
     def is_dispatch_noise(self) -> bool:
         match = getattr(self.extra_info, "matched_rule_info", None)
-        return getattr(getattr(match, "dispatch_result", None), "noise", False) is True
+        result = getattr(match, "dispatch_result", None)
+        return getattr(result, "noise", False) is True and not getattr(result, "noise_scopes", None)
 
     @property
     def is_dispatch_suppressed(self) -> bool:

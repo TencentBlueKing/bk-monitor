@@ -585,7 +585,9 @@ class Alert:
     @property
     def is_dispatch_noise(self) -> bool:
         match = self.get_extra_info("matched_rule_info") or {}
-        return (match.get("dispatch_result") or {}).get("noise") is True
+        result = match.get("dispatch_result") or {}
+        # 仅无方向的旧快照表示全局阻断。带方向时 noise 是给旧执行端的停发兼容位。
+        return result.get("noise") is True and not result.get("noise_scopes")
 
     @property
     def noise_scopes(self):

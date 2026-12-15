@@ -64,9 +64,12 @@ def test_previously_queued_followup_is_dropped_before_lifecycle_push(kwargs):
     processor.create_message_queue_action.assert_not_called()
 
 
-def test_dispatch_scope_skips_queued_upgrade_and_keeps_other_lifecycle_actions():
+@pytest.mark.parametrize("compat_noise", [False, True])
+def test_dispatch_scope_skips_queued_upgrade_and_keeps_other_lifecycle_actions(compat_noise):
     alert = noise_alert()
-    alert.update_extra_info("matched_rule_info", {"dispatch_result": {"noise": False, "noise_scopes": ["dispatch"]}})
+    alert.update_extra_info(
+        "matched_rule_info", {"dispatch_result": {"noise": compat_noise, "noise_scopes": ["dispatch"]}}
+    )
     with (
         patch.object(Alert, "mget", return_value=[alert]),
         patch.object(create_action, "Strategy", return_value=SimpleNamespace(config={})),

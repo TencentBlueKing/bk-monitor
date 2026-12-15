@@ -73,10 +73,14 @@ class AssignInfoEnricher(BaseAlertEnricher):
                 if assign_manager.matched_rule_info["severity"]:
                     alert.update_severity_source(assign_manager.severity_source)
                     alert.update_severity(assign_manager.matched_rule_info["severity"])
-                alert.update_extra_info("matched_rule_info", assign_manager.matched_rule_info)
-                tags = list(assign_manager.matched_rule_info["additional_tags"])
-                dispatch_result = assign_manager.matched_rule_info.get("dispatch_result", {})
+                matched = assign_manager.matched_rule_info
+                dispatch_result = matched.get("dispatch_result", {})
                 scopes = dispatch_result.get("noise_scopes", [])
+                if NoiseScope.DISPATCH in scopes:
+                    # 旧执行端只看 noise。仅快照带停发兼容位，标签、调试与流水仍使用实际方向。
+                    matched = {**matched, "dispatch_result": {**dispatch_result, "noise": True}}
+                alert.update_extra_info("matched_rule_info", matched)
+                tags = list(matched["additional_tags"])
                 if dispatch_result.get("ai_analysis") and NoiseScope.AI not in scopes:
                     tags.append({"key": AI_ANALYZE_TAG, "value": "true"})
                 if scopes:

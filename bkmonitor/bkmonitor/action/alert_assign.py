@@ -515,7 +515,8 @@ class AlertAssignMatchManager(AlertMatchContext):
                     continue
                 match = self.make_rule_match(rule)
                 directions = match.noise_scopes & scopes
-                if match.noise_scopes and not directions:
+                # 通知重算时，带级别或标签的规则仍占用原属性层，避免低层空动作接管策略通知。
+                if match.noise_scopes and not directions and not self.notification_pass:
                     continue
                 if not dispatch and not (directions or eligible & match.actions.keys()):
                     continue
@@ -550,7 +551,7 @@ class AlertAssignMatchManager(AlertMatchContext):
                 hit.apply_attributes = not attributes_resolved and hit.uses_legacy_tier(
                     noise_won=NoiseScope.DISPATCH in suppressed_scopes
                 )
-                if hit.matched_types or hit.apply_attributes:
+                if hit.matched_types or (hit.apply_attributes and (not self.notification_pass or not hit.actions)):
                     matched_rules.append(hit)
                 elif record_history:
                     self.matched_rule_info["rule_snaps"][str(hit.rule_id)] = hit.snapshot(history_only=True)
@@ -649,8 +650,10 @@ class AlertAssignMatchManager(AlertMatchContext):
         ai_groups = defaultdict(list)
         noise_rule = None
         noise_scopes = set()
+        # 已建档的通知、升级和重试沿用原级别与标签。缺少建档快照的存量告警仍由首次分派补齐。
+        frozen_attributes = self.notification_pass and "matched_rule_info" in self.alert.extra_info
         for rule_obj in self.matched_rules:
-            if rule_obj.apply_attributes:
+            if rule_obj.apply_attributes and not frozen_attributes:
                 additional_tags.extend(rule_obj.additional_tags)
                 all_severity.append(rule_obj.alert_severity or self.alert.severity)
                 if rule_obj.alert_severity:
@@ -678,7 +681,7 @@ class AlertAssignMatchManager(AlertMatchContext):
         if self.notification_pass or NoiseScope.AI in noise_scopes or ai_groups:
             # 老规则通过追加标签触发 AI；显式动作裁决后由告警构造器统一写系统标签。
             additional_tags = [tag for tag in additional_tags if tag["key"] != AI_ANALYZE_TAG]
-        # 旧 noise=True 会使存量执行器丢弃整条告警（含订阅与策略套餐），新建档仅写实际生效方向。
+        # 计算结果只表达实际生效方向，给旧执行端的停发兼容位由建档时单独写入快照。
         result = {
             "ai_analysis": {key: list(dict.fromkeys(ids)) for key, ids in ai_groups.items()} or None,
             "noise": False,
@@ -713,7 +716,8 @@ class AlertAssignMatchManager(AlertMatchContext):
             if self.severity:
                 self.alert.severity = self.severity
                 self.alert.extra_info["severity_source"] = self.severity_source
-            self.update_assign_tags()
+            if self.additional_tags:
+                self.update_assign_tags()
 
     def get_alert_log(self, evaluated_at=None):
         """

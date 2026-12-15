@@ -356,7 +356,7 @@ AssignGroupRuleSchema = Schema(
                         "field": str,
                         "value": [str],
                         "method": Or("eq", "neq", "include", "exclude", "reg", "nreg", "issuperset"),
-                        Optional("condition", default="and"): Or("and"),
+                        Optional("condition", default="and"): Or("and", "or", ""),
                     }
                 ],
                 Optional("notice_enabled"): bool,

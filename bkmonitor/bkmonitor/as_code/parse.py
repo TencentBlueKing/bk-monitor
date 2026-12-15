@@ -10,7 +10,7 @@ specific language governing permissions and limitations under the License.
 
 import json
 import logging
-from collections import defaultdict
+from collections import defaultdict, deque
 from itertools import chain
 
 import xxhash
@@ -25,6 +25,7 @@ from bkmonitor.action.serializers import (
     DutyRuleDetailSlz,
     UserGroupDetailSlz,
 )
+from bkmonitor.action.serializers.assign import split_dispatch_actions
 from bkmonitor.action.utils import (
     get_action_config_rules,
     get_action_config_strategy_dict,
@@ -430,6 +431,55 @@ def sync_grafana_dashboards(
             raise ValueError(f"import dashboard {path} failed, {result['message']}")
 
 
+def _restore_legacy_ai_rule_ids(config: dict) -> None:
+    """AsCode 导出不带行 ID。仅在原组内复用匹配旧 AI 配置的行，仍走保存时的持锁校验。"""
+    group_id = config.get("assign_group_id")
+    if not group_id:
+        return
+
+    def legacy_key(rule, dispatch):
+        ai = dispatch.get("ai_analysis")
+        if ai is None or "alert_chat_ids" in ai:
+            return None
+        conditions = tuple(
+            (c["field"], c.get("method", "eq"), tuple(map(str, c["value"])), c.get("condition") or "and")
+            for c in rule["conditions"]
+        )
+        # 同条件、同 AI 组可能有不同通知和升级路径。升级进度按行 ID 继承，不能按 YAML 顺序配对。
+        notice = next((a for a in rule["actions"] if a["action_type"] == "notice"), {"is_enabled": False})
+        upgrade = notice.get("upgrade_config") or {}
+        return (
+            conditions,
+            tuple(rule["user_groups"]),
+            tuple(ai["user_groups"]) if "user_groups" in ai else None,  # {} 继承告警组，区别于显式空组。
+            notice.get("is_enabled", True),
+            upgrade.get("is_enabled", False),
+            tuple(upgrade.get("user_groups", [])),
+            upgrade.get("upgrade_interval", 1440),
+            tuple(
+                (a.get("action_id"), a.get("is_enabled", True)) for a in rule["actions"] if a["action_type"] == "itsm"
+            ),
+        )
+
+    pending = defaultdict(deque)
+    reserved_ids = set()
+    for rule in config["rules"]:
+        if rule.get("id"):
+            reserved_ids.add(rule["id"])
+        elif key := legacy_key(rule, rule.get("dispatch_config", {})):
+            pending[key].append(rule)
+    if not pending:
+        return
+
+    existing = AlertAssignRule.objects.filter(bk_biz_id=config["bk_biz_id"], assign_group_id=group_id)
+    existing = existing.exclude(id__in=reserved_ids).order_by("id")
+    for row in existing.values("id", "conditions", "user_groups", "actions"):
+        _, dispatch = split_dispatch_actions(row["actions"])
+        candidates = pending.get(legacy_key(row, dispatch))
+        if candidates:
+            candidates.popleft()["id"] = row["id"]
+
+
 def convert_assign_groups(
     bk_biz_id: int,
     app: str,
@@ -484,6 +534,7 @@ def convert_assign_groups(
                 if old_rule_group:
                     config["assign_group_id"] = old_rule_group.id
 
+                _restore_legacy_ai_rule_ids(config)
                 serializer = BatchSaveAssignRulesSlz(data=config)
                 try:
                     serializer.is_valid(raise_exception=True)

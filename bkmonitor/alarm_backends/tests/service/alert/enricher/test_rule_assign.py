@@ -110,7 +110,7 @@ def test_records_observed_dispatch_status(manager_class, clock, status):
 @patch("alarm_backends.service.alert.enricher.rule_assign.AlertAssigneeManager")
 def test_frozen_dispatch_result_reaches_document_and_full_queue_message(manager_class, result, expected_keys, noise):
     manager = configure_assignment(manager_class)
-    manager.matched_rule_info.update(severity=0, dispatch_result=result)
+    manager.matched_rule_info.update(severity=0, dispatch_result=deepcopy(result))
     scopes = result.get("noise_scopes", [])
     original = [{"key": "is_ai_analyze", "value": "true"}] if noise or "ai" in scopes else []
     alert = Alert(
@@ -152,4 +152,7 @@ def test_frozen_dispatch_result_reaches_document_and_full_queue_message(manager_
     assert "extra_info" not in payload
     assert "dispatch_result" not in payload and "ai_analysis" not in payload
     assert "chat-a" not in alarm.alert_info and "chat-i" not in alarm.alert_info
-    assert doc.to_dict()["extra_info"]["matched_rule_info"]["dispatch_result"] == result
+    stored = doc.to_dict()["extra_info"]["matched_rule_info"]["dispatch_result"]
+    # 回滚后的旧执行端直接读取此位。AI 单向不能导致旧端停发。
+    assert stored == {**result, "noise": noise or "dispatch" in scopes}
+    assert manager.matched_rule_info["dispatch_result"] == result
