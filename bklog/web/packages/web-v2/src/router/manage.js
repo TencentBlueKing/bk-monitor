@@ -38,7 +38,17 @@ const LogCleanTempView = { name: 'LogCleanTempView', template: '<router-view></r
 const LogDesensitizeView = { name: 'LogDesensitizeView', template: '<router-view></router-view>' };
 
 // 管理模块各组件异步声明（用于路由懒加载）
-const Manage = () => import(/* webpackChunkName: 'manage' */ '@/views/manage');
+// 冷启动时布局可能先于全局组件注册完成，未解析的 bk-navigation 不会渲染菜单插槽和滚动容器。
+// 复用入口已发起的分包加载，只让管理布局等待；两种模式独立缓存，避免轻量页加载完整组件集。
+const createManageView = headless => () =>
+  Promise.all([
+    import(/* webpackChunkName: 'manage' */ '@/views/manage'),
+    headless
+      ? import(/* webpackChunkName: 'demand-import-lite' */ '@/common/demand-import-lite')
+      : import(/* webpackChunkName: 'demand-import' */ '@/common/demand-import'),
+  ]).then(([view]) => view);
+const Manage = createManageView(false);
+const HeadlessManage = createManageView(true);
 const CollectionItem = () => import(/* webpackChunkName: 'collection' */ '@/views/manage-v2/log-collection/index.tsx');
 const OldCollectionItem = () =>
   import(/* webpackChunkName: 'collection-item' */ '@/views/manage/manage-access/log-collection/collection-item');
@@ -158,7 +168,8 @@ const createVersionedComponent = (newComponent, oldComponent) => ({
 const ManageWrapper = {
   mixins: [logManageV2Mixin],
   render(h) {
-    return h(Manage, { props: { showSubNav: !this.isV2Enabled } });
+    const view = this.$route.query.hl === '1' ? HeadlessManage : Manage;
+    return h(view, { props: { showSubNav: !this.isV2Enabled } });
   },
 };
 

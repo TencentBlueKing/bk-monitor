@@ -499,6 +499,29 @@
         "src/features/retrieval/workbench/search-result-panel/log-result/use-lazy-render.tsx#isLoadMoreVisible",
         "Chromium 合成数据验证：第 200、300 行延迟解锁后无需再次滚动即可续载；连续加载到 541 行和 300 行整页后返回空页均正常结束，无重复偏移。"
       ]
+    },
+    {
+      "id": "FM-MANAGE-ASYNC-LAYOUT-REGISTRATION",
+      "status": "RESOLVED",
+      "ruleId": "management/await-layout-components-before-first-render",
+      "symptom": "直达管理详情时，左侧导航和内容区滚动同时消失；同一页面在开发环境或热缓存下可能正常。",
+      "rootCause": "V2 启动时异步全局注册组件，管理路由未等待注册完成就渲染。Vue 2 将未注册的 bk-navigation 当作普通标签，菜单插槽未执行，布局容器和高度约束同时缺失。后续注册本身不会触发已挂载布局重新渲染。",
+      "fixPattern": "先核对实际加载的版本、静态资源目录和布局 DOM，再对比生产分包的加载顺序。布局依赖应由组件直接声明，或由路由并行加载并等待注册完成后再首次渲染；普通和轻量入口分别处理。不要通过固定表格高度、全局 overflow 或延时重绘掩盖父布局缺失。V3 保持本地注册 TDesign 组件。",
+      "scope": [
+        "app/router/manage.ts",
+        "features/management/manage/index.vue",
+        "features/index-sets/log-collection/collection-item/manage-collection/index.vue",
+        "features/index-sets/components/usage-details/index.vue"
+      ],
+      "tags": ["management", "navigation", "scroll", "async-component", "production", "v2", "v3"],
+      "regressionTest": "生产构建需覆盖组件注册先完成与路由先完成两种顺序，对照导航实际节点、可用高度及滚动范围，区分主动隐藏导航的轻量模式。",
+      "evidence": [
+        "packages/web-v2/src/app.tsx",
+        "packages/web-v2/src/router/manage.js",
+        "packages/web-v2/src/views/manage/index.vue",
+        "同一 V2 生产包的离线对照中，仅改变注册顺序即可让导航根节点从 DIV 变为 BK-NAVIGATION，长内容的 scrollHeight 与 clientHeight 变为相等。V3 生产包的管理菜单和详情页签可独立渲染。",
+        "修复后用合成数据复测 V2 生产包：两种到达顺序下侧栏均存在，数据采样能滚到末行，切换使用详情再返回仍可滚动。轻量入口未请求完整组件分包。"
+      ]
     }
   ]
 }
