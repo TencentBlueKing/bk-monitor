@@ -264,6 +264,7 @@ function main() {
     modules, files: (command === 'context' ? selected : affected).slice(0, limit), truncated: selected.length > limit,
     routeCount: routes.length, routes: routes.slice(0, limit).map(route => ({ name: route.name, path: route.path })),
     moduleDescriptors: readJson('modules.json').filter(item => modules.includes(item.id)).map(item => ({ id: item.id, descriptor: item.descriptor })),
+    requiredSkills: ['../../skills/required/change-safety/SKILL.md'],
     failureMemory: 'ai-native/failure-memory.json',
     commands: ['pnpm ai:check', 'pnpm test', 'pnpm build'],
     limitations: 'Conservative static graph; route reachability includes both version branches. Browser and dynamic paths still require verification.' }, null, 2));

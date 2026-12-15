@@ -102,8 +102,8 @@ function createClient(t) {
   return { http, calls };
 }
 
-test('same operation runs concurrently; finishing one leaves the other abortable on route change', async t => {
-  const { http, calls } = createClient(t);
+function createTestRouter(http) {
+  window.parent = { postMessage() {} };
   const { default: makeRouter } = loadTypeScript(new URL('../src/app/router/index.js', import.meta.url), {
     'vue-router': { createRouter, createWebHashHistory: createMemoryHistory },
     '@/app/state/domains/application-store': {},
@@ -117,9 +117,39 @@ test('same operation runs concurrently; finishing one leaves the other abortable
     './dashboard': () => [],
     './monitor': () => [],
     './manage': () => [],
-    './retrieve': () => [{ path: '/a', name: 'a', component: {} }],
+    './retrieve': () => [
+      { path: '/a', name: 'a', component: {} },
+      { path: '/retrieve/:indexId?', name: 'retrieve', component: {} },
+    ],
   });
-  const router = makeRouter();
+  return makeRouter();
+}
+
+test('index switches preserve the new read, but leaving retrieval still aborts pending reads', async t => {
+  const { http, calls } = createClient(t);
+  const router = createTestRouter(http);
+  await router.push('/retrieve/A');
+  const fields = http.request('a/read', {}, { cancelWhenRouteChange: true });
+  await router.replace({ params: { indexId: 'B' } });
+  assert.equal(router.currentRoute.value.path, '/retrieve/B');
+  assert.equal(calls[0].config.signal.aborted, false);
+  calls[0].finish();
+  await fields;
+
+  await router.replace('/retrieve');
+  const single = http.request('a/read', {}, { cancelWhenRouteChange: true });
+  await router.replace({ params: { indexId: 'C' } });
+  assert.equal(router.currentRoute.value.path, '/retrieve/C');
+  assert.equal(calls[1].config.signal.aborted, false);
+  await router.push('/a');
+  assert.equal(calls[1].config.signal.aborted, true);
+  await assert.rejects(single, axios.isCancel);
+  assert.equal(http.queue.get().length, 0);
+});
+
+test('same operation runs concurrently; finishing one leaves the other abortable on route change', async t => {
+  const { http, calls } = createClient(t);
+  const router = createTestRouter(http);
   const first = http.request('a/read', {}, { cancelWhenRouteChange: true });
   const second = http.request('a/read', {}, { cancelWhenRouteChange: true });
   await router.push('/a');

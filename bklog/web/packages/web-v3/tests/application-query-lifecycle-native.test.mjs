@@ -26,7 +26,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 import { defineStore, createPinia } from 'pinia';
+import { loadScriptSetup } from './helpers/load-script-setup.mjs';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 let fieldsRequest,
   seq = 0;
@@ -411,6 +413,66 @@ test('A → B → A gets fresh fields; stale success, error and finally cannot r
   assert.equal((await second).ignored,true);assert.deepEqual(a.apiErrorInfo,{});
   pending[2].resolve({data:{fields:[{field_name:'current'}],config_id:33,user_custom_config:{}}});
   await third;assert.equal(a.retrieve.configId,33);assert.equal(a.indexFieldInfo.is_loading,false);
+});
+
+test('index selection ignores superseded and canceled fields but still reports real field failures', async t => {
+  const previousWindow = globalThis.window;
+  globalThis.window = {};
+  t.after(() => {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  });
+  const store = app();
+  const events = [];
+  const queries = [];
+  const pending = [];
+  fieldsRequest = () => {
+    const job = Promise.withResolvers();
+    pending.push(job);
+    return job.promise;
+  };
+  let request;
+  store.storage = {};
+  store.updateUnionIndexList = list => { store.unionIndexList = list; };
+  store.requestIndexSetFieldInfo = () => (request = mod.requestIndexSetFieldInfoAction(store));
+  store.requestIndexSetQuery = () => queries.push(store.indexId);
+  const bar = loadScriptSetup(new URL('../src/features/retrieval/workbench/sub-bar/index.vue', import.meta.url), {
+    useApplicationStore: () => store,
+    useRoute: () => ({ params: {}, query: {} }),
+    useRouter: () => ({ replace() {} }),
+    isEqual: isDeepStrictEqual,
+    RetrieveHelper: { setIndexsetId() {}, routeQueryTabValueFix: () => ({}), fire: event => events.push(event) },
+    RetrieveEvent: { TREND_GRAPH_PENDING: 'pending', TREND_GRAPH_SEARCH: 'search' },
+  }).setup({}, { expose() {}, emit() {} });
+  const select = id => {
+    bar.handleIndexSetSelected({ ids: [id], items: [], isUnionIndex: false, pid: [] });
+    return request;
+  };
+  const first = select('A');
+  const latest = select('B');
+  pending[0].resolve({ data: { fields: [{ field_name: 'old' }] } });
+  await first;
+  assert.equal(store.indexSetQueryResult.is_error, false);
+  assert.equal(store.indexFieldInfo.is_loading, true);
+  assert.deepEqual(events, ['pending', 'pending']);
+  pending[1].resolve({ data: { fields: [{ field_name: 'current' }] } });
+  await latest;
+  assert.equal(store.indexFieldInfo.fields[0].field_name, 'current');
+  assert.deepEqual(queries, ['B']);
+
+  const canceled = select('C');
+  pending[2].reject({ code: 'ERR_CANCELED' });
+  await canceled;
+  assert.equal(store.indexSetQueryResult.exception_msg, '');
+  assert.equal(store.indexSetQueryResult.is_error, false);
+  assert.deepEqual(events, ['pending', 'pending', 'search', 'pending']);
+
+  const failed = select('D');
+  pending[3].reject(new Error('offline'));
+  await failed;
+  assert.equal(store.indexSetQueryResult.exception_msg, 'index-set-field-not-found');
+  assert.equal(store.indexSetQueryResult.is_error, true);
+  assert.deepEqual(queries, ['B']);
 });
 
 test('field preflight failure always clears query loading and pagination flags', async () => {

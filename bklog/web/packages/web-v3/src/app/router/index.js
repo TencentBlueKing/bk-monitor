@@ -155,6 +155,8 @@ export default (spaceId, bkBizId, externalMenu) => {
   // 仅在导航确认后终止旧页面的独占请求。导航被守卫阻止或加载失败时，当前页面仍需要它们。
   router.afterEach((to, from, failure) => {
     if (failure || !from.matched.length || from.path === to.path) return;
+    // 切换索引集时新字段请求先于 URL 更新发出，旧请求由检索自身取消。
+    if (from.name === 'retrieve' && to.name === 'retrieve') return;
     const inFlight = http.queue.get().length;
     if (!inFlight) return;
     const cancelled = http.queue.cancelOnRouteChange();
