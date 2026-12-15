@@ -4,14 +4,14 @@ import logging
 import math
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from rest_framework.exceptions import PermissionDenied
 
-from ai_agent.services.alert_timeline import alert_timeline
+from ai_agent.services.alert_timeline import alert_event_times, alert_timeline
 from ai_agent.services.generative_ui import normalize_bk_biz_id
 
 logger = logging.getLogger("ai_whale")
@@ -20,6 +20,16 @@ ALERT_DIAGNOSIS_COMPONENTS = ("report", "conclusion", "dimension", "trace", "log
 _REPORT_ORDER = ("conclusion", "dimension", "trace", "log", "event")
 _TIMELINE_FIELDS = ("begin_time", "end_time", "first_anomaly_time", "create_time", "latest_time", "duration")
 _ALERT_ID_RE = re.compile(r"^[0-9]{1,32}$")
+_TARGET_LABELS = {
+    "HOST": "主机",
+    "SERVICE": "服务实例",
+    "TOPO": "拓扑",
+    "APM-SERVICE": "APM 服务",
+    "K8S-POD": "Pod",
+    "K8S-NODE": "Kubernetes 节点",
+    "K8S-SERVICE": "Kubernetes 服务",
+    "K8S-WORKLOAD": "Kubernetes 工作负载",
+}
 
 _SEVERITY_MAP = {
     "1": "fatal",
@@ -1165,6 +1175,59 @@ def _standalone_analysis_failure(error: Exception) -> dict:
     return _analysis_upstream_error()
 
 
+def _report_completion(raw: dict) -> tuple[str, datetime] | None:
+    """只提取已校验主体的正式独立任务信息，不透传任务标识或上游文本。"""
+    source = raw.get("source")
+    if (
+        raw.get("schema_version") != "1.0"
+        or raw.get("is_mock") is not False
+        or not isinstance(source, dict)
+        or source.get("type") != "alert_analysis"
+        or not isinstance(raw.get("analysis_id"), str)
+        or not re.fullmatch(r"alert-v1-[a-f0-9]{32}", raw["analysis_id"])
+    ):
+        return None
+    stamp = raw.get("completed_at")
+    if not isinstance(stamp, str) or len(stamp) > 40:
+        return None
+    try:
+        completed = datetime.fromisoformat(stamp)
+        if completed.tzinfo is None:
+            return None
+        completed = completed.astimezone(timezone(timedelta(hours=8)))
+    except (ValueError, OverflowError):
+        return None
+    trigger = source.get("trigger_type")
+    label = {"auto": "自动分析", "manual": "手动分析"}.get(trigger) if isinstance(trigger, str) else None
+    return label or "独立分析", completed
+
+
+def _report_note(completion: tuple[str, datetime], data: dict) -> str:
+    label, completed = completion
+    note = f"{label}报告完成于北京时间 {completed:%Y-%m-%d %H:%M:%S}。"
+    # 完成时间不是证据截止时间，只提示可核实的后续变化。
+    start, end, _, latest = alert_event_times(data)
+    completed_at = completed.timestamp()
+    if not start or start > completed_at:
+        return note
+    if data["status"] == "RECOVERED" and end and completed_at < end:
+        return note + "报告完成后，监控记录到告警恢复。"
+    if latest and completed_at < latest:
+        return note + "报告完成后，监控还记录到新的告警事件。"
+    return note
+
+
+def _trigger_note(severity, target_type) -> str:
+    level = {1: "致命", 2: "预警", 3: "提醒"}.get(severity) if type(severity) is int else None
+    target = _TARGET_LABELS.get(target_type) if isinstance(target_type, str) else None
+    facts = []
+    if level:
+        facts.append(f"告警级别为{level}")
+    if target:
+        facts.append(f"最近一次事件的监控对象是 {target}")
+    return "，".join(facts) + "。" if facts else ""
+
+
 def _fetch_standalone_alert_analysis(
     *, alert_id: str, bk_biz_id: int, components: list[str], username: str = ""
 ) -> dict:
@@ -1213,6 +1276,9 @@ def _fetch_standalone_alert_analysis(
                 }
             else:
                 result = project_alert_analysis_result(raw, components=components, alert_id=alert_id)
+                if not mock_enabled and result["status"] in {"ready", "alert_analysis_failed"}:
+                    if completion := _report_completion(raw):
+                        result["_completion"] = completion
         status = result["status"]
         span.set_attribute("bk.alert_analysis.status", status)
         if http_status := result.get("upstream_http_status"):
@@ -1256,6 +1322,7 @@ def load_and_project_alert_diagnosis(
                     "id",
                     "bk_tenant_id",
                     "event.bk_biz_id",
+                    "event.target_type",
                     "alert_name",
                     "severity",
                     "status",
@@ -1309,6 +1376,16 @@ def load_and_project_alert_diagnosis(
     if standalone["status"] in {"permission_denied", "alert_analysis_subject_mismatch"}:
         return standalone
 
+    timeline_data = {
+        "id": clean_alert_id,
+        "bk_biz_id": alert_biz,
+        "status": getattr(alert_doc, "status_detail", alert_summary["status"]),
+        **{key: getattr(alert_doc, key, None) for key in _TIMELINE_FIELDS},
+    }
+    completion = standalone.pop("_completion", None)
+    if standalone["status"] == "ready" and completion:
+        alert_summary["report_note"] = _report_note(completion, timeline_data)
+
     # Only the verified document supplies timestamps. Missing analysis never triggers a new task.
     if (
         not mock_enabled
@@ -1316,19 +1393,17 @@ def load_and_project_alert_diagnosis(
         and (
             standalone["status"]
             in {"no_precomputed_analysis", "analysis_task_missing", "running", "alert_analysis_timeout"}
+            or (standalone["status"] == "alert_analysis_failed" and completion is not None)
             or (
                 standalone["status"] == "alert_analysis_upstream_error"
                 and standalone.get("upstream_http_status") in {500, 502, 503, 504}
             )
         )
     ):
-        data = {
-            "id": clean_alert_id,
-            "bk_biz_id": alert_biz,
-            "status": getattr(alert_doc, "status_detail", alert_summary["status"]),
-            **{key: getattr(alert_doc, key, None) for key in _TIMELINE_FIELDS},
-        }
-        if timeline := alert_timeline(data, alert_id=clean_alert_id, bk_biz_id=req_biz):
+        if timeline := alert_timeline(timeline_data, alert_id=clean_alert_id, bk_biz_id=req_biz):
+            alert_summary["status"] = timeline_data["status"]
             alert_summary["timeline"] = timeline
+            if note := _trigger_note(alert_summary["severity"], getattr(event, "target_type", None)):
+                alert_summary["trigger_note"] = note
     standalone["alert_summary"] = alert_summary
     return standalone

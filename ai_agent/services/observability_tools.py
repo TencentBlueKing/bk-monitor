@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import threading
+import time
 from typing import Any
 
 from django.conf import settings
@@ -1166,6 +1167,8 @@ def build_inline_observability_tools(
     time_anchor: datetime | None = None,
     followup_context: dict | None = None,
     direct_alert_id: str = "",
+    captured_user: CapturedUserContext | None = None,
+    deadline: float | None = None,
 ) -> list[Any]:
     """Build the 5 in-process Unified MCP read-only HermesTool instances for the current user & biz."""
     from hermes_core import HermesTool
@@ -1174,7 +1177,7 @@ def build_inline_observability_tools(
     from ai_agent.services.hermes_executor import _tool_timeout_seconds, run_sync_with_timeout
     from ai_agent.services.tool_presentation import bound_tool_result_for_model
 
-    user_ctx = capture_user_context(request=request)
+    user_ctx = captured_user or capture_user_context(request=request)
     if user_ctx is None:
         logger.warning("build_inline_observability_tools: unauthenticated request; skipping inline tools")
         return []
@@ -1197,6 +1200,11 @@ def build_inline_observability_tools(
         def _make_handler(name: str):
             def _handler(**arguments):
                 timeout_sec = _tool_timeout_seconds()
+                # 首答补查共用一个截止时间，不能给每次读取重新分配完整预算。
+                if deadline is not None:
+                    timeout_sec = min(timeout_sec, deadline - time.monotonic())
+                    if timeout_sec <= 0:
+                        return {"isError": True, "error": "timeout", "tool_name": name}
 
                 def _invoke():
                     try:

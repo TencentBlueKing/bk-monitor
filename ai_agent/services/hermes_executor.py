@@ -304,6 +304,8 @@ class HermesChatExecutor:
         with self._turn_span(direct=True) as span:
             started = time.monotonic()
             for event in direct_events(self.agui_history.user_input, span):
+                if "alert_queries" in event:
+                    self.agui_history.alert_queries = event.pop("alert_queries")
                 if started is not None and span is not None and event.get("event") == "text" and event.get("content"):
                     span.set_attribute("bk.turn.time_to_first_text_seconds", time.monotonic() - started)
                     started = None
@@ -482,16 +484,29 @@ def create_chat_completion(
         trend_id = trend_alert_id(question) or comparison_id
         instance_query_id = instance_alert_id(question)
         direct_id = timeline_id or trend_id or log_id or instance_query_id
-        if arguments:
-            direct_tool = next((tool for tool in genui_tools if tool.name == "publish_alert_diagnosis"), None)
-            if direct_tool:
-                direct_events = partial(diagnosis_events, direct_tool, arguments)
-        elif direct_id and (
+        can_observe = (
             user_context
             and user_context.username == username
             and collector.bk_biz_id not in (None, 0, -1)
             and getattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True)
-        ):
+        )
+        if arguments:
+            direct_tool = next((tool for tool in genui_tools if tool.name == "publish_alert_diagnosis"), None)
+            if direct_tool:
+                # 流式迭代时原请求可能已经退出。仅保留本次认证用户，缺报告时才装配查询工具。
+                observations = None
+                if can_observe and arguments["components"] == ["report"]:
+                    observations = partial(
+                        build_inline_observability_tools,
+                        captured_user=user_context,
+                        bk_biz_id=bk_biz_id,
+                        evidence_store=collector.evidence_store,
+                        direct_alert_id=arguments["alert_id"],
+                    )
+                direct_events = partial(
+                    diagnosis_events, direct_tool, arguments, observations=observations, collector=collector
+                )
+        elif direct_id and can_observe:
             direct_tools = build_inline_observability_tools(
                 bk_biz_id=bk_biz_id,
                 evidence_store=collector.evidence_store,

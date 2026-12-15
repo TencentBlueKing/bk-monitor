@@ -308,7 +308,11 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
             from ai_agent.services.direct_diagnosis import direct_questions
 
             questions = direct_questions(
-                history.user_input, direct_answer, generative_ui_collector.refs, history.recent_questions
+                history.user_input,
+                direct_answer,
+                generative_ui_collector.refs,
+                history.recent_questions,
+                alert_queries=getattr(history, "alert_queries", None),
             )
             if questions is not None:
                 remember_alert(history, generative_ui_collector, direct_answer)
