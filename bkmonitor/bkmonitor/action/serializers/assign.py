@@ -15,6 +15,7 @@ from django.utils.translation import gettext as _
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
+from bkmonitor.action.assign_compat import AI_NOISE_GUARD, decode_ai_noise_rule, encode_ai_noise_rule
 from bkmonitor.models import AlertAssignGroup, AlertAssignRule
 from constants.action import GLOBAL_BIZ_ID, ActionPluginType, AssignActionType, NoiseScope, UserGroupType
 from constants.alert import AlertAssignSeverity
@@ -37,6 +38,8 @@ class ConditionSerializer(serializers.Serializer):
 
     def validate_field(self, value):
         cleaned_value = CONDITION_FIELD_GROUP_PREFIX_REGEX.sub("", value, count=1)
+        if cleaned_value == AI_NOISE_GUARD["field"]:
+            raise ValidationError(_("规则包含内部兼容字段，请使用新版接口重新读取"))
         # 剥离后为空说明 field 本身就只有一个方括号片段，保留原值交由后续匹配处理，避免产生空字段
         return cleaned_value or value
 
@@ -239,19 +242,28 @@ class AssignRuleSlz(serializers.ModelSerializer, BaseAlertAssignRuleSlz):
     def validate(self, attrs):
         if self.instance is None:
             return normalize_rule_actions(attrs)
-        normalize_rule_actions(attrs, self.instance.actions, self.instance.user_groups)
+        self._normalize_update(self.instance, attrs)
         return attrs
+
+    @staticmethod
+    def _normalize_update(instance, attrs):
+        # PATCH 可以只切换方向或只修改条件，两者须基于同一份原规则重新编码。
+        current = decode_ai_noise_rule({"actions": instance.actions, "conditions": instance.conditions})
+        return normalize_rule_actions(
+            {"conditions": current["conditions"], **attrs}, current["actions"], instance.user_groups
+        )
+
+    def create(self, validated_data):
+        return super().create(encode_ai_noise_rule(validated_data))
 
     def update(self, instance, validated_data):
         # 旧客户端只更新普通动作，在持锁的最新配置上合并，保留同时提交的扩展配置。
         with transaction.atomic(using=router.db_for_write(AlertAssignRule)):
             instance = AlertAssignRule.objects.select_for_update().get(pk=instance.pk)
-            return super().update(
-                instance, normalize_rule_actions(validated_data, instance.actions, instance.user_groups)
-            )
+            return super().update(instance, encode_ai_noise_rule(self._normalize_update(instance, validated_data)))
 
     def to_representation(self, instance):
-        data = super().to_representation(instance)
+        data = decode_ai_noise_rule(super().to_representation(instance))
         if not self.context.get("for_match"):
             data["actions"], data["dispatch_config"] = split_dispatch_actions(data["actions"])
         return data
@@ -381,7 +393,11 @@ class BatchAssignRulesSlz(serializers.Serializer):
             queryset = queryset.filter(bk_biz_id=bk_biz_id)
         if lock:
             queryset = queryset.select_for_update()
-        existing_actions = dict(queryset.values_list("id", "actions")) if rule_ids else {}
+        existing_actions = (
+            {row["id"]: decode_ai_noise_rule(row)["actions"] for row in queryset.values("id", "actions", "conditions")}
+            if rule_ids
+            else {}
+        )
         return [normalize_rule_actions(rule, existing_actions.get(rule.get("id"), ())) for rule in rules]
 
     def validate(self, attrs):
@@ -418,6 +434,7 @@ class BatchSaveAssignRulesSlz(BatchAssignRulesSlz):
         new_rules = []
         existed_rules = []
         for rule in BatchAssignRulesSlz.normalize_rules(rules, group.id, bk_biz_id=group.bk_biz_id, lock=True):
+            rule = encode_ai_noise_rule(rule)
             rule_id = rule.pop("id", None)
             rule["assign_group_id"] = group.id
             rule["bk_biz_id"] = group.bk_biz_id

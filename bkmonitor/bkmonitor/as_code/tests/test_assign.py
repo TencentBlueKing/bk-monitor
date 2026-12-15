@@ -89,6 +89,26 @@ def test_assign_ai_export_import_and_save(setup, ai):
     assert not any(a["is_enabled"] for a in saved.actions if a["action_type"] == "notice")
 
 
+def test_ai_only_noise_export_import_preserves_business_conditions(setup):
+    from monitor_web.as_code.resources import ExportConfigResource
+
+    group = AlertAssignGroup.objects.create(name="test", priority=1, bk_biz_id=2, app="test", path="test.yaml")
+    conditions = [{"field": "labels", "method": "eq", "condition": "", "value": ["test"]}]
+    rule = {"is_enabled": True, "conditions": conditions, "dispatch_config": {"noise": True, "noise_scopes": ["ai"]}}
+    BatchSaveAssignRulesSlz.save_rules(group, [rule])
+    ((_, filename, content),) = ExportConfigResource.export_assign_groups(2, [group.id])
+    exported = yaml.safe_load(content)
+    assert exported["rules"][0]["conditions"] == conditions
+    (record,) = convert_assign_groups(2, "test", {filename: exported}, {}, {}, {})
+    assert not record["schema_error"] and not record["parse_error"] and not record["validate_error"]
+    serializer = record["obj"]
+    serializer.save(serializer.validated_data)
+    saved = AlertAssignRule.objects.get(assign_group_id=group.id)
+    assert len(saved.conditions) == 2
+    assert AssignRuleSlz(saved).data["conditions"] == conditions
+    assert AssignRuleSlz(saved).data["dispatch_config"]["noise_scopes"] == ["ai"]
+
+
 def test_reordered_legacy_ai_rows_keep_notice_and_upgrade_ids(setup):
     from monitor_web.as_code.resources import ExportConfigResource
 

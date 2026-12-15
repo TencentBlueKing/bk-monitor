@@ -504,7 +504,8 @@ def test_skips_disabled_or_unmatched_types_and_reuses_dynamic_groups(monkeypatch
 
 
 @pytest.mark.django_db
-def test_refresh_keeps_configured_dynamic_groups_separate_from_host_conditions(monkeypatch):
+@pytest.mark.parametrize("noise", [action("noise"), action("noise", noise_scopes=["ai"])])
+def test_refresh_keeps_configured_dynamic_groups_separate_from_host_conditions(monkeypatch, noise):
     group = AlertAssignGroup.objects.create(name="test", bk_biz_id=2, priority=10)
     dynamic = {"field": "dynamic_group", "method": "eq", "value": ["group-a"]}
     static = {"field": "alert.name", "method": "eq", "value": ["test"]}
@@ -513,7 +514,7 @@ def test_refresh_keeps_configured_dynamic_groups_separate_from_host_conditions(m
         assign_group_id=group.id,
         conditions=[dynamic, static],
         is_enabled=True,
-        actions=[action("noise")],
+        actions=[noise],
     )
     monkeypatch.setattr(AssignCacheManager, "cache", FakeRedis())
     monkeypatch.setattr(local, "assign_cache", {})
@@ -525,6 +526,7 @@ def test_refresh_keeps_configured_dynamic_groups_separate_from_host_conditions(m
     manager = BackendAssignMatchManager(alert(), cmdb_attrs={})
     manager.run_match()
     snapshot = manager.new_rule_snaps[str(saved.id)]
+    assert AssignCacheManager.get_assign_rules_by_group(2, group.id)[0]["configured_conditions"] == [dynamic, static]
     assert snapshot["configured_conditions"] == [dynamic, static]
     assert snapshot["conditions"] == [{"field": "bk_host_id", "method": "eq", "value": [7]}, static]
     lookup.assert_called_once_with(bk_tenant_id="tenant", dynamic_group_ids=["group-a"])

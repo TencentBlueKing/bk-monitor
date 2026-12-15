@@ -67,6 +67,65 @@ def test_dispatch_rule_validation(options, valid):
 
 
 @pytest.mark.django_db
+def test_ai_only_noise_roundtrip_and_direction_changes():
+    group = AlertAssignGroup.objects.create(name="test", bk_biz_id=2, priority=1)
+    common = {"bk_biz_id": 2, "assign_group_id": group.id}
+    conditions = [{"field": "labels", "method": "eq", "value": ["test"], "condition": ""}]
+    config = {"noise": True, "noise_scopes": ["ai"]}
+    detail = AssignRuleSlz(data={**common, **make_rule(conditions=conditions, dispatch_config=config)})
+    detail.is_valid(raise_exception=True)
+    saved = detail.save()
+    protected = saved.conditions
+    assert len(protected) == 2
+    assert detail.data["conditions"] == conditions
+    assert AssignRuleSlz(saved, context={"for_match": True}).data["conditions"] == conditions
+    assert not AssignRuleSlz(data={**common, **make_rule(conditions=protected, dispatch_config=config)}).is_valid()
+
+    # 旧表单回存可能重建 noise 动作，丢弃方向。按原 ID 省略扩展配置仍不能扩大降噪范围。
+    saved.actions[0].pop("noise_scopes")
+    saved.save()
+    assert AssignRuleSlz(saved).data["dispatch_config"]["noise_scopes"] == ["ai"]
+    BatchUpdateResource().request({**common, "priority": 1, "rules": [make_rule(id=saved.id, conditions=conditions)]})
+    saved.refresh_from_db()
+    assert saved.actions[0]["noise_scopes"] == ["ai"]
+    assert saved.conditions == protected
+
+    def patch(**fields):
+        serializer = AssignRuleSlz(saved, data=fields, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        saved.refresh_from_db()
+
+    patch(is_enabled=False)
+    assert saved.conditions == protected
+    patch(dispatch_config={"noise": True, "noise_scopes": ["dispatch"]})
+    assert saved.conditions == conditions
+    patch(dispatch_config=config)
+    assert saved.conditions == protected
+    patch(actions=[{"action_type": "notice"}], user_groups=[1], dispatch_config={"noise": False})
+    assert saved.conditions == conditions
+
+
+def test_legacy_form_combining_duplicate_conditions_keeps_ai_scope():
+    from bkmonitor.action.assign_compat import decode_ai_noise_rule, encode_ai_noise_rule
+
+    conditions = [
+        {"field": "labels", "method": "eq", "value": ["a"], "condition": ""},
+        {"field": "labels", "method": "eq", "value": ["b"], "condition": "or"},
+    ]
+    original = make_rule(
+        conditions=conditions, actions=[{"action_type": "noise", "is_enabled": True, "noise_scopes": ["ai"]}]
+    )
+    guarded = encode_ai_noise_rule(original)
+    # 旧版编辑后只保留第一个分支的保护项，且动作缺少方向。新端仍能还原并完整刷新。
+    legacy = deepcopy(guarded)
+    legacy["conditions"].pop()
+    legacy["actions"][0].pop("noise_scopes")
+    assert decode_ai_noise_rule(legacy) == original
+    assert encode_ai_noise_rule(legacy) == guarded
+
+
+@pytest.mark.django_db
 def test_dispatch_config_storage_and_legacy_edits():
     group = AlertAssignGroup.objects.create(name="test", bk_biz_id=2, priority=1)
     resource = BatchUpdateResource()
