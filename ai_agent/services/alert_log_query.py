@@ -277,10 +277,13 @@ class AlertLogScope:
                 f" {len(outside)} 个相同的 Trace ID 涉及 {excluded} 条日志，"
                 "对应链路在告警时段外开始，未计入时段内匹配。"
             )
+        valid = logs.trace_counts.total()
         if compact:
-            answer += f"共核对 {logs.size} 条错误日志样本、{len(eligible)} 条时段内的链路。"
+            answer += (
+                f"核实的 {logs.size} 条错误日志样本中，{valid} 条带有效 Trace ID（去重后 {len(logs.trace_counts)} 个）。"
+                f"时段内可比对的链路有 {len(eligible)} 条。"
+            )
         else:
-            valid = logs.trace_counts.total()
             answer += (
                 f"\n\n按服务 `{self.service}` 核对了 {logs.size} 条 ERROR、FATAL 日志样本，"
                 f"{valid} 条带有效 ID（去重后 {len(logs.trace_counts)} 个），{logs.size - valid} 条缺少有效 ID。"

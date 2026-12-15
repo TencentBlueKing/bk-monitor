@@ -156,6 +156,24 @@ def test_trace_match_counts_ids_separately_from_logs():
     assert "没有返回关联" in scope.match_traces(logs, {"list": []})
 
 
+@pytest.mark.parametrize("matched", [True, False])
+def test_compact_trace_match_distinguishes_valid_logs_from_sample_size(matched):
+    scope = AlertLogScope.from_alert(_alert(), "42", 7)
+    rows = [{**_row(), "trace_id": key * 32} for key in ("a", "A", "b", "0")]
+    rows.append({key: value for key, value in _row().items() if key != "trace_id"})
+    logs = scope.summarize({"list": rows, "total": 20, "done": True}, trace_only=True)
+    traces = _traces()
+    if not matched:
+        traces["list"][0]["trace_id"] = "f" * 32
+    answer = scope.match_traces(logs, traces, compact=True)
+    assert "5 条错误日志样本" in answer and "3 条带有效 Trace ID" in answer and "去重后 2 个" in answer
+    assert "a" * 32 not in answer and "匹配示例" not in answer
+    if matched:
+        assert "1 个相同的 Trace ID，对应 2 条错误日志" in answer
+    else:
+        assert "没有找到相同的 Trace ID" in answer and "未匹配不能排除关联" in answer
+
+
 @pytest.mark.parametrize(
     "case,expected_reads,expected_outcome",
     [
@@ -259,6 +277,7 @@ def test_first_answer_supplements(monkeypatch, settings, case, expected_reads, e
         assert values["start_time"] == "1700000000" and values["end_time"] == "1700000060"
     if case in ("match", "metric_match"):
         assert "1 个相同的 Trace ID" in facts and "对应 2 条" in facts
+        assert "2 条带有效 Trace ID" in facts and "去重后 1 个" in facts
     elif case == "no_trace":
         assert "2 条" in facts and "缺少有效 Trace ID" in facts
     elif expected_outcome in ("logs", "metric_logs"):
