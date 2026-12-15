@@ -412,6 +412,85 @@ def test_list_plugins_injects_pinned_qcloud_virtual_entry_and_paginates(authenti
     assert metric_collector_mcp.ListMetricCollectorPluginsResource().request(bk_biz_id="2")["count"] == 0
 
 
+def test_list_plugins_matches_qcloud_virtual_entry_by_update_user(authenticated, mocker, settings):
+    request, _ = authenticated
+    request.mcp_permission_source = "legacy"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = _fake_qcloud_plugin_config()
+    _mock_plugin_list_orm(mocker, db_plugins=[], db_versions=[])
+
+    page1 = metric_collector_mcp.ListMetricCollectorPluginsResource().request(
+        bk_biz_id="2", search_key="SystEm", page=1, page_size=1
+    )
+    assert page1["count"] == 1
+    assert [row["plugin_id"] for row in page1["results"]] == ["qcloud_exporter"]
+    assert page1["results"][0]["update_user"] == "system"
+    page2 = metric_collector_mcp.ListMetricCollectorPluginsResource().request(
+        bk_biz_id="2", search_key="SystEm", page=2, page_size=1
+    )
+    assert page2["count"] == 1
+    assert page2["results"] == []
+
+
+def test_qcloud_base_virtual_detail_uses_list_related_conf_count(authenticated, mocker, settings):
+    request, _ = authenticated
+    request.mcp_permission_source = "legacy"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = _fake_qcloud_plugin_config()
+    meta_qs = mocker.MagicMock()
+    meta_qs.filter.return_value = meta_qs
+    meta_qs.exclude.return_value = meta_qs
+    meta_qs.first.return_value = None
+    meta_qs.exists.return_value = False
+    meta_qs.values_list.return_value = []
+    meta_qs.__iter__.return_value = iter(())
+    mocker.patch.object(metric_collector_mcp.CollectorPluginMeta, "objects", meta_qs)
+    cfg_qs = mocker.MagicMock()
+    cfg_qs.filter.return_value = cfg_qs
+    cfg_qs.count.return_value = 1
+    cfg_qs.values.return_value = cfg_qs
+    cfg_qs.annotate.return_value = []
+    mocker.patch.object(metric_collector_mcp.CollectConfigMeta, "objects", cfg_qs)
+
+    listed = metric_collector_mcp.ListMetricCollectorPluginsResource().request(bk_biz_id="2")
+    base_detail = metric_collector_mcp.GetMetricCollectorPluginResource().request(
+        bk_biz_id="2", plugin_id="qcloud_exporter"
+    )
+    assert listed["results"][0]["related_conf_count"] == 1
+    assert base_detail["related_conf_count"] == 1
+    expected = {
+        "bk_tenant_id": "tenant-a",
+        "bk_biz_id": 2,
+        "collect_type": "K8S",
+        "plugin_id__in": ["qcloud_exporter", "qcloud_exporter_2"],
+    }
+    count_calls = [call.kwargs for call in cfg_qs.filter.call_args_list if "collect_type" in call.kwargs]
+    assert count_calls == [expected, expected]
+
+    # 业务后缀 ID 的虚拟详情不复用列表合计计数
+    suffix_detail = metric_collector_mcp.GetMetricCollectorPluginResource().request(
+        bk_biz_id="2", plugin_id="qcloud_exporter_2"
+    )
+    assert suffix_detail["related_conf_count"] == 0
+    count_calls = [call.kwargs for call in cfg_qs.filter.call_args_list if "collect_type" in call.kwargs]
+    assert count_calls == [expected, expected]
+
+    # 业务后缀 ID 的真实详情继续使用具体插件计数
+    existing = SimpleNamespace(
+        plugin_id="qcloud_exporter_2",
+        plugin_type="K8S",
+        bk_biz_id=2,
+        get_plugin_detail=lambda: {"plugin_id": "qcloud_exporter_2", "related_conf_count": 2},
+    )
+    meta_qs.first.return_value = existing
+    biz_detail = metric_collector_mcp.GetMetricCollectorPluginResource().request(
+        bk_biz_id="2", plugin_id="qcloud_exporter_2"
+    )
+    assert biz_detail["related_conf_count"] == 2
+    count_calls = [call.kwargs for call in cfg_qs.filter.call_args_list if "collect_type" in call.kwargs]
+    assert count_calls == [expected, expected]
+
+
 def test_get_plugin_qcloud_virtual_and_ordinary_regression(authenticated, mocker, settings):
     request, _ = authenticated
     request.mcp_permission_source = "legacy"
@@ -422,6 +501,7 @@ def test_get_plugin_qcloud_virtual_and_ordinary_regression(authenticated, mocker
     meta_qs.filter.return_value = meta_qs
     meta_qs.first.return_value = None
     mocker.patch.object(metric_collector_mcp.CollectorPluginMeta, "objects", meta_qs)
+    mocker.patch.object(metric_collector_mcp, "_qcloud_related_conf_count", return_value=0)
 
     # 1) base ID 返回 ConfigMap 虚拟表单，无 logo/signature
     virtual_detail = metric_collector_mcp.GetMetricCollectorPluginResource().request(

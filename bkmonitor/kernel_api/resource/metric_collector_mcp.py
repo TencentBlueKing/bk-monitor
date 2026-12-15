@@ -103,6 +103,7 @@ def _qcloud_plugin_entry(
         return None
     plugin_id = settings.TENCENT_CLOUD_METRIC_PLUGIN_ID
     plugin_display_name = str(config.get("plugin_display_name") or plugin_id)
+    plugin_update_user = "system"
     search_key_lower = search_key.lower()
     if (
         (plugin_type and plugin_type != PluginType.K8S)
@@ -112,6 +113,7 @@ def _qcloud_plugin_entry(
             search_key_lower
             and search_key_lower not in plugin_id.lower()
             and search_key_lower not in plugin_display_name.lower()
+            and search_key_lower not in plugin_update_user
         )
     ):
         return None
@@ -135,7 +137,7 @@ def _qcloud_plugin_entry(
         "info_version": 1,
         "is_support_remote": False,
         "related_conf_count": _qcloud_related_conf_count(bk_tenant_id=bk_tenant_id, bk_biz_id=bk_biz_id),
-        "update_user": "system",
+        "update_user": plugin_update_user,
         "update_time": now_time,
     }
 
@@ -421,6 +423,11 @@ class GetMetricCollectorPluginResource(MetricCollectorMCPMixin, MCPResource):
                     if existing is not None
                     else _qcloud_virtual_detail(plugin_id, bk_biz_id=bk_biz_id)
                 )
+                if existing is None and plugin_id == settings.TENCENT_CLOUD_METRIC_PLUGIN_ID:
+                    detail["related_conf_count"] = _qcloud_related_conf_count(
+                        bk_tenant_id=user.tenant_id,
+                        bk_biz_id=bk_biz_id,
+                    )
                 detail.pop("logo", None)
                 detail.pop("signature", None)
                 new_form_definition(detail)
