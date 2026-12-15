@@ -432,6 +432,33 @@ def test_list_plugins_matches_qcloud_virtual_entry_by_update_user(authenticated,
     assert page2["results"] == []
 
 
+def test_qcloud_uses_default_display_name_when_config_omits_it(authenticated, mocker, settings):
+    request, _ = authenticated
+    request.mcp_permission_source = "legacy"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = {
+        "label": "os",
+        "tag": "cloud",
+        "collector_json": {"template": "helm-template-body"},
+    }
+    _mock_plugin_list_orm(mocker, db_plugins=[], db_versions=[])
+
+    listed = metric_collector_mcp.ListMetricCollectorPluginsResource().request(
+        bk_biz_id="2", search_key="腾讯云指标采集"
+    )
+    assert listed["count"] == 1
+    assert listed["results"][0]["plugin_display_name"] == "腾讯云指标采集"
+
+    meta_qs = mocker.MagicMock()
+    meta_qs.filter.return_value = meta_qs
+    meta_qs.first.return_value = None
+    meta_qs.exists.return_value = False
+    mocker.patch.object(metric_collector_mcp.CollectorPluginMeta, "objects", meta_qs)
+    mocker.patch.object(metric_collector_mcp, "_qcloud_related_conf_count", return_value=0)
+    detail = metric_collector_mcp.GetMetricCollectorPluginResource().request(bk_biz_id="2", plugin_id="qcloud_exporter")
+    assert detail["plugin_display_name"] == "腾讯云指标采集"
+
+
 def test_qcloud_base_virtual_detail_uses_list_related_conf_count(authenticated, mocker, settings):
     request, _ = authenticated
     request.mcp_permission_source = "legacy"
@@ -753,7 +780,7 @@ def test_qcloud_configmap_field_errors_and_size_guard(authenticated, mocker, set
 
     # 文件列表本身超过 MCP 回读上限时，入口直接拒绝
     mocker.patch.object(metric_collector_mcp, "get_max_response_bytes", return_value=64)
-    with pytest.raises(ValidationError, match="回读上限"):
+    with pytest.raises(ValidationError) as exc_info:
         metric_collector_mcp.CreateMetricCollectorResource().request(
             **_payload(
                 params={
@@ -773,6 +800,9 @@ def test_qcloud_configmap_field_errors_and_size_guard(authenticated, mocker, set
                 }
             )
         )
+    detail = exc_info.value.detail
+    assert "回读上限" in str(detail["params"]["plugin"]["configmaps"])
+    assert "configmaps" not in detail["params"]
     save_mock.assert_not_called()
 
 

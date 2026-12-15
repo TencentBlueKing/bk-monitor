@@ -397,6 +397,13 @@ def new_form_definition(detail):
     return detail
 
 
+DEFAULT_QCLOUD_PLUGIN_DISPLAY_NAME = "腾讯云指标采集"
+
+
+def qcloud_plugin_display_name(config):
+    return str(config.get("plugin_display_name") or DEFAULT_QCLOUD_PLUGIN_DISPLAY_NAME)
+
+
 def is_qcloud_plugin(plugin_id, biz_id):
     base = settings.TENCENT_CLOUD_METRIC_PLUGIN_ID
     return plugin_id == base or plugin_id == f"{base}_{biz_id}"

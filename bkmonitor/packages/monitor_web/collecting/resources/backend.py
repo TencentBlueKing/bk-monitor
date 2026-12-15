@@ -46,6 +46,7 @@ from monitor_web.collecting.constant import (
 from monitor_web.collecting.deploy import fetch_collection_statistics, get_collect_installer
 from monitor_web.collecting.params import stored_detail, update_password_inplace
 from monitor_web.collecting.resources import tencent_cloud
+from monitor_web.collecting.tencent_cloud import qcloud_plugin_display_name
 from monitor_web.models import CollectConfigMeta, CollectorPluginMeta, DeploymentConfigVersion, PluginVersionHistory
 from monitor_web.plugin.constant import PluginType
 from monitor_web.plugin.manager import PluginManagerFactory
@@ -1170,7 +1171,7 @@ class SaveCollectConfigResource(Resource):
                 "bk_biz_id": data["bk_biz_id"],
                 "plugin_type": PluginType.K8S,
                 "label": plugin_config.get("label", "os"),
-                "plugin_display_name": _(plugin_config.get("plugin_display_name", "腾讯云指标采集")),
+                "plugin_display_name": _(qcloud_plugin_display_name(plugin_config)),
                 "description_md": plugin_config.get("description_md", ""),
                 "logo": plugin_config.get("logo", ""),
                 "version_log": plugin_config.get("version_log", ""),

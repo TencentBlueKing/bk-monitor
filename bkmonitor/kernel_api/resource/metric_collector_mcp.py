@@ -29,7 +29,7 @@ from monitor_web.collecting.resources.backend import (
 )
 from monitor_web.collecting.resources.status import CollectTargetStatusResource
 from monitor_web.collecting.resources.tencent_cloud import validate_configmap_params
-from monitor_web.collecting.tencent_cloud import is_qcloud_plugin, new_form_definition
+from monitor_web.collecting.tencent_cloud import is_qcloud_plugin, new_form_definition, qcloud_plugin_display_name
 from monitor_web.models.collecting import CollectConfigMeta, DeploymentConfigVersion
 from monitor_web.models.plugin import CollectorPluginMeta, PluginVersionHistory
 from monitor_web.plugin.constant import PluginType
@@ -102,7 +102,7 @@ def _qcloud_plugin_entry(
     if not config:
         return None
     plugin_id = settings.TENCENT_CLOUD_METRIC_PLUGIN_ID
-    plugin_display_name = str(config.get("plugin_display_name") or plugin_id)
+    plugin_display_name = qcloud_plugin_display_name(config)
     plugin_update_user = "system"
     search_key_lower = search_key.lower()
     if (
@@ -148,7 +148,7 @@ def _qcloud_virtual_detail(plugin_id: str, *, bk_biz_id: int = 0) -> dict[str, A
     now_time = utc2biz_str(datetime.now())
     return {
         "plugin_id": plugin_id,
-        "plugin_display_name": str(config.get("plugin_display_name") or plugin_id),
+        "plugin_display_name": qcloud_plugin_display_name(config),
         "plugin_type": PluginType.K8S,
         "tag": config.get("tag", ""),
         "label": config.get("label", "os"),
@@ -230,7 +230,13 @@ def _validate_qcloud_configmaps_size(configmaps: Any) -> None:
         check_json_size(configmaps or [], max_bytes)
     except serializers.ValidationError:
         raise serializers.ValidationError(
-            {"params": {"configmaps": f"文件列表超过 MCP 回读上限（{max_bytes} 字节），请减小文件体积或拆分采集配置"}},
+            {
+                "params": {
+                    "plugin": {
+                        "configmaps": f"文件列表超过 MCP 回读上限（{max_bytes} 字节），请减小文件体积或拆分采集配置"
+                    }
+                }
+            },
             code="result_too_large",
         ) from None
 
