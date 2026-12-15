@@ -1244,8 +1244,16 @@ def build_inline_observability_tools(
                             span.set_attribute("bk.observability.query", tool)
 
                 ref_id = ""
-                if evidence_store is not None and not is_error and name == "execute_tool":
-                    underlying_name = str(arguments.get("tool_name") or name)
+                underlying_name = str(arguments.get("tool_name") or name).strip()
+                if (
+                    evidence_store is not None
+                    and name == "execute_tool"
+                    and underlying_name == "get_alert_info"
+                    and (is_error or res.get("status") != "success" or res.get("host_truncation"))
+                ):
+                    # 不保留失败内容，也不让先前的成功详情替代最近一次被拒、超时或不完整的读取。
+                    evidence_store.record(underlying_name, None, is_error=True)
+                elif evidence_store is not None and not is_error and name == "execute_tool":
                     # Record full data payload so publish_*_card(result_ref=...) can project without truncation.
                     evidence_payload = res.get("data") if isinstance(res, dict) and "data" in res else res
                     ref_id = evidence_store.record(

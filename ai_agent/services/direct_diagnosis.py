@@ -12,6 +12,7 @@ from uuid import uuid4
 from asgiref.sync import async_to_sync
 
 from ai_agent.services.agui import public_tool_call
+from ai_agent.services.agui_history import history_list
 from ai_agent.services.alert_instances import InstanceQuery, instance_alert_id
 from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id, trace_log_alert_id
 from ai_agent.services.alert_metric_query import graph_unit, threshold_alert_id, threshold_comparison, trend_alert_id
@@ -61,18 +62,21 @@ def diagnosis_arguments(question):
 
 def report_options(exchange, last_record, recent_questions=()):
     extra = (last_record.get("property") or {}).get("extra") or {}
-    if "alert_queries" in extra and not diagnosis_arguments(exchange["question"]):
-        # 自然语言追问没有固定问法，目标由上一轮绑定校验，不能从模型答复恢复。
-        kinds = extra["alert_queries"]
-        if not isinstance(kinds, list):
+    kinds = None
+    if "alert_queries" in extra:
+        kinds = history_list(extra["alert_queries"])
+        # 只有缺少字段的旧记录才走原识别规则，显式空列表或异常值均不可回退。
+        if not kinds or not all(isinstance(kind, str) for kind in kinds):
             return {}
-        return {kind: template for kind, template in _REPORT_QUERIES.items() if kind in kinds}
+        if not diagnosis_arguments(exchange["question"]):
+            # 自然语言追问的目标由会话绑定校验，不能从模型答复恢复。
+            return {kind: template for kind, template in _REPORT_QUERIES.items() if kind in kinds}
     return _direct_options(
         exchange["question"],
         exchange["answer"],
-        extra.get(GENERATIVE_UI_EXTRA_KEY) or [],
+        history_list(extra.get(GENERATIVE_UI_EXTRA_KEY)) or [],
         recent_questions,
-        alert_queries=extra.get("alert_queries"),
+        alert_queries=kinds,
     )
 
 

@@ -10,6 +10,7 @@ from threading import BoundedSemaphore
 from django.conf import settings
 from django.core.cache import cache
 
+from ai_agent.services.agui_history import has_tool_calls
 from ai_agent.services.alert_questions import record_recent_question
 from ai_agent.services.card_followup import split_followup_input
 from ai_agent.services.hermes_executor import build_model_config, resolve_hermes_provider_name, run_sync_with_timeout
@@ -36,7 +37,7 @@ def completed_exchange(records):
             continue
         if item.get("status") not in _COMPLETE:
             answers = []
-        elif isinstance(content, str) and content.strip() and not item.get("tool_calls"):
+        elif isinstance(content, str) and content.strip() and not has_tool_calls(item):
             answers.append(content.strip()[:1200])
     if question and answers:
         return {"question": question[:1000], "answer": "\n".join(answers)[-2400:]}
@@ -101,49 +102,57 @@ def _call_model(interface, agent_code, exchange, request_id):
         _WORKERS.release()
 
 
+def _suggestion_context(interface, session_code, username, bk_biz_id):
+    from ai_agent.services.alert_recommendations import alert_input
+    from ai_agent.services.direct_diagnosis import diagnosis_arguments, report_options
+
+    # 只保留最后一轮对话。工具调用次数不应缩短对已问问题的记忆。
+    records = deque(maxlen=32)
+    recent_questions = deque(maxlen=32)
+    for row in interface.iter_chat_session_contents(session_code, username=username):
+        if row.get("role") == "user":
+            records.clear()
+        record_recent_question(recent_questions, row)
+        if row.get("role") in ("user", "assistant", "ai") and (
+            not has_tool_calls(row) or row.get("status") not in _COMPLETE
+        ):
+            records.append(row)
+    exchange = completed_exchange(records)
+    if not exchange:
+        return None
+    options = report_options(exchange, records[-1], recent_questions)
+    binding_key = None
+    if options is not None:
+        context = alert_input(
+            records,
+            exchange,
+            options,
+            recent_questions,
+            username=username,
+            session_code=session_code,
+            bk_biz_id=bk_biz_id,
+        )
+        if not context:
+            return None
+        binding_key, exchange = context
+    elif diagnosis_arguments(exchange["question"]):
+        # 无权、未完成核验或查不到报告时，不让通用模型猜测可用的告警证据。
+        return None
+    return binding_key, exchange, recent_questions, options
+
+
 def suggest_for_session(interface, *, session_code, username, agent_code, bk_biz_id=None):
     from ai_agent.services.agui import ChatRun
     from ai_agent.services.alert_followup import remember_suggestions
+    from ai_agent.services.alert_recommendations import select_questions
 
     try:
         if ChatRun.is_active(session_code, username):
             return []
-        # 只保留最后一轮对话。工具调用次数不应缩短对已问问题的记忆。
-        records = deque(maxlen=32)
-        recent_questions = deque(maxlen=32)
-        for row in interface.iter_chat_session_contents(session_code, username=username):
-            if row.get("role") == "user":
-                records.clear()
-            record_recent_question(recent_questions, row)
-            if row.get("role") in ("user", "assistant", "ai") and (
-                not row.get("tool_calls") or row.get("status") not in _COMPLETE
-            ):
-                records.append(row)
-        exchange = completed_exchange(records)
-        if not exchange:
+        context = _suggestion_context(interface, session_code, username, bk_biz_id)
+        if not context:
             return []
-        from ai_agent.services.alert_recommendations import alert_input, select_questions
-        from ai_agent.services.direct_diagnosis import diagnosis_arguments, report_options
-
-        options = report_options(exchange, records[-1], recent_questions)
-        binding_key = None
-        if options is not None:
-            context = alert_input(
-                records,
-                exchange,
-                options,
-                recent_questions,
-                username=username,
-                session_code=session_code,
-                bk_biz_id=bk_biz_id,
-            )
-            if not context:
-                return []
-            binding_key, exchange = context
-        elif diagnosis_arguments(exchange["question"]):
-            # 无权、未完成核验或查不到报告时，不让通用模型猜测可用的告警证据。
-            return []
-
+        binding_key, exchange, recent_questions, options = context
         fingerprint = hashlib.sha256(
             json.dumps([username, session_code, agent_code, binding_key, exchange], ensure_ascii=False).encode()
         ).hexdigest()
@@ -161,7 +170,13 @@ def suggest_for_session(interface, *, session_code, username, agent_code, bk_biz
             return []
         if binding_key:
             result = select_questions(_candidates(raw), exchange, recent_questions, options)
-            if result and not remember_suggestions(binding_key, result):
+            if not result:
+                return []
+            # 别的标签页可能已完成下一轮并释放 ChatRun。绑定键包含轮次、消息 ID 和未截断的问答。
+            latest = _suggestion_context(interface, session_code, username, bk_biz_id)
+            if latest != context or ChatRun.is_active(session_code, username):
+                return []
+            if not remember_suggestions(binding_key, result):
                 return []
         else:
             result = parse_suggestions(raw, exchange["question"])

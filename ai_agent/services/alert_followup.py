@@ -7,7 +7,9 @@ import re
 
 from django.core.cache import cache
 
+from ai_agent.services.agui_history import has_tool_calls
 from ai_agent.services.alert_questions import short_question_template
+from ai_agent.services.alert_timeline import alert_event_times, alert_status
 
 logger = logging.getLogger("ai_whale")
 _MAX_ANSWER = 8192
@@ -81,8 +83,8 @@ def confirmed_alert(user, reply, collector, *, current_turn=None, page_context=N
         or turn != source.get("turn_id")
         or not isinstance(builtin := prop.get("builtin_property") or {}, dict)
         or not (message := builtin.get("message_id") or reply.get("message_id"))
-        or builtin.get("tool_calls")
-        or reply.get("tool_calls")
+        or has_tool_calls(builtin)
+        or has_tool_calls(reply)
         or not isinstance(question, str)
         or len(question) > 128
         or not isinstance(answer, str)
@@ -112,11 +114,32 @@ def _previous_alert(history, collector):
     )
 
 
-def resolve_short_question(history, collector):
-    """保留原有固定短问的直接查询路径。"""
-    if (template := short_question_template(history.user_input)) and (binding := _previous_alert(history, collector)):
-        return template.format(binding[1])
-    return None
+def verified_alert_detail(collector, alert_id):
+    """上一轮只确定查询目标。发结论卡和继续推荐共用本轮最近一次详情查询的校验。"""
+    store = collector.evidence_store
+    if (
+        collector.bk_biz_id in (None, 0, -1)
+        or store.turn_id != collector.turn_id
+        or store.session_code != collector.session_code
+        or store.username != collector.username
+        or store.bk_biz_id != collector.bk_biz_id
+    ):
+        return None
+    entry = store.latest_entry("get_alert_info")
+    if not entry:
+        return None
+    data = entry["data"]
+    if (
+        not isinstance(data, dict)
+        or str(data.get("id")) != alert_id
+        or str(data.get("bk_biz_id")) != str(collector.bk_biz_id)
+        or data.get("is_partial")
+        or data.get("truncated")
+        or not alert_status(data)
+        or not alert_event_times(data)[0]
+    ):
+        return None
+    return entry
 
 
 def remember_suggestions(key, questions) -> bool:
@@ -130,10 +153,12 @@ def remember_suggestions(key, questions) -> bool:
 
 
 def resolve_suggested_alert(history, collector):
-    """仅完全匹配本轮已展示的推荐才附加目标。保留原问交给模型，本轮仍需重新鉴权。"""
-    if short_question_template(history.user_input) or not (binding := _previous_alert(history, collector)):
+    """固定短问优先直查，不能直查时仍限定目标。自由问法必须精确匹配已展示的推荐。"""
+    if not (binding := _previous_alert(history, collector)):
         return None
     key, alert_id = binding
+    if short_question_template(history.user_input):
+        return alert_id
     try:
         digests = cache.get(f"{key}:questions")
         if isinstance(digests, list) and hashlib.sha256(history.user_input.encode()).hexdigest() in digests:

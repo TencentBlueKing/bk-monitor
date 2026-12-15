@@ -255,7 +255,8 @@ def test_fence_filter_and_history_always_neutralize_forged_fences(settings):
     assert "```text" in cleaned[0]["content"]
 
 
-def test_staged_vs_bound_and_fail_closed_business_authorization(settings):
+@pytest.mark.parametrize("encoded", [False, True])
+def test_staged_vs_bound_and_fail_closed_business_authorization(settings, encoded):
     cache.clear()
     settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
     settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
@@ -302,7 +303,7 @@ def test_staged_vs_bound_and_fail_closed_business_authorization(settings):
         {
             "role": "assistant",
             "content": "",
-            "property": {"extra": {GENERATIVE_UI_EXTRA_KEY: collector.refs}},
+            "property": {"extra": {GENERATIVE_UI_EXTRA_KEY: json.dumps(collector.refs) if encoded else collector.refs}},
         }
     ]
     denied = hydrate_history_records(records, session_code="s-auth", username="alice", bk_biz_id=999)

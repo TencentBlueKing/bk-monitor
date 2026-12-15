@@ -2,6 +2,8 @@ import json
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
+
 from ai_agent.services import prompt_suggestions
 from ai_agent.services.agent_trace import trace_footer, trace_url
 from ai_agent.services.agui import ChatRun
@@ -196,7 +198,8 @@ def test_alert_model_ranks_free_questions_and_binds_only_validated_results(monke
         {"role": "tool", "content": "private-tool-output"},
         answer,
     ]
-    interface = SimpleNamespace(iter_chat_session_contents=lambda *args, **kwargs: iter(rows))
+    read = Mock(side_effect=lambda *args, **kwargs: iter(rows))
+    interface = SimpleNamespace(iter_chat_session_contents=read)
     scope = SimpleNamespace(tenant_id="tenant", session_code="session", username="alice", bk_biz_id=7)
     monkeypatch.setattr(observability_tools, "capture_user_context", lambda: scope)
     history = SimpleNamespace(
@@ -225,7 +228,9 @@ def test_alert_model_ranks_free_questions_and_binds_only_validated_results(monke
         )
 
     assert suggest() == [first, second, "查看时间线"]
+    assert read.call_count == 2
     assert suggest() == [first, second, "查看时间线"]
+    assert read.call_count == 3
     model.assert_called_once()
     payload = model.call_args.args[2]
     assert set(payload["capabilities"]) == {"timeline", "trace_samples", "instances"}
@@ -241,6 +246,72 @@ def test_alert_model_ranks_free_questions_and_binds_only_validated_results(monke
     answer["content"] = answer["content"] + "修改"
     assert suggest() == []
     model.assert_called_once()
+
+
+@pytest.mark.parametrize("change", ["alert", "turn", "message", "pending", "queries", "expired"])
+def test_alert_suggestions_discard_stale_results_before_binding(monkeypatch, change):
+    from unittest.mock import Mock
+
+    from ai_agent.services import alert_followup, observability_tools
+
+    scope = SimpleNamespace(tenant_id="tenant", session_code="session", username="alice", bk_biz_id=7)
+    monkeypatch.setattr(observability_tools, "capture_user_context", lambda: scope)
+    rows = []
+
+    def save(alert_id, turn, message):
+        question = f"分析告警 {alert_id}"
+        reply = {
+            "role": "assistant",
+            "status": "complete",
+            "content": "已完成",
+            "message_id": message,
+            "property": {"turn_id": turn, "extra": {"alert_queries": ["timeline"]}},
+        }
+        rows.extend([{"role": "user", "content": question, "property": {"turn_id": turn}}, reply])
+        history = SimpleNamespace(
+            direct_alert_id=alert_id,
+            last_assistant_message_id=message,
+            alert_context=None,
+            turn_id=turn,
+            user_input=question,
+        )
+        alert_followup.remember_alert(history, scope, reply["content"])
+
+    save("42", "first", "reply")
+    key, _ = alert_followup.confirmed_alert(*rows, scope)
+
+    def generate(*args):
+        # 另一页可以在推荐推理期间完成一轮对话，返回时会话已空闲。
+        run = ChatRun("session", "alice")
+        if change == "alert":
+            save("43", "next", "new")
+        elif change in ("turn", "message"):
+            rows.clear()
+            save("42", "next" if change == "turn" else "first", "new" if change == "message" else "reply")
+        elif change == "pending":
+            rows.append({"role": "user", "content": "查看时间线"})
+        elif change == "queries":
+            rows[-1]["property"]["extra"]["alert_queries"] = ["logs"]
+        else:
+            alert_followup.cache.delete(key)
+        run.close()
+        return '[{"intent":"timeline","question":"查看时间线"}]'
+
+    model = Mock(side_effect=generate)
+    remember = Mock()
+    monkeypatch.setattr(prompt_suggestions, "_call_model", model)
+    monkeypatch.setattr(alert_followup, "remember_suggestions", remember)
+    read = Mock(side_effect=lambda *args, **kwargs: iter(rows))
+    interface = SimpleNamespace(iter_chat_session_contents=read)
+    assert (
+        prompt_suggestions.suggest_for_session(
+            interface, session_code="session", username="alice", agent_code="agent", bk_biz_id=7
+        )
+        == []
+    )
+    model.assert_called_once()
+    assert read.call_count == 2
+    remember.assert_not_called()
 
 
 def test_alert_recommendations_filter_unsupported_actions_ids_and_malformed_output():

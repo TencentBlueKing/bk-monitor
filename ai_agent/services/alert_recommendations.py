@@ -4,8 +4,9 @@ import re
 from types import SimpleNamespace
 import unicodedata
 
-from ai_agent.services.alert_followup import confirmed_alert
-from ai_agent.services.alert_questions import short_question_template
+from ai_agent.services.agui_history import history_list
+from ai_agent.services.alert_followup import confirmed_alert, verified_alert_detail
+from ai_agent.services.alert_questions import alert_question_key, short_question_template
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, normalize_bk_biz_id
 from ai_agent.services.tool_presentation import sanitize_value
 
@@ -41,8 +42,7 @@ _UNSAFE = re.compile(
 def alert_input(records, exchange, options, recent, *, username, session_code, bk_biz_id):
     from ai_agent.services.observability_tools import capture_user_context
 
-    capabilities = {kind: description for kind, description in _CAPABILITIES.items() if kind in options}
-    if not capabilities:
+    if not options:
         return None
     identity = capture_user_context()
     if not identity or identity.username != username:
@@ -58,8 +58,17 @@ def alert_input(records, exchange, options, recent, *, username, session_code, b
     if not binding:
         return None
     key, alert_id = binding
+    # 动态追问的模板只在目标确认后展开。按告警去重，不排除其他告警查过的方向。
+    asked = {alert_question_key(text) for text in recent}
+    capabilities = {
+        kind: description
+        for kind, description in _CAPABILITIES.items()
+        if kind in options and alert_question_key(options[kind].format(alert_id)) not in asked
+    }
+    if not capabilities:
+        return None
     extra = records[-1]["property"].get("extra") or {}
-    refs = extra.get(GENERATIVE_UI_EXTRA_KEY) or []
+    refs = history_list(extra.get(GENERATIVE_UI_EXTRA_KEY)) or []
     panels = {ref.get("card_type") for ref in refs if isinstance(ref, dict)}
     previous = [
         _ALERT.sub("这条告警", text)
@@ -112,15 +121,13 @@ def verified_queries(collector, alert_id):
     from ai_agent.services.alert_instances import InstanceQuery
     from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError
     from ai_agent.services.alert_metric_query import alert_metric_query
-    from ai_agent.services.alert_timeline import alert_event_times, alert_status
 
+    if not (entry := verified_alert_detail(collector, alert_id)):
+        return []
     try:
-        data = collector.evidence_store.latest_result("get_alert_info")
+        data = entry["data"]
         biz = collector.bk_biz_id
-        # 同时校验详情中的告警、业务和完整性，不能用模型传入的参数替代。
         scope = AlertLogScope.from_alert(data, alert_id, biz)
-        if not alert_status(data) or not alert_event_times(data)[0]:
-            return []
         kinds = ["timeline"]
         if alert_metric_query(data, alert_id=alert_id, bk_biz_id=biz):
             kinds.append("trend")

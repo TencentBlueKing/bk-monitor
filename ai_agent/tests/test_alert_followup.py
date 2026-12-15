@@ -101,14 +101,13 @@ def test_only_adjacent_confirmed_turn_in_scope_can_supply_target(monkeypatch):
     stored = {key: value}
     cache.get.side_effect = stored.get
 
-    def resolve(*rows, dynamic=False, **changes):
+    def resolve(*rows, **changes):
         interface.iter_chat_session_contents.return_value = rows
         current, run = agui_api.prepare_history(interface, "sample", "alice")
         run.close()
-        resolver = alert_followup.resolve_suggested_alert if dynamic else alert_followup.resolve_short_question
-        return resolver(current, TurnPublicationCollector(**{**scope, **changes}))
+        return alert_followup.resolve_suggested_alert(current, TurnPublicationCollector(**{**scope, **changes}))
 
-    assert resolve(original, reply, follow) == "告警 42 期间有哪些异常日志？"
+    assert resolve(original, reply, follow) == "42"
     for change in (dict(username="bob"), dict(tenant_id="other"), dict(bk_biz_id=8), dict(session_code="other")):
         assert resolve(original, reply, follow, **change) is None
     for bad in (
@@ -131,28 +130,27 @@ def test_only_adjacent_confirmed_turn_in_scope_can_supply_target(monkeypatch):
         assert resolve(original, reply, _user("second", "看看日志", **extra)) is None
     text = "哪些异常出现在恢复之前？"
     suggested = _user("second", text)
-    assert resolve(original, reply, suggested, dynamic=True) is None
+    assert resolve(original, reply, suggested) is None
     assert alert_followup.remember_suggestions(key, [text, "看看日志"])
     hash_key, hashes = cache.set.call_args.args
     assert hash_key != key and text not in str(hashes) and cache.set.call_args.kwargs["timeout"] <= 600
     stored[hash_key] = hashes
     cache.get.reset_mock()
-    assert resolve(original, reply, follow, dynamic=True) is None
-    assert resolve(original, reply, follow) == "告警 42 期间有哪些异常日志？"
+    assert resolve(original, reply, follow) == "42"
     cache.get.assert_called_once_with(key)
-    assert resolve(original, reply, suggested, dynamic=True) == "42"
+    assert resolve(original, reply, suggested) == "42"
     for change in (dict(username="bob"), dict(tenant_id="other"), dict(bk_biz_id=8), dict(session_code="other")):
-        assert resolve(original, reply, suggested, dynamic=True, **change) is None
+        assert resolve(original, reply, suggested, **change) is None
     for other in (
         _user("first", text),
         _user("second", text + "再对比其他告警"),
         _user("second", text, context=[{"__key": "alert_id", "__value": "43"}]),
         _user("second", text, command="other"),
     ):
-        assert resolve(original, reply, other, dynamic=True) is None
-    assert resolve(original, {**reply, "content": "其他"}, suggested, dynamic=True) is None
+        assert resolve(original, reply, other) is None
+    assert resolve(original, {**reply, "content": "其他"}, suggested) is None
     del stored[key]
-    assert resolve(original, reply, suggested, dynamic=True) is None
+    assert resolve(original, reply, suggested) is None
     cache.get.side_effect = None
     cache.get.return_value = None
     assert resolve(original, reply, follow) is None
@@ -176,7 +174,8 @@ def test_only_full_short_phrases_are_eligible():
     )
 
 
-def test_suggested_alert_preserves_model_question_and_limits_tools_to_verified_target(settings, monkeypatch):
+@pytest.mark.parametrize("question", ["哪些调用在恢复前出现了错误？", "看看日志"])
+def test_suggested_alert_preserves_model_question_and_limits_tools_to_verified_target(settings, monkeypatch, question):
     from aidev_agent.services import agent
     from kernel_api.unified_mcp import permissions, registry
 
@@ -191,7 +190,6 @@ def test_suggested_alert_preserves_model_question_and_limits_tools_to_verified_t
     settings.BK_IAM_SYSTEM_ID = "sample"
     user = obs.capture_user_context(request=_fake_request())
     monkeypatch.setattr(obs, "capture_user_context", lambda **kwargs: user)
-    question = "哪些调用在恢复前出现了错误？"
     original = _user("start", "分析告警 42")
     answer = {
         "role": "assistant",
@@ -240,7 +238,7 @@ def test_suggested_alert_preserves_model_question_and_limits_tools_to_verified_t
     monkeypatch.setattr(obs, "_action_display_name", lambda action: action)
     auth = Mock(return_value={"state": "granted", "authorization_source": "native", "matched_action_id": "read"})
     monkeypatch.setattr(obs, "session_permission_state", auth)
-    dispatch = Mock(return_value={"id": "42", "bk_biz_id": 7})
+    dispatch = Mock(return_value={"id": "42", "bk_biz_id": 7, "status": "ABNORMAL", "begin_time": 1700000000})
     monkeypatch.setattr(obs, "dispatch_tool", dispatch)
     monkeypatch.setattr(permissions, "session_permission_state", Mock(return_value={"authorized": True}))
     history, run = agui_api.prepare_history(interface, "dynamic", "alice", bk_biz_id=7)
@@ -261,12 +259,19 @@ def test_suggested_alert_preserves_model_question_and_limits_tools_to_verified_t
     prompt = config.call_args.kwargs["ephemeral_system_prompt"]
     assert "alert_id=42" in prompt and "本轮来自已授权的卡片选区" not in prompt
 
+    if question == "看看日志":
+        # 非 APM 告警不能直查日志，交给模型时仍须使用相同目标和用户原话。
+        assert dispatch.call_count == 1 and dispatch.call_args.args[1]["id"] == "42"
+        dispatch.reset_mock()
+        auth.reset_mock()
+    else:
+        dispatch.assert_not_called()
     tools = {t.name: t.handler for t in model.call_args.kwargs["tools"]}
     for name, field in (("get_alert_info", "id"), ("get_alert_log_relations", "alert_id")):
         result = tools["execute_tool"](tool_name=name, tool_args={field: "43"})
         assert result["error"] == "alert_target_mismatch"
     dispatch.assert_not_called()
-    tools["execute_tool"](tool_name="get_alert_info", tool_args={})
+    detail = tools["execute_tool"](tool_name="get_alert_info", tool_args={})
     auth.assert_called_once()
     assert dispatch.call_args.args[1]["id"] == "42"
 
@@ -274,8 +279,17 @@ def test_suggested_alert_preserves_model_question_and_limits_tools_to_verified_t
     assert json.loads(asyncio.run(conclude(assessment="说明", alert_id="43")))["error"] == "alert_target_mismatch"
     publish_card = Mock(return_value={"title": "结论", "publication_id": "item", "component": "alert.conclusion"})
     monkeypatch.setattr(TurnPublicationCollector, "publish", publish_card)
-    asyncio.run(conclude(assessment="说明"))
+    receipt = json.loads(asyncio.run(conclude(assessment="说明")))
+    assert receipt["evidence_refs"] == [detail["result_ref"]]
     assert publish_card.call_args.kwargs["source_alert_id"] == "42"
+
+    # 新一次鉴权失败后，之前的成功引用不能代替本次失败。
+    auth.return_value["state"] = "missing"
+    denied = tools["execute_tool"](tool_name="get_alert_info", tool_args={})
+    assert denied["error"] == "permission_denied" and "result_ref" not in denied
+    result = json.loads(asyncio.run(conclude(assessment="说明", evidence_refs=receipt["evidence_refs"])))
+    assert result["error"] == "unverified_alert"
+    publish_card.assert_called_once()
 
     loader = Mock(return_value={"status": "not_found"})
     monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", loader)
@@ -335,3 +349,95 @@ def test_dynamic_second_turn_requires_fresh_verified_evidence(monkeypatch, case)
     else:
         assert result == []
         model.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "no_read",
+        "wrong_alert",
+        "wrong_biz",
+        "wrong_turn",
+        "partial",
+        "truncated",
+        "missing_time",
+        "bad_status",
+        "error",
+    ],
+)
+def test_dynamic_conclusion_needs_complete_matching_detail(monkeypatch, case):
+    from ai_agent.services.tool_presentation import build_generative_ui_tools
+
+    _install_fake_hermes(monkeypatch)
+    collector = TurnPublicationCollector(session_code="sample", username="alice", bk_biz_id=7, turn_id="current")
+    store = collector.evidence_store
+    unrelated = store.record("search_logs", {"list": []})
+    detail = {"id": "42", "bk_biz_id": 7, "status": "ABNORMAL", "begin_time": 1700000000}
+    changes = {
+        "wrong_alert": {"id": "43"},
+        "wrong_biz": {"bk_biz_id": 8},
+        "partial": {"is_partial": True},
+        "truncated": {"truncated": True},
+        "missing_time": {"begin_time": None},
+        "bad_status": {"status": "unknown"},
+    }
+    if case == "wrong_turn":
+        store.turn_id = "previous"
+    if case != "no_read":
+        store.record(
+            "get_alert_info", {**detail, **changes.get(case, {})}, arguments={"id": "42"}, is_error=case == "error"
+        )
+    tools = {tool.name: tool.handler for tool in build_generative_ui_tools(collector, suggested_alert_id="42")}
+    for refs in ([], [unrelated]):
+        result = json.loads(
+            asyncio.run(tools["publish_alert_conclusion_card"](assessment="待核实", evidence_refs=refs))
+        )
+        assert result["error"] == "unverified_alert"
+    assert not collector.has_publications()
+
+
+def test_dynamic_conclusion_binds_latest_detail_and_rejects_generic_publication(monkeypatch):
+    from ai_agent.services.component_tools import build_component_tools
+    from ai_agent.services.generative_ui import CONTRACT_VERSION
+    from ai_agent.services.tool_presentation import build_generative_ui_tools
+
+    _install_fake_hermes(monkeypatch)
+    collector = TurnPublicationCollector(session_code="sample", username="alice", bk_biz_id=7, turn_id="current")
+    monkeypatch.setattr(obs, "capture_user_context", lambda: collector)
+    tools = {tool.name: tool.handler for tool in build_component_tools(collector, suggested_alert_id="42")}
+    generic = tools["publish_component"](component="alert.conclusion", version=CONTRACT_VERSION, props={})
+    assert json.loads(asyncio.run(generic))["error"] == "alert_conclusion_requires_evidence"
+
+    store = collector.evidence_store
+    detail = {"id": "42", "bk_biz_id": 7, "status": "ABNORMAL", "begin_time": 1700000000}
+    stale = store.record("get_alert_info", {**detail, "id": "43"})
+    current = store.record("get_alert_info", detail)
+    logs = store.record("search_logs", {"list": []})
+    tools = {tool.name: tool.handler for tool in build_generative_ui_tools(collector, suggested_alert_id="42")}
+
+    def conclude(refs):
+        call = tools["publish_alert_conclusion_card"](assessment="异常原因待确认", evidence_refs=refs)
+        return json.loads(asyncio.run(call))
+
+    assert conclude([stale])["error"] == "validation_error"
+    assert not collector.has_publications()
+    assert conclude([logs])["evidence_refs"] == [logs, current]
+    assert conclude([current])["evidence_refs"] == [current]
+    assert len(collector.refs) == 1
+
+
+@pytest.mark.parametrize("failure", [{"status": "partial_result"}, {"host_truncation": {"returned_rows": 1}}])
+def test_incomplete_host_result_invalidates_previously_verified_detail(monkeypatch, failure):
+    _install_fake_hermes(monkeypatch)
+    collector = TurnPublicationCollector(session_code="sample", username="alice", bk_biz_id=7, turn_id="current")
+    detail = {"id": "42", "bk_biz_id": 7, "status": "ABNORMAL", "begin_time": 1700000000}
+    collector.evidence_store.record("get_alert_info", detail)
+    assert alert_followup.verified_alert_detail(collector, "42")
+    result = {"status": "success", "data": detail, **failure}
+    monkeypatch.setattr(obs.InlineObservabilitySession, "call", Mock(return_value=result))
+    tools = obs.build_inline_observability_tools(
+        bk_biz_id=7, evidence_store=collector.evidence_store, request=_fake_request()
+    )
+    execute = next(t.handler for t in tools if t.name == "execute_tool")
+    assert "result_ref" not in execute(tool_name="get_alert_info", tool_args={"id": "42"})
+    assert alert_followup.verified_alert_detail(collector, "42") is None

@@ -444,8 +444,10 @@ def create_chat_completion(
     genui_tools = []
     plain_turn = False
     suggested_alert_id = None
+    short_template = None
     if agui_history is not None and execute_kwargs.get("stream", False) and generative_ui_enabled():
         from ai_agent.services.alert_followup import resolve_suggested_alert
+        from ai_agent.services.alert_questions import short_question_template
 
         user_context = capture_user_context()
         collector = TurnPublicationCollector(
@@ -458,15 +460,16 @@ def create_chat_completion(
         plain_turn = not (switch_agent_by_scene or agui_history.followup_context or agui_history.has_input_context)
         if plain_turn and user_context and user_context.username == username:
             suggested_alert_id = resolve_suggested_alert(agui_history, collector)
+            if suggested_alert_id:
+                short_template = short_question_template(agui_history.user_input)
         genui_tools = [
             *build_generative_ui_tools(collector, suggested_alert_id=suggested_alert_id),
-            *build_component_tools(collector),
+            *build_component_tools(collector, suggested_alert_id=suggested_alert_id),
         ]
 
     # prepare_history 已校验归属、轮次及最新用户消息。仅普通会话的固定问法可跳过模型装配。
     direct_events = None
-    if plain_turn and not suggested_alert_id:
-        from ai_agent.services.alert_followup import resolve_short_question
+    if plain_turn and (not suggested_alert_id or short_template):
         from ai_agent.services.alert_instances import instance_alert_id
         from ai_agent.services.alert_log_query import log_alert_id, trace_log_alert_id
         from ai_agent.services.alert_metric_query import threshold_alert_id, trend_alert_id
@@ -483,7 +486,7 @@ def create_chat_completion(
             trend_events,
         )
 
-        question = resolve_short_question(agui_history, collector) or agui_history.user_input
+        question = short_template.format(suggested_alert_id) if short_template else agui_history.user_input
         arguments = diagnosis_arguments(question)
         timeline_id = timeline_alert_id(question)
         trace_match_id = trace_log_alert_id(question)
@@ -579,8 +582,9 @@ def create_chat_completion(
         )
         if suggested_alert_id:
             extra_system_prompt += (
-                f"\n\n本轮是上一条告警的推荐追问，目标限定为 alert_id={suggested_alert_id}。"
+                f"\n\n本轮追问上一条告警，目标限定为 alert_id={suggested_alert_id}。"
                 "保留用户问题中的分析要求，先用 get_alert_info 重新鉴权核对告警，再用只读工具取证。不得改用其他告警，不得复用历史权限。"
+                "未取得完整详情时说明限制，不能发布实时结论卡。"
             )
         elif followup:
             if followup.get("dimensions") and "execute_tool" in {tool.name for tool in inline_obs_tools}:
