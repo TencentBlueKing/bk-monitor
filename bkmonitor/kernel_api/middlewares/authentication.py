@@ -954,7 +954,6 @@ class AuthenticationMiddleware(MiddlewareMixin):
         requests to `/api/v4/ai_whale_mcp/*` can never downgrade to app-level or admin credentials.
         """
         from ai_whale.mcp.contracts import AI_WHALE_MCP_PATH_PREFIX, AI_WHALE_MCP_SERVER_SUFFIX, WHALE_MCP_TOOLS
-        from ai_whale.mcp.settings import is_pilot_user
         from constants.mcp import extract_mcp_server_suffix
         from kernel_api.middlewares.mcp_rate_limit import check_ai_whale_mcp_rate_limit
 
@@ -976,7 +975,7 @@ class AuthenticationMiddleware(MiddlewareMixin):
             )
 
         content_type = (request.content_type or "").split(";", 1)[0].strip().lower()
-        if (request.body or content_type) and content_type != "application/json":
+        if content_type != "application/json":
             return JsonResponse(
                 {"result": False, "code": 415, "message": "Content-Type must be application/json"},
                 status=415,
@@ -994,13 +993,14 @@ class AuthenticationMiddleware(MiddlewareMixin):
 
         jwt_user = request.jwt.user if isinstance(getattr(request.jwt, "user", None), dict) else {}
         jwt_app = request.jwt.app if isinstance(getattr(request.jwt, "app", None), dict) else {}
-        username = str(jwt_user.get("username") or "").strip()
-        if jwt_user.get("verified") is not True or not username:
+        username = jwt_user.get("username")
+        if jwt_user.get("verified") is not True or not isinstance(username, str) or not username.strip():
             log_mcp_event("gateway_auth_denied", request, level=logging.WARNING, reason="unverified_user")
             return HttpResponseForbidden("AI Whale MCP requires a verified gateway user")
 
+        username = username.strip()
         mcp_server_name = request.META.get("HTTP_X_BKAPI_MCP_SERVER_NAME", "")
-        if mcp_server_name and extract_mcp_server_suffix(mcp_server_name) != AI_WHALE_MCP_SERVER_SUFFIX:
+        if extract_mcp_server_suffix(mcp_server_name) != AI_WHALE_MCP_SERVER_SUFFIX:
             log_mcp_event(
                 "gateway_auth_denied",
                 request,
@@ -1018,8 +1018,17 @@ class AuthenticationMiddleware(MiddlewareMixin):
         else:
             bk_tenant_id = DEFAULT_TENANT_ID
 
+        if settings.ENABLE_MULTI_TENANT_MODE and any(
+            jwt_user.get(key) not in (None, "", bk_tenant_id) for key in ("tenant_id", "bk_tenant_id")
+        ):
+            log_mcp_event("gateway_auth_denied", request, level=logging.WARNING, reason="tenant_mismatch")
+            return HttpResponseForbidden("Gateway user tenant does not match request tenant")
         user = auth.authenticate(username=username, bk_tenant_id=bk_tenant_id)
-        if not user or getattr(user, "is_authenticated", False) is not True:
+        if (
+            not user
+            or getattr(user, "is_authenticated", False) is not True
+            or getattr(user, "username", None) != username
+        ):
             return HttpResponseForbidden("Failed to authenticate gateway user")
         if settings.ENABLE_MULTI_TENANT_MODE and getattr(user, "tenant_id", None) != bk_tenant_id:
             log_mcp_event("gateway_auth_denied", request, level=logging.WARNING, reason="tenant_mismatch")
@@ -1053,38 +1062,13 @@ class AuthenticationMiddleware(MiddlewareMixin):
             tool=tool_name,
         )
 
-        if not is_pilot_user(username, bk_tenant_id):
-            log_mcp_event(
-                "ai_whale_pilot_denied",
-                request,
-                level=logging.WARNING,
-                username=username,
-                tenant_id=bk_tenant_id,
-                tool=tool_name,
-                mcp_server=mcp_server_name,
-            )
-            request.unified_mcp_result_code = 403
-            return JsonResponse(
-                {
-                    "result": False,
-                    "code": 403,
-                    "message": "当前账号未开通监控小鲸 MCP 访问权限",
-                },
-                status=403,
-            )
-
-        rate_limit_response = check_ai_whale_mcp_rate_limit(
+        return check_ai_whale_mcp_rate_limit(
             request,
             username=username,
             tool_name=tool_name,
             mcp_server_name=mcp_server_name,
-            permission_action="view_business_v2",
             report_metric=self._report_mcp_metric,
         )
-        if rate_limit_response is not None:
-            return rate_limit_response
-
-        return None
 
     def process_view(self, request, view, *args, **kwargs):
         from kernel_api.mcp_read_routes import MCP_READ_PREFIX, is_application_read_route, is_user_gateway_route

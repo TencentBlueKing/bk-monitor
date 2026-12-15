@@ -1,32 +1,30 @@
-"""Database-backed single-writer coordination, leases, idempotency, and cancellation for Web + MCP."""
+"""Short-lived MCP execution state. AIDEV owns the conversations, Web and MCP share ChatRun."""
 
 from __future__ import annotations
 
-import logging
+import threading
 import uuid
-from datetime import timedelta
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta
+from hashlib import sha256
 from typing import Any
+from urllib.parse import quote
 
-from django.db import IntegrityError, transaction
+from django.core.cache import cache, caches
+from django.core.cache.backends.locmem import LocMemCache
 from django.utils import timezone
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied
+from rest_framework.exceptions import APIException, NotFound
 
-from ai_whale.mcp.contracts import (
-    compute_idempotency_digest,
-    compute_input_digest,
-)
-from ai_whale.mcp.settings import max_concurrent_runs_per_user
-from ai_whale.models import WhaleMCPRun, WhaleSessionBinding
-
-logger = logging.getLogger("ai_whale")
+from ai_agent.services.agui import ChatRun
+from ai_whale.mcp.contracts import compute_input_digest
+from ai_whale.mcp.settings import MAX_CONCURRENT_RUNS_PER_USER
 
 LEASE_SECONDS = 60
 HEARTBEAT_INTERVAL_SECONDS = 10
-HEARTBEAT_STALE_SECONDS = 45
-WEB_PENDING_TTL_SECONDS = 60
-QUEUED_STALE_SECONDS = 120
 RUN_LIFETIME_SECONDS = 900
-IDEMPOTENCY_TTL_DAYS = 7
+RECONCILE_SECONDS = 30
+STATE_TTL = 24 * 60 * 60
 
 
 class SessionBusy(APIException):
@@ -49,983 +47,442 @@ class ConcurrentRunLimitExceeded(APIException):
     default_detail = "当前账号正在执行的异步小鲸问答数量已达上限，请等待部分完成后重试。"
 
 
-def _empty_progress(stage: str) -> dict[str, Any]:
-    return {
-        "stage": stage,
-        "steps": 0,
-        "active_tool": "",
-        "tool_calls_started": 0,
-        "tool_calls_completed": 0,
-    }
+class WhaleUnavailable(APIException):
+    status_code = 503
+    default_detail = "监控小鲸服务暂不可用，请稍后重试。"
 
 
-class CoordinatedRunHandle:
-    """Adapter compatible with ai_agent.services.agui.ChatRun for coordinated Web and MCP turns."""
+def _scope(tenant_id: str, username: str) -> str:
+    return f"{quote(tenant_id, safe='')}:{quote(username, safe='')}"
 
-    def __init__(
-        self,
-        *,
-        session_code: str,
-        username: str,
-        tenant_id: str,
-        lease_token: uuid.UUID,
-        generation: int,
-        request_id: uuid.UUID | None = None,
-        is_mcp: bool = False,
-    ):
-        self.session_code = session_code
-        self.username = username
-        self.tenant_id = tenant_id
-        self.lease_token = lease_token
-        self.generation = generation
-        self.request_id = request_id
-        self.is_mcp = is_mcp
-        self._closed = False
 
-    def cancelled(self) -> bool:
-        if self.is_mcp and self.request_id is not None:
-            return WhaleSessionCoordinator.is_mcp_run_cancelled(self.request_id, self.lease_token, self.generation)
-        return WhaleSessionCoordinator.is_web_turn_cancelled(self.session_code, self.lease_token, self.generation)
+@dataclass
+class WhaleRunState:
+    STATUS_INITIALIZING = "initializing"
+    STATUS_QUEUED = "queued"
+    STATUS_RUNNING = "running"
+    STATUS_STOPPING = "stopping"
+    STATUS_RECONCILING = "reconciling"
+    STATUS_SUCCEEDED = "succeeded"
+    STATUS_FAILED = "failed"
+    STATUS_CANCELLED = "cancelled"
+    STATUS_TIMED_OUT = "timed_out"
+    STATUS_NEEDS_WEB = "needs_web"
+    ACTIVE_STATUSES = frozenset(
+        {STATUS_INITIALIZING, STATUS_QUEUED, STATUS_RUNNING, STATUS_STOPPING, STATUS_RECONCILING}
+    )
+    TERMINAL_STATUSES = frozenset(
+        {STATUS_SUCCEEDED, STATUS_FAILED, STATUS_CANCELLED, STATUS_TIMED_OUT, STATUS_NEEDS_WEB}
+    )
 
-    def owns_lease(self) -> bool:
-        """Return True only while this exact lease_token/generation still owns write rights."""
+    tenant_id: str
+    username: str
+    bk_biz_id: int
+    session_code: str
+    created_at: datetime
+    deadline_at: datetime
+    lease_until: datetime
+    request_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    lease_token: str = field(default_factory=lambda: uuid.uuid4().hex)
+    generation: int = 1
+    status: str = STATUS_INITIALIZING
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    cancel_requested: bool = False
+    assistant_message_id: str = ""
+    error_code: str = ""
+    progress: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def turn_id(self):
+        return self.request_id
+
+    @property
+    def user_message_id(self):
+        return f"{self.turn_id}:user"
+
+    @property
+    def scope(self):
+        return _scope(self.tenant_id, self.username)
+
+    @property
+    def session_key(self):
+        return ChatRun.session_key(self.session_code, self.username)
+
+    @property
+    def cancel_key(self):
+        return f"{self.session_key}:{self.request_id}:stop"
+
+    @property
+    def session_request_key(self):
+        return f"whale_mcp:session_req:{self.scope}:{self.session_code}"
+
+    @property
+    def active(self):
+        return self.status in self.ACTIVE_STATUSES
+
+    def matches(self, lease_token, generation):
+        return self.lease_token == lease_token and self.generation == generation
+
+    def expired(self):
         now = timezone.now()
-        if self.is_mcp and self.request_id is not None:
-            row = (
-                WhaleMCPRun.objects.filter(pk=self.request_id)
-                .values("status", "lease_token", "generation", "lease_until", "deadline_at", "cancel_requested_at")
-                .first()
-            )
-            if row is None:
-                return False
-            if row["lease_token"] != self.lease_token or row["generation"] != self.generation:
-                return False
-            if row["status"] not in {WhaleMCPRun.STATUS_RUNNING, WhaleMCPRun.STATUS_INITIALIZING}:
-                return False
-            if row["cancel_requested_at"] is not None:
-                return False
-            if row["deadline_at"] and row["deadline_at"] <= now:
-                return False
-            if row["lease_until"] and row["lease_until"] <= now:
-                return False
-            return True
+        return self.lease_until <= now or (self.status != self.STATUS_RECONCILING and self.deadline_at <= now)
 
-        row = (
-            WhaleSessionBinding.objects.filter(session_code=self.session_code)
-            .values("state", "lease_token", "generation", "lease_until", "cancel_requested_at")
-            .first()
+
+@contextmanager
+def _cache_errors():
+    try:
+        yield
+    except APIException:
+        raise
+    except Exception as exc:
+        raise WhaleUnavailable("小鲸运行状态暂不可用，请稍后重试。") from exc
+
+
+# The only non-Redis backend used by the offline tests is Django's process-local cache.
+_local_lock = threading.Lock()
+
+
+@contextmanager
+def _user_lock(scope):
+    """Serialize short read/modify/write sections only. Never hold this lock over AIDEV or IAM."""
+    with _cache_errors():
+        if isinstance(caches["default"], LocMemCache):
+            lock = _local_lock
+        else:
+            lock = cache.lock(f"whale_mcp:lock:{scope}", timeout=15, blocking_timeout=2, sleep=0.02)
+        with lock:
+            yield
+
+
+# ChatRun can be acquired by Web without the MCP user lock. Test ownership and mutate in one Redis call.
+_UPDATE_SESSION = """
+if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
+if tonumber(ARGV[2]) == 0 then return redis.call('del', KEYS[1]) end
+return redis.call('expire', KEYS[1], ARGV[2])
+"""
+
+
+def _update_session(run, ttl=LEASE_SECONDS):
+    if isinstance(caches["default"], LocMemCache):
+        if cache.get(run.session_key) != run.request_id:
+            return False
+        return cache.touch(run.session_key, ttl) if ttl else cache.delete(run.session_key)
+    client = cache.client
+    return bool(
+        client.get_client(write=True).eval(
+            _UPDATE_SESSION, 1, client.make_key(run.session_key), client.encode(run.request_id), ttl
         )
-        if row is None:
-            return False
-        if row["lease_token"] != self.lease_token or row["generation"] != self.generation:
-            return False
-        if row["state"] != WhaleSessionBinding.STATE_RUNNING or row["cancel_requested_at"] is not None:
-            return False
-        if row["lease_until"] and row["lease_until"] <= now:
-            return False
-        return True
+    )
 
-    def refresh_web_heartbeat(self) -> bool:
-        if self.is_mcp:
-            return False
-        now = timezone.now()
-        return bool(
-            WhaleSessionBinding.objects.filter(
-                session_code=self.session_code,
-                state=WhaleSessionBinding.STATE_RUNNING,
-                active_request_id__isnull=True,
-                lease_token=self.lease_token,
-                generation=self.generation,
-                cancel_requested_at__isnull=True,
-            ).update(
-                heartbeat_at=now,
-                lease_until=now + timedelta(seconds=RUN_LIFETIME_SECONDS),
-                updated_at=now,
-            )
-        )
 
-    def close(self) -> None:
-        # MCP worker owns lease lifecycle externally until AIDEV persistence is verified.
-        if self.is_mcp or self._closed:
+def _set(key, value, timeout=STATE_TTL):
+    result = cache.set(key, value, timeout=timeout)
+    if result is False or (result is None and not isinstance(caches["default"], LocMemCache)):
+        raise WhaleUnavailable()
+
+
+def _save(run):
+    run.progress["stage"] = run.status
+    _set(f"whale_mcp:run:{run.request_id}", asdict(run))
+
+
+def _get(request_id) -> WhaleRunState | None:
+    data = cache.get(f"whale_mcp:run:{request_id}")
+    return WhaleRunState(**data) if data is not None else None
+
+
+@contextmanager
+def _locked_run(request_id):
+    with _cache_errors():
+        first = _get(request_id)
+        if first is None:
+            yield None
             return
-        self._closed = True
-        WhaleSessionCoordinator.release_web_turn(
-            session_code=self.session_code,
-            lease_token=self.lease_token,
-            generation=self.generation,
-        )
+        with _user_lock(first.scope):
+            yield _get(request_id)
+
+
+def _stopped(run):
+    return run.cancel_requested or bool(cache.get(run.cancel_key))
+
+
+def _finish(run, status, error_code="", assistant_message_id=""):
+    run.status = status
+    run.finished_at = timezone.now()
+    run.error_code = error_code
+    run.assistant_message_id = assistant_message_id
+    run.cancel_requested |= status == run.STATUS_CANCELLED
+    _save(run)
+    _update_session(run, ttl=0)
+    cache.delete(run.cancel_key)
+    if cache.get(run.session_request_key) == run.request_id:
+        cache.delete(run.session_request_key)
+    key = f"whale_mcp:user_active:{run.scope}"
+    _set(key, [rid for rid in cache.get(key, []) if rid != run.request_id])
 
 
 class WhaleSessionCoordinator:
-    """Short-transaction DB coordinator for Web and MCP personal Monitor XiaoJing sessions."""
+    @staticmethod
+    @_cache_errors()
+    def get_run(request_id) -> WhaleRunState | None:
+        return _get(request_id)
 
     @staticmethod
-    def register_session_binding(
-        *,
-        tenant_id: str,
-        username: str,
-        bk_biz_id: int,
-        session_code: str,
-        source: str = WhaleSessionBinding.SOURCE_WEB,
-    ) -> WhaleSessionBinding:
-        """Create or verify a server-owned session binding (caller MUST verify AIDEV ownership first)."""
-        with transaction.atomic():
-            binding = WhaleSessionBinding.objects.select_for_update().filter(session_code=session_code).first()
-            if binding is not None:
-                if (binding.tenant_id, binding.username) != (tenant_id, username):
-                    raise PermissionDenied("当前账号无权绑定该小鲸会话")
-                if binding.bk_biz_id != bk_biz_id:
-                    raise PermissionDenied("该会话已绑定至其他业务空间")
-                return binding
-            return WhaleSessionBinding.objects.create(
+    @_cache_errors()
+    def get_owned_run(*, tenant_id, username, request_id, session_code="") -> WhaleRunState:
+        try:
+            uid = str(uuid.UUID(str(request_id)))
+        except ValueError:
+            raise NotFound("找不到指定的运行记录") from None
+        run = _get(uid)
+        if (
+            not run
+            or (run.tenant_id, run.username) != (tenant_id, username)
+            or (session_code and session_code != run.session_code)
+        ):
+            raise NotFound("找不到指定的运行记录")
+        return run
+
+    @staticmethod
+    @_cache_errors()
+    def session_state(tenant_id, username, session_code) -> tuple[WhaleRunState | None, bool]:
+        rid = cache.get(f"whale_mcp:session_req:{_scope(tenant_id, username)}:{session_code}")
+        run = _get(rid) if rid else None
+        if (
+            run
+            and run.active
+            and (run.tenant_id, run.username, run.session_code) == (tenant_id, username, session_code)
+        ):
+            return run, cache.get(run.session_key) == run.request_id
+        return None, ChatRun.is_active(session_code, username)
+
+    @staticmethod
+    def reserve_mcp_run(
+        *, tenant_id, username, bk_biz_id, session_code, idempotency_key, normalized_input
+    ) -> tuple[WhaleRunState, bool]:
+        scope = _scope(tenant_id, username)
+        idem_key = f"whale_mcp:idem:{scope}:{sha256(idempotency_key.encode()).hexdigest()}"
+        digest = compute_input_digest(normalized_input)
+        active_key = f"whale_mcp:user_active:{scope}"
+        with _user_lock(scope):
+            previous = cache.get(idem_key)
+            if previous is not None:
+                if previous["request_hash"] != digest:
+                    raise IdempotencyConflict()
+                run = _get(previous["request_id"])
+                if not run or (run.scope, run.bk_biz_id) != (scope, bk_biz_id):
+                    raise WhaleUnavailable()
+                return run, False
+
+            if ChatRun.is_active(session_code, username):
+                raise SessionBusy()
+            active = [
+                rid
+                for rid in cache.get(active_key, [])
+                if (other := _get(rid)) and other.active and not other.expired()
+            ]
+            if len(active) >= MAX_CONCURRENT_RUNS_PER_USER:
+                raise ConcurrentRunLimitExceeded()
+            now = timezone.now()
+            run = WhaleRunState(
                 tenant_id=tenant_id,
                 username=username,
                 bk_biz_id=bk_biz_id,
                 session_code=session_code,
-                source=source,
-                state=WhaleSessionBinding.STATE_IDLE,
-            )
-
-    @staticmethod
-    def get_owned_binding(
-        *,
-        tenant_id: str,
-        username: str,
-        session_code: str,
-        bk_biz_id: int | None = None,
-    ) -> WhaleSessionBinding | None:
-        qs = WhaleSessionBinding.objects.filter(
-            tenant_id=tenant_id,
-            username=username,
-            session_code=session_code,
-        )
-        if bk_biz_id is not None:
-            qs = qs.filter(bk_biz_id=bk_biz_id)
-        return qs.first()
-
-    @staticmethod
-    def has_binding(session_code: str) -> bool:
-        return WhaleSessionBinding.objects.filter(session_code=session_code).exists()
-
-    @staticmethod
-    def assert_session_writable(*, tenant_id: str, username: str, session_code: str) -> None:
-        """Block destructive history edits when a session is actively held by a running MCP turn."""
-        now = timezone.now()
-        with transaction.atomic():
-            binding = WhaleSessionBinding.objects.select_for_update().filter(session_code=session_code).first()
-            if binding is None:
-                return
-            if (binding.tenant_id, binding.username) != (tenant_id, username):
-                raise PermissionDenied("当前账号无权修改该小鲸会话")
-            WhaleSessionCoordinator._expire_stale_binding_locked(binding, now)
-            if binding.state != WhaleSessionBinding.STATE_IDLE and binding.active_request_id is not None:
-                raise SessionBusy()
-
-    @staticmethod
-    def _expire_stale_binding_locked(binding: WhaleSessionBinding, now) -> bool:
-        """Release expired web_pending or orphaned web-only running/stopping locks inside atomic tx."""
-        if binding.state == WhaleSessionBinding.STATE_IDLE:
-            return False
-        if binding.active_request_id is not None:
-            run = WhaleMCPRun.objects.filter(pk=binding.active_request_id).values("status").first()
-            if run is None or run["status"] in WhaleMCPRun.TERMINAL_STATUSES:
-                binding.state = WhaleSessionBinding.STATE_IDLE
-                binding.active_request_id = None
-                binding.active_turn_id = ""
-                binding.active_message_id = ""
-                binding.lease_token = None
-                binding.lease_until = None
-                binding.cancel_requested_at = None
-                binding.save(
-                    update_fields=[
-                        "state",
-                        "active_request_id",
-                        "active_turn_id",
-                        "active_message_id",
-                        "lease_token",
-                        "lease_until",
-                        "cancel_requested_at",
-                        "updated_at",
-                    ]
-                )
-                return True
-            return False
-
-        # Web-only pending / running / stopping lock with expired lease.
-        expired = False
-        if binding.lease_until is not None and binding.lease_until <= now:
-            expired = True
-        elif binding.state == WhaleSessionBinding.STATE_WEB_PENDING and binding.updated_at <= now - timedelta(
-            seconds=WEB_PENDING_TTL_SECONDS
-        ):
-            expired = True
-        elif binding.state in {WhaleSessionBinding.STATE_RUNNING, WhaleSessionBinding.STATE_STOPPING} and (
-            binding.updated_at <= now - timedelta(seconds=RUN_LIFETIME_SECONDS)
-        ):
-            expired = True
-
-        if expired:
-            binding.state = WhaleSessionBinding.STATE_IDLE
-            binding.active_turn_id = ""
-            binding.active_message_id = ""
-            binding.lease_token = None
-            binding.lease_until = None
-            binding.cancel_requested_at = None
-            binding.save(
-                update_fields=[
-                    "state",
-                    "active_turn_id",
-                    "active_message_id",
-                    "lease_token",
-                    "lease_until",
-                    "cancel_requested_at",
-                    "updated_at",
-                ]
-            )
-            return True
-        return False
-
-    @classmethod
-    def claim_web_pending(
-        cls,
-        *,
-        tenant_id: str,
-        username: str,
-        bk_biz_id: int,
-        session_code: str,
-        turn_id: str = "",
-        message_id: str = "",
-        allow_create_binding: bool = True,
-    ) -> tuple[uuid.UUID, int] | None:
-        """Claim web_pending occupancy BEFORE saving a Web user message to AIDEV."""
-        now = timezone.now()
-        with transaction.atomic():
-            binding = WhaleSessionBinding.objects.select_for_update().filter(session_code=session_code).first()
-            if binding is None:
-                if not allow_create_binding:
-                    return None
-                binding = WhaleSessionBinding.objects.create(
-                    tenant_id=tenant_id,
-                    username=username,
-                    bk_biz_id=bk_biz_id,
-                    session_code=session_code,
-                    source=WhaleSessionBinding.SOURCE_WEB,
-                    state=WhaleSessionBinding.STATE_IDLE,
-                )
-            else:
-                if (binding.tenant_id, binding.username) != (tenant_id, username):
-                    raise PermissionDenied("当前账号无权操作该小鲸会话")
-                if binding.bk_biz_id != bk_biz_id:
-                    raise PermissionDenied("当前会话已绑定至其他业务空间")
-                cls._expire_stale_binding_locked(binding, now)
-
-            if binding.state != WhaleSessionBinding.STATE_IDLE:
-                raise SessionBusy()
-
-            lease_token = uuid.uuid4()
-            generation = binding.generation + 1
-            binding.state = WhaleSessionBinding.STATE_WEB_PENDING
-            binding.active_request_id = None
-            binding.active_turn_id = str(turn_id or "")[:128]
-            binding.active_message_id = str(message_id or "")[:128]
-            binding.lease_token = lease_token
-            binding.generation = generation
-            binding.heartbeat_at = now
-            binding.lease_until = now + timedelta(seconds=WEB_PENDING_TTL_SECONDS)
-            binding.cancel_requested_at = None
-            binding.save(
-                update_fields=[
-                    "state",
-                    "active_request_id",
-                    "active_turn_id",
-                    "active_message_id",
-                    "lease_token",
-                    "generation",
-                    "heartbeat_at",
-                    "lease_until",
-                    "cancel_requested_at",
-                    "updated_at",
-                ]
-            )
-            return lease_token, generation
-
-    @classmethod
-    def bind_web_pending_message(
-        cls,
-        *,
-        session_code: str,
-        lease_token: uuid.UUID,
-        generation: int,
-        turn_id: str = "",
-        message_id: str = "",
-    ) -> None:
-        now = timezone.now()
-        WhaleSessionBinding.objects.filter(
-            session_code=session_code,
-            state=WhaleSessionBinding.STATE_WEB_PENDING,
-            lease_token=lease_token,
-            generation=generation,
-        ).update(
-            active_turn_id=str(turn_id or "")[:128],
-            active_message_id=str(message_id or "")[:128],
-            lease_until=now + timedelta(seconds=WEB_PENDING_TTL_SECONDS),
-            updated_at=now,
-        )
-
-    @classmethod
-    def upgrade_web_running(
-        cls,
-        *,
-        tenant_id: str,
-        username: str,
-        bk_biz_id: int,
-        session_code: str,
-        message_id: str = "",
-        alternate_message_ids: tuple[str, ...] = (),
-        turn_id: str = "",
-        allow_create_binding: bool = True,
-    ) -> CoordinatedRunHandle | None:
-        """Upgrade a web_pending (or idle verified) session lock to running for Web completion."""
-        now = timezone.now()
-        acceptable_ids = {str(mid) for mid in (message_id, *alternate_message_ids) if mid}
-        with transaction.atomic():
-            binding = WhaleSessionBinding.objects.select_for_update().filter(session_code=session_code).first()
-            if binding is None:
-                if not allow_create_binding:
-                    return None
-                binding = WhaleSessionBinding.objects.create(
-                    tenant_id=tenant_id,
-                    username=username,
-                    bk_biz_id=bk_biz_id,
-                    session_code=session_code,
-                    source=WhaleSessionBinding.SOURCE_WEB,
-                    state=WhaleSessionBinding.STATE_IDLE,
-                )
-            else:
-                if (binding.tenant_id, binding.username) != (tenant_id, username):
-                    raise PermissionDenied("当前账号无权操作该小鲸会话")
-                if binding.bk_biz_id != bk_biz_id:
-                    raise PermissionDenied("当前会话已绑定至其他业务空间")
-                cls._expire_stale_binding_locked(binding, now)
-
-            if binding.state == WhaleSessionBinding.STATE_WEB_PENDING:
-                expected_msg = binding.active_message_id
-                if expected_msg and acceptable_ids and expected_msg not in acceptable_ids:
-                    # Also allow stored composite "client_id|db_id" matching.
-                    stored_parts = {p for p in expected_msg.split("|") if p}
-                    if not (stored_parts & acceptable_ids):
-                        raise SessionBusy("网页消息轮次与待执行占位不一致")
-            elif binding.state != WhaleSessionBinding.STATE_IDLE:
-                raise SessionBusy()
-
-            lease_token = uuid.uuid4()
-            generation = binding.generation + 1
-            binding.state = WhaleSessionBinding.STATE_RUNNING
-            binding.active_request_id = None
-            binding.active_turn_id = str(turn_id or binding.active_turn_id or "")[:128]
-            binding.active_message_id = str(message_id or binding.active_message_id or "")[:128]
-            binding.lease_token = lease_token
-            binding.generation = generation
-            binding.heartbeat_at = now
-            binding.lease_until = now + timedelta(seconds=RUN_LIFETIME_SECONDS)
-            binding.cancel_requested_at = None
-            binding.save(
-                update_fields=[
-                    "state",
-                    "active_request_id",
-                    "active_turn_id",
-                    "active_message_id",
-                    "lease_token",
-                    "generation",
-                    "heartbeat_at",
-                    "lease_until",
-                    "cancel_requested_at",
-                    "updated_at",
-                ]
-            )
-            return CoordinatedRunHandle(
-                session_code=session_code,
-                username=username,
-                tenant_id=tenant_id,
-                lease_token=lease_token,
-                generation=generation,
-                is_mcp=False,
-            )
-
-    @staticmethod
-    def release_web_turn(*, session_code: str, lease_token: uuid.UUID, generation: int) -> bool:
-        now = timezone.now()
-        updated = WhaleSessionBinding.objects.filter(
-            session_code=session_code,
-            active_request_id__isnull=True,
-            lease_token=lease_token,
-            generation=generation,
-        ).update(
-            state=WhaleSessionBinding.STATE_IDLE,
-            active_turn_id="",
-            active_message_id="",
-            lease_token=None,
-            lease_until=None,
-            cancel_requested_at=None,
-            updated_at=now,
-        )
-        return bool(updated)
-
-    @staticmethod
-    def is_web_turn_cancelled(session_code: str, lease_token: uuid.UUID, generation: int) -> bool:
-        row = (
-            WhaleSessionBinding.objects.filter(session_code=session_code)
-            .values("state", "lease_token", "generation", "cancel_requested_at")
-            .first()
-        )
-        if row is None:
-            return True
-        if row["lease_token"] != lease_token or row["generation"] != generation:
-            return True
-        return row["state"] == WhaleSessionBinding.STATE_STOPPING or row["cancel_requested_at"] is not None
-
-    @classmethod
-    def reserve_mcp_run(
-        cls,
-        *,
-        tenant_id: str,
-        username: str,
-        bk_biz_id: int,
-        session_code: str,
-        idempotency_key: str,
-        normalized_input: dict[str, Any],
-        source: str = WhaleSessionBinding.SOURCE_MCP,
-    ) -> tuple[WhaleMCPRun, bool]:
-        """Atomically reserve an idempotent WhaleMCPRun and session single-writer slot.
-
-        Returns (run, created). Handles IntegrityError cleanly outside rolled-back transactions
-        and serializes per-(tenant, username) active run accounting via row-level locks.
-        """
-        idem_digest = compute_idempotency_digest(tenant_id, username, idempotency_key)
-        in_digest = compute_input_digest(normalized_input)
-        now = timezone.now()
-
-        # Fast-path idempotency check before taking locks.
-        existing = WhaleMCPRun.objects.filter(idempotency_digest=idem_digest).first()
-        if existing is not None:
-            if (existing.tenant_id, existing.username) != (tenant_id, username):
-                raise PermissionDenied("无权访问该运行记录")
-            if existing.status in WhaleMCPRun.TERMINAL_STATUSES and existing.expires_at <= now:
-                WhaleMCPRun.objects.filter(pk=existing.pk, status__in=WhaleMCPRun.TERMINAL_STATUSES).delete()
-            else:
-                if existing.input_digest != in_digest:
-                    raise IdempotencyConflict()
-                return existing, False
-
-        try:
-            with transaction.atomic():
-                existing = WhaleMCPRun.objects.select_for_update().filter(idempotency_digest=idem_digest).first()
-                if existing is not None:
-                    if existing.status in WhaleMCPRun.TERMINAL_STATUSES and existing.expires_at <= now:
-                        existing.delete()
-                    else:
-                        if existing.input_digest != in_digest:
-                            raise IdempotencyConflict()
-                        return existing, False
-
-                # Serialize per-(tenant, username) concurrency accounting on active rows + user bindings.
-                active_ids = list(
-                    WhaleMCPRun.objects.select_for_update()
-                    .filter(
-                        tenant_id=tenant_id,
-                        username=username,
-                        status__in=WhaleMCPRun.ACTIVE_STATUSES,
-                    )
-                    .order_by("created_at")
-                    .values_list("request_id", flat=True)
-                )
-                if len(active_ids) >= max_concurrent_runs_per_user():
-                    raise ConcurrentRunLimitExceeded()
-
-                binding = WhaleSessionBinding.objects.select_for_update().filter(session_code=session_code).first()
-                if binding is None:
-                    binding = WhaleSessionBinding.objects.create(
-                        tenant_id=tenant_id,
-                        username=username,
-                        bk_biz_id=bk_biz_id,
-                        session_code=session_code,
-                        source=source,
-                        state=WhaleSessionBinding.STATE_IDLE,
-                    )
-                else:
-                    if (binding.tenant_id, binding.username) != (tenant_id, username):
-                        raise PermissionDenied("当前账号无权操作该小鲸会话")
-                    if binding.bk_biz_id != bk_biz_id:
-                        raise PermissionDenied("指定业务与原会话归属业务不一致")
-                    cls._expire_stale_binding_locked(binding, now)
-
-                if binding.state != WhaleSessionBinding.STATE_IDLE:
-                    raise SessionBusy()
-
-                # Re-check idempotency after acquiring binding lock to close races cleanly.
-                existing_after = WhaleMCPRun.objects.filter(idempotency_digest=idem_digest).first()
-                if existing_after is not None:
-                    if existing_after.input_digest != in_digest:
-                        raise IdempotencyConflict()
-                    return existing_after, False
-
-                request_id = uuid.uuid4()
-                turn_id = str(request_id)
-                user_message_id = f"{turn_id}:user"
-                assistant_message_id = f"{turn_id}:assistant"
-                lease_token = uuid.uuid4()
-                generation = binding.generation + 1
-
-                run = WhaleMCPRun.objects.create(
-                    request_id=request_id,
-                    tenant_id=tenant_id,
-                    username=username,
-                    bk_biz_id=bk_biz_id,
-                    session_code=session_code,
-                    idempotency_digest=idem_digest,
-                    input_digest=in_digest,
-                    turn_id=turn_id,
-                    user_message_id=user_message_id,
-                    assistant_message_id=assistant_message_id,
-                    status=WhaleMCPRun.STATUS_INITIALIZING,
-                    lease_token=lease_token,
-                    generation=generation,
-                    lease_until=now + timedelta(seconds=LEASE_SECONDS),
-                    deadline_at=now + timedelta(seconds=RUN_LIFETIME_SECONDS),
-                    expires_at=now + timedelta(days=IDEMPOTENCY_TTL_DAYS),
-                    progress=_empty_progress("initializing"),
-                )
-
-                binding.state = WhaleSessionBinding.STATE_RUNNING
-                binding.active_request_id = request_id
-                binding.active_turn_id = turn_id
-                binding.active_message_id = user_message_id
-                binding.lease_token = lease_token
-                binding.generation = generation
-                binding.heartbeat_at = now
-                binding.lease_until = now + timedelta(seconds=LEASE_SECONDS)
-                binding.cancel_requested_at = None
-                binding.save(
-                    update_fields=[
-                        "state",
-                        "active_request_id",
-                        "active_turn_id",
-                        "active_message_id",
-                        "lease_token",
-                        "generation",
-                        "heartbeat_at",
-                        "lease_until",
-                        "cancel_requested_at",
-                        "updated_at",
-                    ]
-                )
-                return run, True
-        except IntegrityError:
-            # Transaction has cleanly rolled back; read committed winner outside the failed tx.
-            existing = WhaleMCPRun.objects.filter(idempotency_digest=idem_digest).first()
-            if existing is not None:
-                if (existing.tenant_id, existing.username) != (tenant_id, username):
-                    raise PermissionDenied("无权访问该运行记录") from None
-                if existing.input_digest != in_digest:
-                    raise IdempotencyConflict() from None
-                return existing, False
-            raise SessionBusy() from None
-
-    @staticmethod
-    def is_initializing_lease_valid(request_id: uuid.UUID, lease_token: uuid.UUID, generation: int) -> bool:
-        now = timezone.now()
-        row = (
-            WhaleMCPRun.objects.filter(pk=request_id)
-            .values("status", "lease_token", "generation", "lease_until", "deadline_at", "cancel_requested_at")
-            .first()
-        )
-        if row is None:
-            return False
-        if row["status"] != WhaleMCPRun.STATUS_INITIALIZING:
-            return False
-        if row["lease_token"] != lease_token or row["generation"] != generation:
-            return False
-        if row["cancel_requested_at"] is not None:
-            return False
-        if row["deadline_at"] and row["deadline_at"] <= now:
-            return False
-        if row["lease_until"] and row["lease_until"] <= now:
-            return False
-        return True
-
-    @staticmethod
-    def mark_run_queued(run: WhaleMCPRun) -> bool:
-        now = timezone.now()
-        with transaction.atomic():
-            updated = WhaleMCPRun.objects.filter(
-                pk=run.pk,
-                status=WhaleMCPRun.STATUS_INITIALIZING,
-                lease_token=run.lease_token,
-                generation=run.generation,
-                cancel_requested_at__isnull=True,
-                lease_until__gt=now,
-                deadline_at__gt=now,
-            ).update(
-                status=WhaleMCPRun.STATUS_QUEUED,
-                next_dispatch_at=now,
-                lease_until=now + timedelta(seconds=QUEUED_STALE_SECONDS),
-                progress=_empty_progress("queued"),
-                updated_at=now,
-            )
-            if not updated:
-                return False
-            WhaleSessionBinding.objects.filter(
-                session_code=run.session_code,
-                active_request_id=run.pk,
-                generation=run.generation,
-            ).update(
-                lease_until=now + timedelta(seconds=QUEUED_STALE_SECONDS),
-                updated_at=now,
-            )
-            return True
-
-    @staticmethod
-    def mark_run_dispatched(request_id: str | uuid.UUID, *, backoff_seconds: int = 15) -> bool:
-        """Record immediate broker enqueue so periodic dispatcher does not double-send."""
-        now = timezone.now()
-        with transaction.atomic():
-            run = WhaleMCPRun.objects.select_for_update().filter(pk=request_id).first()
-            if run is None or run.status != WhaleMCPRun.STATUS_QUEUED:
-                return False
-            run.dispatch_attempts += 1
-            run.last_dispatched_at = now
-            run.next_dispatch_at = now + timedelta(seconds=max(5, backoff_seconds))
-            run.save(update_fields=["dispatch_attempts", "last_dispatched_at", "next_dispatch_at", "updated_at"])
-            return True
-
-    @staticmethod
-    def claim_queued_run(request_id: str | uuid.UUID) -> WhaleMCPRun | None:
-        """Atomically claim a queued run for execution with a fresh lease_token & generation."""
-        now = timezone.now()
-        with transaction.atomic():
-            run = WhaleMCPRun.objects.select_for_update().filter(pk=request_id).first()
-            if run is None or run.status != WhaleMCPRun.STATUS_QUEUED:
-                return None
-            if run.cancel_requested_at is not None or run.deadline_at <= now:
-                return None
-            lease_token = uuid.uuid4()
-            generation = run.generation + 1
-            run.status = WhaleMCPRun.STATUS_RUNNING
-            run.lease_token = lease_token
-            run.generation = generation
-            run.started_at = now
-            run.heartbeat_at = now
-            run.lease_until = now + timedelta(seconds=LEASE_SECONDS)
-            run.progress = _empty_progress("running")
-            run.save(
-                update_fields=[
-                    "status",
-                    "lease_token",
-                    "generation",
-                    "started_at",
-                    "heartbeat_at",
-                    "lease_until",
-                    "progress",
-                    "updated_at",
-                ]
-            )
-            WhaleSessionBinding.objects.filter(
-                session_code=run.session_code,
-                active_request_id=run.pk,
-            ).update(
-                state=WhaleSessionBinding.STATE_RUNNING,
-                lease_token=lease_token,
-                generation=generation,
-                heartbeat_at=now,
+                created_at=now,
+                deadline_at=now + timedelta(seconds=RUN_LIFETIME_SECONDS),
                 lease_until=now + timedelta(seconds=LEASE_SECONDS),
-                updated_at=now,
             )
+            if not cache.add(run.session_key, run.request_id, timeout=LEASE_SECONDS):
+                raise SessionBusy()
+            try:
+                _set(active_key, [*active, run.request_id])
+                _set(run.session_request_key, run.request_id)
+                # Publish the idempotency mapping last, after all data needed by a replay is present.
+                _save(run)
+                entry = {"request_id": run.request_id, "request_hash": digest}
+                if not cache.add(idem_key, entry, timeout=STATE_TTL):
+                    raise WhaleUnavailable()
+            except Exception:
+                _update_session(run, ttl=0)
+                if cache.get(run.session_request_key) == run.request_id:
+                    cache.delete(run.session_request_key)
+                cache.delete(f"whale_mcp:run:{run.request_id}")
+                _set(active_key, active)
+                raise
+            return run, True
+
+    @staticmethod
+    @_cache_errors()
+    def is_initializing_lease_valid(request_id, lease_token, generation):
+        run = _get(request_id)
+        return bool(
+            run
+            and run.status == run.STATUS_INITIALIZING
+            and run.matches(lease_token, generation)
+            and not run.expired()
+            and not _stopped(run)
+            and cache.get(run.session_key) == run.request_id
+        )
+
+    @staticmethod
+    def mark_run_queued(run):
+        with _locked_run(run.request_id) as current:
+            if (
+                not current
+                or current.status != current.STATUS_INITIALIZING
+                or not current.matches(run.lease_token, run.generation)
+                or current.expired()
+                or _stopped(current)
+                or not _update_session(current)
+            ):
+                return False
+            current.status = current.STATUS_QUEUED
+            current.lease_until = timezone.now() + timedelta(seconds=LEASE_SECONDS)
+            _save(current)
+            return True
+
+    @staticmethod
+    def claim_queued_run(request_id) -> WhaleRunState | None:
+        with _locked_run(request_id) as run:
+            if not run or run.status != run.STATUS_QUEUED or run.expired():
+                return None
+            if _stopped(run):
+                _finish(run, run.STATUS_CANCELLED)
+                return None
+            if not _update_session(run):
+                return None
+            run.status = run.STATUS_RUNNING
+            run.lease_token = uuid.uuid4().hex
+            run.generation += 1
+            run.started_at = timezone.now()
+            run.lease_until = run.started_at + timedelta(seconds=LEASE_SECONDS)
+            _save(run)
             return run
 
     @staticmethod
-    def refresh_run_heartbeat(
-        request_id: uuid.UUID,
-        lease_token: uuid.UUID,
-        generation: int,
-        *,
-        progress: dict[str, Any] | None = None,
-    ) -> bool:
-        now = timezone.now()
-        updates: dict[str, Any] = {
-            "heartbeat_at": now,
-            "lease_until": now + timedelta(seconds=LEASE_SECONDS),
-            "updated_at": now,
-        }
-        if progress is not None:
-            updates["progress"] = progress
-        with transaction.atomic():
-            updated = WhaleMCPRun.objects.filter(
-                pk=request_id,
-                status=WhaleMCPRun.STATUS_RUNNING,
-                lease_token=lease_token,
-                generation=generation,
-                cancel_requested_at__isnull=True,
-                lease_until__gt=now,
-                deadline_at__gt=now,
-            ).update(**updates)
-            if not updated:
+    def refresh_run_heartbeat(request_id, lease_token, generation, *, progress=None):
+        with _locked_run(request_id) as run:
+            if not run or run.status != run.STATUS_RUNNING or not run.matches(lease_token, generation):
                 return False
-            WhaleSessionBinding.objects.filter(
-                active_request_id=request_id,
-                lease_token=lease_token,
-                generation=generation,
-            ).update(
-                heartbeat_at=now,
-                lease_until=now + timedelta(seconds=LEASE_SECONDS),
-                updated_at=now,
-            )
+            if run.expired() or _stopped(run) or not _update_session(run):
+                return False
+            run.lease_until = timezone.now() + timedelta(seconds=LEASE_SECONDS)
+            if progress is not None:
+                run.progress = dict(progress)
+            _save(run)
             return True
 
     @staticmethod
-    def is_mcp_run_cancelled(request_id: uuid.UUID, lease_token: uuid.UUID, generation: int) -> bool:
-        row = (
-            WhaleMCPRun.objects.filter(pk=request_id)
-            .values("status", "lease_token", "generation", "cancel_requested_at", "deadline_at")
-            .first()
-        )
-        if row is None:
-            return True
-        if row["lease_token"] != lease_token or row["generation"] != generation:
-            return True
-        if row["deadline_at"] and row["deadline_at"] <= timezone.now():
-            return True
-        return row["status"] != WhaleMCPRun.STATUS_RUNNING or row["cancel_requested_at"] is not None
+    def freeze_for_reconciliation(request_id, *, worker=None, assistant_message_id="") -> WhaleRunState | None:
+        """Fence the previous writer before any remote read. A live worker can also yield an uncertain result."""
+        with _locked_run(request_id) as run:
+            if not run or not run.active:
+                return None
+            if worker is not None:
+                if (
+                    run.status != run.STATUS_RUNNING
+                    or not run.matches(worker.lease_token, worker.generation)
+                    or run.expired()
+                    or cache.get(run.session_key) != run.request_id
+                ):
+                    return None
+                run.assistant_message_id = assistant_message_id
+            elif not run.expired() and (
+                run.status == run.STATUS_RECONCILING or cache.get(run.session_key) == run.request_id
+            ):
+                return None
+            run.cancel_requested = _stopped(run)
+            run.generation += 1
+            run.lease_token = uuid.uuid4().hex
+            run.status = run.STATUS_RECONCILING
+            run.lease_until = timezone.now() + timedelta(seconds=RECONCILE_SECONDS)
+            # Publish the new fence before reacquiring a missing ChatRun key with the same request ID.
+            _save(run)
+            if cache.get(run.session_request_key) == run.request_id and not _update_session(run):
+                cache.add(run.session_key, run.request_id, timeout=LEASE_SECONDS)
+            return run
 
     @staticmethod
     def finish_run(
         *,
-        request_id: uuid.UUID,
-        lease_token: uuid.UUID,
-        generation: int,
-        status: str,
-        error_code: str = "",
-        progress: dict[str, Any] | None = None,
-        assistant_message_id: str = "",
-        from_reconciler: bool = False,
+        request_id,
+        lease_token,
+        generation,
+        status,
+        error_code="",
+        progress=None,
+        assistant_message_id="",
+        from_reconciler=False,
     ) -> bool:
-        """Atomically commit terminal status and release the session binding if lease still owned."""
-        if status not in WhaleMCPRun.TERMINAL_STATUSES:
-            raise ValueError(f"Unsupported terminal status: {status}")
-        now = timezone.now()
-        with transaction.atomic():
-            run = WhaleMCPRun.objects.select_for_update().filter(pk=request_id).first()
-            if run is None or run.status in WhaleMCPRun.TERMINAL_STATUSES:
+        with _locked_run(request_id) as run:
+            if not run or not run.active or not run.matches(lease_token, generation) or run.expired():
                 return False
-            if run.lease_token != lease_token or run.generation != generation:
+            if status not in run.TERMINAL_STATUSES or from_reconciler != (run.status == run.STATUS_RECONCILING):
                 return False
-            # Workers MUST NOT turn a stopping/cancel-requested run into succeeded.
-            if not from_reconciler and status == WhaleMCPRun.STATUS_SUCCEEDED:
-                if run.status == WhaleMCPRun.STATUS_STOPPING or run.cancel_requested_at is not None:
+            if not from_reconciler:
+                if cache.get(run.session_key) != run.request_id:
                     return False
-
-            run.status = status
-            run.error_code = str(error_code or "")[:64]
-            run.finished_at = now
-            run.lease_until = None
-            if assistant_message_id:
-                run.assistant_message_id = str(assistant_message_id)[:128]
+                stopped = _stopped(run)
+                if status == run.STATUS_SUCCEEDED and (run.status != run.STATUS_RUNNING or stopped):
+                    return False
+                if stopped:
+                    status, error_code = run.STATUS_CANCELLED, ""
             if progress is not None:
-                run.progress = progress
-            run.save(
-                update_fields=[
-                    "status",
-                    "error_code",
-                    "finished_at",
-                    "lease_until",
-                    "assistant_message_id",
-                    "progress",
-                    "updated_at",
-                ]
-            )
-            WhaleSessionBinding.objects.filter(
-                session_code=run.session_code,
-                active_request_id=run.pk,
-                generation=generation,
-            ).update(
-                state=WhaleSessionBinding.STATE_IDLE,
-                active_request_id=None,
-                active_turn_id="",
-                active_message_id="",
-                lease_token=None,
-                lease_until=None,
-                cancel_requested_at=None,
-                updated_at=now,
-            )
+                run.progress = dict(progress)
+            _finish(run, status, error_code, assistant_message_id)
             return True
 
-    @staticmethod
-    def cancel_run_by_id(
-        *,
-        tenant_id: str,
-        username: str,
-        request_id: str | uuid.UUID,
-        session_code: str = "",
-    ) -> dict[str, Any]:
-        """Precisely cancel one owned MCP run without releasing in-flight remote writers prematurely."""
-        try:
-            uid = uuid.UUID(str(request_id))
-        except (ValueError, TypeError) as exc:
-            raise NotFound("找不到指定的运行记录") from exc
-
-        now = timezone.now()
-        with transaction.atomic():
-            run = WhaleMCPRun.objects.select_for_update().filter(pk=uid).first()
-            if run is None or (run.tenant_id, run.username) != (tenant_id, username):
-                raise NotFound("找不到指定的运行记录")
-            if session_code and run.session_code != session_code:
-                raise NotFound("该运行记录不属于指定会话")
-
-            if run.status in WhaleMCPRun.TERMINAL_STATUSES:
-                return {
-                    "request_id": str(run.pk),
-                    "session_code": run.session_code,
-                    "bk_biz_id": run.bk_biz_id,
-                    "status": run.status,
-                    "cancel_requested": run.cancel_requested_at is not None,
-                    "terminal": True,
-                }
-
-            # ONLY queued runs (no active remote writer yet) can immediately cancel and release lock!
-            if run.status == WhaleMCPRun.STATUS_QUEUED:
-                run.status = WhaleMCPRun.STATUS_CANCELLED
-                run.cancel_requested_at = now
-                run.finished_at = now
-                run.lease_until = None
-                run.save(
-                    update_fields=[
-                        "status",
-                        "cancel_requested_at",
-                        "finished_at",
-                        "lease_until",
-                        "updated_at",
-                    ]
-                )
-                WhaleSessionBinding.objects.filter(
-                    session_code=run.session_code,
-                    active_request_id=run.pk,
-                ).update(
-                    state=WhaleSessionBinding.STATE_IDLE,
-                    active_request_id=None,
-                    active_turn_id="",
-                    active_message_id="",
-                    lease_token=None,
-                    lease_until=None,
-                    cancel_requested_at=None,
-                    updated_at=now,
-                )
-                return {
-                    "request_id": str(run.pk),
-                    "session_code": run.session_code,
-                    "bk_biz_id": run.bk_biz_id,
-                    "status": run.status,
-                    "cancel_requested": True,
-                    "terminal": True,
-                }
-
-            # initializing / running / stopping / reconciling -> cooperative stop while holding lock
-            # until the active remote HTTP writer or worker exits cleanly and releases the lease.
-            if run.status in {WhaleMCPRun.STATUS_INITIALIZING, WhaleMCPRun.STATUS_RUNNING}:
-                run.status = WhaleMCPRun.STATUS_STOPPING
-            if run.cancel_requested_at is None:
-                run.cancel_requested_at = now
-            run.save(update_fields=["status", "cancel_requested_at", "updated_at"])
-            WhaleSessionBinding.objects.filter(
-                session_code=run.session_code,
-                active_request_id=run.pk,
-            ).update(
-                state=WhaleSessionBinding.STATE_STOPPING,
-                cancel_requested_at=now,
-                updated_at=now,
+    @classmethod
+    def cancel_run_by_id(cls, *, tenant_id, username, request_id, session_code=""):
+        with _user_lock(_scope(tenant_id, username)):
+            run = cls.get_owned_run(
+                tenant_id=tenant_id, username=username, request_id=request_id, session_code=session_code
             )
+            if run.active:
+                run.cancel_requested = True
+                if run.status == run.STATUS_QUEUED:
+                    _finish(run, run.STATUS_CANCELLED)
+                else:
+                    # Target this request's stop key even if Web has since acquired a different run.
+                    _set(run.cancel_key, True, timeout=RUN_LIFETIME_SECONDS)
+                    if run.status != run.STATUS_RECONCILING:
+                        run.status = run.STATUS_STOPPING
+                    _save(run)
             return {
-                "request_id": str(run.pk),
+                "request_id": run.request_id,
                 "session_code": run.session_code,
                 "bk_biz_id": run.bk_biz_id,
                 "status": run.status,
-                "cancel_requested": True,
-                "terminal": False,
+                "cancel_requested": run.cancel_requested,
+                "terminal": not run.active,
             }
 
-    @classmethod
-    def stop_session_turn(
-        cls,
-        *,
-        tenant_id: str,
-        username: str,
-        session_code: str,
-        web_only: bool = True,
-    ) -> bool:
-        """Stop the active turn on an owned session (by default Web Stop only stops Web turns)."""
-        now = timezone.now()
-        with transaction.atomic():
-            binding = WhaleSessionBinding.objects.select_for_update().filter(session_code=session_code).first()
-            if binding is None or (binding.tenant_id, binding.username) != (tenant_id, username):
-                return False
-            if binding.state == WhaleSessionBinding.STATE_IDLE:
-                return False
-            if binding.active_request_id is not None:
-                if web_only:
-                    return False
-                run = WhaleMCPRun.objects.select_for_update().filter(pk=binding.active_request_id).first()
-                if run is None or run.status in WhaleMCPRun.TERMINAL_STATUSES:
-                    return False
-                if run.status in {WhaleMCPRun.STATUS_INITIALIZING, WhaleMCPRun.STATUS_RUNNING}:
-                    run.status = WhaleMCPRun.STATUS_STOPPING
-                if run.cancel_requested_at is None:
-                    run.cancel_requested_at = now
-                run.save(update_fields=["status", "cancel_requested_at", "updated_at"])
-                binding.state = WhaleSessionBinding.STATE_STOPPING
-                binding.cancel_requested_at = now
-                binding.save(update_fields=["state", "cancel_requested_at", "updated_at"])
-                return True
 
-            # Unstarted web_pending can release immediately; active Web running marks stopping.
-            if binding.state == WhaleSessionBinding.STATE_WEB_PENDING:
-                binding.state = WhaleSessionBinding.STATE_IDLE
-                binding.active_turn_id = ""
-                binding.active_message_id = ""
-                binding.lease_token = None
-                binding.lease_until = None
-                binding.cancel_requested_at = None
-                binding.save(
-                    update_fields=[
-                        "state",
-                        "active_turn_id",
-                        "active_message_id",
-                        "lease_token",
-                        "lease_until",
-                        "cancel_requested_at",
-                        "updated_at",
-                    ]
-                )
-                return True
+class CoordinatedRunHandle:
+    """ChatRun adapter. Only the coordinator can release the session after stream cleanup and verification."""
 
-            binding.state = WhaleSessionBinding.STATE_STOPPING
-            binding.cancel_requested_at = now
-            binding.save(update_fields=["state", "cancel_requested_at", "updated_at"])
-            return True
+    def __init__(self, run: WhaleRunState):
+        self.run = run
+        self.run_id = run.request_id
 
-    @staticmethod
-    def cleanup_expired_terminal_runs(*, limit: int = 200) -> int:
-        """Delete expired terminal WhaleMCPRun records so idempotency keys & progress expire cleanly."""
-        now = timezone.now()
-        expired_ids = list(
-            WhaleMCPRun.objects.filter(
-                status__in=WhaleMCPRun.TERMINAL_STATUSES,
-                expires_at__lte=now,
-            )
-            .order_by("expires_at")
-            .values_list("request_id", flat=True)[:limit]
+    @_cache_errors()
+    def owns_lease(self) -> bool:
+        key = f"whale_mcp:run:{self.run_id}"
+        values = cache.get_many([key, self.run.session_key, self.run.cancel_key])
+        if values.get(self.run.session_key) != self.run_id or values.get(self.run.cancel_key) or not values.get(key):
+            return False
+        current = WhaleRunState(**values[key])
+        return (
+            current.status == current.STATUS_RUNNING
+            and current.matches(self.run.lease_token, self.run.generation)
+            and not current.cancel_requested
+            and not current.expired()
         )
-        if not expired_ids:
-            return 0
-        deleted, _ = WhaleMCPRun.objects.filter(
-            request_id__in=expired_ids,
-            status__in=WhaleMCPRun.TERMINAL_STATUSES,
-        ).delete()
-        return int(deleted)
+
+    def cancelled(self):
+        return not self.owns_lease()
+
+    def close(self):
+        pass

@@ -252,6 +252,7 @@ class WhaleGetSessionResource(AIWhaleMCPResource):
     """Poll an active MCP run or read verified session transcript, tool summaries, and Generative UI artifacts."""
 
     class RequestSerializer(StrictAIWhaleSerializer):
+        bk_biz_id = StrictBizIdField(required=False, default=None, allow_null=True)
         request_id = serializers.UUIDField(required=False, default=None, allow_null=True)
         session_code = serializers.CharField(required=False, default="", allow_blank=True, max_length=128)
         web_url = serializers.CharField(required=False, default="", allow_blank=True, max_length=2048)
@@ -279,6 +280,7 @@ class WhaleGetSessionResource(AIWhaleMCPResource):
         result = get_whale_session(
             actor,
             request_id=str(req_id) if req_id else "",
+            bk_biz_id=validated_request_data["bk_biz_id"],
             session_code=validated_request_data["session_code"],
             web_url=validated_request_data["web_url"],
             limit=validated_request_data["limit"],

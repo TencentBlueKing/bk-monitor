@@ -38,7 +38,7 @@ from ai_whale.mcp.identity import (
     authorize_observability_tool,
     resolve_authorized_business,
 )
-from ai_whale.mcp.settings import evidence_timeout_seconds, parse_strict_biz_id
+from ai_whale.mcp.settings import EVIDENCE_TIMEOUT_SECONDS, parse_strict_biz_id
 
 logger = logging.getLogger("ai_whale")
 
@@ -492,7 +492,7 @@ def get_alert_evidence(
     mk_session = session_factory or _new_obs_session
     diag_loader = diagnosis_fn or load_and_project_alert_diagnosis
 
-    deadline = time.monotonic() + evidence_timeout_seconds()
+    deadline = time.monotonic() + EVIDENCE_TIMEOUT_SECONDS
     warnings: list[str] = []
 
     # Primary alert detail + strategy snapshot (single-dict real protocol; preserves `_authorized_graph`!).

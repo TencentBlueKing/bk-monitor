@@ -28,17 +28,17 @@ def test_retrieve_owned_chat_session_rejects_conflicting_owner_fields(access_onl
         "result": True,
         "data": {
             "session_code": "monitor-2-" + "a" * 32,
-            "username": "alice",
-            "created_by": "bob",
+            "username": "user-a",
+            "created_by": "user-b",
         },
     }
     interface.api_client.api.list_chat_session.return_value = {
         "result": True,
-        "data": {"results": [{"session_code": "monitor-2-" + "a" * 32, "username": "alice"}], "count": 1},
+        "data": {"results": [{"session_code": "monitor-2-" + "a" * 32, "username": "user-a"}], "count": 1},
     }
 
     with pytest.raises(NotFound):
-        interface.retrieve_owned_chat_session("monitor-2-" + "a" * 32, username="alice", access_only=access_only)
+        interface.retrieve_owned_chat_session("monitor-2-" + "a" * 32, username="user-a", access_only=access_only)
 
 
 @pytest.mark.parametrize("access_only", [True, False])
@@ -50,12 +50,12 @@ def test_retrieve_owned_chat_session_rejects_mismatched_session_code(access_only
         "result": True,
         "data": {
             "session_code": "monitor-2-" + "b" * 32,
-            "username": "alice",
+            "username": "user-a",
         },
     }
 
     with pytest.raises(NotFound):
-        interface.retrieve_owned_chat_session("monitor-2-" + "a" * 32, username="alice", access_only=access_only)
+        interface.retrieve_owned_chat_session("monitor-2-" + "a" * 32, username="user-a", access_only=access_only)
 
 
 def test_prepare_history_accepts_preclaimed_run_handle(monkeypatch):
@@ -65,7 +65,7 @@ def test_prepare_history_accepts_preclaimed_run_handle(monkeypatch):
     )
     monkeypatch.setattr(agui_api, "ChatRun", chat_run_cls)
 
-    preclaimed = ChatRun("monitor-2-" + "a" * 32, "alice")
+    preclaimed = ChatRun("monitor-2-" + "a" * 32, "user-a")
     interface = Mock()
     interface.api_client = SimpleNamespace(api=Mock())
     interface.retrieve_owned_chat_session.return_value = {"result": True, "data": {"is_temporary": False}}
@@ -76,7 +76,7 @@ def test_prepare_history_accepts_preclaimed_run_handle(monkeypatch):
     history, returned_run = agui_api.prepare_history(
         interface,
         "monitor-2-" + "a" * 32,
-        "alice",
+        "user-a",
         run=preclaimed,
     )
     assert returned_run is preclaimed
@@ -99,7 +99,7 @@ def test_generative_ui_store_mcp_authorization_and_query_context_stripping(monke
     base_record = {
         "publication_id": "pub-valid-1",
         "tenant_id": "tenant-a",
-        "username": "alice",
+        "username": "user-a",
         "bk_biz_id": 100,
         "session_code": "monitor-100-" + "a" * 32,
         "turn_id": "turn-1",
@@ -128,7 +128,7 @@ def test_generative_ui_store_mcp_authorization_and_query_context_stripping(monke
     artifact = GenerativeUIPublicationStore.get_authorized_for_mcp(
         "pub-valid-1",
         tenant_id="tenant-a",
-        username="alice",
+        username="user-a",
         bk_biz_id=100,
         session_code=base_record["session_code"],
         turn_id="turn-1",
@@ -146,7 +146,7 @@ def test_generative_ui_store_mcp_authorization_and_query_context_stripping(monke
             GenerativeUIPublicationStore.get_authorized_for_mcp(
                 bad_id,
                 tenant_id="tenant-a",
-                username="alice",
+                username="user-a",
                 bk_biz_id=100,
                 session_code=base_record["session_code"],
                 turn_id="turn-1",
@@ -158,7 +158,7 @@ def test_generative_ui_store_mcp_authorization_and_query_context_stripping(monke
     listed = GenerativeUIPublicationStore.list_authorized_for_mcp(
         [{"publication_id": "pub-valid-1"}, {"publication_id": "pub-tampered"}, {"publication_id": "pub-draft"}],
         tenant_id="tenant-a",
-        username="alice",
+        username="user-a",
         bk_biz_id=100,
         session_code=base_record["session_code"],
         turn_id="turn-1",

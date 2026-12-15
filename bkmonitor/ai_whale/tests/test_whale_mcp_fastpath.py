@@ -13,7 +13,8 @@ import django
 import pytest
 from django.apps import apps
 from django.conf import settings
-from django.db import connection
+from django.core.cache import cache, caches
+from django.core.cache.backends.locmem import LocMemCache
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 _BKMONITOR_ROOT = Path(__file__).resolve().parents[2]
@@ -29,7 +30,7 @@ if not apps.ready:
 from ai_whale.mcp.alert_evidence import _fetch_instances_summary, get_alert_evidence
 from ai_whale.mcp.alert_graph import project_alert_graph_result, read_authorized_alert_graph
 from ai_whale.mcp.contracts import parse_monitor_web_url, sanitize_untrusted_text
-from ai_whale.mcp.coordination import SessionWebRequired, WhaleSessionCoordinator
+from ai_whale.mcp.coordination import SessionWebRequired, WhaleRunState, WhaleSessionCoordinator, WhaleUnavailable
 from ai_whale.mcp.duty_brief import get_duty_brief
 from ai_whale.mcp.identity import (
     AuthorizationUnavailable,
@@ -45,77 +46,43 @@ from ai_whale.mcp.sessions import (
     get_whale_session,
     list_whale_sessions,
 )
-from ai_whale.mcp.settings import (
-    anywhere_enabled,
-    is_pilot_user,
-    parse_strict_biz_id,
-    parse_strict_bool,
-    rate_limit_enabled,
-    web_base_url,
-)
-from ai_whale.models import WhaleMCPRun, WhaleSessionBinding
+from ai_whale.mcp.settings import parse_strict_biz_id, web_base_url
 
 
 @pytest.fixture(autouse=True)
-def setup_tables_and_settings(monkeypatch):
-    assert connection.vendor == "sqlite" and connection.settings_dict.get("NAME") == ":memory:", (
-        "Refusing to run offline schema/table cleanup against a non-in-memory database"
-    )
-    existing = set(connection.introspection.table_names())
-    with connection.schema_editor() as editor:
-        for model in (WhaleSessionBinding, WhaleMCPRun):
-            if model._meta.db_table not in existing:
-                editor.create_model(model)
-    WhaleMCPRun.objects.all().delete()
-    WhaleSessionBinding.objects.all().delete()
-    monkeypatch.setattr(settings, "AI_WHALE_ANYWHERE_ENABLED", True, raising=False)
-    monkeypatch.setattr(settings, "AI_WHALE_ANYWHERE_PILOT_USERS", {"system": ["alice"]}, raising=False)
-    monkeypatch.setattr(
-        settings, "AI_WHALE_ANYWHERE_WEB_BASE_URL", "https://monitor.example.com/monitor", raising=False
-    )
-    monkeypatch.setattr(settings, "AI_AGENT_BACKEND", "hermes", raising=False)
-    monkeypatch.setattr(settings, "AI_AGENT_STREAM_PROTOCOL", "agui", raising=False)
-    monkeypatch.setattr(settings, "ENABLE_MULTI_TENANT_MODE", False, raising=False)
-    monkeypatch.setattr(settings, "SKIP_IAM_PERMISSION_CHECK", True, raising=False)
+def offline_cache():
+    assert isinstance(caches["default"], LocMemCache)
+    cache.clear()
     yield
-    WhaleMCPRun.objects.all().delete()
-    WhaleSessionBinding.objects.all().delete()
+    cache.clear()
 
 
-def _actor(username="alice", tenant_id="system"):
+def _actor(username="user-a", tenant_id="system"):
     user = SimpleNamespace(username=username, tenant_id=tenant_id, is_authenticated=True)
     return WhaleActor(username=username, tenant_id=tenant_id, user=user)
 
 
-def test_parse_strict_biz_id_and_pilot_fail_closed(monkeypatch):
+def test_parse_strict_biz_id_and_trusted_monitor_host(monkeypatch):
     assert parse_strict_biz_id(2) == 2
     assert parse_strict_biz_id(-1024) == -1024
     assert parse_strict_biz_id("-500") == -500
-    for invalid in (0, -1, -2, "0", "-1", "-2", True, False, 1.5, "abc", None, ""):
+    for invalid in (0, -1, -2, "0", "-1", "-2", True, False, 1.5, 10**19, "abc", None, ""):
         assert parse_strict_biz_id(invalid) is None
 
-    assert is_pilot_user("alice", "system") is True
-    assert is_pilot_user("bob", "system") is False
-    # JSON string from env var MUST work cleanly and reject wildcards.
-    monkeypatch.setattr(settings, "AI_WHALE_ANYWHERE_PILOT_USERS", '{"system": ["alice"]}', raising=False)
-    assert is_pilot_user("alice", "system") is True
-    assert is_pilot_user("bob", "system") is False
-    monkeypatch.setattr(settings, "AI_WHALE_ANYWHERE_PILOT_USERS", "not-valid-json", raising=False)
-    assert is_pilot_user("alice", "system") is False
-    # Wildcard "*" in pilot list MUST be rejected fail-closed.
-    monkeypatch.setattr(settings, "AI_WHALE_ANYWHERE_PILOT_USERS", {"system": ["*"]}, raising=False)
-    assert is_pilot_user("alice", "system") is False
-
-    # Strict boolean parsing never treats "false" as True and fails closed on invalid strings.
-    assert parse_strict_bool("false", invalid_default=True) is False
-    assert parse_strict_bool("garbage", invalid_default=True) is True
-    assert parse_strict_bool("garbage", invalid_default=False) is False
-    monkeypatch.setattr(settings, "AI_WHALE_ANYWHERE_ENABLED", "false", raising=False)
-    assert anywhere_enabled() is False
-    monkeypatch.setattr(settings, "AI_WHALE_ANYWHERE_RATE_LIMIT_ENABLED", "not-a-bool", raising=False)
-    assert rate_limit_enabled() is True
-    monkeypatch.setattr(settings, "AI_WHALE_ANYWHERE_WEB_BASE_URL", "http://monitor.example.com", raising=False)
-    assert web_base_url() == ""
+    assert web_base_url() == "https://monitor.example.com/monitor"
+    for url in (
+        "http://monitor.example.com",
+        "https://monitor.example.com/?x",
+        "https://monitor.example.com/#a",
+        "https://monitor.example.com/..",
+        "https://monitor.example.com:invalid",
+        "https://@monitor.example.com",
+    ):
+        monkeypatch.setattr(settings, "BK_MONITOR_HOST", url)
+        assert web_base_url() == ""
+    monkeypatch.setattr(settings, "BK_MONITOR_HOST", "")
+    monkeypatch.setattr(settings, "BK_PAAS_HOST", "https://paas.example.com/")
+    assert web_base_url() == "https://paas.example.com/o/bk_monitorv3"
 
 
 def test_parse_monitor_web_url_and_text_sanitization():
@@ -129,7 +96,7 @@ def test_parse_monitor_web_url_and_text_sanitization():
     for bad_url in (
         f"http://monitor.example.com/monitor/?bizId=2&session_code={session_code}",
         f"https://evil.example.com/monitor/?bizId=2&session_code={session_code}",
-        f"https://user:pass@monitor.example.com/monitor/?bizId=2&session_code={session_code}",
+        f"https://@monitor.example.com/monitor/?bizId=2&session_code={session_code}",
         f"https://monitor.example.com/monitor/../admin/?bizId=2&session_code={session_code}",
         f"https://monitor.example.com/monitor/%2e%2e/?bizId=2&session_code={session_code}",
         f"https://monitor.example.com/monitor/?bizId=2&bizId=3&session_code={session_code}",
@@ -442,13 +409,6 @@ def test_general_alert_graph_projection_and_evidence_pack(monkeypatch):
 
 def test_session_projection_artifacts_and_dynamic_permission_revocation(monkeypatch):
     session_code = "monitor-2-" + "a" * 32
-    WhaleSessionCoordinator.register_session_binding(
-        tenant_id="system",
-        username="alice",
-        bk_biz_id=2,
-        session_code=session_code,
-        source=WhaleSessionBinding.SOURCE_MCP,
-    )
 
     # Projection strips AG-UI fences/trace footers and drops artifacts failing alert_access_checker.
     def _fake_list_artifacts(refs, **_kw):
@@ -517,7 +477,7 @@ def test_session_projection_artifacts_and_dynamic_permission_revocation(monkeypa
     turns, warnings = project_session_turns(
         raw_records,
         tenant_id="system",
-        username="alice",
+        username="user-a",
         session_code=session_code,
         bk_biz_id=2,
         alert_access_checker=lambda aid: aid == "111",
@@ -532,7 +492,7 @@ def test_session_projection_artifacts_and_dynamic_permission_revocation(monkeypa
     assert "must-drop" not in str(turns[0]["tools"])
     assert warnings  # warning recorded for dropped artifact
 
-    # Dynamic permission revocation: alice loses VIEW_BUSINESS on biz 2.
+    # Dynamic permission revocation: user-a loses VIEW_BUSINESS on biz 2.
     monkeypatch.setattr("ai_whale.mcp.sessions.fetch_authorized_spaces", lambda _actor: [])
     monkeypatch.setattr(
         "ai_whale.mcp.sessions.authorize_business_id",
@@ -549,7 +509,7 @@ def test_session_projection_artifacts_and_dynamic_permission_revocation(monkeypa
         lambda _a, biz: {"bk_biz_id": biz, "space_uid": f"bkcc__{biz}", "space_name": "Demo", "display_name": "Demo"},
     )
     fake_aidev = Mock()
-    fake_aidev.retrieve_owned_chat_session.return_value = {"data": {"session_code": session_code, "username": "alice"}}
+    fake_aidev.retrieve_owned_chat_session.return_value = {"data": {"session_code": session_code, "username": "user-a"}}
     fake_aidev.iter_chat_session_contents.return_value = [
         {
             "id": 1,
@@ -582,7 +542,7 @@ def test_session_projection_artifacts_and_dynamic_permission_revocation(monkeypa
     # Overlapping replay with same idempotency_key while `initializing` MUST NOT call create_chat_session twice!
     init_run, _ = WhaleSessionCoordinator.reserve_mcp_run(
         tenant_id="system",
-        username="alice",
+        username="user-a",
         bk_biz_id=2,
         session_code="monitor-2-" + "c" * 32,
         idempotency_key="idem-overlap-init",
@@ -609,10 +569,10 @@ def test_session_projection_artifacts_and_dynamic_permission_revocation(monkeypa
         new_session=True,
         bk_biz_id=2,
         interface=replay_aidev,
-        enqueue_fn=Mock(),
+        submit_fn=Mock(),
     )
-    assert replay_res["request_id"] == str(init_run.pk)
-    assert replay_res["status"] == WhaleMCPRun.STATUS_INITIALIZING
+    assert replay_res["request_id"] == init_run.request_id
+    assert replay_res["status"] == WhaleRunState.STATUS_INITIALIZING
     replay_aidev.create_chat_session.assert_not_called()
     replay_aidev.create_chat_session_content.assert_not_called()
 
@@ -623,3 +583,187 @@ class _NullCtx:
 
     def __exit__(self, *_args):
         return False
+
+
+def test_authorized_aidev_pagination_excludes_other_spaces_and_owners(monkeypatch):
+    from ai_agent.services.agui import ChatRun
+
+    monkeypatch.setattr("ai_whale.mcp.sessions.fetch_authorized_spaces", lambda _: [{"bk_biz_id": -100}])
+    interface = Mock()
+    codes = ["monitor--100-" + char * 32 for char in "abc"]
+    rows = [
+        {"session_code": "monitor-2-" + "e" * 32, "session_name": "hidden"},
+        {"session_code": codes[0], "session_name": "first"},
+        {"session_code": "monitor--100-" + "e" * 32, "created_by": "user-b"},
+        {"session_code": codes[1]},
+        {"session_code": codes[2]},
+    ]
+
+    def listing(*, username, page, page_size):
+        assert username == "user-a" and page_size == 100
+        return {"data": {"count": len(rows), "results": rows[(page - 1) * 2 : page * 2]}}
+
+    interface.list_chat_sessions.side_effect = listing
+    web = ChatRun(codes[0], "user-a")
+    run, _ = WhaleSessionCoordinator.reserve_mcp_run(
+        tenant_id="system",
+        username="user-a",
+        session_code=codes[1],
+        bk_biz_id=-100,
+        idempotency_key="new",
+        normalized_input={"message": "question"},
+    )
+    first = list_whale_sessions(_actor(), page_size=2, interface=interface)
+    assert first["total"] == 3 and first["has_more"] and "hidden" not in str(first)
+    assert [item["session_code"] for item in first["items"]] == codes[:2]
+    assert first["items"][0]["state"] == "running" and first["items"][0]["active_request_id"] is None
+    assert first["items"][1]["active_request_id"] == run.request_id
+    second = list_whale_sessions(_actor(), page_size=2, page=2, bk_biz_id=-100, interface=interface)
+    assert not second["has_more"] and [item["session_code"] for item in second["items"]] == codes[2:]
+    web.close()
+    with pytest.raises(PermissionDenied):
+        list_whale_sessions(_actor(), bk_biz_id=2, interface=interface)
+
+    interface.list_chat_sessions.side_effect = lambda **kw: {"data": {"next": True, "results": rows[:1]}}
+    with pytest.raises(WhaleUnavailable):
+        list_whale_sessions(_actor(), interface=interface)
+
+
+def test_session_lookup_requires_ownership_and_rejects_conflicting_or_implicit_legacy_space(monkeypatch):
+    from rest_framework.exceptions import NotFound
+
+    check = Mock(return_value={"bk_biz_id": -100})
+    monkeypatch.setattr("ai_whale.mcp.sessions.authorize_business_id", check)
+    actor = _actor()
+    code = "monitor--100-" + "a" * 32
+    interface = Mock()
+    interface.retrieve_owned_chat_session.return_value = {"data": {"session_name": "session"}}
+    interface.iter_chat_session_contents.return_value = [
+        {"role": "assistant", "content": "answer", "property": {"turn_id": "turn"}}
+    ]
+    result = get_whale_session(actor, web_url=f"/?session_code={code}&bizId=-100", interface=interface)
+    check.assert_called_once_with(actor, -100)
+    interface.retrieve_owned_chat_session.assert_called_once_with(code, username=actor.username, access_only=False)
+    assert result["answer_text"] == "answer"
+    with pytest.raises(PermissionDenied):
+        get_whale_session(actor, web_url=f"/?session_code={code}&bizId=2", interface=interface)
+    with pytest.raises(ValidationError):
+        get_whale_session(actor, web_url="/?session_code=legacy&bizId=-100", interface=interface)
+    with pytest.raises(ValidationError):
+        get_whale_session(actor, session_code="monitor--1-" + "a" * 32, bk_biz_id=-100, interface=interface)
+    assert get_whale_session(actor, session_code="legacy", bk_biz_id=-100, interface=interface)["bk_biz_id"] == -100
+    interface.retrieve_owned_chat_session.side_effect = NotFound()
+    with pytest.raises(NotFound):
+        get_whale_session(actor, session_code=code, interface=interface)
+    assert interface.iter_chat_session_contents.call_count == 2
+
+
+@pytest.fixture
+def aidev(monkeypatch):
+    monkeypatch.setattr("ai_whale.mcp.sessions.authorize_business_id", lambda actor, biz: {"bk_biz_id": biz})
+    interface = Mock()
+    interface.records = []
+    interface.create_chat_session.return_value = {"result": True}
+    interface.retrieve_owned_chat_session.return_value = {"data": {"session_name": "session"}}
+    interface.iter_chat_session_contents.side_effect = lambda *a, **kw: list(interface.records)
+
+    def write(*, params, username):
+        interface.records.append(params)
+        # Simulate the ambiguous case where the server commits but the response is lost.
+        raise TimeoutError()
+
+    interface.create_chat_session_content.side_effect = write
+    return interface
+
+
+def test_short_wait_returns_verified_answer_and_replay_never_submits_twice(aidev):
+    done = Mock()
+
+    def complete(wait):
+        assert wait == 20
+        turn_id = aidev.records[0]["property"]["turn_id"]
+        run = WhaleSessionCoordinator.claim_queued_run(turn_id)
+        aidev.records.append(
+            {"role": "assistant", "status": "complete", "content": "answer", "property": {"turn_id": turn_id}}
+        )
+        assert WhaleSessionCoordinator.finish_run(
+            request_id=turn_id, lease_token=run.lease_token, generation=run.generation, status=run.STATUS_SUCCEEDED
+        )
+
+    done.wait.side_effect = complete
+    submit = Mock(return_value=done)
+    kwargs = dict(message="question", idempotency_key="key", bk_biz_id=-100, interface=aidev, submit_fn=submit)
+    result = ask_whale(_actor(), wait_seconds=20, **kwargs)
+    assert result["session_code"].startswith("monitor--100-")
+    assert result["status"] == "succeeded" and result["answer_text"] == "answer"
+    assert ask_whale(_actor(), **kwargs)["request_id"] == result["request_id"]
+    submit.assert_called_once_with(result["request_id"])
+    aidev.create_chat_session.assert_called_once()
+    aidev.create_chat_session_content.assert_called_once()
+
+
+def test_short_wait_expiry_then_replay_polls_existing_run(monkeypatch, aidev):
+    done = Mock()
+    done.wait.return_value = False
+    submit = Mock(return_value=done)
+    kwargs = dict(message="question", idempotency_key="key", bk_biz_id=2, interface=aidev, submit_fn=submit)
+    result = ask_whale(_actor(), wait_seconds=1, **kwargs)
+    assert result["status"] == "queued" and result["poll_after_seconds"] > 0
+    done.wait.assert_called_once_with(1)
+
+    def finish_during_poll(_seconds):
+        run = WhaleSessionCoordinator.claim_queued_run(result["request_id"])
+        assert WhaleSessionCoordinator.finish_run(
+            request_id=run.request_id, lease_token=run.lease_token, generation=run.generation, status=run.STATUS_FAILED
+        )
+
+    monkeypatch.setattr("ai_whale.mcp.sessions.time.sleep", finish_during_poll)
+    assert ask_whale(_actor(), wait_seconds=1, **kwargs)["status"] == "failed"
+    submit.assert_called_once()
+    aidev.create_chat_session_content.assert_called_once()
+
+
+def test_submit_failure_releases_session_and_never_leaves_a_queued_run(aidev):
+    from ai_agent.services.agui import ChatRun
+
+    with pytest.raises(WhaleUnavailable):
+        ask_whale(
+            _actor(),
+            message="question",
+            idempotency_key="key",
+            bk_biz_id=2,
+            interface=aidev,
+            submit_fn=Mock(side_effect=RuntimeError()),
+        )
+    run = WhaleSessionCoordinator.get_run(aidev.records[0]["property"]["turn_id"])
+    assert run.status == "failed" and run.error_code == "submit_failed"
+    assert not ChatRun.is_active(run.session_code, run.username)
+    assert not cache.get(run.session_request_key)
+    assert not cache.get(f"whale_mcp:user_active:{run.scope}")
+
+
+@pytest.mark.parametrize(("backend", "protocol"), [("aidev", "agui"), ("hermes", "legacy")])
+def test_unsupported_backend_rejected_before_aidev_writes(monkeypatch, aidev, backend, protocol):
+    monkeypatch.setattr(settings, "AI_AGENT_BACKEND", backend)
+    monkeypatch.setattr(settings, "AI_AGENT_STREAM_PROTOCOL", protocol)
+    with pytest.raises(WhaleUnavailable, match="Hermes"):
+        ask_whale(_actor(), message="question", idempotency_key="key", bk_biz_id=2, interface=aidev)
+    aidev.create_chat_session.assert_not_called()
+
+
+def test_web_stop_during_new_session_creation_prevents_message_and_submission(aidev):
+    from ai_agent.services.agui import ChatRun
+
+    def create(*, params, username):
+        assert ChatRun.stop(params["session_code"], username)
+        return {"result": True, "data": params}
+
+    aidev.create_chat_session.side_effect = create
+    submit = Mock()
+    result = ask_whale(
+        _actor(), message="question", idempotency_key="key", bk_biz_id=2, interface=aidev, submit_fn=submit
+    )
+    assert result["status"] == "cancelled"
+    assert not ChatRun.is_active(result["session_code"], "user-a")
+    aidev.create_chat_session_content.assert_not_called()
+    submit.assert_not_called()

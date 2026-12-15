@@ -9,7 +9,7 @@ release:
   # 版本标题
   title: "新增监控小鲸 MCP Anywhere 服务（ai-whale）"
   # 版本描述
-  comment: "注册监控小鲸 MCP Anywhere（ai-whale）7 个个人态异步排查与单跳取证工具，默认试点非公开并保持与 Unified MCP 隔离。"
+  comment: "注册监控小鲸 MCP Anywhere（ai-whale）7 个个人态异步排查与单跳取证工具，生产环境公开，按用户所在租户和业务权限授权。"
 
 # 定义网关基本信息，用于命令 `sync_apigw_config`
 apigateway:
@@ -337,7 +337,7 @@ stages:
         title: "蓝鲸观测-监控小鲸MCP"
         description: "蓝鲸观测监控小鲸 MCP Anywhere，支持值班巡检、单跳告警取证、个人会话续聊与异步深度排查"
         labels: ["BKM", "AI"]
-        is_public: false
+        is_public: {% if settings.APIGW_STAGE == "prod" %}true{% else %}false{% endif %}
         resource_names:
           - whale_list_spaces
           - whale_get_duty_brief

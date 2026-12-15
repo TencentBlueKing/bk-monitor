@@ -103,8 +103,7 @@ def test_server_names_and_access_modes_follow_target_stage(stage, is_public):
         assert server["status"] == 1
         assert server["raw_response_enabled"] is False
         assert not server.get("target_app_codes")
-        expected_public = False if server["name"] == "ai-whale" else is_public
-        assert server["is_public"] is expected_public
+        assert server["is_public"] is is_public
         assert server["oauth2_public_client_enabled"] is True
         assert server["oauth2_personal_client_enabled"] is True
 
@@ -262,7 +261,4 @@ def test_locked_sdk_loads_v2_definition_and_sends_mcp_servers(stage, is_public):
     manager.sync_stage_mcp_servers.assert_called_once_with(**definitions[0])
     payload = manager.sync_stage_mcp_servers.call_args.kwargs
     assert payload["name"] == stage
-    assert all(
-        server["is_public"] is (False if server["name"] == "ai-whale" else is_public)
-        for server in payload["mcp_servers"]
-    )
+    assert all(server["is_public"] is is_public for server in payload["mcp_servers"])

@@ -45,8 +45,8 @@ def build_monitor_session_code(bk_biz_id: int) -> str:
     return f"monitor-{bk_biz_id}-{uuid.uuid4().hex}"
 
 
-def extract_biz_id_from_session_code(session_code: str) -> int | None:
-    """Format hint only — never authorizes access without server-owned binding and IAM check."""
+def parse_monitor_session_biz_id(session_code: str) -> int | None:
+    """Extract the signed space ID. AIDEV ownership and live IAM checks are still required."""
     match = MONITOR_SESSION_CODE_RE.fullmatch(str(session_code or ""))
     if not match:
         return None
@@ -56,10 +56,6 @@ def extract_biz_id_from_session_code(session_code: str) -> int | None:
 def canonical_json_digest(payload: Any) -> str:
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return sha256(raw.encode("utf-8")).hexdigest()
-
-
-def compute_idempotency_digest(tenant_id: str, username: str, idempotency_key: str) -> str:
-    return canonical_json_digest(["whale_ask", str(tenant_id), str(username), str(idempotency_key)])
 
 
 def compute_input_digest(payload: dict[str, Any]) -> str:
@@ -237,7 +233,7 @@ def parse_monitor_web_url(url: str, *, field_name: str = "web_url") -> dict[str,
 
 
 def build_web_url(bk_biz_id: int | None, *, session_code: str = "", alert_id: str = "") -> str | None:
-    """Build a Monitor web URL when AI_WHALE_ANYWHERE_WEB_BASE_URL is configured."""
+    """Build a link only when the deployment has a trusted HTTPS base."""
     base = web_base_url()
     if not base:
         return None

@@ -10,7 +10,7 @@ from django.conf import settings
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
 from ai_whale.mcp.contracts import sanitize_untrusted_text
-from ai_whale.mcp.settings import is_pilot_user, parse_strict_biz_id
+from ai_whale.mcp.settings import parse_strict_biz_id
 from bkmonitor.iam import ActionEnum, Permission
 from bkmonitor.utils.request import get_request
 from constants.common import DEFAULT_TENANT_ID
@@ -30,7 +30,7 @@ class WhaleActor:
     user: Any = None
 
 
-def require_whale_actor(request: Any = None, *, check_pilot: bool = True) -> WhaleActor:
+def require_whale_actor(request: Any = None) -> WhaleActor:
     """Extract and validate the authenticated gateway user (never falls back to admin)."""
     req = request if request is not None else get_request(peaceful=True)
     if req is None:
@@ -49,9 +49,6 @@ def require_whale_actor(request: Any = None, *, check_pilot: bool = True) -> Wha
             raise PermissionDenied("多租户模式下缺少有效租户身份")
     else:
         tenant_id = tenant_id or DEFAULT_TENANT_ID
-
-    if check_pilot and not is_pilot_user(username, tenant_id):
-        raise PermissionDenied("当前账号未开通监控小鲸 MCP 访问权限")
 
     return WhaleActor(username=username, tenant_id=tenant_id, user=user)
 

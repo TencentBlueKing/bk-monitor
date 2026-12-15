@@ -9,12 +9,12 @@
 
 ## Server 与权限
 
-声明包含 22 个 Server：21 个通用业务 Server（`prod` 在 MCP 市场公开，`stage` 同步为非公开并保持启用）与 1 个监控小鲸 MCP Anywhere Server `ai-whale`（`prod` 与 `stage` 默认均非公开，按后端 `AI_WHALE_ANYWHERE_ENABLED` 与租户白名单 `AI_WHALE_ANYWHERE_PILOT_USERS` 试点开放）。
+共声明 22 个 Server，包括监控小鲸 `ai-whale`。`prod` 在 MCP 市场公开，`stage` 同步为非公开并保持启用。
 `name` 使用现有名称的后缀，例如 `alarm`，网关生成
 `bk-monitor-prod-alarm`；监控小鲸生成 `bk-monitor-{stage}-ai-whale`。同名 Server 原位更新，既有访问地址保持有效；未声明的 Server 不由此接口删除。
 
 全部声明的 Server 使用 Streamable HTTP，开启 OAuth2 公开客户端模式和个人令牌，关闭原始响应。
-`ai-whale` 的 7 个工具全部使用个人态网关认证（`userVerifiedRequired: true`、`appVerifiedRequired: false`、`oauth2PersonalClientEnabled: true`）。需要注意：`ai-whale` MCP Server 本身在 `prod` 与 `stage` 均配置为 `is_public: false`，不会在公共 MCP 市场公开；其底层的 7 个个人令牌 API 资源按 `merge_resources.py` 的个人态统一规则导出为 `isPublic: true`、`allowApplyPermission: true`，实际访问由监控后端 `AuthenticationMiddleware` 最前面走独立 fail-closed 鉴权、试点白名单、总开关、fail-closed 限流与 IAM 工具权限兜底，并保持与 Unified MCP 隔离（列入 `IGNORED_SOURCE_FILES`，禁止递归自调用）。
+监控小鲸的 7 个工具要求网关验证个人身份，后端按租户、业务和工具实时校验权限。每位用户每分钟最多请求 60 次，限流服务不可用时返回 503。Unified MCP 不收录这些工具，以免递归调用。
 内部运营入口 `operation-data-query` 不再使用，不纳入注册。线上既有入口不由本次同步停用或删除。
 声明不配置额外的 `target_app_codes`；普通应用的已有 Server 授权由网关保留。
 Server 的个人令牌开关与每个 API 资源的 `oauth2PersonalClientEnabled` 是两层控制；本次不修改资源级鉴权设置。

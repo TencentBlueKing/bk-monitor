@@ -13,7 +13,7 @@ from ai_agent.services.generative_ui import (
 )
 from ai_agent.services.tool_presentation import tool_display_name
 from ai_whale.mcp.contracts import SCHEMA_VERSION, build_web_url, format_shanghai_iso, sanitize_untrusted_text
-from ai_whale.models import WhaleMCPRun
+from ai_whale.mcp.coordination import WhaleRunState
 
 _HIDDEN_ROLES = frozenset(
     {
@@ -263,7 +263,7 @@ def project_session_turns(
     return projected_turns, list(dict.fromkeys(warnings))
 
 
-def project_run_progress(run: WhaleMCPRun) -> dict[str, Any]:
+def project_run_progress(run: WhaleRunState) -> dict[str, Any]:
     """Project strictly structured run progress (never includes raw SSE assistant text)."""
     raw = run.progress if isinstance(run.progress, dict) else {}
     elapsed = 0
@@ -285,7 +285,7 @@ def project_run_progress(run: WhaleMCPRun) -> dict[str, Any]:
 
 def build_run_result(
     *,
-    run: WhaleMCPRun | None,
+    run: WhaleRunState | None,
     session_code: str,
     bk_biz_id: int,
     turns: list[dict[str, Any]] | None = None,
@@ -296,12 +296,12 @@ def build_run_result(
     turns = turns or []
     warnings = list(warnings or [])
     status = run.status if run is not None else "succeeded"
-    is_active = status in WhaleMCPRun.ACTIVE_STATUSES
+    is_active = status in WhaleRunState.ACTIVE_STATUSES
     latest_turn = turns[-1] if turns else None
 
     result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
-        "request_id": str(run.pk) if run is not None else None,
+        "request_id": run.request_id if run is not None else None,
         "session_code": session_code,
         "session_name": sanitize_untrusted_text(session_name, max_length=64) if session_name else "",
         "bk_biz_id": bk_biz_id,

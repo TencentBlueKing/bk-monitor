@@ -73,7 +73,7 @@ class AIWhaleMCPViewSet(ResourceViewSet):
         raw_request = getattr(self.request, "_request", self.request)
         trace_id = get_mcp_trace_id(raw_request)
 
-        if isinstance(exc, APIException):
+        if isinstance(exc, APIException) and exc.status_code in {400, 403, 404, 409, 429, 503}:
             status_code = int(getattr(exc, "status_code", 500))
             error_code = type(exc).__name__
             message = _safe_error_message(exc)

@@ -18,7 +18,7 @@ from django.apps import apps
 from django.conf import settings
 from django.http import HttpResponse
 from django.test import RequestFactory
-from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
 _BKMONITOR_ROOT = Path(__file__).resolve().parents[2]
@@ -34,7 +34,6 @@ if not apps.ready:
 from ai_whale.mcp.coordination import ConcurrentRunLimitExceeded, IdempotencyConflict
 from ai_whale.mcp.identity import AuthorizationUnavailable
 from kernel_api.middlewares.authentication import AuthenticationMiddleware
-from kernel_api.middlewares.mcp_rate_limit import check_ai_whale_mcp_rate_limit, evaluate_ai_whale_mcp_rate_limit
 from kernel_api.resource.ai_whale_mcp import (
     AIWhaleMCPRenderer,
     WhaleAskResource,
@@ -108,22 +107,26 @@ def patched_middleware(monkeypatch):
     mw = AuthenticationMiddleware(get_response=lambda r: HttpResponse("ok"))
     monkeypatch.setattr(mw, "get_apigw_public_keys", lambda: {"default": "pub"})
     monkeypatch.setattr(mw, "_report_mcp_metric", Mock())
-    monkeypatch.setattr(settings, "AI_WHALE_ANYWHERE_ENABLED", True, raising=False)
-    monkeypatch.setattr(settings, "AI_WHALE_ANYWHERE_PILOT_USERS", {"system": ["alice"]}, raising=False)
-    monkeypatch.setattr(settings, "AI_WHALE_ANYWHERE_RATE_LIMIT_ENABLED", True, raising=False)
-    monkeypatch.setattr(settings, "AI_WHALE_ANYWHERE_RATE_LIMIT_PER_MINUTE", 2, raising=False)
     monkeypatch.setattr(settings, "ENABLE_MULTI_TENANT_MODE", False, raising=False)
 
     fake_redis = _FakeRedis()
     monkeypatch.setattr("kernel_api.middlewares.mcp_rate_limit._get_redis_client", lambda: fake_redis)
 
-    def _install_jwt(*, valid=True, verified=True, username="alice", app_code="bk_monitorv3", user_tenant="system"):
+    def _install_jwt(
+        *,
+        valid=True,
+        verified=True,
+        username="user-a",
+        app_code="bk_monitorv3",
+        user_tenant="system",
+        signed_tenant=None,
+    ):
         class _FakeBkJWTClient:
             JWT_KEY_NAME = "HTTP_X_BKAPI_JWT"
 
             def __init__(self, *_a, **_kw):
                 self.is_valid = valid
-                self.user = {"username": username, "verified": verified}
+                self.user = {"username": username, "verified": verified, "tenant_id": signed_tenant}
                 self.app = {"app_code": app_code}
 
             def validate(self):
@@ -178,19 +181,20 @@ def test_middleware_dedicated_gate_enforces_all_security_invariants(patched_midd
 
     # 4. Multi-tenant enforcement: missing or mismatched tenant rejected.
     monkeypatch.setattr(settings, "ENABLE_MULTI_TENANT_MODE", True, raising=False)
-    monkeypatch.setattr(settings, "AI_WHALE_ANYWHERE_PILOT_USERS", {"tenant-a": ["alice"]}, raising=False)
     assert mw.process_view(_make_request(tenant_id=""), login_exempt_view).status_code == 403
+    install_jwt(user_tenant="tenant-a", signed_tenant="tenant-b")
+    assert mw.process_view(_make_request(tenant_id="tenant-a"), login_exempt_view).status_code == 403
     install_jwt(user_tenant="tenant-b")
     assert mw.process_view(_make_request(tenant_id="tenant-a"), login_exempt_view).status_code == 403
     monkeypatch.setattr(settings, "ENABLE_MULTI_TENANT_MODE", False, raising=False)
-    monkeypatch.setattr(settings, "AI_WHALE_ANYWHERE_PILOT_USERS", {"system": ["alice"]}, raising=False)
 
-    # 5. Non-pilot user rejected with 403.
-    install_jwt(username="charlie")
-    assert mw.process_view(_make_request(), login_exempt_view).status_code == 403
+    # Any verified personal account can pass the gate. The server header is mandatory.
+    install_jwt(username="user-b")
+    assert mw.process_view(_make_request(mcp_server=""), login_exempt_view).status_code == 403
+    assert mw.process_view(_make_request(), login_exempt_view) is None
 
-    # 6. Valid pilot user passes, skip_check=False, biz_id=None, audit logs omit sensitive payload!
-    install_jwt(username="alice")
+    # Ensure no exemption survives and audit events omit the payload.
+    install_jwt(username="user-a")
     req = _make_request(
         "/api/v4/ai_whale_mcp/whale_ask/",
         body={"message": "SUPER_SECRET_USER_QUESTION_999", "idempotency_key": "IDEM_SECRET_888"},
@@ -208,10 +212,10 @@ def test_fail_closed_rate_limiter_returns_429_and_503(patched_middleware, monkey
     mw, fake_redis, _ = patched_middleware
     view = SimpleNamespace()
 
-    # Limit is 2/min: 1st and 2nd pass, 3rd returns 429 with Retry-After.
-    assert mw.process_view(_make_request(), view) is None
-    assert mw.process_view(_make_request(), view) is None
-    resp_429 = mw.process_view(_make_request(), view)
+    # One shared bucket for all seven tools, even with the general MCP limiter disabled.
+    for _ in range(60):
+        assert mw.process_view(_make_request(), view) is None
+    resp_429 = mw.process_view(_make_request("/api/v4/ai_whale_mcp/whale_ask/"), view)
     assert resp_429 is not None
     assert resp_429.status_code == 429
     assert int(resp_429["Retry-After"]) >= 1
@@ -227,16 +231,6 @@ def test_fail_closed_rate_limiter_returns_429_and_503(patched_middleware, monkey
     resp_503_err = mw.process_view(_make_request(), view)
     assert resp_503_err.status_code == 503
     assert int(resp_503_err["Retry-After"]) >= 1
-
-    # Misconfigured non-positive limit -> FAIL CLOSED 503.
-    monkeypatch.setattr(settings, "AI_WHALE_ANYWHERE_RATE_LIMIT_PER_MINUTE", 0, raising=False)
-    decision = evaluate_ai_whale_mcp_rate_limit("alice", "whale_ask", redis_client=fake_redis)
-    assert decision.allowed is False
-    assert decision.reason == "rate_limit_misconfigured"
-    req = _make_request()
-    req.user = SimpleNamespace(username="alice", tenant_id="system")
-    resp_cfg = check_ai_whale_mcp_rate_limit(req, username="alice", tool_name="whale_ask", redis_client=fake_redis)
-    assert resp_cfg.status_code == 503
 
 
 def test_strict_serializers_and_renderer_preserve_artifact_spec():
@@ -295,6 +289,7 @@ def test_viewset_blocks_async_header_and_maps_exact_http_statuses():
         (ConcurrentRunLimitExceeded(), 429, True),
         (AuthorizationUnavailable(), 503, True),
         (RuntimeError("SENSITIVE_DB_SQL_LEAK_XYZ"), 500, False),
+        (APIException("SENSITIVE_DB_SQL_LEAK_XYZ"), 500, False),
     ):
         req = _make_request()
         viewset.request = req

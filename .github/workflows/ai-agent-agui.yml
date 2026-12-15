@@ -9,10 +9,8 @@ on:
       - "bkmonitor/uv.lock"
       - "bkmonitor/scripts/*ai_agent_runtime*"
       - "bkmonitor/ai_whale/**"
-      - "bkmonitor/config/default.py"
       - "bkmonitor/kernel_api/views/v4/ai_whale_mcp.py"
       - "bkmonitor/kernel_api/middlewares/mcp_rate_limit.py"
-      - "bkmonitor/support-files/bkai/agent-plugins/bk-monitor-whale/**"
       - ".github/workflows/ai-agent-agui.yml"
   push:
     branches: [master]
@@ -23,10 +21,8 @@ on:
       - "bkmonitor/uv.lock"
       - "bkmonitor/scripts/*ai_agent_runtime*"
       - "bkmonitor/ai_whale/**"
-      - "bkmonitor/config/default.py"
       - "bkmonitor/kernel_api/views/v4/ai_whale_mcp.py"
       - "bkmonitor/kernel_api/middlewares/mcp_rate_limit.py"
-      - "bkmonitor/support-files/bkai/agent-plugins/bk-monitor-whale/**"
       - ".github/workflows/ai-agent-agui.yml"
 
 permissions:
@@ -49,7 +45,6 @@ jobs:
           ai_agent/tests/test_agui.py
           ai_agent/tests/test_aidev_ownership.py
           bkmonitor/scripts/test_install_ai_agent_runtime.py
-          bkmonitor/support-files/bkai/agent-plugins/bk-monitor-whale/tests/test_agent_plugins.py
       - name: Check bk-audit and OpenTelemetry lock compatibility
         run: |
           python - <<'PY'

@@ -15,7 +15,7 @@ from ai_whale.mcp.contracts import (
     sanitize_untrusted_text,
 )
 from ai_whale.mcp.identity import WhaleActor, authorize_observability_tool, resolve_authorized_business
-from ai_whale.mcp.settings import duty_timeout_seconds
+from ai_whale.mcp.settings import DUTY_TIMEOUT_SECONDS
 
 logger = logging.getLogger("ai_whale")
 
@@ -323,7 +323,7 @@ def get_duty_brief(
     start_dt = now_dt - timedelta(hours=lookback_hours)
     start_ts = int(start_dt.timestamp())
     end_ts = int(now_dt.timestamp())
-    deadline = time.monotonic() + duty_timeout_seconds()
+    deadline = time.monotonic() + DUTY_TIMEOUT_SECONDS
 
     fetcher = query_fn or _query_deduplicated_active_alerts
     docs, exact, warnings = fetcher(

@@ -181,9 +181,9 @@ paths:
       operationId: whale_list_sessions
       description: >-
         List verified personal Monitor XiaoJing sessions owned by the authenticated user within currently
-        authorized spaces. Returns session_code, business scope, live state (idle/running/web_pending),
+        authorized spaces. Returns session_code, business scope, live state,
         active_request_id, and Monitor web_url for seamless Web/MCP continuity.
-        列出当前用户已绑定且仍在授权业务范围内的监控小鲸个人会话，返回 session_code、业务归属、运行状态、
+        列出当前用户在授权业务范围内的监控小鲸个人会话，返回 session_code、业务归属、运行状态、
         活跃任务 ID 与监控平台网页链接，便于多端连续排查。
       tags: [ai_whale_mcp]
       requestBody:
@@ -249,6 +249,12 @@ paths:
                 - required: [session_code]
                 - required: [web_url]
               properties:
+                bk_biz_id:
+                  oneOf:
+                    - type: integer
+                    - type: string
+                      pattern: "^-?[1-9][0-9]{0,18}$"
+                  description: Required for legacy session codes without a business ID. 读取旧格式会话时需显式指定所属业务或空间。
                 request_id:
                   type: string
                   format: uuid
