@@ -31,6 +31,7 @@ import { formatUnitValue } from '../../utils';
 import {
   BADGE_COLOR,
   DURATION_BADGE_FIELDS,
+  OVERVIEW_ISOLATED_LINK_FIELDS,
   OVERVIEW_LINK_FIELDS,
   RATING_FALLBACK_META,
   RATING_META,
@@ -104,17 +105,20 @@ export function useDetailOverview(
     const data = unref(detail);
     if (!data) return null;
     const { overview } = data;
-    const items = (overview?.items || []).map(item => {
-      return {
-        key: item.field_name,
-        label: item.field_alias || getField(item.field_name)?.alias || item.field_name,
-        value: item.alias ?? formatField(item.field_name, item.value),
-        /** 点击回传原始值：value 是展示文本，可能已经过单位换算或枚举别名 */
-        rawValue: item.value,
-        /** 登记的可跳转字段，或属于当前视角检索字段的项 */
-        isLink: OVERVIEW_LINK_FIELDS.has(item.field_name) || retrievalFieldSet.value.has(item.field_name),
-      };
-    });
+    /** 会话 / 页面 ID 已上移到抽屉标题栏作为跳转入口，公共信息区不再重复展示 */
+    const items = (overview?.items || [])
+      .filter(item => !OVERVIEW_ISOLATED_LINK_FIELDS.has(item.field_name))
+      .map(item => {
+        return {
+          key: item.field_name,
+          label: item.field_alias || getField(item.field_name)?.alias || item.field_name,
+          value: item.alias ?? formatField(item.field_name, item.value),
+          /** 点击回传原始值：value 是展示文本，可能已经过单位换算或枚举别名 */
+          rawValue: item.value,
+          /** 登记的可跳转字段，或属于当前视角检索字段的项 */
+          isLink: OVERVIEW_LINK_FIELDS.has(item.field_name) || retrievalFieldSet.value.has(item.field_name),
+        };
+      });
     return {
       title: overview?.title || '',
       logo: SPAN_TYPE_META_ICON[unref(spanType)]?.icon || '',

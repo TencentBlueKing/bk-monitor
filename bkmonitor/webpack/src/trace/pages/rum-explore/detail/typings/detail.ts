@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import type { RumRatingType } from '../../typings/enum';
+import type { RumModeType, RumRatingType } from '../../typings/enum';
 import type { RumSectionType } from './enum';
 
 /** 详情抽屉打开时由列表侧传入的上下文 */
@@ -36,6 +36,11 @@ export interface IRumDetailContext {
   span_type: string;
   /** 秒级开始时间 */
   start_time: number;
+  /**
+   * 嵌套抽屉的查询层级：顶部 Session / View 入口跳转时显式指定，
+   * 缺省按 Span 处理（链路上下文里的其他 Span 与 View 卡片都以 span 层取数）。
+   */
+  mode?: RumModeType;
 }
 
 /**

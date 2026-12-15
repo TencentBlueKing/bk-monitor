@@ -151,7 +151,24 @@ export function useOriginData(
       });
     }
 
-    return result;
+    /**
+     * 补充中文别名与通用解释：按 originKey 命中视图配置字段，
+     * 别名与字段名相同时不重复展示，未配置 hover 时 Key 保持普通文本。
+     */
+    const enrichRow = (row: IRumOriginRowVM): IRumOriginRowVM => {
+      const field = getField(row.originKey);
+      if (!field) return row;
+      return {
+        ...row,
+        alias: field.alias && field.alias !== row.key ? field.alias : undefined,
+        hover: field.hover,
+      };
+    };
+    return result.map(block => ({
+      ...block,
+      rows: block.rows?.map(enrichRow),
+      groups: block.groups?.map(group => ({ ...group, rows: group.rows.map(enrichRow) })),
+    }));
   });
 
   return { blocks, eventKeyword };
