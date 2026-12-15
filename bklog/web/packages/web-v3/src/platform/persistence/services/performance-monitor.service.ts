@@ -308,6 +308,7 @@ class PerformanceMonitorService {
     this.routerInstalled = true;
     router.afterEach((to: { params: any; query: any; }) => {
       this.setRouteContext(to);
+      if (!this.enabled) return;
       this.updateActiveTab('route');
       this.record('route', {
         params: to.params,

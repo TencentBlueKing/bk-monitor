@@ -70,7 +70,14 @@ export function assembleWebIndex(distRoot) {
     );
   }
 
+  // Inline the source fragments: the asset catalog deliberately omits inline scripts and styles.
+  const entry = readFileSync(resolve(scriptDir, '../packages/web-v3/src/index.html'), 'utf8');
+  const style = entry.match(/<style id="bklog-manage-skeleton-style">[\s\S]*?<\/style>/)?.[0];
+  const bootstrap = entry.match(/<script id="bklog-manage-bootstrap">([\s\S]*?)<\/script>/)?.[1];
+  if (!style || !bootstrap) throw new Error('Missing V3 management bootstrap');
   const shell = readFileSync(chooserSource, 'utf8')
+    .replace('<!--BKLOG_MANAGE_STYLE-->', () => style)
+    .replace('/*BKLOG_MANAGE_BOOTSTRAP*/', () => bootstrap)
     .replace('<!--BKLOG_RUNTIME_ENV-->', environmentTemplate)
     .replace('{/*BKLOG_VERSION_CATALOG*/}', JSON.stringify(catalog));
   writeFileSync(resolve(distRoot, 'index.html'), shell);

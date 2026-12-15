@@ -45,6 +45,7 @@ import monitorRoutes from './monitor';
 import manageRoutes from './manage';
 import retrieveRoutes from './retrieve';
 import http from '@/platform/http/index';
+import { pageTiming } from '@/platform/observability/page-timing';
 import { stringifyLegacyQuery } from '@/platform/routing/source-router';
 
 
@@ -149,17 +150,19 @@ export default (spaceId, bkBizId, externalMenu) => {
   });
 
   retainNavigationContract(router);
+  pageTiming?.bindRouter(router);
 
-  // 路由切换前取消所有需要取消的请求，避免数据串扰
-  const cancelRequest = async () => {
-    const allRequest = http.queue.get();
-    const requestQueue = allRequest.filter(request => request.cancelWhenRouteChange);
-    await http.cancel(requestQueue.map(request => request.requestId));
-  };
+  // 仅在导航确认后终止旧页面的独占请求。导航被守卫阻止或加载失败时，当前页面仍需要它们。
+  router.afterEach((to, from, failure) => {
+    if (failure || !from.matched.length || from.path === to.path) return;
+    const inFlight = http.queue.get().length;
+    if (!inFlight) return;
+    const cancelled = http.queue.cancelOnRouteChange();
+    pageTiming?.recordCleanup(inFlight, cancelled);
+  });
 
-  // 路由前置守卫：切换路由时取消请求、处理外部跳转和重定向
-  router.beforeEach(async (to, _, next) => {
-    await cancelRequest();
+  // 路由前置守卫：处理外部跳转和重定向
+  router.beforeEach((to, _, next) => {
     if (to.name === 'retrieve') {
       window.parent.postMessage(
         {

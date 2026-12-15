@@ -30,7 +30,28 @@ type VersionHook = () => Readonly<Ref<boolean>>;
 
 export interface AsyncViewOptions {
   loadingComponent?: Component;
+  errorComponent?: Component;
   delay?: number;
+}
+
+function mark(name: string, start?: number) {
+  try {
+    return globalThis.performance?.mark?.(name, { detail: start })?.startTime;
+  } catch {
+    // User Timing is optional and must never change the loader's result.
+  }
+}
+
+export function timedManageLoader<T>(stage: 'layout' | 'content', loader: () => Promise<T>) {
+  return async () => {
+    const start = mark(`bklog:manage-${stage}-start`);
+    try {
+      return await loader();
+    } finally {
+      // Nested routes can import multiple child components concurrently.
+      mark(`bklog:manage-${stage}-end`, start);
+    }
+  };
 }
 
 const wrapAsyncLoader = (loader: AsyncComponentLoader, options?: AsyncViewOptions) =>
@@ -38,6 +59,7 @@ const wrapAsyncLoader = (loader: AsyncComponentLoader, options?: AsyncViewOption
     ? defineAsyncComponent({
         loader,
         loadingComponent: options.loadingComponent,
+        errorComponent: options.errorComponent,
         delay: options.delay ?? 0,
       })
     : defineAsyncComponent(loader);

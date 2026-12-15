@@ -264,7 +264,9 @@ function requestIndexSetFieldInfoActionImpl(application, isCurrent) {
       query: !isScene && !isUnionIndex ? queryData : undefined,
       data: isScene || isUnionIndex ? queryData : undefined,
     },
-    isUnionIndex ? { cancelToken: requestCancelToken } : { catchIsShowMessage: false, cancelToken: requestCancelToken },
+    isUnionIndex
+      ? { cancelToken: requestCancelToken }
+      : { catchIsShowMessage: false, cancelToken: requestCancelToken, cancelWhenRouteChange: !isScene },
   )
     .then((res) => {
       if (!isCurrent()) return { result: false, ignored: true, reason: 'stale-fields' };
