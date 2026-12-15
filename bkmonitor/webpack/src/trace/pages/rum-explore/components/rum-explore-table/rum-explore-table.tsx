@@ -37,6 +37,7 @@ import { statisticsApi } from '../../services/rum-search';
 import { renderRumLoadingCell, RUM_TABLE_SKELETON_ROW_COUNT } from '../rum-explore-skeleton/rum-explore-skeleton';
 import { useCellConditionMenu } from './hooks/use-cell-condition-menu';
 import { useRumColumns } from './hooks/use-rum-columns';
+import { resolveEllipsisTippyOptions } from './utils';
 import { useTableScrollOptimize } from '@/hooks/use-table-scroll-optimize';
 import CommonTable from '@/pages/alarm-center/components/alarm-table/components/common-table/common-table';
 import { usePopover } from '@/pages/alarm-center/components/alarm-table/hooks/use-popover';
@@ -213,7 +214,7 @@ export default defineComponent({
    */
   setup(props, { emit }) {
     const { t } = useI18n();
-    /** Span 名称和复合列操作共用的悬浮提示，滚动时一并收起。 */
+    /** Span 名称、目标元素 Selector 和复合列操作共用的悬浮层控制器。 */
     const hoverPopoverTools = usePopover();
     /** CommonTable 组件实例 ref，用于滚动时禁用 pointerEvents、单元格事件委托 */
     const tableRef = useTemplateRef<InstanceType<typeof CommonTable>>('tableRef');
@@ -560,6 +561,7 @@ export default defineComponent({
             loading={showSkeleton}
             loadingCell={this.renderLoadingCell}
             refreshKey={this.refreshKey}
+            resolveEllipsisTippyOptions={resolveEllipsisTippyOptions}
             rowKey={this.tableRowKey}
             sort={this.tableSort}
             onActiveChange={(rowKeys: Array<number | string>) => this.$emit('activeChange', rowKeys)}
