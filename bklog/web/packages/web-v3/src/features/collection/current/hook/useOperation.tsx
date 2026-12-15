@@ -146,15 +146,15 @@ export const useOperation = () => {
    */
   const getIndexGroupList = (callback?: DataCallback<IIndexGroupListResponse>): void => {
     indexGroupLoading.value = true;
-    ServicesInstance.collect.getIndexGroupList({
-        query: {
-          space_uid: spaceUid.value,
-        },
-      })
+    ServicesInstance.collect.getIndexGroupList(
+      { query: { space_uid: spaceUid.value } },
+      { cancelWhenRouteChange: true },
+    )
       .then((res: IApiResponse<IIndexGroupListResponse>) => {
         callback?.(res.data);
       })
-      .catch((err: Error) => {
+      .catch((err: Error & { code?: string }) => {
+        if (err?.code === 'ERR_CANCELED') return;
         console.log('获取索引组列表失败:', err);
       })
       .finally(() => {

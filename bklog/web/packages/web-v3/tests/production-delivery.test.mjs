@@ -32,6 +32,7 @@ import { verifyProductionBuild } from '../tools/verify-production-build.mjs';
 import { resolveInstalledLogWeb, syncLegacyDeployment } from '../tools/legacy-static-entry.mjs';
 import { verifyLegacyDeployment } from '../tools/verify-legacy-deployment.mjs';
 import { parse } from 'yaml';
+import { assembleWebIndex } from '../../../scripts/assemble-web-index.mjs';
 import { checkDeclarations, checkInstallBoundary, undeclaredImports } from '../tools/check-workspace.mjs';
 import { readWorkspaceLock, v3LockInputs } from '../tools/workspace-lock.mjs';
 
@@ -200,6 +201,58 @@ esac
   assert.match(rootIndex, /js\/v2\.js/);
   assert.ok(existsSync(join(fakeDist, 'run-web-version.js')));
   assert.equal(existsSync(join(fakeDist, 'stale-root.txt')), false);
+});
+
+test('V3 management shell precedes the entry module, skips other modes and cleans up before Vue starts', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bklog-shell-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const version of ['v2', 'v3']) {
+    mkdirSync(join(dir, version));
+    writeFileSync(join(dir, version, 'index.html'), '<script src="app.js"></script>');
+  }
+  assembleWebIndex(dir);
+  const production = readFileSync(join(dir, 'index.html'), 'utf8');
+  const development = readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+  assert.ok(production.includes('id="bklog-manage-skeleton-style"'));
+  const chooser = production.match(/<body>[\s\S]*?<script>([\s\S]*?)<\/script>/)[1];
+  const standalone = development.match(/<script id="bklog-manage-bootstrap">([\s\S]*?)<\/script>/)[1];
+  function run(script, hash, version = 'V3', timing = true) {
+    const events = [];
+    const location = { hash, search: '' };
+    const window = Object.assign(new EventTarget(), {
+      RUN_WEB_VERSION: version, AJAX_URL_PREFIX: '/', BK_LOGIN_URL: '/',
+      performance: timing ? { mark: name => events.push(name) } : undefined,
+    });
+    let shell;
+    const document = {
+      getElementById: () => shell,
+      createElement: tag => Object.assign(new EventTarget(), {
+        tag, setAttribute() {}, remove() { shell = undefined; },
+      }),
+      body: { appendChild(el) { events.push(el.tag); if (el.tag === 'div') shell = el; } },
+    };
+    vm.runInNewContext(script, { window, location, document, URLSearchParams });
+    return { events, location, window, shell: () => shell };
+  }
+  for (const script of [standalone, chooser]) {
+    const entry = run(script, '#/manage');
+    assert.deepEqual(entry.events, ['div', 'bklog:manage-shell', ...(script === chooser ? ['script'] : [])]);
+    assert.match(entry.shell().innerHTML, /bklog-manage-skeleton--layout/);
+    entry.shell().dispatchEvent(new Event('bklog:release'));
+    assert.equal(entry.shell(), undefined);
+    for (const hash of ['#/manage?hl=1', '#/retrieve', '#/management']) assert.equal(run(script, hash).shell(), undefined);
+    assert.equal(run(script, '#/manage', 'V2').shell(), undefined);
+    const failed = run(script, '#/manage/list', 'V3', false);
+    assert.ok(failed.shell());
+    failed.window.dispatchEvent(new Event('unhandledrejection'));
+    assert.equal(failed.shell(), undefined);
+    const redirected = run(script, '#/manage/list');
+    redirected.location.hash = '#/retrieve';
+    redirected.window.dispatchEvent(new Event('hashchange'));
+    assert.equal(redirected.shell(), undefined);
+  }
+  assert.equal(run(chooser, '#/manage?RUN_WEB_VERSION=V2').shell(), undefined);
+  assert.ok(run(chooser, '#/manage?RUN_WEB_VERSION=V3', 'V2').shell());
 });
 
 test('RUN_WEB_VERSION prioritizes URL query (search/hash) over injected window.RUN_WEB_VERSION without localStorage leakage', () => {

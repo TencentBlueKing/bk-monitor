@@ -32,6 +32,7 @@ import { ServicesInstance } from '@/platform/services';
 import './public-path';
 import '../../platform/compat/tdesign/legacy-control-styles';
 import { initOpenTelemetry } from '../../platform/observability/open-telemetry';
+import { pageTiming } from '../../platform/observability/page-timing';
 
 import { createApp, h, nextTick } from 'vue';
 import { configureApp } from './configure-app';
@@ -115,7 +116,9 @@ const mountedVueInstance = () => {
     },
   };
 
+  const finishPreload = pageTiming?.start('preload');
   preload({ http, store, isHeadless: isHeadlessRoute() }).then(([spaceRequest]) => {
+    finishPreload?.();
     rumInstance?.setUser({ id: useApplicationStore().userMeta?.username });
 
     const { space, spaceUid, bkBizId } = spaceRequest.value ?? {};
@@ -257,7 +260,10 @@ const mountedVueInstance = () => {
       app.use(applicationPinia);
       app.use(i18n);
       app.use(router);
-      return mountApplication(app, '#app');
+      const finishMount = pageTiming?.start('mount');
+      const instance = mountApplication(app, '#app');
+      finishMount?.();
+      return instance;
     })();
   });
 };

@@ -25,5 +25,6 @@
  */
 
 // Composition entry: keep business initialization in app/bootstrap.
+import './platform/observability/page-timing';
 import './app/bootstrap/register-services.ts';
 import './app/bootstrap/start.js';
