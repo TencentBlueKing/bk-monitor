@@ -38,7 +38,7 @@ import { copyText } from 'monitor-common/utils/utils.js';
 
 import EmptyStatus from '../../../components/empty-status/empty-status';
 import ExpandWrapper from '../../../components/expand-wrapper/expand-wrapper';
-import { transformJobUrl } from '../../../utils/index';
+import SafeLog from '../../../components/safe-log/safe-log';
 import {
   type IContentsItem,
   colorMap,
@@ -814,12 +814,9 @@ export default class CollectorStatusDetails extends tsc<IProps> {
             ) : this.logRequest.error ? (
               <DetailLoadError onRetry={() => this.handleGetMoreDetail(this.side.target)} />
             ) : (
-              <pre
-                class='side-detail-code fix-same-code'
-                domProps={{
-                  innerHTML: transformJobUrl(this.side.detail),
-                }}
-              />
+              <pre class='side-detail-code fix-same-code'>
+                <SafeLog text={this.side.detail} />
+              </pre>
             )}
           </div>
         </bk-sideslider>

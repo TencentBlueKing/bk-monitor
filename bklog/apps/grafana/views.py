@@ -579,9 +579,11 @@ class CustomESDatasourceViewSet(APIViewSet):
 
     def mapping(self, request, index_set_id):
         """获取ES的mapping"""
-        return Response(CustomESDataSourceHandler(index_set_id=int(index_set_id)).mapping())
+        space_uid = getattr(request, "grafana_token_space_uid", "")
+        return Response(CustomESDataSourceHandler(space_uid, index_set_id=int(index_set_id)).mapping())
 
     def msearch(self, request):
         """批量查询"""
-        resp = {"responses": CustomESDataSourceHandler(sql_list=request.data).msearch()}
+        space_uid = getattr(request, "grafana_token_space_uid", "")
+        resp = {"responses": CustomESDataSourceHandler(space_uid, sql_list=request.data).msearch()}
         return Response(resp)

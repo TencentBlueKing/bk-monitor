@@ -353,6 +353,11 @@ const createClusteringConfig = defineEndpoint({
   url: '/clustering_config/:index_set_id/access/create/',
   method: 'post',
 });
+/** 重开已停用且可复用原任务的聚类 */
+const reopenClusteringAccess = defineEndpoint({
+  url: '/clustering_config/:index_set_id/access/reopen/',
+  method: 'post',
+});
 /** 更新聚类接入*/
 const updateClusteringConfig = defineEndpoint({
   url: '/clustering_config/:index_set_id/access/update/',
@@ -673,6 +678,7 @@ export {
   getClusteringInfo,
   deleteClusteringInfo,
   createClusteringConfig,
+  reopenClusteringAccess,
   updateClusteringConfig,
   getClusteringConfigStatus,
   previewClusteringAccess,

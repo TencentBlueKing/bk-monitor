@@ -38,6 +38,7 @@ from apps.tgpa.constants import (
     TGPA_OPENID_SUGGEST_LIMIT,
     TGPAReportSyncStatusEnum,
 )
+from apps.tgpa.exceptions import TGPAFileOwnershipLookupError
 from apps.tgpa.handlers.base import TGPAFileHandler
 from apps.tgpa.models import TGPAReport, TGPAReportSyncRecord
 
@@ -191,6 +192,37 @@ class TGPAReportHandler:
         return total, items
 
     @classmethod
+    def has_file_in_business(cls, bk_biz_id, file_name):
+        recorded_names = TGPAReport.objects.filter(bk_biz_id=bk_biz_id, file_name=file_name).values_list(
+            "file_name", flat=True
+        )
+        if file_name in recorded_names:
+            return True
+
+        # Downloads can outlive the dashboard's default seven-day search range.
+        # Check only the requested business and file across the retained indices.
+        result_table_id = cls._get_result_table_id()
+        if not result_table_id:
+            raise TGPAFileOwnershipLookupError()
+        body = {
+            "query": {"bool": {"filter": [{"term": {"cc_id": bk_biz_id}}, {"term": {"file_name": file_name}}]}},
+            "size": 1,
+            "_source": ["cc_id", "file_name"],
+        }
+        result = QueryClientBkData().query(index=f"{result_table_id}_*", body=body)
+        if (
+            not isinstance(result, dict)
+            or not isinstance(result.get("hits"), dict)
+            or result.get("timed_out")
+            or (result.get("_shards") or {}).get("failed")
+        ):
+            raise TGPAFileOwnershipLookupError()
+        _, records = cls._parse_es_response(result)
+        return any(
+            str(record.get("cc_id")) == str(bk_biz_id) and record.get("file_name") == file_name for record in records
+        )
+
+    @classmethod
     def get_report_count(cls, bk_biz_id, openid=None, start_time=None, end_time=None):
         """
         获取客户端日志上报文件数量
@@ -275,7 +307,7 @@ class TGPAReportHandler:
 
         # 补充下载地址和处理状态
         file_name_list = [item["file_name"] for item in items]
-        process_info_map = cls.get_file_process_info_map(file_name_list=file_name_list)
+        process_info_map = cls.get_file_process_info_map(params["bk_biz_id"], file_name_list)
         for item in items:
             process_info = process_info_map.get(item["file_name"], {})
             item["download_url"] = f"{download_url_prefix}{item.get('file_name', '')}"
@@ -370,8 +402,8 @@ class TGPAReportHandler:
         return [hit["_source"]["openid"] for hit in raw_hits if hit.get("_source", {}).get("openid")]
 
     @classmethod
-    def get_file_process_info_map(cls, file_name_list) -> dict:
-        reports = TGPAReport.objects.filter(file_name__in=file_name_list).values(
+    def get_file_process_info_map(cls, bk_biz_id, file_name_list) -> dict:
+        reports = TGPAReport.objects.filter(bk_biz_id=bk_biz_id, file_name__in=file_name_list).values(
             "file_name", "process_status", "processed_at", "error_message"
         )
         process_info_map = {}
@@ -386,11 +418,11 @@ class TGPAReportHandler:
         return process_info_map
 
     @classmethod
-    def get_file_status(cls, file_name_list):
+    def get_file_status(cls, bk_biz_id, file_name_list):
         """
         获取文件处理状态
         """
-        process_info_map = cls.get_file_process_info_map(file_name_list)
+        process_info_map = cls.get_file_process_info_map(bk_biz_id, file_name_list)
         return [
             {
                 "file_name": file_name,

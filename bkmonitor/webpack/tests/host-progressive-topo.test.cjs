@@ -414,21 +414,22 @@ function rawWorker(file) {
 }
 function renderer() {
   const element = type => ({ type, children: [], props: {}, parent: null, clientHeight: 640, scrollTop: 0 });
+  const remove = child => {
+    const siblings = child.parent?.children;
+    if (siblings) siblings.splice(siblings.indexOf(child), 1);
+    child.parent = null;
+  };
   return vue.createRenderer({
     createElement: element,
     createText: text => ({ ...element('#text'), text }),
     createComment: text => ({ ...element('#comment'), text }),
     insert(child, parent, anchor = null) {
-      if (child.parent) this.remove(child);
+      if (child.parent) remove(child);
       child.parent = parent;
       const at = anchor ? parent.children.indexOf(anchor) : -1;
       parent.children.splice(at < 0 ? parent.children.length : at, 0, child);
     },
-    remove(child) {
-      const siblings = child.parent?.children;
-      if (siblings) siblings.splice(siblings.indexOf(child), 1);
-      child.parent = null;
-    },
+    remove,
     setText(node, text) {
       node.text = text;
     },
@@ -453,7 +454,7 @@ function treeClient(workerResponse = value => Promise.resolve(value)) {
       selectedId,
       complete = true,
       preserve = false,
-      anchorId = '',
+      anchor,
       fallbackToRoot = false
     ) =>
       workerResponse(
@@ -464,7 +465,7 @@ function treeClient(workerResponse = value => Promise.resolve(value)) {
           searchValue,
           selectedId,
           complete,
-          anchorId,
+          anchor,
           fallbackToRoot,
         })
       ),
@@ -473,8 +474,8 @@ function treeClient(workerResponse = value => Promise.resolve(value)) {
     toggle: (id, expanded, start, end) => Promise.resolve(send({ type: 'TOGGLE', id, expanded, start, end })),
     setFilter: (hideEmptyNode, searchValue, start, end) =>
       Promise.resolve(send({ type: 'SET_FILTER', hideEmptyNode, searchValue, start, end })),
-    upsertChildren: (parentId, children, page, anchorId = '') =>
-      Promise.resolve(send({ type: 'UPSERT_CHILDREN', parentId, children, page, anchorId })),
+    upsertChildren: (parentId, children, page, anchor) =>
+      Promise.resolve(send({ type: 'UPSERT_CHILDREN', parentId, children, page, anchor })),
     expandAll: (start, end) => Promise.resolve(send({ type: 'EXPAND_ALL', start, end })),
     collapseAll: (start, end) => Promise.resolve(send({ type: 'COLLAPSE_ALL', start, end })),
   };
@@ -619,7 +620,7 @@ test('raw Worker upsert deduplicates within a module and replacement preserves e
     complete: true,
     hideEmptyNode: true,
     selectedId: '11',
-    anchorId: 'module|3',
+    anchor: { id: 'module|3' },
   });
   assert.equal(replaced.selectedNode.bk_host_id, 11);
   assert.equal(replaced.anchorOffset, 2);
@@ -1167,7 +1168,7 @@ test('large skeleton keeps range bounded and incremental loading does not rebuil
     parentId: 'module|10',
     children: Array.from({ length: 100 }, (_, i) => leaf(i + 1)),
     page: { status: 'more', total: 200 },
-    anchorId: 'module|11',
+    anchor: { id: 'module|11' },
   });
   const rows = send({ type: 'GET_RANGE', start: 0, end: 40 }).rows;
   assert.equal(rows.length, 40);
@@ -1293,6 +1294,78 @@ test('actual process detail remount shares pending uptime through its service', 
 
 const findElement = (element, predicate) =>
   predicate(element) ? element : element.children?.map(child => findElement(child, predicate)).find(Boolean);
+
+test('folding filtered sets removes only their rows when hosts belong to multiple modules', async t => {
+  const h = harness();
+  t.after(() => h.app.unmount());
+  await flush();
+  // Keep the virtual window full so folding one set also brings new rows into view.
+  const sets = Array.from({ length: 8 }, (_, i) =>
+    inst(`set|${i + 2}`, [inst(`module|${10 + i * 2}`, [leaf(11)]), inst(`module|${11 + i * 2}`, [leaf(12)])])
+  );
+  h.respond('getHostTopoTreeByBizId', [inst('biz|1', sets)], args => args[2] !== false);
+  await flush();
+  h.topo.searchValue.value = 'set';
+  await flush();
+  const rows = findElement(h.element, node => node.props?.class === 'host-topo-tree__visible-rows');
+  const rendered = () => rows.children.filter(node => node.type === 'div');
+  const checkRows = () => {
+    const isLabel = node => ['topo-node__label', 'topo-node__ip'].includes(node.props?.class);
+    const labels = rendered().map(row => findElement(row, isLabel).children[0].text);
+    assert.deepEqual(
+      labels,
+      h.topo.visibleRows.value.map(row => row.ip || row.name)
+    );
+  };
+  assert.ok(h.topo.totalRows.value > h.topo.visibleRows.value.length);
+  checkRows();
+  for (const expanded of [false, true, false, true]) {
+    const arrow = findElement(rendered()[1], node => node.props?.class?.includes('host-topo-tree__arrow'));
+    arrow.props.onClick({ stopPropagation() {} });
+    await flush();
+    assert.equal(h.topo.visibleRows.value[1].isExpanded, expanded);
+    checkRows();
+  }
+  const hostRows = id => rendered().filter((_, index) => h.topo.visibleRows.value[index].bk_host_id === id);
+  hostRows(11)[0].props.onClick();
+  await flush();
+  assert.equal(h.store.nodeId, '11');
+  assert.equal('parentId' in h.topo.selectedNode.value, false);
+  assert.ok(hostRows(11)[1].props.class.includes('is-selected'));
+  const compare = findElement(hostRows(12)[0], node => node.props?.class === 'topo-node__compare');
+  compare.props.onClick({ stopPropagation() {} });
+  assert.equal(h.store.metricAggregationState.compareTargets[0].bk_host_id, 12);
+});
+
+test('paging and replacing a topology keep the first visible host in its original module', async t => {
+  const h = harness();
+  t.after(() => h.app.unmount());
+  await flush();
+  h.respond('getHostTopoTreeByBizId', skeleton(), args => args[2] === false);
+  await flush();
+  await h.topo.handleExpandAll();
+  const load = async id => {
+    const pending = h.topo.loadModulePage(`module|${id}`);
+    await flush();
+    h.respond(
+      'getHostInfoPage',
+      { items: [host(11)], total: 1, page: 1, page_size: 100 },
+      ([p]) => p.bk_inst_id === id
+    );
+    await pending;
+  };
+  await load(3);
+  const scrollTop = 3 * h.topo.rowHeight + 7;
+  const scroller = { scrollTop };
+  h.topo.handleViewportChange(scrollTop, h.topo.rowHeight, scroller);
+  await load(4);
+  assert.equal(scroller.scrollTop, scrollTop);
+  const tree = [inst('biz|1', [inst('set|2', [inst('module|3', [leaf(12), leaf(11)]), inst('module|4', [leaf(11)])])])];
+  h.respond('getHostTopoTreeByBizId', tree);
+  await flush();
+  assert.equal(h.topo.fullTreeReady.value, true);
+  assert.equal(scroller.scrollTop, scrollTop + h.topo.rowHeight);
+});
 
 test('metadata failure shows retry, retry loads charts, and full topology may recover an empty result', async () => {
   const h = harness({ nodeId: '11', activeTab: 'system' });

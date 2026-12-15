@@ -65,7 +65,7 @@ class TestCollectorScriptGeneration:
         )
 
         assert 'echo "=======bkmonitor======="' in script
-        assert "cat << 'EOF'" in script
+        assert "printf '%s\\n' 'a: 1\nb: 2'" in script
         assert "cd /usr/local/gse/plugins/bin" in script
         assert "./bkmonitorbeat -T  -c /tmp/bkdata/download/test_bkmonitorbeat.yml" in script
 
@@ -81,6 +81,9 @@ class TestCollectorScriptGeneration:
 
         assert "echo =======bkmonitor=======" in script
         assert "if not exist C:\\gse\\download md C:\\gse\\download" in script
+        encoded_config = base64.b64encode(b"a: 1\r\nb: 2\r\n").decode("ascii")
+        assert f"echo {encoded_config}" in script
+        assert r'"%SystemRoot%\System32\certutil.exe" -f -decode "%config_b64%"' in script
         assert "cd C:\\gse\\plugins\\bin" in script
         assert "bkmonitorbeat.exe -T  -c C:\\gse\\download\\test_bkmonitorbeat.yml" in script
 

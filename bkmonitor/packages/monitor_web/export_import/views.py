@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
 Copyright (C) 2017-2025 Tencent. All rights reserved.
@@ -8,6 +7,7 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+
 from bkmonitor.iam import ActionEnum
 from bkmonitor.iam.drf import BusinessActionPermission
 from core.drf_resource import resource
@@ -18,10 +18,12 @@ class ExportImportViewSet(ResourceViewSet):
     def get_permissions(self):
         if self.action in ["get_all_config_list", "export_package"]:
             return [BusinessActionPermission([ActionEnum.EXPORT_CONFIG])]
-        if self.action in ["upload_package"]:
-            # 仅用于解析配置，无需鉴权
-            return []
         return [BusinessActionPermission([ActionEnum.IMPORT_CONFIG])]
+
+    def check_permissions(self, request):
+        if self.action == "upload_package" and not getattr(request, "biz_id", None):
+            self.permission_denied(request)
+        super().check_permissions(request)
 
     resource_routes = [
         # 获取所有采集配置、策略配置、视图配置列表

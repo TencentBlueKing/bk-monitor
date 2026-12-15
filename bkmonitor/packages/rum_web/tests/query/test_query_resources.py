@@ -577,7 +577,8 @@ class TestRumRecordDetailResource:
         get_application.assert_called_once_with(2, "my_app")
         query_detail.assert_called_once_with("id")
         assert result["origin_data"] is span
-        assert result["sections"][0]["data"]["error_type"] == {"events.attributes.exception.type": "TypeError"}
+        key_info = next(section for section in result["sections"] if section["key"] == "key_info")
+        assert key_info["data"]["error_type"] == {"events.attributes.exception.type": "TypeError"}
 
     @pytest.mark.parametrize(
         "session_user, close_time, view_activity, expected_user",
@@ -629,7 +630,10 @@ class TestRumRecordDetailResource:
         request_data = {"bk_biz_id": 2, "app_name": "my_app"}
         session_query_results = [lifecycle[-1:], [*views, *lifecycle]]
         query_results = [*session_query_results, [start], *session_query_results]
-        with patch.object(BaseQuery, "_query_list", side_effect=query_results) as query_list:
+        with (
+            patch.object(BaseQuery, "_query_list", side_effect=query_results) as query_list,
+            patch.object(BaseQuery, "_query_statistic_group", return_value=[]),
+        ):
             result = RumRecordDetailResource().request({**request_data, "mode": "session", "record_id": "s1"})
             assert query_list.call_count == 2
             span_result = RumRecordDetailResource().request({**request_data, "mode": "span", "record_id": "start"})
@@ -641,13 +645,18 @@ class TestRumRecordDetailResource:
             assert config.table_name == table_id
             assert where["bk_biz_id__eq"] == 2 and where["app_name__eq"] == "my_app"
 
-        assert result == span_result
+        assert result["span_id"] == span_result["span_id"]
+        assert result["overview"] == span_result["overview"]
+        assert result["sections"] == span_result["sections"]
         items = {item["field_name"]: item["value"] for item in result["overview"]["items"]}
         assert items["start_time"] == 1000
         assert items["attributes.user.id"] == expected_user
         assert items["end_time"] == close_time
-        assert result["origin_data"] == lifecycle[-1]
-        assert result["origin_data"]["attributes"].get("user.id") == session_user
+        assert span_result["origin_data"] == lifecycle[-1]
+        assert span_result["origin_data"]["attributes"].get("user.id") == session_user
+        assert result["origin_data"]["attributes"]["session.id"] == "s1"
+        assert result["origin_data"]["attributes"]["user.id"] == expected_user
+        assert "span_type" not in result["origin_data"]["attributes"]
 
 
 # ─────────────────────────────────────────────────────────────────────────────

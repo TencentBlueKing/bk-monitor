@@ -61,7 +61,7 @@ export default defineComponent({
     /** 旧链路没有 quix 状态，不提供停用入口；配置更新中置灰 */
     const disableEntry = computed(() => {
       const phase = quix?.value?.phase;
-      if (phase === 'running' || phase === 'enabling') return 'enabled';
+      if (phase === 'running' || phase === 'enabling' || phase === 'reopening') return 'enabled';
       if (phase === 'updating') return 'disabled';
       return null;
     });

@@ -49,6 +49,7 @@ window.footer_version = "\${FOOTER_VERSION | n,escapejs}"
 window.site_url = "\${SITE_URL}"
 window.static_url = "\${STATIC_URL}"
 window.csrf_cookie_name = "\${CSRF_COOKIE_NAME}"
+window.csrf_token = "\${csrf_token}"
 window.rum = {
   enabled: \${BKAPP_RUM_ENABLED},
   sdk: "\${BKAPP_RUM_SDK}",
@@ -68,6 +69,7 @@ def to_json(val):
 window.site_url = "\${SITE_URL}"
 window.static_url = "\${STATIC_URL}"
 window.csrf_cookie_name = "\${CSRF_COOKIE_NAME}"
+window.csrf_token = "\${csrf_token}"
 window.bk_biz_ids = \${to_json(BK_BIZ_IDS) | n}
 </script>`;
 

@@ -27,6 +27,7 @@ TODO
 ## Getting Started
 * [下载与编译](https://bk.tencent.com/download_version_list/)
 * [安装部署](https://bk.tencent.com/docs/markdown/ZH/DeploymentGuides/7.1/install-co-suite.md)
+* [监控平台 3.9.x 单租户原地升级操作手册](bkmonitor/metadata/service/upgrade_v4/RUNBOOK.md)
 * [告警通知类型升级说明](docs/alert-notice-way-upgrade.md)
 
 ## Support

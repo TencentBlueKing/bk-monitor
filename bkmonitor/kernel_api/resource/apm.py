@@ -134,6 +134,18 @@ class QueryApmTraceDetailResource(Resource):
     def perform_request(self, validated_request_data):
         return QueryTraceDetailResource().request(**validated_request_data)
 
+    def validate_response_data(self, response_data):
+        try:
+            return super().validate_response_data(response_data)
+        except ValidationError as exc:
+            # 仅小鲸进程内请求可提供摘要函数。外部 MCP 契约不变，摘要仍须通过同一大小校验。
+            if not isinstance(exc.detail, dict) or exc.detail.get("reason") != "result_too_large":
+                raise
+            summarize = getattr(get_request(peaceful=True), "inline_trace_summary", None)
+            if not callable(summarize) or not (summary := summarize(response_data)):
+                raise
+            return super().validate_response_data({"trace_summary": summary, "summary_only": True})
+
 
 class QueryApmSpanDetailResource(Resource):
     """

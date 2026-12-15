@@ -19,7 +19,6 @@ from bkmonitor.data_source import UnifyQuery, load_data_source
 from bkmonitor.models import (
     BCSCluster,
     BCSContainer,
-    BCSLabel,
     BCSNode,
     BCSPod,
     BCSPodLabels,
@@ -980,11 +979,7 @@ class FetchK8sMonitorEndpointListResource(CacheResource):
 
     def get_pods(self, bcs_cluster_id: str) -> list[BCSPod]:
         """根据标签检索指定的pods ."""
-        try:
-            label_model = BCSLabel.objects.get(key=self.LABEL_KEY, value=self.LABEL_VALUE)
-        except BCSLabel.DoesNotExist:
-            return []
-        label_id = label_model.hash_id
+        label_id = BCSPod.md5str(f"{self.LABEL_KEY}:{self.LABEL_VALUE}")
         pod_label_models = BCSPodLabels.objects.filter(label_id=label_id, bcs_cluster_id=bcs_cluster_id)
         if not pod_label_models:
             return []

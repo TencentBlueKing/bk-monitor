@@ -33,17 +33,16 @@ import {
   SPAN_TYPE_META,
 } from '../../constants';
 
-import type { FieldAppearance, IRumField, SpanKindPrefixIcon } from '../../typings';
+import type { FieldAppearance, IRumField, IRumFieldRatingConfig, SpanKindPrefixIcon } from '../../typings';
 import type { CellIconConfig } from './components/cell-icon/cell-icon';
 
 /**
- * @description 按接口阈值顺序匹配数值评级，未命中时取最后一档。
- * @param field 包含评级阈值的字段元信息
+ * @description 按给定阈值顺序匹配数值评级，未命中时取最后一档。
+ * @param thresholds 上界升序的评级阈值
  * @param value 字段原始值
  * @returns 评级样式类，数组、非有限数值或无有效评级时返回空串
  */
-export const getRatingClass = (field: IRumField | undefined, value: unknown) => {
-  const thresholds = field?.rating_config;
+export const getRatingClassByConfig = (thresholds: IRumFieldRatingConfig[] | undefined, value: unknown) => {
   const number = Number(value);
   if (!thresholds?.length || Array.isArray(value) || !Number.isFinite(number)) return '';
   const rating = (thresholds.find(item => item.value === undefined || number <= item.value) ?? thresholds.at(-1))
@@ -51,6 +50,15 @@ export const getRatingClass = (field: IRumField | undefined, value: unknown) => 
   if (!['good', 'needs_improvement', 'poor'].includes(rating)) return '';
   return `rum-rating-value is-${rating.replace('_', '-')}`;
 };
+
+/**
+ * @description 按接口阈值顺序匹配数值评级，未命中时取最后一档。
+ * @param field 包含评级阈值的字段元信息
+ * @param value 字段原始值
+ * @returns 评级样式类，数组、非有限数值或无有效评级时返回空串
+ */
+export const getRatingClass = (field: IRumField | undefined, value: unknown) =>
+  getRatingClassByConfig(field?.rating_config, value);
 
 /**
  * @description 将旧字库类名拆成图标名和样式类，字库基础类由 CellIcon 提供。

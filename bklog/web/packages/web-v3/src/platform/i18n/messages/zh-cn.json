@@ -2754,7 +2754,7 @@
   "tooltip_disable_clustering": "停止聚类并删除聚类告警策略和邮件订阅，原始日志不受影响",
   "tooltip_clustering_updating": "聚类配置正在更新，请完成后再停用",
   "label_keep_alert_group_raw_logs": "默认告警组、原始日志",
-  "warning_clustering_disable_reset": "停用后页面回到未接入状态。再次接入时按默认配置从头学习，停用前的聚类规则、Pattern 和备注不再展示。",
+  "warning_clustering_disable_reset": "停用后页面回到未接入状态。再次接入会拉起原来的聚类任务，沿用已有模型和 Pattern。",
   "error_disable_preview_failed": "待删除数量获取失败，请重新获取后再停用。",
   "status_disabling_clustering": "正在停用日志聚类",
   "hint_disable_background": "操作在后台执行，可以离开当前页面",

@@ -4,6 +4,12 @@
   min-height: calc(100vh - 410px);
   padding-top: 90px;
 
+  .access-retry {
+    display: flex;
+    justify-content: center;
+    margin-top: 24px;
+  }
+
   .top-time {
     display: flex;
     flex-direction: column;

@@ -70,9 +70,13 @@ def ensure_bkbase_result_table_belongs_to_biz(bk_biz_id: int | str, table_id: st
         # A fresh instance keeps tenant and user state local to this request.
         info = GetResultTableResource().request(bk_tenant_id=get_request_tenant_id(), result_table_id=table_id)
     except (BKAPIError, RequestException) as exc:
-        raise AuthorizationUnavailable("BkBase result table metadata is unavailable.") from exc
+        raise AuthorizationUnavailable(
+            "BkBase result table metadata is unavailable.", code="bkbase_metadata_unavailable"
+        ) from exc
     if not isinstance(info, dict):
-        raise AuthorizationUnavailable("BkBase result table metadata is unavailable.")
+        raise AuthorizationUnavailable(
+            "BkBase result table metadata is unavailable.", code="bkbase_metadata_unavailable"
+        )
     if not info:
         raise serializers.ValidationError({"table_id": "The BkBase result table does not exist."})
     if info.get("result_table_id") != table_id or str(info.get("bk_biz_id")) != str(expected_biz):

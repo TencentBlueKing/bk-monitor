@@ -92,19 +92,28 @@ class BaseSection(BaseComponent):
     def get_data(self) -> dict[str, Any] | None:
         if self.DATA is not None:
             return {key: value for item in self.DATA for key, value in item.render(self.flatten_data).items()}
+        return None
+
+    def get_items(self) -> Sequence[NamedKeyValueItem] | None:
+        return self.ITEMS
 
     def render(self) -> dict[str, Any] | None:
         result: dict[str, Any] = {"key": self.KEY, "type": self.TYPE}
         if (data := self.get_data()) is not None:
             result["data"] = data
-        if self.ITEMS is not None:
-            result["items"] = [item.render(self.flatten_data) for item in self.ITEMS]
+        if (items := self.get_items()) is not None:
+            result["items"] = [item.render(self.flatten_data) for item in items]
         return result if result.get("data") or result.get("items") else None
 
 
 class KeyInfoSection(BaseSection):
     KEY = "key_info"
     TYPE = SectionType.SUMMARY_CARDS.value
+
+
+class KeyValueListSection(BaseSection):
+    KEY = "key_info_list"
+    TYPE = SectionType.KEY_VALUE_LIST.value
 
 
 class WaterfallSection(BaseSection):
@@ -115,14 +124,20 @@ class WaterfallSection(BaseSection):
     MIN_START: int | None = None
 
     def render(self) -> dict[str, Any] | None:
-        result = super().render()
-        # 未制定 group 规则的直接返回原数据
-        if result is None or not self.PHASE_GROUP_RULES or (data := result.get("data")) is None:
+        result: dict[str, Any] | None = super().render()
+        if result is None or (data := result.get("data")) is None:
             return result
 
-        group_indexes = {key: index for index, (_, keys) in enumerate(self.PHASE_GROUP_RULES) for key in keys}
+        raw_phases: list[dict[str, Any]] = data.pop("phases", [])
+        if not self.PHASE_GROUP_RULES:
+            data["groups"] = [{"phases": raw_phases}] if raw_phases else []
+            return result
+
+        group_indexes: dict[str, int] = {
+            key: index for index, (_, keys) in enumerate(self.PHASE_GROUP_RULES) for key in keys
+        }
         groups: list[dict[str, Any]] = []
-        for index, phases in groupby(data["phases"], key=lambda phase: group_indexes.get(phase["key"])):
+        for index, phases in groupby(raw_phases, key=lambda phase: group_indexes.get(phase["key"])):
             group: dict[str, Any] = {"phases": list(phases)}
             if index is not None:
                 group["alias"] = self.PHASE_GROUP_RULES[index][0]

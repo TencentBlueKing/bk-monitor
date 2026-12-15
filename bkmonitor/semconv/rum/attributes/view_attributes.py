@@ -10,7 +10,7 @@ specific language governing permissions and limitations under the License.
 
 from django.utils.translation import gettext_lazy as _
 
-from semconv.rum import composite
+from semconv.rum import composite, hover
 from semconv.rum.field import FieldSpec
 from semconv.rum.constants import ViewLoadingTimeSource, ViewPhase, ViewLoadingType
 from semconv.constants import FieldUnit, FieldDisplayType
@@ -19,7 +19,10 @@ from semconv.constants import FieldUnit, FieldDisplayType
 VIEW_ID = FieldSpec(field_name="view.id", field_alias=_("页面 ID"))
 VIEW_NAME = FieldSpec(field_name="view.name", field_alias=_("页面名称"))
 VIEW_LOADING_TYPE = FieldSpec(
-    field_name="view.loading_type", field_alias=_("页面加载类型"), option_values=ViewLoadingType
+    field_name="view.loading_type",
+    field_alias=_("页面加载类型"),
+    option_values=ViewLoadingType,
+    extra_config={"hover": hover.VIEW_LOADING_TYPE},
 )
 VIEW_URL = FieldSpec(field_name="view.url", field_alias=_("页面 URL"))
 VIEW_PREVIOUS_URL_TEMPLATE = FieldSpec(field_name="view.previous_url_template", field_alias=_("上一个页面"))
@@ -32,15 +35,22 @@ VIEW_LOADING_TIME = FieldSpec(
     field_alias=_("页面加载耗时"),
     field_unit=FieldUnit.MS.value,
     field_display_type=FieldDisplayType.DURATION.value,
+    extra_config={"hover": hover.VIEW_LOADING_TIME},
 )
 VIEW_LOADING_TIME_SOURCE = FieldSpec(
-    field_name="view.loading_time_source", field_alias=_("页面加载计时方式"), option_values=ViewLoadingTimeSource
+    field_name="view.loading_time_source",
+    field_alias=_("页面加载计时方式"),
+    option_values=ViewLoadingTimeSource,
+    extra_config={"hover": hover.VIEW_LOADING_TIME_SOURCE},
 )
-VIEW_PHASE = FieldSpec(field_name="view.phase", field_alias=_("页面阶段"), option_values=ViewPhase)
-VIEW_STARTED_AT = FieldSpec(
-    field_name="view.started_at",
-    field_alias=_("页面开始时间"),
-    field_unit=FieldUnit.MS.value,
-    field_display_type=FieldDisplayType.DATETIME.value,
+VIEW_PHASE = FieldSpec(
+    field_name="view.phase",
+    field_alias=_("页面阶段"),
+    option_values=ViewPhase,
+    extra_config={"hover": hover.VIEW_PHASE},
 )
-VIEW_END_REASON = FieldSpec(field_name="view.end_reason", field_alias=_("页面结束原因"))
+VIEW_END_REASON = FieldSpec(
+    field_name="view.end_reason",
+    field_alias=_("页面结束原因"),
+    extra_config={"hover": hover.VIEW_END_REASON},
+)

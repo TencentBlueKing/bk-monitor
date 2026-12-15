@@ -16,6 +16,8 @@ import pytest
 from django.http import QueryDict
 from rest_framework.exceptions import ValidationError
 
+from bkmonitor.strategy.new_strategy import NoticeRelation
+from constants.alert import DEFAULT_NOTICE_MESSAGE_TEMPLATE
 from kernel_api.resource import alert
 
 
@@ -126,8 +128,8 @@ def test_normalize_strategy_metric_ids_preserves_special_id_until_query_changes(
     assert query_config["metric_id"] == "avg(cpu_usage)"
 
 
-def test_build_strategy_from_simplified_request():
-    result = alert.build_strategy_from_simplified_request(
+def _build_simplified_strategy():
+    return alert.build_strategy_from_simplified_request(
         {
             "bk_biz_id": 2,
             "name": "CPU 使用率高",
@@ -153,6 +155,10 @@ def test_build_strategy_from_simplified_request():
         }
     )
 
+
+def test_build_strategy_from_simplified_request():
+    result = _build_simplified_strategy()
+
     assert result["items"][0]["query_configs"][0]["alias"] == "a"
     assert result["items"][0]["algorithms"][0]["config"] == [[{"method": "gt", "threshold": 80}]]
     assert result["detects"][0]["trigger_config"] == {"count": 5, "check_window": 5}
@@ -160,6 +166,42 @@ def test_build_strategy_from_simplified_request():
     assert result["actions"][0]["config_id"] == 3
     assert "metric" not in result
     assert "detect" not in result
+
+
+def test_simplified_strategy_has_editable_notice_templates():
+    notice = _build_simplified_strategy()["notice"]
+    assert notice["signal"] == ["abnormal", "recovered"]
+    assert notice["config"]["template"] == DEFAULT_NOTICE_MESSAGE_TEMPLATE
+
+    serializer = NoticeRelation.Serializer(data=notice)
+    assert serializer.is_valid(), serializer.errors
+    templates = serializer.validated_data["config"]["template"]
+    assert {template["signal"] for template in templates} == {"abnormal", "recovered", "closed"}
+    assert all(template["title_tmpl"].strip() and template["message_tmpl"].strip() for template in templates)
+
+
+def test_simplified_strategy_does_not_share_notice_templates():
+    templates = _build_simplified_strategy()["notice"]["config"]["template"]
+    assert templates[0] is not DEFAULT_NOTICE_MESSAGE_TEMPLATE[0]
+    templates[0]["title_tmpl"] = "自定义标题"
+
+    assert _build_simplified_strategy()["notice"]["config"]["template"] == DEFAULT_NOTICE_MESSAGE_TEMPLATE
+
+
+def test_create_alarm_strategy_preserves_custom_notice_templates(monkeypatch):
+    monkeypatch.setattr(alert, "ensure_strategy_relations_belong_to_biz", lambda _bk_biz_id, _data: None)
+    monkeypatch.setattr(
+        alert,
+        "resource",
+        SimpleNamespace(strategies=SimpleNamespace(save_strategy_v2=SimpleNamespace(request=lambda **kwargs: kwargs))),
+    )
+    request_data = _build_simplified_strategy()
+    custom = [{"signal": "abnormal", "title_tmpl": "自定义标题", "message_tmpl": "自定义正文"}]
+    request_data["notice"]["config"]["template"] = deepcopy(custom)
+
+    saved = alert.CreateAlarmStrategyResource().perform_request({**request_data, "confirm": True})
+
+    assert saved["notice"]["config"]["template"] == custom
 
 
 def test_update_alarm_strategy_prevalidates_issue_config(monkeypatch):
@@ -194,6 +236,7 @@ def test_update_alarm_strategy_requires_complete_config():
 
 def test_update_alarm_strategy_uses_full_save(monkeypatch):
     captured = {}
+    legacy_templates = [{"signal": "abnormal", "title_tmpl": "", "message_tmpl": ""}]
     request_data = {
         "bk_biz_id": 2,
         "id": 1,
@@ -219,7 +262,7 @@ def test_update_alarm_strategy_uses_full_save(monkeypatch):
             }
         ],
         "detects": [{"id": 30}],
-        "notice": {"user_groups": []},
+        "notice": {"user_groups": [], "config": {"template": deepcopy(legacy_templates)}},
         "actions": [],
         "labels": [],
         "app": "",
@@ -280,6 +323,7 @@ def test_update_alarm_strategy_uses_full_save(monkeypatch):
     assert result == {"id": 1}
     assert captured["items"][0]["query_configs"][0]["promql"] == "avg(cpu_usage)"
     assert captured["items"][0]["query_configs"][0]["metric_id"] == "avg(cpu_usage)"
+    assert captured["notice"]["config"]["template"] == legacy_templates
     assert "confirm" not in captured
     assert "edit_data" not in captured
 

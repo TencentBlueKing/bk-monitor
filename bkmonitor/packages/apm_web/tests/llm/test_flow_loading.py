@@ -7,7 +7,7 @@ from unittest import TestCase, mock
 from django.test import override_settings
 
 from apm_web.llm.adapter.utils import CONTENT_FIELDS
-from apm_web.llm.resources import ListFlowsResource
+from apm_web.llm.resources import ListFlowsResource, ListTracesResource
 from apm_web.llm.tokens import TokenCounter
 
 
@@ -46,6 +46,106 @@ class FlowLoadingTests(TestCase):
         return ListFlowsResource().request(
             {"bk_biz_id": 11, "app_name": "demo", "group_field": "trace_id", "group_id": "trace-1", **parameters}
         )
+
+    def test_main_answer_overrides_tool_error_in_all_flow_modes(self):
+        self.source["attributes"]["gen_ai.operation.name"] = "invoke_agent"
+        tool = {
+            **self.source,
+            "span_id": "tool",
+            "parent_span_id": "span-1",
+            "attributes": {"gen_ai.operation.name": "execute_tool"},
+            "status": {"code": 2},
+        }
+        self.query.query_by_group_ids.side_effect = lambda **kwargs: [self.source, tool]
+        for options in ({}, {"input_output_preview": True}, {"include_input_output": False}):
+            with self.subTest(options=options):
+                self.query.query_by_group_ids.reset_mock()
+                trace = self.request(**options)["traces"][0]
+                self.query.query_by_group_ids.assert_called_once()
+                self.assertEqual(trace["status"], "success")
+                self.assertEqual(trace["flow"][0]["childs"][0]["status"]["code"], 2)
+                if options.get("include_input_output") is False:
+                    self.assertIn(
+                        "attributes.gen_ai.output.messages", self.query.query_by_group_ids.call_args.kwargs["fields"]
+                    )
+                    self.assertEqual(trace["output"], "")
+                    self.assertNotIn("gen_ai.output.messages", trace["flow"][0]["attributes"])
+
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "aidev"}
+        self.assertEqual(self.request()["traces"][0]["status"], "error")
+
+    def test_missing_output_falls_back_to_span_status_but_explicit_empty_is_an_error(self):
+        attrs = self.source["attributes"]
+        attrs["gen_ai.operation.name"] = "invoke_agent"
+        answer = json.dumps(attrs.pop("gen_ai.output.messages"))
+        self.assertEqual(self.request()["traces"][0]["status"], "success")
+        attrs["gen_ai.output.messages"] = "[]"
+        self.assertEqual(self.request()["traces"][0]["status"], "error")
+        self.source["status"] = {"code": 2}
+        attrs.pop("gen_ai.output.messages")
+        self.assertEqual(self.request()["traces"][0]["status"], "error")
+        attrs["gen_ai.output.messages"] = answer
+        self.assertEqual(self.request()["traces"][0]["status"], "success")
+
+    def test_nested_agent_and_intermediate_messages_are_not_final_answers(self):
+        child = {
+            **self.source,
+            "span_id": "child",
+            "parent_span_id": "span-1",
+            "end_time": 3,
+            "attributes": {**self.source["attributes"], "gen_ai.operation.name": "invoke_agent"},
+        }
+        self.source["attributes"]["gen_ai.operation.name"] = "invoke_workflow"
+        self.query.query_by_group_ids.side_effect = lambda **kwargs: [child, self.source]
+        text = {"type": "text", "content": "正文"}
+        for parts in (
+            [],
+            [{"type": "text", "content": " "}],
+            [{"type": "reasoning", "content": "思考"}],
+            [text, {"type": "tool_call", "name": "search"}],
+            [{"type": "tool_result", "result": "结果"}],
+        ):
+            with self.subTest(parts=parts):
+                self.source["attributes"]["gen_ai.output.messages"] = [
+                    {"role": "assistant", "parts": [text]},
+                    {"role": "assistant", "parts": parts},
+                ]
+                self.assertEqual(self.request(input_output_preview=True)["traces"][0]["status"], "error")
+
+    def test_session_uses_last_round_and_does_not_borrow_previous_answer(self):
+        field = "attributes.gen_ai.conversation.id"
+        self.query.query_group_list.return_value = ["session"]
+        self.query.query_group_trace_list.return_value = [
+            {"trace_id": trace_id, field: "session"} for trace_id in ("answered", "aborted")
+        ]
+        self.query.query_trace_errors.return_value = [{"trace_id": "answered"}, {"trace_id": "aborted"}]
+        attrs = {**self.source["attributes"], "gen_ai.operation.name": "invoke_agent"}
+        answered = {**self.source, "trace_id": "answered", "attributes": attrs}
+        aborted = {**self.source, "trace_id": "aborted", "attributes": {**attrs, "gen_ai.output.messages": "[]"}}
+        self.query.query_trace_preview.return_value = [answered, aborted]
+        with mock.patch("apm_web.llm.resources.LLMMetricGroup.handle", return_value=[]) as metrics:
+            for end, status, output in ((3, "error", ""), (1, "success", "回答")):
+                aborted["end_time"] = end
+                self.query.reset_mock()
+                metrics.reset_mock()
+                item = ListTracesResource().request(
+                    {
+                        "bk_biz_id": 11,
+                        "app_name": "demo",
+                        "service_name": "agent-service",
+                        "start_time": 1,
+                        "end_time": 5,
+                        "group_field": field,
+                    }
+                )["items"][0]
+                self.assertEqual((item["status"], item["output"]), (status, output))
+                self.assertEqual(
+                    {c["trace_id"]: c["status"] for c in item["childs"]}, {"answered": "success", "aborted": "error"}
+                )
+                self.assertEqual(self.query.query_trace_preview.call_count, 2)
+                self.query.query_trace_errors.assert_called_once()
+                self.query.query_by_group_ids.assert_not_called()
+                self.assertEqual(metrics.call_count, 2)
 
     def test_content_request_returns_matrix_without_another_query_and_structure_does_not_count(self):
         with mock.patch("apm_web.llm.tokens.TokenCounter", side_effect=AssertionError("should not count")):

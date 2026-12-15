@@ -1,0 +1,195 @@
+"""Catalog-backed component discovery and validated publication."""
+
+from collections.abc import Mapping
+from functools import wraps
+import json
+
+from asgiref.sync import sync_to_async
+
+from ai_agent.services.alert_diagnosis_cards import extract_observability_from_evidence
+from ai_agent.services.generative_ui import (
+    CARD_COMPONENT_MAP,
+    CONTRACT_VERSION,
+    PublicationStorageError,
+    _safe_close_old_connections,
+    component_catalog,
+    resolve_canonical_card_type,
+)
+from ai_agent.services.tool_presentation import _err, _ok_receipt
+
+_OBSERVABILITY_CARDS = {"alert_list", "event_records", "log_records", "metric_series"}
+_ACTION_FIELDS = frozenset(
+    {
+        "action",
+        "actions",
+        "addToChat",
+        "addToChatPrompt",
+        "blockId",
+        "detailRef",
+        "fieldInteractions",
+        "href",
+        "interaction",
+        "prompt",
+        "promptAction",
+        "prompts",
+        "reference",
+        "referenceIds",
+        "showAddToChat",
+        "target",
+        "url",
+    }
+)
+_CONTEXT_FIELDS = (
+    "alert_id",
+    "app_name",
+    "trace_id",
+    "span_id",
+    "service_name",
+    "index_set_id",
+    "table_id",
+    "query_string",
+    "data_source_label",
+    "data_type_label",
+)
+
+
+def query_context_from_evidence(entry):
+    arguments = entry.get("arguments") or {}
+    selected = {
+        key: value
+        for key in _CONTEXT_FIELDS
+        if type(value := arguments.get(key)) in (str, int) and len(str(value)) <= 1000
+    }
+    if entry.get("tool_name") == "get_alert_info" and str(arguments.get("id", "")).isdigit():
+        selected["alert_id"] = str(arguments["id"])
+    window = entry.get("time_window")
+    if isinstance(window, dict):
+        selected["time_window"] = window
+    return selected
+
+
+def _without_actions(value):
+    if isinstance(value, Mapping):
+        return {key: _without_actions(child) for key, child in value.items() if key not in _ACTION_FIELDS}
+    if isinstance(value, list):
+        return [_without_actions(child) for child in value]
+    return value
+
+
+def _trace_card(data: dict) -> dict | None:
+    summary = data.get("trace_summary")
+    if not isinstance(summary, dict) or not summary.get("slowest_children"):
+        return None
+    items = [
+        {
+            "id": f"span-{i}",
+            **{k: str(v) for k in ("spanId", "traceId", "serviceName", "spanName") if (v := row.get(k))},
+            "appName": str(summary.get("app_name") or ""),
+            "title": f"{row.get('spanName') or '子调用'} · {row['duration_us'] / 1000:.2f} ms",
+        }
+        for i, row in enumerate(summary["slowest_children"])
+    ]
+    return {
+        "data": {
+            "items": items,
+            "summary": f"详情返回 {summary['span_count']} 个 Span，{summary['error_count']} 个标记错误。下方展示最慢的子调用。",
+        }
+    }
+
+
+def _run_component_handler(fn):
+    @sync_to_async(thread_sensitive=False)
+    @wraps(fn)
+    def invoke(**kwargs):
+        try:
+            return fn(**kwargs)
+        finally:
+            _safe_close_old_connections()
+
+    return invoke
+
+
+def build_component_tools(collector):
+    from hermes_core import HermesTool
+
+    from ai_agent.services.observability_tools import capture_user_context
+
+    user = capture_user_context()
+    if user is None or user.username != collector.username or collector.bk_biz_id in (None, 0, -1):
+        return []
+
+    def lookup_component(query="", component=""):
+        catalog = component_catalog()
+        if component:
+            if component not in catalog:
+                return _err("unknown_component", "组件未注册。")
+            return json.dumps(
+                {"component": component, "version": CONTRACT_VERSION, **catalog[component]}, ensure_ascii=False
+            )
+        terms = query.lower().split()
+        matches = []
+        for name, meta in catalog.items():
+            description = meta.get("description", "")
+            canonical = resolve_canonical_card_type(name)
+            title = CARD_COMPONENT_MAP.get(canonical, {}).get("title", "")
+            if all(word in f"{name} {title} {description}".lower() for word in terms):
+                matches.append({"component": name, "description": description})
+        return json.dumps({"version": CONTRACT_VERSION, "components": matches}, ensure_ascii=False)
+
+    @_run_component_handler
+    def publish_component(component, version, result_ref="", props=None):
+        if version != CONTRACT_VERSION or component not in component_catalog():
+            return _err("unsupported_component", "组件或版本不可用，请先查询当前组件目录。")
+        entry = collector.evidence_store.get(result_ref) if result_ref else None
+        if result_ref and entry is None:
+            return _err("invalid_evidence_ref", "请引用本轮成功的查询结果。")
+        canonical = resolve_canonical_card_type(component)
+        context = query_context_from_evidence(entry) if entry else {}
+        try:
+            if entry and canonical in _OBSERVABILITY_CARDS:
+                data, _ = extract_observability_from_evidence(canonical, entry)
+                props = {"data": data}
+            if entry and canonical == "alert_trace" and entry["tool_name"] == "get_trace_detail":
+                props = _trace_card(entry["data"])
+            if not isinstance(props, dict):
+                return _err("component_props_required", "请查看组件参数契约并提供符合契约的数据。")
+            ref = collector.publish(
+                component,
+                props=_without_actions(props),
+                source_alert_id=str(context.get("alert_id") or ""),
+                query_context=context,
+            )
+        except PublicationStorageError as error:
+            return _err("storage_error", str(error))
+        except ValueError as error:
+            return _err("validation_error", str(error))
+        return _ok_receipt(title=ref["title"], refs=[ref])
+
+    return [
+        HermesTool(
+            name="lookup_component",
+            description="召回可渲染的已注册组件。指定组件 ID 后返回版本和属性 Schema。空条件列出全部组件。",
+            parameters={
+                "type": "object",
+                "properties": {"query": {"type": "string"}, "component": {"type": "string"}},
+                "additionalProperties": False,
+            },
+            handler=lookup_component,
+        ),
+        HermesTool(
+            name="publish_component",
+            description="发布已注册的组件。优先关联本轮成功查询的引用，并按组件 Schema 填写展示属性。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "component": {"type": "string"},
+                    "version": {"type": "string"},
+                    "result_ref": {"type": "string"},
+                    "props": {"type": "object"},
+                },
+                "required": ["component", "version"],
+                "additionalProperties": False,
+            },
+            handler=publish_component,
+        ),
+    ]

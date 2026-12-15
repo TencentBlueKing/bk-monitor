@@ -1,4 +1,5 @@
 import asyncio
+import json
 import subprocess
 import time
 from unittest import mock
@@ -31,6 +32,21 @@ def test_get_chart_image_kills_browser_when_render_fails(render):
 
     assert time.monotonic() - start < 5
     kill.assert_called_once_with()
+
+
+def test_chart_context_preserves_text_without_literal_markup():
+    chart_data = {"title": "阈值 < 80 & 使用量 > 20", "series": []}
+
+    async def render(_):
+        return b"chart"
+
+    with mock.patch.object(chart, "get_template") as get_template, mock.patch.object(chart, "render_html", render):
+        get_template.return_value.render.return_value = "chart"
+        chart.get_chart_image(chart_data)
+
+    context = get_template.return_value.render.call_args.args[0]["context"]
+    assert all(character not in context for character in "<>&")
+    assert json.loads(context) == chart_data
 
 
 class HangingLauncher:

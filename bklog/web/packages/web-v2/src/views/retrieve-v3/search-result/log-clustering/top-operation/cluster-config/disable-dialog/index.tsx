@@ -215,9 +215,7 @@ export default defineComponent({
           <bk-alert
             class='disable-warning'
             type='warning'
-            title={t(
-              '停用后页面回到未接入状态。再次接入时按默认配置从头学习，停用前的聚类规则、Pattern 和备注不再展示。',
-            )}
+            title={t('停用后页面回到未接入状态。再次接入会拉起原来的聚类任务，沿用已有模型和 Pattern。')}
           />
         </div>
         <div slot='footer'>

@@ -1005,6 +1005,7 @@ class CollectorEtlSerializer(serializers.Serializer):
 
 class CleanTemplatePreviewSerializer(serializers.Serializer):
     data = serializers.CharField(label=_("日志内容"), required=True, trim_whitespace=False)
+    collector_config_id = serializers.IntegerField(label=_("采集项 ID"), required=False, min_value=1)
 
 
 class CollectorRegexDebugSerializer(serializers.Serializer):
@@ -1559,6 +1560,14 @@ class CollectorPluginUpdateSerializer(MultiAttrCheckSerializer, serializers.Mode
             )
 
         return attrs
+
+
+class CollectorPluginNamespaceListSerializer(serializers.Serializer):
+    bk_biz_id = serializers.IntegerField(label=_("业务ID"))
+
+
+class CollectorPluginNamespaceSerializer(CollectorPluginNamespaceListSerializer):
+    namespace = serializers.CharField(label=_("目标项目英文名"), max_length=64)
 
 
 class ListBCSCollectorSerializer(serializers.Serializer):

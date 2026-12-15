@@ -13,14 +13,18 @@ import workerSource from '../workers/host-topo-tree.worker.raw.js?raw';
 
 import type { IHostTopoHostNode, IHostTopoInstNode, IHostTopoTreeNode } from '../types';
 
-export type IHostTopoViewRow = (IHostTopoHostNode | Omit<IHostTopoInstNode, 'children'>) & {
+export type IHostTopoViewRow = {
   depth: number;
   hasChildren: boolean;
   hostCount: null | number;
   isExpanded: boolean;
   loadParentId?: string;
   loadState?: 'error' | 'idle' | 'loading' | 'more';
-};
+  /** 同一主机可挂在不同模块下，渲染和滚动定位需区分所属模块。 */
+  parentId?: string;
+} & (IHostTopoHostNode | Omit<IHostTopoInstNode, 'children'>);
+
+type HostTopoAnchor = Pick<IHostTopoViewRow, 'id' | 'parentId'>;
 
 interface IWorkerViewResult {
   rows: IHostTopoViewRow[];
@@ -116,11 +120,11 @@ export const useHostTopoTreeWorker = () => {
     selectedId: string,
     complete = true,
     preserve = false,
-    anchorId = '',
+    anchor?: HostTopoAnchor,
     fallbackToRoot = false
   ) =>
     postRequest<Extract<WorkerResponse, { type: 'INIT_DONE' }>>({
-      anchorId,
+      anchor,
       complete,
       fallbackToRoot,
       hideEmptyNode,
@@ -134,10 +138,10 @@ export const useHostTopoTreeWorker = () => {
     parentId: string,
     children: IHostTopoHostNode[],
     page: { done?: boolean; status: 'error' | 'idle' | 'loading' | 'more'; total?: number },
-    anchorId = ''
+    anchor?: HostTopoAnchor
   ) =>
     postRequest<Extract<WorkerResponse, { type: 'UPSERT_CHILDREN_DONE' }>>({
-      anchorId,
+      anchor,
       type: 'UPSERT_CHILDREN',
       parentId,
       children,

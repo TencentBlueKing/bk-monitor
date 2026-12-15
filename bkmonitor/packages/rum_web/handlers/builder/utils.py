@@ -74,7 +74,7 @@ def view_snapshot_key(snapshot: dict[str, Any]) -> tuple[int | float, int]:
 
 
 def view_start_time(snapshots: Iterable[dict[str, Any]]) -> int | float | None:
-    """返回最早可见 View 快照的 Span 开始时间（微秒）。"""
+    """取同组 View 快照的最小有效开始时间（微秒）。"""
     return min(
         (start for span in snapshots if (start := get_safe_number(span.get("start_time"), None)) is not None),
         default=None,
