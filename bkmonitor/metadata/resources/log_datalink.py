@@ -26,7 +26,7 @@ from bkmonitor.utils.user import get_request_username
 from core.drf_resource import Resource
 from metadata import config, models
 from metadata.models.constants import BULK_CREATE_BATCH_SIZE, BULK_UPDATE_BATCH_SIZE, EsSourceType
-from metadata.models.space.constants import RESULT_TABLE_DETAIL_CHANNEL, RESULT_TABLE_DETAIL_KEY
+from metadata.models.space.constants import RESULT_TABLE_DETAIL_DELETE_CHANNEL, RESULT_TABLE_DETAIL_KEY
 from metadata.models.space.utils import reformat_table_id
 from metadata.service.space_redis import SpaceTableIDRedis
 from metadata.utils.redis_tools import RedisTools
@@ -62,11 +62,13 @@ def _remove_table_id_details_from_redis(
     table_ids: list[str],
     is_publish: bool = True,
 ) -> list[str]:
-    """从 RESULT_TABLE_DETAIL_KEY 删除已停用虚拟路由表并按需发布变更通知。
+    """从 RESULT_TABLE_DETAIL_KEY 删除已停用虚拟路由表并发布到删除频道通知 UnifyQuery。
 
-    说明：BMW 暂无独立的 result_table_detail 删除接口且与本地推送共用同一套
-    RESULT_TABLE_DETAIL_KEY / RESULT_TABLE_DETAIL_CHANNEL，因此直接执行 hdel + publish
-    可确保在开启或关闭 ENABLE_BMW_ROUTE_REFRESH 时都能立即清除失效虚拟表详情。
+    说明：
+    1. UnifyQuery 仅订阅 ``result_table_detail:channel:delete`` 执行本地缓存 Delete；
+       发送普通刷新频道会在 HGET 缺失后直接返回，无法移除实例内存中的旧详情。
+    2. BMW 暂无独立的 result_table_detail 删除接口且与本地推送共用同一套
+       RESULT_TABLE_DETAIL_KEY / 删除频道，直接执行 hdel + publish 可兼容两种刷新模式。
     """
 
     if not table_ids:
@@ -91,7 +93,7 @@ def _remove_table_id_details_from_redis(
 
     RedisTools.hdel(RESULT_TABLE_DETAIL_KEY, redis_fields)
     if is_publish:
-        RedisTools.publish(RESULT_TABLE_DETAIL_CHANNEL, redis_fields)
+        RedisTools.publish(RESULT_TABLE_DETAIL_DELETE_CHANNEL, redis_fields)
     return redis_fields
 
 
@@ -712,14 +714,18 @@ class BulkCreateOrUpdateLogRouter(Resource):
         entity_table_ids = [table_id for table_id in excess_table_ids if not _is_log_virtual_table_id(table_id)]
 
         if virtual_table_ids:
+            # 先停用/软删，待 Redis 详情删除与删除频道广播完成后再清空 data_label，确保中途异常可重试补偿
             models.ResultTable.objects.filter(
                 bk_tenant_id=bk_tenant_id, table_id__in=virtual_table_ids, data_label=data_label
-            ).update(data_label="", is_enable=False, is_deleted=True)
+            ).update(is_enable=False, is_deleted=True)
             _remove_table_id_details_from_redis(
                 bk_tenant_id=bk_tenant_id,
                 table_ids=virtual_table_ids,
                 is_publish=True,
             )
+            models.ResultTable.objects.filter(
+                bk_tenant_id=bk_tenant_id, table_id__in=virtual_table_ids, data_label=data_label
+            ).filter(Q(is_enable=False) | Q(is_deleted=True)).update(data_label="")
 
         if entity_table_ids:
             # 实体结果表仅清空 data_label，避免误停底层实体表
@@ -807,12 +813,13 @@ class CleanLogRouter(Resource):
             )
             return
 
-        # 1. 停用并软删虚拟路由表，同时清空 data_label，防止后续定时路由同步重新刷回
+        # 1. 先停用并软删虚拟路由表，但暂保留 data_label 作为失败重试的定位依据；
+        #    已停用/软删的表不会被空间、data_label 或详情全量刷新重新写回 Redis。
         models.ResultTable.objects.filter(
             bk_tenant_id=bk_tenant_id,
             table_id__in=virtual_table_ids,
             data_label=data_label,
-        ).update(is_enable=False, is_deleted=True, data_label="")
+        ).update(is_enable=False, is_deleted=True)
 
         # 2. 刷新涉及空间（含关联 bkcc 空间）的 space_to_result_table 路由
         affected_spaces = self._resolve_affected_spaces(
@@ -830,15 +837,33 @@ class CleanLogRouter(Resource):
             is_publish=True,
         )
 
-        # 4. 从 RESULT_TABLE_DETAIL_KEY 删除已停用的虚拟表并发布 PubSub 通知 UnifyQuery
+        # 4. 二次确认仍处于停用/软删状态的虚拟表，避免并发误删期间重新启用的路由，
+        #    从 RESULT_TABLE_DETAIL_KEY 删除并发布到删除频道通知 UnifyQuery。
+        still_inactive_table_ids = list(
+            models.ResultTable.objects.filter(
+                bk_tenant_id=bk_tenant_id,
+                table_id__in=virtual_table_ids,
+            )
+            .filter(Q(is_enable=False) | Q(is_deleted=True))
+            .values_list("table_id", flat=True)
+        )
         _remove_table_id_details_from_redis(
             bk_tenant_id=bk_tenant_id,
-            table_ids=virtual_table_ids,
+            table_ids=still_inactive_table_ids,
             is_publish=True,
         )
+
+        # 5. 所有 Redis 刷新与删除广播均完成后再清空 data_label，确保中途失败可按原 data_label 重试补偿。
+        if still_inactive_table_ids:
+            models.ResultTable.objects.filter(
+                bk_tenant_id=bk_tenant_id,
+                table_id__in=still_inactive_table_ids,
+                data_label=data_label,
+            ).filter(Q(is_enable=False) | Q(is_deleted=True)).update(data_label="")
+
         logger.info(
             "CleanLogRouter: cleaned %d virtual table(s) for tenant [%s] data_label [%s]",
-            len(virtual_table_ids),
+            len(still_inactive_table_ids),
             bk_tenant_id,
             data_label,
         )

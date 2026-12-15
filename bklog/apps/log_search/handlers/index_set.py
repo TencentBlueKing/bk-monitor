@@ -2264,8 +2264,10 @@ class BaseIndexSetHandler:
                             e,
                         )
 
-                has_any_table_info = False
+                default_has_tables = False
+                analysis_empty_label = ""
                 for data_label in data_label_list:
+                    is_analysis = data_label.endswith("_analysis")
                     # 获取索引列表
                     if index_set.is_group:
                         table_info_list = []
@@ -2274,7 +2276,7 @@ class BaseIndexSetHandler:
                         for child_index_set in child_index_sets:
                             table_infos = cls.get_index_set_table_info_list(
                                 index_set=child_index_set,
-                                is_analysis=data_label.endswith("_analysis"),
+                                is_analysis=is_analysis,
                                 parent_index_set=index_set,
                                 rt_alias_mappings=rt_alias_mappings,
                             )
@@ -2282,12 +2284,13 @@ class BaseIndexSetHandler:
                     else:
                         table_info_list = cls.get_index_set_table_info_list(
                             index_set=index_set,
-                            is_analysis=data_label.endswith("_analysis"),
+                            is_analysis=is_analysis,
                             rt_alias_mappings=rt_alias_mappings,
                         )
                     # 如果有索引列表，则创建路由
                     if table_info_list:
-                        has_any_table_info = True
+                        if not is_analysis:
+                            default_has_tables = True
                         request_params = {
                             "data_label": data_label,
                             "space_id": index_set.space_uid.split("__")[-1],
@@ -2301,9 +2304,15 @@ class BaseIndexSetHandler:
                             params=request_params,
                         )
                         routed_index_sets[data_label] = index_set
-                # 当索引组或索引集的所有子表都被移除时，联动清理残留路由，避免脏虚拟表留存
-                if not has_any_table_info:
-                    cls.clean_router(index_set)
+                    elif is_analysis and index_set.is_group:
+                        analysis_empty_label = data_label
+                # 按路由维度独立清理（通过 on_commit 延后至事务提交后执行，避免外层事务回滚导致父索引组丢路由）：
+                # 1. 默认路由已无任何子表时，清理该索引集/索引组的全部路由；
+                # 2. 混合索引组默认路由非空、但分析路由已清空时，仅清理 _analysis，保留默认路由。
+                if not default_has_tables:
+                    cls.schedule_clean_router(index_set)
+                elif analysis_empty_label:
+                    cls.schedule_clean_router(index_set, data_label_list=[analysis_empty_label])
             except Exception as e:
                 logger.exception("create or update index set(%s) router failed：%s", index_set.index_set_id, e)
                 if index_set.is_platform_index or raise_exception:
@@ -2481,32 +2490,34 @@ class BaseIndexSetHandler:
         StorageClusterRecord.objects.filter(index_set_id=self.index_set_obj.index_set_id).delete()
 
     @classmethod
-    def clean_router(cls, index_set: LogIndexSet) -> None:
-        """删除索引集或清空其全部子表后，清理对应的 Metadata 日志查询路由（默认、分析、聚类）。"""
-        if not index_set:
-            return
-
-        space_type, space_id = ("", "")
-        if getattr(index_set, "space_uid", "") and "__" in index_set.space_uid:
-            space_type, space_id = index_set.space_uid.split("__", 1)
-        elif getattr(index_set, "bk_biz_id", None):
-            space_type, space_id = "bkcc", str(index_set.bk_biz_id)
-
-        if not (space_type and space_id):
-            logger.warning(
-                "clean index set(%s) router skipped: invalid space_uid(%s)",
-                index_set.index_set_id,
-                getattr(index_set, "space_uid", ""),
-            )
-            return
-
-        base_data_label = cls.get_data_label(index_set.index_set_id)
-        data_label_list = [
+    def get_clean_data_labels(cls, index_set_id: int) -> list[str]:
+        """返回索引集/索引组需要联动清理的全部日志路由 data_label（默认、分析、聚类、Pattern）。"""
+        base_data_label = cls.get_data_label(index_set_id)
+        return [
             base_data_label,
             f"{base_data_label}_analysis",
             f"{base_data_label}_clustered",
+            f"{base_data_label}_pattern",
         ]
 
+    @staticmethod
+    def _extract_router_space(index_set: LogIndexSet) -> tuple[str, str]:
+        space_uid = getattr(index_set, "space_uid", "") or ""
+        if "__" in space_uid:
+            return tuple(space_uid.split("__", 1))
+        if getattr(index_set, "bk_biz_id", None):
+            return "bkcc", str(index_set.bk_biz_id)
+        return "", ""
+
+    @classmethod
+    def _clean_router_by_params(
+        cls,
+        *,
+        index_set_id: int,
+        space_type: str,
+        space_id: str,
+        data_label_list: list[str],
+    ) -> None:
         for data_label in data_label_list:
             params = {
                 "data_label": data_label,
@@ -2518,14 +2529,65 @@ class BaseIndexSetHandler:
             except Exception as e:  # pylint: disable=broad-except
                 logger.exception(
                     "clean index set(%s) router(%s) failed: %s",
-                    index_set.index_set_id,
+                    index_set_id,
                     data_label,
                     e,
                 )
 
+    @classmethod
+    def clean_router(cls, index_set: LogIndexSet, data_label_list: list[str] | None = None) -> None:
+        """立即清理索引集/索引组对应的 Metadata 日志查询路由。"""
+        if not index_set:
+            return
+
+        space_type, space_id = cls._extract_router_space(index_set)
+        if not (space_type and space_id):
+            logger.warning(
+                "clean index set(%s) router skipped: invalid space_uid(%s)",
+                index_set.index_set_id,
+                getattr(index_set, "space_uid", ""),
+            )
+            return
+
+        labels = (
+            list(data_label_list) if data_label_list is not None else cls.get_clean_data_labels(index_set.index_set_id)
+        )
+        cls._clean_router_by_params(
+            index_set_id=index_set.index_set_id,
+            space_type=space_type,
+            space_id=space_id,
+            data_label_list=labels,
+        )
+
+    @classmethod
+    def schedule_clean_router(cls, index_set: LogIndexSet, data_label_list: list[str] | None = None) -> None:
+        """在数据库事务提交后清理 Metadata 日志查询路由，防止外层事务回滚导致有效路由丢失。"""
+        if not index_set:
+            return
+
+        space_type, space_id = cls._extract_router_space(index_set)
+        if not (space_type and space_id):
+            logger.warning(
+                "clean index set(%s) router skipped: invalid space_uid(%s)",
+                index_set.index_set_id,
+                getattr(index_set, "space_uid", ""),
+            )
+            return
+
+        index_set_id = index_set.index_set_id
+        labels = list(data_label_list) if data_label_list is not None else cls.get_clean_data_labels(index_set_id)
+        transaction.on_commit(
+            lambda: cls._clean_router_by_params(
+                index_set_id=index_set_id,
+                space_type=space_type,
+                space_id=space_id,
+                data_label_list=labels,
+            )
+        )
+
     def post_delete(self, index_set):
-        # 清理 Metadata 日志查询路由，避免脏路由影响场景化检索与导出
-        self.clean_router(index_set)
+        # 事务提交后清理 Metadata 日志查询路由，避免事务回滚丢失有效路由，也避免脏路由影响检索与导出
+        self.schedule_clean_router(index_set)
         # @TODO 调用auth模块删除权限
 
     def is_trace_log_pre_check(self):

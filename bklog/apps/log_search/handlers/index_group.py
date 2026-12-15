@@ -131,6 +131,7 @@ class IndexGroupHandler(APIModel):
         """
         LogIndexSetData.objects.filter(index_set_id=self.data.index_set_id).delete()
         self.data.delete()
+        BaseIndexSetHandler.schedule_clean_router(self.data)
 
     def add_child_index_sets(self, child_index_set_ids: list):
         """
