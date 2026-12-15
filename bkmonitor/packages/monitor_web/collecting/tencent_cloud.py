@@ -207,7 +207,11 @@ def effective_config(config, collector):
     check_fields(credential, CREDENTIAL_FIELDS, "qcloud.yml.credential", checked)
     for key in ("access_key", "secret_key", "token"):
         if credential.get(key, "") != "":
-            raise ConfigError("CREDENTIAL_IN_CONFIGMAP", f"qcloud.yml.credential.{key}", "凭据必须由平台注入")
+            raise ConfigError(
+                "CREDENTIAL_IN_CONFIGMAP",
+                f"qcloud.yml.credential.{key}",
+                "凭据不要写入 ConfigMap YAML：保留 credential.region，移除或留空 access_key/secret_key/token，请在采集表单的凭据字段填写（不支持 token）",
+            )
     if not credential.get("region", "").strip():
         raise ConfigError("QCLOUD_CONFIG_INVALID", "qcloud.yml.credential.region", "必须指定地域")
     if not config.get("products"):
@@ -391,6 +395,25 @@ def new_form_definition(detail):
         description_md=configmap_description(),
     )
     return detail
+
+
+DEFAULT_QCLOUD_PLUGIN_DISPLAY_NAME = "腾讯云指标采集"
+
+
+def qcloud_plugin_display_name(config):
+    return str(config.get("plugin_display_name") or DEFAULT_QCLOUD_PLUGIN_DISPLAY_NAME)
+
+
+def qcloud_plugin_config_error(config) -> str | None:
+    if not isinstance(config, dict) or not config:
+        return "当前环境未启用腾讯云指标采集插件"
+    collector_json = config.get("collector_json")
+    if not isinstance(collector_json, dict):
+        return "腾讯云指标采集插件配置不完整：缺少 collector_json"
+    template = collector_json.get("template")
+    if not isinstance(template, str) or not template.strip():
+        return "腾讯云指标采集插件配置不完整：缺少 collector_json.template"
+    return None
 
 
 def is_qcloud_plugin(plugin_id, biz_id):
