@@ -31,12 +31,10 @@ from apps.api import UnifyQueryApi
 from apps.log_clustering.constants import (
     QUIX_SIGNATURE_FIELD,
     SIGNATURE_FIELD,
-    ClusteringOperationStatusEnum,
-    ClusteringOperationTypeEnum,
 )
 from apps.log_clustering.handlers.pattern import PatternHandler
 from apps.log_clustering.handlers.quix.adapter import FILTER_OP_TO_METHOD
-from apps.log_clustering.models import LogClusteringOperation, LogClusteringRuntime
+from apps.log_clustering.models import LogClusteringRuntime
 from apps.log_clustering.utils.pattern import to_placeholder_pattern
 from apps.log_search.handlers.index_set import BaseIndexSetHandler
 from apps.log_search.models import LogIndexSet
@@ -145,10 +143,6 @@ class QuixPatternHandler(PatternHandler):
         config = self.runtime.active_config
         if not config or self._pattern_level != config["distance_threshold"].replace(".", ""):
             return []
-        cutoff = self._reaccess_cutoff()
-        if cutoff is not None:
-            # 只影响本索引集的展示。备注仍留在业务维度，其他索引集继续按原记录继承
-            self.remark_created_after = cutoff
         rows = super().pattern_search()
         if self._include_origin_log:
             self._fill_origin_logs(rows)
@@ -189,24 +183,8 @@ class QuixPatternHandler(PatternHandler):
         config = self.runtime.active_config
         return result_query(index_set_id, config, {**query, "agg_field": SIGNATURE_FIELD}).query_pattern()
 
-    def _reaccess_cutoff(self):
-        """第二次及以后成功开启的时刻。第一次开启不截断，恢复聚类也不会新增开启记录。"""
-        if hasattr(self, "_cached_reaccess_cutoff"):
-            return self._cached_reaccess_cutoff
-        opened_at = list(
-            LogClusteringOperation.objects.filter(
-                index_set_id=self.runtime.index_set_id,
-                operation_type=ClusteringOperationTypeEnum.ENABLE.value,
-                status=ClusteringOperationStatusEnum.SUCCESS.value,
-            )
-            .order_by("-created_at")
-            .values_list("created_at", flat=True)[:2]
-        )
-        self._cached_reaccess_cutoff = opened_at[0] if len(opened_at) == 2 else None
-        return self._cached_reaccess_cutoff
-
     def _limit_to_current_access(self, query):
-        cutoff = self._reaccess_cutoff()
+        cutoff = self.remark_created_after
         if cutoff is None:
             return query
         tz = get_local_param("time_zone", settings.TIME_ZONE)
@@ -243,7 +221,7 @@ class QuixPatternHandler(PatternHandler):
             get_local_param("time_zone", settings.TIME_ZONE),
         )
         lookup_start = page_start.shift(days=-1)
-        cutoff = self._reaccess_cutoff()
+        cutoff = self.remark_created_after
         if cutoff is not None and lookup_start < arrow.get(cutoff):
             lookup_start = arrow.get(cutoff)
         start = str(int(lookup_start.timestamp() * 1000))

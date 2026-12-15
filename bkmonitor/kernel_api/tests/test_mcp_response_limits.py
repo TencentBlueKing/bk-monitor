@@ -193,7 +193,8 @@ def test_invalid_config_cannot_disable_limit(limits, value):
 
 def test_exact_json_limit_includes_ascii_escaping(limits):
     data = {"label": '中文\n"\u2028', "values": [1, 2]}
-    size = len(json.dumps(data, ensure_ascii=True).encode())
+    # Web 环境会替换 json.dumps 的默认分隔符，按校验器使用的标准编码器计算边界。
+    size = len(json.JSONEncoder(ensure_ascii=True).encode(data).encode())
     limits.check_json_size(data, size)
     with pytest.raises(ValidationError):
         limits.check_json_size(data, size - 1)

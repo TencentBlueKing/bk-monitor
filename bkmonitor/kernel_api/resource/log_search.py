@@ -18,6 +18,7 @@ from bkm_space.utils import bk_biz_id_to_space_uid
 from bkmonitor.data_source.data_source import LOG_CLUSTERING_SIGNATURE_FIELD, has_log_clustered_route
 from bkmonitor.utils.request import get_request
 from core.drf_resource import api
+from kernel_api.adapters import PreserveFieldNames
 from kernel_api.resource.log_collection_common import StrictMCPSerializer
 from kernel_api.resource.mcp_response import MCPResource as Resource
 from kernel_api.resource.mcp_response import is_mcp_request
@@ -643,17 +644,33 @@ class SearchLogClusteringPatternResource(Resource):
         )
 
         fields = validated_request_data.get("group_by", [])
-        if len(set(fields)) != len(fields):
+        field_names = set(fields)
+        if len(field_names) != len(fields):
             raise serializers.ValidationError({"group_by": "分组字段不能重复。"})
         result = call_log_api("search_pattern", **validated_request_data)
         if isinstance(result, list):
             for row in result:
                 if not isinstance(row, dict):
                     continue
+                if "groups" in row:
+                    groups = row.pop("groups")
+                    if (
+                        isinstance(groups, dict)
+                        and groups.keys() == field_names
+                        and all(isinstance(v, str) for v in groups.values())
+                    ):
+                        row["groups"] = PreserveFieldNames(groups)
+                    continue
+                # 旧日志平台只有 group，维度不全时保留查询行，不生成可能指错分组的写入参数。
                 group = row.get("group", [])
                 if isinstance(group, list) and len(group) == len(fields) and all(isinstance(v, str) for v in group):
-                    row["groups"] = dict(zip(fields, group, strict=True))
+                    row["groups"] = PreserveFieldNames(zip(fields, group, strict=True))
         return result
+
+
+def _validate_remark_text(value):
+    if not value.strip():
+        raise serializers.ValidationError("备注不能全为空白。")
 
 
 class _RemarkSerializer(StrictMCPSerializer):
@@ -696,7 +713,7 @@ class _LogClusteringRemarkResource(Resource):
         params = dict(validated_request_data)
         if params.pop("confirm", None) is not True:
             raise serializers.ValidationError({"confirm": "请在用户明确确认后传入布尔值 true。"})
-        bk_biz_id = params.pop("bk_biz_id")
+        bk_biz_id = params["bk_biz_id"]
         params["origin_pattern"] = params["origin_pattern"] or ""
         user = clustering_remark_principal(get_request(peaceful=True), bk_biz_id, params["index_set_id"])
         # APIResource 将身份保存在实例上，写入必须每次独立构造，不能使用共享代理或缓存。
@@ -708,7 +725,7 @@ class _LogClusteringRemarkResource(Resource):
             "bk_biz_id": bk_biz_id,
             "index_set_id": params["index_set_id"],
             "signature": params["signature"],
-            "groups": params["groups"],
+            "groups": PreserveFieldNames(params["groups"]),
             "affected_remark": affected,
             "remark": remarks,
         }
@@ -719,7 +736,12 @@ class _LogClusteringRemarkResource(Resource):
             if self.operation == "set"
             else "未找到当前用户可编辑或删除的匹配备注，请重新查询聚类获取最新 create_time 和备注内容。"
         )
-        if not isinstance(result, dict) or result.get("changed") is not True:
+        if (
+            not isinstance(result, dict)
+            or result.get("changed") is not True
+            or result.get("bk_biz_id") != params["bk_biz_id"]
+            or result.get("groups") != params["groups"]
+        ):
             raise error
 
         def project(item):
@@ -755,7 +777,7 @@ class SetLogClusteringRemarkResource(_LogClusteringRemarkResource):
     client_class = log_api.SetPatternRemarkResource
 
     class RequestSerializer(_RemarkSerializer):
-        remark = serializers.CharField()
+        remark = serializers.CharField(trim_whitespace=False, validators=[_validate_remark_text])
 
 
 class UpdateLogClusteringRemarkResource(_LogClusteringRemarkResource):
@@ -765,8 +787,8 @@ class UpdateLogClusteringRemarkResource(_LogClusteringRemarkResource):
     client_class = log_api.UpdatePatternRemarkResource
 
     class RequestSerializer(_RemarkSerializer):
-        old_remark = serializers.CharField()
-        new_remark = serializers.CharField()
+        old_remark = serializers.CharField(trim_whitespace=False, validators=[_validate_remark_text])
+        new_remark = serializers.CharField(trim_whitespace=False, validators=[_validate_remark_text])
         create_time = serializers.IntegerField(min_value=1)
 
         def validate(self, attrs):
@@ -782,5 +804,5 @@ class DeleteLogClusteringRemarkResource(_LogClusteringRemarkResource):
     client_class = log_api.DeletePatternRemarkResource
 
     class RequestSerializer(_RemarkSerializer):
-        remark = serializers.CharField()
+        remark = serializers.CharField(trim_whitespace=False, validators=[_validate_remark_text])
         create_time = serializers.IntegerField(min_value=1)

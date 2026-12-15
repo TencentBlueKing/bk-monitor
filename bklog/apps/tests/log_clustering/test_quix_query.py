@@ -7,6 +7,7 @@ from unittest.mock import patch
 from django.test import TestCase
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from apps.log_clustering.handlers.pattern import PatternHandler
 from apps.log_clustering.handlers.quix.query import (
     ClusteringPreviewQuery,
     QuixPatternHandler,
@@ -277,6 +278,78 @@ class TestQuixPatternQuery(TestCase):
         rows = self.handler.pattern_search()
 
         self.assertEqual(rows[0]["owners"], ["new-owner"])
+
+    def test_remark_writes_follow_latest_successful_enable(self):
+        LogClusteringRuntime.objects.create(
+            index_set_id=42,
+            bk_biz_id=2,
+            collector_config_id=1,
+            bk_data_id=1,
+            table_id="synthetic",
+            phase="running",
+            active_config=self.runtime.active_config,
+        )
+        self.start_patch("apps.log_clustering.handlers.pattern.FeatureToggleObject.toggle", return_value=None)
+        self.start_patch("apps.log_clustering.handlers.pattern.get_request_username", return_value="author")
+        self.start_patch(MODULE + ".QuixPatternHandler._signature_patterns", return_value=[])
+        groups = {"host": "x|y"}
+        self.start_patch(
+            MODULE + ".QuixPatternHandler._multi_query",
+            return_value={"pattern_aggs": [{"key": "s", "doc_count": 1, "group_values": ["x|y"]}]},
+        )
+
+        def write(method, **kwargs):
+            params = {"groups": groups, "signature": "s", "bk_biz_id": 2, **kwargs}
+            return PatternHandler(42, {}).set_clustering_remark(params, method)
+
+        def read():
+            row = QuixPatternHandler(self.runtime, self.params).pattern_search()[0]
+            self.assertEqual(row["groups"], groups)
+            return row["remark"]
+
+        first = datetime(2024, 7, 1, tzinfo=timezone.utc)
+        cutoff = datetime(2024, 7, 8, tzinfo=timezone.utc)
+        self._success_enable(first)
+        old = write("create", remark="old")
+        ancestor = write("create", remark="parent", groups={})
+        ClusteringRemark.objects.filter(pk__in=[old["id"], ancestor["id"]]).update(created_at=first)
+        self.assertEqual(read(), old["remark"])
+        self._success_enable(cutoff)
+        self.assertEqual(read(), [])
+        timestamp = old["affected_remark"]["create_time"]
+        for method in ("update", "delete"):
+            result = write(method, create_time=timestamp, remark="old", old_remark="old", new_remark="edited")
+            self.assertEqual(result, {"changed": False, "remark": []})
+
+        created = write("create", remark="new")
+        self.assertNotEqual(created["id"], old["id"])
+        self.assertGreaterEqual(created["created_at"], cutoff)
+        self.assertEqual(created["remark"], [created["affected_remark"]])
+        self.assertEqual(read(), created["remark"])
+        edited = write(
+            "update", create_time=created["affected_remark"]["create_time"], old_remark="new", new_remark="edited"
+        )
+        self.assertEqual(read(), [edited["affected_remark"]])
+        deleted = write("delete", create_time=edited["affected_remark"]["create_time"], remark="edited")
+        self.assertTrue(deleted["changed"])
+        self.assertEqual(read(), [])
+        self.assertEqual(ClusteringRemark.objects.get(pk=old["id"]).remark, old["remark"])
+        self.assertEqual(ClusteringRemark.objects.get(pk=ancestor["id"]).remark, ancestor["remark"])
+
+        # 同一业务下另一个分组仅有隐藏的精确记录时，物化必须复制本次开启后的父级。
+        other = {"host": ""}
+        hidden = ClusteringRemark.objects.create(
+            bk_biz_id=2,
+            signature="s",
+            groups=other,
+            group_hash=ClusteringRemark.convert_groups_to_groups_hash(other),
+            remark=old["remark"],
+        )
+        ClusteringRemark.objects.filter(pk=hidden.pk).update(created_at=first)
+        visible_parent = write("create", groups={}, remark="visible")["affected_remark"]
+        materialized = write("create", groups=other, remark="child")
+        self.assertNotEqual(materialized["id"], hidden.pk)
+        self.assertEqual(materialized["remark"], [visible_parent, materialized["affected_remark"]])
 
     def test_historical_page_template_window_includes_later_refresh(self):
         self.start_patch(MODULE + ".get_local_param", return_value="Asia/Shanghai")

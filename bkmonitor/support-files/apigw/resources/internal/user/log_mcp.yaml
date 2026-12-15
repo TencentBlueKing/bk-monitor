@@ -724,9 +724,13 @@ paths:
         Remarks are shared within the business and may be inherited by subgroups. Writing to an inherited
         row creates an independent copy for that group. Only the author can edit or delete a remark.
         Ask for explicit confirmation before passing confirm=true.
+        Each call appends a remark. After a timeout, use search_log_clustering_pattern to check your own
+        remarks in the target group first. Do not retry automatically if the outcome is uncertain.
         新增备注。先调用 search_log_clustering_pattern，沿用目标行的 signature、origin_pattern 和 groups。
         备注在业务内共享，子分组可继承上级备注，写入继承的备注会在当前分组创建独立副本。
         仅作者可修改或删除，用户明确确认后才可传 confirm=true。
+        每次调用都会追加一条备注。超时后先用 search_log_clustering_pattern 回读目标分组的本人备注，
+        无法确认结果时不要自动重试，以免重复新增。
       tags:
       - log_mcp
       requestBody:

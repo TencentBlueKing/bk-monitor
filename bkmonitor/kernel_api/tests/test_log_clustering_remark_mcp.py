@@ -12,12 +12,14 @@ import requests
 from django.test import RequestFactory
 from django.urls import resolve
 from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.response import Response
 
 from api.log_search import default as log_api
 from bkmonitor.utils.request import local
 from core.drf_resource.base import Resource
 from core.drf_resource.routers import ResourceRouter
 from core.errors.api import BKAPIError
+from kernel_api.adapters import ApiRenderer
 from kernel_api.resource import log_search
 from kernel_api.unified_mcp import permissions
 from kernel_api.unified_mcp.dispatcher import dispatch_tool
@@ -57,7 +59,14 @@ def receipt(action, username="writer"):
         "remark": "next" if action == "update" else "first",
         "internal": 1,
     }
-    return {"changed": True, "affected_remark": item, "remark": [] if action == "delete" else [item], "id": 1}
+    return {
+        "changed": True,
+        "affected_remark": item,
+        "remark": [] if action == "delete" else [item],
+        "groups": arguments(action)["groups"],
+        "bk_biz_id": 7,
+        "id": 1,
+    }
 
 
 @pytest.fixture
@@ -128,7 +137,7 @@ def test_write_uses_json_body_and_returns_only_public_fields(context, action, me
     sent = context.send.call_args.kwargs
     assert sent["method"] == method
     assert sent["url"] == f"https://gateway.invalid/internal/pattern/5/{path}/"
-    expected = {k: v for k, v in args.items() if k not in ("confirm", "bk_biz_id", "index_set_id")}
+    expected = {k: v for k, v in args.items() if k not in ("confirm", "index_set_id")}
     assert sent["json"] == {**expected, "origin_pattern": ""}
     assert "data" not in sent and "params" not in sent
     assert json.loads(sent["headers"]["x-bkapi-authorization"])["bk_username"] == "writer"
@@ -211,6 +220,9 @@ def test_all_fields_required(context, action):
     "action,invalid",
     [
         ("set", {"remark": " "}),
+        ("update", {"old_remark": "  "}),
+        ("update", {"new_remark": "\t "}),
+        ("delete", {"remark": "  "}),
         ("delete", {"remark": 1}),
         ("update", {"old_remark": ""}),
         ("update", {"new_remark": "first"}),
@@ -333,6 +345,7 @@ def test_middleware_to_delete_request(context, monkeypatch, settings, native, un
     settings.MCP_NATIVE_PERMISSION_TOOLS = [name] if native else []
     path = "/api/v4/unified_mcp/execute_tool/" if unified else f"/api/v4/log_search/{name}/"
     args = arguments("delete")
+    args["groups"] = {"app_id": "a", "app_code": "b", "bk_biz_id": "2"}
     if mode == "foreign":
         context.catalog.return_value = [{**INDEX, "space_uid": "other", "bk_biz_id": 8}]
     if mode == "query_override":
@@ -361,7 +374,7 @@ def test_middleware_to_delete_request(context, monkeypatch, settings, native, un
     monkeypatch.setattr(unified_mcp, "get_permission_client", lambda: permission)
     native_check = Mock(return_value={"state": "granted", "authorization_source": "native", "native_authorized": True})
     monkeypatch.setattr(permissions, "permission_state", native_check)
-    context.send.return_value.json.return_value = {"data": receipt("delete")}
+    context.send.return_value.json.return_value = {"data": {**receipt("delete"), "groups": args["groups"]}}
     response = middleware.process_view(req, SimpleNamespace())
     if mode != "success":
         assert response.status_code == (403 if mode == "foreign" else 400)
@@ -373,9 +386,78 @@ def test_middleware_to_delete_request(context, monkeypatch, settings, native, un
         assert result["tool_name"] == name
         result = result["data"]
     assert result["changed"] and result["remark"] == []
+    assert result["groups"] == args["groups"]
     context.send.assert_called_once()
     assert context.send.call_args.kwargs["method"] == "DELETE"
     if native:
         native_check.assert_called_once()
     else:
         permission.is_allowed_by_biz.assert_called_once_with(7, "using_log_mcp", raise_exception=True)
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_remark_whitespace_round_trip(context, action):
+    args = arguments(action)
+    if action == "update":
+        args.update(old_remark=" first ", new_remark=" first  ")
+    else:
+        args["remark"] = " first "
+    data = receipt(action)
+    text = args.get("new_remark", args.get("remark"))
+    data["affected_remark"]["remark"] = text
+    context.send.return_value.json.return_value = {"data": data}
+    result = dispatch_tool(f"{action}_log_clustering_remark", args)
+    sent = context.send.call_args.kwargs["json"]
+    assert all(sent[k] == v for k, v in args.items() if k.endswith("remark"))
+    assert result["affected_remark"]["remark"] == text
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+@pytest.mark.parametrize("groups", [None, {}, {"bk_biz_id": "2", "space_uid": "extra"}])
+def test_missing_or_changed_groups_reject_receipt(context, action, groups):
+    data = receipt(action)
+    if groups is None:
+        data.pop("groups")
+    else:
+        data["groups"] = groups
+    context.send.return_value.json.return_value = {"data": data}
+    with pytest.raises(ValidationError):
+        dispatch_tool(f"{action}_log_clustering_remark", {**arguments(action), "groups": {"bk_biz_id": "2"}})
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+@pytest.mark.parametrize("legacy", [False, True])
+def test_render_search_and_write_preserves_dimension_names(context, monkeypatch, action, legacy):
+    groups = {"app_id": "a|b", "app_code": "", "bk_app_code": "c", "biz_id": "1", "bk_biz_id": "2"}
+    row = {"signature": "s", "group": list(groups.values()), "biz_id": 7}
+    if not legacy:
+        row.update(groups=groups, group=["legacy"])
+    monkeypatch.setattr(log_search, "call_log_api", lambda *args, **kwargs: [row])
+    rows = log_search.SearchLogClusteringPatternResource().perform_request({"group_by": list(groups)})
+
+    def render(value):
+        return json.loads(ApiRenderer().render(value, renderer_context={"response": Response()}))["data"]
+
+    rendered = render(rows)[0]
+    assert rendered["groups"] == groups
+    assert rendered["bk_biz_id"] == 7
+    assert render({"groups": {"biz_id": 1}}) == {"groups": {"bk_biz_id": 1}}
+    context.send.return_value.json.return_value = {"data": {**receipt(action), "groups": groups}}
+    args = {**arguments(action), "groups": rendered["groups"]}
+    result = dispatch_tool(f"{action}_log_clustering_remark", args)
+    assert context.send.call_args.kwargs["json"]["groups"] == groups
+    assert render(result)["groups"] == groups
+
+
+@pytest.mark.parametrize("groups", [None, [], {"wrong": "x"}, {"a": 1}])
+def test_invalid_downstream_groups_do_not_become_write_arguments(monkeypatch, groups):
+    row = {"group": ["v"], "groups": groups}
+    monkeypatch.setattr(log_search, "call_log_api", lambda *args, **kwargs: [row])
+    assert log_search.SearchLogClusteringPatternResource().perform_request({"group_by": ["a"]}) == [{"group": ["v"]}]
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_mismatched_remark_business_never_returns_shared_content(context, action):
+    context.send.return_value.json.return_value = {"data": {**receipt(action), "bk_biz_id": 8}}
+    with pytest.raises(ValidationError):
+        dispatch_tool(f"{action}_log_clustering_remark", arguments(action))

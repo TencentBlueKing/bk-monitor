@@ -44,6 +44,7 @@ if not settings.configured:
 
 from bkmonitor.utils import tenant
 from kernel_api.mcp_read_routes import APPLICATION_READ_BACKENDS, MCP_READ_PREFIX, is_application_read_route
+from kernel_api.metric_collector_errors import CONFIGMAP_WRITE_ERRORS
 from kernel_api.unified_mcp import permissions as auth, registry
 
 
@@ -262,6 +263,7 @@ def validated_log_resource(monkeypatch, io):
 def test_log_serializer_errors_return_400_with_details(
     native_http, validated_log_resource, unified, start_time, end_time, caplog
 ):
+    caplog.set_level(logging.INFO, logger=auth.__name__)
     response, _ = native_http(
         registry.get_tool_registry().get("search_logs"), log_args(start_time=start_time, end_time=end_time), unified
     )
@@ -276,8 +278,9 @@ def test_log_serializer_errors_return_400_with_details(
     assert body["message"].startswith("MCP request validation failed: time_span: ")
     assert str(detail[0]) in body["message"]
     validated_log_resource.query.assert_not_called()
-    fields = next(r for r in audit_records(caplog) if r["phase"] == "execution")
-    assert fields["decision"] == "aborted" and fields["error_type"] == "ValidationError"
+    execution = [r for r in audit_records(caplog) if r["phase"] == "execution"]
+    assert [r["decision"] for r in execution] == ["started", "aborted"]
+    assert execution[-1]["error_type"] == "ValidationError"
 
 
 @pytest.mark.parametrize("unified", [False, True])
@@ -3267,6 +3270,7 @@ def test_global_exception_handlers_preserve_permission_state(handler_kind):
         handler = source_method(
             "kernel_api/exceptions.py",
             "api_exception_handler",
+            CONFIGMAP_WRITE_ERRORS=CONFIGMAP_WRITE_ERRORS,
             IGNORE_EXCEPTIONS=(ValidationError,),
             logger=Mock(),
             six=six,
@@ -3288,6 +3292,7 @@ def test_api_exception_handler_marks_unified_failure_on_request():
     handler = source_method(
         "kernel_api/exceptions.py",
         "api_exception_handler",
+        CONFIGMAP_WRITE_ERRORS=CONFIGMAP_WRITE_ERRORS,
         IGNORE_EXCEPTIONS=(ValidationError,),
         logger=Mock(),
         six=six,

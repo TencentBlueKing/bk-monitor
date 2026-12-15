@@ -69,6 +69,7 @@ from apps.log_clustering.exceptions import (
 from apps.log_clustering.models import (
     ClusteringConfig,
     ClusteringRemark,
+    LogClusteringOperation,
     LogClusteringRuntime,
     SignatureStrategySettings,
 )
@@ -664,8 +665,12 @@ class ClusteringMonitorHandler:
             params=params,
         )
 
-    @atomic
     def save_pattern_strategy(self, table_id, params):
+        # 告警策略也可能首次物化同一分组，必须和备注、负责人写入共用锁与事务。
+        with ClusteringRemark.lock_group(self.clustering_config.bk_biz_id, params["groups"]):
+            return self._save_pattern_strategy(table_id, params)
+
+    def _save_pattern_strategy(self, table_id, params):
         # 策略：责任人可能来自继承，先物化成当前分组组合的记录再挂策略
         remark_obj = ClusteringRemark.materialize_inherited_remark(
             bk_biz_id=self.clustering_config.bk_biz_id,
@@ -674,6 +679,7 @@ class ClusteringMonitorHandler:
             groups=params["groups"],
             group_fields=self.clustering_config.group_fields or [],
             allow_inherit=is_remark_group_inherit_allowed(self.conf, self.clustering_config.bk_biz_id),
+            remark_created_after=LogClusteringOperation.reaccess_cutoff(self.index_set_id) if self.is_quix else None,
         )
 
         if not remark_obj:

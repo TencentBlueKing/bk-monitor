@@ -32,8 +32,14 @@ API_FIELD_FORMATED_MAPPINGS = {
 }
 
 
+class PreserveFieldNames(dict):
+    """键来自用户数据，不能按历史 API 字段别名转换。"""
+
+
 class ApiRenderer(MonitorJSONRenderer):
     def format_field(self, result, level=0):
+        if isinstance(result, PreserveFieldNames):
+            return result
         if level != 0:
             if isinstance(result, list | tuple):
                 result = [self.format_field(i, level - 1) for i in result]

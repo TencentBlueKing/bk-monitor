@@ -202,6 +202,9 @@ def test_log_clustering_remark_mcp_contract():
         assert operation["operationId"] == name
         assert name in search["description"]
         assert "search_log_clustering_pattern" in operation["description"]
+        if action == "set":
+            assert "不要自动重试" in operation["description"]
+            assert "Do not retry automatically" in operation["description"]
         resource = operation["x-bk-apigateway-resource"]
         assert resource["backend"]["method"] == "post"
         assert resource["backend"]["path"] == f"/api/v4/log_search/{name}/"
