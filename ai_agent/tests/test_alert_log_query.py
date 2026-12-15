@@ -1,6 +1,7 @@
 """APM 日志追问只读校验，所有场景使用合成数据。"""
 
 from pathlib import Path
+from types import SimpleNamespace
 import json
 from unittest.mock import Mock
 
@@ -175,6 +176,79 @@ def test_compact_trace_match_distinguishes_valid_logs_from_sample_size(matched):
 
 
 @pytest.mark.parametrize(
+    "delay,with_metric,expected_reads,first_evidence",
+    [
+        (4, False, [], None),
+        (3.75, False, ["get_alert_info"], None),
+        (3, False, _READS, 4),
+        (0, False, [*_READS, "get_alert_traces"], 1),
+        (0, True, ["get_alert_info", "alert_graph_query", *_READS[1:], "get_alert_traces"], 0.5),
+    ],
+)
+def test_first_event_delay_counts_towards_log_budget(
+    monkeypatch, settings, delay, with_metric, expected_reads, first_evidence
+):
+    settings.USE_TZ = True
+    settings.BK_IAM_SYSTEM_ID = "sample"
+    settings.BASE_DIR = str(Path(__file__).resolve().parents[2] / "bkmonitor")
+    clock = Mock()
+    clock.monotonic.return_value = 0
+    monkeypatch.setattr(direct_diagnosis, "time", clock)
+    alert = {**_trend_alert(), **_alert()} if with_metric else _alert()
+    summary = {key: alert[key] for key in ("status", "begin_time", "end_time")}
+    summary.update(alert_id="42", timeline="告警 42 已恢复。")
+
+    async def publish(**kwargs):
+        return json.dumps({"error": "analysis_task_missing", "alert_summary": summary})
+
+    data = {
+        "get_alert_info": alert,
+        "alert_graph_query": {"series": [{"datapoints": [[9, 1700000040]]}]},
+        "get_alert_log_relations": [_index()],
+        "get_index_set_fields": _fields(),
+        "search_logs": {"list": [_row()], "total": 1, "done": True},
+        "get_alert_traces": _traces(),
+    }
+    store, reads = {}, []
+
+    def execute(tool_name, tool_args, **kwargs):
+        reads.append(tool_name)
+        clock.monotonic.return_value += 0.25
+        store[tool_name] = {"tool_name": tool_name, "arguments": tool_args, "bk_biz_id": 7, "data": data[tool_name]}
+        return {"status": "success", "result_ref": tool_name}
+
+    observations = Mock(return_value=[SimpleNamespace(name="execute_tool", handler=execute)])
+    attrs = {}
+    span = Mock(set_attribute=Mock(side_effect=attrs.__setitem__), is_recording=Mock(return_value=False))
+    events = direct_diagnosis.diagnosis_events(
+        SimpleNamespace(name="publish_alert_diagnosis", handler=publish),
+        {"alert_id": "42", "components": ["report"]},
+        "分析告警 42",
+        span,
+        observations=observations,
+        collector=SimpleNamespace(bk_biz_id=7, evidence_store=store),
+    )
+    assert next(events)["tool_call"]["phase"] == "start"
+    clock.monotonic.return_value += delay
+    done = list(events)[-1]
+    assert done["event"] == "done" and summary["timeline"] in done["content"]
+    assert reads == expected_reads
+    if not expected_reads:
+        observations.assert_not_called()
+    else:
+        observations.assert_called_once_with(deadline=4 if delay else 2)
+    if first_evidence is None:
+        assert attrs["bk.alert_analysis.supplement"] == "timeout"
+        assert attrs["bk.alert_analysis.answer_kind"] == "timeline_only"
+        assert "bk.alert_analysis.first_evidence_seconds" not in attrs
+    else:
+        assert attrs["bk.alert_analysis.first_evidence_seconds"] == first_evidence
+        if "get_alert_traces" not in reads:
+            assert attrs["bk.alert_analysis.answer_kind"] == "logs"
+            assert "暂未核实与 Trace 的关联" in done["content"]
+
+
+@pytest.mark.parametrize(
     "case,expected_reads,expected_outcome",
     [
         ("match", [*_READS, "get_alert_traces"], "log_trace"),
@@ -253,7 +327,12 @@ def test_first_answer_supplements(monkeypatch, settings, case, expected_reads, e
     )
     summary = {key: _alert()[key] for key in ("status", "begin_time", "end_time")}
     events = direct_diagnosis._supplement(
-        {**summary, "alert_id": "42"}, collector, tools, deadline=deadline, include_logs=case != "disabled"
+        {**summary, "alert_id": "42"},
+        collector,
+        tools,
+        direct_diagnosis._EvidenceTiming(clock.monotonic(), clock.monotonic()),
+        deadline=deadline,
+        include_logs=case != "disabled",
     )
     calls = []
     with pytest.raises(StopIteration) as done:

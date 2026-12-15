@@ -1,5 +1,6 @@
 """只对完整匹配的诊断请求直接执行已挂载的只读工具，其他请求保留模型推理。"""
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
 import logging
@@ -16,6 +17,7 @@ from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_
 from ai_agent.services.alert_metric_query import graph_unit, threshold_alert_id, threshold_comparison, trend_alert_id
 from ai_agent.services.alert_questions import alert_question_key, suggestion_question
 from ai_agent.services.alert_timeline import alert_status, alert_timeline, timeline_alert_id
+from ai_agent.services.direct_trace import direct_tool_span
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, GENERATIVE_UI_PUBLICATION_MARKER
 
 logger = logging.getLogger("ai_whale")
@@ -217,13 +219,24 @@ def _record_messages(span, question, answer):
         logger.warning("Direct diagnosis telemetry unavailable (%s)", type(error).__name__)
 
 
+@dataclass
+class _EvidenceTiming:
+    """从首答开始计时，取首份有效报告、指标或日志的返回时间，排除结束事件的消费耗时。"""
+
+    started: float
+    ready_at: float
+
+
 def diagnosis_events(tool, arguments, question, span, *, observations=None, collector=None):
+    started = time.monotonic()
     call = SimpleNamespace(id=uuid4().hex, name=tool.name, arguments=arguments)
     yield {"event": "think", "tool_call": public_tool_call(call, "start")}
-    started = time.monotonic()
-    call.result = async_to_sync(tool.handler)(**arguments)
-    call.elapsed_ms = round((time.monotonic() - started) * 1000)
-    receipt = json.loads(call.result)
+    with direct_tool_span(tool, call, arguments):
+        tool_started = time.monotonic()
+        raw = async_to_sync(tool.handler)(**arguments)
+        timing = _EvidenceTiming(started, time.monotonic())
+        call.elapsed_ms = round((timing.ready_at - tool_started) * 1000)
+        call.result = receipt = json.loads(raw)
     # A failed multi-card write may have staged only part of the report. Never commit that turn.
     if receipt.get("error") in {"storage_error", "validation_error"}:
         raise RuntimeError("告警分析卡片登记失败")
@@ -251,13 +264,14 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
     if fallback:
         facts, queries, outcome = "", [], "not_attempted"
         if observations and receipt["error"] in {"analysis_task_missing", "no_precomputed_analysis", "running"}:
-            # 详情、原图和日志关联共用一个截止时间，不为单个查询续期。
-            deadline = min(started + _FIRST_ANSWER_SECONDS, time.monotonic() + _SUPPLEMENT_SECONDS)
+            # 详情、原图、日志和 Trace 共用截止时间，首个事件的消费耗时也计入首答预算。
+            deadline = min(timing.started + _FIRST_ANSWER_SECONDS, time.monotonic() + _SUPPLEMENT_SECONDS)
             if time.monotonic() < deadline:
                 facts, queries, outcome = yield from _supplement(
                     summary,
                     collector,
                     observations(deadline=deadline),
+                    timing,
                     deadline=deadline,
                     include_logs=receipt["error"] in {"analysis_task_missing", "no_precomputed_analysis"},
                 )
@@ -303,7 +317,7 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
     if span is not None and component == "report":
         span.set_attribute("bk.alert_analysis.answer_kind", kind)
         if kind in {"report", "incident_context"} or kind in _SUPPLEMENT_KIND.values():
-            span.set_attribute("bk.alert_analysis.first_evidence_seconds", time.monotonic() - started)
+            span.set_attribute("bk.alert_analysis.first_evidence_seconds", timing.ready_at - timing.started)
     yield from _finish(question, answer, span, failed, alert_queries=queries)
 
 
@@ -318,23 +332,27 @@ def _finish(question, answer, span, failed=False, *, alert_queries=None):
     yield done
 
 
-def _read(execute, query):
+def _read(execute, query, *, timing=None):
     call = SimpleNamespace(
         id=uuid4().hex,
         name="execute_tool",
         arguments={k: query[k] for k in ("tool_name", "time_range") if k in query},
     )
     yield {"event": "think", "tool_call": public_tool_call(call, "start")}
-    started = time.monotonic()
-    result = execute.handler(**query)
-    call.elapsed_ms = round((time.monotonic() - started) * 1000)
+    with direct_tool_span(execute, call, query["tool_args"]):
+        started = time.monotonic()
+        call.result = result = execute.handler(**query)
+        finished = time.monotonic()
+        call.elapsed_ms = round((finished - started) * 1000)
+        if timing is not None:
+            timing.ready_at = finished
     # 工具历史仅保存查询状态，不写入原始点列、表达式和维度值。
     call.result = {k: result[k] for k in ("status", "result_ref", "error", "isError") if k in result}
     yield {"event": "think", "tool_call": public_tool_call(call, "end")}
     return result
 
 
-def _supplement(summary, collector, tools, *, deadline, include_logs):
+def _supplement(summary, collector, tools, timing, *, deadline, include_logs):
     """同一份授权详情决定可查询的指标、日志及追问。任何补查都不能覆盖已验证的事实。"""
     execute = next((tool for tool in tools if tool.name == "execute_tool"), None)
     if not execute:
@@ -363,13 +381,14 @@ def _supplement(summary, collector, tools, *, deadline, include_logs):
         queries.append("logs")
     if time.monotonic() >= deadline:
         return "", queries, "timeout"
-    metric = yield from _supplement_metric(collector, execute, alert_id, alert, instance, queries)
+    metric = yield from _supplement_metric(collector, execute, alert_id, alert, instance, queries, timing)
     facts, queries, outcome = metric
     if not include_logs or not scope or outcome not in {"verified", "unsupported", "empty", "ambiguous"}:
         return metric
     plan = {"execute": execute, "store": collector.evidence_store, "scope": scope, "deadline": deadline}
     try:
-        _, logs = yield from _read_log_samples(plan, trace_only=True)
+        # 只有原图未给出有效指标时，日志才可能是首份证据。Trace 核对不改写取证时间。
+        _, logs = yield from _read_log_samples(plan, trace_only=True, timing=None if outcome == "verified" else timing)
     except LogScopeError:
         return metric
     if not logs.size:
@@ -392,14 +411,14 @@ def _supplement(summary, collector, tools, *, deadline, include_logs):
     return "\n\n".join(filter(None, (facts, note))), queries, kind
 
 
-def _supplement_metric(collector, execute, alert_id, alert, instance, queries):
+def _supplement_metric(collector, execute, alert_id, alert, instance, queries, timing):
     from ai_agent.services.alert_metric_query import alert_metric_query
 
     biz = collector.bk_biz_id
     args = {"id": alert_id}
     if not instance and not alert_metric_query(alert, alert_id=alert_id, bk_biz_id=biz):
         return "", queries, "unsupported"
-    result = yield from _read(execute, {"tool_name": "alert_graph_query", "tool_args": args})
+    result = yield from _read(execute, {"tool_name": "alert_graph_query", "tool_args": args}, timing=timing)
     data = _verified_data(result, collector, "alert_graph_query", args)
     if not data:
         return _supplement_failure(result)
@@ -501,10 +520,11 @@ def _publish(publish, ref, title):
     args = {"result_ref": ref, "title": title}
     call = SimpleNamespace(id=uuid4().hex, name=publish.name, arguments=args)
     yield {"event": "think", "tool_call": public_tool_call(call, "start")}
-    started = time.monotonic()
-    call.result = async_to_sync(publish.handler)(**args)
-    call.elapsed_ms = round((time.monotonic() - started) * 1000)
-    receipt = json.loads(call.result)
+    with direct_tool_span(publish, call, args):
+        started = time.monotonic()
+        raw = async_to_sync(publish.handler)(**args)
+        call.elapsed_ms = round((time.monotonic() - started) * 1000)
+        call.result = receipt = json.loads(raw)
     yield {"event": "think", "tool_call": public_tool_call(call, "end")}
     return receipt.get(GENERATIVE_UI_PUBLICATION_MARKER)
 
@@ -559,7 +579,7 @@ def prepare_logs(alert_id, tools, collector):
     return {**plan, "scope": scope} if scope else None
 
 
-def _log_read(plan, query):
+def _log_read(plan, query, *, timing=None):
     if "deadline" in plan:
         from ai_agent.services.observability_tools import get_tool_registry, is_readonly_observability_tool
 
@@ -572,7 +592,7 @@ def _log_read(plan, query):
             raise LogScopeError("当前目录未启用关联查询。") from None
         if not is_readonly_observability_tool(tool):
             raise LogScopeError("关联查询只允许使用只读工具。")
-    result = yield from _read(plan["execute"], query)
+    result = yield from _read(plan["execute"], query, timing=timing)
     if result.get("isError"):
         if query["tool_name"] == "get_alert_traces":
             if result.get("error") == "permission_denied":
@@ -605,14 +625,14 @@ def _log_read(plan, query):
     return entry
 
 
-def _read_log_samples(plan, *, trace_only):
+def _read_log_samples(plan, *, trace_only, timing=None):
     scope = plan["scope"]
     relations = yield from _log_read(
         plan, {"tool_name": "get_alert_log_relations", "tool_args": {"alert_id": scope.alert_id}}
     )
     index_id = scope.index_id(relations["data"])
     fields = yield from _log_read(plan, {"tool_name": "get_index_set_fields", "tool_args": {"index_set_id": index_id}})
-    entry = yield from _log_read(plan, scope.query(index_id, fields["data"], trace_only=trace_only))
+    entry = yield from _log_read(plan, scope.query(index_id, fields["data"], trace_only=trace_only), timing=timing)
     return entry, scope.summarize(entry["data"], trace_only=trace_only)
 
 

@@ -134,9 +134,18 @@ monitor:
 | `AI_AGENT_OTEL_ENABLED` | `false`；启用时复用监控已经初始化的 TracerProvider 与 exporter |
 | `AI_AGENT_OTEL_CAPTURE_CONTENT` | `false`，正文采集总开关 |
 | `BKAI_OTEL_HERMES_CAPTURE_MESSAGES` | 可单独设为 `true`，在 Agent 和模型 Span 记录 `gen_ai.input.messages`、`gen_ai.output.messages`。模型输入可能包含历史对话和工具返回的上下文 |
+| `BKAI_OTEL_HERMES_CAPTURE_SYSTEM_INSTRUCTIONS` | 单独控制模型请求的独立系统指令。随消息发送的 system 角色仍由消息采集控制，APM 详情会提取、去重 |
+| `BKAI_OTEL_HERMES_CAPTURE_TOOL_DEFINITIONS` | 采集工具名称、描述和参数 Schema。模型请求记录提供给模型的工具列表，直达查询仅记录本次执行且有定义的工具 |
+| `BKAI_OTEL_HERMES_CAPTURE_TOOL_CONTENT` | 模型工具参数和返回值可能包含业务数据。直达工具仅保留参数结构、请求的面板类型和结果摘要 |
 | `BKAI_OTEL_HERMES_MAX_CONTENT_LENGTH` | 消息内容长度上限，可设为 `8192`。SDK 会脱敏并对超长内容生成截断摘要 |
 
 只排查输入输出时，保持总开关关闭，单独启用消息采集。配置对生效后产生的新 Trace 有效。
+
+### 如何核对告警分析的执行线
+
+- 固定问法直接查报告时，`invoke_agent` 下有 `execute_tool publish_alert_diagnosis`。缺报告且允许补查时，按实际执行情况追加告警详情和原图查询。通过 `gen_ai.tool.call.id` 可核对 AG-UI 事件。此路径没有模型请求、系统提示词或 Token 用量。
+- 普通对话由 Hermes 上报 `chat` 和 `execute_tool`。在模型节点查看实际模型、服务端返回的用量及按策略采集的输入和工具列表。统计只累计模型节点，不重复计算 Agent 汇总值。
+- `bk.turn.route`、`bk.alert_analysis.answer_kind` 和 `bk.alert_analysis.supplement` 分别说明取数路径、首答依据和补查结果。工具的 `error.type` 标识失败类型。即使降级回答成功，也能区分上游故障和缺少报告。
 
 不在适配层新建第二个 Provider 或复制其他应用的上报 Token。Trace 沿用宿主 HTTP/Celery 上下文，SDK 与观测插件产生 Agent、模型和工具 Span；会话内容仍通过原有平台接口保存。
 
