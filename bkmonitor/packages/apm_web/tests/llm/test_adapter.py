@@ -172,6 +172,29 @@ class AdapterTests(TestCase):
         self.assertNotIn("gen_ai.usage.output_tokens", attributes)
         self.assertNotIn("vendor.debug", attributes)
 
+    def test_default_adapter_flattens_only_nested_function_definitions(self) -> None:
+        key = "gen_ai.tool.definitions"
+        function = {"name": "add", "description": "Sum", "parameters": {"type": "object"}}
+        definitions = [
+            {"type": "function", "function": function},
+            {"type": "function", "name": "flat", "function": function},
+            {"type": "custom", "function": function},
+            {"type": "function", "function": {"name": ""}},
+            {"truncated": True},
+            None,
+        ]
+        serialized = json.dumps(definitions)
+        for value in (definitions, serialized):
+            with self.subTest(encoded=isinstance(value, str)):
+                span = agentlens_span()
+                span["attributes"] = {"gen_ai.operation.name": "chat", key: value}
+
+                attributes = adapt_spans([span], "default")[0]["attributes"]
+
+                self.assertEqual(attributes[key], [{"type": "function", **function}, *definitions[1:]])
+                self.assertEqual(json.dumps(definitions), serialized)
+                self.assertEqual(span["attributes"][key], value)
+
     def test_default_adapter_extracts_system_instructions_without_duplicates(self) -> None:
         span = agentlens_span()
         span["attributes"] = {

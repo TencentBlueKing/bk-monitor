@@ -204,6 +204,7 @@ def build_telemetry(agent_config, agent_code, username):
         enabled=enabled,
         agent_id=agent_code,
         agent_name=str(getattr(agent_config, "agent_name", "") or agent_code),
+        agent_description="监控智能助手，结合会话上下文和已授权的工具回答问题。",
         agent_version=str(getattr(settings, "VERSION", "") or ""),
         provider_name=resolve_hermes_provider_name(),
         user_id=username,
@@ -333,10 +334,12 @@ class HermesChatExecutor:
             if span_context.is_valid and span_context.trace_flags.sampled:
                 self.agui_history.set_agent_trace_id(f"{span_context.trace_id:032x}")
             if direct:
-                span.set_attribute("gen_ai.operation.name", "invoke_agent")
-                span.set_attribute("gen_ai.agent.name", self.agent_code)
-                span.set_attribute("bk.turn.route", "direct_diagnosis")
-            yield span
+                from ai_agent.services.direct_trace import direct_turn
+
+                with direct_turn(span, self.agent_code, self.session_code):
+                    yield span
+            else:
+                yield span
 
     def _stream(self, agent, prompt, history, message, turn_span=None):
         from ai_agent.services.agui import public_tool_call

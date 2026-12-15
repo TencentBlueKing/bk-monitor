@@ -5,6 +5,7 @@ from rest_framework.exceptions import APIException, ValidationError
 
 from core.errors import Error
 from core.errors.api import BKAPIError
+from kernel_api.metric_collector_errors import CONFIGMAP_WRITE_ERRORS
 
 MAX_MESSAGE_LENGTH = 1024
 VALIDATION_MESSAGE = "MCP request validation failed"
@@ -61,6 +62,8 @@ def _platform_error(exc, refs):
     ):
         if isinstance(source, dict):
             data.update({key: source[key] for key in keys if key in source})
+    if isinstance(exc, CONFIGMAP_WRITE_ERRORS):
+        data.update(exc.data, error_type=exc.public_error_type)
     message = str(exc.message)
     if isinstance(exc, BKAPIError):
         # 上游接口错误只保留“系统 + 上游消息”，去掉消息模板中的内部请求 URL。

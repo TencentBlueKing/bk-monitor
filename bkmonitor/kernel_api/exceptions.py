@@ -15,6 +15,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from bkmonitor.utils.common_utils import failed
+from kernel_api.metric_collector_errors import CONFIGMAP_WRITE_ERRORS
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,8 @@ def api_exception_handler(exc, context):
     if isinstance(exc, RecordingRulePreviewError):
         # 只透传本地预解析构造的错误条目，不放开其他异常的上游原始 data。
         json_data["data"] = {"errors": exc.data["errors"]}
+    if isinstance(exc, CONFIGMAP_WRITE_ERRORS):
+        json_data["data"] = exc.data
 
     json_data["code"] = code
     json_data.pop("msg", None)

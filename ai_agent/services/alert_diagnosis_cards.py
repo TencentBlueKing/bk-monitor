@@ -1302,8 +1302,7 @@ def load_and_project_alert_diagnosis(
     mock_enabled = bool(getattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False))
 
     try:
-        from opentelemetry import trace
-
+        from ai_agent.services.direct_trace import alert_timing_span
         from bkmonitor.documents import AlertDocument
     except Exception as error:
         logger.warning("Alert diagnosis dependencies unavailable: %s", type(error).__name__)
@@ -1336,7 +1335,7 @@ def load_and_project_alert_diagnosis(
             logger.warning("Alert document lookup failed: %s", type(error).__name__)
             return {"status": "alert_lookup_failed", "hint": "暂时无法读取告警详情，请稍后重试。"}
         finally:
-            trace.get_current_span().set_attribute("bk.alert_analysis.document_seconds", time.monotonic() - started)
+            alert_timing_span().set_attribute("bk.alert_analysis.document_seconds", time.monotonic() - started)
     if not alert_doc:
         if mock_enabled:
             standalone = _fetch_standalone_alert_analysis(
