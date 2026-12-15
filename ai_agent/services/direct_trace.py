@@ -10,6 +10,7 @@ from opentelemetry import trace
 logger = logging.getLogger("ai_whale")
 _turn = ContextVar("direct_turn", default=None)
 _PENDING = {"analysis_task_missing", "no_precomputed_analysis", "running"}
+_EXECUTION_FAILED = "tool_execution_failed"
 _ERRORS = {
     "permission_denied",
     "authorization_unavailable",
@@ -17,6 +18,8 @@ _ERRORS = {
     "alert_analysis_timeout",
     "alert_analysis_upstream_error",
     "alert_analysis_failed",
+    "alert_analysis_subject_mismatch",
+    "unexpected_mock_result",
     "alert_lookup_failed",
     "storage_error",
     "validation_error",
@@ -107,7 +110,8 @@ def direct_tool_span(tool, call, arguments):
         try:
             yield
         except Exception:
-            span.set_attribute("error.type", "tool_execution_failed")
+            span.set_attribute("error.type", _EXECUTION_FAILED)
+            span.set_attribute("bk.observability.outcome", _EXECUTION_FAILED)
             span.set_status(trace.StatusCode.ERROR)
             raise
         if not span.is_recording():
@@ -117,7 +121,7 @@ def direct_tool_span(tool, call, arguments):
         if isinstance(error, str) and error in _PENDING:
             status = error
         elif error or receipt.get("isError"):
-            status = error if isinstance(error, str) and error in _ERRORS else "tool_execution_failed"
+            status = error if isinstance(error, str) and error in _ERRORS else _EXECUTION_FAILED
             span.set_attribute("error.type", status)
             span.set_status(trace.StatusCode.ERROR)
         elif receipt.get("host_truncation") or receipt.get("status") == "partial_result":

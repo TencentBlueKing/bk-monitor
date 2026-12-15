@@ -330,6 +330,29 @@ def test_direct_tool_preserves_partial_result(spans, executor, result):
     assert execution.attributes["bk.observability.outcome"] == "partial_result"
 
 
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        ("alert_analysis_subject_mismatch", "alert_analysis_subject_mismatch"),
+        ("unexpected_mock_result", "unexpected_mock_result"),
+        ("private-upstream-error", "tool_execution_failed"),
+    ],
+)
+def test_direct_diagnosis_reports_only_known_error_codes(spans, executor, error, expected):
+    async def publish(**kwargs):
+        return json.dumps({"isError": True, "error": error, "message": "private-detail"})
+
+    tool = SimpleNamespace(name="publish_alert_diagnosis", handler=publish)
+    with executor._turn_span(direct=True) as span:
+        args = {"alert_id": "42", "components": ["report"]}
+        events = list(direct_diagnosis.diagnosis_events(tool, args, "分析告警 42", span))
+    execution, root = spans.get_finished_spans()
+    assert not events[-1]["direct_answer"]
+    assert execution.status.status_code == trace.StatusCode.ERROR
+    assert execution.attributes["error.type"] == execution.attributes["bk.observability.outcome"] == expected
+    assert all("private-" not in s.to_json() for s in (execution, root))
+
+
 def test_failed_direct_tool_does_not_export_exception_or_leak_context(spans, executor):
     tool = SimpleNamespace(name="execute_tool", handler=Mock(side_effect=RuntimeError("private-error")))
     query = {"tool_name": "get_alert_info", "tool_args": {"id": "42"}}
@@ -338,6 +361,7 @@ def test_failed_direct_tool_does_not_export_exception_or_leak_context(spans, exe
     execution, root = spans.get_finished_spans()
     assert execution.status.status_code == root.status.status_code == trace.StatusCode.ERROR
     assert execution.attributes["error.type"] == "tool_execution_failed"
+    assert execution.attributes["bk.observability.outcome"] == "tool_execution_failed"
     assert not execution.events and not root.events
     assert all("private-error" not in s.to_json() for s in (execution, root))
     tool.handler.side_effect = None
