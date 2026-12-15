@@ -12,7 +12,8 @@ from bkmonitor.iam import ActionEnum, Permission
 from bkmonitor.utils.request import get_request
 from bkmonitor.utils.time_tools import utc2biz_str
 from constants.cmdb import TargetNodeType, TargetObjectType
-from core.errors.collecting import CollectConfigParamsError
+from core.errors.collecting import CollectConfigDeployError, CollectConfigParamsError
+from kernel_api.metric_collector_errors import ConfigMapDeploymentError, ConfigMapValidationError
 from kernel_api.resource.mcp_response import MCPResource, check_json_size, get_max_response_bytes
 from kernel_api.unified_mcp.permissions import _principal
 from monitor_web.collecting.resources.backend import (
@@ -204,32 +205,21 @@ def _validate_qcloud_target_fields(data: dict[str, Any]) -> None:
         raise serializers.ValidationError(errors)
 
 
-def _mcp_credential_error_message(exc: CollectConfigParamsError) -> str | None:
-    data = exc.data
-    if not isinstance(data, dict):
-        return None
-    errors = data.get("errors") or next(
-        (row.get("errors") for row in data.get("files") or [] if isinstance(row, dict) and row.get("errors")),
-        [],
-    )
-    if not isinstance(errors, list) or not errors or not isinstance(errors[0], dict):
-        return None
-    error = errors[0]
-    code, path, message = error.get("code"), error.get("path"), error.get("message")
-    if code != "CREDENTIAL_IN_CONFIGMAP" or not isinstance(message, str) or not message:
-        return None
-    return f"{code} ({path}): {message}"
-
-
-def _save_collect_config(save_resource: Any, payload: dict[str, Any]) -> Any:
+def _save_collect_config(save_resource: Any, payload: dict[str, Any], *, qcloud_configmap: bool) -> Any:
+    if not qcloud_configmap:
+        return save_resource.request(**payload)
     try:
         return save_resource.request(**payload)
     except CollectConfigParamsError as exc:
-        # 仅 MCP 入口补充凭据修正引导，保持共享校验与 Web 返回文案不变。
-        msg = _mcp_credential_error_message(exc)
-        if msg is None:
+        error = ConfigMapValidationError.from_error(exc)
+        if error is None:
             raise
-        raise CollectConfigParamsError(msg=msg, data=exc.data, extra=getattr(exc, "extra", None)) from None
+        raise error from None
+    except CollectConfigDeployError as exc:
+        error = ConfigMapDeploymentError.from_error(exc)
+        if error is None:
+            raise
+        raise error from None
 
 
 def _validate_qcloud_configmaps_size(configmaps: Any) -> None:
@@ -700,6 +690,7 @@ class CreateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
                 expected_bk_biz_id=expected_bk_biz_id,
             ),
             payload,
+            qcloud_configmap=expected_bk_biz_id is not None,
         )
 
 
@@ -738,18 +729,19 @@ class UpdateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
         if existing.plugin_id != validated_request_data["plugin_id"]:
             raise serializers.ValidationError({"plugin_id": "更新已有采集配置时不允许变更 plugin_id"})
         plugin_params = (validated_request_data.get("params") or {}).get("plugin") or {}
-        if (
+        qcloud_configmap = (
             existing.collect_type == CollectConfigMeta.CollectType.K8S
             and is_qcloud_plugin(existing.plugin_id, existing.bk_biz_id)
             and isinstance(plugin_params, dict)
             and plugin_params.get("config_mode") == "configmap"
-        ):
+        )
+        if qcloud_configmap:
             _validate_qcloud_target_fields(validated_request_data)
             _validate_qcloud_configmap_params(validated_request_data["params"])
             _validate_qcloud_configmaps_size(plugin_params.get("configmaps"))
         payload = dict(validated_request_data)
         payload.pop("confirm", None)
-        return _save_collect_config(SaveCollectConfigResource(), payload)
+        return _save_collect_config(SaveCollectConfigResource(), payload, qcloud_configmap=qcloud_configmap)
 
 
 class ToggleMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):

@@ -364,7 +364,7 @@ paths:
   /mcp/create_metric_collector/:
     post:
       operationId: create_metric_collector
-      description: 'Create and immediately deploy a metric collection configuration using an existing plugin; requires confirm=true. Read plugin config_json with get_metric_collector_plugin first. Does not support Log or SNMP_Trap. Never put access_key/secret_key inside the ConfigMap YAML — the backend rejects it. Pass them in params.plugin. 新建指标采集配置并立即下发（需 confirm=true），请先通过 get_metric_collector_plugin 获取插件参数模板。凭据不要写进 ConfigMap YAML（会被拒绝），请通过 params.plugin 传入。'
+      description: 'Create and immediately deploy a metric collection configuration using an existing plugin; requires confirm=true. Read plugin config_json with get_metric_collector_plugin first. Does not support Log or SNMP_Trap. For Tencent Cloud ConfigMap, use the local credential injection described in params; never request credentials in chat. 新建指标采集配置并立即下发（需 confirm=true），请先通过 get_metric_collector_plugin 获取插件参数模板。腾讯云 ConfigMap 凭据按 params 的说明在客户端本地注入，禁止在会话中索要密钥。'
       tags:
       - metric_collector_mcp
       requestBody:
@@ -436,7 +436,18 @@ paths:
                 params:
                   type: object
                   additionalProperties: true
-                  description: 'Collector and plugin parameters matching get_metric_collector_plugin config_json. For Tencent Cloud ConfigMap collection: {collector: {period, timeout}, plugin: {config_mode: "configmap", access_key, secret_key, configmaps: [{uid, filename, content}]}}; config_mode="configmap" is required for base ID or first-time create, collector.period and collector.timeout are required positive integers in seconds and must satisfy effective exporter time budget < timeout <= period; uid must be UUID, filename must end with .yaml/.yml (<=1 MiB per file, readback of the complete collector detail must fit the current MCP_MAX_RESPONSE_BYTES limit, 5 MiB by default; an oversized configmap file list is rejected at the create entry). Put plaintext access_key/secret_key in params.plugin (not in YAML; detail returns booleans indicating stored credentials, not toggles). Keep credential.region in ConfigMap YAML and remove/empty only credential.access_key, credential.secret_key, and credential.token (token is not supported). 采集参数（含 collector 与 plugin 块）。腾讯云 ConfigMap 结构为 {collector:{period,timeout}, plugin:{config_mode:"configmap", access_key, secret_key, configmaps:[{uid,filename,content}]}}：基座 ID/首次创建必填 config_mode="configmap"，collector.period 和 collector.timeout 均必填，单位为秒，须为正整数，并满足 exporter 实际预算 < timeout ≤ period；uid 须为 UUID，文件须为 .yaml/.yml（单文件 <=1 MiB，回读完整采集详情时须满足当前 MCP 响应上限，默认为 5 MiB，文件列表本身超过上限会在创建入口被拒绝）；新建须在 params.plugin 传明文 access_key/secret_key（详情返回布尔值表示平台已存凭据而非开关）；YAML 中必须保留 credential.region，仅移除或留空 credential.access_key/secret_key/token（不支持 token）。'
+                  description: >-
+                    Collector and plugin parameters matching get_metric_collector_plugin config_json.
+                    For Tencent Cloud ConfigMap collection: {collector: {period, timeout}, plugin: {config_mode: "configmap", access_key, secret_key, configmaps: [{uid, filename, content}]}}.
+                    config_mode="configmap" is required for base ID or first-time create. collector.period and collector.timeout are required positive integers in seconds and must satisfy effective exporter time budget < timeout <= period.
+                    uid must be UUID and filename must end with .yaml/.yml (<=1 MiB per file). Readback of the complete collector detail must fit the current MCP_MAX_RESPONSE_BYTES limit, 5 MiB by default. An oversized configmap file list is rejected at the create entry.
+                    Set TENCENTCLOUD_SECRET_ID and TENCENTCLOUD_SECRET_KEY locally. Use a local script or a client with secure secret injection to read their values into params.plugin.access_key and params.plugin.secret_key, respectively. The API requires the actual values. Do not send variable names or references, or paste or echo secrets in chat.
+                    Detail returns booleans indicating stored credentials. Keep credential.region in ConfigMap YAML and remove or empty credential.access_key, credential.secret_key and credential.token (token is unsupported).
+                    采集参数（含 collector 与 plugin 块）。腾讯云 ConfigMap 结构为 {collector:{period,timeout}, plugin:{config_mode:"configmap", access_key, secret_key, configmaps:[{uid,filename,content}]}}。
+                    基座 ID 或首次创建必填 config_mode="configmap"。collector.period 和 collector.timeout 均必填，单位为秒，须为正整数，并满足 exporter 实际预算 < timeout ≤ period。
+                    uid 须为 UUID，文件须为 .yaml/.yml（单文件 <=1 MiB）。回读完整采集详情时须满足当前 MCP 响应上限，默认为 5 MiB。文件列表本身超过上限会在创建入口被拒绝。
+                    请在本地设置 TENCENTCLOUD_SECRET_ID 和 TENCENTCLOUD_SECRET_KEY，由本地脚本或支持安全注入的客户端读取实际值，分别填入请求的 params.plugin.access_key 和 params.plugin.secret_key。禁止提交变量名或变量引用，也不要在会话中粘贴或回显密钥。
+                    详情返回布尔值表示是否已存凭据。YAML 中必须保留 credential.region，移除或留空 credential.access_key、credential.secret_key 和 credential.token（不支持 token）。
                 label:
                   type: string
                   maxLength: 64
@@ -479,7 +490,7 @@ paths:
   /mcp/update_metric_collector/:
     post:
       operationId: update_metric_collector
-      description: 'Update an existing metric collection configuration and deploy changes; requires confirm=true. Read current configuration via get_metric_collector first. Cannot change collect_type or plugin_id. Never put access_key/secret_key inside the ConfigMap YAML — the backend rejects it. Pass them in params.plugin (or true to reuse stored credentials). 修改已有指标采集配置并下发变更（需 confirm=true），不可更改采集方式或插件 ID。凭据不要写进 ConfigMap YAML（会被拒绝），请通过 params.plugin 传入（或传 true 复用已存凭据）。'
+      description: 'Update an existing metric collection configuration and deploy changes; requires confirm=true. Read current configuration via get_metric_collector first. Cannot change collect_type or plugin_id. For Tencent Cloud ConfigMap, prefer reusing stored credentials as described in params. 修改已有指标采集配置并下发变更（需 confirm=true），不可更改采集方式或插件 ID。腾讯云 ConfigMap 优先按 params 的说明复用已存凭据。'
       tags:
       - metric_collector_mcp
       requestBody:
@@ -556,7 +567,17 @@ paths:
                 params:
                   type: object
                   additionalProperties: true
-                  description: 'Full collector and plugin params object. For Tencent Cloud ConfigMap collection: collector.period and collector.timeout are required positive integers in seconds and must satisfy effective exporter time budget < timeout <= period; pass access_key/secret_key as true (or omit) to reuse encrypted stored credentials, or pass new plaintext strings; keep credential.region in ConfigMap YAML and remove/empty only credential.access_key/secret_key/token (token not supported); readback of the complete collector detail must fit the current MCP_MAX_RESPONSE_BYTES limit, 5 MiB by default; an oversized configmap file list is rejected at the update entry. 完整采集参数对象。腾讯云 ConfigMap 采集：collector.period 和 collector.timeout 均必填，单位为秒，须为正整数，并满足 exporter 实际预算 < timeout ≤ period；access_key/secret_key 传 true 复用已加密存储凭据（详情返回布尔值仅表示已存凭据）；YAML 必须保留 credential.region，仅移除/留空 access_key/secret_key/token（不支持 token）；回读完整采集详情时须满足当前 MCP 响应上限，默认为 5 MiB；文件列表本身超过上限会在更新入口被拒绝。'
+                  description: >-
+                    Full collector and plugin params object. For Tencent Cloud ConfigMap collection, collector.period and collector.timeout are required positive integers in seconds and must satisfy effective exporter time budget < timeout <= period.
+                    Prefer reusing encrypted stored credentials by omitting params.plugin.access_key and params.plugin.secret_key or setting them to true. Detail returns booleans indicating stored credentials.
+                    To replace credentials, set TENCENTCLOUD_SECRET_ID and TENCENTCLOUD_SECRET_KEY locally. Use a local script or a client with secure secret injection to read their values into params.plugin.access_key and params.plugin.secret_key, respectively. The API requires the actual values. Do not send variable names or references, or paste or echo secrets in chat.
+                    Keep credential.region in ConfigMap YAML and remove or empty credential.access_key, credential.secret_key and credential.token (token is unsupported).
+                    Readback of the complete collector detail must fit the current MCP_MAX_RESPONSE_BYTES limit, 5 MiB by default. An oversized configmap file list is rejected at the update entry.
+                    完整采集参数对象。腾讯云 ConfigMap 采集的 collector.period 和 collector.timeout 均必填，单位为秒，须为正整数，并满足 exporter 实际预算 < timeout ≤ period。
+                    优先复用已加密存储的凭据，省略 params.plugin.access_key 和 params.plugin.secret_key 或传 true。详情返回布尔值表示是否已存凭据。
+                    更换凭据时，请在本地设置 TENCENTCLOUD_SECRET_ID 和 TENCENTCLOUD_SECRET_KEY，由本地脚本或支持安全注入的客户端读取实际值，分别填入请求的 params.plugin.access_key 和 params.plugin.secret_key。禁止提交变量名或变量引用，也不要在会话中粘贴或回显密钥。
+                    YAML 必须保留 credential.region，移除或留空 credential.access_key、credential.secret_key 和 credential.token（不支持 token）。
+                    回读完整采集详情时须满足当前 MCP 响应上限，默认为 5 MiB。文件列表本身超过上限会在更新入口被拒绝。
                 label:
                   type: string
                   maxLength: 64

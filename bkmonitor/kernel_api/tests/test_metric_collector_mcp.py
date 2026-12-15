@@ -986,6 +986,7 @@ def test_qcloud_credential_rejection_messages_are_actionable():
     direct = api_exception_handler(credential_exc.value, {}).data
     assert "CREDENTIAL_IN_CONFIGMAP" in direct["message"]
     assert "凭据字段" not in direct["message"]
+    assert direct["data"] == {}
 
     with pytest.raises(CollectConfigParamsError) as exc_info:
         validated_files(
@@ -1031,22 +1032,8 @@ def test_list_plugins_skips_virtual_lookup_when_filter_not_matched(authenticated
     cfg_qs.filter.assert_not_called()
 
 
-@pytest.mark.parametrize("mode", ["create", "update"])
-def test_mcp_enriches_only_credential_validation_error(authenticated, mocker, settings, mode):
-    from core.errors.collecting import CollectConfigParamsError
-    from kernel_api.exceptions import api_exception_handler
-    from kernel_api.unified_mcp.errors import build_mcp_error
-
-    request, _ = authenticated
-    request.mcp_permission_source = "legacy"
-    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
-    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = _fake_qcloud_plugin_config()
-    meta_qs = mocker.MagicMock()
-    meta_qs.filter.return_value = meta_qs
-    meta_qs.exclude.return_value = meta_qs
-    meta_qs.exists.return_value = False
-    mocker.patch.object(metric_collector_mcp.CollectorPluginMeta, "objects", meta_qs)
-    payload = {
+def _qcloud_write_payload():
+    return {
         "bk_biz_id": "2",
         "name": "qcloud-demo",
         "collect_type": "K8S",
@@ -1072,6 +1059,43 @@ def test_mcp_enriches_only_credential_validation_error(authenticated, mocker, se
         "label": "os",
         "confirm": True,
     }
+
+
+@pytest.mark.parametrize("mode", ["create", "update"])
+@pytest.mark.parametrize(
+    ("field", "code", "error_path", "hint"),
+    [
+        ("products", "QCLOUD_CONFIG_INVALID", "qcloud.yml.products", "至少配置一个产品"),
+        ("region", "QCLOUD_CONFIG_INVALID", "qcloud.yml.credential.region", "必须指定地域"),
+        ("credential", "CREDENTIAL_IN_CONFIGMAP", "qcloud.yml.credential.access_key", "凭据字段"),
+        ("uid", "QCLOUD_CONFIG_INVALID", "uid", "uid 必须是 UUID"),
+    ],
+)
+def test_mcp_reports_invalid_configmap_file(authenticated, mocker, settings, mode, field, code, error_path, hint):
+    from core.errors.collecting import CollectConfigParamsError
+    from kernel_api.exceptions import api_exception_handler
+    from kernel_api.unified_mcp.errors import build_mcp_error
+    from monitor_web.collecting.deploy.tencent_cloud import validated_files
+
+    request, _ = authenticated
+    request.mcp_permission_source = "legacy"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = _fake_qcloud_plugin_config()
+    _mock_plugin_list_orm(mocker)
+    payload = _qcloud_write_payload()
+    files = payload["params"]["plugin"]["configmaps"]
+    content = _fake_qcloud_configmap_yaml(access_key="fixture-yaml-marker")
+    if field == "products":
+        content = files[0]["content"].split("    products:", 1)[0]
+    if field == "region":
+        content = files[0]["content"].replace("    credential:\n      region: ap-guangzhou", "    credential: {}")
+    files.append(
+        {
+            "uid": "fixture-uid-marker" if field == "uid" else "550e8400-e29b-41d4-a716-446655440001",
+            "filename": "fixture-filename-marker.yaml",
+            "content": content,
+        }
+    )
     if mode == "update":
         mocker.patch.object(
             metric_collector_mcp,
@@ -1083,71 +1107,109 @@ def test_mcp_enriches_only_credential_validation_error(authenticated, mocker, se
     else:
         resource = metric_collector_mcp.CreateMetricCollectorResource()
 
-    guidance = "凭据不要写入 ConfigMap YAML：保留 credential.region，请在采集表单的凭据字段填写"
-    error_data = {
-        "valid": False,
-        "errors": [],
-        "files": [
-            {
-                "uid": "550e8400-e29b-41d4-a716-446655440000",
-                "valid": False,
-                "errors": [
-                    {
-                        "code": "CREDENTIAL_IN_CONFIGMAP",
-                        "path": "qcloud.yml.credential.access_key",
-                        "message": guidance,
-                    }
-                ],
-            }
-        ],
-    }
-    save_mock = mocker.patch.object(
+    mocker.patch.object(
         metric_collector_mcp.SaveCollectConfigResource,
         "request",
-        side_effect=CollectConfigParamsError(
-            msg="CREDENTIAL_IN_CONFIGMAP (qcloud.yml.credential.access_key)", data=error_data
-        ),
+        side_effect=lambda **data: validated_files(data["params"]),
     )
     with pytest.raises(CollectConfigParamsError) as exc_info:
         resource.request(**payload)
-    msg = str(exc_info.value)
-    assert "CREDENTIAL_IN_CONFIGMAP (qcloud.yml.credential.access_key)" in msg
-    assert guidance in msg
-    status, route_status, mcp_message, mcp_data = build_mcp_error(exc_info.value)
-    assert status == 400 and route_status == "invalid_params"
-    assert guidance in mcp_message
-    assert mcp_data["error_code"] == CollectConfigParamsError.code
-    assert "files" not in mcp_data
-    direct = api_exception_handler(exc_info.value, {}).data
-    assert direct["code"] == CollectConfigParamsError.code
-    assert guidance in direct["message"]
-    assert "files" not in (direct.get("data") or {})
-    save_mock.assert_called_once()
 
-    save_mock.side_effect = CollectConfigParamsError(
-        msg="QCLOUD_CONFIG_INVALID (qcloud.yml.products)",
-        data={
-            "valid": False,
-            "errors": [],
-            "files": [
-                {
-                    "uid": "550e8400-e29b-41d4-a716-446655440000",
-                    "valid": False,
-                    "errors": [
-                        {
-                            "code": "QCLOUD_CONFIG_INVALID",
-                            "path": "qcloud.yml.products",
-                            "message": "至少配置一个产品",
-                        }
-                    ],
-                }
-            ],
-        },
+    status, route_status, message, native_data = build_mcp_error(exc_info.value)
+    assert (status, route_status) == (400, "invalid_params")
+    assert native_data["error_type"] == "CollectConfigParamsError"
+    direct = api_exception_handler(exc_info.value, {}).data
+    assert direct["result"] is False
+    assert direct["code"] == native_data["error_code"] == CollectConfigParamsError.code
+    for msg, data in ((message, native_data), (direct["message"], direct["data"])):
+        assert f"{code} ({error_path})" in msg
+        assert hint in msg
+        assert len(data["files"]) == 1
+        file_error = data["files"][0]["errors"][0]
+        assert data["files"] == [
+            {"index": 1, "errors": [{"code": code, "path": error_path, "message": file_error["message"]}]}
+        ]
+        assert hint in file_error["message"]
+        rendered = json.dumps({"message": msg, "data": data})
+        assert "fixture-" not in rendered and "fake-ak" not in rendered and "fake-sk" not in rendered
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "monitor_api"])
+def test_mcp_returns_saved_config_and_version_if_create_deployment_fails(authenticated, mocker, settings):
+    from core.errors.collecting import CollectConfigDeployError
+    from kernel_api.exceptions import api_exception_handler
+    from kernel_api.unified_mcp.errors import build_mcp_error
+    from monitor_web.collecting.constant import OperationResult
+    from monitor_web.collecting.deploy import qcloud_lifecycle
+    from monitor_web.collecting.resources import backend, tencent_cloud
+    from monitor_web.models import CollectorPluginConfig, CollectorPluginInfo, CollectorPluginMeta, PluginVersionHistory
+    from monitor_web.models.collecting import CollectConfigMeta, DeploymentConfigVersion
+
+    request, _ = authenticated
+    request.mcp_permission_source = "legacy"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = _fake_qcloud_plugin_config()
+    tenant_id = request.user.tenant_id
+    payload = _qcloud_write_payload()
+    for module in (backend, tencent_cloud, qcloud_lifecycle):
+        mocker.patch.object(module, "get_request_tenant_id", return_value=tenant_id)
+    mocker.patch.object(backend.PluginManagerFactory, "get_manager")
+    plugin = CollectorPluginMeta.objects.create(
+        bk_tenant_id=tenant_id, bk_biz_id=2, plugin_id="qcloud_exporter_2", plugin_type="K8S"
     )
-    with pytest.raises(CollectConfigParamsError) as other_exc:
-        resource.request(**payload)
-    assert "QCLOUD_CONFIG_INVALID (qcloud.yml.products)" in str(other_exc.value)
-    assert "至少配置一个产品" not in str(other_exc.value)
+    version = PluginVersionHistory.objects.create(
+        bk_tenant_id=tenant_id,
+        plugin_id=plugin.plugin_id,
+        stage="release",
+        config_version=1,
+        info_version=1,
+        config=CollectorPluginConfig.objects.create(
+            collector_json=settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG["collector_json"]
+        ),
+        info=CollectorPluginInfo.objects.create(),
+    )
+    reconcile = mocker.patch.object(
+        qcloud_lifecycle.TencentCloudInstaller, "reconcile", side_effect=RuntimeError("fixture-upstream-marker")
+    )
+
+    with pytest.raises(CollectConfigDeployError) as exc_info:
+        metric_collector_mcp.CreateMetricCollectorResource().request(**payload)
+
+    saved = CollectConfigMeta.objects.get(bk_tenant_id=tenant_id, bk_biz_id=2, plugin_id=plugin.plugin_id)
+    assert saved.operation_result == OperationResult.FAILED
+    deployment = DeploymentConfigVersion.objects.get(config_meta_id=saved.id, plugin_version=version)
+    assert saved.deployment_config_id == deployment.id
+
+    status, route_status, message, native_data = build_mcp_error(exc_info.value)
+    assert (status, route_status) == (400, "invalid_params")
+    assert native_data["error_type"] == "CollectConfigDeployError"
+    direct = api_exception_handler(exc_info.value, {}).data
+    assert direct["result"] is False
+    assert direct["code"] == native_data["error_code"] == CollectConfigDeployError.code
+    assert "fixture-upstream-marker" not in message and "fixture-upstream-marker" not in direct["message"]
+    expected = {
+        "id": saved.id,
+        "deployment_id": deployment.id,
+        "status": "FAILED",
+        "can_rollback": False,
+        "next_actions": direct["data"]["next_actions"],
+    }
+    assert direct["data"] == expected
+    assert native_data == {
+        **expected,
+        "error_type": "CollectConfigDeployError",
+        "error_code": CollectConfigDeployError.code,
+    }
+    guidance = " ".join(expected["next_actions"])
+    assert "get_metric_collector_status" in guidance and "retry_metric_collector" in guidance
+
+    reconcile.side_effect = None
+    metric_collector_mcp.RetryMetricCollectorResource().request(bk_biz_id=2, id=native_data["id"], confirm=True)
+    assert reconcile.call_count == 2
+    assert reconcile.call_args.args[0].pk == deployment.id
+    assert (
+        CollectConfigMeta.objects.filter(bk_tenant_id=tenant_id, bk_biz_id=2, plugin_id=plugin.plugin_id).count() == 1
+    )
 
 
 @pytest.mark.parametrize("mode", ["create", "update"])
