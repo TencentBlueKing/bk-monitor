@@ -9,6 +9,11 @@
     color: #c4c6cc;
   }
 
+  &.is-brand,
+  &.is-danger {
+    cursor: pointer;
+  }
+
   &.is-brand {
     color: #3a84ff;
   }

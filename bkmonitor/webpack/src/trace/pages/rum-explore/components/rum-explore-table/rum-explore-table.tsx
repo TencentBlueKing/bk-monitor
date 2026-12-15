@@ -45,6 +45,7 @@ import ExploreTableEmpty from '@/pages/trace-explore/components/trace-explore-ta
 import type { TimeRangeType } from '../../../../components/time-range/utils';
 import type { BaseTableColumn } from '../../../trace-explore/components/trace-explore-table/typing';
 import type {
+  FieldAnalysisSelection,
   IRumCommonParams,
   IRumCountDrillDown,
   IRumField,
@@ -52,7 +53,6 @@ import type {
   IRumTraceInfo,
   RumModeType,
 } from '../../typings';
-import type { FieldAnalysisSelection } from './components/column-header/column-header';
 import type { ConditionChangeEvent } from '@/pages/trace-explore/typing';
 import type { SlotReturnValue, TdAffixProps } from 'tdesign-vue-next';
 
@@ -255,18 +255,23 @@ export default defineComponent({
       tableSort,
       toQuerySort,
     } = useRumColumns(props, () => fieldMap.value, {
+      get mode() {
+        return props.mode;
+      },
       getTraceInfo: traceId => traceLinks.traceInfoMap.value.get(traceId),
       hoverPopoverTools,
       isActive: (rowId, colKey) =>
         !!props.activeRowKey && props.activeRowKey === rowId && props.activeColKey === colKey,
-      // 复合列的分类排序直接产出请求排序，不再经过 TDesign 的列键转换。
-      onColumnSort: (order, field) => emit('sortChange', order ? `${order === 'desc' ? '-' : ''}${field}` : ''),
-      onEventsCellClick: (row, colKey) => emit('eventsCellClick', { colKey, row }),
-      onOpenDetail: row => emit('openDetail', row),
-      onCountClick: payload => emit('countClick', payload),
-      onFieldAnalysis: openFieldAnalysis,
-      onOpenSessionDetail: (row, sessionId) => emit('openSessionDetail', row, sessionId),
-      onOpenTraceDetail: trace => emit('openTraceDetail', trace),
+      events: {
+        // 复合列的分类排序直接产出请求排序，不再经过 TDesign 的列键转换。
+        onColumnSort: (order, field) => emit('sortChange', order ? `${order === 'desc' ? '-' : ''}${field}` : ''),
+        onEventsCellClick: (row, colKey) => emit('eventsCellClick', { colKey, row }),
+        onOpenDetail: row => emit('openDetail', row),
+        onCountClick: payload => emit('countClick', payload),
+        onFieldAnalysis: openFieldAnalysis,
+        onOpenSessionDetail: (row, sessionId) => emit('openSessionDetail', row, sessionId),
+        onOpenTraceDetail: trace => emit('openTraceDetail', trace),
+      },
     });
 
     // 切换结果集先清理旧流，再等表格 DOM 更新后注册当前行。
