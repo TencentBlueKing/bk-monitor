@@ -15,6 +15,7 @@ from unittest.mock import call, patch
 import pytest
 from django.utils import timezone
 
+from bkmonitor.utils.tenant import get_local_tenant_id, set_local_tenant_id
 from metadata import models
 from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
 from metadata.resources import (
@@ -556,9 +557,11 @@ def test_create_or_update_log_es_router_resource_for_bkcc(create_or_delete_recor
 @pytest.mark.parametrize("multi_tenant,bk_tenant_id", [(False, "system"), (True, "tenant_a")])
 def test_clean_log_router_single_and_multi_tenant(settings, multi_tenant, bk_tenant_id):
     settings.ENABLE_MULTI_TENANT_MODE = multi_tenant
-    data_label = "bklog_index_set_2545"
-    virtual_table_id = "bklog_index_set_2545_2_bklog_test_container_use_doris_1.__default__"
+    data_label = "bklog_index_set_9001"
+    virtual_table_id = "bklog_index_set_9001_demo_doris.__default__"
     entity_table_id = "2_bklog.entity_table_keep"
+    other_tenant_id = "tenant_other"
+    other_tenant_virtual_table_id = "bklog_index_set_9001_other_tenant.__default__"
 
     models.Space.objects.update_or_create(
         space_type_id="bkcc",
@@ -585,16 +588,32 @@ def test_clean_log_router_single_and_multi_tenant(settings, multi_tenant, bk_ten
         is_enable=True,
         is_deleted=False,
     )
+    if multi_tenant:
+        models.ResultTable.objects.create(
+            bk_tenant_id=other_tenant_id,
+            table_id=other_tenant_virtual_table_id,
+            bk_biz_id=2,
+            is_custom_table=True,
+            default_storage=models.ClusterInfo.TYPE_DORIS,
+            data_label=data_label,
+            is_enable=True,
+            is_deleted=False,
+        )
 
     expected_detail_field = f"{virtual_table_id}|{bk_tenant_id}" if multi_tenant else virtual_table_id
 
-    with (
-        patch.object(SpaceTableIDRedis, "push_space_table_ids") as mock_push_space,
-        patch.object(SpaceTableIDRedis, "push_data_label_table_ids") as mock_push_dl,
-        patch("metadata.resources.log_datalink.RedisTools.hdel") as mock_hdel,
-        patch("metadata.resources.log_datalink.RedisTools.publish") as mock_publish,
-    ):
-        CleanLogRouter().request(bk_tenant_id=bk_tenant_id, data_label=data_label)
+    previous_tenant_id = get_local_tenant_id()
+    set_local_tenant_id(bk_tenant_id)
+    try:
+        with (
+            patch.object(SpaceTableIDRedis, "push_space_table_ids") as mock_push_space,
+            patch.object(SpaceTableIDRedis, "push_data_label_table_ids") as mock_push_dl,
+            patch("metadata.resources.log_datalink.RedisTools.hdel") as mock_hdel,
+            patch("metadata.resources.log_datalink.RedisTools.publish") as mock_publish,
+        ):
+            CleanLogRouter().request(bk_tenant_id=bk_tenant_id, data_label=data_label)
+    finally:
+        set_local_tenant_id(previous_tenant_id)
 
     virtual_rt = models.ResultTable.objects.get(bk_tenant_id=bk_tenant_id, table_id=virtual_table_id)
     assert virtual_rt.is_enable is False
@@ -605,6 +624,12 @@ def test_clean_log_router_single_and_multi_tenant(settings, multi_tenant, bk_ten
     assert entity_rt.is_enable is True
     assert entity_rt.is_deleted is False
     assert entity_rt.data_label == data_label
+
+    if multi_tenant:
+        other_rt = models.ResultTable.objects.get(bk_tenant_id=other_tenant_id, table_id=other_tenant_virtual_table_id)
+        assert other_rt.is_enable is True
+        assert other_rt.is_deleted is False
+        assert other_rt.data_label == data_label
 
     mock_push_space.assert_called_once_with(space_type="bkcc", space_id="2", is_publish=True)
     mock_push_dl.assert_called_once_with(data_label_list=[data_label], bk_tenant_id=bk_tenant_id, is_publish=True)
@@ -671,9 +696,9 @@ def test_bulk_create_or_update_log_router_cleanup_excess_virtual_and_protect_ent
     settings, multi_tenant, bk_tenant_id
 ):
     settings.ENABLE_MULTI_TENANT_MODE = multi_tenant
-    data_label = "bklog_index_set_2545"
-    kept_virtual_table_id = "bklog_index_set_2545_2_bklog_active.__default__"
-    excess_virtual_table_id = "bklog_index_set_2545_2_bklog_removed_host.__default__"
+    data_label = "bklog_index_set_9002"
+    kept_virtual_table_id = "bklog_index_set_9002_demo_active.__default__"
+    excess_virtual_table_id = "bklog_index_set_9002_demo_removed.__default__"
     excess_entity_table_id = "2_bklog.entity_table_not_virtual"
 
     models.Space.objects.update_or_create(
@@ -713,72 +738,77 @@ def test_bulk_create_or_update_log_router_cleanup_excess_virtual_and_protect_ent
 
     expected_excess_field = f"{excess_virtual_table_id}|{bk_tenant_id}" if multi_tenant else excess_virtual_table_id
 
-    with (
-        patch.object(SpaceTableIDRedis, "push_space_table_ids"),
-        patch.object(SpaceTableIDRedis, "push_table_id_detail"),
-        patch.object(SpaceTableIDRedis, "push_data_label_table_ids"),
-        patch("metadata.resources.log_datalink.RedisTools.hdel") as mock_hdel,
-        patch("metadata.resources.log_datalink.RedisTools.publish") as mock_publish,
-    ):
-        BulkCreateOrUpdateLogRouter().request(
-            bk_tenant_id=bk_tenant_id,
-            space_type="bkcc",
-            space_id="2",
-            data_label=data_label,
-            table_info=[
-                {
-                    "table_id": kept_virtual_table_id,
-                    "cluster_id": 10088,
-                    "index_set": "2_bklog_active",
-                    "source_type": "log",
-                    "storage_type": models.ClusterInfo.TYPE_ES,
-                    "is_enable": True,
-                }
-            ],
+    previous_tenant_id = get_local_tenant_id()
+    set_local_tenant_id(bk_tenant_id)
+    try:
+        with (
+            patch.object(SpaceTableIDRedis, "push_space_table_ids"),
+            patch.object(SpaceTableIDRedis, "push_table_id_detail"),
+            patch.object(SpaceTableIDRedis, "push_data_label_table_ids"),
+            patch("metadata.resources.log_datalink.RedisTools.hdel") as mock_hdel,
+            patch("metadata.resources.log_datalink.RedisTools.publish") as mock_publish,
+        ):
+            BulkCreateOrUpdateLogRouter().request(
+                bk_tenant_id=bk_tenant_id,
+                space_type="bkcc",
+                space_id="2",
+                data_label=data_label,
+                table_info=[
+                    {
+                        "table_id": kept_virtual_table_id,
+                        "cluster_id": 10088,
+                        "index_set": "2_bklog_active",
+                        "source_type": "log",
+                        "storage_type": models.ClusterInfo.TYPE_ES,
+                        "is_enable": True,
+                    }
+                ],
+            )
+
+        excess_virtual_rt = models.ResultTable.objects.get(bk_tenant_id=bk_tenant_id, table_id=excess_virtual_table_id)
+        assert excess_virtual_rt.data_label == ""
+        assert excess_virtual_rt.is_enable is False
+        assert excess_virtual_rt.is_deleted is True
+
+        excess_entity_rt = models.ResultTable.objects.get(bk_tenant_id=bk_tenant_id, table_id=excess_entity_table_id)
+        assert excess_entity_rt.data_label == ""
+        assert excess_entity_rt.is_enable is True
+        assert excess_entity_rt.is_deleted is False
+
+        mock_hdel.assert_called_once_with("bkmonitorv3:spaces:result_table_detail", [expected_excess_field])
+        mock_publish.assert_called_once_with(
+            "bkmonitorv3:spaces:result_table_detail:channel:delete", [expected_excess_field]
         )
 
-    excess_virtual_rt = models.ResultTable.objects.get(bk_tenant_id=bk_tenant_id, table_id=excess_virtual_table_id)
-    assert excess_virtual_rt.data_label == ""
-    assert excess_virtual_rt.is_enable is False
-    assert excess_virtual_rt.is_deleted is True
+        # 重新加回之前被软删的虚拟表时，应自动恢复 is_enable=True 且 is_deleted=False
+        with (
+            patch.object(SpaceTableIDRedis, "push_space_table_ids"),
+            patch.object(SpaceTableIDRedis, "push_table_id_detail"),
+            patch.object(SpaceTableIDRedis, "push_data_label_table_ids"),
+        ):
+            BulkCreateOrUpdateLogRouter().request(
+                bk_tenant_id=bk_tenant_id,
+                space_type="bkcc",
+                space_id="2",
+                data_label=data_label,
+                table_info=[
+                    {
+                        "table_id": excess_virtual_table_id,
+                        "cluster_id": 10088,
+                        "index_set": "2_bklog_removed_host",
+                        "source_type": "log",
+                        "storage_type": models.ClusterInfo.TYPE_ES,
+                        "is_enable": True,
+                    }
+                ],
+            )
 
-    excess_entity_rt = models.ResultTable.objects.get(bk_tenant_id=bk_tenant_id, table_id=excess_entity_table_id)
-    assert excess_entity_rt.data_label == ""
-    assert excess_entity_rt.is_enable is True
-    assert excess_entity_rt.is_deleted is False
-
-    mock_hdel.assert_called_once_with("bkmonitorv3:spaces:result_table_detail", [expected_excess_field])
-    mock_publish.assert_called_once_with(
-        "bkmonitorv3:spaces:result_table_detail:channel:delete", [expected_excess_field]
-    )
-
-    # 重新加回之前被软删的虚拟表时，应自动恢复 is_enable=True 且 is_deleted=False
-    with (
-        patch.object(SpaceTableIDRedis, "push_space_table_ids"),
-        patch.object(SpaceTableIDRedis, "push_table_id_detail"),
-        patch.object(SpaceTableIDRedis, "push_data_label_table_ids"),
-    ):
-        BulkCreateOrUpdateLogRouter().request(
-            bk_tenant_id=bk_tenant_id,
-            space_type="bkcc",
-            space_id="2",
-            data_label=data_label,
-            table_info=[
-                {
-                    "table_id": excess_virtual_table_id,
-                    "cluster_id": 10088,
-                    "index_set": "2_bklog_removed_host",
-                    "source_type": "log",
-                    "storage_type": models.ClusterInfo.TYPE_ES,
-                    "is_enable": True,
-                }
-            ],
-        )
-
-    restored_rt = models.ResultTable.objects.get(bk_tenant_id=bk_tenant_id, table_id=excess_virtual_table_id)
-    assert restored_rt.is_enable is True
-    assert restored_rt.is_deleted is False
-    assert restored_rt.data_label == data_label
+        restored_rt = models.ResultTable.objects.get(bk_tenant_id=bk_tenant_id, table_id=excess_virtual_table_id)
+        assert restored_rt.is_enable is True
+        assert restored_rt.is_deleted is False
+        assert restored_rt.data_label == data_label
+    finally:
+        set_local_tenant_id(previous_tenant_id)
 
 
 @pytest.mark.django_db(databases="__all__")
@@ -870,18 +900,20 @@ def test_clean_log_router_not_rewritten_by_full_or_targeted_detail_refresh(setti
 
 @pytest.mark.django_db(databases="__all__")
 def test_clean_log_router_retry_after_failure_and_skip_reenabled(settings):
-    """首次清理中途失败后按原 data_label 重试应能补偿完成，且不误删期间被重新启用的路由。"""
+    """首次清理中途失败后按补偿模式重试应补做清理，且跳过重试开始前与重试期间重新启用的路由。"""
     settings.ENABLE_MULTI_TENANT_MODE = False
     data_label = "bklog_index_set_4002"
     table_to_clean = "bklog_index_set_4002_host_1.__default__"
-    table_reenabled = "bklog_index_set_4002_host_2.__default__"
+    table_reenabled_before_retry = "bklog_index_set_4002_host_2.__default__"
+    table_reenabled_during_retry = "bklog_index_set_4002_host_3.__default__"
+    all_target_tables = [table_to_clean, table_reenabled_before_retry, table_reenabled_during_retry]
 
     models.Space.objects.update_or_create(
         space_type_id="bkcc",
         space_id="2",
         defaults={"space_code": "2_space", "space_name": "2_space", "bk_tenant_id": "system"},
     )
-    for tid in (table_to_clean, table_reenabled):
+    for tid in all_target_tables:
         models.ResultTable.objects.create(
             bk_tenant_id="system",
             table_id=tid,
@@ -898,15 +930,20 @@ def test_clean_log_router_retry_after_failure_and_skip_reenabled(settings):
         with pytest.raises(RuntimeError, match="redis timeout"):
             CleanLogRouter().request(bk_tenant_id="system", data_label=data_label)
 
-    # 失败后虚拟表已停用/软删，但 data_label 仍保留以便重试定位
+    # 失败后虚拟表已停用/软删，但 data_label 仍保留以便补偿定位
     rt1 = models.ResultTable.objects.get(bk_tenant_id="system", table_id=table_to_clean)
     assert rt1.is_enable is False
     assert rt1.is_deleted is True
     assert rt1.data_label == data_label
 
-    # 模拟重试过程中，table_reenabled 在空间刷新期间被并发重新启用
+    # 模拟在补偿重试开始前，用户已经重新添加并启用了 table_reenabled_before_retry
+    models.ResultTable.objects.filter(bk_tenant_id="system", table_id=table_reenabled_before_retry).update(
+        is_enable=True, is_deleted=False
+    )
+
+    # 模拟补偿重试执行过程中，table_reenabled_during_retry 在空间刷新期间被并发重新启用
     def _reenable_during_space_push(*args, **kwargs):
-        models.ResultTable.objects.filter(bk_tenant_id="system", table_id=table_reenabled).update(
+        models.ResultTable.objects.filter(bk_tenant_id="system", table_id=table_reenabled_during_retry).update(
             is_enable=True, is_deleted=False
         )
 
@@ -916,7 +953,12 @@ def test_clean_log_router_retry_after_failure_and_skip_reenabled(settings):
         patch("metadata.resources.log_datalink.RedisTools.hdel") as mock_hdel,
         patch("metadata.resources.log_datalink.RedisTools.publish") as mock_publish,
     ):
-        CleanLogRouter().request(bk_tenant_id="system", data_label=data_label)
+        CleanLogRouter().request(
+            bk_tenant_id="system",
+            data_label=data_label,
+            compensate_only=True,
+            table_ids=all_target_tables,
+        )
 
     mock_space.assert_called_once_with(space_type="bkcc", space_id="2", is_publish=True)
     mock_dl.assert_called_once_with(data_label_list=[data_label], bk_tenant_id="system", is_publish=True)
@@ -928,7 +970,195 @@ def test_clean_log_router_retry_after_failure_and_skip_reenabled(settings):
     assert rt1.is_deleted is True
     assert rt1.data_label == ""
 
-    rt2 = models.ResultTable.objects.get(bk_tenant_id="system", table_id=table_reenabled)
-    assert rt2.is_enable is True
-    assert rt2.is_deleted is False
-    assert rt2.data_label == data_label
+    rt_before = models.ResultTable.objects.get(bk_tenant_id="system", table_id=table_reenabled_before_retry)
+    assert rt_before.is_enable is True
+    assert rt_before.is_deleted is False
+    assert rt_before.data_label == data_label
+
+    rt_during = models.ResultTable.objects.get(bk_tenant_id="system", table_id=table_reenabled_during_retry)
+    assert rt_during.is_enable is True
+    assert rt_during.is_deleted is False
+    assert rt_during.data_label == data_label
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_clean_log_router_skips_missing_and_cross_tenant_spaces_without_blocking(settings):
+    """缺失或跨租户空间应跳过，不得阻断后续 data_label 与 result_table_detail 清理。"""
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    data_label = "bklog_index_set_4003"
+    virtual_table_id = "bklog_index_set_4003_demo_log.__default__"
+
+    models.Space.objects.create(
+        space_type_id="bkcc",
+        space_id="888",
+        space_code="888_space",
+        space_name="888_space",
+        bk_tenant_id="tenant_other",
+    )
+    models.ResultTable.objects.create(
+        bk_tenant_id="tenant_a",
+        table_id=virtual_table_id,
+        bk_biz_id=777,
+        is_custom_table=True,
+        default_storage=models.ClusterInfo.TYPE_ES,
+        data_label=data_label,
+        is_enable=True,
+        is_deleted=False,
+    )
+
+    previous_tenant_id = get_local_tenant_id()
+    set_local_tenant_id("tenant_a")
+    try:
+        with (
+            patch.object(SpaceTableIDRedis, "push_space_table_ids") as mock_push_space,
+            patch.object(SpaceTableIDRedis, "push_data_label_table_ids") as mock_push_dl,
+            patch("metadata.resources.log_datalink.RedisTools.hdel") as mock_hdel,
+            patch("metadata.resources.log_datalink.RedisTools.publish") as mock_publish,
+        ):
+            CleanLogRouter().request(
+                bk_tenant_id="tenant_a",
+                data_label=data_label,
+                space_type="bkcc",
+                space_id="888",
+            )
+    finally:
+        set_local_tenant_id(previous_tenant_id)
+
+    mock_push_space.assert_not_called()
+    mock_push_dl.assert_called_once_with(data_label_list=[data_label], bk_tenant_id="tenant_a", is_publish=True)
+    mock_hdel.assert_called_once_with("bkmonitorv3:spaces:result_table_detail", [f"{virtual_table_id}|tenant_a"])
+    mock_publish.assert_called_once_with(
+        "bkmonitorv3:spaces:result_table_detail:channel:delete", [f"{virtual_table_id}|tenant_a"]
+    )
+    rt = models.ResultTable.objects.get(bk_tenant_id="tenant_a", table_id=virtual_table_id)
+    assert rt.is_enable is False
+    assert rt.is_deleted is True
+    assert rt.data_label == ""
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_push_space_table_ids_writes_empty_json_when_last_route_removed(settings):
+    """空间内最后一张虚拟表被清理后，push_space_table_ids 仍应写入 '{}' 再广播，避免旧缓存残留。"""
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    settings.ENABLE_BMW_ROUTE_REFRESH = False
+    models.Space.objects.create(
+        space_type_id="bkcc",
+        space_id="909",
+        space_code="909_space",
+        space_name="909_space",
+        bk_tenant_id="tenant_empty",
+    )
+
+    with (
+        patch.object(SpaceTableIDRedis, "_compose_bkcc_space_table_ids", return_value={}),
+        patch("metadata.models.space.space_table_id_redis.RedisTools.hmset_to_redis") as mock_hmset,
+        patch("metadata.models.space.space_table_id_redis.RedisTools.publish") as mock_publish,
+    ):
+        SpaceTableIDRedis().push_space_table_ids(space_type="bkcc", space_id="909", is_publish=True)
+
+    mock_hmset.assert_called_once_with("bkmonitorv3:spaces:space_to_result_table", {"bkcc__909|tenant_empty": "{}"})
+    mock_publish.assert_called_once_with(
+        "bkmonitorv3:spaces:space_to_result_table:channel",
+        ["bkcc__909|tenant_empty"],
+    )
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_bulk_create_or_update_log_router_two_phase_excess_cleanup_order_and_retry(settings):
+    """BulkCreateOrUpdateLogRouter 多余虚拟表须在空间/标签刷新后删 detail，失败时保留 data_label 供补偿。"""
+    settings.ENABLE_MULTI_TENANT_MODE = False
+    data_label = "bklog_index_set_4004"
+    kept_table_id = "bklog_index_set_4004_kept.__default__"
+    excess_table_id = "bklog_index_set_4004_excess.__default__"
+
+    models.Space.objects.update_or_create(
+        space_type_id="bkcc",
+        space_id="2",
+        defaults={"space_code": "2_space", "space_name": "2_space", "bk_tenant_id": "system"},
+    )
+    models.ClusterInfo.objects.create(
+        bk_tenant_id="system",
+        domain_name="twophase.es.db",
+        cluster_name="twophase_es",
+        cluster_type=models.ClusterInfo.TYPE_ES,
+        port=9200,
+        is_default_cluster=True,
+        cluster_id=10090,
+    )
+    models.ResultTable.objects.create(
+        bk_tenant_id="system",
+        table_id=excess_table_id,
+        bk_biz_id=2,
+        is_custom_table=True,
+        default_storage=models.ClusterInfo.TYPE_ES,
+        data_label=data_label,
+        is_enable=True,
+        is_deleted=False,
+    )
+
+    with (
+        patch.object(SpaceTableIDRedis, "push_space_table_ids"),
+        patch.object(SpaceTableIDRedis, "push_table_id_detail"),
+        patch.object(SpaceTableIDRedis, "push_data_label_table_ids", side_effect=RuntimeError("dl push failed")),
+        patch("metadata.resources.log_datalink.RedisTools.hdel") as mock_hdel,
+    ):
+        with pytest.raises(RuntimeError, match="dl push failed"):
+            BulkCreateOrUpdateLogRouter().request(
+                bk_tenant_id="system",
+                space_type="bkcc",
+                space_id="2",
+                data_label=data_label,
+                table_info=[
+                    {
+                        "table_id": kept_table_id,
+                        "cluster_id": 10090,
+                        "index_set": "2_bklog_kept",
+                        "source_type": "log",
+                        "storage_type": models.ClusterInfo.TYPE_ES,
+                        "is_enable": True,
+                    }
+                ],
+            )
+
+    # 刷新 data_label 失败时，未提前 HDEL，且保留 data_label 便于重试或 CleanLogRouter 补偿
+    mock_hdel.assert_not_called()
+    excess_rt = models.ResultTable.objects.get(bk_tenant_id="system", table_id=excess_table_id)
+    assert excess_rt.is_enable is False
+    assert excess_rt.is_deleted is True
+    assert excess_rt.data_label == data_label
+
+    call_order: list[str] = []
+    with (
+        patch.object(SpaceTableIDRedis, "push_space_table_ids", side_effect=lambda *a, **k: call_order.append("space")),
+        patch.object(
+            SpaceTableIDRedis, "push_table_id_detail", side_effect=lambda *a, **k: call_order.append("detail")
+        ),
+        patch.object(
+            SpaceTableIDRedis, "push_data_label_table_ids", side_effect=lambda *a, **k: call_order.append("data_label")
+        ),
+        patch("metadata.resources.log_datalink.RedisTools.hdel", side_effect=lambda *a, **k: call_order.append("hdel")),
+        patch(
+            "metadata.resources.log_datalink.RedisTools.publish",
+            side_effect=lambda *a, **k: call_order.append("publish_delete"),
+        ),
+    ):
+        BulkCreateOrUpdateLogRouter().request(
+            bk_tenant_id="system",
+            space_type="bkcc",
+            space_id="2",
+            data_label=data_label,
+            table_info=[
+                {
+                    "table_id": kept_table_id,
+                    "cluster_id": 10090,
+                    "index_set": "2_bklog_kept",
+                    "source_type": "log",
+                    "storage_type": models.ClusterInfo.TYPE_ES,
+                    "is_enable": True,
+                }
+            ],
+        )
+
+    assert call_order == ["space", "detail", "data_label", "hdel", "publish_delete"]
+    excess_rt.refresh_from_db()
+    assert excess_rt.data_label == ""

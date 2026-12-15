@@ -42,18 +42,61 @@ def _is_log_virtual_table_id(table_id: str) -> bool:
     return bool(table_id) and table_id.startswith(LOG_VIRTUAL_TABLE_PREFIX)
 
 
-def _push_space_routes(space_type: str, space_id: str) -> None:
-    """推送当前空间及关联业务空间路由。"""
+def _push_space_routes(
+    space_type: str,
+    space_id: str,
+    *,
+    bk_tenant_id: str | None = None,
+    pushed_spaces: set[tuple[str, str]] | None = None,
+    caller: str = "LogRouter",
+) -> None:
+    """推送当前空间及关联业务空间路由（按租户校验关联空间并支持去重）。"""
 
-    logger.info("CreateOrUpdateLogDataLink: pushing routes for space [%s:%s]", space_type, space_id)
-    SpaceTableIDRedis().push_space_table_ids(space_type=space_type, space_id=space_id, is_publish=True)
+    def _push_single(target_space_type: str, target_space_id: str) -> None:
+        key = (target_space_type, str(target_space_id))
+        if pushed_spaces is not None:
+            if key in pushed_spaces:
+                return
+            pushed_spaces.add(key)
+        logger.info("%s: pushing routes for space [%s:%s]", caller, target_space_type, target_space_id)
+        SpaceTableIDRedis().push_space_table_ids(
+            space_type=target_space_type,
+            space_id=str(target_space_id),
+            is_publish=True,
+        )
+
+    _push_single(space_type, space_id)
 
     if space_type != SpaceTypeEnum.BKCC.value:
         related_space: Space = SpaceApi.get_related_space(f"{space_type}__{space_id}", SpaceTypeEnum.BKCC.value)
-        if related_space:
-            SpaceTableIDRedis().push_space_table_ids(
-                space_type=related_space.space_type_id, space_id=related_space.space_id, is_publish=True
-            )
+        if not related_space:
+            return
+        if bk_tenant_id is not None:
+            related_tenant_id = getattr(related_space, "bk_tenant_id", None)
+            if related_tenant_id and related_tenant_id != bk_tenant_id:
+                logger.warning(
+                    "%s: skip cross-tenant related space [%s:%s] (tenant=%s, expected=%s)",
+                    caller,
+                    related_space.space_type_id,
+                    related_space.space_id,
+                    related_tenant_id,
+                    bk_tenant_id,
+                )
+                return
+            if not models.Space.objects.filter(
+                bk_tenant_id=bk_tenant_id,
+                space_type_id=related_space.space_type_id,
+                space_id=str(related_space.space_id),
+            ).exists():
+                logger.warning(
+                    "%s: skip missing or cross-tenant related space [%s:%s] for tenant [%s]",
+                    caller,
+                    related_space.space_type_id,
+                    related_space.space_id,
+                    bk_tenant_id,
+                )
+                return
+        _push_single(related_space.space_type_id, str(related_space.space_id))
 
 
 def _remove_table_id_details_from_redis(
@@ -95,6 +138,51 @@ def _remove_table_id_details_from_redis(
     if is_publish:
         RedisTools.publish(RESULT_TABLE_DETAIL_DELETE_CHANNEL, redis_fields)
     return redis_fields
+
+
+def _finalize_inactive_virtual_tables(
+    *,
+    bk_tenant_id: str,
+    candidate_table_ids: list[str],
+    data_label: str = "",
+    clear_label_table_ids: list[str] | None = None,
+) -> list[str]:
+    """清理收尾：二次确认仍处于停用/软删状态后删 Redis 详情并广播删除频道，最后按范围清空 data_label。"""
+    unique_candidates = list(dict.fromkeys(candidate_table_ids))
+    if not unique_candidates:
+        return []
+
+    still_inactive_table_ids = list(
+        models.ResultTable.objects.filter(
+            bk_tenant_id=bk_tenant_id,
+            table_id__in=unique_candidates,
+        )
+        .filter(Q(is_enable=False) | Q(is_deleted=True))
+        .values_list("table_id", flat=True)
+    )
+    if not still_inactive_table_ids:
+        return []
+
+    _remove_table_id_details_from_redis(
+        bk_tenant_id=bk_tenant_id,
+        table_ids=still_inactive_table_ids,
+        is_publish=True,
+    )
+
+    if data_label:
+        clear_targets = (
+            still_inactive_table_ids
+            if clear_label_table_ids is None
+            else [tid for tid in still_inactive_table_ids if tid in set(clear_label_table_ids)]
+        )
+        if clear_targets:
+            models.ResultTable.objects.filter(
+                bk_tenant_id=bk_tenant_id,
+                table_id__in=clear_targets,
+                data_label=data_label,
+            ).filter(Q(is_enable=False) | Q(is_deleted=True)).update(data_label="")
+
+    return still_inactive_table_ids
 
 
 class ParamsSerializer(serializers.Serializer):
@@ -394,7 +482,7 @@ def _create_or_update_log_router(
         if is_enable is not None and is_enable != result_table.is_enable:
             result_table.is_enable = is_enable
             update_fields.append("is_enable")
-        if is_enable is not False and result_table.is_deleted:
+        if is_enable is True and result_table.is_deleted:
             result_table.is_deleted = False
             update_fields.append("is_deleted")
         if update_fields:
@@ -588,7 +676,9 @@ class BulkCreateOrUpdateLogRouter(Resource):
         )
 
         # 批量处理所有表信息
-        processed_table_ids = []
+        processed_table_ids: list[str] = []
+        enabled_table_ids: list[str] = []
+        disabled_virtual_table_ids: list[str] = []
         with atomic(config.DATABASE_CONNECTION_NAME):
             table_mapping = {
                 table.table_id: table
@@ -642,6 +732,10 @@ class BulkCreateOrUpdateLogRouter(Resource):
                         )
 
                     processed_table_ids.append(table_id)
+                    if result_table.is_enable and not result_table.is_deleted:
+                        enabled_table_ids.append(table_id)
+                    elif _is_log_virtual_table_id(table_id):
+                        disabled_virtual_table_ids.append(table_id)
                     logger.info("CreateOrUpdateLogDataLink: processed table_id [%s]", table_id)
                 except Exception as e:
                     logger.error(
@@ -651,27 +745,46 @@ class BulkCreateOrUpdateLogRouter(Resource):
                     )
                     raise e
 
-        # 清理data_label下多余的配置
-        cleaned_excess_table_ids: list[str] = []
+        # 阶段一：在刷新空间/标签路由前先停用多余虚拟表（保留 data_label 供失败重试补偿）并解绑多余实体表
+        excess_virtual_table_ids: list[str] = []
+        excess_entity_table_ids: list[str] = []
         if data_label:
-            cleaned_excess_table_ids = self._cleanup_excess_data_label_config(
+            excess_virtual_table_ids, excess_entity_table_ids = self._prepare_excess_data_label_cleanup(
                 bk_tenant_id, data_label, processed_table_ids
             )
 
-        self._push_space_routes(space_type, space_id)
-        if processed_table_ids:
-            logger.info("CreateOrUpdateLogDataLink: pushing routes for %d tables", len(processed_table_ids))
+        _push_space_routes(
+            space_type,
+            space_id,
+            bk_tenant_id=bk_tenant_id,
+            caller="CreateOrUpdateLogDataLink",
+        )
+        if enabled_table_ids:
+            logger.info("CreateOrUpdateLogDataLink: pushing routes for %d tables", len(enabled_table_ids))
             SpaceTableIDRedis().push_table_id_detail(
                 bk_tenant_id=bk_tenant_id,
-                table_id_list=processed_table_ids,
+                table_id_list=enabled_table_ids,
                 is_publish=True,
             )
-        if data_label and (processed_table_ids or cleaned_excess_table_ids):
+        if data_label and (processed_table_ids or excess_virtual_table_ids or excess_entity_table_ids):
             logger.info("CreateOrUpdateLogDataLink: pushing data_label route for [%s]", data_label)
             SpaceTableIDRedis().push_data_label_table_ids(
                 data_label_list=[data_label],
                 bk_tenant_id=bk_tenant_id,
                 is_publish=True,
+            )
+
+        # 阶段二：空间/标签路由刷新全部成功后，再二次确认停用状态并删 Redis 详情、广播删除频道、清空多余虚拟表 data_label
+        finalized_table_ids = _finalize_inactive_virtual_tables(
+            bk_tenant_id=bk_tenant_id,
+            candidate_table_ids=[*excess_virtual_table_ids, *disabled_virtual_table_ids],
+            data_label=data_label,
+            clear_label_table_ids=excess_virtual_table_ids,
+        )
+        if finalized_table_ids:
+            logger.info(
+                "CreateOrUpdateLogDataLink: finalized Redis detail cleanup for %d inactive virtual table(s)",
+                len(finalized_table_ids),
             )
 
         logger.info(
@@ -681,28 +794,20 @@ class BulkCreateOrUpdateLogRouter(Resource):
             space_id,
         )
 
-    def _push_space_routes(self, space_type: str, space_id: str) -> None:
-        """推送当前空间及关联业务空间路由。"""
-
-        _push_space_routes(space_type, space_id)
-
-    def _cleanup_excess_data_label_config(
-        self, bk_tenant_id: str, data_label: str, processed_table_ids: list
-    ) -> list[str]:
-        """清理data_label下多余的配置"""
+    def _prepare_excess_data_label_cleanup(
+        self, bk_tenant_id: str, data_label: str, processed_table_ids: list[str]
+    ) -> tuple[list[str], list[str]]:
+        """清理阶段一：停用多余虚拟表（保留 data_label 供失败重试补偿）并解绑多余实体表。"""
         logger.info("CreateOrUpdateLogDataLink: cleaning up excess configurations for data_label [%s]", data_label)
 
-        # 查找该data_label下的所有结果表
         existing_tables = models.ResultTable.objects.filter(
             bk_tenant_id=bk_tenant_id, data_label=data_label
         ).values_list("table_id", flat=True)
-
-        # 找出需要清理的table_ids（存在于数据库中但不在当前处理列表中的）
         excess_table_ids = sorted(set(existing_tables) - set(processed_table_ids))
 
         if not excess_table_ids:
             logger.info("CreateOrUpdateLogDataLink: no excess configurations found for data_label [%s]", data_label)
-            return []
+            return [], []
 
         logger.info(
             "CreateOrUpdateLogDataLink: found %d excess tables to clean up: %s",
@@ -714,21 +819,13 @@ class BulkCreateOrUpdateLogRouter(Resource):
         entity_table_ids = [table_id for table_id in excess_table_ids if not _is_log_virtual_table_id(table_id)]
 
         if virtual_table_ids:
-            # 先停用/软删，待 Redis 详情删除与删除频道广播完成后再清空 data_label，确保中途异常可重试补偿
+            # 暂保留 data_label，待空间/标签路由刷新与 Redis 详情删除全部完成后再清空
             models.ResultTable.objects.filter(
                 bk_tenant_id=bk_tenant_id, table_id__in=virtual_table_ids, data_label=data_label
             ).update(is_enable=False, is_deleted=True)
-            _remove_table_id_details_from_redis(
-                bk_tenant_id=bk_tenant_id,
-                table_ids=virtual_table_ids,
-                is_publish=True,
-            )
-            models.ResultTable.objects.filter(
-                bk_tenant_id=bk_tenant_id, table_id__in=virtual_table_ids, data_label=data_label
-            ).filter(Q(is_enable=False) | Q(is_deleted=True)).update(data_label="")
 
         if entity_table_ids:
-            # 实体结果表仅清空 data_label，避免误停底层实体表
+            # 实体结果表保持启用，需在刷新 data_label 路由前解绑 data_label，避免误停底层实体表
             logger.warning(
                 "CreateOrUpdateLogDataLink: skip disabling non-virtual excess tables for data_label [%s]: %s",
                 data_label,
@@ -738,48 +835,104 @@ class BulkCreateOrUpdateLogRouter(Resource):
                 bk_tenant_id=bk_tenant_id, table_id__in=entity_table_ids, data_label=data_label
             ).update(data_label="")
 
-        logger.info("CreateOrUpdateLogDataLink: cleaned up %d excess table configurations", len(excess_table_ids))
-        return excess_table_ids
+        return virtual_table_ids, entity_table_ids
 
 
 class CleanLogRouter(Resource):
     """清理日志路由数据"""
 
-    class RequestSerializer(ParamsSerializer):
+    class RequestSerializer(serializers.Serializer):
         bk_tenant_id = TenantIdField(label="租户ID")
         data_label = serializers.CharField(label="数据标签")
         space_type = serializers.CharField(required=False, allow_blank=True, default="", label="空间类型")
         space_id = serializers.CharField(required=False, allow_blank=True, default="", label="空间ID")
+        compensate_only = serializers.BooleanField(
+            required=False,
+            default=False,
+            label="是否仅执行失败补偿（仅处理仍处于停用/软删状态的虚拟表，跳过已恢复启用的路由）",
+        )
+        table_ids = serializers.ListField(
+            child=serializers.CharField(),
+            required=False,
+            default=list,
+            label="可选的目标虚拟表ID列表，用于补偿重试时限定原清理范围",
+        )
 
     def _resolve_affected_spaces(
         self,
         *,
+        bk_tenant_id: str,
         bk_biz_ids: set[int],
         space_type: str = "",
         space_id: str = "",
     ) -> list[tuple[str, str]]:
-        """解析需要刷新路由的空间列表（去重）。"""
+        """批量查询并校验归属当前租户的受影响空间列表（去重，缺失或跨租户空间记录告警并跳过）。"""
+
+        query_filter = Q()
+        if space_type and space_id:
+            query_filter |= Q(space_type_id=space_type, space_id=str(space_id))
+
+        positive_biz_ids = sorted({biz_id for biz_id in bk_biz_ids if biz_id and biz_id > 0})
+        negative_space_pks = sorted({abs(biz_id) for biz_id in bk_biz_ids if biz_id and biz_id < 0})
+
+        if positive_biz_ids:
+            query_filter |= Q(
+                space_type_id=SpaceTypeEnum.BKCC.value,
+                space_id__in=[str(biz_id) for biz_id in positive_biz_ids],
+            )
+        if negative_space_pks:
+            query_filter |= Q(id__in=negative_space_pks)
+
+        if not query_filter:
+            return []
+
+        matched_spaces = list(
+            models.Space.objects.filter(bk_tenant_id=bk_tenant_id)
+            .filter(query_filter)
+            .values("id", "space_type_id", "space_id")
+        )
+        valid_spaces: set[tuple[str, str]] = {(row["space_type_id"], str(row["space_id"])) for row in matched_spaces}
+        by_pk: dict[int, tuple[str, str]] = {
+            row["id"]: (row["space_type_id"], str(row["space_id"])) for row in matched_spaces
+        }
 
         spaces: list[tuple[str, str]] = []
         seen: set[tuple[str, str]] = set()
 
-        def _add_space(s_type: str, s_id: str) -> None:
-            key = (s_type, str(s_id))
-            if s_type and s_id and key not in seen:
+        def _add_space(key: tuple[str, str]) -> None:
+            if key not in seen:
                 seen.add(key)
                 spaces.append(key)
 
         if space_type and space_id:
-            _add_space(space_type, space_id)
+            requested_key = (space_type, str(space_id))
+            if requested_key in valid_spaces:
+                _add_space(requested_key)
+            else:
+                logger.warning(
+                    "CleanLogRouter: skip missing or cross-tenant space [%s:%s] for tenant [%s]",
+                    space_type,
+                    space_id,
+                    bk_tenant_id,
+                )
 
         for bk_biz_id in sorted(bk_biz_ids):
             if not bk_biz_id:
                 continue
-            try:
-                space_info = models.Space.objects.get_space_info_by_biz_id(bk_biz_id)
-                _add_space(space_info["space_type"], space_info["space_id"])
-            except Exception as e:  # pylint: disable=broad-except
-                logger.warning("CleanLogRouter: failed to resolve space for bk_biz_id [%s]: %s", bk_biz_id, e)
+            if bk_biz_id > 0:
+                candidate = (SpaceTypeEnum.BKCC.value, str(bk_biz_id))
+                resolved = candidate if candidate in valid_spaces else None
+            else:
+                resolved = by_pk.get(abs(bk_biz_id))
+
+            if resolved:
+                _add_space(resolved)
+            else:
+                logger.warning(
+                    "CleanLogRouter: skip missing or cross-tenant space for bk_biz_id [%s] under tenant [%s]",
+                    bk_biz_id,
+                    bk_tenant_id,
+                )
 
         return spaces
 
@@ -788,12 +941,17 @@ class CleanLogRouter(Resource):
         data_label = validated_request_data["data_label"]
         space_type = validated_request_data.get("space_type", "")
         space_id = validated_request_data.get("space_id", "")
+        compensate_only = validated_request_data.get("compensate_only", False)
+        target_table_ids = validated_request_data.get("table_ids") or []
 
-        matched_rows = list(
-            models.ResultTable.objects.filter(bk_tenant_id=bk_tenant_id, data_label=data_label).values(
-                "table_id", "bk_biz_id"
-            )
-        )
+        qs = models.ResultTable.objects.filter(bk_tenant_id=bk_tenant_id, data_label=data_label)
+        if target_table_ids:
+            qs = qs.filter(table_id__in=target_table_ids)
+        if compensate_only:
+            # 失败补偿模式仅处理当前仍处于停用或软删状态的虚拟表，跳过重试前已经重新恢复启用的路由
+            qs = qs.filter(Q(is_enable=False) | Q(is_deleted=True))
+
+        matched_rows = list(qs.values("table_id", "bk_biz_id"))
         virtual_rows = [row for row in matched_rows if _is_log_virtual_table_id(row["table_id"])]
         entity_table_ids = [row["table_id"] for row in matched_rows if not _is_log_virtual_table_id(row["table_id"])]
         if entity_table_ids:
@@ -807,28 +965,38 @@ class CleanLogRouter(Resource):
         virtual_table_ids = [row["table_id"] for row in virtual_rows]
         if not virtual_table_ids:
             logger.info(
-                "CleanLogRouter: no log virtual tables found for tenant [%s] data_label [%s]",
+                "CleanLogRouter: no log virtual tables found for tenant [%s] data_label [%s] (compensate_only=%s)",
                 bk_tenant_id,
                 data_label,
+                compensate_only,
             )
             return
 
-        # 1. 先停用并软删虚拟路由表，但暂保留 data_label 作为失败重试的定位依据；
-        #    已停用/软删的表不会被空间、data_label 或详情全量刷新重新写回 Redis。
-        models.ResultTable.objects.filter(
-            bk_tenant_id=bk_tenant_id,
-            table_id__in=virtual_table_ids,
-            data_label=data_label,
-        ).update(is_enable=False, is_deleted=True)
+        # 1. 首次清理时先停用并软删虚拟路由表，暂保留 data_label 作为失败补偿的定位依据；
+        #    补偿模式（compensate_only=True）严禁再次执行停用更新，避免误杀已恢复启用的路由。
+        if not compensate_only:
+            models.ResultTable.objects.filter(
+                bk_tenant_id=bk_tenant_id,
+                table_id__in=virtual_table_ids,
+                data_label=data_label,
+            ).update(is_enable=False, is_deleted=True)
 
-        # 2. 刷新涉及空间（含关联 bkcc 空间）的 space_to_result_table 路由
+        # 2. 刷新涉及空间（含关联 bkcc 空间）的 space_to_result_table 路由（按租户校验并去重）
         affected_spaces = self._resolve_affected_spaces(
+            bk_tenant_id=bk_tenant_id,
             bk_biz_ids={row["bk_biz_id"] for row in virtual_rows},
             space_type=space_type,
             space_id=space_id,
         )
+        pushed_spaces: set[tuple[str, str]] = set()
         for target_space_type, target_space_id in affected_spaces:
-            _push_space_routes(target_space_type, target_space_id)
+            _push_space_routes(
+                target_space_type,
+                target_space_id,
+                bk_tenant_id=bk_tenant_id,
+                pushed_spaces=pushed_spaces,
+                caller="CleanLogRouter",
+            )
 
         # 3. 刷新 data_label_to_result_table 路由
         SpaceTableIDRedis().push_data_label_table_ids(
@@ -837,33 +1005,18 @@ class CleanLogRouter(Resource):
             is_publish=True,
         )
 
-        # 4. 二次确认仍处于停用/软删状态的虚拟表，避免并发误删期间重新启用的路由，
-        #    从 RESULT_TABLE_DETAIL_KEY 删除并发布到删除频道通知 UnifyQuery。
-        still_inactive_table_ids = list(
-            models.ResultTable.objects.filter(
-                bk_tenant_id=bk_tenant_id,
-                table_id__in=virtual_table_ids,
-            )
-            .filter(Q(is_enable=False) | Q(is_deleted=True))
-            .values_list("table_id", flat=True)
-        )
-        _remove_table_id_details_from_redis(
+        # 4. 二次确认仍处于停用/软删状态的虚拟表后删除 Redis 详情、广播删除频道并清空 data_label，
+        #    避免并发误删期间重新启用的路由，且确保中途失败可按原 data_label 重试补偿。
+        still_inactive_table_ids = _finalize_inactive_virtual_tables(
             bk_tenant_id=bk_tenant_id,
-            table_ids=still_inactive_table_ids,
-            is_publish=True,
+            candidate_table_ids=virtual_table_ids,
+            data_label=data_label,
         )
-
-        # 5. 所有 Redis 刷新与删除广播均完成后再清空 data_label，确保中途失败可按原 data_label 重试补偿。
-        if still_inactive_table_ids:
-            models.ResultTable.objects.filter(
-                bk_tenant_id=bk_tenant_id,
-                table_id__in=still_inactive_table_ids,
-                data_label=data_label,
-            ).filter(Q(is_enable=False) | Q(is_deleted=True)).update(data_label="")
 
         logger.info(
-            "CleanLogRouter: cleaned %d virtual table(s) for tenant [%s] data_label [%s]",
+            "CleanLogRouter: cleaned %d virtual table(s) for tenant [%s] data_label [%s] (compensate_only=%s)",
             len(still_inactive_table_ids),
             bk_tenant_id,
             data_label,
+            compensate_only,
         )

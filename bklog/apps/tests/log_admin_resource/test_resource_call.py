@@ -541,7 +541,7 @@ class TransferApiTenantGetterTest(TestCase):
     @patch("apps.log_search.models.Space.get_tenant_id", return_value="tenant-bkcc-18996")
     def test_clean_log_router_getter_uses_space_params(self, mock_get_tenant_id):
         tenant_id = TransferApi.clean_log_router.bk_tenant_id(
-            {"space_type": "bkcc", "space_id": "18996", "data_label": "bklog_index_set_2545"}
+            {"space_type": "bkcc", "space_id": "18996", "data_label": "bklog_index_set_9001"}
         )
 
         self.assertEqual(tenant_id, "tenant-bkcc-18996")

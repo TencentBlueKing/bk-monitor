@@ -113,9 +113,8 @@ class SpaceTableIDRedis:
         else:
             space_redis_key = f"{space_type}__{space_id}"
 
-        # 推送数据
-        if values_to_redis:
-            RedisTools.hmset_to_redis(SPACE_TO_RESULT_TABLE_KEY, {space_redis_key: json.dumps(values_to_redis)})
+        # 推送数据（空空间写入 "{}"，避免清理最后一张结果表后旧路由残留并广播脏缓存）
+        RedisTools.hmset_to_redis(SPACE_TO_RESULT_TABLE_KEY, {space_redis_key: json.dumps(values_to_redis)})
 
         logger.info(
             "push redis space_to_result_table, space_type: %s, space_id: %s",

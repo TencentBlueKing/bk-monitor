@@ -3518,7 +3518,7 @@ class TestPlatformIndexListAndRouter(TestCase):
                 },
             ),
         ]
-        self.assertEqual([c.args for c in mock_clean_router.call_args_list], expected_calls)
+        self.assertCountEqual([c.args for c in mock_clean_router.call_args_list], expected_calls)
         self.assertFalse(LogIndexSet.objects.filter(index_set_id=index_set_id).exists())
 
     def test_delete_index_set_rollback_does_not_clean_log_routers(self):
@@ -3591,7 +3591,7 @@ class TestPlatformIndexListAndRouter(TestCase):
                 BaseIndexSetHandler.sync_router(empty_group)
 
         mock_bulk_router.assert_not_called()
-        self.assertEqual(
+        self.assertCountEqual(
             [c.args for c in mock_clean_router.call_args_list],
             [
                 (
@@ -3703,7 +3703,7 @@ class TestPlatformIndexListAndRouter(TestCase):
             with self.captureOnCommitCallbacks(execute=True):
                 IndexGroupHandler(index_set_id=group.index_set_id).delete_index_group()
 
-        self.assertEqual(
+        self.assertCountEqual(
             [c.args for c in mock_clean_router.call_args_list],
             [
                 (
@@ -3739,16 +3739,374 @@ class TestPlatformIndexListAndRouter(TestCase):
         self.assertFalse(LogIndexSet.objects.filter(index_set_id=group.index_set_id).exists())
         self.assertTrue(LogIndexSet.objects.filter(index_set_id=child.index_set_id).exists())
 
-    def test_clean_router_skips_when_space_uid_invalid(self):
-        """缺少有效 space_uid 时直接跳过清理，避免触发 tenant_getter ValueError 噪声日志。"""
-        orphan = LogIndexSet.objects.create(
-            index_set_name="router_no_space",
-            space_uid="",
+    def test_delete_stopped_child_index_set_cleans_emptied_parent_group(self):
+        """采集项先停用（is_active=False）再删除且为父组唯一成员：提交后应同时清理子索引集与父组路由。"""
+        from apps.log_search.constants import IndexSetDataType
+
+        child = self._index_set_with_rt(index_set_name="router_stopped_sole_child", is_active=False)
+        group = LogIndexSet.objects.create(
+            index_set_name="router_emptied_parent_group",
+            space_uid=self.OWNER_SPACE,
             scenario_id=Scenario.ES,
+            is_group=True,
         )
-        with patch("apps.log_search.handlers.index_set.TransferApi.clean_log_router") as mock_clean_router:
-            BaseIndexSetHandler.clean_router(orphan)
+        LogIndexSetData.objects.create(
+            index_set_id=group.index_set_id,
+            result_table_id=str(child.index_set_id),
+            scenario_id=Scenario.ES,
+            bk_biz_id=2,
+            type=IndexSetDataType.INDEX_SET.value,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+
+        with patch(
+            "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+        ) as mock_clean_router:
+            with self.captureOnCommitCallbacks(execute=True):
+                handler = BaseIndexSetHandler(
+                    index_set_name=child.index_set_name,
+                    space_uid=child.space_uid,
+                    storage_cluster_id=child.storage_cluster_id,
+                    view_roles=child.view_roles,
+                    action="delete",
+                )
+                handler.delete_index_set(child)
+
+        cleaned_labels = [c.args[0]["data_label"] for c in mock_clean_router.call_args_list]
+        self.assertEqual(
+            set(cleaned_labels),
+            {
+                f"bklog_index_set_{child.index_set_id}",
+                f"bklog_index_set_{child.index_set_id}_analysis",
+                f"bklog_index_set_{child.index_set_id}_clustered",
+                f"bklog_index_set_{child.index_set_id}_pattern",
+                f"bklog_index_set_{group.index_set_id}",
+                f"bklog_index_set_{group.index_set_id}_analysis",
+                f"bklog_index_set_{group.index_set_id}_clustered",
+                f"bklog_index_set_{group.index_set_id}_pattern",
+            },
+        )
+        self.assertEqual(len(cleaned_labels), 8)
+
+    def test_delete_stopped_child_index_set_syncs_parent_group_with_remaining_member(self):
+        """父组有 A、B 两成员，A 先停用再删除：提交后清理 A 路由，且父组仅同步剩余成员 B。"""
+        from apps.log_search.constants import IndexSetDataType
+
+        child_a = self._index_set_with_rt(index_set_name="router_stopped_child_a", is_active=False)
+        child_b = self._index_set_with_rt(index_set_name="router_remaining_child_b", is_active=True)
+        group = LogIndexSet.objects.create(
+            index_set_name="router_two_member_parent_group",
+            space_uid=self.OWNER_SPACE,
+            scenario_id=Scenario.ES,
+            is_group=True,
+        )
+        for child in (child_a, child_b):
+            LogIndexSetData.objects.create(
+                index_set_id=group.index_set_id,
+                result_table_id=str(child.index_set_id),
+                scenario_id=Scenario.ES,
+                bk_biz_id=2,
+                type=IndexSetDataType.INDEX_SET.value,
+                apply_status=LogIndexSetData.Status.NORMAL,
+            )
+
+        with (
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router", return_value={}
+            ) as mock_bulk_router,
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router,
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                handler = BaseIndexSetHandler(
+                    index_set_name=child_a.index_set_name,
+                    space_uid=child_a.space_uid,
+                    storage_cluster_id=child_a.storage_cluster_id,
+                    view_roles=child_a.view_roles,
+                    action="delete",
+                )
+                handler.delete_index_set(child_a)
+
+        mock_bulk_router.assert_called_once()
+        bulk_params = mock_bulk_router.call_args.args[0]
+        self.assertEqual(bulk_params["data_label"], f"bklog_index_set_{group.index_set_id}")
+        synced_table_ids = [item["table_id"] for item in bulk_params["table_info"]]
+        self.assertEqual(
+            synced_table_ids,
+            [BaseIndexSetHandler.get_rt_id(group.index_set_id, f"rt_{child_b.index_set_id}")],
+        )
+
+        cleaned_labels = [c.args[0]["data_label"] for c in mock_clean_router.call_args_list]
+        self.assertEqual(
+            set(cleaned_labels),
+            {
+                f"bklog_index_set_{child_a.index_set_id}",
+                f"bklog_index_set_{child_a.index_set_id}_analysis",
+                f"bklog_index_set_{child_a.index_set_id}_clustered",
+                f"bklog_index_set_{child_a.index_set_id}_pattern",
+                f"bklog_index_set_{group.index_set_id}_analysis",
+            },
+        )
+        self.assertEqual(len(cleaned_labels), 5)
+
+    def test_delete_child_from_multi_member_group_rollback_does_not_sync_parent(self):
+        """父组含 A、B 时，事务内删除 A 后回滚：不下发只含 B 的批量更新，也不调用清理接口。"""
+        from django.db import transaction
+
+        from apps.log_search.constants import IndexSetDataType
+
+        child_a = self._index_set_with_rt(index_set_name="router_rollback_child_a", is_active=True)
+        child_b = self._index_set_with_rt(index_set_name="router_rollback_child_b", is_active=True)
+        group = LogIndexSet.objects.create(
+            index_set_name="router_rollback_parent_group",
+            space_uid=self.OWNER_SPACE,
+            scenario_id=Scenario.ES,
+            is_group=True,
+        )
+        for child in (child_a, child_b):
+            LogIndexSetData.objects.create(
+                index_set_id=group.index_set_id,
+                result_table_id=str(child.index_set_id),
+                scenario_id=Scenario.ES,
+                bk_biz_id=2,
+                type=IndexSetDataType.INDEX_SET.value,
+                apply_status=LogIndexSetData.Status.NORMAL,
+            )
+
+        with (
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router", return_value={}
+            ) as mock_bulk_router,
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router,
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                with self.assertRaises(RuntimeError):
+                    with transaction.atomic():
+                        handler = BaseIndexSetHandler(
+                            index_set_name=child_a.index_set_name,
+                            space_uid=child_a.space_uid,
+                            storage_cluster_id=child_a.storage_cluster_id,
+                            view_roles=child_a.view_roles,
+                            action="delete",
+                        )
+                        handler.delete_index_set(child_a)
+                        raise RuntimeError("simulate collector delete failure")
+
+        mock_bulk_router.assert_not_called()
         mock_clean_router.assert_not_called()
+        self.assertEqual(set(group.get_child_index_set_ids()), {child_a.index_set_id, child_b.index_set_id})
+
+    def test_remove_child_index_sets_rollback_does_not_sync_group(self):
+        """索引组移除部分子成员后事务回滚，不应提前下发批量路由更新。"""
+        from django.db import transaction
+
+        from apps.log_search.constants import IndexSetDataType
+        from apps.log_search.handlers.index_group import IndexGroupHandler
+
+        child_a = self._index_set_with_rt(index_set_name="router_rm_rollback_a", is_active=True)
+        child_b = self._index_set_with_rt(index_set_name="router_rm_rollback_b", is_active=True)
+        group = LogIndexSet.objects.create(
+            index_set_name="router_rm_rollback_group",
+            space_uid=self.OWNER_SPACE,
+            scenario_id=Scenario.ES,
+            is_group=True,
+        )
+        for child in (child_a, child_b):
+            LogIndexSetData.objects.create(
+                index_set_id=group.index_set_id,
+                result_table_id=str(child.index_set_id),
+                scenario_id=Scenario.ES,
+                bk_biz_id=2,
+                type=IndexSetDataType.INDEX_SET.value,
+                apply_status=LogIndexSetData.Status.NORMAL,
+            )
+
+        with (
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router", return_value={}
+            ) as mock_bulk_router,
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router,
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                with self.assertRaises(RuntimeError):
+                    with transaction.atomic():
+                        IndexGroupHandler(index_set_id=group.index_set_id).remove_child_index_sets(
+                            [child_a.index_set_id]
+                        )
+                        raise RuntimeError("simulate rollback")
+
+        mock_bulk_router.assert_not_called()
+        mock_clean_router.assert_not_called()
+        self.assertEqual(set(group.get_child_index_set_ids()), {child_a.index_set_id, child_b.index_set_id})
+
+    def test_update_parent_index_sets_removes_stopped_child_and_syncs_parent_group(self):
+        """停用子索引集（is_active=False）经由 update_parent_index_sets 移出父组时，仍应在提交后重算父组路由。"""
+        from apps.log_search.constants import IndexSetDataType
+        from apps.log_search.handlers.index_set import IndexSetHandler
+
+        child = self._index_set_with_rt(index_set_name="router_stopped_unbind_child", is_active=False)
+        group = LogIndexSet.objects.create(
+            index_set_name="router_stopped_unbind_group",
+            space_uid=self.OWNER_SPACE,
+            scenario_id=Scenario.ES,
+            is_group=True,
+        )
+        LogIndexSetData.objects.create(
+            index_set_id=group.index_set_id,
+            result_table_id=str(child.index_set_id),
+            scenario_id=Scenario.ES,
+            bk_biz_id=2,
+            type=IndexSetDataType.INDEX_SET.value,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+
+        with patch(
+            "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+        ) as mock_clean_router:
+            with self.captureOnCommitCallbacks(execute=True):
+                IndexSetHandler(index_set_id=child.index_set_id).update_parent_index_sets([])
+
+        cleaned_labels = [c.args[0]["data_label"] for c in mock_clean_router.call_args_list]
+        self.assertEqual(
+            set(cleaned_labels),
+            {
+                f"bklog_index_set_{group.index_set_id}",
+                f"bklog_index_set_{group.index_set_id}_analysis",
+                f"bklog_index_set_{group.index_set_id}_clustered",
+                f"bklog_index_set_{group.index_set_id}_pattern",
+            },
+        )
+        self.assertEqual(len(cleaned_labels), 4)
+
+    def test_remove_child_from_platform_parent_group_rollback_does_not_sync(self):
+        """平台级父索引组移除子成员后事务回滚，同样不应提前同步或清理父组路由。"""
+        from django.db import transaction
+
+        from apps.log_search.constants import IndexSetDataType
+        from apps.log_search.handlers.index_group import IndexGroupHandler
+
+        child_a = self._index_set_with_rt(index_set_name="router_plat_rm_a", is_active=True)
+        child_b = self._index_set_with_rt(index_set_name="router_plat_rm_b", is_active=True)
+        platform_group = LogIndexSet.objects.create(
+            index_set_name="router_plat_rm_group",
+            space_uid=self.OWNER_SPACE,
+            scenario_id=Scenario.ES,
+            is_group=True,
+            is_platform_index=True,
+            platform_index_visibility=self.PLATFORM_VISIBILITY,
+            platform_index_filter=self.PLATFORM_FILTER,
+        )
+        for child in (child_a, child_b):
+            LogIndexSetData.objects.create(
+                index_set_id=platform_group.index_set_id,
+                result_table_id=str(child.index_set_id),
+                scenario_id=Scenario.ES,
+                bk_biz_id=2,
+                type=IndexSetDataType.INDEX_SET.value,
+                apply_status=LogIndexSetData.Status.NORMAL,
+            )
+
+        with (
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router", return_value={}
+            ) as mock_bulk_router,
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router,
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                with self.assertRaises(RuntimeError):
+                    with transaction.atomic():
+                        IndexGroupHandler(index_set_id=platform_group.index_set_id).remove_child_index_sets(
+                            [child_a.index_set_id]
+                        )
+                        raise RuntimeError("simulate rollback")
+
+        mock_bulk_router.assert_not_called()
+        mock_clean_router.assert_not_called()
+        self.assertEqual(set(platform_group.get_child_index_set_ids()), {child_a.index_set_id, child_b.index_set_id})
+
+    def test_sync_router_preserves_analysis_when_only_default_is_empty(self):
+        """若默认路由无表但 _analysis 路由仍有有效表，仅清理默认/聚类/Pattern，不得误清 _analysis。"""
+        index_set = LogIndexSet.objects.create(
+            index_set_name="router_analysis_only",
+            space_uid=self.OWNER_SPACE,
+            scenario_id=Scenario.ES,
+            is_group=False,
+        )
+
+        def _fake_table_infos(*, is_analysis=False, **kwargs):
+            if is_analysis:
+                return [{"table_id": f"bklog_index_set_{index_set.index_set_id}_doris.__default__", "is_enable": True}]
+            return []
+
+        with (
+            patch.object(BaseIndexSetHandler, "get_index_set_table_info_list", side_effect=_fake_table_infos),
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router", return_value={}
+            ) as mock_bulk_router,
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router,
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                BaseIndexSetHandler.sync_router(index_set)
+
+        mock_bulk_router.assert_called_once()
+        self.assertEqual(
+            mock_bulk_router.call_args.args[0]["data_label"],
+            f"bklog_index_set_{index_set.index_set_id}_analysis",
+        )
+        cleaned_labels = [c.args[0]["data_label"] for c in mock_clean_router.call_args_list]
+        self.assertEqual(
+            set(cleaned_labels),
+            {
+                f"bklog_index_set_{index_set.index_set_id}",
+                f"bklog_index_set_{index_set.index_set_id}_clustered",
+                f"bklog_index_set_{index_set.index_set_id}_pattern",
+            },
+        )
+        self.assertEqual(len(cleaned_labels), 3)
+
+    def test_delete_index_group_rollback_does_not_clean_router(self):
+        """索引组删除外层事务回滚时，不应触发 Metadata 路由清理。"""
+        from django.db import transaction
+
+        from apps.log_search.handlers.index_group import IndexGroupHandler
+
+        group = LogIndexSet.objects.create(
+            index_set_name="router_delete_group_rollback",
+            space_uid=self.OWNER_SPACE,
+            scenario_id=Scenario.ES,
+            is_group=True,
+        )
+        with patch(
+            "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+        ) as mock_clean_router:
+            with self.captureOnCommitCallbacks(execute=True):
+                with self.assertRaises(RuntimeError):
+                    with transaction.atomic():
+                        IndexGroupHandler(index_set_id=group.index_set_id).delete_index_group()
+                        raise RuntimeError("simulate rollback")
+
+        mock_clean_router.assert_not_called()
+        self.assertTrue(LogIndexSet.objects.filter(index_set_id=group.index_set_id).exists())
+
+    def test_schedule_clean_router_skips_malformed_space_uid(self):
+        """space_uid 缺少分隔符或为空段时，schedule_clean_router 应安全跳过。"""
+        for bad_space_uid in ("", "invalid_no_sep", "__2", "bkcc__"):
+            orphan = LogIndexSet(index_set_id=98765, space_uid=bad_space_uid)
+            with patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router:
+                with self.captureOnCommitCallbacks(execute=True):
+                    BaseIndexSetHandler.schedule_clean_router(orphan)
+            mock_clean_router.assert_not_called()
 
     def test_resolve_search_bk_biz_id(self):
         platform = LogIndexSet(
