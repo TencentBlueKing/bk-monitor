@@ -109,7 +109,11 @@ export const getDiffPercentColor = (diffInfo: Record<string, IDiffInfo>) => {
  * @param { number } baseline
  * @returns { string }
  */
-export const getSingleDiffColor = ({ mark, comparison, baseline }: IDiffInfo) => {
+export const getSingleDiffColor = ({
+  mark,
+  comparison,
+  baseline,
+}: Pick<IDiffInfo, 'baseline' | 'comparison' | 'mark'>) => {
   switch (mark) {
     case 'added':
       return COMPARE_ADDED_COLOR;

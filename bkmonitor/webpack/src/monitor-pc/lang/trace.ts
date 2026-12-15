@@ -318,6 +318,8 @@ export default {
   选择应用服务: 'Select Application Service',
   分析本地文件: 'Analyze Local Files',
   '已上报数据？刷新列表': 'Already reporting data? Refresh the list',
+  '已上报数据？重新检测': 'Already reporting data? Check again',
+  '开启失败，请重试': 'Failed to enable Profiling. Please retry.',
   '上传 pprof 或 perf_script 文件，查看函数耗时与调用关系':
     'Upload a pprof or perf_script file to explore function timings and call relationships',
   '解析完成后自动展示分析结果，也可在上方选择其他文件':

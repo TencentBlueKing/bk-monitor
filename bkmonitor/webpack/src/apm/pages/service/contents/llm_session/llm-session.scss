@@ -3,10 +3,11 @@
   flex: 1;
   flex-direction: column;
   min-height: 0;
+  margin: 16px;
   overflow: hidden;
   background-color: #fff;
   border-radius: 4px;
-  box-shadow: 0 2px 4px 0 rgba(25, 25, 41, 5%);
+  box-shadow: 0 2px 4px 0 rgb(25 25 41 / 5%);
 
   .llm-session-header {
     display: flex;
@@ -44,7 +45,7 @@
     &.is-active {
       color: #3a84ff;
       background-color: #fff;
-      box-shadow: 0 2px 2px 0 rgba(0, 0, 0, 10%);
+      box-shadow: 0 2px 2px 0 rgb(0 0 0 / 10%);
     }
   }
 
