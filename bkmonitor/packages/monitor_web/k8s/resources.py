@@ -805,8 +805,9 @@ class ResourceTrendResource(K8sOverviewResource):
         # 1. 基于resource_type 加载对应资源元信息
         resource_meta: K8sResourceMeta = load_resource_meta(resource_type, bk_biz_id, bcs_cluster_id)
         agg_method = validated_request_data["method"]
-        resource_meta.set_agg_method(agg_method)
         optimize_enabled = is_k8s_list_query_optimize_enabled(bk_biz_id)
+        resource_meta.use_legacy_promql = not optimize_enabled
+        resource_meta.set_agg_method(agg_method)
         if not optimize_enabled:
             is_instant = False
             query_start_time, query_end_time = start_time, end_time
@@ -877,14 +878,22 @@ class ResourceTrendResource(K8sOverviewResource):
             if resource_type == "workload":
                 # workload 补充namespace
                 resource_name = f"{line['dimensions']['namespace']}|{resource_name}"
-            last_valid_point = next(
-                (point for point in reversed(line.get("datapoints") or []) if point[0] is not None),
-                None,
-            )
-            if last_valid_point is not None and (is_instant or last_valid_point[1] == max_data_point):
-                datapoints = [last_valid_point]
+            if optimize_enabled:
+                last_valid_point = next(
+                    (point for point in reversed(line.get("datapoints") or []) if point[0] is not None),
+                    None,
+                )
+                if last_valid_point is not None and (is_instant or last_valid_point[1] == max_data_point):
+                    datapoints = [last_valid_point]
+                else:
+                    datapoints = []
             else:
-                datapoints = []
+                # 灰度关闭：保持旧链路末点判断（datapoints[-1] 与 max_data_point 对齐比较）
+                points = line.get("datapoints") or []
+                if points and points[-1][1] == max_data_point:
+                    datapoints = points[-1:]
+                else:
+                    datapoints = []
             series_map[resource_name] = {
                 "datapoints": datapoints,
                 "unit": unit,

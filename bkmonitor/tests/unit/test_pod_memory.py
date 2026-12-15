@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import copy
 import json
+import logging
 import math
 import re
 import unittest
@@ -58,6 +59,7 @@ def builders():
     namespace = {
         "re": re,
         "math": math,
+        "logging": logging,
         "encode_basestring": encode_basestring,
         "K8sResourceNotFound": ValueError,
         "MultiWorkloadError": ValueError,
@@ -102,6 +104,7 @@ def builders():
             "agg_interval",
             "agg_step",
             "rate_window",
+            "use_legacy_promql",
             "federated_resource_filter",
             "resource_field_list",
             "set_agg_interval",

@@ -199,6 +199,7 @@ class K8sResourceMeta:
     agg_interval = ""
     agg_step = ""
     rate_window = "1m"
+    use_legacy_promql = True
 
     @property
     def resource_field_list(self):
@@ -215,6 +216,7 @@ class K8sResourceMeta:
         self.agg_interval = ""
         self.agg_step = ""
         self.rate_window = "1m"
+        self.use_legacy_promql = True
         self.set_agg_method()
 
     @property
@@ -227,6 +229,18 @@ class K8sResourceMeta:
 
     def set_agg_interval(self, start_time, end_time, *, step: int | None = None):
         """设置聚合查询的间隔与子查询步长/rate窗口。"""
+        if self.use_legacy_promql:
+            # 与基线模板逐字兼容：不输出显式子查询步长，速率窗口固定 1m
+            self.agg_step = ""
+            self.rate_window = "1m"
+            if self.method == "count":
+                self.agg_interval = ""
+            elif self.method == "sum":
+                self.agg_interval = hms_string(K8S_BASE_STEP_SECONDS, upper=True)
+            else:
+                self.agg_interval = hms_string(end_time - start_time, upper=True)
+            return
+
         if self.method == "count":
             # count表示数量 不用时间聚合；仍记录步长以供固定窗口子查询（如 node_gpu_anomaly_count）显式指定步长
             step_seconds = step if step is not None else get_k8s_adaptive_step(start_time, end_time)
@@ -241,7 +255,8 @@ class K8sResourceMeta:
             duration = format_promql_duration(step_seconds)
             self.agg_interval = duration
             self.agg_step = duration
-            self.rate_window = duration
+            # rate/increase 窗口保持 1m，仅放大子查询步长，避免速率口径随窗口漂移
+            self.rate_window = "1m"
             return
 
         # 其余方法表示时间范围内的聚合 avg_over_time / max_over_time / min_over_time
@@ -251,7 +266,7 @@ class K8sResourceMeta:
         step_str = format_promql_duration(step_seconds)
         self.agg_interval = hms_string(time_passed, upper=True)
         self.agg_step = step_str
-        self.rate_window = step_str
+        self.rate_window = "1m"
 
     def set_agg_method(self, method="sum"):
         self.method = method
@@ -420,9 +435,12 @@ class K8sResourceMeta:
         """
         数据获取来源
         """
+        optimize_enabled = is_k8s_list_query_optimize_enabled(self.bk_biz_id)
+        prev_legacy = getattr(self, "use_legacy_promql", True)
+        self.use_legacy_promql = not optimize_enabled
         self.set_agg_method(method)
         try:
-            if not is_k8s_list_query_optimize_enabled(self.bk_biz_id):
+            if not optimize_enabled:
                 self.set_agg_interval(start_time, end_time, step=K8S_BASE_STEP_SECONDS)
                 series = query_k8s_promql_legacy(
                     bk_biz_id=self.bk_biz_id,
@@ -509,6 +527,7 @@ class K8sResourceMeta:
             self.agg_interval = ""
             self.agg_step = ""
             self.rate_window = "1m"
+            self.use_legacy_promql = prev_legacy
 
     def get_resource_name(self, series):
         meta_field_list = [series["dimensions"][field] for field in self.resource_field_list]
@@ -643,6 +662,8 @@ class K8sResourceMeta:
     @property
     def subquery_range(self) -> str:
         """显式步长子查询区间，例如 [7d:1h] 或 [1m:1m]。"""
+        if self.use_legacy_promql:
+            return f"[{self.agg_interval}:]"
         step = self.agg_step or "1m"
         return f"[{self.agg_interval}:{step}]"
 
@@ -651,7 +672,10 @@ class K8sResourceMeta:
 
         裸 vector selector（如 metric{...}）使用 range vector `[agg_interval]`，避免无意义的子查询；
         复合表达式（如 gpu_or 的 `(a or b)`、pod_memory_usage、rate(...)）使用显式步长子查询 `[agg_interval:agg_step]`。
+        旧模板模式下保持基线子查询 `[agg_interval:]`。
         """
+        if self.use_legacy_promql:
+            return f"{self.agg_method}_over_time({expr}[{self.agg_interval}:])"
         if is_selector:
             return f"{self.agg_method}_over_time({expr}[{self.agg_interval}])"
         return f"{self.agg_method}_over_time({expr}{self.subquery_range})"
@@ -1011,7 +1035,8 @@ class K8sClusterMeta(K8sResourceMeta):
         filter_string = self.filter.filter_string()
         filter_string = ",".join([filter_string] + ['resource="cpu"'])
         if self.agg_method:
-            subquery_range = self.subquery_range if self.agg_interval else "[1m:1m]"
+            # 分子固定取最近 1m 的 request 聚合，不随外层聚合窗口放大
+            subquery_range = "[1m:]" if self.use_legacy_promql else "[1m:1m]"
             return (
                 "sum by (bcs_cluster_id)(sum by (bcs_cluster_id,pod) "
                 f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}{subquery_range}))"
@@ -1067,7 +1092,8 @@ class K8sClusterMeta(K8sResourceMeta):
         filter_string = self.filter.filter_string()
         filter_string = ",".join([filter_string] + ['resource="memory"'])
         if self.agg_method:
-            subquery_range = self.subquery_range if self.agg_interval else "[1m:1m]"
+            # 分子固定取最近 1m 的 request 聚合，不随外层聚合窗口放大
+            subquery_range = "[1m:]" if self.use_legacy_promql else "[1m:1m]"
             return (
                 "sum by (bcs_cluster_id)(sum by (bcs_cluster_id,pod) "
                 f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}{subquery_range}))"
@@ -1190,7 +1216,8 @@ class K8sClusterMeta(K8sResourceMeta):
         # 掉卡半双源(见 K8sNodeMeta.meta_prom_with_node_gpu_anomaly_count 说明):gpu_count 走 gpu_or,
         # max_over_time 用子查询 [1d:];ECC 半暂维持原生(dcgm ECC 默认禁用,任务 #4)。
         gpu_count_leaf = gpu_or("gpu_count", filter_string)
-        baseline_range = f"[1d:{self.agg_step}]" if self.agg_step else "[1d:]"
+        # 掉卡基线固定分辨率：旧模板保持 [1d:]；优化模板用 5m，避免跟随自适应步长变粗漏采短时掉卡
+        baseline_range = "[1d:]" if self.use_legacy_promql else "[1d:5m]"
         baseline = f"max by (bcs_cluster_id, node) (max_over_time({gpu_count_leaf}{baseline_range}))"
         current = f"max by (bcs_cluster_id, node) ({gpu_count_leaf})"
         return (
@@ -1308,7 +1335,8 @@ class K8sNodeMeta(K8sResourceMeta):
         filter_string = self.filter.filter_string()
         filter_string = ",".join([filter_string] + ['resource="cpu"'])
         if self.agg_method:
-            subquery_range = self.subquery_range if self.agg_interval else "[1m:1m]"
+            # 分子固定取最近 1m 的 request 聚合，不随外层聚合窗口放大
+            subquery_range = "[1m:]" if self.use_legacy_promql else "[1m:1m]"
             return (
                 "sum by (node)(sum by (node,pod) "
                 f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}{subquery_range}))"
@@ -1365,7 +1393,8 @@ class K8sNodeMeta(K8sResourceMeta):
         filter_string = self.filter.filter_string()
         filter_string = ",".join([filter_string] + ['resource="memory"'])
         if self.agg_method:
-            subquery_range = self.subquery_range if self.agg_interval else "[1m:1m]"
+            # 分子固定取最近 1m 的 request 聚合，不随外层聚合窗口放大
+            subquery_range = "[1m:]" if self.use_legacy_promql else "[1m:1m]"
             return (
                 "sum by (node)(sum by (node,pod) "
                 f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}{subquery_range}))"
@@ -1473,7 +1502,8 @@ class K8sNodeMeta(K8sResourceMeta):
         # 因合成是复合表达式,max_over_time 用子查询 [1d:] 而非裸 [1d]。ECC 半暂维持原生(dcgm DCGM_FI_DEV_ECC_*
         # 默认 counters CSV 注释禁用,见任务 #4);dcgm-only 集群 ECC 半为空 -> baseline*0 = 0,掉卡半仍生效。
         gpu_count_leaf = gpu_or("gpu_count", filter_string)
-        baseline_range = f"[1d:{self.agg_step}]" if self.agg_step else "[1d:]"
+        # 掉卡基线固定分辨率：旧模板保持 [1d:]；优化模板用 5m，避免跟随自适应步长变粗漏采短时掉卡
+        baseline_range = "[1d:]" if self.use_legacy_promql else "[1d:5m]"
         baseline = f"max by (node) (max_over_time({gpu_count_leaf}{baseline_range}))"
         current = f"max by (node) ({gpu_count_leaf})"
         return (
@@ -2034,6 +2064,12 @@ class K8sContainerMeta(K8sResourceMeta):
     def tpl_prom_with_nothing(self, metric_name, exclude=""):
         if self.agg_interval:
             selector = f"{metric_name}{{{self.filter.filter_string(exclude=exclude)}}}"
+            if self.use_legacy_promql:
+                return (
+                    f"sum by (workload_kind, workload_name, namespace, container_name, pod_name) "
+                    f"({self.agg_method}_over_time"
+                    f" ({selector}[{self.agg_interval}:]))"
+                )
             return (
                 f"sum by (workload_kind, workload_name, namespace, container_name, pod_name) "
                 f"({self.over_time_expr(selector, is_selector=True)})"

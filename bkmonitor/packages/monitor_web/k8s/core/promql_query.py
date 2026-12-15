@@ -217,11 +217,13 @@ def query_k8s_promql_series(
     start_ts = int(start_time)
     end_ts = int(end_time)
     step_seconds = max(int(step), 1)
+    aligned_end_ts: int | None = None
     if not instant and end_ts - start_ts >= step_seconds:
         start_ts = time_interval_align(start_ts, step_seconds)
         end_ts = time_interval_align(end_ts, step_seconds)
         if end_ts < start_ts:
             end_ts = start_ts
+        aligned_end_ts = end_ts
 
     cookies_filter = PrometheusTimeSeriesDataSource.filter_dict_to_promql_match(get_cookies_filter())
     params: dict[str, Any] = {
@@ -238,4 +240,17 @@ def query_k8s_promql_series(
         params["instant"] = True
 
     response = api.unify_query.query_data_by_promql(**params)
-    return format_unify_query_promql_series((response or {}).get("series"))
+    series = format_unify_query_promql_series((response or {}).get("series"))
+    if not instant and aligned_end_ts is not None:
+        # 对齐旧链路 UnifyQuery.process_unify_query_data：range 查询丢弃时间戳等于对齐 end_time 的点
+        drop_ts_ms = aligned_end_ts * 1000
+        filtered_series: list[dict[str, Any]] = []
+        for line in series:
+            datapoints = line.get("datapoints") or []
+            kept = [point for point in datapoints if point[1] != drop_ts_ms]
+            if datapoints and not kept:
+                continue
+            line["datapoints"] = kept
+            filtered_series.append(line)
+        series = filtered_series
+    return series
