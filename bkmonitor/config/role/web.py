@@ -456,7 +456,7 @@ RIO_URL_LIMIT = os.environ.get("BKAPP_RIO_URL_LIMIT", "")
 if os.environ.get("BKAPP_CSRF_TRUSTED_ORIGINS", ""):
     CSRF_TRUSTED_ORIGINS = os.environ.get("BKAPP_CSRF_TRUSTED_ORIGINS").split("|")
 
-# 仅限内部 Web 联调。指定单个来源（协议和域名，不含端口、路径或通配符）。
+# 仅限内部 Web 联调。多个来源用 | 分隔，每项仅含协议和域名，不含端口、路径或通配符。
 WEB_SECURITY_MODE = os.getenv("BKAPP_WEB_SECURITY_MODE", "strict")
 INTERNAL_DEV_ORIGIN = os.getenv("BKAPP_INTERNAL_DEV_ORIGIN", "")
 

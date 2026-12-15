@@ -38,9 +38,9 @@ def is_internal_dev_origin(request, **kwargs) -> bool:
 
     origin = request.META.get("HTTP_ORIGIN", "")
     match = re.fullmatch(r"(https?://[a-z0-9.-]+)(?::([1-9][0-9]{0,4}))?", origin)
-    if not match or match[1] != settings.INTERNAL_DEV_ORIGIN:
+    if not match or (match[2] is not None and int(match[2]) > 65535):
         return False
-    return match[2] is None or int(match[2]) <= 65535
+    return any(match[1] == source.strip() for source in settings.INTERNAL_DEV_ORIGIN.split("|"))
 
 
 class BrowserCsrfSessionAuthentication(SessionAuthentication):
