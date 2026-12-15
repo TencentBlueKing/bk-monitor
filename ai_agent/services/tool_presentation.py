@@ -642,7 +642,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector, *, manual: tu
         if comp_err:
             return _err("validation_error", comp_err, field_path="components")
         biz_id = normalize_bk_biz_id(collector.bk_biz_id)
-        if user_ctx is None or user_ctx.username != collector.username or biz_id in (None, 0, -1):
+        if user_ctx is None or user_ctx.username != collector.username or biz_id in (None, 0, -1, -2):
             return _err("permission_denied", "当前会话缺少已验证的用户或业务空间。")
 
         resolved_alert_id = str(alert_id).strip() if isinstance(alert_id, str) and alert_id.strip() else ""
@@ -690,7 +690,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector, *, manual: tu
                 if result.get("source_type") == "incident_analysis":
                     from kernel_api.unified_mcp.permissions import ensure_session_monitor_business_permission
 
-                    ensure_session_monitor_business_permission(request, biz_id, ["view_business_v2"])
+                    ensure_session_monitor_business_permission(request, biz_id, ("view_incident",))
         except PermissionDenied:
             return _err("permission_denied", "当前用户无权查看目标业务的告警分析。")
         except AuthorizationUnavailable:
@@ -718,7 +718,11 @@ def build_generative_ui_tools(collector: TurnPublicationCollector, *, manual: tu
         window = {
             key: value for key in ("begin_time", "end_time") if type(value := alert_summary.get(key)) in (int, str)
         }
-        followup_context = {"alert_window": window} if window else {}
+        followup_context = {"requires_alert_view": True}
+        if window:
+            followup_context["alert_window"] = window
+        if result["source_type"] == "incident_analysis":
+            followup_context["requires_incident_view"] = True
         try:
             staged_refs = collector.publish_many(
                 [

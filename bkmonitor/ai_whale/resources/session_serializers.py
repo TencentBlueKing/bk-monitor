@@ -29,6 +29,8 @@ class SessionContentSerializer(serializers.Serializer):
             # Strip server-reserved Generative UI publication keys from client-authored writes.
             prop["extra"].pop("generative_ui_publications", None)
             prop["extra"].pop(AGENT_TRACE_ID_KEY, None)
+            prop["extra"].pop("manual_alert_task", None)
+            prop["extra"].pop("alert_queries", None)
         builtin = prop.get("builtin_property") or {}
         if not isinstance(builtin, dict):
             raise serializers.ValidationError({"property": "builtin_property 必须是对象"})

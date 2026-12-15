@@ -8,6 +8,7 @@ import logging
 import re
 import time
 from types import SimpleNamespace
+from urllib.parse import quote
 from uuid import uuid4
 
 from asgiref.sync import async_to_sync
@@ -17,14 +18,13 @@ from ai_agent.services.agui import public_tool_call
 from ai_agent.services.alert_instances import InstanceQuery, instance_alert_id
 from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id, trace_log_alert_id
 from ai_agent.services.alert_metric_query import graph_unit, threshold_alert_id, threshold_comparison, trend_alert_id
-from ai_agent.services.alert_questions import alert_question_key, progress_alert_id, suggestion_question
+from ai_agent.services.alert_questions import alert_question_key, progress_alert_id, start_alert_id, suggestion_question
 from ai_agent.services.alert_timeline import alert_status, alert_timeline, timeline_alert_id
 from ai_agent.services.direct_trace import direct_tool_span
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, GENERATIVE_UI_PUBLICATION_MARKER
 
 logger = logging.getLogger("ai_whale")
 _REPORT = re.compile(r"(?:帮我)?分析(?:一下)?告警([0-9]{1,32})(?:的告警事件)?")
-_START = re.compile(r"(?:帮我)?(?:重新分析|手动分析|发起分析)告警([0-9]{1,32})(?:的告警事件)?")
 _PANEL = re.compile(r"查看告警([0-9]{1,32})的(trace|日志|异常维度|事件)分析")
 _PANELS = {"trace": "trace", "日志": "log", "异常维度": "dimension", "事件": "event"}
 PANEL_REPLY = "以下是这条告警已有的分析明细。"
@@ -57,39 +57,47 @@ _REPORT_QUERIES = {
 
 def diagnosis_arguments(question):
     key = alert_question_key(question)
-    if alert_id := progress_alert_id(question):
+    if alert_id := progress_alert_id(question) or start_alert_id(question):
         return {"alert_id": alert_id, "components": ["report"]}
-    if match := _REPORT.fullmatch(key) or _START.fullmatch(key):
+    if match := _REPORT.fullmatch(key):
         return {"alert_id": match[1], "components": ["report"]}
     if match := _PANEL.fullmatch(key):
         return {"alert_id": match[1], "components": [_PANELS[match[2]]]}
     return None
 
 
+def _previous_manual_task(history, alert_id):
+    if not history.previous_exchange:
+        return {}
+    user, reply = history.previous_exchange
+    prop = reply.get("property")
+    extra = prop.get("extra") if isinstance(prop, dict) else None
+    task = extra.get("manual_alert_task") if isinstance(extra, dict) else None
+    if (
+        reply.get("status") == "complete"
+        and reply.get("role") in ("assistant", "ai")
+        and isinstance(task, dict)
+        and task.get("alert_id") == alert_id
+        and alert_id in (start_alert_id(user.get("content")), progress_alert_id(user.get("content")))
+    ):
+        return task
+    return {}
+
+
 def manual_diagnosis_request(history, alert_id):
-    """写意图只能来自本轮用户原文。进度查询使用上轮已保存的任务 ID，不能回退到旧报告。"""
-    key = alert_question_key(history.user_input)
-    if match := _START.fullmatch(key):
-        if match[1] != alert_id or not history.turn_id or not history.session_code:
+    """只有显式提交指令可写。提交结果未知时，下一次同告警重试沿用原幂等键。"""
+    if target := start_alert_id(history.user_input):
+        if target != alert_id or not history.turn_id or not history.session_code:
             return ("start", "")
+        key = _previous_manual_task(history, alert_id).get("request_key")
+        if isinstance(key, str) and re.fullmatch(r"[a-f0-9]{64}", key):
+            return ("start", key)
         identity = json.dumps([history.session_code, history.turn_id, alert_id]).encode()
         return ("start", hashlib.sha256(identity).hexdigest())
     if progress_alert_id(history.user_input) == alert_id:
-        previous = history.previous_exchange
-        if previous:
-            user, reply = previous
-            prop = reply.get("property")
-            extra = prop.get("extra") if isinstance(prop, dict) else None
-            task = extra.get("manual_alert_task") if isinstance(extra, dict) else None
-            if (
-                reply.get("status") == "complete"
-                and reply.get("role") in ("assistant", "ai")
-                and isinstance(task, dict)
-                and task.get("alert_id") == alert_id
-                and (diagnosis_arguments(user.get("content")) or {}).get("alert_id") == alert_id
-                and re.fullmatch(r"alert-v1-[a-f0-9]{32}", str(task.get("analysis_id") or ""))
-            ):
-                return ("progress", task["analysis_id"])
+        task_id = _previous_manual_task(history, alert_id).get("analysis_id")
+        if isinstance(task_id, str) and re.fullmatch(r"alert-v1-[a-f0-9]{32}", task_id):
+            return ("progress", task_id)
         return ("progress", "")
     return None
 
@@ -204,19 +212,38 @@ def _scope_reply(receipt):
         version = summary["workspace_version_id"]
         host = getattr(settings, "BK_INCIDENT_SAAS_HOST", "").rstrip("/")
         label = f"关联故障 #{incident}"
-        if host and type(biz) is int and biz > 0:
-            label = f"[{label}]({host}/bkcc_{biz}/record/fault/{incident}?workspace_version_id={version})"
+        if host and type(biz) is int and biz:
+            from bkm_space.scope import bk_biz_id_to_scope_id
+
+            try:
+                scope = bk_biz_id_to_scope_id(biz)
+            except ValueError:
+                scope = ""
+            if scope:
+                label = (
+                    f"[{label}]({host}/{quote(scope, safe='')}/record/fault/{incident}?workspace_version_id={version})"
+                )
         return f"已复用{label}的分析结果。以下结论适用于整个故障。"
-    members = summary.get("related_alert_ids") or []
-    if members:
+    if count := summary.get("alert_group_count"):
+        members = summary.get("related_alert_ids") or []
         host = getattr(settings, "BK_MONITOR_HOST", "").rstrip("/")
         links = [
             f"[{item}]({host}/?bizId={biz}#/trace/alarm-center/detail/{item})"
-            if host and type(biz) is int and biz > 0
+            if host and type(biz) is int and biz not in (0, -1, -2)
             else item
             for item in members[:5]
         ]
-        return f"本次共分析 {len(members) + 1} 条告警，当前告警 {receipt['alert_id']}。\n\n关联告警 " + "、".join(links)
+        scope = (
+            f"本次为聚合分析，已核验 {count} 条告警"
+            if summary.get("group_incomplete")
+            else f"本次共分析 {count} 条告警"
+        )
+        text = f"{scope}，当前告警 {receipt['alert_id']}。以下内容适用于整组告警。"
+        if links:
+            text += "\n\n关联告警 " + "、".join(links) + "。"
+        if recovering := summary.get("recovering_alert_ids"):
+            text += "恢复中的告警有 " + "、".join(recovering) + "。"
+        return text
     return ""
 
 
@@ -279,7 +306,7 @@ class _EvidenceTiming:
     ready_at: float
 
 
-def diagnosis_events(tool, arguments, question, span, *, observations=None, collector=None):
+def diagnosis_events(tool, arguments, question, span, *, observations=None, collector=None, manual=None):
     started = time.monotonic()
     call = SimpleNamespace(id=uuid4().hex, name=tool.name, arguments=arguments)
     yield {"event": "think", "tool_call": public_tool_call(call, "start")}
@@ -288,7 +315,8 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
         raw = async_to_sync(tool.handler)(**arguments)
         timing = _EvidenceTiming(started, time.monotonic())
         call.elapsed_ms = round((timing.ready_at - tool_started) * 1000)
-        call.result = receipt = json.loads(raw)
+        receipt = json.loads(raw)
+        call.result = {k: v for k, v in receipt.items() if k != "analysis_id"}
     # A failed multi-card write may have staged only part of the report. Never commit that turn.
     if receipt.get("error") in {"storage_error", "validation_error"}:
         raise RuntimeError("告警分析卡片登记失败")
@@ -307,12 +335,30 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
                 call.result["upstream_http_status"] = code
     yield {"event": "think", "tool_call": public_tool_call(call, "end")}
     queries = None
+    alert_id = arguments["alert_id"]
+    pending = None
+    retryable = receipt.get("error") == "alert_analysis_timeout" or (
+        receipt.get("error") == "alert_analysis_upstream_error"
+        and receipt.get("upstream_http_status") in (None, 408, 429, 500, 502, 503, 504)
+    )
     if receipt.get("status") == "running" and receipt.get("analysis_id"):
-        alert_id = arguments["alert_id"]
         answer = f"告警 {alert_id} 的手动分析正在进行中。可点击下方问题查看分析进度。"
-        for event in _finish(question, answer, span, alert_queries=["progress"]):
+        pending = {"analysis_id": receipt["analysis_id"]}
+    elif manual and manual[1]:
+        action, reference = manual
+        if action == "progress" and (
+            retryable or receipt.get("error") in {"authorization_unavailable", "alert_lookup_failed"}
+        ):
+            answer = f"暂时无法查询告警 {alert_id} 的分析进度，请稍后重试。"
+            pending = {"analysis_id": reference}
+        elif action == "start" and retryable:
+            answer = f"暂时无法确认告警 {alert_id} 的分析任务是否提交成功。请在本会话再次发送“重新分析告警 {alert_id}”，将沿用本次请求。"
+            pending = {"request_key": reference}
+    if pending:
+        queries = ["progress"] if "analysis_id" in pending else []
+        for event in _finish(question, answer, span, alert_queries=queries):
             if event["event"] == "done":
-                event["manual_alert_task"] = {"alert_id": alert_id, "analysis_id": receipt["analysis_id"]}
+                event["manual_alert_task"] = {"alert_id": alert_id, **pending}
             yield event
         return
     if fallback:

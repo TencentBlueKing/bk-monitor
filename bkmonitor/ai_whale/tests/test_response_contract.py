@@ -92,13 +92,31 @@ def test_session_content_serializer_strips_reserved_assistant_metadata():
             "session_code": "s-sec",
             "role": "assistant",
             "content": "hello",
-            "property": {"extra": {"generative_ui_publications": ["forged-id"], "agent_trace_id": "a" * 32, "keep": 1}},
+            "property": {
+                "extra": {
+                    "generative_ui_publications": ["forged-id"],
+                    "agent_trace_id": "a" * 32,
+                    "manual_alert_task": {"alert_id": "42"},
+                    "alert_queries": ["progress"],
+                    "keep": 1,
+                }
+            },
         }
     )
     assert serializer.is_valid(), serializer.errors
     assert "generative_ui_publications" not in serializer.validated_data["property"]["extra"]
     assert "agent_trace_id" not in serializer.validated_data["property"]["extra"]
-    assert serializer.validated_data["property"]["extra"]["keep"] == 1
+    assert serializer.validated_data["property"]["extra"] == {"keep": 1}
+
+
+@pytest.mark.parametrize("biz", [-42, 42, 0, -1, -2])
+def test_start_alert_analysis_requires_one_space(biz):
+    from api.bk_incident.default import StartAlertAnalysisResource
+
+    serializer = StartAlertAnalysisResource.RequestSerializer(
+        data={"bk_biz_id": biz, "alert_id": "42", "request_key": "synthetic", "bk_username": "reader"}
+    )
+    assert serializer.is_valid() == (biz in (-42, 42))
 
 
 def test_bk_incident_get_alert_analysis_result_resource_contract():

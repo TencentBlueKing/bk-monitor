@@ -1226,11 +1226,16 @@ def test_group_and_incident_card_projection_and_links(settings, source):
         assert "/bkcc_7/record/fault/8?workspace_version_id=3" in reply and "整个故障" in reply
         raw["source"]["incident_id"] = "8?bad"
     else:
-        assert "41、43" in fields and "3 条告警" in reply
-        assert "detail/41" in reply and "detail/43" in reply and "detail/42" not in reply
+        # 纯投影没有监控侧归属证明，不能直接展示上游返回的成员。
+        assert report["summary"]["conclusion"] == "合成原因" and "聚合分析" in reply
+        assert "41" not in str(report) and "43" not in str(report) and "detail/" not in reply
         assert ("手动" if source == "manual" else "自动") in fields[-1]
         raw["analysis"]["alert_group"]["alert_ids"] = ["41", "43", "44"]
-    assert project_alert_analysis_result(raw, components=["report"], alert_id="42")["status"] != "ready"
+    degraded = project_alert_analysis_result(raw, components=["report"], alert_id="42")
+    if source == "incident":
+        assert degraded["status"] != "ready"
+    else:
+        assert degraded["status"] == "ready" and degraded["summary"] == {"conclusion": "合成原因"}
 
 
 def test_manual_analysis_start_progress_history_and_completion(settings, monkeypatch):
@@ -1268,8 +1273,10 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
         "status": "running",
     }
     client = Mock()
-    client.start_alert_analysis.return_value = task
+    client.start_alert_analysis.side_effect = [ReadTimeout(), task]
     client.get_alert_analysis_result.side_effect = [
+        ReadTimeout(),
+        _http_failure(503),
         task,
         {**task, "status": "succeeded", "analysis": {"alert_summary": {"alert_cause_reason": "新的结论"}}},
     ]
@@ -1300,49 +1307,169 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
 
     start = f"重新分析告警 {alert}"
     assert diagnosis_arguments(f"不要{start}") is None
+    ask(start)
+    assert "是否提交成功" in rows[-1]["content"]
+    key = client.start_alert_analysis.call_args.kwargs["request_key"]
     frames = ask(start)
-    assert client.start_alert_analysis.call_count == 1
-    assert len(client.start_alert_analysis.call_args.kwargs["request_key"]) == 64
+    assert client.start_alert_analysis.call_count == 2
+    assert len(key) == 64 and client.start_alert_analysis.call_args.kwargs["request_key"] == key
+    assert key not in str(frames) and task_id not in str(frames)
     assert not client.get_alert_analysis_result.called
     progress = f"查看告警 {alert} 的分析进度"
     assert frames[-2]["value"]["questions"] == [progress]
     assert report_suggestions({"question": start, "answer": rows[-1]["content"]}, rows[-1]) == [progress]
-    assert ask(progress)[-2]["value"]["questions"] == [progress]
+    for _ in range(3):
+        assert ask(progress)[-2]["value"]["questions"] == [progress]
+        assert rows[-1]["property"]["extra"]["manual_alert_task"]["analysis_id"] == task_id
+    settings.AI_AGENT_STREAM_PROTOCOL = "agui"
+    replay = agui_api.frontend_history({"data": rows}, session_code="session", username="alice", bk_biz_id=7)
+    assert key not in str(replay) and task_id not in str(replay)
     frames = ask(progress)
     assert "新的结论" in "".join(item.get("delta", "") for item in frames)
-    assert client.start_alert_analysis.call_count == 1
-    assert permit.call_count == 3
+    assert client.start_alert_analysis.call_count == 2
+    assert permit.call_count == 6
+    assert "manual_alert_task" not in rows[-1]["property"]["extra"]
     for call in client.get_alert_analysis_result.call_args_list:
         assert call.kwargs == dict(bk_biz_id=7, alert_id=alert, bk_username="alice", analysis_id=task_id)
     assert rows[-1]["property"]["extra"][GENERATIVE_UI_EXTRA_KEY]
     permit.return_value = {"authorized": False}
     ask(start)
-    assert client.start_alert_analysis.call_count == 1
+    assert client.start_alert_analysis.call_count == 2
     assert "无权" in rows[-1]["content"]
 
 
-def test_member_card_limits_and_scope():
-    from ai_agent.services.alert_diagnosis_cards import _append_member_card
+@pytest.mark.parametrize("components", [["report"], ["trace"]])
+def test_verified_group_members_across_all_panels(settings, monkeypatch, components):
+    from ai_agent.services.alert_diagnosis_cards import load_and_project_alert_diagnosis
+    from ai_agent.services.direct_diagnosis import _scope_reply
 
-    members = ["12345678902", "12345678903", "12345678904"]
+    settings.BK_MONITOR_HOST = "https://monitor.example.test/"
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    ids = [str(12000000000 + i) for i in range(7)]
 
-    def doc(i, biz, tenant):
+    def doc(i, biz=-42, tenant="tenant", status="ABNORMAL"):
         return SimpleNamespace(
-            id=members[i],
+            id=ids[i],
             event=SimpleNamespace(bk_biz_id=biz),
             bk_tenant_id=tenant,
             begin_time=1700000000,
             alert_name="合成告警",
             severity=2,
-            status="abnormal",
+            status=status,
         )
 
-    docs = SimpleNamespace(mget=lambda **kwargs: [doc(0, 7, "tenant"), doc(1, 8, "tenant"), doc(2, 7, "other")])
-    report = {"summary": {"related_alert_ids": members}, "cards": [{"card_type": "alert_conclusion"}]}
-    _append_member_card(report, docs, 7, "tenant")
-    card = report["cards"][1]
-    validate_ui_spec(build_card_spec("alert_list", card["data"]))
-    assert [a["id"] for a in card["data"]["result"]["alerts"]] == [members[0]]
+    docs = [
+        doc(0),
+        doc(1),
+        doc(2, biz=8),
+        doc(3, tenant="other"),
+        doc(4, status="RECOVERING"),
+        doc(5, tenant=None),
+        doc(6, status="invalid"),
+    ]
+    document = SimpleNamespace(mget=lambda ids, fields: [d for d in docs if d.id in ids])
+    monkeypatch.setitem(sys.modules, "bkmonitor.documents", SimpleNamespace(AlertDocument=document))
+    group = {"alert_ids": [int(item) for item in ids], "count": len(ids)}
+    analysis = {
+        "alert_group": group,
+        "alert_summary": {"alert_cause_reason": "合成原因"},
+        "tool_call_results": {"trace_analysis": {"trace_messages_analysis": [{"title": "合成追踪"}]}},
+    }
+    raw = {
+        "status": "succeeded",
+        "schema_version": "1.0",
+        "subject": {"type": "alert", "alert_id": ids[0]},
+        "analysis": analysis,
+        "is_mock": False,
+    }
+    client = SimpleNamespace(get_alert_analysis_result=lambda **kwargs: raw)
+    monkeypatch.setitem(sys.modules, "core.drf_resource", SimpleNamespace(api=SimpleNamespace(bk_incident=client)))
+
+    def load():
+        return load_and_project_alert_diagnosis(
+            alert_id=ids[0], components=components, bk_biz_id=-42, tenant_id="tenant", username="reader"
+        )
+
+    report = load()
+    assert report["status"] == "ready"
+    summary = report["summary"]
+    assert summary["related_alert_ids"] == [ids[1], ids[4]] and summary["alert_group_count"] == 3
+    text = _scope_reply({"evidence_summary": summary, "alert_id": ids[0], "bk_biz_id": -42})
+    assert f"bizId=-42#/trace/alarm-center/detail/{ids[1]}" in text
+    assert "恢复中" in text and ids[4] in text and "整组" in text
+    for index in (2, 3, 5, 6):
+        assert ids[index] not in str(report) + text
+    if components == ["report"]:
+        assert summary["conclusion"] == "合成原因"
+        card = report["cards"][1]
+        validate_ui_spec(build_card_spec("alert_list", card["data"]))
+        assert [a["id"] for a in card["data"]["result"]["alerts"]] == [ids[1]]
+        del analysis["alert_summary"]
+        assert load()["summary"]["related_alert_ids"] == [ids[1], ids[4]]
+    else:
+        assert [c["card_type"] for c in report["cards"]] == ["alert_trace"]
+
+
+@pytest.mark.parametrize(
+    "group",
+    [
+        {"alert_ids": ["42", "43"]},
+        {"alert_ids": ["42", "43"], "count": 4},
+        {"alert_ids": ["42", 42], "count": 2},
+        {"alert_ids": ["42", "bad"], "count": 2},
+    ],
+)
+def test_bad_group_does_not_discard_verified_conclusion(group):
+    raw = {
+        "status": "succeeded",
+        "subject": {"type": "alert", "alert_id": "42"},
+        "analysis": {"alert_group": group, "alert_summary": {"alert_cause_reason": "合成原因"}},
+    }
+    result = project_alert_analysis_result(raw, components=["report"], alert_id="42")
+    assert result["summary"] == {"conclusion": "合成原因"}
+    assert (
+        project_alert_analysis_result(raw, components=["report"], alert_id="44")["status"]
+        == "alert_analysis_subject_mismatch"
+    )
+
+
+def _http_failure(status):
+    response = Response()
+    response.status_code = status
+    return HTTPError(response=response)
+
+
+@pytest.mark.parametrize("status", [400, 403, 503])
+def test_only_legacy_read_retries_without_incident(monkeypatch, status):
+    from unittest.mock import Mock
+    from ai_agent.services.alert_diagnosis_cards import _fetch_standalone_alert_analysis
+
+    lookup = Mock(side_effect=[_http_failure(status), {"status": "running"}])
+    client = SimpleNamespace(get_alert_analysis_result=lookup)
+    monkeypatch.setitem(sys.modules, "core.drf_resource", SimpleNamespace(api=SimpleNamespace(bk_incident=client)))
+    result = _fetch_standalone_alert_analysis(alert_id="42", bk_biz_id=7, components=["report"], username="reader")
+    assert lookup.call_args_list[0].kwargs["include_incident"] is True
+    if status == 400:
+        assert result["status"] == "running" and lookup.call_count == 2
+        assert lookup.call_args.kwargs == {"alert_id": "42", "bk_biz_id": 7, "bk_username": "reader"}
+    else:
+        assert lookup.call_count == 1
+
+
+def test_non_business_incident_link_uses_resolved_scope(settings, monkeypatch):
+    from ai_agent.services.direct_diagnosis import _scope_reply
+    from bkm_space import scope
+
+    settings.BK_INCIDENT_SAAS_HOST = "https://incident.example.test"
+    monkeypatch.setattr(scope, "bk_biz_id_to_space_uid", lambda biz: "bkci__synthetic_project")
+    receipt = {
+        "evidence_summary": {"incident_id": "8", "workspace_version_id": 3},
+        "source_type": "incident_analysis",
+        "bk_biz_id": -42,
+    }
+    assert "/bkci_synthetic_project/record/fault/8" in _scope_reply(receipt)
+    receipt["bk_biz_id"] = -2
+    assert "https://" not in _scope_reply(receipt)
 
 
 def test_manual_progress_does_not_start_or_switch_reports(monkeypatch):
@@ -1411,7 +1538,7 @@ def test_incident_reuse_checks_business_before_publication_and_history(settings,
     collector = TurnPublicationCollector(session_code="scope-test", username="reader", bk_biz_id=7, turn_id="turn")
     tool = next(t for t in build_generative_ui_tools(collector) if t.name == "publish_alert_diagnosis")
     receipt = json.loads(asyncio.run(tool.handler(alert_id="42", components=["report"])))
-    check.assert_called_once_with(user, 7, ["view_business_v2"])
+    check.assert_called_once_with(user, 7, ("view_incident",))
     if not allowed:
         assert receipt["error"] == "permission_denied" and not collector.refs
         assert "合成故障摘要" not in str(receipt)
@@ -1426,3 +1553,59 @@ def test_incident_reuse_checks_business_before_publication_and_history(settings,
     assert not GenerativeUIPublicationStore.get_authorized(
         ref["publication_id"], session_code="scope-test", username="reader", bk_biz_id=8
     )
+    assert published["query_context"]["requires_incident_view"] is True
+    assert published["query_context"]["requires_alert_view"] is True
+    records = [{"role": "assistant", "content": "关联故障 #8", "property": {"extra": {GENERATIVE_UI_EXTRA_KEY: [ref]}}}]
+    scope = dict(session_code="scope-test", username="reader", bk_biz_id=7)
+    assert "合成故障摘要" in hydrate_history_records(records, **scope)[0]["content"]
+    check.side_effect = PermissionDenied()
+    hidden = hydrate_history_records(records, **scope)
+    assert hidden[0]["content"] == UNAUTHORIZED_PLACEHOLDER and "#8" not in str(hidden)
+    assert "合成故障摘要" not in str(hidden) and GENERATIVE_UI_EXTRA_KEY not in str(hidden)
+    from ai_agent.services.card_followup import resolve_followup
+
+    monkeypatch.setattr(permissions, "authenticated_session_user", lambda *args: "reader")
+    with pytest.raises(PermissionDenied):
+        resolve_followup(ref["publication_id"] + ".0", **scope)
+    check.assert_called_with(user, 7, ("view_incident",))
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_replay_group_rechecks_current_alert_access_and_tenant(settings, monkeypatch, legacy):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from ai_agent.services import observability_tools
+    from kernel_api.unified_mcp import permissions, registry
+
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    user = SimpleNamespace(username="reader", tenant_id="tenant")
+    monkeypatch.setattr(observability_tools, "capture_user_context", lambda: user)
+    monkeypatch.setattr(observability_tools, "inprocess_request_scope", lambda ctx, biz: nullcontext(user))
+    monkeypatch.setattr(registry, "get_tool_registry", lambda: {"get_alert_info": "alert-tool"})
+    check = Mock(return_value={"authorized": True})
+    monkeypatch.setattr(permissions, "session_permission_state", check)
+    scope = dict(session_code="test", username="reader", bk_biz_id=7)
+    collector = TurnPublicationCollector(**scope, tenant_id="tenant", turn_id="turn")
+    data, _ = normalize_alert_list_data(
+        alerts=[{"id": "43", "title": "合成告警", "severity": 2, "status": "abnormal", "begin_time": 1}]
+    )
+    ref = collector.publish(
+        "alert_list", data, source_alert_id="42", query_context={} if legacy else {"requires_alert_view": True}
+    )
+    collector.bind(assistant_message_id="reply")
+    record = {"role": "assistant", "content": "关联告警 43", "property": {"extra": {GENERATIVE_UI_EXTRA_KEY: [ref]}}}
+    assert "合成告警" in hydrate_history_records([record], **scope)[0]["content"]
+    check.assert_called_once_with("alert-tool", user, 7, include_apply_guide=False)
+    check.return_value = {"authorized": False}
+    blocked = hydrate_history_records([record], **scope)
+    assert blocked[0]["content"] == UNAUTHORIZED_PLACEHOLDER
+    assert "合成告警" not in str(blocked) and GENERATIVE_UI_EXTRA_KEY not in str(blocked)
+    check.side_effect = permissions.AuthorizationUnavailable()
+    assert hydrate_history_records([record], **scope)[0]["content"] == UNAUTHORIZED_PLACEHOLDER
+    check.side_effect = None
+    check.return_value = {"authorized": True}
+    user.tenant_id = "other"
+    assert hydrate_history_records([record], **scope)[0]["content"] == UNAUTHORIZED_PLACEHOLDER

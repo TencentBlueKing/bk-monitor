@@ -1216,6 +1216,39 @@ class GenerativeUIPublicationStore:
         return set()
 
 
+def requires_incident_view(record: dict) -> bool:
+    if (record.get("query_context") or {}).get("requires_incident_view"):
+        return True
+    # 旧版关联故障卡片还没有权限标记。
+    spec = record.get("spec") or {}
+    root = (spec.get("elements") or {}).get(spec.get("root")) or {}
+    data = (root.get("props") or {}).get("data") or {}
+    return record.get("card_type") == "alert_conclusion" and data.get("variant") == "linked"
+
+
+def _can_replay_diagnosis(username, biz_id, tenant_id, incident):
+    from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
+    from kernel_api.unified_mcp.permissions import ensure_session_monitor_business_permission, session_permission_state
+    from kernel_api.unified_mcp.registry import get_tool_registry
+
+    try:
+        user = capture_user_context()
+        if not user or user.username != username or (tenant_id and user.tenant_id != tenant_id):
+            return False
+        if not tenant_id and getattr(settings, "ENABLE_MULTI_TENANT_MODE", False):
+            return False
+        with inprocess_request_scope(user, biz_id) as request:
+            tool = get_tool_registry().get("get_alert_info")
+            if not session_permission_state(tool, request, biz_id, include_apply_guide=False)["authorized"]:
+                return False
+            if incident:
+                ensure_session_monitor_business_permission(request, biz_id, ("view_incident",))
+        return True
+    except Exception as error:
+        logger.info("Diagnosis replay unavailable: %s", type(error).__name__)
+        return False
+
+
 def hydrate_history_records(records: list[dict], *, session_code: str, username: str, bk_biz_id=None) -> list[dict]:
     """Always neutralize forged fences in assistant records, then re-attach authorized server-validated cards."""
     from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY, trace_footer
@@ -1224,6 +1257,8 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
         return records
 
     enabled = generative_ui_enabled()
+    # 只在本次历史请求内复用鉴权，避免每张卡片单独访问 IAM。
+    can_replay = lru_cache(maxsize=8)(_can_replay_diagnosis)
     hydrated = []
     for record in records:
         if not isinstance(record, dict) or record.get("role") not in ("assistant", "ai"):
@@ -1247,6 +1282,7 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
             continue
 
         fences: list[str] = []
+        diagnosis = any(isinstance(item, dict) and str(item.get("card_type")).startswith("alert_") for item in pubs)
         all_authorized = enabled and bool(session_code) and bool(username)
         if all_authorized:
             for item in pubs:
@@ -1260,6 +1296,17 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
                 if stored is None:
                     all_authorized = False
                     break
+                context = stored.get("query_context") or {}
+                incident = requires_incident_view(stored)
+                if (
+                    incident
+                    or context.get("requires_alert_view")
+                    or (stored.get("source_alert_id") and str(stored["card_type"]).startswith("alert_"))
+                ):
+                    diagnosis = True
+                    if not can_replay(username, stored["bk_biz_id"], stored.get("tenant_id"), incident):
+                        all_authorized = False
+                        break
                 try:
                     fences.append(format_generative_ui_fence(stored["spec"]))
                 except ValueError as error:
@@ -1280,6 +1327,10 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
         cleaned_content = (
             strip_generative_ui_fences(raw_content) if isinstance(raw_content, str) else ""
         ) or UNAUTHORIZED_PLACEHOLDER
+        # 聚合告警 ID 和故障链接也可能出现在卡片外的回复正文。
+        if diagnosis:
+            cleaned_content = UNAUTHORIZED_PLACEHOLDER
+            cleaned_extra = {}
         updated = {**record, "content": cleaned_content}
         if isinstance(prop, dict):
             updated_prop = dict(prop)

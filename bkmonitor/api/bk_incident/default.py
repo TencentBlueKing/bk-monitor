@@ -23,7 +23,7 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
 from api.bk_incident.client import BKFaraClient
-from bkm_space.scope import bk_biz_id_to_scope_id
+from bkm_space.scope import MONITOR_SCOPE_QUERY_SENTINELS, bk_biz_id_to_scope_id
 from bkmonitor.utils.request import get_request
 from constants.issue import (
     SOURCE_ANALYSIS_AIDEV_ACCESS_TOKEN_PLACEHOLDER,
@@ -511,10 +511,15 @@ class StartAlertAnalysisResource(IncidentBaseResource):
     method = "POST"
 
     class RequestSerializer(serializers.Serializer):
-        bk_biz_id = serializers.IntegerField(label="业务ID", min_value=1)
+        bk_biz_id = serializers.IntegerField(label="业务ID")
         alert_id = serializers.RegexField(r"^[0-9]{1,32}\Z")
         request_key = serializers.CharField(max_length=128)
         bk_username = serializers.CharField(max_length=64)
+
+        def validate_bk_biz_id(self, value):
+            if not value or value in MONITOR_SCOPE_QUERY_SENTINELS:
+                raise serializers.ValidationError("请指定单个有效的业务或空间")
+            return value
 
 
 class GetAlertAnalysisResultResource(IncidentBaseResource):

@@ -8,6 +8,7 @@ from rest_framework.exceptions import PermissionDenied
 from ai_agent.services.generative_ui import (
     GenerativeUIPublicationStore,
     normalize_bk_biz_id,
+    requires_incident_view,
     resolve_canonical_card_type,
 )
 
@@ -128,9 +129,10 @@ def resolve_followup(ref: str, *, session_code: str, username: str, bk_biz_id) -
         context["alert_id"] = record["source_alert_id"]
     with inprocess_request_scope(user, bk_biz_id) as request:
         authenticated_session_user(request, bk_biz_id)
-        if context.pop("requires_incident_view", False):
+        context.pop("requires_incident_view", None)
+        if requires_incident_view(record):
             ensure_session_monitor_business_permission(request, bk_biz_id, ("view_incident",))
-        if context.get("alert_id"):
+        if context.pop("requires_alert_view", False) or context.get("alert_id"):
             tool = get_tool_registry().get("get_alert_info")
             state = session_permission_state(tool, request, bk_biz_id, include_apply_guide=True)
             if state["state"] != "granted":

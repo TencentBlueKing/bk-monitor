@@ -22,6 +22,13 @@ def _normalize(question):
     return _ID_LABEL.sub("告警", text)
 
 
+def start_alert_id(question):
+    match = re.fullmatch(
+        r"(?:帮我)?(?:重新分析|手动分析|发起分析)告警([0-9]{1,32})(?:的告警事件)?", alert_question_key(question)
+    )
+    return match[1] if match else None
+
+
 def progress_alert_id(question):
     match = re.fullmatch(r"查看告警([0-9]{1,32})的分析进度", alert_question_key(question))
     return match[1] if match else None

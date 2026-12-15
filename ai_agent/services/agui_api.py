@@ -8,7 +8,12 @@ from rest_framework.exceptions import NotFound
 
 from ai_agent.services.agui import ChatRun
 from ai_agent.services.agui_history import AguiSessionHistory
-from ai_agent.services.alert_questions import progress_alert_id, record_recent_question, short_question_template
+from ai_agent.services.alert_questions import (
+    progress_alert_id,
+    record_recent_question,
+    short_question_template,
+    start_alert_id,
+)
 from ai_agent.services.card_followup import resolve_followup, split_followup_input
 from ai_agent.services.generative_ui import hydrate_history_records
 
@@ -68,6 +73,12 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
         if record.get("role") not in roles:
             continue
         builtin = (record.get("property") or {}).get("builtin_property") or {}
+        # 任务引用和幂等键只供服务端在相邻轮次恢复任务。
+        prop = record.get("property") or {}
+        extra = prop.get("extra")
+        if isinstance(extra, dict) and "manual_alert_task" in extra:
+            public_extra = {key: value for key, value in extra.items() if key != "manual_alert_task"}
+            record = {**record, "property": {**prop, "extra": public_extra}}
         result.append({**builtin, **record})
     return hydrate_history_records(
         result,
@@ -95,7 +106,11 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
                 user
                 and last
                 and last.get("role") in ("assistant", "ai")
-                and (short_question_template(record.get("content")) or progress_alert_id(record.get("content")))
+                and (
+                    short_question_template(record.get("content"))
+                    or progress_alert_id(record.get("content"))
+                    or start_alert_id(record.get("content"))
+                )
             ):
                 previous = (user, last)
             user = record

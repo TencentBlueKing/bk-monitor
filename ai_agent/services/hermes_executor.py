@@ -513,7 +513,12 @@ def create_chat_completion(
                         direct_alert_id=arguments["alert_id"],
                     )
                 direct_events = partial(
-                    diagnosis_events, direct_tool, arguments, observations=observations, collector=collector
+                    diagnosis_events,
+                    direct_tool,
+                    arguments,
+                    observations=observations,
+                    collector=collector,
+                    manual=manual,
                 )
         elif direct_id and can_observe:
             direct_tools = build_inline_observability_tools(
