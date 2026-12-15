@@ -522,6 +522,21 @@
         "同一 V2 生产包的离线对照中，仅改变注册顺序即可让导航根节点从 DIV 变为 BK-NAVIGATION，长内容的 scrollHeight 与 clientHeight 变为相等。V3 生产包的管理菜单和详情页签可独立渲染。",
         "修复后用合成数据复测 V2 生产包：两种到达顺序下侧栏均存在，数据采样能滚到末行，切换使用详情再返回仍可滚动。轻量入口未请求完整组件分包。"
       ]
+    },
+    {
+      "id": "FM-UI-FIX-PRESERVE-LOGIC",
+      "status": "RESOLVED",
+      "ruleId": "process/preserve-logic-in-ui-fixes",
+      "symptom": "修复 UI 时附带修改了原有逻辑、数据来源或默认值。即使视觉效果符合预期，原有行为或文案也可能已改变。",
+      "rootCause": "把视觉问题当成重构、清理状态或统一文案的授权。只核对修复后的画面，没有逐项对照修复前的逻辑和默认值。",
+      "fixPattern": "所有页面和组件的 UI 修复默认只改表现层，不动原有逻辑。仅在用户明确要求修复逻辑，或有证据表明逻辑错误直接导致当前问题时，才对相关逻辑做最小修改并说明原因。保持非目标文案、国际化键、默认值、数据绑定、条件分支、事件、状态流转、权限、校验和请求行为不变。不得借机重构或清理看似多余的逻辑。",
+      "scope": ["*"],
+      "tags": ["process", "ui", "style", "scope-control", "behavior", "data-binding", "i18n"],
+      "regressionTest": "以 UI 修复前的版本为基线，逐项审查非表现层差异，撤回无关改动。既核对绑定和初始赋值，也验证动态更新与关键交互；涉及逻辑修复时，另验原缺陷和相邻正常路径。",
+      "evidence": [
+        "src/features/index-sets/log-collection/collection-item/manage-collection/collection-status.vue#detail.title",
+        "采集状态的样式修复曾将标题绑定改为入口文案。仅恢复绑定仍会改变默认标题，需同时恢复原始赋值 this.$t('详情')，保留入口文案「部署详情」。"
+      ]
     }
   ]
 }

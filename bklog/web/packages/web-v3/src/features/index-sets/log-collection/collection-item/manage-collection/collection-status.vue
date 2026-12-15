@@ -200,7 +200,7 @@
           @close="onDetailDrawerClose"
         >
           <template #header>
-            <div>{{ $t('部署详情') }}</div>
+            <div>{{ detail.title }}</div>
           </template>
           <template #body>
             <div
@@ -268,6 +268,7 @@ import { ServicesInstance } from '@/platform/services';
         detailDrawerZIndex: undefined,
         detail: {
           isShow: false,
+          title: this.$t('详情'),
           loading: true,
           content: '',
           log: '',
