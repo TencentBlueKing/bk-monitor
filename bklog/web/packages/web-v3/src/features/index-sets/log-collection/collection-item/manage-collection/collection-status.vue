@@ -190,8 +190,9 @@
         <t-drawer
           :visible="detail.isShow"
           :z-index="detailDrawerZIndex"
-          drawer-class-name="bklog-compat-drawer issued-detail"
+          class="bklog-compat-drawer issued-detail"
           attach="body"
+          :close-btn="true"
           close-on-esc-keydown
           close-on-overlay-click
           :footer="false"
@@ -199,16 +200,16 @@
           @close="onDetailDrawerClose"
         >
           <template #header>
-            <div>{{ detail.title }}</div>
+            <div>{{ $t('部署详情') }}</div>
           </template>
-          <!-- eslint-disable-next-line vue/no-v-html -->
           <template #body>
             <div
               v-if="detail.isShow"
-              v-loading="{ loading: detail.loading, indicator: renderCodeSampleSkeleton }"
-              class="p20 detail-content"
-              v-html="$xss(detail.content)"
-            ></div>
+              class="bklog-collection-console"
+              :aria-busy="detail.loading"
+            >
+              <div v-if="!detail.loading" v-html="$xss(detail.content)"></div>
+            </div>
           </template>
         </t-drawer>
       </div>
@@ -225,7 +226,6 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 
 import { allocateOverlayZIndex } from '@/shared/global/overlay';
 import { renderFieldListSkeleton, renderListRefreshSkeleton } from '@/shared/ui/loading/list-skeleton';
-import { renderCodeSampleSkeleton } from '@/shared/ui/loading/list-skeleton';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
@@ -268,7 +268,6 @@ import { ServicesInstance } from '@/platform/services';
         detailDrawerZIndex: undefined,
         detail: {
           isShow: false,
-          title: this.$t('详情'),
           loading: true,
           content: '',
           log: '',
@@ -360,7 +359,6 @@ import { ServicesInstance } from '@/platform/services';
     methods: {
       renderFieldListSkeleton,
       renderListRefreshSkeleton,
-      renderCodeSampleSkeleton,
       closeTable(index) {
         if (!this.collapsedGroups.delete(index)) this.collapsedGroups.add(index);
       },
@@ -869,18 +867,6 @@ import { ServicesInstance } from '@/platform/services';
       &:hover {
         cursor: pointer;
       }
-    }
-  }
-
-  .detail-content {
-    min-height: calc(100vh - 60px);
-    color: var(--td-text-color-primary);
-    overflow-wrap: anywhere;
-    white-space: pre-wrap;
-    background-color: var(--td-bg-color-container);
-
-    :deep(a) {
-      color: var(--td-text-color-link);
     }
   }
 </style>
