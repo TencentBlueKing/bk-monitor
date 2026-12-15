@@ -2034,6 +2034,7 @@ POST /rum/search/timeline/
         "span_name": "/order/submit",
         "attributes": {
           "span_type": "view",
+          "view.id": "view-001",
           "view.url_template": "/order/submit",
           "view.url": "https://example.com/order/submit",
           "browser.viewport.width": 1440,
@@ -2147,6 +2148,7 @@ POST /rum/search/timeline/
         "elapsed_time": 432000,
         "attributes": {
           "span_type": "action",
+          "action.id": "action-001",
           "action.type": "click",
           "action.target.tag": "button",
           "action.target.selector": "button.submit-btn",
@@ -2163,6 +2165,7 @@ POST /rum/search/timeline/
         "elapsed_time": 128000,
         "attributes": {
           "span_type": "resource",
+          "action.ids": ["action-001"],
           "resource.type": "fetch",
           "url.full": "https://example.com/api/orders",
           "http.request.method": "POST",
@@ -2193,7 +2196,8 @@ POST /rum/search/timeline/
         "start_time": 1788451565330000,
         "elapsed_time": 123500,
         "attributes": {
-          "span_type": "long_task"
+          "span_type": "long_task",
+          "action.ids": ["action-001"]
         },
         "status": {}
       },

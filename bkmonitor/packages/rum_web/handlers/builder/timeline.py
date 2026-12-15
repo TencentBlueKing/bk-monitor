@@ -213,6 +213,7 @@ _DEFAULT_RECORD_FILTER = _TimelineRecordFilter()
 _RECORD_FILTERS = {
     RumSpanType.RESOURCE.value: _TimelineRecordFilter(
         attributes=(
+            "action.ids",
             "resource.type",
             "url.full",
             "resource.size",
@@ -222,6 +223,7 @@ _RECORD_FILTERS = {
     ),
     RumSpanType.ACTION.value: _TimelineRecordFilter(
         attributes=(
+            "action.id",
             "action.type",
             "action.target.tag",
             "action.frustration.type",
@@ -230,16 +232,17 @@ _RECORD_FILTERS = {
         ),
     ),
     RumSpanType.LONG_TASK.value: _TimelineRecordFilter(
-        attributes=("long_task.entry_type", "long_task.blocking_duration"),
+        attributes=("action.ids", "long_task.entry_type", "long_task.blocking_duration"),
         script_fields=("long_task.script.source_url", "long_task.script.duration"),
     ),
     RumSpanType.ERROR.value: _TimelineRecordFilter(
-        attributes=("code.filepath", "code.lineno", "code.column", "error.source"),
+        attributes=("action.ids", "code.filepath", "code.lineno", "code.column", "error.source"),
         section_keys=("key_info",),
     ),
     RumSpanType.CUSTOM.value: _TimelineRecordFilter(status_fields=("code", "message")),
     RumSpanType.VIEW.value: _TimelineRecordFilter(
         attributes=(
+            "view.id",
             "view.url_template",
             "view.url",
             "browser.viewport.width",
