@@ -337,7 +337,7 @@ export default defineComponent({
                   configData.value.storage_cluster_id = val;
                 }}
               >
-                {clusterList.value.map(option => (
+                {() => clusterList.value.map(option => (
                   <t-option
                     value={option.storage_cluster_id}
                     key={option.storage_cluster_id}
@@ -448,7 +448,7 @@ export default defineComponent({
                 configData.value.target_fields = value;
               }}
             >
-              {targetFieldOptions.value.map(option => (
+              {() => targetFieldOptions.value.map(option => (
                 <t-option
                   class={{ 'is-missing-target-field': !targetFieldSelectMap.value.has(option.id) }}
                   value={option.id}

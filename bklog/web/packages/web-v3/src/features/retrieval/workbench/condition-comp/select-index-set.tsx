@@ -1374,7 +1374,7 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
           ),
         }}
       >
-        {selectGroupDom()}
+        {selectGroupDom}
       </TSelect>
     );
   }

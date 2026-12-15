@@ -203,7 +203,7 @@ export default defineComponent({
                 state.selectedName.value = name;
               }}
             >
-              {state.namespaces.value.map(item => (
+              {() => state.namespaces.value.map(item => (
                 <TOption
                   key={item.name}
                   value={item.name}

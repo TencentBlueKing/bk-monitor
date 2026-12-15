@@ -411,7 +411,7 @@ export default defineComponent({
                             handleArchiveChange(val);
                           }}
                         >
-                          {renderArchiveOptions()}
+                          {renderArchiveOptions}
                         </t-select>
                       </t-form-item>
 

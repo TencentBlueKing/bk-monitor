@@ -790,7 +790,7 @@ export default defineComponent({
       <t-drawer
         v-slots={{
           header: renderHeader,
-          content: renderContent,
+          body: renderContent,
         }}
         size={typeof (960) === 'number' ? (960) + 'px' : (960)}
         drawerClassName={['bklog-compat-drawer', 'collect-issued-slider-main'].filter(Boolean).join(' ')}

@@ -202,7 +202,7 @@ export default defineComponent({
               formData.workload_type = val;
             }}
           >
-            {typeList.value.map((option, index) => (
+            {() => typeList.value.map((option, index) => (
               <t-option
                 value={option.id}
                 key={index}
@@ -239,7 +239,7 @@ export default defineComponent({
               formData.workload_name = '';
             }}
           >
-            {nameList.value.map((option, index) => (
+            {() => nameList.value.map((option, index) => (
               <t-option
                 value={option.id}
                 key={`${option.name}_${index}`}

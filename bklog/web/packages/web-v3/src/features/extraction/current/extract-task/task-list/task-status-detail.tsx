@@ -80,7 +80,7 @@ export default defineComponent({
 
     return () =>
       props.statusData &&
-      (props.statusData as any[]).length && (
+      props.statusData.length > 0 && (
         <div class='list-box-container'>
           {/* 标题 */}
           <div class='list-title'>

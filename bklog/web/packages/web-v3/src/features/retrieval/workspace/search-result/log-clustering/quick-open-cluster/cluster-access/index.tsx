@@ -223,7 +223,7 @@ export default defineComponent({
                         clearable={false}
                         onChange={(value: string) => (formData.value.clustering_fields = value)}
                       >
-                        {clusterField.value.map(option => (
+                        {() => clusterField.value.map(option => (
                           <t-option
                             value={option.id}
                             label={String(option.name ?? option.id ?? '')}

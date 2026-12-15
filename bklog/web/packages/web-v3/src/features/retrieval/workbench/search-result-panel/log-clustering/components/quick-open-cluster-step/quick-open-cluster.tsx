@@ -280,7 +280,7 @@ export default class QuickOpenCluster extends tsc<IProps> {
                 v-model={this.formData.clustering_fields}
                 clearable={false}
               >
-                {this.clusterField.map(option => (
+                {() => this.clusterField.map(option => (
                   <t-option
                     value={option.id}
                     key={option.id}

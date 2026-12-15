@@ -119,7 +119,7 @@ export default defineComponent({
               value={props.fieldValue}
               onChange={handleFieldChange}
             >
-              {fieldList.value.map((option: { field_name: any; }) => (
+              {() => fieldList.value.map((option: { field_name: any; }) => (
                 <t-option
                   value={option.field_name}
                   key={option.field_name}

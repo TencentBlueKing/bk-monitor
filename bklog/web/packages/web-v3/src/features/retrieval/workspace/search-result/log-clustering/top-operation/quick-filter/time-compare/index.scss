@@ -8,15 +8,7 @@
 
 .compared-select-option {
   .compared-customize {
-    position: relative;
     padding: 4px 0;
-  }
-
-  .compared-select-icon {
-    position: absolute;
-    top: 3px;
-    right: 22px;
-    font-size: 14px;
   }
 
   .customize-option {
@@ -27,11 +19,6 @@
   .t-input__wrap {
     width: 90%;
     margin: 0 auto;
-  }
-
-  .t-input__inner {
-    /* stylelint-disable-next-line declaration-no-important */
-    padding: 0 18px 0 10px !important;
   }
 }
 

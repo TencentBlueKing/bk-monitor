@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { Alert as TAlert, Checkbox as TCheckbox, Button as TButton, Popup as TPopup } from 'tdesign-vue-next';
+import { Alert as TAlert, Button as TButton, Popup as TPopup } from 'tdesign-vue-next';
 
 import { computed, defineComponent, ref, watch } from 'vue';
 import useLocale from '@/shared/composables/use-locale';
@@ -168,19 +168,12 @@ export default defineComponent({
                     filterable
                     onChange={(val: string[]) => (group.value = val)}
                   >
-                    {groupList.value.map((option: { id: string; name: any; }) => (
+                    {() => groupList.value.map((option: { id: string; name: any; }) => (
                       <t-option
                         value={option.id}
                         key={option.id}
                         label={String(option.name ?? option.id ?? '')}
-                      >
-                        <TCheckbox
-                          checked={group.value.includes(option.id)}
-                          title={option.name}
-                        >
-                          {option.name}
-                        </TCheckbox>
-                      </t-option>
+                      />
                     ))}
                   </t-select>
                 </div>

@@ -280,7 +280,7 @@ export default defineComponent({
         )}
         onChange={handleAddSortFields}
       >
-        {props.selectList.map(item => (
+        {() => props.selectList.map(item => (
           <t-option
             key={item.id}
             value={item.id}
