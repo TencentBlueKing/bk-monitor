@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from django.conf import settings
@@ -29,7 +28,12 @@ from monitor_web.collecting.resources.backend import (
 )
 from monitor_web.collecting.resources.status import CollectTargetStatusResource
 from monitor_web.collecting.resources.tencent_cloud import validate_configmap_params
-from monitor_web.collecting.tencent_cloud import is_qcloud_plugin, new_form_definition, qcloud_plugin_display_name
+from monitor_web.collecting.tencent_cloud import (
+    is_qcloud_plugin,
+    new_form_definition,
+    qcloud_plugin_config_error,
+    qcloud_plugin_display_name,
+)
 from monitor_web.models.collecting import CollectConfigMeta, DeploymentConfigVersion
 from monitor_web.models.plugin import CollectorPluginMeta, PluginVersionHistory
 from monitor_web.plugin.constant import PluginType
@@ -99,7 +103,7 @@ def _qcloud_plugin_entry(
 ) -> dict[str, Any] | None:
     """腾讯云采集是虚拟插件，仅在环境配置后作为发现入口注入。"""
     config = settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG
-    if not config:
+    if qcloud_plugin_config_error(config):
         return None
     plugin_id = settings.TENCENT_CLOUD_METRIC_PLUGIN_ID
     plugin_display_name = qcloud_plugin_display_name(config)
@@ -124,7 +128,6 @@ def _qcloud_plugin_entry(
         .exists()
     ):
         return None
-    now_time = utc2biz_str(datetime.now())
     return {
         "plugin_id": plugin_id,
         "plugin_display_name": plugin_display_name,
@@ -138,14 +141,13 @@ def _qcloud_plugin_entry(
         "is_support_remote": False,
         "related_conf_count": _qcloud_related_conf_count(bk_tenant_id=bk_tenant_id, bk_biz_id=bk_biz_id),
         "update_user": plugin_update_user,
-        "update_time": now_time,
+        "update_time": None,
     }
 
 
 def _qcloud_virtual_detail(plugin_id: str, *, bk_biz_id: int = 0) -> dict[str, Any]:
     """腾讯云插件在首次创建前没有 DB 行，按插件配置构造只读详情。"""
     config = settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG
-    now_time = utc2biz_str(datetime.now())
     return {
         "plugin_id": plugin_id,
         "plugin_display_name": qcloud_plugin_display_name(config),
@@ -169,9 +171,9 @@ def _qcloud_virtual_detail(plugin_id: str, *, bk_biz_id: int = 0) -> dict[str, A
         "export_allowed": False,
         "related_conf_count": 0,
         "create_user": "system",
-        "create_time": now_time,
+        "create_time": None,
         "update_user": "system",
-        "update_time": now_time,
+        "update_time": None,
     }
 
 
@@ -422,8 +424,9 @@ class GetMetricCollectorPluginResource(MetricCollectorMCPMixin, MCPResource):
             if existing is None or existing.plugin_type == PluginType.K8S:
                 if existing is not None and existing.bk_biz_id not in (0, bk_biz_id):
                     raise serializers.ValidationError({"plugin_id": f"采集插件 {plugin_id} 不存在或当前业务无权使用"})
-                if not settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG:
-                    raise serializers.ValidationError({"plugin_id": "当前环境未启用腾讯云指标采集插件"})
+                config_error = qcloud_plugin_config_error(settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG)
+                if config_error:
+                    raise serializers.ValidationError({"plugin_id": config_error})
                 detail = (
                     existing.get_plugin_detail()
                     if existing is not None
@@ -649,15 +652,17 @@ class CreateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
             and collect_type == CollectConfigMeta.CollectType.K8S
             and is_configmap
         ):
-            if not settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG:
-                raise serializers.ValidationError({"plugin_id": "当前环境未启用腾讯云指标采集插件"})
+            config_error = qcloud_plugin_config_error(settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG)
+            if config_error:
+                raise serializers.ValidationError({"plugin_id": config_error})
             _validate_qcloud_target_fields(validated_request_data)
             _validate_qcloud_configmap_params(validated_request_data["params"])
             _validate_qcloud_configmaps_size(plugin_params.get("configmaps"))
             expected_bk_biz_id = bk_biz_id
         elif is_qcloud and not has_non_k8s_same_name and plugin_id == settings.TENCENT_CLOUD_METRIC_PLUGIN_ID:
-            if not settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG:
-                raise serializers.ValidationError({"plugin_id": "当前环境未启用腾讯云指标采集插件"})
+            config_error = qcloud_plugin_config_error(settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG)
+            if config_error:
+                raise serializers.ValidationError({"plugin_id": config_error})
             if collect_type != CollectConfigMeta.CollectType.K8S:
                 raise serializers.ValidationError({"collect_type": "腾讯云指标采集必须使用 K8S 采集方式"})
             raise serializers.ValidationError(

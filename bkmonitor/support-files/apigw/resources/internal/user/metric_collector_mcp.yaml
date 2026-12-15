@@ -2,7 +2,7 @@ paths:
   /mcp/list_metric_collector_plugins/:
     get:
       operationId: list_metric_collector_plugins
-      description: 'List metric collector plugins visible to a business (public plugins + business plugins, plus pinned Tencent Cloud virtual K8S plugin qcloud_exporter when TENCENT_CLOUD_METRIC_PLUGIN_CONFIG is configured) with pagination and filters. Use before get_metric_collector_plugin and create_metric_collector. 列出业务可见的指标采集插件列表（含公共插件、本业务插件；环境启用 TENCENT_CLOUD_METRIC_PLUGIN_CONFIG 时固定置顶注入腾讯云虚拟 K8S 插件 qcloud_exporter，bk_biz_id=0），作为发现入口。'
+      description: 'List metric collector plugins visible to a business (public plugins + business plugins, plus pinned Tencent Cloud virtual K8S plugin when TENCENT_CLOUD_METRIC_PLUGIN_CONFIG is configured) with pagination and filters. Use before get_metric_collector_plugin and create_metric_collector. 列出业务可见的指标采集插件列表（含公共插件、本业务插件；环境启用 TENCENT_CLOUD_METRIC_PLUGIN_CONFIG 时置顶注入腾讯云虚拟 K8S 插件，插件 ID 以列表返回为准，bk_biz_id=0），作为发现入口。'
       tags:
       - metric_collector_mcp
       parameters:
@@ -90,7 +90,7 @@ paths:
   /mcp/get_metric_collector_plugin/:
     get:
       operationId: get_metric_collector_plugin
-      description: 'Get full plugin definition including config_json parameter schema, metric_json, label and remote collection support. For Tencent Cloud (qcloud_exporter or qcloud_exporter_{bk_biz_id}) returns config_mode=configmap with config_json fields access_key/secret_key/configmaps, without logo/signature; if a same-name non-K8s plugin exists, its original definition is returned instead. Always call this before create_metric_collector to construct valid params. 获取指标采集插件详情及 config_json 参数模板，新建采集配置前必须先读取。腾讯云插件返回 config_mode=configmap 及 access_key/secret_key/configmaps 三个字段，不返回 logo/signature；若存在同名非 K8S 普通插件，则按其原类型返回详情。'
+      description: 'Get full plugin definition including config_json parameter schema, metric_json, label and remote collection support. For Tencent Cloud plugins (base ID returned by list_metric_collector_plugins, or {base_id}_{bk_biz_id}) returns config_mode=configmap with config_json fields access_key/secret_key/configmaps, without logo/signature; if a same-name non-K8s plugin exists, its original definition is returned instead. Always call this before create_metric_collector to construct valid params. 获取指标采集插件详情及 config_json 参数模板，新建采集配置前必须先读取。腾讯云插件（ID 为列表返回的基础 ID 或 {基础ID}_{bk_biz_id}）返回 config_mode=configmap 及 access_key/secret_key/configmaps 三个字段，不返回 logo/signature；若存在同名非 K8S 普通插件，则按其原类型返回详情。'
       tags:
       - metric_collector_mcp
       parameters:
@@ -409,7 +409,7 @@ paths:
                 plugin_id:
                   type: string
                   maxLength: 64
-                  description: Plugin ID from list_metric_collector_plugins. For Tencent Cloud ConfigMap collection, use base ID qcloud_exporter (recommended for create; backend initializes business plugin automatically) or business plugin ID qcloud_exporter_{bk_biz_id}. 采集插件 ID；腾讯云采集新建使用基座 ID qcloud_exporter（底层自动初始化业务插件）或业务插件 ID qcloud_exporter_{bk_biz_id}。
+                  description: Plugin ID from list_metric_collector_plugins. For Tencent Cloud ConfigMap collection, pass the plugin_id returned by list_metric_collector_plugins unchanged (using the base ID is recommended for create; backend initializes business plugin automatically); business plugin ID is formed as {base_plugin_id}_{bk_biz_id} using the actual base ID. 采集插件 ID；腾讯云 ConfigMap 采集请原样使用 list_metric_collector_plugins 返回的 plugin_id（新建推荐使用基础 ID，底层自动初始化业务插件），业务插件 ID 由实际基础 ID 拼接为 {基础ID}_{bk_biz_id}。
                 target_object_type:
                   type: string
                   enum:

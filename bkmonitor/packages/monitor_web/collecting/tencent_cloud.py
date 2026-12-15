@@ -404,6 +404,18 @@ def qcloud_plugin_display_name(config):
     return str(config.get("plugin_display_name") or DEFAULT_QCLOUD_PLUGIN_DISPLAY_NAME)
 
 
+def qcloud_plugin_config_error(config) -> str | None:
+    if not isinstance(config, dict) or not config:
+        return "当前环境未启用腾讯云指标采集插件"
+    collector_json = config.get("collector_json")
+    if not isinstance(collector_json, dict):
+        return "腾讯云指标采集插件配置不完整：缺少 collector_json"
+    template = collector_json.get("template")
+    if not isinstance(template, str) or not template.strip():
+        return "腾讯云指标采集插件配置不完整：缺少 collector_json.template"
+    return None
+
+
 def is_qcloud_plugin(plugin_id, biz_id):
     base = settings.TENCENT_CLOUD_METRIC_PLUGIN_ID
     return plugin_id == base or plugin_id == f"{base}_{biz_id}"

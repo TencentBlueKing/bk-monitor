@@ -1243,3 +1243,92 @@ def test_qcloud_disabled_error_takes_precedence_for_base_plugin_id(authenticated
     with pytest.raises(ValidationError, match="未启用"):
         metric_collector_mcp.CreateMetricCollectorResource().request(**payload)
     save_mock.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ({"plugin_display_name": "腾讯云指标采集"}, "collector_json"),
+        ({"collector_json": {}}, "collector_json.template"),
+        ({"collector_json": {"template": " "}}, "collector_json.template"),
+    ],
+)
+def test_qcloud_incomplete_plugin_config_is_unavailable(authenticated, mocker, settings, config, expected):
+    request, _ = authenticated
+    request.mcp_permission_source = "legacy"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = config
+    meta_qs = mocker.MagicMock()
+    meta_qs.filter.return_value = meta_qs
+    meta_qs.exclude.return_value = meta_qs
+    meta_qs.first.return_value = None
+    meta_qs.exists.return_value = False
+    meta_qs.values_list.return_value = []
+    meta_qs.__iter__.return_value = iter(())
+    mocker.patch.object(metric_collector_mcp.CollectorPluginMeta, "objects", meta_qs)
+    cfg_qs = mocker.MagicMock()
+    cfg_qs.filter.return_value = cfg_qs
+    cfg_qs.count.return_value = 0
+    cfg_qs.values.return_value = cfg_qs
+    cfg_qs.annotate.return_value = []
+    mocker.patch.object(metric_collector_mcp.CollectConfigMeta, "objects", cfg_qs)
+    save_mock = mocker.patch.object(metric_collector_mcp.SaveCollectConfigResource, "request")
+
+    assert metric_collector_mcp.ListMetricCollectorPluginsResource().request(bk_biz_id="2")["count"] == 0
+    with pytest.raises(ValidationError, match=expected):
+        metric_collector_mcp.GetMetricCollectorPluginResource().request(bk_biz_id="2", plugin_id="qcloud_exporter")
+    payload = {
+        "bk_biz_id": "2",
+        "name": "qcloud-demo",
+        "collect_type": "K8S",
+        "plugin_id": "qcloud_exporter",
+        "target_object_type": "CLUSTER",
+        "target_node_type": "CLUSTER",
+        "target_nodes": [],
+        "params": {
+            "collector": {"period": 60, "timeout": 60},
+            "plugin": {"config_mode": "configmap", "access_key": "fake-ak", "secret_key": "fake-sk", "configmaps": []},
+        },
+        "label": "os",
+        "confirm": True,
+    }
+    with pytest.raises(ValidationError, match=expected):
+        metric_collector_mcp.CreateMetricCollectorResource().request(**payload)
+    save_mock.assert_not_called()
+
+
+def test_qcloud_get_collector_plugin_rejects_incomplete_config(mocker, settings):
+    from monitor_web.collecting.resources import backend as collecting_backend
+
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = {"plugin_display_name": "腾讯云指标采集"}
+    mocker.patch.object(collecting_backend, "get_request_tenant_id", return_value="system")
+    with pytest.raises(ValueError, match="collector_json"):
+        collecting_backend.SaveCollectConfigResource.get_collector_plugin(
+            {"bk_biz_id": 2, "collect_type": "K8S", "plugin_id": "qcloud_exporter"}
+        )
+
+
+def test_qcloud_virtual_timestamps_are_stable_unknown(authenticated, mocker, settings):
+    request, _ = authenticated
+    request.mcp_permission_source = "legacy"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = _fake_qcloud_plugin_config()
+    _mock_plugin_list_orm(mocker, db_plugins=[], db_versions=[])
+
+    for _ in range(2):
+        listed = metric_collector_mcp.ListMetricCollectorPluginsResource().request(bk_biz_id="2")
+        assert listed["results"][0]["update_time"] is None
+
+    meta_qs = mocker.MagicMock()
+    meta_qs.filter.return_value = meta_qs
+    meta_qs.first.return_value = None
+    meta_qs.exists.return_value = False
+    mocker.patch.object(metric_collector_mcp.CollectorPluginMeta, "objects", meta_qs)
+    mocker.patch.object(metric_collector_mcp, "_qcloud_related_conf_count", return_value=0)
+    for _ in range(2):
+        detail = metric_collector_mcp.GetMetricCollectorPluginResource().request(
+            bk_biz_id="2", plugin_id="qcloud_exporter"
+        )
+        assert detail["create_time"] is None
+        assert detail["update_time"] is None

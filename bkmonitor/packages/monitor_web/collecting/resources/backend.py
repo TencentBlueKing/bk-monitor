@@ -46,7 +46,7 @@ from monitor_web.collecting.constant import (
 from monitor_web.collecting.deploy import fetch_collection_statistics, get_collect_installer
 from monitor_web.collecting.params import stored_detail, update_password_inplace
 from monitor_web.collecting.resources import tencent_cloud
-from monitor_web.collecting.tencent_cloud import qcloud_plugin_display_name
+from monitor_web.collecting.tencent_cloud import qcloud_plugin_config_error, qcloud_plugin_display_name
 from monitor_web.models import CollectConfigMeta, CollectorPluginMeta, DeploymentConfigVersion, PluginVersionHistory
 from monitor_web.plugin.constant import PluginType
 from monitor_web.plugin.manager import PluginManagerFactory
@@ -1161,11 +1161,11 @@ class SaveCollectConfigResource(Resource):
 
             plugin_id = qcloud_exporter_plugin_id
 
-            # 检查是否配置了腾讯云指标插件配置
-            if not settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG:
-                raise ValueError("TENCENT_CLOUD_METRIC_PLUGIN_CONFIG is not set, please contact administrator")
-
+            # 检查腾讯云指标插件配置是否完整可用
             plugin_config: dict[str, Any] = settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG
+            config_error = qcloud_plugin_config_error(plugin_config)
+            if config_error:
+                raise ValueError(config_error)
             plugin_params = {
                 "plugin_id": plugin_id,
                 "bk_biz_id": data["bk_biz_id"],
