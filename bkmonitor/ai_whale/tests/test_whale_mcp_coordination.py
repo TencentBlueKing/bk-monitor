@@ -16,13 +16,14 @@ from django.apps import apps
 from django.core.cache import cache, caches
 from django.core.cache.backends.locmem import LocMemCache
 from django.utils import timezone
-from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "ai_whale.tests.offline_settings")
 if not apps.ready:
     django.setup()
 
 from ai_agent.services.agui import ChatRun
+from ai_agent.services.agui_history import AguiSessionHistory
 from ai_whale.mcp import executor, sessions
 from ai_whale.mcp.coordination import (
     ConcurrentRunLimitExceeded,
@@ -174,13 +175,104 @@ def test_reconcile_rotates_fence_before_remote_read_and_confirms_committed_answe
         assert frozen.status == "reconciling"
         assert not CoordinatedRunHandle(run).owns_lease()
         assert reconcile_run(run.request_id) == "active"
-        return [{"role": "assistant", "content": "answer", "status": "complete", "property": {"turn_id": run.turn_id}}]
+        return [
+            {
+                "role": "assistant",
+                "content": "answer",
+                "status": "complete",
+                "property": {"turn_id": run.turn_id, "extra": {"final_answer": True}},
+            }
+        ]
 
     interface = Mock()
     interface.iter_chat_session_contents.side_effect = inspect_history
     assert reconcile_run(run.request_id, interface=interface) == "succeeded"
     assert not _finish(run, run.STATUS_FAILED)
     assert not ChatRun.is_active(CODE, ACTOR.username)
+
+
+@pytest.mark.parametrize("flush_event", ["TEXT_MESSAGE_END", "TOOL_CALL_START"])
+def test_reconciliation_never_confirms_pre_tool_text_on_lost_lease(flush_event):
+    run = _claim()
+    interface = Mock()
+    records = []
+
+    def write(*, json, headers):
+        records.append(json)
+        return {"data": {"id": 1, **json}}
+
+    interface.iter_chat_session_contents.return_value = records
+    history = AguiSessionHistory(
+        SimpleNamespace(create_chat_session_content=write),
+        CODE,
+        username=ACTOR.username,
+        turn_id=run.turn_id,
+        mark_final_answer=True,
+    )
+    history.record({"type": "TEXT_MESSAGE_START", "messageId": "pre-tool"})
+    history.record({"type": "TEXT_MESSAGE_CONTENT", "delta": "checking"})
+    history.record({"type": flush_event, "toolCallId": "call", "toolCallName": "list_alerts"})
+    assert len(records) == 1 and records[0]["status"] == "complete"
+    assert "final_answer" not in records[0]["property"].get("extra", {})
+    _expire(run)
+    assert reconcile_run(run.request_id, interface=interface) == "failed"
+    assert WhaleSessionCoordinator.get_run(run.request_id).error_code == "worker_lease_lost"
+
+
+def test_final_publication_and_expected_message_id_are_verified(monkeypatch):
+    interface = Mock()
+    api = Mock()
+    api.create_chat_session_content.side_effect = lambda json, headers: {"data": {"id": 1, **json}}
+    history = AguiSessionHistory(api, CODE, username=ACTOR.username, turn_id="turn", mark_final_answer=True)
+    history.set_publications([{"publication_id": "card"}])
+    history.finish(publication_message_id="final")
+    record = api.create_chat_session_content.call_args.kwargs["json"]
+    assert not record["content"] and record["property"]["extra"]["final_answer"] is True
+    interface.iter_chat_session_contents.return_value = [record]
+    kwargs = dict(session_code=CODE, username=ACTOR.username, turn_id="turn", tenant_id=ACTOR.tenant_id, bk_biz_id=2)
+    bound = Mock(return_value=[])
+    monkeypatch.setattr(executor.GenerativeUIPublicationStore, "list_authorized_for_mcp", bound)
+    assert _check_assistant_answer_state(interface, **kwargs) == ("absent", "")
+    assert bound.call_args.kwargs["assistant_message_id"] == "final"
+    bound.return_value = [{"publication_id": "card"}]
+    assert _check_assistant_answer_state(interface, **kwargs) == ("confirmed", "final")
+    assert _check_assistant_answer_state(interface, **kwargs, expected_message_id="other") == ("absent", "")
+    record["property"]["extra"]["final_answer"] = 1
+    assert _check_assistant_answer_state(interface, **kwargs) == ("absent", "")
+    assert _check_assistant_answer_state(interface, **kwargs, expected_message_id="final") == ("confirmed", "final")
+    record["property"]["builtin_property"].pop("message_id")
+    record["id"] = "final"
+    assert _check_assistant_answer_state(interface, **kwargs, expected_message_id="final") == ("absent", "")
+
+
+def test_web_cannot_forge_final_answer_or_write_user_messages_while_mcp_owns_session(monkeypatch):
+    from ai_whale.resources import resources
+
+    serializer = resources.SessionContentSerializer(
+        data={
+            "session_code": CODE,
+            "role": "assistant",
+            "content": "text",
+            "property": {
+                "extra": {"final_answer": True, "whale_iam_scope": {}, "whale_no_evidence": True, "evidence_scopes": []}
+            },
+        }
+    )
+    assert serializer.is_valid(), serializer.errors
+    assert not serializer.validated_data["property"]["extra"]
+    interface = Mock()
+    interface.create_chat_session_content.return_value = {"data": {"id": 1}}
+    monkeypatch.setattr(resources, "aidev_interface", interface)
+    monkeypatch.setattr(resources, "get_request_username", lambda: ACTOR.username)
+    run, _ = _reserve()
+    resource = resources.CreateChatSessionContentResource()
+    payload = {"session_code": CODE, "role": "user", "content": "question"}
+    with pytest.raises(ValidationError, match="当前会话正在生成回复"):
+        resource.perform_request(payload)
+    interface.create_chat_session_content.assert_not_called()
+    assert _finish(run, run.STATUS_CANCELLED)
+    assert resource.perform_request(payload) == {"id": 1}
+    interface.create_chat_session_content.assert_called_once()
 
 
 def test_intermediate_tool_reply_and_unavailable_readback_are_not_success():
@@ -230,6 +322,12 @@ def test_execution_rechecks_iam_in_request_scope_and_closes_both_streams_before_
         }
     ]
     interface.iter_chat_session_contents.side_effect = lambda *args, **kwargs: list(records)
+
+    def write(*, json, headers):
+        records.append(json)
+        return {"data": {"id": 2, **json}}
+
+    interface.api_client.api.create_chat_session_content.side_effect = write
     interface.retrieve_owned_chat_session.return_value = {"data": {"session_code": CODE}}
     monkeypatch.setattr(executor, "_get_aidev_interface", lambda: interface)
     events = []
@@ -247,13 +345,16 @@ def test_execution_rechecks_iam_in_request_scope_and_closes_both_streams_before_
         events.append(which)
 
     class Stream:
+        def __init__(self, history):
+            self.history = history
+
         def __iter__(self):
             yield 'data: {"type":"TOOL_CALL_START","toolCallId":"t1","description":"private"}\n\n'
             yield 'data: {"type":"TEXT_MESSAGE_CONTENT","delta":"private"}\n\n'
             yield 'data: {"type":"TOOL_CALL_END","toolCallId":"t1"}\n\n'
-            records.append(
-                {"role": "assistant", "content": "answer", "status": "complete", "property": {"turn_id": run.turn_id}}
-            )
+            self.history.record({"type": "TEXT_MESSAGE_START", "messageId": "answer-id"})
+            self.history.record({"type": "TEXT_MESSAGE_CONTENT", "delta": "answer"})
+            self.history.finish()
             yield 'data: {"type":"RUN_FINISHED"}\n\n'
 
         def close(self):
@@ -263,13 +364,15 @@ def test_execution_rechecks_iam_in_request_scope_and_closes_both_streams_before_
         assert kwargs["agui_history"].write_guard()
         assert kwargs["agui_run"].run_id == run.request_id
         kwargs["agui_run"].close()
-        return SimpleNamespace(streaming_content=Stream(), close=lambda: close("response"))
+        return SimpleNamespace(streaming_content=Stream(kwargs["agui_history"]), close=lambda: close("response"))
 
     monkeypatch.setattr(executor, "authorize_business_id", check_scope)
     interface.create_chat_completion.side_effect = completion
     assert submit_run_in_background(run.request_id).wait(5)
     result = WhaleSessionCoordinator.get_run(run.request_id)
     assert (result.status, events) == ("succeeded", ["iam", "response", "stream"])
+    assert records[-1]["property"]["extra"]["final_answer"] is True
+    assert result.assistant_message_id == "answer-id"
     assert result.progress["steps"] == 1 and "private" not in str(result.progress)
     assert not ChatRun.is_active(CODE, ACTOR.username)
 
@@ -285,6 +388,67 @@ def test_submit_saturation_and_thread_start_failure_release_capacity(monkeypatch
     with pytest.raises(WhaleUnavailable):
         submit_run_in_background("two")
     assert slots.acquire(blocking=False)
+
+
+@pytest.mark.parametrize("new_session", [False, True])
+def test_full_execution_pool_fails_before_remote_writes_and_replay_skips_slot(monkeypatch, new_session):
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(executor, "_RUN_SLOTS", slots)
+    monkeypatch.setattr(sessions, "authorize_business_id", lambda actor, biz: {"bk_biz_id": biz})
+    interface = Mock()
+    kwargs = dict(
+        message="question",
+        idempotency_key="capacity",
+        bk_biz_id=2,
+        interface=interface,
+        session_code="" if new_session else CODE,
+    )
+    assert slots.acquire(blocking=False)
+    with pytest.raises(WhaleUnavailable) as exc:
+        sessions.ask_whale(ACTOR, **kwargs)
+    assert exc.value.status_code == 503
+    slots.release()
+    monkeypatch.setattr(sessions, "acquire_execution_slot", Mock(side_effect=AssertionError("unexpected reservation")))
+    replay = sessions.ask_whale(ACTOR, **kwargs)
+    assert replay["status"] == "failed" and replay["error_code"] == "capacity_full"
+    assert sessions.get_whale_session(ACTOR, request_id=replay["request_id"], interface=interface) == replay
+    assert not ChatRun.is_active(replay["session_code"], ACTOR.username)
+    assert not interface.mock_calls
+
+
+@pytest.mark.parametrize("scenario", ["init_error", "cancel", "start_error", "worker_error", "success"])
+def test_reserved_slot_is_released_exactly_once_on_every_exit(monkeypatch, scenario):
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(executor, "_RUN_SLOTS", slots)
+    run, _ = _reserve()
+    checked = []
+
+    def initialize(*args):
+        checked.append(not slots.acquire(blocking=False))
+        if scenario == "init_error":
+            raise WhaleUnavailable()
+        return scenario != "cancel"
+
+    def execute(request_id):
+        checked.append(not slots.acquire(blocking=False))
+        if scenario == "worker_error":
+            raise RuntimeError()
+
+    monkeypatch.setattr(sessions, "_initialize_run", initialize)
+    monkeypatch.setattr(executor, "execute_run", execute)
+    if scenario == "start_error":
+        monkeypatch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError()))
+    args = (ACTOR, run, Mock(), False, "", "question", None)
+    if scenario in {"init_error", "start_error"}:
+        with pytest.raises(WhaleUnavailable):
+            sessions._submit(*args)
+    elif scenario == "cancel":
+        assert sessions._submit(*args) is None
+    else:
+        assert sessions._submit(*args).wait(5)
+    assert checked == ([True, True] if scenario in {"worker_error", "success"} else [True])
+    assert slots.acquire(blocking=False) and not slots.acquire(blocking=False)
+    slots.release()
 
 
 def test_cancel_and_poll_require_same_tenant_owner_and_live_iam(monkeypatch):
@@ -332,3 +496,628 @@ def test_worker_permission_revocation_does_not_start_hermes(monkeypatch):
     assert execute_run(run.request_id) == "failed"
     loader.assert_not_called()
     assert not ChatRun.is_active(run.session_code, run.username)
+
+
+def test_web_reserves_before_post_and_hands_over_only_the_matching_turn(monkeypatch):
+    from ai_agent.services import agui_api
+    from ai_whale.resources import resources
+
+    interface = Mock()
+    user = {"session_code": CODE, "role": "user", "content": "question", "property": {"turn_id": "web"}}
+
+    def write(**kwargs):
+        assert 0 < kwargs["timeout"] < 60
+        with pytest.raises(SessionBusy):
+            _reserve()
+        with pytest.raises(ValueError):
+            ChatRun(CODE, ACTOR.username, user_message=user)
+        return {"data": {**user, "id": 1}}
+
+    interface.create_chat_session_content.side_effect = write
+    monkeypatch.setattr(resources, "aidev_interface", interface)
+    monkeypatch.setattr(resources, "get_request_username", lambda: ACTOR.username)
+    resource = resources.CreateChatSessionContentResource()
+    resource.perform_request(user)
+    with pytest.raises(SessionBusy):
+        _reserve()
+    with pytest.raises(ValueError):
+        ChatRun(CODE, ACTOR.username, user_message={"property": {"turn_id": "other"}})
+    interface.iter_chat_session_contents.return_value = [user]
+    _, run = agui_api.prepare_history(interface, CODE, ACTOR.username, bk_biz_id=2)
+    with pytest.raises(SessionBusy):
+        _reserve()
+    with pytest.raises(ValueError):
+        ChatRun(CODE, ACTOR.username, user_message=user)
+    run.close()
+    assert _reserve()[1]
+
+
+def test_web_definite_post_error_releases_reservation(monkeypatch):
+    failure = RuntimeError()
+    from ai_whale.resources import resources
+
+    interface = Mock()
+    interface.create_chat_session_content.side_effect = failure
+    monkeypatch.setattr(resources, "aidev_interface", interface)
+    monkeypatch.setattr(resources, "get_request_username", lambda: ACTOR.username)
+    with pytest.raises(type(failure)):
+        resources.CreateChatSessionContentResource().perform_request(
+            {"session_code": CODE, "role": "user", "content": "question"}
+        )
+    assert _reserve()[1]
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_stop_during_remote_read_wins_at_commit(committed):
+    run = _claim()
+    _expire(run)
+
+    def inspect(*args, **kwargs):
+        _cancel(run)
+        return (
+            [
+                {
+                    "role": "assistant",
+                    "status": "complete",
+                    "content": "answer",
+                    "property": {"turn_id": run.turn_id, "extra": {"final_answer": True}},
+                }
+            ]
+            if committed
+            else []
+        )
+
+    interface = SimpleNamespace(iter_chat_session_contents=inspect)
+    assert reconcile_run(run.request_id, interface=interface) == "cancelled"
+    assert not ChatRun.is_active(CODE, ACTOR.username)
+
+
+def test_reconcile_hung_reader_cannot_extend_deadline_or_commit_late(monkeypatch):
+    run = _claim()
+    _expire(run)
+    release = threading.Event()
+    started = threading.Event()
+
+    def stall(*args, **kwargs):
+        started.set()
+        release.wait(3)
+        return []
+
+    interface = SimpleNamespace(iter_chat_session_contents=stall)
+    monkeypatch.setattr(executor, "_READBACK_TIMEOUT", 0.1)
+    try:
+        assert reconcile_run(run.request_id, interface=interface) == "timed_out"
+        assert started.is_set() and not ChatRun.is_active(CODE, ACTOR.username)
+        successor, _ = _reserve(key="next")
+    finally:
+        release.set()
+    assert cache.get(successor.session_key) == successor.request_id
+    assert WhaleSessionCoordinator.get_run(run.request_id).status == "timed_out"
+
+
+def test_expired_reconciliation_finalizes_without_new_lease():
+    run = _claim()
+    _expire(run)
+    frozen = WhaleSessionCoordinator.freeze_for_reconciliation(run.request_id)
+    _expire(run, deadline=True)
+    interface = Mock()
+    assert reconcile_run(run.request_id, interface=interface) == "timed_out"
+    assert not interface.mock_calls
+    assert WhaleSessionCoordinator.get_run(run.request_id).generation == frozen.generation
+
+
+@pytest.mark.parametrize("leave_ours", [True, False])
+def test_ambiguous_idempotency_add_is_compensated_by_owner_only(monkeypatch, leave_ours):
+    original_add = cache.add
+    keys = []
+
+    def add(key, value, **kwargs):
+        if key.startswith("whale_mcp:idem:"):
+            run_key = f"whale_mcp:run:{value['request_id']}"
+            keys.extend([key, run_key])
+            cache.set(key, value if leave_ours else {"request_id": "successor"})
+            if not leave_ours:
+                cache.set(run_key, {"lease_token": "successor"})
+            raise TimeoutError()
+        return original_add(key, value, **kwargs)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(cache, "add", add)
+        with pytest.raises(WhaleUnavailable):
+            _reserve()
+    assert cache.get(keys[0]) == (None if leave_ours else {"request_id": "successor"})
+    assert cache.get(keys[1]) == (None if leave_ours else {"lease_token": "successor"})
+    assert not ChatRun.is_active(CODE, ACTOR.username)
+    if leave_ours:
+        assert _reserve()[1]
+
+
+def test_terminal_read_repairs_unlock_without_touching_later_web_owner(monkeypatch):
+    from ai_whale.mcp import coordination
+
+    run = _claim()
+    with monkeypatch.context() as scoped:
+        scoped.setattr(coordination, "_update_session", Mock(side_effect=TimeoutError()))
+        with pytest.raises(WhaleUnavailable):
+            _finish(run, run.STATUS_SUCCEEDED)
+    assert ChatRun.is_active(CODE, ACTOR.username)
+    assert WhaleSessionCoordinator.get_run(run.request_id).status == "succeeded"
+    web = ChatRun(CODE, ACTOR.username)
+    assert WhaleSessionCoordinator.get_run(run.request_id).status == "succeeded"
+    assert cache.get(web.key) == web.run_id
+    web.close()
+
+
+@pytest.mark.parametrize("step", ["init", "submit", "start"])
+def test_cancelled_error_never_leaks_capacity_or_queue(monkeypatch, step):
+    from asyncio import CancelledError
+
+    run, _ = _reserve()
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(executor, "_RUN_SLOTS", slots)
+
+    def initialize(*args):
+        if step == "init":
+            raise CancelledError()
+        return WhaleSessionCoordinator.mark_run_queued(run)
+
+    monkeypatch.setattr(sessions, "_initialize_run", initialize)
+    if step == "start":
+        monkeypatch.setattr(threading.Thread, "start", Mock(side_effect=CancelledError()))
+    submit = Mock(side_effect=CancelledError()) if step == "submit" else None
+    with pytest.raises(CancelledError):
+        sessions._submit(ACTOR, run, Mock(), False, "", "question", submit)
+    assert not WhaleSessionCoordinator.get_run(run.request_id).active
+    assert not ChatRun.is_active(CODE, ACTOR.username)
+    assert slots.acquire(blocking=False) and not slots.acquire(blocking=False)
+    slots.release()
+
+
+def test_heartbeat_during_initialization_stops_after_fence_change(monkeypatch):
+    run, _ = _reserve()
+    refreshed = threading.Event()
+    original = WhaleSessionCoordinator.refresh_run_heartbeat
+
+    def refresh(*args, **kwargs):
+        ok = original(*args, **kwargs)
+        if ok and "progress" in kwargs:
+            refreshed.set()
+        return ok
+
+    monkeypatch.setattr(WhaleSessionCoordinator, "refresh_run_heartbeat", refresh)
+    monkeypatch.setattr(executor, "HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    interface = Mock()
+    rows = []
+    interface.retrieve_owned_chat_session.return_value = {"data": {"session_code": CODE}}
+    interface.iter_chat_session_contents.side_effect = lambda *args, **kw: rows
+
+    def write(*, params, timeout, username):
+        assert timeout < 60 and refreshed.wait(1)
+        rows.append(params)
+
+    interface.create_chat_session_content.side_effect = write
+    assert sessions._initialize_run(ACTOR, run, interface, False, "", "question")
+    assert not original(run.request_id, run.lease_token, run.generation)
+    assert WhaleSessionCoordinator.get_run(run.request_id).status == "queued"
+
+
+@pytest.mark.parametrize("frozen", [True, False])
+def test_cancellation_fences_stale_writer_before_any_remote_read(monkeypatch, frozen):
+    run = _claim()
+    _expire(run)
+    if frozen:
+        WhaleSessionCoordinator.freeze_for_reconciliation(run.request_id)
+    monkeypatch.setattr(sessions, "authorize_business_id", Mock())
+    interface = Mock()
+    result = sessions.cancel_whale_run(ACTOR, request_id=run.request_id, interface=interface)
+    assert result["status"] == "cancelled" and result["terminal"] and result["cancel_requested"]
+    interface.iter_chat_session_contents.assert_not_called()
+    assert not ChatRun.is_active(CODE, ACTOR.username)
+
+
+def test_ambiguous_session_add_does_not_leave_a_busy_session(monkeypatch):
+    original = cache.add
+
+    def add(key, value, **kwargs):
+        assert key == ChatRun.session_key(CODE, ACTOR.username)
+        assert original(key, value, **kwargs)
+        raise TimeoutError()
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(cache, "add", add)
+        with pytest.raises(WhaleUnavailable):
+            _reserve()
+    assert _reserve()[1]
+
+
+def test_initialization_does_not_start_a_write_past_the_remaining_budget():
+    run, _ = _reserve()
+    run.deadline_at = timezone.now() + timedelta(seconds=1)
+    interface = Mock()
+    interface.retrieve_owned_chat_session.return_value = {"data": {"session_code": CODE}}
+    interface.iter_chat_session_contents.return_value = []
+    with pytest.raises(WhaleUnavailable):
+        sessions._submit(ACTOR, run, interface, False, "", "next", None)
+    interface.create_chat_session_content.assert_not_called()
+    assert not ChatRun.is_active(CODE, ACTOR.username)
+
+
+def test_worker_cancellation_after_claim_releases_the_lease(monkeypatch):
+    from asyncio import CancelledError
+
+    run, _ = _reserve()
+    assert WhaleSessionCoordinator.mark_run_queued(run)
+    monkeypatch.setattr(executor, "authorize_business_id", Mock(side_effect=CancelledError()))
+    with pytest.raises(CancelledError):
+        executor.execute_run(run.request_id)
+    assert WhaleSessionCoordinator.get_run(run.request_id).status == "failed"
+    assert not ChatRun.is_active(CODE, ACTOR.username)
+
+
+@pytest.mark.parametrize("binding", [None, "different", "answer"])
+def test_reconcile_checks_staged_publication_even_when_final_text_is_present(monkeypatch, binding):
+    from ai_agent.services import generative_ui
+    from ai_agent.services.alert_diagnosis_cards import normalize_log_records_data
+
+    monkeypatch.setattr(generative_ui, "_get_publication_model", lambda: None)
+    monkeypatch.setattr(generative_ui.settings, "AI_WHALE_GENERATIVE_UI_REQUIRE_DB", False, raising=False)
+    run = _claim()
+    collector = generative_ui.TurnPublicationCollector(
+        session_code=CODE, username=run.username, tenant_id=run.tenant_id, turn_id=run.turn_id, bk_biz_id=run.bk_biz_id
+    )
+    data, _ = normalize_log_records_data(match_count=1, pattern="sample", samples=["sample"])
+    collector.publish("log_records", data, query_context={"index_set_id": 3})
+    interface = Mock()
+    api = Mock()
+    api.create_chat_session_content.side_effect = lambda json, headers: {"data": {"id": 1, **json}}
+    history = AguiSessionHistory(api, CODE, username=run.username, turn_id=run.turn_id, mark_final_answer=True)
+    history.record({"type": "TEXT_MESSAGE_START", "messageId": "answer"})
+    history.record({"type": "TEXT_MESSAGE_CONTENT", "delta": "synthetic"})
+    history.set_publications(collector.refs)
+    history.finish()
+    assert not history.failed
+    interface.iter_chat_session_contents.return_value = [api.create_chat_session_content.call_args.kwargs["json"]]
+    if binding:
+        collector.bind(assistant_message_id=binding)
+    _expire(run)
+    assert reconcile_run(run.request_id, interface=interface) == ("succeeded" if binding == "answer" else "failed")
+
+
+@pytest.fixture
+def web(monkeypatch):
+    from ai_agent.services import metrics_reporter
+    from ai_whale.resources import resources
+
+    interface = Mock()
+    user = {"role": "user", "session_code": CODE, "content": "question", "property": {"turn_id": "web"}}
+    interface.create_chat_session_content.return_value = {"data": {**user, "id": 1}}
+    interface.iter_chat_session_contents.return_value = [user]
+    monkeypatch.setattr(resources, "aidev_interface", interface)
+    monkeypatch.setattr(resources, "get_request_username", lambda: ACTOR.username)
+    monkeypatch.setattr(metrics_reporter, "get_request_username", lambda: ACTOR.username)
+    monkeypatch.setattr(resources, "get_agent_code_by_scenario_route", lambda: resources.settings.AIDEV_AGENT_APP_CODE)
+    monkeypatch.setattr(resources, "_request_bk_biz_id", lambda data: 2)
+    monkeypatch.setattr(resources.settings, "AIDEV_AGENT_LLM_DEFAULT_TEMPERATURE", 0, raising=False)
+    return SimpleNamespace(
+        interface=interface,
+        user=user,
+        create=lambda: resources.CreateChatSessionContentResource().perform_request(user),
+        complete=lambda stream: resources.CreateChatCompletionResource().perform_request(
+            {"session_code": CODE, "execute_kwargs": {"stream": stream}}
+        ),
+    )
+
+
+def test_database_cache_web_stream_handover_and_mcp_release(web):
+    from django.core.management import call_command
+    from django.db import connection
+    from django.test import override_settings
+
+    from ai_agent.services.agui import stream_events
+
+    backend = {"BACKEND": "django.core.cache.backends.db.DatabaseCache", "LOCATION": "whale_test_cache"}
+    assert connection.vendor == "sqlite"
+    with override_settings(CACHES={"default": backend}, DATABASE_ROUTERS=[]):
+        call_command("createcachetable", verbosity=0)
+        try:
+            assert web.create()["id"] == 1
+            assert ChatRun.is_active(CODE, ACTOR.username)
+            with pytest.raises(SessionBusy):
+                _reserve()
+
+            def complete(agui_run, agui_history, **kwargs):
+                assert cache.get(agui_run.key) == agui_run.run_id
+                chunks = iter(['data: {"event":"text","content":"answer"}', 'data: {"event":"done"}'])
+                return stream_events(CODE, chunks, agui_history, agui_run, Mock())
+
+            web.interface.create_chat_completion.side_effect = complete
+            web.interface.api_client.api.create_chat_session_content.side_effect = lambda json, **kw: {
+                "data": {**json, "id": 2}
+            }
+            assert "RUN_FINISHED" in "".join(web.complete(True))
+            assert not ChatRun.is_active(CODE, ACTOR.username)
+            run = _claim()
+            assert _finish(run, run.STATUS_SUCCEEDED)
+            assert not ChatRun.is_active(CODE, ACTOR.username)
+            writer = ChatRun(CODE, ACTOR.username, writing=True)
+            assert ChatRun.stop(CODE, ACTOR.username)
+            with pytest.raises(ValueError, match="已停止"):
+                writer.pending(web.user)
+            writer.close()
+            with pytest.raises(ValidationError, match="已停止"):
+                web.complete(True)
+        finally:
+            with connection.cursor() as cursor:
+                cursor.execute("DROP TABLE whale_test_cache")
+
+
+@pytest.mark.parametrize("record", [{"id": 1}, {"property": {"turn_id": "web"}}])
+def test_web_stop_before_handover_rejects_late_generation_only_for_that_turn(record):
+    reservation = ChatRun(CODE, ACTOR.username, writing=True)
+    reservation.pending(record)
+    assert ChatRun.stop(CODE, ACTOR.username)
+    assert not ChatRun.is_active(CODE, ACTOR.username)
+    with pytest.raises(ValueError, match="已停止"):
+        ChatRun(CODE, ACTOR.username, user_message=record)
+    ChatRun(CODE, ACTOR.username, user_message={"id": 2}).close()
+
+
+@pytest.mark.parametrize("stream, error", [(True, "cancel"), (False, "cancel"), (False, "error"), (False, "")])
+def test_web_after_handover_always_releases_on_setup_error_or_nonstream(web, stream, error):
+    from asyncio import CancelledError
+
+    web.create()
+    failure = CancelledError if error == "cancel" else RuntimeError
+
+    def execute(**kwargs):
+        assert ChatRun.is_active(CODE, ACTOR.username)
+        if error:
+            raise failure()
+        return "answer"
+
+    web.interface.create_chat_completion.side_effect = execute
+    if error:
+        with pytest.raises(failure):
+            web.complete(stream)
+    else:
+        assert web.complete(stream) == "answer"
+    assert not ChatRun.is_active(CODE, ACTOR.username)
+
+
+@pytest.mark.parametrize("successor", [False, True])
+def test_ambiguous_redis_handover_cleans_up_only_the_new_owner(monkeypatch, web, successor):
+    web.create()
+
+    def redis_eval(script, count, key, owner, ttl, value):
+        assert count == 1
+        if cache.get(key) != owner:
+            return 0
+        if not ttl:
+            return cache.delete(key)
+        cache.set(key, value, timeout=ttl)
+        if owner.startswith("web-pending:"):
+            assert ttl <= 60
+            if successor:
+                cache.set(key, "other")
+            raise TimeoutError()
+        return 1
+
+    client = SimpleNamespace(
+        get_client=lambda write: SimpleNamespace(eval=redis_eval), make_key=lambda key: key, encode=lambda value: value
+    )
+    monkeypatch.setattr(caches["default"], "client", client, raising=False)
+    with pytest.raises(TimeoutError):
+        web.complete(True)
+    assert cache.get(ChatRun.session_key(CODE, ACTOR.username)) == ("other" if successor else None)
+    web.interface.create_chat_completion.assert_not_called()
+
+
+def test_non_redis_client_without_eval_uses_cache_fallback(monkeypatch, web):
+    client = SimpleNamespace(get_client=lambda write: object())
+    monkeypatch.setattr(caches["default"], "client", client, raising=False)
+    web.create()
+    web.complete(False)
+    assert not ChatRun.is_active(CODE, ACTOR.username)
+
+
+@pytest.mark.parametrize("response, uncertain", [({"result": False}, False), ({}, True), ({"data": {}}, True)])
+def test_web_only_releases_definitively_rejected_posts(web, response, uncertain):
+    web.interface.create_chat_session_content.return_value = response
+    with pytest.raises(ValidationError):
+        web.create()
+    assert ChatRun.is_active(CODE, ACTOR.username) is uncertain
+
+
+@pytest.mark.parametrize("failure", [TimeoutError(), ConnectionError()])
+def test_web_uncertain_post_holds_until_latest_turn_is_visible(web, failure):
+    from ai_agent.services import agui_api
+
+    web.interface.create_chat_session_content.side_effect = failure
+    web.interface.iter_chat_session_contents.return_value = []
+    with pytest.raises(type(failure)):
+        web.create()
+    key = ChatRun.session_key(CODE, ACTOR.username)
+    assert cache.get(key).startswith("web-uncertain:")
+    with pytest.raises(SessionBusy):
+        _reserve()
+    with pytest.raises(ValidationError):
+        web.create()
+    web.interface.create_chat_session_content.assert_called_once()
+    web.interface.iter_chat_session_contents.return_value = [{**web.user, "content": "other"}]
+    with pytest.raises(ValidationError):
+        web.complete(True)
+    assert cache.get(key).startswith("web-uncertain:")
+    web.interface.iter_chat_session_contents.return_value = [web.user]
+    _, run = agui_api.prepare_history(web.interface, CODE, ACTOR.username)
+    assert cache.get(key) == run.run_id
+    run.close()
+    assert _reserve()[1]
+
+
+def test_stopped_uncertain_web_post_waits_for_late_write_and_cannot_generate(web):
+    web.interface.create_chat_session_content.side_effect = TimeoutError()
+    with pytest.raises(TimeoutError):
+        web.create()
+    assert ChatRun.stop(CODE, ACTOR.username)
+    with pytest.raises(SessionBusy):
+        _reserve()
+    with pytest.raises(ValidationError, match="已停止"):
+        web.complete(True)
+    web.interface.create_chat_completion.assert_not_called()
+    assert _reserve()[1]
+
+
+def test_session_poll_reconciles_uncertain_web_post_from_the_loaded_page(monkeypatch, web):
+    monkeypatch.setattr(sessions, "authorize_business_id", Mock())
+    web.interface.create_chat_session_content.side_effect = TimeoutError()
+    with pytest.raises(TimeoutError):
+        web.create()
+    web.interface.retrieve_owned_chat_session.return_value = {"data": {"session_code": CODE}}
+    result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=web.interface)
+    web.interface.iter_chat_session_contents.assert_called_once()
+    assert result["status"] == "running" and cache.get(ChatRun.session_key(CODE, ACTOR.username)).startswith(
+        "web-pending:"
+    )
+    web.complete(False)
+    assert not ChatRun.is_active(CODE, ACTOR.username)
+
+
+def test_uncertain_mcp_write_readback_respects_deadline_and_never_posts_again(monkeypatch):
+    run, _ = _reserve()
+    interface = Mock()
+    interface.create_chat_session_content.side_effect = TimeoutError()
+    read = Mock(return_value=(True, None))
+    monkeypatch.setattr(executor, "run_sync_with_timeout", read)
+    assert not sessions._create_or_confirm_user_message(interface, run=run, message="question")
+    assert 0 < read.call_args.kwargs["timeout"] < 60
+    assert ChatRun.is_active(CODE, ACTOR.username)
+    _expire(run, deadline=True)
+    assert reconcile_run(run.request_id, interface=interface) == "timed_out"
+    assert not ChatRun.is_active(CODE, ACTOR.username)
+    read.assert_called_once()
+    interface.create_chat_session_content.assert_called_once()
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_mcp_uncertain_post_never_repeats_or_releases_on_first_empty_read(monkeypatch, late):
+    monkeypatch.setattr(sessions, "authorize_business_id", lambda actor, biz: {"bk_biz_id": biz})
+    interface = Mock()
+    interface.retrieve_owned_chat_session.return_value = {"data": {"session_code": CODE}}
+    interface.create_chat_session_content.side_effect = TimeoutError()
+    interface.iter_chat_session_contents.return_value = []
+    submit = Mock()
+    kwargs = dict(message="question", session_code=CODE, idempotency_key="ask", interface=interface, submit_fn=submit)
+    first = sessions.ask_whale(ACTOR, **kwargs)
+    assert first["status"] == "reconciling"
+    run = WhaleSessionCoordinator.get_run(first["request_id"])
+    assert run.pending_user_digest and "question" not in str(run)
+    assert sessions.ask_whale(ACTOR, **kwargs)["request_id"] == first["request_id"]
+    with pytest.raises(SessionBusy):
+        sessions.ask_whale(ACTOR, **{**kwargs, "idempotency_key": "different"})
+    posted = interface.create_chat_session_content.call_args.kwargs["params"]
+    interface.iter_chat_session_contents.return_value = [{**posted, "content": "other"}]
+    assert sessions.get_whale_session(ACTOR, request_id=run.request_id, interface=interface)["status"] == "reconciling"
+    if late:
+        interface.iter_chat_session_contents.return_value = [posted]
+    else:
+        _expire(run)
+    result = sessions.get_whale_session(ACTOR, request_id=run.request_id, interface=interface)
+    assert result["status"] == ("needs_web" if late else "failed")
+    assert not ChatRun.is_active(CODE, ACTOR.username)
+    interface.create_chat_session_content.assert_called_once()
+    submit.assert_not_called()
+
+
+def test_web_stop_between_reconcile_decision_and_commit_wins(monkeypatch):
+    from ai_whale.mcp import coordination
+
+    run = _claim()
+    _expire(run)
+    frozen = WhaleSessionCoordinator.freeze_for_reconciliation(run.request_id)
+    finish = coordination._finish
+
+    def stop_before_commit(*args):
+        assert ChatRun.stop(CODE, ACTOR.username)
+        return finish(*args)
+
+    monkeypatch.setattr(coordination, "_finish", stop_before_commit)
+    assert WhaleSessionCoordinator.finish_run(
+        request_id=run.request_id,
+        lease_token=frozen.lease_token,
+        generation=frozen.generation,
+        status=run.STATUS_SUCCEEDED,
+        assistant_message_id="answer",
+        from_reconciler=True,
+    )
+    current = WhaleSessionCoordinator.get_run(run.request_id)
+    assert current.status == "cancelled" and not current.assistant_message_id
+
+
+def test_poll_persisted_timeout_never_reads_aidev_again(monkeypatch):
+    monkeypatch.setattr(sessions, "authorize_business_id", Mock())
+    run = _claim()
+    _expire(run, deadline=True)
+    interface = Mock()
+    interface.iter_chat_session_contents.side_effect = TimeoutError()
+    for _ in range(2):
+        result = sessions.get_whale_session(ACTOR, request_id=run.request_id, interface=interface)
+        assert result["status"] == "timed_out"
+    assert not interface.mock_calls
+
+
+def test_orphan_idempotency_entry_repairs_only_its_own_reservation():
+    original, _ = _reserve()
+    cache.delete(f"whale_mcp:run:{original.request_id}")
+    new, created = _reserve()
+    assert created and new.request_id != original.request_id
+    assert _reserve()[0].request_id == new.request_id
+    cache.delete(f"whale_mcp:run:{new.request_id}")
+    cache.set(new.session_key, "successor")
+    with pytest.raises(SessionBusy):
+        _reserve()
+    assert cache.get(new.session_key) == "successor"
+
+
+@pytest.mark.parametrize("published", [True, False])
+@pytest.mark.parametrize("snapshot", ["empty", "user", "intermediate"])
+def test_session_rereads_once_when_success_overtakes_history(monkeypatch, published, snapshot):
+    monkeypatch.setattr(sessions, "authorize_business_id", Mock())
+    run = _claim()
+    interface = Mock()
+    interface.retrieve_owned_chat_session.return_value = {"data": {"session_code": CODE}}
+    user = {"role": "user", "property": {"turn_id": run.turn_id}}
+    answer = {
+        "role": "assistant",
+        "content": "answer",
+        "status": "complete",
+        "property": {
+            "turn_id": run.turn_id,
+            "builtin_property": {"message_id": "final"},
+            "extra": {"evidence_scopes": []},
+        },
+    }
+
+    def page(*args, **kwargs):
+        if interface.iter_chat_session_contents.call_count == 1:
+            assert WhaleSessionCoordinator.finish_run(
+                request_id=run.request_id,
+                lease_token=run.lease_token,
+                generation=run.generation,
+                status=run.STATUS_SUCCEEDED,
+                assistant_message_id="final",
+            )
+            if snapshot == "empty":
+                return []
+            if snapshot == "intermediate":
+                return [user, {**answer, "content": "partial", "property": {"turn_id": run.turn_id}}]
+            return [user]
+        return [user, answer] if published else [user]
+
+    interface.iter_chat_session_contents.side_effect = page
+    if published:
+        result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+        assert result["status"] == "succeeded" and result["answer_text"] == "answer"
+    else:
+        with pytest.raises(WhaleUnavailable):
+            sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert interface.iter_chat_session_contents.call_count == 2

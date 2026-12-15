@@ -825,6 +825,7 @@ class TurnEvidenceStore:
         *,
         arguments: dict | None = None,
         time_window: dict | None = None,
+        resource_scope: dict | None = None,
         is_error: bool = False,
     ) -> str:
         parsed = raw_result
@@ -841,6 +842,7 @@ class TurnEvidenceStore:
                 "tool_name": str(tool_name or ""),
                 "arguments": deepcopy(arguments) if isinstance(arguments, dict) else {},
                 "time_window": deepcopy(time_window),
+                **({"resource_scope": deepcopy(resource_scope)} if resource_scope else {}),
                 "data": parsed,
                 "is_error": bool(is_error),
                 "bk_biz_id": self.bk_biz_id,
@@ -1173,6 +1175,7 @@ class GenerativeUIPublicationStore:
         bk_biz_id,
         turn_id: str = "",
         assistant_message_id: str = "",
+        include_resource_context: bool = False,
     ) -> dict | None:
         """Fail-closed MCP artifact lookup verifying tenant, owner, biz, turn, message, and digest."""
         if not publication_id or not tenant_id or not session_code or not username:
@@ -1183,7 +1186,7 @@ class GenerativeUIPublicationStore:
             username=username,
             bk_biz_id=bk_biz_id,
         )
-        if not isinstance(record, dict):
+        if not isinstance(record, dict) or str(record.get("publication_id") or "") != str(publication_id):
             return None
         stored_tenant = str(record.get("tenant_id") or "")
         if stored_tenant and stored_tenant != str(tenant_id):
@@ -1194,7 +1197,7 @@ class GenerativeUIPublicationStore:
             return None
         if assistant_message_id:
             stored_msg = str(record.get("assistant_message_id") or "")
-            if stored_msg and stored_msg != str(assistant_message_id):
+            if stored_msg != str(assistant_message_id):
                 return None
         spec = record.get("spec")
         if not isinstance(spec, dict):
@@ -1215,7 +1218,7 @@ class GenerativeUIPublicationStore:
             validate_ui_spec(spec)
         except Exception:
             return None
-        return {
+        artifact = {
             "publication_id": str(record.get("publication_id") or publication_id),
             "turn_id": str(record.get("turn_id") or turn_id),
             "assistant_message_id": str(record.get("assistant_message_id") or assistant_message_id),
@@ -1229,6 +1232,14 @@ class GenerativeUIPublicationStore:
             "fallback_text": str(record.get("fallback_text") or ""),
             "source_alert_id": source_alert_id,
         }
+        if include_resource_context and query_context:
+            # Only the in-process IAM check needs these identifiers. Never forward raw query text.
+            artifact["query_context"] = {
+                key: query_context[key]
+                for key in ("bk_biz_id", "index_set_id", "app_name", "service_name", "source_tool", "alert_id", "id")
+                if key in query_context
+            }
+        return artifact
 
     @classmethod
     def list_authorized_for_mcp(
@@ -1242,8 +1253,9 @@ class GenerativeUIPublicationStore:
         turn_id: str = "",
         assistant_message_id: str = "",
         limit: int = MAX_CARDS_PER_TURN,
+        include_resource_context: bool = False,
     ) -> list[dict]:
-        """Batch-authorize bound publications for MCP consumers without exposing query_context."""
+        """Check binding and integrity before providing optional resource identifiers for IAM."""
         if not publication_refs or limit <= 0:
             return []
         artifacts: list[dict] = []
@@ -1261,6 +1273,7 @@ class GenerativeUIPublicationStore:
                 bk_biz_id=bk_biz_id,
                 turn_id=turn_id,
                 assistant_message_id=assistant_message_id,
+                include_resource_context=include_resource_context,
             )
             if artifact is not None:
                 artifacts.append(artifact)
@@ -1488,7 +1501,7 @@ class TurnPublicationCollector:
                     fallback_text=card.get("fallback_text") or "",
                     tenant_id=self.tenant_id,
                     require_biz_id=require_biz_id,
-                    query_context=query_context,
+                    query_context={**(query_context or {}), **(card.get("query_context") or {})},
                 )
                 digest = record["content_digest"]
                 if digest not in by_digest:

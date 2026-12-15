@@ -2,21 +2,19 @@
 
 from __future__ import annotations
 
-import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Any
 from urllib.parse import quote
 
-from django.core.cache import cache, caches
-from django.core.cache.backends.locmem import LocMemCache
+from django.core.cache import cache
 from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound
 
-from ai_agent.services.agui import ChatRun
+from ai_agent.services.agui import ChatRun, cache_mutex, set_chat_cache, update_chat_owner
 from ai_whale.mcp.contracts import compute_input_digest
 from ai_whale.mcp.settings import MAX_CONCURRENT_RUNS_PER_USER
 
@@ -91,6 +89,7 @@ class WhaleRunState:
     cancel_requested: bool = False
     assistant_message_id: str = ""
     error_code: str = ""
+    pending_user_digest: str = ""
     progress: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -126,7 +125,7 @@ class WhaleRunState:
 
     def expired(self):
         now = timezone.now()
-        return self.lease_until <= now or (self.status != self.STATUS_RECONCILING and self.deadline_at <= now)
+        return self.lease_until <= now or self.deadline_at <= now
 
 
 @contextmanager
@@ -139,47 +138,19 @@ def _cache_errors():
         raise WhaleUnavailable("小鲸运行状态暂不可用，请稍后重试。") from exc
 
 
-# The only non-Redis backend used by the offline tests is Django's process-local cache.
-_local_lock = threading.Lock()
-
-
 @contextmanager
 def _user_lock(scope):
     """Serialize short read/modify/write sections only. Never hold this lock over AIDEV or IAM."""
-    with _cache_errors():
-        if isinstance(caches["default"], LocMemCache):
-            lock = _local_lock
-        else:
-            lock = cache.lock(f"whale_mcp:lock:{scope}", timeout=15, blocking_timeout=2, sleep=0.02)
-        with lock:
-            yield
-
-
-# ChatRun can be acquired by Web without the MCP user lock. Test ownership and mutate in one Redis call.
-_UPDATE_SESSION = """
-if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
-if tonumber(ARGV[2]) == 0 then return redis.call('del', KEYS[1]) end
-return redis.call('expire', KEYS[1], ARGV[2])
-"""
+    with _cache_errors(), cache_mutex(f"whale_mcp:lock:{scope}"):
+        yield
 
 
 def _update_session(run, ttl=LEASE_SECONDS):
-    if isinstance(caches["default"], LocMemCache):
-        if cache.get(run.session_key) != run.request_id:
-            return False
-        return cache.touch(run.session_key, ttl) if ttl else cache.delete(run.session_key)
-    client = cache.client
-    return bool(
-        client.get_client(write=True).eval(
-            _UPDATE_SESSION, 1, client.make_key(run.session_key), client.encode(run.request_id), ttl
-        )
-    )
+    return update_chat_owner(run.session_key, run.request_id, ttl)
 
 
 def _set(key, value, timeout=STATE_TTL):
-    result = cache.set(key, value, timeout=timeout)
-    if result is False or (result is None and not isinstance(caches["default"], LocMemCache)):
-        raise WhaleUnavailable()
+    set_chat_cache(key, value, timeout)
 
 
 def _save(run):
@@ -189,7 +160,14 @@ def _save(run):
 
 def _get(request_id) -> WhaleRunState | None:
     data = cache.get(f"whale_mcp:run:{request_id}")
-    return WhaleRunState(**data) if data is not None else None
+    if data is None:
+        return None
+    run = WhaleRunState(**data)
+    # A terminal write can succeed even if the subsequent Redis release is lost.
+    # CAS also protects a newer Web or MCP owner during this read repair.
+    if not run.active and cache.get(run.session_key) == run.request_id:
+        _update_session(run, ttl=0)
+    return run
 
 
 @contextmanager
@@ -208,16 +186,21 @@ def _stopped(run):
 
 
 def _finish(run, status, error_code="", assistant_message_id=""):
-    run.status = status
-    run.finished_at = timezone.now()
-    run.error_code = error_code
-    run.assistant_message_id = assistant_message_id
-    run.cancel_requested |= status == run.STATUS_CANCELLED
-    _save(run)
-    _update_session(run, ttl=0)
-    cache.delete(run.cancel_key)
-    if cache.get(run.session_request_key) == run.request_id:
-        cache.delete(run.session_request_key)
+    # Web stop takes the same lock. Recheck after the remote read and commit
+    # the terminal state before a stop can observe this owner again.
+    with cache_mutex(f"{run.session_key}:transition"):
+        if _stopped(run):
+            status, error_code, assistant_message_id = run.STATUS_CANCELLED, "", ""
+        run.status = status
+        run.finished_at = timezone.now()
+        run.error_code = error_code
+        run.pending_user_digest = ""
+        run.assistant_message_id = assistant_message_id
+        run.cancel_requested |= status == run.STATUS_CANCELLED
+        _save(run)
+        _update_session(run, ttl=0)
+        cache.delete(run.cancel_key)
+        update_chat_owner(run.session_request_key, run.request_id)
     key = f"whale_mcp:user_active:{run.scope}"
     _set(key, [rid for rid in cache.get(key, []) if rid != run.request_id])
 
@@ -268,15 +251,26 @@ class WhaleSessionCoordinator:
         with _user_lock(scope):
             previous = cache.get(idem_key)
             if previous is not None:
-                if previous["request_hash"] != digest:
-                    raise IdempotencyConflict()
                 run = _get(previous["request_id"])
-                if not run or (run.scope, run.bk_biz_id) != (scope, bk_biz_id):
+                if run is not None:
+                    if previous["request_hash"] != digest:
+                        raise IdempotencyConflict()
+                    if (run.scope, run.bk_biz_id) != (scope, bk_biz_id):
+                        raise WhaleUnavailable()
+                    return run, False
+                if not update_chat_owner(idem_key, previous):
                     raise WhaleUnavailable()
-                return run, False
+                # Repair a dangling reservation only when both pointers still name the lost run.
+                rid = previous["request_id"]
+                if update_chat_owner(f"whale_mcp:session_req:{scope}:{session_code}", rid):
+                    update_chat_owner(ChatRun.session_key(session_code, username), rid)
 
             if ChatRun.is_active(session_code, username):
-                raise SessionBusy()
+                owner = cache.get(ChatRun.session_key(session_code, username))
+                if owner:
+                    _get(owner)  # Repair a terminal run whose unlock failed.
+                if ChatRun.is_active(session_code, username):
+                    raise SessionBusy()
             active = [
                 rid
                 for rid in cache.get(active_key, [])
@@ -294,22 +288,29 @@ class WhaleSessionCoordinator:
                 deadline_at=now + timedelta(seconds=RUN_LIFETIME_SECONDS),
                 lease_until=now + timedelta(seconds=LEASE_SECONDS),
             )
-            if not cache.add(run.session_key, run.request_id, timeout=LEASE_SECONDS):
-                raise SessionBusy()
+            entry = {"request_id": run.request_id, "request_hash": digest}
             try:
+                if not cache.add(run.session_key, run.request_id, timeout=LEASE_SECONDS):
+                    raise SessionBusy()
                 _set(active_key, [*active, run.request_id])
                 _set(run.session_request_key, run.request_id)
                 # Publish the idempotency mapping last, after all data needed by a replay is present.
                 _save(run)
-                entry = {"request_id": run.request_id, "request_hash": digest}
                 if not cache.add(idem_key, entry, timeout=STATE_TTL):
                     raise WhaleUnavailable()
-            except Exception:
-                _update_session(run, ttl=0)
-                if cache.get(run.session_request_key) == run.request_id:
-                    cache.delete(run.session_request_key)
-                cache.delete(f"whale_mcp:run:{run.request_id}")
-                _set(active_key, active)
+            except BaseException:
+                # Redis can commit ADD and lose its reply. Roll back only our mapping
+                # while still holding the user's lock. Try each cleanup independently.
+                with suppress(Exception):
+                    update_chat_owner(idem_key, entry)
+                with suppress(Exception):
+                    update_chat_owner(run.session_request_key, run.request_id)
+                with suppress(Exception):
+                    update_chat_owner(f"whale_mcp:run:{run.request_id}", asdict(run))
+                with suppress(Exception):
+                    update_chat_owner(active_key, [*active, run.request_id], STATE_TTL, replacement=active)
+                with suppress(Exception):
+                    _update_session(run, ttl=0)
                 raise
             return run, True
 
@@ -327,6 +328,33 @@ class WhaleSessionCoordinator:
         )
 
     @staticmethod
+    def defer_user_write(run, digest):
+        """Fence an unconfirmed POST. An immediate empty read can race a late commit."""
+        with _locked_run(run.request_id) as current:
+            if not current or not current.active or not current.matches(run.lease_token, run.generation):
+                return
+            current.status = current.STATUS_RECONCILING
+            current.pending_user_digest = digest
+            current.generation += 1
+            current.lease_token = uuid.uuid4().hex
+            current.lease_until = min(current.deadline_at, timezone.now() + timedelta(seconds=LEASE_SECONDS))
+            _save(current)
+            _update_session(current)
+
+    @staticmethod
+    def reconcile_user_write(run, *, confirmed):
+        with _locked_run(run.request_id) as current:
+            if not current or not current.pending_user_digest or not current.matches(run.lease_token, run.generation):
+                return
+            if current.deadline_at <= timezone.now():
+                _finish(current, current.STATUS_TIMED_OUT, "deadline_exceeded")
+            elif confirmed:
+                # No worker has run. Leave the committed user turn available for Web to resume.
+                _finish(current, current.STATUS_NEEDS_WEB, "user_write_confirmed")
+            elif current.expired():
+                _finish(current, current.STATUS_FAILED, "user_write_unconfirmed")
+
+    @staticmethod
     def mark_run_queued(run):
         with _locked_run(run.request_id) as current:
             if (
@@ -342,6 +370,12 @@ class WhaleSessionCoordinator:
             current.lease_until = timezone.now() + timedelta(seconds=LEASE_SECONDS)
             _save(current)
             return True
+
+    @staticmethod
+    def fail_queued_run(request_id):
+        with _locked_run(request_id) as run:
+            if run and run.status == run.STATUS_QUEUED:
+                _finish(run, run.STATUS_FAILED, "submit_failed")
 
     @staticmethod
     def claim_queued_run(request_id) -> WhaleRunState | None:
@@ -364,7 +398,11 @@ class WhaleSessionCoordinator:
     @staticmethod
     def refresh_run_heartbeat(request_id, lease_token, generation, *, progress=None):
         with _locked_run(request_id) as run:
-            if not run or run.status != run.STATUS_RUNNING or not run.matches(lease_token, generation):
+            if (
+                not run
+                or run.status not in {run.STATUS_INITIALIZING, run.STATUS_RUNNING}
+                or not run.matches(lease_token, generation)
+            ):
                 return False
             if run.expired() or _stopped(run) or not _update_session(run):
                 return False
@@ -379,6 +417,14 @@ class WhaleSessionCoordinator:
         """Fence the previous writer before any remote read. A live worker can also yield an uncertain result."""
         with _locked_run(request_id) as run:
             if not run or not run.active:
+                return None
+            if run.deadline_at <= timezone.now():
+                if _stopped(run):
+                    _finish(run, run.STATUS_CANCELLED)
+                else:
+                    _finish(run, run.STATUS_TIMED_OUT, "deadline_exceeded")
+                return run
+            if run.pending_user_digest:
                 return None
             if worker is not None:
                 if (
@@ -397,7 +443,7 @@ class WhaleSessionCoordinator:
             run.generation += 1
             run.lease_token = uuid.uuid4().hex
             run.status = run.STATUS_RECONCILING
-            run.lease_until = timezone.now() + timedelta(seconds=RECONCILE_SECONDS)
+            run.lease_until = min(run.deadline_at, timezone.now() + timedelta(seconds=RECONCILE_SECONDS))
             # Publish the new fence before reacquiring a missing ChatRun key with the same request ID.
             _save(run)
             if cache.get(run.session_request_key) == run.request_id and not _update_session(run):
@@ -417,18 +463,26 @@ class WhaleSessionCoordinator:
         from_reconciler=False,
     ) -> bool:
         with _locked_run(request_id) as run:
-            if not run or not run.active or not run.matches(lease_token, generation) or run.expired():
+            if not run or not run.active or not run.matches(lease_token, generation):
                 return False
             if status not in run.TERMINAL_STATUSES or from_reconciler != (run.status == run.STATUS_RECONCILING):
                 return False
+            stopped = _stopped(run)
             if not from_reconciler:
-                if cache.get(run.session_key) != run.request_id:
+                if status == run.STATUS_TIMED_OUT and run.deadline_at <= timezone.now():
+                    if stopped:
+                        _finish(run, run.STATUS_CANCELLED)
+                    else:
+                        _finish(run, run.STATUS_TIMED_OUT, "deadline_exceeded")
+                    return True
+                if run.expired() or cache.get(run.session_key) != run.request_id:
                     return False
-                stopped = _stopped(run)
                 if status == run.STATUS_SUCCEEDED and (run.status != run.STATUS_RUNNING or stopped):
                     return False
-                if stopped:
-                    status, error_code = run.STATUS_CANCELLED, ""
+            elif run.expired():
+                status, error_code, assistant_message_id = run.STATUS_TIMED_OUT, "deadline_exceeded", ""
+            if stopped:
+                status, error_code, assistant_message_id = run.STATUS_CANCELLED, "", ""
             if progress is not None:
                 run.progress = dict(progress)
             _finish(run, status, error_code, assistant_message_id)
@@ -442,13 +496,15 @@ class WhaleSessionCoordinator:
             )
             if run.active:
                 run.cancel_requested = True
-                if run.status == run.STATUS_QUEUED:
+                if not run.pending_user_digest and (
+                    run.status in {run.STATUS_QUEUED, run.STATUS_RECONCILING} or run.expired()
+                ):
+                    # The writer is absent or fenced. Do not read AIDEV before recording this cancellation.
                     _finish(run, run.STATUS_CANCELLED)
                 else:
                     # Target this request's stop key even if Web has since acquired a different run.
                     _set(run.cancel_key, True, timeout=RUN_LIFETIME_SECONDS)
-                    if run.status != run.STATUS_RECONCILING:
-                        run.status = run.STATUS_STOPPING
+                    run.status = run.STATUS_STOPPING
                     _save(run)
             return {
                 "request_id": run.request_id,

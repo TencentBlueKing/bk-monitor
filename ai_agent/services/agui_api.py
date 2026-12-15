@@ -7,7 +7,7 @@ from django.core.exceptions import ImproperlyConfigured
 from rest_framework.exceptions import NotFound
 
 from ai_agent.services.agui import ChatRun
-from ai_agent.services.agui_history import AguiSessionHistory
+from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY, HISTORY_SCOPE_KEY, AguiSessionHistory, EvidenceScopes
 from ai_agent.services.alert_questions import record_recent_question, short_question_template
 from ai_agent.services.card_followup import resolve_followup, split_followup_input
 from ai_agent.services.generative_ui import hydrate_history_records
@@ -67,7 +67,12 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
     for record in records:
         if record.get("role") not in roles:
             continue
-        builtin = (record.get("property") or {}).get("builtin_property") or {}
+        prop = record.get("property") or {}
+        builtin = prop.get("builtin_property") or {}
+        extra = prop.get("extra")
+        if isinstance(extra, dict) and (EVIDENCE_SCOPES_KEY in extra or HISTORY_SCOPE_KEY in extra):
+            public = {key: value for key, value in extra.items() if key not in {EVIDENCE_SCOPES_KEY, HISTORY_SCOPE_KEY}}
+            record = {**record, "property": {**prop, "extra": public}}
         result.append({**builtin, **record})
     return hydrate_history_records(
         result,
@@ -77,7 +82,18 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
     )
 
 
-def prepare_history(interface, session_code, username, message_id=None, *, bk_biz_id=None, run=None):
+def prepare_history(
+    interface,
+    session_code,
+    username,
+    message_id=None,
+    *,
+    bk_biz_id=None,
+    run=None,
+    mark_final_answer=False,
+    history_filter=None,
+    alert_reader=None,
+):
     if not username:
         raise ValueError("缺少登录用户身份")
     try:
@@ -87,7 +103,12 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
     # 遍历到最后一页确认当前轮次。只为短问保留相邻问答，另记近期短问题，避免长期会话累积大段工具结果。
     user = last = previous = None
     recent_questions = deque(maxlen=32)
-    for record in interface.iter_chat_session_contents(session_code, username=username):
+    scopes = EvidenceScopes()
+    records = interface.iter_chat_session_contents(session_code, username=username)
+    if history_filter is not None:
+        records = history_filter(session, list(records))
+    for record in records:
+        scopes.observe(record)
         record_recent_question(recent_questions, record)
         if record.get("role") == "user":
             previous = None
@@ -106,7 +127,17 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
         raise ValueError("用户消息与当前会话轮次不一致")
     if not prop.get("turn_id"):
         raise ValueError("会话缺少当前用户轮次，请先保存用户消息")
-    history = AguiSessionHistory(interface.api_client.api, session_code, username=username, turn_id=prop["turn_id"])
+    history = AguiSessionHistory(
+        interface.api_client.api,
+        session_code,
+        username=username,
+        turn_id=prop["turn_id"],
+        mark_final_answer=mark_final_answer,
+    )
+    history.evidence_scopes = scopes
+    history.alert_reader = alert_reader
+    if history_filter is not None:
+        history.model_records = records
     if isinstance(session, dict) and isinstance(session.get("data"), dict):
         history.is_temporary = bool(session["data"].get("is_temporary", False))
     # 引用、指令及标签会改变完整提问。普通告警入口附带的业务和告警定位信息不影响问法。
@@ -118,13 +149,26 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
         or any(extra.get(key) for key in ("cite", "command", "shortcut", "rendered_content", "renderedContent"))
     )
     history.user_input = user.get("content") or ""
+    if isinstance(extra, dict):
+        history.alert_context = extra.get("context")
     if last is user and not history.has_input_context:
         history.previous_exchange = previous
-        history.alert_context = extra.get("context")
     history.recent_questions = frozenset(recent_questions)
     _, ref = split_followup_input(history.user_input)
     if ref:
+        if history_filter is not None:
+            authorized = {
+                item.get("publication_id") if isinstance(item, dict) else item
+                for row in records
+                if row.get("role") in {"assistant", "ai"}
+                for item in ((row.get("property") or {}).get("extra") or {}).get("generative_ui_publications", [])
+            }
+            if ref.split(".")[0] not in authorized:
+                raise ValueError("卡片引用不可用")
         history.followup_context = resolve_followup(
             ref, session_code=session_code, username=username, bk_biz_id=bk_biz_id
         )
-    return history, run if run is not None else ChatRun(session_code, username)
+    if run is None:
+        ChatRun.reconcile_web(session_code, username, lambda: (user, last))
+        run = ChatRun(session_code, username, user_message=user)
+    return history, run

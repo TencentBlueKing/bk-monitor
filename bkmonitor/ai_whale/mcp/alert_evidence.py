@@ -23,7 +23,7 @@ from ai_agent.services.observability_tools import (
     InlinePermissionDenied,
     inprocess_request_scope,
 )
-from ai_whale.mcp.alert_graph import read_authorized_alert_graph
+from ai_whale.mcp.alert_graph import authorize_graph_query, read_authorized_alert_graph, verify_query_alert
 from ai_whale.mcp.contracts import (
     ALERT_ID_RE,
     SCHEMA_VERSION,
@@ -97,7 +97,9 @@ def _invoke_tool(session: Any, payload: dict[str, Any]) -> tuple[str, dict[str, 
     if not isinstance(res, dict) or res.get("isError"):
         err = str(res.get("error") or "") if isinstance(res, dict) else ""
         return ("permission_denied" if "permission" in err.lower() else "unavailable"), None
-    if res.get("status") == "partial_result" or res.get("truncated"):
+    if res.get("status") in {"failed", "error", "unavailable", "permission_denied"} or res.get("result") is False:
+        return ("permission_denied" if res.get("status") == "permission_denied" else "unavailable"), None
+    if res.get("status") in {"partial", "partial_result"} or res.get("truncated") or res.get("is_partial"):
         return "partial", res
     return "ok", res
 
@@ -201,7 +203,14 @@ def _extract_alert_facts(
 
 
 def _project_strategy_snapshot(raw: Any, severity: int | None) -> dict[str, Any]:
-    if not isinstance(raw, dict):
+    if (
+        not isinstance(raw, dict)
+        or not raw
+        or raw.get("is_partial")
+        or raw.get("truncated")
+        or raw.get("status") in {"failed", "error", "unavailable", "permission_denied"}
+        or raw.get("result") is False
+    ):
         return {"status": "unavailable"}
     result: dict[str, Any] = {
         "status": "ok",
@@ -244,6 +253,64 @@ def _project_diagnosis(raw: dict[str, Any]) -> dict[str, Any]:
     elif raw.get("hint"):
         out["message"] = sanitize_untrusted_text(raw["hint"], max_length=200)
     return out
+
+
+def _read_authorized_traces(actor, bk_biz_id, alert_id):
+    """Check the actual target chosen by the resource, before its first Span query."""
+    from fta_web.alert_v2.resources import AlertTracesResource
+
+    authorized_app = None
+
+    def authorize_traces(alert, target):
+        nonlocal authorized_app
+        verify_query_alert(alert, actor, alert_id, bk_biz_id)
+        name = target.get("app_name")
+        if not isinstance(name, str) or not name.strip() or name != name.strip():
+            raise PermissionDenied()
+        authorize_observability_tool(
+            actor, bk_biz_id, "search_spans", resource_context={"bk_biz_id": bk_biz_id, "app_name": name}
+        )
+        authorized_app = name
+
+    authorize_observability_tool(
+        actor, bk_biz_id, "get_alert_traces", resource_context={"bk_biz_id": bk_biz_id, "alert_id": alert_id}
+    )
+    data = AlertTracesResource(context={"authorize_traces": authorize_traces}).request(alert_id=alert_id)
+    rows = data.get("list")
+    if not isinstance(rows, list):
+        raise ValueError("Invalid trace result")
+    if not authorized_app or any(row.get("app_name") != authorized_app for row in rows):
+        raise PermissionDenied()
+    return data, {"app_name": authorized_app}
+
+
+def read_inline_alert(actor, bk_biz_id, tool_name, alert_id, *, start_time=None, end_time=None):
+    """Apply the same source checks to the synchronous evidence pack and MCP chat tools."""
+    if tool_name == "get_alert_traces":
+        return _read_authorized_traces(actor, bk_biz_id, alert_id)
+    if tool_name != "alert_graph_query":
+        raise PermissionDenied()
+    from ai_agent.services.observability_tools import _read_alert_graph
+
+    scope = {}
+
+    def guard(alert, params):
+        scope["index_set_ids"] = authorize_graph_query(actor, bk_biz_id, alert_id, alert, params)
+
+    data = _read_alert_graph(
+        alert_id=alert_id, bk_biz_id=bk_biz_id, start_time=start_time, end_time=end_time, authorize_graph=guard
+    )
+    if "index_set_ids" not in scope:
+        raise PermissionDenied()
+    return data, scope
+
+
+def _fetch_authorized_traces(actor, bk_biz_id, alert_id):
+    try:
+        data, _ = _read_authorized_traces(actor, bk_biz_id, alert_id)
+    except PermissionDenied:
+        return _project_traces("permission_denied", None)
+    return _project_traces("partial" if data.get("is_partial") else "ok", {"data": data})
 
 
 def _project_traces(status: str, raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -309,7 +376,9 @@ def _fetch_logs_summary(
     meta_status, meta_res = _invoke_tool(
         session, {"tool_name": "get_index_set_fields", "tool_args": {"index_set_id": index_id}}
     )
-    if meta_status in {"permission_denied", "unavailable"} or meta_res is None:
+    if meta_status == "permission_denied":
+        return {"status": "permission_denied"}
+    if meta_status == "unavailable" or meta_res is None:
         return {"status": meta_status, "index_set_id": index_id}
 
     try:
@@ -324,7 +393,9 @@ def _fetch_logs_summary(
         }
 
     search_status, search_res = _invoke_tool(session, query_payload)
-    if search_status in {"permission_denied", "unavailable"} or search_res is None:
+    if search_status == "permission_denied":
+        return {"status": "permission_denied"}
+    if search_status == "unavailable" or search_res is None:
         return {"status": search_status, "index_set_id": index_id}
 
     try:
@@ -339,8 +410,9 @@ def _fetch_logs_summary(
     return {
         "status": "ok" if (summary.query_complete and search_status == "ok") else "partial",
         "index_set_id": index_id,
-        "checked_samples": summary.checked_samples,
-        "trace_ids_count": len(summary.traces),
+        "checked_samples": summary.size,
+        "hit_samples": summary.size,
+        "trace_ids_count": len(summary.trace_counts),
         "summary": sanitize_untrusted_text(summary.answer, max_length=320),
         "window": {
             "start": format_shanghai_iso(scope.start),
@@ -370,15 +442,19 @@ def _fetch_instances_summary(
     except LogScopeError:
         inst_query = None
 
+    span_summary = None
     if inst_query is not None:
         span_status, span_res = _invoke_tool(session, inst_query.query())
         if span_status == "ok" and span_res is not None:
-            summary_text = inst_query.summarize(span_res.get("data") or {})
-            if summary_text:
+            span_summary = inst_query.summarize_with_counts(span_res.get("data") or {})
+            if span_summary and (span_summary.instance_count or span_summary.pod_count):
                 return {
                     "status": "ok",
                     "correlation_strength": "observed_span_error",
-                    "summary": sanitize_untrusted_text(summary_text, max_length=320),
+                    "instance_count": span_summary.instance_count,
+                    "pod_count": span_summary.pod_count,
+                    "span_count": span_summary.span_count,
+                    "summary": sanitize_untrusted_text(span_summary.answer, max_length=320),
                 }
 
     # Fall back to alert target endpoints (K8s / Host) with explicit real target_list counting.
@@ -398,6 +474,7 @@ def _fetch_instances_summary(
         "status": "insufficient_correlation",
         "correlation_strength": "insufficient",
         "reason": "未从告警上下文与关联目标中定位到具体受影响实例",
+        **({"summary": sanitize_untrusted_text(span_summary.answer, max_length=320)} if span_summary else {}),
     }
 
 
@@ -514,7 +591,7 @@ def get_alert_evidence(
             snap_status, snap_res = _invoke_tool(
                 primary_session, {"tool_name": "get_strategy_snapshot", "tool_args": {"id": alert_id}}
             )
-            if snap_status in {"ok", "partial"} and snap_res is not None and isinstance(snap_res.get("data"), dict):
+            if snap_status == "ok" and snap_res is not None and isinstance(snap_res.get("data"), dict):
                 strategy_raw = snap_res["data"]
 
     alert_facts = _extract_alert_facts(alert_doc, alert_info, resolved_biz, alert_id)
@@ -630,12 +707,7 @@ def get_alert_evidence(
         tasks.append(
             (
                 "traces",
-                lambda: _project_traces(
-                    *_invoke_tool(
-                        mk_session(captured, resolved_biz, alert_id),
-                        {"tool_name": "get_alert_traces", "tool_args": {"alert_id": alert_id}},
-                    )
-                ),
+                lambda: _fetch_authorized_traces(actor, resolved_biz, alert_id),
             )
         )
     if include_logs and alert_info is not None:
@@ -669,10 +741,14 @@ def get_alert_evidence(
         # Non-blocking shutdown so timed-out threads never stall the API response past APIGW timeout.
         pool.shutdown(wait=False, cancel_futures=True)
 
-    partial = bool(warnings) or any(
-        isinstance(results[k], dict)
-        and results[k].get("status") in {"partial", "timeout", "unavailable", "permission_denied"}
-        for k in ("metrics", "diagnosis", "instances", "traces", "logs")
+    partial = (
+        bool(warnings)
+        or strategy_summary["status"] != "ok"
+        or any(
+            isinstance(results[k], dict)
+            and results[k].get("status") in {"partial", "timeout", "unavailable", "permission_denied"}
+            for k in ("metrics", "diagnosis", "instances", "traces", "logs")
+        )
     )
 
     return {

@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import logging
 
-from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
-from rest_framework.response import Response
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.http import Http404
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 
-from bkmonitor.utils.request import get_mcp_trace_id
+from ai_whale.mcp.errors import whale_error
 from core.drf_resource.viewsets import ResourceRoute, ResourceViewSet
 from kernel_api.resource.ai_whale_mcp import (
     AIWhaleMCPRenderer,
@@ -70,53 +71,25 @@ class AIWhaleMCPViewSet(ResourceViewSet):
         super().initial(request, *args, **kwargs)
 
     def handle_exception(self, exc):
-        raw_request = getattr(self.request, "_request", self.request)
-        trace_id = get_mcp_trace_id(raw_request)
-
-        if isinstance(exc, APIException) and exc.status_code in {400, 403, 404, 409, 429, 503}:
-            status_code = int(getattr(exc, "status_code", 500))
-            error_code = type(exc).__name__
-            message = _safe_error_message(exc)
-            payload: dict = {
-                "result": False,
-                "code": status_code,
-                "message": message,
-                "data": {"error_code": error_code},
-            }
-            if isinstance(exc, ValidationError) and isinstance(exc.detail, dict):
-                payload["data"]["errors"] = exc.detail
-            if trace_id:
-                payload["trace_id"] = trace_id
-            if status_code >= 500:
-                logger.warning(
-                    "AI Whale MCP APIException: status=%s error_type=%s trace_id=%s",
-                    status_code,
-                    error_code,
-                    trace_id or "",
-                )
+        if isinstance(exc, Http404):
+            exc = NotFound()
+        elif isinstance(exc, DjangoPermissionDenied):
+            exc = PermissionDenied()
+        if isinstance(exc, APIException) and exc.status_code != 500:
+            status = exc.status_code
+            code = type(exc).__name__
+            message = _safe_error_message(exc) if status < 500 else str(exc.default_detail)
+            data = {"errors": exc.detail} if isinstance(exc, ValidationError) and isinstance(exc.detail, dict) else {}
         else:
-            status_code = 500
-            error_code = "InternalServerError"
+            status, code, message, data = 500, "InternalServerError", "监控小鲸服务内部异常，请稍后重试。", {}
+        response = whale_error(
+            self.request, status, code, message, data=data, retry_after=getattr(exc, "wait", None), drf=True
+        )
+        if status >= 500:
             logger.warning(
-                "AI Whale MCP unexpected error: error_type=%s trace_id=%s",
+                "AI Whale MCP error: status=%s error_type=%s trace_id=%s",
+                status,
                 type(exc).__name__,
-                trace_id or "",
+                response.data["trace_id"],
             )
-            payload = {
-                "result": False,
-                "code": 500,
-                "message": "监控小鲸服务内部异常，请稍后重试。",
-                "data": {"error_code": error_code},
-            }
-            if trace_id:
-                payload["trace_id"] = trace_id
-
-        if raw_request is not None:
-            raw_request.unified_mcp_response_failed = True
-            raw_request.unified_mcp_result_code = status_code
-
-        response = Response(payload, status=status_code)
-        if status_code in {429, 503}:
-            retry_after = getattr(exc, "wait", None) or 5
-            response["Retry-After"] = str(max(1, int(retry_after)))
         return response

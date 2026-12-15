@@ -981,12 +981,12 @@ def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkey
     if denied in checks:
         graph.assert_not_called()
         assert "权限" in answer
-        assert not rows[-1]["property"].get("extra")
+        assert set(rows[-1]["property"].get("extra", {})) <= {"evidence_scopes"}
         return
     expected_end = 1700000110 if case == "compressed_gap" else 1700000160
     graph.assert_called_once_with(alert_id="42", bk_biz_id=7, start_time=1700000040, end_time=expected_end)
     if case.startswith("compare"):
-        assert "generative_ui" not in answer and not rows[-1]["property"].get("extra")
+        assert "generative_ui" not in answer and set(rows[-1]["property"]["extra"]) == {"evidence_scopes"}
         if case == "compare_groups":
             assert "分组" in answer and "高出" not in answer
         elif case == "compare_missing":
@@ -997,7 +997,7 @@ def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkey
             assert question not in frames[-2]["value"]["questions"]
         return
     if case in ("empty", "missing", "partial", "truncated", "outside", "conflict"):
-        assert "无法确认峰值" in answer and not rows[-1]["property"].get("extra")
+        assert "无法确认峰值" in answer and set(rows[-1]["property"]["extra"]) == {"evidence_scopes"}
         return
     assert frames[-2]["name"] == "monitor.report_suggestions"
     assert frames[-2]["value"]["questions"][0] == "查看告警 42 的时间线"

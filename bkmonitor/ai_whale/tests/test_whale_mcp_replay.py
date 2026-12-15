@@ -1,0 +1,529 @@
+"""Exercise the Web AG-UI write path and both MCP consumers with synthetic evidence."""
+
+import json
+import os
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import django
+import pytest
+from django.apps import apps
+from django.conf import settings
+from django.core.cache import cache, caches
+from django.core.cache.backends.locmem import LocMemCache
+from rest_framework.exceptions import PermissionDenied
+
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "ai_whale.tests.offline_settings")
+if not apps.ready:
+    django.setup()
+
+from ai_agent.services import agui_api, generative_ui, hermes_executor, observability_tools, tool_presentation
+from ai_agent.services.alert_diagnosis_cards import project_alert_analysis_result
+from ai_agent.services.hermes_history import convert_session_context
+from ai_agent.tests.test_alert_log_query import _alert, _fields, _index, _row
+from ai_agent.tests.test_generative_ui import _fake_api, _install_fake_hermes
+from ai_whale.mcp import executor, sessions
+from ai_whale.mcp.coordination import WhaleSessionCoordinator
+from ai_whale.mcp.identity import WhaleActor
+
+CODE = "monitor-7-" + "e" * 32
+ACTOR = WhaleActor(
+    username="user-a",
+    tenant_id="system",
+    user=SimpleNamespace(username="user-a", is_authenticated=True, tenant_id="system", is_superuser=False),
+)
+
+
+@pytest.fixture
+def interface(monkeypatch):
+    assert isinstance(caches["default"], LocMemCache)
+    cache.clear()
+    _install_fake_hermes(monkeypatch)
+    monkeypatch.setattr(settings, "AI_WHALE_GENERATIVE_UI_ENABLED", True, raising=False)
+    monkeypatch.setattr(settings, "AI_WHALE_GENERATIVE_UI_REQUIRE_DB", False, raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True, raising=False)
+    monkeypatch.setattr(generative_ui, "_get_publication_model", lambda: None)
+    monkeypatch.setattr(hermes_executor, "require_runtime", lambda: None)
+    monkeypatch.setattr(sessions, "authorize_business_id", lambda actor, biz: {"bk_biz_id": biz})
+    user = observability_tools.CapturedUserContext(ACTOR.user, ACTOR.username, ACTOR.tenant_id)
+    monkeypatch.setattr(observability_tools, "capture_user_context", lambda **kwargs: user)
+    records = []
+    api = Mock()
+    api.rows = records
+    api.api_client.api = _fake_api(records)
+    api.retrieve_owned_chat_session.return_value = {
+        "data": {"session_code": CODE, "bk_biz_id": 7, "bk_tenant_id": "system"}
+    }
+    api.iter_chat_session_contents.side_effect = lambda *args, **kwargs: list(records)
+    yield api
+    cache.clear()
+
+
+def _web_answer(interface, question):
+    interface.rows.append({"role": "user", "content": question, "property": {"turn_id": "web"}})
+    history, run = agui_api.prepare_history(interface, CODE, ACTOR.username, bk_biz_id=7)
+    response = hermes_executor.create_chat_completion(
+        interface,
+        session_code=CODE,
+        execute_kwargs={"stream": True},
+        agent_code="agent",
+        username=ACTOR.username,
+        temperature=0,
+        switch_agent_by_scene=False,
+        agui_history=history,
+        agui_run=run,
+        bk_biz_id=7,
+    )
+    frames = [json.loads(line[6:]) for line in response.streaming_content if line.startswith(b"data: ")]
+    assert frames[-1]["type"] == "RUN_FINISHED"
+    return frames
+
+
+@pytest.mark.parametrize("kind", ["direct", "diagnosis", "unattributed"])
+def test_real_stream_publication_and_iam_replay(monkeypatch, interface, kind):
+    from bkmonitor.documents import AlertDocument
+
+    alert = SimpleNamespace(id="42", bk_tenant_id="system", event=SimpleNamespace(bk_biz_id=7))
+    monkeypatch.setattr(AlertDocument, "mget", lambda **kwargs: [alert])
+    granted = {"state": "granted", "authorized": True, "authorization_source": "native", "matched_action_id": "read"}
+    monkeypatch.setattr(observability_tools, "session_permission_state", lambda *a, **kwargs: granted)
+    monkeypatch.setattr("kernel_api.unified_mcp.permissions.session_permission_state", lambda *a, **kwargs: granted)
+    reads = {
+        "get_alert_info": _alert(),
+        "get_alert_log_relations": [_index()],
+        "get_index_set_fields": _fields(),
+        "search_logs": {"list": [_row()], "total": 1, "done": True},
+    }
+    monkeypatch.setattr(observability_tools, "dispatch_tool", lambda name, values: reads[name])
+    row = {"pattern": "synthetic", "log_count": 1}
+    if kind == "diagnosis":
+        row["index_set_id"] = 3
+    analysis = {
+        "status": "succeeded",
+        "analysis": {"tool_call_results": {"logs_analysis": {"logs_from_alerts": [row]}}},
+    }
+    projection = project_alert_analysis_result(analysis, components=["log"], alert_id="42")
+    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", lambda **kw: projection)
+    frames = _web_answer(interface, "告警 42 期间有哪些异常日志？" if kind == "direct" else "查看告警 42 的日志分析")
+    assert "whale_iam_scope" not in str(frames)
+    public = agui_api.frontend_history(
+        {"data": interface.rows}, session_code=CODE, username=ACTOR.username, bk_biz_id=7
+    )
+    assert "whale_iam_scope" not in str(public) and "evidence_scopes" not in str(public)
+    assert interface.rows[-1]["property"]["extra"]["generative_ui_publications"]
+    if kind == "direct":
+        scopes = [(r["property"].get("extra") or {}).get("whale_iam_scope") for r in interface.rows]
+        assert any(s and s["tool_name"] == "search_logs" and s["tool_args"]["index_set_id"] == 3 for s in scopes)
+        assert all(not s or "conditions" not in s["tool_args"] for s in scopes)
+    checks = []
+
+    def authorize(actor, biz, name, *, resource_context):
+        checks.append(name)
+        assert not name.startswith("publish_")
+        if name == "search_logs":
+            assert resource_context["index_set_id"] == 3
+
+    monkeypatch.setattr(sessions, "authorize_observability_tool", authorize)
+    result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    if kind == "unattributed":
+        assert not result["artifacts"] and result["partial"]
+        return
+    assert not result["partial"] and result["answer_text"] == interface.rows[-1]["content"]
+    assert result["artifacts"][0]["card_type"] == ("log_records" if kind == "direct" else "alert_log")
+    assert "search_logs" in checks and "query_context" not in str(result)
+    source_text = interface.rows[-1]["content"]
+    _followup(interface, "derived", "card followup")
+    scopes = interface.rows[-1]["property"]["extra"]["evidence_scopes"]
+    assert any(item.get("publication_id") == result["artifacts"][0]["publication_id"] for item in scopes)
+    run = SimpleNamespace(session_code=CODE, bk_biz_id=7, turn_id="next")
+    interface.rows.append({"role": "user", "content": "continue", "property": {"turn_id": "next"}})
+    owned = interface.retrieve_owned_chat_session.return_value
+    assert len(sessions.authorized_model_history(ACTOR, run, owned, interface.rows)) == len(interface.rows)
+
+    def revoked(actor, biz, name, *, resource_context):
+        if name == "search_logs":
+            raise PermissionDenied()
+
+    monkeypatch.setattr(sessions, "authorize_observability_tool", revoked)
+    assert sessions.authorized_model_history(ACTOR, run, owned, interface.rows) == [interface.rows[-1]]
+    result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert result["partial"] and result["turns"][0]["artifacts"] == []
+    assert "synthetic" not in str(result) and source_text not in str(result) and "card followup" not in str(result)
+
+
+@pytest.mark.parametrize("entry", ["worker", "web"])
+def test_hermes_filters_both_legacy_and_revoked_evidence_before_model_preparation(monkeypatch, interface, entry):
+    from aidev_agent.services import agent
+    from ai_agent.services import metrics_reporter
+    from ai_whale.resources import resources
+
+    if entry == "worker":
+        run, _ = WhaleSessionCoordinator.reserve_mcp_run(
+            tenant_id=ACTOR.tenant_id,
+            username=ACTOR.username,
+            bk_biz_id=7,
+            session_code=CODE,
+            idempotency_key="ask",
+            normalized_input={"message": "next"},
+        )
+        assert WhaleSessionCoordinator.mark_run_queued(run)
+    else:
+        run = SimpleNamespace(turn_id="web", user_message_id="web-user")
+
+    def row(turn, role, content, **builtin):
+        return {"role": role, "content": content, "property": {"turn_id": turn, "builtin_property": builtin}}
+
+    interface.rows.extend([row("old", "assistant", "unattributed"), row("hidden", "hidden-assistant", "hidden")])
+    for index in (3, 4):
+        turn = str(index)
+        call = {"id": turn, "function": {"name": "search_logs", "arguments": {"index_set_id": index}}}
+        interface.rows.extend(
+            [
+                row(turn, "user", f"question-{turn}"),
+                row(turn, "assistant", "", tool_calls=[call]),
+                row(turn, "tool", f"result-{turn}", tool_call_id=turn),
+                row(turn, "assistant", f"answer-{turn}"),
+            ]
+        )
+        # A final row cannot erase a dependency recorded by a preceding tool.
+        interface.rows[-1]["property"]["extra"] = {"evidence_scopes": []}
+    interface.rows.append(row(run.turn_id, "user", "next", message_id=run.user_message_id))
+
+    def authorize(actor, biz, name, *, resource_context):
+        if resource_context["index_set_id"] == 4:
+            raise PermissionDenied()
+
+    monkeypatch.setattr(sessions, "authorize_observability_tool", authorize)
+    monkeypatch.setattr(executor, "authorize_business_id", Mock())
+    monkeypatch.setattr(executor, "_get_aidev_interface", lambda: interface)
+    monkeypatch.setattr(settings, "AI_WHALE_GENERATIVE_UI_ENABLED", False)
+    monkeypatch.setattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", False)
+    factory = Mock()
+    factory.return_value._build_from_session.return_value = {
+        "session_context_data": list(interface.rows),
+        "agent_code": "agent",
+        "switch_agent": False,
+    }
+    monkeypatch.setattr(agent, "AgentInstanceFactory", factory)
+    captured = []
+
+    def stream(self):
+        captured.append(convert_session_context(self.context))
+        yield 'data: {"event":"text","content":"ok"}\n\n'
+        yield 'data: {"event":"done","content":"ok"}\n\n'
+
+    monkeypatch.setattr(hermes_executor.HermesChatExecutor, "execute_stream", stream)
+    interface.create_chat_completion.side_effect = lambda **kw: hermes_executor.create_chat_completion(interface, **kw)
+    if entry == "worker":
+        assert executor.execute_run(run.request_id) == "succeeded"
+    else:
+        monkeypatch.setattr(resources, "aidev_interface", interface)
+        monkeypatch.setattr(resources, "get_request_username", lambda: ACTOR.username)
+        monkeypatch.setattr(metrics_reporter, "get_request_username", lambda: ACTOR.username)
+        monkeypatch.setattr(resources, "get_agent_code_by_scenario_route", lambda: settings.AIDEV_AGENT_APP_CODE)
+        monkeypatch.setattr(settings, "AIDEV_AGENT_LLM_DEFAULT_TEMPERATURE", 0, raising=False)
+        response = resources.CreateChatCompletionResource().perform_request(
+            {"session_code": CODE, "bk_biz_id": 7, "execute_kwargs": {"stream": True}}
+        )
+        assert b"RUN_FINISHED" in b"".join(response.streaming_content)
+    assert interface.rows[-1]["property"]["extra"]["evidence_scopes"] == [
+        {"tool_name": "search_logs", "tool_args": {"index_set_id": 3}}
+    ]
+    prompt, history, message = captured[0]
+    assert prompt is None and message == "next"
+    assert "result-3" in str(history) and "answer-3" in str(history)
+    assert all(secret not in str(history) for secret in ("unattributed", "hidden", "result-4", "answer-4"))
+
+
+@pytest.mark.parametrize("path", ["graph", "traces"])
+def test_mcp_inline_direct_answer_rechecks_the_selected_resource(monkeypatch, interface, path):
+    from ai_agent.tests.test_alert_log_query import _traces
+    from ai_agent.tests.test_inline_observability_tools import _trend_alert
+    from ai_whale.mcp import alert_evidence, identity
+
+    granted = {"state": "granted", "authorized": True, "authorization_source": "native", "matched_action_id": "read"}
+    monkeypatch.setattr(observability_tools, "session_permission_state", lambda *a, **kwargs: granted)
+    monkeypatch.setattr(settings, "USE_TZ", True)
+    monkeypatch.setattr(executor, "authorize_business_id", Mock())
+    monkeypatch.setattr(executor, "_get_aidev_interface", lambda: interface)
+    interface.create_chat_completion.side_effect = lambda **kw: hermes_executor.create_chat_completion(interface, **kw)
+    reads = {
+        "get_alert_info": _trend_alert() if path == "graph" else _alert(),
+        "get_alert_log_relations": [_index()],
+        "get_index_set_fields": _fields(),
+        "search_logs": {"list": [_row()], "total": 1, "done": True},
+    }
+    checked = []
+
+    def authorize(actor, biz, name, *, resource_context):
+        checked.append((name, resource_context))
+
+    monkeypatch.setattr(identity, "authorize_observability_tool", authorize)
+    monkeypatch.setattr(observability_tools, "dispatch_tool", lambda name, args: reads[name])
+    if path == "graph":
+        question = "查看告警 42 的指标趋势"
+        metric = {"data_source_label": "custom", "data_type_label": "time_series"}
+        strategy = {"items": [{"query_configs": [metric]}]}
+        alert = SimpleNamespace(id="42", event=SimpleNamespace(bk_biz_id=7), strategy=strategy)
+        log = {"data_source_label": "bk_log_search", "data_type_label": "time_series", "index_set_id": 8}
+
+        def graph(*, authorize_graph, **kwargs):
+            authorize_graph(alert, {"bk_biz_id": 7, "include_trace": False, "query_configs": [log]})
+            return {"series": [{"target": "series", "datapoints": [[9, 1700000040], [0, 1700000100]]}]}
+
+        monkeypatch.setattr(observability_tools, "_read_alert_graph", graph)
+        target = "search_logs", {"bk_biz_id": 7, "index_set_id": 8}
+    else:
+        question = "告警 42 的错误日志能和 Trace 对上吗？"
+        reader = Mock(return_value=(_traces(), {"app_name": "demo"}))
+        monkeypatch.setattr(alert_evidence, "_read_authorized_traces", reader)
+        target = "search_spans", {"bk_biz_id": 7, "app_name": "demo", "alert_id": "42"}
+    run, _ = WhaleSessionCoordinator.reserve_mcp_run(
+        tenant_id=ACTOR.tenant_id,
+        username=ACTOR.username,
+        bk_biz_id=7,
+        session_code=CODE,
+        idempotency_key="ask",
+        normalized_input={"message": question},
+    )
+    interface.rows.append(
+        {
+            "role": "user",
+            "content": question,
+            "property": {"turn_id": run.turn_id, "builtin_property": {"message_id": run.user_message_id}},
+        }
+    )
+    assert WhaleSessionCoordinator.mark_run_queued(run)
+    assert executor.execute_run(run.request_id) == "succeeded"
+    if path == "graph":
+        assert target in checked
+    else:
+        reader.assert_called_once_with(ACTOR, 7, "42")
+    checked.clear()
+    monkeypatch.setattr(sessions, "authorize_observability_tool", authorize)
+    result = sessions.get_whale_session(ACTOR, request_id=run.request_id, interface=interface)
+    assert not result["partial"] and result["answer_text"] and target in checked
+
+    def revoke(actor, biz, name, *, resource_context):
+        if (name, resource_context) == target:
+            raise PermissionDenied()
+
+    monkeypatch.setattr(sessions, "authorize_observability_tool", revoke)
+    denied = sessions.get_whale_session(ACTOR, request_id=run.request_id, interface=interface)
+    assert denied["partial"] and not denied["artifacts"] and result["answer_text"] not in str(denied)
+
+
+def _followup(interface, turn, answer, *, index=None, question="continue", context=None):
+    run = SimpleNamespace(session_code=CODE, bk_biz_id=7, turn_id=turn)
+    user = {"role": "user", "content": question, "property": {"turn_id": turn}}
+    if context:
+        user["property"]["extra"] = {"context": context}
+    interface.rows.append(user)
+    history, handle = agui_api.prepare_history(
+        interface,
+        CODE,
+        ACTOR.username,
+        bk_biz_id=7,
+        mark_final_answer=True,
+        history_filter=lambda session, rows: sessions.authorized_model_history(ACTOR, run, session, rows),
+    )
+    try:
+        if index:
+            history.evidence_store = generative_ui.TurnEvidenceStore(
+                session_code=CODE, username=ACTOR.username, bk_biz_id=7
+            )
+            args = {"index_set_id": index, "query_string": "private query"}
+            ref = history.evidence_store.record("search_logs", {}, arguments=args)
+            history.record({"type": "TOOL_CALL_START", "toolCallId": turn, "toolCallName": "execute_tool"})
+            history.record(
+                {
+                    "type": "TOOL_CALL_ARGS",
+                    "toolCallId": turn,
+                    "delta": json.dumps({"tool_name": "search_logs", "tool_args": args}),
+                }
+            )
+            history.record({"type": "TOOL_CALL_RESULT", "toolCallId": turn, "content": json.dumps({"result_ref": ref})})
+        history.record({"type": "TEXT_MESSAGE_START", "messageId": turn + "-answer"})
+        history.record({"type": "TEXT_MESSAGE_CONTENT", "delta": answer})
+        history.finish()
+        assert not history.failed
+        return history
+    finally:
+        handle.close()
+
+
+def test_followups_inherit_only_visible_tool_scopes_across_rounds(monkeypatch, interface):
+    revoked = set()
+
+    def authorize(actor, biz, name, *, resource_context):
+        if resource_context.get("index_set_id") in revoked:
+            raise PermissionDenied()
+
+    monkeypatch.setattr(sessions, "authorize_observability_tool", authorize)
+    _followup(interface, "first", "ordinary")
+    assert interface.rows[-1]["property"]["extra"]["evidence_scopes"] == []
+    _followup(interface, "source", "source result", index=3)
+    _followup(interface, "text", "derived result")
+    _followup(interface, "more", "combined result", index=4)
+    scopes = interface.rows[-1]["property"]["extra"]["evidence_scopes"]
+    assert [scope["tool_args"]["index_set_id"] for scope in scopes] == [3, 4]
+    assert "private query" not in str(scopes)
+    result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert not result["partial"] and [turn["answer_text"] for turn in result["turns"]] == [
+        "ordinary",
+        "source result",
+        "derived result",
+        "combined result",
+    ]
+    revoked.add(3)
+    result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface, limit=1)
+    assert result["partial"] and "combined result" not in str(result) and not result["tools"]
+    current = _followup(interface, "fresh", "clean")
+    assert [row["content"] for row in current.model_records] == ["continue", "ordinary", "continue"]
+    assert interface.rows[-1]["property"]["extra"]["evidence_scopes"] == []
+    result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert result["answer_text"] == "clean"
+    assert all(value not in str(result) for value in ("derived result", "source result", "combined result"))
+
+
+@pytest.mark.parametrize("scopes", [None, {}, [None], [{"tool_name": "search_logs", "tool_args": {}}]])
+def test_missing_or_invalid_scopes_hide_legacy_reply_from_both_consumers(interface, scopes):
+    extra = {} if scopes is None else {"evidence_scopes": scopes}
+    interface.rows.append(
+        {"role": "assistant", "content": "unverified", "property": {"turn_id": "old", "extra": extra}}
+    )
+    history = _followup(interface, "next", "visible")
+    assert [row["content"] for row in history.model_records] == ["continue"]
+    result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert result["partial"] and "unverified" not in str(result) and result["answer_text"] == "visible"
+
+
+@pytest.mark.parametrize("source", ["instances", "page"])
+def test_alert_source_revocation_hides_direct_answer_and_followup(monkeypatch, interface, source):
+    from ai_agent.tests.test_alert_instances import _service, _span
+
+    checks = []
+    allow_alert = True
+
+    def authorize(actor, biz, name, *, resource_context):
+        checks.append(name)
+        if name == "get_alert_info":
+            assert str(resource_context["id"]) == "42"
+            if not allow_alert:
+                raise PermissionDenied()
+
+    monkeypatch.setattr(sessions, "authorize_observability_tool", authorize)
+    if source == "instances":
+        monkeypatch.setattr(settings, "USE_TZ", True)
+        granted = {"state": "granted", "authorization_source": "native", "matched_action_id": "read"}
+        monkeypatch.setattr(observability_tools, "session_permission_state", lambda *a, **kwargs: granted)
+        reads = {"get_alert_info": _service(), "search_spans": {"data": [_span()], "total": 1}}
+        monkeypatch.setattr(observability_tools, "dispatch_tool", lambda name, values: reads[name])
+        _web_answer(interface, "告警 42 影响了哪些实例？")
+    else:
+        _followup(interface, "page", "page answer", context=[{"__key": "alert_id", "__value": "42"}])
+    answer = interface.rows[-1]["content"]
+    scopes = interface.rows[-1]["property"]["extra"]["evidence_scopes"]
+    assert {"tool_name": "get_alert_info", "tool_args": {"id": "42"}} in scopes
+    # Older direct answers can have only search_spans, with the alert in the question or page context.
+    scopes[:] = [scope for scope in scopes if scope.get("tool_name") != "get_alert_info"]
+    _followup(interface, "second", "derived")
+    assert {"tool_name": "get_alert_info", "tool_args": {"id": "42"}} in interface.rows[-1]["property"]["extra"][
+        "evidence_scopes"
+    ]
+    assert "get_alert_info" in checks
+    if source == "instances":
+        assert "search_spans" in checks
+    assert not sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)["partial"]
+    allow_alert = False
+    result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert result["partial"] and answer not in str(result) and "derived" not in str(result)
+    history = _followup(interface, "next", "ok")
+    assert history.model_records == [interface.rows[-2]]
+
+
+@pytest.mark.parametrize("source", ["alert_trace", "alert_log", "alert_graph_query"])
+def test_business_mcp_grant_never_replaces_instance_iam(monkeypatch, interface, source):
+    from iam import Action, Request, Resource, Subject
+
+    from ai_whale.mcp import alert_evidence, alert_graph
+    from fta_web.alert_v2 import resources
+    from kernel_api.unified_mcp import permissions
+
+    monitor = Mock()
+    monitor.make_request.side_effect = lambda action, resources: Request(
+        "bk_monitorv3", Subject("user", ACTOR.username), Action(action), resources, None
+    )
+    checks = []
+    denied = {"view_apm_application_v2", "search_log_v2"}
+
+    def allowed(query):
+        checks.append((query.action.id, query.resources[0].type, str(query.resources[0].id)))
+        return query.action.id not in denied
+
+    monitor.iam_client.is_allowed.side_effect = allowed
+    monkeypatch.setattr(permissions, "_monitor_permission", lambda user: monitor)
+    monkeypatch.setattr(permissions, "_log_iam", lambda user: monitor.iam_client)
+    monkeypatch.setattr(permissions, "_validate_business_scope", Mock())
+    monkeypatch.setattr(permissions, "_validate_alert_target", Mock())
+    monkeypatch.setattr(permissions, "_business_resource", lambda biz: Resource("bk_monitorv3", "space", str(biz), {}))
+    monkeypatch.setattr(
+        permissions,
+        "_apm_application_resource",
+        lambda biz, context: Resource("bk_monitorv3", "apm_application", "12", {"name": context["app_name"]}),
+    )
+    monkeypatch.setattr(
+        permissions,
+        "log_index_sets",
+        lambda user, biz: [
+            {"index_set_id": 3, "bk_biz_id": biz, "space_uid": "bkcc__7", "is_platform_index": False, "is_group": False}
+        ],
+    )
+    monkeypatch.setattr("bkm_space.utils.space_uid_to_bk_biz_id", lambda uid: 7)
+    alert = SimpleNamespace(id="42", event=SimpleNamespace(bk_biz_id=7), bk_tenant_id="system")
+    expected = ("search_log_v2", "indices", "3")
+    if source == "alert_trace":
+        expected = ("view_apm_application_v2", "apm_application", "12")
+        target = {"app_name": "demo"}
+        artifact = {"card_type": source, "query_context": target}
+        read = Mock()
+
+        def query(context):
+            def request(**kwargs):
+                context["authorize_traces"](alert, target)
+                read()
+                return {"list": []}
+
+            return SimpleNamespace(request=request)
+
+        monkeypatch.setattr(resources, "AlertTracesResource", query)
+        with pytest.raises(PermissionDenied):
+            alert_evidence._read_authorized_traces(ACTOR, 7, "42")
+        read.assert_not_called()
+        assert not sessions._artifact_access_checker(ACTOR, 7)(artifact)
+        scope = {"tool_name": "get_alert_traces", "tool_args": {**target, "alert_id": "42"}}
+    elif source == "alert_log":
+        artifact = {"card_type": source, "query_context": {"index_set_id": 3}}
+        assert not sessions._artifact_access_checker(ACTOR, 7)(artifact)
+        scope = {"tool_name": "search_logs", "tool_args": {"index_set_id": 3}}
+    else:
+        config = {"data_source_label": "bk_log_search", "data_type_label": "log", "index_set_id": 3}
+        alert.strategy = {"items": [{"query_configs": [config]}]}
+        params = {"query_configs": [config], "bk_biz_id": 7, "include_trace": False}
+        with pytest.raises(PermissionDenied):
+            alert_graph.authorize_graph_query(ACTOR, 7, "42", alert, params)
+        assert not sessions._history_tool_access_checker(ACTOR, 7)("alert_graph_query", {"id": "42"})
+        scope = {"tool_name": source, "tool_args": {"id": "42", "index_set_ids": [3]}}
+    assert expected in checks
+    interface.rows.append(
+        {
+            "role": "assistant",
+            "content": "restricted",
+            "property": {"turn_id": "old", "extra": {"evidence_scopes": [scope]}},
+        }
+    )
+    result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert result["partial"] and "restricted" not in str(result)
+    assert not any(action in {"using_log_mcp", "using_apm_mcp"} for action, _, _ in checks)
+    denied.clear()
+    assert sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)["answer_text"] == "restricted"

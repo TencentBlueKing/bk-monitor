@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from dataclasses import replace
 from urllib.parse import urlsplit
 
 from django.conf import settings
@@ -19,7 +20,7 @@ from jsonschema import Draft7Validator
 from rest_framework import serializers
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
-from kernel_api.unified_mcp.registry import ToolDefinition
+from kernel_api.unified_mcp.registry import NATIVE_PERMISSIONS, ToolDefinition
 
 logger = logging.getLogger(__name__)
 INTERNAL_FIELDS = {
@@ -576,24 +577,39 @@ def permission_state(tool: ToolDefinition, request, bk_biz_id=None, resource_con
 
 
 def session_permission_state(
-    tool: ToolDefinition, request, bk_biz_id, resource_context=None, include_apply_guide=False
+    tool: ToolDefinition, request, bk_biz_id, resource_context=None, include_apply_guide=False, *, native_only=False
 ):
     """Use the same tool policy with the authenticated Web session as the identity source."""
+    if native_only:
+        # Evidence reads require the underlying IAM action even when the standalone
+        # MCP route has not enabled native permission fallback for this tool.
+        tool = replace(tool, native_permission=NATIVE_PERMISSIONS[tool.name])
     return _audited_permission_state(
-        tool, request, bk_biz_id, resource_context, include_apply_guide, authenticated_session_user, allow_legacy=True
+        tool,
+        request,
+        bk_biz_id,
+        resource_context,
+        include_apply_guide,
+        authenticated_session_user,
+        allow_legacy=not native_only,
+        native_only=native_only,
     )
 
 
-def _audited_permission_state(tool, request, bk_biz_id, context, include_apply_guide, principal, *, allow_legacy=False):
+def _audited_permission_state(
+    tool, request, bk_biz_id, context, include_apply_guide, principal, *, allow_legacy=False, native_only=False
+):
     try:
         _audit(tool, request, "scope", "started", bk_biz_id=bk_biz_id)
-        return _permission_state(tool, request, bk_biz_id, context, include_apply_guide, principal, allow_legacy)
+        return _permission_state(
+            tool, request, bk_biz_id, context, include_apply_guide, principal, allow_legacy, native_only
+        )
     except Exception as exc:
         _audit(tool, request, "authorization", "aborted", bk_biz_id=bk_biz_id, error_type=type(exc).__name__)
         raise
 
 
-def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, principal, allow_legacy):
+def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, principal, allow_legacy, native_only):
     """先校验资源，再按 MCP 独立权限、SaaS 原生权限顺序严格判定。"""
     context = context or {}
     spec = tool.resolve_native_permission(context)
@@ -669,7 +685,11 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, pr
         action_id=legacy_query.action.id,
         resource=legacy_resource,
     )
-    legacy_allowed = _checked_permission(tool, request, "legacy", monitor.iam_client, legacy_query, bk_biz_id)
+    legacy_allowed = (
+        None
+        if native_only
+        else _checked_permission(tool, request, "legacy", monitor.iam_client, legacy_query, bk_biz_id)
+    )
     result["legacy_authorized"] = legacy_allowed
     result["legacy_permission"] = {
         "system_id": legacy_query.system,
@@ -697,9 +717,13 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, pr
             "matched_action_id": tool.iam_action,
         }
 
-    # 仅 MCP 明确拒绝才查 SaaS 原生权限；IAM／资源错误绝不能被当成 False。
+    # 证据复核直接检查原生权限，其他请求仅在 MCP 明确拒绝后回退。
     if spec["system_id"] == "bk_log_search":
         native_resource = _log_resource(spec, bk_biz_id, log_item)
+        if native_only and log_item is not None:
+            owner = _parse_strict_biz_id(native_resource.attribute["bk_biz_id"])
+            if owner != bk_biz_id:
+                _validate_business_scope(user, owner)
         native_query = Request(
             spec["system_id"], Subject("user", user.username), Action(spec["action_id"]), [native_resource], None
         )

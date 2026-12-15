@@ -5,7 +5,12 @@ import sys
 from pathlib import Path
 
 _BKMONITOR_DIR = Path(__file__).resolve().parents[2]
-for _extra in (str(_BKMONITOR_DIR / "packages"), str(_BKMONITOR_DIR), str(_BKMONITOR_DIR.parent)):
+for _extra in (
+    str(_BKMONITOR_DIR / "packages"),
+    str(_BKMONITOR_DIR),
+    str(_BKMONITOR_DIR.parent),
+    str(_BKMONITOR_DIR.parent / "bk-monitor-base" / "src"),
+):
     if _extra not in sys.path:
         sys.path.insert(0, _extra)
 
@@ -48,6 +53,28 @@ class OfflineMonitorWebAppConfig(AppConfig):
     name = "monitor_web"
     label = "monitor_web"
 
+    def ready(self):
+        from core.drf_resource.management.root import ResourceShortcut, resource
+
+        resource.iam = ResourceShortcut("monitor_web.iam")
+
+
+# Import the graph and Trace resources without production AppConfig.ready() side effects.
+class OfflineBaseAppConfig(AppConfig):
+    name = "bk_monitor_base"
+
+
+class OfflineMonitorAppConfig(AppConfig):
+    name = "monitor"
+
+
+class OfflineFtaAppConfig(AppConfig):
+    name = "fta_web"
+
+
+class OfflineEbpfAppConfig(AppConfig):
+    name = "apm_ebpf"
+
 
 INSTALLED_APPS = [
     "django.contrib.contenttypes",
@@ -58,6 +85,10 @@ INSTALLED_APPS = [
     "ai_whale.tests.offline_settings.OfflineApmAppConfig",
     "ai_whale.tests.offline_settings.OfflineApmWebAppConfig",
     "ai_whale.tests.offline_settings.OfflineMonitorWebAppConfig",
+    "ai_whale.tests.offline_settings.OfflineBaseAppConfig",
+    "ai_whale.tests.offline_settings.OfflineMonitorAppConfig",
+    "ai_whale.tests.offline_settings.OfflineFtaAppConfig",
+    "ai_whale.tests.offline_settings.OfflineEbpfAppConfig",
     "ai_whale",
 ]
 
@@ -69,6 +100,10 @@ DATABASES = {
 }
 
 CACHES = {
+    "space": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "ai-whale-offline-spaces",
+    },
     "default": {
         "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
         "LOCATION": "ai-whale-offline-tests",
@@ -94,6 +129,7 @@ LOGGING = {
     "root": {"handlers": ["null"], "level": "WARNING"},
 }
 
+MAX_AVAILABLE_DURATION_LIMIT = 180000
 ENABLE_MULTI_TENANT_MODE = False
 SKIP_IAM_PERMISSION_CHECK = True
 AI_AGENT_BACKEND = "hermes"

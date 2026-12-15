@@ -401,7 +401,9 @@ class InlineObservabilitySession:
         time_anchor: datetime | None = None,
         followup_context: dict | None = None,
         direct_alert_id: str = "",
+        alert_reader=None,
     ):
+        self._alert_reader = alert_reader
         self.user_ctx = user_ctx
         self.biz_id_int = _parse_strict_biz_id(bk_biz_id)
         self.biz_id = str(self.biz_id_int)
@@ -730,7 +732,7 @@ class InlineObservabilitySession:
             self._timing_directories[key] = deepcopy(data)
         return data
 
-    def execute_tool(self, args: dict[str, Any]) -> dict[str, Any]:
+    def execute_tool(self, args: dict[str, Any], *, graph_access_checker=None) -> dict[str, Any]:
         # 只有标准趋势追问的宿主能绑定原图。沿用指标范围查询的目录、参数、时间及权限检查，
         # 但以告警详情页的图表服务读取样本，避免 PromQL 计算时刻与原图桶起点错位。
         graph = args.get("tool_name") == "alert_graph_query"
@@ -877,7 +879,22 @@ class InlineObservabilitySession:
 
         # Strict user-level IAM authorization + isolated request execution
         with inprocess_request_scope(self.user_ctx, self.biz_id_int) as scoped_request:
-            state = session_permission_state(tool, scoped_request, self.biz_id_int, values, include_apply_guide=True)
+            strict = (self._alert_reader or self._direct_alert_id) and tool_name in {
+                "get_alert_info",
+                "search_spans",
+                "get_trace_detail",
+                "get_span_detail",
+                "search_logs",
+                "get_index_set_fields",
+            }
+            state = session_permission_state(
+                tool,
+                scoped_request,
+                self.biz_id_int,
+                values,
+                include_apply_guide=True,
+                **({"native_only": True} if strict else {}),
+            )
             if state["state"] != "granted":
                 action_id = state.get("action_id") or tool.iam_action
                 action_name = _action_display_name(action_id)
@@ -896,12 +913,30 @@ class InlineObservabilitySession:
             if tool_name == "get_trace_detail" and not args.get("row_keyword"):
                 # 仅本次进程内查询可在 MCP 超限时改为同一批 Span 的摘要，不能跳过本地行过滤。
                 scoped_request.inline_trace_summary = trace_detail_summary
-            if graph:
+            # Follow-ups may inherit the actual resource from a server-bound card.
+            resource_scope = {
+                key: values[key]
+                for key in ("index_set_id", "app_name", "service_name", "alert_id", "id", "dashboard_uid", "table_id")
+                if type(values.get(key)) in (int, str)
+            }
+            if self._alert_reader and (graph or tool_name == "get_alert_traces"):
+                if graph:
+                    tool_name = "alert_graph_query"
+                    data, resource_scope = self._alert_reader(
+                        tool_name,
+                        self._direct_alert_id,
+                        start_time=int(values["start_time"]),
+                        end_time=int(values["end_time"]),
+                    )
+                else:
+                    data, resource_scope = self._alert_reader(tool_name, values["alert_id"])
+            elif graph:
                 data = _read_alert_graph(
                     alert_id=self._direct_alert_id,
                     bk_biz_id=self.biz_id_int,
                     start_time=int(values["start_time"]),
                     end_time=int(values["end_time"]),
+                    **({"authorize_graph": graph_access_checker} if graph_access_checker else {}),
                 )
                 tool_name = "alert_graph_query"
             elif timing_only:
@@ -1003,6 +1038,7 @@ class InlineObservabilitySession:
                 "tool_name": tool_name,
             },
             **({"host_evidence": facts} if facts else {}),
+            **({"_resource_scope": resource_scope} if resource_scope else {}),
             **bounded,
         }
 
@@ -1029,11 +1065,17 @@ class InlineObservabilitySession:
                 raise
 
 
-def _read_alert_graph(*, alert_id, bk_biz_id, start_time, end_time):
+def _read_alert_graph(*, alert_id, bk_biz_id, start_time, end_time, authorize_graph=None):
     """不接收客户端查询配置。由告警服务从原策略重建，去掉对照曲线和无关的 Trace。"""
     from core.drf_resource import resource
 
-    result = resource.alert_v2.alert_graph_query.request(
+    if authorize_graph is not None:
+        from fta_web.alert_v2.resources import AlertGraphQueryResource
+
+        reader = AlertGraphQueryResource(context={"authorize_graph": authorize_graph})
+    else:
+        reader = resource.alert_v2.alert_graph_query
+    result = reader.request(
         id=alert_id, bk_biz_id=bk_biz_id, start_time=start_time, end_time=end_time, expression="a", include_trace=False
     )
     if not isinstance(result, dict) or not isinstance(result.get("series"), list):
@@ -1169,6 +1211,7 @@ def build_inline_observability_tools(
     direct_alert_id: str = "",
     captured_user: CapturedUserContext | None = None,
     deadline: float | None = None,
+    alert_reader=None,
 ) -> list[Any]:
     """Build the 5 in-process Unified MCP read-only HermesTool instances for the current user & biz."""
     from hermes_core import HermesTool
@@ -1188,6 +1231,7 @@ def build_inline_observability_tools(
             time_anchor=time_anchor,
             followup_context=followup_context,
             direct_alert_id=direct_alert_id,
+            alert_reader=alert_reader,
         )
     except InlineObservabilityError as error:
         logger.info("build_inline_observability_tools: invalid bk_biz_id (%s); skipping inline tools", error.code)
@@ -1238,6 +1282,7 @@ def build_inline_observability_tools(
                         if tool := (res.get("host_query") or {}).get("tool_name"):
                             span.set_attribute("bk.observability.query", tool)
 
+                resource_scope = res.pop("_resource_scope", None)
                 ref_id = ""
                 if evidence_store is not None and not is_error and name == "execute_tool":
                     underlying_name = str(arguments.get("tool_name") or name)
@@ -1250,6 +1295,7 @@ def build_inline_observability_tools(
                         if isinstance(arguments.get("tool_args"), dict)
                         else arguments,
                         time_window=(res.get("host_query") or {}).get("time_window"),
+                        resource_scope=resource_scope,
                         is_error=False,
                     )
                     # 直接查询只消费本轮证据，跳过给模型用的深拷贝、序列化和长序列摘要。

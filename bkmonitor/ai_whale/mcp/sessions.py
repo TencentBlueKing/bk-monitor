@@ -7,13 +7,17 @@ from contextlib import contextmanager
 from typing import Any
 
 from django.conf import settings
+from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 
+from ai_agent.services.agui import ChatRun
+from ai_agent.services.tool_presentation import GENERATIVE_UI_TOOL_NAMES
 from ai_whale.mcp.contracts import (
     SCHEMA_VERSION,
     SESSION_CODE_RE,
     parse_monitor_session_biz_id,
     sanitize_untrusted_text,
+    compute_input_digest,
     build_monitor_session_code,
     build_web_url,
     default_session_name,
@@ -26,7 +30,15 @@ from ai_whale.mcp.coordination import (
     WhaleUnavailable,
     WhaleSessionCoordinator,
 )
-from ai_whale.mcp.executor import _get_aidev_interface, reconcile_run, require_hermes_agui, submit_run_in_background
+from ai_whale.mcp.executor import (
+    _get_aidev_interface,
+    _RunHeartbeat,
+    acquire_execution_slot,
+    reconcile_run,
+    require_hermes_agui,
+    submit_run_in_background,
+    user_write_confirmed,
+)
 from ai_whale.mcp.identity import (
     WhaleActor,
     authorize_business_id,
@@ -39,6 +51,7 @@ from ai_whale.mcp.settings import current_environment_summary, parse_strict_biz_
 
 MAX_WAIT_SECONDS = 20
 _WAIT_POLL_INTERVAL = 0.5
+_USER_WRITE_TIMEOUT = 15
 
 
 @contextmanager
@@ -52,7 +65,7 @@ def _aidev_errors():
 
 
 def _ensure_ready_history(interface, run: WhaleRunState) -> None:
-    """A Web user message can precede acquisition of its ChatRun lock."""
+    """Reject incomplete Web turns left by a disconnected client or an expired reservation."""
     records = list(interface.iter_chat_session_contents(run.session_code, username=run.username))
     last_user = next((idx for idx in reversed(range(len(records))) if records[idx].get("role") == "user"), None)
     if last_user is None:
@@ -64,6 +77,13 @@ def _ensure_ready_history(interface, run: WhaleRunState) -> None:
     tail = next(
         (row for row in reversed(records[last_user + 1 :]) if row.get("role") in {"assistant", "ai", "tool"}), None
     )
+    if tail and tail["role"] != "tool" and tail.get("status") == "error" and turn:
+        # The new MCP reservation already owns the shared ChatRun key during initialization.
+        if (tail.get("property") or {}).get("turn_id") == turn and (
+            not ChatRun.is_active(run.session_code, run.username)
+            or WhaleSessionCoordinator.is_initializing_lease_valid(run.request_id, run.lease_token, run.generation)
+        ):
+            return
     if tail and tail["role"] != "tool" and tail.get("status") in {"complete", "completed"}:
         prop = tail.get("property") or {}
         if (
@@ -86,8 +106,8 @@ def _ensure_ready_history(interface, run: WhaleRunState) -> None:
     raise SessionWebRequired()
 
 
-def _create_or_confirm_user_message(interface, *, run: WhaleRunState, message: str) -> None:
-    """A timed-out POST may already be committed. Read back the exact turn instead of posting twice."""
+def _create_or_confirm_user_message(interface, *, run: WhaleRunState, message: str) -> bool:
+    """A timed-out POST may already be committed. Never POST the turn twice."""
     try:
         interface.create_chat_session_content(
             params={
@@ -98,21 +118,15 @@ def _create_or_confirm_user_message(interface, *, run: WhaleRunState, message: s
                 "property": {"turn_id": run.turn_id, "builtin_property": {"message_id": run.user_message_id}},
             },
             username=run.username,
+            timeout=_USER_WRITE_TIMEOUT,
         )
-    except APIException:
-        raise
-    except Exception:
+    except OSError:
         pass
-    for row in interface.iter_chat_session_contents(run.session_code, username=run.username):
-        prop = row.get("property") or {}
-        if (
-            row.get("role") == "user"
-            and row.get("content") == message
-            and prop.get("turn_id") == run.turn_id
-            and (prop.get("builtin_property") or {}).get("message_id") == run.user_message_id
-        ):
-            return
-    raise WhaleUnavailable("未能确认提问已写入会话历史，请稍后核对会话。")
+    digest = compute_input_digest({"message": message})
+    if user_write_confirmed(interface, run, digest):
+        return True
+    WhaleSessionCoordinator.defer_user_write(run, digest)
+    return False
 
 
 _CARD_TYPE_TOOL_MAP: dict[str, str] = {
@@ -120,6 +134,11 @@ _CARD_TYPE_TOOL_MAP: dict[str, str] = {
     "alert_detail": "get_alert_info",
     "alert_list": "list_alerts",
     "alert_diagnosis": "get_alert_info",
+    "alert_conclusion": "get_alert_info",
+    "alert_dimension": "get_alert_info",
+    "alert_trace": "get_alert_traces",
+    "alert_log": "get_alert_log_relations",
+    "alert_event": "get_alert_events",
     "report": "get_alert_info",
     "diagnosis": "get_alert_info",
     "metric_series": "execute_range_query",
@@ -134,21 +153,71 @@ _CARD_TYPE_TOOL_MAP: dict[str, str] = {
 }
 
 
-def _artifact_access_checker(actor: WhaleActor, bk_biz_id: int):
-    """Fail-closed re-authorization for EVERY historical Generative UI artifact (alert + non-alert)."""
-    tool_decision_cache: dict[str, bool] = {}
+def _history_tool_access_checker(actor: WhaleActor, bk_biz_id: int):
+    """Cache only identical tool/resource decisions within this read of the transcript."""
+    decisions = {}
 
-    def _check_tool(tool_name: str, resource_context: dict[str, Any] | None = None) -> bool:
-        cache_key = f"{tool_name}:{sorted((resource_context or {}).items())}"
-        if cache_key in tool_decision_cache:
-            return tool_decision_cache[cache_key]
-        try:
-            authorize_observability_tool(actor, bk_biz_id, tool_name, resource_context=resource_context)
-            tool_decision_cache[cache_key] = True
-            return True
-        except Exception:
-            tool_decision_cache[cache_key] = False
+    def _check_tool(tool_name: str, args: dict[str, Any] | None) -> bool:
+        if not isinstance(tool_name, str) or not tool_name or not isinstance(args, dict):
             return False
+        if "bk_biz_id" in args and parse_strict_biz_id(args["bk_biz_id"]) != bk_biz_id:
+            return False
+        context = {"bk_biz_id": bk_biz_id}
+        for key in (
+            "index_set_id",
+            "app_name",
+            "service_name",
+            "source_tool",
+            "id",
+            "alert_id",
+            "uid",
+            "dashboard_uid",
+            "table_id",
+        ):
+            if key in args:
+                if type(args[key]) not in (str, int):
+                    return False
+                context[key] = args[key]
+        if tool_name in {"search_logs", "get_index_set_fields"}:
+            index = context.get("index_set_id")
+            if type(index) is not int or index <= 0:
+                return False
+        if tool_name in {"get_alert_traces", "search_spans", "get_trace_detail"}:
+            app = context.get("app_name")
+            if not isinstance(app, str) or not app.strip() or app != app.strip():
+                return False
+        if tool_name != "get_alert_info" and "alert_id" in context:
+            if not context["alert_id"] or not _check_tool("get_alert_info", {"id": str(context["alert_id"])}):
+                return False
+        if tool_name == "get_alert_traces" and not _check_tool("search_spans", context):
+            return False
+        if tool_name == "alert_graph_query":
+            if not context.get("id") or not _check_tool("get_alert_info", context):
+                return False
+            indices = args.get("index_set_ids")
+            if not isinstance(indices, list) or not all(
+                _check_tool("search_logs", {"index_set_id": index}) for index in indices
+            ):
+                return False
+            tool_name = "execute_range_query"
+        cache_key = (tool_name, tuple(context.items()))
+        if cache_key in decisions:
+            return decisions[cache_key]
+        try:
+            # The unified registry rejects unknown tools before checking resource permissions.
+            authorize_observability_tool(actor, bk_biz_id, tool_name, resource_context=context)
+        except Exception:
+            decisions[cache_key] = False
+        else:
+            decisions[cache_key] = True
+        return decisions[cache_key]
+
+    return _check_tool
+
+
+def _artifact_access_checker(actor: WhaleActor, bk_biz_id: int, *, check_tool=None):
+    """Verify both the source alert and the card's underlying resource."""
+    check_tool = check_tool or _history_tool_access_checker(actor, bk_biz_id)
 
     def _check(artifact: dict[str, Any]) -> bool:
         source_alert_id = str(artifact.get("source_alert_id") or "").strip()
@@ -169,7 +238,7 @@ def _artifact_access_checker(actor: WhaleActor, bk_biz_id: int):
             ev = getattr(doc, "event", None)
             if parse_strict_biz_id(getattr(ev, "bk_biz_id", None)) != bk_biz_id:
                 return False
-            if not _check_tool("get_alert_info", {"bk_biz_id": bk_biz_id, "id": source_alert_id}):
+            if not check_tool("get_alert_info", {"id": source_alert_id}):
                 return False
 
         card_type = str(artifact.get("card_type") or "").strip().lower()
@@ -178,10 +247,134 @@ def _artifact_access_checker(actor: WhaleActor, bk_biz_id: int):
             # Unknown card type fails closed unless explicitly mapped.
             return False
         if required_tool:
-            return _check_tool(required_tool, {"bk_biz_id": bk_biz_id})
+            context = artifact.get("query_context") or {}
+            if not isinstance(context, dict):
+                return False
+            if source_alert_id:
+                key = "id" if required_tool == "get_alert_info" else "alert_id"
+                context = {**context, key: source_alert_id}
+            if card_type == "alert_log" and not check_tool("search_logs", context):
+                return False
+            return check_tool(required_tool, context)
         return True
 
     return _check
+
+
+def _matches_publication(name, args, artifacts):
+    for artifact in artifacts:
+        kind = artifact["card_type"]
+        if args.get("alert_id") and str(args["alert_id"]) != artifact.get("source_alert_id"):
+            continue
+        if name == "publish_alert_diagnosis":
+            if artifact.get("source_alert_id") and (kind.startswith("alert_") or kind in {"report", "diagnosis"}):
+                return True
+        elif name == "publish_component":
+            if args.get("component") in (artifact.get("component"), kind):
+                return True
+        elif name == f"publish_{kind}_card":
+            return True
+    return False
+
+
+def _turn_access_checker(actor: WhaleActor, bk_biz_id: int):
+    check_tool = _history_tool_access_checker(actor, bk_biz_id)
+    check_artifact = _artifact_access_checker(actor, bk_biz_id, check_tool=check_tool)
+
+    def _check(turn_tools, raw_artifacts):
+        has_query = False
+        for name, args in turn_tools:
+            if name in GENERATIVE_UI_TOOL_NAMES or name == "publish_component":
+                if not isinstance(args, dict):
+                    return False
+                if _matches_publication(name, args, raw_artifacts):
+                    continue
+                if name == "publish_alert_diagnosis" and not raw_artifacts and args.get("alert_id"):
+                    if not check_tool("get_alert_info", {"alert_id": args["alert_id"]}):
+                        return False
+                    has_query = True
+                    continue
+                return False
+            if name in {"lookup_tool", "lookup_tool_schema", "lookup_component", "lookup_metadata"}:
+                continue
+            # AG-UI also persists the inline dispatcher with the actual tool nested in its arguments.
+            if name == "execute_tool" and isinstance(args, dict):
+                name, args = args.get("tool_name"), args.get("tool_args")
+            if not check_tool(name, args):
+                return False
+            has_query = True
+        if turn_tools and not has_query and not raw_artifacts:
+            return False
+        return all(check_artifact(artifact) for artifact in raw_artifacts)
+
+    return _check
+
+
+def _authorized_records(actor, session_code, biz, records):
+    """Use the same per-turn checks for short follow-ups and the complete Hermes context."""
+    accepted = []
+    project_session_turns(
+        records,
+        tenant_id=actor.tenant_id,
+        username=actor.username,
+        session_code=session_code,
+        bk_biz_id=biz,
+        limit=len(records),
+        turn_access_checker=_turn_access_checker(actor, biz),
+        authorized_records=accepted,
+    )
+    return accepted
+
+
+def authorized_model_history(actor, run, session, records):
+    _verify_session_scope(session, actor, run.session_code, run.bk_biz_id)
+    if (
+        not records
+        or records[-1].get("role") != "user"
+        or (records[-1].get("property") or {}).get("turn_id") != run.turn_id
+    ):
+        raise SessionWebRequired()
+    accepted = _authorized_records(actor, run.session_code, run.bk_biz_id, records)
+    if not accepted or accepted[-1] is not records[-1]:
+        raise SessionWebRequired()
+    return accepted
+
+
+def web_history_access(session_code, username, bk_biz_id):
+    """Capture identity on the request thread, before the Web stream starts."""
+    from functools import partial
+
+    from ai_agent.services.observability_tools import capture_user_context
+    from ai_whale.mcp.alert_evidence import read_inline_alert
+
+    captured = capture_user_context()
+    embedded = parse_monitor_session_biz_id(session_code)
+    biz = parse_strict_biz_id(bk_biz_id) if bk_biz_id is not None else embedded
+    if embedded is not None and embedded != biz:
+        raise ValueError("会话业务与指定业务不一致")
+    actor = None
+    if captured and captured.username == username and biz is not None:
+        actor = WhaleActor(username, captured.tenant_id, captured.user)
+
+    def filter_records(session, records):
+        if not actor or (embedded is None and (session.get("data") or {}).get("bk_biz_id") is None):
+            # Never use unverified history as context for a new, attested answer.
+            return records[-1:] if records and records[-1].get("role") == "user" else []
+        _verify_session_scope(session, actor, session_code, biz)
+        accepted = _authorized_records(actor, session_code, biz, records)
+        current = next((row for row in reversed(records) if row.get("role") == "user"), None)
+        if current is None or not any(row is current for row in accepted):
+            raise ValueError("当前会话轮次不可用")
+        return accepted
+
+    return filter_records, partial(read_inline_alert, actor, biz) if actor else None
+
+
+def _tenant_matches(data, actor):
+    values = [data.get(key) for key in ("bk_tenant_id", "tenant_id") if data.get(key) not in (None, "")]
+    return (bool(values) or not getattr(settings, "ENABLE_MULTI_TENANT_MODE", False)) and all(
+        value == actor.tenant_id for value in values
+    )
 
 
 def _iter_sessions(interface, actor):
@@ -208,7 +401,7 @@ def _iter_sessions(interface, actor):
                 row.get(key) not in (None, "", actor.username) for key in ("username", "created_by", "bk_username")
             ):
                 continue
-            if row.get("bk_tenant_id") not in (None, "", actor.tenant_id):
+            if not _tenant_matches(row, actor):
                 continue
             if row.get("bk_biz_id") is not None and parse_strict_biz_id(
                 row["bk_biz_id"]
@@ -228,11 +421,21 @@ def _iter_sessions(interface, actor):
     raise WhaleUnavailable("会话分页未完整返回，请稍后重试。")
 
 
-def _session_state(actor, code, biz, interface):
+def _session_state(actor, code, biz, interface, *, records=None):
     run, busy = WhaleSessionCoordinator.session_state(actor.tenant_id, actor.username, code)
     if run and run.bk_biz_id != biz:
         raise PermissionDenied("会话业务与指定业务不一致")
-    if run and (run.expired() or not busy):
+    if not run and busy:
+
+        def read_records():
+            if records is not None:
+                return records
+            return (interface or _get_aidev_interface()).iter_chat_session_contents(code, username=actor.username)
+
+        with _aidev_errors():
+            ChatRun.reconcile_web(code, actor.username, read_records)
+        busy = ChatRun.is_active(code, actor.username)
+    if run and (run.pending_user_digest or run.expired() or not busy):
         reconcile_run(run.request_id, interface=interface)
         run, busy = WhaleSessionCoordinator.session_state(actor.tenant_id, actor.username, code)
     return run, busy
@@ -329,11 +532,17 @@ def _owned_run(actor, request_id, session_code=""):
 
 def _owned_session(interface, actor, code, biz, *, access_only=False):
     response = interface.retrieve_owned_chat_session(code, username=actor.username, access_only=access_only)
+    return _verify_session_scope(response, actor, code, biz)
+
+
+def _verify_session_scope(response, actor, code, biz):
     data = response.get("data") if isinstance(response, dict) and response.get("result") is not False else None
     if not isinstance(data, dict) or data.get("session_code") not in (None, "", code):
         raise NotFound("会话不存在或无权访问")
-    if data.get("bk_tenant_id") not in (None, "", actor.tenant_id):
+    if not _tenant_matches(data, actor):
         raise PermissionDenied("会话租户与当前租户不一致")
+    if parse_monitor_session_biz_id(code) is None and data.get("bk_biz_id") is None:
+        raise PermissionDenied("旧会话缺少可核实的业务归属")
     if data.get("bk_biz_id") is not None and parse_strict_biz_id(data["bk_biz_id"]) != biz:
         raise PermissionDenied("会话业务与指定业务不一致")
     return data
@@ -341,6 +550,23 @@ def _owned_session(interface, actor, code, biz, *, access_only=False):
 
 def _run_result(run):
     return build_run_result(run=run, session_code=run.session_code, bk_biz_id=run.bk_biz_id)
+
+
+def _has_committed_answer(run, records, turns):
+    if not turns or turns[-1]["turn_id"] != run.turn_id or not turns[-1]["answer_text"]:
+        return False
+    for row in reversed(records):
+        prop = row.get("property") or {}
+        if prop.get("turn_id") != run.turn_id or row.get("role") not in {"assistant", "ai", "tool"}:
+            continue
+        builtin = prop.get("builtin_property") or {}
+        msg_id = builtin.get("message_id") or row.get("message_id")
+        return (
+            row.get("role") != "tool"
+            and not (builtin.get("tool_calls") or row.get("tool_calls"))
+            and (not run.assistant_message_id or msg_id == run.assistant_message_id)
+        )
+    return False
 
 
 def get_whale_session(
@@ -365,29 +591,58 @@ def get_whale_session(
     else:
         session_code, biz = _session_target(session_code, web_url, bk_biz_id)
     authorize_business_id(actor, biz)
+    if run and run.error_code == "capacity_full":
+        # The reservation failed before AIDEV could create the session or persist a message.
+        return _run_result(run)
     if run and run.active:
         reconcile_run(run.request_id, interface=interface)
         run = _owned_run(actor, request_id)
-        if run.active:
-            return _run_result(run)
+    if run and (run.active or run.status == run.STATUS_TIMED_OUT):
+        return _run_result(run)
 
     active, busy = None, False
     with _aidev_errors():
         aidev = interface or _get_aidev_interface()
         data = _owned_session(aidev, actor, session_code, biz)
-        if not run:
-            active, busy = _session_state(actor, session_code, biz, aidev)
-        records = list(aidev.iter_chat_session_contents(session_code, username=actor.username))
-    turns, warnings = project_session_turns(
-        records,
-        tenant_id=actor.tenant_id,
-        username=actor.username,
-        session_code=session_code,
-        bk_biz_id=biz,
-        turn_id_filter=run.turn_id if run else "",
-        limit=limit,
-        artifact_access_checker=_artifact_access_checker(actor, biz),
-    )
+    before = None
+    if run is None:
+        before, _ = WhaleSessionCoordinator.session_state(actor.tenant_id, actor.username, session_code)
+
+    def read_history():
+        with _aidev_errors():
+            records = list(aidev.iter_chat_session_contents(session_code, username=actor.username))
+        turns, warnings = project_session_turns(
+            records,
+            tenant_id=actor.tenant_id,
+            username=actor.username,
+            session_code=session_code,
+            bk_biz_id=biz,
+            turn_id_filter=run.turn_id if request_id else "",
+            limit=limit,
+            turn_access_checker=_turn_access_checker(actor, biz),
+        )
+        return records, turns, warnings
+
+    records, turns, warnings = read_history()
+    if run is None:
+        # The user write and queue transition can both have happened during history pagination.
+        active, busy = _session_state(actor, session_code, biz, aidev, records=records)
+    if run is None and (turns or before) and not (active or busy):
+        latest_id = turns[-1]["turn_id"] if turns else before.request_id
+        if before and not any(turn["turn_id"] == before.turn_id for turn in turns):
+            latest_id = before.request_id
+        latest = WhaleSessionCoordinator.get_run(latest_id)
+        if (
+            latest
+            and not latest.active
+            and (latest.tenant_id, latest.username, latest.session_code, latest.bk_biz_id)
+            == (actor.tenant_id, actor.username, session_code, biz)
+        ):
+            run = latest
+    if run and run.status == run.STATUS_SUCCEEDED and not _has_committed_answer(run, records, turns):
+        records, turns, warnings = read_history()
+        if not _has_committed_answer(run, records, turns):
+            raise WhaleUnavailable("最新回复尚未同步，请稍后重试。")
     result = build_run_result(
         run=run,
         session_code=session_code,
@@ -415,7 +670,7 @@ def _initialize_run(actor, run, interface, new_session, title, message):
 
     if not valid():
         return False
-    with _aidev_errors():
+    with _aidev_errors(), _RunHeartbeat(run):
         aidev = interface or _get_aidev_interface()
         if new_session:
             response = aidev.create_chat_session(
@@ -432,31 +687,56 @@ def _initialize_run(actor, run, interface, new_session, title, message):
             data = response.get("data")
             if isinstance(data, dict) and data.get("session_code") not in (None, "", run.session_code):
                 raise WhaleUnavailable("会话标识与创建请求不一致。")
+            if getattr(settings, "ENABLE_MULTI_TENANT_MODE", False):
+                _owned_session(aidev, actor, run.session_code, run.bk_biz_id)
         else:
             _owned_session(aidev, actor, run.session_code, run.bk_biz_id, access_only=True)
             _ensure_ready_history(aidev, run)
-        if not valid():
+        if not valid() or not WhaleSessionCoordinator.refresh_run_heartbeat(
+            run.request_id, run.lease_token, run.generation
+        ):
             return False
-        _create_or_confirm_user_message(aidev, run=run, message=message)
+        if (run.deadline_at - timezone.now()).total_seconds() <= _USER_WRITE_TIMEOUT:
+            raise WhaleUnavailable("提问写入超时，请稍后重试。")
+        if not _create_or_confirm_user_message(aidev, run=run, message=message):
+            return None
     return WhaleSessionCoordinator.mark_run_queued(run)
 
 
 def _submit(actor, run, interface, new_session, title, message, submit_fn):
     fence = {"request_id": run.request_id, "lease_token": run.lease_token, "generation": run.generation}
     try:
-        queued = _initialize_run(actor, run, interface, new_session, title, message)
-    except Exception as exc:
-        status = run.STATUS_NEEDS_WEB if isinstance(exc, SessionWebRequired) else run.STATUS_FAILED
-        WhaleSessionCoordinator.finish_run(**fence, status=status, error_code=type(exc).__name__)
+        release = acquire_execution_slot()
+    except BaseException as exc:
+        error = "capacity_full" if isinstance(exc, WhaleUnavailable) else "submit_failed"
+        WhaleSessionCoordinator.finish_run(**fence, status=run.STATUS_FAILED, error_code=error)
         raise
-    if not queued:
-        WhaleSessionCoordinator.finish_run(**fence, status=run.STATUS_CANCELLED)
-        return None
     try:
-        return submit_fn(run.request_id)
-    except Exception as exc:
-        WhaleSessionCoordinator.finish_run(**fence, status=run.STATUS_FAILED, error_code="submit_failed")
-        raise WhaleUnavailable("提交小鲸任务失败，请稍后重新提问。") from exc
+        try:
+            queued = _initialize_run(actor, run, interface, new_session, title, message)
+        except BaseException as exc:
+            status = run.STATUS_NEEDS_WEB if isinstance(exc, SessionWebRequired) else run.STATUS_FAILED
+            WhaleSessionCoordinator.finish_run(**fence, status=status, error_code=type(exc).__name__)
+            raise
+        if queued is None:
+            return None
+        if not queued:
+            WhaleSessionCoordinator.finish_run(**fence, status=run.STATUS_CANCELLED)
+            return None
+        try:
+            if submit_fn is not None and submit_fn is not submit_run_in_background:
+                return submit_fn(run.request_id)
+            done = submit_run_in_background(run.request_id, release=release)
+            release = None
+            return done
+        except BaseException as exc:
+            WhaleSessionCoordinator.finish_run(**fence, status=run.STATUS_FAILED, error_code="submit_failed")
+            if not isinstance(exc, Exception):
+                raise
+            raise WhaleUnavailable("提交小鲸任务失败，请稍后重新提问。") from exc
+    finally:
+        if release is not None:
+            release()
 
 
 def ask_whale(
@@ -512,7 +792,7 @@ def ask_whale(
     )
     done = None
     if created:
-        done = _submit(actor, run, interface, new_session, title, message, submit_fn or submit_run_in_background)
+        done = _submit(actor, run, interface, new_session, title, message, submit_fn)
     elif run.active:
         reconcile_run(run.request_id, interface=interface)
 
@@ -531,8 +811,6 @@ def ask_whale(
 def cancel_whale_run(actor: WhaleActor, *, request_id: str, session_code: str = "", interface=None) -> dict[str, Any]:
     run = _owned_run(actor, request_id, session_code)
     authorize_business_id(actor, run.bk_biz_id)
-    if run.active:
-        reconcile_run(run.request_id, interface=interface)
     result = WhaleSessionCoordinator.cancel_run_by_id(
         tenant_id=actor.tenant_id, username=actor.username, request_id=run.request_id, session_code=session_code
     )

@@ -954,49 +954,44 @@ class AuthenticationMiddleware(MiddlewareMixin):
         requests to `/api/v4/ai_whale_mcp/*` can never downgrade to app-level or admin credentials.
         """
         from ai_whale.mcp.contracts import AI_WHALE_MCP_PATH_PREFIX, AI_WHALE_MCP_SERVER_SUFFIX, WHALE_MCP_TOOLS
+        from ai_whale.mcp.errors import whale_error
         from constants.mcp import extract_mcp_server_suffix
         from kernel_api.middlewares.mcp_rate_limit import check_ai_whale_mcp_rate_limit
 
         raw_tail = backend_path[len(AI_WHALE_MCP_PATH_PREFIX) :]
         tool_name = raw_tail[:-1] if raw_tail.endswith("/") else raw_tail
         if not tool_name or "/" in tool_name or "." in tool_name or tool_name not in WHALE_MCP_TOOLS:
-            return HttpResponseForbidden("Invalid AI Whale MCP route")
+            return whale_error(request, 403, "PermissionDenied", "Invalid AI Whale MCP route")
 
         if request.method != "POST":
-            return JsonResponse({"result": False, "code": 405, "message": "Method Not Allowed"}, status=405)
+            return whale_error(request, 405, "MethodNotAllowed", "Method Not Allowed")
 
         if "HTTP_X_ASYNC_TASK" in request.META:
-            return HttpResponseForbidden("Async task header is not permitted for AI Whale MCP")
+            return whale_error(request, 403, "PermissionDenied", "Async task header is not permitted for AI Whale MCP")
 
         if request.GET or request.META.get("QUERY_STRING"):
-            return JsonResponse(
-                {"result": False, "code": 400, "message": "Query parameters are not allowed; send a JSON body"},
-                status=400,
-            )
+            return whale_error(request, 400, "ValidationError", "Query parameters are not allowed; send a JSON body")
 
         content_type = (request.content_type or "").split(";", 1)[0].strip().lower()
         if content_type != "application/json":
-            return JsonResponse(
-                {"result": False, "code": 415, "message": "Content-Type must be application/json"},
-                status=415,
-            )
+            return whale_error(request, 415, "UnsupportedMediaType", "Content-Type must be application/json")
 
         if not self.use_apigw_auth(request):
             log_mcp_event("gateway_auth_denied", request, level=logging.WARNING, reason="missing_apigw_jwt")
-            return HttpResponseForbidden("AI Whale MCP requires an authenticated gateway user")
+            return whale_error(request, 403, "PermissionDenied", "AI Whale MCP requires an authenticated gateway user")
 
         request.jwt = BkJWTClient(request, self.get_apigw_public_keys())
         jwt_ok, _ = request.jwt.validate()
         if not jwt_ok:
             log_mcp_event("gateway_auth_denied", request, level=logging.WARNING, reason="invalid_jwt")
-            return HttpResponseForbidden("Invalid gateway JWT")
+            return whale_error(request, 403, "PermissionDenied", "Invalid gateway JWT")
 
         jwt_user = request.jwt.user if isinstance(getattr(request.jwt, "user", None), dict) else {}
         jwt_app = request.jwt.app if isinstance(getattr(request.jwt, "app", None), dict) else {}
         username = jwt_user.get("username")
         if jwt_user.get("verified") is not True or not isinstance(username, str) or not username.strip():
             log_mcp_event("gateway_auth_denied", request, level=logging.WARNING, reason="unverified_user")
-            return HttpResponseForbidden("AI Whale MCP requires a verified gateway user")
+            return whale_error(request, 403, "PermissionDenied", "AI Whale MCP requires a verified gateway user")
 
         username = username.strip()
         mcp_server_name = request.META.get("HTTP_X_BKAPI_MCP_SERVER_NAME", "")
@@ -1008,31 +1003,36 @@ class AuthenticationMiddleware(MiddlewareMixin):
                 reason="unexpected_mcp_server",
                 mcp_server=mcp_server_name,
             )
-            return HttpResponseForbidden("Unexpected MCP server for AI Whale endpoint")
+            return whale_error(request, 403, "PermissionDenied", "Unexpected MCP server for AI Whale endpoint")
 
+        bk_tenant_id = DEFAULT_TENANT_ID
         if settings.ENABLE_MULTI_TENANT_MODE:
-            bk_tenant_id = str(request.META.get("HTTP_X_BK_TENANT_ID") or "").strip()
-            if not bk_tenant_id:
-                log_mcp_event("gateway_auth_denied", request, level=logging.WARNING, reason="missing_tenant")
-                return HttpResponseForbidden("lack of tenant_id")
-        else:
-            bk_tenant_id = DEFAULT_TENANT_ID
-
-        if settings.ENABLE_MULTI_TENANT_MODE and any(
-            jwt_user.get(key) not in (None, "", bk_tenant_id) for key in ("tenant_id", "bk_tenant_id")
-        ):
-            log_mcp_event("gateway_auth_denied", request, level=logging.WARNING, reason="tenant_mismatch")
-            return HttpResponseForbidden("Gateway user tenant does not match request tenant")
+            # Never call the auto-provisioning backend with an unsigned tenant supplied by the caller.
+            header = str(request.META.get("HTTP_X_BK_TENANT_ID") or "").strip()
+            claims = [jwt_user.get(key) for key in ("tenant_id", "bk_tenant_id") if jwt_user.get(key) not in (None, "")]
+            if not header or any(not isinstance(value, str) or value != header for value in claims):
+                return whale_error(request, 403, "PermissionDenied", "Missing or inconsistent tenant")
+            if claims:
+                bk_tenant_id = claims[0]
+            else:
+                try:
+                    bk_tenant_id = User.objects.filter(username=username).values_list("tenant_id", flat=True).first()
+                except Exception:
+                    return whale_error(request, 503, "AuthenticationUnavailable", "Unable to verify tenant")
+                if not bk_tenant_id or bk_tenant_id != header:
+                    return whale_error(request, 403, "PermissionDenied", "Unverified gateway tenant")
         user = auth.authenticate(username=username, bk_tenant_id=bk_tenant_id)
         if (
             not user
             or getattr(user, "is_authenticated", False) is not True
             or getattr(user, "username", None) != username
         ):
-            return HttpResponseForbidden("Failed to authenticate gateway user")
+            return whale_error(request, 403, "PermissionDenied", "Failed to authenticate gateway user")
         if settings.ENABLE_MULTI_TENANT_MODE and getattr(user, "tenant_id", None) != bk_tenant_id:
             log_mcp_event("gateway_auth_denied", request, level=logging.WARNING, reason="tenant_mismatch")
-            return HttpResponseForbidden("Authenticated user tenant does not match gateway tenant")
+            return whale_error(
+                request, 403, "PermissionDenied", "Authenticated user tenant does not match gateway tenant"
+            )
 
         request.user = user
         request.skip_check = False

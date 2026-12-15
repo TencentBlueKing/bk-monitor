@@ -16,9 +16,18 @@ import django
 import pytest
 from django.apps import apps
 from django.conf import settings
-from django.http import HttpResponse
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.http import Http404, HttpResponse
 from django.test import RequestFactory
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import (
+    APIException,
+    AuthenticationFailed,
+    NotAcceptable,
+    NotFound,
+    PermissionDenied,
+    UnsupportedMediaType,
+    ValidationError,
+)
 from rest_framework.response import Response
 
 _BKMONITOR_ROOT = Path(__file__).resolve().parents[2]
@@ -185,6 +194,9 @@ def test_middleware_dedicated_gate_enforces_all_security_invariants(patched_midd
     install_jwt(user_tenant="tenant-a", signed_tenant="tenant-b")
     assert mw.process_view(_make_request(tenant_id="tenant-a"), login_exempt_view).status_code == 403
     install_jwt(user_tenant="tenant-b")
+    local = Mock()
+    local.return_value.values_list.return_value.first.return_value = "tenant-b"
+    monkeypatch.setattr("kernel_api.middlewares.authentication.User.objects.filter", local)
     assert mw.process_view(_make_request(tenant_id="tenant-a"), login_exempt_view).status_code == 403
     monkeypatch.setattr(settings, "ENABLE_MULTI_TENANT_MODE", False, raising=False)
 
@@ -283,6 +295,9 @@ def test_viewset_blocks_async_header_and_maps_exact_http_statuses():
 
     for exc, expected_code, expect_retry in (
         (ValidationError({"bk_biz_id": "invalid"}), 400, False),
+        (AuthenticationFailed(), 401, False),
+        (NotAcceptable(), 406, False),
+        (UnsupportedMediaType("text/plain"), 415, False),
         (PermissionDenied("denied"), 403, False),
         (NotFound("missing"), 404, False),
         (IdempotencyConflict(), 409, False),
@@ -297,12 +312,46 @@ def test_viewset_blocks_async_header_and_maps_exact_http_statuses():
         assert resp.status_code == expected_code
         assert resp.data["result"] is False
         assert resp.data["code"] == expected_code
+        rendered = AIWhaleMCPRenderer().render(resp.data, renderer_context={"request": req, "response": resp})
+        assert isinstance(rendered, bytes)
+        envelope = json.loads(rendered)
+        assert envelope == resp.data
+        assert envelope["data"]["error_code"] == ("InternalServerError" if expected_code == 500 else type(exc).__name__)
+        if expected_code == 400:
+            assert envelope["data"]["errors"] == {"bk_biz_id": "invalid"}
         assert req.unified_mcp_response_failed is True
         assert req.unified_mcp_result_code == expected_code
         if expect_retry:
             assert int(resp["Retry-After"]) >= 1
         if expected_code == 500:
             assert "SENSITIVE_DB_SQL_LEAK_XYZ" not in str(resp.data)
+
+
+@pytest.mark.parametrize(
+    "exception,status,code", [(Http404, 404, "NotFound"), (DjangoPermissionDenied, 403, "PermissionDenied")]
+)
+def test_django_exceptions_use_mcp_envelope(exception, status, code):
+    view = AIWhaleMCPViewSet()
+    view.request = _make_request()
+    response = view.handle_exception(exception("private detail"))
+    assert response.status_code == response.data["code"] == status
+    assert response.data["result"] is False and response.data["trace_id"]
+    assert response.data["data"] == {"error_code": code}
+    assert "private detail" not in str(response.data)
+    assert view.request.unified_mcp_result_code == status
+
+
+def test_renderer_adds_missing_trace_id_without_mutating_error_envelope(monkeypatch):
+    monkeypatch.setattr("bkmonitor.utils.request.get_mcp_trace_id", lambda request: "new-trace")
+    error = {"result": False, "code": 409, "message": "conflict", "data": {"error_code": "conflict"}}
+    context = {"response": Response(status=409)}
+    assert json.loads(AIWhaleMCPRenderer().render(error, renderer_context=context)) == {
+        **error,
+        "trace_id": "new-trace",
+    }
+    assert "trace_id" not in error
+    error["trace_id"] = "original"
+    assert json.loads(AIWhaleMCPRenderer().render(error, renderer_context=context)) == error
 
 
 def test_unified_mcp_never_discovers_whale_tools():
@@ -320,3 +369,52 @@ def test_unified_mcp_never_discovers_whale_tools():
         assert op not in reg.names
         with pytest.raises(KeyError):
             reg.get(op)
+
+
+@pytest.mark.parametrize("local_tenant,expected", [(None, 403), ("", 403), ("other", 403), ("tenant-a", 200)])
+def test_unsigned_header_cannot_provision_a_tenant(patched_middleware, monkeypatch, local_tenant, expected):
+    mw, _, install = patched_middleware
+    monkeypatch.setattr(settings, "ENABLE_MULTI_TENANT_MODE", True)
+    install(user_tenant="tenant-a")
+    local = Mock()
+    local.return_value.values_list.return_value.first.return_value = local_tenant
+    monkeypatch.setattr("kernel_api.middlewares.authentication.User.objects.filter", local)
+    authenticate = Mock(return_value=SimpleNamespace(username="user-a", tenant_id="tenant-a", is_authenticated=True))
+    monkeypatch.setattr("kernel_api.middlewares.authentication.auth.authenticate", authenticate)
+    response = mw.process_view(_make_request(tenant_id="tenant-a"), SimpleNamespace())
+    if expected == 403:
+        assert response.status_code == expected
+        authenticate.assert_not_called()
+    else:
+        assert response is None
+        authenticate.assert_called_once_with(username="user-a", bk_tenant_id=local_tenant)
+    local.reset_mock()
+    install(signed_tenant="tenant-a", user_tenant="tenant-a")
+    assert mw.process_view(_make_request(tenant_id="tenant-a"), SimpleNamespace()) is None
+    local.assert_not_called()
+
+
+def test_whale_middleware_errors_include_typed_code_and_trace(patched_middleware, monkeypatch):
+    mw, _, install = patched_middleware
+    view = SimpleNamespace()
+    install(valid=False)
+    denied = mw.process_view(_make_request(), view)
+    missing_headers = mw.process_view(_make_request(apigw=False, mcp_server=""), view)
+    install()
+    limited_client = Mock()
+    limited_client.eval.return_value = [0, 60, 61, 7]
+    monkeypatch.setattr("kernel_api.middlewares.mcp_rate_limit._get_redis_client", lambda: limited_client)
+    limited = mw.process_view(_make_request(), view)
+    limited_client.eval.side_effect = TimeoutError()
+    unavailable = mw.process_view(_make_request(), view)
+    for response, code, error in [
+        (denied, 403, "PermissionDenied"),
+        (missing_headers, 403, "PermissionDenied"),
+        (limited, 429, "Throttled"),
+        (unavailable, 503, "RateLimitUnavailable"),
+    ]:
+        body = json.loads(response.content)
+        assert set(body) == {"result", "code", "message", "data", "trace_id"}
+        assert body["code"] == response.status_code == code and not body["result"]
+        assert body["data"]["error_code"] == error and body["trace_id"]
+    assert limited["Retry-After"] == "7" and unavailable["Retry-After"] == "5"

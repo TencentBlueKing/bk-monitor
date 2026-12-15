@@ -883,7 +883,9 @@ def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, m
         lookup.assert_not_called()
         assert not any(frame["type"] == "CUSTOM" for frame in frames)
         assert "无权" in rows[-1]["content"]
-        assert not rows[-1]["property"].get("extra")
+        assert rows[-1]["property"]["extra"] == {
+            "evidence_scopes": [{"tool_name": "get_alert_info", "tool_args": {"id": "42"}}]
+        }
         return
     (turn,) = [span for span in exporter.get_finished_spans() if span.name.startswith("invoke_agent")]
     provider.shutdown()

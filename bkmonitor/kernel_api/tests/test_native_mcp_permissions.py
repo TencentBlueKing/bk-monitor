@@ -44,6 +44,7 @@ if not settings.configured:
 
 from bkmonitor.utils import tenant
 from kernel_api.mcp_read_routes import APPLICATION_READ_BACKENDS, MCP_READ_PREFIX, is_application_read_route
+from kernel_api.metric_collector_errors import CONFIGMAP_WRITE_ERRORS
 from kernel_api.unified_mcp import permissions as auth, registry
 
 
@@ -3273,6 +3274,7 @@ def test_global_exception_handlers_preserve_permission_state(handler_kind):
             "kernel_api/exceptions.py",
             "api_exception_handler",
             IGNORE_EXCEPTIONS=(ValidationError,),
+            CONFIGMAP_WRITE_ERRORS=CONFIGMAP_WRITE_ERRORS,
             logger=Mock(),
             six=six,
             failed=source_method("bkmonitor/utils/common_utils.py", "failed", ErrorDetails=ErrorDetails),
@@ -3294,6 +3296,7 @@ def test_api_exception_handler_marks_unified_failure_on_request():
         "kernel_api/exceptions.py",
         "api_exception_handler",
         IGNORE_EXCEPTIONS=(ValidationError,),
+        CONFIGMAP_WRITE_ERRORS=CONFIGMAP_WRITE_ERRORS,
         logger=Mock(),
         six=six,
         failed=source_method("bkmonitor/utils/common_utils.py", "failed", ErrorDetails=ErrorDetails),

@@ -61,7 +61,7 @@ def get_strict_permission(actor: WhaleActor) -> Permission:
 
 
 def _normalize_space_record(raw: dict[str, Any], *, tenant_id: str) -> dict[str, Any] | None:
-    if not isinstance(raw, dict):
+    if not isinstance(raw, dict) or raw.get("is_global"):
         return None
     row_tenant = raw.get("bk_tenant_id")
     if row_tenant and str(row_tenant) != tenant_id:
@@ -248,16 +248,11 @@ def authorize_observability_tool(
     *,
     resource_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Enforce the exact Unified MCP / native IAM permission required by a read-only tool.
-
-    Reuses `session_permission_state` (e.g., `using_alarm_mcp` / native `view_event_v2` for
-    `list_alerts` and `get_alert_info`, `using_log_mcp` / index-set permission for logs, etc.)
-    so fast-path and historical artifact reads can never bypass tool-specific IAM permissions.
-    """
+    """Recheck underlying resources, independently of standalone MCP business grants."""
     from ai_agent.services.observability_tools import CapturedUserContext, inprocess_request_scope
     from kernel_api.unified_mcp.permissions import AuthorizationUnavailable as UnifiedAuthUnavailable
     from kernel_api.unified_mcp.permissions import session_permission_state
-    from kernel_api.unified_mcp.registry import get_tool_registry
+    from kernel_api.unified_mcp.registry import NATIVE_PERMISSIONS, get_tool_registry
 
     try:
         tool = get_tool_registry().get(tool_name)
@@ -267,10 +262,22 @@ def authorize_observability_tool(
 
     ctx = dict(resource_context or {})
     ctx.setdefault("bk_biz_id", bk_biz_id)
+    resource = NATIVE_PERMISSIONS.get(tool_name, {}).get("resource_type")
+    if resource == "indices":
+        index = ctx.get("index_set_id")
+        if type(index) is not int or index <= 0 or ctx.get("target_type", "index_set") != "index_set":
+            raise PermissionDenied()
+    if resource == "apm_application":
+        app = ctx.get("app_name")
+        if not isinstance(app, str) or not app.strip() or app != app.strip():
+            raise PermissionDenied()
+    native_only = resource in {"indices", "apm_application"} or tool_name == "get_alert_info"
     captured = CapturedUserContext(user=actor.user, username=actor.username, tenant_id=actor.tenant_id)
     try:
         with inprocess_request_scope(captured, bk_biz_id) as scoped_request:
-            state = session_permission_state(tool, scoped_request, bk_biz_id, ctx, include_apply_guide=False)
+            state = session_permission_state(tool, scoped_request, bk_biz_id, ctx, native_only=native_only)
+    except (PermissionDenied, ValidationError) as exc:
+        raise PermissionDenied() from exc
     except UnifiedAuthUnavailable as exc:
         raise AuthorizationUnavailable() from exc
     except Exception as exc:
@@ -285,7 +292,7 @@ def authorize_observability_tool(
         raise AuthorizationUnavailable() from exc
 
     decision = state.get("state") if isinstance(state, dict) else None
-    if decision == "granted":
+    if decision == "granted" and (not native_only or state.get("authorization_source") == "native"):
         return state
     if decision in {"unavailable", "error"}:
         raise AuthorizationUnavailable()

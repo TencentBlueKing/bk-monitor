@@ -2,11 +2,132 @@
 
 import json
 import logging
+import re
 
+from ai_agent.services.alert_questions import alert_question_key
 from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY, valid_trace_id
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY
+from ai_agent.services.tool_presentation import GENERATIVE_UI_TOOL_NAMES
 
 logger = logging.getLogger("ai_whale")
+HISTORY_SCOPE_KEY = "whale_iam_scope"
+NO_EVIDENCE_KEY = "whale_no_evidence"
+EVIDENCE_SCOPES_KEY = "evidence_scopes"
+_SCOPE_FIELDS = (
+    "bk_biz_id",
+    "index_set_id",
+    "index_set_ids",
+    "app_name",
+    "service_name",
+    "source_tool",
+    "alert_id",
+    "id",
+    "uid",
+    "dashboard_uid",
+    "table_id",
+)
+_DISCOVERY_TOOLS = {"lookup_tool", "lookup_tool_schema", "lookup_component", "lookup_metadata"}
+
+
+def alert_context_ids(context, question=""):
+    """Context can add a required permission, never replace a server-selected target."""
+    items = context if isinstance(context, list) else [context]
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if item.get("__key") == "alert_id":
+            yield item.get("__value")
+        if "alert_id" in item:
+            yield item["alert_id"]
+    if match := re.search(r"告警([0-9]{1,32})(?![0-9])", alert_question_key(question)):
+        yield match[1]
+
+
+class EvidenceScopes:
+    """Deduplicated resource identifiers and bound card references, never raw query results."""
+
+    def __init__(self):
+        self._items = {}
+        self._unverified = set()
+
+    def add(self, scope):
+        self._items[json.dumps(scope, sort_keys=True)] = scope
+
+    def add_alert(self, alert_id):
+        if type(alert_id) not in (int, str) or not str(alert_id).strip():
+            self._unverified.add(None)
+            return
+        self.add({"tool_name": "get_alert_info", "tool_args": {"id": str(alert_id)}})
+
+    def observe(self, row):
+        prop = row.get("property") or {}
+        extra = prop.get("extra") if isinstance(prop.get("extra"), dict) else {}
+        if row.get("role") == "user":
+            if "alert_id" in extra:
+                self.add_alert(extra["alert_id"])
+            for alert_id in alert_context_ids(extra.get("context"), row.get("content")):
+                self.add_alert(alert_id)
+            return
+        if row.get("role") not in {"assistant", "ai", "tool"}:
+            return
+        turn_id = prop.get("turn_id")
+        # Intermediate text and tool rows are covered by the final server attestation.
+        self._unverified.add(turn_id)
+        scopes = extra.get(EVIDENCE_SCOPES_KEY)
+        if turn_id and row["role"] != "tool" and isinstance(scopes, list):
+            for scope in scopes:
+                self.add(scope)
+            self._unverified.discard(turn_id)
+
+    def add_query(self, name, args):
+        if name in GENERATIVE_UI_TOOL_NAMES or name == "publish_component" or name in _DISCOVERY_TOOLS:
+            return
+        self.add({"tool_name": name, "tool_args": {k: args[k] for k in _SCOPE_FIELDS if k in args}})
+        if "alert_id" in args:
+            self.add_alert(args["alert_id"])
+
+    def record_tool(self, call, scope):
+        name = call["function"]["name"]
+        if name in GENERATIVE_UI_TOOL_NAMES or name == "publish_component" or name in _DISCOVERY_TOOLS:
+            return
+        if scope is None and name != "execute_tool":
+            try:
+                args = json.loads(call["function"]["arguments"])
+            except (TypeError, ValueError):
+                args = None
+            if isinstance(args, dict):
+                self.add_query(name, args)
+                return
+        if scope is None:
+            self._unverified.add(None)
+            return
+        self.add_query(scope["tool_name"], scope["tool_args"])
+
+    def snapshot(self):
+        return None if self._unverified else list(self._items.values())
+
+
+def _query_scope(call, result, store):
+    """Resolve the private result reference, never trust model-supplied IAM fields."""
+    if store is None or call["function"]["name"] != "execute_tool":
+        return None
+    try:
+        receipt = json.loads(result)
+        entry = store.get(receipt.get("result_ref"))
+        args = json.loads(call["function"]["arguments"])
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if not entry or not isinstance(args, dict) or args.get("tool_name") != entry["tool_name"]:
+        return None
+    context = {k: v for k in _SCOPE_FIELDS if type(v := entry["arguments"].get(k)) in (str, int)}
+    context.update(entry.get("resource_scope") or {})
+    if entry["tool_name"] == "get_alert_traces" and "app_name" not in context:
+        data = entry.get("data") or {}
+        rows = data.get("list", []) if isinstance(data, dict) else []
+        apps = {row.get("app_name") for row in rows if isinstance(row, dict)}
+        if len(apps) == 1 and all(isinstance(app, str) and app for app in apps):
+            context["app_name"] = apps.pop()
+    return {"tool_name": entry["tool_name"], "tool_args": {**context, "bk_biz_id": entry["bk_biz_id"]}}
 
 
 def _strict_equal(left, right) -> bool:
@@ -38,11 +159,12 @@ def _value_matches_stored(expected, actual) -> bool:
 
 
 class AguiSessionHistory:
-    def __init__(self, api, session_code, *, username, turn_id):
+    def __init__(self, api, session_code, *, username, turn_id, mark_final_answer=False):
         self.api = api
         self.session_code = session_code
         self.username = username
         self.turn_id = turn_id
+        self.mark_final_answer = mark_final_answer
         self.text = None
         self.tools = {}
         self.written = set()
@@ -60,6 +182,10 @@ class AguiSessionHistory:
         self.recent_questions = frozenset()
         self.agent_trace_id = ""
         self.write_guard = None
+        self.evidence_store = None
+        self.model_records = None
+        self.alert_reader = None
+        self.evidence_scopes = EvidenceScopes()
 
     def set_agent_trace_id(self, trace_id):
         if valid_trace_id(trace_id):
@@ -126,6 +252,25 @@ class AguiSessionHistory:
             logger.error("AG-UI history write unconfirmed, error_type=%s", type(error).__name__)
             return False
 
+    def _final_metadata(self, extra, message_id):
+        if self.mark_final_answer:
+            extra["final_answer"] = True
+        if self.direct_alert_id:
+            self.evidence_scopes.add_alert(self.direct_alert_id)
+        for alert_id in alert_context_ids(self.alert_context, self.user_input):
+            self.evidence_scopes.add_alert(alert_id)
+        for ref in extra.get(GENERATIVE_UI_EXTRA_KEY, []):
+            self.evidence_scopes.add(
+                {
+                    "publication_id": ref["publication_id"],
+                    "turn_id": self.turn_id,
+                    "assistant_message_id": message_id,
+                }
+            )
+        scopes = self.evidence_scopes.snapshot()
+        if scopes is not None:
+            extra[EVIDENCE_SCOPES_KEY] = scopes
+
     def _flush_text(self, status="complete", *, include_publications=False):
         if self.text is None:
             return False
@@ -141,6 +286,8 @@ class AguiSessionHistory:
             # 只保存推荐问题的种类。点击后必须重新鉴权和查询，不能复用上次权限。
             extra["alert_queries"] = self.alert_queries
         if parts or extra:
+            if include_publications:
+                self._final_metadata(extra, message_id)
             return self._write(
                 "assistant", "".join(parts), message_id, status=status, extra=extra or None, tool_calls=[]
             )
@@ -150,7 +297,10 @@ class AguiSessionHistory:
         call = self.tools.pop(call_id, None)
         if call is None:
             return
-        if not self._write("assistant", "", f"{call_id}:call", tool_calls=[call]):
+        scope = _query_scope(call, result, self.evidence_store) if status == "complete" else None
+        self.evidence_scopes.record_tool(call, scope)
+        extra = {HISTORY_SCOPE_KEY: scope} if scope else None
+        if not self._write("assistant", "", f"{call_id}:call", tool_calls=[call], extra=extra):
             return
         self._write(
             "tool",
@@ -204,6 +354,7 @@ class AguiSessionHistory:
                 extra[GENERATIVE_UI_EXTRA_KEY] = pubs
             if self.agent_trace_id:
                 extra[AGENT_TRACE_ID_KEY] = self.agent_trace_id
+            self._final_metadata(extra, msg_id)
             self._write(
                 "assistant",
                 "",

@@ -24,7 +24,7 @@ from ai_whale.mcp.identity import list_authorized_spaces, require_whale_actor
 from ai_whale.mcp.sessions import ask_whale, cancel_whale_run, get_whale_session, list_whale_sessions
 from ai_whale.mcp.settings import current_environment_summary, parse_strict_biz_id
 from bkmonitor.utils.request import get_request
-from bkmonitor.views.renderers import MonitorJSONRenderer
+from bkmonitor.views.renderers import MonitorJSONRenderer, is_status_code_ok
 from kernel_api.resource.mcp_response import MCPResource, check_json_size, get_max_response_bytes, is_mcp_request
 
 
@@ -36,7 +36,17 @@ class AIWhaleMCPRenderer(MonitorJSONRenderer):
     """
 
     def get_result(self, data, renderer_context=None):
-        result = super().get_result(data, renderer_context)
+        response = (renderer_context or {}).get("response")
+        if (
+            response is not None
+            and not is_status_code_ok(response.status_code)
+            and isinstance(data, dict)
+            and data.get("result") is False
+            and "code" in data
+        ):
+            result = data.copy()
+        else:
+            result = super().get_result(data, renderer_context)
         request = renderer_context.get("request") if renderer_context else None
         if isinstance(result, dict):
             from bkmonitor.utils.request import get_mcp_trace_id

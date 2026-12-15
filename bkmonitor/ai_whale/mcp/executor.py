@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from collections import deque
+from collections.abc import Callable
 from time import monotonic
 from typing import Any
 
@@ -14,9 +16,11 @@ from django.db import close_old_connections
 from django.utils import timezone
 
 from ai_agent.services import agui_api
-from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY
+from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, GenerativeUIPublicationStore
+from ai_agent.services.hermes_executor import run_sync_with_timeout
 from ai_agent.services.observability_tools import CapturedUserContext, inprocess_request_scope
 from ai_agent.services.tool_presentation import TOOL_DISPLAY_NAMES
+from ai_whale.mcp.contracts import compute_input_digest
 from ai_whale.mcp.coordination import (
     HEARTBEAT_INTERVAL_SECONDS,
     CoordinatedRunHandle,
@@ -31,6 +35,8 @@ logger = logging.getLogger("ai_whale")
 _PROGRESS_FLUSH_SECONDS = 2.0
 _RUN_SLOTS = threading.BoundedSemaphore(16)
 _SSE_DATA_PREFIX = "data:"
+_READBACK_TIMEOUT = 5.0
+_READBACK_SLOTS = threading.BoundedSemaphore(16)
 
 
 class _RunHeartbeat:
@@ -179,12 +185,6 @@ def _build_worker_actor(run: WhaleRunState) -> tuple[WhaleActor, CapturedUserCon
     return actor, captured
 
 
-def _record_message_id(row: dict[str, Any]) -> str:
-    prop = row.get("property") or {}
-    builtin = prop.get("builtin_property") if isinstance(prop.get("builtin_property"), dict) else {}
-    return str(builtin.get("message_id") or row.get("message_id") or row.get("id") or "")
-
-
 def _check_assistant_answer_state(
     interface,
     *,
@@ -192,6 +192,8 @@ def _check_assistant_answer_state(
     username: str,
     turn_id: str,
     expected_message_id: str = "",
+    tenant_id: str = "",
+    bk_biz_id: int | None = None,
 ) -> tuple[str, str]:
     """Tri-state AIDEV history verification: returns ('confirmed'|'absent'|'uncertain', final_msg_id).
 
@@ -226,14 +228,36 @@ def _check_assistant_answer_state(
     if builtin.get("tool_calls") or last_row.get("tool_calls"):
         return "absent", ""
 
-    msg_id = _record_message_id(last_row)
+    # A storage row ID is not the AG-UI message ID issued by the worker.
+    msg_id = str(builtin.get("message_id") or last_row.get("message_id") or "")
     if expected_message_id and msg_id != expected_message_id:
         return "absent", ""
 
     extra = prop.get("extra") if isinstance(prop.get("extra"), dict) else {}
+    if not expected_message_id and extra.get("final_answer") is not True:
+        return "absent", ""
     has_body = isinstance(last_row.get("content"), str) and bool(last_row["content"].strip())
-    has_pubs = bool(extra.get(GENERATIVE_UI_EXTRA_KEY))
-    if has_body or has_pubs:
+    refs = extra.get(GENERATIVE_UI_EXTRA_KEY, [])
+    if not isinstance(refs, list):
+        return "absent", ""
+    if refs:
+        if not msg_id or not tenant_id or bk_biz_id is None:
+            return "absent", ""
+        try:
+            bound = GenerativeUIPublicationStore.list_authorized_for_mcp(
+                refs,
+                tenant_id=tenant_id,
+                username=username,
+                session_code=session_code,
+                bk_biz_id=bk_biz_id,
+                turn_id=turn_id,
+                assistant_message_id=msg_id,
+            )
+        except Exception:
+            return "uncertain", ""
+        if len(bound) != len(refs):
+            return "absent", ""
+    if has_body or refs:
         return "confirmed", msg_id
     return "absent", ""
 
@@ -264,32 +288,88 @@ def require_hermes_agui():
         raise WhaleUnavailable("当前环境未启用 Hermes + AG-UI 小鲸后端")
 
 
-def submit_run_in_background(request_id: str) -> threading.Event:
-    """Run in the API process with no unbounded backlog. The caller owns rollback until start succeeds."""
-    done = threading.Event()
+def acquire_execution_slot() -> Callable[[], None]:
+    """Reserve worker capacity before any remote writes and return its release callback."""
     if not _RUN_SLOTS.acquire(blocking=False):
         raise WhaleUnavailable("小鲸并发任务已满，请稍后重试。")
+    lock = threading.Lock()
+    release = _RUN_SLOTS.release
+
+    def release_once():
+        nonlocal release
+        with lock:
+            if release is not None:
+                release()
+                release = None
+
+    return release_once
+
+
+def submit_run_in_background(request_id: str, *, release: Callable[[], None] | None = None) -> threading.Event:
+    """The submitter and worker may both unwind. They share one release handle."""
+    release = release or acquire_execution_slot()
 
     def run():
         try:
             execute_run(request_id)
-        except Exception as exc:
+        except BaseException as exc:
+            WhaleSessionCoordinator.fail_queued_run(request_id)
+            if not isinstance(exc, Exception):
+                raise
             logger.warning(
                 "Whale MCP execution interrupted: request_id=%s error_type=%s", request_id, type(exc).__name__
             )
         finally:
-            _RUN_SLOTS.release()
+            release()
             done.set()
 
     try:
+        done = threading.Event()
         threading.Thread(target=run, name=f"whale-mcp-run-{request_id[:8]}", daemon=True).start()
-    except Exception as exc:
-        _RUN_SLOTS.release()
+    except BaseException as exc:
+        release()
+        WhaleSessionCoordinator.fail_queued_run(request_id)
+        if not isinstance(exc, Exception):
+            raise
         raise WhaleUnavailable() from exc
     return done
 
 
-def _stream_answer(interface, run, handle, tracker):
+def _read_answer_with_budget(run, interface, *, expected_message_id, deadline):
+    """Bound both the original worker's verification and subsequent lost-lease reads."""
+
+    def read():
+        if not _READBACK_SLOTS.acquire(blocking=False):
+            return "uncertain", ""
+        try:
+            return _check_assistant_answer_state(
+                interface or _get_aidev_interface(),
+                session_code=run.session_code,
+                username=run.username,
+                turn_id=run.turn_id,
+                expected_message_id=expected_message_id,
+                tenant_id=run.tenant_id,
+                bk_biz_id=run.bk_biz_id,
+            )
+        finally:
+            _READBACK_SLOTS.release()
+
+    budget = min(_READBACK_TIMEOUT, (deadline - timezone.now()).total_seconds())
+    if budget <= 0 or run.cancel_requested:
+        return "timed_out", ""
+    try:
+        timed_out, result = run_sync_with_timeout(read, timeout=budget)
+    except Exception:
+        return "uncertain", ""
+    return ("timed_out", "") if timed_out else result
+
+
+def _stream_answer(interface, run, handle, tracker, actor):
+    from functools import partial
+
+    from ai_whale.mcp.alert_evidence import read_inline_alert
+    from ai_whale.mcp.sessions import authorized_model_history
+
     history, prepared_run = agui_api.prepare_history(
         interface,
         run.session_code,
@@ -297,6 +377,9 @@ def _stream_answer(interface, run, handle, tracker):
         run.user_message_id,
         bk_biz_id=run.bk_biz_id,
         run=handle,
+        mark_final_answer=True,
+        history_filter=lambda session, records: authorized_model_history(actor, run, session, records),
+        alert_reader=partial(read_inline_alert, actor, run.bk_biz_id),
     )
     history.write_guard = handle.owns_lease
     if handle.cancelled():
@@ -332,13 +415,9 @@ def _stream_answer(interface, run, handle, tracker):
         return run.STATUS_FAILED, "run_error" if failed or history.failed else "incomplete_stream", ""
 
     expected = str(getattr(history, "last_assistant_message_id", "") or "")
-    state, message_id = _check_assistant_answer_state(
-        interface,
-        session_code=run.session_code,
-        username=run.username,
-        turn_id=run.turn_id,
-        expected_message_id=expected,
-    )
+    state, message_id = _read_answer_with_budget(run, interface, expected_message_id=expected, deadline=run.deadline_at)
+    if state == "timed_out":
+        return run.STATUS_TIMED_OUT, "deadline_exceeded", ""
     if state == "confirmed":
         return run.STATUS_SUCCEEDED, "", message_id
     if state == "uncertain":
@@ -364,8 +443,17 @@ def execute_run(request_id: str) -> str:
                 if handle.cancelled():
                     status, error, message_id = run.STATUS_CANCELLED, "", ""
                 else:
-                    status, error, message_id = _stream_answer(_get_aidev_interface(), run, handle, tracker)
-        except Exception as exc:
+                    status, error, message_id = _stream_answer(_get_aidev_interface(), run, handle, tracker, actor)
+        except BaseException as exc:
+            if not isinstance(exc, Exception):
+                WhaleSessionCoordinator.finish_run(
+                    request_id=request_id,
+                    lease_token=run.lease_token,
+                    generation=run.generation,
+                    status=run.STATUS_FAILED,
+                    error_code=type(exc).__name__,
+                )
+                raise
             logger.warning("Whale MCP run failed: request_id=%s error_type=%s", request_id, type(exc).__name__)
             status, error, message_id = run.STATUS_FAILED, type(exc).__name__, ""
 
@@ -395,32 +483,68 @@ def execute_run(request_id: str) -> str:
         close_old_connections()
 
 
+def user_write_confirmed(interface, run, digest):
+    """Bound the immediate verification and each subsequent read of a pending POST."""
+
+    def read():
+        if not _READBACK_SLOTS.acquire(blocking=False):
+            return None
+        try:
+            aidev = interface or _get_aidev_interface()
+            return deque(aidev.iter_chat_session_contents(run.session_code, username=run.username), maxlen=1)
+        finally:
+            _READBACK_SLOTS.release()
+
+    budget = min(_READBACK_TIMEOUT, (run.deadline_at - timezone.now()).total_seconds())
+    if budget <= 0:
+        return False
+    try:
+        timed_out, tail = run_sync_with_timeout(read, timeout=budget)
+    except Exception:
+        return False
+    if timed_out or not tail or tail[0].get("role") != "user":
+        return False
+    last = tail[0]
+    prop = last.get("property") or {}
+    return (
+        prop.get("turn_id") == run.turn_id
+        and (prop.get("builtin_property") or {}).get("message_id") == run.user_message_id
+        and compute_input_digest({"message": last.get("content")}) == digest
+    )
+
+
 def reconcile_run(request_id: str, *, interface=None) -> str:
     """Freeze a lost lease before reading AIDEV. Never re-execute a possibly completed turn."""
+    pending = WhaleSessionCoordinator.get_run(request_id)
+    if pending and pending.pending_user_digest:
+        confirmed = user_write_confirmed(interface, pending, pending.pending_user_digest)
+        WhaleSessionCoordinator.reconcile_user_write(pending, confirmed=confirmed)
+        current = WhaleSessionCoordinator.get_run(request_id)
+        return current.status if current else "noop"
     run = WhaleSessionCoordinator.freeze_for_reconciliation(request_id)
     if not run:
         current = WhaleSessionCoordinator.get_run(request_id)
         return "active" if current and current.active else "noop"
 
-    state, message_id = _check_assistant_answer_state(
-        interface or _get_aidev_interface(),
-        session_code=run.session_code,
-        username=run.username,
-        turn_id=run.turn_id,
-        expected_message_id=run.assistant_message_id,
+    if not run.active:
+        return run.status
+
+    state, message_id = _read_answer_with_budget(
+        run, interface, expected_message_id=run.assistant_message_id, deadline=run.lease_until
     )
-    if state == "confirmed":
+    if state == "timed_out" or run.expired():
+        status, error = run.STATUS_TIMED_OUT, "deadline_exceeded"
+    elif state == "confirmed":
         status, error = run.STATUS_SUCCEEDED, ""
-    elif state == "uncertain" and timezone.now() < run.deadline_at:
-        return run.STATUS_RECONCILING
-    elif run.cancel_requested:
-        status, error = run.STATUS_CANCELLED, ""
-    elif timezone.now() >= run.deadline_at:
+    elif state == "uncertain":
+        current = WhaleSessionCoordinator.get_run(request_id)
+        if current and not current.cancel_requested and not current.expired():
+            return current.status
         status, error = run.STATUS_TIMED_OUT, "deadline_exceeded"
     else:
         status, error = run.STATUS_FAILED, "worker_lease_lost"
 
-    if WhaleSessionCoordinator.finish_run(
+    WhaleSessionCoordinator.finish_run(
         request_id=request_id,
         lease_token=run.lease_token,
         generation=run.generation,
@@ -428,7 +552,6 @@ def reconcile_run(request_id: str, *, interface=None) -> str:
         error_code=error,
         assistant_message_id=message_id,
         from_reconciler=True,
-    ):
-        return status
+    )
     current = WhaleSessionCoordinator.get_run(request_id)
     return current.status if current else "noop"

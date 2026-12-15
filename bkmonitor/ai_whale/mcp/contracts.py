@@ -35,7 +35,7 @@ ALERT_ID_RE = re.compile(r"^[1-9][0-9]{0,31}\Z")
 SESSION_CODE_RE = re.compile(r"^[A-Za-z0-9_:-]{1,128}\Z")
 MONITOR_SESSION_CODE_RE = re.compile(r"^monitor-(-?[1-9][0-9]{0,18})-([a-f0-9]{32})\Z")
 _AMBIGUOUS_ENCODED_PATH_RE = re.compile(r"%(?:2e|2f|5c|00)", re.IGNORECASE)
-_ALARM_DETAIL_HASH_RE = re.compile(r"(?:^|/)trace/alarm-center/detail/([1-9][0-9]{0,31})/?$")
+_ALARM_DETAIL_HASH_RE = re.compile(r"^(?:trace/alarm-center|event-center)/detail/([1-9][0-9]{0,31})/?$")
 _LINK_SCHEME_RE = re.compile(r"(?:https?|file|javascript|data)://", re.IGNORECASE)
 _SHANGHAI_TZ = timezone(timedelta(hours=8))
 
@@ -130,7 +130,7 @@ def parse_monitor_web_url(url: str, *, field_name: str = "web_url") -> dict[str,
     """Locally parse a trusted BlueKing Monitor web URL without making any network requests.
 
     Supports both query parameters and Vue hash-route parameters for `bk_biz_id`/`bizId`,
-    `session_code`/`whale_session`, and alert detail routes `#/trace/alarm-center/detail/<id>`.
+    `session_code`/`whale_session`, and alert detail routes `#/trace/alarm-center/detail/<id>` and `#/event-center/detail/<id>`.
     """
     if not isinstance(url, str) or not url.strip():
         raise ValidationError({field_name: "请提供有效的监控平台链接"})

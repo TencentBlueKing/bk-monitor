@@ -5,10 +5,14 @@ import json
 import logging
 import re
 import time
+import threading
+from contextlib import contextmanager
 from uuid import uuid4
 
 from django.conf import settings
-from django.core.cache import cache
+from django.core.cache import cache, caches
+from django.core.cache.backends.db import DatabaseCache
+from django.core.cache.backends.locmem import LocMemCache
 
 from ai_agent.services.agent_trace import trace_footer
 from ai_agent.services.generative_ui import GenerativeFenceStreamFilter, generative_ui_enabled
@@ -22,6 +26,84 @@ from ai_agent.services.tool_presentation import (
 
 logger = logging.getLogger("ai_whale")
 _RUN_TTL = 14400
+_WEB_PENDING_TTL = 60
+_LOCAL_OWNER_LOCK = threading.RLock()
+_UPDATE_OWNER = """
+if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
+if tonumber(ARGV[2]) == 0 then return redis.call('del', KEYS[1]) end
+redis.call('set', KEYS[1], ARGV[3], 'EX', ARGV[2])
+return 1
+"""
+
+
+@contextmanager
+def cache_mutex(key):
+    """Serialize short cache mutations across workers, without holding a lock during HTTP calls."""
+    backend = caches["default"]
+    if isinstance(backend, DatabaseCache):
+        from django.db import connections, router, transaction
+
+        alias = router.db_for_write(backend.cache_model_class)
+        connection = connections[alias]
+        table = connection.ops.quote_name(backend._table)
+        # Use a bounded set of rows. UPDATE acquires the write lock on SQLite as well
+        # as on databases where SELECT FOR UPDATE is available.
+        # Separate lock levels so nested owner swaps cannot contend with an outer mutex.
+        level = "cas" if key.endswith(":cas") else "transition" if key.endswith(":transition") else "user"
+        marker = f"ai_agent:lock:{level}:" + hashlib.sha256(key.encode()).hexdigest()[:1]
+        if cache.get(marker) is None:
+            cache.add(marker, True, timeout=60)
+        with transaction.atomic(using=alias), connection.cursor() as cursor:
+            cursor.execute(f"UPDATE {table} SET value = value WHERE cache_key = %s", [backend.make_key(marker)])
+            if not cursor.rowcount:
+                raise RuntimeError("Unable to lock chat cache")
+            yield
+    elif callable(getattr(backend, "lock", None)):
+        with backend.lock(key, timeout=15, blocking_timeout=2, sleep=0.02):
+            yield
+    else:
+        with _LOCAL_OWNER_LOCK:
+            yield
+
+
+def set_chat_cache(key, value, ttl):
+    result = cache.set(key, value, timeout=ttl)
+    if result is False or (
+        result is None and not isinstance(caches["default"], LocMemCache) and cache.get(key) != value
+    ):
+        raise RuntimeError("Chat cache write was not confirmed")
+
+
+def update_chat_owner(key, owner, ttl=0, *, replacement=None):
+    """Compare and swap one ChatRun lease, including handover, renewal and deletion."""
+    value = owner if replacement is None else replacement
+    client = getattr(cache, "client", None)
+    if callable(getattr(client, "get_client", None)):
+        redis = client.get_client(write=True)
+        if callable(getattr(redis, "eval", None)):
+            return bool(
+                redis.eval(_UPDATE_OWNER, 1, client.make_key(key), client.encode(owner), ttl, client.encode(value))
+            )
+    with cache_mutex(f"{key}:cas"):
+        if cache.get(key) != owner:
+            return False
+        if not ttl:
+            return cache.delete(key)
+        set_chat_cache(key, value, ttl)
+        return True
+
+
+def _pending_prefix(record):
+    prop = record.get("property") or {}
+    identity = prop.get("turn_id") or (prop.get("builtin_property") or {}).get("message_id") or record.get("id")
+    if not identity:
+        return ""
+    return "web-pending:" + hashlib.sha256(str(identity).encode()).hexdigest() + ":"
+
+
+def _user_digest(record):
+    content = json.dumps(record.get("content"), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(content.encode()).hexdigest()
 
 
 def _sanitize(value):
@@ -51,13 +133,76 @@ def encode_event(event):
 class ChatRun:
     """The shared cache lets a stop request reach a stream in another worker."""
 
-    def __init__(self, session_code, username):
+    def __init__(self, session_code, username, *, writing=False, user_message=None):
         self.key = self.session_key(session_code, username)
         self.run_id = uuid4().hex
         self.cancel_key = f"{self.key}:{self.run_id}:stop"
         self.closed = False
-        if not cache.add(self.key, self.run_id, timeout=_RUN_TTL):
-            raise ValueError("当前会话仍有正在执行的请求，请先停止或等待完成")
+        prefix = _pending_prefix(user_message) if user_message else ""
+        try:
+            with cache_mutex(f"{self.key}:transition"):
+                if prefix and cache.get(f"{self.key}:{prefix}stop"):
+                    raise ValueError("本轮会话已停止，请重新提问")
+                acquired = cache.add(self.key, self.run_id, timeout=_WEB_PENDING_TTL)
+                if not acquired and prefix:
+                    owner = cache.get(self.key)
+                    if isinstance(owner, str) and owner.startswith(prefix):
+                        acquired = update_chat_owner(self.key, owner, _WEB_PENDING_TTL, replacement=self.run_id)
+                if not acquired:
+                    raise ValueError("当前会话仍有正在执行的请求，请先停止或等待完成")
+                # An ambiguous handover must never create a four-hour reservation.
+                if not writing and not update_chat_owner(self.key, self.run_id, _RUN_TTL):
+                    raise ValueError("当前会话预占已过期，请刷新后重试")
+        except BaseException:
+            self.close()
+            raise
+
+    def pending(self, record, *, uncertain=False):
+        """Only generation for this persisted user turn may take over a Web reservation."""
+        prefix = _pending_prefix(record)
+        if not prefix:
+            raise ValueError("无法确认当前会话轮次，请刷新后重试")
+        owner = prefix + self.run_id
+        if uncertain:
+            owner = f"web-uncertain:{_user_digest(record)}:{owner}"
+        with cache_mutex(f"{self.key}:transition"):
+            stopped = self.cancelled()
+            if stopped:
+                set_chat_cache(f"{self.key}:{prefix}stop", True, _RUN_TTL)
+            if not stopped or uncertain:
+                if not update_chat_owner(self.key, self.run_id, _WEB_PENDING_TTL, replacement=owner):
+                    raise ValueError("当前会话预占已过期，请刷新后重试")
+                self.closed = True
+        # Commit the cancellation marker even on a transactional database cache.
+        if stopped and not uncertain:
+            raise ValueError("本轮会话已停止，请重新提问")
+
+    @classmethod
+    def reconcile_web(cls, session_code, username, read_records):
+        """A missing row is not proof a timed-out POST failed. Keep its short lease."""
+        key = cls.session_key(session_code, username)
+        owner = cache.get(key)
+        if not isinstance(owner, str) or not owner.startswith("web-uncertain:"):
+            return
+        _, digest, pending = owner.split(":", 2)
+        user = last = None
+        for last in read_records():
+            if last.get("role") == "user":
+                user = last
+        prefix = _pending_prefix(user) if user else ""
+        if not prefix or not pending.startswith(prefix) or digest != _user_digest(user):
+            return
+        with cache_mutex(f"{key}:transition"):
+            if cache.get(f"{key}:{prefix}stop") or (
+                last.get("role") in {"assistant", "ai"}
+                and last.get("status") in {"complete", "completed", "error"}
+                and _pending_prefix(last) == prefix
+                and not ((last.get("property") or {}).get("builtin_property") or {}).get("tool_calls")
+                and not last.get("tool_calls")
+            ):
+                update_chat_owner(key, owner)
+            elif last is user:
+                update_chat_owner(key, owner, _WEB_PENDING_TTL, replacement=pending)
 
     def cancelled(self):
         return bool(cache.get(self.cancel_key))
@@ -66,8 +211,7 @@ class ChatRun:
         if not self.closed:
             self.closed = True
             try:
-                if cache.get(self.key) == self.run_id:
-                    cache.delete(self.key)
+                update_chat_owner(self.key, self.run_id)
                 cache.delete(self.cancel_key)
             except Exception as error:
                 logger.error("AG-UI run cleanup failed, error_type=%s", type(error).__name__)
@@ -84,11 +228,17 @@ class ChatRun:
     @classmethod
     def stop(cls, session_code, username):
         key = cls.session_key(session_code, username)
-        run_id = cache.get(key)
-        if not run_id:
-            return False
-        cache.set(f"{key}:{run_id}:stop", True, timeout=_RUN_TTL)
-        return True
+        with cache_mutex(f"{key}:transition"):
+            run_id = cache.get(key)
+            if not run_id:
+                return False
+            pending = str(run_id).split(":", 2)[-1] if str(run_id).startswith("web-uncertain:") else str(run_id)
+            if pending.startswith("web-pending:"):
+                prefix = pending.rsplit(":", 1)[0] + ":"
+                set_chat_cache(f"{key}:{prefix}stop", True, _RUN_TTL)
+                return pending != run_id or update_chat_owner(key, run_id)
+            set_chat_cache(f"{key}:{run_id}:stop", True, _RUN_TTL)
+            return True
 
 
 def _card_chunk_delay() -> float:
@@ -107,6 +257,8 @@ _CARD_CLAIM = re.compile(
 
 def _events(session_code, chunks, history, run, on_error, *, generative_ui_collector=None):
     message_id = uuid4().hex
+    if generative_ui_collector is not None:
+        history.evidence_store = generative_ui_collector.evidence_store
     text_started = False
     completed = False
     direct_answer = None

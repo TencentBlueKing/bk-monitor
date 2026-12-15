@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from typing import Any
 
+from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY, HISTORY_SCOPE_KEY, EvidenceScopes, alert_context_ids
 from ai_agent.services.generative_ui import (
     GENERATIVE_UI_EXTRA_KEY,
     GenerativeUIPublicationStore,
@@ -38,6 +40,7 @@ _TRACE_FOOTER_RE = re.compile(
 )
 _EXTRA_UI_FENCE_RE = re.compile(r"```(?:bk-monitor-ui|generative-ui|agui-card|json-render)\b[\s\S]*?```", re.IGNORECASE)
 _DEFAULT_POLL_AFTER_SECONDS = 3
+_HIDDEN_EVIDENCE = "该轮包含已无权限查看的观测证据，已根据当前账号权限隐藏。"
 
 
 def _clean_assistant_text(raw: Any) -> str:
@@ -66,14 +69,23 @@ def _record_message_id(record: dict[str, Any]) -> str:
 
 
 def _record_tool_calls(record: dict[str, Any]) -> list[dict[str, Any]]:
-    builtin = _record_builtin(record)
-    calls = builtin.get("tool_calls")
-    if isinstance(calls, list):
-        return [c for c in calls if isinstance(c, dict)]
-    direct = record.get("tool_calls")
-    if isinstance(direct, list):
-        return [c for c in direct if isinstance(c, dict)]
-    return []
+    calls = _record_builtin(record).get("tool_calls") or record.get("tool_calls") or []
+    if not isinstance(calls, list):
+        return [{}]
+    return [c if isinstance(c, dict) else {} for c in calls]
+
+
+def _tool_for_access(call: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+    """Keep raw arguments private and distinguish malformed arguments from an empty object."""
+    fn = call.get("function") if isinstance(call.get("function"), dict) else call
+    name = fn.get("name")
+    args = fn.get("arguments", {})
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except (ValueError, RecursionError):
+            args = None
+    return (name if isinstance(name, str) else "", args if isinstance(args, dict) else None)
 
 
 def _summarize_tool_pair(call: dict[str, Any], result_record: dict[str, Any] | None) -> dict[str, Any]:
@@ -131,8 +143,10 @@ def project_session_turns(
     bk_biz_id: int,
     turn_id_filter: str = "",
     limit: int = 10,
+    authorized_records: list[dict[str, Any]] | None = None,
     alert_access_checker: Callable[[str], bool] | None = None,
     artifact_access_checker: Callable[[dict[str, Any]], bool] | None = None,
+    turn_access_checker: Callable[[list[tuple[str, dict[str, Any] | None]], list[dict[str, Any]]], bool] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Project raw AIDEV session records into safe MCP turns with whitelisted tools and GenUI artifacts."""
     warnings: list[str] = []
@@ -166,15 +180,21 @@ def project_session_turns(
 
     selected_ids = turns_order[-max(1, limit) :]
     projected_turns: list[dict[str, Any]] = []
+    publications = {}
 
     for tid in selected_ids:
         rows = grouped[tid]
         question = ""
         answer_parts: list[str] = []
         calls_by_id: dict[str, dict[str, Any]] = {}
+        turn_tools = []
         call_order: list[str] = []
         tool_results: dict[str, dict[str, Any]] = {}
         pub_refs: list[dict[str, Any]] = []
+        evidence_complete = True
+        scopes = None
+        alert_ids = []
+        has_assistant = False
         last_assistant_msg_id = ""
         created_at = None
 
@@ -186,10 +206,38 @@ def project_session_turns(
                 content = row.get("content")
                 if isinstance(content, str) and content.strip():
                     question = content.strip()
+                extra = (row.get("property") or {}).get("extra") or {}
+                if isinstance(extra, dict):
+                    alert_ids.extend(alert_context_ids(extra.get("context"), question))
+                    if "alert_id" in extra:
+                        alert_ids.append(extra["alert_id"])
             elif role in {"assistant", "ai"}:
+                has_assistant = True
+                extra = (row.get("property") or {}).get("extra") or {}
+                scopes = extra.get(EVIDENCE_SCOPES_KEY) if isinstance(extra, dict) else None
+                refs = extra.get(GENERATIVE_UI_EXTRA_KEY, []) if isinstance(extra, dict) else None
+                if isinstance(refs, list):
+                    pub_refs.extend(r if isinstance(r, dict) else {"publication_id": r} for r in refs)
+                else:
+                    evidence_complete = False
                 tool_calls = _record_tool_calls(row)
                 if tool_calls:
                     for call in tool_calls:
+                        # Check even duplicate or missing call IDs. Display deduplication must not bypass IAM.
+                        name, args = _tool_for_access(call)
+                        scope = extra.get(HISTORY_SCOPE_KEY) if isinstance(extra, dict) else None
+                        if scope is not None:
+                            if (
+                                name != "execute_tool"
+                                or len(tool_calls) != 1
+                                or not isinstance(scope, dict)
+                                or not isinstance(args, dict)
+                                or args.get("tool_name") != scope.get("tool_name")
+                            ):
+                                evidence_complete = False
+                            else:
+                                args = scope
+                        turn_tools.append((name, args))
                         cid = str(call.get("id") or "")
                         if cid and cid not in calls_by_id:
                             calls_by_id[cid] = call
@@ -201,15 +249,13 @@ def project_session_turns(
                 msg_id = _record_message_id(row)
                 if msg_id:
                     last_assistant_msg_id = msg_id
-                extra = (row.get("property") or {}).get("extra") or {}
-                refs = extra.get(GENERATIVE_UI_EXTRA_KEY)
-                if isinstance(refs, list) and refs:
-                    pub_refs.extend(r for r in refs if isinstance(r, dict))
             elif role == "tool":
                 builtin = _record_builtin(row)
                 cid = str(builtin.get("tool_call_id") or row.get("tool_call_id") or _record_message_id(row))
-                if cid:
+                if cid and cid not in tool_results:
                     tool_results[cid] = row
+                else:
+                    evidence_complete = False
 
         tools = [_summarize_tool_pair(calls_by_id[cid], tool_results.get(cid)) for cid in call_order]
         authorized_artifacts = GenerativeUIPublicationStore.list_authorized_for_mcp(
@@ -220,7 +266,9 @@ def project_session_turns(
             bk_biz_id=bk_biz_id,
             turn_id="" if tid.startswith("legacy-") else tid,
             assistant_message_id=last_assistant_msg_id,
+            include_resource_context=turn_access_checker is not None or artifact_access_checker is not None,
         )
+        answer_text = "\n\n".join(answer_parts).strip() if answer_parts else None
         filtered_artifacts: list[dict[str, Any]] = []
         for artifact in authorized_artifacts:
             if artifact_access_checker is not None:
@@ -241,22 +289,110 @@ def project_session_turns(
                     if not allowed:
                         warnings.append("部分历史卡片因当前账号权限变化已隐藏")
                         continue
-            filtered_artifacts.append(_strip_internal_artifact_fields(artifact))
+            filtered_artifacts.append(artifact)
 
-        if pub_refs and len(filtered_artifacts) < len(
-            {r.get("publication_id") for r in pub_refs if r.get("publication_id")}
+        # Expired, unbound or denied publications leave the associated answer unverifiable.
+        verified_ids = {artifact["publication_id"] for artifact in filtered_artifacts}
+        if any(
+            not isinstance(ref.get("publication_id"), str) or ref["publication_id"] not in verified_ids
+            for ref in pub_refs
         ):
-            if "部分历史卡片因校验或权限限制已隐藏" not in warnings:
-                warnings.append("部分历史卡片因校验或权限限制已隐藏")
+            evidence_complete = False
+            warnings.append("部分历史卡片因校验或权限限制已隐藏")
+        if turn_access_checker is not None:
+            if pub_refs and (not last_assistant_msg_id or tid.startswith("legacy-")):
+                evidence_complete = False
+            try:
+                if has_assistant:
+                    for alert_id in alert_ids:
+                        if type(alert_id) not in (int, str) or not str(alert_id).strip():
+                            evidence_complete = False
+                        turn_tools.append(("get_alert_info", {"id": str(alert_id)}))
+                for artifact in authorized_artifacts:
+                    publications[(tid, last_assistant_msg_id, artifact["publication_id"])] = artifact
+                inherited = []
+                for scope in scopes if isinstance(scopes, list) else ():
+                    if not isinstance(scope, dict):
+                        evidence_complete = False
+                        break
+                    if set(scope) == {"tool_name", "tool_args"}:
+                        turn_tools.append((scope["tool_name"], scope["tool_args"]))
+                        continue
+                    binding = (scope.get("turn_id"), scope.get("assistant_message_id"), scope.get("publication_id"))
+                    if len(scope) != 3 or not all(isinstance(value, str) and value for value in binding):
+                        evidence_complete = False
+                        break
+                    if binding not in publications:
+                        publications[binding] = GenerativeUIPublicationStore.get_authorized_for_mcp(
+                            binding[2],
+                            tenant_id=tenant_id,
+                            username=username,
+                            session_code=session_code,
+                            bk_biz_id=bk_biz_id,
+                            turn_id=binding[0],
+                            assistant_message_id=binding[1],
+                            include_resource_context=True,
+                        )
+                    if not publications[binding]:
+                        evidence_complete = False
+                        break
+                    if binding[0] != tid:
+                        inherited.append(publications[binding])
+                    elif binding[1] != last_assistant_msg_id or binding[2] not in verified_ids:
+                        evidence_complete = False
+                allowed = (
+                    evidence_complete
+                    and (not has_assistant or isinstance(scopes, list))
+                    and tool_results.keys() <= calls_by_id.keys()
+                    and turn_access_checker(turn_tools, authorized_artifacts)
+                    and (not inherited or turn_access_checker([], inherited))
+                )
+            except Exception:
+                allowed = False
+            if not allowed:
+                answer_text = _HIDDEN_EVIDENCE
+                tools = []
+                filtered_artifacts = []
+                warnings.append(_HIDDEN_EVIDENCE)
+            elif authorized_records is not None:
+                # Carry every checked resource forward, including a dependency
+                # seen in a tool/card row but omitted by an older final writer.
+                verified = EvidenceScopes()
+                for name, args in turn_tools:
+                    if name == "execute_tool":
+                        name, args = args["tool_name"], args["tool_args"]
+                    verified.add_query(name, args)
+                for artifact in [*authorized_artifacts, *inherited]:
+                    verified.add({k: artifact[k] for k in ("publication_id", "turn_id", "assistant_message_id")})
+                for row in rows:
+                    if row.get("role") in {"user", "assistant", "ai", "tool"}:
+                        # Hermes prefers top-level protocol fields. Use exactly the fields checked above.
+                        if row.get("role") in {"assistant", "ai"}:
+                            row = {**row, "tool_calls": _record_tool_calls(row)}
+                            prop = row.get("property") or {}
+                            extra = prop.get("extra") or {}
+                            if EVIDENCE_SCOPES_KEY in extra:
+                                extra = {**extra, EVIDENCE_SCOPES_KEY: verified.snapshot()}
+                                row["property"] = {**prop, "extra": extra}
+                        elif row.get("role") == "tool":
+                            row = {
+                                **row,
+                                "tool_call_id": _record_builtin(row).get("tool_call_id") or row.get("tool_call_id"),
+                            }
+                        authorized_records.append(row)
 
+        if not answer_text and filtered_artifacts:
+            card = filtered_artifacts[0]
+            answer_text = card.get("fallback_text") or card.get("title") or "本轮回复包含卡片。"
         projected_turns.append(
             {
                 "turn_id": tid,
+                **({"status": "failed"} if rows[-1].get("status") in {"error", "failed", "fail"} else {}),
                 "created_at": created_at,
                 "question": question,
-                "answer_text": "\n\n".join(answer_parts).strip() if answer_parts else None,
+                "answer_text": answer_text,
                 "tools": tools,
-                "artifacts": filtered_artifacts,
+                "artifacts": [_strip_internal_artifact_fields(artifact) for artifact in filtered_artifacts],
             }
         )
 
@@ -295,9 +431,18 @@ def build_run_result(
     """Build the unified WhaleRunResult payload shared by whale_ask and whale_get_session."""
     turns = turns or []
     warnings = list(warnings or [])
-    status = run.status if run is not None else "succeeded"
-    is_active = status in WhaleRunState.ACTIVE_STATUSES
     latest_turn = turns[-1] if turns else None
+    if run is not None:
+        status = run.status
+    elif latest_turn and latest_turn.get("status"):
+        status = latest_turn["status"]
+    else:
+        status = (
+            WhaleRunState.STATUS_SUCCEEDED
+            if latest_turn and latest_turn.get("answer_text")
+            else WhaleRunState.STATUS_NEEDS_WEB
+        )
+    is_active = status in WhaleRunState.ACTIVE_STATUSES
 
     result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,

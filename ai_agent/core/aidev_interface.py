@@ -23,6 +23,7 @@ from ai_agent.utils import get_langfuse_callback, handle_streaming_response_with
 from ai_agent.services.local_command_handler import LocalCommandProcessor
 from aidev_agent.core.extend.agent.qa import CommonQAAgent
 from ai_agent.core.custom_config_manager import CustomConfigManager
+from ai_agent.core.session_ownership import _conflicting_owner, verify_owned_session_response
 
 logger = logging.getLogger("ai_whale")
 
@@ -125,10 +126,6 @@ class AIDevInterface:
             **({"headers": {"X-BKAIDEV-USER": username}} if username else {}),
         )
 
-    @staticmethod
-    def _conflicting_owner(row, username):
-        return any(row.get(field) not in (None, "", username) for field in ("created_by", "username", "bk_username"))
-
     def _find_session_on_page(self, session_code, username, page):
         # 与历史归属检查共用未按协议过滤的用户列表，避免漏掉旧版会话。
         page_size = 100
@@ -139,7 +136,7 @@ class AIDevInterface:
             return None, False
         matches = [row for row in records if isinstance(row, dict) and row.get("session_code") == session_code]
         if matches:
-            if len(matches) != 1 or self._conflicting_owner(matches[0], username):
+            if len(matches) != 1 or _conflicting_owner(matches[0], username):
                 raise NotFound("会话不存在或无权访问")
             return matches[0], False
         count = data.get("count") if isinstance(data, dict) else None
@@ -168,19 +165,8 @@ class AIDevInterface:
                 return {"data": match}
 
         response = self.retrieve_chat_session(session_code, username=username)
-        session = response.get("data") if isinstance(response, dict) and response.get("result") is not False else None
-        returned_code = session.get("session_code") if isinstance(session, dict) else None
-        if (
-            not isinstance(session, dict)
-            or self._conflicting_owner(session, username)
-            or (returned_code not in (None, "") and returned_code != session_code)
-        ):
-            raise NotFound("会话不存在或无权访问")
-        owner = session.get("username") or session.get("bk_username")
-        if owner:
-            if owner == username:
-                return response
-            raise NotFound("会话不存在或无权访问")
+        if verify_owned_session_response(response, session_code=session_code, username=username):
+            return response
 
         # 旧协议没有明确的归属字段，按用户列表确认。已查过的第一页无需重复读取。
         while more:
@@ -298,7 +284,7 @@ class AIDevInterface:
             return None
 
     # ==================== 会话内容管理 ====================
-    def create_chat_session_content(self, params, username=None):
+    def create_chat_session_content(self, params, username=None, *, timeout=None):
         """创建会话内容"""
         property_data = params.get("property", {})
 
@@ -316,7 +302,9 @@ class AIDevInterface:
             logger.error("create_chat_session_content: process command error->[%s]", e)
 
         res = self.api_client.api.create_chat_session_content(
-            json=params, **({"headers": {"X-BKAIDEV-USER": username}} if username else {})
+            json=params,
+            **({"headers": {"X-BKAIDEV-USER": username}} if username else {}),
+            **({"timeout": timeout} if timeout is not None else {}),
         )
         return res
 

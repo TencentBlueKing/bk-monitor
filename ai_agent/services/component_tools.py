@@ -54,7 +54,7 @@ _CONTEXT_FIELDS = (
 
 
 def query_context_from_evidence(entry):
-    arguments = entry.get("arguments") or {}
+    arguments = {**(entry.get("arguments") or {}), **(entry.get("resource_scope") or {})}
     selected = {
         key: value
         for key in _CONTEXT_FIELDS

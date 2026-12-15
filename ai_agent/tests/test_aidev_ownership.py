@@ -8,8 +8,8 @@ from unittest.mock import Mock
 import pytest
 from rest_framework.exceptions import NotFound
 
-from ai_agent.core.aidev_interface import AIDevInterface
-from ai_agent.services import agui_api
+from ai_agent.core.session_ownership import verify_owned_session_response
+from ai_agent.services import agui_api, generative_ui
 from ai_agent.services.agui import ChatRun
 from ai_agent.services.alert_diagnosis_cards import normalize_metric_series_data
 from ai_agent.services.generative_ui import (
@@ -19,43 +19,25 @@ from ai_agent.services.generative_ui import (
 )
 
 
-@pytest.mark.parametrize("access_only", [True, False])
-def test_retrieve_owned_chat_session_rejects_conflicting_owner_fields(access_only):
-    """Conflicting username/created_by fields must fail closed in both access_only and full modes."""
-    interface = AIDevInterface.__new__(AIDevInterface)
-    interface.api_client = Mock()
-    interface.api_client.api.retrieve_chat_session.return_value = {
-        "result": True,
-        "data": {
-            "session_code": "monitor-2-" + "a" * 32,
-            "username": "user-a",
-            "created_by": "user-b",
-        },
-    }
-    interface.api_client.api.list_chat_session.return_value = {
-        "result": True,
-        "data": {"results": [{"session_code": "monitor-2-" + "a" * 32, "username": "user-a"}], "count": 1},
-    }
-
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"created_by": "user-b"},
+        {"bk_username": "user-b"},
+        {"username": "user-b"},
+        {"session_code": "other"},
+    ],
+)
+def test_session_detail_rejects_conflicting_identity(changes):
+    session = {"session_code": "session", "username": "user-a", **changes}
     with pytest.raises(NotFound):
-        interface.retrieve_owned_chat_session("monitor-2-" + "a" * 32, username="user-a", access_only=access_only)
+        verify_owned_session_response({"data": session}, session_code="session", username="user-a")
 
 
-@pytest.mark.parametrize("access_only", [True, False])
-def test_retrieve_owned_chat_session_rejects_mismatched_session_code(access_only):
-    """If AIDEV returns a different session_code than requested, refuse to trust it."""
-    interface = AIDevInterface.__new__(AIDevInterface)
-    interface.api_client = Mock()
-    interface.api_client.api.retrieve_chat_session.return_value = {
-        "result": True,
-        "data": {
-            "session_code": "monitor-2-" + "b" * 32,
-            "username": "user-a",
-        },
-    }
-
-    with pytest.raises(NotFound):
-        interface.retrieve_owned_chat_session("monitor-2-" + "a" * 32, username="user-a", access_only=access_only)
+def test_session_detail_requires_list_lookup_without_explicit_owner():
+    verify = dict(session_code="session", username="user-a")
+    assert verify_owned_session_response({"data": {"username": "user-a"}}, **verify)
+    assert not verify_owned_session_response({"data": {"created_by": "user-a"}}, **verify)
 
 
 def test_prepare_history_accepts_preclaimed_run_handle(monkeypatch):
@@ -86,6 +68,13 @@ def test_prepare_history_accepts_preclaimed_run_handle(monkeypatch):
 
 def test_generative_ui_store_mcp_authorization_and_query_context_stripping(monkeypatch):
     """MCP artifact lookup enforces tenant/owner/biz/turn/message/bound/digest and strips query_context."""
+    if generative_ui.Draft202012Validator is None:
+        # The public contract job has no JSON Schema SDK. Isolate schema validation only.
+        def check_metric_spec(spec):
+            assert spec["elements"][spec["root"]]["props"]["data"]["result"]["series"]
+
+        monkeypatch.setattr(generative_ui, "validate_ui_spec", check_metric_spec)
+
     data, _ = normalize_metric_series_data(
         title="CPU Usage",
         unit="%",
