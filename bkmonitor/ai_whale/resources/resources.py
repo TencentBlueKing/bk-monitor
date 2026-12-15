@@ -69,7 +69,9 @@ class CreateChatSessionResource(Resource):
             is_temporary,
         )
         session_res = aidev_interface.create_chat_session(params=validated_request_data, username=username)
-        return agui_api.response_data(session_res)
+        result = agui_api.response_data(session_res)
+        _register_web_session_binding(session_code, username=username, validated_request_data=validated_request_data)
+        return result
 
 
 class RetrieveChatSessionResource(Resource):
@@ -232,10 +234,25 @@ class CreateChatSessionContentResource(Resource):
             return True
 
         username = get_request_username()
-        aidev_interface.retrieve_owned_chat_session(session_code, username=username, access_only=agui_api.enabled())
-        return agui_api.response_data(
-            aidev_interface.create_chat_session_content(params=validated_request_data, username=username)
+        session_resp = aidev_interface.retrieve_owned_chat_session(session_code, username=username, access_only=False)
+        is_temp = bool(((session_resp or {}).get("data") or {}).get("is_temporary", False))
+        web_pending = _claim_web_pending_for_user_message(
+            session_code,
+            role=role,
+            username=username,
+            validated_request_data=validated_request_data,
+            is_temporary=is_temp,
         )
+        try:
+            response = aidev_interface.create_chat_session_content(params=validated_request_data, username=username)
+            data = agui_api.response_data(response)
+            if web_pending is not None:
+                _bind_web_pending_from_response(session_code, web_pending, data, validated_request_data)
+            return data
+        except Exception:
+            if web_pending is not None:
+                _release_web_pending(session_code, web_pending)
+            raise
 
 
 def _request_bk_biz_id(validated_request_data=None):
@@ -252,6 +269,165 @@ def _request_bk_biz_id(validated_request_data=None):
         if candidate is not None and str(candidate) != "":
             return candidate
     return None
+
+
+def _request_tenant_id() -> str:
+    from constants.common import DEFAULT_TENANT_ID
+
+    request = get_local_request()
+    user = getattr(request, "user", None) if request is not None else None
+    tenant = str(getattr(user, "tenant_id", "") or "").strip()
+    if tenant:
+        return tenant
+    if request is not None and getattr(settings, "ENABLE_MULTI_TENANT_MODE", False):
+        return str(request.META.get("HTTP_X_BK_TENANT_ID") or "").strip()
+    return DEFAULT_TENANT_ID
+
+
+def _coordination_biz_id(session_code: str, validated_request_data=None) -> int | None:
+    from ai_whale.mcp.contracts import extract_biz_id_from_session_code
+    from ai_whale.mcp.settings import parse_strict_biz_id
+
+    parsed = parse_strict_biz_id(_request_bk_biz_id(validated_request_data))
+    if parsed is not None:
+        return parsed
+    return extract_biz_id_from_session_code(session_code)
+
+
+def _should_coordinate_web(session_code: str, username: str, tenant_id: str) -> bool:
+    from ai_whale.mcp.coordination import WhaleSessionCoordinator
+    from ai_whale.mcp.settings import anywhere_enabled, is_pilot_user
+
+    if not anywhere_enabled() or not username or not tenant_id:
+        return False
+    if is_pilot_user(username, tenant_id):
+        return True
+    return WhaleSessionCoordinator.has_binding(session_code)
+
+
+def _register_web_session_binding(session_code: str, *, username: str, validated_request_data=None) -> None:
+    from ai_whale.mcp.coordination import WhaleSessionCoordinator
+    from ai_whale.mcp.settings import anywhere_enabled, is_pilot_user
+    from ai_whale.models import WhaleSessionBinding
+
+    if not anywhere_enabled() or (validated_request_data or {}).get("is_temporary", False):
+        return
+    bk_biz_id = _coordination_biz_id(session_code, validated_request_data)
+    tenant_id = _request_tenant_id()
+    if bk_biz_id is None or not tenant_id or not username:
+        return
+    if not is_pilot_user(username, tenant_id):
+        return
+    WhaleSessionCoordinator.register_session_binding(
+        tenant_id=tenant_id,
+        username=username,
+        bk_biz_id=bk_biz_id,
+        session_code=session_code,
+        source=WhaleSessionBinding.SOURCE_WEB,
+    )
+
+
+def _claim_web_pending_for_user_message(
+    session_code: str,
+    *,
+    role: str,
+    username: str,
+    validated_request_data=None,
+    is_temporary: bool = False,
+):
+    from ai_whale.mcp.coordination import WhaleSessionCoordinator
+    from ai_whale.mcp.settings import is_pilot_user
+
+    tenant_id = _request_tenant_id()
+    if not _should_coordinate_web(session_code, username, tenant_id):
+        return None
+    if is_temporary:
+        return None
+    if role != "user" or not agui_api.enabled():
+        WhaleSessionCoordinator.assert_session_writable(
+            tenant_id=tenant_id, username=username, session_code=session_code
+        )
+        return None
+
+    bk_biz_id = _coordination_biz_id(session_code, validated_request_data)
+    if bk_biz_id is None:
+        WhaleSessionCoordinator.assert_session_writable(
+            tenant_id=tenant_id, username=username, session_code=session_code
+        )
+        return None
+    prop = validated_request_data.get("property") if isinstance(validated_request_data, dict) else {}
+    prop = prop if isinstance(prop, dict) else {}
+    builtin = prop.get("builtin_property") if isinstance(prop.get("builtin_property"), dict) else {}
+    turn_id = str(prop.get("turn_id") or "")
+    message_id = str(builtin.get("message_id") or "")
+    return WhaleSessionCoordinator.claim_web_pending(
+        tenant_id=tenant_id,
+        username=username,
+        bk_biz_id=bk_biz_id,
+        session_code=session_code,
+        turn_id=turn_id,
+        message_id=message_id,
+        allow_create_binding=is_pilot_user(username, tenant_id),
+    )
+
+
+def _bind_web_pending_from_response(session_code: str, lease_info, response_data, validated_request_data) -> None:
+    from ai_whale.mcp.coordination import WhaleSessionCoordinator
+
+    lease_token, generation = lease_info
+    req_prop = (validated_request_data.get("property") or {}) if isinstance(validated_request_data, dict) else {}
+    req_builtin = (req_prop.get("builtin_property") or {}) if isinstance(req_prop, dict) else {}
+    resp_prop = (response_data.get("property") or {}) if isinstance(response_data, dict) else {}
+    resp_builtin = (resp_prop.get("builtin_property") or {}) if isinstance(resp_prop, dict) else {}
+    turn_id = str(resp_prop.get("turn_id") or req_prop.get("turn_id") or "")
+    client_msg_id = str(req_builtin.get("message_id") or resp_builtin.get("message_id") or "")
+    db_msg_id = str(response_data.get("id") or "") if isinstance(response_data, dict) else ""
+    combined_id = "|".join(dict.fromkeys(mid for mid in (client_msg_id, db_msg_id) if mid))
+    WhaleSessionCoordinator.bind_web_pending_message(
+        session_code=session_code,
+        lease_token=lease_token,
+        generation=generation,
+        turn_id=turn_id,
+        message_id=combined_id,
+    )
+
+
+def _release_web_pending(session_code: str, lease_info) -> None:
+    from ai_whale.mcp.coordination import WhaleSessionCoordinator
+
+    lease_token, generation = lease_info
+    WhaleSessionCoordinator.release_web_turn(
+        session_code=session_code,
+        lease_token=lease_token,
+        generation=generation,
+    )
+
+
+def _upgrade_web_completion_run(
+    session_code: str,
+    *,
+    username: str,
+    message_id=None,
+    validated_request_data=None,
+    is_temporary: bool = False,
+):
+    from ai_whale.mcp.coordination import WhaleSessionCoordinator
+    from ai_whale.mcp.settings import is_pilot_user
+
+    tenant_id = _request_tenant_id()
+    if is_temporary or not _should_coordinate_web(session_code, username, tenant_id):
+        return None
+    bk_biz_id = _coordination_biz_id(session_code, validated_request_data)
+    if bk_biz_id is None:
+        return None
+    return WhaleSessionCoordinator.upgrade_web_running(
+        tenant_id=tenant_id,
+        username=username,
+        bk_biz_id=bk_biz_id,
+        session_code=session_code,
+        message_id=str(message_id or ""),
+        allow_create_binding=is_pilot_user(username, tenant_id),
+    )
 
 
 class GetChatSessionContentsResource(Resource):
@@ -352,9 +528,17 @@ class UpdateChatSessionContentResource(Resource):
     @ai_metrics_decorator(ai_metrics_reporter=metrics_reporter)
     def perform_request(self, validated_request_data):
         session_code = validated_request_data.get("session_code")
+        username = get_request_username()
         logger.info("UpdateChatSessionContentResource: try to update content with session_code->[%s]", session_code)
+        tenant_id = _request_tenant_id()
+        if session_code and _should_coordinate_web(session_code, username, tenant_id):
+            from ai_whale.mcp.coordination import WhaleSessionCoordinator
+
+            WhaleSessionCoordinator.assert_session_writable(
+                tenant_id=tenant_id, username=username, session_code=session_code
+            )
         return agui_api.response_data(
-            aidev_interface.update_chat_session_content(params=validated_request_data, username=get_request_username())
+            aidev_interface.update_chat_session_content(params=validated_request_data, username=username)
         )
 
 
@@ -414,6 +598,17 @@ class CreateChatCompletionResource(Resource):
         if agui_api.enabled() and execute_kwargs.get("stream", False):
             if getattr(settings, "AI_AGENT_BACKEND", "aidev") != "hermes":
                 raise serializers.ValidationError("AG-UI 会话模式需要选择 Hermes 执行内核")
+            session_resp = aidev_interface.retrieve_owned_chat_session(
+                session_code, username=username, access_only=False
+            )
+            is_temp = bool(((session_resp or {}).get("data") or {}).get("is_temporary", False))
+            coordinated_run = _upgrade_web_completion_run(
+                session_code,
+                username=username,
+                message_id=validated_request_data.get("messageId"),
+                validated_request_data=validated_request_data,
+                is_temporary=is_temp,
+            )
             try:
                 history, run = agui_api.prepare_history(
                     aidev_interface,
@@ -421,9 +616,20 @@ class CreateChatCompletionResource(Resource):
                     username,
                     validated_request_data.get("messageId"),
                     bk_biz_id=bk_biz_id,
+                    run=coordinated_run,
                 )
-            except ValueError as error:
-                raise serializers.ValidationError(str(error)) from None
+            except Exception as error:
+                if coordinated_run is not None:
+                    coordinated_run.close()
+                if isinstance(error, ValueError):
+                    raise serializers.ValidationError(str(error)) from None
+                raise
+        elif _should_coordinate_web(session_code, username, _request_tenant_id()):
+            from ai_whale.mcp.coordination import WhaleSessionCoordinator
+
+            WhaleSessionCoordinator.assert_session_writable(
+                tenant_id=_request_tenant_id(), username=username, session_code=session_code
+            )
         try:
             return aidev_interface.create_chat_completion(
                 session_code=session_code,
@@ -452,7 +658,24 @@ class StopSessionContentResource(Resource):
         session_code, username = validated_request_data["session_code"], get_request_username()
         # The cache key includes the authenticated user. Other users cannot stop
         # this run by supplying its session code or a username in the request.
-        return {"stopped": ChatRun.stop(session_code, username)}
+        stopped = ChatRun.stop(session_code, username)
+        from ai_whale.mcp.settings import anywhere_enabled
+
+        if anywhere_enabled():
+            from ai_whale.mcp.coordination import WhaleSessionCoordinator
+
+            tenant_id = _request_tenant_id()
+            if tenant_id:
+                stopped = (
+                    WhaleSessionCoordinator.stop_session_turn(
+                        tenant_id=tenant_id,
+                        username=username,
+                        session_code=session_code,
+                        web_only=True,
+                    )
+                    or stopped
+                )
+        return {"stopped": stopped}
 
 
 # -------------------- 凭证管理 -------------------- #

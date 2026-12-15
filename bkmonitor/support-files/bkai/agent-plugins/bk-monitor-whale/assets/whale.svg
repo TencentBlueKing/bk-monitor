@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="BlueKing Monitor Whale">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E6FFF"/>
+      <stop offset="100%" stop-color="#0B3D91"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#69C0FF"/>
+      <stop offset="100%" stop-color="#E6F4FF"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bg)"/>
+  <path d="M26 76 C26 50, 50 38, 76 42 C92 44, 102 55, 102 69 C102 83, 89 92, 70 92 L46 92 C34 92, 26 86, 26 76 Z" fill="#FFFFFF"/>
+  <path d="M96 63 C106 58, 110 49, 107 41 C100 45, 96 50, 94 55 C90 48, 84 44, 78 44 C82 52, 87 58, 96 63 Z" fill="#FFFFFF"/>
+  <circle cx="51" cy="63" r="4.5" fill="#0B3D91"/>
+  <path d="M38 78 Q50 85 66 79" fill="none" stroke="#1E6FFF" stroke-width="4" stroke-linecap="round"/>
+  <path d="M22 100 Q44 93 64 100 T106 100" fill="none" stroke="url(#wave)" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="64" cy="27" r="4" fill="#91D5FF"/>
+  <path d="M64 38 L64 31 M58 34 L54 29 M70 34 L74 29" stroke="#91D5FF" stroke-width="3" stroke-linecap="round"/>
+</svg>

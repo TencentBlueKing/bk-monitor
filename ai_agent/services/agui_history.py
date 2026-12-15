@@ -59,6 +59,7 @@ class AguiSessionHistory:
         self.alert_queries = None
         self.recent_questions = frozenset()
         self.agent_trace_id = ""
+        self.write_guard = None
 
     def set_agent_trace_id(self, trace_id):
         if valid_trace_id(trace_id):
@@ -68,6 +69,14 @@ class AguiSessionHistory:
         self.pending_publications = list(publications or [])
 
     def _write(self, role, content, message_id, *, status="complete", extra=None, **builtin):
+        if callable(self.write_guard) and not self.write_guard():
+            self.failed = True
+            logger.warning(
+                "AG-UI history write blocked after losing run ownership: session_code=%s turn_id=%s",
+                self.session_code,
+                self.turn_id,
+            )
+            return False
         if message_id in self.written:
             return False
         # A timeout can occur after commit. Do not retry and duplicate a message.

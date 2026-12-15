@@ -1163,6 +1163,111 @@ class GenerativeUIPublicationStore:
         return record
 
     @classmethod
+    def get_authorized_for_mcp(
+        cls,
+        publication_id: str,
+        *,
+        tenant_id: str,
+        session_code: str,
+        username: str,
+        bk_biz_id,
+        turn_id: str = "",
+        assistant_message_id: str = "",
+    ) -> dict | None:
+        """Fail-closed MCP artifact lookup verifying tenant, owner, biz, turn, message, and digest."""
+        if not publication_id or not tenant_id or not session_code or not username:
+            return None
+        record = cls.get_authorized(
+            publication_id,
+            session_code=session_code,
+            username=username,
+            bk_biz_id=bk_biz_id,
+        )
+        if not isinstance(record, dict):
+            return None
+        stored_tenant = str(record.get("tenant_id") or "")
+        if stored_tenant and stored_tenant != str(tenant_id):
+            return None
+        if getattr(settings, "ENABLE_MULTI_TENANT_MODE", False) and stored_tenant != str(tenant_id):
+            return None
+        if turn_id and str(record.get("turn_id") or "") != str(turn_id):
+            return None
+        if assistant_message_id:
+            stored_msg = str(record.get("assistant_message_id") or "")
+            if stored_msg and stored_msg != str(assistant_message_id):
+                return None
+        spec = record.get("spec")
+        if not isinstance(spec, dict):
+            return None
+        card_type = str(record.get("card_type") or "")
+        source_alert_id = str(record.get("source_alert_id") or "")
+        query_context = record.get("query_context") if isinstance(record.get("query_context"), dict) else None
+        stored_digest = str(record.get("content_digest") or "")
+        expected_digest = compute_spec_digest(
+            card_type,
+            spec,
+            source_alert_id=source_alert_id,
+            query_context=query_context,
+        )
+        if not stored_digest or expected_digest != stored_digest:
+            return None
+        try:
+            validate_ui_spec(spec)
+        except Exception:
+            return None
+        return {
+            "publication_id": str(record.get("publication_id") or publication_id),
+            "turn_id": str(record.get("turn_id") or turn_id),
+            "assistant_message_id": str(record.get("assistant_message_id") or assistant_message_id),
+            "sequence": int(record.get("sequence") or 0),
+            "contract_version": str(record.get("contract_version") or CONTRACT_VERSION),
+            "card_type": card_type,
+            "component": str(record.get("component") or ""),
+            "block_id": str(record.get("block_id") or ""),
+            "title": str(record.get("title") or ""),
+            "spec": spec,
+            "fallback_text": str(record.get("fallback_text") or ""),
+            "source_alert_id": source_alert_id,
+        }
+
+    @classmethod
+    def list_authorized_for_mcp(
+        cls,
+        publication_refs: list[dict] | list[str],
+        *,
+        tenant_id: str,
+        session_code: str,
+        username: str,
+        bk_biz_id,
+        turn_id: str = "",
+        assistant_message_id: str = "",
+        limit: int = MAX_CARDS_PER_TURN,
+    ) -> list[dict]:
+        """Batch-authorize bound publications for MCP consumers without exposing query_context."""
+        if not publication_refs or limit <= 0:
+            return []
+        artifacts: list[dict] = []
+        seen: set[str] = set()
+        for item in publication_refs:
+            pub_id = item.get("publication_id") if isinstance(item, dict) else item
+            if not isinstance(pub_id, str) or not pub_id or pub_id in seen:
+                continue
+            seen.add(pub_id)
+            artifact = cls.get_authorized_for_mcp(
+                pub_id,
+                tenant_id=tenant_id,
+                session_code=session_code,
+                username=username,
+                bk_biz_id=bk_biz_id,
+                turn_id=turn_id,
+                assistant_message_id=assistant_message_id,
+            )
+            if artifact is not None:
+                artifacts.append(artifact)
+        artifacts.sort(key=lambda row: (row.get("sequence", 0), row.get("publication_id", "")))
+        return artifacts[:limit]
+
+    @classmethod
     def latest_bound_alert_ids(cls, *, session_code: str, username: str, bk_biz_id) -> set[str]:
         """Return distinct source_alert_id(s) from the latest confirmed bound turn for this user/session/biz."""
         req_biz = normalize_bk_biz_id(bk_biz_id)

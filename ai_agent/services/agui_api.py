@@ -77,7 +77,7 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
     )
 
 
-def prepare_history(interface, session_code, username, message_id=None, *, bk_biz_id=None):
+def prepare_history(interface, session_code, username, message_id=None, *, bk_biz_id=None, run=None):
     if not username:
         raise ValueError("缺少登录用户身份")
     try:
@@ -127,4 +127,4 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
         history.followup_context = resolve_followup(
             ref, session_code=session_code, username=username, bk_biz_id=bk_biz_id
         )
-    return history, ChatRun(session_code, username)
+    return history, run if run is not None else ChatRun(session_code, username)

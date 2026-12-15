@@ -1,0 +1,97 @@
+{
+  "plugin_name": "bk-monitor-whale",
+  "version": "1.0.0",
+  "license": "MIT",
+  "author": {
+    "name": "BlueKing Monitor"
+  },
+  "mcp_server_name": "bk-monitor-whale",
+  "token_env_var": "BK_MONITOR_TOKEN",
+  "default_mcp_url": "https://apigw.example.com/api/bk-apigateway/prod/api/v2/mcp-servers/bk-monitor-prod-ai-whale/mcp/",
+  "default_token_doc_url": "https://bkauth.example.com/web/dashboard/token/realms/blueking/personal-tokens?audience=gateway%3A*%2Fapi%3A*%2Cmcp%3A*",
+  "display_name": {
+    "zh": "蓝鲸监控小鲸",
+    "en": "BK Monitor Whale"
+  },
+  "profession": {
+    "zh": "蓝鲸监控小鲸",
+    "en": "BK Monitor Whale"
+  },
+  "display_description": {
+    "zh": "连接蓝鲸监控平台（个人令牌直连，无需浏览器预热），覆盖值班告警巡检、单跳告警取证、指标/日志/Trace/Profiling/事件/AI 观测/仪表盘/资源关联/告警配置全 10 类只读排查与个人会话续聊。",
+    "en": "Connects directly to BlueKing Monitor via personal token (no browser warmup required) for duty triage, one-hop alert evidence, full 10-scenario read-only observability analysis, and Web/MCP session continuity."
+  },
+  "category_id": "02-Engineering",
+  "cursor_min_version": "2.6.0",
+  "tags": [
+    {
+      "zh": "监控排查",
+      "en": "Monitoring"
+    },
+    {
+      "zh": "告警分析",
+      "en": "Alert triage"
+    },
+    {
+      "zh": "可观测性",
+      "en": "Observability"
+    },
+    {
+      "zh": "蓝鲸监控",
+      "en": "BlueKing Monitor"
+    }
+  ],
+  "keywords": [
+    "bk-monitor",
+    "monitor-whale",
+    "blueking",
+    "observability",
+    "alert-triage",
+    "mcp"
+  ],
+  "default_init_prompt": {
+    "zh": "列出我有权限查看的监控业务和空间列表，等我选好后再开始值班巡检或排查告警。",
+    "en": "List my authorized BlueKing Monitor spaces so I can pick one for duty triage or alert investigation."
+  },
+  "quick_prompts": [
+    {
+      "zh": "列出我有权限查看的监控业务和空间列表，等我选好后再开始值班巡检或排查告警。",
+      "en": "List my authorized BlueKing Monitor spaces so I can pick one for duty triage or alert investigation."
+    },
+    {
+      "zh": "帮我查看目标业务最近 24 小时的未恢复告警总览，按致命优先、未屏蔽未确认优先汇总待处置清单。",
+      "en": "Summarize active unrecovered alerts in my target business over the last 24 hours, prioritized by fatal and unshielded/unacknowledged items."
+    },
+    {
+      "zh": "帮我拉取一条指定告警 ID 或监控告警链接的完整证据包（趋势图、时间线、策略快照、关联实例/Trace/日志摘要）并给出根因排查建议。",
+      "en": "Collect a one-hop alert evidence pack (trend graph, timeline, strategy snapshot, instances, traces, and log hit summary) for a given alert ID or Monitor URL."
+    }
+  ],
+  "tools": [
+    "whale_list_spaces",
+    "whale_get_duty_brief",
+    "whale_get_alert_evidence",
+    "whale_list_sessions",
+    "whale_get_session",
+    "whale_ask",
+    "whale_cancel_run"
+  ],
+  "scenarios": [
+    "告警分析",
+    "指标查询",
+    "日志拉取",
+    "Trace 链路",
+    "Profiling 性能",
+    "事件查询",
+    "AI 应用观测",
+    "仪表盘查询",
+    "资源关联",
+    "告警配置"
+  ],
+  "skills": [
+    "bk-monitor-whale",
+    "whale-setup",
+    "whale-status",
+    "whale-switch"
+  ]
+}

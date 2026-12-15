@@ -1319,6 +1319,7 @@ def test_registry_rejects_unreviewed_mcp_source_file(tmp_path):
 def test_private_mcp_sources_are_not_part_of_tool_search():
     catalog = registry.get_tool_registry()
     assert registry.IGNORED_SOURCE_FILES == {
+        "ai_whale_mcp.yaml",
         "openclaw_recovering_mcp.yaml",
         "operation_mcp.yaml",
         "ops_mcp.yaml",
@@ -1328,6 +1329,13 @@ def test_private_mcp_sources_are_not_part_of_tool_search():
 
     assert get_mcp_permission_action_by_server_name("bk-monitor-prod-operation") == "using_operation_mcp"
     for tool_name in (
+        "whale_list_spaces",
+        "whale_get_duty_brief",
+        "whale_get_alert_evidence",
+        "whale_list_sessions",
+        "whale_get_session",
+        "whale_ask",
+        "whale_cancel_run",
         "search_openclaw_spans",
         "get_openclaw_trace_detail",
         "search_openclaw_logs",

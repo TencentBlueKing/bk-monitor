@@ -214,7 +214,11 @@ def _get_redis_client():
                 if hasattr(raw_client, "eval"):
                     return raw_client
         except Exception as exc:  # pylint: disable=broad-except
-            logger.warning("Failed to acquire Redis client from cache '%s' for MCP rate limit: %s", alias, exc)
+            logger.warning(
+                "Failed to acquire Redis client from cache '%s' for MCP rate limit: error_type=%s",
+                alias,
+                type(exc).__name__,
+            )
     return None
 
 
@@ -429,6 +433,202 @@ def check_mcp_rate_limit(
     if decision.allowed:
         return None
 
+    request.mcp_usage_tool = tool_name or getattr(request, "mcp_usage_tool", "")
+    request.unified_mcp_result_code = 429
+    return build_rate_limit_response(decision, tool_name)
+
+
+AI_WHALE_RATE_LIMIT_KEY_PREFIX = "bkmonitor:ai_whale_mcp:rl:v1"
+
+
+def evaluate_ai_whale_mcp_rate_limit(
+    username: str,
+    tool_name: str,
+    *,
+    tenant_id: str = DEFAULT_TENANT_ID,
+    redis_client: Any = None,
+) -> RateLimitDecision:
+    """Fail-closed per-(tenant, username) rate limit dedicated to AI Whale MCP Anywhere.
+
+    Unlike the general MCP rate limiter (which fails open), AI Whale MCP Anywhere runs
+    expensive multi-source observability queries and LLM turns under personal tokens and
+    MUST fail closed (503) when Redis is unavailable or misconfigured.
+    """
+    from ai_whale.mcp.settings import rate_limit_enabled, rate_limit_per_minute
+
+    window_seconds = 60
+    if not rate_limit_enabled():
+        return RateLimitDecision(allowed=True, window_seconds=window_seconds)
+
+    normalized_user = (username or "").strip()
+    normalized_tool = (tool_name or "").strip()
+    if not normalized_user:
+        return RateLimitDecision(
+            allowed=False,
+            limited=True,
+            scope="ai_whale_user",
+            limit=0,
+            window_seconds=window_seconds,
+            retry_after=5,
+            reason="missing_user",
+        )
+
+    limit = rate_limit_per_minute()
+    if limit <= 0:
+        return RateLimitDecision(
+            allowed=False,
+            limited=True,
+            scope="ai_whale_config",
+            limit=0,
+            window_seconds=window_seconds,
+            retry_after=5,
+            reason="rate_limit_misconfigured",
+        )
+
+    client = redis_client if redis_client is not None else _get_redis_client()
+    if client is None:
+        return RateLimitDecision(
+            allowed=False,
+            limited=True,
+            scope="ai_whale_backend",
+            limit=limit,
+            window_seconds=window_seconds,
+            retry_after=5,
+            reason="redis_unavailable",
+        )
+
+    hash_tag = f"{{{_key_part(tenant_id or DEFAULT_TENANT_ID)}:{_key_part(normalized_user)}}}"
+    user_key = f"{AI_WHALE_RATE_LIMIT_KEY_PREFIX}:{hash_tag}:u"
+    try:
+        result = client.eval(_RATE_LIMIT_LUA, 1, user_key, window_seconds, limit)
+        allowed_flag, _, current, retry_after = (
+            int(result[0]),
+            int(result[1]),
+            int(result[2]),
+            int(result[3]),
+        )
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.warning(
+            "AI Whale MCP rate limit Redis evaluation failed (fail-closed), user=%s tool=%s error=%s",
+            normalized_user,
+            normalized_tool,
+            type(exc).__name__,
+        )
+        return RateLimitDecision(
+            allowed=False,
+            limited=True,
+            scope="ai_whale_backend",
+            limit=limit,
+            window_seconds=window_seconds,
+            retry_after=5,
+            reason="redis_error",
+        )
+
+    if allowed_flag == 1:
+        return RateLimitDecision(
+            allowed=True,
+            limited=False,
+            current=current,
+            limit=limit,
+            window_seconds=window_seconds,
+        )
+
+    return RateLimitDecision(
+        allowed=False,
+        limited=True,
+        scope="ai_whale_user",
+        limit=limit,
+        current=current,
+        window_seconds=window_seconds,
+        retry_after=max(1, retry_after),
+        reason="rate_limited",
+    )
+
+
+def check_ai_whale_mcp_rate_limit(
+    request,
+    *,
+    username: str | None,
+    tool_name: str,
+    mcp_server_name: str = "",
+    permission_action: str = "view_business_v2",
+    report_metric=None,
+    redis_client: Any = None,
+) -> JsonResponse | None:
+    """Fail-closed rate limit entry point for AuthenticationMiddleware._handle_ai_whale_mcp_auth."""
+    tenant_id = _resolve_tenant_id(request)
+    effective_username = username or getattr(getattr(request, "user", None), "username", "") or ""
+    decision = evaluate_ai_whale_mcp_rate_limit(
+        effective_username,
+        tool_name,
+        tenant_id=tenant_id,
+        redis_client=redis_client,
+    )
+    if decision.allowed:
+        return None
+
+    unavailable_reasons = {"redis_unavailable", "redis_error", "rate_limit_misconfigured", "missing_user"}
+    if decision.reason in unavailable_reasons:
+        log_mcp_event(
+            "ai_whale_rate_limit_unavailable",
+            request,
+            level=logging.WARNING,
+            username=effective_username,
+            tool=tool_name,
+            mcp_server=mcp_server_name,
+            reason=decision.reason,
+        )
+        if callable(report_metric):
+            report_metric(
+                tool_name=tool_name,
+                bk_biz_id=getattr(request, "biz_id", None),
+                username=effective_username,
+                status="rate_limit_unavailable",
+                permission_action=permission_action,
+                mcp_server_name=mcp_server_name,
+            )
+        request.mcp_usage_tool = tool_name or getattr(request, "mcp_usage_tool", "")
+        request.unified_mcp_result_code = 503
+        response = JsonResponse(
+            {
+                "result": False,
+                "code": 503,
+                "message": "监控小鲸限流服务暂不可用，请稍后重试。",
+                "data": {
+                    "reason": decision.reason,
+                    "tool": tool_name,
+                    "retry_after": decision.retry_after,
+                },
+            },
+            status=503,
+        )
+        response["Retry-After"] = str(max(1, decision.retry_after))
+        return response
+
+    log_mcp_event(
+        "rate_limited",
+        request,
+        level=logging.WARNING,
+        username=effective_username,
+        tool=tool_name,
+        mcp_server=mcp_server_name,
+        scope=decision.scope,
+        reason=decision.reason,
+        limit=decision.limit,
+        current=decision.current,
+        window_seconds=decision.window_seconds,
+        retry_after=decision.retry_after,
+        dry_run=False,
+    )
+    if callable(report_metric):
+        report_metric(
+            tool_name=tool_name,
+            bk_biz_id=getattr(request, "biz_id", None),
+            username=effective_username,
+            status="rate_limited",
+            permission_action=permission_action,
+            mcp_server_name=mcp_server_name,
+        )
     request.mcp_usage_tool = tool_name or getattr(request, "mcp_usage_tool", "")
     request.unified_mcp_result_code = 429
     return build_rate_limit_response(decision, tool_name)

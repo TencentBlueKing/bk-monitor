@@ -169,7 +169,12 @@ class AIDevInterface:
 
         response = self.retrieve_chat_session(session_code, username=username)
         session = response.get("data") if isinstance(response, dict) and response.get("result") is not False else None
-        if not isinstance(session, dict) or (access_only and self._conflicting_owner(session, username)):
+        returned_code = session.get("session_code") if isinstance(session, dict) else None
+        if (
+            not isinstance(session, dict)
+            or self._conflicting_owner(session, username)
+            or (returned_code not in (None, "") and returned_code != session_code)
+        ):
             raise NotFound("会话不存在或无权访问")
         owner = session.get("username") or session.get("bk_username")
         if owner:
