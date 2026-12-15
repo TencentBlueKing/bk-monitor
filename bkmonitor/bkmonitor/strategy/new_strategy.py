@@ -99,6 +99,7 @@ from bkmonitor.strategy.strict_kpi import (
     KPI_BKM,
     KPI_STRICT_LEGACY_ROUTE_KEY,
     KPI_STRICT_PLAN_ID,
+    clear_stale_strict_model,
     is_strict_kpi,
     reset_bkm_preparation,
 )
@@ -1026,6 +1027,7 @@ class Algorithm(AbstractConfig):
         }
 
     def _create(self):
+        clear_stale_strict_model(self.type, self.config)
         algorithm = AlgorithmModel.objects.create(
             type=self.type,
             config=self.config,
@@ -1100,6 +1102,7 @@ class Algorithm(AbstractConfig):
             or not isinstance(algorithm.config, Mapping)
             or not isinstance(self.config, Mapping)
         ):
+            clear_stale_strict_model(self.type, self.config)
             return self.config
 
         serializer_class = self.Serializer.AlgorithmSerializers.get(self.type)
@@ -1120,16 +1123,8 @@ class Algorithm(AbstractConfig):
         base_ai_service_control_config = {
             key: value for key, value in algorithm.config.items() if key in ai_service_control_field_names
         }
-        if (
-            algorithm.type == AlgorithmModel.AlgorithmChoices.IntelligentDetect
-            and algorithm.config.get("service_name") in ("strict", "strict_mode")
-            and not is_strict_kpi(self.type, self.config)
-            and (
-                algorithm.config.get("plan_id") != self.config.get("plan_id")
-                or self.config.get("service_name") not in (None, "", "default")
-            )
-        ):
-            # A different ordinary plan must not inherit the strict model or its deployment.
+        if is_strict_kpi(algorithm.type, algorithm.config) and not is_strict_kpi(self.type, self.config):
+            # 切出严格方案时不继承其专用部署。同方案修正旧模型名时保留灰度开关。
             base_ai_service_control_config.pop("service_name", None)
             base_ai_service_control_config.pop("grey_to_bkfara", None)
         request_ai_service_control_config = {
@@ -1140,6 +1135,7 @@ class Algorithm(AbstractConfig):
         )
 
         merged_config.update(merged_ai_service_control_config)
+        clear_stale_strict_model(self.type, merged_config)
         if self.persist_route_service_name:
             # On route rollback "default" is the saved model, not a serializer default to ignore.
             merged_config["service_name"] = self.config["service_name"]
@@ -3422,7 +3418,15 @@ class Strategy(AbstractConfig):
             algorithm.config = algorithm._merge_with_db_config(old_algorithm.instance)
         if not is_strict_kpi(algorithm.type, algorithm.config):
             requested_route = getattr(query, "intelligent_detect", {}) or {}
-            if requested_route.get(BKFARA_RESOURCE) == KPI_BKM:
+            clear_stale_strict_model(algorithm.type, algorithm.config)
+            if requested_route.get(BKFARA_RESOURCE) == KPI_BKM or (
+                requested_route.get("use_sdk")
+                and (
+                    is_strict_kpi(algorithm.type, old_config)
+                    or requested_route.get("strict_mode")
+                    or requested_route.get(KPI_STRICT_LEGACY_ROUTE_KEY)
+                )
+            ):
                 # Drop the old strict target without forcing SDK on a replacement Flow plan.
                 query.intelligent_detect = (
                     {"use_sdk": True, "status": SDKDetectStatus.PREPARING} if requested_route.get("use_sdk") else {}
@@ -3447,6 +3451,7 @@ class Strategy(AbstractConfig):
             route[KPI_STRICT_LEGACY_ROUTE_KEY] = snapshot
         if (
             same_metric
+            and is_strict_kpi(algorithm.type, old_config)
             and old_route.get(BKFARA_RESOURCE) == KPI_BKM
             and (keep_deployment or old_config.get("grey_to_bkfara") is True)
             and old_item.target == item.target

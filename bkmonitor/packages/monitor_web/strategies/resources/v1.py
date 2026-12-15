@@ -1703,7 +1703,8 @@ class StrategyConfigResource(Resource):
             if query_config.data_type_label != DataTypeLabel.TIME_SERIES:
                 continue
 
-            if (getattr(query_config, "intelligent_detect", {}) or {}).get(BKFARA_RESOURCE) == KPI_BKM:
+            route = getattr(query_config, "intelligent_detect", {}) or {}
+            if route.get("use_sdk") or route.get(BKFARA_RESOURCE) == KPI_BKM:
                 continue
 
             # 如果查询条件中存在特殊的方法，则报错
