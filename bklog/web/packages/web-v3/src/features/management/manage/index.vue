@@ -428,8 +428,14 @@ export default {
   width: var(--bklog-manage-menu-width-collapsed);
   min-width: 0;
   height: 100%;
+  // 窗口低于应用壳的最小高度时，底部按钮仍需留在可视区。
+  max-height: calc(100dvh - var(--bklog-navigation-header-height) - var(--notice-component-height, 0px));
   overflow: visible;
   transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+  .log-search-container.as-iframe & {
+    max-height: 100dvh;
+  }
 
   &.is-fixed {
     flex-basis: var(--bklog-manage-menu-width);
@@ -455,13 +461,13 @@ export default {
     width: var(--bklog-manage-menu-width);
   }
 
-  :deep(.t-default-menu),
-  :deep(.t-default-menu__inner) {
+  // 仅外层参与侧栏布局，保留 TDesign 内层的 100% 高度，让长菜单在页脚上方滚动。
+  :deep(.t-default-menu) {
     flex: 1;
     width: 100%;
     min-width: 0;
     min-height: 0;
-    height: auto;
+    overflow: hidden;
     --td-gray-color-13: var(--bklog-navigation-surface);
     --td-font-white-2: var(--bklog-navigation-header-text);
     --td-gray-color-10: #3b4660;
@@ -470,7 +476,9 @@ export default {
   :deep(.t-default-menu .t-menu) {
     box-sizing: border-box;
     width: 100%;
+    min-height: 0;
     padding: var(--bklog-space-12) var(--bklog-space-16) 0;
+    overflow-y: auto;
     gap: var(--bklog-space-8);
     scrollbar-width: none;
     transition: padding var(--manage-nav-motion);
