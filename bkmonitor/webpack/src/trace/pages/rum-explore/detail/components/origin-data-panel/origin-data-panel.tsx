@@ -90,20 +90,18 @@ export default defineComponent({
   },
   setup(props, { emit }) {
     const { t } = useI18n();
+    const hoverInfoRef = useTemplateRef<HTMLDivElement>('hoverInfo');
+    /** 配置了通用解释的 Key 悬浮时展示 hover-info 卡片，无 hover 数据的 Key 不加事件 */
+    const { hoverBindings, hoverData } = useHoverInfo();
+
     /** 展开的折叠块，默认展开 Attributes 与 Events 块，其余收起 */
     const expandedKeys = shallowRef<Set<string>>(new Set(['attributes', 'events']));
     /** 收起的二级分组（Links 按 trace_id、Events 按事件名），默认全部展开 */
     const collapsedGroups = shallowRef<Set<string>>(new Set());
     /** 已切换为「格式化」展示的 JSON 行，未记录的行默认以原文展示 */
     const jsonRows = shallowRef<Set<string>>(new Set());
-
-    const hoverInfoRef = useTemplateRef<HTMLDivElement>('hoverInfo');
-    /** 配置了通用解释的 Key 悬浮时展示 hover-info 卡片，无 hover 数据的 Key 不加事件 */
-    const { hoverBindings, hoverData } = useHoverInfo();
-
     /** Key 列宽度：按折叠块独立记录，分隔线拖拽只影响所在折叠块，不持久化 */
     const blockWidths = shallowRef<Record<string, number>>({});
-    const blockWidthOf = (blockKey: string) => blockWidths.value[blockKey] ?? DEFAULT_KEY_WIDTH;
     /** 指针悬停在分隔线上的折叠块 key */
     const hoveredBlockKey = shallowRef<string | null>(null);
     /** 正在拖拽分隔线的折叠块 key，拖拽期间保持该块分隔线高亮 */
@@ -112,6 +110,9 @@ export default defineComponent({
     const activeDividerBlockKey = computed(() => dragBlockKey.value ?? hoveredBlockKey.value);
     let dragStartX = 0;
     let dragStartWidth = 0;
+
+    /** Key 列宽度：按所在折叠块取内存记录，未拖拽过时回退默认值 */
+    const blockWidthOf = (blockKey: string) => blockWidths.value[blockKey] ?? DEFAULT_KEY_WIDTH;
 
     /** 拖拽分隔线调整所在折叠块 Key 列宽：限制在 [MIN_KEY_WIDTH, MAX_KEY_WIDTH] 区间内 */
     function handleDividerDrag(event: MouseEvent) {
@@ -142,12 +143,7 @@ export default defineComponent({
       document.addEventListener('mouseup', stopDividerDrag);
     }
 
-    onBeforeUnmount(() => {
-      document.removeEventListener('mousemove', handleDividerDrag);
-      document.removeEventListener('mouseup', stopDividerDrag);
-      document.body.style.userSelect = '';
-      dragBlockKey.value = null;
-    });
+    onBeforeUnmount(stopDividerDrag);
 
     /** 展开/收起整个折叠块，整条块头均可点击（cursor: pointer 见 scss） */
     function toggleBlock(key: string) {

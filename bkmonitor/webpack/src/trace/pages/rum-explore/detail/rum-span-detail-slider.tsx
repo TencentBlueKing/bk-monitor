@@ -143,10 +143,10 @@ export default defineComponent({
     const { t } = useI18n();
     /** 列表侧切换上一个 / 下一个时保留当前 tab */
     const activeTab = shallowRef<RumDetailTabType>(RumDetailTabEnum.BASIC);
-    const spanType = computed(() => props.context?.span_type || '');
     const isFullscreen = shallowRef(false);
     /** 顶部「原始数据」开关：开启后常规详情区整体切换为原始 JSON 视图 */
     const showOriginData = shallowRef(false);
+    const spanType = computed(() => props.context?.span_type || '');
     /** Error 影响面统计沿用页面所选时间范围，详情上下文里已带上 */
     const timeRange = computed<IRumTimeRange>(() => ({
       start_time: props.context?.start_time ?? 0,
