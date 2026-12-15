@@ -6,7 +6,7 @@
 flowchart LR
     Request[当前用户请求] --> Platform[AIDEV 配置与会话]
     Platform --> Tools[按请求装配授权工具]
-    Tools -->|标准告警诊断| Direct[直接查询独立分析]
+    Tools -->|标准告警诊断| Direct[读取已有分析与监控证据]
     Tools -->|其他问题| Hermes[Hermes SDK]
     Direct --> SSE
     Direct --> Trace
@@ -16,7 +16,11 @@ flowchart LR
     Hermes --> Trace[宿主 OpenTelemetry Provider]
 ```
 
-AG-UI 会话启用卡片时，完整匹配「帮我分析告警ID为{数字ID}的告警事件」或「帮我分析一下告警ID为{数字ID}的告警事件」的请求直接调用已挂载的 `publish_alert_diagnosis`。详情面板追问也可按完整模板直接读取。每次都复核当前用户、空间权限和告警归属，沿用会话写入和卡片绑定流程。场景切换、选区上下文及带额外要求的问题走模型。标准诊断的 Trace 带有 `bk.turn.route=direct_diagnosis`，不会产生模型 Token。
+AG-UI 会话启用卡片时，完整匹配「帮我分析告警ID为{数字ID}的告警事件」或「帮我分析一下告警ID为{数字ID}的告警事件」的请求直接调用已挂载的 `publish_alert_diagnosis`。详情面板追问也可按完整模板直接读取。每次都复核当前用户、空间权限和告警归属，沿用会话写入和卡片绑定流程。场景切换、选区上下文及带额外要求的问题走模型。标准诊断不调用模型，Trace 用 `bk.alert_analysis.answer_kind` 区分回答依据。
+
+报告和结论只读一次 `get_alert_analysis_result`。已认证用户查询真实告警时传 `include_incident_context=true`，优先使用独立分析。无独立结果时，支持该参数的服务可返回 `status=incident_context`、`is_mock=false`、与原告警相符的 `subject` 和 `incident_context`。故障编号、纯文本摘要及最多三条证据只放在关联卡片内。首次展示、回放和卡片追问均需当前业务的告警及故障查看权限。关联线索不能当成单条告警的根因。指定分析任务、联调和其他单项查询不请求关联摘要。
+
+未查到已有结果时，先保留已确认的告警时间线，再按权限补查原图。对能确定服务、告警时段和唯一索引的已结束 APM 服务告警，还可按下文的日志与 Trace 核对规则补充样本统计。首答不请求日志正文，不展示具体 Trace ID。补查共用两秒预算，最迟到首答开始后四秒停止等待补查，不延长上游报告查询的超时。任务运行中只补查指标，分析服务故障时不扩大查询。上述路径均不创建分析任务。
 
 「查看告警 {数字ID} 的指标趋势」会先读取已授权的告警详情。仅对已结束、可还原原图的单指标自定义时序，按 `execute_range_query` 的权限与查询范围校验后，通过告警详情页的 `alert_graph_query` 读取原图，跳过不展示的关联 Trace。查询配置由服务端按已授权的告警 ID 重建，不接收客户端的表达式或筛选条件。只保留当前曲线在告警开始（含）到结束（不含）之间的采样点，按时间去重，分别标注峰值、最后有效点和最近一次告警事件对应的采样值。该路径标记为 `direct_alert_trend`。复杂表达式走常规分析，缺测值不补零，无有效点、数据冲突或响应被截断时不推断峰值。监控时序表不转为 BkBase SQL 查询。
 

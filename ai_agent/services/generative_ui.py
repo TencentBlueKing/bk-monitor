@@ -1216,6 +1216,43 @@ class GenerativeUIPublicationStore:
         return set()
 
 
+def requires_incident_view(record: dict) -> bool:
+    """Older linked conclusion cards predate the stored permission flag."""
+    context = record.get("query_context")
+    if isinstance(context, dict) and context.get("requires_incident_view"):
+        return True
+    if record.get("card_type") != "alert_conclusion":
+        return False
+    try:
+        spec = record["spec"]
+        return spec["elements"][spec["root"]]["props"]["data"]["variant"] == "linked"
+    except (KeyError, TypeError):
+        return False
+
+
+def _can_replay_incident(tenant_id: str, username: str, bk_biz_id) -> bool:
+    """Recheck both permissions for a stored incident summary in the current Web session."""
+    try:
+        from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
+        from kernel_api.unified_mcp.permissions import (
+            ensure_session_monitor_business_permission,
+            session_permission_state,
+        )
+        from kernel_api.unified_mcp.registry import get_tool_registry
+
+        user = capture_user_context()
+        biz_id = normalize_bk_biz_id(bk_biz_id)
+        if user is None or user.username != username or user.tenant_id != tenant_id or biz_id in (None, 0, -1):
+            return False
+        with inprocess_request_scope(user, biz_id) as request:
+            ensure_session_monitor_business_permission(request, biz_id, ("view_incident",))
+            tool = get_tool_registry().get("get_alert_info")
+            return session_permission_state(tool, request, biz_id)["state"] == "granted"
+    except Exception as error:
+        logger.warning("Skip incident history card after permission check: %s", type(error).__name__)
+        return False
+
+
 def hydrate_history_records(records: list[dict], *, session_code: str, username: str, bk_biz_id=None) -> list[dict]:
     """Always neutralize forged fences in assistant records, then re-attach authorized server-validated cards."""
     from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY, trace_footer
@@ -1224,6 +1261,7 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
         return records
 
     enabled = generative_ui_enabled()
+    incident_access: dict[str, bool] = {}
     hydrated = []
     for record in records:
         if not isinstance(record, dict) or record.get("role") not in ("assistant", "ai"):
@@ -1247,6 +1285,7 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
             continue
 
         fences: list[str] = []
+        visible_pubs = []
         all_authorized = enabled and bool(session_code) and bool(username)
         if all_authorized:
             for item in pubs:
@@ -1260,8 +1299,17 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
                 if stored is None:
                     all_authorized = False
                     break
+                if requires_incident_view(stored):
+                    tenant_id = stored.get("tenant_id")
+                    if not isinstance(tenant_id, str) or not tenant_id:
+                        continue
+                    if tenant_id not in incident_access:
+                        incident_access[tenant_id] = _can_replay_incident(tenant_id, username, bk_biz_id)
+                    if not incident_access[tenant_id]:
+                        continue
                 try:
                     fences.append(format_generative_ui_fence(stored["spec"]))
+                    visible_pubs.append(item)
                 except ValueError as error:
                     logger.warning("Skip invalid stored generative_ui publication %s: %s", pub_id, error)
                     all_authorized = False
@@ -1272,6 +1320,8 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
             if footer:
                 fences.append(footer)
             updated = {**record, "content": append_fences_safely(base_text, fences)}
+            if len(visible_pubs) != len(pubs):
+                updated["property"] = {**prop, "extra": {**extra, GENERATIVE_UI_EXTRA_KEY: visible_pubs}}
             hydrated.append(updated)
             continue
 
@@ -1280,6 +1330,8 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
         cleaned_content = (
             strip_generative_ui_fences(raw_content) if isinstance(raw_content, str) else ""
         ) or UNAUTHORIZED_PLACEHOLDER
+        if all_authorized and not visible_pubs and cleaned_content != UNAUTHORIZED_PLACEHOLDER:
+            cleaned_content += f"\n\n{UNAUTHORIZED_PLACEHOLDER}"
         updated = {**record, "content": cleaned_content}
         if isinstance(prop, dict):
             updated_prop = dict(prop)

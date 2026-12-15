@@ -872,6 +872,65 @@ def _sample_to_text(value: Any, *, max_chars: int = 1000) -> str:
     return ""
 
 
+def _incident_text(value: Any, limit: int) -> str:
+    """关联摘要仅接受短文本，旧版实体引用只保留显示名。"""
+    from ai_agent.services.tool_presentation import sanitize_value
+
+    if not isinstance(value, str) or len(value) > limit:
+        return ""
+    text = re.sub(r"\$\{[A-Za-z][A-Za-z0-9_]*:([^{}\r\n]+)\}", r"\1", value)
+    if re.search(r"\$\{|<[/!A-Za-z]|\]\(|://|```|[\x00-\x08\x0b\x0c\x0e-\x1f]", text):
+        return ""
+    return sanitize_value(" ".join(text.split()))
+
+
+def _project_incident_context(raw: dict, alert_id: str, components: list[str]) -> dict:
+    context = raw.get("incident_context")
+    if (
+        components not in (["report"], ["conclusion"])
+        or raw.get("is_mock") is not False
+        or not isinstance(context, dict)
+    ):
+        return _analysis_upstream_error()
+    incident_id = str(context.get("incident_id"))
+    source = raw.get("source", {})
+    if (
+        not re.fullmatch(r"[1-9][0-9]{0,19}", incident_id)
+        or not isinstance(source, dict)
+        or source.get("type") == "mock"
+        or str(source.get("incident_id", incident_id)) != incident_id
+    ):
+        return _analysis_upstream_error()
+    summary = _incident_text(context.get("summary"), 1000)
+    evidence = context.get("evidence", [])
+    if not summary or not isinstance(evidence, list):
+        return _analysis_upstream_error()
+    # 只展示当前告警的简短线索，不透传其他告警、操作、链接或整份故障报告。
+    lines = [_incident_text(item, 240) for item in evidence[:3]]
+    if not all(lines):
+        return _analysis_upstream_error()
+    fields = [{"label": "关联故障结论：", "value": summary, "panel": "summary"}]
+    if lines:
+        fields.append({"label": "相关证据：", "value": "\n".join(lines)})
+    fields.append({"label": "数据来源：", "value": f"关联故障 {incident_id} 的已有诊断，仅供排查这条告警时参考。"})
+    return {
+        "status": "ready",
+        "source_type": "incident_context",
+        "is_mock": False,
+        "cards": [
+            {
+                "card_type": "alert_conclusion",
+                "title": f"告警 {alert_id} 关联故障分析",
+                "data": {"variant": "linked", "fields": fields},
+            }
+        ],
+        "missing_panels": [],
+        "running_panels": [],
+        # 工具回执和模型上下文不能保留受故障权限保护的内容。
+        "summary": {"evidence_count": len(lines)},
+    }
+
+
 def project_alert_analysis_result(
     raw_result: dict,
     *,
@@ -880,14 +939,18 @@ def project_alert_analysis_result(
 ) -> dict:
     """Pure projection from BkFara get_alert_analysis_result (schema_version=1.0) into 0.1.3 alert.* cards."""
     # Older unversioned results may lack a subject. Never relabel a different alert as the requested one.
-    if isinstance(raw_result, dict) and ("subject" in raw_result or "schema_version" in raw_result):
+    status = str(raw_result.get("status") or "").lower() if isinstance(raw_result, dict) else ""
+    if isinstance(raw_result, dict) and (
+        "subject" in raw_result or "schema_version" in raw_result or status == "incident_context"
+    ):
         subject = raw_result.get("subject")
         if not isinstance(subject, dict) or subject.get("type") != "alert" or str(subject.get("alert_id")) != alert_id:
             return {
                 "status": "alert_analysis_subject_mismatch",
                 "hint": "无法确认分析结果属于这条告警，已停止展示。请核对告警 ID 后重试。",
             }
-    status = str(raw_result.get("status") or "").lower() if isinstance(raw_result, dict) else ""
+    if status == "incident_context":
+        return _project_incident_context(raw_result, alert_id, components)
     if status in ("pending", "running"):
         return {
             "status": "running",
@@ -1231,13 +1294,15 @@ def _trigger_note(severity, target_type) -> str:
 def _fetch_standalone_alert_analysis(
     *, alert_id: str, bk_biz_id: int, components: list[str], username: str = ""
 ) -> dict:
-    """Query BkFara's standalone get_alert_analysis_result API via api.bk_incident."""
+    """一次只读请求，优先独立分析。关联摘要只允许实名用户查询报告或结论时使用。"""
     from opentelemetry import trace
 
     mock_enabled = bool(getattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False))
     params: dict[str, Any] = {"bk_biz_id": bk_biz_id, "alert_id": alert_id}
     if username:
         params["bk_username"] = username
+        if not mock_enabled and components in (["report"], ["conclusion"]):
+            params["include_incident_context"] = True
     if mock_enabled:
         params["mock"] = True
         scenario = str(getattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_SCENARIO", "full") or "full").strip()
@@ -1276,7 +1341,12 @@ def _fetch_standalone_alert_analysis(
                 }
             else:
                 result = project_alert_analysis_result(raw, components=components, alert_id=alert_id)
-                if not mock_enabled and result["status"] in {"ready", "alert_analysis_failed"}:
+                if result.get("source_type") == "incident_context":
+                    if not params.get("include_incident_context"):
+                        result = _analysis_upstream_error()
+                    else:
+                        span.set_attribute("bk.alert_analysis.source_type", "incident_context")
+                elif not mock_enabled and result["status"] in {"ready", "alert_analysis_failed"}:
                     if completion := _report_completion(raw):
                         result["_completion"] = completion
         status = result["status"]
@@ -1292,7 +1362,7 @@ def _fetch_standalone_alert_analysis(
 def load_and_project_alert_diagnosis(
     *, alert_id: str, bk_biz_id: Any, components: list[str], tenant_id: str, username: str = ""
 ) -> dict:
-    """Read the authorized alert and project its standalone analysis into cards."""
+    """Read the authorized alert and project existing analysis into scoped cards."""
     req_biz = normalize_bk_biz_id(bk_biz_id)
     if req_biz is None:
         return {"status": "permission_denied", "hint": "当前会话缺少有效的业务空间权限，无法读取告警诊断。"}
@@ -1393,6 +1463,7 @@ def load_and_project_alert_diagnosis(
         and (
             standalone["status"]
             in {"no_precomputed_analysis", "analysis_task_missing", "running", "alert_analysis_timeout"}
+            or standalone.get("source_type") == "incident_context"
             or (standalone["status"] == "alert_analysis_failed" and completion is not None)
             or (
                 standalone["status"] == "alert_analysis_upstream_error"

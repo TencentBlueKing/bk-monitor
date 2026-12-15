@@ -793,7 +793,7 @@ def test_direct_report_only_offers_timeline_from_verified_document(settings, mon
     assert read.call_args.kwargs["ids"] == [alert_id]
     assert "event.bk_biz_id" in read.call_args.kwargs["fields"] and "extra_info" not in read.call_args.kwargs["fields"]
     assert "duration" in read.call_args.kwargs["fields"]
-    fetch.assert_called_once_with(alert_id=alert_id, bk_biz_id=7, bk_username="alice")
+    fetch.assert_called_once_with(alert_id=alert_id, bk_biz_id=7, bk_username="alice", include_incident_context=True)
     assert not collector.refs
     answer = done["content"]
     questions = report_suggestions({"question": question, "answer": answer}, {})
