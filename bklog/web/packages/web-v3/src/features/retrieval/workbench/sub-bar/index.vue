@@ -235,6 +235,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       });
 
       store.requestIndexSetFieldInfo().then(resp => {
+        if (resp?.ignored) return;
         RetrieveHelper.fire(RetrieveEvent.TREND_GRAPH_SEARCH);
 
         if (resp?.data?.fields?.length) {
