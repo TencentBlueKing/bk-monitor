@@ -23,8 +23,9 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { computed, defineComponent, PropType } from 'vue';
+import { computed, defineComponent, PropType, ref } from 'vue';
 import useLocale from '@/hooks/use-locale';
+import $http from '@/api';
 import clusterImg1 from '@/images/clean-image1.png';
 import clusterImg2 from '@/images/clean-image2.png';
 import clusterImg3 from '@/images/clean-image3.png';
@@ -43,9 +44,14 @@ export default defineComponent({
       default: null,
     },
     statusError: String,
+    indexId: {
+      type: String,
+      default: '',
+    },
   },
-  setup(props, { expose }) {
+  setup(props, { expose, emit }) {
     const { t } = useLocale();
+    const retrying = ref(false);
 
     const stepInfoList = [
       {
@@ -76,6 +82,26 @@ export default defineComponent({
       successImg: string;
       unSuccessImg: string;
     }[];
+
+    const failedOperation = computed(() => {
+      const operation = props.clusterStepData?.quix?.operation;
+      return operation?.status === 'failed' ? operation : null;
+    });
+
+    const handleRetry = async () => {
+      if (retrying.value || !failedOperation.value || !props.indexId) return;
+      retrying.value = true;
+      try {
+        await $http.request('retrieve/retryClusteringAccess', {
+          params: { index_set_id: props.indexId, operation_id: failedOperation.value.operation_id },
+        });
+      } catch (error) {
+        console.warn(error);
+      } finally {
+        retrying.value = false;
+        emit('status-change');
+      }
+    };
 
     const errorMessage = computed(() => {
       if (props.statusError) return props.statusError;
@@ -196,6 +222,17 @@ export default defineComponent({
               </div>
             ))}
           </div>
+          {failedOperation.value && (
+            <div class='access-retry'>
+              <bk-button
+                theme='primary'
+                loading={retrying.value}
+                on-click={handleRetry}
+              >
+                {t('重试')}
+              </bk-button>
+            </div>
+          )}
         </div>
       </div>
     );

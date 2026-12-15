@@ -152,3 +152,25 @@ def test_only_business_root_resource_uses_candidate_path(mocker, scope):
     assert result == {"value": 2}
     identities.assert_not_called()
     query.assert_called_once_with(2, "cpu", 100, 400)
+
+
+@pytest.mark.parametrize("flags", [{"ip_count": 1}, {"duplicates": 1}])
+def test_business_ambiguity_uses_unpushed_fallback_when_hosts_exceed_cap(mocker, flags):
+    mocker.patch.object(stats, "MAX_PUSH_HOST_TARGET_COUNT", 1)
+    business_query(mocker, [1], **flags)
+    hosts = [
+        {"bk_host_id": 1, "bk_host_innerip": "127.0.0.1", "bk_cloud_id": 0},
+        {"bk_host_id": 2, "bk_host_innerip": "127.0.0.2", "bk_cloud_id": 0},
+    ]
+    mocker.patch.object(stats.api.cmdb, "get_host_identities", return_value=hosts)
+    legacy_fallback = mocker.patch.object(stats, "query_host_metric_stats")
+    unpushed_fallback = mocker.patch.object(
+        stats,
+        "_query_scoped_host_metric_stats_without_pushdown",
+        return_value={"category": "cpu", "value": 1, "complete": True},
+    )
+    mocker.patch.object(stats.time, "time", return_value=400)
+
+    assert stats.query_business_host_metric_stats(2, "cpu") == {"category": "cpu", "value": 1, "complete": True}
+    legacy_fallback.assert_not_called()
+    unpushed_fallback.assert_called_once_with(2, "cpu", hosts, 400)

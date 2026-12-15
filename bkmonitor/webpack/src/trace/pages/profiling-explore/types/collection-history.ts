@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import type { CollectionMethod, CollectionPayload, CollectionType, ScheduleType } from './collection';
+import type { CollectionPayload, CollectionType, ScheduleType } from './collection';
 
 export interface CollectionCandidate {
   alias: string;
@@ -41,7 +41,7 @@ export interface CollectionColumnFilterOptions {
 }
 
 export interface CollectionExecution extends CollectionExecutionKey {
-  collection_method: CollectionMethod;
+  collection_method: string;
   collection_type: CollectionType;
   creator: string;
   duration_ms: null | number;

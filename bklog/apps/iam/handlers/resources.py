@@ -51,17 +51,19 @@ class ResourceMeta(metaclass=abc.ABCMeta):
         }
 
     @classmethod
-    def create_simple_instance(cls, instance_id: str, attribute=None) -> Resource:
+    def create_simple_instance(cls, instance_id: str, attribute=None, *, path_bk_biz_id: int | None = None) -> Resource:
         """
         创建简单资源实例
         :param instance_id: 实例ID
         :param attribute: 属性kv对
+        :param path_bk_biz_id: 调用方按 space_uid 解析得到的业务 ID
         """
         attribute = attribute or {}
-        # 补充路径信息
+        # 补充路径信息：保持 space_uid 优先，仅在调用方显式传入已解析的合法 int 业务 ID 时跳过重复查库
         if "space_uid" in attribute:
-            bk_biz_id = space_uid_to_bk_biz_id(attribute["space_uid"])
-            attribute.update({"_bk_iam_path_": f"/{Business.id},{bk_biz_id}/"})
+            if not isinstance(path_bk_biz_id, int) or isinstance(path_bk_biz_id, bool):
+                path_bk_biz_id = space_uid_to_bk_biz_id(attribute["space_uid"])
+            attribute.update({"_bk_iam_path_": f"/{Business.id},{path_bk_biz_id}/"})
         elif "bk_biz_id" in attribute:
             attribute.update({"_bk_iam_path_": "/{},{}/".format(Business.id, attribute["bk_biz_id"])})
         return Resource(cls.system_id, cls.id, str(instance_id), attribute)
@@ -88,11 +90,12 @@ class Business(ResourceMeta):
     related_instance_selections = [{"system_id": system_id, "id": "space_list"}]
 
     @classmethod
-    def create_simple_instance(cls, instance_id: str, attribute=None) -> Resource:
+    def create_simple_instance(cls, instance_id: str, attribute=None, *, path_bk_biz_id: int | None = None) -> Resource:
         """
         创建简单资源实例
         :param instance_id: 实例ID
         :param attribute: 属性kv对
+        :param path_bk_biz_id: 兼容基类签名，空间资源使用自身 ID
         """
         from apps.iam.views.resources import SpaceResourceProvider
 
@@ -115,10 +118,10 @@ class Collection(ResourceMeta):
     related_instance_selections = [{"system_id": system_id, "id": "collection_list_v2"}]
 
     @classmethod
-    def create_simple_instance(cls, instance_id: str, attribute=None) -> Resource:
+    def create_simple_instance(cls, instance_id: str, attribute=None, *, path_bk_biz_id: int | None = None) -> Resource:
         from apps.iam.views.resources import CollectionResourceProvider
 
-        resource = super().create_simple_instance(instance_id, attribute)
+        resource = super().create_simple_instance(instance_id, attribute, path_bk_biz_id=path_bk_biz_id)
         if not resource.attribute:
             resource.attribute = CollectionResourceProvider.get_instance_attributes(instance_id)
         return resource
@@ -132,10 +135,10 @@ class EsSource(ResourceMeta):
     related_instance_selections = [{"system_id": system_id, "id": "es_source_list_v2"}]
 
     @classmethod
-    def create_simple_instance(cls, instance_id: str, attribute=None) -> Resource:
+    def create_simple_instance(cls, instance_id: str, attribute=None, *, path_bk_biz_id: int | None = None) -> Resource:
         from apps.iam.views.resources import EsSourceResourceProvider
 
-        resource = super().create_simple_instance(instance_id, attribute)
+        resource = super().create_simple_instance(instance_id, attribute, path_bk_biz_id=path_bk_biz_id)
         if not resource.attribute:
             resource.attribute = EsSourceResourceProvider.get_instance_attributes(instance_id)
         return resource
@@ -149,10 +152,10 @@ class Indices(ResourceMeta):
     related_instance_selections = [{"system_id": system_id, "id": "indices_list_v2"}]
 
     @classmethod
-    def create_simple_instance(cls, instance_id: str, attribute=None) -> Resource:
+    def create_simple_instance(cls, instance_id: str, attribute=None, *, path_bk_biz_id: int | None = None) -> Resource:
         from apps.iam.views.resources import IndicesResourceProvider
 
-        resource = super().create_simple_instance(instance_id, attribute)
+        resource = super().create_simple_instance(instance_id, attribute, path_bk_biz_id=path_bk_biz_id)
         if not resource.attribute:
             resource.attribute = IndicesResourceProvider.get_instance_attributes(instance_id)
         return resource

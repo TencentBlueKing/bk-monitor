@@ -11,15 +11,19 @@ specific language governing permissions and limitations under the License.
 from __future__ import annotations
 
 import copy
+import json
 import logging
+import re
 from collections.abc import Mapping
+from time import sleep
 from typing import Any, cast
 
+import promql_parser as promql
 from django.db import models, transaction
 
 from core.drf_resource import api
 from metadata import config
-from metadata.models.record_rule.constants import RecordRuleV4InputType
+from metadata.models.record_rule.constants import RECORD_RULE_V4_BKBASE_NAMESPACE, RecordRuleV4InputType
 from metadata.models.record_rule.v4.models import (
     CONDITION_FALSE,
     CONDITION_RESOLVED,
@@ -71,7 +75,7 @@ class RecordRuleV4Resolver:
         self.rule = queryset.get(pk=self.rule.pk)
         return self.rule
 
-    def resolve_current(self, force: bool = False) -> RecordRuleV4Resolved | None:
+    def resolve_current(self, force: bool = False, *, output_created: bool = False) -> RecordRuleV4Resolved | None:
         """解析当前 spec，语义变化时创建新的 resolved 快照。"""
 
         self.reload_rule()
@@ -87,9 +91,8 @@ class RecordRuleV4Resolver:
 
         try:
             # 外部 check 可能耗时或失败，先在事务外完成，避免长时间持有行锁。
-            runtime_records = [
-                self.build_runtime_record(record) for record in spec.records.order_by("source_index", "id")
-            ]
+            records = list(spec.records.order_by("source_index", "id"))
+            runtime_records = self.resolve_runtime_records(records, output_created=output_created)
         except Exception as err:
             if not self.is_spec_current(spec):
                 # 用户在 check 过程中更新了 spec，本次结果已经过期，直接丢弃。
@@ -187,34 +190,166 @@ class RecordRuleV4Resolver:
         self.reload_rule()
         return self.rule.current_spec_id == spec.pk and self.rule.generation == spec.generation
 
-    def build_runtime_record(self, spec_record: RecordRuleV4SpecRecord) -> dict[str, Any]:
-        """将一条 spec record 解析成运行时 record payload。"""
+    def resolve_runtime_records(
+        self, records: list[RecordRuleV4SpecRecord], *, output_created: bool
+    ) -> list[dict[str, Any]]:
+        bindings = [self.prepare_self_reference(record) for record in records]
+        self_references = [i for i, (self_reference, _) in enumerate(bindings) if self_reference]
+        if output_created and self_references:
+            sleep(1)
+        results = [self.run_check(record, expression=expr) for record, (_, expr) in zip(records, bindings)]
 
-        resolved_payload = self.resolve_record(spec_record)
-        return {
-            "spec_record": spec_record,
-            **resolved_payload,
-            "resolved_payload": resolved_payload,
-            "content_hash": stable_hash(resolved_payload),
-        }
+        # route_info 将指标与逻辑 RT 关联起来；只看整条表达式的来源列表会误认同表其他指标。
+        missing = [i for i in self_references if not self.has_output_route(records[i], results[i])]
+        if output_created and missing:
+            sleep(1)
+            for i in missing:
+                results[i] = self.run_check(records[i], expression=bindings[i][1])
+            missing = [i for i in missing if not self.has_output_route(records[i], results[i])]
+        if missing:
+            raise ValueError(
+                f"自引用指标 {records[missing[0]].metric_name} 在 table_id={self.rule.table_id} "
+                "的输出路由尚未就绪，请稍后重试"
+            )
 
-    def resolve_record(self, spec_record: RecordRuleV4SpecRecord) -> dict[str, Any]:
-        """只读取查询和来源信息；同时供未落库配置预览与正式解析使用。"""
+        runtime_records = []
+        for record, (self_reference, _), result in zip(records, bindings, results):
+            payload = self.resolved_payload(record, self_reference, result)
+            runtime_records.append(
+                {
+                    "spec_record": record,
+                    **payload,
+                    "resolved_payload": payload,
+                    "content_hash": stable_hash(payload),
+                }
+            )
+        return runtime_records
 
-        check_result = self.run_check(spec_record)
-        data = check_result.get("data") or []
-        if not data:
+    def has_output_route(self, record: RecordRuleV4SpecRecord, result: dict[str, Any]) -> bool:
+        source_ids = self.extract_src_vm_table_ids(result.get("data") or [])
+        return self.rule.dst_vm_table_id in source_ids and any(
+            row.get("metric_name") == record.metric_name and row.get("table_id") == self.rule.table_id
+            for row in result.get("route_info") or []
+        )
+
+    def prepare_self_reference(self, record: RecordRuleV4SpecRecord) -> tuple[bool, str | None]:
+        """识别选择器并为本次 check 限定本组指标，保留声明中的原始 PromQL。"""
+        expression = record.input_config.get("promql", "")
+        metric = record.metric_name
+        if record.input_type != RecordRuleV4InputType.PROMQL.value or metric not in expression:
+            return False, None
+        self_names = {metric}
+        if self.rule.data_label:
+            self_names.add(f"bkmonitor:{self.rule.data_label}:{metric}")
+        qualified = f"bkmonitor:{self.rule.table_id}:{metric}" if self.rule.table_id else None
+        if qualified:
+            self_names.add(qualified)
+        external_selectors = []
+        found = False
+
+        def bind_selector(node):
+            nonlocal found
+            if not isinstance(node, promql.VectorSelector):
+                return None
+            groups = node.matchers.or_matchers or [node.matchers.matchers]
+
+            def is_self(m):
+                return m.name == "__name__" and m.op == promql.MatchOp.Equal and m.value in self_names
+
+            matches = node.name in self_names if node.name else any(is_self(m) for group in groups for m in group)
+            if not matches:
+                if not qualified:
+                    external_selectors.append(node.prettify())
+                return None
+            found = True
+            # 完整 table_id 含点号，使用 __name__ 精确匹配，保留过滤条件、OR 分组和时间修饰符。
+            operators = {"MatchOp.Equal": "=", "MatchOp.NotEqual": "!=", "MatchOp.Re": "=~", "MatchOp.NotRe": "!~"}
+            branches = []
+            for group in groups:
+                if not qualified and (node.name or any(is_self(m) for m in group)):
+                    continue
+                labels = [f"__name__={json.dumps(qualified)}"] if node.name else []
+                for m in group:
+                    value = qualified if is_self(m) else m.value
+                    key = m.name if re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", m.name) else json.dumps(m.name)
+                    labels.append(f"{key}{operators[str(m.op)]}{json.dumps(value, ensure_ascii=False)}")
+                branches.append(",".join(labels))
+            if not branches:
+                return None
+            rendered = node.prettify()
+            suffix = rendered.rpartition("}")[2] if "}" in rendered else rendered[len(node.name or "") :]
+            selector = "{" + " or ".join(branches) + "}" + suffix
+            if not qualified:
+                external_selectors.append(selector)
+                return None
+            return promql.parse(selector)
+
+        try:
+            tree = promql.transform(promql.parse(expression), post_visit=bind_selector)
+            if not found:
+                return False, None
+            # 首次只读预览尚未分配输出表，仅向 UQ 查询外部选择器，输出源由预览接口统一计数。
+            return True, tree.prettify() if qualified else " or ".join(external_selectors)
+        except Exception as err:  # pylint: disable=broad-except
+            logger.warning(
+                "Skipping PromQL self-reference detection, record_key: %s, error type: %s",
+                record.record_key,
+                type(err).__name__,
+            )
+            return False, None
+
+    def resolve_record(self, spec_record: RecordRuleV4SpecRecord, *, preview: bool = False) -> dict[str, Any]:
+        self_reference, expression = self.prepare_self_reference(spec_record)
+        # 纯自引用的首次预览没有可查询的外部选择器。
+        check_result = None if preview and expression == "" else self.run_check(spec_record, expression=expression)
+        return self.resolved_payload(spec_record, self_reference, check_result, preview=preview)
+
+    def resolved_payload(
+        self,
+        spec_record: RecordRuleV4SpecRecord,
+        self_reference: bool,
+        check_result: dict[str, Any] | None,
+        *,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        data = (check_result or {}).get("data") or []
+        pending_output = preview and self_reference and not self.rule.table_id
+        if check_result is not None and not data:
             raise ValueError(f"unify-query check data is empty, record_key: {spec_record.record_key}")
 
         self.validate_storage_type(data, spec_record.record_key)
-        metricql = self.extract_metricql(data, spec_record.record_key)
+        # 外部选择器的路由探测结果不是完整表达式。首次预览保留原文，正式下发再生成 MetricQL。
+        metricql = (
+            spec_record.input_config["promql"]
+            if pending_output
+            else self.extract_metricql(data, spec_record.record_key)
+        )
         src_vm_table_ids = self.normalize_src_vm_table_ids(self.extract_src_vm_table_ids(data))
-        if not src_vm_table_ids:
-            raise ValueError(f"unify-query check src vm table ids is empty, record_key: {spec_record.record_key}")
         src_result_table_configs = self.resolve_src_result_table_configs(src_vm_table_ids)
+        output = self.rule.dst_vm_table_id
+        if self_reference and output:
+            # BKBase 在处理调度任务前以 Flow namespace 和 output.table_name 创建输出 RT。
+            # 首次下发时该 RT 尚未同步到 ResultTableConfig，来源可直接使用声明的资源名。
+            _, _, table_name = output.partition("_")
+            if not table_name or (not preview and not self.rule.dst_vm_storage_name):
+                raise ValueError(f"incomplete self-reference output binding, record_key: {spec_record.record_key}")
+            src_vm_table_ids.append(output)
+            src_result_table_configs.append(
+                {
+                    "result_table_id": self.rule.table_id,
+                    "vm_result_table_id": output,
+                    "bkbase_result_table_name": table_name,
+                    "bkbase_result_table_namespace": RECORD_RULE_V4_BKBASE_NAMESPACE,
+                    "vm_storage_name": self.rule.dst_vm_storage_name,
+                }
+            )
+        if not src_vm_table_ids and not (preview and self_reference):
+            raise ValueError(f"unify-query check src vm table ids is empty, record_key: {spec_record.record_key}")
+        if self_reference and not output and not preview:
+            raise ValueError(f"incomplete self-reference output binding, record_key: {spec_record.record_key}")
         labels = merge_labels(spec_record.spec.labels, spec_record.labels)
 
-        return {
+        result = {
             "record_key": spec_record.record_key,
             "metricql": metricql,
             "labels": labels,
@@ -222,8 +357,12 @@ class RecordRuleV4Resolver:
             "src_vm_table_ids": src_vm_table_ids,
             "src_result_table_configs": src_result_table_configs,
         }
+        if preview:
+            result["self_reference"] = self_reference
+            result["self_reference_source"] = (output or "<recording_rule_output>") if self_reference else None
+        return result
 
-    def run_check(self, spec_record: RecordRuleV4SpecRecord) -> dict[str, Any]:
+    def run_check(self, spec_record: RecordRuleV4SpecRecord, *, expression: str | None = None) -> dict[str, Any]:
         """根据输入类型调用 unify-query 的预览接口。"""
 
         if spec_record.input_type == RecordRuleV4InputType.QUERY_TS.value:
@@ -236,6 +375,8 @@ class RecordRuleV4Resolver:
             )
         elif spec_record.input_type == RecordRuleV4InputType.PROMQL.value:
             params = self.build_check_promql_params(cast(CheckQueryPromQLInput, spec_record.input_config or {}))
+            if expression is not None:
+                params["promql"] = expression
             result = api.unify_query.check_query_ts_by_promql(
                 bk_tenant_id=self.rule.bk_tenant_id,
                 **self.clean_check_body_params(params),
@@ -460,7 +601,7 @@ class RecordRuleV4Resolver:
         return table_ids
 
     def normalize_src_vm_table_ids(self, table_ids: list[str]) -> list[str]:
-        """把源 RT 统一转换成 VM RT，并排除当前预计算自己的输出表。"""
+        """归一外部源 VMRT。当前组输出由 resolve_record 根据表达式单独加入。"""
 
         from metadata import models as metadata_models
 
@@ -489,8 +630,7 @@ class RecordRuleV4Resolver:
                 missing.append(table_id)
                 continue
             if vm_table_id in exclude_table_ids:
-                # 解析结果可能因为已有预计算链路而包含自身输出；这里必须跳过，
-                # 否则会生成自引用的 VmSourceNode。
+                # 普通路由也可能返回组内其他指标所在的输出表。
                 logger.info(
                     "RecordRuleV4 normalize_src_vm_table_ids: skip self reference table_id->[%s], "
                     "vm_table_id->[%s], rule_table_id->[%s]",

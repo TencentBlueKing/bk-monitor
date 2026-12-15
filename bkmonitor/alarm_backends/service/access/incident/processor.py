@@ -26,7 +26,7 @@ from bkmonitor.aiops.incident.operation import IncidentOperationManager
 from bkmonitor.aiops.incident.ownership import normalize_host_owners
 from bkmonitor.documents.alert import AlertDocument
 from bkmonitor.documents.base import BulkActionType
-from bkmonitor.documents.incident import IncidentDocument, IncidentSnapshotDocument
+from bkmonitor.documents.incident import IncidentDocument, IncidentSnapshotDocument, incident_extra_info
 from constants.alert import EventStatus
 from constants.incident import (
     ASSIGNEE_SOURCE_KEY,
@@ -175,7 +175,7 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
     @classmethod
     def apply_bkfara_host_ownership(cls, sync_info: dict, incident_document: IncidentDocument) -> bool:
         if not cls.is_bkfara_notice(sync_info):
-            if (incident_document.extra_info or {}).get(ASSIGNEE_SOURCE_KEY) == CMDB_HOST_ASSIGNEE_SOURCE:
+            if incident_extra_info(incident_document).get(ASSIGNEE_SOURCE_KEY) == CMDB_HOST_ASSIGNEE_SOURCE:
                 incident_document.extra_info[ASSIGNEE_SOURCE_KEY] = None
             return False
         info = sync_info.get("incident_info") or {}
@@ -203,7 +203,7 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
         info = sync_info.get("incident_info") or {}
         if not cls.is_bkfara_notice(sync_info) or ASSIGNEE_SOURCE_KEY not in (info.get("extra_info") or {}):
             return False
-        previous = incident_document.extra_info or {}
+        previous = incident_extra_info(incident_document)
         if previous.get(NOTICE_SOURCE_KEY) != BKFARA_NOTICE_SOURCE:
             return False
         event_id, revision = sync_info.get("event_id"), sync_info.get("aggregate_revision")
@@ -215,7 +215,7 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
 
     @staticmethod
     def remember_host_ownership_event(sync_info: dict, incident_document: IncidentDocument) -> None:
-        extra = incident_document.extra_info or {}
+        extra = incident_extra_info(incident_document)
         info = sync_info.get("incident_info") or {}
         metadata = info.get("extra_info") or {}
         if ASSIGNEE_SOURCE_KEY not in metadata:
@@ -559,7 +559,7 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
             previous_owners = list(incident_document.assignees or [])
             applied_ownership = self.apply_bkfara_host_ownership(sync_info, incident_document)
             updates = sync_info.get("update_attributes", {})
-            if (incident_document.extra_info or {}).get(ASSIGNEE_SOURCE_KEY) == CMDB_HOST_ASSIGNEE_SOURCE:
+            if incident_extra_info(incident_document).get(ASSIGNEE_SOURCE_KEY) == CMDB_HOST_ASSIGNEE_SOURCE:
                 if applied_ownership and "assignees" in updates:
                     updates["assignees"] = {"from": previous_owners, "to": list(incident_document.assignees)}
                 else:
@@ -755,7 +755,7 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
                         notify_assignee_change=(
                             incident_key == "assignees"
                             and self.is_bkfara_notice(sync_info)
-                            and (incident_document.extra_info or {}).get(ASSIGNEE_SOURCE_KEY)
+                            and incident_extra_info(incident_document).get(ASSIGNEE_SOURCE_KEY)
                             == CMDB_HOST_ASSIGNEE_SOURCE
                         ),
                     )

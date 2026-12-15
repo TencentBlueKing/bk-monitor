@@ -28,7 +28,6 @@ import {
   computed,
   defineAsyncComponent,
   defineComponent,
-  KeepAlive,
   nextTick,
   shallowRef,
   toRef,
@@ -45,6 +44,7 @@ const TraceSlider = defineAsyncComponent(
   () => import(/* webpackChunkName: "trace-slider" */ '@/components/trace-slider/trace-slider')
 );
 import BackTop from '../../../../components/back-top/back-top';
+import { useLatch } from '../../../../hooks/use-latch';
 import { useTraceExploreStore } from '../../../../store/modules/explore';
 import ChartWrapper from '../explore-chart/chart-wrapper';
 import TraceExploreSkeleton from '../trace-explore-skeleton';
@@ -111,6 +111,10 @@ export default defineComponent({
     const backTopRef = useTemplateRef<InstanceType<typeof BackTop>>('backTopRef');
     /** 当前需要打开的抽屉类型(trace详情抽屉/span详情抽屉) */
     const sliderMode = shallowRef<'' | 'span' | 'trace'>('');
+    /** Trace 抽屉首次打开后保持挂载，替代 KeepAlive 的实例缓存意图 */
+    const traceOpened = useLatch(() => sliderMode.value === 'trace');
+    /** Span 抽屉首次打开后保持挂载，替代 KeepAlive 的实例缓存意图 */
+    const spanOpened = useLatch(() => sliderMode.value === 'span');
     /** 打开抽屉所需的数据Id(traceId/spanId) */
     const activeSliderId = shallowRef('');
     /** 跨业务打开详情时的目标业务 ID */
@@ -173,7 +177,10 @@ export default defineComponent({
 
     /**
      * @description TraceId/SpanId 点击触发回调
-     *
+     * @param {'' | 'span' | 'trace'} openMode 打开的抽屉类型
+     * @param {string} activeId 当前打开的 Trace ID 或 Span ID
+     * @param {Object} [options] 跨业务打开时的应用与业务参数
+     * @returns {void}
      */
     const handleSliderShowChange = (
       openMode: '' | 'span' | 'trace',
@@ -188,6 +195,7 @@ export default defineComponent({
 
     /**
      * @description 关闭 trace 侧滑触发的回调
+     * @returns {void}
      */
     const handleTraceSliderClose = () => {
       handleSliderShowChange('', '');
@@ -282,6 +290,8 @@ export default defineComponent({
       tableRefreshing,
       sortContainer,
       sliderMode,
+      traceOpened,
+      spanOpened,
       activeSliderId,
       activeSliderBizId,
       activeSliderAppName,
@@ -339,30 +349,31 @@ export default defineComponent({
             />
           )}
         </div>
-        <KeepAlive include={['TraceSlider', 'ExploreSpanSlider', 'AsyncComponentWrapper']}>
-          <div>
-            {this.sliderMode === 'trace' && (
-              <TraceSlider
-                appName={this.activeSliderAppName || this.appName}
-                bizId={this.activeSliderBizId}
-                isShow={this.sliderMode === 'trace'}
-                traceId={this.activeSliderId}
-                onSliderClose={this.handleTraceSliderClose}
-              />
-            )}
-            {this.sliderMode === 'span' && (
-              <ExploreSpanSlider
-                appName={this.appName}
-                isShow={this.sliderMode === 'span'}
-                spanId={this.activeSliderId}
-                onSliderClose={() => {
-                  this.handleSliderShowChange('', '');
-                  this.$emit('sliderClose');
-                }}
-              />
-            )}
-          </div>
-        </KeepAlive>
+        {/* KeepAlive 无法跨 Teleport 正确 deactivate，这里用 latch 保留两个侧滑实例 */}
+        <div>
+          {this.traceOpened && (
+            <TraceSlider
+              appName={this.activeSliderAppName || this.appName}
+              bizId={this.activeSliderBizId}
+              isShow={this.sliderMode === 'trace'}
+              traceId={this.activeSliderId}
+              onSliderClose={this.handleTraceSliderClose}
+            />
+          )}
+          {this.spanOpened && (
+            <ExploreSpanSlider
+              appName={this.appName}
+              isShow={this.sliderMode === 'span'}
+              spanId={this.activeSliderId}
+              onSliderClose={() => {
+                // 已切到其他抽屉时，隐藏触发的关闭不能反向清空新的 sliderMode
+                if (this.sliderMode !== 'span') return;
+                this.handleSliderShowChange('', '');
+                this.$emit('sliderClose');
+              }}
+            />
+          )}
+        </div>
         <BackTop
           ref='backTopRef'
           class='back-to-top'

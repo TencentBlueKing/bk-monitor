@@ -1198,7 +1198,10 @@ class AlertQueryHandler(BaseBizQueryHandler):
         search_object.aggs.bucket("is_blocked", "filter", Q("term", is_blocked=True))
 
         # 收集匹配告警的 id，供通知类型聚合使用
-        search_object.aggs.bucket("alert_ids", "terms", field="id", size=self.NOTICE_WAY_CANDIDATE_LIMIT)
+        # id 每条唯一，默认的 global_ordinals 会为整个分片建序号并常驻堆内存；map 只处理命中文档
+        search_object.aggs.bucket(
+            "alert_ids", "terms", field="id", size=self.NOTICE_WAY_CANDIDATE_LIMIT, execution_hint="map"
+        )
         search_object.aggs.metric("min_begin_time", "min", field="begin_time")
 
         return search_object
@@ -1520,7 +1523,9 @@ class AlertQueryHandler(BaseBizQueryHandler):
             self.conditions = original_conditions
         search_object = self.add_query_string(search_object)
         search_object = search_object[:0]
-        search_object.aggs.bucket("alert_ids", "terms", field="id", size=self.NOTICE_WAY_CANDIDATE_LIMIT)
+        search_object.aggs.bucket(
+            "alert_ids", "terms", field="id", size=self.NOTICE_WAY_CANDIDATE_LIMIT, execution_hint="map"
+        )
         search_object.aggs.metric("min_begin_time", "min", field="begin_time")
         # 该查询只取聚合结果，不需要 total
         result = search_object.extra(track_total_hits=False).execute()

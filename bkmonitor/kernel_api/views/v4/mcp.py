@@ -9,6 +9,7 @@ from apm_web.service.resources import ServiceListResource
 
 from core.drf_resource import resource
 from core.drf_resource.viewsets import ResourceRoute, ResourceViewSet
+from kernel_api.resource.dashboard_variable import GetDashboardVariableValueResource
 from metadata.resources import GetTimeSeriesMetricsResource, ListSpacesResource
 from monitor_web.grafana.resources.manage import GetDashboardDetail, GetDirectoryTree
 
@@ -22,6 +23,7 @@ class MCPViewSet(ResourceViewSet):
         ResourceRoute("GET", ListSpacesResource, endpoint="search_spaces"),
         ResourceRoute("GET", GetDirectoryTree, endpoint="get_dashboard_tree_list"),
         ResourceRoute("GET", GetDashboardDetail, endpoint="get_dashboard_detail_by_uid"),
+        ResourceRoute("POST", GetDashboardVariableValueResource, endpoint="get_dashboard_variable_value"),
         ResourceRoute("POST", ServiceListResource, endpoint="list_apm_services"),
         ResourceRoute("POST", CalculateByRangeResource, endpoint="calculate_by_range"),
         ResourceRoute("POST", LLMListTracesResource, endpoint="llm_mcp_search_traces"),

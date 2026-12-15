@@ -12,6 +12,7 @@ from rest_framework import serializers
 from django.utils.translation import gettext as _
 
 from apm.constants import (
+    ACTIVE_PROFILING_PLANNED_SCHEDULE_TYPES,
     ACTIVE_PROFILING_QUERY_SOURCES,
     ACTIVE_PROFILING_STATUSES,
     ACTIVE_PROFILING_TOPK_FIELDS,
@@ -134,7 +135,10 @@ class ActiveProfilingExecutionKeySerializer(serializers.Serializer):
 class ActiveProfilingExecutionDetailRequestSerializer(
     ActiveProfilingExecutionKeySerializer, ActiveProfilingQuerySourceSerializer
 ):
-    pass
+    # 计划 ID 与立即执行的执行行 id 来自不同的表，数值可能相同；传入执行方式时 MySQL 与 Event 回查都按它精确定位
+    schedule_type = serializers.ChoiceField(
+        label="执行方式", choices=("immediate", *ACTIVE_PROFILING_PLANNED_SCHEDULE_TYPES), required=False
+    )
 
 
 class ActiveProfilingExecutionCancelRequestSerializer(ActiveProfilingExecutionKeySerializer):

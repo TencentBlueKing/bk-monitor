@@ -17,9 +17,26 @@
       }
 
       .span-name-popover-item-value {
-        flex: 1;
         min-width: 0;
         word-break: break-all;
+      }
+
+      .span-name-popover-copy {
+        display: inline-flex;
+        flex-shrink: 0;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        padding: 0;
+        color: #699df4;
+        cursor: pointer;
+        background: transparent;
+        border: 0;
+
+        &:is(:hover, :focus-visible) {
+          color: #a3c5fd;
+        }
       }
     }
   }

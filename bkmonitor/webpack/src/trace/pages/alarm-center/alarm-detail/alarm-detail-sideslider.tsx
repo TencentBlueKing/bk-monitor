@@ -34,6 +34,7 @@ import { AlarmType } from '../typings';
 import ActionDetailHead from './components/action-detail-head';
 import ActionDetail from './components/action-detail/action-detail';
 import DiagnosticAnalysis from './components/diagnostic-analysis/diagnostic-analysis';
+import { useAiWhaleSidebar } from './components/diagnostic-analysis/use-ai-whale-sidebar';
 import EventDetailHead from './components/event-detail-head';
 import { useAlarmCenterDetailStore } from '@/store/modules/alarm-center-detail';
 import { getAuthorityMap, useAuthorityStore } from '@/store/modules/authority';
@@ -84,7 +85,8 @@ export default defineComponent({
       showDetail: authorityStore.getAuthorityDetail,
     });
 
-    const showAiAnalysis = shallowRef(false);
+    // 侧滑展开且为告警详情时，小鲸才能内嵌为侧边栏
+    const aiWhaleSidebar = useAiWhaleSidebar(() => props.show && alarmType.value === AlarmType.ALERT);
 
     provide('authority', authority);
 
@@ -137,18 +139,15 @@ export default defineComponent({
       isFullscreen.value = value;
     };
 
-    const handleAiAnalysisShowChange = (show: boolean) => {
-      showAiAnalysis.value = show;
-    };
-
     const renderHeader = () => {
       switch (alarmType.value) {
         case AlarmType.ALERT:
           return (
             <EventDetailHead
+              showAiDiagnosis={aiWhaleSidebar.entryEnabled.value}
               isFullscreen={isFullscreen.value}
               showStepBtn={props.showStepBtn}
-              onAiAnalysisShowChange={() => handleAiAnalysisShowChange(!showAiAnalysis.value)}
+              onAiAnalysisShowChange={aiWhaleSidebar.diagnose}
               onBlank={handleBlank}
               onNext={handleNextDetail}
               onPrevious={handlePreviousDetail}
@@ -171,7 +170,7 @@ export default defineComponent({
           return (
             <div class='alarm-center-detail-wrapper'>
               <DetailCommon defaultTab={props.defaultTab} />
-              {showAiAnalysis.value && <DiagnosticAnalysis onClose={() => handleAiAnalysisShowChange(false)} />}
+              {aiWhaleSidebar.docked.value && <DiagnosticAnalysis onClose={aiWhaleSidebar.closeSidebar} />}
             </div>
           );
         case AlarmType.ACTION:

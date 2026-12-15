@@ -15,6 +15,7 @@ import uuid
 
 from django_elasticsearch_dsl.registries import registry
 from elasticsearch_dsl import InnerDoc, Search, field
+from elasticsearch_dsl.utils import AttrDict
 
 from bkmonitor.documents.alert import AlertDocument
 from bkmonitor.documents.base import BaseDocument, Date
@@ -32,6 +33,12 @@ from core.errors.incident import IncidentNotFoundError
 logger = logging.getLogger("action")
 MAX_INCIDENT_CONTENTS_SIZE = 10000
 MAX_INCIDENT_ALERT_SIZE = 10000
+
+
+def incident_extra_info(document) -> dict:
+    """ES Object fields expose AttrDict on read, including before the first save."""
+    extra = document.extra_info
+    return extra.to_dict() if isinstance(extra, AttrDict) else extra or {}
 
 
 class IncidentBaseDocument(BaseDocument):
@@ -183,7 +190,7 @@ class IncidentDocument(IncidentBaseDocument):
 
         :param snapshot: 故障分析结果图谱快照信息
         """
-        extra_info = self.extra_info or {}
+        extra_info = incident_extra_info(self)
         if (
             extra_info.get(NOTICE_SOURCE_KEY) == BKFARA_NOTICE_SOURCE
             and extra_info.get(ASSIGNEE_SOURCE_KEY) == CMDB_HOST_ASSIGNEE_SOURCE

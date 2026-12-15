@@ -455,7 +455,7 @@ def test_virtual_result_table_uses_origin_storage_history():
 
 @pytest.mark.django_db(databases="__all__")
 @override_settings(ENABLE_MULTI_TENANT_MODE=True)
-def test_virtual_result_table_missing_metadata_falls_back_to_origin():
+def test_virtual_result_table_inherits_data_label_and_alias_but_not_labels():
     entity_table_id = "2_bklog.entity_fallback"
     virtual_table_id = "2_bklog.virtual_fallback"
     _create_cluster(
@@ -505,7 +505,7 @@ def test_virtual_result_table_missing_metadata_falls_back_to_origin():
 
     assert detail["db"] == "virtual_fallback_index"
     assert detail["data_label"] == "entity-label"
-    assert detail["labels"] == {"scene": "entity-log"}
+    assert detail["labels"] == {}
     assert detail["field_alias"] == {"message": "origin.message"}
 
 

@@ -41,6 +41,7 @@ BKBASE_RESULT_TABLE_FIELD_TYPE_MAP = {
 
 RANDOM_NAME_STRATEGIES = {
     "bk_standard_v2_time_series": DataLinkNameScene.STANDARD_V2_TIME_SERIES,
+    "uptimecheck_time_series": DataLinkNameScene.UPTIMECHECK,
     "bk_standard_time_series": DataLinkNameScene.STANDARD_PLUGIN,
     "bk_exporter_time_series": DataLinkNameScene.EXPORTER_PLUGIN,
     "graph_relation_time_series": DataLinkNameScene.GRAPH,

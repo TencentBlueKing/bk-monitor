@@ -39,7 +39,14 @@ def cluster():
         yield manager
 
 
-def test_changes_require_confirmation_and_readonly_rejects(cluster):
+@pytest.fixture
+def write_grant(settings, monkeypatch):
+    settings.KERNEL_RPC_DORIS_WRITE_APP_CODES = {"demo-admin"}
+    jwt = SimpleNamespace(is_valid=True, app={"verified": True, "app_code": "demo-admin"})
+    monkeypatch.setattr(doris_sql, "get_request", lambda **kwargs: SimpleNamespace(jwt=jwt))
+
+
+def test_changes_require_confirmation_and_readonly_rejects(cluster, write_grant):
     params = {"cluster_id": 40, "sql": "DROP TABLE db.a", "readonly": False}
     with patch.object(doris_sql.pymysql, "connect") as connect:
         result = doris_sql.execute_doris_sql(params)
@@ -66,7 +73,17 @@ def test_streaming_query_truncates_and_preserves_duplicate_column_names(cluster)
     cluster.get.assert_called_once_with(bk_tenant_id="tenant-a", cluster_id=40, cluster_type="doris")
 
 
-def test_confirmed_write_executes_once_and_returns_affected_rows(cluster):
+def test_confirmed_write_requires_deployment_grant(cluster, write_grant, settings):
+    settings.KERNEL_RPC_DORIS_WRITE_APP_CODES = set()
+    with patch.object(doris_sql.pymysql, "connect") as connect:
+        with pytest.raises(Exception, match="只读"):
+            doris_sql.execute_doris_sql(
+                {"cluster_id": 40, "sql": "SET query_timeout = 10", "confirmed": True, "readonly": False}
+            )
+        connect.assert_not_called()
+
+
+def test_confirmed_write_executes_once_and_returns_affected_rows(cluster, write_grant):
     connection = MagicMock()
     cursor = connection.cursor.return_value
     cursor.description = None
@@ -104,7 +121,7 @@ def test_script_classification(sql, changes):
     assert doris_sql.classify_sql(sql) == ("SELECT", changes)
 
 
-def test_script_confirmation_covers_all_statements(cluster):
+def test_script_confirmation_covers_all_statements(cluster, write_grant):
     params = {"cluster_id": 40, "sql": "DELETE FROM a; SELECT 1", "readonly": False}
     with patch.object(doris_sql.pymysql, "connect") as connect:
         assert doris_sql.execute_doris_sql(params)["data"]["status"] == "confirmation_required"
@@ -113,7 +130,7 @@ def test_script_confirmation_covers_all_statements(cluster):
         connect.assert_not_called()
 
 
-def test_session_script_uses_same_connection_and_returns_last_result(cluster):
+def test_session_script_uses_same_connection_and_returns_last_result(cluster, write_grant):
     connection = MagicMock()
     cursor = connection.cursor.return_value
     cursor.description = [("missing_start",)]

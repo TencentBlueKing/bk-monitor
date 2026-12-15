@@ -8,11 +8,13 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import json
 import logging
 from collections import defaultdict
 from typing import Any, Optional
 
 import six
+from django.core.cache import cache
 from django.utils.translation import gettext as _
 from elasticsearch_dsl import Q
 from rest_framework import serializers
@@ -22,6 +24,8 @@ from bk_dataview.api import get_grafana_panel_query
 from bkmonitor.documents import AlertDocument
 from bkmonitor.models import QueryConfigModel, StrategyLabel, StrategyModel
 from bkmonitor.strategy.new_strategy import grafana_panel_to_config
+from bkmonitor.utils.common_utils import count_md5
+from bkmonitor.utils.request import get_request_tenant_id
 from bkmonitor.views.serializers import BusinessOnlySerializer
 from constants.aiops import SCENE_METRIC_MAP, SCENE_NAME_MAPPING
 from constants.alert import EventStatus
@@ -234,6 +238,8 @@ class FetchItemStatus(Resource):
 
     # 按标签关联返回的 strategy_numbers 使用固定 key
     LABEL_ASSOCIATE_KEY = "__all__"
+    ALARM_EVENT_NUM_CACHE_TTL = 30
+    ALARM_EVENT_NUM_CACHE_KEY_PREFIX = "strategy:alarm_event_num"
 
     BCS_TAG_NAMES = {
         "bcs_cluster_id",
@@ -258,11 +264,36 @@ class FetchItemStatus(Resource):
         )
 
     @classmethod
+    def _get_alarm_event_num_cache_key(cls, bk_biz_id: int, target: dict, labels: list[str]) -> str:
+        bk_tenant_id = get_request_tenant_id(peaceful=True) or "system"
+        fingerprint = count_md5(
+            json.dumps(
+                {"target": target or {}, "labels": sorted(set(labels or []))},
+                sort_keys=True,
+                ensure_ascii=False,
+                default=str,
+            )
+        )
+        return f"{cls.ALARM_EVENT_NUM_CACHE_KEY_PREFIX}:{bk_tenant_id}:{bk_biz_id}:{fingerprint}"
+
+    @classmethod
     def get_alarm_event_num(cls, validated_request_data: dict) -> dict:
         """获得告警事件数量 ."""
         bk_biz_id = validated_request_data["bk_biz_id"]
         target = validated_request_data["target"]
         labels = validated_request_data.get("labels", [])
+
+        cache_key = None
+        if cls.ALARM_EVENT_NUM_CACHE_TTL > 0:
+            cache_key = cls._get_alarm_event_num_cache_key(bk_biz_id, target, labels)
+            try:
+                cached = cache.get(cache_key)
+            except Exception as err:
+                logger.warning("get alarm event num cache failed, bk_biz_id=%s, error=%s", bk_biz_id, err)
+                cached = None
+            if cached is not None:
+                return dict(cached)
+
         ip = target.get("bk_target_ip")
         bk_cloud_id = target.get("bk_target_cloud_id", 0)
         bk_service_instance_id = target.get("bk_service_instance_id")
@@ -291,7 +322,14 @@ class FetchItemStatus(Resource):
             for bucket in search_result.aggs.strategy_id.buckets:
                 strategy_id = int(bucket.key)
                 strategy_alert_num[strategy_id] = bucket.doc_count
-        return strategy_alert_num
+
+        if cache_key is not None:
+            try:
+                cache.set(cache_key, strategy_alert_num, cls.ALARM_EVENT_NUM_CACHE_TTL)
+            except Exception as err:
+                logger.warning("set alarm event num cache failed, bk_biz_id=%s, error=%s", bk_biz_id, err)
+
+        return dict(strategy_alert_num)
 
     @classmethod
     def add_event_tags_query(cls, search_object, target):

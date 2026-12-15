@@ -3106,18 +3106,30 @@ class HostInstanceDetailListResource(Resource):
 
     def add_status(self, bk_biz_id, hosts):
         """添加主机 agent 状态字段"""
-        resource.performance.search_host_metric.get_agent_status(
-            bk_biz_id,
-            [
-                Host(
-                    bk_host_innerip=hosts[i]["bk_host_innerip"],
-                    bk_cloud_id=hosts[i]["bk_cloud_id"],
-                    bk_host_id=hosts[i]["bk_host_id"],
-                )
-                for i in hosts
-            ],
-            hosts,
-        )
+        if not hosts:
+            return
+        try:
+            resource.performance.search_host_metric.get_agent_status(
+                bk_biz_id,
+                [
+                    Host(
+                        bk_host_innerip=hosts[i]["bk_host_innerip"],
+                        bk_cloud_id=hosts[i]["bk_cloud_id"],
+                        bk_host_id=hosts[i]["bk_host_id"],
+                    )
+                    for i in hosts
+                ],
+                hosts,
+                check_nodeman=False,
+            )
+        except Exception as exc:
+            logger.warning(
+                "HostInstanceDetailListResource.add_status failed, bk_biz_id=%s, error=%s",
+                bk_biz_id,
+                exc,
+                exc_info=True,
+            )
+            return
         # 根据 status 字段
         for k in hosts:
             status = hosts[k].get("status")

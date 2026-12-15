@@ -5,9 +5,10 @@ from unittest.mock import Mock
 
 import pytest
 import yaml
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from core.drf_resource import api
+from core.errors.api import BKAPIError
 from kernel_api.resource.log_collection import (
     GetLogCollectorResource,
     GetLogIndexSetResource,
@@ -116,7 +117,9 @@ def test_get_log_access_type_fallback_covers_all_collector_types(collector, expe
     assert get_log_access_type(collector) == expected
 
 
-@pytest.mark.parametrize("action", ["list_collectors", "get_collector", "get_index_set", "list_index_set_groups"])
+@pytest.mark.parametrize(
+    "action", ["list_collectors", "get_collector", "get_index_set", "list_index_set_groups", "list_storage_clusters"]
+)
 def test_log_collection_view_requires_view_business_permission(action):
     from bkmonitor.iam import ActionEnum
     from kernel_api.views.v4.log_collection import LogCollectionViewSet
@@ -360,7 +363,7 @@ def test_get_collector_normalizes_detail_and_omits_unrelated_raw_fields(monkeypa
             ],
             "etl_config": "bk_log_json",
             "etl_params": '{"retain_original_text": true}',
-            "fields": '[{"field_name": "level", "field_type": "string"}]',
+            "fields": '[{"field_name": "level", "field_type": "string"}, {"field_name": "path", "is_built_in": true}]',
             "storage_cluster_id": 501,
             "storage_cluster_name": "es-log",
             "storage_display_name": "日志 ES",
@@ -434,6 +437,31 @@ def test_get_index_set_returns_detail_from_new_api(monkeypatch):
 
     assert result is detail
     get_index_set.assert_called_once_with(index_set_id=301)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"code": 3600404},
+        {"code": "404"},
+        {"message": "No LogIndexSet matches the query"},
+        {"message": "索引集不存在"},
+    ],
+)
+def test_missing_independent_index_set_suggests_collector(monkeypatch, data):
+    monkeypatch.setattr(api.log_search, "get_index_set", Mock(side_effect=BKAPIError(result=data)))
+    with pytest.raises(ValidationError, match="get_log_collector") as exc:
+        GetLogIndexSetResource().perform_request({"bk_biz_id": 7, "index_set_id": 101})
+    assert exc.value.status_code == 400
+    assert "index_set_id" in exc.value.detail
+
+
+def test_other_index_set_errors_propagate(monkeypatch):
+    error = BKAPIError(result={"code": 500})
+    monkeypatch.setattr(api.log_search, "get_index_set", Mock(side_effect=error))
+    with pytest.raises(BKAPIError) as exc:
+        GetLogIndexSetResource().perform_request({"bk_biz_id": 7, "index_set_id": 101})
+    assert exc.value is error
 
 
 def test_get_index_set_unwraps_legacy_data_response(monkeypatch):

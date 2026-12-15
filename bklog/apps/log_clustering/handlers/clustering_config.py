@@ -283,6 +283,9 @@ class ClusteringConfigHandler:
         """关闭轻量化聚类，仅支持通过 BKBase LogClusteringSink 链路接入的索引集"""
         return self._get_quix_handler().disable()
 
+    def close_preview(self) -> dict:
+        return self._get_quix_handler().get_disable_preview()
+
     def retry(self, operation_id: str) -> str:
         return self._get_quix_handler().retry(operation_id)
 

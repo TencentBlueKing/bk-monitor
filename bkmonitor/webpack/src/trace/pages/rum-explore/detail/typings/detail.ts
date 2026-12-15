@@ -119,12 +119,20 @@ export interface IRumRecordDetail {
 export type IRumSummaryCardsData = Record<string, Record<string, unknown>>;
 
 export interface IRumWaterfallData {
+  /** 阶段分组，沿用原 phases 顺序；连续未命名的阶段单独成组并省略 alias */
+  groups: IRumWaterfallGroup[];
   markers?: IRumWaterfallMarker[];
   milestones?: IRumWaterfallMilestone[];
-  phases: IRumWaterfallPhase[];
   /** 总耗时，缺失时由各阶段推导 */
   total_duration?: number;
   unit: string;
+}
+
+/** 瀑布图的一个阶段分组，同一时间起点、共用父级 unit */
+export interface IRumWaterfallGroup {
+  /** 组名，省略时不渲染组标题 */
+  alias?: string;
+  phases: IRumWaterfallPhase[];
 }
 
 /** 瀑布图上的时间点标记（如 TTFB / FCP / LCP） */

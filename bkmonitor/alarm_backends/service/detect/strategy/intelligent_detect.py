@@ -30,6 +30,7 @@ from alarm_backends.service.detect.strategy import (
     RangeRatioAlgorithmsCollection,
     SDKPreDetectMixin,
 )
+from bkmonitor.strategy.strict_kpi import kpi_resource_control
 from core.drf_resource import api
 from core.errors.api import BKAPIError
 from core.prometheus import metrics
@@ -65,6 +66,7 @@ class IntelligentDetect(SDKPreDetectMixin, RangeRatioAlgorithmsCollection):
                 "service_name": self.extra_config.get("service_name") or "default",
                 "grey_to_bkfara": self.extra_config.get("grey_to_bkfara", False),
                 "enable_week_compare": self.extra_config.get("enable_week_compare", False),
+                **kpi_resource_control(self.extra_config),
             },
             "extra_data": {
                 "history_anomaly": {

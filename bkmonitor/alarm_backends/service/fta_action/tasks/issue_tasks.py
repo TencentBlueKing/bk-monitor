@@ -19,6 +19,7 @@ from django.conf import settings
 
 from alarm_backends.core.cache.cmdb import BusinessManager, SetManager
 from alarm_backends.service.scheduler.app import app
+from api.unify_query.query_user import backend_query_batch
 from bkmonitor.documents.alert import AlertDocument
 from bkmonitor.documents.base import BulkActionType
 from bkmonitor.documents.issue import IssueActivityDocument, IssueDocument, IssueNotFoundError
@@ -1082,6 +1083,7 @@ def _apply_llm_title(
 
 
 @app.task(ignore_result=True, queue="celery_llm_task", soft_time_limit=60, time_limit=90)
+@backend_query_batch()
 def generate_issue_llm_title(
     issue_id: str,
     bk_biz_id,

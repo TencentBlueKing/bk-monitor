@@ -240,7 +240,11 @@ paths:
                   description: Complete detection rules used with the full items path. 完整检测规则，与完整items路径一起使用。
                 notice:
                   type: object
-                  description: Complete notice configuration used with the full items path. 完整通知配置，与完整items路径一起使用。
+                  description: >-
+                    For custom templates, submit items, detects and notice together. Do not mix notice with metric/detect/notice_group_ids.
+                    For web editing, provide a nonempty notice.config.template list with a nonblank title_tmpl in each entry.
+                    自定义通知模板请一并提交 items、detects 和 notice，勿与简化参数 metric/detect/notice_group_ids 混用。
+                    如需在网页编辑，notice.config.template 列表不能为空，每项都要填写非空标题 title_tmpl。
                 detect:
                   type: object
                   required:
@@ -307,7 +311,10 @@ paths:
                   minItems: 1
                   items:
                     type: string
-                  description: Notice group IDs from search_alarm_notice_groups. 从search_alarm_notice_groups获取的告警组ID。
+                  description: >-
+                    Notice group IDs from search_alarm_notice_groups. Simplified creation uses default titles and messages
+                    for abnormal, recovered and closed events without enabling closed notifications.
+                    从 search_alarm_notice_groups 获取的告警组 ID。简化创建会填入异常、恢复和关闭的默认标题与正文，不会开启关闭通知。
                 action_config_ids:
                   type: array
                   items:

@@ -242,6 +242,7 @@ const toViewRow = entry => ({
   hasChildren: !!entry.children?.length,
   hostCount: complete ? entry.hostCount : (entry.knownHostCount ?? null),
   isExpanded: isBranchExpanded(entry),
+  parentId: entry.isHost ? nodes[entry.parentIndex]?.data.id : undefined,
 });
 
 /** 创建迭代器 */
@@ -377,9 +378,10 @@ const postState = (requestId, start, end, type) => {
 };
 
 /** 获取节点在可视列表中的偏移量 */
-const getNodeOffset = targetId => {
-  const targetIndex = nodeIndexById.get(String(targetId));
-  if (targetIndex === undefined) return -1;
+const getNodeOffset = ({ id, parentId } = {}) => {
+  const targetIndex = nodeIndexById.get(String(id));
+  const parentIndex = parentId && nodeIndexById.get(parentId);
+  if (targetIndex === undefined || (parentId && parentIndex === undefined)) return -1;
   const iterator = createIterator();
   let offset = 0;
   while (iterator.stack.length) {
@@ -392,7 +394,8 @@ const getNodeOffset = targetId => {
     frame.position += 1;
     const entry = nodes[index];
     if (!entry.visibleCount) continue;
-    if (index === targetIndex) return offset;
+    // 主机 ID 的全局索引只记录最后一个位置，恢复视口时要匹配原模块下的主机。
+    if (parentId ? entry.parentIndex === parentIndex && entry.data.id === id : index === targetIndex) return offset;
     offset += 1;
     if (isBranchExpanded(entry)) {
       iterator.stack.push({ indices: entry.children, position: 0 });
@@ -417,9 +420,9 @@ self.onmessage = event => {
       // fallbackToRoot：空间根占位不在授权拓扑中时回填真实根；显式目标找不到仍返回 null
       const targetIndex =
         message.selectedId && !(message.fallbackToRoot && selectedIndex === undefined) ? selectedIndex : fallbackIndex;
-      const selectedNodeOffset = getNodeOffset(message.selectedId);
+      const selectedNodeOffset = getNodeOffset({ id: message.selectedId });
       self.postMessage({
-        anchorOffset: getNodeOffset(message.anchorId),
+        anchorOffset: getNodeOffset(message.anchor),
         nodeCount: nodes.length,
         requestId: message.requestId,
         selectedNode: targetIndex === undefined ? null : nodes[targetIndex].data,
@@ -435,7 +438,7 @@ self.onmessage = event => {
       invalidateRangeCache();
       self.postMessage({
         requestId: message.requestId,
-        anchorOffset: getNodeOffset(message.anchorId),
+        anchorOffset: getNodeOffset(message.anchor),
         type: 'UPSERT_CHILDREN_DONE',
       });
       break;
@@ -454,7 +457,7 @@ self.onmessage = event => {
         requestId: message.requestId,
         type: 'SELECT_DONE',
         selectedNode: index === undefined ? null : nodes[index].data,
-        selectedNodeOffset: getNodeOffset(message.id),
+        selectedNodeOffset: getNodeOffset({ id: message.id }),
         total: getTotal(),
       });
       break;

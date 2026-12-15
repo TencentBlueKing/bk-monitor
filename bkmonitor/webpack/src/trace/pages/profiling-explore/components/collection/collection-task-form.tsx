@@ -30,12 +30,7 @@ import dayjs from 'dayjs';
 import { useI18n } from 'vue-i18n';
 
 import { useCollectionForm } from '../../composables/use-collection-form';
-import {
-  collectionMethodLabels,
-  collectionTypeLabels,
-  formatCollectionTime,
-  scheduleLabels,
-} from '../../utils/collection';
+import { formatCollectionTime, scheduleLabels } from '../../utils/collection';
 import hostEditIcon from './assets/collection-host-edit.svg';
 import hostNormalBackground from './assets/collection-host-normal-background.svg';
 import hostNormalDot from './assets/collection-host-normal-dot.svg';
@@ -387,7 +382,7 @@ export default defineComponent({
                           <Select.Option
                             id={method}
                             key={method}
-                            name={collectionMethodLabels[method]}
+                            name={method}
                           />
                         ))}
                       </Select>
@@ -406,7 +401,7 @@ export default defineComponent({
                           <Select.Option
                             id={type}
                             key={type}
-                            name={collectionTypeLabels[type]}
+                            name={type}
                           />
                         ))}
                       </Select>

@@ -100,6 +100,7 @@ class PreviewConfigResource(RecordingRuleResource):
             rule = RecordRuleV4(
                 bk_tenant_id=space.bk_tenant_id, space_type=space.space_type_id, space_id=space.space_id
             )
+        rule.data_label = declaration["data_label"]
         # 只构造内存对象，复用 Resolver 的读取路径，不调用任何声明或快照保存方法。
         spec = RecordRuleV4Spec(rule=rule, interval=declaration["interval"], labels=declaration["labels"])
         resolver = RecordRuleV4Resolver(rule)
@@ -107,7 +108,7 @@ class PreviewConfigResource(RecordingRuleResource):
         for index, record in enumerate(declaration["records"]):
             spec_record = RecordRuleV4SpecRecord(spec=spec, record_key=f"rules[{index}]", **record)
             try:
-                resolved = resolver.resolve_record(spec_record)
+                resolved = resolver.resolve_record(spec_record, preview=True)
             except Exception as error:
                 raise RecordingRulePreviewError("RESOLVE_FAILED", str(error), f"config.rules[{index}]") from error
             resolved.pop("record_key")
@@ -119,10 +120,14 @@ class PreviewConfigResource(RecordingRuleResource):
             for config in record["src_result_table_configs"]
             if config.get("bkbase_result_table_name")
         }
+        # 首次预览尚未分配输出 RT，同组多条自引用规则共享一个待创建的 source。
+        pending_output = not rule.dst_vm_table_id and any(record["self_reference"] for record in records)
         return {
             "config": declaration["raw_config"],
             "records": records,
-            "deployment_check": check_deployment_limits(source_count=len(sources), rule_count=len(records)),
+            "deployment_check": check_deployment_limits(
+                source_count=len(sources) + int(pending_output), rule_count=len(records)
+            ),
         }
 
 

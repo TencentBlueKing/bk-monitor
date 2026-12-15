@@ -21,22 +21,23 @@ Windows Event 未沉淀：用用户已给的原文列出，没给的标「待补
 | 步骤 | 工具 |
 | --- | --- |
 | 查已有项 | `list_log_collectors`（查启用项必须 `enabled=true`） |
-| 读详情 | `get_log_collector` |
+| 读详情 | 主机、容器和 Windows 采集项（`linux` / `container_*` / `winevent`）用 `get_log_collector`；只有独立索引集（`es` / `bkdata`）用 `get_log_index_set` |
+| 选存储集群 | `list_log_storage_clusters` |
 | 主机目标定位 | CMDB `CMDB MCP`：`open_list_biz_hosts`、`open_search_biz_inst_topo`、`open_search_dynamic_group`、`open_execute_dynamic_group`。细则见 [host-target-resolve.md](host-target-resolve.md) |
 | 下发采集 | `fast_create_log_collector` / `fast_update_log_collector` |
-| 写清洗和存储 | `update_log_collector_clean_config` |
+| 修改清洗规则 | `update_log_collector_clean_config`（完整清洗和存储参数） |
+| 只改存储 | `update_log_collector_storage`（只传需要修改的存储参数） |
 | 看下发状态 | `get_log_collector_status` |
 | 拉清洗样例 | 本 MCP **没有** `search_logs`。用 `get_log_collector` 的 `index_set` 确认已创建；用 `get_log_collector_status` 看是否已上报。没有样例则请用户手贴，不要改调其他 MCP（含 CMDB） |
 
-`fast_create_log_collector` 创建时不能带清洗、存储、上报链路。创建结果是直接入库 + 平台默认集群。产品要求的过期时间 / 副本 / 分片 / 指定集群 / 清洗，一律在创建成功后用清洗写接口补上。
+`fast_create_log_collector` 默认直接入库；创建时可指定 `storage_cluster_id`、`retention`、`es_shards` 和 `storage_replies`，不接受清洗规则或上报链路。
 
 ## 存储集群
 
-本 MCP 没有集群列表。确认表必须展示集群**名称**，不要写「公共集群」。
+出表单前用 `list_log_storage_clusters` 查本业务可见集群。确认表展示 `storage_display_name`（空则 `storage_cluster_name`），写入用同一条的 `storage_cluster_id`，按 `setup_config` 核对默认值和上限。
 
-- 用户指定了名称：就用该名称；写入前必须能对上 `cluster_id`，对不上就问清，不要猜。
-- 用户未指定：由系统选定。出表单前 `list_log_collectors` 取同业务最近创建项，`get_log_collector` 读 `storage.display_name`（没有则 `cluster_name`）和 `cluster_id`。确认表只填名称。
-- 本次 `fast_create` 成功后，以本次 `get_log_collector` 的 `storage.cluster_id` 为准写入；若名称与表单不一致，改用回读名称并告知用户。
+- 用户指定名称时匹配可见集群；没有匹配或不能唯一确定就问清。
+- 实时日志检索默认优先 `storage_type=elasticsearch`。只有用户明确要求 Doris 或归档分析时才选 `doris`，并说明约 5 分钟的刷盘延迟。没有可选 ES 时不要自动改用 Doris。
 
 ## 主机目标定位（出表单前）
 
@@ -51,14 +52,13 @@ Windows Event 未沉淀：用用户已给的原文列出，没给的标「待补
 
 用户确认后立刻执行，不要再问：
 
-1. `fast_create_log_collector`（`confirm=true`）
+1. `fast_create_log_collector`（`confirm=true`），一次传入已确认的集群、过期时间、副本和分片。
    - 主机：`environment=linux`，`target_*` + `params.paths`，名称+英文名+`row`/`section`，`data_encoding`，`tail_files`
    - 容器日志：`environment=container`，`bcs_cluster_id` + `configs`（每条含 `collector_type`、`params.paths`、范围选择器）。`label_selector` 即使为空也要带。不要传主机 `target_nodes`
-2. `get_log_collector` 取 `collector_config_id`、`table_id`、`storage.cluster_id`
-3. `update_log_collector_clean_config`：`etl_config=bk_log_text`，`fields=[]`，原文保留、失败日志保留，存储用用户值或默认（过期 3、副本 0、分片 3）。未指定集群则用步骤 2 的 `cluster_id`
-4. `get_log_collector_status` 看到终态再汇报
+2. 用创建返回的 `collector_config_id` 调 `get_log_collector` 核对清洗和存储；直接入库不需要再写清洗配置。用户明确指定冷热天数时，另用 `update_log_collector_storage` 设置 `allocation_min_days`。
+3. `get_log_collector_status` 看到终态再汇报。
 
-编辑已有采集：采集范围（`tail_files`）不要改。只改采集用 `fast_update_log_collector`（无 `confirm` 字段，不要传）；容器 `configs` 是整表替换。只改存储/清洗用清洗写接口，`table_id` 必须原样带回。
+编辑已有采集：采集范围（`tail_files`）不要改。只改采集用 `fast_update_log_collector`（无 `confirm` 字段，不要传）；容器 `configs` 是整表替换。只改存储集群、保留天数、冷热天数、副本或分片用 `update_log_collector_storage`，无需重传清洗；切换集群前必须在确认表单列出切换后的集群名称、保留天数、冷热分配天数（切集群未显式指定时会归零）、副本和分片（现保留天数若超出目标集群上限，须与用户确认新保留天数后再显式传入）。修改 `etl_params` / `fields` 才用清洗写接口，`table_id` 必须原样带回。所有存储或清洗写入返回后（以及请求超时先调 `get_log_collector` 回读时），不能只看 HTTP 200，也不能只看集群不为 `-1`、保留期非空，必须逐项比对本次确认的目标值（存储核对集群标识、集群类型、保留天数、冷热分配天数、副本、分片；清洗同时核对清洗模式、`etl_params` 与字段列表）；若回读仍是旧值或任一项与目标值不一致（例如 Doris 切 ES 超时后回读仍是原 Doris 集群和原保留期，或改保留期/清洗规则后仍是旧值），必须报告「尚未确认生效」并列出回读值与目标值差异，不要判定成功，也不要盲目重试；遇到 `3600001` 保留字段冲突立即停止并请用户确认冲突改名，禁止按报错逐个删字段重试。
 
 ## 下发并清洗
 

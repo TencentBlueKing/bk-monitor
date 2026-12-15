@@ -191,7 +191,7 @@ export default defineComponent({
                   disabled={isSetDisabled(item.result_table_id)}
                   name={getBkdataIndexOptionName(item)}
                 >
-                  {item.result_table_name_alias}
+                  {getBkdataIndexOptionName(item)}
                 </bk-option>
               ))}
             </bk-select>

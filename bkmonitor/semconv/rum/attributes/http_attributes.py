@@ -10,12 +10,15 @@ specific language governing permissions and limitations under the License.
 
 from django.utils.translation import gettext_lazy as _
 
+from semconv.rum import hover
 from semconv.rum.field import FieldSpec
 
 
 URL_FULL = FieldSpec(field_name="url.full", field_alias=_("完整 URL"))
 URL_SCHEME = FieldSpec(field_name="url.scheme", field_alias=_("URL 协议"))
-URL_TEMPLATE = FieldSpec(field_name="url.template", field_alias=_("资源路径"))
+URL_TEMPLATE = FieldSpec(
+    field_name="url.template", field_alias=_("资源路径"), extra_config={"hover": hover.URL_TEMPLATE}
+)
 
 HTTP_REQUEST_METHOD = FieldSpec(field_name="http.request.method", field_alias=_("请求方法"))
 HTTP_RESPONSE_STATUS_CODE = FieldSpec(field_name="http.response.status_code", field_alias=_("HTTP 状态码"))

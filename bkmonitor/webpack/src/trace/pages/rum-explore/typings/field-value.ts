@@ -32,7 +32,7 @@ import type { RumModeType } from './enum';
 import type { IRumSpanRecord } from './record';
 import type { IRumField } from './view-config';
 import type { IUsePopoverTools } from '@/pages/alarm-center/components/alarm-table/hooks/use-popover';
-import type { TippyContent } from 'vue-tippy';
+import type { TippyContent, TippyOptions } from 'vue-tippy';
 
 /** 字段在复合标签位置使用的样式与图标。 */
 export interface BadgePresentation {
@@ -85,6 +85,8 @@ export interface FieldRule {
   appearance?: (value: unknown, badge: boolean) => FieldAppearance;
   /** 自定义字段展示文本，返回 undefined 时使用通用格式化。 */
   formatText?: (context: ValueContext) => string | undefined;
+  /** 根据当前行上下文附加的状态样式类，与评级样式共用配色。 */
+  valueClass?: (context: ValueContext) => string;
 }
 
 /** Trace 的 kind 图标定义兼容通用的表格渲染回调。 */
@@ -110,6 +112,8 @@ export interface ValueContext {
 interface FieldModeRule {
   /** 计数下钻的目标视角和筛选字段。 */
   drillDown?: CountDrillDown;
+  /** 字段出现在复合列正文时，仅当前视角生效的文本样式类。 */
+  itemTextClass?: string;
   /** 根据当前记录判断该字段能否打开详情。 */
   canOpenDetail?: (context: ValueContext) => boolean;
   /** 在悬浮时根据当前记录和完整展示文本生成专用提示。 */
@@ -120,8 +124,8 @@ interface FieldModeRule {
   ) => {
     /** 传给表格悬浮层的提示内容。 */
     content: TippyContent;
-    /** 专用提示使用的悬浮层主题。 */
-    theme: string;
+    /** 专用提示使用的悬浮层配置（不要在此设置 content，内容由 content 字段提供）。 */
+    tippyOptions: TippyOptions;
   };
   /** 自定义复合正文渲染。返回 undefined 时使用标准字段值。 */
   renderItem?: (

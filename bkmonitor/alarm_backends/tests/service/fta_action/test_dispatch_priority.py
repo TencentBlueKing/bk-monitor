@@ -24,6 +24,7 @@ from bkmonitor.action.alert_assign import AlertAssignMatchManager
 from bkmonitor.models import AlertAssignGroup, AlertAssignRule
 from bkmonitor.utils.cache import InstanceCache
 from bkmonitor.utils.local import local
+from bkmonitor.utils.range import load_condition_instance
 from constants.action import AssignMode
 
 
@@ -253,6 +254,22 @@ def test_invalid_condition_of_suppressed_rule_does_not_block_lower_ai(monkeypatc
     assert {hit["rule_id"] for hit in manager.matched_rule_info["matched_rules"]} == {1, 3}
 
 
+def test_unreadable_lower_group_in_same_batch_preserves_noise_winner(monkeypatch):
+    tiers = [
+        [rule(1, 100, action("notice"), is_enabled=False)],
+        [rule(2, 90, action("noise"))],
+        [rule(3, 80, action("notice"))],
+    ]
+    _, values = cache_rules(monkeypatch, tiers)
+    values[AssignCacheManager.GROUP_CACHE_KEY_TEMPLATE.format(bk_biz_id=2, group_id=80)] = "1"
+    for history in (False, True):
+        manager = BackendAssignMatchManager(alert(), cmdb_attrs={}, record_history=history)
+        manager.run_match()
+        assert manager.matched_rule_info["dispatch_result"]["noise"]
+        if history:
+            assert manager.matched_rule_info["history_complete"] is False
+
+
 def test_cold_tiers_use_bulk_reads_and_warm_alert_reuses_global_and_business_rules(monkeypatch):
     tiers = [[rule(n, n, action("notice"), user_groups=[n])] for n in range(5, 0, -1)]
     cache, values = cache_rules(monkeypatch, tiers)
@@ -281,6 +298,94 @@ def test_in_process_cache_supports_the_same_bulk_lookup(monkeypatch):
     manager = BackendAssignMatchManager(alert(), cmdb_attrs={})
     manager.run_match()
     assert manager.matched_rule_info["dispatch_result"]["noise"]
+
+
+def test_warm_matching_skips_lower_tiers_but_preserves_history_and_new_priorities(monkeypatch):
+    tiers = [
+        [rule(1, 100, action("notice"), user_groups=[1])],
+        [rule(2, 90, action("ai_analysis", user_groups=[2]))],
+        [rule(3, 80, action("notice"), user_groups=[3])],
+    ]
+    _, values = cache_rules(monkeypatch, tiers)
+
+    def match(*, history=False):
+        manager = BackendAssignMatchManager(alert(), cmdb_attrs={}, record_history=history)
+        visited = Mock(wraps=manager.make_rule_match)
+        monkeypatch.setattr(manager, "make_rule_match", visited)
+        manager.run_match()
+        return manager, [call.args[0]["id"] for call in visited.call_args_list]
+
+    first, visited = match(history=True)
+    assert visited == [1, 2, 3]
+    fast, visited = match()
+    assert visited == [1, 2]
+    assert fast.get_notice_user_groups() == {1}
+    assert fast.matched_rule_info["dispatch_result"] == first.matched_rule_info["dispatch_result"]
+    historical, visited = match(history=True)
+    assert visited == [1, 2, 3]
+    assert historical.matched_rule_info == first.matched_rule_info
+
+    config = AssignCacheManager
+    values[config.BIZ_CACHE_KEY_TEMPLATE.format(bk_biz_id=2)] = json.dumps([100, 90, 80, 70])
+    values[config.PRIORITY_CACHE_KEY_TEMPLATE.format(bk_biz_id=2, priority=70)] = "[70]"
+    values[config.GROUP_CACHE_KEY_TEMPLATE.format(bk_biz_id=2, group_id=70)] = json.dumps(
+        [rule(4, 70, action("itsm", action_id=4))]
+    )
+    changed, visited = match()
+    assert visited == [1, 2, 3, 4]
+    assert changed.get_itsm_actions() == {4: []}
+
+
+def test_compiled_equal_values_are_only_read_when_the_condition_is_reached():
+    config = [
+        [{"field": "name", "method": "eq", "value": ["example"]}],
+        [{"field": "ip", "method": "neq", "value": [{}]}],
+    ]
+    condition = load_condition_instance(config, False, cache_eq_values=True)
+    assert condition.is_match({"name": "example"})
+    assert not condition.is_match({"name": "other"})
+
+
+def test_default_equal_condition_reflects_changes_to_configured_values():
+    values = ["first"]
+    condition = load_condition_instance([[{"field": "name", "method": "eq", "value": values}]])
+    assert condition.is_match({"name": "first"})
+    values[:] = ["second"]
+    assert condition.is_match({"name": "second"})
+    assert not condition.is_match({"name": "first"})
+
+
+def test_warm_ai_match_keeps_lower_legacy_attributes(monkeypatch):
+    cache_rules(monkeypatch, [[rule(1, 100, action("ai_analysis"))], [rule(2, 90, alert_severity=1)]])
+    for _ in range(2):
+        manager = BackendAssignMatchManager(alert(), cmdb_attrs={})
+        manager.run_match()
+        assert manager.matched_rule_info["severity"] == 1
+        assert [item.rule_id for item in manager.matched_rules] == [1, 2]
+
+
+@pytest.mark.parametrize("method", ["eq", "neq"])
+def test_batch_condition_reuses_config_values_but_matches_each_alert(monkeypatch, method):
+    condition = {"field": "alert.name", "method": method, "value": ["test"]}
+    cached_rule = rule(1, 100, action("notice"), conditions=[condition], user_groups=[1])
+    _, values = cache_rules(monkeypatch, [[cached_rule]])
+
+    def matches(name):
+        sample = alert()
+        sample.alert_name = name
+        manager = BackendAssignMatchManager(sample, cmdb_attrs={}, record_history=True)
+        manager.run_match()
+        return bool(manager.matched_rules)
+
+    assert matches("test") == (method == "eq")
+    assert matches("other") == (method == "neq")
+
+    condition["value"] = ["other"]
+    key = AssignCacheManager.GROUP_CACHE_KEY_TEMPLATE.format(bk_biz_id=2, group_id=100)
+    values[key] = json.dumps([cached_rule])
+    AssignCacheManager.clear()
+    assert matches("test") == (method == "neq")
+    assert matches("other") == (method == "eq")
 
 
 @pytest.mark.parametrize("notice_actions", [[], [action("notice", is_enabled=False)]])

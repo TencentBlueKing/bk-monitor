@@ -137,7 +137,12 @@ class PatternHandler:
         # 空记录也要保留：它可能是用户删光备注后的精确记录，丢掉会让该行重新继承祖先内容
         clustering_remarks = ClusteringRemark.objects.filter(
             bk_biz_id=self._clustering_config.bk_biz_id, source_app_code=get_external_app_code()
-        ).values(
+        )
+        # 再次接入只隐藏本索引集在接入时刻之前的备注，不删除业务下其他索引集仍在使用的记录
+        remark_created_after = getattr(self, "remark_created_after", None)
+        if remark_created_after is not None:
+            clustering_remarks = clustering_remarks.filter(created_at__gte=remark_created_after)
+        clustering_remarks = clustering_remarks.values(
             "id",
             "signature",
             "origin_pattern",

@@ -299,6 +299,111 @@ class TestGetAgentStatus:
         assert query_data.call_args.kwargs == {"start_time": 820_000, "end_time": 1_000_000, "instant": True}
         node_man.assert_called_once()
 
+    def test_push_disabled_skips_uq_target_and_filters_to_requested_hosts(self, mocker):
+        unify_query = mocker.patch("monitor_web.cc.resources.cmdb.UnifyQuery")
+        unify_query.return_value.is_partial = False
+        unify_query.return_value.query_data.return_value = [
+            {"_result_": 12.0, "bk_host_id": str(HOSTS[0].bk_host_id)},
+            {"_result_": 34.0, "bk_host_id": str(HOSTS[1].bk_host_id)},
+            {
+                "_result_": 56.0,
+                "bk_target_ip": HOSTS[2].bk_host_innerip,
+                "bk_target_cloud_id": str(HOSTS[2].bk_cloud_id),
+            },
+        ]
+        host_details = mocker.patch("monitor_web.cc.resources.cmdb.host_queries.details", return_value=[])
+
+        result = resource.cc.get_agent_status(bk_biz_id=2, hosts=HOSTS[:1], push_host_target=False)
+
+        data_source = unify_query.call_args.kwargs["data_sources"][0]
+        query_config = data_source.to_unify_query_config()[0]
+        assert query_config["conditions"] == {"field_list": [], "condition_list": []}
+        assert result == {HOSTS[0].bk_host_id: AGENT_STATUS.ON}
+        host_details.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("is_partial", "expected_missing_status"),
+        [(False, AGENT_STATUS.NO_DATA), (True, AGENT_STATUS.UNKNOWN)],
+    )
+    def test_check_nodeman_disabled_skips_nodeman_in_realtime_mode(self, mocker, is_partial, expected_missing_status):
+        unify_query = mocker.patch("monitor_web.cc.resources.cmdb.UnifyQuery")
+        unify_query.return_value.is_partial = is_partial
+        unify_query.return_value.query_data.return_value = [
+            {"_result_": 10.5, "bk_host_id": str(HOSTS[0].bk_host_id)},
+        ]
+        host_details = mocker.patch("monitor_web.cc.resources.cmdb.host_queries.details")
+
+        result = resource.cc.get_agent_status(
+            bk_biz_id=2,
+            hosts=HOSTS[:2],
+            push_host_target=False,
+            check_nodeman=False,
+        )
+
+        assert result == {
+            HOSTS[0].bk_host_id: AGENT_STATUS.ON,
+            HOSTS[1].bk_host_id: expected_missing_status,
+        }
+        host_details.assert_not_called()
+
+    def test_push_disabled_ignores_empty_or_invalid_cloud_id(self, mocker):
+        unify_query = mocker.patch("monitor_web.cc.resources.cmdb.UnifyQuery")
+        unify_query.return_value.is_partial = False
+        unify_query.return_value.query_data.return_value = [
+            {"_result_": 12.0, "bk_target_ip": HOSTS[0].bk_host_innerip, "bk_target_cloud_id": ""},
+            {"_result_": 15.0, "bk_target_ip": HOSTS[0].bk_host_innerip, "bk_target_cloud_id": "invalid"},
+            {
+                "_result_": 20.0,
+                "bk_target_ip": HOSTS[0].bk_host_innerip,
+                "bk_target_cloud_id": str(HOSTS[0].bk_cloud_id),
+            },
+        ]
+        host_details = mocker.patch("monitor_web.cc.resources.cmdb.host_queries.details", return_value=[])
+
+        result = resource.cc.get_agent_status(bk_biz_id=2, hosts=HOSTS[:1], push_host_target=False)
+
+        assert result == {HOSTS[0].bk_host_id: AGENT_STATUS.ON}
+        host_details.assert_not_called()
+
+    def test_ipv6_biz_ignores_records_without_host_id(self, mocker, settings):
+        settings.IPV6_SUPPORT_BIZ_LIST = [2]
+        unify_query = mocker.patch("monitor_web.cc.resources.cmdb.UnifyQuery")
+        unify_query.return_value.is_partial = False
+        unify_query.return_value.query_data.return_value = [
+            {
+                "_result_": 12.0,
+                "bk_target_ip": HOSTS[0].bk_host_innerip,
+                "bk_target_cloud_id": str(HOSTS[0].bk_cloud_id),
+            },
+        ]
+
+        result = resource.cc.get_agent_status(bk_biz_id=2, hosts=HOSTS[:1], push_host_target=False, check_nodeman=False)
+
+        assert result == {HOSTS[0].bk_host_id: AGENT_STATUS.NO_DATA}
+
+    def test_get_agent_status_skips_target_pushdown_when_hosts_exceed_cap(self, mocker, settings):
+        from monitor_web.cc.resources import cmdb as cmdb_resource
+
+        settings.IPV6_SUPPORT_BIZ_LIST = []
+        mocker.patch.object(cmdb_resource, "MAX_PUSH_HOST_TARGET_COUNT", 1)
+        unify_query = mocker.patch("monitor_web.cc.resources.cmdb.UnifyQuery")
+        unify_query.return_value.is_partial = False
+        unify_query.return_value.query_data.return_value = [
+            {"_result_": 12.0, "bk_host_id": str(HOSTS[0].bk_host_id)},
+            {"_result_": 20.0, "bk_host_id": str(HOSTS[2].bk_host_id)},
+        ]
+        host_details = mocker.patch("monitor_web.cc.resources.cmdb.host_queries.details", return_value=[])
+
+        result = resource.cc.get_agent_status(bk_biz_id=2, hosts=HOSTS[:2], check_nodeman=False)
+
+        data_source = unify_query.call_args.kwargs["data_sources"][0]
+        assert data_source.to_unify_query_config()[0]["conditions"] == {"field_list": [], "condition_list": []}
+        assert result == {
+            HOSTS[0].bk_host_id: AGENT_STATUS.ON,
+            HOSTS[1].bk_host_id: AGENT_STATUS.NO_DATA,
+        }
+        host_details.assert_not_called()
+
     @mock.patch(
         "core.drf_resource.api.gse.get_agent_status",
         return_value={
@@ -418,6 +523,52 @@ class TestGetHostPerformanceData:
         # io_util 配置了 ratio=100，最终结果应放大
         assert result[HOSTS[0].bk_host_id]["io_util"] == 4250.0
 
+    def test_ignores_invalid_cloud_id_and_handles_empty_cloud_id(self, mocker):
+        mocker.patch(
+            "bkmonitor.data_source.UnifyQuery.query_data",
+            return_value=[
+                {"_result_": 11.0, "bk_target_ip": HOSTS[0].bk_host_innerip, "bk_target_cloud_id": "invalid"},
+                {"_result_": 25.0, "bk_target_ip": HOSTS[0].bk_host_innerip, "bk_target_cloud_id": ""},
+            ],
+        )
+
+        result = resource.cc.get_host_performance_data(bk_biz_id=2, hosts=HOSTS[0:1], push_host_target=False)
+
+        assert result[HOSTS[0].bk_host_id]["cpu_usage"] == 25.0
+
+    @pytest.mark.parametrize("stale_first", [True, False])
+    def test_ipv6_biz_stale_record_without_host_id_does_not_override(self, mocker, settings, stale_first):
+        settings.IPV6_SUPPORT_BIZ_LIST = [2]
+        current = {
+            "_result_": 42.5,
+            "bk_host_id": str(HOSTS[0].bk_host_id),
+            "bk_target_ip": HOSTS[0].bk_host_innerip,
+            "bk_target_cloud_id": str(HOSTS[0].bk_cloud_id),
+        }
+        stale = {
+            "_result_": 99.0,
+            "bk_host_id": "",
+            "bk_target_ip": HOSTS[0].bk_host_innerip,
+            "bk_target_cloud_id": str(HOSTS[0].bk_cloud_id),
+        }
+        mocker.patch(
+            "bkmonitor.data_source.UnifyQuery.query_data",
+            return_value=[stale, current] if stale_first else [current, stale],
+        )
+
+        result = resource.cc.get_host_performance_data(bk_biz_id=2, hosts=HOSTS[0:1], push_host_target=False)
+
+        assert result[HOSTS[0].bk_host_id]["cpu_usage"] == 42.5
+
+    def test_build_host_target_filter_enforces_max_host_count_cap(self, mocker, settings):
+        from monitor_web.cc.resources import cmdb as cmdb_resource
+
+        settings.IPV6_SUPPORT_BIZ_LIST = []
+        mocker.patch.object(cmdb_resource, "MAX_PUSH_HOST_TARGET_COUNT", 1)
+
+        assert cmdb_resource._build_host_target_filter(2, HOSTS[0:1]) != {}
+        assert cmdb_resource._build_host_target_filter(2, HOSTS[0:2]) == {}
+
     def test_empty_hosts_skip_metric_queries(self, mocker):
         unify_query = mocker.patch("monitor_web.cc.resources.cmdb.UnifyQuery")
 
@@ -521,6 +672,55 @@ class TestGetProcessStatus:
         assert result[HOSTS[1].bk_host_id]["redis"] == AGENT_STATUS.OFF
         # _result_ 为 None 的记录被跳过，不写入任何状态
         assert "nginx" not in result.get(HOSTS[1].bk_host_id, {})
+
+    def test_ignores_invalid_cloud_id_and_handles_empty_cloud_id(self, mocker):
+        mocker.patch(
+            "bkmonitor.data_source.UnifyQuery.query_data",
+            return_value=[
+                {
+                    "_result_": 1.0,
+                    "bk_target_ip": HOSTS[0].bk_host_innerip,
+                    "bk_target_cloud_id": "invalid",
+                    "display_name": "bad",
+                },
+                {
+                    "_result_": 1.0,
+                    "bk_target_ip": HOSTS[0].bk_host_innerip,
+                    "bk_target_cloud_id": "",
+                    "display_name": "ok",
+                },
+            ],
+        )
+
+        result = resource.cc.get_process_status(2, HOSTS[0:1], push_host_target=False)
+
+        assert result[HOSTS[0].bk_host_id] == {"ok": AGENT_STATUS.ON}
+
+    def test_ipv6_biz_ignores_records_without_host_id(self, mocker, settings):
+        settings.IPV6_SUPPORT_BIZ_LIST = [2]
+        mocker.patch(
+            "bkmonitor.data_source.UnifyQuery.query_data",
+            return_value=[
+                {
+                    "_result_": 0,
+                    "bk_host_id": str(HOSTS[0].bk_host_id),
+                    "bk_target_ip": HOSTS[0].bk_host_innerip,
+                    "bk_target_cloud_id": str(HOSTS[0].bk_cloud_id),
+                    "display_name": "nginx",
+                },
+                {
+                    "_result_": 1.0,
+                    "bk_host_id": "",
+                    "bk_target_ip": HOSTS[0].bk_host_innerip,
+                    "bk_target_cloud_id": str(HOSTS[0].bk_cloud_id),
+                    "display_name": "nginx",
+                },
+            ],
+        )
+
+        result = resource.cc.get_process_status(2, HOSTS[0:1], push_host_target=False)
+
+        assert result[HOSTS[0].bk_host_id] == {"nginx": AGENT_STATUS.OFF}
 
 
 class TestGetProcessMetrics:

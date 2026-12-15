@@ -63,16 +63,15 @@
 
 冲突行填调整后的入库名（写入时对应 `alias_name`）；无冲突行该单元格留空。常见冲突：`log`、`time`。
 
-「值」有样例才写。只提交用户字段（`is_built_in: false`）。内置字段不要进这张表，也不要塞进 `fields`。直接入库时 `fields` 为空数组。
+「值」有样例才写。只提交用户字段（`is_built_in: false`）。内置字段不要进这张表，也不要塞进 `fields`。直接入库时 `fields` 为空数组。写接口返回非空 `ignored_fields` 时，向用户说明这些系统内置字段已被自动忽略；若仍触发 `3600001` 保留字段冲突，立即停止并请用户确认冲突改名（写入 `alias_name`），禁止按报错逐个删字段重试。
 
 ## 和存储一起写
 
-清洗写入是整包替换，必须同时带存储：
+只修改存储用 `update_log_collector_storage`，无需提交清洗。选集群用 `list_log_storage_clusters`：实时检索优先 ES，用户明确要 Doris 或归档分析时才选 Doris。切换集群前确认表须列出集群名称、保留天数、冷热分配天数（未显式指定时归零）、副本和分片；写后或超时回读 `get_log_collector` 须逐项比对本次确认的目标值，仍是旧值时报告「尚未确认生效」。
 
-- `storage_cluster_id`：用户指定的集群，或本次创建后回读的 `storage.cluster_id`
-- `retention`：默认 3，用户改过则用用户值
-- `storage_replies`：默认 0
-- `es_shards`：默认 3
-- `allocation_min_days`：用户未提则 0
+修改清洗用 `update_log_collector_clean_config`，属于整包替换。用户没有要求改存储时，下列值均从 `get_log_collector` 回读，不要用创建默认值覆盖：
+
+- `storage_cluster_id`：`storage.cluster_id`
+- `retention`、`storage_replies`、`es_shards`、`allocation_min_days`：`storage` 中的同名字段
 - `table_id`：必须抄自 `get_log_collector` 的现有数据名，不能改名
 - `confirm: true`

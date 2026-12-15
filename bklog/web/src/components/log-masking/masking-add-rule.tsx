@@ -458,7 +458,7 @@ export default class MaskingAddRule extends tsc<IProps> {
       params: { preserve_head: preserveHead, preserve_tail: preserveTail },
     } = this.formData;
     this.formData.params.preserve_head = preserveHead ? preserveHead : 0;
-    this.formData.params.preserve_tail = preserveHead ? preserveTail : 0;
+    this.formData.params.preserve_tail = preserveTail ? preserveTail : 0;
   }
 
   render() {

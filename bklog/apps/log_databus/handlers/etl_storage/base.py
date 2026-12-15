@@ -1383,6 +1383,8 @@ class EtlStorage:
         labels: dict = None,
         storage_cluster_type=STORAGE_CLUSTER_TYPE,
         resave_v4_source=None,
+        *,
+        sync_result_table=False,
     ):
         """
         创建或更新结果表
@@ -1628,7 +1630,10 @@ class EtlStorage:
             from apps.log_databus.tasks.collector import modify_result_table, modify_result_table_sync
 
             if resave_v4_source is None:
-                modify_result_table.delay(params)
+                if sync_result_table:
+                    modify_result_table_sync(params)
+                else:
+                    modify_result_table.delay(params)
             else:
                 params["clustering_source"] = {
                     "data_id": instance.bk_data_id,

@@ -266,9 +266,8 @@ paths:
                   minimum: 1
                   description: >-
                     Storage cluster ID. Mandatory on the clean-config write so defaults cannot overwrite
-                    the current cluster. This MCP server has no cluster-list tool; copy the current value
-                    from get_log_collector.storage.cluster_id. 存储集群 ID，清洗写接口必填。本 MCP 没有集群列表，请从
-                    get_log_collector 抄现值。
+                    the current cluster. Keep get_log_collector.storage.cluster_id or choose a visible cluster
+                    from list_log_storage_clusters. 存储集群 ID 必填，请保留现值或从业务可见集群中选择。
                 retention:
                   type: integer
                   minimum: 1
@@ -306,6 +305,50 @@ paths:
           name: default
           method: post
           path: /api/v4/log_collection_clean_config/update_clean_config/
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+
+  /mcp/update_log_collector_storage/:
+    post:
+      operationId: update_log_collector_storage
+      description: >-
+        Update only the storage of a log collector, preserving its cleaning rules. Supply at least one storage
+        parameter and confirm=true. On a cluster switch, existing retention is preserved when within the target
+        cluster limit (or must be specified explicitly if it exceeds the limit), omitted shard and replica settings
+        use target cluster defaults, and hot-warm allocation resets to zero. 仅修改采集存储，保留清洗配置。至少指定一个存储参数；
+        切换集群时若现保留天数未超目标集群上限则沿用现值（超限须显式指定），分片与副本缺省取目标集群默认值，冷热分配重置为 0。
+      tags: [log_collection_mcp]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [bk_biz_id, collector_config_id, confirm]
+              properties:
+                bk_biz_id: {type: integer, description: Business ID. 业务ID。}
+                collector_config_id: {type: integer, minimum: 1, description: Collector ID. 采集项ID。}
+                storage_cluster_id: {type: integer, minimum: 1, description: Target from list_log_storage_clusters. 目标存储集群。}
+                retention: {type: integer, minimum: 1, description: Retention in days. 保留天数。}
+                allocation_min_days: {type: integer, minimum: 0, description: Hot-data days before warm allocation. 热数据天数。}
+                storage_replies: {type: integer, minimum: 0, description: ES replica count. ES 副本数。}
+                es_shards: {type: integer, minimum: 1, description: ES primary shard count. ES 主分片数。}
+                confirm: {type: boolean, enum: [true], description: Explicit write confirmation. 确认执行。}
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/log_collection_clean_config/update_storage/
           matchSubpath: false
           timeout: 30
         pluginConfigs: []

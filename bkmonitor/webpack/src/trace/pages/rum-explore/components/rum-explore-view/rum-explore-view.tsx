@@ -121,7 +121,7 @@ export default defineComponent({
         ref='viewRef'
         class={RUM_EXPLORE_VIEW_CLASS}
       >
-        {this.$slots.affixedTop ? <div class='rum-explore-view-affixed-top'>{this.$slots.affixedTop?.()}</div> : null}
+        {this.$slots.beforeTable && <div class='rum-explore-view-before-table'>{this.$slots.beforeTable()}</div>}
         <div class='rum-explore-view-table'>{this.$slots.default?.()}</div>
         <BackTop
           ref='backTopRef'

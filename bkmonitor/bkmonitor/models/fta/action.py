@@ -753,7 +753,10 @@ class ActionInstance(AbstractRecordModel):
             content["router_info"] = kwargs["router_info"]
         else:
             default_url = settings.ACTION_DETAIL_URL.format(bk_biz_id=self.bk_biz_id, action_id=self.es_action_id)
-            content["url"] = kwargs.get("url", default_url)
+            # kwargs 会先合并 inputs/outputs，插件输出里可能存在 url 键但值为 None（如 jmespath 取不到值），
+            # 用 get(key, default) 只在键缺失时兜底，键存在值为 None 仍会返回 None，
+            # 落库后流转记录 url 为 null，前端 window.open(null) 会打开 /null 白屏，故统一用 or 降级。
+            content["url"] = kwargs.get("url") or default_url
 
         return content
 

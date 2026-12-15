@@ -10,6 +10,7 @@ specific language governing permissions and limitations under the License.
 
 import logging
 import os
+import typing
 
 from blueapps.conf.log import get_logging_config_dict
 from blueapps.patch.log import get_paas_v2_logging_config_dict
@@ -22,6 +23,14 @@ from ..tools.environment import (
     PAAS_VERSION,
     ROLE,
 )
+
+if typing.TYPE_CHECKING:
+    # Runtime values are populated by the environment configuration below.
+    from .. import BASE_DIR
+    from ..default import APP_CODE, GRAFANA_URL, LOG_LEVEL_MAP, LOG_PATH, PROJECT_ROOT, SITE_URL, STATIC_URL
+    from ..tools.environment import BKAPP_DEPLOY_PLATFORM
+
+    LOG_LEVEL = ""
 
 # fmt: off
 for k, v in os.environ.items():
@@ -318,10 +327,9 @@ REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "monitor_api.pagination.MonitorAPIPagination",
     "PAGE_SIZE": 20,
     "DEFAULT_PERMISSION_CLASSES": ("monitor_web.permissions.BusinessViewPermission",),
-    # CSRF 豁免期， drf同样豁免
     "DEFAULT_AUTHENTICATION_CLASSES": (
         "rest_framework.authentication.BasicAuthentication",
-        "bkm_ipchooser.authentication.CsrfExemptSessionAuthentication",
+        "bkmonitor.middlewares.authentication.BrowserCsrfSessionAuthentication",
     ),
 }
 
@@ -448,6 +456,10 @@ RIO_URL_LIMIT = os.environ.get("BKAPP_RIO_URL_LIMIT", "")
 if os.environ.get("BKAPP_CSRF_TRUSTED_ORIGINS", ""):
     CSRF_TRUSTED_ORIGINS = os.environ.get("BKAPP_CSRF_TRUSTED_ORIGINS").split("|")
 
+# 仅限内部 Web 联调。多个来源用 | 分隔，每项仅含协议和域名，不含端口、路径或通配符。
+WEB_SECURITY_MODE = os.getenv("BKAPP_WEB_SECURITY_MODE", "strict")
+INTERNAL_DEV_ORIGIN = os.getenv("BKAPP_INTERNAL_DEV_ORIGIN", "")
+
 # COMMON_USERNAME 平台账号
 COMMON_USERNAME = os.environ.get("BKAPP_COMMON_USERNAME", "admin")
 
@@ -469,9 +481,6 @@ AUTHENTICATION_BACKENDS = (
 )
 
 INGESTER_HOST = os.getenv("BKAPP_INGESTER_HOST", "http://ingester.bkfta.service.consul")
-
-# CORS配置
-CORS_ALLOW_ALL_ORIGINS = True
 
 CSRF_USE_SESSIONS = True
 

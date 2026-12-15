@@ -22,15 +22,21 @@ the project delivered to anyone in the future.
 from collections import defaultdict
 from copy import deepcopy
 
+import arrow
 from django.conf import settings
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.api import UnifyQueryApi
-from apps.log_clustering.constants import QUIX_SIGNATURE_FIELD, SIGNATURE_FIELD
+from apps.log_clustering.constants import (
+    QUIX_SIGNATURE_FIELD,
+    SIGNATURE_FIELD,
+    ClusteringOperationStatusEnum,
+    ClusteringOperationTypeEnum,
+)
 from apps.log_clustering.handlers.pattern import PatternHandler
 from apps.log_clustering.handlers.quix.adapter import FILTER_OP_TO_METHOD
-from apps.log_clustering.models import LogClusteringRuntime
+from apps.log_clustering.models import LogClusteringOperation, LogClusteringRuntime
 from apps.log_clustering.utils.pattern import to_placeholder_pattern
 from apps.log_search.handlers.index_set import BaseIndexSetHandler
 from apps.log_search.models import LogIndexSet
@@ -139,6 +145,10 @@ class QuixPatternHandler(PatternHandler):
         config = self.runtime.active_config
         if not config or self._pattern_level != config["distance_threshold"].replace(".", ""):
             return []
+        cutoff = self._reaccess_cutoff()
+        if cutoff is not None:
+            # 只影响本索引集的展示。备注仍留在业务维度，其他索引集继续按原记录继承
+            self.remark_created_after = cutoff
         rows = super().pattern_search()
         if self._include_origin_log:
             self._fill_origin_logs(rows)
@@ -173,8 +183,46 @@ class QuixPatternHandler(PatternHandler):
                     row["origin_log"] = samples.get(row["signature"], "")
 
     def _get_pattern_aggs_result(self, index_set_id, query):
+        query = self._limit_to_current_access(query)
+        if query is None:
+            return []
         config = self.runtime.active_config
         return result_query(index_set_id, config, {**query, "agg_field": SIGNATURE_FIELD}).query_pattern()
+
+    def _reaccess_cutoff(self):
+        """第二次及以后成功开启的时刻。第一次开启不截断，恢复聚类也不会新增开启记录。"""
+        if hasattr(self, "_cached_reaccess_cutoff"):
+            return self._cached_reaccess_cutoff
+        opened_at = list(
+            LogClusteringOperation.objects.filter(
+                index_set_id=self.runtime.index_set_id,
+                operation_type=ClusteringOperationTypeEnum.ENABLE.value,
+                status=ClusteringOperationStatusEnum.SUCCESS.value,
+            )
+            .order_by("-created_at")
+            .values_list("created_at", flat=True)[:2]
+        )
+        self._cached_reaccess_cutoff = opened_at[0] if len(opened_at) == 2 else None
+        return self._cached_reaccess_cutoff
+
+    def _limit_to_current_access(self, query):
+        cutoff = self._reaccess_cutoff()
+        if cutoff is None:
+            return query
+        tz = get_local_param("time_zone", settings.TIME_ZONE)
+        start, end = generate_time_range(
+            query.get("time_range") or "customized", query.get("start_time"), query.get("end_time"), tz
+        )
+        cutoff_at = arrow.get(cutoff)
+        if end <= cutoff_at:
+            return None
+        if start >= cutoff_at:
+            return query
+        limited = dict(query)
+        limited["start_time"] = cutoff_at.to(tz).format("YYYY-MM-DD HH:mm:ss")
+        limited["end_time"] = end.to(tz).format("YYYY-MM-DD HH:mm:ss")
+        limited["time_range"] = "customized"
+        return limited
 
     def _run_multi_execute(self, multi_execute_func):
         results = multi_execute_func.run(return_exception=True)
@@ -194,7 +242,11 @@ class QuixPatternHandler(PatternHandler):
             self._query["end_time"],
             get_local_param("time_zone", settings.TIME_ZONE),
         )
-        start = str(int(page_start.shift(days=-1).timestamp() * 1000))
+        lookup_start = page_start.shift(days=-1)
+        cutoff = self._reaccess_cutoff()
+        if cutoff is not None and lookup_start < arrow.get(cutoff):
+            lookup_start = arrow.get(cutoff)
+        start = str(int(lookup_start.timestamp() * 1000))
         end = str(int(timezone.now().timestamp() * 1000))
         records = []
         for batch in self._chunk_values(signatures, 500):

@@ -18,7 +18,12 @@ from django.utils.translation import gettext as _
 from alarm_backends.constants import LATEST_POINT_WITH_ALL_KEY
 from alarm_backends.core.cache.key import LAST_CHECKPOINTS_CACHE_KEY
 from alarm_backends.core.detect_result import ANOMALY_LABEL, CheckResult
-from bkmonitor.strategy.strict_kpi import KPI_STRICT_LEGACY_ROUTE_KEY, KPI_STRICT_PLAN_ID
+from bkmonitor.strategy.strict_kpi import (
+    KPI_STRICT_LEGACY_ROUTE_KEY,
+    KPI_STRICT_PLAN_ID,
+    is_strict_kpi,
+    kpi_resource_control,
+)
 from bkmonitor.utils.common_utils import chunks
 from bkmonitor.utils.text import camel_to_underscore
 from constants.data_source import DataTypeLabel
@@ -42,11 +47,17 @@ if TYPE_CHECKING:
 def algorithm_extra_config(algorithm, item):
     config = algorithm.get("config", {})
     extra = {key: config[key] for key in EXTRA_CONFIG_KEYS if key in config}
-    if algorithm["type"] == "IntelligentDetect" and config.get("plan_id") == KPI_STRICT_PLAN_ID:
+    if is_strict_kpi(algorithm["type"], config):
         route = item.query_configs[0].get("intelligent_detect") or {}
-        if route.get("use_sdk") and (route.get("strict_mode") is True or route.get(KPI_STRICT_LEGACY_ROUTE_KEY)):
+        if not route.get("use_sdk") or (
+            config.get("plan_id") != KPI_STRICT_PLAN_ID and not kpi_resource_control(route)
+        ):
+            return extra
+        if route.get("strict_mode") is True or route.get(KPI_STRICT_LEGACY_ROUTE_KEY):
             # The existing KPI backends expose different names for the strict model on the same predict/init APIs.
             extra["service_name"] = "strict" if extra.get("grey_to_bkfara") else "strict_mode"
+        if extra.get("grey_to_bkfara") is True and extra.get("service_name") == "strict":
+            extra.update(kpi_resource_control(route))
     return extra
 
 

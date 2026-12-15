@@ -90,14 +90,20 @@ class AssignCacheManager(CacheManager):
         return {group: global_rules or biz_rules for group, (global_rules, biz_rules) in scopes.items()}
 
     @classmethod
-    def iter_priority_rules(cls, bk_biz_id):
-        priorities = cls.get_assign_priority_by_biz_id(bk_biz_id)
+    def iter_priority_rules(cls, bk_biz_id, priorities=None):
+        if priorities is None:
+            priorities = cls.get_assign_priority_by_biz_id(bk_biz_id)
+        tiers = local.assign_cache.setdefault(("tiers", bk_biz_id), {})
         # 先读最高层。需要继续裁决时再按批加载，限制每批层数及每次 MGET 的键数。
         for batch in chain([priorities[:1]], chunks(priorities[1:], 32)):
-            groups = cls.get_groups_by_priorities(bk_biz_id, batch)
-            rules = cls.get_rules_by_groups(bk_biz_id, chain.from_iterable(groups.values()))
+            missing = [priority for priority in batch if priority not in tiers]
+            if missing:
+                groups = cls.get_groups_by_priorities(bk_biz_id, missing)
+                rules = cls.get_rules_by_groups(bk_biz_id, chain.from_iterable(groups.values()))
             for priority in batch:
-                yield priority, [rule for group in groups[priority] for rule in rules[group]]
+                if priority not in tiers:
+                    tiers[priority] = [rule for group in groups[priority] for rule in rules[group]]
+                yield priority, tiers[priority]
 
     @classmethod
     def get_global_config(cls, key_template, **kwargs):

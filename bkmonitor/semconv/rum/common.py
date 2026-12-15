@@ -14,6 +14,7 @@ from django.utils.translation import gettext_lazy as _
 
 from constants.otel_query import FieldTypeEnum
 from semconv.constants import FieldDisplayType, FieldUnit
+from semconv.rum import hover
 from semconv.rum.field import FieldSpec
 from semconv.rum.trace import SpanSpec
 
@@ -25,8 +26,15 @@ def raw_field(name: str, field_type: str = FieldTypeEnum.KEYWORD.value) -> Field
 
 TRACE_COUNT = FieldSpec("trace_count", _("Trace 数量"), field_type="long", is_real=False)
 ERROR_COUNT = FieldSpec("error_count", _("错误数量"), field_type="long", is_real=False)
+JS_ERROR_COUNT = FieldSpec("js_error_count", _("JS 异常数量"), field_type="long", is_real=False)
 ACTION_COUNT = FieldSpec("action_count", _("动作数量"), field_type="long", is_real=False)
-FRUSTRATION_COUNT = FieldSpec("frustration_count", _("挫败行为数"), field_type="long", is_real=False)
+FRUSTRATION_COUNT = FieldSpec(
+    "frustration_count",
+    _("挫败行为数"),
+    field_type="long",
+    is_real=False,
+    extra_config={"hover": hover.FRUSTRATION_COUNT},
+)
 REQUEST_COUNT = FieldSpec("request_count", _("API 请求数量"), field_type="long", is_real=False)
 REQUEST_ERROR_COUNT = FieldSpec("request_error_count", _("API 错误请求数量"), field_type="long", is_real=False)
 LONG_TASK_COUNT = FieldSpec("long_task_count", _("Long Task 数量"), field_type="long", is_real=False)
@@ -34,14 +42,27 @@ LONG_TASK_COUNT = FieldSpec("long_task_count", _("Long Task 数量"), field_type
 COUNT_FIELDS: tuple[FieldSpec, ...] = (
     TRACE_COUNT,
     ERROR_COUNT,
+    JS_ERROR_COUNT,
     ACTION_COUNT,
     FRUSTRATION_COUNT,
     REQUEST_COUNT,
     REQUEST_ERROR_COUNT,
     LONG_TASK_COUNT,
 )
-IS_ACTIVE = FieldSpec("is_active", _("是否进行中"), field_type="boolean", is_real=False)
-CLOSE_REASON = FieldSpec("close_reason", _("关闭原因"), field_type="keyword", is_real=False)
+IS_ACTIVE = FieldSpec(
+    "is_active",
+    _("是否进行中"),
+    field_type="boolean",
+    is_real=False,
+    extra_config={"hover": hover.IS_ACTIVE},
+)
+CLOSE_REASON = FieldSpec(
+    "close_reason",
+    _("关闭原因"),
+    field_type="keyword",
+    is_real=False,
+    extra_config={"hover": hover.CLOSE_REASON},
+)
 CLOSE_TIME = FieldSpec("close_time", _("关闭时间"), FieldUnit.US.value, "long", FieldDisplayType.DATETIME.value, False)
 DURATION = FieldSpec("duration", _("持续时长"), FieldUnit.US.value, "long", FieldDisplayType.DURATION.value, False)
 START_TIME = FieldSpec("start_time", _("开始时间"), FieldUnit.US.value, "long", FieldDisplayType.DATETIME.value, False)

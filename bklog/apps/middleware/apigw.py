@@ -108,8 +108,7 @@ class ApiGatewayJWTProvider(DefaultJWTProvider):
                 logger.warning("no public key found, gateway=%s, issuer=%s", gateway_name, jwt_header.get("iss"))
                 return None
 
-            algorithm = jwt_header.get("alg") or self.algorithm
-            decoded = self._decode_jwt(jwt_token, public_key, algorithm)
+            decoded = self._decode_jwt(jwt_token, public_key, self.algorithm)
 
             return DecodedJWT(gateway_name=gateway_name, payload=decoded)
 

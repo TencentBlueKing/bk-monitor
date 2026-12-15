@@ -26,6 +26,7 @@
 
 import { computed, defineComponent, reactive, shallowRef, watch } from 'vue';
 
+import { Button } from 'bkui-vue';
 import { getBizRouteHref } from 'monitor-common/utils';
 import { getAlarmCenterDetailHash } from 'monitor-common/utils/alarm-center-router';
 // import {
@@ -39,7 +40,7 @@ import { useI18n } from 'vue-i18n';
 // import { useRoute } from 'vue-router';
 
 import TemporaryShareNew from '../../../../components/temporary-share/temporary-share-new';
-// import AIFavicon from '../../../../static/img/failure/AI.png';
+import AIFavicon from '../../../../static/img/failure/AI.png';
 import { useAlarmCenterDetailStore } from '../../../../store/modules/alarm-center-detail';
 import DetailLoading from '../../common-detail/detail-loading';
 import { fetchListAlertFeedback } from '../../services/alarm-detail';
@@ -53,6 +54,7 @@ import './event-detail-head.scss';
 export default defineComponent({
   name: 'EventDetailHead',
   props: {
+    showAiDiagnosis: Boolean,
     isFullscreen: {
       type: Boolean,
       default: false,
@@ -83,6 +85,7 @@ export default defineComponent({
     previous: () => true,
     next: () => true,
     blank: () => true,
+    /** 点击「AI 诊断」：由详情发送诊断提问 */
     aiAnalysisShowChange: () => true,
   },
   setup(props, { emit }) {
@@ -334,18 +337,23 @@ export default defineComponent({
                 <span class='btn-text'>{item.title}</span>
               </div>
             ))}
-          {/* <div
-            class='btn-group-item ai'
-            onClick={this.handleAiAnalysisShowChange}
-          >
-            <div class='ai-favicon'>
-              <img
-                alt='ai-favicon'
-                src={AIFavicon}
-              />
-            </div>
-            <span class='text'>{this.$t('故障诊断')}</span>
-          </div> */}
+          {this.showAiDiagnosis && (
+            <Button
+              class='btn-group-item ai'
+              text
+              onClick={this.handleAiAnalysisShowChange}
+            >
+              <div class='ai-entry-content'>
+                <div class='ai-favicon'>
+                  <img
+                    alt=''
+                    src={AIFavicon}
+                  />
+                </div>
+                <span class='text'>{this.t('AI 诊断')}</span>
+              </div>
+            </Button>
+          )}
         </div>
         <ChatGroup
           alarmEventName={this.chatGroupDialog.alertName}

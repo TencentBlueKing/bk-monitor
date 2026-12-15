@@ -14,6 +14,7 @@ import logging
 from alarm_backends.core.cache import key
 from alarm_backends.service.detect.process import DetectProcess
 from alarm_backends.service.scheduler.app import app
+from api.unify_query.query_user import backend_query_batch
 from core.errors.alarm_backends import LockError
 from core.prometheus import metrics
 
@@ -21,6 +22,7 @@ logger = logging.getLogger("detect")
 
 
 @app.task(ignore_result=True, queue="celery_service")
+@backend_query_batch()
 def run_detect(strategy_id, inline_trigger_enabled=None):
     client = key.DATA_SIGNAL_KEY.client
     data_signal_key = key.DATA_SIGNAL_KEY.get_key()

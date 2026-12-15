@@ -658,12 +658,42 @@ def sync_bkbase_rt_meta_info_all():
     # 1. 获取全部仍处于活跃状态的业务ID列表
     # Q: 为什么需要屏蔽掉一些业务？
     # A：在计算平台自身的业务ID下，存在大量非监控平台使用的RT元信息，这些RT无需关注和同步
-    active_biz_ids = list(
-        models.Space.objects.filter(space_type_id=SpaceTypes.BKCC.value, status=SpaceStatus.NORMAL.value)
-        .exclude(space_id__in=settings.SYNC_BKBASE_META_BLACK_BIZ_ID_LIST)
-        .values_list("space_id", flat=True)
+    spaces = models.Space.objects.filter(space_type_id=SpaceTypes.BKCC.value, status=SpaceStatus.NORMAL.value).exclude(
+        space_id__in=settings.SYNC_BKBASE_META_BLACK_BIZ_ID_LIST
     )
+    if settings.ENABLE_BKBASE_RESULT_TABLE_V4:
+        # v4 按 namespace 分页，每个租户只扫描一次。
+        businesses = defaultdict(list)
+        for tenant, biz_id in spaces.values_list("bk_tenant_id", "space_id"):
+            businesses[tenant or DEFAULT_TENANT_ID].append(biz_id)
+        for tenant, biz_ids in businesses.items():
+            try:
+                pages = api.bkdata.iter_result_table_pages(
+                    tenant, biz_ids, settings.SYNC_BKBASE_META_SUPPORTED_STORAGE_TYPES
+                )
+                for idx, tables in enumerate(pages, start=1):
+                    sync_bkbase_result_table_meta(
+                        round_iter=idx,
+                        bkbase_rt_meta_list=tables,
+                        biz_id_list=list({table["bk_biz_id"] for table in tables}),
+                        bk_tenant_id=tenant,
+                    )
+            except Exception:  # pylint: disable=broad-except
+                logger.exception("sync_bkbase_rt_meta_info_all: failed to sync tenant->[%s]", tenant)
+    else:
+        _sync_bkbase_rt_meta_v3(list(spaces.values_list("space_id", flat=True)))
 
+    cost_time = time.time() - start_time
+    metrics.METADATA_CRON_TASK_STATUS_TOTAL.labels(
+        task_name="sync_bkbase_rt_meta_info_all", status=TASK_FINISHED_SUCCESS, process_target=None
+    ).inc()
+    metrics.METADATA_CRON_TASK_COST_SECONDS.labels(
+        task_name="sync_bkbase_rt_meta_info_all", process_target=None
+    ).observe(cost_time)
+    logger.info("sync_bkbase_rt_meta_info_all: finished syncing bkbase rt meta info,cost->[%s]", cost_time)
+
+
+def _sync_bkbase_rt_meta_v3(active_biz_ids):
     # 2. 按指定batch_size分片
     # Q:为什么要分批处理？
     # A:计算平台老Meta接口存在性能问题,全量拉取会超时且全量存放在内存中可能导致OOM
@@ -692,15 +722,6 @@ def sync_bkbase_rt_meta_info_all():
             logger.exception(e)
             continue
         logger.info("sync_bkbase_rt_meta_info_all: end syncing,round->[%s]", idx)
-
-    cost_time = time.time() - start_time
-    metrics.METADATA_CRON_TASK_STATUS_TOTAL.labels(
-        task_name="sync_bkbase_rt_meta_info_all", status=TASK_FINISHED_SUCCESS, process_target=None
-    ).inc()
-    metrics.METADATA_CRON_TASK_COST_SECONDS.labels(
-        task_name="sync_bkbase_rt_meta_info_all", process_target=None
-    ).observe(cost_time)
-    logger.info("sync_bkbase_rt_meta_info_all: finished syncing bkbase rt meta info,cost->[%s]", cost_time)
 
 
 DataLinkStatusKey = tuple[str, str]

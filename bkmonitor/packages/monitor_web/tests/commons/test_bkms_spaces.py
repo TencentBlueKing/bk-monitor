@@ -123,6 +123,16 @@ def test_complete_records_are_bounded_and_do_not_mutate_space_caches(monkeypatch
     assert not cache.mock_calls and space_api._space_transform == {-12: "bkci__keep"}
 
 
+@pytest.mark.parametrize("multi_tenant, pattern", [(False, "bkms-%"), (True, "tenant-a-bkms-%")])
+def test_disabled_bkms_sql_uses_tenant_prefix(mocker, settings, multi_tenant, pattern):
+    settings.ENABLE_MULTI_TENANT_MODE = multi_tenant
+    read = mocker.patch.object(InjectSpaceApi, "_read_space_rows", return_value=[])
+    InjectSpaceApi.read_space_records("tenant-a", first_available=True)
+    assert read.call_args.args[1][-1] == pattern
+    _, params = InjectSpaceApi._page_conditions("tenant-a", None, None, 0, None)
+    assert params[-1] == pattern
+
+
 def test_uid_record_lookup_matches_exact_tenant_type_and_id(mocker):
     read = mocker.patch.object(InjectSpaceApi, "_read_space_rows", return_value=[])
     for malformed in ("", "bkci", "__project", "bkci__"):
