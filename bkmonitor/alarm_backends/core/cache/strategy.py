@@ -272,17 +272,17 @@ class StrategyCacheManager(CacheManager):
                 continue
 
             try:
-                is_aiops_algorithm = False
+                only_intelligent_detect = False
                 items = strategy_config.get("items", [])
                 if items:
-                    is_aiops_list = [
-                        algorithm["type"] in AlgorithmModel.AIOPS_ALGORITHMS
+                    single_metric_flags = [
+                        algorithm["type"] == AlgorithmModel.AlgorithmChoices.IntelligentDetect
                         for item in items
                         for algorithm in item.get("algorithms") or []
                     ]
-                    is_aiops_algorithm = all(is_aiops_list) and len(is_aiops_list) > 0
+                    only_intelligent_detect = all(single_metric_flags) and len(single_metric_flags) > 0
 
-                if is_aiops_algorithm:
+                if only_intelligent_detect:
                     for detect in strategy_config.get("detects") or []:
                         detect["trigger_config"]["count"] = 1
                         detect["trigger_config"]["check_window"] = 5
