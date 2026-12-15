@@ -793,7 +793,7 @@ def test_direct_report_only_offers_timeline_from_verified_document(settings, mon
     assert read.call_args.kwargs["ids"] == [alert_id]
     assert "event.bk_biz_id" in read.call_args.kwargs["fields"] and "extra_info" not in read.call_args.kwargs["fields"]
     assert "duration" in read.call_args.kwargs["fields"]
-    fetch.assert_called_once_with(alert_id=alert_id, bk_biz_id=7, bk_username="alice")
+    fetch.assert_called_once_with(alert_id=alert_id, bk_biz_id=7, bk_username="alice", include_incident=True)
     assert not collector.refs
     answer = done["content"]
     questions = report_suggestions({"question": question, "answer": answer}, {})
@@ -896,7 +896,7 @@ def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, m
     assert rows[-1]["content"] == REPORT_REPLY
     assert "合成异常" in "".join(item.get("delta", "") for item in frames)
     questions = report_suggestions({"question": question, "answer": REPORT_REPLY}, rows[-1])
-    assert questions == ["查看告警 42 的时间线"]
+    assert questions == ["重新分析告警 42", "查看告警 42 的时间线"]
     assert turn.attributes["bk.alert_analysis.answer_kind"] == "report"
     assert 0 <= turn.attributes["bk.alert_analysis.first_evidence_seconds"] <= first_text
     assert frames[-3]["type"] == "TEXT_MESSAGE_END"
@@ -1174,3 +1174,255 @@ def test_contextual_diagnosis_uses_model_and_reuses_verified_session(settings, m
         assert factory.call_args.kwargs["is_temporary"] is True
     finally:
         run.close()
+
+
+@pytest.mark.parametrize("source", ["incident", "automatic", "manual"])
+def test_group_and_incident_card_projection_and_links(settings, source):
+    from ai_agent.services.direct_diagnosis import _reply
+    from ai_agent.services.generative_ui import GENERATIVE_UI_PUBLICATION_MARKER
+
+    settings.BK_INCIDENT_SAAS_HOST = "https://incident.example.test/"
+    settings.BK_MONITOR_HOST = "https://monitor.example.test/"
+    settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
+    raw = {
+        "schema_version": "1.0",
+        "subject": {"type": "alert", "alert_id": "42"},
+        "status": "succeeded",
+        "is_mock": False,
+        "source": {"type": "alert_analysis", "trigger_type": "manual" if source == "manual" else "auto"},
+        "analysis": {
+            "alert_summary": {"alert_cause_reason": "合成原因"},
+            "alert_group": {"count": 3, "alert_ids": ["41", "42", "43"]},
+        },
+    }
+    if source == "incident":
+        raw.update(
+            source={
+                "type": "incident_analysis",
+                "incident_id": "8",
+                "workspace_version_id": 3,
+                "mode": 1,
+                "reuse_incident": True,
+            },
+            analysis={"incident_summary": "合成故障", "incident_root_cause": "合成原因"},
+        )
+    report = project_alert_analysis_result(raw, components=["report"], alert_id="42")
+    (card,) = report["cards"]
+    validate_ui_spec(build_card_spec(card_type=card["card_type"], data=card["data"], block_id="test"))
+    reply = _reply(
+        {
+            GENERATIVE_UI_PUBLICATION_MARKER: True,
+            "card_count": 1,
+            "source_type": report["source_type"],
+            "bk_biz_id": 7,
+            "evidence_summary": report["summary"],
+            "alert_id": "42",
+        },
+        "report",
+    )
+    fields = [f["value"] for f in card["data"]["fields"]]
+    if source == "incident":
+        assert card["data"]["variant"] == "linked" and "合成故障" in fields
+        assert "/bkcc_7/record/fault/8?workspace_version_id=3" in reply and "整个故障" in reply
+        raw["source"]["incident_id"] = "8?bad"
+    else:
+        assert "41、43" in fields and "3 条告警" in reply
+        assert "detail/41" in reply and "detail/43" in reply and "detail/42" not in reply
+        assert ("手动" if source == "manual" else "自动") in fields[-1]
+        raw["analysis"]["alert_group"]["alert_ids"] = ["41", "43", "44"]
+    assert project_alert_analysis_result(raw, components=["report"], alert_id="42")["status"] != "ready"
+
+
+def test_manual_analysis_start_progress_history_and_completion(settings, monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from ai_agent.services import agui_api, hermes_executor, observability_tools
+    from ai_agent.services.direct_diagnosis import diagnosis_arguments, report_suggestions
+    from kernel_api.unified_mcp import permissions, registry
+
+    _install_fake_hermes(monkeypatch)
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
+    settings.AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED = False
+    monkeypatch.setattr(hermes_executor, "require_runtime", lambda: None)
+    monkeypatch.setattr(hermes_executor.HermesChatExecutor, "prepare", lambda self: pytest.fail("unexpected model"))
+    user = SimpleNamespace(username="alice", tenant_id="tenant")
+    monkeypatch.setattr(observability_tools, "capture_user_context", lambda: user)
+    monkeypatch.setattr(observability_tools, "inprocess_request_scope", lambda ctx, biz: nullcontext(user))
+    monkeypatch.setattr(registry, "get_tool_registry", lambda: {"get_alert_info": SimpleNamespace(iam_action="read")})
+    permit = Mock(return_value={"authorized": True})
+    monkeypatch.setattr(permissions, "session_permission_state", permit)
+    alert = "12345678901"
+    document = SimpleNamespace(id=alert, event=SimpleNamespace(bk_biz_id=7), bk_tenant_id="tenant")
+    monkeypatch.setitem(
+        sys.modules, "bkmonitor.documents", SimpleNamespace(AlertDocument=SimpleNamespace(mget=lambda **kw: [document]))
+    )
+    task_id = "alert-v1-" + "a" * 32
+    task = {
+        "subject": {"type": "alert", "alert_id": alert},
+        "analysis_id": task_id,
+        "schema_version": "1.0",
+        "source": {"type": "alert_analysis", "trigger_type": "manual"},
+        "is_mock": False,
+        "status": "running",
+    }
+    client = Mock()
+    client.start_alert_analysis.return_value = task
+    client.get_alert_analysis_result.side_effect = [
+        task,
+        {**task, "status": "succeeded", "analysis": {"alert_summary": {"alert_cause_reason": "新的结论"}}},
+    ]
+    monkeypatch.setitem(sys.modules, "core.drf_resource", SimpleNamespace(api=SimpleNamespace(bk_incident=client)))
+    rows = []
+    interface = Mock()
+    interface.iter_chat_session_contents.return_value = rows
+    interface.api_client.api = _fake_api(rows)
+
+    def ask(text):
+        rows.append({"role": "user", "content": text, "property": {"turn_id": f"turn-{len(rows)}"}})
+        history, run = agui_api.prepare_history(interface, "session", "alice", bk_biz_id=7)
+        response = hermes_executor.create_chat_completion(
+            interface,
+            session_code="session",
+            execute_kwargs={"stream": True},
+            agent_code="agent",
+            username="alice",
+            temperature=0,
+            switch_agent_by_scene=False,
+            agui_history=history,
+            agui_run=run,
+            bk_biz_id=7,
+        )
+        frames = [json.loads(line[6:]) for line in response.streaming_content if line.startswith(b"data: ")]
+        assert frames[-1]["type"] == "RUN_FINISHED"
+        return frames
+
+    start = f"重新分析告警 {alert}"
+    assert diagnosis_arguments(f"不要{start}") is None
+    frames = ask(start)
+    assert client.start_alert_analysis.call_count == 1
+    assert len(client.start_alert_analysis.call_args.kwargs["request_key"]) == 64
+    assert not client.get_alert_analysis_result.called
+    progress = f"查看告警 {alert} 的分析进度"
+    assert frames[-2]["value"]["questions"] == [progress]
+    assert report_suggestions({"question": start, "answer": rows[-1]["content"]}, rows[-1]) == [progress]
+    assert ask(progress)[-2]["value"]["questions"] == [progress]
+    frames = ask(progress)
+    assert "新的结论" in "".join(item.get("delta", "") for item in frames)
+    assert client.start_alert_analysis.call_count == 1
+    assert permit.call_count == 3
+    for call in client.get_alert_analysis_result.call_args_list:
+        assert call.kwargs == dict(bk_biz_id=7, alert_id=alert, bk_username="alice", analysis_id=task_id)
+    assert rows[-1]["property"]["extra"][GENERATIVE_UI_EXTRA_KEY]
+    permit.return_value = {"authorized": False}
+    ask(start)
+    assert client.start_alert_analysis.call_count == 1
+    assert "无权" in rows[-1]["content"]
+
+
+def test_member_card_limits_and_scope():
+    from ai_agent.services.alert_diagnosis_cards import _append_member_card
+
+    members = ["12345678902", "12345678903", "12345678904"]
+
+    def doc(i, biz, tenant):
+        return SimpleNamespace(
+            id=members[i],
+            event=SimpleNamespace(bk_biz_id=biz),
+            bk_tenant_id=tenant,
+            begin_time=1700000000,
+            alert_name="合成告警",
+            severity=2,
+            status="abnormal",
+        )
+
+    docs = SimpleNamespace(mget=lambda **kwargs: [doc(0, 7, "tenant"), doc(1, 8, "tenant"), doc(2, 7, "other")])
+    report = {"summary": {"related_alert_ids": members}, "cards": [{"card_type": "alert_conclusion"}]}
+    _append_member_card(report, docs, 7, "tenant")
+    card = report["cards"][1]
+    validate_ui_spec(build_card_spec("alert_list", card["data"]))
+    assert [a["id"] for a in card["data"]["result"]["alerts"]] == [members[0]]
+
+
+def test_manual_progress_does_not_start_or_switch_reports(monkeypatch):
+    from unittest.mock import Mock
+    from ai_agent.services import alert_diagnosis_cards as cards
+    from ai_agent.services.direct_diagnosis import manual_diagnosis_request
+
+    task_id = "alert-v1-" + "a" * 32
+    history = SimpleNamespace(user_input="查看告警 42 的分析进度", previous_exchange=None)
+    assert manual_diagnosis_request(history, "42") == ("progress", "")
+    history.user_input = "帮我分析告警ID为42的告警事件"
+    assert manual_diagnosis_request(history, "42") is None
+    client = Mock()
+    client.get_alert_analysis_result.return_value = {
+        "status": "succeeded",
+        "is_mock": False,
+        "analysis_id": "alert-v1-" + "b" * 32,
+        "source": {"type": "alert_analysis", "trigger_type": "manual"},
+    }
+    monkeypatch.setitem(sys.modules, "core.drf_resource", SimpleNamespace(api=SimpleNamespace(bk_incident=client)))
+    result = cards._fetch_standalone_alert_analysis(
+        alert_id="42", bk_biz_id=7, components=["report"], username="alice", manual=("progress", task_id)
+    )
+    assert result["status"] == "alert_analysis_upstream_error"
+    client.start_alert_analysis.assert_not_called()
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_incident_reuse_checks_business_before_publication_and_history(settings, monkeypatch, allowed):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from rest_framework.exceptions import PermissionDenied
+    from ai_agent.services import observability_tools, tool_presentation
+    from kernel_api.unified_mcp import permissions, registry
+
+    _install_fake_hermes(monkeypatch)
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
+    user = SimpleNamespace(username="reader", tenant_id="tenant")
+    monkeypatch.setattr(observability_tools, "capture_user_context", lambda: user)
+    monkeypatch.setattr(observability_tools, "inprocess_request_scope", lambda ctx, biz: nullcontext(user))
+    monkeypatch.setattr(registry, "get_tool_registry", lambda: {"get_alert_info": SimpleNamespace(iam_action="read")})
+    monkeypatch.setattr(permissions, "session_permission_state", Mock(return_value={"authorized": True}))
+    check = Mock(side_effect=None if allowed else PermissionDenied())
+    monkeypatch.setattr(permissions, "ensure_session_monitor_business_permission", check)
+    response = project_alert_analysis_result(
+        {
+            "schema_version": "1.0",
+            "subject": {"type": "alert", "alert_id": "42"},
+            "status": "succeeded",
+            "source": {
+                "type": "incident_analysis",
+                "reuse_incident": True,
+                "mode": 1,
+                "incident_id": "8",
+                "workspace_version_id": 3,
+            },
+            "is_mock": False,
+            "analysis": {"incident_summary": "合成故障摘要"},
+        },
+        alert_id="42",
+        components=["report"],
+    )
+    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", Mock(return_value=response))
+    collector = TurnPublicationCollector(session_code="scope-test", username="reader", bk_biz_id=7, turn_id="turn")
+    tool = next(t for t in build_generative_ui_tools(collector) if t.name == "publish_alert_diagnosis")
+    receipt = json.loads(asyncio.run(tool.handler(alert_id="42", components=["report"])))
+    check.assert_called_once_with(user, 7, ["view_business_v2"])
+    if not allowed:
+        assert receipt["error"] == "permission_denied" and not collector.refs
+        assert "合成故障摘要" not in str(receipt)
+        return
+    assert receipt["source_type"] == "incident_analysis"
+    collector.bind(assistant_message_id="assistant")
+    (ref,) = collector.refs
+    published = GenerativeUIPublicationStore.get_authorized(
+        ref["publication_id"], session_code="scope-test", username="reader", bk_biz_id=7
+    )
+    assert "合成故障摘要" in str(published)
+    assert not GenerativeUIPublicationStore.get_authorized(
+        ref["publication_id"], session_code="scope-test", username="reader", bk_biz_id=8
+    )

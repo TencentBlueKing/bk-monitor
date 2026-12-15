@@ -12,7 +12,7 @@ from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from rest_framework.exceptions import PermissionDenied
 
 from ai_agent.services.alert_timeline import alert_event_times, alert_timeline
-from ai_agent.services.generative_ui import normalize_bk_biz_id
+from ai_agent.services.generative_ui import MAX_CARDS_PER_TURN, normalize_bk_biz_id
 
 logger = logging.getLogger("ai_whale")
 
@@ -872,6 +872,66 @@ def _sample_to_text(value: Any, *, max_chars: int = 1000) -> str:
     return ""
 
 
+def _incident_report(raw: dict, components: list[str], alert_id: str) -> dict:
+    source = raw["source"]
+    incident_id = str(source.get("incident_id") or "")
+    version = source.get("workspace_version_id")
+    if (
+        raw.get("is_mock") is not False
+        or raw.get("schema_version") != "1.0"
+        or source.get("reuse_incident") is not True
+        or source.get("mode") != 1
+        or not re.fullmatch(r"[1-9][0-9]{0,18}", incident_id)
+        or type(version) is not int
+        or version <= 0
+    ):
+        return _analysis_upstream_error()
+    # 只展示该版本授权返回的结论，不能再查最新故障并把证据归到当前告警。
+    fields = []
+    for key, label in (
+        ("incident_summary", "故障结论："),
+        ("incident_root_cause", "故障根因："),
+        ("incident_handling_suggestions", "处理建议："),
+    ):
+        value = raw["analysis"].get(key)
+        if isinstance(value, str) and value.strip() and not any(f["value"] == value.strip() for f in fields):
+            fields.append({"label": label, "value": value.strip()})
+    if not fields or not {"report", "conclusion"}.intersection(components):
+        return {"status": "no_precomputed_analysis", "cards": [], "missing_panels": components}
+    fields.append({"label": "数据范围：", "value": f"关联故障 #{incident_id} 的已有分析，结论适用于整个故障。"})
+    return {
+        "status": "ready",
+        "source_type": "incident_analysis",
+        "is_mock": False,
+        "cards": [
+            {
+                "card_type": "alert_conclusion",
+                "title": f"告警 {alert_id} · 关联故障 #{incident_id}",
+                "data": {"variant": "linked", "fields": fields},
+            }
+        ],
+        "summary": {"incident_id": incident_id, "workspace_version_id": version},
+        "missing_panels": [c for c in components if c not in ("conclusion", "report")],
+        "running_panels": [],
+    }
+
+
+def _alert_members(raw, alert_id):
+    group = raw["analysis"].get("alert_group")
+    if group is None:
+        return []
+    ids = group.get("alert_ids") if isinstance(group, dict) else None
+    if (
+        not isinstance(ids, list)
+        or not all(isinstance(item, str) and _ALERT_ID_RE.fullmatch(item) for item in ids)
+        or len(ids) != group.get("count")
+        or len(set(ids)) != len(ids)
+        or alert_id not in ids
+    ):
+        raise ValueError("invalid alert group")
+    return [item for item in ids if item != alert_id]
+
+
 def project_alert_analysis_result(
     raw_result: dict,
     *,
@@ -920,6 +980,15 @@ def project_alert_analysis_result(
         }
 
     is_mock = raw_result.get("is_mock") is True
+    source = raw_result.get("source") if isinstance(raw_result.get("source"), dict) else {}
+    if source.get("type") == "incident_analysis":
+        return _incident_report(raw_result, components, alert_id)
+    if source.get("reuse_incident"):
+        return _analysis_upstream_error()
+    try:
+        members = [] if is_mock else _alert_members(raw_result, alert_id)
+    except ValueError:
+        return {"status": "alert_analysis_subject_mismatch", "hint": "无法核对告警分组，已停止展示。"}
     wanted = list(_REPORT_ORDER) if components == ["report"] else list(components)
     tools = analysis.get("tool_call_results") if isinstance(analysis.get("tool_call_results"), dict) else {}
     cards: list[dict[str, Any]] = []
@@ -954,11 +1023,20 @@ def project_alert_analysis_result(
                 missing_panels.append("conclusion")
                 continue
             source_note = "测试数据（仅用于联调展示核对，请勿据此执行线上操作）" if is_mock else "BkFara 独立告警分析"
+            if members:
+                source_note = "BkFara 手动关联分析" if source.get("trigger_type") == "manual" else "BkFara 自动聚合分析"
+                fields.insert(0, {"label": "分析范围：", "value": f"共 {len(members) + 1} 条告警，当前告警 {alert_id}"})
+                fields.append({"label": "关联告警：", "value": "、".join(members)})
+                summary_notes["related_alert_ids"] = members
             fields.append({"label": "数据来源：", "value": source_note})
             cards.append(
                 {
                     "card_type": "alert_conclusion",
-                    "title": f"告警 {alert_id} 分析结论" + ("（测试数据）" if is_mock else ""),
+                    "title": (
+                        f"{len(members) + 1} 条告警聚合分析"
+                        if members
+                        else f"告警 {alert_id} 分析结论" + ("（测试数据）" if is_mock else "")
+                    ),
                     "data": {"variant": "unlinked", "fields": fields},
                 }
             )
@@ -1229,7 +1307,12 @@ def _trigger_note(severity, target_type) -> str:
 
 
 def _fetch_standalone_alert_analysis(
-    *, alert_id: str, bk_biz_id: int, components: list[str], username: str = ""
+    *,
+    alert_id: str,
+    bk_biz_id: int,
+    components: list[str],
+    username: str = "",
+    manual: tuple[str, str] | None = None,
 ) -> dict:
     """Query BkFara's standalone get_alert_analysis_result API via api.bk_incident."""
     from opentelemetry import trace
@@ -1238,6 +1321,12 @@ def _fetch_standalone_alert_analysis(
     params: dict[str, Any] = {"bk_biz_id": bk_biz_id, "alert_id": alert_id}
     if username:
         params["bk_username"] = username
+    if manual:
+        if mock_enabled or not username or manual[0] not in {"start", "progress"} or not manual[1]:
+            return {"status": "manual_unavailable", "hint": "无法在当前上下文中执行手动分析。"}
+        params["request_key" if manual[0] == "start" else "analysis_id"] = manual[1]
+    elif not mock_enabled:
+        params["include_incident"] = True
     if mock_enabled:
         params["mock"] = True
         scenario = str(getattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_SCENARIO", "full") or "full").strip()
@@ -1253,7 +1342,10 @@ def _fetch_standalone_alert_analysis(
 
             started = time.monotonic()
             try:
-                raw = api.bk_incident.get_alert_analysis_result(**params)
+                if manual and manual[0] == "start":
+                    raw = api.bk_incident.start_alert_analysis(**params)
+                else:
+                    raw = api.bk_incident.get_alert_analysis_result(**params)
             finally:
                 span.set_attribute("bk.alert_analysis.upstream_seconds", time.monotonic() - started)
         except Exception as error:
@@ -1261,6 +1353,16 @@ def _fetch_standalone_alert_analysis(
             logger.info("Standalone alert analysis lookup failed: %s", result["status"])
         else:
             source = raw.get("source") if isinstance(raw, dict) else None
+            if manual and (
+                not isinstance(source, dict)
+                or source.get("type") != "alert_analysis"
+                or source.get("trigger_type") != "manual"
+                or raw.get("schema_version") != "1.0"
+                or raw.get("is_mock") is not False
+                or not re.fullmatch(r"alert-v1-[a-f0-9]{32}", str(raw.get("analysis_id") or ""))
+                or (manual[0] == "progress" and raw["analysis_id"] != manual[1])
+            ):
+                return _analysis_upstream_error()
             # Legacy responses may omit is_mock; reject explicit mock or invalid markers before projection.
             if (
                 not mock_enabled
@@ -1276,7 +1378,13 @@ def _fetch_standalone_alert_analysis(
                 }
             else:
                 result = project_alert_analysis_result(raw, components=components, alert_id=alert_id)
-                if not mock_enabled and result["status"] in {"ready", "alert_analysis_failed"}:
+                if manual and result["status"] == "running":
+                    result["analysis_id"] = raw["analysis_id"]
+                if (
+                    not mock_enabled
+                    and result["status"] in {"ready", "alert_analysis_failed"}
+                    and result.get("source_type") != "incident_analysis"
+                ):
                     if completion := _report_completion(raw):
                         result["_completion"] = completion
         status = result["status"]
@@ -1289,8 +1397,64 @@ def _fetch_standalone_alert_analysis(
         return result
 
 
+def _append_member_card(report, document, biz, tenant):
+    """用监控的真实标题与状态补充同组告警。文档过期或超出卡片上限时保留原结论。"""
+    members = (report.get("summary") or {}).get("related_alert_ids")
+    if not members or len(report["cards"]) >= MAX_CARDS_PER_TURN:
+        return
+    ids = [item for item in members if len(item) > 10 and not item.startswith("0")][:10]
+    if not ids:
+        return
+    try:
+        docs = document.mget(
+            ids=ids,
+            fields=[
+                "id",
+                "bk_tenant_id",
+                "event.bk_biz_id",
+                "alert_name",
+                "severity",
+                "status",
+                "extra_info.is_recovering",
+                "begin_time",
+            ],
+        )
+        rows = []
+        for doc in docs:
+            current_tenant = getattr(doc, "bk_tenant_id", None)
+            if (
+                str(doc.id) not in ids
+                or normalize_bk_biz_id(doc.event.bk_biz_id) != biz
+                or (current_tenant and current_tenant != tenant)
+                or (not current_tenant and getattr(settings, "ENABLE_MULTI_TENANT_MODE", False))
+            ):
+                continue
+            begin = doc.begin_time
+            rows.append(
+                {
+                    "id": str(doc.id),
+                    "title": doc.alert_name,
+                    "severity": doc.severity,
+                    "status": getattr(doc, "status_detail", doc.status),
+                    "begin_time": begin.isoformat() if isinstance(begin, datetime) else begin,
+                    "fields": {"告警 ID": str(doc.id)},
+                }
+            )
+        if rows:
+            data, _ = normalize_alert_list_data(alerts=rows)
+            report["cards"].insert(1, {"card_type": "alert_list", "title": "关联告警", "data": data})
+    except Exception as error:
+        logger.info("Related alert details unavailable: %s", type(error).__name__)
+
+
 def load_and_project_alert_diagnosis(
-    *, alert_id: str, bk_biz_id: Any, components: list[str], tenant_id: str, username: str = ""
+    *,
+    alert_id: str,
+    bk_biz_id: Any,
+    components: list[str],
+    tenant_id: str,
+    username: str = "",
+    manual: tuple[str, str] | None = None,
 ) -> dict:
     """Read the authorized alert and project its standalone analysis into cards."""
     req_biz = normalize_bk_biz_id(bk_biz_id)
@@ -1337,7 +1501,7 @@ def load_and_project_alert_diagnosis(
         finally:
             alert_timing_span().set_attribute("bk.alert_analysis.document_seconds", time.monotonic() - started)
     if not alert_doc:
-        if mock_enabled:
+        if mock_enabled and not manual:
             standalone = _fetch_standalone_alert_analysis(
                 alert_id=clean_alert_id, bk_biz_id=req_biz, components=components, username=username
             )
@@ -1370,10 +1534,16 @@ def load_and_project_alert_diagnosis(
             alert_summary[key] = value
 
     standalone = _fetch_standalone_alert_analysis(
-        alert_id=clean_alert_id, bk_biz_id=req_biz, components=components, username=username
+        alert_id=clean_alert_id,
+        bk_biz_id=req_biz,
+        components=components,
+        username=username,
+        **({"manual": manual} if manual else {}),
     )
     if standalone["status"] in {"permission_denied", "alert_analysis_subject_mismatch"}:
         return standalone
+    if standalone["status"] == "ready" and components == ["report"] and not mock_enabled:
+        _append_member_card(standalone, AlertDocument, req_biz, tenant_id)
 
     timeline_data = {
         "id": clean_alert_id,
@@ -1388,6 +1558,7 @@ def load_and_project_alert_diagnosis(
     # Only the verified document supplies timestamps. Missing analysis never triggers a new task.
     if (
         not mock_enabled
+        and not manual
         and components == ["report"]
         and (
             standalone["status"]

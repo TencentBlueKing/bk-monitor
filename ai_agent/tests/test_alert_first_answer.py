@@ -248,10 +248,12 @@ def test_report_first_answer(settings, monkeypatch, spans, case, expected):
         "empty": ["instances", "logs"],
         "invalid": ["instances", "logs"],
     }.get(expected, ["timeline"] if case == "ready" else [])
+    if case not in {"running", "error"}:
+        queries = ["start", *queries]
     assert rows[-1]["property"]["extra"]["alert_queries"] == queries
     assert frames[-2]["name"] == "monitor.report_suggestions"
     questions = frames[-2]["value"]["questions"]
-    assert len(questions) == len(queries) and all("告警 42" in q for q in questions)
+    assert len(questions) == min(3, len(queries)) and all("告警 42" in q for q in questions)
     assert (
         prompt_suggestions.suggest_for_session(interface, session_code="session", username="alice", agent_code="agent")
         == questions
@@ -455,4 +457,4 @@ def test_report_uses_only_shown_evidence_without_another_read(is_mock):
         assert questions is None and "测试数据" in done["content"]
     else:
         assert "3 组 Trace、1 组日志" in done["content"]
-        assert questions == ["查看告警 42 的时间线", "告警 42 的错误日志能和 Trace 对上吗？"]
+        assert questions == ["重新分析告警 42", "查看告警 42 的时间线", "告警 42 的错误日志能和 Trace 对上吗？"]

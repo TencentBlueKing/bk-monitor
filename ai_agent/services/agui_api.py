@@ -8,7 +8,7 @@ from rest_framework.exceptions import NotFound
 
 from ai_agent.services.agui import ChatRun
 from ai_agent.services.agui_history import AguiSessionHistory
-from ai_agent.services.alert_questions import record_recent_question, short_question_template
+from ai_agent.services.alert_questions import progress_alert_id, record_recent_question, short_question_template
 from ai_agent.services.card_followup import resolve_followup, split_followup_input
 from ai_agent.services.generative_ui import hydrate_history_records
 
@@ -95,7 +95,7 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
                 user
                 and last
                 and last.get("role") in ("assistant", "ai")
-                and short_question_template(record.get("content"))
+                and (short_question_template(record.get("content")) or progress_alert_id(record.get("content")))
             ):
                 previous = (user, last)
             user = record

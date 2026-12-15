@@ -1,7 +1,8 @@
-"""只对完整匹配的诊断请求直接执行已挂载的只读工具，其他请求保留模型推理。"""
+"""完整匹配的告警诊断请求直接路由。仅明确的手动分析指令可以提交任务。"""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import logging
 import re
@@ -10,18 +11,20 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from asgiref.sync import async_to_sync
+from django.conf import settings
 
 from ai_agent.services.agui import public_tool_call
 from ai_agent.services.alert_instances import InstanceQuery, instance_alert_id
 from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id, trace_log_alert_id
 from ai_agent.services.alert_metric_query import graph_unit, threshold_alert_id, threshold_comparison, trend_alert_id
-from ai_agent.services.alert_questions import alert_question_key, suggestion_question
+from ai_agent.services.alert_questions import alert_question_key, progress_alert_id, suggestion_question
 from ai_agent.services.alert_timeline import alert_status, alert_timeline, timeline_alert_id
 from ai_agent.services.direct_trace import direct_tool_span
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, GENERATIVE_UI_PUBLICATION_MARKER
 
 logger = logging.getLogger("ai_whale")
 _REPORT = re.compile(r"(?:帮我)?分析(?:一下)?告警([0-9]{1,32})(?:的告警事件)?")
+_START = re.compile(r"(?:帮我)?(?:重新分析|手动分析|发起分析)告警([0-9]{1,32})(?:的告警事件)?")
 _PANEL = re.compile(r"查看告警([0-9]{1,32})的(trace|日志|异常维度|事件)分析")
 _PANELS = {"trace": "trace", "日志": "log", "异常维度": "dimension", "事件": "event"}
 PANEL_REPLY = "以下是这条告警已有的分析明细。"
@@ -39,6 +42,8 @@ _TIMELINE_NOTES = {
 }
 REPORT_REPLY = "已读取这条告警的独立分析，详情见下方卡片。"
 _REPORT_QUERIES = {
+    "progress": "查看告警 {} 的分析进度",
+    "start": "重新分析告警 {}",
     "timeline": "查看告警 {} 的时间线",
     "trend": "查看告警 {} 的指标趋势",
     "instances": "告警 {} 影响了哪些实例？",
@@ -52,10 +57,40 @@ _REPORT_QUERIES = {
 
 def diagnosis_arguments(question):
     key = alert_question_key(question)
-    if match := _REPORT.fullmatch(key):
+    if alert_id := progress_alert_id(question):
+        return {"alert_id": alert_id, "components": ["report"]}
+    if match := _REPORT.fullmatch(key) or _START.fullmatch(key):
         return {"alert_id": match[1], "components": ["report"]}
     if match := _PANEL.fullmatch(key):
         return {"alert_id": match[1], "components": [_PANELS[match[2]]]}
+    return None
+
+
+def manual_diagnosis_request(history, alert_id):
+    """写意图只能来自本轮用户原文。进度查询使用上轮已保存的任务 ID，不能回退到旧报告。"""
+    key = alert_question_key(history.user_input)
+    if match := _START.fullmatch(key):
+        if match[1] != alert_id or not history.turn_id or not history.session_code:
+            return ("start", "")
+        identity = json.dumps([history.session_code, history.turn_id, alert_id]).encode()
+        return ("start", hashlib.sha256(identity).hexdigest())
+    if progress_alert_id(history.user_input) == alert_id:
+        previous = history.previous_exchange
+        if previous:
+            user, reply = previous
+            prop = reply.get("property")
+            extra = prop.get("extra") if isinstance(prop, dict) else None
+            task = extra.get("manual_alert_task") if isinstance(extra, dict) else None
+            if (
+                reply.get("status") == "complete"
+                and reply.get("role") in ("assistant", "ai")
+                and isinstance(task, dict)
+                and task.get("alert_id") == alert_id
+                and (diagnosis_arguments(user.get("content")) or {}).get("alert_id") == alert_id
+                and re.fullmatch(r"alert-v1-[a-f0-9]{32}", str(task.get("analysis_id") or ""))
+            ):
+                return ("progress", task["analysis_id"])
+        return ("progress", "")
     return None
 
 
@@ -83,6 +118,8 @@ def direct_questions(question, answer, refs, recent_questions=(), *, alert_queri
             # 仅复用服务端判定的查询类型，目标始终来自用户问题。旧记录继续按原协议识别。
             if not isinstance(alert_queries, list) or view != "report":
                 return []
+            if "progress" in alert_queries:
+                return [_REPORT_QUERIES["progress"].format(alert_id)]
             choices = [template.format(alert_id) for kind, template in _REPORT_QUERIES.items() if kind in alert_queries]
             return [item for item in choices if alert_question_key(item) not in recent][:3]
         if (
@@ -158,10 +195,37 @@ def _evidence_question(cards, target):
     return f"如何验证{target} 的原因？"
 
 
+def _scope_reply(receipt):
+    """链接仅使用宿主配置和已验证的数字 ID，避免直接渲染算法返回的 URL。"""
+    summary = receipt.get("evidence_summary") or {}
+    biz = receipt.get("bk_biz_id")
+    if receipt.get("source_type") == "incident_analysis":
+        incident = summary["incident_id"]
+        version = summary["workspace_version_id"]
+        host = getattr(settings, "BK_INCIDENT_SAAS_HOST", "").rstrip("/")
+        label = f"关联故障 #{incident}"
+        if host and type(biz) is int and biz > 0:
+            label = f"[{label}]({host}/bkcc_{biz}/record/fault/{incident}?workspace_version_id={version})"
+        return f"已复用{label}的分析结果。以下结论适用于整个故障。"
+    members = summary.get("related_alert_ids") or []
+    if members:
+        host = getattr(settings, "BK_MONITOR_HOST", "").rstrip("/")
+        links = [
+            f"[{item}]({host}/?bizId={biz}#/trace/alarm-center/detail/{item})"
+            if host and type(biz) is int and biz > 0
+            else item
+            for item in members[:5]
+        ]
+        return f"本次共分析 {len(members) + 1} 条告警，当前告警 {receipt['alert_id']}。\n\n关联告警 " + "、".join(links)
+    return ""
+
+
 def _reply(receipt, component):
     if receipt.get(GENERATIVE_UI_PUBLICATION_MARKER) and receipt.get("card_count"):
         if receipt.get("is_mock") or receipt.get("source_type") == "mock":
             return "下方是测试数据，不能作为真实告警的诊断依据。"
+        if scope := _scope_reply(receipt):
+            return scope + (receipt.get("report_note") or "")
         result = REPORT_REPLY if component == "report" else PANEL_REPLY
         if component == "report":
             summary = receipt.get("evidence_summary") or {}
@@ -177,6 +241,7 @@ def _reply(receipt, component):
         "permission_denied": "当前用户无权查看该告警，请核对所属空间和告警查看权限。",
         "authorization_unavailable": "权限服务暂时不可用，请稍后重试。",
         "running": "这条告警仍在分析中，请稍后再查看。",
+        "manual_unavailable": "无法确认手动分析任务，请回到发起分析的会话查看进度。",
         "not_found": "未找到这条告警，请核对告警 ID。",
         "analysis_task_missing": "暂未查到这条告警的独立分析任务，可先查询告警详情。",
         "no_precomputed_analysis": "暂无对应的分析结果，可继续查询这条告警的原始观测数据。",
@@ -242,6 +307,14 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
                 call.result["upstream_http_status"] = code
     yield {"event": "think", "tool_call": public_tool_call(call, "end")}
     queries = None
+    if receipt.get("status") == "running" and receipt.get("analysis_id"):
+        alert_id = arguments["alert_id"]
+        answer = f"告警 {alert_id} 的手动分析正在进行中。可点击下方问题查看分析进度。"
+        for event in _finish(question, answer, span, alert_queries=["progress"]):
+            if event["event"] == "done":
+                event["manual_alert_task"] = {"alert_id": alert_id, "analysis_id": receipt["analysis_id"]}
+            yield event
+        return
     if fallback:
         facts, queries, outcome = "", [], "not_attempted"
         if observations and receipt["error"] in {"analysis_task_missing", "no_precomputed_analysis", "running"}:
@@ -286,6 +359,11 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
                 queries.append("log_samples")
             if "alert_dimension" in panels:
                 queries.append("dimensions")
+    if component == "report" and (
+        kind == "report"
+        or receipt.get("error") in {"analysis_task_missing", "no_precomputed_analysis", "alert_analysis_failed"}
+    ):
+        queries = ["start", *(queries or [])]
     if span is not None and component == "report":
         span.set_attribute("bk.alert_analysis.answer_kind", kind)
         if kind in {"metric", "report"}:

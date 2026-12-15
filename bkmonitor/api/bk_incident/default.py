@@ -504,6 +504,19 @@ class GetIncidentDiagnosisResource(IncidentBaseResource):
         incident_id = serializers.IntegerField(label="故障ID", required=True)
 
 
+class StartAlertAnalysisResource(IncidentBaseResource):
+    """用户明确要求重新分析时创建或复用手动任务。"""
+
+    action = "/incident/incident_analysis/start_alert_analysis/"
+    method = "POST"
+
+    class RequestSerializer(serializers.Serializer):
+        bk_biz_id = serializers.IntegerField(label="业务ID", min_value=1)
+        alert_id = serializers.RegexField(r"^[0-9]{1,32}\Z")
+        request_key = serializers.CharField(max_length=128)
+        bk_username = serializers.CharField(max_length=64)
+
+
 class GetAlertAnalysisResultResource(IncidentBaseResource):
     """获取独立告警分析结果（按空间 + 告警 ID 查询 BkFara 告警分析结论与证据面板）。"""
 
@@ -516,6 +529,7 @@ class GetAlertAnalysisResultResource(IncidentBaseResource):
         bk_biz_id = serializers.IntegerField(label="业务ID", required=False)
         alert_id = serializers.CharField(label="告警ID", required=True, max_length=255)
         analysis_id = serializers.CharField(label="分析ID", required=False, allow_blank=True, max_length=128)
+        include_incident = serializers.BooleanField(label="独立报告缺失时复用关联故障", required=False)
         mock = serializers.BooleanField(label="是否启用联调测试数据", required=False, default=False)
         mock_scenario = serializers.CharField(label="联调测试场景", required=False, allow_blank=True, max_length=64)
         bk_username = serializers.CharField(label="操作人", required=False, allow_blank=True, max_length=64)

@@ -305,6 +305,8 @@ class HermesChatExecutor:
         with self._turn_span(direct=True) as span:
             started = time.monotonic()
             for event in direct_events(self.agui_history.user_input, span):
+                if "manual_alert_task" in event:
+                    self.agui_history.manual_alert_task = event.pop("manual_alert_task")
                 if "alert_queries" in event:
                     self.agui_history.alert_queries = event.pop("alert_queries")
                 if started is not None and span is not None and event.get("event") == "text" and event.get("content"):
@@ -471,6 +473,7 @@ def create_chat_completion(
             diagnosis_events,
             instance_events,
             log_events,
+            manual_diagnosis_request,
             prepare_instances,
             prepare_logs,
             prepare_trend,
@@ -494,7 +497,10 @@ def create_chat_completion(
             and getattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True)
         )
         if arguments:
-            direct_tool = next((tool for tool in genui_tools if tool.name == "publish_alert_diagnosis"), None)
+            # 手动提交能力只绑定到当前固定指令，绝不加入模型可调用的工具列表。
+            manual = manual_diagnosis_request(agui_history, arguments["alert_id"])
+            diagnosis_tools = build_generative_ui_tools(collector, manual=manual) if manual else genui_tools
+            direct_tool = next((tool for tool in diagnosis_tools if tool.name == "publish_alert_diagnosis"), None)
             if direct_tool:
                 # 流式迭代时原请求可能已经退出。仅保留本次认证用户，缺报告时才装配查询工具。
                 observations = None

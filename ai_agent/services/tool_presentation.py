@@ -514,7 +514,7 @@ def build_generative_ui_system_prompt(mounted_tool_names: set[str] | list[str] |
         )
     if "publish_alert_diagnosis" in names:
         paragraphs.append(
-            "用户问某条告警的原因、影响或关联线索时，调用 `publish_alert_diagnosis` 读取这条告警的独立分析。"
+            "用户问某条告警的原因、影响或关联线索时，调用 `publish_alert_diagnosis` 读取这条告警的已有分析。关联故障结论只适用于整个故障，聚合结论须注明覆盖范围。"
             "原样传用户给出的纯数字 `alert_id`；明确追问刚展示的同一条告警时可省略 `alert_id`；"
             "只问日志、Trace、维度或事件等单项时，仅传对应 `components`（`report` 不可与其他项混传）。"
             "对象有歧义或缺少 ID 时请用户确认。"
@@ -625,8 +625,8 @@ def _publication_tool_handler(handler):
     return invoke
 
 
-def build_generative_ui_tools(collector: TurnPublicationCollector):
-    """Build the 6 reviewed HermesTool instances for controlled Generative UI publishing."""
+def build_generative_ui_tools(collector: TurnPublicationCollector, *, manual: tuple[str, str] | None = None):
+    """Build reviewed card tools. A manual request is bound only to the direct user turn."""
     from hermes_core import HermesTool
 
     from ai_agent.services.direct_trace import alert_timing_span
@@ -685,12 +685,21 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                     components=selected,
                     username=user_ctx.username,
                     tenant_id=user_ctx.tenant_id,
+                    **({"manual": manual} if manual else {}),
                 )
+                if result.get("source_type") == "incident_analysis":
+                    from kernel_api.unified_mcp.permissions import ensure_session_monitor_business_permission
+
+                    ensure_session_monitor_business_permission(request, biz_id, ["view_business_v2"])
         except PermissionDenied:
             return _err("permission_denied", "当前用户无权查看目标业务的告警分析。")
         except AuthorizationUnavailable:
             return _err("authorization_unavailable", "权限服务暂时不可用，请稍后重试。")
         status = result.get("status")
+        if manual and status == "running" and result.get("analysis_id"):
+            return json.dumps(
+                {"status": "running", "analysis_id": result["analysis_id"], "alert_id": resolved_alert_id}
+            )
         if status != "ready":
             extra = {}
             if result.get("alert_summary"):
@@ -735,6 +744,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
             extra={
                 "alert_id": resolved_alert_id,
                 "source_type": result["source_type"],
+                "bk_biz_id": biz_id,
                 "is_mock": bool(result.get("is_mock")),
                 "shown_panels": [c["card_type"] for c in result["cards"]],
                 "missing_panels": result.get("missing_panels") or [],
@@ -905,7 +915,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
         HermesTool(
             name="publish_alert_diagnosis",
             description=(
-                "读取指定告警已有的独立分析并展示为结构化卡片。已有明确告警 ID 时逐字传入 alert_id；"
+                "读取指定告警已有的独立、聚合或关联故障分析并展示为结构化卡片。已有明确告警 ID 时逐字传入 alert_id；"
                 "追问上一轮刚展示的同一条告警（如只看日志或 Trace）时省略 alert_id，仅传所需 components。"
                 "服务端负责 report 排他校验、权限隔离与数据投影。"
             ),
