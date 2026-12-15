@@ -18,6 +18,10 @@ class Command(BaseCommand):
     help = "Confirm a legacy source group after stopping scheduling and verifying its old deliveries have drained."
 
     def add_arguments(self, parser):
+        parser.add_argument(
+            "--retire-task",
+            help="Only retire the named child after verifying it is absent from the broker and recovered.",
+        )
         parser.add_argument("--group", required=True, help="Published legacy query_md5")
         parser.add_argument(
             "--confirm-drained",
@@ -29,7 +33,7 @@ class Command(BaseCommand):
         if not options["confirm_drained"]:
             raise CommandError("Verify the external drain first and pass --confirm-drained")
         try:
-            confirm_drained(options["group"])
+            confirm_drained(options["group"], options.get("retire_task"))
         except (ValueError, LockError) as exc:
             raise CommandError(str(exc)) from exc
-        self.stdout.write("Legacy access drain confirmed")
+        self.stdout.write("Delivery retired" if options.get("retire_task") else "Legacy access drain confirmed")

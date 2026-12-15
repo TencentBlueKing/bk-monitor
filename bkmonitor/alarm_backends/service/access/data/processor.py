@@ -675,7 +675,7 @@ class AccessDataProcess(BaseAccessDataProcess):
             - 第一批：Series_1-3846 的完整 T1-T13 数据（50000 条）→ 原地处理
             - 第二批：Series_3847-7692 的完整 T1-T13 数据（50000 条）→ 异步处理
         """
-        from alarm_backends.service.access.tasks import run_access_batch_data
+        from alarm_backends.service.access.tasks import run_access_batch_data, run_tracked_access_batch
 
         # 初始化批量处理
         # batch_timestamp: 批量处理时间戳，用于生成子任务ID
@@ -754,7 +754,8 @@ class AccessDataProcess(BaseAccessDataProcess):
 
                 # 发起异步任务：将批量数据写入 Redis 后，发起异步处理任务
                 # 任务队列：celery_service_batch（批量数据处理任务队列）
-                run_access_batch_data.delay(self.strategy_group_key, sub_task_id)
+                task = run_tracked_access_batch if self.check_batch_lease else run_access_batch_data
+                task.delay(self.strategy_group_key, sub_task_id)
 
             # 记录下一轮的起始位置
             last_batch_index = index
@@ -1610,8 +1611,9 @@ class AccessBatchDataProcess(AccessDataProcess):
             points = []
         # 删除缓存数据（避免数据残留）
         if self.check_batch_lease:
-            self.check_batch_lease()
-        client.delete(cache_key)
+            self.batch_payload_key = cache_key
+        else:
+            client.delete(cache_key)
         # 去重处理：使用 reversed(points) 从新到旧遍历，优先处理最新数据
         self.filter_duplicates(points)
 
@@ -1628,6 +1630,10 @@ class AccessBatchDataProcess(AccessDataProcess):
         # 调用链：super().process() -> BaseAccessProcess.process()
         # 执行流程：pull() -> handle() -> push()
         exc = super().process()
+
+        if self.check_batch_lease and not exc and getattr(self, "batch_payload_key", None):
+            self.check_batch_lease()
+            key.ACCESS_BATCH_DATA_KEY.client.delete(self.batch_payload_key)
 
         # 记录处理结果到 Redis（供主任务汇总）
         client = key.ACCESS_BATCH_DATA_RESULT_KEY.client

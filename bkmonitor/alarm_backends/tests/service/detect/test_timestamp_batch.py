@@ -1547,20 +1547,20 @@ def test_initial_drain_requires_explicit_locked_confirmation(queue, initial):
         assert client.ttl(name) == -1
 
 
-def test_expired_attempt_can_be_reaped_but_cannot_resume_publishing(queue, item):
+def test_expired_child_blocks_drain_and_cannot_resume_publishing(queue, item):
     from alarm_backends.service.access.data import batch_state
 
     client, data_queue = queue
     name = key.ACCESS_BATCH_PENDING_KEY.get_key(strategy_group_key="shared")
     batch_state.register("shared", "1.2")
-    with batch_state.track_producer("shared", "1.2") as check:
-        member = next(m for m in client.smembers(name) if m.startswith("running:v2:"))
-        lease = f"{name}:{member}"
+    with pytest.raises(batch_state.DeliveryBusy), batch_state.track_producer("shared", "1.2") as check:
+        lease = f"{name}:queued:1.2"
         assert client.ttl(lease) > 0
         with pytest.raises(ValueError):
             batch_state.require_drained("shared")
         client.delete(lease)
-        batch_state.require_drained("shared")
+        with pytest.raises(ValueError, match="pending"):
+            batch_state.require_drained("shared")
         item.item_config["query_md5"] = "shared"
         proc = producer(item, [accessed(record())])
         proc.check_batch_lease = check
@@ -1643,7 +1643,7 @@ def test_fanout_has_no_phantom_parent_or_unsent_payload(item, queue, failure):
     name = key.ACCESS_BATCH_PENDING_KEY.get_key(strategy_group_key="shared")
     with (
         patch.object(key.ACCESS_BATCH_DATA_KEY, "_cache", client),
-        patch.object(access_tasks.run_access_batch_data, "delay", side_effect=ConnectionError("dispatch")),
+        patch.object(access_tasks.run_tracked_access_batch, "delay", side_effect=ConnectionError("dispatch")),
         pytest.raises(ConnectionError, match=failure),
         batch_state.track_producer("shared") as check,
         patch.object(client, "set", side_effect=ConnectionError("payload")) if failure == "payload" else ExitStack(),
@@ -1794,3 +1794,95 @@ def test_long_state_copy_renews_every_held_lease_per_chunk(queue, lose_detect_le
             )
             assert clock[0] == 100
             assert min(detect_a.renewals, detect_b.renewals) >= 8
+
+
+def test_live_duplicate_retries_then_abandoned_payload_is_taken_over(queue, item):
+    import base64
+    import gzip
+    from celery.exceptions import Retry
+    from alarm_backends.service.access import tasks as access_tasks
+    from alarm_backends.service.access.data import batch_state
+
+    client, _ = queue
+    name = key.ACCESS_BATCH_PENDING_KEY.get_key(strategy_group_key="shared")
+    payload = key.ACCESS_BATCH_DATA_KEY.get_key(strategy_group_key="shared", sub_task_id="1.2")
+    client.set(payload, base64.b64encode(gzip.compress(json.dumps([{"time": 60}]).encode())), ex=300)
+    batch_state.register("shared", "1.2")
+    task = access_tasks.run_tracked_access_batch
+    assert task.reject_on_worker_lost
+    with (
+        patch.object(key.ACCESS_BATCH_DATA_KEY, "_cache", client),
+        patch.object(key.ACCESS_BATCH_DATA_RESULT_KEY, "_cache", client),
+        patch.object(access.AccessBatchDataProcess, "items", [item], create=True),
+        patch.object(access.AccessBatchDataProcess, "filter_duplicates") as consume,
+        patch.object(access.AccessBatchDataProcess, "handle"),
+        patch.object(access.AccessBatchDataProcess, "push") as push,
+        patch.object(task, "retry", side_effect=Retry()) as retry,
+    ):
+        with pytest.raises(batch_state.DeliveryBusy), batch_state.track_producer("shared", "1.2"):
+            with pytest.raises(Retry):
+                task.run("shared", "1.2")
+            assert retry.call_args.kwargs["countdown"] > 0
+            consume.assert_not_called()
+            client.delete(f"{name}:queued:1.2")
+            with pytest.raises(ValueError, match="pending"):
+                batch_state.require_drained("shared")
+            task.run("shared", "1.2")
+            consume.assert_called_once_with([{"time": 60}])
+            push.assert_called_once()
+            assert not client.exists(payload)
+        task.run("shared", "1.2")
+        push.assert_called_once()
+        batch_state.require_drained("shared")
+
+
+def test_crashed_attempt_cannot_release_successor(queue):
+    from alarm_backends.service.access.data import batch_state
+
+    client, _ = queue
+    name = key.ACCESS_BATCH_PENDING_KEY.get_key(strategy_group_key="shared")
+    batch_state.register("shared", "1.2")
+    with ExitStack() as previous:
+        previous.enter_context(batch_state.track_producer("shared", "1.2"))
+        client.delete(f"{name}:queued:1.2")
+        with batch_state.track_producer("shared", "1.2") as verify:
+            with pytest.raises(batch_state.DeliveryBusy):
+                previous.close()
+            verify()
+            with pytest.raises(ValueError, match="pending"):
+                batch_state.require_drained("shared")
+    batch_state.require_drained("shared")
+
+
+def test_dispatch_reconciliation_is_explicit_scoped_and_refuses_live_owner(queue):
+    from django.core.management import call_command
+    from django.core.management.base import CommandError
+    from alarm_backends.service.access.data import batch_state
+
+    client, _ = queue
+    name = key.ACCESS_BATCH_PENDING_KEY.get_key(strategy_group_key="shared")
+    for task_id in ("1.2", "1.3"):
+        batch_state.register("shared", task_id)
+    args = dict(group="shared", retire_task="1.2", confirm_drained=True)
+    with patch.object(access.StrategyCacheManager, "get_strategy_group_detail", return_value={"101": [201]}):
+        with pytest.raises(CommandError):
+            call_command("confirm_access_batch_drain", **dict(args, confirm_drained=False))
+        call_command("confirm_access_batch_drain", **args)
+        assert client.smembers(name) == {"tracked", "queued:1.3"}
+        with batch_state.track_producer("shared", "1.3"):
+            with pytest.raises(CommandError, match="active"):
+                call_command("confirm_access_batch_drain", **dict(args, retire_task="1.3"))
+        batch_state.require_drained("shared")
+
+
+def test_worker_exit_before_pull_leaves_delivery_recoverable(queue):
+    from alarm_backends.service.access.data import batch_state
+
+    batch_state.register("shared", "1.2")
+    with pytest.raises(SystemExit), batch_state.track_producer("shared", "1.2"):
+        raise SystemExit(1)
+    with pytest.raises(ValueError, match="pending"):
+        batch_state.require_drained("shared")
+    with batch_state.track_producer("shared", "1.2") as check:
+        check()
+    batch_state.require_drained("shared")

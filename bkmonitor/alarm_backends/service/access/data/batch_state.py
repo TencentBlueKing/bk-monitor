@@ -26,21 +26,35 @@ end
 return redis.call('SADD', KEYS[1], ARGV[1])
 """
 
-# Only deliveries waiting in the broker have queued markers. A started attempt
-# owns a renewable lease, including during the query and before the first split.
+
+class DeliveryBusy(Exception):
+    """A duplicate delivery must wait for the current owner."""
+
+
+# The queued marker stays until terminal completion. Losing the child lease
+# allows takeover but never constitutes proof of completion.
 START = """
-if redis.call('EXISTS', KEYS[2]) == 0 then return -1 end
+if redis.call('GET', KEYS[2]) ~= ARGV[1] then return -1 end
 if redis.call('EXISTS', KEYS[1]) == 0 then
     redis.call('SADD', KEYS[1], 'unverified')
 end
-if ARGV[1] ~= '' and redis.call('SREM', KEYS[1], ARGV[1]) == 0
+if ARGV[2] ~= '' and redis.call('SISMEMBER', KEYS[1], ARGV[2]) == 0
     and redis.call('SISMEMBER', KEYS[1], 'unverified') == 0
-    and redis.call('SISMEMBER', KEYS[1], 'tracked') == 1
-    and redis.call('SISMEMBER', KEYS[1], ARGV[2]) == 0 then
+    and redis.call('SISMEMBER', KEYS[1], 'tracked') == 1 then
     return 0
 end
-redis.call('SADD', KEYS[1], 'tracked', ARGV[2])
+redis.call('SADD', KEYS[1], 'tracked', ARGV[3])
 return 1
+"""
+
+FINISH = """
+if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
+return redis.call('SREM', KEYS[1], ARGV[2])
+"""
+
+RETIRE = """
+if redis.call('EXISTS', KEYS[2]) == 1 then return -1 end
+return redis.call('SREM', KEYS[1], ARGV[1])
 """
 
 # Never infer a successful initial drain from a normal producer exit. Only
@@ -86,15 +100,18 @@ def tracking_required(group):
 
 @contextmanager
 def track_producer(group, task_id=None):
-    """Yield a lease check, or None for a previously claimed child delivery."""
+    """Yield a lease check, or None for a completed child delivery."""
     client, name = _index(group)
-    member = f"running:v2:{uuid4().hex}"
+    queued = f"queued:{task_id}" if task_id is not None else ""
+    member = queued or f"running:v2:{uuid4().hex}"
     lock = client.lock(f"{name}:{member}", timeout=LEASE_SECONDS, thread_local=False)
     with renewing_redis_lock(lock, LEASE_SECONDS) as check:
         if check is None:
+            if task_id is not None:
+                raise DeliveryBusy(task_id)
             raise RuntimeError("Cannot acquire legacy access attempt lease")
-        queued = f"queued:{task_id}" if task_id is not None else ""
-        started = client.eval(START, 2, name, lock.name, queued, member)
+        token = lock.local.token
+        started = client.eval(START, 2, name, lock.name, token, queued, member)
         if started < 0:
             raise RuntimeError("Legacy access attempt lease expired before registration")
         if not started:
@@ -108,10 +125,15 @@ def track_producer(group, task_id=None):
 
         try:
             yield verify
-        finally:
-            # The original tasks do not retry terminal errors. An unsuccessful
-            # attempt is still finished and cannot publish additional points.
-            client.srem(name, member)
+        except Exception:
+            # Ordinary task errors are terminal. A killed worker never retires
+            # the marker, and an expired owner cannot finish its successor.
+            client.eval(FINISH, 2, name, lock.name, token, member)
+            raise
+        else:
+            retired = client.eval(FINISH, 2, name, lock.name, token, member)
+            if queued and not retired:
+                raise DeliveryBusy(task_id)
 
 
 def register(group, task_id):
@@ -125,7 +147,7 @@ def require_drained(group):
         raise ValueError("Legacy access batches are pending or their initial drain is unverified; defer isolation")
 
 
-def confirm_drained(group):
+def confirm_drained(group, retire_task=None):
     """Caller has separately verified pre-upgrade broker deliveries and stopped scheduling."""
     from alarm_backends.core.cache.strategy import StrategyCacheManager
 
@@ -135,5 +157,11 @@ def confirm_drained(group):
             raise ValueError("Expected an existing legacy source group")
         client, name = _index(group)
         require_access_lock(lock)
+        if retire_task is not None:
+            # Explicit reconciliation is separate from confirming the entire group.
+            queued = f"queued:{retire_task}"
+            if client.eval(RETIRE, 2, name, f"{name}:{queued}", queued) != 1:
+                raise ValueError("Delivery is active or not pending")
+            return
         if not client.eval(DRAIN, 1, name, "confirm"):
             raise ValueError("Source group still has pending access producers")
