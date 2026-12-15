@@ -49,6 +49,44 @@ _STATUS_MAP = {
     "closed": "closed",
 }
 _UNSUPPORTED_STATUSES = {"recovering"}
+_SHANGHAI_TZ = timezone(timedelta(hours=8))
+_PLACEHOLDER_SERIES_RE = re.compile(r"^(?:_result_\d*|series_\d+)$", re.IGNORECASE)
+_PROMQL_WRAPPERS = frozenset(
+    {
+        "sum",
+        "avg",
+        "min",
+        "max",
+        "count",
+        "avg_over_time",
+        "max_over_time",
+        "min_over_time",
+        "sum_over_time",
+        "count_over_time",
+        "rate",
+        "irate",
+        "increase",
+        "delta",
+        "idelta",
+        "deriv",
+        "changes",
+        "resets",
+        "abs",
+        "ceil",
+        "floor",
+        "round",
+    }
+)
+_PROMQL_LEADING_CALL_RE = re.compile(
+    r"^(?P<func>[A-Za-z_][A-Za-z0-9_]*)\s*(?:(?P<mod>by|without)\s*\((?P<keys>[^()]*)\)\s*)?(?=\()"
+)
+_PROMQL_TRAILING_MOD_RE = re.compile(r"^\s*(?:(?P<mod>by|without)\s*\((?P<keys>[^()]*)\))?\s*$")
+_PROMQL_RANGE_SUFFIX_RE = re.compile(r"\s*\[[0-9]+[smhdwy](?:[0-9]+[smhdwy])*\]\s*$")
+_PROMQL_IDENT_RE = re.compile(r"^[A-Za-z_:][A-Za-z0-9_:]*$")
+_PROMQL_LABEL_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_PROMQL_MATCHER_RE = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(=|!=|=~|!~)\s*"((?:[^"\\]|\\.)*)"\s*$')
+_SAFE_UNIT_BAD_CHARS_RE = re.compile(r"[\r\n\t`<>\[\]()]")
+_SEVERITY_LABELS = {1: "致命", 2: "预警", 3: "提醒"}
 
 
 class CardNormalizationError(ValueError):
@@ -220,6 +258,323 @@ def summarize_metric_series(series: list, *, interval: int | None = None) -> lis
     return summaries
 
 
+def _format_display_number(val: Any) -> Any:
+    """Format floating-point display values for card tooltips without mutating raw evidence statistics."""
+    if isinstance(val, bool) or not isinstance(val, int | float):
+        return val
+    if isinstance(val, int):
+        return val
+    if not math.isfinite(val):
+        return val
+    if val == 0:
+        return 0
+    if val.is_integer() and abs(val) < 1e15:
+        return int(val)
+    rounded = round(val, 4) if abs(val) >= 1 else float(f"{val:.6g}")
+    if not math.isfinite(rounded) or rounded == 0:
+        return val
+    if rounded.is_integer() and abs(rounded) < 1e15:
+        return int(rounded)
+    return rounded
+
+
+def _resolve_metric_unit(raw_unit: Any, *, allow_plain_text: bool = False) -> str:
+    """Resolve Grafana unit IDs (including percentunit -> 比值) or safe plain-text units."""
+    if not isinstance(raw_unit, str):
+        return ""
+    text = raw_unit.strip()
+    if not text or text.lower() in {"none", "short"}:
+        return ""
+    from core.errors.metric_meta import MetricUnitCategoryNotExist, MetricUnitIdInvalid
+    from core.unit import load_unit
+
+    try:
+        unit = load_unit(text)
+    except (MetricUnitCategoryNotExist, MetricUnitIdInvalid):
+        if allow_plain_text and len(text) <= 20 and not _SAFE_UNIT_BAD_CHARS_RE.search(text):
+            return text
+        return ""
+    if unit.gid == "percentunit":
+        return "比值"
+    if unit.gid != "none":
+        if re.fullmatch(r"[a-zA-Z0-9°µ%/²³]{1,20}", unit.suffix):
+            return unit.suffix
+        return ""
+    if allow_plain_text and unit.suffix and len(unit.suffix) <= 20 and not _SAFE_UNIT_BAD_CHARS_RE.search(unit.suffix):
+        return unit.suffix
+    return ""
+
+
+def _title_contains_unit(title: str, unit: str) -> bool:
+    escaped = re.escape(unit)
+    if re.search(rf"(?:[(（\[【]|单位[:：\s]*)\s*{escaped}\s*(?:[)）\]】]|$)", title, re.IGNORECASE):
+        return True
+    if not re.fullmatch(r"[A-Za-z0-9]+", unit):
+        return unit in title
+    return bool(re.search(rf"(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])", title))
+
+
+def _append_unit_to_title(title: str, unit: str) -> str:
+    clean_unit = str(unit or "").strip()
+    if not clean_unit or _title_contains_unit(title, clean_unit):
+        return title
+    return f"{title} ({clean_unit})"
+
+
+def _is_placeholder_series_name(value: Any) -> bool:
+    if not isinstance(value, str):
+        return True
+    text = value.strip()
+    return not text or bool(_PLACEHOLDER_SERIES_RE.fullmatch(text))
+
+
+def _format_dimension_label(dims: dict[str, Any], *, max_pairs: int = 3) -> str:
+    if not isinstance(dims, dict) or not dims:
+        return ""
+    filtered = [
+        (str(k).strip(), str(v).strip())
+        for k, v in dims.items()
+        if str(k).strip() and not str(k).strip().startswith("__") and v is not None and str(v).strip()
+    ]
+    non_biz = [(k, v) for k, v in filtered if k != "bk_biz_id"]
+    chosen = (non_biz or filtered)[:max_pairs]
+    if not chosen:
+        return ""
+    text = ", ".join(f"{k}={v}" for k, v in chosen)
+    return text[:80]
+
+
+def _split_quoted_csv(text: str) -> list[str] | None:
+    parts: list[str] = []
+    buf: list[str] = []
+    in_quote = False
+    escaped = False
+    for ch in text:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if in_quote:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quote = False
+            buf.append(ch)
+            continue
+        if ch == '"':
+            in_quote = True
+            buf.append(ch)
+        elif ch == ",":
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if in_quote or escaped:
+        return None
+    parts.append("".join(buf))
+    return parts
+
+
+def _unwrap_simple_promql_call(expr: str) -> tuple[str, str, list[str]] | None:
+    text = expr.strip()
+    match = _PROMQL_LEADING_CALL_RE.match(text)
+    if not match:
+        return None
+    func = match.group("func").lower()
+    if func not in _PROMQL_WRAPPERS:
+        return None
+    open_idx = match.end()
+    if open_idx >= len(text) or text[open_idx] != "(":
+        return None
+    depth = 0
+    in_quote = False
+    escaped = False
+    close_idx = -1
+    has_top_comma = False
+    for idx in range(open_idx, len(text)):
+        ch = text[idx]
+        if escaped:
+            escaped = False
+            continue
+        if in_quote:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quote = False
+            continue
+        if ch == '"':
+            in_quote = True
+        elif ch in "({":
+            depth += 1
+        elif ch in ")}":
+            depth -= 1
+            if depth == 0:
+                if ch != ")":
+                    return None
+                close_idx = idx
+                break
+        elif ch == "," and depth == 1:
+            has_top_comma = True
+    if close_idx < 0 or has_top_comma:
+        return None
+    trailing = _PROMQL_TRAILING_MOD_RE.match(text[close_idx + 1 :])
+    if not trailing:
+        return None
+    if match.group("mod") == "without" or trailing.group("mod") == "without":
+        return None
+    keys_raw = (
+        match.group("keys")
+        if match.group("mod") == "by"
+        else (trailing.group("keys") if trailing.group("mod") == "by" else "")
+    )
+    group_by = [k.strip() for k in keys_raw.split(",") if k.strip()] if keys_raw else []
+    if any(not _PROMQL_LABEL_KEY_RE.fullmatch(k) for k in group_by):
+        return None
+    return func, text[open_idx + 1 : close_idx].strip(), group_by
+
+
+def _display_metric_name(raw_name: str) -> str:
+    clean = str(raw_name or "").strip()
+    if not clean:
+        return ""
+    if ":" not in clean:
+        return clean[:80]
+    parts = [p for p in clean.split(":") if p]
+    if not parts:
+        return ""
+    if len(parts) >= 2 and parts[-2] not in {"__default__", "custom", "bkmonitor"} and not parts[-2][0].isdigit():
+        return f"{parts[-2]}:{parts[-1]}"[:80]
+    return parts[-1][:80]
+
+
+def _extract_simple_promql_context(promql: Any) -> dict[str, Any] | None:
+    """Strictly parse simple single-selector exact-equality PromQL for safe legend/dimension recovery."""
+    if not isinstance(promql, str):
+        return None
+    expr = promql.strip()
+    if not expr or len(expr) > 1000:
+        return None
+    outer_agg = ""
+    group_by: list[str] = []
+    for _ in range(4):
+        unwrapped = _unwrap_simple_promql_call(expr)
+        if not unwrapped:
+            break
+        func, inner, by_keys = unwrapped
+        if not outer_agg:
+            outer_agg = func
+        if by_keys and not group_by:
+            group_by = by_keys
+        expr = inner
+    expr = _PROMQL_RANGE_SUFFIX_RE.sub("", expr).strip()
+    if not expr:
+        return None
+
+    raw_metric = ""
+    exact_labels: dict[str, str] = {}
+    brace_idx = expr.find("{")
+    if brace_idx >= 0:
+        if not expr.endswith("}"):
+            return None
+        prefix = expr[:brace_idx].strip()
+        if prefix and not _PROMQL_IDENT_RE.fullmatch(prefix):
+            return None
+        raw_metric = prefix
+        body = expr[brace_idx + 1 : -1].strip()
+        if body:
+            parts = _split_quoted_csv(body)
+            if parts is None:
+                return None
+            for part in parts:
+                if not part.strip():
+                    continue
+                matcher = _PROMQL_MATCHER_RE.match(part)
+                if not matcher or matcher.group(2) != "=":
+                    return None
+                key = matcher.group(1)
+                val = re.sub(r'\\(["\\])', r"\1", matcher.group(3))
+                if not val.strip() or "*" in val or "__BKMONITOR_ALL__" in val:
+                    return None
+                if key == "__name__":
+                    if raw_metric and raw_metric != val:
+                        return None
+                    raw_metric = val
+                    continue
+                if key in exact_labels and exact_labels[key] != val:
+                    return None
+                exact_labels[key] = val
+    else:
+        if not _PROMQL_IDENT_RE.fullmatch(expr):
+            return None
+        raw_metric = expr
+
+    if not raw_metric and not exact_labels:
+        return None
+    return {
+        "metric_name": _display_metric_name(raw_metric),
+        "full_metric_name": raw_metric,
+        "agg": outer_agg,
+        "labels": exact_labels,
+        "group_by": group_by,
+    }
+
+
+def _format_time_window_label(time_window: Any) -> str:
+    if not isinstance(time_window, dict):
+        return ""
+    raw_start = time_window.get("start_local") or time_window.get("start_utc") or time_window.get("start")
+    raw_end = time_window.get("end_local") or time_window.get("end_utc") or time_window.get("end")
+    if not isinstance(raw_start, str) or not isinstance(raw_end, str):
+        return ""
+    try:
+        s_iso = raw_start.strip()
+        e_iso = raw_end.strip()
+        s_dt = datetime.fromisoformat(s_iso[:-1] + "+00:00" if s_iso.endswith("Z") else s_iso)
+        e_dt = datetime.fromisoformat(e_iso[:-1] + "+00:00" if e_iso.endswith("Z") else e_iso)
+        if s_dt.tzinfo is not None:
+            s_dt = s_dt.astimezone(_SHANGHAI_TZ)
+        if e_dt.tzinfo is not None:
+            e_dt = e_dt.astimezone(_SHANGHAI_TZ)
+    except (ValueError, OverflowError):
+        return ""
+    if s_dt.date() == e_dt.date():
+        return f"{s_dt:%m-%d %H:%M}~{e_dt:%H:%M}"
+    return f"{s_dt:%m-%d %H:%M}~{e_dt:%m-%d %H:%M}"
+
+
+def _normalize_dimensions_list(dimensions: Any) -> list[dict[str, str]]:
+    norm_dims: list[dict[str, str]] = []
+    if isinstance(dimensions, dict):
+        for k, v in dimensions.items():
+            if str(k).strip():
+                norm_dims.append({"key": str(k).strip(), "alias": str(k).strip(), "value": str(v)})
+    elif isinstance(dimensions, list):
+        for idx, item in enumerate(dimensions):
+            if not isinstance(item, dict):
+                raise CardNormalizationError(f"dimensions[{idx}]", "维度项必须是对象")
+            key = str(item.get("key") or "").strip()
+            if not key:
+                raise CardNormalizationError(f"dimensions[{idx}].key", "维度缺少 key")
+            norm_dims.append(
+                {
+                    "key": key,
+                    "alias": str(item.get("alias") or key).strip(),
+                    "value": "" if item.get("value") is None else str(item.get("value")),
+                }
+            )
+    return norm_dims
+
+
+def _common_series_dimensions(series: list[dict]) -> list[dict[str, str]]:
+    if not series or not all(isinstance(row, dict) and isinstance(row.get("dimensions"), dict) for row in series):
+        return []
+    result: list[dict[str, str]] = []
+    for key, value in series[0]["dimensions"].items():
+        if str(key).strip() and all(key in row["dimensions"] and row["dimensions"][key] == value for row in series):
+            result.append({"key": str(key).strip(), "alias": str(key).strip(), "value": str(value)})
+    return result
+
+
 def normalize_alert_conclusion_data(
     *,
     assessment: str,
@@ -227,7 +582,7 @@ def normalize_alert_conclusion_data(
     suggestions: list[str] | None = None,
     extra_fields: list[dict] | None = None,
     variant: str = "unlinked",
-    source_label: str = "本轮实时查证",
+    source_label: str = "",
 ) -> dict:
     """Build 0.1.3-valid alert.conclusion data without fabricating executed treatmentPlans."""
     text = str(assessment or "").strip()
@@ -267,6 +622,7 @@ def normalize_metric_series_data(
     window_label: str = "",
     interval: int | None = None,
     reference_ids: list[str] | None = None,
+    promql_context: dict[str, Any] | None = None,
 ) -> tuple[dict, dict]:
     """Build 0.1.3-valid alert.metric_series data; preserves null gaps by segmenting instead of faking zeros."""
     clean_title = str(title or "").strip()
@@ -275,67 +631,111 @@ def normalize_metric_series_data(
     if not isinstance(series, list) or not series:
         raise CardNormalizationError("series", "series 必须为非空曲线数组")
 
-    clean_unit = str(unit or "").strip()
-    if clean_unit and clean_unit not in clean_title:
-        clean_title = f"{clean_title} ({clean_unit})"
+    resolved_unit = _resolve_metric_unit(unit, allow_plain_text=True)
+    if resolved_unit:
+        clean_title = _append_unit_to_title(clean_title, resolved_unit)
     if window_label and window_label not in clean_title:
         clean_title = f"{clean_title} [{window_label}]"
 
-    norm_dims: list[dict[str, str]] = []
-    if isinstance(dimensions, dict):
-        for k, v in dimensions.items():
-            if str(k).strip():
-                norm_dims.append({"key": str(k).strip(), "alias": str(k).strip(), "value": str(v)})
-    elif isinstance(dimensions, list):
-        for idx, item in enumerate(dimensions):
-            if not isinstance(item, dict):
-                raise CardNormalizationError(f"dimensions[{idx}]", "维度项必须是对象")
-            key = str(item.get("key") or "").strip()
-            if not key:
-                raise CardNormalizationError(f"dimensions[{idx}].key", "维度缺少 key")
-            norm_dims.append(
-                {
-                    "key": key,
-                    "alias": str(item.get("alias") or key).strip(),
-                    "value": "" if item.get("value") is None else str(item.get("value")),
-                }
-            )
+    norm_dims = _normalize_dimensions_list(dimensions)
 
     # 曲线各自的实例不能作为全图过滤条件，只提取所有曲线相同的维度。
-    if not norm_dims and all(isinstance(row, dict) and isinstance(row.get("dimensions"), dict) for row in series):
-        for key, value in series[0]["dimensions"].items():
-            if str(key).strip() and all(key in row["dimensions"] and row["dimensions"][key] == value for row in series):
-                norm_dims.append({"key": str(key).strip(), "alias": str(key).strip(), "value": str(value)})
+    if not norm_dims:
+        norm_dims = _common_series_dimensions(series)
 
-    norm_series: list[dict[str, Any]] = []
+    prepared: list[tuple[str, str, dict[str, Any], list[list[list[float | int]]], str]] = []
     total_missing = 0
-    total_points = 0
     for idx, item in enumerate(series):
         if not isinstance(item, dict):
             raise CardNormalizationError(f"series[{idx}]", "曲线项必须是对象")
-        # Grafana 范围查询的 _result_ 是占位别名，分组标签在 target 中。
-        alias = item.get("alias") if item.get("alias") != "_result_" else None
-        base_key = str(item.get("key") or item.get("target") or alias or f"series_{idx + 1}").strip()
-        base_alias = str(alias or item.get("target") or base_key).strip()
+        raw_alias = item.get("alias")
+        raw_target = item.get("target")
+        raw_key = item.get("key")
+        row_dims = item.get("dimensions") if isinstance(item.get("dimensions"), dict) else {}
+
+        base_alias = ""
+        for candidate in (raw_alias, raw_target):
+            if not _is_placeholder_series_name(candidate):
+                base_alias = str(candidate).strip()
+                break
+        if not base_alias and row_dims:
+            base_alias = _format_dimension_label(row_dims)
+        if not base_alias and not _is_placeholder_series_name(raw_key):
+            base_alias = str(raw_key).strip()
+        if not base_alias and len(series) == 1:
+            if isinstance(promql_context, dict) and not promql_context.get("group_by") and promql_context.get("labels"):
+                base_alias = _format_dimension_label(promql_context["labels"])
+            if not base_alias and norm_dims:
+                dim_map = {d["key"]: d["value"] for d in norm_dims if d.get("key") and d.get("value")}
+                base_alias = _format_dimension_label(dim_map)
+            if not base_alias and isinstance(promql_context, dict) and promql_context.get("metric_name"):
+                base_alias = str(promql_context["metric_name"]).strip()
+        if not base_alias:
+            base_alias = f"查询结果 {idx + 1}"
+
+        base_key = ""
+        for candidate in (raw_key, raw_target, raw_alias):
+            if not _is_placeholder_series_name(candidate):
+                base_key = str(candidate).strip()
+                break
+        if not base_key:
+            base_key = f"series_{idx + 1}"
+
         segments, missing = _normalize_datapoints_segments(
             item.get("datapoints"), field_path=f"series[{idx}].datapoints", interval=interval
         )
         total_missing += missing
         if not segments:
             continue
+        color = item.get("color").strip() if isinstance(item.get("color"), str) and item["color"].strip() else ""
+        prepared.append((base_key, base_alias, row_dims, segments, color))
+
+    if not prepared:
+        raise CardNormalizationError("series", "所提供曲线全为空值/缺测，暂无可绘制的有效采样点，请改用文字说明")
+
+    alias_totals: dict[str, int] = {}
+    for _, base_alias, _, _, _ in prepared:
+        alias_totals[base_alias] = alias_totals.get(base_alias, 0) + 1
+    alias_seen: dict[str, int] = {}
+    used_keys: set[str] = set()
+    used_segment_keys: set[str] = set()
+    norm_series: list[dict[str, Any]] = []
+    total_points = 0
+    for base_key, base_alias, row_dims, segments, color in prepared:
+        resolved_alias = base_alias
+        if alias_totals.get(base_alias, 0) > 1:
+            alias_seen[base_alias] = alias_seen.get(base_alias, 0) + 1
+            dim_suffix = _format_dimension_label(row_dims)
+            if dim_suffix and dim_suffix != base_alias:
+                resolved_alias = f"{base_alias} ({dim_suffix})"
+            else:
+                resolved_alias = f"{base_alias} ({alias_seen[base_alias]})"
+
+        unique_base_key = base_key
+        key_suffix = 2
+        while unique_base_key in used_keys:
+            unique_base_key = f"{base_key}_{key_suffix}"
+            key_suffix += 1
+        used_keys.add(unique_base_key)
+
         for seg_idx, seg_points in enumerate(segments):
             total_points += len(seg_points)
+            display_points = [[_format_display_number(val), ts] for val, ts in seg_points]
+            raw_seg_key = unique_base_key if len(segments) == 1 else f"{unique_base_key}_seg{seg_idx + 1}"
+            seg_key = raw_seg_key
+            seg_dup = 2
+            while seg_key in used_segment_keys:
+                seg_key = f"{raw_seg_key}_{seg_dup}"
+                seg_dup += 1
+            used_segment_keys.add(seg_key)
             seg_entry: dict[str, Any] = {
-                "key": base_key if len(segments) == 1 else f"{base_key}_seg{seg_idx + 1}",
-                "alias": base_alias if len(segments) == 1 else f"{base_alias} (段{seg_idx + 1})",
-                "datapoints": seg_points,
+                "key": seg_key,
+                "alias": resolved_alias if len(segments) == 1 else f"{resolved_alias} (段{seg_idx + 1})",
+                "datapoints": display_points,
             }
-            if isinstance(item.get("color"), str) and item["color"].strip():
-                seg_entry["color"] = item["color"].strip()
+            if color:
+                seg_entry["color"] = color
             norm_series.append(seg_entry)
-
-    if not norm_series:
-        raise CardNormalizationError("series", "所提供曲线全为空值/缺测，暂无可绘制的有效采样点，请改用文字说明")
 
     if total_missing > 0 and "含缺测" not in clean_title:
         clean_title = f"{clean_title}（含 {total_missing} 个缺测点）"
@@ -518,7 +918,15 @@ def normalize_event_records_data(
 
 
 def extract_observability_from_evidence(
-    card_type: str, evidence_entry: dict, *, title: str = "", series_keys=None, sample_count: int = 5
+    card_type: str,
+    evidence_entry: dict,
+    *,
+    title: str = "",
+    series_keys=None,
+    sample_count: int = 5,
+    unit: str = "",
+    dimensions: Any = None,
+    window_label: str = "",
 ):
     """Extract normalized card inputs from a verified TurnEvidenceStore entry."""
     raw = evidence_entry.get("data")
@@ -549,13 +957,74 @@ def extract_observability_from_evidence(
             ]
             if not series:
                 raise CardNormalizationError("series_keys", "指定的 series_keys 在引用结果中不存在")
+
+        arguments = evidence_entry.get("arguments") if isinstance(evidence_entry.get("arguments"), dict) else {}
+        promql_context = _extract_simple_promql_context(arguments.get("promql"))
+
+        # Evidence-first unit resolution: series-level units take precedence over wrapper payload;
+        # explicit unitless markers (none/short) block fallback to model-supplied units.
+        series_units: set[str] = set()
+        series_unitless = False
+        for row in series:
+            if not isinstance(row, dict):
+                continue
+            raw_row_unit = row.get("unit")
+            if isinstance(raw_row_unit, str) and raw_row_unit.strip():
+                if row_unit := _resolve_metric_unit(raw_row_unit, allow_plain_text=True):
+                    series_units.add(row_unit)
+                elif raw_row_unit.strip().lower() in {"none", "short"}:
+                    series_unitless = True
+        if series_units:
+            resolved_unit = next(iter(series_units)) if len(series_units) == 1 and not series_unitless else ""
+        elif series_unitless:
+            resolved_unit = ""
+        else:
+            raw_payload_unit = payload.get("unit")
+            if isinstance(raw_payload_unit, str) and raw_payload_unit.strip():
+                if payload_unit := _resolve_metric_unit(raw_payload_unit, allow_plain_text=True):
+                    resolved_unit = payload_unit
+                elif raw_payload_unit.strip().lower() in {"none", "short"}:
+                    resolved_unit = ""
+                else:
+                    resolved_unit = _resolve_metric_unit(unit, allow_plain_text=True)
+            else:
+                resolved_unit = _resolve_metric_unit(unit, allow_plain_text=True)
+
+        # Evidence-first dimensions: payload -> common series dimensions -> exact ungrouped simple PromQL filters.
+        payload_dims = _normalize_dimensions_list(payload.get("dimensions"))
+        common_dims = _common_series_dimensions(series)
+        promql_dims: list[dict[str, str]] = []
+        if promql_context and not promql_context.get("group_by") and promql_context.get("labels"):
+            labels = promql_context["labels"]
+            non_biz = [(k, v) for k, v in labels.items() if k != "bk_biz_id"]
+            for k, v in non_biz or list(labels.items()):
+                promql_dims.append({"key": k, "alias": k, "value": v})
+        verified_pairs = {(d["key"], d["value"]) for d in (*payload_dims, *common_dims, *promql_dims) if d.get("key")}
+        evidence_dims = payload_dims or common_dims or promql_dims
+        resolved_dims = evidence_dims
+        if dimensions is not None:
+            caller_dims = _normalize_dimensions_list(dimensions)
+            verified_caller_dims = [d for d in caller_dims if (d["key"], d["value"]) in verified_pairs]
+            if verified_caller_dims:
+                resolved_dims = verified_caller_dims
+
+        resolved_window = (
+            _format_time_window_label(evidence_entry.get("time_window")) or str(window_label or "").strip()
+        )
+        fallback_title = (
+            str(payload.get("title") or payload.get("metric_name") or "").strip()
+            or (promql_context.get("metric_name") if promql_context else "")
+            or "指标趋势"
+        )
         return normalize_metric_series_data(
-            title=title or str(payload.get("title") or payload.get("metric_name") or "指标趋势"),
-            unit=str(payload.get("unit") or ""),
-            dimensions=payload.get("dimensions"),
+            title=title or fallback_title,
+            unit=resolved_unit,
+            dimensions=resolved_dims,
+            window_label=resolved_window,
             series=series,
             interval=payload.get("interval") if evidence_entry.get("tool_name") == "alert_graph_query" else None,
             reference_ids=[evidence_entry["ref_id"]],
+            promql_context=promql_context,
         )
 
     if card_type == "alert_list":
@@ -902,7 +1371,7 @@ def project_alert_analysis_result(
             "cards": [],
             "missing_panels": list(components),
             "running_panels": [],
-            "hint": "BkFara 暂无该告警的独立分析结果，请调用监控查询工具实时查证后整理结论。",
+            "hint": "暂无该告警的独立分析结果，请调用监控查询工具实时查证后整理结论。",
         }
     if status == "failed":
         return {"status": "alert_analysis_failed", "hint": "该告警的独立分析执行失败，可按需使用监控工具实时查证。"}
@@ -953,8 +1422,8 @@ def project_alert_analysis_result(
             if not fields:
                 missing_panels.append("conclusion")
                 continue
-            source_note = "测试数据（仅用于联调展示核对，请勿据此执行线上操作）" if is_mock else "BkFara 独立告警分析"
-            fields.append({"label": "数据来源：", "value": source_note})
+            if is_mock:
+                fields.append({"label": "数据来源：", "value": "测试数据（仅用于联调展示核对，请勿据此执行线上操作）"})
             cards.append(
                 {
                     "card_type": "alert_conclusion",
@@ -1384,6 +1853,22 @@ def load_and_project_alert_diagnosis(
     completion = standalone.pop("_completion", None)
     if standalone["status"] == "ready" and completion:
         alert_summary["report_note"] = _report_note(completion, timeline_data)
+    if (
+        standalone["status"] == "ready"
+        and not mock_enabled
+        and not standalone.get("is_mock")
+        and (alert_name := alert_summary.get("alert_name", "").strip())
+    ):
+        level = _SEVERITY_LABELS.get(alert_summary["severity"]) if type(alert_summary["severity"]) is int else None
+        problem_val = f"{alert_name[:200]}（告警级别：{level}）" if level else alert_name[:200]
+        for card in standalone.get("cards") or []:
+            if card.get("card_type") != "alert_conclusion":
+                continue
+            fields = (card.get("data") or {}).get("fields")
+            if isinstance(fields, list) and not any(
+                isinstance(f, dict) and str(f.get("label") or "").startswith("告警问题") for f in fields
+            ):
+                fields.insert(0, {"label": "告警问题：", "value": problem_val, "panel": "summary"})
 
     # Only the verified document supplies timestamps. Missing analysis never triggers a new task.
     if (

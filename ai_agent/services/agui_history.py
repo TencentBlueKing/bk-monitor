@@ -59,6 +59,8 @@ class AguiSessionHistory:
         self.alert_queries = None
         self.recent_questions = frozenset()
         self.agent_trace_id = ""
+        self.trace_drilldown = False
+        self.trace_drilldown_context = None
 
     def set_agent_trace_id(self, trace_id):
         if valid_trace_id(trace_id):

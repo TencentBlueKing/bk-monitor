@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from copy import copy, deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import json
 import logging
 import re
@@ -895,7 +896,9 @@ class InlineObservabilitySession:
                 scoped_request.native_mcp_tool = tool.name
             if tool_name == "get_trace_detail" and not args.get("row_keyword"):
                 # 仅本次进程内查询可在 MCP 超限时改为同一批 Span 的摘要，不能跳过本地行过滤。
-                scoped_request.inline_trace_summary = trace_detail_summary
+                scoped_request.inline_trace_summary = partial(
+                    trace_detail_summary, app_name=str(values.get("app_name") or "")
+                )
             if graph:
                 data = _read_alert_graph(
                     alert_id=self._direct_alert_id,
@@ -951,6 +954,17 @@ class InlineObservabilitySession:
                 "sum_us 仅含 timed_count 个有耗时的节点，可能并行或嵌套，不能相加当作整轮耗时。"
             )
         final_data = bounded.get("data")
+        if tool_name == "get_span_detail" and isinstance(final_data, dict):
+            expected_trace = str(self.followup_context.get("trace_id") or "").strip().lower()
+            actual_trace = str(final_data.get("trace_id") or "").strip().lower()
+            if expected_trace and actual_trace and actual_trace != expected_trace:
+                facts["trace_id_mismatch"] = True
+                facts["expected_trace_id"] = expected_trace
+                facts["actual_trace_id"] = actual_trace
+                facts["mismatch_hint"] = (
+                    "单 Span 查询按 span_id 返回最新记录，其所属 trace_id 与当前追问的目标 Trace 不一致，"
+                    "不能把该 Span 当作目标 Trace 的证据。"
+                )
         if tool_name == "get_index_set_fields" and isinstance(data, dict) and isinstance(data.get("config"), list):
             for item in data["config"]:
                 if (

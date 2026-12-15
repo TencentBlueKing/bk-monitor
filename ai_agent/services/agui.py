@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import math
 import re
 import time
 from uuid import uuid4
@@ -28,6 +29,22 @@ def _sanitize(value):
     return sanitize_value(value)
 
 
+def normalize_duration_ms(value) -> int:
+    """统一工具耗时为非负整数毫秒，避免前端对浮点毫秒取模时产生 IEEE 754 尾数。"""
+    if isinstance(value, bool) or value is None:
+        return 0
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if not math.isfinite(numeric) or numeric <= 0:
+        return 0
+    try:
+        return int(round(numeric))
+    except (ValueError, OverflowError):
+        return 0
+
+
 def public_tool_call(call, phase):
     raw_name = str(getattr(call, "name", "") or "")
     arguments = format_public_tool_arguments(raw_name, getattr(call, "arguments", None))
@@ -40,7 +57,7 @@ def public_tool_call(call, phase):
         "arguments": arguments,
         "result": content,
         "is_error": is_error,
-        "duration": getattr(call, "elapsed_ms", None) or 0,
+        "duration": normalize_duration_ms(getattr(call, "elapsed_ms", None)),
     }
 
 
@@ -114,6 +131,11 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
     closing = False
     seen_calls, seen_results = set(), set()
     publication_failed = False
+    has_tool_calls = False
+    has_visible_tail_text = False
+    finish_reason = None
+    suppress_publications = False
+    trace_drilldown = bool(getattr(history, "trace_drilldown", False))
     pending_text = []
     use_fence_filter = generative_ui_collector is not None or generative_ui_enabled()
     fence_filter = GenerativeFenceStreamFilter() if use_fence_filter else None
@@ -144,10 +166,12 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
         return _CARD_CLAIM.sub("卡片未能展示", text)
 
     def flush_filtered_text():
-        nonlocal text_started
+        nonlocal text_started, has_visible_tail_text
         tail = checked_text(fence_filter.flush() if fence_filter is not None else "", final=True)
         if not tail:
             return None
+        if tail.strip():
+            has_visible_tail_text = True
         events_out = []
         if not text_started:
             text_started = True
@@ -179,7 +203,25 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
             if kind == "done":
                 for frame in flush_filtered_text() or ():
                     yield frame
-                direct_answer = payload.get("content") if payload.get("direct_answer") else None
+                finish_reason = payload.get("finish_reason")
+                if not has_visible_tail_text and (
+                    trace_drilldown or (has_tool_calls and finish_reason == "max_iterations")
+                ):
+                    suppress_publications = True
+                    fallback_text = (
+                        "本次未能从实时 Span 查询中取得更多可核实的明细，暂时无法继续下探确认具体原因，"
+                        "请提供更精确的 Trace/Span 或缩小查询范围后重试。"
+                        if trace_drilldown
+                        else "本轮工具调用次数已达上限且未生成最终结论，请缩小查询范围或指定具体对象后重试。"
+                    )
+                    if not text_started:
+                        text_started = True
+                        yield emit({"type": "TEXT_MESSAGE_START", "messageId": message_id, "role": "assistant"})
+                    yield emit({"type": "TEXT_MESSAGE_CONTENT", "messageId": message_id, "delta": fallback_text})
+                    has_visible_tail_text = True
+                    direct_answer = None
+                else:
+                    direct_answer = payload.get("content") if payload.get("direct_answer") else None
                 completed = True
                 continue  # Its full text has already been emitted as deltas.
             call = payload.get("tool_call")
@@ -189,6 +231,8 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                     continue
                 for frame in flush_filtered_text() or ():
                     yield frame
+                has_tool_calls = True
+                has_visible_tail_text = False
                 if text_started:
                     yield emit({"type": "TEXT_MESSAGE_END", "messageId": message_id})
                     message_id, text_started = uuid4().hex, False
@@ -226,6 +270,8 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                 delta = checked_text(delta)
                 if not delta:
                     continue
+            if delta.strip():
+                has_visible_tail_text = True
             if not text_started:
                 text_started = True
                 yield emit({"type": "TEXT_MESSAGE_START", "messageId": message_id, "role": "assistant"})
@@ -251,6 +297,7 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                 if (
                     not interrupted
                     and not history.failed
+                    and not suppress_publications
                     and generative_ui_collector is not None
                     and generative_ui_collector.has_publications()
                 ):
@@ -259,6 +306,7 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                 if (
                     not interrupted
                     and not history.failed
+                    and not suppress_publications
                     and generative_ui_collector is not None
                     and generative_ui_collector.has_publications()
                 ):
@@ -274,7 +322,7 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                 run.close()
     blocks = []
     if not interrupted and not history.failed:
-        if generative_ui_collector is not None:
+        if not suppress_publications and generative_ui_collector is not None:
             blocks.extend(generative_ui_collector.fences)
         if footer := trace_footer(getattr(history, "agent_trace_id", None)):
             blocks.append(footer)

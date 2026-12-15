@@ -454,5 +454,6 @@ def test_report_uses_only_shown_evidence_without_another_read(is_mock):
         # 返回 None 才不会把测试告警记成可以续查的真实目标。
         assert questions is None and "测试数据" in done["content"]
     else:
-        assert "3 组 Trace、1 组日志" in done["content"]
+        assert done["content"] == "以下是这条告警的分析结果。"
+        assert "3 组 Trace" not in done["content"]
         assert questions == ["查看告警 42 的时间线", "告警 42 的错误日志能和 Trace 对上吗？"]

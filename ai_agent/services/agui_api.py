@@ -1,15 +1,22 @@
 """Session and message contracts used by the AG-UI HTTP endpoints."""
 
 from collections import deque
+from copy import deepcopy
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from rest_framework.exceptions import NotFound
 
-from ai_agent.services.agui import ChatRun
+from ai_agent.services.agui import ChatRun, normalize_duration_ms
 from ai_agent.services.agui_history import AguiSessionHistory
 from ai_agent.services.alert_questions import record_recent_question, short_question_template
-from ai_agent.services.card_followup import resolve_followup, split_followup_input
+from ai_agent.services.card_followup import (
+    extract_explicit_trace_id,
+    is_trace_drilldown_question,
+    resolve_followup,
+    resolve_recent_trace_targets,
+    split_followup_input,
+)
 from ai_agent.services.generative_ui import hydrate_history_records
 
 
@@ -67,8 +74,23 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
     for record in records:
         if record.get("role") not in roles:
             continue
-        builtin = (record.get("property") or {}).get("builtin_property") or {}
-        result.append({**builtin, **record})
+        item = deepcopy(record)
+        builtin = (item.get("property") or {}).get("builtin_property") or {}
+        merged = {**builtin, **item} if isinstance(builtin, dict) else item
+        for container in (builtin if isinstance(builtin, dict) else None, merged):
+            if not isinstance(container, dict):
+                continue
+            if "duration" in container:
+                container["duration"] = normalize_duration_ms(container["duration"])
+            additional = container.get("additional_kwargs")
+            if isinstance(additional, dict) and "duration" in additional:
+                additional["duration"] = normalize_duration_ms(additional["duration"])
+            tool_calls = container.get("tool_calls")
+            if isinstance(tool_calls, list):
+                for tc in tool_calls:
+                    if isinstance(tc, dict) and "duration" in tc:
+                        tc["duration"] = normalize_duration_ms(tc["duration"])
+        result.append(merged)
     return hydrate_history_records(
         result,
         session_code=str(session_code or ""),
@@ -85,12 +107,13 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
     except NotFound as error:
         raise ValueError("会话不可用") from error
     # 遍历到最后一页确认当前轮次。只为短问保留相邻问答，另记近期短问题，避免长期会话累积大段工具结果。
-    user = last = previous = None
+    user = last = previous = prev_assistant = None
     recent_questions = deque(maxlen=32)
     for record in interface.iter_chat_session_contents(session_code, username=username):
         record_recent_question(recent_questions, record)
         if record.get("role") == "user":
             previous = None
+            prev_assistant = last if last and last.get("role") in ("assistant", "ai") else None
             if (
                 user
                 and last
@@ -127,4 +150,43 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
         history.followup_context = resolve_followup(
             ref, session_code=session_code, username=username, bk_biz_id=bk_biz_id
         )
+    elif last is user and is_trace_drilldown_question(history.user_input):
+        history.trace_drilldown = True
+        explicit_tid = extract_explicit_trace_id(history.user_input)
+        targets_ctx = resolve_recent_trace_targets(
+            prev_assistant,
+            session_code=session_code,
+            username=username,
+            bk_biz_id=bk_biz_id,
+            trace_id=explicit_tid,
+        )
+        if explicit_tid:
+            if isinstance(targets_ctx, dict) and targets_ctx.get("mode") in {"unique", "multiple", "permission_denied"}:
+                history.trace_drilldown_context = targets_ctx
+                if targets_ctx["mode"] == "unique":
+                    target = targets_ctx["target"]
+                    context = {"app_name": target["app_name"], "trace_id": explicit_tid}
+                    if target.get("span_id"):
+                        context["span_id"] = target["span_id"]
+                    if targets_ctx.get("alert_id"):
+                        context["alert_id"] = targets_ctx["alert_id"]
+                    if targets_ctx.get("alert_window"):
+                        context["alert_window"] = targets_ctx["alert_window"]
+                    history.followup_context = context
+                else:
+                    history.followup_context = {"trace_id": explicit_tid}
+            else:
+                history.followup_context = {"trace_id": explicit_tid}
+        elif targets_ctx is not None:
+            history.trace_drilldown_context = targets_ctx
+            if targets_ctx.get("mode") == "unique":
+                target = targets_ctx["target"]
+                context = {"app_name": target["app_name"], "trace_id": target["trace_id"]}
+                if target.get("span_id"):
+                    context["span_id"] = target["span_id"]
+                if targets_ctx.get("alert_id"):
+                    context["alert_id"] = targets_ctx["alert_id"]
+                if targets_ctx.get("alert_window"):
+                    context["alert_window"] = targets_ctx["alert_window"]
+                history.followup_context = context
     return history, ChatRun(session_code, username)
