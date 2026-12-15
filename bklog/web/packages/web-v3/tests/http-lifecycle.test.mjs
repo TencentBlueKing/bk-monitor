@@ -1,6 +1,28 @@
-/* Copyright (C) 2021 THL A29 Limited, a Tencent company, MIT License. */
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setImmediate } from 'node:timers/promises';
+import axios from 'axios';
+import { createMemoryHistory, createRouter } from 'vue-router';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 const { default: CachedPromise } = loadTypeScript(new URL('../src/platform/http/cached-promise.ts', import.meta.url));
 const { default: RequestQueue } = loadTypeScript(new URL('../src/platform/http/request-queue.ts', import.meta.url));
@@ -40,4 +62,159 @@ test('queue preserves duplicate entries, filter removal and selective route canc
   queue.set(duplicate);
   queue.delete('a');
   assert.deepEqual(queue.get(), []);
+});
+
+// Exercise the actual service resolver and Axios interceptors without a network request.
+function createClient(t) {
+  const previous = globalThis.window;
+  globalThis.window = { location: { hash: '' } };
+  const errors = [];
+  t.after(() => {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+    assert.deepEqual(errors, []);
+  });
+  const { default: http, axiosInstance } = loadTypeScript(new URL('../src/platform/http/index.js', import.meta.url), {
+    '@/app/state/domains/application-store': { useApplicationStore: () => ({}) },
+    '@/shared/lib/message': { messageWarn: message => errors.push(message) },
+    '@/shared/lib/bus': {},
+    '@/shared/lib/collector-api-error': { showCaughtApiError: message => errors.push(message) },
+    '@/shared/lib/util': {},
+    '@/platform/i18n/i18n': { getLocale: () => 'en' },
+    '@/platform/http/service-registry.ts': {
+      a: { read: { url: '/a', method: 'GET' }, write: { url: '/b', method: 'post' } },
+    },
+    '@/platform/services/runtime/service-client': { installServiceTransport() {} },
+    '@/features/authorization/denied/tenant-mismatch': {},
+    '@blueking/login-modal': {},
+    '../../shared/lib/util': { random: () => 'a' },
+    './_httpRequest': loadTypeScript(new URL('../src/platform/http/_httpRequest.js', import.meta.url)),
+    './cached-promise': CachedPromise,
+    './request-queue': RequestQueue,
+  });
+  const calls = [];
+  axiosInstance.defaults.adapter = config =>
+    new Promise((resolve, reject) => {
+      config.signal.addEventListener('abort', () => reject(new axios.CanceledError()), { once: true });
+      config.cancelToken?.subscribe(reject);
+      calls.push({ config, finish: () => resolve({ config, status: 200, data: { code: 0 } }) });
+    });
+  return { http, calls };
+}
+
+test('same operation runs concurrently; finishing one leaves the other abortable on route change', async t => {
+  const { http, calls } = createClient(t);
+  const { default: makeRouter } = loadTypeScript(new URL('../src/app/router/index.js', import.meta.url), {
+    'vue-router': { createRouter, createWebHashHistory: createMemoryHistory },
+    '@/app/state/domains/application-store': {},
+    '@/app/state/modules/report-log': { reportRouteLog() {} },
+    '@/app/router/helper': {},
+    '@/app/shell/not-found': {},
+    '@/features/authorization/denied/index': {},
+    '@/platform/http/index': http,
+    '@/platform/observability/page-timing': {},
+    '@/platform/routing/source-router': {},
+    './dashboard': () => [],
+    './monitor': () => [],
+    './manage': () => [],
+    './retrieve': () => [{ path: '/a', name: 'a', component: {} }],
+  });
+  const router = makeRouter();
+  const first = http.request('a/read', {}, { cancelWhenRouteChange: true });
+  const second = http.request('a/read', {}, { cancelWhenRouteChange: true });
+  await router.push('/a');
+  await router.replace('/a?q=1');
+  const removeGuard = router.beforeResolve(() => false);
+  await router.push('/un-authorized');
+  removeGuard();
+  assert.equal(calls[1].config.signal.aborted, false);
+  assert.equal(calls.length, 2);
+  assert.equal(http.queue.get().length, 2);
+  calls[0].finish();
+  await first;
+  assert.equal(http.queue.get().length, 1);
+  await router.push('/un-authorized');
+  assert.equal(calls[1].config.signal.aborted, true);
+  await assert.rejects(second, axios.isCancel);
+  assert.deepEqual(http.queue.get(), []);
+});
+
+test('route change selects individual reads, preserving same-ID writes, shared cache and opt-outs', async t => {
+  const { http, calls } = createClient(t);
+  const config = { requestId: 'a', cancelWhenRouteChange: true };
+  const read = http.request('a/read', {}, config);
+  const kept = http.request('a/read', {}, { ...config, cancelWhenRouteChange: false });
+  const write = http.request('a/write', {}, config);
+  const override = http.request('a/read', { ext: { method: 'put' } }, config);
+  const shared = http.request('a/read', {}, { ...config, fromCache: true });
+  const appRead = http.request('a/read', {}, { requestId: 'a' });
+  assert.equal(http.request('a/read', {}, { ...config, fromCache: true }), shared);
+  await setImmediate();
+  assert.equal(http.queue.cancelOnRouteChange(), 1);
+  await assert.rejects(read, axios.isCancel);
+  assert.deepEqual(calls.map(call => call.config.signal.aborted), [true, false, false, false, false, false]);
+  calls.slice(1).forEach(call => call.finish());
+  await Promise.all([kept, write, override, shared, appRead]);
+  assert.equal(http.cache.get('a'), shared);
+  assert.deepEqual(http.queue.get(), []);
+});
+
+test('explicit replacement also supports POST queries; late cancellation leaves the replacement queued', async t => {
+  const { http, calls } = createClient(t);
+  const config = { requestId: 'a', cancelPrevious: true, cancelWhenRouteChange: false };
+  const old = http.request('a/write', {}, config);
+  await setImmediate();
+  const current = http.request('a/write', {}, config);
+  await assert.rejects(old, axios.isCancel);
+  assert.equal(http.queue.get('a').length, 1);
+  assert.equal(calls[1].config.signal.aborted, false);
+  await http.cancel('a');
+  await assert.rejects(current, axios.isCancel);
+  assert.equal(calls[1].config.signal.aborted, true);
+});
+
+test('caller cancellation and route abort are independent, and a failed cache owner cannot evict its successor', async t => {
+  const { http, calls } = createClient(t);
+  const source = axios.CancelToken.source();
+  const config = { requestId: 'a', fromCache: true };
+  const old = http.request('a/read', {}, { ...config, cancelToken: source.token });
+  const current = http.request('a/read', {}, { ...config, clearCache: true });
+  const other = axios.CancelToken.source();
+  const read = http.request('a/read', {}, { cancelToken: other.token, cancelWhenRouteChange: true });
+  await setImmediate();
+  source.cancel();
+  await assert.rejects(old, axios.isCancel);
+  assert.equal(http.cache.get('a'), current);
+  http.queue.cancelOnRouteChange();
+  await assert.rejects(read, axios.isCancel);
+  assert.equal(other.token.reason, undefined);
+  calls[1].finish();
+  await current;
+  assert.deepEqual(http.queue.get(), []);
+});
+
+test('cancelling before dispatch cleans up even if the caller ignores the request promise', async t => {
+  const { http, calls } = createClient(t);
+  void http.request('a/read', {}, { cancelWhenRouteChange: true });
+  http.queue.cancelOnRouteChange();
+  await setImmediate();
+  assert.deepEqual(calls, []);
+  assert.deepEqual(http.queue.get(), []);
+});
+
+test('a synchronous abort listener can start a fresh cached request with the same ID', async t => {
+  const { http, calls } = createClient(t);
+  const config = { requestId: 'a', fromCache: true };
+  const old = http.request('a/read', {}, config);
+  await setImmediate();
+  let current;
+  calls[0].config.signal.addEventListener('abort', () => {
+    current = http.request('a/read', {}, config);
+  });
+  await http.cancel('a');
+  await assert.rejects(old, axios.isCancel);
+  assert.equal(http.cache.get('a'), current);
+  assert.equal(http.queue.get('a').length, 1);
+  calls[1].finish();
+  await current;
 });

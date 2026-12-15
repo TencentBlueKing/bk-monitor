@@ -146,6 +146,7 @@ export default {
             '<script type="module" src="/main.ts"></script>',
             `<script type="module">
       const report = error => {
+        document.getElementById('bklog-manage-shell')?.dispatchEvent(new Event('bklog:release'));
         const panel = document.createElement('pre'); panel.setAttribute('role', 'alert');
         panel.style.cssText = 'white-space:pre-wrap;padding:20px;color:#b40000;background:#fff';
         panel.textContent = '源码升级启动错误\\n' + (error?.stack || error?.message || String(error));

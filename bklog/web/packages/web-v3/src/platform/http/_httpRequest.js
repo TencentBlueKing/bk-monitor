@@ -194,6 +194,10 @@ class HttpRequst {
       ext || {},
       config,
     );
+    // 只有这里能确定最终请求方法。组合服务中任一分支可能写入时，整组不随路由取消。
+    if (config.cancelWhenRouteChange && !/^(get|head)$/i.test(param.method)) {
+      config.cancelWhenRouteChange = false;
+    }
     if (window.__IS_MONITOR_COMPONENT__) {
       // 兼容监控逻辑
       this.__initParams(param);

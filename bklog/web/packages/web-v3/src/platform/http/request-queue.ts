@@ -31,6 +31,10 @@
 
 export interface QueuedRequest {
   requestId: string;
+  cancelWhenRouteChange?: boolean;
+  cancelPrevious?: boolean;
+  fromCache?: boolean;
+  cancelExcutor?: () => void;
 }
 
 export default class RequestQueue<Request extends QueuedRequest = QueuedRequest> {
@@ -60,60 +64,34 @@ export default class RequestQueue<Request extends QueuedRequest = QueuedRequest>
    */
   set(newRequest: Request) {
     this.queue.push(newRequest);
-    // if (!this.queue.some(request => request.requestId === newRequest.requestId)) {
-    //     this.queue.push(newRequest)
-    // }
   }
 
-  /**
-   * 根据 id 删除请求对象
-   *
-   * @param {string} id id
-   */
-  delete(id: string) {
-    // const target = this.queue.filter(request => request.requestId === id)[0]
-    // if (target) {
-    //     const index = this.queue.indexOf(target)
-    //     this.queue.splice(index, 1)
-    // }
-    this.queue = [...this.queue.filter(request => request.requestId !== id)];
+  // 请求结束时传实例；按 ID 批量移除仅用于显式操作。
+  delete(target: Request | string) {
+    this.queue = this.queue.filter(request =>
+      typeof target === 'string' ? request.requestId !== target : request !== target,
+    );
   }
 
-  /**
-   * cancel 请求队列中的请求
-   *
-   * @param {string|Array?} requestIds 要 cancel 的请求 id，如果不传，则 cancel 所有请求
-   * @param {string?} msg cancel 时的信息
-   *
-   * @return {Promise} promise 对象
-   */
-  cancel(requestIds?: string | string[]) {
-    let cancelQueue: Request[] = [];
-    if (typeof requestIds === 'undefined') {
-      cancelQueue = [...this.queue];
-    } else if (requestIds instanceof Array) {
-      requestIds.forEach(requestId => {
-        const cancelRequest = this.get(requestId);
-        if (cancelRequest) {
-          cancelQueue = [...cancelQueue, ...cancelRequest];
-        }
-      });
-    } else {
-      const cancelRequest = this.get(requestIds);
-      if (cancelRequest) {
-        cancelQueue = [...cancelQueue, ...cancelRequest];
-      }
-    }
+  private cancelWhere(matches: (request: Request) => boolean) {
+    // 先摘除本次快照，再触发 abort，避免同步回调新建的同 ID 请求被误删。
+    const selected = new Set(this.queue.filter(matches));
+    this.queue = this.queue.filter(request => !selected.has(request));
+    selected.forEach(request => request.cancelExcutor?.());
+    return Array.from(selected, request => request.requestId);
+  }
 
-    try {
-      cancelQueue.forEach(request => {
-        const { requestId } = request;
-        this.delete(requestId);
-        // request.cancelExcutor(`${msg}: ${requestId}`);
-      });
-      return Promise.resolve(requestIds || cancelQueue.map(request => request.requestId));
-    } catch (error) {
-      return Promise.reject(error);
-    }
+  cancelOnRouteChange() {
+    return this.cancelWhere(request => request.cancelWhenRouteChange === true && !request.fromCache).length;
+  }
+
+  cancelPrevious(id: string) {
+    this.cancelWhere(request => request.requestId === id && !!request.cancelPrevious && !request.fromCache);
+  }
+
+  async cancel(requestIds?: string | string[]) {
+    const ids = requestIds === undefined ? undefined : new Set([requestIds].flat());
+    const cancelled = this.cancelWhere(request => !ids || ids.has(request.requestId));
+    return requestIds ?? cancelled;
   }
 }

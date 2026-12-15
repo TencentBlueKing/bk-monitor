@@ -24,11 +24,16 @@
  * IN THE SOFTWARE.
  */
 
-import type { AsyncComponentLoader, Component } from 'vue';
+import { defineComponent, h, type AsyncComponentLoader, type Component } from 'vue';
 import type { RouteRecordRaw } from 'vue-router';
 
-import { createVersionedAsyncView, createManageAsyncView } from './async-view';
-import { CollectionCreateRouteSkeleton } from '@/shared/ui/loading/route-view-skeleton';
+import { createVersionedAsyncView, createManageAsyncView, timedManageLoader } from './async-view';
+import { t } from '@/shared/composables/use-locale';
+import {
+  CollectionCreateRouteSkeleton,
+  ManageContentSkeleton,
+  ManageLayoutSkeleton,
+} from '@/shared/ui/loading/route-view-skeleton';
 
 import { useManageVersion } from './use-manage-version';
 
@@ -121,6 +126,17 @@ const v2CleanTempCreate = () =>
 const v2CleanCreate = () => import(/* webpackChunkName: 'v2-sdk-track' */ '@/features/cleaning/current/create-clean');
 const GrokManage = () => import(/* webpackChunkName: 'grok-manage' */ '@/features/grok/current/index.tsx');
 
+const ManageLoadFailure = defineComponent({
+  name: 'ManageLoadFailure',
+  inheritAttrs: false,
+  setup() {
+    return () => h('div', { role: 'alert', class: 'manage-content' }, [
+      h('p', t('加载失败')),
+      h('button', { type: 'button', onClick: () => window.location.reload() }, t('重新加载')),
+    ]);
+  },
+});
+
 /**
  * 根据 log_manage_v2 特性开关动态选择渲染组件
  * 使用 useManageVersion 统一判定逻辑
@@ -128,11 +144,11 @@ const GrokManage = () => import(/* webpackChunkName: 'grok-manage' */ '@/feature
 const createVersionedComponent = (newComponent: AsyncComponentLoader, oldComponent: AsyncComponentLoader) =>
   createVersionedAsyncView(
     useManageVersion,
-    newComponent,
-    oldComponent,
+    timedManageLoader('content', newComponent),
+    timedManageLoader('content', oldComponent),
     newComponent === AccessSteps
-      ? { loadingComponent: CollectionCreateRouteSkeleton, delay: 0 }
-      : undefined,
+      ? { loadingComponent: CollectionCreateRouteSkeleton, errorComponent: ManageLoadFailure, delay: 0 }
+      : { loadingComponent: ManageContentSkeleton, errorComponent: ManageLoadFailure, delay: 0 },
   );
 
 /**
@@ -141,7 +157,11 @@ const createVersionedComponent = (newComponent: AsyncComponentLoader, oldCompone
  * - 旧版（isV2Enabled = false）→ showSubNav = true（显示二级导航）
  * - 新版（isV2Enabled = true）→ showSubNav = false（隐藏二级导航）
  */
-const ManageWrapper = createManageAsyncView(useManageVersion, Manage);
+const ManageWrapper = createManageAsyncView(useManageVersion, timedManageLoader('layout', Manage), {
+  loadingComponent: ManageLayoutSkeleton,
+  errorComponent: ManageLoadFailure,
+  delay: 0,
+});
 
 // 管理模块路由配置生成函数
 const getManageRoutes = (): RouteRecordRaw[] => [
@@ -952,4 +972,24 @@ const getManageRoutes = (): RouteRecordRaw[] => [
   },
 ];
 
-export default getManageRoutes;
+// Direct imports must remain Router loaders (in particular for beforeRouteEnter/Leave and cached views).
+// Versioned views and nested router outlets above are already component objects.
+function instrumentChildLoaders(routes: RouteRecordRaw[]) {
+  for (const route of routes) {
+    if (typeof route.component === 'function') {
+      const load = timedManageLoader('content', route.component as AsyncComponentLoader);
+      route.component = () => load().catch(error => {
+        // A rejected initial navigation never reaches the app's route-name watcher.
+        globalThis.document?.getElementById('bklog-manage-shell')?.dispatchEvent(new Event('bklog:release'));
+        throw error;
+      });
+    }
+    if (route.children) instrumentChildLoaders(route.children);
+  }
+}
+
+export default function manageRoutes() {
+  const routes = getManageRoutes();
+  instrumentChildLoaders(routes);
+  return routes;
+}

@@ -236,6 +236,7 @@ export default defineComponent({
 
     /** ResizeObserver 实例 */
     let resizeObserver: ResizeObserver | null = null;
+    let resizeTimer: number | undefined;
 
     /** 空状态区域比 taskListPanel 高出的像素差值 */
     const EMPTY_STATE_HEIGHT_OFFSET = 91;
@@ -284,6 +285,7 @@ export default defineComponent({
     let taskListRequest = 0;
 
     const fetchTaskList = (params: SearchParams, isLoadMore = false) => {
+      if (isComponentDestroyed.value) return;
       const request = ++taskListRequest;
       const requestedPage = isLoadMore ? page.value : 1;
       if (!isLoadMore) {
@@ -320,7 +322,7 @@ export default defineComponent({
         query.end_time = endTime;
       }
 
-      ServicesInstance.clientLog.getTaskList({ query })
+      ServicesInstance.clientLog.getTaskList({ query }, { cancelWhenRouteChange: true })
         .then((res: any) => {
           if (request !== taskListRequest || isComponentDestroyed.value) return;
           const list: LogItem[] = (res?.data?.list ?? []).map(withSelectionKey);
@@ -475,7 +477,7 @@ export default defineComponent({
         query.end_time = endTime;
       }
 
-      ServicesInstance.clientLog.getClientInfo({ query })
+      ServicesInstance.clientLog.getClientInfo({ query }, { cancelWhenRouteChange: true })
         .then((res: any) => {
           userReportStats.value = res?.data;
         })
@@ -658,12 +660,12 @@ export default defineComponent({
           },
         };
 
-        const response = await ServicesInstance.collect.getTaskIndexSetId(params);
+        const response = await ServicesInstance.collect.getTaskIndexSetId(params, { cancelWhenRouteChange: true });
         if (response.data && response.data.index_set_id) {
           indexSetId.value = String(response.data.index_set_id);
         }
       } catch (error) {
-        console.warn('获取索引集ID失败:', error);
+        if (!isComponentDestroyed.value) console.warn('获取索引集ID失败:', error);
       }
     };
 
@@ -760,12 +762,13 @@ export default defineComponent({
       }
 
       await getIndexSetId();
+      if (isComponentDestroyed.value) return;
       checkDownloadPermission();
 
       // 使用 ResizeObserver 监听 content-wrapper 高度变化
       if (contentWrapperRef.value) {
-        let resizeTimer: number | null = null;
         resizeObserver = new ResizeObserver(() => {
+          if (isComponentDestroyed.value) return;
           if (resizeTimer) clearTimeout(resizeTimer);
           resizeTimer = window.setTimeout(() => {
             if (!isEmptyState.value && hasSearched.value) {
@@ -785,6 +788,7 @@ export default defineComponent({
     onUnmounted(() => {
       isComponentDestroyed.value = true;
       stopPolling();
+      window.clearTimeout(resizeTimer);
       if (resizeObserver) {
         resizeObserver.disconnect();
         resizeObserver = null;
