@@ -120,7 +120,7 @@ def test_failed_initialization_does_not_mark_strategy_ready(monkeypatch):
     monkeypatch.setattr(processor_module, "Strategy", lambda _strategy_id: strategy)
     monkeypatch.setattr(processor_module, "refresh_service_lock", fake_service_lock)
     update_query_config = mock.Mock()
-    monkeypatch.setattr(processor_module, "update_strategy_query_config", update_query_config)
+    monkeypatch.setattr(TsDependPreparationProcess, "mark_ready", update_query_config)
 
     process = TsDependPreparationProcess()
     process.refresh_strategy_depend_data = mock.Mock(side_effect=RuntimeError("initialization failed"))

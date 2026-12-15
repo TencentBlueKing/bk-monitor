@@ -17,7 +17,6 @@ import os
 import shutil
 import tarfile
 import uuid
-import zipfile
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -32,6 +31,13 @@ from rest_framework.exceptions import ValidationError
 
 from bk_dataview.api import get_or_create_org
 from bkmonitor.models import ItemModel, QueryConfigModel, StrategyModel
+from bkmonitor.utils.archive import (
+    MAX_ARCHIVE_BYTES,
+    MAX_ARCHIVE_MEMBERS,
+    MAX_ARCHIVE_METADATA_BYTES,
+    ArchiveLimitError,
+    iter_archive_files,
+)
 from bkmonitor.utils.request import get_request, get_request_tenant_id
 from bkmonitor.utils.text import convert_filename
 from bkmonitor.utils.time_tools import now
@@ -265,8 +271,11 @@ class ExportPackageRequestSerializer(serializers.Serializer):
     json_list_data = serializers.ListField(required=False, allow_empty=True, label="需转为json的列表数据")
 
     def validate(self, attrs):
-        # 如果不是需要列表转csv/json，则必须传业务ID
-        if not (attrs.get("list_data") or attrs.get("json_list_data")) and not attrs.get("bk_biz_id"):
+        has_business_configs = any(
+            attrs.get(field) for field in ("collect_config_ids", "strategy_config_ids", "view_config_ids")
+        )
+        has_local_data = attrs.get("list_data") or attrs.get("json_list_data")
+        if (has_business_configs or not has_local_data) and not attrs.get("bk_biz_id"):
             raise ValidationError(_("业务ID不可为空"))
         return attrs
 
@@ -360,7 +369,7 @@ class ExportPackageResource(Resource):
         strategy_config_file = len(self.strategy_config_ids)
         view_config_file = len(self.view_config_ids)
 
-        strategy_config_list = StrategyModel.objects.filter(id__in=self.strategy_config_ids)
+        strategy_config_list = StrategyModel.objects.filter(bk_biz_id=self.bk_biz_id, id__in=self.strategy_config_ids)
         for strategy_config in strategy_config_list:
             item_instances = ItemModel.objects.filter(strategy_id=strategy_config.id)
             query_configs = QueryConfigModel.objects.filter(item_id__in=list({item.id for item in item_instances}))
@@ -479,7 +488,7 @@ class ExportPackageResource(Resource):
             issue_file_path = os.path.join(
                 self.package_path,
                 "issue_directory",
-                f"{convert_filename(data['name'])}_{data['id']}.json",
+                convert_filename(f"{data['name']}_{data['id']}.json"),
             )
             with open(issue_file_path, "w", encoding="utf-8") as fs:
                 fs.write(json.dumps(data, indent=2))
@@ -914,26 +923,24 @@ class UploadPackageResource(Resource):
         self.parse_strategy_config(strategy_configs)
         self.parse_view_config(view_configs)
 
-    def parse_package_without_decompress(self, file: FieldFile) -> None:
-        """
-        针对zip 和tar相关的压缩包进行处理
-        """
+    MAX_PACKAGE_BYTES = MAX_ARCHIVE_BYTES
+    MAX_PACKAGE_MEMBERS = MAX_ARCHIVE_MEMBERS
+    MAX_PACKAGE_METADATA_BYTES = MAX_ARCHIVE_METADATA_BYTES
 
-        # 解压到内存中，获取文件的路径已经对应的内容
-        file_list: dict[str, bytes] = {}
-        if file.name.endswith(".zip"):
-            with zipfile.ZipFile(file.file, "r") as package_file:
-                for file_info in package_file.infolist():
-                    with package_file.open(file_info) as f:
-                        file_list[file_info.filename] = f.read()
-        else:
-            with tarfile.open(fileobj=file.file) as package_file:
-                for member in package_file.getmembers():
-                    # 取代 tarfile.extractall 的 filter="data"
-                    if not member.isreg():
-                        continue
-                    with package_file.extractfile(member) as f:
-                        file_list[member.name] = f.read()
+    def parse_package_without_decompress(self, file: FieldFile) -> dict[str, bytes]:
+        """在包大小和条目数限制内，将配置文件解压到内存。"""
+        try:
+            file_list = dict(
+                iter_archive_files(
+                    file.file,
+                    is_zip=file.name.endswith(".zip"),
+                    max_bytes=self.MAX_PACKAGE_BYTES,
+                    max_members=self.MAX_PACKAGE_MEMBERS,
+                    max_metadata_bytes=self.MAX_PACKAGE_METADATA_BYTES,
+                )
+            )
+        except ArchiveLimitError as error:
+            raise UploadPackageError({"msg": str(error)}) from error
 
         # 校验包目录结构
         if not any(
@@ -974,7 +981,7 @@ class UploadPackageResource(Resource):
         try:
             file_data = validated_request_data["file_data"]
             file_name = file_data.name
-            if file_data.size > 500 * 1024 * 1024:
+            if file_data.size > self.MAX_PACKAGE_BYTES:
                 raise UploadPackageError({"msg": _("插件包不能大于500M")})
 
             upload_file_ids = set(UploadedFileInfo.objects.values_list("id", flat=True))
@@ -984,7 +991,7 @@ class UploadPackageResource(Resource):
 
             if self.file_id not in upload_file_ids:
                 file = self.file_manager.file_obj.file_data
-                file_list: dict[str, str] = self.parse_package_without_decompress(file)
+                file_list = self.parse_package_without_decompress(file)
                 self.parse_package(file_list)
 
             config_list = list(map(self.handle_return_data, ImportParse.objects.filter(file_id=self.file_id)))

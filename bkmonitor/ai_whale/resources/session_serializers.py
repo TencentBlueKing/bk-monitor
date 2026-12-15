@@ -4,6 +4,8 @@ from copy import deepcopy
 
 from rest_framework import serializers
 
+from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY
+
 
 class SessionContentSerializer(serializers.Serializer):
     session_code = serializers.CharField(max_length=64)
@@ -11,7 +13,7 @@ class SessionContentSerializer(serializers.Serializer):
     input = serializers.CharField(required=False, allow_blank=True, trim_whitespace=False)
     content = serializers.JSONField(required=False, allow_null=True)
     status = serializers.ChoiceField(
-        choices=("pending", "streaming", "complete", "error", "loading", "fail"), required=False
+        choices=("pending", "streaming", "complete", "error", "loading", "fail", "success"), required=False
     )
     property = serializers.DictField(required=False)
     message_id = serializers.CharField(required=False, max_length=255)
@@ -26,6 +28,7 @@ class SessionContentSerializer(serializers.Serializer):
         if isinstance(prop, dict) and isinstance(prop.get("extra"), dict):
             # Strip server-reserved Generative UI publication keys from client-authored writes.
             prop["extra"].pop("generative_ui_publications", None)
+            prop["extra"].pop(AGENT_TRACE_ID_KEY, None)
         builtin = prop.get("builtin_property") or {}
         if not isinstance(builtin, dict):
             raise serializers.ValidationError({"property": "builtin_property 必须是对象"})

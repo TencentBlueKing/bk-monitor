@@ -31,6 +31,7 @@ class AIWhaleGenerativeUIPublication(models.Model):
     content_digest = models.CharField(max_length=64, blank=True, default="")
     title = models.CharField(max_length=200, blank=True, default="")
     spec = models.JSONField(default=dict)
+    query_context = models.JSONField(default=dict)
     fallback_text = models.TextField(blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

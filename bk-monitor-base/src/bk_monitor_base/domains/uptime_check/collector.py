@@ -10,7 +10,10 @@ import posixpath
 import time
 from base64 import b64encode
 from collections import defaultdict
+from shlex import quote
+from textwrap import wrap
 from typing import Any, TypedDict, cast, final
+from uuid import uuid4
 
 from jinja2.sandbox import SandboxedEnvironment as JinjaEnvironment
 
@@ -323,11 +326,19 @@ class UptimeCheckCollector:
         context = {
             "divide_symbol": self.DIVIDE_SYMBOL,
             "test_config_file_path": test_config_file_path,
-            "test_config_yml": test_config_yml,
             "setup_path": final_setup_path,
             "download_path": download_path,
         }
-        # 使用 Jinja2 渲染脚本模板，与原实现保持一致，避免 Django Template 的 HTML 自动转义
+        if os_type == "windows":
+            config_bytes = ("\r\n".join(test_config_yml.splitlines()) + "\r\n").encode("utf-8")
+            context.update(
+                {
+                    "test_config_b64_lines": wrap(b64encode(config_bytes).decode("ascii"), width=76),
+                    "temporary_file_id": uuid4().hex,
+                }
+            )
+        else:
+            context["test_config_literal"] = quote(test_config_yml)
         return JinjaEnvironment().from_string(template_content).render(context)
 
     @staticmethod
@@ -337,9 +348,7 @@ class UptimeCheckCollector:
 echo "{{ divide_symbol }}"
 mkdir -p {{ download_path }}
 
-cat << 'EOF' > {{ test_config_file_path }}
-{{ test_config_yml }}
-EOF
+printf '%s\\n' {{ test_config_literal }} > {{ test_config_file_path }} || exit 1
 
 cd {{ setup_path }}
 ./bkmonitorbeat -T  -c {{ test_config_file_path }}
@@ -357,10 +366,19 @@ exit $code
 echo {{ divide_symbol }}
 if not exist {{ download_path }} md {{ download_path }}
 
+set "config_b64=%TEMP%\bkmonitorbeat_{{ temporary_file_id }}.b64"
 (
-{% for line in test_config_yml.splitlines() %}
-{% if line %}echo {{ line }}{% endif %}{% endfor %}
-) >{{ test_config_file_path }}
+echo -----BEGIN CERTIFICATE-----
+{% for line in test_config_b64_lines -%}
+echo {{ line }}
+{% endfor -%}
+echo -----END CERTIFICATE-----
+) > "%config_b64%" || exit /b 1
+
+"%SystemRoot%\System32\certutil.exe" -f -decode "%config_b64%" "{{ test_config_file_path }}" >nul
+set "config_status=%ERRORLEVEL%"
+del /q "%config_b64%"
+if not "%config_status%"=="0" exit /b %config_status%
 
 cd {{ setup_path }}
 

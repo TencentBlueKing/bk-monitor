@@ -154,3 +154,31 @@ class TestCollectorPluginDataId(TestCase):
         self.assertIsNone(handler.collector_plugin.bk_data_id)
         self.create_data_id.assert_not_called()
         self.deploy_post.assert_not_called()
+
+    def test_update_or_create_returns_data_id_for_create_and_update(self):
+        with patch("apps.log_databus.handlers.collector_plugin.base.user_operation_record") as record:
+            handler = BKBaseCollectorPluginHandler()
+            created = handler.update_or_create(self.params)
+            expected = {
+                "collector_plugin_id": handler.collector_plugin.pk,
+                "collector_plugin_name": "审计日志",
+                "bk_data_id": 1001,
+            }
+            self.assertEqual(created, expected)
+            updated = BKBaseCollectorPluginHandler(handler.collector_plugin.pk).update_or_create(self.params)
+            self.assertEqual(updated, expected)
+        self.assertEqual(record.delay.call_count, 2)
+
+    def test_update_or_create_returns_null_without_data_id(self):
+        with patch("apps.log_databus.handlers.collector_plugin.base.user_operation_record"):
+            handler = BKBaseCollectorPluginHandler()
+            result = handler.update_or_create(dict(self.params, is_create_public_data_id=False))
+        self.assertEqual(
+            result,
+            {
+                "collector_plugin_id": handler.collector_plugin.pk,
+                "collector_plugin_name": "审计日志",
+                "bk_data_id": None,
+            },
+        )
+        self.create_data_id.assert_not_called()

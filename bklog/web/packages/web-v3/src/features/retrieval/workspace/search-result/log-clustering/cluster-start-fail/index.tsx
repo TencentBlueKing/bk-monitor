@@ -23,7 +23,9 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { computed, defineComponent, PropType } from 'vue';
+import { Button as TButton } from 'tdesign-vue-next';
+import { computed, defineComponent, type PropType, ref } from 'vue';
+import { ServicesInstance } from '@/platform/services';
 import useLocale from '@/shared/composables/use-locale';
 import clusterImg1 from '@/shared/assets/images/clean-image1.png';
 import clusterImg2 from '@/shared/assets/images/clean-image2.png';
@@ -37,15 +39,41 @@ type StepStatus = keyof Omit<ClusteringConfigStatus, 'access_finished' | 'quix'>
 
 export default defineComponent({
   name: 'ClusterStartFail',
+  emits: ['status-change', 'statusChange'],
   props: {
     clusterStepData: {
       type: Object as PropType<ClusteringConfigStatus | null>,
       default: null,
     },
     statusError: String,
+    indexId: {
+      type: String,
+      required: true,
+    },
   },
-  setup(props, { expose }) {
+  setup(props, { expose, emit }) {
     const { t } = useLocale();
+    const retrying = ref(false);
+    const failedOperation = computed(() => {
+      const operation = props.clusterStepData?.quix?.operation;
+      return operation?.status === 'failed' ? operation : null;
+    });
+
+    const handleRetry = async () => {
+      const operationId = failedOperation.value?.operation_id;
+      if (retrying.value || !operationId || !props.indexId) return;
+      retrying.value = true;
+      try {
+        await ServicesInstance.retrieve.retryClusteringAccess({
+          params: { index_set_id: props.indexId, operation_id: operationId },
+        });
+      } catch (error) {
+        console.warn(error);
+      } finally {
+        retrying.value = false;
+        emit('status-change');
+      }
+    };
 
     const stepInfoList = [
       {
@@ -195,6 +223,13 @@ export default defineComponent({
               </div>
             ))}
           </div>
+          {failedOperation.value?.operation_id && (
+            <div class='access-retry'>
+              <TButton theme='primary' loading={retrying.value} onClick={handleRetry}>
+                {t('重试')}
+              </TButton>
+            </div>
+          )}
         </div>
       </div>
     );

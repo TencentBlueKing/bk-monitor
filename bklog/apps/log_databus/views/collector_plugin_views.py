@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from rest_framework.response import Response
 
@@ -12,13 +13,17 @@ from apps.iam.handlers.drf import (
 )
 from apps.log_databus.exceptions import (
     CollectorConfigNotExistException,
+    CollectorPluginNotExistException,
     CollectorPluginNotImplemented,
 )
 from apps.log_databus.handlers.collector_plugin import CollectorPluginHandler
 from apps.log_databus.handlers.collector_plugin.base import get_collector_plugin_handler
 from apps.log_databus.models import CollectorConfig, CollectorPlugin
+from apps.log_databus.permission import SuperuserWritePermission
 from apps.log_databus.serializers import (
     CollectorPluginCreateSerializer,
+    CollectorPluginNamespaceListSerializer,
+    CollectorPluginNamespaceSerializer,
     CollectorPluginSerializer,
     CollectorPluginUpdateSerializer,
     CreateColelctorConfigEtlSerializer,
@@ -104,6 +109,11 @@ class CollectorPluginViewSet(ModelViewSet):
             if auth_info["bk_app_code"] in settings.ESQUERY_WHITE_LIST:
                 return []
 
+        if self.action == "authorized_namespaces":
+            # 写操作不校验目标项目对当前用户的可见性，仅开放给白名单应用和超级管理员
+            if self.request.method == "POST":
+                return [SuperuserWritePermission()]
+            return [RequireBizActionPermission([ActionEnum.CREATE_COLLECTION])]
         if self.action == "create":
             return [RequireBizActionPermission([ActionEnum.CREATE_COLLECTION])]
         if self.action in ["update_instance", "instance_etl"]:
@@ -250,13 +260,15 @@ class CollectorPluginViewSet(ModelViewSet):
             "storage_shards_nums": 1,
             "storage_shards_size": 10,
         }
+        @apiSuccess {Int} bk_data_id 插件 Data ID，插件没有 Data ID 时为 null
         @apiSuccessExample {json} 成功返回:
         {
             "message": "",
             "code": 0,
             "data": {
                 "collector_plugin_id": 1,
-                "collector_plugin_name": "采集插件"
+                "collector_plugin_name": "采集插件",
+                "bk_data_id": 1001
             },
             "result": true
         }
@@ -329,13 +341,15 @@ class CollectorPluginViewSet(ModelViewSet):
             "storage_shards_nums": 1,
             "storage_shards_size": 10,
         }
+        @apiSuccess {Int} bk_data_id 插件 Data ID，插件没有 Data ID 时为 null
         @apiSuccessExample {json} 成功返回:
         {
             "message": "",
             "code": 0,
             "data": {
                 "collector_plugin_id": 1,
-                "collector_plugin_name": "采集插件"
+                "collector_plugin_name": "采集插件",
+                "bk_data_id": 1001
             },
             "result": true
         }
@@ -451,6 +465,67 @@ class CollectorPluginViewSet(ModelViewSet):
             collector_plugin.etl_processor, collector_plugin.collector_plugin_id
         )
         return Response(collector_plugin_handler.create_instance(data))
+
+    @detail_route(methods=["GET", "POST"], url_path="authorized_namespaces")
+    def authorized_namespaces(self, request, *args, **kwargs):
+        """
+        @api {get} /databus/collector_plugins/$collector_plugin_id/authorized_namespaces/ 查询采集插件 Data ID 已授权的项目
+        @apiName list_collector_plugin_authorized_namespaces
+        @apiDescription 查询采集插件 Data ID 已登记的项目，没有登记时返回空数组
+        @apiGroup 12_CollectorPlugin
+        @apiParam {Int} bk_biz_id 插件所属业务
+        @apiSuccessExample {json} 成功返回:
+        {
+            "message": "",
+            "code": 0,
+            "data": {
+                "collector_plugin_id": 1,
+                "bk_data_id": 1001,
+                "namespaces": [
+                    {
+                        "namespace": "example_project",
+                        "data_id_name": "bkm_did_1001_abcdefghijkl",
+                        "status": "ok"
+                    }
+                ]
+            },
+            "result": true
+        }
+        @api {post} /databus/collector_plugins/$collector_plugin_id/authorized_namespaces/ 授权采集插件 Data ID 到指定项目
+        @apiName authorize_collector_plugin_namespace
+        @apiDescription 把采集插件的公共 Data ID 下发到指定项目，重复调用幂等
+        @apiGroup 12_CollectorPlugin
+        @apiParam {Int} bk_biz_id 插件所属业务
+        @apiParam {String} namespace 目标项目英文名，最长 64 个字符
+        @apiParamExample {json} 请求样例:
+        {
+            "bk_biz_id": 2,
+            "namespace": "example_project"
+        }
+        @apiSuccessExample {json} 成功返回:
+        {
+            "message": "",
+            "code": 0,
+            "data": {
+                "collector_plugin_id": 1,
+                "bk_data_id": 1001,
+                "namespace": "example_project",
+                "data_id_name": "bkm_did_1001_abcdefghijkl",
+                "is_authorized": true
+            },
+            "result": true
+        }
+        """
+        try:
+            collector_plugin: CollectorPlugin = self.get_object()
+        except Http404:
+            raise CollectorPluginNotExistException()
+        handler = CollectorPluginHandler(collector_plugin.collector_plugin_id)
+        if request.method == "POST":
+            params = self.params_valid(CollectorPluginNamespaceSerializer)
+            return Response(handler.authorize_namespace(params["bk_biz_id"], params["namespace"]))
+        params = self.params_valid(CollectorPluginNamespaceListSerializer)
+        return Response(handler.list_authorized_namespaces(params["bk_biz_id"]))
 
     @list_route(methods=["PUT"])
     def update_instance(self, request, *args, **kwargs):

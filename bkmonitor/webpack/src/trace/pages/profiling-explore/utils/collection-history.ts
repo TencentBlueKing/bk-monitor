@@ -25,7 +25,7 @@
  */
 import { formatUnitValue } from '../../rum-explore/utils';
 
-import type { CollectionMethod, CollectionPayload, CollectionType } from '../types/collection';
+import type { CollectionPayload, CollectionType } from '../types/collection';
 import type {
   CollectionExecution,
   CollectionExecutionColumn,
@@ -171,7 +171,7 @@ export function parseProcessSelection(values: string[]): ProcessFilters {
 }
 
 // 从链接恢复筛选时只保留后端支持的采集方式与采集类型
-const restorableCollectionMethods: CollectionMethod[] = ['perf', 'golang', 'java'];
+const restorableCollectionMethods: string[] = ['perf', 'golang', 'java'];
 const restorableCollectionTypes: CollectionType[] = ['go_cpu', 'go_heap', 'java_allocation', 'java_cpu', 'native_cpu'];
 
 export function restoreHistoryFilters(value?: Partial<CollectionHistoryFilters>): CollectionHistoryFilters {
@@ -184,9 +184,7 @@ export function restoreHistoryFilters(value?: Partial<CollectionHistoryFilters>)
   const rawStatus = value?.status;
   const statuses = [...strings(rawStatus), ...(typeof rawStatus === 'string' ? [rawStatus] : [])];
   return {
-    collection_method: strings(value?.collection_method).filter(method =>
-      restorableCollectionMethods.includes(method as CollectionMethod)
-    ),
+    collection_method: strings(value?.collection_method).filter(method => restorableCollectionMethods.includes(method)),
     collection_type: strings(value?.collection_type).filter(type =>
       restorableCollectionTypes.includes(type as CollectionType)
     ),

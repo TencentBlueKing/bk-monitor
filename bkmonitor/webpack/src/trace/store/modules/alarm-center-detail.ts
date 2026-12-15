@@ -32,7 +32,7 @@ import { defineStore } from 'pinia';
 
 import { handleTransformToTimestampMs } from '../../components/time-range/utils';
 import { AlarmType } from '../../pages/alarm-center/typings';
-import { createAutoTimeRange } from '../../plugins/charts/failure-chart/failure-alarm-chart';
+import { createAutoTimeRange } from '../../plugins/charts/failure-chart/auto-time-range';
 import { useAppStore } from './app';
 import { fetchActionDetail, fetchAlarmDetail } from '@/pages/alarm-center/services/alarm-detail';
 

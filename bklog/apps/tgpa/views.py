@@ -19,15 +19,19 @@ We undertake not to change the open source license (MIT license) applicable to t
 the project delivered to anyone in the future.
 """
 
-from django.http import StreamingHttpResponse
+from django.http import Http404, StreamingHttpResponse
+from django.shortcuts import get_object_or_404
 from django.utils.http import content_disposition_header
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
 from apps.api import TGPATaskApi
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject
 from apps.generic import APIViewSet
-from apps.iam import ActionEnum
-from apps.iam.handlers.drf import ViewBusinessPermission, BusinessActionPermission
+from apps.iam import ActionEnum, ResourceEnum
+from apps.iam.handlers.drf import ViewBusinessPermission, BusinessActionPermission, IAMPermission
+from apps.log_search.utils import get_search_request_scope
+from bkm_space.utils import space_uid_to_bk_biz_id
 from apps.tgpa.constants import FEATURE_TOGGLE_TGPA_TASK
 from apps.tgpa.handlers.base import TGPACollectorConfigHandler
 from apps.tgpa.handlers.report import TGPAReportHandler
@@ -259,6 +263,8 @@ class TGPATaskViewSet(APIViewSet):
         下载客户端日志文件（下载、解压、解密、重新打包后流式返回）
         """
         params = self.params_valid(DownloadFileSerializer)
+        if not TGPASearchHandler.has_download_file_in_business(params["bk_biz_id"], params["file_name"]):
+            raise Http404
         file_iterator, file_name, file_size = TGPATaskHandler.stream_download_file(
             bk_biz_id=params["bk_biz_id"],
             file_name=params["file_name"],
@@ -342,7 +348,14 @@ class TGPAReportViewSet(APIViewSet):
         获取文件处理状态
         """
         params = self.params_valid(GetFileStatusSerializer)
-        return Response(TGPAReportHandler.get_file_status(params["file_name_list"]))
+        bk_biz_id, space_uid = get_search_request_scope(request, params)
+        bk_biz_id = bk_biz_id or (space_uid_to_bk_biz_id(space_uid) if space_uid else None)
+        if not bk_biz_id:
+            raise PermissionDenied("A business is required for file status")
+        IAMPermission([ActionEnum.VIEW_BUSINESS], [ResourceEnum.BUSINESS.create_instance(bk_biz_id)]).has_permission(
+            request, self
+        )
+        return Response(TGPAReportHandler.get_file_status(bk_biz_id, params["file_name_list"]))
 
     @list_route(methods=["GET"], url_path="sync_record")
     def retrieve_sync_record(self, request, *args, **kwargs):
@@ -350,9 +363,12 @@ class TGPAReportViewSet(APIViewSet):
         获取同步记录信息
         """
         params = self.params_valid(RetrieveSyncRecordSerializer)
-        record_info = (
-            TGPAReportSyncRecord.objects.filter(id=params["record_id"])
-            .values("id", "status", "openid_list", "file_name_list")
-            .get()
+        record = get_object_or_404(
+            TGPAReportSyncRecord.objects.values("id", "bk_biz_id", "status", "openid_list", "file_name_list"),
+            pk=params["record_id"],
         )
-        return Response(record_info)
+        bk_biz_id = record.pop("bk_biz_id")
+        IAMPermission([ActionEnum.VIEW_BUSINESS], [ResourceEnum.BUSINESS.create_instance(bk_biz_id)]).has_permission(
+            request, self
+        )
+        return Response(record)

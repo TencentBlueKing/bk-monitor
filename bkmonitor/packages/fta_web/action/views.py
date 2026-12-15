@@ -147,7 +147,7 @@ class ActionPluginCurdViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.request.method in permissions.SAFE_METHODS:
             return [BusinessActionPermission([ActionEnum.VIEW_RULE])]
-        return [BusinessActionPermission([ActionEnum.MANAGE_RULE])]
+        return [IAMPermission([ActionEnum.MANAGE_GLOBAL_SETTING])]
 
     queryset = ActionPlugin.objects.all()
     serializer_class = serializers.ActionPluginSlz

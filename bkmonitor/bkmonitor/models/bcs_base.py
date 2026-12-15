@@ -278,6 +278,8 @@ class BCSBase(models.Model):
         database = using or router.db_for_write(cls)
         labels = BCSLabel.objects.using(database)
         relations = cls.labels.through.objects.using(database)
+        key_limit = BCSLabel._meta.get_field("key").max_length
+        value_limit = BCSLabel._meta.get_field("value").max_length
         expected = {}
         resource_labels = {}
         for item in items:
@@ -295,6 +297,11 @@ class BCSBase(models.Model):
             for key, value in api_labels.items():
                 if key in IGNORE_LABEL_KEYS:
                     continue
+                # MySQL 非严格模式可能截断超长字段，使落库内容与原文计算的 hash_id 不一致。
+                if len(key) > key_limit:
+                    raise ValueError(f"label key exceeds max_length={key_limit}")
+                if len(value) > value_limit:
+                    raise ValueError(f"label value exceeds max_length={value_limit}")
                 hash_id = cls.md5str(key + ":" + value)
                 if hash_id in expected and expected[hash_id] != (key, value):
                     raise ValueError("different label values share a hash")
@@ -303,7 +310,10 @@ class BCSBase(models.Model):
             resource_labels[(resource_id, cluster_id)] = hashes
 
         with transaction.atomic(using=database):
+            # 标签行跨集群共享且只增不改，不加锁读取，避免所有集群的同步事务在热门标签上排队。
             existing = {label.hash_id: label for label in labels.filter(hash_id__in=expected)}
+            if any((label.key, label.value) != expected[hash_id] for hash_id, label in existing.items()):
+                raise ValueError("label hash conflicts with different key/value")
             missing = [
                 BCSLabel(hash_id=hash_id, key=key, value=value)
                 for hash_id, (key, value) in expected.items()
@@ -317,7 +327,8 @@ class BCSBase(models.Model):
                 except IntegrityError:
                     # 锁定读可见并发事务刚提交的行，避免一致性快照把已存在标签再次判新。
                     competing = {
-                        label.hash_id: label for label in labels.select_for_update().filter(hash_id__in=expected)
+                        label.hash_id: label
+                        for label in labels.select_for_update().filter(hash_id__in=[item.hash_id for item in missing])
                     }
                     retry = []
                     for label in missing:
@@ -331,10 +342,6 @@ class BCSBase(models.Model):
                         raise
                     if retry:
                         labels.bulk_create(retry, batch_size=200)
-            persisted = {label.hash_id: label for label in labels.select_for_update().filter(hash_id__in=expected)}
-            for hash_id, key_value in expected.items():
-                if hash_id not in persisted or (persisted[hash_id].key, persisted[hash_id].value) != key_value:
-                    raise ValueError("failed to read back matching label")
 
             resource_ids = [key[0] for key in resource_labels]
             previous = list(
@@ -417,7 +424,7 @@ class BCSBase(models.Model):
             label_values = conditions.get(key, [])
             if not label_values:
                 continue
-            q = Q(labels__key=key) & Q(labels__value__in=label_values)
+            q = Q(labels__in=[cls.md5str(f"{key}:{value}") for value in label_values])
             q_list.append(q)
             label_count += 1
 

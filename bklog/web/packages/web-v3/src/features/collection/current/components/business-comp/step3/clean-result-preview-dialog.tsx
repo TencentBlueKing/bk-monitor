@@ -142,7 +142,7 @@ export default defineComponent({
       type: Object as () => CleanTemplate | null,
       default: null,
     },
-    /** 采集项 ID（用于 collect/getEtlPreview 接口） */
+    /** 采集项 ID，用于按当前链路预览模板 */
     collectorConfigId: {
       type: [Number, String],
       default: '',
@@ -257,6 +257,7 @@ export default defineComponent({
       const requestId = ++debugRequestId;
       const data = {
         data: logExampleText.value,
+        ...(props.collectorConfigId ? { collector_config_id: props.collectorConfigId } : {}),
       };
 
       isDebugLoading.value = true;

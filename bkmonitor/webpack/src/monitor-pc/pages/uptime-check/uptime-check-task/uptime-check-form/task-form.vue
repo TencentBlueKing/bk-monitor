@@ -479,6 +479,26 @@ import HttpTarget from './http-target';
 import TaskFormDone from './task-form-done';
 import TcpTarget from './tcp-target';
 
+function formatDeployError(entry) {
+  // 同步查询直接保存节点错误，异步任务则会先把它编码为 JSON 字符串。
+  let log = entry;
+  if (typeof entry === 'string' && /^[{"]/.test(entry.trimStart())) {
+    try {
+      log = JSON.parse(entry);
+    } catch {
+      return entry;
+    }
+  }
+  if (typeof log === 'string') return log;
+  if (!log || typeof log !== 'object') return null;
+
+  // 日志对象可能附带请求配置，只展示用于诊断的消息和错误码。
+  const { message, err, code } = log;
+  const details = [message, err].filter(value => typeof value === 'string' && value.trim());
+  const errorCode = typeof code === 'string' || typeof code === 'number' ? String(code).trim() : '';
+  return [errorCode && `[${errorCode}]`, ...new Set(details)].filter(Boolean).join(' ') || null;
+}
+
 export default {
   name: 'TaskForm',
   components: {
@@ -741,7 +761,7 @@ export default {
     /** 校验请求数据格式 */
     validateRequestContent(requestContent, hasReturn = false) {
       let isFailed = false;
-      if (!!requestContent && this.requestFormat === 'hex') {
+      if (requestContent && this.requestFormat === 'hex') {
         isFailed = Boolean(requestContent.length % 2) || !/^[a-fA-F0-9]+$/.test(requestContent.trim());
       } else {
         this.requiredOptions.requestContent = false;
@@ -882,13 +902,9 @@ export default {
       });
     },
     handleErrorMessage(res) {
-      let errorMsg = '';
-      if (res.error_log?.length) {
-        errorMsg = res.error_log.reduce((pre, item) => (pre += `${item}<br/>`), '');
-      } else {
-        errorMsg = res.message || '';
-      }
-      return errorMsg;
+      const logs = Array.isArray(res.error_log) ? res.error_log : [];
+      const text = logs.map(formatDeployError).filter(line => line !== null).join('\n');
+      return text.trim() ? text : res.message || '';
     },
     showErrorPage(msg) {
       this.pollingObj.show = false;

@@ -123,25 +123,6 @@ export const ftaUrl = (hash: string): string => {
 };
 
 /**
- * @description: 将job日志的a标签转换为可点击跳转
- * @param {string} str: job执行日志
- * @return {string} 转换后的字符串
- */
-export const transformJobUrl = (str: string): string => {
-  let newStr = '';
-  try {
-    newStr = str.replace(/<a.*?href="(.*?)".*?>(.*?)<\/a>/g, (...args) => {
-      const { 0: aStr, 1: url } = args;
-      const newUrl = /^http/.test(url) ? url : window.bk_job_url + url;
-      return aStr.replace(url, newUrl);
-    });
-  } catch (error) {
-    console.log(error);
-  }
-  return newStr || str;
-};
-
-/**
  * @description: 格式化时间显示
  * @param {number} time 毫秒 | 秒
  * @return {*}

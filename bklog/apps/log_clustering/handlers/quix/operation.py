@@ -326,6 +326,11 @@ class QuixClusteringOperationRunner:
 
     def _step_create_task(self) -> bool:
         if self.runtime.bkfara_task_id:
+            # 停用发生在 Sink 落库之前时，本地只剩任务号。任务仍是 STOPPED，直接新建会 409。
+            clustering = BkFaraApi.get_clustering({"task_id": self.runtime.bkfara_task_id})
+            if clustering.get("state") == "STOPPED":
+                self._step_restart()
+            self._pin_source_kafka_cluster()
             return True
 
         def create_payload():
@@ -355,6 +360,23 @@ class QuixClusteringOperationRunner:
         config["kafka_cluster_id"] = payload["kafka_cluster_id"]
         self._save_runtime(bkfara_task_id=result["task_id"], pending_config=config)
         return True
+
+    def _pin_source_kafka_cluster(self) -> None:
+        """沿用已有任务时补上源 Kafka 集群，metadata 绑定依赖这个字段。"""
+        pending = dict(self.runtime.pending_config or {})
+        cluster_id = pending.get("kafka_cluster_id")
+        if type(cluster_id) is int and cluster_id > 0:
+            return
+        source = TransferApi.get_data_id(
+            {"bk_data_id": self.runtime.bk_data_id, "no_request": True}, bk_tenant_id=self.runtime.bk_tenant_id
+        )
+        cluster_id = ((source.get("mq_config") or {}).get("cluster_config") or {}).get("cluster_id")
+        if type(cluster_id) is not int or cluster_id <= 0:
+            raise QuixClusteringConfigInvalidException(
+                f"Invalid Kafka cluster ID for DataID {self.runtime.bk_data_id}"
+            )
+        pending["kafka_cluster_id"] = cluster_id
+        self._save_runtime(pending_config=pending)
 
     def _step_read_binding(self) -> bool:
         if (

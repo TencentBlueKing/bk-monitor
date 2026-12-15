@@ -14,9 +14,10 @@ import importlib
 import json
 import ntpath
 import os
+import re
 import sys
 import warnings
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from bkcrypto import constants
 from bkcrypto.symmetric.options import AESSymmetricOptions, SM4SymmetricOptions
@@ -98,8 +99,10 @@ INSTALLED_APPS = (
 MIDDLEWARE += ()  # noqa
 
 # 跨域配置
-CORS_ALLOW_ALL_ORIGINS = True
+CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOWED_ORIGINS = []
+CORS_ALLOWED_ORIGIN_REGEXES = []
 
 # 默认数据库AUTO字段类型
 DEFAULT_AUTO_FIELD = "django.db.models.AutoField"
@@ -152,6 +155,33 @@ else:
     APP_ID = APP_CODE = get_env_or_raise("BK_MONITOR_APP_CODE", default="bk_bkmonitorv3")
     APP_TOKEN = SECRET_KEY = get_env_or_raise("BK_MONITOR_APP_SECRET", default="")
     BACKEND_APP_CODE = APP_CODE
+
+# Kernel RPC uses verified gateway application identities. Doris SQL writes need
+# a separate deployment-level grant in addition to the Admin application's grant.
+_default_internal_admin_app_codes = f"{APP_CODE},{BACKEND_APP_CODE},bk_monitor,bk_monitorv3,bk_bkmonitorv3,bkmonitorv3"
+KERNEL_RPC_ADMIN_APP_CODES = frozenset(
+    code.strip()
+    for code in os.getenv("BKAPP_KERNEL_RPC_ADMIN_APP_CODES", _default_internal_admin_app_codes).split(",")
+    if code.strip()
+)
+KERNEL_RPC_GSE_READ_APP_CODES = frozenset(
+    code.strip()
+    for code in os.getenv("BKAPP_KERNEL_RPC_GSE_READ_APP_CODES", "bk_log_search,log-search-4").split(",")
+    if code.strip()
+)
+KERNEL_RPC_DORIS_WRITE_APP_CODES = frozenset(
+    code.strip() for code in os.getenv("BKAPP_KERNEL_RPC_DORIS_WRITE_APP_CODES", "").split(",") if code.strip()
+)
+# Verified monitor identities share default management access;
+# deployments can still restrict or expand them via environment variables.
+BKM_CLI_ADMIN_APP_CODES = frozenset(
+    code.strip()
+    for code in os.getenv("BKAPP_BKM_CLI_ADMIN_APP_CODES", _default_internal_admin_app_codes).split(",")
+    if code.strip()
+)
+BKM_CLI_READ_APP_CODES = frozenset(
+    code.strip() for code in os.getenv("BKAPP_BKM_CLI_READ_APP_CODES", "bkm-cli").split(",") if code.strip()
+)
 
 # 项目配置
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -497,6 +527,8 @@ SKIP_PLUGIN_DEBUG = False
 # 统一查询模块配置
 UNIFY_QUERY_URL = f"http://{os.getenv('BK_MONITOR_UNIFY_QUERY_HOST')}:{os.getenv('BK_MONITOR_UNIFY_QUERY_PORT')}/"
 UNIFY_QUERY_ROUTING_RULES = []
+# 单次下推到 unify-query 的监控目标展开后最大实例数上限（默认 0 表示不限制，可按实测画像或应急需求通过全局配置热开）
+UNIFY_QUERY_MAX_TARGET_INSTANCES = 0
 # Named native-query endpoints scoped to this installation (for example, test).
 ADMIN_UNIFY_QUERY_TARGETS = {}
 
@@ -1404,6 +1436,63 @@ BK_CI_URL = os.getenv("BK_CI_URL") or os.getenv("BKAPP_BK_CI_URL", "")
 BKCI_APP_CODE = os.getenv("BKCI_APP_CODE")
 BKCI_APP_SECRET = os.getenv("BKCI_APP_SECRET")
 BK_MONITOR_HOST = os.getenv("BK_MONITOR_HOST", "{}/o/bk_monitorv3/".format(BK_PAAS_HOST.rstrip("/")))
+
+
+def build_cors_origin_settings(*candidate_sources: str) -> tuple[list[str], list[str]]:
+    """Build normalized exact origins and anchored wildcard regexes for django-cors-headers."""
+    origins: list[str] = []
+    origin_regexes: list[str] = []
+    seen_origins: set[str] = set()
+    seen_regexes: set[str] = set()
+
+    for source in candidate_sources:
+        if not source:
+            continue
+        for raw_item in str(source).split("|"):
+            candidate = raw_item.strip()
+            if not candidate:
+                continue
+            parsed = urlsplit(candidate)
+            scheme = parsed.scheme.lower()
+            netloc = parsed.netloc.strip()
+            if scheme not in ("http", "https") or not netloc:
+                continue
+            if "@" in netloc or parsed.username is not None or parsed.password is not None:
+                continue
+            try:
+                port = parsed.port
+            except ValueError:
+                continue
+
+            if "*" in netloc:
+                host = (parsed.hostname or "").lower()
+                if not host.startswith("*."):
+                    continue
+                suffix = host[2:]
+                if not suffix or "*" in suffix or "." not in suffix or suffix.startswith(".") or suffix.endswith("."):
+                    continue
+                port_part = f":{port}" if port is not None else ""
+                pattern = rf"^{re.escape(scheme)}://(?:[^/.]+\.)+{re.escape(suffix)}{port_part}$"
+                if pattern not in seen_regexes:
+                    seen_regexes.add(pattern)
+                    origin_regexes.append(pattern)
+                continue
+
+            origin = f"{scheme}://{netloc}"
+            if origin not in seen_origins:
+                seen_origins.add(origin)
+                origins.append(origin)
+
+    return origins, origin_regexes
+
+
+CORS_ALLOWED_ORIGINS, CORS_ALLOWED_ORIGIN_REGEXES = build_cors_origin_settings(
+    BK_PAAS_HOST,
+    BK_MONITOR_HOST,
+    BKLOGSEARCH_HOST,
+    os.environ.get("BKAPP_CSRF_TRUSTED_ORIGINS", ""),
+    os.environ.get("BKAPP_CORS_ALLOWED_ORIGINS", ""),
+)
 ACTION_DETAIL_URL = f"{BK_MONITOR_HOST}?bizId={{bk_biz_id}}#/event-center/action-detail/{{action_id}}"
 EVENT_CENTER_URL = urljoin(
     BK_MONITOR_HOST,
@@ -1684,15 +1773,21 @@ AI_AGENT_HERMES_LLM_REASONING_EFFORT = os.getenv("AI_AGENT_HERMES_LLM_REASONING_
 AI_AGENT_HERMES_LLM_TEMPERATURE = os.getenv("AI_AGENT_HERMES_LLM_TEMPERATURE", "")
 AI_AGENT_OTEL_ENABLED = os.getenv("AI_AGENT_OTEL_ENABLED", "false").lower() == "true"
 AI_AGENT_OTEL_CAPTURE_CONTENT = os.getenv("AI_AGENT_OTEL_CAPTURE_CONTENT", "false").lower() == "true"
+AI_WHALE_TRACE_URL = os.getenv("AI_WHALE_TRACE_URL", "")
+AI_WHALE_TRACE_APM_APP_NAME = os.getenv("AI_WHALE_TRACE_APM_APP_NAME", "")
+AI_WHALE_TRACE_APM_BIZ_ID = os.getenv("AI_WHALE_TRACE_APM_BIZ_ID", "")
 AI_AGENT_STREAM_HEARTBEAT_INTERVAL_SECONDS = float(os.getenv("AI_AGENT_STREAM_HEARTBEAT_INTERVAL_SECONDS", "10"))
 AI_AGENT_TOOL_TIMEOUT_SECONDS = float(os.getenv("AI_AGENT_TOOL_TIMEOUT_SECONDS", "30"))
 AI_AGENT_TOOL_RESULT_MODEL_LIMIT = int(os.getenv("AI_AGENT_TOOL_RESULT_MODEL_LIMIT", "24000"))
 AI_AGENT_USE_AIDEV_ROLE_PROMPT = os.getenv("AI_AGENT_USE_AIDEV_ROLE_PROMPT", "true").lower() == "true"
+AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED = (
+    os.getenv("AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", "true").lower() == "true"
+)
 AI_WHALE_GENERATIVE_UI_ENABLED = os.getenv("AI_WHALE_GENERATIVE_UI_ENABLED", "false").lower() == "true"
 AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = os.getenv("AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX", "alert")
 AI_WHALE_GENERATIVE_UI_TTL_SECONDS = int(os.getenv("AI_WHALE_GENERATIVE_UI_TTL_SECONDS", str(30 * 24 * 3600)))
 AI_WHALE_GENERATIVE_UI_REQUIRE_DB = os.getenv("AI_WHALE_GENERATIVE_UI_REQUIRE_DB", "false").lower() == "true"
-AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY = float(os.getenv("AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY", "0.04"))
+AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY = float(os.getenv("AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY", "0"))
 AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED = os.getenv("AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", "false").lower() == "true"
 AI_WHALE_ALERT_ANALYSIS_MOCK_SCENARIO = os.getenv("AI_WHALE_ALERT_ANALYSIS_MOCK_SCENARIO", "full")
 # OpenClaw 自愈分析 MCP 配置
@@ -1937,6 +2032,8 @@ METADATA_REQUEST_ES_TIMEOUT_SECONDS = 10
 
 # 是否开启计算平台RT元信息同步任务
 ENABLE_SYNC_BKBASE_META_TASK = False
+# BKBase 结果表列表与详情查询，未迁移环境沿用 v3
+ENABLE_BKBASE_RESULT_TABLE_V4 = False
 # 同步计算平台RT元信息时的黑名单业务ID列表(计算平台自身业务ID）
 SYNC_BKBASE_META_BLACK_BIZ_ID_LIST = []
 # 同步计算平台RT元信息时的单轮拉取业务ID个数
@@ -2191,6 +2288,8 @@ AIOPS_KPI_PREDICTION_LOG_STRATEGY_IDS = {
 BKFARA_AIOPS_SERVICE_USE_APIGW = bool(str(os.getenv("BKFARA_AIOPS_SERVICE_USE_APIGW", False)).lower() == "true")
 BKFARA_AIOPS_SERVICE_APIGW_HOST = os.getenv("BKFARA_AIOPS_SERVICE_APIGW_HOST", "")
 BKFARA_AIOPS_SERVICE_HOST_PREFIX = os.getenv("BKFARA_AIOPS_SERVICE_HOST_PREFIX", "")
+# 严格 KPI 的部署资源名（网关路径段 / 直连 Service 后缀），不改变算法模型名。
+BKFARA_AIOPS_STRICT_KPI_RESOURCE = os.getenv("BKFARA_AIOPS_STRICT_KPI_RESOURCE", "").strip() or "kpi-bkm"
 
 # 在同步bkbase集群信息时，是否进行更新
 SYNC_BKBASE_CLUSTER_INFO_UPDATE = os.getenv("SYNC_BKBASE_CLUSTER_INFO_UPDATE", "false").lower() == "true"

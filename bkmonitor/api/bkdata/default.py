@@ -16,6 +16,7 @@ import ijson
 from django.conf import settings
 from rest_framework import serializers
 
+from api.bkdata import result_table
 from bkmonitor.utils.cache import CacheType
 from bkmonitor.utils.request import get_request
 from bkmonitor.utils.user import (
@@ -89,7 +90,11 @@ class ListResultTableResource(BkDataAPIGWResource):
 
     action = "/v3/meta/result_tables/"
     method = "GET"
-    backend_cache_type = CacheType.METADATA
+
+    @property
+    def backend_cache_type(self):
+        # v4 在租户、namespace、页维度共享缓存，切换时不读取旧的业务缓存。
+        return None if settings.ENABLE_BKBASE_RESULT_TABLE_V4 else CacheType.METADATA
 
     class RequestSerializer(serializers.Serializer):
         related = serializers.ListField(required=False, default=["fields", "storages"], label="查询条件")
@@ -99,6 +104,19 @@ class ListResultTableResource(BkDataAPIGWResource):
         storages = serializers.ListField(required=False)
 
     def perform_request(self, params):
+        if settings.ENABLE_BKBASE_RESULT_TABLE_V4:
+            self._set_tenant_id(params)
+            biz_ids = params.get("bk_biz_id")
+            if isinstance(biz_ids, int):
+                biz_ids = [biz_ids]
+            return [
+                table
+                for page in iter_result_table_pages(
+                    self._get_tenant_id(), biz_ids, params.get("storages"), min(params["page_size"], 500)
+                )
+                for table in page
+            ]
+
         # 分页拉取，当前接口为返回 total_count 因此同步翻页拉取
         result_table_list = []
         page = 1
@@ -130,14 +148,8 @@ class ListResultTableResource(BkDataAPIGWResource):
         return result_table_list
 
 
-class BulkListResultTableResource(BkDataAPIGWResource):
-    """
-    按照业务ID批量拉取计算平台结果表元信息
-    """
-
-    action = "/v3/meta/result_tables/"
-    method = "GET"
-    backend_cache_type = CacheType.METADATA
+class BulkListResultTableResource(ListResultTableResource):
+    """按照业务ID批量拉取计算平台结果表元信息"""
 
     class RequestSerializer(serializers.Serializer):
         related = serializers.ListField(required=False, default=["fields", "storages"], label="查询条件")
@@ -145,37 +157,6 @@ class BulkListResultTableResource(BkDataAPIGWResource):
         generate_type = serializers.CharField(required=False, default="user")
         page_size = serializers.IntegerField(required=False, default=5000, max_value=5000)
         storages = serializers.ListField(required=False)
-
-    def perform_request(self, params):
-        # 分页拉取，当前接口为返回 total_count 因此同步翻页拉取
-        result_table_list = []
-        page = 1
-        while True:
-            params.update(
-                {
-                    "page": page,
-                }
-            )
-            data = super().perform_request(params)
-            data_length = len(data)
-
-            # 过滤存储类型
-            if params.get("storages"):
-                expect_storages = set(params["storages"])
-                tables = []
-                for table in data:
-                    storages = {key for key, info in table["storages"].items() if info["active"]}
-                    if not expect_storages & storages:
-                        continue
-                    tables.append(table)
-            else:
-                tables = data
-
-            result_table_list += tables
-            if data_length < params["page_size"]:
-                break
-            page += 1
-        return result_table_list
 
 
 class GetResultTableResource(BkDataAPIGWResource):
@@ -190,8 +171,27 @@ class GetResultTableResource(BkDataAPIGWResource):
         result_table_id = serializers.CharField(required=True, label="结果表名称")
         related = serializers.ListField(required=False, default=["fields", "storages"], label="查询条件")
 
-    def get_request_url(self, validated_request_data):
-        return super().get_request_url(validated_request_data).format(**validated_request_data)
+    def perform_request(self, params):
+        if not settings.ENABLE_BKBASE_RESULT_TABLE_V4:
+            return super().perform_request(params)
+
+        tenant = self._get_tenant_id()
+        rt_id = params["result_table_id"]
+        bkbase_tenant = tenant if settings.ENABLE_MULTI_TENANT_MODE else "default"
+        resource = _ResultTableDetail().request(
+            bk_tenant_id=tenant,
+            tenant=bkbase_tenant,
+            result_table_id=rt_id,
+        )
+        # BKBase 按 tenant 消歧时可能回退到其他租户的全局唯一同名表。
+        if not resource or resource["metadata"]["tenant"] != bkbase_tenant:
+            return {}
+        table = result_table.table_info(resource, rt_id)
+        if "fields" not in params["related"]:
+            table.pop("fields")
+        if "storages" in params["related"]:
+            table["storages"] = result_table.detail_storages(resource)
+        return table
 
 
 class GetDataLinkMetadataResource(BkDataAPIGWResource):
@@ -1276,6 +1276,76 @@ class ListDataLink(UseSaaSAuthInfoMixin, DataAccessAPIResource):
         bk_tenant_id = serializers.CharField(label="租户ID")
         namespace = serializers.CharField(required=False, label="命名空间", default="bkmonitor")
         kind = serializers.CharField(required=True, label="资源类型")
+
+
+class _ResultTableDetail(UseSaaSAuthInfoMixin, DataAccessAPIResource):
+    action = "/v4/result_tables/{result_table_id}/"
+    method = "GET"
+    use_tenant_admin = True
+
+    class RequestSerializer(CommonRequestSerializer):
+        result_table_id = serializers.CharField()
+        tenant = serializers.CharField()
+
+
+class _ResultTableNamespaces(UseSaaSAuthInfoMixin, DataAccessAPIResource):
+    action = "/v4/tenants/{tenant}/namespaces/"
+    method = "GET"
+    use_tenant_admin = True
+    backend_cache_type = CacheType.METADATA
+
+    class RequestSerializer(CommonRequestSerializer):
+        tenant = serializers.CharField()
+
+
+class _ResultTablePage(ListDataLink):
+    backend_cache_type = CacheType.METADATA
+
+    class RequestSerializer(ListDataLink.RequestSerializer):
+        page = serializers.IntegerField(min_value=1)
+        page_size = serializers.IntegerField(min_value=1)
+        storages = serializers.CharField()
+
+
+def iter_result_table_pages(bk_tenant_id, biz_ids, storages, page_size=500):
+    """每个 namespace 独立翻页，按原始页长度结束，避免提前截断或全量驻留。"""
+    tenant = bk_tenant_id if settings.ENABLE_MULTI_TENANT_MODE else "default"
+    namespaces = _ResultTableNamespaces().request(bk_tenant_id=bk_tenant_id, tenant=tenant)
+    businesses = {int(biz_id) for biz_id in biz_ids} if biz_ids is not None else None
+    expected = set(storages or [])
+    if "databus_tspider" in expected:
+        expected.remove("databus_tspider")
+        expected.add("tspider")
+    for ns in namespaces:
+        page = 1
+        while True:
+            # storages 仅补充指定类型的 Binding，获取全部支持类型以保留多存储选项。
+            resources = _ResultTablePage().request(
+                bk_tenant_id=bk_tenant_id,
+                namespace=ns["metadata"]["name"],
+                kind="resulttables",
+                page=page,
+                page_size=page_size,
+                storages=",".join(result_table.BINDING_TYPES.values()),
+            )
+            tables = []
+            for resource in resources:
+                if businesses is not None and resource["spec"]["bizId"] not in businesses:
+                    continue
+                labels = resource["metadata"]["labels"]
+                if labels.get("processing_type") == "queryset":
+                    continue
+                bindings = resource.get("storages") or {}
+                if expected and expected.isdisjoint(bindings):
+                    continue
+                table = result_table.table_info(resource)
+                table["storages"] = {kind: {"active": True} for kind in bindings}
+                tables.append(table)
+            if tables:
+                yield tables
+            if len(resources) < page_size:
+                break
+            page += 1
 
 
 class ListDatabusForRefresh(ListDataLink):

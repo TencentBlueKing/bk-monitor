@@ -130,7 +130,10 @@ export default defineComponent({
     );
     const clusterSwitch = computed(() =>
       quix.value
-        ? Boolean(quix.value.distance_threshold) && !disableOperation.value && quix.value.phase !== 'stopped'
+        ? Boolean(quix.value.distance_threshold) &&
+          !disableOperation.value &&
+          quix.value.phase !== 'stopped' &&
+          quix.value.phase !== 'reopening'
         : Boolean(clusteringConfig.value?.is_active),
     );
     // 无字段提取或者聚类开关没开时直接不显示聚类nav和table，来源如果是数据平台并且日志聚类开关有打开则进入text判断，有text则提示去开启日志聚类, 无则显示跳转计算平台
@@ -317,8 +320,9 @@ export default defineComponent({
             MessagePlugin.success(t('日志聚类已停用'));
           }
         }
+        // 重开沿用原模型，已有阈值不代表任务已经恢复运行。
         isShowClusterStep.value = state
-          ? state.phase === 'enabling' && !state.distance_threshold
+          ? (state.phase === 'enabling' && !state.distance_threshold) || state.phase === 'reopening'
           : !res.data.access_finished;
         if (
           !isShowClusterStep.value &&
@@ -357,9 +361,10 @@ export default defineComponent({
       // 按最后一次成功取得的接入进度继续；一次网络错误不能判定后台任务失败。
       const progress = clusterStepData.value;
       if (seq !== statusRequest || !isShowClusterStep.value || !progress) return;
+      const operation = progress.quix?.operation;
       const pending = progress.quix
-        ? progress.quix.operation?.operation_type === 'enable' &&
-          ['pending', 'running', 'awaiting_receipt'].includes(progress.quix.operation.status)
+        ? (operation?.operation_type === 'enable' || operation?.operation_type === 'reopen') &&
+          ['pending', 'running', 'awaiting_receipt'].includes(operation.status)
         : ![progress.flow_create, progress.flow_run, progress.data_check].some(step => step.status === 'FAILED');
       if (pending) statusTimer = setTimeout(clusterPolling, 10000);
     };
@@ -512,9 +517,11 @@ export default defineComponent({
                     );
                   }
                   return (
-                    <cluster-start-fail
-                      cluster-step-data={clusterStepData.value}
-                      status-error={statusError.value}
+                    <ClusterStartFail
+                      clusterStepData={clusterStepData.value}
+                      indexId={indexSetId.value}
+                      statusError={statusError.value}
+                      onStatusChange={handleClusterCreate}
                     />
                   );
                 }

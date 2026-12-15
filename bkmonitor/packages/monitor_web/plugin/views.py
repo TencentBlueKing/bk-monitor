@@ -16,14 +16,12 @@ from django.db import transaction
 from django.db.models import Count, Q
 from django.utils.translation import gettext_lazy as _
 from rest_framework import permissions, serializers, viewsets
-from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.serializers import Serializer
 
 from bkmonitor.iam import ActionEnum, Permission
 from bkmonitor.iam.drf import BusinessActionPermission, IAMPermission
-from bkmonitor.middlewares.authentication import NoCsrfSessionAuthentication
 from bkmonitor.utils.common_utils import safe_int
 from bkmonitor.utils.request import get_request_tenant_id
 from bkmonitor.utils.time_tools import utc2biz_str
@@ -97,14 +95,6 @@ class CollectorPluginViewSet(PermissionMixin, viewsets.ModelViewSet):
         根据租户ID过滤插件
         """
         return super().get_queryset().filter(bk_tenant_id=get_request_tenant_id())
-
-    def get_authenticators(self):
-        authenticators = super().get_authenticators()
-        authenticators = [
-            authenticator for authenticator in authenticators if not isinstance(authenticator, SessionAuthentication)
-        ]
-        authenticators.append(NoCsrfSessionAuthentication())
-        return authenticators
 
     def get_permissions(self):
         try:

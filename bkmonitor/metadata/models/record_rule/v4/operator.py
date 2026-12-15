@@ -452,7 +452,7 @@ class RecordRuleV4Operator:
             return result
 
         try:
-            new_data_label = self.prepare_output_resources()
+            output_created = self.prepare_output_resources()
         except Exception as err:  # pylint: disable=broad-except
             self.record_prepare_failure(
                 condition_type=CONDITION_RECONCILED,
@@ -474,7 +474,7 @@ class RecordRuleV4Operator:
             return result
 
         previous_resolved_id = current_spec.latest_resolved_id
-        resolved = self.resolver.resolve_current(new_data_label=new_data_label)
+        resolved = self.resolver.resolve_current(output_created=output_created)
         result.resolved = resolved
         if resolved is None:
             result.succeeded = False
@@ -516,7 +516,7 @@ class RecordRuleV4Operator:
         return result
 
     def prepare_output_resources(self) -> bool:
-        """准备输出资源并刷新路由，返回本次是否为该输出表发布了新的非空 data_label。"""
+        """准备输出资源并刷新路由，返回本次是否首次创建输出表。"""
 
         from metadata import models as metadata_models
 
@@ -532,7 +532,7 @@ class RecordRuleV4Operator:
         data_label_changed = previous_data_label != self.rule.data_label
         if output_created or data_label_changed:
             RecordRuleV4OutputResources.push_output_route(self.rule, previous_data_label=previous_data_label)
-            return bool(self.rule.data_label)
+            return output_created
         if metric_fields_created:
             RecordRuleV4OutputResources.push_table_id_detail(self.rule)
         return False

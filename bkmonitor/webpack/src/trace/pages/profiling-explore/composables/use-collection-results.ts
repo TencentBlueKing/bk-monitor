@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type Ref, onScopeDispose, shallowRef, watch } from 'vue';
+import { type Ref, computed, onScopeDispose, shallowRef, watch } from 'vue';
 
 import { Message } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
@@ -31,22 +31,51 @@ import { useI18n } from 'vue-i18n';
 import { saveCollectionTask } from '../services/collection';
 import { getCollectionExecution } from '../services/collection-history';
 import { getCollectionResults } from '../services/collection-results';
+import { resultStatusLabels } from '../utils/collection-history';
 import {
   buildHostCollectionPayload,
   executionResultRows,
   resultExecutionKey,
   resultRowKey,
 } from '../utils/collection-results';
+import { useCollectionTableColumns } from './use-collection-table-columns';
+import { usePagedList } from './use-paged-list';
 
 import type { SelectionRange } from '../types';
-import type { CollectionExecutionColumn, CollectionExecutionDetail } from '../types/collection-history';
+import type {
+  CollectionExecutionColumn,
+  CollectionExecutionDetail,
+  CollectionResultSelection,
+} from '../types/collection-history';
 import type { CollectionHostResult, CollectionResultsState } from '../types/collection-results';
 
 const PAGE_LIMIT = 20;
 
+// 表格追加的操作列 key
+export const collectionResultOperationField = 'row-operation';
+
+// 结果列表默认展示列，其余列可在列设置中开启；用户调整后走本地缓存
+const defaultResultFields = [
+  'ip',
+  'processes',
+  'collection_type',
+  'started_at',
+  'task',
+  'status',
+  collectionResultOperationField,
+];
+
+// 结果列表显示列与列宽的本地缓存 key；执行范围的列由后端下发，与默认列表分开存储
+const resultColumnsStorageKey = 'trace_profiling_collection_result_columns';
+const executionResultColumnsStorageKey = 'trace_profiling_collection_execution_result_columns';
+
+// 需要轮询刷新的过渡态：采集中、解析中；到终态后停止
+const pendingResultStatuses = ['running', 'parsing'];
+
 export function useCollectionResults({
   bizId,
   state,
+  selection,
   range,
   revision,
   readonly,
@@ -55,171 +84,165 @@ export function useCollectionResults({
 }: {
   bizId: Ref<number>;
   onCreated: () => void;
-  range: Ref<SelectionRange>;
+  range: Ref<null | SelectionRange>;
   readonly: Ref<boolean>;
   // 重新解析时间表达式；相对时间在每次查询时取最新边界
   resolveRange?: () => SelectionRange | undefined;
   revision: Ref<number>;
+  // 当前选中的结果行，执行范围回填与选中态都以此为准
+  selection: Ref<CollectionResultSelection | null>;
   state: Ref<CollectionResultsState>;
 }) {
   const { t } = useI18n();
-  const records = shallowRef<CollectionHostResult[]>([]);
   // 执行范围下后端下发的列定义；缺省时结果页沿用固定列
-  const hostColumns = shallowRef<CollectionExecutionColumn[] | null>(null);
+  const hostColumnDefinitions = shallowRef<CollectionExecutionColumn[] | null>(null);
   // 执行范围下的执行详情，结果页用其中的任务名与主机 IP 回填筛选条件
   const executionDetail = shallowRef<CollectionExecutionDetail | null>(null);
-  const loading = shallowRef(false);
-  // 当前筛选条件下的结果总数，由后端下发；未下发或执行范围内保持 null，不展示统计行
-  const total = shallowRef<null | number>(null);
-  const error = shallowRef('');
-  const hasMore = shallowRef(false);
   const pending = shallowRef<CollectionHostResult | null>(null);
   const busy = shallowRef(false);
   const actionError = shallowRef('');
-  let controller: AbortController;
-  let actionController: AbortController;
-  // 静默刷新独立于主动请求，不参与 loading，失败也不影响列表状态
-  let silentController: AbortController | null = null;
-  let offset = 0;
-  // 本次查询实际使用的绝对时间；翻页沿用首屏边界，避免相对时间跨页漂移
-  let pageRange: null | SelectionRange = null;
+  let actionController: AbortController | undefined;
 
-  // 时间表达式无效时回退到已提交的绝对范围，避免查询时抛错
-  function currentRange(): null | SelectionRange {
-    try {
-      return resolveRange?.() || range.value;
-    } catch {
-      return range.value;
-    }
-  }
-
-  function abortSilentRefresh() {
-    silentController?.abort();
-    silentController = null;
-  }
-
-  async function fetchPage() {
-    // 主动加载优先：取消进行中的静默刷新，避免两处同时改写列表
-    abortSilentRefresh();
-    const queryRange = pageRange;
-    if (loading.value || (!queryRange && !state.value.execution)) return;
-    const current = new AbortController();
-    controller = current;
-    loading.value = true;
-    error.value = '';
-    try {
+  const list = usePagedList<CollectionHostResult>({
+    pageSize: PAGE_LIMIT,
+    rowKey: resultRowKey,
+    range: () => range.value,
+    resolveRange,
+    // 执行范围的行由执行详情透传，不分页
+    singlePage: () => !!state.value.execution,
+    watchSources: [bizId, () => state.value.filters, () => state.value.execution, range, revision],
+    errorMessage: '采集结果加载失败，请重试',
+    hasPending: rows => rows.some(row => pendingResultStatuses.includes(row.status)),
+    // 提交重新采集期间不触发静默轮询
+    pollBlocked: () => busy.value,
+    onReset: () => {
+      hostColumnDefinitions.value = null;
+      executionDetail.value = null;
+    },
+    requestPage: async ({ range: queryRange, offset, signal }) => {
       const execution = state.value.execution;
-      const detail = execution ? await getCollectionExecution(bizId.value, execution, current.signal) : null;
-      if (current.signal.aborted) return;
+      const detail = execution ? await getCollectionExecution(bizId.value, execution, signal) : null;
+      if (signal.aborted) return { data: [] };
       executionDetail.value = detail;
-      hostColumns.value = detail?.host_columns?.length ? detail.host_columns : null;
-      const result = detail
-        ? null
-        : await getCollectionResults(
-            bizId.value,
-            queryRange as SelectionRange,
-            state.value.filters,
-            offset,
-            current.signal
-          );
-      if (current.signal.aborted) return;
-      const data = detail ? executionResultRows(detail) : result?.data || [];
-      if (result && typeof result.total === 'number') total.value = result.total;
-      const known = new Set(records.value.map(resultRowKey));
-      records.value = [
-        ...records.value,
-        ...data.filter(row => {
-          const key = resultRowKey(row);
-          if (known.has(key)) return false;
-          known.add(key);
-          return true;
-        }),
-      ];
-      offset += data.length;
-      hasMore.value = !execution && data.length === PAGE_LIMIT;
-    } catch (e) {
-      if (!current.signal.aborted) error.value = (e as Error)?.message || t('采集结果加载失败，请重试');
-    } finally {
-      if (!current.signal.aborted) loading.value = false;
-    }
-  }
-
-  function refresh() {
-    controller?.abort();
-    loading.value = false;
-    records.value = [];
-    hostColumns.value = null;
-    executionDetail.value = null;
-    total.value = null;
-    offset = 0;
-    hasMore.value = false;
-    error.value = '';
-    // 每次重新查询都刷新时间边界；翻页沿用这里定下的范围
-    pageRange = currentRange();
-    return fetchPage();
-  }
-
-  function loadMore() {
-    if (hasMore.value) return fetchPage();
-  }
-
-  /**
-   * 静默刷新：按已加载的分页范围重新请求并整体替换列表数据，
-   * 不改 loading、不重置滚动与分页状态；失败时保留现有列表且不覆盖 error
-   */
-  async function silentRefresh() {
-    if (loading.value || silentController) return;
+      hostColumnDefinitions.value = detail?.host_columns?.length ? detail.host_columns : null;
+      if (detail) return { data: executionResultRows(detail), hasMore: false };
+      const result = await getCollectionResults(
+        bizId.value,
+        queryRange as SelectionRange,
+        state.value.filters,
+        offset,
+        signal
+      );
+      return { data: result.data, total: result.total };
+    },
+  });
+  // 执行范围的条件在筛选器中回填展示：列表仍按执行详情查询，条件只在展示层叠加，
+  // 用户改动任一条件即由 patch 退出执行范围并按新条件查询
+  const displayFilters = computed(() => {
     const execution = state.value.execution;
-    if (!execution && !pageRange) return;
-    const current = new AbortController();
-    silentController = current;
-    try {
-      if (execution) {
-        // 执行范围的行由执行详情透传，重拉详情即可同步各主机的最新状态
-        const detail = await getCollectionExecution(bizId.value, execution, current.signal);
-        if (current.signal.aborted) return;
-        executionDetail.value = detail;
-        hostColumns.value = detail.host_columns?.length ? detail.host_columns : null;
-        records.value = executionResultRows(detail);
+    if (!execution) return state.value.filters;
+    const detail = executionDetail.value;
+    const ip =
+      selection.value?.scope === 'host'
+        ? detail?.hosts.find(host => host.bk_host_id === selection.value?.bk_host_id)?.ip
+        : '';
+    return {
+      ...state.value.filters,
+      task_id: execution.task_id ?? null,
+      task_name: execution.task_id ? '' : detail?.task_name || '',
+      ips: ip ? [ip] : state.value.filters.ips,
+    };
+  });
+  // 按任务 ID 筛选时用于任务下拉回显的任务名：执行详情返回后记住，退出执行范围仍按 ID 筛选就继续回显，清除任务 ID 后丢弃
+  const historyTaskName = shallowRef('');
+  watch(
+    () => [displayFilters.value.task_id, executionDetail.value?.task_name || ''] as const,
+    ([taskId, name], previous) => {
+      if (!taskId) {
+        historyTaskName.value = '';
         return;
       }
-      // 相对时间（如近 7 天）每轮刷新都重新解析，取最新窗口；绝对时间解析结果不变
-      const queryRange = currentRange();
-      if (!queryRange) return;
-      // 已加载行数决定需要重拉的页数，列表为空时按一页兜底
-      const pages = Math.max(1, Math.ceil(records.value.length / PAGE_LIMIT));
-      const results = await Promise.all(
-        Array.from({ length: pages }, (_, index) =>
-          getCollectionResults(bizId.value, queryRange, state.value.filters, index * PAGE_LIMIT, current.signal)
-        )
-      );
-      if (current.signal.aborted) return;
-      // 分页期间可能有新记录插入导致跨页重复，按结果键去重后替换
-      const known = new Set<string>();
-      records.value = results
-        .flatMap(result => result.data)
-        .filter(row => {
-          const key = resultRowKey(row);
-          if (known.has(key)) return false;
-          known.add(key);
-          return true;
-        });
-      // 总数与列表同源，取首个下发 total 的页；本轮所有页都未下发时按未知处理
-      total.value = results.find(result => typeof result.total === 'number')?.total ?? null;
-      // 列表被整体替换，翻页状态按本轮最后一页重算，否则窗口滑动新增的记录无法继续加载
-      const lastPage = results[results.length - 1];
-      const pageFull = !!lastPage && lastPage.data.length === PAGE_LIMIT;
-      hasMore.value = pageFull && (typeof total.value !== 'number' || records.value.length < total.value);
-      // 列表已是本轮时间窗的数据，翻页边界同步，避免后续加载更多拉取旧窗口
-      pageRange = queryRange;
-      // 列表行数可能因新记录插入而变化，翻页游标跟随实际加载条数
-      offset = records.value.length;
-    } catch {
-      /* 静默刷新失败保留现有列表，由下一轮轮询或用户主动刷新兜底 */
-    } finally {
-      if (silentController === current) silentController = null;
+      // 详情请求会先清空 executionDetail；任务 ID 已变时不能继续显示上一个任务名
+      if (previous && previous[0] !== taskId && !name) {
+        historyTaskName.value = '';
+        return;
+      }
+      if (name) historyTaskName.value = name;
     }
+  );
+  // 已生效筛选的摘要：采集类型与状态来自表格列筛选，其余条件来自面板
+  const filterSummary = computed(() => {
+    const conditions: string[] = [];
+    const append = (label: string, values: string[]) => {
+      if (values.length) conditions.push(t('{label}：{value}', { label, value: values.join(',') }));
+    };
+    const value = state.value.filters;
+    // 按任务 ID 筛选时优先展示执行详情回填的任务名，取不到才退化为 ID
+    const name = value.task_id ? historyTaskName.value || String(value.task_id) : value.task_name;
+    append('IP', value.ips);
+    append(t('任务'), name ? [name] : []);
+    // 进程名与 PID 共用面板里的「进程」入口，摘要也合并到一项
+    append(t('进程'), [...value.process_names, ...value.process_pids]);
+    append(t('采集类型'), value.collection_type);
+    append(
+      t('状态'),
+      value.status.map(status => t((resultStatusLabels as Record<string, string>)[status] || status))
+    );
+    return conditions.join('; ');
+  });
+  // 有筛选且已拿到结果总数时展示摘要行；无结果交给空态，避免占住表格首行
+  const showFilterSummary = computed(
+    () => !!filterSummary.value && list.total.value !== null && !!list.rows.value.length
+  );
+  const filtered = computed(() => {
+    const value = state.value.filters;
+    return !!(
+      value.ips.length ||
+      value.task_name ||
+      value.process_names.length ||
+      value.process_pids.length ||
+      value.collection_type.length ||
+      value.status.length
+    );
+  });
+  // 表格行附加稳定行 key，翻页追加时避免行组件错位
+  const tableRows = computed(() => list.rows.value.map(row => ({ ...row, resultKey: resultRowKey(row) })));
+  const selectedRow = computed(() =>
+    list.rows.value.find(
+      row =>
+        selection.value?.scope === 'host' &&
+        row.bk_host_id === selection.value.bk_host_id &&
+        row.scheduled_at === selection.value.scheduled_at &&
+        row.task.schedule_type === selection.value.schedule_type &&
+        row.task.task_id === selection.value.task_id
+    )
+  );
+
+  function reload() {
+    if (list.rows.value.length) return list.loadMore();
+    return list.refresh();
   }
+
+  // 执行范围下优先使用后端下发的列定义，缺省时沿用固定列
+  const hostColumns = computed(() => (state.value.execution ? hostColumnDefinitions.value : null));
+  // 当前模式的可用列 key：业务列 + 表格追加的操作列
+  const columnKeys = computed(() =>
+    hostColumns.value?.length
+      ? [...hostColumns.value.map(column => column.field), collectionResultOperationField]
+      : defaultResultFields
+  );
+  // 锁定列：目标 IP 是查看结果的入口，操作列承载行操作，列设置中置灰且始终显示
+  const lockedColumns = computed(() =>
+    ['ip', collectionResultOperationField].filter(field => columnKeys.value.includes(field))
+  );
+  // 显示列与列宽按列表模式分别缓存，执行范围未返回后端列前不写默认列
+  const { displayColumns, fieldsWidthConfig, changeColumns, changeColumnWidths } = useCollectionTableColumns({
+    storageKey: () => (state.value.execution ? executionResultColumnsStorageKey : resultColumnsStorageKey),
+    defaultColumns: () => (state.value.execution ? [] : defaultResultFields),
+    validColumnKeys: () => columnKeys.value,
+    lockedColumns: () => lockedColumns.value,
+    fallbackToAllColumns: true,
+  });
 
   function requestRerun(row: CollectionHostResult) {
     if (readonly.value || busy.value || row.status === 'running') return;
@@ -253,7 +276,6 @@ export function useCollectionResults({
     }
   }
 
-  watch([bizId, () => state.value.filters, () => state.value.execution, range, revision], refresh, { immediate: true });
   watch(
     bizId,
     () => {
@@ -264,25 +286,28 @@ export function useCollectionResults({
     },
     { flush: 'sync' }
   );
-  onScopeDispose(() => {
-    controller?.abort();
-    actionController?.abort();
-    abortSilentRefresh();
-  });
+  onScopeDispose(() => actionController?.abort());
+
   return {
-    records,
+    ...list,
     hostColumns,
     executionDetail,
-    loading,
-    total,
-    error,
-    hasMore,
     pending,
     busy,
     actionError,
-    refresh,
-    loadMore,
-    silentRefresh,
+    displayFilters,
+    historyTaskName,
+    filterSummary,
+    showFilterSummary,
+    filtered,
+    tableRows,
+    selectedRow,
+    displayColumns,
+    lockedColumns,
+    fieldsWidthConfig,
+    reload,
+    changeColumns,
+    changeColumnWidths,
     requestRerun,
     confirmRerun,
   };

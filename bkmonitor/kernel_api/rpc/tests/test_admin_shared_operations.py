@@ -44,19 +44,65 @@ def test_discovery_and_dispatch_share_source_contract(monkeypatch, operation, so
     assert result["warnings"] == []
 
 
-def test_admin_info_through_v4_post_route():
+@pytest.mark.parametrize(
+    ("verified", "app_code", "func_name", "allowed"),
+    [
+        (True, "demo-admin", "admin.environment.info", True),
+        (False, "demo-admin", "admin.environment.info", False),
+        (True, "bk_monitor", "admin.environment.info", True),
+        (False, "bk_monitor", "admin.environment.info", False),
+        (True, "demo-log", "admin.datasource.gse_route", True),
+        (True, "demo-log", "admin.environment.info", False),
+        (True, "demo-other", "admin.datasource.gse_route", False),
+    ],
+)
+def test_kernel_rpc_app_access_through_v4_post_route(verified, app_code, func_name, allowed, settings, monkeypatch):
     from core.drf_resource.routers import ResourceRouter
     from kernel_api.views.v4 import kernel_rpc
 
+    settings.REST_FRAMEWORK = {
+        **settings.REST_FRAMEWORK,
+        "EXCEPTION_HANDLER": "kernel_api.exceptions.api_exception_handler",
+    }
+    settings.KERNEL_RPC_ADMIN_APP_CODES = {*settings.KERNEL_RPC_ADMIN_APP_CODES, "demo-admin"}
+    settings.KERNEL_RPC_GSE_READ_APP_CODES = {"demo-log"}
+    monkeypatch.setattr(KernelRPCRegistry, "execute", lambda name, params: {"executed": name})
     router = ResourceRouter()
     router.register_module(kernel_rpc)
     url = "/api/v4/kernel_rpc/call/"
     match = resolve(url, urlconf=(path("api/v4/", include(router.urls)),))
-    request = APIRequestFactory().post(url, {"func_name": "admin.environment.info"}, format="json")
+    request = APIRequestFactory().post(url, {"func_name": func_name}, format="json")
+    request.jwt = SimpleNamespace(is_valid=True, app={"verified": verified, "app_code": app_code})
     response = match.func(request, **match.kwargs)
+    if not allowed:
+        assert response.data["result"] is False
+        assert response.data["code"] == 403
+        return
     assert response.status_code == 200
     assert response.data["protocol"] == "call"
-    assert response.data["result"]["data"] == call("info")
+    assert response.data["result"] == {"executed": func_name}
+
+
+def test_default_internal_rpc_and_cli_admin_whitelists():
+    from config import default as default_config
+
+    expected = {
+        default_config.APP_CODE,
+        default_config.BACKEND_APP_CODE,
+        "bk_monitor",
+        "bk_monitorv3",
+        "bk_bkmonitorv3",
+        "bkmonitorv3",
+    }
+    assert expected <= default_config.KERNEL_RPC_ADMIN_APP_CODES
+    assert expected <= default_config.BKM_CLI_ADMIN_APP_CODES
+    for excluded in ("bk_bklog", "bk_log_search", "log-search-4", "bkm-cli", "bklog-cli"):
+        assert excluded not in default_config.KERNEL_RPC_ADMIN_APP_CODES
+        assert excluded not in default_config.BKM_CLI_ADMIN_APP_CODES
+    assert "bkm-cli" in default_config.BKM_CLI_READ_APP_CODES
+    assert "bklog-cli" not in default_config.BKM_CLI_READ_APP_CODES
+    assert {"bk_log_search", "log-search-4"} <= default_config.KERNEL_RPC_GSE_READ_APP_CODES
+    assert default_config.KERNEL_RPC_DORIS_WRITE_APP_CODES == frozenset()
 
 
 def test_environment_and_catalogs_through_kernel():

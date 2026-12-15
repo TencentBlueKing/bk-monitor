@@ -61,7 +61,7 @@ export default defineComponent({
     const showDisableDialog = ref(false);
     const disableEntry = computed(() => {
       const phase = quix?.value?.phase;
-      if (phase === 'running' || phase === 'enabling') return 'enabled';
+      if (phase === 'running' || phase === 'enabling' || phase === 'reopening') return 'enabled';
       if (phase === 'updating') return 'disabled';
       return null;
     });

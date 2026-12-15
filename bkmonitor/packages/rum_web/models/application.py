@@ -9,17 +9,20 @@ specific language governing permissions and limitations under the License.
 """
 
 import json
+
 from django.conf import settings
 from django.db import models
-from django.db.transaction import atomic
+from django.db.transaction import atomic, on_commit
 from django.utils.functional import cached_property
 
 from bkm_space.api import SpaceApi
+from bkmonitor.iam import Permission, ResourceEnum
 from bkmonitor.middlewares.source import get_source_app_code
 from bkmonitor.utils.db import JsonField
 from bkmonitor.utils.model_manager import AbstractRecordModel
 from bkmonitor.utils.time_tools import get_datetime_range
 from bkmonitor.utils.request import get_request
+from bkmonitor.utils.user import get_global_user
 from common.log import logger
 from constants.common import DEFAULT_TENANT_ID
 from constants.rum import TelemetryDataType
@@ -48,6 +51,7 @@ class Application(AbstractRecordModel):
     app_name = models.CharField("应用名称", max_length=50)
     app_alias = models.CharField("应用别名", max_length=128)
     description = models.CharField("应用描述", max_length=255, default="")
+    owners = models.JSONField("负责人列表", default=list, blank=True)
     client_type = models.CharField("前端类型", max_length=32, default="web")
 
     metric_result_table_id = models.CharField("聚合指标结果表", max_length=128, default="")
@@ -79,7 +83,10 @@ class Application(AbstractRecordModel):
         app_alias,
         description,
         storage_options=None,
+        owners=None,
     ):
+        # 与审计字段使用同一用户来源，默认将创建者列为负责人。
+        owners = cls.normalize_owners([get_global_user(), *(owners or [])])
         create_params = {
             "bk_tenant_id": bk_tenant_id,
             "bk_biz_id": bk_biz_id,
@@ -96,6 +103,7 @@ class Application(AbstractRecordModel):
             app_name=app_name,
             app_alias=app_alias,
             description=description,
+            owners=owners,
         )
 
         # 初始化应用配置
@@ -103,7 +111,39 @@ class Application(AbstractRecordModel):
         application.set_init_apdex_config()
         application.set_init_qps_config()
 
+        recipients = cls.normalize_owners([application.create_user, *owners])
+        application.grant_owners_after_commit(recipients, operator=application.create_user)
         return Application.objects.get(application_id=application.application_id)
+
+    @staticmethod
+    def normalize_owners(owners):
+        names = (str(owner).strip() for owner in (owners or []) if owner)
+        return list(dict.fromkeys(name for name in names if name and name != "unknown"))
+
+    def grant_owners_after_commit(self, owners: list[str], *, operator: str | None):
+        if not owners or not operator or operator == "unknown":
+            return
+
+        def grant():
+            resource = ResourceEnum.RUM_APPLICATION.create_instance_by_info(
+                {"application_id": self.application_id, "bk_biz_id": self.bk_biz_id, "app_name": self.app_name}
+            )
+            biz_resource = ResourceEnum.BUSINESS.create_simple_instance(self.bk_biz_id)
+            permission = Permission(username=operator, bk_tenant_id=self.bk_tenant_id)
+            for owner in owners:
+                try:
+                    permission.grant_creator_action(resource, creator=owner)
+                except Exception:
+                    logger.exception(f"RUM app {self.application_id}: failed to grant permissions to owner {owner}")
+
+                # 和 APM 一致，所有新增负责人都需要所属业务的入口权限。
+                try:
+                    permission.grant_creator_action(biz_resource, creator=owner)
+                except Exception:
+                    logger.exception(f"RUM app {self.application_id}: failed to grant space access to owner {owner}")
+
+        # 授权失败不影响已提交的配置，回滚时不发放权限。
+        on_commit(grant, robust=True)
 
     @classmethod
     def get_application_by_app_id(cls, application_id):
@@ -145,7 +185,15 @@ class Application(AbstractRecordModel):
         self.span_result_table_id = rum_ds_info["result_table_id"]
         self.metric_result_table_id = metric_ds_info["result_table_id"]
         self.time_series_group_id = metric_ds_info["time_series_group_id"]
-        self.save()
+        self.save(
+            update_fields=[
+                "span_result_table_id",
+                "metric_result_table_id",
+                "time_series_group_id",
+                "update_user",
+                "update_time",
+            ]
+        )
 
     @cached_property
     def no_data_period(self):

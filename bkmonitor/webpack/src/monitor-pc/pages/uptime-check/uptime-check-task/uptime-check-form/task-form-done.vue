@@ -1,4 +1,3 @@
-<!-- eslint-disable vue/no-v-html -->
 <!--
 * Tencent is pleased to support the open source community by making
 * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
@@ -36,11 +35,10 @@
       <div class="done-top-title">
         {{ currentStatusText.title }}
       </div>
-      <!-- eslint-disable-next-line vue/no-v-html -->
       <div
         v-if="status === 'error' && errorMsg"
         class="done-top-content"
-        v-html="errorMsg"
+        v-text="errorMsg"
       />
       <div class="done-top-operate">
         <bk-button
@@ -265,7 +263,7 @@ export default {
     &-content {
       max-width: 500px;
       word-break: break-word;
-      white-space: normal;
+      white-space: pre-wrap;
 
       @include done-top-item(12px, 12px, #63656e);
     }

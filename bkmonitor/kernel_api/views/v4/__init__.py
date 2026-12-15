@@ -13,6 +13,7 @@ from .action_config import *  # noqa
 from .alert import *  # noqa
 from .apm import *  # noqa
 from .ascode import *  # noqa
+from .user_ascode import *  # noqa
 from .assign import *  # noqa
 from .bcs import *  # noqa
 from .bkm_cli import *  # noqa
