@@ -1,16 +1,11 @@
 import json
-from importlib import import_module
 from unittest.mock import Mock, patch
 
 import jwt
 import requests
 from cryptography.hazmat.primitives.asymmetric import rsa
-from django.apps import apps
-from django.db.migrations.state import ProjectState
-from django.dispatch import Signal
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
-from apps.log_measure.apps import repair_monitor_configs
 from apps.log_measure.constants import DATA_NAMES
 from apps.middleware.apigw import ApiGatewayJWTProvider, JWTTokenInvalid
 from bk_monitor.api.client import Client
@@ -67,7 +62,7 @@ class MonitorGatewayTest(SimpleTestCase):
                             self.assertEqual(url, f"https://legacy.example.test/{legacy}/")
                             self.assertNotIn("X-Bk-Tenant-Id", headers)
 
-    def test_gateway_read_timeout_aborts_repair_before_creating_data_source(self):
+    def test_gateway_read_timeout_prevents_data_source_creation(self):
         row = MonitorReportConfig(data_name="metric", bk_biz_id=1)
         with (
             patch.object(MonitorReportConfig.objects, "get", return_value=row),
@@ -140,66 +135,8 @@ class MonitorGatewayTest(SimpleTestCase):
 
 
 @override_settings(ESB_DISABLED=True)
-class ReportRepairTest(SimpleTestCase):
-    @override_settings(DEBUG=True)
-    @patch("apps.log_measure.apps.FeatureToggleObject.switch")
-    def test_flush_signal_without_migration_state_is_ignored(self, switch):
-        measure = apps.get_app_config("log_measure")
-        with patch("apps.log_measure.apps.post_migrate", new_callable=Signal) as signal:
-            measure.ready()
-            with patch("sys.argv", ["manage.py", "flush"]):
-                responses = signal.send(
-                    sender=measure, app_config=measure, using="default", interactive=False, verbosity=0
-                )
-            self.assertEqual(responses, [(repair_monitor_configs, None)])
-        switch.assert_not_called()
-
-    @patch("sys.argv", ["manage.py", "migrate", "bk_monitor", "0001"])
-    @patch("apps.log_measure.apps.FeatureToggleObject.switch", return_value=True)
-    def test_initial_schema_skips_repair_until_report_type_exists(self, switch):
-        initial = import_module("bk_monitor.migrations.0001_initial").Migration("0001_initial", "bk_monitor")
-        state = initial.mutate_state(ProjectState())
-        config = state.apps.get_model("bk_monitor", "MonitorReportConfig")
-        with patch.object(config.objects, "filter") as query:
-            repair_monitor_configs(None, "default", state.apps, plan=[(initial, False)])
-            query.assert_not_called()
-
-    @patch("sys.argv", ["manage.py", "migrate"])
-    @patch("apps.log_measure.apps.FeatureToggleObject.switch", return_value=True)
-    def test_rollback_skips_repair_even_with_current_schema(self, switch):
-        repair_monitor_configs(None, "default", apps, plan=[(Mock(), True)])
-        switch.assert_not_called()
-
-    @patch("sys.argv", ["manage.py", "migrate"])
-    @patch("apps.log_measure.apps.FeatureToggleObject.switch", return_value=True)
-    @patch("apps.log_measure.constants.BK_MONITOR_CLIENT", new_callable=Mock)
-    def test_only_incomplete_active_rows_are_repaired(self, client, switch):
-        rows = [
-            MonitorReportConfig(data_name=item["name"], data_id=1, table_id="table", access_token="fixture")
-            for item in DATA_NAMES
-        ]
-        with patch.object(MonitorReportConfig.objects, "filter", return_value=rows):
-            repair_monitor_configs(None, "default", apps)
-            client.custom_metric.assert_not_called()
-            rows[0].access_token = None
-            rows[1].data_id = None
-            rows[2].table_id = ""
-            rows[3].is_enable = False
-            rows[3].table_id = None
-            rows.pop()
-            repair_monitor_configs(None, "default", apps)
-            client.custom_metric.return_value.migrate.assert_called_once_with(
-                data_name_list=[*DATA_NAMES[:3], DATA_NAMES[-1]], sync_enabled=False
-            )
-            client.reset_mock()
-            repair_monitor_configs(None, "other", apps)
-            with override_settings(ESB_DISABLED=False):
-                repair_monitor_configs(None, "default", apps)
-            switch.return_value = False
-            repair_monitor_configs(None, "default", apps)
-            client.custom_metric.assert_not_called()
-
-    def test_repair_rejects_missing_credentials_before_creating_groups(self):
+class MonitorInitializationTest(SimpleTestCase):
+    def test_rejects_missing_credentials_before_creating_groups(self):
         client = Mock()
         client.get_data_id.return_value = {"data_id": 1, "token": ""}
         row = MonitorReportConfig(data_name="metric", bk_biz_id=1)
@@ -213,7 +150,7 @@ class ReportRepairTest(SimpleTestCase):
         client.create_time_series_group.assert_not_called()
         client.create_data_id.assert_not_called()
 
-    def test_repair_reuses_existing_table_and_propagates_errors(self):
+    def test_reuses_existing_table_and_propagates_errors(self):
         client = Mock()
         reporter = CustomReporter(client, 1, "app")
         row = MonitorReportConfig(data_name="metric", bk_biz_id=1)

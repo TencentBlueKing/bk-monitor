@@ -174,7 +174,7 @@ class CustomReporter:
             bk_monitor_config.save()
             logger.info(f"create report config successful data_name -> {data_name}")
 
-        # 只有全量初始化才可按列表启停数据源，局部补偿不能停用其他指标。
+        # 只有全量初始化才可按列表启停数据源，单独初始化事件时保留其他指标。
         if sync_enabled:
             self._enable_data_id([data_name_obj["name"] for data_name_obj in data_name_list])
             logger.info("enable data_id successful")
