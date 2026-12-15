@@ -1137,6 +1137,7 @@ export default class StrategyConfigDetailCommon extends tsc<object> {
                 </div>,
                 { marginTop: 0 },
                 [
+                  this.detailData.is_bcs_managed && <bk-tag key='bcs'>{this.$t('BCS内置')}</bk-tag>,
                   <bk-button
                     key='button'
                     style={{ width: '88px', margin: '0 8px 0 24px' }}

@@ -347,6 +347,9 @@ class StrategyConfig extends Mixins(UserConfigMixin, authorityMixinCreate(strate
   get idList() {
     return this.table.select.map(item => item.id);
   }
+  get hasBcsManagedSelection() {
+    return this.table.select.some(item => item.isBcsManaged);
+  }
   get isSameObjectType() {
     const list = this.table.select;
     return (
@@ -1794,7 +1797,7 @@ class StrategyConfig extends Mixins(UserConfigMixin, authorityMixinCreate(strate
     }
   }
   handlePreSwitchChange(v, type: 'enabled' | 'needPoll' | 'noDataEnabled') {
-    if (this.tableBusy) return Promise.resolve(false);
+    if (this.tableBusy || (v.isBcsManaged && type !== 'enabled')) return Promise.resolve(false);
     const enable = v[type];
     const params = {
       enabled: { is_enabled: !enable },
@@ -2158,15 +2161,21 @@ class StrategyConfig extends Mixins(UserConfigMixin, authorityMixinCreate(strate
   handleMouseMove(e) {
     handleMouseMove(e);
   }
+  // 混选内置策略时仍可启停、导出和分享，避免只修改部分选中项。
+  isBcsBatchRestricted(id: number) {
+    return this.hasBcsManagedSelection && ![6, 19, 22, 23].includes(id);
+  }
   // 批量操作下的选项是否不可点击
   isBatchItemDisabled(option: any) {
     return (
+      this.isBcsBatchRestricted(option.id) ||
       (option.id === 8 && (this.isFta || !this.isSameObjectType)) ||
       (option.id === 9 && this.isFta) ||
       (option.id === 21 && !this.hasEditDetection)
     );
   }
   batchItemDisabledTip(option: any) {
+    if (this.isBcsBatchRestricted(option.id)) return this.$t('内置策略不允许修改');
     const tipMap = {
       9: this.$t('无需修改告警模板'),
       8: this.isFta ? this.$t('无需设置监控目标') : this.$t('监控对象不一致'),
@@ -2267,6 +2276,9 @@ class StrategyConfig extends Mixins(UserConfigMixin, authorityMixinCreate(strate
       default: props => (
         <div class='col-name'>
           <div class='col-name-desc'>
+            {props.row.isBcsManaged && (
+              <bk-tag style={{ flexShrink: 0, marginRight: '4px' }}>{this.$t('BCS内置')}</bk-tag>
+            )}
             <span
               class='col-name-desc-text'
               v-bk-tooltips={{
@@ -2569,7 +2581,7 @@ class StrategyConfig extends Mixins(UserConfigMixin, authorityMixinCreate(strate
         <bk-switcher
           key={props.row.id}
           v-model={props.row[type]}
-          disabled={this.tableBusy}
+          disabled={this.tableBusy || (props.row.isBcsManaged && type !== 'enabled')}
           pre-check={() => this.handlePreSwitchChange(props.row, type)}
           size='small'
           theme='primary'

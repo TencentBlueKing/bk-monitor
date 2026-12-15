@@ -38,6 +38,7 @@ from bkmonitor.action.serializers import (
     DutyRuleDetailSlz,
 )
 from bkmonitor.action.utils import get_assign_rule_related_resource_dict
+from bkmonitor.as_code.bcs import BCS_APP
 from bkmonitor.as_code.parse import import_code_config
 from bkmonitor.as_code.recording_rule import export_recording_rules
 from bkmonitor.as_code.parse_yaml import (
@@ -72,7 +73,21 @@ from monitor_web.commons.report.resources import send_frontend_report_event
 logger = logging.getLogger("monitor_web")
 
 
-class ImportConfigResource(Resource):
+class _PlatformImportMixin:
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # 异步导入仅序列化 Resource 实例，worker 中无法重新获取 Web 请求。
+        request = get_request(peaceful=True)
+        self.can_manage_bcs_rules = getattr(request, "can_manage_bcs_rules", False) is True
+
+    def validate_request_data(self, request_data):
+        params = super().validate_request_data(request_data)
+        if params["app"] == BCS_APP and not self.can_manage_bcs_rules:
+            raise serializers.ValidationError(_("BCS 内置策略仅允许平台导入"))
+        return params
+
+
+class ImportConfigResource(_PlatformImportMixin, Resource):
     """
     导入Code配置
     """
@@ -838,7 +853,7 @@ class ExportAllConfigFileResource(ExportConfigFileResource):
         with_id = serializers.BooleanField(label="带上ID", default=False)
 
 
-class ImportConfigFileResource(Resource):
+class ImportConfigFileResource(_PlatformImportMixin, Resource):
     """
     导入配置（压缩包）
     """
@@ -906,7 +921,9 @@ class ImportConfigFileResource(Resource):
 
     @step(state="IMPORT", message=_lazy("配置导入中..."))
     def import_config(self, bk_biz_id: int, app: str, overwrite: bool, configs: dict, incremental: bool = False):
-        return ImportConfigResource().request(
+        importer = ImportConfigResource()
+        importer.can_manage_bcs_rules = self.can_manage_bcs_rules
+        return importer.request(
             bk_biz_id=bk_biz_id,
             app=app,
             overwrite=overwrite,
