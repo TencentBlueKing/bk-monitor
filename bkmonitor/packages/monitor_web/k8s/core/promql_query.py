@@ -13,6 +13,7 @@ import math
 import re
 from typing import Any
 
+import arrow
 from django.conf import settings
 from django.utils import timezone
 
@@ -135,18 +136,27 @@ def _extract_dimensions(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _normalize_timestamp_ms(raw_time: Any) -> int | None:
-    """统一时间戳单位。秒级（10 位）补成毫秒，已是毫秒的原样返回。
+    """统一时间戳单位并解析为毫秒整数。
 
-    unify-query 在个别异常序列上可能返回空值或非数值时间戳，
+    兼容秒/毫秒数值、数字字符串与 ISO 时间字符串（对齐旧链路 arrow.get 语义），
     解析失败时返回 None，由调用方跳过该点，避免单点畸形数据打崩整个 series 转换。
     """
+    if raw_time is None or isinstance(raw_time, bool):
+        return None
     try:
-        ts = int(raw_time)
+        ts = float(raw_time)
     except (TypeError, ValueError, OverflowError):
+        if not isinstance(raw_time, str):
+            return None
+        try:
+            ts = arrow.get(raw_time.strip()).timestamp
+        except (arrow.parser.ParserError, ValueError, TypeError, OverflowError):
+            return None
+    if not math.isfinite(ts):
         return None
     if 0 < ts < 10**11:
-        return ts * 1000
-    return ts
+        ts *= 1000
+    return int(ts)
 
 
 def format_unify_query_promql_series(raw_series: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -185,6 +195,9 @@ def format_unify_query_promql_series(raw_series: list[dict[str, Any]] | None) ->
             val = point[value_idx]
             if isinstance(val, float) and math.isnan(val):
                 val = None
+            elif isinstance(val, int | float) and not isinstance(val, bool):
+                # 对齐旧图表链路 data_format：数值按 POINT_PRECISION 取整
+                val = round(val, getattr(settings, "POINT_PRECISION", 6))
             datapoints.append([val, timestamp_ms])
 
         if skipped_point_count:
@@ -218,6 +231,7 @@ def query_k8s_promql_series(
     end_ts = int(end_time)
     step_seconds = max(int(step), 1)
     aligned_end_ts: int | None = None
+    # 窗口不足一个 step 时不对齐也不丢弃末点，避免对齐后的求值点落到请求窗口之外
     if not instant and end_ts - start_ts >= step_seconds:
         start_ts = time_interval_align(start_ts, step_seconds)
         end_ts = time_interval_align(end_ts, step_seconds)

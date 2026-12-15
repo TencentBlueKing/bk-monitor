@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import arrow
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -60,6 +61,7 @@ def builders():
         "re": re,
         "math": math,
         "logging": logging,
+        "arrow": arrow,
         "encode_basestring": encode_basestring,
         "K8sResourceNotFound": ValueError,
         "MultiWorkloadError": ValueError,
@@ -71,6 +73,7 @@ def builders():
         "settings": SimpleNamespace(
             K8S_LIST_QUERY_OPTIMIZE_ENABLED=True,
             K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST=[],
+            POINT_PRECISION=6,
         ),
         "PrometheusTimeSeriesDataSource": SimpleNamespace(filter_dict_to_promql_match=lambda _f: ""),
         "get_cookies_filter": lambda: {},

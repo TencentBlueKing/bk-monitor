@@ -244,9 +244,11 @@ class K8sResourceMeta:
         if self.method == "count":
             # count表示数量 不用时间聚合；仍记录步长以供固定窗口子查询（如 node_gpu_anomaly_count）显式指定步长
             step_seconds = step if step is not None else get_k8s_adaptive_step(start_time, end_time)
+            step_str = format_promql_duration(step_seconds)
             self.agg_interval = ""
-            self.agg_step = format_promql_duration(step_seconds)
-            self.rate_window = "1m"
+            self.agg_step = step_str
+            # rate/increase 窗口与求值步长对齐，避免长窗口只在网格点采样 1m 导致漏采
+            self.rate_window = step_str
             return
 
         if self.method == "sum":
@@ -255,8 +257,8 @@ class K8sResourceMeta:
             duration = format_promql_duration(step_seconds)
             self.agg_interval = duration
             self.agg_step = duration
-            # rate/increase 窗口保持 1m，仅放大子查询步长，避免速率口径随窗口漂移
-            self.rate_window = "1m"
+            # rate/increase 窗口与桶步长对齐：短窗 step=60s 仍为 1m，回退放大步长时覆盖整个桶
+            self.rate_window = duration
             return
 
         # 其余方法表示时间范围内的聚合 avg_over_time / max_over_time / min_over_time
@@ -266,7 +268,8 @@ class K8sResourceMeta:
         step_str = format_promql_duration(step_seconds)
         self.agg_interval = hms_string(time_passed, upper=True)
         self.agg_step = step_str
-        self.rate_window = "1m"
+        # 内层 rate/increase 窗口与子查询步长对齐，避免只采样每个网格点前的 1m 窗口
+        self.rate_window = step_str
 
     def set_agg_method(self, method="sum"):
         self.method = method

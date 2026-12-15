@@ -806,54 +806,58 @@ class ResourceTrendResource(K8sOverviewResource):
         resource_meta: K8sResourceMeta = load_resource_meta(resource_type, bk_biz_id, bcs_cluster_id)
         agg_method = validated_request_data["method"]
         optimize_enabled = is_k8s_list_query_optimize_enabled(bk_biz_id)
+        prev_legacy_promql = resource_meta.use_legacy_promql
         resource_meta.use_legacy_promql = not optimize_enabled
-        resource_meta.set_agg_method(agg_method)
-        if not optimize_enabled:
-            is_instant = False
-            query_start_time, query_end_time = start_time, end_time
-            query_step = K8S_BASE_STEP_SECONDS
-            resource_meta.set_agg_interval(start_time, end_time, step=query_step)
-        else:
-            is_instant = agg_method in {"avg", "max", "min"}
-            if is_instant:
+        try:
+            resource_meta.set_agg_method(agg_method)
+            if not optimize_enabled:
+                is_instant = False
                 query_start_time, query_end_time = start_time, end_time
-                query_step = get_k8s_adaptive_step(start_time, end_time)
+                query_step = K8S_BASE_STEP_SECONDS
                 resource_meta.set_agg_interval(start_time, end_time, step=query_step)
             else:
-                # sum / count 仅需最新时刻值，只查短尾窗（5~10m），无需回退历史全窗口
-                query_start_time, query_end_time = get_k8s_short_window(start_time, end_time)
-                query_step = K8S_BASE_STEP_SECONDS
-                resource_meta.set_agg_interval(query_start_time, query_end_time, step=query_step)
-        ListK8SResources().add_filter(resource_meta, validated_request_data["filter_dict"])
-        column = validated_request_data["column"]
-        series_map = {}
-        metric = resource.k8s.get_scenario_metric(metric_id=column, scenario=scenario, bk_biz_id=bk_biz_id)
-        unit = metric["unit"]
-        if resource_type == "workload":
-            # workload 单独处理
-            promql_list = []
-            for wl in resource_list:
-                # workload 资源，需要带上namespace 信息: blueking|Deployment:bk-monitor-web
-                try:
-                    ns, wl = wl.split("|")
-                except ValueError:
-                    # 不符合预期的数据， ns置空
-                    ns = ""
-                tmp_filter_chain = []
-                tmp_filter_chain.append(load_resource_filter(resource_type, [wl]))
-                tmp_filter_chain.append(load_resource_filter("namespace", [ns]))
-                [resource_meta.filter.add(filter_obj) for filter_obj in tmp_filter_chain]
-                promql_list.append(getattr(resource_meta, f"meta_prom_with_{column}"))
-                [resource_meta.filter.remove(filter_obj) for filter_obj in tmp_filter_chain]
-            promql = " or ".join(promql_list)
-        elif resource_type in {"pod", "service", "ingress", "container"}:
-            promql = self.build_namespaced_trend_query(resource_meta, resource_type, column, resource_list)
-        else:
-            if resource_type != "cluster":
-                resource_meta.filter.add(load_resource_filter(resource_type, resource_list))
-            # 不用topk 因为有resource_list
-            promql = getattr(resource_meta, f"meta_prom_with_{column}")
+                is_instant = agg_method in {"avg", "max", "min"}
+                if is_instant:
+                    query_start_time, query_end_time = start_time, end_time
+                    query_step = get_k8s_adaptive_step(start_time, end_time)
+                    resource_meta.set_agg_interval(start_time, end_time, step=query_step)
+                else:
+                    # sum / count 仅需最新时刻值，只查短尾窗（5~10m），无需回退历史全窗口
+                    query_start_time, query_end_time = get_k8s_short_window(start_time, end_time)
+                    query_step = K8S_BASE_STEP_SECONDS
+                    resource_meta.set_agg_interval(query_start_time, query_end_time, step=query_step)
+            ListK8SResources().add_filter(resource_meta, validated_request_data["filter_dict"])
+            column = validated_request_data["column"]
+            metric = resource.k8s.get_scenario_metric(metric_id=column, scenario=scenario, bk_biz_id=bk_biz_id)
+            unit = metric["unit"]
+            if resource_type == "workload":
+                # workload 单独处理
+                promql_list = []
+                for wl in resource_list:
+                    # workload 资源，需要带上namespace 信息: blueking|Deployment:bk-monitor-web
+                    try:
+                        ns, wl = wl.split("|")
+                    except ValueError:
+                        # 不符合预期的数据， ns置空
+                        ns = ""
+                    tmp_filter_chain = []
+                    tmp_filter_chain.append(load_resource_filter(resource_type, [wl]))
+                    tmp_filter_chain.append(load_resource_filter("namespace", [ns]))
+                    [resource_meta.filter.add(filter_obj) for filter_obj in tmp_filter_chain]
+                    promql_list.append(getattr(resource_meta, f"meta_prom_with_{column}"))
+                    [resource_meta.filter.remove(filter_obj) for filter_obj in tmp_filter_chain]
+                promql = " or ".join(promql_list)
+            elif resource_type in {"pod", "service", "ingress", "container"}:
+                promql = self.build_namespaced_trend_query(resource_meta, resource_type, column, resource_list)
+            else:
+                if resource_type != "cluster":
+                    resource_meta.filter.add(load_resource_filter(resource_type, resource_list))
+                # 不用topk 因为有resource_list
+                promql = getattr(resource_meta, f"meta_prom_with_{column}")
+        finally:
+            resource_meta.use_legacy_promql = prev_legacy_promql
 
+        series_map = {}
         series = self.get_series_with_promql(
             promql,
             query_start_time,
