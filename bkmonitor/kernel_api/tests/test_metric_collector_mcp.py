@@ -1332,3 +1332,112 @@ def test_qcloud_virtual_timestamps_are_stable_unknown(authenticated, mocker, set
         )
         assert detail["create_time"] is None
         assert detail["update_time"] is None
+
+
+class _FakePluginQuerySet:
+    def __init__(self, rows):
+        self.rows = list(rows)
+
+    def filter(self, **kwargs):
+        rows = self.rows
+        for key, value in kwargs.items():
+            if key == "bk_tenant_id":
+                rows = [row for row in rows if row.bk_tenant_id == value]
+            elif key == "bk_biz_id":
+                rows = [row for row in rows if row.bk_biz_id == value]
+            elif key == "bk_biz_id__in":
+                rows = [row for row in rows if row.bk_biz_id in value]
+            elif key == "plugin_id":
+                rows = [row for row in rows if row.plugin_id == value]
+            elif key == "plugin_id__in":
+                rows = [row for row in rows if row.plugin_id in value]
+            elif key == "plugin_type":
+                rows = [row for row in rows if row.plugin_type == value]
+        return _FakePluginQuerySet(rows)
+
+    def exclude(self, **kwargs):
+        rows = self.rows
+        if "plugin_type" in kwargs:
+            rows = [row for row in rows if row.plugin_type != kwargs["plugin_type"]]
+        if "plugin_type__in" in kwargs:
+            rows = [row for row in rows if row.plugin_type not in kwargs["plugin_type__in"]]
+        return _FakePluginQuerySet(rows)
+
+    def exists(self):
+        return bool(self.rows)
+
+    def first(self):
+        return self.rows[0] if self.rows else None
+
+    def values_list(self, field, flat=True):
+        return [getattr(row, field) for row in self.rows]
+
+    def __iter__(self):
+        return iter(self.rows)
+
+
+def test_qcloud_other_business_private_same_name_plugin_does_not_hide_virtual(authenticated, mocker, settings):
+    request, _ = authenticated
+    request.mcp_permission_source = "legacy"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = _fake_qcloud_plugin_config()
+    other_business_plugin = SimpleNamespace(
+        bk_tenant_id="tenant-a",
+        plugin_id="qcloud_exporter",
+        plugin_type="Exporter",
+        bk_biz_id=3,
+        label="os",
+        tag="",
+    )
+    mocker.patch.object(
+        metric_collector_mcp.CollectorPluginMeta,
+        "objects",
+        _FakePluginQuerySet([other_business_plugin]),
+    )
+    cfg_qs = mocker.MagicMock()
+    cfg_qs.filter.return_value = cfg_qs
+    cfg_qs.count.return_value = 0
+    cfg_qs.values.return_value = cfg_qs
+    cfg_qs.annotate.return_value = []
+    mocker.patch.object(metric_collector_mcp.CollectConfigMeta, "objects", cfg_qs)
+
+    listed = metric_collector_mcp.ListMetricCollectorPluginsResource().request(bk_biz_id="2")
+    assert listed["count"] == 1
+    assert [row["plugin_id"] for row in listed["results"]] == ["qcloud_exporter"]
+
+    detail = metric_collector_mcp.GetMetricCollectorPluginResource().request(bk_biz_id="2", plugin_id="qcloud_exporter")
+    assert detail["config_mode"] == "configmap"
+
+    save_mock = mocker.patch.object(
+        metric_collector_mcp.SaveCollectConfigResource,
+        "request",
+        return_value={"id": 1, "deployment_id": 2, "can_rollback": False},
+    )
+    payload = {
+        "bk_biz_id": "2",
+        "name": "qcloud-demo",
+        "collect_type": "K8S",
+        "plugin_id": "qcloud_exporter",
+        "target_object_type": "CLUSTER",
+        "target_node_type": "CLUSTER",
+        "target_nodes": [],
+        "params": {
+            "collector": {"period": 60, "timeout": 60},
+            "plugin": {
+                "config_mode": "configmap",
+                "access_key": "fake-ak",
+                "secret_key": "fake-sk",
+                "configmaps": [
+                    {
+                        "uid": "550e8400-e29b-41d4-a716-446655440000",
+                        "filename": "demo.yaml",
+                        "content": _fake_qcloud_configmap_yaml(),
+                    }
+                ],
+            },
+        },
+        "label": "os",
+        "confirm": True,
+    }
+    assert metric_collector_mcp.CreateMetricCollectorResource().request(**payload)["id"] == 1
+    save_mock.assert_called_once()

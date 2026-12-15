@@ -121,9 +121,13 @@ def _qcloud_plugin_entry(
         )
     ):
         return None
-    # 若租户内存在同名非 K8S 普通插件，由 DB 查询正常返回，避免列表出现重复 plugin_id
+    # 若业务可见范围内存在同名非 K8S 普通插件，由 DB 查询正常返回，避免列表出现重复 plugin_id
     if (
-        CollectorPluginMeta.objects.filter(bk_tenant_id=bk_tenant_id, plugin_id=plugin_id)
+        CollectorPluginMeta.objects.filter(
+            bk_tenant_id=bk_tenant_id,
+            bk_biz_id__in=[0, bk_biz_id],
+            plugin_id=plugin_id,
+        )
         .exclude(plugin_type=PluginType.K8S)
         .exists()
     ):
@@ -420,10 +424,12 @@ class GetMetricCollectorPluginResource(MetricCollectorMCPMixin, MCPResource):
         plugin_id = validated_request_data["plugin_id"]
 
         if is_qcloud_plugin(plugin_id, bk_biz_id):
-            existing = CollectorPluginMeta.objects.filter(bk_tenant_id=user.tenant_id, plugin_id=plugin_id).first()
+            existing = CollectorPluginMeta.objects.filter(
+                bk_tenant_id=user.tenant_id,
+                bk_biz_id__in=[0, bk_biz_id],
+                plugin_id=plugin_id,
+            ).first()
             if existing is None or existing.plugin_type == PluginType.K8S:
-                if existing is not None and existing.bk_biz_id not in (0, bk_biz_id):
-                    raise serializers.ValidationError({"plugin_id": f"采集插件 {plugin_id} 不存在或当前业务无权使用"})
                 config_error = qcloud_plugin_config_error(settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG)
                 if config_error:
                     raise serializers.ValidationError({"plugin_id": config_error})
@@ -638,7 +644,11 @@ class CreateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
         is_configmap = isinstance(plugin_params, dict) and plugin_params.get("config_mode") == "configmap"
         is_qcloud = is_qcloud_plugin(plugin_id, bk_biz_id)
         has_non_k8s_same_name = (
-            CollectorPluginMeta.objects.filter(bk_tenant_id=user.tenant_id, plugin_id=plugin_id)
+            CollectorPluginMeta.objects.filter(
+                bk_tenant_id=user.tenant_id,
+                bk_biz_id__in=[0, bk_biz_id],
+                plugin_id=plugin_id,
+            )
             .exclude(plugin_type=PluginType.K8S)
             .exists()
             if is_qcloud
