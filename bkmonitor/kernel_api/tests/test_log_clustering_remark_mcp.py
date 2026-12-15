@@ -1,0 +1,381 @@
+"""日志聚类备注从 MCP Resource 到网关 HTTP 请求的离线契约测试。"""
+
+import json
+import logging
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+import requests
+from django.test import RequestFactory
+from django.urls import resolve
+from rest_framework.exceptions import PermissionDenied, ValidationError
+
+from api.log_search import default as log_api
+from bkmonitor.utils.request import local
+from core.drf_resource.base import Resource
+from core.drf_resource.routers import ResourceRouter
+from core.errors.api import BKAPIError
+from kernel_api.resource import log_search
+from kernel_api.unified_mcp import permissions
+from kernel_api.unified_mcp.dispatcher import dispatch_tool
+
+ACTIONS = ("set", "update", "delete")
+INDEX = {
+    "index_set_id": 5,
+    "is_platform_index": False,
+    "is_group": False,
+    "space_uid": "synthetic",
+    "bk_biz_id": 7,
+}
+
+
+def arguments(action):
+    params = {
+        "bk_biz_id": 7,
+        "index_set_id": 5,
+        "signature": "s",
+        "groups": {"field": "value"},
+        "origin_pattern": None,
+        "confirm": True,
+    }
+    if action != "set":
+        params["create_time"] = 1000
+    if action == "update":
+        params.update(old_remark="first", new_remark="next")
+    else:
+        params["remark"] = "first"
+    return params
+
+
+def receipt(action, username="writer"):
+    item = {
+        "username": username,
+        "create_time": 1000 if action == "delete" else 2000,
+        "remark": "next" if action == "update" else "first",
+        "internal": 1,
+    }
+    return {"changed": True, "affected_remark": item, "remark": [] if action == "delete" else [item], "id": 1}
+
+
+@pytest.fixture
+def context(monkeypatch, settings):
+    settings.BKLOGSEARCH_API_BASE_URL = "https://gateway.invalid/"
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    req = RequestFactory().post("/", {}, content_type="application/json")
+    req.META.update(HTTP_X_BK_TENANT_ID="a", HTTP_X_BKAPI_MCP_SERVER_NAME="test-prod-log-clustering-edit")
+    req.user = SimpleNamespace(username="writer", tenant_id="a", is_authenticated=True)
+    req.jwt = SimpleNamespace(is_valid=True, user={"username": "writer", "verified": True})
+    monkeypatch.setattr(local, "current_request", req, raising=False)
+    monkeypatch.setattr(
+        "bkmonitor.utils.tenant.is_biz_in_tenant", lambda biz, tenant: biz == 7 and tenant in {"a", "b"}
+    )
+    monkeypatch.setattr("bkm_space.utils.bk_biz_id_to_space_uid", lambda biz: "synthetic")
+    monkeypatch.setattr("bkm_space.utils.space_uid_to_bk_biz_id", lambda uid: {"synthetic": 7, "other": 8}.get(uid))
+    catalog = Mock(return_value=[INDEX])
+    monkeypatch.setattr(permissions, "log_index_sets", catalog)
+    monkeypatch.setattr(log_api.LogSearchAPIGWResource, "METRIC_REPORT_NOW", False)
+    send = Mock()
+    monkeypatch.setattr(requests.Session, "request", send)
+    return SimpleNamespace(req=req, catalog=catalog, send=send)
+
+
+def test_post_routes_resolve_to_log_search_viewset():
+    # 只加载日志 ViewSet，避免要求 Web 测试环境同时初始化全部 Worker 服务。
+    path = Path(__file__).resolve().parents[1] / "views/v4/log_search.py"
+    spec = spec_from_file_location("log_search_views", path)
+    views = module_from_spec(spec)
+    spec.loader.exec_module(views)
+    router = ResourceRouter()
+    router.register_module(views)
+    for action in ACTIONS:
+        name = f"{action}_log_clustering_remark"
+        match = resolve(f"/log_search/{name}/", urlconf=tuple(router.urls))
+        assert match.func.cls is views.LogSearchViewSet
+        assert match.func.actions["post"] == name
+
+
+@pytest.mark.parametrize(
+    "action,method,path",
+    [("set", "POST", "remark"), ("update", "PUT", "update_remark"), ("delete", "DELETE", "delete_remark")],
+)
+def test_write_uses_json_body_and_returns_only_public_fields(context, action, method, path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    span = Mock()
+    monkeypatch.setattr(Resource, "record_request_data_to_span", span)
+    context.send.return_value.json.return_value = {"result": True, "code": 0, "data": receipt(action)}
+    args = arguments(action)
+    result = dispatch_tool(f"{action}_log_clustering_remark", args)
+    assert result == {
+        "operation": action,
+        "changed": True,
+        "signature": "s",
+        "groups": args["groups"],
+        "bk_biz_id": 7,
+        "index_set_id": 5,
+        "affected_remark": result["affected_remark"],
+        "remark": [] if action == "delete" else [result["affected_remark"]],
+    }
+    assert result["affected_remark"] == {
+        "username": "writer",
+        "create_time": 1000 if action == "delete" else 2000,
+        "remark": "next" if action == "update" else "first",
+    }
+    context.catalog.assert_called_once_with(context.req.user, 7)
+    context.send.assert_called_once()
+    sent = context.send.call_args.kwargs
+    assert sent["method"] == method
+    assert sent["url"] == f"https://gateway.invalid/internal/pattern/5/{path}/"
+    expected = {k: v for k, v in args.items() if k not in ("confirm", "bk_biz_id", "index_set_id")}
+    assert sent["json"] == {**expected, "origin_pattern": ""}
+    assert "data" not in sent and "params" not in sent
+    assert json.loads(sent["headers"]["x-bkapi-authorization"])["bk_username"] == "writer"
+    assert sent["headers"]["X-Bk-Tenant-Id"] == "a"
+    span.assert_not_called()
+    assert "first" not in caplog.text
+
+
+def test_user_and_tenant_are_request_scoped(context, monkeypatch):
+    sessions = []
+
+    def send(session, **kwargs):
+        sessions.append(session)
+        return context.send(**kwargs)
+
+    monkeypatch.setattr(requests.Session, "request", send)
+    for username, tenant in (("writer", "a"), ("other", "b"), ("writer", "a")):
+        context.req.user.username = context.req.jwt.user["username"] = username
+        context.req.user.tenant_id = context.req.META["HTTP_X_BK_TENANT_ID"] = tenant
+        context.send.return_value.json.return_value = {"data": receipt("set", username)}
+        dispatch_tool("set_log_clustering_remark", arguments("set"))
+        headers = context.send.call_args.kwargs["headers"]
+        assert json.loads(headers["x-bkapi-authorization"])["bk_username"] == username
+        assert headers["X-Bk-Tenant-Id"] == tenant
+    assert len(set(sessions)) == 3
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+@pytest.mark.parametrize("biz_id", [7, "7"])
+def test_bk_biz_id_accepts_int_and_strict_numeric_string(context, action, biz_id):
+    context.send.return_value.json.return_value = {"result": True, "code": 0, "data": receipt(action)}
+    result = dispatch_tool(f"{action}_log_clustering_remark", {**arguments(action), "bk_biz_id": biz_id})
+    assert result["bk_biz_id"] == 7
+    assert result["changed"] is True
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"bk_biz_id": True},
+        {"bk_biz_id": 7.0},
+        {"bk_biz_id": "7.0"},
+        {"bk_biz_id": "abc"},
+        {"index_set_id": "5"},
+        {"index_set_id": 5.0},
+        {"index_set_id": 0},
+        {"signature": " "},
+        {"signature": 1},
+        {"origin_pattern": 1},
+        {"groups": []},
+        {"groups": {"x": 2}},
+        {"groups": {1: "x"}},
+        {"confirm": False},
+        {"confirm": "true"},
+        {"confirm": 1},
+        {"confirm": None},
+        {"bk_username": "other"},
+        {"bk_tenant_id": "b"},
+        {"unknown": True},
+    ],
+)
+def test_strict_arguments(context, action, invalid):
+    with pytest.raises(ValidationError):
+        dispatch_tool(f"{action}_log_clustering_remark", {**arguments(action), **invalid})
+    context.catalog.assert_not_called()
+    context.send.assert_not_called()
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_all_fields_required(context, action):
+    args = arguments(action)
+    for field in args:
+        with pytest.raises(ValidationError):
+            dispatch_tool(f"{action}_log_clustering_remark", {k: v for k, v in args.items() if k != field})
+    context.send.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "action,invalid",
+    [
+        ("set", {"remark": " "}),
+        ("delete", {"remark": 1}),
+        ("update", {"old_remark": ""}),
+        ("update", {"new_remark": "first"}),
+        ("update", {"new_remark": 1}),
+        ("delete", {"create_time": 0}),
+        ("update", {"create_time": True}),
+        ("delete", {"create_time": "1000"}),
+        ("update", {"create_time": 1000.0}),
+    ],
+)
+def test_action_specific_validation(context, action, invalid):
+    with pytest.raises(ValidationError):
+        dispatch_tool(f"{action}_log_clustering_remark", {**arguments(action), **invalid})
+    context.send.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "catalog",
+    [
+        [],
+        [INDEX, INDEX],
+        [{**INDEX, "is_group": True}],
+        [{**INDEX, "is_platform_index": True}],
+        [{**INDEX, "platform_index_owner_space_uid": "synthetic"}],
+        [{**INDEX, "space_uid": "unknown"}],
+        [{**INDEX, "space_uid": "other"}],
+        [{**INDEX, "space_uid": "other", "bk_biz_id": 8}],
+        [{"index_set_id": 5}],
+    ],
+)
+def test_only_unique_local_ordinary_index_sets_are_writable(context, catalog):
+    context.catalog.return_value = catalog
+    with pytest.raises((PermissionDenied, ValidationError)):
+        dispatch_tool("set_log_clustering_remark", arguments("set"))
+    context.send.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["missing", "anonymous", "tenant", "jwt", "business"])
+def test_principal_is_mandatory(context, mode):
+    args = arguments("set")
+    if mode == "missing":
+        context.req.user = None
+    elif mode == "anonymous":
+        context.req.user.is_authenticated = False
+    elif mode == "tenant":
+        context.req.META["HTTP_X_BK_TENANT_ID"] = "b"
+    elif mode == "jwt":
+        context.req.jwt.user["username"] = "other"
+    else:
+        args["bk_biz_id"] = 8
+    with pytest.raises(PermissionDenied):
+        dispatch_tool("set_log_clustering_remark", args)
+    context.catalog.assert_not_called()
+    context.send.assert_not_called()
+
+
+@pytest.mark.parametrize("action", ["update", "delete"])
+@pytest.mark.parametrize("mode", ["missing", "empty", "unchanged", "wrong_author", "still_present", "no_receipt"])
+def test_no_match_never_reports_success(context, action, mode):
+    data = receipt(action)
+    if mode == "missing":
+        data = None
+    elif mode == "empty":
+        data = {}
+    elif mode == "unchanged":
+        data["changed"] = False
+    elif mode == "wrong_author":
+        data["affected_remark"]["username"] = "other"
+    elif mode == "still_present":
+        data["remark"].append(receipt("delete")["affected_remark"])
+    else:
+        data.pop("affected_remark")
+    context.send.return_value.json.return_value = {"data": data}
+    with pytest.raises(ValidationError, match="create_time"):
+        dispatch_tool(f"{action}_log_clustering_remark", arguments(action))
+    context.send.assert_called_once()
+
+
+def test_upstream_echo_is_not_logged(context, caplog):
+    args = {**arguments("set"), "origin_pattern": "sensitive-template", "remark": "sensitive-note"}
+    context.send.return_value.json.return_value = {
+        "result": False,
+        "code": 1,
+        "message": "sensitive-template sensitive-note",
+    }
+    with pytest.raises(BKAPIError) as exc:
+        dispatch_tool("set_log_clustering_remark", args)
+    assert "sensitive-" not in str(exc.value) + caplog.text
+
+
+@pytest.mark.parametrize("fields,values,expected", [([], [], {}), (["a", "b"], ["1", "2"], {"a": "1", "b": "2"})])
+def test_search_adds_reusable_groups(monkeypatch, fields, values, expected):
+    monkeypatch.setattr(log_search, "call_log_api", lambda *args, **kwargs: [{"group": values, "signature": "s"}])
+    rows = log_search.SearchLogClusteringPatternResource().perform_request({"group_by": fields})
+    assert rows == [{"group": values, "groups": expected, "signature": "s"}]
+
+
+def test_search_rejects_duplicate_group_by(monkeypatch):
+    monkeypatch.setattr(log_search, "call_log_api", lambda *args, **kwargs: [{"group": ["1", "2"]}])
+    with pytest.raises(ValidationError):
+        log_search.SearchLogClusteringPatternResource().perform_request({"group_by": ["a", "a"]})
+
+
+@pytest.mark.parametrize("fields,values", [(["a"], []), ([], ["1"]), (["a"], "1"), (["a"], [1])])
+def test_search_omits_groups_without_failing_on_mismatched_group(monkeypatch, fields, values):
+    monkeypatch.setattr(log_search, "call_log_api", lambda *args, **kwargs: [{"group": values, "signature": "s"}])
+    rows = log_search.SearchLogClusteringPatternResource().perform_request({"group_by": fields})
+    assert rows == [{"group": values, "signature": "s"}]
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("unified", [False, True])
+@pytest.mark.parametrize("mode", ["success", "foreign", "query_override", "string_confirm"])
+def test_middleware_to_delete_request(context, monkeypatch, settings, native, unified, mode):
+    """只替换网关验签、IAM 与外部 I/O，走中间件、实际分发和 Resource。"""
+    from kernel_api.middlewares import authentication
+    from kernel_api.resource import unified_mcp
+
+    name = "delete_log_clustering_remark"
+    settings.MCP_NATIVE_PERMISSION_TOOLS = [name] if native else []
+    path = "/api/v4/unified_mcp/execute_tool/" if unified else f"/api/v4/log_search/{name}/"
+    args = arguments("delete")
+    if mode == "foreign":
+        context.catalog.return_value = [{**INDEX, "space_uid": "other", "bk_biz_id": 8}]
+    if mode == "query_override":
+        path += "?bk_biz_id=8"
+    if mode == "string_confirm":
+        args["confirm"] = "true"
+    req = RequestFactory().post(
+        path,
+        {"tool_name": name, "tool_args": args} if unified else args,
+        content_type="application/json",
+        HTTP_X_BK_TENANT_ID="a",
+        HTTP_X_BKAPI_MCP_SERVER_NAME="test-prod-unified" if unified else "test-prod-log-clustering-edit",
+    )
+    monkeypatch.setattr(local, "current_request", req)
+    middleware = authentication.AuthenticationMiddleware(lambda request: None)
+    monkeypatch.setattr(middleware, "use_apigw_auth", lambda request: True)
+    monkeypatch.setattr(middleware, "get_apigw_public_keys", lambda: {})
+    monkeypatch.setattr(middleware, "_report_mcp_metric", Mock())
+    monkeypatch.setattr("kernel_api.middlewares.mcp_rate_limit.check_mcp_rate_limit", Mock(return_value=None))
+    context.req.jwt.app = {"app_code": "client"}
+    context.req.jwt.validate = lambda: (True, "")
+    monkeypatch.setattr(authentication, "BkJWTClient", Mock(return_value=context.req.jwt))
+    monkeypatch.setattr(authentication.auth, "authenticate", Mock(return_value=context.req.user))
+    permission = Mock()
+    permission.is_allowed_by_biz.return_value = True
+    monkeypatch.setattr(unified_mcp, "get_permission_client", lambda: permission)
+    native_check = Mock(return_value={"state": "granted", "authorization_source": "native", "native_authorized": True})
+    monkeypatch.setattr(permissions, "permission_state", native_check)
+    context.send.return_value.json.return_value = {"data": receipt("delete")}
+    response = middleware.process_view(req, SimpleNamespace())
+    if mode != "success":
+        assert response.status_code == (403 if mode == "foreign" else 400)
+        context.send.assert_not_called()
+        return
+    assert response.status_code == 200
+    result = json.loads(response.content)["data"]
+    if unified:
+        assert result["tool_name"] == name
+        result = result["data"]
+    assert result["changed"] and result["remark"] == []
+    context.send.assert_called_once()
+    assert context.send.call_args.kwargs["method"] == "DELETE"
+    if native:
+        native_check.assert_called_once()
+    else:
+        permission.is_allowed_by_biz.assert_called_once_with(7, "using_log_mcp", raise_exception=True)

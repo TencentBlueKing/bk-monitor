@@ -589,7 +589,7 @@ paths:
   /mcp/search_log_clustering_pattern/:
     post:
       operationId: search_log_clustering_pattern
-      description: 'Search log clustering patterns by sensitivity level (pattern_level: 01/03/05/07/09, higher=more fine-grained). Groups similar log messages into patterns to identify templates and anomalies. To inspect matching raw logs, call search_logs with an eq condition on __dist_{pattern_level} using the returned signature. Must use after list_index_sets to get index_set_id. Timestamps must be calculated dynamically. ⚠️ Time span ≤1 day (86400s). For >1 day, split into batch queries (each ≤24h) then merge. 按敏感度(01/03/05/07/09,数值越高越细粒度)查询日志聚类模式,识别日志模板和异常。查看模式对应的原始日志时,调用search_logs并使用返回的signature对__dist_{pattern_level}做eq过滤。必须在list_index_sets后使用获取index_set_id。时间戳需动态计算。⚠️ 查询跨度≤1天(86400秒),超过需分批查询(每批≤24h)后合并。'
+      description: 'Each row retains group and adds groups, mapping the unique group_by fields to their values ({} without grouping). Pass signature, origin_pattern and groups to set_log_clustering_remark, update_log_clustering_remark or delete_log_clustering_remark. 每行保留 group，新增按 group_by 唯一字段配对的 groups，无分组为 {}。写备注时沿用该行的 signature、origin_pattern 和 groups，修改或删除需取本人备注原文和 create_time。Search log clustering patterns by sensitivity level (pattern_level: 01/03/05/07/09, higher=more fine-grained). Groups similar log messages into patterns to identify templates and anomalies. To inspect matching raw logs, call search_logs with an eq condition on __dist_{pattern_level} using the returned signature. Must use after list_index_sets to get index_set_id. Timestamps must be calculated dynamically. ⚠️ Time span ≤1 day (86400s). For >1 day, split into batch queries (each ≤24h) then merge. 按敏感度(01/03/05/07/09,数值越高越细粒度)查询日志聚类模式,识别日志模板和异常。查看模式对应的原始日志时,调用search_logs并使用返回的signature对__dist_{pattern_level}做eq过滤。必须在list_index_sets后使用获取index_set_id。时间戳需动态计算。⚠️ 查询跨度≤1天(86400秒),超过需分批查询(每批≤24h)后合并。'
       tags:
       - log_mcp
       requestBody:
@@ -716,3 +716,237 @@ paths:
           appVerifiedRequired: false
           resourcePermissionRequired: true
           oauth2PersonalClientEnabled: true
+  /mcp/set_log_clustering_remark/:
+    post:
+      operationId: set_log_clustering_remark
+      description: >-
+        Add a remark. Call search_log_clustering_pattern first and reuse signature, origin_pattern and groups.
+        Remarks are shared within the business and may be inherited by subgroups. Writing to an inherited
+        row creates an independent copy for that group. Only the author can edit or delete a remark.
+        Ask for explicit confirmation before passing confirm=true.
+        新增备注。先调用 search_log_clustering_pattern，沿用目标行的 signature、origin_pattern 和 groups。
+        备注在业务内共享，子分组可继承上级备注，写入继承的备注会在当前分组创建独立副本。
+        仅作者可修改或删除，用户明确确认后才可传 confirm=true。
+      tags:
+      - log_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - index_set_id
+              - signature
+              - origin_pattern
+              - groups
+              - remark
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Owning business ID. 索引集归属业务 ID。
+                index_set_id:
+                  type: integer
+                  minimum: 1
+                  description: Ordinary index set ID from list_index_sets. 从 list_index_sets 获取本业务普通索引集 ID。
+                signature:
+                  type: string
+                  minLength: 1
+                  description: Pattern signature from the selected row. 目标聚类行的签名。
+                origin_pattern:
+                  type: string
+                  nullable: true
+                  description: Original pattern from the same row, or null. 同一行的原始模式，可传 null。
+                groups:
+                  type: object
+                  additionalProperties:
+                    type: string
+                  description: Use groups from the selected row, or {} when ungrouped. 沿用目标行的分组映射，无分组传 {}。
+                remark:
+                  type: string
+                  minLength: 1
+                  description: New remark text. 新增备注内容。
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/log_search/set_log_clustering_remark/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+  /mcp/update_log_clustering_remark/:
+    post:
+      operationId: update_log_clustering_remark
+      description: >-
+        Edit your own remark using its latest create_time and original text. Call search_log_clustering_pattern first and reuse signature, origin_pattern and groups.
+        Remarks are shared within the business and may be inherited by subgroups. Writing to an inherited
+        row creates an independent copy for that group. Only the author can edit or delete a remark.
+        Ask for explicit confirmation before passing confirm=true.
+        用最新 create_time 和原文修改本人备注。先调用 search_log_clustering_pattern，沿用目标行的 signature、origin_pattern 和 groups。
+        备注在业务内共享，子分组可继承上级备注，写入继承的备注会在当前分组创建独立副本。
+        仅作者可修改或删除，用户明确确认后才可传 confirm=true。
+      tags:
+      - log_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - index_set_id
+              - signature
+              - origin_pattern
+              - groups
+              - create_time
+              - old_remark
+              - new_remark
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Owning business ID. 索引集归属业务 ID。
+                index_set_id:
+                  type: integer
+                  minimum: 1
+                  description: Ordinary index set ID from list_index_sets. 从 list_index_sets 获取本业务普通索引集 ID。
+                signature:
+                  type: string
+                  minLength: 1
+                  description: Pattern signature from the selected row. 目标聚类行的签名。
+                origin_pattern:
+                  type: string
+                  nullable: true
+                  description: Original pattern from the same row, or null. 同一行的原始模式，可传 null。
+                groups:
+                  type: object
+                  additionalProperties:
+                    type: string
+                  description: Use groups from the selected row, or {} when ungrouped. 沿用目标行的分组映射，无分组传 {}。
+                create_time:
+                  type: integer
+                  minimum: 1
+                  description: Latest creation timestamp of your remark in milliseconds. 本人备注最新的毫秒时间戳。
+                old_remark:
+                  type: string
+                  minLength: 1
+                  description: Exact original text of your remark. 本人备注原文。
+                new_remark:
+                  type: string
+                  minLength: 1
+                  description: Replacement text. 修改后的备注内容。
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/log_search/update_log_clustering_remark/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+  /mcp/delete_log_clustering_remark/:
+    post:
+      operationId: delete_log_clustering_remark
+      description: >-
+        Delete your own remark using its latest create_time and original text. Call search_log_clustering_pattern first and reuse signature, origin_pattern and groups.
+        Remarks are shared within the business and may be inherited by subgroups. Writing to an inherited
+        row creates an independent copy for that group. Only the author can edit or delete a remark.
+        Ask for explicit confirmation before passing confirm=true.
+        用最新 create_time 和原文删除本人备注。先调用 search_log_clustering_pattern，沿用目标行的 signature、origin_pattern 和 groups。
+        备注在业务内共享，子分组可继承上级备注，写入继承的备注会在当前分组创建独立副本。
+        仅作者可修改或删除，用户明确确认后才可传 confirm=true。
+      tags:
+      - log_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - index_set_id
+              - signature
+              - origin_pattern
+              - groups
+              - create_time
+              - remark
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Owning business ID. 索引集归属业务 ID。
+                index_set_id:
+                  type: integer
+                  minimum: 1
+                  description: Ordinary index set ID from list_index_sets. 从 list_index_sets 获取本业务普通索引集 ID。
+                signature:
+                  type: string
+                  minLength: 1
+                  description: Pattern signature from the selected row. 目标聚类行的签名。
+                origin_pattern:
+                  type: string
+                  nullable: true
+                  description: Original pattern from the same row, or null. 同一行的原始模式，可传 null。
+                groups:
+                  type: object
+                  additionalProperties:
+                    type: string
+                  description: Use groups from the selected row, or {} when ungrouped. 沿用目标行的分组映射，无分组传 {}。
+                create_time:
+                  type: integer
+                  minimum: 1
+                  description: Latest creation timestamp of your remark in milliseconds. 本人备注最新的毫秒时间戳。
+                remark:
+                  type: string
+                  minLength: 1
+                  description: Exact original text of your remark. 待删除的本人备注原文。
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/log_search/delete_log_clustering_remark/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true

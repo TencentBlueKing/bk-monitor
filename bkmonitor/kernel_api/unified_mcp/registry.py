@@ -135,6 +135,12 @@ def _native_permission(
     }
 
 
+LOG_CLUSTERING_REMARK_TOOLS = (
+    "set_log_clustering_remark",
+    "update_log_clustering_remark",
+    "delete_log_clustering_remark",
+)
+
 NATIVE_PERMISSIONS: dict[str, dict[str, Any]] = {}
 
 # 指标和资源关联均复用指标检索。SQL 与时序明细额外校验 table_id 归属，
@@ -160,6 +166,7 @@ for _name in (
     "search_index_set_context",
     "analyze_field",
     "search_log_clustering_pattern",
+    *LOG_CLUSTERING_REMARK_TOOLS,
 ):
     NATIVE_PERMISSIONS[_name] = _native_permission(
         "search_log_v2",
@@ -457,6 +464,9 @@ CAPABILITIES = {
     "get_scene_log_fields": ("discovery",),
     "analyze_field": ("analysis",),
     "search_log_clustering_pattern": ("analysis",),
+    "set_log_clustering_remark": ("mutation",),
+    "update_log_clustering_remark": ("mutation",),
+    "delete_log_clustering_remark": ("mutation",),
     # 告警查询
     "list_alerts": ("query",),
     "get_alert_top_n": ("analysis",),
@@ -672,6 +682,9 @@ TITLES = {
     "get_scene_log_fields": "获取场景日志字段",
     "analyze_field": "分析日志字段",
     "search_log_clustering_pattern": "查询日志聚类模式",
+    "set_log_clustering_remark": "新增日志聚类备注",
+    "update_log_clustering_remark": "修改日志聚类备注",
+    "delete_log_clustering_remark": "删除日志聚类备注",
     "list_alerts": "查询告警列表",
     "get_alert_top_n": "分析告警 Top N",
     "get_strategy_snapshot": "获取策略快照",
@@ -828,6 +841,9 @@ PREREQUISITES: dict[str, tuple[str, ...]] = {
     "get_scene_log_fields": ("list_log_scenes", "list_scene_dimension_values"),
     "analyze_field": tuple(name for names in ANALYZE_FIELD_PREREQUISITES.values() for name in names),
     "search_log_clustering_pattern": ("list_index_sets",),
+    "set_log_clustering_remark": ("search_log_clustering_pattern",),
+    "update_log_clustering_remark": ("search_log_clustering_pattern",),
+    "delete_log_clustering_remark": ("search_log_clustering_pattern",),
     "get_alert_top_n": ("list_alerts",),
     "get_strategy_snapshot": ("list_alerts",),
     "get_strategy_detail": ("list_alerts",),
@@ -982,7 +998,7 @@ class ToolDefinition:
         不解析 JSON 容器、不丢弃未知字段，只转换整数文本和 true/false 文本，
         避免把 DRF 更宽松的隐式类型转换暴露成新的接口契约。
         """
-        if not isinstance(tool_args, dict):
+        if self.name in LOG_CLUSTERING_REMARK_TOOLS or not isinstance(tool_args, dict):
             return tool_args
         args = dict(tool_args)
         for name, schema in self.input_schema.get("properties", {}).items():
@@ -1334,7 +1350,9 @@ def _build_guidelines(tool: ToolDefinition) -> list[str]:
         guidelines.append("该工具会产生写入、任务或数据导出；必须在用户明确确认后传 confirm=true。")
     if tool.risk == "data_export":
         guidelines.append("返回内容或下载地址可能进入模型上下文，只返回用户明确要求的数据。")
-    if tool.native_permission and tool.native_permission["resource_type"] == "indices":
+    if tool.name in LOG_CLUSTERING_REMARK_TOOLS:
+        guidelines.append("备注只能写入当前业务所属的普通索引集，不允许跨空间、平台级或分组索引集。")
+    elif tool.native_permission and tool.native_permission["resource_type"] == "indices":
         if tool.native_permission.get("conditional"):
             guidelines.append(
                 "固定索引集模式下，SaaS 兜底只支持业务目录中可见的普通、非分组索引集，按归属空间鉴权；"

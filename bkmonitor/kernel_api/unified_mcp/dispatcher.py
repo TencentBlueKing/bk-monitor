@@ -120,6 +120,7 @@ from kernel_api.resource.log_extract import (
 )
 from kernel_api.resource.log_index_set import ListLogIndexSetGroupsResource
 from kernel_api.resource.log_search import (
+    DeleteLogClusteringRemarkResource,
     FieldAnalyzeResource,
     GetIndexSetFieldListResource,
     GetIndexSetListResource,
@@ -129,6 +130,8 @@ from kernel_api.resource.log_search import (
     SearchIndexSetContextResource,
     SearchLogClusteringPatternResource,
     SearchLogResource,
+    SetLogClusteringRemarkResource,
+    UpdateLogClusteringRemarkResource,
 )
 from kernel_api.resource.metrics import (
     ExecuteRangeQueryResource,
@@ -319,6 +322,9 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     "list_scene_dimension_values": _resource_executor(ListSceneDimensionValuesResource),
     "get_scene_log_fields": _resource_executor(GetSceneLogFieldsResource),
     "analyze_field": _log_resource_executor(FieldAnalyzeResource),
+    "set_log_clustering_remark": _resource_executor(SetLogClusteringRemarkResource),
+    "update_log_clustering_remark": _resource_executor(UpdateLogClusteringRemarkResource),
+    "delete_log_clustering_remark": _resource_executor(DeleteLogClusteringRemarkResource),
     "search_log_clustering_pattern": _log_resource_executor(SearchLogClusteringPatternResource),
     # 告警查询
     "list_alerts": _list_alerts,

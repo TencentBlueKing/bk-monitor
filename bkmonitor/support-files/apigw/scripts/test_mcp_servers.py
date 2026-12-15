@@ -72,11 +72,12 @@ def test_only_target_stage_is_rendered_with_existing_backend(stage):
 def test_server_names_and_access_modes_follow_target_stage(stage, is_public):
     servers = _definition(stage)["stages"][0]["mcp_servers"]
     names = [server["name"] for server in servers]
-    assert len(names) == len(set(names)) == 21
+    assert len(names) == len(set(names)) == 22
     assert set(names) == {
         "metadata-query",
         "metrics-query",
         "log-query",
+        "log-clustering-edit",
         "log-scene-search",
         "event-query",
         "alarm",
@@ -154,7 +155,11 @@ def test_query_and_write_groups_remain_separate():
     assert "get_dashboard_variable_value" in servers["dashboard-query"]
     assert servers["dashboard-query"] | servers["dashboard-edit"] == _source_operations("dashboard_mcp.yaml")
     assert servers["log-query"] & servers["log-scene-search"] == {"search_logs"}
-    assert servers["log-query"] | servers["log-scene-search"] == _source_operations("log_mcp.yaml")
+    reads = servers["log-query"] | servers["log-scene-search"]
+    writes = servers["log-clustering-edit"]
+    assert writes == {"set_log_clustering_remark", "update_log_clustering_remark", "delete_log_clustering_remark"}
+    assert reads.isdisjoint(writes)
+    assert reads | writes == _source_operations("log_mcp.yaml")
     assert servers["uptime-check-query"].isdisjoint(servers["uptime-check-edit"])
     assert servers["uptime-check-query"] | servers["uptime-check-edit"] == _source_operations("uptime_check_mcp.yaml")
     assert servers["metric-collector-query"].isdisjoint(servers["metric-collector-edit"])
@@ -247,7 +252,7 @@ def test_locked_sdk_loads_v2_definition_and_sends_mcp_servers(stage, is_public):
         command = McpCommand()
         definitions = command.get_definition(define=[], file=str(_DEFINITION), namespace="stages")
     assert stages == definitions
-    assert len(definitions[0]["mcp_servers"]) == 21
+    assert len(definitions[0]["mcp_servers"]) == 22
     manager = Mock()
     manager.sync_stage_mcp_servers.return_value = {
         "data": [{"id": 1, "name": f"bk-monitor-{stage}-alarm", "action": "update"}]

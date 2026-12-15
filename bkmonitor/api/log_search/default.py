@@ -28,6 +28,7 @@ from constants.log_collection import (
     SUPPORTED_ETL_PREVIEW_CONFIGS,
 )
 from core.drf_resource import APIResource
+from core.errors.api import BKAPIError
 
 
 class EtlPreviewParamsSerializer(serializers.Serializer):
@@ -558,6 +559,53 @@ class SearchPatternResource(IndexSetResource):
 
     action = "/pattern/{index_set_id}/search/"
     method = "POST"
+
+
+class _PatternRemarkResource(IndexSetResource):
+    """写请求只使用显式网关身份，正文及下游错误回显不进入调用链。"""
+
+    USE_IMPLICIT_USER_AUTH = False
+    INSERT_BK_USERNAME_TO_REQUEST_DATA = False
+    support_data_collect = False
+    # APIResource 按子串过滤错误日志，避免记录下游回显的原文。
+    ignore_error_msg_list = ("",)
+
+    def perform_request(self, validated_request_data):
+        data = dict(validated_request_data)
+        if not data.pop("bk_username", None) or not data.pop("bk_tenant_id", None):
+            raise serializers.ValidationError("Clustering remarks require an explicit user and tenant.")
+        try:
+            return super().perform_request(data)
+        except BKAPIError:
+            raise BKAPIError(
+                system_name=self.module_name, url=self.action, result="Clustering remark request failed."
+            ) from None
+
+    @staticmethod
+    def record_request_data_to_span(attribute, request_data):
+        # 请求体包含备注原文与日志模板。
+        return
+
+
+class SetPatternRemarkResource(_PatternRemarkResource):
+    """新增聚类备注。"""
+
+    method = "POST"
+    action = "/internal/pattern/{index_set_id}/remark/"
+
+
+class UpdatePatternRemarkResource(_PatternRemarkResource):
+    """修改聚类备注。"""
+
+    method = "PUT"
+    action = "/internal/pattern/{index_set_id}/update_remark/"
+
+
+class DeletePatternRemarkResource(_PatternRemarkResource):
+    """删除聚类备注。"""
+
+    method = "DELETE"
+    action = "/internal/pattern/{index_set_id}/delete_remark/"
 
 
 class ListEsRouterResource(LogSearchAPIGWResource):

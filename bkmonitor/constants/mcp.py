@@ -41,6 +41,7 @@ MCP_SERVER_SUFFIX_TO_PERMISSION_ACTION = {
     "dashboard-edit": "using_dashboard_mcp",
     "dashboard-query": "using_dashboard_mcp",
     "log-query": "using_log_mcp",
+    "log-clustering-edit": "using_log_mcp",
     "log-scene-search": "using_log_mcp",
     "log-extract": "using_log_extract_mcp",
     "log-collection": "using_log_collection_mcp",

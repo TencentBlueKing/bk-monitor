@@ -9,7 +9,7 @@
 
 ## Server 与权限
 
-声明包含 21 个业务 Server。`prod` 在 MCP 市场公开，`stage` 同步为非公开并保持启用。
+声明包含 22 个业务 Server。`prod` 在 MCP 市场公开，`stage` 同步为非公开并保持启用。
 `name` 使用现有名称的后缀，例如 `alarm`，网关生成
 `bk-monitor-prod-alarm`。同名 Server 原位更新，既有访问地址保持有效；未声明的 Server 不由此接口删除。
 
@@ -36,6 +36,7 @@ Profiling 主动采集的 15 个工具与其他 APM 工具一样定义在 `apm_m
 | metadata-query | 2 |
 | metrics-query | 5 |
 | log-query | 7 |
+| log-clustering-edit | 3 |
 | log-scene-search | 4 |
 | event-query | 3 |
 | alarm | 12 |
@@ -54,6 +55,13 @@ Profiling 主动采集的 15 个工具与其他 APM 工具一样定义在 `apm_m
 | metric-collector-query | 6 |
 | metric-collector-edit | 6 |
 | unified | 5 |
+
+## 写入日志聚类备注
+
+先在 `log-query` 调用 `search_log_clustering_pattern`，沿用目标行的 `signature`、`origin_pattern` 和 `groups`（无分组传 `{}`）。
+备注在业务内共享，子分组可能继承上级备注。写入继承的备注会在当前分组创建独立记录。修改和删除只允许本人操作，需提供最新的毫秒时间戳 `create_time` 和原文。
+用户确认后，通过 `log-clustering-edit` 或 `unified` 传 `confirm=true`。三个工具复用 `using_log_mcp`，原生权限为索引集 `search_log_v2`，资源级不开启个人令牌。
+发布时先同步日志平台的三个内部备注接口。
 
 ## 从告警找指标
 

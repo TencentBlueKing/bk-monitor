@@ -349,8 +349,8 @@ def test_concurrent_first_queries_share_one_registry_build(monkeypatch):
 def test_catalog_defaults_and_opt_in_change_version(monkeypatch):
     native = registry.get_tool_registry()
     tool = native.get("search_logs")
-    assert len(native) == 148
-    assert sum(bool(tool.native_permission) for tool in native.list()) == 140
+    assert len(native) == 151
+    assert sum(bool(tool.native_permission) for tool in native.list()) == 143
     assert native.get("llm_mcp_search_spans").native_permission["resource_type"] == "apm_application"
     assert {
         tool.name for tool in native.list() if not tool.permission_exempt and tool.category != "recording_rule"
@@ -404,6 +404,9 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
             "search_index_set_context",
             "analyze_field",
             "search_log_clustering_pattern",
+            "set_log_clustering_remark",
+            "update_log_clustering_remark",
+            "delete_log_clustering_remark",
         ),
         "search_log_v2",
         "bk_log_search",
@@ -3620,6 +3623,81 @@ def direct_gateway(monkeypatch, request_factory, native_http, io):
         return response, request, permission, ordinary
 
     return run
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("unified", [False, True])
+def test_remark_denied_never_dispatches(monkeypatch, direct_gateway, io, native, unified):
+    if not native:
+        monkeypatch.setattr(settings, "MCP_NATIVE_PERMISSION_TOOLS", [])
+    io.iam.is_allowed.return_value = False
+    name = "set_log_clustering_remark"
+    args = {
+        "bk_biz_id": 2,
+        "index_set_id": 123,
+        "signature": "s",
+        "origin_pattern": None,
+        "groups": {},
+        "remark": "first",
+        "confirm": True,
+    }
+    body = {"tool_name": name, "tool_args": args} if unified else args
+    path = "/api/v4/unified_mcp/execute_tool/" if unified else None
+    response, _, _, ordinary = direct_gateway(name, body, marker=True, path=path)
+    assert response.status_code == 403
+    ordinary.assert_not_called()
+    io.dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "index_data", [{"is_group": True}, {"is_platform_index": True}, {"space_uid": "bkcc__3", "bk_biz_id": 3}]
+)
+def test_remark_permission_probe_rejects_unsupported_index_even_with_mcp_access(request_factory, io, index_data):
+    io.monitor.iam_client.is_allowed.side_effect = lambda query: True
+    io.catalog.return_value = [{**io.catalog.return_value[0], **index_data}]
+    tool = registry.get_tool_registry().get("delete_log_clustering_remark")
+    with pytest.raises((PermissionDenied, ValidationError)):
+        auth.permission_state(tool, request_factory(), 2, {"index_set_id": 123})
+    io.monitor.iam_client.is_allowed.assert_not_called()
+    io.dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("unified", [False, True])
+@pytest.mark.parametrize("action", ["set", "update", "delete"])
+@pytest.mark.parametrize("confirm", [True, False, "true", None])
+def test_remark_gateway_checks_permission_and_dispatches_once(
+    monkeypatch, direct_gateway, io, native, unified, action, confirm
+):
+    if not native:
+        monkeypatch.setattr(settings, "MCP_NATIVE_PERMISSION_TOOLS", [])
+        io.monitor.iam_client.is_allowed.side_effect = None
+        io.monitor.iam_client.is_allowed.return_value = True
+    name = f"{action}_log_clustering_remark"
+    args = {"bk_biz_id": 2, "index_set_id": 123, "signature": "s", "origin_pattern": None, "groups": {}}
+    if confirm is not None:
+        args["confirm"] = confirm
+    if action != "set":
+        args["create_time"] = 1000
+    if action == "update":
+        args.update(old_remark="first", new_remark="next")
+    else:
+        args["remark"] = "first"
+    body = {"tool_name": name, "tool_args": args} if unified else args
+    path = "/api/v4/unified_mcp/execute_tool/" if unified else None
+    response, request, permission, ordinary = direct_gateway(name, body, marker=unified, path=path)
+    ordinary.assert_not_called()
+    if confirm is not True:
+        assert response.status_code == 400
+        io.dispatch.assert_not_called()
+        return
+    assert response.status_code == 200
+    io.dispatch.assert_called_once_with(name, {**args, "bk_biz_id": "2"})
+    if native:
+        assert request.mcp_permission_action == "search_log_v2"
+        assert io.iam.is_allowed.call_args.args[0].resources[0].id == "123"
+    else:
+        permission.is_allowed_by_biz.assert_called_once_with(2, "using_log_mcp", raise_exception=True)
 
 
 @pytest.mark.parametrize("native", [False, True])

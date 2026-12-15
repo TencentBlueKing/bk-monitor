@@ -742,58 +742,61 @@ class PatternHandler:
 
     @atomic
     def set_clustering_remark(self, params: dict, method: str = "create"):
-        """
-        日志聚类-数据指纹 页面展示信息修改
-        """
-        remark_obj = self._materialize_remark(params)
+        """编辑和删除只允许命中本人原文，未命中时保留前端依赖的 remark 列表。"""
+        username = get_request_username()
         now = int(arrow.now().timestamp() * 1000)
-        # 如果不存在则新建  同时同步其它signature或origin_pattern相同的ClusteringRemark
         if method == "create":
-            remark_info = {"username": get_request_username(), "create_time": now, "remark": params["remark"]}
+            remark_obj = self._materialize_remark(params)
+            affected = {"username": username, "create_time": now, "remark": params["remark"]}
             if not remark_obj:
                 remark_obj = ClusteringRemark.objects.create(
                     bk_biz_id=self._clustering_config.bk_biz_id,
                     signature=params["signature"],
-                    origin_pattern=params["origin_pattern"],
+                    origin_pattern=params.get("origin_pattern") or "",
                     groups=params["groups"],
                     group_hash=ClusteringRemark.convert_groups_to_groups_hash(params["groups"]),
-                    remark=[remark_info],
+                    remark=[affected],
                 )
             else:
-                if remark_obj.remark:
-                    remark_obj.remark.append(remark_info)
-                else:
-                    remark_obj.remark = [remark_info]
+                remark_obj.remark = [*(remark_obj.remark or []), affected]
                 remark_obj.save()
-        elif method == "update":
-            if not remark_obj:
-                return
-            # 当前备注信息修改
-            for remark in remark_obj.remark:
-                if (
-                    remark["create_time"] == params["create_time"]
-                    and remark["username"] == get_request_username()
-                    and remark["remark"] == params["old_remark"]
-                ):
-                    remark["remark"] = params["new_remark"]
-                    remark["create_time"] = now
-                    break
-            remark_obj.save()
-        elif method == "delete":
-            if not remark_obj:
-                return
-            for remark in remark_obj.remark:
-                if (
-                    remark["create_time"] == params["create_time"]
-                    and remark["username"] == get_request_username()
-                    and remark["remark"] == params["remark"]
-                ):
-                    remark_obj.remark.remove(remark)
-                    break
+        elif method in ("update", "delete"):
+            target = {
+                "username": username,
+                "create_time": params["create_time"],
+                "remark": params["old_remark"] if method == "update" else params["remark"],
+            }
+            # 按展示规则只读定位，包括精确空记录对继承的阻断。未命中时前端仍能展示原列表。
+            origin_pattern = params.get("origin_pattern") or ""
+            candidates = ClusteringRemark.filter_matched_remarks(
+                self._clustering_config.bk_biz_id, params["signature"], origin_pattern
+            )
+            content = ClusteringRemark.resolve_inherited_content(
+                candidates,
+                signature=params["signature"],
+                origin_pattern=origin_pattern,
+                group_dict=params["groups"],
+                group_fields=self._clustering_config.group_fields or [],
+                allow_inherit=self._allow_remark_group_inherit,
+            )
+            remark_obj = content.remark_source
+            affected = remark_obj.find_remark(target) if remark_obj else None
+            if not affected or (method == "update" and params["new_remark"] == target["remark"]):
+                return {"changed": False, "remark": (remark_obj.remark or []) if remark_obj else []}
+            if not content.exact:
+                # 只修改物化后的副本，并复核并发创建的精确记录。
+                remark_obj = self._materialize_remark(params)
+                affected = remark_obj.find_remark(target) if remark_obj else None
+                if not affected:
+                    return {"changed": False, "remark": (remark_obj.remark or []) if remark_obj else []}
+            if method == "update":
+                affected.update(remark=params["new_remark"], create_time=now)
+            else:
+                remark_obj.remark.remove(affected)
             remark_obj.save()
         else:
             return
-        return model_to_dict(remark_obj)
+        return {**model_to_dict(remark_obj), "changed": True, "affected_remark": affected}
 
     @classmethod
     def _generate_strategy_result(cls, strategy_result):

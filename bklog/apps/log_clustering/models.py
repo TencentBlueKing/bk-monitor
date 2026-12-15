@@ -270,6 +270,13 @@ class ClusteringRemark(SoftDeleteModel):
             .first()
         )
 
+    def find_remark(self, target: dict):
+        """按原作者、创建时间和原文精确定位，不受条目其他展示字段影响。"""
+        return next(
+            (item for item in self.remark or [] if all(item.get(key) == value for key, value in target.items())),
+            None,
+        )
+
     @classmethod
     def materialize_inherited_remark(
         cls,

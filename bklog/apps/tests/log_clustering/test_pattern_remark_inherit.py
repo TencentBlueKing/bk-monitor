@@ -276,6 +276,61 @@ class TestPatternRemarkMaterialize(TestCase):
     def base_params(self, **kwargs):
         return {"signature": SIGNATURE, "origin_pattern": "", "groups": copy.deepcopy(CURRENT_GROUPS), **kwargs}
 
+    def test_create_without_origin_pattern(self):
+        result = self.handler.set_clustering_remark(self.base_params(groups={}, origin_pattern=None, remark="first"))
+        self.assertTrue(result["changed"])
+        self.assertEqual(result["affected_remark"], result["remark"][0])
+        self.assertEqual(ClusteringRemark.objects.get(groups={}).origin_pattern, "")
+
+    def test_stale_or_foreign_remark_never_materializes_or_saves(self):
+        for method in ("update", "delete"):
+            for username, timestamp, text in (
+                ("other", 1000, "inherited remark"),
+                ("tester", 1001, "inherited remark"),
+                ("tester", 1000, "stale"),
+            ):
+                with (
+                    self.subTest(method=method, username=username, timestamp=timestamp, text=text),
+                    patch("apps.log_clustering.handlers.pattern.get_request_username", return_value=username),
+                    patch.object(ClusteringRemark, "save") as save,
+                ):
+                    params = self.base_params(create_time=timestamp, old_remark=text, new_remark="edited", remark=text)
+                    result = self.handler.set_clustering_remark(params, method)
+                    self.assertEqual(result, {"changed": False, "remark": [INHERITED_REMARK]})
+                    save.assert_not_called()
+                    self.assertEqual(ClusteringRemark.objects.count(), 1)
+
+    def test_same_text_does_not_materialize_or_change_timestamp(self):
+        params = self.base_params(create_time=1000, old_remark="inherited remark", new_remark="inherited remark")
+        with patch.object(self.handler, "_materialize_remark") as materialize:
+            result = self.handler.set_clustering_remark(params, "update")
+        materialize.assert_not_called()
+        self.assertEqual(result, {"changed": False, "remark": [INHERITED_REMARK]})
+
+    def test_exact_record_blocks_inheritance_and_foreign_edits(self):
+        exact = build_remark(CURRENT_GROUPS, remark=[{**INHERITED_REMARK, "username": "other"}])
+        with patch.object(ClusteringRemark, "save") as save:
+            for method in ("update", "delete"):
+                params = self.base_params(
+                    create_time=1000, old_remark="inherited remark", new_remark="edited", remark="inherited remark"
+                )
+                result = self.handler.set_clustering_remark(params, method)
+                self.assertFalse(result["changed"])
+                self.assertEqual(result["remark"], exact.remark)
+            save.assert_not_called()
+
+    def test_disabled_inheritance_cannot_delete_ancestor(self):
+        feature_config = {CLUSTERING_REMARK_GROUP_FALLBACK_BIZ_ID_BLACK_LIST: [BK_BIZ_ID]}
+        with patch(
+            "apps.log_clustering.handlers.pattern.FeatureToggleObject.toggle",
+            return_value=Toggle(feature_config=feature_config),
+        ):
+            result = self.handler.set_clustering_remark(
+                self.base_params(create_time=1000, remark="inherited remark"), "delete"
+            )
+        self.assertFalse(result["changed"])
+        self.assertEqual(ClusteringRemark.objects.count(), 1)
+
     def test_create_remark_keeps_inherited_content(self):
         self.handler.set_clustering_remark(self.base_params(remark="new remark"), method="create")
 
@@ -309,10 +364,13 @@ class TestPatternRemarkMaterialize(TestCase):
         self.assertEqual(self.source.remark, [INHERITED_REMARK])
 
     def test_delete_inherited_remark_after_materialize(self):
-        self.handler.set_clustering_remark(
+        result = self.handler.set_clustering_remark(
             self.base_params(create_time=1000, remark="inherited remark"), method="delete"
         )
 
+        self.assertTrue(result["changed"])
+        self.assertEqual(result["affected_remark"], INHERITED_REMARK)
+        self.assertEqual(result["remark"], [])
         self.assertEqual(self.get_materialized().remark, [])
         self.source.refresh_from_db()
         self.assertEqual(self.source.remark, [INHERITED_REMARK])
