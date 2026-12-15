@@ -29,6 +29,7 @@ from bkmonitor.utils.time_tools import parse_time_compare_abbreviation
 from constants.data_source import TS_MAX_SLIMIT, DataSourceLabel
 from core.drf_resource import Resource, api, resource
 from core.errors.api import BKAPIError
+from monitor_web.cc.resources.cmdb import validate_target_instance_limit
 from monitor_web.grafana.data_migrate import TimeSeriesPanel
 
 logger = logging.getLogger(__name__)
@@ -419,6 +420,7 @@ class GetGraphQueryConfig(Resource):
             return set(), []
 
         if target_instances:
+            validate_target_instance_limit(target_instances)
             for query_config in unify_query_config["query_configs"]:
                 if "filter_dict" not in query_config:
                     query_config["filter_dict"] = {}

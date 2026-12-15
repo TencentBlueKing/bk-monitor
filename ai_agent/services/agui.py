@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import re
 import time
 from uuid import uuid4
 
@@ -12,6 +13,7 @@ from django.core.cache import cache
 from ai_agent.services.agent_trace import trace_footer
 from ai_agent.services.generative_ui import GenerativeFenceStreamFilter, generative_ui_enabled
 from ai_agent.services.tool_presentation import (
+    GENERATIVE_UI_TOOL_NAMES,
     format_public_tool_arguments,
     format_public_tool_result,
     sanitize_value,
@@ -33,7 +35,7 @@ def public_tool_call(call, phase):
     return {
         "id": call.id,
         "name": raw_name,
-        "display_name": tool_display_name(raw_name),
+        "display_name": tool_display_name(raw_name, getattr(call, "arguments", None)),
         "phase": phase,
         "arguments": arguments,
         "result": content,
@@ -91,18 +93,28 @@ class ChatRun:
 
 def _card_chunk_delay() -> float:
     try:
-        return max(0.0, min(0.5, float(getattr(settings, "AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY", 0.04))))
+        return max(0.0, min(0.5, float(getattr(settings, "AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY", 0.0))))
     except (TypeError, ValueError):
-        return 0.04
+        return 0.0
+
+
+_CARD_CLAIM = re.compile(
+    r"(?:卡片|图表)(?:\*\*)?\s*已(?:经)?(?:成功)?(?:展示|显示|生成|发布|渲染)"
+    r"|已(?:经)?(?:成功)?(?:为你|为您)?(?:展示|显示|生成|发布|渲染)了?[^，。！？\n]{0,12}(?:卡片|图表)"
+    r"|(?:请查看|请看|详见|见|查看)(?:上方|下方|下面|以下)(?:的)?[^，。！？\n]{0,8}(?:卡片|图表)"
+)
 
 
 def _events(session_code, chunks, history, run, on_error, *, generative_ui_collector=None):
     message_id = uuid4().hex
     text_started = False
     completed = False
+    direct_answer = None
     failed = False
     closing = False
     seen_calls, seen_results = set(), set()
+    publication_failed = False
+    pending_text = []
     use_fence_filter = generative_ui_collector is not None or generative_ui_enabled()
     fence_filter = GenerativeFenceStreamFilter() if use_fence_filter else None
     error_event = {
@@ -115,11 +127,25 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
         history.record(event)
         return encode_event(event)
 
+    def checked_text(delta, *, final=False):
+        # 只在发卡失败且没有已登记卡片时暂存未结束的句子，避免半句先写入历史。
+        if not publication_failed or (generative_ui_collector and generative_ui_collector.has_publications()):
+            text = "".join(pending_text) + delta
+            pending_text.clear()
+            return text
+        end = len(delta) if final else max(delta.rfind(mark) for mark in "。！？\n") + 1
+        if not end and not final:
+            pending_text.append(delta)
+            return ""
+        text = "".join(pending_text) + delta[:end]
+        pending_text.clear()
+        if delta[end:]:
+            pending_text.append(delta[end:])
+        return _CARD_CLAIM.sub("卡片未能展示", text)
+
     def flush_filtered_text():
         nonlocal text_started
-        if fence_filter is None:
-            return None
-        tail = fence_filter.flush()
+        tail = checked_text(fence_filter.flush() if fence_filter is not None else "", final=True)
         if not tail:
             return None
         events_out = []
@@ -153,6 +179,7 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
             if kind == "done":
                 for frame in flush_filtered_text() or ():
                     yield frame
+                direct_answer = payload.get("content") if payload.get("direct_answer") else None
                 completed = True
                 continue  # Its full text has already been emitted as deltas.
             call = payload.get("tool_call")
@@ -169,10 +196,15 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                         fence_filter = GenerativeFenceStreamFilter()
                 if call_id not in seen_calls:
                     seen_calls.add(call_id)
-                    yield emit({"type": "TOOL_CALL_START", "toolCallId": call_id, "toolCallName": call["name"]})
+                    start = {"type": "TOOL_CALL_START", "toolCallId": call_id, "toolCallName": call["name"]}
+                    if call.get("display_name") and call["display_name"] != call["name"]:
+                        start["description"] = call["display_name"]
+                    yield emit(start)
                     yield emit({"type": "TOOL_CALL_ARGS", "toolCallId": call_id, "delta": call["arguments"]})
                 if phase == "end":
                     seen_results.add(call_id)
+                    if call["name"] in GENERATIVE_UI_TOOL_NAMES or call["name"] == "publish_component":
+                        publication_failed = call["is_error"]
                     yield emit({"type": "TOOL_CALL_END", "toolCallId": call_id})
                     yield emit(
                         {
@@ -190,6 +222,10 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
             delta = fence_filter.feed(payload["content"]) if fence_filter is not None else payload["content"]
             if not delta:
                 continue
+            if publication_failed:
+                delta = checked_text(delta)
+                if not delta:
+                    continue
             if not text_started:
                 text_started = True
                 yield emit({"type": "TEXT_MESSAGE_START", "messageId": message_id, "role": "assistant"})
@@ -266,6 +302,23 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
             logger.error("AG-UI error reporting failed, error_type=%s", type(error).__name__)
         yield encode_event(error_event)
     else:
+        # 只在文字落库、卡片绑定完成后发送本轮追问。旧版客户端忽略此扩展事件。
+        if direct_answer and generative_ui_collector is not None:
+            from ai_agent.services.alert_followup import remember_alert
+            from ai_agent.services.direct_diagnosis import direct_questions
+
+            questions = direct_questions(
+                history.user_input, direct_answer, generative_ui_collector.refs, history.recent_questions
+            )
+            if questions is not None:
+                remember_alert(history, generative_ui_collector, direct_answer)
+                yield encode_event(
+                    {
+                        "type": "CUSTOM",
+                        "name": "monitor.report_suggestions",
+                        "value": {"threadId": session_code, "messageId": message_id, "questions": questions},
+                    }
+                )
         yield encode_event(
             {"type": "RUN_FINISHED", "threadId": session_code, "runId": run.run_id, "outcome": {"type": "success"}}
         )

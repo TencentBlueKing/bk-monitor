@@ -225,11 +225,12 @@ class StrategyCacheManager(CacheManager):
     @classmethod
     def get_disabled_bkms_biz_ids(cls) -> set[int]:
         """每轮读取持久状态，策略执行资格不使用进程内空间缓存。"""
+        # 多租户下前缀因租户而异，数据库只粗筛，由 is_disabled_bkms_space 精确判定
         spaces = Space.objects.filter(
             space_type_id=SpaceTypeEnum.BKCI.value,
-            space_id__istartswith=BKMS_SPACE_ID_PREFIX,
+            space_id__icontains=BKMS_SPACE_ID_PREFIX,
             status=SpaceStatus.DISABLED.value,
-        ).values("id", "space_type_id", "space_id", "status")
+        ).values("id", "bk_tenant_id", "space_type_id", "space_id", "status")
         return {-space["id"] for space in spaces if is_disabled_bkms_space(space)}
 
     @classmethod

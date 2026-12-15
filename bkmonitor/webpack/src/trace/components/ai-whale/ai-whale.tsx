@@ -28,6 +28,7 @@ import {
   type PropType,
   computed,
   defineComponent,
+  h,
   nextTick,
   onBeforeUnmount,
   onMounted,
@@ -38,6 +39,7 @@ import {
 
 import {
   type AddToChatEvent,
+  type AlertConclusionData,
   type ChatDraft,
   type DetailEvent,
   type PromptEvent,
@@ -173,8 +175,15 @@ export default defineComponent({
     });
     const frame = useWindowFrame();
 
+    const conclusionLabels: Record<string, string> = {
+      'conclusion.unlinkedBefore': '',
+      'conclusion.unlinkedStrong': t('告警分析'),
+      'conclusion.unlinkedAfter': t('以下结论基于告警自身的观测数据：'),
+    };
+
     // 卡片文案先走项目 i18n，没有翻译时用卡片包自带的中文
     const formatCardText = (key: string, params?: Record<string, number | string>) => {
+      if (key in conclusionLabels) return conclusionLabels[key];
       const source = zhCnMessages[key] ?? key;
       if (te(source)) return t(source, params ?? {});
       if (!params) return source;
@@ -290,7 +299,7 @@ export default defineComponent({
     const diagnoseAlert = ({ alarmId, bizId }: AiWhaleAlertOptions) => {
       releaseStaleDock();
       visible.value = true;
-      chat.ask(t('帮我诊断分析这个告警，告警 id: {alarmId}，业务 id: {bizId}', { alarmId, bizId }), { alarmId, bizId });
+      chat.ask(t('帮我分析告警ID为{alarmId}的告警事件', { alarmId }), { alarmId, bizId });
     };
 
     const toggle = () => {
@@ -372,6 +381,30 @@ export default defineComponent({
       },
       services: cardServices,
     });
+
+    // 旧会话也可能含有故障诊断的实体引用。只格式化可见文本，保留动作和已保存的卡片。
+    const conclusionCard = generativeUi.registry['alert.conclusion'];
+    type ConclusionElement = { props: { data: AlertConclusionData } };
+    const entityName = (text: string) =>
+      text.replace(
+        /\$\{(?:APMService|BcsCluster|BcsNamespace|BcsWorkload|BcsService|BcsPod|BkNodeHost|Alert|Strategy):([^{}\n]+)\}/g,
+        '$1'
+      );
+    const displayConclusion: FunctionalComponent<{ element: ConclusionElement }> = (props, { attrs, slots }) => {
+      const { element } = props;
+      const { data } = element.props;
+      const fields = data.fields.map(field => {
+        const value = field.value;
+        if (typeof value === 'string') return { ...field, value: entityName(value) };
+        return { ...field, value: { ...value, content: entityName(value.content) } };
+      });
+      return h(
+        conclusionCard,
+        { ...attrs, element: { ...element, props: { ...element.props, data: { ...data, fields } } } },
+        slots
+      );
+    };
+    generativeUi.registry['alert.conclusion'] = displayConclusion;
 
     const handleSelectSession = (sessionCode: string) => {
       historyVisible.value = false;
@@ -970,7 +1003,7 @@ export default defineComponent({
                 commonTippyOptions={this.commonTippyOptions}
                 generativeUi={this.generativeUi}
                 menuSources={[]}
-                messages={chat.messages.value}
+                messages={chat.displayMessages.value}
                 messageStatus={chat.messageStatus.value}
                 messageTools={HIDDEN_AGENT_TOOLS}
                 models={[]}
@@ -979,7 +1012,7 @@ export default defineComponent({
                 placeholder={this.dock ? this.t('在页面上划词，可添加至聊天继续追问...') : undefined}
                 resizeProps={ASIDE_RESIZE_PROPS}
                 selectedShortcut={chat.selectedShortcut.value}
-                shortcuts={chat.chatShortcuts.value}
+                shortcuts={[]}
                 supportUpload={false}
                 onAgentAction={chat.handleAgentAction}
                 onAgentFeedback={chat.handleAgentFeedback}

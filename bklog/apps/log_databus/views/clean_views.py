@@ -28,6 +28,7 @@ from apps.iam import ActionEnum, Permission, ResourceEnum
 from apps.iam.exceptions import PermissionDeniedError
 from apps.iam.handlers.drf import InstanceActionPermission, ViewBusinessPermission, insert_permission_field
 from apps.log_databus.handlers.clean import CleanHandler, CleanTemplateHandler
+from apps.log_databus.handlers.collector import CollectorHandler
 from apps.log_databus.handlers.etl import EtlHandler
 from apps.log_databus.models import BKDataClean, CleanTemplate
 from apps.log_databus.serializers import (
@@ -678,6 +679,7 @@ class CleanTemplateViewSet(ModelViewSet):
         @apiGroup 23_clean_template
         @apiDescription 使用已保存的模板配置解析日志样例，并返回模板字段匹配情况
         @apiParam {String} data 日志样例
+        @apiParam {Int} [collector_config_id] 使用指定采集项的链路预览
         @apiSuccess {Float} match_rate 字段匹配率
         @apiSuccess {Int} normal_count 正常字段数
         @apiSuccess {Int} abnormal_count 异常字段数
@@ -686,8 +688,19 @@ class CleanTemplateViewSet(ModelViewSet):
         """
         clean_template = self.get_object()
         data = self.params_valid(CleanTemplatePreviewSerializer)
+        collector = None
+        if collector_config_id := data.get("collector_config_id"):
+            if not settings.IGNORE_IAM_PERMISSION:
+                Permission(request=request).is_allowed(
+                    action=ActionEnum.MANAGE_COLLECTION,
+                    resources=[ResourceEnum.COLLECTION.create_instance(collector_config_id)],
+                    raise_exception=True,
+                )
+            collector = CollectorHandler(collector_config_id=collector_config_id).data
         return Response(
-            CleanTemplateHandler(clean_template_id=clean_template.clean_template_id).preview(data=data["data"])
+            CleanTemplateHandler(clean_template_id=clean_template.clean_template_id).preview(
+                data=data["data"], collector=collector
+            )
         )
 
     @list_route(methods=["POST"])

@@ -252,7 +252,9 @@ DELETE /v4/namespaces/bkbase/flows/{flow_name}/
 - Flow 必须指定 `metadata.annotations.task_stopped`，字符串 `"false"` 表示期望运行，`"true"` 表示期望停止；不下发 `spec.desired_status`。
 - `VmSourceNode` 的源 RT 必须已有 VM storage。
 - 外部来源的 `VmSourceNode.data` 的 namespace 和 name 来自源表对应的 `ResultTableConfig`，不按 VMRT 推导资源名。
-- 明确引用当前 record 的 PromQL 选择器从本组输出 VMRT 读取历史样本。Flow 复用输出节点声明的 namespace 和结果表名创建对应的 `VmSourceNode`。设置组 data_label 后，预览和下发均按 `bkmonitor:<本组 data_label>:<record>` 解析裸名自引用，其他组的同名指标可显式限定来源。未设置 data_label 时沿用空间裸名路由。 自引用按单条 record 的指标名识别。正式执行时，若本次刚为输出表发布新的非空 data_label 且配置含自引用，整组等待 1 秒再解析。未匹配到本组输出路由的自引用再等 1 秒重试一次；仍未匹配时返回错误并提示稍后重试。预览无需等待。沿用已有标签时，包括用户手动重试，直接检查本次解析结果；自引用未命中本组输出表即报错，本次不下发。
+- 明确引用当前 record 的 PromQL 选择器从本组输出 VMRT 读取历史样本。Flow 复用输出节点声明的 namespace 和结果表名创建对应的 `VmSourceNode`。自引用按单条 record 识别。裸指标名和显式使用本组 data_label 的同名指标都绑定到本组完整输出表名（含 `.__default__`），例如 `{__name__="bkmonitor:<table_id>:<record>"}`。其他来源的同名指标可显式指定其他 data_label。原始声明保持不变。
+
+首次预览尚未分配输出表时，只查询外部选择器，组内所有自引用共计一个待创建的来源。此时自引用规则的 `metricql` 暂时返回原始 PromQL。首次正式执行会先创建输出表并发布路由，有自引用时等待 1 秒再解析完整表达式。未命中输出路由的自引用再等 1 秒重试一次。已有输出表时直接解析，无需等待。正式解析未命中本组输出路由时不下发。
 
 同组 B 引用 A 不会触发这项来源补充，组内配置顺序也不保证 B 能读到 A 本轮的结果。
 - `RecordingRuleNode.inputs` 指向一个或多个 `VmSourceNode.name`。

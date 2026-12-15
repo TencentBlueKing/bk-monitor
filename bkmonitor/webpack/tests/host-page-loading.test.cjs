@@ -30,7 +30,7 @@ function load(file, dependencies = {}, globals = {}) {
   return module.exports;
 }
 
-const { createHostListRow } = load(`${root}/utils/host-list-core.ts`, {
+const { createHostListRow, sortRows } = load(`${root}/utils/host-list-core.ts`, {
   'monitor-common/utils': { isObject: value => value !== null && typeof value === 'object' },
 });
 
@@ -72,6 +72,7 @@ test('controller full handoff retains newly selected rows', async () => {
     },
     '../constants/enum': load(`${root}/constants/enum.ts`),
     '../constants/host-list': { HOST_FILTER_FIELDS: [], HOST_LIST_COLUMNS: [], HOST_LIST_DEFAULT_PAGE_SIZE: 50 },
+    '../utils/host-list': { sortRows },
     '../utils/share-scope': load(`${root}/utils/share-scope.ts`),
     './use-host-list-data': {
       useHostListData: options => {

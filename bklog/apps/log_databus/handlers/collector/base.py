@@ -476,6 +476,8 @@ class CollectorHandler:
         启动采集配置
         :return: task_id
         """
+        # 与停用态 V4 预置串行，并读取预置完成后的 enable_v4。
+        self.data = CollectorConfig.objects.select_for_update().get(pk=self.data.pk)
         self._itsm_start_judge()
 
         self._apply_clean_template_before_start()
@@ -518,6 +520,7 @@ class CollectorHandler:
         停止采集配置
         :return: task_id
         """
+        self.data = CollectorConfig.objects.select_for_update().get(pk=self.data.pk)
         self.data.is_active = False
         self.data.save()
 

@@ -47,6 +47,7 @@ class FlowBuilder:
         self.raw_spans = raw_spans
         self.spans = spans
         self.token_matrix: dict[str, Any] | None = None
+        self.has_final_answer: bool | None = None
         # 执行线根节点，build() 后可用
         self.flow: list[dict[str, Any]] = []
         # 各 Agent 的 Token 统计，key 为 span_id，build() 后可用

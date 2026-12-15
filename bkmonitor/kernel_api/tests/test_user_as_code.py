@@ -423,6 +423,7 @@ def test_import_dashboard_supports_v4_new_and_all_edit_and_rejects_viewer(authen
         incremental=True,
     ) == {"result": True}
     perform.assert_called_once()
+    assert perform.call_args.args[0]["dashboard_operator"] == (authenticated.request.user.username, "Editor")
 
 
 # ---------------------------------------------------------------------------
@@ -1238,3 +1239,79 @@ def test_p2_real_permission_provider_error_on_new_dashboard_and_biz_action_audit
     assert audits[0]["action"] == "import_config"
     assert audits[0]["decision"] == expected_decision
     assert audits[0]["error_type"] == "PermissionDeniedError"
+
+
+@pytest.mark.parametrize("entry", ["create", "update", "personal", "application"])
+def test_dashboard_import_uses_authenticated_operator(authenticated, mocker, entry):
+    from kernel_api.resource import grafana
+
+    mocker.patch.object(grafana, "get_request", return_value=authenticated.request)
+    mocker.patch.object(as_code_resources, "get_request", return_value=authenticated.request)
+    mocker.patch.object(as_code_resources, "send_frontend_report_event")
+    import_config = mocker.patch.object(as_code_resources, "import_code_config", return_value=None)
+    params = {
+        "bk_biz_id": 2,
+        "configs": {"grafana/d.json": "{}"},
+        "dashboard_operator": ("forged", "Admin"),
+        "incremental": True,
+    }
+    if entry in ("create", "update"):
+        resource = grafana.CreateDashboardResource if entry == "create" else grafana.UpdateDashboardResource
+        resource().request(**params)
+        assert import_config.call_args.kwargs["overwrite"] is (entry == "update")
+    elif entry == "personal":
+        user_as_code.UserImportConfigResource().request(**params)
+    else:
+        ImportConfigResource().request(**params)
+    expected = None if entry == "application" else (authenticated.request.user.username, "Editor")
+    assert import_config.call_args.kwargs["dashboard_operator"] == expected
+
+
+@pytest.mark.parametrize("operator", [("editor", "Editor"), ("owner", "Admin"), None])
+def test_dashboard_import_grafana_identity(mocker, settings, operator):
+    from api.grafana import default as grafana
+
+    settings.GRAFANA_URL = "http://grafana.invalid/"
+    mocker.patch.object(as_code_parse, "get_or_create_org", return_value={"id": 1})
+    mocker.patch.object(as_code_parse, "get_user_display_name", return_value="display")
+    create_user = mocker.patch.object(as_code_parse, "get_or_create_user", return_value={"id": 3})
+    sync_role = mocker.patch.object(as_code_parse, "sync_user_role")
+    client = mocker.patch.object(as_code_parse, "api", Mock()).grafana
+    client.search_folder_or_dashboard.return_value = {"data": []}
+    client.get_all_data_source.return_value = {"data": []}
+    client.create_folder = grafana.CreateFolder().request
+    client.import_dashboard = grafana.ImportDashboard().request
+    send = mocker.patch.object(grafana.requests, "request")
+    send.return_value.status_code = 200
+    send.return_value.json.return_value = {"id": 4}
+
+    as_code_parse.sync_grafana_dashboards(2, {"folder/d.json": {"title": "d"}}, operator)
+    if operator:
+        create_user.assert_called_once_with(operator[0], display_name="display")
+        sync_role.assert_called_once_with(1, 3, operator[1])
+    else:
+        create_user.assert_not_called()
+        sync_role.assert_not_called()
+    assert send.call_count == 2
+    for call in send.call_args_list:
+        assert call.kwargs["headers"]["X-WEBAUTH-USER"] == (operator[0] if operator else "admin")
+        assert call.kwargs["headers"]["X-Grafana-Org-Id"] == "1"
+        assert "username" not in call.kwargs["json"]
+
+    send.reset_mock()
+    send.return_value.status_code = 403
+    send.return_value.json.return_value = {"message": "denied"}
+    with pytest.raises(ValueError, match="denied"):
+        as_code_parse.sync_grafana_dashboards(2, {"d.json": {"title": "d"}}, operator)
+    send.assert_called_once()
+
+
+def test_mcp_dashboard_rejects_viewer_before_import(authenticated, mocker):
+    from kernel_api.resource import grafana
+
+    mocker.patch.object(grafana, "get_request", return_value=authenticated.request)
+    authenticated.dashboard_role.return_value = GrafanaRole.Viewer
+    import_config = mocker.patch.object(as_code_resources, "import_code_config")
+    with pytest.raises(PermissionDenied, match="dashboard manage"):
+        grafana.UpdateDashboardResource().request(bk_biz_id=2, configs={"grafana/d.json": "{}"})
+    import_config.assert_not_called()

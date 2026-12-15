@@ -209,7 +209,7 @@ export default defineComponent({
               <span
                 key={vital.key}
                 style={{ '--metric-color': vital.color }}
-                class={['vital-metric', 'has-hover']}
+                class={['vital-metric', { 'has-hover': !!vital.hover }]}
                 {...hoverBindings(hoverInfoRef.value, vital.hover)}
               >
                 <span class='vital-label'>{vital.label}</span>

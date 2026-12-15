@@ -120,14 +120,18 @@ class ActiveProfilingExecution(models.Model):
         ]
 
     @classmethod
-    def get_execution(cls, bk_tenant_id, bk_biz_id, scheduled_at, task_id=None):
-        """按执行定位键查找。前端不给立即执行传 task_id，按立即执行与计划时间定位，
-        同一业务同一毫秒提交两次立即执行时可能定位到另一次，按极小概率接受"""
+    def get_execution(cls, bk_tenant_id, bk_biz_id, scheduled_at, task_id=None, schedule_type=None):
+        """按执行定位键查找。立即执行的 task_id 是执行行 id，传入时精确定位；
+        前端不给立即执行传 task_id，按立即执行与计划时间定位，同一业务同一毫秒提交两次立即执行时可能定位到另一次，
+        页面按极小概率接受，外部接口要求带 task_id。
+        计划 ID 与执行行 id 取值空间不同、数值可能相同，传入 schedule_type 时再按执行方式过滤"""
         queryset = cls.objects.filter(bk_tenant_id=bk_tenant_id, bk_biz_id=bk_biz_id, scheduled_at=scheduled_at)
         if task_id is None:
             queryset = queryset.filter(schedule_type="immediate")
         else:
             queryset = queryset.filter(task_id=task_id)
+        if schedule_type:
+            queryset = queryset.filter(schedule_type=schedule_type)
         execution = queryset.first()
         if execution is None:
             raise ValueError(_("执行记录不存在"))

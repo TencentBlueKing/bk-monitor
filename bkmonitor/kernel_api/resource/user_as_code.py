@@ -248,11 +248,11 @@ def _check_dashboard_view_permission(user: Any, bk_biz_id: int, dashboard_uids: 
     raise PermissionDenied("Permission denied: missing dashboard view permission.")
 
 
-def _check_dashboard_manage_permission(user: Any, bk_biz_id: int) -> None:
+def get_dashboard_import_operator(user: Any, bk_biz_id: int) -> tuple[str, str]:
     """校验用户对目标业务的仪表盘管理权限，兼容 V3 空间动作与 V4 角色授权。"""
     role = DashboardPermission.get_user_role(user.username, str(bk_biz_id), force_check=True)
     if role >= GrafanaRole.Editor:
-        return
+        return user.username, role.name
 
     permission = Permission(user.username, bk_tenant_id=user.tenant_id)
     permission.skip_check = False
@@ -264,7 +264,7 @@ def _check_dashboard_manage_permission(user: Any, bk_biz_id: int) -> None:
             ActionEnum.EDIT_SINGLE_DASHBOARD, "grafana_dashboard", (probe_id,), bk_biz_id=bk_biz_id
         )
         if edit_result.all_granted:
-            return
+            return user.username, GrafanaRole.Editor.name
 
     raise PermissionDenied("Permission denied: missing dashboard manage permission.")
 
@@ -437,7 +437,7 @@ class UserImportConfigResource(UserAsCodeAuthMixin, ImportConfigResource):
             )
             _check_biz_actions(user, bk_biz_id, actions)
             if require_dashboard_manage:
-                _check_dashboard_manage_permission(user, bk_biz_id)
+                validated["dashboard_operator"] = get_dashboard_import_operator(user, bk_biz_id)
             _audit_user_as_code(
                 self.audit_action_name,
                 "allowed",

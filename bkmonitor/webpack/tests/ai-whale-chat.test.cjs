@@ -89,7 +89,7 @@ function setup(t, initialBiz = 12) {
         reset() { session.current.value = null; session.list.value = []; },
       };
       const message = {
-        list: ref([]), isListLoading: ref(false),
+        list: ref([]), isListLoading: ref(false), isDeleteLoading: ref(false),
         async getMessages(sessionCode) {
           request('session_content/', { session_code: sessionCode });
           message.list.value = [{ role: 'assistant', sessionCode }];
@@ -346,9 +346,9 @@ function setupWindow(t) {
   const shortcuts = [];
   const deps = {
     vue: { ...vue, provide() {}, onMounted() {}, onBeforeUnmount() {} },
-    'vue-i18n': { useI18n: () => ({ t: text => text }) },
+    'vue-i18n': { useI18n: () => ({ t: (text, params) => text.replace('{alarmId}', params?.alarmId) }) },
     '@blueking/ai-whale-cards': { createDefaultServices: () => ({}), createFormatTime() {} },
-    '@blueking/ai-whale-cards/generative-ui/vue': { createWhaleCardsGenerativeUi() {} },
+    '@blueking/ai-whale-cards/generative-ui/vue': { createWhaleCardsGenerativeUi: () => ({ registry: { 'alert.conclusion': {} } }) },
     'monitor-common/utils/timezone': { getTimezone() {} },
     './use-window-frame': { useWindowFrame: () => ({ follow() {}, stopFollow() {}, fullScreen: vue.shallowRef(false) }) },
     './use-ai-whale-chat': { useAiWhaleChat: () => ({
@@ -375,6 +375,8 @@ test('跨空间浮窗关闭后回到宿主，重新打开并从首页提问不�
   handle.diagnoseAlert({ alarmId: 'x', bizId: -42 });
   await settleWindow();
   assert.equal(state.chats.at(-1).bizId, -42);
+  assert.equal(state.chats.at(-1).content, '帮我分析告警ID为x的告警事件');
+  assert.deepEqual(alertFields(state.chats.at(-1).property), { alert_id: 'x', bk_biz_id: '-42' });
   handle.close();
   assert.equal(view.visible.value, false);
   assert.equal(chat.session.bizId, 12);
@@ -444,4 +446,52 @@ test('关闭停靠后立即诊断另一业务，旧详情稍后卸载时不能�
   await settleWindow();
   assert.equal(view.visible.value, true);
   assert.equal(chat.session.bizId, 8);
+});
+
+test('卡片追问只隐藏用户消息末尾的协议标记，原文可重发', t => {
+  const { chat, state } = setup(t);
+  const marker = '\n\n[卡片上下文](#whale-context=' + 'a'.repeat(32) + '.0)';
+  const rows = [
+    { role: 'user', content: '追问' + marker },
+    { role: 'user', content: '例子' + marker + '结束' },
+    { role: 'assistant', content: '说明' + marker },
+  ];
+  state.helpers.at(-1).message.list.value = rows;
+  assert.deepEqual(chat.session.displayMessages.value.map(m => m.content), ['追问', rows[1].content, rows[2].content]);
+  assert.equal(chat.session.messages.value[0].content, '追问' + marker);
+});
+
+test('删除旧轮或删除失败后保留当前建议，删除最后一轮后清理建议', async t => {
+  const { chat, state } = setup(t);
+  const { message } = state.helpers.at(-1);
+  const rows = [1, 2].flatMap(id => [{ role: 'user', id }, { role: 'assistant', id: id + 10 }]);
+  message.list.value = rows;
+  chat.session.suggestions.value = ['继续'];
+  message.deleteMessages = async removed => { message.list.value = message.list.value.filter(m => !removed.includes(m)); };
+  await chat.session.handleUserAction({ id: 'delete' }, rows[0]);
+  assert.deepEqual(chat.session.suggestions.value, ['继续']);
+  const remove = message.deleteMessages;
+  message.deleteMessages = async () => { throw Error('failed'); };
+  await chat.session.handleUserAction({ id: 'delete' }, rows[2]);
+  assert.deepEqual(chat.session.suggestions.value, ['继续']);
+  message.deleteMessages = remove;
+  await chat.session.handleUserAction({ id: 'delete' }, rows[2]);
+  assert.deepEqual(chat.session.suggestions.value, []);
+});
+
+test('结论卡按服务名展示故障实体，保留原始引用和交互参数', t => {
+  const { view } = setupWindow(t);
+  const render = view.generativeUi.registry['alert.conclusion'];
+  const action = { type: 'link', target: '/example' };
+  const fields = [
+    { value: '${APMService:service-a} / ${Strategy:42}' },
+    { value: { content: '${BcsPod:pod-a}', interaction: action } },
+    { value: '${custom:verbatim}' },
+  ];
+  const element = { props: { data: { variant: 'linked', fields } } };
+  const output = render({ element }, { attrs: {}, slots: {} }).props.element.props.data;
+  assert.equal(output.fields[0].value, 'service-a / 42');
+  assert.deepEqual(output.fields[1].value, { content: 'pod-a', interaction: action });
+  assert.equal(output.fields[2].value, fields[2].value);
+  assert.equal(element.props.data.fields[0].value, '${APMService:service-a} / ${Strategy:42}');
 });
