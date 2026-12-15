@@ -1279,7 +1279,7 @@ class ListDataLink(UseSaaSAuthInfoMixin, DataAccessAPIResource):
 
 
 class _ResultTableDetail(UseSaaSAuthInfoMixin, DataAccessAPIResource):
-    action = "/v4/result_tables/{result_table_id}/"
+    action = "/system/v4/result_tables/{result_table_id}/"
     method = "GET"
     use_tenant_admin = True
 
@@ -1289,7 +1289,7 @@ class _ResultTableDetail(UseSaaSAuthInfoMixin, DataAccessAPIResource):
 
 
 class _ResultTableNamespaces(UseSaaSAuthInfoMixin, DataAccessAPIResource):
-    action = "/v4/tenants/{tenant}/namespaces/"
+    action = "/system/v4/tenants/{tenant}/namespaces/"
     method = "GET"
     use_tenant_admin = True
     backend_cache_type = CacheType.METADATA
