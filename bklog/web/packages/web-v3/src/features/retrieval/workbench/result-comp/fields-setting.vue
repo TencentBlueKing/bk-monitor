@@ -330,7 +330,7 @@ export default {
             useApplicationStore().resetVisibleFields(this.shadowVisible);
             useApplicationStore().updateIsSetDefaultTableColumn();
           });
-        await useApplicationStore().requestIndexSetFieldInfo();
+        if ((await useApplicationStore().requestIndexSetFieldInfo())?.ignored) return;
         await useApplicationStore().requestIndexSetQuery();
       } catch (error) {
         console.warn(error);

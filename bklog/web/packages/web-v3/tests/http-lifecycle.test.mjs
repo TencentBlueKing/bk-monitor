@@ -68,6 +68,7 @@ test('queue preserves duplicate entries, filter removal and selective route canc
 function createClient(t) {
   const previous = globalThis.window;
   globalThis.window = { location: { hash: '' } };
+  const store = {};
   const errors = [];
   t.after(() => {
     if (previous === undefined) delete globalThis.window;
@@ -75,7 +76,7 @@ function createClient(t) {
     assert.deepEqual(errors, []);
   });
   const { default: http, axiosInstance } = loadTypeScript(new URL('../src/platform/http/index.js', import.meta.url), {
-    '@/app/state/domains/application-store': { useApplicationStore: () => ({}) },
+    '@/app/state/domains/application-store': { useApplicationStore: () => store },
     '@/shared/lib/message': { messageWarn: message => errors.push(message) },
     '@/shared/lib/bus': {},
     '@/shared/lib/collector-api-error': { showCaughtApiError: message => errors.push(message) },
@@ -99,7 +100,7 @@ function createClient(t) {
       config.cancelToken?.subscribe(reject);
       calls.push({ config, finish: () => resolve({ config, status: 200, data: { code: 0 } }) });
     });
-  return { http, calls };
+  return { http, calls, store };
 }
 
 function createTestRouter(http) {
@@ -147,6 +148,50 @@ test('index switches preserve the new read, but leaving retrieval still aborts p
   assert.equal(http.queue.get().length, 0);
 });
 
+test('committing a navigation cancels departing reads but preserves target prefetch until its own departure', async t => {
+  const { http, calls } = createClient(t);
+  const router = createTestRouter(http);
+  await router.push('/a');
+  const read = () => http.request('a/read', {}, { cancelWhenRouteChange: true });
+  const departing = read();
+  let incoming;
+  const remove = router.beforeResolve(() => { incoming = read(); });
+  await router.push('/retrieve/B');
+  remove();
+  await assert.rejects(departing, axios.isCancel);
+  assert.equal(calls[1].config.signal.aborted, false);
+  await router.push('/a');
+  await assert.rejects(incoming, axios.isCancel);
+});
+
+test('cache matches operation, parameters and space even when a caller supplies the same ID', async t => {
+  const { http, calls, store } = createClient(t);
+  const read = (id, config = {}) => http.request('a/read', { params: { id } }, { fromCache: true, ...config });
+  for (const config of [{}, { requestId: 'shared' }]) {
+    store.spaceUid = 'first';
+    const a = read('a', config);
+    assert.equal(read('a', config), a);
+    const b = read('b', config);
+    assert.notEqual(b, a);
+    store.spaceUid = 'second';
+    const next = read('b', config);
+    assert.notEqual(next, b);
+    await setImmediate();
+    assert.deepEqual(calls.slice(-3).map(call => call.config.headers['X-Bk-Space-Uid']), ['first', 'first', 'second']);
+    const source = new AbortController();
+    const privateRead = read('b', { ...config, signal: source.signal });
+    assert.notEqual(privateRead, next);
+    source.abort();
+    await assert.rejects(privateRead, axios.isCancel);
+    await setImmediate();
+    calls.forEach(call => call.finish());
+    await Promise.all([a, b, next]);
+    assert.equal(read('b', config), next);
+    await http.cancelCache(config.requestId ?? 'request_a/read');
+    assert.equal(http.cache.get().length, 0);
+  }
+});
+
 test('same operation runs concurrently; finishing one leaves the other abortable on route change', async t => {
   const { http, calls } = createClient(t);
   const router = createTestRouter(http);
@@ -187,6 +232,38 @@ test('route change selects individual reads, preserving same-ID writes, shared c
   await Promise.all([kept, write, override, shared, appRead]);
   assert.equal(http.cache.get('a'), shared);
   assert.deepEqual(http.queue.get(), []);
+});
+
+test('disposing one context hook only cancels its own request', async t => {
+  const { http, calls } = createClient(t);
+  const { useContextRelatedLog } = loadTypeScript(
+    new URL('../src/features/retrieval/workspace/search-result/original-log/standalone-tab/hooks/use-context-related-log.ts', import.meta.url),
+    {
+      vue: { ref: value => ({ value }), onBeforeUnmount() {} },
+      '@/app/state/domains/application-store': { useApplicationStore: () => ({}) },
+      '@/platform/services': { ServicesInstance: { retrieve: {} } },
+      '@/platform/http/index': http,
+      './resolve-related-log-target-row': {},
+      './use-common-related-log': {
+        flattenLogParams: row => row,
+        useCommonRelatedLog: () => ({
+          scrollerRef: {},
+          disposeCommon() {},
+          request: (_, data, requestId) => http.request('a/read', {}, { requestId }),
+        }),
+      },
+    },
+  );
+  const options = { indexSetId: { value: 1 }, targetRow: { value: { dtEventTimeStamp: 1 } } };
+  const first = useContextRelatedLog(options);
+  const second = useContextRelatedLog(options);
+  const pending = [first.requestContentLog(), second.requestContentLog()];
+  await setImmediate();
+  first.dispose();
+  assert.deepEqual(calls.map(call => call.config.signal.aborted), [true, false]);
+  calls[1].finish();
+  await Promise.all(pending);
+  second.dispose();
 });
 
 test('explicit replacement also supports POST queries; late cancellation leaves the replacement queued', async t => {

@@ -502,7 +502,7 @@ export default defineComponent({
       if (store.isSceneMode && store.isSceneFilterEmpty) return;
       // 检索条件有变更时先加载字段信息
       if (store.indexItem.isSceneFilterChanged) {
-        await store.requestIndexSetFieldInfo();
+        if ((await store.requestIndexSetFieldInfo())?.ignored) return;
       }
       store.requestIndexSetQuery({ from: 'auto_refresh' });
     });

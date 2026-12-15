@@ -253,7 +253,7 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
       store.updateIsSetDefaultTableColumn(false);
       const result = handleTransformToTimestamp(val, store.retrieveParams.format);
       store.updateIndexItemParams({ start_time: result[0], end_time: result[1], datePickerValue: val });
-      await store.requestIndexSetFieldInfo();
+      if ((await store.requestIndexSetFieldInfo())?.ignored) return;
       store.requestIndexSetQuery();
     },
   );

@@ -299,6 +299,7 @@ import { ServicesInstance } from '@/platform/services';
     if (route.query.tab === 'origin' || !route.query.tab) {
       if (isSceneMode.value) {
         store.requestIndexSetFieldInfo().then(resp => {
+          if (resp?.ignored) return;
           if (resp?.data?.fields?.length) {
             store.requestIndexSetQuery();
           } else {

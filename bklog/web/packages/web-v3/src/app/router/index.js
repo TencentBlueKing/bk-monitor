@@ -152,14 +152,22 @@ export default (spaceId, bkBizId, externalMenu) => {
   retainNavigationContract(router);
   pageTiming?.bindRouter(router);
 
-  // 仅在导航确认后终止旧页面的独占请求。导航被守卫阻止或加载失败时，当前页面仍需要它们。
-  router.afterEach((to, from, failure) => {
-    if (failure || !from.matched.length || from.path === to.path) return;
+  // 按导航保存旧请求实例，避免误伤后续守卫中发起的目标页预取。并发导航不能共用快照。
+  const departingRequests = new WeakMap();
+  router.beforeEach((to, from) => {
+    if (!from.matched.length || from.path === to.path) return;
     // 切换索引集时新字段请求先于 URL 更新发出，旧请求由检索自身取消。
     if (from.name === 'retrieve' && to.name === 'retrieve') return;
+    departingRequests.set(to, new Set(http.queue.get()));
+  });
+
+  router.afterEach((to, from, failure) => {
+    const departing = departingRequests.get(to);
+    departingRequests.delete(to);
+    if (failure || !departing) return;
     const inFlight = http.queue.get().length;
     if (!inFlight) return;
-    const cancelled = http.queue.cancelOnRouteChange();
+    const cancelled = http.queue.cancelOnRouteChange(departing);
     pageTiming?.recordCleanup(inFlight, cancelled);
   });
 

@@ -81,8 +81,10 @@ export default class RequestQueue<Request extends QueuedRequest = QueuedRequest>
     return Array.from(selected, request => request.requestId);
   }
 
-  cancelOnRouteChange() {
-    return this.cancelWhere(request => request.cancelWhenRouteChange === true && !request.fromCache).length;
+  cancelOnRouteChange(departing?: ReadonlySet<Request>) {
+    return this.cancelWhere(request =>
+      request.cancelWhenRouteChange === true && !request.fromCache && (!departing || departing.has(request)),
+    ).length;
   }
 
   cancelPrevious(id: string) {

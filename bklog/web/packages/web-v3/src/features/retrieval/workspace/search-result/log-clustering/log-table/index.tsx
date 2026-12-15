@@ -67,6 +67,8 @@ export interface TableInfo {
   dataList: LogPattern[];
 }
 
+let clusterTableInstance = 0;
+
 export default defineComponent({
   emits: ["open-cluster-config","openClusterConfig"],
 
@@ -403,7 +405,8 @@ export default defineComponent({
       return data;
     };
 
-    const getClusterListRequestId = () => `log-clustering-cluster-search-list-${props.indexId}`;
+    // 互斥和卸载清理只属于当前表格，不能随 indexId 变化或误取消同索引的另一张表。
+    const clusterListRequestId = `log-clustering-cluster-search-list-${++clusterTableInstance}`;
     const getClusterOriginLogRequestId = () => `log-clustering-cluster-search-origin-${props.indexId}`;
 
     const isRequestCanceled = (error: { code?: string; name?: string; __CANCEL__?: boolean } | null | undefined) =>
@@ -483,7 +486,7 @@ export default defineComponent({
           {
             cancelWhenRouteChange: false,
             cancelPrevious: true,
-            requestId: getClusterListRequestId(),
+            requestId: clusterListRequestId,
           },
         ) as Promise<unknown>
       )
@@ -675,7 +678,7 @@ export default defineComponent({
     onBeforeUnmount(() => {
       isUnmounted = true;
       refreshSeq += 1;
-      $http.cancel(getClusterListRequestId());
+      $http.cancel(clusterListRequestId);
       if (rawDataScope.value) {
         moduleLargeDataCacheService.clear(rawDataScope.value).catch(() => {});
       }

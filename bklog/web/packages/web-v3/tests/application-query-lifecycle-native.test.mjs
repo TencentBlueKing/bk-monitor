@@ -475,6 +475,38 @@ test('index selection ignores superseded and canceled fields but still reports r
   assert.deepEqual(queries, ['B']);
 });
 
+test('time changes stop after canceled or stale fields but still query when fields are ready', async () => {
+  const calls = [];
+  let response;
+  const store = {
+    indexItem: { isSceneFilterChanged: true },
+    retrieveParams: {},
+    updateIsSetDefaultTableColumn() {},
+    updateIndexItemParams() {},
+    requestIndexSetFieldInfo: async () => response,
+    requestIndexSetQuery: () => calls.push('query'),
+  };
+  const bar = loadScriptSetup(new URL('../src/features/retrieval/workbench/sub-bar/time-setting.vue', import.meta.url), {
+    useApplicationStore: () => store,
+    useRoute: () => ({ query: {} }),
+    useRouter: () => ({ replace() {} }),
+    RetrieveUrlResolver: class { resolveParamsToUrl() { return {}; } },
+    handleTransformToTimestamp: () => [1, 2],
+    updateTimezone() {},
+    RetrieveHelper: { fire: event => calls.push(event) },
+    RetrieveEvent: { SEARCH_TIME_CHANGE: 'time', SEARCH_TIME_ZONE_CHANGE: 'zone' },
+  }).setup({}, { expose() {} });
+  response = { ignored: true, reason: 'request-canceled' };
+  await bar.handleTimeRangeChange([1, 2]);
+  response = { ignored: true, reason: 'stale-fields' };
+  await bar.handleTimezoneChange('UTC');
+  assert.deepEqual(calls, []);
+  response = { data: { fields: [{}] } };
+  await bar.handleTimeRangeChange([1, 2]);
+  await bar.handleTimezoneChange('UTC');
+  assert.deepEqual(calls, ['query', 'time', 'query', 'zone']);
+});
+
 test('field preflight failure always clears query loading and pagination flags', async () => {
   const original=fieldCache.getFieldList;fieldCache.getFieldList=()=>[];
   try {

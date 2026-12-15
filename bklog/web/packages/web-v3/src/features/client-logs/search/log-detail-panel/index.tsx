@@ -276,6 +276,8 @@ export default defineComponent({
 
     /** 日志内容加载状态 */
     const isLogLoading = ref(false);
+    let fileRequest = 0;
+    let logRequest = 0;
     const fileSkeleton = useSkeletonPresence(isFileLoading);
     const logSkeleton = useSkeletonPresence(computed(() => isFileLoading.value || (isLogLoading.value && !isLoadMore.value)));
 
@@ -286,6 +288,7 @@ export default defineComponent({
       const indexSetIdVal = props.indexSetId;
       if (!indexSetIdVal) return;
 
+      const request = ++fileRequest;
       isFileLoading.value = true;
       const bkBizId = store.bkBizId;
       const processedAt = props.selectedLogItem?.processed_at;
@@ -317,32 +320,34 @@ export default defineComponent({
           data,
         })
         .then((res: any) => {
-          fileList.value = res?.data?.aggs_items?.file ?? [];
+          if (request === fileRequest) fileList.value = res?.data?.aggs_items?.file ?? [];
         })
         .catch((_err: any) => {
-          fileList.value = [];
+          if (request === fileRequest) fileList.value = [];
         })
         .finally(() => {
-          isFileLoading.value = false;
+          if (request === fileRequest) isFileLoading.value = false;
         });
     };
 
     /** 当前采集状态 */
     const currentStatus = computed(() => props.selectedLogItem?.process_status ?? 'init');
 
-    /** 监听选中任务和采集状态变化，请求文件列表 */
+    /** 切换空间时任务和索引集可能乱序到达，旧请求的结果和加载状态都不能带到新任务。 */
     watch(
-      [() => props.selectedLogItem, currentStatus],
+      [() => props.selectedLogItem, currentStatus, () => props.indexSetId],
       ([item, status]) => {
+        fileRequest++;
+        logRequest++;
+        isFileLoading.value = false;
+        isLogLoading.value = false;
+        isLoadMore.value = false;
+        fileList.value = [];
         selectedFileId.value = null;
         logList.value = [];
         resetFilters();
-        if (!item) {
-          fileList.value = [];
-          return;
-        }
         // 仅在采集状态为「已完成」时请求文件列表
-        if (status === 'success') {
+        if (item && status === 'success') {
           fetchFileList();
         }
       },
@@ -449,9 +454,11 @@ export default defineComponent({
       const indexSetIdVal = props.indexSetId;
       if (!indexSetIdVal || !fileId) return;
 
+      const request = ++logRequest;
       if (isLoadMoreAction) {
         isLoadMore.value = true;
       } else {
+        isLoadMore.value = false;
         isLogLoading.value = true;
         currentBegin.value = 0;
       }
@@ -496,6 +503,7 @@ export default defineComponent({
           data,
         })
         .then((res: any) => {
+          if (request !== logRequest) return;
           const newList = res?.data?.list ?? [];
           if (isLoadMoreAction) {
             logList.value = [...logList.value, ...newList];
@@ -506,11 +514,12 @@ export default defineComponent({
           hasMore.value = newList.length >= pageSize;
         })
         .catch((_err: any) => {
-          if (!isLoadMoreAction) {
+          if (request === logRequest && !isLoadMoreAction) {
             logList.value = [];
           }
         })
         .finally(() => {
+          if (request !== logRequest) return;
           isLogLoading.value = false;
           isLoadMore.value = false;
           if (highlightList.value.length) {
@@ -642,6 +651,8 @@ export default defineComponent({
     });
 
     onUnmounted(() => {
+      fileRequest++;
+      logRequest++;
       document.removeEventListener('keydown', handleKeydown);
     });
 
