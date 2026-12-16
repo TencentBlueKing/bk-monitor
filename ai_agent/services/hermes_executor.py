@@ -517,6 +517,8 @@ def create_chat_completion(
         )
         # Web 和只读 MCP 共用执行器，固定问法本身不能授予提交权限。
         if arguments and not allow_manual_alert_submission and start_alert_id(agui_history.user_input):
+            # 拒绝提示没有读取告警，历史回放也不应依赖告警证据权限。
+            direct_id = None
             direct_events = manual_readonly_events
         elif arguments:
             # 手动提交能力只绑定到当前固定指令，绝不加入模型可调用的工具列表。
@@ -524,6 +526,7 @@ def create_chat_completion(
             diagnosis_tools = build_generative_ui_tools(collector, manual=manual) if manual else genui_tools
             direct_tool = next((tool for tool in diagnosis_tools if tool.name == "publish_alert_diagnosis"), None)
             if direct_tool:
+                direct_id = arguments["alert_id"]
                 # 流式迭代时原请求可能已经退出。仅保留本次认证用户，缺报告时才装配查询工具。
                 observations = None
                 if can_observe and arguments["components"] == ["report"]:
@@ -562,7 +565,7 @@ def create_chat_completion(
                 direct_events = partial(trend_events, trend, comparison_id=comparison_id)
 
     if direct_events:
-        agui_history.direct_alert_id = arguments["alert_id"] if arguments else direct_id
+        agui_history.direct_alert_id = direct_id
         executor = HermesChatExecutor(interface, session_code, agent_code, username, [], None)
     else:
         config_manager = CustomConfigManager.for_request(load_platform_tools=False)

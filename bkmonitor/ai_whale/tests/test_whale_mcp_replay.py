@@ -617,6 +617,11 @@ def test_mcp_manual_alert_question_cannot_create_a_task(monkeypatch, interface):
     submission.assert_not_called()
     assert "未发起分析" in interface.rows[-1]["content"]
     assert "manual_alert_task" not in interface.rows[-1]["property"].get("extra", {})
+    denied = Mock(side_effect=PermissionDenied())
+    monkeypatch.setattr(sessions, "authorize_observability_tool", denied)
+    saved = sessions.get_whale_session(ACTOR, request_id=run.request_id, interface=interface)
+    assert not saved["partial"] and "未发起分析" in saved["answer_text"]
+    denied.assert_not_called()
 
 
 @pytest.mark.parametrize("path", ["graph", "traces"])

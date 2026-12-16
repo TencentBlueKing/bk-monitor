@@ -694,20 +694,25 @@ def build_generative_ui_tools(
                 ready = time.monotonic()
                 span.set_attribute("bk.alert_analysis.registry_seconds", ready - started)
                 try:
+                    native_only = isinstance(manual, ManualAlertSubmission)
                     # 回执依赖原生告警权限。这里不传 id，避免在 IAM 判定前读取告警，归属由后续 mget 核验。
                     state = session_permission_state(
                         tool,
                         request,
                         biz_id,
                         include_apply_guide=True,
-                        native_only=isinstance(manual, ManualAlertSubmission),
+                        native_only=native_only,
                     )
                 finally:
                     span.set_attribute("bk.alert_analysis.permission_seconds", time.monotonic() - ready)
                 if not state["authorized"]:
-                    extra = {"action_id": state.get("action_id") or tool.iam_action}
-                    if state.get("apply_url"):
-                        extra["apply_url"] = state["apply_url"]
+                    # 权限接口始终把原生权限指引放在 fallback_permission，顶层指引属于 MCP。
+                    guide = (state.get("fallback_permission") or {}) if native_only else state
+                    extra = {
+                        "action_id": guide.get("action_id") or ("view_event_v2" if native_only else tool.iam_action)
+                    }
+                    if guide.get("apply_url"):
+                        extra["apply_url"] = guide["apply_url"]
                     return _err("permission_denied", "当前用户缺少告警查看权限。", extra=extra)
                 result = load_and_project_alert_diagnosis(
                     alert_id=resolved_alert_id,

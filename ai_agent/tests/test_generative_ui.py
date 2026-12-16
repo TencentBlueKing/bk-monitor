@@ -1344,6 +1344,7 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
 
     from ai_agent.services import agui_api, hermes_executor, observability_tools
     from ai_agent.services.direct_diagnosis import diagnosis_arguments, report_suggestions
+    from ai_agent.services.manual_alert import ManualAlertSubmission
     from kernel_api.unified_mcp import permissions, registry
 
     _install_fake_hermes(monkeypatch)
@@ -1429,9 +1430,20 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
     # MCP 授权不能替代 Web 历史回读所需的原生告警权限。
     def mcp_only(tool, request, biz_id, resource_context=None, **kwargs):
         assert biz_id == 7 and "id" not in (resource_context or {})
-        return {"authorized": not kwargs.get("native_only")}
+        return {
+            "authorized": not kwargs.get("native_only"),
+            "action_id": "using_alarm_mcp",
+            "apply_url": "https://example.invalid/mcp",
+            "fallback_permission": {"action_id": "view_event_v2", "apply_url": "https://example.invalid/event"},
+        }
 
     permit.side_effect = mcp_only
+    collector = TurnPublicationCollector(session_code="session", username="alice", tenant_id="tenant", bk_biz_id=7)
+    tools = build_generative_ui_tools(collector, manual=ManualAlertSubmission("session", "denied"))
+    publish = next(tool for tool in tools if tool.name == "publish_alert_diagnosis")
+    denial = json.loads(asyncio.run(publish.handler(alert_id=alert, components=["report"])))
+    assert denial["action_id"] == "view_event_v2"
+    assert denial["apply_url"] == "https://example.invalid/event"
     ask(start)
     assert "无权" in rows[-1]["content"]
     client.start_alert_analysis.assert_not_called()
