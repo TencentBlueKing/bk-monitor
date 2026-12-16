@@ -57,22 +57,57 @@ class FlowLoadingTests(TestCase):
             "status": {"code": 2},
         }
         self.query.query_by_group_ids.side_effect = lambda **kwargs: [self.source, tool]
-        for options in ({}, {"input_output_preview": True}, {"include_input_output": False}):
-            with self.subTest(options=options):
-                self.query.query_by_group_ids.reset_mock()
-                trace = self.request(**options)["traces"][0]
-                self.query.query_by_group_ids.assert_called_once()
-                self.assertEqual(trace["status"], "success")
-                self.assertEqual(trace["flow"][0]["childs"][0]["status"]["code"], 2)
-                if options.get("include_input_output") is False:
-                    self.assertIn(
-                        "attributes.gen_ai.output.messages", self.query.query_by_group_ids.call_args.kwargs["fields"]
-                    )
-                    self.assertEqual(trace["output"], "")
-                    self.assertNotIn("gen_ai.output.messages", trace["flow"][0]["attributes"])
+        for product in ("default", "aidev"):
+            self.topology.get_system.return_value = {"is_support_llm": True, "product": product}
+            for options in ({}, {"input_output_preview": True}, {"include_input_output": False}):
+                with self.subTest(product=product, options=options):
+                    self.query.query_by_group_ids.reset_mock()
+                    trace = self.request(**options)["traces"][0]
+                    self.query.query_by_group_ids.assert_called_once()
+                    self.assertEqual(trace["status"], "success")
+                    self.assertEqual(trace["flow"][0]["childs"][0]["status"]["code"], 2)
+                    if options.get("include_input_output") is False:
+                        fields = self.query.query_by_group_ids.call_args.kwargs["fields"]
+                        self.assertIn("attributes.gen_ai.output.messages", fields)
+                        self.assertEqual(trace["output"], "")
+                        self.assertNotIn("gen_ai.output.messages", trace["flow"][0]["attributes"])
 
-        self.topology.get_system.return_value = {"is_support_llm": True, "product": "aidev"}
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "galileo"}
         self.assertEqual(self.request()["traces"][0]["status"], "error")
+
+    def test_legacy_aidev_agent_does_not_override_span_error_after_conversion(self):
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "aidev"}
+        self.source["span_name"] = "agent.execution"
+        self.source["attributes"].pop("gen_ai.operation.name")
+        self.source["status"] = {"code": 2}
+        trace = self.request()["traces"][0]
+        self.assertEqual(trace["output"], "回答")
+        self.assertEqual(trace["status"], "error")
+
+    def test_aidev_session_preview_checks_original_output_before_trimming(self):
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "aidev"}
+        self.query.query_group_trace_list.return_value = [
+            {"trace_id": "trace-1", "resource.service.name": "agent-service"}
+        ]
+        self.query.query_trace_errors.return_value = [{"trace_id": "trace-1"}]
+        self.source["attributes"]["gen_ai.operation.name"] = "invoke_workflow"
+        self.query.query_trace_preview.return_value = [self.source]
+        with mock.patch("apm_web.llm.resources.LLMMetricGroup.handle", return_value=[]):
+            result = ListFlowsResource().request(
+                {
+                    "bk_biz_id": 11,
+                    "app_name": "demo",
+                    "group_field": "attributes.gen_ai.conversation.id",
+                    "group_id": "conversation-1",
+                    "include_input_output": False,
+                }
+            )
+        trace = result["traces"][0]
+        self.assertEqual((trace["status"], trace["output"]), ("success", ""))
+        self.assertEqual(self.query.query_trace_preview.call_count, 2)
+        for call in self.query.query_trace_preview.call_args_list:
+            self.assertIn("attributes.gen_ai.output.messages", call.kwargs["fields"])
+        self.query.query_by_group_ids.assert_not_called()
 
     def test_missing_output_falls_back_to_span_status_but_explicit_empty_is_an_error(self):
         attrs = self.source["attributes"]
@@ -113,12 +148,18 @@ class FlowLoadingTests(TestCase):
                 self.assertEqual(self.request(input_output_preview=True)["traces"][0]["status"], "error")
 
     def test_session_uses_last_round_and_does_not_borrow_previous_answer(self):
-        field = "attributes.gen_ai.conversation.id"
+        self._assert_session_rounds("attributes.gen_ai.conversation.id")
+
+    def test_aidev_session_uses_last_round_with_legacy_group_field(self):
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "aidev"}
+        self._assert_session_rounds("attributes.agent.session.session_code")
+
+    def _assert_session_rounds(self, query_field):
         self.query.query_group_list.return_value = ["session"]
         self.query.query_group_trace_list.return_value = [
-            {"trace_id": trace_id, field: "session"} for trace_id in ("answered", "aborted")
+            {"trace_id": trace_id, query_field: "session"} for trace_id in ("answered", "aborted")
         ]
-        self.query.query_trace_errors.return_value = [{"trace_id": "answered"}, {"trace_id": "aborted"}]
+        self.query.query_trace_errors.return_value = [{"trace_id": "answered"}]
         attrs = {**self.source["attributes"], "gen_ai.operation.name": "invoke_agent"}
         answered = {**self.source, "trace_id": "answered", "attributes": attrs}
         aborted = {**self.source, "trace_id": "aborted", "attributes": {**attrs, "gen_ai.output.messages": "[]"}}
@@ -135,7 +176,7 @@ class FlowLoadingTests(TestCase):
                         "service_name": "agent-service",
                         "start_time": 1,
                         "end_time": 5,
-                        "group_field": field,
+                        "group_field": "attributes.gen_ai.conversation.id",
                     }
                 )["items"][0]
                 self.assertEqual((item["status"], item["output"]), (status, output))

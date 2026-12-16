@@ -384,7 +384,7 @@ class ListTracesResourceTestCase(TestCase):
             {
                 "group_id": "session-2",
                 "group_field": "attributes.gen_ai.conversation.id",
-                "status": "error",
+                "status": "success",
                 "input": "问二",
                 "output": "答二",
                 "input_tokens": 30,
@@ -446,7 +446,7 @@ class ListTracesResourceTestCase(TestCase):
                     extra_filter=operation_query(
                         "aidev", [name for name, kind in SPAN_TYPES.items() if kind in {"AGENT", "LLM"}]
                     ),
-                    sort=["start_time asc"],
+                    sort=["start_time asc", "end_time desc"],
                 ),
                 mock.call(
                     ["trace-2", "trace-3", "trace-1"],
@@ -454,7 +454,7 @@ class ListTracesResourceTestCase(TestCase):
                         "aidev", [name for name, kind in SPAN_TYPES.items() if kind in {"AGENT", "LLM"}]
                     )
                     & Q(span_name__neq=["agent.execution"]),
-                    sort=["end_time desc"],
+                    sort=["end_time desc", "start_time asc"],
                 ),
             ],
         )
@@ -2469,7 +2469,7 @@ class ListFlowsResourceTestCase(TestCase):
         for call in span_query.query_trace_preview.call_args_list:
             product = "aidev" if call.args[0] == ["trace-1"] else "default"
             self.assertEqual(tuple(call.args[0]), expected_trace_ids[product])
-            if call.args[0] == ["trace-1"] and call.kwargs["sort"] == ["end_time desc"]:
+            if call.args[0] == ["trace-1"] and call.kwargs["sort"][0] == "end_time desc":
                 operations = [name for name, kind in SPAN_TYPES.items() if kind in {"AGENT", "LLM"}]
                 self.assertEqual(
                     call.kwargs["extra_filter"],

@@ -50,13 +50,17 @@ from bkmonitor.utils.thread_backend import InheritParentThread, ThreadPool, run_
 from bkmonitor.utils.time_tools import TIME_ABBREVIATION_MATCH
 
 
+# AIDev 同时接收标准与旧版埋点，只有原始 Span 中的标准主 Agent 能覆盖异常判定。
+_FINAL_ANSWER_PRODUCTS = frozenset({LLMProduct.DEFAULT.value, LLMProduct.AIDEV.value})
+
+
 def _has_final_answer(raw_spans: list[dict[str, Any]], entity_set: EntitySet) -> bool | None:
     """在正文被预览裁剪前判定。跨服务 Trace 以主 Agent 所属服务的协议为准。"""
     agent = TraceSummary.main_agent(raw_spans)
     if not agent:
         return None
     service_name = (agent.get(OtlpKey.RESOURCE) or {}).get(ResourceAttributes.SERVICE_NAME, "")
-    if resolve_product(entity_set, service_name) != LLMProduct.DEFAULT.value:
+    if resolve_product(entity_set, service_name) not in _FINAL_ANSWER_PRODUCTS:
         return None
     return TraceSummary.has_final_answer(agent)
 
@@ -125,9 +129,9 @@ class ListTracesResource(Resource):
             ["attributes.langfuse.internal.is_app_root desc"] if product == LLMProduct.LANGFUSE.value else []
         )
         # 保留纯模型 Trace 的首尾预览；时间相同时优先选覆盖范围更大的外层 Agent。
-        is_default = product == LLMProduct.DEFAULT.value
-        input_sort = ["start_time asc", "end_time desc"] if is_default else [*root_first, "start_time asc"]
-        output_sort = ["end_time desc", "start_time asc"] if is_default else [*root_first, "end_time desc"]
+        check_answer = product in _FINAL_ANSWER_PRODUCTS
+        input_sort = ["start_time asc", "end_time desc"] if check_answer else [*root_first, "start_time asc"]
+        output_sort = ["end_time desc", "start_time asc"] if check_answer else [*root_first, "end_time desc"]
         # 统计按需查询并去重；get() 传播异常，不能把失败伪装成空预览或零 Token。
         cal_types = tuple(dict.fromkeys(cal_types))
         preview_options: dict[str, Any] = {}
@@ -137,7 +141,7 @@ class ListTracesResource(Resource):
                     (
                         *flow_query_fields(include_input_output, input_output_preview, products=(product,)),
                         resolve_query_field(product, "attributes.gen_ai.conversation.id"),
-                        *(["attributes.gen_ai.output.messages"] if is_default else []),
+                        *(["attributes.gen_ai.output.messages"] if check_answer else []),
                     )
                 )
             )
@@ -190,7 +194,7 @@ class ListTracesResource(Resource):
                 continue
             raw_spans: list[dict[str, Any]] = list(spans.values())
             del spans
-            has_final_answer = _has_final_answer(raw_spans, entity_set) if is_default else None
+            has_final_answer = _has_final_answer(raw_spans, entity_set) if check_answer else None
             converted_spans = (
                 adapt_spans(raw_spans, entity_set)
                 if include_input_output and not input_output_preview
@@ -240,7 +244,7 @@ class ListTracesResource(Resource):
             first_input = min(
                 (child for child in childs if child["input"]), key=lambda child: child["start_time"], default=None
             )
-            if product == LLMProduct.DEFAULT.value and group_field == "attributes.gen_ai.conversation.id":
+            if product in _FINAL_ANSWER_PRODUCTS and group_field == "attributes.gen_ai.conversation.id":
                 # 末轮中断时不借用历史回答，也不让历史异常覆盖本轮结果。
                 status = childs[0]["status"]
                 last_output = childs[0]
@@ -508,7 +512,7 @@ class ListFlowsResource(Resource):
         if entity_set is None:
             entity_set = EntitySet(bk_biz_id=bk_biz_id, app_name=app_name)
         products = tuple(resolve_product(entity_set, service) for service in entity_set.service_names)
-        check_answer = include_status and LLMProduct.DEFAULT.value in products
+        check_answer = include_status and not _FINAL_ANSWER_PRODUCTS.isdisjoint(products)
         fields = flow_query_fields(
             include_input_output,
             # 正文加载阶段同时计数，响应仍可使用轻量预览。
