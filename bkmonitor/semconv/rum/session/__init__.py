@@ -11,7 +11,7 @@ specific language governing permissions and limitations under the License.
 from dataclasses import replace
 
 from django.utils.translation import gettext_lazy as _
-from semconv.rum import common, composite, virtual
+from semconv.rum import common, composite, hover, virtual
 from semconv.rum.field import FieldSpec
 from semconv.rum.registry import FieldRegistry
 
@@ -55,9 +55,23 @@ class SessionSpec(FieldSpec):
     CLOSE_TIME = common.CLOSE_TIME
     DURATION = common.DURATION
     START_TIME = common.START_TIME
-    VIEW_COUNT = FieldSpec("view_count", _("View 数量"), field_type="long", is_real=False)
-    ENTER_URL_TEMPLATE = FieldSpec("enter_url_template", _("入口视图 URL"), field_type="keyword", is_real=False)
-    EXIT_URL_TEMPLATE = FieldSpec("exit_url_template", _("退出视图 URL"), field_type="keyword", is_real=False)
+    VIEW_COUNT = FieldSpec(
+        "view_count", _("页面访问数"), field_type="long", is_real=False, extra_config={"hover": hover.VIEW_COUNT}
+    )
+    ENTER_URL_TEMPLATE = FieldSpec(
+        "enter_url_template",
+        _("入口页面"),
+        field_type="keyword",
+        is_real=False,
+        extra_config={"hover": hover.ENTER_URL_TEMPLATE},
+    )
+    EXIT_URL_TEMPLATE = FieldSpec(
+        "exit_url_template",
+        _("退出页面"),
+        field_type="keyword",
+        is_real=False,
+        extra_config={"hover": hover.EXIT_URL_TEMPLATE},
+    )
 
     @classmethod
     def fields(cls) -> list[FieldSpec]:

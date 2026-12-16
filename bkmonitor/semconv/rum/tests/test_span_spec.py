@@ -17,6 +17,7 @@ from semconv.rum.constants import (
     CspDisposition,
     ErrorSource,
     ResourceType,
+    RumSpanKind,
     RumSpanType,
     SdkLanguage,
     ViewLoadingType,
@@ -287,7 +288,7 @@ class TestSpanSpec:
         "path, expected",
         [
             ("attributes.span_type", RumSpanType),
-            ("kind", SpanKind),
+            ("kind", RumSpanKind),
             ("status.code", SpanStatusCode),
             ("attributes.view.loading_type", ViewLoadingType),
             ("attributes.vital.metric", VitalMetric),
@@ -307,6 +308,18 @@ class TestSpanSpec:
         """枚举字段携带正确的 option_values 类型。"""
         assert SpanSpec.from_field(path).option_values is expected
 
+    def test_rum_span_kind_only_changes_display_names(self):
+        assert [value for value, _ in RumSpanKind.choices()] == [kind.value for kind in SpanKind]
+        assert dict(RumSpanKind.choices()) == {
+            0: "未定义",
+            1: "内部调用",
+            2: "服务端",
+            3: "客户端",
+            4: "生产者",
+            5: "消费者",
+        }
+        assert SpanKind.CLIENT.label == "同步主调"
+
     def test_resource_type_choices_use_raw_values_as_labels(self):
         assert ResourceType.choices() == [(member.value, member.value) for member in ResourceType]
 
@@ -316,8 +329,8 @@ class TestSpanSpec:
         assert choices == [
             ("initial_load", "初始加载"),
             ("route_change", "路由切换"),
-            ("session_renewal", "续期重建"),
-            ("bf_cache", "缓存恢复"),
+            ("session_renewal", "会话切换"),
+            ("bf_cache", "前进后退缓存恢复"),
         ]
 
     # ------------------------------------------------------------------
@@ -404,10 +417,16 @@ class TestSpanSpec:
         [
             "kind",
             "status.code",
+            "virtual.browser",
+            "attributes.user.id",
             "virtual.network",
             "resource.session.sample_rate",
             "attributes.session.phase",
             "attributes.network.effective_type",
+            "attributes.view.name",
+            "attributes.view.url_template",
+            "attributes.view.previous_url_template",
+            "attributes.view.referrer",
             "attributes.view.loading_type",
             "attributes.view.loading_time",
             "attributes.view.loading_time_source",
@@ -422,7 +441,14 @@ class TestSpanSpec:
             "attributes.resource.encoded_body_size",
             "attributes.resource.delivery_type",
             "attributes.resource.render_blocking_status",
+            "attributes.timing.fetch_start",
+            "attributes.timing.worker_router_evaluation_start",
+            "attributes.timing.dom_interactive",
             "attributes.timing.incomplete",
+            "attributes.action.target.width",
+            "attributes.action.target.height",
+            "attributes.action.position.x",
+            "attributes.action.position.y",
             "attributes.action.end_reason",
             "attributes.action.frustration.type",
             "attributes.error.source",
@@ -435,8 +461,12 @@ class TestSpanSpec:
             "attributes.blank_screen.reason",
             "attributes.blank_screen.valid_sample_count",
             "attributes.long_task.entry_type",
+            "attributes.long_task.first_ui_event_timestamp",
+            "attributes.vital.cls.target_selector",
             "attributes.long_task.blocking_duration",
             "events.attributes.long_task.script.forced_style_and_layout_duration",
+            "attributes.websocket.phase",
+            "attributes.websocket.error.phase",
             "attributes.websocket.close.code",
             "attributes.websocket.close.was_clean",
         ],
@@ -454,9 +484,41 @@ class TestSpanSpec:
             assert str(hover["source"]["label"])
             assert hover["source"]["url"].startswith("https://")
 
-    def test_lifecycle_fields_carry_hover(self):
+    @pytest.mark.parametrize(
+        "path, detail",
+        [
+            ("attributes.network.status", "目标服务"),
+            ("attributes.vital.inp.interaction_type", "pointerdown"),
+        ],
+    )
+    def test_browser_fields_explain_reported_values(self, path: str, detail: str):
+        hover = SpanSpec.from_field(path).extra_config["hover"]
+        assert detail in str(hover["description"])
+
+    @pytest.mark.parametrize("spec_cls", [SpanSpec, ViewSpec, SessionSpec])
+    def test_hover_titles_match_field_aliases(self, spec_cls):
+        for spec in spec_cls.fields():
+            if hover := spec.extra_config.get("hover"):
+                title = str(hover["title"])
+                assert title.split("（", 1)[0] == spec.field_alias, spec.get_full_field_name()
+                assert str(hover["description"])
+
+    @pytest.mark.parametrize("path", ["view_count", "enter_url_template", "exit_url_template"])
+    def test_session_page_fields_carry_hover(self, path: str):
+        assert "hover" in SessionSpec.from_field(path).extra_config
+
+    def test_lifecycle_and_count_fields_carry_hover(self):
         for spec_cls in (ViewSpec, SessionSpec):
-            for field_name in ("is_active", "close_reason", "frustration_count"):
+            for field_name in (
+                "is_active",
+                "close_reason",
+                "frustration_count",
+                "trace_count",
+                "error_count",
+                "js_error_count",
+                "request_count",
+                "request_error_count",
+            ):
                 hover = spec_cls.from_field(field_name).extra_config.get("hover")
                 assert hover is not None
                 assert str(hover["title"])
@@ -493,24 +555,18 @@ class TestSpanSpec:
             "elapsed_time",
             "app_name",
             "span_name",
-            "attributes.user.id",
             "attributes.span_type",
             "resource.telemetry.sdk.language",
             "resource.device.type",
             "virtual.viewport",
             "attributes.network.connection.type",
-            "attributes.network.status",
             "attributes.session.type",
-            "attributes.view.url_template",
             "attributes.action.type",
             "attributes.action.target.selector",
             "attributes.action.ids",
             "attributes.blank_screen.empty_sample_count",
             "attributes.vital.metric",
             "attributes.vital.value",
-            "attributes.vital.inp.interaction_type",
-            "attributes.websocket.phase",
-            "attributes.websocket.error.phase",
         ],
     )
     def test_self_explanatory_fields_omit_hover(self, path: str):

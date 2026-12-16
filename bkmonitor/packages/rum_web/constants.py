@@ -102,7 +102,7 @@ class Apdex:
 
     @classmethod
     def get_label_by_key(cls, key: str):
-        return {cls.SATISFIED: _("满意"), cls.TOLERATING: _("可容忍"), cls.FRUSTRATED: _("烦躁期")}.get(key, key)
+        return {cls.SATISFIED: _("满意"), cls.TOLERATING: _("可接受"), cls.FRUSTRATED: _("不满意")}.get(key, key)
 
     @classmethod
     def get_status_by_key(cls, key: str):
@@ -194,7 +194,7 @@ RUM_SEARCH_PAGE_GROUPS: dict[str, list[dict]] = {
         },
         {
             "name": "APP_VERSION",
-            "alias": _("应用 & 版本"),
+            "alias": _("应用与版本"),
             "supported_span_types": RumSpanType.values(),
             "field_names": [
                 "resource.service.name",
@@ -207,7 +207,7 @@ RUM_SEARCH_PAGE_GROUPS: dict[str, list[dict]] = {
         },
         {
             "name": "DEVICE_BROWSER",
-            "alias": _("终端 & 浏览器"),
+            "alias": _("终端与浏览器"),
             "supported_span_types": RumSpanType.values(),
             "field_names": [
                 "resource.device.type",
@@ -220,7 +220,7 @@ RUM_SEARCH_PAGE_GROUPS: dict[str, list[dict]] = {
         },
         {
             "name": "NETWORK_GEO",
-            "alias": _("网络 & 地域"),
+            "alias": _("网络与地域"),
             "supported_span_types": RumSpanType.values(),
             "field_names": [
                 "attributes.network.connection.type",
@@ -265,7 +265,7 @@ RUM_SEARCH_PAGE_GROUPS: dict[str, list[dict]] = {
         },
         {
             "name": "VIEW",
-            "alias": _("视图"),
+            "alias": _("页面"),
             "supported_span_types": [RumSpanType.VIEW.value],
             "field_names": [
                 "attributes.view.referrer",
@@ -274,7 +274,7 @@ RUM_SEARCH_PAGE_GROUPS: dict[str, list[dict]] = {
         },
         {
             "name": "ACTION",
-            "alias": _("用户交互"),
+            "alias": _("用户操作"),
             "supported_span_types": [RumSpanType.ACTION.value],
             "field_names": [
                 "attributes.action.type",
@@ -283,7 +283,7 @@ RUM_SEARCH_PAGE_GROUPS: dict[str, list[dict]] = {
         },
         {
             "name": "WEB_VITALS",
-            "alias": _("网页指标（Web Vitals）"),
+            "alias": _("Web Vitals"),
             "supported_span_types": [RumSpanType.VITAL.value],
             "field_names": [
                 "CLS",
@@ -321,7 +321,7 @@ for _mode, _spec in (("view", ViewSpec), ("session", SessionSpec)):
         },
         {
             "name": "VIEW",
-            "alias": _("视图"),
+            "alias": _("页面"),
             "field_names": [
                 field.field_name
                 for field in _spec.fields()
@@ -338,7 +338,7 @@ for _mode, _spec in (("view", ViewSpec), ("session", SessionSpec)):
         },
         {
             "name": "WEB_VITALS",
-            "alias": _("网页指标（Web Vitals）"),
+            "alias": _("Web Vitals"),
             "field_names": [field.field_name for field in _spec.fields() if field.field_name.startswith("web_vitals.")],
         },
         {

@@ -13,6 +13,7 @@ from functools import cached_property
 from django.utils.translation import gettext_lazy as _
 
 from constants.apm import CachedEnum
+from semconv.constants import SpanKind
 
 SPAN_TYPE_COMMON_DISPLAY_FIELDS = [
     "span_name",
@@ -22,6 +23,20 @@ SPAN_TYPE_COMMON_DISPLAY_FIELDS = [
     "attributes.user.id",
     "end_time",
 ]
+
+
+class RumSpanKind:
+    """复用 SpanKind 的取值和顺序，仅调整 RUM 展示名称。"""
+
+    @classmethod
+    def choices(cls) -> list[tuple[int, str]]:
+        labels: dict[SpanKind, str] = {
+            SpanKind.SERVER: _("服务端"),
+            SpanKind.CLIENT: _("客户端"),
+            SpanKind.PRODUCER: _("生产者"),
+            SpanKind.CONSUMER: _("消费者"),
+        }
+        return [(kind.value, labels.get(kind, kind.label)) for kind in SpanKind]
 
 
 class RumSpanType(CachedEnum):
@@ -252,8 +267,8 @@ class ViewLoadingType(CachedEnum):
         return {
             self.INITIAL_LOAD: _("初始加载"),
             self.ROUTE_CHANGE: _("路由切换"),
-            self.SESSION_RENEWAL: _("续期重建"),
-            self.BF_CACHE: _("缓存恢复"),
+            self.SESSION_RENEWAL: _("会话切换"),
+            self.BF_CACHE: _("前进后退缓存恢复"),
         }.get(self, self.value)
 
     @classmethod
@@ -309,10 +324,10 @@ class BlankScreenReason(CachedEnum):
     @cached_property
     def label(self) -> str:
         return {
-            self.EMPTY_VIEWPORT: _("空白视口"),
+            self.EMPTY_VIEWPORT: _("视口空白"),
             self.MISSING_ROOT: _("根元素缺失"),
-            self.INSUFFICIENT_EVIDENCE: _("有效采样不足"),
-            self.ACTIVITY_TIMEOUT: _("页面活动等待超时"),
+            self.INSUFFICIENT_EVIDENCE: _("有效采样点不足"),
+            self.ACTIVITY_TIMEOUT: _("等待页面稳定超时"),
         }.get(self, self.value)
 
     @classmethod
@@ -332,7 +347,7 @@ class BlankScreenPhase(CachedEnum):
         return {
             self.DETECTED: _("确认白屏"),
             self.RECOVERED: _("已恢复"),
-            self.OBSERVATION: _("观测"),
+            self.OBSERVATION: _("仅观察"),
         }.get(self, self.value)
 
     @classmethod
@@ -371,7 +386,7 @@ class WebSocketPhase(CachedEnum):
         return {
             self.CONNECT: _("发起连接"),
             self.OPEN: _("连接成功"),
-            self.ERROR: _("发生错误"),
+            self.ERROR: _("连接出错"),
             self.CLOSE: _("连接关闭"),
         }.get(self, self.value)
 
@@ -389,7 +404,7 @@ class WebSocketErrorPhase(CachedEnum):
     @cached_property
     def label(self) -> str:
         return {
-            self.CONNECT: _("建立连接时"),
+            self.CONNECT: _("连接建立前"),
             self.RUNTIME: _("连接建立后"),
         }.get(self, self.value)
 
@@ -431,10 +446,10 @@ class ErrorSource(CachedEnum):
     def label(self) -> str:
         return {
             self.WINDOW_ERROR: _("未捕获的 JS 异常"),
-            self.RESOURCE: _("资源加载错误"),
-            self.UNHANDLED_REJECTION: _("未处理的 Promise 异常"),
+            self.RESOURCE: _("资源加载失败"),
+            self.UNHANDLED_REJECTION: _("未处理的 Promise 拒绝"),
             self.CONSOLE: _("控制台错误"),
-            self.CUSTOM: _("业务主动上报的错误"),
+            self.CUSTOM: _("主动上报"),
             self.CSP: _("CSP 违规"),
             self.BLANK_SCREEN: _("白屏"),
         }.get(self, self.value)
@@ -498,10 +513,10 @@ class NetworkEffectiveType(CachedEnum):
     @cached_property
     def label(self) -> str:
         return {
-            self.SLOW_2G: _("极慢的网络（类似于低速 2G）"),
-            self.G2: _("2G 左右的网络速度"),
-            self.G3: _("3G 左右的网络速度"),
-            self.G4: _("4G / 高速网络"),
+            self.SLOW_2G: _("低速 2G 级"),
+            self.G2: _("2G 级"),
+            self.G3: _("3G 级"),
+            self.G4: _("4G 级"),
         }.get(self, self.value)
 
     @classmethod
@@ -568,7 +583,7 @@ class SessionPhase(CachedEnum):
     def label(self) -> str:
         return {
             self.START: _("创建"),
-            self.ROTATE: _("轮换"),
+            self.ROTATE: _("会话切换"),
             self.END: _("结束"),
         }.get(self, self.value)
 
@@ -668,8 +683,8 @@ class FrustrationType(CachedEnum):
     @cached_property
     def label(self) -> str:
         return {
-            self.RAGE_CLICK: _("愤怒点击"),
-            self.ERROR_CLICK: _("报错点击"),
+            self.RAGE_CLICK: _("快速连点"),
+            self.ERROR_CLICK: _("点击报错"),
             self.DEAD_CLICK: _("无响应点击"),
         }.get(self, self.value)
 
@@ -679,7 +694,7 @@ class FrustrationType(CachedEnum):
 
 
 class ActionEndReason(CachedEnum):
-    """操作观察结束原因"""
+    """操作结束原因"""
 
     ACTIVITY_END = "activity_end"
     NO_ACTIVITY = "no_activity"
@@ -693,11 +708,11 @@ class ActionEndReason(CachedEnum):
     @cached_property
     def label(self) -> str:
         return {
-            self.ACTIVITY_END: _("活动结束"),
-            self.NO_ACTIVITY: _("无后续活动"),
+            self.ACTIVITY_END: _("页面活动结束"),
+            self.NO_ACTIVITY: _("未检测到活动"),
             self.TIMEOUT: _("观察超时"),
-            self.VIEW_CHANGE: _("视图切换"),
-            self.SESSION_EXPIRED: _("会话过期"),
+            self.VIEW_CHANGE: _("页面结束或切换"),
+            self.SESSION_EXPIRED: _("会话结束"),
             self.PAGE_HIDDEN: _("页面隐藏"),
             self.PAGE_EXIT: _("页面退出"),
             self.SHUTDOWN: _("SDK 停止"),

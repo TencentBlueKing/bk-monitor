@@ -10,6 +10,7 @@ specific language governing permissions and limitations under the License.
 
 from django.utils.translation import gettext_lazy as _
 
+from semconv.rum import hover
 from semconv.rum.constants import RumSpanType, SdkLanguage
 from semconv.rum.field import FieldSpec
 
@@ -38,6 +39,6 @@ EXCEPTION_TYPE = FieldSpec(field_name="exception.type", field_alias=_("异常类
 EXCEPTION_STACKTRACE = FieldSpec(field_name="exception.stacktrace", field_alias=_("异常堆栈"))
 
 # user
-USER_ID = FieldSpec(field_name="user.id", field_alias=_("用户"))
+USER_ID = FieldSpec(field_name="user.id", field_alias=_("用户"), extra_config={"hover": hover.USER_ID})
 TAB_ID = FieldSpec(field_name="tab.id", field_alias=_("标签页 ID"))
 SPAN_TYPE = FieldSpec(field_name="span_type", field_alias=_("事件类型"), option_values=RumSpanType)

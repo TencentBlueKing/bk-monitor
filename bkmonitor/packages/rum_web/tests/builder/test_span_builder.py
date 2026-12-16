@@ -507,7 +507,7 @@ class TestResourceLoadingTiming:
             {"field_name": "attributes.resource.size", "value": 1000},
         ]
         scheduling, request_response = data["groups"]
-        assert (scheduling["alias"], request_response["alias"]) == ("资源调度", "Request / Response")
+        assert (scheduling["alias"], request_response["alias"]) == ("资源调度", "请求与响应")
         assert [item["key"] for item in request_response["phases"]] == [
             "dns",
             "connect",
@@ -525,8 +525,9 @@ class TestResourceLoadingTiming:
             ("download", 80, 20),
         ]
         phases = _phase_rows(data)
-        assert all(item["alias"] for item in phases)
-        _assert_hover(phases[1]["hover"])
+        for item in phases:
+            assert item["alias"] == item["hover"]["title"]
+            _assert_hover(item["hover"], optional=("user_experience",))
         _assert_no_calculation_fields(data)
 
     def test_groups_preserve_phase_order(self, monkeypatch):
@@ -720,7 +721,7 @@ class TestResourceLoadingTiming:
         assert [group["alias"] for group in data["groups"]] == [
             "资源调度",
             "Service Worker",
-            "Request / Response",
+            "请求与响应",
         ]
         assert _phases(data) == [
             ("queueing", 0, 5),
@@ -733,7 +734,7 @@ class TestResourceLoadingTiming:
         phases = _phase_rows(data)
         assert "phases" not in data
         assert data["groups"][-1]["phases"] == phases[-2:]
-        for item, alias in zip(phases, ("正在排队", "启动", "发送请求", "respondWith")):
+        for item, alias in zip(phases, ("排队", "启动", "发送请求", "respondWith")):
             assert item["alias"] == item["hover"]["title"] == alias
 
     def test_service_worker_without_request_and_response_start(self):
