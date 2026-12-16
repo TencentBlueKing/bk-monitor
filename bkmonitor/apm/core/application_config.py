@@ -13,8 +13,8 @@ import json
 import logging
 from collections import defaultdict
 
+import pydantic
 from django.conf import settings
-from django.core.exceptions import ValidationError
 from jinja2.sandbox import SandboxedEnvironment as Environment
 from opentelemetry import trace
 
@@ -26,6 +26,7 @@ from apm.constants import (
     GLOBAL_CONFIG_BK_BIZ_ID,
     ConfigTypes,
 )
+from apm.core.sdk_config import SDKRemoteConfig
 from apm.models import (
     ApdexConfig,
     ApmApplication,
@@ -475,24 +476,23 @@ class ApplicationConfig(BkCollectorConfig):
 
     def get_sdk_remote_configs(self, level: str) -> dict:
         """按作用域组装配置项，显式空数组交给 Collector 处理。"""
-        items = NormalTypeValueConfig.SDK_CONFIG_ITEMS
         if self.config_cache:
             rows = self.config_cache.get_app_configs(NormalTypeValueConfig, self.bk_biz_id, self.app_name, level)
         else:
-            rows = NormalTypeValueConfig.configs(self.bk_biz_id, self.app_name, level).filter(type__in=items.keys())
+            rows = NormalTypeValueConfig.configs(self.bk_biz_id, self.app_name, level).filter(
+                type=ConfigTypes.SDK_REMOTE_CONFIG
+            )
 
         configs = {}
         for row in rows:
-            item = items.get(row.type)
-            if item is None or level not in item.levels:
+            if row.type != ConfigTypes.SDK_REMOTE_CONFIG:
                 continue
             try:
-                value = item.parse(row.value)
-            except ValidationError:
+                config = SDKRemoteConfig.model_validate_json(row.value)
+            except pydantic.ValidationError:
                 logger.warning("忽略无效的 SDK 配置，应用 ID %s，配置 ID %s", self.application_id, row.pk)
                 continue
-            domain = configs.setdefault(row.config_key, {}).setdefault(item.domain, {})
-            domain[item.key] = value
+            configs[row.config_key] = config.model_dump(exclude_none=True)
         return configs
 
     def get_metrics_filter_config(self) -> dict:
