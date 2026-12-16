@@ -46,6 +46,7 @@ from bk_monitor_base.metadata.task.tasks import check_bkcc_space_builtin_datalin
 from bk_monitor_base.metadata.task.utils import bulk_handle
 from bk_monitor_base.metadata.utils.api_request import bulk_request
 from bk_monitor_base.metadata.utils.lock import share_lock
+from bk_monitor_base.metadata.utils.paas_space import sync_paas_space_resources
 from bk_monitor_base.metadata.utils.redis_tools import RedisTools
 
 logger = logging.getLogger("metadata")
@@ -884,7 +885,7 @@ def refresh_bksaas_space_resouce():
     space_type = SpaceTypes.BKSAAS.value
 
     # 获取bksaas的空间
-    spaces = list(models.Space.objects.filter(space_type_id=space_type))
+    spaces: list[Space] = list(models.Space.objects.filter(space_type_id=space_type))
     params_list: list[dict[str, Any]] = [
         {"bk_tenant_id": space.bk_tenant_id, "app_code": space.space_id} for space in spaces
     ]
@@ -894,7 +895,8 @@ def refresh_bksaas_space_resouce():
     params_segment_list = [params_list[i : i + MAX_PAGE_NUM] for i in range(0, space_id_count, MAX_PAGE_NUM)]
 
     # 然后根据分组进行请求
-    space_cluster_namespaces, space_cluster = {}, {}
+    space_cluster_namespaces: dict[str, list[dict[str, Any]]] = {}
+    space_cluster = {}
     # 调用失败的应用不写入结果，保留其已有的空间资源，避免一次失败把已有登记覆盖为空
     failed_app_codes: list[str] = []
     for params_segment in params_segment_list:
@@ -930,6 +932,7 @@ def refresh_bksaas_space_resouce():
             ]
             space_cluster[space_dict["app_code"]] = {v["bcs_cluster_id"] for v in val}
 
+    failed_count = len(failed_app_codes)
     if failed_app_codes:
         logger.error(
             "refresh bksaas space resource: %s of %s apps failed to get cluster namespace, keep previous resource",
@@ -937,10 +940,20 @@ def refresh_bksaas_space_resouce():
             space_id_count,
         )
 
-    # 创建或更新空间绑定的资源
-    create_and_update_paas_space_resource(space_cluster_namespaces)
-    # 重新授权
-    authorize_paas_space_cluster_data_source(space_cluster)
+    if settings.blueking.esb_enabled:
+        # ESB 开启或未配置时沿用原有刷新和授权流程。
+        create_and_update_paas_space_resource(space_cluster_namespaces)
+        authorize_paas_space_cluster_data_source(space_cluster)
+    elif space_cluster_namespaces:
+        failed_count += sync_paas_space_resources(
+            resources=models.SpaceResource.objects.using(config.DATABASE_CONNECTION_NAME),
+            data_sources=models.SpaceDataSource.objects.using(config.DATABASE_CONNECTION_NAME),
+            space_type=space_type,
+            tenants={space.space_id: space.bk_tenant_id for space in spaces},
+            dimensions=space_cluster_namespaces,
+            cluster_data_ids=cached_cluster_k8s_data_id(),
+            common_data_ids=settings.metadata.bkpaas_authorized_data_id_list,
+        )
 
     # 批量进行推送数据
     # NOTE: 此时集群或者公共插件相关的信息已经存在了，不需要再进行指标或 data_label 的映射
@@ -957,4 +970,4 @@ def refresh_bksaas_space_resouce():
             push_redis_keys.append(f"{space.space_type_id}__{space.space_id}")
     RedisTools.publish(SPACE_TO_RESULT_TABLE_CHANNEL, push_redis_keys)
 
-    logger.info("refresh bksaas space resource finished, total: %s, failed: %s", space_id_count, len(failed_app_codes))
+    logger.info("refresh bksaas space resource finished, total: %s, failed: %s", space_id_count, failed_count)
