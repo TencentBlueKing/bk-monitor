@@ -886,36 +886,21 @@ export default class BasicInfo extends tsc<IProps> {
     return STRING_CONDITION_METHOD_LIST.find(item => item.id === id)?.name || '';
   }
 
-  /**
-   * 粘贴必采规则值。
-   * bk-tag-input 会拦截粘贴，未出现在候选列表中的文本只 return 不会变成标签，所以这里写入当前规则。
-   * 按空格、换行、逗号、分号拆开；空值与其他值的互斥交给 handleSamplingRuleValueChange。
-   */
+  /** 同步合并粘贴的必采规则值，避免连续粘贴时读取到上一次更新前的值。 */
   handlePaste(v: string, item: ISamplingRule) {
-    const SYMBOL = ';';
-    const valList = `${v}`.replace(/(\s+)|([,;])/g, SYMBOL).split(SYMBOL);
-    const current = Array.isArray(item.value) ? [...item.value] : [];
-    const ret: { id: string; name: string; show: boolean }[] = [];
-    for (const val of valList) {
-      if (!val) continue;
-      if (!current.includes(val)) {
-        current.push(val);
-      }
-      if (!this.samplingRuleValueMap[item.key]?.some(option => option.id === val)) {
-        ret.push({
-          id: val,
-          name: val,
-          show: true,
-        });
-      }
+    // 字符串规则可能与 appInfo 共用数组，原地修改会触发深度监听并重置编辑中的规则。
+    const values = new Set<string>(Array.isArray(item.value) ? item.value : []);
+    const initialSize = values.size;
+    for (const val of v.split(/[\s,;]+/)) {
+      if (val) values.add(val);
     }
-    if (!Array.isArray(item.value) || current.length !== item.value.length) {
-      if (!Array.isArray(item.value)) {
-        item.value = [];
-      }
-      this.handleSamplingRuleValueChange(item, current);
+    if (values.size > initialSize) {
+      values.delete(nullOptions.id);
+      item.value = [...values];
+      this.handleConditionChange();
     }
-    return ret;
+    // 候选值和自定义值已统一写入，避免 bk-tag-input 再次添加标签并触发 change。
+    return [];
   }
 
   // value变化时触发
