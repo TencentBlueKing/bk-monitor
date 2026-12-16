@@ -25,6 +25,7 @@ from core.drf_resource import Resource, api
 from apm_web.handlers.metric_group import GroupEnum, MetricGroupRegistry
 from apm_web.handlers.trace_handler.query import QueryHandler, QueryStringBuilder, SpanQueryTransformer
 from apm_web.llm.adapter import adapt_spans
+from apm_web.llm.adapter.answer import MainCall
 from apm_web.llm.adapter.fields import (
     AGENT_CANDIDATE_Q,
     SPAN_TYPES,
@@ -179,12 +180,16 @@ class ListTracesResource(Resource):
                 continue
             raw_spans: list[dict[str, Any]] = list(spans.values())
             del spans
-            has_final_answer = TraceSummary.has_final_answer(raw_spans)
+            main_call = MainCall.select(raw_spans)
             converted_spans = (
-                adapt_spans(raw_spans, entity_set)
+                adapt_spans(raw_spans, entity_set, main_call)
                 if include_input_output and not input_output_preview
                 else prepare_flow_spans(
-                    raw_spans, entity_set, include_input_output=include_input_output, preview=input_output_preview
+                    raw_spans,
+                    entity_set,
+                    include_input_output=include_input_output,
+                    preview=input_output_preview,
+                    main_call=main_call,
                 )
             )
             item: dict[str, Any] = TraceSummary.build(
@@ -193,7 +198,7 @@ class ListTracesResource(Resource):
                 converted_spans,
                 {name: tokens_by_trace[trace_id].get(name, 0) for name in token_results},
                 has_error=trace_id in error_trace_ids,
-                has_final_answer=has_final_answer,
+                has_final_answer=main_call.has_final_answer if main_call else None,
             )
             if input_output_preview:
                 item["input"] = item["input"][:PREVIEW_LENGTH]
@@ -525,7 +530,7 @@ class ListFlowsResource(Resource):
                 seen.add(key)
             unique_spans.append(span)
         raw_spans = unique_spans
-        has_final_answer = TraceSummary.has_final_answer(raw_spans) if include_status else None
+        main_call = MainCall.select(raw_spans) if include_status else None
         token_usage = TokenUsageBuilder() if include_input_output else None
         spans = prepare_flow_spans(
             raw_spans,
@@ -533,9 +538,10 @@ class ListFlowsResource(Resource):
             include_input_output=include_input_output,
             preview=input_output_preview,
             token_usage=token_usage,
+            main_call=main_call,
         )
         builder = FlowBuilder(raw_spans, spans)
-        builder.has_final_answer = has_final_answer
+        builder.has_final_answer = main_call.has_final_answer if main_call else None
         if token_usage is not None:
             builder.token_matrix = token_usage.build()
         builder.build()

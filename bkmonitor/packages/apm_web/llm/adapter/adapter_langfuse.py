@@ -13,8 +13,6 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from opentelemetry.trace import StatusCode
-
 from constants.apm import LLMProduct
 
 from .fields import OPERATION_NAME_ALIASES
@@ -53,32 +51,6 @@ def is_app_root(attrs: dict[str, Any]) -> bool:
     if attrs.get("langfuse.internal.is_app_root") is not True:
         return False
     return str(attrs.get("langfuse.observation.type", "")).lower() in ("span", "agent", "chain")
-
-
-def root_has_final_answer(span: dict[str, Any]) -> bool | None:
-    """只有根节点明确成功且有回答，才覆盖子节点异常。空输出本身无法证明执行中断。"""
-    code = (span.get("status") or {}).get("code")
-    if code == StatusCode.ERROR.value:
-        return False
-    if code != StatusCode.OK.value:
-        return None
-
-    raw = span["attributes"].get("langfuse.observation.output")
-    output = _parse(raw)
-    # 无法解码的结构化输出可能是截断的工具调用，不能按普通文本判成功。
-    if isinstance(output, str) and output == raw and output.lstrip().startswith(("{", "[", '"')):
-        return None
-    if isinstance(output, list):
-        output = output[-1] if output else None
-    if isinstance(output, dict):
-        if (
-            output.get("role") not in ("assistant", "model")
-            or output.get("tool_calls")
-            or output.get("finish_reason") in ("tool_call", "tool_calls", "tool_use")
-        ):
-            return None
-        output = output.get("content")
-    return True if isinstance(output, str) and output.strip() else None
 
 
 def _text_part(value: Any) -> dict[str, Any] | None:
@@ -151,7 +123,10 @@ def _message(source: Any, default_role: str) -> dict[str, Any] | None:
         return None
     if all(part["type"] == "tool_call_response" for part in parts):
         role = "tool"
-    return {"role": role, "parts": parts}
+    message = {"role": role, "parts": parts}
+    if reason := source.get("finish_reason"):
+        message["finish_reason"] = reason
+    return message
 
 
 def _messages(value: Any, default_role: str) -> list[dict[str, Any]]:
@@ -242,14 +217,33 @@ def _add_tool_content(target: dict[str, Any], span: dict[str, Any]) -> None:
         put(target, "gen_ai.tool.name", name)
 
 
-def _add_root_content(target: dict[str, Any], attrs: dict[str, Any]) -> None:
-    for source_key, target_key, role in (
-        ("langfuse.observation.input", "gen_ai.input.messages", "user"),
-        ("langfuse.observation.output", "gen_ai.output.messages", "assistant"),
-    ):
-        value = _parse(attrs.get(source_key))
-        if value not in (None, ""):
-            put(target, target_key, _messages(value, role))
+def _add_root_content(target: dict[str, Any], attrs: dict[str, Any]) -> bool:
+    """填充展示内容，返回末条输出能否用于判定。"""
+    put(target, "gen_ai.input.messages", _messages(_parse(attrs.get("langfuse.observation.input")), "user"))
+    if attrs.get("gen_ai.output.messages") is not None:
+        return "gen_ai.output.messages" in target
+    raw = attrs.get("langfuse.observation.output")
+    output = _parse(raw)
+    # 展示允许把任意 JSON 转成文本，判定时排除截断内容、无角色对象和被过滤的末条消息。
+    values = output if isinstance(output, list) else [output]
+    messages = []
+    last_message = None
+    for item in values:
+        last_message = _message(item, "assistant")
+        if last_message:
+            messages.append(last_message)
+    put(target, "gen_ai.output.messages", messages)
+    if not last_message:
+        return False
+    if isinstance(output, str) and output == raw and output.lstrip().startswith(("{", "[", '"')):
+        return False
+    last = values[-1]
+    return isinstance(last, str) or (
+        isinstance(last, dict)
+        and bool(last.get("role"))
+        and isinstance(last.get("content"), str | list)
+        and not last.get("tool_calls")
+    )
 
 
 def _add_usage(target: dict[str, Any], attrs: dict[str, Any]) -> None:
@@ -322,6 +316,7 @@ def convert(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if observation_type == "agent":
             put(attributes, "gen_ai.agent.name", span.get("span_name"))
         _add_usage(attributes, attrs)
+        display_only = False
         if observation_type == "generation":
             _add_generation_content(attributes, attrs)
         elif observation_type == "tool":
@@ -329,7 +324,7 @@ def convert(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
         elif observation_type in {"agent", "chain"} or (
             observation_type == "span" and attrs.get("langfuse.internal.is_app_root") is True
         ):
-            _add_root_content(attributes, attrs)
+            display_only = not _add_root_content(attributes, attrs)
         if not attributes:
             continue
         spans.append(
@@ -344,6 +339,7 @@ def convert(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "status": span["status"],
                 "resource": span["resource"],
                 "attributes": attributes,
+                "_display_only": display_only,
             }
         )
     return spans

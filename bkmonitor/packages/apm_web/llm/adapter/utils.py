@@ -84,6 +84,14 @@ def standard_content(attrs: dict[str, Any]) -> dict[str, Any]:
         value = safe_parse(attrs.get(key))
         if key == "gen_ai.input.messages":
             value = recover_front_truncated_messages(value)
+        if (
+            key == "gen_ai.output.messages"
+            and attrs.get("gen_ai.operation.name") in ("invoke_agent", "invoke_workflow")
+            and (value == [] or isinstance(value, str) and not value.strip())
+        ):
+            # 显式空答与未采集不同，不能被产品的候补输出覆盖。
+            content[key] = []
+            continue
         put(content, key, value)
     return content
 

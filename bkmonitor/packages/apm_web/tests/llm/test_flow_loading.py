@@ -134,12 +134,74 @@ class FlowLoadingTests(TestCase):
             (1, '{"role":"assistant","content":', 2, "error"),
             (1, [{"role": "assistant", "content": "回答"}], 2, "success"),
             (1, {"role": "assistant", "content": "调用", "finish_reason": "tool_calls"}, 2, "error"),
+            (1, {"role": "assistant", "content": "调用", "tool_calls": [{"name": "search"}]}, 2, "error"),
+            (1, [{"role": "assistant", "content": "历史"}, {"role": "assistant", "content": ""}], 2, "error"),
+            (1, {"role": "assistant", "content": [{"type": "thinking", "thinking": "思考"}]}, 2, "error"),
+            (
+                1,
+                {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "调用"}, {"type": "tool_use", "name": "search"}],
+                },
+                2,
+                "error",
+            ),
         ):
             with self.subTest(code=code, output=output, child_code=child_code):
                 root["status"] = {"code": code}
                 root["attributes"]["langfuse.observation.output"] = output
                 child["status"] = {"code": child_code}
                 self.assertEqual(self.request()["traces"][0]["status"], expected)
+
+    def test_langfuse_root_uses_normalized_parts_once_before_trimming(self):
+        from apm_web.llm.adapter import adapter_langfuse
+
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "langfuse"}
+        text = {"type": "text", "text": "回答"}
+        output = json.dumps({"role": "assistant", "content": [text]})
+        self.source.update(end_time=3, elapsed_time=2)
+        self.source["attributes"] = {
+            "langfuse.observation.type": "span",
+            "langfuse.internal.is_app_root": True,
+            "langfuse.observation.output": output,
+        }
+        child = {
+            **self.source,
+            "span_id": "child",
+            "parent_span_id": "span-1",
+            "end_time": 2,
+            "elapsed_time": 1,
+            "attributes": {"langfuse.observation.type": "generation", "langfuse.observation.output": "中间结果"},
+            "status": {"code": 2},
+        }
+        self.query.query_by_group_ids.side_effect = lambda **kwargs: [self.source, child]
+        for options in ({}, {"input_output_preview": True}, {"include_input_output": False}):
+            with (
+                self.subTest(options=options),
+                mock.patch.object(adapter_langfuse, "_parse", wraps=adapter_langfuse._parse) as parse,
+            ):
+                trace = self.request(**options)["traces"][0]
+                self.assertEqual(trace["status"], "success")
+                self.assertEqual(parse.call_args_list.count(mock.call(output)), 1)
+                self.assertNotIn("_display_only", trace["flow"][0])
+                if options.get("include_input_output") is False:
+                    self.assertNotIn(mock.call("中间结果"), parse.call_args_list)
+                    self.assertEqual(trace["output"], "")
+                else:
+                    self.assertEqual(trace["output"], "回答")
+
+    def test_langfuse_same_end_time_child_answer_cannot_recover_empty_root(self):
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "langfuse"}
+        self.source["attributes"] = {"langfuse.observation.type": "span", "langfuse.internal.is_app_root": True}
+        child = {
+            **self.source,
+            "span_id": "child",
+            "parent_span_id": "span-1",
+            "attributes": {"langfuse.observation.type": "generation", "langfuse.observation.output": "中间结果"},
+            "status": {"code": 2},
+        }
+        self.query.query_by_group_ids.side_effect = lambda **kwargs: [self.source, child]
+        self.assertEqual(self.request()["traces"][0]["status"], "error")
 
     def test_langfuse_root_event_cannot_override_failed_agent(self):
         self.topology.get_system.return_value = {"is_support_llm": True, "product": "langfuse"}
@@ -204,13 +266,31 @@ class FlowLoadingTests(TestCase):
         attrs["gen_ai.operation.name"] = "invoke_agent"
         answer = json.dumps(attrs.pop("gen_ai.output.messages"))
         self.assertEqual(self.request()["traces"][0]["status"], "success")
-        attrs["gen_ai.output.messages"] = "[]"
-        self.assertEqual(self.request()["traces"][0]["status"], "error")
+        for empty in ("[]", [], "", "  "):
+            with self.subTest(empty=empty):
+                attrs["gen_ai.output.messages"] = empty
+                self.assertEqual(self.request()["traces"][0]["status"], "error")
         self.source["status"] = {"code": 2}
         attrs.pop("gen_ai.output.messages")
         self.assertEqual(self.request()["traces"][0]["status"], "error")
         attrs["gen_ai.output.messages"] = answer
         self.assertEqual(self.request()["traces"][0]["status"], "success")
+
+    def test_standard_output_is_parsed_once_and_unknown_format_keeps_original_status(self):
+        from apm_web.llm.adapter import utils
+
+        attrs = self.source["attributes"]
+        attrs["gen_ai.operation.name"] = "invoke_agent"
+        output = json.dumps(attrs["gen_ai.output.messages"])
+        attrs["gen_ai.output.messages"] = output
+        self.source["status"] = {"code": 2}
+        with mock.patch.object(utils, "safe_parse", wraps=utils.safe_parse) as parse:
+            self.assertEqual(self.request(include_input_output=False)["traces"][0]["status"], "success")
+            self.assertEqual(parse.call_args_list.count(mock.call(output)), 1)
+        attrs["gen_ai.output.messages"] = "unknown"
+        for code, expected in ((1, "success"), (2, "error")):
+            self.source["status"] = {"code": code}
+            self.assertEqual(self.request()["traces"][0]["status"], expected)
 
     def test_nested_agent_and_intermediate_messages_are_not_final_answers(self):
         child = {
@@ -849,12 +929,12 @@ class FlowLoadingTests(TestCase):
         first_messages = weakref.ref(sources[0]["attributes"]["gen_ai.input.messages"])
         calls = 0
 
-        def adapt(raw, topology):
+        def adapt(raw, topology, main_call):
             nonlocal calls
             if calls:
                 self.assertIsNone(first_messages())
             calls += 1
-            return adapt_spans(raw, topology)
+            return adapt_spans(raw, topology, main_call)
 
         with mock.patch("apm_web.llm.builders.preview.adapt_spans", new=adapt):
             spans = prepare_flow_spans(sources, self.topology, include_input_output=True, preview=True)

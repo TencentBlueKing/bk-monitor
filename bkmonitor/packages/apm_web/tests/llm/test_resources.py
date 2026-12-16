@@ -509,7 +509,7 @@ class ListTracesResourceTestCase(TestCase):
         ):
             item = ListTracesResource().request(LLM_METRIC_REQUEST)["items"][0]
         self.assertEqual((item["input"], item["output"]), ("input", "output"))
-        adapt.assert_called_once_with([span], entity_set)
+        adapt.assert_called_once_with([span], entity_set, mock.ANY)
 
     def test_trace_items_query_only_requested_calculation_types(self):
         query = mock.Mock()
@@ -2434,7 +2434,7 @@ class ListFlowsResourceTestCase(TestCase):
             mock.patch("apm_web.llm.resources.Application.objects.get"),
             mock.patch("apm_web.llm.resources.get_query", return_value=span_query),
             mock.patch("apm_web.llm.resources.EntitySet", return_value=entity_set),
-            mock.patch("apm_web.llm.resources.adapt_spans", side_effect=lambda spans, entity: spans),
+            mock.patch("apm_web.llm.resources.adapt_spans", side_effect=lambda spans, entity, main_call: spans),
             mock.patch("apm_web.llm.resources.LLMMetricGroup.handle", autospec=True, side_effect=tokens),
         ):
             result = ListFlowsResource().request(
