@@ -133,7 +133,7 @@ PRODUCT_FIELDS = {
 PRODUCT_FIELDS["metric_name_type"] = int32
 CONFIG_FIELDS = {
     "credential": lambda v: isinstance(v, dict),
-    "products": lambda v: isinstance(v, list) and bool(v),
+    "products": lambda v: isinstance(v, list),
     "metrics": lambda v: isinstance(v, list),
     "filename": lambda v: isinstance(v, str),
     "tag_filters": lambda v: isinstance(v, list),
@@ -215,7 +215,7 @@ def effective_config(config, collector):
     if not credential.get("region", "").strip():
         raise ConfigError("QCLOUD_CONFIG_INVALID", "qcloud.yml.credential.region", "必须指定地域")
     if not config.get("products"):
-        raise ConfigError("QCLOUD_CONFIG_INVALID", "qcloud.yml.products", "至少配置一个产品")
+        raise ConfigError("QCLOUD_CONFIG_INVALID", "qcloud.yml.products", "至少配置一个云产品，例如 QCE/CVM")
     for index, product in unique_entries(config["products"]):
         path = f"qcloud.yml.products[{index}]"
         check_fields(product, PRODUCT_FIELDS, path, checked)
@@ -360,13 +360,38 @@ def configmap_form():
     ]
 
 
+MINIMAL_CONFIGMAP_EXAMPLE = """### 最小可用 ConfigMap 示例
+
+`data` 下仅允许包含 `qcloud.yml`，`credential` 只保留 `region`，不要写入密钥。使用示例前请将 `ins-example` 替换为真实 CVM 实例 ID，并将 `region` 改为该实例所在地域；确认采集范围后再按需改用 `all_metrics`/`all_instances`。
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: qcloud-cvm
+data:
+  qcloud.yml: |
+    credential:
+      region: ap-guangzhou
+    products:
+      - namespace: QCE/CVM
+        only_include_metrics:
+          - CPUUsage
+        only_include_instances:
+          - ins-example
+```"""
+
+
 def configmap_description():
     url = settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG.get("skill_repository_url", "")
     title = "### 如何获取 ConfigMap"
     credentials = "腾讯云密钥请填写在采集表单中，勿写入 YAML。"
     # 地址同时进入终端命令和 HTML 链接，只接受无凭据的 HTTPS 仓库路径。
     if not isinstance(url, str) or not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9._~/-]+", url):
-        return f"{title}\n\n上传已有的 ConfigMap YAML 文件，校验通过后可预览有效配置。\n\n{credentials}"
+        return (
+            f"{title}\n\n上传已有的 ConfigMap YAML 文件，校验通过后可预览有效配置。\n\n"
+            f"{credentials}\n\n{MINIMAL_CONFIGMAP_EXAMPLE}"
+        )
 
     return f"""{title}
 
@@ -380,11 +405,13 @@ def configmap_description():
 npx skills add {url} -g -s bk-tencentcloud-configmap -a '*' -y
 ```
 
-安装完成后，重启对应 Agent 或新建会话。提供已有 exporter 的部署名、Kubernetes 命名空间，以及云产品、地域、实例和指标范围，即可生成 ConfigMap。
+安装完成后，重启对应 Agent 或新建会话。提供云产品、地域、实例和指标范围即可生成 ConfigMap；如迁移已有独立 exporter，再补充其部署名和 Kubernetes 命名空间。
 
 需 Node.js 22.20+、Git 与 Skill 仓库访问权限。{credentials}
 
-<a href="{url}" target="_blank" rel="noopener noreferrer">查看 Skill 仓库</a>"""
+<a href="{url}" target="_blank" rel="noopener noreferrer">查看 Skill 仓库</a>
+
+{MINIMAL_CONFIGMAP_EXAMPLE}"""
 
 
 def new_form_definition(detail):
