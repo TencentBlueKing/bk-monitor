@@ -12,6 +12,8 @@ from contextlib import contextmanager
 from uuid import uuid4
 
 from django.conf import settings
+from redis.exceptions import LockError
+from redis.lock import Lock
 
 from alarm_backends.core.cache import key
 from alarm_backends.core.lock.service_lock import renewing_redis_lock, service_lock
@@ -25,6 +27,33 @@ if redis.call('EXISTS', KEYS[1]) == 0 then
 end
 return redis.call('SADD', KEYS[1], ARGV[1])
 """
+
+
+class MissingPayload(ValueError):
+    """A failed receipt cannot prove this delivery was consumed."""
+
+
+class PayloadLock(Lock):
+    """Refresh the separately routed payload before extending the lease."""
+
+    def __init__(self, *args, payload_key, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.payload_key = payload_key
+
+    def refresh_payload(self):
+        # Leave a full lease plus a retry margin for takeover after SIGKILL.
+        ttl = max(key.ACCESS_BATCH_DATA_KEY.ttl, 2 * LEASE_SECONDS + 60)
+        return key.ACCESS_BATCH_DATA_KEY.client.expire(self.payload_key, ttl)
+
+    def do_acquire(self, token):
+        # A missing payload still needs the normal duplicate check or failure receipt.
+        self.refresh_payload()
+        return super().do_acquire(token)
+
+    def do_reacquire(self):
+        if not self.refresh_payload():
+            raise LockError("Access batch payload expired during renewal")
+        return super().do_reacquire()
 
 
 class DeliveryBusy(Exception):
@@ -99,12 +128,16 @@ def tracking_required(group):
 
 
 @contextmanager
-def track_producer(group, task_id=None):
+def track_producer(group, task_id=None, payload_key=None):
     """Yield a lease check, or None for a completed child delivery."""
     client, name = _index(group)
     queued = f"queued:{task_id}" if task_id is not None else ""
     member = queued or f"running:v2:{uuid4().hex}"
-    lock = client.lock(f"{name}:{member}", timeout=LEASE_SECONDS, thread_local=False)
+    lock_name = f"{name}:{member}"
+    if payload_key is None:
+        lock = client.lock(lock_name, timeout=LEASE_SECONDS, thread_local=False)
+    else:
+        lock = PayloadLock(client, lock_name, timeout=LEASE_SECONDS, thread_local=False, payload_key=payload_key)
     with renewing_redis_lock(lock, LEASE_SECONDS) as check:
         if check is None:
             if task_id is not None:
@@ -123,17 +156,30 @@ def track_producer(group, task_id=None):
             if not lock.owned():
                 raise RuntimeError("Lost legacy access attempt lease")
 
+        def finish():
+            if payload_key is not None:
+                check()
+                if not lock.refresh_payload():
+                    raise MissingPayload("Legacy access batch payload missing or expired")
+            return client.eval(FINISH, 2, name, lock.name, token, member)
+
         try:
             yield verify
+        except MissingPayload:
+            # Block handoff until recovery or explicit reconciliation.
+            raise
         except Exception:
             # Ordinary task errors are terminal. A killed worker never retires
             # the marker, and an expired owner cannot finish its successor.
-            client.eval(FINISH, 2, name, lock.name, token, member)
+            finish()
             raise
         else:
-            retired = client.eval(FINISH, 2, name, lock.name, token, member)
+            retired = finish()
             if queued and not retired:
                 raise DeliveryBusy(task_id)
+            if payload_key is not None:
+                # Never delete recovery data before the owner has committed completion.
+                key.ACCESS_BATCH_DATA_KEY.client.delete(payload_key)
 
 
 def register(group, task_id):

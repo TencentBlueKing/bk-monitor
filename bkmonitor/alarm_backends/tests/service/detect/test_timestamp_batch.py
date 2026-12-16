@@ -1696,7 +1696,7 @@ def test_caught_processing_error_does_not_leave_an_unclaimable_attempt(queue, ch
         batch_state.require_drained("shared")
 
 
-def test_missing_payload_reports_failure_and_releases_terminal_delivery(queue, item):
+def test_missing_payload_reports_failure_and_blocks_handoff(queue, item):
     from alarm_backends.service.access import tasks as access_tasks
     from alarm_backends.service.access.data import batch_state
 
@@ -1707,11 +1707,13 @@ def test_missing_payload_reports_failure_and_releases_terminal_delivery(queue, i
         patch.object(key.ACCESS_BATCH_DATA_RESULT_KEY, "_cache", client),
         patch.object(access.AccessBatchDataProcess, "items", [item], create=True),
     ):
-        access_tasks.run_access_batch_data.run("shared", "1.2")
+        with pytest.raises(batch_state.MissingPayload):
+            access_tasks.run_tracked_access_batch.run("shared", "1.2", 101)
         result = key.ACCESS_BATCH_DATA_RESULT_KEY.get_key(strategy_group_key="shared", timestamp=1)
         receipt = json.loads(client.rpop(result))
         assert not receipt["result"] and "missing or expired" in receipt["error"]
-        batch_state.require_drained("shared")
+        with pytest.raises(ValueError, match="pending"):
+            batch_state.require_drained("shared")
 
 
 def test_confirmed_drain_unlocks_real_group_handoff(queue):
@@ -1821,17 +1823,17 @@ def test_live_duplicate_retries_then_abandoned_payload_is_taken_over(queue, item
     ):
         with pytest.raises(batch_state.DeliveryBusy), batch_state.track_producer("shared", "1.2"):
             with pytest.raises(Retry):
-                task.run("shared", "1.2")
+                task.run("shared", "1.2", 101)
             assert retry.call_args.kwargs["countdown"] > 0
             consume.assert_not_called()
             client.delete(f"{name}:queued:1.2")
             with pytest.raises(ValueError, match="pending"):
                 batch_state.require_drained("shared")
-            task.run("shared", "1.2")
+            task.run("shared", "1.2", 101)
             consume.assert_called_once_with([{"time": 60}])
             push.assert_called_once()
             assert not client.exists(payload)
-        task.run("shared", "1.2")
+        task.run("shared", "1.2", 101)
         push.assert_called_once()
         batch_state.require_drained("shared")
 
@@ -1886,3 +1888,52 @@ def test_worker_exit_before_pull_leaves_delivery_recoverable(queue):
     with batch_state.track_producer("shared", "1.2") as check:
         check()
     batch_state.require_drained("shared")
+
+
+def test_payload_outlives_claim_and_renewal_on_producer_route(queue):
+    from alarm_backends.service.access.data import batch_state
+
+    client, _ = queue
+    payload = key.ACCESS_BATCH_DATA_KEY.get_key(strategy_group_key="shared", sub_task_id="1.2")
+    payload.strategy_id = 101
+    client.set(payload, "data", ex=1)
+    lock = batch_state.PayloadLock(client, "test-lease", timeout=batch_state.LEASE_SECONDS, payload_key=payload)
+    with (
+        patch.object(key.ACCESS_BATCH_DATA_KEY, "_cache", client),
+        patch.object(client, "expire", wraps=client.expire) as expire,
+    ):
+        assert lock.acquire(blocking=False)
+        assert client.ttl(payload) > client.ttl(lock.name) + batch_state.LEASE_SECONDS
+        client.pexpire(payload, 900)
+        lock.reacquire()
+        assert client.ttl(payload) > client.ttl(lock.name) + batch_state.LEASE_SECONDS
+        assert expire.call_count == 2
+        assert all(call.args[0].strategy_id == 101 for call in expire.call_args_list)
+        client.delete(payload)
+        client.pexpire(lock.name, 900)
+        with pytest.raises(batch_state.LockError):
+            lock.reacquire()
+        assert client.pttl(lock.name) <= 900
+        lock.release()
+
+
+def test_payload_lost_inside_claim_cannot_retire_delivery(queue):
+    from alarm_backends.service.access.data import batch_state
+
+    client, _ = queue
+    payload = key.ACCESS_BATCH_DATA_KEY.get_key(strategy_group_key="shared", sub_task_id="1.2")
+    payload.strategy_id = 101
+    batch_state.register("shared", "1.2")
+    with patch.object(key.ACCESS_BATCH_DATA_KEY, "_cache", client):
+        client.set(payload, "data", ex=1)
+        with pytest.raises(batch_state.MissingPayload), batch_state.track_producer("shared", "1.2", payload):
+            assert client.ttl(payload) > 2 * batch_state.LEASE_SECONDS
+            client.delete(payload)
+        with pytest.raises(ValueError, match="pending"):
+            batch_state.require_drained("shared")
+        client.set(payload, "restored", ex=1)
+        with batch_state.track_producer("shared", "1.2", payload) as check:
+            check()
+            assert client.exists(payload)
+        batch_state.require_drained("shared")
+        assert not client.exists(payload)

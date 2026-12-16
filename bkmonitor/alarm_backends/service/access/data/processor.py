@@ -754,8 +754,10 @@ class AccessDataProcess(BaseAccessDataProcess):
 
                 # 发起异步任务：将批量数据写入 Redis 后，发起异步处理任务
                 # 任务队列：celery_service_batch（批量数据处理任务队列）
-                task = run_tracked_access_batch if self.check_batch_lease else run_access_batch_data
-                task.delay(self.strategy_group_key, sub_task_id)
+                if self.check_batch_lease:
+                    run_tracked_access_batch.delay(self.strategy_group_key, sub_task_id, data_key.strategy_id)
+                else:
+                    run_access_batch_data.delay(self.strategy_group_key, sub_task_id)
 
             # 记录下一轮的起始位置
             last_batch_index = index
@@ -1587,13 +1589,17 @@ class AccessBatchDataProcess(AccessDataProcess):
         """
         # 从 Redis 读取批量数据
         client = key.ACCESS_BATCH_DATA_KEY.client
-        cache_key = key.ACCESS_BATCH_DATA_KEY.get_key(
-            strategy_group_key=self.strategy_group_key, sub_task_id=self.sub_task_id
-        )
-        cache_key.strategy_id = self.items[0].strategy.id
+        cache_key = getattr(self, "batch_payload_key", None)
+        if cache_key is None:
+            cache_key = key.ACCESS_BATCH_DATA_KEY.get_key(
+                strategy_group_key=self.strategy_group_key, sub_task_id=self.sub_task_id
+            )
+            cache_key.strategy_id = self.items[0].strategy.id
         data = client.get(cache_key)
         if self.check_batch_lease and not data:
-            raise ValueError("Legacy access batch payload missing or expired")
+            from alarm_backends.service.access.data.batch_state import MissingPayload
+
+            raise MissingPayload("Legacy access batch payload missing or expired")
         if data:
             # 解压数据：base64 解码 → gzip 解压 → JSON 解析
             batch_payload = json.loads(gzip.decompress(base64.b64decode(data)).decode("utf-8"))
@@ -1609,10 +1615,7 @@ class AccessBatchDataProcess(AccessDataProcess):
                 points = batch_payload
         else:
             points = []
-        # 删除缓存数据（避免数据残留）
-        if self.check_batch_lease:
-            self.batch_payload_key = cache_key
-        else:
+        if not self.check_batch_lease:
             client.delete(cache_key)
         # 去重处理：使用 reversed(points) 从新到旧遍历，优先处理最新数据
         self.filter_duplicates(points)
@@ -1631,10 +1634,15 @@ class AccessBatchDataProcess(AccessDataProcess):
         # 执行流程：pull() -> handle() -> push()
         exc = super().process()
 
-        if self.check_batch_lease and not exc and getattr(self, "batch_payload_key", None):
-            self.check_batch_lease()
-            key.ACCESS_BATCH_DATA_KEY.client.delete(self.batch_payload_key)
+        from alarm_backends.service.access.data.batch_state import MissingPayload
 
+        try:
+            self._report_batch_result(exc)
+        finally:
+            if isinstance(exc, MissingPayload):
+                raise exc
+
+    def _report_batch_result(self, exc):
         # 记录处理结果到 Redis（供主任务汇总）
         client = key.ACCESS_BATCH_DATA_RESULT_KEY.client
         result_key = key.ACCESS_BATCH_DATA_RESULT_KEY.get_key(
