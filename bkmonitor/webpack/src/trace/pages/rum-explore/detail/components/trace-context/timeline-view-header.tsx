@@ -157,7 +157,7 @@ export default defineComponent({
             </span>
             <span
               class='view-counts'
-              v-bk-tooltips={{ content: countTip }}
+              v-bk-tooltips={{ content: countTip, placement: 'bottom' }}
             >
               <span class='count-tag is-event'>
                 <i class='icon-monitor icon-sub' />
@@ -175,13 +175,13 @@ export default defineComponent({
             <div class='view-url'>
               <i
                 class='icon-monitor icon-mc-copy view-url-icon'
-                v-bk-tooltips={{ content: t('复制') }}
+                v-bk-tooltips={{ content: t('复制'), placement: 'bottom' }}
                 onClick={handleCopy}
               />
               {props.spanType !== 'view' ? (
                 <i
                   class='icon-monitor icon-fenxiang view-url-icon'
-                  v-bk-tooltips={{ content: t('View 详情') }}
+                  v-bk-tooltips={{ content: t('View 详情'), placement: 'bottom' }}
                   onClick={handleViewDetail}
                 />
               ) : null}

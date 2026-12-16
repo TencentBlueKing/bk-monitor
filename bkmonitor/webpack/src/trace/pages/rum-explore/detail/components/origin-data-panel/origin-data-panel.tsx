@@ -41,7 +41,7 @@ import './origin-data-panel.scss';
 import 'vue-json-pretty/lib/styles.css';
 
 /** Key 列默认宽度，与分隔线拖拽的上限 560px 配套（拖拽结果不持久化） */
-const DEFAULT_KEY_WIDTH = 316;
+const DEFAULT_KEY_WIDTH = 240;
 /** Key 列拖拽下限，避免拖到 0 后 Key 完全不可见 */
 const MIN_KEY_WIDTH = 200;
 /** 设计稿约定的 Key 列最大宽度 */
@@ -75,14 +75,15 @@ export default defineComponent({
       type: Array as PropType<IRumOriginBlockVM[]>,
       default: () => [],
     },
-    /** 块内搜索关键字，仅 searchable 为 true 的块（当前只有 Events）会用到 */
-    eventKeyword: {
-      type: String,
-      default: '',
+    /** 各折叠块独立的搜索关键字，按 block.key 索引（当前 Attributes / Events 支持） */
+    keywords: {
+      type: Object as PropType<Record<string, string>>,
+      default: () => ({}),
     },
   },
   emits: {
-    'update:eventKeyword': (_value: string) => true,
+    /** 更新某个折叠块的块内搜索关键字 */
+    'update:keyword': (_blockKey: string, _value: string) => true,
     /** 点击某一行的「添加为检索条件」 */
     conditionAdd: (_key: string, _value: string) => true,
     /** 点击某一行的复制 */
@@ -188,7 +189,7 @@ export default defineComponent({
           <span class='key-name'>{`(${row.key})`}</span>
         </>
       ) : (
-        row.key
+        <span class='key-name'>{row.key}</span>
       );
       return (
         <div
@@ -203,12 +204,13 @@ export default defineComponent({
               /* 布尔类型按设计稿改紫色配色：局部覆盖，不改动共享 FieldTypeIcon */
               <i
                 class='icon-monitor icon-buer origin-boolean-icon'
-                v-bk-tooltips={{ content: t('布尔') }}
+                v-bk-tooltips={{ content: t('布尔'), placement: 'bottom' }}
               />
             ) : (
-              /* 行高 24px、类型图标 14px，下沉 5px 使图标与右侧值文本首行视觉居中 */
+              /* 行高 20px、类型图标 14px，下沉 3px 使图标与右侧文本首行视觉居中 */
               <FieldTypeIcon
-                style='margin-top: 5px;'
+                style='margin-top: 3px;'
+                tooltipPlacement='bottom'
                 type={VALUE_TYPE_TO_FIELD_TYPE[row.valueType]}
               />
             )}
@@ -222,7 +224,7 @@ export default defineComponent({
             ) : (
               <span
                 class='key-text'
-                v-overflow-tips
+                v-overflow-tips={{ placement: 'bottom' }}
                 title={row.key}
               >
                 {keyContent}
@@ -246,19 +248,19 @@ export default defineComponent({
               {isJson ? (
                 <i
                   class='icon-monitor icon-code'
-                  v-bk-tooltips={{ content: t('格式化') }}
+                  v-bk-tooltips={{ content: t('格式化'), placement: 'bottom' }}
                   onClick={() => toggleFormat(rowId)}
                 />
               ) : null}
               {/* 回传 originKey：嵌套块里 row.key 只是末级字段名，检索条件需要完整路径 */}
               <EnlargeLine
                 class='icon-add-query'
-                v-bk-tooltips={{ content: t('检索') }}
+                v-bk-tooltips={{ content: t('检索'), placement: 'bottom' }}
                 onClick={() => emit('conditionAdd', row.originKey, row.value)}
               />
               <i
                 class='icon-monitor icon-mc-copy'
-                v-bk-tooltips={{ content: t('复制') }}
+                v-bk-tooltips={{ content: t('复制'), placement: 'bottom' }}
                 onClick={() => emit('copy', row.value)}
               />
             </div>
@@ -273,6 +275,9 @@ export default defineComponent({
     /** 渲染一个折叠块：块头（标题 / 摘要 / 搜索框）+ 展开后的键值行或二级分组 */
     function renderBlock(block: IRumOriginBlockVM) {
       const expanded = expandedKeys.value.has(block.key);
+      const keyword = (props.keywords[block.key] ?? '').trim();
+      /** 搜索态下所有行都被过滤时展示空状态，避免只剩块头 */
+      const hasVisibleRows = !!block.rows?.length || !!block.groups?.some(group => group.rows.length);
       return (
         <div
           key={block.key}
@@ -283,7 +288,7 @@ export default defineComponent({
           }}
         >
           <div
-            class={['block-head', { 'has-block-search': block.searchable }]}
+            class='block-head'
             onClick={() => toggleBlock(block.key)}
           >
             <span class='block-title'>
@@ -307,37 +312,45 @@ export default defineComponent({
                 }}
               >
                 <Input
-                  modelValue={props.eventKeyword}
+                  modelValue={props.keywords[block.key] ?? ''}
                   placeholder={t('搜索')}
                   type='search'
+                  size='small'
+                  behavior='simplicity'
                   clearable
-                  onUpdate:modelValue={(value: string) => emit('update:eventKeyword', value)}
+                  onUpdate:modelValue={(value: string) => emit('update:keyword', block.key, value)}
                 />
               </span>
             ) : null}
           </div>
           {expanded ? (
             <div class='block-body'>
-              {block.rows?.map((row, index) => renderRow(row, index, block.key, block.key))}
-              {block.groups?.map(group => {
-                const groupKey = `${block.key}_${group.name}`;
-                const collapsed = collapsedGroups.value.has(groupKey);
-                return (
-                  <div
-                    key={groupKey}
-                    class='origin-group'
-                  >
-                    <div
-                      class='group-head'
-                      onClick={() => toggleGroup(groupKey)}
-                    >
-                      <i class={`group-arrow icon-monitor ${collapsed ? 'icon-arrow-right' : 'icon-arrow-down'}`} />
-                      {group.name}
-                    </div>
-                    {collapsed ? null : group.rows.map((row, index) => renderRow(row, index, groupKey, block.key))}
-                  </div>
-                );
-              })}
+              {keyword && !hasVisibleRows ? (
+                <div class='origin-empty'>{t('无匹配数据')}</div>
+              ) : (
+                <>
+                  {block.rows?.map((row, index) => renderRow(row, index, block.key, block.key))}
+                  {block.groups?.map(group => {
+                    const groupKey = `${block.key}_${group.name}`;
+                    const collapsed = collapsedGroups.value.has(groupKey);
+                    return (
+                      <div
+                        key={groupKey}
+                        class='origin-group'
+                      >
+                        <div
+                          class='group-head'
+                          onClick={() => toggleGroup(groupKey)}
+                        >
+                          <i class={`group-arrow icon-monitor ${collapsed ? 'icon-arrow-right' : 'icon-arrow-down'}`} />
+                          {group.name}
+                        </div>
+                        {collapsed ? null : group.rows.map((row, index) => renderRow(row, index, groupKey, block.key))}
+                      </div>
+                    );
+                  })}
+                </>
+              )}
             </div>
           ) : null}
         </div>
