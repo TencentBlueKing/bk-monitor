@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from opentelemetry.semconv.resource import ResourceAttributes
@@ -140,9 +141,29 @@ def make_topo_node_from_span_node(
     global_nodes: GlobalNodes,
     parent_group: Group | None = None,
 ) -> TopoNode:
-    """Turn a span node to a topo node"""
+    """按深度优先顺序生成拓扑，子树完成后再登记节点和连线。"""
+    root, children = _prepare_topo_node(span_node, global_nodes, parent_group)
+    stack: list[tuple[TopoNode, Iterator[SpanNode]]] = [(root, children)]
+    while stack:
+        node, children = stack[-1]
+        child = next(children, None)
+        if child is not None:
+            stack.append(_prepare_topo_node(child, global_nodes, node.group))
+            continue
 
-    # 虚拟返回节点复用 Span ID，但遍历上下文不同，保留原有递归语义。
+        stack.pop()
+        if stack:
+            global_nodes.add(node)
+            global_relations.add(stack[-1][0], node)
+
+    return root
+
+
+def _prepare_topo_node(
+    span_node: SpanNode, global_nodes: GlobalNodes, parent_group: Group | None
+) -> tuple[TopoNode, Iterator[SpanNode]]:
+    """复用已展开的分组子树，命中缓存时只需补上父节点连线。"""
+    # 虚拟返回节点复用 Span ID，但遍历上下文不同，不能复用缓存。
     subtree_key: tuple[str, str | int] | None = None
     if not span_node.config.with_virtual_return:
         node_key: str | int
@@ -153,7 +174,7 @@ def make_topo_node_from_span_node(
             node_key = span_node.group.first.id if span_node.group else span_node.id
             subtree_key = ("", node_key)
     if subtree_key is not None and subtree_key in global_nodes._subtrees:
-        return global_nodes._subtrees[subtree_key]
+        return global_nodes._subtrees[subtree_key], iter(())
 
     # when parent is grouped, means all the descendants of parent(include this one) should be same across all the
     # member of parent group. So we need to create a virtual group for those descendants which are not grouped, and
@@ -185,26 +206,12 @@ def make_topo_node_from_span_node(
 
         virtual_group = make_virtual_group_from_node(twins)
         topo_node = TopoNode.from_group(virtual_group)
-        if subtree_key is not None:
-            global_nodes._subtrees[subtree_key] = topo_node
+    else:
+        topo_node = TopoNode.from_span_node(span_node)
 
-        for child in span_node.children:
-            child_node = make_topo_node_from_span_node(child, global_relations, global_nodes, virtual_group)
-            global_nodes.add(child_node)
-            global_relations.add(topo_node, child_node)
-
-        return topo_node
-
-    # parent not grouped, so we can create a topo node directly
-    topo_node = TopoNode.from_span_node(span_node)
     if subtree_key is not None:
         global_nodes._subtrees[subtree_key] = topo_node
-    for child in span_node.children:
-        child_node = make_topo_node_from_span_node(child, global_relations, global_nodes, span_node.group)
-        global_nodes.add(child_node)
-        global_relations.add(topo_node, child_node)
-
-    return topo_node
+    return topo_node, iter(span_node.children)
 
 
 def trace_data_to_topo_data(trace_data: list, forced_config: TreeBuildingConfig | None = None) -> dict:
