@@ -1,6 +1,6 @@
 import logging
 from abc import ABC
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import requests
 from typing_extensions import override
@@ -19,10 +19,11 @@ class BKPAASClient(BkApiClient, ABC):
 
     @override
     def handle_response(self, response: requests.Response) -> Any:
-        """
-        处理响应结果，返回数据部分
-        """
-        return super().handle_response(response).get("data")
+        """直连 PaaS 网关时兼容裸数组，保留原有的 HTTP 和业务错误检查。"""
+        result = super().handle_response(response)
+        if not self.config.blueking.esb_enabled and isinstance(result, list):
+            return cast(list[Any], result)
+        return result.get("data")
 
 
 class GetAppClusterNamespace(BKPAASClient):
