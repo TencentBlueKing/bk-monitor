@@ -2543,28 +2543,20 @@ class BaseIndexSetHandler:
         space_id: str,
         data_label_list: list[str],
     ) -> None:
-        unique_labels = [label for label in dict.fromkeys(data_label_list) if label]
-        if not unique_labels:
-            return
-
-        payloads = [
-            (data_label, {"data_label": data_label, "space_type": space_type, "space_id": space_id})
-            for data_label in unique_labels
-        ]
-        if len(payloads) == 1:
-            data_label, params = payloads[0]
+        # 串行清理同一空间的多个 data_label，避免并发整份重写 space_to_result_table 时旧快照覆盖新结果
+        for data_label in dict.fromkeys(data_label_list):
+            if not data_label:
+                continue
             try:
-                TransferApi.clean_log_router(params)
+                TransferApi.clean_log_router(
+                    {
+                        "data_label": data_label,
+                        "space_type": space_type,
+                        "space_id": space_id,
+                    }
+                )
             except Exception as e:  # pylint: disable=broad-except
                 logger.exception("clean index set(%s) router(%s) failed: %s", index_set_id, data_label, e)
-            return
-
-        multi_execute_func = MultiExecuteFunc()
-        for data_label, params in payloads:
-            multi_execute_func.append(result_key=data_label, func=TransferApi.clean_log_router, params=params)
-        for data_label, result in multi_execute_func.run(return_exception=True).items():
-            if isinstance(result, Exception):
-                logger.error("clean index set(%s) router(%s) failed: %s", index_set_id, data_label, result)
 
     @classmethod
     def schedule_clean_router(cls, index_set: LogIndexSet, data_label_list: list[str] | None = None) -> None:
