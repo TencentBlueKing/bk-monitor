@@ -175,7 +175,19 @@ def test_scheduled_trim_handles_whole_allowlist_once_per_cycle(settings, mocker)
     assert {c.kwargs["ex"] for c in marker.client.set.call_args_list} == {opportunity.SCHEDULED_TRIM_CYCLE_SECONDS}
 
 
-def test_scheduled_trim_skips_unknown_nodata_and_wrong_strategy(settings, mocker):
+def test_scheduled_trim_delayed_run_keeps_its_own_cycle(settings, mocker):
+    _nx_marker(mocker)
+    clock = mocker.patch.object(opportunity, "time")
+    lookup = mocker.patch.object(opportunity.StrategyCacheManager, "get_strategy_by_id", return_value=None)
+    settings.CHECK_RESULT_TRIM_STRATEGY_IDS = [1]
+    # :17 的任务排队到跨过半点（:44）才执行，仍记在本轮周期，准点 :47 和下一轮 :17 照常处理。
+    for timestamp in (44 * 60, 47 * 60, 77 * 60):
+        clock.time.return_value = timestamp
+        opportunity.trim_scheduled_strategy()
+    assert lookup.call_args_list == [call(1)] * 3
+
+
+def test_scheduled_trim_skips_unsafe_nodata_and_wrong_strategy(settings, mocker):
     settings.CHECK_RESULT_TRIM_STRATEGY_IDS = [1]
     mocker.patch.object(opportunity, "time", mocker.Mock(time=lambda: 600))
     mocker.patch.object(key, "CHECK_RESULT_OPPORTUNITY_TRIM_MARKER_KEY")
@@ -186,7 +198,15 @@ def test_scheduled_trim_skips_unknown_nodata_and_wrong_strategy(settings, mocker
         "get_strategy_by_id",
         side_effect=[
             {"id": 2, "detects": [{}], "items": [{"id": 1, "no_data_config": {"is_enabled": False}}]},
-            {"id": 1, "detects": [{}], "items": [{"id": 1}, {"id": 2, "no_data_config": {"is_enabled": "false"}}]},
+            {
+                "id": 1,
+                "detects": [{}],
+                "items": [
+                    {"id": 1, "no_data_config": []},
+                    {"id": 2, "no_data_config": {"is_enabled": "false"}},
+                    {"id": 3, "no_data_config": {"is_enabled": True, "continuous": 40}},
+                ],
+            },
         ],
     )
     opportunity.trim_scheduled_strategy()

@@ -20,6 +20,8 @@ OPPORTUNITY_PHASE_START_MINUTE = 30
 OPPORTUNITY_PHASE_MINUTES = 60
 OPPORTUNITY_MARKER_TTL_SECONDS = 5 * 60
 SCHEDULED_TRIM_CYCLE_SECONDS = 30 * 60
+# 周期边界放在 :15/:45，略早于 :17/:47 投递时刻：排队晚到仍记在本轮周期，不会占用下一轮的标记。
+SCHEDULED_TRIM_CYCLE_OFFSET_SECONDS = 15 * 60
 SCHEDULED_TRIM_MAX_STRATEGIES = 20
 
 
@@ -107,6 +109,8 @@ def trim_scheduled_strategy():
 
     The whole allowlist is handled by each run so a delayed delivery never changes which
     strategies are trimmed; per-strategy cycle markers only deduplicate repeated deliveries.
+    Cycles start shortly before each delivery minute, so a run delayed within the task expiry
+    still claims its own cycle instead of the next one.
     """
     ids = settings.CHECK_RESULT_TRIM_STRATEGY_IDS
     if not ids:
@@ -117,7 +121,7 @@ def trim_scheduled_strategy():
         or any(type(i) is not int or i <= 0 for i in ids)
     ):
         raise ValueError("Expected at most 20 positive integer strategy IDs")
-    cycle = int(time.time()) // SCHEDULED_TRIM_CYCLE_SECONDS
+    cycle = (int(time.time()) - SCHEDULED_TRIM_CYCLE_OFFSET_SECONDS) // SCHEDULED_TRIM_CYCLE_SECONDS
     marker = key.CHECK_RESULT_OPPORTUNITY_TRIM_MARKER_KEY
     for strategy_id in sorted(set(ids)):
         marker_key = marker.get_key(
@@ -139,8 +143,7 @@ def _trim_scheduled_strategy(strategy_id: int):
     stats = _empty_stats()
     stats["strategy_count"] = 1
     for item in strategy.get("items") or []:
-        config = item.get("no_data_config")
-        if not isinstance(config, Mapping) or config.get("is_enabled") is not False:
+        if not _is_no_data_window_safe(item, point_remain):
             continue
         stats["item_count"] += 1
         try:
