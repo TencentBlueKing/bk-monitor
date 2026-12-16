@@ -14,7 +14,7 @@ from asgiref.sync import async_to_sync
 from django.conf import settings
 
 from ai_agent.services.agui import public_tool_call
-from ai_agent.services.agui_history import history_list
+from ai_agent.services.agui_history import MANUAL_READONLY_REPLY, history_list
 from ai_agent.services.alert_instances import InstanceQuery, instance_alert_id
 from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id, trace_log_alert_id
 from ai_agent.services.alert_metric_query import graph_unit, threshold_alert_id, threshold_comparison, trend_alert_id
@@ -96,7 +96,7 @@ def _previous_manual_task(history, alert_id):
 
 
 def manual_readonly_events(question, span):
-    yield from _finish(question, "当前入口仅支持查询，未发起分析。请在监控告警详情页发起手动分析。", span)
+    yield from _finish(question, MANUAL_READONLY_REPLY, span)
 
 
 def manual_diagnosis_request(history, alert_id):
@@ -388,7 +388,7 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
     queries = None
     alert_id = arguments["alert_id"]
     pending = None
-    preflight_failed = receipt.get("error") in {"authorization_unavailable", "alert_lookup_failed"}
+    preflight_failed = receipt.get("error") in {"authorization_unavailable", "alert_lookup_failed", "permission_denied"}
     retryable = receipt.get("error") == "alert_analysis_timeout" or (
         receipt.get("error") == "alert_analysis_upstream_error"
         and receipt.get("upstream_http_status") in (None, 408, 429, 500, 502, 503, 504)
@@ -406,7 +406,10 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
             yield from _finish(question, answer, span, False, alert_queries=[])
             return
     elif manual and manual[0] == "progress" and manual[1] and (retryable or preflight_failed):
-        answer = f"暂时无法查询告警 {alert_id} 的分析进度，请稍后重试。"
+        if receipt.get("error") == "permission_denied":
+            answer = _reply(receipt, component)
+        else:
+            answer = f"暂时无法查询告警 {alert_id} 的分析进度，请稍后重试。"
         pending = {"analysis_id": manual[1]}
     if pending:
         for event in _finish(question, answer, span, False, alert_queries=["progress"]):

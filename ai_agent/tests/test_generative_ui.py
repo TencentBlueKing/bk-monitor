@@ -1476,6 +1476,15 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
     progress = f"查看告警 {alert} 的分析进度"
     assert frames[-2]["value"]["questions"] == [progress]
     assert report_suggestions({"question": start, "answer": rows[-1]["content"]}, rows[-1]) == [progress]
+    # 进度和提交都只需原生查看权限。权限暂时丢失时，保留同一任务并且不查询告警。
+    permit.side_effect = mcp_only
+    lookups = lookup.call_count
+    assert ask(progress)[-2]["value"]["questions"] == [progress]
+    assert "无权" in rows[-1]["content"]
+    assert rows[-1]["property"]["extra"]["manual_alert_task"]["analysis_id"] == task_id
+    assert lookup.call_count == lookups
+    client.get_alert_analysis_result.assert_not_called()
+    permit.side_effect = lambda *args, **kwargs: {"authorized": kwargs.get("native_only") is True}
     for _ in range(3):
         assert ask(progress)[-2]["value"]["questions"] == [progress]
         assert rows[-1]["property"]["extra"]["manual_alert_task"]["analysis_id"] == task_id
@@ -1487,7 +1496,8 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
     frames = ask(progress)
     assert "新的结论" in "".join(item.get("delta", "") for item in frames)
     assert client.start_alert_analysis.call_count == 3
-    assert permit.call_count == 9
+    assert permit.call_count == 10
+    permit.side_effect = None
     assert "manual_alert_task" not in rows[-1]["property"]["extra"]
     for call in client.get_alert_analysis_result.call_args_list:
         assert call.kwargs == dict(bk_biz_id=7, alert_id=alert, bk_username="alice", analysis_id=task_id)

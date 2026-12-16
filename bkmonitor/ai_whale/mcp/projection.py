@@ -17,7 +17,9 @@ from ai_agent.services.agui_history import (
     alert_context_ids,
     failed_without_evidence,
     history_list,
+    is_manual_readonly_receipt,
 )
+from ai_agent.services.alert_questions import start_alert_id
 from ai_agent.services.generative_ui import (
     GENERATIVE_UI_EXTRA_KEY,
     GenerativeUIPublicationStore,
@@ -263,7 +265,8 @@ def project_session_turns(
                     question = content.strip()
                 extra = (row.get("property") or {}).get("extra") or {}
                 if isinstance(extra, dict):
-                    alert_ids.extend(alert_context_ids(extra.get("context"), question))
+                    readonly = len(rows) == 2 and start_alert_id(question) and is_manual_readonly_receipt(tid, rows[1])
+                    alert_ids.extend(alert_context_ids(extra.get("context"), "" if readonly else question))
                     if "alert_id" in extra:
                         alert_ids.append(extra["alert_id"])
             elif role in {"assistant", "ai"}:

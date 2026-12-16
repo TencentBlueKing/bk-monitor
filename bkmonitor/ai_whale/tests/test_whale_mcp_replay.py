@@ -588,7 +588,8 @@ def test_hermes_filters_both_legacy_and_revoked_evidence_before_model_preparatio
     assert all(secret not in str(history) for secret in ("unattributed", "hidden", "result-4", "answer-4"))
 
 
-def test_mcp_manual_alert_question_cannot_create_a_task(monkeypatch, interface):
+@pytest.mark.parametrize("question", ["重新分析告警 42", "重新分析告警 ID 为 42", "手动分析告警id：42"])
+def test_mcp_manual_alert_question_cannot_create_a_task(monkeypatch, interface, question):
     from ai_agent.services import direct_diagnosis
 
     monkeypatch.setattr(executor, "authorize_business_id", Mock())
@@ -596,7 +597,6 @@ def test_mcp_manual_alert_question_cannot_create_a_task(monkeypatch, interface):
     interface.create_chat_completion.side_effect = lambda **kw: hermes_executor.create_chat_completion(interface, **kw)
     submission = Mock(side_effect=AssertionError("MCP must not submit an analysis"))
     monkeypatch.setattr(direct_diagnosis, "ManualAlertSubmission", submission)
-    question = "重新分析告警 42"
     run, _ = WhaleSessionCoordinator.reserve_mcp_run(
         tenant_id=ACTOR.tenant_id,
         username=ACTOR.username,
@@ -622,6 +622,23 @@ def test_mcp_manual_alert_question_cannot_create_a_task(monkeypatch, interface):
     saved = sessions.get_whale_session(ACTOR, request_id=run.request_id, interface=interface)
     assert not saved["partial"] and "未发起分析" in saved["answer_text"]
     denied.assert_not_called()
+
+    from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY, NO_EVIDENCE_KEY, EvidenceScopes
+
+    reply = interface.rows[-1]
+    extra = reply["property"]["extra"]
+    assert extra[NO_EVIDENCE_KEY] and extra[EVIDENCE_SCOPES_KEY] == []
+    scopes = EvidenceScopes()
+    for row in interface.rows:
+        scopes.observe(row)
+    assert scopes.snapshot() == []
+    if "ID 为" in question:
+        # 客户端标记或改写过的回答不能免除告警证据检查。
+        reply["content"] += "附加内容"
+        denied.reset_mock()
+        hidden = sessions.get_whale_session(ACTOR, request_id=run.request_id, interface=interface)
+        assert "附加内容" not in hidden["answer_text"]
+        denied.assert_called()
 
 
 @pytest.mark.parametrize("path", ["graph", "traces"])

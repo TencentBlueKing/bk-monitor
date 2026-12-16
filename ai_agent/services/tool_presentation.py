@@ -694,7 +694,7 @@ def build_generative_ui_tools(
                 ready = time.monotonic()
                 span.set_attribute("bk.alert_analysis.registry_seconds", ready - started)
                 try:
-                    native_only = isinstance(manual, ManualAlertSubmission)
+                    native_only = manual is not None
                     # 回执依赖原生告警权限。这里不传 id，避免在 IAM 判定前读取告警，归属由后续 mget 核验。
                     state = session_permission_state(
                         tool,

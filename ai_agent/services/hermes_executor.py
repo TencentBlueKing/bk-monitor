@@ -519,6 +519,7 @@ def create_chat_completion(
         if arguments and not allow_manual_alert_submission and start_alert_id(agui_history.user_input):
             # 拒绝提示没有读取告警，历史回放也不应依赖告警证据权限。
             direct_id = None
+            agui_history.manual_readonly = True
             direct_events = manual_readonly_events
         elif arguments:
             # 手动提交能力只绑定到当前固定指令，绝不加入模型可调用的工具列表。
