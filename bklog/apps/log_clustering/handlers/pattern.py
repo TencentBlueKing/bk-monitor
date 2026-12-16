@@ -706,48 +706,64 @@ class PatternHandler:
         """
         日志聚类-数据指纹 页面展示信息修改
         """
+        owners = list(set(params.get("owners", [])))
         with ClusteringRemark.lock_strategy(self._clustering_config.bk_biz_id, params["groups"]) as strategy_lock:
             with ClusteringRemark.lock_group(self._clustering_config.bk_biz_id, params["groups"]):
                 strategy_lock.ensure_owned()
-                remark_obj = self._materialize_remark(params)
-
-                owners = list(set(params.get("owners", [])))
-                if remark_obj and remark_obj.strategy_id and remark_obj.strategy_enabled and not owners:
-                    raise ClusteringOwnersNotExistException()
-
-                if not remark_obj:
-                    remark_obj = ClusteringRemark(
-                        bk_biz_id=self._clustering_config.bk_biz_id,
-                        signature=params["signature"],
-                        origin_pattern=params["origin_pattern"],
-                        groups=params["groups"],
-                        group_hash=ClusteringRemark.convert_groups_to_groups_hash(params["groups"]),
-                        owners=owners,
-                    )
+                remark_obj = ClusteringRemark.get_exact_remark(
+                    bk_biz_id=self._clustering_config.bk_biz_id,
+                    signature=params["signature"],
+                    origin_pattern=params.get("origin_pattern") or "",
+                    groups=params["groups"],
+                    remark_created_after=self.remark_created_after,
+                )
+                if remark_obj and remark_obj.strategy_id and remark_obj.strategy_enabled:
+                    if not owners:
+                        raise ClusteringOwnersNotExistException()
+                    remark_id = remark_obj.id
+                    notice_group_id = remark_obj.notice_group_id
                 else:
-                    remark_obj.owners = owners
-                remark_obj.save()
+                    if not remark_obj:
+                        remark_obj = self._materialize_remark(params)
+                    if not remark_obj:
+                        remark_obj = ClusteringRemark(
+                            bk_biz_id=self._clustering_config.bk_biz_id,
+                            signature=params["signature"],
+                            origin_pattern=params["origin_pattern"],
+                            groups=params["groups"],
+                            group_hash=ClusteringRemark.convert_groups_to_groups_hash(params["groups"]),
+                            owners=owners,
+                        )
+                    else:
+                        remark_obj.owners = owners
+                    remark_obj.save()
+                    return model_to_dict(remark_obj)
 
-            if not remark_obj.strategy_id or not remark_obj.strategy_enabled:
-                return model_to_dict(remark_obj)
-            # 更新告警组：旧版非业务空间策略与通知组均创建在 _monitor_bk_biz_id 下
+            # 已启用策略：先在策略锁内同步告警通知组，成功后再用短事务重读记录并仅更新 owners，
+            # 既避免通知组同步失败时本地负责人已变更造成不一致，也保留同步期间并发追加的备注。
             monitor_bk_biz_id = self._monitor_bk_biz_id
-            if not remark_obj.notice_group_id:
+            if not notice_group_id:
                 raise ApiResultError("同步日志聚类告警通知组失败：当前策略缺少关联通知组。")
-            user_groups = MonitorApi.search_user_groups(
-                {"bk_biz_ids": [monitor_bk_biz_id], "ids": [remark_obj.notice_group_id]}
-            )
+            user_groups = MonitorApi.search_user_groups({"bk_biz_ids": [monitor_bk_biz_id], "ids": [notice_group_id]})
             if not user_groups:
-                raise ApiResultError(f"同步日志聚类告警通知组失败：未找到通知组({remark_obj.notice_group_id})。")
+                raise ApiResultError(f"同步日志聚类告警通知组失败：未找到通知组({notice_group_id})。")
+            strategy_lock.ensure_owned()
             MonitorUtils.sync_notice_group_owners(
                 bk_biz_id=monitor_bk_biz_id,
-                notice_group_id=remark_obj.notice_group_id,
-                owners=remark_obj.owners,
+                notice_group_id=notice_group_id,
+                owners=owners,
                 user_group=user_groups[0],
                 monitor_api=MonitorApi,
             )
 
-            return model_to_dict(remark_obj)
+            with ClusteringRemark.lock_group(self._clustering_config.bk_biz_id, params["groups"]):
+                strategy_lock.ensure_owned()
+                current = ClusteringRemark.objects.select_for_update().filter(pk=remark_id).first()
+                if not current:
+                    raise ApiResultError("同步日志聚类告警通知组失败：未找到对应聚类备注记录。")
+                current.owners = owners
+                current.save(update_fields=["owners"])
+                return model_to_dict(current)
 
     @atomic
     def update_group_fields(self, group_fields: list):

@@ -1066,21 +1066,43 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
             "items": [{"query_configs": [{"data_source_label": "bk_log_search", "index_set_id": 9999}]}],
         }
         with patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api:
+            # 模拟真实路由参数为字符串而监控返回整数 index_set_id，同时模拟旧版监控单值转字符串的过滤行为。
+            self.handler.index_set_id = str(INDEX_SET_ID)
             mock_api.search_user_groups.return_value = [
                 {"id": 666, "name": "g", "bk_biz_id": BK_BIZ_ID, "users": [{"type": "user", "id": "admin"}]}
             ]
-            mock_api.search_alarm_strategy_v3.return_value = {
-                "strategy_config_list": [unrelated_strategy, matching_strategy]
-            }
+
+            def legacy_filter_search(query_params):
+                cond = query_params["conditions"][0]
+                raw_values = cond["value"]
+                if len(raw_values) == 1:
+                    raw_values = [str(raw_values[0])]
+                target_ids = set(raw_values)
+                all_items = [
+                    {**unrelated_strategy, "id": 2000 + idx, "notice": {"user_groups": [666]}} for idx in range(100)
+                ] + [matching_strategy]
+                filtered = [item for item in all_items if target_ids.intersection(item["notice"]["user_groups"])]
+                page = query_params.get("page", 1)
+                page_size = query_params.get("page_size", 10)
+                start = (page - 1) * page_size
+                return {
+                    "strategy_config_list": filtered[start : start + page_size],
+                    "total": len(filtered),
+                }
+
+            mock_api.search_alarm_strategy_v3.side_effect = legacy_filter_search
             mock_api.save_alarm_strategy_v3.return_value = {"id": 999}
 
             result = self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
 
             self.assertEqual(result, {"strategy_id": 999})
-            self.assertEqual(
-                mock_api.search_alarm_strategy_v3.call_args.args[0]["conditions"],
-                [{"key": "user_group_id", "value": [666]}],
-            )
+            self.assertEqual(mock_api.search_alarm_strategy_v3.call_count, 2)
+            first_query = mock_api.search_alarm_strategy_v3.call_args_list[0].args[0]
+            second_query = mock_api.search_alarm_strategy_v3.call_args_list[1].args[0]
+            self.assertEqual(first_query["conditions"], [{"key": "user_group_id", "value": [666, 666]}])
+            self.assertEqual((first_query["page"], first_query["page_size"]), (1, 100))
+            self.assertIs(first_query["with_alert_summary"], False)
+            self.assertEqual((second_query["page"], second_query["page_size"]), (2, 100))
             self.assertEqual(mock_api.save_alarm_strategy_v3.call_args.kwargs["params"]["id"], 999)
 
         exact.refresh_from_db()
@@ -1629,7 +1651,42 @@ class TestConcurrentRemarkWrites(TransactionTestCase):
             self.assertEqual(mock_api.search_user_groups.call_args.args[0]["bk_biz_ids"], [-99])
             self.assertEqual(mock_api.save_notice_group.call_args.kwargs["params"]["bk_biz_id"], -99)
 
-            # 已启用策略查不到通知组时必须明确报错，不能静默返回成功。
+            # 已启用策略查不到通知组时必须明确报错，且本地负责人保持原值不变。
             mock_api.search_user_groups.return_value = []
             with self.assertRaises(ApiResultError):
                 handler.set_clustering_owner({**payload, "owners": ["another_owner"]})
+            exact = ClusteringRemark.objects.get(groups=CURRENT_GROUPS)
+            self.assertEqual(exact.owners, ["new_owner"])
+
+            # 通知组详情缺少通知方式字段导致同步失败时，本地负责人同样不能被提前提交。
+            mock_api.search_user_groups.return_value = [
+                {"id": 666, "name": "g", "bk_biz_id": -99, "users": [{"type": "user", "id": "new_owner"}]}
+            ]
+            mock_api.search_user_group_detail.return_value = {"id": 666, "name": "g", "need_duty": False}
+            with self.assertRaises(ApiResultError):
+                handler.set_clustering_owner({**payload, "owners": ["third_owner"]})
+            exact.refresh_from_db()
+            self.assertEqual(exact.owners, ["new_owner"])
+
+            # 通知组同步期间并发追加的备注在本地回写 owners 时必须保留。
+            def append_concurrent_remark_on_save(params):
+                row = ClusteringRemark.objects.get(groups=CURRENT_GROUPS)
+                row.remark = [*row.remark, {"username": "other", "create_time": 3000, "remark": "during sync"}]
+                row.save(update_fields=["remark"])
+                return {"id": 666}
+
+            mock_api.search_user_group_detail.return_value = {
+                "id": 666,
+                "name": "g",
+                "bk_biz_id": -99,
+                "need_duty": False,
+                "duty_arranges": [{"users": [{"type": "user", "id": "new_owner"}]}],
+                "alert_notice": [],
+                "action_notice": [],
+            }
+            mock_api.save_notice_group.side_effect = append_concurrent_remark_on_save
+            result = handler.set_clustering_owner({**payload, "owners": ["final_owner"]})
+            exact.refresh_from_db()
+            self.assertEqual(exact.owners, ["final_owner"])
+            self.assertEqual([item["remark"] for item in exact.remark], ["inherited remark", "during sync"])
+            self.assertEqual([item["remark"] for item in result["remark"]], ["inherited remark", "during sync"])

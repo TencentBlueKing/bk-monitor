@@ -664,7 +664,12 @@ class GetStrategyListV2Resource(Resource):
         if not filter_dict.get("user_group_id") and not filter_dict.get("user_group_name"):
             return
 
-        filter_user_group_ids = filter_dict.get("user_group_id", [])
+        filter_user_group_ids = []
+        for group_id in filter_dict.get("user_group_id", []):
+            try:
+                filter_user_group_ids.append(int(group_id))
+            except (ValueError, TypeError):
+                continue
         if filter_dict["user_group_name"]:
             user_group_qs = UserGroup.objects.filter(
                 reduce(operator.or_, (Q(**{"name__contains": name}) for name in filter_dict["user_group_name"])),

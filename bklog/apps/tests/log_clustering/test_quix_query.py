@@ -429,7 +429,7 @@ class TestQuixPatternQuery(TestCase):
         now = datetime(2026, 1, 12, tzinfo=timezone.utc)
         self.start_patch(MODULE + ".timezone.now", return_value=now)
         cutoff = now - timedelta(days=7)
-        self.handler._cached_reaccess_cutoff = cutoff
+        self.handler.remark_created_after = cutoff
         raw = self.start_patch(MODULE + ".UnifyQueryApi.query_ts_raw", return_value={"list": []})
         self.params.update(start_time="2026-01-11 08:00:00", end_time="2026-01-11 09:00:00")
         self.handler._signature_patterns(["a"])

@@ -544,3 +544,39 @@ def test_upstream_read_timeout_maps_to_504_without_leaking_body(context, action)
     assert "不要自动重试" in message
     assert "retry later" not in message.lower()
     assert "secret-remark-body-timeout" not in message
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_upstream_http_504_maps_to_504_timeout_without_leaking_body(context, action):
+    import requests as req
+
+    from api.log_search.default import ClusteringRemarkTimeoutError
+    from kernel_api.unified_mcp.errors import build_mcp_error
+
+    response = Mock(status_code=504, content=b"secret-gateway-504-body")
+    response.raise_for_status.side_effect = req.HTTPError("504 Gateway Timeout", response=response)
+    context.send.return_value = response
+
+    with pytest.raises(ClusteringRemarkTimeoutError) as exc_info:
+        dispatch_tool(f"{action}_log_clustering_remark", arguments(action))
+    status_code, status, message, _data = build_mcp_error(exc_info.value, "trace-1", "req-1")
+    assert status_code == 504
+    assert status == "error"
+    assert "search_log_clustering_pattern" in message
+    assert "不要自动重试" in message
+    assert "secret-gateway-504-body" not in message
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_upstream_http_502_maps_to_sanitized_api_error(context, action):
+    import requests as req
+
+    from core.errors.api import BKAPIError
+
+    response = Mock(status_code=502, content=b"secret-gateway-502-body")
+    response.raise_for_status.side_effect = req.HTTPError("502 Bad Gateway", response=response)
+    context.send.return_value = response
+
+    with pytest.raises(BKAPIError) as exc_info:
+        dispatch_tool(f"{action}_log_clustering_remark", arguments(action))
+    assert "secret-gateway-502-body" not in str(exc_info.value)

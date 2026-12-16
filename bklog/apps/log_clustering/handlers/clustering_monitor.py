@@ -706,11 +706,27 @@ class ClusteringMonitorHandler:
                 current.save(update_fields=["notice_group_id"])
 
     @staticmethod
-    def _matches_pattern_strategy(strategy, notice_group_id, label_index_set_id, agg_condition):
+    def _normalize_int_id(value):
+        if isinstance(value, bool) or value is None:
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    @classmethod
+    def _matches_pattern_strategy(cls, strategy, notice_group_id, label_index_set_id, agg_condition):
         if not isinstance(strategy, dict) or not strategy.get("id"):
             return False
+        expected_notice_group_id = cls._normalize_int_id(notice_group_id)
+        expected_index_set_id = cls._normalize_int_id(label_index_set_id)
+        if expected_notice_group_id is None or expected_index_set_id is None:
+            return False
         notice = strategy.get("notice")
-        if not isinstance(notice, dict) or notice_group_id not in (notice.get("user_groups") or []):
+        actual_user_groups = {
+            cls._normalize_int_id(ug) for ug in ((notice.get("user_groups") or []) if isinstance(notice, dict) else [])
+        }
+        if expected_notice_group_id not in actual_user_groups:
             return False
         items = strategy.get("items")
         if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
@@ -719,30 +735,62 @@ class ClusteringMonitorHandler:
         if not isinstance(query_configs, list) or len(query_configs) != 1 or not isinstance(query_configs[0], dict):
             return False
         qc = query_configs[0]
-        if qc.get("data_source_label") != "bk_log_search" or qc.get("index_set_id") != label_index_set_id:
+        if (
+            qc.get("data_source_label") != "bk_log_search"
+            or cls._normalize_int_id(qc.get("index_set_id")) != expected_index_set_id
+        ):
             return False
-        expected_conds = {(c.get("key"), c.get("method"), tuple(c.get("value") or [])) for c in agg_condition}
+        expected_conds = {
+            (c.get("key"), c.get("method"), tuple(str(v) for v in (c.get("value") or []))) for c in agg_condition
+        }
         actual_conds = {
-            (c.get("key"), c.get("method"), tuple(c.get("value") or []))
+            (c.get("key"), c.get("method"), tuple(str(v) for v in (c.get("value") or [])))
             for c in (qc.get("agg_condition") or [])
             if isinstance(c, dict)
         }
         return actual_conds == expected_conds
 
     def _recover_existing_pattern_strategy_id(self, notice_group_id, label_index_set_id, agg_condition):
-        """按不随语言变化的通知组、索引集和分组条件核验唯一匹配策略，避免误覆盖同名策略或跨语言重复创建。"""
-        existing_result = MonitorApi.search_alarm_strategy_v3(
-            {"bk_biz_id": self.bk_biz_id, "conditions": [{"key": "user_group_id", "value": [notice_group_id]}]}
-        )
-        existing_list = existing_result.get("strategy_config_list") if isinstance(existing_result, dict) else None
-        matched = [
-            item
-            for item in (existing_list or [])
-            if self._matches_pattern_strategy(item, notice_group_id, label_index_set_id, agg_condition)
-        ]
-        if len(matched) > 1:
-            raise ApiResultError(_("存在多条匹配的日志聚类告警策略，无法安全恢复，已停止写入。"))
-        return matched[0]["id"] if matched else 0
+        """按不随语言变化的通知组、索引集和分组条件分页核验唯一匹配策略，避免误覆盖同名策略或跨语言重复创建。"""
+        notice_group_id_int = self._normalize_int_id(notice_group_id)
+        if notice_group_id_int is None:
+            return 0
+        page = 1
+        page_size = 100
+        seen_ids = set()
+        matched_ids = set()
+        while True:
+            existing_result = MonitorApi.search_alarm_strategy_v3(
+                {
+                    "bk_biz_id": self.bk_biz_id,
+                    # 兼容旧版监控 filter_by_conditions 对单值转字符串导致 user_group_id 与整数求交为空的问题。
+                    "conditions": [{"key": "user_group_id", "value": [notice_group_id_int, notice_group_id_int]}],
+                    "page": page,
+                    "page_size": page_size,
+                    "with_alert_summary": False,
+                }
+            )
+            if not isinstance(existing_result, dict):
+                break
+            existing_list = existing_result.get("strategy_config_list") or []
+            for item in existing_list:
+                if not isinstance(item, dict):
+                    continue
+                sid = item.get("id")
+                if sid in seen_ids:
+                    continue
+                seen_ids.add(sid)
+                if self._matches_pattern_strategy(item, notice_group_id_int, label_index_set_id, agg_condition):
+                    matched_ids.add(sid)
+                    if len(matched_ids) > 1:
+                        raise ApiResultError(_("存在多条匹配的日志聚类告警策略，无法安全恢复，已停止写入。"))
+            total = existing_result.get("total")
+            if len(existing_list) < page_size:
+                break
+            if isinstance(total, int) and page * page_size >= total:
+                break
+            page += 1
+        return next(iter(matched_ids)) if matched_ids else 0
 
     def _sync_notice_group_owners(self, user_group, notice_group_id, owners, remark_id, label_index_set_id):
         fallback_name = ""

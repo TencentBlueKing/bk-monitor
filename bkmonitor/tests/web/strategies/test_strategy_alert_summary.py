@@ -267,3 +267,54 @@ def test_summary_resource_only_returns_requested_candidates():
         1: {"alert_count": 1, "shield_alert_count": 2},
         2: {"alert_count": 0, "shield_alert_count": 0},
     }
+
+
+def test_filter_by_conditions_supports_single_and_multi_user_group_id():
+    class FakeStrategyQuerySet:
+        def __init__(self, ids):
+            self.ids = set(ids)
+
+        def values_list(self, field, flat=False):
+            return self
+
+        def distinct(self):
+            return list(self.ids)
+
+        def filter(self, id__in):
+            return FakeStrategyQuerySet(self.ids & set(id__in))
+
+        def none(self):
+            return FakeStrategyQuerySet(set())
+
+    relations = [
+        (10, [666]),
+        (20, [667]),
+        (30, [999]),
+    ]
+
+    with mock.patch("monitor_web.strategies.resources.v2.StrategyActionConfigRelation") as relation_model:
+        relation_model.objects.filter.return_value.values_list.return_value = relations
+
+        # 单值整数会被 filter_by_conditions 转为字符串，filter_by_user_groups 仍需匹配整数通知组 ID。
+        single_int = GetStrategyListV2Resource.filter_by_conditions(
+            [{"key": "user_group_id", "value": [666]}], FakeStrategyQuerySet({10, 20, 30}), bk_biz_id=2
+        )
+        assert single_int.ids == {10}
+
+        # 竖线分隔的多值字符串同样匹配整数通知组 ID。
+        pipe_str = GetStrategyListV2Resource.filter_by_conditions(
+            [{"key": "user_group_id", "value": ["666 | 667"]}], FakeStrategyQuerySet({10, 20, 30}), bk_biz_id=2
+        )
+        assert pipe_str.ids == {10, 20}
+
+        # 双值整数列表兼容旧版逻辑，同样正常命中。
+        double_int = GetStrategyListV2Resource.filter_by_conditions(
+            [{"key": "user_group_id", "value": [666, 666]}], FakeStrategyQuerySet({10, 20, 30}), bk_biz_id=2
+        )
+        assert double_int.ids == {10}
+
+        # 非法非数字值安全返回空集，不抛异常。
+        invalid = GetStrategyListV2Resource.filter_by_conditions(
+            [{"key": "user_group_id", "value": ["not-an-int"]}], FakeStrategyQuerySet({10, 20, 30}), bk_biz_id=2
+        )
+        assert invalid.ids == set()

@@ -599,11 +599,15 @@ class _PatternRemarkResource(IndexSetResource):
                     raise PermissionDenied("当前空间不能写入该聚类备注。") from None
                 if code in {"36102005", "36102001"}:
                     raise serializers.ValidationError("目标索引集未开启日志聚类，无法写入聚类备注。") from None
-            if isinstance(exc.__cause__, requests.Timeout | ReadTimeoutError):
+            cause = exc.__cause__
+            cause_status = getattr(getattr(cause, "response", None), "status_code", None)
+            if isinstance(cause, requests.Timeout | ReadTimeoutError) or cause_status == 504:
                 raise ClusteringRemarkTimeoutError() from None
             raise BKAPIError(
                 system_name=self.module_name, url=self.action, result="Clustering remark request failed."
             ) from None
+        except (requests.Timeout, ReadTimeoutError):
+            raise ClusteringRemarkTimeoutError() from None
 
     @staticmethod
     def record_request_data_to_span(attribute, request_data):

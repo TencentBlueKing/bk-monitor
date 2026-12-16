@@ -257,7 +257,7 @@ def test_locked_sdk_loads_v2_definition_and_sends_mcp_servers(stage, is_public):
         command = McpCommand()
         definitions = command.get_definition(define=[], file=str(_DEFINITION), namespace="stages")
     assert stages == definitions
-    assert len(definitions[0]["mcp_servers"]) == 22
+    assert len(definitions[0]["mcp_servers"]) == 23
     manager = Mock()
     manager.sync_stage_mcp_servers.return_value = {
         "data": [{"id": 1, "name": f"bk-monitor-{stage}-alarm", "action": "update"}]

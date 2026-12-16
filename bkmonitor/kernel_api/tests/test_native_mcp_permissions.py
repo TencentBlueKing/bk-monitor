@@ -3278,7 +3278,6 @@ def test_global_exception_handlers_preserve_permission_state(handler_kind):
         handler = source_method(
             "kernel_api/exceptions.py",
             "api_exception_handler",
-            CONFIGMAP_WRITE_ERRORS=CONFIGMAP_WRITE_ERRORS,
             IGNORE_EXCEPTIONS=(ValidationError,),
             CONFIGMAP_WRITE_ERRORS=CONFIGMAP_WRITE_ERRORS,
             logger=Mock(),
@@ -3301,7 +3300,6 @@ def test_api_exception_handler_marks_unified_failure_on_request():
     handler = source_method(
         "kernel_api/exceptions.py",
         "api_exception_handler",
-        CONFIGMAP_WRITE_ERRORS=CONFIGMAP_WRITE_ERRORS,
         IGNORE_EXCEPTIONS=(ValidationError,),
         CONFIGMAP_WRITE_ERRORS=CONFIGMAP_WRITE_ERRORS,
         logger=Mock(),
