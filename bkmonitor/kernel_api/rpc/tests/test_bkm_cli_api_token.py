@@ -485,3 +485,37 @@ def test_grant_rejects_status_and_expiration_fields_not_enforced_by_authenticati
                 field: False if field == "is_enabled" else "2030-01-01T00:00:00Z",
             }
         )
+
+
+def test_serialize_token_converts_datetime_fields_to_iso_strings():
+    from datetime import datetime, timezone as dt_timezone
+
+    from kernel_api.resource.kernel_rpc import KernelRPCResource
+    from kernel_api.rpc.functions.bkm_cli.api_token import _serialize_token
+
+    now = datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt_timezone.utc)
+    fake_token = SimpleNamespace(
+        id=1001,
+        bk_tenant_id="system",
+        name="demo-api",
+        type=AuthType.API,
+        namespaces=["biz#2"],
+        params={"app_code": "demo-app"},
+        token="secret-should-not-appear",
+        expire_time=now,
+        is_enabled=True,
+        is_deleted=False,
+        create_user="alice",
+        create_time=now,
+        update_user="bob",
+        update_time=now,
+    )
+
+    serialized = _serialize_token(fake_token)
+    assert serialized["expire_time"] == now.isoformat()
+    assert serialized["create_time"] == now.isoformat()
+    assert serialized["update_time"] == now.isoformat()
+    serializer = KernelRPCResource.ResponseSerializer(
+        data={"func_name": "bkm_cli.manage_api_token", "protocol": "call", "result": {"token": serialized}}
+    )
+    assert serializer.is_valid(), serializer.errors
