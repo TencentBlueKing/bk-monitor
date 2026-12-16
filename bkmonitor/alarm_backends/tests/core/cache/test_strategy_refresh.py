@@ -815,6 +815,31 @@ def test_a_full_refresh_not_overtaken_publishes_ids_and_drops_listed_marks(state
     assert marks(state) == {}
 
 
+def test_full_refresh_drops_old_and_unreadable_marks_with_hscan(state, monkeypatch):
+    now = 1000
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1]")
+    put_mark(state, 1, now - DAY)  # 在列表里：去掉
+    put_mark(state, 5, now - 8 * DAY)  # 过了 7 天：去掉
+    put_mark(state, 6, now - 6 * DAY)  # 7 天内、不在列表：保留
+    state.cache.hset(DEPARTED_KEY, "7", "not json")  # 解不开：去掉
+    # 执行端整读这张表时超过上限就判为读不了，所以这里逐段扫，不整读
+    monkeypatch.setattr(state.cache, "hgetall", Mock(side_effect=AssertionError("whole-hash read")))
+    monkeypatch.setattr(state.cache, "hkeys", Mock(side_effect=AssertionError("whole-hash read")))
+    Manager.refresh_strategy_ids([state.current])
+    assert set(state.cache.hscan(DEPARTED_KEY, count=100)[1]) == {"6"}
+
+
+def test_full_refresh_writes_no_mark(state):
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    state.cache.set(
+        Manager.CACHE_KEY_TEMPLATE.format(strategy_id=2), json.dumps({**strategy(2), "bk_tenant_id": "system"})
+    )
+    state.model_filter.return_value.values_list.return_value = []
+    Manager.refresh_strategy_ids([state.current])
+    assert Manager.get_strategy_ids() == [1]
+    assert not state.cache.exists(DEPARTED_KEY)
+
+
 @pytest.mark.parametrize(
     "field, value",
     [
