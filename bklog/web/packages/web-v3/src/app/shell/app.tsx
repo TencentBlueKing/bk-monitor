@@ -26,6 +26,7 @@
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { computed, defineAsyncComponent, defineComponent, KeepAlive, nextTick, onMounted, ref, watch } from 'vue';
+import { readRuntimeFlag } from '@/shared/utils/runtime-flags';
 import { releaseBootstrapShell } from '@/app/bootstrap/shell-gate';
 import jsCookie from 'js-cookie';
 import { useRoute } from 'vue-router';
@@ -277,7 +278,7 @@ export default defineComponent({
       document.body.classList.add(languageClassName);
       // 初始化脱敏灰度相关的代码
       initMaskingToggle();
-      store.isExternal = window.IS_EXTERNAL ? JSON.parse(`${window.IS_EXTERNAL}`) : false;
+      store.isExternal = readRuntimeFlag('IS_EXTERNAL');
     });
 
     return () => (

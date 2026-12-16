@@ -18,5 +18,10 @@
 }
 
 .bklog-v3-ellipsis-more-tip {
+  max-width: min(480px, 80vw);
+  max-height: min(360px, 50vh);
   padding: var(--bklog-space-8);
+  overflow: auto;
+  color: var(--td-text-color-primary);
+  background-color: var(--bklog-surface, var(--td-bg-color-container));
 }

@@ -26,6 +26,7 @@
 
 
 import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { readRuntimeFlag } from '@/shared/utils/runtime-flags';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Switch as TSwitch } from 'tdesign-vue-next';
 
@@ -169,7 +170,7 @@ export default defineComponent({
     };
     const store = useApplicationStore();
     let activeMarkElement: HTMLElement | null = null;
-    const isExternal = window.IS_EXTERNAL === true;
+    const isExternal = readRuntimeFlag('IS_EXTERNAL');
 
     /** Pattern 分析侧栏状态 */
     const showAnalysisSlider = ref(false);

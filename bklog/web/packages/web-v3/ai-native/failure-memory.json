@@ -3,6 +3,23 @@
   "description": "结构化失败记忆库。每条记录必须来自已确认的缺陷（源码/文档/浏览器证据），禁止记录推测。ruleId 供 migration-engine 规则与 context-pack 检索引用。",
   "records": [
     {
+      "id": "FM-RUNTIME-INJECTED-BOOLEAN",
+      "status": "RESOLVED",
+      "ruleId": "runtime/read-injected-boolean-flags",
+      "symptom": "同一功能在本地代理与部署环境显示不同：内部用户在 Dev 缺少索引集多选入口，其他模块也可能误判外部版或功能开关。",
+      "rootCause": "Dev 环境接口、HTML 模板和嵌入宿主可能分别提供字符串与布尔值。非空字符串 'false' 在条件分支里为真，而 'true' 与布尔 true 严格比较又为假。",
+      "fixPattern": "V3 统一从 @/shared/utils/runtime-flags 导入 readRuntimeFlag，按需调用 readRuntimeFlag('IS_EXTERNAL') 等，或复用已由它初始化的 Store 布尔值。新增顶层布尔开关先在 defaults 登记缺省值，补齐 Window 类型，Dev 注入只对 isRuntimeFlag 命中的键做转换。嵌套布尔值用 parseRuntimeBoolean(value, fallback)。保留原有缺省和外部用户限制，不在模块加载时缓存异步注入值；禁止直接判真、Boolean、!!、仅比较 === true 或散写 JSON.parse。不要自动转换普通字符串、标识、URL、数字或 JSON 配置。",
+      "scope": ["*"],
+      "tags": ["runtime", "environment", "window", "boolean", "dev", "IS_EXTERNAL", "readRuntimeFlag"],
+      "regressionTest": "node --test tests/runtime-flags.test.mjs；同时覆盖布尔值、字符串、缺省、异常值和异步注入，验证内部与外部入口和路由各自一致。",
+      "evidence": [
+        "src/shared/utils/runtime-flags.ts",
+        "src/app/bootstrap/start.js",
+        "tools/runtime-environment.html",
+        "src/features/retrieval/workbench/components/index-set-choice/content.tsx"
+      ]
+    },
+    {
       "id": "FM-CSS-GLOB-REWRITE",
       "status": "RESOLVED",
       "ruleId": "process/no-broad-path-rewrite",

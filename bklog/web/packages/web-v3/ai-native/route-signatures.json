@@ -102,7 +102,7 @@
     "path": "/manage",
     "name": "manage",
     "component": "ManageWrapper",
-    "redirect": "to => {\n    if (window.IS_EXTERNAL && JSON.parse(window.IS_EXTERNAL)) {\n        return {\n            path: '/manage/log-extract-task',\n            query: {\n                spaceUid: to.query.spaceUid,\n                bizId: to.query.bizId,\n            },\n        };\n    }\n    return {\n        path: '/manage/log-collection/collection-item',\n        query: {\n            spaceUid: to.query.spaceUid,\n            bizId: to.query.bizId,\n        },\n    };\n}"
+    "redirect": "to => {\n    if (readRuntimeFlag('IS_EXTERNAL')) {\n        return {\n            path: '/manage/log-extract-task',\n            query: {\n                spaceUid: to.query.spaceUid,\n                bizId: to.query.bizId,\n            },\n        };\n    }\n    return {\n        path: '/manage/log-collection/collection-item',\n        query: {\n            spaceUid: to.query.spaceUid,\n            bizId: to.query.bizId,\n        },\n    };\n}"
   },
   {
     "file": "manage.js",

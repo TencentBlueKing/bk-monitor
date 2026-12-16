@@ -24,6 +24,7 @@
  * IN THE SOFTWARE.
  */
 import type { BkOpenTelemetry } from '@blueking/open-telemetry';
+import { parseRuntimeBoolean, readRuntimeFlag } from '@/shared/utils/runtime-flags';
 
 /** 日志提取任务轮询：不采集、不计入页面活动窗口 */
 const EXTRACT_POLLING_URL = 'log_extract/tasks/polling/';
@@ -35,7 +36,7 @@ export const hydrateRumWindow = () => {
   }
 
   window.BKLOG_RUM = {
-    enabled: String(window.BKLOG_RUM_ENABLED).toLowerCase() === 'true',
+    enabled: readRuntimeFlag('BKLOG_RUM_ENABLED'),
     sdk: window.BKLOG_RUM_SDK || 'otlp',
     endpoint: window.BKLOG_RUM_ENDPOINT || '',
     token: window.BKLOG_RUM_TOKEN || '',
@@ -57,7 +58,7 @@ export const redactRumUrl = (url: string): string =>
 
 export const canStartRum = (): boolean => {
   hydrateRumWindow();
-  return Boolean(!window.__IS_MONITOR_COMPONENT__ && window.BKLOG_RUM?.enabled && window.BKLOG_RUM.endpoint);
+  return !window.__IS_MONITOR_COMPONENT__ && parseRuntimeBoolean(window.BKLOG_RUM?.enabled) && !!window.BKLOG_RUM?.endpoint;
 };
 
 export let bkOTInstance: BkOpenTelemetry | undefined;

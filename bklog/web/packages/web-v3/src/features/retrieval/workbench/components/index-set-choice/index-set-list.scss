@@ -31,19 +31,31 @@
       position: relative;
       display: flex;
       align-items: center;
-      padding-right: 20px;
-      padding-left: 20px;
       margin-top: 8px;
 
+      &.has-overflow {
+        padding-inline: var(--bklog-space-20);
+      }
+
+      &:not(.has-overflow) .move-icon {
+        display: none;
+      }
+
       .tag-scroll-container {
-        flex-wrap: nowrap;
         width: 100%;
         overflow-x: auto;
+        scrollbar-width: none;
         white-space: nowrap;
 
         &::-webkit-scrollbar {
           display: none;
         }
+      }
+
+      .tag-track {
+        display: flex;
+        gap: var(--bklog-space-4);
+        width: max-content;
       }
 
       .tag-item {
@@ -52,7 +64,6 @@
         justify-content: center;
         height: 22px;
         padding: 0 8px;
-        margin-right: 4px;
         font-size: 12px;
         color: var(--bk-text-body);
         white-space: nowrap;

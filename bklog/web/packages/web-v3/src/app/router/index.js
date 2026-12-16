@@ -47,6 +47,7 @@ import retrieveRoutes from './retrieve';
 import http from '@/platform/http/index';
 import { pageTiming } from '@/platform/observability/page-timing';
 import { stringifyLegacyQuery } from '@/platform/routing/source-router';
+import { readRuntimeFlag } from '@/shared/utils/runtime-flags';
 
 
 // Vue3 returns navigation failures instead of throwing on duplicate navigation.
@@ -69,8 +70,7 @@ const retainNavigationContract = router => {
 const getRoutes = (spaceId, bkBizId, externalMenu) => {
   // 获取默认路由名称
   const getDefRouteName = () => {
-    const isExternal = String(window.IS_EXTERNAL) === 'true';
-    if (isExternal) {
+    if (readRuntimeFlag('IS_EXTERNAL')) {
       return getExternalDefaultRoute(externalMenu || []);
     }
     return 'retrieve';
@@ -186,8 +186,7 @@ export default (spaceId, bkBizId, externalMenu) => {
       );
     }
     if (
-      window.IS_EXTERNAL &&
-      JSON.parse(window.IS_EXTERNAL) &&
+      readRuntimeFlag('IS_EXTERNAL') &&
       !['retrieve', 'client-log-search', 'extract-home', 'extract-create', 'extract-clone', 'un-authorized'].includes(
         to.name,
       )

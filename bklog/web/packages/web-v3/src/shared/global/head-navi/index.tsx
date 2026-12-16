@@ -28,6 +28,7 @@
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 import { includesValue } from '@/shared/utils/typed-record';
+import { readRuntimeFlag } from '@/shared/utils/runtime-flags';
 import { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { useJSONP } from '@/shared/lib/jsonp';
 import GlobalDialog from '@/features/preferences/dialog/index';
@@ -194,7 +195,7 @@ export default defineComponent({
      */
     function jumpToHome() {
       store.updateState({ isShowGlobalDialog: false });
-      if ((window as any).IS_EXTERNAL) {
+      if (readRuntimeFlag('IS_EXTERNAL')) {
         const externalMenu = (store.externalMenu as string[]) || [];
         // 外部版优先跳转管理，无管理权限再考虑检索或客户端日志检索
         let defaultRoute = 'manage';
@@ -287,7 +288,7 @@ export default defineComponent({
      * 切换语言（兼容跨域：通过 JSONP 调前端网关 API）
      */
     async function changeLanguage(value: string) {
-      if ((window as any).ESB_DISABLED) {
+      if (readRuntimeFlag('ESB_DISABLED')) {
         try {
           const root = String((window as any).BK_USER_WEB_API_URL ?? '')
             .replace(/\/$/, '')
@@ -318,7 +319,7 @@ export default defineComponent({
           envConfig.value.bkDomain || location.host.split('.').slice(-2).join('.').replace(`:${location.port}`, ''),
       });
 
-      if ((window as any).ESB_DISABLED) {
+      if (readRuntimeFlag('ESB_DISABLED')) {
         location.reload();
         return;
       }
@@ -473,10 +474,7 @@ export default defineComponent({
       );
     }
 
-    const showPersonalSettings = computed(() => {
-      const config = (window as any).SHOW_PERSONAL_SETTINGS;
-      return config === undefined ? true : config;
-    });
+    const showPersonalSettings = computed(() => readRuntimeFlag('SHOW_PERSONAL_SETTINGS'));
 
     const actionList = computed(() => [
       {

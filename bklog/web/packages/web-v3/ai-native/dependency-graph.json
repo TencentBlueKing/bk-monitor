@@ -1471,6 +1471,7 @@
     "shared/utils/decode.ts",
     "shared/utils/index.ts",
     "shared/utils/performance-monitor.ts",
+    "shared/utils/runtime-flags.ts",
     "shared/utils/typed-record.ts",
     "shared/utils/url.ts"
   ],
@@ -1862,6 +1863,11 @@
     },
     {
       "from": "app/bootstrap/start.js",
+      "to": "shared/utils/runtime-flags.ts",
+      "kind": "module"
+    },
+    {
+      "from": "app/bootstrap/start.js",
       "to": "app/bootstrap/configure-app.ts",
       "kind": "module"
     },
@@ -2128,6 +2134,16 @@
     {
       "from": "app/router/index.js",
       "to": "platform/routing/source-router.ts",
+      "kind": "module"
+    },
+    {
+      "from": "app/router/index.js",
+      "to": "shared/utils/runtime-flags.ts",
+      "kind": "module"
+    },
+    {
+      "from": "app/router/manage.ts",
+      "to": "shared/utils/runtime-flags.ts",
       "kind": "module"
     },
     {
@@ -2468,6 +2484,11 @@
     {
       "from": "app/shell/app.tsx",
       "to": "app/state/domains/application-store.ts",
+      "kind": "module"
+    },
+    {
+      "from": "app/shell/app.tsx",
+      "to": "shared/utils/runtime-flags.ts",
       "kind": "module"
     },
     {
@@ -3038,6 +3059,11 @@
     {
       "from": "app/state/helper.ts",
       "to": "shared/composables/use-feature-toggle.ts",
+      "kind": "module"
+    },
+    {
+      "from": "app/state/helper.ts",
+      "to": "shared/utils/runtime-flags.ts",
       "kind": "module"
     },
     {
@@ -13767,6 +13793,11 @@
     },
     {
       "from": "features/index-sets/log-collection/collection-item/index.vue",
+      "to": "shared/utils/runtime-flags.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/index.vue",
       "to": "features/collection/composables/use-collected-items.ts",
       "kind": "module"
     },
@@ -13948,6 +13979,11 @@
     {
       "from": "features/index-sets/log-collection/collection-item/manage-collection/collection-status.vue",
       "to": "shared/lib/util.js",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/manage-collection/collection-status.vue",
+      "to": "shared/utils/runtime-flags.ts",
       "kind": "module"
     },
     {
@@ -15483,6 +15519,11 @@
     {
       "from": "features/retrieval/workbench/components/index-set-choice/content.tsx",
       "to": "shared/composables/use-locale.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/components/index-set-choice/content.tsx",
+      "to": "shared/utils/runtime-flags.ts",
       "kind": "module"
     },
     {
@@ -18973,6 +19014,11 @@
     },
     {
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/data-fingerprint.vue",
+      "to": "shared/utils/runtime-flags.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/data-fingerprint.vue",
       "to": "shared/ui/empty-status/index.vue",
       "kind": "module"
     },
@@ -19654,6 +19700,11 @@
     {
       "from": "features/retrieval/workbench/search-result-tab/index.vue",
       "to": "shared/composables/use-locale.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-tab/index.vue",
+      "to": "shared/utils/runtime-flags.ts",
       "kind": "module"
     },
     {
@@ -22123,6 +22174,11 @@
     },
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/log-table/content-table/index.tsx",
+      "to": "shared/utils/runtime-flags.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/log-clustering/log-table/content-table/index.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -22479,6 +22535,11 @@
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/index.tsx",
       "to": "shared/utils/typed-record.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/index.tsx",
+      "to": "shared/utils/runtime-flags.ts",
       "kind": "module"
     },
     {
@@ -23024,6 +23085,11 @@
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/index.tsx",
       "to": "shared/utils/typed-record.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/index.tsx",
+      "to": "shared/utils/runtime-flags.ts",
       "kind": "module"
     },
     {
@@ -24589,6 +24655,11 @@
       "kind": "module"
     },
     {
+      "from": "platform/observability/open-telemetry.ts",
+      "to": "shared/utils/runtime-flags.ts",
+      "kind": "module"
+    },
+    {
       "from": "platform/persistence/index.ts",
       "to": "platform/persistence/services/manage-draft-cache.service.ts",
       "kind": "module"
@@ -26055,6 +26126,11 @@
     },
     {
       "from": "shared/global/head-navi/index.tsx",
+      "to": "shared/utils/runtime-flags.ts",
+      "kind": "module"
+    },
+    {
+      "from": "shared/global/head-navi/index.tsx",
       "to": "shared/lib/jsonp.ts",
       "kind": "module"
     },
@@ -26861,11 +26937,6 @@
     {
       "from": "shared/ui/ellipsis-tag-list/index.tsx",
       "to": "shared/global/pop-instance-util.ts",
-      "kind": "module"
-    },
-    {
-      "from": "shared/ui/ellipsis-tag-list/index.tsx",
-      "to": "shared/composables/use-resize-observe.ts",
       "kind": "module"
     },
     {

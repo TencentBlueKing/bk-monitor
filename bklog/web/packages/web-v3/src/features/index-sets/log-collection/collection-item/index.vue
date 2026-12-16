@@ -530,6 +530,7 @@ import { ServicesInstance } from '@/platform/services';
     updateLastSelectedIndexId,
   } from '@/shared/lib/util';
   import { getCurrentInstance } from 'vue';
+  import { readRuntimeFlag } from '@/shared/utils/runtime-flags';
   import { useCollectedItems } from '@/features/collection/composables/use-collected-items';
 
   import { formatBytes, requestStorageUsage } from '../../util.ts';
@@ -683,7 +684,7 @@ import { ServicesInstance } from '@/platform/services';
         },
         statusEnum,
         // 是否支持一键检测
-        enableCheckCollector: JSON.parse(window.ENABLE_CHECK_COLLECTOR),
+        enableCheckCollector: readRuntimeFlag('ENABLE_CHECK_COLLECTOR'),
         // 一键检测弹窗配置
         reportDetailShow: false,
         // 一键检测采集项标识
