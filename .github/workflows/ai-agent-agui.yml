@@ -9,7 +9,8 @@ on:
       - "bkmonitor/uv.lock"
       - "bkmonitor/scripts/*ai_agent_runtime*"
       - "bkmonitor/ai_whale/**"
-      - "bkmonitor/config/default.py"
+      - "bkmonitor/kernel_api/views/v4/ai_whale_mcp.py"
+      - "bkmonitor/kernel_api/middlewares/mcp_rate_limit.py"
       - ".github/workflows/ai-agent-agui.yml"
   push:
     branches: [master]
@@ -20,6 +21,8 @@ on:
       - "bkmonitor/uv.lock"
       - "bkmonitor/scripts/*ai_agent_runtime*"
       - "bkmonitor/ai_whale/**"
+      - "bkmonitor/kernel_api/views/v4/ai_whale_mcp.py"
+      - "bkmonitor/kernel_api/middlewares/mcp_rate_limit.py"
       - ".github/workflows/ai-agent-agui.yml"
 
 permissions:
@@ -37,8 +40,11 @@ jobs:
         run: python -m pip install pytest==8.3.4 Django==4.2.27 djangorestframework==3.15.1
       - name: Check AG-UI contracts and runtime build inputs
         run: >-
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH=.:bkmonitor
           python -m pytest -p no:cacheprovider -c /dev/null -q
-          ai_agent/tests/test_agui.py bkmonitor/scripts/test_install_ai_agent_runtime.py
+          ai_agent/tests/test_agui.py
+          ai_agent/tests/test_aidev_ownership.py
+          bkmonitor/scripts/test_install_ai_agent_runtime.py
       - name: Check bk-audit and OpenTelemetry lock compatibility
         run: |
           python - <<'PY'

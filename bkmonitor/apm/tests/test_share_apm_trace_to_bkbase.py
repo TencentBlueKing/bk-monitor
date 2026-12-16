@@ -1,0 +1,195 @@
+"""
+Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
+Copyright (C) 2017-2025 Tencent. All rights reserved.
+Licensed under the MIT License (the "License"); you may not use this file except in compliance with the License.
+You may obtain a copy of the License at http://opensource.org/licenses/MIT
+Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on
+an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
+"""
+
+from io import StringIO
+from types import SimpleNamespace
+
+import pytest
+from django.core.management import call_command
+from django.core.management.base import CommandError
+
+from apm.management.commands import share_apm_trace_to_bkbase as command
+from apm.models import TraceDataSource
+
+BIZ = 123
+APP = "test-trace-app"
+NAMESPACE = "test-project"
+DATA_ID = 456
+
+
+def project(name=NAMESPACE, biz_id=BIZ, key="bk_biz_id"):
+    return {"metadata": {"name": name}, "spec": {key: biz_id}}
+
+
+@pytest.fixture
+def dependencies(mocker, monkeypatch, settings):
+    settings.ENABLE_MULTI_TENANT_MODE = False
+    application = SimpleNamespace(
+        bk_tenant_id="test-tenant",
+        trace_datasource=TraceDataSource(bk_data_id=DATA_ID, bkdata_datalink_config={"version": 4}),
+    )
+    apps = mocker.patch.object(command.ApmApplication.objects, "filter")
+    apps.return_value.first.return_value = application
+    sources = mocker.patch.object(command.DataSource.objects, "filter")
+    source = sources.return_value.first.return_value
+    source.apply_to_namespace.return_value = {"name": "test-data-id"}
+    registrations = mocker.patch.object(command.DataIdConfig.objects, "filter")
+    registrations.return_value.exclude.return_value.exists.return_value = True
+    namespaces = mocker.patch.object(command, "list_bkbase_namespaces", return_value=[project()])
+    api = mocker.Mock()
+    monkeypatch.setattr(command, "api", api)
+    api.bkdata.get_namespace.return_value = project()
+    spaces = mocker.Mock()
+    monkeypatch.setattr(command, "SpaceApi", spaces)
+    return SimpleNamespace(
+        application=application,
+        apps=apps,
+        sources=sources,
+        source=source,
+        registrations=registrations,
+        namespaces=namespaces,
+        detail=api.bkdata.get_namespace,
+        spaces=spaces,
+    )
+
+
+def run(*extra_args, biz_id=BIZ):
+    out = StringIO()
+    call_command(command.Command(), "--bk-biz-id", str(biz_id), "--app-name", APP, *extra_args, stdout=out)
+    return out.getvalue()
+
+
+def test_uses_the_unique_project_of_the_business(dependencies):
+    dependencies.namespaces.return_value = [
+        project("bklog"),
+        project("bkmonitor"),
+        project("another-business", 999),
+        project(biz_id=str(BIZ), key="bkBizId"),
+    ]
+
+    assert f"{NAMESPACE}/test-data-id" in run()
+
+    dependencies.apps.assert_called_once_with(bk_biz_id=BIZ, app_name=APP)
+    dependencies.sources.assert_called_once_with(bk_tenant_id="system", bk_data_id=DATA_ID)
+    dependencies.namespaces.assert_called_once_with("system")
+    dependencies.detail.assert_called_once_with(bk_tenant_id="system", name=NAMESPACE)
+    dependencies.source.apply_to_namespace.assert_called_once_with(target_namespace=NAMESPACE, bk_biz_id=BIZ)
+
+
+def test_container_project_uses_its_related_business(dependencies, settings):
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    tenant = dependencies.application.bk_tenant_id
+    dependencies.spaces.get_space_detail.side_effect = [
+        SimpleNamespace(
+            bk_tenant_id=tenant, extend={"resources": [{"resource_id": str(BIZ), "resource_type": "bkcc"}]}
+        ),
+        SimpleNamespace(bk_tenant_id=tenant, bk_biz_id=BIZ),
+    ]
+
+    run(biz_id=-42)
+
+    dependencies.namespaces.assert_called_once_with(tenant)
+    dependencies.source.apply_to_namespace.assert_called_once_with(target_namespace=NAMESPACE, bk_biz_id=BIZ)
+
+
+@pytest.mark.parametrize("other_tenant", [False, True])
+def test_missing_or_cross_tenant_business_does_not_share(dependencies, settings, other_tenant):
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    related = SimpleNamespace(bk_tenant_id="another-tenant", bk_biz_id=BIZ) if other_tenant else None
+    dependencies.spaces.get_space_detail.side_effect = [
+        SimpleNamespace(
+            bk_tenant_id=dependencies.application.bk_tenant_id,
+            extend={"resources": [{"resource_id": str(BIZ), "resource_type": "bkcc"}]},
+        ),
+        related,
+    ]
+
+    with pytest.raises(CommandError, match="关联.*业务"):
+        run(biz_id=-42)
+    dependencies.namespaces.assert_not_called()
+    dependencies.source.apply_to_namespace.assert_not_called()
+
+
+def test_does_not_guess_between_related_businesses(dependencies):
+    dependencies.spaces.get_space_detail.return_value = SimpleNamespace(
+        extend={
+            "resources": [
+                {"resource_id": str(BIZ), "resource_type": "bkcc"},
+                {"resource_id": "999", "resource_type": "bkcc"},
+            ]
+        }
+    )
+    with pytest.raises(CommandError, match="关联多个"):
+        run(biz_id=-42)
+    dependencies.namespaces.assert_not_called()
+    dependencies.source.apply_to_namespace.assert_not_called()
+
+
+def test_does_not_guess_between_projects(dependencies):
+    dependencies.namespaces.return_value = [project(), project("second")]
+    with pytest.raises(CommandError, match="--namespace"):
+        run()
+    dependencies.source.apply_to_namespace.assert_not_called()
+
+    run("--namespace", NAMESPACE)
+    dependencies.source.apply_to_namespace.assert_called_once_with(target_namespace=NAMESPACE, bk_biz_id=BIZ)
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_does_not_select_another_business(dependencies, explicit):
+    dependencies.namespaces.return_value = [project(biz_id=999)]
+    with pytest.raises(CommandError, match="可用"):
+        run(*(["--namespace", NAMESPACE] if explicit else []))
+    dependencies.detail.assert_not_called()
+    dependencies.source.apply_to_namespace.assert_not_called()
+
+
+def test_rechecks_project_before_sharing(dependencies):
+    dependencies.detail.return_value = project(biz_id=999)
+    with pytest.raises(CommandError, match="已不属于"):
+        run()
+    dependencies.source.apply_to_namespace.assert_not_called()
+
+
+def test_dry_run_does_not_share(dependencies):
+    output = run("--dry-run")
+    assert f"namespace={NAMESPACE}" in output
+    assert "未提交下发" in output
+    dependencies.source.apply_to_namespace.assert_not_called()
+
+
+def test_application_must_exist_in_requested_space(dependencies):
+    dependencies.apps.return_value.first.return_value = None
+    with pytest.raises(CommandError, match="应用不存在"):
+        run()
+    dependencies.sources.assert_not_called()
+    dependencies.source.apply_to_namespace.assert_not_called()
+
+
+@pytest.mark.parametrize("mode, error", [("shared", "共享 Trace"), ("v3", "V4"), ("unregistered", "尚未.*登记")])
+def test_unsupported_trace_does_not_share(dependencies, mode, error):
+    trace = dependencies.application.trace_datasource
+    if mode == "shared":
+        trace.shared_datasource_id = 1
+    elif mode == "v3":
+        trace.bkdata_datalink_config = {}
+    else:
+        dependencies.registrations.return_value.exclude.return_value.exists.return_value = False
+
+    with pytest.raises(CommandError, match=error):
+        run()
+    dependencies.namespaces.assert_not_called()
+    dependencies.source.apply_to_namespace.assert_not_called()
+
+
+def test_failed_apply_does_not_report_success(dependencies):
+    dependencies.source.apply_to_namespace.side_effect = ValueError("synthetic apply error")
+    with pytest.raises(CommandError, match="下发 Trace Data ID 失败"):
+        run()

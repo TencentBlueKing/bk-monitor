@@ -24,11 +24,13 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+
 import { Component, Emit, InjectReactive, Prop, Provide, ProvideReactive, Ref, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import { APM_ALARM_TEMPLATE_ROUTER_QUERY_KEYS } from 'apm/pages/alarm-template/constant';
 import { LLM_SESSION_TAB_QUERY_KEY } from 'apm/pages/service/contents/llm_session/constants';
+import { PROFILING_QUERY_KEY } from 'apm/pages/service/contents/profiling/constants';
 import _ from 'lodash';
 import { isEqual } from 'lodash';
 import { getSceneView, getSceneViewList } from 'monitor-api/modules/scene_view';
@@ -123,11 +125,12 @@ const ALARM_CENTER_DASHBOARD_IDS = ['service-default-alarm_center', 'alarm_cente
 
 interface ICommonPageEvent {
   onSceneTypeChange: SceneType;
-  onTabChange: string;
   onTimeRangeChange: TimeRangeType;
   onTitleChange: string;
   onPageTitleChange: (a: string, b?: Record<string, any>) => void;
+  onTabChange: (id: string, name: string) => void;
 }
+
 interface ICommonPageProps {
   // 详情返回操作
   backToOverviewKey?: string;
@@ -151,6 +154,9 @@ interface ICommonPageProps {
   // 表格搜索条件需要保留的字段
   toggleTabSearchFilterKeys?: string[];
 }
+interface ICommonPageSlots {
+  customContent?: { panelType: string };
+}
 export const MIN_DASHBOARD_PANEL_WIDTH = '640';
 export type ShowModeType = 'dashboard' | 'default' | 'list';
 // 事件tab的query
@@ -167,6 +173,7 @@ const customRouterQueryKeys = [
   // log-retrieve图所需的路由参数
   ...APM_LOG_ROUTER_QUERY_KEYS,
   ...APM_TRACE_ROUTER_QUERY_KEYS,
+  PROFILING_QUERY_KEY,
   ...Event_EXPORT_QUERY_KEYS,
   ...ALARM_TEMPLATE_QUERY_KEYS,
   ...CUSTOM_GRAPH_V2_QUERY_KEYS,
@@ -178,7 +185,7 @@ const customRouterQueryKeys = [
     SettingsWrapper: () => import(/* webpackChunkName: "k8s-settings-wrapper" */ '../settings/settings'),
   },
 })
-export default class CommonPageNew extends tsc<ICommonPageProps, ICommonPageEvent> {
+export default class CommonPageNew extends tsc<ICommonPageProps, ICommonPageEvent, ICommonPageSlots> {
   // 场景id
   @Prop({ default: 'host', type: String }) readonly sceneId: string;
   // dashboard Id
@@ -510,7 +517,7 @@ export default class CommonPageNew extends tsc<ICommonPageProps, ICommonPageEven
    * 分发依据与 ChartWrapper 一致（视图配置里的面板类型），只是提升到内容区一层，跳过图表包装。
    */
   get isCustomContentPanel() {
-    return this.customContentPanelTypes.includes(this.localPanels?.[0]?.type);
+    return this.localPanels?.length === 1 && this.customContentPanelTypes.includes(this.localPanels[0].type);
   }
   /** 是否需要额外的参数 */
   get hasOtherParams() {
@@ -709,6 +716,7 @@ export default class CommonPageNew extends tsc<ICommonPageProps, ICommonPageEven
 
   @Watch('$route.query')
   handleRouteQueryChange(val = {}) {
+    if (this.isApmServiceOverview && !(PROFILING_QUERY_KEY in val)) delete this.customRouteQuery[PROFILING_QUERY_KEY];
     for (const key in val) {
       if (customRouterQueryKeys.includes(key)) {
         const value = val[key];
@@ -1706,6 +1714,7 @@ export default class CommonPageNew extends tsc<ICommonPageProps, ICommonPageEven
     for (const key of APM_TRACE_ROUTER_QUERY_KEYS) {
       this.customRouteQuery[key] = undefined;
     }
+    if (this.isApmServiceOverview) delete this.customRouteQuery[PROFILING_QUERY_KEY];
     if (this.tab2SceneType && item.type === 'detail') {
       this.localSceneType = 'overview';
     }
@@ -2152,7 +2161,9 @@ export default class CommonPageNew extends tsc<ICommonPageProps, ICommonPageEven
                   )}
                   {this.filtersReady ? (
                     this.isCustomContentPanel ? (
-                      <div class='dashboard-custom-content'>{this.$slots.customContent}</div>
+                      <div class='dashboard-custom-content'>
+                        {this.$scopedSlots.customContent?.({ panelType: this.localPanels[0].type })}
+                      </div>
                     ) : (
                       <DashboardPanel
                         id={this.dashboardPanelId}

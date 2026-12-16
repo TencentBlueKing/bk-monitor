@@ -5,11 +5,11 @@ spec_version: 2
 release:
   # 发布版本号；
   # 资源配置更新，需更新此版本号才会发布资源版本，此版本号和 sdk 版本号一致，错误设置会影响调用方使用
-  version: 0.0.23
+  version: 0.0.26
   # 版本标题
-  title: "新增主动 Profiling 外部应用态接口"
+  title: "新增监控小鲸 MCP Anywhere 服务（ai-whale）"
   # 版本描述
-  comment: "新增 /app/apm/active_profiling/ 下的立即采集、结果查询与 pprof 导出应用态接口，供流水线等外部系统调用。"
+  comment: "注册监控小鲸 MCP Anywhere（ai-whale）7 个个人态异步排查与单跳取证工具，生产环境公开，按用户所在租户和业务权限授权。"
 
 # 定义网关基本信息，用于命令 `sync_apigw_config`
 apigateway:
@@ -332,6 +332,20 @@ stages:
           - execute_tool
           - lookup_metadata
           - lookup_permissions
+      - <<: *mcp_server_defaults
+        name: "ai-whale"
+        title: "蓝鲸观测-监控小鲸MCP"
+        description: "蓝鲸观测监控小鲸 MCP Anywhere，支持值班巡检、单跳告警取证、个人会话续聊与异步深度排查"
+        labels: ["BKM", "AI"]
+        is_public: {% if settings.APIGW_STAGE == "prod" %}true{% else %}false{% endif %}
+        resource_names:
+          - whale_list_spaces
+          - whale_get_duty_brief
+          - whale_get_alert_evidence
+          - whale_list_sessions
+          - whale_get_session
+          - whale_ask
+          - whale_cancel_run
 
 # 主动授权，网关主动给应用，添加访问网关所有资源或者具体某个资源的权限；
 # 用于命令 `grant_apigw_permissions`

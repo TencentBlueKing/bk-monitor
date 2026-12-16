@@ -6,7 +6,7 @@
 flowchart LR
     Request[当前用户请求] --> Platform[AIDEV 配置与会话]
     Platform --> Tools[按请求装配授权工具]
-    Tools -->|标准告警诊断| Direct[直接查询独立分析]
+    Tools -->|标准告警诊断| Direct[读取已有分析与监控证据]
     Tools -->|其他问题| Hermes[Hermes SDK]
     Direct --> SSE
     Direct --> Trace
@@ -16,7 +16,11 @@ flowchart LR
     Hermes --> Trace[宿主 OpenTelemetry Provider]
 ```
 
-AG-UI 会话启用卡片时，完整匹配「帮我分析告警ID为{数字ID}的告警事件」或「帮我分析一下告警ID为{数字ID}的告警事件」的请求直接调用已挂载的 `publish_alert_diagnosis`。详情面板追问也可按完整模板直接读取。每次都复核当前用户、空间权限和告警归属，沿用会话写入和卡片绑定流程。场景切换、选区上下文及带额外要求的问题走模型。标准诊断的 Trace 带有 `bk.turn.route=direct_diagnosis`，不会产生模型 Token。
+AG-UI 会话启用卡片时，完整匹配「帮我分析告警ID为{数字ID}的告警事件」或「帮我分析一下告警ID为{数字ID}的告警事件」的请求直接调用已挂载的 `publish_alert_diagnosis`。详情面板追问也可按完整模板直接读取。每次都复核当前用户、空间权限和告警归属，沿用会话写入和卡片绑定流程。场景切换、选区上下文及带额外要求的问题走模型。标准诊断不调用模型，Trace 用 `bk.alert_analysis.answer_kind` 区分回答依据。
+
+报告和结论只读一次 `get_alert_analysis_result`。已认证用户查询真实告警时传 `include_incident_context=true`，优先使用独立分析。无独立结果时，支持该参数的服务可返回 `status=incident_context`、`is_mock=false`、与原告警相符的 `subject` 和 `incident_context`。故障编号、纯文本摘要及最多三条证据只放在关联卡片内。首次展示、回放和卡片追问均需当前业务的告警及故障查看权限。关联线索不能当成单条告警的根因。指定分析任务、联调和其他单项查询不请求关联摘要。
+
+未查到已有结果时，先保留已确认的告警时间线，再按权限补查原图。对能确定服务、告警时段和唯一索引的已结束 APM 服务告警，还可按下文的日志与 Trace 核对规则补充样本统计。首答不请求日志正文，不展示具体 Trace ID。补查共用两秒预算，最迟到首答开始后四秒停止等待补查，不延长上游报告查询的超时。任务运行中只补查指标，分析服务故障时不扩大查询。上述路径均不创建分析任务。
 
 「查看告警 {数字ID} 的指标趋势」会先读取已授权的告警详情。仅对已结束、可还原原图的单指标自定义时序，按 `execute_range_query` 的权限与查询范围校验后，通过告警详情页的 `alert_graph_query` 读取原图，跳过不展示的关联 Trace。查询配置由服务端按已授权的告警 ID 重建，不接收客户端的表达式或筛选条件。只保留当前曲线在告警开始（含）到结束（不含）之间的采样点，按时间去重，分别标注峰值、最后有效点和最近一次告警事件对应的采样值。该路径标记为 `direct_alert_trend`。复杂表达式走常规分析，缺测值不补零，无有效点、数据冲突或响应被截断时不推断峰值。监控时序表不转为 BkBase SQL 查询。
 
@@ -24,7 +28,11 @@ AG-UI 会话启用卡片时，完整匹配「帮我分析告警ID为{数字ID}�
 
 「查看告警 {数字ID} 的时间线」使用本轮授权的 `get_alert_info`，校验业务和告警 ID，按北京时间分别列出异常、创建、最近一次事件和结束时间。只按已恢复状态解释恢复时间，已失效、未恢复、缺少结束时间均不推断恢复。Trace 标记为 `direct_alert_timeline`。
 
-完整报告的追问优先展示时间线、与已有证据相关的核查问题和指标趋势。追问都带当前告警 ID，避免在多告警会话里引用其他告警。成功保存单项分析、趋势图、时间线后也随消息返回追问。
+主站在主回答完成后请求 `prompt_suggestion/`。后端用当前会话已保存的问答摘要、卡片类型、近期同一告警的问题和可查方向单独调用一次不挂工具的模型，返回 0 至 3 条自然语言问题。生成追问会消耗模型 Token，不延迟首答。无可查方向、模型超时、输出无效或无法核对告警时返回空列表。供直接消费流事件的客户端使用的 `monitor.report_suggestions` 保留带编号的兼容问法。
+
+短问只承接最近一轮确认的告警。固定短问优先直接查询，交给模型时仍限定同一目标。自由问法还需完整匹配该轮推荐指纹。历史绑定有效期 15 分钟，推荐缓存 10 分钟，每次执行都重新鉴权。
+
+告警追问交给模型后，发布实时结论卡和继续推荐都要求本轮最近一次详情查询成功，并核对业务、告警和详情完整性。服务端自动关联该详情的证据引用。推荐时过滤同一告警已问过的方向，模型返回后再核对最新问答，丢弃会话切换后的过期推荐。
 
 「告警 {数字ID} 期间有哪些异常日志？」查询已结束且跨度不超过 24 小时的 APM 服务告警，Trace 标记为 `direct_alert_logs`。本轮分别校验告警详情、关联索引、字段和日志查询权限。服务名须与告警维度一致，只对同业务下唯一、无附加条件的普通关联索引应用服务名和 ERROR、FATAL 精确过滤。逐条核对最多 100 条样本的服务、级别和时间（含开始，不含结束）。同一 Trace 最多展示一条，最多展示 5 条。上游未确认完成时，只说明已返回的样本情况，不据此断言没有异常。
 
@@ -130,9 +138,18 @@ monitor:
 | `AI_AGENT_OTEL_ENABLED` | `false`；启用时复用监控已经初始化的 TracerProvider 与 exporter |
 | `AI_AGENT_OTEL_CAPTURE_CONTENT` | `false`，正文采集总开关 |
 | `BKAI_OTEL_HERMES_CAPTURE_MESSAGES` | 可单独设为 `true`，在 Agent 和模型 Span 记录 `gen_ai.input.messages`、`gen_ai.output.messages`。模型输入可能包含历史对话和工具返回的上下文 |
+| `BKAI_OTEL_HERMES_CAPTURE_SYSTEM_INSTRUCTIONS` | 单独控制模型请求的独立系统指令。随消息发送的 system 角色仍由消息采集控制，APM 详情会提取、去重 |
+| `BKAI_OTEL_HERMES_CAPTURE_TOOL_DEFINITIONS` | 采集工具名称、描述和参数 Schema。模型请求记录提供给模型的工具列表，直达查询仅记录本次执行且有定义的工具 |
+| `BKAI_OTEL_HERMES_CAPTURE_TOOL_CONTENT` | 模型工具参数和返回值可能包含业务数据。直达工具仅保留参数结构、请求的面板类型和结果摘要 |
 | `BKAI_OTEL_HERMES_MAX_CONTENT_LENGTH` | 消息内容长度上限，可设为 `8192`。SDK 会脱敏并对超长内容生成截断摘要 |
 
 只排查输入输出时，保持总开关关闭，单独启用消息采集。配置对生效后产生的新 Trace 有效。
+
+### 如何核对告警分析的执行线
+
+- 固定问法直接查报告时，`invoke_agent` 下有 `execute_tool publish_alert_diagnosis`。缺报告且允许补查时，按实际执行情况追加告警详情和原图查询。通过 `gen_ai.tool.call.id` 可核对 AG-UI 事件。此路径没有模型请求、系统提示词或 Token 用量。
+- 普通对话由 Hermes 上报 `chat` 和 `execute_tool`。在模型节点查看实际模型、服务端返回的用量及按策略采集的输入和工具列表。统计只累计模型节点，不重复计算 Agent 汇总值。
+- `bk.turn.route`、`bk.alert_analysis.answer_kind` 和 `bk.alert_analysis.supplement` 分别说明取数路径、首答依据和补查结果。工具的 `error.type` 标识失败类型。即使降级回答成功，也能区分上游故障和缺少报告。
 
 不在适配层新建第二个 Provider 或复制其他应用的上报 Token。Trace 沿用宿主 HTTP/Celery 上下文，SDK 与观测插件产生 Agent、模型和工具 Span；会话内容仍通过原有平台接口保存。
 

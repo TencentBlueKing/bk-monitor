@@ -421,22 +421,17 @@
   });
   const indexfieldTable = ref(null);
   const addNewField = () => {
-    const fields = structuredClone(indexfieldTable.value.getData());
-    const newBaseFieldObj = {
-      ...baseFieldObj.value,
-      field_index: tableField.value.length + 1,
-    };
-    // 获取table表格编辑的数据 新增新的字段对象
-    tableField.value.splice(0, fields.length, ...[...indexfieldTable.value.getData(), newBaseFieldObj]);
+    indexfieldTable.value.appendField(structuredClone(baseFieldObj.value));
   };
 
   const { addEvent } = useRetrieveEvent();
-  addEvent(RetrieveEvent.INDEX_CONFIG_OPEN, () => {
+  addEvent(RetrieveEvent.INDEX_CONFIG_OPEN, async () => {
     hideSingleConfigInput();
-    handleOpenSidebar();
-    nextTick(() => {
+    await handleOpenSidebar();
+    await nextTick();
+    if (showSlider.value && indexfieldTable.value) {
       handleEdit();
-    });
+    }
   });
 
   function formLableFormatter(label) {
@@ -445,7 +440,7 @@
 
   const handleEdit = () => {
     formDataCopy.value = structuredClone(formData.value);
-    fieldsCopy.value = structuredClone(indexfieldTable.value.getData());
+    fieldsCopy.value = indexfieldTable.value.getData();
     isEdit.value = true;
   };
 

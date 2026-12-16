@@ -454,14 +454,29 @@ def test_full_strict_save_on_routed_database(settings, monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "algorithm_type,use_sdk",
+    [("IntelligentDetect", False), ("TimeSeriesForecasting", True), ("HostAnomalyDetection", True)],
+)
+def test_model_selection_leaves_non_kpi_sdk_routes_unchanged(algorithm_type, use_sdk):
+    from alarm_backends.core.control.mixins.detect import algorithm_extra_config
+
+    config = {"plan_id": 5, "service_name": "custom", "grey_to_bkfara": True}
+    route = {"use_sdk": use_sdk, "strict_mode": True, "bkfara_resource": "kpi-bkm"}
+    item = SimpleNamespace(query_configs=[{"intelligent_detect": route}])
+    assert algorithm_extra_config({"type": algorithm_type, "config": config}, item) == {
+        "service_name": "custom",
+        "grey_to_bkfara": True,
+    }
+
+
+@pytest.mark.parametrize(
     "plan,route,grey,expected",
     [
         (5, {"use_sdk": True, "strict_mode": True}, False, "strict_mode"),
         (5, {"use_sdk": True, "strict_mode": True}, True, "strict"),
         (5, {"use_sdk": True, KPI_STRICT_LEGACY_ROUTE_KEY: {"time_delay": 0}}, False, "strict_mode"),
-        (5, {"use_sdk": True}, False, "custom"),
-        (5, {"use_sdk": False, "strict_mode": True}, True, "custom"),
-        (1, {"use_sdk": True, "strict_mode": True}, False, "custom"),
+        (5, {"use_sdk": True}, False, "strict_mode"),
+        (1, {"use_sdk": True, "strict_mode": True}, False, "default"),
     ],
 )
 def test_init_and_predict_use_existing_kpi_endpoints(plan, route, grey, expected, monkeypatch):
@@ -524,10 +539,12 @@ def test_grey_disabled_keeps_sdk_urls_with_deployment_marker(settings, monkeypat
 @pytest.mark.parametrize(
     "plan,model,route,upstream,expected_model",
     [
-        (1, "strict_mode", {"strict_mode": True, "bkfara_resource": "kpi-bkm"}, "kpi-bkm", "strict"),
+        (1, "strict_mode", {"strict_mode": True, "bkfara_resource": "kpi-bkm"}, "kpi", "default"),
+        (1, "strict", {KPI_STRICT_LEGACY_ROUTE_KEY: {"time_delay": 0}}, "kpi", "default"),
+        (5, "default", {"strict_mode": False}, "kpi", "strict"),
         (5, "default", {"strict_mode": True, "bkfara_resource": "kpi-bkm"}, "kpi-bkm", "strict"),
         (5, "default", {"strict_mode": True}, "kpi", "strict"),
-        (1, "strict_mode", {}, "kpi", "strict_mode"),
+        (1, "strict_mode", {}, "kpi", "default"),
         (1, "default", {}, "kpi", "default"),
     ],
 )

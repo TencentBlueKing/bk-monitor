@@ -76,6 +76,8 @@ export default defineComponent({
     bounds: { type: Array as unknown as PropType<SelectionRange>, default: null },
     defaultRange: { type: Array as unknown as PropType<SelectionRange>, default: null },
     selection: Boolean,
+    lockTimeRange: Boolean,
+    resolveTraceHref: Function as PropType<(query: Record<string, string>) => string>,
     trace: Boolean,
     collapsed: Boolean,
     legend: { type: Object as PropType<Record<string, boolean>>, default: () => ({}) },
@@ -93,6 +95,8 @@ export default defineComponent({
   setup(props, { emit }) {
     const { t } = useI18n();
     const router = useRouter();
+    // 锁定全局时间时仍允许调整两侧对比选区，只有普通趋势放大会改变全局范围。
+    const brushEnabled = computed(() => !props.trace && (props.selection || !props.lockTimeRange));
     const chart = shallowRef<InstanceType<typeof VueEcharts>>();
     const chartContainer = shallowRef<HTMLDivElement>();
     const chartWidth = shallowRef(300);
@@ -204,7 +208,7 @@ export default defineComponent({
               },
             })),
         yAxis: createYAxis(seriesData),
-        brush: props.trace
+        brush: !brushEnabled.value
           ? undefined
           : {
               xAxisIndex: props.selection ? 'all' : 0,
@@ -224,7 +228,7 @@ export default defineComponent({
               outOfBrush: { colorAlpha: 0.1 },
               inBrush: { colorAlpha: 1 },
             },
-        toolbox: props.trace ? undefined : { show: false, feature: { brush: { type: ['lineX', 'clear'] } } },
+        toolbox: brushEnabled.value ? { show: false, feature: { brush: { type: ['lineX', 'clear'] } } } : undefined,
         series: props.selection
           ? [
               ...props.series.map((item, index) => ({
@@ -274,7 +278,7 @@ export default defineComponent({
     let brushReady = false;
     function enableBrush() {
       const instance = chart.value?.chart;
-      if (!instance || instance.isDisposed() || props.trace || !instance.getOption()?.brush) return;
+      if (!instance || instance.isDisposed() || !brushEnabled.value || !instance.getOption()?.brush) return;
       if (props.selection) {
         showSelection();
         return;
@@ -337,6 +341,7 @@ export default defineComponent({
     }
 
     function handleBrush(event: { areas?: { coordRange?: number[] }[] }) {
+      if (!brushEnabled.value) return;
       if (!props.selection) {
         zoomFromCategory(event);
         return;
@@ -368,22 +373,20 @@ export default defineComponent({
     }
 
     function traceHref(spanId: string) {
-      return router.resolve({
-        name: 'home',
-        query: {
-          app_name: props.appName,
-          ...(props.bounds
-            ? {
-                start_time: dayjs(props.bounds[0]).tz(props.timezone).format('YYYY-MM-DD HH:mm:ssZZ'),
-                end_time: dayjs(props.bounds[1]).tz(props.timezone).format('YYYY-MM-DD HH:mm:ssZZ'),
-              }
-            : {}),
-          timezone: props.timezone,
-          where: JSON.stringify([{ key: 'span_id', operator: 'equal', value: [spanId] }]),
-          filterMode: 'ui',
-          sceneMode: 'span',
-        },
-      }).href;
+      const query = {
+        app_name: props.appName,
+        ...(props.bounds
+          ? {
+              start_time: dayjs(props.bounds[0]).tz(props.timezone).format('YYYY-MM-DD HH:mm:ssZZ'),
+              end_time: dayjs(props.bounds[1]).tz(props.timezone).format('YYYY-MM-DD HH:mm:ssZZ'),
+            }
+          : {}),
+        timezone: props.timezone,
+        where: JSON.stringify([{ key: 'span_id', operator: 'equal', value: [spanId] }]),
+        filterMode: 'ui',
+        sceneMode: 'span',
+      };
+      return props.resolveTraceHref ? props.resolveTraceHref(query) : router.resolve({ name: 'home', query }).href;
     }
     watch(
       () => [props.range, props.series, props.selection, chart.value, options.value],

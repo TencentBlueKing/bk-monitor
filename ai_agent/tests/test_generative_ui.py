@@ -255,7 +255,8 @@ def test_fence_filter_and_history_always_neutralize_forged_fences(settings):
     assert "```text" in cleaned[0]["content"]
 
 
-def test_staged_vs_bound_and_fail_closed_business_authorization(settings):
+@pytest.mark.parametrize("encoded", [False, True])
+def test_staged_vs_bound_and_fail_closed_business_authorization(settings, encoded):
     cache.clear()
     settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
     settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
@@ -302,7 +303,7 @@ def test_staged_vs_bound_and_fail_closed_business_authorization(settings):
         {
             "role": "assistant",
             "content": "",
-            "property": {"extra": {GENERATIVE_UI_EXTRA_KEY: collector.refs}},
+            "property": {"extra": {GENERATIVE_UI_EXTRA_KEY: json.dumps(collector.refs) if encoded else collector.refs}},
         }
     ]
     denied = hydrate_history_records(records, session_code="s-auth", username="alice", bk_biz_id=999)
@@ -732,7 +733,7 @@ def test_direct_report_only_offers_timeline_from_verified_document(settings, mon
     from unittest.mock import Mock
 
     from ai_agent.services import observability_tools
-    from ai_agent.services.direct_diagnosis import diagnosis_events, report_suggestions
+    from ai_agent.services.direct_diagnosis import diagnosis_events, report_options
     from ai_agent.services.tool_presentation import build_generative_ui_tools
     from kernel_api.unified_mcp import permissions, registry
 
@@ -793,10 +794,11 @@ def test_direct_report_only_offers_timeline_from_verified_document(settings, mon
     assert read.call_args.kwargs["ids"] == [alert_id]
     assert "event.bk_biz_id" in read.call_args.kwargs["fields"] and "extra_info" not in read.call_args.kwargs["fields"]
     assert "duration" in read.call_args.kwargs["fields"]
-    fetch.assert_called_once_with(alert_id=alert_id, bk_biz_id=7, bk_username="alice")
+    fetch.assert_called_once_with(alert_id=alert_id, bk_biz_id=7, bk_username="alice", include_incident_context=True)
     assert not collector.refs
     answer = done["content"]
-    questions = report_suggestions({"question": question, "answer": answer}, {})
+    options = report_options({"question": question, "answer": answer}, {})
+    questions = list(options.values()) if options is not None else None
     if status in ("timeout", 503):
         assert public_result["is_error"] and "alert_summary" not in public_result["result"]
         assert done["direct_answer"] and "暂时无法确认原因" in answer and "告警恢复" in answer
@@ -806,7 +808,7 @@ def test_direct_report_only_offers_timeline_from_verified_document(settings, mon
     elif status in ("running", "not_found", "missing_task"):
         assert not public_result["is_error"] and "alert_summary" not in public_result["result"]
         assert done["direct_answer"] and "告警持续时间 1m 15s" in answer and "告警恢复" in answer
-        assert {"running": "仍在分析", "not_found": "暂时没有", "missing_task": "还没有独立分析任务"}[status] in answer
+        assert {"running": "仍在分析", "not_found": "暂时没有", "missing_task": "暂未查到"}[status] in answer
         assert questions and all(alert_id in q and "时间线" not in q for q in questions)
     else:
         assert public_result["is_error"] and "时间线" not in public_result["result"]
@@ -820,7 +822,7 @@ def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, m
     from unittest.mock import Mock
 
     from ai_agent.services import agui_api, hermes_executor, observability_tools, tool_presentation
-    from ai_agent.services.direct_diagnosis import REPORT_REPLY, report_suggestions
+    from ai_agent.services.direct_diagnosis import REPORT_REPLY, report_options
     from kernel_api.unified_mcp import permissions, registry
 
     if authorized:
@@ -883,7 +885,9 @@ def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, m
         lookup.assert_not_called()
         assert not any(frame["type"] == "CUSTOM" for frame in frames)
         assert "无权" in rows[-1]["content"]
-        assert not rows[-1]["property"].get("extra")
+        assert rows[-1]["property"]["extra"] == {
+            "evidence_scopes": [{"tool_name": "get_alert_info", "tool_args": {"id": "42"}}]
+        }
         return
     (turn,) = [span for span in exporter.get_finished_spans() if span.name.startswith("invoke_agent")]
     provider.shutdown()
@@ -895,8 +899,10 @@ def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, m
     )
     assert rows[-1]["content"] == REPORT_REPLY
     assert "合成异常" in "".join(item.get("delta", "") for item in frames)
-    questions = report_suggestions({"question": question, "answer": REPORT_REPLY}, rows[-1])
-    assert len(questions) == 3
+    questions = list(report_options({"question": question, "answer": REPORT_REPLY}, rows[-1]).values())
+    assert questions == ["查看告警 42 的时间线"]
+    assert turn.attributes["bk.alert_analysis.answer_kind"] == "report"
+    assert 0 <= turn.attributes["bk.alert_analysis.first_evidence_seconds"] <= first_text
     assert frames[-3]["type"] == "TEXT_MESSAGE_END"
     assert frames[-2]["type"] == "CUSTOM" and frames[-2]["name"] == "monitor.report_suggestions"
     assert frames[-2]["value"] == {"threadId": "session", "messageId": frames[-3]["messageId"], "questions": questions}

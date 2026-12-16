@@ -51,6 +51,20 @@ def test_stream_preserves_legacy_sse_and_caller_owned_persistence(executor):
     agent.close.assert_called_once()
 
 
+def test_legacy_stream_omits_private_history_reference(executor):
+    call = SimpleNamespace(
+        id="call",
+        name="execute_tool",
+        arguments={"tool_name": "search_logs"},
+        result={"data": "x" * 18000, "result_ref": "ev-1"},
+    )
+    agent = Mock()
+    agent.stream.return_value = iter([event("tool_end", tool_call=call), event("done", result=None)])
+    output = "".join(executor._stream(agent, None, [], "question"))
+    assert "execute_tool" in output and "已截断" in output
+    assert "_result_ref" not in output and "ev-1" not in output
+
+
 @pytest.mark.parametrize(
     "events", [[], [event("text_delta", delta="未完成")], [event("error", error="sk-sensitive-value")]]
 )
@@ -241,6 +255,9 @@ def test_real_sdk_tool_roundtrip(
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
+        for feature in ("MESSAGES", "TOOL_DEFINITIONS", "TOOL_CONTENT"):
+            monkeypatch.setenv(f"BKAI_OTEL_HERMES_CAPTURE_{feature}", str(tracing).lower())
+        monkeypatch.setenv("BKAI_OTEL_HERMES_MAX_CONTENT_LENGTH", "8192")
         for name, value in {
             "AI_AGENT_HERMES_LLM_API_KEY": "synthetic",
             "AI_AGENT_HERMES_LLM_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1",
@@ -324,8 +341,22 @@ def test_real_sdk_tool_roundtrip(
                 expected_parent = turn.context.span_id
             assert roots[0].parent.span_id == expected_parent
             assert roots[0].context.trace_id == parent_context.trace_id
-            assert any(span.name.startswith("chat") for span in spans)
-            assert any(span.name.startswith("execute_tool") for span in spans)
+            assert roots[0].attributes["gen_ai.agent.description"]
+            chats = [s for s in spans if s.attributes.get("gen_ai.operation.name") == "chat"]
+            assert len(chats) == 2
+            for chat in chats:
+                attrs = chat.attributes
+                assert attrs["gen_ai.request.model"] == "gpt-4o-mini"
+                assert attrs["gen_ai.usage.input_tokens"] == 10 and attrs["gen_ai.usage.output_tokens"] == 5
+                assert any(m["role"] == "system" for m in json.loads(attrs["gen_ai.input.messages"]))
+                definitions = json.loads(attrs["gen_ai.tool.definitions"])
+                (definition,) = [d.get("function", d) for d in definitions]
+                assert definition["name"] == tool.name and definition["description"] == tool.description
+                assert "metric" in definition["parameters"]["properties"]
+            (execution,) = [s for s in spans if s.attributes.get("gen_ai.operation.name") == "execute_tool"]
+            assert execution.attributes["gen_ai.tool.call.id"] == "call-cpu"
+            assert execution.attributes["gen_ai.tool.name"] == tool.name
+            assert "gen_ai.tool.call.result" in execution.attributes
             assert "synthetic-secret-for-redaction" not in str([dict(span.attributes) for span in spans])
     finally:
         server.shutdown()

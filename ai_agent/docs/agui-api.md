@@ -49,6 +49,12 @@ RUN_FINISHED
 
 标准告警诊断确认历史写入并绑定卡片后，可在结束前发送一帧 `CUSTOM`。当 `name` 为 `monitor.report_suggestions` 时，`value` 包含 `threadId`、`messageId` 和 `questions`。客户端收到同一会话的成功结束事件并核对最后一条助手消息 ID 后，才展示这组追问。旧版服务和历史回放仍通过 `prompt_suggestion/` 读取。各张卡片保留独立正文事件，默认不等待，部署可通过 `AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY` 设置帧间隔（秒）。
 
+告警首答在最后一条助手消息的 `property.extra.alert_queries` 保存可推荐的查询类型。空列表表示本次没有适合的追问，缺少该字段的旧消息沿用原识别规则。此字段只用于生成问题，不能作为授权依据。后续查询按当前用户和业务重新鉴权。
+
+固定问法只读取独立分析。缺少报告或任务尚在运行时，若已取得可信时间线，可按需补查一次详情和一次原图。两次补查合计最多等待 2 秒，并受首答开始后 4 秒的截止时间限制。此限制不改变独立报告本身的超时，已发出的请求也可能继续执行。补查不创建或重算分析任务。
+
+开启追踪时，用 `bk.alert_analysis.answer_kind` 区分独立报告（`report`）、核实了指标（`metric`）、仅有监控记录（`timeline_only`）、测试结果（`mock`）和不可用（`unavailable`）。`bk.alert_analysis.first_evidence_seconds` 只记录报告或指标准备就绪的后端耗时，不包含客户端渲染。仅凭 `bk.turn.outcome=complete` 无法判断是否取得诊断证据。
+
 执行失败、截断、停止或历史保存未确认以 `RUN_ERROR` 收尾，不能发送成功的 `RUN_FINISHED`。客户端关闭连接会释放 SDK；部分正文和缺失结果的工具保存为未完成状态。写入超时后不自动重试，避免已提交的消息被重复创建。
 
 本轮覆盖通用聊天、工具过程、历史恢复与停止。业务阶段执行、业务页面上下文、人工确认中断和关联子 Agent 不由该通用接口自动实现；启用这些能力前需要独立的宿主契约和验收。

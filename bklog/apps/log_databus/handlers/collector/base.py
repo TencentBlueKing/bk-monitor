@@ -127,6 +127,8 @@ from apps.utils.time_handler import format_user_time_zone
 from bkm_space.utils import bk_biz_id_to_space_uid
 
 COLLECTOR_RE = re.compile(r".*\d{6,8}$")
+NAMESPACE_DATA_SOURCE_ALIAS_MAX_LENGTH = 100
+NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH = 256
 
 
 class CollectorHandler:
@@ -1243,6 +1245,29 @@ class CollectorHandler:
             return settings.DEFAULT_KAFKA_HOST
         return broker_url
 
+    def _namespace_display_params(self):
+        """生成授权数据源的别名和描述。"""
+        name = (self.data.collector_config_name or "").strip()
+        name_en = (self.data.collector_config_name_en or "").strip()
+        alias = name[:NAMESPACE_DATA_SOURCE_ALIAS_MAX_LENGTH]
+        params = {}
+        if len(alias) >= 2:
+            params["alias"] = alias
+
+        prefix = "来源于日志平台，采集项：" if name else "来源于日志平台"
+        suffix = "，采集项 ID：{}".format(self.data.collector_config_id)
+        if self.data.index_set_id is not None:
+            suffix += "，索引集 ID：{}".format(self.data.index_set_id)
+        budget = max(0, NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH - len(prefix) - len(suffix))
+        display_name = name[:budget]
+        remaining = budget - len(display_name)
+        # 括号段至少需要「（」、1 个字符的英文名和「）」，放不下时整段省略
+        bracket = ""
+        if name and name_en and remaining >= 3:
+            bracket = "（{}）".format(name_en[: remaining - 2])
+        params["description"] = "{}{}{}{}".format(prefix, display_name, bracket, suffix)
+        return params
+
     def _namespace_data_id(self):
         if settings.ENABLE_MULTI_TENANT_MODE and (
             Space.get_tenant_id(bk_biz_id=self.data.bk_biz_id, is_need_default=False) != get_request_tenant_id()
@@ -1294,6 +1319,7 @@ class CollectorHandler:
         params = {"bk_data_id": data_id, "target_namespace": name}
         if namespaces[name]["bk_biz_id"] is not None:
             params["bk_biz_id"] = namespaces[name]["bk_biz_id"]
+        params.update(self._namespace_display_params())
         result = TransferApi.apply_data_source(
             params,
             bk_tenant_id=tenant,

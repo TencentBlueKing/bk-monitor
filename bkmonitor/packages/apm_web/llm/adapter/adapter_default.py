@@ -47,6 +47,17 @@ def extract_system_instructions(content: dict[str, Any]) -> None:
         content.pop("gen_ai.input.messages", None)
 
 
+def _flatten_tool_definition(item: Any) -> Any:
+    """兼容 OpenAI 将工具名称、描述和参数放在 function 内的格式。"""
+    if not isinstance(item, dict) or item.get("type") != "function" or "name" in item:
+        return item
+    function = item.get("function")
+    if not isinstance(function, dict) or not isinstance(function.get("name"), str) or not function["name"].strip():
+        return item
+    # 保留顶层已有字段，不重复返回嵌套的参数定义，也不修改原始 Span。
+    return {**function, **{key: value for key, value in item.items() if key != "function"}}
+
+
 def convert(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
     spans: list[dict[str, Any]] = []
     for span in raw:
@@ -56,6 +67,8 @@ def convert(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
         }
         attributes.update(standard_content(attrs))
         extract_system_instructions(attributes)
+        if isinstance(definitions := attributes.get("gen_ai.tool.definitions"), list):
+            attributes["gen_ai.tool.definitions"] = [_flatten_tool_definition(item) for item in definitions]
         if not attributes:
             continue
         spans.append(

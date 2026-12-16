@@ -93,6 +93,10 @@ METADATA_RESULT_TABLE_STATUS_BATCH_SIZE = 50
 DORIS_STORAGE_ROW_PLACEHOLDER = "--"
 
 
+class IndexProbeError(Exception):
+    """索引探测失败。只携带可向命令行展示的原因。"""
+
+
 class StorageHandler:
     def __init__(self, cluster_id=None):
         self.cluster_id = cluster_id
@@ -1648,18 +1652,21 @@ class StorageHandler:
         }
 
     @classmethod
-    def get_result_table_indices(cls, table_id):
-        return cls.get_result_tables_indices([table_id]).get(table_id, [])
+    def get_result_table_indices(cls, table_id, *, strict_es=False):
+        return cls.get_result_tables_indices([table_id], strict_es=strict_es).get(table_id, [])
 
     @classmethod
-    def get_result_tables_indices(cls, table_ids):
+    def get_result_tables_indices(cls, table_ids, *, strict_es=False):
+        """默认允许部分结果。ES 修复命令需要区分探测失败和已确认的空索引列表。"""
         table_ids = list(dict.fromkeys(table_ids))
         result = {table_id: [] for table_id in table_ids}
         for start in range(0, len(table_ids), METADATA_RESULT_TABLE_STATUS_BATCH_SIZE):
             batch_table_ids = table_ids[start : start + METADATA_RESULT_TABLE_STATUS_BATCH_SIZE]
             try:
                 storage_status = TransferApi.get_result_table_storage_status({"table_ids": batch_table_ids})
-            except Exception:  # pylint: disable=broad-except
+            except Exception as exc:  # pylint: disable=broad-except
+                if strict_es:
+                    raise IndexProbeError(f"Metadata 存储状态查询失败（{type(exc).__name__}）") from None
                 logger.exception(
                     "[storage] get result table storage statuses failed, table_ids=%s",
                     batch_table_ids,
@@ -1671,9 +1678,11 @@ class StorageHandler:
                 if table_id not in result:
                     continue
                 returned_table_ids.add(table_id)
-                result[table_id] = cls._get_result_table_indices_from_status(item)
+                result[table_id] = cls._get_result_table_indices_from_status(item, strict_es=strict_es)
             missing_table_ids = [table_id for table_id in batch_table_ids if table_id not in returned_table_ids]
             if missing_table_ids:
+                if strict_es:
+                    raise IndexProbeError("Metadata 未返回指定结果表")
                 logger.error(
                     "[storage] result table storage statuses missing items, table_ids=%s",
                     missing_table_ids,
@@ -1681,8 +1690,10 @@ class StorageHandler:
         return result
 
     @classmethod
-    def _get_result_table_indices_from_status(cls, item):
+    def _get_result_table_indices_from_status(cls, item, *, strict_es=False):
         if not item or item.get("error"):
+            if strict_es:
+                raise IndexProbeError("Metadata 结果表查询失败")
             logger.error(
                 "[storage] get result table storage status failed, table_id=%s, item=%s",
                 item.get("table_id") if item else None,
@@ -1696,17 +1707,19 @@ class StorageHandler:
         configured_storage_types = {
             storage_type for storage_type, storage_config in storage_configs.items() if storage_config
         }
-        if default_storage is None:
-            # 只有「唯一配置存储」这一无歧义场景才回退推导，双存储并存时宁可返回空也不猜
-            if len(configured_storage_types) != 1:
-                logger.warning(
-                    "[storage] skip result table indices without unambiguous default storage, "
-                    "table_id=%s, configured_storage_types=%s",
-                    item.get("table_id"),
-                    sorted(configured_storage_types),
-                )
-                return []
+        # 只有「唯一配置存储」这一无歧义场景才回退推导，双存储并存时宁可返回空也不猜
+        if default_storage is None and len(configured_storage_types) == 1:
             default_storage = next(iter(configured_storage_types))
+        if strict_es and (data.get("errors") or default_storage != STORAGE_CLUSTER_TYPE):
+            raise IndexProbeError("无法确认结果表的 ES 存储配置")
+        if default_storage is None:
+            logger.warning(
+                "[storage] skip result table indices without unambiguous default storage, "
+                "table_id=%s, configured_storage_types=%s",
+                item.get("table_id"),
+                sorted(configured_storage_types),
+            )
+            return []
         if default_storage not in (STORAGE_CLUSTER_TYPE, DORIS_CLUSTER_TYPE):
             return []
 
@@ -1717,12 +1730,12 @@ class StorageHandler:
 
         if default_storage == DORIS_CLUSTER_TYPE:
             return cls._build_doris_storage_rows(cluster_status)
-        return cls._build_es_storage_rows(cluster_status)
+        return cls._build_es_storage_rows(cluster_status, strict_es=strict_es)
 
     @classmethod
-    def _build_es_storage_rows(cls, cluster_status):
+    def _build_es_storage_rows(cls, cluster_status, *, strict_es=False):
         runtime = cluster_status.get("runtime") or {}
-        indices = (runtime.get("indices") or {}).get("items") or []
+        indices = (runtime.get("indices") or {}).get("items")
         health_unavailable = (
             cluster_status.get("runtime_skipped")
             or bool(cluster_status.get("errors"))
@@ -1731,9 +1744,12 @@ class StorageHandler:
                 for warning in cluster_status.get("warnings") or []
             )
         )
-        return cls.sort_indices(
-            [cls._build_result_table_index(index, health_unavailable=health_unavailable) for index in indices]
-        )
+        if strict_es and (health_unavailable or not isinstance(indices, list)):
+            raise IndexProbeError("ES 索引探测失败或未返回索引列表")
+        rows = [cls._build_result_table_index(index, health_unavailable=health_unavailable) for index in indices or []]
+        if strict_es and any(row["health"] not in {"green", "yellow", "red"} for row in rows):
+            raise IndexProbeError("ES 索引健康状态未知")
+        return cls.sort_indices(rows)
 
     @staticmethod
     def _build_result_table_index(index, health_unavailable=False):

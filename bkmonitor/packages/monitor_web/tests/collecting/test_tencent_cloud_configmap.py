@@ -477,3 +477,43 @@ def test_preview_does_not_accept_form_credentials(request_data, field):
     with pytest.raises(Exception) as exc:
         api.ValidateTencentCloudConfigmapResource().validate_request_data(request_data)
     assert "fixture-secret" not in str(exc.value)
+
+
+def test_empty_products_reports_actionable_message(config):
+    config["products"] = []
+    result = validate(config)
+    assert not result["valid"]
+    assert result["files"][0]["errors"] == [
+        {
+            "code": "QCLOUD_CONFIG_INVALID",
+            "path": "qcloud.yml.products",
+            "message": "至少配置一个云产品，例如 QCE/CVM",
+        }
+    ]
+
+    config["products"] = "QCE/CVM"
+    non_list = validate(config)
+    assert not non_list["valid"]
+    assert non_list["files"][0]["errors"][0]["message"] == "字段类型无效"
+
+
+def test_minimal_configmap_example_in_description_is_valid(settings):
+    import re
+
+    from monitor_web.collecting.tencent_cloud import configmap_description
+
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = {}
+    description = configmap_description()
+    assert "替换为真实 CVM 实例 ID" in description and "改为该实例所在地域" in description
+    match = re.search(r"```yaml\n(.*?)\n```", description, re.DOTALL)
+    assert match is not None
+    assert "all_metrics: true" not in match.group(1)
+    assert "all_instances: true" not in match.group(1)
+    assert "only_include_metrics" in match.group(1)
+    assert "only_include_instances" in match.group(1)
+    result = validate_files(
+        [{"uid": UID, "filename": "minimal.yaml", "content": match.group(1)}],
+        {"period": 60, "timeout": 60},
+    )
+    assert result["valid"]
+    assert result["files"][0]["summary"] == {"region": "ap-guangzhou", "products": ["QCE/CVM"]}

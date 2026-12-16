@@ -134,3 +134,58 @@ def test_next_complete_scan_compensates_for_changes_during_previous_scan(real_re
 
     stable_fields, _ = _scan_all(real_redis, redis_key)
     assert stable_fields == {f"field-{index}" for index in range(1, 100)} | {"field-new"}
+
+
+@pytest.mark.parametrize(("recovery", "keep"), [(5, 30), (45, 100), (14400, 28810)])
+def test_scheduled_trim_preserves_window_and_neighbors(real_redis, settings, mocker, recovery, keep):
+    from alarm_backends.core.cache import key
+    from alarm_backends.core.detect_result import opportunity
+
+    sid = 10000 + recovery
+    settings.CHECK_RESULT_TRIM_STRATEGY_IDS = [sid]
+    settings.CHECK_RESULT_CLEAN_PIPELINE_COMMAND_LIMIT = 2
+    mocker.patch.object(opportunity, "time", mocker.Mock(time=lambda: 600))
+    for cache in (
+        key.LAST_CHECKPOINTS_CACHE_KEY,
+        key.CHECK_RESULT_CACHE_KEY,
+        key.CHECK_RESULT_OPPORTUNITY_TRIM_MARKER_KEY,
+    ):
+        mocker.patch.object(cache, "_cache", real_redis)
+    strategy = {
+        "id": sid,
+        "items": [
+            {"id": 1, "no_data_config": {"is_enabled": False}},
+            {"id": 2, "no_data_config": {"is_enabled": True}},
+        ],
+        "detects": [
+            {
+                "level": 1,
+                "trigger_config": {"check_window": 5, "count": 1},
+                "recovery_config": {"check_window": recovery},
+            }
+        ],
+    }
+    lookup = mocker.patch.object(opportunity.StrategyCacheManager, "get_strategy_by_id", return_value=strategy)
+    history = {f"{i}|ANOMALY": i for i in reversed(range(140))}
+    keys = []
+    for target, item in [(sid, 1), (sid, 2), (sid + 1, 1)]:
+        ck = key.LAST_CHECKPOINTS_CACHE_KEY.get_key(strategy_id=target, item_id=item)
+        for level in (1, 2, 3):
+            field = key.LAST_CHECKPOINTS_CACHE_KEY.get_field(dimensions_md5="abc", level=level)
+            result = key.CHECK_RESULT_CACHE_KEY.get_key(
+                strategy_id=target, item_id=item, dimensions_md5="abc", level=level
+            )
+            real_redis.hset(ck, field, 139)
+            real_redis.zadd(result, history)
+            real_redis.expire(result, 600)
+            keys.append((ck, field, result))
+    opportunity.trim_scheduled_strategy()
+    opportunity.trim_scheduled_strategy()
+    lookup.assert_called_once_with(sid)
+    for index, (ck, field, result) in enumerate(keys):
+        assert real_redis.hget(ck, field) == "139"
+        assert 0 < real_redis.ttl(result) <= 600
+        expected = min(140, keep) if index < 3 else 140
+        assert real_redis.zrange(result, 0, -1, withscores=True) == [
+            (f"{i}|ANOMALY", i) for i in range(140 - expected, 140)
+        ]

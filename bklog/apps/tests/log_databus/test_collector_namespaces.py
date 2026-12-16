@@ -17,13 +17,28 @@ from apps.log_databus.handlers.collector import base
 from apps.log_databus.serializers import CollectorNamespaceSerializer
 
 PATH = "/api/v1/databus/collectors/7/authorized_namespaces/"
+ALIAS = "订单服务运行日志"
+DESCRIPTION = "来源于日志平台，采集项：订单服务运行日志（orders_server），采集项 ID：100，索引集 ID：200"
+DISPLAY_PARAMS = {"alias": ALIAS, "description": DESCRIPTION}
+DESCRIPTION_PREFIX = "来源于日志平台，采集项："
+DESCRIPTION_SUFFIX = "，采集项 ID：100，索引集 ID：200"
+DESCRIPTION_NO_EN = DESCRIPTION_PREFIX + ALIAS + DESCRIPTION_SUFFIX
+DESCRIPTION_NO_INDEX_SET = DESCRIPTION_PREFIX + ALIAS + "，采集项 ID：100"
 
 
 @override_settings(ENABLE_MULTI_TENANT_MODE=True)
 class CollectorNamespaceTests(SimpleTestCase):
     def setUp(self):
         self.handler = base.CollectorHandler(
-            data=SimpleNamespace(bk_biz_id=2, bk_data_id=123, storage_cluster_type="es")
+            data=SimpleNamespace(
+                bk_biz_id=2,
+                bk_data_id=123,
+                storage_cluster_type="es",
+                collector_config_id=100,
+                collector_config_name=ALIAS,
+                collector_config_name_en="orders_server",
+                index_set_id=200,
+            )
         )
         self.tenant = self.enterContext(mock.patch.object(base.Space, "get_tenant_id", return_value="example"))
         self.enterContext(mock.patch.object(base, "get_request_tenant_id", return_value="example"))
@@ -77,7 +92,7 @@ class CollectorNamespaceTests(SimpleTestCase):
             {"name": "orders", "bk_data_id": 123, "data_source_name": "bkm_datasource_123", "is_authorized": True},
         )
         self.metadata.apply_data_source.assert_called_once_with(
-            {"bk_data_id": 123, "target_namespace": "orders", "bk_biz_id": 2},
+            {"bk_data_id": 123, "target_namespace": "orders", "bk_biz_id": 2, **DISPLAY_PARAMS},
             bk_tenant_id="example",
             request_cookies=False,
         )
@@ -88,7 +103,7 @@ class CollectorNamespaceTests(SimpleTestCase):
         for name, biz_id in [("foreign", 3), ("unbound", None), ("default_2", None)]:
             with self.subTest(name=name):
                 self.handler.authorize_namespace(name)
-                expected = {"bk_data_id": 123, "target_namespace": name}
+                expected = {"bk_data_id": 123, "target_namespace": name, **DISPLAY_PARAMS}
                 if biz_id is not None:
                     expected["bk_biz_id"] = biz_id
                 self.metadata.apply_data_source.assert_called_with(
@@ -124,6 +139,137 @@ class CollectorNamespaceTests(SimpleTestCase):
                 self.handler.authorize_namespace("orders")
         self.list_projects.assert_not_called()
         self.assertEqual(self.metadata.mock_calls, [])
+
+    def test_display_params_omit_english_name_and_index_set(self):
+        self.handler.data.collector_config_name_en = ""
+        self.handler.data.index_set_id = None
+        self.assertEqual(
+            self.handler._namespace_display_params(), {"alias": ALIAS, "description": DESCRIPTION_NO_INDEX_SET}
+        )
+
+    def test_display_params_accept_blank_english_name(self):
+        for name_en in ["", None, "   "]:
+            with self.subTest(name_en=name_en):
+                self.handler.data.collector_config_name_en = name_en
+                self.assertEqual(
+                    self.handler._namespace_display_params(), {"alias": ALIAS, "description": DESCRIPTION_NO_EN}
+                )
+
+    def test_display_params_strip_english_name_before_formatting(self):
+        self.handler.data.collector_config_name_en = " orders_server "
+        self.assertEqual(self.handler._namespace_display_params(), DISPLAY_PARAMS)
+
+    def test_display_params_strip_name_before_length_check(self):
+        self.handler.data.collector_config_name = "  {}  ".format(ALIAS)
+        self.assertEqual(self.handler._namespace_display_params(), DISPLAY_PARAMS)
+
+    def test_display_params_omit_short_alias_but_keep_description(self):
+        self.handler.data.collector_config_name = " 日 "
+        description = DESCRIPTION_PREFIX + "日（orders_server）" + DESCRIPTION_SUFFIX
+        self.assertEqual(self.handler._namespace_display_params(), {"description": description})
+        self.handler.authorize_namespace("orders")
+        self.metadata.apply_data_source.assert_called_once_with(
+            {"bk_data_id": 123, "target_namespace": "orders", "bk_biz_id": 2, "description": description},
+            bk_tenant_id="example",
+            request_cookies=False,
+        )
+
+    def test_display_params_truncate_alias_to_limit(self):
+        self.handler.data.collector_config_name = "名称" * 64
+        description = DESCRIPTION_PREFIX + "名称" * 64 + "（orders_server）" + DESCRIPTION_SUFFIX
+        self.assertEqual(self.handler._namespace_display_params(), {"alias": "名称" * 50, "description": description})
+
+    def test_display_params_keep_ids_when_description_exceeds_limit(self):
+        self.handler.data.collector_config_name = "名称" * 64
+        self.handler.data.collector_config_name_en = "e" * 200
+        description = DESCRIPTION_PREFIX + "名称" * 64 + "（" + "e" * 92 + "）" + DESCRIPTION_SUFFIX
+        self.assertEqual(len(description), 256)
+        self.assertEqual(self.handler._namespace_display_params(), {"alias": "名称" * 50, "description": description})
+
+    def test_display_params_truncate_long_english_name_smoothly(self):
+        self.handler.data.collector_config_name = "名称" * 64
+        description = DESCRIPTION_PREFIX + "名称" * 64 + "（" + "e" * 92 + "）" + DESCRIPTION_SUFFIX
+        for en_length in [200, 218, 219, 220, 250]:
+            with self.subTest(en_length=en_length):
+                self.handler.data.collector_config_name_en = "e" * en_length
+                self.assertEqual(
+                    self.handler._namespace_display_params(),
+                    {"alias": "名称" * 50, "description": description},
+                )
+
+    def test_display_params_description_length_boundaries(self):
+        self.handler.data.collector_config_name = "名称" * 64
+        for en_length, kept_length, total_length in [(91, 91, 255), (92, 92, 256), (93, 92, 256)]:
+            with self.subTest(en_length=en_length):
+                self.handler.data.collector_config_name_en = "e" * en_length
+                description = DESCRIPTION_PREFIX + "名称" * 64 + "（" + "e" * kept_length + "）" + DESCRIPTION_SUFFIX
+                self.assertEqual(len(description), total_length)
+                self.assertEqual(
+                    self.handler._namespace_display_params(),
+                    {"alias": "名称" * 50, "description": description},
+                )
+
+    def test_display_params_omit_bracket_when_name_uses_full_budget(self):
+        self.handler.data.collector_config_name = "字" * 222
+        description = DESCRIPTION_PREFIX + "字" * 222 + DESCRIPTION_SUFFIX
+        self.assertEqual(len(description), 256)
+        params = self.handler._namespace_display_params()
+        self.assertEqual(params, {"alias": "字" * 100, "description": description})
+        self.assertNotIn("（", params["description"])
+        self.assertNotIn("）", params["description"])
+
+    def test_display_params_bracket_remaining_budget_boundary(self):
+        cases = [
+            ("字" * 219, "（o）", 256),
+            ("字" * 220, "", 254),
+        ]
+        for name, bracket, total_length in cases:
+            with self.subTest(name_length=len(name)):
+                self.handler.data.collector_config_name = name
+                description = DESCRIPTION_PREFIX + name + bracket + DESCRIPTION_SUFFIX
+                self.assertEqual(len(description), total_length)
+                self.assertEqual(
+                    self.handler._namespace_display_params(),
+                    {"alias": "字" * 100, "description": description},
+                )
+
+    def test_display_params_truncate_long_name_to_description_budget(self):
+        self.handler.data.collector_config_name = "字" * 230
+        description = DESCRIPTION_PREFIX + "字" * 222 + DESCRIPTION_SUFFIX
+        self.assertEqual(len(description), 256)
+        self.assertEqual(
+            self.handler._namespace_display_params(),
+            {"alias": "字" * 100, "description": description},
+        )
+
+    def test_display_params_alias_length_boundaries(self):
+        for length, expected_alias in [(2, "字" * 2), (100, "字" * 100), (101, "字" * 100)]:
+            with self.subTest(length=length):
+                self.handler.data.collector_config_name = "字" * length
+                self.assertEqual(
+                    self.handler._namespace_display_params(),
+                    {
+                        "alias": expected_alias,
+                        "description": DESCRIPTION_PREFIX + "字" * length + "（orders_server）" + DESCRIPTION_SUFFIX,
+                    },
+                )
+
+    def test_display_params_keep_english_name_without_index_set(self):
+        self.handler.data.index_set_id = None
+        self.assertEqual(
+            self.handler._namespace_display_params(),
+            {"alias": ALIAS, "description": DESCRIPTION_PREFIX + ALIAS + "（orders_server），采集项 ID：100"},
+        )
+
+    def test_display_params_omit_empty_name_segment(self):
+        self.handler.data.collector_config_name = "   "
+        self.assertEqual(
+            self.handler._namespace_display_params(), {"description": "来源于日志平台" + DESCRIPTION_SUFFIX}
+        )
+
+    def test_display_params_exclude_data_id(self):
+        params = self.handler._namespace_display_params()
+        self.assertNotIn(str(self.handler.data.bk_data_id), params["description"])
 
     def test_post_input_accepts_only_namespace_as_source_of_target(self):
         serializer = CollectorNamespaceSerializer(data={"name": "orders", "bk_data_id": 456})
@@ -163,7 +309,7 @@ class CollectorNamespaceTests(SimpleTestCase):
             listed.data["data"], [{"name": "orders", "alias": None, "bk_biz_id": 2, "is_authorized": True}]
         )
         self.metadata.apply_data_source.assert_called_once_with(
-            {"bk_data_id": 123, "target_namespace": "orders", "bk_biz_id": 2},
+            {"bk_data_id": 123, "target_namespace": "orders", "bk_biz_id": 2, **DISPLAY_PARAMS},
             bk_tenant_id="example",
             request_cookies=False,
         )

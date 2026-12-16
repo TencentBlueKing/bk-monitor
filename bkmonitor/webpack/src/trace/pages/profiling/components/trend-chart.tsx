@@ -29,7 +29,6 @@ import { Collapse, Radio } from 'bkui-vue';
 import { random } from 'monitor-common/utils/utils';
 import { getDefaultTimezone } from 'monitor-pc/i18n/dayjs';
 import loadingIcon from 'monitor-ui/chart-plugins/icons/spinner.svg';
-import { setTraceTooltip } from 'monitor-ui/chart-plugins/plugins/profiling-graph/trace-chart/util';
 import { useI18n } from 'vue-i18n';
 
 import TimeSeries from '../../../plugins/charts/time-series/time-series';
@@ -43,12 +42,13 @@ import {
 } from '../../../plugins/hooks';
 import { PanelModel } from '../../../plugins/typings';
 import { type ToolsFormData, SearchType } from '../typings';
+import { setTraceTooltip } from './trace-tooltip';
 
 import type { IQueryParams } from '../../../typings/trace';
 import type { IViewOptions } from 'monitor-ui/chart-plugins/typings';
 
+import './trace-tooltip.scss';
 import './trend-chart.scss';
-import 'monitor-ui/chart-plugins/plugins/profiling-graph/trace-chart/trace-chart.scss';
 
 const DEFAULT_PANEL_CONFIG = {
   title: '',

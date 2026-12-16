@@ -32,6 +32,13 @@ class Config(AppConfig):
 
         patch_ticket_authenticate()
 
+        if settings.ROLE == "web":
+            from corsheaders.signals import check_request_enabled
+
+            from bkmonitor.middlewares.authentication import is_internal_dev_origin
+
+            check_request_enabled.connect(is_internal_dev_origin)
+
         from bkmonitor.utils.db_connection import install_discard_dead_db_connection
 
         install_discard_dead_db_connection()

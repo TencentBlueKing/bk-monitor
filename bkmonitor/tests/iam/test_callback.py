@@ -4,6 +4,7 @@ import base64
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
 from django.core.cache import cache
 from django.test import RequestFactory, override_settings
 from django.urls import resolve
@@ -19,6 +20,35 @@ from monitor_web.iam.views import (
     RumApplicationProvider,
     SpaceProvider,
 )
+
+
+@pytest.mark.parametrize(
+    "method,filters",
+    [
+        ("fetch_instance_info", {"ids": ["42"]}),
+        ("list_instance", {"parent": {"type": "space", "id": "-7"}}),
+    ],
+)
+@override_settings(ENABLE_MULTI_TENANT_MODE=True)
+def test_v3_rum_application_callback(monkeypatch, method, filters):
+    from monitor_web.iam.urls import dispatcher
+
+    monkeypatch.setenv("BKAPP_IAM_PERMISSION_MODE", "v3")
+    monkeypatch.setattr(dispatcher.iam, "is_basic_auth_allowed", lambda *args: True)
+    # 使用实际路由和注册表，确保申请权限时能回查 RUM 实例并按空间列举应用。
+    callback = resolve("/iam/resource/", urlconf="monitor_web.iam.urls")
+    request = RequestFactory().post(
+        "/iam/resource/",
+        {"method": method, "type": "rum_application", "filter": filters, "page": {"offset": 0, "limit": 20}},
+        content_type="application/json",
+        HTTP_X_BK_TENANT_ID="tenant-a",
+    )
+    instances = [{"id": "42", "display_name": "rum-app"}]
+    with patch.object(RumApplicationProvider, method, return_value=ListResult(instances, 1)) as handler:
+        result = json.loads(callback.func(request).content)
+    assert result["code"] == 0, result
+    assert handler.call_args.kwargs["bk_tenant_id"] == "tenant-a"
+    assert result["data"] == (instances if method == "fetch_instance_info" else {"count": 1, "results": instances})
 
 
 def test_monitor_registers_native_providers_without_a_second_framework():

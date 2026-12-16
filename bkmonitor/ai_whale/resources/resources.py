@@ -8,6 +8,8 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from uuid import uuid4
+
 from ai_whale.utils import get_agent_code_by_scenario_route
 from core.drf_resource import Resource
 from rest_framework import serializers
@@ -233,6 +235,40 @@ class CreateChatSessionContentResource(Resource):
 
         username = get_request_username()
         aidev_interface.retrieve_owned_chat_session(session_code, username=username, access_only=agui_api.enabled())
+        if role == "user" and agui_api.enabled():
+            ChatRun.reconcile_web(
+                session_code,
+                username,
+                lambda: aidev_interface.iter_chat_session_contents(session_code, username=username),
+            )
+            try:
+                reservation = ChatRun(session_code, username, writing=True)
+            except ValueError as exc:
+                raise serializers.ValidationError("当前会话正在生成回复，请等待完成或先停止后再发送") from exc
+            try:
+                prop = dict(validated_request_data.get("property") or {})
+                # Always issue a fresh server-owned turn_id so callers cannot collide with an earlier turn.
+                prop["turn_id"] = uuid4().hex
+                params = {**validated_request_data, "property": prop}
+                try:
+                    response = aidev_interface.create_chat_session_content(params=params, username=username, timeout=15)
+                except OSError:
+                    reservation.pending(params, uncertain=True)
+                    raise
+                if isinstance(response, dict) and response.get("result") is False:
+                    raise serializers.ValidationError("会话消息保存失败")
+                data = response.get("data") if isinstance(response, dict) else None
+                if not isinstance(data, dict) or not data.get("id"):
+                    reservation.pending(params, uncertain=True)
+                    raise serializers.ValidationError("未能确认会话消息已保存")
+                try:
+                    reservation.pending({**params, **data})
+                except ValueError as error:
+                    raise serializers.ValidationError(str(error)) from None
+                agui_api.remember_content_sessions(username, session_code, [data])
+                return data
+            finally:
+                reservation.close()
         return agui_api.response_data(
             aidev_interface.create_chat_session_content(params=validated_request_data, username=username)
         )
@@ -268,11 +304,17 @@ class GetChatSessionContentsResource(Resource):
         username = get_request_username()
         bk_biz_id = _request_bk_biz_id(validated_request_data)
         logger.info("GetChatSessionContentResource: try to get content with session_code->[%s]", session_code)
-        aidev_interface.retrieve_owned_chat_session(session_code, username=username, access_only=agui_api.enabled())
+        session = aidev_interface.retrieve_owned_chat_session(
+            session_code, username=username, access_only=agui_api.enabled()
+        )
         if agui_api.enabled():
             records = list(aidev_interface.iter_chat_session_contents(session_code, username=username))
+            ChatRun.reconcile_web(session_code, username, lambda: records)
+            agui_api.remember_content_sessions(username, session_code, records)
+            agui_api.seal_unattested_followups(aidev_interface, session_code, username, records, verified_records=True)
             return agui_api.frontend_history(
                 {"data": records},
+                session=session,
                 session_code=session_code,
                 username=username,
                 bk_biz_id=bk_biz_id,
@@ -300,6 +342,7 @@ class CreatePromptSuggestionsResource(Resource):
                 session_code=session_code,
                 username=username,
                 agent_code=get_agent_code_by_scenario_route(),
+                bk_biz_id=_request_bk_biz_id(validated_request_data),
             )
         }
 
@@ -311,14 +354,23 @@ class DestroyChatSessionContentResource(Resource):
 
     class RequestSerializer(serializers.Serializer):
         id = serializers.CharField(label="内容ID", required=True)
+        session_code = serializers.CharField(label="会话代码", required=False, allow_blank=True, default="")
 
     @ai_metrics_decorator(ai_metrics_reporter=metrics_reporter)
     def perform_request(self, validated_request_data):
         id = validated_request_data.get("id")
+        username = get_request_username()
         logger.info("DestroyChatSessionContentResource: try to delete content,id->[%s]", id)
-        return agui_api.response_data(
-            aidev_interface.destroy_chat_session_content(id=id, username=get_request_username())
-        )
+        try:
+            agui_api.prepare_delete_session_contents(
+                aidev_interface,
+                [id],
+                username,
+                session_code=validated_request_data.get("session_code", ""),
+            )
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from None
+        return agui_api.response_data(aidev_interface.destroy_chat_session_content(id=id, username=username))
 
 
 class BatchDeleteSessionContentResource(Resource):
@@ -328,17 +380,25 @@ class BatchDeleteSessionContentResource(Resource):
 
     class RequestSerializer(serializers.Serializer):
         ids = serializers.ListField(label="内容ID列表", required=True)
+        session_code = serializers.CharField(label="会话代码", required=False, allow_blank=True, default="")
 
     @ai_metrics_decorator(ai_metrics_reporter=metrics_reporter)
     def perform_request(self, validated_request_data):
+        username = get_request_username()
         logger.info(
             "BatchDeleteSessionContentResource: try to batch delete content with params->[%s]", validated_request_data
         )
-        return agui_api.response_data(
-            aidev_interface.batch_delete_session_contents(
-                params=validated_request_data, username=get_request_username()
+        try:
+            agui_api.prepare_delete_session_contents(
+                aidev_interface,
+                validated_request_data.get("ids"),
+                username,
+                session_code=validated_request_data.get("session_code", ""),
             )
-        )
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from None
+        params = {key: value for key, value in validated_request_data.items() if key != "session_code"}
+        return agui_api.response_data(aidev_interface.batch_delete_session_contents(params=params, username=username))
 
 
 class UpdateChatSessionContentResource(Resource):
@@ -411,35 +471,46 @@ class CreateChatCompletionResource(Resource):
         )
         history, run = None, None
         bk_biz_id = _request_bk_biz_id(validated_request_data)
-        if agui_api.enabled() and execute_kwargs.get("stream", False):
-            if getattr(settings, "AI_AGENT_BACKEND", "aidev") != "hermes":
+        streaming = execute_kwargs.get("stream", False)
+        hermes = getattr(settings, "AI_AGENT_BACKEND", "aidev") == "hermes"
+        if agui_api.enabled():
+            from ai_whale.mcp.sessions import web_history_access
+
+            if streaming and not hermes:
                 raise serializers.ValidationError("AG-UI 会话模式需要选择 Hermes 执行内核")
             try:
+                history_filter, alert_reader = (
+                    web_history_access(session_code, username, bk_biz_id) if hermes else (None, None)
+                )
                 history, run = agui_api.prepare_history(
                     aidev_interface,
                     session_code,
                     username,
                     validated_request_data.get("messageId"),
                     bk_biz_id=bk_biz_id,
+                    history_filter=history_filter,
+                    alert_reader=alert_reader,
                 )
             except ValueError as error:
                 raise serializers.ValidationError(str(error)) from None
         try:
-            return aidev_interface.create_chat_completion(
+            response = aidev_interface.create_chat_completion(
                 session_code=session_code,
                 execute_kwargs=execute_kwargs,
                 agent_code=agent_code,
                 username=username,
                 temperature=settings.AIDEV_AGENT_LLM_DEFAULT_TEMPERATURE,
                 switch_agent_by_scene=switch_agent_by_scene,
-                agui_history=history,
-                agui_run=run,
+                agui_history=history if hermes else None,
+                agui_run=run if streaming else None,
                 bk_biz_id=bk_biz_id,
             )
-        except Exception:
+            if streaming:
+                run = None  # The response iterator now owns cleanup.
+            return response
+        finally:
             if run is not None:
                 run.close()
-            raise
 
 
 class StopSessionContentResource(Resource):
@@ -452,7 +523,7 @@ class StopSessionContentResource(Resource):
         session_code, username = validated_request_data["session_code"], get_request_username()
         # The cache key includes the authenticated user. Other users cannot stop
         # this run by supplying its session code or a username in the request.
-        return {"stopped": ChatRun.stop(session_code, username)}
+        return {"stopped": ChatRun.stop(session_code, username, interface=aidev_interface)}
 
 
 # -------------------- 凭证管理 -------------------- #
