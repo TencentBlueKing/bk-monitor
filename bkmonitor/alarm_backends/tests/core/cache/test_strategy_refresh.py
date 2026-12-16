@@ -522,3 +522,219 @@ def test_disabled_bkms_id_is_removed_even_when_cached_detail_is_missing(state):
     Manager.refresh_strategy_ids([])
     state.model_filter.return_value.exclude.assert_called_once_with(bk_biz_id__in={-101})
     assert Manager.get_strategy_ids() == [2]
+
+
+# 停用、删除的策略写在策略ID列表同前缀下的 departed_strategies（hash，field 为策略号），执行端据此不等缺席宽限
+DEPARTED_KEY = Manager.IDS_CACHE_KEY[: -len(".strategy_ids")] + ".departed_strategies"
+DAY = 86400
+
+
+def alarmd_decodes(field, raw):
+    """按告警执行端的读法解一条标记：策略号是规范十进制正整数；值是 JSON 对象，version 为 1，
+    state 为 disabled 或 deleted，record_revision 为非负整数，departed_at 为正整数，bk_tenant_id 非空；
+    缺一个、类型不对（布尔、小数都不算整数）就跳过这条。"""
+    if not field.isdigit() or field != str(int(field)) or int(field) == 0:
+        return None
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return None
+
+    def integer(name):
+        number = value.get(name)
+        return number if isinstance(number, int) and not isinstance(number, bool) else None
+
+    if not isinstance(value, dict) or integer("version") != 1 or value.get("state") not in ("disabled", "deleted"):
+        return None
+    revision, departed_at, tenant = integer("record_revision"), integer("departed_at"), value.get("bk_tenant_id")
+    if revision is None or revision < 0 or departed_at is None or departed_at <= 0:
+        return None
+    if not isinstance(tenant, str) or not tenant:
+        return None
+    return value
+
+
+def marks(state):
+    return {int(field): json.loads(raw) for field, raw in state.cache.hgetall(DEPARTED_KEY).items()}
+
+
+def put_mark(state, strategy_id, departed_at, state_name="disabled", revision=1):
+    value = {
+        "bk_tenant_id": "system",
+        "departed_at": departed_at,
+        "record_revision": revision,
+        "state": state_name,
+        "version": 1,
+    }
+    state.cache.hset(DEPARTED_KEY, str(strategy_id), json.dumps(value))
+
+
+def history(strategy_id, operate, history_id, at, content):
+    return SimpleNamespace(
+        id=history_id,
+        operate=operate,
+        strategy_id=strategy_id,
+        content=content,
+        create_time=datetime.fromtimestamp(at),
+    )
+
+
+def departing(state, operate="update", history_id=41, tenant="system"):
+    """策略 1 在本轮停用（或删除），策略 2 照常在列表里；数据库确认 1 已不启用。"""
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    detail = dict(state.current)
+    if tenant:
+        detail["bk_tenant_id"] = tenant
+    state.cache.set(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=1), json.dumps(detail))
+    state.cache.set(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=2), json.dumps(strategy(2)))
+    content = {} if operate == "delete" else {**state.current, "is_enabled": False}
+    state.histories[:] = [history(1, operate, history_id, 990, content)]
+    state.model_filter.return_value.values_list.return_value = []
+    state.get_strategies.return_value = [strategy(2)]
+
+
+@pytest.mark.parametrize("operate, expected_state", [("update", "disabled"), ("delete", "deleted")])
+def test_departure_is_marked_with_the_contract_value(state, operate, expected_state):
+    departing(state, operate=operate)
+    state.clock[0] = 1000.4
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    raw = state.cache.hgetall(DEPARTED_KEY)
+    assert set(raw) == {"1"}
+    assert json.loads(raw["1"]) == {
+        "bk_tenant_id": "system",
+        # 不早于写入的那一刻：执行端拿它和最后一次在列表里读到该策略的时刻比
+        "departed_at": 1001,
+        "record_revision": 41,
+        "state": expected_state,
+        "version": 1,
+    }
+    assert alarmd_decodes("1", raw["1"])
+    assert state.cache.ttl(DEPARTED_KEY) > 0
+
+
+def test_departed_at_is_not_earlier_than_the_round_that_removed_it(state, monkeypatch):
+    # 执行端拿 departed_at 和「最后一次在列表里读到该策略那一轮」的 last_updated 比，后者是那一轮的 int(开始时刻)；
+    # 所以取本进程这一轮的时刻（不早于本轮开始），不取历史或数据库里的变更时间
+    departing(state)
+    state.histories[0].create_time = datetime.fromtimestamp(5000)
+    ticks = iter([1000.7 + 0.1 * tick for tick in range(1000)])
+    monkeypatch.setattr(module.time, "time", lambda: next(ticks))
+    Manager.smart_refresh()
+    departed_at = marks(state)[1]["departed_at"]
+    last_updated = int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY))
+    assert last_updated == 1000
+    assert last_updated <= departed_at < last_updated + 60
+
+
+def test_mark_and_ids_are_written_together_or_not_at_all(state, monkeypatch):
+    departing(state)
+    pipeline_class = type(state.cache.pipeline())
+    monkeypatch.setattr(pipeline_class, "execute", Mock(side_effect=redis.ConnectionError("write failed")))
+    Manager.smart_refresh()
+    assert json.loads(state.cache.get(Manager.IDS_CACHE_KEY)) == [1, 2]
+    assert not state.cache.exists(DEPARTED_KEY)
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+
+
+def test_mark_is_removed_when_the_strategy_is_published_again(state):
+    departing(state, history_id=41)
+    Manager.smart_refresh()
+    assert marks(state)[1]["record_revision"] == 41
+
+    state.clock[0] = 1060
+    state.histories[:] = [history(1, "update", 42, 1030, dict(state.current))]
+    state.model_filter.return_value.values_list.return_value = [1]
+    state.get_strategies.return_value = [state.current, strategy(2)]
+    Manager.smart_refresh()
+    assert set(Manager.get_strategy_ids()) == {1, 2}
+    assert marks(state) == {}
+
+    # 再次停用写的是之后那一笔历史，修订号变大，执行端不会把它当成上一条
+    state.clock[0] = 1120
+    departing(state, history_id=57)
+    Manager.smart_refresh()
+    assert marks(state)[1]["record_revision"] == 57
+
+
+def test_a_listed_strategy_never_keeps_a_mark(state):
+    # 并发的全量刷新可能把刚标记的策略又写回列表；只要它在列表里，标记就要去掉
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    put_mark(state, 2, 950)
+    Manager.smart_refresh()
+    assert set(Manager.get_strategy_ids()) == {1, 2}
+    assert 2 not in marks(state)
+
+
+def test_disable_and_enable_in_one_round_leave_no_mark(state):
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1]")
+    state.cache.set(
+        Manager.CACHE_KEY_TEMPLATE.format(strategy_id=1), json.dumps({**state.current, "bk_tenant_id": "system"})
+    )
+    state.histories[:] = [
+        history(1, "update", 41, 950, {**state.current, "is_enabled": False}),
+        history(1, "update", 42, 960, dict(state.current)),
+    ]
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [1]
+    assert marks(state) == {}
+
+
+def test_strategy_dropped_for_a_missing_business_gets_no_mark(state, monkeypatch):
+    # 业务暂时读不到时策略会被移出列表又加回（已知的抖动），这条路不写标记，执行端照旧走缺席宽限
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    state.cache.set(
+        Manager.CACHE_KEY_TEMPLATE.format(strategy_id=2), json.dumps({**strategy(2, biz=3), "bk_tenant_id": "system"})
+    )
+    monkeypatch.setattr(module.BusinessManager, "keys", lambda: [2])
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [1]
+    assert marks(state) == {}
+
+
+def test_departure_without_a_tenant_is_not_marked(state):
+    departing(state, tenant=None)
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert marks(state) == {}
+
+
+def test_full_refresh_drops_old_and_unreadable_marks_with_hscan(state, monkeypatch):
+    now = 1000
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1]")
+    put_mark(state, 1, now - DAY)  # 在列表里：去掉
+    put_mark(state, 5, now - 8 * DAY)  # 过了 7 天：去掉
+    put_mark(state, 6, now - 6 * DAY)  # 7 天内、不在列表：保留
+    state.cache.hset(DEPARTED_KEY, "7", "not json")  # 解不开：去掉
+    # 执行端整读这张表时超过上限就判为读不了，所以这里逐段扫，不整读
+    monkeypatch.setattr(state.cache, "hgetall", Mock(side_effect=AssertionError("whole-hash read")))
+    monkeypatch.setattr(state.cache, "hkeys", Mock(side_effect=AssertionError("whole-hash read")))
+    Manager.refresh_strategy_ids([state.current])
+    assert set(state.cache.hscan(DEPARTED_KEY, count=100)[1]) == {"6"}
+
+
+def test_full_refresh_writes_no_mark(state):
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    state.cache.set(
+        Manager.CACHE_KEY_TEMPLATE.format(strategy_id=2), json.dumps({**strategy(2), "bk_tenant_id": "system"})
+    )
+    state.model_filter.return_value.values_list.return_value = []
+    Manager.refresh_strategy_ids([state.current])
+    assert Manager.get_strategy_ids() == [1]
+    assert not state.cache.exists(DEPARTED_KEY)
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("01", {"bk_tenant_id": "system", "departed_at": 1, "record_revision": 1, "state": "disabled", "version": 1}),
+        ("1", {"bk_tenant_id": "system", "departed_at": 1, "record_revision": 1, "state": "disabled"}),
+        ("1", {"bk_tenant_id": "", "departed_at": 1, "record_revision": 1, "state": "disabled", "version": 1}),
+        ("1", {"bk_tenant_id": "system", "departed_at": 1.0, "record_revision": 1, "state": "disabled", "version": 1}),
+        ("1", {"bk_tenant_id": "system", "departed_at": 1, "record_revision": True, "state": "disabled", "version": 1}),
+        ("1", {"bk_tenant_id": "system", "departed_at": 1, "record_revision": 1, "state": "paused", "version": 1}),
+    ],
+)
+def test_alarmd_reading_skips_marks_off_the_contract(field, value):
+    # 对照：这条读法确实会跳过不合合同的值，上面用例里「能解开」才有意义
+    assert alarmd_decodes(field, json.dumps(value)) is None

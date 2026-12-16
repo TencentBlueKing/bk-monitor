@@ -11,6 +11,7 @@ specific language governing permissions and limitations under the License.
 import copy
 import json
 import logging
+import math
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable
@@ -88,6 +89,13 @@ class StrategyCacheManager(CacheManager):
     STRATEGY_GROUP_CACHE_KEY = CacheManager.CACHE_KEY_PREFIX + ".strategy_group"
     # 最近增量更新时间
     LAST_UPDATED_CACHE_KEY = CacheManager.CACHE_KEY_PREFIX + ".last_updated"
+    # 因停用、删除离开策略ID列表的策略留下的标记（hash，field 为策略号，值见 encode_departed_mark）。
+    # 读策略ID列表的执行端据此区分「策略停用或删除」和「刷新时暂时缺席」，前者不必等缺席宽限。
+    # 策略ID列表与这张表不会同时含有同一个策略号：离开列表时写标记，回到列表时删标记，两者在同一事务里。
+    DEPARTED_CACHE_KEY = CacheManager.CACHE_KEY_PREFIX + ".departed_strategies"
+    # 标记保留期：只防这张表一直增长（执行端整读它时有上限）。过期后执行端照旧按缺席宽限处理
+    DEPARTED_RETENTION_SECONDS = 7 * CONST_ONE_DAY
+    DEPARTED_SCHEMA_VERSION = 1
     # 事件型时序检测周期(默认60s)
     fake_event_agg_interval = 60
     # 实例维度
@@ -670,7 +678,105 @@ class StrategyCacheManager(CacheManager):
         return json.loads(data)
 
     @classmethod
-    def refresh_strategy_ids(cls, strategies: list[dict], to_be_deleted_strategy_ids=None):
+    def encode_departed_mark(cls, state: str, record_revision: int, departed_at: int, bk_tenant_id: str) -> str:
+        """
+        离场标记的值：state 为 disabled 或 deleted；record_revision 是离开时那笔策略变更的修订号，
+        之后再停用或删除会更大；departed_at 是整理这一轮写入时的时刻，向上取整到秒（执行端拿它和最后一次
+        在列表里读到该策略的时刻比，不能因为截断而早于那次读取）。
+        """
+        return json.dumps(
+            {
+                "bk_tenant_id": bk_tenant_id,
+                "departed_at": departed_at,
+                "record_revision": record_revision,
+                "state": state,
+                "version": cls.DEPARTED_SCHEMA_VERSION,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+    @classmethod
+    def get_departed_marks(cls) -> dict[str, str]:
+        """逐段扫出全部离场标记（field -> 值）。不整读：表的大小只靠保留期约束。"""
+        return dict(cls.cache.hscan_iter(cls.DEPARTED_CACHE_KEY, count=1000))
+
+    @classmethod
+    def is_departed_mark_expired(cls, value: str, now: int) -> bool:
+        """过了保留期的标记，以及解不开、缺 departed_at 的标记，都在全量刷新时清掉。"""
+        try:
+            departed_at = json.loads(value)["departed_at"]
+        except (TypeError, ValueError, KeyError):
+            return True
+        if not isinstance(departed_at, int) or isinstance(departed_at, bool):
+            return True
+        return departed_at <= now - cls.DEPARTED_RETENTION_SECONDS
+
+    @classmethod
+    def get_departures(cls, histories, strategy_ids: set[int]) -> dict[int, tuple[str, int, str]]:
+        """
+        本轮因停用、删除离开策略ID列表的策略：策略号 -> (state, record_revision, bk_tenant_id)。
+
+        只看这些策略在本轮历史里的最后一笔：删除记 deleted，其余记 disabled。最后一笔是启用的
+        （数据库已确认不再启用，但历史里没有对应的停用）、修订号或租户读不到的不写，执行端照旧按缺席宽限处理。
+
+        record_revision 取那笔历史记录的自增 id：之后每次停用或删除都会新写一笔更大的历史，
+        不依赖保存时 update_time 是否更新，同一秒内的两次变更也不相同。
+        租户取缓存里的策略详情（与执行端读到的策略同一来源），没有再看历史内容，都没有就不猜。
+        """
+        latest = {}
+        for history in histories:
+            if history.strategy_id not in strategy_ids:
+                continue
+            current = latest.get(history.strategy_id)
+            order = (history.create_time, getattr(history, "id", None) or 0)
+            if current is None or order > (current.create_time, getattr(current, "id", None) or 0):
+                latest[history.strategy_id] = history
+
+        departures = {}
+        skipped = defaultdict(int)
+        details = {}
+        ordered_ids = sorted(latest)
+        for chunk in chunks(ordered_ids, 1000):
+            keys = [cls.CACHE_KEY_TEMPLATE.format(strategy_id=strategy_id) for strategy_id in chunk]
+            for strategy_id, raw_detail in zip(chunk, cls.cache.mget(keys)):
+                try:
+                    details[strategy_id] = json.loads(raw_detail or "null") or {}
+                except (TypeError, ValueError):
+                    details[strategy_id] = {}
+
+        for strategy_id in ordered_ids:
+            history = latest[strategy_id]
+            content = history.content if isinstance(history.content, dict) else {}
+            if history.operate == "delete":
+                state = "deleted"
+            elif content.get("is_enabled") is False:
+                state = "disabled"
+            else:
+                skipped["LAST_CHANGE_NOT_A_DEPARTURE"] += 1
+                continue
+
+            revision = getattr(history, "id", None)
+            if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
+                skipped["REVISION_UNKNOWN"] += 1
+                continue
+
+            detail = details.get(strategy_id) or {}
+            bk_tenant_id = detail.get("bk_tenant_id") if isinstance(detail, dict) else None
+            if not isinstance(bk_tenant_id, str) or not bk_tenant_id:
+                bk_tenant_id = content.get("bk_tenant_id")
+            if not isinstance(bk_tenant_id, str) or not bk_tenant_id:
+                skipped["TENANT_UNKNOWN"] += 1
+                continue
+
+            departures[strategy_id] = (state, revision, bk_tenant_id)
+
+        for reason, affected in skipped.items():
+            logger.warning("[smart_strategy_cache]: departed mark skipped, reason=%s, affected=%s", reason, affected)
+        return departures
+
+    @classmethod
+    def refresh_strategy_ids(cls, strategies: list[dict], to_be_deleted_strategy_ids=None, departures=None):
         """
         刷新策略ID列表缓存
 
@@ -678,8 +784,12 @@ class StrategyCacheManager(CacheManager):
         来更新缓存以反映最新的策略状态。如果指定了要删除的策略ID列表，则会相应地从当前缓存中
         移除这些ID，并根据新的策略列表更新缓存。
 
+        策略ID列表与离场标记在同一事务里写：departures 中离开列表的策略写标记，列表里的策略删标记；
+        全量刷新（不指定删除列表）还清掉过了保留期或解不开的标记。
+
         :param strategies: 当前所有的策略信息列表，每条策略包含唯一的ID。
         :param to_be_deleted_strategy_ids: 可选参数，指定需要从缓存中删除的策略ID列表。
+        :param departures: 可选参数，本轮因停用、删除离开的策略，见 get_departures。
         """
         # 从传入的策略列表中提取所有策略的ID，形成一个新集合。
         updated_strategy_ids: set = {strategy["id"] for strategy in strategies}
@@ -722,8 +832,38 @@ class StrategyCacheManager(CacheManager):
         # 原列表(old_strategy_ids) - 删除(invalid_strategy_ids) + 更新(updated_strategy_ids) -> 去重
         updated_strategy_ids |= old_strategy_ids - set(invalid_strategy_ids)
 
-        # 更新缓存中的策略ID列表。
-        cls.cache.set(cls.IDS_CACHE_KEY, json.dumps(list(updated_strategy_ids)), cls.CACHE_TIMEOUT)
+        # 离场标记：只对有变化的策略号写或删；读不到就整轮不写，保留上一版列表和标记
+        departed_marks = cls.get_departed_marks()
+        now = math.ceil(time.time())
+        published = {str(strategy_id) for strategy_id in updated_strategy_ids}
+        dropped_marks = [field for field in departed_marks if field in published]
+        if to_be_deleted_strategy_ids is None:
+            dropped_marks += [
+                field
+                for field, value in departed_marks.items()
+                if field not in published and cls.is_departed_mark_expired(value, now)
+            ]
+        new_marks = {
+            str(strategy_id): cls.encode_departed_mark(state, revision, now, bk_tenant_id)
+            for strategy_id, (state, revision, bk_tenant_id) in (departures or {}).items()
+            if strategy_id not in updated_strategy_ids
+        }
+
+        # 更新缓存中的策略ID列表，与离场标记同一事务：先写标记再移出列表，回到列表的同时删掉标记。
+        pipeline = cls.cache.pipeline()
+        if dropped_marks:
+            pipeline.hdel(cls.DEPARTED_CACHE_KEY, *dropped_marks)
+        if new_marks:
+            pipeline.hset(cls.DEPARTED_CACHE_KEY, mapping=new_marks)
+        pipeline.expire(cls.DEPARTED_CACHE_KEY, cls.CACHE_TIMEOUT)
+        pipeline.set(cls.IDS_CACHE_KEY, json.dumps(list(updated_strategy_ids)), cls.CACHE_TIMEOUT)
+        pipeline.execute()
+        if dropped_marks or new_marks:
+            logger.info(
+                "[smart_strategy_cache]: departed marks written=%s, dropped=%s",
+                sorted(new_marks, key=int),
+                len(dropped_marks),
+            )
 
         # 遍历旧的策略ID列表，检查是否有不在新策略列表中的ID。
         for strategy_id in old_strategy_ids:
@@ -1325,6 +1465,13 @@ class StrategyCacheManager(CacheManager):
             record for record in to_be_deleted_strategy_ids if record[0] not in refreshed_strategy_ids
         }
         deleted_strategy_ids -= refreshed_strategy_ids
+        # 详情删除之前取离场信息（租户从详情里读）；只给数据库已确认停用或删除的策略。
+        # 取不到时本轮不写标记，执行端照旧按缺席宽限处理，不影响列表刷新
+        try:
+            departures = cls.get_departures(histories, {strategy_id for strategy_id, _ in to_be_deleted_strategy_ids})
+        except Exception:
+            logger.exception("[smart_strategy_cache]: departed marks skipped, reason=DEPARTURES_READ_FAILED")
+            departures = {}
         processed_strategy_ids = refreshed_strategy_ids | deleted_strategy_ids
         old_group_keys = [
             query_md5
@@ -1334,7 +1481,9 @@ class StrategyCacheManager(CacheManager):
 
         # 定义更新策略的函数列表
         def refresh_strategy_ids(_strategies):
-            return cls.refresh_strategy_ids(_strategies, [ids[0] for ids in to_be_deleted_strategy_ids])
+            return cls.refresh_strategy_ids(
+                _strategies, [ids[0] for ids in to_be_deleted_strategy_ids], departures=departures
+            )
 
         def refresh_bk_biz_ids(_strategies):
             return cls.refresh_bk_biz_ids(_strategies, partial=target_biz_set)
