@@ -20,7 +20,7 @@ from apm.core.sdk_config import SDKRemoteConfig
 from apm.models import ApmApplication, NormalTypeValueConfig
 
 
-RULE = {"monitor_name": "test", "metric_name": "duration", "buckets": [0.5, 1]}
+RULE = {"scope_name": "test", "metric_name": "duration", "buckets": [0.5, 1]}
 APP = {"bk_biz_id": 1, "app_name": "test_rpc"}
 CONFIG = {**APP, "config_level": "app_level", "config_key": APP["app_name"], "type": ConfigTypes.SDK_REMOTE_CONFIG}
 SERVICE = {**CONFIG, "config_level": "service_level", "config_key": "order.server"}
@@ -33,10 +33,13 @@ def sdk_config(*rules):
 @pytest.mark.parametrize(
     "rules",
     [
-        [{"metric_name": "unknown", "buckets": [1]}],
+        [{"metric_name": "rpc_server_handled_seconds", "buckets": [1]}],
+        [{"monitor_name": "test", "metric_name": "duration", "buckets": [1]}],
+        [{"scope_name": "test", "buckets": [1]}],
+        [dict(RULE, scope_name=" ")],
         [dict(RULE, metric_name="duration_bucket ")],
-        [RULE, dict(RULE, monitor_name=" test ")],
-        [dict(RULE, monitor_name=str(i)) for i in range(51)],
+        [RULE, dict(RULE, scope_name=" test ")],
+        [dict(RULE, scope_name=str(i)) for i in range(51)],
         [dict(RULE, extra=True)],
     ],
 )
@@ -79,12 +82,16 @@ class TestSDKAdmin:
         def snapshot():
             return ApplicationConfig(self.app, ApmConfigCache() if cached else None).application_config
 
-        service = self.save(SERVICE, sdk_config(dict(RULE, monitor_name=" test ")))
+        service = self.save(SERVICE, sdk_config(dict(RULE, scope_name=" test ")))
         context = snapshot()
         assert "sdk_remote_config" not in context
         assert context["service_configs"] == [{"unique_key": "order.server", "sdk_remote_config": sdk_config(RULE)}]
 
-        default = sdk_config({"metric_name": "rpc_server_handled_seconds", "buckets": [1, 2, 5]}, RULE)
+        default = sdk_config(
+            {"scope_name": "default", "metric_name": "rpc_server_handled_seconds", "buckets": [1, 2, 5]},
+            RULE,
+            dict(RULE, scope_name="other"),
+        )
         app = self.save(CONFIG, default)
         service = self.save(SERVICE, sdk_config(), service)
         context = snapshot()

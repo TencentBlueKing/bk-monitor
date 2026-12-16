@@ -23,17 +23,12 @@ class _SDKModel(BaseModel):
 
 
 class HistogramRule(_SDKModel):
-    monitor_name: Name | None = None
+    scope_name: Name
     metric_name: Name
     buckets: list[Boundary] = Field(min_length=1, max_length=50)
 
     @model_validator(mode="after")
     def validate_rule(self) -> Self:
-        if self.monitor_name is None and self.metric_name not in (
-            "rpc_client_handled_seconds",
-            "rpc_server_handled_seconds",
-        ):
-            raise ValueError(_("自定义指标必须指定 monitor_name"))
         if self.metric_name.endswith("_bucket"):
             raise ValueError(_("请填写不含 _bucket 后缀的基础指标名"))
         if any(left >= right for left, right in zip(self.buckets, self.buckets[1:])):
@@ -47,8 +42,8 @@ class RPCConfig(_SDKModel):
     @field_validator("histogram_buckets")
     @classmethod
     def check_unique_metrics(cls, rules: list[HistogramRule]) -> list[HistogramRule]:
-        if len({(rule.monitor_name, rule.metric_name) for rule in rules}) != len(rules):
-            raise ValueError(_("monitor_name 和 metric_name 组合不能重复"))
+        if len({(rule.scope_name, rule.metric_name) for rule in rules}) != len(rules):
+            raise ValueError(_("scope_name 和 metric_name 组合不能重复"))
         return rules
 
 
