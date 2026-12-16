@@ -55,6 +55,24 @@ def limit_size(records, group):
     return [r for r in records if r.time not in rejected], rejected
 
 
+def contiguous_checkpoint(results, timestamp, count):
+    receipts = defaultdict(list)
+    for result in results:
+        receipts[result["sub_task_id"]].append(result)
+    stamp = 0
+    for index in range(1, count + 1):
+        matches = receipts[f"{timestamp}.{index}"]
+        if len(matches) != 1 or not matches[0]["result"]:
+            break
+        progress = matches[0]["process_counts"].get("acd_checkpoint")
+        if not progress or (not progress["time"] and not progress.get("oversized")):
+            break
+        stamp = max(stamp, progress["time"])
+        if not progress["complete"]:
+            break
+    return stamp
+
+
 def enqueue(client, queue, records, ttl):
     by_time = defaultdict(list)
     for record in records:

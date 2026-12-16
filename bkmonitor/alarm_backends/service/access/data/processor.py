@@ -76,6 +76,7 @@ def _alarmd_v2_shadow_enabled() -> bool:
 
 class BaseAccessDataProcess(base.BaseAccessProcess):
     acd_batches = False
+    acd_split = False
 
     def __init__(self, *args, sub_task_id: str = None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -477,6 +478,7 @@ class AccessDataProcess(BaseAccessDataProcess):
                     redis_node=redis_node,
                 ).inc(point_total)
             if settings.ACCESS_DATA_BATCH_PROCESS_THRESHOLD > 0:
+                self.acd_split = acd_batch.enabled(self.items)
                 points = self.send_batch_data(points, settings.ACCESS_DATA_BATCH_PROCESS_SIZE)
 
         # 过滤重复数据并实例化
@@ -1305,6 +1307,15 @@ class AccessDataProcess(BaseAccessDataProcess):
                 "last_checkpoint": 0,
             }
 
+            if self.acd_batches:
+                # Duplicate-only timestamps were already delivered. A limited batch still has an unsent suffix.
+                self.process_counts["acd_checkpoint"] = {
+                    "time": last_time_point
+                    or (max((r.time for r in self.record_list), default=0) if rejected else self.max_queried_data_time),
+                    "complete": not last_time_point,
+                    "oversized": bool(rejected),
+                }
+
     def process(self):
         start_time = time.time()
 
@@ -1490,6 +1501,14 @@ class AccessDataProcess(BaseAccessDataProcess):
                     f"strategy({item.strategy.strategy_id}), item({item.id}), "
                     f"push dimension records({push_noise_count})."
                 )
+
+        if self.acd_split:
+            # The first batch now contains the oldest timestamps only. Never cross a missing receipt.
+            stamp = acd_batch.contiguous_checkpoint(batch_results, self.batch_timestamp, self.batch_count)
+            if stamp:
+                checkpoint = Checkpoint(self.strategy_group_key)
+                checkpoint.set(max(checkpoint.get(), stamp))
+            return
 
         # 总推送数量
         if total_push_count:

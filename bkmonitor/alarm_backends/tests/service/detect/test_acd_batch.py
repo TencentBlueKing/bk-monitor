@@ -397,3 +397,63 @@ def test_replayed_anomaly_only_signals_once(item, queue):
         assert signal.call_count == 2
         assert client.llen(channel) == 2
         assert client.ttl(f"{channel}.acd.600") > 0
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("success", 180),
+        ("missing", 60),
+        ("empty", 60),
+        ("oversized", 180),
+        ("failed", 60),
+        ("limited", 120),
+        ("duplicate", 60),
+        ("legacy", 60),
+        ("first_failed", 0),
+    ],
+)
+def test_split_progress_uses_only_contiguous_successes(item, case, expected):
+    proc = producer(item, [])
+    proc.acd_split = True
+    proc.batch_timestamp, proc.batch_count = 42, 3
+    results = [
+        {
+            "sub_task_id": f"42.{i}",
+            "result": True,
+            "process_counts": {"acd_checkpoint": {"time": 60 * i, "complete": True}},
+            "error": "",
+        }
+        for i in (1, 2, 3)
+    ]
+    if case in ("empty", "oversized"):
+        results[1]["process_counts"]["acd_checkpoint"].update(time=0, oversized=case == "oversized")
+    elif case == "missing":
+        results.pop(1)
+    elif case == "failed":
+        results[1]["result"] = False
+    elif case == "first_failed":
+        results[0]["result"] = False
+    elif case == "limited":
+        results[1]["process_counts"]["acd_checkpoint"]["complete"] = False
+    elif case == "duplicate":
+        results.append(results[1])
+    elif case == "legacy":
+        results[1]["process_counts"].clear()
+    with patch.object(access, "Checkpoint") as checkpoint:
+        checkpoint.return_value.get.return_value = 30
+        proc.batch_log(results[::-1])
+        if expected:
+            checkpoint.return_value.set.assert_called_once_with(expected)
+        else:
+            checkpoint.return_value.set.assert_not_called()
+
+
+def test_duplicate_only_subtask_reports_previously_delivered_time(item, queue):
+    proc = producer(item, [])
+    proc.sub_task_id = "42.2"
+    proc.max_queried_data_time = 120
+    proc.dup_obj = Mock()
+    with patch.object(proc, "_can_merge_access_detect", return_value=False):
+        proc.push()
+    assert proc.process_counts["acd_checkpoint"] == {"time": 120, "complete": True, "oversized": False}
