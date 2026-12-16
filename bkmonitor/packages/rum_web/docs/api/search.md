@@ -312,6 +312,7 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
 | NETWORK_GEO    | 网络 & 地域          |
 | USER           | 用户               |
 | RESOURCE       | 资源加载             |
+| WEBSOCKET      | WebSocket          |
 | VIEW           | 视图               |
 | ACTION         | 用户交互             |
 | WEB_VITALS     | 网页指标（Web Vitals） |
@@ -342,6 +343,15 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
       "virtual.browser",
       "attributes.user.id",
       "end_time"
+    ],
+    "websocket": [
+      "span_name",
+      "attributes.websocket.phase",
+      "attributes.websocket.connection.id",
+      "attributes.view.url_template",
+      "virtual.browser",
+      "attributes.user.id",
+      "start_time"
     ]
   },
   "span_type_resident_fields": {
@@ -354,6 +364,16 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
       "attributes.http.request.method",
       "attributes.http.response.status_code",
       "elapsed_time"
+    ],
+    "websocket": [
+      "span_name",
+      "attributes.websocket.phase",
+      "attributes.websocket.connection.id",
+      "attributes.url.full",
+      "attributes.view.url_template",
+      "resource.user_agent.name",
+      "resource.service.version",
+      "attributes.user.id"
     ]
   },
   "fields": [
@@ -520,7 +540,8 @@ View 默认列（响应节选）：
             {"field_name": "attributes.long_task.entry_type", "show_if": {"attributes.span_type": ["long_task"]}},
             {"field_name": "attributes.action.type", "show_if": {"attributes.span_type": ["action"]}},
             {"field_name": "attributes.action.frustration.type", "show_if": {"attributes.span_type": ["action"]}},
-            {"field_name": "events.attributes.exception.type", "show_if": {"attributes.span_type": ["error"]}}
+            {"field_name": "events.attributes.exception.type", "show_if": {"attributes.span_type": ["error"]}},
+            {"field_name": "attributes.span_type", "show_if": {"attributes.span_type": ["websocket"]}}
           ]
         },
         {
@@ -528,7 +549,8 @@ View 默认列（响应节选）：
             {"field_name": "attributes.action.target.selector", "show_if": {"attributes.span_type": ["action"]}},
             {"field_name": "status.message", "show_if": {"attributes.span_type": ["error"]}},
             {"field_name": "attributes.view.url", "type": "link", "show_if": {"attributes.span_type": ["view"]}},
-            {"field_name": "attributes.url.full", "type": "link", "show_if": {"attributes.span_type": ["resource"]}}
+            {"field_name": "attributes.url.full", "type": "link", "show_if": {"attributes.span_type": ["resource"]}},
+            {"field_name": "attributes.url.full", "show_if": {"attributes.span_type": ["websocket"]}}
           ]
         }
       ]
@@ -548,6 +570,13 @@ View 默认列（响应节选）：
 | Vital     | 无标签                                                                                                                                                                                                            | <pre>第一行：INP</pre>                                                                                                                                                                                                                       |
 | Long task | `attributes.long_task.entry_type` → 长动画帧                                                                                                                                                                       | <pre>第一行：long-animation-frame [长动画帧]</pre>                                                                                                                                                                                               |
 | Action    | `attributes.action.type` → `click`<br />`attributes.action.frustration.type` → 无响应点击<br />`attributes.action.target.selector` → `button.submit`                                                                | <pre>第一行：提交 [click] [无响应点击]<br />--------------------------<br />第二行：button.submit</pre>                                                                                                                                                 |
+| WebSocket | `attributes.span_type`、`attributes.url.full` | 第一行展示 Span 名称和 WebSocket 标签，第二行以纯文本展示连接地址。 |
+
+**WebSocket 连接阶段**
+
+每行对应一次连接事件，`start_time` 表示事件发生时间。同一连接的多条事件可按[连接 ID 检索](#35-websocket)，连接 ID 不作为字段分析维度。
+
+连接阶段列的第一行使用 `attributes.websocket.phase` 的枚举别名。第二行在 `error` 时展示 `attributes.websocket.error.phase`，在 `close` 时展示 `attributes.websocket.close.code`。其他阶段或对应字段未上报时省略第二行。
 
 **3）页面（Span / View）**
 

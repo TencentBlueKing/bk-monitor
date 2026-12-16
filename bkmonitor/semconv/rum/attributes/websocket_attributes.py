@@ -11,7 +11,7 @@ specific language governing permissions and limitations under the License.
 from django.utils.translation import gettext_lazy as _
 
 from constants.otel_query import FieldTypeEnum
-from semconv.rum import hover
+from semconv.rum import composite, hover
 from semconv.rum.constants import WebSocketErrorPhase, WebSocketPhase
 from semconv.rum.field import FieldSpec
 
@@ -19,6 +19,7 @@ WEBSOCKET_PHASE = FieldSpec(
     field_name="websocket.phase",
     field_alias=_("连接阶段"),
     option_values=WebSocketPhase,
+    extra_config={"composite": composite.WEBSOCKET_PHASE},
 )
 WEBSOCKET_CONNECTION_ID = FieldSpec(field_name="websocket.connection.id", field_alias=_("连接 ID"))
 WEBSOCKET_ERROR_PHASE = FieldSpec(

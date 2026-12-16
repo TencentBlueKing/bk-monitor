@@ -50,6 +50,7 @@ _HTTP_REQUEST = {**_RESOURCE, "attributes.resource.type": ["xhr", "fetch"]}
 _HTTP_RESPONSE = {**_RESOURCE, "attributes.resource.type": ["xhr", "fetch", "iframe"]}
 _ACTION = {"attributes.span_type": ["action"]}
 _ERROR = {"attributes.span_type": ["error"]}
+_WEBSOCKET = {"attributes.span_type": ["websocket"]}
 
 
 SPAN_NAME: CompositeFieldConfig = {
@@ -69,6 +70,7 @@ SPAN_NAME: CompositeFieldConfig = {
                 {"field_name": "attributes.action.type", "show_if": _ACTION},
                 {"field_name": "attributes.action.frustration.type", "show_if": _ACTION},
                 {"field_name": "events.attributes.exception.type", "show_if": _ERROR},
+                {"field_name": "attributes.span_type", "show_if": _WEBSOCKET},
             ],
         },
         {
@@ -81,6 +83,21 @@ SPAN_NAME: CompositeFieldConfig = {
                     "show_if": _VIEW,
                 },
                 {"field_name": "attributes.url.full", "type": "link", "show_if": _RESOURCE},
+                {"field_name": "attributes.url.full", "show_if": _WEBSOCKET},
+            ],
+        },
+    ],
+}
+WEBSOCKET_PHASE: CompositeFieldConfig = {
+    "sections": [
+        {"items": [{"field_name": "attributes.websocket.phase"}]},
+        {
+            "items": [
+                {
+                    "field_name": "attributes.websocket.error.phase",
+                    "show_if": {"attributes.websocket.phase": ["error"]},
+                },
+                {"field_name": "attributes.websocket.close.code", "show_if": {"attributes.websocket.phase": ["close"]}},
             ],
         },
     ],

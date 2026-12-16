@@ -121,8 +121,9 @@ class RumSpanType(CachedEnum):
             ],
             self.WEBSOCKET: [
                 "span_name",
+                "attributes.websocket.phase",
+                "attributes.websocket.connection.id",
                 "attributes.url.full",
-                "attributes.server.address",
                 "attributes.view.url_template",
                 "resource.user_agent.name",
                 "resource.service.version",
@@ -202,10 +203,12 @@ class RumSpanType(CachedEnum):
             ],
             self.WEBSOCKET: [
                 "span_name",
+                "attributes.websocket.phase",
+                "attributes.websocket.connection.id",
                 "attributes.view.url_template",
                 "virtual.browser",
                 "attributes.user.id",
-                "end_time",
+                "start_time",
             ],
             self.CUSTOM: [
                 "span_name",
