@@ -19,15 +19,17 @@ We undertake not to change the open source license (MIT license) applicable to t
 the project delivered to anyone in the future.
 """
 
+import logging
 from collections import defaultdict
 from copy import deepcopy
+from datetime import timedelta
 
 import arrow
 from django.conf import settings
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from apps.api import UnifyQueryApi
+from apps.api import TransferApi, UnifyQueryApi
 from apps.log_clustering.constants import (
     QUIX_SIGNATURE_FIELD,
     SIGNATURE_FIELD,
@@ -35,7 +37,8 @@ from apps.log_clustering.constants import (
     ClusteringOperationTypeEnum,
 )
 from apps.log_clustering.handlers.pattern import PatternHandler
-from apps.log_clustering.handlers.quix.adapter import FILTER_OP_TO_METHOD
+from apps.log_clustering.handlers.quix.adapter import FILTER_OP_TO_METHOD, clustering_table_id
+from apps.log_clustering.handlers.quix.config import pattern_full_lookup_enabled
 from apps.log_clustering.models import LogClusteringOperation, LogClusteringRuntime
 from apps.log_clustering.utils.pattern import to_placeholder_pattern
 from apps.log_search.handlers.index_set import BaseIndexSetHandler
@@ -46,6 +49,10 @@ from apps.log_unifyquery.handler.base import UnifyQueryHandler
 from apps.log_unifyquery.handler.pattern import UnifyQueryPatternHandler
 from apps.utils.local import get_local_param, get_request_tenant_id
 from apps.utils.time_handler import generate_time_range
+
+
+logger = logging.getLogger(__name__)
+PATTERN_LOOKUP_GRACE = timedelta(hours=1)
 
 
 def get_query_runtime(index_set_id):
@@ -231,26 +238,45 @@ class QuixPatternHandler(PatternHandler):
                 raise result
         return results
 
-    def _signature_patterns(self, signatures):
-        if not signatures:
-            return []
-        label = f"{BaseIndexSetHandler.get_data_label(self._index_set_id)}_pattern"
-        # 从页面开始时间多看一天；历史日志命中的签名也能读到页面结束后刷新的模板。
+    def _pattern_lookup_start(self):
+        if pattern_full_lookup_enabled(self._index_set_id):
+            table_id = clustering_table_id(self.runtime, "pattern")
+            try:
+                storage = TransferApi.get_result_table_storage(
+                    {"result_table_list": table_id, "storage_type": "elasticsearch"},
+                    timeout=3,
+                    bk_tenant_id=self.runtime.bk_tenant_id,
+                )[table_id]["storage_config"]
+                days = int(storage["retention"])
+                if days > 0 and storage.get("warm_phase_days") == 0:
+                    return arrow.get(timezone.now()).shift(days=-days)
+            except Exception:
+                logger.warning(
+                    "读取聚类模板保留期失败，沿用页面窗口 index_set_id=%s", self._index_set_id, exc_info=True
+                )
+
         page_start, _ = generate_time_range(
             "customized",
             self._query["start_time"],
             self._query["end_time"],
             get_local_param("time_zone", settings.TIME_ZONE),
         )
-        lookup_start = page_start.shift(days=-1)
+        return page_start.shift(days=-1)
+
+    def _signature_patterns(self, signatures):
+        if not signatures:
+            return []
+        label = f"{BaseIndexSetHandler.get_data_label(self._index_set_id)}_pattern"
+        lookup_start = self._pattern_lookup_start()
         cutoff = self._reaccess_cutoff()
         if cutoff is not None and lookup_start < arrow.get(cutoff):
             lookup_start = arrow.get(cutoff)
         start = str(int(lookup_start.timestamp() * 1000))
-        end = str(int(timezone.now().timestamp() * 1000))
-        records = []
+        records = {}
         for batch in self._chunk_values(signatures, 500):
             while batch:
+                # 模板覆盖写会移动文档时间。每批刷新上界，覆盖查询期间更新的模板。
+                end = str(int((timezone.now() + PATTERN_LOOKUP_GRACE).timestamp() * 1000))
                 fields = [
                     {"field_name": "index_set_id", "op": "eq", "value": [str(self._index_set_id)]},
                     {"field_name": "signature", "op": "eq", "value": batch},
@@ -261,6 +287,7 @@ class QuixPatternHandler(PatternHandler):
                         "start_time": start,
                         "end_time": end,
                         "limit": len(batch),
+                        "order_by": ["-dtEventTimeStamp"],
                         "metric_merge": "a",
                         "query_list": [
                             {
@@ -269,7 +296,8 @@ class QuixPatternHandler(PatternHandler):
                                 "field_name": "signature",
                                 "reference_name": "a",
                                 "conditions": {"field_list": fields, "condition_list": ["and"]},
-                                "keep_columns": ["signature", "pattern"],
+                                "keep_columns": ["signature", "pattern", "dtEventTimeStamp"],
+                                "collapse": {"field": "signature"},
                             }
                         ],
                     },
@@ -277,12 +305,16 @@ class QuixPatternHandler(PatternHandler):
                 )
                 hits = result["list"]
                 for hit in hits:
-                    hit["pattern"] = to_placeholder_pattern(hit.get("pattern"))
-                records.extend(hits)
+                    # 跨集群可能分别折叠后返回同一签名，保留时间最新的一条。
+                    key = hit["signature"]
+                    if key not in records or int(hit.get("dtEventTimeStamp") or 0) > int(
+                        records[key].get("dtEventTimeStamp") or 0
+                    ):
+                        records[key] = {**hit, "pattern": to_placeholder_pattern(hit.get("pattern"))}
                 found = {row["signature"] for row in hits}
                 missing = [signature for signature in batch if signature not in found]
                 # 跨历史集群的重复签名可能占满总条数，只补查被截断的签名。
                 if len(hits) < len(batch) or len(missing) == len(batch):
                     break
                 batch = missing
-        return records
+        return list(records.values())

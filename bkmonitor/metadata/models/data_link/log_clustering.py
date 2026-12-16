@@ -143,6 +143,18 @@ def _resolve_es_binding_name(tenant, namespace, name, table_id, target):
     return name
 
 
+def pattern_hot_routing(cluster) -> dict:
+    """按目标集群声明的属性固定热节点，普通集群不引入额外约束。"""
+    options = json.loads(cluster.custom_option or "{}")
+    policy = (options or {}).get("hot_warm_config") or {}
+    if not policy.get("is_enabled"):
+        return {}
+    name, value = policy.get("hot_attr_name"), policy.get("hot_attr_value")
+    if not name or not value:
+        raise ValueError("冷热集群缺少热节点属性")
+    return {f"index.routing.allocation.include.{name}": value}
+
+
 def _prepare_store(sink, suffix, fields, target, *, es_config=None):
     """按调用方声明的 table_id 与 ES 集群登记聚类结果或 Pattern 表，保留和轮转设置沿用源日志。
 
@@ -291,6 +303,9 @@ def _prepare_store(sink, suffix, fields, target, *, es_config=None):
             warm_phase_settings=source.warm_phase_settings,
         )
         if suffix == "pattern":
+            # 模板跨日志时间窗口复用。关闭定时转冷，保留初始热节点约束和源表保留期。
+            storage_options.update(warm_phase_days=0, warm_phase_settings={})
+            storage_options["index_settings"].update(pattern_hot_routing(cluster))
             # Pattern Binding 使用按日写别名，与原表的日期格式独立。
             storage_options["date_format"] = "%Y%m%d"
             # 生命周期任务要求已登记 mapping；index_body 从 Pattern 自身的字段生成 properties。
