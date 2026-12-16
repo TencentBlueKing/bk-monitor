@@ -1,6 +1,7 @@
-"""Low-frequency CHECK_RESULT trimming for high-load Access merge groups."""
+"""Low-frequency CHECK_RESULT trimming for Access groups and selected strategies."""
 
 import logging
+import time
 import zlib
 from collections.abc import Mapping
 
@@ -89,15 +90,52 @@ def _check_result_keys(strategy_id: int, item_id: int, checkpoint_fields) -> lis
     return cache_keys
 
 
-def trim_strategy_group(strategy_group_key: str) -> dict[str, int]:
-    """Trim current items in one group using bounded HSCAN and ZREM only."""
-    stats = {
+def _empty_stats() -> dict[str, int]:
+    return {
         "strategy_count": 0,
         "item_count": 0,
         "scanned_fields": 0,
         "zrem_commands": 0,
         "removed_members": 0,
     }
+
+
+def trim_scheduled_strategy():
+    """Spread opt-in strategies across each half-hour, outside the full cleanup start."""
+    ids = settings.CHECK_RESULT_TRIM_STRATEGY_IDS
+    if not ids:
+        return
+    if not isinstance(ids, list | tuple) or len(ids) > 20 or any(type(i) is not int or i <= 0 for i in ids):
+        raise ValueError("Expected at most 20 positive integer strategy IDs")
+    targets = sorted(set(ids))
+    cycle, slot = divmod(int(time.time()) // 60, 30)
+    for index, strategy_id in enumerate(targets):
+        if slot != 10 + index * 20 // len(targets):
+            continue
+        marker = key.CHECK_RESULT_OPPORTUNITY_TRIM_MARKER_KEY
+        marker_key = marker.get_key(
+            strategy_group_key=f"scheduled-{strategy_id}", cycle_id=cycle, strategy_id=strategy_id
+        )
+        if not marker.client.set(marker_key, 1, ex=OPPORTUNITY_MARKER_TTL_SECONDS, nx=True):
+            return
+        strategy = StrategyCacheManager.get_strategy_by_id(strategy_id)
+        if not strategy or strategy.get("id") != strategy_id or not strategy.get("detects"):
+            return
+        point_remain = detect_result_point_required(strategy)
+        stats = _empty_stats()
+        stats["strategy_count"] = 1
+        for item in strategy["items"]:
+            config = item.get("no_data_config")
+            if not isinstance(config, Mapping) or config.get("is_enabled") is not False:
+                continue
+            _trim_item(strategy_id, item["id"], point_remain, stats, paced=True)
+            stats["item_count"] += 1
+        logger.info("CHECK_RESULT scheduled trim strategy(%s) keep(%s) stats(%s)", strategy_id, point_remain, stats)
+
+
+def trim_strategy_group(strategy_group_key: str) -> dict[str, int]:
+    """Trim current items in one group using bounded HSCAN and ZREM only."""
+    stats = _empty_stats()
     group_detail = StrategyCacheManager.get_strategy_group_detail(strategy_group_key)
     if not isinstance(group_detail, Mapping) or not group_detail:
         return stats
@@ -111,7 +149,6 @@ def trim_strategy_group(strategy_group_key: str) -> dict[str, int]:
             logger.warning("skip invalid strategy group member: %s=%s", raw_strategy_id, raw_item_ids)
 
     strategies = StrategyCacheManager.get_strategy_by_ids(list(target_items))
-    checkpoint_client = key.LAST_CHECKPOINTS_CACHE_KEY.client
     for strategy in strategies:
         strategy_id = strategy.get("id")
         if strategy_id not in target_items:
@@ -129,26 +166,8 @@ def trim_strategy_group(strategy_group_key: str) -> dict[str, int]:
                 continue
 
             stats["item_count"] += 1
-            checkpoint_key = key.LAST_CHECKPOINTS_CACHE_KEY.get_key(strategy_id=strategy_id, item_id=item_id)
-            cursor = 0
             try:
-                while True:
-                    next_cursor, checkpoint_fields = CleanResult.scan_last_checkpoint_page(
-                        checkpoint_client,
-                        checkpoint_key,
-                        cursor=cursor,
-                        count=settings.CHECK_RESULT_CLEAN_HSCAN_COUNT,
-                        max_fields=settings.CHECK_RESULT_CLEAN_HSCAN_MAX_FIELDS,
-                    )
-                    stats["scanned_fields"] += len(checkpoint_fields)
-                    cache_keys = _check_result_keys(strategy_id, item_id, checkpoint_fields)
-                    if cache_keys:
-                        removed = CheckResult.trim_check_result_caches(cache_keys, point_remain)
-                        stats["zrem_commands"] += len(cache_keys)
-                        stats["removed_members"] += sum(int(value or 0) for value in removed)
-                    if next_cursor == 0:
-                        break
-                    cursor = next_cursor
+                _trim_item(strategy_id, item_id, point_remain, stats)
             except Exception:
                 logger.exception(
                     "skip failed CHECK_RESULT opportunity trim for strategy(%s) item(%s)",
@@ -156,3 +175,29 @@ def trim_strategy_group(strategy_group_key: str) -> dict[str, int]:
                     item_id,
                 )
     return stats
+
+
+def _trim_item(strategy_id, item_id, point_remain, stats, *, paced=False):
+    checkpoint_client = key.LAST_CHECKPOINTS_CACHE_KEY.client
+    checkpoint_key = key.LAST_CHECKPOINTS_CACHE_KEY.get_key(strategy_id=strategy_id, item_id=item_id)
+    cursor = 0
+    while True:
+        next_cursor, checkpoint_fields = CleanResult.scan_last_checkpoint_page(
+            checkpoint_client,
+            checkpoint_key,
+            cursor=cursor,
+            count=settings.CHECK_RESULT_CLEAN_HSCAN_COUNT,
+            max_fields=settings.CHECK_RESULT_CLEAN_HSCAN_MAX_FIELDS,
+        )
+        stats["scanned_fields"] += len(checkpoint_fields)
+        cache_keys = _check_result_keys(strategy_id, item_id, checkpoint_fields)
+        if cache_keys:
+            removed = CheckResult.trim_check_result_caches(cache_keys, point_remain)
+            stats["zrem_commands"] += len(cache_keys)
+            stats["removed_members"] += sum(int(value or 0) for value in removed)
+        if next_cursor == 0:
+            break
+        if paced:
+            # 在 cron 进程内限制连续扫描速率，不给检测写入路径增加请求。
+            time.sleep(0.05)
+        cursor = next_cursor
