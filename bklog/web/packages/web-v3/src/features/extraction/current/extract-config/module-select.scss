@@ -13,6 +13,27 @@
     flex: none;
   }
 
+  .target-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--bklog-space-12);
+    inline-size: 100%;
+    min-inline-size: 0;
+  }
+
+  .target-search {
+    flex: 1 1 200px;
+    min-inline-size: 0;
+    max-inline-size: 300px;
+
+    .t-icon {
+      margin-right: 0;
+      font-size: var(--bklog-font-large);
+    }
+  }
+
   &.t-dialog--default > .t-dialog__body {
     display: flex;
     flex-direction: column;
