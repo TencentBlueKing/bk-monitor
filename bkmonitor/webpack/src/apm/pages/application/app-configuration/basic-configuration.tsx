@@ -891,7 +891,7 @@ export default class BasicInfo extends tsc<IProps> {
     // 字符串规则可能与 appInfo 共用数组，原地修改会触发深度监听并重置编辑中的规则。
     const values = new Set<string>(Array.isArray(item.value) ? item.value : []);
     const initialSize = values.size;
-    for (const val of v.split(/[\s,;]+/)) {
+    for (const val of v.split(/[\r\n]+/)) {
       if (val) values.add(val);
     }
     if (values.size > initialSize) {
