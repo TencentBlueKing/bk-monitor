@@ -229,17 +229,17 @@ class BaseAccessDataProcess(base.BaseAccessProcess):
             )
             raise Exception(msg)
 
-        pipeline = client.pipeline(transaction=False)
+        agg_interval = min(query_config["agg_interval"] for query_config in item.query_configs)
+        ttl = max(data_list_key.ttl, agg_interval * 5)
         if self.acd_batches and data_list_key is key.DATA_LIST_KEY:
-            acd_batch.enqueue(pipeline, output_key, record_list)
+            acd_batch.enqueue(client, output_key, record_list, ttl)
         else:
+            pipeline = client.pipeline(transaction=False)
             for offset in range(0, len(record_list), 10000):
                 chunk_records = record_list[offset : offset + 10000]
                 pipeline.lpush(output_key, *[json.dumps(record.data) for record in chunk_records])
-        # 避免监控周期大于默认key过期时间，引起数据丢失
-        agg_interval = min(query_config["agg_interval"] for query_config in item.query_configs)
-        pipeline.expire(output_key, max([data_list_key.ttl, agg_interval * 5]))
-        pipeline.execute()
+            pipeline.expire(output_key, ttl)
+            pipeline.execute()
         metrics.ACCESS_PROCESS_PUSH_DATA_COUNT.labels(strategy_id=metrics.TOTAL_TAG, type="data").inc(len(record_list))
 
         # 非批量任务，记录日志
@@ -853,8 +853,10 @@ class AccessDataProcess(BaseAccessDataProcess):
 
         # A late partition needs its previously seen peers from the same query.
         if duplicate_peers:
-            for stamp in {point.time for point in non_duplicate_records}:
-                records.extend(DataRecord(self.items, row) for row in duplicate_peers[stamp])
+            for row in acd_batch.restored_peers(self.items[0], non_duplicate_records, duplicate_peers):
+                peer = DataRecord(self.items, row)
+                peer.replaces_check_result = True
+                records.append(peer)
 
         # 批量添加非重复记录到去重缓存
         if non_duplicate_records:
@@ -1214,7 +1216,14 @@ class AccessDataProcess(BaseAccessDataProcess):
     def push(self, records: list = None, output_client=None):
         # 限制处理的时间点数量（在处理阶段限制，不影响查询）
         # 这样可以控制推送到下游 detect 模块的数据量
-        limited_records, last_time_point, discarded_times = self._limit_records_by_time_points(self.record_list)
+        candidates, rejected = self.record_list, set()
+        if self.acd_batches:
+            candidates, rejected = acd_batch.limit_size(candidates, self.strategy_group_key)
+        limited_records, last_time_point, discarded_times = self._limit_records_by_time_points(candidates)
+        if rejected:
+            discarded_times = (discarded_times or set()) | rejected
+            if not limited_records:
+                self.max_queried_data_time = 0
 
         # 清理被时间点限制丢弃的数据的去重缓存
         # 确保只有被处理的数据才会被标记为"已见过"

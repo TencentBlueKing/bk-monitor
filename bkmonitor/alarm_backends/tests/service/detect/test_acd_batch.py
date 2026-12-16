@@ -191,12 +191,20 @@ def test_interleaved_peers_and_one_timestamp_per_task(item, queue):
     assert not client.exists(channel)
 
 
-def test_partial_batch_never_trimmed(item, queue):
+@pytest.mark.parametrize("bad", [2, 0, -1, "invalid"])
+def test_damaged_batch_skipped_before_next_header(item, queue, bad):
     client, channel = queue
-    client.lpush(channel, json.dumps({batch.SIZE: 2, **record()}))
-    with pytest.raises(ValueError, match="Incomplete"):
-        consumer(item).pull_data(item)
+    client.lpush(channel, json.dumps({batch.SIZE: bad, **record()}))
+    rows = [accessed(record(timestamp=660))]
+    producer(item, rows)._push(item, rows)
+    detect = consumer(item)
+    detect.pull_data(item)
+    assert detect.inputs[item.id] == []
+    assert detect.is_busy and detect.acd_batch
     assert client.llen(channel) == 1
+    detect = consumer(item)
+    detect.pull_data(item)
+    assert [p.time for p in detect.inputs[item.id]] == [660]
 
 
 def test_legacy_backlog_stops_at_first_boundary(item, queue):
@@ -280,7 +288,11 @@ def test_allowlist_is_default_off_and_limited_to_eight(settings):
 def test_new_partition_restores_only_its_timestamp_peers(item, settings, selected):
     settings.ACD_SINGLE_TIMESTAMP_STRATEGY_IDS = [101] if selected else []
     proc = producer(item, [])
-    rows = [{"_time_": t, "_result_": 1, "partition_id": part} for t, part in [(60, "old"), (120, "old"), (120, "new")]]
+    rows = [
+        {"_time_": t, "_result_": 1, "logical_tag": "a", "cluster": "c", "partition_id": part}
+        for t, part in [(60, "old"), (120, "old"), (120, "new")]
+    ]
+    rows.extend([{**rows[1], "logical_tag": "b"}, {**rows[1], "cluster": "other"}])
     with (
         patch.object(access, "Duplicate") as duplicate,
         patch.object(access, "calculate_record_id", side_effect=lambda row, _: (row["partition_id"], row["_time_"])),
@@ -288,6 +300,8 @@ def test_new_partition_restores_only_its_timestamp_peers(item, settings, selecte
         duplicate.return_value.is_duplicate_by_id.side_effect = lambda rid, t: rid == "old"
         proc.filter_duplicates(rows)
     assert [r.time for r in proc.record_list] == ([120, 120] if selected else [120])
+    if selected:
+        assert proc.record_list[-1].clean().data["replaces_check_result"] is True
 
 
 @pytest.mark.parametrize("partial", [True, False])
@@ -332,3 +346,54 @@ def test_original_queue_remains_readable_when_disabled(item, queue, settings):
     detect.pull_data(item)
     assert [p.time for p in detect.inputs[item.id]] == [60, 120]
     assert not client.exists(channel)
+
+
+def test_split_writes_are_atomic(item, queue):
+    client, channel = queue
+    rows = [accessed(record(partition=str(i))) for i in range(5)]
+    with patch.object(batch, "CHUNK", 2), patch.object(client, "pipeline", wraps=client.pipeline) as pipeline:
+        producer(item, rows)._push(item, rows)
+        pipeline.assert_called_once_with(transaction=True)
+    assert client.llen(channel) == 5
+    detect = consumer(item)
+    detect.pull_data(item)
+    assert [p.dimensions["partition_id"] for p in detect.inputs[item.id]] == list("01234")
+
+
+@pytest.mark.parametrize("times,expected", [([60, 120, 120], [60]), ([120, 120, 180], [180]), ([120, 120], [])])
+def test_size_limit_does_not_stall_successful_timestamps(item, queue, settings, times, expected):
+    settings.SQL_MAX_LIMIT = 1
+    rows = [accessed(record(timestamp=t)) for t in times]
+    for row in rows:
+        row.items = [item]
+    proc = producer(item, rows)
+    proc.dup_obj = Mock(strategy_id=None)
+    proc.max_queried_data_time = max(times)
+    with (
+        patch.object(access, "Checkpoint") as checkpoint,
+        patch.object(proc, "_can_merge_access_detect", return_value=False),
+        patch.object(proc, "_push_noise_data"),
+    ):
+        checkpoint.return_value.get.return_value = 30
+        proc.push()
+        checkpoint.return_value.set.assert_called_once_with(max(expected or [30]))
+    assert queue[0].llen(queue[1]) == len(expected)
+    proc.dup_obj.pending_to_add.pop.assert_called_once()
+
+
+def test_replayed_anomaly_only_signals_once(item, queue):
+    client, _ = queue
+    channel = key.ANOMALY_LIST_KEY.get_key(strategy_id=101, item_id=item.id)
+    client.delete(channel, f"{channel}.acd.600")
+    with (
+        patch.object(key.ANOMALY_LIST_KEY, "_cache", client),
+        patch.object(DetectProcess, "publish_anomaly_signals") as signal,
+    ):
+        for level in ("2", "2", "1"):
+            detect = consumer(item)
+            detect.acd_item_id = item.id
+            detect.outputs[item.id] = [{"data": record(), "anomaly": {level: {"anomaly_id": "id." + level}}}]
+            detect.push_data()
+        assert signal.call_count == 2
+        assert client.llen(channel) == 2
+        assert client.ttl(f"{channel}.acd.600") > 0
