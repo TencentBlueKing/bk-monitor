@@ -62,6 +62,7 @@ def builders():
         "math": math,
         "logging": logging,
         "arrow": arrow,
+        "promql_parser": Mock(),  # Selector budgets are tested against the real parser in test_trend_batching.
         "encode_basestring": encode_basestring,
         "K8sResourceNotFound": ValueError,
         "MultiWorkloadError": ValueError,
@@ -115,7 +116,6 @@ def builders():
             "meta_prom_by_sort",
             "_classify_promql_series",
             "_lines_to_resource_objs",
-            "_series_to_resource_objs",
             "get_from_promql",
             "get_resource_name",
             "clean_resource_obj",
@@ -151,7 +151,8 @@ def builders():
         "ResourceTrendResource",
         {
             "perform_request",
-            "build_namespaced_trend_query",
+            "build_namespaced_trend_queries",
+            "batch_trend_queries",
             "iter_namespaced_trend_series",
             "format_trend_result",
         },

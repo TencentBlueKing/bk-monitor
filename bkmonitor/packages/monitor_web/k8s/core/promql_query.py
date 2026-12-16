@@ -28,6 +28,8 @@ logger = logging.getLogger(__name__)
 K8S_SHORT_WINDOW_SECONDS = 600
 # 默认基础步长（秒）
 K8S_BASE_STEP_SECONDS = 60
+# 历史按天串行查询，单次最多 1440 个分钟求值点，不扩大 step 或 rate 窗口。
+K8S_HISTORY_WINDOW_SECONDS = 24 * 60 * K8S_BASE_STEP_SECONDS
 # 表格允许两个采集周期的延迟。历史候选可以更早，不能作为当前值展示。
 K8S_RECENT_WINDOW_SECONDS = 3 * K8S_BASE_STEP_SECONDS
 

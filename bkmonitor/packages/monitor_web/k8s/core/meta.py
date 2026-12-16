@@ -8,6 +8,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from collections.abc import Iterable
 from contextlib import contextmanager
 from typing import Any
 
@@ -32,6 +33,7 @@ from monitor_web.k8s.core.gpu_compat import gpu_or
 from monitor_web.k8s.core.pod_memory import POD_MEMORY_METRICS, pod_memory_usage
 from monitor_web.k8s.core.promql_query import (
     K8S_BASE_STEP_SECONDS,
+    K8S_HISTORY_WINDOW_SECONDS,
     K8S_RECENT_WINDOW_SECONDS,
     get_k8s_query_bounds,
     get_k8s_recent_point,
@@ -319,52 +321,58 @@ class K8sResourceMeta:
         resource_ids = queryset.order_by().values("namespace", "name").annotate(first_id=Min("pk")).values("first_id")
         return queryset.filter(pk__in=resource_ids)
 
-    @staticmethod
     def _classify_promql_series(
-        series: list[dict[str, Any]],
+        self,
+        batches: Iterable[list[dict[str, Any]]],
         page_size: int,
+        count_mode: str,
     ) -> tuple[
         list[tuple[float | int, dict[str, Any]]],
         list[tuple[float | int, int, dict[str, Any]]],
         list[tuple[float | int, dict[str, Any]]],
     ]:
-        # 找到有值数据点的最大时间戳。
-        latest_point_time: int | None = max(
-            (point[1] for line in series for point in line.get("datapoints") or [] if point[0] is not None),
-            default=None,
-        )
-        if latest_point_time is None:
-            # 如果所有数据点都是 None，使用最后一个数据点的时间戳作为 latest_point_time。
-            latest_point_time = next((line["datapoints"][-1][1] for line in series if line.get("datapoints")), None)
+        """从新到旧按需读取。每条时序只保留最后有效点，再按资源去重。"""
+        current, historical = [], []
+        seen = set()
+        empty = {}
+        current_ids = set()
+        limit = page_size + int(count_mode == "has_more")
+        for batch in batches:
+            points = []
+            batch_keys = set()
+            for line in batch:
+                # 不同标签的时序可能映射到同一个资源，仍需参与本次排序。
+                key = frozenset(line["dimensions"].items())
+                if key in seen:
+                    continue
+                last = next((pt for pt in reversed(line.get("datapoints") or []) if pt[0] is not None), None)
+                if last is None:
+                    if len(batch) <= limit and key not in batch_keys:
+                        empty[key] = line
+                    continue
+                batch_keys.add(key)
+                empty.pop(key, None)
+                points.append((last[0], last[1], line))
 
-        include_empty_series: bool = len(series) <= page_size
-        empty_value_lines: list[tuple[float | int, dict[str, Any]]] = []
-        current_value_lines: list[tuple[float | int, dict[str, Any]]] = []
-        historical_value_lines: list[tuple[float | int, int, dict[str, Any]]] = []
-        for line in series:
-            if not line.get("datapoints"):
-                # 如果 datapoints 为空，跳过或使用负无穷
-                if include_empty_series:
-                    empty_value_lines.append((float("-inf"), line))
-                continue
+            # 只过滤较早区间的重复点。同一批的重复行仍参与排序，并阻止复用有歧义的值。
+            seen.update(batch_keys)
+            if not current and points:
+                # 尾窗停报时，全范围最近上报的这一组仍优先于其他历史高低值。
+                latest = max(timestamp for _, timestamp, _ in points)
+                current = [(value, line) for value, timestamp, line in points if timestamp == latest]
+                current_ids = set(self._resource_names(line for _, line in current))
+                if count_mode != "total" and len(current_ids) >= limit:
+                    break
+                points = [entry for entry in points if entry[1] != latest]
+            historical.extend(points)
+            # 只差下一页的证据时可提前结束。展示缺行时更早的高低值仍可能改变排序。
+            if count_mode == "has_more" and len(current_ids) == page_size:
+                if any(name not in current_ids for name in self._resource_names(line for _, _, line in points)):
+                    break
 
-            # 获取最后一个非空数据点
-            last_non_null_point: tuple[float | int, int] | None = next(
-                (point for point in reversed(line["datapoints"]) if point[0] is not None), None
-            )
-            last_non_null_value, last_non_null_time = last_non_null_point or (None, None)
-
-            if latest_point_time is not None and last_non_null_time == latest_point_time:
-                # 有数据的时序。
-                current_value_lines.append((last_non_null_value, line))
-            elif last_non_null_value is not None:
-                # 历史有数据的时序。
-                historical_value_lines.append((last_non_null_value, last_non_null_time or 0, line))
-            else:
-                # 没有任何有效值，只有候选数不超过 page_size 时才保留，沿用原有低优先级语义。
-                if include_empty_series:
-                    empty_value_lines.append((float("-inf"), line))
-        return current_value_lines, historical_value_lines, empty_value_lines
+        # 沿用候选数不超过限制时才保留空时序的语义。空点不能遮住更早的有效值。
+        empty_lines = [(float("-inf"), line) for line in empty.values()] if len(seen) + len(empty) <= limit else []
+        return current, historical, empty_lines
 
     def _lines_to_resource_objs(
         self,
@@ -376,7 +384,7 @@ class K8sResourceMeta:
         resource_ids = set() if seen_resource_ids is None else seen_resource_ids
         for _, line in lines:
             try:
-                resource_name = self.get_resource_name(line)
+                resource_name = self.get_resource_name(line, include_namespace=True)
             except KeyError:
                 # 如果没有维度字段，则当做无效数据
                 continue
@@ -386,26 +394,6 @@ class K8sResourceMeta:
                 obj_list.append(self.clean_resource_obj(resource_obj, line))
                 resource_ids.add(resource_name)
         return obj_list, resource_ids
-
-    def _series_to_resource_objs(
-        self,
-        series: list[dict[str, Any]],
-        *,
-        order_by: str,
-        page_size: int,
-    ) -> list[Any]:
-        current_value_lines, historical_value_lines, empty_value_lines = self._classify_promql_series(series, page_size)
-        if order_by:
-            reverse = order_by.startswith("-")
-            current_value_lines.sort(key=lambda x: x[0], reverse=reverse)
-            historical_value_lines.sort(key=lambda x: (x[0], x[1]), reverse=reverse)
-        lines: list[tuple[float | int, dict[str, Any]]] = (
-            current_value_lines
-            + [(sort_value, line) for sort_value, _, line in historical_value_lines]
-            + empty_value_lines
-        )
-        obj_list, _ = self._lines_to_resource_objs(lines)
-        return obj_list
 
     def get_from_promql(
         self,
@@ -431,11 +419,9 @@ class K8sResourceMeta:
             if aggregate:
                 query_start = recent_start
             elif count_mode == "total":
-                query_start = start_time
+                query_start, _ = get_k8s_short_window(start_time, end_time, K8S_HISTORY_WINDOW_SECONDS)
             else:
                 query_start, _ = get_k8s_short_window(start_time, end_time)
-            if not covers_history and query_start - start_time < K8S_BASE_STEP_SECONDS:
-                query_start = start_time
 
             def query(start, end, size):
                 return query_k8s_promql_series(
@@ -452,38 +438,27 @@ class K8sResourceMeta:
                 if len(identities) < limit:
                     series = query(query_start, end_time, None)
 
-            current, historical, empty = self._classify_promql_series(series, limit)
+            def batches():
+                yield series
+                if covers_history or query_start <= start_time:
+                    return
+                if aggregate:
+                    # 关联列只按分钟找历史候选，避免每分钟重复计算完整聚合窗口。
+                    self.set_agg_interval(start_time, start_time + K8S_BASE_STEP_SECONDS)
+                # 按同一网格划分左闭右开区间，避免不足一分钟的尾差触发额外求值。
+                first, _ = get_k8s_query_bounds(start_time, end_time)
+                upper, _ = get_k8s_query_bounds(query_start, end_time)
+                while upper > first:
+                    lower = max(first, upper - K8S_HISTORY_WINDOW_SECONDS)
+                    yield query(lower, upper, topk)
+                    upper = lower
+
+            current, historical, empty = self._classify_promql_series(batches(), page_size, count_mode)
             reverse = order_by.startswith("-")
             if order_by:
                 current.sort(key=lambda entry: entry[0], reverse=reverse)
             objects, seen = self._lines_to_resource_objs(current)
-
             enough = count_mode != "total" and len(objects) >= limit
-            if not enough and not covers_history and query_start > start_time:
-                # 回退只补短窗之前的区间。两次使用同一 1m 网格，分界点仅由短窗保留。
-                recent = set(self._resource_names(line for _, _, line in historical))
-                # 一页活跃资源加任意额外历史资源，已经足以证明可继续滚动。
-                has_more = count_mode == "has_more" and len(objects) == page_size and bool(recent - seen)
-                if aggregate and not has_more:
-                    # 历史仅用于补齐资源。带实时关联的比率列按分钟找候选，避免每分钟重算整个长窗口。
-                    self.set_agg_interval(start_time, start_time + K8S_BASE_STEP_SECONDS)
-                older = [] if has_more else query(start_time, query_start, topk)
-                if not current:
-                    # 短窗完全停报时，仍让全窗口最近上报的一组资源排在历史高值之前。
-                    history = self._series_to_resource_objs([*older, *series], order_by=order_by, page_size=limit)
-                    return history if count_mode == "total" else history[:limit]
-                for line in older:
-                    try:
-                        if self.get_resource_name(line) in recent:
-                            continue
-                    except KeyError:
-                        continue
-                    last = next((pt for pt in reversed(line.get("datapoints") or []) if pt[0] is not None), None)
-                    if last is not None:
-                        historical.append((last[0], last[1], line))
-                    elif len(older) <= limit:
-                        empty.append((float("-inf"), line))
-
             remaining = []
             if not enough:
                 if order_by:
@@ -518,21 +493,25 @@ class K8sResourceMeta:
     def _resource_names(self, series):
         for line in series:
             try:
-                yield self.get_resource_name(line)
+                yield self.get_resource_name(line, include_namespace=True)
             except KeyError:
                 continue
 
-    def get_resource_name(self, series):
+    def get_resource_name(self, series, *, include_namespace=False):
         meta_field_list = [series["dimensions"][field] for field in self.resource_field_list]
         resource_name = ":".join(meta_field_list)
-        if self.federated_resource_filter is not None and self.resource_field in {
+        if (self.federated_resource_filter is not None or include_namespace) and self.resource_field in {
             "pod_name",
             "container_name",
             "workload_name",
             "service",
             "ingress",
         }:
-            return f"{series['dimensions']['namespace']}|{resource_name}"
+            namespace = series["dimensions"].get("namespace")
+            if namespace:
+                return f"{namespace}|{resource_name}"
+            if self.federated_resource_filter is not None:
+                raise KeyError("namespace")
         return resource_name
 
     def clean_resource_obj(self, obj, series):
