@@ -42,19 +42,6 @@
         background-color: #fafbfd;
         border: 1px solid #dcdee5;
 
-        &::after {
-          position: absolute;
-          top: -4px;
-          left: 0;
-          width: 4px;
-          height: 4px;
-          content: '';
-          background-color: #fafbfd;
-          border-top: 1px solid #dcdee5;
-          border-right: 1px solid #dcdee5;
-          transform: rotate(-45deg);
-        }
-
         .custom-input-time {
           width: 48px;
           margin: 0 8px;
@@ -68,14 +55,6 @@
         .custom-select-time {
           margin: 0 8px;
         }
-      }
-
-      &.left-next-day::after {
-        left: 81%;
-      }
-
-      &.left-custom::after {
-        left: 93.7%;
       }
 
       .column-label {
@@ -188,7 +167,6 @@
 
       .item-time {
         display: flex;
-        flex-wrap: wrap;
         width: 100%;
 
         .width-item {
