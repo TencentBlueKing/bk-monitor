@@ -540,8 +540,7 @@ View 默认列（响应节选）：
             {"field_name": "attributes.long_task.entry_type", "show_if": {"attributes.span_type": ["long_task"]}},
             {"field_name": "attributes.action.type", "show_if": {"attributes.span_type": ["action"]}},
             {"field_name": "attributes.action.frustration.type", "show_if": {"attributes.span_type": ["action"]}},
-            {"field_name": "events.attributes.exception.type", "show_if": {"attributes.span_type": ["error"]}},
-            {"field_name": "attributes.span_type", "show_if": {"attributes.span_type": ["websocket"]}}
+            {"field_name": "events.attributes.exception.type", "show_if": {"attributes.span_type": ["error"]}}
           ]
         },
         {
@@ -570,7 +569,7 @@ View 默认列（响应节选）：
 | Vital     | 无标签                                                                                                                                                                                                            | <pre>第一行：INP</pre>                                                                                                                                                                                                                       |
 | Long task | `attributes.long_task.entry_type` → 长动画帧                                                                                                                                                                       | <pre>第一行：long-animation-frame [长动画帧]</pre>                                                                                                                                                                                               |
 | Action    | `attributes.action.type` → `click`<br />`attributes.action.frustration.type` → 无响应点击<br />`attributes.action.target.selector` → `button.submit`                                                                | <pre>第一行：提交 [click] [无响应点击]<br />--------------------------<br />第二行：button.submit</pre>                                                                                                                                                 |
-| WebSocket | `attributes.span_type`、`attributes.url.full` | 第一行展示 Span 名称和 WebSocket 标签，第二行以纯文本展示连接地址。 |
+| WebSocket | `attributes.url.full` | 第一行只展示 Span 名称，第二行以纯文本展示连接地址。 |
 
 **WebSocket 连接阶段**
 

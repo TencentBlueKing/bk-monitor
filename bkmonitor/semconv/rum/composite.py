@@ -70,7 +70,6 @@ SPAN_NAME: CompositeFieldConfig = {
                 {"field_name": "attributes.action.type", "show_if": _ACTION},
                 {"field_name": "attributes.action.frustration.type", "show_if": _ACTION},
                 {"field_name": "events.attributes.exception.type", "show_if": _ERROR},
-                {"field_name": "attributes.span_type", "show_if": _WEBSOCKET},
             ],
         },
         {

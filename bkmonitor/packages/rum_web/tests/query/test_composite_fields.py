@@ -296,8 +296,8 @@ def test_view_config_includes_frontend_selection_rules():
         "attributes.view.loading_type",
         "virtual.viewport",
     ]
+    assert "attributes.span_type" not in badges
     subtitle = layout["sections"][1]
-    assert badges["attributes.span_type"]["show_if"] == {"attributes.span_type": ["websocket"]}
     assert subtitle["items"] == [
         {"field_name": "attributes.action.target.selector", "show_if": {"attributes.span_type": ["action"]}},
         {"field_name": "status.message", "show_if": {"attributes.span_type": ["error"]}},
