@@ -23,6 +23,7 @@ from django.conf import settings
 from django.utils.translation import gettext_lazy as _  # noqa
 
 from apps.api import MonitorApi
+from apps.exceptions import ApiResultError
 from apps.log_clustering.constants import (
     DEFAULT_ACTION_NOTICE,
     DEFAULT_ALERT_NOTICE,
@@ -33,7 +34,6 @@ from apps.log_clustering.constants import (
 from apps.log_clustering.models import ClusteringConfig, NoticeGroup
 from apps.log_databus.constants import EMPTY_REQUEST_USER
 from apps.log_search.models import LogIndexSet
-from apps.utils.log import logger
 
 
 class MonitorUtils:
@@ -46,27 +46,26 @@ class MonitorUtils:
         return bool(settings.USE_NEW_MONITOR_APIGATEWAY or settings.USE_APIGW)
 
     @staticmethod
-    def _extract_notice_group_users(group_data: dict, use_apigw: bool):
+    def _extract_notice_group_users(group_data: dict):
+        """兼容新旧网关返回的用户组结构，统一提取当前接收人列表。"""
         if not isinstance(group_data, dict):
             return None
-        if use_apigw:
-            if isinstance(group_data.get("users"), list):
-                return group_data["users"]
-            duty_arranges = group_data.get("duty_arranges")
-            if isinstance(duty_arranges, list) and duty_arranges:
-                users = []
-                for arrange in duty_arranges:
-                    if isinstance(arrange, dict) and isinstance(arrange.get("users"), list):
-                        users.extend(arrange["users"])
-                return users
-            return None
+        if isinstance(group_data.get("users"), list):
+            return group_data["users"]
+        duty_arranges = group_data.get("duty_arranges")
+        if isinstance(duty_arranges, list) and duty_arranges:
+            users = []
+            for arrange in duty_arranges:
+                if isinstance(arrange, dict) and isinstance(arrange.get("users"), list):
+                    users.extend(arrange["users"])
+            return users
         if isinstance(group_data.get("notice_receiver"), list):
             return group_data["notice_receiver"]
         return None
 
     @classmethod
-    def _notice_group_matches_owners(cls, group_data: dict, owners: list[str], use_apigw: bool) -> bool:
-        users = cls._extract_notice_group_users(group_data, use_apigw)
+    def _notice_group_matches_owners(cls, group_data: dict, owners: list[str]) -> bool:
+        users = cls._extract_notice_group_users(group_data)
         if users is None:
             return False
         user_ids = []
@@ -87,12 +86,12 @@ class MonitorUtils:
         fallback_name: str = "",
         monitor_api=MonitorApi,
     ) -> bool:
-        """仅在接收人确有变化且未启用轮值排班时同步通知组，并保留原有通知通道等无关配置。"""
+        """仅在接收人确有变化且未启用轮值排班时同步通知组，并严格保留原有通知通道等完整配置。"""
         use_apigw = cls.use_monitor_apigw(monitor_api=monitor_api)
         base_group = user_group if isinstance(user_group, dict) else {}
-        if use_apigw and (base_group.get("need_duty") or base_group.get("duty_rules")):
+        if base_group.get("need_duty") or base_group.get("duty_rules"):
             return False
-        if cls._notice_group_matches_owners(base_group, owners, use_apigw):
+        if cls._notice_group_matches_owners(base_group, owners):
             return False
 
         receivers = [{"type": "user", "id": name} for name in owners]
@@ -107,25 +106,25 @@ class MonitorUtils:
             return True
 
         group_biz_id = base_group.get("bk_biz_id", bk_biz_id)
-        detail = {}
         fetch_detail = getattr(monitor_api, "search_user_group_detail", None)
-        if callable(fetch_detail):
-            try:
-                raw_detail = fetch_detail({"id": notice_group_id, "bk_biz_id": group_biz_id})
-                if isinstance(raw_detail, dict):
-                    detail = raw_detail
-            except Exception:  # pylint: disable=broad-except
-                logger.warning(
-                    "Failed to fetch notice group(%s) detail before syncing owners; falling back to list data.",
-                    notice_group_id,
-                    exc_info=True,
-                )
+        if not callable(fetch_detail):
+            raise ApiResultError(_("无法查询通知组({})详情，已终止同步以防覆盖原配置").format(notice_group_id))
+        detail = fetch_detail({"id": notice_group_id, "bk_biz_id": group_biz_id})
+        if not isinstance(detail, dict) or not detail:
+            raise ApiResultError(_("获取通知组({})完整详情失败，已终止同步以防覆盖原配置").format(notice_group_id))
 
         merged = {**base_group, **detail}
         if merged.get("need_duty") or merged.get("duty_rules"):
             return False
-        if detail and cls._notice_group_matches_owners(detail, owners, use_apigw=True):
+        if cls._notice_group_matches_owners(detail, owners):
             return False
+        if (
+            "alert_notice" not in merged
+            or merged["alert_notice"] is None
+            or "action_notice" not in merged
+            or merged["action_notice"] is None
+        ):
+            raise ApiResultError(_("通知组({})详情缺少通知方式字段，已终止同步以防覆盖原配置").format(notice_group_id))
 
         existing_arranges = merged.get("duty_arranges")
         if isinstance(existing_arranges, list) and existing_arranges and isinstance(existing_arranges[0], dict):
@@ -143,11 +142,11 @@ class MonitorUtils:
             "bk_biz_id": merged.get("bk_biz_id", bk_biz_id),
             "need_duty": False,
             "duty_arranges": duty_arranges,
-            "alert_notice": merged.get("alert_notice") or DEFAULT_ALERT_NOTICE,
-            "action_notice": merged.get("action_notice") or DEFAULT_ACTION_NOTICE,
+            "alert_notice": merged["alert_notice"],
+            "action_notice": merged["action_notice"],
         }
         for field in ("desc", "channels", "timezone", "mention_list", "mention_type", "path", "duty_notice"):
-            if merged.get(field) is not None:
+            if field in merged and merged[field] is not None:
                 save_params[field] = merged[field]
 
         monitor_api.save_notice_group(params=save_params)

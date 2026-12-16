@@ -897,21 +897,71 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
         ]
         for label, group_payload in cases:
             with self.subTest(case=label):
-                exact.strategy_id = 0
-                exact.strategy_enabled = False
-                exact.save(update_fields=["strategy_id", "strategy_enabled"])
-                with (
-                    self.settings(USE_NEW_MONITOR_APIGATEWAY=True, USE_APIGW=True),
-                    patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api,
-                ):
-                    mock_api.search_user_groups.return_value = [group_payload]
-                    mock_api.search_alarm_strategy_v3.return_value = {"strategy_config_list": []}
-                    mock_api.save_alarm_strategy_v3.return_value = {"id": 999}
+                for use_new_gw, use_apigw in ((True, True), (False, False)):
+                    exact.strategy_id = 0
+                    exact.strategy_enabled = False
+                    exact.save(update_fields=["strategy_id", "strategy_enabled"])
+                    with (
+                        self.settings(USE_NEW_MONITOR_APIGATEWAY=use_new_gw, USE_APIGW=use_apigw),
+                        patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api,
+                    ):
+                        mock_api.search_user_groups.return_value = [group_payload]
+                        mock_api.search_alarm_strategy_v3.return_value = {"strategy_config_list": []}
+                        mock_api.save_alarm_strategy_v3.return_value = {"id": 999}
 
-                    result = self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
+                        result = self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
 
-                    self.assertEqual(result, {"strategy_id": 999})
-                    mock_api.save_notice_group.assert_not_called()
+                        self.assertEqual(result, {"strategy_id": 999})
+                        mock_api.save_notice_group.assert_not_called()
+
+    def test_notice_group_sync_aborts_on_incomplete_detail_and_preserves_empty_lists(self):
+        from apps.log_clustering.utils.monitor import MonitorUtils
+
+        base_group = {
+            "id": 666,
+            "name": "g",
+            "bk_biz_id": BK_BIZ_ID,
+            "need_duty": False,
+            "users": [{"type": "user", "id": "old_owner"}],
+        }
+        # 1) 详情接口返回空或缺少 alert_notice/action_notice 时必须终止，不得回退默认值覆盖原配置。
+        for bad_detail in ({}, {"id": 666, "name": "g", "alert_notice": []}):
+            mock_api = Mock()
+            mock_api.use_apigw = True
+            mock_api.search_user_group_detail.return_value = bad_detail
+            with self.assertRaises(ApiResultError):
+                MonitorUtils.sync_notice_group_owners(
+                    bk_biz_id=BK_BIZ_ID,
+                    notice_group_id=666,
+                    owners=["new_owner"],
+                    user_group=base_group,
+                    monitor_api=mock_api,
+                )
+            mock_api.save_notice_group.assert_not_called()
+
+        # 2) 详情中原本合法的空列表 alert_notice=[] / action_notice=[] 必须原样保留。
+        mock_api = Mock()
+        mock_api.use_apigw = True
+        mock_api.search_user_group_detail.return_value = {
+            "id": 666,
+            "name": "g",
+            "bk_biz_id": BK_BIZ_ID,
+            "need_duty": False,
+            "duty_arranges": [{"users": [{"type": "user", "id": "old_owner"}]}],
+            "alert_notice": [],
+            "action_notice": [],
+        }
+        changed = MonitorUtils.sync_notice_group_owners(
+            bk_biz_id=BK_BIZ_ID,
+            notice_group_id=666,
+            owners=["new_owner"],
+            user_group=base_group,
+            monitor_api=mock_api,
+        )
+        self.assertTrue(changed)
+        saved_params = mock_api.save_notice_group.call_args.kwargs["params"]
+        self.assertEqual(saved_params["alert_notice"], [])
+        self.assertEqual(saved_params["action_notice"], [])
 
     def test_first_enable_failure_cleans_up_untouched_materialized_remark(self):
         parent = build_remark(
@@ -988,25 +1038,69 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
         self.assertEqual(exact.notice_group_id, 666)
         self.assertEqual(exact.strategy_id, 0)
 
-        # 重试时按精确策略名回查监控端已创建的策略并复用其 id，而不是重复新建。
-        expected_name = f"test_set#{exact.id}_日志聚类数量告警"
+        # 重试时按通知组 + 索引集 + 分组条件做跨语言唯一回查，不依赖翻译名称，也不误覆盖无关策略。
+        matching_strategy = {
+            "id": 999,
+            "name": "English translated strategy name",
+            "notice": {"user_groups": [666]},
+            "items": [
+                {
+                    "query_configs": [
+                        {
+                            "data_source_label": "bk_log_search",
+                            "index_set_id": INDEX_SET_ID,
+                            "agg_condition": [
+                                {"key": "__dist_05", "method": "eq", "value": [SIGNATURE]},
+                                {"key": "service_name", "method": "eq", "value": ["service_a"]},
+                                {"key": "func", "method": "eq", "value": ["func_a"]},
+                            ],
+                        }
+                    ]
+                }
+            ],
+        }
+        unrelated_strategy = {
+            "id": 777,
+            "name": f"test_set#{exact.id}_日志聚类数量告警",
+            "notice": {"user_groups": [111]},
+            "items": [{"query_configs": [{"data_source_label": "bk_log_search", "index_set_id": 9999}]}],
+        }
         with patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api:
             mock_api.search_user_groups.return_value = [
                 {"id": 666, "name": "g", "bk_biz_id": BK_BIZ_ID, "users": [{"type": "user", "id": "admin"}]}
             ]
             mock_api.search_alarm_strategy_v3.return_value = {
-                "strategy_config_list": [{"id": 999, "name": expected_name}]
+                "strategy_config_list": [unrelated_strategy, matching_strategy]
             }
             mock_api.save_alarm_strategy_v3.return_value = {"id": 999}
 
             result = self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
 
             self.assertEqual(result, {"strategy_id": 999})
+            self.assertEqual(
+                mock_api.search_alarm_strategy_v3.call_args.args[0]["conditions"],
+                [{"key": "user_group_id", "value": [666]}],
+            )
             self.assertEqual(mock_api.save_alarm_strategy_v3.call_args.kwargs["params"]["id"], 999)
 
         exact.refresh_from_db()
         self.assertEqual(exact.strategy_id, 999)
         self.assertTrue(exact.strategy_enabled)
+
+        # 若监控端返回多条匹配策略（无法唯一确认），必须停止写入并报错。
+        exact.strategy_id = 0
+        exact.strategy_enabled = False
+        exact.save(update_fields=["strategy_id", "strategy_enabled"])
+        with patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api:
+            mock_api.search_user_groups.return_value = [
+                {"id": 666, "name": "g", "bk_biz_id": BK_BIZ_ID, "users": [{"type": "user", "id": "admin"}]}
+            ]
+            mock_api.search_alarm_strategy_v3.return_value = {
+                "strategy_config_list": [matching_strategy, {**matching_strategy, "id": 1000}]
+            }
+            with self.assertRaises(ApiResultError):
+                self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
+            mock_api.save_alarm_strategy_v3.assert_not_called()
 
     def test_first_enable_writeback_failure_after_remote_save_keeps_copy(self):
         build_remark(
@@ -1493,3 +1587,49 @@ class TestConcurrentRemarkWrites(TransactionTestCase):
         self.assertTrue(exact.strategy_enabled)
         self.assertEqual(exact.owners, ["old_owner"])
         pattern_monitor_api.save_notice_group.assert_not_called()
+
+    def test_set_clustering_owner_uses_monitor_bk_biz_id_and_fails_when_notice_group_missing(self):
+        config = ClusteringConfig.objects.get(index_set_id=INDEX_SET_ID)
+        config.related_space_pre_bk_biz_id = -99
+        config.save(update_fields=["related_space_pre_bk_biz_id"])
+        build_remark(
+            CURRENT_GROUPS,
+            remark=[INHERITED_REMARK],
+            owners=["old_owner"],
+            strategy_id=999,
+            strategy_enabled=True,
+            notice_group_id=666,
+        )
+        handler = PatternHandler(INDEX_SET_ID, {})
+        payload = {
+            "signature": SIGNATURE,
+            "origin_pattern": "",
+            "groups": copy.deepcopy(CURRENT_GROUPS),
+            "owners": ["new_owner"],
+        }
+        with (
+            self.settings(USE_NEW_MONITOR_APIGATEWAY=True, USE_APIGW=True),
+            patch("apps.log_clustering.handlers.pattern.FeatureToggleObject.toggle", return_value=None),
+            patch("apps.log_clustering.handlers.pattern.MonitorApi") as mock_api,
+        ):
+            mock_api.search_user_groups.return_value = [
+                {"id": 666, "name": "g", "bk_biz_id": -99, "users": [{"type": "user", "id": "old_owner"}]}
+            ]
+            mock_api.search_user_group_detail.return_value = {
+                "id": 666,
+                "name": "g",
+                "bk_biz_id": -99,
+                "need_duty": False,
+                "duty_arranges": [{"users": [{"type": "user", "id": "old_owner"}]}],
+                "alert_notice": [],
+                "action_notice": [],
+            }
+            handler.set_clustering_owner(payload)
+
+            self.assertEqual(mock_api.search_user_groups.call_args.args[0]["bk_biz_ids"], [-99])
+            self.assertEqual(mock_api.save_notice_group.call_args.kwargs["params"]["bk_biz_id"], -99)
+
+            # 已启用策略查不到通知组时必须明确报错，不能静默返回成功。
+            mock_api.search_user_groups.return_value = []
+            with self.assertRaises(ApiResultError):
+                handler.set_clustering_owner({**payload, "owners": ["another_owner"]})

@@ -29,6 +29,7 @@ from django.utils.functional import cached_property
 from rest_framework.exceptions import PermissionDenied
 
 from apps.api import MonitorApi
+from apps.exceptions import ApiResultError
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject
 from apps.feature_toggle.plugins.constants import BKDATA_CLUSTERING_TOGGLE
 from apps.log_clustering.constants import (
@@ -729,20 +730,20 @@ class PatternHandler:
 
             if not remark_obj.strategy_id or not remark_obj.strategy_enabled:
                 return model_to_dict(remark_obj)
-            # 更新告警组
-            user_group = None
-            if MonitorUtils.use_monitor_apigw(monitor_api=MonitorApi):
-                user_groups = MonitorApi.search_user_groups(
-                    {"bk_biz_ids": [self._clustering_config.bk_biz_id], "ids": [remark_obj.notice_group_id]}
-                )
-                if not user_groups:
-                    return model_to_dict(remark_obj)
-                user_group = user_groups[0]
+            # 更新告警组：旧版非业务空间策略与通知组均创建在 _monitor_bk_biz_id 下
+            monitor_bk_biz_id = self._monitor_bk_biz_id
+            if not remark_obj.notice_group_id:
+                raise ApiResultError("同步日志聚类告警通知组失败：当前策略缺少关联通知组。")
+            user_groups = MonitorApi.search_user_groups(
+                {"bk_biz_ids": [monitor_bk_biz_id], "ids": [remark_obj.notice_group_id]}
+            )
+            if not user_groups:
+                raise ApiResultError(f"同步日志聚类告警通知组失败：未找到通知组({remark_obj.notice_group_id})。")
             MonitorUtils.sync_notice_group_owners(
-                bk_biz_id=self._clustering_config.bk_biz_id,
+                bk_biz_id=monitor_bk_biz_id,
                 notice_group_id=remark_obj.notice_group_id,
                 owners=remark_obj.owners,
-                user_group=user_group,
+                user_group=user_groups[0],
                 monitor_api=MonitorApi,
             )
 

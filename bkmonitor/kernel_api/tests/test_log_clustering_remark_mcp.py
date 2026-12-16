@@ -531,7 +531,16 @@ def test_upstream_clustering_disabled_code_maps_to_validation_error(context, act
 def test_upstream_read_timeout_maps_to_504_without_leaking_body(context, action):
     import requests as req
 
+    from api.log_search.default import ClusteringRemarkTimeoutError
+    from kernel_api.unified_mcp.errors import build_mcp_error
+
     context.send.side_effect = req.ReadTimeout("secret-remark-body-timeout")
-    with pytest.raises(req.Timeout) as exc_info:
+    with pytest.raises(ClusteringRemarkTimeoutError) as exc_info:
         dispatch_tool(f"{action}_log_clustering_remark", arguments(action))
-    assert "secret-remark-body-timeout" not in str(exc_info.value)
+    status_code, status, message, _data = build_mcp_error(exc_info.value, "trace-1", "req-1")
+    assert status_code == 504
+    assert status == "error"
+    assert "search_log_clustering_pattern" in message
+    assert "不要自动重试" in message
+    assert "retry later" not in message.lower()
+    assert "secret-remark-body-timeout" not in message

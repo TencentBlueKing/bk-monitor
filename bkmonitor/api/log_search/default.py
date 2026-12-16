@@ -31,6 +31,7 @@ from constants.log_collection import (
     SUPPORTED_ETL_PREVIEW_CONFIGS,
 )
 from core.drf_resource import APIResource
+from core.errors import Error
 from core.errors.api import BKAPIError
 
 
@@ -564,6 +565,18 @@ class SearchPatternResource(IndexSetResource):
     method = "POST"
 
 
+class ClusteringRemarkTimeoutError(Error):
+    """备注写入读超时：结果未知，明确指引调用方先回读核实且禁止自动重试。"""
+
+    status_code = 504
+    code = 3300504
+    name = "ClusteringRemarkTimeoutError"
+    message_tpl = (
+        "日志聚类备注写入超时，结果未知。请先调用 search_log_clustering_pattern 核实目标分组的本人备注，"
+        "无法确认结果时不要自动重试。"
+    )
+
+
 class _PatternRemarkResource(IndexSetResource):
     """写请求只使用显式网关身份，正文及下游错误回显不进入调用链。"""
 
@@ -587,7 +600,7 @@ class _PatternRemarkResource(IndexSetResource):
                 if code in {"36102005", "36102001"}:
                     raise serializers.ValidationError("目标索引集未开启日志聚类，无法写入聚类备注。") from None
             if isinstance(exc.__cause__, requests.Timeout | ReadTimeoutError):
-                raise requests.Timeout("Clustering remark request timed out.") from None
+                raise ClusteringRemarkTimeoutError() from None
             raise BKAPIError(
                 system_name=self.module_name, url=self.action, result="Clustering remark request failed."
             ) from None

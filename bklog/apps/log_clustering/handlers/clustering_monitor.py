@@ -705,6 +705,45 @@ class ClusteringMonitorHandler:
                 current.notice_group_id = notice_group_id
                 current.save(update_fields=["notice_group_id"])
 
+    @staticmethod
+    def _matches_pattern_strategy(strategy, notice_group_id, label_index_set_id, agg_condition):
+        if not isinstance(strategy, dict) or not strategy.get("id"):
+            return False
+        notice = strategy.get("notice")
+        if not isinstance(notice, dict) or notice_group_id not in (notice.get("user_groups") or []):
+            return False
+        items = strategy.get("items")
+        if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
+            return False
+        query_configs = items[0].get("query_configs")
+        if not isinstance(query_configs, list) or len(query_configs) != 1 or not isinstance(query_configs[0], dict):
+            return False
+        qc = query_configs[0]
+        if qc.get("data_source_label") != "bk_log_search" or qc.get("index_set_id") != label_index_set_id:
+            return False
+        expected_conds = {(c.get("key"), c.get("method"), tuple(c.get("value") or [])) for c in agg_condition}
+        actual_conds = {
+            (c.get("key"), c.get("method"), tuple(c.get("value") or []))
+            for c in (qc.get("agg_condition") or [])
+            if isinstance(c, dict)
+        }
+        return actual_conds == expected_conds
+
+    def _recover_existing_pattern_strategy_id(self, notice_group_id, label_index_set_id, agg_condition):
+        """按不随语言变化的通知组、索引集和分组条件核验唯一匹配策略，避免误覆盖同名策略或跨语言重复创建。"""
+        existing_result = MonitorApi.search_alarm_strategy_v3(
+            {"bk_biz_id": self.bk_biz_id, "conditions": [{"key": "user_group_id", "value": [notice_group_id]}]}
+        )
+        existing_list = existing_result.get("strategy_config_list") if isinstance(existing_result, dict) else None
+        matched = [
+            item
+            for item in (existing_list or [])
+            if self._matches_pattern_strategy(item, notice_group_id, label_index_set_id, agg_condition)
+        ]
+        if len(matched) > 1:
+            raise ApiResultError(_("存在多条匹配的日志聚类告警策略，无法安全恢复，已停止写入。"))
+        return matched[0]["id"] if matched else 0
+
     def _sync_notice_group_owners(self, user_group, notice_group_id, owners, remark_id, label_index_set_id):
         fallback_name = ""
         if not (isinstance(user_group, dict) and user_group.get("name")):
@@ -926,20 +965,14 @@ class ClusteringMonitorHandler:
                     "notice": notice,
                 }
 
-                if not strategy_id and notice_group_id and params["strategy_enabled"]:
-                    # 若上次首次启用超时后监控端已创建同名策略，重试前先按精确策略名回查，避免重复建策略。
-                    existing_result = MonitorApi.search_alarm_strategy_v3(
-                        {"bk_biz_id": self.bk_biz_id, "conditions": [{"key": "strategy_name", "value": [name]}]}
+                if not strategy_id and notice_group_id and not created_notice_group_id and params["strategy_enabled"]:
+                    # 仅对复用已有通知组的重试场景按通知组+索引集+分组条件做跨语言唯一回查，
+                    # 首次新建通知组不会误命中业务内其他策略。
+                    strategy_id = self._recover_existing_pattern_strategy_id(
+                        notice_group_id=notice_group_id,
+                        label_index_set_id=label_index_set_id,
+                        agg_condition=agg_condition,
                     )
-                    existing_list = (
-                        existing_result.get("strategy_config_list") if isinstance(existing_result, dict) else None
-                    )
-                    matched = next(
-                        (item for item in existing_list or [] if isinstance(item, dict) and item.get("name") == name),
-                        None,
-                    )
-                    if matched and matched.get("id"):
-                        strategy_id = matched["id"]
 
                 if strategy_id:
                     request_params["id"] = strategy_id
