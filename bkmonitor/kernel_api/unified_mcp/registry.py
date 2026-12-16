@@ -1351,10 +1351,12 @@ def _extract_limits(schema: dict[str, Any]) -> dict[str, Any]:
     description = " ".join(
         str(value.get("description", "")) for value in properties.values() if isinstance(value, dict)
     )
+    default_max_span = getattr(settings, "MCP_MAX_TIME_SPAN_SECONDS", 86400)
     if "86400" in description:
-        limits["max_time_span_seconds"] = 86400
+        limits["max_time_span_seconds"] = default_max_span
     if "1800" in description:
-        limits["max_time_span_seconds"] = 1800
+        profiling_max_span = getattr(settings, "APM_PROFILING_MCP_MAX_TIME_SPAN_SECONDS", 1800)
+        limits["max_time_span_seconds"] = min(default_max_span, profiling_max_span)
     return limits
 
 

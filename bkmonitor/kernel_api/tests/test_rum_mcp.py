@@ -14,18 +14,24 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import pytest
-from rest_framework.exceptions import PermissionDenied
+import requests
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from bkmonitor.data_source.utils.apm import TraceDatasourceTarget
 from bkmonitor.iam import ActionEnum
-from kernel_api.resource import rum_mcp
+from kernel_api.resource import rum_mcp, unified_mcp
 from kernel_api.resource.mcp_response import MCPResource
 from kernel_api.tests.test_unified_mcp import _assert_complete_bilingual_schema
 from kernel_api.unified_mcp import dispatcher, permissions as mcp_permissions, registry as unified_registry
+from rum_web.handlers.level.session import SessionLevelHandler
+from rum_web.handlers.level.span import SpanLevelHandler
+from rum_web.handlers.level.view import ViewLevelHandler
 from rum_web.query import resources as rum_query_resources
 
 BASE = Path(__file__).resolve().parents[2]
@@ -187,12 +193,19 @@ def test_rum_resources_inherit_rum_web_execution_without_double_validation(monke
     )
     handler = MagicMock()
     handler.query.virtual_fields = {}
+    handler.query.retention = 7
+    handler.query.TIME_BUCKET_FIELD = "time"
+    handler.query.get_queries.return_value = ["q"]
+    handler.query._get_time_range.side_effect = lambda s, e: (s * 1000, e * 1000)
+    handler.query._query_statistic_group.return_value = []
+    handler.query._format_statistics_value.side_effect = lambda cal_type, value: int(value)
+    handler.query.query_field_aggregated_value.return_value = 0
+    handler.query.query_field_topk.return_value = []
+    handler._value_transform.side_effect = lambda field, value: value
     handler.view_config.return_value = {"fields": []}
     handler.list_records.return_value = []
     handler.record_detail.return_value = {"span_id": "s1"}
     handler.time_series.return_value = {"series": []}
-    handler.statistics.return_value = {"metrics": []}
-    handler.field_topk.return_value = {"field": "span_name", "list": []}
 
     monkeypatch.setattr(rum_query_resources, "_get_application", lambda bk_biz_id, app_name: fake_app)
     monkeypatch.setattr(rum_query_resources.RumLevelHandlerFactory, "create", lambda mode, sources: handler)
@@ -214,16 +227,469 @@ def test_rum_resources_inherit_rum_web_execution_without_double_validation(monke
     assert handler.time_series.call_args.kwargs["interval"] == 60
     stats_resource = rum_mcp.GetRumStatisticsResource()
     assert stats_resource.request(bk_biz_id=2, app_name="demo", mode="span", cal_type="count", field="span_id") == {
-        "metrics": []
+        "total": 0,
+        "data": [],
     }
-    for call in (handler.statistics.call_args, handler.view_config.call_args):
-        assert call.kwargs["end_time"] - call.kwargs["start_time"] == 3600
+    assert handler.view_config.call_args.kwargs["end_time"] - handler.view_config.call_args.kwargs["start_time"] == 3600
+    assert (
+        stats_resource.request_serializer.validated_data["end_time"]
+        - stats_resource.request_serializer.validated_data["start_time"]
+        == 3600
+    )
     assert stats_resource.request_serializer.validated_data["group_name"] == "origin"
-    assert handler.statistics.call_args.kwargs["cal_type"] == "count"
-    assert handler.statistics.call_args.kwargs["time_shifts"] == ["0s"]
+    assert stats_resource.request_serializer.validated_data["time_shifts"] == ["0s"]
     assert rum_mcp.GetRumFieldsTopKResource().request(
         bk_biz_id=2, app_name="demo", mode="span", start_time=1000, end_time=2000, fields=["span_name"]
-    ) == [{"field": "span_name", "list": []}]
+    ) == [{"field": "span_name", "distinct_count": 0, "list": []}]
+
+
+def test_rum_statistics_propagates_subwindow_errors_and_rejects_retention_truncation(monkeypatch):
+    now = int(time.time())
+    fake_app = SimpleNamespace(
+        bk_biz_id=2,
+        app_name="demo",
+        span_result_table_id="2_rum_demo",
+        retention_days=7,
+    )
+    monkeypatch.setattr(rum_query_resources, "_get_application", lambda bk_biz_id, app_name: fake_app)
+
+    def _make_handler():
+        sources = [TraceDatasourceTarget.build(bk_biz_id=2, app_name="demo", table_id="2_rum_demo", retention=7)]
+        return SpanLevelHandler(sources)
+
+    monkeypatch.setattr(rum_query_resources.RumLevelHandlerFactory, "create", lambda mode, sources: _make_handler())
+
+    # 1. Comparison window exceeding retention (7d shift on 7d retention) must fail with 400 instead of fake +100%.
+    with pytest.raises(Exception, match="retention period"):
+        rum_mcp.GetRumStatisticsResource().request(
+            bk_biz_id=2,
+            app_name="demo",
+            mode="span",
+            cal_type="count",
+            field="span_id",
+            start_time=now - 3600,
+            end_time=now,
+            time_shifts=["7d"],
+        )
+
+    # 2. Comparison window partially crossing retention (6d 23h shift on 2h window) must also fail with 400.
+    with pytest.raises(Exception, match="retention period"):
+        rum_mcp.GetRumStatisticsResource().request(
+            bk_biz_id=2,
+            app_name="demo",
+            mode="span",
+            cal_type="count",
+            field="span_id",
+            start_time=now - 7200,
+            end_time=now,
+            time_shifts=["167h"],
+        )
+
+    # 3. Future-shifted comparison window must fail with 400.
+    with pytest.raises(Exception, match="beyond the current time"):
+        rum_mcp.GetRumStatisticsResource().request(
+            bk_biz_id=2,
+            app_name="demo",
+            mode="span",
+            cal_type="count",
+            field="span_id",
+            start_time=now - 3600,
+            end_time=now,
+            time_shifts=["-1h"],
+        )
+
+    # 4. Sub-window query failure must propagate instead of being swallowed into fake +100% growth.
+    handler = _make_handler()
+    call_count = 0
+
+    def _failing_group(queries, start_s, end_s, field, cal_type, group_by, interval):
+        nonlocal call_count
+        call_count += 1
+        if start_s < now - 40000:
+            raise requests.Timeout("comparison window timed out")
+        return [{"_result_": 100}]
+
+    monkeypatch.setattr(handler.query, "_query_statistic_group", _failing_group)
+    monkeypatch.setattr(rum_query_resources.RumLevelHandlerFactory, "create", lambda mode, sources: handler)
+
+    with pytest.raises(requests.Timeout, match="comparison window timed out"):
+        rum_mcp.GetRumStatisticsResource().request(
+            bk_biz_id=2,
+            app_name="demo",
+            mode="span",
+            cal_type="count",
+            field="span_id",
+            start_time=now - 3600,
+            end_time=now,
+            time_shifts=["1d"],
+        )
+    assert call_count == 2
+
+    # 5. Valid comparison within retention computes exact growth rate and proportions.
+    def _ok_group(queries, start_s, end_s, field, cal_type, group_by, interval):
+        return [{"_result_": 120}] if start_s >= now - 40000 else [{"_result_": 100}]
+
+    monkeypatch.setattr(handler.query, "_query_statistic_group", _ok_group)
+    result = rum_mcp.GetRumStatisticsResource().request(
+        bk_biz_id=2,
+        app_name="demo",
+        mode="span",
+        cal_type="count",
+        field="span_id",
+        start_time=now - 3600,
+        end_time=now,
+        time_shifts=["1d"],
+    )
+    assert result["total"] == 1
+    assert result["data"][0]["0s"] == 120
+    assert result["data"][0]["1d"] == 100
+    assert result["data"][0]["growth_rates"]["1d"] == 20
+
+
+def test_rum_fields_topk_propagates_subquery_and_multifield_errors(monkeypatch):
+    fake_app = SimpleNamespace(
+        bk_biz_id=2,
+        app_name="demo",
+        span_result_table_id="2_rum_demo",
+        retention_days=7,
+    )
+    sources = [TraceDatasourceTarget.build(bk_biz_id=2, app_name="demo", table_id="2_rum_demo", retention=7)]
+    handler = SpanLevelHandler(sources)
+
+    monkeypatch.setattr(rum_query_resources, "_get_application", lambda bk_biz_id, app_name: fake_app)
+    monkeypatch.setattr(rum_query_resources.RumLevelHandlerFactory, "create", lambda mode, ds: handler)
+
+    # 1. Total count timeout must NOT return fake 0% proportions.
+    def _agg_total_timeout(start_time, end_time, field, method, filters, query_string):
+        if method == "count":
+            raise requests.Timeout("total count timeout")
+        return 3
+
+    monkeypatch.setattr(handler.query, "query_field_aggregated_value", _agg_total_timeout)
+    monkeypatch.setattr(
+        handler.query,
+        "query_field_topk",
+        lambda *args, **kwargs: [{"span_name": "click", "_result_": 50}],
+    )
+
+    with pytest.raises(requests.Timeout, match="total count timeout"):
+        rum_mcp.GetRumFieldsTopKResource().request(
+            bk_biz_id=2,
+            app_name="demo",
+            mode="span",
+            start_time=1000,
+            end_time=2000,
+            fields=["span_name"],
+        )
+
+    # 2. Multi-field query must NOT silently drop failing fields.
+    def _agg_fail_second(start_time, end_time, field, method, filters, query_string):
+        if field == "bad_field":
+            raise RuntimeError("bad_field aggregation failed")
+        return 100 if method == "count" else 2
+
+    def _topk_ok(start_time, end_time, field, limit, filters, query_string):
+        return [{field: "val1", "_result_": 60}, {field: "val2", "_result_": 40}]
+
+    monkeypatch.setattr(handler.query, "query_field_aggregated_value", _agg_fail_second)
+    monkeypatch.setattr(handler.query, "query_field_topk", _topk_ok)
+
+    with pytest.raises(RuntimeError, match="bad_field aggregation failed"):
+        rum_mcp.GetRumFieldsTopKResource().request(
+            bk_biz_id=2,
+            app_name="demo",
+            mode="span",
+            start_time=1000,
+            end_time=2000,
+            fields=["span_name", "bad_field"],
+        )
+
+    # 3. Healthy multi-field query preserves order and calculates accurate proportions.
+    result = rum_mcp.GetRumFieldsTopKResource().request(
+        bk_biz_id=2,
+        app_name="demo",
+        mode="span",
+        start_time=1000,
+        end_time=2000,
+        fields=["span_name", "attributes.span_type"],
+    )
+    assert [item["field"] for item in result] == ["span_name", "attributes.span_type"]
+    assert result[0]["distinct_count"] == 2
+    assert result[0]["list"][0] == {"value": "val1", "count": 60, "proportions": 60}
+
+
+def test_rum_exact_id_search_and_summary_enrichment_preserve_time_window(monkeypatch):
+    now = int(time.time())
+    start_time, end_time = now - 3600, now
+    fake_app = SimpleNamespace(
+        bk_biz_id=2,
+        app_name="demo",
+        span_result_table_id="2_rum_demo",
+        retention_days=7,
+    )
+    monkeypatch.setattr(rum_query_resources, "_get_application", lambda bk_biz_id, app_name: fake_app)
+
+    # 1. Span exact ID filter & bare ID query_string keep [start_time, end_time].
+    span_sources = [TraceDatasourceTarget.build(bk_biz_id=2, app_name="demo", table_id="2_rum_demo", retention=7)]
+    span_handler = SpanLevelHandler(span_sources)
+    captured_span_ranges: list[tuple[int | None, int | None]] = []
+
+    def _fake_span_list(queries, s, e, offset=0, limit=20):
+        captured_span_ranges.append((s, e))
+        return []
+
+    monkeypatch.setattr(span_handler.query, "_query_list", _fake_span_list)
+    monkeypatch.setattr(rum_query_resources.RumLevelHandlerFactory, "create", lambda mode, ds: span_handler)
+
+    rum_mcp.SearchRumRecordsResource().request(
+        bk_biz_id=2,
+        app_name="demo",
+        mode="span",
+        start_time=start_time,
+        end_time=end_time,
+        filters=[{"key": "span_id", "operator": "equal", "value": ["0123456789abcdef"]}],
+    )
+    rum_mcp.SearchRumRecordsResource().request(
+        bk_biz_id=2,
+        app_name="demo",
+        mode="span",
+        start_time=start_time,
+        end_time=end_time,
+        query_string="0123456789abcdef",
+    )
+    assert captured_span_ranges == [(start_time, end_time), (start_time, end_time)]
+
+    # 2. Time series exact ID filter also keeps [start_time, end_time].
+    captured_ts_config: list[dict] = []
+    monkeypatch.setattr(span_handler, "_query_graph", lambda cfg: captured_ts_config.append(cfg) or {"series": []})
+    rum_mcp.GetRumTimeSeriesResource().request(
+        bk_biz_id=2,
+        app_name="demo",
+        mode="span",
+        start_time=start_time,
+        end_time=end_time,
+        filters=[{"key": "span_id", "operator": "equal", "value": ["0123456789abcdef"]}],
+    )
+    assert captured_ts_config[0]["start_time"] == start_time * 1000
+    assert captured_ts_config[0]["end_time"] == end_time * 1000
+
+    # 3. View & Session fallback list + query_summaries pin ALL summary tasks to [start_time, end_time].
+    for mode, handler_cls, id_field, sample_id in (
+        ("view", ViewLevelHandler, "attributes.view.id", "view-123-abc"),
+        ("session", SessionLevelHandler, "attributes.session.id", "session-123-abc"),
+    ):
+        sources = [TraceDatasourceTarget.build(bk_biz_id=2, app_name="demo", table_id="2_rum_demo", retention=7)]
+        handler = handler_cls(sources)
+        summary_ranges: list[tuple[int, int]] = []
+        list_ranges: list[tuple[int | None, int | None]] = []
+
+        def _fake_span_group_list(queries, s, e, group_field, offset=0, limit=20):
+            list_ranges.append((s, e))
+            return [{id_field: sample_id, "start_time": start_time * 1000, "end_time": end_time * 1000}]
+
+        def _fake_stat_group(queries, s, e, field, method, group_by, interval):
+            summary_ranges.append((s, e))
+            return []
+
+        def _fake_summary_list(queries, s, e, offset=0, limit=20):
+            eff_s, eff_e = handler.query._get_time_range(s, e)
+            summary_ranges.append((eff_s // 1000, eff_e // 1000))
+            return []
+
+        monkeypatch.setattr(handler.query.span_query, "_query_group_list", _fake_span_group_list)
+        monkeypatch.setattr(handler.query, "_query_statistic_group", _fake_stat_group)
+        monkeypatch.setattr(handler.query, "_query_list", _fake_summary_list)
+        monkeypatch.setattr(rum_query_resources.RumLevelHandlerFactory, "create", lambda m, ds, _h=handler: _h)
+
+        rum_mcp.SearchRumRecordsResource().request(
+            bk_biz_id=2,
+            app_name="demo",
+            mode=mode,
+            start_time=start_time,
+            end_time=end_time,
+            filters=[{"key": id_field, "operator": "equal", "value": [sample_id]}],
+        )
+        assert list_ranges == [(start_time, end_time)]
+        assert summary_ranges
+        assert all(rng == (start_time, end_time) for rng in summary_ranges)
+
+
+def test_rum_statistics_limits_virtual_dimension_time_buckets(monkeypatch):
+    now = int(time.time())
+
+    # 24h at 1s interval with virtual.browser -> 86,400 buckets -> rejected with 400.
+    with pytest.raises(Exception, match="exceeding the limit"):
+        rum_mcp.GetRumStatisticsResource().request(
+            bk_biz_id=2,
+            app_name="demo",
+            mode="span",
+            cal_type="count",
+            field="span_id",
+            start_time=now - 86400,
+            end_time=now,
+            group_by=["time", "virtual.browser"],
+            interval=1,
+        )
+
+    # Virtual target field + time with small interval -> rejected with 400.
+    with pytest.raises(Exception, match="exceeding the limit"):
+        rum_mcp.GetRumStatisticsResource().request(
+            bk_biz_id=2,
+            app_name="demo",
+            mode="span",
+            cal_type="count",
+            field="virtual.browser",
+            start_time=now - 3600,
+            end_time=now,
+            group_by=["time"],
+            interval=10,
+        )
+
+    # Multi-shift total bucket count exceeding 120 -> rejected with 400 (61 * 3 = 183 > 120).
+    with pytest.raises(Exception, match="exceeding the limit"):
+        rum_mcp.GetRumStatisticsResource().request(
+            bk_biz_id=2,
+            app_name="demo",
+            mode="span",
+            cal_type="count",
+            field="span_id",
+            start_time=now - 3600,
+            end_time=now,
+            group_by=["time", "virtual.browser"],
+            interval=60,
+            time_shifts=["1d", "2d"],
+        )
+
+    # Reasonable interval (e.g. 3600s over 24h -> 24-25 buckets) passes validation.
+    serializer = rum_mcp.GetRumStatisticsResource.RequestSerializer(
+        data={
+            "bk_biz_id": 2,
+            "app_name": "demo",
+            "mode": "span",
+            "cal_type": "count",
+            "field": "span_id",
+            "start_time": now - 86400,
+            "end_time": now,
+            "group_by": ["time", "virtual.browser"],
+            "interval": 3600,
+        }
+    )
+    assert serializer.is_valid(), serializer.errors
+
+    # Non-virtual dimension with interval=1 is not blocked by the virtual bucket limit.
+    non_virtual = rum_mcp.GetRumStatisticsResource.RequestSerializer(
+        data={
+            "bk_biz_id": 2,
+            "app_name": "demo",
+            "mode": "span",
+            "cal_type": "count",
+            "field": "span_id",
+            "start_time": now - 3600,
+            "end_time": now,
+            "group_by": ["time", "attributes.span_type"],
+            "interval": 1,
+        }
+    )
+    assert non_virtual.is_valid(), non_virtual.errors
+
+
+def test_rum_mcp_filter_validation_rejects_empty_values_invalid_operators_and_bad_between():
+    base_payloads = [
+        (
+            rum_mcp.SearchRumRecordsResource.RequestSerializer,
+            {"bk_biz_id": 2, "app_name": "demo", "start_time": 1000, "end_time": 2000},
+        ),
+        (
+            rum_mcp.GetRumTimeSeriesResource.RequestSerializer,
+            {"bk_biz_id": 2, "app_name": "demo", "start_time": 1000, "end_time": 2000},
+        ),
+        (
+            rum_mcp.GetRumStatisticsResource.RequestSerializer,
+            {
+                "bk_biz_id": 2,
+                "app_name": "demo",
+                "start_time": 1000,
+                "end_time": 2000,
+                "cal_type": "count",
+                "field": "span_id",
+            },
+        ),
+        (
+            rum_mcp.GetRumFieldsTopKResource.RequestSerializer,
+            {
+                "bk_biz_id": 2,
+                "app_name": "demo",
+                "start_time": 1000,
+                "end_time": 2000,
+                "fields": ["span_name"],
+            },
+        ),
+    ]
+
+    for serializer_cls, base in base_payloads:
+        # Empty value for non-existence operator -> 400
+        s_empty = serializer_cls(data={**base, "filters": [{"key": "span_name", "operator": "equal", "value": []}]})
+        assert not s_empty.is_valid()
+        with pytest.raises(ValidationError):
+            s_empty.is_valid(raise_exception=True)
+
+        # Invalid operator (including 'logic' / 'contains' / 'not_exists') -> 400
+        for bad_op in ("contains", "not_exists", "logic"):
+            s_bad_op = serializer_cls(
+                data={**base, "filters": [{"key": "span_name", "operator": bad_op, "value": ["x"]}]}
+            )
+            assert not s_bad_op.is_valid()
+
+        # between with != 2 values -> 400
+        for bad_values in ([], ["1"], ["1", "2", "3"]):
+            s_bad_between = serializer_cls(
+                data={**base, "filters": [{"key": "elapsed_time", "operator": "between", "value": bad_values}]}
+            )
+            assert not s_bad_between.is_valid()
+
+        # Valid between, exists (empty or [""]), not exists -> passes
+        s_ok = serializer_cls(
+            data={
+                **base,
+                "filters": [
+                    {"key": "elapsed_time", "operator": "between", "value": ["1", "100"]},
+                    {"key": "attributes.error.message", "operator": "exists", "value": []},
+                    {"key": "attributes.user.id", "operator": "not exists", "value": [""]},
+                ],
+            }
+        )
+        assert s_ok.is_valid(), s_ok.errors
+
+
+def test_native_only_denied_lookup_permissions_next_step_excludes_legacy_mcp(monkeypatch):
+    monkeypatch.setattr(unified_mcp, "get_request", lambda: SimpleNamespace())
+    monkeypatch.setattr(unified_mcp, "get_permission_client", lambda: SimpleNamespace())
+
+    denied_native_only = {
+        "system_id": "bk_monitorv3",
+        "action_id": "view_rum_application_v2",
+        "resource_type": "rum_application",
+        "resource_arg": "app_name",
+        "mode": "native_only",
+        "tool_name": "search_rum_records",
+        "resource": {"bk_biz_id": "2"},
+        "native_authorized": False,
+        "legacy_authorized": None,
+        "authorization_source": "none",
+        "state": "missing",
+        "authorized": False,
+        "matched_action_id": "",
+    }
+    monkeypatch.setattr(unified_mcp, "permission_state", lambda *args, **kwargs: dict(denied_native_only))
+
+    result = unified_mcp.LookupPermissionsResource().request(
+        bk_biz_id=2,
+        tool_name="search_rum_records",
+        resource_context={"app_name": "demo"},
+    )
+    assert result["authorized"] is False
+    assert result["next_step"] == "申请 SaaS 原生权限后重试"
+    assert "MCP 独立权限" not in result["next_step"]
 
 
 def test_rum_application_resource_resolver_and_cross_biz_rejection(monkeypatch, settings):
@@ -245,7 +711,7 @@ def test_rum_application_resource_resolver_and_cross_biz_rejection(monkeypatch, 
         mcp_permissions._rum_application_resource(3, {"app_name": "checkout-web"}, request)
 
 
-def test_rum_mcp_schema_limits_prerequisites_and_field_selection_docs():
+def test_rum_mcp_schema_limits_prerequisites_and_field_selection_docs(settings):
     import yaml
 
     catalog = unified_registry.get_tool_registry()
@@ -265,6 +731,19 @@ def test_rum_mcp_schema_limits_prerequisites_and_field_selection_docs():
     ]
     assert "filters" in ts_payload["prerequisites"][1]["condition"]
 
+    # Batch-merge non-additivity warnings for TopK, distinct, and cp50.
+    stats_tool = catalog.get("get_rum_statistics")
+    assert "distinct" in stats_tool.description and "cp50" in stats_tool.description
+    assert "不能直接合并" in stats_tool.description
+    topk_tool = catalog.get("get_rum_fields_topk")
+    assert "Top-K" in topk_tool.description and "distinct_count" in topk_tool.description
+    assert "不能直接拼接" in topk_tool.description
+
+    # Filter operator enum is exposed in input_schema.
+    search_tool = catalog.get("search_rum_records")
+    operator_schema = search_tool.input_schema["properties"]["filters"]["items"]["properties"]["operator"]
+    assert set(operator_schema["enum"]) == set(rum_mcp.SUPPORTED_FILTER_OPERATORS)
+
     expected_max_results = {
         "get_rum_filter_fields": None,
         "search_rum_records": 100,
@@ -276,9 +755,16 @@ def test_rum_mcp_schema_limits_prerequisites_and_field_selection_docs():
         tool = catalog.get(tool_name)
         assert "86400" in tool.description
         limits = tool.schema_payload(catalog.catalog_version)["limits"]
-        assert limits.get("max_time_span_seconds") == 86400
+        assert limits.get("max_time_span_seconds") == settings.MCP_MAX_TIME_SPAN_SECONDS
         if max_results is not None:
             assert limits.get("max_results") == max_results
+
+    # Unified limits dynamically track settings.MCP_MAX_TIME_SPAN_SECONDS.
+    settings.MCP_MAX_TIME_SPAN_SECONDS = 3600
+    assert (
+        catalog.get("search_rum_records").schema_payload(catalog.catalog_version)["limits"]["max_time_span_seconds"]
+        == 3600
+    )
 
     unified_doc = yaml.safe_load(
         (BASE / "support-files" / "apigw" / "resources" / "internal" / "user" / "unified_mcp.yaml").read_text(
