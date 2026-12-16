@@ -39,6 +39,7 @@ from .relation import *  # noqa
 from .resource_find import *  # noqa
 from .recording_rule import *  # noqa
 from .recording_rule_mcp import *  # noqa
+from .rum_mcp import *  # noqa
 from .shield import *  # noqa
 from .strategy import *  # noqa
 from .strategy_v2 import *  # noqa
