@@ -11,6 +11,7 @@ from ai_agent.services.generative_ui import (
     GENERATIVE_UI_EXTRA_KEY,
     GenerativeUIPublicationStore,
     normalize_bk_biz_id,
+    requires_incident_view,
     resolve_canonical_card_type,
 )
 
@@ -166,6 +167,9 @@ def resolve_recent_trace_targets(
             continue
         if record_tenant and record_tenant != user_tenant:
             continue
+        linked = requires_incident_view(record)
+        if linked and not record_tenant:
+            continue
         rec_msg_id = str(record.get("assistant_message_id") or "")
         if not rec_msg_id or rec_msg_id not in assistant_ids:
             continue
@@ -217,8 +221,9 @@ def resolve_recent_trace_targets(
             if _valid_span_id(raw_sid) and raw_sid not in entry["span_ids"] and len(entry["span_ids"]) < 5:
                 entry["span_ids"].append(raw_sid)
         if matched_in_record:
-            if qctx.get("requires_incident_view"):
+            if linked:
                 needs_incident_check = True
+                needs_alert_check = True
             if rec_alert_id:
                 needs_alert_check = True
 
@@ -355,6 +360,9 @@ def resolve_followup(ref: str, *, session_code: str, username: str, bk_biz_id) -
     )
     if record is None or (record.get("tenant_id") and record["tenant_id"] != user.tenant_id):
         raise PermissionDenied(denied)
+    linked = requires_incident_view(record)
+    if linked and not record.get("tenant_id"):
+        raise PermissionDenied(denied)
     options = _options(record["spec"])
     if int(index) >= len(options):
         raise PermissionDenied(denied)
@@ -364,9 +372,10 @@ def resolve_followup(ref: str, *, session_code: str, username: str, bk_biz_id) -
         context["alert_id"] = record["source_alert_id"]
     with inprocess_request_scope(user, bk_biz_id) as request:
         authenticated_session_user(request, bk_biz_id)
-        if context.pop("requires_incident_view", False):
+        context.pop("requires_incident_view", None)
+        if linked:
             ensure_session_monitor_business_permission(request, bk_biz_id, ("view_incident",))
-        if context.get("alert_id"):
+        if linked or context.get("alert_id"):
             tool = get_tool_registry().get("get_alert_info")
             state = session_permission_state(tool, request, bk_biz_id, include_apply_guide=True)
             if state["state"] != "granted":

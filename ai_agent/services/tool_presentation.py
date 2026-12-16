@@ -24,6 +24,7 @@ from ai_agent.services.alert_diagnosis_cards import (
     normalize_metric_series_data,
     summarize_metric_series,
 )
+from ai_agent.services.alert_followup import verified_alert_detail
 from ai_agent.services.card_interactions import decorate_trusted_card_data
 from ai_agent.services.generative_ui import (
     CARD_COMPONENT_MAP,
@@ -594,6 +595,8 @@ def build_generative_ui_system_prompt(mounted_tool_names: set[str] | list[str] |
     if "publish_alert_diagnosis" in names:
         paragraphs.append(
             "用户问某条告警的原因、影响或关联线索时，调用 `publish_alert_diagnosis` 读取这条告警的独立分析。"
+            "报告和结论优先采用独立分析。返回 `source_type=incident_context` 时，卡片仅提供关联故障线索，"
+            "不能将其当成单条告警的独立结论或已经确认的根因，不要另查整份故障诊断。"
             "原样传用户给出的纯数字 `alert_id`；明确追问刚展示的同一条告警时可省略 `alert_id`；"
             "只问日志、Trace、维度或事件等单项时，仅传对应 `components`（`report` 不可与其他项混传）。"
             "若用户追问的是某条具体 Trace ID / Span 详情或错误原因，不要调用 `publish_alert_diagnosis`，应直接查询 Trace/Span 详情。"
@@ -705,13 +708,17 @@ def _publication_tool_handler(handler):
     return invoke
 
 
-def build_generative_ui_tools(collector: TurnPublicationCollector):
+def build_generative_ui_tools(collector: TurnPublicationCollector, *, suggested_alert_id: str | None = None):
     """Build the 6 reviewed HermesTool instances for controlled Generative UI publishing."""
     from hermes_core import HermesTool
 
     from ai_agent.services.direct_trace import alert_timing_span
     from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
-    from kernel_api.unified_mcp.permissions import AuthorizationUnavailable, session_permission_state
+    from kernel_api.unified_mcp.permissions import (
+        AuthorizationUnavailable,
+        ensure_session_monitor_business_permission,
+        session_permission_state,
+    )
     from kernel_api.unified_mcp.registry import get_tool_registry
 
     user_ctx = capture_user_context()
@@ -722,10 +729,19 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
         if comp_err:
             return _err("validation_error", comp_err, field_path="components")
         biz_id = normalize_bk_biz_id(collector.bk_biz_id)
-        if user_ctx is None or user_ctx.username != collector.username or biz_id in (None, 0, -1):
+        if (
+            user_ctx is None
+            or user_ctx.username != collector.username
+            or (collector.tenant_id and user_ctx.tenant_id != collector.tenant_id)
+            or biz_id in (None, 0, -1)
+        ):
             return _err("permission_denied", "当前会话缺少已验证的用户或业务空间。")
 
         resolved_alert_id = str(alert_id).strip() if isinstance(alert_id, str) and alert_id.strip() else ""
+        if suggested_alert_id:
+            if resolved_alert_id and resolved_alert_id != suggested_alert_id:
+                return _err("alert_target_mismatch", "追问目标与上一轮已确认的告警不一致。")
+            resolved_alert_id = suggested_alert_id
         if not resolved_alert_id:
             candidates = GenerativeUIPublicationStore.latest_bound_alert_ids(
                 session_code=collector.session_code,
@@ -766,6 +782,20 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                     username=user_ctx.username,
                     tenant_id=user_ctx.tenant_id,
                 )
+                linked = result.get("source_type") == "incident_context"
+                if linked:
+                    if not collector.tenant_id:
+                        return _err("permission_denied", "无法核实当前会话的租户。")
+                    # 已通过告警权限和归属检查，故障不可见时仍可返回监控自己的时间线。
+                    try:
+                        ensure_session_monitor_business_permission(request, biz_id, ("view_incident",))
+                    except (PermissionDenied, AuthorizationUnavailable) as error:
+                        unavailable = isinstance(error, AuthorizationUnavailable)
+                        return _err(
+                            "incident_authorization_unavailable" if unavailable else "incident_permission_denied",
+                            "暂时无法核实关联故障查看权限。" if unavailable else "当前用户无权查看关联故障诊断。",
+                            extra={"alert_summary": result.get("alert_summary") or {}},
+                        )
         except PermissionDenied:
             return _err("permission_denied", "当前用户无权查看目标业务的告警分析。")
         except AuthorizationUnavailable:
@@ -795,6 +825,8 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
             followup_context["is_mock"] = True
         else:
             followup_context["trusted_trace_source"] = "alert_diagnosis"
+        if linked:
+            followup_context["requires_incident_view"] = True
         try:
             staged_refs = collector.publish_many(
                 [
@@ -839,16 +871,32 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
         alert_id: str = "",
         title: str = "",
     ) -> str:
+        detail = None
+        if suggested_alert_id:
+            if alert_id and str(alert_id).strip() != suggested_alert_id:
+                return _err("alert_target_mismatch", "追问目标与上一轮已确认的告警不一致。")
+            detail = verified_alert_detail(collector, suggested_alert_id)
+            if not detail:
+                return _err(
+                    "unverified_alert",
+                    "本轮尚未核实当前业务的完整告警详情，无法发布实时结论。请先通过 get_alert_info 核实目标。",
+                )
+            alert_id = suggested_alert_id
         verified_refs = []
         if evidence_refs:
             for ref_id in evidence_refs:
-                if collector.evidence_store.get(str(ref_id)) is None:
+                entry = collector.evidence_store.get(ref_id)
+                if not entry or (
+                    detail and entry["tool_name"] == "get_alert_info" and entry["ref_id"] != detail["ref_id"]
+                ):
                     return _err(
                         "validation_error",
-                        f"evidence_refs 中的引用 {ref_id} 不存在或对应查询已失败，请仅引用本轮成功的查询结果。",
+                        "请仅引用本轮成功的查询结果，告警详情请引用最近一次核实的结果。",
                         field_path="evidence_refs",
                     )
-                verified_refs.append(str(ref_id))
+                verified_refs.append(entry["ref_id"])
+        if detail and detail["ref_id"] not in verified_refs:
+            verified_refs.append(detail["ref_id"])
         try:
             data = normalize_alert_conclusion_data(
                 assessment=assessment,
@@ -996,7 +1044,8 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
         HermesTool(
             name="publish_alert_diagnosis",
             description=(
-                "读取指定告警已有的独立分析并展示为结构化卡片。已有明确告警 ID 时逐字传入 alert_id；"
+                "优先展示指定告警已有的独立分析，无独立报告时可展示有权查看的关联故障线索。"
+                "已有明确告警 ID 时逐字传入 alert_id；"
                 "追问上一轮刚展示的同一条告警（如只看日志或 Trace）时省略 alert_id，仅传所需 components。"
                 "仅用于读取告警分析报告或面板；追问具体 Trace ID / Span 详情或错误原因时不要调用本工具，应直接查 Trace/Span 详情。"
                 "服务端负责 report 排他校验、权限隔离与数据投影。"

@@ -844,6 +844,42 @@ def test_agui_empty_tail_after_tool_calls_emits_fallback_and_suppresses_publicat
     assert "direct_answer" not in extra
 
 
+def test_agui_empty_tail_fallback_skips_suggested_alert_remember(monkeypatch):
+    from ai_agent.services import alert_followup, alert_recommendations
+
+    monkeypatch.setattr(settings, "AI_AGENT_STREAM_PROTOCOL", "agui", raising=False)
+    remembered = []
+    monkeypatch.setattr(alert_followup, "remember_alert", lambda *args, **kwargs: remembered.append((args, kwargs)))
+    monkeypatch.setattr(alert_recommendations, "verified_queries", lambda *_args, **_kwargs: ["timeline"])
+
+    storage = _memory_storage()
+    history = AguiSessionHistory(storage, "sess-1", username="alice", turn_id="t-2")
+    history.suggested_alert_id = "17000000001"
+    collector = TurnPublicationCollector(session_code="sess-1", username="alice", bk_biz_id=7)
+    tool_start = {"id": "c1", "name": "execute_tool", "phase": "start", "arguments": "{}"}
+    tool_end = {
+        "id": "c1",
+        "name": "execute_tool",
+        "phase": "end",
+        "arguments": "{}",
+        "result": '{"status":"success"}',
+        "is_error": False,
+        "duration": 15,
+    }
+    chunks = [
+        _frame("think", tool_call=tool_start),
+        _frame("think", tool_call=tool_end),
+        _frame("done", finish_reason="max_iterations"),
+        "data: [DONE]\n\n",
+    ]
+    run = ChatRun("sess-1", "alice")
+    errors = []
+    _parse_agui(stream_events("sess-1", iter(chunks), history, run, errors.append, generative_ui_collector=collector))
+    assert not errors
+    assert history.alert_queries == []
+    assert remembered == []
+
+
 # ---------------------------------------------------------------------------
 # 4. Tool duration integer ms & tool presentation
 # ---------------------------------------------------------------------------
