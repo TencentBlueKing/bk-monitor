@@ -1307,10 +1307,15 @@ class _ResultTablePage(ListDataLink):
         storages = serializers.CharField()
 
 
+def list_bkbase_namespaces(bk_tenant_id: str) -> list[dict]:
+    """以后台身份查询租户下的 BKBase V4 项目。"""
+    tenant = bk_tenant_id if settings.ENABLE_MULTI_TENANT_MODE else "default"
+    return _ResultTableNamespaces().request(bk_tenant_id=bk_tenant_id, tenant=tenant)
+
+
 def iter_result_table_pages(bk_tenant_id, biz_ids, storages, page_size=500):
     """每个 namespace 独立翻页，按原始页长度结束，避免提前截断或全量驻留。"""
-    tenant = bk_tenant_id if settings.ENABLE_MULTI_TENANT_MODE else "default"
-    namespaces = _ResultTableNamespaces().request(bk_tenant_id=bk_tenant_id, tenant=tenant)
+    namespaces = list_bkbase_namespaces(bk_tenant_id)
     businesses = {int(biz_id) for biz_id in biz_ids} if biz_ids is not None else None
     expected = set(storages or [])
     if "databus_tspider" in expected:
