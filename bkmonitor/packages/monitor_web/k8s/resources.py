@@ -31,6 +31,9 @@ from monitor_web.k8s.core.filters import load_resource_filter
 from monitor_web.k8s.core.meta import K8sResourceMeta, load_resource_meta
 from monitor_web.k8s.core.promql_query import (
     K8S_BASE_STEP_SECONDS,
+    K8S_RECENT_WINDOW_SECONDS,
+    get_k8s_query_bounds,
+    get_k8s_recent_point,
     get_k8s_short_window,
     is_k8s_list_query_optimize_enabled,
     query_k8s_promql_legacy,
@@ -853,10 +856,10 @@ class ResourceTrendResource(K8sOverviewResource):
         resource_meta.use_legacy_promql = not optimize_enabled
         try:
             resource_meta.set_agg_method(agg_method)
-            is_instant = optimize_enabled and agg_method in {"avg", "max", "min"}
-            if optimize_enabled and not is_instant:
-                start_time, end_time = get_k8s_short_window(start_time, end_time)
+            # 外层只取三个完整分钟，表达式内的时间聚合仍用用户选择的窗口。
             resource_meta.set_agg_interval(start_time, end_time)
+            if optimize_enabled:
+                start_time, end_time = get_k8s_short_window(start_time, end_time, K8S_RECENT_WINDOW_SECONDS)
             ListK8SResources().add_filter(resource_meta, validated_request_data["filter_dict"])
             column = validated_request_data["column"]
             metric = resource.k8s.get_scenario_metric(metric_id=column, scenario=scenario, bk_biz_id=bk_biz_id)
@@ -894,15 +897,15 @@ class ResourceTrendResource(K8sOverviewResource):
             end_time,
             bk_biz_id,
             step=K8S_BASE_STEP_SECONDS,
-            instant=is_instant,
             use_lightweight=optimize_enabled,
         )
-        max_data_point = 0
-        for line in series:
-            if line.get("datapoints"):
-                for point in reversed(line["datapoints"]):
-                    if point[0] is not None:
-                        max_data_point = max(max_data_point, point[1])
+        if optimize_enabled:
+            bounds = get_k8s_query_bounds(start_time, end_time)
+        else:
+            max_data_point = max(
+                (point[1] for line in series for point in line.get("datapoints") or [] if point[0] is not None),
+                default=0,
+            )
 
         if resource_type in {"pod", "service", "ingress", "container"}:
             # 复合 ID 已通过查询构造时的校验。仅完整响应可以确认缺失项无数据，避免前端按 Pod 拆分重查。
@@ -916,14 +919,12 @@ class ResourceTrendResource(K8sOverviewResource):
                 # workload 补充namespace
                 resource_name = f"{line['dimensions']['namespace']}|{resource_name}"
             if optimize_enabled:
-                last_valid_point = next(
-                    (point for point in reversed(line.get("datapoints") or []) if point[0] is not None),
-                    None,
-                )
-                if last_valid_point is not None and (is_instant or last_valid_point[1] == max_data_point):
-                    datapoints = [last_valid_point]
-                else:
-                    datapoints = []
+                point = get_k8s_recent_point(line.get("datapoints"), bounds)
+                # 同一资源的标签变化会产生多条时序，不让较旧或空的行覆盖更新的有效点。
+                previous = series_map.get(resource_name)
+                if previous and (point is None or previous[0][1] >= point[1]):
+                    continue
+                datapoints = [point] if point is not None else []
             else:
                 # 灰度关闭：保持旧链路末点判断（datapoints[-1] 与 max_data_point 对齐比较）
                 points = line.get("datapoints") or []
@@ -1013,7 +1014,6 @@ class ResourceTrendResource(K8sOverviewResource):
         end_time: int,
         bk_biz_id: int,
         step: int = K8S_BASE_STEP_SECONDS,
-        instant: bool = False,
         use_lightweight: bool | None = None,
     ) -> list[dict]:
         enabled = is_k8s_list_query_optimize_enabled(bk_biz_id) if use_lightweight is None else use_lightweight
@@ -1031,5 +1031,4 @@ class ResourceTrendResource(K8sOverviewResource):
             start_time=start_time,
             end_time=end_time,
             step=step,
-            instant=instant,
         )

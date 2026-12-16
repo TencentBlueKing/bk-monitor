@@ -45,6 +45,7 @@ from monitor_web.k8s.resources import K8sOverviewResource, ListK8SResources, Res
 CLUSTER_ID = "BCS-K8S-00001"
 BIZ_ID = 2
 END_TS = 1700604800
+LAST_MINUTE_MS = (END_TS // 60 * 60 - 60) * 1000
 SEVEN_DAYS = 7 * 86400
 FIVE_DAYS = 5 * 86400
 
@@ -168,7 +169,7 @@ class TestPromqlFormatter(TestCase):
         ]
         formatted = format_unify_query_promql_series(raw)
         self.assertEqual(formatted[0]["datapoints"][0], [12.345679, 1700000000000])
-        self.assertEqual(formatted[0]["datapoints"][1][0], float("inf"))
+        self.assertIsNone(formatted[0]["datapoints"][1][0])
 
     def test_range_decodes_only_the_last_valid_point_before_end(self):
         end = END_TS * 1000
@@ -176,21 +177,19 @@ class TestPromqlFormatter(TestCase):
             _raw_series({"pod_name": "a"}, [[9, end - 180000], [0, end - 120000], [None, end - 60000], [2, end]]),
             _raw_series({"pod_name": "b"}, [[1, end]]),
         ]
-        result = format_unify_query_promql_series(raw, range_end_ms=end)
+        result = format_unify_query_promql_series(raw, last_timestamp_ms=end - 60000)
         self.assertEqual(result, [{"dimensions": {"pod_name": "a"}, "datapoints": [[0, end - 120000]]}])
 
-    def test_query_data_by_promql_serializer_accepts_instant(self):
+    def test_query_data_by_promql_serializer_accepts_not_time_align(self):
         for payload in (
-            {"promql": "up", "start": "100", "end": "200", "step": "60s", "instant": True, "not_time_align": True},
+            {"promql": "up", "start": "100", "end": "200", "step": "60s", "not_time_align": True},
             {"promql": "up", "start": "100", "end": "200", "step": "60s"},
         ):
             serializer = QueryDataByPromqlResource.RequestSerializer(data=payload)
             self.assertTrue(serializer.is_valid(), serializer.errors)
-            if "instant" in payload:
-                self.assertIs(serializer.validated_data["instant"], True)
+            if "not_time_align" in payload:
                 self.assertIs(serializer.validated_data["not_time_align"], True)
             else:
-                self.assertNotIn("instant", serializer.validated_data)
                 self.assertNotIn("not_time_align", serializer.validated_data)
 
     def test_query_k8s_promql_series_propagates_cookies_filter_as_match(self):
@@ -209,13 +208,12 @@ class TestPromqlFormatter(TestCase):
                 start_time=END_TS - 600,
                 end_time=END_TS,
                 step=60,
-                instant=False,
             )
         req = mock_uq.call_args.args[0]
         self.assertTrue(req["match"])
         self.assertIn("namespace='ns-share'", req["match"])
 
-    def test_instant_uses_legacy_last_complete_minute(self):
+    def test_range_ends_at_legacy_last_complete_minute(self):
         raw_end = END_TS + 17
         with patch(
             "api.unify_query.default.QueryDataByPromqlResource.perform_request", return_value={"series": []}
@@ -226,16 +224,15 @@ class TestPromqlFormatter(TestCase):
                 start_time=raw_end - SEVEN_DAYS,
                 end_time=raw_end,
                 step=60,
-                instant=True,
             )
         req = mock_uq.call_args.args[0]
-        self.assertIs(req["instant"], True)
+        self.assertNotIn("instant", req)
         self.assertEqual(req["end"], str(raw_end // 60 * 60 - 60))
         self.assertNotIn("not_time_align", req)
         self.assertEqual(req["step"], "60s")
         self.assertEqual(req["bk_biz_ids"], [str(BIZ_ID)])
 
-    def test_query_k8s_promql_series_range_drops_aligned_end_point_but_instant_keeps_it(self):
+    def test_query_k8s_promql_series_range_drops_incomplete_minute(self):
         aligned_end = 1700604780  # 60s 整数倍
         start = aligned_end - 600
         raw = {
@@ -253,27 +250,13 @@ class TestPromqlFormatter(TestCase):
                 start_time=start,
                 end_time=aligned_end,
                 step=60,
-                instant=False,
             )
         self.assertEqual(range_series[0]["datapoints"], [[1.0, (aligned_end - 60) * 1000]])
         range_req = mock_uq.call_args.args[0]
-        self.assertEqual(range_req["end"], str(aligned_end))
+        self.assertEqual(range_req["end"], str(aligned_end - 60))
         self.assertNotIn("instant", range_req)
 
-        raw["series"][0]["values"].pop()
-        with patch("api.unify_query.default.QueryDataByPromqlResource.perform_request", return_value=raw) as mock_uq:
-            instant_series = query_k8s_promql_series(
-                bk_biz_id=BIZ_ID,
-                promql="up",
-                start_time=start,
-                end_time=aligned_end,
-                step=60,
-                instant=True,
-            )
-        self.assertEqual(instant_series[0]["datapoints"], [[1.0, (aligned_end - 60) * 1000]])
-        self.assertIs(mock_uq.call_args.args[0]["instant"], True)
-
-    def test_query_k8s_promql_series_sub_step_window_keeps_raw_bounds_and_point(self):
+    def test_query_k8s_promql_series_sub_step_window_only_evaluates_raw_end(self):
         start = 1700604781
         end = 1700604799  # 窗口 18s < step 60s：不对齐、不丢弃末点
         raw = {"series": [_raw_series({"pod_name": "pod-a"}, [[3.0, end * 1000]])]}
@@ -284,12 +267,11 @@ class TestPromqlFormatter(TestCase):
                 start_time=start,
                 end_time=end,
                 step=60,
-                instant=False,
             )
         req = mock_uq.call_args.args[0]
         self.assertTrue(req["not_time_align"])
-        self.assertTrue(req["instant"])
-        self.assertEqual(req["start"], str(start))
+        self.assertNotIn("instant", req)
+        self.assertEqual(req["start"], str(end))
         self.assertEqual(req["end"], str(end))
         self.assertEqual(series[0]["datapoints"], [[3.0, end * 1000]])
 
@@ -304,7 +286,7 @@ class TestListResourcesPromqlStrategy(TestCase):
     def test_sum_short_window_hit_skips_full_window_fallback(self):
         meta = _make_meta(K8sContainerMeta)
         start_ts = END_TS - SEVEN_DAYS
-        latest_ms = (END_TS - 60) * 1000
+        latest_ms = LAST_MINUTE_MS
         series = [
             _raw_series(
                 {
@@ -335,7 +317,7 @@ class TestListResourcesPromqlStrategy(TestCase):
         req = mock_uq.call_args.args[0]
         self.assertNotIn("instant", req)
         self.assertEqual(req["step"], "60s")
-        self.assertEqual(int(req["end"]) - int(req["start"]), K8S_SHORT_WINDOW_SECONDS)
+        self.assertEqual(int(req["end"]) - int(req["start"]) + 60, K8S_SHORT_WINDOW_SECONDS)
         self.assertIn("rate(container_cpu_usage_seconds_total", req["promql"])
         self.assertIn("[1m])[1m:1m]", req["promql"])
         self.assertEqual([obj.name for obj in result], ["c-3", "c-2", "c-1", "c-0"])
@@ -343,7 +325,7 @@ class TestListResourcesPromqlStrategy(TestCase):
     def test_short_window_merges_only_preceding_minutes(self):
         meta = _make_meta(K8sContainerMeta)
         start_ts = END_TS - SEVEN_DAYS
-        latest_ms = END_TS * 1000
+        latest_ms = LAST_MINUTE_MS
         old_ms = (END_TS - 3 * 86400) * 1000
 
         short_resp = {
@@ -425,7 +407,7 @@ class TestListResourcesPromqlStrategy(TestCase):
         self.assertEqual(short_req["step"], "60s")
         self.assertEqual(fb_req["step"], "60s")
         self.assertIn("[1m])[1m:1m]", fb_req["promql"])
-        self.assertEqual(fb_req["end"], short_req["start"])
+        self.assertEqual(int(fb_req["end"]) + 60, int(short_req["start"]))
         self.assertNotIn(":]", fb_req["promql"])
         # 当前活跃资源排最前且去重，历史资源紧随其后按值降序
         self.assertEqual([obj.name for obj in result], ["live-a", "hist-high"])
@@ -433,7 +415,7 @@ class TestListResourcesPromqlStrategy(TestCase):
     def test_fallback_preserves_history_order(self):
         meta = _make_meta(K8sContainerMeta)
         start_ts = END_TS - SEVEN_DAYS
-        latest_ms = END_TS * 1000
+        latest_ms = LAST_MINUTE_MS
         recent_stopped_ms = (END_TS - 180) * 1000
         old_ms = (END_TS - 2 * 86400) * 1000
 
@@ -545,7 +527,7 @@ class TestListResourcesPromqlStrategy(TestCase):
         self.assertEqual(mock_uq.call_count, 1)
         self.assertEqual(result, [])
 
-    def test_avg_max_min_use_single_instant_query_with_minute_step(self):
+    def test_avg_max_min_use_one_three_point_range_with_minute_step(self):
         meta = _make_meta(K8sContainerMeta)
         start_ts = END_TS - FIVE_DAYS
         resp = {
@@ -558,7 +540,7 @@ class TestListResourcesPromqlStrategy(TestCase):
                         "pod_name": "pod-a",
                         "container_name": "c-a",
                     },
-                    [[12.3, END_TS * 1000]],
+                    [[12.3, LAST_MINUTE_MS]],
                 )
             ]
         }
@@ -579,8 +561,9 @@ class TestListResourcesPromqlStrategy(TestCase):
                 )
                 self.assertEqual(mock_uq.call_count, 1)
                 req = mock_uq.call_args.args[0]
-                self.assertIs(req["instant"], True)
+                self.assertNotIn("instant", req)
                 self.assertEqual(req["step"], "60s")
+                self.assertEqual(int(req["end"]) - int(req["start"]), 120)
                 self.assertIn(f"{method}_over_time(rate(", req["promql"])
                 self.assertIn("[1m])[5d:1m]", req["promql"])
                 self.assertNotIn("topk(", req["promql"])
@@ -599,7 +582,7 @@ class TestListResourcesPromqlStrategy(TestCase):
                         "pod_name": "pod-a",
                         "container_name": "c-a",
                     },
-                    [[1, END_TS * 1000]],
+                    [[1, LAST_MINUTE_MS]],
                 )
             ]
         }
@@ -722,6 +705,157 @@ class TestListAndTrendContract(TestCase):
             [[value, (self.end - age) * 1000]],
         )
 
+    def test_three_complete_minutes_are_shared_by_sort_and_trend(self):
+        # 末点缺失时按分钟回看，旧值仍可参与列表排序，不能无限期当作当前值。
+        for method in ("sum", "count", "avg", "min", "max"):
+            for age in (60, 120, 180, 240, 540):
+                with self.subTest(method=method, age=age):
+                    self.uq.reset_mock()
+                    self.uq.return_value = {"series": [self.row("a", 0, age)]}
+                    params = {**self.params, "method": method, "page_size": 1, "count_mode": "none"}
+                    listing = ListK8SResources().perform_request(params)
+                    trend = ResourceTrendResource().perform_request({**params, "resource_list": ["ns|a:app"]})
+                    self.assertEqual(self.uq.call_count, 2)
+                    if age <= 180:
+                        self.assertEqual(listing["sort_values"], trend)
+                        self.assertEqual(trend[0][self.column]["datapoints"], [[0, (self.end - age) * 1000]])
+                    else:
+                        self.assertNotIn("sort_values", listing)
+                        self.assertEqual(trend[0][self.column]["datapoints"], [])
+                        self.assertEqual(listing["items"][0]["pod"], "a")
+
+    def test_latest_valid_point_per_resource_skips_nonfinite_and_incomplete_points(self):
+        column = "container_cpu_cfs_throttled_ratio"
+        rows = [self.row("a", 2, 180), self.row("b", 7, 180), self.row("c", 4, 240)]
+        rows[0]["values"].extend(
+            [[(self.end - 120) * 1000, 0], [(self.end - 60) * 1000, float("nan")], [self.end * 1000, 9]]
+        )
+        rows[1]["values"].extend([[(self.end - 120) * 1000, float("inf")], [(self.end - 60) * 1000, None]])
+        self.uq.return_value = {"series": rows}
+        for method in ("avg", "min", "max"):
+            with self.subTest(method=method):
+                self.uq.reset_mock()
+                params = {
+                    **self.params,
+                    "column": column,
+                    "method": method,
+                    "start_time": self.end - SEVEN_DAYS + 27,
+                    "end_time": self.end + 27,
+                }
+                trends = ResourceTrendResource().perform_request(
+                    {**params, "resource_list": ["ns|a:app", "ns|b:app", "ns|c:app"]}
+                )
+                self.assertEqual(
+                    [item[column]["datapoints"] for item in trends],
+                    [[[0, (self.end - 120) * 1000]], [[7, (self.end - 180) * 1000]], []],
+                )
+                self.uq.assert_called_once()
+                request = self.uq.call_args.args[0]
+                self.assertNotIn("instant", request)
+                self.assertEqual((int(request["start"]), int(request["end"])), (self.end - 180, self.end - 60))
+                self.assertIn("[7d:1m]", request["promql"])
+
+    def test_reuse_per_resource_when_latest_points_are_staggered(self):
+        params = {**self.params, "method": "max"}
+        self.uq.return_value = {"series": [self.row("a", 0, 60), self.row("b", 7, 180)]}
+        listing = ListK8SResources().perform_request(params)
+        self.uq.assert_called_once()
+        self.assertFalse(listing["has_more"])
+        trend = ResourceTrendResource().perform_request({**params, "resource_list": ["ns|a:app", "ns|b:app"]})
+        self.assertEqual(listing["sort_values"], trend)
+        self.assertEqual(trend[1][self.column]["datapoints"], [[7, (self.end - 180) * 1000]])
+
+        # 第三个完整分钟入榜、第二个完整分钟落榜时，不能证明入榜值可复用。
+        self.uq.return_value = {
+            "series": [self.row("a", 0), self.row("b", 7, 180), self.row("c", 5, 120), self.row("d", 4, 120)]
+        }
+        self.assertNotIn("sort_values", ListK8SResources().perform_request(params))
+
+    def test_fixed_and_joined_columns_find_deleted_resources_when_paging(self):
+        for meta_cls, resource_type, scenario, column, dimension in (
+            (K8sNodeMeta, "node", "capacity", "node_cpu_usage_ratio", "node"),
+            (K8sPodMeta, "pod", "performance", "kube_pod_container_resource_requests_cpu_cores", "pod_name"),
+            (K8sPodMeta, "pod", "performance", "kube_pod_cpu_requests_ratio", "pod_name"),
+            (K8sPodMeta, "pod", "performance", "kube_pod_memory_limits_ratio", "pod_name"),
+        ):
+            meta = _make_meta(meta_cls)
+
+            def query(params):
+                start, end = int(params["start"]), int(params["end"])
+                return {
+                    "series": [
+                        _raw_series({dimension: name, "namespace": "ns"}, [[value, (self.end - age) * 1000]])
+                        for name, age, value in (("live", 60, 2), ("old", 1800, 8))
+                        if start <= self.end - age <= end
+                    ]
+                }
+
+            with (
+                self.subTest(column=column),
+                patch("monitor_web.k8s.resources.load_resource_meta", return_value=meta),
+                patch.object(meta, "get_from_meta", return_value=[]),
+            ):
+                self.uq.side_effect = query
+                params = {
+                    **self.params,
+                    "method": "avg",
+                    "resource_type": resource_type,
+                    "column": column,
+                    "scenario": scenario,
+                    "page_size": 1,
+                }
+                self.uq.reset_mock()
+                first = ListK8SResources().perform_request(params)
+                self.assertTrue(first["has_more"])
+                self.assertEqual(self.uq.call_count, 2)
+                tail, history = [call.args[0] for call in self.uq.call_args_list]
+                self.assertEqual(int(history["end"]) + 60, int(tail["start"]))
+                self.assertNotIn("[7d:1m]", history["promql"])
+                second = ListK8SResources().perform_request({**params, "page": 2})
+                self.assertFalse(second["has_more"])
+                self.assertEqual([row[resource_type] for row in second["items"]], ["live", "old"])
+                self.assertNotIn("sort_values", second)
+                total = ListK8SResources().perform_request({**params, "count_mode": "total"})
+                self.assertEqual(total["count"], 2)
+
+    def test_total_counts_all_historical_nodes_when_tail_is_empty(self):
+        meta = _make_meta(K8sNodeMeta)
+        history = [_raw_series({"node": f"n{i}"}, [[i, (self.end - i * 600) * 1000]]) for i in (1, 2, 3)]
+        self.uq.side_effect = [{"series": []}, {"series": history}]
+        params = {
+            **self.params,
+            "method": "avg",
+            "scenario": "capacity",
+            "resource_type": "node",
+            "column": "node_cpu_usage_ratio",
+            "page_size": 1,
+        }
+        del params["count_mode"]
+        with (
+            patch("monitor_web.k8s.resources.load_resource_meta", return_value=meta),
+            patch.object(meta, "get_from_meta", return_value=[]),
+        ):
+            result = ListK8SResources().perform_request(params)
+        self.assertEqual(result["count"], 3)
+        self.assertEqual([row["node"] for row in result["items"]], ["n1"])
+        self.assertNotIn("sort_values", result)
+
+    def test_newest_valid_point_wins_across_series_for_the_same_pod(self):
+        meta = _make_meta(K8sPodMeta)
+        rows = [
+            _raw_series(
+                {"namespace": "ns", "pod_name": "p", "workload_kind": "Deployment", "workload_name": workload},
+                [[value, (self.end - age) * 1000]],
+            )
+            for workload, age, value in (("new", 60, 0), ("old", 120, 5), ("missing", 60, None))
+        ]
+        params = {**self.params, "resource_type": "pod", "resource_list": ["ns|p"]}
+        for ordered in (rows, rows[::-1], rows[:2]):
+            with patch("monitor_web.k8s.resources.load_resource_meta", return_value=meta):
+                self.uq.return_value = {"series": ordered}
+                trend = ResourceTrendResource().perform_request(params)
+            self.assertEqual(trend[0][self.column]["datapoints"], [[0, (self.end - 60) * 1000]])
+
     def test_one_more_live_row_skips_history_and_metadata_and_reuses_zero(self):
         self.uq.return_value = {"series": [self.row("a", 0), self.row("b", 2), self.row("c", 1)]}
         result = ListK8SResources().perform_request({**self.params, "order_by": "asc"})
@@ -749,7 +883,7 @@ class TestListAndTrendContract(TestCase):
         self.assertTrue(first["has_more"])
         self.assertEqual(len(first["items"]), 2)
         short, previous = [call.args[0] for call in self.uq.call_args_list]
-        self.assertEqual(previous["end"], short["start"])
+        self.assertEqual(int(previous["end"]) + 60, int(short["start"]))
         self.assertEqual(previous["step"], "60s")
         self.assertLess(int(previous["start"]), self.end - 1800)
         self.assertGreater(int(previous["end"]), self.end - 1800)
@@ -765,6 +899,26 @@ class TestListAndTrendContract(TestCase):
         self.assertEqual([item["pod"] for item in result["items"]], ["latest", "older"])
         self.assertFalse(result["has_more"])
         self.assertNotIn("sort_values", result)
+
+    def test_chart_top_and_bottom_match_full_range_with_historical_extremes(self):
+        # 图表默认按 sum 选资源。全窗口也先取末分钟上报的资源，只有不足才按历史值补位。
+        history = [self.row("high", 99, 3600), self.row("low", 0, 3600)]
+        active = [self.row("a", 3), self.row("b", 1)]
+        for order in ("asc", "desc"):
+            for live_count in (0, 1, 2):
+                with self.subTest(order=order, live_count=live_count):
+                    params = {**self.params, "include_sort_values": False, "order_by": order}
+                    live = active[:live_count]
+                    self.uq.side_effect = [{"series": live + history}]
+                    full = ListK8SResources().perform_request({**params, "count_mode": "total"})
+                    self.assertEqual(int(self.uq.call_args.args[0]["start"]), params["start_time"])
+                    self.uq.reset_mock()
+                    self.uq.side_effect = [{"series": live}, {"series": history}]
+                    chart = ListK8SResources().perform_request({**params, "count_mode": "none"})
+                    self.assertEqual(chart, {"items": full["items"]})
+                    self.assertEqual(self.uq.call_count, 1 if live_count == 2 else 2)
+                    if live_count < 2:
+                        self.assertEqual(int(self.uq.call_args.args[0]["start"]), params["start_time"])
 
     def test_chart_and_legacy_count_modes(self):
         self.uq.return_value = {"series": [self.row("a", 2), self.row("b", 1)]}
@@ -783,7 +937,7 @@ class TestListAndTrendContract(TestCase):
         result = ListK8SResources().perform_request({**self.params, "method": "max"})
         self.uq.assert_called_once()
         req = self.uq.call_args.args[0]
-        self.assertTrue(req["instant"])
+        self.assertNotIn("instant", req)
         self.assertEqual(req["end"], str(self.end - 60))
         self.assertTrue(req["promql"].startswith("topk(3,"))
         self.assertIn("[1m])[7d:1m]", req["promql"])
@@ -831,7 +985,7 @@ class TestResourceTrendPromqlStrategy(TestCase):
 
     def test_trend_sum_uses_short_window_only_and_handles_empty_or_stale_series(self):
         start_ts = END_TS - SEVEN_DAYS
-        latest_ms = END_TS * 1000
+        latest_ms = LAST_MINUTE_MS
         stale_ms = (END_TS - 300) * 1000
         raw = {
             "series": [
@@ -867,19 +1021,19 @@ class TestResourceTrendPromqlStrategy(TestCase):
         req = mock_uq.call_args.args[0]
         self.assertNotIn("instant", req)
         self.assertEqual(req["step"], "60s")
-        self.assertEqual(int(req["end"]) - int(req["start"]), K8S_SHORT_WINDOW_SECONDS)
+        self.assertEqual(int(req["end"]) - int(req["start"]), 120)
         by_name = {item["resource_name"]: item["container_memory_working_set_bytes"]["datapoints"] for item in trends}
         self.assertEqual(by_name["ns-a|pod-live"], [[0, latest_ms]])
         self.assertEqual(by_name["ns-a|pod-stale"], [])
         self.assertEqual(by_name["ns-a|pod-empty"], [])
 
-    def test_trend_avg_uses_instant_query_and_minute_step(self):
+    def test_trend_avg_preserves_long_inner_window_and_three_minute_outer_range(self):
         start_ts = END_TS - SEVEN_DAYS
         raw = {
             "series": [
                 _raw_series(
                     {"namespace": "ns-a", "pod_name": "pod-a", "container_name": "c-a"},
-                    [[0.25, END_TS * 1000]],
+                    [[0.25, LAST_MINUTE_MS]],
                 )
             ]
         }
@@ -908,12 +1062,12 @@ class TestResourceTrendPromqlStrategy(TestCase):
 
         self.assertEqual(mock_uq.call_count, 1)
         req = mock_uq.call_args.args[0]
-        self.assertIs(req["instant"], True)
+        self.assertNotIn("instant", req)
         self.assertEqual(req["step"], "60s")
         self.assertIn("[1m])[7d:1m]", req["promql"])
         self.assertEqual(int(req["end"]), END_TS // 60 * 60 - 60)
         self.assertNotIn(":]", req["promql"])
-        self.assertEqual(trends[0]["container_cpu_usage_seconds_total"]["datapoints"], [[0.25, END_TS * 1000]])
+        self.assertEqual(trends[0]["container_cpu_usage_seconds_total"]["datapoints"], [[0.25, LAST_MINUTE_MS]])
 
     def test_resource_trend_inherits_k8s_overview_resource_and_checks_token_permission(self):
         self.assertTrue(issubclass(ResourceTrendResource, ApiAuthResource))
@@ -967,7 +1121,7 @@ class TestResourceTrendPromqlStrategy(TestCase):
                     "pod_name": "pod-a",
                     "container_name": "c-a",
                 },
-                "datapoints": [[0.5, END_TS * 1000]],
+                "datapoints": [[0.5, LAST_MINUTE_MS]],
             }
         ]
         with (
@@ -1029,7 +1183,7 @@ class TestResourceTrendPromqlStrategy(TestCase):
             "series": [
                 _raw_series(
                     {"namespace": "ns-a", "pod_name": "pod-a", "container_name": "c-a"},
-                    [[0.5, END_TS * 1000]],
+                    [[0.5, LAST_MINUTE_MS]],
                 )
             ]
         }
@@ -1058,7 +1212,7 @@ class TestResourceTrendPromqlStrategy(TestCase):
         mock_uq.assert_called_once()
         mock_legacy.assert_not_called()
         self.assertEqual(len(trends), 1)
-        self.assertEqual(trends[0]["container_cpu_usage_seconds_total"]["datapoints"], [[0.5, END_TS * 1000]])
+        self.assertEqual(trends[0]["container_cpu_usage_seconds_total"]["datapoints"], [[0.5, LAST_MINUTE_MS]])
 
     def test_trend_restores_meta_legacy_flag_after_request(self):
         meta = _make_meta(K8sContainerMeta, optimize_templates=False)
@@ -1080,7 +1234,7 @@ class TestResourceTrendPromqlStrategy(TestCase):
             "series": [
                 _raw_series(
                     {"namespace": "ns-a", "pod_name": "pod-a", "container_name": "c-a"},
-                    [[0.5, END_TS * 1000]],
+                    [[0.5, LAST_MINUTE_MS]],
                 )
             ]
         }
@@ -1100,18 +1254,18 @@ class TestResourceTrendPromqlStrategy(TestCase):
                 ResourceTrendResource().perform_request(payload)
         self.assertTrue(meta.use_legacy_promql)
 
-    def test_trend_instant_keeps_all_valid_single_points_without_max_ts_pruning(self):
+    def test_trend_chooses_recent_minute_independently_per_resource(self):
         start_ts = END_TS - FIVE_DAYS
         meta = _make_meta(K8sContainerMeta)
         series_resp = {
             "series": [
                 _raw_series(
                     {"namespace": "ns-a", "pod_name": "pod-a", "container_name": "c-a"},
-                    [[0.3, (END_TS - 1) * 1000]],
+                    [[0.3, LAST_MINUTE_MS - 120000]],
                 ),
                 _raw_series(
                     {"namespace": "ns-a", "pod_name": "pod-b", "container_name": "c-b"},
-                    [[0.7, END_TS * 1000]],
+                    [[0.7, LAST_MINUTE_MS]],
                 ),
             ]
         }
@@ -1136,8 +1290,8 @@ class TestResourceTrendPromqlStrategy(TestCase):
                 }
             )
         by_res = {item["resource_name"]: item[column]["datapoints"] for item in trends}
-        self.assertEqual(by_res["ns-a|pod-a:c-a"], [[0.3, (END_TS - 1) * 1000]])
-        self.assertEqual(by_res["ns-a|pod-b:c-b"], [[0.7, END_TS * 1000]])
+        self.assertEqual(by_res["ns-a|pod-a:c-a"], [[0.3, LAST_MINUTE_MS - 120000]])
+        self.assertEqual(by_res["ns-a|pod-b:c-b"], [[0.7, LAST_MINUTE_MS]])
 
     def test_trend_legacy_endpoint_keeps_trailing_null_semantics(self):
         start_ts = END_TS - FIVE_DAYS

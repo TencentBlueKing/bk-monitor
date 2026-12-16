@@ -372,7 +372,7 @@ class TestFederatedResources(TestCase):
     def test_pod_trends_keep_namespaces_separate_and_preserve_unique_legacy_keys(self):
         column = "container_cpu_usage_seconds_total"
         series = [
-            {"dimensions": {"namespace": namespace, "pod_name": pod}, "datapoints": [[value, 60]]}
+            {"dimensions": {"namespace": namespace, "pod_name": pod}, "datapoints": [[value, 60000]]}
             for namespace, pod, value in (("alpha", "app", 1), ("beta", "app", 2), ("alpha", "legacy", 3))
         ]
         with patch.object(ResourceTrendResource, "get_series_with_promql", return_value=series) as query:
@@ -394,7 +394,7 @@ class TestFederatedResources(TestCase):
         self.assertIn('namespace="beta",pod_name="app"', promql)
         self.assertEqual(
             {item["resource_name"]: item[column]["datapoints"] for item in trends},
-            {"alpha|app": [[1, 60]], "beta|app": [[2, 60]], "legacy": [[3, 60]]},
+            {"alpha|app": [[1, 60000]], "beta|app": [[2, 60000]], "legacy": [[3, 60000]]},
         )
 
     def test_project_uses_proxy_namespaces_without_member_access(self):
@@ -833,7 +833,7 @@ class TestFederatedResources(TestCase):
                 series = [
                     {
                         "dimensions": {"namespace": namespace, field: "api", "pod_name": "app"},
-                        "datapoints": [[value, 60]],
+                        "datapoints": [[value, 60000]],
                     }
                     for namespace, value in (("alpha", 3), ("beta", 9))
                 ]
@@ -855,7 +855,7 @@ class TestFederatedResources(TestCase):
                     trends = ResourceTrendResource()(params)
                 self.assertEqual(
                     {item["resource_name"]: item[column]["datapoints"] for item in trends},
-                    {f"alpha|{name}": [[3, 60]], f"beta|{name}": [[9, 60]]},
+                    {f"alpha|{name}": [[3, 60000]], f"beta|{name}": [[9, 60000]]},
                 )
                 self.assertIn('namespace="alpha"', query.call_args.args[0])
                 self.assertIn('namespace="beta"', query.call_args.args[0])

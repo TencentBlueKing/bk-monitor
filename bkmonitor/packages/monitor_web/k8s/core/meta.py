@@ -32,6 +32,9 @@ from monitor_web.k8s.core.gpu_compat import gpu_or
 from monitor_web.k8s.core.pod_memory import POD_MEMORY_METRICS, pod_memory_usage
 from monitor_web.k8s.core.promql_query import (
     K8S_BASE_STEP_SECONDS,
+    K8S_RECENT_WINDOW_SECONDS,
+    get_k8s_query_bounds,
+    get_k8s_recent_point,
     get_k8s_short_window,
     is_k8s_list_query_optimize_enabled,
     query_k8s_promql_legacy,
@@ -196,6 +199,27 @@ class K8sResourceMeta:
     method = ""
     agg_interval = ""
     use_legacy_promql = True
+
+    # 只有整条表达式按所选窗口聚合时，末端结果才能覆盖历史资源。
+    # 固定聚合、瞬时配额和依赖实时关联的指标都需要保留历史补查能力。
+    window_metrics = {
+        "container_cpu_usage_seconds_total",
+        "container_cpu_cfs_throttled_ratio",
+        "container_memory_working_set_bytes",
+        "container_network_receive_bytes_total",
+        "container_network_transmit_bytes_total",
+        "node_boot_time_seconds",
+        "node_cpu_seconds_total",
+        "node_memory_working_set_bytes",
+        "node_memory_usage_ratio",
+        "node_pod_usage",
+        "node_network_receive_bytes_total",
+        "node_network_transmit_bytes_total",
+        "node_network_receive_packets_total",
+        "node_network_transmit_packets_total",
+        "node_gpu_mem_used",
+        "node_gpu_power_usage",
+    }
 
     @property
     def resource_field_list(self):
@@ -418,15 +442,20 @@ class K8sResourceMeta:
                 )
                 return self._series_to_resource_objs(series, order_by=order_by, page_size=page_size)
 
-            instant = method in {"avg", "max", "min"}
+            aggregate = method in {"avg", "max", "min"}
+            covers_history = aggregate and order_by.lstrip("-") in self.window_metrics
             limit = page_size + int(count_mode == "has_more")
-            # 单点 TopK 无法推断总数。需要总数的老客户端取每个资源的一个聚合值。
-            topk = None if instant and count_mode == "total" else limit
-            query_start = start_time
-            if not instant and count_mode != "total":
+            # 需要总数时，纯窗口指标保留每个资源的聚合结果。其余列沿用范围 TopK。
+            topk = None if covers_history and count_mode == "total" else limit
+            recent_start, _ = get_k8s_short_window(start_time, end_time, K8S_RECENT_WINDOW_SECONDS)
+            if aggregate:
+                query_start = recent_start
+            elif count_mode == "total":
+                query_start = start_time
+            else:
                 query_start, _ = get_k8s_short_window(start_time, end_time)
-                if query_start - start_time < K8S_BASE_STEP_SECONDS:
-                    query_start = start_time
+            if not covers_history and query_start - start_time < K8S_BASE_STEP_SECONDS:
+                query_start = start_time
 
             def query(start, end, size):
                 return query_k8s_promql_series(
@@ -434,11 +463,10 @@ class K8sResourceMeta:
                     promql=self.meta_prom_by_sort(order_by=order_by, page_size=size),
                     start_time=start,
                     end_time=end,
-                    instant=instant,
                 )
 
             series = query(query_start, end_time, topk)
-            if instant and topk and len(series) >= limit:
+            if aggregate and topk and len(series) >= limit:
                 # 多条时序可能映射到同一资源，不能把重复项算作下一页。
                 identities = set(self._resource_names(series))
                 if len(identities) < limit:
@@ -450,24 +478,20 @@ class K8sResourceMeta:
                 current.sort(key=lambda entry: entry[0], reverse=reverse)
             objects, seen = self._lines_to_resource_objs(current)
 
-            if sort_series is not None and getattr(series, "complete", False) and len(current) == len(objects):
-                # 只复用真实末点。历史补位、缺失或歧义行由前端整列回退到趋势查询。
-                for _, line in current[:page_size]:
-                    point = next(pt for pt in reversed(line["datapoints"]) if pt[0] is not None)
-                    sort_series.append({"dimensions": line["dimensions"], "datapoints": [point]})
-
-            if count_mode != "total" and len(objects) >= limit:
-                return objects[:limit]
-
-            if query_start > start_time:
+            enough = count_mode != "total" and len(objects) >= limit
+            if not enough and not covers_history and query_start > start_time:
                 # 回退只补短窗之前的区间。两次使用同一 1m 网格，分界点仅由短窗保留。
                 recent = set(self._resource_names(line for _, _, line in historical))
                 # 一页活跃资源加任意额外历史资源，已经足以证明可继续滚动。
                 has_more = count_mode == "has_more" and len(objects) == page_size and bool(recent - seen)
+                if aggregate and not has_more:
+                    # 历史仅用于补齐资源。带实时关联的比率列按分钟找候选，避免每分钟重算整个长窗口。
+                    self.set_agg_interval(start_time, start_time + K8S_BASE_STEP_SECONDS)
                 older = [] if has_more else query(start_time, query_start, topk)
                 if not current:
                     # 短窗完全停报时，仍让全窗口最近上报的一组资源排在历史高值之前。
-                    return self._series_to_resource_objs([*older, *series], order_by=order_by, page_size=limit)[:limit]
+                    history = self._series_to_resource_objs([*older, *series], order_by=order_by, page_size=limit)
+                    return history if count_mode == "total" else history[:limit]
                 for line in older:
                     try:
                         if self.get_resource_name(line) in recent:
@@ -480,9 +504,31 @@ class K8sResourceMeta:
                     elif len(older) <= limit:
                         empty.append((float("-inf"), line))
 
-            if order_by:
-                historical.sort(key=lambda entry: (entry[0], entry[1]), reverse=reverse)
-            remaining = [(value, line) for value, _, line in historical] + empty
+            remaining = []
+            if not enough:
+                if order_by:
+                    historical.sort(key=lambda entry: (entry[0], entry[1]), reverse=reverse)
+                remaining = [(value, line) for value, _, line in historical] + empty
+
+            if sort_series is not None and getattr(series, "complete", False) and len(current) == len(objects):
+                candidates = current[:page_size]
+                # 当各分钟的 TopK 发生轮换时，较早入榜的点未必是该资源的最新值。
+                # 只在候选未被截断且资源身份无歧义时，复用不同分钟的值。
+                if (
+                    len(candidates) < page_size
+                    and (topk is None or len(series) <= topk)
+                    and len(series) == len(set(self._resource_names(series)))
+                ):
+                    candidates.extend(remaining[: page_size - len(candidates)])
+                bounds = get_k8s_query_bounds(recent_start, end_time)
+                for _, line in candidates:
+                    point = get_k8s_recent_point(line.get("datapoints"), bounds)
+                    if point is None:
+                        break
+                    sort_series.append({"dimensions": line["dimensions"], "datapoints": [point]})
+
+            if enough:
+                return objects[:limit]
             extra, _ = self._lines_to_resource_objs(remaining, seen_resource_ids=seen)
             return objects + extra if count_mode == "total" else (objects + extra)[:limit]
         finally:

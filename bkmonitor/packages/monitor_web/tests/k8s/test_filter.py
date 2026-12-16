@@ -976,7 +976,7 @@ class TestK8sListResources(TestCase):
                 "target": "{namespace=bkmonitor-operator}",
                 "metric_field": "_result_",
                 "datapoints": [
-                    [2812.33, 1734425040000],
+                    [2812.33, (validated_request_data["end_time"] // 60 - 1) * 60000],
                 ],
                 "alias": "_result_",
                 "type": "line",
@@ -988,7 +988,7 @@ class TestK8sListResources(TestCase):
                 "target": "{namespace=blueking}",
                 "metric_field": "_result_",
                 "datapoints": [
-                    [40.77, 1734425040000],
+                    [40.77, (validated_request_data["end_time"] // 60 - 1) * 60000],
                 ],
                 "alias": "_result_",
                 "type": "line",
@@ -1086,7 +1086,7 @@ class TestK8sListResources(TestCase):
                 "target": "{namespace=blueking, workload_kind=Deployment, workload_name=bk-monitor-web}",
                 "metric_field": "_result_",
                 "datapoints": [
-                    [587.75, 1732602420000],
+                    [587.75, (validated_request_data["end_time"] // 60 - 1) * 60000],
                 ],
                 "alias": "_result_",
                 "type": "line",
@@ -1103,7 +1103,7 @@ class TestK8sListResources(TestCase):
                 "target": "{namespace=blueking, workload_kind=Deployment, workload_name=bk-monitor-web-beat}",
                 "metric_field": "_result_",
                 "datapoints": [
-                    [1.68, 1732602420000],
+                    [1.68, (validated_request_data["end_time"] // 60 - 1) * 60000],
                 ],
                 "alias": "_result_",
                 "type": "line",
@@ -1211,7 +1211,7 @@ class TestK8sListResources(TestCase):
                 }""",
                 "metric_field": "_result_",
                 "datapoints": [
-                    [644.77, 1732794960000],
+                    [644.77, (validated_request_data["end_time"] // 60 - 1) * 60000],
                 ],
                 "alias": "_result_",
                 "type": "line",
@@ -1252,7 +1252,7 @@ class TestK8sListResources(TestCase):
             "method": "sum",
             "column": "container_cpu_usage_seconds_total",
         }
-        latest_time = 1733104260000
+        latest_time = (validated_request_data["end_time"] // 60 - 1) * 60000
         old_time = latest_time - 60000
 
         def build_series(pod_name, datapoints):
@@ -1319,7 +1319,7 @@ class TestK8sListResources(TestCase):
                 },
                 "target": "{namespace=blueking, pod=bk-monitor-web-579f6bf4bc-nmld9}",
                 "metric_field": "_result_",
-                "datapoints": [[661.64, 1733104260000]],
+                "datapoints": [[661.64, (validated_request_data["end_time"] // 60 - 1) * 60000]],
                 "alias": "_result_",
                 "type": "line",
                 "dimensions_translation": {},
@@ -1453,7 +1453,7 @@ class TestK8sListResources(TestCase):
                     workload_name=bk-monitor-web
                 }""",
                 "metric_field": "_result_",
-                "datapoints": [[661.64, 1733104260000]],
+                "datapoints": [[661.64, (validated_request_data["end_time"] // 60 - 1) * 60000]],
                 "alias": "_result_",
                 "type": "line",
                 "dimensions_translation": {},
@@ -1515,7 +1515,7 @@ class TestK8sListResources(TestCase):
                     workload_name=bk-monitor-web
                 }""",
                 "metric_field": "_result_",
-                "datapoints": [[661.64, 1733104260000]],
+                "datapoints": [[661.64, (validated_request_data["end_time"] // 60 - 1) * 60000]],
                 "alias": "_result_",
                 "type": "line",
                 "dimensions_translation": {},
@@ -1525,10 +1525,7 @@ class TestK8sListResources(TestCase):
         with mock.patch("api.unify_query.default.QueryDataByPromqlResource.perform_request") as mock_graph_unify_query:
             mock_graph_unify_query.return_value = {"series": query_result}
             container_list = ListK8SResources()(validated_request_data)
-            print(container_list)
-
-        meta = load_resource_meta(validated_request_data["resource_type"], 2, "BCS-K8S-00000")
-        meta.set_agg_interval(validated_request_data["start_time"], validated_request_data["end_time"])
-        meta.set_agg_method(validated_request_data["method"])
-        print(meta.meta_prom_with_container_cpu_usage_seconds_total)
-        print(meta.meta_prom_by_sort("container_cpu_usage_seconds_total"))
+        self.assertEqual(container_list["items"][0]["pod"], query_result[0]["dimensions"]["pod_name"])
+        request = mock_graph_unify_query.call_args.args[0]
+        self.assertEqual(int(request["end"]) - int(request["start"]), 120)
+        self.assertIn("[1h:1m]", request["promql"])

@@ -107,6 +107,7 @@ def builders():
             "method",
             "agg_interval",
             "_resource_names",
+            "window_metrics",
             "use_legacy_promql",
             "federated_resource_filter",
             "resource_field_list",
@@ -388,7 +389,7 @@ class TestPodMemoryQueries(unittest.TestCase):
     def test_real_trend_preserves_namespace_filters_on_each_branch(self):
         self.query.return_value = {
             "series": [
-                {"dimensions": {"namespace": ns, "pod_name": "demo-pod"}, "datapoints": [[value, 60000]]}
+                {"dimensions": {"namespace": ns, "pod_name": "demo-pod"}, "datapoints": [[value, 540000]]}
                 for ns, value in (("default", 0), ("other", 20))
             ]
         }
@@ -407,7 +408,7 @@ class TestPodMemoryQueries(unittest.TestCase):
             }
         )
         self.assertEqual({line["resource_name"] for line in response}, {"default|demo-pod", "other|demo-pod"})
-        self.assertEqual(response[0][METRIC]["datapoints"], [[0, 60000]])
+        self.assertEqual(response[0][METRIC]["datapoints"], [[0, 540000]])
         query = self.query.call_args.kwargs["promql"]
         self.assertIn('namespace="other"', query)
         self.assertEqual(query.count('"parent", "__name__", "pod_memory_working_set_bytes"'), 2)
