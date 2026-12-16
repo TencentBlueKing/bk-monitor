@@ -1374,24 +1374,24 @@ class StrategyCacheManager(CacheManager):
 
             # 获取策略列表, 执行缓存策略刷新操作
             strategies = list(strategies_map.values())
-            conflicted = False
             for processor in processors:
                 try:
                     start = time.time()
                     processor(strategies)
                     logger.info(f"refresh strategy {processor.__name__} cost: {time.time() - start}")
                 except StrategyPublicationConflict as e:
-                    # 本轮读库之后增量刷新已经发布：本轮的快照旧了，列表、标记和后面的索引都不写，留给下一轮全量
-                    logger.info("[refresh_strategy_cache]: round dropped, reason=PUBLISHED_BY_ANOTHER_REFRESH")
-                    exc, conflicted = e, True
-                    break
+                    # 本轮读库之后增量刷新已经发布：本轮快照里的列表旧了，不能用它把刚停用的策略写回列表、删掉它的标记，
+                    # 这一笔跳过，留给下一轮全量。其余索引（实时、事件、自愈、业务、详情）只有全量会整份重写，照常写，
+                    # 否则策略变更不断时它们会一直写不上、直到过期
+                    logger.info("[refresh_strategy_cache]: strategy ids skipped, reason=PUBLISHED_BY_ANOTHER_REFRESH")
+                    exc = e
                 except Exception as e:
                     logger.exception(f"refresh strategy error when {processor.__name__}")
                     exc = e
 
             # 策略处理期间删除的策略，直接清理
             histories = StrategyHistoryModel.objects.filter(create_time__gt=datetime.fromtimestamp(process_time))
-            if not conflicted and histories.exists():
+            if histories.exists():
                 target_biz_set, to_be_deleted_strategy_ids = cls.handle_history_strategies(
                     histories, with_group_key=False
                 )
