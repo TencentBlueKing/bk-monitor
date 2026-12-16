@@ -25,41 +25,21 @@
  */
 import { computed, nextTick, onMounted, onScopeDispose, shallowRef, watch } from 'vue';
 
-import { type DateValue, DateRange } from '@blueking/date-picker';
 import { Message } from 'bkui-vue';
 import { copyText } from 'monitor-common/utils/utils';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 
-import { getApplications, getFavorite, getLabelKeys, getLabelValues, getServiceDetail } from '../services/profiling';
+import { getApplications, getFavorite } from '../services/profiling';
 import { createHistoryFilters, executionKey } from '../utils/collection-history';
 import { createCollectionResultsState } from '../utils/collection-results';
-import {
-  buildProfileQuery,
-  clampSelection,
-  createQueryState,
-  createViewState,
-  defaultTimeRange,
-  restoreQueryState,
-  restoreSelection,
-} from '../utils/query';
+import { createQueryState, createViewState, defaultTimeRange, restoreQueryState } from '../utils/query';
+import { useProfilingApplication, useProfilingRefresh } from './use-profiling-application';
 import { useProfilingFiles } from './use-profiling-files';
-import { type IFilterField, type IGetValueFnParams, EFieldType, EMethod } from '@/components/retrieval-filter/typing';
 import { getDefaultTimezone, updateTimezone } from '@/i18n/dayjs';
 import { useAppStore } from '@/store/modules/app';
 
-import type {
-  Application,
-  CompareMode,
-  ProfileQuery,
-  ProfileViewState,
-  ProfilingFavorite,
-  ProfilingTab,
-  QuerySide,
-  QueryState,
-  SelectionRange,
-  ServiceDetail,
-} from '../types';
+import type { Application, ProfilingFavorite, ProfilingTab, QueryState, SelectionRange } from '../types';
 import type { CollectionResultSelection } from '../types/collection-history';
 
 export type UseProfilingQueryReturn = ReturnType<typeof useProfilingQuery>;
@@ -71,17 +51,11 @@ export function useProfilingQuery() {
   const app = useAppStore();
   // state 保存正在编辑的条件；图表只消费 submitted，避免输入过程触发请求。
   const state = shallowRef(createQueryState(getDefaultTimezone()));
-  const submitted = shallowRef<null | ProfileQuery>(null);
+  const bizId = computed(() => Number(app.bizId));
+  const application = useProfilingApplication({ state, bizId });
+  const { loading, error, active, bounds, resolveRange, loadService, patchView } = application;
   const applications = shallowRef<Application[]>([]);
-  const detail = shallowRef<null | ServiceDetail>(null);
-  const fields = shallowRef<IFilterField[]>([]);
-  const loading = shallowRef(false);
-  const error = shallowRef('');
-  const labelError = shallowRef('');
-  const labelsLoading = shallowRef(false);
   const initialFavorite = shallowRef<null | ProfilingFavorite>(null);
-  const revision = shallowRef(0);
-  const refreshBusy = shallowRef(false);
   const collectionRevision = shallowRef(0);
   const collectionBusy = shallowRef(false);
   const collectionRange = shallowRef<null | SelectionRange>(null);
@@ -89,75 +63,30 @@ export function useProfilingQuery() {
   const collectionActive = computed(
     () => state.value.view.tab === 'collection' && ['history', 'results'].includes(state.value.collection.tab)
   );
-  const bounds = computed(() => state.value.resolvedTimeRange);
-  const active = computed(() => state.value.view.tab === 'application');
   let controller: AbortController;
-  let labelController: AbortController;
-  let valueController = new AbortController();
-  let timer: ReturnType<typeof setTimeout>;
   let disposed = false;
   let writingQuery = '';
   let initialized = false;
   let restoring = 0;
-  let filterQueryPending = false;
   // 采集视图的默认时间范围，只在采集视图内生效
   const collectionTimeRange: QueryState['timeRange'] = ['now-7d', 'now'];
   // 进入采集视图前的全局时间范围，离开时恢复，避免采集默认的 7 天污染应用主查询；
   // 刷新或直接打开采集链接时没有快照，回落到应用默认范围
   let timeRangeBeforeCollection: null | QueryState['timeRange'] = null;
   const pendingWrites = new Set<string>();
-  const valueCache = new Map<string, Promise<string[]>>();
 
-  const serviceOptions = applications;
-  const files = useProfilingFiles({ state, bizId: computed(() => Number(app.bizId)), patch, resolveRange });
+  const files = useProfilingFiles({ state, bizId, patch, resolveRange });
 
   function patch(value: Partial<QueryState>) {
-    state.value = {
-      ...state.value,
-      // 改变全局时间后旧边界不再有效，URL 应使用新时间；单纯切视图沿用查询现场。
-      ...(value.timeRange || value.timezone ? { resolvedTimeRange: null } : {}),
-      ...(value.timeRange && state.value.view.tab === 'file'
-        ? { file: { ...state.value.file, pendingTimeRange: false } }
-        : {}),
-      ...value,
-    };
-  }
-
-  function patchView(value: Partial<ProfileViewState>) {
-    patch({ view: { ...state.value.view, ...value } });
+    if (value.timeRange && state.value.view.tab === 'file') {
+      value = { file: { ...state.value.file, pendingTimeRange: false }, ...value };
+    }
+    application.patch(value);
   }
 
   // 当前全局范围是否仍是进入采集时自动写入的默认范围
   function isCollectionDefaultRange(range: QueryState['timeRange']) {
     return range[0] === collectionTimeRange[0] && range[1] === collectionTimeRange[1];
-  }
-
-  function changeFilters(
-    value: Partial<Pick<QueryState, 'commonWhere' | 'comparisonCommonWhere' | 'comparisonWhere' | 'where'>>
-  ) {
-    if (
-      Object.entries(value).every(
-        ([key, conditions]) => JSON.stringify(state.value[key]) === JSON.stringify(conditions)
-      )
-    )
-      return;
-    patch(value);
-    if (filterQueryPending) return;
-    filterQueryPending = true;
-    // 常驻条件转回搜索框会连续发出两次变更；等本轮状态更新完成后只查询一次。
-    nextTick(() => {
-      if (filterQueryPending && !disposed) executeQuery();
-    });
-  }
-
-  function resolveRange(): SelectionRange {
-    const range = new DateRange(state.value.timeRange as DateValue, 'YYYY-MM-DD HH:mm:ssZZ', state.value.timezone);
-    const start = range.startDate?.valueOf();
-    const end = range.endDate?.valueOf();
-    if (!range.isValidate || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
-      throw new Error('请选择有效的时间范围');
-    }
-    return [start, end];
   }
 
   function syncUrl() {
@@ -182,40 +111,7 @@ export function useProfilingQuery() {
     }
   }
 
-  async function loadLabels() {
-    // 标签值缓存只属于当前查询；更新字段时同时取消旧值请求，避免跨服务复用。
-    labelController?.abort();
-    valueController.abort();
-    valueController = new AbortController();
-    valueCache.clear();
-    labelController = new AbortController();
-    const current = labelController;
-    labelError.value = '';
-    labelsLoading.value = false;
-    if (!submitted.value) return;
-    labelsLoading.value = true;
-    try {
-      const keys = await getLabelKeys(submitted.value, current.signal);
-      if (current.signal.aborted) return;
-      fields.value = keys
-        .filter(key => !['start', 'end', '__proto__', 'constructor', 'prototype'].includes(key))
-        .map(key => ({
-          name: key,
-          alias: key,
-          type: EFieldType.keyword,
-          isEnableOptions: true,
-          methods: [{ value: EMethod.eq, alias: '=' }],
-        }));
-    } catch (_e) {
-      if (!current.signal.aborted) labelError.value = t('标签加载失败，请重试');
-    } finally {
-      if (!current.signal.aborted) labelsLoading.value = false;
-    }
-  }
-
   function executeQuery(refreshLabels = false, refreshTrends = true) {
-    // 搜索按钮/快捷键已提交时，取消本轮条件变更排队的查询。
-    filterQueryPending = false;
     if (collectionActive.value) {
       try {
         const range = resolveRange();
@@ -235,86 +131,14 @@ export function useProfilingQuery() {
       if (refreshLabels) files.refreshRecords();
       return;
     }
-    if (!active.value) return;
-    if (!state.value.appName || !state.value.serviceName || !state.value.dataType || loading.value) return;
-    try {
-      // 框选沿用已提交的绝对时间边界；重新解析 now 会让两侧选区和趋势发生漂移。
-      const range = !refreshTrends && bounds.value ? bounds.value : resolveRange();
-      const next = {
-        ...state.value,
-        baselineRange: restoreSelection(state.value, state.value.baselineRange, range),
-        comparisonRange: restoreSelection(state.value, state.value.comparisonRange, range),
-        resolvedTimeRange: range,
-      };
-      if (next.mode === 'time') {
-        // 首次进入或重置某侧选区时，默认将全局时间平分为查询项和对比项。
-        const middle = Math.floor((range[0] + range[1]) / 2);
-        next.baselineRange ||= [range[0], middle];
-        next.comparisonRange ||= [middle, range[1]];
-      }
-      const query = buildProfileQuery(next, Number(app.bizId), range);
-      state.value = next;
-      submitted.value = query;
-      // 参数未变的手动/定时刷新也需要重取趋势；框选不会递增此版本号。
-      if (refreshTrends) revision.value += 1;
-      error.value = '';
-      syncUrl();
-      if (refreshLabels || !fields.value.length) loadLabels();
-    } catch (e) {
-      submitted.value = null;
-      error.value = t((e as Error).message);
-    }
-  }
-
-  async function loadService() {
-    controller?.abort();
-    labelController?.abort();
-    valueController.abort();
-    controller = new AbortController();
-    const current = controller;
-    submitted.value = null;
-    detail.value = null;
-    fields.value = [];
-    labelsLoading.value = false;
-    error.value = '';
-    loading.value = false;
-    if (!state.value.appName || !state.value.serviceName) return;
-    loading.value = true;
-    try {
-      const [start, end] = resolveRange();
-      const result = await getServiceDetail(
-        {
-          bk_biz_id: Number(app.bizId),
-          app_name: state.value.appName,
-          service_name: state.value.serviceName,
-          start_time: Math.floor(start / 1000),
-          end_time: Math.floor(end / 1000),
-        },
-        current.signal
-      );
-      if (current.signal.aborted) return;
-      detail.value = result;
-      const selectedType = result.data_types.find(item => item.key === state.value.dataType);
-      const dataType = selectedType || result.data_types[0];
-      if (dataType) {
-        patch({
-          dataType: dataType.key,
-          aggregation: selectedType ? state.value.aggregation : dataType.default_agg_method || 'SUM',
-        });
-      }
-      loading.value = false;
-      if (dataType) executeQuery(true);
-    } catch (e) {
-      if (!current.signal.aborted) error.value = (e as Error)?.message || t('应用服务加载失败，请重试');
-    } finally {
-      if (!current.signal.aborted) loading.value = false;
-    }
+    application.executeQuery(refreshLabels, refreshTrends);
   }
 
   async function initialize() {
     initialized = false;
     writingQuery = '';
     controller?.abort();
+    application.reset();
     controller = new AbortController();
     const current = controller;
     loading.value = true;
@@ -360,6 +184,7 @@ export function useProfilingQuery() {
       }
       loading.value = false;
       await loadService();
+      if (current.signal.aborted) return;
       initialized = true;
       syncUrl();
     } catch (e) {
@@ -374,9 +199,7 @@ export function useProfilingQuery() {
   async function changeTab(tab: ProfilingTab) {
     if (state.value.view.tab === tab) return;
     controller?.abort();
-    labelController?.abort();
-    valueController.abort();
-    loading.value = false;
+    application.cancel();
     initialized = true;
     const previousTab = state.value.view.tab;
     if (tab === 'collection' && previousTab !== 'collection') {
@@ -424,6 +247,8 @@ export function useProfilingQuery() {
     // 忽略初始化空值和组件重复回填，避免取消初始化请求或清空已有筛选条件。
     if (value.length !== 2 || !value[0] || !value[1]) return;
     if (value[0] === state.value.appName && value[1] === state.value.serviceName) return;
+    // 首次详情尚未返回时也可选择服务，接管初始化后仍需同步地址栏。
+    initialized = true;
     patch({
       appName: value[0],
       serviceName: value[1],
@@ -435,28 +260,8 @@ export function useProfilingQuery() {
       baselineRange: null,
       comparisonRange: null,
     });
+    controller?.abort();
     loadService();
-  }
-
-  function selectDataType(value: string) {
-    const item = detail.value?.data_types.find(item => item.key === value);
-    if (!item) return;
-    patch({ dataType: value, aggregation: item.default_agg_method || 'SUM' });
-    executeQuery(true);
-  }
-
-  function changeMode(mode: CompareMode) {
-    patch({ mode, baselineRange: null, comparisonRange: null });
-    if (mode !== 'none' && state.value.view.graphMode === 'callgraph') patchView({ graphMode: 'combined' });
-    executeQuery();
-  }
-
-  function selectRange(side: QuerySide, range: null | SelectionRange) {
-    if (!bounds.value) return;
-    patch({
-      [side === 'baseline' ? 'baselineRange' : 'comparisonRange']: range && clampSelection(range, bounds.value),
-    });
-    executeQuery(false, false);
   }
 
   async function applyState(value: unknown) {
@@ -465,69 +270,14 @@ export function useProfilingQuery() {
       state.value = restoreQueryState(value, getDefaultTimezone());
       updateTimezone(state.value.timezone);
       controller?.abort();
-      labelController?.abort();
-      valueController.abort();
-      loading.value = false;
+      initialized = true;
+      application.cancel();
       if (files.active.value) await files.refreshRecords(true);
       else if (active.value) await activateApplication();
     } finally {
       restoring -= 1;
       syncUrl();
     }
-  }
-
-  async function getFieldValues(params: IGetValueFnParams) {
-    const field = params.fields?.[0];
-    if (!submitted.value || !field) return { count: 0, list: [] };
-    const search = String(params.where?.find(item => item.key === field)?.value?.[0] ?? '').toLowerCase();
-    const current = valueController;
-    const limit = Math.max(params.limit || 50, 50);
-    const key = `${field}:${limit}`;
-    let request = valueCache.get(key);
-    if (!request) {
-      // 缓存 Promise 合并两侧筛选器的并发请求，搜索词在返回列表上本地过滤。
-      request = getLabelValues(submitted.value, field, limit, valueController.signal);
-      valueCache.set(key, request);
-    }
-    try {
-      const values = await request;
-      if (current.signal.aborted) return { count: 0, list: [] };
-      const matched = values.filter(value => !search || value.toLowerCase().includes(search));
-      return {
-        count: values.length === limit ? limit + 1 : matched.length,
-        list: matched.map(value => ({ id: value, name: value })),
-      };
-    } catch {
-      if (!current.signal.aborted) {
-        valueCache.delete(key);
-        labelError.value = t('标签值加载失败，请重试');
-      }
-      return { count: 0, list: [] };
-    }
-  }
-
-  function scheduleRefresh() {
-    clearTimeout(timer);
-    if (
-      disposed ||
-      (!active.value && !files.active.value && !collectionActive.value) ||
-      state.value.refreshInterval < 60000
-    )
-      return;
-    timer = setTimeout(() => {
-      if (
-        !document.hidden &&
-        !(collectionActive.value
-          ? collectionBusy.value
-          : files.active.value
-            ? files.refreshBusy.value || files.loading.value
-            : refreshBusy.value)
-      ) {
-        executeQuery();
-        if (files.active.value) files.refreshRecords();
-      }
-      scheduleRefresh();
-    }, state.value.refreshInterval);
   }
 
   function collectionCreated() {
@@ -594,14 +344,25 @@ export function useProfilingQuery() {
 
   // 展示状态与未提交的筛选条件同样可分享，但不驱动数据请求。
   watch([state, loading], syncUrl, { flush: 'post' });
-  watch(() => [state.value.refreshInterval, state.value.view.tab, state.value.collection.tab], scheduleRefresh);
+  useProfilingRefresh({
+    interval: () => (active.value || files.active.value || collectionActive.value ? state.value.refreshInterval : -1),
+    busy: () =>
+      collectionActive.value
+        ? collectionBusy.value
+        : files.active.value
+          ? files.refreshBusy.value || files.loading.value
+          : application.refreshBusy.value || loading.value,
+    refresh: () => {
+      executeQuery();
+      if (files.active.value) files.refreshRecords();
+    },
+  });
   watch([collectionActive, () => state.value.timeRange, () => state.value.timezone], () => {
     if (collectionActive.value) executeQuery();
   });
   watch(
     () => app.bizId,
     () => {
-      submitted.value = null;
       applications.value = [];
       initialFavorite.value = null;
       initialize();
@@ -625,29 +386,17 @@ export function useProfilingQuery() {
   onMounted(initialize);
   onScopeDispose(() => {
     disposed = true;
-    clearTimeout(timer);
     controller?.abort();
-    labelController?.abort();
-    valueController.abort();
   });
 
   return {
+    ...application,
     state,
     files,
     changeTab,
-    active,
-    submitted,
     applications,
-    serviceOptions,
-    detail,
-    fields,
-    loading,
-    error,
-    labelError,
-    labelsLoading,
+    serviceOptions: applications,
     initialFavorite,
-    revision,
-    refreshBusy,
     collectionRevision,
     collectionBusy,
     collectionRange,
@@ -655,20 +404,10 @@ export function useProfilingQuery() {
     collectionCreated,
     openCollectionResult,
     shareCollectionResult,
-    bounds,
-    // 只解析不写页面状态，供采集历史列表每次查询刷新时间边界
-    resolveRange,
     patch,
-    patchView,
-    changeFilters,
     executeQuery,
     initialize,
-    loadLabels,
     selectService,
-    selectDataType,
-    changeMode,
-    selectRange,
     applyState,
-    getFieldValues,
   };
 }
