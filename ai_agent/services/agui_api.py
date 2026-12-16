@@ -20,6 +20,7 @@ from ai_agent.services.agui_history import (
     WEB_STOPPED_KEY,
     AguiSessionHistory,
     EvidenceScopes,
+    WebHistory,
     alert_context_ids,
     history_list,
     record_has_tool_calls,
@@ -418,9 +419,13 @@ def prepare_history(
     recent_questions = deque(maxlen=32)
     scopes = EvidenceScopes()
     records = interface.iter_chat_session_contents(session_code, username=username)
+    web_progress_id = None
     if history_filter is not None:
         original = list(records)
         records = history_filter(session, original)
+        if isinstance(records, WebHistory):
+            web_progress_id = records.progress_id
+            records = records.records
     for record in records:
         scopes.observe(record)
         record_recent_question(recent_questions, record)
@@ -477,6 +482,7 @@ def prepare_history(
         if previous and history_filter is not None and not _previous_turn_kept(original, records, previous[0]):
             previous = None
         history.previous_exchange = previous
+        history.manual_progress_id = web_progress_id
     history.recent_questions = frozenset(recent_questions)
     _, ref = split_followup_input(history.user_input)
     if ref:

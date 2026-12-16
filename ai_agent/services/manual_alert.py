@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import logging
+import re
 import secrets
 
 from django.core.signing import BadSignature, Signer
@@ -14,6 +15,32 @@ logger = logging.getLogger("ai_whale")
 
 
 _ORIGIN = "manual_alert_origin"
+
+
+def manual_progress_id(exchange, alert_id):
+    """只从相邻、已完成的同告警回执恢复任务号，不读取答复正文。"""
+    from ai_agent.services.alert_questions import progress_alert_id, start_alert_id
+
+    if not exchange or not alert_id:
+        return ""
+    user, reply = exchange
+    prop = reply.get("property") or {}
+    extra = prop.get("extra") if isinstance(prop, dict) else None
+    task = extra.get("manual_alert_task") if isinstance(extra, dict) else None
+    task_id = task.get("analysis_id") if isinstance(task, dict) else None
+    if (
+        isinstance(task_id, str)
+        and re.fullmatch(r"alert-v1-[a-f0-9]{32}", task_id)
+        and reply.get("status") == "complete"
+        and reply.get("role") in ("assistant", "ai")
+        and user.get("role") == "user"
+        and prop.get("turn_id")
+        and prop["turn_id"] == (user.get("property") or {}).get("turn_id")
+        and task.get("alert_id") == alert_id
+        and alert_id in (start_alert_id(user.get("content")), progress_alert_id(user.get("content")))
+    ):
+        return task_id
+    return ""
 
 
 def manual_message(record, *, session_code, username, bk_biz_id):

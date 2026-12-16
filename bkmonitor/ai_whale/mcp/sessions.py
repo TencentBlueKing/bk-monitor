@@ -12,8 +12,10 @@ from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 
 from ai_agent.services.agui import ChatRun
-from ai_agent.services.agui_history import history_list, record_has_tool_calls
+from ai_agent.services.agui_history import WebHistory, history_list, record_has_tool_calls
+from ai_agent.services.alert_questions import progress_alert_id
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, requires_incident_view
+from ai_agent.services.manual_alert import manual_progress_id
 from ai_agent.services.tool_presentation import GENERATIVE_UI_TOOL_NAMES
 from ai_whale.mcp.contracts import (
     SCHEMA_VERSION,
@@ -513,7 +515,13 @@ def web_history_access(session_code, username, bk_biz_id):
         current = next((row for row in reversed(records) if row.get("role") == "user"), None)
         if current is None or not any(row is current for row in accepted):
             raise ValueError("当前会话轮次不可用")
-        return accepted
+        # 权限变化会隐藏上一轮。只携带当前已核验身份、业务、会话下的相邻任务号，不向模型暴露原记录。
+        progress_id = ""
+        if len(records) >= 3 and records[-1] is current and (alert_id := progress_alert_id(current.get("content"))):
+            prior = next((r for r in reversed(records[:-1]) if r.get("role") == "user"), None)
+            if prior:
+                progress_id = manual_progress_id((prior, records[-2]), alert_id)
+        return WebHistory(accepted, progress_id)
 
     return filter_records, partial(read_inline_alert, actor, biz) if actor else None
 

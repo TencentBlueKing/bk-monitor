@@ -21,7 +21,7 @@ from ai_agent.services.alert_metric_query import graph_unit, threshold_alert_id,
 from ai_agent.services.alert_questions import alert_question_key, progress_alert_id, start_alert_id, suggestion_question
 from ai_agent.services.alert_timeline import alert_status, alert_timeline, timeline_alert_id
 from ai_agent.services.direct_trace import direct_tool_span
-from ai_agent.services.manual_alert import ManualAlertSubmission
+from ai_agent.services.manual_alert import ManualAlertSubmission, manual_progress_id
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, GENERATIVE_UI_PUBLICATION_MARKER
 
 logger = logging.getLogger("ai_whale")
@@ -77,24 +77,6 @@ def diagnosis_arguments(question):
     return None
 
 
-def _previous_manual_task(history, alert_id):
-    if not history.previous_exchange:
-        return {}
-    user, reply = history.previous_exchange
-    prop = reply.get("property")
-    extra = prop.get("extra") if isinstance(prop, dict) else None
-    task = extra.get("manual_alert_task") if isinstance(extra, dict) else None
-    if (
-        reply.get("status") == "complete"
-        and reply.get("role") in ("assistant", "ai")
-        and isinstance(task, dict)
-        and task.get("alert_id") == alert_id
-        and alert_id in (start_alert_id(user.get("content")), progress_alert_id(user.get("content")))
-    ):
-        return task
-    return {}
-
-
 def manual_readonly_events(question, span):
     yield from _finish(question, MANUAL_READONLY_REPLY, span)
 
@@ -107,10 +89,10 @@ def manual_diagnosis_request(history, alert_id):
         history.manual_submission = ManualAlertSubmission(history.session_code, history.user_message_id)
         return history.manual_submission
     if progress_alert_id(history.user_input) == alert_id:
-        task_id = _previous_manual_task(history, alert_id).get("analysis_id")
-        if isinstance(task_id, str) and re.fullmatch(r"alert-v1-[a-f0-9]{32}", task_id):
-            return ("progress", task_id)
-        return ("progress", "")
+        task_id = getattr(history, "manual_progress_id", None)
+        if task_id is None:
+            task_id = manual_progress_id(history.previous_exchange, alert_id)
+        return ("progress", task_id)
     return None
 
 

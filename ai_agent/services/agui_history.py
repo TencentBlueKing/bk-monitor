@@ -1,5 +1,6 @@
 """Save public AG-UI events using the platform session-content write contract."""
 
+from dataclasses import dataclass
 import json
 import logging
 import re
@@ -89,8 +90,7 @@ def is_manual_readonly_receipt(turn_id, row):
         and history_list(extra.get(EVIDENCE_SCOPES_KEY)) == []
         and not extra.get(GENERATIVE_UI_EXTRA_KEY)
         and not extra.get(UNVERIFIED_EVIDENCE_KEY)
-        and not row.get("tool_calls")
-        and not (prop.get("builtin_property") or {}).get("tool_calls")
+        and not record_has_tool_calls(row)
     )
 
 
@@ -293,6 +293,14 @@ def _value_matches_stored(expected, actual) -> bool:
     return False
 
 
+@dataclass(frozen=True)
+class WebHistory:
+    """Web 会话归属已核实。仅 records 可用于模型上下文，进度定位符只供服务端重新鉴权后查询。"""
+
+    records: list
+    progress_id: str
+
+
 class AguiSessionHistory:
     def __init__(self, api, session_code, *, username, turn_id, mark_final_answer=False):
         self.api = api
@@ -317,6 +325,7 @@ class AguiSessionHistory:
         self.suggested_alert_id = None
         self.alert_queries = None
         self.manual_alert_task = None
+        self.manual_progress_id = None
         self.manual_readonly = False
         self.manual_submission = None
         self.recent_questions = frozenset()

@@ -617,6 +617,10 @@ def test_mcp_manual_alert_question_cannot_create_a_task(monkeypatch, interface, 
     submission.assert_not_called()
     assert "未发起分析" in interface.rows[-1]["content"]
     assert "manual_alert_task" not in interface.rows[-1]["property"].get("extra", {})
+    if "ID 为" in question:
+        interface.rows[-1]["tool_calls"] = "[]"
+    if "id：" in question:
+        interface.rows[-1]["property"].setdefault("builtin_property", {})["tool_calls"] = "[]"
     denied = Mock(side_effect=PermissionDenied())
     monkeypatch.setattr(sessions, "authorize_observability_tool", denied)
     saved = sessions.get_whale_session(ACTOR, request_id=run.request_id, interface=interface)
@@ -639,6 +643,45 @@ def test_mcp_manual_alert_question_cannot_create_a_task(monkeypatch, interface, 
         hidden = sessions.get_whale_session(ACTOR, request_id=run.request_id, interface=interface)
         assert "附加内容" not in hidden["answer_text"]
         denied.assert_called()
+
+
+@pytest.mark.parametrize("scenario", ["denied", "other_alert", "other_turn", "newer_question", "other_user"])
+def test_manual_progress_survives_web_evidence_filter(monkeypatch, interface, scenario):
+    from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY
+    from ai_agent.services.direct_diagnosis import manual_diagnosis_request
+
+    task_id = "alert-v1-" + "b" * 32
+    extra = {
+        "manual_alert_task": {"alert_id": "43" if scenario == "other_alert" else "42", "analysis_id": task_id},
+        EVIDENCE_SCOPES_KEY: [{"tool_name": "get_alert_info", "tool_args": {"id": "42"}}],
+    }
+    interface.rows.extend(
+        [
+            {"role": "user", "content": "重新分析告警 42", "property": {"turn_id": "start"}},
+            {
+                "role": "assistant",
+                "content": "private answer",
+                "status": "complete",
+                "property": {"turn_id": "other" if scenario == "other_turn" else "start", "extra": extra},
+            },
+        ]
+    )
+    if scenario == "newer_question":
+        interface.rows.append({"role": "user", "content": "另一条问题", "property": {"turn_id": "other"}})
+    interface.rows.append({"role": "user", "content": "查看告警 42 的分析进度", "property": {"turn_id": "progress"}})
+    denied = Mock(side_effect=PermissionDenied())
+    monkeypatch.setattr(sessions, "authorize_observability_tool", denied)
+    username = "other" if scenario == "other_user" else ACTOR.username
+    history_filter, reader = sessions.web_history_access(CODE, username, 7)
+    history, _ = agui_api.prepare_history(
+        interface, CODE, username, bk_biz_id=7, run=Mock(), history_filter=history_filter, alert_reader=reader
+    )
+    assert "private answer" not in str(history.model_records)
+    assert task_id not in str(history.model_records)
+    if scenario == "denied":
+        denied.assert_called()
+        assert history.previous_exchange is None
+    assert manual_diagnosis_request(history, "42") == ("progress", task_id if scenario == "denied" else "")
 
 
 @pytest.mark.parametrize("path", ["graph", "traces"])
