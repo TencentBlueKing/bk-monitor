@@ -125,8 +125,8 @@ class DataIdConfig(DataLinkResourceConfigBase):
         verbose_name_plural = verbose_name
         unique_together = (("bk_tenant_id", "namespace", "name"),)
 
-    # 独立清洗入口的 eventType，不参与原注册名的查找。空值沿用 ETL 推导。
-    event_type_override = models.CharField(max_length=16, blank=True, default="")
+    # 旧 Worker 注册时不写此列，NULL 表示原 DataId，沿用 ETL 推导的 eventType。
+    event_type_override = models.CharField(max_length=16, blank=True, null=True)
 
     def compose_predefined_config(self, data_source: "DataSource") -> dict[str, Any]:
         """按监控已有的 Data ID、Kafka 通道和 topic 注册 DataId。"""

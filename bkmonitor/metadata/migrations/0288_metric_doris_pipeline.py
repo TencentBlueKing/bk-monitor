@@ -13,7 +13,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name="dataidconfig",
             name="event_type_override",
-            field=models.CharField(blank=True, default="", max_length=16),
+            field=models.CharField(blank=True, max_length=16, null=True),
         ),
         migrations.AlterField(
             model_name="datalink",

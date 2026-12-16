@@ -2,6 +2,8 @@
 
 在 Metadata Django shell 使用下面两个示例。每个示例可以独立复制。首次接入传入所在业务的 `biz_id`（非 BKCC 空间传对应的负业务 ID）和同租户 Doris `cluster_id`。示例用的 `data_id` 必须已经配置原 Kafka 通道。先运行明细示例，再运行引用它的汇总示例。
 
+部署时先执行 Metadata 迁移，再滚动更新服务和 Worker。全部实例更新后再启用新的指标链路，避免旧实例把新增的 log DataId 当作原注册资源。
+
 示例在同一事务内创建 RT 并配置链路，提交后 Worker 才开始下发。跨请求调用时，首次创建可直接传入完整的 `option` 并使用默认的 `is_sync_db=True`，后续用 `modify_result_table` 调整。单独创建空表再提交配置时，两次调用之间的 RT 尚未登记为独立指标表。
 
 明细输入采用标准指标上报结构，每个 `data[]` 项含毫秒级 `timestamp`、`metrics` 键值对象，以及可选的 `dimension` 和 `target`。一条上报中命中白名单的每个指标各写一行。

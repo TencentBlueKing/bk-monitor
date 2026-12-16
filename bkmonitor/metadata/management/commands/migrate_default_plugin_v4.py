@@ -420,7 +420,7 @@ class Command(BaseCommand):
                 bk_tenant_id=self.tenant,
                 namespace=self.namespace,
                 bk_data_id=self.source.bk_data_id,
-                event_type_override="",
+                event_type_override__isnull=True,
             )
         )
         link_names = models.BkBaseResultTable.objects.filter(

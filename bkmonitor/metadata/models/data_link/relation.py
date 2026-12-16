@@ -415,7 +415,7 @@ def rebuild_simple_databus_relation(
             bk_tenant_id=databus.bk_tenant_id,
             namespace=databus.namespace,
             name=databus.data_id_name,
-            event_type_override="",
+            event_type_override__isnull=True,
         )
     except DataIdConfig.DoesNotExist:
         return skip(
@@ -1080,7 +1080,7 @@ def rebuild_databus_relation(databus: DataBusConfig, dry_run: bool = True) -> Da
             bk_tenant_id=databus.bk_tenant_id,
             namespace=databus.namespace,
             name=databus.data_id_name,
-            event_type_override="",
+            event_type_override__isnull=True,
         )
     except DataIdConfig.DoesNotExist:
         logger.warning(

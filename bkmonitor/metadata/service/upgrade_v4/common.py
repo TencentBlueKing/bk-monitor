@@ -90,7 +90,9 @@ def run_batch(items, migrate, *, route_refresh="rt_and_data_label", is_publish=T
 def _transfer_registrations(bk_tenant_id, data_id):
     """状态检查和跳过远端检查的收尾入口共用同一组原链路登记。"""
     links = models.DataLink.get_primary_links(bk_tenant_id=bk_tenant_id, bk_data_id=data_id)
-    sources = DataIdConfig.objects.filter(bk_tenant_id=bk_tenant_id, bk_data_id=data_id, event_type_override="")
+    sources = DataIdConfig.objects.filter(
+        bk_tenant_id=bk_tenant_id, bk_data_id=data_id, event_type_override__isnull=True
+    )
     return links, sources
 
 

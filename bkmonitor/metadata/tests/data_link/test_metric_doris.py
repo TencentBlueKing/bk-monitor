@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from django.db import connections
 
 from metadata import models
 from metadata.config import DATABASE_CONNECTION_NAME
@@ -264,6 +265,23 @@ def test_vm_and_bcs_queries_keep_primary_rt(setup_links, original_table):
     modify(RAW, is_enable=True, option={})
     check_original()
     assert models.DataSourceResultTable.objects.filter(bk_data_id=ds.pk).count() == 3
+
+
+def test_old_worker_can_register_without_event_type_override(setup_links):
+    ds, _ = setup_links
+    # 滚动更新期间，旧进程的 INSERT 不包含新列，也不会使用新模型的 Python 默认值。
+    with connections[DATABASE_CONNECTION_NAME].cursor() as cursor:
+        cursor.execute(
+            """
+            INSERT INTO metadata_dataidconfig
+                (namespace, create_time, last_modify_time, status, data_link_name, bk_biz_id, bk_tenant_id, name, bk_data_id)
+            VALUES ('bklog', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'Ok', '', 2, %s, 'old_worker', %s)
+            """,
+            [ds.bk_tenant_id, ds.pk],
+        )
+    create(RAW)
+    modify(RAW, option={"metric_ingest": INGEST})
+    assert find_registered_bkdata_data_id_name(ds, namespace="bklog") == "old_worker"
 
 
 def test_extra_rt_before_original_registration(setup_links, mocker):
