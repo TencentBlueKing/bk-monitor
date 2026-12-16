@@ -290,7 +290,7 @@ class TestQuixPatternQuery(TestCase):
         payload = raw.call_args.args[0]
         expected_start = datetime(2026, 10, 31, 2, tzinfo=timezone.utc)
         self.assertEqual(payload["start_time"], str(int(expected_start.timestamp() * 1000)))
-        self.assertEqual(payload["end_time"], str(int(now.timestamp() * 1000) + 5000))
+        self.assertEqual(payload["end_time"], str(int((now + timedelta(hours=1)).timestamp() * 1000)))
 
     def test_pattern_full_lookup_is_opt_in(self):
         config = {}
@@ -314,7 +314,7 @@ class TestQuixPatternQuery(TestCase):
             MODULE + ".TransferApi.get_result_table_storage",
             return_value={table: {"storage_config": {"retention": 7, "warm_phase_days": 0}}},
         )
-        now = datetime(2026, 1, 12, tzinfo=timezone.utc)
+        now = datetime(2026, 1, 12, 23, 59, 55, tzinfo=timezone.utc)
         self.start_patch(MODULE + ".timezone.now", side_effect=[now, now, now + timedelta(seconds=9)])
         raw = self.start_patch(MODULE + ".UnifyQueryApi.query_ts_raw", return_value={"list": []})
         self.handler._signature_patterns([str(i) for i in range(501)])
@@ -323,6 +323,8 @@ class TestQuixPatternQuery(TestCase):
         )
         first, second = [call.args[0] for call in raw.call_args_list]
         self.assertEqual(int(first["start_time"]), int((now - timedelta(days=7)).timestamp() * 1000))
+        expected_end = datetime(2026, 1, 13, 0, 59, 55, tzinfo=timezone.utc)
+        self.assertEqual(int(first["end_time"]), int(expected_end.timestamp() * 1000))
         self.assertEqual(int(second["end_time"]) - int(first["end_time"]), 9000)
         self.assertEqual(second["limit"], 1)
         self.assertEqual(first["order_by"], ["-dtEventTimeStamp"])

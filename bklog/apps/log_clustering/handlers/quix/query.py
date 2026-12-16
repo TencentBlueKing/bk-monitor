@@ -22,6 +22,7 @@ the project delivered to anyone in the future.
 import logging
 from collections import defaultdict
 from copy import deepcopy
+from datetime import timedelta
 
 import arrow
 from django.conf import settings
@@ -51,7 +52,7 @@ from apps.utils.time_handler import generate_time_range
 
 
 logger = logging.getLogger(__name__)
-PATTERN_LOOKUP_GRACE_MS = 5000
+PATTERN_LOOKUP_GRACE = timedelta(hours=1)
 
 
 def get_query_runtime(index_set_id):
@@ -273,8 +274,8 @@ class QuixPatternHandler(PatternHandler):
         records = {}
         for batch in self._chunk_values(signatures, 500):
             while batch:
-                # 模板覆盖写会移动文档时间。每批刷新上界，并为查询在途更新预留 5 秒。
-                end = str(int(timezone.now().timestamp() * 1000) + PATTERN_LOOKUP_GRACE_MS)
+                # 模板覆盖写会移动文档时间。每批刷新上界，覆盖查询期间更新的模板。
+                end = str(int((timezone.now() + PATTERN_LOOKUP_GRACE).timestamp() * 1000))
                 fields = [
                     {"field_name": "index_set_id", "op": "eq", "value": [str(self._index_set_id)]},
                     {"field_name": "signature", "op": "eq", "value": batch},
