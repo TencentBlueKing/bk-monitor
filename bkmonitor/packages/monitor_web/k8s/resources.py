@@ -30,13 +30,10 @@ from monitor_web.k8s.core.federation import NAMESPACED_RESOURCES, get_federated_
 from monitor_web.k8s.core.filters import load_resource_filter
 from monitor_web.k8s.core.meta import K8sResourceMeta, load_resource_meta
 from monitor_web.k8s.core.promql_query import (
-    K8S_BASE_STEP_SECONDS,
     K8S_RECENT_WINDOW_SECONDS,
     get_k8s_query_bounds,
     get_k8s_recent_point,
     get_k8s_short_window,
-    is_k8s_list_query_optimize_enabled,
-    query_k8s_promql_legacy,
     query_k8s_promql_series,
 )
 from monitor_web.k8s.scenario import get_all_metrics, get_metrics
@@ -694,14 +691,9 @@ class ListK8SResources(K8sOverviewResource):
                 column = "node_boot_time_seconds"
 
         order_by = column if order_by == "asc" else f"-{column}"
-        optimize_enabled = is_k8s_list_query_optimize_enabled(bk_biz_id)
-        count_mode = validated_request_data.get("count_mode", "total") if optimize_enabled else "total"
+        count_mode = validated_request_data.get("count_mode", "total")
         sort_series = None
-        if (
-            optimize_enabled
-            and validated_request_data.get("include_sort_values")
-            and column == validated_request_data["column"]
-        ):
+        if validated_request_data.get("include_sort_values") and column == validated_request_data["column"]:
             sort_series = []
 
         # Historical metrics use the proxy result table's existing space authorization.
@@ -714,7 +706,6 @@ class ListK8SResources(K8sOverviewResource):
             validated_request_data["method"],
             count_mode=count_mode,
             sort_series=sort_series,
-            optimize_enabled=optimize_enabled,
         )
         # 表格只探测下一行，图表只取 TopK。够用时不展开当前集群的元数据。
         limit = page_count + int(count_mode == "has_more")
@@ -722,7 +713,7 @@ class ListK8SResources(K8sOverviewResource):
         for item in history_resource_list:
             record = item.to_meta_dict()
             resource_id = tuple(sorted(record.items()))
-            if optimize_enabled and resource_id in resource_id_set:
+            if resource_id in resource_id_set:
                 continue
             resource_id_set.add(resource_id)
             if len(resource_list) < page_count:
@@ -731,13 +722,9 @@ class ListK8SResources(K8sOverviewResource):
                 break
 
         if count_mode == "total" or len(resource_id_set) < limit:
-            # 旧非联邦列表只排除与历史重复的元数据。优化列表和联邦列表还需要去重同名成员。
-            excluded_ids = resource_id_set
-            if not optimize_enabled and resource_meta.federated_resource_filter is None:
-                excluded_ids = resource_id_set.copy()
             for record in self.iter_resource_records(resource_meta, scenario, count_mode):
                 resource_id = tuple(sorted(record.items()))
-                if len(resource_list) < page_count and resource_id not in excluded_ids:
+                if len(resource_list) < page_count and resource_id not in resource_id_set:
                     resource_list.append(record)
                 resource_id_set.add(resource_id)
                 if count_mode != "total" and len(resource_id_set) >= limit:
@@ -851,65 +838,45 @@ class ResourceTrendResource(K8sOverviewResource):
         # 1. 基于resource_type 加载对应资源元信息
         resource_meta: K8sResourceMeta = load_resource_meta(resource_type, bk_biz_id, bcs_cluster_id)
         agg_method = validated_request_data["method"]
-        optimize_enabled = is_k8s_list_query_optimize_enabled(bk_biz_id)
-        prev_legacy_promql = resource_meta.use_legacy_promql
-        resource_meta.use_legacy_promql = not optimize_enabled
-        try:
-            resource_meta.set_agg_method(agg_method)
-            # 外层只取三个完整分钟，表达式内的时间聚合仍用用户选择的窗口。
-            resource_meta.set_agg_interval(start_time, end_time)
-            if optimize_enabled:
-                start_time, end_time = get_k8s_short_window(start_time, end_time, K8S_RECENT_WINDOW_SECONDS)
-            ListK8SResources().add_filter(resource_meta, validated_request_data["filter_dict"])
-            column = validated_request_data["column"]
-            metric = resource.k8s.get_scenario_metric(metric_id=column, scenario=scenario, bk_biz_id=bk_biz_id)
-            if resource_type == "workload":
-                # workload 单独处理
-                promql_list = []
-                for wl in resource_list:
-                    # workload 资源，需要带上namespace 信息: blueking|Deployment:bk-monitor-web
-                    try:
-                        ns, wl = wl.split("|")
-                    except ValueError:
-                        # 不符合预期的数据， ns置空
-                        ns = ""
-                    tmp_filter_chain = []
-                    tmp_filter_chain.append(load_resource_filter(resource_type, [wl]))
-                    tmp_filter_chain.append(load_resource_filter("namespace", [ns]))
-                    [resource_meta.filter.add(filter_obj) for filter_obj in tmp_filter_chain]
-                    promql_list.append(getattr(resource_meta, f"meta_prom_with_{column}"))
-                    [resource_meta.filter.remove(filter_obj) for filter_obj in tmp_filter_chain]
-                promql = " or ".join(promql_list)
-            elif resource_type in {"pod", "service", "ingress", "container"}:
-                promql = self.build_namespaced_trend_query(resource_meta, resource_type, column, resource_list)
-            else:
-                if resource_type != "cluster":
-                    resource_meta.filter.add(load_resource_filter(resource_type, resource_list))
-                # 不用topk 因为有resource_list
-                promql = getattr(resource_meta, f"meta_prom_with_{column}")
-        finally:
-            resource_meta.use_legacy_promql = prev_legacy_promql
+        resource_meta.set_agg_method(agg_method)
+        # 外层只取三个完整分钟，表达式内的时间聚合仍用用户选择的窗口。
+        resource_meta.set_agg_interval(start_time, end_time)
+        start_time, end_time = get_k8s_short_window(start_time, end_time, K8S_RECENT_WINDOW_SECONDS)
+        ListK8SResources().add_filter(resource_meta, validated_request_data["filter_dict"])
+        column = validated_request_data["column"]
+        metric = resource.k8s.get_scenario_metric(metric_id=column, scenario=scenario, bk_biz_id=bk_biz_id)
+        if resource_type == "workload":
+            # workload 单独处理
+            promql_list = []
+            for wl in resource_list:
+                # workload 资源，需要带上namespace 信息: blueking|Deployment:bk-monitor-web
+                try:
+                    ns, wl = wl.split("|")
+                except ValueError:
+                    # 不符合预期的数据， ns置空
+                    ns = ""
+                tmp_filter_chain = []
+                tmp_filter_chain.append(load_resource_filter(resource_type, [wl]))
+                tmp_filter_chain.append(load_resource_filter("namespace", [ns]))
+                [resource_meta.filter.add(filter_obj) for filter_obj in tmp_filter_chain]
+                promql_list.append(getattr(resource_meta, f"meta_prom_with_{column}"))
+                [resource_meta.filter.remove(filter_obj) for filter_obj in tmp_filter_chain]
+            promql = " or ".join(promql_list)
+        elif resource_type in {"pod", "service", "ingress", "container"}:
+            promql = self.build_namespaced_trend_query(resource_meta, resource_type, column, resource_list)
+        else:
+            if resource_type != "cluster":
+                resource_meta.filter.add(load_resource_filter(resource_type, resource_list))
+            # 不用topk 因为有resource_list
+            promql = getattr(resource_meta, f"meta_prom_with_{column}")
 
         series_map = {}
-        series = self.get_series_with_promql(
-            promql,
-            start_time,
-            end_time,
-            bk_biz_id,
-            step=K8S_BASE_STEP_SECONDS,
-            use_lightweight=optimize_enabled,
-        )
-        if optimize_enabled:
-            bounds = get_k8s_query_bounds(start_time, end_time)
-        else:
-            max_data_point = max(
-                (point[1] for line in series for point in line.get("datapoints") or [] if point[0] is not None),
-                default=0,
-            )
+        series = query_k8s_promql_series(bk_biz_id=bk_biz_id, promql=promql, start_time=start_time, end_time=end_time)
+        bounds = get_k8s_query_bounds(start_time, end_time)
 
         if resource_type in {"pod", "service", "ingress", "container"}:
             # 复合 ID 已通过查询构造时的校验。仅完整响应可以确认缺失项无数据，避免前端按 Pod 拆分重查。
-            if optimize_enabled and getattr(series, "complete", False):
+            if getattr(series, "complete", False):
                 series_map = {name: [] for name in resource_list if "|" in name}
             named_series = self.iter_namespaced_trend_series(series, resource_list, resource_meta)
         else:
@@ -918,20 +885,12 @@ class ResourceTrendResource(K8sOverviewResource):
             if resource_type == "workload":
                 # workload 补充namespace
                 resource_name = f"{line['dimensions']['namespace']}|{resource_name}"
-            if optimize_enabled:
-                point = get_k8s_recent_point(line.get("datapoints"), bounds)
-                # 同一资源的标签变化会产生多条时序，不让较旧或空的行覆盖更新的有效点。
-                previous = series_map.get(resource_name)
-                if previous and (point is None or previous[0][1] >= point[1]):
-                    continue
-                datapoints = [point] if point is not None else []
-            else:
-                # 灰度关闭：保持旧链路末点判断（datapoints[-1] 与 max_data_point 对齐比较）
-                points = line.get("datapoints") or []
-                if points and points[-1][1] == max_data_point:
-                    datapoints = points[-1:]
-                else:
-                    datapoints = []
+            point = get_k8s_recent_point(line.get("datapoints"), bounds)
+            # 同一资源的标签变化会产生多条时序，不让较旧或空的行覆盖更新的有效点。
+            previous = series_map.get(resource_name)
+            if previous and (point is None or previous[0][1] >= point[1]):
+                continue
+            datapoints = [point] if point is not None else []
             series_map[resource_name] = datapoints
 
         return self.format_trend_result(series_map, column, metric)
@@ -1006,29 +965,3 @@ class ResourceTrendResource(K8sOverviewResource):
                 yield qualified_name, line
             if len(namespaces_by_legacy_name.get(resource_name, ())) == 1:
                 yield resource_name, line
-
-    def get_series_with_promql(
-        self,
-        promql: str,
-        start_time: int,
-        end_time: int,
-        bk_biz_id: int,
-        step: int = K8S_BASE_STEP_SECONDS,
-        use_lightweight: bool | None = None,
-    ) -> list[dict]:
-        enabled = is_k8s_list_query_optimize_enabled(bk_biz_id) if use_lightweight is None else use_lightweight
-        if not enabled:
-            return query_k8s_promql_legacy(
-                bk_biz_id=bk_biz_id,
-                promql=promql,
-                start_time=start_time,
-                end_time=end_time,
-                interval=step,
-            )
-        return query_k8s_promql_series(
-            bk_biz_id=bk_biz_id,
-            promql=promql,
-            start_time=start_time,
-            end_time=end_time,
-            step=step,
-        )

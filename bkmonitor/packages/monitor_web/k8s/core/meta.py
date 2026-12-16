@@ -36,8 +36,6 @@ from monitor_web.k8s.core.promql_query import (
     get_k8s_query_bounds,
     get_k8s_recent_point,
     get_k8s_short_window,
-    is_k8s_list_query_optimize_enabled,
-    query_k8s_promql_legacy,
     query_k8s_promql_series,
 )
 
@@ -198,7 +196,6 @@ class K8sResourceMeta:
     only_fields = []
     method = ""
     agg_interval = ""
-    use_legacy_promql = True
 
     # 只有整条表达式按所选窗口聚合时，末端结果才能覆盖历史资源。
     # 固定聚合、瞬时配额和依赖实时关联的指标都需要保留历史补查能力。
@@ -234,7 +231,6 @@ class K8sResourceMeta:
         self.bcs_cluster_id = bcs_cluster_id
         self.setup_filter()
         self.agg_interval = ""
-        self.use_legacy_promql = True
         self.set_agg_method()
 
     @property
@@ -252,10 +248,8 @@ class K8sResourceMeta:
         elif self.method == "sum":
             self.agg_interval = "1m"
         else:
-            # 保留旧列表的窗口取整规则，避免只因开启优化就改变排名。
-            duration = end_time - start_time
-            if not self.use_legacy_promql:
-                duration = max(duration, K8S_BASE_STEP_SECONDS)
+            # 保留原有窗口取整规则，子查询至少覆盖一个分钟步长。
+            duration = max(end_time - start_time, K8S_BASE_STEP_SECONDS)
             self.agg_interval = hms_string(duration, upper=True)
 
     def set_agg_method(self, method="sum"):
@@ -423,25 +417,11 @@ class K8sResourceMeta:
         *,
         count_mode="total",
         sort_series=None,
-        optimize_enabled=None,
     ):
         """按排序列取资源。滚动列表多取一个候选探测下一页，图表只取 TopK。"""
-        if optimize_enabled is None:
-            optimize_enabled = is_k8s_list_query_optimize_enabled(self.bk_biz_id)
-        prev_legacy = self.use_legacy_promql
-        self.use_legacy_promql = not optimize_enabled
         try:
             self.set_agg_method(method)
             self.set_agg_interval(start_time, end_time)
-            if not optimize_enabled:
-                series = query_k8s_promql_legacy(
-                    bk_biz_id=self.bk_biz_id,
-                    promql=self.meta_prom_by_sort(order_by=order_by, page_size=page_size),
-                    start_time=start_time,
-                    end_time=end_time,
-                )
-                return self._series_to_resource_objs(series, order_by=order_by, page_size=page_size)
-
             aggregate = method in {"avg", "max", "min"}
             covers_history = aggregate and order_by.lstrip("-") in self.window_metrics
             limit = page_size + int(count_mode == "has_more")
@@ -534,7 +514,6 @@ class K8sResourceMeta:
         finally:
             self.set_agg_method()
             self.agg_interval = ""
-            self.use_legacy_promql = prev_legacy
 
     def _resource_names(self, series):
         for line in series:
@@ -581,10 +560,8 @@ class K8sResourceMeta:
             return expr
         if order_by.startswith("-"):
             return f"topk({page_size}, {expr})"
-        if not self.use_legacy_promql:
-            # 升序取反要覆盖整个表达式，包括节点内存等带减法的指标。
-            expr = f"({expr})"
-        return f"topk({page_size}, {expr} * -1) * -1"
+        # 升序取反要覆盖整个表达式，包括节点内存等带减法的指标。
+        return f"topk({page_size}, ({expr}) * -1) * -1"
 
     @property
     def meta_prom_with_node_boot_time_seconds(self):
@@ -678,8 +655,7 @@ class K8sResourceMeta:
 
     @property
     def subquery_range(self) -> str:
-        step = "" if self.use_legacy_promql else "1m"
-        return f"[{self.agg_interval}:{step}]"
+        return f"[{self.agg_interval}:1m]"
 
     def over_time_expr(self, expr: str) -> str:
         # 裸 gauge 也按分钟采样，避免直接对原始采样点计算造成权重及峰值变化。
@@ -1038,10 +1014,9 @@ class K8sClusterMeta(K8sResourceMeta):
         filter_string = ",".join([filter_string] + ['resource="cpu"'])
         if self.agg_method:
             # 分子固定取最近 1m 的 request 聚合，不随外层聚合窗口放大
-            subquery_range = "[1m:]" if self.use_legacy_promql else "[1m:1m]"
             return (
                 "sum by (bcs_cluster_id)(sum by (bcs_cluster_id,pod) "
-                f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}{subquery_range}))"
+                f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}[1m:1m]))"
                 " / "
                 f"on (pod) group_left() count (count by (pod)"
                 f'(kube_pod_status_phase{{{self.bcs_cluster_id_filter},phase!="Evicted"}})) by (pod))'
@@ -1095,10 +1070,9 @@ class K8sClusterMeta(K8sResourceMeta):
         filter_string = ",".join([filter_string] + ['resource="memory"'])
         if self.agg_method:
             # 分子固定取最近 1m 的 request 聚合，不随外层聚合窗口放大
-            subquery_range = "[1m:]" if self.use_legacy_promql else "[1m:1m]"
             return (
                 "sum by (bcs_cluster_id)(sum by (bcs_cluster_id,pod) "
-                f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}{subquery_range}))"
+                f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}[1m:1m]))"
                 " / "
                 f"on (pod) group_left() count (count by (pod)"
                 f'(kube_pod_status_phase{{{self.bcs_cluster_id_filter},phase!="Evicted"}})) by (pod))'
@@ -1216,11 +1190,9 @@ class K8sClusterMeta(K8sResourceMeta):
         filter_string = self.filter.filter_string()
         ecc_filter = ",".join([filter_string, 'counter_type="aggregate"'])
         # 掉卡半双源(见 K8sNodeMeta.meta_prom_with_node_gpu_anomaly_count 说明):gpu_count 走 gpu_or,
-        # max_over_time 用子查询 [1d:];ECC 半暂维持原生(dcgm ECC 默认禁用,任务 #4)。
+        # max_over_time 用子查询 [1d:1m];ECC 半暂维持原生(dcgm ECC 默认禁用,任务 #4)。
         gpu_count_leaf = gpu_or("gpu_count", filter_string)
-        # 掉卡基线固定分辨率：旧模板保持 [1d:]；优化模板显式保留 1m 步长
-        baseline_range = "[1d:]" if self.use_legacy_promql else "[1d:1m]"
-        baseline = f"max by (bcs_cluster_id, node) (max_over_time({gpu_count_leaf}{baseline_range}))"
+        baseline = f"max by (bcs_cluster_id, node) (max_over_time({gpu_count_leaf}[1d:1m]))"
         current = f"max by (bcs_cluster_id, node) ({gpu_count_leaf})"
         return (
             "sum by (bcs_cluster_id) ("
@@ -1338,10 +1310,9 @@ class K8sNodeMeta(K8sResourceMeta):
         filter_string = ",".join([filter_string] + ['resource="cpu"'])
         if self.agg_method:
             # 分子固定取最近 1m 的 request 聚合，不随外层聚合窗口放大
-            subquery_range = "[1m:]" if self.use_legacy_promql else "[1m:1m]"
             return (
                 "sum by (node)(sum by (node,pod) "
-                f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}{subquery_range}))"
+                f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}[1m:1m]))"
                 " / "
                 f"on (pod) group_left() count (count by (pod)"
                 f'(kube_pod_status_phase{{{self.bcs_cluster_id_filter},phase!="Evicted"}})) by (pod))'
@@ -1396,10 +1367,9 @@ class K8sNodeMeta(K8sResourceMeta):
         filter_string = ",".join([filter_string] + ['resource="memory"'])
         if self.agg_method:
             # 分子固定取最近 1m 的 request 聚合，不随外层聚合窗口放大
-            subquery_range = "[1m:]" if self.use_legacy_promql else "[1m:1m]"
             return (
                 "sum by (node)(sum by (node,pod) "
-                f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}{subquery_range}))"
+                f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}[1m:1m]))"
                 " / "
                 f"on (pod) group_left() count (count by (pod)"
                 f'(kube_pod_status_phase{{{self.bcs_cluster_id_filter},phase!="Evicted"}})) by (pod))'
@@ -1501,12 +1471,10 @@ class K8sNodeMeta(K8sResourceMeta):
         filter_string = self.filter.filter_string()
         ecc_filter = ",".join([filter_string, 'counter_type="aggregate"'])
         # 掉卡半双源:gpu_count 走 gpu_or(dcgm 用 count(DCGM_FI_DEV_GPU_UTIL) 合成,见 gpu_compat._card_count);
-        # 因合成是复合表达式,max_over_time 用子查询 [1d:] 而非裸 [1d]。ECC 半暂维持原生(dcgm DCGM_FI_DEV_ECC_*
+        # 因合成是复合表达式,max_over_time 用子查询 [1d:1m] 而非裸 [1d]。ECC 半暂维持原生(dcgm DCGM_FI_DEV_ECC_*
         # 默认 counters CSV 注释禁用,见任务 #4);dcgm-only 集群 ECC 半为空 -> baseline*0 = 0,掉卡半仍生效。
         gpu_count_leaf = gpu_or("gpu_count", filter_string)
-        # 掉卡基线固定分辨率：旧模板保持 [1d:]；优化模板显式保留 1m 步长
-        baseline_range = "[1d:]" if self.use_legacy_promql else "[1d:1m]"
-        baseline = f"max by (node) (max_over_time({gpu_count_leaf}{baseline_range}))"
+        baseline = f"max by (node) (max_over_time({gpu_count_leaf}[1d:1m]))"
         current = f"max by (node) ({gpu_count_leaf})"
         return (
             f"((sum by (node) (increase(gpu_ecc_error_count{{{ecc_filter}}}[5m])) or {baseline} * 0)"
@@ -2064,12 +2032,6 @@ class K8sContainerMeta(K8sResourceMeta):
     def tpl_prom_with_nothing(self, metric_name, exclude=""):
         if self.agg_interval:
             selector = f"{metric_name}{{{self.filter.filter_string(exclude=exclude)}}}"
-            if self.use_legacy_promql:
-                return (
-                    f"sum by (workload_kind, workload_name, namespace, container_name, pod_name) "
-                    f"({self.agg_method}_over_time"
-                    f" ({selector}[{self.agg_interval}:]))"
-                )
             return (
                 f"sum by (workload_kind, workload_name, namespace, container_name, pod_name) "
                 f"({self.over_time_expr(selector)})"
