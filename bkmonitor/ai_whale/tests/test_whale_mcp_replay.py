@@ -588,6 +588,37 @@ def test_hermes_filters_both_legacy_and_revoked_evidence_before_model_preparatio
     assert all(secret not in str(history) for secret in ("unattributed", "hidden", "result-4", "answer-4"))
 
 
+def test_mcp_manual_alert_question_cannot_create_a_task(monkeypatch, interface):
+    from ai_agent.services import direct_diagnosis
+
+    monkeypatch.setattr(executor, "authorize_business_id", Mock())
+    monkeypatch.setattr(executor, "_get_aidev_interface", lambda: interface)
+    interface.create_chat_completion.side_effect = lambda **kw: hermes_executor.create_chat_completion(interface, **kw)
+    submission = Mock(side_effect=AssertionError("MCP must not submit an analysis"))
+    monkeypatch.setattr(direct_diagnosis, "ManualAlertSubmission", submission)
+    question = "重新分析告警 42"
+    run, _ = WhaleSessionCoordinator.reserve_mcp_run(
+        tenant_id=ACTOR.tenant_id,
+        username=ACTOR.username,
+        bk_biz_id=7,
+        session_code=CODE,
+        idempotency_key="readonly",
+        normalized_input={"message": question},
+    )
+    interface.rows.append(
+        {
+            "role": "user",
+            "content": question,
+            "property": {"turn_id": run.turn_id, "builtin_property": {"message_id": run.user_message_id}},
+        }
+    )
+    assert WhaleSessionCoordinator.mark_run_queued(run)
+    assert executor.execute_run(run.request_id) == "succeeded"
+    submission.assert_not_called()
+    assert "未发起分析" in interface.rows[-1]["content"]
+    assert "manual_alert_task" not in interface.rows[-1]["property"].get("extra", {})
+
+
 @pytest.mark.parametrize("path", ["graph", "traces"])
 def test_mcp_inline_direct_answer_rechecks_the_selected_resource(monkeypatch, interface, path):
     from ai_agent.tests.test_alert_log_query import _traces

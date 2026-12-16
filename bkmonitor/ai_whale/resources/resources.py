@@ -520,6 +520,7 @@ class CreateChatCompletionResource(Resource):
                 agui_history=history if hermes else None,
                 agui_run=run if streaming else None,
                 bk_biz_id=bk_biz_id,
+                allow_manual_alert_submission=True,
             )
             if streaming:
                 run = None  # The response iterator now owns cleanup.

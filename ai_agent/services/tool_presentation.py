@@ -694,7 +694,18 @@ def build_generative_ui_tools(
                 ready = time.monotonic()
                 span.set_attribute("bk.alert_analysis.registry_seconds", ready - started)
                 try:
-                    state = session_permission_state(tool, request, biz_id, include_apply_guide=True)
+                    if isinstance(manual, ManualAlertSubmission):
+                        # 任务回执和进度依赖 Web 历史回读，提交时要求相同的原生告警权限。
+                        state = session_permission_state(
+                            tool,
+                            request,
+                            biz_id,
+                            {"bk_biz_id": biz_id, "id": resolved_alert_id},
+                            include_apply_guide=True,
+                            native_only=True,
+                        )
+                    else:
+                        state = session_permission_state(tool, request, biz_id, include_apply_guide=True)
                 finally:
                     span.set_attribute("bk.alert_analysis.permission_seconds", time.monotonic() - ready)
                 if not state["authorized"]:

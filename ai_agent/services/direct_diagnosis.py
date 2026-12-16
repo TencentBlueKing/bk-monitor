@@ -95,6 +95,10 @@ def _previous_manual_task(history, alert_id):
     return {}
 
 
+def manual_readonly_events(question, span):
+    yield from _finish(question, "当前入口仅支持查询，未发起分析。请在监控告警详情页发起手动分析。", span)
+
+
 def manual_diagnosis_request(history, alert_id):
     """只有显式提交指令可写。提交结果未知时，下一次同告警重试沿用原幂等键。"""
     if target := start_alert_id(history.user_input):

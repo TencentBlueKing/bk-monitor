@@ -1400,6 +1400,7 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
         history, run = agui_api.prepare_history(interface, "session", "alice", message_id=replay_id, bk_biz_id=7)
         response = hermes_executor.create_chat_completion(
             interface,
+            allow_manual_alert_submission=True,
             session_code="session",
             execute_kwargs={"stream": True},
             agent_code="agent",
@@ -1424,6 +1425,14 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
 
     start = f"重新分析告警 {alert}"
     assert diagnosis_arguments(f"不要{start}") is None
+    # MCP 授权不能替代 Web 历史回读所需的原生告警权限。
+    permit.side_effect = lambda *args, **kw: {"authorized": not kw.get("native_only")}
+    ask(start)
+    assert "无权" in rows[-1]["content"]
+    client.start_alert_analysis.assert_not_called()
+    pending_requests.get_or_create.assert_not_called()
+    lookup.assert_not_called()
+    permit.reset_mock(side_effect=True)
     ask(start)
     assert "是否提交成功" in rows[-1]["content"]
     key = client.start_alert_analysis.call_args.kwargs["request_key"]

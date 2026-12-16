@@ -435,6 +435,7 @@ def create_chat_completion(
     agui_history=None,
     agui_run=None,
     bk_biz_id=None,
+    allow_manual_alert_submission=False,
 ):
     from aidev_agent.services.agent import AgentInstanceFactory
 
@@ -458,7 +459,7 @@ def create_chat_completion(
     short_template = None
     if agui_history is not None and execute_kwargs.get("stream", False) and generative_ui_enabled():
         from ai_agent.services.alert_followup import resolve_suggested_alert
-        from ai_agent.services.alert_questions import short_question_template
+        from ai_agent.services.alert_questions import short_question_template, start_alert_id
 
         user_context = capture_user_context()
         collector = TurnPublicationCollector(
@@ -491,6 +492,7 @@ def create_chat_completion(
             instance_events,
             log_events,
             manual_diagnosis_request,
+            manual_readonly_events,
             prepare_instances,
             prepare_logs,
             prepare_trend,
@@ -513,7 +515,10 @@ def create_chat_completion(
             and collector.bk_biz_id not in (None, 0, -1)
             and getattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True)
         )
-        if arguments:
+        # Web 和只读 MCP 共用执行器，固定问法本身不能授予提交权限。
+        if arguments and not allow_manual_alert_submission and start_alert_id(agui_history.user_input):
+            direct_events = manual_readonly_events
+        elif arguments:
             # 手动提交能力只绑定到当前固定指令，绝不加入模型可调用的工具列表。
             manual = manual_diagnosis_request(agui_history, arguments["alert_id"])
             diagnosis_tools = build_generative_ui_tools(collector, manual=manual) if manual else genui_tools
