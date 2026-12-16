@@ -26,7 +26,7 @@ from bkm_space.api import SpaceApi
 from bkm_space.define import SpaceTypeEnum
 from bkm_space.utils import BKMS_SPACE_ID_PREFIX, is_disabled_bkms_space
 from django.conf import settings
-from redis.exceptions import ResponseError
+from redis.exceptions import NoPermissionError, OutOfMemoryError, ResponseError
 
 from alarm_backends.constants import CONST_ONE_DAY
 from alarm_backends.core.cache.action_config import ActionConfigCacheManager
@@ -788,6 +788,12 @@ return dropped
         """这个报错是不是「Redis 跑不了这个脚本」；是就记进进程，此后走退路。"""
         if not isinstance(error, ResponseError):
             return False
+        # redis-py 认得的错误码会剥掉前缀、换成专门的异常类（OOM、NOPERM 等），先按类型判，文字只作兜底
+        if isinstance(error, OutOfMemoryError):
+            return False
+        if isinstance(error, NoPermissionError):
+            cls._set_scripts_supported(False, "SCRIPT_REFUSED", str(error))
+            return True
         message = str(error).lower()
         # 内存满（OOM command not allowed ...，脚本里写入时也会包在脚本错误里）和脚本运行期错误是这一次的问题，不是能力问题
         if message.startswith("oom") or "oom command not allowed" in message:
@@ -895,7 +901,7 @@ return dropped
             else:
                 # 写完从脚本外读回列表：三个键都还不存在时探测比不出按首键路由的代理，这里兜住；对不上不重写（可能是
                 # 并发的新发布），判为跑不了、本轮按冲突放弃，下一轮走退路
-                if applied and cls.cache.get(cls.IDS_CACHE_KEY) != args[1]:
+                if applied and not cls._published_list_reads_back(generation, args[1]):
                     cls._set_scripts_supported(False, "PUBLISHED_LIST_NOT_READ_BACK", "list read back differs")
                     raise StrategyPublicationConflict(
                         "the published strategy ids were not read back outside the script"
@@ -913,6 +919,24 @@ return dropped
         pipeline.delete(cls.REFRESHED_AT_CACHE_KEY)
         pipeline.execute()
         return True
+
+    @classmethod
+    def _published_list_reads_back(cls, generation: str, published: str) -> bool:
+        """
+        脚本发布之后从脚本外读回：先读列表、再读代号。代号正好是期望值加一（没人在我们之后发布）而列表不是我们写的，
+        才是写到了别的节点（按首个键路由脚本时，脚本跑在代号所在的节点，代号写对了、列表写到了那里）；代号更大说明
+        之后有人发布过，列表已不是我们的，不判；代号读不出来也不判。
+        """
+        listed = cls.cache.get(cls.IDS_CACHE_KEY)
+        current = cls.cache.get(cls.PUBLICATION_GENERATION_CACHE_KEY)
+        if isinstance(listed, bytes):
+            listed = listed.decode()
+        try:
+            if int(current) != int(generation or 0) + 1:
+                return True
+        except (TypeError, ValueError):
+            return True
+        return listed == published
 
     @classmethod
     def drop_expired_marks(cls, expired: dict[str, str]) -> int:

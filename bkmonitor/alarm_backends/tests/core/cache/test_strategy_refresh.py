@@ -17,6 +17,11 @@ import fakeredis
 import pytest
 import redis
 
+try:  # redis-py 认得的错误码会剥掉前缀、换成专门的异常类；用它自己的解析器造报错，和线上收到的一样
+    from redis._parsers.base import BaseParser
+except ImportError:  # redis-py 4.x
+    from redis.connection import BaseParser
+
 from alarm_backends.core.cache import strategy as module
 from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
 
@@ -973,7 +978,7 @@ def test_an_expired_mark_rewritten_after_it_was_read_is_kept(state, monkeypatch)
 @pytest.mark.parametrize(
     "refusal",
     [
-        "unknown command `eval`, with args beginning with: ",
+        "ERR unknown command `eval`, with args beginning with: ",
         "NOPERM this user has no permissions to run the 'eval' command",
         "CROSSSLOT Keys in request don't hash to the same slot",
     ],
@@ -984,7 +989,7 @@ def test_where_scripts_cannot_run_ids_are_published_as_before_and_no_mark_or_ref
     # 部署的 Redis 跑不了脚本（不认 EVAL、无权限、按槽分片）：退回改动前的写法，列表照常发布、列表里的标记照常删；
     # 不写新标记，也删掉完成时刻，残留的标记不会再被读方当真；每次都计数、告警
     def no_scripts(cls, script, keys, args):
-        raise redis.ResponseError(refusal)
+        raise BaseParser.parse_error(refusal)
 
     fallback = Mock()
     monkeypatch.setattr(module.metrics, "ALARM_CACHE_STRATEGY_PUBLICATION_FALLBACK_COUNT", fallback)
@@ -1012,7 +1017,7 @@ def test_where_scripts_cannot_run_ids_are_published_as_before_and_no_mark_or_ref
 
 def test_a_fallback_publication_drops_the_refresh_time_even_if_the_round_then_fails(state, monkeypatch):
     def no_scripts(cls, script, keys, args):
-        raise redis.ResponseError("unknown command `eval`")
+        raise BaseParser.parse_error("ERR unknown command `eval`, with args beginning with: ")
 
     monkeypatch.setattr(Manager, "_eval", classmethod(no_scripts))
     monkeypatch.setattr(Manager, "refresh_strategy", Mock(side_effect=RuntimeError("publication of groups failed")))
@@ -1027,6 +1032,7 @@ def test_a_fallback_publication_drops_the_refresh_time_even_if_the_round_then_fa
     "refusal",
     [
         "OOM command not allowed when used memory > 'maxmemory'.",
+        "READONLY You can't write against a read only replica.",
         "ERR Error running script (call to f_0123): @user_script:9: @user_script: 9: "
         "-OOM command not allowed when used memory > 'maxmemory'.",
         "ERR Error running script (call to f_0123): @user_script:2: @user_script: 2: "
@@ -1039,7 +1045,7 @@ def test_a_full_memory_fails_the_round_and_is_not_taken_for_missing_scripts(stat
 
     def out_of_memory(cls, script, keys, args):
         if script == Manager.PUBLISH_SCRIPT and full[0]:
-            raise redis.ResponseError(refusal)
+            raise BaseParser.parse_error(refusal)
         return run_script(state.cache, script, keys, args)
 
     monkeypatch.setattr(Manager, "_eval", classmethod(out_of_memory))
@@ -1096,6 +1102,23 @@ def test_a_list_not_read_back_after_the_script_drops_the_round_and_turns_to_the_
     assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1060
 
 
+def test_a_publication_after_ours_is_not_taken_for_a_list_on_another_node(state, monkeypatch):
+    # 我们的脚本发布之后、读回之前别的进程又发布了一次：代号已经超过期望值加一，列表不是我们的，这不算写错节点
+    def overtaken_after_us(cls, script, keys, args):
+        applied = run_script(state.cache, script, keys, args)
+        if script == Manager.PUBLISH_SCRIPT and applied:
+            state.cache.set(Manager.IDS_CACHE_KEY, "[2, 9]")
+            state.cache.incr(Manager.PUBLICATION_GENERATION_CACHE_KEY)
+        return applied
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(overtaken_after_us))
+    departing(state)
+    Manager.smart_refresh()
+    assert Manager._scripts_supported is True
+    assert 1 in marks(state)
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1000
+
+
 def test_each_full_refresh_probes_again_and_recovers_the_scripts(state, monkeypatch):
     # 跑不了脚本不是到进程重启为止：每次全量刷新重探，能跑了就回到比较交换，并计一次恢复
     changes = Mock()
@@ -1119,7 +1142,7 @@ def test_a_quiet_round_notices_scripts_lost_after_the_probe(state, monkeypatch):
     assert Manager._scripts_supported is True
 
     def lost(cls, script, keys, args):
-        raise redis.ResponseError("CROSSSLOT Keys in request don't hash to the same slot")
+        raise BaseParser.parse_error("CROSSSLOT Keys in request don't hash to the same slot")
 
     monkeypatch.setattr(Manager, "_eval", classmethod(lost))
     state.clock[0] = 1060
