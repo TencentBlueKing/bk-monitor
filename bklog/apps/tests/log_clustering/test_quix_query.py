@@ -319,7 +319,7 @@ class TestQuixPatternQuery(TestCase):
         raw = self.start_patch(MODULE + ".UnifyQueryApi.query_ts_raw", return_value={"list": []})
         self.handler._signature_patterns([str(i) for i in range(501)])
         storage.assert_called_once_with(
-            {"result_table_list": table, "storage_type": "elasticsearch"}, bk_tenant_id="system"
+            {"result_table_list": table, "storage_type": "elasticsearch"}, bk_tenant_id="system", timeout=3
         )
         first, second = [call.args[0] for call in raw.call_args_list]
         self.assertEqual(int(first["start_time"]), int((now - timedelta(days=7)).timestamp() * 1000))
@@ -329,6 +329,21 @@ class TestQuixPatternQuery(TestCase):
         self.assertEqual(second["limit"], 1)
         self.assertEqual(first["order_by"], ["-dtEventTimeStamp"])
         self.assertEqual(first["query_list"][0]["collapse"], {"field": "signature"})
+
+    def test_storage_timeout_falls_back_to_page_window(self):
+        self.start_patch(MODULE + ".pattern_full_lookup_enabled", return_value=True)
+        self.start_patch(MODULE + ".get_local_param", return_value="Asia/Shanghai")
+        self.start_patch(MODULE + ".TransferApi.get_result_table_storage", side_effect=TimeoutError)
+        self.params.update(start_time="2026-01-11 08:00:00", end_time="2026-01-11 09:00:00")
+        raw = self.start_patch(
+            MODULE + ".UnifyQueryApi.query_ts_raw", return_value={"list": [{"signature": "a", "pattern": "A"}]}
+        )
+
+        rows = self.handler._signature_patterns(["a"])
+
+        expected_start = datetime(2026, 1, 10, tzinfo=timezone.utc)
+        self.assertEqual(int(raw.call_args.args[0]["start_time"]), int(expected_start.timestamp() * 1000))
+        self.assertEqual(rows[0]["pattern"], "A")
 
     def test_hot_lookup_respects_reaccess_and_falls_back_if_warm(self):
         self.start_patch(MODULE + ".pattern_full_lookup_enabled", return_value=True)

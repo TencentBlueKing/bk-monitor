@@ -244,6 +244,7 @@ class QuixPatternHandler(PatternHandler):
             try:
                 storage = TransferApi.get_result_table_storage(
                     {"result_table_list": table_id, "storage_type": "elasticsearch"},
+                    timeout=3,
                     bk_tenant_id=self.runtime.bk_tenant_id,
                 )[table_id]["storage_config"]
                 days = int(storage["retention"])
