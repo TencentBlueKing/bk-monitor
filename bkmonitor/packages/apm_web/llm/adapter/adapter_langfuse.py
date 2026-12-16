@@ -123,10 +123,7 @@ def _message(source: Any, default_role: str) -> dict[str, Any] | None:
         return None
     if all(part["type"] == "tool_call_response" for part in parts):
         role = "tool"
-    message = {"role": role, "parts": parts}
-    if reason := source.get("finish_reason"):
-        message["finish_reason"] = reason
-    return message
+    return {"role": role, "parts": parts}
 
 
 def _messages(value: Any, default_role: str) -> list[dict[str, Any]]:
@@ -220,8 +217,8 @@ def _add_tool_content(target: dict[str, Any], span: dict[str, Any]) -> None:
 def _add_root_content(target: dict[str, Any], attrs: dict[str, Any]) -> bool:
     """填充展示内容，返回末条输出能否用于判定。"""
     put(target, "gen_ai.input.messages", _messages(_parse(attrs.get("langfuse.observation.input")), "user"))
-    if attrs.get("gen_ai.output.messages") is not None:
-        return "gen_ai.output.messages" in target
+    if "gen_ai.output.messages" in target:
+        return True
     raw = attrs.get("langfuse.observation.output")
     output = _parse(raw)
     # 展示允许把任意 JSON 转成文本，判定时排除截断内容、无角色对象和被过滤的末条消息。
@@ -243,6 +240,7 @@ def _add_root_content(target: dict[str, Any], attrs: dict[str, Any]) -> bool:
         and bool(last.get("role"))
         and isinstance(last.get("content"), str | list)
         and not last.get("tool_calls")
+        and last.get("finish_reason") not in ("tool_call", "tool_calls", "tool_use")
     )
 
 

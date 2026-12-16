@@ -8,6 +8,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import logging
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from typing import Any
@@ -49,6 +50,9 @@ from bkmonitor.data_source import get_auto_interval
 from bkmonitor.data_source.utils.statistics import process_growth_rates
 from bkmonitor.utils.thread_backend import InheritParentThread, ThreadPool, run_threads
 from bkmonitor.utils.time_tools import TIME_ABBREVIATION_MATCH
+
+
+logger = logging.getLogger(__name__)
 
 
 class ListTracesResource(Resource):
@@ -488,6 +492,32 @@ class ListFlowsResource(Resource):
         input_output_preview = serializers.BooleanField(required=False, default=False, label="仅返回输入输出预览")
 
     @staticmethod
+    def _load_main_output(
+        span_query: LLMQuery, trace_id: str, raw_spans: list[dict[str, Any]], main_call: MainCall
+    ) -> None:
+        """结构查询只补取一个主调用的输出，避免全链路的模型和工具正文进入首屏查询。"""
+        try:
+            outputs = span_query.query_by_group_ids(
+                group_field=OtlpKey.SPAN_ID,
+                group_ids=[main_call.span_id],
+                extra_filter=Q(trace_id__eq=[trace_id]),
+                fields=(OtlpKey.TRACE_ID, OtlpKey.SPAN_ID, *(f"attributes.{key}" for key in main_call.output_fields)),
+                limit=1,
+            )
+        except Exception:
+            # 附加查询失败时保留执行线和原始错误状态，不影响独立的正文加载。
+            logger.warning("Failed to load main output for trace %s", trace_id, exc_info=True)
+            return
+        if not outputs or outputs[0].get("trace_id") != trace_id or outputs[0].get("span_id") != main_call.span_id:
+            return
+        output = outputs[0].get("attributes") or {}
+        for index, raw in enumerate(raw_spans):
+            if raw.get("span_id") == main_call.span_id:
+                attrs = {**(raw.get("attributes") or {}), **output}
+                raw_spans[index] = {**raw, "attributes": attrs}
+                break
+
+    @staticmethod
     def build_trace_flow(
         bk_biz_id: int,
         app_name: str,
@@ -507,7 +537,6 @@ class ListFlowsResource(Resource):
             # 正文加载阶段同时计数，响应仍可使用轻量预览。
             input_output_preview=False,
             products=products,
-            include_status=include_status,
         )
         span_query = get_query(application.build_data_sources())
         raw_spans: list[dict[str, Any]] = span_query.query_by_group_ids(
@@ -531,6 +560,8 @@ class ListFlowsResource(Resource):
             unique_spans.append(span)
         raw_spans = unique_spans
         main_call = MainCall.select(raw_spans) if include_status else None
+        if main_call and not include_input_output:
+            ListFlowsResource._load_main_output(span_query, trace_id, raw_spans, main_call)
         token_usage = TokenUsageBuilder() if include_input_output else None
         spans = prepare_flow_spans(
             raw_spans,

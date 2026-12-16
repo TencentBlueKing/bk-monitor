@@ -63,7 +63,10 @@ class FlowLoadingTests(TestCase):
                 with self.subTest(product=product, options=options):
                     self.query.query_by_group_ids.reset_mock()
                     trace = self.request(**options)["traces"][0]
-                    self.query.query_by_group_ids.assert_called_once()
+                    self.assertEqual(
+                        self.query.query_by_group_ids.call_count,
+                        2 if options.get("include_input_output") is False else 1,
+                    )
                     self.assertEqual(trace["status"], "success")
                     self.assertEqual(trace["flow"][0]["childs"][0]["status"]["code"], 2)
                     if options.get("include_input_output") is False:
@@ -71,6 +74,50 @@ class FlowLoadingTests(TestCase):
                         self.assertIn("attributes.gen_ai.output.messages", fields)
                         self.assertEqual(trace["output"], "")
                         self.assertNotIn("gen_ai.output.messages", trace["flow"][0]["attributes"])
+
+    def test_structure_only_loads_main_output_by_trace_and_span_id(self):
+        from django.db.models import Q
+
+        for product, attrs, key in (
+            ("default", {"gen_ai.operation.name": "invoke_agent"}, "gen_ai.output.messages"),
+            (
+                "langfuse",
+                {"langfuse.observation.type": "span", "langfuse.internal.is_app_root": True},
+                "langfuse.observation.output",
+            ),
+        ):
+            with self.subTest(product=product):
+                self.topology.get_system.return_value = {"is_support_llm": True, "product": product}
+                root = {**self.source, "attributes": attrs}
+                child = {**root, "span_id": "child", "parent_span_id": "span-1", "status": {"code": 2}}
+                answer = "回答" if product == "langfuse" else self.source["attributes"][key]
+                row = {"trace_id": "trace-1", "span_id": "span-1", "attributes": {key: answer}}
+                query = self.query.query_by_group_ids
+                query.reset_mock()
+                query.side_effect = [[child, root], [row]]
+                trace = self.request(include_input_output=False)["traces"][0]
+                structure, output = query.call_args_list
+                self.assertNotIn("attributes.gen_ai.output.messages", structure.kwargs["fields"])
+                self.assertNotIn("attributes.langfuse.observation.output", structure.kwargs["fields"])
+                self.assertEqual(output.kwargs["group_field"], "span_id")
+                self.assertEqual(output.kwargs["group_ids"], ["span-1"])
+                self.assertEqual(output.kwargs["extra_filter"], Q(trace_id__eq=["trace-1"]))
+                self.assertEqual(output.kwargs["limit"], 1)
+                self.assertIn(f"attributes.{key}", output.kwargs["fields"])
+                self.assertEqual(trace["status"], "success")
+                self.assertEqual(trace["output"], "")
+                self.assertNotIn(key, root["attributes"])
+                self.assertNotIn("gen_ai.output.messages", trace["flow"][0]["attributes"])
+
+    def test_structure_keeps_original_error_when_main_output_unavailable(self):
+        root = {**self.source, "status": {"code": 2}, "attributes": {"gen_ai.operation.name": "invoke_agent"}}
+        for output in ([], [{**self.source, "trace_id": "other"}], TimeoutError()):
+            with self.subTest(output=output), mock.patch("apm_web.llm.resources.logger") as logger:
+                self.query.query_by_group_ids.side_effect = [[root], output]
+                trace = self.request(include_input_output=False)["traces"][0]
+                self.assertEqual(trace["status"], "error")
+                self.assertEqual(trace["flow"][0]["span_id"], "span-1")
+                self.assertEqual(logger.warning.called, isinstance(output, TimeoutError))
 
     def test_langfuse_root_recovers_tool_error_in_all_flow_modes(self):
         self.topology.get_system.return_value = {"is_support_llm": True, "product": "langfuse"}
@@ -269,7 +316,9 @@ class FlowLoadingTests(TestCase):
         for empty in ("[]", [], "", "  "):
             with self.subTest(empty=empty):
                 attrs["gen_ai.output.messages"] = empty
-                self.assertEqual(self.request()["traces"][0]["status"], "error")
+                trace = self.request()["traces"][0]
+                self.assertEqual(trace["status"], "error")
+                self.assertEqual(trace["flow"][0]["attributes"].get("gen_ai.output.messages"), empty or None)
         self.source["status"] = {"code": 2}
         attrs.pop("gen_ai.output.messages")
         self.assertEqual(self.request()["traces"][0]["status"], "error")

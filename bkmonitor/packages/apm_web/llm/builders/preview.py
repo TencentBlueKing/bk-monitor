@@ -166,7 +166,7 @@ def prepare_flow_spans(
         raw = {**raw, "attributes": raw.get("attributes") or {}, "events": raw.get("events") or []}
         call = main_call if main_call and raw.get("span_id") == main_call.span_id else None
         if not include_input_output:
-            fields = metadata_fields | {call.output_field} if call else metadata_fields
+            fields = metadata_fields.union(call.output_fields) if call else metadata_fields
             raw = {
                 **raw,
                 "attributes": {key: value for key, value in (raw.get("attributes") or {}).items() if key in fields},

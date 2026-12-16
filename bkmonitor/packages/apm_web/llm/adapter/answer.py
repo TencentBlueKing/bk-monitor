@@ -8,6 +8,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,7 +22,6 @@ class MainCall:
     """每条 Trace 只保留主调用标识和判定结果，不持有正文。"""
 
     span_id: str
-    output_field: str
     require_success: bool = False
     has_final_answer: bool | None = None
 
@@ -29,21 +29,23 @@ class MainCall:
     def select(cls, spans: list[dict[str, Any]]) -> "MainCall | None":
         if not (span := _main_agent(spans)):
             return None
-        attrs = span["attributes"]
-        if is_app_root(attrs):
-            field = (
-                "gen_ai.output.messages"
-                if attrs.get("gen_ai.output.messages") is not None
-                else "langfuse.observation.output"
-            )
-            return cls(span["span_id"], field, require_success=True)
-        if attrs.get("gen_ai.output.messages") is None:
-            return None
-        return cls(span["span_id"], "gen_ai.output.messages")
+        return cls(span["span_id"], require_success=is_app_root(span["attributes"]))
 
-    def observe(self, span: dict[str, Any], *, display_only: bool) -> None:
-        """在标准化后、正文裁剪前判定，应用根调用还需明确的成功状态。"""
-        answer = None if display_only else has_final_answer(span["attributes"].get("gen_ai.output.messages"))
+    @property
+    def output_fields(self) -> tuple[str, ...]:
+        if self.require_success:
+            return ("gen_ai.output.messages", "langfuse.observation.output")
+        return ("gen_ai.output.messages",)
+
+    def observe(self, span: dict[str, Any], source: dict[str, Any], *, display_only: bool) -> None:
+        """在标准化后、正文裁剪前判定。展示层可能跳过空值或保留空数组原文。"""
+        raw = source.get("gen_ai.output.messages")
+        if not self.require_success and raw is None:
+            return
+        if raw == [] or isinstance(raw, str) and re.fullmatch(r"\s*(?:\[\s*\])?", raw):
+            answer = False
+        else:
+            answer = None if display_only else has_final_answer(span["attributes"].get("gen_ai.output.messages"))
         if not self.require_success:
             self.has_final_answer = answer
             return
@@ -103,7 +105,7 @@ def has_final_answer(messages: Any) -> bool | None:
     return last["role"] in ("assistant", "model") and any(
         isinstance(part, dict)
         and part.get("type") in (None, "", "text", "input_text", "output_text")
-        and isinstance(text := part.get("content", part.get("text")), str)
-        and text.strip()
+        and (text := part.get("content", part.get("text"))) not in (None, "", [], {})
+        and (not isinstance(text, str) or text.strip())
         for part in last["parts"]
     )
