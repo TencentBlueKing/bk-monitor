@@ -21,7 +21,22 @@ from alarm_backends.service.detect.timestamp_batch import GROUP_PREFIX, _routed_
 
 LEASE_SECONDS = 180
 
+
+def payload_ttl():
+    return max(key.ACCESS_BATCH_DATA_KEY.ttl, 2 * LEASE_SECONDS + 60)
+
+
 REGISTER = """
+if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 1 then return 0 end
+if ARGV[2] ~= '' then
+    local used = 0
+    if redis.call('HLEN', KEYS[2]) >= tonumber(ARGV[4]) then return -1 end
+    for _, reservation in ipairs(redis.call('HVALS', KEYS[2])) do
+        used = used + tonumber(string.match(reservation, '^%d+'))
+    end
+    if used + tonumber(ARGV[2]) > tonumber(ARGV[5]) then return -1 end
+    redis.call('HSET', KEYS[2], ARGV[1], ARGV[2] .. ':' .. ARGV[3])
+end
 if redis.call('EXISTS', KEYS[1]) == 0 then
     redis.call('SADD', KEYS[1], 'unverified')
 end
@@ -42,12 +57,11 @@ class PayloadLock(Lock):
 
     def refresh_payload(self):
         # Leave a full lease plus a retry margin for takeover after SIGKILL.
-        ttl = max(key.ACCESS_BATCH_DATA_KEY.ttl, 2 * LEASE_SECONDS + 60)
-        return key.ACCESS_BATCH_DATA_KEY.client.expire(self.payload_key, ttl)
+        return key.ACCESS_BATCH_DATA_KEY.client.expire(self.payload_key, payload_ttl())
 
     def do_acquire(self, token):
         # A missing payload still needs the normal duplicate check or failure receipt.
-        self.refresh_payload()
+        self.available = self.refresh_payload()
         return super().do_acquire(token)
 
     def do_reacquire(self):
@@ -68,8 +82,7 @@ if redis.call('EXISTS', KEYS[1]) == 0 then
     redis.call('SADD', KEYS[1], 'unverified')
 end
 if ARGV[2] ~= '' and redis.call('SISMEMBER', KEYS[1], ARGV[2]) == 0
-    and redis.call('SISMEMBER', KEYS[1], 'unverified') == 0
-    and redis.call('SISMEMBER', KEYS[1], 'tracked') == 1 then
+    and (ARGV[4] == '0' or redis.call('SISMEMBER', KEYS[1], 'unverified') == 0) then
     return 0
 end
 redis.call('SADD', KEYS[1], 'tracked', ARGV[3])
@@ -78,11 +91,13 @@ return 1
 
 FINISH = """
 if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
+redis.call('HDEL', KEYS[3], ARGV[2])
 return redis.call('SREM', KEYS[1], ARGV[2])
 """
 
 RETIRE = """
 if redis.call('EXISTS', KEYS[2]) == 1 then return -1 end
+redis.call('HDEL', KEYS[3], ARGV[1])
 return redis.call('SREM', KEYS[1], ARGV[1])
 """
 
@@ -118,17 +133,15 @@ def _index(group):
 def tracking_required(group):
     if not settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS or group.startswith(GROUP_PREFIX):
         return False
-    client, name = _index(group)
-    if client.exists(name):
-        return True
     from alarm_backends.core.cache.strategy import StrategyCacheManager
 
+    # A drained source keeps its index after isolation. It must not opt its remaining peers in.
     ids = set(StrategyCacheManager.get_strategy_group_detail(group))
     return bool(ids & {str(sid) for sid in settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS})
 
 
 @contextmanager
-def track_producer(group, task_id=None, payload_key=None):
+def track_producer(group, task_id=None, payload_key=None, *, legacy=False):
     """Yield a lease check, or None for a completed child delivery."""
     client, name = _index(group)
     queued = f"queued:{task_id}" if task_id is not None else ""
@@ -144,12 +157,17 @@ def track_producer(group, task_id=None, payload_key=None):
                 raise DeliveryBusy(task_id)
             raise RuntimeError("Cannot acquire legacy access attempt lease")
         token = lock.local.token
-        started = client.eval(START, 2, name, lock.name, token, queued, member)
+        # Only a pre-upgrade delivery with real data can lack a registration.
+        adopt = int(legacy and payload_key is not None and lock.available)
+        started = client.eval(START, 2, name, lock.name, token, queued, member, adopt)
         if started < 0:
             raise RuntimeError("Legacy access attempt lease expired before registration")
         if not started:
             yield None
             return
+
+        if payload_key is not None and not lock.available:
+            raise MissingPayload("Legacy access batch payload missing or expired")
 
         def verify():
             check()
@@ -161,7 +179,7 @@ def track_producer(group, task_id=None, payload_key=None):
                 check()
                 if not lock.refresh_payload():
                     raise MissingPayload("Legacy access batch payload missing or expired")
-            return client.eval(FINISH, 2, name, lock.name, token, member)
+            return client.eval(FINISH, 3, name, lock.name, name + ":reserved", token, member)
 
         try:
             yield verify
@@ -182,9 +200,44 @@ def track_producer(group, task_id=None, payload_key=None):
                 key.ACCESS_BATCH_DATA_KEY.client.delete(payload_key)
 
 
-def register(group, task_id):
+def register(group, task_id, payload_key=None, size=None):
     client, name = _index(group)
-    client.eval(REGISTER, 1, name, f"queued:{task_id}")
+    result = client.eval(
+        REGISTER,
+        2,
+        name,
+        name + ":reserved",
+        f"queued:{task_id}",
+        size if payload_key is not None else "",
+        getattr(payload_key, "strategy_id", ""),
+        settings.DETECT_BATCH_QUEUE_MAX_MESSAGES,
+        settings.DETECT_BATCH_QUEUE_MAX_BYTES,
+    )
+    if result < 0:
+        key.ACCESS_BATCH_DATA_KEY.client.delete(payload_key)
+        raise ValueError("Over-capacity legacy access delivery")
+    if not result:
+        raise ValueError("Duplicate legacy access delivery")
+    # Queue residence is unbounded. Only budgeted, registered payloads may
+    # outlive their staging TTL. The first claim restores the finite lease TTL.
+    if payload_key is not None and not key.ACCESS_BATCH_DATA_KEY.client.persist(payload_key):
+        raise MissingPayload("Cannot retain queued access batch payload")
+
+
+def legacy_payload_key(group, task_id):
+    """Old messages carry no routing ID. Probe this exact key on each service shard."""
+    from alarm_backends.core.storage import redis_cluster
+
+    payload = key.ACCESS_BATCH_DATA_KEY.get_key(strategy_group_key=group, sub_task_id=task_id)
+    client = key.ACCESS_BATCH_DATA_KEY.client
+    if isinstance(client, redis_cluster.RedisProxy):
+        with redis_cluster.routing_snapshot():
+            for router in redis_cluster.STRATEGY_ROUTER_CACHE or ():
+                if client.get_client(router.node).exists(payload):
+                    payload.strategy_id = router.strategy_score - 1
+                    return payload
+    payload.strategy_id = 0
+    return payload
 
 
 def require_drained(group):
@@ -206,8 +259,16 @@ def confirm_drained(group, retire_task=None):
         if retire_task is not None:
             # Explicit reconciliation is separate from confirming the entire group.
             queued = f"queued:{retire_task}"
-            if client.eval(RETIRE, 2, name, f"{name}:{queued}", queued) != 1:
+            reserved = name + ":reserved"
+            reservation = client.hget(reserved, queued)
+            if client.eval(RETIRE, 3, name, f"{name}:{queued}", reserved, queued) != 1:
                 raise ValueError("Delivery is active or not pending")
+            if reservation:
+                payload = key.ACCESS_BATCH_DATA_KEY.get_key(strategy_group_key=group, sub_task_id=retire_task)
+                if isinstance(reservation, bytes):
+                    reservation = reservation.decode()
+                payload.strategy_id = int(reservation.split(":")[1])
+                key.ACCESS_BATCH_DATA_KEY.client.delete(payload)
             return
         if not client.eval(DRAIN, 1, name, "confirm"):
             raise ValueError("Source group still has pending access producers")

@@ -746,17 +746,15 @@ class AccessDataProcess(BaseAccessDataProcess):
                 compress_batch_points = base64.b64encode(gzip.compress(json.dumps(batch_payload).encode("utf-8")))
                 if self.check_batch_lease:
                     self.check_batch_lease()
-                client.set(data_key, compress_batch_points, ex=key.ACCESS_BATCH_DATA_KEY.ttl)
-                if self.check_batch_lease:
+                    if not client.set(data_key, compress_batch_points, ex=batch_state.payload_ttl(), nx=True):
+                        raise ValueError("Duplicate legacy access batch payload")
                     # The parent lease covers payload storage. Only broker work needs a queued marker.
                     self.check_batch_lease()
-                    batch_state.register(self.strategy_group_key, sub_task_id)
+                    batch_state.register(self.strategy_group_key, sub_task_id, data_key, len(compress_batch_points))
 
-                # 发起异步任务：将批量数据写入 Redis 后，发起异步处理任务
-                # 任务队列：celery_service_batch（批量数据处理任务队列）
-                if self.check_batch_lease:
                     run_tracked_access_batch.delay(self.strategy_group_key, sub_task_id, data_key.strategy_id)
                 else:
+                    client.set(data_key, compress_batch_points, ex=key.ACCESS_BATCH_DATA_KEY.ttl)
                     run_access_batch_data.delay(self.strategy_group_key, sub_task_id)
 
             # 记录下一轮的起始位置
@@ -1636,13 +1634,10 @@ class AccessBatchDataProcess(AccessDataProcess):
 
         from alarm_backends.service.access.data.batch_state import MissingPayload
 
-        try:
-            self._report_batch_result(exc)
-        finally:
-            if isinstance(exc, MissingPayload):
-                raise exc
+        if isinstance(exc, MissingPayload):
+            # No terminal receipt while the broker delivery is being retried.
+            raise exc
 
-    def _report_batch_result(self, exc):
         # 记录处理结果到 Redis（供主任务汇总）
         client = key.ACCESS_BATCH_DATA_RESULT_KEY.client
         result_key = key.ACCESS_BATCH_DATA_RESULT_KEY.get_key(

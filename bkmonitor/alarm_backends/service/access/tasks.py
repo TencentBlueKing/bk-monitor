@@ -121,7 +121,8 @@ def run_access_batch_data(self, strategy_group_key: str, sub_task_id: str):
     if not batch_state.tracking_required(strategy_group_key):
         processor = AccessBatchDataProcess(strategy_group_key=strategy_group_key, sub_task_id=sub_task_id)
         return processor.process()
-    return _run_tracked_batch(self, strategy_group_key, sub_task_id)
+    payload_key = batch_state.legacy_payload_key(strategy_group_key, sub_task_id)
+    return _run_tracked_batch(self, strategy_group_key, sub_task_id, payload_key, legacy=True)
 
 
 @app.task(queue="celery_service_batch", ignore_result=True, bind=True, max_retries=None, reject_on_worker_lost=True)
@@ -134,17 +135,19 @@ def run_tracked_access_batch(self, strategy_group_key, sub_task_id, strategy_id)
     return _run_tracked_batch(self, strategy_group_key, sub_task_id, payload_key)
 
 
-def _run_tracked_batch(task, strategy_group_key, sub_task_id, payload_key=None):
+def _run_tracked_batch(task, strategy_group_key, sub_task_id, payload_key, *, legacy=False):
     from alarm_backends.service.access.data import batch_state
 
     try:
-        with batch_state.track_producer(strategy_group_key, sub_task_id, payload_key) as check:
+        with batch_state.track_producer(strategy_group_key, sub_task_id, payload_key, legacy=legacy) as check:
             if check is None:
                 return  # Already claimed. Do not reload stale strategy state on redelivery.
             processor = AccessBatchDataProcess(strategy_group_key=strategy_group_key, sub_task_id=sub_task_id)
             processor.check_batch_lease = check
             processor.batch_payload_key = payload_key
             return processor.process()
+    except batch_state.MissingPayload as exc:
+        raise task.retry(exc=exc, countdown=60)
     except batch_state.DeliveryBusy as exc:
         raise task.retry(exc=exc, countdown=5)
 

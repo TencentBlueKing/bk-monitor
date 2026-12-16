@@ -118,6 +118,7 @@ def queue(item):
         patch.object(key.DATA_SIGNAL_KEY, "_cache", client),
         patch.object(key.ACCESS_RUN_TIMESTAMP_KEY, "_cache", client),
         patch.object(key.ACCESS_BATCH_PENDING_KEY, "_cache", client),
+        patch.object(key.ACCESS_BATCH_DATA_KEY, "_cache", client),
         patch("alarm_backends.core.lock.Cache", return_value=client),
     ):
         yield client, target
@@ -1663,9 +1664,13 @@ def test_terminal_child_releases_claim_and_rejects_redelivery(queue, error):
     from alarm_backends.service.access.data import batch_state
 
     batch_state.register("shared", "1.2")
+    queue[0].set(key.ACCESS_BATCH_DATA_KEY.get_key(strategy_group_key="shared", sub_task_id="1.2"), "data")
     processor = Mock()
     processor.process.side_effect = error
-    with patch.object(access_tasks, "AccessBatchDataProcess", return_value=processor) as constructor:
+    with (
+        patch.object(access.StrategyCacheManager, "get_strategy_group_detail", return_value={"101": [201]}),
+        patch.object(access_tasks, "AccessBatchDataProcess", return_value=processor) as constructor,
+    ):
         with pytest.raises(ValueError, match="synthetic") if error else ExitStack():
             access_tasks.run_access_batch_data.run("shared", "1.2")
         batch_state.require_drained("shared")
@@ -1680,6 +1685,7 @@ def test_caught_processing_error_does_not_leave_an_unclaimable_attempt(queue, ch
 
     client, _ = queue
     with (
+        patch.object(access.StrategyCacheManager, "get_strategy_group_detail", return_value={"101": [201]}),
         patch.object(AccessDataProcess, "_load_items", return_value=[]),
         patch.object(access.base.BaseAccessProcess, "process", return_value=ValueError("synthetic")),
         patch.object(key.ACCESS_BATCH_DATA_RESULT_KEY, "_cache", client),
@@ -1687,6 +1693,7 @@ def test_caught_processing_error_does_not_leave_an_unclaimable_attempt(queue, ch
         patch.object(access_tasks.metrics, "report_all"),
     ):
         if child:
+            client.set(key.ACCESS_BATCH_DATA_KEY.get_key(strategy_group_key="shared", sub_task_id="1.2"), "data")
             batch_state.register("shared", "1.2")
             access_tasks.run_access_batch_data.run("shared", "1.2")
             result = key.ACCESS_BATCH_DATA_RESULT_KEY.get_key(strategy_group_key="shared", timestamp=1)
@@ -1696,24 +1703,30 @@ def test_caught_processing_error_does_not_leave_an_unclaimable_attempt(queue, ch
         batch_state.require_drained("shared")
 
 
-def test_missing_payload_reports_failure_and_blocks_handoff(queue, item):
+def test_registered_missing_payload_retries_without_receipts_until_retired(queue):
+    from celery.exceptions import Retry
     from alarm_backends.service.access import tasks as access_tasks
     from alarm_backends.service.access.data import batch_state
 
     client, _ = queue
-    batch_state.register("shared", "1.2")
+    task = access_tasks.run_tracked_access_batch
+    batch_state.register("fresh", "1.2")
     with (
-        patch.object(key.ACCESS_BATCH_DATA_KEY, "_cache", client),
         patch.object(key.ACCESS_BATCH_DATA_RESULT_KEY, "_cache", client),
-        patch.object(access.AccessBatchDataProcess, "items", [item], create=True),
+        patch.object(task, "retry", side_effect=Retry()) as retry,
+        patch.object(access.StrategyCacheManager, "get_strategy_group_detail", return_value={"101": [201]}),
     ):
-        with pytest.raises(batch_state.MissingPayload):
-            access_tasks.run_tracked_access_batch.run("shared", "1.2", 101)
-        result = key.ACCESS_BATCH_DATA_RESULT_KEY.get_key(strategy_group_key="shared", timestamp=1)
-        receipt = json.loads(client.rpop(result))
-        assert not receipt["result"] and "missing or expired" in receipt["error"]
+        for _ in range(2):
+            with pytest.raises(Retry):
+                task.run("fresh", "1.2", 101)
+        assert retry.call_count == 2
+        result = key.ACCESS_BATCH_DATA_RESULT_KEY.get_key(strategy_group_key="fresh", timestamp=1)
+        assert client.llen(result) == 0
         with pytest.raises(ValueError, match="pending"):
-            batch_state.require_drained("shared")
+            batch_state.confirm_drained("fresh")
+        batch_state.confirm_drained("fresh", retire_task="1.2")
+        task.run("fresh", "1.2", 101)
+        batch_state.confirm_drained("fresh")
 
 
 def test_confirmed_drain_unlocks_real_group_handoff(queue):
@@ -1937,3 +1950,91 @@ def test_payload_lost_inside_claim_cannot_retire_delivery(queue):
             assert client.exists(payload)
         batch_state.require_drained("shared")
         assert not client.exists(payload)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_unverified_duplicate_never_resurrects_completed_child(queue, legacy):
+    from alarm_backends.service.access import tasks as access_tasks
+    from alarm_backends.service.access.data import batch_state
+
+    client, _ = queue
+    name = key.ACCESS_BATCH_PENDING_KEY.get_key(strategy_group_key="fresh")
+    payload = key.ACCESS_BATCH_DATA_KEY.get_key(strategy_group_key="fresh", sub_task_id="1.2")
+    payload.strategy_id = 101
+    client.set(payload, "data", ex=420)
+    if legacy:
+        task, args = access_tasks.run_access_batch_data, ("fresh", "1.2")
+    else:
+        batch_state.register("fresh", "1.2", payload, 4)
+        assert client.ttl(payload) == -1
+        task, args = access_tasks.run_tracked_access_batch, ("fresh", "1.2", 101)
+    with (
+        patch.object(access.StrategyCacheManager, "get_strategy_group_detail", return_value={"101": [201]}),
+        patch.object(access_tasks, "AccessBatchDataProcess") as ctor,
+    ):
+        task.run(*args)
+        assert not client.exists(payload)
+        task.run(*args)
+        ctor.return_value.process.assert_called_once()
+        assert client.smembers(name) == {"tracked", "unverified"}
+        assert not client.exists(name + ":reserved")
+        batch_state.confirm_drained("fresh")
+
+
+@pytest.mark.parametrize("limit", ["DETECT_BATCH_QUEUE_MAX_BYTES", "DETECT_BATCH_QUEUE_MAX_MESSAGES"])
+def test_queued_storage_is_bounded_and_manual_retirement_releases_it(queue, settings, limit):
+    from alarm_backends.service.access.data import batch_state
+
+    client, _ = queue
+    setattr(settings, limit, 1)
+    keys = []
+    for task_id in ("1.2", "1.3"):
+        payload = key.ACCESS_BATCH_DATA_KEY.get_key(strategy_group_key="shared", sub_task_id=task_id)
+        payload.strategy_id = 101
+        client.set(payload, "a", ex=420)
+        keys.append(payload)
+    batch_state.register("shared", "1.2", keys[0], 1)
+    with pytest.raises(ValueError, match="capacity"):
+        batch_state.register("shared", "1.3", keys[1], 1)
+    assert not client.exists(keys[1])
+    with patch.object(access.StrategyCacheManager, "get_strategy_group_detail", return_value={"101": [201]}):
+        batch_state.confirm_drained("shared", retire_task="1.2")
+    assert not client.exists(keys[0])
+    client.set(keys[1], "a", ex=420)
+    batch_state.register("shared", "1.3", keys[1], 1)
+
+
+def test_drained_shared_group_no_longer_tracks_unselected_peers(queue):
+    from alarm_backends.service.access.data import batch_state
+
+    with patch.object(
+        access.StrategyCacheManager,
+        "get_strategy_group_detail",
+        return_value={"102": [202], "duplicate_strategy_id": 101},
+    ):
+        assert not batch_state.tracking_required("shared")
+
+
+def test_pre_upgrade_payload_lookup_survives_group_membership_change(queue):
+    from alarm_backends.core.storage import redis_cluster
+    from alarm_backends.service.access.data import batch_state
+
+    client, _ = queue
+    proxy = redis_cluster.RedisProxy("service")
+    old_node, new_node = SimpleNamespace(id=1), SimpleNamespace(id=2)
+    routers = [SimpleNamespace(node=old_node, strategy_score=102), SimpleNamespace(node=new_node, strategy_score=500)]
+    original = key.ACCESS_BATCH_DATA_KEY.get_key(strategy_group_key="shared", sub_task_id="1.2")
+    client.set(original, "data", ex=1)
+    other = Mock()
+    other.exists.return_value = False
+    with (
+        patch.object(key.ACCESS_BATCH_DATA_KEY, "_cache", proxy),
+        patch.object(redis_cluster, "STRATEGY_ROUTER_CACHE", routers),
+        patch.object(redis_cluster, "_refresh_strategy_router_cache"),
+        patch.object(proxy, "get_client", side_effect=lambda node: client if node.id == 1 else other),
+    ):
+        found = batch_state.legacy_payload_key("shared", "1.2")
+        assert proxy.get(found) == "data"
+        assert proxy.expire(found, 420)
+        assert client.ttl(original) > 400
+        other.get.assert_not_called()
