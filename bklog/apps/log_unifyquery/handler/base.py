@@ -198,6 +198,7 @@ class UnifyQueryHandler:
             time_field_info = SearchHandler.init_time_field(self.index_set_ids[0])
             if time_field_info:
                 self.time_field = time_field_info[0]
+                self.time_field_unit = time_field_info[2]
 
         self.log_bcs_cluster_name_dict = dict()
 

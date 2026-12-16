@@ -22,6 +22,7 @@ the project delivered to anyone in the future.
 import copy
 
 from apps.log_clustering.constants import AGGS_FIELD_PREFIX, SIGNATURE_FIELD, PatternEnum
+from apps.log_search.constants import TimeFieldUnitEnum
 from apps.log_unifyquery.handler.base import UnifyQueryHandler
 
 
@@ -48,6 +49,16 @@ class UnifyQueryPatternHandler(UnifyQueryHandler):
         for query in query_condition["query_list"]:
             query["limit"] = size
             query["function"] = [{"method": "count", "dimensions": dimensions}]
+            # 聚合接口可能覆盖结束秒，原始日志按 [start, end) 检索。
+            # 仅对标准毫秒字段补精确范围；不改聚合窗口、用户条件或其他时间单位。
+            if (
+                self.time_field == "dtEventTimeStamp"
+                and self.time_field_unit == TimeFieldUnitEnum.MILLISECOND.value
+                and self.start_time < self.end_time
+            ):
+                time_range = f"dtEventTimeStamp: [{self.start_time} TO {self.end_time - 1}]"
+                keyword = query.get("query_string")
+                query["query_string"] = f"({keyword}) AND {time_range}" if keyword and keyword != "*" else time_range
 
         query_condition.update({"order_by": ["-_value"]})
 

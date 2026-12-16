@@ -405,30 +405,27 @@ class ChartHandler:
         return field_name
 
     @classmethod
-    def get_order_by_clause(cls, index_set_id, sort_list, alias_mappings):
+    def get_order_by_clause(cls, index_set_id, sort_list, alias_mappings, pagination_fields=()):
         """
         获取排序条件
         :param index_set_id: 索引集ID
         :param sort_list: 排序字段
         :param alias_mappings: 别名
+        :param pagination_fields: 分页时用于打破并列的物理字段，不参与别名转换
         """
         if not sort_list:
             sort_list = UnifyQueryMappingHandler.get_sort_list_by_index_id(index_set_id)
             if not sort_list:
                 sort_list = LogIndexSet.get_default_sort_list(index_set_id)
-        # 构建 ORDER BY 子句
-        order_by_clause = ""
-        for field, direction in sort_list:
-            order_field = alias_mappings.get(field, field)
-            # _ext.a.b的字段名需要转化为JSON_EXTRACT的形式
-            order_field = cls.convert_object_field(order_field)
-            if order_by_clause:
-                order_by_clause += ", "
-            order_by_clause += f"{order_field} {direction.upper()}"
-
-        if order_by_clause:
-            order_by_clause = f" ORDER BY {order_by_clause}"
-        return order_by_clause
+        order = [(alias_mappings.get(field, field), direction.upper()) for field, direction in sort_list]
+        # 保留用户排序优先级；每一页（含第一页）必须使用相同的次序。
+        seen = {field for field, _ in order}
+        for field in pagination_fields:
+            if field and field not in seen:
+                order.append((field, "DESC"))
+                seen.add(field)
+        columns = [f"{cls.convert_object_field(field)} {direction}" for field, direction in order]
+        return " ORDER BY " + ", ".join(columns) if columns else ""
 
     @classmethod
     def get_grep_condition(cls, grep_nodes, grep_field, alias_mappings):
@@ -481,6 +478,22 @@ class SQLChartHandler(ChartHandler):
     SQL模式查询处理器，用于 grep_query / grep_query_total 入口
     """
 
+    def _grep_pagination_fields(self):
+        # 不主动刷新字段快照：避免每次翻页额外查元数据，旧索引也不能引用不存在的采集字段。
+        snapshot = self.data.fields_snapshot if isinstance(self.data.fields_snapshot, dict) else {}
+        sortable = {
+            f.get("field_name") for f in snapshot.get("fields") or [] if isinstance(f, dict) and f.get("es_doc_values")
+        }
+        time_field = snapshot.get("time_field") or UnifyQueryMappingHandler.get_time_field(self.index_set_id, self.data)
+        fields = [time_field, *(self.data.sort_fields or [])]
+        if not self.data.sort_fields:
+            for pair in (("gseIndex", "iterationIndex"), ("gseindex", "_iteration_idx")):
+                if sortable.issuperset(pair):
+                    fields.extend(pair)
+                    break
+        fields.extend(field for field in self.data.target_fields or [] if field in sortable)
+        return fields
+
     def generate_grep_query_sql(self, params, select_clause="*", with_order_by=True, with_pagination=True):
         """
         生成grep查询的SQL语句
@@ -514,6 +527,7 @@ class SQLChartHandler(ChartHandler):
                 index_set_id=self.index_set_id,
                 sort_list=params.get("sort_list", []),
                 alias_mappings=alias_mappings,
+                pagination_fields=self._grep_pagination_fields() if with_pagination else (),
             )
             sql_str += order_by_clause
         if with_pagination:
