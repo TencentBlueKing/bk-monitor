@@ -252,10 +252,18 @@ def test_report_first_answer(settings, monkeypatch, spans, case, expected):
     assert frames[-2]["name"] == "monitor.report_suggestions"
     questions = frames[-2]["value"]["questions"]
     assert len(questions) == len(queries) and all("告警 42" in q for q in questions)
-    assert (
-        prompt_suggestions.suggest_for_session(interface, session_code="session", username="alice", agent_code="agent")
-        == questions
+    # 主回答没有调用推荐模型。独立接口接收本轮可查范围，问题由模型自由措辞。
+    model = Mock(return_value=json.dumps([{"intent": queries[0], "question": "下一步如何验证？"}] if queries else []))
+    monkeypatch.setattr(prompt_suggestions, "_call_model", model)
+    suggestions = prompt_suggestions.suggest_for_session(
+        interface, session_code="session", username="alice", agent_code="agent", bk_biz_id="7"
     )
+    if queries:
+        assert suggestions == ["下一步如何验证？"]
+        assert set(model.call_args.args[2]["capabilities"]) == set(queries)
+    else:
+        assert suggestions == []
+        model.assert_not_called()
     lookup.assert_called_once()
     expected_reads = ["get_alert_info"] if expected == "changed" or case in ("detail_denied", "unsupported") else []
     read_graph = case in ("missing", "partial", "conflict", "ambiguous", "empty", "running")
