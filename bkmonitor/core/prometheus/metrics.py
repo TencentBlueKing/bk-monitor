@@ -792,7 +792,7 @@ ALARM_CACHE_STRATEGY_SCRIPTS_SUPPORT_CHANGE_COUNT = Counter(
 
 ALARM_CACHE_STRATEGY_REFRESH_TIME_WITHHELD_COUNT = Counter(
     name="bkmonitor_alarm_cache_strategy_refresh_time_withheld_total",
-    documentation="增量刷新已完成、但近期有离场标记且应列回的策略没列回去，因而不写刷新完成时刻的轮数，读方对这些策略继续按宽限",
+    documentation="增量刷新已完成，但近期有离场标记、应列回或本轮期间被启用的策略不在发布列表里，因而不写刷新完成时刻的轮数，读方对这些策略继续按宽限",
     labelnames=("reason",),
 )
 

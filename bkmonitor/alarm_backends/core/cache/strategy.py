@@ -107,7 +107,8 @@ class StrategyCacheManager(CacheManager):
     # 最近一轮成功完成的增量刷新的开始时刻（秒），没有变更的安静轮也写，冲突或出错的轮不写。不复用 last_updated：
     # 安静轮推进它会让读方每轮整读全部策略。读方据此确认「离场标记写下之后，又有一轮增量看过数据库」：
     # 每一轮在开始之后查一次近期有标记的策略在库里是否启用，启用的（以及本轮历史里最后一笔是启用的）都列回列表、
-    # 删掉标记，才写这个时刻；有没列回去的（构建失败、启用的事务还没提交等），本轮不写
+    # 删掉标记；写这个时刻之前再查一次，此刻已启用却不在本轮发布列表里的（本轮期间才启用），本轮也不写。
+    # 有没列回去的（构建失败、启用的事务还没提交等），本轮不写
     REFRESHED_AT_CACHE_KEY = CacheManager.CACHE_KEY_PREFIX + ".strategy_refreshed_at"
     # 写完成时刻之前复查的标记范围：departed_at 在本轮开始前这么多秒以内。读方对缺席策略的宽限是 600 秒，
     # 更早离场的策略读方已按宽限移除，不再靠完成时刻确认
@@ -1007,6 +1008,19 @@ return dropped
         }
 
     @classmethod
+    def get_unlisted_enabled_departed_ids(cls, strategy_ids: set[int], published_ids: set[int]) -> set[int]:
+        """写完成时刻之前再查一次：这些近期有标记的策略里，此刻库里已启用、却不在本轮发布列表里的。"""
+        return set(cls.get_enabled_strategy_biz(strategy_ids - published_ids))
+
+    @classmethod
+    def withhold_refresh_time(cls, reason: str, strategy_ids: set[int]):
+        """本轮不写完成时刻：读方对这些策略继续按宽限，下一轮再查。计数并记下原因。"""
+        metrics.ALARM_CACHE_STRATEGY_REFRESH_TIME_WITHHELD_COUNT.labels(reason=reason).inc()
+        logger.warning(
+            "[smart_strategy_cache]: refresh time withheld, reason=%s, strategies=%s", reason, sorted(strategy_ids)
+        )
+
+    @classmethod
     def get_latest_histories(cls, histories, strategy_ids: set[int]) -> dict:
         """这些策略在本轮历史里的最后一笔（按写入时刻，同一时刻按自增 id）。"""
         latest = {}
@@ -1207,9 +1221,10 @@ return dropped
             if departing_ids:
                 # 写标记之前再查一次库：确认停用之后又被启用的，本轮不移除、不标记，留给下一轮。
                 # 这次查库之后、脚本写入之前的重新启用若不写历史（API v4 开关、导入），标记照写；读方要等
-                # departed_at + 2 之后开始的一轮写完成时刻才认它，那一轮写之前会复查近期标记、把启用的列回去（smart_refresh）。
-                # 例外：脚本写入比 departed_at 晚 2 秒以上、其间又有一轮开始并写完完成时刻，那一轮复查时还看不到这条标记，
-                # 读方会先移除这个已启用的策略，再下一轮（一分钟内）列回来
+                # departed_at + 2 之后开始的一轮写完成时刻才认它，那一轮在写之前会查库、把启用的列回去（smart_refresh）。
+                # 读方移除一个策略，前提是作证的那一轮最后一次查库做在启用之前（之后的启用由下一次成功的刷新列回，
+                # 这是写方作证、读方执行的异步传播本身的延迟）。例外：脚本写入比 departed_at 晚 2 秒以上、其间又有一轮
+                # 开始并写完完成时刻，那一轮查库时还看不到这条标记；同样由下一次成功的刷新列回
                 reenabled_ids = set(
                     StrategyModel.objects.filter(id__in=departing_ids, is_enabled=True).values_list("id", flat=True)
                 )
@@ -1821,8 +1836,13 @@ return dropped
         # 若无变更策略，则记录日志并返回
         if not relisted_biz and not histories.exists():
             logger.info(f"[smart_strategy_cache]: no active strategy found in the past {timeshift} seconds, do nothing")
-            # 没有变更的安静轮也是一轮成功完成的增量刷新（近期有标记的策略库里都没启用）
-            cls.record_refresh_completed(start_time)
+            # 没有变更的安静轮也是一轮成功完成的增量刷新（近期有标记的策略库里都没启用）；
+            # 写之前再查一次，本轮期间才启用的，本轮不写，下一轮列回
+            enabled_meanwhile = cls.get_unlisted_enabled_departed_ids(recently_departed_ids, set())
+            if enabled_meanwhile:
+                cls.withhold_refresh_time("DEPARTED_STRATEGY_ENABLED_DURING_ROUND", enabled_meanwhile)
+            else:
+                cls.record_refresh_completed(start_time)
             # 记录执行时间并更新监控指标
             duration = time.time() - start_time
             metrics.ALARM_CACHE_TASK_TIME.labels("0", "smart_strategy", str(exc)).observe(duration)
@@ -1995,13 +2015,16 @@ return dropped
         # 本轮成功完成（列表已发布、索引都写完）：冲突、出错的轮在上面已经返回，不写。
         # 近期有标记、该列回去却没列回去的（构建失败、启用的事务还没提交），本轮也不写：读方继续按宽限，
         # 下一轮再查；这些标记离场超过 DEPARTED_RECHECK_SECONDS 后不再挡
-        unlisted = must_be_listed - set(published.get("ids") or ())
+        published_ids = set(published.get("ids") or ())
+        unlisted = must_be_listed - published_ids
         if unlisted:
-            reason = "DEPARTED_STRATEGY_NOT_RELISTED"
-            metrics.ALARM_CACHE_STRATEGY_REFRESH_TIME_WITHHELD_COUNT.labels(reason=reason).inc()
-            logger.warning(
-                "[smart_strategy_cache]: refresh time withheld, reason=%s, strategies=%s", reason, sorted(unlisted)
-            )
+            cls.withhold_refresh_time("DEPARTED_STRATEGY_NOT_RELISTED", unlisted)
+            return
+        # 写之前再查一次库：本轮开头复查之后才启用、不在本轮发布列表里的，本轮不写，下一轮列回。
+        # 剩下的窗口只有这次查库到脚本写入完成时刻之间
+        enabled_meanwhile = cls.get_unlisted_enabled_departed_ids(recently_departed_ids, published_ids)
+        if enabled_meanwhile:
+            cls.withhold_refresh_time("DEPARTED_STRATEGY_ENABLED_DURING_ROUND", enabled_meanwhile)
             return
         cls.record_refresh_completed(start_time)
 

@@ -138,12 +138,15 @@ class StrategyTable:
     def __init__(self):
         self.enabled = set()
         self.biz = {}
+        self.after_query = []  # 查完这一次之后发生的事（用户在这次查库之后的操作）
 
     def filter(self, id__in=(), is_enabled=None, **kwargs):
         assert is_enabled is True
-        return QuerySet(
-            [(strategy_id, self.biz.get(strategy_id, 2)) for strategy_id in id__in if strategy_id in self.enabled]
-        )
+        rows = [(strategy_id, self.biz.get(strategy_id, 2)) for strategy_id in id__in if strategy_id in self.enabled]
+        pending, self.after_query = self.after_query, []
+        for hook in pending:
+            hook()
+        return QuerySet(rows)
 
 
 def strategy(strategy_id, biz=2, update_time=900, enabled=True):
@@ -574,3 +577,45 @@ def test_r_marks_older_than_the_recheck_window_are_not_looked_up(world, age, rel
     assert (w.listed() == [1, 7]) is relisted
     assert (7 in w.marks()) is not relisted
     assert w.refreshed_at() == w.clock[0]
+
+
+def test_r_an_enable_without_history_during_a_quiet_round_keeps_its_refresh_time_back(world):
+    # 安静轮开头查库时 7 还是停用；查完之后经不写历史的入口启用：写完成时刻之前再查一次，本轮不写，下一轮列回
+    w = world
+    withheld = Mock()
+    w.monkeypatch.setattr(module.metrics, "ALARM_CACHE_STRATEGY_REFRESH_TIME_WITHHELD_COUNT", withheld)
+    mark_7_at_1000(w)
+    w.db.after_query.append(lambda: reenable_7(w, at=1061, history=False))
+    w.clock[0] = 1060
+    Manager.smart_refresh()
+    assert 7 in w.db.enabled
+    assert w.listed() == [1] and 7 in w.marks()
+    assert w.refreshed_at() == 1000
+    assert not reader_would_remove(w, 7)
+    withheld.labels.assert_called_once_with(reason="DEPARTED_STRATEGY_ENABLED_DURING_ROUND")
+
+    w.clock[0] = 1120
+    Manager.smart_refresh()
+    assert w.listed() == [1, 7] and w.marks() == {}
+    assert w.refreshed_at() == 1120
+
+
+def test_r_an_enable_with_history_in_the_middle_of_a_round_keeps_its_refresh_time_back(world):
+    # 本轮因策略 1 的变更重建；开头查库、构建都在 7 启用之前，7 的启用历史晚于本轮读历史：
+    # 写完成时刻之前再查一次，7 已启用却不在本轮发布的列表里，本轮不写，下一轮按那笔历史列回
+    w = world
+    mark_7_at_1000(w)
+    w.histories.add(1, "update", strategy(1, biz=2, update_time=1040), at=1040)
+    w.hooks["mid_round"].append(lambda: reenable_7(w, at=1065))
+    w.clock[0] = 1060
+    Manager.smart_refresh()
+    assert 7 in w.db.enabled
+    assert w.listed() == [1] and 7 in w.marks()
+    assert w.refreshed_at() == 1000
+    assert not reader_would_remove(w, 7)
+    assert int(w.client.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1060
+
+    w.clock[0] = 1120
+    Manager.smart_refresh()
+    assert w.listed() == [1, 7] and w.marks() == {}
+    assert w.refreshed_at() == 1120
