@@ -441,3 +441,56 @@ def test_incomplete_host_result_invalidates_previously_verified_detail(monkeypat
     execute = next(t.handler for t in tools if t.name == "execute_tool")
     assert "result_ref" not in execute(tool_name="get_alert_info", tool_args={"id": "42"})
     assert alert_followup.verified_alert_detail(collector, "42") is None
+
+
+@pytest.mark.parametrize(("keyword", "matches"), [("absent", 0), ("east", 1), ("zone", 2)])
+def test_alert_detail_keyword_filter_requires_all_rows_for_conclusion_and_suggestions(
+    monkeypatch, settings, keyword, matches
+):
+    from ai_agent.services.alert_recommendations import verified_queries
+    from ai_agent.services.tool_presentation import build_generative_ui_tools
+
+    _install_fake_hermes(monkeypatch)
+    settings.BK_IAM_SYSTEM_ID = "sample"
+    collector = TurnPublicationCollector(session_code="sample", username="alice", bk_biz_id=7, turn_id="current")
+    info = _sample_readonly_tool("get_alert_info", with_time_range=False, extra_props={"id": {"type": "string"}})
+    monkeypatch.setattr(obs, "get_tool_registry", lambda: _FakeRegistry([info]))
+    monkeypatch.setattr(
+        obs,
+        "session_permission_state",
+        Mock(return_value={"state": "granted", "authorization_source": "native", "matched_action_id": "read"}),
+    )
+    detail = {
+        "id": "42",
+        "bk_biz_id": 7,
+        "status": "ABNORMAL",
+        "begin_time": 1700000000,
+        "dimensions": [{"key": "zone", "value": "east"}, {"key": "zone", "value": "west"}],
+    }
+    monkeypatch.setattr(obs, "dispatch_tool", Mock(return_value=detail))
+    tools = obs.build_inline_observability_tools(
+        bk_biz_id=7,
+        evidence_store=collector.evidence_store,
+        request=_fake_request(),
+        followup_context={"dynamic_alert": True, "alert_id": "42"},
+    )
+    execute = next(t.handler for t in tools if t.name == "execute_tool")
+    cards = build_generative_ui_tools(collector, suggested_alert_id="42")
+    conclude = next(t.handler for t in cards if t.name == "publish_alert_conclusion_card")
+
+    # 同一轮先取到完整详情，再通过宿主过滤维度，不能让旧的成功结果掩盖本次删减。
+    initial = execute(tool_name="get_alert_info", tool_args={})
+    assert verified_queries(collector, "42") == ["timeline"]
+    result = execute(tool_name="get_alert_info", tool_args={}, row_keyword=keyword)
+    assert result["host_filter"] == {"row_keyword": keyword, "matched_rows": matches, "upstream_rows": 2}
+    assert len(result["data"]["dimensions"]) == matches
+    receipt = json.loads(asyncio.run(conclude(assessment="异常原因待确认")))
+    if matches == 2:
+        assert receipt["evidence_refs"] == [result["result_ref"]]
+        assert result["result_ref"] != initial["result_ref"]
+        assert verified_queries(collector, "42") == ["timeline"]
+    else:
+        assert receipt["error"] == "unverified_alert"
+        assert not collector.has_publications()
+        assert "result_ref" not in result
+        assert verified_queries(collector, "42") == []
