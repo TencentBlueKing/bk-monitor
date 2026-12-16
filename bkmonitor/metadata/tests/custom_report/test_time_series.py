@@ -138,9 +138,8 @@ def test_disable_ts_metrics(create_and_delete_records):
     assert {item["field_name"]: item["is_disabled"] for item in group.get_metric_info_list()} == {"disk_usage1": True}
 
 
-@pytest.mark.django_db(databases="__all__")
-def test_delete_ts_metrics(create_and_delete_records):
-    """白名单模式只删除被禁用的指标，其他分组的同名指标仍可更新。"""
+@pytest.fixture
+def whitelist_group(create_and_delete_records):
     group = models.TimeSeriesGroup.objects.get(time_series_group_id=DEFAULT_GROUP_ID)
     models.ResultTableOption.create_option(
         table_id=group.table_id,
@@ -149,6 +148,13 @@ def test_delete_ts_metrics(create_and_delete_records):
         value=False,
         creator="test",
     )
+    return group
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_delete_ts_metrics(whitelist_group):
+    """白名单模式只删除被禁用的指标，其他分组的同名指标仍可更新。"""
+    group = whitelist_group
     other = models.TimeSeriesMetric.objects.create(group_id=group.pk, field_name="disk_usage1", field_scope="other")
 
     group.update_metrics(
@@ -162,6 +168,45 @@ def test_delete_ts_metrics(create_and_delete_records):
     remaining = models.TimeSeriesMetric.objects.get(group_id=group.pk, field_name="disk_usage1")
     assert remaining.field_id == other.field_id
     assert set(remaining.tag_list) == {"endpoint", "target"}
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize(
+    "mode_params",
+    [{"enable_field_black_list": True}, {"options": {models.ResultTableOption.OPTION_ENABLE_FIELD_BLACK_LIST: True}}],
+    ids=["explicit", "options"],
+)
+def test_enable_auto_discovery_keeps_disabled_metric(whitelist_group, mocker, mode_params):
+    """白名单切到自动发现时，同次禁用的已有指标应保留原记录和配置。"""
+    group = whitelist_group
+    models.ResultTable.objects.create(
+        table_id=group.table_id,
+        bk_tenant_id=group.bk_tenant_id,
+        is_custom_table=True,
+        schema_type=models.ResultTable.SCHEMA_TYPE_FREE,
+        default_storage=group.DEFAULT_STORAGE,
+    )
+    mocker.patch.object(
+        models.ResultTable, "get_related_datasource", return_value=models.DataSource(etl_config="bk_exporter")
+    )
+    mocker.patch("metadata.models.space.utils.get_space_by_table_id", return_value={})
+    apply_datalink = mocker.patch.object(models.ResultTable, "apply_datalink")
+    metric = models.TimeSeriesMetric.objects.get(group_id=group.pk, field_name="disk_usage1")
+    metric.field_config = {"alias": "custom"}
+    metric.save(update_fields=["field_config"])
+
+    group.modify_time_series_group(
+        operator="test",
+        metric_info_list=[{"field_name": metric.field_name, "is_active": False}],
+        **mode_params,
+    )
+
+    assert group.is_auto_discovery()
+    apply_datalink.assert_called_once_with(force_update=True)
+    metric.refresh_from_db()
+    assert metric.field_config == {"alias": "custom"}
+    assert metric.last_modify_time == make_aware(datetime.datetime(1970, 1, 1))
+    assert {item["field_name"]: item["is_disabled"] for item in group.get_metric_info_list()} == {"disk_usage1": True}
 
 
 @pytest.mark.django_db(databases="__all__")

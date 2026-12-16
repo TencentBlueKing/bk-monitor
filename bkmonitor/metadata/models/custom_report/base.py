@@ -90,7 +90,7 @@ class CustomGroupBase(models.Model):
     def make_table_id(bk_biz_id, bk_data_id, bk_tenant_id: str, table_name: str | None = None) -> str:
         raise NotImplementedError
 
-    def update_metrics(self, metric_info):
+    def update_metrics(self, metric_info, *, keep_disabled_metrics: bool = False):
         raise NotImplementedError
 
     def set_table_id_disable(self):
@@ -439,7 +439,11 @@ class CustomGroupBase(models.Model):
 
         # 判断是否有维度信息的创建/修改
         if metric_info_list is not None:
-            self.update_metrics(metric_info_list)
+            # 结果表选项在指标之后写入，开启自动发现时不能按旧白名单删除已有指标。
+            enable_auto_discovery = enable_field_black_list
+            if enable_auto_discovery is None and options:
+                enable_auto_discovery = options.get(ResultTableOption.OPTION_ENABLE_FIELD_BLACK_LIST)
+            self.update_metrics(metric_info_list, keep_disabled_metrics=enable_auto_discovery is True)
             is_change = True
             logger.info(
                 f"{self.__class__.__name__}->[{self.custom_group_id}] has create now metric list->[{len(metric_info_list)}]"

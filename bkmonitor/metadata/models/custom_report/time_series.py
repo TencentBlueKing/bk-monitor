@@ -534,7 +534,7 @@ class TimeSeriesGroup(CustomGroupBase):
         logger.info("bulk refresh rt fields successfully")
 
     @atomic(config.DATABASE_CONNECTION_NAME)
-    def update_metrics(self, metric_info):
+    def update_metrics(self, metric_info, *, keep_disabled_metrics: bool = False):
         # 判断是否真的存在某个group_id
         group_id = self.time_series_group_id
         try:
@@ -545,7 +545,9 @@ class TimeSeriesGroup(CustomGroupBase):
         # 刷新 tsScope
         new_metric_info_list = TimeSeriesScope.bulk_refresh_ts_scopes(group, metric_info)
         # 刷新 ts 中指标和维度
-        is_updated = TimeSeriesMetric.bulk_refresh_ts_metrics(group, new_metric_info_list)
+        is_updated = TimeSeriesMetric.bulk_refresh_ts_metrics(
+            group, new_metric_info_list, keep_disabled_metrics=keep_disabled_metrics
+        )
         # 刷新 rt 表中的指标和维度
         self.bulk_refresh_rt_fields(group.table_id, metric_info)
         return is_updated
@@ -2200,6 +2202,8 @@ class TimeSeriesMetric(models.Model):
         cls,
         group: TimeSeriesGroup,
         metric_info_list: list,
+        *,
+        keep_disabled_metrics: bool = False,
     ) -> bool:
         """
             更新或创建时序指标数据
@@ -2215,6 +2219,7 @@ class TimeSeriesMetric(models.Model):
                 "tag_list": {"module": {"values": ["foo",]}, "set": {"values": ["foo",]}, "partition": {}}
                 "last_modify_time": 1464567890123,
             }]
+            :param keep_disabled_metrics: 本次开启自动发现时保留已存在的禁用指标
             :return: True or raise
         """
         _metrics_dict = {
@@ -2250,7 +2255,7 @@ class TimeSeriesMetric(models.Model):
         # 批量更新
         if need_update_metrics:
             need_push_router |= cls._bulk_update_metrics(
-                _metrics_dict, need_update_metrics, group_id, is_auto_discovery, default_units
+                _metrics_dict, need_update_metrics, group_id, is_auto_discovery or keep_disabled_metrics, default_units
             )
 
         # 处理不在返回列表中的已存在指标，设置为非活跃
