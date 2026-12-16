@@ -20,7 +20,6 @@ def manual_message(record, *, session_code, username, bk_biz_id):
     """重新生成会丢弃轮次和消息 ID，但保留 extra。仅接受本身份在原会话中原文重发的签名。"""
     from ai_agent.services.alert_questions import start_alert_id
     from ai_agent.services.generative_ui import normalize_bk_biz_id
-    from ai_agent.services.observability_tools import capture_user_context
 
     prop = record.get("property") or {}
     current = (
@@ -32,6 +31,9 @@ def manual_message(record, *, session_code, username, bk_biz_id):
     content = record.get("content")
     if record.get("role") != "user" or not start_alert_id(content) or not current:
         return record, current
+    # 普通会话不依赖可选的监控工具运行时。
+    from ai_agent.services.observability_tools import capture_user_context
+
     identity = capture_user_context()
     biz = normalize_bk_biz_id(bk_biz_id)
     if (
