@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import math
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Any
@@ -27,14 +29,18 @@ from ai_whale.mcp.alert_graph import authorize_graph_query, read_authorized_aler
 from ai_whale.mcp.contracts import (
     ALERT_ID_RE,
     SCHEMA_VERSION,
+    TRACE_ID_RE,
+    build_trace_web_url,
     build_web_url,
     format_shanghai_iso,
     parse_monitor_web_url,
     sanitize_untrusted_text,
 )
 from ai_whale.mcp.identity import (
+    AuthorizationUnavailable,
     WhaleActor,
     authorize_business_id,
+    authorize_incident_view,
     authorize_observability_tool,
     resolve_authorized_business,
 )
@@ -173,12 +179,17 @@ def _extract_alert_facts(
         val = raw.get(field, getattr(alert_doc, field, None))
         return val if isinstance(val, bool) else None
 
+    description = sanitize_untrusted_text(raw.get("description"), max_length=300)
+    category_display = sanitize_untrusted_text(raw.get("category_display"), max_length=64)
+
     return {
         "alert_id": alert_id,
         "bk_biz_id": bk_biz_id,
         "alert_name": sanitize_untrusted_text(
             raw.get("alert_name") or getattr(alert_doc, "alert_name", ""), max_length=160
         ),
+        **({"category": category_display} if category_display else {}),
+        **({"description": description} if description else {}),
         "status": status_val,
         "severity": raw.get("severity")
         if isinstance(raw.get("severity"), int)
@@ -231,7 +242,94 @@ def _project_strategy_snapshot(raw: Any, severity: int | None) -> dict[str, Any]
     return result
 
 
-def _project_diagnosis(raw: dict[str, Any]) -> dict[str, Any]:
+_NUMBERED_PREFIX_RE = re.compile(r"^\s*\d+[.、)）]\s*")
+_SOURCE_LABELS = frozenset({"数据来源"})
+_SUGGESTION_LABELS = frozenset({"处理建议"})
+_CONCLUSION_LABELS = frozenset({"告警原因", "关联故障结论"})
+
+
+def _is_linked_diagnosis(raw: dict[str, Any], cards: list[Any]) -> bool:
+    if str(raw.get("source_type") or "") == "incident_context":
+        return True
+    for card in cards:
+        if isinstance(card, dict) and isinstance(card.get("data"), dict) and card["data"].get("variant") == "linked":
+            return True
+    return False
+
+
+def _authorize_diagnosis_panel(
+    actor: WhaleActor | None,
+    bk_biz_id: int | None,
+    alert_id: str,
+    card_type: str,
+    query_context: Any,
+) -> bool:
+    if card_type in {"alert_conclusion", "alert_dimension", "report", "diagnosis"}:
+        return True
+    if actor is None or bk_biz_id is None:
+        return False
+    ctx = query_context if isinstance(query_context, dict) else {}
+    try:
+        if card_type == "alert_trace":
+            app_name = ctx.get("app_name")
+            if not isinstance(app_name, str) or not app_name.strip() or app_name != app_name.strip():
+                return False
+            trace_ctx: dict[str, Any] = {"bk_biz_id": bk_biz_id}
+            if alert_id:
+                trace_ctx["alert_id"] = alert_id
+            authorize_observability_tool(actor, bk_biz_id, "get_alert_traces", resource_context=trace_ctx)
+            authorize_observability_tool(
+                actor, bk_biz_id, "search_spans", resource_context={"bk_biz_id": bk_biz_id, "app_name": app_name}
+            )
+            return True
+        if card_type == "alert_log":
+            index_set_id = ctx.get("index_set_id")
+            if type(index_set_id) is not int or index_set_id <= 0:
+                return False
+            rel_ctx: dict[str, Any] = {"bk_biz_id": bk_biz_id}
+            if alert_id:
+                rel_ctx["alert_id"] = alert_id
+            authorize_observability_tool(actor, bk_biz_id, "get_alert_log_relations", resource_context=rel_ctx)
+            authorize_observability_tool(
+                actor,
+                bk_biz_id,
+                "search_logs",
+                resource_context={"bk_biz_id": bk_biz_id, "index_set_id": index_set_id},
+            )
+            return True
+        if card_type == "alert_event":
+            resource_ctx: dict[str, Any] = {"bk_biz_id": bk_biz_id}
+            if alert_id:
+                resource_ctx["alert_id"] = alert_id
+            authorize_observability_tool(actor, bk_biz_id, "get_alert_events", resource_context=resource_ctx)
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def _extract_plain_diagnosis_summary(raw: dict[str, Any]) -> str:
+    raw_summary = raw.get("summary")
+    if isinstance(raw_summary, dict):
+        candidate = raw_summary.get("conclusion")
+        if isinstance(candidate, str) and candidate.strip():
+            return sanitize_untrusted_text(candidate, max_length=500)
+        return ""
+    if isinstance(raw_summary, str) and raw_summary.strip():
+        return sanitize_untrusted_text(raw_summary, max_length=500)
+    raw_hint = raw.get("hint")
+    if isinstance(raw_hint, str) and raw_hint.strip():
+        return sanitize_untrusted_text(raw_hint, max_length=500)
+    return ""
+
+
+def _project_diagnosis(
+    raw: dict[str, Any],
+    *,
+    actor: WhaleActor | None = None,
+    bk_biz_id: int | None = None,
+    alert_id: str = "",
+) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return {"status": "unavailable"}
     status = str(raw.get("status") or "unavailable")
@@ -243,15 +341,240 @@ def _project_diagnosis(raw: dict[str, Any]) -> dict[str, Any]:
         "permission_denied": "forbidden",
     }.get(status, "unavailable")
     out: dict[str, Any] = {"status": mapped, "raw_status": status}
-    if mapped == "available":
-        cards = raw.get("cards") if isinstance(raw.get("cards"), list) else []
-        out["card_types"] = [str(c.get("card_type") or "") for c in cards if isinstance(c, dict)]
-        out["summary"] = sanitize_untrusted_text(raw.get("summary") or raw.get("hint") or "", max_length=400)
-        summary = raw.get("alert_summary") if isinstance(raw.get("alert_summary"), dict) else {}
-        if summary.get("report_note"):
-            out["report_note"] = sanitize_untrusted_text(summary["report_note"], max_length=200)
-    elif raw.get("hint"):
-        out["message"] = sanitize_untrusted_text(raw["hint"], max_length=200)
+    alert_summary = raw.get("alert_summary") if isinstance(raw.get("alert_summary"), dict) else {}
+
+    if mapped != "available":
+        if raw.get("hint"):
+            out["message"] = sanitize_untrusted_text(raw["hint"], max_length=200)
+        if alert_summary.get("trigger_note"):
+            out["trigger_note"] = sanitize_untrusted_text(alert_summary["trigger_note"], max_length=200)
+        return out
+
+    cards = raw.get("cards") if isinstance(raw.get("cards"), list) else []
+    linked = _is_linked_diagnosis(raw, cards)
+    if linked:
+        if actor is None or bk_biz_id is None:
+            return {
+                "status": "forbidden",
+                "raw_status": status,
+                "source_type": "incident_context",
+                "message": "当前账号无权查看关联故障诊断。",
+            }
+        try:
+            authorize_incident_view(actor, bk_biz_id)
+        except PermissionDenied:
+            return {
+                "status": "forbidden",
+                "raw_status": status,
+                "source_type": "incident_context",
+                "message": "当前账号无权查看关联故障诊断。",
+            }
+        except (AuthorizationUnavailable, Exception):
+            return {
+                "status": "unavailable",
+                "raw_status": status,
+                "source_type": "incident_context",
+                "message": "权限服务暂不可用，暂时无法读取关联故障诊断。",
+            }
+
+    source_type = (
+        "incident_context"
+        if linked
+        else ("mock" if raw.get("is_mock") is True or raw.get("source_type") == "mock" else "independent_report")
+    )
+
+    authorized_card_types: list[str] = []
+    omitted_panels: list[str] = []
+    conclusion = ""
+    findings: list[dict[str, str]] = []
+    suggestions: list[str] = []
+    dimension_findings: list[dict[str, Any]] = []
+    trace_summary = ""
+    trace_findings: list[dict[str, Any]] = []
+    log_summary = ""
+    log_findings: list[dict[str, Any]] = []
+    event_summary = ""
+    event_groups: list[dict[str, Any]] = []
+
+    for card in cards:
+        if not isinstance(card, dict):
+            continue
+        card_type = str(card.get("card_type") or "").strip().lower()
+        if not card_type:
+            continue
+        qctx = card.get("query_context") if isinstance(card.get("query_context"), dict) else {}
+        if not _authorize_diagnosis_panel(actor, bk_biz_id, alert_id, card_type, qctx):
+            omitted_panels.append(card_type)
+            continue
+        authorized_card_types.append(card_type)
+        data = card.get("data") if isinstance(card.get("data"), dict) else {}
+
+        if card_type == "alert_conclusion":
+            for field in data.get("fields") or []:
+                if not isinstance(field, dict):
+                    continue
+                label = sanitize_untrusted_text(field.get("label"), max_length=40).rstrip("：:")
+                raw_val = field.get("value")
+                if not isinstance(raw_val, str) or not raw_val.strip():
+                    continue
+                if label in _SOURCE_LABELS:
+                    continue
+                if field.get("panel") == "suggestion" or label in _SUGGESTION_LABELS:
+                    for line in raw_val.splitlines():
+                        item = sanitize_untrusted_text(_NUMBERED_PREFIX_RE.sub("", line).strip(), max_length=240)
+                        if item and item not in suggestions and len(suggestions) < 6:
+                            suggestions.append(item)
+                    continue
+                clean_val = sanitize_untrusted_text(raw_val, max_length=500)
+                if not clean_val:
+                    continue
+                findings.append({"label": label or "结论", "value": clean_val})
+                if not conclusion and (field.get("panel") == "summary" or label in _CONCLUSION_LABELS):
+                    conclusion = clean_val
+
+        elif card_type == "alert_dimension":
+            for row in (data.get("items") or [])[:5]:
+                if not isinstance(row, dict) or not isinstance(row.get("dimensions"), dict):
+                    continue
+                dims = {
+                    sanitize_untrusted_text(k, max_length=64): sanitize_untrusted_text(v, max_length=120)
+                    for k, v in row["dimensions"].items()
+                    if str(k).strip()
+                }
+                if not dims:
+                    continue
+                entry: dict[str, Any] = {"dimensions": dims}
+                if isinstance(row.get("alertCount"), int) and not isinstance(row.get("alertCount"), bool):
+                    entry["alert_count"] = row["alertCount"]
+                if (
+                    isinstance(row.get("score"), int | float)
+                    and not isinstance(row.get("score"), bool)
+                    and math.isfinite(row["score"])
+                ):
+                    entry["score"] = round(float(row["score"]), 4)
+                dimension_findings.append(entry)
+
+        elif card_type == "alert_trace":
+            if isinstance(data.get("summary"), str) and data["summary"].strip():
+                trace_summary = sanitize_untrusted_text(data["summary"], max_length=400)
+            panel_app = str(qctx.get("app_name") or "").strip()
+            for row in (data.get("items") or [])[:5]:
+                if not isinstance(row, dict):
+                    continue
+                raw_row_app = str(row.get("appName") or "").strip()
+                if raw_row_app and panel_app and raw_row_app != panel_app:
+                    continue
+                item_app = sanitize_untrusted_text(raw_row_app or panel_app, max_length=80)
+                tid = str(row.get("traceId") or "").strip()[:64]
+                entry = {}
+                if item_app:
+                    entry["app_name"] = item_app
+                if row.get("serviceName"):
+                    entry["service_name"] = sanitize_untrusted_text(row["serviceName"], max_length=80)
+                if row.get("spanName"):
+                    entry["span_name"] = sanitize_untrusted_text(row["spanName"], max_length=120)
+                if tid:
+                    entry["trace_id"] = tid
+                    trace_link = build_trace_web_url(bk_biz_id, app_name=item_app, trace_id=tid)
+                    if trace_link:
+                        entry["web_url"] = trace_link
+                if row.get("title"):
+                    entry["title"] = sanitize_untrusted_text(row["title"], max_length=120)
+                if row.get("pattern"):
+                    entry["pattern"] = sanitize_untrusted_text(row["pattern"], max_length=200)
+                if row.get("error"):
+                    entry["error"] = sanitize_untrusted_text(row["error"], max_length=240)
+                if isinstance(row.get("logCount"), int) and not isinstance(row.get("logCount"), bool):
+                    entry["count"] = row["logCount"]
+                if entry:
+                    trace_findings.append(entry)
+
+        elif card_type == "alert_log":
+            if isinstance(data.get("summary"), str) and data["summary"].strip():
+                log_summary = sanitize_untrusted_text(data["summary"], max_length=400)
+            for row in (data.get("items") or [])[:5]:
+                if not isinstance(row, dict):
+                    continue
+                entry = {}
+                if row.get("pattern"):
+                    entry["pattern"] = sanitize_untrusted_text(row["pattern"], max_length=200)
+                if row.get("sample"):
+                    entry["sample"] = sanitize_untrusted_text(row["sample"], max_length=240)
+                if isinstance(row.get("logCount"), int) and not isinstance(row.get("logCount"), bool):
+                    entry["count"] = row["logCount"]
+                if entry:
+                    log_findings.append(entry)
+
+        elif card_type == "alert_event":
+            if isinstance(data.get("summary"), str) and data["summary"].strip():
+                event_summary = sanitize_untrusted_text(data["summary"], max_length=400)
+            for grp in (data.get("groups") or [])[:5]:
+                if not isinstance(grp, dict):
+                    continue
+                grp_items = []
+                for row in (grp.get("items") or [])[:3]:
+                    if not isinstance(row, dict):
+                        continue
+                    evt = {}
+                    for src_k, dst_k, limit in (
+                        ("title", "title", 120),
+                        ("eventName", "event_name", 120),
+                        ("reason", "reason", 200),
+                        ("time", "time", 40),
+                    ):
+                        if row.get(src_k):
+                            evt[dst_k] = sanitize_untrusted_text(row[src_k], max_length=limit)
+                    if evt:
+                        grp_items.append(evt)
+                if grp_items:
+                    event_groups.append(
+                        {
+                            "title": sanitize_untrusted_text(grp.get("title") or grp.get("id"), max_length=80),
+                            "total": grp.get("total") if isinstance(grp.get("total"), int) else len(grp_items),
+                            "items": grp_items,
+                        }
+                    )
+
+    if not conclusion and findings:
+        conclusion = findings[0]["value"]
+    if not conclusion:
+        conclusion = _extract_plain_diagnosis_summary(raw)
+
+    if omitted_panels and not authorized_card_types and not conclusion:
+        return {
+            "status": "forbidden",
+            "raw_status": status,
+            "source_type": source_type,
+            "message": "当前账号缺少查看诊断面板所需的观测权限。",
+        }
+
+    out["source_type"] = source_type
+    out["card_types"] = authorized_card_types
+    out["summary"] = conclusion
+    if conclusion:
+        out["conclusion"] = conclusion
+    if findings:
+        out["findings"] = findings
+    if suggestions:
+        out["suggestions"] = suggestions
+    if dimension_findings:
+        out["dimension_findings"] = dimension_findings
+    if trace_summary:
+        out["trace_summary"] = trace_summary
+    if trace_findings:
+        out["trace_findings"] = trace_findings
+    if log_summary:
+        out["log_summary"] = log_summary
+    if log_findings:
+        out["log_findings"] = log_findings
+    if event_summary:
+        out["event_summary"] = event_summary
+    if event_groups:
+        out["event_groups"] = event_groups
+    if omitted_panels:
+        out["omitted_panels"] = omitted_panels
+    if alert_summary.get("report_note"):
+        out["report_note"] = sanitize_untrusted_text(alert_summary["report_note"], max_length=240)
     return out
 
 
@@ -315,11 +638,22 @@ def _fetch_authorized_traces(actor, bk_biz_id, alert_id):
     try:
         data, _ = _read_authorized_traces(actor, bk_biz_id, alert_id)
     except PermissionDenied:
-        return _project_traces("permission_denied", None)
-    return _project_traces("partial" if data.get("is_partial") else "ok", {"data": data})
+        return _project_traces("permission_denied", None, bk_biz_id=bk_biz_id)
+    return _project_traces("partial" if data.get("is_partial") else "ok", {"data": data}, bk_biz_id=bk_biz_id)
 
 
-def _project_traces(status: str, raw: dict[str, Any] | None) -> dict[str, Any]:
+def _normalize_trace_duration_ms(row: dict[str, Any]) -> float | None:
+    """Convert APM trace_duration (microseconds) to milliseconds, or preserve explicit duration_ms."""
+    raw_us = row.get("trace_duration")
+    if isinstance(raw_us, int | float) and not isinstance(raw_us, bool) and math.isfinite(raw_us) and raw_us >= 0:
+        return round(float(raw_us) / 1000.0, 2)
+    raw_ms = row.get("duration_ms")
+    if isinstance(raw_ms, int | float) and not isinstance(raw_ms, bool) and math.isfinite(raw_ms) and raw_ms >= 0:
+        return round(float(raw_ms), 2)
+    return None
+
+
+def _project_traces(status: str, raw: dict[str, Any] | None, *, bk_biz_id: int | None = None) -> dict[str, Any]:
     if status in {"permission_denied", "unavailable"} or raw is None:
         return {"status": status, "items": []}
     data = raw.get("data")
@@ -330,20 +664,56 @@ def _project_traces(status: str, raw: dict[str, Any] | None) -> dict[str, Any]:
     for row in rows[:10]:
         if not isinstance(row, dict):
             continue
-        items.append(
+        trace_id = str(row.get("trace_id") or "")[:64]
+        app_name = sanitize_untrusted_text(row.get("app_name"), max_length=80)
+        error_msg = sanitize_untrusted_text(row.get("error_msg"), max_length=240)
+        start_time = format_shanghai_iso(row.get("min_start_time") or row.get("start_time"))
+        item: dict[str, Any] = {
+            "trace_id": trace_id,
+            "app_name": app_name,
+            "root_service": sanitize_untrusted_text(row.get("root_service"), max_length=80),
+            "root_span_name": sanitize_untrusted_text(row.get("root_span_name"), max_length=120),
+            "error": bool(row.get("error")),
+            "duration_ms": _normalize_trace_duration_ms(row),
+            "web_url": build_trace_web_url(bk_biz_id, app_name=app_name, trace_id=trace_id),
+        }
+        if error_msg:
+            item["error_msg"] = error_msg
+        if start_time:
+            item["start_time"] = start_time
+        items.append(item)
+    endpoint_stats: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in items:
+        svc = item["root_service"]
+        span = item["root_span_name"]
+        if not svc and not span:
+            continue
+        key = (svc, span)
+        bucket = endpoint_stats.setdefault(
+            key,
             {
-                "trace_id": str(row.get("trace_id") or "")[:64],
-                "app_name": sanitize_untrusted_text(row.get("app_name"), max_length=80),
-                "root_service": sanitize_untrusted_text(row.get("root_service"), max_length=80),
-                "root_span_name": sanitize_untrusted_text(row.get("root_span_name"), max_length=120),
-                "error": bool(row.get("error")),
-                "duration_ms": row.get("trace_duration") or row.get("duration_ms"),
-            }
+                "root_service": svc,
+                "root_span_name": span,
+                "count": 0,
+                "error_count": 0,
+                "max_duration_ms": None,
+            },
         )
+        bucket["count"] += 1
+        if item["error"]:
+            bucket["error_count"] += 1
+        dur = item["duration_ms"]
+        if dur is not None and (bucket["max_duration_ms"] is None or dur > bucket["max_duration_ms"]):
+            bucket["max_duration_ms"] = dur
+    top_endpoints = sorted(
+        endpoint_stats.values(),
+        key=lambda e: (-e["error_count"], -e["count"], -(e["max_duration_ms"] or 0.0)),
+    )[:5]
     return {
         "status": "partial" if status == "partial" else "ok",
         "total": data.get("total", len(rows)) if isinstance(data, dict) else len(rows),
         "error_count": sum(1 for item in items if item["error"]),
+        **({"top_endpoints": top_endpoints} if top_endpoints else {}),
         "items": items,
     }
 
@@ -460,7 +830,18 @@ def _fetch_instances_summary(
                     "instance_count": span_summary.instance_count,
                     "pod_count": span_summary.pod_count,
                     "span_count": span_summary.span_count,
-                    "summary": sanitize_untrusted_text(span_summary.answer, max_length=320),
+                    **({"item_kind": span_summary.item_kind} if span_summary.item_kind else {}),
+                    **(
+                        {
+                            "top_items": [
+                                {"name": sanitize_untrusted_text(name, max_length=128), "error_span_count": count}
+                                for name, count in span_summary.top_items
+                            ]
+                        }
+                        if span_summary.top_items
+                        else {}
+                    ),
+                    "summary": sanitize_untrusted_text(span_summary.answer, max_length=700),
                 }
 
     # Fall back to alert target endpoints (K8s / Host) with explicit real target_list counting.
@@ -491,6 +872,7 @@ def _build_next_actions(
     diagnosis: dict[str, Any] | None,
     traces: dict[str, Any] | None,
     logs: dict[str, Any] | None,
+    metrics: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     actions: list[dict[str, Any]] = []
     if diagnosis and diagnosis.get("status") == "running":
@@ -501,7 +883,15 @@ def _build_next_actions(
                 "reason": "独立分析任务仍在执行中，可稍后重新读取最新结论",
             }
         )
-    if traces and traces.get("status") == "ok" and traces.get("error_count", 0) > 0:
+    if traces and traces.get("status") in {"ok", "partial"} and traces.get("error_count", 0) > 0:
+        top_tid = ""
+        for item in traces.get("items") or []:
+            if isinstance(item, dict) and item.get("error"):
+                cand = str(item.get("trace_id") or "").strip()
+                if TRACE_ID_RE.fullmatch(cand) and cand != "0" * 32:
+                    top_tid = cand
+                    break
+        trace_hint = f"（优先核查异常 Trace {top_tid}）" if top_tid else ""
         actions.append(
             {
                 "tool": "whale_ask",
@@ -509,12 +899,14 @@ def _build_next_actions(
                 "arguments": {
                     "new_session": True,
                     "bk_biz_id": bk_biz_id,
-                    "message": f"结合告警 {alert_id} 的异常调用链与耗时分布，分析首个报错节点及根因。",
+                    "message": f"结合告警 {alert_id} 的异常调用链与报错 Span{trace_hint}，下钻首个报错节点、具体错误原因及影响范围。",
                 },
                 "reason": "已命中异常 Trace，可由调用方生成新 idempotency_key 发起多轮链路深度归因",
             }
         )
-    elif logs and logs.get("status") in {"ok", "partial", "linked_only"}:
+    if logs and logs.get("status") in {"ok", "partial", "linked_only"}:
+        idx = logs.get("index_set_id")
+        idx_hint = f"（关联索引集 {idx}）" if type(idx) is int and idx > 0 else ""
         actions.append(
             {
                 "tool": "whale_ask",
@@ -522,9 +914,28 @@ def _build_next_actions(
                 "arguments": {
                     "new_session": True,
                     "bk_biz_id": bk_biz_id,
-                    "message": f"分析告警 {alert_id} 期间关联日志的主要报错模式与触发原因。",
+                    "message": f"核查告警 {alert_id} 期间关联日志{idx_hint}的主要报错模式，并确认是否能与异常 Trace 对齐。",
                 },
-                "reason": "存在关联日志，可由调用方生成新 idempotency_key 发起聚类分析",
+                "reason": "存在关联日志索引集，可由调用方生成新 idempotency_key 进一步检索报错模式",
+            }
+        )
+    if (
+        len(actions) < 3
+        and diagnosis
+        and diagnosis.get("status") in {"not_found", "unavailable"}
+        and metrics
+        and metrics.get("status") in {"ok", "partial"}
+    ):
+        actions.append(
+            {
+                "tool": "whale_ask",
+                "requires_new_idempotency_key": True,
+                "arguments": {
+                    "new_session": True,
+                    "bk_biz_id": bk_biz_id,
+                    "message": f"基于告警 {alert_id} 的指标峰值变化与时间线，结合关联观测数据排查异常根因与影响范围。",
+                },
+                "reason": "尚无预计算诊断结论，可由调用方生成新 idempotency_key 发起小鲸实时多维排查",
             }
         )
     return actions[:3]
@@ -693,7 +1104,10 @@ def get_alert_evidence(
                         components=["report"],
                         tenant_id=actor.tenant_id,
                         username=actor.username,
-                    )
+                    ),
+                    actor=actor,
+                    bk_biz_id=resolved_biz,
+                    alert_id=alert_id,
                 ),
             )
         )
@@ -750,9 +1164,10 @@ def get_alert_evidence(
     partial = (
         bool(warnings)
         or strategy_summary["status"] != "ok"
+        or bool(isinstance(results["diagnosis"], dict) and results["diagnosis"].get("omitted_panels"))
         or any(
             isinstance(results[k], dict)
-            and results[k].get("status") in {"partial", "timeout", "unavailable", "permission_denied"}
+            and results[k].get("status") in {"partial", "timeout", "unavailable", "permission_denied", "forbidden"}
             for k in ("metrics", "diagnosis", "instances", "traces", "logs")
         )
     )
@@ -774,6 +1189,7 @@ def get_alert_evidence(
             diagnosis=results["diagnosis"],
             traces=results["traces"],
             logs=results["logs"],
+            metrics=results["metrics"],
         ),
         "partial": partial,
         "warnings": list(dict.fromkeys(warnings)),

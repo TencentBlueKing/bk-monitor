@@ -96,7 +96,8 @@ def update_chat_owner(key, owner, ttl=0, *, replacement=None):
 
 def _pending_prefix(record):
     prop = record.get("property") or {}
-    identity = prop.get("turn_id") or (prop.get("builtin_property") or {}).get("message_id") or record.get("id")
+    builtin = prop.get("builtin_property") if isinstance(prop.get("builtin_property"), dict) else {}
+    identity = prop.get("turn_id") or builtin.get("message_id") or record.get("message_id") or record.get("id")
     if not identity:
         return ""
     return "web-pending:" + hashlib.sha256(str(identity).encode()).hexdigest() + ":"

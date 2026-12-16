@@ -156,6 +156,8 @@ def _summarize_tool_pair(call: dict[str, Any], result_record: dict[str, Any] | N
     is_error = bool(builtin.get("error") or result_record.get("error") or raw_status == "error")
     additional = builtin.get("additional_kwargs") or result_record.get("additional_kwargs") or {}
     duration = additional.get("duration") if isinstance(additional, dict) else None
+    if duration is None:
+        duration = builtin.get("duration") if builtin.get("duration") is not None else result_record.get("duration")
     duration_ms = int(duration) if isinstance(duration, int | float) and not isinstance(duration, bool) else None
     status = "failed" if is_error else "succeeded"
     return {
