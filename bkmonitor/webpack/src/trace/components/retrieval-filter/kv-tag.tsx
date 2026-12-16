@@ -24,9 +24,10 @@
  * IN THE SOFTWARE.
  */
 
-import { computed, defineComponent, shallowRef, watch } from 'vue';
+import { type VNode, computed, defineComponent, resolveDirective, shallowRef, watch, withDirectives } from 'vue';
 
 import { promiseTimeout } from '@vueuse/core';
+import { useI18n } from 'vue-i18n';
 
 import { type EMethod, type IFilterItem, EFieldType, KV_TAG_EMITS, KV_TAG_PROPS, NOT_TYPE_METHODS } from './typing';
 import { getCascadeValueSplit, NULL_VALUE_NAME } from './utils';
@@ -38,6 +39,8 @@ export default defineComponent({
   props: KV_TAG_PROPS,
   emits: KV_TAG_EMITS,
   setup(props, { emit }) {
+    const { t } = useI18n();
+    const hoveringDelete = shallowRef(false);
     const localValue = shallowRef<IFilterItem>(null);
     const hideCount = shallowRef(0);
     const isSetting = shallowRef(false);
@@ -57,14 +60,38 @@ export default defineComponent({
             id = getCascadeValueSplit(String(id))?.join('');
           }
           // 传入完整参数对象：value 为候选项，key 为字段 id，isTips 标记悬浮提示场景
-          return props.tagValueDisplayFormatter(id, {
+          const text = props.tagValueDisplayFormatter(id, {
             value: v,
             key: props.value.key.id,
             isTips: true,
           });
+          return v.id === '' && text === '' ? NULL_VALUE_NAME : text;
         })
-        .join(` ${props.groupRelation || 'OR'} `)}`;
+        .join(` ${groupRelation.value} `)}`;
     });
+
+    // 只挂载一种提示，避免微前端中两套浮层同时响应悬停。
+    function withTooltip(tag: VNode) {
+      const options =
+        props.tooltipType === 'tippy'
+          ? {
+              content: hoveringDelete.value ? t('移除该筛选项') : tipContent.value,
+              theme: 'dark text-wrap',
+              allowHTML: false,
+              maxWidth: 600,
+              delay: [300, 0],
+            }
+          : {
+              delay: [300, 0],
+              allowHTML: true,
+              content: (
+                <div style='max-width: 600px; word-break: break-all; word-wrap: break-word; white-space: normal'>
+                  {tipContent.value}
+                </div>
+              ),
+            };
+      return withDirectives(tag, [[resolveDirective(props.tooltipType), options]]);
+    }
 
     watch(
       () => props.value,
@@ -120,10 +147,11 @@ export default defineComponent({
       emit('hide');
     }
 
-    function nameStr(item: { id: string; name: string }) {
+    function nameStr(item: IFilterItem['value'][number]) {
       if (item.id === '') {
         return NULL_VALUE_NAME;
       }
+      if (typeof item.name === 'number') return item.name;
       if (item.name) {
         return item?.name?.length > 20 ? `${item.name.slice(0, 20)}...` : item.name;
       }
@@ -131,7 +159,8 @@ export default defineComponent({
 
     return {
       localValue,
-      tipContent,
+      withTooltip,
+      hoveringDelete,
       isSetting,
       isHide,
       hideCount,
@@ -147,86 +176,83 @@ export default defineComponent({
         class='vue3_retrieval-filter__kv-tag-component'
         onClick={this.handleClickComponent}
       >
-        <div
-          class={['retrieval-filter__kv-tag-component-wrap', { 'yellow-bg': this.isSetting }]}
-          v-bk-tooltips={{
-            delay: [300, 0],
-            allowHTML: true,
-            content: (
-              <div style='max-width: 600px; word-break: break-all; word-wrap: break-word; white-space: normal'>
-                {this.tipContent}
-              </div>
-            ),
-          }}
-        >
-          <div class='key-wrap'>
-            <span class='key-name'>
-              {this.localValue.key.id === this.localValue.key.name
-                ? this.localValue.key.id
-                : `${this.localValue.key.name} (${this.localValue.key.id})`}
-            </span>
-            <span
-              class={['key-method', { 'red-text': NOT_TYPE_METHODS.includes(this.localValue.method.id as EMethod) }]}
-            >
-              {this.localValue.method.name}
-            </span>
-          </div>
-          <div class={['value-wrap', { 'hide-value': this.isHide }]}>
-            {this.$slots?.value ? (
-              this.$slots.value()
-            ) : (
-              <>
-                {this.localValue.value.map((item, index) => [
-                  index > 0 && (
+        {this.withTooltip(
+          <div class={['retrieval-filter__kv-tag-component-wrap', { 'yellow-bg': this.isSetting }]}>
+            <div class='key-wrap'>
+              <span class='key-name'>
+                {this.localValue.key.id === this.localValue.key.name
+                  ? this.localValue.key.id
+                  : `${this.localValue.key.name} (${this.localValue.key.id})`}
+              </span>
+              <span
+                class={['key-method', { 'red-text': NOT_TYPE_METHODS.includes(this.localValue.method.id as EMethod) }]}
+              >
+                {this.localValue.method.name}
+              </span>
+            </div>
+            <div class={['value-wrap', { 'hide-value': this.isHide }]}>
+              {this.$slots?.value ? (
+                this.$slots.value()
+              ) : (
+                <>
+                  {this.localValue.value.map((item, index) => [
+                    index > 0 && (
+                      <span
+                        key={`${index}_condition`}
+                        class='value-condition'
+                      >
+                        {this.groupRelation}
+                      </span>
+                    ),
                     <span
-                      key={`${index}_condition`}
-                      class='value-condition'
+                      key={`${index}_key`}
+                      class='value-name'
                     >
-                      {this.groupRelation}
-                    </span>
-                  ),
-                  <span
-                    key={`${index}_key`}
-                    class='value-name'
-                  >
-                    {['string', 'number', 'boolean'].includes(typeof item.name)
-                      ? // tag 展示场景：isTips=false，集群模块字段会被还原为可读名称路径
-                        this.tagValueDisplayFormatter(item.name, {
-                          key: this.localValue.key.id,
-                          value: item,
-                          isTips: false,
-                        })
-                      : NULL_VALUE_NAME}
-                  </span>,
-                ])}
-                {this.hideCount > 0 && <span class='value-condition'>{`+${this.hideCount}`}</span>}
-              </>
-            )}
-          </div>
-          <div class='btn-wrap'>
-            {this.hasTagHidden && (
-              <div
-                class='hide-btn'
-                onClick={this.handleHide}
-              >
-                {this.isHide ? (
-                  <span class='icon-monitor icon-mc-invisible' />
-                ) : (
-                  <span class='icon-monitor icon-guanchazhong' />
-                )}
-              </div>
-            )}
+                      {['string', 'number', 'boolean'].includes(typeof item.name)
+                        ? // tag 展示场景：isTips=false，集群模块字段会被还原为可读名称路径
+                          this.tagValueDisplayFormatter(item.name, {
+                            key: this.localValue.key.id,
+                            value: item,
+                            isTips: false,
+                          })
+                        : NULL_VALUE_NAME}
+                    </span>,
+                  ])}
+                  {this.hideCount > 0 && <span class='value-condition'>{`+${this.hideCount}`}</span>}
+                </>
+              )}
+            </div>
+            <div class='btn-wrap'>
+              {this.hasTagHidden && (
+                <div
+                  class='hide-btn'
+                  onClick={this.handleHide}
+                >
+                  {this.isHide ? (
+                    <span class='icon-monitor icon-mc-invisible' />
+                  ) : (
+                    <span class='icon-monitor icon-guanchazhong' />
+                  )}
+                </div>
+              )}
 
-            {this.hasTagDelete && (
-              <div
-                class='delete-btn'
-                onClick={this.handleDelete}
-              >
-                <span class='icon-monitor icon-mc-close-fill' />
-              </div>
-            )}
+              {this.hasTagDelete && (
+                <div
+                  class='delete-btn'
+                  onClick={this.handleDelete}
+                  onMouseenter={() => {
+                    this.hoveringDelete = this.tooltipType === 'tippy';
+                  }}
+                  onMouseleave={() => {
+                    this.hoveringDelete = false;
+                  }}
+                >
+                  <span class='icon-monitor icon-mc-close-fill' />
+                </div>
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     ) : undefined;
   },

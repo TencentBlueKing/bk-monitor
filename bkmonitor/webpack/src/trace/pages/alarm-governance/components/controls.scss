@@ -1,0 +1,142 @@
+// BKUI 的边框分别在 Input 根节点和 TagInput 的 trigger 上，抽屉、弹窗也使用同一套状态。
+.ag-search.bk-input,
+.ag-custom-key .bk-input,
+.ag-validation > :is(.bk-input, .bk-textarea),
+.ag-validation > .bk-tag-input > .bk-tag-input-trigger,
+:is(.ag-filters, .ag-validation) .bk-select-trigger > .bk-input {
+  box-sizing: border-box;
+  color: #49576b;
+  background-color: #fff;
+  border-color: #c1cde5;
+  border-radius: 4px;
+
+  &:hover:not(.is-disabled, .disabled) {
+    border-color: #93a7cc;
+  }
+
+  &:is(.is-focused, .active):not(.is-disabled, .disabled) {
+    border-color: #3974ff;
+    box-shadow: 0 0 0 2px #3974ff14;
+  }
+
+  &:is(.is-disabled, .disabled) {
+    background-color: #f7f9fc;
+    border-color: #dde3f0;
+  }
+
+  .bk-input--text,
+  > textarea {
+    min-width: 0;
+    padding-inline: 7px;
+    font-size: 12px;
+    line-height: 20px;
+    color: inherit;
+    background-color: transparent;
+    border-radius: inherit;
+
+    &::placeholder {
+      color: #c1cde5;
+    }
+  }
+}
+
+:is(.ag-filters, .ag-validation) .bk-select {
+  .bk-select-trigger .bk-input--text {
+    padding-right: 26px;
+  }
+
+  .ag-priority + .bk-input--text {
+    padding-left: 4px;
+  }
+
+  .bk-select-trigger .angle-down {
+    right: 7px;
+    width: 12px;
+    color: #7b8ba8;
+  }
+
+  &.is-disabled .angle-down {
+    color: #c1cde5;
+  }
+
+  &:is(.is-focus, .popover-show):not(.is-disabled) .bk-select-trigger .bk-input {
+    border-color: #3974ff;
+    box-shadow: 0 0 0 2px #3974ff14;
+  }
+}
+
+.ag-filters .bk-select .bk-select-trigger .bk-input {
+  color: #47546b;
+}
+
+.ag-validation .bk-tag-input .bk-tag-input-trigger {
+  .placeholder {
+    color: #c1cde5;
+  }
+
+  .tag-list .text {
+    color: #49576b;
+    background-color: #edf1f7;
+    border-radius: 4px;
+  }
+}
+
+.ag-validation .bk-input--number-control {
+  align-self: center;
+  width: 16px;
+  height: 20px;
+  padding: 0;
+  margin-right: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+
+  span {
+    justify-content: center;
+    width: 100%;
+    color: #7b8ba8;
+    background-color: #f2f6fc;
+
+    &:not(.is-disabled):hover {
+      color: #3974ff;
+      background-color: #e5edff;
+    }
+  }
+}
+
+.bk-popover.bk-pop2-content.bk-select-popover.ag-select-popover[data-theme] {
+  .bk-select-option {
+    padding: 0 8px 0 12px;
+    font-size: 12px;
+    line-height: 20px;
+    color: #49576b;
+
+    &:is(:hover, .is-hover):not(.is-disabled) {
+      background-color: #edf1f7;
+    }
+
+    &.is-selected:not(.is-checkbox, .is-disabled) {
+      color: #3974ff;
+      background-color: #e5edff;
+    }
+
+    &.is-disabled {
+      color: #c1cde5;
+    }
+  }
+
+  .bk-select-search-wrapper {
+    border-color: #dde3f0;
+
+    .icon-search {
+      color: #7b8ba8;
+    }
+
+    .bk-select-search-input {
+      color: #49576b;
+
+      &::placeholder {
+        color: #c1cde5;
+      }
+    }
+  }
+}

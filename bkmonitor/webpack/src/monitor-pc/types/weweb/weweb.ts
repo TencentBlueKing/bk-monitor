@@ -33,6 +33,8 @@ export type Vue3WewebData = {
   enableAiAssistant?: boolean;
   host: string;
   parentRoute: string;
+  /** 离开确认与卸载分别注册，取消导航时仍需保留子应用实例。 */
+  registerBeforeLeave?: (guard?: (switchingSpace?: boolean) => Promise<boolean>) => void;
   setIntroduceData?: (callback: (data: ISPaceIntroduceData) => void) => void;
   setUnmountCallback?: (callback: () => void) => void;
 };

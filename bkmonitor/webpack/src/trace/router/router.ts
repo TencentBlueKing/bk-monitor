@@ -27,6 +27,7 @@ import { createRouter, createWebHashHistory } from 'vue-router';
 
 import aiConfigRoutes from './modules/ai-config';
 import alarmCenterRoutes from './modules/alarm-center';
+import alarmGovernanceRoutes from './modules/alarm-governance';
 import alarmShield from './modules/alarm-shield';
 import Report from './modules/email-subscription';
 import failureRoutes from './modules/failure';
@@ -47,6 +48,7 @@ const router = createRouter({
       ...Report,
       ...failureRoutes,
       ...alarmCenterRoutes,
+      ...alarmGovernanceRoutes,
       ...hostRoutes,
       ...aiConfigRoutes,
     ].map(item => ({

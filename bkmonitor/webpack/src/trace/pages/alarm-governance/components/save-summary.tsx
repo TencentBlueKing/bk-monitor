@@ -1,0 +1,177 @@
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ *
+ * Copyright (C) 2017-2025 Tencent.  All rights reserved.
+ *
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ *
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ *
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+import { type PropType, computed, defineComponent } from 'vue';
+
+import { Button, Dialog } from 'bkui-vue';
+import { useI18n } from 'vue-i18n';
+
+import { sampleStats } from '../utils/matches';
+import { changedRules } from '../utils/rules';
+import PriorityBadge from './priority-badge';
+import ValidationField from './validation-field';
+
+import type { Workflow } from '../hooks/use-workflow';
+
+const labels = {
+  waiting: '等待预览',
+  previewing: '正在调试',
+  ready: '待确认',
+  saving: '正在保存',
+  confirmed: '已保存并核验',
+  failed: '预览或保存失败',
+  uncertain: '保存结果未确认',
+};
+
+export default defineComponent({
+  name: 'GovernanceSaveSummary',
+  props: { flow: { type: Object as PropType<Workflow>, required: true } },
+  setup(props) {
+    const { t } = useI18n();
+    // 任一组失败或写入结果未知时，主按钮先重新核验和预览，用户再次确认后才会提交。
+    const retry = computed(() => props.flow.entries.value.some(item => ['failed', 'uncertain'].includes(item.state)));
+    const destructive = computed(() => props.flow.entries.value.some(item => !item.change.draft.rules.length));
+    return { t, retry, destructive };
+  },
+  render() {
+    const { t, flow } = this;
+    const entries = flow.entries.value;
+    return (
+      <Dialog
+        width={580}
+        class='ag-dialog ag-summary-dialog'
+        closeIcon={false}
+        escClose={false}
+        isShow={true}
+        quickClose={false}
+        title={t('确认保存规则？')}
+        transfer={false}
+      >
+        {{
+          default: () => (
+            <div class='ag-preview-list'>
+              <p>{t('基于最近 7 天内最新 1000 条告警模拟，不会发送通知或触发分析。')}</p>
+              {entries.length > 1 && (
+                <p class='ag-warn'>{t('各组独立模拟，结果不可相加。确认后逐组保存，已成功的组不会重复提交。')}</p>
+              )}
+              {entries.map(entry => {
+                const { change, preview, state } = entry;
+                const { group, rules } = change.draft;
+                const edited = changedRules(change);
+                const added = edited.filter(row => row.id == null).length;
+                const stats = preview && sampleStats(preview);
+                const target = preview?.find(item => item.id === (group.id ?? entry.createdId ?? null));
+                return (
+                  <section
+                    key={group.id || 'new'}
+                    class='ag-preview-item'
+                  >
+                    <ValidationField message={entry.fieldErrors ? entry.error : undefined}>
+                      <div class='ag-preview-title'>
+                        <b>{group.name}</b>
+                        <PriorityBadge value={group.priority} />
+                        <span class={['ag-preview-state', state]}>{t(labels[state])}</span>
+                      </div>
+                    </ValidationField>
+                    {entry.error && !entry.fieldErrors && (
+                      <div
+                        class='ag-banner'
+                        role='alert'
+                      >
+                        {entry.error}
+                      </div>
+                    )}
+                    <div>
+                      {t('新增 {add} 条，修改 {edit} 条，删除 {remove} 条', {
+                        add: added,
+                        edit: edited.length - added,
+                        remove: change.deleted.length,
+                      })}
+                    </div>
+                    {change.deleted.length > 0 && (
+                      <div class='ag-warn'>
+                        {t('将删除规则')} #{change.deleted.join(', #')}
+                      </div>
+                    )}
+                    {!rules.length && <div class='ag-error'>{t('将清空该组的全部规则，操作无法撤销')}</div>}
+                    {stats && (
+                      <>
+                        <div>
+                          {t('模拟后全局生效 {count} 次，涉及 {unique} 条告警，另有 {suppressed} 次匹配被压制', {
+                            count: stats.count,
+                            unique: stats.unique,
+                            suppressed: stats.suppressed,
+                          })}
+                        </div>
+                        <div class='ag-preview-result'>
+                          {target && (
+                            <span>
+                              {t('本组命中 {count} 次，涉及 {unique} 条告警', {
+                                count: target.count,
+                                unique: sampleStats([target]).unique,
+                              })}
+                            </span>
+                          )}
+                          <Button
+                            disabled={flow.busy.value}
+                            theme='primary'
+                            text
+                            onClick={() => flow.showPreview(entry)}
+                          >
+                            {t('查看完整调试结果')}
+                          </Button>
+                        </div>
+                      </>
+                    )}
+                    {entry.createdId && state !== 'confirmed' && (
+                      <div>{t('规则组已创建，ID 为 {id}', { id: entry.createdId })}</div>
+                    )}
+                  </section>
+                );
+              })}
+            </div>
+          ),
+          footer: () => (
+            <div class='ag-buttons'>
+              <Button
+                loading={flow.busy.value}
+                theme={this.destructive && !this.retry ? 'danger' : 'primary'}
+                onClick={() => flow.run(this.retry ? 'preview' : 'commit')}
+              >
+                {this.retry ? t('重新核对并预览') : this.destructive ? t('确认清空并保存') : t('确认保存')}
+              </Button>
+              <Button
+                disabled={flow.busy.value}
+                onClick={flow.dismissSummary}
+              >
+                {t('取消')}
+              </Button>
+            </div>
+          ),
+        }}
+      </Dialog>
+    );
+  },
+});
