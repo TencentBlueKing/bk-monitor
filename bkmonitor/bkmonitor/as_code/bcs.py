@@ -83,6 +83,9 @@ def _business_content(config: dict) -> dict:
     notice = result.get("notice") or {}
     notice.pop("id", None)
     notice.pop("config_id", None)
+    # 导入时通知阶段经集合去重，不同进程的顺序可能不同。只对比较用的副本排序。
+    if isinstance(notice.get("signal"), list):
+        notice["signal"].sort()
     return result
 
 

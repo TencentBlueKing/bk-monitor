@@ -183,37 +183,41 @@ class ExportConfigResource(Resource):
             folder, filename = cls._export_path(config, lock_filename)
             yield folder, filename, cls._dump_config(parser, config, with_id)
 
+    @staticmethod
+    def _rule_json_key(folder: str, name: str) -> str:
+        return f"{folder}|{name}" if folder else name
+
     @classmethod
     def _rule_export_paths(cls, configs: list[dict], lock_filename: bool, flatten_folders: bool):
         """按最终输出路径分组。内置策略优先保留原路径，其他策略只在导出时改名。"""
+        # 无目录的策略名也可能包含 |，原名和备用名都要按实际写出的键判重。
+        output_key = os.path.join if flatten_folders else cls._rule_json_key
         groups = defaultdict(list)
         for config in configs:
             folder, name = cls._export_path(config, lock_filename)
             if flatten_folders:
                 folder = folder.replace("/", "-")
-            groups[folder, name].append(config)
+            groups[output_key(folder, name)].append((folder, name, config))
 
         # list_strategy 不返回托管标记，仅在发生冲突时批量查询。
-        conflicts = [c["id"] for group in groups.values() if len(group) > 1 for c in group]
+        conflicts = [config["id"] for group in groups.values() if len(group) > 1 for _, _, config in group]
         managed = set()
         if conflicts:
             managed = set(
                 StrategyModel.objects.filter(id__in=conflicts, bcs_rule_key__isnull=False).values_list("id", flat=True)
             )
         occupied = set(groups)
-        for (folder, name), group in groups.items():
-            if len(group) == 1:
-                yield folder, name, group[0]
-                continue
-            group.sort(key=lambda c: (c["id"] not in managed, c["id"]))
-            yield folder, name, group[0]
-            stem, ext = os.path.splitext(name)
+        for group in groups.values():
+            if len(group) > 1:
+                group.sort(key=lambda entry: (entry[2]["id"] not in managed, entry[2]["id"]))
+            yield group[0]
             index = 2
-            for config in group[1:]:
-                while (folder, f"{stem}-{index}{ext}") in occupied:
+            for folder, name, config in group[1:]:
+                stem, ext = os.path.splitext(name)
+                while output_key(folder, f"{stem}-{index}{ext}") in occupied:
                     index += 1
                 filename = f"{stem}-{index}{ext}"
-                occupied.add((folder, filename))
+                occupied.add(output_key(folder, filename))
                 yield folder, filename, config
 
     @classmethod
@@ -651,8 +655,8 @@ class ExportConfigResource(Resource):
                 )
             },
             "rule": {
-                (f"{x[0]}|{x[1]}" if x[0] else x[1]): x[2]
-                for x in self.export_rules(
+                self._rule_json_key(folder, name): content
+                for folder, name, content in self.export_rules(
                     bk_biz_id=bk_biz_id,
                     app=params["app"],
                     rule_ids=params["rule_ids"],

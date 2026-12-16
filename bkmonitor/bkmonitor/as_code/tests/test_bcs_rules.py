@@ -18,6 +18,7 @@ from monitor_web.as_code.resources import (
     ImportConfigResource,
 )
 from monitor_web.as_code.views import AsCodeViewSet
+from monitor_web.strategies.resources.v2 import CloneStrategyV2Resource
 
 pytestmark = pytest.mark.django_db(databases="__all__")
 
@@ -92,6 +93,27 @@ def test_unchanged_legacy_rule_is_bound_even_when_hash_matches(incremental):
     assert not managed().is_enabled
 
 
+@pytest.mark.parametrize("enabled, change_signal", [(False, False), (True, False), (False, True)])
+def test_notice_signal_order_does_not_fork_rule(enabled, change_signal):
+    import_rules(rules())
+    old = managed()
+    StrategyModel.objects.filter(pk=old.pk).update(bcs_rule_key=None, is_enabled=enabled)
+    notice = StrategyActionConfigRelation.objects.get(strategy_id=old.pk)
+    # 不依赖本进程的哈希种子，模拟另一进程写入的不同顺序。
+    signals = list(reversed(notice.signal))
+    if change_signal:
+        signals.append("recovered")
+    StrategyActionConfigRelation.objects.filter(pk=notice.pk).update(signal=signals)
+
+    import_rules(rules())
+    platform = managed()
+    assert (platform.pk != old.pk) == change_signal
+    assert platform.is_enabled == (enabled or change_signal)
+    assert StrategyModel.objects.filter(bk_biz_id=BIZ).count() == (2 if change_signal else 1)
+    notice.refresh_from_db()
+    assert notice.signal == signals
+
+
 @pytest.mark.parametrize("order", [("a", "b"), ("b", "a"), None])
 def test_duplicate_basenames_never_claim_flat_rule(order):
     app = f"bcs-mr-bcs-cluster-auto-generate-monitor-rule-bcs-cluster-{BIZ}"
@@ -115,8 +137,11 @@ def test_duplicate_basenames_never_claim_flat_rule(order):
     }
 
 
-@pytest.mark.parametrize("archive", [True, False])
-def test_export_after_preserving_edited_rule(archive, mocker, monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "archive, extra_name",
+    [(True, None), (False, None), (False, "example|sample"), (False, "example|sample-2"), (True, "example|sample-2")],
+)
+def test_export_after_preserving_edited_rule(archive, extra_name, mocker, monkeypatch, tmp_path):
     import_rules(rules())
     original = managed()
     StrategyModel.objects.filter(pk=original.pk).update(bcs_rule_key=None, name="custom", is_enabled=False)
@@ -132,6 +157,14 @@ def test_export_after_preserving_edited_rule(archive, mocker, monkeypatch, tmp_p
     cmdb.get_dynamic_query.return_value = {"children": []}
     cmdb.search_dynamic_group.return_value = []
     params = {"bk_biz_id": BIZ, "rule_ids": [original.pk, platform.pk], "app": "bcs"}
+    expected = {("custom", False), (platform.name, True)}
+    if extra_name:
+        # 普通策略的名称可以包含 JSON 导出键的分隔符，可能占用原名或备用名。
+        [clone_id] = CloneStrategyV2Resource().perform_request({"bk_biz_id": BIZ, "ids": [platform.pk]})
+        StrategyModel.objects.filter(pk=clone_id).update(name=extra_name)
+        params["rule_ids"].append(clone_id)
+        params.pop("app")
+        expected.add((extra_name, True))
     if archive:
         mocker.patch("monitor_web.as_code.resources.tempfile").mkdtemp.return_value = str(tmp_path)
         mocker.patch("monitor_web.as_code.resources.default_storage").url.return_value = "/export"
@@ -147,13 +180,13 @@ def test_export_after_preserving_edited_rule(archive, mocker, monkeypatch, tmp_p
         result = ExportConfigResource().request(
             **params, recording_rule_ids=[], notice_group_ids=[], action_ids=[], assign_group_ids=[], dashboard_uids=[]
         )
-        files = {key.replace("|", "/"): yaml.safe_load(value) for key, value in result["rule"].items()}
-    assert len(files) == 2
-    assert files[PATH]["name"] == platform.name
-    assert {(config["name"], config.get("enabled", True)) for config in files.values()} == {
-        ("custom", False),
-        (platform.name, True),
-    }
+        files = {key: yaml.safe_load(value) for key, value in result["rule"].items()}
+    assert len(files) == len(expected)
+    assert files[PATH if archive else "example|sample.yaml"]["name"] == platform.name
+    assert {(config["name"], config.get("enabled", True)) for config in files.values()} == expected
+    if extra_name == "example|sample-2":
+        assert files["example|sample-2.yaml"]["name"] == extra_name
+        assert files["example/sample-2.yaml" if archive else "example|sample-3.yaml"]["name"] == "custom"
     original.refresh_from_db()
     assert original.path == PATH and original.app == "bcs" and not original.bcs_rule_key
 
