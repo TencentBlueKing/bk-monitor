@@ -45,6 +45,7 @@ def view_config(mode: str, precomputed: bool = False) -> dict[str, Any]:
 def test_span_field_aliases():
     aliases = {field["field_name"]: field["field_alias"] for field in view_config("span")["fields"]}
     assert aliases["attributes.view.url_template"] == "页面"
+    assert aliases["attributes.view.previous_url_template"] == "上一页面"
     assert aliases["attributes.user.id"] == "用户"
     assert aliases["attributes.action.end_reason"] == "操作结束原因"
     assert aliases["attributes.action.position.x"] == "点击横坐标"

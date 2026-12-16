@@ -25,7 +25,7 @@ VIEW_LOADING_TYPE = FieldSpec(
     extra_config={"hover": hover.VIEW_LOADING_TYPE},
 )
 VIEW_URL = FieldSpec(field_name="view.url", field_alias=_("页面 URL"))
-VIEW_PREVIOUS_URL_TEMPLATE = FieldSpec(field_name="view.previous_url_template", field_alias=_("上一页"))
+VIEW_PREVIOUS_URL_TEMPLATE = FieldSpec(field_name="view.previous_url_template", field_alias=_("上一页面"))
 VIEW_REFERRER = FieldSpec(field_name="view.referrer", field_alias=_("初始来源 URL"))
 VIEW_URL_TEMPLATE = FieldSpec(
     field_name="view.url_template", field_alias=_("页面"), extra_config={"composite": composite.PAGE}
