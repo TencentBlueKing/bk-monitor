@@ -28,12 +28,21 @@ from apps.log_clustering.exceptions import QuixClusteringConfigInvalidException
 QUIX_FEATURE_CONFIG_KEY = "bkbase_quix"
 
 
+def pattern_full_lookup_enabled(index_set_id: int) -> bool:
+    """仅在 Pattern 存量索引全热验收后将索引集加入灰度名单。"""
+    feature = FeatureToggleObject.toggle(MINI_CLUSTERING_CONFIG)
+    config = ((feature.feature_config if feature else None) or {}).get(QUIX_FEATURE_CONFIG_KEY) or {}
+    enabled = config.get("pattern_full_lookup", [])
+    return enabled is True or (isinstance(enabled, list) and str(index_set_id) in map(str, enabled))
+
+
 def get_quix_config() -> dict:
     """
     读取 MINI_CLUSTERING_CONFIG 开关 feature_config 中的 bkbase_quix 配置，结构：
     {
         "profile": "...",               # BKFara 部署方登记的聚类任务 Profile 名称
         "runtime_cluster": {...},         # 已分配到普通集群的任务首次开启聚类时使用
+        "pattern_full_lookup": [],        # 全热验收后的索引集 ID 列表；true 表示全量
         "max_message_bytes": 1048576,     # 可选
         "result_modes": {"42": "append"}, # 可选，按索引集选择独立表；仅首次开启读取
     }

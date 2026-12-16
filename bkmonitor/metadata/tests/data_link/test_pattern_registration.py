@@ -3,6 +3,8 @@ import datetime
 import json
 
 import pytest
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.utils import timezone
 
 from metadata import models
@@ -754,3 +756,99 @@ def test_pattern_timestamp_added_to_existing_table_and_rotation(log_datalink, mo
     # 后续轮转重新加载持久化配置仍生成同一时间 mapping。
     reloaded = models.ESStorage.objects.get(pk=storage.pk)
     assert reloaded.index_body["mappings"]["properties"]["dtEventTimeStamp"] == checked[-1]
+
+
+HOT_KEY = "index.routing.allocation.include.zone"
+
+
+def tiered_sink():
+    policy = {
+        "is_enabled": True,
+        "hot_attr_name": "zone",
+        "hot_attr_value": "fast",
+        "warm_attr_name": "zone",
+        "warm_attr_value": "slow",
+    }
+    models.ClusterInfo.objects.filter(cluster_id=PATTERN_TARGET["cluster_id"]).update(
+        custom_option=json.dumps({"hot_warm_config": policy})
+    )
+    models.ESStorage.objects.filter(table_id=LOG_TABLE_ID).update(
+        retention=10,
+        warm_phase_days=2,
+        index_settings=json.dumps({"number_of_shards": 2}),
+        warm_phase_settings={
+            "allocation_type": "include",
+            "allocation_attr_name": "zone",
+            "allocation_attr_value": "slow",
+        },
+    )
+    sink = create_clustering_sink(result={"mode": "append"})
+    prepare_clustering_stores(sink)
+    return sink
+
+
+def test_only_pattern_disables_warm_phase(log_datalink):
+    sink = tiered_sink()
+    for _ in range(2):
+        pattern = pattern_storage(sink)
+        assert (pattern.retention, pattern.warm_phase_days, pattern.warm_phase_settings) == (10, 0, {})
+        assert json.loads(pattern.index_settings) == {"number_of_shards": 2, HOT_KEY: "fast"}
+        for table in (LOG_TABLE_ID, CLUSTERED_TARGET["table_id"]):
+            storage = models.ESStorage.objects.get(table_id=table)
+            assert storage.warm_phase_days == 2
+            assert storage.warm_phase_settings["allocation_attr_value"] == "slow"
+        prepare_clustering_stores(sink)
+
+
+def test_ensure_pattern_hot_storage_preview_apply_and_verify(log_datalink, mocker):
+    sink = tiered_sink()
+    pattern = pattern_storage(sink)
+    source = models.ESStorage.objects.get(table_id=LOG_TABLE_ID)
+    models.ESStorage.objects.filter(pk=pattern.pk).update(
+        retention=3,
+        warm_phase_days=2,
+        warm_phase_settings=source.warm_phase_settings,
+        index_settings=source.index_settings,
+    )
+    name = f"v2_{pattern.index_name}_20240101_0"
+    mocker.patch.object(models.ESStorage, "get_index_names", return_value=[name])
+    client = mocker.patch("metadata.models.storage.es_tools.get_client").return_value
+    settings = {HOT_KEY: "slow"}
+    client.indices.get_settings.return_value = {name: {"settings": settings}}
+    client.indices.put_settings.side_effect = lambda index, body: settings.update(body)
+    attrs = {"zone": "slow"}
+    client.cluster.state.return_value = {
+        "routing_table": {"indices": {name: {"shards": {"0": [{"state": "STARTED", "node": "n"}]}}}},
+        "nodes": {"n": {"attributes": attrs}},
+    }
+    args = ["ensure_pattern_hot_storage", "--tenant", sink.bk_tenant_id, "--index-set-ids", BINDING["index_id"]]
+    call_command(*args)
+    client.indices.put_settings.assert_not_called()
+    pattern.refresh_from_db()
+    assert pattern.warm_phase_days == 2
+    with pytest.raises(CommandError):
+        call_command(*args, "--apply")
+    client.indices.put_settings.assert_called_once_with(index=name, body={HOT_KEY: "fast"})
+    attrs["zone"] = "fast"
+    call_command(*args, "--apply")
+    assert client.indices.put_settings.call_count == 1
+    pattern.refresh_from_db()
+    assert (pattern.retention, pattern.warm_phase_days, pattern.warm_phase_settings) == (10, 0, {})
+    assert json.loads(pattern.index_settings)[HOT_KEY] == "fast"
+    assert models.ESStorage.objects.get(pk=source.pk).warm_phase_days == 2
+
+
+def test_ensure_pattern_hot_storage_skips_other_cluster(log_datalink, mocker):
+    sink = tiered_sink()
+    models.ESStorage.objects.filter(table_id=LOG_TABLE_ID).update(storage_cluster_id=1)
+    es = mocker.patch("metadata.models.storage.es_tools.get_client")
+    with pytest.raises(CommandError):
+        call_command(
+            "ensure_pattern_hot_storage",
+            "--tenant",
+            sink.bk_tenant_id,
+            "--index-set-ids",
+            BINDING["index_id"],
+            "--apply",
+        )
+    es.assert_not_called()
