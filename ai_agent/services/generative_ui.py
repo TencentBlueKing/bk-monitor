@@ -849,6 +849,14 @@ class TurnEvidenceStore:
             }
             return ref_id
 
+    def latest_entry(self, tool_name: str) -> dict | None:
+        """同时返回本轮查询结果与引用。最近一次失败时不回退到旧证据。"""
+        with self._lock:
+            for entry in reversed(self._entries.values()):
+                if entry["tool_name"] == tool_name:
+                    return None if entry["is_error"] else deepcopy(entry)
+        return None
+
     def get(self, ref_id: str) -> dict | None:
         if not isinstance(ref_id, str) or not ref_id.strip():
             return None
@@ -1223,13 +1231,17 @@ def has_diagnosis_publication(refs: list) -> bool:
 
 
 def requires_incident_view(record: dict) -> bool:
-    if (record.get("query_context") or {}).get("requires_incident_view"):
+    """Older linked conclusion cards predate the stored permission flag."""
+    context = record.get("query_context")
+    if isinstance(context, dict) and context.get("requires_incident_view"):
         return True
-    # 旧版关联故障卡片还没有权限标记。
-    spec = record.get("spec") or {}
-    root = (spec.get("elements") or {}).get(spec.get("root")) or {}
-    data = (root.get("props") or {}).get("data") or {}
-    return record.get("card_type") == "alert_conclusion" and data.get("variant") == "linked"
+    if record.get("card_type") != "alert_conclusion":
+        return False
+    try:
+        spec = record["spec"]
+        return spec["elements"][spec["root"]]["props"]["data"]["variant"] == "linked"
+    except (KeyError, TypeError):
+        return False
 
 
 def _can_replay_diagnosis(username, biz_id, tenant_id, incident):
@@ -1241,15 +1253,14 @@ def _can_replay_diagnosis(username, biz_id, tenant_id, incident):
         user = capture_user_context()
         if not user or user.username != username or (tenant_id and user.tenant_id != tenant_id):
             return False
-        if not tenant_id and getattr(settings, "ENABLE_MULTI_TENANT_MODE", False):
+        if not tenant_id and (incident or getattr(settings, "ENABLE_MULTI_TENANT_MODE", False)):
             return False
         with inprocess_request_scope(user, biz_id) as request:
-            tool = get_tool_registry().get("get_alert_info")
-            if not session_permission_state(tool, request, biz_id, include_apply_guide=False)["authorized"]:
-                return False
             if incident:
                 ensure_session_monitor_business_permission(request, biz_id, ("view_incident",))
-        return True
+            tool = get_tool_registry().get("get_alert_info")
+            state = session_permission_state(tool, request, biz_id)
+            return state.get("state") == "granted" if "state" in state else state.get("authorized") is True
     except Exception as error:
         logger.info("Diagnosis replay unavailable: %s", type(error).__name__)
         return False
@@ -1288,26 +1299,39 @@ class HistoryPublicationAccess:
 
 
 def _diagnosis_turns(records):
-    """平台可能只保存了正文和工具调用。无轮次标识的旧消息按用户提问分组。"""
-    from ai_agent.services.hermes_history import is_diagnosis_call
+    """无卡片的直查回执不含受保护结论。只有可核对的无卡回执才能解除缺引用保护。"""
+    from ai_agent.services.agui_history import history_list
+    from ai_agent.services.hermes_history import diagnosis_call_ids, no_card_call_id
 
-    turns, protected = [], set()
+    turns, protected, calls, no_cards = [], set(), set(), set()
     current = ""
     for index, record in enumerate(records):
         row = record if isinstance(record, dict) else {}
         prop = row.get("property")
-        turn = str(prop.get("turn_id") or "") if isinstance(prop, dict) else ""
-        if row.get("role") in ("user", "user-image", "hidden-user", "hidden"):
+        prop = prop if isinstance(prop, dict) else {}
+        turn = str(prop.get("turn_id") or "")
+        role = row.get("role")
+        if role in ("user", "user-image", "hidden-user", "hidden"):
             current = turn or ("user", index)
-        turns.append(turn or current)
-        if row.get("role") in ("assistant", "ai", "tool", "hidden-assistant") and is_diagnosis_call(row):
-            protected.add(turns[-1])
+        turn = turn or current
+        turns.append(turn)
+        if role in ("assistant", "ai", "hidden-assistant"):
+            calls.update((turn, call_id) for call_id in diagnosis_call_ids(row))
+            extra = prop.get("extra")
+            if isinstance(extra, dict) and has_diagnosis_publication(
+                history_list(extra.get(GENERATIVE_UI_EXTRA_KEY)) or []
+            ):
+                protected.add(turn)
+        elif role == "tool" and (call_id := no_card_call_id(row)):
+            no_cards.add((turn, call_id))
+    protected.update(turn for turn, _ in calls - no_cards)
     return turns, protected
 
 
 def hydrate_history_records(records: list[dict], *, session_code: str, username: str, bk_biz_id=None) -> list[dict]:
     """Always neutralize forged fences in assistant records, then re-attach authorized server-validated cards."""
     from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY, trace_footer
+    from ai_agent.services.agui_history import history_list
 
     if not records:
         return records
@@ -1324,7 +1348,7 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
         safe_prose = neutralize_generative_ui_fences(raw_content) if isinstance(raw_content, str) else raw_content
         prop = record.get("property") if isinstance(record.get("property"), dict) else None
         extra = prop.get("extra") if isinstance(prop, dict) and isinstance(prop.get("extra"), dict) else None
-        pubs = extra.get(GENERATIVE_UI_EXTRA_KEY) if isinstance(extra, dict) else None
+        pubs = history_list(extra.get(GENERATIVE_UI_EXTRA_KEY)) if extra else None
         footer = trace_footer((extra or {}).get(AGENT_TRACE_ID_KEY))
 
         if not isinstance(pubs, list) or not pubs:
@@ -1343,24 +1367,36 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
                 hydrated.append(record)
             continue
 
-        authorized, diagnosis = access.authorized(pubs, turn_id=prop.get("turn_id"))
-        if authorized:
+        visible_pubs, fences = [], []
+        diagnosis = has_diagnosis_publication(pubs)
+        for item in pubs:
+            authorized, sensitive = access.authorized([item], turn_id=prop.get("turn_id"))
+            diagnosis |= sensitive
+            if not authorized:
+                continue
             try:
-                fences = [
-                    format_generative_ui_fence(stored["spec"])
-                    for item, stored in zip(pubs, authorized, strict=True)
-                    if not (isinstance(item, dict) and item.get("text_only"))
-                ]
+                if not (isinstance(item, dict) and item.get("text_only")):
+                    fences.append(format_generative_ui_fence(authorized[0]["spec"]))
+                visible_pubs.append(item)
             except ValueError as error:
                 logger.warning("Skip invalid stored generative_ui publication: %s", error)
-                authorized = []
 
-        if authorized:
+        if visible_pubs:
             base_text = strip_generative_ui_fences(raw_content) if isinstance(raw_content, str) else ""
+            visible_extra = extra
+            if len(visible_pubs) != len(pubs):
+                # 撤权后只回放仍可见的卡片，不保留可能引用受限结论的正文和追问。
+                base_text, footer = "", ""
+                visible_extra = {GENERATIVE_UI_EXTRA_KEY: visible_pubs}
             if footer:
                 fences.append(footer)
-            updated = {**record, "content": append_fences_safely(base_text, fences)}
-            hydrated.append(updated)
+            hydrated.append(
+                {
+                    **record,
+                    "property": {**prop, "extra": visible_extra},
+                    "content": append_fences_safely(base_text, fences),
+                }
+            )
             continue
 
         # Fail closed: scrub unauthorized publication references and never leak titles/fallbacks.

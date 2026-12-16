@@ -3,6 +3,7 @@
 import json
 
 from ai_agent.services.alert_questions import is_diagnosis_scope_reply
+from ai_agent.services.agui_history import history_list
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, HistoryPublicationAccess
 
 HISTORY_INSTRUCTION = (
@@ -81,21 +82,44 @@ def repair_tool_pairs(turns):
     return result
 
 
-def is_diagnosis_call(row):
-    if row.get("name") == "publish_alert_diagnosis":
-        return True
-    calls = protocol_field(row, "tool_calls")
-    if isinstance(calls, str):
+def diagnosis_call_ids(row):
+    for call in history_list(protocol_field(row, "tool_calls")) or []:
+        if (
+            isinstance(call, dict)
+            and isinstance(call.get("function"), dict)
+            and call["function"].get("name") == "publish_alert_diagnosis"
+        ):
+            yield str(call.get("id") or "")
+
+
+def no_card_call_id(row):
+    """只为无卡片的监控回执放行正文。缺回执或无法解析时保留诊断保护。"""
+    if row.get("role") != "tool" or not (call_id := protocol_field(row, "tool_call_id")):
+        return None
+    result = row.get("content")
+    if isinstance(result, str):
         try:
-            calls = json.loads(calls)
+            result = json.loads(result)
         except (ValueError, RecursionError):
-            return False
-    return isinstance(calls, list) and any(
-        isinstance(call, dict)
-        and isinstance(call.get("function"), dict)
-        and call["function"].get("name") == "publish_alert_diagnosis"
-        for call in calls
-    )
+            return None
+    if not isinstance(result, dict) or result.get("card_count") or result.get("components"):
+        return None
+    if result.get("error") or result.get("status") in (
+        "running",
+        "no_precomputed_analysis",
+        "analysis_task_missing",
+        "alert_analysis_failed",
+        "alert_analysis_timeout",
+        "alert_analysis_upstream_error",
+        "incident_permission_denied",
+        "incident_authorization_unavailable",
+    ):
+        return str(call_id)
+    return None
+
+
+def is_diagnosis_call(row):
+    return row.get("name") == "publish_alert_diagnosis" or any(True for _ in diagnosis_call_ids(row))
 
 
 def is_unreferenced_diagnosis(row):
@@ -104,9 +128,8 @@ def is_unreferenced_diagnosis(row):
     return not extra.get(GENERATIVE_UI_EXTRA_KEY) and is_diagnosis_scope_reply(row.get("content"))
 
 
-def can_use_model_turn(records, access):
+def can_use_model_turn(records, access, *, diagnosis_called=False):
     """工具结果与自由表述可能先于卡片引用出现，必须整轮核验后才能交给模型。"""
-    diagnosis_called = False
     verified = False
     for row in records:
         role = str(row.get("role") or "").removeprefix("hidden-")
@@ -115,7 +138,7 @@ def can_use_model_turn(records, access):
         diagnosis_called |= is_diagnosis_call(row)
         prop = row.get("property") or {}
         extra = prop.get("extra") or {}
-        refs = extra.get(GENERATIVE_UI_EXTRA_KEY)
+        refs = history_list(extra.get(GENERATIVE_UI_EXTRA_KEY))
         if GENERATIVE_UI_EXTRA_KEY in extra:
             if not isinstance(refs, list) or not refs:
                 return False

@@ -7,9 +7,55 @@ import json
 import logging
 import secrets
 
+from django.core.signing import BadSignature, Signer
 from django.db import router, transaction
 
 logger = logging.getLogger("ai_whale")
+
+
+_ORIGIN = "manual_alert_origin"
+
+
+def manual_message(record, *, session_code, username, bk_biz_id):
+    """重新生成会丢弃轮次和消息 ID，但保留 extra。仅接受本身份在原会话中原文重发的签名。"""
+    from ai_agent.services.alert_questions import start_alert_id
+    from ai_agent.services.generative_ui import normalize_bk_biz_id
+    from ai_agent.services.observability_tools import capture_user_context
+
+    prop = record.get("property") or {}
+    current = (
+        (prop.get("builtin_property") or {}).get("message_id")
+        or record.get("message_id")
+        or record.get("id")
+        or prop.get("turn_id")
+    )
+    content = record.get("content")
+    if record.get("role") != "user" or not start_alert_id(content) or not current:
+        return record, current
+    identity = capture_user_context()
+    biz = normalize_bk_biz_id(bk_biz_id)
+    if (
+        not identity
+        or identity.username != username
+        or not identity.tenant_id
+        or not session_code
+        or biz in (None, 0, -1, -2)
+    ):
+        return record, current
+    extra = prop.get("extra") or {}
+    if not isinstance(extra, dict):
+        return record, current
+    scope = [identity.tenant_id, username, biz, session_code, content]
+    signer = Signer(salt="ai_whale.manual_alert." + hashlib.sha256(json.dumps(scope).encode()).hexdigest())
+    token = extra.get(_ORIGIN)
+    if isinstance(token, str) and len(token) <= 512:
+        try:
+            return record, signer.unsign(token)
+        except BadSignature:
+            # 编辑提问或切换上下文后，原请求标识失效。
+            pass
+    prop = {**prop, "extra": {**extra, _ORIGIN: signer.sign(str(current))}}
+    return {**record, "property": prop}, current
 
 
 @contextmanager
@@ -44,8 +90,10 @@ class ManualAlertSubmission:
                 scope_digest=message_digest, defaults={"request_key": pending.request_key}
             )
             if created and not first:
-                # 原消息重放无需占用下一次主动提交的作用域。
-                records.filter(scope_digest=self.scope_digest, request_key=pending.request_key).delete()
+                # 重放也可能超时。仅恢复本事务刚创建的作用域，不能覆盖另一条待确认请求。
+                records.filter(scope_digest=self.scope_digest, request_key=pending.request_key).update(
+                    request_key=message.request_key
+                )
             self.request_key = message.request_key
         return self.request_key
 

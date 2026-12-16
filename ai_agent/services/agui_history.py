@@ -9,6 +9,22 @@ from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, UNAUTHORIZE
 logger = logging.getLogger("ai_whale")
 
 
+def history_list(value) -> list | None:
+    """历史中的列表字段可能是平台原样保留的 JSON 文本，只解码一层。"""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, RecursionError):
+            return None
+    return value if isinstance(value, list) else None
+
+
+def has_tool_calls(record) -> bool:
+    """只有未设置或显式空列表才是无工具调用的回复，格式异常时不用于推荐。"""
+    calls = record.get("tool_calls")
+    return calls is not None and history_list(calls) != []
+
+
 def _strict_equal(left, right) -> bool:
     """Strict structural equality distinguishing bool from int."""
     if type(left) is not type(right):
@@ -57,6 +73,7 @@ class AguiSessionHistory:
         self.previous_exchange = None
         self.alert_context = None
         self.direct_alert_id = None
+        self.suggested_alert_id = None
         self.alert_queries = None
         self.manual_alert_task = None
         self.manual_submission = None

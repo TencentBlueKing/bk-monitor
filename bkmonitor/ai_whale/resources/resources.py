@@ -233,9 +233,30 @@ class CreateChatSessionContentResource(Resource):
 
         username = get_request_username()
         aidev_interface.retrieve_owned_chat_session(session_code, username=username, access_only=agui_api.enabled())
-        return agui_api.response_data(
+        if agui_api.enabled() and role == "user":
+            validated_request_data, _ = agui_api.manual_message(
+                validated_request_data,
+                session_code=session_code,
+                username=username,
+                bk_biz_id=_request_bk_biz_id(validated_request_data),
+            )
+        data = agui_api.response_data(
             aidev_interface.create_chat_session_content(params=validated_request_data, username=username)
         )
+        # 平台可能仅返回写入回执。让 chat-helper 在刷新或直接重发时拿到一致的属性。
+        prop = validated_request_data.get("property") or {}
+        extra = prop.get("extra")
+        if (
+            role == "user"
+            and agui_api.enabled()
+            and isinstance(data, dict)
+            and isinstance(extra, dict)
+            and extra.get("manual_alert_origin")
+        ):
+            stored = data.get("property") or {}
+            merged = {**extra, **(stored.get("extra") or {}), "manual_alert_origin": extra["manual_alert_origin"]}
+            data = {**data, "property": {**prop, **stored, "extra": merged}}
+        return data
 
 
 def _request_bk_biz_id(validated_request_data=None):

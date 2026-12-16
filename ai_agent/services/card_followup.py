@@ -120,6 +120,9 @@ def resolve_followup(ref: str, *, session_code: str, username: str, bk_biz_id) -
     )
     if record is None or (record.get("tenant_id") and record["tenant_id"] != user.tenant_id):
         raise PermissionDenied(denied)
+    linked = requires_incident_view(record)
+    if linked and not record.get("tenant_id"):
+        raise PermissionDenied(denied)
     options = _options(record["spec"])
     if int(index) >= len(options):
         raise PermissionDenied(denied)
@@ -130,9 +133,9 @@ def resolve_followup(ref: str, *, session_code: str, username: str, bk_biz_id) -
     with inprocess_request_scope(user, bk_biz_id) as request:
         authenticated_session_user(request, bk_biz_id)
         context.pop("requires_incident_view", None)
-        if requires_incident_view(record):
+        if linked:
             ensure_session_monitor_business_permission(request, bk_biz_id, ("view_incident",))
-        if context.pop("requires_alert_view", False) or context.get("alert_id"):
+        if context.pop("requires_alert_view", False) or linked or context.get("alert_id"):
             tool = get_tool_registry().get("get_alert_info")
             state = session_permission_state(tool, request, bk_biz_id, include_apply_guide=True)
             if state["state"] != "granted":

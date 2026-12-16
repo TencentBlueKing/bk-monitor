@@ -110,6 +110,8 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
     text_started = False
     completed = False
     direct_answer = None
+    followup_answer = None
+    failed_tool = False
     failed = False
     closing = False
     seen_calls, seen_results = set(), set()
@@ -205,6 +207,7 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                     yield emit(start)
                     yield emit({"type": "TOOL_CALL_ARGS", "toolCallId": call_id, "delta": call["arguments"]})
                 if phase == "end":
+                    failed_tool = failed_tool or call["is_error"]
                     seen_results.add(call_id)
                     if call["name"] in GENERATIVE_UI_TOOL_NAMES or call["name"] == "publish_component":
                         publication_failed = call["is_error"]
@@ -258,6 +261,15 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                     and generative_ui_collector.has_publications()
                 ):
                     history.set_publications(generative_ui_collector.refs)
+                if not interrupted and not history.failed and getattr(history, "suggested_alert_id", None):
+                    from ai_agent.services.alert_recommendations import verified_queries
+
+                    # 不沿用上轮权限或能力。只有本轮重新核对了目标，才允许下一次无编号追问。
+                    history.alert_queries = []
+                    if not failed_tool and history.text and generative_ui_collector is not None:
+                        history.alert_queries = verified_queries(generative_ui_collector, history.suggested_alert_id)
+                        if history.alert_queries:
+                            followup_answer = "".join(history.text[1])
                 history.finish(interrupted=interrupted, publication_message_id=message_id)
                 if (
                     not interrupted
@@ -312,6 +324,10 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
             logger.error("AG-UI error reporting failed, error_type=%s", type(error).__name__)
         yield encode_event(error_event)
     else:
+        if followup_answer:
+            from ai_agent.services.alert_followup import remember_alert
+
+            remember_alert(history, generative_ui_collector, followup_answer)
         # 只在文字落库、卡片绑定完成后发送本轮追问。旧版客户端忽略此扩展事件。
         if direct_answer and generative_ui_collector is not None:
             from ai_agent.services.alert_followup import remember_alert

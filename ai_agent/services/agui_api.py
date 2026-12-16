@@ -8,13 +8,10 @@ from rest_framework.exceptions import NotFound
 
 from ai_agent.services.agui import ChatRun
 from ai_agent.services.agui_history import AguiSessionHistory
-from ai_agent.services.alert_questions import (
-    progress_alert_id,
-    record_recent_question,
-    short_question_template,
-)
+from ai_agent.services.alert_questions import record_recent_question
 from ai_agent.services.card_followup import resolve_followup, split_followup_input
 from ai_agent.services.generative_ui import hydrate_history_records
+from ai_agent.services.manual_alert import manual_message
 
 
 def enabled():
@@ -78,6 +75,8 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
         if isinstance(extra, dict) and "manual_alert_task" in extra:
             public_extra = {key: value for key, value in extra.items() if key != "manual_alert_task"}
             record = {**record, "property": {**prop, "extra": public_extra}}
+        if record.get("role") == "user":
+            record, _ = manual_message(record, session_code=session_code, username=username, bk_biz_id=bk_biz_id)
         result.append({**builtin, **record})
     return hydrate_history_records(
         result,
@@ -101,11 +100,16 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
         record_recent_question(recent_questions, record)
         if record.get("role") == "user":
             previous = None
+            # 动态推荐的问题没有固定句式。这里只保留相邻记录，是否属于本轮推荐由服务端校验。
+            text = record.get("content")
             if (
                 user
                 and last
                 and last.get("role") in ("assistant", "ai")
-                and (short_question_template(record.get("content")) or progress_alert_id(record.get("content")))
+                and isinstance(text, str)
+                and 0 < len(text) <= 60
+                and "\n" not in text
+                and "\r" not in text
             ):
                 previous = (user, last)
             user = record
@@ -118,7 +122,8 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
         raise ValueError("会话缺少当前用户轮次，请先保存用户消息")
     history = AguiSessionHistory(interface.api_client.api, session_code, username=username, turn_id=prop["turn_id"])
     # 使用平台保存的消息标识，避免同一条消息用不同请求参数重放时更换幂等键。
-    history.user_message_id = str(current_id or user.get("id") or prop["turn_id"])
+    _, origin = manual_message(user, session_code=session_code, username=username, bk_biz_id=bk_biz_id)
+    history.user_message_id = str(origin)
     if isinstance(session, dict) and isinstance(session.get("data"), dict):
         history.is_temporary = bool(session["data"].get("is_temporary", False))
     # 引用、指令及标签会改变完整提问。普通告警入口附带的业务和告警定位信息不影响问法。

@@ -251,13 +251,29 @@ def test_report_first_answer(settings, monkeypatch, spans, case, expected):
     if case not in {"running", "error"}:
         queries = ["start", *queries]
     assert rows[-1]["property"]["extra"]["alert_queries"] == queries
+    # 未发布诊断卡片时，已核验的监控时间线和追问不应在重新打开会话时消失。
+    if case != "ready":
+        settings.AI_AGENT_STREAM_PROTOCOL = "agui"
+        replay = agui_api.frontend_history({"data": rows}, session_code="session", username="alice", bk_biz_id=7)
+        assert answer in replay[-1]["content"]
+        assert replay[-1]["property"]["extra"]["alert_queries"] == queries
     assert frames[-2]["name"] == "monitor.report_suggestions"
     questions = frames[-2]["value"]["questions"]
     assert len(questions) == min(3, len(queries)) and all("告警 42" in q for q in questions)
-    assert (
-        prompt_suggestions.suggest_for_session(interface, session_code="session", username="alice", agent_code="agent")
-        == questions
+    # 主回答没有调用推荐模型。独立接口接收本轮可查范围，问题由模型自由措辞。
+    readonly = [kind for kind in queries if kind != "start"]
+    fixed = ["重新分析告警 42"] if "start" in queries else []
+    model = Mock(return_value=json.dumps([{"intent": readonly[0], "question": "下一步如何验证？"}] if readonly else []))
+    monkeypatch.setattr(prompt_suggestions, "_call_model", model)
+    suggestions = prompt_suggestions.suggest_for_session(
+        interface, session_code="session", username="alice", agent_code="agent", bk_biz_id="7"
     )
+    if readonly:
+        assert suggestions == [*fixed, "下一步如何验证？"]
+        assert set(model.call_args.args[2]["capabilities"]) == set(readonly)
+    else:
+        assert suggestions == fixed
+        model.assert_not_called()
     lookup.assert_called_once()
     expected_reads = ["get_alert_info"] if expected == "changed" or case in ("detail_denied", "unsupported") else []
     read_graph = case in ("missing", "partial", "conflict", "ambiguous", "empty", "running")
@@ -337,6 +353,8 @@ def test_direct_tool_preserves_partial_result(spans, executor, result):
     [
         ("alert_analysis_subject_mismatch", "alert_analysis_subject_mismatch"),
         ("unexpected_mock_result", "unexpected_mock_result"),
+        ("incident_permission_denied", "incident_permission_denied"),
+        ("incident_authorization_unavailable", "incident_authorization_unavailable"),
         ("private-upstream-error", "tool_execution_failed"),
     ],
 )

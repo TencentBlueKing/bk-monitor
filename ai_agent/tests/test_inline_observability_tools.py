@@ -1116,13 +1116,16 @@ def test_timeline_stream_reads_only_current_authorized_alert(settings, monkeypat
     assert "告警持续时间 1m 20s" in rows[-1]["content"]
     assert "06:15:20　告警恢复" in rows[-1]["content"]
     assert frames[-2]["name"] == "monitor.report_suggestions"
-    monkeypatch.setattr(prompt_suggestions, "_call_model", lambda *args: pytest.fail("unexpected model"))
-    questions = prompt_suggestions.suggest_for_session(
-        interface, session_code="session", username="alice", agent_code="agent"
-    )
-    assert questions == frames[-2]["value"]["questions"]
+    questions = frames[-2]["value"]["questions"]
     assert len(questions) == 3
     assert ("查看告警 42 的指标趋势" in questions) == (case != "after_trend")
+    model = Mock(return_value='[{"intent":"trend","question":"恢复前指标有波动吗？"}]')
+    monkeypatch.setattr(prompt_suggestions, "_call_model", model)
+    result = prompt_suggestions.suggest_for_session(
+        interface, session_code="session", username="alice", agent_code="agent", bk_biz_id=7
+    )
+    assert result == ([] if case == "after_trend" else ["恢复前指标有波动吗？"])
+    assert ("trend" in model.call_args.args[2]["capabilities"]) == (case != "after_trend")
 
 
 def test_timeline_separates_events_from_recovery_and_merges_equal_times():
@@ -1424,14 +1427,58 @@ def query_session(monkeypatch, patched_env):
     registry = load_tool_registry(native_tools=())
     monkeypatch.setattr(obs, "get_tool_registry", lambda: registry)
 
-    def build():
-        return obs.InlineObservabilitySession(user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=7)
+    def build(**kwargs):
+        return obs.InlineObservabilitySession(
+            user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=7, **kwargs
+        )
 
     permission = Mock(return_value={"state": "granted", "authorization_source": "native", "matched_action_id": "read"})
     dispatch = Mock()
     monkeypatch.setattr(obs, "session_permission_state", permission)
     monkeypatch.setattr(obs, "dispatch_tool", dispatch)
     return build, permission, dispatch
+
+
+def test_dynamic_alert_binds_snapshot_id_but_preserves_strategy_id(query_session):
+    build, permission, dispatch = query_session
+    dispatch.return_value = {}
+    session = build(followup_context={"dynamic_alert": True, "alert_id": "42"})
+
+    def execute(name, **args):
+        return session.call("execute_tool", {"tool_name": name, "tool_args": args})
+
+    for args in ({"id": "43"}, {"id": "43", "alert_id": "42"}, {"id": "42", "alert_id": "43"}):
+        with pytest.raises(obs.InlineObservabilityError) as exc:
+            execute("get_strategy_snapshot", **args)
+        assert exc.value.code == "alert_target_mismatch"
+    permission.assert_not_called()
+    dispatch.assert_not_called()
+
+    for args in ({}, {"id": "42"}):
+        assert execute("get_strategy_snapshot", **args)["status"] == "success"
+        assert permission.call_args.args[3]["id"] == "42"
+        assert dispatch.call_args.args[1]["id"] == "42"
+    # 策略详情使用策略 ID，不能用告警 ID 校验或补齐。
+    assert execute("get_strategy_detail", id="43")["status"] == "success"
+    assert dispatch.call_args.args[1]["id"] == "43"
+    with pytest.raises(obs.InlineObservabilityError) as exc:
+        execute("get_strategy_detail")
+    assert exc.value.code == "arguments_do_not_match_tool_schema"
+
+
+def test_filtered_alert_detail_cannot_authorize_graph_query(query_session, settings):
+    settings.USE_TZ = True
+    build, _, dispatch = query_session
+    session = build(direct_alert_id="42")
+    dispatch.return_value = {**_trend_alert(), "dimensions": ["zone-east", "zone-west"]}
+    detail = {"tool_name": "get_alert_info", "tool_args": {"id": "42"}}
+    full = session.call("execute_tool", {**detail, "row_keyword": "zone"})
+    assert full["host_evidence"]["alert_metric_query"]
+    filtered = session.call("execute_tool", {**detail, "row_keyword": "east"})
+    assert "alert_metric_query" not in filtered.get("host_evidence", {})
+    with pytest.raises(obs.InlineObservabilityError) as exc:
+        session.call("execute_tool", {"tool_name": "alert_graph_query", "tool_args": {"id": "42"}})
+    assert exc.value.code == "invalid_alert_graph"
 
 
 def test_same_turn_uses_one_clock_for_keyword_and_field_queries(monkeypatch, query_session):

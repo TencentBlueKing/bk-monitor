@@ -40,7 +40,7 @@ def lookup(settings, monkeypatch):
         result = load_and_project_alert_diagnosis(alert_id=doc.id, bk_biz_id=7, components=["report"], tenant_id="demo")
         read.assert_called_once()
         assert "event.target_type" in read.call_args.kwargs["fields"]
-        fetch.assert_called_once_with(alert_id=doc.id, bk_biz_id=7, include_incident=True)
+        fetch.assert_called_once_with(alert_id=doc.id, bk_biz_id=7)
         assert "_completion" not in result
         return result
 

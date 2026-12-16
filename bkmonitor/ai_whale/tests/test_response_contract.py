@@ -133,6 +133,41 @@ def test_bk_incident_get_alert_analysis_result_resource_contract():
     assert serializer.validated_data["mock"] is True
 
 
+@pytest.mark.parametrize(
+    ("options", "include"),
+    [
+        ({}, False),
+        ({"include_incident_context": "false"}, False),
+        ({"include_incident_context": True}, True),
+        ({"include_incident_context": True, "analysis_id": "sample-task"}, False),
+        ({"include_incident_context": True, "mock": True}, False),
+    ],
+)
+def test_alert_analysis_forwards_incident_context_only_for_default_lookup(monkeypatch, options, include):
+    from api.bk_incident.default import GetAlertAnalysisResultResource
+
+    resource = GetAlertAnalysisResultResource()
+    get = Mock()
+    get.return_value.json.return_value = {"code": 0, "data": {}}
+    monkeypatch.setattr(resource.session, "get", get)
+    monkeypatch.setattr(resource, "get_headers", lambda: {})
+    resource.request(bk_biz_id=7, alert_id="42", bk_username="reader", **options)
+
+    params = get.call_args.kwargs["params"]
+    assert (params["scope_type"], params["scope_value"], params["alert_id"], params["bk_username"]) == (
+        "bkcc",
+        "7",
+        "42",
+        "reader",
+    )
+    assert params.get("analysis_id") == options.get("analysis_id")
+    assert params["mock"] == options.get("mock", False)
+    if include:
+        assert params["include_incident_context"] is True
+    else:
+        assert "include_incident_context" not in params
+
+
 def test_prompt_suggestion_http_route(request_view):
     from ai_whale.resources.resources import CreatePromptSuggestionsResource
 
@@ -184,3 +219,36 @@ def test_prompt_suggestions_use_current_business(monkeypatch, settings):
         agent_code="agent",
         bk_biz_id=-7,
     )
+
+
+def test_manual_request_rebuild_keeps_signed_origin_with_receipt_only(monkeypatch, settings):
+    from types import SimpleNamespace
+
+    from ai_agent.services import observability_tools
+    from ai_whale.resources import resources
+
+    settings.AI_AGENT_STREAM_PROTOCOL = "agui"
+    monkeypatch.setattr(resources, "get_request_username", lambda: "user")
+    monkeypatch.setattr(resources, "get_local_request", lambda: Mock(biz_id=7))
+    monkeypatch.setattr(
+        observability_tools, "capture_user_context", lambda: SimpleNamespace(username="user", tenant_id="tenant")
+    )
+    monkeypatch.setattr(resources.aidev_interface, "retrieve_owned_chat_session", Mock())
+    create = Mock(return_value={"result": True, "data": {"id": "saved"}})
+    monkeypatch.setattr(resources.aidev_interface, "create_chat_session_content", create)
+    submit = resources.CreateChatSessionContentResource().perform_request
+    record = {
+        "role": "user",
+        "session_code": "session",
+        "content": "重新分析告警 42",
+        "property": {"builtin_property": {"message_id": "one"}, "extra": {"context": []}},
+    }
+    first = submit(record)
+    assert first["id"] == "saved"
+    extra = first["property"]["extra"]
+    assert extra["context"] == [] and extra["manual_alert_origin"]
+    assert "request_key" not in str(first)
+    second = submit({**record, "property": {"builtin_property": {"message_id": "two"}, "extra": extra}})
+    assert second["property"]["extra"] == extra
+    assert create.call_args.kwargs["params"]["property"]["extra"] == extra
+    assert submit({**record, "content": "分析告警 42"}) == {"id": "saved"}
