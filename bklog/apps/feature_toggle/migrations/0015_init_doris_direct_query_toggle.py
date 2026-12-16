@@ -24,8 +24,8 @@ def forwards_func(apps, schema_editor):
 
 
 def backwards_func(apps, schema_editor):
-    feature_toggle = apps.get_model("feature_toggle", "FeatureToggle")
-    feature_toggle.objects.filter(name=DORIS_DIRECT_QUERY).delete()
+    # 无法区分迁移创建与运维预置的开关，回滚时保留已有配置。
+    pass
 
 
 class Migration(migrations.Migration):

@@ -12,6 +12,7 @@ specific language governing permissions and limitations under the License.
 UNIFYQUERY 模块，调用接口汇总
 """
 
+import copy
 import json
 
 from django.utils.translation import gettext_lazy as _  # noqa
@@ -29,8 +30,42 @@ QUERY_FLAGS_HEADER = "X-Bk-Query-Flags"
 DORIS_DIRECT_QUERY_FLAGS = json.dumps({"doris_direct_query": True}, separators=(",", ":"))
 
 
+def _resolve_space_biz_id(space_uid: str) -> int | None:
+    try:
+        return space_uid_to_bk_biz_id(space_uid)
+    except Exception:
+        # 灰度反查可能回源 metadata，失败时仍按原路径查询。
+        return None
+
+
+def _doris_direct_query_enabled(params: dict) -> bool:
+    raw_biz_id = params.get("bk_biz_id")
+    space_uid = params.get("space_uid")
+    if not raw_biz_id and isinstance(space_uid, str) and space_uid:
+        return FeatureToggleObject.switch(DORIS_DIRECT_QUERY, biz_id=lambda: _resolve_space_biz_id(space_uid))
+    try:
+        biz_id = int(raw_biz_id) if raw_biz_id else None
+    except (TypeError, ValueError):
+        return False
+    return FeatureToggleObject.switch(DORIS_DIRECT_QUERY, biz_id=biz_id)
+
+
+class ScrollQueryParams(dict):
+    """直查标志参与 UQ 滚动会话标识，整次导出沿用首批的灰度结果。"""
+
+    def __init__(self, base_dict: dict):
+        super().__init__(copy.deepcopy(base_dict))
+        # 仅保存在对象属性上，避免被外部请求体指定或传入 UQ。
+        self.doris_direct_query = _doris_direct_query_enabled(self)
+
+    def copy(self):
+        return copy.copy(self)
+
+
 class _UnifyQueryDataAPI(DataAPI):
     def _send_request(self, params, timeout, request_id, request_cookies, bk_tenant_id):
+        from apps.log_search.models import Space
+
         # Web 接口可直接传入请求体，只有本次按业务确定的后台身份可以作为执行账号。
         params = params.copy()
         params.pop(QUERY_USERNAME_HEADER, None)
@@ -42,12 +77,13 @@ class _UnifyQueryDataAPI(DataAPI):
             and "bk_username" not in params
             and get_request(peaceful=True) is None
         ):
-            from apps.log_search.models import Space
-
             # 网关鉴权和 UQ 共用同一次空间查询。空间缺失时保留原来的网关租户回退。
             tenant = Space.get_tenant_id(bk_biz_id=params["bk_biz_id"], is_need_default=False)
             params["_use_backend_query_username"] = bool(tenant)
             bk_tenant_id = tenant or get_request_tenant_id()
+        elif not bk_tenant_id and "bk_biz_id" not in params and params.get("space_uid"):
+            # 场景检索可仅传空间，DataAPI 在 before_request 前就会解析租户。
+            bk_tenant_id = Space.get_tenant_id(space_uid=params["space_uid"])
         return super()._send_request(params, timeout, request_id, request_cookies, bk_tenant_id)
 
 
@@ -55,6 +91,9 @@ def add_unify_query_header_before(params):
     use_backend_username = params.pop("_use_backend_query_username", False) is True
     # 请求体中的同名字段会被 DataAPI 透传为请求头，先清理掉，仅由灰度配置统一注入。
     params.pop(QUERY_FLAGS_HEADER, None)
+    direct_query = (
+        params.doris_direct_query if isinstance(params, ScrollQueryParams) else _doris_direct_query_enabled(params)
+    )
     params = add_esb_info_before_request(params)
     raw_biz_id = params.get("bk_biz_id")
     space_uid = None
@@ -64,15 +103,8 @@ def add_unify_query_header_before(params):
             params["X-Bk-Scope-Space-Uid"] = space_uid
     else:
         params["X-Bk-Scope-Skip-Space"] = "skip"
-        query_space_uid = params.get("space_uid")
-        if isinstance(query_space_uid, str) and query_space_uid:
-            raw_biz_id = space_uid_to_bk_biz_id(query_space_uid)
 
-    try:
-        biz_id = int(raw_biz_id) if raw_biz_id else None
-    except (TypeError, ValueError):
-        biz_id = None
-    if FeatureToggleObject.switch(DORIS_DIRECT_QUERY, biz_id=biz_id):
+    if direct_query:
         params[QUERY_FLAGS_HEADER] = DORIS_DIRECT_QUERY_FLAGS
 
     request = get_request(peaceful=True)
