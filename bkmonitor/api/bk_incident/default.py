@@ -505,7 +505,7 @@ class GetIncidentDiagnosisResource(IncidentBaseResource):
 
 
 class GetAlertAnalysisResultResource(IncidentBaseResource):
-    """获取独立告警分析结果（按空间 + 告警 ID 查询 BkFara 告警分析结论与证据面板）。"""
+    """按空间和告警 ID 读取独立分析，可在缺少结果时请求关联故障摘要。"""
 
     action = "/incident/incident_analysis/get_alert_analysis_result/"
     method = "GET"
@@ -516,9 +516,16 @@ class GetAlertAnalysisResultResource(IncidentBaseResource):
         bk_biz_id = serializers.IntegerField(label="业务ID", required=False)
         alert_id = serializers.CharField(label="告警ID", required=True, max_length=255)
         analysis_id = serializers.CharField(label="分析ID", required=False, allow_blank=True, max_length=128)
+        include_incident_context = serializers.BooleanField(label="无独立分析时返回关联故障摘要", required=False)
         mock = serializers.BooleanField(label="是否启用联调测试数据", required=False, default=False)
         mock_scenario = serializers.CharField(label="联调测试场景", required=False, allow_blank=True, max_length=64)
         bk_username = serializers.CharField(label="操作人", required=False, allow_blank=True, max_length=64)
+
+        def validate(self, attrs):
+            # 指定任务的轮询和历史回放只读该任务，联调请求也不能引用真实故障。
+            if attrs.get("analysis_id") or attrs["mock"] or not attrs.get("include_incident_context"):
+                attrs.pop("include_incident_context", None)
+            return attrs
 
 
 class GetPanelDetailResource(IncidentBaseResource):
