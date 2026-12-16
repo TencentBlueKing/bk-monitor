@@ -72,8 +72,9 @@ class RepairReplicaTests(SimpleTestCase):
         self.save.side_effect = lambda params: self.storage["storage_config"].update(params["default_storage_config"])
         self.name = "v2_sample_logs_20300101_0"
         self.row = {"index": self.name, "uuid": "synthetic", "health": "yellow", "pri": "1", "rep": "1"}
+        self.get_indices = repair.StorageHandler.get_result_table_indices
         self.indices = self.mock(repair.StorageHandler, "get_result_table_indices")
-        self.indices.side_effect = lambda table_id: [self.row.copy()]
+        self.indices.side_effect = lambda table_id, *, strict_es: [self.row.copy()]
         self.client = self.mock(repair, "client_for").return_value
         self.nodes = 1
         self.cluster_status = None
@@ -227,7 +228,7 @@ class RepairReplicaTests(SimpleTestCase):
     def test_unrelated_red_does_not_block_yellow_repair(self):
         self.cluster_status = "red"
         other = dict(self.row, index="v2_sample_logs_20300102_0", uuid="other", health="red")
-        self.indices.side_effect = lambda table_id: [other, self.row.copy()]
+        self.indices.side_effect = lambda table_id, *, strict_es: [other, self.row.copy()]
         self.assertIn("WOULD_REPAIR", self.run_command("--all"))
         self.assert_no_writes()
         self.assertIn("REPAIRED", self.apply())
@@ -258,15 +259,86 @@ class RepairReplicaTests(SimpleTestCase):
         self.local.assert_not_called()
 
     def test_no_yellow_skips_without_reading_storage(self):
-        for health in ("red", "--", "green"):
+        for health in ("red", "green"):
             self.row["health"] = health
             self.out = StringIO()
             self.assertIn("无 yellow", self.apply())
         self.indices.side_effect = None
         self.indices.return_value = []
-        self.assertIn("SKIP 未获取到受管索引", self.apply())
+        self.assertIn("SKIP 无受管索引", self.apply())
         self.read.assert_not_called()
         self.client.cluster.health.assert_not_called()
+        self.assert_no_writes()
+
+    def probe_response(self, **cluster):
+        return {
+            "items": [
+                {
+                    "table_id": self.item.table_id,
+                    "data": {
+                        "result_table": {"default_storage": repair.STORAGE_CLUSTER_TYPE},
+                        "storage_configs": {repair.STORAGE_CLUSTER_TYPE: {"storage_cluster_id": 17}},
+                        "cluster_results": {"17": cluster},
+                    },
+                }
+            ]
+        }
+
+    def test_probe_timeout_fails_but_continues_to_next_collector(self):
+        self.indices.side_effect = self.get_indices
+        second = SimpleNamespace(**{**vars(self.item), "pk": 12, "table_id": "sample.other"})
+        repair.get_scope.return_value = [self.item.pk, second.pk]
+        self.objects.get.side_effect = [self.item, second]
+        empty = self.probe_response(runtime={"indices": {"items": []}})
+        empty["items"][0]["table_id"] = second.table_id
+        probe = self.mock(repair.TransferApi, "get_result_table_storage_status")
+        probe.side_effect = [TimeoutError("private detail"), empty]
+        with self.assertRaises(CommandError):
+            self.apply()
+        output = self.out.getvalue()
+        self.assertIn("collector_config_id=11 FAILED Metadata", output)
+        self.assertIn("TimeoutError", output)
+        self.assertNotIn("private detail", output)
+        self.assertIn("collector_config_id=12 SKIP 无受管索引", output)
+        self.assertIn("FAILED=1 SKIP=1", output)
+        self.assert_no_writes()
+
+    def test_incomplete_probe_never_counts_as_empty(self):
+        self.indices.side_effect = self.get_indices
+        probe = self.mock(repair.TransferApi, "get_result_table_storage_status")
+        empty = {"indices": {"items": []}}
+        for response in (
+            {"items": []},
+            {"items": [{"table_id": self.item.table_id, "data": {"errors": [{"code": "NO_STORAGE"}]}}]},
+            {"items": [{"table_id": self.item.table_id, "error": {"message": "private detail"}}]},
+            self.probe_response(runtime_skipped=True, runtime=empty),
+            self.probe_response(errors=[{"code": "RUNTIME_QUERY_FAILED"}], runtime=empty),
+            self.probe_response(runtime={"indices": None}),
+            self.probe_response(warnings=[{"code": "INDEX_CAT_UNAVAILABLE"}], runtime=empty),
+            self.probe_response(runtime={"indices": {"items": [{"index": self.name}]}}),
+        ):
+            with self.subTest(response=response):
+                self.out = StringIO()
+                probe.return_value = response
+                with self.assertRaises(CommandError):
+                    self.run_command("--all")
+                self.assertIn("FAILED=1", self.out.getvalue())
+                self.assertNotIn("private detail", self.out.getvalue())
+        self.assert_no_writes()
+
+    def test_confirmed_empty_probe_skips(self):
+        self.indices.side_effect = self.get_indices
+        probe = self.mock(repair.TransferApi, "get_result_table_storage_status")
+        probe.return_value = self.probe_response(runtime={"indices": {"items": []}})
+        self.assertIn("SKIP 无受管索引", self.apply("--config-only"))
+        self.assert_no_writes()
+
+    def test_strict_probe_keeps_yellow_target(self):
+        self.indices.side_effect = self.get_indices
+        probe = self.mock(repair.TransferApi, "get_result_table_storage_status")
+        index = {"index": self.name, "uuid": "synthetic", "health": "yellow", "primary_shards": 1, "replica_factor": 1}
+        probe.return_value = self.probe_response(runtime={"indices": {"items": [index]}})
+        self.assertIn("WOULD_REPAIR", self.run_command("--all"))
         self.assert_no_writes()
 
     def test_multi_node_mismatch_requires_review(self):
@@ -366,7 +438,7 @@ class RepairReplicaTests(SimpleTestCase):
         self.item.index_set_id = None
         self.indices.side_effect = None
         self.indices.return_value = []
-        self.assertIn("SKIP 未获取到受管索引", self.apply())
+        self.assertIn("SKIP 无受管索引", self.apply())
         self.indices.return_value = [self.row]
         with self.assertRaises(CommandError):
             self.apply()

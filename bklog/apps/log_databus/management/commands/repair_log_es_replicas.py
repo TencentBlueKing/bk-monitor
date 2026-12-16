@@ -19,7 +19,7 @@ from apps.log_databus.constants import (
     STORAGE_CLUSTER_TYPE,
     ETLProcessorChoices,
 )
-from apps.log_databus.handlers.storage import StorageHandler
+from apps.log_databus.handlers.storage import IndexProbeError, StorageHandler
 from apps.log_databus.management.commands.migrate_log_collectors_to_v4 import get_request_for_collector, get_scope
 from apps.log_databus.models import CollectorConfig
 from apps.log_databus.tasks.collector import modify_result_table_sync
@@ -199,7 +199,7 @@ def data_nodes(client, name):
 
 
 def verify_targets(table_id, targets):
-    rows = StorageHandler.get_result_table_indices(table_id)
+    rows = StorageHandler.get_result_table_indices(table_id, strict_es=True)
     current = {row["index"]: row for row in rows}
     for target in targets:
         name = target["index"]
@@ -300,6 +300,8 @@ class Command(BaseCommand):
                         status = self.run_one(pk, options, manifest, clients, stack)
                     except Blocked as exc:
                         status = f"BLOCKED {exc}"
+                    except IndexProbeError as exc:
+                        status = f"FAILED {exc}"
                     except Exception as exc:
                         status = f"FAILED {type(exc).__name__}，请检查接口权限与实际写入状态"
                     counts[status.split()[0]] += 1
@@ -335,16 +337,16 @@ class Command(BaseCommand):
                 return self.process(collector, builtin, options, clients, stack)
 
     def process(self, collector, builtin, options, clients, stack):
-        rows = StorageHandler.get_result_table_indices(collector.table_id)
+        rows = StorageHandler.get_result_table_indices(collector.table_id, strict_es=True)
         if not rows:
-            return "SKIP 未获取到受管索引，请核对 Metadata 探测结果"
+            return "SKIP 无受管索引"
         yellow = [row for row in rows if row["health"] == "yellow"]
         if options["config_only"]:
             if any(row["health"] != "green" for row in rows):
                 return "SKIP 仅校正配置时要求受管索引全部为 green"
         elif not yellow:
             if any(row["health"] != "green" for row in rows):
-                return "SKIP 无 yellow，存在 red 或状态未知的索引"
+                return "SKIP 无 yellow，存在 red 索引"
             return "OK 无 yellow"
         if not collector.bk_data_id or not collector.index_set_id:
             raise Blocked("缺少 DataID 或索引集")
