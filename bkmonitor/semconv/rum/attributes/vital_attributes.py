@@ -12,7 +12,6 @@ from django.utils.translation import gettext_lazy as _
 
 from constants.otel_query import FieldTypeEnum
 from semconv.constants import FieldDisplayType
-from semconv.rum import hover
 from semconv.rum.constants import VitalInpInteractionType, VitalMetric
 from semconv.rum.field import FieldSpec
 
@@ -32,10 +31,7 @@ VITAL_VALUE = FieldSpec(
 
 # INP 相关字段
 VITAL_INP_INTERACTION_TYPE = FieldSpec(
-    field_name="vital.inp.interaction_type",
-    field_alias=_("交互类型"),
-    option_values=VitalInpInteractionType,
-    extra_config={"hover": hover.VITAL_INP_INTERACTION_TYPE},
+    field_name="vital.inp.interaction_type", field_alias=_("交互类型"), option_values=VitalInpInteractionType
 )
 VITAL_INP_TARGET_SELECTOR = FieldSpec(field_name="vital.inp.target_selector", field_alias=_("INP 元素选择器"))
 
@@ -44,8 +40,4 @@ VITAL_LCP_TARGET = FieldSpec(field_name="vital.lcp.target", field_alias=_("LCP �
 VITAL_LCP_URL = FieldSpec(field_name="vital.lcp.url", field_alias=_("LCP 资源 URL"))
 
 # CLS 相关字段
-VITAL_CLS_TARGET_SELECTOR = FieldSpec(
-    field_name="vital.cls.target_selector",
-    field_alias=_("CLS 元素选择器"),
-    extra_config={"hover": hover.VITAL_CLS_TARGET_SELECTOR},
-)
+VITAL_CLS_TARGET_SELECTOR = FieldSpec(field_name="vital.cls.target_selector", field_alias=_("CLS 元素选择器"))

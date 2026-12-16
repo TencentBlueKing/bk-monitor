@@ -19,14 +19,13 @@ WEBSOCKET_PHASE = FieldSpec(
     field_name="websocket.phase",
     field_alias=_("连接阶段"),
     option_values=WebSocketPhase,
-    extra_config={"hover": hover.WEBSOCKET_PHASE, "composite": composite.WEBSOCKET_PHASE},
+    extra_config={"composite": composite.WEBSOCKET_PHASE},
 )
 WEBSOCKET_CONNECTION_ID = FieldSpec(field_name="websocket.connection.id", field_alias=_("连接 ID"))
 WEBSOCKET_ERROR_PHASE = FieldSpec(
     field_name="websocket.error.phase",
     field_alias=_("出错阶段"),
     option_values=WebSocketErrorPhase,
-    extra_config={"hover": hover.WEBSOCKET_ERROR_PHASE},
 )
 WEBSOCKET_CLOSE_CODE = FieldSpec(
     field_name="websocket.close.code",

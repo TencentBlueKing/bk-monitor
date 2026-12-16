@@ -146,16 +146,16 @@ class ViewLoadingTimingSection(WaterfallSection):
         "prepare": _("发起前等待"),
         "dns": _("DNS 查询"),
         "connect": _("建立连接"),
-        "tls": _("TLS 握手"),
+        "tls": _("TLS 建连"),
         "first_byte": _("等待首字节"),
         "download": _("内容传输"),
         "dom_parsing": _("DOM 解析"),
         "resource_load": _("资源加载"),
-        "page_stable": _("等待页面稳定"),
+        "page_stable": _("页面趋于稳定"),
     }
 
     PHASE_GROUP_RULES = (
-        (_("TTFB 分段"), ("redirect", "prepare", "dns", "connect", "tls", "first_byte")),
+        (_("TTFB 分解"), ("redirect", "prepare", "dns", "connect", "tls", "first_byte")),
         (_("页面加载"), ("download", "dom_parsing", "dom_processing", "resource_load", "page_stable")),
     )
 
@@ -187,11 +187,11 @@ class ViewLoadingTimingSection(WaterfallSection):
         aliases = {
             "prepare": _("浏览器准备"),
             "dns": _("DNS 查询"),
-            "connect": _("建立连接"),
+            "connect": _("网络连接建立"),
             "first_byte": _("等待首字节"),
             "dom_processing": _("内容传输与 DOM 处理"),
             "resource_load": _("剩余资源加载"),
-            "page_stable": _("等待页面稳定"),
+            "page_stable": _("页面趋于稳定"),
         }
 
         def ttfb(field: str) -> int | float | None:

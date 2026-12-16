@@ -31,28 +31,16 @@ ACTION_TARGET_TAG = FieldSpec(field_name="action.target.tag", field_alias=_("操
 ACTION_TARGET_SELECTOR = FieldSpec(field_name="action.target.selector", field_alias=_("操作元素选择器"))
 ACTION_TARGET_PATH = FieldSpec(field_name="action.target.path", field_alias=_("操作元素路径"))
 ACTION_TARGET_WIDTH = FieldSpec(
-    field_name="action.target.width",
-    field_alias=_("操作元素宽度"),
-    field_type=FieldTypeEnum.DOUBLE.value,
-    extra_config={"hover": hover.ACTION_TARGET_WIDTH},
+    field_name="action.target.width", field_alias=_("操作元素宽度"), field_type=FieldTypeEnum.DOUBLE.value
 )
 ACTION_TARGET_HEIGHT = FieldSpec(
-    field_name="action.target.height",
-    field_alias=_("操作元素高度"),
-    field_type=FieldTypeEnum.DOUBLE.value,
-    extra_config={"hover": hover.ACTION_TARGET_HEIGHT},
+    field_name="action.target.height", field_alias=_("操作元素高度"), field_type=FieldTypeEnum.DOUBLE.value
 )
 ACTION_POSITION_X = FieldSpec(
-    field_name="action.position.x",
-    field_alias=_("点击横坐标"),
-    field_type=FieldTypeEnum.DOUBLE.value,
-    extra_config={"hover": hover.ACTION_POSITION_X},
+    field_name="action.position.x", field_alias=_("点击横坐标"), field_type=FieldTypeEnum.DOUBLE.value
 )
 ACTION_POSITION_Y = FieldSpec(
-    field_name="action.position.y",
-    field_alias=_("点击纵坐标"),
-    field_type=FieldTypeEnum.DOUBLE.value,
-    extra_config={"hover": hover.ACTION_POSITION_Y},
+    field_name="action.position.y", field_alias=_("点击纵坐标"), field_type=FieldTypeEnum.DOUBLE.value
 )
 ACTION_FRUSTRATION_TYPE = FieldSpec(
     field_name="action.frustration.type",

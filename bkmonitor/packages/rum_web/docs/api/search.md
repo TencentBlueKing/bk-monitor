@@ -24,13 +24,14 @@
 
 ### 1.2 Hover
 
-核心字段、加载阶段、里程碑、Web Vitals 和评级使用统一的 Hover 结构：
+核心关键字段、加载阶段、里程碑、Web Vitals 和评级使用统一的 Hover 结构：
 
 ```json
 {
   "hover": {
     "title": "LCP（最大内容绘制）",
-    "description": "从开始加载到视口内最大内容元素绘制的时间。视频取封面与首帧中较早显示的一项。从前进后退缓存恢复时，取恢复绘制的估算时间。",
+    "description": "从开始打开页面到视口内最大内容元素（图片、视频封面或文本块）完成渲染的耗时。",
+    "user_experience": "页面主要内容呈现完毕的时刻，用户由此判断页面已基本可用。",
     "source": {
       "label": "web.dev · Largest Contentful Paint",
       "url": "https://web.dev/articles/lcp"
@@ -42,7 +43,7 @@
 | 参数名称 | 类型 | 必填 | 描述 |
 | --- | --- | --- | --- |
 | title | String | 是 | Hover 标题 |
-| description | String | 是 | 字段含义、单位、判断条件或统计口径 |
+| description | String | 是 | 专业解释，不包含计算方式、公式或原始字段表达式 |
 | user_experience | String | 否 | 用户可感知的页面表现 |
 | source | Object | 否 | 参考来源 |
 | source.label | String | source 存在时必填 | 来源名称 |
@@ -60,7 +61,7 @@
 | Vital 详情 | `sections.vital_rating.data.hover` |
 | Web Vital 评级 | 上述对象内 `display.rating_config[].hover` |
 
-仅当展示项包含 `hover` 时显示虚线和提示。坐标和尺寸的单位见提示，枚举筛选仍使用原始值。例如 `pointerdown` 的值和别名均为 `pointerdown`。
+消费端仅在字段存在时为对应展示项增加虚线标识，并在 Hover 时展示内容；字段缺失时不展示虚线。
 
 ### 1.3 调用约定
 
@@ -182,8 +183,8 @@ View 请求与响应节选：
 }
 ```
 
-`frustration_count` 表示异常点击数。命中 `rage_click`、`dead_click` 或 `error_click` 的每条操作记录计 1 次。同一操作命中多个类型只计 1 次，快速连点中的多条操作分别计数。无匹配记录时为 `0`。
-`js_error_count` 为 JS 异常数量：统计 `attributes.error.source` 为 `window.error` 或 `unhandledrejection` 的 Error 记录数，无匹配记录时为 `0`。
+`frustration_count` 表示异常点击数。包含 `rage_click`、`dead_click`、`error_click` 任一类型的 Action 计一次，同一 Action 命中多个类型也只计一次，无匹配记录时为 `0`。
+`js_error_count` 表示 JS 异常数。统计 `attributes.error.source` 为 `window.error` 或 `unhandledrejection` 的 Error 记录数，无匹配记录时为 `0`。
 
 ### 2.2 view_config - 页面视图配置
 
@@ -241,7 +242,7 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
 | is_list              | Boolean             | 是否支持在列表中展示                                                                                      |
 | supported_operations | Array[Operation]    | 支持的操作符列表                                                                                        |
 | option_values        | Array[OptionValue]  | 预设枚举值列表（可选，分析/候选值显示 {alias}（{value}），列表只显示 {alias}）                                             |
-| extra_config         | Object              | 可选扩展配置：`composite` 的结构见 CompositeConfig；`hover` 为核心字段说明（含枚举取值分行释义、缩写和特殊概念解释），结构见 [Hover](#12-hover) |
+| extra_config         | Object              | 可选扩展配置：`composite` 的结构见 CompositeConfig；`hover` 为核心关键字段说明（含枚举取值分行释义、缩写和特殊概念解释），结构见 [Hover](#12-hover) |
 | rating_config        | Array[RatingConfig] | 字段评级配置（可选，如 Web Vitals 指标的好坏评定阈值）；每个元素含 `rating`（评级标识）与 `value`（该评级的阈值上限，可选，最大/最差评级可不传 `value`） |
 
 - CompositeConfig
@@ -306,15 +307,15 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
 | 值              | 别名               |
 |----------------|------------------|
 | COMMON         | 公共字段             |
-| APP_VERSION    | 应用与版本        |
-| DEVICE_BROWSER | 终端与浏览器      |
-| NETWORK_GEO    | 网络与地域        |
+| APP_VERSION    | 应用 & 版本          |
+| DEVICE_BROWSER | 终端 & 浏览器         |
+| NETWORK_GEO    | 网络 & 地域          |
 | USER           | 用户               |
 | RESOURCE       | 资源加载             |
 | WEBSOCKET      | WebSocket          |
-| VIEW           | 页面              |
-| ACTION         | 用户操作          |
-| WEB_VITALS     | Web Vitals        |
+| VIEW           | 视图               |
+| ACTION         | 用户交互             |
+| WEB_VITALS     | 网页指标（Web Vitals） |
 
 响应节选（`fields`、`groups` 和各 Span 类型映射仅展示部分条目）：
 
@@ -416,7 +417,7 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
   "groups": [
     {
       "name": "DEVICE_BROWSER",
-      "alias": "终端与浏览器",
+      "alias": "终端 & 浏览器",
       "supported_span_types": ["view", "resource", "error", "vital", "long_task", "action", "websocket", "custom", "session"],
       "field_names": [
         "resource.device.type",
@@ -1440,7 +1441,8 @@ POST /rum/search/record_detail/
                 "duration": 2,
                 "hover": {
                   "title": "发起前等待",
-                  "description": "从请求开始或重定向结束，到开始查询 DNS 或获取资源的时间。",
+                  "description": "浏览器在发起网络请求前处理重定向、缓存、Service Worker 或连接复用等准备工作。",
+                  "user_experience": "浏览器正在确定资源来源和请求方式，尚未开始接收内容。",
                   "source": {
                     "label": "W3C · Resource Timing",
                     "url": "https://www.w3.org/TR/resource-timing/"
@@ -1450,11 +1452,11 @@ POST /rum/search/record_detail/
             ]
           },
           {
-            "alias": "请求与响应",
+            "alias": "Request / Response",
             "phases": [
               {"key": "dns", "alias": "DNS 查询", "start": 15, "duration": 5},
-              {"key": "connect", "alias": "建立连接", "start": 20, "duration": 8},
-              {"key": "tls", "alias": "TLS 握手", "start": 28, "duration": 7},
+              {"key": "connect", "alias": "连接建立", "start": 20, "duration": 8},
+              {"key": "tls", "alias": "TLS 建连", "start": 28, "duration": 7},
               {"key": "first_byte", "alias": "等待首字节", "start": 35, "duration": 45},
               {"key": "download", "alias": "内容传输", "start": 80, "duration": 20}
             ]
@@ -1661,7 +1663,8 @@ POST /rum/search/record_detail/
         "attributes.vital.value": 2840,
         "hover": {
           "title": "LCP（最大内容绘制）",
-          "description": "从开始加载到视口内最大内容元素绘制的时间。视频取封面与首帧中较早显示的一项。从前进后退缓存恢复时，取恢复绘制的估算时间。",
+          "description": "从开始打开页面到视口内最大内容元素（图片、视频封面或文本块）完成渲染的耗时。",
+          "user_experience": "页面主要内容呈现完毕的时刻，用户由此判断页面已基本可用。",
           "source": {
             "label": "web.dev · Largest Contentful Paint",
             "url": "https://web.dev/articles/lcp"
@@ -1674,7 +1677,7 @@ POST /rum/search/record_detail/
             "alias": "良好",
             "hover": {
               "title": "良好",
-              "description": "指标值不超过良好上限。"
+              "description": "指标处于推荐区间，通常代表用户体验良好。"
             }
           },
           {
@@ -1683,7 +1686,7 @@ POST /rum/search/record_detail/
             "alias": "需改进",
             "hover": {
               "title": "需改进",
-              "description": "指标值高于良好上限，且不超过需改进上限。"
+              "description": "指标处于中间区间，部分用户可能已经感受到性能问题。"
             }
           },
           {
@@ -1691,7 +1694,7 @@ POST /rum/search/record_detail/
             "alias": "差",
             "hover": {
               "title": "差",
-              "description": "指标值高于需改进上限。"
+              "description": "指标超出推荐区间，用户较可能感受到明显的性能问题。"
             }
           }
         ]
@@ -1752,7 +1755,8 @@ POST /rum/search/record_detail/
           "attributes.vital.value": 101.7,
           "hover": {
             "title": "TTFB（首字节时间）",
-            "description": "从导航开始到收到主文档响应首字节的时间，可能包括重定向、DNS 查询、建连和服务端处理。预渲染页面从激活时算起，从前进后退缓存恢复时记为 0。",
+            "description": "从开始请求页面到浏览器收到服务器响应首字节的耗时，包含重定向、DNS 解析、建立连接和服务端处理时间。",
+            "user_experience": "请求发出后等待服务器首次回应的时间，过慢时页面会一直停在空白等待状态。",
             "source": {
               "label": "web.dev · Time to First Byte",
               "url": "https://web.dev/articles/ttfb"
@@ -1810,7 +1814,7 @@ POST /rum/search/record_detail/
         "total_duration": 200,
         "groups": [
           {
-            "alias": "TTFB 分段",
+            "alias": "TTFB 分解",
             "phases": [
               {
                 "key": "prepare",
@@ -1818,8 +1822,9 @@ POST /rum/search/record_detail/
                 "start": 0,
                 "duration": 1.2,
                 "hover": {
-                  "title": "浏览器准备",
-                  "description": "从导航开始或页面激活，到 Service Worker 介入或开始获取主文档的时间，可能包含重定向。",
+                  "title": "浏览器准备与重定向",
+                  "description": "浏览器正式发出网络请求前的准备时间，包括地址重定向和 Service Worker 启动等工作。",
+                  "user_experience": "浏览器正在确定最终地址和请求方式，尚未连接目标服务器。",
                   "source": {
                     "label": "web.dev · Time to First Byte",
                     "url": "https://web.dev/articles/ttfb"
@@ -1827,7 +1832,7 @@ POST /rum/search/record_detail/
                 }
               },
               {"key": "dns", "alias": "DNS 查询", "start": 4.2, "duration": 3.8},
-              {"key": "connect", "alias": "建立连接", "start": 8, "duration": 10},
+              {"key": "connect", "alias": "网络连接建立", "start": 8, "duration": 10},
               {"key": "first_byte", "alias": "等待首字节", "start": 18, "duration": 83.7}
             ]
           },
@@ -1836,7 +1841,7 @@ POST /rum/search/record_detail/
             "phases": [
               {"key": "dom_processing", "alias": "内容传输与 DOM 处理", "start": 101.7, "duration": 38.3},
               {"key": "resource_load", "alias": "剩余资源加载", "start": 140, "duration": 35},
-              {"key": "page_stable", "alias": "等待页面稳定", "start": 175, "duration": 25}
+              {"key": "page_stable", "alias": "页面趋于稳定", "start": 175, "duration": 25}
             ]
           }
         ],
@@ -1847,7 +1852,8 @@ POST /rum/search/record_detail/
             "value": 101.7,
             "hover": {
               "title": "TTFB（首字节时间）",
-              "description": "从导航开始到收到主文档响应首字节的时间，可能包括重定向、DNS 查询、建连和服务端处理。预渲染页面从激活时算起，从前进后退缓存恢复时记为 0。",
+              "description": "从开始请求页面到浏览器收到服务器响应首字节的耗时，包含重定向、DNS 解析、建立连接和服务端处理时间。",
+              "user_experience": "请求发出后等待服务器首次回应的时间，过慢时页面会一直停在空白等待状态。",
               "source": {
                 "label": "web.dev · Time to First Byte",
                 "url": "https://web.dev/articles/ttfb"
@@ -1863,8 +1869,9 @@ POST /rum/search/record_detail/
             "field_name": "attributes.view.dom_complete",
             "value": 170,
             "hover": {
-              "title": "DOM 加载完成",
-              "description": "文档和初始子资源已加载完成，页面仍可能发起异步请求。",
+              "title": "DOM Complete",
+              "description": "浏览器认为文档和初始子资源已经加载完成，之后仍可能出现异步请求或页面变化。",
+              "user_experience": "页面主体已经出现，最后一批图片、样式或嵌入内容完成补齐。",
               "source": {
                 "label": "W3C · Navigation Timing Level 2",
                 "url": "https://www.w3.org/TR/navigation-timing-2/"
@@ -2136,11 +2143,11 @@ POST /rum/search/timeline/
             "total_duration": 200,
             "groups": [
               {
-                "alias": "TTFB 分段",
+                "alias": "TTFB 分解",
                 "phases": [
                   {"key": "prepare", "alias": "浏览器准备", "start": 0, "duration": 1.2},
                   {"key": "dns", "alias": "DNS 查询", "start": 4.2, "duration": 3.8},
-                  {"key": "connect", "alias": "建立连接", "start": 8, "duration": 10},
+                  {"key": "connect", "alias": "网络连接建立", "start": 8, "duration": 10},
                   {"key": "first_byte", "alias": "等待首字节", "start": 18, "duration": 83.7}
                 ]
               },
@@ -2149,7 +2156,7 @@ POST /rum/search/timeline/
                 "phases": [
                   {"key": "dom_processing", "alias": "内容传输与 DOM 处理", "start": 101.7, "duration": 38.3},
                   {"key": "resource_load", "alias": "剩余资源加载", "start": 140, "duration": 35},
-                  {"key": "page_stable", "alias": "等待页面稳定", "start": 175, "duration": 25}
+                  {"key": "page_stable", "alias": "页面趋于稳定", "start": 175, "duration": 25}
                 ]
               }
             ],

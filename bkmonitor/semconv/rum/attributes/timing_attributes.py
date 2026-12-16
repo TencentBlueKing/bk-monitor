@@ -13,30 +13,25 @@ from django.utils.translation import gettext_lazy as _
 from constants.otel_query import FieldTypeEnum
 from semconv.constants import FieldDisplayType, FieldUnit
 from semconv.rum import hover
-from semconv.rum.field import FieldSpec, HoverConfig
+from semconv.rum.field import FieldSpec
 
 
-def _time_point(name: str, alias: str, tooltip: HoverConfig | None = None) -> FieldSpec:
+def _time_point(name: str, alias: str) -> FieldSpec:
     return FieldSpec(
         field_name=f"timing.{name}",
         field_alias=alias,
         field_unit=FieldUnit.MS.value,
         field_type=FieldTypeEnum.DOUBLE.value,
         field_display_type=FieldDisplayType.DURATION.value,
-        extra_config={"hover": tooltip} if tooltip else {},
     )
 
 
 TIMING_START_TIME = _time_point("start_time", _("时序开始时间"))
 TIMING_REDIRECT_START = _time_point("redirect_start", _("重定向开始时间"))
 TIMING_REDIRECT_END = _time_point("redirect_end", _("重定向结束时间"))
-TIMING_FETCH_START = _time_point("fetch_start", _("资源获取开始"), tooltip=hover.TIMING_FETCH_START)
+TIMING_FETCH_START = _time_point("fetch_start", _("资源获取开始"))
 TIMING_WORKER_START = _time_point("worker_start", _("Service Worker 介入时间"))
-TIMING_WORKER_ROUTER_EVALUATION_START = _time_point(
-    "worker_router_evaluation_start",
-    _("Service Worker 路由评估开始"),
-    tooltip=hover.TIMING_WORKER_ROUTER_EVALUATION_START,
-)
+TIMING_WORKER_ROUTER_EVALUATION_START = _time_point("worker_router_evaluation_start", _("Service Worker 路由评估开始"))
 TIMING_WORKER_CACHE_LOOKUP_START = _time_point("worker_cache_lookup_start", _("Service Worker 缓存查询开始"))
 TIMING_DOMAIN_LOOKUP_START = _time_point("domain_lookup_start", _("DNS 查询开始时间"))
 TIMING_DOMAIN_LOOKUP_END = _time_point("domain_lookup_end", _("DNS 查询结束时间"))
@@ -49,7 +44,7 @@ TIMING_FINAL_RESPONSE_HEADERS_START = _time_point("final_response_headers_start"
 TIMING_RESPONSE_END = _time_point("response_end", _("响应结束时间"))
 TIMING_UNLOAD_EVENT_START = _time_point("unload_event_start", _("上一页卸载开始"))
 TIMING_UNLOAD_EVENT_END = _time_point("unload_event_end", _("上一页卸载结束"))
-TIMING_DOM_INTERACTIVE = _time_point("dom_interactive", _("HTML 解析完成"), tooltip=hover.TIMING_DOM_INTERACTIVE)
+TIMING_DOM_INTERACTIVE = _time_point("dom_interactive", _("HTML 解析完成"))
 TIMING_DOM_CONTENT_LOADED_EVENT_START = _time_point("dom_content_loaded_event_start", _("DOMContentLoaded 开始"))
 TIMING_DOM_CONTENT_LOADED_EVENT_END = _time_point("dom_content_loaded_event_end", _("DOMContentLoaded 结束"))
 TIMING_DOM_COMPLETE = _time_point("dom_complete", _("DOM 完成时间"))

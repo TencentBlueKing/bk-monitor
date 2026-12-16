@@ -72,7 +72,6 @@ LONG_TASK_FIRST_UI_EVENT_TIMESTAMP = FieldSpec(
     field_alias=_("首个交互事件时间"),
     field_unit=FieldUnit.MS.value,
     field_display_type=FieldDisplayType.DURATION.value,
-    extra_config={"hover": hover.LONG_TASK_FIRST_UI_EVENT_TIMESTAMP},
 )
 LONG_TASK_RENDER_START = FieldSpec(
     field_name="long_task.render_start",

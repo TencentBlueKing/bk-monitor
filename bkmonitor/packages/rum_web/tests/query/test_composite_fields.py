@@ -42,17 +42,15 @@ def view_config(mode: str, precomputed: bool = False) -> dict[str, Any]:
         return RumViewConfigResource().request({"bk_biz_id": 2, "app_name": "test", "mode": mode})
 
 
-def test_span_view_config_preserves_browser_events_and_click_units():
-    fields = {field["field_name"]: field for field in view_config("span")["fields"]}
-    interaction = fields["attributes.vital.inp.interaction_type"]
-    assert interaction["option_values"] == [
-        {"value": event, "alias": event} for event in ("keyup", "keydown", "pointerdown", "pointerup")
-    ]
-    assert "pointerdown" in str(interaction["extra_config"]["hover"]["description"])
-    for name in ("target.width", "target.height", "position.x", "position.y"):
-        field = fields[f"attributes.action.{name}"]
-        assert "CSS 像素" not in str(field["field_alias"])
-        assert "CSS 像素" in str(field["extra_config"]["hover"]["description"])
+def test_span_field_aliases():
+    aliases = {field["field_name"]: field["field_alias"] for field in view_config("span")["fields"]}
+    assert aliases["attributes.view.url_template"] == "页面"
+    assert aliases["attributes.user.id"] == "用户"
+    assert aliases["attributes.action.end_reason"] == "操作结束原因"
+    assert aliases["attributes.action.position.x"] == "点击横坐标"
+    assert aliases["attributes.action.position.y"] == "点击纵坐标"
+    assert aliases["attributes.action.target.width"] == "操作元素宽度"
+    assert aliases["attributes.action.target.height"] == "操作元素高度"
 
 
 @pytest.mark.parametrize(
@@ -108,8 +106,6 @@ def test_column_layouts_reference_available_fields_and_preserve_query_capabiliti
     assert "attributes.browser.viewport.width" not in device_fields
     assert "attributes.browser.viewport.height" not in device_fields
     assert "virtual.browser" in config["display_fields"]
-    for name in composites.keys() & {"virtual.browser", "attributes.view.url_template", "attributes.websocket.phase"}:
-        assert composites[name]["extra_config"]["hover"]["title"] == composites[name]["field_alias"]
     assert fields["virtual.browser"]["field_alias"] == "终端"
     assert "resource.user_agent.name" in fields
     assert "resource.user_agent.name" not in config["display_fields"]

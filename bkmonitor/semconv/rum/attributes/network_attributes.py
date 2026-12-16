@@ -23,9 +23,4 @@ NETWORK_EFFECTIVE_TYPE = FieldSpec(
     option_values=NetworkEffectiveType,
     extra_config={"hover": hover.NETWORK_EFFECTIVE_TYPE},
 )
-NETWORK_STATUS = FieldSpec(
-    field_name="network.status",
-    field_alias=_("网络状态"),
-    option_values=NetworkStatus,
-    extra_config={"hover": hover.NETWORK_STATUS},
-)
+NETWORK_STATUS = FieldSpec(field_name="network.status", field_alias=_("网络状态"), option_values=NetworkStatus)

@@ -69,7 +69,7 @@ class HoverSource(TypedDict):
 
 
 class HoverConfig(TypedDict):
-    """字段说明，可补充单位、取值含义和统计口径。"""
+    """字段说明，不包含计算方式、公式或原始字段表达式。"""
 
     title: str
     description: str
