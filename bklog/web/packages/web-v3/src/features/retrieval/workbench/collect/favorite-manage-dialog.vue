@@ -843,7 +843,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown));
   border-radius: 0;
   overflow: hidden;
 }
-:global(.favorite-management-dialog .t-dialog__body) {
+:global(:root .t-dialog.favorite-management-dialog > .t-dialog__body) {
   height: 100%;
   padding: 0;
   overflow: hidden;
@@ -927,7 +927,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown));
 
       .search-input {
         flex: 1;
-        flex-shrink: 0;
+        min-width: 0;
         margin-left: 8px;
       }
     }

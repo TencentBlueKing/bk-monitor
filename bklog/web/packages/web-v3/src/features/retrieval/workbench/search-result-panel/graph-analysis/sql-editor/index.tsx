@@ -327,14 +327,17 @@ export default defineComponent({
             <i class='bk-icon icon-stop-shape' />
           </TButton>
 
-          <BookmarkPop
+          <div
             class='bklog-sqleditor-bookmark'
             v-log-tooltip={{ content: ($t('button-收藏') as string).replace('button-', ''), theme: 'light' }}
-            addition={requestAddition.value ?? []}
-            extendParams={props.extendParams}
-            searchMode='sqlChart'
-            sql={retrieveParams.value.keyword}
-          />
+          >
+            <BookmarkPop
+              addition={requestAddition.value ?? []}
+              extendParams={props.extendParams}
+              searchMode='sqlChart'
+              sql={retrieveParams.value.keyword}
+            />
+          </div>
         </div>
       );
     };

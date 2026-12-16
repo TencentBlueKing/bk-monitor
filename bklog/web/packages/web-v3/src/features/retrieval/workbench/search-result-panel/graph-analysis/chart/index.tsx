@@ -395,14 +395,14 @@ export default defineComponent({
             class='bklog-chart-result-table'
           >
             <t-input
-              style='width: 500px;'
+              class='chart-result-search'
               clearable={true}
               placeholder={$t('搜索')}
               v-slots={{ suffix: () => <i class='bk-icon icon-search' /> }}
               value={searchValue.value}
               onChange={handleSearchClick}
             />
-            <div>
+            <div class='chart-result-actions'>
               {tableData.value.length > 0 ? (
                 <span
                   style='font-size: 12px; color: var(--bklog-brand-primary); cursor: pointer;'
@@ -429,7 +429,6 @@ export default defineComponent({
               ) : null} */}
 
               <TPagination
-                style='display: inline-flex'
                 class='top-pagination'
                 total={tableData.value.length}
                 current={pagination.value.current}

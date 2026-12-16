@@ -152,24 +152,10 @@
               :rules="basicRules.retention"
             >
               <div @click.stop="() => ({})">
-                <t-input-adornment v-if="isEdit || isEditRetention">
-                  <template #append>
-                    <span class="t-input-adornment__text">
-                      <div
-                        style="
-                          display: flex;
-                          align-items: center;
-                          justify-content: center;
-                          width: 40px;
-                          height: 100%;
-                          font-size: 12px;
-                          background-color: var(--bklog-surface-subtle);
-                        "
-                      >
-                        {{ $t('天') }}
-                      </div>
-                    </span>
-                  </template>
+                <t-input-adornment
+                  v-if="isEdit || isEditRetention"
+                  :append="$t('天')"
+                >
                   <t-input
                     v-model="formData.retention"
                     :style="{ flex: 1, minWidth: 0 }"

@@ -251,7 +251,7 @@ defineExpose({
       overlay-class-name="bklog-v3-popover-tag field-template-menu-theme light-theme field-template-menu-expand-theme"
       @visible-change="handleDropdownVisibleChange"
     >
-      <div ref="popoverTrigger" class="dropdown-trigger">
+      <div ref="popoverTrigger" class="dropdown-trigger" :class="{ 'is-active': dropdownVisible }">
         <span class="bklog-icon bklog-overview1"></span>
         <span class="trigger-label">{{ $t('字段模板') }}</span>
         <i class="bk-icon icon-angle-right-line"></i>

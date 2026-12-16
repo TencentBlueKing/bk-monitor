@@ -98,11 +98,12 @@ export default defineComponent({
             {t('保存')}
           </TButton>
           <TButton
+            class='bklog-icon-label-button'
             theme='primary'
-            
-            onClick={() => (showDebug.value = !showDebug.value)} variant={(true) ? 'outline' : 'base'}
+            variant='outline'
+            onClick={() => (showDebug.value = !showDebug.value)}
           >
-            <span style='margin-right: 4px'>{t('调试工具')}</span>
+            <span style='margin-right: var(--bklog-space-4)'>{t('调试工具')}</span>
             <log-icon
               type={showDebug.value ? 'angle-double-down' : 'angle-double-up'}
               common

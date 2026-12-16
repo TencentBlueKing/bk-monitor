@@ -1367,8 +1367,10 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
     white-space: normal;
   }
 
-  :global(.t-popconfirm .t-popup__content.index-participle-popconfirm .t-popconfirm__buttons) {
-    justify-content: flex-start;
+  :global(:root .t-popup.t-popconfirm:has(.t-popup__content.index-participle-popconfirm)) {
+    inline-size: max-content;
+    min-inline-size: min(380px, calc(100vw - 2 * var(--bklog-space-16)));
+    max-inline-size: min(450px, calc(100vw - 2 * var(--bklog-space-16)));
   }
 
   .participle-form.t-form {
@@ -1379,7 +1381,7 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
     }
 
     .t-input__wrap {
-      width: 200px;
+      width: min(200px, 100%);
     }
 
     :deep(.t-form__item) {

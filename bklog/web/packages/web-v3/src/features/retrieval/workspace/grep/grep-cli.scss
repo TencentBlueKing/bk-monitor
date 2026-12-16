@@ -81,15 +81,19 @@
 }
 
 .grep-cli-select {
+  min-width: 80px;
   margin-top: 8px;
   margin-right: 4px;
 
-  .bk-select-name {
+  .t-select-input--borderless .t-input {
     padding-left: 0;
-  }
 
-  &.is-focus {
-    box-shadow: none;
+    &:hover:not(.t-input--focused),
+    &.t-input--focused {
+      background-color: transparent;
+      border-color: transparent;
+      box-shadow: none;
+    }
   }
 }
 

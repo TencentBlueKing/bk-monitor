@@ -1,3 +1,8 @@
+// 允许菜单和备注浮层的箭头伸出外框。
+[data-tippy-root] .tippy-box:has(> .tippy-content > :is(.pattern-event-tippy, .remark-popover-main)) {
+  overflow: visible;
+}
+
 .log-content-table-main {
   overflow: visible;
 

@@ -99,7 +99,14 @@
     .operate-column {
       width: 80px;
       display: flex;
+      align-items: center;
       gap: 10px;
+
+      .t-button--variant-text {
+        min-width: 0;
+        padding: 0;
+        border: 0;
+      }
 
       .opt-icon {
         font-size: 14px;

@@ -17,6 +17,7 @@
     }
 
     .tree-list {
+      position: relative;
       height: calc(100% - 40px);
       margin-top: 8px;
       font-size: 12px;
@@ -86,6 +87,7 @@
       overflow: auto; 
     }
     .main-right-bot {
+      position: relative;
       height: calc(50% - 8px);
       margin-top: 20px;
       color: var(--td-text-color-primary);
@@ -93,19 +95,21 @@
       font-size: 14px;
       overflow: auto;
     }
+    .t-checkbox-group {
+      display: block;
+    }
     .selected-item {
       width: 100%;
       margin-top: 10px;
-      height: 32px;
+      min-height: 32px;
       display: flex;
       align-items: center;
       .t-checkbox__label {
         display: block;
-        width: 100%;
+        flex: 1;
+        min-width: 0;
       }
       .item-slot {
-        width: 100%;
-        height: 100%;
         background: #f5f7fa;
         border-radius: 2px;
         margin-left: 10px;
@@ -118,16 +122,18 @@
       }
       .key,
       .value {
-        display: inline-block;
-        height: 100%;
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
         font-size: 12px;
         line-height: 24px;
         padding: 4px 10px;
         color: var(--bk-text-body);
-        width: 48%;
       }
       .operator {
-        display: inline-block;
+        flex: none;
+        white-space: nowrap;
+        font-size: var(--bklog-font-action);
         background: var(--bklog-surface);
         border-radius: 2px;
         color: #ff9c01;

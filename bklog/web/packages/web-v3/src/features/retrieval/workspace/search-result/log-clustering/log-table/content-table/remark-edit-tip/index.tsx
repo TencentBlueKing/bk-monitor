@@ -256,15 +256,15 @@ export default defineComponent({
             }}
           >
             <TButton
-
+              class='bklog-icon-label-button'
               theme='primary'
               size='small'
-              onClick={() => handleEditRemark(null, 'add')} variant={(true) ? 'text' : ('base')}
+              variant='text'
+              onClick={() => handleEditRemark(null, 'add')}
             >
               <log-icon
                 common
                 type='plus'
-                style='font-size: 22px;margin-right: 6px;'
               />
               {t('新增备注')}
             </TButton>

@@ -1,5 +1,6 @@
 @use '../../../shared/styles/mixins/flex.scss' as *;
 @use '../../../shared/styles/mixins/scroller.scss' as *;
+@use '../../../shared/styles/theme/components/contracts' as bklogControls;
 .masking-rule-slider {
   flex-direction: column;
   min-height: 100%;
@@ -124,10 +125,12 @@
       @include flex-center;
     }
 
+    .t-input {
+      @include bklogControls.join-previous;
+    }
+
     .t-input__inner {
       display: block;
-      border-top-left-radius: 0;
-      border-bottom-left-radius: 0;
     }
   }
 

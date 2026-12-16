@@ -283,10 +283,14 @@ defineExpose({ shadowSort });
     min-width: 0;
 
     .field-type-icon {
+      display: inline-flex;
       flex: none;
+      align-items: center;
+      justify-content: center;
       width: var(--bklog-space-16);
       height: var(--bklog-space-16);
       margin-inline-end: var(--bklog-space-4);
+      font-size: var(--bklog-font-action);
     }
 
     .display-container {

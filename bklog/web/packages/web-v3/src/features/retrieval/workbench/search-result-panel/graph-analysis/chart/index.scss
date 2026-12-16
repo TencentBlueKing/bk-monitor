@@ -13,20 +13,28 @@
     top: 0;
     z-index: var(--bklog-z-base);
     display: flex;
+    align-items: center;
     justify-content: space-between;
+    gap: var(--bklog-space-16);
     width: 100%;
     padding: 8px 0;
     background-color: var(--td-bg-color-container);
 
-    .top-pagination {
-      display: flex;
-      justify-content: flex-end;
+    .chart-result-search {
+      width: 500px;
+      min-width: 0;
+    }
 
-      > div {
-        &:not(:last-child) {
-          margin-right: 16px;
-        }
-      }
+    .chart-result-actions {
+      display: flex;
+      flex-shrink: 0;
+      align-items: center;
+      gap: var(--bklog-space-16);
+      white-space: nowrap;
+    }
+
+    .top-pagination {
+      width: auto;
     }
   }
 

@@ -61,14 +61,13 @@
     align-items: center;
     justify-content: center;
 
-    button {
-      font-family: MicrosoftYaHei;
+    .bklog-icon-label-button {
+      column-gap: var(--bklog-space-4);
     }
-  }
-}
 
-.tippy-box[data-theme~="remark-edit-tip-popover"] {
-  .tippy-content {
-    padding: 0 !important;
+    .icon-plus {
+      font-size: 22px;
+      line-height: 1;
+    }
   }
 }
