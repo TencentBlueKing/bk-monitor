@@ -515,3 +515,23 @@ def test_mismatched_remark_business_never_returns_shared_content(context, action
     context.send.return_value.json.return_value = {"data": {**receipt(action), "bk_biz_id": 8}}
     with pytest.raises(ValidationError):
         dispatch_tool(f"{action}_log_clustering_remark", arguments(action))
+
+
+@pytest.mark.parametrize("code", [36102005, 36102001])
+@pytest.mark.parametrize("action", ACTIONS)
+def test_upstream_clustering_disabled_code_maps_to_validation_error(context, action, code):
+    context.send.return_value.json.return_value = {"result": False, "code": code, "message": "raw secret detail"}
+    with pytest.raises(ValidationError) as exc_info:
+        dispatch_tool(f"{action}_log_clustering_remark", arguments(action))
+    assert "未开启日志聚类" in str(exc_info.value)
+    assert "raw secret detail" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_upstream_read_timeout_maps_to_504_without_leaking_body(context, action):
+    import requests as req
+
+    context.send.side_effect = req.ReadTimeout("secret-remark-body-timeout")
+    with pytest.raises(req.Timeout) as exc_info:
+        dispatch_tool(f"{action}_log_clustering_remark", arguments(action))
+    assert "secret-remark-body-timeout" not in str(exc_info.value)

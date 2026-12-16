@@ -22,22 +22,19 @@ the project delivered to anyone in the future.
 import copy
 from functools import cached_property
 
-from django.conf import settings
 from django.db.transaction import atomic
 from django.utils.translation import gettext as _
 
 from apps.api import MonitorApi
-from apps.exceptions import ValidationError
+from apps.exceptions import ApiResultError, ValidationError
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject
 from apps.feature_toggle.plugins.constants import BKDATA_CLUSTERING_TOGGLE, NEW_CLASS_ALERT_NEW_SERIES
 from apps.log_clustering.constants import (
     AGG_DIMENSION_NORMAL,
     ALARM_INTERVAL_CLUSTERING,
     CLUSTERED_LOG_AGG_CONDITION,
-    DEFAULT_ACTION_NOTICE,
     DEFAULT_AGG_INTERVAL,
     DEFAULT_AGG_METHOD,
-    DEFAULT_ALERT_NOTICE,
     DEFAULT_ALGORITHMS,
     DEFAULT_DATA_SOURCE_LABEL,
     DEFAULT_DATA_SOURCE_LABEL_BKDATA,
@@ -681,7 +678,14 @@ class ClusteringMonitorHandler:
             target.save(update_fields=list(updates))
 
     def _cleanup_materialized_remark_on_failure(
-        self, remark_id, groups, initial_remark, initial_owners, strategy_lock=None, notice_group_id=0
+        self,
+        remark_id,
+        groups,
+        initial_remark,
+        initial_owners,
+        strategy_lock=None,
+        notice_group_id=0,
+        allow_delete=True,
     ):
         with ClusteringRemark.lock_group(self.clustering_config.bk_biz_id, groups):
             if strategy_lock is not None:
@@ -690,7 +694,8 @@ class ClusteringMonitorHandler:
             if not current:
                 return
             if (
-                current.remark == initial_remark
+                allow_delete
+                and current.remark == initial_remark
                 and list(current.owners or []) == initial_owners
                 and not current.strategy_id
                 and not current.strategy_enabled
@@ -701,31 +706,19 @@ class ClusteringMonitorHandler:
                 current.save(update_fields=["notice_group_id"])
 
     def _sync_notice_group_owners(self, user_group, notice_group_id, owners, remark_id, label_index_set_id):
-        receivers = [{"type": "user", "id": name} for name in owners]
-        if settings.USE_NEW_MONITOR_APIGATEWAY:
-            group_name = user_group.get("name")
-            if not group_name:
-                log_index_set = LogIndexSet.objects.filter(index_set_id=label_index_set_id).first()
-                index_set_name = log_index_set.index_set_name if log_index_set else self.index_set.index_set_name
-                group_name = _("{}#{}_日志聚类告警组").format(index_set_name, remark_id)
-            MonitorApi.save_notice_group(
-                params={
-                    "id": notice_group_id,
-                    "name": group_name,
-                    "bk_biz_id": user_group.get("bk_biz_id", self.bk_biz_id),
-                    "duty_arranges": [{"users": receivers}],
-                    "alert_notice": DEFAULT_ALERT_NOTICE,
-                    "action_notice": DEFAULT_ACTION_NOTICE,
-                }
-            )
-        else:
-            MonitorApi.save_notice_group(
-                params={
-                    "id": notice_group_id,
-                    "notice_receiver": receivers,
-                    "bk_biz_id": self.bk_biz_id,
-                }
-            )
+        fallback_name = ""
+        if not (isinstance(user_group, dict) and user_group.get("name")):
+            log_index_set = LogIndexSet.objects.filter(index_set_id=label_index_set_id).first()
+            index_set_name = log_index_set.index_set_name if log_index_set else self.index_set.index_set_name
+            fallback_name = _("{}#{}_日志聚类告警组").format(index_set_name, remark_id)
+        MonitorUtils.sync_notice_group_owners(
+            bk_biz_id=self.bk_biz_id,
+            notice_group_id=notice_group_id,
+            owners=owners,
+            user_group=user_group,
+            fallback_name=fallback_name,
+            monitor_api=MonitorApi,
+        )
 
     def save_pattern_strategy(self, table_id, params):
         # 用独立可续租的策略锁串行化同分组启停与负责人同步；DB 读写仍走短分组锁，不阻塞普通备注写入。
@@ -774,6 +767,8 @@ class ClusteringMonitorHandler:
                 owners = list(remark_obj.owners or [])
 
             created_notice_group_id = 0
+            strategy_save_attempted = False
+            saved_strategy_id = 0
             try:
                 if strategy_id:
                     conditions = [{"key": "strategy_id", "value": [strategy_id]}]
@@ -931,12 +926,29 @@ class ClusteringMonitorHandler:
                     "notice": notice,
                 }
 
+                if not strategy_id and notice_group_id and params["strategy_enabled"]:
+                    # 若上次首次启用超时后监控端已创建同名策略，重试前先按精确策略名回查，避免重复建策略。
+                    existing_result = MonitorApi.search_alarm_strategy_v3(
+                        {"bk_biz_id": self.bk_biz_id, "conditions": [{"key": "strategy_name", "value": [name]}]}
+                    )
+                    existing_list = (
+                        existing_result.get("strategy_config_list") if isinstance(existing_result, dict) else None
+                    )
+                    matched = next(
+                        (item for item in existing_list or [] if isinstance(item, dict) and item.get("name") == name),
+                        None,
+                    )
+                    if matched and matched.get("id"):
+                        strategy_id = matched["id"]
+
                 if strategy_id:
                     request_params["id"] = strategy_id
 
                 strategy_lock.ensure_owned()
+                strategy_save_attempted = True
                 strategy = MonitorApi.save_alarm_strategy_v3(params=request_params)
                 strategy_id = strategy["id"]
+                saved_strategy_id = strategy_id
                 self._update_remark_strategy_fields(
                     remark_obj,
                     groups,
@@ -945,8 +957,13 @@ class ClusteringMonitorHandler:
                     strategy_enabled=params["strategy_enabled"],
                     notice_group_id=notice_group_id,
                 )
-            except Exception:
+            except Exception as exc:
                 if created_by_strategy:
+                    # 仅在确认监控端未创建策略（未发保存请求或收到明确业务拒绝）时撤销本次新建副本；
+                    # 超时/结果未知或拿到策略 ID 后回写失败必须保留副本与通知组关联，避免失联和重复创建。
+                    allow_delete = (not strategy_save_attempted) or (
+                        not saved_strategy_id and isinstance(exc, ApiResultError)
+                    )
                     try:
                         self._cleanup_materialized_remark_on_failure(
                             remark_id,
@@ -955,6 +972,7 @@ class ClusteringMonitorHandler:
                             initial_owners,
                             strategy_lock=strategy_lock,
                             notice_group_id=created_notice_group_id,
+                            allow_delete=allow_delete,
                         )
                     except Exception:  # pylint: disable=broad-except
                         logger.warning(

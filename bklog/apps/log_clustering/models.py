@@ -346,7 +346,8 @@ class ClusteringRemark(SoftDeleteModel):
 
         key = f"clustering_strategy:{bk_biz_id}:{get_external_app_code()}:{cls.convert_groups_to_groups_hash(groups)}"
         if settings.USE_REDIS and hasattr(cache, "lock"):
-            lock = cache.lock(key, timeout=timeout, blocking_timeout=blocking_timeout)
+            # 后台续租线程与主线程共用同一个 Lock 实例，必须关闭 thread_local 才能读取持锁令牌。
+            lock = cache.lock(key, timeout=timeout, blocking_timeout=blocking_timeout, thread_local=False)
             if not lock.acquire(blocking=True):
                 raise TimeoutError(f"Failed to acquire clustering strategy lock: {key}")
             handle = _RenewableRedisLock(lock, timeout=timeout, renew_interval=renew_interval)

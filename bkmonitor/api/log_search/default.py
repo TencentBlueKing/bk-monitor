@@ -11,10 +11,12 @@ specific language governing permissions and limitations under the License.
 import abc
 import re
 
+import requests
 import six
 from django.conf import settings
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
+from urllib3.exceptions import ReadTimeoutError
 
 from bkmonitor.utils.cache import CacheType
 from constants.log_collection import (
@@ -578,8 +580,14 @@ class _PatternRemarkResource(IndexSetResource):
         try:
             return super().perform_request(data)
         except BKAPIError as exc:
-            if isinstance(exc.data, dict) and str(exc.data.get("code")) == "3600403":
-                raise PermissionDenied("当前空间不能写入该聚类备注。") from None
+            if isinstance(exc.data, dict):
+                code = str(exc.data.get("code") or "")
+                if code == "3600403":
+                    raise PermissionDenied("当前空间不能写入该聚类备注。") from None
+                if code in {"36102005", "36102001"}:
+                    raise serializers.ValidationError("目标索引集未开启日志聚类，无法写入聚类备注。") from None
+            if isinstance(exc.__cause__, requests.Timeout | ReadTimeoutError):
+                raise requests.Timeout("Clustering remark request timed out.") from None
             raise BKAPIError(
                 system_name=self.module_name, url=self.action, result="Clustering remark request failed."
             ) from None

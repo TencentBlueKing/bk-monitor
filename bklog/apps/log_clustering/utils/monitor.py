@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making BK-LOG 蓝鲸日志平台 available.
 Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
@@ -19,6 +18,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 We undertake not to change the open source license (MIT license) applicable to the current version of
 the project delivered to anyone in the future.
 """
+
 from django.conf import settings
 from django.utils.translation import gettext_lazy as _  # noqa
 
@@ -33,12 +33,129 @@ from apps.log_clustering.constants import (
 from apps.log_clustering.models import ClusteringConfig, NoticeGroup
 from apps.log_databus.constants import EMPTY_REQUEST_USER
 from apps.log_search.models import LogIndexSet
+from apps.utils.log import logger
 
 
-class MonitorUtils(object):
+class MonitorUtils:
+    @classmethod
+    def use_monitor_apigw(cls, monitor_api=MonitorApi) -> bool:
+        """与 MonitorApi.use_apigw 共用新旧网关判断，避免仅开 USE_APIGW 时参数协议错配。"""
+        use_apigw = getattr(monitor_api, "use_apigw", None)
+        if isinstance(use_apigw, bool):
+            return use_apigw
+        return bool(settings.USE_NEW_MONITOR_APIGATEWAY or settings.USE_APIGW)
+
+    @staticmethod
+    def _extract_notice_group_users(group_data: dict, use_apigw: bool):
+        if not isinstance(group_data, dict):
+            return None
+        if use_apigw:
+            if isinstance(group_data.get("users"), list):
+                return group_data["users"]
+            duty_arranges = group_data.get("duty_arranges")
+            if isinstance(duty_arranges, list) and duty_arranges:
+                users = []
+                for arrange in duty_arranges:
+                    if isinstance(arrange, dict) and isinstance(arrange.get("users"), list):
+                        users.extend(arrange["users"])
+                return users
+            return None
+        if isinstance(group_data.get("notice_receiver"), list):
+            return group_data["notice_receiver"]
+        return None
+
+    @classmethod
+    def _notice_group_matches_owners(cls, group_data: dict, owners: list[str], use_apigw: bool) -> bool:
+        users = cls._extract_notice_group_users(group_data, use_apigw)
+        if users is None:
+            return False
+        user_ids = []
+        for item in users:
+            if not isinstance(item, dict) or item.get("type") != "user" or not item.get("id"):
+                return False
+            user_ids.append(item["id"])
+        return set(user_ids) == set(owners)
+
+    @classmethod
+    def sync_notice_group_owners(
+        cls,
+        *,
+        bk_biz_id: int,
+        notice_group_id: int,
+        owners: list[str],
+        user_group: dict | None = None,
+        fallback_name: str = "",
+        monitor_api=MonitorApi,
+    ) -> bool:
+        """仅在接收人确有变化且未启用轮值排班时同步通知组，并保留原有通知通道等无关配置。"""
+        use_apigw = cls.use_monitor_apigw(monitor_api=monitor_api)
+        base_group = user_group if isinstance(user_group, dict) else {}
+        if use_apigw and (base_group.get("need_duty") or base_group.get("duty_rules")):
+            return False
+        if cls._notice_group_matches_owners(base_group, owners, use_apigw):
+            return False
+
+        receivers = [{"type": "user", "id": name} for name in owners]
+        if not use_apigw:
+            monitor_api.save_notice_group(
+                params={
+                    "id": notice_group_id,
+                    "notice_receiver": receivers,
+                    "bk_biz_id": bk_biz_id,
+                }
+            )
+            return True
+
+        group_biz_id = base_group.get("bk_biz_id", bk_biz_id)
+        detail = {}
+        fetch_detail = getattr(monitor_api, "search_user_group_detail", None)
+        if callable(fetch_detail):
+            try:
+                raw_detail = fetch_detail({"id": notice_group_id, "bk_biz_id": group_biz_id})
+                if isinstance(raw_detail, dict):
+                    detail = raw_detail
+            except Exception:  # pylint: disable=broad-except
+                logger.warning(
+                    "Failed to fetch notice group(%s) detail before syncing owners; falling back to list data.",
+                    notice_group_id,
+                    exc_info=True,
+                )
+
+        merged = {**base_group, **detail}
+        if merged.get("need_duty") or merged.get("duty_rules"):
+            return False
+        if detail and cls._notice_group_matches_owners(detail, owners, use_apigw=True):
+            return False
+
+        existing_arranges = merged.get("duty_arranges")
+        if isinstance(existing_arranges, list) and existing_arranges and isinstance(existing_arranges[0], dict):
+            first_arrange = {
+                k: v for k, v in existing_arranges[0].items() if k not in ("id", "user_group_id", "duty_rule_id")
+            }
+            first_arrange["users"] = receivers
+            duty_arranges = [first_arrange]
+        else:
+            duty_arranges = [{"users": receivers}]
+
+        save_params = {
+            "id": notice_group_id,
+            "name": merged.get("name") or fallback_name,
+            "bk_biz_id": merged.get("bk_biz_id", bk_biz_id),
+            "need_duty": False,
+            "duty_arranges": duty_arranges,
+            "alert_notice": merged.get("alert_notice") or DEFAULT_ALERT_NOTICE,
+            "action_notice": merged.get("action_notice") or DEFAULT_ACTION_NOTICE,
+        }
+        for field in ("desc", "channels", "timezone", "mention_list", "mention_type", "path", "duty_notice"):
+            if merged.get(field) is not None:
+                save_params[field] = merged[field]
+
+        monitor_api.save_notice_group(params=save_params)
+        return True
+
     @classmethod
     def save_notice_group(cls, bk_biz_id: int, name: str, notice_way: dict, notice_receiver: list, message: str = ""):
-        if settings.USE_NEW_MONITOR_APIGATEWAY:
+        if cls.use_monitor_apigw():
             params = {
                 "bk_biz_id": bk_biz_id,
                 "name": name,

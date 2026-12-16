@@ -9,6 +9,7 @@ from django.db import connections
 from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
 from rest_framework.exceptions import PermissionDenied
 
+from apps.exceptions import ApiRequestError, ApiResultError
 from apps.feature_toggle.handlers.toggle import Toggle
 from apps.log_clustering.constants import CLUSTERING_REMARK_GROUP_FALLBACK_BIZ_ID_BLACK_LIST
 from apps.log_clustering.exceptions import ClusteringOwnersNotExistException
@@ -804,18 +805,44 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
             strategy_enabled=False,
             notice_group_id=666,
         )
-        for use_new_gw in (True, False):
-            with self.subTest(use_new_gw=use_new_gw):
+        custom_alert_notice = [{"time_range": "00:00:00--23:59:59", "notify_config": [{"level": 1, "type": ["rtx"]}]}]
+        custom_action_notice = [{"time_range": "00:00:00--23:59:59", "notify_config": [{"phase": 1, "type": ["rtx"]}]}]
+        for use_new_gw, use_apigw, expect_new_protocol in (
+            (True, False, True),
+            (False, True, True),
+            (False, False, False),
+        ):
+            with self.subTest(use_new_gw=use_new_gw, use_apigw=use_apigw):
                 exact.strategy_id = 0
                 exact.strategy_enabled = False
                 exact.save(update_fields=["strategy_id", "strategy_enabled"])
                 with (
-                    self.settings(USE_NEW_MONITOR_APIGATEWAY=use_new_gw),
+                    self.settings(USE_NEW_MONITOR_APIGATEWAY=use_new_gw, USE_APIGW=use_apigw),
                     patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api,
                 ):
                     mock_api.search_user_groups.return_value = [
-                        {"id": 666, "name": f"test_set#{exact.id}_日志聚类告警组", "bk_biz_id": BK_BIZ_ID}
+                        {
+                            "id": 666,
+                            "name": f"test_set#{exact.id}_日志聚类告警组",
+                            "bk_biz_id": BK_BIZ_ID,
+                            "need_duty": False,
+                            "users": [{"type": "user", "id": "old_owner"}],
+                            "notice_receiver": [{"type": "user", "id": "old_owner"}],
+                        }
                     ]
+                    mock_api.search_user_group_detail.return_value = {
+                        "id": 666,
+                        "name": f"test_set#{exact.id}_日志聚类告警组",
+                        "bk_biz_id": BK_BIZ_ID,
+                        "need_duty": False,
+                        "desc": "custom desc",
+                        "channels": ["user", "wxwork-bot"],
+                        "mention_list": [{"type": "group", "id": "all"}],
+                        "duty_arranges": [{"users": [{"type": "user", "id": "old_owner"}], "order": 1}],
+                        "alert_notice": custom_alert_notice,
+                        "action_notice": custom_action_notice,
+                    }
+                    mock_api.search_alarm_strategy_v3.return_value = {"strategy_config_list": []}
                     mock_api.save_alarm_strategy_v3.return_value = {"id": 999}
 
                     result = self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
@@ -824,12 +851,67 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
                     mock_api.save_notice_group.assert_called_once()
                     notice_params = mock_api.save_notice_group.call_args.kwargs["params"]
                     self.assertEqual(notice_params["id"], 666)
-                    if use_new_gw:
+                    if expect_new_protocol:
                         self.assertEqual(
-                            notice_params["duty_arranges"], [{"users": [{"type": "user", "id": "new_owner"}]}]
+                            notice_params["duty_arranges"],
+                            [{"users": [{"type": "user", "id": "new_owner"}], "order": 1}],
                         )
+                        self.assertEqual(notice_params["alert_notice"], custom_alert_notice)
+                        self.assertEqual(notice_params["action_notice"], custom_action_notice)
+                        self.assertEqual(notice_params["desc"], "custom desc")
+                        self.assertEqual(notice_params["channels"], ["user", "wxwork-bot"])
                     else:
                         self.assertEqual(notice_params["notice_receiver"], [{"type": "user", "id": "new_owner"}])
+
+    def test_enable_skips_notice_group_save_when_owners_unchanged_or_duty_enabled(self):
+        exact = build_remark(
+            CURRENT_GROUPS,
+            remark=[INHERITED_REMARK],
+            owners=["admin"],
+            strategy_id=0,
+            strategy_enabled=False,
+            notice_group_id=666,
+        )
+        cases = [
+            (
+                "unchanged_owners",
+                {
+                    "id": 666,
+                    "name": f"test_set#{exact.id}_日志聚类告警组",
+                    "bk_biz_id": BK_BIZ_ID,
+                    "need_duty": False,
+                    "users": [{"type": "user", "id": "admin"}],
+                },
+            ),
+            (
+                "duty_rotation_enabled",
+                {
+                    "id": 666,
+                    "name": f"test_set#{exact.id}_日志聚类告警组",
+                    "bk_biz_id": BK_BIZ_ID,
+                    "need_duty": True,
+                    "duty_rules": [10],
+                    "users": [{"type": "user", "id": "other_owner"}],
+                },
+            ),
+        ]
+        for label, group_payload in cases:
+            with self.subTest(case=label):
+                exact.strategy_id = 0
+                exact.strategy_enabled = False
+                exact.save(update_fields=["strategy_id", "strategy_enabled"])
+                with (
+                    self.settings(USE_NEW_MONITOR_APIGATEWAY=True, USE_APIGW=True),
+                    patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api,
+                ):
+                    mock_api.search_user_groups.return_value = [group_payload]
+                    mock_api.search_alarm_strategy_v3.return_value = {"strategy_config_list": []}
+                    mock_api.save_alarm_strategy_v3.return_value = {"id": 999}
+
+                    result = self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
+
+                    self.assertEqual(result, {"strategy_id": 999})
+                    mock_api.save_notice_group.assert_not_called()
 
     def test_first_enable_failure_cleans_up_untouched_materialized_remark(self):
         parent = build_remark(
@@ -837,24 +919,34 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
             remark=[INHERITED_REMARK],
             owners=["admin"],
         )
-        with (
-            patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api,
-            patch("apps.log_clustering.handlers.clustering_monitor.MonitorUtils") as mock_utils,
-            patch("apps.log_clustering.handlers.clustering_monitor.LogIndexSet") as mock_index_set,
-        ):
-            mock_api.search_user_groups.return_value = []
-            mock_utils.save_notice_group.return_value = {"id": 666}
-            mock_api.save_alarm_strategy_v3.side_effect = RuntimeError("monitor down")
-            mock_index_set.objects.filter.return_value.first.return_value = SimpleNamespace(index_set_name="test_set")
+        for label, fail_stage in (("before_save", "search_user_groups"), ("api_result_error", "save_strategy")):
+            with self.subTest(stage=fail_stage):
+                with (
+                    patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api,
+                    patch("apps.log_clustering.handlers.clustering_monitor.MonitorUtils") as mock_utils,
+                    patch("apps.log_clustering.handlers.clustering_monitor.LogIndexSet") as mock_index_set,
+                ):
+                    if fail_stage == "search_user_groups":
+                        mock_api.search_user_groups.side_effect = RuntimeError("notice query failed")
+                    else:
+                        mock_api.search_user_groups.return_value = []
+                        mock_utils.save_notice_group.return_value = {"id": 666}
+                        mock_api.search_alarm_strategy_v3.return_value = {"strategy_config_list": []}
+                        mock_api.save_alarm_strategy_v3.side_effect = ApiResultError("invalid strategy")
+                    mock_index_set.objects.filter.return_value.first.return_value = SimpleNamespace(
+                        index_set_name="test_set"
+                    )
 
-            with self.assertRaisesRegex(RuntimeError, "monitor down"):
-                self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
+                    with self.assertRaises((RuntimeError, ApiResultError)):
+                        self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
 
-        self.assertFalse(
-            ClusteringRemark.objects.filter(
-                group_hash=ClusteringRemark.convert_groups_to_groups_hash(CURRENT_GROUPS)
-            ).exists()
-        )
+                self.assertFalse(
+                    ClusteringRemark.objects.filter(
+                        group_hash=ClusteringRemark.convert_groups_to_groups_hash(CURRENT_GROUPS)
+                    ).exists(),
+                    msg=label,
+                )
+
         # 父分组后续更新备注与负责人后，子分组仍正常继承。
         updated_remark = {**INHERITED_REMARK, "remark": "parent updated"}
         parent.remark = [updated_remark]
@@ -871,6 +963,78 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
         self.assertEqual(resolved.remark_source.remark, [updated_remark])
         self.assertEqual(resolved.owner_source.owners, ["new_parent_owner"])
 
+    def test_first_enable_unknown_outcome_keeps_copy_and_recovers_strategy_on_retry(self):
+        build_remark(
+            {"service_name": "service_a"},
+            remark=[INHERITED_REMARK],
+            owners=["admin"],
+        )
+        with (
+            patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api,
+            patch("apps.log_clustering.handlers.clustering_monitor.MonitorUtils") as mock_utils,
+            patch("apps.log_clustering.handlers.clustering_monitor.LogIndexSet") as mock_index_set,
+        ):
+            mock_api.search_user_groups.return_value = []
+            mock_utils.save_notice_group.return_value = {"id": 666}
+            mock_api.search_alarm_strategy_v3.return_value = {"strategy_config_list": []}
+            mock_api.save_alarm_strategy_v3.side_effect = ApiRequestError("read timeout")
+            mock_index_set.objects.filter.return_value.first.return_value = SimpleNamespace(index_set_name="test_set")
+
+            with self.assertRaises(ApiRequestError):
+                self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
+
+        # 远程超时结果未知时，必须保留本次物化副本并记录 notice_group_id，避免重试更换 remark_id 重复建策略。
+        exact = ClusteringRemark.objects.get(group_hash=ClusteringRemark.convert_groups_to_groups_hash(CURRENT_GROUPS))
+        self.assertEqual(exact.notice_group_id, 666)
+        self.assertEqual(exact.strategy_id, 0)
+
+        # 重试时按精确策略名回查监控端已创建的策略并复用其 id，而不是重复新建。
+        expected_name = f"test_set#{exact.id}_日志聚类数量告警"
+        with patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api:
+            mock_api.search_user_groups.return_value = [
+                {"id": 666, "name": "g", "bk_biz_id": BK_BIZ_ID, "users": [{"type": "user", "id": "admin"}]}
+            ]
+            mock_api.search_alarm_strategy_v3.return_value = {
+                "strategy_config_list": [{"id": 999, "name": expected_name}]
+            }
+            mock_api.save_alarm_strategy_v3.return_value = {"id": 999}
+
+            result = self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
+
+            self.assertEqual(result, {"strategy_id": 999})
+            self.assertEqual(mock_api.save_alarm_strategy_v3.call_args.kwargs["params"]["id"], 999)
+
+        exact.refresh_from_db()
+        self.assertEqual(exact.strategy_id, 999)
+        self.assertTrue(exact.strategy_enabled)
+
+    def test_first_enable_writeback_failure_after_remote_save_keeps_copy(self):
+        build_remark(
+            {"service_name": "service_a"},
+            remark=[INHERITED_REMARK],
+            owners=["admin"],
+        )
+        with (
+            patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api,
+            patch("apps.log_clustering.handlers.clustering_monitor.MonitorUtils") as mock_utils,
+            patch("apps.log_clustering.handlers.clustering_monitor.LogIndexSet") as mock_index_set,
+            patch.object(
+                self.handler, "_update_remark_strategy_fields", side_effect=RuntimeError("db writeback failed")
+            ),
+        ):
+            mock_api.search_user_groups.return_value = []
+            mock_utils.save_notice_group.return_value = {"id": 666}
+            mock_api.search_alarm_strategy_v3.return_value = {"strategy_config_list": []}
+            mock_api.save_alarm_strategy_v3.return_value = {"id": 999}
+            mock_index_set.objects.filter.return_value.first.return_value = SimpleNamespace(index_set_name="test_set")
+
+            with self.assertRaisesRegex(RuntimeError, "db writeback failed"):
+                self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
+
+        exact = ClusteringRemark.objects.get(group_hash=ClusteringRemark.convert_groups_to_groups_hash(CURRENT_GROUPS))
+        self.assertEqual(exact.notice_group_id, 666)
+        self.assertEqual(exact.strategy_id, 0)
+
     def test_first_enable_failure_preserves_remark_modified_concurrently(self):
         build_remark(
             {"service_name": "service_a"},
@@ -884,7 +1048,7 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
             )
             exact.remark = [*exact.remark, {"username": "other", "create_time": 2000, "remark": "concurrent"}]
             exact.save(update_fields=["remark"])
-            raise RuntimeError("monitor timeout")
+            raise ApiResultError("monitor rejected")
 
         with (
             patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api,
@@ -893,10 +1057,11 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
         ):
             mock_api.search_user_groups.return_value = []
             mock_utils.save_notice_group.return_value = {"id": 666}
+            mock_api.search_alarm_strategy_v3.return_value = {"strategy_config_list": []}
             mock_api.save_alarm_strategy_v3.side_effect = fail_after_concurrent_remark
             mock_index_set.objects.filter.return_value.first.return_value = SimpleNamespace(index_set_name="test_set")
 
-            with self.assertRaisesRegex(RuntimeError, "monitor timeout"):
+            with self.assertRaises(ApiResultError):
                 self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
 
         exact = ClusteringRemark.objects.get(group_hash=ClusteringRemark.convert_groups_to_groups_hash(CURRENT_GROUPS))
@@ -905,6 +1070,80 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
         self.assertEqual(exact.strategy_id, 0)
 
     def test_lock_strategy_renews_redis_lock_detects_loss_and_ignores_release_error(self):
+        import time
+
+        from redis.exceptions import LockNotOwnedError
+        from redis.lock import Lock as RedisLock
+
+        # 1) 继承真实的 redis.lock.Lock（保留其 thread_local 令牌校验），用内存到期时间验证跨线程续租与互斥。
+        store = {}
+
+        class InMemoryRedisLock(RedisLock):
+            def register_scripts(self):
+                return None
+
+            def do_acquire(self, token):
+                now = time.monotonic()
+                current = store.get(self.name)
+                if current is not None and current[1] > now:
+                    return False
+                store[self.name] = (token, now + (self.timeout or 60))
+                return True
+
+            def do_extend(self, additional_time, replace_ttl):
+                now = time.monotonic()
+                current = store.get(self.name)
+                if current is None or current[1] <= now or current[0] != self.local.token:
+                    raise LockNotOwnedError("Cannot extend a lock that's no longer owned")
+                new_expiry = (now if replace_ttl else current[1]) + additional_time
+                store[self.name] = (current[0], new_expiry)
+                return True
+
+            def do_release(self, expected_token):
+                current = store.get(self.name)
+                if current is None or current[0] != expected_token:
+                    raise LockNotOwnedError("Cannot release a lock that's no longer owned")
+                store.pop(self.name, None)
+
+            def owned(self):
+                current = store.get(self.name)
+                return bool(
+                    current is not None
+                    and current[1] > time.monotonic()
+                    and self.local.token is not None
+                    and current[0] == self.local.token
+                )
+
+        captured = {}
+
+        def make_real_lock(key, **kwargs):
+            captured["key"] = key
+            captured.update(kwargs)
+            return InMemoryRedisLock(None, key, **kwargs)
+
+        real_lock_cache = SimpleNamespace(lock=make_real_lock)
+        fake_conn = SimpleNamespace(vendor="mysql")
+        with (
+            self.settings(USE_REDIS=True),
+            patch("apps.log_clustering.models.connection", fake_conn),
+            patch("apps.log_clustering.models.cache", real_lock_cache),
+        ):
+            with ClusteringRemark.lock_strategy(
+                BK_BIZ_ID, CURRENT_GROUPS, timeout=0.25, blocking_timeout=1, renew_interval=0.05
+            ) as handle:
+                self.assertIs(captured.get("thread_local"), False)
+                # 等待超过初始租期 0.25s，确认后台线程真正续租了 redis.lock.Lock。
+                Event().wait(0.35)
+                handle.ensure_owned()
+                competing = InMemoryRedisLock(None, captured["key"], timeout=1)
+                self.assertFalse(competing.acquire(blocking=False))
+
+            # 退出后锁已正常释放，后续请求可以重新获取。
+            reacquire = InMemoryRedisLock(None, captured["key"], timeout=1)
+            self.assertTrue(reacquire.acquire(blocking=False))
+            reacquire.release()
+
+        # 2) 验证续租失败丢锁阻断提交，以及提交后释放过期锁不抛错。
         extended_event = Event()
         fake_lock = Mock()
         fake_lock.acquire.return_value = True
@@ -913,20 +1152,17 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
         fake_lock.release.side_effect = RuntimeError("expired on release")
 
         fake_cache = SimpleNamespace(lock=Mock(return_value=fake_lock))
-        fake_conn = SimpleNamespace(vendor="mysql")
         with (
             self.settings(USE_REDIS=True),
             patch("apps.log_clustering.models.connection", fake_conn),
             patch("apps.log_clustering.models.cache", fake_cache),
         ):
-            # 1) 正常持有时后台按周期续租；提交后释放过期锁不抛错。
             with ClusteringRemark.lock_strategy(
                 BK_BIZ_ID, CURRENT_GROUPS, timeout=2, blocking_timeout=1, renew_interval=0.02
             ) as handle:
                 self.assertTrue(extended_event.wait(timeout=1))
                 handle.ensure_owned()
 
-            # 2) 续租失败导致锁丢失时，提交前 ensure_owned() 立即阻断落库。
             lost_lock = Mock()
             lost_lock.acquire.return_value = True
             lost_lock.owned.return_value = False
@@ -1196,3 +1432,64 @@ class TestConcurrentRemarkWrites(TransactionTestCase):
         self.assertTrue(exact.strategy_enabled)
         self.assertEqual(exact.owners, ["new_owner"])
         self.assertEqual(remote_notice_users, [["old_owner"], ["new_owner"]])
+
+    def test_concurrent_clear_owners_rejected_after_strategy_enabled(self):
+        build_remark(
+            {"service_name": "service_a"},
+            remark=[INHERITED_REMARK],
+            owners=["old_owner"],
+        )
+        enable_in_remote = Event()
+        clear_errors = []
+
+        def fake_create_notice_group(**kwargs):
+            enable_in_remote.set()
+            Event().wait(0.08)
+            return {"id": 666}
+
+        def run_enable():
+            handler = self._build_monitor_handler()
+            return handler.save_pattern_strategy(
+                "2_bklog.rt",
+                {
+                    "signature": SIGNATURE,
+                    "origin_pattern": "",
+                    "groups": copy.deepcopy(CURRENT_GROUPS),
+                    "strategy_enabled": True,
+                },
+            )
+
+        def run_clear_owner():
+            enable_in_remote.wait(timeout=5)
+            handler = PatternHandler(INDEX_SET_ID, {})
+            try:
+                handler.set_clustering_owner(
+                    {
+                        "signature": SIGNATURE,
+                        "origin_pattern": "",
+                        "groups": copy.deepcopy(CURRENT_GROUPS),
+                        "owners": [],
+                    }
+                )
+            except ClusteringOwnersNotExistException as exc:
+                clear_errors.append(exc)
+
+        with (
+            patch("apps.log_clustering.handlers.pattern.FeatureToggleObject.toggle", return_value=None),
+            patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as monitor_api,
+            patch("apps.log_clustering.handlers.pattern.MonitorApi") as pattern_monitor_api,
+            patch("apps.log_clustering.handlers.clustering_monitor.MonitorUtils") as mock_utils,
+            patch("apps.log_clustering.handlers.clustering_monitor.LogIndexSet") as mock_index_set,
+        ):
+            monitor_api.search_user_groups.return_value = []
+            monitor_api.save_alarm_strategy_v3.return_value = {"id": 999}
+            mock_utils.save_notice_group.side_effect = fake_create_notice_group
+            mock_index_set.objects.filter.return_value.first.return_value = SimpleNamespace(index_set_name="test_set")
+
+            self._run_in_threads([run_enable, run_clear_owner])
+
+        self.assertEqual(len(clear_errors), 1)
+        exact = ClusteringRemark.objects.get(groups=CURRENT_GROUPS)
+        self.assertTrue(exact.strategy_enabled)
+        self.assertEqual(exact.owners, ["old_owner"])
+        pattern_monitor_api.save_notice_group.assert_not_called()

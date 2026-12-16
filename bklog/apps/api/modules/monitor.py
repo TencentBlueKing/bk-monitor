@@ -57,6 +57,15 @@ class _MonitorApi:
             before_request=add_esb_info_before_request,
             bk_tenant_id=biz_to_tenant_getter(key=lambda p: p["bk_biz_ids"][0]),
         )
+        self.search_user_group_detail = DataAPI(
+            method="POST",
+            url=self._build_url("user_group/detail/", "search_user_group_detail/"),
+            module=self.MODULE,
+            description="查询通知组详情",
+            default_return_value=None,
+            before_request=add_esb_info_before_request,
+            bk_tenant_id=biz_to_tenant_getter(),
+        )
         self.save_notice_group = DataAPI(
             method="POST",
             url=self._build_url("user_group/save/", "save_notice_group/"),
