@@ -102,7 +102,7 @@ def client_for(storage):
     )
 
 
-def check_allocation(client, name, shard):
+def explain_allocation(client, name, shard):
     explanation = client.cluster.allocation_explain(body={"index": name, "shard": int(shard), "primary": False})
     decisions = explanation.get("node_allocation_decisions") or []
     reasons = {d["decider"] for node in decisions for d in node.get("deciders", []) if d["decision"] != "YES"}
@@ -112,7 +112,15 @@ def check_allocation(client, name, shard):
         or explanation.get("shard") != int(shard)
         or explanation.get("primary") is not False
         or explanation.get("current_state") != "unassigned"
-        or explanation.get("can_allocate") != "no"
+    ):
+        raise Blocked(f"{name} 分片 {shard} 的未分配状态已变化，请重新预演")
+    return explanation.get("can_allocate"), reason, decisions, reasons
+
+
+def check_allocation(client, name, shard):
+    allocation, reason, decisions, reasons = explain_allocation(client, name, shard)
+    if (
+        allocation != "no"
         or reason not in {"INDEX_CREATED", "REPLICA_ADDED", "CLUSTER_RECOVERED"}
         or len(decisions) != 1
         or decisions[0].get("node_decision") != "no"
@@ -122,7 +130,23 @@ def check_allocation(client, name, shard):
         raise Blocked(f"{name} 分片 {shard} 未分配原因 {reason}，分配决策 {sorted(reasons)}，需人工检查")
 
 
-def check_index(client, row):
+def describe_unassigned(client, name):
+    """多节点只诊断，每个索引抽查一个未分配副本，避免将节点总数当成可分配节点数。"""
+    health = client.cluster.health(index=name, level="shards")
+    if health["timed_out"]:
+        return f"{name} 查询分片状态超时"
+    index = health["indices"][name]
+    for shard, detail in index["shards"].items():
+        if detail["primary_active"] and detail["unassigned_shards"]:
+            _, reason, _, reasons = explain_allocation(client, name, shard)
+            return (
+                f"{name} 分片 {shard} 未分配副本数 {detail['unassigned_shards']}，"
+                f"抽查原因 {reason}，分配决策 {sorted(reasons)}"
+            )
+    return f"{name} 未找到可诊断的未分配副本，请复查分片状态"
+
+
+def read_index_settings(client, row):
     name = row["index"]
     # 写入前按精确名称确认 UUID，拒绝别名、重建的同名索引以及自动扩缩副本。
     actual = client.indices.get_settings(index=name)
@@ -131,6 +155,12 @@ def check_index(client, row):
     config = actual[name]["settings"]["index"]
     if not row.get("uuid") or config["uuid"] != row["uuid"] or config.get("auto_expand_replicas", "false") != "false":
         raise Blocked(f"{name} UUID 不一致或启用了自动扩缩副本")
+    return config
+
+
+def check_index(client, row):
+    name = row["index"]
+    config = read_index_settings(client, row)
     health = client.cluster.health(index=name, level="shards")
     index = health["indices"][name]
     replicas = int(config["number_of_replicas"])
@@ -151,33 +181,55 @@ def check_index(client, row):
         check_allocation(client, name, shard)
 
 
-def inspect_indices(table_id):
-    rows = StorageHandler.get_result_table_indices(table_id)
-    if not rows:
-        raise Blocked("无法确认受管物理索引，请检查 Metadata 探测结果")
+def validate_indices(table_id, rows):
     prefix = re.escape(table_id.replace(".", "_"))
     for row in rows:
         name = row.get("index") or ""
         if not re.fullmatch(r"[a-z0-9_.-]+", name) or not re.fullmatch(rf"(?:v2_)?{prefix}_\d+_\d+", name):
             raise Blocked("物理索引名称与结果表不匹配")
-        if row["health"] not in {"yellow", "green"} or int(row["pri"]) <= 0:
-            raise Blocked(f"{name} 健康状态 {row['health']} 或主分片数异常")
-    return rows
+        if int(row["pri"]) <= 0:
+            raise Blocked(f"{name} 主分片数异常")
+
+
+def data_nodes(client, name):
+    health = client.cluster.health(index=name)
+    if health["timed_out"] or health["number_of_data_nodes"] < 1:
+        raise Blocked("无法确认 ES 数据节点数")
+    return health["number_of_data_nodes"]
+
+
+def verify_targets(table_id, targets):
+    rows = StorageHandler.get_result_table_indices(table_id)
+    current = {row["index"]: row for row in rows}
+    for target in targets:
+        name = target["index"]
+        row = current.get(name)
+        if not row or row["uuid"] != target["uuid"] or row["health"] != "green" or int(row["rep"]) != 0:
+            raise Blocked(f"{name} 目标索引已变化、未转绿或副本数不为零")
 
 
 def repair_index(client, row):
-    name = row["index"]
     check_index(client, row)
-    response = client.indices.put_settings(index=name, body={"index": {"number_of_replicas": 0}})
+    set_replicas_and_verify(client, row, 0)
+
+
+def set_replicas_and_verify(client, row, replicas):
+    """只操作已核实的物理索引，写后等待该索引转绿并核对分片。"""
+    name = row["index"]
+    current = read_index_settings(client, row)
+    if int(current["number_of_replicas"]) != int(row["rep"]):
+        raise Blocked(f"{name} 副本数已变化，取消写入")
+    response = client.indices.put_settings(index=name, body={"index": {"number_of_replicas": replicas}})
     if not response.get("acknowledged"):
         raise Blocked(f"{name} 设置未获确认")
-    health = client.cluster.health(index=name, wait_for_status="green", timeout="20s", request_timeout=25)
-    config = client.indices.get_settings(index=name)[name]["settings"]["index"]
+    health = client.cluster.health(
+        index=name, level="indices", wait_for_status="green", timeout="20s", request_timeout=25
+    )
+    config = read_index_settings(client, row)
     if (
         health["timed_out"]
-        or health["status"] != "green"
-        or config["uuid"] != row["uuid"]
-        or int(config["number_of_replicas"]) != 0
+        or health["indices"][name]["status"] != "green"
+        or int(config["number_of_replicas"]) != replicas
         or int(config["number_of_shards"]) != int(row["pri"])
     ):
         raise Blocked(f"{name} 写后未通过健康或分片检查")
@@ -209,7 +261,7 @@ def sync_config(collector, original):
 
 
 class Command(BaseCommand):
-    help = "检查 Transfer 采集项的 ES 副本。仅对明确确认的蓝鲸自带单数据节点集群降至零副本。"
+    help = "默认仅检查 yellow 索引。仅对明确确认的蓝鲸自带单数据节点集群降至零副本。"
 
     def add_arguments(self, parser):
         parser.add_argument("--bk_tenant_id", required=True)
@@ -218,6 +270,7 @@ class Command(BaseCommand):
         scope.add_argument("--all", action="store_true", help="检查该租户的所有 Transfer 采集项")
         parser.add_argument("--collector_config_ids", type=int, nargs="+", help="指定业务下的采集项 ID，以空格分隔")
         parser.add_argument("--builtin-only", action="store_true", help="仅处理清单可核实的内置采集项")
+        parser.add_argument("--config-only", action="store_true", help="仅校正受管索引已全部转绿的采集项配置，不改 ES")
         parser.add_argument("--builtin-es-cluster-id", type=int, help="经部署方确认的蓝鲸自带单数据节点 ES 集群 ID")
         parser.add_argument("--confirm", action="store_true", help="确认接受零副本风险并执行修复，默认只预演")
 
@@ -276,26 +329,40 @@ class Command(BaseCommand):
                 return "SKIP 非 Transfer ES 采集项"
             if not collector.is_active:
                 return "SKIP 停用采集项"
-            if not collector.table_id or not collector.bk_data_id or not collector.index_set_id:
-                raise Blocked("缺少结果表、DataID 或索引集")
+            if not collector.table_id:
+                return "SKIP 缺少结果表，无法查询受管索引"
             with temporary_request(get_request_for_collector(collector, tenant)):
                 return self.process(collector, builtin, options, clients, stack)
 
     def process(self, collector, builtin, options, clients, stack):
+        rows = StorageHandler.get_result_table_indices(collector.table_id)
+        if not rows:
+            return "SKIP 未获取到受管索引，请核对 Metadata 探测结果"
+        yellow = [row for row in rows if row["health"] == "yellow"]
+        if options["config_only"]:
+            if any(row["health"] != "green" for row in rows):
+                return "SKIP 仅校正配置时要求受管索引全部为 green"
+        elif not yellow:
+            if any(row["health"] != "green" for row in rows):
+                return "SKIP 无 yellow，存在 red 或状态未知的索引"
+            return "OK 无 yellow"
+        if not collector.bk_data_id or not collector.index_set_id:
+            raise Blocked("缺少 DataID 或索引集")
+        targets = yellow or rows
+        validate_indices(collector.table_id, targets)
         storage = read_storage(collector)
         cluster = storage["cluster_config"]
         cluster_id = cluster["cluster_id"]
         index_settings = storage["storage_config"]["index_settings"]
         remote = int(index_settings["number_of_replicas"])
-        rows = inspect_indices(collector.table_id)
-        yellow = [row for row in rows if row["health"] == "yellow"]
         self.stdout.write(
             f"collector_config_id={collector.pk} biz={collector.bk_biz_id} table={collector.table_id} "
             f"index_set={collector.index_set_id} builtin={bool(builtin)} cluster={cluster_id} "
             f"metadata={remote} local={collector.storage_replies} indices={len(rows)} yellow={len(yellow)}"
         )
-        for row in yellow:
-            self.stdout.write(f"  index={row['index']} health=yellow pri={row['pri']} rep={row['rep']}")
+        for row in targets:
+            if row["health"] == "yellow" or int(row["rep"]) != remote:
+                self.stdout.write(f"  index={row['index']} health={row['health']} pri={row['pri']} rep={row['rep']}")
         if cluster["is_default_cluster"] is not True or options["builtin_es_cluster_id"] not in (None, cluster_id):
             return "BLOCKED 非目标默认集群，仅诊断" if yellow else "SKIP 非目标默认集群"
         key = (cluster_id, cluster["domain_name"], cluster["port"], cluster["schema"])
@@ -304,13 +371,9 @@ class Command(BaseCommand):
             stack.callback(client.transport.close)
             clients[key] = client
         client = clients[key]
-        health = client.cluster.health()
-        nodes = health["number_of_data_nodes"]
+        name = targets[0]["index"]
+        nodes = data_nodes(client, name)
         self.stdout.write(f"  data_nodes={nodes}")
-        if health["timed_out"] or health["status"] == "red" or nodes < 1:
-            raise Blocked("ES 集群状态异常")
-        if nodes > 1:
-            return "BLOCKED 多数据节点集群，请人工检查分配" if yellow else "SKIP 多数据节点集群"
         if (
             remote < 0
             or "index.number_of_replicas" in index_settings
@@ -319,10 +382,21 @@ class Command(BaseCommand):
             or str(index_settings.get("auto_expand_replicas", False)).lower() != "false"
         ):
             raise Blocked("副本配置异常或启用了自动扩缩")
-        if any(row["health"] == "green" and int(row["rep"]) != 0 for row in rows):
-            raise Blocked("单节点与绿色索引的副本数不一致，请重新预演")
-        if not yellow and remote == 0 and collector.storage_replies == 0:
+        if not yellow and any(not 0 <= int(row["rep"]) < nodes for row in rows):
+            raise Blocked("数据节点数与绿色索引的副本数不一致，请重新预演")
+        if not yellow and remote == collector.storage_replies and all(int(row["rep"]) == remote for row in rows):
             return "OK"
+        if nodes > 1:
+            for source, replicas in (("采集项", collector.storage_replies), ("Metadata", remote)):
+                if replicas is not None and replicas >= nodes:
+                    self.stdout.write(f"  {source}副本数 {replicas} 超过 {nodes} 个数据节点的上限 {nodes - 1}")
+            if not yellow:
+                return "REVIEW 多数据节点集群，请核对副本配置差异"
+            for row in yellow:
+                if int(row["rep"]) >= nodes:
+                    self.stdout.write(f"  {row['index']} 副本数 {row['rep']} 超过 {nodes} 个数据节点的上限 {nodes - 1}")
+                self.stdout.write(f"  {describe_unassigned(client, row['index'])}")
+            return "BLOCKED 多数据节点集群，请人工检查分配"
         for row in yellow:
             check_index(client, row)
         self.stdout.write(
@@ -339,12 +413,9 @@ class Command(BaseCommand):
             raise Blocked("存储配置已变化，取消索引修改")
         for row in yellow:
             repair_index(client, row)
-        if any(row["health"] != "green" for row in inspect_indices(collector.table_id)):
-            raise Blocked("仍有非绿色索引，未同步配置")
-        fresh = client.cluster.health()
-        if fresh["timed_out"] or fresh["number_of_data_nodes"] != 1 or fresh["status"] == "red":
-            raise Blocked("集群状态已变化，取消配置同步")
+        verify_targets(collector.table_id, targets)
+        if data_nodes(client, name) != 1:
+            raise Blocked("数据节点数已变化，取消配置同步")
         sync_config(collector, storage)
-        if any(row["health"] != "green" or int(row["rep"]) != 0 for row in inspect_indices(collector.table_id)):
-            raise Blocked("同步后索引未全部转绿或副本数不一致")
+        verify_targets(collector.table_id, targets)
         return "REPAIRED"

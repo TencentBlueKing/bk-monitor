@@ -76,6 +76,7 @@ class RepairReplicaTests(SimpleTestCase):
         self.indices.side_effect = lambda table_id: [self.row.copy()]
         self.client = self.mock(repair, "client_for").return_value
         self.nodes = 1
+        self.cluster_status = None
         self.client.cluster.health.side_effect = self.health
         self.client.cluster.allocation_explain.return_value = {
             "index": self.name,
@@ -106,7 +107,7 @@ class RepairReplicaTests(SimpleTestCase):
         return {
             "timed_out": False,
             "number_of_data_nodes": self.nodes,
-            "status": self.row["health"],
+            "status": self.cluster_status or self.row["health"],
             "indices": {
                 self.name: {
                     "status": self.row["health"],
@@ -121,8 +122,8 @@ class RepairReplicaTests(SimpleTestCase):
         call_command("repair_log_es_replicas", "--bk_tenant_id", "sample", *args, stdout=self.out)
         return self.out.getvalue()
 
-    def apply(self):
-        return self.run_command("--all", "--builtin-only", "--builtin-es-cluster-id", "17", "--confirm")
+    def apply(self, *args):
+        return self.run_command("--all", "--builtin-only", "--builtin-es-cluster-id", "17", "--confirm", *args)
 
     def assert_no_writes(self):
         self.put.assert_not_called()
@@ -157,8 +158,12 @@ class RepairReplicaTests(SimpleTestCase):
         self.local.assert_called_once_with(storage_replies=0)
 
     def test_config_only(self):
+        self.assertIn("SKIP", self.apply("--config-only"))
+        self.assert_no_writes()
         self.set_green()
-        self.assertIn("REPAIRED", self.apply())
+        self.assertIn("OK 无 yellow", self.apply())
+        self.assert_no_writes()
+        self.assertIn("REPAIRED", self.apply("--config-only"))
         self.put.assert_not_called()
         self.save.assert_called_once()
 
@@ -204,6 +209,133 @@ class RepairReplicaTests(SimpleTestCase):
             self.apply()
         self.assert_no_writes()
 
+    def test_healthy_targets_in_red_cluster(self):
+        self.cluster_status = "red"
+        self.set_green()
+        for self.nodes, replicas in ((1, 0), (5, 0), (5, 1)):
+            with self.subTest(nodes=self.nodes, replicas=replicas):
+                self.out = StringIO()
+                self.row["rep"] = str(replicas)
+                self.storage["storage_config"]["index_settings"]["number_of_replicas"] = replicas
+                self.item.storage_replies = replicas
+                output = self.apply()
+                self.assertIn("OK=1", output)
+        self.client.cluster.health.assert_not_called()
+        self.read.assert_not_called()
+        self.assert_no_writes()
+
+    def test_unrelated_red_does_not_block_yellow_repair(self):
+        self.cluster_status = "red"
+        other = dict(self.row, index="v2_sample_logs_20300102_0", uuid="other", health="red")
+        self.indices.side_effect = lambda table_id: [other, self.row.copy()]
+        self.assertIn("WOULD_REPAIR", self.run_command("--all"))
+        self.assert_no_writes()
+        self.assertIn("REPAIRED", self.apply())
+        self.put.assert_called_once_with(index=self.name, body={"index": {"number_of_replicas": 0}})
+        self.save.assert_called_once()
+        self.local.assert_called_once_with(storage_replies=0)
+        for call in self.client.cluster.health.call_args_list:
+            self.assertEqual(call.kwargs["index"], self.name)
+
+    def test_target_turns_red_before_settings_write(self):
+        def change_health(**kwargs):
+            if self.client.cluster.allocation_explain.called:
+                self.row["health"] = "red"
+            return self.health(**kwargs)
+
+        self.client.cluster.health.side_effect = change_health
+        with self.assertRaises(CommandError):
+            self.apply()
+        self.assertIn("索引状态已变化", self.out.getvalue())
+        self.assert_no_writes()
+
+    def test_targets_missing_or_rebuilt_after_es_repair(self):
+        self.indices.side_effect = [[self.row.copy()], [dict(self.row, uuid="different", health="green", rep="0")]]
+        with self.assertRaises(CommandError):
+            self.apply()
+        self.put.assert_called_once()
+        self.save.assert_not_called()
+        self.local.assert_not_called()
+
+    def test_no_yellow_skips_without_reading_storage(self):
+        for health in ("red", "--", "green"):
+            self.row["health"] = health
+            self.out = StringIO()
+            self.assertIn("无 yellow", self.apply())
+        self.indices.side_effect = None
+        self.indices.return_value = []
+        self.assertIn("SKIP 未获取到受管索引", self.apply())
+        self.read.assert_not_called()
+        self.client.cluster.health.assert_not_called()
+        self.assert_no_writes()
+
+    def test_multi_node_mismatch_requires_review(self):
+        self.nodes = 5
+        self.set_green()
+        self.assertIn("REVIEW", self.apply("--config-only"))
+        self.assert_no_writes()
+
+    def test_excess_config_before_and_after_rotation(self):
+        self.nodes = 5
+        self.cluster_status = "red"
+        self.item.storage_replies = 5
+        self.storage["storage_config"]["index_settings"]["number_of_replicas"] = 5
+        self.set_green()
+        output = self.apply("--config-only")
+        self.assertIn("REVIEW", output)
+        self.assertIn("health=green pri=1 rep=0", output)
+        for source in ("采集项", "Metadata"):
+            self.assertIn(f"{source}副本数 5 超过 5 个数据节点的上限 4", output)
+        self.out = StringIO()
+        self.row.update(health="yellow", rep="5")
+        with self.assertRaises(CommandError):
+            self.apply()
+        self.assertIn("health=yellow pri=1 rep=5", self.out.getvalue())
+        self.assertIn("BLOCKED 多数据节点", self.out.getvalue())
+        self.assert_no_writes()
+
+    def test_single_node_multiple_replicas_repaired_once(self):
+        self.item.storage_replies = 5
+        self.storage["storage_config"]["index_settings"]["number_of_replicas"] = 5
+        self.row["rep"] = "5"
+        health = self.health()
+        health["indices"][self.name]["shards"]["0"]["unassigned_shards"] = 5
+        self.client.cluster.health.side_effect = lambda **kwargs: health if self.row["rep"] == "5" else self.health()
+        self.assertIn("REPAIRED", self.apply())
+        self.assertIn("OK=1", self.apply())
+        self.put.assert_called_once()
+        self.save.assert_called_once()
+        self.local.assert_called_once_with(storage_replies=0)
+
+    def test_excess_replicas_on_multi_node_cluster_are_diagnosed_only(self):
+        self.nodes = 3
+        self.cluster_status = "red"
+        self.row["rep"] = "3"
+        with self.assertRaises(CommandError):
+            self.apply()
+        self.assertIn("副本数 3 超过 3 个数据节点的上限 2", self.out.getvalue())
+        self.assertIn("BLOCKED 多数据节点", self.out.getvalue())
+        self.assert_no_writes()
+
+    def test_multi_node_allocation_filter_below_node_limit(self):
+        self.nodes = 3
+        explain = self.client.cluster.allocation_explain.return_value
+        explain["node_allocation_decisions"].append(
+            {"node_decision": "no", "deciders": [{"decision": "NO", "decider": "filter"}]}
+        )
+        with self.assertRaises(CommandError):
+            self.apply()
+        self.assertIn("未分配副本数 1", self.out.getvalue())
+        self.assertIn("['filter', 'same_shard']", self.out.getvalue())
+        self.assertNotIn("超过", self.out.getvalue())
+        self.assert_no_writes()
+
+    def test_unknown_node_count_cannot_repair(self):
+        self.nodes = 0
+        with self.assertRaises(CommandError):
+            self.apply()
+        self.assert_no_writes()
+
     def test_mixed_causes_and_departed_node(self):
         explain = self.client.cluster.allocation_explain.return_value
         deciders = explain["node_allocation_decisions"][0]["deciders"]
@@ -218,7 +350,7 @@ class RepairReplicaTests(SimpleTestCase):
 
     def test_refuse_unsafe_indices_before_any_write(self):
         self.indices.side_effect = None
-        for invalid in ({"index": "*"}, {"index": "other_20300101_0"}, {"health": "red"}, {"uuid": "replaced"}):
+        for invalid in ({"index": "*"}, {"index": "other_20300101_0"}, {"uuid": "replaced"}):
             self.indices.return_value = [self.row, dict(self.row, **invalid)]
             with self.assertRaises(CommandError):
                 self.apply()
@@ -228,6 +360,17 @@ class RepairReplicaTests(SimpleTestCase):
         self.binding.return_value = False
         with self.assertRaises(CommandError):
             self.apply()
+        self.assert_no_writes()
+
+    def test_missing_binding_only_blocks_selected_targets(self):
+        self.item.index_set_id = None
+        self.indices.side_effect = None
+        self.indices.return_value = []
+        self.assertIn("SKIP 未获取到受管索引", self.apply())
+        self.indices.return_value = [self.row]
+        with self.assertRaises(CommandError):
+            self.apply()
+        self.assertIn("BLOCKED 缺少 DataID 或索引集", self.out.getvalue())
         self.assert_no_writes()
 
     def test_no_metadata_write_if_es_not_green(self):
@@ -246,7 +389,7 @@ class RepairReplicaTests(SimpleTestCase):
         self.assertNotIn("private detail", self.out.getvalue())
         self.local.assert_not_called()
         self.save.side_effect = save
-        self.assertIn("REPAIRED", self.apply())
+        self.assertIn("REPAIRED", self.apply("--config-only"))
         self.put.assert_called_once()
 
     def test_readback_required(self):
