@@ -41,6 +41,11 @@ export const allRouteConfig: IRouteConfig[] = [
     route: 'trace-old',
   },
   {
+    id: 'alarm-governance',
+    name: 'route-告警治理',
+    route: 'alarm-governance',
+  },
+  {
     id: 'rotation',
     name: '轮值',
     route: 'rotation',

@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { computed, defineComponent, nextTick, onUnmounted, shallowRef, useTemplateRef, watch } from 'vue';
+import { computed, defineComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue';
 
 import { useEventListener, watchDebounced } from '@vueuse/core';
 import { promiseTimeout } from '@vueuse/core';
@@ -63,49 +63,36 @@ export default defineComponent({
       () => !!props.search && !renderOptions.value.some(item => item.id === props.search)
     );
     const search = computed(() => props.search);
+    let active = false;
+    let requestId = 0;
 
-    let cleanup = () => {};
-
-    init();
     watch(
-      () => props.show,
-      async val => {
-        if (props.isPopover) {
-          if (val) {
-            dataInit();
-            const list = await getValueData(false, true);
-            localOptions.value = localOptionsFilter(list);
-            cleanup = useEventListener(window, 'keydown', handleKeydownEvent);
-          } else {
-            cleanup();
-          }
-        }
-      }
+      () => !props.isPopover || props.show,
+      (visible, _, cleanup) => {
+        if (!visible) return;
+        active = true;
+        // 监听和请求均归属本次展开，切换字段或卸载后旧响应不能覆盖新候选。
+        const stop = useEventListener(window, 'keydown', handleKeydownEvent);
+        cleanup(() => {
+          active = false;
+          requestId++;
+          stop();
+        });
+        dataInit();
+        return getValueData(false, true);
+      },
+      { immediate: true }
     );
     watchDebounced(
       search,
-      async () => {
-        if (props.isPopover ? props.show : true) {
-          dataInit();
-          const list = await getValueData();
-          localOptions.value = localOptionsFilter(list);
-        }
+      () => {
+        if (!active) return;
+        dataInit();
+        return getValueData();
       },
       { debounce: 300 }
     );
 
-    onUnmounted(() => {
-      cleanup?.();
-    });
-
-    async function init() {
-      if (!props.isPopover) {
-        dataInit();
-        const list = await getValueData(false, true);
-        localOptions.value = localOptionsFilter(list);
-        cleanup = useEventListener(window, 'keydown', handleKeydownEvent);
-      }
-    }
     /**
      * @description 初始化数据状态
      * 重置选项列表、悬浮索引、分页数据和结束标记
@@ -128,7 +115,7 @@ export default defineComponent({
      * - 索引变化时会自动处理边界情况，确保不会超出有效范围
      */
     function handleKeydownEvent(event: KeyboardEvent) {
-      if (!props.needUpDownCheck) {
+      if (!props.needUpDownCheck || loading.value || event.isComposing) {
         return;
       }
       const min = hasCustomOption.value ? -1 : 0;
@@ -221,11 +208,8 @@ export default defineComponent({
       const scrollHeight = container.scrollHeight;
       if (scrollTop + clientHeight >= scrollHeight - 3) {
         if (!scrollLoading.value && !isEnd.value) {
-          scrollLoading.value = true;
           page.value += 1;
-          const data = await getValueData(true);
-          localOptions.value = localOptionsFilter(data);
-          scrollLoading.value = false;
+          await getValueData(true);
         }
       }
     }
@@ -240,7 +224,7 @@ export default defineComponent({
     /**
      * 获取值数据的异步函数
      * @param {boolean} isScroll - 是否为滚动加载，默认为 false
-     * @returns {Promise<Array>} 返回获取到的数据列表
+     * @param {boolean} isInit 首次展开时获取默认选项
      * @description
      * - 当启用选项时，通过 getValueFn 获取数据
      * - 支持分页加载和搜索功能
@@ -248,30 +232,35 @@ export default defineComponent({
      * - 判断是否到达数据末尾
      */
     async function getValueData(isScroll = false, isInit = false) {
-      let list = [];
-      if (isScroll) {
-        scrollLoading.value = true;
-      } else {
-        loading.value = true;
-      }
-      if (props.fieldInfo?.isEnableOptions) {
-        const limit = pageSize.value * page.value;
-        if (props.loadDelay) {
-          await promiseTimeout(props.loadDelay);
+      const id = ++requestId;
+      const keyword = props.search;
+      const current = () => requestId === id && keyword === props.search;
+      scrollLoading.value = isScroll;
+      loading.value = !isScroll;
+      try {
+        let list: IValue[] = [];
+        if (props.fieldInfo?.isEnableOptions) {
+          const limit = pageSize.value * page.value;
+          if (props.loadDelay) await promiseTimeout(props.loadDelay);
+          if (!current()) return;
+          const data = await props.getValueFn({
+            search: keyword,
+            limit,
+            field: props.fieldInfo.field,
+            isInit__: isInit,
+          });
+          if (!current()) return;
+          list = data.list;
+          isEnd.value = limit > data.count;
         }
-        const data = await props.getValueFn({
-          search: props.search,
-          limit,
-          field: props.fieldInfo.field,
-          isInit__: isInit,
-        });
-        list = data.list;
-        isEnd.value = limit > data.count;
+        localOptions.value = localOptionsFilter(list);
+        emit('getOptions', list);
+      } finally {
+        if (id === requestId) {
+          scrollLoading.value = false;
+          loading.value = false;
+        }
       }
-      scrollLoading.value = false;
-      loading.value = false;
-      emit('getOptions', list);
-      return list;
     }
     /**
      * 过滤本地选项列表

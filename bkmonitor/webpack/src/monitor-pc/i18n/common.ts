@@ -23,6 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+import alarmGovernance from '../lang/alarm-governance';
 import button from '../lang/button';
 import content from '../lang/content';
 import doc from '../lang/doc';
@@ -64,6 +65,7 @@ const MonitorLangData = {
   newHome,
   metricDetail,
   trace,
+  alarmGovernance,
 };
 
 // 比较两个翻译文件是否多出来的词条

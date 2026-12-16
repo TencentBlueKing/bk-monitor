@@ -1,5 +1,15 @@
 @use 'monitor-static/styles/skeleton';
 
+.icon-alarm-governance::before {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  vertical-align: -0.125em;
+  content: '';
+  background: currentColor;
+  mask: url('../images/alarm-governance.svg') center / contain no-repeat;
+}
+
 /* stylelint-disable selector-class-pattern */
 
 /* stylelint-disable declaration-no-important */

@@ -26,6 +26,7 @@
 import aiConfigRoutes from './ai-config';
 import aiSettingsRoutes from './ai-settings';
 import alarmDispath from './alarm-dispath';
+import alarmGovernance from './alarm-governance';
 import alarmGroupRoutes from './alarm-group';
 import alarmShieldRoutes from './alarm-shield';
 import ftaRoutes from './fta-meal';
@@ -41,6 +42,7 @@ export default [
   ...alarmShieldRoutes,
   ...metricsManagerRoutes,
   ...alarmDispath,
+  ...alarmGovernance,
   ...aiSettingsRoutes,
   ...aiConfigRoutes,
   ...rotationRoutes,
