@@ -73,9 +73,10 @@ class TestAIOpsSDKDetect(TestCase):
                     "visual_type": "score",
                 }
             )
-            anomaly_result = detect_engine.detect_records(self.datapoint99, 1)
+            anomaly_result = detect_engine.detect_records([self.datapoint99], 1)
             # 多租户：SDK 预测调用须透传策略实际租户，不能回落 system
             assert mock_predict.call_args.kwargs["bk_tenant_id"] == "tenant_demo"
+            assert mock_predict.call_args.kwargs["serving_config"]["service_name"] == "default"
             assert len(anomaly_result) == 1
             assert (
                 anomaly_result[0].anomaly_message
@@ -94,7 +95,7 @@ class TestAIOpsSDKDetect(TestCase):
                     "visual_type": "score",
                 }
             )
-            anomaly_result = detect_engine.detect_records(self.datapoint99, 1)
+            anomaly_result = detect_engine.detect_records([self.datapoint99], 1)
             assert not anomaly_result
 
     def test_anomaly_with_previous_point(self):
@@ -124,7 +125,7 @@ class TestAIOpsSDKDetect(TestCase):
                         "visual_type": "score",
                     }
                 )
-                anomaly_result = detect_engine.detect_records(self.datapoint99, 1)
+                anomaly_result = detect_engine.detect_records([self.datapoint99], 1)
                 assert len(anomaly_result) == 1
                 assert anomaly_result[0].anomaly_message == (
                     "avg(测试指标)智能模型检测到异常, 异常类型: 上升异常, 异常分值: 0.5, 前一时刻值90%, 当前值99%"
@@ -165,6 +166,17 @@ def predict_normal(data, **kwargs):
     return [dict(point, is_anomaly=0) for point in data]
 
 
+@pytest.mark.parametrize("plan,expected", [(1, "default"), (5, "strict")])
+def test_direct_prediction_uses_plan_even_with_stale_control(plan, expected):
+    engine = IntelligentDetect(
+        config={"args": {}, "plan_id": plan},
+        extra_config={"grey_to_bkfara": True, "service_name": "strict_mode", "bkfara_resource": "kpi-bkm"},
+    )
+    serving = engine.generate_sdk_predict_params()["serving_config"]
+    assert serving["service_name"] == expected
+    assert serving.get("bkfara_resource") == ("kpi-bkm" if plan == 5 else None)
+
+
 def test_prediction_log_backfill_and_retry(predict_batch):
     first, second = predict_batch([("a", 60), ("a", 120)], predict_normal)
     (retry,) = predict_batch([("a", 120)], predict_normal)
@@ -176,7 +188,7 @@ def test_prediction_log_backfill_and_retry(predict_batch):
     assert int(second["observed_at_ms"]) > int(second["input_timestamp_ms"])
     assert first["item_id"] == retry["item_id"]
     assert second["grey_to_bkfara"] == "False"
-    assert second["service_name"] == "strict_mode"
+    assert second["service_name"] == "default"
     assert all(r["matched_points"] == r["input_points"] == "1" for r in (first, second, retry))
 
 

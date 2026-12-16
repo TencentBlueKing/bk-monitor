@@ -25,8 +25,9 @@ def _flatten_detail(detail, path=""):
         return parts
     if isinstance(detail, list | tuple):
         parts = []
-        for item in detail:
-            parts.extend(_flatten_detail(item, path))
+        for index, item in enumerate(detail):
+            item_path = f"{path}[{index}]" if isinstance(item, dict | list | tuple) else path
+            parts.extend(_flatten_detail(item, item_path))
         return parts
     return [f"{prefix}{detail}"]
 

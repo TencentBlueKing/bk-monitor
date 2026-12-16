@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from django.conf import settings
@@ -183,6 +184,44 @@ def _qcloud_virtual_detail(plugin_id: str, *, bk_biz_id: int = 0) -> dict[str, A
         "update_user": "system",
         "update_time": None,
     }
+
+
+def _qcloud_mcp_description(base_description: str, plugin_id: str, label: str = "os") -> str:
+    """仅在 MCP 插件详情中补充精简的创建、凭据与验收指引，不污染 Web 页面说明。"""
+    plugin_id_json = json.dumps(plugin_id, ensure_ascii=False)
+    label_json = json.dumps(label or "os", ensure_ascii=False)
+    mcp_guide = f"""### MCP 创建与验证指引
+
+- 平台集群目标固定传 `target_object_type="CLUSTER"`、`target_node_type="CLUSTER"`、`target_nodes=[]`。
+- 可先使用 `bk-tencentcloud-configmap` Skill 按地域、产品、实例和指标生成 `ConfigMap` YAML，再调用 `create_metric_collector`：
+
+```json
+{{
+  "bk_biz_id": "<业务ID>",
+  "name": "qcloud-cvm",
+  "collect_type": "K8S",
+  "plugin_id": {plugin_id_json},
+  "target_object_type": "CLUSTER",
+  "target_node_type": "CLUSTER",
+  "target_nodes": [],
+  "label": {label_json},
+  "params": {{
+    "collector": {{"period": 60, "timeout": 60}},
+    "plugin": {{
+      "config_mode": "configmap",
+      "access_key": "<SecretId>",
+      "secret_key": "<SecretKey>",
+      "configmaps": [{{"uid": "<UUID>", "filename": "qcloud.yaml", "content": "<ConfigMap YAML>"}}]
+    }}
+  }},
+  "confirm": true
+}}
+```
+
+- 凭据传递：支持本地脚本/CLI 时优先从环境变量 `TENCENTCLOUD_SECRET_ID` / `TENCENTCLOUD_SECRET_KEY` 或本地 CSV 读取后填入 `params.plugin`；普通 MCP 客户端不支持自动注入时，经用户确认后再传实际密钥字符串（勿写入 YAML，也勿回显密钥）。`get_metric_collector` 返回的 `true` 仅表示已配置凭据，只能用于更新复用，新建时不可原样回填。
+- 创建后验收：1) 用响应中的 `id`（非 `deployment_id`）调用 `get_metric_collector_status` 确认部署状态；2) 用 `find_metrics` 获取对应云产品指标的 PromQL；3) 用 `execute_range_query` 限定 `bk_collect_config_id="<新配置id>"` 查询，确认连续两个采集周期有数据。
+- 删除配置前需先 `toggle_metric_collector(action="disable")`，并用 `list_metric_collectors(refresh_status=true)` 确认 `last_operation=STOP` 且 `operation_result=SUCCESS` 后再调用 `delete_metric_collector`（直接删除运行中配置会返回 `3311007`）。"""
+    return f"{base_description}\n\n{mcp_guide}" if base_description else mcp_guide
 
 
 def _validate_qcloud_configmap_params(params: dict[str, Any]) -> None:
@@ -443,6 +482,11 @@ class GetMetricCollectorPluginResource(MetricCollectorMCPMixin, MCPResource):
                 detail.pop("logo", None)
                 detail.pop("signature", None)
                 new_form_definition(detail)
+                detail["description_md"] = _qcloud_mcp_description(
+                    detail.get("description_md", ""),
+                    plugin_id,
+                    detail.get("label") or "os",
+                )
                 return detail
 
         plugin = _get_visible_plugin(

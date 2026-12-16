@@ -345,6 +345,8 @@ def test_direct_tool_preserves_partial_result(spans, executor, result):
     [
         ("alert_analysis_subject_mismatch", "alert_analysis_subject_mismatch"),
         ("unexpected_mock_result", "unexpected_mock_result"),
+        ("incident_permission_denied", "incident_permission_denied"),
+        ("incident_authorization_unavailable", "incident_authorization_unavailable"),
         ("private-upstream-error", "tool_execution_failed"),
     ],
 )
