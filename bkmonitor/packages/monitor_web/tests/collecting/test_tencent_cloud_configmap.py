@@ -504,6 +504,7 @@ def test_minimal_configmap_example_in_description_is_valid(settings):
 
     settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = {}
     description = configmap_description()
+    assert "替换为真实 CVM 实例 ID" in description and "改为该实例所在地域" in description
     match = re.search(r"```yaml\n(.*?)\n```", description, re.DOTALL)
     assert match is not None
     assert "all_metrics: true" not in match.group(1)

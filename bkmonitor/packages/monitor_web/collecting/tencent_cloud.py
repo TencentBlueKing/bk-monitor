@@ -362,7 +362,7 @@ def configmap_form():
 
 MINIMAL_CONFIGMAP_EXAMPLE = """### 最小可用 ConfigMap 示例
 
-`data` 下仅允许包含 `qcloud.yml`，`credential` 只保留 `region`，不要写入密钥。示例限定单指标与单实例便于试用，确认采集范围后再按需改用 `all_metrics`/`all_instances`。
+`data` 下仅允许包含 `qcloud.yml`，`credential` 只保留 `region`，不要写入密钥。使用示例前请将 `ins-example` 替换为真实 CVM 实例 ID，并将 `region` 改为该实例所在地域；确认采集范围后再按需改用 `all_metrics`/`all_instances`。
 
 ```yaml
 apiVersion: v1
