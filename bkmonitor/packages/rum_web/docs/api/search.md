@@ -238,7 +238,7 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
 | origin_field         | String              | 顶层字段名（如 `attributes.url.full` 对应 `attributes`，`virtual.viewport` 对应 `virtual`）                  |
 | is_real              | Boolean             | 是否为真实字段（`true` 表示数据中实际存在的字段，`false` 表示计算/虚拟字段）                                                  |
 | is_searchable        | Boolean             | 是否支持搜索                                                                                          |
-| is_agg               | Boolean             | 是否支持字段分析。时间展示字段和记录 ID（含会话 ID、View ID）不作为分析维度。 |
+| is_agg               | Boolean             | 是否支持字段分析。时间展示字段、记录 ID（含会话 ID、View ID）和 WebSocket 连接 ID 不作为分析维度。 |
 | is_list              | Boolean             | 是否支持在列表中展示                                                                                      |
 | supported_operations | Array[Operation]    | 支持的操作符列表                                                                                        |
 | option_values        | Array[OptionValue]  | 预设枚举值列表（可选，分析/候选值显示 {alias}（{value}），列表只显示 {alias}）                                             |
@@ -476,6 +476,8 @@ View 默认列（响应节选）：
 | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------- |
 | <img src="assets/composite-span-name.png" width="300" alt="Span 名称按记录类型展示标签和第二行内容" /> | <img src="assets/composite-page.png" width="300" alt="页面路径、视口、加载类型与完整 URL" /> | <img src="assets/composite-environment.png" width="160" alt="浏览器与操作系统、网络质量分两行展示" /> | <img src="assets/composite-error-location.png" width="240" alt="错误文件位置与来源分行展示" /> | 复合字段需按 `extra_config.composite` 配置动态渲染，<br />后续会定义更多复合字段。 |
 
+不展示空成员和空行，整列为空时显示 `--`。
+
 **1）终端（Span / View / Session）**
 
 `fields[]` 中的布局配置：
@@ -569,13 +571,7 @@ View 默认列（响应节选）：
 | Vital     | 无标签                                                                                                                                                                                                            | <pre>第一行：INP</pre>                                                                                                                                                                                                                       |
 | Long task | `attributes.long_task.entry_type` → 长动画帧                                                                                                                                                                       | <pre>第一行：long-animation-frame [长动画帧]</pre>                                                                                                                                                                                               |
 | Action    | `attributes.action.type` → `click`<br />`attributes.action.frustration.type` → 无响应点击<br />`attributes.action.target.selector` → `button.submit`                                                                | <pre>第一行：提交 [click] [无响应点击]<br />--------------------------<br />第二行：button.submit</pre>                                                                                                                                                 |
-| WebSocket | `attributes.url.full` | 第一行只展示 Span 名称，第二行以纯文本展示连接地址。 |
-
-**WebSocket 连接阶段**
-
-每行对应一次连接事件，`start_time` 表示事件发生时间。同一连接的多条事件可按[连接 ID 检索](#35-websocket)，连接 ID 不作为字段分析维度。
-
-连接阶段列的第一行使用 `attributes.websocket.phase` 的枚举别名。第二行在 `error` 时展示 `attributes.websocket.error.phase`，在 `close` 时展示 `attributes.websocket.close.code`。其他阶段或对应字段未上报时省略第二行。
+| WebSocket | `attributes.url.full` → `wss://example.com/stream`（纯文本） | <pre>第一行：websocket.close<br />--------------------------<br />第二行：wss://example.com/stream</pre> |
 
 **3）页面（Span / View）**
 
@@ -691,7 +687,35 @@ View 默认列（响应节选）：
 第二行：/data-retrieval [1440 x 900]
 ```
 
-空成员、空行不展示；整列无内容时显示 `--`。
+**6）连接阶段（WebSocket）**
+
+`fields[]` 中的布局配置：
+
+```json
+{
+  "field_name": "attributes.websocket.phase",
+  "extra_config": {
+    "composite": {
+      "primary": "attributes.websocket.phase",
+      "sections": [
+        {"items": [{"field_name": "attributes.websocket.phase"}]},
+        {
+          "items": [
+            {"field_name": "attributes.websocket.error.phase", "show_if": {"attributes.websocket.phase": ["error"]}},
+            {"field_name": "attributes.websocket.close.code", "show_if": {"attributes.websocket.phase": ["close"]}}
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
+| 取值字段 → 示例 | 列表展示 |
+| --- | --- |
+| `attributes.websocket.phase` → `open` | <pre>第一行：连接成功</pre> |
+| `attributes.websocket.phase` → `error`<br />`attributes.websocket.error.phase` → `connect` | <pre>第一行：发生错误<br />--------------------------<br />第二行：建立连接时</pre> |
+| `attributes.websocket.phase` → `close`<br />`attributes.websocket.close.code` → `1000` | <pre>第一行：连接关闭<br />--------------------------<br />第二行：1000</pre> |
 
 ### 2.3 get_fields_option_values - 批量查询字段可选枚举值
 
@@ -2363,8 +2387,6 @@ View 的 `origin_data.start_time` 取同组 View 快照中最小的有效 `start
 
 **连续同级事件的合并规则**
 
-同一父节点下，连续通过 Fetch 加载不同的 JS 和 CSS 文件时，折叠为一组。中间出现普通接口请求时，前后的静态资源分别分组。
-
 | 事件类型      | 事件条件 *[1]*                                                                                    | 组内须相同的字段                        |
 | ------------- | ------------------------------------------------------------------------------------------------- | --------------------------------------- |
 | Action        | `attributes.span_type = action`，且 `children` 缺省或为 `[]` *[2]*                                | 无，`span_name` 可不同                  |
@@ -2724,7 +2746,7 @@ POST /rum/search/statistics/
 
 POST /rum/search/list_records/
 
-点击「查看连接记录」跳转到当前应用的 Span 列表，按连接 ID 筛选同一 WebSocket 连接的各阶段记录 *[1]*（响应结构见 [2.1.2 Response](#212-response)）。
+点击「查看连接记录」跳转到当前应用的 Span 列表，按连接 ID 筛选同一 WebSocket 连接的各阶段记录 *[1]*。[返回列表](#212-response)中每条记录对应一次连接事件，`start_time` 为事件发生时间。
 
 **请求**
 
