@@ -31,6 +31,7 @@ import { formatUnitValue } from '../../utils';
 import {
   BADGE_COLOR,
   DURATION_BADGE_FIELDS,
+  OVERVIEW_ISOLATED_LINK_FIELDS,
   OVERVIEW_LINK_FIELDS,
   RATING_FALLBACK_META,
   RATING_META,
@@ -104,8 +105,10 @@ export function useDetailOverview(
     const data = unref(detail);
     if (!data) return null;
     const { overview } = data;
-    const items = (overview?.items || []).map(item => {
-      return {
+    /** 会话 / 页面 ID 已上移到抽屉标题栏作为跳转入口，公共信息区不再重复展示 */
+    const items = (overview?.items || []).reduce<IRumDetailHeaderVM['items']>((result, item) => {
+      if (OVERVIEW_ISOLATED_LINK_FIELDS.has(item.field_name)) return result;
+      result.push({
         key: item.field_name,
         label: item.field_alias || getField(item.field_name)?.alias || item.field_name,
         value: item.alias ?? formatField(item.field_name, item.value),
@@ -113,8 +116,9 @@ export function useDetailOverview(
         rawValue: item.value,
         /** 登记的可跳转字段，或属于当前视角检索字段的项 */
         isLink: OVERVIEW_LINK_FIELDS.has(item.field_name) || retrievalFieldSet.value.has(item.field_name),
-      };
-    });
+      });
+      return result;
+    }, []);
     return {
       title: overview?.title || '',
       logo: SPAN_TYPE_META_ICON[unref(spanType)]?.icon || '',

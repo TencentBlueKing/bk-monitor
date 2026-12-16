@@ -188,6 +188,7 @@ def test_recent_questions_survive_tool_turns_on_replay(monkeypatch):
     records.extend({"role": "tool", "content": "result"} for _ in range(40))
     records.append({"role": "assistant", "content": "告警 42 的服务 已返回样本。"})
     monkeypatch.setattr(prompt_suggestions, "_call_model", lambda *args: pytest.fail("unexpected model"))
-    assert prompt_suggestions.suggest_for_session(
+    # 已问过的方向全部去重，不推荐缺少依据的变更查询。
+    assert not prompt_suggestions.suggest_for_session(
         interface, session_code="session", username="alice", agent_code="agent"
-    ) == ["告警 42 发生前后有哪些变更？"]
+    )

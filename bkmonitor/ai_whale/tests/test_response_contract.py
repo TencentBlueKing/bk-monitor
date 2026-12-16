@@ -115,6 +115,41 @@ def test_bk_incident_get_alert_analysis_result_resource_contract():
     assert serializer.validated_data["mock"] is True
 
 
+@pytest.mark.parametrize(
+    ("options", "include"),
+    [
+        ({}, False),
+        ({"include_incident_context": "false"}, False),
+        ({"include_incident_context": True}, True),
+        ({"include_incident_context": True, "analysis_id": "sample-task"}, False),
+        ({"include_incident_context": True, "mock": True}, False),
+    ],
+)
+def test_alert_analysis_forwards_incident_context_only_for_default_lookup(monkeypatch, options, include):
+    from api.bk_incident.default import GetAlertAnalysisResultResource
+
+    resource = GetAlertAnalysisResultResource()
+    get = Mock()
+    get.return_value.json.return_value = {"code": 0, "data": {}}
+    monkeypatch.setattr(resource.session, "get", get)
+    monkeypatch.setattr(resource, "get_headers", lambda: {})
+    resource.request(bk_biz_id=7, alert_id="42", bk_username="reader", **options)
+
+    params = get.call_args.kwargs["params"]
+    assert (params["scope_type"], params["scope_value"], params["alert_id"], params["bk_username"]) == (
+        "bkcc",
+        "7",
+        "42",
+        "reader",
+    )
+    assert params.get("analysis_id") == options.get("analysis_id")
+    assert params["mock"] == options.get("mock", False)
+    if include:
+        assert params["include_incident_context"] is True
+    else:
+        assert "include_incident_context" not in params
+
+
 def test_prompt_suggestion_http_route(request_view):
     from ai_whale.resources.resources import CreatePromptSuggestionsResource
 

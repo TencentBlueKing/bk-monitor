@@ -222,6 +222,47 @@ def test_list_trace_ids_continues_on_empty_retry_page_until_done_is_true(handler
     assert stats.budget_exhausted is False
 
 
+def test_trace_scan_stops_after_ten_empty_retry_pages(handler: TopoHandler, mocker) -> None:
+    query_scroll = mocker.patch(QUERY_RAW_SCROLL_TARGET, side_effect=[make_scroll_response([]) for _ in range(10)])
+
+    assert list(handler.list_trace_ids(end_time=WINDOW_END_S)) == []
+    assert query_scroll.call_count == 10
+
+
+def test_trace_scan_caps_each_slice_at_ten_requests_and_flushes_tail(handler: TopoHandler, mocker) -> None:
+    handler.TRACE_ID_SCAN_SLICES = 5
+    calls: Counter[str] = Counter()
+
+    def query_scroll(**kwargs: Any) -> dict[str, Any]:
+        start = kwargs["start_time"]
+        calls[start] += 1
+        page = calls[start]
+        assert page <= 10
+        if page == 1:
+            return make_scroll_response([{"trace_id": "shared"}, {"trace_id": f"first-{start}"}])
+        if page == 2:
+            return make_scroll_response([{"trace_id": f"pending-{start}"}])
+        if page == 10:
+            return make_scroll_response([{"trace_id": f"last-{start}"}])
+        # 重复页和 done=False 的重试空页也消耗本片的请求次数。
+        return make_scroll_response([{"trace_id": "shared"}] if page % 2 else [])
+
+    mocker.patch(QUERY_RAW_SCROLL_TARGET, side_effect=query_scroll)
+    stats = TracePageStats()
+
+    batches = list(handler.list_trace_ids(stats, end_time=WINDOW_END_S))
+
+    assert list(calls.values()) == [10] * 5
+    assert stats.requests == 50
+    assert stats.budget_exhausted is False
+    assert stats.limit_reached is False
+    assert len(batches) == 10
+    for index, start in enumerate(calls):
+        first = [f"first-{start}"]
+        assert batches[2 * index] == (["shared", *first] if index == 0 else first)
+        assert batches[2 * index + 1] == [f"pending-{start}", f"last-{start}"]
+
+
 @pytest.mark.parametrize(
     "zero_route_status",
     [

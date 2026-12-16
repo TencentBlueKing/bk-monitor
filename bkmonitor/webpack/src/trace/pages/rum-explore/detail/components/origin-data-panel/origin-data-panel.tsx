@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { defineComponent, shallowRef } from 'vue';
+import { computed, defineComponent, onBeforeUnmount, shallowRef, useTemplateRef } from 'vue';
 import type { PropType } from 'vue';
 
 import { Input } from 'bkui-vue';
@@ -32,11 +32,20 @@ import { useI18n } from 'vue-i18n';
 import VueJsonPretty from 'vue-json-pretty';
 
 import FieldTypeIcon from '../../../../trace-explore/components/field-type-icon';
+import { useHoverInfo } from '../../composables/use-hover-info';
+import HoverInfo from '../hover-info/hover-info';
 
 import type { IRumOriginBlockVM, IRumOriginRowVM } from '../../typings';
 
 import './origin-data-panel.scss';
 import 'vue-json-pretty/lib/styles.css';
+
+/** Key 列默认宽度，与分隔线拖拽的上限 560px 配套（拖拽结果不持久化） */
+const DEFAULT_KEY_WIDTH = 316;
+/** Key 列拖拽下限，避免拖到 0 后 Key 完全不可见 */
+const MIN_KEY_WIDTH = 200;
+/** 设计稿约定的 Key 列最大宽度 */
+const MAX_KEY_WIDTH = 560;
 
 /** 原始值的运行时类型映射到检索侧的字段类型，直接复用 FieldTypeIcon 的图标与配色 */
 const VALUE_TYPE_TO_FIELD_TYPE: Record<IRumOriginRowVM['valueType'], string> = {
@@ -81,18 +90,70 @@ export default defineComponent({
   },
   setup(props, { emit }) {
     const { t } = useI18n();
+    const hoverInfoRef = useTemplateRef<HTMLDivElement>('hoverInfo');
+    /** 配置了通用解释的 Key 悬浮时展示 hover-info 卡片，无 hover 数据的 Key 不加事件 */
+    const { hoverBindings, hoverData } = useHoverInfo();
+
     /** 展开的折叠块，默认展开 Attributes 与 Events 块，其余收起 */
     const expandedKeys = shallowRef<Set<string>>(new Set(['attributes', 'events']));
     /** 收起的二级分组（Links 按 trace_id、Events 按事件名），默认全部展开 */
     const collapsedGroups = shallowRef<Set<string>>(new Set());
     /** 已切换为「格式化」展示的 JSON 行，未记录的行默认以原文展示 */
     const jsonRows = shallowRef<Set<string>>(new Set());
+    /** Key 列宽度：按折叠块独立记录，分隔线拖拽只影响所在折叠块，不持久化 */
+    const blockWidths = shallowRef<Record<string, number>>({});
+    /** 指针悬停在分隔线上的折叠块 key */
+    const hoveredBlockKey = shallowRef<string | null>(null);
+    /** 正在拖拽分隔线的折叠块 key，拖拽期间保持该块分隔线高亮 */
+    const dragBlockKey = shallowRef<string | null>(null);
+    /** 当前高亮的折叠块：hover 分隔线或拖拽该块时块内所有行分隔线同步变蓝 */
+    const activeDividerBlockKey = computed(() => dragBlockKey.value ?? hoveredBlockKey.value);
+    let dragStartX = 0;
+    let dragStartWidth = 0;
+
+    /** Key 列宽度：按所在折叠块取内存记录，未拖拽过时回退默认值 */
+    const blockWidthOf = (blockKey: string) => blockWidths.value[blockKey] ?? DEFAULT_KEY_WIDTH;
+
+    /** 拖拽分隔线调整所在折叠块 Key 列宽：限制在 [MIN_KEY_WIDTH, MAX_KEY_WIDTH] 区间内 */
+    function handleDividerDrag(event: MouseEvent) {
+      const blockKey = dragBlockKey.value;
+      if (!blockKey) return;
+      const width = dragStartWidth + event.clientX - dragStartX;
+      blockWidths.value = {
+        ...blockWidths.value,
+        [blockKey]: Math.min(MAX_KEY_WIDTH, Math.max(MIN_KEY_WIDTH, width)),
+      };
+    }
+
+    function stopDividerDrag() {
+      document.removeEventListener('mousemove', handleDividerDrag);
+      document.removeEventListener('mouseup', stopDividerDrag);
+      document.body.style.userSelect = '';
+      dragBlockKey.value = null;
+    }
+
+    /** 按下分隔线进入拖拽：拖拽期间禁用文本选中，松开或组件卸载时统一解绑 */
+    function startDividerDrag(event: MouseEvent, blockKey: string) {
+      event.preventDefault();
+      dragStartX = event.clientX;
+      dragStartWidth = blockWidthOf(blockKey);
+      dragBlockKey.value = blockKey;
+      document.body.style.userSelect = 'none';
+      document.addEventListener('mousemove', handleDividerDrag);
+      document.addEventListener('mouseup', stopDividerDrag);
+    }
+
+    onBeforeUnmount(stopDividerDrag);
 
     /** 展开/收起整个折叠块，整条块头均可点击（cursor: pointer 见 scss） */
     function toggleBlock(key: string) {
       const next = new Set(expandedKeys.value);
       next.has(key) ? next.delete(key) : next.add(key);
       expandedKeys.value = next;
+      if (!next.has(key)) {
+        if (hoveredBlockKey.value === key) hoveredBlockKey.value = null;
+        if (dragBlockKey.value === key) dragBlockKey.value = null;
+      }
     }
 
     /** 展开/收起块内的二级分组（Links / Events） */
@@ -114,29 +175,73 @@ export default defineComponent({
      * @param index 行在所属块/分组内的序号，用于斑马纹，并参与行内状态 id 的构成
      * @param idPrefix 行内状态（格式化开关）的命名空间：普通块用 block.key、分组内用 groupKey，
      *                 避免不同块中同名 key 的行互相串状态
+     * @param blockKey 行所属折叠块 key，用于分隔线 hover / 拖拽高亮归属当前块
      */
-    function renderRow(row: IRumOriginRowVM, index: number, idPrefix: string) {
+    function renderRow(row: IRumOriginRowVM, index: number, idPrefix: string, blockKey: string) {
       const rowId = `${idPrefix}_${row.key}_${index}`;
       const isJson = isJsonValue(row.value);
       const showJson = jsonRows.value.has(rowId);
+      /** Key 展示「中文别名 + (原始字段名)」，无别名时只展示字段名 */
+      const keyContent = row.alias ? (
+        <>
+          <span class='key-alias'>{row.alias}</span>
+          <span class='key-name'>{`(${row.key})`}</span>
+        </>
+      ) : (
+        row.key
+      );
       return (
         <div
           key={rowId}
           class={{ 'origin-row': true, 'is-odd': index % 2 === 0 }}
         >
-          <div class='row-key'>
-            {/* 行高 24px、类型图标 14px，下沉 5px 使图标与右侧值文本首行视觉居中 */}
-            <FieldTypeIcon
-              style='margin-top: 5px;'
-              type={VALUE_TYPE_TO_FIELD_TYPE[row.valueType]}
-            />
-            <span
-              class='key-text'
-              v-overflow-tips
-              title={row.key}
-            >
-              {row.key}
-            </span>
+          <div
+            class='row-key'
+            style={{ width: `${blockWidthOf(blockKey)}px` }}
+          >
+            {row.valueType === 'boolean' ? (
+              /* 布尔类型按设计稿改紫色配色：局部覆盖，不改动共享 FieldTypeIcon */
+              <i
+                class='icon-monitor icon-buer origin-boolean-icon'
+                v-bk-tooltips={{ content: t('布尔') }}
+              />
+            ) : (
+              /* 行高 24px、类型图标 14px，下沉 5px 使图标与右侧值文本首行视觉居中 */
+              <FieldTypeIcon
+                style='margin-top: 5px;'
+                type={VALUE_TYPE_TO_FIELD_TYPE[row.valueType]}
+              />
+            )}
+            {row.hover ? (
+              <span
+                class='key-text has-hover'
+                {...hoverBindings(hoverInfoRef.value, row.hover)}
+              >
+                {keyContent}
+              </span>
+            ) : (
+              <span
+                class='key-text'
+                v-overflow-tips
+                title={row.key}
+              >
+                {keyContent}
+              </span>
+            )}
+          </div>
+          {/* 分隔线：仅 hover 分隔线或拖拽当前折叠块时整列变蓝，可拖拽调整所在折叠块 Key 列宽 */}
+          <span
+            class='row-divider'
+            onMouseenter={() => {
+              hoveredBlockKey.value = blockKey;
+            }}
+            onMouseleave={() => {
+              if (hoveredBlockKey.value === blockKey) hoveredBlockKey.value = null;
+            }}
+            onMousedown={event => startDividerDrag(event, blockKey)}
+          />
+          {/* 值优先展示按字段元信息格式化后的 displayValue（枚举别名 / 单位换算 / 时间），检索条件回传与复制仍用 row.value 的原始值 */}
+          <div class='row-value'>
             <div class='row-operator'>
               {isJson ? (
                 <i
@@ -157,10 +262,9 @@ export default defineComponent({
                 onClick={() => emit('copy', row.value)}
               />
             </div>
-          </div>
-          {/* 值优先展示按字段元信息格式化后的 displayValue（枚举别名 / 单位换算 / 时间），检索条件回传与复制仍用 row.value 的原始值 */}
-          <div class='row-value'>
-            {isJson && showJson ? <VueJsonPretty data={JSON.parse(row.value)} /> : row.displayValue}
+            <div class='value-text'>
+              {isJson && showJson ? <VueJsonPretty data={JSON.parse(row.value)} /> : row.displayValue}
+            </div>
           </div>
         </div>
       );
@@ -172,7 +276,11 @@ export default defineComponent({
       return (
         <div
           key={block.key}
-          class={{ 'origin-block': true, 'is-expanded': expanded }}
+          class={{
+            'origin-block': true,
+            'is-expanded': expanded,
+            'is-divider-active': activeDividerBlockKey.value === block.key,
+          }}
         >
           <div
             class={['block-head', { 'has-block-search': block.searchable }]}
@@ -210,7 +318,7 @@ export default defineComponent({
           </div>
           {expanded ? (
             <div class='block-body'>
-              {block.rows?.map((row, index) => renderRow(row, index, block.key))}
+              {block.rows?.map((row, index) => renderRow(row, index, block.key, block.key))}
               {block.groups?.map(group => {
                 const groupKey = `${block.key}_${group.name}`;
                 const collapsed = collapsedGroups.value.has(groupKey);
@@ -226,7 +334,7 @@ export default defineComponent({
                       <i class={`group-arrow icon-monitor ${collapsed ? 'icon-arrow-right' : 'icon-arrow-down'}`} />
                       {group.name}
                     </div>
-                    {collapsed ? null : group.rows.map((row, index) => renderRow(row, index, groupKey))}
+                    {collapsed ? null : group.rows.map((row, index) => renderRow(row, index, groupKey, block.key))}
                   </div>
                 );
               })}
@@ -236,6 +344,16 @@ export default defineComponent({
       );
     }
 
-    return () => <div class='rum-origin-data-panel'>{props.blocks.map(renderBlock)}</div>;
+    return () => (
+      <div class='rum-origin-data-panel'>
+        {props.blocks.map(renderBlock)}
+
+        <div style='display: none'>
+          <div ref='hoverInfo'>
+            <HoverInfo data={hoverData.value} />
+          </div>
+        </div>
+      </div>
+    );
   },
 });
