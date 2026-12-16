@@ -73,6 +73,9 @@ def _business_content(config: dict) -> dict:
         "metric_type",
     ):
         result.pop(field, None)
+    # 快照保留原始标签，回读时已去掉首尾斜杠且没有顺序保证。按保存规则剔除冗余父标签。
+    if result.get("labels"):
+        result["labels"] = sorted(Strategy.normalize_labels(result["labels"]))
     for item in result.get("items", []):
         item.pop("id", None)
         for child in item.get("query_configs", []) + item.get("algorithms", []):

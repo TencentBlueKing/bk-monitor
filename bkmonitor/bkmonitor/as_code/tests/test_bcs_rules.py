@@ -18,7 +18,8 @@ from monitor_web.as_code.resources import (
     ImportConfigResource,
 )
 from monitor_web.as_code.views import AsCodeViewSet
-from monitor_web.strategies.resources.v2 import CloneStrategyV2Resource
+from monitor_web.strategies.resources.public import StrategyLabelResource
+from monitor_web.strategies.resources.v2 import CloneStrategyV2Resource, UpdatePartialStrategyV2Resource
 
 pytestmark = pytest.mark.django_db(databases="__all__")
 
@@ -32,12 +33,13 @@ def setup_rules(monkeypatch):
     UserGroup.objects.create(bk_biz_id=BIZ, name="team")
 
 
-def rules(threshold=1, enabled=True):
+def rules(threshold=1, enabled=True, labels=None):
     return {
         "rule/" + PATH: json.dumps(
             {
                 "name": "sample",
                 "enabled": enabled,
+                **({"labels": labels} if labels is not None else {}),
                 "query": {
                     "data_source": "prometheus",
                     "data_type": "time_series",
@@ -91,6 +93,52 @@ def test_unchanged_legacy_rule_is_bound_even_when_hash_matches(incremental):
     import_rules(rules(), incremental=incremental)
     assert managed().pk == original.pk
     assert not managed().is_enabled
+
+
+@pytest.mark.parametrize("update_template", [False, True], ids=["same_hash", "history"])
+@pytest.mark.parametrize("labels", [["bcs/cluster"], ["/bcs/cluster/"], ["bcs", "bcs/cluster"]])
+def test_adopt_legacy_rule_with_normalized_labels(labels, update_template, mocker):
+    if update_template:
+        task = AsCodeImportTask.objects.create(bk_biz_id=BIZ, params={"app": "bcs"})
+    import_rules(rules(labels=labels))
+    old = managed()
+    StrategyModel.objects.filter(pk=old.pk).update(bcs_rule_key=None)
+    if update_template:
+        task.result = str({"result": True, "data": {}, "errors": {}})
+        task.save()
+        # 旧策略从页面停用后摘要会被清空，接管必须依赖上次导入快照。
+        mocker.patch("monitor_web.strategies.resources.v2.get_global_user", return_value="operator")
+        UpdatePartialStrategyV2Resource().request(bk_biz_id=BIZ, ids=[old.pk], edit_data={"is_enabled": False})
+        old.refresh_from_db()
+        assert not old.hash and not old.is_enabled
+
+    threshold = 2 if update_template else 1
+    import_rules(rules(threshold, labels=labels))
+    platform = managed()
+    assert platform.pk == old.pk and platform.is_enabled == old.is_enabled
+    assert StrategyModel.objects.filter(bk_biz_id=BIZ).count() == 1
+    config = Strategy.from_models([platform])[0].to_dict()
+    assert config["labels"] == ["bcs/cluster"]
+    assert config["items"][0]["algorithms"][0]["config"][0][0]["threshold"] == threshold
+
+
+def test_label_comparison_ignores_order_but_preserves_duplicates():
+    raw = {"labels": ["z", "a/b", "/a/b/", "a"]}
+    assert bcs._business_content(raw) == bcs._business_content({"labels": ["a/b", "a/b", "z"]})
+    assert bcs._business_content(raw) != bcs._business_content({"labels": ["a/b", "z"]})
+
+
+def test_preserve_actual_label_edit_with_unchanged_hash():
+    configs = rules(labels=["bcs", "bcs/cluster"])
+    import_rules(configs)
+    old = managed()
+    StrategyModel.objects.filter(pk=old.pk).update(bcs_rule_key=None)
+    StrategyLabelResource().request(bk_biz_id=BIZ, strategy_id=old.pk, label_name="bcs/clusters")
+    import_rules(configs)
+    platform = managed()
+    assert platform.pk != old.pk
+    assert sorted(Strategy.from_models([old])[0].labels) == ["bcs/cluster", "bcs/clusters"]
+    assert Strategy.from_models([platform])[0].labels == ["bcs/cluster"]
 
 
 @pytest.mark.parametrize("enabled, change_signal", [(False, False), (True, False), (False, True)])
