@@ -45,7 +45,11 @@ const packageDir = resolve(__dirname, '../apm-vue3-for-vue2');
 export default defineConfig(({ mode }) => {
   const isDev = mode === 'development';
   const config = createVue3LibConfig({
-    entry: resolve(__dirname, '../src/trace/apm-vue3-for-vue2.ts'),
+    entry: {
+      index: resolve(__dirname, '../src/trace/apm-vue3-for-vue2.ts'),
+      'ai-whale': resolve(__dirname, '../src/trace/apm-vue3-for-vue2-ai-whale.ts'),
+      profiling: resolve(__dirname, '../src/trace/pages/profiling-explore/profiling-explore-apm-entry.ts'),
+    },
     outputDir: resolve(packageDir, 'dist'),
     metaDir: packageDir,
     readmeFile: resolve(__dirname, '../src/trace/apm-vue3-for-vue2.md'),

@@ -286,8 +286,6 @@ export default {
   参照时间: 'Reference time',
   告警系统事件: 'Alarm System Event',
   故障系统事件: 'Fault System Event',
-  '关闭 AI 小鲸会话': 'Close the AI ​​Assistant session',
-  '打开 AI 小鲸会话': 'Open the AI ​​Assistant session',
   '蓝鲸监控的告警包含哪几个级别？': 'What are the alert levels included in Blue Whale monitoring?',
   '如何在仪表盘中进行指标计算？': 'How to perform metric calculations in the dashboard?',
   '主机监控场景包含哪些指标？': 'What metrics are included in the host monitoring scenario?',

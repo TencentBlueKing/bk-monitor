@@ -1,3 +1,5 @@
+from django.conf import settings
+
 from bkm_space import api
 from bkm_space.define import SpaceTypeEnum
 
@@ -102,13 +104,22 @@ def is_bk_ci_space(space_uid: str) -> bool:
     return space_type == SpaceTypeEnum.BKCI.value
 
 
-def is_bkms_space(space_type_id: str, space_id: str) -> bool:
-    """BKMS 空间仅限 bkci 类型且项目 ID 以 bkms- 开头。"""
-    return space_type_id == SpaceTypeEnum.BKCI.value and space_id.startswith(BKMS_SPACE_ID_PREFIX)
+def get_bkms_space_id_prefix(bk_tenant_id: str | None) -> str:
+    """多租户下 bkci 项目 ID 带 `<租户ID>-` 前缀。"""
+    if getattr(settings, "ENABLE_MULTI_TENANT_MODE", False):
+        return f"{bk_tenant_id}-{BKMS_SPACE_ID_PREFIX}"
+    return BKMS_SPACE_ID_PREFIX
+
+
+def is_bkms_space(space_type_id: str, space_id: str, bk_tenant_id: str | None) -> bool:
+    """BKMS 空间仅限 bkci 类型且项目 ID 以 bkms- 开头（多租户下为 <租户ID>-bkms-）。"""
+    return space_type_id == SpaceTypeEnum.BKCI.value and space_id.startswith(get_bkms_space_id_prefix(bk_tenant_id))
 
 
 def is_disabled_bkms_space(space: dict) -> bool:
-    return space.get("status") == "disabled" and is_bkms_space(space["space_type_id"], space["space_id"])
+    return space.get("status") == "disabled" and is_bkms_space(
+        space["space_type_id"], space["space_id"], space.get("bk_tenant_id")
+    )
 
 
 def is_bk_saas_space(space_uid: str) -> bool:

@@ -331,7 +331,7 @@ class Strategy:
             }
         }
         """
-        is_aiops_algorithm = False
+        only_intelligent_detect = False
         # 含 NewSeries 算法的 level：每个新维度生命周期只在首次出现时产 1 个异常点，
         # trigger_count>1 永远凑不满 -> 永不告警，故对这些 level 强制 trigger_count=1。
         # 触发配置按 level 在全策略共享，故保存层按 strategy 维保证 NewSeries 独占该 level
@@ -339,13 +339,13 @@ class Strategy:
         new_series_levels = set()
         items = strategy.get("items", [])
         if items:
-            is_aiops_list = [
-                algorithm["type"] in AlgorithmModel.AIOPS_ALGORITHMS
+            single_metric_flags = [
+                algorithm["type"] == AlgorithmModel.AlgorithmChoices.IntelligentDetect
                 for item in items
                 for algorithm in item.get("algorithms") or []
             ]
-            # is_aiops_list不为空时，算法类型全部都是AIOPS算法时，设置is_aiops_algorithm为True
-            is_aiops_algorithm = all(is_aiops_list) and len(is_aiops_list) > 0
+            # single_metric_flags不为空时，算法类型全部都是单指标异常检测时，设置only_intelligent_detect为True
+            only_intelligent_detect = all(single_metric_flags) and len(single_metric_flags) > 0
 
             new_series_levels = {
                 str(algorithm["level"])
@@ -357,8 +357,8 @@ class Strategy:
         trigger_config = {}
         for detect in strategy.get("detects") or []:
             level = str(detect["level"])
-            # 如果只有AIOPS算法，则写死 check_window_size 为 5，trigger_count 为 1
-            if is_aiops_algorithm:
+            # 如果只有单指标异常检测算法，则写死 check_window_size 为 5，trigger_count 为 1
+            if only_intelligent_detect:
                 trigger_config[level] = {
                     "check_window_size": 5,
                     "trigger_count": 1,

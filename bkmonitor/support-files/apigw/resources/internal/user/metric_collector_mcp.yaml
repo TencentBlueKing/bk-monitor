@@ -2,7 +2,7 @@ paths:
   /mcp/list_metric_collector_plugins/:
     get:
       operationId: list_metric_collector_plugins
-      description: 'List metric collector plugins visible to a business (public plugins + business plugins) with pagination and filters. Use before get_metric_collector_plugin and create_metric_collector. 列出业务可见的指标采集插件列表（含公共插件与本业务插件），作为发现入口。'
+      description: 'List metric collector plugins visible to a business (public plugins + business plugins, plus pinned Tencent Cloud virtual K8S plugin when TENCENT_CLOUD_METRIC_PLUGIN_CONFIG is configured) with pagination and filters. Use before get_metric_collector_plugin and create_metric_collector. 列出业务可见的指标采集插件列表（含公共插件、本业务插件；环境启用 TENCENT_CLOUD_METRIC_PLUGIN_CONFIG 时置顶注入腾讯云虚拟 K8S 插件，插件 ID 以列表返回为准，bk_biz_id=0），作为发现入口。'
       tags:
       - metric_collector_mcp
       parameters:
@@ -90,7 +90,7 @@ paths:
   /mcp/get_metric_collector_plugin/:
     get:
       operationId: get_metric_collector_plugin
-      description: 'Get full plugin definition including config_json parameter schema, metric_json, label and remote collection support. Always call this before create_metric_collector to construct valid params. 获取指标采集插件详情及 config_json 参数模板，新建采集配置前必须先读取。'
+      description: 'Get full plugin definition including config_json parameter schema, metric_json, label and remote collection support. For Tencent Cloud plugins (base ID returned by list_metric_collector_plugins, or {base_id}_{bk_biz_id}) returns config_mode=configmap with config_json fields access_key/secret_key/configmaps, without logo/signature; if a same-name non-K8s plugin exists, its original definition is returned instead. Always call this before create_metric_collector to construct valid params. 获取指标采集插件详情及 config_json 参数模板，新建采集配置前必须先读取。腾讯云插件（ID 为列表返回的基础 ID 或 {基础ID}_{bk_biz_id}）返回 config_mode=configmap 及 access_key/secret_key/configmaps 三个字段，不返回 logo/signature；若存在同名非 K8S 普通插件，则按其原类型返回详情。'
       tags:
       - metric_collector_mcp
       parameters:
@@ -210,7 +210,7 @@ paths:
   /mcp/get_metric_collector/:
     get:
       operationId: get_metric_collector
-      description: 'Get full configuration of a metric collector including params, target_nodes, target_object_type, target_node_type, deployment_id and plugin info. Read this before update_metric_collector. 获取单个指标采集配置的完整参数、目标与部署版本信息。'
+      description: 'Get full configuration of a metric collector including params, target_nodes, target_object_type, target_node_type, deployment_id, plugin_id and plugin info. For Tencent Cloud ConfigMap collection, params.plugin.configmaps items contain uid/filename/content (the read-only preview is omitted) and params.collector only contains period/timeout. Read this before update_metric_collector. 获取单个指标采集配置的完整参数、目标与部署版本信息。腾讯云 ConfigMap 采集会返回顶层 plugin_id，configmaps 仅含 uid/filename/content（不返回 preview），collector 仅含 period/timeout。'
       tags:
       - metric_collector_mcp
       parameters:
@@ -364,7 +364,7 @@ paths:
   /mcp/create_metric_collector/:
     post:
       operationId: create_metric_collector
-      description: 'Create and immediately deploy a metric collection configuration using an existing plugin; requires confirm=true. Read plugin config_json with get_metric_collector_plugin first. Does not support Log or SNMP_Trap. 新建指标采集配置并立即下发（需 confirm=true），请先通过 get_metric_collector_plugin 获取插件参数模板。'
+      description: 'Create and immediately deploy a metric collection configuration using an existing plugin; requires confirm=true. Read plugin config_json and examples via get_metric_collector_plugin first. Does not support Log or SNMP_Trap. After creation, check status via get_metric_collector_status and verify metrics by bk_collect_config_id. 新建指标采集配置并立即下发（需 confirm=true），请先通过 get_metric_collector_plugin 获取参数模板与示例。创建后请调用 get_metric_collector_status 查状态，并按新配置的 bk_collect_config_id 验证指标出数。'
       tags:
       - metric_collector_mcp
       requestBody:
@@ -409,14 +409,14 @@ paths:
                 plugin_id:
                   type: string
                   maxLength: 64
-                  description: Plugin ID from list_metric_collector_plugins. 采集插件 ID。
+                  description: Plugin ID from list_metric_collector_plugins. For Tencent Cloud ConfigMap collection, pass the plugin_id returned by list_metric_collector_plugins unchanged (using the base ID is recommended for create; backend initializes business plugin automatically); business plugin ID is formed as {base_plugin_id}_{bk_biz_id} using the actual base ID. 采集插件 ID；腾讯云 ConfigMap 采集请原样使用 list_metric_collector_plugins 返回的 plugin_id（新建推荐使用基础 ID，底层自动初始化业务插件），业务插件 ID 由实际基础 ID 拼接为 {基础ID}_{bk_biz_id}。
                 target_object_type:
                   type: string
                   enum:
                   - HOST
                   - SERVICE
                   - CLUSTER
-                  description: Target object type. 采集对象类型。
+                  description: Target object type (must be CLUSTER for Tencent Cloud ConfigMap collection). 采集对象类型（腾讯云 ConfigMap 采集固定为 CLUSTER）。
                 target_node_type:
                   type: string
                   enum:
@@ -426,21 +426,30 @@ paths:
                   - SET_TEMPLATE
                   - CLUSTER
                   - DYNAMIC_GROUP
-                  description: Target selector node type. 采集目标类型。
+                  description: Target selector node type (must be CLUSTER for Tencent Cloud ConfigMap collection). 采集目标类型（腾讯云 ConfigMap 采集固定为 CLUSTER）。
                 target_nodes:
                   type: array
                   items:
                     type: object
                     additionalProperties: true
-                  description: Target nodes matching target_object_type and target_node_type (e.g. bk_host_id or bk_inst_id+bk_obj_id or bcs_cluster_id). 采集目标节点列表。
+                  description: Target nodes matching target_object_type and target_node_type (e.g. bk_host_id or bk_inst_id+bk_obj_id; bcs_cluster_id is only for BCS cluster collection). For Tencent Cloud ConfigMap collection, pass empty array [] (uses platform cluster; passing cluster IDs will be rejected). 采集目标节点列表（bcs_cluster_id 仅用于 BCS 集群采集；腾讯云固定使用平台集群，target_nodes 必须传空数组 []，传集群 ID 会被后端拒绝）。
                 params:
                   type: object
                   additionalProperties: true
-                  description: Collector and plugin parameters matching get_metric_collector_plugin config_json. 采集参数（含 collector 与 plugin 块）。
+                  description: >-
+                    Collector and plugin parameters matching get_metric_collector_plugin config_json.
+                    For Tencent Cloud ConfigMap: {collector: {period, timeout}, plugin: {config_mode: "configmap", access_key, secret_key, configmaps: [{uid, filename, content}]}}; full examples are in get_metric_collector_plugin description_md.
+                    config_mode="configmap" is required for base ID/first create. collector.period and collector.timeout are required positive integers in seconds (exporter budget < timeout <= period).
+                    uid must be UUID, filename ends with .yaml/.yml (<=1 MiB), and ConfigMap data may only contain qcloud.yml. Complete detail readback must fit MCP_MAX_RESPONSE_BYTES (5 MiB default).
+                    params.plugin.access_key and secret_key require actual credential strings (never pass env var names, and never pass true copied from get_metric_collector detail). Prefer local script/env/CSV injection when available; if the MCP client cannot inject secrets, confirm with the user before passing plaintext in params.plugin and avoid echoing secrets. Keep credential.region in YAML and remove or empty access_key, secret_key and token.
+                    采集参数（含 collector 与 plugin 块）。腾讯云 ConfigMap 结构为 {collector:{period,timeout}, plugin:{config_mode:"configmap", access_key, secret_key, configmaps:[{uid,filename,content}]}}，完整示例见 get_metric_collector_plugin 返回的 description_md。
+                    基座 ID 或首次创建必填 config_mode="configmap"。collector.period 和 collector.timeout 必填正整数秒（exporter 实际预算 < timeout ≤ period）。
+                    uid 须为 UUID，文件须为 .yaml/.yml（<=1 MiB），ConfigMap data 下仅允许 qcloud.yml。回读完整详情须满足 MCP_MAX_RESPONSE_BYTES（默认 5 MiB）。
+                    params.plugin.access_key 和 secret_key 须传实际密钥字符串（禁止传环境变量名，也不可把 get_metric_collector 返回的 true 原样回填到新建请求）。支持本地脚本时优先从环境变量或本地 CSV 注入；普通 MCP 客户端无法自动注入时，经用户确认后再传明文并避免回显。YAML 须保留 credential.region，移除或留空 access_key、secret_key 和 token（不支持 token）。
                 label:
                   type: string
                   maxLength: 64
-                  description: Secondary category label (usually from plugin detail). 二级分类标签。
+                  description: Secondary category label from get_metric_collector_plugin (e.g. os by default for Tencent Cloud). 二级分类标签，取值复用 get_metric_collector_plugin 返回的 label（腾讯云默认 os）。
                 remote_collecting_host:
                   type: object
                   nullable: true
@@ -451,7 +460,7 @@ paths:
                   items:
                     type: object
                     additionalProperties: true
-                  description: Optional Prometheus metric_relabel_configs rules. 可选指标 relabel 规则列表。
+                  description: Optional Prometheus metric_relabel_configs rules. Ignored in Tencent Cloud ConfigMap mode. 可选指标 relabel 规则列表；腾讯云 ConfigMap 模式不会应用该字段。
                 confirm:
                   type: boolean
                   enum:
@@ -479,7 +488,7 @@ paths:
   /mcp/update_metric_collector/:
     post:
       operationId: update_metric_collector
-      description: 'Update an existing metric collection configuration and deploy changes; requires confirm=true. Read current configuration via get_metric_collector first. Cannot change collect_type or plugin_id. 修改已有指标采集配置并下发变更（需 confirm=true），不可更改采集方式或插件 ID。'
+      description: 'Update an existing metric collection configuration and deploy changes; requires confirm=true. Read current configuration via get_metric_collector first. Cannot change collect_type or plugin_id. For Tencent Cloud ConfigMap, prefer reusing stored credentials as described in params. 修改已有指标采集配置并下发变更（需 confirm=true），不可更改采集方式或插件 ID。腾讯云 ConfigMap 优先按 params 的说明复用已存凭据。'
       tags:
       - metric_collector_mcp
       requestBody:
@@ -552,11 +561,19 @@ paths:
                   items:
                     type: object
                     additionalProperties: true
-                  description: Target nodes list. 采集目标节点列表。
+                  description: Target nodes list (must be [] for Tencent Cloud ConfigMap collection; bcs_cluster_id is only for BCS cluster collection). 采集目标节点列表（腾讯云 ConfigMap 采集必须传空数组 []）。
                 params:
                   type: object
                   additionalProperties: true
-                  description: Full collector and plugin params object. 完整采集参数对象。
+                  description: >-
+                    Full collector and plugin params object. For Tencent Cloud ConfigMap: collector.period and collector.timeout are required positive integers in seconds (exporter budget < timeout <= period); ConfigMap data may only contain qcloud.yml.
+                    Prefer reusing encrypted stored credentials by omitting params.plugin.access_key and secret_key or setting them to true (detail returns booleans indicating stored credentials).
+                    To replace credentials, pass actual credential strings (never env var names); prefer local script/env/CSV injection when available, or confirm with the user before passing plaintext in params.plugin and avoid echoing secrets.
+                    Keep credential.region in YAML and remove or empty access_key, secret_key and token. Complete detail readback must fit MCP_MAX_RESPONSE_BYTES (5 MiB default).
+                    完整采集参数对象。腾讯云 ConfigMap 采集的 collector.period 和 collector.timeout 必填正整数秒（exporter 实际预算 < timeout ≤ period），ConfigMap data 下仅允许 qcloud.yml。
+                    优先复用已加密存储的凭据，省略 params.plugin.access_key 和 secret_key 或传 true（详情返回布尔值表示已存凭据）。
+                    更换凭据时须传实际密钥字符串（禁止传环境变量名）；支持本地脚本时优先从环境变量或本地 CSV 注入，普通 MCP 客户端无法自动注入时经用户确认后再传明文并避免回显。
+                    YAML 须保留 credential.region，移除或留空 access_key、secret_key 和 token（不支持 token）。回读完整详情须满足 MCP_MAX_RESPONSE_BYTES（默认 5 MiB）。
                 label:
                   type: string
                   maxLength: 64
@@ -571,7 +588,7 @@ paths:
                 deployment_id:
                   type: integer
                   minimum: 1
-                  description: Optional current deployment_id for concurrency/version reference. 可选当前部署版本 ID。
+                  description: Optional current deployment_id for concurrency/version reference. Required for Tencent Cloud ConfigMap updates and must equal the current value from get_metric_collector; mismatch returns 3311014 (re-read and retry). 当前部署版本 ID；腾讯云 ConfigMap 编辑必填且须等于 get_metric_collector 返回值，不一致返回 3311014（版本已变化）需回读重试。
                 remote_collecting_host:
                   type: object
                   nullable: true
@@ -582,7 +599,7 @@ paths:
                   items:
                     type: object
                     additionalProperties: true
-                  description: Optional Prometheus metric_relabel_configs rules. 可选指标 relabel 规则列表。
+                  description: Optional Prometheus metric_relabel_configs rules. Ignored in Tencent Cloud ConfigMap mode. 可选指标 relabel 规则列表；腾讯云 ConfigMap 模式不会应用该字段。
                 confirm:
                   type: boolean
                   enum:
@@ -767,7 +784,7 @@ paths:
   /mcp/delete_metric_collector/:
     post:
       operationId: delete_metric_collector
-      description: 'Uninstall subscription and delete a metric collection configuration; requires confirm=true. 卸载并删除指标采集配置（需 confirm=true）。'
+      description: 'Uninstall subscription and delete a stopped metric collection configuration; requires confirm=true. Deleting an active configuration returns 3311007: disable it with toggle_metric_collector(action="disable") first, then confirm last_operation=STOP and operation_result=SUCCESS via list_metric_collectors(refresh_status=true) before deleting. 卸载并删除已停用的指标采集配置（需 confirm=true）。直接删除运行中配置会返回 3311007，请先调用 toggle_metric_collector(action="disable") 停用，再用 list_metric_collectors(refresh_status=true) 确认状态为 STOP / SUCCESS 后再删除。'
       tags:
       - metric_collector_mcp
       requestBody:

@@ -1,5 +1,5 @@
 /* stylelint-disable declaration-no-important */
-.bk-modal-content {
+.bk-modal-content:has(.permission-modal) {
   // 组件库无法自适应高度 暂时固定内容区域超出可滚动
   max-height: unset !important;
 }
@@ -82,7 +82,7 @@
   }
 }
 
-.button-group {
+.permission-footer .button-group {
   .bk-button {
     margin-left: 7px;
   }

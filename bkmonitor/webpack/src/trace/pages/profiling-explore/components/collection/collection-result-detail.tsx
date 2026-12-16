@@ -29,7 +29,7 @@ import { Button, Radio, Select, Sideslider } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
 import { useCollectionResultDetail } from '../../composables/use-collection-result-detail';
-import { collectionTypeLabels, formatCollectionTime } from '../../utils/collection';
+import { formatCollectionTime } from '../../utils/collection';
 import { createViewState } from '../../utils/query';
 import ProfileVisualization from '../profile-visualization/profile-visualization';
 import CollectionExecutionStatus from './collection-execution-status';
@@ -186,7 +186,7 @@ export default defineComponent({
                   </div>
                   <div class='collection-result-summary-field'>
                     <label>{this.t('采集类型')}：</label>
-                    <span>{collectionTypeLabels[row?.collection_type] || '--'}</span>
+                    <span>{row?.collection_type || '--'}</span>
                   </div>
                   <div class='collection-result-summary-field'>
                     <label>{this.t('采集任务')}：</label>

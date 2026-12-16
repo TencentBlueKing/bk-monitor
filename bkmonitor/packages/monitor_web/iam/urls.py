@@ -23,6 +23,7 @@ router.register_module(views)
 
 dispatcher = views.ResourceApiDispatcher(Permission.get_iam_client(DEFAULT_TENANT_ID), settings.BK_IAM_SYSTEM_ID)
 dispatcher.register("apm_application", views.ApmApplicationProvider())
+dispatcher.register("rum_application", views.RumApplicationProvider())
 dispatcher.register("space", views.SpaceProvider())
 dispatcher.register("grafana_dashboard", views.GrafanaDashboardProvider())
 v4_dispatcher = build_resource_dispatcher()

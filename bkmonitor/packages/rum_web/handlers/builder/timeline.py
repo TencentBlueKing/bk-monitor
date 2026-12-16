@@ -137,6 +137,13 @@ _KEY_INFO_FIELDS = {
     "error_type": ("events.attributes.exception.type",),
 }
 _RECORD_FIELDS = ("span_name", "start_time", "elapsed_time")
+_COMMON_ATTRIBUTES = (
+    "span_type",
+    "session.id",
+    "view.id",
+    "action.id",
+    "action.ids",
+)
 
 
 def _pick(data: dict[str, Any], *fields: str, prefix: str = "") -> dict[str, Any]:
@@ -153,7 +160,7 @@ class _TimelineRecordFilter:
     def filter(self, span: _Span, related_spans: Sequence[dict[str, Any]]) -> dict[str, Any]:
         flat = span.flatten_data
         origin = _pick(flat, *_RECORD_FIELDS)
-        origin["attributes"] = _pick(flat, "span_type", *self.attributes, prefix="attributes.")
+        origin["attributes"] = _pick(flat, *_COMMON_ATTRIBUTES, *self.attributes, prefix="attributes.")
         origin["status"] = _pick(flat, *self.status_fields, prefix="status.")
 
         links = span.origin_data.get("links")
@@ -234,8 +241,11 @@ _RECORD_FILTERS = {
         script_fields=("long_task.script.source_url", "long_task.script.duration"),
     ),
     RumSpanType.ERROR.value: _TimelineRecordFilter(
-        attributes=("code.filepath", "code.lineno", "code.column", "error.source"),
+        attributes=("blank_screen.id", "code.filepath", "code.lineno", "code.column", "error.source"),
         section_keys=("key_info",),
+    ),
+    RumSpanType.WEBSOCKET.value: _TimelineRecordFilter(
+        attributes=("websocket.connection.id",),
     ),
     RumSpanType.CUSTOM.value: _TimelineRecordFilter(status_fields=("code", "message")),
     RumSpanType.VIEW.value: _TimelineRecordFilter(

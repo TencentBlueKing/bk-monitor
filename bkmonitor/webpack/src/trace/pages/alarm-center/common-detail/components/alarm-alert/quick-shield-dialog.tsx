@@ -379,6 +379,7 @@ export default defineComponent({
                     behavior='simplicity'
                     disabled-date={disabledDate}
                     placeholder={t('选择日期时间范围')}
+                    placement='bottom'
                     type={'datetimerange'}
                   />,
                 ]}
@@ -726,7 +727,7 @@ export default defineComponent({
   render() {
     return (
       <Dialog
-        width={'804'}
+        width='min(804px, 100vw)'
         class='trace-alarm-center-quick-shield-dialog'
         v-slots={{
           default: () => (
@@ -737,7 +738,7 @@ export default defineComponent({
               {this.getContentComponent()}
               {/* 穿梭框 */}
               <Dialog
-                width={640}
+                width='min(640px, 100vw)'
                 class='trace-alarm-center-quick-shield-dialog-wrap'
                 v-model:is-show={this.dimensionSelectShow}
                 header-position='left'
@@ -754,7 +755,7 @@ export default defineComponent({
               </Dialog>
               {/* 选择屏蔽范围弹窗 */}
               <Dialog
-                width={480}
+                width='min(480px, 100vw)'
                 class='trace-alarm-center-quick-shield-dialog-wrap'
                 v-model:is-show={this.shieldTreeDialogShow}
                 header-position='left'

@@ -185,13 +185,17 @@ export default defineComponent({
                   onClick={handleViewDetail}
                 />
               ) : null}
-              <span class='url-ellipsis'>…</span>
-              <span
+              <RumEllipsisText
                 class='url-text'
-                v-overflow-tips={{ content: data.url || data.urlText, placement: 'bottom' }}
-              >
-                {data.urlText || data.url}
-              </span>
+                mode={props.ellipsis}
+                text={data.urlText || data.url}
+                v-overflow-tips={{
+                  content: data.url || data.urlText,
+                  placement: 'bottom',
+                  /** 地址为不带空格的长字符串，text-wrap 主题让过长文本在 tips 框内换行 */
+                  theme: 'text-wrap',
+                }}
+              />
             </div>
           ) : null}
           <div class='view-metrics'>

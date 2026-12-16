@@ -37,6 +37,25 @@ export interface Application {
   has_data?: boolean;
   services: { name: string }[];
 }
+export interface ApplicationQueryState {
+  aggregation: Aggregation;
+  appName: string;
+  baselineRange: null | SelectionRange;
+  commonWhere: IWhereItem[];
+  comparisonCommonWhere: IWhereItem[];
+  comparisonRange: null | SelectionRange;
+  comparisonWhere: IWhereItem[];
+  dataType: string;
+  mode: CompareMode;
+  refreshInterval: number;
+  /** 上次查询的绝对毫秒边界，用于固定 URL 现场及平移相对时间收藏中的选区。 */
+  resolvedTimeRange: null | SelectionRange;
+  serviceName: string;
+  timeRange: TimeRange;
+  timezone: string;
+  view: ProfileViewState;
+  where: IWhereItem[];
+}
 export type CompareMode = 'condition' | 'none' | 'time';
 export interface DiffInfo {
   baseline: number;
@@ -54,6 +73,7 @@ export interface FlameNode {
   value: number;
 }
 export type GraphMode = 'callgraph' | 'combined' | 'flame' | 'table';
+
 export type ProfileQuery = ProfileQueryBase &
   (
     | { app_name: string; global_query?: false; profile_id?: never; service_name: string }
@@ -116,26 +136,9 @@ export type ProfilingTab = 'application' | 'collection' | 'file';
 
 export type QuerySide = 'baseline' | 'comparison';
 
-export interface QueryState {
-  aggregation: Aggregation;
-  appName: string;
-  baselineRange: null | SelectionRange;
+export interface QueryState extends ApplicationQueryState {
   collection: CollectionQueryState;
-  commonWhere: IWhereItem[];
-  comparisonCommonWhere: IWhereItem[];
-  comparisonRange: null | SelectionRange;
-  comparisonWhere: IWhereItem[];
-  dataType: string;
   file: FileQueryState;
-  mode: CompareMode;
-  refreshInterval: number;
-  /** 上次查询的绝对毫秒边界，用于固定 URL 现场及平移相对时间收藏中的选区。 */
-  resolvedTimeRange: null | SelectionRange;
-  serviceName: string;
-  timeRange: TimeRange;
-  timezone: string;
-  view: ProfileViewState;
-  where: IWhereItem[];
 }
 
 export type SelectionRange = [number, number];

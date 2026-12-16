@@ -8,11 +8,12 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from bkmonitor.data_source.format import flatten_dict_data
 from semconv.rum.constants import RumSpanType
+from semconv.rum.field import FieldSpec
 
 from rum_web.handlers.builder.span.base import SpanBuilder
 
@@ -41,11 +42,12 @@ BUILDERS: dict[str, type[SpanBuilder]] = {
 def build(
     span: dict[str, Any],
     related_spans: Sequence[dict[str, Any]] = (),
-    summary: dict[str, Any] | None = None,
+    summary: Mapping[str, Any] | None = None,
+    *,
+    span_type: str | None = None,
+    origin_fields: Sequence[FieldSpec] | None = None,
 ) -> dict[str, Any]:
     """按 Span 类型分派，未命中时保留公共概览和空 sections。"""
-    span_type = flatten_dict_data(span).get("attributes.span_type") or ""
-    builder = BUILDERS.get(span_type, SpanBuilder)
-    if summary is not None and builder is SessionSpanBuilder:
-        return SessionSpanBuilder.process(span, related_spans, summary=summary)
-    return builder.process(span, related_spans)
+    resolved_type: str = span_type or flatten_dict_data(span).get("attributes.span_type") or ""
+    builder: type[SpanBuilder] = BUILDERS.get(resolved_type, SpanBuilder)
+    return builder.process(span, related_spans, summary=summary, origin_fields=origin_fields)

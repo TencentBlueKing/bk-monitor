@@ -8,13 +8,14 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from django.utils.translation import gettext_lazy as _
 
 from bkmonitor.data_source.format import flatten_dict_data
 from semconv.rum.constants import ResourceType
+from semconv.rum.field import FieldSpec
 from rum_web.handlers.builder.base import BaseSection, KeyInfoSection, KeyValueListSection, WaterfallSection, group
 from rum_web.handlers.builder.constants import SectionType
 from rum_web.handlers.builder.hover import RESOURCE_PHASE_HOVERS
@@ -281,7 +282,14 @@ class ResourceSpanBuilder(SpanBuilder):
     XHR_FETCH_TYPES = frozenset({ResourceType.XHR.value, ResourceType.FETCH.value})
 
     @classmethod
-    def process(cls, span: dict[str, Any], related_spans: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
+    def process(
+        cls,
+        span: dict[str, Any],
+        related_spans: Sequence[dict[str, Any]] = (),
+        summary: Mapping[str, Any] | None = None,
+        *,
+        origin_fields: Sequence[FieldSpec] | None = None,
+    ) -> dict[str, Any]:
         resource_type = flatten_dict_data(span).get("attributes.resource.type")
         builder = ResourceXhrAndFetchSpanBuilder if resource_type in cls.XHR_FETCH_TYPES else ResourceOthersSpanBuilder
-        return builder.process(span, related_spans)
+        return builder.process(span, related_spans, summary=summary, origin_fields=origin_fields)

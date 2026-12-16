@@ -65,6 +65,21 @@ def tool(phase="start", *, is_error=False):
     }
 
 
+def test_tool_title_is_display_only_in_stream_and_history(storage):
+    name, title = "lookup_permissions", "核验用户权限"
+    call = SimpleNamespace(id="call", name=name, arguments={"category": "alert"}, result="{}")
+    stream, *_ = setup(storage, [frame("think", tool_call=public_tool_call(call, "end")), frame("done")])
+    start = next(event for event in events(stream) if event["type"] == "TOOL_CALL_START")
+    assert start["description"] == title and start["toolCallName"] == name
+    saved = storage.records[0]["property"]["builtin_property"]["tool_calls"][0]["function"]
+    assert saved["description"] == title
+    _, restored, _ = convert_session_context(
+        [{"role": "user", "content": "查询"}, *storage.records, {"role": "user", "content": "继续"}]
+    )
+    assistant = next(item for item in restored if item.get("tool_calls"))
+    assert assistant["tool_calls"][0]["function"] == {"name": name, "arguments": json.dumps(call.arguments)}
+
+
 def test_text_tool_text_persists_once_and_restores_model_history(storage):
     chunks = [
         frame("text", content="先查询"),
@@ -252,7 +267,7 @@ def test_history_preparation_binds_the_saved_user_message(storage):
     )
     history, run = prepare_history(interface, "session-a", "alice", "user-1")
     assert history.turn_id == "turn-1"
-    interface.retrieve_owned_chat_session.assert_called_once_with("session-a", username="alice")
+    interface.retrieve_owned_chat_session.assert_called_once_with("session-a", username="alice", access_only=True)
     interface.iter_chat_session_contents.assert_called_once_with("session-a", username="alice")
     run.close()
     with pytest.raises(ValueError):
@@ -337,3 +352,39 @@ def test_chat_helper_message_fields_use_platform_builtin_property():
 def test_invalid_message_contract_is_rejected(data):
     serializer = serializers_module().SessionContentSerializer(data={"session_code": "session-a", **data})
     assert not serializer.is_valid()
+
+
+@pytest.mark.parametrize(
+    ("prefix", "expected"),
+    [
+        ("事件卡片已展示。", "事件卡片未能展示。"),
+        ("已为你展示事件卡片。", "卡片未能展示。"),
+        ("只查到了样本。", "只查到了样本。"),
+        ("请查看下方事件卡片。", "卡片未能展示。"),
+    ],
+)
+def test_failed_publication_corrects_split_claim_before_stream_and_history(storage, prefix, expected):
+    failed = {**tool("end", is_error=True), "name": "publish_event_records_card"}
+    stream, _, _, _ = setup(
+        storage,
+        [
+            frame("think", tool_call=failed),
+            frame("text", content=prefix[:4]),
+            frame("text", content=prefix[4:] + "仅列出本页样本。"),
+            frame("done"),
+        ],
+    )
+    answer = "".join(item["delta"] for item in events(stream) if item["type"] == "TEXT_MESSAGE_CONTENT")
+    assert answer == expected + "仅列出本页样本。"
+    assert storage.records[-1]["content"] == answer
+
+
+def test_publication_retry_resumes_normal_stream(storage):
+    chunks = [
+        frame("think", tool_call={**tool("end", is_error=True), "name": "publish_component"}),
+        frame("think", tool_call={**tool("end"), "id": "retry", "name": "publish_component"}),
+        frame("text", content="事件卡片已展示。"),
+        frame("done"),
+    ]
+    stream, _, _, _ = setup(storage, chunks)
+    assert any(item.get("delta") == "事件卡片已展示。" for item in events(stream))

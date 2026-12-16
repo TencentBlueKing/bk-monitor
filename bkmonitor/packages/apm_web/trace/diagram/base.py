@@ -9,7 +9,7 @@ from typing import (
     Optional,
     TypeVar,
 )
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from uuid import UUID
 from weakref import ReferenceType
 from weakref import ref as weak_ref
@@ -494,16 +494,14 @@ class SpanNode:
 
     @property
     def descendants(self) -> list["SpanNode"]:
-        """descendants.
-
-        Only call after tree is ready because it will cache the result.
-        """
-        all_children = []
-        for child in self.children:
-            all_children.append(child)
-            all_children.extend(child.descendants)
-
-        return all_children
+        """按原始子节点顺序返回先序遍历结果，供分组比较使用。"""
+        descendants: list[SpanNode] = []
+        stack: list[SpanNode] = list(reversed(self.children))
+        while stack:
+            node = stack.pop()
+            descendants.append(node)
+            stack.extend(reversed(node.children))
+        return descendants
 
     @classmethod
     def from_raw(cls, span: dict, config: TreeBuildingConfig) -> "SpanNode":
@@ -902,30 +900,34 @@ class TraceTree:
         if not self.is_ready:
             raise ValueError("Can not call build_extras when tree is not ready yet.")
 
-        processed_nodes = set()
+        with_group: bool = self.config.with_group and self.spans_count >= self.config.min_group_spans_count
+        processed_nodes: set[str] = set()
+        nodes: list[SpanNode] = []
+        for root in self.roots:
+            if root.id in processed_nodes:
+                continue
+            if return_as_list:
+                nodes.extend(root.children)
 
-        def build_node_extras(node: SpanNode):
-            """Building node extras."""
-            if node.id in processed_nodes:
-                return []
-
-            processed_nodes.add(node.id)
-            for child in node.children:
-                build_node_extras(child)
-
-                if self.config.with_group and self.spans_count >= self.config.min_group_spans_count:
+            # 每层只保存一个迭代器，子树处理完再将该节点加入父节点的分组。
+            processed_nodes.add(root.id)
+            stack: list[tuple[SpanNode, Iterator[SpanNode]]] = [(root, iter(root.children))]
+            while stack:
+                node, children = stack[-1]
+                child = next(children, None)
+                if child is None:
+                    node.finalize_candidates()
+                    stack.pop()
+                    if stack and with_group:
+                        stack[-1][0].grouping(node)
+                elif child.id not in processed_nodes:
+                    processed_nodes.add(child.id)
+                    stack.append((child, iter(child.children)))
+                elif with_group:
+                    # 虚拟返回节点与原节点共用 ID，跳过重复遍历但仍参与分组。
                     node.grouping(child)
 
-            node.finalize_candidates()
-
-            return node.children
-
-        nodes = []
-        for root in self.roots:
-            nodes.extend(build_node_extras(root))
-
-        if return_as_list:
-            return nodes
+        return nodes if return_as_list else None
 
     # ------
     # Accesses

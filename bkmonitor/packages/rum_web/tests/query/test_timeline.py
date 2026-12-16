@@ -199,6 +199,8 @@ class TestTimelineBuilder:
             "resource",
             "resource",
             attrs={
+                "action.id": "legacy-action",
+                "action.ids": ["action-1"],
                 "outcome.type": "failure",
                 "resource.type": "fetch",
                 "resource.url": "https://example.com/legacy",
@@ -215,6 +217,7 @@ class TestTimelineBuilder:
             "action",
             "action",
             attrs={
+                "action.id": "action-1",
                 "action.type": "click",
                 "action.target.tag": "button",
                 "action.frustration.type": "dead_click",
@@ -225,7 +228,11 @@ class TestTimelineBuilder:
         long_task = _span(
             "long",
             "long_task",
-            attrs={"long_task.entry_type": "long-animation-frame", "long_task.blocking_duration": 0},
+            attrs={
+                "action.ids": ["action-1"],
+                "long_task.entry_type": "long-animation-frame",
+                "long_task.blocking_duration": 0,
+            },
             events=[
                 {"attributes": {"long_task.script.duration": 12}},
                 {
@@ -241,6 +248,8 @@ class TestTimelineBuilder:
             "error",
             "error",
             attrs={
+                "action.ids": ["action-1"],
+                "blank_screen.id": "bs-1",
                 "code.filepath": "dashboard.js",
                 "code.lineno": 142,
                 "code.column": 18,
@@ -248,14 +257,23 @@ class TestTimelineBuilder:
             },
             events=[{"attributes": {"exception.type": "TypeError", "exception.stacktrace": "hidden"}}],
         )
+        websocket = _span(
+            "websocket",
+            "websocket",
+            attrs={"websocket.connection.id": "ws-1", "websocket.close.reason": "ignored"},
+        )
         custom = _span("custom", "custom", status={"code": 2, "message": "Refresh failed"})
         view = _view(attrs={"view.version": 42})
-        spans = [view, resource, action, long_task, error, custom]
+        spans = [view, resource, action, long_task, error, websocket, custom]
         before = deepcopy(spans)
 
         records = {record["span_id"]: record for record in build_timeline(spans)["records"]}
 
-        assert records[view["span_id"]]["origin_data"]["attributes"] == {"span_type": "view"}
+        assert records[view["span_id"]]["origin_data"]["attributes"] == {
+            "span_type": "view",
+            "session.id": "session-1",
+            "view.id": "view-1",
+        }
         assert records["resource"] == {
             "span_id": "resource",
             "origin_data": {
@@ -264,6 +282,10 @@ class TestTimelineBuilder:
                 "elapsed_time": 0,
                 "attributes": {
                     "span_type": "resource",
+                    "session.id": "session-1",
+                    "view.id": "view-1",
+                    "action.id": "legacy-action",
+                    "action.ids": ["action-1"],
                     "resource.type": "fetch",
                     "url.full": "https://example.com/orders",
                     "resource.size": 0,
@@ -276,6 +298,9 @@ class TestTimelineBuilder:
         }
         assert records["action"]["origin_data"]["attributes"] == {
             "span_type": "action",
+            "session.id": "session-1",
+            "view.id": "view-1",
+            "action.id": "action-1",
             "action.type": "click",
             "action.target.tag": "button",
             "action.frustration.type": "dead_click",
@@ -286,6 +311,9 @@ class TestTimelineBuilder:
         long_origin = records["long"]["origin_data"]
         assert long_origin["attributes"] == {
             "span_type": "long_task",
+            "session.id": "session-1",
+            "view.id": "view-1",
+            "action.ids": ["action-1"],
             "long_task.entry_type": "long-animation-frame",
             "long_task.blocking_duration": 0,
         }
@@ -299,10 +327,20 @@ class TestTimelineBuilder:
         ]
         assert records["error"]["origin_data"]["attributes"] == {
             "span_type": "error",
+            "session.id": "session-1",
+            "view.id": "view-1",
+            "action.ids": ["action-1"],
+            "blank_screen.id": "bs-1",
             "code.filepath": "dashboard.js",
             "code.lineno": 142,
             "code.column": 18,
             "error.source": "window.error",
+        }
+        assert records["websocket"]["origin_data"]["attributes"] == {
+            "span_type": "websocket",
+            "session.id": "session-1",
+            "view.id": "view-1",
+            "websocket.connection.id": "ws-1",
         }
         assert "events" not in records["error"]["origin_data"]
         assert records["error"]["sections"] == [
@@ -401,11 +439,16 @@ class TestTimelineBuilder:
         mocker.patch.object(
             handler.query.raw_query, "query_list", side_effect=lambda **kwargs: snapshots[: kwargs["limit"]]
         )
+        mocker.patch.object(handler.query, "query_summary", return_value={})
         detail = handler.record_detail("view-1")
         timeline = build_timeline(snapshots)
 
         assert detail["span_id"] == snapshots[0]["span_id"]
-        assert detail["origin_data"] is snapshots[0]
+        assert detail["origin_data"]["attributes"]["view.id"] == "view-1"
+        assert detail["origin_data"]["attributes"]["view.loading_time"] == 820
+        assert detail["origin_data"]["attributes"]["timing.dom_complete"] == 680
+        assert detail["origin_data"]["attributes"]["timing.start_time"] == 0
+        assert "span_type" not in detail["origin_data"]["attributes"]
         assert timeline["tree"] == [{"span_id": "start-span"}]
         (node,) = timeline["records"]
         assert node["origin_data"]["span_name"] == first["span_name"]
@@ -470,7 +513,7 @@ class TestTimelineBuilder:
             "span_name": canonical["span_name"],
             "start_time": canonical["start_time"],
             "elapsed_time": 0,
-            "attributes": {"span_type": "view"},
+            "attributes": {"span_type": "view", "session.id": "session-1", "view.id": "view-1"},
             "status": {},
         }
         vitals = next(section["data"] for section in record["sections"] if section["key"] == "web_vitals")
@@ -830,13 +873,25 @@ class TestTimelineQuery:
                 "vital.value": 25,
             },
         )
+        action = _span(
+            "action-1-span",
+            "action",
+            start_time=1_150_000,
+            attrs={"action.id": "action-1", "action.type": "click"},
+        )
         resource = _span(
             "resource-1",
             "resource",
             start_time=1_200_000,
-            attrs={"url.full": "https://example.com/orders", "timing.response_end": 35},
+            attrs={"action.ids": ["action-1"], "url.full": "https://example.com/orders", "timing.response_end": 35},
             events=[{"attributes": {"exception.stacktrace": "ignored"}}],
             links=[{"trace_id": "related-trace"}],
+        )
+        websocket = _span(
+            "websocket-1",
+            "websocket",
+            start_time=1_205_000,
+            attrs={"websocket.connection.id": "ws-1"},
         )
         unknown = _span("unknown-type", "unknown", 1_210_000)
         untyped = _span("untyped", "custom", 1_220_000)
@@ -855,9 +910,24 @@ class TestTimelineQuery:
             "error",
             1_700_000,
             "view-2",
+            attrs={"blank_screen.id": "bs-1"},
             events=[{"attributes": {"exception.type": "TypeError", "exception.stacktrace": "hidden"}}],
         )
-        spans = [start, first, second, old_vital, new_vital, resource, unknown, untyped, long_task, error, end]
+        spans = [
+            start,
+            first,
+            second,
+            old_vital,
+            new_vital,
+            action,
+            resource,
+            websocket,
+            unknown,
+            untyped,
+            long_task,
+            error,
+            end,
+        ]
 
         def query_raw(**params):
             (query,) = params["query_list"]
@@ -899,6 +969,11 @@ class TestTimelineQuery:
             "attributes.timing.dom_complete"
         ]
         assert {"unknown-type", "untyped"} <= records.keys()
+        assert records["view-span-1"]["origin_data"]["attributes"]["view.id"] == "view-1"
+        assert records["action-1-span"]["origin_data"]["attributes"]["action.id"] == "action-1"
+        assert records["resource-1"]["origin_data"]["attributes"]["action.ids"] == ["action-1"]
+        assert records["websocket-1"]["origin_data"]["attributes"]["websocket.connection.id"] == "ws-1"
+        assert records["error"]["origin_data"]["attributes"]["blank_screen.id"] == "bs-1"
         assert execute.call_count == 3
         registered_fields = {spec.get_full_field_name() for spec in SpanSpec.fields()}
         field_sets = []
@@ -927,11 +1002,18 @@ class TestTimelineQuery:
             "attributes.timing.start_time",
             "attributes.vital.metric",
         }
-        assert event_fields >= {"events", "attributes.action.id", "attributes.action.ids", "attributes.error.source"}
+        assert event_fields >= {
+            "events",
+            "attributes.action.id",
+            "attributes.action.ids",
+            "attributes.blank_screen.id",
+            "attributes.error.source",
+        }
         assert member_fields >= {
             "attributes.action.id",
             "attributes.action.ids",
             "attributes.url.full",
+            "attributes.websocket.connection.id",
             "attributes.http.response.status_code",
         }
         assert "events" not in lifecycle_fields | member_fields

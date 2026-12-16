@@ -92,7 +92,7 @@ def _resolve_custom_format_vm_dependencies(rt: ResultTable) -> tuple[ClusterInfo
 
 
 @app.task(ignore_result=True, queue="celery_metadata_task_worker")
-def apply_custom_format_datalink(bk_tenant_id: str, table_id: str) -> None:
+def apply_custom_format_datalink(bk_tenant_id: str, table_id: str, *, finalize: bool = True) -> None:
     """按 ResultTable Option 创建或更新一条自定义格式单目标 DataLink。"""
     rt = ResultTable.objects.get(bk_tenant_id=bk_tenant_id, table_id=table_id)
     relations = list(
@@ -105,7 +105,7 @@ def apply_custom_format_datalink(bk_tenant_id: str, table_id: str) -> None:
     data_source = DataSource.objects.get(bk_tenant_id=bk_tenant_id, bk_data_id=relations[0])
     if data_source.etl_config != EtlConfigs.BK_CUSTOM_FORMAT.value:
         raise ValueError(f"DataSource({data_source.bk_data_id}) 不是 bk_custom_format 类型")
-    data_source_created_from = data_source.created_from
+    switch_created_from = finalize and data_source.created_from != DataIdCreatedFromSystem.BKDATA.value
 
     enabled = ResultTableOption.objects.filter(
         bk_tenant_id=bk_tenant_id,
@@ -172,8 +172,10 @@ def apply_custom_format_datalink(bk_tenant_id: str, table_id: str) -> None:
     inner_kafka_channel_name = ""
     storage_cluster_id: int | None = None
     try:
-        if not data_id_name:
-            data_source.register_to_bkbase(bk_biz_id=target_bk_biz_id, namespace=namespace)
+        if not data_id_name or not finalize or switch_created_from:
+            data_source.register_to_bkbase(
+                bk_biz_id=target_bk_biz_id, namespace=namespace, update_created_from=finalize
+            )
         data_id_name = get_registered_bkdata_data_id_name(data_source, namespace=namespace)
 
         if option.target_storage_type == ClusterInfo.TYPE_VM:
@@ -198,6 +200,9 @@ def apply_custom_format_datalink(bk_tenant_id: str, table_id: str) -> None:
             inner_kafka_channel_name=inner_kafka_channel_name,
             storage_type=option.target_storage_type,
             cleanup_absent_components=True,
+            consumer_group=compose_transfer_consumer_group(data_source)
+            if not finalize or switch_created_from
+            else None,
         )
         datalink.sync_metadata(table_id=table_id, storage_cluster_id=storage_cluster_id)
     except Exception:
@@ -228,7 +233,7 @@ def apply_custom_format_datalink(bk_tenant_id: str, table_id: str) -> None:
                 "vm_result_table_id": bkbase_rt.bkbase_table_id,
             },
         )
-    if data_source_created_from != DataIdCreatedFromSystem.BKDATA.value:
+    if switch_created_from:
         data_source.delete_consul_config()
 
 
@@ -441,7 +446,9 @@ def apply_graph_relation_v4_datalink(bk_tenant_id: str, table_id: str) -> None:
 
 
 @app.task(ignore_result=True, queue="celery_metadata_task_worker")
-def apply_log_datalink(bk_tenant_id: str, table_id: str, attach_clustering_cluster: dict | None = None):
+def apply_log_datalink(
+    bk_tenant_id: str, table_id: str, attach_clustering_cluster: dict | None = None, *, finalize: bool = True
+):
     """创建/更新日志V4数据链路
 
     Args:
@@ -477,21 +484,25 @@ def apply_log_datalink(bk_tenant_id: str, table_id: str, attach_clustering_clust
     # 如果这次是从transfer链路切换到V4链路，则需要设置consumer_group，避免数据链路切换时消费组不一致
     consumer_group = (
         compose_transfer_consumer_group(ds)
-        if data_source_created_from != DataIdCreatedFromSystem.BKDATA.value
+        if not finalize or data_source_created_from != DataIdCreatedFromSystem.BKDATA.value
         else None
     )
 
     if deferred_cleanup:
         consumer_group = deferred_cleanup.get_value()
 
-    # 如果datasource是gse创建的，需要在bkbase上注册
-    if data_source_created_from != DataIdCreatedFromSystem.BKDATA.value:
+    # 归属字段不代表 V4 DataId 已登记；升级及中断重试均按实际记录注册。
+    if (
+        not finalize
+        or data_source_created_from != DataIdCreatedFromSystem.BKDATA.value
+        or not find_registered_bkdata_data_id_name(ds, namespace="bklog")
+    ):
         logger.info(
             "apply_log_datalink: tenant(%s) %s datasource created_from change to bkdata, register to bkbase",
             bk_tenant_id,
             table_id,
         )
-        ds.register_to_bkbase(bk_biz_id=rt.bk_biz_id, namespace="bklog")
+        ds.register_to_bkbase(bk_biz_id=rt.bk_biz_id, namespace="bklog", update_created_from=finalize)
 
     # 读取option中的日志链路配置
     datalink_option = ResultTableOption.objects.filter(
@@ -535,16 +546,29 @@ def apply_log_datalink(bk_tenant_id: str, table_id: str, attach_clustering_clust
     # 创建/更新V4链路配置
     bkbase_rt = BkBaseResultTable.objects.filter(bk_tenant_id=bk_tenant_id, monitor_table_id=table_id).first()
     if not bkbase_rt or not bkbase_rt.data_link_name:
+        existing_link = next(
+            (
+                link
+                for link in DataLink.objects.filter(
+                    bk_tenant_id=bk_tenant_id,
+                    bk_data_id=ds.bk_data_id,
+                    namespace="bklog",
+                    data_link_strategy=DataLink.BK_LOG,
+                )
+                if table_id in link.table_ids
+            ),
+            None,
+        )
         if rt.bk_biz_id < 0:
             bk_biz_id_str = f"space_{-rt.bk_biz_id}"
         else:
             bk_biz_id_str = str(rt.bk_biz_id)
         # 生成链路名称，格式为bklog_{bk_biz_id}_{16位随机字符串}
         random_str = "".join(random.choices(string.ascii_lowercase + string.digits, k=16))
-        data_link_name = f"bklog_{bk_biz_id_str}_{random_str}"
+        data_link_name = existing_link.data_link_name if existing_link else f"bklog_{bk_biz_id_str}_{random_str}"
 
         # 如果链路名称已存在，则生成新的链路名称
-        while DataLink.objects.filter(data_link_name=data_link_name).exists():
+        while not existing_link and DataLink.objects.filter(data_link_name=data_link_name).exists():
             random_str = "".join(random.choices(string.ascii_lowercase + string.digits, k=16))
             data_link_name = f"bklog_{bk_biz_id_str}_{random_str}"
 
@@ -555,7 +579,7 @@ def apply_log_datalink(bk_tenant_id: str, table_id: str, attach_clustering_clust
             data_link_name,
         )
         with transaction.atomic(using=DATABASE_CONNECTION_NAME):
-            datalink = DataLink.objects.create(
+            datalink = existing_link or DataLink.objects.create(
                 bk_tenant_id=bk_tenant_id,
                 data_link_name=data_link_name,
                 namespace="bklog",
@@ -625,7 +649,7 @@ def apply_log_datalink(bk_tenant_id: str, table_id: str, attach_clustering_clust
             doris_storage.save(update_fields=["bkbase_table_id"])
 
     # 清理transfer链路配置
-    if not deferred_cleanup and data_source_created_from != DataIdCreatedFromSystem.BKDATA.value:
+    if finalize and not deferred_cleanup and data_source_created_from != DataIdCreatedFromSystem.BKDATA.value:
         logger.info(
             "apply_log_v4_datalink: tenant(%s) %s datasource created_from change to bkdata, clean consul config for datasource->[%s]",
             bk_tenant_id,
@@ -638,7 +662,7 @@ def apply_log_datalink(bk_tenant_id: str, table_id: str, attach_clustering_clust
 
 
 @app.task(ignore_result=True, queue="celery_metadata_task_worker")
-def apply_event_group_datalink(bk_tenant_id: str, table_id: str):
+def apply_event_group_datalink(bk_tenant_id: str, table_id: str, *, finalize: bool = True, refresh_route: bool = True):
     """创建/更新事件组V4数据链路
 
     Args:
@@ -678,14 +702,18 @@ def apply_event_group_datalink(bk_tenant_id: str, table_id: str):
         else None
     )
 
-    # 如果datasource是gse创建的，需要在bkbase上注册
-    if data_source_created_from != DataIdCreatedFromSystem.BKDATA.value:
+    # 归属字段不代表 V4 DataId 已登记；升级及中断重试均按实际记录注册。
+    if (
+        not finalize
+        or data_source_created_from != DataIdCreatedFromSystem.BKDATA.value
+        or not find_registered_bkdata_data_id_name(ds, namespace="bklog")
+    ):
         logger.info(
             "apply_event_group_datalink: tenant(%s) %s datasource created_from change to bkdata, register to bkbase",
             bk_tenant_id,
             table_id,
         )
-        ds.register_to_bkbase(bk_biz_id=rt.bk_biz_id, namespace="bklog")
+        ds.register_to_bkbase(bk_biz_id=rt.bk_biz_id, namespace="bklog", update_created_from=finalize)
 
     # 获取数据链路
     bkbase_rt = BkBaseResultTable.objects.filter(bk_tenant_id=bk_tenant_id, monitor_table_id=table_id).first()
@@ -697,13 +725,15 @@ def apply_event_group_datalink(bk_tenant_id: str, table_id: str):
             data_link_name,
         )
         with transaction.atomic(using=DATABASE_CONNECTION_NAME):
-            datalink = DataLink.objects.create(
+            datalink, _ = DataLink.objects.update_or_create(
                 bk_tenant_id=bk_tenant_id,
                 data_link_name=data_link_name,
-                namespace="bklog",
-                data_link_strategy=DataLink.BK_STANDARD_V2_EVENT,
-                bk_data_id=ds.bk_data_id,
-                table_ids=[table_id],
+                defaults={
+                    "namespace": "bklog",
+                    "data_link_strategy": DataLink.BK_STANDARD_V2_EVENT,
+                    "bk_data_id": ds.bk_data_id,
+                    "table_ids": [table_id],
+                },
             )
             if bkbase_rt is not None:
                 # data_link_name 是主键，直接更新原记录，避免 save() 留下空名称映射。
@@ -742,10 +772,13 @@ def apply_event_group_datalink(bk_tenant_id: str, table_id: str):
 
         from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
 
-        SpaceTableIDRedis().push_table_id_detail(bk_tenant_id=bk_tenant_id, table_id_list=[table_id], is_publish=True)
+        if refresh_route:
+            SpaceTableIDRedis().push_table_id_detail(
+                bk_tenant_id=bk_tenant_id, table_id_list=[table_id], is_publish=True
+            )
 
     # 清理transfer链路配置
-    if data_source_created_from != DataIdCreatedFromSystem.BKDATA.value:
+    if finalize and data_source_created_from != DataIdCreatedFromSystem.BKDATA.value:
         logger.info(
             "apply_event_group_datalink: tenant(%s) %s datasource created_from change to bkdata, clean consul config for datasource->[%s]",
             bk_tenant_id,

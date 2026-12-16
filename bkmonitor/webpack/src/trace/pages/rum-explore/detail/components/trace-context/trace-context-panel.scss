@@ -58,7 +58,7 @@
     /* 折叠列固定宽度，保证表头「折叠」与行内 Tag 对齐 */
     .col-fold {
       flex-shrink: 0;
-      width: 56px;
+      width: 80px;
     }
 
     .col-supplement {

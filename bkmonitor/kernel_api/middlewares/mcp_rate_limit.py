@@ -432,3 +432,55 @@ def check_mcp_rate_limit(
     request.mcp_usage_tool = tool_name or getattr(request, "mcp_usage_tool", "")
     request.unified_mcp_result_code = 429
     return build_rate_limit_response(decision, tool_name)
+
+
+def check_ai_whale_mcp_rate_limit(request, *, username: str, tool_name: str, mcp_server_name: str, report_metric):
+    """Share the atomic counter across all seven tools and reject requests if Redis is unavailable."""
+    from ai_whale.mcp.errors import whale_error
+    from ai_whale.mcp.settings import RATE_LIMIT_PER_MINUTE
+
+    tenant = _resolve_tenant_id(request)
+    key = f"bkmonitor:ai_whale_mcp:rl:v1:{{{_key_part(tenant)}:{_key_part(username)}}}"
+    try:
+        client = _get_redis_client()
+        allowed, _, current, retry = map(int, client.eval(_RATE_LIMIT_LUA, 1, key, 60, RATE_LIMIT_PER_MINUTE))
+        if allowed == 1:
+            return None
+        event = "rate_limited"
+        retry = max(1, retry)
+        response = whale_error(
+            request,
+            429,
+            "Throttled",
+            f"MCP 请求频率超限，请在 {retry} 秒后重试。",
+            data={
+                "reason": event,
+                "scope": "user",
+                "tool": tool_name,
+                "limit": RATE_LIMIT_PER_MINUTE,
+                "window_seconds": 60,
+                "retry_after": retry,
+            },
+            retry_after=retry,
+        )
+    except Exception:
+        event = "rate_limit_unavailable"
+        response = whale_error(request, 503, "RateLimitUnavailable", "监控小鲸限流服务暂不可用，请稍后重试。")
+
+    log_mcp_event(
+        event,
+        request,
+        level=logging.WARNING,
+        username=username,
+        tool=tool_name,
+        mcp_server=mcp_server_name,
+    )
+    report_metric(
+        tool_name=tool_name,
+        bk_biz_id=None,
+        username=username,
+        status=event,
+        permission_action="view_business_v2",
+        mcp_server_name=mcp_server_name,
+    )
+    return response

@@ -186,6 +186,7 @@
     /* 设计稿外圈为 #2caf5e 60% 透明度 */
     &::before {
       background: rgb(44 175 94 / 60%);
+      opacity: 0.2;
     }
 
     &::after {

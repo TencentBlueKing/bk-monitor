@@ -60,8 +60,9 @@ def test_followup_restores_bound_selection_and_checks_scope_and_fresh_iam(monkey
         query_context={"time_window": {"start": "2030-01-01T01:00:00Z", "end": "2030-01-01T01:05:00Z"}},
     )
     token = ref["publication_id"] + ".0"
-    assert f"#whale-followup={token}" in collector.fences[0]
-    assert f"#whale-context={token}" in collector.fences[0]
+    assert "#whale-followup=" not in collector.fences[0]
+    assert "promptAction" not in collector.fences[0]
+    assert "addToChatPrompt" not in collector.fences[0]
     scope = {"session_code": "test-session", "username": "test-user", "bk_biz_id": 3}
     with pytest.raises(PermissionDenied):
         resolve_followup(token, **scope)
@@ -105,13 +106,14 @@ def test_followup_reuses_absolute_window_and_trace_aggregates_before_host_limit(
         {"span_id": "2", "parent_span_id": "1", "elapsed_time": 200, "status": {"code": 0}},
         {"span_id": "3", "parent_span_id": "1", "elapsed_time": 3000, "status": {"code": 2}},
     ]
-    summary = observability_tools._trace_detail_summary({"trace_data": spans})
+    summary = observability_tools.annotate_trace_result("get_trace_detail", {"trace_data": spans})["trace_summary"]
     assert summary["span_count"] == 3 and summary["error_count"] == 1
     assert [row["spanId"] for row in summary["slowest_children"]] == ["3", "2"]
 
 
 def test_trace_correlates_child_span_and_persists_only_server_id(monkeypatch, settings):
     settings.AI_AGENT_OTEL_ENABLED = True
+    settings.BK_MONITOR_HOST = "https://monitor.example.test/"
     settings.AI_WHALE_TRACE_APM_APP_NAME = "example"
     settings.AI_WHALE_TRACE_APM_BIZ_ID = "3"
     provider = TracerProvider()
@@ -143,4 +145,4 @@ def test_trace_correlates_child_span_and_persists_only_server_id(monkeypatch, se
     history.finish()
     assert stored[0]["property"]["extra"]["agent_trace_id"] == f"{root.context.trace_id:032x}"
     hydrated = hydrate_history_records(stored, session_code="test-session", username="test-user", bk_biz_id=3)
-    assert "[查看本轮 Trace]" in hydrated[0]["content"]
+    assert "[查看 Trace ↗](https://monitor.example.test/" in hydrated[0]["content"]

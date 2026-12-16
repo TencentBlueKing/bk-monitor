@@ -21,6 +21,7 @@ the project delivered to anyone in the future.
 
 # ruff: noqa: F405
 
+import logging
 import os
 import sys
 
@@ -30,7 +31,7 @@ from django.http import HttpResponseRedirect
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
 
-from config.log import get_logging_config_dict
+from config.log import get_logging_config_dict, redact_rio_credentials
 from config import kms
 from apps.utils.crypto import LEGACY_SYMMETRIC_CIPHER_CLASSES
 
@@ -118,6 +119,11 @@ else:
 
 SESSION_EXPIRE_AT_BROWSER_CLOSE = True
 
+# Web 和 API 分别按部署注入，未配置时 Blueapps 不识别 RIO 请求。
+RIO_TOKEN = os.getenv("BKAPP_RIO_TOKEN", "").strip()
+if RIO_TOKEN:
+    logging.getLogger("component").addFilter(redact_rio_credentials)
+
 # 设置pyinstrument的profiler开关
 PYINSTRUMENT_URL_ARGUMENT = "bk-log-profile"
 
@@ -149,6 +155,7 @@ MIDDLEWARE = (
     "apps.middleware.apigw.ApiGatewayJWTMiddleware",  # JWT 认证，解析请求头中的 X-Bkapi-JWT，获取 request.jwt 对象
     "apigw_manager.apigw.authentication.ApiGatewayJWTAppMiddleware",  # 根据 request.jwt，获取 request.app 对象
     "apigw_manager.apigw.authentication.ApiGatewayJWTUserMiddleware",  # 根据 request.jwt，获取 request.user 对象
+    *(("blueapps.account.components.rio.middlewares.RioLoginRequiredMiddleware",) if RIO_TOKEN else ()),
     # "blueapps.account.middlewares.LoginRequiredMiddleware",
     # 注释掉是因为ApiTokenAuthenticationMiddleware中针对非TOKEN校验的会继承父类
     "apps.middleware.api_token_middleware.ApiTokenAuthenticationMiddleware",
@@ -602,6 +609,7 @@ AUTH_USER_MODEL = "account.User"
 AUTHENTICATION_BACKENDS = (
     "apps.middleware.api_token_middleware.ApiTokenAuthBackend",
     "apps.middleware.apigw.UserModelBackend",
+    *(("blueapps.account.components.rio.backends.RioBackend",) if RIO_TOKEN else ()),
     "blueapps.account.backends.BkJwtBackend",
     "blueapps.account.backends.UserBackend",
     "django.contrib.auth.backends.ModelBackend",
@@ -645,6 +653,8 @@ FEATURE_TOGGLE = {
     "scenario_log": os.environ.get("BKAPP_FEATURE_SCENARIO_LOG", "on"),  # 采集
     "scenario_bkdata": "on",  # 数据平台
     "scenario_es": os.environ.get("BKAPP_FEATURE_SCENARIO_ES", "on"),  # 第三方ES：依赖采集接入
+    # 日志采集 V4 数据链路，数据库中的特性开关配置优先
+    "log_v4_data_link": "on",
     # 日志采集-字段类型
     "es_type_object": os.environ.get("BKAPP_ES_TYPE_OBJECT", "on"),
     "es_type_nested": os.environ.get("BKAPP_ES_TYPE_NESTED", "off"),
@@ -1385,8 +1395,8 @@ BK_APP_TENANT_ID = "system"
 ALL_TENANT_SET_ID = 1
 # 已经初始化的租户列表
 INITIALIZED_TENANT_LIST = [BK_APP_TENANT_ID]
-# 兼容非多租户模式
-APIGW_ENABLED = not (ENABLE_MULTI_TENANT_MODE or "test" in sys.argv)
+# Blueapps 用此开关在 ready 中从 ESB 拉取公钥。网关 JWT 验签独立使用 sync_apigw 同步的公钥。
+APIGW_ENABLED = not (ESB_DISABLED or ENABLE_MULTI_TENANT_MODE or "test" in sys.argv)
 USE_APIGW = ESB_DISABLED or os.getenv("BKAPP_USE_APIGW", "false").lower() == "true"
 
 # 与监控统一的 NodeMan V3 环境级总开关。为 true 时强制准入，其余取值为 false 并按 DB 灰度。

@@ -613,7 +613,8 @@ class SpaceTableIDRedis:
 
         ResultTable 存在时，顶层路由只由 ``default_storage`` 决定，保留下来的另一类
         Storage 仅提供历史查询配置；没有 ResultTable 时才兼容早期孤立 Storage。
-        虚拟表的顶层标签、别名、options 和同类型 Storage 配置优先取虚拟表自身，
+        场景检索按 labels 选表，虚拟表只使用自身的 labels，避免重复命中实体表。
+        data_label、别名、options 和同类型 Storage 配置优先取虚拟表自身，
         缺失时回退实体表；历史分段则来自 ``origin_table_id`` 指向的实体表。
 
         返回的 ``claimed_table_ids`` 表示应由日志路由占用的 table_id。它有意包含当前
@@ -731,7 +732,7 @@ class SpaceTableIDRedis:
             for row in models.ResultTable.objects.filter(
                 bk_tenant_id=bk_tenant_id,
                 table_id__in=origin_table_ids,
-            ).values("table_id", "data_label", "labels")
+            ).values("table_id", "data_label")
         }
         origin_es_map = {
             row["table_id"]: row
@@ -901,7 +902,7 @@ class SpaceTableIDRedis:
             rt = rt_map.get(table_id, {})
             origin_rt = rt_map.get(source_table_id) or origin_rt_map.get(source_table_id) or {}
             data_label = rt.get("data_label") or origin_rt.get("data_label") or ""
-            labels = rt.get("labels") or origin_rt.get("labels") or {}
+            labels = rt.get("labels") or {}
             field_alias = field_alias_map.get(table_id) or field_alias_map.get(source_table_id) or {}
             # 顶层配置代表当前存储。ES/Doris 任一严格校验失败时都不返回该 table_id，
             # 调用方仍会认领它，从而既不写入残缺 payload，也不以指标 payload 覆盖旧配置。

@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import threading
+import time
 from typing import Any
 
 from django.conf import settings
@@ -18,6 +19,10 @@ from django.http import HttpRequest
 from jsonschema import Draft7Validator, Draft202012Validator, ValidationError as JsonSchemaValidationError
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from ai_agent.services.agent_timing import DIRECTORY_TOOLS, TIMING_TOOLS, project_timing
+from ai_agent.services.metric_series import normalize_metric_series
+from ai_agent.services.query_summary import compact_query_result, enrich_strategy_result
+from ai_agent.services.trace_summary import annotate_trace_result, trace_detail_summary
 from bkmonitor.utils.local import local
 from bkmonitor.utils.request import get_request, set_request
 from constants.common import DEFAULT_TENANT_ID
@@ -25,6 +30,7 @@ from kernel_api.unified_mcp.permissions import (
     INTERNAL_FIELDS,
     AuthorizationUnavailable,
     authenticated_session_user,
+    log_index_sets,
     log_mcp_event,
     normalize_biz_id_arg,
     session_permission_state,
@@ -82,6 +88,15 @@ def _result_rows(result: Any):
     if isinstance(data, list):
         return data, lambda rows: {**result, "data": rows}
     if isinstance(data, dict):
+        # 策略列表还包含通知组、标签等筛选项，不能把这些目录当作策略行。
+        primary = {
+            "search_alarm_strategies": "strategy_config_list",
+            "get_index_set_fields": "fields",
+            "get_trace_detail": "trace_data",
+            "search_spans": "data",
+        }.get(result.get("tool_name"))
+        if primary and isinstance(data.get(primary), list):
+            return data[primary], lambda rows: {**result, "data": {**data, primary: rows}}
         lists = [(key, value) for key, value in data.items() if isinstance(value, list) and value]
         if lists:
             key = max(lists, key=lambda item: _json_size(item[1]))[0]
@@ -89,34 +104,91 @@ def _result_rows(result: Any):
     return None, None
 
 
-def _trace_detail_summary(data: dict) -> dict | None:
-    rows = data.get("trace_data")
-    if not isinstance(rows, list) or not rows:
-        return None
-    spans = [row for row in rows if isinstance(row, dict)]
-    span_ids = {row.get("span_id") for row in spans if isinstance(row.get("span_id"), str)}
-    children = [
-        row
-        for row in spans
-        if row.get("parent_span_id") in span_ids
-        and type(row.get("elapsed_time")) in (int, float)
-        and row["elapsed_time"] >= 0
-    ]
-    slowest = sorted(children, key=lambda row: row["elapsed_time"], reverse=True)[:8]
-    samples = [
-        {
-            "spanId": row.get("span_id"),
-            "traceId": row.get("trace_id"),
-            "serviceName": (row.get("resource") or {}).get("service.name"),
-            "spanName": row.get("span_name"),
-            "duration_us": row["elapsed_time"],
-        }
-        for row in slowest
-    ]
-    errors = sum(
-        (row.get("status") or {}).get("code") in (2, "2") for row in spans if isinstance(row.get("status"), dict)
+def _scene_index_set_ids(route, user, biz):
+    """Resolve the complete server routing result, never infer sources from sampled rows."""
+    if not isinstance(route, dict) or route.get("is_partial"):
+        return []
+    explicit = route.get("index_set_ids")
+    if explicit is not None and (
+        not isinstance(explicit, list) or not explicit or not all(type(i) is int and i > 0 for i in explicit)
+    ):
+        return []
+    indices = set(explicit or [])
+    tables = route.get("result_table_id")
+    if tables is None:
+        return sorted(indices)
+    if not isinstance(tables, list) or not tables or not all(isinstance(t, str) and t for t in tables):
+        return []
+    physical = set()
+    for table in tables:
+        if match := re.fullmatch(r"bklog_index_set_([1-9][0-9]{0,18})(?:_.+)?", table):
+            indices.add(int(match[1]))
+        else:
+            physical.add(table)
+    if physical:
+        try:
+            catalog = log_index_sets(user, biz)
+        except AuthorizationUnavailable:
+            return []
+        matched = set()
+        for item in catalog:
+            if not isinstance(item, dict) or not isinstance(item.get("indices"), list):
+                continue
+            for source in item["indices"]:
+                table = source.get("result_table_id") if isinstance(source, dict) else None
+                if isinstance(table, str) and table in physical:
+                    index = item.get("index_set_id")
+                    if type(index) is not int or index <= 0:
+                        return []
+                    indices.add(index)
+                    matched.add(table)
+        if physical != matched:
+            return []
+    return sorted(indices)
+
+
+def _complete_alert_result(result: dict) -> bool:
+    """告警详情只有在宿主未裁剪、关键词过滤未丢行时，才能作为完整证据。"""
+    if result.get("status") != "success" or result.get("host_truncation"):
+        return False
+    filtered = result.get("host_filter")
+    if filtered is None:
+        return True
+    return (
+        isinstance(filtered, dict)
+        and type(filtered.get("matched_rows")) is int
+        and type(filtered.get("upstream_rows")) is int
+        and 0 <= filtered["matched_rows"] == filtered["upstream_rows"]
     )
-    return {"span_count": len(spans), "error_count": errors, "slowest_children": samples}
+
+
+def _dashboard_rows(folders):
+    """先展开已授权的仪表盘，再按条目过滤与截断，避免首个目录过大导致整页为空。"""
+    return [
+        {"folder": folder.get("title"), "title": item["title"], "uid": item.get("uid")}
+        for folder in folders
+        if isinstance(folder, dict) and isinstance(folder.get("dashboards"), list)
+        for item in folder["dashboards"]
+        if isinstance(item, dict) and item.get("has_permission") is True and item.get("title")
+    ]
+
+
+def _event_samples(data):
+    """事件检索只返回当前页，不能用 limit、样本数或过滤后的条数推算命中总数。"""
+
+    def display(field):
+        if isinstance(field, dict):
+            return field.get("alias") or field.get("value")
+        return field
+
+    keys = ("time", "source", "event_name", "type", "target", "event.content")
+    items = [{key: display(row[key]) for key in keys if key in row} for row in data["list"] if isinstance(row, dict)]
+    return {
+        "list": items,
+        "sample_count": len(items),
+        "total": None,
+        "display_hint": "仅有本页样本，未返回命中总数。直接用文字列出时间、事件和目标，不调用发卡工具。",
+    }
 
 
 def schema_outline(schema: dict[str, Any], *, limit: int = 3000) -> dict[str, Any]:
@@ -224,10 +296,10 @@ INLINE_OBSERVABILITY_TOOL_SPECS: dict[str, dict[str, Any]] = {
     "execute_tool": {
         "description": (
             "[只读执行] 按契约在进程内以当前登录用户身份执行监控只读查询工具；先满足 prerequisites。"
-            "首次使用某工具应先调 lookup_tool_schema 再生成参数，不要在同一批并行调用读取契约与执行；"
+            "已有明确参数契约可直接执行，否则先调 lookup_tool_schema；不要在同一批并行调用读取契约与执行。"
             "参数不符时按返回的 mcp_error_hint 与 expected_input 一次修正。"
             "tool_args 只传业务参数，bk_biz_id 由宿主强制绑定当前业务。"
-            "含 start_time/end_time 的工具必须传顶层 time_range，并从 tool_args 省略这两个字段，"
+            "工具需要指定时间时传顶层 time_range，并从 tool_args 省略 start_time/end_time，"
             '例如最近 15 分钟传 time_range={"lookback":15,"unit":"minutes"}，由宿主生成准确时间戳。'
             "目录型结果较大时可传 row_keyword 在宿主侧过滤匹配行；时间跨度最多 24 小时，分页最多 100 条。"
             "成功返回的 result_ref 可直接传给 publish_*_card 发布结构化卡片。"
@@ -237,6 +309,10 @@ INLINE_OBSERVABILITY_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "tool_name": {"type": "string", "maxLength": 128},
                 "tool_args": {"type": "object"},
                 "time_range": TIME_RANGE_SCHEMA,
+                "timing_only": {
+                    "type": "boolean",
+                    "description": "仅查 Agent 耗时时用于 APM 应用、服务、问答列表和执行线，精简目录并省略消息正文。",
+                },
                 "row_keyword": {
                     "type": "string",
                     "minLength": 1,
@@ -383,16 +459,21 @@ class InlineObservabilitySession:
         bk_biz_id: Any,
         time_anchor: datetime | None = None,
         followup_context: dict | None = None,
+        direct_alert_id: str = "",
+        alert_reader=None,
     ):
+        self._alert_reader = alert_reader
         self.user_ctx = user_ctx
         self.biz_id_int = _parse_strict_biz_id(bk_biz_id)
         self.biz_id = str(self.biz_id_int)
-        self.time_anchor = time_anchor
+        # 每轮创建独立会话。固定相对时间的终点，让关键词查询、结构化过滤和聚类可比较。
+        self.time_anchor = time_anchor or datetime.now(timezone.utc)
         self.followup_context = followup_context or {}
         self._lock = threading.RLock()
-
-    def _now(self) -> datetime:
-        return self.time_anchor or datetime.now(timezone.utc)
+        self._unavailable_tools: dict[str, str] = {}
+        self._timing_directories: dict[tuple, list] = {}
+        self._direct_alert_id = direct_alert_id
+        self._authorized_graph = None
 
     def _time_values(
         self,
@@ -407,7 +488,7 @@ class InlineObservabilitySession:
             )
         try:
             if "lookback" in time_range:
-                end = self._now()
+                end = self.time_anchor
                 seconds = (
                     int(time_range["lookback"])
                     * {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400}[time_range["unit"]]
@@ -624,7 +705,9 @@ class InlineObservabilitySession:
                 "next_step": "请用户按 apply_url 申请权限后重试" if missing else "",
             }
 
-    def _apply_row_keyword_and_cap(self, result: dict[str, Any], row_keyword: str | None) -> dict[str, Any]:
+    def _apply_row_keyword_and_cap(
+        self, result: dict[str, Any], row_keyword: str | None, *, app_name: str = ""
+    ) -> dict[str, Any]:
         if row_keyword:
             rows, rebuild = _result_rows(result)
             if rows is None:
@@ -642,8 +725,20 @@ class InlineObservabilitySession:
                     "upstream_rows": len(rows),
                 },
             }
+        # 限定在已授权且匹配的行内统计，避免摘要包含被过滤掉的 Span。
+        if result.get("status", "success") == "success" and result.get("tool_name") in {
+            "get_trace_detail",
+            "search_spans",
+            "get_span_detail",
+        }:
+            result = {
+                **result,
+                "data": annotate_trace_result(result["tool_name"], result.get("data"), app_name=app_name),
+            }
         if _json_size(result) <= MAX_RESPONSE_BYTES:
             return result
+        if view := compact_query_result(result, lambda candidate: _json_size(candidate) <= MAX_RESPONSE_BYTES):
+            return view
         rows, rebuild = _result_rows(result)
         if rows is None:
             raise InlineObservabilityError(
@@ -674,14 +769,51 @@ class InlineObservabilitySession:
             },
         }
 
-    def execute_tool(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _query_timing(self, tool_name: str, values: dict, state: dict):
+        # 每次都先完成当前用户、资源及权限校验。只在同一轮复用小目录，按权限来源隔离。
+        key = None
+        if tool_name in DIRECTORY_TOOLS:
+            key = (
+                tool_name,
+                state["authorization_source"],
+                state["matched_action_id"],
+                json.dumps(values, sort_keys=True),
+            )
+            if key in self._timing_directories:
+                return deepcopy(self._timing_directories[key])
+
+        raw = dispatch_tool(tool_name, dict(values))
+        try:
+            data = project_timing(tool_name, raw)
+        except ValueError as exc:
+            raise InlineObservabilityError("invalid_timing_result", "未取得有效的 Agent 耗时数据。") from exc
+        if key and data and len(self._timing_directories) < 8 and _json_size(data) <= MAX_RESPONSE_BYTES:
+            self._timing_directories[key] = deepcopy(data)
+        return data
+
+    def execute_tool(self, args: dict[str, Any], *, graph_access_checker=None) -> dict[str, Any]:
+        # 只有标准趋势追问的宿主能绑定原图。沿用指标范围查询的目录、参数、时间及权限检查，
+        # 但以告警详情页的图表服务读取样本，避免 PromQL 计算时刻与原图桶起点错位。
+        graph = args.get("tool_name") == "alert_graph_query"
+        if graph:
+            if not self._authorized_graph or args != {
+                "tool_name": "alert_graph_query",
+                "tool_args": {"id": self._direct_alert_id},
+            }:
+                raise InlineObservabilityError("invalid_alert_graph", "请先核对本轮告警详情。")
+            args = self._authorized_graph
         tool_name = str(args.get("tool_name") or "").strip()
+        if tool_name == "get_alert_info":
+            # 后续查询只能使用最近一次完整详情生成的原图参数。
+            self._authorized_graph = None
         raw_tool_args = args.get("tool_args")
         if not isinstance(raw_tool_args, dict):
             raise InlineObservabilityError("invalid_tool_args", "tool_args 必须是 JSON 对象。")
 
         registry = get_tool_registry()
         tool = self._get_readonly_tool(tool_name)
+        if tool_name in self._unavailable_tools:
+            raise AuthorizationUnavailable(code=self._unavailable_tools[tool_name])
         values = deepcopy(raw_tool_args)
 
         if INTERNAL_FIELDS.intersection(values):
@@ -707,16 +839,26 @@ class InlineObservabilitySession:
 
         schema = tool.input_schema
         properties = schema.get("properties") or {}
+        # 快照与告警详情的 id 都是告警 ID，当前策略详情的 id 则是策略 ID。
+        id_is_alert = tool_name in {"get_alert_info", "get_strategy_snapshot"}
+        if self.followup_context.get("dynamic_alert"):
+            # 动态推荐只继承服务端确认的告警，不能让模型提供的参数替换查询目标。
+            fields = ("alert_id", "id") if id_is_alert else ("alert_id",)
+            if any(key in values and values[key] != self.followup_context["alert_id"] for key in fields):
+                raise InlineObservabilityError("alert_target_mismatch", "追问目标与上一轮已确认的告警不一致。")
         for key in ("alert_id", "app_name", "trace_id", "span_id", "index_set_id"):
             if key in properties and key in self.followup_context:
                 values.setdefault(key, self.followup_context[key])
-        if tool_name == "get_alert_info" and self.followup_context.get("alert_id"):
+        if id_is_alert and self.followup_context.get("alert_id"):
             values.setdefault("id", str(self.followup_context["alert_id"]))
         biz_type = (properties.get("bk_biz_id") or {}).get("type")
         if biz_type == "integer":
             values["bk_biz_id"] = self.biz_id_int
         else:
             values["bk_biz_id"] = self.biz_id
+
+        if tool_name == "list_alerts" and "show_aggs" in properties:
+            values.setdefault("show_aggs", False)
 
         # Enforce pagination bounds <= 100
         for key in ("page_size", "limit", "size", "per_page"):
@@ -757,17 +899,25 @@ class InlineObservabilitySession:
             contract = tool.schema_payload(registry.catalog_version)
             from ai_agent.services.card_followup import followup_time_range
 
-            generated, time_window = self._time_values(
-                args.get("time_range") or followup_time_range(self.followup_context),
-                properties,
-                contract.get("limits") or {},
-            )
-            values.update(generated)
+            effective_range = args.get("time_range") or followup_time_range(self.followup_context)
+            # The event time-series endpoint can resolve its own window from the alert.
+            if effective_range or tool_name != "get_alert_event_ts":
+                generated, time_window = self._time_values(effective_range, properties, contract.get("limits") or {})
+                values.update(generated)
         elif args.get("time_range"):
             raise InlineObservabilityError(
                 "tool_does_not_accept_time_range",
                 f"工具 {tool_name} 不接收时间窗口参数，请去掉 time_range 后重试。",
             )
+
+        timing_only = args.get("timing_only", False)
+        if timing_only:
+            if tool_name not in TIMING_TOOLS:
+                raise InlineObservabilityError("unsupported_timing_query", "此工具不支持 timing_only，请移除该参数。")
+            if tool_name not in DIRECTORY_TOOLS and values.setdefault("group_field", "trace_id") != "trace_id":
+                raise InlineObservabilityError("unsupported_timing_query", "耗时统计请按 trace_id 查询单轮执行线。")
+            if tool_name == "llm_mcp_search_flows":
+                values["include_input_output"] = False
 
         # Validate tool_args against Draft7 JSON Schema
         normalize_biz_id_arg(values)
@@ -795,10 +945,28 @@ class InlineObservabilitySession:
                     hint=f"{required_arg}: required for target_type={target_type}",
                     expected_input=schema_outline(schema),
                 )
+            if target_type == "scene":
+                # The caller's optional index (including a card default) does not select the tables.
+                values.pop("index_set_id", None)
 
         # Strict user-level IAM authorization + isolated request execution
         with inprocess_request_scope(self.user_ctx, self.biz_id_int) as scoped_request:
-            state = session_permission_state(tool, scoped_request, self.biz_id_int, values, include_apply_guide=True)
+            strict = (self._alert_reader or self._direct_alert_id) and tool_name in {
+                "get_alert_info",
+                "search_spans",
+                "get_trace_detail",
+                "get_span_detail",
+                "search_logs",
+                "get_index_set_fields",
+            }
+            state = session_permission_state(
+                tool,
+                scoped_request,
+                self.biz_id_int,
+                values,
+                include_apply_guide=True,
+                **({"native_only": True} if strict else {}),
+            )
             if state["state"] != "granted":
                 action_id = state.get("action_id") or tool.iam_action
                 action_name = _action_display_name(action_id)
@@ -814,26 +982,118 @@ class InlineObservabilitySession:
             scoped_request.mcp_permission_action = state["matched_action_id"]
             if tool.native_permission:
                 scoped_request.native_mcp_tool = tool.name
-            data = dispatch_tool(tool_name, dict(values))
+            if tool_name == "get_trace_detail" and not args.get("row_keyword"):
+                # 仅本次进程内查询可在 MCP 超限时改为同一批 Span 的摘要，不能跳过本地行过滤。
+                scoped_request.inline_trace_summary = trace_detail_summary
+            # Follow-ups may inherit the actual resource from a server-bound card.
+            resource_scope = {
+                key: values[key]
+                for key in ("index_set_id", "app_name", "service_name", "alert_id", "id", "dashboard_uid", "table_id")
+                if type(values.get(key)) in (int, str)
+            }
+            if tool_name in {"search_logs", "analyze_field"}:
+                resource_scope["target_type"] = target_type
+                if target_type == "scene":
+                    scoped_request.inline_scene_route = None
+            if self._alert_reader and (graph or tool_name == "get_alert_traces"):
+                if graph:
+                    tool_name = "alert_graph_query"
+                    data, resource_scope = self._alert_reader(
+                        tool_name,
+                        self._direct_alert_id,
+                        start_time=int(values["start_time"]),
+                        end_time=int(values["end_time"]),
+                    )
+                else:
+                    data, resource_scope = self._alert_reader(tool_name, values["alert_id"])
+                    resource_scope = {**resource_scope, "alert_id": values["alert_id"]}
+            elif graph:
+                data = _read_alert_graph(
+                    alert_id=self._direct_alert_id,
+                    bk_biz_id=self.biz_id_int,
+                    start_time=int(values["start_time"]),
+                    end_time=int(values["end_time"]),
+                    **({"authorize_graph": graph_access_checker} if graph_access_checker else {}),
+                )
+                tool_name = "alert_graph_query"
+            elif timing_only:
+                data = self._query_timing(tool_name, values, state)
+            else:
+                data = dispatch_tool(tool_name, dict(values))
+            if resource_scope.get("target_type") == "scene":
+                route = scoped_request.inline_scene_route or data
+                resource_scope["index_set_ids"] = _scene_index_set_ids(route, scoped_request.user, self.biz_id_int)
 
-        if tool_name == "get_trace_detail" and isinstance(data, dict):
-            if trace_summary := _trace_detail_summary(data):
-                trace_summary["app_name"] = values.get("app_name", "")
-                data = {**data, "trace_summary": trace_summary}
+        if tool_name == "search_spans" and self._direct_alert_id:
+            from ai_agent.services.alert_instances import project_spans
 
+            data = project_spans(data)
+        if tool_name == "get_dashboard_tree_list" and isinstance(data, list):
+            data = _dashboard_rows(data)
         raw_result: dict[str, Any] = {
             "status": "success",
             "tool_name": tool_name,
             "data": data,
             "meta": {"truncated": False},
         }
-        bounded = self._apply_row_keyword_and_cap(raw_result, args.get("row_keyword"))
+        if tool_name == "get_trace_detail" and isinstance(data, dict) and data.get("summary_only") is True:
+            raw_result["truncated"] = True
+            raw_result["data"] = {"trace_summary": {**data["trace_summary"], "app_name": values.get("app_name", "")}}
+        if isinstance(data, dict) and data.get("is_partial") is True:
+            raw_result["status"] = "partial_result"
+            reasons = data.get("partial_reasons")
+            if isinstance(reasons, list):
+                raw_result["partial_scopes"] = sorted(
+                    {
+                        scope
+                        for reason in reasons
+                        if isinstance(reason, dict) and isinstance(reason.get("scopes"), list)
+                        for scope in reason["scopes"]
+                        if isinstance(scope, str)
+                    }
+                )
+        elif tool_name == "execute_range_query":
+            raw_result["data"] = normalize_metric_series(data)
+        raw_result = enrich_strategy_result(raw_result, values)
+        bounded = self._apply_row_keyword_and_cap(
+            raw_result, args.get("row_keyword"), app_name=values.get("app_name", "")
+        )
 
         facts: dict[str, Any] = {}
+        if timing_only and tool_name not in DIRECTORY_TOOLS:
+            facts["timing_scope"] = (
+                "elapsed_time 单位为微秒。has_output 仅表示有输出预览。span_timing 只统计返回的节点，"
+                "sum_us 仅含 timed_count 个有耗时的节点，可能并行或嵌套，不能相加当作整轮耗时。"
+            )
         final_data = bounded.get("data")
+        if tool_name == "get_index_set_fields" and isinstance(data, dict) and isinstance(data.get("config"), list):
+            for item in data["config"]:
+                if (
+                    isinstance(item, dict)
+                    and item.get("name") == "clustering_config"
+                    and type(item.get("is_active")) is bool
+                ):
+                    facts["clustering_enabled"] = item["is_active"]
+                    break
+        if tool_name == "get_alert_info" and _complete_alert_result(bounded):
+            from ai_agent.services.alert_metric_query import alert_metric_query
+
+            query = alert_metric_query(final_data, alert_id=values.get("id"), bk_biz_id=self.biz_id)
+            if query:
+                if self._direct_alert_id and self._direct_alert_id == str(values.get("id")):
+                    self._authorized_graph = query
+                facts["alert_metric_query"] = query
         if tool_name == "search_logs" and isinstance(final_data, dict) and isinstance(final_data.get("list"), list):
             rows = final_data["list"]
+            conditions = values.get("conditions")
+            filters = conditions.get("field_list") if isinstance(conditions, dict) else None
             facts = {
+                "structured_filter_fields": [
+                    rule["field_name"]
+                    for rule in (filters if isinstance(filters, list) else [])
+                    if isinstance(rule, dict) and isinstance(rule.get("field_name"), str)
+                ],
+                "total_scope": "上游查询命中数，不包含 row_keyword 对当前页样本的二次过滤。",
                 "returned_rows": len(rows),
                 "reported_total": final_data.get("total"),
                 "independent_event_count": "unknown",
@@ -858,6 +1118,7 @@ class InlineObservabilitySession:
                 "tool_name": tool_name,
             },
             **({"host_evidence": facts} if facts else {}),
+            **({"_resource_scope": resource_scope} if resource_scope else {}),
             **bounded,
         }
 
@@ -875,7 +1136,35 @@ class InlineObservabilitySession:
                 hint=f"{field_path}: {err.message}"[:240],
             ) from None
         with self._lock:
-            return getattr(self, name)(params)
+            try:
+                return getattr(self, name)(params)
+            except AuthorizationUnavailable as error:
+                # 仅在本轮阻止同一工具重复访问失败的鉴权服务，不跨用户或跨会话缓存。
+                if name == "execute_tool":
+                    self._unavailable_tools[params["tool_name"].strip()] = error.get_codes()
+                raise
+
+
+def _read_alert_graph(*, alert_id, bk_biz_id, start_time, end_time, authorize_graph=None):
+    """不接收客户端查询配置。由告警服务从原策略重建，去掉对照曲线和无关的 Trace。"""
+    from core.drf_resource import resource
+
+    if authorize_graph is not None:
+        from fta_web.alert_v2.resources import AlertGraphQueryResource
+
+        reader = AlertGraphQueryResource(context={"authorize_graph": authorize_graph})
+    else:
+        reader = resource.alert_v2.alert_graph_query
+    result = reader.request(
+        id=alert_id, bk_biz_id=bk_biz_id, start_time=start_time, end_time=end_time, expression="a", include_trace=False
+    )
+    if not isinstance(result, dict) or not isinstance(result.get("series"), list):
+        raise InlineObservabilityError("invalid_alert_graph", "未取得有效告警原图。")
+    return {
+        "series": [row for row in result["series"] if row.get("time_offset", "current") == "current"],
+        "is_partial": result.get("is_partial", False),
+        "truncated": result.get("truncated", False),
+    }
 
 
 def dispatch_tool(tool_name: str, tool_args: dict[str, Any]):
@@ -908,11 +1197,18 @@ def _format_inline_error(error: Exception, tool_name: str) -> dict[str, Any]:
             "hint": "当前用户无权访问目标业务或资源。请告知用户并停止读取该对象，不要重试。",
         }
     if isinstance(error, AuthorizationUnavailable):
+        if error.get_codes() == "bkbase_metadata_unavailable":
+            return {
+                "error": "bkbase_metadata_unavailable",
+                "isError": True,
+                "tool_name": tool_name,
+                "message": "无法从 BkBase 核实结果表归属，未执行 SQL。请核对表来源，本轮不要重试 SQL。监控时序请按告警图查询。",
+            }
         return {
             "error": "authorization_unavailable",
             "isError": True,
             "tool_name": tool_name,
-            "message": "权限服务暂时不可用，已按安全策略拒绝访问，请稍后重试。",
+            "message": "权限服务暂时不可用，已按安全策略拒绝访问。本轮请停止重试该工具，说明缺少的证据。",
         }
     if isinstance(error, InlineObservabilityError):
         payload = {
@@ -927,6 +1223,21 @@ def _format_inline_error(error: Exception, tool_name: str) -> dict[str, Any]:
             payload["expected_input"] = error.expected_input
         return payload
     if isinstance(error, ValidationError):
+        if isinstance(error.detail, dict) and error.detail.get("reason") == "result_too_large":
+            if tool_name == "get_trace_detail":
+                return {
+                    "error": "result_too_large",
+                    "isError": True,
+                    "tool_name": tool_name,
+                    "message": "未取得整条 Trace。按 trace_id 用 search_spans 查询样本，不能据此推断整条链的状态或根因。",
+                }
+            return {
+                "error": "result_too_large",
+                "isError": True,
+                "tool_name": tool_name,
+                "message": "上游结果超过返回上限，未收到数据。优先按对象或字段过滤，不要原样重试。"
+                "若只能查询更短的时段，必须列明实际窗口，不能推断原时段的整体结果。",
+            }
         return {
             "error": "validation_error",
             "isError": True,
@@ -934,6 +1245,16 @@ def _format_inline_error(error: Exception, tool_name: str) -> dict[str, Any]:
             "message": str(error.detail) if hasattr(error, "detail") else str(error),
             "hint": "请检查参数是否符合工具 Schema 要求后修正重试一次。",
         }
+    # 日志平台已明确返回聚类未开放或配置不存在。不要回显原异常中的请求详情。
+    if tool_name == "search_log_clustering_pattern":
+        response = getattr(error, "data", None)
+        if isinstance(response, dict) and str(response.get("code")) in {"36102001", "36102005"}:
+            return {
+                "error": "log_clustering_unavailable",
+                "isError": True,
+                "tool_name": tool_name,
+                "message": "该索引的聚类未开放或未配置。不要重试聚类，按原条件查询日志并标明仅按样本归纳。",
+            }
     logger.warning(
         "Inline observability tool [%s] failed (%s)",
         tool_name,
@@ -947,6 +1268,19 @@ def _format_inline_error(error: Exception, tool_name: str) -> dict[str, Any]:
     }
 
 
+def _project_log_columns(result, tool_args):
+    """在完整证据登记后再裁剪模型上下文，避免内部索引列占满样本预算。"""
+    columns = tool_args.get("keep_columns")
+    data = result.get("data")
+    if not isinstance(columns, list) or not columns or not isinstance(data, dict):
+        return result
+    rows = data.get("list")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return result
+    projected = [{key: val for key, val in row.items() if key in columns} or row for row in rows]
+    return {**result, "data": {**data, "list": projected}}
+
+
 def build_inline_observability_tools(
     *,
     bk_biz_id: Any,
@@ -954,20 +1288,30 @@ def build_inline_observability_tools(
     request: Any = None,
     time_anchor: datetime | None = None,
     followup_context: dict | None = None,
+    direct_alert_id: str = "",
+    captured_user: CapturedUserContext | None = None,
+    deadline: float | None = None,
+    alert_reader=None,
 ) -> list[Any]:
     """Build the 5 in-process Unified MCP read-only HermesTool instances for the current user & biz."""
     from hermes_core import HermesTool
+    from opentelemetry import trace
 
     from ai_agent.services.hermes_executor import _tool_timeout_seconds, run_sync_with_timeout
     from ai_agent.services.tool_presentation import bound_tool_result_for_model
 
-    user_ctx = capture_user_context(request=request)
+    user_ctx = captured_user or capture_user_context(request=request)
     if user_ctx is None:
         logger.warning("build_inline_observability_tools: unauthenticated request; skipping inline tools")
         return []
     try:
         session = InlineObservabilitySession(
-            user_ctx=user_ctx, bk_biz_id=bk_biz_id, time_anchor=time_anchor, followup_context=followup_context
+            user_ctx=user_ctx,
+            bk_biz_id=bk_biz_id,
+            time_anchor=time_anchor,
+            followup_context=followup_context,
+            direct_alert_id=direct_alert_id,
+            alert_reader=alert_reader,
         )
     except InlineObservabilityError as error:
         logger.info("build_inline_observability_tools: invalid bk_biz_id (%s); skipping inline tools", error.code)
@@ -980,29 +1324,56 @@ def build_inline_observability_tools(
         def _make_handler(name: str):
             def _handler(**arguments):
                 timeout_sec = _tool_timeout_seconds()
+                # 首答补查共用一个截止时间，不能给每次读取重新分配完整预算。
+                if deadline is not None:
+                    timeout_sec = min(timeout_sec, deadline - time.monotonic())
+                    if timeout_sec <= 0:
+                        return {"isError": True, "error": "timeout", "tool_name": name}
 
                 def _invoke():
                     try:
                         return session.call(name, arguments)
                     except Exception as error:  # pylint: disable=broad-except
-                        return _format_inline_error(error, name)
+                        target = arguments.get("tool_name") if name == "execute_tool" else None
+                        return _format_inline_error(error, target if isinstance(target, str) and target else name)
 
-                timed_out, res = run_sync_with_timeout(_invoke, timeout=timeout_sec)
-                if timed_out:
-                    logger.warning("Inline observability tool timeout: %s (>%ss)", name, timeout_sec)
-                    return {
-                        "error": "timeout",
-                        "isError": True,
-                        "tool_name": name,
-                        "message": f"工具 {name} 执行超时（>{timeout_sec:g}s），请缩小查询范围或基于已有信息回答。",
-                    }
+                tracer = trace.get_tracer("bkmonitor.ai_whale")
+                with tracer.start_as_current_span(
+                    "ai_whale.observability.invoke",
+                    attributes={"bk.observability.operation": name},
+                    record_exception=False,
+                    set_status_on_exception=False,
+                ) as span:
+                    timed_out, res = run_sync_with_timeout(_invoke, timeout=timeout_sec)
+                    if timed_out:
+                        logger.warning("Inline observability tool timeout: %s (>%ss)", name, timeout_sec)
+                        res = {
+                            "error": "timeout",
+                            "isError": True,
+                            "tool_name": name,
+                            "message": f"工具 {name} 执行超时（>{timeout_sec:g}s），请缩小查询范围或基于已有信息回答。",
+                        }
+                    is_error = res.get("isError") is True or res.get("error") not in (None, False, "")
+                    if is_error:
+                        span.set_attribute("error.type", res.get("error") or "tool_execution_failed")
+                        span.set_status(trace.StatusCode.ERROR)
+                    else:
+                        span.set_attribute("bk.observability.outcome", res.get("status", "success"))
+                        if tool := (res.get("host_query") or {}).get("tool_name"):
+                            span.set_attribute("bk.observability.query", tool)
 
-                is_error = isinstance(res, dict) and (
-                    res.get("isError") is True or res.get("error") not in (None, False, "")
-                )
+                resource_scope = res.pop("_resource_scope", None)
                 ref_id = ""
-                if evidence_store is not None and not is_error and name == "execute_tool":
-                    underlying_name = str(arguments.get("tool_name") or name)
+                underlying_name = str(arguments.get("tool_name") or name).strip()
+                if (
+                    evidence_store is not None
+                    and name == "execute_tool"
+                    and underlying_name == "get_alert_info"
+                    and (is_error or not _complete_alert_result(res))
+                ):
+                    # 不保留失败内容，也不让先前的成功详情替代最近一次被拒、超时或不完整的读取。
+                    evidence_store.record(underlying_name, None, is_error=True)
+                elif evidence_store is not None and not is_error and name == "execute_tool":
                     # Record full data payload so publish_*_card(result_ref=...) can project without truncation.
                     evidence_payload = res.get("data") if isinstance(res, dict) and "data" in res else res
                     ref_id = evidence_store.record(
@@ -1012,8 +1383,23 @@ def build_inline_observability_tools(
                         if isinstance(arguments.get("tool_args"), dict)
                         else arguments,
                         time_window=(res.get("host_query") or {}).get("time_window"),
+                        resource_scope=resource_scope,
                         is_error=False,
                     )
+                    # 直接查询只消费本轮证据，跳过给模型用的深拷贝、序列化和长序列摘要。
+                    if direct_alert_id and ref_id:
+                        return {
+                            "result_ref": ref_id,
+                            "status": res.get("status"),
+                            "host_truncation": res.get("host_truncation"),
+                        }
+                    if ref_id and underlying_name == "search_logs":
+                        res = _project_log_columns(res, arguments.get("tool_args") or {})
+                # 保留本轮原始证据；只给模型发送展示字段，避免重复的原始事件和查询配置挤占预算。
+                if not is_error and res.get("tool_name") == "search_event_log":
+                    data = res.get("data")
+                    if isinstance(data, dict) and data.get("total") is None and isinstance(data.get("list"), list):
+                        res = {**res, "data": _event_samples(data)}
                 bounded = (
                     bound_tool_result_for_model(res)
                     if is_error

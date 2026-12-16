@@ -23,6 +23,14 @@ ADVANCED_OPTIONS = OrderedDict(
         ),
         ("UNIFY_QUERY_ROUTING_RULES", slz.ListField(label="统一查询路由规则", default=[])),
         (
+            "UNIFY_QUERY_MAX_TARGET_INSTANCES",
+            slz.IntegerField(
+                label="统一查询目标展开最大实例数上限（默认0表示不限制）",
+                default=getattr(settings, "UNIFY_QUERY_MAX_TARGET_INSTANCES", 0),
+                min_value=0,
+            ),
+        ),
+        (
             "ENABLE_BMW_ROUTE_REFRESH",
             slz.BooleanField(
                 label="通过 bk-monitor-worker 定向刷新 metadata 查询路由", default=settings.ENABLE_BMW_ROUTE_REFRESH
@@ -458,6 +466,7 @@ ADVANCED_OPTIONS = OrderedDict(
             "SYNC_BKBASE_META_BLACK_BIZ_ID_LIST",
             slz.ListField(label="同步计算平台RT元信息时的黑名单业务ID列表", default=[]),
         ),
+        ("ENABLE_BKBASE_RESULT_TABLE_V4", slz.BooleanField(label="使用 BKBase v4 查询结果表列表及详情", default=False)),
         ("ENABLE_SYNC_BKBASE_META_TASK", slz.BooleanField(label="是否开启计算平台RT元信息同步任务", default=False)),
         (
             "SYNC_BKBASE_META_SUPPORTED_STORAGE_TYPES",
@@ -771,7 +780,10 @@ STANDARD_CONFIGS = OrderedDict(
         ("APM_PROFILING_ENABLED", slz.BooleanField(label=_("APM Profiling 开启功能"), default=False)),
         ("APM_EBPF_ENABLED", slz.BooleanField(label=_("APM 前端是否开启EBPF功能"), default=False)),
         ("APM_TRPC_ENABLED", slz.BooleanField(label=_("APM 是否针对TRPC有特殊配置"), default=False)),
-        ("APM_TRPC_APPS", slz.DictField(label=_("APM TRPC 应用标记"), default={})),
+        (
+            "APM_TRPC_APPS",
+            slz.DictField(label=_("APM TRPC 应用标记（应用列表包含 * 时表示整业务）"), default={}),
+        ),
         ("APM_APP_STORAGE_ROUTES", slz.ListField(label=_("APM 应用存储路由"), default=[])),
         (
             "APM_RESOURCE_FILTER_METRICS_ENABLED_APPS",

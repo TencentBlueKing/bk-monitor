@@ -64,6 +64,20 @@ def test_missing_or_other_tenant_space_is_not_updated(bkms_space, monkeypatch, t
     assert bkms_space.status == "normal"
 
 
+def test_multi_tenant_bkms_space_requires_tenant_prefix(bkms_space, settings):
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    prefixed = Space.objects.create(
+        bk_tenant_id="tenant-main", space_type_id="bkci", space_id="tenant-main-bkms-test", space_name="prefixed"
+    )
+    for space_uid in [bkms_space.space_uid, "bkci__tenant-other-bkms-test"]:
+        serializer = SetBkmsSpaceStatusResource.RequestSerializer(data={"space_uid": space_uid, "status": "disabled"})
+        assert not serializer.is_valid()
+    result = SetBkmsSpaceStatusResource().request(space_uid=prefixed.space_uid, status="disabled")
+    assert result == {"space_uid": prefixed.space_uid, "status": "disabled"}
+    prefixed.refresh_from_db()
+    assert prefixed.status == "disabled"
+
+
 def test_existing_non_bkms_space_is_not_updated(bkms_space):
     other = Space.objects.create(
         bk_tenant_id="tenant-main", space_type_id="bkci", space_id="other-project", space_name="other-project"
@@ -106,7 +120,7 @@ def test_disabled_bkms_query_pushes_scope_into_database(bkms_space):
     assert not {-space.pk for space in controls} & disabled_ids
     assert len(queries) == 1
     sql = queries[0]["sql"]
-    assert "LIKE 'bkms-%'" in sql
+    assert "LIKE '%bkms-%'" in sql
     assert "LIKE BINARY" not in sql
     assert "`space_type_id` = 'bkci'" in sql
     assert "`status` = 'disabled'" in sql

@@ -9,6 +9,7 @@ specific language governing permissions and limitations under the License.
 """
 
 from unittest import mock
+
 from django.test import TestCase
 from django.utils import timezone
 
@@ -876,9 +877,7 @@ class TestK8sListResources(TestCase):
                 }
             ),
         ]
-        with mock.patch(
-            "monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.perform_request"
-        ) as mock_graph_unify_query:
+        with mock.patch("api.unify_query.default.QueryDataByPromqlResource.perform_request") as mock_graph_unify_query:
             mock_graph_unify_query.return_value = {"series": query_result}
             self.assertEqual(
                 meta.get_from_promql(
@@ -976,7 +975,7 @@ class TestK8sListResources(TestCase):
                 "target": "{namespace=bkmonitor-operator}",
                 "metric_field": "_result_",
                 "datapoints": [
-                    [2812.33, 1734425040000],
+                    [2812.33, (validated_request_data["end_time"] // 60 - 1) * 60000],
                 ],
                 "alias": "_result_",
                 "type": "line",
@@ -988,7 +987,7 @@ class TestK8sListResources(TestCase):
                 "target": "{namespace=blueking}",
                 "metric_field": "_result_",
                 "datapoints": [
-                    [40.77, 1734425040000],
+                    [40.77, (validated_request_data["end_time"] // 60 - 1) * 60000],
                 ],
                 "alias": "_result_",
                 "type": "line",
@@ -996,9 +995,7 @@ class TestK8sListResources(TestCase):
                 "unit": "",
             },
         ]
-        with mock.patch(
-            "monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.perform_request"
-        ) as mock_graph_unify_query:
+        with mock.patch("api.unify_query.default.QueryDataByPromqlResource.perform_request") as mock_graph_unify_query:
             mock_graph_unify_query.return_value = {"series": query_result}
             ns_list = ListK8SResources()(validated_request_data)["items"]
             self.assertEqual(
@@ -1088,7 +1085,7 @@ class TestK8sListResources(TestCase):
                 "target": "{namespace=blueking, workload_kind=Deployment, workload_name=bk-monitor-web}",
                 "metric_field": "_result_",
                 "datapoints": [
-                    [587.75, 1732602420000],
+                    [587.75, (validated_request_data["end_time"] // 60 - 1) * 60000],
                 ],
                 "alias": "_result_",
                 "type": "line",
@@ -1105,7 +1102,7 @@ class TestK8sListResources(TestCase):
                 "target": "{namespace=blueking, workload_kind=Deployment, workload_name=bk-monitor-web-beat}",
                 "metric_field": "_result_",
                 "datapoints": [
-                    [1.68, 1732602420000],
+                    [1.68, (validated_request_data["end_time"] // 60 - 1) * 60000],
                 ],
                 "alias": "_result_",
                 "type": "line",
@@ -1114,9 +1111,7 @@ class TestK8sListResources(TestCase):
             },
         ]
         # 附带历史数据
-        with mock.patch(
-            "monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.perform_request"
-        ) as mock_graph_unify_query:
+        with mock.patch("api.unify_query.default.QueryDataByPromqlResource.perform_request") as mock_graph_unify_query:
             mock_graph_unify_query.return_value = {"series": query_result}
             validated_request_data["with_history"] = True
             workload_list = ListK8SResources()(validated_request_data)
@@ -1215,7 +1210,7 @@ class TestK8sListResources(TestCase):
                 }""",
                 "metric_field": "_result_",
                 "datapoints": [
-                    [644.77, 1732794960000],
+                    [644.77, (validated_request_data["end_time"] // 60 - 1) * 60000],
                 ],
                 "alias": "_result_",
                 "type": "line",
@@ -1224,9 +1219,7 @@ class TestK8sListResources(TestCase):
             },
         ]
         # 附带历史数据
-        with mock.patch(
-            "monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.perform_request"
-        ) as mock_graph_unify_query:
+        with mock.patch("api.unify_query.default.QueryDataByPromqlResource.perform_request") as mock_graph_unify_query:
             mock_graph_unify_query.return_value = {"series": query_result}
             validated_request_data["with_history"] = True
             pod_list = ListK8SResources()(validated_request_data)
@@ -1258,7 +1251,7 @@ class TestK8sListResources(TestCase):
             "method": "sum",
             "column": "container_cpu_usage_seconds_total",
         }
-        latest_time = 1733104260000
+        latest_time = (validated_request_data["end_time"] // 60 - 1) * 60000
         old_time = latest_time - 60000
 
         def build_series(pod_name, datapoints):
@@ -1288,9 +1281,7 @@ class TestK8sListResources(TestCase):
             for index in range(24)
         ]
 
-        with mock.patch(
-            "monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.perform_request"
-        ) as mock_graph_unify_query:
+        with mock.patch("api.unify_query.default.QueryDataByPromqlResource.perform_request") as mock_graph_unify_query:
             mock_graph_unify_query.return_value = {"series": current_series + history_series}
             pod_list = ListK8SResources()(validated_request_data)
 
@@ -1327,21 +1318,19 @@ class TestK8sListResources(TestCase):
                 },
                 "target": "{namespace=blueking, pod=bk-monitor-web-579f6bf4bc-nmld9}",
                 "metric_field": "_result_",
-                "datapoints": [[661.64, 1733104260000]],
+                "datapoints": [[661.64, (validated_request_data["end_time"] // 60 - 1) * 60000]],
                 "alias": "_result_",
                 "type": "line",
                 "dimensions_translation": {},
                 "unit": "",
             }
         ]
-        with mock.patch(
-            "monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.perform_request"
-        ) as mock_graph_unify_query:
-            mock_graph_unify_query.return_value = {"series": query_result}
+        with mock.patch("api.unify_query.default.QueryDataByPromqlResource.perform_request") as mock_query_promql:
+            mock_query_promql.return_value = {"series": query_result}
             pod_list = ListK8SResources()(validated_request_data)
 
-        query_params = mock_graph_unify_query.call_args.args[0]
-        promql = query_params["query_configs"][0]["promql"]
+        query_params = mock_query_promql.call_args.args[0]
+        promql = query_params["promql"]
         self.assertIn('namespace="blueking"', promql)
         self.assertIn('workload_kind="Deployment"', promql)
         self.assertIn('workload_name="bk-monitor-web"', promql)
@@ -1443,7 +1432,7 @@ class TestK8sListResources(TestCase):
                 "sum by (workload_kind, workload_name, namespace, container_name, pod_name) "
                 '(last_over_time(rate(container_cpu_usage_seconds_total{bcs_cluster_id="BCS-K8S-00000",'
                 'container_name!="POD",namespace="blueking",workload_name="bk-monitor-web",'
-                'container_name=~"(monitor)"}[1m])[1m:]))'
+                'container_name=~"(monitor)"}[1m])[1m:1m]))'
             ),
         )
         query_result = [
@@ -1463,7 +1452,7 @@ class TestK8sListResources(TestCase):
                     workload_name=bk-monitor-web
                 }""",
                 "metric_field": "_result_",
-                "datapoints": [[661.64, 1733104260000]],
+                "datapoints": [[661.64, (validated_request_data["end_time"] // 60 - 1) * 60000]],
                 "alias": "_result_",
                 "type": "line",
                 "dimensions_translation": {},
@@ -1472,9 +1461,7 @@ class TestK8sListResources(TestCase):
         ]
 
         # 附带历史数据
-        with mock.patch(
-            "monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.perform_request"
-        ) as mock_graph_unify_query:
+        with mock.patch("api.unify_query.default.QueryDataByPromqlResource.perform_request") as mock_graph_unify_query:
             mock_graph_unify_query.return_value = {"series": query_result}
             validated_request_data["with_history"] = True
             container_list = ListK8SResources()(validated_request_data)
@@ -1527,22 +1514,17 @@ class TestK8sListResources(TestCase):
                     workload_name=bk-monitor-web
                 }""",
                 "metric_field": "_result_",
-                "datapoints": [[661.64, 1733104260000]],
+                "datapoints": [[661.64, (validated_request_data["end_time"] // 60 - 1) * 60000]],
                 "alias": "_result_",
                 "type": "line",
                 "dimensions_translation": {},
                 "unit": "",
             }
         ]
-        with mock.patch(
-            "monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.perform_request"
-        ) as mock_graph_unify_query:
+        with mock.patch("api.unify_query.default.QueryDataByPromqlResource.perform_request") as mock_graph_unify_query:
             mock_graph_unify_query.return_value = {"series": query_result}
             container_list = ListK8SResources()(validated_request_data)
-            print(container_list)
-
-        meta = load_resource_meta(validated_request_data["resource_type"], 2, "BCS-K8S-00000")
-        meta.set_agg_interval(validated_request_data["start_time"], validated_request_data["end_time"])
-        meta.set_agg_method(validated_request_data["method"])
-        print(meta.meta_prom_with_container_cpu_usage_seconds_total)
-        print(meta.meta_prom_by_sort("container_cpu_usage_seconds_total"))
+        self.assertEqual(container_list["items"][0]["pod"], query_result[0]["dimensions"]["pod_name"])
+        request = mock_graph_unify_query.call_args.args[0]
+        self.assertEqual(int(request["end"]) - int(request["start"]), 120)
+        self.assertIn("[1h:1m]", request["promql"])

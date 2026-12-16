@@ -54,12 +54,15 @@ _CONTEXT_FIELDS = (
 
 
 def query_context_from_evidence(entry):
-    arguments = entry.get("arguments") or {}
+    arguments = {**(entry.get("arguments") or {}), **(entry.get("resource_scope") or {})}
     selected = {
         key: value
         for key in _CONTEXT_FIELDS
         if type(value := arguments.get(key)) in (str, int) and len(str(value)) <= 1000
     }
+    if arguments.get("target_type") == "scene":
+        selected.pop("index_set_id", None)
+        selected.update(target_type="scene", index_set_ids=(entry.get("resource_scope") or {}).get("index_set_ids", []))
     if entry.get("tool_name") == "get_alert_info" and str(arguments.get("id", "")).isdigit():
         selected["alert_id"] = str(arguments["id"])
     window = entry.get("time_window")
@@ -109,7 +112,7 @@ def _run_component_handler(fn):
     return invoke
 
 
-def build_component_tools(collector):
+def build_component_tools(collector, *, suggested_alert_id: str | None = None):
     from hermes_core import HermesTool
 
     from ai_agent.services.observability_tools import capture_user_context
@@ -144,6 +147,10 @@ def build_component_tools(collector):
         if result_ref and entry is None:
             return _err("invalid_evidence_ref", "请引用本轮成功的查询结果。")
         canonical = resolve_canonical_card_type(component)
+        if suggested_alert_id and canonical == "alert_conclusion":
+            return _err(
+                "alert_conclusion_requires_evidence", "告警追问请使用 publish_alert_conclusion_card 核验后发布。"
+            )
         context = query_context_from_evidence(entry) if entry else {}
         try:
             if entry and canonical in _OBSERVABILITY_CARDS:

@@ -9,8 +9,10 @@ specific language governing permissions and limitations under the License.
 """
 
 import logging
+import re
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
+from requests.exceptions import RequestException
 from rest_framework.exceptions import NotFound
 from aidev_agent.services.chat import ExecuteKwargs
 from aidev_agent.api.bk_aidev import BKAidevApi
@@ -21,6 +23,7 @@ from ai_agent.utils import get_langfuse_callback, handle_streaming_response_with
 from ai_agent.services.local_command_handler import LocalCommandProcessor
 from aidev_agent.core.extend.agent.qa import CommonQAAgent
 from ai_agent.core.custom_config_manager import CustomConfigManager
+from ai_agent.core.session_ownership import _conflicting_owner, verify_owned_session_response
 
 logger = logging.getLogger("ai_whale")
 
@@ -123,37 +126,54 @@ class AIDevInterface:
             **({"headers": {"X-BKAIDEV-USER": username}} if username else {}),
         )
 
-    def retrieve_owned_chat_session(self, session_code, *, username):
-        """Return a session only when its owner can be verified."""
+    def _find_session_on_page(self, session_code, username, page):
+        # 与历史归属检查共用未按协议过滤的用户列表，避免漏掉旧版会话。
+        page_size = 100
+        listing = self.list_chat_sessions(username, page=page, page_size=page_size, filter_protocol=False)
+        data = listing.get("data") if isinstance(listing, dict) and listing.get("result", True) is True else None
+        records = data.get("results") if isinstance(data, dict) else data
+        if not isinstance(records, list):
+            return None, False
+        matches = [row for row in records if isinstance(row, dict) and row.get("session_code") == session_code]
+        if matches:
+            if len(matches) != 1 or _conflicting_owner(matches[0], username):
+                raise NotFound("会话不存在或无权访问")
+            return matches[0], False
+        count = data.get("count") if isinstance(data, dict) else None
+        return None, bool(records and isinstance(count, int) and page * page_size < count)
+
+    def retrieve_owned_chat_session(self, session_code, *, username, access_only=False):
+        """仅校验归属时可返回会话摘要。读取详情和管理操作仍使用详情接口。"""
         if not username:
             raise NotFound("会话不存在或无权访问")
-        response = self.retrieve_chat_session(session_code, username=username)
-        session = response.get("data") if isinstance(response, dict) and response.get("result") is not False else None
-        if not isinstance(session, dict):
-            raise NotFound("会话不存在或无权访问")
-        owner = session.get("username") or session.get("bk_username")
-        if owner:
-            if owner == username:
-                return response
-            raise NotFound("会话不存在或无权访问")
+        page, match, more = 0, None, True
+        if access_only and re.fullmatch(r"monitor--?[0-9]+-[a-f0-9]{32}", session_code):
+            # 平台按应用、租户、空间和当前用户过滤，列表只包含非临时会话。
+            # 每次重新查，不能只凭会话编号或上次请求的鉴权结果放行。
+            page = 1
+            try:
+                match, more = self._find_session_on_page(session_code, username, page)
+            except RequestException:
+                # 列表探测失败时不重试，只接受详情中明确匹配的归属。
+                match, more = None, False
+            if (
+                match
+                and match.get("protocol_version") == "v2"
+                and match.get("created_by") == username
+                and match.get("is_temporary", False) is False
+            ):
+                return {"data": match}
 
-        # Older session responses may omit the owner. Search the user's sessions
-        # without the UI protocol filter, which can hide legacy sessions.
-        page, page_size = 1, 100
-        while True:
-            listing = self.list_chat_sessions(username, page=page, page_size=page_size, filter_protocol=False)
-            data = listing.get("data") if isinstance(listing, dict) and listing.get("result") is not False else None
-            records = data.get("results") if isinstance(data, dict) else data
-            if not isinstance(records, list):
-                break
-            if any(isinstance(record, dict) and record.get("session_code") == session_code for record in records):
-                return response
-            if not records or not isinstance(data, dict):
-                break
-            count = data.get("count")
-            if not isinstance(count, int) or page * page_size >= count:
-                break
+        response = self.retrieve_chat_session(session_code, username=username)
+        if verify_owned_session_response(response, session_code=session_code, username=username):
+            return response
+
+        # 旧协议没有明确的归属字段，按用户列表确认。已查过的第一页无需重复读取。
+        while more:
             page += 1
+            match, more = self._find_session_on_page(session_code, username, page)
+        if match:
+            return response
         raise NotFound("会话不存在或无权访问")
 
     def list_chat_sessions(self, username, page=None, page_size=None, *, filter_protocol=True):
@@ -264,7 +284,7 @@ class AIDevInterface:
             return None
 
     # ==================== 会话内容管理 ====================
-    def create_chat_session_content(self, params, username=None):
+    def create_chat_session_content(self, params, username=None, *, timeout=None):
         """创建会话内容"""
         property_data = params.get("property", {})
 
@@ -282,7 +302,9 @@ class AIDevInterface:
             logger.error("create_chat_session_content: process command error->[%s]", e)
 
         res = self.api_client.api.create_chat_session_content(
-            json=params, **({"headers": {"X-BKAIDEV-USER": username}} if username else {})
+            json=params,
+            **({"headers": {"X-BKAIDEV-USER": username}} if username else {}),
+            **({"timeout": timeout} if timeout is not None else {}),
         )
         return res
 
@@ -350,6 +372,37 @@ class AIDevInterface:
         if headers and (session_code := params.get("session_code")):
             self._check_session_content_ids(session_code, [id], username)
         return self.api_client.api.update_chat_session_content(path_params={"id": id}, json=params, **headers)
+
+    def update_verified_session_contents(self, session_code, updates, *, username, verified_records=None):
+        """批量更新同一归属会话的多条内容，复用已核验快照避免逐条重读会话与分页历史。"""
+        headers = _chat_user_headers(username)
+        if not updates:
+            return []
+        update_ids = [item.get("id") for item in updates]
+        if any(item_id is None for item_id in update_ids):
+            raise NotFound("会话内容不存在或无权访问")
+        if verified_records is not None:
+            known_ids = {
+                str(record["id"])
+                for record in verified_records
+                if isinstance(record, dict) and record.get("id") is not None
+            }
+            if any(str(item_id) not in known_ids for item_id in update_ids):
+                raise NotFound("会话内容不存在或无权访问")
+        else:
+            self._check_session_content_ids(session_code, update_ids, username)
+        results = []
+        for params in updates:
+            item_params = {**params, "session_code": session_code}
+            try:
+                resp = self.api_client.api.update_chat_session_content(
+                    path_params={"id": item_params["id"]}, json=item_params, **headers
+                )
+            except Exception as exc:
+                logger.warning("AG-UI session content batch update failed, error_type=%s", type(exc).__name__)
+                resp = None
+            results.append(resp)
+        return results
 
     # ==================== 发起对话 ====================
     def create_chat_completion(

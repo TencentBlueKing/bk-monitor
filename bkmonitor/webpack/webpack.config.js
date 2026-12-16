@@ -275,6 +275,9 @@ module.exports = async (baseConfig, { production, app }) => {
   } else if (app === 'trace') {
     vueAlias = {
       vue$: path.resolve(__dirname, `./src/${appDirName}/node_modules/vue/dist/vue.runtime.esm-bundler.js`),
+      // chat-x / ai-blueking 引用的 bkui-vue（含整包入口）指向 trace 的那份，避免打入第二份
+      'bkui-vue$': path.resolve(__dirname, `./src/${appDirName}/node_modules/bkui-vue/lib/index.js`),
+      'bkui-vue/dist/index.esm.js$': path.resolve(__dirname, `./src/${appDirName}/node_modules/bkui-vue/lib/index.js`),
     };
   }
   return {

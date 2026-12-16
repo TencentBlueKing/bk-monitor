@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from apm_web.llm.adapter import adapt_spans
+from apm_web.llm.adapter.answer import MainCall
 from apm_web.llm.adapter.fields import flow_attribute_fields
 from apm_web.llm.adapter.utils import CONTENT_FIELDS
 from apm_web.llm.builders.summary import TraceSummary
@@ -156,21 +157,22 @@ def prepare_flow_spans(
     include_input_output: bool,
     preview: bool,
     token_usage: TokenUsageBuilder | None = None,
+    main_call: MainCall | None = None,
 ) -> list[dict[str, Any]]:
     """逐条标准化并提取预览，立即释放该条原始正文和解析后的消息。"""
     spans: list[dict[str, Any]] = []
     metadata_fields: set[str] = flow_attribute_fields()
     for index, raw in enumerate(raw_spans):
         raw = {**raw, "attributes": raw.get("attributes") or {}, "events": raw.get("events") or []}
+        call = main_call if main_call and raw.get("span_id") == main_call.span_id else None
         if not include_input_output:
+            fields = metadata_fields.union(call.output_fields) if call else metadata_fields
             raw = {
                 **raw,
-                "attributes": {
-                    key: value for key, value in (raw.get("attributes") or {}).items() if key in metadata_fields
-                },
+                "attributes": {key: value for key, value in (raw.get("attributes") or {}).items() if key in fields},
                 "events": [],
             }
-        converted = adapt_spans([raw], entity_set)
+        converted = adapt_spans([raw], entity_set, call)
         for span in converted:
             if token_usage is not None:
                 token_usage.add_span(span)

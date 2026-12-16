@@ -60,7 +60,9 @@ export default defineComponent({
     const submitting = shallowRef(false);
     const loadError = shallowRef(false);
     let requestId = 0;
-    onScopeDispose(() => { ++requestId; });
+    onScopeDispose(() => {
+      ++requestId;
+    });
     /** 备注信息 */
     const content = shallowRef('');
     /** 关联套餐信息 */
@@ -86,7 +88,9 @@ export default defineComponent({
             }, [])
             .filter((item, index, arr) => arr.map(a => a.id).indexOf(item.id, 0) === index); // 去重
         })
-        .catch(() => { if (current === requestId) loadError.value = true; })
+        .catch(() => {
+          if (current === requestId) loadError.value = true;
+        })
         .finally(() => {
           if (current === requestId) loading.value = false;
         });
@@ -102,9 +106,11 @@ export default defineComponent({
         bk_biz_id: props.alarmBizId,
         message: content.value,
       };
-      const res = await ackAlert(params).catch(() => null).finally(() => {
-        if (current === requestId) submitting.value = false;
-      });
+      const res = await ackAlert(params)
+        .catch(() => null)
+        .finally(() => {
+          if (current === requestId) submitting.value = false;
+        });
       if (current !== requestId) return;
       if (res) {
         let msg = {
@@ -140,18 +146,24 @@ export default defineComponent({
       emit('update:show', val);
     };
 
-    watch(() => [props.show, props.alarmBizId, props.alarmIds.join(',')], () => {
-      ++requestId;
-      submitting.value = false;
-      infoContent.value = [];
-      if (props.show) getInfoData();
-      else loading.value = false;
-    }, { immediate: true });
+    watch(
+      () => [props.show, props.alarmBizId, props.alarmIds.join(',')],
+      () => {
+        ++requestId;
+        submitting.value = false;
+        infoContent.value = [];
+        if (props.show) getInfoData();
+        else loading.value = false;
+      },
+      { immediate: true }
+    );
 
     return {
       t,
       loading,
-      submitting, loadError, retry: getInfoData,
+      submitting,
+      loadError,
+      retry: getInfoData,
       content,
       infoContent,
       handleShowChange,
@@ -162,7 +174,7 @@ export default defineComponent({
   render() {
     return (
       <Dialog
-        width={480}
+        width='min(480px, 100vw)'
         v-slots={{
           default: () => (
             <div>
@@ -183,36 +195,43 @@ export default defineComponent({
                   }}
                   theme='info'
                 />
-                {this.loading ? <DetailLoading variant='list' /> : this.loadError ? <DetailLoadStatus error onRetry={this.retry} /> : this.infoContent.length
-                  ? [
-                      <div
-                        key='title'
-                        class='info-content-title'
-                      >
-                        {this.t('关联的处理套餐')}
-                      </div>,
-                      <div
-                        key='content'
-                        class='info-content'
-                      >
-                        {this.infoContent.map(item => (
-                          <div
-                            key={item.id}
-                            class='lint-item'
+                {this.loading ? (
+                  <DetailLoading variant='list' />
+                ) : this.loadError ? (
+                  <DetailLoadStatus
+                    error
+                    onRetry={this.retry}
+                  />
+                ) : this.infoContent.length ? (
+                  [
+                    <div
+                      key='title'
+                      class='info-content-title'
+                    >
+                      {this.t('关联的处理套餐')}
+                    </div>,
+                    <div
+                      key='content'
+                      class='info-content'
+                    >
+                      {this.infoContent.map(item => (
+                        <div
+                          key={item.id}
+                          class='lint-item'
+                        >
+                          <span
+                            class='item-name'
+                            onClick={() => this.handleToMeal(item.id)}
                           >
-                            <span
-                              class='item-name'
-                              onClick={() => this.handleToMeal(item.id)}
-                            >
-                              {item.name}
-                              {this.t('套餐')}
-                            </span>
-                            <span class='item-id'>{`(#${item.id})`}</span>
-                          </div>
-                        ))}
-                      </div>,
-                    ]
-                  : undefined}
+                            {item.name}
+                            {this.t('套餐')}
+                          </span>
+                          <span class='item-id'>{`(#${item.id})`}</span>
+                        </div>
+                      ))}
+                    </div>,
+                  ]
+                ) : undefined}
                 <Input
                   class='alarm-config-content'
                   v-model={this.content}

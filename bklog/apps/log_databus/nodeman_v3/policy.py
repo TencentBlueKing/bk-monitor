@@ -36,28 +36,35 @@ from apps.log_databus.nodeman_v3.identity import build_plugin_policy_name, build
 from apps.log_databus.nodeman_v3.scopes import build_scopes
 
 
-def _find_nested_template(value: Any, path: str = "context") -> str:
-    """
-    找出 custom_config_context 中第一个嵌套模板表达式。
+def _is_default_syslog_host(value: str) -> bool:
+    """只接受 SysLogScenario 生成的完整监听地址，保留表达式供 NodeMan 按主机渲染。"""
+    host, _, port = value.partition(":")
+    return (
+        host == "{{ cmdb_instance.host.bk_host_innerip }}"
+        and 1 <= len(port) <= 5
+        and port.isascii()
+        and port.isdigit()
+        and 1 <= int(port) <= 65535
+    )
 
-    NodeMan V3 当前只渲染插件模板本身，不会先用每台主机的 system context 展开
-    custom_config_context。SaaS 侧也不能代替 NodeMan 做这一步：它没有逐主机
-    cmdb_instance 上下文；更不能把用户采集参数交给本地 Jinja 执行，否则会形成 SSTI。
-    """
+
+def _find_nested_template(value: Any, path: tuple[str | int, ...] = (), *, syslog: bool = False) -> str:
+    """按实际字段层级校验，避免含点号或方括号的键名被当成监听地址。"""
     if isinstance(value, dict):
-        for key, item in value.items():
-            found = _find_nested_template(item, f"{path}.{key}")
-            if found:
-                return found
+        children = value.items()
+    elif isinstance(value, list):
+        children = enumerate(value)
+    elif isinstance(value, str) and ("{{" in value or "{%" in value or "{#" in value):
+        if syslog and path == ("local", 0, "host") and _is_default_syslog_host(value):
+            return ""
+        return "context" + "".join(f"[{key}]" if isinstance(key, int) else f".{key}" for key in path)
+    else:
         return ""
-    if isinstance(value, list):
-        for index, item in enumerate(value):
-            found = _find_nested_template(item, f"{path}[{index}]")
-            if found:
-                return found
-        return ""
-    if isinstance(value, str) and ("{{" in value or "{%" in value or "{#" in value):
-        return path
+
+    for key, item in children:
+        found = _find_nested_template(item, (*path, key), syslog=syslog)
+        if found:
+            return found
     return ""
 
 
@@ -114,10 +121,14 @@ class SubscriptionStepsTranslator:
                 NodeManV3CapabilityBlocked.MESSAGE.format(err=_("子配置渲染上下文缺少 dataid"))
             )
 
-        nested_template_path = _find_nested_template(context)
+        # 新建策略与迁移历史订阅共用此校验。只放行单一 Syslog 子模板的默认监听地址。
+        syslog = (
+            self.plugin_name == LogPluginInfo.NAME
+            and sub_step["config"].get("plugin_name") == self.plugin_name
+            and template_names == [f"{self.plugin_name}_syslog.conf"]
+        )
+        nested_template_path = _find_nested_template(context, syslog=syslog)
         if nested_template_path:
-            # 默认 Syslog 地址、动态 CMDB 标签等都依赖 V2 的两阶段渲染。V3 尚未补齐该契约前
-            # 必须失败关闭，避免把原始表达式或空监听地址下发到主机。
             raise NodeManV3CapabilityBlocked(
                 NodeManV3CapabilityBlocked.MESSAGE.format(
                     err=_("节点管理 V3 暂不支持渲染上下文中的动态模板: {}").format(nested_template_path)
@@ -132,8 +143,7 @@ class SubscriptionStepsTranslator:
                     "config_files_detail": [
                         {"template_name": name, "is_main_config": False} for name in template_names
                     ],
-                    # Jinja2 下 custom_config_context 的键合并到模板顶层；嵌套模板已在上方
-                    # fail-closed，不能在 SaaS 进程内执行用户采集参数。
+                    # 由 NodeMan 按目标主机展开上下文，SaaS 不执行模板。
                     "custom_config_context": context,
                 },
             },

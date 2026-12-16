@@ -12,6 +12,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 import yaml
@@ -99,7 +100,9 @@ SOURCE_FILES = {
 }
 # 私有／专用 MCP 保留原入口，不进入 Tool Search 和 Unified 执行。
 # operation MCP 只服务内部运营场景，继续使用独立入口与 using_operation_mcp。
-IGNORED_SOURCE_FILES = frozenset({"openclaw_recovering_mcp.yaml", "operation_mcp.yaml", "ops_mcp.yaml"})
+IGNORED_SOURCE_FILES = frozenset(
+    {"ai_whale_mcp.yaml", "openclaw_recovering_mcp.yaml", "operation_mcp.yaml", "ops_mcp.yaml"}
+)
 CATEGORIES = tuple(SOURCE_FILES)
 
 # Unified 门面诊断操作共用同一认证入口；它们不执行业务工具，不属于业务 ToolRegistry。
@@ -1393,7 +1396,9 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
             path = root / filename
             raw = path.read_bytes()
             digest.update(raw)
-            document = yaml.safe_load(raw) or {}
+            # 保持 SafeLoader 的构造规则。纯 Python 安装仍使用原来的安全解析器。
+            document = yaml.load(raw, Loader=yaml.CSafeLoader) if hasattr(yaml, "CSafeLoader") else yaml.safe_load(raw)
+            document = document or {}
             for api_path, path_item in (document.get("paths") or {}).items():
                 for method, operation in path_item.items():
                     if method.lower() not in {"get", "post", "put", "patch", "delete"}:
@@ -1526,14 +1531,20 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
     return ToolRegistry(tools, digest.hexdigest()[:12])
 
 
+# lru_cache 不合并并发的首次加载。仅共享工具定义，不缓存用户权限判断。
+_registry_lock = Lock()
+
+
 @lru_cache(maxsize=1)
 def _cached_tool_registry(enabled: tuple[str, ...], monitor_system_id: str) -> ToolRegistry:
-    return load_tool_registry()
+    return load_tool_registry(native_tools=enabled)
 
 
 def get_tool_registry() -> ToolRegistry:
     """按当前动态配置返回进程内缓存的工具目录。"""
-    return _cached_tool_registry(native_tool_names(), settings.BK_IAM_SYSTEM_ID)
+    enabled = native_tool_names()
+    with _registry_lock:
+        return _cached_tool_registry(enabled, settings.BK_IAM_SYSTEM_ID)
 
 
 @lru_cache(maxsize=1)

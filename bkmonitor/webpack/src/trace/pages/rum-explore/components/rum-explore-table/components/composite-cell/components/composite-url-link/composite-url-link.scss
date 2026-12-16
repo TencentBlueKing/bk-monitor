@@ -1,0 +1,32 @@
+.explore-col.rum-composite-col .rum-composite-line > .rum-composite-url-link {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  color: #49576b;
+  letter-spacing: -0.36px;
+  text-decoration: none;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+
+  &:is(:hover, :focus-visible) {
+    color: #3974ff;
+    background: #e5edff;
+  }
+
+  > .rum-composite-url-link-icon {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 12px;
+    height: 12px;
+    font-size: 12px;
+    line-height: 12px;
+  }
+}

@@ -24,18 +24,17 @@
  * IN THE SOFTWARE.
  */
 
-import { Component, Prop, Ref } from 'vue-property-decorator';
+import { Component, Prop, Ref, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import { fetchRobotInfo } from 'monitor-api/modules/commons';
 import { getAlarmCenterListUrl } from 'monitor-common/utils/alarm-center-router';
-import { resolveLegacyHostHash } from 'monitor-pc/common/legacy-host-url';
 import { copyText } from 'monitor-common/utils/utils';
+import { resolveLegacyHostHash } from 'monitor-pc/common/legacy-host-url';
 import { throttle } from 'throttle-debounce';
 
-import aiWhaleStore from '../../store/modules/ai-whale';
 import { getEventPaths } from '../../utils';
-import AiBlueking from './ai-blueking';
+import { setAiWhaleEntryEnabled, setAiWhaleRouteNameGetter } from './ai-whale-bridge';
 
 import './ai-whale.scss';
 
@@ -145,6 +144,11 @@ export default class AiWhale extends tsc<{
     return this.$store.getters.bizList.find(item => item.id === bizId) || { name: '', type_name: '' };
   }
 
+  @Watch('enableAiAssistant')
+  handleEnableAiAssistantChange(value: boolean) {
+    setAiWhaleEntryEnabled(value);
+  }
+
   created() {
     this.mousemoveFn = throttle(50, this.handleMousemove);
     this.resizeFn = throttle(50, this.handleWindowResize);
@@ -158,6 +162,9 @@ export default class AiWhale extends tsc<{
     this.whalePosition.top = this.height - robotWidth - 20;
     this.whalePosition.left = this.width - robotWidth / 2;
     this.init();
+    // 切换业务时本组件按 key 重建，旧实例先销毁、新实例后 mounted
+    setAiWhaleRouteNameGetter(() => this.$route.name || '');
+    setAiWhaleEntryEnabled(this.enableAiAssistant);
   }
 
   destroyed() {
@@ -165,6 +172,7 @@ export default class AiWhale extends tsc<{
     window.removeEventListener('resize', this.resizeFn);
     window.clearTimeout(this.hoverTimer);
     this.handlePopoverHidden();
+    setAiWhaleEntryEnabled(false);
   }
 
   handleWindowResize() {
@@ -376,9 +384,7 @@ export default class AiWhale extends tsc<{
       id: `${ip}-${bkCloudId || 0}`,
       query: { from: `now-${fetchRange}`, to: 'now' },
     });
-    const url = `${location.origin}${location.pathname}?bizId=${
-      this.$store.getters.bizId || window.cc_biz_id
-    }${hash}`;
+    const url = `${location.origin}${location.pathname}?bizId=${this.$store.getters.bizId || window.cc_biz_id}${hash}`;
     window.open(url);
   }
 
@@ -395,9 +401,6 @@ export default class AiWhale extends tsc<{
       this.$store.getters.bizId || window.cc_biz_id
     }#/strategy-config/add`;
     window.open(url);
-  }
-  handleToggleAiBlueking() {
-    aiWhaleStore.setShowAIBlueking(!aiWhaleStore.showAIBlueking);
   }
   createAIContent() {
     const countSpan = count => {
@@ -633,17 +636,6 @@ export default class AiWhale extends tsc<{
       </div>
     );
   }
-  createAIDialogFooter() {
-    return (
-      <div
-        class='ai-whale-footer'
-        onClick={this.handleToggleAiBlueking}
-      >
-        <span class='ai-icon' />
-        {aiWhaleStore.showAIBlueking ? this.$t('关闭 AI 小鲸会话') : this.$t('打开 AI 小鲸会话')}
-      </div>
-    );
-  }
   render() {
     return (
       <div class='ai-small-whale'>
@@ -667,11 +659,9 @@ export default class AiWhale extends tsc<{
               class={tipClassName}
             >
               {this.createAIContent()}
-              {this.enableAiAssistant && this.createAIDialogFooter()}
             </div>
           )}
         </div>
-        {this.enableAiAssistant && <AiBlueking />}
       </div>
     );
   }

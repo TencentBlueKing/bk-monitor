@@ -462,6 +462,29 @@ class TestSpanSpec:
                 assert str(hover["title"])
                 assert str(hover["description"])
 
+    def test_view_spec_reuses_span_timing_metadata(self):
+        """View 页面时序与 Span attributes.timing.* 共用别名、单位和说明。"""
+        span_timing = {
+            spec.get_full_field_name()
+            for spec in SpanSpec.fields()
+            if spec.get_full_field_name().startswith("attributes.timing.")
+        }
+        view_timing = {
+            spec.get_full_field_name()
+            for spec in ViewSpec.fields()
+            if spec.get_full_field_name().startswith("attributes.timing.")
+        }
+        assert span_timing
+        assert view_timing == span_timing
+        assert not any(spec.get_full_field_name().startswith("attributes.timing.") for spec in SessionSpec.fields())
+        for name in span_timing:
+            span = SpanSpec.from_field(name)
+            view = ViewSpec.from_field(name)
+            assert view.field_alias == span.field_alias
+            assert view.field_unit == span.field_unit
+            assert view.field_display_type == span.field_display_type
+            assert view.extra_config.get("hover") == span.extra_config.get("hover")
+
     @pytest.mark.parametrize(
         "path",
         [

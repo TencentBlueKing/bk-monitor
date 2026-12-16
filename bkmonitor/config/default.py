@@ -527,6 +527,8 @@ SKIP_PLUGIN_DEBUG = False
 # 统一查询模块配置
 UNIFY_QUERY_URL = f"http://{os.getenv('BK_MONITOR_UNIFY_QUERY_HOST')}:{os.getenv('BK_MONITOR_UNIFY_QUERY_PORT')}/"
 UNIFY_QUERY_ROUTING_RULES = []
+# 单次下推到 unify-query 的监控目标展开后最大实例数上限（默认 0 表示不限制，可按实测画像或应急需求通过全局配置热开）
+UNIFY_QUERY_MAX_TARGET_INSTANCES = 0
 # Named native-query endpoints scoped to this installation (for example, test).
 ADMIN_UNIFY_QUERY_TARGETS = {}
 
@@ -682,7 +684,8 @@ APM_RESOURCE_FILTER_METRICS_ENABLED_APPS = {}
 APM_RESOURCE_FILTER_LOGS_ENABLED_APPS = {}
 APM_EBPF_ENABLED = False
 APM_TRPC_ENABLED = False
-# {2:["app1", "app2"], 3:["app_name"]}
+# 按业务配置 tRPC Trace 检索预设；应用列表包含 "*" 时表示该业务下全部应用
+# {"2": ["app1", "app2"], "3": ["*"]}
 APM_TRPC_APPS = {}
 APM_BMW_DEPLOY_BIZ_ID = 0
 # 在列表中业务，才会创建虚拟指标， [2]
@@ -1771,6 +1774,7 @@ AI_AGENT_HERMES_LLM_REASONING_EFFORT = os.getenv("AI_AGENT_HERMES_LLM_REASONING_
 AI_AGENT_HERMES_LLM_TEMPERATURE = os.getenv("AI_AGENT_HERMES_LLM_TEMPERATURE", "")
 AI_AGENT_OTEL_ENABLED = os.getenv("AI_AGENT_OTEL_ENABLED", "false").lower() == "true"
 AI_AGENT_OTEL_CAPTURE_CONTENT = os.getenv("AI_AGENT_OTEL_CAPTURE_CONTENT", "false").lower() == "true"
+AI_WHALE_TRACE_URL = os.getenv("AI_WHALE_TRACE_URL", "")
 AI_WHALE_TRACE_APM_APP_NAME = os.getenv("AI_WHALE_TRACE_APM_APP_NAME", "")
 AI_WHALE_TRACE_APM_BIZ_ID = os.getenv("AI_WHALE_TRACE_APM_BIZ_ID", "")
 AI_AGENT_STREAM_HEARTBEAT_INTERVAL_SECONDS = float(os.getenv("AI_AGENT_STREAM_HEARTBEAT_INTERVAL_SECONDS", "10"))
@@ -1784,7 +1788,7 @@ AI_WHALE_GENERATIVE_UI_ENABLED = os.getenv("AI_WHALE_GENERATIVE_UI_ENABLED", "fa
 AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = os.getenv("AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX", "alert")
 AI_WHALE_GENERATIVE_UI_TTL_SECONDS = int(os.getenv("AI_WHALE_GENERATIVE_UI_TTL_SECONDS", str(30 * 24 * 3600)))
 AI_WHALE_GENERATIVE_UI_REQUIRE_DB = os.getenv("AI_WHALE_GENERATIVE_UI_REQUIRE_DB", "false").lower() == "true"
-AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY = float(os.getenv("AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY", "0.04"))
+AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY = float(os.getenv("AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY", "0"))
 AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED = os.getenv("AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", "false").lower() == "true"
 AI_WHALE_ALERT_ANALYSIS_MOCK_SCENARIO = os.getenv("AI_WHALE_ALERT_ANALYSIS_MOCK_SCENARIO", "full")
 # OpenClaw 自愈分析 MCP 配置
@@ -1886,6 +1890,10 @@ if not os.getenv("BK_API_URL_TMPL"):
     os.environ["BK_API_URL_TMPL"] = f"{BK_COMPONENT_API_URL}/api/{{api_name}}"
 
 BK_API_URL_TMPL = os.getenv("BK_API_URL_TMPL")
+if ESB_DISABLED:
+    # PaaS（含插件）和蓝盾优先使用部署指定的网关，缺省时禁止回退到组件 API。
+    PAASV3_APIGW_BASE_URL = PAASV3_APIGW_BASE_URL or BK_API_URL_TMPL.format(api_name="bkpaas3").rstrip("/") + "/prod/"
+    DEVOPS_API_BASE_URL = DEVOPS_API_BASE_URL or BK_API_URL_TMPL.format(api_name="devops").rstrip("/") + "/prod/"
 
 # 内网collector域名
 INNER_COLLOCTOR_HOST = ""
@@ -2029,6 +2037,8 @@ METADATA_REQUEST_ES_TIMEOUT_SECONDS = 10
 
 # 是否开启计算平台RT元信息同步任务
 ENABLE_SYNC_BKBASE_META_TASK = False
+# BKBase 结果表列表与详情查询，未迁移环境沿用 v3
+ENABLE_BKBASE_RESULT_TABLE_V4 = False
 # 同步计算平台RT元信息时的黑名单业务ID列表(计算平台自身业务ID）
 SYNC_BKBASE_META_BLACK_BIZ_ID_LIST = []
 # 同步计算平台RT元信息时的单轮拉取业务ID个数
@@ -2064,6 +2074,8 @@ ENABLE_CHECK_RESULT_CLEAN_HSCAN = False
 CHECK_RESULT_CLEAN_HSCAN_COUNT = 256
 CHECK_RESULT_CLEAN_HSCAN_MAX_FIELDS = 2048
 CHECK_RESULT_CLEAN_PIPELINE_COMMAND_LIMIT = 256
+# 每半小时（:17/:47，避开例行清理和 BCS 同步时刻）额外裁剪的策略 ID，最多 20 个，单次任务内按序处理。空列表保持原有清理频率。
+CHECK_RESULT_TRIM_STRATEGY_IDS = []
 
 # 支持来源 APIGW 列表
 FROM_APIGW_NAME = os.getenv("FROM_APIGW_NAME", "bk-monitor")

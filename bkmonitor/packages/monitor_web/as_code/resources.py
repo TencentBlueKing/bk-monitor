@@ -90,6 +90,7 @@ class ImportConfigResource(Resource):
             configs=params["configs"],
             overwrite=params["overwrite"],
             incremental=params["incremental"],
+            dashboard_operator=params.get("dashboard_operator"),
         )
 
         try:
@@ -569,7 +570,7 @@ class ExportConfigResource(Resource):
                 "rules": [],
             }
 
-        assign_rules = AlertAssignRule.objects.filter(assign_group_id__in=list(groups_dict.keys()))
+        assign_rules = AlertAssignRule.objects.filter(bk_biz_id=bk_biz_id, assign_group_id__in=list(groups_dict.keys()))
         assign_rules_data = AssignRuleSlz(instance=assign_rules, many=True).data
 
         for assign_rule in assign_rules_data:

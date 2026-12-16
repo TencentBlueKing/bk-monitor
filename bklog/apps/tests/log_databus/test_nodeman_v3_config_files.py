@@ -120,6 +120,18 @@ class HostConfigFactsTest(TestCase):
         facts = read_host_config_facts(BK_BIZ_ID, BK_HOST_ID)
         self.assertEqual(check_sub_config_name_contract(self.binding, facts), [])
 
+    def test_host_suffix_matches_only_the_current_policy_and_host(self):
+        self._add_row()
+        self._serve(name=f"{PLUGIN_NAME}_deploy_{POLICY_ID}_host_{BK_HOST_ID}.conf")
+        self.client.items.append(
+            {**self.client.items[0], "name": f"{PLUGIN_NAME}_deploy_{POLICY_ID + 1}_host_{BK_HOST_ID}.conf"}
+        )
+        result = verify_host_targets(self.binding, BK_HOST_ID)
+        self.assertEqual(result["present"], [self.config_file_name])
+        self.assertEqual(result["name_contract_mismatched"], [])
+        self._serve(name=f"{PLUGIN_NAME}_deploy_{POLICY_ID}_host_{BK_HOST_ID + 1}.conf")
+        self.assertEqual(verify_host_targets(self.binding, BK_HOST_ID)["missing"], [self.config_file_name])
+
     def test_contract_mismatch_is_reported(self):
         # 节点管理单方面改了命名规则时，本地对账会全面失配，而表现只是「状态页永远显示待下发」。
         # 这条断言就是留档 §1.4 一直缺的在线信号

@@ -233,3 +233,57 @@ paths:
           userVerifiedRequired: false
           resourcePermissionRequired: true
         descriptionEn: "calculate by range"
+  /app/apm/active_profiling/start/:
+    post:
+      operationId: apm_start_active_profiling
+      description: 主动 Profiling 立即执行一次采集，返回执行定位键与目标主机
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_active_profiling/start/
+          matchSubpath: false
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: false
+          resourcePermissionRequired: true
+        descriptionEn: "start an active profiling collection immediately"
+  /app/apm/active_profiling/query_result/:
+    post:
+      operationId: apm_query_active_profiling_result
+      description: 查询主动 Profiling 单次执行的状态，指定主机时返回该主机采集结果的函数 TopN
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_active_profiling/query_result/
+          matchSubpath: false
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: false
+          resourcePermissionRequired: true
+        descriptionEn: "query the status of an active profiling execution and the function TopN of one host"
+  /app/apm/active_profiling/export_result/:
+    post:
+      operationId: apm_export_active_profiling_result
+      description: 导出主动 Profiling 单台主机一次采集的 pprof 文件，返回限时下载链接
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_active_profiling/export_result/
+          matchSubpath: false
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: false
+          resourcePermissionRequired: true
+        descriptionEn: "export the pprof file of one host in an active profiling execution"

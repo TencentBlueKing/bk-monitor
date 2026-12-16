@@ -998,6 +998,27 @@ def test_command_refresh_runs_scenes_of_each_tenant(nodeman_v3, nodemgr, refresh
     refresh_entries["ping_server"].assert_called_once_with("bk-collector", bk_tenant_id=TENANT)
 
 
+@pytest.mark.parametrize(
+    "multi_tenant,expected,unexpected",
+    [
+        (True, ["===== tenant system", "[refresh] apm_platform system done"], []),
+        (False, ["[refresh] apm_platform done", "[refresh] ping_server done"], ["===== tenant", "system"]),
+    ],
+)
+def test_command_shows_tenant_only_in_multi_tenant_mode(
+    nodeman_v3, nodemgr, refresh_entries, multi_tenant, expected, unexpected
+):
+    with override_settings(ENABLE_MULTI_TENANT_MODE=multi_tenant):
+        out = _upgrade("--refresh", "--confirm", tenant=None)
+
+    # 只影响输出，单租户内部仍按默认租户执行
+    refresh_entries["platform"].assert_called_once_with(TENANT)
+    for text in expected:
+        assert text in out
+    for text in unexpected:
+        assert text not in out
+
+
 def test_command_refuses_when_v3_disabled(nodeman_v3):
     from django.core.management import CommandError, call_command
 

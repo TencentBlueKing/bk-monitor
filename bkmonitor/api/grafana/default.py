@@ -43,10 +43,7 @@ class GrafanaApiResource(Resource):
         else:
             method = self.method
 
-        if "username" in params:
-            username = params["username"]
-        else:
-            username = "admin"
+        username = params.pop("username", "admin")
 
         requests_params = {"method": method, "url": url, "headers": {"X-WEBAUTH-USER": username}}
         if self.timeout is not None:
@@ -202,6 +199,7 @@ class CreateFolder(GrafanaApiResource):
     with_org_id = True
 
     class RequestSerializer(serializers.Serializer):
+        username = serializers.CharField(required=False, default="admin")
         org_id = serializers.IntegerField()
         uid = serializers.CharField(required=False)
         title = serializers.CharField()
@@ -259,6 +257,7 @@ class ImportDashboard(GrafanaApiResource):
     with_org_id = True
 
     class RequestSerializer(serializers.Serializer):
+        username = serializers.CharField(required=False, default="admin")
         org_id = serializers.IntegerField()
         pluginId = serializers.CharField(required=False, default=None)
         path = serializers.CharField(required=False, default=None)

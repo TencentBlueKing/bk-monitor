@@ -28,6 +28,8 @@ import { type PropType, computed, defineComponent, onBeforeUnmount, shallowRef, 
 import tippy, { type Instance, type SingleTarget } from 'tippy.js';
 import { useI18n } from 'vue-i18n';
 
+import type { RumSortOrder } from '../../../../typings';
+
 import './column-sort.scss';
 
 /** 复合列可选择的排序分类。 */
@@ -37,9 +39,6 @@ export interface RumSortOption {
   /** 分类对应的字段名 */
   value: string;
 }
-
-/** 表头排序状态，空串表示未排序。 */
-export type RumSortOrder = '' | 'asc' | 'desc';
 
 /** 设计稿「表格排序」组件的双三角路径，容器 12px、图形 7.125 × 11.25。 */
 const SORT_TRIANGLE_PATH: Record<Exclude<RumSortOrder, ''>, string> = {

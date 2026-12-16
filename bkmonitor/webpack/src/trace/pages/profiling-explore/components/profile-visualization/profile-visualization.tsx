@@ -29,7 +29,7 @@ import { Button, Dropdown, Exception, Input, Radio } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
 import { diffLegend } from '../../utils/flame-layout';
-import { createViewState } from '../../utils/query';
+import { createViewState } from '../../utils/profile-view';
 import ProfilingSkeleton from '../profiling-skeleton';
 import CallGraph from './call-graph';
 import FlameCanvas from './flame-canvas';

@@ -136,11 +136,19 @@ def test_private_mcp_sources_are_excluded_from_tool_search():
     registry = load_tool_registry(root)
 
     assert unified_registry.IGNORED_SOURCE_FILES == {
+        "ai_whale_mcp.yaml",
         "openclaw_recovering_mcp.yaml",
         "operation_mcp.yaml",
         "ops_mcp.yaml",
     }
     for tool_name in (
+        "whale_list_spaces",
+        "whale_get_duty_brief",
+        "whale_get_alert_evidence",
+        "whale_list_sessions",
+        "whale_get_session",
+        "whale_ask",
+        "whale_cancel_run",
         "search_openclaw_spans",
         "get_openclaw_trace_detail",
         "search_openclaw_logs",
@@ -663,7 +671,14 @@ def test_time_series_table_rejects_cross_space_reference(monkeypatch):
         dispatcher._ensure_time_series_table_belongs_to_biz({"bk_biz_id": "789", "table_id": "other.table"})
 
 
-def test_execute_tool_checks_permission_and_dispatches(monkeypatch):
+@pytest.fixture
+def execute_request(monkeypatch):
+    request = RequestFactory().post("/")
+    monkeypatch.setattr(unified_mcp, "get_request", lambda peaceful=False: request)
+    return request
+
+
+def test_execute_tool_checks_permission_and_dispatches(monkeypatch, execute_request):
     permission = FakePermission(allowed_biz={(789, "using_log_mcp")})
     monkeypatch.setattr(unified_mcp, "get_permission_client", lambda: permission)
     monkeypatch.setattr(
@@ -679,6 +694,7 @@ def test_execute_tool_checks_permission_and_dispatches(monkeypatch):
 
     assert result["status"] == "success"
     assert result["data"]["called"] == "list_index_sets"
+    assert execute_request.biz_id == 789
     assert permission.checked == [(789, "using_log_mcp", True)]
 
 
@@ -687,7 +703,7 @@ def test_execute_tool_rejects_private_mcp_tool_as_unknown():
         unified_mcp.ExecuteToolResource().request(tool_name="search_openclaw_spans", tool_args={})
 
 
-def test_execute_tool_requires_confirmation_and_strips_unified_only_field(monkeypatch):
+def test_execute_tool_requires_confirmation_and_strips_unified_only_field(monkeypatch, execute_request):
     permission = FakePermission(allowed_biz={(789, "using_dashboard_mcp")})
     monkeypatch.setattr(unified_mcp, "get_permission_client", lambda: permission)
     dispatch = Mock(return_value={"ok": True})
@@ -761,7 +777,7 @@ def test_execute_tool_rejects_undeclared_nested_arguments(monkeypatch):
         )
 
 
-def test_execute_tool_accepts_apm_event_scope(monkeypatch):
+def test_execute_tool_accepts_apm_event_scope(monkeypatch, execute_request):
     permission = FakePermission(allowed_biz={(789, "using_log_mcp")})
     monkeypatch.setattr(unified_mcp, "get_permission_client", lambda: permission)
     monkeypatch.setattr(unified_mcp, "dispatch_tool", lambda tool_name, tool_args: tool_args)
@@ -811,6 +827,13 @@ def test_middleware_exempts_only_unified_facade_lookup_path(monkeypatch):
         content_type="application/json",
         HTTP_X_BKAPI_MCP_SERVER_NAME="bk-monitor-prod-unified",
     )
+
+    # Only the business action is exempt. A username without a verified gateway identity is insufficient.
+    assert middleware._handle_mcp_auth(unified_request, username="test-user").status_code == 403
+    for request in (unified_request, other_request):
+        request.user = SimpleNamespace(username="test-user", tenant_id="demo", is_authenticated=True)
+        request.jwt = SimpleNamespace(is_valid=True, user={"verified": True, "username": request.user.username})
+        request.META["HTTP_X_BK_TENANT_ID"] = request.user.tenant_id
 
     assert middleware._handle_mcp_auth(unified_request, username="test-user") is None
     denied = middleware._handle_mcp_auth(other_request, username="test-user")

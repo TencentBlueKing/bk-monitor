@@ -33,7 +33,7 @@ import { echarts } from 'monitor-ui/monitor-echarts/types/monitor-echarts';
 import { useI18n } from 'vue-i18n';
 
 import { handleTransformToTimestampMs } from '../../../../components/time-range/utils';
-import { createAutoTimeRange } from '../../../../plugins/charts/failure-chart/failure-alarm-chart';
+import { createAutoTimeRange } from '../../../../plugins/charts/failure-chart/auto-time-range';
 import TagDisplay from '../../../../plugins/charts/failure-chart/TagDisplay';
 import ChartTitle from '../../../../plugins/components/chart-title';
 import { chartDetailProvideKey } from '../../../../plugins/hooks/chart';

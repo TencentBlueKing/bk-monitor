@@ -28,9 +28,9 @@ import { Component as tsc } from 'vue-tsx-support';
 
 import { loadApp, mount, unmount } from '@blueking/bk-weweb';
 
+import { getAiWhaleHandle } from '@/components/ai-whale/ai-whale-bridge';
 import aiWhaleStore from '@/store/modules/ai-whale';
 
-import type { AIBluekingShortcut } from '@/components/ai-whale/types';
 import type { Vue3WewebData } from '@/types/weweb/weweb';
 
 import './profiling-explore.scss';
@@ -62,7 +62,7 @@ export default class ProfilingExplore extends tsc<object> {
       setUnmountCallback: callback => {
         this.unmountCallback = callback;
       },
-      handleAIBluekingShortcut: (shortcut: AIBluekingShortcut) => aiWhaleStore.setCustomFallbackShortcut(shortcut),
+      aiWhale: getAiWhaleHandle(),
     };
   }
 

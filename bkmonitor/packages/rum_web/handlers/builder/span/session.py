@@ -9,6 +9,7 @@ from rum_web.handlers.builder.lifecycle import Lifecycle, resolve_lifecycle, ses
 from rum_web.handlers.builder.span.base import SpanBuilder, SpanOverview, SpanTypeItem, named
 from rum_web.handlers.builder.utils import get_safe_number
 from semconv.rum.constants import RumSpanType
+from semconv.rum.field import FieldSpec
 
 
 class SessionSpanOverview(SpanOverview):
@@ -55,8 +56,15 @@ class SessionSpanBuilder(SpanBuilder):
         span: dict[str, Any],
         related_spans: Sequence[dict[str, Any]] = (),
         summary: Mapping[str, Any] | None = None,
+        *,
+        origin_fields: Sequence[FieldSpec] | None = None,
     ) -> dict[str, Any]:
-        return cls._render(span, cls._prepare_flatten_data(span, related_spans, summary=summary))
+        return cls._render(
+            span,
+            cls._prepare_flatten_data(span, related_spans, summary=summary),
+            origin_fields=origin_fields,
+            summary=summary,
+        )
 
     @classmethod
     def _prepare_flatten_data(
@@ -75,7 +83,7 @@ class SessionSpanBuilder(SpanBuilder):
         views: list[dict[str, Any]] = [
             item for item in related if item.get("attributes.span_type") == RumSpanType.VIEW.value
         ]
-        flat.update(max(sessions, key=lambda item: get_safe_number(item.get("end_time"))))
+        flat.update(max(sessions, key=lambda item: get_safe_number(item.get("end_time")), default={}))
 
         user_key = "attributes.user.id"
         if not flat.get(user_key):
@@ -89,8 +97,14 @@ class SessionSpanBuilder(SpanBuilder):
         start_time: int | float | None
         end_time: int | float | None
         start_time, end_time = session_time_range(sessions)
-        summary_end = get_safe_number(summary_data.get("end_time"), None)
-        observed: list[dict[str, Any]] = [*related, *([{"end_time": summary_end}] if summary_end is not None else [])]
+        summary_start: int | float | None = get_safe_number(summary_data.get("start_time"), None)
+        summary_end: int | float | None = get_safe_number(summary_data.get("end_time"), None)
+        observed: list[dict[str, Any]] = [
+            flat,
+            *related,
+            *([{"start_time": summary_start}] if summary_start is not None else []),
+            *([{"end_time": summary_end}] if summary_end is not None else []),
+        ]
         lifecycle: Lifecycle = resolve_lifecycle(observed, start_time, end_time)
 
         seen_view_ids: set[str] = set()
@@ -110,8 +124,12 @@ class SessionSpanBuilder(SpanBuilder):
 
         flat.update(
             {
+                "span_name": flat.get("span_name") if sessions else RumSpanType.SESSION.value,
+                "attributes.span_type": RumSpanType.SESSION.value,
                 "start_time": start_time,
                 "end_time": end_time,
+                "close_reason": "normal" if end_time is not None else None,
+                "close_time": end_time,
                 "duration": lifecycle.duration,
                 "is_active": lifecycle.is_active,
                 "enter_url_template": enter_url_template,

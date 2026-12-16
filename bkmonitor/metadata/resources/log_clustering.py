@@ -31,7 +31,6 @@ from metadata.models.data_link import utils as data_link_utils
 from metadata.models.data_link.constants import DataLinkKind, DataLinkNameScene, DataLinkResourceStatus
 from metadata.models.data_link.data_link_configs import ClusterConfig
 from metadata.models.result_table import LogV4DataLinkOption
-from metadata.task.datalink import apply_log_datalink
 
 logger = logging.getLogger("metadata")
 
@@ -667,6 +666,8 @@ class SetLogClusteringConfigResource(Resource):
             apply_log_clustering_sink_only(datalink, sink, raw_sink)
             applied_scope = "sink_only"
         else:
+            from metadata.task.datalink import apply_log_datalink
+
             apply_options = {"attach_clustering_cluster": attach_cluster} if attach_cluster is not None else {}
             apply_log_datalink(bk_tenant_id=bk_tenant_id, table_id=table_id, **apply_options)
             applied_scope = "datalink"
@@ -735,6 +736,8 @@ class OperateLogClusteringResource(Resource):
                 sink.save()
 
         if action in SINK_REFERENCE_ACTIONS:
+            from metadata.task.datalink import apply_log_datalink
+
             apply_log_datalink(bk_tenant_id=bk_tenant_id, table_id=table_id)
         else:
             remote_sink = datalink.get_existing_component_config(sink.kind, sink.name, sink.namespace)

@@ -69,7 +69,7 @@ const tick = async () => {
 };
 const response = name => ({ count: 1, items: [{ pod: name }] });
 
-function table() {
+function table({ renderValues = false, transformTime = value => value } = {}) {
   const requests = [];
   const metrics = [];
   const mutations = [];
@@ -77,6 +77,10 @@ function table() {
     tableFile,
     [
       'getK8sList',
+      'formatTableData',
+      'getResourceId',
+      'renderTableBatchByBatch',
+      'chartDataFormatterByUnit',
       'abortAsyncData',
       'loadAsyncData',
       'loadLegacyResourceTrends',
@@ -92,15 +96,15 @@ function table() {
         requests.push(request);
         return request.promise;
       },
-      resourceTrend: (_params, options) => {
-        const request = { ...deferred(), signal: options.signal };
+      resourceTrend: (params, options) => {
+        const request = { ...deferred(), params, signal: options.signal };
         metrics.push(request);
         return request.promise;
       },
       enabledFrontendLimit: false,
       K8sConvergeTypeEnum: { SUM: 'sum' },
-      K8sTableColumnKeysEnum: { CONTAINER: 'container' },
-      handleTransformToTimestamp: value => value,
+      K8sTableColumnKeysEnum: { CONTAINER: 'container', NAMESPACE: 'namespace', POD: 'pod' },
+      handleTransformToTimestamp: transformTime,
       bkMessage() {},
       makeMessage: value => value,
     }
@@ -128,12 +132,93 @@ function table() {
     resourceType: 'pod',
     $nextTick: () => Promise.resolve(),
     calculateRollingBoundary: () => 1,
-    formatTableData: () => new Map(),
+    $tc: value => value,
     removeScrollListener() {},
-    renderTableBatchByBatch: (...args) => mutations.push(args),
+    renderTableBatchByBatch: renderValues ? proto.renderTableBatchByBatch : (...args) => mutations.push(args),
   });
   return { subject, requests, metrics, mutations };
 }
+
+test('table reuses complete sort values by resource ID, shares query time and honors has_more', async () => {
+  let now = 100;
+  const { subject, requests, metrics } = table({ renderValues: true, transformTime: () => [0, now++] });
+  subject.sortContainer.prop = 'cpu';
+  subject.tableChartColumns.ids = ['cpu', 'memory'];
+  const items = () => ['a', 'b'].map(namespace => ({ namespace, pod: 'app' }));
+  const values = value => [
+    { resource_name: 'b|app', cpu: { datapoints: [], unit: '' } },
+    { resource_name: 'a|app', cpu: { datapoints: [[value, 100]], unit: '' } },
+  ];
+  const pending = subject.getK8sList();
+  await tick();
+  assert.equal(requests[0].params.count_mode, 'has_more');
+  assert.equal(requests[0].params.include_sort_values, true);
+  requests[0].resolve({ items: items(), has_more: true, sort_values: values(0) });
+  await pending;
+  assert.deepEqual(metrics.map(r => r.params.column), ['memory']);
+  assert.equal(metrics[0].params.end_time, requests[0].params.end_time);
+  assert.equal(subject.tableData[0].cpu.datapoints[0][0], 0);
+  assert.deepEqual(subject.tableData[1].cpu.datapoints, []);
+  assert.equal(subject.asyncDataCache.get('cpu')['a|app'], subject.tableData[0].cpu);
+
+  subject.tableViewData = subject.tableData;
+  subject.handleTableScrollEnd();
+  assert.equal(requests[1].params.page, 2);
+  requests[1].resolve({ items: items(), has_more: false, sort_values: values(0) });
+  await tick();
+  subject.handleTableScrollEnd();
+  assert.equal(requests.length, 2);
+
+  const refresh = subject.getK8sList({ needRefresh: true });
+  await tick();
+  requests[2].resolve({ items: items(), has_more: false, sort_values: values(7) });
+  await refresh;
+  assert.equal(subject.tableData[0].cpu.datapoints[0][0], 7);
+  assert.ok(requests[2].params.end_time > requests[0].params.end_time);
+});
+
+test('old, partial or mismatched sort values fall back to the entire pending trend batch', async () => {
+  const row = name => ({ resource_name: name, cpu: { datapoints: [[1, 100]], unit: '' } });
+  for (const mode of ['old', 'partial', 'column', 'method']) {
+    const { subject, requests, metrics } = table();
+    subject.sortContainer.prop = 'cpu';
+    subject.tableChartColumns.ids = ['cpu'];
+    const pending = subject.getK8sList();
+    await tick();
+    const result = { items: [{ pod: 'a' }, { pod: 'b' }], count: 3 };
+    if (mode === 'partial') result.sort_values = [row('a')];
+    if (mode === 'column') result.sort_values = [row('a'), { resource_name: 'b', memory: { datapoints: [] } }];
+    if (mode === 'method') {
+      result.sort_values = [row('a'), row('b')];
+      subject.metricsForConvergeMap.cpu = 'max';
+    }
+    requests[0].resolve(result);
+    await pending;
+    assert.equal(subject.tableDataTotal, 3);
+    assert.equal(metrics.length, 1);
+    assert.deepEqual([...metrics[0].params.resource_list], ['a', 'b']);
+    assert.equal(metrics[0].params.method, mode === 'method' ? 'max' : 'sum');
+  }
+});
+
+test('chart resource lookup consumes items without requesting a count', async () => {
+  const proto = methods(chartFile, ['getResourceList'], {
+    K8sTableColumnKeysEnum: { CLUSTER: 'cluster', POD: 'pod' },
+    SceneEnum: { GPU: 'gpu' },
+    handleTransformToTimestamp: value => value,
+    listK8sResources: async params => {
+      assert.equal(params.count_mode, 'none');
+      return { items: [{ pod: 'app' }] };
+    },
+  });
+  const subject = Object.assign(Object.create(proto), {
+    filterCommonParams: { timeRange: [1, 2] },
+    groupByField: 'pod',
+    limit: 5,
+  });
+  const { resourceMap } = await subject.getResourceList();
+  assert.equal(resourceMap.get('pod'), 'app');
+});
 
 test('a replacement query supersedes an active scroll request and owns loading', async () => {
   const { subject, requests } = table();

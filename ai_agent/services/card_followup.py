@@ -2,13 +2,13 @@
 
 import re
 from datetime import datetime, timezone
-from copy import deepcopy
 
 from rest_framework.exceptions import PermissionDenied
 
 from ai_agent.services.generative_ui import (
     GenerativeUIPublicationStore,
     normalize_bk_biz_id,
+    requires_incident_view,
     resolve_canonical_card_type,
 )
 
@@ -35,7 +35,8 @@ def split_followup_input(content):
     return content[: match.start()].rstrip(), match["ref"]
 
 
-def _options(spec: dict) -> list[tuple[str, dict, tuple | None]]:
+def _options(spec: dict) -> list[tuple[str, dict]]:
+    """Resolve selections sent by clients before card follow-up actions were retired."""
     node = spec["elements"][spec["root"]]
     if node["type"] == "common.text":
         return []
@@ -46,57 +47,34 @@ def _options(spec: dict) -> list[tuple[str, dict, tuple | None]]:
         return []
     if canonical == "alert_dimension":
         return [
-            (f"{label} {i + 1}", {"dimensions": row["dimensions"]}, ("items", i))
+            (f"{label} {i + 1}", {"dimensions": row["dimensions"]})
             for i, row in enumerate(data.get("items", [])[:5])
             if row.get("dimensions")
         ]
     if canonical == "alert_list":
         return [
-            (f"{label} {i + 1}", {"alert_id": row["id"]}, None)
+            (f"{label} {i + 1}", {"alert_id": row["id"]})
             for i, row in enumerate(data.get("result", {}).get("alerts", [])[:5])
             if _NUMERIC_ID.fullmatch(row.get("id", ""))
         ]
     if canonical == "alert_trace":
         return [
-            (f"{label} {i + 1}", {"trace_id": row["traceId"], "app_name": row.get("appName", "")}, ("items", i))
+            (f"{label} {i + 1}", {"trace_id": row["traceId"], "app_name": row.get("appName", "")})
             for i, row in enumerate(data.get("items", [])[:5])
             if _TRACE_ID.fullmatch(row.get("traceId", ""))
         ]
     if canonical == "alert_log":
         return [
-            (f"{label} {i + 1}", {"pattern": row["pattern"]}, ("items", i))
+            (f"{label} {i + 1}", {"pattern": row["pattern"]})
             for i, row in enumerate(data.get("items", [])[:5])
             if row.get("pattern")
         ]
     if canonical == "alert_event":
         return [
-            (f"{label} {i + 1}", {"event_group": group.get("title") or group.get("id")}, ("groups", i))
+            (f"{label} {i + 1}", {"event_group": group.get("title") or group.get("id")})
             for i, group in enumerate(data.get("groups", [])[:5])
-        ] or [(label, {}, None)]
-    return [(label, {}, None)]
-
-
-def card_presentation(spec: dict, publication_id: str) -> tuple[dict, str]:
-    """Emit native card prompts and a link for hosts without the native action."""
-    if not re.fullmatch(r"[0-9a-f]{32}", publication_id):
-        return spec, ""
-    options = _options(spec)
-    if not options:
-        return spec, ""
-    decorated = deepcopy(spec)
-    node = decorated["elements"][decorated["root"]]
-    data = node["props"]["data"]
-    links = []
-    for index, (label, _, path) in enumerate(options):
-        ref = f"{publication_id}.{index}"
-        links.append(f"[{label}](#whale-followup={ref})")
-        if path is not None:
-            key, offset = path
-            prompt = f"{label}\n\n[卡片上下文](#whale-context={ref})"
-            data[key][offset]["promptAction"] = {"text": prompt, "label": "追问"}
-            if key == "items":
-                data[key][offset]["addToChatPrompt"] = {"text": prompt}
-    return decorated, " · ".join(links)
+        ] or [(label, {})]
+    return [(label, {})]
 
 
 def followup_time_range(context: dict) -> dict:
@@ -111,7 +89,10 @@ def followup_time_range(context: dict) -> dict:
     if isinstance(start, str) and isinstance(end, str):
         try:
             if datetime.fromisoformat(end) > datetime.fromisoformat(start):
-                return {"start": start, "end": end}
+                result = {"start": start, "end": end}
+                if native_format := window.get("native_format"):
+                    result["format"] = native_format
+                return result
         except (ValueError, TypeError):
             pass
     return {}
@@ -139,18 +120,22 @@ def resolve_followup(ref: str, *, session_code: str, username: str, bk_biz_id) -
     )
     if record is None or (record.get("tenant_id") and record["tenant_id"] != user.tenant_id):
         raise PermissionDenied(denied)
+    linked = requires_incident_view(record)
+    if linked and not record.get("tenant_id"):
+        raise PermissionDenied(denied)
     options = _options(record["spec"])
     if int(index) >= len(options):
         raise PermissionDenied(denied)
-    title, selection, _ = options[int(index)]
+    title, selection = options[int(index)]
     context = {**record.get("query_context", {}), **{key: value for key, value in selection.items() if value}}
     if record.get("source_alert_id") and not context.get("alert_id"):
         context["alert_id"] = record["source_alert_id"]
     with inprocess_request_scope(user, bk_biz_id) as request:
         authenticated_session_user(request, bk_biz_id)
-        if context.pop("requires_incident_view", False):
+        context.pop("requires_incident_view", None)
+        if linked:
             ensure_session_monitor_business_permission(request, bk_biz_id, ("view_incident",))
-        if context.get("alert_id"):
+        if linked or context.get("alert_id"):
             tool = get_tool_registry().get("get_alert_info")
             state = session_permission_state(tool, request, bk_biz_id, include_apply_guide=True)
             if state["state"] != "granted":
