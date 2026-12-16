@@ -13,7 +13,7 @@ from rest_framework.exceptions import ValidationError
 
 from bkmonitor.models import StrategyHistoryModel, StrategyModel
 from bkmonitor.models.as_code import AsCodeImportTask
-from bkmonitor.strategy.new_strategy import Strategy
+from bkmonitor.strategy.new_strategy import Item, Strategy
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +78,9 @@ def _business_content(config: dict) -> dict:
         result["labels"] = sorted(Strategy.normalize_labels(result["labels"]))
     for item in result.get("items", []):
         item.pop("id", None)
+        # 快照中的监控项名称可能是完整 PromQL，按保存规则截断名称，查询表达式仍完整比较。
+        if "name" in item:
+            item["name"] = Item.truncate_name(item["name"])
         for child in item.get("query_configs", []) + item.get("algorithms", []):
             child.pop("id", None)
     for child in result.get("detects", []) + result.get("actions", []):

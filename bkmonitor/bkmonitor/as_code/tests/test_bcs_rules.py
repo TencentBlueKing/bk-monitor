@@ -122,6 +122,42 @@ def test_adopt_legacy_rule_with_normalized_labels(labels, update_template, mocke
     assert config["items"][0]["algorithms"][0]["config"][0][0]["threshold"] == threshold
 
 
+@pytest.mark.parametrize("use_history", [False, True], ids=["same_hash", "history"])
+def test_adopt_rule_with_truncated_item_name(use_history):
+    # PromQL 默认用完整表达式做监控项名称，保存时只有名称被截断。
+    expression = 'up{job="' + "a" * 300 + '"}'
+    config = json.loads(rules()["rule/" + PATH])
+    config["query"]["query_configs"][0]["metric"] = expression
+    configs = {"rule/" + PATH: json.dumps(config)}
+    task = AsCodeImportTask.objects.create(bk_biz_id=BIZ, params={"app": "bcs"})
+    import_rules(configs)
+    task.result = str({"result": True, "data": {}, "errors": {}})
+    task.save()
+    old = managed()
+    StrategyModel.objects.filter(pk=old.pk).update(bcs_rule_key=None, is_enabled=False)
+    if use_history:
+        StrategyModel.objects.filter(pk=old.pk).update(hash="")
+
+    import_rules(configs)
+    platform = managed()
+    assert platform.pk == old.pk and not platform.is_enabled
+    assert StrategyModel.objects.filter(bk_biz_id=BIZ).count() == 1
+    item = Strategy.from_models([platform])[0].to_dict()["items"][0]
+    assert len(item["name"]) < len(expression)
+    assert item["query_configs"][0]["promql"] == expression
+
+
+def test_item_name_normalization_keeps_query_and_name_edits():
+    prefix = "a" * 300
+
+    def content(name, query):
+        return bcs._business_content({"items": [{"name": name, "query_configs": [{"promql": query}]}]})
+
+    baseline = content(prefix, prefix)
+    assert content("changed", prefix) != baseline
+    assert content(prefix, prefix + " + 1") != baseline
+
+
 def test_label_comparison_ignores_order_but_preserves_duplicates():
     raw = {"labels": ["z", "a/b", "/a/b/", "a"]}
     assert bcs._business_content(raw) == bcs._business_content({"labels": ["a/b", "a/b", "z"]})
