@@ -2,11 +2,12 @@
 
 import hashlib
 import logging
-from collections import Counter, defaultdict
+from collections import defaultdict
 from copy import deepcopy
 from itertools import count
 from pathlib import PurePosixPath
 
+from django.conf import settings
 from django.db import router, transaction
 from django.db.models import Max, Q
 from rest_framework.exceptions import ValidationError
@@ -36,18 +37,39 @@ def match_rules(bk_biz_id: int, paths: dict, strategies, *, incremental: bool) -
         elif strategy.app in (BCS_APP, legacy_app) and strategy.path:
             by_path[strategy.path].append(strategy)
 
+    # 增量包无法确定旧路径是否还在使用。全量导入时，显式改名和扁平文件名不能争用同一条旧策略。
+    renamed = defaultdict(list)
+    if not incremental:
+        targets = defaultdict(set)
+        for path in paths:
+            filename = PurePosixPath(path).name
+            if filename not in paths:
+                targets[filename].add(path)
+        for previous, target in settings.BCS_RULE_PATH_MIGRATIONS.items():
+            if previous in paths or target not in paths:
+                continue
+            targets[previous].add(target)
+            # 已绑定的规则只允许按显式路径迁移，不能凭文件名改绑。
+            if source := by_key.get(rule_key(previous)):
+                renamed[target].append(source)
+
+        for previous, destinations in targets.items():
+            if len(destinations) == 1:
+                (target,) = destinations
+                by_path[target].extend(by_path.get(previous, ()))
+
     matches = {}
-    # 增量包看不到其他目录的同名规则，只有全量导入才能按唯一文件名兼容旧扁平路径。
-    filenames = Counter() if incremental else Counter(PurePosixPath(path).name for path in paths)
     for path in paths:
         bound = by_key.get(rule_key(path))
         if bound:
             matches[path] = bound
             continue
+        if renamed[path]:
+            if len(renamed[path]) > 1:
+                raise ValidationError("多条已托管的 BCS 规则指向同一新路径，请核对改名配置")
+            matches[path] = renamed[path][0]
+            continue
         candidates = by_path.get(path, [])
-        filename = PurePosixPath(path).name
-        if filename != path and filenames[filename] == 1:
-            candidates = candidates + by_path.get(filename, [])
         if len(candidates) == 1:
             matches[path] = candidates[0]
     return matches
@@ -83,6 +105,12 @@ def _business_content(config: dict) -> dict:
             item["name"] = Item.truncate_name(item["name"])
         for child in item.get("query_configs", []) + item.get("algorithms", []):
             child.pop("id", None)
+    for detect in result.get("detects", []):
+        # 旧版未写入空日历列表。只补缺省，不忽略已选日历或生效时间段。
+        uptime = detect.get("trigger_config", {}).get("uptime")
+        if isinstance(uptime, dict):
+            uptime.setdefault("active_calendars", [])
+            uptime.setdefault("calendars", [])
     for child in result.get("detects", []) + result.get("actions", []):
         child.pop("id", None)
     # 每条策略自动创建一条通知配置。自愈动作的 config_id 则是用户选择的套餐。
@@ -158,8 +186,7 @@ def save_rules(bk_biz_id: int, records: list[dict]) -> None:
         if ids != locked.keys():
             raise ValidationError("BCS 策略已变更，请重新导入")
         candidates = [s for s in locked.values() if not s.bcs_rule_key]
-        unchanged = {r["obj"].id for r in records if r["obj"].id and locked[r["obj"].id].hash == r["hash"]}
-        snapshots = _import_snapshots(bk_biz_id, [s for s in candidates if s.id not in unchanged])
+        snapshots = _import_snapshots(bk_biz_id, candidates)
         current = {s.id: s for s in Strategy.from_models(candidates)} if candidates else {}
         occupied = {name.lower() for name in strategies.values_list("name", flat=True)}
 
@@ -167,12 +194,12 @@ def save_rules(bk_biz_id: int, records: list[dict]) -> None:
             obj = record["obj"]
             key = rule_key(record["path"])
             old = locked.get(obj.id)
-            if old and old.bcs_rule_key and old.bcs_rule_key != key:
+            if old and old.bcs_rule_key and old.bcs_rule_key not in (key, record.get("previous_bcs_rule_key")):
                 raise ValidationError("BCS 策略绑定已变更，请重新导入")
             if old and not old.bcs_rule_key:
                 baseline = snapshots.get(old.id)
-                # 相同摘要可还原上次输入，但仍要检查实际内容，旧批量编辑未必清空摘要。
-                if old.id in unchanged:
+                # 同一模板在不同版本的指标目录中可能解析出不同名称和场景。没有快照时才用相同摘要重建基线。
+                if baseline is None and old.hash == record["hash"]:
                     baseline = obj.to_dict()
                 if (
                     not baseline
@@ -190,7 +217,8 @@ def save_rules(bk_biz_id: int, records: list[dict]) -> None:
             obj.name = _available_name(obj.name, occupied)
             occupied.add(obj.name.lower())
             if not old or old.hash != record["hash"]:
-                obj.save(bcs_rule_key=key)
+                # 改名时先用已校验的旧绑定保存，随后在同一事务内更新路径和绑定。
+                obj.save(bcs_rule_key=old.bcs_rule_key if old and old.bcs_rule_key else key)
             strategies.filter(id=obj.id).update(
                 app=BCS_APP, path=record["path"], hash=record["hash"], snippet=record["snippet"], bcs_rule_key=key
             )

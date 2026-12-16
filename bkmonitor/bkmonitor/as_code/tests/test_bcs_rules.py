@@ -8,8 +8,9 @@ from rest_framework.exceptions import ValidationError
 
 from bkmonitor.as_code import bcs, parse
 from bkmonitor.middlewares import authentication
-from bkmonitor.models import ApiAuthToken, StrategyActionConfigRelation, StrategyModel, UserGroup
+from bkmonitor.models import ApiAuthToken, DetectModel, StrategyActionConfigRelation, StrategyModel, UserGroup
 from bkmonitor.models.as_code import AsCodeImportTask
+from bkmonitor.models.strategy import ItemModel, StrategyHistoryModel
 from bkmonitor.strategy.new_strategy import Strategy
 from monitor_web.as_code.resources import (
     ExportConfigFileResource,
@@ -196,6 +197,114 @@ def test_notice_signal_order_does_not_fork_rule(enabled, change_signal):
     assert StrategyModel.objects.filter(bk_biz_id=BIZ).count() == (2 if change_signal else 1)
     notice.refresh_from_db()
     assert notice.signal == signals
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_import_snapshot_precedes_reparsed_input_with_same_hash(edited):
+    task = AsCodeImportTask.objects.create(bk_biz_id=BIZ, params={"app": "bcs"})
+    import_rules(rules())
+    old = managed()
+    task.result = str({"result": True, "data": {}, "errors": {}})
+    task.save()
+    # 同一份模板在旧指标目录解析得到不同的监控项名称。业务也可能改成今天解析得到的名称。
+    history = StrategyHistoryModel.objects.get(strategy_id=old.pk)
+    history.content["items"][0]["name"] = "legacy"
+    history.save(update_fields=["content"])
+    if not edited:
+        ItemModel.objects.filter(strategy_id=old.pk).update(name="legacy")
+    StrategyModel.objects.filter(pk=old.pk).update(bcs_rule_key=None, is_enabled=False)
+
+    import_rules(rules())
+    platform = managed()
+    assert (platform.pk != old.pk) == edited
+    assert platform.is_enabled == edited
+    if not edited:
+        assert ItemModel.objects.get(strategy_id=old.pk).name == "legacy"
+
+
+@pytest.mark.parametrize("calendar", [None, "active_calendars", "calendars"])
+def test_only_empty_calendar_defaults_are_ignored(calendar):
+    import_rules(rules())
+    old = managed()
+    StrategyModel.objects.filter(pk=old.pk).update(bcs_rule_key=None, is_enabled=False)
+    detect = DetectModel.objects.get(strategy_id=old.pk)
+    uptime = detect.trigger_config["uptime"]
+    uptime.pop("active_calendars", None)
+    uptime.pop("calendars", None)
+    if calendar:
+        uptime[calendar] = [1]
+    detect.save()
+
+    import_rules(rules())
+    platform = managed()
+    assert (platform.pk != old.pk) == bool(calendar)
+    assert platform.is_enabled == bool(calendar)
+    detect.refresh_from_db()
+    assert detect.trigger_config["uptime"] == uptime
+
+
+@pytest.mark.parametrize("threshold", [1, 2], ids=["same_hash", "changed_hash"])
+def test_migrate_bound_path_and_preserve_switch(settings, threshold):
+    settings.BCS_RULE_PATH_MIGRATIONS = {"old/sample.yaml": PATH}
+    import_rules({"rule/old/sample.yaml": rules()["rule/" + PATH]})
+    old = StrategyModel.objects.get(bk_biz_id=BIZ)
+    StrategyModel.objects.filter(pk=old.pk).update(is_enabled=False)
+    import_rules(rules(threshold))
+    import_rules(rules(threshold))
+    platform = managed()
+    assert platform.pk == old.pk and platform.path == PATH and not platform.is_enabled
+    assert StrategyModel.objects.filter(bk_biz_id=BIZ).count() == 1
+    item = Strategy.from_models([platform])[0].to_dict()["items"][0]
+    assert item["algorithms"][0]["config"][0][0]["threshold"] == threshold
+
+
+@pytest.mark.parametrize("case", ["toggle", "edit", "unknown", "incremental"])
+def test_migrate_legacy_path_only_after_baseline_check(settings, case):
+    app = f"bcs-mr-bcs-cluster-auto-generate-monitor-rule-bcs-cluster-{BIZ}"
+    settings.BCS_RULE_PATH_MIGRATIONS = {"legacy.yaml": PATH}
+    task = AsCodeImportTask.objects.create(bk_biz_id=BIZ, params={"app": app})
+    assert not parse.import_code_config(BIZ, app, {"rule/legacy.yaml": rules()["rule/" + PATH]})
+    if case != "unknown":
+        task.result = str({"result": True, "data": {}, "errors": {}})
+        task.save()
+    old = StrategyModel.objects.get(bk_biz_id=BIZ)
+    StrategyModel.objects.filter(pk=old.pk).update(is_enabled=False, hash="")
+    if case == "edit":
+        StrategyLabelResource().request(bk_biz_id=BIZ, strategy_id=old.pk, label_name="custom")
+    import_rules(rules(2), incremental=case == "incremental")
+    platform = managed()
+    if case == "toggle":
+        assert platform.pk == old.pk and platform.path == PATH and not platform.is_enabled
+    else:
+        assert platform.pk != old.pk and platform.is_enabled
+        old.refresh_from_db()
+        assert not old.bcs_rule_key and not old.is_enabled and old.app == app and old.path == "legacy.yaml"
+        if case == "edit":
+            assert Strategy.from_models([old])[0].labels == ["custom"]
+
+
+def test_legacy_path_migration_requires_unique_source_and_destination(settings):
+    settings.BCS_RULE_PATH_MIGRATIONS = {"old.yaml": PATH, "other.yaml": PATH}
+    old = StrategyModel(app="bcs", path="old.yaml")
+    other = StrategyModel(app="bcs", path="other.yaml")
+    foreign = StrategyModel(app="custom", path="old.yaml")
+
+    def match(paths, candidates):
+        return bcs.match_rules(BIZ, dict.fromkeys(paths), candidates, incremental=False)
+
+    assert match([PATH], [old, foreign]) == {PATH: old}
+    assert match([PATH, "old.yaml"], [old]) == {"old.yaml": old}
+    assert not match([PATH, "another/old.yaml"], [old])
+    assert not match([PATH], [old, other])
+    assert not match([PATH], [foreign])
+
+
+def test_ambiguous_bound_migration_aborts_before_cleanup(settings):
+    settings.BCS_RULE_PATH_MIGRATIONS = {"old.yaml": PATH, "other.yaml": PATH}
+    import_rules({"rule/" + path: rules()["rule/" + PATH] for path in settings.BCS_RULE_PATH_MIGRATIONS})
+    with pytest.raises(ValidationError, match="多条已托管"):
+        import_rules(rules())
+    assert set(StrategyModel.objects.values_list("path", flat=True)) == set(settings.BCS_RULE_PATH_MIGRATIONS)
 
 
 @pytest.mark.parametrize("order", [("a", "b"), ("b", "a"), None])

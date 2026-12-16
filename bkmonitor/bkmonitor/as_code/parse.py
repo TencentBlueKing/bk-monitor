@@ -277,7 +277,11 @@ def convert_rules(
         hash_str = xxhash.xxh3_128_hexdigest(json.dumps(config))
 
         old_strategy = path_strategies.get(path)
-        if old_strategy and hash_str == old_strategy.hash and (app != bcs.BCS_APP or old_strategy.bcs_rule_key):
+        if (
+            old_strategy
+            and hash_str == old_strategy.hash
+            and (app != bcs.BCS_APP or old_strategy.bcs_rule_key == bcs.rule_key(path))
+        ):
             continue
 
         pending.append((path, config, snippet, hash_str, old_strategy))
@@ -351,6 +355,7 @@ def convert_rules(
                 "obj": obj,
                 "hash": hash_str,
                 "snippet": snippet,
+                "previous_bcs_rule_key": old_strategy.bcs_rule_key if app == bcs.BCS_APP and old_strategy else None,
                 "schema_error": schema_error,
                 "parse_error": parse_error,
                 "validate_error": validate_error,

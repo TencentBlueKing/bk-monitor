@@ -1907,6 +1907,9 @@ ES_CLUSTER_BLACKLIST = []
 # BCS 数据合流配置， 默认为 不启用
 BCS_DATA_CONVERGENCE_CONFIG = {}
 
+# BCS 全量导入时经确认的规则改名，键和值分别为 rule/ 下的旧、新相对路径。
+BCS_RULE_PATH_MIGRATIONS = {}
+
 # 独立的vm集群的空间列表
 SINGLE_VM_SPACE_ID_LIST = []
 
