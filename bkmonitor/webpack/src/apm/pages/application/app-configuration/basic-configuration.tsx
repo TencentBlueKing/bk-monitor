@@ -886,6 +886,38 @@ export default class BasicInfo extends tsc<IProps> {
     return STRING_CONDITION_METHOD_LIST.find(item => item.id === id)?.name || '';
   }
 
+  /**
+   * 粘贴必采规则值。
+   * bk-tag-input 会拦截粘贴，未出现在候选列表中的文本只 return 不会变成标签，所以这里写入当前规则。
+   * 按空格、换行、逗号、分号拆开；空值与其他值的互斥交给 handleSamplingRuleValueChange。
+   */
+  handlePaste(v: string, item: ISamplingRule) {
+    const SYMBOL = ';';
+    const valList = `${v}`.replace(/(\s+)|([,;])/g, SYMBOL).split(SYMBOL);
+    const current = Array.isArray(item.value) ? [...item.value] : [];
+    const ret: { id: string; name: string; show: boolean }[] = [];
+    for (const val of valList) {
+      if (!val) continue;
+      if (!current.includes(val)) {
+        current.push(val);
+      }
+      if (!this.samplingRuleValueMap[item.key]?.some(option => option.id === val)) {
+        ret.push({
+          id: val,
+          name: val,
+          show: true,
+        });
+      }
+    }
+    if (!Array.isArray(item.value) || current.length !== item.value.length) {
+      if (!Array.isArray(item.value)) {
+        item.value = [];
+      }
+      this.handleSamplingRuleValueChange(item, current);
+    }
+    return ret;
+  }
+
   // value变化时触发
   async handleSamplingRuleValueChange(item, v: number | string[]) {
     await this.$nextTick();
@@ -1919,12 +1951,12 @@ export default class BasicInfo extends tsc<IProps> {
                                       list={
                                         this.samplingRuleValueMap[item.key] ? this.samplingRuleValueMap[item.key] : []
                                       }
+                                      paste-fn={(v: string) => this.handlePaste(v, item)}
                                       trigger='focus'
                                       value={item.value}
                                       allow-auto-match
                                       allow-create
                                       has-delete-icon
-                                      // paste-fn={v => this.handlePaste(v, item)}
                                       on-change={(v: string[]) => this.handleSamplingRuleValueChange(item, v)}
                                     />
                                   ),
