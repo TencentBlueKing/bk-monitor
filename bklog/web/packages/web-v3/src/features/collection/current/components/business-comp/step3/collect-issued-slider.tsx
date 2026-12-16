@@ -30,7 +30,7 @@ import { ServicesInstance } from '@/platform/services';
 import { asDictionary } from '@/shared/utils/typed-record';
 import LoadingIcon from '@/shared/ui/loading/status-icon';
 
-import { defineComponent, ref, computed, watch } from 'vue';
+import { defineComponent, ref, computed, onBeforeUnmount, watch } from 'vue';
 
 import useLocale from '@/shared/composables/use-locale';
 
@@ -333,6 +333,8 @@ export default defineComponent({
      * 容器状态轮询
      */
     const startContainerPolling = () => {
+      // 重试请求可能在侧栏已关闭或页面已卸载后才返回。
+      if (!props.isShow || isLeavePage.value) return;
       stopContainerPolling();
       containerTimer.value = setInterval(() => {
         getContainerList(true);
@@ -345,6 +347,12 @@ export default defineComponent({
         containerTimer.value = null;
       }
     };
+
+    onBeforeUnmount(() => {
+      isLeavePage.value = true;
+      stopContainerPolling();
+      stopStatusPolling();
+    });
 
     /**
      * 容器重试
