@@ -1992,6 +1992,48 @@ class ListFlowsResourceTestCase(TestCase):
                 self.assertEqual([span["span_id"] for span in flow[0]["childs"]], ["tool"])
                 self.assertEqual(flow[0]["childs"][0]["parent_span_id"], "framework")
 
+    def test_deep_flow_preserves_projection_order_and_agent_tokens(self):
+        raw_spans = [{"span_id": "agent", "parent_span_id": ""}]
+        for index in range(1500):
+            raw_spans.append({"span_id": f"task-{index}", "parent_span_id": raw_spans[-1]["span_id"]})
+        raw_spans.extend(
+            [
+                {"span_id": "llm", "parent_span_id": raw_spans[-1]["span_id"], "start_time": 100},
+                {"span_id": "sibling", "parent_span_id": "agent", "start_time": 100},
+            ]
+        )
+        # 隐藏调度节点时只投影到最近的 Agent，保留节点时还要遍历深层执行线汇总 Token。
+        for task_type in (None, "TOOL"):
+            with self.subTest(task_type=task_type):
+                spans = [
+                    {**raw_spans[0], "span_type": "AGENT"},
+                    *({**span, "span_type": task_type} for span in raw_spans[1:-2]),
+                    {**raw_spans[-2], "span_type": "LLM", "attributes": {"gen_ai.usage.input_tokens": 17}},
+                    {**raw_spans[-1], "span_type": "LLM", "attributes": {"gen_ai.usage.input_tokens": 3}},
+                ]
+                builder = FlowBuilder(raw_spans, spans)
+                (agent,) = builder.build()
+                branch, sibling = agent["childs"]
+                self.assertEqual(sibling["span_id"], "sibling")
+                if task_type:
+                    for index in range(1500):
+                        self.assertEqual(branch["span_id"], f"task-{index}")
+                        (branch,) = branch["childs"]
+                self.assertEqual(branch["span_id"], "llm")
+                self.assertEqual(builder.statistics["agent"]["input_tokens"], 20)
+                self.assertEqual(agent["attributes"]["gen_ai.usage.input_tokens"], 20)
+
+    def test_flow_ignores_back_edge_from_duplicate_span_id(self):
+        spans = [
+            {"span_id": "agent", "parent_span_id": "", "span_type": "AGENT"},
+            {"span_id": "tool", "parent_span_id": "agent", "span_type": "TOOL"},
+        ]
+        raw_spans = [*spans, {"span_id": "agent", "parent_span_id": "tool"}]
+        (agent,) = FlowBuilder(raw_spans, spans).build()
+        (tool,) = agent["childs"]
+        self.assertEqual(tool["span_id"], "tool")
+        self.assertEqual(tool["childs"], [])
+
     def test_flow_promotes_supported_children_of_filtered_root(self):
         raw_spans = [
             {"span_id": "framework", "parent_span_id": "external", "start_time": 100},
