@@ -75,11 +75,10 @@ export default defineComponent({
     const { t } = useI18n();
     const elRef = useTemplateRef<HTMLDivElement>('el');
     /** 字段搜索框模板引用（fieldSearchAutoFocus 打开时用于自动聚焦） */
-    const searchInputRef = useTemplateRef<InstanceType<typeof Input>>('searchInput');
-    const valueSelectorRef = useTemplateRef<HTMLDivElement>('valueSelector');
+    const searchInputRef = useTemplateRef<{ focus: () => void }>('searchInput');
+    const valueSelectorRef = useTemplateRef<InstanceType<typeof ValueTagSelector>>('valueSelector');
     const allInputRef = useTemplateRef<HTMLDivElement>('allInput');
-    const numberInputRef =
-      useTemplateRef<InstanceType<typeof Input>>('numberInput'); /** 数字输入框模板引用（numberInput 类型专用） */
+    const numberInputRef = useTemplateRef<{ focus: () => void }>('numberInput');
     const searchValue = shallowRef('');
     const searchLocalFields = shallowRef<IFilterField[]>([]);
     const cursorIndex = shallowRef(0);
@@ -225,6 +224,7 @@ export default defineComponent({
             if (props.fieldSearchAutoFocus) {
               // 需要等待popover 动画执行完毕 300ms
               setTimeout(() => {
+                if (!props.show || checkedItem.value || elRef.value?.matches(':focus-within')) return;
                 searchInputRef.value?.focus();
               }, 300);
             } else {
@@ -430,6 +430,7 @@ export default defineComponent({
     }
 
     function handleKeydownEvent(event: KeyboardEvent) {
+      if (event.isComposing) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         handleCancel();
@@ -491,6 +492,15 @@ export default defineComponent({
           }
         }
       });
+    }
+    // 业务扩展的字段与内置选项走同一条选择路径，无需关闭面板再回填。
+    function selectField(name: string) {
+      const field = props.fields.find(item => item.name === name);
+      if (!field) return;
+      searchValue.value = '';
+      handleSearchChange();
+      handleCheck(field, '', [], defaultOptions(), true);
+      updateSelection(cursorIndex.value);
     }
     function enterSelection(isFocus = false) {
       const item = searchLocalFields.value[cursorIndex.value];
@@ -657,6 +667,7 @@ export default defineComponent({
       handleValueSelectorBlur,
       handleSelectorFocus,
       handleSearchChangeDebounce,
+      selectField,
       handleCheck,
       handleConfirm,
       handleCancel,
@@ -904,7 +915,7 @@ export default defineComponent({
                       >
                         {title}
                       </span>
-                      {!!subtitleStr && (
+                      {!!subtitleStr && subtitleStr !== title && (
                         <span
                           class='option-name-subtitle'
                           v-overflow-tips
@@ -922,6 +933,7 @@ export default defineComponent({
                 />
               )}
             </div>
+            {this.$slots.fieldFooter?.({ selectField: this.selectField })}
           </div>
           <div class='component-top-right'>{rightRender()}</div>
         </div>

@@ -1,0 +1,260 @@
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ *
+ * Copyright (C) 2017-2025 Tencent.  All rights reserved.
+ *
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ *
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ *
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+/** @jsxImportSource vue */
+import { type PropType, computed, defineComponent, shallowRef, watch } from 'vue';
+
+import { dayjs } from '@blueking/date-picker';
+import { type TableProps, type TableSort, PrimaryTable } from '@blueking/tdesign-ui';
+import { Button } from 'bkui-vue';
+import { getAlarmCenterDetailUrl } from 'monitor-common/utils/alarm-center-router';
+import { useI18n } from 'vue-i18n';
+
+import { useGovernanceStore } from '../store/governance';
+import { type MatchRow, reasonKeys } from '../utils/matches';
+import { modeNames } from '../utils/rules';
+import RuleConditions from './rule-conditions';
+import EmptyStatus from '@/components/empty-status/empty-status';
+
+const actionLabels = { notice: '告警通知', itsm: '流程套餐', ai_analysis: 'AI 分析', noise: '标记为噪声' };
+
+export default defineComponent({
+  name: 'GovernanceResultTable',
+  props: {
+    rows: { type: Array as PropType<MatchRow[]>, required: true },
+    history: Boolean,
+    flat: Boolean,
+    timezone: String,
+  },
+  setup(props) {
+    const { t } = useI18n();
+    const store = useGovernanceStore();
+    const limit = shallowRef(50);
+    const sort = shallowRef<TableSort>();
+    // 部分调试样本不带时间。全部缺失时禁用时间排序，混合数据无论升降序都把缺失项放在末尾。
+    const hasTimes = computed(() => props.rows.some(row => Number.isFinite(row.sample.time)));
+    const sorted = computed(() => {
+      const value = Array.isArray(sort.value) ? sort.value[0] : sort.value;
+      if (!value) return props.rows;
+      const factor = value.descending ? -1 : 1;
+      return [...props.rows].sort((a, b) => {
+        if (value.sortBy === 'time') {
+          if (a.sample.time == null || b.sample.time == null)
+            return Number(a.sample.time == null) - Number(b.sample.time == null);
+          return (a.sample.time - b.sample.time) * factor;
+        }
+        return (a.priority - b.priority || a.groupName.localeCompare(b.groupName)) * factor;
+      });
+    });
+    watch(
+      () => props.rows,
+      () => {
+        limit.value = 50;
+      }
+    );
+    return { t, store, sort, sorted, limit, hasTimes };
+  },
+  render() {
+    const { t, store } = this;
+    const team = (ids: number[]) => ids.map(id => store.teams.get(id) ?? id).join(', ');
+    const renderOutcome = (row: MatchRow) => {
+      const { sample } = row;
+      // 同一告警的最终裁决由多条规则共同产生，只用本行的生效状态和压制原因判断是否部分生效。
+      const reasons = [
+        ...Object.entries(sample.suppressed).map(([key, code]) => [t(actionLabels[key] ?? key), code]),
+        ...Object.entries(sample.blockedScopes).map(([key, code]) => [
+          `${t('降噪范围')} · ${t(modeNames[key] ?? key)}`,
+          code,
+        ]),
+      ];
+      const result = sample.result;
+      const ai = result?.ai_analysis;
+      const status = !row.effective ? t('已被压制') : reasons.length ? t('部分生效') : t('生效');
+      return (
+        <details class='ag-outcome'>
+          <summary>
+            {!this.history && (!row.effective || !!reasons.length) && <span class='ag-suppressed'>{status}</span>}
+            <span
+              class='ag-ellipsis'
+              v-overflow-tips={{ theme: 'dark text-wrap', allowHTML: false }}
+            >
+              {sample.content || '--'}
+            </span>
+          </summary>
+          <div class='ag-outcome-detail'>
+            {sample.content && <p>{sample.content}</p>}
+            {!this.history && (
+              <>
+                <p>
+                  {t('本条规则')} · {status} {sample.actions.map(key => t(actionLabels[key])).join(', ')}
+                </p>
+                {!!sample.noiseScopes.length && (
+                  <p>
+                    {t('实际拦截')} · {sample.noiseScopes.map(scope => t(modeNames[scope])).join(', ')}
+                  </p>
+                )}
+                {reasons.map(([name, code], i) => (
+                  <p
+                    key={i}
+                    class='ag-warn'
+                  >
+                    {name} · {reasonKeys[code] ? t(reasonKeys[code]) : code}
+                  </p>
+                ))}
+                <b>{t('告警最终裁决')}</b>
+                {result ? (
+                  <>
+                    <p>
+                      {t('实际拦截')} ·{' '}
+                      {result.noise
+                        ? t('全部')
+                        : result.noise_scopes?.map(scope => t(modeNames[scope])).join(', ') || t('无')}
+                    </p>
+                    {Array.isArray(result.notice_appointees) && (
+                      <p>
+                        {t('告警组')} · {team(result.notice_appointees) || '--'}
+                      </p>
+                    )}
+                    {result.itsm_actions && (
+                      <p>
+                        {t('流程套餐')} ·{' '}
+                        {Object.keys(result.itsm_actions)
+                          .map(id => store.processes.get(Number(id)) || id)
+                          .join(', ') || '--'}
+                      </p>
+                    )}
+                    {ai?.alert_chat_ids && (
+                      <p>
+                        {t('告警分析通知给')} · {ai.alert_chat_ids.join(', ')}
+                      </p>
+                    )}
+                    {ai?.incident_chat_ids && (
+                      <p>
+                        {t('故障分析通知给')} · {ai.incident_chat_ids.join(', ')}
+                      </p>
+                    )}
+                    {ai?.user_groups && (
+                      <p>
+                        {t('历史告警组配置')} · {team(ai.user_groups) || '--'}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <p>{t('暂无裁决信息')}</p>
+                )}
+              </>
+            )}
+          </div>
+        </details>
+      );
+    };
+    const columns: TableProps['columns'] = [
+      {
+        colKey: 'name',
+        title: t('告警名称'),
+        width: '24%',
+        minWidth: 180,
+        cell: (_, { row }) => (
+          <a
+            class={['ag-alert-name', 'ag-ellipsis', `level-${row.sample.severity}`]}
+            v-overflow-tips={{ theme: 'dark text-wrap', allowHTML: false }}
+            href={getAlarmCenterDetailUrl(row.sample.id, {}, store.bizId)}
+            rel='noopener noreferrer'
+            target='_blank'
+          >
+            {row.sample.name}
+          </a>
+        ),
+      },
+      {
+        colKey: 'time',
+        title: t('告警时间'),
+        width: 156,
+        sorter: this.hasTimes,
+        cell: (_, { row }) =>
+          Number.isFinite(row.sample.time)
+            ? dayjs.unix(row.sample.time).tz(this.timezone).format('YYYY-MM-DD HH:mm:ss')
+            : '--',
+      },
+      { colKey: 'content', title: t('告警内容'), minWidth: 200, cell: (_, { row }) => renderOutcome(row as MatchRow) },
+    ];
+    if (this.flat)
+      columns.push({
+        colKey: 'groupName',
+        title: t('匹配规则组'),
+        sorter: true,
+        width: 145,
+        cell: (_, { row }) => (
+          <span
+            class='ag-ellipsis'
+            v-overflow-tips={{ theme: 'dark text-wrap', allowHTML: false }}
+          >
+            {row.groupName}
+          </span>
+        ),
+      });
+    if (this.history)
+      columns.push({
+        colKey: 'match',
+        title: t('匹配规则'),
+        width: '28%',
+        minWidth: 230,
+        cell: (_, { row }) => <RuleConditions value={row.rule.conditions} />,
+      });
+    return (
+      <div class='ag-result-table'>
+        <PrimaryTable
+          v-slots={{
+            empty: () => (
+              <EmptyStatus
+                textMap={{ empty: t('当前范围内暂无命中') }}
+                type='empty'
+              />
+            ),
+          }}
+          columns={columns}
+          data={this.sorted.slice(0, this.limit)}
+          needCustomScroll={false}
+          rowKey='key'
+          sort={this.sort}
+          onSortChange={value => {
+            this.sort = value;
+          }}
+        />
+        {this.rows.length > this.limit && (
+          <Button
+            theme='primary'
+            text
+            onClick={() => {
+              this.limit += 50;
+            }}
+          >
+            {t('加载更多')}
+          </Button>
+        )}
+      </div>
+    );
+  },
+});

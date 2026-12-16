@@ -57,6 +57,21 @@ export default defineComponent({
     /** 只隐藏候选值面板，聚焦、输入、点击外部退出等状态仍沿用 keyword 的逻辑，isShowDropDown 照常置位 */
     const noDropdown = computed(() => shouldHideValueDropdown(props.fieldInfo));
 
+    // 只在展开期间监听外部点击，切换字段或卸载时随当前面板释放。
+    watch(
+      isShowDropDown,
+      (visible, _, cleanup) => {
+        if (!visible) return;
+        cleanup(
+          onClickOutside(elRef, () => {
+            isShowDropDown.value = false;
+            isFocus.value = false;
+            handleSelectorBlur();
+          })
+        );
+      },
+      { flush: 'post' }
+    );
     init();
     watch(
       () => props.value,
@@ -74,33 +89,7 @@ export default defineComponent({
     }
     function focusFn() {
       isFocus.value = true;
-      handleShowShowDropDown(true);
-    }
-
-    /**
-     * 处理下拉框显示状态的切换
-     * @param {boolean} v - 是否显示下拉框
-     * @description
-     * 1. 设置下拉框的显示状态
-     * 2. 当下拉框显示时，添加点击外部区域的监听
-     * 3. 点击外部区域时，关闭下拉框，取消焦点状态，并触发失焦事件
-     * 4. 使用 setTimeout 延迟 100ms 添加监听，避免与其他点击事件冲突
-     */
-    function handleShowShowDropDown(v: boolean) {
-      isShowDropDown.value = v;
-      if (isShowDropDown.value) {
-        setTimeout(() => {
-          onClickOutside(
-            elRef.value,
-            () => {
-              isShowDropDown.value = false;
-              isFocus.value = false;
-              handleSelectorBlur();
-            },
-            { controls: true }
-          );
-        }, 100);
-      }
+      isShowDropDown.value = true;
     }
 
     /**
@@ -129,11 +118,8 @@ export default defineComponent({
      * - 触发选择器获得焦点事件
      */
     function handleClick() {
-      if (!isShowDropDown.value) {
-        handleShowShowDropDown(true);
-      }
+      focusFn();
       activeIndex.value = localValue.value.length - 1;
-      isFocus.value = true;
       handleSelectorFocus();
     }
     /**
@@ -143,9 +129,7 @@ export default defineComponent({
      */
     function handleInput(value: string) {
       inputValue.value = value;
-      if (!isShowDropDown.value) {
-        handleShowShowDropDown(true);
-      }
+      isShowDropDown.value = true;
       emit('selectorFocus');
       isChecked.value = false;
     }
@@ -268,6 +252,7 @@ export default defineComponent({
     }
 
     return {
+      focusFn,
       localValue,
       isFocus,
       activeIndex,

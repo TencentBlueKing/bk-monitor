@@ -306,6 +306,14 @@ export const getRouteConfig = () => {
               canStore: true,
             },
             {
+              name: '告警治理',
+              icon: 'icon-alarm-governance menu-icon',
+              id: 'alarm-governance',
+              path: '/trace/alarm-governance',
+              href: '#/trace/alarm-governance',
+              canStore: true,
+            },
+            {
               name: '告警组',
               icon: 'icon-monitor icon-gaojingzu menu-icon',
               id: 'alarm-group',

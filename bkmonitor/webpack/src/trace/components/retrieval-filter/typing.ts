@@ -902,6 +902,10 @@ export const QS_SELECTOR_OPTIONS_EMITS = {
   select: (_v: string) => true,
 } as const;
 export const KV_TAG_PROPS = {
+  tooltipType: {
+    type: String as PropType<'bk-tooltips' | 'tippy'>,
+    default: 'bk-tooltips',
+  },
   fieldInfo: {
     type: Object as PropType<IFilterField>,
     default: () => null,
