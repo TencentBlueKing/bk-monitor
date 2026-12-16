@@ -1,3 +1,4 @@
+import base64
 import json
 import runpy
 import sys
@@ -8,6 +9,7 @@ from unittest.mock import Mock, patch
 from django.test import RequestFactory, SimpleTestCase, override_settings
 from requests.structures import CaseInsensitiveDict
 
+from apps.api import TransferApi
 from apps.api.base import DataAPI, get_request_api_headers
 from apps.api.modules import job, utils as api_utils
 from apps.api.modules.bkdata_databus import _BkDataDatabusApi
@@ -81,6 +83,30 @@ class ApiLogHeaderSanitizationTest(SimpleTestCase):
         self.assertNotIn(secret, log_message)
         self.assertIn(f"X-Bkapi-Authorization': '{REDACTED_HEADER_VALUE}", log_message)
         self.assertIn("X-Request-Id': 'request-1", log_message)
+
+
+class StorageApiLogTest(SimpleTestCase):
+    @patch("apps.api.base.logger.info")
+    def test_storage_response_is_returned_but_not_logged(self, log_info):
+        api = TransferApi.get_result_table_storage
+        table = "example.pattern"
+        auth = {"password": "synthetic-marker"}
+        storage = {
+            "cluster_config": {"custom_option": "{}"},
+            "auth_info": base64.b64encode(json.dumps(auth).encode()).decode(),
+            "storage_config": {"retention": 7},
+        }
+        response = Mock(status_code=200)
+        response.json.return_value = {"result": True, "data": {table: storage}, "message": "", "code": 0}
+        with patch.object(api, "_send", return_value=response), patch.object(api, "before_request", None):
+            result = api({"result_table_list": table, "storage_type": "elasticsearch"}, bk_tenant_id="system")
+
+        self.assertEqual(result[table]["auth_info"], auth)
+        self.assertEqual(result[table]["storage_config"]["retention"], 7)
+        message = log_info.call_args.args[0]
+        self.assertIn("response_result=>True", message)
+        self.assertNotIn(auth["password"], message)
+        self.assertNotIn("storage_config", message)
 
 
 @override_settings(
