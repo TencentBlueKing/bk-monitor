@@ -37,6 +37,7 @@ import { statisticsApi } from '../../services/rum-search';
 import { renderRumLoadingCell, RUM_TABLE_SKELETON_ROW_COUNT } from '../rum-explore-skeleton/rum-explore-skeleton';
 import { useCellConditionMenu } from './hooks/use-cell-condition-menu';
 import { useRumColumns } from './hooks/use-rum-columns';
+import { resolveEllipsisTippyOptions } from './utils';
 import { useTableScrollOptimize } from '@/hooks/use-table-scroll-optimize';
 import CommonTable from '@/pages/alarm-center/components/alarm-table/components/common-table/common-table';
 import { usePopover } from '@/pages/alarm-center/components/alarm-table/hooks/use-popover';
@@ -45,6 +46,7 @@ import ExploreTableEmpty from '@/pages/trace-explore/components/trace-explore-ta
 import type { TimeRangeType } from '../../../../components/time-range/utils';
 import type { BaseTableColumn } from '../../../trace-explore/components/trace-explore-table/typing';
 import type {
+  FieldAnalysisSelection,
   IRumCommonParams,
   IRumCountDrillDown,
   IRumField,
@@ -52,7 +54,6 @@ import type {
   IRumTraceInfo,
   RumModeType,
 } from '../../typings';
-import type { FieldAnalysisSelection } from './components/column-header/column-header';
 import type { ConditionChangeEvent } from '@/pages/trace-explore/typing';
 import type { SlotReturnValue, TdAffixProps } from 'tdesign-vue-next';
 
@@ -213,7 +214,7 @@ export default defineComponent({
    */
   setup(props, { emit }) {
     const { t } = useI18n();
-    /** Span 名称和复合列操作共用的悬浮提示，滚动时一并收起。 */
+    /** Span 名称、目标元素 Selector 和复合列操作共用的悬浮层控制器。 */
     const hoverPopoverTools = usePopover();
     /** CommonTable 组件实例 ref，用于滚动时禁用 pointerEvents、单元格事件委托 */
     const tableRef = useTemplateRef<InstanceType<typeof CommonTable>>('tableRef');
@@ -255,18 +256,23 @@ export default defineComponent({
       tableSort,
       toQuerySort,
     } = useRumColumns(props, () => fieldMap.value, {
+      get mode() {
+        return props.mode;
+      },
       getTraceInfo: traceId => traceLinks.traceInfoMap.value.get(traceId),
       hoverPopoverTools,
       isActive: (rowId, colKey) =>
         !!props.activeRowKey && props.activeRowKey === rowId && props.activeColKey === colKey,
-      // 复合列的分类排序直接产出请求排序，不再经过 TDesign 的列键转换。
-      onColumnSort: (order, field) => emit('sortChange', order ? `${order === 'desc' ? '-' : ''}${field}` : ''),
-      onEventsCellClick: (row, colKey) => emit('eventsCellClick', { colKey, row }),
-      onOpenDetail: row => emit('openDetail', row),
-      onCountClick: payload => emit('countClick', payload),
-      onFieldAnalysis: openFieldAnalysis,
-      onOpenSessionDetail: (row, sessionId) => emit('openSessionDetail', row, sessionId),
-      onOpenTraceDetail: trace => emit('openTraceDetail', trace),
+      events: {
+        // 复合列的分类排序直接产出请求排序，不再经过 TDesign 的列键转换。
+        onColumnSort: (order, field) => emit('sortChange', order ? `${order === 'desc' ? '-' : ''}${field}` : ''),
+        onEventsCellClick: (row, colKey) => emit('eventsCellClick', { colKey, row }),
+        onOpenDetail: row => emit('openDetail', row),
+        onCountClick: payload => emit('countClick', payload),
+        onFieldAnalysis: openFieldAnalysis,
+        onOpenSessionDetail: (row, sessionId) => emit('openSessionDetail', row, sessionId),
+        onOpenTraceDetail: trace => emit('openTraceDetail', trace),
+      },
     });
 
     // 切换结果集先清理旧流，再等表格 DOM 更新后注册当前行。
@@ -359,7 +365,7 @@ export default defineComponent({
      * @param onlyNoScrollBar 为 true 时仅处理无滚动条场景（大屏内容未撑满视口），避免数据追加后仍粘在底部而重复触发
      */
     const handleScrollToEnd = (target?: HTMLElement, onlyNoScrollBar = false) => {
-      if (!props.hasMore || !target) {
+      if (!props.hasMore || !target || props.loading || props.scrollLoading || isRequestingLock) {
         return;
       }
       const { scrollHeight, scrollTop, clientHeight } = target;
@@ -367,26 +373,24 @@ export default defineComponent({
       const noScrollBar = scrollHeight < clientHeight + 1;
       const shouldRequest = onlyNoScrollBar ? noScrollBar : noScrollBar || isEnd;
       if (!shouldRequest) return;
-      if (!(props.loading || props.scrollLoading || isRequestingLock)) {
-        // 记录触底前的滚动位置，请求完成后还原
-        if (isEnd) {
-          scrollTopBeforeLoad = scrollTop;
-        }
-        // 在父组件更新 scrollLoading 前先锁住触底事件。
-        isRequestingLock = true;
-        emit('scrollToEnd');
+      // 记录触底前的滚动位置，请求完成后还原
+      if (isEnd) {
+        scrollTopBeforeLoad = scrollTop;
       }
+      // 在父组件更新 scrollLoading 前先锁住触底事件。
+      isRequestingLock = true;
+      emit('scrollToEnd');
     };
 
-    /** 滚动时关闭统计 popover 与单元格条件菜单（避免 popover 与单元格错位），触底时触发加载更多 */
+    /** 滚动时关闭统计面板、单元格悬浮提示和条件菜单，同时取消延迟展示，触底时加载更多。 */
     useTableScrollOptimize({
       targetElement: tableRef,
       scrollContainerElement: props.scrollContainerSelector,
-      onScroll: (event: Event) => {
+      onBeforeScroll: event => handleScrollToEnd(event.target as HTMLElement),
+      onScroll: () => {
         destroyPopover();
         hoverPopoverTools.hidePopover();
         hideMenu();
-        handleScrollToEnd(event.target as HTMLElement);
       },
     });
 
@@ -555,6 +559,7 @@ export default defineComponent({
             loading={showSkeleton}
             loadingCell={this.renderLoadingCell}
             refreshKey={this.refreshKey}
+            resolveEllipsisTippyOptions={resolveEllipsisTippyOptions}
             rowKey={this.tableRowKey}
             sort={this.tableSort}
             onActiveChange={(rowKeys: Array<number | string>) => this.$emit('activeChange', rowKeys)}

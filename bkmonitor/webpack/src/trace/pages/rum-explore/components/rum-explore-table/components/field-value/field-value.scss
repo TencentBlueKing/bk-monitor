@@ -13,25 +13,17 @@
       font-weight: 700;
       color: #3974ff;
     }
-
-    /* 标签允许正文换行，由文本组件决定其他字段的省略方式。 */
-    &--no-ellipsis {
-      overflow: visible;
-      text-overflow: clip;
-      overflow-wrap: anywhere;
-      white-space: normal;
-    }
   }
 
   &.rum-field-detail-trigger {
     color: #3a84ff;
+    cursor: pointer;
   }
 
   &.rum-rating-value {
     --rum-rating-color: #4d4f56;
 
     font-size: 12px;
-    font-weight: 700;
     line-height: 20px;
     color: var(--rum-rating-color);
     white-space: nowrap;
@@ -112,12 +104,8 @@
     }
   }
 
-  &.rum-field-tag,
-  &.rum-field-badge {
-    flex-shrink: 0;
-  }
-
   &.rum-field-tag {
+    flex-shrink: 0;
     padding: 0 6px;
     font-size: 12px;
     line-height: 18px;
@@ -126,91 +114,4 @@
     background: #f0f1f5;
     border-radius: 2px;
   }
-
-  &.rum-field-badge {
-    $label-scale: 0.88;
-    $label-inset: 0.5 * (1 - $label-scale);
-    $icon-gap: 2px;
-
-    --rum-badge-opacity: 10%;
-    --rum-badge-text-color: var(--rum-badge-color, var(--rum-badge-tint, #7b8ba8));
-    --rum-field-target-hover-color: var(--rum-badge-text-color);
-
-    gap: $icon-gap;
-    justify-content: center;
-    min-height: 16px;
-    padding: 0 3px;
-    font-weight: 500;
-    line-height: 16px;
-    color: var(--rum-badge-text-color);
-    text-align: center;
-    white-space: nowrap;
-    background: color-mix(in srgb, var(--rum-badge-tint, #8f9fbd) var(--rum-badge-opacity), transparent);
-    border-radius: 4px;
-
-    &.rum-badge-resource {
-      --rum-badge-tint: #a07cde;
-    }
-
-    &.rum-badge-error {
-      --rum-badge-tint: #e54040;
-    }
-
-    &.rum-badge-long-task {
-      --rum-badge-tint: #eb9a1c;
-      --rum-badge-color: #e58d05;
-    }
-
-    &.rum-badge-action {
-      --rum-badge-tint: #d677c0;
-      --rum-badge-color: #de7cc7;
-    }
-
-    &.rum-badge-view {
-      --rum-badge-tint: #4f90d1;
-
-      &:has(> .rum-field-badge-icon) {
-        padding-inline-start: 1px;
-      }
-    }
-
-    &.explore-table-condition-menu:is(:hover, :focus-visible) {
-      --rum-badge-opacity: 20%;
-    }
-
-    > .rum-field-text {
-      letter-spacing: -0.36px;
-      transform: scale($label-scale);
-    }
-
-    // 用容器宽度扣掉图标和 gap，按文字的单侧缩放留白移动图标。
-    > :is(.icon-monitor, .rum-cell-icon-content) {
-      --rum-badge-icon-shift: #{-100% * $label-inset};
-
-      position: relative;
-      left: calc(100% * $label-inset - $icon-gap * $label-inset);
-      transform: translateX(var(--rum-badge-icon-shift));
-    }
-
-    .rum-field-badge-icon {
-      display: flex;
-      flex-shrink: 0;
-      align-items: center;
-      justify-content: center;
-      width: 12px;
-      height: 12px;
-      font-size: 10px;
-      font-weight: 400;
-      line-height: 12px;
-
-      &.is-viewport {
-        font-size: 12px;
-      }
-    }
-  }
-}
-
-.rum-field-badge-item {
-  display: inline-flex;
-  min-width: 0;
 }

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making BK-LOG 蓝鲸日志平台 available.
 Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
@@ -20,6 +19,7 @@ We undertake not to change the open source license (MIT license) applicable to t
 the project delivered to anyone in the future.
 """
 
+from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 
 from apps.api.base import DataAPI
@@ -32,18 +32,23 @@ class _BKPAASApi:
     MODULE = _("PaaS平台")
 
     def __init__(self):
-        self.get_app_info = DataAPI(
-            method="GET",
-            url=BK_PAAS_APIGATEWAY_ROOT + "get_app_info/",
-            module=self.MODULE,
-            description="获取app信息",
-            before_request=add_esb_info_before_request,
-        )
+        if settings.ESB_DISABLED:
+            gateway = settings.BK_API_URL_TMPL.format(api_name="bkpaas3").rstrip("/")
+            paas_v3_root = f"{gateway}/{settings.ENVIRONMENT}/"
+        else:
+            paas_v3_root = BK_PAAS_V3_APIGATEWAY_ROOT
+            self.get_app_info = DataAPI(
+                method="GET",
+                url=BK_PAAS_APIGATEWAY_ROOT + "get_app_info/",
+                module=self.MODULE,
+                description="获取app信息",
+                before_request=add_esb_info_before_request,
+            )
 
         # ####### 下面是apigw上的 PAAS V3 接口 ###########
         self.get_minimal_app_list = DataAPI(
             method="GET",
-            url=BK_PAAS_V3_APIGATEWAY_ROOT + "bkapps/applications/lists/minimal/",
+            url=paas_v3_root + "bkapps/applications/lists/minimal/",
             module=self.MODULE,
             description="获取app信息",
             before_request=add_esb_info_before_request,
@@ -51,7 +56,7 @@ class _BKPAASApi:
 
         self.uni_apps_query_by_id = DataAPI(
             method="GET",
-            url=BK_PAAS_V3_APIGATEWAY_ROOT + "system/uni_applications/query/by_id/",
+            url=paas_v3_root + "system/uni_applications/query/by_id/",
             module=self.MODULE,
             description="通过app_id查看app信息",
             before_request=add_esb_info_before_request,

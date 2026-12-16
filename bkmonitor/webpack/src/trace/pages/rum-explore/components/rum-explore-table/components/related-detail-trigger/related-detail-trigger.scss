@@ -1,4 +1,4 @@
-.rum-composite-action {
+.rum-related-detail-trigger {
   $label-scale: 0.8;
   $icon-size: 12px;
   $icon-inset: 3px; // 字形在图标盒内的单侧留白，用于抵消外侧的视觉间距。
@@ -18,12 +18,12 @@
   border-radius: 4px;
 
   // 按字号缩放而不是 transform，避免缩放留白挤在文字两侧导致左右内边距不一致。
-  .rum-composite-action-label {
+  .rum-related-detail-trigger-label {
     font-size: $label-scale * 1em;
     letter-spacing: -0.36px * $label-scale;
   }
 
-  .rum-composite-action-icon {
+  .rum-related-detail-trigger-icon {
     display: flex;
     flex-shrink: 0;
     align-items: center;
@@ -35,28 +35,11 @@
   }
 
   // 图标字形自带单侧留白，外侧按同样距离收回，使左右内边距保持一致。
-  .rum-composite-action-label + .rum-composite-action-icon {
+  .rum-related-detail-trigger-label + .rum-related-detail-trigger-icon {
     margin-inline-end: -$icon-inset;
   }
 
-  &.is-icon-only {
-    width: 18px;
-    height: 18px;
-    padding: 0;
-    color: #49576b;
-    background: transparent;
-
-    &:is(:hover, :focus-visible) {
-      color: #3974ff;
-    }
-
-    .rum-composite-action-icon {
-      font-size: 12px;
-      line-height: 12px;
-    }
-  }
-
-  &:is(:hover, :focus-visible) {
+  &:hover {
     background: #e5edff;
   }
 }

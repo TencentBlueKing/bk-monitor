@@ -1890,6 +1890,10 @@ if not os.getenv("BK_API_URL_TMPL"):
     os.environ["BK_API_URL_TMPL"] = f"{BK_COMPONENT_API_URL}/api/{{api_name}}"
 
 BK_API_URL_TMPL = os.getenv("BK_API_URL_TMPL")
+if ESB_DISABLED:
+    # PaaS（含插件）和蓝盾优先使用部署指定的网关，缺省时禁止回退到组件 API。
+    PAASV3_APIGW_BASE_URL = PAASV3_APIGW_BASE_URL or BK_API_URL_TMPL.format(api_name="bkpaas3").rstrip("/") + "/prod/"
+    DEVOPS_API_BASE_URL = DEVOPS_API_BASE_URL or BK_API_URL_TMPL.format(api_name="devops").rstrip("/") + "/prod/"
 
 # 内网collector域名
 INNER_COLLOCTOR_HOST = ""
@@ -2126,6 +2130,10 @@ ENABLED_TARGET_CACHE_BK_BIZ_IDS = []
 
 # k8s灰度列表，关闭灰度: [0] 或删除该配置
 K8S_V2_BIZ_LIST = []
+
+# K8s 列表/趋势 PromQL 查询优化灰度开关（False 时仅对白名单业务灰度开启，True 时全量开启）
+K8S_LIST_QUERY_OPTIMIZE_ENABLED = False
+K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST = []
 
 # RUM 灰度列表，关闭灰度: [0] 或删除该配置
 RUM_BIZ_LIST = []

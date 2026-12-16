@@ -1,10 +1,9 @@
-# -*- coding: utf-8 -*-
 import json
 import logging
 import time
-from typing import List, Optional
 
 import arrow
+from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 
 from apps.log_measure.models import MetricDataHistory
@@ -36,7 +35,7 @@ from bk_monitor.utils.query import CustomTable, SqlSplice
 logger = logging.getLogger("bk_monitor")
 
 
-class BKMonitor(object):
+class BKMonitor:
     """BKMonitor handler 统一入口
     Attributes:
         app_id: string 应用id或者 app_code(应用code)
@@ -76,7 +75,7 @@ class BKMonitor(object):
         return EventTrigger(data_name=data_name, event_name=event_name, reporter=self.custom_metric())
 
 
-class CustomReporter(object):
+class CustomReporter:
     """
     bk_monitor_sdk 采集，上报，查询，初始化可调用的方法
     Attributes：
@@ -90,7 +89,7 @@ class CustomReporter(object):
         self.app_id = app_id
         self._client = client
 
-    def migrate(self, data_name_list: list):
+    def migrate(self, data_name_list: list, *, sync_enabled: bool = True):
         """
         初始化数据源相关配置
         """
@@ -132,7 +131,8 @@ class CustomReporter(object):
                 if not ok:
                     logger.error(_(f"data_id已创建却无法获取相关信息， 建议联系管理员处理 data_name -> {data_name}"))
                     raise MonitorReportResultException(
-                        ErrorEnum.CALL_GET_DATA_ID_RESPONSE_ERROR, _("data_id已创建却无法获取相关信息， 建议联系管理员处理")
+                        ErrorEnum.CALL_GET_DATA_ID_RESPONSE_ERROR,
+                        _("data_id已创建却无法获取相关信息， 建议联系管理员处理"),
                     )
 
             bk_monitor_config.table_id = data["table_id"]
@@ -167,12 +167,17 @@ class CustomReporter(object):
                     )
                     bk_monitor_config.table_id = data_name_builder.table_id
 
+            if settings.ESB_DISABLED and not bk_monitor_config.table_id:
+                raise MonitorReportResultException(
+                    ErrorEnum.CALL_GET_DATA_ID_RESPONSE_ERROR, f"incomplete monitor configuration: {data_name}"
+                )
             bk_monitor_config.save()
             logger.info(f"create report config successful data_name -> {data_name}")
 
-        # 维护data_id 是否enable
-        self._enable_data_id([data_name_obj["name"] for data_name_obj in data_name_list])
-        logger.info("enable data_id successful")
+        # 只有全量初始化才可按列表启停数据源，单独初始化事件时保留其他指标。
+        if sync_enabled:
+            self._enable_data_id([data_name_obj["name"] for data_name_obj in data_name_list])
+            logger.info("enable data_id successful")
 
     def report(self, collector_import_paths: list = None):
         """
@@ -205,8 +210,7 @@ class CustomReporter(object):
                 if aggregation_data_name_datas:
                     self.batch_report(data_name=metric_id_info["data_name"], data=aggregation_data_name_datas)
                 logger.info(
-                    f"[statistics_data] report metric_id[{metric_id}] successfully,"
-                    f" cost: {int(time.time() - stime)}s"
+                    f"[statistics_data] report metric_id[{metric_id}] successfully, cost: {int(time.time() - stime)}s"
                 )
             except Exception as e:
                 logger.error(
@@ -267,8 +271,8 @@ class CustomReporter(object):
         self,
         data_name: str,
         fields: list,
-        where_conditions: Optional[List[str]] = None,
-        group_by_conditions: Optional[List[str]] = None,
+        where_conditions: list[str] | None = None,
+        group_by_conditions: list[str] | None = None,
     ):
         """
         获取对应fields及对应addition返回结果集合
@@ -308,6 +312,10 @@ class CustomReporter(object):
 
         data_id = result["data_id"]
         access_token = result["token"]
+        if settings.ESB_DISABLED and not (data_id and access_token):
+            raise MonitorReportResultException(
+                ErrorEnum.CALL_GET_DATA_ID_RESPONSE_ERROR, f"incomplete data source: {data_name_builder.name}"
+            )
         table_id = None
         if result.get("result_table_list"):
             table_id = result["result_table_list"][0]["result_table"]
@@ -328,7 +336,7 @@ class CustomReporter(object):
                 continue
 
 
-class BKMonitorModel(object):
+class BKMonitorModel:
     """
     对外提供data_name查询对应配置
     Attributes：

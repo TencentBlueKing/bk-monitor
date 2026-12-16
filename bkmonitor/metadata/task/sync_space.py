@@ -20,6 +20,7 @@ from django.db.transaction import atomic
 from alarm_backends.core.lock.service_lock import share_lock
 from api.cmdb import client
 from api.cmdb.define import Business
+from bk_monitor_base.metadata.utils.paas_space import sync_paas_space_resources
 from bkmonitor.utils.new_env import is_biz_id_need_managed
 from core.drf_resource import api
 from core.prometheus import metrics
@@ -944,6 +945,7 @@ def refresh_bksaas_space_resouce():
             ]
             space_cluster[space_dict["app_code"]] = {v["bcs_cluster_id"] for v in val}
 
+    failed_count = len(failed_app_codes)
     if failed_app_codes:
         logger.error(
             "refresh bksaas space resource: %s of %s apps failed to get cluster namespace, keep previous resource",
@@ -951,9 +953,19 @@ def refresh_bksaas_space_resouce():
             space_id_count,
         )
 
-    # 创建或更新空间绑定的资源
-    create_and_update_paas_space_resource(space_cluster_namespaces)
-    # 重新授权
-    authorize_paas_space_cluster_data_source(space_cluster)
+    if not settings.ESB_DISABLED:
+        # ESB 开启或未配置时沿用原有刷新和授权流程。
+        create_and_update_paas_space_resource(space_cluster_namespaces)
+        authorize_paas_space_cluster_data_source(space_cluster)
+    elif space_cluster_namespaces:
+        failed_count += sync_paas_space_resources(
+            resources=models.SpaceResource.objects.using(config.DATABASE_CONNECTION_NAME),
+            data_sources=models.SpaceDataSource.objects.using(config.DATABASE_CONNECTION_NAME),
+            space_type=space_type,
+            tenants={space.space_id: space.bk_tenant_id for space in spaces},
+            dimensions=space_cluster_namespaces,
+            cluster_data_ids=cached_cluster_k8s_data_id(),
+            common_data_ids=settings.BKPAAS_AUTHORIZED_DATA_ID_LIST,
+        )
 
-    logger.info("refresh bksaas space resource finished, total: %s, failed: %s", space_id_count, len(failed_app_codes))
+    logger.info("refresh bksaas space resource finished, total: %s, failed: %s", space_id_count, failed_count)

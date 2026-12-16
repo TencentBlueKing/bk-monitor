@@ -164,7 +164,7 @@ class EventGroup(CustomGroupBase):
         # 事件元数据登记不依赖 ES 即时可用，建索引失败后由周期任务补建。
         default_storage_config["raise_on_index_error"] = False
 
-    def update_metrics(self, metric_info):
+    def update_metrics(self, metric_info, *, keep_disabled_metrics: bool | None = None):
         return Event.modify_event_list(self.event_group_id, metric_info)
 
     @property

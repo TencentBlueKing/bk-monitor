@@ -917,6 +917,15 @@ STANDARD_CONFIGS = OrderedDict(
         ("IS_SUBSCRIPTION_ENABLED", slz.BooleanField(label="是否开启采集订阅巡检功能", default=True)),
         # K8S新版灰度配置
         ("K8S_V2_BIZ_LIST", slz.ListField(label=_("K8S新版灰度配置"), default=[])),
+        # K8S列表与趋势PromQL查询优化灰度配置
+        (
+            "K8S_LIST_QUERY_OPTIMIZE_ENABLED",
+            slz.BooleanField(label=_("是否开启K8S列表与趋势PromQL查询优化"), default=False),
+        ),
+        (
+            "K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST",
+            slz.ListField(label=_("K8S列表与趋势PromQL查询优化业务白名单"), default=[]),
+        ),
         # APM UnifyQuery 查询业务黑名单，在此列表内的业务，检索能力不切换到 UnifyQuery。
         ("APM_UNIFY_QUERY_BLACK_BIZ_LIST", slz.ListField(label=_("APM UnifyQuery 查询业务黑名单"), default=[])),
         # 事件 UnifyQuery 查询业务黑名单，在此列表内的业务，检索能力不切换到 UnifyQuery。
