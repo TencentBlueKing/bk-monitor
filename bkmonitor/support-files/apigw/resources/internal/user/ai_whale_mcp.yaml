@@ -1,0 +1,393 @@
+paths:
+  /mcp/whale_list_spaces/:
+    post:
+      operationId: whale_list_spaces
+      description: >-
+        List BlueKing Monitor spaces/businesses that the authenticated user is currently authorized to view
+        (VIEW_BUSINESS). Always use this when the target space or bk_biz_id is unknown; supports both positive
+        CMDB business IDs and negative non-CMDB space IDs. Never invent a bk_biz_id.
+        列出当前认证用户具备查看权限（VIEW_BUSINESS）的蓝鲸监控业务与空间清单，支持正数业务 ID 与负数空间 ID。
+        在尚不确定目标空间时先调用本工具，严禁猜测 bk_biz_id。
+      tags: [ai_whale_mcp]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                keyword:
+                  type: string
+                  maxLength: 128
+                  description: Optional space name, display name, space_uid, or ID substring filter. 可选，按空间名、展示名、space_uid 或 ID 过滤。
+                page:
+                  type: integer
+                  minimum: 1
+                  maximum: 1000
+                  default: 1
+                  description: Page number starting from 1. 页码，从 1 开始。
+                page_size:
+                  type: integer
+                  minimum: 1
+                  maximum: 100
+                  default: 20
+                  description: Number of spaces per page (1 to 100). 每页返回空间数量（1–100）。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend: {name: default, method: post, path: /api/v4/ai_whale_mcp/whale_list_spaces/, matchSubpath: false, timeout: 30}
+        pluginConfigs: []
+        authConfig: {userVerifiedRequired: true, appVerifiedRequired: false, resourcePermissionRequired: true, oauth2PersonalClientEnabled: true}
+
+  /mcp/whale_get_duty_brief/:
+    post:
+      operationId: whale_get_duty_brief
+      description: >-
+        Fast one-hop duty alert overview for a single authorized business/space without invoking an inner LLM.
+        Returns deduplicated active-alert totals (exact=true when complete, null totals when partial/truncated),
+        severity/shield/acknowledgement breakdowns, priority alerts sorted by actionability, and a safe plain-text
+        duty summary. Prefer this for "what alerts are firing now" and on-call triage before calling whale_ask.
+        单跳只读值班巡检工具（不触发内层大模型）：按单个已授权业务/空间返回去重后的未恢复告警精确统计、
+        按级别/屏蔽/确认状态的独立分布、按优先处置排序的 Top 告警及防注入值班播报文本。日常值班与告警总览优先调用本工具。
+      tags: [ai_whale_mcp]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              anyOf:
+                - required: [bk_biz_id]
+                - required: [bk_biz_name]
+              properties:
+                bk_biz_id:
+                  oneOf:
+                    - type: integer
+                    - type: string
+                      pattern: "^-?[1-9][0-9]{0,18}$"
+                  description: Target authorized business or negative space ID (cannot be 0, -1, or -2). 目标已授权业务或负数空间 ID（不支持 0/-1/-2）。
+                bk_biz_name:
+                  type: string
+                  maxLength: 128
+                  description: Exact authorized business/space full name; returns needs_business with candidates if ambiguous. 精确业务/空间全名；存在歧义或未命中时返回 needs_business 与候选清单。
+                lookback_hours:
+                  type: integer
+                  minimum: 1
+                  maximum: 24
+                  default: 24
+                  description: Lookback window in hours (1 to 24). 回溯统计窗口小时数（1–24）。
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 20
+                  default: 5
+                  description: Maximum number of priority alerts to return (1 to 20). 返回的优先处置告警条数（1–20）。
+                severity:
+                  type: array
+                  maxItems: 3
+                  items:
+                    type: integer
+                    enum: [1, 2, 3]
+                  description: Optional alert severity filter (1=fatal, 2=warning, 3=remind). 可选，按告警级别过滤（1=致命、2=预警、3=提醒）。
+                keyword:
+                  type: string
+                  maxLength: 128
+                  description: Optional alert name keyword filter. 可选，按告警名称关键词过滤。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend: {name: default, method: post, path: /api/v4/ai_whale_mcp/whale_get_duty_brief/, matchSubpath: false, timeout: 30}
+        pluginConfigs: []
+        authConfig: {userVerifiedRequired: true, appVerifiedRequired: false, resourcePermissionRequired: true, oauth2PersonalClientEnabled: true}
+
+  /mcp/whale_get_alert_evidence/:
+    post:
+      operationId: whale_get_alert_evidence
+      description: >-
+        Fast one-hop first-party alert evidence pack running completely in-process without invoking an inner LLM.
+        Collects verified alert facts, timeline, strategy snapshot, general alert metric graph summary (filtering
+        auxiliary lines and preserving gaps), standalone diagnosis summary, correlated instances, traces, and log
+        hit counts under the caller's IAM permissions. Use this first for single-alert triage before whale_ask.
+        单跳进程内告警证据包工具（不触发内层大模型）：按当前用户 IAM 权限一次性核验并返回告警事实、时间线、
+        策略快照、通用告警趋势图摘要、独立诊断摘要、关联实例、关联 Trace 与日志命中摘要，并提供下一步深查建议。
+      tags: [ai_whale_mcp]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              anyOf:
+                - required: [alert_id]
+                - required: [web_url]
+              properties:
+                alert_id:
+                  type: string
+                  maxLength: 32
+                  pattern: "^[1-9][0-9]{0,31}$"
+                  description: Numeric alert ID string (1 to 32 ASCII digits). 告警 ID（1–32 位纯数字字符串）。
+                web_url:
+                  type: string
+                  maxLength: 2048
+                  description: Trusted Monitor alert detail web URL (parsed locally, no external fetch). 监控平台告警详情链接（仅本地校验同源解析，不发起网络请求）。
+                bk_biz_id:
+                  oneOf:
+                    - type: integer
+                    - type: string
+                      pattern: "^-?[1-9][0-9]{0,18}$"
+                  description: Optional expected business/space ID to assert alert ownership. 可选，预期业务/空间 ID，用于强校验告警归属。
+                bk_biz_name:
+                  type: string
+                  maxLength: 128
+                  description: Optional exact authorized business/space name. 可选，预期业务/空间精确全名。
+                include_metric:
+                  type: boolean
+                  default: true
+                  description: Include general alert metric graph summary. 是否采集通用告警趋势图摘要。
+                include_diagnosis:
+                  type: boolean
+                  default: true
+                  description: Include standalone diagnosis card summary when available. 是否采集关联的独立诊断摘要。
+                include_instances:
+                  type: boolean
+                  default: true
+                  description: Include correlated host/K8s/APM instance summary. 是否采集关联实例摘要。
+                include_traces:
+                  type: boolean
+                  default: true
+                  description: Include correlated trace summary. 是否采集关联 Trace 摘要。
+                include_logs:
+                  type: boolean
+                  default: true
+                  description: Include correlated log hit summary (counts and scope only, no raw log bodies). 是否采集关联日志命中摘要（仅返回范围与命中数，不含原始日志正文）。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend: {name: default, method: post, path: /api/v4/ai_whale_mcp/whale_get_alert_evidence/, matchSubpath: false, timeout: 30}
+        pluginConfigs: []
+        authConfig: {userVerifiedRequired: true, appVerifiedRequired: false, resourcePermissionRequired: true, oauth2PersonalClientEnabled: true}
+
+  /mcp/whale_list_sessions/:
+    post:
+      operationId: whale_list_sessions
+      description: >-
+        List verified personal Monitor XiaoJing sessions owned by the authenticated user within currently
+        authorized spaces. Returns session_code, business scope, live state,
+        active_request_id, and Monitor web_url for seamless Web/MCP continuity.
+        列出当前用户在授权业务范围内的监控小鲸个人会话，返回 session_code、业务归属、运行状态、
+        活跃任务 ID 与监控平台网页链接，便于多端连续排查。
+      tags: [ai_whale_mcp]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                bk_biz_id:
+                  oneOf:
+                    - type: integer
+                    - type: string
+                      pattern: "^-?[1-9][0-9]{0,18}$"
+                  description: Optional business/space ID filter. 可选，按业务/空间 ID 过滤。
+                page:
+                  type: integer
+                  minimum: 1
+                  maximum: 1000
+                  default: 1
+                  description: Page number starting from 1. 页码，从 1 开始。
+                page_size:
+                  type: integer
+                  minimum: 1
+                  maximum: 50
+                  default: 20
+                  description: Number of sessions per page (1 to 50). 每页返回会话数量（1–50）。
+                include_spaces:
+                  type: boolean
+                  default: false
+                  description: Also include authorized_spaces summary in the response. 是否同时附带当前用户已授权空间清单。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend: {name: default, method: post, path: /api/v4/ai_whale_mcp/whale_list_sessions/, matchSubpath: false, timeout: 30}
+        pluginConfigs: []
+        authConfig: {userVerifiedRequired: true, appVerifiedRequired: false, resourcePermissionRequired: true, oauth2PersonalClientEnabled: true}
+
+  /mcp/whale_get_session/:
+    post:
+      operationId: whale_get_session
+      description: >-
+        Poll an in-flight whale_ask run by request_id, or read verified Monitor XiaoJing conversation turns,
+        sanitized tool call summaries, and re-authorized Generative UI artifacts (for WorkBuddy show_widget or
+        Markdown fallback) by session_code or Monitor web_url. Provide exactly one of request_id, session_code,
+        or web_url.
+        按 request_id 轻量轮询进行中的小鲸分析进度，或按 session_code / 监控链接读取已核验归属与权限的对话轮次、
+        工具调用摘要及结构化 Generative UI 产物（artifacts，可供 WorkBuddy show_widget 渲染或 Markdown 降级展示）。
+        request_id、session_code、web_url 三选一精确传入。
+      tags: [ai_whale_mcp]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              oneOf:
+                - required: [request_id]
+                - required: [session_code]
+                - required: [web_url]
+              properties:
+                bk_biz_id:
+                  oneOf:
+                    - type: integer
+                    - type: string
+                      pattern: "^-?[1-9][0-9]{0,18}$"
+                  description: Required for legacy session codes without a business ID. 读取旧格式会话时需显式指定所属业务或空间。
+                request_id:
+                  type: string
+                  format: uuid
+                  description: Async run request UUID returned by whale_ask. whale_ask 返回的异步运行 ID（UUID）。
+                session_code:
+                  type: string
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9_:-]{1,128}$"
+                  description: Personal Monitor XiaoJing session_code. 监控小鲸个人会话标识。
+                web_url:
+                  type: string
+                  maxLength: 2048
+                  description: Trusted Monitor web URL containing session_code. 包含 session_code 的监控平台网页链接。
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 20
+                  default: 10
+                  description: Maximum number of recent completed turns to return (1 to 20). 返回最近已完成的对话轮次数（1–20）。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend: {name: default, method: post, path: /api/v4/ai_whale_mcp/whale_get_session/, matchSubpath: false, timeout: 30}
+        pluginConfigs: []
+        authConfig: {userVerifiedRequired: true, appVerifiedRequired: false, resourcePermissionRequired: true, oauth2PersonalClientEnabled: true}
+
+  /mcp/whale_ask/:
+    post:
+      operationId: whale_ask
+      description: >-
+        Submit an idempotent async deep-investigation question to Monitor XiaoJing (Hermes + AG-UI + 66 read-only
+        observability tools across alerts, metrics, logs, traces, profiling, events, AI app observability,
+        dashboards, resource relations, and alert configurations). Always supply a unique idempotency_key per
+        distinct user turn and reuse it on retry. Poll queued/running runs via whale_get_session using the
+        returned request_id and poll_after_seconds.
+        向监控小鲸提交幂等异步深度分析请求（完整复用 Hermes + AG-UI 与 66 个只读观测工具，覆盖告警、指标、日志、
+        Trace、Profiling、事件、AI 应用观测、仪表盘、资源关联与告警配置全 10 类场景）。每次新提问必须提供唯一
+        idempotency_key，重试时复用原键；返回 queued/running 时按 poll_after_seconds 调 whale_get_session 轮询。
+      tags: [ai_whale_mcp]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [message, idempotency_key]
+              properties:
+                message:
+                  type: string
+                  minLength: 1
+                  maxLength: 16384
+                  description: User investigation question or follow-up instruction. 用户排查问题或追问内容。
+                idempotency_key:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                  description: Caller-generated idempotency key unique per distinct question; reuse on retry. 幂等键，每次不同提问唯一生成，网络重试时必须复用。
+                new_session:
+                  type: boolean
+                  default: false
+                  description: Set true to explicitly start a brand-new Monitor XiaoJing session. 显式开启新会话时设为 true。
+                bk_biz_id:
+                  oneOf:
+                    - type: integer
+                    - type: string
+                      pattern: "^-?[1-9][0-9]{0,18}$"
+                  description: Target authorized business or negative space ID (required for new sessions unless bk_biz_name is given). 目标已授权业务或负数空间 ID。
+                bk_biz_name:
+                  type: string
+                  maxLength: 128
+                  description: Exact authorized business/space full name. 目标业务/空间精确全名。
+                session_code:
+                  type: string
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9_:-]{1,128}$"
+                  description: Existing owned Monitor XiaoJing session_code to continue. 要续聊的已有个人会话标识。
+                web_url:
+                  type: string
+                  maxLength: 2048
+                  description: Trusted Monitor web URL containing session_code to continue. 包含 session_code 的监控平台链接。
+                session_name:
+                  type: string
+                  maxLength: 64
+                  description: Optional title for a new session. 新建会话的可选标题。
+                wait_seconds:
+                  type: integer
+                  minimum: 0
+                  maximum: 20
+                  default: 0
+                  description: Optional short wait in seconds (0 to 20) before returning queued/running/terminal status. 提交后可选短等待秒数（0–20），超时后立即返回进度供轮询。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend: {name: default, method: post, path: /api/v4/ai_whale_mcp/whale_ask/, matchSubpath: false, timeout: 30}
+        pluginConfigs: []
+        authConfig: {userVerifiedRequired: true, appVerifiedRequired: false, resourcePermissionRequired: true, oauth2PersonalClientEnabled: true}
+
+  /mcp/whale_cancel_run/:
+    post:
+      operationId: whale_cancel_run
+      description: >-
+        Precisely cancel one owned in-flight Monitor XiaoJing MCP run by request_id without affecting other
+        sessions or web turns. Returns the latest run status and idempotent cancel acknowledgement.
+        按 request_id 精确取消当前用户发起的某一次进行中监控小鲸异步分析，不影响其他会话或网页端正在执行的轮次。
+      tags: [ai_whale_mcp]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request_id]
+              properties:
+                request_id:
+                  type: string
+                  format: uuid
+                  description: Run UUID returned by whale_ask. whale_ask 返回的异步运行 ID（UUID）。
+                session_code:
+                  type: string
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9_:-]{1,128}$"
+                  description: Optional session_code cross-check. 可选，附加校验所属 session_code。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend: {name: default, method: post, path: /api/v4/ai_whale_mcp/whale_cancel_run/, matchSubpath: false, timeout: 30}
+        pluginConfigs: []
+        authConfig: {userVerifiedRequired: true, appVerifiedRequired: false, resourcePermissionRequired: true, oauth2PersonalClientEnabled: true}

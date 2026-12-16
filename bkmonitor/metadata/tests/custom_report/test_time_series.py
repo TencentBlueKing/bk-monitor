@@ -11,6 +11,7 @@ specific language governing permissions and limitations under the License.
 import datetime
 
 import pytest
+from django.utils.timezone import make_aware
 
 from metadata import models
 
@@ -125,56 +126,42 @@ def test_update_ts_metrics(create_and_delete_records):
 
 @pytest.mark.django_db(databases="__all__")
 def test_disable_ts_metrics(create_and_delete_records):
-    dt = datetime.datetime.now() + datetime.timedelta(days=2)
-    curr_time = int(dt.timestamp())
-    metric_info_list = [
-        {
-            "field_name": "disk_usage1",
-            "tag_value_list": {
-                "endpoint": {"last_update_time": curr_time, "values": None},
-            },
-            "last_modify_time": curr_time,
-            "is_active": False,
-        }
-    ]
-    last_modify_time = models.TimeSeriesMetric.objects.get(
-        group_id=DEFAULT_GROUP_ID, field_name="disk_usage1"
-    ).last_modify_time
-    assert last_modify_time.strftime("%Y-%m-%d") == datetime.datetime.now().strftime("%Y-%m-%d")
+    """自动发现模式保留禁用指标，并立即写入过期时间。"""
     group = models.TimeSeriesGroup.objects.get(time_series_group_id=DEFAULT_GROUP_ID)
-    models.TimeSeriesMetric.bulk_refresh_ts_metrics(group=group, metric_info_list=metric_info_list)
-    assert models.TimeSeriesMetric.objects.filter(group_id=DEFAULT_GROUP_ID).count() == 3
+    metric = models.TimeSeriesMetric.objects.get(group_id=group.pk, field_name="disk_usage1")
 
-    objs = models.TimeSeriesMetric.objects.filter(group_id=DEFAULT_GROUP_ID, field_name="disk_usage1")
-    assert objs.exists()
-    assert objs.get().last_modify_time.strftime("%Y") == "1969"
+    group.update_metrics([{"field_name": metric.field_name, "is_active": False}])
+
+    metric.refresh_from_db()
+    assert metric.last_modify_time == make_aware(datetime.datetime(1970, 1, 1))
+    assert models.TimeSeriesMetric.objects.filter(group_id=group.pk).count() == 3
+    assert {item["field_name"]: item["is_disabled"] for item in group.get_metric_info_list()} == {"disk_usage1": True}
 
 
 @pytest.mark.django_db(databases="__all__")
 def test_delete_ts_metrics(create_and_delete_records):
-    dt = datetime.datetime.now() + datetime.timedelta(days=2)
-    curr_time = int(dt.timestamp())
-    metric_info_list = [
-        {
-            "field_name": "disk_usage1",
-            "tag_value_list": {
-                "endpoint": {"last_update_time": curr_time, "values": None},
-            },
-            "last_modify_time": curr_time,
-            "is_active": False,
-        }
-    ]
-    last_modify_time = models.TimeSeriesMetric.objects.get(
-        group_id=DEFAULT_GROUP_ID, field_name="disk_usage1"
-    ).last_modify_time
-    assert last_modify_time.strftime("%Y-%m-%d") == datetime.datetime.now().strftime("%Y-%m-%d")
-    assert models.TimeSeriesMetric.objects.filter(group_id=DEFAULT_GROUP_ID).count() == 3
+    """白名单模式只删除被禁用的指标，其他分组的同名指标仍可更新。"""
     group = models.TimeSeriesGroup.objects.get(time_series_group_id=DEFAULT_GROUP_ID)
-    models.TimeSeriesMetric.bulk_refresh_ts_metrics(group=group, metric_info_list=metric_info_list)
-    assert models.TimeSeriesMetric.objects.filter(group_id=DEFAULT_GROUP_ID).count() == 2
+    models.ResultTableOption.create_option(
+        table_id=group.table_id,
+        bk_tenant_id=group.bk_tenant_id,
+        name=models.ResultTableOption.OPTION_ENABLE_FIELD_BLACK_LIST,
+        value=False,
+        creator="test",
+    )
+    other = models.TimeSeriesMetric.objects.create(group_id=group.pk, field_name="disk_usage1", field_scope="other")
 
-    objs = models.TimeSeriesMetric.objects.filter(group_id=DEFAULT_GROUP_ID, field_name="disk_usage1")
-    assert not objs.exists()
+    group.update_metrics(
+        [
+            {"field_name": "disk_usage1", "is_active": False},
+            {"field_name": "disk_usage1", "field_scope": "other", "tag_list": [{"field_name": "endpoint"}]},
+        ],
+    )
+
+    assert models.TimeSeriesMetric.objects.filter(group_id=group.pk).count() == 3
+    remaining = models.TimeSeriesMetric.objects.get(group_id=group.pk, field_name="disk_usage1")
+    assert remaining.field_id == other.field_id
+    assert set(remaining.tag_list) == {"endpoint", "target"}
 
 
 @pytest.mark.django_db(databases="__all__")

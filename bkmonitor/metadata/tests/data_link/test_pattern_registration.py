@@ -754,3 +754,45 @@ def test_pattern_timestamp_added_to_existing_table_and_rotation(log_datalink, mo
     # 后续轮转重新加载持久化配置仍生成同一时间 mapping。
     reloaded = models.ESStorage.objects.get(pk=storage.pk)
     assert reloaded.index_body["mappings"]["properties"]["dtEventTimeStamp"] == checked[-1]
+
+
+HOT_KEY = "index.routing.allocation.include.zone"
+
+
+def tiered_sink():
+    policy = {
+        "is_enabled": True,
+        "hot_attr_name": "zone",
+        "hot_attr_value": "fast",
+        "warm_attr_name": "zone",
+        "warm_attr_value": "slow",
+    }
+    models.ClusterInfo.objects.filter(cluster_id=PATTERN_TARGET["cluster_id"]).update(
+        custom_option=json.dumps({"hot_warm_config": policy})
+    )
+    models.ESStorage.objects.filter(table_id=LOG_TABLE_ID).update(
+        retention=10,
+        warm_phase_days=2,
+        index_settings=json.dumps({"number_of_shards": 2}),
+        warm_phase_settings={
+            "allocation_type": "include",
+            "allocation_attr_name": "zone",
+            "allocation_attr_value": "slow",
+        },
+    )
+    sink = create_clustering_sink(result={"mode": "append"})
+    prepare_clustering_stores(sink)
+    return sink
+
+
+def test_only_pattern_disables_warm_phase(log_datalink):
+    sink = tiered_sink()
+    for _ in range(2):
+        pattern = pattern_storage(sink)
+        assert (pattern.retention, pattern.warm_phase_days, pattern.warm_phase_settings) == (10, 0, {})
+        assert json.loads(pattern.index_settings) == {"number_of_shards": 2, HOT_KEY: "fast"}
+        for table in (LOG_TABLE_ID, CLUSTERED_TARGET["table_id"]):
+            storage = models.ESStorage.objects.get(table_id=table)
+            assert storage.warm_phase_days == 2
+            assert storage.warm_phase_settings["allocation_attr_value"] == "slow"
+        prepare_clustering_stores(sink)

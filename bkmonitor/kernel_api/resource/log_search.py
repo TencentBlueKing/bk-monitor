@@ -329,6 +329,13 @@ class SearchLogResource(Resource):
             sort_list=sort_list,
             record_history=False,
         )
+        # The inline caller needs every routed table, including those absent
+        # from this page or removed by keep_columns. Keep the public API intact.
+        request = get_request(peaceful=True)
+        if hasattr(request, "inline_scene_route"):
+            request.inline_scene_route = {
+                key: result[key] for key in ("result_table_id", "index_set_ids", "is_partial") if key in result
+            }
         items = project_log_items(result.get("list") or [], keep_columns)
         return {
             "list": items,

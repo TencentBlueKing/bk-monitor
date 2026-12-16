@@ -136,11 +136,19 @@ def test_private_mcp_sources_are_excluded_from_tool_search():
     registry = load_tool_registry(root)
 
     assert unified_registry.IGNORED_SOURCE_FILES == {
+        "ai_whale_mcp.yaml",
         "openclaw_recovering_mcp.yaml",
         "operation_mcp.yaml",
         "ops_mcp.yaml",
     }
     for tool_name in (
+        "whale_list_spaces",
+        "whale_get_duty_brief",
+        "whale_get_alert_evidence",
+        "whale_list_sessions",
+        "whale_get_session",
+        "whale_ask",
+        "whale_cancel_run",
         "search_openclaw_spans",
         "get_openclaw_trace_detail",
         "search_openclaw_logs",

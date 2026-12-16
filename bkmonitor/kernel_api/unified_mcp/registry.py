@@ -100,7 +100,9 @@ SOURCE_FILES = {
 }
 # 私有／专用 MCP 保留原入口，不进入 Tool Search 和 Unified 执行。
 # operation MCP 只服务内部运营场景，继续使用独立入口与 using_operation_mcp。
-IGNORED_SOURCE_FILES = frozenset({"openclaw_recovering_mcp.yaml", "operation_mcp.yaml", "ops_mcp.yaml"})
+IGNORED_SOURCE_FILES = frozenset(
+    {"ai_whale_mcp.yaml", "openclaw_recovering_mcp.yaml", "operation_mcp.yaml", "ops_mcp.yaml"}
+)
 CATEGORIES = tuple(SOURCE_FILES)
 
 # Unified 门面诊断操作共用同一认证入口；它们不执行业务工具，不属于业务 ToolRegistry。

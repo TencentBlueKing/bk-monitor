@@ -9,6 +9,27 @@ import yaml
 PERSONAL_TOKEN_TAG = "用户态接口"
 
 
+class _UniqueKeySafeLoader(yaml.SafeLoader):
+    """SafeLoader rejecting duplicate mapping keys inside a single YAML resource file."""
+
+
+def _construct_unique_mapping(loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool = False):
+    mapping = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise ValueError(f"duplicate YAML key '{key}' within the same resource file")
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_UniqueKeySafeLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping)
+
+
+def load_yaml_unique(text: str):
+    return yaml.load(text, Loader=_UniqueKeySafeLoader)
+
+
 def check_unique_operation_ids(merged_data: dict):
     """校验合并后所有资源的 operationId 全局唯一。
 
@@ -223,13 +244,21 @@ def merge_resources(resources_dir: Path):
 
     # 合并所有资源
     merged_data = {}
+    seen_paths: dict[str, str] = {}
     personal_token_operations = []
 
     for public_dir in public_dirs:
         for verify_dir in verify_dirs:
             for file in resources_dir.glob(f"{public_dir}/{verify_dir}/*.yaml"):
-                data: dict[str, dict] = yaml.safe_load(file.read_text())["paths"]
+                data: dict[str, dict] = load_yaml_unique(file.read_text())["paths"]
+                origin = str(file.relative_to(resources_dir))
                 for path, path_data in data.items():
+                    if path in seen_paths:
+                        raise ValueError(
+                            f"duplicate path '{path}': {seen_paths[path]} vs {origin}; "
+                            "apigateway resource paths must be unique across source files"
+                        )
+                    seen_paths[path] = origin
                     for method, method_data in path_data.items():
                         # 覆盖 authConfig
                         method_data["x-bk-apigateway-resource"].setdefault("authConfig", {})

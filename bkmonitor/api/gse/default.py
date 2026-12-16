@@ -19,6 +19,9 @@ from bkmonitor.utils.cache import CacheType
 from core.drf_resource.contrib.api import APIResource
 
 
+USE_GSE_GATEWAY = settings.ESB_DISABLED or getattr(settings, "USE_GSE_AGENT_STATUS_NEW_API", False)
+
+
 def get_base_url():
     """根据环境变量是否存在，返回指定的地址"""
     if settings.BKGSE_APIGW_BASE_URL:
@@ -29,7 +32,7 @@ def get_base_url():
 class GseBaseResource(six.with_metaclass(abc.ABCMeta, APIResource)):
     base_url = f"{settings.BK_COMPONENT_API_URL}/api/c/compapi/v2/gse/"
     # 如果开启通过 gse agent 2.0 访问 API，则通过 apigw 访问 gse 的服务
-    if getattr(settings, "USE_GSE_AGENT_STATUS_NEW_API", False):
+    if USE_GSE_GATEWAY:
         base_url = get_base_url()
 
     module_name = "gse"
@@ -54,7 +57,7 @@ class AddStreamTo(GseBaseResource):
     """
 
     action = "config_add_streamto/"
-    if getattr(settings, "USE_GSE_AGENT_STATUS_NEW_API", False):
+    if USE_GSE_GATEWAY:
         action = "data/add_streamto"
 
     method = "POST"
@@ -114,7 +117,7 @@ class UpdateStreamTo(GseBaseResource):
     """
 
     action = "config_update_streamto/"
-    if getattr(settings, "USE_GSE_AGENT_STATUS_NEW_API", False):
+    if USE_GSE_GATEWAY:
         action = "data/update_streamto"
 
     method = "POST"
@@ -177,7 +180,7 @@ class DeleteStreamTo(GseBaseResource):
     """
 
     action = "config_delete_streamto/"
-    if getattr(settings, "USE_GSE_AGENT_STATUS_NEW_API", False):
+    if USE_GSE_GATEWAY:
         action = "data/delete_streamto"
 
     method = "POST"
@@ -200,7 +203,7 @@ class QueryStreamTo(GseBaseResource):
     """
 
     action = "config_query_streamto/"
-    if getattr(settings, "USE_GSE_AGENT_STATUS_NEW_API", False):
+    if USE_GSE_GATEWAY:
         action = "data/query_streamto"
 
     method = "POST"
@@ -227,7 +230,7 @@ class AddRoute(GseBaseResource):
     """
 
     action = "config_add_route/"
-    if getattr(settings, "USE_GSE_AGENT_STATUS_NEW_API", False):
+    if USE_GSE_GATEWAY:
         action = "data/add_route"
 
     method = "POST"
@@ -299,7 +302,7 @@ class UpdateRoute(GseBaseResource):
     """
 
     action = "config_update_route/"
-    if getattr(settings, "USE_GSE_AGENT_STATUS_NEW_API", False):
+    if USE_GSE_GATEWAY:
         action = "data/update_route"
     method = "POST"
 
@@ -373,7 +376,7 @@ class DeleteRoute(GseBaseResource):
     """
 
     action = "config_delete_route/"
-    if getattr(settings, "USE_GSE_AGENT_STATUS_NEW_API", False):
+    if USE_GSE_GATEWAY:
         action = "data/delete_route"
 
     method = "POST"
@@ -405,7 +408,7 @@ class QueryRoute(GseBaseResource):
     """
 
     action = "config_query_route/"
-    if getattr(settings, "USE_GSE_AGENT_STATUS_NEW_API", False):
+    if USE_GSE_GATEWAY:
         action = "data/query_route"
 
     method = "POST"
@@ -430,8 +433,14 @@ class GetAgentStatus(GseBaseResource):
 
     action = "get_agent_status"
     method = "POST"
-    base_url = f"{settings.BK_COMPONENT_API_URL}/api/c/compapi/v2/gse/"
+    base_url = "" if settings.ESB_DISABLED else f"{settings.BK_COMPONENT_API_URL}/api/c/compapi/v2/gse/"
     backend_cache_type = CacheType.GSE
+
+    def perform_request(self, validated_request_data):
+        if settings.ESB_DISABLED:
+            # 旧接口只有 IP 和云区域，不能安全地推断新版接口所需的 Agent ID。
+            raise NotImplementedError("get_agent_status requires ESB. Use list_agent_state with agent_id_list.")
+        return super().perform_request(validated_request_data)
 
     class RequestSerializer(serializers.Serializer):
         class HostSerializer(serializers.Serializer):

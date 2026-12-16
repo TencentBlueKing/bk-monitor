@@ -363,6 +363,9 @@ class HermesChatExecutor:
                 elif event.type in ("tool_start", "tool_end"):
                     call = event.tool_call
                     tool_call = public_tool_call(call, "start" if event.type == "tool_start" else "end")
+                    if self.agui_history is None:
+                        # Legacy SSE sends this payload directly to the client.
+                        tool_call.pop("_result_ref", None)
                     if event.type == "tool_start":
                         text = json.dumps(
                             {"action": call.name, "action_input": json.loads(tool_call["arguments"])},
@@ -440,6 +443,8 @@ def create_chat_completion(
 
     if agui_history is not None and (agui_history.session_code != session_code or agui_history.username != username):
         raise ValueError("会话与用户历史不一致")
+    if alert_reader := getattr(agui_history, "alert_reader", None):
+        build_inline_observability_tools = partial(build_inline_observability_tools, alert_reader=alert_reader)
     collector = None
     genui_tools = []
     plain_turn = False
@@ -555,6 +560,14 @@ def create_chat_completion(
             is_temporary=is_temporary,
         )
         prepared = factory._build_from_session()
+        # Web and MCP check the exact paginated snapshot, including the latest user message.
+        # Never replace it with a second, unfiltered fetch from the platform.
+        if getattr(agui_history, "model_records", None) is not None:
+            prepared["session_context_data"] = agui_history.model_records
+        elif agui_history is not None:
+            # Adapters without a history filter may supply a newer context.
+            for row in prepared["session_context_data"]:
+                agui_history.evidence_scopes.observe(row)
         factory.handle_agent_switch(prepared["session_context_data"], prepared["agent_code"], prepared["switch_agent"])
 
         evidence_store = (
@@ -562,6 +575,8 @@ def create_chat_completion(
             if collector is not None
             else TurnEvidenceStore(session_code=session_code, username=username, bk_biz_id=bk_biz_id)
         )
+        if agui_history is not None:
+            agui_history.evidence_store = evidence_store
         followup = getattr(agui_history, "followup_context", None)
         if suggested_alert_id:
             agui_history.suggested_alert_id = suggested_alert_id
@@ -640,7 +655,7 @@ def create_chat_completion(
                 generative_ui_collector=collector,
             )
         return EnhancedStreamingResponseWrapper(stream, tracker).as_streaming_response()
-    except Exception:
+    except BaseException:
         if agui_run is not None:
             agui_run.close()
         raise

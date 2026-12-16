@@ -25,15 +25,14 @@
  */
 import { type PropType, computed, defineComponent, shallowRef } from 'vue';
 
-import { dayjs } from '@blueking/date-picker';
-import { Button, Radio, Sideslider, Switcher } from 'bkui-vue';
+import { Radio } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
+import ProfilingApplicationTools from './profiling-application-tools';
 import ProfilingServiceSelect from './profiling-service-select';
 import RefreshRate from '@/components/refresh-rate/refresh-rate';
 import { useSelectorShortcut } from '@/components/selector-shortcut/selector-shortcut';
 import TimeRangePicker from '@/components/time-range/time-range';
-import { useAppStore } from '@/store/modules/app';
 
 import type { Application, CompareMode, ProfilingTab, QueryState, ServiceDetail } from '../types';
 
@@ -57,9 +56,6 @@ export default defineComponent({
   },
   setup(props, { emit }) {
     const { t } = useI18n();
-    const store = useAppStore();
-    const bizId = computed(() => Number(store.bizId));
-    const detailsVisible = shallowRef(false);
     const selector = shallowRef<HTMLElement>();
     const serviceSelector = shallowRef<InstanceType<typeof ProfilingServiceSelect>>();
     const serviceValue = computed<string[]>(previous => {
@@ -85,8 +81,6 @@ export default defineComponent({
     }
     return {
       t,
-      bizId,
-      detailsVisible,
       selector,
       serviceSelector,
       createApplication: () => serviceSelector.value?.goToApplication(true),
@@ -101,12 +95,6 @@ export default defineComponent({
       serviceValue,
       showTimeTools,
       changeTime,
-      formatTime: (time: null | number) =>
-        time
-          ? dayjs(time * 1000)
-              .tz(props.state.timezone)
-              .format('YYYY-MM-DD HH:mm:ss')
-          : '--',
     };
   },
   render() {
@@ -139,9 +127,12 @@ export default defineComponent({
           <Radio.Button label='collection'>{this.t('主动采集')}</Radio.Button>
         </Radio.Group>
         {this.tab === 'application' && (
-          <>
-            <span class='profiling-header-divider' />
-            <div class='profiling-service-tools'>
+          <ProfilingApplicationTools
+            detail={this.detail}
+            state={this.state}
+            onModeChange={mode => this.$emit('modeChange', mode)}
+          >
+            {() => (
               <div
                 ref='selector'
                 class='profiling-service-select'
@@ -154,41 +145,8 @@ export default defineComponent({
                   onChange={value => this.$emit('serviceChange', value)}
                 />
               </div>
-              <Button
-                v-tippy={this.t('服务详情')}
-                aria-label={this.t('服务详情')}
-                disabled={!this.detail}
-                text
-                onClick={() => {
-                  this.detailsVisible = true;
-                }}
-              >
-                <i class='icon-monitor icon-mc-detail' />
-              </Button>
-            </div>
-            <div class='profiling-compare-switches'>
-              <label class='profiling-switch'>
-                <Switcher
-                  modelValue={this.state.mode !== 'none'}
-                  size='small'
-                  theme='primary'
-                  onChange={value => this.$emit('modeChange', value ? 'condition' : 'none')}
-                />
-                <span>{this.t('对比模式')}</span>
-              </label>
-              {this.state.mode !== 'none' && (
-                <label class='profiling-switch'>
-                  <Switcher
-                    modelValue={this.state.mode === 'time'}
-                    size='small'
-                    theme='primary'
-                    onChange={value => this.$emit('modeChange', value ? 'time' : 'condition')}
-                  />
-                  <span>{this.t('时间对比')}</span>
-                </label>
-              )}
-            </div>
-          </>
+            )}
+          </ProfilingApplicationTools>
         )}
         {this.tab === 'file' && (
           <>
@@ -214,30 +172,6 @@ export default defineComponent({
             />
           </div>
         )}
-        <Sideslider
-          width={560}
-          isShow={this.detailsVisible}
-          title={this.t('服务详情')}
-          quickClose
-          onClosed={() => {
-            this.detailsVisible = false;
-          }}
-        >
-          {this.detail && (
-            <dl class='profiling-service-detail'>
-              <dt>{this.t('应用')}</dt>
-              <dd>{this.detail.app_name}</dd>
-              <dt>{this.t('服务')}</dt>
-              <dd>{this.detail.name}</dd>
-              <dt>{this.t('创建时间')}</dt>
-              <dd>{this.formatTime(this.detail.create_time)}</dd>
-              <dt>{this.t('最近上报时间')}</dt>
-              <dd>{this.formatTime(this.detail.last_report_time)}</dd>
-              <dt>{this.t('数据类型')}</dt>
-              <dd>{this.detail.data_types.map(item => item.name).join(', ')}</dd>
-            </dl>
-          )}
-        </Sideslider>
       </header>
     );
   },

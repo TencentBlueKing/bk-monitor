@@ -115,7 +115,7 @@ test('historical Trace links preserve absolute bounds, timezone and span filter'
     '../utils/flame-layout': {},
     './profiling-skeleton': {},
     '@/pages/trace-explore/components/explore-chart/use-echarts': {
-      createSeries: () => ({ seriesData: [], xAxis: [] }), createYAxis: () => [],
+      createSeries: () => ({ seriesData: [], xAxis: [{ data: bounds }] }), createYAxis: () => [],
     },
   }).default;
   const bounds = [Date.parse('2025-01-01T02:00:00Z'), Date.parse('2025-01-01T03:00:00Z')];
@@ -131,22 +131,42 @@ test('historical Trace links preserve absolute bounds, timezone and span filter'
     assert.deepEqual(JSON.parse(link.searchParams.get('where')), [
       { key: 'span_id', operator: 'equal', value: ['span&1'] },
     ]);
+    const events = [];
+    const props = vue.shallowReactive({
+      appName: 'test', timezone: 'Asia/Shanghai', bounds, series: [], legend: {},
+      resolveTraceHref: query => '/trace/home?' + new URLSearchParams(query),
+    });
+    const embedded = scope.run(() => Trend.setup(props, { emit: (...args) => events.push(args) }));
+    const url = new URL(embedded.traceHref('span&1'), 'https://example.com');
+    assert.deepEqual(Object.fromEntries(url.searchParams), Object.fromEntries(link.searchParams));
+    const brush = { areas: [{ coordRange: [0, 1] }] };
+    embedded.handleBrush(brush);
+    props.lockTimeRange = true;
+    embedded.handleBrush(brush);
+    props.selection = true;
+    embedded.handleBrush({ areas: [{ coordRange: bounds }] });
+    assert.deepEqual(events, [['zoom', bounds], ['select', bounds]]);
   } finally {
     scope.stop();
   }
 });
 
+test('Profiling keeps stable function colors and comparison legend across views', () => {
+  const { frameColor, diffLegend } = load(`${root}/utils/flame-layout.ts`, {
+    'monitor-ui/monitor-echarts/valueFormats': {},
+  });
+  assert.equal(frameColor(''), '#aea2e0');
+  assert.equal(frameColor('a'), '#d74747');
+  assert.equal(frameColor('a', { mark: 'added', diff: null }), '#46A28C');
+  assert.equal(frameColor('a', { mark: 'removed', diff: null }), '#D74747');
+  assert.equal(frameColor('a', { mark: 'unchanged', diff: 0 }), '#DDDFE3');
+  assert.equal(diffLegend.length, 13);
+});
+
 test('Diff sorting keeps added and removed at opposite ends in both directions', () => {
   const Table = load(`${root}/components/profile-visualization/profile-table.tsx`, {
     '@blueking/tdesign-ui': {},
-    'monitor-ui/chart-plugins/plugins/profiling-graph/table-graph/utils': load(
-      path.join(__dirname, '../src/monitor-ui/chart-plugins/plugins/profiling-graph/table-graph/utils.ts')
-    ),
-    '../../utils/flame-layout': load(`${root}/utils/flame-layout.ts`, {
-      'monitor-ui/chart-plugins/plugins/profiling-graph/flame-graph/utils': { COMPARE_DIFF_COLOR_LIST: [] },
-      'monitor-ui/chart-plugins/typings/flame-graph': {},
-      'monitor-ui/monitor-echarts/valueFormats': {},
-    }),
+    'monitor-ui/monitor-echarts/valueFormats': {},
     './profile-details': {},
     './profile-popup': {},
   }).default;
