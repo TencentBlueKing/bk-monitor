@@ -55,7 +55,7 @@ class AIWhaleGenerativeUIPublication(models.Model):
 
 
 class AIWhalePendingAlertSubmission(models.Model):
-    """手动分析尚未确认的提交。只保存作用域摘要和随机请求键。"""
+    """手动分析待确认的作用域及各消息的重放映射。仅存摘要和随机请求键。"""
 
     scope_digest = models.CharField(primary_key=True, max_length=64)
     request_key = models.CharField(max_length=64)

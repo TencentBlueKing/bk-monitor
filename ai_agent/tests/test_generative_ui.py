@@ -1260,7 +1260,9 @@ def pending_requests(monkeypatch):
     manager = Mock()
     manager.get_or_create.side_effect = reserve
     manager.filter.side_effect = matching
-    monkeypatch.setattr(manual_alert, "_pending_requests", lambda: manager)
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(manual_alert, "_submission_records", lambda: nullcontext(manager))
     return manager
 
 
@@ -1268,18 +1270,20 @@ def test_pending_submission_scope_and_late_confirmation(pending_requests):
     from ai_agent.services.manual_alert import ManualAlertSubmission
 
     scope = dict(tenant_id="tenant", username="alice", bk_biz_id=-7, alert_id="42")
-    initial = ManualAlertSubmission("session")
+    initial = ManualAlertSubmission("session", "one")
     key = initial.reserve(**scope)
     for field, other in dict(tenant_id="other", username="other", bk_biz_id=7, alert_id="43").items():
-        assert ManualAlertSubmission("session").reserve(**{**scope, field: other}) != key
-    assert ManualAlertSubmission("other").reserve(**scope) != key
+        assert ManualAlertSubmission("session", "one").reserve(**{**scope, field: other}) != key
+    assert ManualAlertSubmission("other", "one").reserve(**scope) != key
     initial.acknowledge()
-    assert ManualAlertSubmission("session").reserve(**scope) == key
+    assert ManualAlertSubmission("session", "retry").reserve(**scope) == key
     initial.confirmed = True
     initial.acknowledge()
-    new_key = ManualAlertSubmission("session").reserve(**scope)
+    assert ManualAlertSubmission("session", "retry").reserve(**scope) == key
+    new_key = ManualAlertSubmission("session", "two").reserve(**scope)
+    assert ManualAlertSubmission("session", "one").reserve(**scope) == key
     initial.acknowledge()
-    assert key != new_key == ManualAlertSubmission("session").reserve(**scope)
+    assert key != new_key == ManualAlertSubmission("session", "three").reserve(**scope)
 
 
 def test_manual_analysis_start_progress_history_and_completion(settings, monkeypatch, pending_requests):
@@ -1329,9 +1333,19 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
     interface.iter_chat_session_contents.return_value = rows
     interface.api_client.api = _fake_api(rows)
 
-    def ask(text, *, disconnect=False):
-        rows.append({"role": "user", "content": text, "property": {"turn_id": f"turn-{len(rows)}"}})
-        history, run = agui_api.prepare_history(interface, "session", "alice", bk_biz_id=7)
+    def ask(text, *, disconnect=False, replay_id=None):
+        if not replay_id:
+            rows.append(
+                {
+                    "role": "user",
+                    "content": text,
+                    "property": {
+                        "turn_id": f"turn-{len(rows)}",
+                        "builtin_property": {"message_id": f"msg-{len(rows)}"},
+                    },
+                }
+            )
+        history, run = agui_api.prepare_history(interface, "session", "alice", message_id=replay_id, bk_biz_id=7)
         response = hermes_executor.create_chat_completion(
             interface,
             session_code="session",
@@ -1403,7 +1417,7 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
     assert client.start_alert_analysis.call_count == 3
     assert "无权" in rows[-1]["content"]
     assert "manual_alert_task" not in str(rows[-1])
-    assert pending_requests.get_or_create.call_count == 3
+    assert pending_requests.get_or_create.call_count == 6
     permit.return_value = {"authorized": True}
     reserve = pending_requests.get_or_create.side_effect
     pending_requests.get_or_create.side_effect = RuntimeError()
@@ -1426,6 +1440,14 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
     assert client.start_alert_analysis.call_args.kwargs["request_key"] == pending_key
     ask(start)
     assert client.start_alert_analysis.call_args.kwargs["request_key"] != pending_key
+    # 任务和历史已写入，客户端没有收到 RUN_FINISHED，原 messageId 再请求一次。
+    accepted_key = client.start_alert_analysis.call_args.kwargs["request_key"]
+    message_id = next(r for r in reversed(rows) if r["role"] == "user")["property"]["builtin_property"]["message_id"]
+    client.start_alert_analysis.side_effect = [task, task]
+    ask(start, replay_id=message_id)
+    assert client.start_alert_analysis.call_args.kwargs["request_key"] == accepted_key
+    ask(start)
+    assert client.start_alert_analysis.call_args.kwargs["request_key"] != accepted_key
 
 
 @pytest.mark.parametrize("components", [["report"], ["trace"]])
@@ -1948,4 +1970,35 @@ def test_segment_before_next_tool_preserves_text_and_checks_access_without_dupli
     monkeypatch.setattr(generative_ui, "_can_replay_diagnosis", lambda *a: False)
     replay = hydrate_history_records(rows, **scope)
     assert replay[0]["content"] == replay[-1]["content"] == UNAUTHORIZED_PLACEHOLDER
+    assert "合成" not in str(replay)
+
+
+@pytest.mark.parametrize("wire", [False, True])
+def test_free_diagnosis_segment_without_refs_hidden_only_in_its_turn(settings, wire):
+    from ai_agent.services import agui_api
+
+    settings.AI_AGENT_STREAM_PROTOCOL = "agui"
+    calls = [{"id": "call", "function": {"name": "publish_alert_diagnosis", "arguments": "{}"}}]
+    rows = [
+        {"role": "user", "content": "看一下", "property": {"turn_id": "one"}},
+        {
+            "role": "assistant",
+            "content": "",
+            "property": {"turn_id": "one", "builtin_property": {"tool_calls": json.dumps(calls) if wire else calls}},
+        },
+        {"role": "tool", "content": "完成", "property": {"turn_id": "one"}},
+        {"role": "assistant", "content": "判断与合成故障有关", "property": {"turn_id": "one"}},
+        {
+            "role": "assistant",
+            "content": "合成关联成员",
+            "property": {"turn_id": "one", "extra": {GENERATIVE_UI_EXTRA_KEY: []}},
+        },
+        {"role": "assistant", "content": "其他轮次的说明", "property": {"turn_id": "other"}},
+        {"role": "user", "content": "继续", "property": {"turn_id": "two"}},
+        {"role": "assistant", "content": "普通答复", "property": {"turn_id": "two"}},
+    ]
+    replay = agui_api.frontend_history({"data": rows}, session_code="s", username="reader", bk_biz_id=7)
+    assert replay[3]["content"] == replay[4]["content"] == UNAUTHORIZED_PLACEHOLDER
+    assert replay[1]["content"] == "" and replay[1]["tool_calls"]
+    assert replay[5]["content"] == "其他轮次的说明" and replay[-1]["content"] == "普通答复"
     assert "合成" not in str(replay)

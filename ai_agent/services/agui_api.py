@@ -117,6 +117,8 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
     if not prop.get("turn_id"):
         raise ValueError("会话缺少当前用户轮次，请先保存用户消息")
     history = AguiSessionHistory(interface.api_client.api, session_code, username=username, turn_id=prop["turn_id"])
+    # 使用平台保存的消息标识，避免同一条消息用不同请求参数重放时更换幂等键。
+    history.user_message_id = str(current_id or user.get("id") or prop["turn_id"])
     if isinstance(session, dict) and isinstance(session.get("data"), dict):
         history.is_temporary = bool(session["data"].get("is_temporary", False))
     # 引用、指令及标签会改变完整提问。普通告警入口附带的业务和告警定位信息不影响问法。

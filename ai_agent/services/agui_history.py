@@ -43,6 +43,7 @@ class AguiSessionHistory:
         self.session_code = session_code
         self.username = username
         self.turn_id = turn_id
+        self.user_message_id = turn_id
         self.text = None
         self.tools = {}
         self.written = set()

@@ -1287,6 +1287,24 @@ class HistoryPublicationAccess:
         return records, diagnosis
 
 
+def _diagnosis_turns(records):
+    """平台可能只保存了正文和工具调用。无轮次标识的旧消息按用户提问分组。"""
+    from ai_agent.services.hermes_history import is_diagnosis_call
+
+    turns, protected = [], set()
+    current = ""
+    for index, record in enumerate(records):
+        row = record if isinstance(record, dict) else {}
+        prop = row.get("property")
+        turn = str(prop.get("turn_id") or "") if isinstance(prop, dict) else ""
+        if row.get("role") in ("user", "user-image", "hidden-user", "hidden"):
+            current = turn or ("user", index)
+        turns.append(turn or current)
+        if row.get("role") in ("assistant", "ai", "tool", "hidden-assistant") and is_diagnosis_call(row):
+            protected.add(turns[-1])
+    return turns, protected
+
+
 def hydrate_history_records(records: list[dict], *, session_code: str, username: str, bk_biz_id=None) -> list[dict]:
     """Always neutralize forged fences in assistant records, then re-attach authorized server-validated cards."""
     from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY, trace_footer
@@ -1296,7 +1314,8 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
 
     access = HistoryPublicationAccess(session_code, username, bk_biz_id)
     hydrated = []
-    for record in records:
+    turns, protected = _diagnosis_turns(records)
+    for turn, record in zip(turns, records, strict=True):
         if not isinstance(record, dict) or record.get("role") not in ("assistant", "ai"):
             hydrated.append(record)
             continue
@@ -1310,8 +1329,11 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
 
         if not isinstance(pubs, list) or not pubs:
             # 兼容旧版中断记录和平台丢失 extra 的情况。范围说明没有卡片引用时无法重新鉴权。
-            if is_diagnosis_scope_reply(raw_content):
-                hydrated.append({**record, "content": UNAUTHORIZED_PLACEHOLDER})
+            if is_diagnosis_scope_reply(raw_content) or (turn in protected and raw_content):
+                hidden = {**record, "content": UNAUTHORIZED_PLACEHOLDER}
+                if prop:
+                    hidden["property"] = {key: value for key, value in prop.items() if key != "extra"}
+                hydrated.append(hidden)
                 continue
             if footer:
                 safe_prose = append_fences_safely(safe_prose if isinstance(safe_prose, str) else "", [footer])

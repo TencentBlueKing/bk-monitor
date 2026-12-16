@@ -85,6 +85,11 @@ def is_diagnosis_call(row):
     if row.get("name") == "publish_alert_diagnosis":
         return True
     calls = protocol_field(row, "tool_calls")
+    if isinstance(calls, str):
+        try:
+            calls = json.loads(calls)
+        except (ValueError, RecursionError):
+            return False
     return isinstance(calls, list) and any(
         isinstance(call, dict)
         and isinstance(call.get("function"), dict)

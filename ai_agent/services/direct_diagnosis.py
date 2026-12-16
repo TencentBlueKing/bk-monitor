@@ -90,7 +90,7 @@ def manual_diagnosis_request(history, alert_id):
     if target := start_alert_id(history.user_input):
         if target != alert_id or not history.session_code:
             return ("start", "")
-        history.manual_submission = ManualAlertSubmission(history.session_code)
+        history.manual_submission = ManualAlertSubmission(history.session_code, history.user_message_id)
         return history.manual_submission
     if progress_alert_id(history.user_input) == alert_id:
         task_id = _previous_manual_task(history, alert_id).get("analysis_id")
