@@ -25,12 +25,15 @@
  */
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { SearchIcon } from 'tdesign-icons-vue-next';
 import {
   Checkbox as TCheckbox,
   Dialog as TDialog,
+  Input as TInput,
   RadioButton as TRadioButton,
   RadioGroup as TRadioGroup,
   Tree as TTree,
+  type TreeNodeValue,
 } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
@@ -66,6 +69,7 @@ type TargetNode = {
 const TREE_KEYS = { value: 'id', label: 'name', children: 'children' };
 
 const nodeKey = (node: TopoNode) => String(node.id);
+const matchesName = (name: string | undefined, query: string) => String(name ?? '').toLowerCase().includes(query);
 
 const toTarget = (node: TopoNode): TargetNode => ({
   bk_inst_id: node.bk_inst_id,
@@ -187,6 +191,22 @@ export default defineComponent({
     const moduleSelectedKeys = ref<string[]>([]); // 模块已选节点
     const selectedTypeData = ref(props.selectedType || 'topo'); // 选中的类型
     const dialogZIndex = ref<number>(); // 弹窗层级，保证浮在侧栏之上
+    const searchText = ref('');
+    const keyword = computed(() => searchText.value.trim().toLowerCase());
+    const moduleKeyword = computed(() => selectedTypeData.value === 'module' ? keyword.value : '');
+    const topoContainer = ref<HTMLElement>();
+    const moduleContainer = ref<HTMLElement>();
+
+    // 仅过滤展示，保留整棵树的选中值、继承关系及搜索前的展开状态。
+    const treeFilter = computed(() => {
+      const query = keyword.value;
+      return query ? (node: { label?: string }) => matchesName(node.label, query) : undefined;
+    });
+
+    watch(keyword, () => {
+      const container = selectedTypeData.value === 'topo' ? topoContainer.value : moduleContainer.value;
+      if (container) container.scrollTop = 0;
+    });
 
     // 上一次渲染中被父节点带出的子孙节点
     const disabledNodeKeys = computed(() => collectDescendantKeys(topoList.value, topoSelectedKeys.value));
@@ -216,13 +236,20 @@ export default defineComponent({
     const selectedModuleList = computed(() =>
       moduleList.value.filter(node => moduleSelectedSet.value.has(nodeKey(node))).map(toTarget));
 
+    const visibleModuleKeys = computed(() => {
+      const query = moduleKeyword.value;
+      const list = query ? moduleList.value.filter(node => matchesName(node.name, query)) : moduleList.value;
+      return list.map(nodeKey);
+    });
+    const checkedCount = computed(() =>
+      moduleKeyword.value
+        ? visibleModuleKeys.value.filter(key => moduleSelectedSet.value.has(key)).length
+        : moduleSelectedKeys.value.length,
+    );
     const isSelectAllModule = computed(
-      () => moduleList.value.length > 0 && moduleSelectedKeys.value.length === moduleList.value.length,
+      () => checkedCount.value > 0 && checkedCount.value === visibleModuleKeys.value.length,
     );
-
-    const indeterminate = computed(
-      () => moduleSelectedKeys.value.length > 0 && moduleSelectedKeys.value.length < moduleList.value.length,
-    );
+    const indeterminate = computed(() => checkedCount.value > 0 && !isSelectAllModule.value);
 
     // 初始化拓扑列表与已选数据
     const initTopoList = async () => {
@@ -279,23 +306,28 @@ export default defineComponent({
     };
 
     // 授权只向下继承：选满子项不能推导出父级授权。取消父级时剔除此前继承的勾选。
-    const handleTopoChange = (value: Array<string | number>) => {
+    const handleTopoChange = (value: TreeNodeValue[]) => {
       const checkedKeys = (value || []).map(String).filter(key => !disabledNodeKeys.value.has(key));
       topoSelectedKeys.value = normalizeParentFirst(topoList.value, checkedKeys);
     };
 
-    const handleTopoExpand = (value: Array<string | number>) => {
+    const handleTopoExpand = (value: TreeNodeValue[]) => {
       topoExpandedKeys.value = (value || []).map(String);
     };
 
     // 按模块选择
-    const handleModuleChange = (value: Array<string | number>) => {
+    const handleModuleChange = (value: TreeNodeValue[]) => {
       moduleSelectedKeys.value = (value || []).map(String);
     };
 
-    // 全选模板节点或者取消全选
+    // 搜索期间只增删命中的模块，不改变其他已选目标。
     const handleSelectAllChange = (checked: boolean) => {
-      moduleSelectedKeys.value = checked ? moduleList.value.map(nodeKey) : [];
+      const next = new Set(moduleSelectedKeys.value);
+      for (const key of visibleModuleKeys.value) {
+        if (checked) next.add(key);
+        else next.delete(key);
+      }
+      moduleSelectedKeys.value = [...next];
     };
 
     // 处理确认
@@ -314,6 +346,7 @@ export default defineComponent({
       () => props.showSelectDialog,
       visible => {
         if (visible) {
+          searchText.value = '';
           dialogZIndex.value = overlayRegistry.nextZIndex();
         }
       },
@@ -343,22 +376,36 @@ export default defineComponent({
         onClose={handleClose}
         v-slots={{
           header: () => (
-            <TRadioGroup
-              aria-label={t('授权目标')}
-              data-bklog-tab-variant='button'
-              value={selectedTypeData.value}
-              onChange={(value: any) => {
-                selectedTypeData.value = String(value);
-              }}
-            >
-              <TRadioButton value='topo'>{t('按大区选择')}</TRadioButton>
-              <TRadioButton value='module'>{t('按模块选择')}</TRadioButton>
-            </TRadioGroup>
+            <div class='target-toolbar'>
+              <TRadioGroup
+                aria-label={t('授权目标')}
+                data-bklog-tab-variant='button'
+                value={selectedTypeData.value}
+                onChange={value => {
+                  selectedTypeData.value = String(value);
+                  searchText.value = '';
+                }}
+              >
+                <TRadioButton value='topo'>{t('按大区选择')}</TRadioButton>
+                <TRadioButton value='module'>{t('按模块选择')}</TRadioButton>
+              </TRadioGroup>
+              <TInput
+                class='target-search'
+                clearable
+                placeholder={t('搜索名称')}
+                prefixIcon={() => <SearchIcon />}
+                value={searchText.value}
+                onChange={value => {
+                  searchText.value = String(value);
+                }}
+              />
+            </div>
           ),
           default: () => (
             <>
               {/* 按大区选择 */}
               <div
+                ref={topoContainer}
                 class='tree-container'
                 v-loading={{ loading: isLoading.value, indicator: renderFieldListSkeleton }}
                 v-show={selectedTypeData.value === 'topo'}
@@ -366,6 +413,8 @@ export default defineComponent({
                 <TTree
                   data={topoList.value}
                   keys={TREE_KEYS}
+                  filter={selectedTypeData.value === 'topo' ? treeFilter.value : undefined}
+                  empty={keyword.value ? t('搜索结果为空') : undefined}
                   hover
                   checkable
                   checkStrictly
@@ -381,6 +430,7 @@ export default defineComponent({
 
               {/* 按模块选择 */}
               <div
+                ref={moduleContainer}
                 class='tree-container'
                 v-loading={{ loading: isLoading.value, indicator: renderFieldListSkeleton }}
                 v-show={selectedTypeData.value === 'module'}
@@ -388,6 +438,7 @@ export default defineComponent({
                 <div class='checkbox-container'>
                   <TCheckbox
                     checked={isSelectAllModule.value}
+                    disabled={!visibleModuleKeys.value.length}
                     indeterminate={indeterminate.value}
                     onChange={handleSelectAllChange}
                   >
@@ -397,6 +448,8 @@ export default defineComponent({
                 <TTree
                   data={moduleList.value}
                   keys={TREE_KEYS}
+                  filter={moduleKeyword.value ? treeFilter.value : undefined}
+                  empty={moduleKeyword.value ? t('搜索结果为空') : undefined}
                   hover
                   checkable
                   transition={false}
