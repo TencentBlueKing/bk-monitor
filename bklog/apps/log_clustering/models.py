@@ -24,7 +24,7 @@ import hashlib
 import json
 import uuid
 from contextlib import contextmanager
-from threading import RLock
+from threading import Event, RLock, Thread
 from typing import NamedTuple
 
 import arrow
@@ -56,6 +56,64 @@ from apps.log_clustering.exceptions import (
 from apps.log_clustering.handlers.dataflow.constants import OnlineTaskTrainingArgs
 from apps.models import OperateRecordModel, SoftDeleteModel
 from apps.utils.local import get_external_app_code
+from apps.utils.log import logger
+
+
+class _StrategyLockHandle:
+    """策略/负责人互斥锁句柄，在关键落库前复核锁仍有效。"""
+
+    def ensure_owned(self):
+        return None
+
+
+class _RenewableRedisLock(_StrategyLockHandle):
+    """覆盖远程监控调用的 Redis 分布式锁，后台按周期续租并在提交前复核持有状态。"""
+
+    def __init__(self, lock, timeout: float, renew_interval: float | None = None):
+        self._lock = lock
+        self._timeout = timeout
+        self._renew_interval = renew_interval if renew_interval is not None else max(timeout / 3, 1)
+        self._stop_event = Event()
+        self._lost_event = Event()
+        self._thread = Thread(target=self._renew_loop, daemon=True)
+
+    def _renew_loop(self):
+        while not self._stop_event.wait(self._renew_interval):
+            try:
+                extended = self._lock.extend(self._timeout, replace_ttl=True)
+                if extended is False:
+                    logger.warning("Failed to extend clustering strategy lock: extend returned False.")
+                    self._lost_event.set()
+                    return
+            except Exception:  # pylint: disable=broad-except
+                logger.warning("Failed to extend clustering strategy lock.", exc_info=True)
+                self._lost_event.set()
+                return
+
+    def start(self):
+        self._thread.start()
+
+    def stop(self):
+        self._stop_event.set()
+        self._thread.join(timeout=1)
+
+    def ensure_owned(self):
+        if self._lost_event.is_set() or (hasattr(self._lock, "owned") and not self._lock.owned()):
+            raise RuntimeError("Clustering strategy lock lost before commit.")
+
+
+class _MySQLStrategyLock(_StrategyLockHandle):
+    """无 Redis 时使用 MySQL 会话级咨询锁，不占用行锁也不依赖长事务。"""
+
+    def __init__(self, lock_name: str):
+        self._lock_name = lock_name
+
+    def ensure_owned(self):
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT IS_USED_LOCK(%s) = CONNECTION_ID()", [self._lock_name])
+            row = cursor.fetchone()
+        if not row or row[0] != 1:
+            raise RuntimeError("MySQL clustering strategy lock lost before commit.")
 
 
 class SampleSet(SoftDeleteModel):
@@ -256,6 +314,8 @@ class ClusteringRemark(SoftDeleteModel):
 
     # SQLite 没有行锁且同一时刻只允许一个写事务，单进程测试使用可重入锁。
     _sqlite_write_lock = RLock()
+    # 策略启停与负责人同步的独立互斥锁，与短事务分组锁分离，不阻塞普通备注写入。
+    _sqlite_strategy_lock = RLock()
 
     @classmethod
     @contextmanager
@@ -274,6 +334,50 @@ class ClusteringRemark(SoftDeleteModel):
             with transaction.atomic():
                 ClusteringConfig.objects.filter(bk_biz_id=bk_biz_id).select_for_update().earliest("pk")
                 yield
+
+    @classmethod
+    @contextmanager
+    def lock_strategy(cls, bk_biz_id, groups, timeout=60, blocking_timeout=30, renew_interval=None):
+        """策略启停与负责人同步共用的可续租互斥锁，不开启长事务、不阻塞普通备注写入。"""
+        if connection.vendor == "sqlite":
+            with cls._sqlite_strategy_lock:
+                yield _StrategyLockHandle()
+            return
+
+        key = f"clustering_strategy:{bk_biz_id}:{get_external_app_code()}:{cls.convert_groups_to_groups_hash(groups)}"
+        if settings.USE_REDIS and hasattr(cache, "lock"):
+            lock = cache.lock(key, timeout=timeout, blocking_timeout=blocking_timeout)
+            if not lock.acquire(blocking=True):
+                raise TimeoutError(f"Failed to acquire clustering strategy lock: {key}")
+            handle = _RenewableRedisLock(lock, timeout=timeout, renew_interval=renew_interval)
+            handle.start()
+            try:
+                yield handle
+            finally:
+                handle.stop()
+                try:
+                    lock.release()
+                except Exception:  # pylint: disable=broad-except
+                    # 若本地事务已在锁过期前提交，释放过期锁不应把已生效的操作误报为失败。
+                    logger.warning("Failed to release clustering strategy lock: %s", key, exc_info=True)
+        elif connection.vendor == "mysql":
+            mysql_lock_name = f"cs:{hashlib.md5(key.encode('utf-8')).hexdigest()}"
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT GET_LOCK(%s, %s)", [mysql_lock_name, blocking_timeout])
+                acquired = cursor.fetchone()[0]
+            if acquired != 1:
+                raise TimeoutError(f"Failed to acquire clustering strategy lock: {key}")
+            try:
+                yield _MySQLStrategyLock(mysql_lock_name)
+            finally:
+                try:
+                    with connection.cursor() as cursor:
+                        cursor.execute("SELECT RELEASE_LOCK(%s)", [mysql_lock_name])
+                except Exception:  # pylint: disable=broad-except
+                    logger.warning("Failed to release MySQL clustering strategy lock: %s", key, exc_info=True)
+        else:
+            with cls._sqlite_strategy_lock:
+                yield _StrategyLockHandle()
 
     @classmethod
     def visible_remarks(cls, bk_biz_id, remark_created_after=None):

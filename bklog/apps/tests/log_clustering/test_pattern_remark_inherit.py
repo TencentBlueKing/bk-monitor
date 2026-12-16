@@ -1,9 +1,9 @@
 import copy
 import json
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier, local
+from threading import Barrier, Event, local
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.db import connections
 from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
@@ -795,6 +795,184 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
         self.assertEqual(materialized.notice_group_id, 666)
         self.assertEqual([item["remark"] for item in materialized.remark], ["inherited remark", "concurrent"])
 
+    def test_enable_syncs_latest_owners_to_reused_notice_group(self):
+        exact = build_remark(
+            CURRENT_GROUPS,
+            remark=[INHERITED_REMARK],
+            owners=["new_owner"],
+            strategy_id=0,
+            strategy_enabled=False,
+            notice_group_id=666,
+        )
+        for use_new_gw in (True, False):
+            with self.subTest(use_new_gw=use_new_gw):
+                exact.strategy_id = 0
+                exact.strategy_enabled = False
+                exact.save(update_fields=["strategy_id", "strategy_enabled"])
+                with (
+                    self.settings(USE_NEW_MONITOR_APIGATEWAY=use_new_gw),
+                    patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api,
+                ):
+                    mock_api.search_user_groups.return_value = [
+                        {"id": 666, "name": f"test_set#{exact.id}_日志聚类告警组", "bk_biz_id": BK_BIZ_ID}
+                    ]
+                    mock_api.save_alarm_strategy_v3.return_value = {"id": 999}
+
+                    result = self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
+
+                    self.assertEqual(result, {"strategy_id": 999})
+                    mock_api.save_notice_group.assert_called_once()
+                    notice_params = mock_api.save_notice_group.call_args.kwargs["params"]
+                    self.assertEqual(notice_params["id"], 666)
+                    if use_new_gw:
+                        self.assertEqual(
+                            notice_params["duty_arranges"], [{"users": [{"type": "user", "id": "new_owner"}]}]
+                        )
+                    else:
+                        self.assertEqual(notice_params["notice_receiver"], [{"type": "user", "id": "new_owner"}])
+
+    def test_first_enable_failure_cleans_up_untouched_materialized_remark(self):
+        parent = build_remark(
+            {"service_name": "service_a"},
+            remark=[INHERITED_REMARK],
+            owners=["admin"],
+        )
+        with (
+            patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api,
+            patch("apps.log_clustering.handlers.clustering_monitor.MonitorUtils") as mock_utils,
+            patch("apps.log_clustering.handlers.clustering_monitor.LogIndexSet") as mock_index_set,
+        ):
+            mock_api.search_user_groups.return_value = []
+            mock_utils.save_notice_group.return_value = {"id": 666}
+            mock_api.save_alarm_strategy_v3.side_effect = RuntimeError("monitor down")
+            mock_index_set.objects.filter.return_value.first.return_value = SimpleNamespace(index_set_name="test_set")
+
+            with self.assertRaisesRegex(RuntimeError, "monitor down"):
+                self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
+
+        self.assertFalse(
+            ClusteringRemark.objects.filter(
+                group_hash=ClusteringRemark.convert_groups_to_groups_hash(CURRENT_GROUPS)
+            ).exists()
+        )
+        # 父分组后续更新备注与负责人后，子分组仍正常继承。
+        updated_remark = {**INHERITED_REMARK, "remark": "parent updated"}
+        parent.remark = [updated_remark]
+        parent.owners = ["new_parent_owner"]
+        parent.save(update_fields=["remark", "owners"])
+        resolved = ClusteringRemark.resolve_inherited_content(
+            ClusteringRemark.filter_matched_remarks(BK_BIZ_ID, SIGNATURE, ""),
+            signature=SIGNATURE,
+            origin_pattern="",
+            group_dict=CURRENT_GROUPS,
+            group_fields=GROUP_FIELDS,
+        )
+        self.assertIsNone(resolved.exact)
+        self.assertEqual(resolved.remark_source.remark, [updated_remark])
+        self.assertEqual(resolved.owner_source.owners, ["new_parent_owner"])
+
+    def test_first_enable_failure_preserves_remark_modified_concurrently(self):
+        build_remark(
+            {"service_name": "service_a"},
+            remark=[INHERITED_REMARK],
+            owners=["admin"],
+        )
+
+        def fail_after_concurrent_remark(params):
+            exact = ClusteringRemark.objects.get(
+                group_hash=ClusteringRemark.convert_groups_to_groups_hash(CURRENT_GROUPS)
+            )
+            exact.remark = [*exact.remark, {"username": "other", "create_time": 2000, "remark": "concurrent"}]
+            exact.save(update_fields=["remark"])
+            raise RuntimeError("monitor timeout")
+
+        with (
+            patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api,
+            patch("apps.log_clustering.handlers.clustering_monitor.MonitorUtils") as mock_utils,
+            patch("apps.log_clustering.handlers.clustering_monitor.LogIndexSet") as mock_index_set,
+        ):
+            mock_api.search_user_groups.return_value = []
+            mock_utils.save_notice_group.return_value = {"id": 666}
+            mock_api.save_alarm_strategy_v3.side_effect = fail_after_concurrent_remark
+            mock_index_set.objects.filter.return_value.first.return_value = SimpleNamespace(index_set_name="test_set")
+
+            with self.assertRaisesRegex(RuntimeError, "monitor timeout"):
+                self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
+
+        exact = ClusteringRemark.objects.get(group_hash=ClusteringRemark.convert_groups_to_groups_hash(CURRENT_GROUPS))
+        self.assertEqual([item["remark"] for item in exact.remark], ["inherited remark", "concurrent"])
+        self.assertEqual(exact.notice_group_id, 666)
+        self.assertEqual(exact.strategy_id, 0)
+
+    def test_lock_strategy_renews_redis_lock_detects_loss_and_ignores_release_error(self):
+        extended_event = Event()
+        fake_lock = Mock()
+        fake_lock.acquire.return_value = True
+        fake_lock.owned.return_value = True
+        fake_lock.extend.side_effect = lambda *_a, **_kw: (extended_event.set(), True)[1]
+        fake_lock.release.side_effect = RuntimeError("expired on release")
+
+        fake_cache = SimpleNamespace(lock=Mock(return_value=fake_lock))
+        fake_conn = SimpleNamespace(vendor="mysql")
+        with (
+            self.settings(USE_REDIS=True),
+            patch("apps.log_clustering.models.connection", fake_conn),
+            patch("apps.log_clustering.models.cache", fake_cache),
+        ):
+            # 1) 正常持有时后台按周期续租；提交后释放过期锁不抛错。
+            with ClusteringRemark.lock_strategy(
+                BK_BIZ_ID, CURRENT_GROUPS, timeout=2, blocking_timeout=1, renew_interval=0.02
+            ) as handle:
+                self.assertTrue(extended_event.wait(timeout=1))
+                handle.ensure_owned()
+
+            # 2) 续租失败导致锁丢失时，提交前 ensure_owned() 立即阻断落库。
+            lost_lock = Mock()
+            lost_lock.acquire.return_value = True
+            lost_lock.owned.return_value = False
+            lost_lock.extend.side_effect = RuntimeError("lock expired")
+            fake_cache.lock.return_value = lost_lock
+
+            with ClusteringRemark.lock_strategy(
+                BK_BIZ_ID, CURRENT_GROUPS, timeout=2, blocking_timeout=1, renew_interval=0.02
+            ) as handle:
+                with self.assertRaisesRegex(RuntimeError, "lock lost"):
+                    handle.ensure_owned()
+
+    def test_lock_strategy_mysql_advisory_lock_without_redis(self):
+        executed = []
+
+        class FakeCursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, sql, params):
+                executed.append((sql, params))
+
+            def fetchone(self):
+                return (1,)
+
+        fake_conn = SimpleNamespace(vendor="mysql", cursor=lambda: FakeCursor())
+        with (
+            self.settings(USE_REDIS=False),
+            patch("apps.log_clustering.models.connection", fake_conn),
+        ):
+            with ClusteringRemark.lock_strategy(BK_BIZ_ID, CURRENT_GROUPS, blocking_timeout=5) as handle:
+                handle.ensure_owned()
+
+        sqls = [sql for sql, _params in executed]
+        self.assertEqual(
+            sqls,
+            [
+                "SELECT GET_LOCK(%s, %s)",
+                "SELECT IS_USED_LOCK(%s) = CONNECTION_ID()",
+                "SELECT RELEASE_LOCK(%s)",
+            ],
+        )
+
 
 class TestConcurrentRemarkWrites(TransactionTestCase):
     def setUp(self):
@@ -866,3 +1044,155 @@ class TestConcurrentRemarkWrites(TransactionTestCase):
         self.assertEqual(ClusteringRemark.objects.get(groups=CURRENT_GROUPS).remark, results[0]["remark"])
         parent.refresh_from_db()
         self.assertEqual(parent.remark, [INHERITED_REMARK])
+
+    def _run_in_threads(self, tasks):
+        database = connections["default"]
+        share_connection = database.vendor == "sqlite" and database.is_in_memory_db()
+        if share_connection:
+            database.inc_thread_sharing()
+            self.addCleanup(database.dec_thread_sharing)
+
+        def runner(fn):
+            try:
+                if share_connection:
+                    connections["default"] = database
+                return fn()
+            finally:
+                if not share_connection:
+                    connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+            return list(pool.map(runner, tasks))
+
+    def _build_monitor_handler(self):
+        handler = ClusteringMonitorHandler.__new__(ClusteringMonitorHandler)
+        handler.index_set_id = INDEX_SET_ID
+        handler.bk_biz_id = BK_BIZ_ID
+        handler.conf = {}
+        handler.is_quix = False
+        handler.clustering_config = SimpleNamespace(
+            bk_biz_id=BK_BIZ_ID, group_fields=GROUP_FIELDS, new_cls_index_set_id=None
+        )
+        handler.index_set = SimpleNamespace(index_set_name="test_set", time_field="dtEventTimeStamp")
+        return handler
+
+    def test_concurrent_enable_disable_keeps_local_and_remote_state_consistent(self):
+        build_remark(
+            CURRENT_GROUPS,
+            remark=[INHERITED_REMARK],
+            owners=["admin"],
+            strategy_id=888,
+            strategy_enabled=False,
+            notice_group_id=42,
+        )
+        first_entered_remote = Event()
+        remote_state = {"is_enabled": False}
+        in_flight = []
+
+        def fake_save_strategy(params):
+            in_flight.append(params["is_enabled"])
+            if params["is_enabled"]:
+                first_entered_remote.set()
+                # 留出窗口验证第二个停用请求不会在首个请求回写前插队执行远程保存。
+                Event().wait(0.08)
+            remote_state["is_enabled"] = params["is_enabled"]
+            return {"id": 888}
+
+        def run_toggle(enabled):
+            if not enabled:
+                first_entered_remote.wait(timeout=5)
+            handler = self._build_monitor_handler()
+            return handler.save_pattern_strategy(
+                "2_bklog.rt",
+                {
+                    "signature": SIGNATURE,
+                    "origin_pattern": "",
+                    "groups": copy.deepcopy(CURRENT_GROUPS),
+                    "strategy_enabled": enabled,
+                },
+            )
+
+        with patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api:
+            mock_api.search_alarm_strategy_v3.return_value = {"strategy_config_list": [{"id": 888}]}
+            mock_api.search_user_groups.return_value = [{"id": 42, "name": "g", "bk_biz_id": BK_BIZ_ID}]
+            mock_api.save_alarm_strategy_v3.side_effect = fake_save_strategy
+
+            self._run_in_threads([lambda: run_toggle(True), lambda: run_toggle(False)])
+
+        exact = ClusteringRemark.objects.get(groups=CURRENT_GROUPS)
+        self.assertEqual(in_flight, [True, False])
+        self.assertEqual(exact.strategy_enabled, remote_state["is_enabled"])
+        self.assertFalse(exact.strategy_enabled)
+
+    def test_concurrent_first_enable_and_owner_update_keeps_notice_group_synced(self):
+        build_remark(
+            {"service_name": "service_a"},
+            remark=[INHERITED_REMARK],
+            owners=["old_owner"],
+        )
+        enable_in_remote = Event()
+        remote_notice_users = []
+
+        def fake_create_notice_group(**kwargs):
+            enable_in_remote.set()
+            # 留出窗口让负责人修改并发到达，验证策略锁会串行化两者并在启用后同步新负责人。
+            Event().wait(0.08)
+            remote_notice_users.append([item["id"] for item in kwargs["notice_receiver"]])
+            return {"id": 666}
+
+        def fake_update_notice_group(params):
+            users = (
+                [u["id"] for u in params["duty_arranges"][0]["users"]]
+                if "duty_arranges" in params
+                else [u["id"] for u in params["notice_receiver"]]
+            )
+            remote_notice_users.append(users)
+            return {"id": params["id"]}
+
+        def run_enable():
+            handler = self._build_monitor_handler()
+            return handler.save_pattern_strategy(
+                "2_bklog.rt",
+                {
+                    "signature": SIGNATURE,
+                    "origin_pattern": "",
+                    "groups": copy.deepcopy(CURRENT_GROUPS),
+                    "strategy_enabled": True,
+                },
+            )
+
+        def run_set_owner():
+            enable_in_remote.wait(timeout=5)
+            handler = PatternHandler(INDEX_SET_ID, {})
+            return handler.set_clustering_owner(
+                {
+                    "signature": SIGNATURE,
+                    "origin_pattern": "",
+                    "groups": copy.deepcopy(CURRENT_GROUPS),
+                    "owners": ["new_owner"],
+                }
+            )
+
+        with (
+            patch("apps.log_clustering.handlers.pattern.FeatureToggleObject.toggle", return_value=None),
+            patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as monitor_api,
+            patch("apps.log_clustering.handlers.pattern.MonitorApi") as pattern_monitor_api,
+            patch("apps.log_clustering.handlers.clustering_monitor.MonitorUtils") as mock_utils,
+            patch("apps.log_clustering.handlers.clustering_monitor.LogIndexSet") as mock_index_set,
+        ):
+            monitor_api.search_user_groups.return_value = []
+            monitor_api.save_alarm_strategy_v3.return_value = {"id": 999}
+            mock_utils.save_notice_group.side_effect = fake_create_notice_group
+            mock_index_set.objects.filter.return_value.first.return_value = SimpleNamespace(index_set_name="test_set")
+            pattern_monitor_api.search_user_groups.return_value = [
+                {"id": 666, "name": "test_set#1_日志聚类告警组", "bk_biz_id": BK_BIZ_ID}
+            ]
+            pattern_monitor_api.save_notice_group.side_effect = fake_update_notice_group
+
+            self._run_in_threads([run_enable, run_set_owner])
+
+        exact = ClusteringRemark.objects.get(groups=CURRENT_GROUPS)
+        self.assertEqual(exact.strategy_id, 999)
+        self.assertTrue(exact.strategy_enabled)
+        self.assertEqual(exact.owners, ["new_owner"])
+        self.assertEqual(remote_notice_users, [["old_owner"], ["new_owner"]])

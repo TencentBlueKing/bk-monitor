@@ -19,8 +19,10 @@ We undertake not to change the open source license (MIT license) applicable to t
 the project delivered to anyone in the future.
 """
 
+import copy
 from functools import cached_property
 
+from django.conf import settings
 from django.db.transaction import atomic
 from django.utils.translation import gettext as _
 
@@ -32,8 +34,10 @@ from apps.log_clustering.constants import (
     AGG_DIMENSION_NORMAL,
     ALARM_INTERVAL_CLUSTERING,
     CLUSTERED_LOG_AGG_CONDITION,
+    DEFAULT_ACTION_NOTICE,
     DEFAULT_AGG_INTERVAL,
     DEFAULT_AGG_METHOD,
+    DEFAULT_ALERT_NOTICE,
     DEFAULT_ALGORITHMS,
     DEFAULT_DATA_SOURCE_LABEL,
     DEFAULT_DATA_SOURCE_LABEL_BKDATA,
@@ -76,6 +80,7 @@ from apps.log_clustering.models import (
 from apps.log_clustering.utils.monitor import MonitorUtils
 from apps.log_clustering.utils.pattern import is_remark_group_inherit_allowed
 from apps.log_search.models import LogIndexSet
+from apps.utils.log import logger
 from apps.utils.time_handler import DAY
 
 
@@ -665,197 +670,298 @@ class ClusteringMonitorHandler:
             params=params,
         )
 
-    def _update_remark_strategy_fields(self, remark_obj, groups, **updates):
+    def _update_remark_strategy_fields(self, remark_obj, groups, strategy_lock=None, **updates):
         with ClusteringRemark.lock_group(self.clustering_config.bk_biz_id, groups):
+            if strategy_lock is not None:
+                strategy_lock.ensure_owned()
             current = ClusteringRemark.objects.select_for_update().filter(pk=remark_obj.id).first()
             target = current or remark_obj
             for field, value in updates.items():
                 setattr(target, field, value)
             target.save(update_fields=list(updates))
 
-    def save_pattern_strategy(self, table_id, params):
-        # 仅在短 DB 写入段持有分组锁，避免远程监控接口耗时超过锁租期或覆盖并发备注写入。
-        groups = params.get("groups", {})
+    def _cleanup_materialized_remark_on_failure(
+        self, remark_id, groups, initial_remark, initial_owners, strategy_lock=None, notice_group_id=0
+    ):
         with ClusteringRemark.lock_group(self.clustering_config.bk_biz_id, groups):
-            # 策略：责任人可能来自继承，先物化成当前分组组合的记录再挂策略
-            remark_obj = ClusteringRemark.materialize_inherited_remark(
-                bk_biz_id=self.clustering_config.bk_biz_id,
-                signature=params["signature"],
-                origin_pattern=params.get("origin_pattern") or "",
-                groups=groups,
-                group_fields=self.clustering_config.group_fields or [],
-                allow_inherit=is_remark_group_inherit_allowed(self.conf, self.clustering_config.bk_biz_id),
-                remark_created_after=LogClusteringOperation.reaccess_cutoff(self.index_set_id)
-                if self.is_quix
-                else None,
+            if strategy_lock is not None:
+                strategy_lock.ensure_owned()
+            current = ClusteringRemark.objects.select_for_update().filter(pk=remark_id).first()
+            if not current:
+                return
+            if (
+                current.remark == initial_remark
+                and list(current.owners or []) == initial_owners
+                and not current.strategy_id
+                and not current.strategy_enabled
+            ):
+                current.delete()
+            elif notice_group_id and not current.notice_group_id:
+                current.notice_group_id = notice_group_id
+                current.save(update_fields=["notice_group_id"])
+
+    def _sync_notice_group_owners(self, user_group, notice_group_id, owners, remark_id, label_index_set_id):
+        receivers = [{"type": "user", "id": name} for name in owners]
+        if settings.USE_NEW_MONITOR_APIGATEWAY:
+            group_name = user_group.get("name")
+            if not group_name:
+                log_index_set = LogIndexSet.objects.filter(index_set_id=label_index_set_id).first()
+                index_set_name = log_index_set.index_set_name if log_index_set else self.index_set.index_set_name
+                group_name = _("{}#{}_日志聚类告警组").format(index_set_name, remark_id)
+            MonitorApi.save_notice_group(
+                params={
+                    "id": notice_group_id,
+                    "name": group_name,
+                    "bk_biz_id": user_group.get("bk_biz_id", self.bk_biz_id),
+                    "duty_arranges": [{"users": receivers}],
+                    "alert_notice": DEFAULT_ALERT_NOTICE,
+                    "action_notice": DEFAULT_ACTION_NOTICE,
+                }
+            )
+        else:
+            MonitorApi.save_notice_group(
+                params={
+                    "id": notice_group_id,
+                    "notice_receiver": receivers,
+                    "bk_biz_id": self.bk_biz_id,
+                }
             )
 
-            if not remark_obj:
-                # 该分组组合既没有备注记录也没有可继承内容：启用缺少责任人，停用则没有策略可停
-                if params["strategy_enabled"]:
-                    raise ClusteringOwnersNotExistException()
-                return {"strategy_id": None}
+    def save_pattern_strategy(self, table_id, params):
+        # 用独立可续租的策略锁串行化同分组启停与负责人同步；DB 读写仍走短分组锁，不阻塞普通备注写入。
+        groups = params.get("groups", {})
+        remark_created_after = LogClusteringOperation.reaccess_cutoff(self.index_set_id) if self.is_quix else None
+        allow_inherit = is_remark_group_inherit_allowed(self.conf, self.clustering_config.bk_biz_id)
 
-            if params["strategy_enabled"] and not remark_obj.owners:
-                raise ClusteringOwnersNotExistException()
-            if not params["strategy_enabled"] and not remark_obj.strategy_id:
-                return {"strategy_id": None}
+        with ClusteringRemark.lock_strategy(self.clustering_config.bk_biz_id, groups) as strategy_lock:
+            with ClusteringRemark.lock_group(self.clustering_config.bk_biz_id, groups):
+                strategy_lock.ensure_owned()
+                existing_exact = ClusteringRemark.get_exact_remark(
+                    bk_biz_id=self.clustering_config.bk_biz_id,
+                    signature=params["signature"],
+                    origin_pattern=params.get("origin_pattern") or "",
+                    groups=groups,
+                    remark_created_after=remark_created_after,
+                )
+                # 策略：责任人可能来自继承，先物化成当前分组组合的记录再挂策略
+                remark_obj = ClusteringRemark.materialize_inherited_remark(
+                    bk_biz_id=self.clustering_config.bk_biz_id,
+                    signature=params["signature"],
+                    origin_pattern=params.get("origin_pattern") or "",
+                    groups=groups,
+                    group_fields=self.clustering_config.group_fields or [],
+                    allow_inherit=allow_inherit,
+                    remark_created_after=remark_created_after,
+                )
 
-            remark_id = remark_obj.id
-            strategy_id = remark_obj.strategy_id
-            notice_group_id = remark_obj.notice_group_id
-            owners = list(remark_obj.owners or [])
-
-        if strategy_id:
-            conditions = [{"key": "strategy_id", "value": [strategy_id]}]
-            result_data = MonitorApi.search_alarm_strategy_v3({"bk_biz_id": self.bk_biz_id, "conditions": conditions})
-            if not result_data["strategy_config_list"]:
-                strategy_id = 0
-                self._update_remark_strategy_fields(remark_obj, groups, strategy_id=0)
-                if not params["strategy_enabled"]:
+                if not remark_obj:
+                    # 该分组组合既没有备注记录也没有可继承内容：启用缺少责任人，停用则没有策略可停
+                    if params["strategy_enabled"]:
+                        raise ClusteringOwnersNotExistException()
                     return {"strategy_id": None}
 
-        # 获取维度条件
-        signature_field = SIGNATURE_FIELD if self.is_quix else AGG_DIMENSION_NORMAL[0]
-        agg_dimension = [signature_field]
-        agg_condition = [
-            {
-                "key": signature_field,
-                "dimension_name": signature_field,
-                "value": [params["signature"]],
-                "method": "eq",
-                "condition": "and",
-            }
-        ]
-        if groups:
-            group_data = list(groups.keys())
-            agg_dimension += group_data
-            agg_condition += [
-                {"key": agg, "dimension_name": agg, "value": [groups[agg]], "method": "eq", "condition": "and"}
-                for agg in group_data
-            ]
+                if params["strategy_enabled"] and not remark_obj.owners:
+                    raise ClusteringOwnersNotExistException()
+                if not params["strategy_enabled"] and not remark_obj.strategy_id:
+                    return {"strategy_id": None}
 
-        label_index_set_id = self.clustering_config.new_cls_index_set_id or self.index_set_id
-        labels = DEFAULT_LABEL.copy()
-        name = _("{}#{}_日志聚类数量告警").format(self.index_set.index_set_name, remark_id)
-        time_field = self.index_set.time_field
+                created_by_strategy = existing_exact is None and isinstance(remark_obj, ClusteringRemark)
+                initial_remark = copy.deepcopy(remark_obj.remark) if created_by_strategy else None
+                initial_owners = list(remark_obj.owners or []) if created_by_strategy else []
+                remark_id = remark_obj.id
+                strategy_id = remark_obj.strategy_id
+                notice_group_id = remark_obj.notice_group_id
+                owners = list(remark_obj.owners or [])
 
-        items = [
-            {
-                "name": f"COUNT({self.index_set.index_set_name})",
-                "no_data_config": DEFAULT_NO_DATA_CONFIG,
-                "target": [],
-                "expression": DEFAULT_EXPRESSION,
-                "functions": [],
-                "origin_sql": "",
-                "query_configs": [
+            created_notice_group_id = 0
+            try:
+                if strategy_id:
+                    conditions = [{"key": "strategy_id", "value": [strategy_id]}]
+                    result_data = MonitorApi.search_alarm_strategy_v3(
+                        {"bk_biz_id": self.bk_biz_id, "conditions": conditions}
+                    )
+                    if not result_data["strategy_config_list"]:
+                        strategy_id = 0
+                        self._update_remark_strategy_fields(
+                            remark_obj,
+                            groups,
+                            strategy_lock=strategy_lock,
+                            strategy_id=0,
+                            strategy_enabled=False,
+                        )
+                        if not params["strategy_enabled"]:
+                            return {"strategy_id": None}
+
+                # 获取维度条件
+                signature_field = SIGNATURE_FIELD if self.is_quix else AGG_DIMENSION_NORMAL[0]
+                agg_dimension = [signature_field]
+                agg_condition = [
                     {
-                        "data_source_label": "bk_log_search",
-                        "data_type_label": "log",
-                        "alias": DEFAULT_EXPRESSION,
-                        "result_table_id": table_id,
-                        "agg_method": "COUNT",
-                        "agg_interval": 60,
-                        "agg_dimension": agg_dimension,
-                        "agg_condition": agg_condition,
-                        "metric_field": "_index",
-                        "unit": "",
-                        "metric_id": f"bk_log_search.index_set.{label_index_set_id}",
-                        "index_set_id": label_index_set_id,
-                        "query_string": "*",
-                        "custom_event_name": "",
-                        "functions": [],
-                        "time_field": time_field,
-                        "bkmonitor_strategy_id": "_index",
-                        "alert_name": "_index",
+                        "key": signature_field,
+                        "dimension_name": signature_field,
+                        "value": [params["signature"]],
+                        "method": "eq",
+                        "condition": "and",
                     }
-                ],
-                "algorithms": DEFAULT_ALGORITHMS,
-            }
-        ]
-        detects = [
-            {
-                "level": 2,
-                "expression": "",
-                "trigger_config": TRIGGER_CONFIG,
-                "recovery_config": {"check_window": 5},
-                "connector": "and",
-            }
-        ]
+                ]
+                if groups:
+                    group_data = list(groups.keys())
+                    agg_dimension += group_data
+                    agg_condition += [
+                        {"key": agg, "dimension_name": agg, "value": [groups[agg]], "method": "eq", "condition": "and"}
+                        for agg in group_data
+                    ]
 
-        notice_group = MonitorApi.search_user_groups({"bk_biz_ids": [self.bk_biz_id], "ids": [notice_group_id]})
-        if not notice_group:
-            log_index_set = LogIndexSet.objects.filter(index_set_id=label_index_set_id).first()
-            group_name = _("{}#{}_日志聚类告警组").format(log_index_set.index_set_name, remark_id)
-            group = MonitorUtils.save_notice_group(
-                bk_biz_id=self.bk_biz_id,
-                name=group_name,
-                message="",
-                notice_receiver=[{"type": "user", "id": name} for name in owners],
-                notice_way=DEFAULT_NOTICE_WAY,
-            )
-            notice_group_id = group["id"]
-            self._update_remark_strategy_fields(remark_obj, groups, notice_group_id=notice_group_id)
-        user_groups = [notice_group_id]
+                label_index_set_id = self.clustering_config.new_cls_index_set_id or self.index_set_id
+                labels = DEFAULT_LABEL.copy()
+                name = _("{}#{}_日志聚类数量告警").format(self.index_set.index_set_name, remark_id)
+                time_field = self.index_set.time_field
 
-        notice = {
-            "config_id": 0,
-            "user_groups": user_groups,
-            "signal": ["abnormal"],
-            "options": {
-                "converge_config": {"need_biz_converge": True},
-                "exclude_notice_ways": {"recovered": [], "closed": [], "ack": []},
-                "noise_reduce_config": {"is_enabled": False, "count": 10, "dimensions": []},
-                "upgrade_config": {"is_enabled": False, "user_groups": []},
-                "assign_mode": ["by_rule", "only_notice"],
-                "chart_image_enabled": False,
-            },
-            "config": {
-                "interval_notify_mode": "standard",
-                "notify_interval": ALARM_INTERVAL_CLUSTERING,
-                "template": [
+                items = [
                     {
-                        "signal": "abnormal",
-                        "message_tmpl": PATTERN_MONITOR_MSG_BY_SWITCH,
-                        "title_tmpl": "{{business.bk_biz_name}} - {{alarm.name}}{{alarm.display_type}}",
-                    },
+                        "name": f"COUNT({self.index_set.index_set_name})",
+                        "no_data_config": DEFAULT_NO_DATA_CONFIG,
+                        "target": [],
+                        "expression": DEFAULT_EXPRESSION,
+                        "functions": [],
+                        "origin_sql": "",
+                        "query_configs": [
+                            {
+                                "data_source_label": "bk_log_search",
+                                "data_type_label": "log",
+                                "alias": DEFAULT_EXPRESSION,
+                                "result_table_id": table_id,
+                                "agg_method": "COUNT",
+                                "agg_interval": 60,
+                                "agg_dimension": agg_dimension,
+                                "agg_condition": agg_condition,
+                                "metric_field": "_index",
+                                "unit": "",
+                                "metric_id": f"bk_log_search.index_set.{label_index_set_id}",
+                                "index_set_id": label_index_set_id,
+                                "query_string": "*",
+                                "custom_event_name": "",
+                                "functions": [],
+                                "time_field": time_field,
+                                "bkmonitor_strategy_id": "_index",
+                                "alert_name": "_index",
+                            }
+                        ],
+                        "algorithms": DEFAULT_ALGORITHMS,
+                    }
+                ]
+                detects = [
                     {
-                        "signal": "recovered",
-                        "message_tmpl": PATTERN_MONITOR_MSG_BY_SWITCH,
-                        "title_tmpl": "{{business.bk_biz_name}} - {{alarm.name}}{{alarm.display_type}}",
+                        "level": 2,
+                        "expression": "",
+                        "trigger_config": TRIGGER_CONFIG,
+                        "recovery_config": {"check_window": 5},
+                        "connector": "and",
+                    }
+                ]
+
+                notice_group = MonitorApi.search_user_groups({"bk_biz_ids": [self.bk_biz_id], "ids": [notice_group_id]})
+                if not notice_group:
+                    log_index_set = LogIndexSet.objects.filter(index_set_id=label_index_set_id).first()
+                    index_set_name = log_index_set.index_set_name if log_index_set else self.index_set.index_set_name
+                    group_name = _("{}#{}_日志聚类告警组").format(index_set_name, remark_id)
+                    group = MonitorUtils.save_notice_group(
+                        bk_biz_id=self.bk_biz_id,
+                        name=group_name,
+                        message="",
+                        notice_receiver=[{"type": "user", "id": name} for name in owners],
+                        notice_way=DEFAULT_NOTICE_WAY,
+                    )
+                    notice_group_id = group["id"]
+                    created_notice_group_id = notice_group_id
+                    if not created_by_strategy:
+                        self._update_remark_strategy_fields(
+                            remark_obj, groups, strategy_lock=strategy_lock, notice_group_id=notice_group_id
+                        )
+                elif params["strategy_enabled"] and owners:
+                    self._sync_notice_group_owners(
+                        notice_group[0], notice_group_id, owners, remark_id, label_index_set_id
+                    )
+                user_groups = [notice_group_id]
+
+                notice = {
+                    "config_id": 0,
+                    "user_groups": user_groups,
+                    "signal": ["abnormal"],
+                    "options": {
+                        "converge_config": {"need_biz_converge": True},
+                        "exclude_notice_ways": {"recovered": [], "closed": [], "ack": []},
+                        "noise_reduce_config": {"is_enabled": False, "count": 10, "dimensions": []},
+                        "upgrade_config": {"is_enabled": False, "user_groups": []},
+                        "assign_mode": ["by_rule", "only_notice"],
+                        "chart_image_enabled": False,
                     },
-                    {
-                        "signal": "closed",
-                        "message_tmpl": PATTERN_MONITOR_MSG_BY_SWITCH,
-                        "title_tmpl": "{{business.bk_biz_name}} - {{alarm.name}}{{alarm.display_type}}",
+                    "config": {
+                        "interval_notify_mode": "standard",
+                        "notify_interval": ALARM_INTERVAL_CLUSTERING,
+                        "template": [
+                            {
+                                "signal": "abnormal",
+                                "message_tmpl": PATTERN_MONITOR_MSG_BY_SWITCH,
+                                "title_tmpl": "{{business.bk_biz_name}} - {{alarm.name}}{{alarm.display_type}}",
+                            },
+                            {
+                                "signal": "recovered",
+                                "message_tmpl": PATTERN_MONITOR_MSG_BY_SWITCH,
+                                "title_tmpl": "{{business.bk_biz_name}} - {{alarm.name}}{{alarm.display_type}}",
+                            },
+                            {
+                                "signal": "closed",
+                                "message_tmpl": PATTERN_MONITOR_MSG_BY_SWITCH,
+                                "title_tmpl": "{{business.bk_biz_name}} - {{alarm.name}}{{alarm.display_type}}",
+                            },
+                        ],
                     },
-                ],
-            },
-        }
-        request_params = {
-            "type": "monitor",
-            "bk_biz_id": self.bk_biz_id,
-            "scenario": DEFAULT_SCENARIO,
-            "name": name,
-            "labels": labels,
-            "is_enabled": params["strategy_enabled"],
-            "items": items,
-            "detects": detects,
-            "actions": [],
-            "notice": notice,
-        }
+                }
+                request_params = {
+                    "type": "monitor",
+                    "bk_biz_id": self.bk_biz_id,
+                    "scenario": DEFAULT_SCENARIO,
+                    "name": name,
+                    "labels": labels,
+                    "is_enabled": params["strategy_enabled"],
+                    "items": items,
+                    "detects": detects,
+                    "actions": [],
+                    "notice": notice,
+                }
 
-        if strategy_id:
-            request_params["id"] = strategy_id
+                if strategy_id:
+                    request_params["id"] = strategy_id
 
-        strategy = MonitorApi.save_alarm_strategy_v3(params=request_params)
-        strategy_id = strategy["id"]
-        self._update_remark_strategy_fields(
-            remark_obj,
-            groups,
-            strategy_id=strategy_id,
-            strategy_enabled=params["strategy_enabled"],
-            notice_group_id=notice_group_id,
-        )
+                strategy_lock.ensure_owned()
+                strategy = MonitorApi.save_alarm_strategy_v3(params=request_params)
+                strategy_id = strategy["id"]
+                self._update_remark_strategy_fields(
+                    remark_obj,
+                    groups,
+                    strategy_lock=strategy_lock,
+                    strategy_id=strategy_id,
+                    strategy_enabled=params["strategy_enabled"],
+                    notice_group_id=notice_group_id,
+                )
+            except Exception:
+                if created_by_strategy:
+                    try:
+                        self._cleanup_materialized_remark_on_failure(
+                            remark_id,
+                            groups,
+                            initial_remark,
+                            initial_owners,
+                            strategy_lock=strategy_lock,
+                            notice_group_id=created_notice_group_id,
+                        )
+                    except Exception:  # pylint: disable=broad-except
+                        logger.warning(
+                            "Failed to cleanup materialized remark(%s) after strategy save failure.",
+                            remark_id,
+                            exc_info=True,
+                        )
+                raise
 
-        return {"strategy_id": strategy_id}
+            return {"strategy_id": strategy_id}
