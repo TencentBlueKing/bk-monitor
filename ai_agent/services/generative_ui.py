@@ -849,6 +849,14 @@ class TurnEvidenceStore:
             }
             return ref_id
 
+    def latest_entry(self, tool_name: str) -> dict | None:
+        """同时返回本轮查询结果与引用。最近一次失败时不回退到旧证据。"""
+        with self._lock:
+            for entry in reversed(self._entries.values()):
+                if entry["tool_name"] == tool_name:
+                    return None if entry["is_error"] else deepcopy(entry)
+        return None
+
     def get(self, ref_id: str) -> dict | None:
         if not isinstance(ref_id, str) or not ref_id.strip():
             return None
@@ -1347,6 +1355,7 @@ class GenerativeUIPublicationStore:
 def hydrate_history_records(records: list[dict], *, session_code: str, username: str, bk_biz_id=None) -> list[dict]:
     """Always neutralize forged fences in assistant records, then re-attach authorized server-validated cards."""
     from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY, trace_footer
+    from ai_agent.services.agui_history import history_list
 
     if not records:
         return records
@@ -1362,10 +1371,10 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
         safe_prose = neutralize_generative_ui_fences(raw_content) if isinstance(raw_content, str) else raw_content
         prop = record.get("property") if isinstance(record.get("property"), dict) else None
         extra = prop.get("extra") if isinstance(prop, dict) and isinstance(prop.get("extra"), dict) else None
-        pubs = extra.get(GENERATIVE_UI_EXTRA_KEY) if isinstance(extra, dict) else None
+        pubs = history_list(extra.get(GENERATIVE_UI_EXTRA_KEY)) if extra else None
         footer = trace_footer((extra or {}).get(AGENT_TRACE_ID_KEY))
 
-        if not isinstance(pubs, list) or not pubs:
+        if not pubs:
             if footer:
                 safe_prose = append_fences_safely(safe_prose if isinstance(safe_prose, str) else "", [footer])
             if safe_prose != raw_content:

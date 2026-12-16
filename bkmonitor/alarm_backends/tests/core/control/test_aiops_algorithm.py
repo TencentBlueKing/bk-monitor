@@ -14,9 +14,9 @@ from unittest import mock
 from alarm_backends.core.cache.strategy import StrategyCacheManager
 from alarm_backends.core.control.strategy import Strategy
 
-HOST_ANOMALY_DETECTION_CONFIG = {
+INTELLIGENT_DETECTION_CONFIG = {
     "id": 8,
-    "type": "HostAnomalyDetection",
+    "type": "IntelligentDetect",
     "level": 1,
     "config": {
         "levels": [1],
@@ -141,9 +141,9 @@ def create_strategy_config(algorithms1, algorithms2):
 
 def test_only_aiops(strategy):
     """
-    测试只有AIOPS算法的情况
+    测试纯单指标异常检测
     """
-    algorithms = [HOST_ANOMALY_DETECTION_CONFIG]
+    algorithms = [INTELLIGENT_DETECTION_CONFIG]
     strategy_config = create_strategy_config(algorithms, algorithms)
     trigger_config = strategy.get_trigger_configs(strategy_config)
     expected_check_window_size = 5
@@ -176,7 +176,7 @@ def test_not_only_aiops(strategy):
     """
     algorithms1 = [
         THRESHOLD_ALGORITHM,
-        HOST_ANOMALY_DETECTION_CONFIG,
+        INTELLIGENT_DETECTION_CONFIG,
     ]
     algorithms2 = [
         THRESHOLD_ALGORITHM,
@@ -252,7 +252,7 @@ def test_empty_and_aiops_algorithms(strategy):
     测试空算法和AIOPS算法的情况
     """
     algorithms1 = []
-    algorithms2 = [HOST_ANOMALY_DETECTION_CONFIG]
+    algorithms2 = [INTELLIGENT_DETECTION_CONFIG]
     strategy_config = create_strategy_config(algorithms1, algorithms2)
     trigger_config = strategy.get_trigger_configs(strategy_config)
     expected_check_window_size = 5
@@ -270,6 +270,7 @@ def execute_strategy_test(strategy_config, strategy_cache):
     with (
         mock.patch("alarm_backends.core.cache.strategy.list_strategy", return_value={"data": [strategy_config]}),
         mock.patch("alarm_backends.core.cache.strategy.StrategyModel.objects.filter"),
+        mock.patch.object(StrategyCacheManager, "get_disabled_bkms_biz_ids", return_value=set()),
         mock.patch("alarm_backends.core.cache.strategy.StrategyCacheManager.handle_strategy", return_value=True),
     ):
         return strategy_cache.get_strategies_map()
@@ -277,9 +278,9 @@ def execute_strategy_test(strategy_config, strategy_cache):
 
 def test_only_aiops_cache(strategy_cache):
     """
-    测试只有AIOPS算法的情况
+    测试纯单指标异常检测
     """
-    algorithms = [HOST_ANOMALY_DETECTION_CONFIG]
+    algorithms = [INTELLIGENT_DETECTION_CONFIG]
     strategy_config = create_strategy_config(algorithms, algorithms)
 
     result_map = execute_strategy_test(strategy_config, strategy_cache)
@@ -303,7 +304,7 @@ def test_not_only_aiops_cache(strategy_cache):
     """
     algorithms1 = [
         THRESHOLD_ALGORITHM,
-        HOST_ANOMALY_DETECTION_CONFIG,
+        INTELLIGENT_DETECTION_CONFIG,
     ]
     algorithms2 = [
         THRESHOLD_ALGORITHM,
@@ -378,7 +379,7 @@ def test_empty_and_aiops_algorithms_cache(strategy_cache):
     测试空算法和AIOPS算法的情况
     """
     algorithms1 = []
-    algorithms2 = [HOST_ANOMALY_DETECTION_CONFIG]
+    algorithms2 = [INTELLIGENT_DETECTION_CONFIG]
     strategy_config = create_strategy_config(algorithms1, algorithms2)
 
     result_map = execute_strategy_test(strategy_config, strategy_cache)
@@ -395,3 +396,22 @@ def test_empty_and_aiops_algorithms_cache(strategy_cache):
             assert expected_check_window == actual_check_window
             assert expected_count == actual_count
             assert actual_uptime is not None
+
+
+@pytest.mark.parametrize(
+    "kind", ["HostAnomalyDetection", "AbnormalCluster", "MultivariateAnomalyDetection", "TimeSeriesForecasting"]
+)
+@pytest.mark.parametrize("mixed", [False, True])
+def test_non_single_metric_preserves_saved_trigger_window(strategy, strategy_cache, kind, mixed):
+    other = dict(INTELLIGENT_DETECTION_CONFIG, type=kind)
+    config = create_strategy_config([other], [INTELLIGENT_DETECTION_CONFIG if mixed else other])
+    saved = config["detects"][0]["trigger_config"]
+    saved.update(count=3, check_window=5)
+    cached = execute_strategy_test(config, strategy_cache)
+    assert len(cached) == 1
+    entry = next(iter(cached.values()))
+    trigger = entry["detects"][0]["trigger_config"]
+    assert (trigger["check_window"], trigger["count"]) == (5, 3)
+    actual = strategy.get_trigger_configs(entry)["1"]
+    assert (actual["check_window_size"], actual["trigger_count"]) == (5, 3)
+    assert actual["uptime"] == saved["uptime"]

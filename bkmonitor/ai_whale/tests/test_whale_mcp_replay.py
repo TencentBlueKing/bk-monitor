@@ -497,9 +497,9 @@ def test_short_question_never_crosses_a_filtered_turn(monkeypatch, interface, hi
     elif hidden == "partial":
         interface.rows.insert(-1, {"role": "hidden", "property": {"turn_id": "second"}})
     current = _followup(interface, "third", "next", question="恢复了吗")
-    resolved = alert_followup.resolve_short_question(current, collector)
+    resolved = alert_followup.resolve_suggested_alert(current, collector)
     if hidden == "none":
-        assert "42" in resolved
+        assert resolved == "42"
     else:
         assert current.previous_exchange is None and resolved is None
 

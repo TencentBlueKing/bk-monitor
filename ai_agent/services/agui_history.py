@@ -7,7 +7,6 @@ import re
 from ai_agent.services.alert_questions import alert_question_key
 from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY, valid_trace_id
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY
-from ai_agent.services.tool_presentation import GENERATIVE_UI_TOOL_NAMES
 
 logger = logging.getLogger("ai_whale")
 HISTORY_SCOPE_KEY = "whale_iam_scope"
@@ -107,8 +106,13 @@ class EvidenceScopes:
                 self.add(scope)
             self._unverified.discard(turn_id)
 
+    def _skip_scope_tool(name):
+        from ai_agent.services.tool_presentation import GENERATIVE_UI_TOOL_NAMES
+
+        return name in GENERATIVE_UI_TOOL_NAMES or name == "publish_component" or name in _DISCOVERY_TOOLS
+
     def add_query(self, name, args):
-        if name in GENERATIVE_UI_TOOL_NAMES or name == "publish_component" or name in _DISCOVERY_TOOLS:
+        if EvidenceScopes._skip_scope_tool(name):
             return
         if name == "lookup_metadata":
             self.add({"tool_name": "list_bcs_clusters", "tool_args": {k: args[k] for k in ("bk_biz_id",) if k in args}})
@@ -124,7 +128,7 @@ class EvidenceScopes:
 
     def record_tool(self, call, scope):
         name = call["function"]["name"]
-        if name in GENERATIVE_UI_TOOL_NAMES or name == "publish_component" or name in _DISCOVERY_TOOLS:
+        if EvidenceScopes._skip_scope_tool(name):
             return
         if scope is None and name != "execute_tool":
             try:
@@ -195,6 +199,22 @@ def _query_scope(call, result, store, result_ref=None):
     return {"tool_name": entry["tool_name"], "tool_args": {**context, "bk_biz_id": entry["bk_biz_id"]}}
 
 
+def history_list(value) -> list | None:
+    """历史中的列表字段可能是平台原样保留的 JSON 文本，只解码一层。"""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, RecursionError):
+            return None
+    return value if isinstance(value, list) else None
+
+
+def has_tool_calls(record) -> bool:
+    """只有未设置或显式空列表才是无工具调用的回复，格式异常时不用于推荐。"""
+    calls = record.get("tool_calls")
+    return calls is not None and history_list(calls) != []
+
+
 def _strict_equal(left, right) -> bool:
     """Strict structural equality distinguishing bool from int."""
     if type(left) is not type(right):
@@ -243,6 +263,7 @@ class AguiSessionHistory:
         self.previous_exchange = None
         self.alert_context = None
         self.direct_alert_id = None
+        self.suggested_alert_id = None
         self.alert_queries = None
         self.recent_questions = frozenset()
         self.agent_trace_id = ""

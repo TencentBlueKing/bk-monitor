@@ -48,7 +48,8 @@ export interface ISliderHeaderButton {
  * 不依赖任何 store，所有按钮点击仅向上抛事件，组件内部不做业务处理。
  *
  * 标题：props.title 或 title 插槽；
- * 操作按钮：默认 上一个 / 下一个 / 新开页 / 全屏，可通过 props.buttons 替换，或通过 buttons 插槽完全覆盖。
+ * 操作按钮：默认 上一个 / 下一个 / 新开页 / 全屏，可通过 props.buttons 替换，或通过 buttons 插槽完全覆盖；
+ * 额外操作：actions 插槽渲染在操作按钮左侧，用于在保留默认按钮的同时插入自定义项（如开关）。
  */
 export default defineComponent({
   name: 'SliderHeader',
@@ -132,6 +133,7 @@ export default defineComponent({
           )}
         </div>
         <div class='slider-header-btn-group'>
+          {slots.actions ? slots.actions() : null}
           {slots.buttons
             ? slots.buttons()
             : buttonList.value

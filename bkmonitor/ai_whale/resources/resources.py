@@ -340,6 +340,7 @@ class CreatePromptSuggestionsResource(Resource):
                 session_code=session_code,
                 username=username,
                 agent_code=get_agent_code_by_scenario_route(),
+                bk_biz_id=_request_bk_biz_id(validated_request_data),
             )
         }
 
