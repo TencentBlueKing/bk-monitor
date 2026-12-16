@@ -1063,6 +1063,30 @@ def extract_observability_from_evidence(
     raise CardNormalizationError("card_type", f"不支持从 result_ref 提取 {card_type}")
 
 
+def _panel_scope(panel, rows, key):
+    """Only attribute a panel to a single resource if every displayed row is covered."""
+    context = panel.get("content")
+    default = panel.get(key)
+    if default is None and isinstance(context, dict):
+        default = context.get(key)
+    values = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            return {}
+        value = row.get(key, row.get("appName") if key == "app_name" else None)
+        if value is None:
+            value = default
+        if key == "index_set_id":
+            if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 18:
+                value = int(value)
+            if type(value) is not int or value <= 0:
+                return {}
+        elif not isinstance(value, str) or not value.strip():
+            return {}
+        values.add(value)
+    return {key: values.pop()} if len(values) == 1 else {}
+
+
 def project_diagnosis_panels(
     raw_results: dict,
     *,
@@ -1222,7 +1246,14 @@ def project_diagnosis_panels(
             data = {"items": items}
             if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
                 data["summary"] = panel["individual_summary"].strip()
-            cards.append({"card_type": "alert_trace", "title": "Trace 分析", "data": data})
+            cards.append(
+                {
+                    "card_type": "alert_trace",
+                    "title": "Trace 分析",
+                    "data": data,
+                    "query_context": _panel_scope(panel, trace_rows, "app_name"),
+                }
+            )
             summary_notes["trace_count"] = len(items)
 
         elif comp == "log":
@@ -1263,7 +1294,14 @@ def project_diagnosis_panels(
             data = {"items": items}
             if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
                 data["summary"] = panel["individual_summary"].strip()
-            cards.append({"card_type": "alert_log", "title": "日志聚类分析", "data": data})
+            cards.append(
+                {
+                    "card_type": "alert_log",
+                    "title": "日志聚类分析",
+                    "data": data,
+                    "query_context": _panel_scope(panel, log_rows, "index_set_id"),
+                }
+            )
             summary_notes["log_count"] = len(items)
 
         elif comp == "event":
@@ -1567,7 +1605,14 @@ def project_alert_analysis_result(
             data: dict[str, Any] = {"items": items}
             if isinstance(analysis.get("trace_summary"), str) and analysis["trace_summary"].strip():
                 data["summary"] = analysis["trace_summary"].strip()
-            cards.append({"card_type": "alert_trace", "title": "Trace 分析", "data": data})
+            cards.append(
+                {
+                    "card_type": "alert_trace",
+                    "title": "Trace 分析",
+                    "data": data,
+                    "query_context": _panel_scope(panel, rows, "app_name"),
+                }
+            )
             summary_notes["trace_count"] = len(items)
 
         elif comp == "log":
@@ -1594,7 +1639,14 @@ def project_alert_analysis_result(
             data = {"items": items}
             if isinstance(analysis.get("logs_summary"), str) and analysis["logs_summary"].strip():
                 data["summary"] = analysis["logs_summary"].strip()
-            cards.append({"card_type": "alert_log", "title": "日志聚类分析", "data": data})
+            cards.append(
+                {
+                    "card_type": "alert_log",
+                    "title": "日志聚类分析",
+                    "data": data,
+                    "query_context": _panel_scope(panel, rows, "index_set_id"),
+                }
+            )
             summary_notes["log_count"] = len(items)
 
         elif comp == "event":

@@ -27,6 +27,7 @@ from ai_agent.services.alert_diagnosis_cards import (
 )
 from ai_agent.services.card_followup import (
     extract_explicit_trace_id,
+    extract_explicit_trace_ids,
     is_trace_drilldown_question,
     resolve_recent_trace_targets,
 )
@@ -356,9 +357,9 @@ def test_resolve_recent_trace_targets_unique_multiple_missing_and_isolation(monk
     h_exp, run_exp = prepare_history(interface_explicit, session_code="sess-2", username="alice", bk_biz_id=7)
     run_exp.close()
     assert h_exp.trace_drilldown is True
-    assert h_exp.followup_context["app_name"] == "demo-app-2"
-    assert h_exp.followup_context["trace_id"] == tid2
+    assert h_exp.followup_context is None
     assert h_exp.trace_drilldown_context["mode"] == "unique"
+    assert h_exp.trace_drilldown_context["target"]["app_name"] == "demo-app-2"
     assert h_exp.trace_drilldown_context["target"]["trace_id"] == tid2
 
     # Multi-card message: explicit trace_id picks its OWN card's alert_id/window, not the first card's
@@ -424,7 +425,7 @@ def test_resolve_recent_trace_targets_unique_multiple_missing_and_isolation(monk
     run_da.close()
     assert h_da.trace_drilldown_context["mode"] == "multiple"
     assert len(h_da.trace_drilldown_context["targets"]) == 2
-    assert h_da.followup_context == {"trace_id": tid1}
+    assert h_da.followup_context is None
 
     # 4th card in same turn sharing trace_id with 1st card across apps is NOT truncated away
     c_four = TurnPublicationCollector(
@@ -489,7 +490,12 @@ def test_trace_drilldown_excludes_publish_alert_diagnosis_and_injects_prompt(mon
     tool_names = [t.name for t in mounted]
     assert "publish_alert_diagnosis" not in tool_names
     assert "publish_metric_series_card" in tool_names
-    assert eff_followup == {"app_name": "demo-app", "trace_id": "a" * 32}
+    assert eff_followup == {
+        "app_name": "demo-app",
+        "trace_id": "a" * 32,
+        "span_id": "1" * 16,
+        "alert_id": "10001",
+    }
     assert "Trace/Span 下探约束" in suffix
     assert "demo-app" in suffix
     assert "a" * 32 in suffix
@@ -939,6 +945,11 @@ def test_normalize_duration_ms_and_frontend_history_normalization(monkeypatch):
             },
         },
     ]
+    monkeypatch.setitem(
+        sys.modules,
+        "ai_whale.mcp.sessions",
+        SimpleNamespace(authorized_web_turns=lambda _s, _u, _b, _sess, _rec, protected: set(protected)),
+    )
     rendered = frontend_history(
         {"result": True, "data": raw_history}, session_code="sess-1", username="alice", bk_biz_id=7
     )
@@ -1330,9 +1341,357 @@ def test_component_tools_trace_card_prioritizes_error_samples_and_decorates(monk
     spec = json.loads(collector.fences[-1].split("\n", 1)[1].rsplit("\n```", 1)[0])
     validate_ui_spec(spec)
     first_item = spec["elements"][spec["root"]]["props"]["data"]["items"][0]
-    assert first_item["fieldInteractions"]["traceId"]["target"].startswith("#/trace/home?")
-    assert first_item["fieldInteractions"]["spanId"]["target"].startswith("#/trace/home?")
+    assert first_item["fieldInteractions"]["traceId"]["target"].startswith("/?bizId=7#/trace/home?")
+    assert first_item["fieldInteractions"]["spanId"]["target"].startswith("/?bizId=7#/trace/home?")
     assert first_item["addToChat"] is True
+
+
+def test_review_fixes_credential_redaction_prefixed_and_json_strings():
+    from ai_agent.services.tool_presentation import sanitize_value
+
+    raw = (
+        "bk_app_secret=sec-plain bk_access_token=tok-plain x-api-key: key-hdr x-auth-token=hdr-tok "
+        'x-bkapi-authorization: {"bk_app_code": "demo", "bk_app_secret": "sec-json", "bk_access_token": "tok-json"} '
+        'payload={"bk_refresh_token": "ref-json", "max_tokens": 128}'
+    )
+    cleaned = sanitize_value(raw)
+    for leaked in ("sec-plain", "tok-plain", "key-hdr", "hdr-tok", "sec-json", "tok-json", "ref-json"):
+        assert leaked not in cleaned
+    assert "max_tokens" in cleaned and "128" in cleaned
+
+
+def test_review_fixes_apm_trace_detail_history_replay_rechecks_iam(monkeypatch):
+    from ai_agent.services.generative_ui import UNAUTHORIZED_PLACEHOLDER, hydrate_history_records
+
+    monkeypatch.setattr(settings, "AI_WHALE_GENERATIVE_UI_ENABLED", True, raising=False)
+    monkeypatch.setattr(settings, "ENABLE_MULTI_TENANT_MODE", False, raising=False)
+    tid = "a" * 32
+    granted = {"allowed": True}
+    _mock_user_scope(monkeypatch)
+    from kernel_api.unified_mcp import permissions as mcp_permissions
+
+    monkeypatch.setattr(
+        mcp_permissions,
+        "session_permission_state",
+        lambda tool, request, biz_id, tool_args=None, **kw: {
+            "state": "granted" if granted["allowed"] else "missing",
+            "authorized": granted["allowed"],
+        },
+    )
+
+    collector = TurnPublicationCollector(
+        session_code="sess-apm-hist", username="alice", bk_biz_id=7, turn_id="t-1", tenant_id="default"
+    )
+    ref = collector.publish(
+        "alert_trace",
+        {"items": [{"id": "s-1", "appName": "demo-app", "traceId": tid, "error": "private-db-err"}]},
+        query_context={"trusted_trace_source": "apm_trace_detail", "app_name": "demo-app"},
+    )
+    collector.bind(assistant_message_id="msg-apm-1")
+    record = {
+        "role": "assistant",
+        "content": "",
+        "property": {"extra": {GENERATIVE_UI_EXTRA_KEY: [ref]}},
+    }
+    visible = hydrate_history_records([record], session_code="sess-apm-hist", username="alice", bk_biz_id=7)
+    assert "private-db-err" in visible[0]["content"]
+
+    granted["allowed"] = False
+    hidden = hydrate_history_records([record], session_code="sess-apm-hist", username="alice", bk_biz_id=7)
+    assert "private-db-err" not in hidden[0]["content"]
+    assert hidden[0]["content"] == UNAUTHORIZED_PLACEHOLDER
+    assert "extra" not in hidden[0]["property"]
+
+
+def test_review_fixes_trace_log_exclusion_cross_alert_and_multi_trace_ids(monkeypatch):
+    _mock_user_scope(monkeypatch)
+    # 1. Exclude trace_log_alert_id full & short templates from trace drilldown
+    assert is_trace_drilldown_question("告警 42 的错误日志能和 Trace 对上吗？") is False
+    assert is_trace_drilldown_question("错误日志能和 Trace 对上吗？") is False
+
+    # 2. Extract all unique explicit trace IDs in order
+    tid1, tid2 = "a" * 32, "b" * 32
+    assert extract_explicit_trace_ids(f"对比 trace {tid1} 和 {tid2} 以及 {tid1.upper()}") == [tid1, tid2]
+
+    # 3. Cross-alert isolation: Alert A's trace card is not reused when asking about Alert B or switching alert context
+    c_a = TurnPublicationCollector(
+        session_code="sess-xa", username="alice", bk_biz_id=7, turn_id="t-a", tenant_id="default"
+    )
+    ref_a = c_a.publish(
+        "alert_trace",
+        {"items": [{"id": "t-1", "appName": "app-a", "traceId": tid1}]},
+        source_alert_id="10001",
+        query_context={"trusted_trace_source": "alert_diagnosis"},
+    )
+    c_a.bind(assistant_message_id="msg-a")
+    msg_a = {
+        "id": "msg-a",
+        "role": "assistant",
+        "status": "complete",
+        "property": {"turn_id": "t-a", "extra": {GENERATIVE_UI_EXTRA_KEY: [ref_a]}},
+    }
+    iface_b_text = SimpleNamespace(
+        retrieve_owned_chat_session=Mock(),
+        iter_chat_session_contents=lambda *a, **kw: [
+            {"role": "user", "content": "分析告警 10001"},
+            msg_a,
+            {"role": "user", "content": "告警 20002 的错误 Span 有哪些共同点？", "property": {"turn_id": "t-b"}},
+        ],
+        api_client=SimpleNamespace(api=object()),
+    )
+    h_b, r_b = prepare_history(iface_b_text, session_code="sess-xa", username="alice", bk_biz_id=7)
+    r_b.close()
+    assert h_b.trace_drilldown is True
+    assert h_b.trace_drilldown_context == {"mode": "missing"}
+
+    iface_b_ctx = SimpleNamespace(
+        retrieve_owned_chat_session=Mock(),
+        iter_chat_session_contents=lambda *a, **kw: [
+            {"role": "user", "content": "分析告警 10001"},
+            msg_a,
+            {
+                "role": "user",
+                "content": "这些错误 Span 有哪些共同点？",
+                "property": {"turn_id": "t-c", "extra": {"context": [{"__key": "alert_id", "__value": "20002"}]}},
+            },
+        ],
+        api_client=SimpleNamespace(api=object()),
+    )
+    h_ctx, r_ctx = prepare_history(iface_b_ctx, session_code="sess-xa", username="alice", bk_biz_id=7)
+    r_ctx.close()
+    assert h_ctx.trace_drilldown_context == {"mode": "missing"}
+
+    # 4. Multi-trace runtime keeps trace_ids (never pins only the first trace_id)
+    mounted, eff_multi, multi_suffix = _prepare_trace_drilldown_runtime(
+        [],
+        None,
+        trace_drilldown=True,
+        trace_ctx={
+            "mode": "multiple",
+            "targets": [{"app_name": "app-a", "trace_id": tid1}],
+            "total_targets": 12,
+            "truncated": True,
+        },
+        user_input=f"对比 trace {tid1} 和 {tid2}",
+    )
+    assert "trace_id" not in eff_multi
+    assert eff_multi["trace_ids"] == [tid1, tid2]
+    assert "共含 12 条去重样本" in multi_suffix
+
+    # 5. End-to-end dynamic suggested alert + unique Trace card keeps plain_turn=True and preserves alert binding
+    from ai_agent.services import alert_followup
+
+    monkeypatch.setattr(
+        observability_tools,
+        "capture_user_context",
+        lambda: SimpleNamespace(username="alice", tenant_id="default", session_code="sess-xa", bk_biz_id=7),
+    )
+    remember_hist = SimpleNamespace(
+        session_code="sess-xa",
+        username="alice",
+        turn_id="t-a",
+        last_assistant_message_id="msg-a",
+        direct_alert_id="10001",
+        suggested_alert_id=None,
+        alert_context=None,
+        alert_queries=["trace_samples"],
+        user_input="分析告警 10001",
+        pending_publications=[ref_a],
+    )
+    remember_scope = SimpleNamespace(tenant_id="default", username="alice", session_code="sess-xa", bk_biz_id=7)
+    alert_followup.remember_alert(remember_hist, remember_scope, "以下是分析结果")
+    dyn_question = "错误 Span 有哪些共同点？"
+    prev_user_row = {"role": "user", "content": "分析告警 10001", "status": "complete", "property": {"turn_id": "t-a"}}
+    prev_assistant_row = {
+        "id": "msg-a",
+        "role": "assistant",
+        "status": "complete",
+        "content": "以下是分析结果",
+        "property": {
+            "turn_id": "t-a",
+            "builtin_property": {"message_id": "msg-a"},
+            "extra": {GENERATIVE_UI_EXTRA_KEY: [ref_a]},
+        },
+    }
+    binding = alert_followup.confirmed_alert(prev_user_row, prev_assistant_row, remember_scope)
+    assert binding is not None and binding[1] == "10001"
+    alert_followup.remember_suggestions(binding[0], [dyn_question])
+    iface_dyn = SimpleNamespace(
+        retrieve_owned_chat_session=Mock(),
+        iter_chat_session_contents=lambda *a, **kw: [
+            prev_user_row,
+            prev_assistant_row,
+            {"role": "user", "content": dyn_question, "property": {"turn_id": "t-dyn"}},
+        ],
+        api_client=SimpleNamespace(api=object()),
+    )
+    h_dyn, r_dyn = prepare_history(iface_dyn, session_code="sess-xa", username="alice", bk_biz_id=7)
+    r_dyn.close()
+    assert h_dyn.trace_drilldown is True
+    assert h_dyn.followup_context is None  # Keeps plain_turn=True so resolve_suggested_alert runs!
+    assert h_dyn.trace_drilldown_context["mode"] == "unique"
+    assert alert_followup.resolve_suggested_alert(h_dyn, remember_scope) == "10001"
+
+    _, eff_dyn, _ = _prepare_trace_drilldown_runtime(
+        [],
+        {"dynamic_alert": True, "alert_id": "10001"},
+        trace_drilldown=True,
+        trace_ctx={
+            "mode": "unique",
+            "target": {"app_name": "app-a", "trace_id": tid1},
+            "alert_id": "10001",
+            "alert_window": {"begin_time": 100, "end_time": 200},
+        },
+        user_input=dyn_question,
+    )
+    assert eff_dyn == {
+        "dynamic_alert": True,
+        "alert_id": "10001",
+        "app_name": "app-a",
+        "trace_id": tid1,
+        "alert_window": {"begin_time": 100, "end_time": 200},
+    }
+    # Mismatched alert_id trace target is not merged into dynamic alert followup
+    _, eff_dyn_mismatch, _ = _prepare_trace_drilldown_runtime(
+        [],
+        {"dynamic_alert": True, "alert_id": "20002"},
+        trace_drilldown=True,
+        trace_ctx={"mode": "unique", "target": {"app_name": "app-a", "trace_id": tid1}, "alert_id": "10001"},
+        user_input=dyn_question,
+    )
+    assert eff_dyn_mismatch == {"dynamic_alert": True, "alert_id": "20002"}
+
+    # 6. Up to 10 targets preserved without truncation; >10 reports total_targets & truncated
+    c_many = TurnPublicationCollector(
+        session_code="sess-many", username="alice", bk_biz_id=7, turn_id="t-many", tenant_id="default"
+    )
+    items_10 = [{"id": f"i-{i}", "appName": "app-a", "traceId": f"{i + 1:032x}"} for i in range(10)]
+    items_2 = [{"id": f"j-{i}", "appName": "app-a", "traceId": f"{i + 11:032x}"} for i in range(2)]
+    r1 = c_many.publish("alert_trace", {"items": items_10}, query_context={"trusted_trace_source": "alert_diagnosis"})
+    r2 = c_many.publish("alert_trace", {"items": items_2}, query_context={"trusted_trace_source": "alert_diagnosis"})
+    c_many.bind(assistant_message_id="msg-many")
+    msg_10 = {
+        "id": "msg-many",
+        "role": "assistant",
+        "status": "complete",
+        "property": {"turn_id": "t-many", "extra": {GENERATIVE_UI_EXTRA_KEY: [r1]}},
+    }
+    res_10 = resolve_recent_trace_targets(msg_10, session_code="sess-many", username="alice", bk_biz_id=7)
+    assert res_10["mode"] == "multiple" and len(res_10["targets"]) == 10
+    assert res_10["total_targets"] == 10 and res_10["truncated"] is False
+
+    msg_12 = {
+        "id": "msg-many",
+        "role": "assistant",
+        "status": "complete",
+        "property": {"turn_id": "t-many", "extra": {GENERATIVE_UI_EXTRA_KEY: [r1, r2]}},
+    }
+    res_12 = resolve_recent_trace_targets(msg_12, session_code="sess-many", username="alice", bk_biz_id=7)
+    assert res_12["mode"] == "multiple" and len(res_12["targets"]) == 10
+    assert res_12["total_targets"] == 12 and res_12["truncated"] is True
+
+
+def test_review_fixes_large_compressed_span_detail_and_multi_trace_check(monkeypatch):
+    _mock_user_scope(monkeypatch)
+    tid1, tid2, tid3 = "a" * 32, "b" * 32, "c" * 32
+    sid = "1" * 16
+    tool_def = SimpleNamespace(
+        name="get_span_detail",
+        iam_action="view_business_v2",
+        read_only=True,
+        native_permission=False,
+        supports_time_range=False,
+        input_schema={
+            "type": "object",
+            "properties": {
+                "app_name": {"type": "string"},
+                "span_id": {"type": "string"},
+            },
+            "required": ["app_name", "span_id"],
+        },
+        limits={},
+    )
+    fake_registry = SimpleNamespace(
+        catalog_version="test", get=lambda name: tool_def if name == "get_span_detail" else None
+    )
+    monkeypatch.setattr(observability_tools, "get_tool_registry", lambda: fake_registry)
+    huge_span = {
+        "span_id": sid,
+        "trace_id": tid3,
+        "span_name": "huge_op",
+        "elapsed_time": 9000,
+        "attributes": {"big_payload": "x" * 30000},
+    }
+    monkeypatch.setattr(observability_tools, "dispatch_tool", lambda name, args: deepcopy(huge_span))
+    monkeypatch.setattr(observability_tools, "authenticated_session_user", Mock())
+    monkeypatch.setattr(
+        observability_tools,
+        "session_permission_state",
+        Mock(
+            return_value={
+                "authorized": True,
+                "state": "granted",
+                "authorization_source": "test",
+                "matched_action_id": "view_business_v2",
+            }
+        ),
+    )
+    monkeypatch.setattr(observability_tools, "log_mcp_event", Mock())
+    user_ctx = observability_tools.CapturedUserContext(
+        user=SimpleNamespace(username="alice", is_authenticated=True),
+        username="alice",
+        tenant_id="default",
+    )
+
+    # Even when _apply_row_keyword_and_cap compresses the large span into trace_summary, mismatch still fires
+    session = observability_tools.InlineObservabilitySession(
+        user_ctx=user_ctx,
+        bk_biz_id=7,
+        followup_context={"trace_id": tid1},
+    )
+    monkeypatch.setattr(session, "_get_readonly_tool", lambda name: tool_def)
+    res = session.execute_tool({"tool_name": "get_span_detail", "tool_args": {"app_name": "demo-app", "span_id": sid}})
+    assert "trace_summary" in res["data"]
+    assert res["host_evidence"]["trace_id_mismatch"] is True
+    assert res["host_evidence"]["actual_trace_id"] == tid3
+    assert res["host_evidence"]["expected_trace_id"] == tid1
+
+    # Multi-trace followup accepts spans from either tid1 or tid2 and warns only on tid3
+    session_multi = observability_tools.InlineObservabilitySession(
+        user_ctx=user_ctx,
+        bk_biz_id=7,
+        followup_context={"trace_ids": [tid1, tid2]},
+    )
+    monkeypatch.setattr(session_multi, "_get_readonly_tool", lambda name: tool_def)
+    res_mismatch = session_multi.execute_tool(
+        {"tool_name": "get_span_detail", "tool_args": {"app_name": "demo-app", "span_id": sid}}
+    )
+    assert res_mismatch["host_evidence"]["trace_id_mismatch"] is True
+    assert res_mismatch["host_evidence"]["expected_trace_ids"] == [tid1, tid2]
+
+    monkeypatch.setattr(
+        observability_tools, "dispatch_tool", lambda name, args: {**deepcopy(huge_span), "trace_id": tid2}
+    )
+    res_match = session_multi.execute_tool(
+        {"tool_name": "get_span_detail", "tool_args": {"app_name": "demo-app", "span_id": sid}}
+    )
+    assert "trace_id_mismatch" not in (res_match.get("host_evidence") or {})
+
+
+def test_review_fixes_multi_biz_trace_link_and_safe_site_url(monkeypatch):
+    tid, sid = "a" * 32, "1" * 16
+    monkeypatch.setattr(settings, "SITE_URL", "/", raising=False)
+    link = build_trace_hash_link(app_name="demo-app", trace_id=tid, span_id=sid, bk_biz_id=42)
+    assert link.startswith("/?bizId=42#/trace/home?")
+
+    monkeypatch.setattr(settings, "SITE_URL", "/o/bk_monitorv3/", raising=False)
+    sub_link = build_trace_hash_link(app_name="demo-app", trace_id=tid, bk_biz_id=42)
+    assert sub_link.startswith("/o/bk_monitorv3/?bizId=42#/trace/home?")
+
+    # Unsafe protocol-relative SITE_URL falls back to safe root "/"
+    monkeypatch.setattr(settings, "SITE_URL", "//evil.example/", raising=False)
+    safe_link = build_trace_hash_link(app_name="demo-app", trace_id=tid, bk_biz_id=42)
+    assert safe_link.startswith("/?bizId=42#/trace/home?")
 
 
 def test_conclusion_card_removes_internal_source_prepends_problem_and_keeps_legacy_compat(monkeypatch):

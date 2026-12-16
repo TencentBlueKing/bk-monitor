@@ -825,6 +825,7 @@ class TurnEvidenceStore:
         *,
         arguments: dict | None = None,
         time_window: dict | None = None,
+        resource_scope: dict | None = None,
         is_error: bool = False,
     ) -> str:
         parsed = raw_result
@@ -841,6 +842,7 @@ class TurnEvidenceStore:
                 "tool_name": str(tool_name or ""),
                 "arguments": deepcopy(arguments) if isinstance(arguments, dict) else {},
                 "time_window": deepcopy(time_window),
+                **({"resource_scope": deepcopy(resource_scope)} if resource_scope else {}),
                 "data": parsed,
                 "is_error": bool(is_error),
                 "bk_biz_id": self.bk_biz_id,
@@ -1171,6 +1173,133 @@ class GenerativeUIPublicationStore:
         return record
 
     @classmethod
+    def get_authorized_for_mcp(
+        cls,
+        publication_id: str,
+        *,
+        tenant_id: str,
+        session_code: str,
+        username: str,
+        bk_biz_id,
+        turn_id: str = "",
+        assistant_message_id: str = "",
+        include_resource_context: bool = False,
+    ) -> dict | None:
+        """Fail-closed MCP artifact lookup verifying tenant, owner, biz, turn, message, and digest."""
+        if not publication_id or not tenant_id or not session_code or not username:
+            return None
+        record = cls.get_authorized(
+            publication_id,
+            session_code=session_code,
+            username=username,
+            bk_biz_id=bk_biz_id,
+        )
+        if not isinstance(record, dict) or str(record.get("publication_id") or "") != str(publication_id):
+            return None
+        stored_tenant = str(record.get("tenant_id") or "")
+        if stored_tenant and stored_tenant != str(tenant_id):
+            return None
+        if getattr(settings, "ENABLE_MULTI_TENANT_MODE", False) and stored_tenant != str(tenant_id):
+            return None
+        if turn_id and str(record.get("turn_id") or "") != str(turn_id):
+            return None
+        if assistant_message_id:
+            stored_msg = str(record.get("assistant_message_id") or "")
+            if stored_msg != str(assistant_message_id):
+                return None
+        spec = record.get("spec")
+        if not isinstance(spec, dict):
+            return None
+        card_type = str(record.get("card_type") or "")
+        source_alert_id = str(record.get("source_alert_id") or "")
+        query_context = record.get("query_context") if isinstance(record.get("query_context"), dict) else None
+        stored_digest = str(record.get("content_digest") or "")
+        expected_digest = compute_spec_digest(
+            card_type,
+            spec,
+            source_alert_id=source_alert_id,
+            query_context=query_context,
+        )
+        if not stored_digest or expected_digest != stored_digest:
+            return None
+        try:
+            validate_ui_spec(spec)
+        except Exception:
+            return None
+        artifact = {
+            "publication_id": str(record.get("publication_id") or publication_id),
+            "turn_id": str(record.get("turn_id") or turn_id),
+            "assistant_message_id": str(record.get("assistant_message_id") or assistant_message_id),
+            "sequence": int(record.get("sequence") or 0),
+            "contract_version": str(record.get("contract_version") or CONTRACT_VERSION),
+            "card_type": card_type,
+            "component": str(record.get("component") or ""),
+            "block_id": str(record.get("block_id") or ""),
+            "title": str(record.get("title") or ""),
+            "spec": spec,
+            "fallback_text": str(record.get("fallback_text") or ""),
+            "source_alert_id": source_alert_id,
+        }
+        if include_resource_context and query_context:
+            # Only the in-process IAM check needs these identifiers. Never forward raw query text.
+            artifact["query_context"] = {
+                key: query_context[key]
+                for key in (
+                    "bk_biz_id",
+                    "index_set_id",
+                    "target_type",
+                    "index_set_ids",
+                    "app_name",
+                    "service_name",
+                    "source_tool",
+                    "alert_id",
+                    "id",
+                    "requires_incident_view",
+                )
+                if key in query_context
+            }
+        return artifact
+
+    @classmethod
+    def list_authorized_for_mcp(
+        cls,
+        publication_refs: list[dict] | list[str],
+        *,
+        tenant_id: str,
+        session_code: str,
+        username: str,
+        bk_biz_id,
+        turn_id: str = "",
+        assistant_message_id: str = "",
+        limit: int = MAX_CARDS_PER_TURN,
+        include_resource_context: bool = False,
+    ) -> list[dict]:
+        """Check binding and integrity before providing optional resource identifiers for IAM."""
+        if not publication_refs or limit <= 0:
+            return []
+        artifacts: list[dict] = []
+        seen: set[str] = set()
+        for item in publication_refs:
+            pub_id = item.get("publication_id") if isinstance(item, dict) else item
+            if not isinstance(pub_id, str) or not pub_id or pub_id in seen:
+                continue
+            seen.add(pub_id)
+            artifact = cls.get_authorized_for_mcp(
+                pub_id,
+                tenant_id=tenant_id,
+                session_code=session_code,
+                username=username,
+                bk_biz_id=bk_biz_id,
+                turn_id=turn_id,
+                assistant_message_id=assistant_message_id,
+                include_resource_context=include_resource_context,
+            )
+            if artifact is not None:
+                artifacts.append(artifact)
+        artifacts.sort(key=lambda row: (row.get("sequence", 0), row.get("publication_id", "")))
+        return artifacts[:limit]
+
+    @classmethod
     def latest_bound_alert_ids(cls, *, session_code: str, username: str, bk_biz_id) -> set[str]:
         """Return distinct source_alert_id(s) from the latest confirmed bound turn for this user/session/biz."""
         req_biz = normalize_bk_biz_id(bk_biz_id)
@@ -1261,6 +1390,55 @@ def _can_replay_incident(tenant_id: str, username: str, bk_biz_id) -> bool:
         return False
 
 
+def required_apm_trace_apps(record: dict) -> tuple[str, ...] | None:
+    """Return APM app names that must pass get_trace_detail IAM before replaying an apm_trace_detail card."""
+    context = record.get("query_context")
+    if not isinstance(context, dict) or context.get("trusted_trace_source") != "apm_trace_detail":
+        return None
+    apps: set[str] = set()
+    ctx_app = str(context.get("app_name") or "").strip()
+    if ctx_app:
+        apps.add(ctx_app)
+    try:
+        spec = record["spec"]
+        items = spec["elements"][spec["root"]]["props"]["data"].get("items") or []
+    except (KeyError, TypeError, AttributeError):
+        items = []
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict):
+                item_app = str(item.get("appName") or "").strip()
+                if item_app:
+                    apps.add(item_app)
+    return tuple(sorted(apps))
+
+
+def _can_replay_apm_trace(tenant_id: str, username: str, bk_biz_id, app_name: str) -> bool:
+    """Recheck APM get_trace_detail permission for a stored apm_trace_detail card in the current Web session."""
+    try:
+        from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
+        from kernel_api.unified_mcp.permissions import session_permission_state
+        from kernel_api.unified_mcp.registry import get_tool_registry
+
+        user = capture_user_context()
+        biz_id = normalize_bk_biz_id(bk_biz_id)
+        if user is None or user.username != username or biz_id in (None, 0, -1):
+            return False
+        user_tenant = getattr(user, "tenant_id", "") or ""
+        if getattr(settings, "ENABLE_MULTI_TENANT_MODE", False) and not tenant_id:
+            return False
+        if user_tenant != (tenant_id or ""):
+            return False
+        with inprocess_request_scope(user, biz_id) as request:
+            tool = get_tool_registry().get("get_trace_detail")
+            if tool is None:
+                return False
+            return session_permission_state(tool, request, biz_id, {"app_name": app_name})["state"] == "granted"
+    except Exception as error:
+        logger.warning("Skip apm_trace_detail history card after permission check: %s", type(error).__name__)
+        return False
+
+
 def hydrate_history_records(records: list[dict], *, session_code: str, username: str, bk_biz_id=None) -> list[dict]:
     """Always neutralize forged fences in assistant records, then re-attach authorized server-validated cards."""
     from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY, trace_footer
@@ -1271,6 +1449,7 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
 
     enabled = generative_ui_enabled()
     incident_access: dict[str, bool] = {}
+    apm_trace_access: dict[tuple[str, str], bool] = {}
     hydrated = []
     for record in records:
         if not isinstance(record, dict) or record.get("role") not in ("assistant", "ai"):
@@ -1315,6 +1494,23 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
                     if tenant_id not in incident_access:
                         incident_access[tenant_id] = _can_replay_incident(tenant_id, username, bk_biz_id)
                     if not incident_access[tenant_id]:
+                        continue
+                apm_apps = required_apm_trace_apps(stored)
+                if apm_apps is not None:
+                    tenant_id = stored.get("tenant_id") if isinstance(stored.get("tenant_id"), str) else ""
+                    if not apm_apps or (getattr(settings, "ENABLE_MULTI_TENANT_MODE", False) and not tenant_id):
+                        continue
+                    allowed = True
+                    for app_name in apm_apps:
+                        cache_key = (tenant_id, app_name)
+                        if cache_key not in apm_trace_access:
+                            apm_trace_access[cache_key] = _can_replay_apm_trace(
+                                tenant_id, username, bk_biz_id, app_name
+                            )
+                        if not apm_trace_access[cache_key]:
+                            allowed = False
+                            break
+                    if not allowed:
                         continue
                 try:
                     fences.append(format_generative_ui_fence(stored["spec"]))
@@ -1444,7 +1640,7 @@ class TurnPublicationCollector:
                     fallback_text=card.get("fallback_text") or "",
                     tenant_id=self.tenant_id,
                     require_biz_id=require_biz_id,
-                    query_context=query_context,
+                    query_context={**(query_context or {}), **(card.get("query_context") or {})},
                 )
                 digest = record["content_digest"]
                 if digest not in by_digest:

@@ -60,14 +60,14 @@ _SENSITIVE_KEYS = {"token", "credential", "credentials", "passwd", "bkticket", "
 _COOKIE_SEGMENT = r"(?:[A-Za-z0-9_.-]+=(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s\"'<>,;]*)|[^\s&\"'<>,;]+)"
 _SENSITIVE_VALUE = re.compile(
     r"(?i)((?:bearer|basic)\s+)[^\s\"'<>]+|"
-    rf"((?<![A-Za-z0-9_-])(?:set-)?cookie[\"']?\s*[=:]\s*)"
+    rf"((?<![A-Za-z0-9_-])(?:[A-Za-z0-9]+[_-])?cookie[\"']?\s*[=:]\s*)"
     rf"(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|{_COOKIE_SEGMENT}(?:\s*;\s*{_COOKIE_SEGMENT})*)|"
-    r"((?<![A-Za-z0-9_-])(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|"
-    r"bk[_-]?token|bk[_-]?ticket|app[_-]?secret|client[_-]?secret|secret[_-]?key|"
-    r"token|secret|password|passwd|pwd)[\"']?\s*[=:]\s*)"
-    r"(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s&\"'<>,;]+)|"
-    r"((?<![A-Za-z0-9_-])authorization[\"']?\s*[=:]\s*(?!bearer\b|basic\b))"
-    r"(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s&\"'<>,;]+)"
+    r"((?<![A-Za-z0-9_-])(?:(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|"
+    r"id[_-]?token|bk[_-]?token|bk[_-]?ticket|app[_-]?secret|app[_-]?token|client[_-]?secret|secret[_-]?key|"
+    r"session[_-]?token|csrf[_-]?token|private[_-]?key|password|passwd|secret)|(?:token|pwd))[\"']?\s*[=:]\s*)"
+    r"(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s&\"'<>,;{}]+)|"
+    r"((?<![A-Za-z0-9_-])(?:[A-Za-z0-9]+[_-])*authorization[\"']?\s*[=:]\s*(?!bearer\b|basic\b))"
+    r"(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|\{[^}\r\n]*\}|[^\s&\"'<>,;]+)"
 )
 
 GENERATIVE_UI_TOOL_NAMES = frozenset(
@@ -832,7 +832,10 @@ def build_generative_ui_tools(collector: TurnPublicationCollector, *, suggested_
                 [
                     {
                         "card_type": card["card_type"],
-                        "data": decorate_trusted_card_data(card["card_type"], card["data"], is_mock=is_mock),
+                        "data": decorate_trusted_card_data(
+                            card["card_type"], card["data"], is_mock=is_mock, bk_biz_id=biz_id
+                        ),
+                        "query_context": card.get("query_context") or {},
                         "title": card.get("title") or "",
                         "block_id": f"{card['card_type']}-{resolved_alert_id}-{uuid4().hex[:6]}",
                     }
@@ -1007,7 +1010,19 @@ def build_generative_ui_tools(collector: TurnPublicationCollector, *, suggested_
                     sample_count=sample_count,
                     series=series or [],
                 )
-            ref = collector.publish("log_records", data, title=title or "日志明细")
+            context = {}
+            if result_ref and entry["tool_name"] == "search_logs":
+                scope = entry.get("resource_scope") or entry["arguments"]
+                context = {
+                    "source_tool": "search_logs",
+                    "bk_biz_id": entry["bk_biz_id"],
+                    **(
+                        {"target_type": "scene", "index_set_ids": scope.get("index_set_ids", [])}
+                        if scope.get("target_type") == "scene"
+                        else {"index_set_id": scope.get("index_set_id")}
+                    ),
+                }
+            ref = collector.publish("log_records", data, title=title or "日志明细", query_context=context)
         except CardNormalizationError as error:
             return _err("validation_error", str(error), field_path=error.field_path)
         except PublicationStorageError as error:

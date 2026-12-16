@@ -6,10 +6,14 @@ import re
 from typing import Any
 from urllib.parse import urlencode
 
+from django.conf import settings
+
 from ai_agent.services.agent_trace import valid_trace_id
+from ai_agent.services.generative_ui import normalize_bk_biz_id
 
 _SPAN_ID_RE = re.compile(r"^[0-9a-f]{16}$")
 _APP_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,50}$")
+_SAFE_SITE_PATH_RE = re.compile(r"^/(?!/)[^\s?#]*$")
 _TRACE_ADD_TO_CHAT_PROMPT = {"text": "请结合这条 Trace 线索继续分析。"}
 _DIMENSION_ADD_TO_CHAT_PROMPT = {"text": "请结合这个异常维度继续分析。"}
 _METRIC_DIM_ADD_TO_CHAT_PROMPT = {"text": "请结合这个指标维度继续分析。"}
@@ -24,8 +28,15 @@ def valid_app_name(value: Any) -> bool:
     return isinstance(value, str) and bool(_APP_NAME_RE.fullmatch(value))
 
 
-def build_trace_hash_link(*, app_name: str, trace_id: str, span_id: str = "") -> str:
-    """Build an environment-independent in-app hash link for APM Trace/Span navigation."""
+def _safe_site_prefix() -> str:
+    raw = str(getattr(settings, "SITE_URL", "/") or "/").strip()
+    if not _SAFE_SITE_PATH_RE.fullmatch(raw):
+        return "/"
+    return raw if raw.endswith("/") else f"{raw}/"
+
+
+def build_trace_hash_link(*, app_name: str, trace_id: str, span_id: str = "", bk_biz_id=None) -> str:
+    """Build an environment-independent in-app link for APM Trace/Span navigation."""
     clean_app = str(app_name or "").strip()
     clean_trace = str(trace_id or "").strip().lower()
     clean_span = str(span_id or "").strip().lower()
@@ -44,7 +55,11 @@ def build_trace_hash_link(*, app_name: str, trace_id: str, span_id: str = "") ->
         "trace_id": clean_trace,
         "incident_query": json.dumps(incident_query, separators=(",", ":")),
     }
-    return f"#/trace/home?{urlencode(params)}"
+    hash_fragment = f"#/trace/home?{urlencode(params)}"
+    biz_id = normalize_bk_biz_id(bk_biz_id)
+    if biz_id not in (None, 0, -1):
+        return f"{_safe_site_prefix()}?bizId={biz_id}{hash_fragment}"
+    return hash_fragment
 
 
 def _is_safe_trace_add_to_chat(item: dict[str, Any]) -> bool:
@@ -64,7 +79,9 @@ def _is_safe_trace_add_to_chat(item: dict[str, Any]) -> bool:
     )
 
 
-def decorate_trusted_card_data(card_type: str, data: dict[str, Any], *, is_mock: bool = False) -> dict[str, Any]:
+def decorate_trusted_card_data(
+    card_type: str, data: dict[str, Any], *, is_mock: bool = False, bk_biz_id=None
+) -> dict[str, Any]:
     """Attach server-validated fieldInteractions and addToChat metadata on trusted card projections."""
     if not isinstance(data, dict):
         return data
@@ -81,10 +98,12 @@ def decorate_trusted_card_data(card_type: str, data: dict[str, Any], *, is_mock:
                     trace_id = str(item.get("traceId") or "").strip().lower()
                     span_id = str(item.get("spanId") or "").strip().lower()
                     field_interactions: dict[str, dict[str, str]] = {}
-                    if trace_target := build_trace_hash_link(app_name=app_name, trace_id=trace_id):
+                    if trace_target := build_trace_hash_link(app_name=app_name, trace_id=trace_id, bk_biz_id=bk_biz_id):
                         field_interactions["traceId"] = {"type": "link", "target": trace_target}
                     if valid_span_id(span_id) and (
-                        span_target := build_trace_hash_link(app_name=app_name, trace_id=trace_id, span_id=span_id)
+                        span_target := build_trace_hash_link(
+                            app_name=app_name, trace_id=trace_id, span_id=span_id, bk_biz_id=bk_biz_id
+                        )
                     ):
                         field_interactions["spanId"] = {"type": "link", "target": span_target}
                     if field_interactions:

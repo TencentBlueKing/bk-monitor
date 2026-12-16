@@ -45,7 +45,7 @@ pytestmark = pytest.mark.django_db(databases="__all__")
 BK_BIZ_ID = 2
 
 
-@pytest.mark.parametrize("plan,model", [(1, "strict_mode"), (1, "strict"), (5, "default")])
+@pytest.mark.parametrize("plan,model", [(1, "strict_mode"), (1, "strict"), (5, "default"), (5, "strict")])
 def test_algorithm_patch_selects_bkm_only_on_save(strict_route_strategy, settings, plan, model):
     from alarm_backends.service.preparation.aiops.processor import TsDependPreparationProcess
 
@@ -69,6 +69,11 @@ def test_algorithm_patch_selects_bkm_only_on_save(strict_route_strategy, setting
 
     old_attempt = {"id": query.id, "intelligent_detect": copy.deepcopy(query.config["intelligent_detect"])}
     route = save_algorithms(plan, model)
+    if plan == 1:
+        assert route == {"use_sdk": True, "status": SDKDetectStatus.PREPARING}
+        assert algorithm.config["service_name"] == "default"
+        assert not algorithm.config["grey_to_bkfara"]
+        return
     assert route["bkfara_resource"] == "kpi-bkm" and route["strict_mode"] and route["use_sdk"]
     assert route["status"] == SDKDetectStatus.PREPARING
     assert algorithm.config["grey_to_bkfara"] is True
@@ -90,6 +95,24 @@ def test_algorithm_patch_selects_bkm_only_on_save(strict_route_strategy, setting
     assert "bkfara_resource" not in save_algorithms(2, "default")
     assert algorithm.config.get("service_name") == "default"
     assert not algorithm.config.get("grey_to_bkfara")
+
+
+@pytest.mark.parametrize("stale_model", ["strict", "strict_mode"])
+def test_patch_default_plan_clears_stale_model_without_changing_backend(strict_route_strategy, settings, stale_model):
+    settings.IS_ACCESS_BK_DATA = True
+    fixture = strict_route_strategy
+    strategy, query, algorithm = fixture["strategy"], fixture["query_config_a"], fixture["algorithm_a"]
+    algorithm.config.update(plan_id=1, service_name=stale_model, grey_to_bkfara=True)
+    algorithm.save()
+    algorithms = Strategy.from_models([strategy])[0].items[0].to_dict()["algorithms"]
+    incoming = next(a["config"] for a in algorithms if a["id"] == algorithm.id)
+    incoming.update(service_name="default", grey_to_bkfara=False, enable_week_compare=False)
+    perform_strategy_config_patch([strategy.id], {"items": [{"algorithms": algorithms}]})
+    algorithm.refresh_from_db()
+    query.refresh_from_db()
+    assert algorithm.config["service_name"] == "default"
+    assert algorithm.config["grey_to_bkfara"] and algorithm.config["enable_week_compare"]
+    assert query.config["intelligent_detect"] == {"use_sdk": True, "status": SDKDetectStatus.PREPARING}
 
 
 @pytest.fixture
@@ -114,7 +137,9 @@ def strict_route_strategy(strategy_config_fixture):
     return fixture
 
 
-@pytest.mark.parametrize("plan,model,clone", [(1, "strict_mode", False), (1, "strict", True), (5, "default", False)])
+@pytest.mark.parametrize(
+    "plan,model,clone", [(1, "strict_mode", False), (1, "strict", True), (5, "default", False), (5, "default", True)]
+)
 def test_full_algorithm_create_clone_and_edit(strict_route_strategy, settings, mocker, plan, model, clone):
     settings.IS_ACCESS_BK_DATA = True
     settings.AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS = set()
@@ -122,6 +147,7 @@ def test_full_algorithm_create_clone_and_edit(strict_route_strategy, settings, m
     v1_flow = mocker.patch("monitor_web.tasks.access_aiops_by_strategy_id.delay")
     from monitor_web.strategies.resources.v1 import StrategyConfigResource
 
+    settings.BK_DATA_PLAN_ID_INTELLIGENT_DETECTION = 1
     original = strict_route_strategy["strategy"]
     original_id = original.id
     strategy = Strategy.from_models([original])[0]
@@ -146,6 +172,12 @@ def test_full_algorithm_create_clone_and_edit(strict_route_strategy, settings, m
     assert strategy.id != original_id
     saved = Strategy.from_models([StrategyModel.objects.get(id=strategy.id)])[0]
     route = saved.items[0].query_configs[0].intelligent_detect
+    if plan == 1:
+        assert route == {"use_sdk": True, "status": SDKDetectStatus.PREPARING}
+        config = AlgorithmModel.objects.get(strategy_id=saved.id, type="IntelligentDetect").config
+        assert config["service_name"] == "default"
+        assert not config["grey_to_bkfara"]
+        return
     assert route["status"] == SDKDetectStatus.PREPARING
     assert route["bkfara_resource"] == "kpi-bkm" and route["strict_mode"] and route["use_sdk"]
     assert KPI_STRICT_LEGACY_ROUTE_KEY not in route
@@ -164,7 +196,7 @@ def test_full_algorithm_create_clone_and_edit(strict_route_strategy, settings, m
     assert "bkfara_resource" not in original_query.config["intelligent_detect"]
 
 
-def test_full_api_switches_ordinary_plan_only_for_explicit_strict_model(strict_route_strategy, settings, mocker):
+def test_full_api_selects_strict_model_only_by_plan(strict_route_strategy, settings, mocker):
     settings.IS_ACCESS_BK_DATA = True
     mocker.patch.object(Strategy, "convert")
     dispatch_flow = mocker.patch.object(Strategy, "access_aiops")
@@ -176,7 +208,13 @@ def test_full_api_switches_ordinary_plan_only_for_explicit_strict_model(strict_r
     query.config["intelligent_detect"] = {"use_sdk": True, "status": SDKDetectStatus.READY}
     query.save()
     resource = SaveStrategyV2Resource()
-    for plan, service, expected in [(1, "default", None), (1, "strict_mode", "kpi-bkm"), (2, "default", None)]:
+    for plan, service, expected in [
+        (1, "strict_mode", None),
+        (5, "default", "kpi-bkm"),
+        (1, "strict", None),
+        (5, "default", "kpi-bkm"),
+        (2, "default", None),
+    ]:
         params = Strategy.from_models([fixture["strategy"]])[0].to_dict()
         for field in ("app", "path"):
             params[field] = params[field] or ""
@@ -189,6 +227,8 @@ def test_full_api_switches_ordinary_plan_only_for_explicit_strict_model(strict_r
         algorithm.refresh_from_db()
         assert query.config["intelligent_detect"].get("bkfara_resource") == expected
         assert algorithm.config["grey_to_bkfara"] is bool(expected)
+        assert algorithm.config["service_name"] == ("strict" if expected else "default")
+        assert algorithm.config["plan_id"] == plan
         if plan == 2:
             assert query.config["intelligent_detect"]["use_sdk"] is False
             dispatch_flow.assert_called_once_with("IntelligentDetect")
@@ -1152,17 +1192,22 @@ def test_algorithm_explicit_id_takes_precedence_over_type_and_level(
     assert (second.level, second.config[0][0]["threshold"]) == (first_level, 100)
 
 
-def test_full_item_algorithm_save_keeps_positional_id_reuse(strategy_config_fixture: dict[str, Any]) -> None:
+@pytest.mark.parametrize("with_id", [False, True])
+def test_full_item_algorithm_save_reuses_position_only_without_id(
+    strategy_config_fixture: dict[str, Any], with_id: bool
+) -> None:
     model: StrategyModel = strategy_config_fixture["strategy"]
     strategy: Strategy = Strategy.from_models([model])[0]
     item: Item = next(item for item in strategy.items if item.id == strategy_config_fixture["first_item"].id)
     first: AlgorithmModel = strategy_config_fixture["algorithm_a"]
     second: AlgorithmModel = strategy_config_fixture["algorithm_extra"]
-    item.algorithms = [Algorithm(item.strategy_id, item.id, **make_algorithm_payload(1, 100, algorithm_id=second.id))]
+    payload = make_algorithm_payload(1, 100, algorithm_id=second.id if with_id else None)
+    item.algorithms = [Algorithm(item.strategy_id, item.id, **payload)]
     item.save_algorithms()
-    first.refresh_from_db()
-    assert (first.level, first.config[0][0]["threshold"]) == (1, 100)
-    assert not AlgorithmModel.objects.filter(id=second.id).exists()
+    kept, removed = (second, first) if with_id else (first, second)
+    kept.refresh_from_db()
+    assert (kept.level, kept.config[0][0]["threshold"]) == (1, 100)
+    assert not AlgorithmModel.objects.filter(id=removed.id).exists()
 
 
 def test_algorithm_ambiguous_key_does_not_inherit_an_arbitrary_record(

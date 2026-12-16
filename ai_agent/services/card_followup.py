@@ -22,6 +22,11 @@ _TRACE_ID = re.compile(r"[0-9a-fA-F]{32}")
 _SPAN_ID = re.compile(r"[0-9a-fA-F]{16}")
 _APP_NAME = re.compile(r"[A-Za-z0-9_.-]{1,50}")
 _EXPLICIT_TRACE_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])")
+_EXPLICIT_ALERT_MENTION_RE = re.compile(
+    r"(?:告警(?:\s*(?:ID|id))?\s*(?:为|是|:|：|#)?|alert_id\s*[:=：])\s*([0-9]{1,32})(?![0-9])",
+    re.I,
+)
+_MAX_TRACE_TARGETS = 10
 _TRACE_SUBJECT_RE = re.compile(r"(?i)(?:trace|span|调用链|链路)")
 _TRACE_DRILLDOWN_INTENT_RE = re.compile(
     r"(?i)(?:取样|采样|上面|上述|刚才|这条|这个|该|线索|继续分析|进一步|展开|完整|详细|详情|具体|下探|排查|缺失|哪个|什么|为什么|失败|错误|共同点|规律|汇总|根因|分布|堆栈|属性|字段|数据源|datasource|报错|异常|原因|错误分布|耗时)"
@@ -51,24 +56,43 @@ def split_followup_input(content):
     return content[: match.start()].rstrip(), match["ref"]
 
 
-def extract_explicit_trace_id(content) -> str:
+def extract_explicit_trace_ids(content) -> list[str]:
     if not isinstance(content, str) or not content.strip():
-        return ""
+        return []
+    found: list[str] = []
     for match in _EXPLICIT_TRACE_RE.finditer(content):
         candidate = match.group(0).lower()
-        if valid_trace_id(candidate):
-            return candidate
-    return ""
+        if valid_trace_id(candidate) and candidate not in found:
+            found.append(candidate)
+    return found
+
+
+def extract_explicit_trace_id(content) -> str:
+    ids = extract_explicit_trace_ids(content)
+    return ids[0] if ids else ""
+
+
+def extract_explicit_alert_ids(content) -> set[str]:
+    if not isinstance(content, str) or not content.strip():
+        return set()
+    return {match.group(1).strip() for match in _EXPLICIT_ALERT_MENTION_RE.finditer(content) if match.group(1)}
 
 
 def is_trace_drilldown_question(content) -> bool:
-    """识别对具体 Trace/Span 明细的下探追问，排除常规告警分析与报告面板查看。"""
+    """识别对具体 Trace/Span 明细的下探追问，排除常规告警分析、日志Trace核对直查与报告面板查看。"""
+    from ai_agent.services.alert_log_query import trace_log_alert_id
+    from ai_agent.services.alert_questions import short_question_template
+
     if not isinstance(content, str):
         return False
     text = content.strip()
     if not text:
         return False
-    if extract_explicit_trace_id(text) and _TRACE_SUBJECT_RE.search(text):
+    if trace_log_alert_id(text):
+        return False
+    if (short_tmpl := short_question_template(text)) and trace_log_alert_id(short_tmpl.format("1")):
+        return False
+    if extract_explicit_trace_ids(text) and _TRACE_SUBJECT_RE.search(text):
         return True
     if _ALERT_REPORT_HINT_RE.search(text):
         return False
@@ -99,6 +123,9 @@ def resolve_recent_trace_targets(
     username: str,
     bk_biz_id,
     trace_id: str = "",
+    trace_ids=None,
+    expected_alert_ids=None,
+    explicit_alert_ids=None,
 ) -> dict | None:
     """从紧邻的已完成助手消息中安全提取已绑定 alert_trace 卡片的合法定位标识（不含错误正文）。"""
     from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
@@ -148,7 +175,11 @@ def resolve_recent_trace_targets(
     if user is None or user.username != username or biz_id in (None, 0, -1):
         return {"mode": "permission_denied"}
 
-    filter_tid = str(trace_id or "").strip().lower()
+    filter_tids = {str(tid).strip().lower() for tid in (trace_ids or ()) if str(tid or "").strip()}
+    if single_tid := str(trace_id or "").strip().lower():
+        filter_tids.add(single_tid)
+    expected_alerts = {str(aid).strip() for aid in (expected_alert_ids or ()) if str(aid or "").strip()}
+    explicit_alerts = {str(aid).strip() for aid in (explicit_alert_ids or ()) if str(aid or "").strip()}
     targets_by_key: dict[tuple[str, str], dict] = {}
     needs_alert_check = False
     needs_incident_check = False
@@ -185,6 +216,10 @@ def resolve_recent_trace_targets(
         if qctx.get("is_mock") or trusted_source not in {"alert_diagnosis", "apm_trace_detail"}:
             continue
         rec_alert_id = str(record.get("source_alert_id") or "")
+        if expected_alerts and rec_alert_id and rec_alert_id not in expected_alerts:
+            continue
+        if explicit_alerts and not rec_alert_id and not filter_tids:
+            continue
         rec_window = qctx.get("alert_window") if isinstance(qctx.get("alert_window"), dict) else None
         items = ((node.get("props") or {}).get("data") or {}).get("items") or []
         matched_in_record = False
@@ -195,7 +230,7 @@ def resolve_recent_trace_targets(
             raw_app = str(row.get("appName") or "").strip()
             if not valid_trace_id(raw_tid) or not _valid_app_name(raw_app):
                 continue
-            if filter_tid and raw_tid != filter_tid:
+            if filter_tids and raw_tid not in filter_tids:
                 continue
             matched_in_record = True
             if trusted_source == "apm_trace_detail":
@@ -252,7 +287,9 @@ def resolve_recent_trace_targets(
     except Exception:
         return {"mode": "permission_denied"}
 
-    entries = list(targets_by_key.values())[:5]
+    all_entries = list(targets_by_key.values())
+    total_targets = len(all_entries)
+    entries = all_entries[:_MAX_TRACE_TARGETS]
     if not entries:
         return {"mode": "missing"}
     targets = []
@@ -272,7 +309,12 @@ def resolve_recent_trace_targets(
         if only["alert_window"]:
             result["alert_window"] = only["alert_window"]
         return result
-    return {"mode": "multiple", "targets": targets}
+    return {
+        "mode": "multiple",
+        "targets": targets,
+        "total_targets": total_targets,
+        "truncated": total_targets > len(targets),
+    }
 
 
 def _options(spec: dict) -> list[tuple[str, dict]]:

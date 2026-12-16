@@ -1,7 +1,7 @@
 {
   "name": "@blueking/apm-vue3-for-vue2",
   "version": "0.0.1",
-  "description": "蓝鲸监控 APM 用的 Vue3→Vue2 组件库：把告警中心与 Trace 检索打成可嵌入 Vue3 子应用，供 Vue2 宿主挂载",
+  "description": "蓝鲸监控 APM 用的 Vue3→Vue2 组件库，支持告警中心、Trace 和 Profiling 检索等嵌入式应用",
   "scripts": {},
   "files": [
     "dist",
@@ -12,6 +12,7 @@
   "exports": {
     ".": "./dist/index.js",
     "./ai-whale": "./dist/ai-whale.js",
+    "./profiling": "./dist/profiling.js",
     "./index.css": "./dist/index.css"
   },
   "author": "bkfe",

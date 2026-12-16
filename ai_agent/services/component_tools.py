@@ -55,12 +55,15 @@ _CONTEXT_FIELDS = (
 
 
 def query_context_from_evidence(entry):
-    arguments = entry.get("arguments") or {}
+    arguments = {**(entry.get("arguments") or {}), **(entry.get("resource_scope") or {})}
     selected = {
         key: value
         for key in _CONTEXT_FIELDS
         if type(value := arguments.get(key)) in (str, int) and len(str(value)) <= 1000
     }
+    if arguments.get("target_type") == "scene":
+        selected.pop("index_set_id", None)
+        selected.update(target_type="scene", index_set_ids=(entry.get("resource_scope") or {}).get("index_set_ids", []))
     if entry.get("tool_name") == "get_alert_info" and str(arguments.get("id", "")).isdigit():
         selected["alert_id"] = str(arguments["id"])
     window = entry.get("time_window")
@@ -206,15 +209,20 @@ def build_component_tools(collector, *, suggested_alert_id: str | None = None):
                 props = {"data": data}
                 trusted_evidence_card = True
             if entry and canonical == "alert_trace" and entry["tool_name"] == "get_trace_detail":
-                props = _trace_card(entry["data"], app_name=str(context.get("app_name") or ""))
+                resolved_app = str(context.get("app_name") or "").strip()
+                props = _trace_card(entry["data"], app_name=resolved_app)
                 trusted_evidence_card = props is not None
                 if trusted_evidence_card:
                     context["trusted_trace_source"] = "apm_trace_detail"
+                    if resolved_app:
+                        context["app_name"] = resolved_app
             if not isinstance(props, dict):
                 return _err("component_props_required", "请查看组件参数契约并提供符合契约的数据。")
             sanitized_props = _without_actions(props)
             if trusted_evidence_card and isinstance(sanitized_props.get("data"), dict):
-                sanitized_props["data"] = decorate_trusted_card_data(canonical, sanitized_props["data"], is_mock=False)
+                sanitized_props["data"] = decorate_trusted_card_data(
+                    canonical, sanitized_props["data"], is_mock=False, bk_biz_id=collector.bk_biz_id
+                )
             ref = collector.publish(
                 component,
                 props=sanitized_props,

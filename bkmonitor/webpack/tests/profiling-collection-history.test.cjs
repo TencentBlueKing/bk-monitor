@@ -19,6 +19,10 @@ function load(entry, external = {}) {
     });
     new Function('require', 'module', 'exports', outputText)(id => {
       if (id in external) return external[id];
+      // 采集历史复用任务服务，重试和终止均不应触发开通操作。
+      if (id === 'monitor-api/modules/apm_active_profiling') {
+        return { enableActiveCollection: () => { throw new Error('采集历史不应调用 enableActiveCollection'); } };
+      }
       // These tests exercise collection behavior, not the unrelated chart unit formatter.
       if (id === '../../rum-explore/utils') return { formatUnitValue: () => { throw new Error('Unexpected formatter call'); } };
       if (id.startsWith('.')) return read(path.resolve(path.dirname(file), `${id}.ts`));
@@ -243,14 +247,8 @@ test('详情状态排序支持正反向、搜索和恢复接口顺序，不修�
   } finally { scope.stop(); }
 });
 
-test('历史接入全局时间与手动刷新，新页链接保留业务和执行定位，创建后重置现场', async () => {
+async function withProfilingQuery(initial, verify) {
   const vue = require('../src/trace/node_modules/vue');
-  const { createQueryState } = load('utils/query.ts');
-  const initial = createQueryState('Asia/Shanghai');
-  initial.view.tab = 'collection';
-  initial.collection.tab = 'history';
-  initial.collection.history.task_name = 'old';
-  initial.timeRange = [1000, 2000];
   const route = vue.reactive({ path: '/profiling-explore', query: { profiling: JSON.stringify(initial) } });
   const opened = [];
   const originalWindow = global.window;
@@ -278,13 +276,30 @@ test('历史接入全局时间与手动刷新，新页链接保留业务和执�
     '@/store/modules/app': { useAppStore: () => ({ bizId: 2 }) },
     'bkui-vue': { Message: () => { throw new Error('Unexpected notification'); } },
     'monitor-common/utils/utils': { copyText: () => { throw new Error('Unexpected clipboard write'); } },
-    'monitor-api/modules/apm_meta': {}, 'monitor-api/modules/apm_profile': {}, 'monitor-api/modules/model': {},
+    'monitor-api/modules/apm_meta': {},
+    'monitor-api/modules/apm_profile': { listApplicationServices: async () => ({ normal: [], no_data: [] }) },
+    'monitor-api/modules/model': {},
   });
   const scope = vue.effectScope();
   try {
     const query = scope.run(useProfilingQuery);
     await query.initialize();
     await vue.nextTick();
+    await verify(query, opened, vue);
+  } finally {
+    scope.stop();
+    global.window = originalWindow;
+    global.location = originalLocation;
+  }
+}
+
+test('历史接入全局时间与手动刷新，新页保留执行定位，创建后清空筛选并保留手选时间', async () => {
+  const initial = load('utils/query.ts').createQueryState('Asia/Shanghai');
+  initial.view.tab = 'collection';
+  initial.collection.tab = 'history';
+  initial.collection.history.task_name = 'old';
+  initial.timeRange = [1000, 2000];
+  await withProfilingQuery(initial, async (query, opened, vue) => {
     assert.deepEqual(query.collectionRange.value, [1000, 2000]);
     const revision = query.collectionRevision.value;
     query.executeQuery();
@@ -304,16 +319,50 @@ test('历史接入全局时间与手动刷新，新页链接保留业务和执�
     assert.equal(query.state.value.collection.tab, 'results');
     query.collectionCreated();
     await vue.nextTick();
-    assert.deepEqual(query.state.value.timeRange, ['now-15m', 'now']);
+    assert.deepEqual(query.state.value.timeRange, [4000, 5000]);
     assert.equal(query.state.value.collection.tab, 'history');
     assert.equal(query.state.value.collection.history.task_name, '');
     assert.equal(query.state.value.collection.result, null);
-    assert.deepEqual(query.collectionRange.value, [3000, 9000]);
-  } finally {
-    scope.stop();
-    global.window = originalWindow;
-    global.location = originalLocation;
-  }
+    assert.deepEqual(query.collectionRange.value, [4000, 5000]);
+    await query.changeTab('application');
+    assert.deepEqual(query.state.value.timeRange, [4000, 5000]);
+  });
+});
+
+test('采集默认近 7 天，离开时恢复进入前的应用时间或保留采集页手动选择', async () => {
+  const initial = load('utils/query.ts').createQueryState('Asia/Shanghai');
+  await withProfilingQuery(initial, async query => {
+    assert.deepEqual(query.state.value.timeRange, ['now-15m', 'now']);
+    await query.changeTab('collection');
+    assert.deepEqual(query.state.value.timeRange, ['now-7d', 'now']);
+    query.collectionCreated();
+    assert.deepEqual(query.state.value.timeRange, ['now-7d', 'now']);
+    await query.changeTab('application');
+    assert.deepEqual(query.state.value.timeRange, ['now-15m', 'now']);
+
+    query.patch({ timeRange: [1000, 2000] });
+    await query.changeTab('collection');
+    assert.deepEqual(query.state.value.timeRange, ['now-7d', 'now']);
+    await query.changeTab('application');
+    assert.deepEqual(query.state.value.timeRange, [1000, 2000]);
+
+    await query.changeTab('collection');
+    query.patch({ timeRange: [4000, 5000] });
+    await query.changeTab('application');
+    assert.deepEqual(query.state.value.timeRange, [4000, 5000]);
+    assert.equal(query.error.value, '');
+  });
+});
+
+test('直接打开默认采集链接，没有应用时间快照时回到近 15 分钟', async () => {
+  const initial = load('utils/query.ts').createQueryState('Asia/Shanghai');
+  initial.view.tab = 'collection';
+  initial.timeRange = ['now-7d', 'now'];
+  await withProfilingQuery(initial, async query => {
+    await query.changeTab('application');
+    assert.deepEqual(query.state.value.timeRange, ['now-15m', 'now']);
+    assert.equal(query.error.value, '');
+  });
 });
 
 test('终止只提交本轮定位与主机集合，未知轮次不允许终止', async () => {
