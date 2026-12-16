@@ -1425,8 +1425,13 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
 
     start = f"重新分析告警 {alert}"
     assert diagnosis_arguments(f"不要{start}") is None
+
     # MCP 授权不能替代 Web 历史回读所需的原生告警权限。
-    permit.side_effect = lambda *args, **kw: {"authorized": not kw.get("native_only")}
+    def mcp_only(tool, request, biz_id, resource_context=None, **kwargs):
+        assert biz_id == 7 and "id" not in (resource_context or {})
+        return {"authorized": not kwargs.get("native_only")}
+
+    permit.side_effect = mcp_only
     ask(start)
     assert "无权" in rows[-1]["content"]
     client.start_alert_analysis.assert_not_called()
