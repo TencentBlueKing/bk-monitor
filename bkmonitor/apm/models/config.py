@@ -13,6 +13,8 @@ import json
 import logging
 import operator
 import sys
+from collections.abc import Callable
+from dataclasses import dataclass
 
 from django.conf import settings
 from django.core.cache import caches
@@ -772,6 +774,64 @@ class CustomServiceConfig(AppConfigBase):
     match_type = models.CharField(max_length=32, verbose_name="匹配类型")
 
 
+def parse_rpc_histogram_buckets(value: str) -> list[dict]:
+    """按监控项和基础指标名精确匹配，分桶边界沿用 SDK 单位。"""
+    try:
+        rules = json.loads(value)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValidationError(_("RPC 分桶配置必须是合法的 JSON 数组")) from exc
+    if not isinstance(rules, list) or len(rules) > 50:
+        raise ValidationError(_("RPC 分桶配置必须是最多 50 条规则的数组"))
+
+    seen: set[tuple[str, str]] = set()
+    for rule in rules:
+        if not isinstance(rule, dict) or rule.keys() not in (
+            {"metric_name", "buckets"},
+            {"monitor_name", "metric_name", "buckets"},
+        ):
+            raise ValidationError(_("规则必须包含 metric_name 和 buckets，自定义指标还需 monitor_name"))
+        for key in ("monitor_name", "metric_name"):
+            if key not in rule:
+                continue
+            name = rule[key].strip() if isinstance(rule[key], str) else ""
+            if not 1 <= len(name) <= 255:
+                raise ValidationError(_("%s 必须是 1~255 个字符的字符串") % key)
+            rule[key] = name
+        if rule["metric_name"].endswith("_bucket"):
+            raise ValidationError(_("metric_name 请填写不含 _bucket 后缀的基础指标名"))
+        if "monitor_name" not in rule and rule["metric_name"] not in (
+            "rpc_client_handled_seconds",
+            "rpc_server_handled_seconds",
+        ):
+            raise ValidationError(_("自定义指标必须指定 monitor_name"))
+        pair = (rule.get("monitor_name", ""), rule["metric_name"])
+        if pair in seen:
+            raise ValidationError(_("monitor_name 和 metric_name 组合不能重复"))
+        seen.add(pair)
+
+        buckets = rule["buckets"]
+        if not isinstance(buckets, list) or not 1 <= len(buckets) <= 50:
+            raise ValidationError(_("buckets 必须是包含 1~50 个边界值的数组"))
+        previous: int | float = 0
+        for boundary in buckets:
+            if (
+                type(boundary) not in (int, float)
+                or not previous < boundary <= sys.float_info.max
+                or float(boundary) <= float(previous)
+            ):
+                raise ValidationError(_("分桶边界必须是严格递增的有限正数"))
+            previous = boundary
+    return rules
+
+
+@dataclass(frozen=True)
+class SDKConfigItem:
+    domain: str
+    key: str
+    levels: tuple[str, ...]
+    parse: Callable[[str], object]
+
+
 class NormalTypeValueConfig(AppConfigBase):
     """
     TYPE-VALUE配置
@@ -783,63 +843,45 @@ class NormalTypeValueConfig(AppConfigBase):
     type = models.CharField("配置类型", choices=ConfigTypes.choices(), max_length=32)
     value = models.TextField("配置值")
 
+    # Admin 校验和快照发布共用配置项定义，SDK 协议名由 Collector 适配。
+    SDK_CONFIG_ITEMS = {
+        ConfigTypes.RPC_HISTOGRAM_BUCKETS: SDKConfigItem(
+            domain="rpc",
+            key="histogram_buckets",
+            levels=(AppConfigBase.APP_LEVEL, AppConfigBase.SERVICE_LEVEL),
+            parse=parse_rpc_histogram_buckets,
+        ),
+    }
+
     def clean(self) -> None:
         super().clean()
-        if self.type != ConfigTypes.OTP_HISTOGRAM_BUCKETS:
+        item = self.SDK_CONFIG_ITEMS.get(self.type)
+        if item is None:
             return
 
         from apm.models.application import ApmApplication
 
-        if self.config_level != self.APP_LEVEL or self.config_key != self.app_name:
-            raise ValidationError(_("OTP 分桶的配置级别必须为 app_level，配置 key 必须为应用名称"))
+        if self.config_level not in item.levels:
+            raise ValidationError(_("该配置项不支持当前配置级别"))
+        if self.config_level == self.APP_LEVEL:
+            if self.config_key != self.app_name:
+                raise ValidationError(_("应用级配置 key 必须为应用名称"))
+        elif self.config_level == self.SERVICE_LEVEL:
+            if not self.config_key or not self.config_key.strip():
+                raise ValidationError(_("服务级配置 key 必须为服务名"))
+            self.config_key = self.config_key.strip()
         if not ApmApplication.objects.filter(bk_biz_id=self.bk_biz_id, app_name=self.app_name).exists():
             raise ValidationError(_("指定业务下的应用不存在"))
-        configs = self.application_configs(self.bk_biz_id, self.app_name).filter(
+        configs = self.configs(self.bk_biz_id, self.app_name, self.config_level).filter(
             config_key=self.config_key, type=self.type
         )
         if configs.exclude(pk=self.pk).exists():
-            raise ValidationError(_("该应用已有 OTP 分桶配置，请编辑原配置"))
+            raise ValidationError(_("该作用域已有同类型配置，请编辑原配置"))
         try:
-            rules = self.parse_otp_histogram_buckets(self.value)
+            parsed = item.parse(self.value)
         except ValidationError as exc:
             raise ValidationError({"value": exc}) from exc
-        self.value = json.dumps(rules, ensure_ascii=False)
-
-    @staticmethod
-    def parse_otp_histogram_buckets(value: str) -> list[dict]:
-        """按监控项和基础指标名精确匹配，分桶边界沿用 SDK 单位。"""
-        try:
-            rules = json.loads(value)
-        except (TypeError, ValueError, RecursionError) as exc:
-            raise ValidationError(_("OTP 分桶配置必须是合法的 JSON 数组")) from exc
-        if not isinstance(rules, list) or len(rules) > 50:
-            raise ValidationError(_("OTP 分桶配置必须是最多 50 条规则的数组"))
-
-        seen: set[tuple[str, str]] = set()
-        for rule in rules:
-            if not isinstance(rule, dict) or rule.keys() != {"monitor_name", "metric_name", "buckets"}:
-                raise ValidationError(_("每条规则必须且只能包含 monitor_name、metric_name 和 buckets"))
-            for key in ("monitor_name", "metric_name"):
-                name = rule[key].strip() if isinstance(rule[key], str) else ""
-                if not 1 <= len(name) <= 255:
-                    raise ValidationError(_("%s 必须是 1~255 个字符的字符串") % key)
-                rule[key] = name
-            if rule["metric_name"].endswith("_bucket"):
-                raise ValidationError(_("metric_name 请填写不含 _bucket 后缀的基础指标名"))
-            pair = (rule["monitor_name"], rule["metric_name"])
-            if pair in seen:
-                raise ValidationError(_("monitor_name 和 metric_name 组合不能重复"))
-            seen.add(pair)
-
-            buckets = rule["buckets"]
-            if not isinstance(buckets, list) or not 1 <= len(buckets) <= 50:
-                raise ValidationError(_("buckets 必须是包含 1~50 个边界值的数组"))
-            previous: int | float = 0
-            for boundary in buckets:
-                if type(boundary) not in (int, float) or not previous < boundary <= sys.float_info.max:
-                    raise ValidationError(_("分桶边界必须是严格递增的有限正数"))
-                previous = boundary
-        return rules
+        self.value = json.dumps(parsed, ensure_ascii=False)
 
     @classmethod
     def get_app_value(cls, bk_biz_id, app_name, config_type):

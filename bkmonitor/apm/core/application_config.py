@@ -358,7 +358,6 @@ class ApplicationConfig(BkCollectorConfig):
         profiles_drop_sampler_config = self.get_profiles_drop_sampler_config()
         traces_drop_sampler_config = self.get_traces_drop_sampler_config()
         metrics_filter_config = self.get_metrics_filter_config()
-        otp_histogram_buckets = self.get_otp_histogram_buckets()
 
         if apdex_config:
             config["apdex_config"] = apdex_config.get(self._application.app_name)
@@ -395,9 +394,6 @@ class ApplicationConfig(BkCollectorConfig):
         if metrics_filter_config:
             config["metrics_filter_config"] = metrics_filter_config
 
-        if otp_histogram_buckets:
-            config["otp_histogram_buckets"] = otp_histogram_buckets
-
         # 覆盖优先级：GLOBAL < APP，确保 all_app_config 可以做覆盖式更新。
         self.merge_config(config, self.get_global_config())
 
@@ -405,6 +401,10 @@ class ApplicationConfig(BkCollectorConfig):
         all_app_config = self.get_config(ConfigTypes.ALL_APP_CONFIG, {})
         if all_app_config:
             config.update(all_app_config)
+
+        remote = self.get_sdk_remote_configs(NormalTypeValueConfig.APP_LEVEL).get(self.app_name)
+        if remote:
+            self.merge_config(config, {"sdk_remote_config": remote})
 
         service_configs = self.get_sub_configs("service_name", ApdexConfig.SERVICE_LEVEL)
         if service_configs:
@@ -473,15 +473,27 @@ class ApplicationConfig(BkCollectorConfig):
             return self.config_cache.get_normal_type_value(self.bk_biz_id, self.app_name, config_type)
         return NormalTypeValueConfig.get_app_value(self.bk_biz_id, self.app_name, config_type)
 
-    def get_otp_histogram_buckets(self) -> list[dict]:
-        value = self.get_normal_type_value(ConfigTypes.OTP_HISTOGRAM_BUCKETS)
-        if not value:
-            return []
-        try:
-            return NormalTypeValueConfig.parse_otp_histogram_buckets(value)
-        except ValidationError:
-            logger.warning("忽略无效的 OTP 分桶配置，应用 ID: %s", self.application_id)
-            return []
+    def get_sdk_remote_configs(self, level: str) -> dict:
+        """按作用域组装配置项，显式空数组交给 Collector 处理。"""
+        items = NormalTypeValueConfig.SDK_CONFIG_ITEMS
+        if self.config_cache:
+            rows = self.config_cache.get_app_configs(NormalTypeValueConfig, self.bk_biz_id, self.app_name, level)
+        else:
+            rows = NormalTypeValueConfig.configs(self.bk_biz_id, self.app_name, level).filter(type__in=items.keys())
+
+        configs = {}
+        for row in rows:
+            item = items.get(row.type)
+            if item is None or level not in item.levels:
+                continue
+            try:
+                value = item.parse(row.value)
+            except ValidationError:
+                logger.warning("忽略无效的 SDK 配置，应用 ID %s，配置 ID %s", self.application_id, row.pk)
+                continue
+            domain = configs.setdefault(row.config_key, {}).setdefault(item.domain, {})
+            domain[item.key] = value
+        return configs
 
     def get_metrics_filter_config(self) -> dict:
         json_value = self.get_normal_type_value(ConfigTypes.CODE_RELABEL_CONFIG)
@@ -754,7 +766,8 @@ class ApplicationConfig(BkCollectorConfig):
     def get_sub_configs(self, unique_key: str, config_level):
         apdex_configs = self.get_apdex_config(config_level)
         sampler_configs = self.get_random_sampler_config(config_level)
-        keys = set(sampler_configs.keys()) | set(apdex_configs.keys())
+        remote_configs = self.get_sdk_remote_configs(config_level) if config_level == ApdexConfig.SERVICE_LEVEL else {}
+        keys = sampler_configs.keys() | apdex_configs.keys() | remote_configs.keys()
         configs = []
         for key in sorted(keys):
             config = {}
@@ -764,6 +777,8 @@ class ApplicationConfig(BkCollectorConfig):
                 config["apdex_config"] = apdex_config
             if sampler_config:
                 config["sampler_config"] = sampler_config
+            if key in remote_configs:
+                config["sdk_remote_config"] = remote_configs[key]
             config["unique_key"] = key
             configs.append(config)
         return configs
@@ -1032,6 +1047,9 @@ class ApplicationConfig(BkCollectorConfig):
         """使用all_*_configs的配置替换configs中同 key 的配置"""
         help_merge_dict = {configs[key]: configs for configs in configs}
         for all_config in all_configs:
+            previous = help_merge_dict.get(all_config[key], {})
+            if "sdk_remote_config" in previous:
+                all_config = {**all_config, "sdk_remote_config": previous["sdk_remote_config"]}
             help_merge_dict[all_config[key]] = all_config
         return list(help_merge_dict.values())
 
