@@ -975,7 +975,7 @@ PREREQUISITES.update(
         "search_rum_records": ("list_rum_applications", "get_rum_filter_fields"),
         "get_rum_record_detail": ("search_rum_records",),
         "get_rum_timeline": ("search_rum_records",),
-        "get_rum_time_series": ("list_rum_applications",),
+        "get_rum_time_series": ("list_rum_applications", "get_rum_filter_fields"),
         "get_rum_statistics": ("list_rum_applications", "get_rum_filter_fields"),
         "get_rum_fields_topk": ("list_rum_applications", "get_rum_filter_fields"),
     }
@@ -1376,6 +1376,19 @@ def _build_prerequisites(tool: ToolDefinition) -> list[dict[str, Any]]:
                 "kind": "conditional",
                 "condition": "查找带 ES 存储的 BkBase 结果表时传 scenario_id=bkdata",
             }
+        ]
+    if tool.name == "get_rum_time_series":
+        return [
+            {
+                "tool": "list_rum_applications",
+                "kind": "conditional",
+                "condition": "缺少 list_rum_applications 提供的参数时",
+            },
+            {
+                "tool": "get_rum_filter_fields",
+                "kind": "conditional",
+                "condition": "仅在需要传 filters 过滤且尚未取得对应 mode 的字段信息时",
+            },
         ]
     return [
         {"tool": tool_name, "kind": "conditional", "condition": f"缺少 {tool_name} 提供的参数时"}

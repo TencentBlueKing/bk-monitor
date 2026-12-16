@@ -66,7 +66,7 @@ paths:
   /mcp/get_rum_filter_fields/:
     get:
       operationId: get_rum_filter_fields
-      description: 'STEP 2 of the RUM observability workflow. Get queryable fields, field types, operators, and field groups for a RUM application under a specific query level (span, view, or session). PREREQUISITE: app_name comes from list_rum_applications. Use the returned field names to construct filters, sort, group_by, or fields arguments for search_rum_records, get_rum_statistics, and get_rum_fields_topk. RUM 排查工作流第 2 步：获取指定 RUM 应用在对应层级（span/view/session）下的可过滤字段、类型、操作符和分组配置。前置：app_name 来自 list_rum_applications。'
+      description: 'STEP 2 of the RUM observability workflow. Get the field catalog, field types, operators, and view configuration for a RUM application under a specific query level (span, view, or session). PREREQUISITE: app_name comes from list_rum_applications. FIELD SELECTION RULES: First fetch fields for the target mode. The catalog also includes display-only fields (such as error_count) that cannot be filtered or aggregated. For filters, only select fields with is_searchable=true and choose operators from that field''s supported_operations[].operator. For group_by dimensions or Top-K fields, check is_agg=true. When start_time and end_time are provided, the query time span must not exceed 24 hours (86400s) by default. RUM 排查工作流第 2 步：获取指定 RUM 应用在对应层级（span/view/session）下的字段目录、类型、操作符和视图配置。前置：app_name 来自 list_rum_applications。字段选择规则：先按目标 mode 获取字段；返回目录同时包含只供展示、不支持过滤或分组的字段（如 error_count）。构造过滤条件（filters）时只选 is_searchable=true 的字段，并从该字段的 supported_operations[].operator 取操作符；选择分组维度（group_by）或 Top-K 字段（fields）时须检查 is_agg=true。传入 start_time 和 end_time 时，单次查询时间跨度默认不得超过 24 小时（86400 秒）。'
       tags:
       - rum_mcp
       parameters:
@@ -99,14 +99,14 @@ paths:
           type: integer
           minimum: 1
         required: false
-        description: 'Optional start timestamp in Unix seconds; when both timestamps are omitted, use the latest MCP time window (default 24 hours). Calculate dynamically if provided, e.g. int(time.time()) - 3600. 可选开始时间（Unix 秒），同时省略起止时间时查询最近一个 MCP 时间窗口（默认 24 小时）。'
+        description: 'Optional start timestamp in Unix seconds; when both timestamps are omitted, use the latest MCP time window (default 24 hours / 86400s). Calculate dynamically if provided, e.g. int(time.time()) - 3600. 可选开始时间（Unix 秒），同时省略起止时间时查询最近一个 MCP 时间窗口（默认 24 小时 / 86400 秒）。'
       - in: query
         name: end_time
         schema:
           type: integer
           minimum: 0
         required: false
-        description: 'Optional end timestamp in Unix seconds; must be provided together with start_time. Calculate dynamically if provided, e.g. int(time.time()). 可选结束时间（Unix 秒），需与 start_time 同时提供。'
+        description: 'Optional end timestamp in Unix seconds; must be provided together with start_time, and end_time - start_time must not exceed 24 hours (86400s) by default. Calculate dynamically if provided, e.g. int(time.time()). 可选结束时间（Unix 秒），需与 start_time 同时提供，且时间跨度默认不得超过 24 小时（86400 秒）。'
       responses:
         '200':
           description: Field definitions and view configuration for the RUM application.
@@ -131,7 +131,7 @@ paths:
   /mcp/search_rum_records/:
     post:
       operationId: search_rum_records
-      description: 'STEP 3 of the RUM observability workflow. Search paginated RUM records at span (errors, resources, actions, vitals, longtasks), view (page views), or session level within a time range (Unix seconds). Exact ID searches use the application retention period. PREREQUISITES: app_name from list_rum_applications; field names from get_rum_filter_fields. Pass returned record IDs to get_rum_record_detail or session_id/view_id to get_rum_timeline to drill down. RUM 排查工作流第 3 步：按时间范围分页检索 RUM 的 span（错误、资源、交互、Web Vitals 等）、view（页面访问）或 session（用户会话）记录。精确 ID 检索按应用数据保留期查询。前置：app_name 来自 list_rum_applications，字段名来自 get_rum_filter_fields。'
+      description: 'STEP 3 of the RUM observability workflow. Search paginated RUM records at span (errors, resources, actions, vitals, longtasks), view (page views), or session level within a time range (Unix seconds). Query time span must not exceed 24 hours (86400s) by default; split longer ranges into batches. Exact ID searches use the application retention period. PREREQUISITES: app_name from list_rum_applications; filter field names (is_searchable=true) and operators (supported_operations[].operator) from get_rum_filter_fields for the same mode. Pass returned record IDs to get_rum_record_detail or session_id/view_id to get_rum_timeline to drill down. RUM 排查工作流第 3 步：按时间范围分页检索 RUM 的 span（错误、资源、交互、Web Vitals 等）、view（页面访问）或 session（用户会话）记录。单次查询时间跨度默认不得超过 24 小时（86400 秒），更长范围需分批查询；精确 ID 检索按应用数据保留期查询。前置：app_name 来自 list_rum_applications，过滤字段名（is_searchable=true）及操作符（supported_operations[].operator）来自同 mode 下的 get_rum_filter_fields。'
       tags:
       - rum_mcp
       requestBody:
@@ -168,11 +168,11 @@ paths:
                 end_time:
                   type: integer
                   minimum: 0
-                  description: 'End timestamp in Unix seconds; must be greater than start_time. Calculate dynamically! Python: int(time.time()). 查询结束时间（Unix 秒），需晚于 start_time，必须动态计算！'
+                  description: 'End timestamp in Unix seconds; must be greater than start_time, and end_time - start_time must not exceed 24 hours (86400s) by default. Calculate dynamically! Python: int(time.time()). 查询结束时间（Unix 秒），需晚于 start_time，且时间跨度默认不得超过 24 小时（86400 秒），必须动态计算！'
                 filters: &rum_filters
                   type: array
                   default: []
-                  description: Optional structured filter conditions. 可选结构化过滤条件列表。
+                  description: Optional structured filter conditions. Only use fields with is_searchable=true and operators from supported_operations[].operator returned by get_rum_filter_fields for the same mode. 可选结构化过滤条件列表，仅可使用同 mode 下 get_rum_filter_fields 返回且 is_searchable=true 的字段及其 supported_operations[].operator。
                   items:
                     type: object
                     additionalProperties: false
@@ -183,10 +183,10 @@ paths:
                     properties:
                       key:
                         type: string
-                        description: Field name from get_rum_filter_fields. 字段名，来自 get_rum_filter_fields。
+                        description: Filterable field name (is_searchable=true) from get_rum_filter_fields for the same mode. 字段名，须来自同 mode 下 get_rum_filter_fields 且 is_searchable=true 的字段。
                       operator:
                         type: string
-                        description: Filter operator such as equal, not_equal, like, not_like, gt, gte, lt, lte, exists, not exists. 过滤操作符（如 equal/not_equal/like/gt/exists 等）。
+                        description: Filter operator from the field's supported_operations[].operator in get_rum_filter_fields (e.g., equal, not_equal, like, not_like, gt, gte, lt, lte, exists, not exists). 过滤操作符，须取自该字段在 get_rum_filter_fields 中的 supported_operations[].operator（如 equal/not_equal/like/gt/exists 等）。
                       value:
                         type: array
                         description: Filter values as strings. 过滤值列表（字符串数组）。
@@ -366,7 +366,7 @@ paths:
   /mcp/get_rum_time_series/:
     post:
       operationId: get_rum_time_series
-      description: 'Query time-bucketed count trends for RUM spans (grouped by attributes.span_type), views, or sessions within a time range. Exact ID searches use the application retention period. Useful for spotting error spikes, traffic drops, or abnormal bursts before listing individual records. PREREQUISITE: app_name comes from list_rum_applications. 查询 RUM 记录数量的时间趋势（span 模式自动按 span_type 分组），用于快速识别错误突增或访问波动。精确 ID 检索按应用数据保留期查询。前置：app_name 来自 list_rum_applications。'
+      description: 'Query time-bucketed count trends for RUM spans (grouped by attributes.span_type), views, or sessions within a time range. Query time span must not exceed 24 hours (86400s) by default; split longer ranges into batches. Exact ID searches use the application retention period. Useful for spotting error spikes, traffic drops, or abnormal bursts before listing individual records. PREREQUISITES: app_name comes from list_rum_applications; call get_rum_filter_fields only when filtering with filters and you do not yet have the field catalog for the target mode (select fields with is_searchable=true and operators from supported_operations[].operator). 查询 RUM 记录数量的时间趋势（span 模式自动按 span_type 分组），用于快速识别错误突增或访问波动。单次查询时间跨度默认不得超过 24 小时（86400 秒），更长范围需分批查询；精确 ID 检索按应用数据保留期查询。前置：app_name 来自 list_rum_applications；仅在需要传 filters 过滤且尚未取得对应 mode 的字段信息时调用 get_rum_filter_fields（选择 is_searchable=true 的字段及其 supported_operations[].operator）。'
       tags:
       - rum_mcp
       requestBody:
@@ -403,7 +403,7 @@ paths:
                 end_time:
                   type: integer
                   minimum: 0
-                  description: 'End timestamp in Unix seconds; must be greater than start_time. Calculate dynamically! Python: int(time.time()). 查询结束时间（Unix 秒），需晚于 start_time，必须动态计算！'
+                  description: 'End timestamp in Unix seconds; must be greater than start_time, and end_time - start_time must not exceed 24 hours (86400s) by default. Calculate dynamically! Python: int(time.time()). 查询结束时间（Unix 秒），需晚于 start_time，且时间跨度默认不得超过 24 小时（86400 秒），必须动态计算！'
                 interval:
                   type: string
                   default: auto
@@ -437,7 +437,7 @@ paths:
   /mcp/get_rum_statistics/:
     post:
       operationId: get_rum_statistics
-      description: 'Run aggregated metric statistics on RUM fields with optional multi-time-shift baseline comparisons (e.g., 1d, 7d) and group_by dimensions (include "time" with interval for bucketed series). PREREQUISITES: app_name from list_rum_applications; field names from get_rum_filter_fields. RESPONSE INTERPRETATION: data.total is the number of grouped rows (NOT the sum of metric values). Each row in data.data has dimensions (group_by values, {} when ungrouped), one dynamic numeric/null key per time_shift ("0s" is the current/baseline window; "1d" is the same-length window shifted 1 day earlier), growth_rates[shift] = (baseline - shift) / shift * 100 in percentage points without "%" (self-comparison "0s" is 0), and proportions[shift] (only when cal_type=count) = share of that group in percentage points without "%". 执行 RUM 字段聚合统计与多时间偏移同比/环比分析（支持 avg/max/min/sum/count/distinct/cp50 及维度分组）。前置：app_name 来自 list_rum_applications，字段名来自 get_rum_filter_fields。返回解读：data.total 是分组条数而非指标总和；data.data 每条含 dimensions（分组值）、以时间偏移命名的指标值键（"0s" 表示当前基准窗口，"1d" 表示前移 1 天的等长窗口）、growth_rates（基准相对各偏移的增长率百分比数值，不含 %，公式 (基准-对比)/对比*100）以及 proportions（仅 cal_type=count 返回，占同偏移总量的百分比数值，不含 %）。'
+      description: 'Run aggregated metric statistics on RUM fields with optional multi-time-shift baseline comparisons (e.g., 1d, 7d) and group_by dimensions (include "time" with interval for bucketed series). Query time span must not exceed 24 hours (86400s) by default; split longer ranges into batches. PREREQUISITES: app_name from list_rum_applications; field metadata from get_rum_filter_fields for the same mode (filters require is_searchable=true and supported_operations[].operator; group_by dimensions require is_agg=true). RESPONSE INTERPRETATION: data.total is the number of grouped rows (NOT the sum of metric values). Each row in data.data has dimensions (group_by values, {} when ungrouped), one dynamic numeric/null key per time_shift ("0s" is the current/baseline window; "1d" is the same-length window shifted 1 day earlier), growth_rates[shift] = (baseline - shift) / shift * 100 in percentage points without "%" (self-comparison "0s" is 0), and proportions[shift] (only when cal_type=count) = share of that group in percentage points without "%". 执行 RUM 字段聚合统计与多时间偏移同比/环比分析（支持 avg/max/min/sum/count/distinct/cp50 及维度分组）。单次查询时间跨度默认不得超过 24 小时（86400 秒），更长范围需分批查询。前置：app_name 来自 list_rum_applications，字段信息来自同 mode 下的 get_rum_filter_fields（过滤需选 is_searchable=true 及 supported_operations[].operator，分组维度需检查 is_agg=true）。返回解读：data.total 是分组条数而非指标总和；data.data 每条含 dimensions（分组值）、以时间偏移命名的指标值键（"0s" 表示当前基准窗口，"1d" 表示前移 1 天的等长窗口）、growth_rates（基准相对各偏移的增长率百分比数值，不含 %，公式 (基准-对比)/对比*100）以及 proportions（仅 cal_type=count 返回，占同偏移总量的百分比数值，不含 %）。'
       tags:
       - rum_mcp
       requestBody:
@@ -490,11 +490,11 @@ paths:
                 start_time:
                   type: integer
                   minimum: 1
-                  description: 'Optional start timestamp in Unix seconds; must be paired with end_time. Omitting both uses the latest MCP time window (default 24 hours). Calculate dynamically if provided, e.g. int(time.time()) - 3600. 可选开始时间（Unix 秒），需与 end_time 同时提供，均省略时使用最近一个 MCP 时间窗口（默认 24 小时）。'
+                  description: 'Optional start timestamp in Unix seconds; must be paired with end_time. Omitting both uses the latest MCP time window (default 24 hours / 86400s). Calculate dynamically if provided, e.g. int(time.time()) - 3600. 可选开始时间（Unix 秒），需与 end_time 同时提供，均省略时使用最近一个 MCP 时间窗口（默认 24 小时 / 86400 秒）。'
                 end_time:
                   type: integer
                   minimum: 0
-                  description: 'Optional end timestamp in Unix seconds; must be greater than start_time. Calculate dynamically if provided, e.g. int(time.time()). 可选结束时间（Unix 秒），需晚于 start_time。'
+                  description: 'Optional end timestamp in Unix seconds; must be greater than start_time, and end_time - start_time must not exceed 24 hours (86400s) by default. Calculate dynamically if provided, e.g. int(time.time()). 可选结束时间（Unix 秒），需晚于 start_time，且时间跨度默认不得超过 24 小时（86400 秒）。'
                 baseline:
                   type: string
                   default: 0s
@@ -510,7 +510,7 @@ paths:
                 group_by:
                   type: array
                   default: []
-                  description: Optional grouping fields (include "time" for time-bucketed aggregation). 可选分组维度字段列表（含 "time" 时按时间分桶）。
+                  description: Optional grouping fields (select fields with is_agg=true from get_rum_filter_fields for the same mode; include "time" for time-bucketed aggregation). 可选分组维度字段列表（须从同 mode 下 get_rum_filter_fields 选择 is_agg=true 的字段；含 "time" 时按时间分桶）。
                   items:
                     type: string
                     description: Grouping field name. 分组字段名。
@@ -592,7 +592,7 @@ paths:
   /mcp/get_rum_fields_topk/:
     post:
       operationId: get_rum_fields_topk
-      description: 'Compute Top-K value distributions for one or more RUM fields (up to 10 fields) within a time range to quickly identify top failing pages, API endpoints, browsers, OS versions, or error types. PREREQUISITES: app_name from list_rum_applications; field names from get_rum_filter_fields. 批量查询 RUM 字段的 Top-K 分布（最多 10 个字段），用于快速定位高频报错页面、失败接口、受影响浏览器或系统版本。前置：app_name 来自 list_rum_applications，字段名来自 get_rum_filter_fields。'
+      description: 'Compute Top-K value distributions for one or more RUM fields (up to 10 fields) within a time range to quickly identify top failing pages, API endpoints, browsers, OS versions, or error types. Query time span must not exceed 24 hours (86400s) by default; split longer ranges into batches. PREREQUISITES: app_name from list_rum_applications; field metadata from get_rum_filter_fields for the same mode (select fields with is_agg=true for fields, and is_searchable=true with supported_operations[].operator for filters). 批量查询 RUM 字段的 Top-K 分布（最多 10 个字段），用于快速定位高频报错页面、失败接口、受影响浏览器或系统版本。单次查询时间跨度默认不得超过 24 小时（86400 秒），更长范围需分批查询。前置：app_name 来自 list_rum_applications，字段信息来自同 mode 下的 get_rum_filter_fields（Top-K 字段须检查 is_agg=true，过滤字段须选 is_searchable=true 及 supported_operations[].operator）。'
       tags:
       - rum_mcp
       requestBody:
@@ -630,12 +630,12 @@ paths:
                 end_time:
                   type: integer
                   minimum: 0
-                  description: 'End timestamp in Unix seconds; must be greater than start_time. Calculate dynamically! Python: int(time.time()). 查询结束时间（Unix 秒），需晚于 start_time，必须动态计算！'
+                  description: 'End timestamp in Unix seconds; must be greater than start_time, and end_time - start_time must not exceed 24 hours (86400s) by default. Calculate dynamically! Python: int(time.time()). 查询结束时间（Unix 秒），需晚于 start_time，且时间跨度默认不得超过 24 小时（86400 秒），必须动态计算！'
                 fields:
                   type: array
                   minItems: 1
                   maxItems: 10
-                  description: List of field names (1 to 10) from get_rum_filter_fields. 查询字段名列表（1 到 10 个），来自 get_rum_filter_fields。
+                  description: List of aggregatable field names (1 to 10; check is_agg=true in get_rum_filter_fields for the same mode). 查询字段名列表（1 到 10 个，须从同 mode 下 get_rum_filter_fields 选择 is_agg=true 的字段）。
                   items:
                     type: string
                     description: Target field name. 目标字段名。

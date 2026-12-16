@@ -243,3 +243,54 @@ def test_rum_application_resource_resolver_and_cross_biz_rejection(monkeypatch, 
     get.side_effect = rum_app_module.Application.DoesNotExist()
     with pytest.raises(PermissionDenied, match="RUM application does not belong"):
         mcp_permissions._rum_application_resource(3, {"app_name": "checkout-web"}, request)
+
+
+def test_rum_mcp_schema_limits_prerequisites_and_field_selection_docs():
+    import yaml
+
+    catalog = unified_registry.get_tool_registry()
+
+    filter_fields_tool = catalog.get("get_rum_filter_fields")
+    assert "is_searchable=true" in filter_fields_tool.description
+    assert "supported_operations[].operator" in filter_fields_tool.description
+    assert "is_agg=true" in filter_fields_tool.description
+
+    ts_tool = catalog.get("get_rum_time_series")
+    assert ts_tool.prerequisites == ("list_rum_applications", "get_rum_filter_fields")
+    assert "get_rum_filter_fields" in ts_tool.description
+    ts_payload = ts_tool.schema_payload(catalog.catalog_version)
+    assert [item["tool"] for item in ts_payload["prerequisites"]] == [
+        "list_rum_applications",
+        "get_rum_filter_fields",
+    ]
+    assert "filters" in ts_payload["prerequisites"][1]["condition"]
+
+    expected_max_results = {
+        "get_rum_filter_fields": None,
+        "search_rum_records": 100,
+        "get_rum_time_series": None,
+        "get_rum_statistics": None,
+        "get_rum_fields_topk": 50,
+    }
+    for tool_name, max_results in expected_max_results.items():
+        tool = catalog.get(tool_name)
+        assert "86400" in tool.description
+        limits = tool.schema_payload(catalog.catalog_version)["limits"]
+        assert limits.get("max_time_span_seconds") == 86400
+        if max_results is not None:
+            assert limits.get("max_results") == max_results
+
+    unified_doc = yaml.safe_load(
+        (BASE / "support-files" / "apigw" / "resources" / "internal" / "user" / "unified_mcp.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    resource_context = unified_doc["paths"]["/mcp/lookup_permissions/"]["post"]["requestBody"]["content"][
+        "application/json"
+    ]["schema"]["properties"]["resource_context"]
+    assert "native-permission" in resource_context["description"]
+    assert "原生权限" in resource_context["description"]
+    app_name_desc = resource_context["properties"]["app_name"]["description"]
+    assert "list_rum_applications" in app_name_desc
+    assert "applications[].app_name" in app_name_desc
+    assert "list_apm_applications" in app_name_desc
