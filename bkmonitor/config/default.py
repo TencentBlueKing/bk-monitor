@@ -2130,6 +2130,10 @@ ENABLED_TARGET_CACHE_BK_BIZ_IDS = []
 # k8s灰度列表，关闭灰度: [0] 或删除该配置
 K8S_V2_BIZ_LIST = []
 
+# K8s 列表/趋势 PromQL 查询优化灰度开关（False 时仅对白名单业务灰度开启，True 时全量开启）
+K8S_LIST_QUERY_OPTIMIZE_ENABLED = False
+K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST = []
+
 # RUM 灰度列表，关闭灰度: [0] 或删除该配置
 RUM_BIZ_LIST = []
 
