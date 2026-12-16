@@ -26,6 +26,7 @@ from bkm_space.api import SpaceApi
 from bkm_space.define import SpaceTypeEnum
 from bkm_space.utils import BKMS_SPACE_ID_PREFIX, is_disabled_bkms_space
 from django.conf import settings
+from redis.exceptions import WatchError
 
 from alarm_backends.constants import CONST_ONE_DAY
 from alarm_backends.core.cache.action_config import ActionConfigCacheManager
@@ -61,6 +62,10 @@ from metadata.models.space import Space
 from metadata.models.space.constants import SpaceStatus
 
 logger = logging.getLogger("cache")
+
+
+class StrategyPublicationConflict(Exception):
+    """本轮开始以后，别的刷新已经发布了策略ID列表或离场标记：本轮的结果可能基于旧状态，整轮放弃，留给下一轮重做。"""
 
 
 class StrategyCacheManager(CacheManager):
@@ -678,15 +683,19 @@ class StrategyCacheManager(CacheManager):
         return json.loads(data)
 
     @classmethod
-    def encode_departed_mark(cls, state: str, record_revision: int, departed_at: int, bk_tenant_id: str) -> str:
+    def encode_departed_mark(
+        cls, state: str, record_revision: int, departed_at: int, bk_tenant_id: str, changed_at: int
+    ) -> str:
         """
         离场标记的值：state 为 disabled 或 deleted；record_revision 是离开时那笔策略变更的修订号，
         之后再停用或删除会更大；departed_at 是整理这一轮写入时的时刻，向上取整到秒（执行端拿它和最后一次
-        在列表里读到该策略的时刻比，不能因为截断而早于那次读取）。
+        在列表里读到该策略的时刻比，不能因为截断而早于那次读取）；changed_at 是那笔停用或删除保存进数据库的时刻（秒），
+        执行端可以拿它和最后一次列出该策略那一版的 update_time 比，列出的版本不早于它时不认这条标记。
         """
         return json.dumps(
             {
                 "bk_tenant_id": bk_tenant_id,
+                "changed_at": changed_at,
                 "departed_at": departed_at,
                 "record_revision": record_revision,
                 "state": state,
@@ -695,6 +704,18 @@ class StrategyCacheManager(CacheManager):
             sort_keys=True,
             separators=(",", ":"),
         )
+
+    @classmethod
+    def watch_publication(cls):
+        """
+        盯住策略ID列表和离场标记，返回持有 WATCH 的 pipeline，交给 refresh_strategy_ids 在同一个连接上 MULTI/EXEC。
+
+        要在本轮查库确认停用、删除之前开始：本轮查库之后、写入之前若别的刷新已经发布（比如策略被重新启用后的那一轮），
+        EXEC 会失败，本轮整轮放弃，不会用旧结果把策略移出列表、再写一条看起来比那次发布还新的标记。
+        """
+        publication = cls.cache.pipeline()
+        publication.watch(cls.IDS_CACHE_KEY, cls.DEPARTED_CACHE_KEY)
+        return publication
 
     @classmethod
     def get_departed_marks(cls) -> dict[str, str]:
@@ -713,16 +734,19 @@ class StrategyCacheManager(CacheManager):
         return departed_at <= now - cls.DEPARTED_RETENTION_SECONDS
 
     @classmethod
-    def get_departures(cls, histories, strategy_ids: set[int]) -> dict[int, tuple[str, int, str]]:
+    def get_departures(
+        cls, histories, strategy_ids: set[int], biz_hints: dict[int, int] | None = None
+    ) -> dict[int, tuple[str, int, str, int]]:
         """
-        本轮因停用、删除离开策略ID列表的策略：策略号 -> (state, record_revision, bk_tenant_id)。
+        本轮因停用、删除离开策略ID列表的策略：策略号 -> (state, record_revision, bk_tenant_id, changed_at)。
 
         只看这些策略在本轮历史里的最后一笔：删除记 deleted，其余记 disabled。最后一笔是启用的
         （数据库已确认不再启用，但历史里没有对应的停用）、修订号或租户读不到的不写，执行端照旧按缺席宽限处理。
 
         record_revision 取那笔历史记录的自增 id：之后每次停用或删除都会新写一笔更大的历史，
-        不依赖保存时 update_time 是否更新，同一秒内的两次变更也不相同。
-        租户取缓存里的策略详情（与执行端读到的策略同一来源），没有再看历史内容，都没有就不猜。
+        不依赖保存时 update_time 是否更新，同一秒内的两次变更也不相同。changed_at 取那笔历史的 create_time（秒）。
+        租户先取缓存里的策略详情（与执行端读到的策略同一来源），再看历史内容；都没有时按业务换算（业务取详情、历史内容、
+        或 biz_hints 里该策略所在查询分组的业务），全量刷新先删了详情的策略也能写上标记。换算不出就不猜。
         """
         latest = {}
         for history in histories:
@@ -760,23 +784,38 @@ class StrategyCacheManager(CacheManager):
             if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
                 skipped["REVISION_UNKNOWN"] += 1
                 continue
+            create_time = getattr(history, "create_time", None)
+            changed_at = int(create_time.timestamp()) if isinstance(create_time, datetime) else 0
+            if changed_at <= 0:
+                skipped["CHANGED_AT_UNKNOWN"] += 1
+                continue
 
             detail = details.get(strategy_id) or {}
-            bk_tenant_id = detail.get("bk_tenant_id") if isinstance(detail, dict) else None
+            if not isinstance(detail, dict):
+                detail = {}
+            bk_tenant_id = detail.get("bk_tenant_id")
             if not isinstance(bk_tenant_id, str) or not bk_tenant_id:
                 bk_tenant_id = content.get("bk_tenant_id")
+            if not isinstance(bk_tenant_id, str) or not bk_tenant_id:
+                bk_biz_id = detail.get("bk_biz_id") or content.get("bk_biz_id") or (biz_hints or {}).get(strategy_id)
+                try:
+                    bk_tenant_id = bk_biz_id_to_bk_tenant_id(int(bk_biz_id)) if bk_biz_id else None
+                except (TypeError, ValueError):
+                    bk_tenant_id = None
             if not isinstance(bk_tenant_id, str) or not bk_tenant_id:
                 skipped["TENANT_UNKNOWN"] += 1
                 continue
 
-            departures[strategy_id] = (state, revision, bk_tenant_id)
+            departures[strategy_id] = (state, revision, bk_tenant_id, changed_at)
 
         for reason, affected in skipped.items():
             logger.warning("[smart_strategy_cache]: departed mark skipped, reason=%s, affected=%s", reason, affected)
         return departures
 
     @classmethod
-    def refresh_strategy_ids(cls, strategies: list[dict], to_be_deleted_strategy_ids=None, departures=None):
+    def refresh_strategy_ids(
+        cls, strategies: list[dict], to_be_deleted_strategy_ids=None, departures=None, publication=None
+    ):
         """
         刷新策略ID列表缓存
 
@@ -790,6 +829,8 @@ class StrategyCacheManager(CacheManager):
         :param strategies: 当前所有的策略信息列表，每条策略包含唯一的ID。
         :param to_be_deleted_strategy_ids: 可选参数，指定需要从缓存中删除的策略ID列表。
         :param departures: 可选参数，本轮因停用、删除离开的策略，见 get_departures。
+        :param publication: 可选参数，本轮开始时 watch_publication 返回的 pipeline；本轮开始后别的刷新已经发布时，
+            抛 StrategyPublicationConflict，列表、标记和详情都不动。
         """
         # 从传入的策略列表中提取所有策略的ID，形成一个新集合。
         updated_strategy_ids: set = {strategy["id"] for strategy in strategies}
@@ -844,20 +885,25 @@ class StrategyCacheManager(CacheManager):
                 if field not in published and cls.is_departed_mark_expired(value, now)
             ]
         new_marks = {
-            str(strategy_id): cls.encode_departed_mark(state, revision, now, bk_tenant_id)
-            for strategy_id, (state, revision, bk_tenant_id) in (departures or {}).items()
+            str(strategy_id): cls.encode_departed_mark(state, revision, now, bk_tenant_id, changed_at)
+            for strategy_id, (state, revision, bk_tenant_id, changed_at) in (departures or {}).items()
             if strategy_id not in updated_strategy_ids
         }
 
         # 更新缓存中的策略ID列表，与离场标记同一事务：先写标记再移出列表，回到列表的同时删掉标记。
-        pipeline = cls.cache.pipeline()
+        pipeline = publication if publication is not None else cls.cache.pipeline()
+        if publication is not None:
+            pipeline.multi()
         if dropped_marks:
             pipeline.hdel(cls.DEPARTED_CACHE_KEY, *dropped_marks)
         if new_marks:
             pipeline.hset(cls.DEPARTED_CACHE_KEY, mapping=new_marks)
         pipeline.expire(cls.DEPARTED_CACHE_KEY, cls.CACHE_TIMEOUT)
         pipeline.set(cls.IDS_CACHE_KEY, json.dumps(list(updated_strategy_ids)), cls.CACHE_TIMEOUT)
-        pipeline.execute()
+        try:
+            pipeline.execute()
+        except WatchError:
+            raise StrategyPublicationConflict("strategy ids or departed marks were published after this round began")
         if dropped_marks or new_marks:
             logger.info(
                 "[smart_strategy_cache]: departed marks written=%s, dropped=%s",
@@ -1272,73 +1318,91 @@ class StrategyCacheManager(CacheManager):
         start_time = time.time()
         exc = None
 
-        # 获取策略列表并缓存
+        # 在读库之前盯住策略ID列表和离场标记，覆盖整轮（watch_publication）
+        publication = cls.watch_publication()
         try:
-            strategies_map = cls.get_strategies_map()
-        except Exception as e:
-            logger.exception("refresh strategy error when get_strategies_map: %s", e)
-            duration = time.time() - start_time
-            metrics.ALARM_CACHE_TASK_TIME.labels("0", "strategy", str(e)).observe(duration)
-            metrics.report_all()
-            return
+            # 获取策略列表并缓存
+            try:
+                strategies_map = cls.get_strategies_map()
+            except Exception as e:
+                logger.exception("refresh strategy error when get_strategies_map: %s", e)
+                duration = time.time() - start_time
+                metrics.ALARM_CACHE_TASK_TIME.labels("0", "strategy", str(e)).observe(duration)
+                metrics.report_all()
+                return
 
-        # 获取策略历史数据
-        process_time = time.time()
-        histories = StrategyHistoryModel.objects.filter(create_time__gt=datetime.fromtimestamp(start_time))
-        if not histories.exists():
-            logger.info(
-                f"[refresh_strategy_cache]: no changed strategy found in the past {time.time() - start_time} seconds"
-            )
-        else:
-            target_biz_set, to_be_deleted_strategy_ids = cls.handle_history_strategies(histories, with_group_key=False)
-            # 如果有策略待删除，则记录日志
-            if to_be_deleted_strategy_ids:
-                logger.info(f"[refresh_strategy_cache]: to_be_deleted_strategy_ids: {to_be_deleted_strategy_ids}")
+            # 获取策略历史数据
+            process_time = time.time()
+            histories = StrategyHistoryModel.objects.filter(create_time__gt=datetime.fromtimestamp(start_time))
+            if not histories.exists():
+                logger.info(
+                    f"[refresh_strategy_cache]: no changed strategy found in the past {time.time() - start_time} seconds"
+                )
+            else:
+                target_biz_set, to_be_deleted_strategy_ids = cls.handle_history_strategies(
+                    histories, with_group_key=False
+                )
+                # 如果有策略待删除，则记录日志
+                if to_be_deleted_strategy_ids:
+                    logger.info(f"[refresh_strategy_cache]: to_be_deleted_strategy_ids: {to_be_deleted_strategy_ids}")
 
-                # 删除待删除的策略
+                    # 删除待删除的策略
+                    for strategy_id, _ in to_be_deleted_strategy_ids:
+                        strategies_map.pop(strategy_id, None)
+                try:
+                    changed_strategies_map = cls.get_strategies_map(target_biz_set) if target_biz_set else {}
+                    strategies_map.update(changed_strategies_map)
+                except Exception as e:
+                    logger.exception(f"[refresh_strategy_cache]: get data of changed_strategies_map failed: {e}")
+                    exc = e
+
+            def refresh_strategy_ids(_strategies):
+                return cls.refresh_strategy_ids(_strategies, publication=publication)
+
+            processors: list[Callable[[list[dict]], None]] = [
+                cls.add_target_shield_condition,
+                cls.add_enabled_cluster_condition,
+                refresh_strategy_ids,  # 刷新缓存策略ID
+                cls.refresh_bk_biz_ids,  # 刷新缓存业务ID
+                cls.refresh_strategy,  # 刷新缓存策略详细信息和策略分组信息
+                cls.refresh_real_time_strategy_ids,  # 刷新实时数据的相关策略
+                cls.refresh_gse_alarm_strategy_ids,  # 刷新gse事件策略ID列表缓存
+                cls.refresh_fta_alert_strategy_ids,  # 刷新自愈策略列表缓存
+                cls.refresh_nodata_strategy_ids,  # 刷新无数据策略ID列表缓存
+                cls.refresh_aiops_sdk_strategy_ids,  # 刷新AIOPS SDK策略ID列表缓存
+            ]
+
+            # 获取策略列表, 执行缓存策略刷新操作
+            strategies = list(strategies_map.values())
+            conflicted = False
+            for processor in processors:
+                try:
+                    start = time.time()
+                    processor(strategies)
+                    logger.info(f"refresh strategy {processor.__name__} cost: {time.time() - start}")
+                except StrategyPublicationConflict as e:
+                    # 本轮读库之后增量刷新已经发布：本轮的快照旧了，列表、标记和后面的索引都不写，留给下一轮全量
+                    logger.info("[refresh_strategy_cache]: round dropped, reason=PUBLISHED_BY_ANOTHER_REFRESH")
+                    exc, conflicted = e, True
+                    break
+                except Exception as e:
+                    logger.exception(f"refresh strategy error when {processor.__name__}")
+                    exc = e
+
+            # 策略处理期间删除的策略，直接清理
+            histories = StrategyHistoryModel.objects.filter(create_time__gt=datetime.fromtimestamp(process_time))
+            if not conflicted and histories.exists():
+                target_biz_set, to_be_deleted_strategy_ids = cls.handle_history_strategies(
+                    histories, with_group_key=False
+                )
                 for strategy_id, _ in to_be_deleted_strategy_ids:
-                    strategies_map.pop(strategy_id, None)
-            try:
-                changed_strategies_map = cls.get_strategies_map(target_biz_set) if target_biz_set else {}
-                strategies_map.update(changed_strategies_map)
-            except Exception as e:
-                logger.exception(f"[refresh_strategy_cache]: get data of changed_strategies_map failed: {e}")
-                exc = e
+                    cls.cache.delete(cls.CACHE_KEY_TEMPLATE.format(strategy_id=strategy_id))
 
-        processors: list[Callable[[list[dict]], None]] = [
-            cls.add_target_shield_condition,
-            cls.add_enabled_cluster_condition,
-            cls.refresh_strategy_ids,  # 刷新缓存策略ID
-            cls.refresh_bk_biz_ids,  # 刷新缓存业务ID
-            cls.refresh_strategy,  # 刷新缓存策略详细信息和策略分组信息
-            cls.refresh_real_time_strategy_ids,  # 刷新实时数据的相关策略
-            cls.refresh_gse_alarm_strategy_ids,  # 刷新gse事件策略ID列表缓存
-            cls.refresh_fta_alert_strategy_ids,  # 刷新自愈策略列表缓存
-            cls.refresh_nodata_strategy_ids,  # 刷新无数据策略ID列表缓存
-            cls.refresh_aiops_sdk_strategy_ids,  # 刷新AIOPS SDK策略ID列表缓存
-        ]
-
-        # 获取策略列表, 执行缓存策略刷新操作
-        strategies = list(strategies_map.values())
-        for processor in processors:
-            try:
-                start = time.time()
-                processor(strategies)
-                logger.info(f"refresh strategy {processor.__name__} cost: {time.time() - start}")
-            except Exception as e:
-                logger.exception(f"refresh strategy error when {processor.__name__}")
-                exc = e
-
-        # 策略处理期间删除的策略，直接清理
-        histories = StrategyHistoryModel.objects.filter(create_time__gt=datetime.fromtimestamp(process_time))
-        if histories.exists():
-            target_biz_set, to_be_deleted_strategy_ids = cls.handle_history_strategies(histories, with_group_key=False)
-            for strategy_id, _ in to_be_deleted_strategy_ids:
-                cls.cache.delete(cls.CACHE_KEY_TEMPLATE.format(strategy_id=strategy_id))
-
-        duration = time.time() - start_time
-        metrics.ALARM_CACHE_TASK_TIME.labels("0", "strategy", str(exc)).observe(duration)
-        metrics.report_all()
+            duration = time.time() - start_time
+            metrics.ALARM_CACHE_TASK_TIME.labels("0", "strategy", str(exc)).observe(duration)
+            metrics.report_all()
+        finally:
+            publication.reset()
 
     @classmethod
     def handle_history_strategies(cls, histories: list[StrategyHistoryModel], with_group_key=True) -> tuple[set, set]:
@@ -1432,145 +1496,164 @@ class StrategyCacheManager(CacheManager):
             return
         logger.info(f"[smart_strategy_cache]: active strategy found in the past {timeshift} seconds")
 
-        # 处理变更的策略
-        target_biz_set, to_be_deleted_strategy_ids = cls.handle_history_strategies(histories)
-
-        # 如果有策略待删除，则记录日志
-        if to_be_deleted_strategy_ids:
-            logger.info(f"[smart_strategy_cache]: to_be_deleted_strategy_ids: {to_be_deleted_strategy_ids}")
-
-        deleted_strategy_ids = {strategy_id for strategy_id, _ in to_be_deleted_strategy_ids}
-        # 从分组本身恢复旧成员，避免失败轮已覆盖详情后无法清理旧查询分组。
-        old_groups = {}
-        for query_md5, data in cls.get_all_groups().items():
-            group = json.loads(data)
-            group_strategy_ids = {int(key) for key in group if key.isdigit()}
-            old_groups[query_md5] = group_strategy_ids
-            if group_strategy_ids & deleted_strategy_ids:
-                target_biz_set.add(group["bk_biz_id"])
-
-        # 尝试获取目标业务的策略
+        # 在查库确认停用、删除之前盯住策略ID列表和离场标记，覆盖整轮（watch_publication）
+        publication = cls.watch_publication()
         try:
-            strategies = cls.get_strategies(target_biz_set) if target_biz_set else []
-        except Exception as e:
-            # 未获得完整业务配置时不能继续删除分组或推进游标。
-            logger.exception(f"[smart_strategy_cache]: get target strategies error: {e}")
-            metrics.ALARM_CACHE_TASK_TIME.labels("0", "smart_strategy", str(e)).observe(time.time() - start_time)
-            metrics.report_all()
-            return
-        # 记录待处理的策略数量
-        logger.info(f"[smart_strategy_cache]: {len(strategies)} strategy to be processed")
-        refreshed_strategy_ids = {strategy["id"] for strategy in strategies}
-        to_be_deleted_strategy_ids = {
-            record for record in to_be_deleted_strategy_ids if record[0] not in refreshed_strategy_ids
-        }
-        deleted_strategy_ids -= refreshed_strategy_ids
-        # 详情删除之前取离场信息（租户从详情里读）；只给数据库已确认停用或删除的策略。
-        # 取不到时本轮不写标记，执行端照旧按缺席宽限处理，不影响列表刷新
-        try:
-            departures = cls.get_departures(histories, {strategy_id for strategy_id, _ in to_be_deleted_strategy_ids})
-        except Exception:
-            logger.exception("[smart_strategy_cache]: departed marks skipped, reason=DEPARTURES_READ_FAILED")
-            departures = {}
-        processed_strategy_ids = refreshed_strategy_ids | deleted_strategy_ids
-        old_group_keys = [
-            query_md5
-            for query_md5, group_strategy_ids in old_groups.items()
-            if group_strategy_ids and group_strategy_ids <= processed_strategy_ids
-        ]
+            # 处理变更的策略
+            target_biz_set, to_be_deleted_strategy_ids = cls.handle_history_strategies(histories)
 
-        # 定义更新策略的函数列表
-        def refresh_strategy_ids(_strategies):
-            return cls.refresh_strategy_ids(
-                _strategies, [ids[0] for ids in to_be_deleted_strategy_ids], departures=departures
-            )
+            # 如果有策略待删除，则记录日志
+            if to_be_deleted_strategy_ids:
+                logger.info(f"[smart_strategy_cache]: to_be_deleted_strategy_ids: {to_be_deleted_strategy_ids}")
 
-        def refresh_bk_biz_ids(_strategies):
-            return cls.refresh_bk_biz_ids(_strategies, partial=target_biz_set)
+            deleted_strategy_ids = {strategy_id for strategy_id, _ in to_be_deleted_strategy_ids}
+            # 从分组本身恢复旧成员，避免失败轮已覆盖详情后无法清理旧查询分组。
+            old_groups = {}
+            # 详情被删掉以后，离场标记靠所在分组的业务换算租户
+            biz_hints = {}
+            for query_md5, data in cls.get_all_groups().items():
+                group = json.loads(data)
+                group_strategy_ids = {int(key) for key in group if key.isdigit()}
+                old_groups[query_md5] = group_strategy_ids
+                for strategy_id in group_strategy_ids:
+                    biz_hints.setdefault(strategy_id, group.get("bk_biz_id"))
+                if group_strategy_ids & deleted_strategy_ids:
+                    target_biz_set.add(group["bk_biz_id"])
 
-        def refresh_strategy(_strategies):
-            return cls.refresh_strategy(_strategies, old_groups=old_group_keys)
-
-        def refresh_aiops_sdk_strategy_ids(_strategies):
-            aiops_sdk_ids, none_aiops_sdk_ids = set(), set()
-            for strategy in strategies:
-                for item in strategy["items"]:
-                    intelligent_detect = item["query_configs"][0].get("intelligent_detect") or {}
-                    if intelligent_detect.get("use_sdk"):
-                        aiops_sdk_ids.add(strategy["id"])
-                        break
-                else:
-                    none_aiops_sdk_ids.add(strategy["id"])
-            old_aiops_sdk_ids = set(cls.get_aiops_sdk_strategy_ids())
-            old_aiops_sdk_ids.update(aiops_sdk_ids)
-            old_aiops_sdk_ids -= none_aiops_sdk_ids
-            old_aiops_sdk_ids -= {ids[0] for ids in to_be_deleted_strategy_ids}
-
-            cls.cache.set(cls.AIOPS_SDK_CACHE_KEY, json.dumps(list(old_aiops_sdk_ids)), cls.CACHE_TIMEOUT)
-
-        def refresh_nodata_strategy_ids(_strategies):
-            #
-            nodata_strategy_ids, without_nodata_strategy_ids = set(), set()
-            for s in strategies:
-                for i in s["items"]:
-                    no_data_config = i.get("no_data_config")
-                    if no_data_config and no_data_config.get("is_enabled"):
-                        nodata_strategy_ids.add(s["id"])
-                        break
-                else:
-                    without_nodata_strategy_ids.add(s["id"])
-
-            # 增量更新
-            old_nodata_strategy_ids = set(cls.get_nodata_strategy_ids())
-            old_nodata_strategy_ids.update(nodata_strategy_ids)
-            old_nodata_strategy_ids -= without_nodata_strategy_ids
-            old_nodata_strategy_ids -= {ids[0] for ids in to_be_deleted_strategy_ids}
-
-            # 更新无数据策略的缓存
-            cls.cache.set(cls.NO_DATA_CACHE_KEY, json.dumps(list(old_nodata_strategy_ids)), cls.CACHE_TIMEOUT)
-
-        # 定义处理函数列表
-        processors: list[Callable[[list[dict]], None]] = [
-            cls.add_target_shield_condition,
-            cls.add_enabled_cluster_condition,
-            refresh_strategy_ids,
-            refresh_bk_biz_ids,
-            refresh_nodata_strategy_ids,
-            refresh_aiops_sdk_strategy_ids,
-            refresh_strategy,
-        ]
-
-        for processor in processors:
+            # 尝试获取目标业务的策略
             try:
-                processor(strategies)
+                strategies = cls.get_strategies(target_biz_set) if target_biz_set else []
             except Exception as e:
-                # 若执行过程中出现异常，则记录日志
-                logger.exception(f"[smart_strategy_cache]: refresh strategy error when {processor.__name__}")
-                exc = e
-        # 记录执行时间，失败时保留游标供下一轮重试。
-        duration = time.time() - start_time
-        logger.info(f"[smart_strategy_cache]: cache strategy done, cost: {duration}")
-        # 更新监控指标
-        metrics.ALARM_CACHE_TASK_TIME.labels("0", "strategy", str(exc)).observe(duration)
-        metrics.report_all()
-        if exc is not None:
-            return
-
-        # 推送aiops策略变更至 sdk 依赖的 历史数据维护服务
-        change_records = histories.values("operate", "strategy_id", "content", "create_time")
-        for change_record in change_records:
-            changed_time = change_record["create_time"].timestamp()
-            if change_record["operate"] == "delete":
-                sync_aiops_strategy_signal("deleted", change_record["strategy_id"], changed_time)
-            else:
-                # check strategy use aiops
-                intelligent_detect = change_record["content"]["items"][0]["query_configs"][0].get(
-                    "intelligent_detect", {}
+                # 未获得完整业务配置时不能继续删除分组或推进游标。
+                logger.exception(f"[smart_strategy_cache]: get target strategies error: {e}")
+                metrics.ALARM_CACHE_TASK_TIME.labels("0", "smart_strategy", str(e)).observe(time.time() - start_time)
+                metrics.report_all()
+                return
+            # 记录待处理的策略数量
+            logger.info(f"[smart_strategy_cache]: {len(strategies)} strategy to be processed")
+            refreshed_strategy_ids = {strategy["id"] for strategy in strategies}
+            to_be_deleted_strategy_ids = {
+                record for record in to_be_deleted_strategy_ids if record[0] not in refreshed_strategy_ids
+            }
+            deleted_strategy_ids -= refreshed_strategy_ids
+            # 详情删除之前取离场信息（租户从详情里读）；只给数据库已确认停用或删除的策略。
+            # 取不到时本轮不写标记，执行端照旧按缺席宽限处理，不影响列表刷新
+            try:
+                departures = cls.get_departures(
+                    histories, {strategy_id for strategy_id, _ in to_be_deleted_strategy_ids}, biz_hints
                 )
-                if intelligent_detect and intelligent_detect.get("use_sdk", False):
-                    sync_aiops_strategy_signal("modify", change_record["strategy_id"], changed_time)
+            except Exception:
+                logger.exception("[smart_strategy_cache]: departed marks skipped, reason=DEPARTURES_READ_FAILED")
+                departures = {}
+            processed_strategy_ids = refreshed_strategy_ids | deleted_strategy_ids
+            old_group_keys = [
+                query_md5
+                for query_md5, group_strategy_ids in old_groups.items()
+                if group_strategy_ids and group_strategy_ids <= processed_strategy_ids
+            ]
 
-        cls.cache.set(cls.LAST_UPDATED_CACHE_KEY, int(start_time), cls.CACHE_TIMEOUT)
+            # 定义更新策略的函数列表
+            def refresh_strategy_ids(_strategies):
+                return cls.refresh_strategy_ids(
+                    _strategies,
+                    [ids[0] for ids in to_be_deleted_strategy_ids],
+                    departures=departures,
+                    publication=publication,
+                )
+
+            def refresh_bk_biz_ids(_strategies):
+                return cls.refresh_bk_biz_ids(_strategies, partial=target_biz_set)
+
+            def refresh_strategy(_strategies):
+                return cls.refresh_strategy(_strategies, old_groups=old_group_keys)
+
+            def refresh_aiops_sdk_strategy_ids(_strategies):
+                aiops_sdk_ids, none_aiops_sdk_ids = set(), set()
+                for strategy in strategies:
+                    for item in strategy["items"]:
+                        intelligent_detect = item["query_configs"][0].get("intelligent_detect") or {}
+                        if intelligent_detect.get("use_sdk"):
+                            aiops_sdk_ids.add(strategy["id"])
+                            break
+                    else:
+                        none_aiops_sdk_ids.add(strategy["id"])
+                old_aiops_sdk_ids = set(cls.get_aiops_sdk_strategy_ids())
+                old_aiops_sdk_ids.update(aiops_sdk_ids)
+                old_aiops_sdk_ids -= none_aiops_sdk_ids
+                old_aiops_sdk_ids -= {ids[0] for ids in to_be_deleted_strategy_ids}
+
+                cls.cache.set(cls.AIOPS_SDK_CACHE_KEY, json.dumps(list(old_aiops_sdk_ids)), cls.CACHE_TIMEOUT)
+
+            def refresh_nodata_strategy_ids(_strategies):
+                #
+                nodata_strategy_ids, without_nodata_strategy_ids = set(), set()
+                for s in strategies:
+                    for i in s["items"]:
+                        no_data_config = i.get("no_data_config")
+                        if no_data_config and no_data_config.get("is_enabled"):
+                            nodata_strategy_ids.add(s["id"])
+                            break
+                    else:
+                        without_nodata_strategy_ids.add(s["id"])
+
+                # 增量更新
+                old_nodata_strategy_ids = set(cls.get_nodata_strategy_ids())
+                old_nodata_strategy_ids.update(nodata_strategy_ids)
+                old_nodata_strategy_ids -= without_nodata_strategy_ids
+                old_nodata_strategy_ids -= {ids[0] for ids in to_be_deleted_strategy_ids}
+
+                # 更新无数据策略的缓存
+                cls.cache.set(cls.NO_DATA_CACHE_KEY, json.dumps(list(old_nodata_strategy_ids)), cls.CACHE_TIMEOUT)
+
+            # 定义处理函数列表
+            processors: list[Callable[[list[dict]], None]] = [
+                cls.add_target_shield_condition,
+                cls.add_enabled_cluster_condition,
+                refresh_strategy_ids,
+                refresh_bk_biz_ids,
+                refresh_nodata_strategy_ids,
+                refresh_aiops_sdk_strategy_ids,
+                refresh_strategy,
+            ]
+
+            for processor in processors:
+                try:
+                    processor(strategies)
+                except StrategyPublicationConflict as e:
+                    # 别的刷新已经发布了更新的列表：本轮基于旧状态，后面的分组、详情都不写，游标不动，下一轮从同一个窗口重做
+                    logger.info("[smart_strategy_cache]: round dropped, reason=PUBLISHED_BY_ANOTHER_REFRESH")
+                    exc = e
+                    break
+                except Exception as e:
+                    # 若执行过程中出现异常，则记录日志
+                    logger.exception(f"[smart_strategy_cache]: refresh strategy error when {processor.__name__}")
+                    exc = e
+            # 记录执行时间，失败时保留游标供下一轮重试。
+            duration = time.time() - start_time
+            logger.info(f"[smart_strategy_cache]: cache strategy done, cost: {duration}")
+            # 更新监控指标
+            metrics.ALARM_CACHE_TASK_TIME.labels("0", "strategy", str(exc)).observe(duration)
+            metrics.report_all()
+            if exc is not None:
+                return
+
+            # 推送aiops策略变更至 sdk 依赖的 历史数据维护服务
+            change_records = histories.values("operate", "strategy_id", "content", "create_time")
+            for change_record in change_records:
+                changed_time = change_record["create_time"].timestamp()
+                if change_record["operate"] == "delete":
+                    sync_aiops_strategy_signal("deleted", change_record["strategy_id"], changed_time)
+                else:
+                    # check strategy use aiops
+                    intelligent_detect = change_record["content"]["items"][0]["query_configs"][0].get(
+                        "intelligent_detect", {}
+                    )
+                    if intelligent_detect and intelligent_detect.get("use_sdk", False):
+                        sync_aiops_strategy_signal("modify", change_record["strategy_id"], changed_time)
+
+            cls.cache.set(cls.LAST_UPDATED_CACHE_KEY, int(start_time), cls.CACHE_TIMEOUT)
+        finally:
+            publication.reset()
 
 
 class TargetShieldProcessor:

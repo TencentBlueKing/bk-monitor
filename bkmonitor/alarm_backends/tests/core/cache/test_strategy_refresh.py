@@ -531,8 +531,8 @@ DAY = 86400
 
 def alarmd_decodes(field, raw):
     """按告警执行端的读法解一条标记：策略号是规范十进制正整数；值是 JSON 对象，version 为 1，
-    state 为 disabled 或 deleted，record_revision 为非负整数，departed_at 为正整数，bk_tenant_id 非空；
-    缺一个、类型不对（布尔、小数都不算整数）就跳过这条。"""
+    state 为 disabled 或 deleted，record_revision 为非负整数，departed_at 为正整数，bk_tenant_id 非空，
+    changed_at 有就必须是正整数（没有时执行端不认它提前移除）；缺一个、类型不对（布尔、小数都不算整数）就跳过这条。"""
     if not field.isdigit() or field != str(int(field)) or int(field) == 0:
         return None
     try:
@@ -550,6 +550,8 @@ def alarmd_decodes(field, raw):
     if revision is None or revision < 0 or departed_at is None or departed_at <= 0:
         return None
     if not isinstance(tenant, str) or not tenant:
+        return None
+    if "changed_at" in value and (integer("changed_at") is None or integer("changed_at") <= 0):
         return None
     return value
 
@@ -603,6 +605,8 @@ def test_departure_is_marked_with_the_contract_value(state, operate, expected_st
     assert set(raw) == {"1"}
     assert json.loads(raw["1"]) == {
         "bk_tenant_id": "system",
+        # 那笔停用或删除写进历史的时刻：执行端拿它和最后一次列出该策略那一版的 update_time 比
+        "changed_at": 990,
         # 不早于写入的那一刻：执行端拿它和最后一次在列表里读到该策略的时刻比
         "departed_at": 1001,
         "record_revision": 41,
@@ -692,11 +696,103 @@ def test_strategy_dropped_for_a_missing_business_gets_no_mark(state, monkeypatch
     assert marks(state) == {}
 
 
-def test_departure_without_a_tenant_is_not_marked(state):
+def test_departure_without_a_cached_tenant_takes_the_tenant_of_its_business(state, monkeypatch):
+    monkeypatch.setattr(module, "bk_biz_id_to_bk_tenant_id", lambda bk_biz_id: f"tenant-of-{bk_biz_id}")
+    departing(state, tenant=None)
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert marks(state)[1]["bk_tenant_id"] == "tenant-of-2"
+
+
+def test_a_deletion_whose_detail_a_full_refresh_removed_takes_the_business_of_its_group(state, monkeypatch):
+    # 全量刷新先删了详情，删除的历史里也没有内容：业务从它还在的查询分组里取
+    monkeypatch.setattr(module, "bk_biz_id_to_bk_tenant_id", lambda bk_biz_id: f"tenant-of-{bk_biz_id}")
+    departing(state, operate="delete")
+    state.cache.delete(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=1))
+    put_group(state, "old", [1], biz=3)
+    Manager.smart_refresh()
+    assert marks(state)[1]["bk_tenant_id"] == "tenant-of-3"
+    assert marks(state)[1]["state"] == "deleted"
+
+
+def test_departure_whose_tenant_cannot_be_told_is_not_marked(state, monkeypatch):
+    def unknown(bk_biz_id):
+        raise ValueError(f"convert bk_biz_id to bk_tenant_id failed, bk_biz_id: {bk_biz_id}")
+
+    monkeypatch.setattr(module, "bk_biz_id_to_bk_tenant_id", unknown)
     departing(state, tenant=None)
     Manager.smart_refresh()
     assert Manager.get_strategy_ids() == [2]
     assert marks(state) == {}
+
+
+def test_a_round_that_read_a_disable_does_not_undo_a_later_publication(state):
+    # 四步：A 查库确认策略 1 已停用；用户重新启用；B 读到最新状态，把 1 发布回列表并删掉标记；A 恢复执行。
+    # A 不能再把 1 移出列表、写一条比 B 的发布还新的标记，也不能推进游标或删详情
+    departing(state)
+    put_mark(state, 1, 900)
+
+    def republished_meanwhile(_bk_biz_ids):
+        Manager.refresh_strategy_ids([state.current, strategy(2)], to_be_deleted_strategy_ids=[])
+        return [strategy(2)]
+
+    state.get_strategies.side_effect = republished_meanwhile
+    Manager.smart_refresh()
+
+    assert set(Manager.get_strategy_ids()) == {1, 2}
+    assert marks(state) == {}
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+    assert state.cache.exists(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=1))
+
+    # 下一轮从同一个窗口重做：历史里停用之后还有启用，数据库确认启用，策略留在列表里
+    state.clock[0] = 1060
+    state.histories[:] = [
+        history(1, "update", 41, 990, {**state.current, "is_enabled": False}),
+        history(1, "update", 42, 1000, dict(state.current)),
+    ]
+    state.model_filter.return_value.values_list.return_value = [1]
+    state.get_strategies.side_effect = None
+    state.get_strategies.return_value = [state.current, strategy(2)]
+    Manager.smart_refresh()
+    assert set(Manager.get_strategy_ids()) == {1, 2}
+    assert marks(state) == {}
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1060
+
+
+def test_a_round_overtaken_by_a_publication_writes_no_group_or_index(state, monkeypatch):
+    departing(state)
+    put_group(state, "new", [1, 2])
+    refresh_strategy = Mock(side_effect=AssertionError("a dropped round must not write groups or details"))
+    monkeypatch.setattr(Manager, "refresh_strategy", refresh_strategy)
+
+    def republished_meanwhile(_bk_biz_ids):
+        state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2, 3]")
+        return [strategy(2)]
+
+    state.get_strategies.side_effect = republished_meanwhile
+    Manager.smart_refresh()
+    assert json.loads(state.cache.get(Manager.IDS_CACHE_KEY)) == [1, 2, 3]
+    refresh_strategy.assert_not_called()
+    module.sync_aiops_strategy_signal.assert_not_called()
+
+
+def test_a_full_refresh_overtaken_by_a_publication_writes_nothing_after_it(state, monkeypatch):
+    state.histories.clear()
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    put_mark(state, 1, 900)
+
+    def snapshot(bk_biz_ids=None):
+        # 全量读库的这段时间里，增量刷新发布了一次
+        state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2, 3]")
+        return {1: state.current}
+
+    monkeypatch.setattr(Manager, "get_strategies_map", snapshot)
+    refresh_strategy = Mock(side_effect=AssertionError("a dropped round must not write groups or details"))
+    monkeypatch.setattr(Manager, "refresh_strategy", refresh_strategy)
+    Manager.refresh()
+    assert json.loads(state.cache.get(Manager.IDS_CACHE_KEY)) == [1, 2, 3]
+    assert 1 in marks(state)
+    refresh_strategy.assert_not_called()
 
 
 def test_full_refresh_drops_old_and_unreadable_marks_with_hscan(state, monkeypatch):
@@ -733,6 +829,17 @@ def test_full_refresh_writes_no_mark(state):
         ("1", {"bk_tenant_id": "system", "departed_at": 1.0, "record_revision": 1, "state": "disabled", "version": 1}),
         ("1", {"bk_tenant_id": "system", "departed_at": 1, "record_revision": True, "state": "disabled", "version": 1}),
         ("1", {"bk_tenant_id": "system", "departed_at": 1, "record_revision": 1, "state": "paused", "version": 1}),
+        (
+            "1",
+            {
+                "bk_tenant_id": "system",
+                "changed_at": 0,
+                "departed_at": 1,
+                "record_revision": 1,
+                "state": "disabled",
+                "version": 1,
+            },
+        ),
     ],
 )
 def test_alarmd_reading_skips_marks_off_the_contract(field, value):
