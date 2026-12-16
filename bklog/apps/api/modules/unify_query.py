@@ -29,67 +29,6 @@ QUERY_FLAGS_HEADER = "X-Bk-Query-Flags"
 DORIS_DIRECT_QUERY_FLAGS = json.dumps({"doris_direct_query": True}, separators=(",", ":"))
 
 
-def _normalize_bk_biz_id(raw_bk_biz_id) -> int | None:
-    if isinstance(raw_bk_biz_id, bool) or raw_bk_biz_id is None:
-        return None
-    if isinstance(raw_bk_biz_id, int):
-        return raw_bk_biz_id or None
-    if isinstance(raw_bk_biz_id, str):
-        value = raw_bk_biz_id.strip()
-        if not value:
-            return None
-        try:
-            return int(value) or None
-        except ValueError:
-            return None
-    return None
-
-
-def _parse_biz_id_set(raw_list) -> set[int]:
-    if not isinstance(raw_list, list | tuple | set):
-        return set()
-    result = set()
-    for item in raw_list:
-        biz_id = _normalize_bk_biz_id(item)
-        if biz_id is not None:
-            result.add(biz_id)
-    return result
-
-
-def _resolve_query_bk_biz_id(params: dict) -> int | None:
-    bk_biz_id = _normalize_bk_biz_id(params.get("bk_biz_id"))
-    if bk_biz_id is not None:
-        return bk_biz_id
-    space_uid = params.get("space_uid")
-    if isinstance(space_uid, str) and space_uid:
-        try:
-            return _normalize_bk_biz_id(space_uid_to_bk_biz_id(space_uid))
-        except Exception:  # pylint: disable=broad-except
-            return None
-    return None
-
-
-def is_doris_direct_query_enabled(bk_biz_id: int | None) -> bool:
-    toggle = FeatureToggleObject.toggle(DORIS_DIRECT_QUERY)
-    if not toggle or toggle.status == "off":
-        return False
-    if toggle.status == "on":
-        return True
-    if toggle.status != "debug":
-        return False
-
-    # debug 模式仅按显式白名单/黑名单控制灰度，避免 dev/stag 下清空白名单意外全量放行。
-    white_list = _parse_biz_id_set(toggle.biz_id_white_list)
-    if white_list:
-        return bk_biz_id is not None and bk_biz_id in white_list
-
-    black_list = _parse_biz_id_set(toggle.biz_id_black_list)
-    if black_list:
-        return bk_biz_id is not None and bk_biz_id not in black_list
-
-    return False
-
-
 class _UnifyQueryDataAPI(DataAPI):
     def _send_request(self, params, timeout, request_id, request_cookies, bk_tenant_id):
         # Web 接口可直接传入请求体，只有本次按业务确定的后台身份可以作为执行账号。
@@ -125,7 +64,14 @@ def add_unify_query_header_before(params):
     else:
         params["X-Bk-Scope-Skip-Space"] = "skip"
 
-    if is_doris_direct_query_enabled(_resolve_query_bk_biz_id(params)):
+    raw_biz_id = params.get("bk_biz_id")
+    if not raw_biz_id and isinstance(params.get("space_uid"), str) and params["space_uid"]:
+        raw_biz_id = space_uid_to_bk_biz_id(params["space_uid"])
+    try:
+        biz_id = None if isinstance(raw_biz_id, bool) or raw_biz_id is None else (int(raw_biz_id) or None)
+    except (TypeError, ValueError):
+        biz_id = None
+    if FeatureToggleObject.switch(DORIS_DIRECT_QUERY, biz_id=biz_id):
         params[QUERY_FLAGS_HEADER] = DORIS_DIRECT_QUERY_FLAGS
 
     request = get_request(peaceful=True)
