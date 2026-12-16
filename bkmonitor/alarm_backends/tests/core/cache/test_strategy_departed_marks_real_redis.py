@@ -212,6 +212,7 @@ def world(isolated_redis, monkeypatch):
         monkeypatch.setattr(Manager, name, Mock(__name__=name))
     monkeypatch.setattr(Manager, "cache", client)
     monkeypatch.setattr(Manager, "_scripts_supported", None)
+    monkeypatch.setattr(Manager, "_scripts_last_known", None)
 
     def listed():
         return sorted(json.loads(client.get(Manager.IDS_CACHE_KEY) or "[]"))
@@ -270,6 +271,16 @@ def test_the_publish_script_writes_only_on_the_generation_it_was_given(world):
 
 
 def test_the_probe_finds_scripts_supported_on_a_plain_redis(world):
+    w = world
+    # 三个键都有值时，脚本里读到的和直接读到的一致
+    w.client.set(Manager.PUBLICATION_GENERATION_CACHE_KEY, 7)
+    w.client.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    w.client.hset(Manager.DEPARTED_CACHE_KEY, "3", "mark")
+    assert Manager._eval(
+        Manager.PROBE_SCRIPT,
+        [Manager.PUBLICATION_GENERATION_CACHE_KEY, Manager.IDS_CACHE_KEY, Manager.DEPARTED_CACHE_KEY],
+        [],
+    ) == ["7", "[1, 2]", "1"]
     assert Manager.scripts_supported()
     assert Manager._scripts_supported is True
 

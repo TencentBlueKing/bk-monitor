@@ -131,8 +131,11 @@ return 1
 """
     # KEYS: 发布脚本用到的三个键。只读，探测这个部署能不能对这组键跑脚本（不认 EVAL、按槽分片报 CROSSSLOT、无权限等）
     PROBE_SCRIPT = """
-return redis.call('EXISTS', KEYS[1], KEYS[2], KEYS[3])
+return {redis.call('GET', KEYS[1]) or '', redis.call('GET', KEYS[2]) or '', tostring(redis.call('HLEN', KEYS[3]))}
 """
+    # 探测时脚本里读到的三个键和脚本外直接读到的对不上，就是这几个键不在同一个节点上（按首键路由脚本的代理）；
+    # 发布期间值可能正好变了，多比几次，都对不上才判定
+    PROBE_COMPARISONS = 3
     # Redis 跑不了脚本的报错（能力问题，换一轮也一样）；超时、连接错误和 BUSY、LOADING、READONLY 之类不在此列，按本轮失败处理
     SCRIPT_UNSUPPORTED_ERRORS = (
         "unknown command",
@@ -142,8 +145,10 @@ return redis.call('EXISTS', KEYS[1], KEYS[2], KEYS[3])
         "unsupported command",
         "not supported",
     )
-    # 进程内记下探测结果：None 还没探测（或上次探测遇到瞬时错误），True 能跑，False 跑不了、走退路
+    # 进程内记下探测结果：None 还没探测（或上次探测遇到瞬时错误、或全量刷新要求重探），True 能跑，False 跑不了、走退路。
+    # 每次全量刷新开始时清掉重探，部署修好后不必重启进程；_scripts_last_known 是上一次的判定，用来记转入、恢复
     _scripts_supported = None
+    _scripts_last_known = None
     # KEYS: 增量刷新完成时刻；ARGV: 本轮开始时刻, TTL。只经 Lua 写：跑不了脚本的环境写不上，也就不会让残留的标记生效
     RECORD_REFRESHED_SCRIPT = """
 redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
@@ -784,11 +789,36 @@ return dropped
         if not isinstance(error, ResponseError):
             return False
         message = str(error).lower()
+        # 内存满（OOM command not allowed ...，脚本里写入时也会包在脚本错误里）和脚本运行期错误是这一次的问题，不是能力问题
+        if message.startswith("oom") or "oom command not allowed" in message:
+            return False
+        if "error running script" in message or "user_script" in message:
+            return False
         if not any(marker in message for marker in cls.SCRIPT_UNSUPPORTED_ERRORS):
             return False
-        cls._scripts_supported = False
-        logger.warning("[smart_strategy_cache]: strategy publication scripts unsupported: %s", error)
+        cls._set_scripts_supported(False, "SCRIPT_REFUSED", str(error))
         return True
+
+    @classmethod
+    def _set_scripts_supported(cls, supported: bool, reason: str, detail: str = ""):
+        """记下判定；从能跑到跑不了（或第一次就跑不了）、从跑不了恢复，都计数、记日志。"""
+        previous = cls._scripts_last_known
+        cls._scripts_supported = cls._scripts_last_known = supported
+        if supported is False and previous is not False:
+            metrics.ALARM_CACHE_STRATEGY_SCRIPTS_SUPPORT_CHANGE_COUNT.labels(state="unsupported", reason=reason).inc()
+            logger.warning(
+                "[smart_strategy_cache]: strategy publication scripts unsupported, reason=%s: %s", reason, detail
+            )
+        elif supported is True and previous is False:
+            metrics.ALARM_CACHE_STRATEGY_SCRIPTS_SUPPORT_CHANGE_COUNT.labels(state="supported", reason=reason).inc()
+            logger.warning("[smart_strategy_cache]: strategy publication scripts supported again, reason=%s", reason)
+
+    @classmethod
+    def _keys_as_read_outside_scripts(cls) -> list[str]:
+        """三个键在脚本外直接读到的样子，和 PROBE_SCRIPT 返回的同一形状：两个字符串（不存在为空串）和标记数。"""
+        values = [cls.cache.get(cls.PUBLICATION_GENERATION_CACHE_KEY), cls.cache.get(cls.IDS_CACHE_KEY)]
+        texts = [value.decode() if isinstance(value, bytes) else str(value or "") for value in values]
+        return texts + [str(int(cls.cache.hlen(cls.DEPARTED_CACHE_KEY) or 0))]
 
     @classmethod
     def scripts_supported(cls) -> bool:
@@ -799,12 +829,25 @@ return dropped
         if cls._scripts_supported is None:
             keys = [cls.PUBLICATION_GENERATION_CACHE_KEY, cls.IDS_CACHE_KEY, cls.DEPARTED_CACHE_KEY]
             try:
-                cls._eval(cls.PROBE_SCRIPT, keys, [])
-                cls._scripts_supported = True
+                for _ in range(cls.PROBE_COMPARISONS):
+                    inside = [
+                        value.decode() if isinstance(value, bytes) else str(value)
+                        for value in cls._eval(cls.PROBE_SCRIPT, keys, [])
+                    ]
+                    if inside == cls._keys_as_read_outside_scripts():
+                        cls._set_scripts_supported(True, "PROBE_PASSED")
+                        break
+                else:
+                    cls._set_scripts_supported(False, "KEYS_ON_DIFFERENT_NODES", "script and direct reads disagree")
             except ResponseError as error:
                 if not cls._scripts_unsupported_by(error):
                     raise
         return bool(cls._scripts_supported)
+
+    @classmethod
+    def reprobe_scripts(cls):
+        """全量刷新开始时调用：忘掉上次的判定，下一次用到时重探（部署修好后回到比较交换，部署变了也能发现）。"""
+        cls._scripts_supported = None
 
     @classmethod
     def _note_fallback(cls, step: str):
@@ -845,10 +888,19 @@ return dropped
         keys = [cls.PUBLICATION_GENERATION_CACHE_KEY, cls.IDS_CACHE_KEY, cls.DEPARTED_CACHE_KEY]
         if cls.scripts_supported():
             try:
-                return bool(cls._eval(cls.PUBLISH_SCRIPT, keys, args))
+                applied = bool(cls._eval(cls.PUBLISH_SCRIPT, keys, args))
             except ResponseError as error:
                 if not cls._scripts_unsupported_by(error):
                     raise
+            else:
+                # 写完从脚本外读回列表：三个键都还不存在时探测比不出按首键路由的代理，这里兜住；对不上不重写（可能是
+                # 并发的新发布），判为跑不了、本轮按冲突放弃，下一轮走退路
+                if applied and cls.cache.get(cls.IDS_CACHE_KEY) != args[1]:
+                    cls._set_scripts_supported(False, "PUBLISHED_LIST_NOT_READ_BACK", "list read back differs")
+                    raise StrategyPublicationConflict(
+                        "the published strategy ids were not read back outside the script"
+                    )
+                return applied
         cls._note_fallback("publish_strategy_ids")
         # 退回改动前的写法：列表照常写、在列表里的策略照常删标记，但不写新标记（没有比较交换，标记可能基于旧状态），
         # 也删掉增量刷新完成时刻，读方对缺席的策略一律走宽限
@@ -1516,6 +1568,7 @@ return dropped
         """
         start_time = time.time()
         exc = None
+        cls.reprobe_scripts()
 
         # 获取策略列表并缓存
         try:

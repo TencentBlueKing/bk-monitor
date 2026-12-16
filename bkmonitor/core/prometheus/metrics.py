@@ -784,6 +784,12 @@ ALARM_CACHE_STRATEGY_PUBLICATION_FALLBACK_COUNT = Counter(
     labelnames=("step",),
 )
 
+ALARM_CACHE_STRATEGY_SCRIPTS_SUPPORT_CHANGE_COUNT = Counter(
+    name="bkmonitor_alarm_cache_strategy_scripts_support_change_total",
+    documentation="策略缓存判定 Redis 能否跑发布脚本的结果变化次数：unsupported 转入退路，supported 从退路恢复",
+    labelnames=("state", "reason"),
+)
+
 # mail report
 MAIL_REPORT_SEND_LATENCY = Histogram(
     name="bkmonitor_mail_report_send_latency",

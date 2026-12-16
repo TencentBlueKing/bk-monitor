@@ -63,7 +63,8 @@ def run_script(cache, script, keys, args):
         cache.expire(generation_key, int(args[2]))
         return 1
     if script == Manager.PROBE_SCRIPT:
-        return sum(cache.exists(key) for key in keys)
+        generation_key, ids_key, marks_key = keys
+        return [cache.get(generation_key) or "", cache.get(ids_key) or "", str(cache.hlen(marks_key))]
     if script == Manager.RECORD_REFRESHED_SCRIPT:
         (refreshed_key,) = keys
         cache.set(refreshed_key, args[0], ex=int(args[1]))
@@ -97,6 +98,7 @@ def state(monkeypatch):
     cache.set(Manager.BK_BIZ_IDS_CACHE_KEY, "[2, 3]")
     monkeypatch.setattr(Manager, "cache", cache)
     monkeypatch.setattr(Manager, "_scripts_supported", None)
+    monkeypatch.setattr(Manager, "_scripts_last_known", None)
     monkeypatch.setattr(
         Manager, "_eval", classmethod(lambda cls, script, keys, args: run_script(cache, script, keys, args))
     )
@@ -1019,6 +1021,94 @@ def test_a_fallback_publication_drops_the_refresh_time_even_if_the_round_then_fa
     Manager.smart_refresh()
     assert Manager.get_strategy_ids() == [2]
     assert not state.cache.exists(Manager.REFRESHED_AT_CACHE_KEY)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "OOM command not allowed when used memory > 'maxmemory'.",
+        "ERR Error running script (call to f_0123): @user_script:9: @user_script: 9: "
+        "-OOM command not allowed when used memory > 'maxmemory'.",
+        "ERR Error running script (call to f_0123): @user_script:2: @user_script: 2: "
+        "This Redis command is not allowed from scripts",
+    ],
+)
+def test_a_full_memory_fails_the_round_and_is_not_taken_for_missing_scripts(state, monkeypatch, refusal):
+    # 内存满、脚本运行出错是这一次的问题：本轮失败、不推进游标，进程不记成「跑不了脚本」，下一轮照常走脚本
+    full = [True]
+
+    def out_of_memory(cls, script, keys, args):
+        if script == Manager.PUBLISH_SCRIPT and full[0]:
+            raise redis.ResponseError(refusal)
+        return run_script(state.cache, script, keys, args)
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(out_of_memory))
+    departing(state)
+    Manager.smart_refresh()
+    assert json.loads(state.cache.get(Manager.IDS_CACHE_KEY)) == [1, 2]
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+    assert Manager._scripts_supported is True
+
+    full[0] = False
+    state.clock[0] = 1060
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert 1 in marks(state)
+
+
+def test_keys_a_script_reads_on_another_node_send_publication_to_the_fallback(state, monkeypatch):
+    # 按首键路由脚本的代理：脚本里读到的三个键和直接读到的对不上（这里脚本里读不到列表），就走退路，并计一次转入
+    changes = Mock()
+    monkeypatch.setattr(module.metrics, "ALARM_CACHE_STRATEGY_SCRIPTS_SUPPORT_CHANGE_COUNT", changes)
+
+    def first_key_routed(cls, script, keys, args):
+        if script == Manager.PROBE_SCRIPT:
+            return [state.cache.get(keys[0]) or "", "", "0"]
+        return run_script(state.cache, script, keys, args)
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(first_key_routed))
+    departing(state)
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert marks(state) == {}
+    assert Manager._scripts_supported is False
+    changes.labels.assert_called_once_with(state="unsupported", reason="KEYS_ON_DIFFERENT_NODES")
+
+
+def test_a_list_not_read_back_after_the_script_drops_the_round_and_turns_to_the_fallback(state, monkeypatch):
+    # 三个键都还不存在时探测比不出来；脚本把列表写到了别的节点，脚本外读回来不对：本轮放弃，不重写，下一轮走退路
+    def misrouted(cls, script, keys, args):
+        if script == Manager.PUBLISH_SCRIPT:
+            run_script(state.cache, script, [keys[0], "elsewhere." + keys[1], keys[2]], args)
+            return 1
+        return run_script(state.cache, script, keys, args)
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(misrouted))
+    departing(state)
+    Manager.smart_refresh()
+    assert json.loads(state.cache.get(Manager.IDS_CACHE_KEY)) == [1, 2]
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+    assert Manager._scripts_supported is False
+
+    state.clock[0] = 1060
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1060
+
+
+def test_each_full_refresh_probes_again_and_recovers_the_scripts(state, monkeypatch):
+    # 跑不了脚本不是到进程重启为止：每次全量刷新重探，能跑了就回到比较交换，并计一次恢复
+    changes = Mock()
+    monkeypatch.setattr(module.metrics, "ALARM_CACHE_STRATEGY_SCRIPTS_SUPPORT_CHANGE_COUNT", changes)
+    monkeypatch.setattr(Manager, "_scripts_supported", False)
+    monkeypatch.setattr(Manager, "_scripts_last_known", False)
+    state.histories.clear()
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1]")
+    monkeypatch.setattr(Manager, "get_strategies_map", lambda bk_biz_ids=None: {1: state.current})
+    Manager.refresh()
+    assert Manager._scripts_supported is True
+    changes.labels.assert_called_once_with(state="supported", reason="PROBE_PASSED")
+    assert int(state.cache.get(Manager.PUBLICATION_GENERATION_CACHE_KEY)) == 1
 
 
 def test_a_quiet_round_notices_scripts_lost_after_the_probe(state, monkeypatch):
