@@ -61,7 +61,9 @@ export default defineComponent({
     const submitting = shallowRef(false);
     const loadError = shallowRef(false);
     let requestId = 0;
-    onScopeDispose(() => { ++requestId; });
+    onScopeDispose(() => {
+      ++requestId;
+    });
     const users = shallowRef<string[]>([]);
     const noticeWay = shallowRef([]);
     const noticeWayList = shallowRef<{ label: string; type: string }[]>([]);
@@ -159,19 +161,25 @@ export default defineComponent({
       return true;
     };
 
-    watch(() => [props.show, props.alarmBizId, props.alarmIds.join(',')], () => {
-      ++requestId;
-      submitting.value = false;
-      if (props.show) {
-        users.value = [];
-        initErrorMsg();
-        getNoticeWayList();
-      } else loading.value = false;
-    }, { immediate: true });
+    watch(
+      () => [props.show, props.alarmBizId, props.alarmIds.join(',')],
+      () => {
+        ++requestId;
+        submitting.value = false;
+        if (props.show) {
+          users.value = [];
+          initErrorMsg();
+          getNoticeWayList();
+        } else loading.value = false;
+      },
+      { immediate: true }
+    );
 
     return {
       loading,
-      submitting, loadError, retry: getNoticeWayList,
+      submitting,
+      loadError,
+      retry: getNoticeWayList,
       users,
       reason,
       noticeWay,
@@ -188,7 +196,7 @@ export default defineComponent({
   render() {
     return (
       <Dialog
-        width={480}
+        width='min(480px, 100vw)'
         class={'alarm-dispatch-component-dialog'}
         v-slots={{
           default: () => (
@@ -248,16 +256,25 @@ export default defineComponent({
                     class='content'
                     onClick={this.initErrorMsg}
                   >
-                    {this.loading ? <DetailLoading variant='tags' /> : this.loadError ? <DetailLoadStatus error onRetry={this.retry} /> : <Checkbox.Group v-model={this.noticeWay}>
-                      {this.noticeWayList.map(item => (
-                        <Checkbox
-                          key={item.type}
-                          label={item.type}
-                        >
-                          {item.label}
-                        </Checkbox>
-                      ))}
-                    </Checkbox.Group>}
+                    {this.loading ? (
+                      <DetailLoading variant='tags' />
+                    ) : this.loadError ? (
+                      <DetailLoadStatus
+                        error
+                        onRetry={this.retry}
+                      />
+                    ) : (
+                      <Checkbox.Group v-model={this.noticeWay}>
+                        {this.noticeWayList.map(item => (
+                          <Checkbox
+                            key={item.type}
+                            label={item.type}
+                          >
+                            {item.label}
+                          </Checkbox>
+                        ))}
+                      </Checkbox.Group>
+                    )}
                   </div>
                   {!!this.errorMsg.notice && <div class='err-msg'>{this.errorMsg.notice}</div>}
                 </div>
@@ -268,9 +285,9 @@ export default defineComponent({
             <div class='footer'>
               <Button
                 style={{ 'margin-right': '8px' }}
-                theme='primary'
                 disabled={this.loading || this.loadError}
                 loading={this.submitting}
+                theme='primary'
                 onClick={this.handleSubmit}
               >
                 {this.$t('确定')}

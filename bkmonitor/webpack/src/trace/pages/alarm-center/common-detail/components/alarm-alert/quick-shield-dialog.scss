@@ -42,19 +42,6 @@
         background-color: #fafbfd;
         border: 1px solid #dcdee5;
 
-        &::after {
-          position: absolute;
-          top: -4px;
-          left: 0;
-          width: 4px;
-          height: 4px;
-          content: '';
-          background-color: #fafbfd;
-          border-top: 1px solid #dcdee5;
-          border-right: 1px solid #dcdee5;
-          transform: rotate(-45deg);
-        }
-
         .custom-input-time {
           width: 48px;
           margin: 0 8px;
@@ -68,14 +55,6 @@
         .custom-select-time {
           margin: 0 8px;
         }
-      }
-
-      &.left-next-day::after {
-        left: 81%;
-      }
-
-      &.left-custom::after {
-        left: 93.7%;
       }
 
       .column-label {
@@ -188,6 +167,7 @@
 
       .item-time {
         display: flex;
+        flex-wrap: wrap;
         width: 100%;
 
         .width-item {
@@ -219,7 +199,7 @@
       .item-content {
         display: flex;
         flex-direction: column;
-        min-width: 625px;
+        min-width: min(100%, 625px);
         padding: 17px 21px 0;
         margin-bottom: 17px;
         font-size: 12px;
@@ -284,11 +264,6 @@
 
         // border: 1px #3a84ff solid;
       }
-    }
-
-    .bk-date-picker-dropdown {
-      /* stylelint-disable-next-line declaration-no-important */
-      left: 191px !important;
     }
 
     .bk-dialog-wrapper .bk-dialog-body {
