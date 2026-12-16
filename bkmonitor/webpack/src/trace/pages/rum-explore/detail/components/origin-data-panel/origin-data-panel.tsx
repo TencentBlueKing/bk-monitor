@@ -34,6 +34,7 @@ import VueJsonPretty from 'vue-json-pretty';
 import FieldTypeIcon from '../../../../trace-explore/components/field-type-icon';
 import { useHoverInfo } from '../../composables/use-hover-info';
 import HoverInfo from '../hover-info/hover-info';
+import EmptyStatus, { type EmptyStatusOperationType } from '@/components/empty-status/empty-status';
 
 import type { IRumOriginBlockVM, IRumOriginRowVM } from '../../typings';
 
@@ -162,6 +163,12 @@ export default defineComponent({
       const next = new Set(collapsedGroups.value);
       next.has(key) ? next.delete(key) : next.add(key);
       collapsedGroups.value = next;
+    }
+
+    /** 搜索无匹配空状态：点击「清空筛选条件」时仅清空当前折叠块关键字 */
+    function handleEmptyOperation(blockKey: string, type: EmptyStatusOperationType) {
+      if (type !== 'clear-filter') return;
+      emit('update:keyword', blockKey, '');
     }
 
     /** 切换单行 JSON 值的「格式化 / 原文」展示 */
@@ -318,6 +325,7 @@ export default defineComponent({
                   size='small'
                   behavior='simplicity'
                   clearable
+                  showClearOnlyHover={false}
                   onUpdate:modelValue={(value: string) => emit('update:keyword', block.key, value)}
                 />
               </span>
@@ -326,7 +334,11 @@ export default defineComponent({
           {expanded ? (
             <div class='block-body'>
               {keyword && !hasVisibleRows ? (
-                <div class='origin-empty'>{t('无匹配数据')}</div>
+                <EmptyStatus
+                  class='origin-empty'
+                  type='search-empty'
+                  onOperation={(type: EmptyStatusOperationType) => handleEmptyOperation(block.key, type)}
+                />
               ) : (
                 <>
                   {block.rows?.map((row, index) => renderRow(row, index, block.key, block.key))}
@@ -342,7 +354,7 @@ export default defineComponent({
                           class='group-head'
                           onClick={() => toggleGroup(groupKey)}
                         >
-                          <i class={`group-arrow icon-monitor ${collapsed ? 'icon-arrow-right' : 'icon-arrow-down'}`} />
+                          <i class={['group-arrow', 'icon-monitor', collapsed ? 'icon-arrow-right' : 'icon-arrow-down']} />
                           {group.name}
                         </div>
                         {collapsed ? null : group.rows.map((row, index) => renderRow(row, index, groupKey, block.key))}
