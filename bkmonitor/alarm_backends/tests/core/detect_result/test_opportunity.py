@@ -144,20 +144,35 @@ def test_trim_strategy_group_skips_invalid_no_data_config(mocker):
     last_checkpoint_key.client.hscan.assert_not_called()
 
 
-def test_scheduled_trim_spreads_targets_and_skips_cleanup_start(settings, mocker):
+def _nx_marker(mocker):
     marker = mocker.patch.object(key, "CHECK_RESULT_OPPORTUNITY_TRIM_MARKER_KEY")
+    claimed = set()
+
+    def set_nx(marker_key, *args, **kwargs):
+        if marker_key in claimed:
+            return False
+        claimed.add(marker_key)
+        return True
+
+    marker.get_key.side_effect = lambda **kwargs: (kwargs["strategy_group_key"], kwargs["cycle_id"])
+    marker.client.set.side_effect = set_nx
+    return marker
+
+
+def test_scheduled_trim_handles_whole_allowlist_once_per_cycle(settings, mocker):
+    marker = _nx_marker(mocker)
     clock = mocker.patch.object(opportunity, "time")
     lookup = mocker.patch.object(opportunity.StrategyCacheManager, "get_strategy_by_id", return_value=None)
     settings.CHECK_RESULT_TRIM_STRATEGY_IDS = []
     opportunity.trim_scheduled_strategy()
     marker.client.set.assert_not_called()
     settings.CHECK_RESULT_TRIM_STRATEGY_IDS = [3, 1, 2, 3]
-    for minute in range(60):
-        clock.time.return_value = minute * 60
-        count = lookup.call_count
+    # 投递晚到几分钟仍处理整份名单；同一半小时的重复投递只由标记去重。
+    for timestamp in (17 * 60 + 59, 25 * 60, 47 * 60 + 30, 59 * 60):
+        clock.time.return_value = timestamp
         opportunity.trim_scheduled_strategy()
-        assert lookup.call_count - count <= (minute % 30 >= 10)
     assert lookup.call_args_list == [call(1), call(2), call(3)] * 2
+    assert {c.kwargs["ex"] for c in marker.client.set.call_args_list} == {opportunity.SCHEDULED_TRIM_CYCLE_SECONDS}
 
 
 def test_scheduled_trim_skips_unknown_nodata_and_wrong_strategy(settings, mocker):
@@ -188,25 +203,34 @@ def test_scheduled_trim_rejects_invalid_allowlist(settings, mocker, invalid):
     marker.client.set.assert_not_called()
 
 
-def test_scheduled_trim_stops_on_failure_and_rescans_next_cycle(settings, mocker):
-    settings.CHECK_RESULT_TRIM_STRATEGY_IDS = [1]
+def test_scheduled_trim_isolates_failures_and_rescans_next_cycle(settings, mocker):
+    settings.CHECK_RESULT_TRIM_STRATEGY_IDS = [2, 1]
     clock = mocker.patch.object(opportunity, "time")
     clock.time.side_effect = [600, 600, 2400]
-    marker = mocker.patch.object(key, "CHECK_RESULT_OPPORTUNITY_TRIM_MARKER_KEY")
-    marker.client.set.side_effect = [True, False, True]
-    strategy = {"id": 1, "detects": [{}], "items": [{"id": 9, "no_data_config": {"is_enabled": False}}]}
-    mocker.patch.object(opportunity.StrategyCacheManager, "get_strategy_by_id", return_value=strategy)
-    mocker.patch.object(opportunity, "detect_result_point_required", side_effect=[30, 100])
+    _nx_marker(mocker)
+    items = [{"id": 9, "no_data_config": {"is_enabled": False}}, {"id": 10, "no_data_config": {"is_enabled": False}}]
+    first = {"id": 1, "detects": [{}], "items": items}
+    second = {"id": 2, "detects": [{}], "items": items[:1]}
+    lookup = mocker.patch.object(
+        opportunity.StrategyCacheManager,
+        "get_strategy_by_id",
+        side_effect=[first, RuntimeError("strategy cache"), first, second],
+    )
+    mocker.patch.object(opportunity, "detect_result_point_required", return_value=30)
     checkpoint = mocker.patch.object(key, "LAST_CHECKPOINTS_CACHE_KEY")
-    checkpoint.client.hscan.side_effect = [(1, {"checkpoint.a.1": 1}), (0, {"checkpoint.b.1": 1})]
-    trim = mocker.patch.object(CheckResult, "trim_check_result_caches", side_effect=[RuntimeError("maxmemory"), [1]])
-    with pytest.raises(RuntimeError, match="maxmemory"):
-        opportunity.trim_scheduled_strategy()
+    checkpoint.client.hscan.return_value = (0, {"checkpoint.a.1": 1})
+    trim = mocker.patch.object(
+        CheckResult, "trim_check_result_caches", side_effect=[RuntimeError("maxmemory"), [1], [1], [1], [1]]
+    )
+    # 单个监控项失败不影响同策略后续项，单个策略失败不影响名单后续策略，下个周期从头重扫。
     opportunity.trim_scheduled_strategy()
-    assert trim.call_count == 1
     opportunity.trim_scheduled_strategy()
-    assert [c.args[1] for c in trim.call_args_list] == [30, 100]
-    assert [c.kwargs["cursor"] for c in checkpoint.client.hscan.call_args_list] == [0, 0]
+    assert lookup.call_count == 2
+    assert trim.call_count == 2
+    opportunity.trim_scheduled_strategy()
+    assert lookup.call_args_list == [call(1), call(2), call(1), call(2)]
+    assert trim.call_count == 5
+    assert [c.kwargs["cursor"] for c in checkpoint.client.hscan.call_args_list] == [0] * 5
     checkpoint.client.hdel.assert_not_called()
 
 
@@ -219,4 +243,4 @@ def test_scheduled_trim_cron_registration(settings):
     ]
     assert kind == "global"
     assert import_string(path) is opportunity.trim_scheduled_strategy
-    assert crontab(*expr.split()).minute == set(range(10, 30)) | set(range(40, 60))
+    assert crontab(*expr.split()).minute == {17, 47}

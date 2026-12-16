@@ -19,6 +19,8 @@ OPPORTUNITY_PERIOD_SECONDS = 2 * 60 * 60
 OPPORTUNITY_PHASE_START_MINUTE = 30
 OPPORTUNITY_PHASE_MINUTES = 60
 OPPORTUNITY_MARKER_TTL_SECONDS = 5 * 60
+SCHEDULED_TRIM_CYCLE_SECONDS = 30 * 60
+SCHEDULED_TRIM_MAX_STRATEGIES = 20
 
 
 def opportunity_minute(strategy_group_key: str) -> int:
@@ -101,36 +103,53 @@ def _empty_stats() -> dict[str, int]:
 
 
 def trim_scheduled_strategy():
-    """Spread opt-in strategies across each half-hour, outside the full cleanup start."""
+    """Trim opt-in strategies once per half-hour, after the full cleanup start.
+
+    The whole allowlist is handled by each run so a delayed delivery never changes which
+    strategies are trimmed; per-strategy cycle markers only deduplicate repeated deliveries.
+    """
     ids = settings.CHECK_RESULT_TRIM_STRATEGY_IDS
     if not ids:
         return
-    if not isinstance(ids, list | tuple) or len(ids) > 20 or any(type(i) is not int or i <= 0 for i in ids):
+    if (
+        not isinstance(ids, list | tuple)
+        or len(ids) > SCHEDULED_TRIM_MAX_STRATEGIES
+        or any(type(i) is not int or i <= 0 for i in ids)
+    ):
         raise ValueError("Expected at most 20 positive integer strategy IDs")
-    targets = sorted(set(ids))
-    cycle, slot = divmod(int(time.time()) // 60, 30)
-    for index, strategy_id in enumerate(targets):
-        if slot != 10 + index * 20 // len(targets):
-            continue
-        marker = key.CHECK_RESULT_OPPORTUNITY_TRIM_MARKER_KEY
+    cycle = int(time.time()) // SCHEDULED_TRIM_CYCLE_SECONDS
+    marker = key.CHECK_RESULT_OPPORTUNITY_TRIM_MARKER_KEY
+    for strategy_id in sorted(set(ids)):
         marker_key = marker.get_key(
             strategy_group_key=f"scheduled-{strategy_id}", cycle_id=cycle, strategy_id=strategy_id
         )
-        if not marker.client.set(marker_key, 1, ex=OPPORTUNITY_MARKER_TTL_SECONDS, nx=True):
-            return
-        strategy = StrategyCacheManager.get_strategy_by_id(strategy_id)
-        if not strategy or strategy.get("id") != strategy_id or not strategy.get("detects"):
-            return
-        point_remain = detect_result_point_required(strategy)
-        stats = _empty_stats()
-        stats["strategy_count"] = 1
-        for item in strategy["items"]:
-            config = item.get("no_data_config")
-            if not isinstance(config, Mapping) or config.get("is_enabled") is not False:
-                continue
+        if not marker.client.set(marker_key, 1, ex=SCHEDULED_TRIM_CYCLE_SECONDS, nx=True):
+            continue
+        try:
+            _trim_scheduled_strategy(strategy_id)
+        except Exception:
+            logger.exception("skip failed CHECK_RESULT scheduled trim for strategy(%s)", strategy_id)
+
+
+def _trim_scheduled_strategy(strategy_id: int):
+    strategy = StrategyCacheManager.get_strategy_by_id(strategy_id)
+    if not strategy or strategy.get("id") != strategy_id or not strategy.get("detects"):
+        return
+    point_remain = detect_result_point_required(strategy)
+    stats = _empty_stats()
+    stats["strategy_count"] = 1
+    for item in strategy.get("items") or []:
+        config = item.get("no_data_config")
+        if not isinstance(config, Mapping) or config.get("is_enabled") is not False:
+            continue
+        stats["item_count"] += 1
+        try:
             _trim_item(strategy_id, item["id"], point_remain, stats, paced=True)
-            stats["item_count"] += 1
-        logger.info("CHECK_RESULT scheduled trim strategy(%s) keep(%s) stats(%s)", strategy_id, point_remain, stats)
+        except Exception:
+            logger.exception(
+                "skip failed CHECK_RESULT scheduled trim for strategy(%s) item(%s)", strategy_id, item.get("id")
+            )
+    logger.info("CHECK_RESULT scheduled trim strategy(%s) keep(%s) stats(%s)", strategy_id, point_remain, stats)
 
 
 def trim_strategy_group(strategy_group_key: str) -> dict[str, int]:
