@@ -362,7 +362,7 @@ def configmap_form():
 
 MINIMAL_CONFIGMAP_EXAMPLE = """### 最小可用 ConfigMap 示例
 
-`data` 下仅允许包含 `qcloud.yml`，`credential` 只保留 `region`，不要写入密钥。
+`data` 下仅允许包含 `qcloud.yml`，`credential` 只保留 `region`，不要写入密钥。示例限定单指标与单实例便于试用，确认采集范围后再按需改用 `all_metrics`/`all_instances`。
 
 ```yaml
 apiVersion: v1
@@ -375,8 +375,10 @@ data:
       region: ap-guangzhou
     products:
       - namespace: QCE/CVM
-        all_metrics: true
-        all_instances: true
+        only_include_metrics:
+          - CPUUsage
+        only_include_instances:
+          - ins-example
 ```"""
 
 
@@ -403,7 +405,7 @@ def configmap_description():
 npx skills add {url} -g -s bk-tencentcloud-configmap -a '*' -y
 ```
 
-安装完成后，重启对应 Agent 或新建会话。提供已有 exporter 的部署名、Kubernetes 命名空间，以及云产品、地域、实例和指标范围，即可生成 ConfigMap。
+安装完成后，重启对应 Agent 或新建会话。提供云产品、地域、实例和指标范围即可生成 ConfigMap；如迁移已有独立 exporter，再补充其部署名和 Kubernetes 命名空间。
 
 需 Node.js 22.20+、Git 与 Skill 仓库访问权限。{credentials}
 

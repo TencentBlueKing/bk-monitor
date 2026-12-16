@@ -545,10 +545,22 @@ def test_get_plugin_qcloud_virtual_and_ordinary_regression(authenticated, mocker
     assert virtual_detail["bk_biz_id"] == 0
     desc = virtual_detail["description_md"]
     assert "qcloud.yml" in desc and "QCE/CVM" in desc
+    assert "only_include_metrics" in desc and "only_include_instances" in desc
+    assert "all_metrics: true" not in desc and "all_instances: true" not in desc
     assert "create_metric_collector" in desc and '"target_nodes": []' in desc
     assert "TENCENTCLOUD_SECRET_ID" in desc and "新建时不可原样回填" in desc
-    assert "get_metric_collector_status" in desc and "bk_collect_config_id" in desc
+    assert "get_metric_collector_status" in desc and "find_metrics" in desc and "execute_range_query" in desc
+    assert "bk_collect_config_id" in desc and "deployment_id" in desc
     assert "toggle_metric_collector" in desc and "refresh_status=true" in desc and "3311007" in desc
+
+    # 非默认分类时，MCP 创建示例复用插件实际 label，避免写死 os
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = {**_fake_qcloud_plugin_config(), "label": "component"}
+    custom_label_detail = metric_collector_mcp.GetMetricCollectorPluginResource().request(
+        bk_biz_id="2", plugin_id="qcloud_exporter"
+    )
+    assert custom_label_detail["label"] == "component"
+    assert '"label": "component"' in custom_label_detail["description_md"]
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = _fake_qcloud_plugin_config()
 
     from monitor_web.collecting.tencent_cloud import configmap_description
 
@@ -1530,6 +1542,7 @@ def test_qcloud_detail_rejects_suffix_id_occupied_by_another_business(authentica
 
 def test_api_exception_handler_flattens_validation_error_for_mcp_only(mocker):
     from kernel_api.exceptions import api_exception_handler
+    from kernel_api.unified_mcp.errors import build_mcp_error
 
     mocker.patch("bkmonitor.utils.request.get_request", return_value=None)
     exc = ValidationError({"params": {"collector": {"timeout": ["This field is required."]}}})
@@ -1540,6 +1553,15 @@ def test_api_exception_handler_flattens_validation_error_for_mcp_only(mocker):
     assert mcp_resp["code"] == 400
     assert mcp_resp["message"] == "params.collector.timeout: This field is required."
     assert "ErrorDetail" not in mcp_resp["message"]
+
+    # 多文件对象列表校验错误保留下标，便于直接定位出错文件
+    multi_exc = ValidationError(
+        {"params": {"plugin": {"configmaps": [{}, {"uid": ["This field is required."]}]}}}
+    )
+    multi_mcp_resp = api_exception_handler(multi_exc, {"request": SimpleNamespace(_request=mcp_request)}).data
+    assert multi_mcp_resp["message"] == "params.plugin.configmaps[1].uid: This field is required."
+    _, _, native_msg, _ = build_mcp_error(multi_exc)
+    assert "params.plugin.configmaps[1].uid: This field is required." in native_msg
 
     plain_request = SimpleNamespace(META={})
     plain_resp = api_exception_handler(exc, {"request": SimpleNamespace(_request=plain_request)}).data

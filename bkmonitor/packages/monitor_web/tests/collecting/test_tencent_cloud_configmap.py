@@ -506,6 +506,10 @@ def test_minimal_configmap_example_in_description_is_valid(settings):
     description = configmap_description()
     match = re.search(r"```yaml\n(.*?)\n```", description, re.DOTALL)
     assert match is not None
+    assert "all_metrics: true" not in match.group(1)
+    assert "all_instances: true" not in match.group(1)
+    assert "only_include_metrics" in match.group(1)
+    assert "only_include_instances" in match.group(1)
     result = validate_files(
         [{"uid": UID, "filename": "minimal.yaml", "content": match.group(1)}],
         {"period": 60, "timeout": 60},
