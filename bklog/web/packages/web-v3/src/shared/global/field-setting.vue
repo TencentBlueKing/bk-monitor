@@ -437,13 +437,7 @@ import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skele
   });
   const indexfieldTable = ref(null);
   const addNewField = () => {
-    const fields = cloneReactiveData(indexfieldTable.value.getData());
-    const newBaseFieldObj = {
-      ...baseFieldObj.value,
-      field_index: tableField.value.length + 1,
-    };
-    // 获取table表格编辑的数据 新增新的字段对象
-    tableField.value.splice(0, fields.length, ...[...indexfieldTable.value.getData(), newBaseFieldObj]);
+    indexfieldTable.value.appendField(cloneReactiveData(baseFieldObj.value));
   };
 
   const { addEvent } = useRetrieveEvent();
@@ -459,7 +453,7 @@ import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skele
   const handleEdit = () => {
     if (sliderLoading.value || sliderLoadFailed.value || !indexfieldTable.value) return;
     formDataCopy.value = cloneReactiveData(formData.value);
-    fieldsCopy.value = cloneReactiveData(indexfieldTable.value.getData());
+    fieldsCopy.value = indexfieldTable.value.getData();
     isEdit.value = true;
   };
 
