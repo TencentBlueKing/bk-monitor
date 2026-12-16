@@ -28,7 +28,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 import {
   Checkbox as TCheckbox,
   Dialog as TDialog,
-  Radio as TRadio,
+  RadioButton as TRadioButton,
   RadioGroup as TRadioGroup,
   Tree as TTree,
 } from 'tdesign-vue-next';
@@ -144,19 +144,13 @@ const expandCheckedKeys = (nodes: TopoNode[], selectedKeys: Iterable<string>) =>
   return checkedKeys;
 };
 
-// 父节点勾选后子孙节点禁用勾选，保持与旧版一致的交互
-const buildDisabledTree = (nodes: TopoNode[], selected: Set<string>, disabledByAncestor = false): TopoNode[] => {
-  return nodes.map(node => {
-    const children = node.children?.length
-      ? buildDisabledTree(node.children, selected, disabledByAncestor || selected.has(nodeKey(node)))
-      : undefined;
-    return {
-      ...node,
-      disabled: disabledByAncestor,
-      children,
-    };
-  });
-};
+// 节点上的 disabled 优先级高于 disableCheck。仅在加载时规范化，勾选时不重建树。
+const buildTopoTree = (nodes: TopoNode[]): TopoNode[] =>
+  nodes.map(node => ({
+    ...node,
+    disabled: undefined,
+    children: node.children?.length ? buildTopoTree(node.children) : undefined,
+  }));
 
 export default defineComponent({
   name: 'ModuleSelect',
@@ -200,9 +194,6 @@ export default defineComponent({
     // 受控勾选值：选中的授权目标 + 其子孙
     const topoCheckedKeys = computed(() => expandCheckedKeys(topoList.value, topoSelectedKeys.value));
 
-    // 父节点勾选后子孙禁用勾选
-    const topoTreeData = computed(() => buildDisabledTree(topoList.value, new Set(topoSelectedKeys.value)));
-
     // 按大区选择保存的是父优先节点
     const selectedTopoList = computed(() => {
       const selected = new Set(topoSelectedKeys.value);
@@ -243,7 +234,7 @@ export default defineComponent({
           },
         });
         const list: TopoNode[] = Array.isArray(res.data) ? res.data : [];
-        topoList.value = list;
+        topoList.value = buildTopoTree(list);
         moduleList.value = filterModuleNodes(list).map(node => ({ ...node, children: undefined }));
 
         const selectedModules = (props.selectedModules || []) as TargetNode[];
@@ -287,8 +278,7 @@ export default defineComponent({
       }
     };
 
-    // 按大区选择：
-    // Tree 以父优先模式返回勾选值，父节点勾选时会把禁用的子孙一并带出，这里过滤后归一化成授权目标
+    // 授权只向下继承：选满子项不能推导出父级授权。取消父级时剔除此前继承的勾选。
     const handleTopoChange = (value: Array<string | number>) => {
       const checkedKeys = (value || []).map(String).filter(key => !disabledNodeKeys.value.has(key));
       topoSelectedKeys.value = normalizeParentFirst(topoList.value, checkedKeys);
@@ -339,9 +329,10 @@ export default defineComponent({
     return () => (
       <TDialog
         attach='body'
-        width={680}
+        dialogClassName='extract-target-dialog'
+        placement='center'
+        width={640}
         visible={props.showSelectDialog}
-        header={false}
         closeBtn={false}
         closeOnOverlayClick={false}
         zIndex={dialogZIndex.value}
@@ -351,24 +342,21 @@ export default defineComponent({
         onCancel={handleClose}
         onClose={handleClose}
         v-slots={{
+          header: () => (
+            <TRadioGroup
+              aria-label={t('授权目标')}
+              data-bklog-tab-variant='button'
+              value={selectedTypeData.value}
+              onChange={(value: any) => {
+                selectedTypeData.value = String(value);
+              }}
+            >
+              <TRadioButton value='topo'>{t('按大区选择')}</TRadioButton>
+              <TRadioButton value='module'>{t('按模块选择')}</TRadioButton>
+            </TRadioGroup>
+          ),
           default: () => (
-            <div class='module-select-container'>
-              <TRadioGroup
-                style='margin-bottom: 20px'
-                value={selectedTypeData.value}
-                onChange={(value: any) => {
-                  selectedTypeData.value = String(value);
-                }}
-              >
-                <TRadio
-                  style='margin-right: 16px'
-                  value='topo'
-                >
-                  {t('按大区选择')}
-                </TRadio>
-                <TRadio value='module'>{t('按模块选择')}</TRadio>
-              </TRadioGroup>
-
+            <>
               {/* 按大区选择 */}
               <div
                 class='tree-container'
@@ -376,12 +364,13 @@ export default defineComponent({
                 v-show={selectedTypeData.value === 'topo'}
               >
                 <TTree
-                  data={topoTreeData.value}
+                  data={topoList.value}
                   keys={TREE_KEYS}
                   hover
                   checkable
-                  valueMode='parentFirst'
-                  checkStrictly={false}
+                  checkStrictly
+                  valueMode='all'
+                  disableCheck={node => disabledNodeKeys.value.has(String(node.value))}
                   transition={false}
                   value={topoCheckedKeys.value}
                   expanded={topoExpandedKeys.value}
@@ -415,7 +404,7 @@ export default defineComponent({
                   onChange={handleModuleChange}
                 />
               </div>
-            </div>
+            </>
           ),
         }}
       />
