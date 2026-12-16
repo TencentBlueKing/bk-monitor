@@ -152,6 +152,7 @@ DEFAULT_CRONTAB = [
     # bcs cluster cache
     ("alarm_backends.core.cache.bcs_cluster", "*/10 * * * *", "global"),
     # clean detect result cache
+    ("alarm_backends.core.detect_result.opportunity.trim_scheduled_strategy", "17,47 * * * *", "global"),
     ("alarm_backends.core.detect_result.tasks.clean_expired_detect_result", "0 */2 * * *", "global"),
     ("alarm_backends.core.detect_result.tasks.clean_md5_to_dimension_cache", "0 23 * * *", "global"),
     # clean new series(新维度值检测) seen cache: 按 max_series 收口
