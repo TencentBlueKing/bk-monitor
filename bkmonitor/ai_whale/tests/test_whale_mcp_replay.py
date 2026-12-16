@@ -1236,3 +1236,416 @@ def test_ordinary_alert_duration_question_does_not_hide_legacy_web_answers(inter
     ]
     visible = agui_api.frontend_history({"data": rows}, session_code=CODE, username=ACTOR.username, bk_biz_id=7)
     assert [row["content"] for row in visible] == [row["content"] for row in rows]
+
+
+def test_delete_without_session_code_or_cache_resolves_owner_and_fails_closed(monkeypatch):
+    from django.core.cache import cache
+    from ai_agent.services import metrics_reporter
+    from ai_whale.resources import resources
+    from rest_framework import serializers as drf_serializers
+
+    clean_code = "monitor-7-" + "b" * 32
+    sessions_data = {
+        clean_code: [{"id": "c1", "role": "user", "content": "hello", "property": {"turn_id": "clean-1"}}],
+        CODE: [
+            {"id": "u1", "role": "user", "content": "check logs", "property": {"turn_id": "t1"}},
+            {
+                "id": "a1",
+                "role": "assistant",
+                "content": "log-evidence",
+                "status": "complete",
+                "property": {
+                    "turn_id": "t1",
+                    "extra": {
+                        "evidence_scopes": [
+                            {"tool_name": "search_logs", "tool_args": {"bk_biz_id": 7, "index_set_id": 3}}
+                        ]
+                    },
+                },
+            },
+            {"id": "u2", "role": "user", "content": "summarize", "property": {"turn_id": "t2"}},
+            {"id": "a2", "role": "assistant", "content": "unattested-followup", "property": {"turn_id": "t2"}},
+        ],
+    }
+
+    iface = Mock()
+    iface.retrieve_owned_chat_session.side_effect = lambda code, username, access_only=False: {
+        "result": True,
+        "data": {"session_code": code, "created_by": username, "bk_biz_id": 7, "bk_tenant_id": "tenant-a"},
+    }
+    iface.list_chat_sessions.side_effect = lambda username, page=1, page_size=100, filter_protocol=False: {
+        "result": True,
+        "data": {
+            "count": 2,
+            "next": None,
+            "results": [
+                {"session_code": clean_code, "created_by": username},
+                {"session_code": CODE, "created_by": username},
+            ],
+        },
+    }
+    iface.iter_chat_session_contents.side_effect = lambda code, username: iter(list(sessions_data[code]))
+
+    def update_row(params, username):
+        for rows in sessions_data.values():
+            for row in rows:
+                if row.get("id") == params["id"]:
+                    row["property"] = params["property"]
+                    return {"result": True, "data": row}
+        return {"result": False}
+
+    iface.update_chat_session_content.side_effect = update_row
+    iface.destroy_chat_session_content.side_effect = lambda id, username: (
+        [rows.__setitem__(slice(None), [r for r in rows if r.get("id") != id]) for rows in sessions_data.values()],
+        {"result": True, "data": True},
+    )[1]
+    iface.batch_delete_session_contents.side_effect = lambda params, username: (
+        [
+            rows.__setitem__(slice(None), [r for r in rows if r.get("id") not in set(params["ids"])])
+            for rows in sessions_data.values()
+        ],
+        {"result": True, "data": True},
+    )[1]
+
+    monkeypatch.setattr(resources, "aidev_interface", iface)
+    monkeypatch.setattr(resources, "get_request_username", lambda: ACTOR.username)
+    monkeypatch.setattr(metrics_reporter, "get_request_username", lambda: ACTOR.username)
+    monkeypatch.setattr(sessions, "authorize_observability_tool", Mock())
+
+    # 1. Cold cache + no prior GET + no session_code: single delete must still discover CODE, seal a2, then delete a1.
+    cache.clear()
+    resources.DestroyChatSessionContentResource().perform_request({"id": "a1"})
+    a2_row = next(row for row in sessions_data[CODE] if row["id"] == "a2")
+    assert a2_row["property"]["extra"]["whale_unverified_evidence"] is True
+    reloaded = resources.GetChatSessionContentsResource().perform_request({"session_code": CODE, "bk_biz_id": 7})
+    assert "unattested-followup" not in str(reloaded)
+
+    # 2. Spoofed session_code pointing to a different clean session must NOT skip sealing the real owning session.
+    cache.clear()
+    sessions_data[CODE] = [
+        {"id": "u1", "role": "user", "content": "check logs", "property": {"turn_id": "t1"}},
+        {
+            "id": "a1",
+            "role": "assistant",
+            "content": "log-evidence",
+            "status": "complete",
+            "property": {
+                "turn_id": "t1",
+                "extra": {
+                    "evidence_scopes": [{"tool_name": "search_logs", "tool_args": {"bk_biz_id": 7, "index_set_id": 3}}]
+                },
+            },
+        },
+        {"id": "u2", "role": "user", "content": "summarize", "property": {"turn_id": "t2"}},
+        {"id": "a2", "role": "assistant", "content": "spoof-protected", "property": {"turn_id": "t2"}},
+    ]
+    resources.BatchDeleteSessionContentResource().perform_request({"ids": ["u1", "a1"], "session_code": clean_code})
+    a2_row = next(row for row in sessions_data[CODE] if row["id"] == "a2")
+    assert a2_row["property"]["extra"]["whale_unverified_evidence"] is True
+
+    # 3. Unknown / unowned content ID must fail closed without invoking platform deletion.
+    cache.clear()
+    iface.destroy_chat_session_content.reset_mock()
+    iface.batch_delete_session_contents.reset_mock()
+    with pytest.raises(drf_serializers.ValidationError):
+        resources.DestroyChatSessionContentResource().perform_request({"id": "foreign-id"})
+    with pytest.raises(drf_serializers.ValidationError):
+        resources.BatchDeleteSessionContentResource().perform_request({"ids": ["foreign-id"]})
+    iface.destroy_chat_session_content.assert_not_called()
+    iface.batch_delete_session_contents.assert_not_called()
+
+
+def test_json_stringified_history_lists_work_and_malformed_values_fail_closed(monkeypatch, interface):
+    from django.core.cache import cache
+    from ai_agent.services.agui import ChatRun
+    from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY, EvidenceScopes
+    from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, TurnPublicationCollector
+    from ai_whale.mcp import executor as mcp_executor
+
+    monkeypatch.setattr(sessions, "authorize_observability_tool", Mock())
+
+    # 1. Plain legacy Web reply with JSON-encoded empty tool_calls ("[]") stays visible.
+    legacy_rows = [
+        {"id": 1, "role": "user", "content": "你好", "property": {"turn_id": "l1"}},
+        {
+            "id": 2,
+            "role": "assistant",
+            "content": "你好，请问有什么可以帮您？",
+            "status": "complete",
+            "tool_calls": "[]",
+            "property": {"turn_id": "l1", "builtin_property": {"message_id": "m1", "tool_calls": "[]"}},
+        },
+    ]
+    visible = agui_api.frontend_history({"data": legacy_rows}, session_code=CODE, username=ACTOR.username, bk_biz_id=7)
+    assert [row["content"] for row in visible] == ["你好", "你好，请问有什么可以帮您？"]
+
+    # 2. Authorized turn with JSON-stringified tool_calls, evidence_scopes, and publications succeeds across
+    # projection, executor readback, continuation check, committed answer check, and EvidenceScopes.observe.
+    collector = TurnPublicationCollector(
+        session_code=CODE, username=ACTOR.username, bk_biz_id=7, tenant_id=ACTOR.tenant_id, turn_id="j1"
+    )
+    from ai_agent.services.alert_diagnosis_cards import normalize_log_records_data
+
+    log_card_data, _ = normalize_log_records_data(match_count=1, pattern="timeout", samples=[{"log": "timeout"}])
+    ref = collector.publish(
+        "log_records",
+        log_card_data,
+        title="日志",
+        query_context={"source_tool": "search_logs", "bk_biz_id": 7, "index_set_id": 3},
+    )
+    collector.bind(assistant_message_id="msg-j1")
+    scopes_json = json.dumps(
+        [
+            {"tool_name": "search_logs", "tool_args": {"bk_biz_id": 7, "index_set_id": 3}},
+            {"publication_id": ref["publication_id"], "turn_id": "j1", "assistant_message_id": "msg-j1"},
+        ]
+    )
+    pubs_json = json.dumps([{"publication_id": ref["publication_id"], "card_type": "log_records"}])
+    call_json = json.dumps(
+        [
+            {
+                "id": "call-1",
+                "type": "function",
+                "function": {"name": "search_logs", "arguments": json.dumps({"bk_biz_id": 7, "index_set_id": 3})},
+            }
+        ]
+    )
+    interface.rows[:] = [
+        {"id": 10, "role": "user", "content": "查日志", "property": {"turn_id": "j1"}},
+        {
+            "id": 11,
+            "role": "assistant",
+            "content": "",
+            "status": "complete",
+            "tool_calls": call_json,
+            "property": {"turn_id": "j1", "builtin_property": {"message_id": "call-1:call", "tool_calls": call_json}},
+        },
+        {
+            "id": 12,
+            "role": "tool",
+            "content": '{"ok": true}',
+            "status": "complete",
+            "property": {"turn_id": "j1", "builtin_property": {"tool_call_id": "call-1"}},
+        },
+        {
+            "id": 13,
+            "role": "assistant",
+            "content": "日志确认异常",
+            "status": "complete",
+            "tool_calls": "[]",
+            "property": {
+                "turn_id": "j1",
+                "builtin_property": {"message_id": "msg-j1", "tool_calls": "[]"},
+                "extra": {
+                    "final_answer": True,
+                    EVIDENCE_SCOPES_KEY: scopes_json,
+                    GENERATIVE_UI_EXTRA_KEY: pubs_json,
+                },
+            },
+        },
+    ]
+
+    result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert not result["partial"] and result["answer_text"] == "日志确认异常"
+    assert len(result["artifacts"]) == 1
+
+    state, msg_id = mcp_executor._check_assistant_answer_state(
+        interface,
+        session_code=CODE,
+        username=ACTOR.username,
+        turn_id="j1",
+        expected_message_id="msg-j1",
+        tenant_id=ACTOR.tenant_id,
+        bk_biz_id=7,
+    )
+    assert (state, msg_id) == ("confirmed", "msg-j1")
+
+    run_stub = SimpleNamespace(
+        session_code=CODE,
+        username=ACTOR.username,
+        tenant_id=ACTOR.tenant_id,
+        turn_id="j1",
+        assistant_message_id="msg-j1",
+        request_id="req-j1",
+        lease_token="tok",
+        generation=1,
+    )
+    sessions._ensure_ready_history(interface, run_stub)
+    assert sessions._has_committed_answer(run_stub, interface.rows, result["turns"]) is True
+
+    observed = EvidenceScopes()
+    for row in interface.rows:
+        observed.observe(row)
+    assert isinstance(observed.snapshot(), list) and len(observed.snapshot()) == 2
+
+    # Card followup authorization in prepare_history also decodes JSON-stringified publications.
+    interface.rows.append(
+        {
+            "id": 14,
+            "role": "user",
+            "content": f"继续看\n\n[卡片上下文](#whale-context={ref['publication_id']}.0)",
+            "property": {"turn_id": "j2"},
+        }
+    )
+    history, prepared_run = agui_api.prepare_history(
+        interface, CODE, ACTOR.username, bk_biz_id=7, history_filter=lambda _s, rows: rows
+    )
+    prepared_run.close()
+    assert history.followup_context is not None
+
+    # ChatRun.reconcile_web clears web-stopping lease when assistant row stores tool_calls as "[]".
+    key = ChatRun.session_key(CODE, ACTOR.username)
+    cache.set(key, "web-stopping:s1:tok", timeout=60)
+    ChatRun.reconcile_web(
+        CODE,
+        ACTOR.username,
+        lambda: [
+            {
+                "role": "assistant",
+                "status": "error",
+                "tool_calls": "[]",
+                "property": {"turn_id": "s1", "builtin_property": {"tool_calls": "[]"}},
+            }
+        ],
+    )
+    assert cache.get(key) is None
+
+    # 3. Malformed string values MUST still fail closed everywhere.
+    for bad in ("{bad", "{}", '"[]"', "null", False):
+        interface.rows[:] = [
+            {"id": 20, "role": "user", "content": "查日志", "property": {"turn_id": "bad1"}},
+            {
+                "id": 21,
+                "role": "assistant",
+                "content": "should-hide",
+                "status": "complete",
+                "tool_calls": bad,
+                "property": {
+                    "turn_id": "bad1",
+                    "builtin_property": {"message_id": "msg-bad", "tool_calls": bad},
+                    "extra": {"final_answer": True, EVIDENCE_SCOPES_KEY: "[]"},
+                },
+            },
+        ]
+        denied = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+        assert denied["partial"] and "should-hide" not in str(denied)
+        assert (
+            mcp_executor._check_assistant_answer_state(
+                interface, session_code=CODE, username=ACTOR.username, turn_id="bad1"
+            )[0]
+            == "absent"
+        )
+        with pytest.raises(sessions.SessionWebRequired):
+            sessions._ensure_ready_history(interface, run_stub)
+
+
+def test_seal_unattested_followups_batches_with_real_aidev_interface(monkeypatch):
+    from ai_agent.core.aidev_interface import AIDevInterface
+    from ai_agent.services import metrics_reporter
+    from ai_whale.resources import resources
+
+    real_iface = AIDevInterface.__new__(AIDevInterface)
+    real_iface.api_client = Mock()
+    api = real_iface.api_client.api
+    page1 = [
+        {"id": 1, "role": "user", "content": "check logs", "property": {"turn_id": "t1"}},
+        {
+            "id": 2,
+            "role": "assistant",
+            "content": "evidence",
+            "status": "complete",
+            "property": {
+                "turn_id": "t1",
+                "extra": {
+                    "evidence_scopes": [{"tool_name": "search_logs", "tool_args": {"bk_biz_id": 7, "index_set_id": 3}}]
+                },
+            },
+        },
+        {"id": 3, "role": "user", "content": "q2", "property": {"turn_id": "t2"}},
+        {"id": 4, "role": "assistant", "content": "followup-1", "property": {"turn_id": "t2"}},
+    ]
+    page2 = [
+        {"id": 5, "role": "user", "content": "q3", "property": {"turn_id": "t3"}},
+        {"id": 6, "role": "assistant", "content": "followup-2", "property": {"turn_id": "t3"}},
+        {"id": 7, "role": "user", "content": "q4", "property": {"turn_id": "t4"}},
+        {"id": 8, "role": "assistant", "content": "followup-3", "property": {"turn_id": "t4"}},
+    ]
+    api.list_chat_session.return_value = {
+        "result": True,
+        "data": {
+            "count": 1,
+            "results": [
+                {
+                    "session_code": CODE,
+                    "protocol_version": "v2",
+                    "created_by": ACTOR.username,
+                    "is_temporary": False,
+                    "bk_biz_id": 7,
+                    "bk_tenant_id": ACTOR.tenant_id,
+                }
+            ],
+        },
+    }
+    api.get_chat_session_contents.side_effect = [
+        {"result": True, "data": {"count": 8, "next": "?page=2", "results": page1}},
+        {"result": True, "data": {"count": 8, "next": None, "results": page2}},
+    ]
+    api.update_chat_session_content.return_value = {"result": True, "data": {"id": 4}}
+
+    monkeypatch.setattr(resources, "aidev_interface", real_iface)
+    monkeypatch.setattr(resources, "get_request_username", lambda: ACTOR.username)
+    monkeypatch.setattr(metrics_reporter, "get_request_username", lambda: ACTOR.username)
+    monkeypatch.setattr(sessions, "authorize_observability_tool", Mock())
+
+    resources.GetChatSessionContentsResource().perform_request({"session_code": CODE, "bk_biz_id": 7})
+    # Exact 2 history page reads total (0 re-reads per sealed record) and 3 targeted PUTs.
+    assert api.get_chat_session_contents.call_count == 2
+    assert api.retrieve_chat_session.call_count == 0
+    assert api.update_chat_session_content.call_count == 3
+
+
+def test_incident_linked_card_rechecks_view_incident_in_mcp_replay(monkeypatch, interface):
+    from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, TurnPublicationCollector
+
+    incident_check = Mock()
+    monkeypatch.setattr(sessions, "authorize_observability_tool", Mock())
+    monkeypatch.setattr(sessions, "authorize_incident_view", incident_check)
+
+    collector = TurnPublicationCollector(
+        session_code=CODE, username=ACTOR.username, bk_biz_id=7, tenant_id=ACTOR.tenant_id, turn_id="inc1"
+    )
+    ref = collector.publish(
+        "common.text",
+        {"content": "incident-clue"},
+        title="关联故障线索",
+        query_context={"requires_incident_view": True},
+    )
+    collector.bind(assistant_message_id="msg-inc1")
+    interface.rows[:] = [
+        {"id": 1, "role": "user", "content": "查关联故障", "property": {"turn_id": "inc1"}},
+        {
+            "id": 2,
+            "role": "assistant",
+            "content": "关联故障提示",
+            "status": "complete",
+            "property": {
+                "turn_id": "inc1",
+                "builtin_property": {"message_id": "msg-inc1", "tool_calls": []},
+                "extra": {
+                    "evidence_scopes": [
+                        {"publication_id": ref["publication_id"], "turn_id": "inc1", "assistant_message_id": "msg-inc1"}
+                    ],
+                    GENERATIVE_UI_EXTRA_KEY: [{"publication_id": ref["publication_id"], "card_type": "common.text"}],
+                },
+            },
+        },
+    ]
+
+    ok = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert not ok["partial"] and ok["answer_text"] == "关联故障提示" and len(ok["artifacts"]) == 1
+    incident_check.assert_called_once_with(ACTOR, 7)
+
+    incident_check.reset_mock()
+    incident_check.side_effect = PermissionDenied("no view_incident")
+    denied = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert denied["partial"] and "关联故障提示" not in str(denied) and denied["artifacts"] == []

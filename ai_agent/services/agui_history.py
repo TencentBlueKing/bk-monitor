@@ -51,7 +51,8 @@ _DIRECT_ALERT_QUESTION_PATTERNS = (
 
 def alert_context_ids(context, question=""):
     """Context can add a required permission, never replace a server-selected target."""
-    items = context if isinstance(context, list) else [context]
+    decoded = history_list(context)
+    items = decoded if decoded is not None else [context]
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -100,11 +101,12 @@ class EvidenceScopes:
         turn_id = prop.get("turn_id")
         # Intermediate text and tool rows are covered by the final server attestation.
         self._unverified.add(turn_id)
-        scopes = extra.get(EVIDENCE_SCOPES_KEY)
-        if turn_id and row["role"] != "tool" and isinstance(scopes, list):
-            for scope in scopes:
-                self.add(scope)
-            self._unverified.discard(turn_id)
+        scopes = history_list(extra.get(EVIDENCE_SCOPES_KEY)) if EVIDENCE_SCOPES_KEY in extra else None
+        if turn_id and row["role"] != "tool" and scopes is not None:
+            if all(isinstance(scope, dict) for scope in scopes):
+                for scope in scopes:
+                    self.add(scope)
+                self._unverified.discard(turn_id)
 
     def _skip_scope_tool(name):
         from ai_agent.services.tool_presentation import GENERATIVE_UI_TOOL_NAMES
@@ -213,6 +215,15 @@ def has_tool_calls(record) -> bool:
     """只有未设置或显式空列表才是无工具调用的回复，格式异常时不用于推荐。"""
     calls = record.get("tool_calls")
     return calls is not None and history_list(calls) != []
+
+
+def record_has_tool_calls(record) -> bool:
+    """同时检查 builtin_property 和顶层 tool_calls，空数组或 JSON 空数组视为无工具调用，异常值按有工具处理。"""
+    if not isinstance(record, dict):
+        return False
+    prop = record.get("property")
+    builtin = prop.get("builtin_property") if isinstance(prop, dict) else None
+    return (isinstance(builtin, dict) and has_tool_calls(builtin)) or has_tool_calls(record)
 
 
 def _strict_equal(left, right) -> bool:

@@ -15,6 +15,7 @@ from django.core.cache.backends.db import DatabaseCache
 from django.core.cache.backends.locmem import LocMemCache
 
 from ai_agent.services.agent_trace import trace_footer
+from ai_agent.services.agui_history import record_has_tool_calls
 from ai_agent.services.generative_ui import GenerativeFenceStreamFilter, generative_ui_enabled
 from ai_agent.services.tool_presentation import (
     GENERATIVE_UI_TOOL_NAMES,
@@ -215,8 +216,7 @@ class ChatRun:
                 last_for_turn is not None
                 and last_for_turn.get("role") in {"assistant", "ai"}
                 and last_for_turn.get("status") == "error"
-                and not ((last_for_turn.get("property") or {}).get("builtin_property") or {}).get("tool_calls")
-                and not last_for_turn.get("tool_calls")
+                and not record_has_tool_calls(last_for_turn)
             ):
                 with cache_mutex(f"{key}:transition"):
                     update_chat_owner(key, owner)
@@ -236,8 +236,7 @@ class ChatRun:
                 last.get("role") in {"assistant", "ai"}
                 and last.get("status") in {"complete", "completed", "error"}
                 and _pending_prefix(last) == prefix
-                and not ((last.get("property") or {}).get("builtin_property") or {}).get("tool_calls")
-                and not last.get("tool_calls")
+                and not record_has_tool_calls(last)
             ):
                 update_chat_owner(key, owner)
             elif last is user:

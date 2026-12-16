@@ -1254,6 +1254,7 @@ class GenerativeUIPublicationStore:
                     "source_tool",
                     "alert_id",
                     "id",
+                    "requires_incident_view",
                 )
                 if key in query_context
             }

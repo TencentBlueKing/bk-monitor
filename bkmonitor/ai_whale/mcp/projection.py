@@ -16,6 +16,7 @@ from ai_agent.services.agui_history import (
     EvidenceScopes,
     alert_context_ids,
     failed_without_evidence,
+    history_list,
 )
 from ai_agent.services.generative_ui import (
     GENERATIVE_UI_EXTRA_KEY,
@@ -77,11 +78,28 @@ def _record_message_id(record: dict[str, Any]) -> str:
     return str(builtin.get("message_id") or record.get("message_id") or record.get("id") or "")
 
 
+def _parse_record_tool_calls(record: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+    raw_builtin = _record_builtin(record).get("tool_calls")
+    raw_top = record.get("tool_calls")
+    builtin_calls = None
+    if raw_builtin is not None:
+        builtin_calls = history_list(raw_builtin)
+        if builtin_calls is None:
+            return [{}], False
+    top_calls = None
+    if raw_top is not None:
+        top_calls = history_list(raw_top)
+        if top_calls is None:
+            return [{}], False
+    if builtin_calls and top_calls and builtin_calls != top_calls:
+        return [{}], False
+    calls = builtin_calls or top_calls or []
+    valid = all(isinstance(c, dict) for c in calls)
+    return [c if isinstance(c, dict) else {} for c in calls], valid
+
+
 def _record_tool_calls(record: dict[str, Any]) -> list[dict[str, Any]]:
-    calls = _record_builtin(record).get("tool_calls") or record.get("tool_calls") or []
-    if not isinstance(calls, list):
-        return [{}]
-    return [c if isinstance(c, dict) else {} for c in calls]
+    return _parse_record_tool_calls(record)[0]
 
 
 def _tool_for_access(call: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
@@ -253,8 +271,13 @@ def project_session_turns(
                 extra = (row.get("property") or {}).get("extra") or {}
                 if isinstance(extra, dict) and extra.get(UNVERIFIED_EVIDENCE_KEY):
                     evidence_complete = False
-                row_scopes = extra.get(EVIDENCE_SCOPES_KEY) if isinstance(extra, dict) else None
-                tool_calls = _record_tool_calls(row)
+                raw_scopes = extra.get(EVIDENCE_SCOPES_KEY) if isinstance(extra, dict) else None
+                row_scopes = history_list(raw_scopes) if raw_scopes is not None else None
+                if raw_scopes is not None and row_scopes is None:
+                    evidence_complete = False
+                tool_calls, tool_calls_valid = _parse_record_tool_calls(row)
+                if not tool_calls_valid:
+                    evidence_complete = False
                 if isinstance(row_scopes, list):
                     try:
                         curr_keys = {json.dumps(item, sort_keys=True) for item in row_scopes}
@@ -268,8 +291,9 @@ def project_session_turns(
                 elif seen_scope_keys is not None and not tool_calls:
                     evidence_complete = False
                 scopes = row_scopes
-                refs = extra.get(GENERATIVE_UI_EXTRA_KEY, []) if isinstance(extra, dict) else None
-                if isinstance(refs, list):
+                raw_refs = extra.get(GENERATIVE_UI_EXTRA_KEY, []) if isinstance(extra, dict) else None
+                refs = history_list(raw_refs) if raw_refs is not None else None
+                if refs is not None:
                     pub_refs.extend(r if isinstance(r, dict) else {"publication_id": r} for r in refs)
                 else:
                     evidence_complete = False

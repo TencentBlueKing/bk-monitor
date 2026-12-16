@@ -3,12 +3,14 @@
 from collections import deque
 import hashlib
 import logging
+import time
 
 from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from rest_framework.exceptions import NotFound
 
+from ai_agent.core.session_ownership import _conflicting_owner
 from ai_agent.services.agui import ChatRun
 from ai_agent.services.agui_history import (
     EVIDENCE_SCOPES_KEY,
@@ -19,6 +21,8 @@ from ai_agent.services.agui_history import (
     AguiSessionHistory,
     EvidenceScopes,
     alert_context_ids,
+    history_list,
+    record_has_tool_calls,
 )
 from ai_agent.services.alert_questions import record_recent_question
 from ai_agent.services.card_followup import resolve_followup, split_followup_input
@@ -53,6 +57,27 @@ def _content_session_key(username, content_id):
     return f"ai_agent:agui:content_session:{digest}"
 
 
+def remember_content_sessions(username, session_code, records):
+    """Best-effort fast-path hint from content_id to session_code; never trusted without live verification."""
+    if not enabled() or not username or not session_code or not records:
+        return
+    mapping = {
+        _content_session_key(username, row["id"]): session_code
+        for row in records
+        if isinstance(row, dict) and row.get("id") is not None
+    }
+    if not mapping:
+        return
+    try:
+        cache.set_many(mapping, timeout=_CONTENT_SESSION_TTL)
+    except Exception:
+        for key, value in mapping.items():
+            try:
+                cache.set(key, value, timeout=_CONTENT_SESSION_TTL)
+            except Exception:
+                break
+
+
 def _classify_frontend_records(records, *, session_code=None, username=None):
     buckets = []
     protected = set()
@@ -83,11 +108,16 @@ def _classify_frontend_records(records, *, session_code=None, username=None):
             continue
         if role not in {"assistant", "ai", "tool"}:
             continue
+        has_pub_evidence = (
+            isinstance(extra, dict)
+            and GENERATIVE_UI_EXTRA_KEY in extra
+            and history_list(extra.get(GENERATIVE_UI_EXTRA_KEY)) != []
+        )
         self_marked = bool(
             (role == "tool" and (tid or session_code or username))
-            or (isinstance(extra, dict) and (_PRIVATE_FIELDS.intersection(extra) or GENERATIVE_UI_EXTRA_KEY in extra))
-            or record.get("tool_calls")
-            or (prop.get("builtin_property") or {}).get("tool_calls")
+            or (isinstance(extra, dict) and _PRIVATE_FIELDS.intersection(extra))
+            or has_pub_evidence
+            or record_has_tool_calls(record)
         )
         if self_marked:
             has_evidence = True
@@ -99,7 +129,7 @@ def _classify_frontend_records(records, *, session_code=None, username=None):
     return buckets, protected, unsealed_followups
 
 
-def seal_unattested_followups(interface, session_code, username, records, *, strict=False):
+def seal_unattested_followups(interface, session_code, username, records, *, strict=False, verified_records=False):
     """Persist an unverified marker on legacy follow-ups after an evidence turn so deleting
     the earlier evidence turn cannot re-expose unattested summaries on reload."""
     if not enabled() or not session_code or not username or not isinstance(records, list):
@@ -107,7 +137,7 @@ def seal_unattested_followups(interface, session_code, username, records, *, str
     _, _, unsealed = _classify_frontend_records(records, session_code=session_code, username=username)
     if not unsealed:
         return True
-    all_sealed = True
+    pending = []
     for record in unsealed:
         prop = dict(record.get("property") or {})
         extra = dict(prop.get("extra") or {}) if isinstance(prop.get("extra"), dict) else {}
@@ -122,42 +152,160 @@ def seal_unattested_followups(interface, session_code, username, records, *, str
         }
         if record.get("status"):
             params["status"] = record["status"]
+        pending.append((record, prop, params))
+
+    all_sealed = True
+    if callable(getattr(type(interface), "update_verified_session_contents", None)):
         try:
-            resp = interface.update_chat_session_content(params=params, username=username)
-            ok = isinstance(resp, dict) and resp.get("result") is not False
+            responses = interface.update_verified_session_contents(
+                session_code,
+                [params for _, _, params in pending],
+                username=username,
+                verified_records=records if verified_records else None,
+            )
         except Exception as exc:
-            logger.warning("AG-UI followup seal failed, error_type=%s", type(exc).__name__)
-            ok = False
-        if ok:
-            record["property"] = prop
-        else:
+            logger.warning("AG-UI followup batch seal failed, error_type=%s", type(exc).__name__)
+            responses = []
             all_sealed = False
+        if not isinstance(responses, list) or len(responses) != len(pending):
+            all_sealed = False
+        else:
+            for (record, prop, _), resp in zip(pending, responses):
+                if isinstance(resp, dict) and resp.get("result") is not False:
+                    record["property"] = prop
+                else:
+                    all_sealed = False
+    else:
+        for record, prop, params in pending:
+            try:
+                resp = interface.update_chat_session_content(params=params, username=username)
+                ok = isinstance(resp, dict) and resp.get("result") is not False
+            except Exception as exc:
+                logger.warning("AG-UI followup seal failed, error_type=%s", type(exc).__name__)
+                ok = False
+            if ok:
+                record["property"] = prop
+            else:
+                all_sealed = False
+
     if not all_sealed:
-        for row in records:
-            if row.get("id") is not None:
-                cache.set(_content_session_key(username, row["id"]), session_code, timeout=_CONTENT_SESSION_TTL)
+        remember_content_sessions(username, session_code, records)
         if strict:
             raise ValueError("无法保护后续历史记录，已中止删除，请稍后重试")
     return all_sealed
 
 
+def _record_ids(records):
+    return {str(row["id"]) for row in records if isinstance(row, dict) and row.get("id") is not None}
+
+
+def _iter_owned_session_codes(interface, username, *, deadline):
+    seen = set()
+    scanned = 0
+    for page in range(1, 1001):
+        try:
+            listing = interface.list_chat_sessions(username, page=page, page_size=100, filter_protocol=False)
+        except Exception as exc:
+            raise ValueError("无法确认待删除消息所属会话，已中止删除，请稍后重试") from exc
+        if not isinstance(listing, dict) or listing.get("result") is False:
+            raise ValueError("无法确认待删除消息所属会话，已中止删除，请稍后重试")
+        data = listing.get("data")
+        rows = data.get("results") if isinstance(data, dict) else data
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError("无法确认待删除消息所属会话，已中止删除，请稍后重试")
+        scanned += len(rows)
+        before = len(seen)
+        for row in rows:
+            code = row.get("session_code")
+            if not isinstance(code, str) or not code or code in seen or _conflicting_owner(row, username):
+                continue
+            seen.add(code)
+            yield code
+        if not isinstance(data, dict):
+            return
+        count = data.get("count")
+        more = bool(data.get("next")) or (isinstance(count, int) and scanned < count)
+        if not more:
+            return
+        if not rows or len(seen) == before or time.monotonic() >= deadline:
+            return
+
+
 def prepare_delete_session_contents(interface, content_ids, username, *, session_code=""):
-    """Before deleting records, seal any surviving unattested follow-ups in the affected session."""
+    """Before deleting records, confirm every target ID's owning session from AIDEV and seal
+    any surviving unattested follow-ups. Fail closed if ownership cannot be confirmed."""
     if not enabled() or not username:
         return
-    codes = set()
-    if isinstance(session_code, str) and session_code.strip():
-        codes.add(session_code.strip())
-    for cid in content_ids or ():
-        if cid is None:
-            continue
+    raw_ids = list(content_ids or ())
+    if not raw_ids:
+        return
+    if any(cid is None or str(cid) == "" for cid in raw_ids):
+        raise ValueError("待删除的消息标识无效")
+    target_ids = {str(cid) for cid in raw_ids}
+
+    explicit_code = session_code.strip() if isinstance(session_code, str) and session_code.strip() else ""
+    hint_codes = []
+    if explicit_code:
+        hint_codes.append(explicit_code)
+    for cid in sorted(target_ids):
         cached = cache.get(_content_session_key(username, cid))
-        if isinstance(cached, str) and cached:
-            codes.add(cached)
-    for code in sorted(codes):
-        interface.retrieve_owned_chat_session(code, username=username, access_only=True)
-        records = list(interface.iter_chat_session_contents(code, username=username))
-        seal_unattested_followups(interface, code, username, records, strict=True)
+        if isinstance(cached, str) and cached and cached not in hint_codes:
+            hint_codes.append(cached)
+
+    checked_codes = set()
+    verified_codes = set()
+    matched_sessions = {}
+    missing_ids = set(target_ids)
+
+    for code in hint_codes:
+        checked_codes.add(code)
+        try:
+            interface.retrieve_owned_chat_session(code, username=username, access_only=True)
+        except NotFound:
+            if code == explicit_code:
+                raise
+            continue
+        except Exception as exc:
+            raise ValueError("无法确认待删除消息所属会话，已中止删除，请稍后重试") from exc
+        verified_codes.add(code)
+        try:
+            records = list(interface.iter_chat_session_contents(code, username=username))
+        except Exception as exc:
+            raise ValueError("无法读取会话历史以完成删除前保护，已中止删除，请稍后重试") from exc
+        hits = missing_ids & _record_ids(records)
+        if hits:
+            matched_sessions[code] = records
+            missing_ids -= hits
+            if not missing_ids:
+                break
+
+    if missing_ids:
+        deadline = time.monotonic() + 15.0
+        for code in _iter_owned_session_codes(interface, username, deadline=deadline):
+            if code in checked_codes:
+                continue
+            checked_codes.add(code)
+            try:
+                records = list(interface.iter_chat_session_contents(code, username=username))
+            except Exception as exc:
+                raise ValueError("无法读取会话历史以完成删除前保护，已中止删除，请稍后重试") from exc
+            hits = missing_ids & _record_ids(records)
+            if hits:
+                matched_sessions[code] = records
+                missing_ids -= hits
+                if not missing_ids:
+                    break
+            if time.monotonic() >= deadline:
+                break
+
+    if missing_ids:
+        raise ValueError("无法确认待删除消息所属会话，已中止删除，请刷新后重试")
+
+    for code, records in sorted(matched_sessions.items()):
+        if code not in verified_codes:
+            interface.retrieve_owned_chat_session(code, username=username, access_only=True)
+            verified_codes.add(code)
+        seal_unattested_followups(interface, code, username, records, strict=True, verified_records=True)
 
 
 def frontend_history(response, *, session_code=None, username=None, bk_biz_id=None, session=None):
@@ -330,7 +478,10 @@ def prepare_history(
                 item.get("publication_id") if isinstance(item, dict) else item
                 for row in records
                 if row.get("role") in {"assistant", "ai"}
-                for item in ((row.get("property") or {}).get("extra") or {}).get("generative_ui_publications", [])
+                for item in (
+                    history_list(((row.get("property") or {}).get("extra") or {}).get(GENERATIVE_UI_EXTRA_KEY, []))
+                    or ()
+                )
             }
             if ref.split(".")[0] not in authorized:
                 raise ValueError("卡片引用不可用")

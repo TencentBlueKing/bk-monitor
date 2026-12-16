@@ -12,6 +12,8 @@ from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 
 from ai_agent.services.agui import ChatRun
+from ai_agent.services.agui_history import history_list, record_has_tool_calls
+from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, requires_incident_view
 from ai_agent.services.tool_presentation import GENERATIVE_UI_TOOL_NAMES
 from ai_whale.mcp.contracts import (
     SCHEMA_VERSION,
@@ -43,6 +45,7 @@ from ai_whale.mcp.executor import (
 from ai_whale.mcp.identity import (
     WhaleActor,
     authorize_business_id,
+    authorize_incident_view,
     authorize_log_index_sets_batch,
     authorize_observability_tool,
     fetch_authorized_spaces,
@@ -93,11 +96,13 @@ def _ensure_ready_history(interface, run: WhaleRunState) -> None:
             return
     if tail and tail["role"] != "tool" and tail.get("status") in {"complete", "completed"}:
         prop = tail.get("property") or {}
+        extra = prop.get("extra") if isinstance(prop.get("extra"), dict) else {}
+        pubs = history_list(extra.get(GENERATIVE_UI_EXTRA_KEY, []))
         if (
             (not turn or prop.get("turn_id") == turn)
-            and not (prop.get("builtin_property") or {}).get("tool_calls")
-            and not tail.get("tool_calls")
-            and (str(tail.get("content") or "").strip() or (prop.get("extra") or {}).get("generative_ui_publications"))
+            and not record_has_tool_calls(tail)
+            and pubs is not None
+            and (str(tail.get("content") or "").strip() or bool(pubs))
         ):
             return
 
@@ -255,6 +260,7 @@ def _history_tool_access_checker(actor: WhaleActor, bk_biz_id: int):
 def _artifact_access_checker(actor: WhaleActor, bk_biz_id: int, *, check_tool=None):
     """Verify both the source alert and the card's underlying resource."""
     check_tool = check_tool or _history_tool_access_checker(actor, bk_biz_id)
+    incident_allowed: list[bool] = []
 
     def _check(artifact: dict[str, Any]) -> bool:
         source_alert_id = str(artifact.get("source_alert_id") or "").strip()
@@ -276,6 +282,19 @@ def _artifact_access_checker(actor: WhaleActor, bk_biz_id: int, *, check_tool=No
             if parse_strict_biz_id(getattr(ev, "bk_biz_id", None)) != bk_biz_id:
                 return False
             if not check_tool("get_alert_info", {"id": source_alert_id}):
+                return False
+
+        if requires_incident_view(artifact):
+            if not incident_allowed:
+                try:
+                    authorize_incident_view(actor, bk_biz_id)
+                except Exception:
+                    incident_allowed.append(False)
+                else:
+                    incident_allowed.append(True)
+            if not incident_allowed[0]:
+                return False
+            if not source_alert_id and not check_tool("get_alert_info", {}):
                 return False
 
         card_type = str(artifact.get("card_type") or "").strip().lower()
@@ -692,7 +711,7 @@ def _has_committed_answer(run, records, turns):
         msg_id = builtin.get("message_id") or row.get("message_id")
         return (
             row.get("role") != "tool"
-            and not (builtin.get("tool_calls") or row.get("tool_calls"))
+            and not record_has_tool_calls(row)
             and (not run.assistant_message_id or msg_id == run.assistant_message_id)
         )
     return False

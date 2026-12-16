@@ -16,6 +16,7 @@ from django.db import close_old_connections
 from django.utils import timezone
 
 from ai_agent.services import agui_api
+from ai_agent.services.agui_history import history_list, record_has_tool_calls
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, GenerativeUIPublicationStore
 from ai_agent.services.hermes_executor import run_sync_with_timeout
 from ai_agent.services.observability_tools import CapturedUserContext, inprocess_request_scope
@@ -225,7 +226,7 @@ def _check_assistant_answer_state(
 
     prop = last_row.get("property") or {}
     builtin = prop.get("builtin_property") if isinstance(prop.get("builtin_property"), dict) else {}
-    if builtin.get("tool_calls") or last_row.get("tool_calls"):
+    if record_has_tool_calls(last_row):
         return "absent", ""
 
     # A storage row ID is not the AG-UI message ID issued by the worker.
@@ -237,8 +238,8 @@ def _check_assistant_answer_state(
     if not expected_message_id and extra.get("final_answer") is not True:
         return "absent", ""
     has_body = isinstance(last_row.get("content"), str) and bool(last_row["content"].strip())
-    refs = extra.get(GENERATIVE_UI_EXTRA_KEY, [])
-    if not isinstance(refs, list):
+    refs = history_list(extra.get(GENERATIVE_UI_EXTRA_KEY, []))
+    if refs is None:
         return "absent", ""
     if refs:
         if not msg_id or not tenant_id or bk_biz_id is None:

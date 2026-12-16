@@ -373,6 +373,37 @@ class AIDevInterface:
             self._check_session_content_ids(session_code, [id], username)
         return self.api_client.api.update_chat_session_content(path_params={"id": id}, json=params, **headers)
 
+    def update_verified_session_contents(self, session_code, updates, *, username, verified_records=None):
+        """批量更新同一归属会话的多条内容，复用已核验快照避免逐条重读会话与分页历史。"""
+        headers = _chat_user_headers(username)
+        if not updates:
+            return []
+        update_ids = [item.get("id") for item in updates]
+        if any(item_id is None for item_id in update_ids):
+            raise NotFound("会话内容不存在或无权访问")
+        if verified_records is not None:
+            known_ids = {
+                str(record["id"])
+                for record in verified_records
+                if isinstance(record, dict) and record.get("id") is not None
+            }
+            if any(str(item_id) not in known_ids for item_id in update_ids):
+                raise NotFound("会话内容不存在或无权访问")
+        else:
+            self._check_session_content_ids(session_code, update_ids, username)
+        results = []
+        for params in updates:
+            item_params = {**params, "session_code": session_code}
+            try:
+                resp = self.api_client.api.update_chat_session_content(
+                    path_params={"id": item_params["id"]}, json=item_params, **headers
+                )
+            except Exception as exc:
+                logger.warning("AG-UI session content batch update failed, error_type=%s", type(exc).__name__)
+                resp = None
+            results.append(resp)
+        return results
+
     # ==================== 发起对话 ====================
     def create_chat_completion(
         self,

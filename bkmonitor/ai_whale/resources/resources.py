@@ -265,6 +265,7 @@ class CreateChatSessionContentResource(Resource):
                     reservation.pending({**params, **data})
                 except ValueError as error:
                     raise serializers.ValidationError(str(error)) from None
+                agui_api.remember_content_sessions(username, session_code, [data])
                 return data
             finally:
                 reservation.close()
@@ -309,7 +310,8 @@ class GetChatSessionContentsResource(Resource):
         if agui_api.enabled():
             records = list(aidev_interface.iter_chat_session_contents(session_code, username=username))
             ChatRun.reconcile_web(session_code, username, lambda: records)
-            agui_api.seal_unattested_followups(aidev_interface, session_code, username, records)
+            agui_api.remember_content_sessions(username, session_code, records)
+            agui_api.seal_unattested_followups(aidev_interface, session_code, username, records, verified_records=True)
             return agui_api.frontend_history(
                 {"data": records},
                 session=session,
