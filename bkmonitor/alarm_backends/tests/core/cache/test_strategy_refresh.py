@@ -62,6 +62,12 @@ def run_script(cache, script, keys, args):
         cache.incr(generation_key)
         cache.expire(generation_key, int(args[2]))
         return 1
+    if script == Manager.PROBE_SCRIPT:
+        return sum(cache.exists(key) for key in keys)
+    if script == Manager.RECORD_REFRESHED_SCRIPT:
+        (refreshed_key,) = keys
+        cache.set(refreshed_key, args[0], ex=int(args[1]))
+        return 1
     if script == Manager.DROP_EXPIRED_MARKS_SCRIPT:
         (marks_key,) = keys
         dropped = 0
@@ -90,6 +96,7 @@ def state(monkeypatch):
     cache.flushall()
     cache.set(Manager.BK_BIZ_IDS_CACHE_KEY, "[2, 3]")
     monkeypatch.setattr(Manager, "cache", cache)
+    monkeypatch.setattr(Manager, "_scripts_supported", None)
     monkeypatch.setattr(
         Manager, "_eval", classmethod(lambda cls, script, keys, args: run_script(cache, script, keys, args))
     )
@@ -961,20 +968,122 @@ def test_an_expired_mark_rewritten_after_it_was_read_is_kept(state, monkeypatch)
     assert marks(state)[5]["record_revision"] == 9
 
 
-def test_without_eval_ids_are_published_as_before_and_no_mark_is_written(state, monkeypatch):
-    # 部署的 Redis 不认 EVAL：退回改动前的写法，列表照常发布、列表里的标记照常删，不写新标记，读方照旧走宽限
-    def no_eval(cls, script, keys, args):
-        raise redis.ResponseError("unknown command `eval`, with args beginning with: ")
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "unknown command `eval`, with args beginning with: ",
+        "NOPERM this user has no permissions to run the 'eval' command",
+        "CROSSSLOT Keys in request don't hash to the same slot",
+    ],
+)
+def test_where_scripts_cannot_run_ids_are_published_as_before_and_no_mark_or_refresh_time_is_written(
+    state, monkeypatch, caplog, refusal
+):
+    # 部署的 Redis 跑不了脚本（不认 EVAL、无权限、按槽分片）：退回改动前的写法，列表照常发布、列表里的标记照常删；
+    # 不写新标记，也删掉完成时刻，残留的标记不会再被读方当真；每次都计数、告警
+    def no_scripts(cls, script, keys, args):
+        raise redis.ResponseError(refusal)
 
-    monkeypatch.setattr(Manager, "_eval", classmethod(no_eval))
-    monkeypatch.setattr(Manager, "_eval_unavailable_warned", False)
+    fallback = Mock()
+    monkeypatch.setattr(module.metrics, "ALARM_CACHE_STRATEGY_PUBLICATION_FALLBACK_COUNT", fallback)
+    monkeypatch.setattr(Manager, "_eval", classmethod(no_scripts))
     departing(state)
     put_mark(state, 2, 950)
     put_mark(state, 5, 1000 - 8 * DAY)
-    Manager.smart_refresh()
+    state.cache.set(Manager.REFRESHED_AT_CACHE_KEY, 940)
+    with caplog.at_level("WARNING", logger="cache"):
+        Manager.smart_refresh()
     assert Manager.get_strategy_ids() == [2]
     assert marks(state) == {}
     assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1000
+    assert not state.cache.exists(Manager.REFRESHED_AT_CACHE_KEY)
+    assert "reason=SCRIPTS_UNSUPPORTED, step=publish_strategy_ids" in caplog.text
+    fallback.labels.assert_any_call(step="publish_strategy_ids")
+
+    # 安静轮也不写完成时刻，旧值照样删掉
+    state.histories.clear()
+    state.clock[0] = 1060
+    state.cache.set(Manager.REFRESHED_AT_CACHE_KEY, 1000)
+    Manager.smart_refresh()
+    assert not state.cache.exists(Manager.REFRESHED_AT_CACHE_KEY)
+
+
+def test_a_fallback_publication_drops_the_refresh_time_even_if_the_round_then_fails(state, monkeypatch):
+    def no_scripts(cls, script, keys, args):
+        raise redis.ResponseError("unknown command `eval`")
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(no_scripts))
+    monkeypatch.setattr(Manager, "refresh_strategy", Mock(side_effect=RuntimeError("publication of groups failed")))
+    departing(state)
+    state.cache.set(Manager.REFRESHED_AT_CACHE_KEY, 940)
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert not state.cache.exists(Manager.REFRESHED_AT_CACHE_KEY)
+
+
+def test_a_quiet_round_notices_scripts_lost_after_the_probe(state, monkeypatch):
+    # 进程里探测过能跑脚本，之后部署换成跑不了的（比如切到按槽分片的代理）：安静轮写完成时刻时发现，删掉旧值、改走退路
+    state.histories.clear()
+    Manager.smart_refresh()
+    assert int(state.cache.get(Manager.REFRESHED_AT_CACHE_KEY)) == 1000
+    assert Manager._scripts_supported is True
+
+    def lost(cls, script, keys, args):
+        raise redis.ResponseError("CROSSSLOT Keys in request don't hash to the same slot")
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(lost))
+    state.clock[0] = 1060
+    Manager.smart_refresh()
+    assert not state.cache.exists(Manager.REFRESHED_AT_CACHE_KEY)
+    assert Manager._scripts_supported is False
+
+
+def test_the_script_probe_runs_once_per_process_and_a_transient_failure_is_not_remembered(state, monkeypatch):
+    probes = []
+    loading = [True]
+
+    def probing(cls, script, keys, args):
+        if script == Manager.PROBE_SCRIPT:
+            probes.append(keys)
+            if loading[0]:
+                raise redis.ResponseError("LOADING Redis is loading the dataset in memory")
+        return run_script(state.cache, script, keys, args)
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(probing))
+    departing(state)
+    Manager.smart_refresh()
+    # 瞬时错误：本轮失败，不推进游标，也不记成「跑不了脚本」
+    assert json.loads(state.cache.get(Manager.IDS_CACHE_KEY)) == [1, 2]
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+    assert Manager._scripts_supported is None
+
+    loading[0] = False
+    state.clock[0] = 1060
+    Manager.smart_refresh()
+    state.clock[0] = 1120
+    state.histories.clear()
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert 1 in marks(state)
+    # 探测拿的是发布用到的同一组键，进程里成功一次后不再探测
+    assert probes[1:] == [[Manager.PUBLICATION_GENERATION_CACHE_KEY, Manager.IDS_CACHE_KEY, DEPARTED_KEY]]
+
+
+@pytest.mark.parametrize("failure", [redis.ConnectionError("connection reset"), redis.TimeoutError("timed out")])
+def test_a_connection_failure_of_the_script_fails_the_round_instead_of_bypassing_it(state, monkeypatch, failure):
+    # 网络抖动不是「不提供 EVAL」：本轮失败，不写、不推进游标、不写完成时刻，下一轮重试
+    def flaky(cls, script, keys, args):
+        if script == Manager.PUBLISH_SCRIPT:
+            raise failure
+        return run_script(state.cache, script, keys, args)
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(flaky))
+    departing(state)
+    Manager.smart_refresh()
+    assert json.loads(state.cache.get(Manager.IDS_CACHE_KEY)) == [1, 2]
+    assert marks(state) == {}
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+    assert not state.cache.exists(Manager.REFRESHED_AT_CACHE_KEY)
 
 
 def test_a_script_error_other_than_a_missing_eval_is_not_taken_for_one(state, monkeypatch):

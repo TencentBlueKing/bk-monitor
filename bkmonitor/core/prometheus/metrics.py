@@ -778,6 +778,12 @@ ALARM_CACHE_TASK_TIME = Histogram(
     buckets=(1, 3, 5, 10, 30, 60, 300, INF),
 )
 
+ALARM_CACHE_STRATEGY_PUBLICATION_FALLBACK_COUNT = Counter(
+    name="bkmonitor_alarm_cache_strategy_publication_fallback_total",
+    documentation="策略缓存因 Redis 跑不了发布脚本（不认 EVAL、CROSSSLOT、无权限等）退回旧写法的次数，此时不写离场标记",
+    labelnames=("step",),
+)
+
 # mail report
 MAIL_REPORT_SEND_LATENCY = Histogram(
     name="bkmonitor_mail_report_send_latency",

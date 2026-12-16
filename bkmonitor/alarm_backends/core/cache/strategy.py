@@ -129,8 +129,26 @@ redis.call('INCR', KEYS[1])
 redis.call('EXPIRE', KEYS[1], ARGV[3])
 return 1
 """
-    # 部署的 Redis 不认 EVAL（命令改名、代理禁用）时只告警一次，见 publish_strategy_ids
-    _eval_unavailable_warned = False
+    # KEYS: 发布脚本用到的三个键。只读，探测这个部署能不能对这组键跑脚本（不认 EVAL、按槽分片报 CROSSSLOT、无权限等）
+    PROBE_SCRIPT = """
+return redis.call('EXISTS', KEYS[1], KEYS[2], KEYS[3])
+"""
+    # Redis 跑不了脚本的报错（能力问题，换一轮也一样）；超时、连接错误和 BUSY、LOADING、READONLY 之类不在此列，按本轮失败处理
+    SCRIPT_UNSUPPORTED_ERRORS = (
+        "unknown command",
+        "noperm",
+        "crossslot",
+        "not allowed",
+        "unsupported command",
+        "not supported",
+    )
+    # 进程内记下探测结果：None 还没探测（或上次探测遇到瞬时错误），True 能跑，False 跑不了、走退路
+    _scripts_supported = None
+    # KEYS: 增量刷新完成时刻；ARGV: 本轮开始时刻, TTL。只经 Lua 写：跑不了脚本的环境写不上，也就不会让残留的标记生效
+    RECORD_REFRESHED_SCRIPT = """
+redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+return 1
+"""
     # KEYS: 离场标记；ARGV: 成对的（策略号, 读到的标记值）。值没变才删：读完之后被别的刷新重写的标记不删
     DROP_EXPIRED_MARKS_SCRIPT = """
 local dropped = 0
@@ -761,17 +779,57 @@ return dropped
         return cls.cache.eval(script, len(keys), *keys, *args)
 
     @classmethod
-    def _eval_unavailable(cls, error: ResponseError) -> bool:
-        """这次失败是不是部署的 Redis 不认 EVAL；是就告警一次。"""
-        if "unknown command" not in str(error).lower():
+    def _scripts_unsupported_by(cls, error: Exception) -> bool:
+        """这个报错是不是「Redis 跑不了这个脚本」；是就记进进程，此后走退路。"""
+        if not isinstance(error, ResponseError):
             return False
-        if not cls._eval_unavailable_warned:
-            cls._eval_unavailable_warned = True
-            logger.warning(
-                "[smart_strategy_cache]: departed marks disabled, reason=EVAL_UNAVAILABLE: "
-                "strategy ids are published without a generation check and no departed mark is written"
-            )
+        message = str(error).lower()
+        if not any(marker in message for marker in cls.SCRIPT_UNSUPPORTED_ERRORS):
+            return False
+        cls._scripts_supported = False
+        logger.warning("[smart_strategy_cache]: strategy publication scripts unsupported: %s", error)
         return True
+
+    @classmethod
+    def scripts_supported(cls) -> bool:
+        """
+        这个部署能不能对发布用到的那组键跑 Lua 脚本。进程里第一次用到时拿同一组键做一次只读探测并记下；
+        超时、连接错误等瞬时错误照常抛出（本轮失败），不记，下次再探。
+        """
+        if cls._scripts_supported is None:
+            keys = [cls.PUBLICATION_GENERATION_CACHE_KEY, cls.IDS_CACHE_KEY, cls.DEPARTED_CACHE_KEY]
+            try:
+                cls._eval(cls.PROBE_SCRIPT, keys, [])
+                cls._scripts_supported = True
+            except ResponseError as error:
+                if not cls._scripts_unsupported_by(error):
+                    raise
+        return bool(cls._scripts_supported)
+
+    @classmethod
+    def _note_fallback(cls, step: str):
+        """走退路：每次都计数、告警，运维看得到离场标记没在写。"""
+        metrics.ALARM_CACHE_STRATEGY_PUBLICATION_FALLBACK_COUNT.labels(step=step).inc()
+        logger.warning(
+            "[smart_strategy_cache]: departed marks disabled, reason=SCRIPTS_UNSUPPORTED, step=%s: strategy ids are "
+            "published without a generation check, no departed mark or refresh time is written",
+            step,
+        )
+
+    @classmethod
+    def record_refresh_completed(cls, start_time: float):
+        """记下一轮成功完成的增量刷新（strategy_refreshed_at = 本轮开始时刻）；不提供 EVAL 的环境不写，并删掉旧值。"""
+        if cls.scripts_supported():
+            try:
+                cls._eval(
+                    cls.RECORD_REFRESHED_SCRIPT, [cls.REFRESHED_AT_CACHE_KEY], [int(start_time), cls.CACHE_TIMEOUT]
+                )
+                return
+            except ResponseError as error:
+                if not cls._scripts_unsupported_by(error):
+                    raise
+        cls._note_fallback("record_refresh_completed")
+        cls.cache.delete(cls.REFRESHED_AT_CACHE_KEY)
 
     @classmethod
     def publish_strategy_ids(
@@ -785,19 +843,22 @@ return dropped
         for field, value in new_marks.items():
             args.extend((field, value))
         keys = [cls.PUBLICATION_GENERATION_CACHE_KEY, cls.IDS_CACHE_KEY, cls.DEPARTED_CACHE_KEY]
-        try:
-            return bool(cls._eval(cls.PUBLISH_SCRIPT, keys, args))
-        except ResponseError as error:
-            if not cls._eval_unavailable(error):
-                raise
+        if cls.scripts_supported():
+            try:
+                return bool(cls._eval(cls.PUBLISH_SCRIPT, keys, args))
+            except ResponseError as error:
+                if not cls._scripts_unsupported_by(error):
+                    raise
+        cls._note_fallback("publish_strategy_ids")
         # 退回改动前的写法：列表照常写、在列表里的策略照常删标记，但不写新标记（没有比较交换，标记可能基于旧状态），
-        # 读方对这些策略照旧走缺席宽限
+        # 也删掉增量刷新完成时刻，读方对缺席的策略一律走宽限
         pipeline = cls.cache.pipeline()
         if dropped_marks:
             pipeline.hdel(cls.DEPARTED_CACHE_KEY, *dropped_marks)
         pipeline.set(cls.IDS_CACHE_KEY, json.dumps(list(strategy_ids)), cls.CACHE_TIMEOUT)
         pipeline.incr(cls.PUBLICATION_GENERATION_CACHE_KEY)
         pipeline.expire(cls.PUBLICATION_GENERATION_CACHE_KEY, cls.CACHE_TIMEOUT)
+        pipeline.delete(cls.REFRESHED_AT_CACHE_KEY)
         pipeline.execute()
         return True
 
@@ -809,12 +870,13 @@ return dropped
         args = []
         for field, value in expired.items():
             args.extend((field, value))
-        try:
-            return int(cls._eval(cls.DROP_EXPIRED_MARKS_SCRIPT, [cls.DEPARTED_CACHE_KEY], args) or 0)
-        except ResponseError as error:
-            if not cls._eval_unavailable(error):
-                raise
-        # 不认 EVAL 时直接删：误删一条刚重写的标记，读方只是退回宽限
+        if cls.scripts_supported():
+            try:
+                return int(cls._eval(cls.DROP_EXPIRED_MARKS_SCRIPT, [cls.DEPARTED_CACHE_KEY], args) or 0)
+            except ResponseError as error:
+                if not cls._scripts_unsupported_by(error):
+                    raise
+        # 跑不了脚本时直接删：误删一条刚重写的标记，读方只是退回宽限
         return int(cls.cache.hdel(cls.DEPARTED_CACHE_KEY, *expired) or 0)
 
     @classmethod
@@ -1012,7 +1074,9 @@ return dropped
                 if strategy_id not in updated_strategy_ids
             }
             if new_marks:
-                # 写标记之前再查一次库：确认停用之后又被启用的，本轮不移除、不标记，留给下一轮
+                # 写标记之前再查一次库：确认停用之后又被启用的，本轮不移除、不标记，留给下一轮。
+                # 剩下一个毫秒级的窄窗口：这次查库之后、EVAL 之前，恰好有一次不写历史的重新启用（API v4 开关、导入），
+                # 标记会照写；下一个安静轮写完成时刻后，读方会移除这个已启用的策略，最多到下一轮全量（6 分钟内）才列回来
                 reenabled_ids = set(
                     StrategyModel.objects.filter(
                         id__in=[int(field) for field in new_marks], is_enabled=True
@@ -1612,7 +1676,7 @@ return dropped
         if not histories.exists():
             logger.info(f"[smart_strategy_cache]: no active strategy found in the past {timeshift} seconds, do nothing")
             # 没有变更的安静轮也是一轮成功完成的增量刷新
-            cls.cache.set(cls.REFRESHED_AT_CACHE_KEY, int(start_time), cls.CACHE_TIMEOUT)
+            cls.record_refresh_completed(start_time)
             # 记录执行时间并更新监控指标
             duration = time.time() - start_time
             metrics.ALARM_CACHE_TASK_TIME.labels("0", "smart_strategy", str(exc)).observe(duration)
@@ -1776,7 +1840,7 @@ return dropped
 
         cls.cache.set(cls.LAST_UPDATED_CACHE_KEY, int(start_time), cls.CACHE_TIMEOUT)
         # 本轮成功完成（列表已发布、索引都写完）：冲突、出错的轮在上面已经返回，不写
-        cls.cache.set(cls.REFRESHED_AT_CACHE_KEY, int(start_time), cls.CACHE_TIMEOUT)
+        cls.record_refresh_completed(start_time)
 
 
 class TargetShieldProcessor:

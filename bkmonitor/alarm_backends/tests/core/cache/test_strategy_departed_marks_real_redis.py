@@ -211,6 +211,7 @@ def world(isolated_redis, monkeypatch):
     ):
         monkeypatch.setattr(Manager, name, Mock(__name__=name))
     monkeypatch.setattr(Manager, "cache", client)
+    monkeypatch.setattr(Manager, "_scripts_supported", None)
 
     def listed():
         return sorted(json.loads(client.get(Manager.IDS_CACHE_KEY) or "[]"))
@@ -266,6 +267,18 @@ def test_the_publish_script_writes_only_on_the_generation_it_was_given(world):
     assert w.listed() == [1, 2]
     assert w.client.hgetall(Manager.DEPARTED_CACHE_KEY) == {"4": "kept", "5": "new"}
     assert Manager.read_publication_generation() == "1"
+
+
+def test_the_probe_finds_scripts_supported_on_a_plain_redis(world):
+    assert Manager.scripts_supported()
+    assert Manager._scripts_supported is True
+
+
+def test_the_refresh_time_script_writes_the_round_start_with_the_cache_ttl(world):
+    w = world
+    Manager.record_refresh_completed(1000.7)
+    assert w.client.get(Manager.REFRESHED_AT_CACHE_KEY) == "1000"
+    assert 0 < w.client.ttl(Manager.REFRESHED_AT_CACHE_KEY) <= Manager.CACHE_TIMEOUT
 
 
 def test_the_expired_mark_script_drops_only_values_still_as_read(world):
