@@ -56,6 +56,7 @@ from .unified_mcp import *  # noqa
 from .uptime_check_mcp import *  # noqa
 from .log_collection_update import *  # noqa
 from .ai_repo import *  # noqa
+from .ai_whale_mcp import *  # noqa
 from .log_collection_etl_preview import *  # noqa
 from .alert_v2 import *  # noqa
 from .log_collection_clean_config import *  # noqa

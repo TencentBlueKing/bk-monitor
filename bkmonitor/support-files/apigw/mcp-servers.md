@@ -9,11 +9,12 @@
 
 ## Server 与权限
 
-声明包含 21 个业务 Server。`prod` 在 MCP 市场公开，`stage` 同步为非公开并保持启用。
+共声明 22 个 Server，包括监控小鲸 `ai-whale`。`prod` 在 MCP 市场公开，`stage` 同步为非公开并保持启用。
 `name` 使用现有名称的后缀，例如 `alarm`，网关生成
-`bk-monitor-prod-alarm`。同名 Server 原位更新，既有访问地址保持有效；未声明的 Server 不由此接口删除。
+`bk-monitor-prod-alarm`；监控小鲸生成 `bk-monitor-{stage}-ai-whale`。同名 Server 原位更新，既有访问地址保持有效；未声明的 Server 不由此接口删除。
 
 全部声明的 Server 使用 Streamable HTTP，开启 OAuth2 公开客户端模式和个人令牌，关闭原始响应。
+监控小鲸的 7 个工具要求网关验证个人身份，后端按租户、业务和工具实时校验权限。每位用户每分钟最多请求 60 次，限流服务不可用时返回 503。Unified MCP 不收录这些工具，以免递归调用。
 内部运营入口 `operation-data-query` 不再使用，不纳入注册。线上既有入口不由本次同步停用或删除。
 声明不配置额外的 `target_app_codes`；普通应用的已有 Server 授权由网关保留。
 Server 的个人令牌开关与每个 API 资源的 `oauth2PersonalClientEnabled` 是两层控制；本次不修改资源级鉴权设置。
@@ -54,6 +55,7 @@ Profiling 主动采集的 15 个工具与其他 APM 工具一样定义在 `apm_m
 | metric-collector-query | 6 |
 | metric-collector-edit | 6 |
 | unified | 5 |
+| ai-whale | 7 |
 
 ## 从告警找指标
 

@@ -169,7 +169,9 @@ def test_report_first_answer(settings, monkeypatch, spans, case, expected):
         lookup.assert_not_called()
         assert not any("gen_ai.operation.name" in s.attributes for s in spans.get_finished_spans())
         assert not checks and not detail.called and not graph.called
-        assert "无权" in answer and not rows[-1]["property"].get("extra")
+        assert "无权" in answer and rows[-1]["property"]["extra"] == {
+            "evidence_scopes": [{"tool_name": "get_alert_info", "tool_args": {"id": "42"}}]
+        }
         assert not any(f["type"] == "CUSTOM" for f in frames)
         return
 

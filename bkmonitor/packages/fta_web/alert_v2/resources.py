@@ -62,7 +62,11 @@ from monitor_web.scene_view.resources.custom_metric import GraphDrillDownResourc
 
 class AlertGraphQueryResource(_BaseAlertGraphQueryResource):
     def get_graph_query_params(self, params: dict, alert: AlertDocument) -> dict:
-        return ApmAlertHelper.prepare_graph_query(super().get_graph_query_params(params, alert), alert.strategy)
+        prepared = ApmAlertHelper.prepare_graph_query(super().get_graph_query_params(params, alert), alert.strategy)
+        # Only an in-process caller may supply a guard, never an HTTP parameter.
+        if isinstance(self.context, dict) and "authorize_graph" in self.context:
+            self.context["authorize_graph"](alert, prepared)
+        return prepared
 
 
 class AlertGraphDrillDownResource(_BaseGraphDrillDownResource):
@@ -740,10 +744,14 @@ class AlertTracesResource(Resource):
         # 获取 APM 目标信息
         apm_targets: list[dict[str, Any]] = target.list_related_apm_targets()
         if not apm_targets:
+            if apm_targets == [] and isinstance(self.context, dict) and "authorize_traces" in self.context:
+                self.context["authorize_traces"](alert, None)
             return {"query_config": {}, "list": []}
 
         bk_biz_id: int = alert.event.bk_biz_id
         apm_target: dict[str, Any] = apm_targets[0]
+        if isinstance(self.context, dict) and "authorize_traces" in self.context:
+            self.context["authorize_traces"](alert, apm_target)
 
         # 构建查询时间范围
         dimensions: dict[str, Any] = self._get_dimensions(alert)

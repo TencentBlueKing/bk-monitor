@@ -748,6 +748,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector, *, suggested_
                     {
                         "card_type": card["card_type"],
                         "data": card["data"],
+                        "query_context": card.get("query_context") or {},
                         "title": card.get("title") or "",
                         "block_id": f"{card['card_type']}-{resolved_alert_id}-{uuid4().hex[:6]}",
                     }
@@ -916,7 +917,19 @@ def build_generative_ui_tools(collector: TurnPublicationCollector, *, suggested_
                     sample_count=sample_count,
                     series=series or [],
                 )
-            ref = collector.publish("log_records", data, title=title or "日志明细")
+            context = {}
+            if result_ref and entry["tool_name"] == "search_logs":
+                scope = entry.get("resource_scope") or entry["arguments"]
+                context = {
+                    "source_tool": "search_logs",
+                    "bk_biz_id": entry["bk_biz_id"],
+                    **(
+                        {"target_type": "scene", "index_set_ids": scope.get("index_set_ids", [])}
+                        if scope.get("target_type") == "scene"
+                        else {"index_set_id": scope.get("index_set_id")}
+                    ),
+                }
+            ref = collector.publish("log_records", data, title=title or "日志明细", query_context=context)
         except CardNormalizationError as error:
             return _err("validation_error", str(error), field_path=error.field_path)
         except PublicationStorageError as error:
