@@ -30,6 +30,7 @@ from kernel_api.unified_mcp.permissions import (
     INTERNAL_FIELDS,
     AuthorizationUnavailable,
     authenticated_session_user,
+    log_index_sets,
     log_mcp_event,
     normalize_biz_id_arg,
     session_permission_state,
@@ -101,6 +102,49 @@ def _result_rows(result: Any):
             key = max(lists, key=lambda item: _json_size(item[1]))[0]
             return data[key], lambda rows: {**result, "data": {**data, key: rows}}
     return None, None
+
+
+def _scene_index_set_ids(route, user, biz):
+    """Resolve the complete server routing result, never infer sources from sampled rows."""
+    if not isinstance(route, dict) or route.get("is_partial"):
+        return []
+    explicit = route.get("index_set_ids")
+    if explicit is not None and (
+        not isinstance(explicit, list) or not explicit or not all(type(i) is int and i > 0 for i in explicit)
+    ):
+        return []
+    indices = set(explicit or [])
+    tables = route.get("result_table_id")
+    if tables is None:
+        return sorted(indices)
+    if not isinstance(tables, list) or not tables or not all(isinstance(t, str) and t for t in tables):
+        return []
+    physical = set()
+    for table in tables:
+        if match := re.fullmatch(r"bklog_index_set_([1-9][0-9]{0,18})", table):
+            indices.add(int(match[1]))
+        else:
+            physical.add(table)
+    if physical:
+        try:
+            catalog = log_index_sets(user, biz)
+        except AuthorizationUnavailable:
+            return []
+        matched = set()
+        for item in catalog:
+            if not isinstance(item, dict) or not isinstance(item.get("indices"), list):
+                continue
+            for source in item["indices"]:
+                table = source.get("result_table_id") if isinstance(source, dict) else None
+                if isinstance(table, str) and table in physical:
+                    index = item.get("index_set_id")
+                    if type(index) is not int or index <= 0:
+                        return []
+                    indices.add(index)
+                    matched.add(table)
+        if physical != matched:
+            return []
+    return sorted(indices)
 
 
 def _dashboard_rows(folders):
@@ -876,6 +920,9 @@ class InlineObservabilitySession:
                     hint=f"{required_arg}: required for target_type={target_type}",
                     expected_input=schema_outline(schema),
                 )
+            if target_type == "scene":
+                # The caller's optional index (including a card default) does not select the tables.
+                values.pop("index_set_id", None)
 
         # Strict user-level IAM authorization + isolated request execution
         with inprocess_request_scope(self.user_ctx, self.biz_id_int) as scoped_request:
@@ -919,6 +966,10 @@ class InlineObservabilitySession:
                 for key in ("index_set_id", "app_name", "service_name", "alert_id", "id", "dashboard_uid", "table_id")
                 if type(values.get(key)) in (int, str)
             }
+            if tool_name in {"search_logs", "analyze_field"}:
+                resource_scope["target_type"] = target_type
+                if target_type == "scene":
+                    scoped_request.inline_scene_route = None
             if self._alert_reader and (graph or tool_name == "get_alert_traces"):
                 if graph:
                     tool_name = "alert_graph_query"
@@ -930,6 +981,7 @@ class InlineObservabilitySession:
                     )
                 else:
                     data, resource_scope = self._alert_reader(tool_name, values["alert_id"])
+                    resource_scope = {**resource_scope, "alert_id": values["alert_id"]}
             elif graph:
                 data = _read_alert_graph(
                     alert_id=self._direct_alert_id,
@@ -943,6 +995,9 @@ class InlineObservabilitySession:
                 data = self._query_timing(tool_name, values, state)
             else:
                 data = dispatch_tool(tool_name, dict(values))
+            if resource_scope.get("target_type") == "scene":
+                route = scoped_request.inline_scene_route or data
+                resource_scope["index_set_ids"] = _scene_index_set_ids(route, scoped_request.user, self.biz_id_int)
 
         if tool_name == "search_spans" and self._direct_alert_id:
             from ai_agent.services.alert_instances import project_spans

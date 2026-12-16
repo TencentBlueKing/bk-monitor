@@ -1096,7 +1096,10 @@ def test_bound_log_card_rechecks_digest_verified_context_and_redacts_whole_turn(
 
 @pytest.mark.parametrize("status", ["failed", "cancelled", "timed_out"])
 @pytest.mark.parametrize("locator", ["session_code", "web_url"])
-def test_session_readback_uses_owned_terminal_run(aidev, locator, status):
+def test_session_readback_uses_owned_terminal_run(aidev, locator, status, monkeypatch):
+    if status == "timed_out":
+        monkeypatch.setattr("ai_whale.mcp.coordination.RUN_LIFETIME_SECONDS", 0)
+    reason = "deadline_exceeded" if status == "timed_out" else "reason"
     code = "monitor-2-" + "a" * 32
     run, _ = WhaleSessionCoordinator.reserve_mcp_run(
         tenant_id="system",
@@ -1116,7 +1119,7 @@ def test_session_readback_uses_owned_terminal_run(aidev, locator, status):
     aidev.records = [{"role": "user", "content": "question", "property": {"turn_id": run.turn_id}}]
     value = code if locator == "session_code" else f"/?session_code={code}&bizId=2"
     result = get_whale_session(_actor(), interface=aidev, **{locator: value})
-    assert (result["request_id"], result["status"], result["error_code"]) == (run.request_id, status, "reason")
+    assert (result["request_id"], result["status"], result["error_code"]) == (run.request_id, status, reason)
     for actor, other_code in [
         (_actor("user-b"), code),
         (_actor(tenant_id="other"), code),
@@ -1389,6 +1392,40 @@ def test_trace_checks_target_before_span_read(monkeypatch, granted):
     assert checked == ["get_alert_traces", "search_spans"]
     assert result["status"] == ("empty" if granted else "permission_denied")
     assert calls.apm_web.list_flatten_span.call_count == int(granted)
+
+
+def test_trace_without_related_application_is_empty_and_not_a_partial_failure(monkeypatch):
+    from ai_whale.mcp import alert_evidence
+    from fta_web.alert_v2 import resources
+
+    alert = SimpleNamespace(id="1", event=SimpleNamespace(bk_biz_id=2))
+    monkeypatch.setattr(resources.AlertDocument, "get", lambda *args: alert)
+    target = Mock()
+    target.list_related_apm_targets.return_value = []
+    monkeypatch.setattr(resources, "get_target_instance", lambda doc: target)
+    calls = Mock()
+    monkeypatch.setattr(resources, "resource", calls)
+    authorize = Mock()
+    monkeypatch.setattr(alert_evidence, "authorize_observability_tool", authorize)
+    result = get_alert_evidence(
+        _actor(),
+        alert_id="1",
+        include_metric=False,
+        include_diagnosis=False,
+        include_instances=False,
+        include_logs=False,
+        alert_lookup_fn=lambda *args: (alert, 2),
+        session_factory=lambda *args: SimpleNamespace(execute_tool=lambda query: {"data": {"id": "1", "bk_biz_id": 2}}),
+    )
+    assert result["traces"] == {"status": "empty", "total": 0, "items": []}
+    assert result["status"] == "ok" and not result["partial"]
+    assert [call.args[2] for call in authorize.call_args_list] == ["get_alert_traces"]
+    calls.apm_web.list_flatten_span.assert_not_called()
+    # A resource that omits its callback cannot claim an unverified empty result.
+    monkeypatch.setattr(
+        resources, "AlertTracesResource", lambda **kw: SimpleNamespace(request=lambda **kw: {"list": []})
+    )
+    assert alert_evidence._fetch_authorized_traces(_actor(), 2, "1")["status"] == "permission_denied"
 
 
 @pytest.mark.parametrize("snapshot", [None, {}, {"is_partial": True}, {"status": "failed"}])

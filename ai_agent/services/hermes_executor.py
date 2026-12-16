@@ -363,6 +363,9 @@ class HermesChatExecutor:
                 elif event.type in ("tool_start", "tool_end"):
                     call = event.tool_call
                     tool_call = public_tool_call(call, "start" if event.type == "tool_start" else "end")
+                    if self.agui_history is None:
+                        # Legacy SSE sends this payload directly to the client.
+                        tool_call.pop("_result_ref", None)
                     if event.type == "tool_start":
                         text = json.dumps(
                             {"action": call.name, "action_input": json.loads(tool_call["arguments"])},

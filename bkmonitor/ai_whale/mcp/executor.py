@@ -354,14 +354,19 @@ def _read_answer_with_budget(run, interface, *, expected_message_id, deadline):
         finally:
             _READBACK_SLOTS.release()
 
-    budget = min(_READBACK_TIMEOUT, (deadline - timezone.now()).total_seconds())
-    if budget <= 0 or run.cancel_requested:
+    now = timezone.now()
+    if run.deadline_at <= now:
         return "timed_out", ""
+    budget = min(_READBACK_TIMEOUT, (min(deadline, run.deadline_at) - now).total_seconds())
+    if budget <= 0 or run.cancel_requested:
+        return "uncertain", ""
     try:
         timed_out, result = run_sync_with_timeout(read, timeout=budget)
     except Exception:
-        return "uncertain", ""
-    return ("timed_out", "") if timed_out else result
+        return ("timed_out", "") if run.deadline_at <= timezone.now() else ("uncertain", "")
+    if run.deadline_at <= timezone.now():
+        return "timed_out", ""
+    return ("uncertain", "") if timed_out else result
 
 
 def _stream_answer(interface, run, handle, tracker, actor):
@@ -532,15 +537,17 @@ def reconcile_run(request_id: str, *, interface=None) -> str:
     state, message_id = _read_answer_with_budget(
         run, interface, expected_message_id=run.assistant_message_id, deadline=run.lease_until
     )
-    if state == "timed_out" or run.expired():
+    if run.cancel_requested:
+        status, error = run.STATUS_CANCELLED, ""
+    elif state == "timed_out" or run.deadline_at <= timezone.now():
         status, error = run.STATUS_TIMED_OUT, "deadline_exceeded"
+    elif state == "uncertain" or run.expired():
+        # A single read (or this reader's lease) may expire before the task deadline.
+        # Leave the fence in place. A later poll can acquire the next bounded read.
+        current = WhaleSessionCoordinator.get_run(request_id)
+        return current.status if current else "noop"
     elif state == "confirmed":
         status, error = run.STATUS_SUCCEEDED, ""
-    elif state == "uncertain":
-        current = WhaleSessionCoordinator.get_run(request_id)
-        if current and not current.cancel_requested and not current.expired():
-            return current.status
-        status, error = run.STATUS_TIMED_OUT, "deadline_exceeded"
     else:
         status, error = run.STATUS_FAILED, "worker_lease_lost"
 

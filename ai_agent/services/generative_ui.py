@@ -1236,7 +1236,17 @@ class GenerativeUIPublicationStore:
             # Only the in-process IAM check needs these identifiers. Never forward raw query text.
             artifact["query_context"] = {
                 key: query_context[key]
-                for key in ("bk_biz_id", "index_set_id", "app_name", "service_name", "source_tool", "alert_id", "id")
+                for key in (
+                    "bk_biz_id",
+                    "index_set_id",
+                    "target_type",
+                    "index_set_ids",
+                    "app_name",
+                    "service_name",
+                    "source_tool",
+                    "alert_id",
+                    "id",
+                )
                 if key in query_context
             }
         return artifact

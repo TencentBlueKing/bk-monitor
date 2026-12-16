@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from contextlib import contextmanager
 from typing import Any
@@ -72,6 +73,8 @@ def _ensure_ready_history(interface, run: WhaleRunState) -> None:
         return
     user = records[last_user]
     turn = str((user.get("property") or {}).get("turn_id") or "")
+    if last_user == len(records) - 1 and ChatRun.pending_stopped(run.session_code, run.username, user):
+        return
     if user.get("status") in {"loading", "pending", "streaming"}:
         raise SessionWebRequired()
     tail = next(
@@ -178,18 +181,32 @@ def _history_tool_access_checker(actor: WhaleActor, bk_biz_id: int):
                 if type(args[key]) not in (str, int):
                     return False
                 context[key] = args[key]
-        if tool_name in {"search_logs", "get_index_set_fields"}:
+        if tool_name in {"search_logs", "analyze_field"}:
+            mode = args.get("target_type", "index_set")
+            if mode == "scene":
+                indices = args.get("index_set_ids")
+                return (
+                    isinstance(indices, list)
+                    and bool(indices)
+                    and all(_check_tool(tool_name, {**context, "index_set_id": index}) for index in indices)
+                )
+            if mode != "index_set":
+                return False
+        if tool_name in {"search_logs", "analyze_field", "get_index_set_fields"}:
             index = context.get("index_set_id")
             if type(index) is not int or index <= 0:
                 return False
-        if tool_name in {"get_alert_traces", "search_spans", "get_trace_detail"}:
+        no_target = tool_name == "get_alert_traces" and args.get("no_apm_target") is True
+        if no_target and (not context.get("alert_id") or "app_name" in context):
+            return False
+        if not no_target and tool_name in {"get_alert_traces", "search_spans", "get_trace_detail"}:
             app = context.get("app_name")
             if not isinstance(app, str) or not app.strip() or app != app.strip():
                 return False
         if tool_name != "get_alert_info" and "alert_id" in context:
             if not context["alert_id"] or not _check_tool("get_alert_info", {"id": str(context["alert_id"])}):
                 return False
-        if tool_name == "get_alert_traces" and not _check_tool("search_spans", context):
+        if tool_name == "get_alert_traces" and not no_target and not _check_tool("search_spans", context):
             return False
         if tool_name == "alert_graph_query":
             if not context.get("id") or not _check_tool("get_alert_info", context):
@@ -280,6 +297,30 @@ def _matches_publication(name, args, artifacts):
 def _turn_access_checker(actor: WhaleActor, bk_biz_id: int):
     check_tool = _history_tool_access_checker(actor, bk_biz_id)
     check_artifact = _artifact_access_checker(actor, bk_biz_id, check_tool=check_tool)
+    probes = {}
+
+    def check_probe(args):
+        from ai_agent.services.observability_tools import CapturedUserContext, InlineObservabilitySession
+
+        if not isinstance(args, dict) or parse_strict_biz_id(args.get("bk_biz_id", bk_biz_id)) != bk_biz_id:
+            return False
+        if (getattr(actor.user, "username", None), getattr(actor.user, "tenant_id", None)) != (
+            actor.username,
+            actor.tenant_id,
+        ):
+            return False
+        probe = {key: value for key, value in args.items() if key != "bk_biz_id"}
+        cache_key = json.dumps(probe, sort_keys=True)
+        if cache_key not in probes:
+            # A negative permission diagnosis is valid. Revalidate its subject and
+            # targets through the same read-only operation, never execute the query.
+            ctx = CapturedUserContext(actor.user, actor.username, actor.tenant_id)
+            session = InlineObservabilitySession(user_ctx=ctx, bk_biz_id=bk_biz_id)
+            result = session.call("lookup_permissions", probe)
+            probes[cache_key] = bool(result["scopes"]) and all(
+                state.get("state") in {"granted", "missing", "requires_resource"} for state in result["scopes"]
+            )
+        return probes[cache_key]
 
     def _check(turn_tools, raw_artifacts):
         has_query = False
@@ -296,6 +337,11 @@ def _turn_access_checker(actor: WhaleActor, bk_biz_id: int):
                     continue
                 return False
             if name in {"lookup_tool", "lookup_tool_schema", "lookup_component", "lookup_metadata"}:
+                continue
+            if name == "lookup_permissions":
+                if not check_probe(args):
+                    return False
+                has_query = True
                 continue
             # AG-UI also persists the inline dispatcher with the actual tool nested in its arguments.
             if name == "execute_tool" and isinstance(args, dict):
@@ -340,12 +386,8 @@ def authorized_model_history(actor, run, session, records):
     return accepted
 
 
-def web_history_access(session_code, username, bk_biz_id):
-    """Capture identity on the request thread, before the Web stream starts."""
-    from functools import partial
-
+def _web_actor(session_code, username, bk_biz_id):
     from ai_agent.services.observability_tools import capture_user_context
-    from ai_whale.mcp.alert_evidence import read_inline_alert
 
     captured = capture_user_context()
     embedded = parse_monitor_session_biz_id(session_code)
@@ -355,6 +397,39 @@ def web_history_access(session_code, username, bk_biz_id):
     actor = None
     if captured and captured.username == username and biz is not None:
         actor = WhaleActor(username, captured.tenant_id, captured.user)
+    return actor, biz
+
+
+def authorized_web_turns(session_code, username, bk_biz_id, session, records, protected):
+    """Use the MCP evidence policy on Web reads, without requiring a new user message."""
+    if not session_code or not username:
+        return set()
+    try:
+        if bk_biz_id is None and isinstance(session, dict):
+            bk_biz_id = (session.get("data") or {}).get("bk_biz_id")
+        actor, biz = _web_actor(session_code, username, bk_biz_id)
+        if not actor:
+            return set()
+        _verify_session_scope(session if session is not None else {"data": {}}, actor, session_code, biz)
+        authorize_business_id(actor, biz)
+        bound = [row for row in records if str((row.get("property") or {}).get("turn_id") or "") in protected]
+        return {
+            str(row["property"]["turn_id"])
+            for row in _authorized_records(actor, session_code, biz, bound)
+            if row.get("role") in {"assistant", "ai"} and (row.get("property") or {}).get("turn_id")
+        }
+    except Exception:
+        return set()
+
+
+def web_history_access(session_code, username, bk_biz_id):
+    """Capture identity on the request thread, before the Web stream starts."""
+    from functools import partial
+
+    from ai_whale.mcp.alert_evidence import read_inline_alert
+
+    actor, biz = _web_actor(session_code, username, bk_biz_id)
+    embedded = parse_monitor_session_biz_id(session_code)
 
     def filter_records(session, records):
         if not actor or (embedded is None and (session.get("data") or {}).get("bk_biz_id") is None):
@@ -627,6 +702,13 @@ def get_whale_session(
     if run is None:
         # The user write and queue transition can both have happened during history pagination.
         active, busy = _session_state(actor, session_code, biz, aidev, records=records)
+        if (
+            turns
+            and records[-1].get("role") == "user"
+            and turns[-1]["turn_id"] == (records[-1].get("property") or {}).get("turn_id")
+            and ChatRun.pending_stopped(session_code, actor.username, records[-1])
+        ):
+            turns[-1]["status"] = WhaleRunState.STATUS_CANCELLED
     if run is None and (turns or before) and not (active or busy):
         latest_id = turns[-1]["turn_id"] if turns else before.request_id
         if before and not any(turn["turn_id"] == before.turn_id for turn in turns):

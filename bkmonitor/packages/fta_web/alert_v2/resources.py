@@ -744,6 +744,8 @@ class AlertTracesResource(Resource):
         # 获取 APM 目标信息
         apm_targets: list[dict[str, Any]] = target.list_related_apm_targets()
         if not apm_targets:
+            if apm_targets == [] and isinstance(self.context, dict) and "authorize_traces" in self.context:
+                self.context["authorize_traces"](alert, None)
             return {"query_config": {}, "list": []}
 
         bk_biz_id: int = alert.event.bk_biz_id

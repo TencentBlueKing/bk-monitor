@@ -17,7 +17,7 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "ai_whale.tests.offline_settings
 if not apps.ready:
     django.setup()
 
-from ai_agent.services import agui_api, generative_ui, hermes_executor, observability_tools, tool_presentation
+from ai_agent.services import agui, agui_api, generative_ui, hermes_executor, observability_tools, tool_presentation
 from ai_agent.services.alert_diagnosis_cards import project_alert_analysis_result
 from ai_agent.services.hermes_history import convert_session_context
 from ai_agent.tests.test_alert_log_query import _alert, _fields, _index, _row
@@ -106,10 +106,6 @@ def test_real_stream_publication_and_iam_replay(monkeypatch, interface, kind):
     monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", lambda **kw: projection)
     frames = _web_answer(interface, "告警 42 期间有哪些异常日志？" if kind == "direct" else "查看告警 42 的日志分析")
     assert "whale_iam_scope" not in str(frames)
-    public = agui_api.frontend_history(
-        {"data": interface.rows}, session_code=CODE, username=ACTOR.username, bk_biz_id=7
-    )
-    assert "whale_iam_scope" not in str(public) and "evidence_scopes" not in str(public)
     assert interface.rows[-1]["property"]["extra"]["generative_ui_publications"]
     if kind == "direct":
         scopes = [(r["property"].get("extra") or {}).get("whale_iam_scope") for r in interface.rows]
@@ -124,10 +120,15 @@ def test_real_stream_publication_and_iam_replay(monkeypatch, interface, kind):
             assert resource_context["index_set_id"] == 3
 
     monkeypatch.setattr(sessions, "authorize_observability_tool", authorize)
+    public = _web_history(interface)
+    assert "whale_iam_scope" not in str(public) and "evidence_scopes" not in str(public)
     result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
     if kind == "unattributed":
         assert not result["artifacts"] and result["partial"]
+        assert public == [interface.rows[0]]
         return
+    assert interface.rows[-1]["content"] in public[-1]["content"] and "generative_ui" in public[-1]["content"]
+    assert any(row["role"] == "tool" for row in public)
     assert not result["partial"] and result["answer_text"] == interface.rows[-1]["content"]
     assert result["artifacts"][0]["card_type"] == ("log_records" if kind == "direct" else "alert_log")
     assert "search_logs" in checks and "query_context" not in str(result)
@@ -145,10 +146,342 @@ def test_real_stream_publication_and_iam_replay(monkeypatch, interface, kind):
             raise PermissionDenied()
 
     monkeypatch.setattr(sessions, "authorize_observability_tool", revoked)
+    assert all(row["role"] == "user" for row in _web_history(interface))
     assert sessions.authorized_model_history(ACTOR, run, owned, interface.rows) == [interface.rows[-1]]
     result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
     assert result["partial"] and result["turns"][0]["artifacts"] == []
     assert "synthetic" not in str(result) and source_text not in str(result) and "card followup" not in str(result)
+
+
+def _web_history(interface):
+    return agui_api.frontend_history(
+        {"data": interface.rows},
+        session_code=CODE,
+        username=ACTOR.username,
+        bk_biz_id=7,
+        session=interface.retrieve_owned_chat_session.return_value,
+    )
+
+
+def _stream_tools(interface, collector, calls):
+    interface.rows.append({"role": "user", "content": "question", "property": {"turn_id": collector.turn_id}})
+    history, run = agui_api.prepare_history(interface, CODE, ACTOR.username, bk_biz_id=7)
+    chunks = []
+    for i, (name, arguments, result) in enumerate(calls):
+        call = SimpleNamespace(id=f"call-{i}", name=name, arguments=arguments, result=result)
+        chunks.append("data: " + json.dumps({"event": "think", "tool_call": agui.public_tool_call(call, "end")}))
+    chunks.extend(['data: {"event":"text","content":"answer"}', 'data: {"event":"done"}'])
+    frames = list(agui.stream_events(CODE, iter(chunks), history, run, Mock(), generative_ui_collector=collector))
+    assert "RUN_FINISHED" in frames[-1] and "_result_ref" not in str(frames)
+    return interface.rows[-1]["property"].get("extra", {})
+
+
+@pytest.fixture
+def collector(interface):
+    return generative_ui.TurnPublicationCollector(
+        session_code=CODE, username=ACTOR.username, tenant_id=ACTOR.tenant_id, bk_biz_id=7, turn_id="stream"
+    )
+
+
+@pytest.mark.parametrize("serialized", [False, True])
+def test_large_tool_receipt_keeps_server_reference_outside_clipped_display(
+    monkeypatch, interface, collector, serialized
+):
+    check = Mock()
+    monkeypatch.setattr(sessions, "authorize_observability_tool", check)
+    ref = collector.evidence_store.record("search_logs", {}, arguments={"index_set_id": 3})
+    receipt = {"data": "x" * 18000, "result_ref": ref}
+    args = {"tool_name": "search_logs", "tool_args": {"index_set_id": 8}}
+    extra = _stream_tools(
+        interface, collector, [("execute_tool", args, json.dumps(receipt) if serialized else receipt)]
+    )
+    assert "已截断" in interface.rows[-2]["content"] and ref not in interface.rows[-2]["content"]
+    assert extra["evidence_scopes"] == [{"tool_name": "search_logs", "tool_args": {"bk_biz_id": 7, "index_set_id": 3}}]
+    assert sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)["answer_text"] == "answer"
+    check.assert_called_once_with(ACTOR, 7, "search_logs", resource_context={"bk_biz_id": 7, "index_set_id": 3})
+    check.side_effect = PermissionDenied()
+    assert _web_history(interface) == [interface.rows[0]]
+
+
+@pytest.mark.parametrize("tool", ["search_logs", "analyze_field"])
+@pytest.mark.parametrize("supplied", [False, True])
+def test_scene_replay_checks_all_routed_indices_and_ignores_caller_index(
+    monkeypatch, interface, collector, tool, supplied
+):
+    from asgiref.sync import async_to_sync
+    from ai_agent.services.component_tools import query_context_from_evidence
+    from kernel_api.resource import log_search
+
+    grant = {"state": "granted", "authorization_source": "native", "matched_action_id": "read"}
+    monkeypatch.setattr(observability_tools, "session_permission_state", lambda *a, **kw: grant)
+    catalog = [{"index_set_id": 4, "indices": [{"result_table_id": "physical"}]}]
+    monkeypatch.setattr(observability_tools, "log_index_sets", lambda user, biz: catalog)
+    monkeypatch.setattr(log_search, "bk_biz_id_to_space_uid", lambda biz: "space")
+    payload = {"result_table_id": ["bklog_index_set_3", "physical", "physical"]}
+    if tool == "search_logs":
+        payload.update({"list": [{"log": "sample", "__index_set_id__": 3}], "total": 2})
+    else:
+        payload["series"] = []
+    api = Mock(return_value=payload)
+    monkeypatch.setattr(log_search, "call_log_api", api)
+    handlers = observability_tools.build_inline_observability_tools(
+        bk_biz_id=7, evidence_store=collector.evidence_store
+    )
+    execute = next(t.handler for t in handlers if t.name == "execute_tool")
+    conditions = [[{"field_name": "scene", "op": "eq", "value": ["sample"]}]]
+    values = {"target_type": "scene", "table_id_conditions": conditions}
+    if supplied:
+        values["index_set_id"] = 8
+    if tool == "search_logs":
+        values["keep_columns"] = ["log"]
+    else:
+        values.update(field_name="level", order_by="value")
+    args = {"tool_name": tool, "tool_args": values, "time_range": {"lookback": 5, "unit": "minutes"}}
+    receipt = execute(**args)
+    assert receipt.get("status") == "success", receipt
+    assert api.call_args.kwargs["table_id_conditions"] == conditions and "index_set_id" not in api.call_args.kwargs
+    assert "_resource_scope" not in receipt
+    entry = collector.evidence_store.get(receipt["result_ref"])
+    expected = {"target_type": "scene", "index_set_ids": [3, 4]}
+    assert entry["resource_scope"] == expected
+    context = query_context_from_evidence(entry)
+    assert expected.items() <= context.items() and "index_set_id" not in context
+    if tool == "search_logs":
+        tools = tool_presentation.build_generative_ui_tools(collector)
+        publish = next(t.handler for t in tools if t.name == "publish_log_records_card")
+        assert json.loads(async_to_sync(publish)(result_ref=receipt["result_ref"]))["status"] == "staged"
+    extra = _stream_tools(interface, collector, [("execute_tool", args, receipt)])
+    scope = {"tool_name": tool, "tool_args": {"bk_biz_id": 7, **expected}}
+    assert scope in extra["evidence_scopes"] and "table_id_conditions" not in str(extra)
+    checks = []
+    denied = set()
+
+    def authorize(actor, biz, name, *, resource_context):
+        index = resource_context["index_set_id"]
+        checks.append((name, index))
+        if index in denied:
+            raise PermissionDenied()
+
+    monkeypatch.setattr(sessions, "authorize_observability_tool", authorize)
+    result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert not result["partial"] and result["answer_text"] == "answer"
+    assert set(checks) == {(tool, 3), (tool, 4)}
+    assert bool(result["artifacts"]) == (tool == "search_logs")
+    _followup(interface, "next", "derived")
+    assert scope in interface.rows[-1]["property"]["extra"]["evidence_scopes"]
+    denied.add(4)
+    assert all(row["role"] == "user" for row in _web_history(interface))
+    result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert result["partial"] and "derived" not in str(result) and not result["turns"][0]["artifacts"]
+    assert len(_followup(interface, "more", "fresh").model_records) == 1
+
+
+@pytest.mark.parametrize("tool", ["search_logs", "analyze_field"])
+def test_scene_cannot_fall_back_to_caller_index_or_incomplete_table_mapping(monkeypatch, interface, collector, tool):
+    monkeypatch.setattr(observability_tools, "log_index_sets", lambda user, biz: [])
+    for route in (
+        {"result_table_id": ["bklog_index_set_3", "unknown"]},
+        {"result_table_id": ["bklog_index_set_3"], "is_partial": True},
+        {"index_set_ids": [3, True]},
+        {"list": [{"__index_set_id__": 3}]},
+    ):
+        assert observability_tools._scene_index_set_ids(route, ACTOR.user, 7) == []
+    assert observability_tools._scene_index_set_ids({"index_set_ids": [4, 3, 4]}, ACTOR.user, 7) == [3, 4]
+    authorize = Mock()
+    monkeypatch.setattr(sessions, "authorize_observability_tool", authorize)
+    check = sessions._history_tool_access_checker(ACTOR, 7)
+    values = {"target_type": "scene", "index_set_id": 8}
+    for ids in (None, [], [True], [0], ["3"]):
+        assert not check(tool, {**values, "index_set_ids": ids})
+    authorize.assert_not_called()
+    assert check(tool, {"target_type": "index_set", "index_set_id": 8})
+    # A pre-fix receipt may have retained only the caller index in both attestations.
+    ref = collector.evidence_store.record(tool, {}, arguments={"index_set_id": 8})
+    args = {"tool_name": tool, "tool_args": values}
+    _stream_tools(interface, collector, [("execute_tool", args, {"result_ref": ref})])
+    assert sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)["partial"]
+    assert _web_history(interface) == [interface.rows[0]]
+
+
+@pytest.mark.parametrize("error", ["timeout", "permission_denied"])
+def test_timeline_survives_failed_supplement_but_not_alert_revocation(monkeypatch, interface, error):
+    from ai_agent.tests.test_alert_instances import _service
+
+    alert = _service()
+    summary = {key: alert[key] for key in ("status", "begin_time", "end_time")}
+    summary.update(alert_id="42", timeline="告警 42 已恢复。")
+    diagnosis = {"status": "analysis_task_missing", "alert_summary": summary}
+    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", lambda **kw: diagnosis)
+    monkeypatch.setattr(
+        "kernel_api.unified_mcp.permissions.session_permission_state", lambda *a, **kw: {"authorized": True}
+    )
+    monkeypatch.setattr(observability_tools, "_action_display_name", lambda action: action)
+    monkeypatch.setattr(observability_tools, "dispatch_tool", lambda name, args: alert)
+    granted = {"state": "granted", "authorization_source": "native", "matched_action_id": "read"}
+
+    def permit(tool, *a, **kw):
+        if tool.name == "execute_range_query":
+            if error == "permission_denied":
+                return {"state": "missing"}
+            raise AssertionError("timed-out query should never execute")
+        return granted
+
+    monkeypatch.setattr(observability_tools, "session_permission_state", permit)
+    if error == "timeout":
+        clock = Mock()
+        clock.monotonic.return_value = float("inf")
+        monkeypatch.setattr(observability_tools, "time", clock)
+    _web_answer(interface, "帮我分析告警ID为42的告警事件")
+    answer = interface.rows[-1]["content"]
+    assert "已恢复" in answer and error in interface.rows[-2]["content"]
+    assert interface.rows[-3]["property"]["extra"] == {"whale_no_evidence": True}
+    check = Mock()
+    monkeypatch.setattr(sessions, "authorize_observability_tool", check)
+    result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert not result["partial"] and result["answer_text"] == answer and result["tools"][-1]["status"] == "failed"
+    assert {c.args[2] for c in check.call_args_list} == {"get_alert_info"}
+    assert "whale_no_evidence" not in str(_web_history(interface))
+    check.side_effect = PermissionDenied()
+    assert answer not in str(sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface))
+    check.side_effect = None
+    interface.rows[-2]["status"] = "complete"
+    assert sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)["partial"]
+
+
+@pytest.mark.parametrize("receipt", [{"status": "success"}, {"isError": True, "error": "timeout", "data": [1]}])
+def test_unattested_tool_output_is_not_a_confirmed_failure(interface, collector, receipt, monkeypatch):
+    monkeypatch.setattr(sessions, "authorize_observability_tool", Mock())
+    args = {"tool_name": "search_logs", "tool_args": {"index_set_id": 3}}
+    extra = _stream_tools(interface, collector, [("execute_tool", args, receipt)])
+    assert "evidence_scopes" not in extra and "whale_no_evidence" not in str(interface.rows)
+    assert sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)["partial"]
+    assert _web_history(interface) == [interface.rows[0]]
+
+
+@pytest.mark.parametrize("mixed", [True, False])
+def test_permission_probe_rechecks_its_target_and_preserves_other_queries(monkeypatch, interface, collector, mixed):
+    from kernel_api.unified_mcp import permissions
+
+    monkeypatch.setattr(permissions, "_validate_business_scope", Mock())
+    checked = []
+
+    def probe(tool, request, biz, context, **kwargs):
+        checked.append((tool.name, request.user.username, biz, context))
+        return {"state": "missing", "authorized": False}
+
+    monkeypatch.setattr(observability_tools, "session_permission_state", probe)
+    authorize = Mock()
+    monkeypatch.setattr(sessions, "authorize_observability_tool", authorize)
+    args = {"tool_name": "search_logs", "resource_context": {"index_set_id": 8}}
+    calls = [("lookup_permissions", args, {"authorized": False, "bk_biz_id": "7"})]
+    if mixed:
+        ref = collector.evidence_store.record("search_logs", {}, arguments={"index_set_id": 3})
+        calls.append(("execute_tool", {"tool_name": "search_logs"}, {"result_ref": ref}))
+    extra = _stream_tools(interface, collector, calls)
+    assert {"tool_name": "lookup_permissions", "tool_args": args} in extra["evidence_scopes"]
+    result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert result["answer_text"] == "answer" and not result["partial"]
+    assert checked == [("search_logs", ACTOR.username, 7, {"index_set_id": 8})]
+    assert [c.args[2] for c in authorize.call_args_list] == (["search_logs"] if mixed else [])
+    _followup(interface, "derived", "followup")
+    assert extra["evidence_scopes"] == interface.rows[-1]["property"]["extra"]["evidence_scopes"]
+    if mixed:
+        authorize.side_effect = PermissionDenied()
+        assert sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)["partial"]
+        authorize.side_effect = None
+    monkeypatch.setattr(observability_tools, "session_permission_state", Mock(side_effect=PermissionDenied()))
+    assert not any(row["role"] != "user" for row in _web_history(interface))
+
+
+def test_permission_probe_cannot_cross_business_or_impersonate_user(monkeypatch):
+    probe = Mock()
+    monkeypatch.setattr(observability_tools.InlineObservabilitySession, "call", probe)
+    check = sessions._turn_access_checker(ACTOR, 7)
+    assert not check([("lookup_permissions", {"bk_biz_id": 8})], [])
+    other = sessions._turn_access_checker(WhaleActor("other", ACTOR.tenant_id, ACTOR.user), 7)
+    assert not other([("lookup_permissions", {})], [])
+    probe.assert_not_called()
+
+
+def test_empty_trace_replay_requires_server_confirmation_and_alert_access(monkeypatch, interface, collector):
+    authorize = Mock()
+    monkeypatch.setattr(sessions, "authorize_observability_tool", authorize)
+    args = {"tool_name": "get_alert_traces", "tool_args": {"alert_id": "42"}}
+    ref = collector.evidence_store.record(
+        "get_alert_traces", {"list": []}, arguments=args["tool_args"], resource_scope={"no_apm_target": True}
+    )
+    _stream_tools(interface, collector, [("execute_tool", args, {"result_ref": ref})])
+    assert _web_history(interface)[-1]["content"] == "answer"
+    assert {c.args[2] for c in authorize.call_args_list} == {"get_alert_info", "get_alert_traces"}
+    authorize.side_effect = PermissionDenied()
+    assert _web_history(interface) == [interface.rows[0]]
+    authorize.side_effect = None
+    call = interface.rows[1]["property"]
+    call["extra"].clear()
+    args["tool_args"]["no_apm_target"] = True
+    call["builtin_property"]["tool_calls"][0]["function"]["arguments"] = json.dumps(args)
+    assert sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)["partial"]
+
+
+def test_web_resource_checks_identity_and_live_iam_before_returning_tool_rows(monkeypatch, interface):
+    from ai_agent.services import metrics_reporter
+    from ai_whale.resources import resources
+
+    monkeypatch.setattr(resources, "aidev_interface", interface)
+    monkeypatch.setattr(resources, "get_request_username", lambda: ACTOR.username)
+    monkeypatch.setattr(metrics_reporter, "get_request_username", lambda: ACTOR.username)
+    check = Mock()
+    monkeypatch.setattr(sessions, "authorize_observability_tool", check)
+    _followup(interface, "protected", "log evidence", index=3)
+    legacy = {"role": "assistant", "content": "ordinary"}
+    interface.rows.insert(0, legacy)
+    resource = resources.GetChatSessionContentsResource()
+    args = {"session_code": CODE, "bk_biz_id": 7}
+    visible = resource.perform_request(args)
+    assert visible[-1]["content"] == "log evidence" and any(row["role"] == "tool" for row in visible)
+    check.assert_called_once_with(ACTOR, 7, "search_logs", resource_context={"bk_biz_id": 7, "index_set_id": 3})
+    interface.rows.append({"role": "tool", "content": "orphan", "property": {"turn_id": "orphan"}})
+    assert resource.perform_request({"session_code": CODE}) == visible
+    check.side_effect = PermissionDenied()
+    assert resource.perform_request(args) == [legacy, interface.rows[1]]
+    check.side_effect = None
+    assert resource.perform_request({**args, "bk_biz_id": 8}) == [legacy, interface.rows[1]]
+    interface.retrieve_owned_chat_session.return_value["data"]["bk_tenant_id"] = "other"
+    assert resource.perform_request(args) == [legacy, interface.rows[1]]
+
+
+@pytest.mark.parametrize("hidden", ["revoked", "missing_card", "partial", "none"])
+def test_short_question_never_crosses_a_filtered_turn(monkeypatch, interface, hidden):
+    from ai_agent.services import alert_followup
+
+    check = Mock()
+    monkeypatch.setattr(sessions, "authorize_observability_tool", check)
+    collector = generative_ui.TurnPublicationCollector(
+        session_code=CODE, username=ACTOR.username, bk_biz_id=7, tenant_id=ACTOR.tenant_id
+    )
+    for turn, alert_id in (("first", "41"), ("second", "42")):
+        history = _followup(
+            interface, turn, "done", question=f"分析告警 {alert_id}", index=3 if turn == "second" else None
+        )
+        history.direct_alert_id = alert_id
+        alert_followup.remember_alert(history, collector, "done")
+    if hidden == "revoked":
+
+        def authorize(actor, biz, name, *, resource_context):
+            if name == "search_logs":
+                raise PermissionDenied()
+
+        check.side_effect = authorize
+    elif hidden == "missing_card":
+        interface.rows[-1]["property"]["extra"]["generative_ui_publications"] = ["missing"]
+    elif hidden == "partial":
+        interface.rows.insert(-1, {"role": "hidden", "property": {"turn_id": "second"}})
+    current = _followup(interface, "third", "next", question="恢复了吗")
+    resolved = alert_followup.resolve_short_question(current, collector)
+    if hidden == "none":
+        assert "42" in resolved
+    else:
+        assert current.previous_exchange is None and resolved is None
 
 
 @pytest.mark.parametrize("entry", ["worker", "web"])
@@ -527,3 +860,43 @@ def test_business_mcp_grant_never_replaces_instance_iam(monkeypatch, interface, 
     assert not any(action in {"using_log_mcp", "using_apm_mcp"} for action, _, _ in checks)
     denied.clear()
     assert sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)["answer_text"] == "restricted"
+
+
+def test_interrupted_followup_turn_persists_inherited_scopes_and_hides_in_web_on_revoke(monkeypatch, interface):
+    monkeypatch.setattr(sessions, "authorize_observability_tool", Mock())
+    _followup(interface, "first", "secret-from-index-4", index=4)
+
+    # Simulate an interrupted follow-up that repeats the previous turn's evidence without new tools.
+    interface.rows.append({"role": "user", "content": "repeat it", "property": {"turn_id": "second"}})
+    history, handle = agui_api.prepare_history(
+        interface,
+        CODE,
+        ACTOR.username,
+        bk_biz_id=7,
+        history_filter=lambda session, rows: sessions.authorized_model_history(
+            ACTOR, SimpleNamespace(session_code=CODE, bk_biz_id=7, turn_id="second"), session, rows
+        ),
+    )
+    try:
+        history.record({"type": "TEXT_MESSAGE_START", "messageId": "second-partial"})
+        history.record({"type": "TEXT_MESSAGE_CONTENT", "delta": "repeating secret-from-index-4"})
+        history.finish(interrupted=True)
+    finally:
+        handle.close()
+
+    partial_row = interface.rows[-1]
+    assert partial_row["status"] == "error"
+    assert "final_answer" not in (partial_row["property"].get("extra") or {})
+    assert partial_row["property"]["extra"]["evidence_scopes"]
+
+    def revoke(_actor, _biz, name, *, resource_context):
+        if name == "search_logs" and resource_context.get("index_set_id") == 4:
+            raise PermissionDenied()
+
+    monkeypatch.setattr(sessions, "authorize_observability_tool", revoke)
+    web_rows = agui_api.frontend_history(
+        {"data": interface.rows}, session_code=CODE, username=ACTOR.username, bk_biz_id=7
+    )
+    assert "secret-from-index-4" not in str(web_rows)
+    mcp_res = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert mcp_res["partial"] and "secret-from-index-4" not in str(mcp_res)

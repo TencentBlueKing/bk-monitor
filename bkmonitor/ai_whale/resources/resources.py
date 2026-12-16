@@ -302,12 +302,15 @@ class GetChatSessionContentsResource(Resource):
         username = get_request_username()
         bk_biz_id = _request_bk_biz_id(validated_request_data)
         logger.info("GetChatSessionContentResource: try to get content with session_code->[%s]", session_code)
-        aidev_interface.retrieve_owned_chat_session(session_code, username=username, access_only=agui_api.enabled())
+        session = aidev_interface.retrieve_owned_chat_session(
+            session_code, username=username, access_only=agui_api.enabled()
+        )
         if agui_api.enabled():
             records = list(aidev_interface.iter_chat_session_contents(session_code, username=username))
             ChatRun.reconcile_web(session_code, username, lambda: records)
             return agui_api.frontend_history(
                 {"data": records},
+                session=session,
                 session_code=session_code,
                 username=username,
                 bk_biz_id=bk_biz_id,
@@ -498,7 +501,7 @@ class StopSessionContentResource(Resource):
         session_code, username = validated_request_data["session_code"], get_request_username()
         # The cache key includes the authenticated user. Other users cannot stop
         # this run by supplying its session code or a username in the request.
-        return {"stopped": ChatRun.stop(session_code, username)}
+        return {"stopped": ChatRun.stop(session_code, username, interface=aidev_interface)}
 
 
 # -------------------- 凭证管理 -------------------- #

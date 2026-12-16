@@ -871,10 +871,15 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                 )
             context = {}
             if result_ref and entry["tool_name"] == "search_logs":
+                scope = entry.get("resource_scope") or entry["arguments"]
                 context = {
                     "source_tool": "search_logs",
                     "bk_biz_id": entry["bk_biz_id"],
-                    "index_set_id": (entry.get("resource_scope") or entry["arguments"]).get("index_set_id"),
+                    **(
+                        {"target_type": "scene", "index_set_ids": scope.get("index_set_ids", [])}
+                        if scope.get("target_type") == "scene"
+                        else {"index_set_id": scope.get("index_set_id")}
+                    ),
                 }
             ref = collector.publish("log_records", data, title=title or "日志明细", query_context=context)
         except CardNormalizationError as error:

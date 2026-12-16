@@ -7,7 +7,14 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY, HISTORY_SCOPE_KEY, EvidenceScopes, alert_context_ids
+from ai_agent.services.agui_history import (
+    EVIDENCE_SCOPES_KEY,
+    HISTORY_SCOPE_KEY,
+    NO_EVIDENCE_KEY,
+    EvidenceScopes,
+    alert_context_ids,
+    failed_without_evidence,
+)
 from ai_agent.services.generative_ui import (
     GENERATIVE_UI_EXTRA_KEY,
     GenerativeUIPublicationStore,
@@ -86,6 +93,28 @@ def _tool_for_access(call: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
         except (ValueError, RecursionError):
             args = None
     return (name if isinstance(name, str) else "", args if isinstance(args, dict) else None)
+
+
+def _bound_tool_arguments(name, args, scope):
+    """Routing and the absence of an APM target can only be attested by the server."""
+    supplied = args.get("tool_args") if name == "execute_tool" and isinstance(args, dict) else args
+    scene = isinstance(supplied, dict) and supplied.get("target_type") == "scene"
+    if scope is None:
+        if scene or isinstance(supplied, dict) and "no_apm_target" in supplied:
+            return None
+        return args
+    if (
+        name != "execute_tool"
+        or not isinstance(scope, dict)
+        or not isinstance(args, dict)
+        or args.get("tool_name") != scope.get("tool_name")
+        or not isinstance(scope.get("tool_args"), dict)
+    ):
+        return None
+    # Old scene receipts may contain only the caller's optional index.
+    if scene and scope["tool_args"].get("target_type") != "scene":
+        return None
+    return scope
 
 
 def _summarize_tool_pair(call: dict[str, Any], result_record: dict[str, Any] | None) -> dict[str, Any]:
@@ -190,6 +219,7 @@ def project_session_turns(
         turn_tools = []
         call_order: list[str] = []
         tool_results: dict[str, dict[str, Any]] = {}
+        empty_failures = set()
         pub_refs: list[dict[str, Any]] = []
         evidence_complete = True
         scopes = None
@@ -226,19 +256,22 @@ def project_session_turns(
                         # Check even duplicate or missing call IDs. Display deduplication must not bypass IAM.
                         name, args = _tool_for_access(call)
                         scope = extra.get(HISTORY_SCOPE_KEY) if isinstance(extra, dict) else None
-                        if scope is not None:
+                        cid = str(call.get("id") or "")
+                        if isinstance(extra, dict) and extra.get(NO_EVIDENCE_KEY) is True:
                             if (
                                 name != "execute_tool"
+                                or scope is not None
                                 or len(tool_calls) != 1
-                                or not isinstance(scope, dict)
-                                or not isinstance(args, dict)
-                                or args.get("tool_name") != scope.get("tool_name")
+                                or not cid
+                                or cid in calls_by_id
                             ):
                                 evidence_complete = False
-                            else:
-                                args = scope
-                        turn_tools.append((name, args))
-                        cid = str(call.get("id") or "")
+                            empty_failures.add(cid)
+                        else:
+                            args = _bound_tool_arguments(name, args, scope)
+                            if args is None or cid in empty_failures or (scope is not None and len(tool_calls) != 1):
+                                evidence_complete = False
+                            turn_tools.append((name, args))
                         if cid and cid not in calls_by_id:
                             calls_by_id[cid] = call
                             call_order.append(cid)
@@ -344,6 +377,12 @@ def project_session_turns(
                     evidence_complete
                     and (not has_assistant or isinstance(scopes, list))
                     and tool_results.keys() <= calls_by_id.keys()
+                    and all(
+                        (result := tool_results.get(cid))
+                        and result.get("status") == "error"
+                        and failed_without_evidence(result.get("content"))
+                        for cid in empty_failures
+                    )
                     and turn_access_checker(turn_tools, authorized_artifacts)
                     and (not inherited or turn_access_checker([], inherited))
                 )

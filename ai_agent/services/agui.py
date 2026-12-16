@@ -113,8 +113,18 @@ def _sanitize(value):
 def public_tool_call(call, phase):
     raw_name = str(getattr(call, "name", "") or "")
     arguments = format_public_tool_arguments(raw_name, getattr(call, "arguments", None))
-    content, is_error = format_public_tool_result(raw_name, getattr(call, "result", None))
+    receipt = getattr(call, "result", None)
+    if raw_name == "execute_tool" and phase == "end" and isinstance(receipt, str):
+        try:
+            receipt = json.loads(receipt)
+        except ValueError:
+            pass
+    # Retain the handle before the public result is clipped. Only the turn-local
+    # evidence store can turn it into a resource scope.
+    ref = receipt.get("result_ref") if raw_name == "execute_tool" and isinstance(receipt, dict) else None
+    content, is_error = format_public_tool_result(raw_name, receipt)
     return {
+        **({"_result_ref": ref} if phase == "end" and isinstance(ref, str) and not is_error else {}),
         "id": call.id,
         "name": raw_name,
         "display_name": tool_display_name(raw_name, getattr(call, "arguments", None)),
@@ -165,11 +175,14 @@ class ChatRun:
         owner = prefix + self.run_id
         if uncertain:
             owner = f"web-uncertain:{_user_digest(record)}:{owner}"
+        turn_id = (record.get("property") or {}).get("turn_id")
         with cache_mutex(f"{self.key}:transition"):
             stopped = self.cancelled()
             if stopped:
                 set_chat_cache(f"{self.key}:{prefix}stop", True, _RUN_TTL)
             if not stopped or uncertain:
+                if turn_id:
+                    set_chat_cache(f"{self.key}:{prefix}turn", str(turn_id), _WEB_PENDING_TTL)
                 if not update_chat_owner(self.key, self.run_id, _WEB_PENDING_TTL, replacement=owner):
                     raise ValueError("当前会话预占已过期，请刷新后重试")
                 self.closed = True
@@ -226,8 +239,15 @@ class ChatRun:
         return bool(cache.get(cls.session_key(session_code, username)))
 
     @classmethod
-    def stop(cls, session_code, username):
+    def pending_stopped(cls, session_code, username, user_message):
+        """Only a stop for this persisted Web turn can close a user-only transcript."""
+        prefix = _pending_prefix(user_message)
+        return bool(prefix and cache.get(f"{cls.session_key(session_code, username)}:{prefix}stop"))
+
+    @classmethod
+    def stop(cls, session_code, username, *, interface=None):
         key = cls.session_key(session_code, username)
+        stopped_pending_turn = None
         with cache_mutex(f"{key}:transition"):
             run_id = cache.get(key)
             if not run_id:
@@ -235,10 +255,37 @@ class ChatRun:
             pending = str(run_id).split(":", 2)[-1] if str(run_id).startswith("web-uncertain:") else str(run_id)
             if pending.startswith("web-pending:"):
                 prefix = pending.rsplit(":", 1)[0] + ":"
+                turn_id = cache.get(f"{key}:{prefix}turn")
                 set_chat_cache(f"{key}:{prefix}stop", True, _RUN_TTL)
-                return pending != run_id or update_chat_owner(key, run_id)
-            set_chat_cache(f"{key}:{run_id}:stop", True, _RUN_TTL)
-            return True
+                stopped = pending != run_id or update_chat_owner(key, run_id)
+                if stopped and pending == run_id and turn_id:
+                    stopped_pending_turn = str(turn_id)
+            else:
+                set_chat_cache(f"{key}:{run_id}:stop", True, _RUN_TTL)
+                return True
+        if stopped_pending_turn and interface is not None:
+            # Persist a closed terminal record so MCP continuation still works after cache TTL expires.
+            try:
+                from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY
+
+                interface.create_chat_session_content(
+                    params={
+                        "session_code": session_code,
+                        "role": "assistant",
+                        "content": "对话已停止",
+                        "status": "error",
+                        "property": {
+                            "turn_id": stopped_pending_turn,
+                            "builtin_property": {"message_id": f"{stopped_pending_turn}:stopped", "tool_calls": []},
+                            "extra": {EVIDENCE_SCOPES_KEY: []},
+                        },
+                    },
+                    username=username,
+                    timeout=5,
+                )
+            except Exception as error:
+                logger.warning("AG-UI pending stop record write failed, error_type=%s", type(error).__name__)
+        return stopped
 
 
 def _card_chunk_delay() -> float:
@@ -275,8 +322,8 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
         "message": "本轮执行或会话保存未完成，请刷新历史确认后再试。",
     }
 
-    def emit(event):
-        history.record(event)
+    def emit(event, *, result_ref=None):
+        history.record({**event, "_result_ref": result_ref} if result_ref else event)
         return encode_event(event)
 
     def checked_text(delta, *, final=False):
@@ -366,7 +413,8 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                             "content": call["result"],
                             "isError": call["is_error"],
                             "duration": call["duration"],
-                        }
+                        },
+                        result_ref=call.get("_result_ref"),
                     )
                 continue
             if kind != "text" or not payload.get("content"):

@@ -260,10 +260,14 @@ def _read_authorized_traces(actor, bk_biz_id, alert_id):
     from fta_web.alert_v2.resources import AlertTracesResource
 
     authorized_app = None
+    no_target = False
 
     def authorize_traces(alert, target):
-        nonlocal authorized_app
+        nonlocal authorized_app, no_target
         verify_query_alert(alert, actor, alert_id, bk_biz_id)
+        if target is None:
+            no_target = True
+            return
         name = target.get("app_name")
         if not isinstance(name, str) or not name.strip() or name != name.strip():
             raise PermissionDenied()
@@ -279,6 +283,8 @@ def _read_authorized_traces(actor, bk_biz_id, alert_id):
     rows = data.get("list")
     if not isinstance(rows, list):
         raise ValueError("Invalid trace result")
+    if no_target and not rows and not data.get("query_config"):
+        return {"query_config": {}, "list": []}, {"no_apm_target": True}
     if not authorized_app or any(row.get("app_name") != authorized_app for row in rows):
         raise PermissionDenied()
     return data, {"app_name": authorized_app}

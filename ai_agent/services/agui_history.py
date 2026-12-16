@@ -17,6 +17,8 @@ _SCOPE_FIELDS = (
     "bk_biz_id",
     "index_set_id",
     "index_set_ids",
+    "target_type",
+    "no_apm_target",
     "app_name",
     "service_name",
     "source_tool",
@@ -82,7 +84,12 @@ class EvidenceScopes:
     def add_query(self, name, args):
         if name in GENERATIVE_UI_TOOL_NAMES or name == "publish_component" or name in _DISCOVERY_TOOLS:
             return
-        self.add({"tool_name": name, "tool_args": {k: args[k] for k in _SCOPE_FIELDS if k in args}})
+        fields = (
+            ("category", "tool_name", "resource_context", "bk_biz_id")
+            if name == "lookup_permissions"
+            else _SCOPE_FIELDS
+        )
+        self.add({"tool_name": name, "tool_args": {k: args[k] for k in fields if k in args}})
         if "alert_id" in args:
             self.add_alert(args["alert_id"])
 
@@ -107,20 +114,49 @@ class EvidenceScopes:
         return None if self._unverified else list(self._items.values())
 
 
-def _query_scope(call, result, store):
+def failed_without_evidence(result):
+    """Only a structured inline failure receipt can attest that no evidence was returned."""
+    try:
+        receipt = json.loads(result) if isinstance(result, str) else result
+    except ValueError:
+        return False
+    return (
+        isinstance(receipt, dict)
+        and receipt.get("isError") is True
+        and isinstance(receipt.get("error"), str)
+        and bool(receipt["error"])
+        and receipt.keys()
+        <= {
+            "isError",
+            "error",
+            "tool_name",
+            "message",
+            "hint",
+            "action_id",
+            "action_name",
+            "apply_url",
+            "mcp_error_hint",
+            "expected_input",
+        }
+    )
+
+
+def _query_scope(call, result, store, result_ref=None):
     """Resolve the private result reference, never trust model-supplied IAM fields."""
     if store is None or call["function"]["name"] != "execute_tool":
         return None
     try:
-        receipt = json.loads(result)
-        entry = store.get(receipt.get("result_ref"))
+        entry = store.get(result_ref or json.loads(result).get("result_ref"))
         args = json.loads(call["function"]["arguments"])
     except (AttributeError, TypeError, ValueError):
         return None
     if not entry or not isinstance(args, dict) or args.get("tool_name") != entry["tool_name"]:
         return None
     context = {k: v for k in _SCOPE_FIELDS if type(v := entry["arguments"].get(k)) in (str, int)}
+    context.pop("no_apm_target", None)
     context.update(entry.get("resource_scope") or {})
+    if context.get("target_type") == "scene":
+        context.pop("index_set_id", None)
     if entry["tool_name"] == "get_alert_traces" and "app_name" not in context:
         data = entry.get("data") or {}
         rows = data.get("list", []) if isinstance(data, dict) else []
@@ -252,9 +288,7 @@ class AguiSessionHistory:
             logger.error("AG-UI history write unconfirmed, error_type=%s", type(error).__name__)
             return False
 
-    def _final_metadata(self, extra, message_id):
-        if self.mark_final_answer:
-            extra["final_answer"] = True
+    def _attach_evidence_scopes(self, extra, message_id=None):
         if self.direct_alert_id:
             self.evidence_scopes.add_alert(self.direct_alert_id)
         for alert_id in alert_context_ids(self.alert_context, self.user_input):
@@ -268,8 +302,14 @@ class AguiSessionHistory:
                 }
             )
         scopes = self.evidence_scopes.snapshot()
-        if scopes is not None:
-            extra[EVIDENCE_SCOPES_KEY] = scopes
+        extra[EVIDENCE_SCOPES_KEY] = scopes
+
+    def _final_metadata(self, extra, message_id):
+        if self.mark_final_answer:
+            extra["final_answer"] = True
+        self._attach_evidence_scopes(extra, message_id)
+        if extra.get(EVIDENCE_SCOPES_KEY) is None:
+            extra.pop(EVIDENCE_SCOPES_KEY, None)
 
     def _flush_text(self, status="complete", *, include_publications=False):
         if self.text is None:
@@ -288,18 +328,25 @@ class AguiSessionHistory:
         if parts or extra:
             if include_publications:
                 self._final_metadata(extra, message_id)
+            elif status == "error":
+                # Interrupted turns can still quote earlier turns' observations, so persist
+                # evidence scopes without setting final_answer so both MCP and Web re-check IAM.
+                self._attach_evidence_scopes(extra, message_id)
             return self._write(
                 "assistant", "".join(parts), message_id, status=status, extra=extra or None, tool_calls=[]
             )
         return False
 
-    def _finish_tool(self, call_id, result, *, status="complete", duration=0):
+    def _finish_tool(self, call_id, result, *, status="complete", duration=0, result_ref=None):
         call = self.tools.pop(call_id, None)
         if call is None:
             return
-        scope = _query_scope(call, result, self.evidence_store) if status == "complete" else None
-        self.evidence_scopes.record_tool(call, scope)
-        extra = {HISTORY_SCOPE_KEY: scope} if scope else None
+        if status == "error" and call["function"]["name"] == "execute_tool" and failed_without_evidence(result):
+            extra = {NO_EVIDENCE_KEY: True}
+        else:
+            scope = _query_scope(call, result, self.evidence_store, result_ref) if status == "complete" else None
+            self.evidence_scopes.record_tool(call, scope)
+            extra = {HISTORY_SCOPE_KEY: scope} if scope else None
         if not self._write("assistant", "", f"{call_id}:call", tool_calls=[call], extra=extra):
             return
         self._write(
@@ -337,6 +384,7 @@ class AguiSessionHistory:
                 event["content"],
                 status="error" if event.get("isError") else "complete",
                 duration=event.get("duration", 0),
+                result_ref=event.get("_result_ref"),
             )
         elif kind == "RUN_ERROR":
             self.finish(interrupted=True)

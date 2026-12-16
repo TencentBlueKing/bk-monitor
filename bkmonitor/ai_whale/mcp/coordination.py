@@ -443,7 +443,10 @@ class WhaleSessionCoordinator:
             run.generation += 1
             run.lease_token = uuid.uuid4().hex
             run.status = run.STATUS_RECONCILING
-            run.lease_until = min(run.deadline_at, timezone.now() + timedelta(seconds=RECONCILE_SECONDS))
+            # A worker yielding its result has no read to protect. Let the next poll
+            # take the first reader lease even when less than one lease remains.
+            now = timezone.now()
+            run.lease_until = now if worker else min(run.deadline_at, now + timedelta(seconds=RECONCILE_SECONDS))
             # Publish the new fence before reacquiring a missing ChatRun key with the same request ID.
             _save(run)
             if cache.get(run.session_request_key) == run.request_id and not _update_session(run):
@@ -468,6 +471,8 @@ class WhaleSessionCoordinator:
             if status not in run.TERMINAL_STATUSES or from_reconciler != (run.status == run.STATUS_RECONCILING):
                 return False
             stopped = _stopped(run)
+            if status == run.STATUS_TIMED_OUT and run.deadline_at > timezone.now() and not stopped:
+                return False
             if not from_reconciler:
                 if status == run.STATUS_TIMED_OUT and run.deadline_at <= timezone.now():
                     if stopped:
@@ -479,8 +484,10 @@ class WhaleSessionCoordinator:
                     return False
                 if status == run.STATUS_SUCCEEDED and (run.status != run.STATUS_RUNNING or stopped):
                     return False
-            elif run.expired():
+            elif run.deadline_at <= timezone.now():
                 status, error_code, assistant_message_id = run.STATUS_TIMED_OUT, "deadline_exceeded", ""
+            elif run.expired() and not stopped:
+                return False
             if stopped:
                 status, error_code, assistant_message_id = run.STATUS_CANCELLED, "", ""
             if progress is not None:

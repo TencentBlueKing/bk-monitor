@@ -7,10 +7,18 @@ from django.core.exceptions import ImproperlyConfigured
 from rest_framework.exceptions import NotFound
 
 from ai_agent.services.agui import ChatRun
-from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY, HISTORY_SCOPE_KEY, AguiSessionHistory, EvidenceScopes
+from ai_agent.services.agui_history import (
+    EVIDENCE_SCOPES_KEY,
+    HISTORY_SCOPE_KEY,
+    NO_EVIDENCE_KEY,
+    AguiSessionHistory,
+    EvidenceScopes,
+)
 from ai_agent.services.alert_questions import record_recent_question, short_question_template
 from ai_agent.services.card_followup import resolve_followup, split_followup_input
-from ai_agent.services.generative_ui import hydrate_history_records
+from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, hydrate_history_records
+
+_PRIVATE_FIELDS = {EVIDENCE_SCOPES_KEY, HISTORY_SCOPE_KEY, NO_EVIDENCE_KEY}
 
 
 def enabled():
@@ -32,12 +40,31 @@ def response_data(response):
     return platform_data(response) if enabled() else response
 
 
-def frontend_history(response, *, session_code=None, username=None, bk_biz_id=None):
+def frontend_history(response, *, session_code=None, username=None, bk_biz_id=None, session=None):
     if not enabled():
         return response
     records = platform_data(response)
     if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
         raise RuntimeError("平台返回了无效会话历史")
+    # Keep ordinary legacy Web messages intact. Check the complete turn before
+    # stripping private metadata or hydrating any of its bound publications.
+    protected = set()
+    for record in records:
+        if record.get("role") not in {"assistant", "ai", "tool"}:
+            continue
+        prop = record.get("property") or {}
+        extra = prop.get("extra")
+        if (
+            (record["role"] == "tool" and prop.get("turn_id"))
+            or (isinstance(extra, dict) and (_PRIVATE_FIELDS.intersection(extra) or GENERATIVE_UI_EXTRA_KEY in extra))
+            or record.get("tool_calls")
+            or (prop.get("builtin_property") or {}).get("tool_calls")
+        ):
+            protected.add(str(prop.get("turn_id") or ""))
+    if protected:
+        from ai_whale.mcp.sessions import authorized_web_turns
+
+        protected -= authorized_web_turns(session_code, username, bk_biz_id, session, records, protected)
     roles = {
         "activity",
         "assistant",
@@ -68,10 +95,12 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
         if record.get("role") not in roles:
             continue
         prop = record.get("property") or {}
+        if record["role"] != "user" and str(prop.get("turn_id") or "") in protected:
+            continue
         builtin = prop.get("builtin_property") or {}
         extra = prop.get("extra")
-        if isinstance(extra, dict) and (EVIDENCE_SCOPES_KEY in extra or HISTORY_SCOPE_KEY in extra):
-            public = {key: value for key, value in extra.items() if key not in {EVIDENCE_SCOPES_KEY, HISTORY_SCOPE_KEY}}
+        if isinstance(extra, dict) and _PRIVATE_FIELDS.intersection(extra):
+            public = {key: value for key, value in extra.items() if key not in _PRIVATE_FIELDS}
             record = {**record, "property": {**prop, "extra": public}}
         result.append({**builtin, **record})
     return hydrate_history_records(
@@ -80,6 +109,17 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
         username=str(username or ""),
         bk_biz_id=bk_biz_id,
     )
+
+
+def _previous_turn_kept(original, filtered, previous_user):
+    """The filter keeps user rows by identity and may normalize assistant/tool fields."""
+    if original[-1] is not filtered[-1]:
+        return False
+    for size, row in enumerate(reversed(original), 1):
+        if size > 1 and row.get("role") == "user":
+            # Removing even one intermediate row changes the distance between the two questions.
+            return row is previous_user and len(filtered) >= size and filtered[-size] is row
+    return False
 
 
 def prepare_history(
@@ -106,7 +146,8 @@ def prepare_history(
     scopes = EvidenceScopes()
     records = interface.iter_chat_session_contents(session_code, username=username)
     if history_filter is not None:
-        records = history_filter(session, list(records))
+        original = list(records)
+        records = history_filter(session, original)
     for record in records:
         scopes.observe(record)
         record_recent_question(recent_questions, record)
@@ -152,6 +193,8 @@ def prepare_history(
     if isinstance(extra, dict):
         history.alert_context = extra.get("context")
     if last is user and not history.has_input_context:
+        if previous and history_filter is not None and not _previous_turn_kept(original, records, previous[0]):
+            previous = None
         history.previous_exchange = previous
     history.recent_questions = frozenset(recent_questions)
     _, ref = split_followup_input(history.user_input)
