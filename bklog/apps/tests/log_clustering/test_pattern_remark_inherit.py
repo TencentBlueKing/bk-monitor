@@ -344,6 +344,39 @@ class TestPatternRemarkMaterialize(TestCase):
                     timestamp = receipt["affected_remark"]["create_time"]
                     self.assertEqual(ClusteringRemark.objects.get(groups=groups).remark, receipt["remark"])
             self.assertEqual(receipt["remark"], [])
+            for extra_path in ("owner", "pattern_strategy"):
+                request = RequestFactory().post(
+                    f"/api/v1/pattern/{INDEX_SET_ID}/{extra_path}/",
+                    json.dumps({"bk_biz_id": BK_BIZ_ID, "groups": groups}),
+                    content_type="application/json",
+                )
+                middleware.process_request(request)
+                body = json.loads(request.body)
+                self.assertEqual(body["groups"], groups)
+                self.assertEqual(body["space_uid"], "bkcc__2")
+
+    def test_materialize_recheck_miss_rolls_back_savepoint_and_preserves_inheritance(self):
+        original_materialize = self.handler._materialize_remark
+
+        def stale_materialize(params):
+            # 模拟父分组并发修改后，物化出的副本已不再包含旧原文。
+            self.source.remark = [{"username": "tester", "create_time": 2000, "remark": "parent edited"}]
+            self.source.save(update_fields=["remark"])
+            return original_materialize(params)
+
+        with patch.object(self.handler, "_materialize_remark", side_effect=stale_materialize):
+            result = self.handler.set_clustering_remark(
+                self.base_params(create_time=1000, old_remark="inherited remark", new_remark="child edit"),
+                method="update",
+            )
+
+        self.assertEqual(result, {"changed": False, "remark": self.source.remark})
+        self.assertEqual(ClusteringRemark.objects.count(), 1)
+        self.assertFalse(
+            ClusteringRemark.objects.filter(
+                group_hash=ClusteringRemark.convert_groups_to_groups_hash(CURRENT_GROUPS)
+            ).exists()
+        )
 
     def test_raw_group_values_match_written_remarks_and_keep_buckets_distinct(self):
         for fields, dimensions in ((["host"], [[""], ["a|b"]]), (["a", "b"], [["x|y", "z"], ["x", "y|z"]])):
@@ -705,6 +738,62 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
         self.assertEqual(materialized.owners, ["admin"])
         self.assertEqual(materialized.strategy_id, 0)
         self.assertEqual(materialized.notice_group_id, 0)
+
+    def test_save_pattern_strategy_runs_remote_calls_outside_lock_and_preserves_concurrent_remarks(self):
+        build_remark(
+            {"service_name": "service_a"},
+            remark=[INHERITED_REMARK],
+            owners=["admin"],
+        )
+        lock_depth = 0
+        original_lock_group = ClusteringRemark.lock_group
+
+        from contextlib import contextmanager
+
+        @contextmanager
+        def tracking_lock_group(bk_biz_id, groups):
+            nonlocal lock_depth
+            lock_depth += 1
+            try:
+                with original_lock_group(bk_biz_id, groups):
+                    yield
+            finally:
+                lock_depth -= 1
+
+        def remote_save_strategy(params):
+            self.assertEqual(lock_depth, 0)
+            # 模拟远程调用期间另一用户向同一精确记录追加备注，回写策略字段不得覆盖。
+            exact = ClusteringRemark.objects.get(
+                group_hash=ClusteringRemark.convert_groups_to_groups_hash(CURRENT_GROUPS)
+            )
+            exact.remark = [*exact.remark, {"username": "other", "create_time": 2000, "remark": "concurrent"}]
+            exact.save(update_fields=["remark"])
+            return {"id": 999}
+
+        with (
+            patch.object(ClusteringRemark, "lock_group", side_effect=tracking_lock_group),
+            patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api,
+            patch("apps.log_clustering.handlers.clustering_monitor.MonitorUtils") as mock_utils,
+            patch("apps.log_clustering.handlers.clustering_monitor.LogIndexSet") as mock_index_set,
+        ):
+            mock_api.search_user_groups.side_effect = lambda *_a, **_kw: (self.assertEqual(lock_depth, 0), [])[1]
+            mock_utils.save_notice_group.side_effect = lambda *_a, **_kw: (
+                self.assertEqual(lock_depth, 0),
+                {"id": 666},
+            )[1]
+            mock_api.save_alarm_strategy_v3.side_effect = remote_save_strategy
+            mock_index_set.objects.filter.return_value.first.return_value = SimpleNamespace(index_set_name="test_set")
+
+            result = self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
+
+        self.assertEqual(result, {"strategy_id": 999})
+        materialized = ClusteringRemark.objects.get(
+            group_hash=ClusteringRemark.convert_groups_to_groups_hash(CURRENT_GROUPS)
+        )
+        self.assertEqual(materialized.strategy_id, 999)
+        self.assertTrue(materialized.strategy_enabled)
+        self.assertEqual(materialized.notice_group_id, 666)
+        self.assertEqual([item["remark"] for item in materialized.remark], ["inherited remark", "concurrent"])
 
 
 class TestConcurrentRemarkWrites(TransactionTestCase):

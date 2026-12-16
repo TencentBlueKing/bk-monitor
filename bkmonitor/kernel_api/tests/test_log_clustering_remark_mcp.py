@@ -313,6 +313,60 @@ def test_upstream_echo_is_not_logged(context, caplog):
     assert "sensitive-" not in str(exc.value) + caplog.text
 
 
+@pytest.mark.parametrize("action", ACTIONS)
+def test_upstream_permission_denied_code_maps_to_403(context, action, caplog):
+    args = arguments(action)
+    context.send.return_value.json.return_value = {
+        "result": False,
+        "code": 3600403,
+        "message": "sensitive-upstream-biz-detail",
+    }
+    with pytest.raises(PermissionDenied, match="当前空间不能写入该聚类备注") as exc:
+        dispatch_tool(f"{action}_log_clustering_remark", args)
+    assert "sensitive-" not in str(exc.value) + caplog.text
+
+
+@pytest.mark.parametrize("unified", [False, True])
+def test_middleware_maps_upstream_3600403_to_http_403(context, monkeypatch, settings, unified):
+    from kernel_api.middlewares import authentication
+    from kernel_api.resource import unified_mcp
+
+    name = "set_log_clustering_remark"
+    settings.MCP_NATIVE_PERMISSION_TOOLS = []
+    path = "/api/v4/unified_mcp/execute_tool/" if unified else f"/api/v4/log_search/{name}/"
+    args = arguments("set")
+    req = RequestFactory().post(
+        path,
+        {"tool_name": name, "tool_args": args} if unified else args,
+        content_type="application/json",
+        HTTP_X_BK_TENANT_ID="a",
+        HTTP_X_BKAPI_MCP_SERVER_NAME="test-prod-unified" if unified else "test-prod-log-clustering-edit",
+    )
+    monkeypatch.setattr(local, "current_request", req)
+    middleware = authentication.AuthenticationMiddleware(lambda request: None)
+    monkeypatch.setattr(middleware, "use_apigw_auth", lambda request: True)
+    monkeypatch.setattr(middleware, "get_apigw_public_keys", lambda: {})
+    monkeypatch.setattr(middleware, "_report_mcp_metric", Mock())
+    monkeypatch.setattr("kernel_api.middlewares.mcp_rate_limit.check_mcp_rate_limit", Mock(return_value=None))
+    context.req.jwt.app = {"app_code": "client"}
+    context.req.jwt.validate = lambda: (True, "")
+    monkeypatch.setattr(authentication, "BkJWTClient", Mock(return_value=context.req.jwt))
+    monkeypatch.setattr(authentication.auth, "authenticate", Mock(return_value=context.req.user))
+    permission = Mock()
+    permission.is_allowed_by_biz.return_value = True
+    monkeypatch.setattr(unified_mcp, "get_permission_client", lambda: permission)
+    context.send.return_value.json.return_value = {
+        "result": False,
+        "code": 3600403,
+        "message": "sensitive-biz-mismatch",
+    }
+    response = middleware.process_view(req, SimpleNamespace())
+    assert response.status_code == 403
+    payload = json.loads(response.content)
+    assert "当前空间不能写入该聚类备注" in payload["message"]
+    assert "sensitive-" not in payload["message"]
+
+
 @pytest.mark.parametrize("fields,values,expected", [([], [], {}), (["a", "b"], ["1", "2"], {"a": "1", "b": "2"})])
 def test_search_adds_reusable_groups(monkeypatch, fields, values, expected):
     monkeypatch.setattr(log_search, "call_log_api", lambda *args, **kwargs: [{"group": values, "signature": "s"}])

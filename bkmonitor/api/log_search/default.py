@@ -14,6 +14,7 @@ import re
 import six
 from django.conf import settings
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 
 from bkmonitor.utils.cache import CacheType
 from constants.log_collection import (
@@ -576,7 +577,9 @@ class _PatternRemarkResource(IndexSetResource):
             raise serializers.ValidationError("Clustering remarks require an explicit user and tenant.")
         try:
             return super().perform_request(data)
-        except BKAPIError:
+        except BKAPIError as exc:
+            if isinstance(exc.data, dict) and str(exc.data.get("code")) == "3600403":
+                raise PermissionDenied("当前空间不能写入该聚类备注。") from None
             raise BKAPIError(
                 system_name=self.module_name, url=self.action, result="Clustering remark request failed."
             ) from None

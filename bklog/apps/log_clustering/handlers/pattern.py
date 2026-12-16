@@ -24,6 +24,7 @@ from itertools import chain
 
 import arrow
 from django.conf import settings
+from django.db import transaction
 from django.db.transaction import atomic
 from django.utils.functional import cached_property
 from rest_framework.exceptions import PermissionDenied
@@ -820,11 +821,15 @@ class PatternHandler:
             if not affected or (method == "update" and params["new_remark"] == target["remark"]):
                 return {"changed": False, "remark": (remark_obj.remark or []) if remark_obj else []}
             if not exact:
-                # 只修改物化后的副本，并复核并发创建的精确记录。
+                # 物化与复核放进保存点：若父分组并发改动导致复核失败，回滚新建副本以保留继承关系。
+                sid = transaction.savepoint()
                 remark_obj = self._materialize_remark(params)
                 affected = remark_obj.find_remark(target) if remark_obj else None
                 if not affected:
-                    return {"changed": False, "remark": (remark_obj.remark or []) if remark_obj else []}
+                    remarks = list(remark_obj.remark or []) if remark_obj else []
+                    transaction.savepoint_rollback(sid)
+                    return {"changed": False, "remark": remarks}
+                transaction.savepoint_commit(sid)
             if method == "update":
                 affected.update(remark=params["new_remark"], create_time=now)
             else:
