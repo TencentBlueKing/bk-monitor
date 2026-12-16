@@ -30,19 +30,11 @@ import { useI18n } from 'vue-i18n';
 import FieldTypeIcon from '../../../../../trace-explore/components/field-type-icon';
 import RumHoverInfo from '../../../../detail/components/hover-info/hover-info';
 import { useHoverInfo } from '../../../../detail/composables/use-hover-info';
-import RumColumnSort, { type RumSortOption, type RumSortOrder } from '../column-sort/column-sort';
+import RumColumnSort, { type RumSortOption } from '../column-sort/column-sort';
 
-import type { IRumField } from '../../../../typings';
+import type { FieldAnalysisSelection, IRumField, RumSortOrder } from '../../../../typings';
 
 import './column-header.scss';
-
-/** 点击列头分析入口时打开的字段及其可切换范围。 */
-export interface FieldAnalysisSelection {
-  /** 复合列中支持分析的字段，按布局顺序排列。 */
-  candidates: IRumField[];
-  /** 初始分析字段，优先使用复合列的 primary。 */
-  field: IRumField;
-}
 
 export default defineComponent({
   name: 'RumColumnHeader',

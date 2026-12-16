@@ -1,0 +1,41 @@
+.rum-span-name-tip {
+  padding: 8px;
+  font-size: 12px;
+  line-height: 20px;
+
+  .rum-span-name-tip-item {
+    display: flex;
+    column-gap: 4px;
+    align-items: flex-start;
+
+    .rum-span-name-tip-label {
+      flex-shrink: 0;
+      width: 72px;
+      color: #c4c6cc;
+      text-align: right;
+    }
+
+    .rum-span-name-tip-value {
+      min-width: 0;
+      word-break: break-all;
+    }
+
+    .rum-span-name-tip-copy {
+      display: inline-flex;
+      flex-shrink: 0;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      color: #699df4;
+      cursor: pointer;
+      background: transparent;
+      border: 0;
+
+      &:is(:hover, :focus-visible) {
+        color: #a3c5fd;
+      }
+    }
+  }
+}

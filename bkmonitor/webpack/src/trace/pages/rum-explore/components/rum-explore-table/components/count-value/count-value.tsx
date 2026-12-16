@@ -26,19 +26,17 @@
 import { type PropType, computed, defineComponent } from 'vue';
 
 import { VIEW_ID_FIELD } from '../../../../constants';
-import FieldTarget from './field-target';
+import { getConditionMenuClass } from '../../utils';
+import FieldTarget from '../field-target/field-target';
 import { EMethod } from '@/components/retrieval-filter/typing';
 
-import type { CountDrillDown, IRumCountDrillDown, IRumSpanRecord } from '../../../../typings';
-import type { FieldTargetInfo } from './field-target';
+import type { CountDrillDown, FieldTargetInfo, IRumCountDrillDown, IRumSpanRecord } from '../../../../typings';
 
 import './count-value.scss';
 
 export default defineComponent({
   name: 'RumCountValue',
   props: {
-    /** 值作为复合列标签展示时，仅提供标签交互。 */
-    badge: { type: Boolean, default: false },
     /** 当前计数字段的下钻目标。 */
     drillDown: { type: Object as PropType<CountDrillDown>, required: true },
     /** 提供下钻所需的会话或页面 ID。 */
@@ -60,11 +58,10 @@ export default defineComponent({
     });
     /** 根据下钻配置从当前行获取会话或页面 ID。 */
     const id = computed(() => String(props.row[props.drillDown.idField] ?? ''));
-    /** 只有非标签位置的正数计数且 ID 存在时可下钻。 */
-    const canDrill = computed(() => Number.isFinite(count.value) && count.value > 0 && !!id.value && !props.badge);
-    /** 普通计数按零值和下钻状态选择样式，标签样式由调用方提供。 */
+    /** 正数计数且 ID 存在时可下钻。 */
+    const canDrill = computed(() => Number.isFinite(count.value) && count.value > 0 && !!id.value);
+    /** 按零值和下钻状态选择样式。 */
     const valueClass = computed(() => {
-      if (props.badge) return undefined;
       const drillDownClass = props.drillDown.idField === VIEW_ID_FIELD ? 'is-danger is-underlined' : 'is-brand';
       return `rum-count-value ${count.value === 0 ? 'is-zero' : canDrill.value ? drillDownClass : ''}`;
     });
@@ -87,9 +84,14 @@ export default defineComponent({
   render() {
     return (
       <FieldTarget
-        class={this.valueClass}
-        action={this.canDrill ? this.handleDrillDown : undefined}
-        target={this.target}
+        class={[
+          this.valueClass,
+          getConditionMenuClass(this.target.searchable, this.canDrill ? 'contextmenu' : 'click'),
+        ]}
+        fieldName={this.target.fieldName}
+        index={this.target.index}
+        rowId={this.target.rowId}
+        {...{ onClick: this.canDrill ? this.handleDrillDown : undefined }}
       >
         {this.$slots.default?.()}
       </FieldTarget>

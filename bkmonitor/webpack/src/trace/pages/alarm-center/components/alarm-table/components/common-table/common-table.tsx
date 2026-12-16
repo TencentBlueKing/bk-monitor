@@ -36,7 +36,7 @@ import { Exception, Pagination } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
 import TableSkeleton from '../../../../../../components/skeleton/table-skeleton';
-import { useTableEllipsis } from '../../../../../../hooks/use-table-popover';
+import { type ResolveEllipsisTippyOptions, useTableEllipsis } from '../../../../../../hooks/use-table-popover';
 import { useTableCell } from '../../../../../trace-explore/components/trace-explore-table/hooks/use-table-cell';
 import {
   type ColumnResizeContext,
@@ -141,6 +141,10 @@ export default defineComponent({
     ellipsisPosition: {
       type: String as PropType<EllipsisPosition>,
     },
+    /** 按命中的省略文本节点覆盖浮层配置。 */
+    resolveEllipsisTippyOptions: {
+      type: Function as PropType<ResolveEllipsisTippyOptions>,
+    },
     /** 行高亮类型：single 高亮一行、multiple 高亮多行，'' 关闭（官方类型未声明，运行时默认值） */
     activeRowType: {
       type: String as PropType<'' | null | TdBaseTableProps['activeRowType']>,
@@ -237,6 +241,8 @@ export default defineComponent({
       trigger: {
         selector: `.${COMMON_TABLE_ELLIPSIS_CLASS_NAME}`,
       },
+      popoverOptions: { maxWidth: 'none' },
+      resolveTippyOptions: target => props.resolveEllipsisTippyOptions?.(target),
     });
     const showLoadingRows = computed(() => !!props.loadingCell && props.loading);
     const displayedData = computed(() =>

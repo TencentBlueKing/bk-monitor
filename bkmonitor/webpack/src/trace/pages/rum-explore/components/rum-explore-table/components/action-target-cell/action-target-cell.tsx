@@ -23,11 +23,13 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type VNode, computed, defineComponent, render } from 'vue';
+import { type PropType, type VNode, computed, defineComponent } from 'vue';
 
 import { ENABLED_TABLE_CONDITION_MENU_CLASS_NAME } from '../../../../../trace-explore/components/trace-explore-table/constants';
 import { SELECTOR_PANEL_THEME, SelectorPanel } from '../../../../components/supplement-panel/selector-panel';
 import CollapseArrayCell from '../collapse-array-cell/collapse-array-cell';
+
+import type { FieldHoverTools } from '../../../../typings';
 
 import './action-target-cell.scss';
 
@@ -44,13 +46,15 @@ export default defineComponent({
     selector: { type: String, required: true },
     /** 当前列 id：条件菜单据此回取选择器原值。 */
     colId: { type: String, default: undefined },
+    /** 复用表格的悬浮层控制器，滚动时统一关闭面板。 */
+    hoverPopoverTools: { type: Object as PropType<FieldHoverTools>, required: true },
     /** 当前记录的表格行标识。 */
     rowId: { type: String, required: true },
   },
   /**
    * @description 将 selector 切分为展示用的路径分段，并准备 Selector 弹层内容。
-   * @param props 完整选择器、列 id 与行标识
-   * @returns 切分后的路径分段与弹层内容渲染函数
+   * @param props 完整选择器、列 id、行标识及表格共享的悬浮层控制器
+   * @returns 切分后的路径分段与悬浮处理方法
    */
   setup(props) {
     /** 只按顶层 > 切分，段内空格（如 ::shadow）保持原样，避免破坏 selector 语义。 */
@@ -64,17 +68,21 @@ export default defineComponent({
     const displayValues = computed(() => values.value.map(value => `<${value}>`));
 
     /**
-     * @description 生成 Selector 弹层内容，复用链路上下文同款面板。v-tippy 每次取内容都会重新调用，保证数据变化后不残留旧内容。
-     * @returns 已渲染好的弹层根节点
+     * @description 使用当前行的完整 Selector 创建面板，由表格统一管理延迟展示和滚动关闭。
+     * @param event 路径区域的鼠标移入事件，控制器以 currentTarget 为面板定位锚点
      */
-    const renderDetails = () => {
-      const container = document.createElement('div');
-      // 全局 JSX.Element 与 RootRenderFunction 的 VNode 在 key 定义上不一致，这里收窄为 VNode。
-      render(<SelectorPanel selector={props.selector} /> as unknown as VNode, container);
-      return container;
+    const handleMouseEnter = (event: MouseEvent) => {
+      const content = (<SelectorPanel selector={props.selector} />) as unknown as VNode;
+      props.hoverPopoverTools.showPopover(event, content, {
+        aria: { content: 'describedby' },
+        arrow: false,
+        offset: [0, 4],
+        placement: 'bottom-start',
+        theme: SELECTOR_PANEL_THEME,
+      });
     };
 
-    return { displayValues, renderDetails, values };
+    return { displayValues, handleMouseEnter, values };
   },
   render() {
     if (!this.values.length) return null;
@@ -86,20 +94,11 @@ export default defineComponent({
        */
       <span
         class={['rum-action-target-cell', { [ENABLED_TABLE_CONDITION_MENU_CLASS_NAME]: !!this.colId }]}
-        v-tippy={{
-          appendTo: () => document.body,
-          aria: { content: 'describedby' },
-          arrow: false,
-          content: this.renderDetails,
-          delay: 300,
-          interactive: true,
-          maxWidth: 'none',
-          offset: [0, 4],
-          placement: 'bottom-start',
-          theme: SELECTOR_PANEL_THEME,
-        }}
         data-col-id={this.colId}
         data-row-id={this.rowId}
+        onMouseenter={this.handleMouseEnter}
+        // 移出路径时只取消待展示的面板，允许鼠标移入已打开的面板选取文本。
+        onMouseleave={this.hoverPopoverTools.clearPopoverTimer}
       >
         <CollapseArrayCell
           v-slots={{ collapseTag: (count: number) => <>+{count}</> }}
