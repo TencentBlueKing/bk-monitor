@@ -16,6 +16,8 @@ from django.conf import settings
 from django.core.cache import cache
 from django.db import close_old_connections, router, transaction
 
+from ai_agent.services.alert_questions import is_diagnosis_scope_reply
+
 try:
     from jsonschema import Draft202012Validator
     from jsonschema import ValidationError as JsonSchemaError
@@ -1216,6 +1218,10 @@ class GenerativeUIPublicationStore:
         return set()
 
 
+def has_diagnosis_publication(refs: list) -> bool:
+    return any(isinstance(item, dict) and str(item.get("card_type")).startswith("alert_") for item in refs)
+
+
 def requires_incident_view(record: dict) -> bool:
     if (record.get("query_context") or {}).get("requires_incident_view"):
         return True
@@ -1273,6 +1279,10 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
         footer = trace_footer((extra or {}).get(AGENT_TRACE_ID_KEY))
 
         if not isinstance(pubs, list) or not pubs:
+            # 兼容旧版中断记录和平台丢失 extra 的情况。范围说明没有卡片引用时无法重新鉴权。
+            if is_diagnosis_scope_reply(raw_content):
+                hydrated.append({**record, "content": UNAUTHORIZED_PLACEHOLDER})
+                continue
             if footer:
                 safe_prose = append_fences_safely(safe_prose if isinstance(safe_prose, str) else "", [footer])
             if safe_prose != raw_content:
@@ -1282,7 +1292,7 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
             continue
 
         fences: list[str] = []
-        diagnosis = any(isinstance(item, dict) and str(item.get("card_type")).startswith("alert_") for item in pubs)
+        diagnosis = has_diagnosis_publication(pubs)
         all_authorized = enabled and bool(session_code) and bool(username)
         if all_authorized:
             for item in pubs:

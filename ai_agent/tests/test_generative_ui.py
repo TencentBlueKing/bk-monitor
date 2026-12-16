@@ -1260,9 +1260,8 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
     monkeypatch.setattr(permissions, "session_permission_state", permit)
     alert = "12345678901"
     document = SimpleNamespace(id=alert, event=SimpleNamespace(bk_biz_id=7), bk_tenant_id="tenant")
-    monkeypatch.setitem(
-        sys.modules, "bkmonitor.documents", SimpleNamespace(AlertDocument=SimpleNamespace(mget=lambda **kw: [document]))
-    )
+    lookup = Mock(return_value=[document])
+    monkeypatch.setitem(sys.modules, "bkmonitor.documents", SimpleNamespace(AlertDocument=SimpleNamespace(mget=lookup)))
     task_id = "alert-v1-" + "a" * 32
     task = {
         "subject": {"type": "alert", "alert_id": alert},
@@ -1310,6 +1309,17 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
     ask(start)
     assert "是否提交成功" in rows[-1]["content"]
     key = client.start_alert_analysis.call_args.kwargs["request_key"]
+    for dependency, failure, reason in (
+        (permit, permissions.AuthorizationUnavailable(), "权限服务"),
+        (lookup, ReadTimeout(), "告警详情"),
+    ):
+        dependency.side_effect = failure
+        frames = ask(start)
+        dependency.side_effect = None
+        assert reason in rows[-1]["content"]
+        assert not any(frame["type"] == "CUSTOM" for frame in frames)
+        assert rows[-1]["property"]["extra"]["manual_alert_task"] == {"alert_id": alert, "request_key": key}
+        assert client.start_alert_analysis.call_count == 1 and key not in str(frames)
     frames = ask(start)
     assert client.start_alert_analysis.call_count == 2
     assert len(key) == 64 and client.start_alert_analysis.call_args.kwargs["request_key"] == key
@@ -1327,7 +1337,7 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
     frames = ask(progress)
     assert "新的结论" in "".join(item.get("delta", "") for item in frames)
     assert client.start_alert_analysis.call_count == 2
-    assert permit.call_count == 6
+    assert permit.call_count == 8
     assert "manual_alert_task" not in rows[-1]["property"]["extra"]
     for call in client.get_alert_analysis_result.call_args_list:
         assert call.kwargs == dict(bk_biz_id=7, alert_id=alert, bk_username="alice", analysis_id=task_id)
@@ -1336,6 +1346,7 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
     ask(start)
     assert client.start_alert_analysis.call_count == 2
     assert "无权" in rows[-1]["content"]
+    assert "manual_alert_task" not in str(rows[-1])
 
 
 @pytest.mark.parametrize("components", [["report"], ["trace"]])
@@ -1609,3 +1620,142 @@ def test_replay_group_rechecks_current_alert_access_and_tenant(settings, monkeyp
     check.return_value = {"authorized": True}
     user.tenant_id = "other"
     assert hydrate_history_records([record], **scope)[0]["content"] == UNAUTHORIZED_PLACEHOLDER
+
+
+@pytest.mark.parametrize("stop", ["disconnect", "cancel", "error", "drop_extra"])
+def test_unbound_diagnosis_never_replays_scope_text(settings, stop):
+    from ai_agent.services.direct_diagnosis import _scope_reply
+
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    settings.BK_INCIDENT_SAAS_HOST = "https://incident.example"
+    settings.BK_MONITOR_HOST = "https://monitor.example"
+    scope = dict(session_code="unbound", username="reader", bk_biz_id=7)
+    collector = TurnPublicationCollector(**scope, turn_id="turn")
+    rows = []
+    history = AguiSessionHistory(
+        _fake_api(rows, drop_extra=stop == "drop_extra"), "unbound", username="reader", turn_id="turn"
+    )
+    run = ChatRun("unbound", "reader")
+    if stop in ("cancel", "drop_extra"):
+        result = {
+            "source_type": "incident_analysis",
+            "evidence_summary": {"incident_id": "8", "workspace_version_id": "3"},
+        }
+        collector.publish(
+            "alert_conclusion",
+            {"variant": "linked", "fields": [{"label": "分析", "value": "合成摘要"}]},
+            source_alert_id="42",
+        )
+    else:
+        result = {"evidence_summary": {"alert_group_count": 2, "related_alert_ids": ["43"]}}
+        data, _ = normalize_alert_list_data(
+            alerts=[{"id": "43", "title": "合成告警", "severity": 2, "status": "abnormal", "begin_time": 1}]
+        )
+        collector.publish("alert_list", data, source_alert_id="42")
+    answer = _scope_reply({**result, "bk_biz_id": 7, "alert_id": "42"})
+    chunks = [
+        "data: " + json.dumps({"event": "text", "content": answer}),
+        "data: " + json.dumps({"event": "error" if stop == "error" else "done"}),
+    ]
+    stream = stream_events("unbound", iter(chunks), history, run, lambda e: None, generative_ui_collector=collector)
+    for line in stream:
+        event = json.loads(line[6:])
+        if event["type"] == "TEXT_MESSAGE_CONTENT":
+            assert "https://" in event["delta"]
+            break
+    else:
+        pytest.fail("Missing scope text")
+    if stop == "disconnect":
+        stream.close()
+    else:
+        if stop == "cancel":
+            ChatRun.stop("unbound", "reader")
+        assert json.loads(list(stream)[-1][6:])["type"] == "RUN_ERROR"
+    assert not ChatRun.is_active("unbound", "reader")
+    if stop != "drop_extra":
+        assert rows[0]["content"] == UNAUTHORIZED_PLACEHOLDER and "https://" not in str(rows)
+    assert GENERATIVE_UI_EXTRA_KEY not in str(rows)
+    replay = hydrate_history_records(rows, **scope)
+    assert replay[0]["content"] == UNAUTHORIZED_PLACEHOLDER and "https://" not in str(replay)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "本次共分析 2 条告警，当前告警 42",
+        "本次为聚合分析，已核验 2 条告警，当前告警 42",
+        "已复用关联故障 #8",
+        "已复用[关联故障 #8]",
+    ],
+)
+def test_legacy_diagnosis_without_refs_is_not_sent_to_models(prefix, monkeypatch):
+    from ai_agent.services import prompt_suggestions
+    from ai_agent.services.hermes_history import convert_session_context
+
+    rows = [{"role": "user", "content": "分析告警 42"}, {"role": "assistant", "content": prefix, "status": "complete"}]
+    plain = {"role": "assistant", "content": "本次共分析 2 个指标", "status": "error"}
+    replay = hydrate_history_records([*rows, plain], session_code="legacy", username="reader", bk_biz_id=7)
+    assert replay[1]["content"] == UNAUTHORIZED_PLACEHOLDER and replay[2] == plain
+    _, context, _ = convert_session_context([*rows, plain, {"role": "user", "content": "继续"}])
+    assert prefix not in str(context) and plain["content"] in str(context)
+    monkeypatch.setattr(prompt_suggestions, "_call_model", lambda *args: pytest.fail("unexpected model"))
+    monkeypatch.setattr(prompt_suggestions, "run_sync_with_timeout", lambda handler, **kw: (False, handler()))
+    interface = SimpleNamespace(iter_chat_session_contents=lambda *args, **kw: rows)
+    assert (
+        prompt_suggestions.suggest_for_session(interface, session_code="legacy", username="reader", agent_code="agent")
+        == []
+    )
+
+
+def test_group_panel_suggestions_require_matching_card():
+    from ai_agent.services.direct_diagnosis import direct_questions
+
+    for label, card in (("Trace", "trace"), ("日志", "log"), ("异常维度", "dimension"), ("事件", "event")):
+        question = f"查看告警 42 的{label}分析"
+        assert direct_questions(question, "聚合范围说明", [{"card_type": f"alert_{card}"}])
+        assert direct_questions(question, "聚合范围说明", [{"card_type": "alert_list"}]) is None
+
+
+def test_group_panel_stream_restores_suggestions_and_short_question(settings):
+    from ai_agent.services.alert_followup import resolve_short_question
+    from ai_agent.services.direct_diagnosis import _reply, report_suggestions
+    from ai_agent.services.generative_ui import GENERATIVE_UI_PUBLICATION_MARKER
+
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    question = "查看告警 42 的 Trace 分析"
+    rows = [{"role": "user", "content": question, "property": {"turn_id": "turn"}}]
+    history = AguiSessionHistory(_fake_api(rows), "panels", username="reader", turn_id="turn")
+    history.user_input = question
+    history.direct_alert_id = "42"
+    collector = TurnPublicationCollector(
+        session_code="panels", username="reader", tenant_id="tenant", bk_biz_id=7, turn_id="turn"
+    )
+    collector.publish("alert_trace", {"items": [{"id": "sample", "title": "合成追踪"}]}, source_alert_id="42")
+    receipt = {
+        GENERATIVE_UI_PUBLICATION_MARKER: True,
+        "card_count": 1,
+        "alert_id": "42",
+        "evidence_summary": {"alert_group_count": 2},
+    }
+    answer = _reply(receipt, "trace")
+    assert "整组告警" in answer
+    chunks = [
+        "data: " + json.dumps({"event": "text", "content": answer}),
+        "data: " + json.dumps({"event": "done", "content": answer, "direct_answer": True}),
+    ]
+    run = ChatRun("panels", "reader")
+    frames = [
+        json.loads(line[6:])
+        for line in stream_events("panels", iter(chunks), history, run, pytest.fail, generative_ui_collector=collector)
+    ]
+    assert frames[-2]["name"] == "monitor.report_suggestions"
+    questions = frames[-2]["value"]["questions"]
+    assert questions and all("42" in item for item in questions)
+    exchange = {"question": question, "answer": answer}
+    assert report_suggestions(exchange, rows[-1]) == questions
+    assert report_suggestions({**exchange, "question": "查看告警 42 的日志分析"}, rows[-1]) is None
+    assert report_suggestions({**exchange, "answer": _reply({**receipt, "is_mock": True}, "trace")}, rows[-1]) is None
+    next_turn = SimpleNamespace(
+        previous_exchange=(rows[0], rows[-1]), turn_id="next", user_input="看看日志", alert_context=None
+    )
+    assert resolve_short_question(next_turn, collector) == "告警 42 期间有哪些异常日志？"

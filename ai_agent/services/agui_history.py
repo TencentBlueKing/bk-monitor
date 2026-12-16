@@ -4,7 +4,7 @@ import json
 import logging
 
 from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY, valid_trace_id
-from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY
+from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, UNAUTHORIZED_PLACEHOLDER, has_diagnosis_publication
 
 logger = logging.getLogger("ai_whale")
 
@@ -124,6 +124,9 @@ class AguiSessionHistory:
         message_id, parts = self.text
         self.text = None
         extra = {}
+        if not include_publications and parts and has_diagnosis_publication(self.pending_publications):
+            # 中断、写入失败或分段提前结束时，历史正文不能脱离卡片单独暴露关联对象。
+            parts = [UNAUTHORIZED_PLACEHOLDER]
         if include_publications and self.pending_publications:
             extra[GENERATIVE_UI_EXTRA_KEY] = list(self.pending_publications)
             self.pending_publications = []

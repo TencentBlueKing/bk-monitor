@@ -124,6 +124,9 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
     }
 
     def emit(event):
+        if event["type"] == "TEXT_MESSAGE_START" and generative_ui_collector is not None:
+            # 正文可能早于 done 中断，先登记待绑定卡片，只有完整结束才允许写入引用。
+            history.set_publications(generative_ui_collector.refs)
         history.record(event)
         return encode_event(event)
 

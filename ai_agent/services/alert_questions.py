@@ -7,6 +7,13 @@ _SPLIT_NUMBER = re.compile(r"[0-9][ \t\u3000]+[0-9]")
 _ID_LABEL = re.compile(r"告警id(?:为|[:：])?(?=[0-9])")
 
 
+def is_diagnosis_scope_reply(content):
+    """识别已写入会话的固定范围说明，兼容卡片引用丢失的旧记录。"""
+    return isinstance(content, str) and bool(
+        re.match(r"^(?:已复用\[?关联故障 #\d+|(?:本次共分析|本次为聚合分析，已核验) \d+ 条告警，当前告警 )", content)
+    )
+
+
 def _normalize(question):
     """统一空格、大小写、标点和常用前缀，具体意图仍须全文匹配。"""
     if not isinstance(question, str) or len(question) > 128:

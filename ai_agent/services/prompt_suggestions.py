@@ -10,7 +10,7 @@ from threading import BoundedSemaphore
 from django.conf import settings
 from django.core.cache import cache
 
-from ai_agent.services.alert_questions import record_recent_question
+from ai_agent.services.alert_questions import is_diagnosis_scope_reply, record_recent_question
 from ai_agent.services.card_followup import split_followup_input
 from ai_agent.services.hermes_executor import build_model_config, resolve_hermes_provider_name, run_sync_with_timeout
 
@@ -120,6 +120,9 @@ def suggest_for_session(interface, *, session_code, username, agent_code):
         questions = report_suggestions(exchange, records[-1], recent_questions)
         if questions is not None:
             return questions
+        # 缺少可核验的卡片引用时，不把范围说明交给推荐模型。
+        if any(is_diagnosis_scope_reply(row.get("content")) for row in records if row.get("role") != "user"):
+            return []
         fingerprint = hashlib.sha256(
             json.dumps([username, session_code, agent_code, exchange], ensure_ascii=False).encode()
         ).hexdigest()

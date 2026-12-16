@@ -2,6 +2,8 @@
 
 import json
 
+from ai_agent.services.alert_questions import is_diagnosis_scope_reply
+
 HISTORY_INSTRUCTION = (
     "历史消息用于理解对象、约束和进度，围绕最新输入回答或继续当前任务；历史未应答问题不自动成为本轮请求。"
 )
@@ -88,6 +90,9 @@ def convert_session_context(records):
             if content:
                 system_parts.append(content)
         elif role in ("user", "assistant"):
+            # 模型历史没有经过卡片回放鉴权，不能沿用上次回复中的关联编号和链接。
+            if role == "assistant" and is_diagnosis_scope_reply(content):
+                content = "请重新查询告警分析以确认关联范围。"
             turn = {"role": role, "content": content}
             if role == "assistant" and (calls := normalize_tool_calls(record)):
                 turn["tool_calls"] = calls

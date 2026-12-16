@@ -28,6 +28,7 @@ _REPORT = re.compile(r"(?:帮我)?分析(?:一下)?告警([0-9]{1,32})(?:的告�
 _PANEL = re.compile(r"查看告警([0-9]{1,32})的(trace|日志|异常维度|事件)分析")
 _PANELS = {"trace": "trace", "日志": "log", "异常维度": "dimension", "事件": "event"}
 PANEL_REPLY = "以下是这条告警已有的分析明细。"
+_MOCK_REPLY = "下方是测试数据，不能作为真实告警的诊断依据。"
 _TIMELINE_INTRO = "以下是监控记录的时间线。\n\n"
 _LEGACY_MISSING_NOTE = "这条告警还没有独立分析任务。"
 _SUPPLEMENT_SECONDS = 2.0
@@ -120,7 +121,6 @@ def direct_questions(question, answer, refs, recent_questions=(), *, alert_queri
     recent = {alert_question_key(item) for item in recent_questions}
     if args := diagnosis_arguments(question):
         view = args["components"][0]
-        expected = REPORT_REPLY if view == "report" else PANEL_REPLY
         alert_id = args["alert_id"]
         if alert_queries is not None:
             # 仅复用服务端判定的查询类型，目标始终来自用户问题。旧记录继续按原协议识别。
@@ -139,7 +139,11 @@ def direct_questions(question, answer, refs, recent_questions=(), *, alert_queri
             )
         ):
             view = "timeline"
-        elif not cards or not answer.startswith(expected):
+        elif view == "report":
+            if not cards or not answer.startswith(REPORT_REPLY):
+                return None
+        elif f"alert_{view}" not in cards or answer.startswith(_MOCK_REPLY):
+            # 聚合与独立分析的范围说明不同，以实际发布的同类型面板确认单项查询成功。
             return None
     elif alert_id := instance_alert_id(question):
         if not answer.startswith(f"告警 {alert_id} 的服务 "):
@@ -250,7 +254,7 @@ def _scope_reply(receipt):
 def _reply(receipt, component):
     if receipt.get(GENERATIVE_UI_PUBLICATION_MARKER) and receipt.get("card_count"):
         if receipt.get("is_mock") or receipt.get("source_type") == "mock":
-            return "下方是测试数据，不能作为真实告警的诊断依据。"
+            return _MOCK_REPLY
         if scope := _scope_reply(receipt):
             return scope + (receipt.get("report_note") or "")
         result = REPORT_REPLY if component == "report" else PANEL_REPLY
@@ -337,6 +341,7 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
     queries = None
     alert_id = arguments["alert_id"]
     pending = None
+    preflight_failed = receipt.get("error") in {"authorization_unavailable", "alert_lookup_failed"}
     retryable = receipt.get("error") == "alert_analysis_timeout" or (
         receipt.get("error") == "alert_analysis_upstream_error"
         and receipt.get("upstream_http_status") in (None, 408, 429, 500, 502, 503, 504)
@@ -346,17 +351,21 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
         pending = {"analysis_id": receipt["analysis_id"]}
     elif manual and manual[1]:
         action, reference = manual
-        if action == "progress" and (
-            retryable or receipt.get("error") in {"authorization_unavailable", "alert_lookup_failed"}
-        ):
+        if action == "progress" and (retryable or preflight_failed):
             answer = f"暂时无法查询告警 {alert_id} 的分析进度，请稍后重试。"
             pending = {"analysis_id": reference}
+        elif action == "start" and preflight_failed:
+            # 本轮未发起请求，但上一轮可能已提交，不能在连续重试中换键。
+            answer = _reply(receipt, component)
+            pending = {"request_key": reference}
         elif action == "start" and retryable:
             answer = f"暂时无法确认告警 {alert_id} 的分析任务是否提交成功。请在本会话再次发送“重新分析告警 {alert_id}”，将沿用本次请求。"
             pending = {"request_key": reference}
     if pending:
         queries = ["progress"] if "analysis_id" in pending else []
-        for event in _finish(question, answer, span, alert_queries=queries):
+        # 提交前核验失败时只保留重试键，不能把尚未核验的告警记成短问目标。
+        failed = preflight_failed and "request_key" in pending
+        for event in _finish(question, answer, span, failed, alert_queries=queries):
             if event["event"] == "done":
                 event["manual_alert_task"] = {"alert_id": alert_id, **pending}
             yield event
