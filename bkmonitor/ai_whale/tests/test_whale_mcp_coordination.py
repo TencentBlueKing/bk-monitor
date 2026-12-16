@@ -831,8 +831,15 @@ def web(monkeypatch):
 
     interface = Mock()
     user = {"role": "user", "session_code": CODE, "content": "question", "property": {"turn_id": "web"}}
-    interface.create_chat_session_content.return_value = {"data": {**user, "id": 1}}
-    interface.iter_chat_session_contents.return_value = [user]
+    saved = [user]
+
+    def save_content(params, **_kw):
+        row = {**params, "id": 1}
+        saved[:] = [row]
+        return {"data": row}
+
+    interface.create_chat_session_content.side_effect = save_content
+    interface.iter_chat_session_contents.side_effect = lambda *_a, **_kw: list(saved)
     monkeypatch.setattr(resources, "aidev_interface", interface)
     monkeypatch.setattr(resources, "get_request_username", lambda: ACTOR.username)
     monkeypatch.setattr(metrics_reporter, "get_request_username", lambda: ACTOR.username)
@@ -842,6 +849,8 @@ def web(monkeypatch):
     return SimpleNamespace(
         interface=interface,
         user=user,
+        saved=saved,
+        sent=lambda: interface.create_chat_session_content.call_args.kwargs["params"],
         create=lambda: resources.CreateChatSessionContentResource().perform_request(user),
         complete=lambda stream: resources.CreateChatCompletionResource().perform_request(
             {"session_code": CODE, "execute_kwargs": {"stream": stream}}
@@ -883,7 +892,7 @@ def test_database_cache_web_stream_handover_and_mcp_release(web):
             writer = ChatRun(CODE, ACTOR.username, writing=True)
             assert ChatRun.stop(CODE, ACTOR.username)
             with pytest.raises(ValueError, match="已停止"):
-                writer.pending(web.user)
+                writer.pending(web.saved[0])
             writer.close()
             with pytest.raises(ValidationError, match="已停止"):
                 web.complete(True)
@@ -963,6 +972,7 @@ def test_non_redis_client_without_eval_uses_cache_fallback(monkeypatch, web):
 
 @pytest.mark.parametrize("response, uncertain", [({"result": False}, False), ({}, True), ({"data": {}}, True)])
 def test_web_only_releases_definitively_rejected_posts(web, response, uncertain):
+    web.interface.create_chat_session_content.side_effect = None
     web.interface.create_chat_session_content.return_value = response
     with pytest.raises(ValidationError):
         web.create()
@@ -974,9 +984,12 @@ def test_web_uncertain_post_holds_until_latest_turn_is_visible(web, failure):
     from ai_agent.services import agui_api
 
     web.interface.create_chat_session_content.side_effect = failure
+    web.interface.iter_chat_session_contents.side_effect = None
     web.interface.iter_chat_session_contents.return_value = []
     with pytest.raises(type(failure)):
         web.create()
+    sent_user = web.sent()
+    assert sent_user["property"]["turn_id"] != "web"
     key = ChatRun.session_key(CODE, ACTOR.username)
     assert cache.get(key).startswith("web-uncertain:")
     with pytest.raises(SessionBusy):
@@ -984,11 +997,11 @@ def test_web_uncertain_post_holds_until_latest_turn_is_visible(web, failure):
     with pytest.raises(ValidationError):
         web.create()
     web.interface.create_chat_session_content.assert_called_once()
-    web.interface.iter_chat_session_contents.return_value = [{**web.user, "content": "other"}]
+    web.interface.iter_chat_session_contents.return_value = [{**sent_user, "content": "other"}]
     with pytest.raises(ValidationError):
         web.complete(True)
     assert cache.get(key).startswith("web-uncertain:")
-    web.interface.iter_chat_session_contents.return_value = [web.user]
+    web.interface.iter_chat_session_contents.return_value = [sent_user]
     _, run = agui_api.prepare_history(web.interface, CODE, ACTOR.username)
     assert cache.get(key) == run.run_id
     run.close()
@@ -999,6 +1012,8 @@ def test_stopped_uncertain_web_post_waits_for_late_write_and_cannot_generate(web
     web.interface.create_chat_session_content.side_effect = TimeoutError()
     with pytest.raises(TimeoutError):
         web.create()
+    sent_user = web.sent()
+    web.saved[:] = [sent_user]
     assert ChatRun.stop(CODE, ACTOR.username)
     with pytest.raises(SessionBusy):
         _reserve()
@@ -1011,18 +1026,20 @@ def test_stopped_uncertain_web_post_waits_for_late_write_and_cannot_generate(web
 def test_only_stopped_pending_web_turn_can_be_continued_from_mcp(monkeypatch, web):
     monkeypatch.setattr(sessions, "authorize_business_id", lambda actor, biz: {"bk_biz_id": biz})
     web.interface.retrieve_owned_chat_session.return_value = {"data": {"session_code": CODE}}
-    web.create()
+    created = web.create()
+    assert created["property"]["turn_id"] != "web"
     assert ChatRun.stop(CODE, ACTOR.username)
     state = sessions.get_whale_session(ACTOR, session_code=CODE, interface=web.interface)
     assert state["status"] == state["turns"][-1]["status"] == "cancelled"
-    latest = {**web.user, "property": {"turn_id": "later"}}
-    web.interface.iter_chat_session_contents.return_value = [web.user, latest]
+    latest = {**created, "property": {"turn_id": "later"}}
+    web.saved[:] = [created, latest]
     with pytest.raises(sessions.SessionWebRequired):
         sessions._ensure_ready_history(
             web.interface, SimpleNamespace(session_code=CODE, username=ACTOR.username, tenant_id=ACTOR.tenant_id)
         )
-    rows = [web.user]
-    web.interface.iter_chat_session_contents.return_value = rows
+    rows = [created]
+    web.saved[:] = rows
+    web.interface.iter_chat_session_contents.side_effect = lambda *_a, **_kw: list(rows)
     web.interface.create_chat_session_content.side_effect = lambda params, **kw: rows.append(params)
     submit = Mock(return_value=None)
     result = sessions.ask_whale(
@@ -1037,6 +1054,7 @@ def test_session_poll_reconciles_uncertain_web_post_from_the_loaded_page(monkeyp
     web.interface.create_chat_session_content.side_effect = TimeoutError()
     with pytest.raises(TimeoutError):
         web.create()
+    web.saved[:] = [web.sent()]
     web.interface.retrieve_owned_chat_session.return_value = {"data": {"session_code": CODE}}
     result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=web.interface)
     web.interface.iter_chat_session_contents.assert_called_once()
@@ -1202,9 +1220,13 @@ def test_stopped_pending_web_turn_persists_terminal_record_surviving_cache_expir
     web.create()
     assert ChatRun.stop(CODE, ACTOR.username, interface=web.interface)
     assert len(rows) == 2 and rows[-1]["role"] == "assistant" and rows[-1]["status"] == "error"
+    assert rows[-1]["property"]["extra"]["whale_web_stopped"] is True
+    assert not ChatRun.is_active(CODE, ACTOR.username)
 
-    # Simulate 4-hour stop cache expiry: MCP continuation must still succeed without SessionWebRequired.
+    # Simulate 4-hour stop cache expiry: persisted stop record still reads back as cancelled and allows MCP continue.
     cache.clear()
+    state = sessions.get_whale_session(ACTOR, session_code=CODE, interface=web.interface)
+    assert state["status"] == state["turns"][-1]["status"] == "cancelled"
     submit = Mock(return_value=None)
     result = sessions.ask_whale(
         ACTOR,
@@ -1216,3 +1238,55 @@ def test_stopped_pending_web_turn_persists_terminal_record_surviving_cache_expir
     )
     assert result["status"] == "queued"
     submit.assert_called_once_with(result["request_id"])
+
+
+def test_stopping_pending_web_turn_holds_lease_during_write_and_reconciles_timeout(monkeypatch, web):
+    monkeypatch.setattr(sessions, "authorize_business_id", lambda actor, biz: {"bk_biz_id": biz})
+    web.interface.retrieve_owned_chat_session.return_value = {"data": {"session_code": CODE}}
+    rows = []
+    seen_busy_during_write = []
+
+    def append_content(params, **_kw):
+        if params.get("role") == "assistant":
+            key = ChatRun.session_key(CODE, ACTOR.username)
+            assert str(cache.get(key) or "").startswith("web-stopping:")
+            with pytest.raises(SessionBusy):
+                _reserve()
+            seen_busy_during_write.append(True)
+        rows.append(params)
+        return {"result": True, "data": {"id": len(rows), **params}}
+
+    web.interface.create_chat_session_content.side_effect = append_content
+    web.interface.iter_chat_session_contents.side_effect = lambda *_a, **_kw: list(rows)
+    web.create()
+    assert ChatRun.stop(CODE, ACTOR.username, interface=web.interface)
+    assert seen_busy_during_write == [True]
+    assert not ChatRun.is_active(CODE, ACTOR.username)
+
+    # Uncertain timeout during stop write keeps bounded web-stopping lease until reconcile_web sees the row.
+    rows.clear()
+    web.create()
+    stop_turn_id = rows[-1]["property"]["turn_id"]
+
+    def timeout_on_stop(params, **_kw):
+        if params.get("role") == "assistant":
+            raise TimeoutError("stop write timed out")
+        rows.append(params)
+        return {"result": True, "data": {"id": len(rows), **params}}
+
+    web.interface.create_chat_session_content.side_effect = timeout_on_stop
+    assert ChatRun.stop(CODE, ACTOR.username, interface=web.interface)
+    assert str(cache.get(ChatRun.session_key(CODE, ACTOR.username)) or "").startswith("web-stopping:")
+    with pytest.raises(SessionBusy):
+        _reserve()
+    # Once the late stop record becomes visible, reconcile_web releases the stopping lease.
+    rows.append(
+        {
+            "role": "assistant",
+            "content": "对话已停止",
+            "status": "error",
+            "property": {"turn_id": stop_turn_id, "extra": {"evidence_scopes": [], "whale_web_stopped": True}},
+        }
+    )
+    ChatRun.reconcile_web(CODE, ACTOR.username, lambda: list(rows))
+    assert not ChatRun.is_active(CODE, ACTOR.username)

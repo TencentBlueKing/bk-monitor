@@ -43,12 +43,16 @@ from ai_whale.mcp.executor import (
 from ai_whale.mcp.identity import (
     WhaleActor,
     authorize_business_id,
+    authorize_log_index_sets_batch,
     authorize_observability_tool,
     fetch_authorized_spaces,
     resolve_authorized_business,
 )
 from ai_whale.mcp.projection import build_run_result, project_session_turns
 from ai_whale.mcp.settings import current_environment_summary, parse_strict_biz_id
+from kernel_api.unified_mcp.permissions import log_catalog_read_scope
+
+_DEFAULT_AUTHORIZE_OBSERVABILITY_TOOL = authorize_observability_tool
 
 MAX_WAIT_SECONDS = 20
 _WAIT_POLL_INTERVAL = 0.5
@@ -185,11 +189,27 @@ def _history_tool_access_checker(actor: WhaleActor, bk_biz_id: int):
             mode = args.get("target_type", "index_set")
             if mode == "scene":
                 indices = args.get("index_set_ids")
-                return (
-                    isinstance(indices, list)
-                    and bool(indices)
-                    and all(_check_tool(tool_name, {**context, "index_set_id": index}) for index in indices)
-                )
+                if not isinstance(indices, list) or not indices or not all(type(i) is int and i > 0 for i in indices):
+                    return False
+                unique = list(dict.fromkeys(indices))
+                unchecked = []
+                for idx in unique:
+                    item_ctx = {**context, "index_set_id": idx}
+                    item_key = (tool_name, tuple(item_ctx.items()))
+                    if item_key in decisions:
+                        if not decisions[item_key]:
+                            return False
+                    else:
+                        unchecked.append((idx, item_key))
+                if len(unchecked) > 1 and authorize_observability_tool is _DEFAULT_AUTHORIZE_OBSERVABILITY_TOOL:
+                    try:
+                        authorize_log_index_sets_batch(actor, bk_biz_id, tool_name, [idx for idx, _ in unchecked])
+                    except Exception:
+                        return False
+                    for _, item_key in unchecked:
+                        decisions[item_key] = True
+                    return True
+                return all(_check_tool(tool_name, {**context, "index_set_id": index}) for index in unique)
             if mode != "index_set":
                 return False
         if tool_name in {"search_logs", "analyze_field", "get_index_set_fields"}:
@@ -322,8 +342,31 @@ def _turn_access_checker(actor: WhaleActor, bk_biz_id: int):
             )
         return probes[cache_key]
 
+    def check_discovery(name, args):
+        if not isinstance(args, dict) or parse_strict_biz_id(args.get("bk_biz_id", bk_biz_id)) != bk_biz_id:
+            return False
+        if (getattr(actor.user, "username", None), getattr(actor.user, "tenant_id", None)) != (
+            actor.username,
+            actor.tenant_id,
+        ):
+            return False
+        if name == "lookup_tool_schema":
+            tool_name = args.get("tool_name")
+            return isinstance(tool_name, str) and bool(tool_name.strip())
+        if name == "lookup_tool":
+            return all(
+                args.get(field) is None or isinstance(args.get(field), str)
+                for field in ("category", "capability", "tool_name")
+            )
+        if name == "lookup_component":
+            return all(
+                args.get(field) is None or isinstance(args.get(field), str) for field in ("component", "card_type")
+            )
+        return False
+
     def _check(turn_tools, raw_artifacts):
         has_query = False
+        has_discovery = False
         for name, args in turn_tools:
             if name in GENERATIVE_UI_TOOL_NAMES or name == "publish_component":
                 if not isinstance(args, dict):
@@ -336,7 +379,17 @@ def _turn_access_checker(actor: WhaleActor, bk_biz_id: int):
                     has_query = True
                     continue
                 return False
-            if name in {"lookup_tool", "lookup_tool_schema", "lookup_component", "lookup_metadata"}:
+            if name in {"lookup_tool", "lookup_tool_schema", "lookup_component"}:
+                if not check_discovery(name, args):
+                    return False
+                has_discovery = True
+                continue
+            if name == "lookup_metadata":
+                if not isinstance(args, dict) or parse_strict_biz_id(args.get("bk_biz_id", bk_biz_id)) != bk_biz_id:
+                    return False
+                if not check_tool("list_bcs_clusters", {"bk_biz_id": bk_biz_id}):
+                    return False
+                has_query = True
                 continue
             if name == "lookup_permissions":
                 if not check_probe(args):
@@ -349,7 +402,7 @@ def _turn_access_checker(actor: WhaleActor, bk_biz_id: int):
             if not check_tool(name, args):
                 return False
             has_query = True
-        if turn_tools and not has_query and not raw_artifacts:
+        if turn_tools and not has_query and not has_discovery and not raw_artifacts:
             return False
         return all(check_artifact(artifact) for artifact in raw_artifacts)
 
@@ -359,16 +412,17 @@ def _turn_access_checker(actor: WhaleActor, bk_biz_id: int):
 def _authorized_records(actor, session_code, biz, records):
     """Use the same per-turn checks for short follow-ups and the complete Hermes context."""
     accepted = []
-    project_session_turns(
-        records,
-        tenant_id=actor.tenant_id,
-        username=actor.username,
-        session_code=session_code,
-        bk_biz_id=biz,
-        limit=len(records),
-        turn_access_checker=_turn_access_checker(actor, biz),
-        authorized_records=accepted,
-    )
+    with log_catalog_read_scope(actor.tenant_id, actor.username, biz):
+        project_session_turns(
+            records,
+            tenant_id=actor.tenant_id,
+            username=actor.username,
+            session_code=session_code,
+            bk_biz_id=biz,
+            limit=len(records),
+            turn_access_checker=_turn_access_checker(actor, biz),
+            authorized_records=accepted,
+        )
     return accepted
 
 
@@ -686,16 +740,17 @@ def get_whale_session(
     def read_history():
         with _aidev_errors():
             records = list(aidev.iter_chat_session_contents(session_code, username=actor.username))
-        turns, warnings = project_session_turns(
-            records,
-            tenant_id=actor.tenant_id,
-            username=actor.username,
-            session_code=session_code,
-            bk_biz_id=biz,
-            turn_id_filter=run.turn_id if request_id else "",
-            limit=limit,
-            turn_access_checker=_turn_access_checker(actor, biz),
-        )
+        with log_catalog_read_scope(actor.tenant_id, actor.username, biz):
+            turns, warnings = project_session_turns(
+                records,
+                tenant_id=actor.tenant_id,
+                username=actor.username,
+                session_code=session_code,
+                bk_biz_id=biz,
+                turn_id_filter=run.turn_id if request_id else "",
+                limit=limit,
+                turn_access_checker=_turn_access_checker(actor, biz),
+            )
         return records, turns, warnings
 
     records, turns, warnings = read_history()

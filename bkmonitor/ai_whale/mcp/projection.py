@@ -11,6 +11,8 @@ from ai_agent.services.agui_history import (
     EVIDENCE_SCOPES_KEY,
     HISTORY_SCOPE_KEY,
     NO_EVIDENCE_KEY,
+    UNVERIFIED_EVIDENCE_KEY,
+    WEB_STOPPED_KEY,
     EvidenceScopes,
     alert_context_ids,
     failed_without_evidence,
@@ -223,6 +225,8 @@ def project_session_turns(
         pub_refs: list[dict[str, Any]] = []
         evidence_complete = True
         scopes = None
+        seen_scope_keys: set[str] | None = None
+        user_count = 0
         alert_ids = []
         has_assistant = False
         last_assistant_msg_id = ""
@@ -233,6 +237,9 @@ def project_session_turns(
             if created_at is None:
                 created_at = format_shanghai_iso(row.get("created_at") or row.get("create_time"))
             if role == "user":
+                user_count += 1
+                if user_count > 1:
+                    evidence_complete = False
                 content = row.get("content")
                 if isinstance(content, str) and content.strip():
                     question = content.strip()
@@ -244,13 +251,28 @@ def project_session_turns(
             elif role in {"assistant", "ai"}:
                 has_assistant = True
                 extra = (row.get("property") or {}).get("extra") or {}
-                scopes = extra.get(EVIDENCE_SCOPES_KEY) if isinstance(extra, dict) else None
+                if isinstance(extra, dict) and extra.get(UNVERIFIED_EVIDENCE_KEY):
+                    evidence_complete = False
+                row_scopes = extra.get(EVIDENCE_SCOPES_KEY) if isinstance(extra, dict) else None
+                tool_calls = _record_tool_calls(row)
+                if isinstance(row_scopes, list):
+                    try:
+                        curr_keys = {json.dumps(item, sort_keys=True) for item in row_scopes}
+                    except TypeError:
+                        evidence_complete = False
+                        curr_keys = None
+                    if curr_keys is not None:
+                        if seen_scope_keys is not None and not seen_scope_keys <= curr_keys:
+                            evidence_complete = False
+                        seen_scope_keys = curr_keys if seen_scope_keys is None else (seen_scope_keys | curr_keys)
+                elif seen_scope_keys is not None and not tool_calls:
+                    evidence_complete = False
+                scopes = row_scopes
                 refs = extra.get(GENERATIVE_UI_EXTRA_KEY, []) if isinstance(extra, dict) else None
                 if isinstance(refs, list):
                     pub_refs.extend(r if isinstance(r, dict) else {"publication_id": r} for r in refs)
                 else:
                     evidence_complete = False
-                tool_calls = _record_tool_calls(row)
                 if tool_calls:
                     for call in tool_calls:
                         # Check even duplicate or missing call IDs. Display deduplication must not bypass IAM.
@@ -423,10 +445,22 @@ def project_session_turns(
         if not answer_text and filtered_artifacts:
             card = filtered_artifacts[0]
             answer_text = card.get("fallback_text") or card.get("title") or "本轮回复包含卡片。"
+        last_row = rows[-1]
+        last_extra = (last_row.get("property") or {}).get("extra") or {}
+        turn_status = None
+        if (
+            last_row.get("role") in {"assistant", "ai"}
+            and last_row.get("status") == "error"
+            and isinstance(last_extra, dict)
+            and last_extra.get(WEB_STOPPED_KEY) is True
+        ):
+            turn_status = WhaleRunState.STATUS_CANCELLED
+        elif last_row.get("status") in {"error", "failed", "fail"}:
+            turn_status = WhaleRunState.STATUS_FAILED
         projected_turns.append(
             {
                 "turn_id": tid,
-                **({"status": "failed"} if rows[-1].get("status") in {"error", "failed", "fail"} else {}),
+                **({"status": turn_status} if turn_status else {}),
                 "created_at": created_at,
                 "question": question,
                 "answer_text": answer_text,

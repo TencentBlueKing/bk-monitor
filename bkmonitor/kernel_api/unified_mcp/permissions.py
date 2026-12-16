@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 import logging
 import re
 from dataclasses import replace
@@ -416,6 +418,30 @@ def call_log_api(name, **params):
     return call(**params, bk_username=request.user.username, bk_tenant_id=request.user.tenant_id)
 
 
+_LOG_CATALOG_SCOPE: ContextVar[dict | None] = ContextVar("mcp_log_catalog_scope", default=None)
+
+
+@contextmanager
+def log_catalog_read_scope(tenant_id: str, username: str, bk_biz_id: int):
+    """Share one visible log index-set catalog snapshot across a single transcript read."""
+    scope = {"key": (str(tenant_id), str(username), int(bk_biz_id)), "catalog": None}
+    token = _LOG_CATALOG_SCOPE.set(scope)
+    try:
+        yield scope
+    finally:
+        _LOG_CATALOG_SCOPE.reset(token)
+
+
+def _scoped_log_index_sets(user, bk_biz_id):
+    scope = _LOG_CATALOG_SCOPE.get()
+    key = (str(getattr(user, "tenant_id", "")), str(getattr(user, "username", "")), int(bk_biz_id))
+    if scope is not None and scope.get("key") == key:
+        if scope["catalog"] is None:
+            scope["catalog"] = log_index_sets(user, bk_biz_id)
+        return scope["catalog"]
+    return log_index_sets(user, bk_biz_id)
+
+
 def _visible_log_index_set(spec, user, bk_biz_id, context):
     """确认索引集在请求业务目录中唯一可见；业务级日志工具没有目录项。"""
     if spec["resource_type"] == "space":
@@ -423,7 +449,7 @@ def _visible_log_index_set(spec, user, bk_biz_id, context):
     if context.get("target_type", "index_set") != "index_set":
         raise ValidationError("Native log MCP currently supports fixed index sets only.")
     index_set_id = serializers.IntegerField(min_value=1).run_validation(context.get("index_set_id"))
-    catalog = log_index_sets(user, bk_biz_id)
+    catalog = _scoped_log_index_sets(user, bk_biz_id)
     matches = [
         item for item in catalog if isinstance(item, dict) and str(item.get("index_set_id")) == str(index_set_id)
     ]
@@ -518,6 +544,62 @@ def ensure_log_index_set_permission(request, bk_biz_id: int, index_set_id: int, 
     if _iam_allowed(_log_iam(user), native_query):
         return log_item
     raise PermissionDenied(f"Permission denied for log index set {index_set_id} on space {owner_biz_id}.")
+
+
+def batch_session_log_index_permissions(tool, request, bk_biz_id: int, index_set_ids: list[int]) -> bool:
+    """Validate ownership of multiple log index sets against one catalog snapshot and batch-check IAM."""
+    native_cfg = NATIVE_PERMISSIONS.get(tool.name)
+    if not native_cfg:
+        raise PermissionDenied("Tool does not support batch log index-set authorization.")
+    tool = replace(tool, native_permission=native_cfg)
+    spec = tool.resolve_native_permission({"target_type": "index_set"})
+    if not spec or spec.get("system_id") != "bk_log_search" or spec.get("resource_type") != "indices":
+        raise PermissionDenied("Tool does not support batch log index-set authorization.")
+    user = authenticated_session_user(request, bk_biz_id)
+    unique_ids: list[int] = []
+    seen: set[int] = set()
+    for raw in index_set_ids:
+        if type(raw) is not int or raw <= 0:
+            raise PermissionDenied("Invalid log index_set_id.")
+        if raw not in seen:
+            seen.add(raw)
+            unique_ids.append(raw)
+    if not unique_ids:
+        raise PermissionDenied("At least one log index_set_id is required.")
+
+    resources = []
+    checked_owners = {int(bk_biz_id)}
+    for idx in unique_ids:
+        log_item = _visible_log_index_set(spec, user, bk_biz_id, {"index_set_id": idx})
+        native_resource = _log_resource(spec, bk_biz_id, log_item)
+        owner = _parse_strict_biz_id(native_resource.attribute["bk_biz_id"])
+        if owner not in checked_owners:
+            _validate_business_scope(user, owner)
+            checked_owners.add(owner)
+        resources.append(native_resource)
+
+    client = _log_iam(user)
+    if len(resources) > 1 and callable(getattr(client, "batch_is_allowed", None)):
+        batch_query = Request(spec["system_id"], Subject("user", user.username), Action(spec["action_id"]), [], None)
+        try:
+            decisions = client.batch_is_allowed(batch_query, [[res] for res in resources])
+        except Exception as exc:
+            raise AuthorizationUnavailable() from exc
+        if not isinstance(decisions, dict):
+            raise AuthorizationUnavailable("IAM batch_is_allowed did not return a dict.")
+        for res in resources:
+            decision = decisions.get(res.id)
+            if not isinstance(decision, bool):
+                raise AuthorizationUnavailable("IAM batch_is_allowed did not return a boolean decision.")
+            if not decision:
+                return False
+        return True
+
+    for res in resources:
+        query = Request(spec["system_id"], Subject("user", user.username), Action(spec["action_id"]), [res], None)
+        if not _checked_permission(tool, request, "native", client, query, bk_biz_id):
+            return False
+    return True
 
 
 def _apply_guide(client, spec, resource, request):

@@ -247,7 +247,8 @@ class CreateChatSessionContentResource(Resource):
                 raise serializers.ValidationError("当前会话正在生成回复，请等待完成或先停止后再发送") from exc
             try:
                 prop = dict(validated_request_data.get("property") or {})
-                prop["turn_id"] = prop.get("turn_id") or uuid4().hex
+                # Always issue a fresh server-owned turn_id so callers cannot collide with an earlier turn.
+                prop["turn_id"] = uuid4().hex
                 params = {**validated_request_data, "property": prop}
                 try:
                     response = aidev_interface.create_chat_session_content(params=params, username=username, timeout=15)
@@ -308,6 +309,7 @@ class GetChatSessionContentsResource(Resource):
         if agui_api.enabled():
             records = list(aidev_interface.iter_chat_session_contents(session_code, username=username))
             ChatRun.reconcile_web(session_code, username, lambda: records)
+            agui_api.seal_unattested_followups(aidev_interface, session_code, username, records)
             return agui_api.frontend_history(
                 {"data": records},
                 session=session,
@@ -349,14 +351,23 @@ class DestroyChatSessionContentResource(Resource):
 
     class RequestSerializer(serializers.Serializer):
         id = serializers.CharField(label="内容ID", required=True)
+        session_code = serializers.CharField(label="会话代码", required=False, allow_blank=True, default="")
 
     @ai_metrics_decorator(ai_metrics_reporter=metrics_reporter)
     def perform_request(self, validated_request_data):
         id = validated_request_data.get("id")
+        username = get_request_username()
         logger.info("DestroyChatSessionContentResource: try to delete content,id->[%s]", id)
-        return agui_api.response_data(
-            aidev_interface.destroy_chat_session_content(id=id, username=get_request_username())
-        )
+        try:
+            agui_api.prepare_delete_session_contents(
+                aidev_interface,
+                [id],
+                username,
+                session_code=validated_request_data.get("session_code", ""),
+            )
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from None
+        return agui_api.response_data(aidev_interface.destroy_chat_session_content(id=id, username=username))
 
 
 class BatchDeleteSessionContentResource(Resource):
@@ -366,17 +377,25 @@ class BatchDeleteSessionContentResource(Resource):
 
     class RequestSerializer(serializers.Serializer):
         ids = serializers.ListField(label="内容ID列表", required=True)
+        session_code = serializers.CharField(label="会话代码", required=False, allow_blank=True, default="")
 
     @ai_metrics_decorator(ai_metrics_reporter=metrics_reporter)
     def perform_request(self, validated_request_data):
+        username = get_request_username()
         logger.info(
             "BatchDeleteSessionContentResource: try to batch delete content with params->[%s]", validated_request_data
         )
-        return agui_api.response_data(
-            aidev_interface.batch_delete_session_contents(
-                params=validated_request_data, username=get_request_username()
+        try:
+            agui_api.prepare_delete_session_contents(
+                aidev_interface,
+                validated_request_data.get("ids"),
+                username,
+                session_code=validated_request_data.get("session_code", ""),
             )
-        )
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from None
+        params = {key: value for key, value in validated_request_data.items() if key != "session_code"}
+        return agui_api.response_data(aidev_interface.batch_delete_session_contents(params=params, username=username))
 
 
 class UpdateChatSessionContentResource(Resource):

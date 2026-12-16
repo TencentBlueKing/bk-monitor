@@ -13,6 +13,8 @@ logger = logging.getLogger("ai_whale")
 HISTORY_SCOPE_KEY = "whale_iam_scope"
 NO_EVIDENCE_KEY = "whale_no_evidence"
 EVIDENCE_SCOPES_KEY = "evidence_scopes"
+UNVERIFIED_EVIDENCE_KEY = "whale_unverified_evidence"
+WEB_STOPPED_KEY = "whale_web_stopped"
 _SCOPE_FIELDS = (
     "bk_biz_id",
     "index_set_id",
@@ -28,7 +30,24 @@ _SCOPE_FIELDS = (
     "dashboard_uid",
     "table_id",
 )
-_DISCOVERY_TOOLS = {"lookup_tool", "lookup_tool_schema", "lookup_component", "lookup_metadata"}
+_DISCOVERY_TOOLS = {"lookup_tool", "lookup_tool_schema", "lookup_component"}
+_EXPLICIT_ALERT_ID_RE = re.compile(
+    r"(?:告警\s*id\s*(?:为|[:：=])|alert_id\s*[:=：])\s*([0-9]{1,32})(?![0-9])",
+    re.IGNORECASE,
+)
+_DIRECT_ALERT_QUESTION_PATTERNS = (
+    re.compile(r"(?:帮我)?分析(?:一下)?告警([0-9]{1,32})(?:的告警事件)?"),
+    re.compile(r"查看告警([0-9]{1,32})的(?:trace|日志|异常维度|事件)分析"),
+    re.compile(r"查看告警([0-9]{1,32})的时间线"),
+    re.compile(r"查看告警([0-9]{1,32})的指标趋势"),
+    re.compile(r"告警([0-9]{1,32})的峰值和触发阈值相差多少"),
+    re.compile(r"告警([0-9]{1,32})影响了哪些实例"),
+    re.compile(r"告警([0-9]{1,32})期间有哪些异常日志"),
+    re.compile(r"告警([0-9]{1,32})的错误日志能和trace对上吗"),
+    re.compile(r"告警([0-9]{1,32})的错误span有哪些共同点"),
+    re.compile(r"告警([0-9]{1,32})的日志样本能说明哪些问题"),
+    re.compile(r"告警([0-9]{1,32})的异常集中在哪些维度"),
+)
 
 
 def alert_context_ids(context, question=""):
@@ -41,8 +60,15 @@ def alert_context_ids(context, question=""):
             yield item.get("__value")
         if "alert_id" in item:
             yield item["alert_id"]
-    if match := re.search(r"告警([0-9]{1,32})(?![0-9])", alert_question_key(question)):
-        yield match[1]
+    if isinstance(question, str) and question:
+        for match in _EXPLICIT_ALERT_ID_RE.finditer(question):
+            yield match[1]
+        key = alert_question_key(question)
+        if key:
+            for pattern in _DIRECT_ALERT_QUESTION_PATTERNS:
+                if match := pattern.fullmatch(key):
+                    yield match[1]
+                    break
 
 
 class EvidenceScopes:
@@ -83,6 +109,9 @@ class EvidenceScopes:
 
     def add_query(self, name, args):
         if name in GENERATIVE_UI_TOOL_NAMES or name == "publish_component" or name in _DISCOVERY_TOOLS:
+            return
+        if name == "lookup_metadata":
+            self.add({"tool_name": "list_bcs_clusters", "tool_args": {k: args[k] for k in ("bk_biz_id",) if k in args}})
             return
         fields = (
             ("category", "tool_name", "resource_context", "bk_biz_id")
@@ -302,16 +331,18 @@ class AguiSessionHistory:
                 }
             )
         scopes = self.evidence_scopes.snapshot()
+        if self.failed or scopes is None:
+            extra.pop(EVIDENCE_SCOPES_KEY, None)
+            extra[UNVERIFIED_EVIDENCE_KEY] = True
+            return
         extra[EVIDENCE_SCOPES_KEY] = scopes
 
     def _final_metadata(self, extra, message_id):
         if self.mark_final_answer:
             extra["final_answer"] = True
         self._attach_evidence_scopes(extra, message_id)
-        if extra.get(EVIDENCE_SCOPES_KEY) is None:
-            extra.pop(EVIDENCE_SCOPES_KEY, None)
 
-    def _flush_text(self, status="complete", *, include_publications=False):
+    def _flush_text(self, status="complete", *, include_publications=False, final=False):
         if self.text is None:
             return False
         message_id, parts = self.text
@@ -328,12 +359,12 @@ class AguiSessionHistory:
         if parts or extra:
             if include_publications:
                 self._final_metadata(extra, message_id)
-            elif status == "error":
-                # Interrupted turns can still quote earlier turns' observations, so persist
-                # evidence scopes without setting final_answer so both MCP and Web re-check IAM.
+            elif final or status == "error":
+                # Interrupted or write-failed turns can still quote observed evidence, so persist
+                # either verified evidence scopes or an explicit unverified marker without final_answer.
                 self._attach_evidence_scopes(extra, message_id)
-                if extra.get(EVIDENCE_SCOPES_KEY) is None:
-                    extra.pop(EVIDENCE_SCOPES_KEY, None)
+            elif self.failed:
+                extra[UNVERIFIED_EVIDENCE_KEY] = True
             return self._write(
                 "assistant", "".join(parts), message_id, status=status, extra=extra or None, tool_calls=[]
             )
@@ -392,15 +423,15 @@ class AguiSessionHistory:
             self.finish(interrupted=True)
             extra = {}
             self._attach_evidence_scopes(extra, event["runId"])
-            if extra.get(EVIDENCE_SCOPES_KEY) is None:
-                extra.pop(EVIDENCE_SCOPES_KEY, None)
             self._write(
                 "assistant", event["message"], event["runId"], status="error", extra=extra or None, tool_calls=[]
             )
 
     def finish(self, *, interrupted=False, publication_message_id=None):
         attach_metadata = not interrupted and not self.failed
-        flushed = self._flush_text("error" if interrupted else "complete", include_publications=attach_metadata)
+        flushed = self._flush_text(
+            "error" if interrupted else "complete", include_publications=attach_metadata, final=True
+        )
         if attach_metadata and (self.pending_publications or self.agent_trace_id) and not flushed:
             pubs = list(self.pending_publications)
             self.pending_publications = []

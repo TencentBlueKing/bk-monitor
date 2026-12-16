@@ -297,3 +297,44 @@ def authorize_observability_tool(
     if decision in {"unavailable", "error"}:
         raise AuthorizationUnavailable()
     raise PermissionDenied(f"当前账号缺少访问该观测数据所需的权限（{tool_name}）")
+
+
+def authorize_log_index_sets_batch(
+    actor: WhaleActor,
+    bk_biz_id: int,
+    tool_name: str,
+    index_set_ids: list[int],
+) -> None:
+    """Batch-verify native IAM permissions across multiple log index sets sharing one catalog read."""
+    from ai_agent.services.observability_tools import CapturedUserContext, inprocess_request_scope
+    from kernel_api.unified_mcp.permissions import AuthorizationUnavailable as UnifiedAuthUnavailable
+    from kernel_api.unified_mcp.permissions import batch_session_log_index_permissions
+    from kernel_api.unified_mcp.registry import get_tool_registry
+
+    try:
+        tool = get_tool_registry().get(tool_name)
+    except Exception as exc:
+        logger.warning("Whale MCP tool registry lookup failed: tool=%s error_type=%s", tool_name, type(exc).__name__)
+        raise AuthorizationUnavailable("权限目录暂不可用，本次请求未获授权，请稍后重试。") from exc
+
+    captured = CapturedUserContext(user=actor.user, username=actor.username, tenant_id=actor.tenant_id)
+    try:
+        with inprocess_request_scope(captured, bk_biz_id) as scoped_request:
+            allowed = batch_session_log_index_permissions(tool, scoped_request, bk_biz_id, index_set_ids)
+    except (PermissionDenied, ValidationError) as exc:
+        raise PermissionDenied() from exc
+    except UnifiedAuthUnavailable as exc:
+        raise AuthorizationUnavailable() from exc
+    except Exception as exc:
+        logger.warning(
+            "Whale MCP batch log IAM check failed: username=%s tenant=%s bk_biz_id=%s tool=%s error_type=%s",
+            actor.username,
+            actor.tenant_id,
+            bk_biz_id,
+            tool_name,
+            type(exc).__name__,
+        )
+        raise AuthorizationUnavailable() from exc
+
+    if not allowed:
+        raise PermissionDenied(f"当前账号缺少访问该观测数据所需的权限（{tool_name}）")

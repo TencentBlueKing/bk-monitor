@@ -125,7 +125,7 @@ def test_real_stream_publication_and_iam_replay(monkeypatch, interface, kind):
     result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
     if kind == "unattributed":
         assert not result["artifacts"] and result["partial"]
-        assert public == [interface.rows[0]]
+        assert _visible_web(public) == [interface.rows[0]]
         return
     assert interface.rows[-1]["content"] in public[-1]["content"] and "generative_ui" in public[-1]["content"]
     assert any(row["role"] == "tool" for row in public)
@@ -146,11 +146,21 @@ def test_real_stream_publication_and_iam_replay(monkeypatch, interface, kind):
             raise PermissionDenied()
 
     monkeypatch.setattr(sessions, "authorize_observability_tool", revoked)
-    assert all(row["role"] == "user" for row in _web_history(interface))
+    revoked_web = _web_history(interface)
+    assert all(row["role"] == "user" for row in _visible_web(revoked_web))
+    assert (
+        "synthetic" not in str(revoked_web)
+        and source_text not in str(revoked_web)
+        and "card followup" not in str(revoked_web)
+    )
     assert sessions.authorized_model_history(ACTOR, run, owned, interface.rows) == [interface.rows[-1]]
     result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
     assert result["partial"] and result["turns"][0]["artifacts"] == []
     assert "synthetic" not in str(result) and source_text not in str(result) and "card followup" not in str(result)
+
+
+def _visible_web(rows):
+    return [row for row in rows if row.get("role") != "hidden"]
 
 
 def _web_history(interface):
@@ -200,7 +210,9 @@ def test_large_tool_receipt_keeps_server_reference_outside_clipped_display(
     assert sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)["answer_text"] == "answer"
     check.assert_called_once_with(ACTOR, 7, "search_logs", resource_context={"bk_biz_id": 7, "index_set_id": 3})
     check.side_effect = PermissionDenied()
-    assert _web_history(interface) == [interface.rows[0]]
+    hidden = _web_history(interface)
+    assert _visible_web(hidden) == [interface.rows[0]]
+    assert "answer" not in str(hidden) and "已截断" not in str(hidden)
 
 
 @pytest.mark.parametrize("tool", ["search_logs", "analyze_field"])
@@ -270,7 +282,9 @@ def test_scene_replay_checks_all_routed_indices_and_ignores_caller_index(
     _followup(interface, "next", "derived")
     assert scope in interface.rows[-1]["property"]["extra"]["evidence_scopes"]
     denied.add(4)
-    assert all(row["role"] == "user" for row in _web_history(interface))
+    revoked_web = _web_history(interface)
+    assert all(row["role"] == "user" for row in _visible_web(revoked_web))
+    assert "derived" not in str(revoked_web) and "answer" not in str(revoked_web)
     result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
     assert result["partial"] and "derived" not in str(result) and not result["turns"][0]["artifacts"]
     assert len(_followup(interface, "more", "fresh").model_records) == 1
@@ -300,7 +314,7 @@ def test_scene_cannot_fall_back_to_caller_index_or_incomplete_table_mapping(monk
     args = {"tool_name": tool, "tool_args": values}
     _stream_tools(interface, collector, [("execute_tool", args, {"result_ref": ref})])
     assert sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)["partial"]
-    assert _web_history(interface) == [interface.rows[0]]
+    assert _visible_web(_web_history(interface)) == [interface.rows[0]]
 
 
 @pytest.mark.parametrize("error", ["timeout", "permission_denied"])
@@ -355,7 +369,7 @@ def test_unattested_tool_output_is_not_a_confirmed_failure(interface, collector,
     extra = _stream_tools(interface, collector, [("execute_tool", args, receipt)])
     assert "evidence_scopes" not in extra and "whale_no_evidence" not in str(interface.rows)
     assert sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)["partial"]
-    assert _web_history(interface) == [interface.rows[0]]
+    assert _visible_web(_web_history(interface)) == [interface.rows[0]]
 
 
 @pytest.mark.parametrize("mixed", [True, False])
@@ -390,7 +404,7 @@ def test_permission_probe_rechecks_its_target_and_preserves_other_queries(monkey
         assert sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)["partial"]
         authorize.side_effect = None
     monkeypatch.setattr(observability_tools, "session_permission_state", Mock(side_effect=PermissionDenied()))
-    assert not any(row["role"] != "user" for row in _web_history(interface))
+    assert not any(row["role"] != "user" for row in _visible_web(_web_history(interface)))
 
 
 def test_permission_probe_cannot_cross_business_or_impersonate_user(monkeypatch):
@@ -414,7 +428,7 @@ def test_empty_trace_replay_requires_server_confirmation_and_alert_access(monkey
     assert _web_history(interface)[-1]["content"] == "answer"
     assert {c.args[2] for c in authorize.call_args_list} == {"get_alert_info", "get_alert_traces"}
     authorize.side_effect = PermissionDenied()
-    assert _web_history(interface) == [interface.rows[0]]
+    assert _visible_web(_web_history(interface)) == [interface.rows[0]]
     authorize.side_effect = None
     call = interface.rows[1]["property"]
     call["extra"].clear()
@@ -443,11 +457,17 @@ def test_web_resource_checks_identity_and_live_iam_before_returning_tool_rows(mo
     interface.rows.append({"role": "tool", "content": "orphan", "property": {"turn_id": "orphan"}})
     assert resource.perform_request({"session_code": CODE}) == visible
     check.side_effect = PermissionDenied()
-    assert resource.perform_request(args) == [legacy, interface.rows[1]]
+    denied_rows = resource.perform_request(args)
+    assert _visible_web(denied_rows) == [legacy, interface.rows[1]]
+    assert "log evidence" not in str(denied_rows) and "tool_calls" not in str(denied_rows)
+    # Hidden rows preserve exact record IDs as safe role="hidden" placeholders so deleteTurn/resend can delete them.
+    hidden_ids = [row["id"] for row in denied_rows if row["role"] == "hidden"]
+    expected_hidden_ids = [row["id"] for row in interface.rows[2:] if row.get("id") is not None]
+    assert hidden_ids == expected_hidden_ids and hidden_ids
     check.side_effect = None
-    assert resource.perform_request({**args, "bk_biz_id": 8}) == [legacy, interface.rows[1]]
+    assert _visible_web(resource.perform_request({**args, "bk_biz_id": 8})) == [legacy, interface.rows[1]]
     interface.retrieve_owned_chat_session.return_value["data"]["bk_tenant_id"] = "other"
-    assert resource.perform_request(args) == [legacy, interface.rows[1]]
+    assert _visible_web(resource.perform_request(args)) == [legacy, interface.rows[1]]
 
 
 @pytest.mark.parametrize("hidden", ["revoked", "missing_card", "partial", "none"])
@@ -989,3 +1009,230 @@ def test_scene_index_set_ids_supports_suffixed_virtual_tables(monkeypatch):
         {"result_table_id": ["bklog_index_set_3", "bklog_index_set_15_doris"]}, ACTOR.user, 7
     ) == [3, 15]
     assert observability_tools._scene_index_set_ids({"result_table_id": ["bklog_index_set_0_bad"]}, ACTOR.user, 7) == []
+
+
+def test_tool_write_failure_still_marks_assistant_unverified_on_web_and_mcp(monkeypatch, interface):
+    monkeypatch.setattr(sessions, "authorize_observability_tool", Mock())
+    interface.rows.append({"id": 1, "role": "user", "content": "query logs", "property": {"turn_id": "t-fail"}})
+    history, run = agui_api.prepare_history(interface, CODE, ACTOR.username, bk_biz_id=7)
+    real_write = interface.api_client.api.create_chat_session_content
+    calls = {"count": 0}
+
+    def fail_first_tool_write(*, json, headers):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return {"result": False}
+        return real_write(json=json, headers=headers)
+
+    interface.api_client.api.create_chat_session_content = Mock(side_effect=fail_first_tool_write)
+    try:
+        call = SimpleNamespace(
+            id="c-1", name="execute_tool", arguments={"tool_name": "search_logs"}, result='{"ok":true}'
+        )
+        chunks = [
+            "data: " + json.dumps({"event": "think", "tool_call": agui.public_tool_call(call, "end")}),
+            'data: {"event":"text","content":"leaked-after-write-fail"}',
+            'data: {"event":"done"}',
+        ]
+        list(agui.stream_events(CODE, iter(chunks), history, run, Mock()))
+    finally:
+        run.close()
+
+    assert history.failed
+    written_text_rows = [r for r in interface.rows if r.get("content") == "leaked-after-write-fail"]
+    assert written_text_rows and written_text_rows[-1]["property"]["extra"].get("whale_unverified_evidence") is True
+    web_rows = _web_history(interface)
+    assert "leaked-after-write-fail" not in str(web_rows)
+    mcp_res = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert mcp_res["partial"] and "leaked-after-write-fail" not in str(mcp_res)
+
+
+def test_conflicting_turn_scopes_or_duplicate_user_turn_id_rejected(monkeypatch, interface):
+    monkeypatch.setattr(sessions, "authorize_observability_tool", Mock())
+    # Simulate a forged or collided turn_id where a trailing empty-scopes stop row tries to clobber earlier scopes.
+    interface.rows.extend(
+        [
+            {"id": 1, "role": "user", "content": "followup", "property": {"turn_id": "shared"}},
+            {
+                "id": 2,
+                "role": "assistant",
+                "content": "restricted-summary",
+                "status": "complete",
+                "property": {
+                    "turn_id": "shared",
+                    "extra": {"evidence_scopes": [{"tool_name": "search_logs", "tool_args": {"index_set_id": 9}}]},
+                },
+            },
+            {
+                "id": 3,
+                "role": "assistant",
+                "content": "对话已停止",
+                "status": "error",
+                "property": {"turn_id": "shared", "extra": {"evidence_scopes": [], "whale_web_stopped": True}},
+            },
+        ]
+    )
+    mcp_res = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert mcp_res["partial"] and "restricted-summary" not in str(mcp_res)
+    web_rows = _web_history(interface)
+    assert "restricted-summary" not in str(web_rows)
+
+
+def test_pure_discovery_tools_replay_allowed_and_lookup_metadata_requires_bcs_iam(monkeypatch, interface, collector):
+    authorize = Mock()
+    monkeypatch.setattr(sessions, "authorize_observability_tool", authorize)
+    # 1) Pure lookup_tool + lookup_tool_schema turn must replay cleanly on both MCP and Web.
+    _stream_tools(
+        interface,
+        collector,
+        [
+            ("lookup_tool", {"category": "log"}, {"tools": ["search_logs"]}),
+            ("lookup_tool_schema", {"tool_name": "search_logs"}, {"input_schema": {}}),
+        ],
+    )
+    mcp_ok = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert not mcp_ok["partial"] and mcp_ok["answer_text"] == "answer"
+    assert any(row.get("content") == "answer" for row in _web_history(interface))
+    authorize.assert_not_called()
+
+    # 2) lookup_metadata executes list_bcs_clusters and must re-check list_bcs_clusters IAM.
+    interface.rows.clear()
+    collector2 = generative_ui.TurnPublicationCollector(
+        session_code=CODE, username=ACTOR.username, tenant_id=ACTOR.tenant_id, bk_biz_id=7, turn_id="meta"
+    )
+    _stream_tools(interface, collector2, [("lookup_metadata", {}, {"bcs_clusters": ["BCS-K8S-1"]})])
+    assert sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)["answer_text"] == "answer"
+    authorize.assert_called_with(ACTOR, 7, "list_bcs_clusters", resource_context={"bk_biz_id": 7})
+    authorize.side_effect = PermissionDenied()
+    assert sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)["partial"]
+    assert "answer" not in str(_web_history(interface))
+
+
+def test_scene_multi_index_replay_reuses_single_log_catalog_and_batches_iam(monkeypatch, interface):
+    from kernel_api.unified_mcp import permissions
+
+    monkeypatch.setattr(permissions, "_validate_business_scope", Mock())
+    monkeypatch.setattr("bkm_space.utils.space_uid_to_bk_biz_id", lambda uid: 7)
+    catalog_calls = []
+
+    def fake_catalog(user, biz):
+        catalog_calls.append((user.username, biz))
+        return [
+            {
+                "index_set_id": idx,
+                "index_set_name": f"idx-{idx}",
+                "bk_biz_id": 7,
+                "space_uid": "bkcc__7",
+                "is_platform_index": False,
+                "is_group": False,
+            }
+            for idx in (3, 4, 5)
+        ]
+
+    monkeypatch.setattr(permissions, "log_index_sets", fake_catalog)
+    batch_calls = []
+    denied = set()
+
+    class FakeLogIAM:
+        def batch_is_allowed(self, request, resources_list):
+            ids = [group[0].id for group in resources_list]
+            batch_calls.append(ids)
+            return {rid: rid not in denied for rid in ids}
+
+    monkeypatch.setattr(permissions, "_log_iam", lambda user: FakeLogIAM())
+    interface.rows.extend(
+        [
+            {"id": 1, "role": "user", "content": "scene search", "property": {"turn_id": "sc1"}},
+            {
+                "id": 2,
+                "role": "assistant",
+                "content": "scene-answer",
+                "status": "complete",
+                "property": {
+                    "turn_id": "sc1",
+                    "extra": {
+                        "evidence_scopes": [
+                            {
+                                "tool_name": "search_logs",
+                                "tool_args": {"bk_biz_id": 7, "target_type": "scene", "index_set_ids": [3, 4, 5]},
+                            }
+                        ]
+                    },
+                },
+            },
+        ]
+    )
+    res = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert not res["partial"] and res["answer_text"] == "scene-answer"
+    assert len(catalog_calls) == 1
+    assert batch_calls == [["3", "4", "5"]]
+
+    denied.add("4")
+    res_denied = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert res_denied["partial"] and "scene-answer" not in str(res_denied)
+
+
+def test_deleting_earlier_evidence_turn_seals_unattested_followup(monkeypatch, interface):
+    from ai_agent.services import metrics_reporter
+    from ai_whale.resources import resources
+    from rest_framework import serializers as drf_serializers
+
+    monkeypatch.setattr(resources, "aidev_interface", interface)
+    monkeypatch.setattr(resources, "get_request_username", lambda: ACTOR.username)
+    monkeypatch.setattr(metrics_reporter, "get_request_username", lambda: ACTOR.username)
+    monkeypatch.setattr(sessions, "authorize_observability_tool", Mock())
+
+    def update_row(params, username):
+        for row in interface.rows:
+            if row.get("id") == params["id"]:
+                row["property"] = params["property"]
+                return {"result": True, "data": row}
+        return {"result": False}
+
+    interface.update_chat_session_content.side_effect = update_row
+    interface.batch_delete_session_contents.side_effect = lambda params, username: (
+        interface.rows.__setitem__(slice(None), [r for r in interface.rows if r.get("id") not in set(params["ids"])]),
+        {"result": True, "data": True},
+    )[1]
+
+    _followup(interface, "t1", "log-evidence", index=3)
+    interface.rows.extend(
+        [
+            {"id": "u2", "role": "user", "content": "repeat", "property": {"turn_id": "t2"}},
+            {"id": "a2", "role": "assistant", "content": "unattested-summary", "property": {"turn_id": "t2"}},
+        ]
+    )
+    get_res = resources.GetChatSessionContentsResource()
+    loaded = get_res.perform_request({"session_code": CODE, "bk_biz_id": 7})
+    assert "unattested-summary" not in str(loaded)
+    # Turn 2 is now sealed in AIDEV with whale_unverified_evidence=True; deleting Turn 1 must NOT expose it.
+    t1_ids = [r["id"] for r in interface.rows if (r.get("property") or {}).get("turn_id") == "t1" and r.get("id")]
+    resources.BatchDeleteSessionContentResource().perform_request({"ids": t1_ids, "session_code": CODE})
+    reloaded = get_res.perform_request({"session_code": CODE, "bk_biz_id": 7})
+    assert "unattested-summary" not in str(reloaded)
+
+    # If sealing fails before deletion, BatchDeleteSessionContentResource must abort instead of exposing follow-ups.
+    interface.rows.clear()
+    _followup(interface, "t1", "log-evidence", index=3)
+    interface.rows.extend(
+        [
+            {"id": "u2", "role": "user", "content": "repeat", "property": {"turn_id": "t2"}},
+            {"id": "a2", "role": "assistant", "content": "still-unsealed", "property": {"turn_id": "t2"}},
+        ]
+    )
+    interface.update_chat_session_content.side_effect = RuntimeError("storage unavailable")
+    get_res.perform_request({"session_code": CODE, "bk_biz_id": 7})
+    t1_ids = [r["id"] for r in interface.rows if (r.get("property") or {}).get("turn_id") == "t1" and r.get("id")]
+    with pytest.raises(drf_serializers.ValidationError):
+        resources.BatchDeleteSessionContentResource().perform_request({"ids": t1_ids})
+
+
+def test_ordinary_alert_duration_question_does_not_hide_legacy_web_answers(interface):
+    rows = [
+        {"id": 1, "role": "user", "content": "告警 5 分钟内重复通知怎么设置", "property": {"turn_id": "q1"}},
+        {"id": 2, "role": "assistant", "content": "在告警通知规则里设置收敛周期即可。", "property": {"turn_id": "q1"}},
+        {"id": 3, "role": "user", "content": "最近告警 3 次都是什么原因", "property": {"turn_id": "q2"}},
+        {"id": 4, "role": "assistant", "content": "建议结合策略和事件列表排查。", "property": {"turn_id": "q2"}},
+    ]
+    visible = agui_api.frontend_history({"data": rows}, session_code=CODE, username=ACTOR.username, bk_biz_id=7)
+    assert [row["content"] for row in visible] == [row["content"] for row in rows]

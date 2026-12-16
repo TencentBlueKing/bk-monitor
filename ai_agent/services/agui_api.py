@@ -1,8 +1,11 @@
 """Session and message contracts used by the AG-UI HTTP endpoints."""
 
 from collections import deque
+import hashlib
+import logging
 
 from django.conf import settings
+from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from rest_framework.exceptions import NotFound
 
@@ -11,6 +14,8 @@ from ai_agent.services.agui_history import (
     EVIDENCE_SCOPES_KEY,
     HISTORY_SCOPE_KEY,
     NO_EVIDENCE_KEY,
+    UNVERIFIED_EVIDENCE_KEY,
+    WEB_STOPPED_KEY,
     AguiSessionHistory,
     EvidenceScopes,
     alert_context_ids,
@@ -19,7 +24,9 @@ from ai_agent.services.alert_questions import record_recent_question, short_ques
 from ai_agent.services.card_followup import resolve_followup, split_followup_input
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, hydrate_history_records
 
-_PRIVATE_FIELDS = {EVIDENCE_SCOPES_KEY, HISTORY_SCOPE_KEY, NO_EVIDENCE_KEY}
+logger = logging.getLogger("ai_whale")
+_PRIVATE_FIELDS = {EVIDENCE_SCOPES_KEY, HISTORY_SCOPE_KEY, NO_EVIDENCE_KEY, UNVERIFIED_EVIDENCE_KEY, WEB_STOPPED_KEY}
+_CONTENT_SESSION_TTL = 14400
 
 
 def enabled():
@@ -41,17 +48,15 @@ def response_data(response):
     return platform_data(response) if enabled() else response
 
 
-def frontend_history(response, *, session_code=None, username=None, bk_biz_id=None, session=None):
-    if not enabled():
-        return response
-    records = platform_data(response)
-    if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
-        raise RuntimeError("平台返回了无效会话历史")
-    # Keep ordinary legacy Web messages intact. Once a session has any evidence-bearing
-    # turn (tools, cards, scopes, or alert context), check that turn and any subsequent
-    # turn before stripping private metadata or hydrating any of its bound publications.
+def _content_session_key(username, content_id):
+    digest = hashlib.sha256(f"{username}\0{content_id}".encode()).hexdigest()
+    return f"ai_agent:agui:content_session:{digest}"
+
+
+def _classify_frontend_records(records, *, session_code=None, username=None):
     buckets = []
     protected = set()
+    unsealed_followups = []
     has_evidence = False
     synthetic_idx = 0
     current_synthetic = ""
@@ -78,15 +83,93 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
             continue
         if role not in {"assistant", "ai", "tool"}:
             continue
-        if (
-            has_evidence
-            or (role == "tool" and (tid or session_code or username))
+        self_marked = bool(
+            (role == "tool" and (tid or session_code or username))
             or (isinstance(extra, dict) and (_PRIVATE_FIELDS.intersection(extra) or GENERATIVE_UI_EXTRA_KEY in extra))
             or record.get("tool_calls")
             or (prop.get("builtin_property") or {}).get("tool_calls")
-        ):
+        )
+        if self_marked:
             has_evidence = True
             protected.add(bucket)
+        elif has_evidence:
+            protected.add(bucket)
+            if role in {"assistant", "ai"} and record.get("id") is not None:
+                unsealed_followups.append(record)
+    return buckets, protected, unsealed_followups
+
+
+def seal_unattested_followups(interface, session_code, username, records, *, strict=False):
+    """Persist an unverified marker on legacy follow-ups after an evidence turn so deleting
+    the earlier evidence turn cannot re-expose unattested summaries on reload."""
+    if not enabled() or not session_code or not username or not isinstance(records, list):
+        return True
+    _, _, unsealed = _classify_frontend_records(records, session_code=session_code, username=username)
+    if not unsealed:
+        return True
+    all_sealed = True
+    for record in unsealed:
+        prop = dict(record.get("property") or {})
+        extra = dict(prop.get("extra") or {}) if isinstance(prop.get("extra"), dict) else {}
+        extra[UNVERIFIED_EVIDENCE_KEY] = True
+        prop["extra"] = extra
+        params = {
+            "id": record["id"],
+            "session_code": session_code,
+            "role": record["role"],
+            "content": record.get("content", ""),
+            "property": prop,
+        }
+        if record.get("status"):
+            params["status"] = record["status"]
+        try:
+            resp = interface.update_chat_session_content(params=params, username=username)
+            ok = isinstance(resp, dict) and resp.get("result") is not False
+        except Exception as exc:
+            logger.warning("AG-UI followup seal failed, error_type=%s", type(exc).__name__)
+            ok = False
+        if ok:
+            record["property"] = prop
+        else:
+            all_sealed = False
+    if not all_sealed:
+        for row in records:
+            if row.get("id") is not None:
+                cache.set(_content_session_key(username, row["id"]), session_code, timeout=_CONTENT_SESSION_TTL)
+        if strict:
+            raise ValueError("无法保护后续历史记录，已中止删除，请稍后重试")
+    return all_sealed
+
+
+def prepare_delete_session_contents(interface, content_ids, username, *, session_code=""):
+    """Before deleting records, seal any surviving unattested follow-ups in the affected session."""
+    if not enabled() or not username:
+        return
+    codes = set()
+    if isinstance(session_code, str) and session_code.strip():
+        codes.add(session_code.strip())
+    for cid in content_ids or ():
+        if cid is None:
+            continue
+        cached = cache.get(_content_session_key(username, cid))
+        if isinstance(cached, str) and cached:
+            codes.add(cached)
+    for code in sorted(codes):
+        interface.retrieve_owned_chat_session(code, username=username, access_only=True)
+        records = list(interface.iter_chat_session_contents(code, username=username))
+        seal_unattested_followups(interface, code, username, records, strict=True)
+
+
+def frontend_history(response, *, session_code=None, username=None, bk_biz_id=None, session=None):
+    if not enabled():
+        return response
+    records = platform_data(response)
+    if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
+        raise RuntimeError("平台返回了无效会话历史")
+    # Keep ordinary legacy Web messages intact. Once a session has any evidence-bearing
+    # turn (tools, cards, scopes, or alert context), check that turn and any subsequent
+    # turn before stripping private metadata or hydrating any of its bound publications.
+    buckets, protected, _ = _classify_frontend_records(records, session_code=session_code, username=username)
     if protected:
         from ai_whale.mcp.sessions import authorized_web_turns
 
@@ -122,6 +205,18 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
             continue
         prop = record.get("property") or {}
         if record["role"] != "user" and bucket in protected:
+            if record.get("id") is not None:
+                tid = str(prop.get("turn_id") or "")
+                placeholder = {
+                    "id": record["id"],
+                    "role": "hidden",
+                    "content": "",
+                    "status": "complete",
+                    "property": {"turn_id": tid} if tid else {},
+                }
+                if record.get("session_code") is not None:
+                    placeholder["session_code"] = record["session_code"]
+                result.append(placeholder)
             continue
         builtin = prop.get("builtin_property") or {}
         extra = prop.get("extra")

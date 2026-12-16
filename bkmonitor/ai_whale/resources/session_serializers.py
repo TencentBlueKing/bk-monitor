@@ -5,7 +5,13 @@ from copy import deepcopy
 from rest_framework import serializers
 
 from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY
-from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY, HISTORY_SCOPE_KEY, NO_EVIDENCE_KEY
+from ai_agent.services.agui_history import (
+    EVIDENCE_SCOPES_KEY,
+    HISTORY_SCOPE_KEY,
+    NO_EVIDENCE_KEY,
+    UNVERIFIED_EVIDENCE_KEY,
+    WEB_STOPPED_KEY,
+)
 
 
 class SessionContentSerializer(serializers.Serializer):
@@ -34,6 +40,8 @@ class SessionContentSerializer(serializers.Serializer):
             prop["extra"].pop(HISTORY_SCOPE_KEY, None)
             prop["extra"].pop(EVIDENCE_SCOPES_KEY, None)
             prop["extra"].pop(NO_EVIDENCE_KEY, None)
+            prop["extra"].pop(UNVERIFIED_EVIDENCE_KEY, None)
+            prop["extra"].pop(WEB_STOPPED_KEY, None)
         builtin = prop.get("builtin_property") or {}
         if not isinstance(builtin, dict):
             raise serializers.ValidationError({"property": "builtin_property 必须是对象"})

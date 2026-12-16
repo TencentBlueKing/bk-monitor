@@ -195,7 +195,33 @@ class ChatRun:
         """A missing row is not proof a timed-out POST failed. Keep its short lease."""
         key = cls.session_key(session_code, username)
         owner = cache.get(key)
-        if not isinstance(owner, str) or not owner.startswith("web-uncertain:"):
+        if not isinstance(owner, str):
+            return
+        if owner.startswith("web-stopping:"):
+            parts = owner.split(":", 2)
+            turn_id = parts[1] if len(parts) >= 2 else ""
+            if not turn_id:
+                return
+            last_for_turn = None
+            for row in read_records():
+                if str((row.get("property") or {}).get("turn_id") or "") == turn_id and row.get("role") in {
+                    "user",
+                    "assistant",
+                    "ai",
+                    "tool",
+                }:
+                    last_for_turn = row
+            if (
+                last_for_turn is not None
+                and last_for_turn.get("role") in {"assistant", "ai"}
+                and last_for_turn.get("status") == "error"
+                and not ((last_for_turn.get("property") or {}).get("builtin_property") or {}).get("tool_calls")
+                and not last_for_turn.get("tool_calls")
+            ):
+                with cache_mutex(f"{key}:transition"):
+                    update_chat_owner(key, owner)
+            return
+        if not owner.startswith("web-uncertain:"):
             return
         _, digest, pending = owner.split(":", 2)
         user = last = None
@@ -248,27 +274,41 @@ class ChatRun:
     def stop(cls, session_code, username, *, interface=None):
         key = cls.session_key(session_code, username)
         stopped_pending_turn = None
+        stopping_owner = None
         with cache_mutex(f"{key}:transition"):
             run_id = cache.get(key)
             if not run_id:
                 return False
+            if str(run_id).startswith("web-stopping:"):
+                return True
             pending = str(run_id).split(":", 2)[-1] if str(run_id).startswith("web-uncertain:") else str(run_id)
             if pending.startswith("web-pending:"):
                 prefix = pending.rsplit(":", 1)[0] + ":"
                 turn_id = cache.get(f"{key}:{prefix}turn")
                 set_chat_cache(f"{key}:{prefix}stop", True, _RUN_TTL)
-                stopped = pending != run_id or update_chat_owner(key, run_id)
-                if stopped and pending == run_id and turn_id:
-                    stopped_pending_turn = str(turn_id)
+                if pending != run_id:
+                    stopped = True
+                elif turn_id and interface is not None:
+                    # Keep a bounded stopping lease until the terminal stop record is confirmed in AIDEV,
+                    # preventing MCP continuation from writing a new turn before the stop record lands.
+                    stopping_owner = f"web-stopping:{turn_id}:{uuid4().hex}"
+                    stopped = update_chat_owner(key, run_id, _WEB_PENDING_TTL, replacement=stopping_owner)
+                    if stopped:
+                        stopped_pending_turn = str(turn_id)
+                    else:
+                        stopping_owner = None
+                else:
+                    stopped = update_chat_owner(key, run_id)
             else:
                 set_chat_cache(f"{key}:{run_id}:stop", True, _RUN_TTL)
                 return True
-        if stopped_pending_turn and interface is not None:
+        if stopped_pending_turn and interface is not None and stopping_owner is not None:
             # Persist a closed terminal record so MCP continuation still works after cache TTL expires.
+            release_lease = False
             try:
-                from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY
+                from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY, WEB_STOPPED_KEY
 
-                interface.create_chat_session_content(
+                resp = interface.create_chat_session_content(
                     params={
                         "session_code": session_code,
                         "role": "assistant",
@@ -277,14 +317,29 @@ class ChatRun:
                         "property": {
                             "turn_id": stopped_pending_turn,
                             "builtin_property": {"message_id": f"{stopped_pending_turn}:stopped", "tool_calls": []},
-                            "extra": {EVIDENCE_SCOPES_KEY: []},
+                            "extra": {EVIDENCE_SCOPES_KEY: [], WEB_STOPPED_KEY: True},
                         },
                     },
                     username=username,
                     timeout=5,
                 )
+                if not isinstance(resp, dict) or resp.get("result") is not False:
+                    data = resp.get("data") if isinstance(resp, dict) else None
+                    if not isinstance(resp, dict) or (isinstance(data, dict) and data.get("id")) or "data" not in resp:
+                        release_lease = True
+                else:
+                    # Explicit rejection means AIDEV did not commit the record; safe to release lease.
+                    release_lease = True
+            except OSError as error:
+                # Uncertain whether AIDEV committed the stop record; keep the bounded stopping lease
+                # so reconcile_web can observe it before a new turn is written.
+                logger.warning("AG-UI pending stop record write uncertain, error_type=%s", type(error).__name__)
             except Exception as error:
                 logger.warning("AG-UI pending stop record write failed, error_type=%s", type(error).__name__)
+                release_lease = True
+            if release_lease:
+                with cache_mutex(f"{key}:transition"):
+                    update_chat_owner(key, stopping_owner)
         return stopped
 
 
