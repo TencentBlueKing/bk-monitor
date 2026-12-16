@@ -46,6 +46,7 @@ import { type IResponseData } from '@/platform/services/type';
 import { base64Encode } from '@/shared/lib/util';
 import { base64ToRuleList } from '@/shared/utils/index';
 
+import '@/shared/ui/bklog-popover/index.scss';
 import './index.scss';
 
 export default defineComponent({
@@ -267,7 +268,7 @@ export default defineComponent({
           content: occupyRef.value.getRef(),
           arrow: true,
           trigger: 'manual',
-          theme: 'light',
+          theme: 'bklog-light',
           placement: 'bottom-start',
           hideOnClick: false,
           interactive: true,
@@ -346,7 +347,7 @@ export default defineComponent({
               maxWidth: 962,
               arrow: true,
               trigger: 'manual',
-              theme: 'light',
+              theme: 'bklog-basic-light',
               placement: 'bottom-start',
               hideOnClick: false,
               interactive: true,
@@ -533,7 +534,8 @@ export default defineComponent({
           attach={'body'}
           visible={isShowRuleDialog.value}
           header={t('正则匹配')}
-          onClose={() => { (handleDialogChangeShow)(false); }}
+          onOpened={() => handleDialogChangeShow(true)}
+          onClose={() => handleDialogChangeShow(false)}
         >
           <div class='sample-box'>
             <div class='title'>{t('日志样例')}</div>

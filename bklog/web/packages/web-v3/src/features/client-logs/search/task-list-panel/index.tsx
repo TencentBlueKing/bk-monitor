@@ -26,7 +26,7 @@
 
 import ItemSkeleton from '@/app/skeleton/item-skeleton';
 import EmptyStatus from '@/shared/ui/empty-status/index';
-import { Loading as TLoading } from '@/shared/ui/loading/native';
+import LoadingIcon from '@/shared/ui/loading/status-icon';
 
 import { Checkbox as TCheckbox } from 'tdesign-vue-next';
 
@@ -298,7 +298,7 @@ export default defineComponent({
                   <div class='task-header'>
                     <span class='task-time'>{item.report_time ?? item.processed_at}</span>
                     <span class={`task-status ${mapToCollectionStatus(item.process_status)}`}>
-                      {item.process_status === 'running' ? <TLoading size="small"></TLoading> : <i class='status-dot'></i>}
+                      {item.process_status === 'running' ? <LoadingIcon variant='segments' size={14} /> : <i class='status-dot'></i>}
                       {t(mapToCollectionStatusText(item.process_status))}
                     </span>
                   </div>

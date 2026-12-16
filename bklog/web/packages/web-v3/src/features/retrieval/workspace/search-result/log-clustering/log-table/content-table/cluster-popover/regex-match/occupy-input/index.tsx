@@ -86,7 +86,7 @@ export default defineComponent({
       <div style='display: none'>
         <div
           ref={occupyRef}
-          class='occupy-popover'
+          class='regex-occupy-popover'
         >
           <t-form required-mark-position='right'
             ref={occupyFormRef}

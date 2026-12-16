@@ -150,16 +150,7 @@
   }
 }
 
-.occupy-popover {
-  width: 280px;
-  padding: 0 4px 12px;
-
-  .btn-box {
-    margin-top: 16px;
-    @include flex-justify(flex-end);
-  }
-
-  .bk-default {
-    margin-left: 8px;
-  }
+// 仅放开正则匹配浮层的外框，避免裁剪 Tippy 箭头。
+[data-tippy-root] .tippy-box:has(> .tippy-content > :is(.regex-occupy-popover, .regex-preview-main)) {
+  overflow: visible;
 }

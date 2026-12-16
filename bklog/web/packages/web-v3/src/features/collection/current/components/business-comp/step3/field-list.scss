@@ -443,6 +443,10 @@
   max-width: 450px !important;
   min-width: 380px;
 
+  &[data-popper-placement^='top'] .t-popup__arrow {
+    bottom: calc(-1 * var(--bklog-space-4));
+  }
+
   .tippy-content,
   .t-popup__content {
     padding: 0;
@@ -479,16 +483,14 @@
     }
 
     .menu-footer {
-      text-align: right;
+      display: flex;
+      justify-content: flex-end;
+      gap: var(--bklog-space-8);
       margin-top: 10px;
       margin-bottom: 6px;
 
       .t-button {
         @include bklogControls.compact-action;
-      }
-
-      .bk-primary {
-        margin-right: 8px;
       }
     }
   }

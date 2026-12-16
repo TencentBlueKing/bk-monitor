@@ -26,11 +26,13 @@
 
 export const FAVORITE_MENU_HIDE_DELAY: number;
 
-export function createFavoriteMenuHoverState(options?: { delay?: number }): {
+export type FavoriteMenu = 'main' | 'move-group';
+
+export function createFavoriteMenuHoverState(options?: { delay?: number; onClose?: () => void }): {
   delay: number;
   getOpenId(): string | number | null;
   isMenuOpen(id: string | number | null): boolean;
-  shown(id: string | number | null): void;
-  hidden(id: string | number | null): void;
+  shown(id: string | number, menu?: FavoriteMenu): void;
+  hidden(id: string | number, menu?: FavoriteMenu): void;
   dispose(): void;
 };

@@ -27,8 +27,14 @@
 /** 菜单关闭后延迟去掉 Hover，避免移入菜单时闪烁 */
 const FAVORITE_MENU_HIDE_DELAY = 160;
 
-function createFavoriteMenuHoverState({ delay = FAVORITE_MENU_HIDE_DELAY } = {}) {
+export type FavoriteMenu = 'main' | 'move-group';
+
+function createFavoriteMenuHoverState({
+  delay = FAVORITE_MENU_HIDE_DELAY,
+  onClose,
+}: { delay?: number; onClose?: () => void } = {}) {
   let openId: string | number | null = null;
+  const openMenus = new Set<FavoriteMenu>();
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
   const clearHideTimer = () => {
@@ -46,17 +52,18 @@ function createFavoriteMenuHoverState({ delay = FAVORITE_MENU_HIDE_DELAY } = {})
     isMenuOpen(id: string | number) {
       return openId === id;
     },
-    shown(id: string | number) {
+    shown(id: string | number, menu: FavoriteMenu = 'main') {
       clearHideTimer();
+      if (openId !== id) openMenus.clear();
       openId = id;
+      openMenus.add(menu);
     },
-    hidden(id: string | number) {
-      clearHideTimer();
+    hidden(id: string | number, menu: FavoriteMenu = 'main') {
+      if (openId !== id || !openMenus.delete(menu) || openMenus.size) return;
       hideTimer = setTimeout(() => {
-        if (openId === id) {
-          openId = null;
-        }
         hideTimer = null;
+        openId = null;
+        onClose?.();
       }, delay);
     },
     dispose() {

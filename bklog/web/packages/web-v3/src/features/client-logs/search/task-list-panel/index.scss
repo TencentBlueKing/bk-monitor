@@ -328,6 +328,14 @@
     width: 418px;
     padding: 12px 16px;
 
+    .selected-task-table td.selected-task-remove-cell {
+        padding-inline: var(--bklog-space-4);
+    }
+
+    .selected-task-remove {
+        padding-inline: 0;
+    }
+
     .task-selection-popover-title {
         padding-bottom: 12px;
         font-size: 14px;

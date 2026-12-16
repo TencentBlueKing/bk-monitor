@@ -93,6 +93,8 @@ export default defineComponent({
         cols.push({
           colKey: 'remove',
           width: 64,
+          align: 'center',
+          className: 'selected-task-remove-cell',
           cell: (_, { row }) => (
             <TButton
               class='selected-task-remove'

@@ -407,19 +407,5 @@
         }
       }
     }
-
-    .menu-footer {
-      text-align: right;
-      margin-top: 10px;
-      margin-bottom: 6px;
-
-      .t-button {
-        @include bklogControls.compact-action;
-      }
-
-      .t-button + .t-button {
-        margin-left: 8px;
-      }
-    }
   }
 }

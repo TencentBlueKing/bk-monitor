@@ -180,7 +180,7 @@ export default defineComponent({
         }}
       >
         <t-input
-          class='input-box'
+          class='regex-cell-input'
           clearable={false}
           disabled={props.disabled}
           placeholder={props.placeholder}

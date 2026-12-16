@@ -229,7 +229,7 @@ export default defineComponent({
       trigger: 'click',
       interactive: true,
       placement: 'bottom-end',
-      theme: 'light',
+      theme: 'bklog-light',
       onShow: () => {
         if (props.displayFields) {
           editDisplayFields.value = [...props.displayFields];

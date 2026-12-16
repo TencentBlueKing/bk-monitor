@@ -436,10 +436,6 @@ defineExpose({
       color: var(--td-text-color-secondary);
     }
 
-    .alias-input:focus-within .t-input {
-      box-shadow: inset 0 calc(-1 * var(--bklog-border-width)) var(--td-brand-color);
-    }
-
     .tooltips-icon {
       font-size: var(--bklog-font-large);
       color: var(--bklog-status-error);

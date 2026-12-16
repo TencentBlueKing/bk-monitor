@@ -17,7 +17,7 @@
     user-select: none;
 
     &:hover,
-    &.tippy-active {
+    &.is-active {
       color: var(--td-text-color-link);
     }
   }

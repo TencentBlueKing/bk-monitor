@@ -125,7 +125,7 @@
                 >{{ $t('暂无内容') }}</span>
               </template>
               <template #alert_name="{ row }">
-                <div
+                <span
                   class="bklog-table-col-alert-name"
                   :style="{
                     color: 'var(--bklog-brand-primary)',
@@ -135,12 +135,10 @@
                   @click="handleViewWarningDetail(row)"
                 >
                   <span class="severity-level"></span>{{ row.alert_name }}
-                </div>
+                </span>
               </template>
               <template #first_anomaly_time="{ row }">
-                <div>
-                  {{ formatDate(row.first_anomaly_time, true) }}
-                </div>
+                {{ formatDate(row.first_anomaly_time, true) }}
               </template>
               <template #status="{ row }">
                 <div>
@@ -900,8 +898,9 @@ import { asDictionary } from '@/shared/utils/typed-record';
 
       .severity-level {
         position: absolute;
-        top: 2px;
+        top: 50%;
         left: 0;
+        transform: translateY(-50%);
         display: inline-block;
         min-width: 2px;
         min-height: 14px;

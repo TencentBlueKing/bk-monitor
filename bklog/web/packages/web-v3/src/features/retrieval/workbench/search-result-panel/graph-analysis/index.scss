@@ -384,6 +384,10 @@
   --bklog-collapse-header-font-size: var(--bklog-font-body);
   --bklog-collapse-header-line-height: var(--bklog-line-height-body);
 
+  .t-collapse-panel__wrapper .t-collapse-panel__header {
+    border-radius: 0;
+  }
+
   .graph-info-collapse-title {
     height: var(--bklog-line-height-body);
     font-size: var(--bklog-font-body);

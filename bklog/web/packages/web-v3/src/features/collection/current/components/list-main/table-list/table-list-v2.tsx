@@ -2629,7 +2629,7 @@ export default defineComponent({
                   clearable={false}
                   disabled={isLoading.value}
                   value={sortFieldDraft.value}
-                  popupProps={{ attach: 'body' }}
+                  popupProps={{ attach: 'body', overlayInnerStyle: { minWidth: 'max-content' } }}
                   v-slots={{
                     prefixIcon: () => <i class='bklog-icon bklog-paixu toolbar-sort-icon' aria-hidden='true' />,
                   }}

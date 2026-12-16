@@ -1,5 +1,9 @@
 .regex-preview-main {
+  box-sizing: border-box;
   width: 952px;
+  max-width: 100%;
+  color: var(--bk-text-body);
+  border-radius: var(--bklog-standard-control-radius);
   padding: 10px 24px 19px 15px;
   background-color: var(--bklog-surface);
 
@@ -7,6 +11,7 @@
     width: 100%;
     display: flex;
     align-items: center;
+    color: var(--bk-text-strong);
     font-size: 14px;
     margin-bottom: 8px;
     position: relative;

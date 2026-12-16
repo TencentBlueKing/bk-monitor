@@ -60,7 +60,7 @@ export default defineComponent({
     const { t } = useLocale();
 
     const highlightControlRef = ref<any>(null);
-    const tagInputRef = ref<any>(null);
+    const highlightMainRef = ref<HTMLElement | null>(null);
     const filterType = ref('include');
     const filterKey = ref<string[]>([]);
     const catchFilterKey = ref<string[]>([]);
@@ -127,7 +127,7 @@ export default defineComponent({
 
     /** 更新 tag-input 组件中的颜色 */
     const initTagInputColor = () => {
-      const rootEl = tagInputRef.value?.$el as HTMLElement | undefined;
+      const rootEl = highlightMainRef.value;
       if (!rootEl) return;
       const tags = rootEl.querySelectorAll<HTMLElement>('.t-tag');
       tags.forEach(tag => {
@@ -137,7 +137,7 @@ export default defineComponent({
         if (colorObj) {
           Object.assign(tag.style, {
             backgroundColor: colorObj.color.light,
-            color: 'var(--bklog-text-secondary, #63656e)',
+            color: 'var(--bk-text-body)',
           });
         }
       });
@@ -222,10 +222,9 @@ export default defineComponent({
             />
           </div>
           {/* 高亮关键词 */}
-          <div class='highlight-main'>
+          <div ref={highlightMainRef} class='highlight-main'>
             <div class='prefix-text'>{t('label-高亮').replace('label-', '')}</div>
             <bk-tag-input
-              ref={tagInputRef}
               class='highlight-tag-input'
               max-data={5}
               paste-fn={pasteFn}

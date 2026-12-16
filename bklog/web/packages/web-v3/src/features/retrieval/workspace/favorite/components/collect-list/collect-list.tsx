@@ -43,7 +43,7 @@ import { useFavorite } from '../../hooks/use-favorite';
 import { IFavoriteItem, IGroupItem, IMenuItem } from '../../types/index';
 import { getGroupNameRules } from '../../utils/index';
 import AddGroup from './add-group';
-import { createFavoriteMenuHoverState } from './collect-list-menu-hover';
+import { createFavoriteMenuHoverState, type FavoriteMenu } from './collect-list-menu-hover';
 import EditDialog from './edit-dialog';
 
 import './collect-list.scss';
@@ -82,7 +82,11 @@ export default defineComponent({
     const delData = ref<{ key: string; item: IFavoriteItem } | null>(null);
     /** 操作菜单（含「移动至分组」二级菜单）展开时保持对应收藏项 Hover 背景 */
     const menuOpenFavoriteId = ref<IFavoriteItem['id'] | null>(null);
-    const favoriteMenuHover = createFavoriteMenuHoverState();
+    const favoriteMenuHover = createFavoriteMenuHoverState({
+      onClose: () => {
+        menuOpenFavoriteId.value = null;
+      },
+    });
     const {
       visible: delDialogShow,
       setVisible: setDelDialogVisible,
@@ -290,22 +294,17 @@ export default defineComponent({
         false,
       );
     };
-    const syncFavoriteMenuHover = () => {
-      menuOpenFavoriteId.value = favoriteMenuHover.getOpenId();
-    };
-    const handleFavoriteMenuShown = (id: IFavoriteItem['id']) => {
-      favoriteMenuHover.shown(id);
-      syncFavoriteMenuHover();
-    };
-    const handleFavoriteMenuHidden = (id: IFavoriteItem['id']) => {
-      favoriteMenuHover.hidden(id);
-      setTimeout(syncFavoriteMenuHover, favoriteMenuHover.delay);
-    };
-    const getFavoriteMenuTippyOptions = (id: IFavoriteItem['id'], extra: Record<string, unknown> = {}) =>
+    const getFavoriteMenuTippyOptions = (id: IFavoriteItem['id'], menu: FavoriteMenu, extra: Record<string, unknown>) =>
       ({
         ...extra,
-        onShown: () => handleFavoriteMenuShown(id),
-        onHidden: () => handleFavoriteMenuHidden(id),
+        onShown: () => {
+          if (id == null) return;
+          favoriteMenuHover.shown(id, menu);
+          menuOpenFavoriteId.value = id;
+        },
+        onHidden: () => {
+          if (id != null) favoriteMenuHover.hidden(id, menu);
+        },
       }) as any;
     onUnmounted(() => {
       favoriteMenuHover.dispose();
@@ -432,7 +431,7 @@ export default defineComponent({
             if (menu.key === 'move-group') {
               return (
                 <BklogPopover
-                  options={getFavoriteMenuTippyOptions(item.id, {
+                  options={getFavoriteMenuTippyOptions(item.id, 'move-group', {
                     offset: [0, 1],
                     placement: 'right',
                     arrow: false,
@@ -588,7 +587,7 @@ export default defineComponent({
                       {/* 数据源不存在 */}
                       <BklogPopover
                         ref={(el) => (listMenuPopoverMap.value[child.id] = el)}
-                        options={getFavoriteMenuTippyOptions(child.id, {
+                        options={getFavoriteMenuTippyOptions(child.id, 'main', {
                           offset: [30, 5],
                           placement: 'bottom-end',
                           appendTo: document.body,

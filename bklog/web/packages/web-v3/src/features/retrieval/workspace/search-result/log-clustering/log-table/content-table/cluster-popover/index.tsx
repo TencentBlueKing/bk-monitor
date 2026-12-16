@@ -94,7 +94,7 @@ export default defineComponent({
           content: eventTippyRef.value,
           arrow: true,
           trigger: 'click',
-          theme: 'light',
+          theme: 'bklog-basic-light',
           placement: 'bottom',
           interactive: true,
           allowHTML: true,

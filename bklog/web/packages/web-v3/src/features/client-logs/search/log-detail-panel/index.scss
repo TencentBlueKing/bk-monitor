@@ -107,7 +107,7 @@
 
         i {
           margin-right: 4px;
-          font-size: var(--bklog-font-action, 14px);
+          font-size: var(--bklog-font-action);
         }
       }
     }
@@ -170,14 +170,19 @@
   .client-log-detail-tab {
     height: 40px;
     padding: 0 8px;
-    color: var(--bklog-brand-primary, #3a84ff);
+    color: var(--bklog-brand-primary);
     font-size: 13px;
     font-weight: 500;
     background: transparent;
     border: 0;
     border-bottom: 3px solid currentColor;
   }
-  .client-log-detail-tabpanel { flex: 1; min-height: 0; overflow: hidden; }
+  .client-log-detail-tabpanel {
+    flex: 1;
+    min-height: 0;
+    padding: var(--bklog-space-16) var(--bklog-space-24) 0;
+    overflow: hidden;
+  }
 
   /* 原始日志面板：左右分栏布局 */
   .original-log-content {
@@ -210,6 +215,10 @@
       .client-log-file-tree {
         height: 100%;
         background: transparent;
+
+        .t-tree__icon:not(:empty):hover {
+          background-color: transparent;
+        }
 
         &::-webkit-scrollbar {
           width: 4px;

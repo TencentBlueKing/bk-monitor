@@ -111,8 +111,8 @@ export default defineComponent({
           <div style={{ display: 'flex', width: '128px' }}>
             <span class='grep-cli-label'>{t('字段')}:</span>
             <t-select
+              borderless
               clearable
-              style='min-width: 80px; border: none;'
               class='grep-cli-select'
               popupProps={{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { minWidth: '200px' } }}
               size='small'

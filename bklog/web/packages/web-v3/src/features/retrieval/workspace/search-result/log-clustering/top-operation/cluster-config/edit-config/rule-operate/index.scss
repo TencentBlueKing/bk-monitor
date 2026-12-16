@@ -66,11 +66,21 @@
 
 .template-select-popover {
   .template-manage-extension {
+    box-sizing: border-box;
     height: 40px;
     display: flex;
     align-items: center;
     justify-content: center;
+    gap: var(--bklog-space-4);
+    color: var(--bk-text-body);
+    background: var(--bklog-surface-disabled);
+    border-top: var(--bklog-border-width) solid var(--bk-border-weak);
     cursor: pointer;
+
+    &:hover {
+      color: var(--bklog-brand-primary);
+      background: var(--td-brand-color-light);
+    }
   }
 }
 :root .t-popup.cluster-mode-switch-confirm {

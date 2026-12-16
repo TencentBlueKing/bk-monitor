@@ -1,14 +1,11 @@
-.occupy-popover {
+.regex-occupy-popover {
   width: 280px;
-  padding: 0 4px 12px;
+  padding: 0 var(--bklog-space-4) var(--bklog-space-8);
 
   .btn-box {
-    margin-top: 16px;
+    margin-top: var(--bklog-space-16);
     display: flex;
     justify-content: flex-end;
-  }
-
-  .bk-default {
-    margin-left: 8px;
+    gap: var(--bklog-space-8);
   }
 }

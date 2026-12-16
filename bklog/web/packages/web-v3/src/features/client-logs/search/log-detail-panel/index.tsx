@@ -920,6 +920,8 @@ export default defineComponent({
                   }}
                 >
                   <TButton
+                    theme='default'
+                    variant='outline'
                     disabled={isDownloadDisabled()}
                     class={[{ 'disabled-download': !props.isAllowedDownload }]}
                     v-cursor={{ active: !isDownloadDisabled() && !props.isAllowedDownload }}
@@ -929,11 +931,11 @@ export default defineComponent({
                     {t('下载')}
                   </TButton>
                 </span>
-                <TButton onClick={handleShare}>
+                <TButton theme='default' variant='outline' onClick={handleShare}>
                   <i class='bklog-icon bklog-share-fenxiang'></i>
                   {t('分享')}
                 </TButton>
-                <TButton onClick={handleFullscreen}>
+                <TButton theme='default' variant='outline' onClick={handleFullscreen}>
                   <i class={`bk-icon ${isFullscreen.value ? 'icon-unfull-screen' : 'icon-full-screen'}`}></i>
                   {isFullscreen.value ? t('退出') : t('全屏')}
                 </TButton>

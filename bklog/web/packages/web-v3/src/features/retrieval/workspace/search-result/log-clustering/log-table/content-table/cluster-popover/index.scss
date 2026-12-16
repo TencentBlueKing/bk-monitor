@@ -13,6 +13,8 @@
 .pattern-event-tippy {
   .event-icons {
     width: 240px;
+    padding-block: var(--bklog-space-4);
+    color: var(--bk-text-body);
     font-size: 12px;
   }
 

@@ -269,12 +269,18 @@ ul.bklog-tag-choice-input {
 
 [data-theme='log-pure-choice'] {
   &.tippy-box {
+    --bklog-choice-end-radius: var(--bklog-standard-control-radius);
+
     padding: 0;
     overflow: hidden;
     border: none;
-    border-radius: 0 var(--bklog-standard-control-radius) var(--bklog-standard-control-radius) 0;
+    border-radius: 0 var(--bklog-choice-end-radius) var(--bklog-choice-end-radius) 0;
     box-shadow: none;
     background-color: transparent;
+
+    &:has(.bklog-choice-fixed-content > .bklog-tag-choice-input.tag-input) {
+      --bklog-choice-end-radius: 0;
+    }
 
     .tippy-content {
       padding: 0;
@@ -283,12 +289,12 @@ ul.bklog-tag-choice-input {
 
       .bklog-choice-fixed-content {
         overflow: hidden;
-        border-radius: 0 var(--bklog-standard-control-radius) var(--bklog-standard-control-radius) 0;
+        border-radius: 0 var(--bklog-choice-end-radius) var(--bklog-choice-end-radius) 0;
 
         ul.bklog-tag-choice-input {
           background-color: var(--td-bg-color-container);
           padding-bottom: 2px;
-          border-radius: 0 var(--bklog-standard-control-radius) var(--bklog-standard-control-radius) 0;
+          border-radius: 0 var(--bklog-choice-end-radius) var(--bklog-choice-end-radius) 0;
           width: 100%;
 
           &.tag-choice,
@@ -314,7 +320,7 @@ ul.bklog-tag-choice-input {
                 top: var(--bklog-choice-min-height);
                 bottom: 0;
                 border-bottom-left-radius: 0;
-                border-bottom-right-radius: var(--bklog-standard-control-radius);
+                border-bottom-right-radius: var(--bklog-choice-end-radius);
                 background-color: transparent;
                 pointer-events: none;
                 border-left: solid 1px var(--bklog-choice-focus-border-color);
