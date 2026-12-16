@@ -765,9 +765,10 @@
         const fieldIndex = maxIndex + 1;
         this.tableList.push({ ...field, field_index: fieldIndex, fieldErr: '', aliasErr: '', typeErr: false });
         await this.$nextTick();
-        const input = this.$refs[`fieldName-${fieldIndex}`];
-        input?.$el.scrollIntoView({ block: 'nearest' });
-        input?.focus();
+        const inputRef = this.$refs[`fieldName-${fieldIndex}`];
+        const input = Array.isArray(inputRef) ? inputRef[0] : inputRef;
+        input?.$el?.scrollIntoView?.({ block: 'nearest' });
+        input?.focus?.();
       },
       getData() {
         // 搜索和内置字段开关只影响展示，编辑快照和提交始终取完整的编辑数据。
