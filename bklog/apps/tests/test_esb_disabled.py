@@ -134,6 +134,27 @@ class EsbDisabledTest(SimpleTestCase):
 
 
 class LoginSettingsCompatibilityTest(SimpleTestCase):
+    @override_settings(BK_API_URL_TMPL="https://gateway.example.test/api/{api_name}")
+    def test_paas_gateway_routes(self):
+        from apps.api.modules.bk_paas import _BKPAASApi
+        from config.domains import BK_PAAS_APIGATEWAY_ROOT, BK_PAAS_V3_APIGATEWAY_ROOT
+
+        for multi in (False, True):
+            for disabled in (False, True):
+                for stage in ("dev", "stag", "prod"):
+                    with (
+                        self.subTest(multi=multi, disabled=disabled, stage=stage),
+                        override_settings(ENABLE_MULTI_TENANT_MODE=multi, ESB_DISABLED=disabled, ENVIRONMENT=stage),
+                    ):
+                        client = _BKPAASApi()
+                        if disabled:
+                            root = f"https://gateway.example.test/api/bkpaas3/{stage}/"
+                        else:
+                            root = BK_PAAS_V3_APIGATEWAY_ROOT
+                            self.assertEqual(client.get_app_info.url, BK_PAAS_APIGATEWAY_ROOT + "get_app_info/")
+                        self.assertEqual(client.get_minimal_app_list.url, root + "bkapps/applications/lists/minimal/")
+                        self.assertEqual(client.uni_apps_query_by_id.url, root + "system/uni_applications/query/by_id/")
+
     def test_gse_keeps_esb_routes_when_switch_is_unset(self):
         from config.domains import GSE_APIGATEWAY_ROOT_V2
 

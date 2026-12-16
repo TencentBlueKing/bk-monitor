@@ -264,18 +264,35 @@ class BackendUsernameTest(SimpleTestCase):
                 self.assertEqual(outer.request_id, request_id)
                 self.assertEqual(settings.FEATURE_TOGGLE["scenario_bkdata"], "off")
 
-    @override_settings(RUN_VER="open", IS_K8S_DEPLOY_MODE=False, ESB_DISABLED=True, MENUS=[], FEATURE_TOGGLE={})
+    @override_settings(
+        RUN_VER="open",
+        IS_K8S_DEPLOY_MODE=False,
+        ESB_DISABLED=True,
+        BK_API_URL_TMPL="https://{api_name}.gateway.example.test/custom/",
+        ENVIRONMENT="stag",
+        BK_ADMIN_USERNAME=None,
+        MENUS=[],
+        FEATURE_TOGGLE={},
+    )
     def test_binary_startup_without_esb_probes_paas_gateway(self):
-        from apps.api import BKPAASApi
+        from unittest.mock import Mock
+
+        from apps.api.modules.bk_paas import _BKPAASApi
         from apps.log_search.apps import ApiConfig
 
+        client = _BKPAASApi()
+        client.uni_apps_query_by_id.cache_time = 0
+        response = Mock(status_code=200)
+        response.json.side_effect = [{"result": True, "data": [{"id": "app"}]}, {"result": True, "data": []}]
         with (
             patch("apps.log_search.apps.get_client_by_user", create=True) as legacy,
-            patch.object(BKPAASApi, "uni_apps_query_by_id", side_effect=[[{"id": "app"}], []]) as probe,
+            patch("apps.api.BKPAASApi", client),
+            patch("requests.sessions.Session.request", return_value=response) as send,
         ):
             ApiConfig.check_feature(None)
             legacy.assert_not_called()
-            self.assertEqual(probe.call_count, 2)
+            url = "https://bkpaas3.gateway.example.test/custom/stag/system/uni_applications/query/by_id/"
+            self.assertEqual([call.kwargs["url"] for call in send.call_args_list], [url, url])
             self.assertEqual(settings.FEATURE_TOGGLE["monitor_report"], "on")
             self.assertEqual(settings.FEATURE_TOGGLE["scenario_bkdata"], "off")
 
