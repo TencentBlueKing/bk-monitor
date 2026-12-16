@@ -47,7 +47,6 @@ const instance = shallowRef<null | ReturnType<typeof useTippy>>(null);
 export function useHoverInfo() {
   const hoverData = shallowRef<IRumHoverInfo>(null);
   let delayTimer: null | ReturnType<typeof setTimeout> = null;
-  let pending: null | ReturnType<typeof useTippy> = null;
   let isHover = true;
   /** 主动销毁浮层时跳过 onHidden 清理，避免切换卡片时误销毁新实例 */
   let closing = false;
@@ -68,10 +67,6 @@ export function useHoverInfo() {
 
   function hide() {
     clearDelay();
-    if (pending) {
-      destroy(pending);
-      pending = null;
-    }
     const current = instance.value;
     instance.value = null;
     destroy(current);
@@ -79,54 +74,40 @@ export function useHoverInfo() {
 
   function show(e: MouseEvent, content: Element, info: IRumHoverInfo) {
     clearDelay();
-    if (pending) {
-      destroy(pending);
-      pending = null;
-    }
+    const target = e.currentTarget as Element;
     const previous = instance.value;
-    let current: null | ReturnType<typeof useTippy> = null;
-    current = useTippy(e.currentTarget as Element, {
-      content: () => content,
-      appendTo: () => document.body,
-      trigger: 'mouseenter',
-      animation: false,
-      maxWidth: 'none',
-      arrow: false,
-      interactive: true,
-      placement: 'bottom',
-      offset: [0, OFFSET_DISTANCE],
-      interactiveBorder: INTERACTIVE_BORDER,
-      /** 卡片自带深色背景，浮层容器去底色与内边距，样式见 hover-info.scss */
-      theme: 'rum-hover-info-popover',
-      onHidden() {
-        if (closing || !current) return;
-        if (pending === current) {
-          clearDelay();
-          pending = null;
-        }
-        if (instance.value === current) {
-          clearDelay();
-          instance.value = null;
-        }
-        current.destroy?.();
-      },
-    });
-    pending = current;
     delayTimer = setTimeout(() => {
       delayTimer = null;
-      if (pending !== current) return;
-      pending = null;
-      /** 指针在延迟期间离开新 Key（如移入当前卡片）则取消切换，保留原卡片 */
-      if (!isHover) {
-        destroy(current);
-        return;
-      }
-      if (previous && previous !== current) {
-        if (instance.value === previous) instance.value = null;
+      /** 指针在延迟期间离开新 Key（如移入当前卡片）则取消切换，保留原卡片及其内容 */
+      if (!isHover) return;
+      if (previous && instance.value === previous) {
+        instance.value = null;
         destroy(previous);
       }
+      let current: null | ReturnType<typeof useTippy> = null;
+      current = useTippy(target, {
+        content: () => content,
+        appendTo: () => document.body,
+        trigger: 'mouseenter',
+        animation: false,
+        maxWidth: 'none',
+        arrow: false,
+        interactive: true,
+        placement: 'bottom',
+        offset: [0, OFFSET_DISTANCE],
+        interactiveBorder: INTERACTIVE_BORDER,
+        /** 卡片自带深色背景，浮层容器去底色与内边距，样式见 hover-info.scss */
+        theme: 'rum-hover-info-popover',
+        onHidden() {
+          if (closing || !current) return;
+          if (instance.value === current) {
+            clearDelay();
+            instance.value = null;
+          }
+          current.destroy?.();
+        },
+      });
       instance.value = current;
-      /** 等卡片内容切换到新 Key 后再展示，避免沿用上一张卡片的内容或尺寸 */
       hoverData.value = info;
       nextTick(() => {
         if (instance.value === current) current?.show?.();
