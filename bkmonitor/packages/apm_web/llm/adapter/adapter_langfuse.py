@@ -13,6 +13,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from opentelemetry.trace import StatusCode
+
 from constants.apm import LLMProduct
 
 from .fields import OPERATION_NAME_ALIASES
@@ -44,6 +46,39 @@ def _parse(value: Any) -> Any:
         return json.loads(value)
     except json.JSONDecodeError:
         return value
+
+
+def is_app_root(attrs: dict[str, Any]) -> bool:
+    # 同一轮的 event 也可能带根标记，不能用它判定回答。
+    if attrs.get("langfuse.internal.is_app_root") is not True:
+        return False
+    return str(attrs.get("langfuse.observation.type", "")).lower() in ("span", "agent", "chain")
+
+
+def root_has_final_answer(span: dict[str, Any]) -> bool | None:
+    """只有根节点明确成功且有回答，才覆盖子节点异常。空输出本身无法证明执行中断。"""
+    code = (span.get("status") or {}).get("code")
+    if code == StatusCode.ERROR.value:
+        return False
+    if code != StatusCode.OK.value:
+        return None
+
+    raw = span["attributes"].get("langfuse.observation.output")
+    output = _parse(raw)
+    # 无法解码的结构化输出可能是截断的工具调用，不能按普通文本判成功。
+    if isinstance(output, str) and output == raw and output.lstrip().startswith(("{", "[", '"')):
+        return None
+    if isinstance(output, list):
+        output = output[-1] if output else None
+    if isinstance(output, dict):
+        if (
+            output.get("role") not in ("assistant", "model")
+            or output.get("tool_calls")
+            or output.get("finish_reason") in ("tool_call", "tool_calls", "tool_use")
+        ):
+            return None
+        output = output.get("content")
+    return True if isinstance(output, str) and output.strip() else None
 
 
 def _text_part(value: Any) -> dict[str, Any] | None:

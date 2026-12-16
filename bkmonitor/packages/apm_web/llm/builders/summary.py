@@ -12,6 +12,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from apm_web.llm.adapter import adapter_langfuse
 from apm_web.llm.adapter.utils import safe_parse
 from constants.apm import OtlpKey
 
@@ -29,7 +30,11 @@ class TraceSummary:
             span
             for span in spans
             if span.get("span_id")
-            and (span.get("attributes") or {}).get("gen_ai.operation.name") in ("invoke_agent", "invoke_workflow")
+            and (attrs := span.get("attributes"))
+            and (
+                attrs.get("gen_ai.operation.name") in ("invoke_agent", "invoke_workflow")
+                or adapter_langfuse.is_app_root(attrs)
+            )
         ]
         if len(agents) <= 1:
             return agents[0] if agents else None
@@ -55,8 +60,14 @@ class TraceSummary:
         )
 
     @classmethod
-    def has_final_answer(cls, agent: dict[str, Any]) -> bool | None:
-        """未采集或无法解析时返回 None。不能用预览中的推理、工具兜底。"""
+    def has_final_answer(cls, raw_spans: list[dict[str, Any]]) -> bool | None:
+        """在适配和裁剪前判定主调用。无法判定时返回 None，沿用原始异常状态。"""
+        agent = cls.main_agent(raw_spans)
+        if not agent:
+            return None
+        if adapter_langfuse.is_app_root(agent["attributes"]):
+            return adapter_langfuse.root_has_final_answer(agent)
+
         raw = agent["attributes"].get("gen_ai.output.messages")
         if isinstance(raw, str) and not raw.strip():
             return False

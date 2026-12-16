@@ -258,14 +258,14 @@ class ListTracesResourceTestCase(TestCase):
                     extra_filter=operation_query(
                         "agentlens", [name for name, kind in SPAN_TYPES.items() if kind in {"AGENT", "LLM"}]
                     ),
-                    sort=["start_time asc"],
+                    sort=["start_time asc", "end_time desc"],
                 ),
                 mock.call(
                     ["trace-2", "trace-1"],
                     extra_filter=operation_query(
                         "agentlens", [name for name, kind in SPAN_TYPES.items() if kind in {"AGENT", "LLM"}]
                     ),
-                    sort=["end_time desc"],
+                    sort=["end_time desc", "start_time asc"],
                 ),
             ],
         )

@@ -57,7 +57,7 @@ class FlowLoadingTests(TestCase):
             "status": {"code": 2},
         }
         self.query.query_by_group_ids.side_effect = lambda **kwargs: [self.source, tool]
-        for product in ("default", "aidev"):
+        for product in ("default", "aidev", "galileo"):
             self.topology.get_system.return_value = {"is_support_llm": True, "product": product}
             for options in ({}, {"input_output_preview": True}, {"include_input_output": False}):
                 with self.subTest(product=product, options=options):
@@ -72,8 +72,98 @@ class FlowLoadingTests(TestCase):
                         self.assertEqual(trace["output"], "")
                         self.assertNotIn("gen_ai.output.messages", trace["flow"][0]["attributes"])
 
-        self.topology.get_system.return_value = {"is_support_llm": True, "product": "galileo"}
+    def test_langfuse_root_recovers_tool_error_in_all_flow_modes(self):
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "langfuse"}
+        root = {
+            **self.source,
+            "attributes": {
+                "langfuse.observation.type": "span",
+                "langfuse.internal.is_app_root": True,
+                "langfuse.observation.output": "回答",
+            },
+        }
+        tool = {
+            **self.source,
+            "span_id": "tool",
+            "parent_span_id": "span-1",
+            "attributes": {"langfuse.observation.type": "tool"},
+            "status": {"code": 2},
+        }
+        self.query.query_by_group_ids.side_effect = lambda **kwargs: [root, tool]
+        for options in ({}, {"input_output_preview": True}, {"include_input_output": False}):
+            with self.subTest(options=options):
+                trace = self.request(**options)["traces"][0]
+                self.assertEqual(trace["status"], "success")
+                self.assertEqual(trace["flow"][0]["childs"][0]["status"]["code"], 2)
+                if options.get("include_input_output") is False:
+                    fields = self.query.query_by_group_ids.call_args.kwargs["fields"]
+                    self.assertIn("attributes.langfuse.observation.output", fields)
+                    self.assertEqual(trace["output"], "")
+                    self.assertNotIn("gen_ai.output.messages", trace["flow"][0]["attributes"])
+
+        ListFlowsResource.build_trace_flow(
+            11, "demo", "trace-1", self.topology, include_input_output=False, include_status=False
+        )
+        fields = self.query.query_by_group_ids.call_args.kwargs["fields"]
+        self.assertNotIn("attributes.langfuse.observation.output", fields)
+        self.assertNotIn("attributes.gen_ai.output.messages", fields)
+
+    def test_langfuse_only_confirmed_root_answers_override_errors(self):
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "langfuse"}
+        root = self.source
+        root["attributes"] = {"langfuse.observation.type": "span", "langfuse.internal.is_app_root": True}
+        child = {
+            **root,
+            "span_id": "child",
+            "parent_span_id": "span-1",
+            "end_time": 3,
+            "attributes": {
+                "langfuse.observation.type": "generation",
+                "langfuse.observation.output": "模型中间结果",
+            },
+        }
+        self.query.query_by_group_ids.side_effect = lambda **kwargs: [root, child]
+        for code, output, child_code, expected in (
+            (2, "错误信息", 1, "error"),
+            (1, "", 1, "success"),
+            (1, " ", 2, "error"),
+            (1, None, 2, "error"),
+            (1, "null", 2, "error"),
+            (0, "回答", 2, "error"),
+            (1, '{"error":"failed"}', 2, "error"),
+            (1, '{"role":"assistant","content":', 2, "error"),
+            (1, [{"role": "assistant", "content": "回答"}], 2, "success"),
+            (1, {"role": "assistant", "content": "调用", "finish_reason": "tool_calls"}, 2, "error"),
+        ):
+            with self.subTest(code=code, output=output, child_code=child_code):
+                root["status"] = {"code": code}
+                root["attributes"]["langfuse.observation.output"] = output
+                child["status"] = {"code": child_code}
+                self.assertEqual(self.request()["traces"][0]["status"], expected)
+
+    def test_langfuse_root_event_cannot_override_failed_agent(self):
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "langfuse"}
+        attrs = {"langfuse.internal.is_app_root": True, "langfuse.observation.type": "span"}
+        root = {**self.source, "attributes": attrs, "status": {"code": 2}}
+        event = {
+            **self.source,
+            "span_id": "event",
+            "end_time": 3,
+            "attributes": {**attrs, "langfuse.observation.type": "event", "langfuse.observation.output": "事件"},
+        }
+        self.query.query_by_group_ids.side_effect = lambda **kwargs: [root, event]
         self.assertEqual(self.request()["traces"][0]["status"], "error")
+
+    def test_langfuse_session_uses_last_root_and_keeps_empty_output(self):
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "langfuse"}
+        attrs = {"langfuse.observation.type": "span", "langfuse.internal.is_app_root": True}
+        self._assert_session_rounds(
+            "attributes.session.id",
+            answered_attrs={**attrs, "langfuse.observation.output": "回答"},
+            aborted_attrs=attrs,
+        )
+        for call in self.query.query_trace_preview.call_args_list:
+            self.assertEqual(call.kwargs["sort"][0], "attributes.langfuse.internal.is_app_root desc")
 
     def test_legacy_aidev_agent_does_not_override_span_error_after_conversion(self):
         self.topology.get_system.return_value = {"is_support_llm": True, "product": "aidev"}
@@ -148,21 +238,26 @@ class FlowLoadingTests(TestCase):
                 self.assertEqual(self.request(input_output_preview=True)["traces"][0]["status"], "error")
 
     def test_session_uses_last_round_and_does_not_borrow_previous_answer(self):
-        self._assert_session_rounds("attributes.gen_ai.conversation.id")
+        self._assert_standard_session_rounds("attributes.gen_ai.conversation.id")
 
     def test_aidev_session_uses_last_round_with_legacy_group_field(self):
         self.topology.get_system.return_value = {"is_support_llm": True, "product": "aidev"}
-        self._assert_session_rounds("attributes.agent.session.session_code")
+        self._assert_standard_session_rounds("attributes.agent.session.session_code")
 
-    def _assert_session_rounds(self, query_field):
+    def _assert_standard_session_rounds(self, query_field):
+        attrs = {**self.source["attributes"], "gen_ai.operation.name": "invoke_agent"}
+        self._assert_session_rounds(
+            query_field, answered_attrs=attrs, aborted_attrs={**attrs, "gen_ai.output.messages": "[]"}
+        )
+
+    def _assert_session_rounds(self, query_field, *, answered_attrs, aborted_attrs):
         self.query.query_group_list.return_value = ["session"]
         self.query.query_group_trace_list.return_value = [
             {"trace_id": trace_id, query_field: "session"} for trace_id in ("answered", "aborted")
         ]
-        self.query.query_trace_errors.return_value = [{"trace_id": "answered"}]
-        attrs = {**self.source["attributes"], "gen_ai.operation.name": "invoke_agent"}
-        answered = {**self.source, "trace_id": "answered", "attributes": attrs}
-        aborted = {**self.source, "trace_id": "aborted", "attributes": {**attrs, "gen_ai.output.messages": "[]"}}
+        answered = {**self.source, "trace_id": "answered", "attributes": answered_attrs}
+        aborted = {**self.source, "trace_id": "aborted", "attributes": aborted_attrs, "status": {"code": 2}}
+        self.query.query_trace_errors.return_value = [{"trace_id": "answered"}, {"trace_id": "aborted"}]
         self.query.query_trace_preview.return_value = [answered, aborted]
         with mock.patch("apm_web.llm.resources.LLMMetricGroup.handle", return_value=[]) as metrics:
             for end, status, output in ((3, "error", ""), (1, "success", "回答")):
