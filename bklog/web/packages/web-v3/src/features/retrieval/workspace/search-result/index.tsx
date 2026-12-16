@@ -27,7 +27,7 @@
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
-import { computed, defineAsyncComponent, type ComputedRef, defineComponent, KeepAlive, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, defineComponent, onBeforeUnmount, provide, ref, watch } from 'vue';
 
 import { debounce } from 'lodash-es';
 import { useRoute, useRouter } from 'vue-router';
@@ -168,6 +168,10 @@ export default defineComponent({
     const isGrep = computed(() => resolvedTab.value === RouteQueryTab.GREP);
     const isClustering = computed(() => resolvedTab.value === RouteQueryTab.CLUSTERING);
     const isOrigin = computed(() => !isGraphAnalysis.value && !isGrep.value && !isClustering.value);
+    // 以实际展示状态为准，不能依赖延迟写入的 route.query.tab。保留已访问页签的编辑和滚动状态。
+    provide('bklog.graph.active', isGraphAnalysis);
+    provide('bklog.grep.active', isGrep);
+    provide('bklog.cluster.active', isClustering);
     const visitedTabs = ref<Record<string, boolean>>({
       [activeTab.value]: true,
     });

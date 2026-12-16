@@ -459,11 +459,15 @@ export default defineComponent({
       return resolveClusterSearchList(res)?.[0]?.origin_log ?? '';
     };
 
+    let pendingRefresh = false;
     const refreshTable = (payload?: { type?: string; value?: unknown }) => {
       // 未开启数据指纹、页签未激活或组件已卸载时不起请求；其余刷新一律以最后一次条件为准。
-      if (isUnmounted || !props.clusterSwitch || !props.isClusterActive) {
+      if (isUnmounted || !props.clusterSwitch) return;
+      if (!props.isClusterActive) {
+        pendingRefresh = true;
         return;
       }
+      pendingRefresh = false;
       refreshSeq += 1;
       const seq = refreshSeq;
       clusterRequestException.value = '';
@@ -546,6 +550,10 @@ export default defineComponent({
           tableLoading.value = false;
         });
     };
+
+    watch(() => props.isClusterActive, active => {
+      if (active && pendingRefresh) refreshTable();
+    });
 
     addEvent(
       [RetrieveEvent.SEARCH_VALUE_CHANGE, RetrieveEvent.SEARCH_TIME_CHANGE, RetrieveEvent.AUTO_REFRESH],
