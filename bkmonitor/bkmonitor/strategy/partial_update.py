@@ -165,6 +165,7 @@ class StrategyConfigUpdater:
                 item.align_no_data_dimensions(candidate.bk_biz_id)
 
         if any("algorithms" in item_patch for item_patch in validated_patch.get("items", [])):
+            candidate._mark_new_kpi_routes(reuse_positionally=False)
             candidate.configure_saved_kpi_route(current)
         elif query_item_patches:
             candidate.configure_saved_kpi_route(current, keep_deployment=True)
