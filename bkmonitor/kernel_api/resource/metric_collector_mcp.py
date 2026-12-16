@@ -185,6 +185,42 @@ def _qcloud_virtual_detail(plugin_id: str, *, bk_biz_id: int = 0) -> dict[str, A
     }
 
 
+def _qcloud_mcp_description(base_description: str, plugin_id: str) -> str:
+    """仅在 MCP 插件详情中补充精简的创建、凭据与验收指引，不污染 Web 页面说明。"""
+    mcp_guide = f"""### MCP 创建与验证指引
+
+- 平台集群目标固定传 `target_object_type="CLUSTER"`、`target_node_type="CLUSTER"`、`target_nodes=[]`。
+- 可先使用 `bk-tencentcloud-configmap` Skill 按地域、产品、实例和指标生成 `ConfigMap` YAML，再调用 `create_metric_collector`：
+
+```json
+{{
+  "bk_biz_id": "<业务ID>",
+  "name": "qcloud-cvm",
+  "collect_type": "K8S",
+  "plugin_id": "{plugin_id}",
+  "target_object_type": "CLUSTER",
+  "target_node_type": "CLUSTER",
+  "target_nodes": [],
+  "label": "os",
+  "params": {{
+    "collector": {{"period": 60, "timeout": 60}},
+    "plugin": {{
+      "config_mode": "configmap",
+      "access_key": "<SecretId>",
+      "secret_key": "<SecretKey>",
+      "configmaps": [{{"uid": "<UUID>", "filename": "qcloud.yaml", "content": "<ConfigMap YAML>"}}]
+    }}
+  }},
+  "confirm": true
+}}
+```
+
+- 凭据传递：支持本地脚本/CLI 时优先从环境变量 `TENCENTCLOUD_SECRET_ID` / `TENCENTCLOUD_SECRET_KEY` 或本地 CSV 读取后填入 `params.plugin`；普通 MCP 客户端不支持自动注入时，经用户确认后再传实际密钥字符串（勿写入 YAML，也勿回显密钥）。`get_metric_collector` 返回的 `true` 仅表示已配置凭据，只能用于更新复用，新建时不可原样回填。
+- 创建后用 `get_metric_collector_status` 查部署状态，再按新配置的 `bk_collect_config_id` 查询对应云产品指标验证出数。
+- 删除配置前需先 `toggle_metric_collector(action="disable")`，并用 `list_metric_collectors(refresh_status=true)` 确认 `last_operation=STOP` 且 `operation_result=SUCCESS` 后再调用 `delete_metric_collector`（直接删除运行中配置会返回 `3311007`）。"""
+    return f"{base_description}\n\n{mcp_guide}" if base_description else mcp_guide
+
+
 def _validate_qcloud_configmap_params(params: dict[str, Any]) -> None:
     """复用 ConfigMap 参数序列化器，把字段级错误带回 MCP 调用方。"""
     try:
@@ -443,6 +479,7 @@ class GetMetricCollectorPluginResource(MetricCollectorMCPMixin, MCPResource):
                 detail.pop("logo", None)
                 detail.pop("signature", None)
                 new_form_definition(detail)
+                detail["description_md"] = _qcloud_mcp_description(detail.get("description_md", ""), plugin_id)
                 return detail
 
         plugin = _get_visible_plugin(
