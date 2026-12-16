@@ -24,14 +24,15 @@
  * IN THE SOFTWARE.
  */
 
+import { getValueFormat } from 'monitor-ui/monitor-echarts/valueFormats';
+
 import {
   COMPARE_ADDED_COLOR,
   COMPARE_DIFF_COLOR_LIST,
   COMPARE_REMOVED_COLOR,
   getSingleDiffColor,
-} from 'monitor-ui/chart-plugins/plugins/profiling-graph/flame-graph/utils';
-import { getSpanColorByName } from 'monitor-ui/chart-plugins/typings/flame-graph';
-import { getValueFormat } from 'monitor-ui/monitor-echarts/valueFormats';
+} from '../../../utils/compare';
+import { getSpanColorByName } from '../../../utils/profiling';
 
 import type { FlameNode, ProfileRow } from '../types';
 

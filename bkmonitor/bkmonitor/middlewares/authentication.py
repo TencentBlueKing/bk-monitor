@@ -8,6 +8,8 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import re
+
 from apigw_manager.apigw.authentication import ApiGatewayJWTMiddleware
 from apigw_manager.apigw.providers import PublicKeyProvider
 from blueapps.account import get_user_model
@@ -16,7 +18,8 @@ from django.conf import settings
 from django.contrib import auth
 from django.contrib.auth.backends import ModelBackend
 from django.http import HttpResponseForbidden
-from rest_framework.authentication import SessionAuthentication
+from rest_framework.authentication import CSRFCheck, SessionAuthentication
+from rest_framework.exceptions import PermissionDenied
 
 from bkmonitor.models import logger
 from bkmonitor.utils.user import get_admin_username, get_backend_username
@@ -28,10 +31,32 @@ class NoCsrfSessionAuthentication(SessionAuthentication):
         request.csrf_processing_done = True
 
 
+def is_internal_dev_origin(request, **kwargs) -> bool:
+    """CORS 信号和会话 CSRF 共用同一条规则，只允许指定来源变更端口。"""
+    if settings.ROLE != "web" or settings.WEB_SECURITY_MODE != "internal_dev":
+        return False
+
+    origin = request.META.get("HTTP_ORIGIN", "")
+    match = re.fullmatch(r"(https?://[a-z0-9.-]+)(?::([1-9][0-9]{0,4}))?", origin)
+    if not match or (match[2] is not None and int(match[2]) > 65535):
+        return False
+    return any(match[1] == source.strip() for source in settings.INTERNAL_DEV_ORIGIN.split("|"))
+
+
 class BrowserCsrfSessionAuthentication(SessionAuthentication):
     def enforce_csrf(self, request):
-        if not getattr(request, "api_token_authenticated", False):
-            super().enforce_csrf(request)
+        if getattr(request, "api_token_authenticated", False):
+            return
+        if not is_internal_dev_origin(request):
+            return super().enforce_csrf(request)
+
+        # 仅扩展本次 DRF 检查实例的信任来源，保留会话中 CSRF 密钥和请求 Token 的校验。
+        check = CSRFCheck(lambda request: None)
+        check.allowed_origins_exact.add(request.META["HTTP_ORIGIN"])
+        check.process_request(request)
+        reason = check.process_view(request, None, (), {})
+        if reason:
+            raise PermissionDenied(f"CSRF Failed: {reason}")
 
 
 class ApiTokenAuthBackend(ModelBackend):

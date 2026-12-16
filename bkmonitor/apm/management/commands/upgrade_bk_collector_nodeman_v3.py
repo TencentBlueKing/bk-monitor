@@ -16,6 +16,7 @@ from itertools import chain
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 
+from django.conf import settings
 from django.core.management import BaseCommand, CommandError
 
 from bkmonitor.utils.tenant import get_local_tenant_id, set_local_tenant_id
@@ -260,8 +261,14 @@ class Command(BaseCommand):
     def _on_batch_wait(self, executed: int, interval: float):
         self.stdout.write(f"[batch] {executed} policies executed, wait {interval:g}s before next batch")
 
+    @staticmethod
+    def _tenant_label(bk_tenant_id: str) -> str:
+        """输出中的租户标识：单租户环境内部固定使用默认租户，不展示，避免与其他平台的单租户 ID 混淆"""
+        return f" {bk_tenant_id}" if settings.ENABLE_MULTI_TENANT_MODE else ""
+
     def _handle_tenant(self, bk_tenant_id: str, host_ids: set[int], refresh: bool) -> int:
-        self.stdout.write(f"===== tenant {bk_tenant_id}")
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            self.stdout.write(f"===== tenant {bk_tenant_id}")
         if refresh and self.confirm:
             self._refresh(bk_tenant_id)
         elif refresh:
@@ -298,12 +305,13 @@ class Command(BaseCommand):
         from metadata.models import CustomReportSubscription, LogGroup, LogSubscriptionConfig
         from metadata.task.ping_server import refresh_ping_conf
 
-        self._run(f"apm_platform {bk_tenant_id}", PlatformConfig.refresh, bk_tenant_id)
+        tenant = self._tenant_label(bk_tenant_id)
+        self._run(f"apm_platform{tenant}", PlatformConfig.refresh, bk_tenant_id)
 
         applications = ApmApplication.objects.filter(bk_tenant_id=bk_tenant_id, is_enabled=True)
         for bk_biz_id, app_name in applications.values_list("bk_biz_id", "app_name"):
             self._run(
-                f"apm_application {bk_tenant_id} {bk_biz_id}-{app_name}",
+                f"apm_application{tenant} {bk_biz_id}-{app_name}",
                 refresh_apm_application_config,
                 bk_biz_id,
                 app_name,
@@ -315,13 +323,13 @@ class Command(BaseCommand):
         )
         for log_group in log_groups:
             self._run(
-                f"custom_log {bk_tenant_id} {log_group.bk_biz_id}-{log_group.log_group_name}",
+                f"custom_log{tenant} {log_group.bk_biz_id}-{log_group.log_group_name}",
                 LogSubscriptionConfig.refresh,
                 log_group,
             )
 
         self._run(
-            f"custom_report {bk_tenant_id}",
+            f"custom_report{tenant}",
             CustomReportSubscription.refresh_collector_custom_conf,
             bk_tenant_id=bk_tenant_id,
             deploy_targets=("node_man",),
@@ -329,7 +337,7 @@ class Command(BaseCommand):
 
         # 只遍历该租户的主机，避免改动其他租户的 PingServer 策略
         self._run(
-            f"ping_server {bk_tenant_id}",
+            f"ping_server{tenant}",
             refresh_ping_conf,
             PLUGIN_NAME,
             bk_tenant_id=bk_tenant_id,

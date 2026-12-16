@@ -119,9 +119,10 @@
                       v-else
                       v-model.trim="props.row.alias_name"
                       class="alias-name"
-                      @blur="checkAliasNameItem(props.row)"
+                      @focus="editingAliasRow = props.row"
+                      @blur="handleAliasBlur(props.row)"
                     ></bk-input>
-                    <template v-if="props.row.fieldErr">
+                    <template v-if="!isPreviewMode && props.row.fieldErr">
                       <i
                         v-bk-tooltips.top="props.row.fieldErr"
                         style="right: 8px"
@@ -136,8 +137,9 @@
                   :class="{ 'is-required is-error': props.row.fieldErr }"
                 >
                   <bk-input
+                    :ref="`fieldName-${props.row.field_index}`"
                     v-model.trim="props.row.field_name"
-                    class="participle-disabled-input"
+                    class="field-name-input participle-disabled-input"
                     :disabled="getFieldEditDisabled(props.row)"
                     @blur="checkFieldNameItem(props.row)"
                   ></bk-input>
@@ -488,6 +490,7 @@
         currentIsCaseSensitive: false,
         builtFieldVisible: false,
         keyword: '',
+        editingAliasRow: null,
         participleList: [
           {
             id: 'default',
@@ -566,15 +569,23 @@
       },
       changeTableList() {
         const currentTableList = this.builtFieldVisible ? this.tableAllList : this.tableList;
-        if (this.keyword) {
-          const query = this.keyword.toLowerCase();
-          return currentTableList.filter(
-            item =>
-              item.field_name.toLowerCase().includes(query) ||
-              (item.query_alias?.toLowerCase().includes(query) ?? false),
-          );
+        const query = this.keyword?.toLowerCase();
+        const matches = item =>
+          !query ||
+          item === this.editingAliasRow ||
+          [item.field_name, item.alias_name, item.query_alias].some(name => name?.toLowerCase().includes(query));
+        // 子字段只拼入展示列表，避免切换搜索条件后收起时误删其他字段。
+        const rows = [];
+        for (const row of currentTableList) {
+          const matched = matches(row);
+          if (matched) {
+            rows.push(row);
+          }
+          if (row.expand && row.children?.length) {
+            rows.push(...(matched ? row.children : row.children.filter(matches)));
+          }
         }
-        return currentTableList;
+        return rows;
       },
       getParticipleWidth() {
         return this.$store.getters.isEnLanguage ? '65' : '50';
@@ -595,6 +606,7 @@
     },
     methods: {
       reset() {
+        this.editingAliasRow = null;
         const arr = [];
         const copyFields = structuredClone(this.fields); // option指向地址bug
         const errTemp = {
@@ -747,8 +759,20 @@
         this.currentTokenizeOnChars = state === 'custom' ? this.originalTextTokenizeOnChars : '';
       },
       judgeNumber,
+      async appendField(field) {
+        this.keyword = '';
+        const maxIndex = this.tableAllList.reduce((max, row) => Math.max(max, Number(row.field_index) || 0), 0);
+        const fieldIndex = maxIndex + 1;
+        this.tableList.push({ ...field, field_index: fieldIndex, fieldErr: '', aliasErr: '', typeErr: false });
+        await this.$nextTick();
+        const inputRef = this.$refs[`fieldName-${fieldIndex}`];
+        const input = Array.isArray(inputRef) ? inputRef[0] : inputRef;
+        input?.$el?.scrollIntoView?.({ block: 'nearest' });
+        input?.focus?.();
+      },
       getData() {
-        const data = structuredClone(this.changeTableList);
+        // 搜索和内置字段开关只影响展示，编辑快照和提交始终取完整的编辑数据。
+        const data = structuredClone(this.tableList);
 
         data.forEach(item => {
           if (Object.prototype.hasOwnProperty.call(item, 'fieldErr')) {
@@ -767,10 +791,8 @@
       getAllData() {
         const data = structuredClone(this.tableAllList);
         data.forEach(field => {
-          if (Object.prototype.hasOwnProperty.call(field, 'expand')) {
-            if (field.expand === false) {
-              data.push(...field.children);
-            }
+          if (field.children?.length) {
+            data.push(...field.children);
           }
         });
         data.forEach(item => {
@@ -805,6 +827,7 @@
             let result = true;
             this.formData.tableList.forEach(row => {
               if (!this.checkTypeItem(row)) {
+                this.revealInvalidField(row);
                 result = false;
               }
             });
@@ -861,9 +884,9 @@
             this.formData.tableList.forEach(row => {
               // 如果有重命名，不判断字段名，判断重命名，如果为内置字段不判断
               if (!row.is_built_in) {
-                const hasAliasNameIssue = row.alias_name && !this.checkAliasNameItem(row);
-                const hasFieldNameIssue = this.checkFieldNameItem(row);
-                if (hasAliasNameIssue || hasFieldNameIssue) {
+                const isValid = row.alias_name ? this.checkAliasNameItem(row) : !this.checkFieldNameItem(row);
+                if (!isValid) {
+                  this.revealInvalidField(row);
                   result = false;
                 }
               }
@@ -880,6 +903,17 @@
           }
         });
       },
+      handleAliasBlur(row) {
+        this.editingAliasRow = null;
+        if (!this.checkAliasNameItem(row)) {
+          this.revealInvalidField(row);
+        }
+      },
+      revealInvalidField(row) {
+        if (this.keyword && !this.changeTableList.includes(row)) {
+          this.keyword = '';
+        }
+      },
       checkAliasNameItem(row) {
         const { field_name: fieldName, alias_name: aliasName, is_delete: isDelete } = row;
         if (isDelete) {
@@ -893,6 +927,7 @@
           }
           if (aliasName === fieldName) {
             row.fieldErr = this.$t('重命名与字段名重复');
+            return false;
           }
           if (
             this.globalsData.field_built_in.find(item => item.id === aliasName.toLocaleLowerCase()) &&
@@ -906,34 +941,8 @@
         row.fieldErr = '';
         return true;
       },
-      checkAliasName() {
-        return new Promise((resolve, reject) => {
-          try {
-            let result = true;
-            this.formData.tableList.forEach(row => {
-              if (!row.is_built_in && !this.checkAliasNameItem(row)) {
-                result = false;
-              }
-            });
-            if (result) {
-              resolve();
-            } else {
-              console.warn('AliasName校验错误');
-              reject(result);
-            }
-          } catch (err) {
-            console.warn('AliasName校验错误');
-            reject(err);
-          }
-        });
-      },
-
       validateFieldTable() {
-        const promises = [];
-        promises.push(this.checkAliasName());
-        promises.push(this.checkFieldName());
-        promises.push(this.checkType());
-        return promises;
+        return [this.checkFieldName(), this.checkType()];
       },
       // visibleHandle() {
       //   if (this.isSettingDisable) return;
@@ -1026,17 +1035,6 @@
       // },
       expandObject(row, show) {
         row.expand = show;
-        const index = this.changeTableList.findIndex(item => item.field_name === row.field_name);
-        if (show) {
-          if (index !== -1) {
-            this.changeTableList.splice(index + 1, 0, ...row.children);
-          }
-        } else {
-          if (index !== -1) {
-            const childrenCount = row.children.length;
-            this.changeTableList.splice(index + 1, childrenCount);
-          }
-        }
       },
       addObject() {
         const fieldsObjectData = structuredClone(
@@ -1060,7 +1058,7 @@
         if (row.is_built_in) {
           return true;
         }
-        return !row.alias_name;
+        return !row.alias_name && row !== this.editingAliasRow;
       },
       validateInput(row) {
         if (!row.field_name) {
@@ -1109,6 +1107,14 @@
 
     .field-table.add-field-table {
       :deep(.bk-table-body) {
+        td:has(.bk-select:not(.is-disabled):not(.is-readonly)) {
+          background-color: #fff;
+        }
+
+        .field-name-input .bk-form-input {
+          padding-left: 14px;
+        }
+
         .cell {
           display: contents;
           height: 100%;
@@ -1166,10 +1172,12 @@
 
               .tooltips-icon {
                 position: absolute;
+                top: 50%;
                 z-index: 10;
                 font-size: 16px;
                 color: #ea3636;
                 cursor: pointer;
+                transform: translateY(-50%);
               }
             }
           }
@@ -1203,6 +1211,10 @@
         &.is-default-trigger.is-unselected:before {
           top: 8px;
           left: 30px;
+        }
+
+        &.is-default-trigger.is-unselected:not(.is-disabled):not(.is-readonly):before {
+          color: #979ba5;
         }
       }
 

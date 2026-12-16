@@ -20,9 +20,25 @@ KPI_BKM = "kpi-bkm"
 
 
 def is_strict_kpi(type_: str, config: dict) -> bool:
-    return type_ == "IntelligentDetect" and (
-        config.get("plan_id") == KPI_STRICT_PLAN_ID or config.get("service_name") in ("strict_mode", "strict")
-    )
+    return type_ == "IntelligentDetect" and config.get("plan_id") == KPI_STRICT_PLAN_ID
+
+
+def kpi_sdk_control(config: dict, grey_to_bkfara: bool, route: dict) -> dict:
+    # 两个后端的严格模型名称不同，部署选择不能改变页面选定的方案。
+    if not is_strict_kpi("IntelligentDetect", config):
+        return {"service_name": "default"}
+    if grey_to_bkfara:
+        return {"service_name": "strict", **kpi_resource_control(route)}
+    return {"service_name": "strict_mode"}
+
+
+def clear_stale_strict_model(type_: str, config: dict) -> None:
+    if (
+        type_ == "IntelligentDetect"
+        and not is_strict_kpi(type_, config)
+        and config.get("service_name") in ("strict", "strict_mode")
+    ):
+        config["service_name"] = "default"
 
 
 def kpi_resource_control(config: dict) -> dict:

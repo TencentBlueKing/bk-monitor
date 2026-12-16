@@ -13,9 +13,8 @@ from django.db import models
 
 
 class BCSLabel(models.Model):
+    # hash_id 是 md5(key:value)，已唯一标识区分大小写的 K8s 标签；
+    # 不在 key/value 上建唯一约束，MySQL 默认排序规则不区分大小写，会把 Helm/helm 判成重复。
     hash_id = models.CharField(max_length=64, primary_key=True)
     key = models.CharField(max_length=127)
     value = models.CharField(max_length=127)
-
-    class Meta:
-        unique_together = ["key", "value"]

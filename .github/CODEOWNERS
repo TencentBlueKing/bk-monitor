@@ -1,3 +1,55 @@
 # bkmonitor/webpack 的变更，以及本文件自身的变更，必须由 @liangling0628 评审。
 /.github/CODEOWNERS @liangling0628
 /bkmonitor/webpack/ @liangling0628
+
+# 监控 MCP、个人 API 和工具包
+/bkmonitor/kernel_api/unified_mcp/ @EASYGOING45
+/bkmonitor/kernel_api/**/*mcp*.py @EASYGOING45
+/bkmonitor/kernel_api/**/*user_as*code.py @EASYGOING45
+/bkmonitor/support-files/apigw/resources/*/user/ @EASYGOING45
+/bkmonitor/support-files/apigw/docs/zh/user_as_code_*.md @EASYGOING45
+/bkmonitor/support-files/apigw/mcp-servers.md @EASYGOING45
+/bkmonitor/support-files/apigw/scripts/test_mcp_servers.py @EASYGOING45
+/bkmonitor/support-files/bkai/ @EASYGOING45
+/docs/overview/mcp*.md @EASYGOING45
+
+# 网关的 MCP Server 注册表与其他配置共用此文件
+/bkmonitor/support-files/apigw/definition.yaml @EASYGOING45
+
+# MCP 权限、常量和测试
+/bkmonitor/constants/mcp.py @EASYGOING45
+/bkmonitor/bkmonitor/iam/**/*mcp*.py @EASYGOING45
+/bkmonitor/support-files/iam/*mcp*.json @EASYGOING45
+/bkmonitor/tests/*mcp*.py @EASYGOING45
+/bklog/apps/tests/log_databus/*mcp*.py @EASYGOING45
+/iam_engine/tests/test_monitor_mcp.py @EASYGOING45
+
+# 文件名不含 MCP 的工具实现、入口和测试
+/bkmonitor/kernel_api/**/*log_collect*.py @EASYGOING45
+/bkmonitor/kernel_api/**/*log_extract.py @EASYGOING45
+/bkmonitor/kernel_api/resource/log_index_set.py @EASYGOING45
+/bkmonitor/kernel_api/**/*resource_find.py @EASYGOING45
+/bkmonitor/kernel_api/**/*metric_find_diagnostic.py @EASYGOING45
+/bkmonitor/kernel_api/resource/dashboard_variable.py @EASYGOING45
+/bkmonitor/kernel_api/**/openclaw.py @EASYGOING45
+/bkmonitor/kernel_api/resource/operation/ @EASYGOING45
+/bkmonitor/kernel_api/views/v4/operation.py @EASYGOING45
+
+# 以下资源和视图也有其他调用方，按整个文件请求评审
+/bkmonitor/kernel_api/resource/alert.py @EASYGOING45
+/bkmonitor/kernel_api/resource/apm.py @EASYGOING45
+/bkmonitor/kernel_api/resource/event.py @EASYGOING45
+/bkmonitor/kernel_api/resource/grafana.py @EASYGOING45
+/bkmonitor/kernel_api/resource/log_search.py @EASYGOING45
+/bkmonitor/kernel_api/resource/metrics.py @EASYGOING45
+/bkmonitor/kernel_api/resource/relation.py @EASYGOING45
+/bkmonitor/kernel_api/resource/utils.py @EASYGOING45
+/bkmonitor/kernel_api/views/v4/alert.py @EASYGOING45
+/bkmonitor/kernel_api/views/v4/apm.py @EASYGOING45
+/bkmonitor/kernel_api/views/v4/utils.py @EASYGOING45
+
+# 监控小鲸后端与共享 Agent 运行时
+/bkmonitor/ai_whale/ @EASYGOING45
+/ai_agent/ @EASYGOING45
+/bkmonitor/scripts/*ai_agent_runtime*.py @EASYGOING45
+/.github/workflows/ai-agent-agui.yml @EASYGOING45

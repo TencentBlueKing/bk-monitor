@@ -65,7 +65,7 @@ def source_scene(source):
     }.get(source.etl_config, "unsupported")
 
 
-def inventory(data_ids=None, *, scene=None, bk_tenant_id="system"):
+def inventory(data_ids=None, *, scene=None, bk_tenant_id="system", uptime_sources=None):
     sources = models.DataSource.objects.filter(bk_tenant_id=bk_tenant_id).order_by("bk_data_id")
     if data_ids is not None:
         sources = sources.filter(bk_data_id__in=data_ids)
@@ -147,8 +147,12 @@ def inventory(data_ids=None, *, scene=None, bk_tenant_id="system"):
             if task.indepentent_dataid
             else UptimecheckDataAccessor.DATAID_MAP.get(task.protocol.upper())
         )
+        # 批次重试时，已切换任务仍归入原清单，使用当前任务状态重新准备同一目标。
+        if uptime_sources and task.indepentent_dataid:
+            data_id = uptime_sources.get(task.pk, data_id)
         usage = {
             "scene": "uptimecheck",
+            "independent": task.indepentent_dataid,
             "task_id": task.pk,
             "biz_id": task.bk_biz_id,
             "protocol": task.protocol,

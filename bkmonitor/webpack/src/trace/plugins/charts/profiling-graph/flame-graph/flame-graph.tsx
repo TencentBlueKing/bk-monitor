@@ -29,11 +29,14 @@ import { addListener, removeListener } from '@blueking/fork-resize-detector';
 import { Exception, Message, Popover } from 'bkui-vue';
 import { query } from 'monitor-api/modules/apm_profile';
 import { copyText } from 'monitor-common/utils/utils';
-import { FlameChart } from 'monitor-ui/chart-plugins/plugins/profiling-graph/flame-graph/use-flame';
-import {
-  type ProfileDataUnit,
-  parseProfileDataTypeValue,
-} from 'monitor-ui/chart-plugins/plugins/profiling-graph/utils';
+import { getValueFormat } from 'monitor-ui/monitor-echarts/valueFormats';
+import { debounce } from 'throttle-debounce';
+import { useI18n } from 'vue-i18n';
+
+import { COMPARE_DIFF_COLOR_LIST, getSingleDiffColor } from '../../../../utils/compare';
+import GraphTools from '../../flame-graph/graph-tools/graph-tools';
+import ViewLegend from '../../view-legend/view-legend';
+import { type ProfileDataUnit, parseProfileDataTypeValue } from '../utils';
 import {
   type BaseDataType,
   type IAxisRect,
@@ -42,16 +45,10 @@ import {
   type IOtherData,
   type ITipsDetail,
   type IZoomRect,
-  CommonMenuList,
+  createFlameMenu,
   RootId,
-} from 'monitor-ui/chart-plugins/typings/flame-graph';
-import { getValueFormat } from 'monitor-ui/monitor-echarts/valueFormats';
-import { debounce } from 'throttle-debounce';
-import { useI18n } from 'vue-i18n';
-
-import { COMPARE_DIFF_COLOR_LIST, getSingleDiffColor } from '../../../../utils/compare';
-import GraphTools from '../../flame-graph/graph-tools/graph-tools';
-import ViewLegend from '../../view-legend/view-legend';
+} from './types';
+import { FlameChart } from './use-flame';
 
 import type { HierarchyNode } from 'd3-hierarchy';
 
@@ -654,7 +651,7 @@ export default defineComponent({
             }}
             class='flame-graph-menu'
           >
-            {CommonMenuList.map(item => (
+            {createFlameMenu(this.t).map(item => (
               <li
                 key={item.id}
                 class='menu-item'

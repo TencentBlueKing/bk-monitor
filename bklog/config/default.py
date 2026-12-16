@@ -21,6 +21,7 @@ the project delivered to anyone in the future.
 
 # ruff: noqa: F405
 
+import logging
 import os
 import sys
 
@@ -30,7 +31,7 @@ from django.http import HttpResponseRedirect
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
 
-from config.log import get_logging_config_dict
+from config.log import get_logging_config_dict, redact_rio_credentials
 from config import kms
 from apps.utils.crypto import LEGACY_SYMMETRIC_CIPHER_CLASSES
 
@@ -118,6 +119,11 @@ else:
 
 SESSION_EXPIRE_AT_BROWSER_CLOSE = True
 
+# Web 和 API 分别按部署注入，未配置时 Blueapps 不识别 RIO 请求。
+RIO_TOKEN = os.getenv("BKAPP_RIO_TOKEN", "").strip()
+if RIO_TOKEN:
+    logging.getLogger("component").addFilter(redact_rio_credentials)
+
 # 设置pyinstrument的profiler开关
 PYINSTRUMENT_URL_ARGUMENT = "bk-log-profile"
 
@@ -149,6 +155,7 @@ MIDDLEWARE = (
     "apps.middleware.apigw.ApiGatewayJWTMiddleware",  # JWT 认证，解析请求头中的 X-Bkapi-JWT，获取 request.jwt 对象
     "apigw_manager.apigw.authentication.ApiGatewayJWTAppMiddleware",  # 根据 request.jwt，获取 request.app 对象
     "apigw_manager.apigw.authentication.ApiGatewayJWTUserMiddleware",  # 根据 request.jwt，获取 request.user 对象
+    *(("blueapps.account.components.rio.middlewares.RioLoginRequiredMiddleware",) if RIO_TOKEN else ()),
     # "blueapps.account.middlewares.LoginRequiredMiddleware",
     # 注释掉是因为ApiTokenAuthenticationMiddleware中针对非TOKEN校验的会继承父类
     "apps.middleware.api_token_middleware.ApiTokenAuthenticationMiddleware",
@@ -602,6 +609,7 @@ AUTH_USER_MODEL = "account.User"
 AUTHENTICATION_BACKENDS = (
     "apps.middleware.api_token_middleware.ApiTokenAuthBackend",
     "apps.middleware.apigw.UserModelBackend",
+    *(("blueapps.account.components.rio.backends.RioBackend",) if RIO_TOKEN else ()),
     "blueapps.account.backends.BkJwtBackend",
     "blueapps.account.backends.UserBackend",
     "django.contrib.auth.backends.ModelBackend",

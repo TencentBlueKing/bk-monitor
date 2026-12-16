@@ -6,7 +6,19 @@
 
 ## 命令与报告
 
-常规顺序为 `check` → `prepare-storage` → `inventory --capture-baseline` → `migrate`。之后按需检查状态、刷新路由、验收和显式收尾。命令不会串跑，也不会根据历史成功记录自动跳过。
+常规升级按 `preflight` → `apply` → `results` 执行，三个命令使用同一个报告目录。
+
+| 命令 | 行为和报告 |
+| --- | --- |
+| `preflight` | 检查基础环境，注册 Kafka 和 ES，检查默认 VM，列出其他已就绪 VM。写入 `preflight.json`，首次运行采集基线到 `inventory.json`。会修改存储配置，纯检查使用 `check` |
+| `apply` | `--all` 或按场景、业务、DataID 选择，重读实时配置，跳过阻塞和排除项。批量迁移、切换运行中的拨测、同步指标、按批去重刷新路由，写入 `migrate.json`。使用 `--preview` 仅写 `preview.json` |
+| `results` | 根据实际目标编号和表批量检查组件、输入和输出，写入 `verify.json`。仅显式 `--finalize` 且整批成功时交接有输出的非拨测来源，不重复逐个查询组件 |
+
+`apply` 只给指标分配 VM。按 `--vm-for-data-id`、`--vm-for-biz`、`--vm-for-scene`、`--vm-cluster-name`、环境默认 VM 的顺序选取。重试需保留相同的范围和分配参数。每次实际迁移会更新本目录的 `migrate.json`，每次验收会更新 `verify.json`。大批次可通过 `--route-refresh` 分开刷新表与空间。前置检查和结果检查支持 `--wait-timeout`、`--poll-interval`、`--workers` 及 `--window`。
+
+### 独立排障命令
+
+以下入口仍可单独执行。
 
 | 入口 | 选择范围与默认行为 |
 | --- | --- |

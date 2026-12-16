@@ -358,6 +358,145 @@
     min-height: 400px;
     padding-top: 80px;
   }
+
+  &.is-apm-profiling {
+    min-width: 0;
+
+    @container profiling-service (max-width: 900px) {
+      .profile-visualization:has(.profile-table-pane + .profile-flame-pane) {
+        min-height: 520px;
+
+        .profile-visualization-content {
+          flex-direction: column;
+        }
+
+        .profile-table-pane {
+          min-height: 0;
+        }
+      }
+    }
+
+    .profiling-apm-skeleton {
+      display: grid;
+      flex: 1;
+      grid-template-rows: 40px minmax(0, 1fr) minmax(0, 2fr);
+      gap: 12px;
+      min-height: 0;
+      padding: 12px;
+      background: #fff;
+    }
+
+    // 数据类型数量随服务变化。空间不足时将对比和跳转操作整组移到下一行。
+    .profiling-options-row {
+      display: flex;
+      flex: none;
+      flex-wrap: wrap;
+      gap: 8px 24px;
+      align-items: center;
+      padding: 0 12px 8px;
+
+      .profiling-data-options {
+        gap: 8px 24px;
+        max-width: 100%;
+        padding: 0;
+      }
+
+      .profiling-options-skeleton {
+        width: 360px;
+        height: 28px;
+      }
+    }
+
+    .profiling-application-tools {
+      display: flex;
+      flex: 1 1 auto;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      align-items: center;
+      min-width: 0;
+
+      .profiling-compare-switches {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        align-items: center;
+      }
+
+      .profiling-switch {
+        display: inline-flex;
+        gap: 6px;
+        align-items: center;
+        min-height: 28px;
+        white-space: nowrap;
+      }
+    }
+
+    .profiling-application-actions {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      margin-left: auto;
+      white-space: nowrap;
+
+      .bk-button {
+        height: 28px;
+        border-radius: 4px;
+
+        &:focus-visible {
+          outline: 2px solid #3a84ff;
+          outline-offset: 2px;
+        }
+      }
+
+      .bk-button-text {
+        gap: 4px;
+      }
+
+      .profiling-service-detail-trigger {
+        width: 28px;
+
+        &:not(:disabled):hover {
+          color: #3a84ff;
+          background: #e1ecff;
+        }
+      }
+
+      .profiling-header-divider {
+        width: 1px;
+        height: 14px;
+        background: #c4c6cc;
+      }
+
+      .icon-mc-detail {
+        font-size: 16px;
+        line-height: 1;
+      }
+
+      .icon-fenxiang {
+        font-size: 12px;
+        line-height: 1;
+      }
+    }
+
+    // APM 的侧栏会改变可用宽度，按实际内容区决定图表布局。
+    .profiling-application {
+      container: profiling-service / inline-size;
+      overflow: auto;
+    }
+
+    .profile-visualization {
+      min-height: 280px;
+    }
+
+    .profile-visualization-toolbar,
+    .profiling-trends.time-comparison {
+      flex-wrap: wrap;
+    }
+
+    .time-comparison .profiling-trend {
+      flex-basis: 300px;
+    }
+  }
 }
 
 .profiling-service-detail {

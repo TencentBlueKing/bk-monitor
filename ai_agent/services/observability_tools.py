@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import threading
+import time
 from typing import Any
 
 from django.conf import settings
@@ -100,6 +101,21 @@ def _result_rows(result: Any):
             key = max(lists, key=lambda item: _json_size(item[1]))[0]
             return data[key], lambda rows: {**result, "data": {**data, key: rows}}
     return None, None
+
+
+def _complete_alert_result(result: dict) -> bool:
+    """告警详情只有在宿主未裁剪、关键词过滤未丢行时，才能作为完整证据。"""
+    if result.get("status") != "success" or result.get("host_truncation"):
+        return False
+    filtered = result.get("host_filter")
+    if filtered is None:
+        return True
+    return (
+        isinstance(filtered, dict)
+        and type(filtered.get("matched_rows")) is int
+        and type(filtered.get("upstream_rows")) is int
+        and 0 <= filtered["matched_rows"] == filtered["upstream_rows"]
+    )
 
 
 def _dashboard_rows(folders):
@@ -741,6 +757,9 @@ class InlineObservabilitySession:
                 raise InlineObservabilityError("invalid_alert_graph", "请先核对本轮告警详情。")
             args = self._authorized_graph
         tool_name = str(args.get("tool_name") or "").strip()
+        if tool_name == "get_alert_info":
+            # 后续查询只能使用最近一次完整详情生成的原图参数。
+            self._authorized_graph = None
         raw_tool_args = args.get("tool_args")
         if not isinstance(raw_tool_args, dict):
             raise InlineObservabilityError("invalid_tool_args", "tool_args 必须是 JSON 对象。")
@@ -774,10 +793,17 @@ class InlineObservabilitySession:
 
         schema = tool.input_schema
         properties = schema.get("properties") or {}
+        # 快照与告警详情的 id 都是告警 ID，当前策略详情的 id 则是策略 ID。
+        id_is_alert = tool_name in {"get_alert_info", "get_strategy_snapshot"}
+        if self.followup_context.get("dynamic_alert"):
+            # 动态推荐只继承服务端确认的告警，不能让模型提供的参数替换查询目标。
+            fields = ("alert_id", "id") if id_is_alert else ("alert_id",)
+            if any(key in values and values[key] != self.followup_context["alert_id"] for key in fields):
+                raise InlineObservabilityError("alert_target_mismatch", "追问目标与上一轮已确认的告警不一致。")
         for key in ("alert_id", "app_name", "trace_id", "span_id", "index_set_id"):
             if key in properties and key in self.followup_context:
                 values.setdefault(key, self.followup_context[key])
-        if tool_name == "get_alert_info" and self.followup_context.get("alert_id"):
+        if id_is_alert and self.followup_context.get("alert_id"):
             values.setdefault("id", str(self.followup_context["alert_id"]))
         biz_type = (properties.get("bk_biz_id") or {}).get("type")
         if biz_type == "integer":
@@ -959,7 +985,7 @@ class InlineObservabilitySession:
                 ):
                     facts["clustering_enabled"] = item["is_active"]
                     break
-        if tool_name == "get_alert_info" and bounded["status"] == "success" and not bounded.get("host_truncation"):
+        if tool_name == "get_alert_info" and _complete_alert_result(bounded):
             from ai_agent.services.alert_metric_query import alert_metric_query
 
             query = alert_metric_query(final_data, alert_id=values.get("id"), bk_biz_id=self.biz_id)
@@ -1166,6 +1192,8 @@ def build_inline_observability_tools(
     time_anchor: datetime | None = None,
     followup_context: dict | None = None,
     direct_alert_id: str = "",
+    captured_user: CapturedUserContext | None = None,
+    deadline: float | None = None,
 ) -> list[Any]:
     """Build the 5 in-process Unified MCP read-only HermesTool instances for the current user & biz."""
     from hermes_core import HermesTool
@@ -1174,7 +1202,7 @@ def build_inline_observability_tools(
     from ai_agent.services.hermes_executor import _tool_timeout_seconds, run_sync_with_timeout
     from ai_agent.services.tool_presentation import bound_tool_result_for_model
 
-    user_ctx = capture_user_context(request=request)
+    user_ctx = captured_user or capture_user_context(request=request)
     if user_ctx is None:
         logger.warning("build_inline_observability_tools: unauthenticated request; skipping inline tools")
         return []
@@ -1197,6 +1225,11 @@ def build_inline_observability_tools(
         def _make_handler(name: str):
             def _handler(**arguments):
                 timeout_sec = _tool_timeout_seconds()
+                # 首答补查共用一个截止时间，不能给每次读取重新分配完整预算。
+                if deadline is not None:
+                    timeout_sec = min(timeout_sec, deadline - time.monotonic())
+                    if timeout_sec <= 0:
+                        return {"isError": True, "error": "timeout", "tool_name": name}
 
                 def _invoke():
                     try:
@@ -1231,8 +1264,16 @@ def build_inline_observability_tools(
                             span.set_attribute("bk.observability.query", tool)
 
                 ref_id = ""
-                if evidence_store is not None and not is_error and name == "execute_tool":
-                    underlying_name = str(arguments.get("tool_name") or name)
+                underlying_name = str(arguments.get("tool_name") or name).strip()
+                if (
+                    evidence_store is not None
+                    and name == "execute_tool"
+                    and underlying_name == "get_alert_info"
+                    and (is_error or not _complete_alert_result(res))
+                ):
+                    # 不保留失败内容，也不让先前的成功详情替代最近一次被拒、超时或不完整的读取。
+                    evidence_store.record(underlying_name, None, is_error=True)
+                elif evidence_store is not None and not is_error and name == "execute_tool":
                     # Record full data payload so publish_*_card(result_ref=...) can project without truncation.
                     evidence_payload = res.get("data") if isinstance(res, dict) and "data" in res else res
                     ref_id = evidence_store.record(

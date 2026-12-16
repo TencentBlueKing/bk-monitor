@@ -241,6 +241,9 @@ def test_real_sdk_tool_roundtrip(
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
+        for feature in ("MESSAGES", "TOOL_DEFINITIONS", "TOOL_CONTENT"):
+            monkeypatch.setenv(f"BKAI_OTEL_HERMES_CAPTURE_{feature}", str(tracing).lower())
+        monkeypatch.setenv("BKAI_OTEL_HERMES_MAX_CONTENT_LENGTH", "8192")
         for name, value in {
             "AI_AGENT_HERMES_LLM_API_KEY": "synthetic",
             "AI_AGENT_HERMES_LLM_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1",
@@ -324,8 +327,22 @@ def test_real_sdk_tool_roundtrip(
                 expected_parent = turn.context.span_id
             assert roots[0].parent.span_id == expected_parent
             assert roots[0].context.trace_id == parent_context.trace_id
-            assert any(span.name.startswith("chat") for span in spans)
-            assert any(span.name.startswith("execute_tool") for span in spans)
+            assert roots[0].attributes["gen_ai.agent.description"]
+            chats = [s for s in spans if s.attributes.get("gen_ai.operation.name") == "chat"]
+            assert len(chats) == 2
+            for chat in chats:
+                attrs = chat.attributes
+                assert attrs["gen_ai.request.model"] == "gpt-4o-mini"
+                assert attrs["gen_ai.usage.input_tokens"] == 10 and attrs["gen_ai.usage.output_tokens"] == 5
+                assert any(m["role"] == "system" for m in json.loads(attrs["gen_ai.input.messages"]))
+                definitions = json.loads(attrs["gen_ai.tool.definitions"])
+                (definition,) = [d.get("function", d) for d in definitions]
+                assert definition["name"] == tool.name and definition["description"] == tool.description
+                assert "metric" in definition["parameters"]["properties"]
+            (execution,) = [s for s in spans if s.attributes.get("gen_ai.operation.name") == "execute_tool"]
+            assert execution.attributes["gen_ai.tool.call.id"] == "call-cpu"
+            assert execution.attributes["gen_ai.tool.name"] == tool.name
+            assert "gen_ai.tool.call.result" in execution.attributes
             assert "synthetic-secret-for-redaction" not in str([dict(span.attributes) for span in spans])
     finally:
         server.shutdown()
