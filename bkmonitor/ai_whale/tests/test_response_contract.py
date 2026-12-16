@@ -162,3 +162,25 @@ def test_prompt_suggestions_check_ownership_before_access(monkeypatch, settings)
 
     require_owner.assert_called_once_with("sample-session", username="sample-user", access_only=True)
     generate.assert_not_called()
+
+
+def test_prompt_suggestions_use_current_business(monkeypatch, settings):
+    from ai_agent.services import prompt_suggestions
+    from ai_whale.resources import resources
+
+    settings.AI_AGENT_BACKEND = "hermes"
+    settings.AI_AGENT_STREAM_PROTOCOL = "agui"
+    monkeypatch.setattr(resources, "get_request_username", lambda: "sample-user")
+    monkeypatch.setattr(resources, "get_local_request", lambda: Mock(biz_id=-7))
+    monkeypatch.setattr(resources, "get_agent_code_by_scenario_route", lambda: "agent")
+    monkeypatch.setattr(resources.aidev_interface, "retrieve_owned_chat_session", Mock())
+    generate = Mock(return_value=[])
+    monkeypatch.setattr(prompt_suggestions, "suggest_for_session", generate)
+    resources.CreatePromptSuggestionsResource().perform_request({"session_code": "sample-session"})
+    generate.assert_called_once_with(
+        resources.aidev_interface,
+        session_code="sample-session",
+        username="sample-user",
+        agent_code="agent",
+        bk_biz_id=-7,
+    )

@@ -12,6 +12,7 @@ from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from rest_framework.exceptions import PermissionDenied
 
 from ai_agent.services.alert_timeline import alert_event_times, alert_timeline
+from ai_agent.services.manual_alert import ManualAlertSubmission
 from ai_agent.services.generative_ui import MAX_CARDS_PER_TURN, normalize_bk_biz_id
 
 logger = logging.getLogger("ai_whale")
@@ -1406,6 +1407,11 @@ def _fetch_standalone_alert_analysis(
                 )
                 if manual and result["status"] == "running":
                     result["analysis_id"] = raw["analysis_id"]
+                if manual and manual[0] == "start":
+                    # 任务已确认但没有可展示的面板时，也应允许下次主动分析。
+                    result["_submission_confirmed"] = result["status"] != "alert_analysis_subject_mismatch" and raw.get(
+                        "status"
+                    ) in ("pending", "running", "succeeded", "failed")
                 if (
                     not mock_enabled
                     and result["status"] in {"ready", "alert_analysis_failed"}
@@ -1487,7 +1493,7 @@ def load_and_project_alert_diagnosis(
     components: list[str],
     tenant_id: str,
     username: str = "",
-    manual: tuple[str, str] | None = None,
+    manual: ManualAlertSubmission | tuple[str, str] | None = None,
 ) -> dict:
     """Read the authorized alert and project its standalone analysis into cards."""
     req_biz = normalize_bk_biz_id(bk_biz_id)
@@ -1559,6 +1565,17 @@ def load_and_project_alert_diagnosis(
         if type(value) in (int, str):
             alert_summary[key] = value
 
+    submission = manual if isinstance(manual, ManualAlertSubmission) else None
+    if submission:
+        if mock_enabled:
+            return {"status": "manual_unavailable"}
+        try:
+            key = submission.reserve(tenant_id=tenant_id, username=username, bk_biz_id=req_biz, alert_id=clean_alert_id)
+        except Exception as error:
+            logger.warning("Cannot reserve manual alert submission: %s", type(error).__name__)
+            return {"status": "manual_submission_unavailable", "hint": "暂时无法保存分析请求，请稍后重试。"}
+        manual = ("start", key)
+
     standalone = _fetch_standalone_alert_analysis(
         alert_id=clean_alert_id,
         bk_biz_id=req_biz,
@@ -1567,6 +1584,10 @@ def load_and_project_alert_diagnosis(
         member_lookup=lambda ids: _verified_members(ids, AlertDocument, req_biz, tenant_id),
         **({"manual": manual} if manual else {}),
     )
+    if manual and manual[0] == "start":
+        confirmed = standalone.pop("_submission_confirmed", False)
+        if submission:
+            submission.confirmed = confirmed
     if standalone["status"] in {"permission_denied", "alert_analysis_subject_mismatch"}:
         return standalone
 

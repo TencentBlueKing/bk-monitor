@@ -3,6 +3,7 @@
 import json
 
 from ai_agent.services.alert_questions import is_diagnosis_scope_reply
+from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, HistoryPublicationAccess
 
 HISTORY_INSTRUCTION = (
     "历史消息用于理解对象、约束和进度，围绕最新输入回答或继续当前任务；历史未应答问题不自动成为本轮请求。"
@@ -80,9 +81,70 @@ def repair_tool_pairs(turns):
     return result
 
 
-def convert_session_context(records):
+def is_diagnosis_call(row):
+    if row.get("name") == "publish_alert_diagnosis":
+        return True
+    calls = protocol_field(row, "tool_calls")
+    return isinstance(calls, list) and any(
+        isinstance(call, dict)
+        and isinstance(call.get("function"), dict)
+        and call["function"].get("name") == "publish_alert_diagnosis"
+        for call in calls
+    )
+
+
+def is_unreferenced_diagnosis(row):
+    # 旧版固定回复可能没有任何工具或卡片引用。
+    extra = (row.get("property") or {}).get("extra") or {}
+    return not extra.get(GENERATIVE_UI_EXTRA_KEY) and is_diagnosis_scope_reply(row.get("content"))
+
+
+def can_use_model_turn(records, access):
+    """工具结果与自由表述可能先于卡片引用出现，必须整轮核验后才能交给模型。"""
+    diagnosis_called = False
+    verified = False
+    for row in records:
+        role = str(row.get("role") or "").removeprefix("hidden-")
+        if role not in ("assistant", "ai", "pause", "tool"):
+            continue
+        diagnosis_called |= is_diagnosis_call(row)
+        prop = row.get("property") or {}
+        extra = prop.get("extra") or {}
+        refs = extra.get(GENERATIVE_UI_EXTRA_KEY)
+        if GENERATIVE_UI_EXTRA_KEY in extra:
+            if not isinstance(refs, list) or not refs:
+                return False
+            authorized, diagnosis = access.authorized(refs, turn_id=prop.get("turn_id"))
+            if not authorized:
+                return False
+            verified |= diagnosis
+    return not diagnosis_called or verified
+
+
+def _model_history(records, access):
+    start = 0
+    for index, row in enumerate(records):
+        if row.get("role") not in ("user", "user-image", "hidden-user", "hidden"):
+            continue
+        yield from _checked_turn(records[start:index], access)
+        yield row
+        start = index + 1
+    yield from _checked_turn(records[start:], access)
+
+
+def _checked_turn(records, access):
+    if can_use_model_turn(records, access):
+        yield from records
+        return
+    # 一并丢弃调用参数与工具结果，避免 repair_tool_pairs 恢复未授权的调用。
+    yield from (row for row in records if row.get("role") in ("system", "hidden-system"))
+    yield {"role": "assistant", "content": "请重新查询告警分析以确认关联范围。"}
+
+
+def convert_session_context(records, *, session_code="", username="", bk_biz_id=None):
     system_parts, turns = [], []
-    for record in records or []:
+    access = HistoryPublicationAccess(session_code, username, bk_biz_id)
+    for record in _model_history(records or [], access):
         role = str(record.get("role") or "").removeprefix("hidden-")
         role = {"ai": "assistant", "pause": "assistant", "hidden": "user", "user-image": "user"}.get(role, role)
         content = record.get("content") or ""
@@ -90,8 +152,7 @@ def convert_session_context(records):
             if content:
                 system_parts.append(content)
         elif role in ("user", "assistant"):
-            # 模型历史没有经过卡片回放鉴权，不能沿用上次回复中的关联编号和链接。
-            if role == "assistant" and is_diagnosis_scope_reply(content):
+            if role == "assistant" and is_unreferenced_diagnosis(record):
                 content = "请重新查询告警分析以确认关联范围。"
             turn = {"role": role, "content": content}
             if role == "assistant" and (calls := normalize_tool_calls(record)):

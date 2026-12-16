@@ -1255,6 +1255,38 @@ def _can_replay_diagnosis(username, biz_id, tenant_id, incident):
         return False
 
 
+class HistoryPublicationAccess:
+    """页面、模型上下文和推荐问题共用绑定检查，鉴权结果仅在当前请求内复用。"""
+
+    def __init__(self, session_code, username, bk_biz_id):
+        self.scope = {"session_code": session_code, "username": username, "bk_biz_id": bk_biz_id}
+        self.can_replay = lru_cache(maxsize=8)(_can_replay_diagnosis)
+
+    def authorized(self, refs, *, turn_id=None):
+        diagnosis = has_diagnosis_publication(refs)
+        if not generative_ui_enabled():
+            return [], diagnosis
+        records = []
+        for item in refs:
+            pub_id = item.get("publication_id") if isinstance(item, dict) else item
+            if not isinstance(pub_id, str) or not pub_id:
+                return [], diagnosis
+            stored = GenerativeUIPublicationStore.get_authorized(pub_id, **self.scope)
+            if stored is None or (turn_id and stored.get("turn_id") and stored["turn_id"] != turn_id):
+                return [], diagnosis
+            incident = requires_incident_view(stored)
+            if (
+                incident
+                or (stored.get("query_context") or {}).get("requires_alert_view")
+                or (stored.get("source_alert_id") and str(stored["card_type"]).startswith("alert_"))
+            ):
+                diagnosis = True
+                if not self.can_replay(self.scope["username"], stored["bk_biz_id"], stored.get("tenant_id"), incident):
+                    return [], True
+            records.append(stored)
+        return records, diagnosis
+
+
 def hydrate_history_records(records: list[dict], *, session_code: str, username: str, bk_biz_id=None) -> list[dict]:
     """Always neutralize forged fences in assistant records, then re-attach authorized server-validated cards."""
     from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY, trace_footer
@@ -1262,9 +1294,7 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
     if not records:
         return records
 
-    enabled = generative_ui_enabled()
-    # 只在本次历史请求内复用鉴权，避免每张卡片单独访问 IAM。
-    can_replay = lru_cache(maxsize=8)(_can_replay_diagnosis)
+    access = HistoryPublicationAccess(session_code, username, bk_biz_id)
     hydrated = []
     for record in records:
         if not isinstance(record, dict) or record.get("role") not in ("assistant", "ai"):
@@ -1291,40 +1321,19 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
                 hydrated.append(record)
             continue
 
-        fences: list[str] = []
-        diagnosis = has_diagnosis_publication(pubs)
-        all_authorized = enabled and bool(session_code) and bool(username)
-        if all_authorized:
-            for item in pubs:
-                pub_id = item.get("publication_id") if isinstance(item, dict) else item
-                if not isinstance(pub_id, str) or not pub_id:
-                    all_authorized = False
-                    break
-                stored = GenerativeUIPublicationStore.get_authorized(
-                    pub_id, session_code=session_code, username=username, bk_biz_id=bk_biz_id
-                )
-                if stored is None:
-                    all_authorized = False
-                    break
-                context = stored.get("query_context") or {}
-                incident = requires_incident_view(stored)
-                if (
-                    incident
-                    or context.get("requires_alert_view")
-                    or (stored.get("source_alert_id") and str(stored["card_type"]).startswith("alert_"))
-                ):
-                    diagnosis = True
-                    if not can_replay(username, stored["bk_biz_id"], stored.get("tenant_id"), incident):
-                        all_authorized = False
-                        break
-                try:
-                    fences.append(format_generative_ui_fence(stored["spec"]))
-                except ValueError as error:
-                    logger.warning("Skip invalid stored generative_ui publication %s: %s", pub_id, error)
-                    all_authorized = False
-                    break
+        authorized, diagnosis = access.authorized(pubs, turn_id=prop.get("turn_id"))
+        if authorized:
+            try:
+                fences = [
+                    format_generative_ui_fence(stored["spec"])
+                    for item, stored in zip(pubs, authorized, strict=True)
+                    if not (isinstance(item, dict) and item.get("text_only"))
+                ]
+            except ValueError as error:
+                logger.warning("Skip invalid stored generative_ui publication: %s", error)
+                authorized = []
 
-        if all_authorized and fences:
+        if authorized:
             base_text = strip_generative_ui_fences(raw_content) if isinstance(raw_content, str) else ""
             if footer:
                 fences.append(footer)

@@ -24,6 +24,7 @@ from ai_agent.services.alert_diagnosis_cards import (
     normalize_metric_series_data,
     summarize_metric_series,
 )
+from ai_agent.services.manual_alert import ManualAlertSubmission
 from ai_agent.services.generative_ui import (
     GENERATIVE_UI_PUBLICATION_MARKER,
     GenerativeUIPublicationStore,
@@ -625,7 +626,9 @@ def _publication_tool_handler(handler):
     return invoke
 
 
-def build_generative_ui_tools(collector: TurnPublicationCollector, *, manual: tuple[str, str] | None = None):
+def build_generative_ui_tools(
+    collector: TurnPublicationCollector, *, manual: ManualAlertSubmission | tuple[str, str] | None = None
+):
     """Build reviewed card tools. A manual request is bound only to the direct user turn."""
     from hermes_core import HermesTool
 

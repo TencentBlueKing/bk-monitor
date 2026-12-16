@@ -225,6 +225,7 @@ class HermesChatExecutor:
         temperature=0.3,
         extra_tools=None,
         extra_system_prompt=None,
+        bk_biz_id=None,
     ):
         self.interface = interface
         self.session_code = session_code
@@ -235,6 +236,7 @@ class HermesChatExecutor:
         self.temperature = temperature
         self.extra_tools = list(extra_tools or [])
         self.extra_system_prompt = extra_system_prompt or ""
+        self.bk_biz_id = bk_biz_id
         self.on_error = None
         self.agui_history = None
 
@@ -244,7 +246,9 @@ class HermesChatExecutor:
         from ai_agent.services.card_followup import split_followup_input
 
         config = self.config_manager.get_config(self.agent_code, self.interface.api_client)
-        prompt, history, message = convert_session_context(self.context)
+        prompt, history, message = convert_session_context(
+            self.context, session_code=self.session_code, username=self.username, bk_biz_id=self.bk_biz_id
+        )
         message, _ = split_followup_input(message)
         # SDK 会话与插件内部状态也按当前身份隔离；业务历史只从平台恢复。
         sdk_session = hashlib.sha256(f"{self.username}\0{self.session_code}".encode()).hexdigest()
@@ -602,6 +606,7 @@ def create_chat_completion(
             temperature,
             extra_tools=extra_tools,
             extra_system_prompt=extra_system_prompt,
+            bk_biz_id=bk_biz_id,
         )
     if not execute_kwargs.get("stream", False):
         return executor.execute_invoke()

@@ -58,6 +58,7 @@ class AguiSessionHistory:
         self.direct_alert_id = None
         self.alert_queries = None
         self.manual_alert_task = None
+        self.manual_submission = None
         self.recent_questions = frozenset()
         self.agent_trace_id = ""
 
@@ -125,8 +126,15 @@ class AguiSessionHistory:
         self.text = None
         extra = {}
         if not include_publications and parts and has_diagnosis_publication(self.pending_publications):
-            # 中断、写入失败或分段提前结束时，历史正文不能脱离卡片单独暴露关联对象。
-            parts = [UNAUTHORIZED_PLACEHOLDER]
+            if status == "error" or self.failed:
+                parts = [UNAUTHORIZED_PLACEHOLDER]
+            else:
+                # 下一次工具调用会结束当前文字段。回放时仍须鉴权，卡片只在最终消息渲染一次。
+                extra[GENERATIVE_UI_EXTRA_KEY] = [
+                    {**ref, "text_only": True}
+                    for ref in self.pending_publications
+                    if str(ref.get("card_type")).startswith("alert_")
+                ]
         if include_publications and self.pending_publications:
             extra[GENERATIVE_UI_EXTRA_KEY] = list(self.pending_publications)
             self.pending_publications = []

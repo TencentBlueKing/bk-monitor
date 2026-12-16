@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-import hashlib
 import json
 import logging
 import re
@@ -21,6 +20,7 @@ from ai_agent.services.alert_metric_query import graph_unit, threshold_alert_id,
 from ai_agent.services.alert_questions import alert_question_key, progress_alert_id, start_alert_id, suggestion_question
 from ai_agent.services.alert_timeline import alert_status, alert_timeline, timeline_alert_id
 from ai_agent.services.direct_trace import direct_tool_span
+from ai_agent.services.manual_alert import ManualAlertSubmission
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, GENERATIVE_UI_PUBLICATION_MARKER
 
 logger = logging.getLogger("ai_whale")
@@ -88,13 +88,10 @@ def _previous_manual_task(history, alert_id):
 def manual_diagnosis_request(history, alert_id):
     """只有显式提交指令可写。提交结果未知时，下一次同告警重试沿用原幂等键。"""
     if target := start_alert_id(history.user_input):
-        if target != alert_id or not history.turn_id or not history.session_code:
+        if target != alert_id or not history.session_code:
             return ("start", "")
-        key = _previous_manual_task(history, alert_id).get("request_key")
-        if isinstance(key, str) and re.fullmatch(r"[a-f0-9]{64}", key):
-            return ("start", key)
-        identity = json.dumps([history.session_code, history.turn_id, alert_id]).encode()
-        return ("start", hashlib.sha256(identity).hexdigest())
+        history.manual_submission = ManualAlertSubmission(history.session_code)
+        return history.manual_submission
     if progress_alert_id(history.user_input) == alert_id:
         task_id = _previous_manual_task(history, alert_id).get("analysis_id")
         if isinstance(task_id, str) and re.fullmatch(r"alert-v1-[a-f0-9]{32}", task_id):
@@ -273,6 +270,7 @@ def _reply(receipt, component):
         "authorization_unavailable": "权限服务暂时不可用，请稍后重试。",
         "running": "这条告警仍在分析中，请稍后再查看。",
         "manual_unavailable": "无法确认手动分析任务，请回到发起分析的会话查看进度。",
+        "manual_submission_unavailable": "暂时无法保存分析请求，本次未提交，请稍后重试。",
         "not_found": "未找到这条告警，请核对告警 ID。",
         "analysis_task_missing": "暂未查到这条告警的独立分析任务，可先查询告警详情。",
         "no_precomputed_analysis": "暂无对应的分析结果，可继续查询这条告警的原始观测数据。",
@@ -349,23 +347,16 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
     if receipt.get("status") == "running" and receipt.get("analysis_id"):
         answer = f"告警 {alert_id} 的手动分析正在进行中。可点击下方问题查看分析进度。"
         pending = {"analysis_id": receipt["analysis_id"]}
-    elif manual and manual[1]:
-        action, reference = manual
-        if action == "progress" and (retryable or preflight_failed):
-            answer = f"暂时无法查询告警 {alert_id} 的分析进度，请稍后重试。"
-            pending = {"analysis_id": reference}
-        elif action == "start" and preflight_failed:
-            # 本轮未发起请求，但上一轮可能已提交，不能在连续重试中换键。
-            answer = _reply(receipt, component)
-            pending = {"request_key": reference}
-        elif action == "start" and retryable:
+    elif isinstance(manual, ManualAlertSubmission):
+        if retryable and manual.request_key:
             answer = f"暂时无法确认告警 {alert_id} 的分析任务是否提交成功。请在本会话再次发送“重新分析告警 {alert_id}”，将沿用本次请求。"
-            pending = {"request_key": reference}
+            yield from _finish(question, answer, span, False, alert_queries=[])
+            return
+    elif manual and manual[0] == "progress" and manual[1] and (retryable or preflight_failed):
+        answer = f"暂时无法查询告警 {alert_id} 的分析进度，请稍后重试。"
+        pending = {"analysis_id": manual[1]}
     if pending:
-        queries = ["progress"] if "analysis_id" in pending else []
-        # 提交前核验失败时只保留重试键，不能把尚未核验的告警记成短问目标。
-        failed = preflight_failed and "request_key" in pending
-        for event in _finish(question, answer, span, failed, alert_queries=queries):
+        for event in _finish(question, answer, span, False, alert_queries=["progress"]):
             if event["event"] == "done":
                 event["manual_alert_task"] = {"alert_id": alert_id, **pending}
             yield event

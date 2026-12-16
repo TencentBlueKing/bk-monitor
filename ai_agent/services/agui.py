@@ -268,6 +268,13 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                     generative_ui_collector.bind(
                         assistant_message_id=getattr(history, "last_assistant_message_id", "") or message_id
                     )
+                # 只有任务已确认且对话已完整落库，下一次显式提交才可以使用新键。
+                if (
+                    not interrupted
+                    and not history.failed
+                    and (submission := getattr(history, "manual_submission", None))
+                ):
+                    submission.acknowledge()
                 if interrupted and not closing and not history.failed:
                     history.record(error_event)
             except Exception as error:

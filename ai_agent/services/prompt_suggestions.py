@@ -10,8 +10,10 @@ from threading import BoundedSemaphore
 from django.conf import settings
 from django.core.cache import cache
 
-from ai_agent.services.alert_questions import is_diagnosis_scope_reply, record_recent_question
+from ai_agent.services.alert_questions import record_recent_question
 from ai_agent.services.card_followup import split_followup_input
+from ai_agent.services.generative_ui import HistoryPublicationAccess
+from ai_agent.services.hermes_history import can_use_model_turn, is_diagnosis_call, is_unreferenced_diagnosis
 from ai_agent.services.hermes_executor import build_model_config, resolve_hermes_provider_name, run_sync_with_timeout
 
 logger = logging.getLogger("ai_whale")
@@ -95,7 +97,7 @@ def _call_model(interface, agent_code, exchange, request_id):
         _WORKERS.release()
 
 
-def suggest_for_session(interface, *, session_code, username, agent_code):
+def suggest_for_session(interface, *, session_code, username, agent_code, bk_biz_id=None):
     from ai_agent.services.agui import ChatRun
 
     try:
@@ -108,8 +110,10 @@ def suggest_for_session(interface, *, session_code, username, agent_code):
             if row.get("role") == "user":
                 records.clear()
             record_recent_question(recent_questions, row)
-            if row.get("role") in ("user", "assistant", "ai") and (
-                not row.get("tool_calls") or row.get("status") not in _COMPLETE
+            # 仅额外保留诊断调用标记，普通工具结果不能挤掉本轮问题。
+            if is_diagnosis_call(row) or (
+                row.get("role") in ("user", "assistant", "ai")
+                and (not row.get("tool_calls") or row.get("status") not in _COMPLETE)
             ):
                 records.append(row)
         exchange = completed_exchange(records)
@@ -120,11 +124,14 @@ def suggest_for_session(interface, *, session_code, username, agent_code):
         questions = report_suggestions(exchange, records[-1], recent_questions)
         if questions is not None:
             return questions
+        # 先复核再读缓存，避免撤权后返回上一次生成的推荐问题。
+        if not can_use_model_turn(records, HistoryPublicationAccess(session_code, username, bk_biz_id)):
+            return []
         # 缺少可核验的卡片引用时，不把范围说明交给推荐模型。
-        if any(is_diagnosis_scope_reply(row.get("content")) for row in records if row.get("role") != "user"):
+        if any(is_unreferenced_diagnosis(row) for row in records if row.get("role") != "user"):
             return []
         fingerprint = hashlib.sha256(
-            json.dumps([username, session_code, agent_code, exchange], ensure_ascii=False).encode()
+            json.dumps([username, session_code, bk_biz_id, agent_code, exchange], ensure_ascii=False).encode()
         ).hexdigest()
         key = f"ai_whale:suggestions:{fingerprint}"
         existing = cache.get(key)
