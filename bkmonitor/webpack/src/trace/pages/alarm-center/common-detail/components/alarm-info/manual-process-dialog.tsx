@@ -33,8 +33,8 @@ import { random, transformDataKey } from 'monitor-common/utils/utils';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 
-import DetailLoading, { DetailLoadStatus } from '../../detail-loading';
 import { actionConfigGroupList } from '../../../utils';
+import DetailLoading, { DetailLoadStatus } from '../../detail-loading';
 import DynamicForm from '@/pages/failure/alarm-detail/dynamic-form/dynamic-form';
 import GroupSelect from '@/pages/failure/alarm-detail/group-select';
 import Container from '@/pages/failure/alarm-detail/set-meal/set-meal-add/components/container';
@@ -135,7 +135,9 @@ export default defineComponent({
     const loading = shallowRef(false);
     const loadError = shallowRef(false);
     let requestId = 0;
-    onScopeDispose(() => { ++requestId; });
+    onScopeDispose(() => {
+      ++requestId;
+    });
     /* 保存时的loading */
     const confirmLoading = shallowRef(false);
     /* 分组选择器key */
@@ -199,26 +201,26 @@ export default defineComponent({
       const current = ++requestId;
       loadError.value = false;
       try {
-      const tempMealId = mealId.value;
-      const tempCurMeal = curMeal.value;
-      mealId.value = value;
-      curMeal.value = mealList.value.find(item => item.id === value) as any;
-      loading.value = true;
-      const data = await getActionParams({
-        bk_biz_id: String(props.alarmBizId),
-        alert_ids: props.alarmIds.map(item => String(item)),
-        config_ids: [String(mealId.value)],
-      }).catch(() => null);
-      if (current !== requestId) return;
-      if (data) {
-        await getTemplateData(data, current);
+        const tempMealId = mealId.value;
+        const tempCurMeal = curMeal.value;
+        mealId.value = value;
+        curMeal.value = mealList.value.find(item => item.id === value) as any;
+        loading.value = true;
+        const data = await getActionParams({
+          bk_biz_id: String(props.alarmBizId),
+          alert_ids: props.alarmIds.map(item => String(item)),
+          config_ids: [String(mealId.value)],
+        }).catch(() => null);
         if (current !== requestId) return;
-        setData(data);
-      } else {
-        loadError.value = true;
-        mealId.value = tempMealId;
-        curMeal.value = tempCurMeal;
-      }
+        if (data) {
+          await getTemplateData(data, current);
+          if (current !== requestId) return;
+          setData(data);
+        } else {
+          loadError.value = true;
+          mealId.value = tempMealId;
+          curMeal.value = tempCurMeal;
+        }
       } catch {
         if (current === requestId) loadError.value = true;
       } finally {
@@ -376,66 +378,69 @@ export default defineComponent({
       loading.value = true;
       loadError.value = false;
       try {
-          if (tempBizId.value !== props.alarmBizId) {
-            // 切换不同的业务需要初始化数据
-            mealList.value = [];
-            mealId.value = '';
-            curMeal.value = null;
-            groupSelectKey.value = random(8);
-            templateData.value = { name: '', id: '', allList: {} };
-            formData.value = {
-              formList: [],
-              formModel: {},
-              formRules: {},
-              name: t('参数填写') as string,
-              templateId: '',
-              timeout: 0,
-            };
-            webhookData.value = mealDataInit().webhook;
-            webhookKey.value = random(8);
-          }
-          tempBizId.value = props.alarmBizId;
-          if (!mealList.value.length) {
-            const list = await listActionConfig({
-              bk_biz_id: props.alarmBizId, // || this.$store.getters.bizId
-            })
-              .then(data => data.filter(item => item.is_enabled))
-              ;
-            if (current !== requestId) return;
-            mealList.value = list;
-          }
-          if (!mealList.value.length) {
-            loading.value = false;
-            return;
-          }
-          mealId.value = mealList.value[0].id as string;
-          curMeal.value = mealList.value[0] as any;
+        if (tempBizId.value !== props.alarmBizId) {
+          // 切换不同的业务需要初始化数据
+          mealList.value = [];
+          mealId.value = '';
+          curMeal.value = null;
           groupSelectKey.value = random(8);
-          const data = await getActionParams({
-            bk_biz_id: props.alarmBizId, // || this.$store.getters.bizId,
-            alert_ids: props.alarmIds.map(item => String(item)),
-            config_ids: [String(mealId.value)],
-          });
+          templateData.value = { name: '', id: '', allList: {} };
+          formData.value = {
+            formList: [],
+            formModel: {},
+            formRules: {},
+            name: t('参数填写') as string,
+            templateId: '',
+            timeout: 0,
+          };
+          webhookData.value = mealDataInit().webhook;
+          webhookKey.value = random(8);
+        }
+        tempBizId.value = props.alarmBizId;
+        if (!mealList.value.length) {
+          const list = await listActionConfig({
+            bk_biz_id: props.alarmBizId, // || this.$store.getters.bizId
+          }).then(data => data.filter(item => item.is_enabled));
           if (current !== requestId) return;
-          if (data) {
-            await getTemplateData(data, current);
-            if (current !== requestId) return;
-            setData(data);
-          }
+          mealList.value = list;
+        }
+        if (!mealList.value.length) {
+          loading.value = false;
+          return;
+        }
+        mealId.value = mealList.value[0].id as string;
+        curMeal.value = mealList.value[0] as any;
+        groupSelectKey.value = random(8);
+        const data = await getActionParams({
+          bk_biz_id: props.alarmBizId, // || this.$store.getters.bizId,
+          alert_ids: props.alarmIds.map(item => String(item)),
+          config_ids: [String(mealId.value)],
+        });
+        if (current !== requestId) return;
+        if (data) {
+          await getTemplateData(data, current);
+          if (current !== requestId) return;
+          setData(data);
+        }
       } catch {
         if (current === requestId) loadError.value = true;
       } finally {
         if (current === requestId) loading.value = false;
       }
     };
-    watch(() => [props.show, props.alarmBizId, props.alarmIds.join(',')], () => {
-      ++requestId;
-      confirmLoading.value = false;
-      if (props.show) init();
-      else loading.value = false;
-    }, { immediate: true });
+    watch(
+      () => [props.show, props.alarmBizId, props.alarmIds.join(',')],
+      () => {
+        ++requestId;
+        confirmLoading.value = false;
+        if (props.show) init();
+        else loading.value = false;
+      },
+      { immediate: true }
+    );
     return {
-      loadError, retry: init,
+      loadError,
+      retry: init,
       confirmLoading,
       httpCallBack,
       dynamicform,
@@ -462,117 +467,125 @@ export default defineComponent({
   render() {
     return (
       <Dialog
-        width={800}
+        width='min(800px, 100vw)'
         class='manual-process-dialog-wrap'
         v-slots={{
           default: () => (
             <div>
-              {this.loading ? <DetailLoading variant='form' /> : this.loadError ? <DetailLoadStatus error onRetry={this.retry} /> : (
-              <div class='formdata-wrap'>
-                <div class='meal-list'>
-                  <div class='title'>{this.t('处理套餐')}</div>
-                  <div class='wrap'>
-                    <GroupSelect
-                      key={this.groupSelectKey}
-                      list={this.noNoticeActionConfigList}
-                      placeholder={this.t('选择套餐')}
-                      value={this.mealId}
-                      onChange={this.handleSelected}
-                    />
-                    <i
-                      class='icon-monitor icon-shuaxin'
-                      onClick={this.handleRefreshTemplate}
-                    />
+              {this.loading ? (
+                <DetailLoading variant='form' />
+              ) : this.loadError ? (
+                <DetailLoadStatus
+                  error
+                  onRetry={this.retry}
+                />
+              ) : (
+                <div class='formdata-wrap'>
+                  <div class='meal-list'>
+                    <div class='title'>{this.t('处理套餐')}</div>
+                    <div class='wrap'>
+                      <GroupSelect
+                        key={this.groupSelectKey}
+                        list={this.noNoticeActionConfigList}
+                        placeholder={this.t('选择套餐')}
+                        value={this.mealId}
+                        onChange={this.handleSelected}
+                      />
+                      <i
+                        class='icon-monitor icon-shuaxin'
+                        onClick={this.handleRefreshTemplate}
+                      />
+                    </div>
                   </div>
-                </div>
-                {this.curMeal?.plugin_type !== 'webhook' && (
-                  <div class='template-list'>
-                    <div class='title'>{this.templateData.name}</div>
-                    <Select
-                      class='wrap-select'
-                      v-model={this.templateData.id}
-                      v-slots={{
-                        default: () => {
-                          return (this.templateData.allList?.[this.curMeal?.plugin_id] || []).map(item => {
-                            return (
-                              <Select.Option
-                                id={Number(item.id)}
-                                key={item.id}
-                                name={item.name}
-                              />
-                            );
-                          });
-                        },
-                      }}
-                      behavior='simplicity'
-                      disabled={true}
-                      placeholder={this.t('请选择')}
-                    />
-                  </div>
-                )}
-                <div class='meal-content'>
-                  {this.curMeal?.plugin_type === 'webhook' ? (
-                    <HttpCallBack
-                      key={this.webhookKey}
-                      ref='httpCallBack'
-                      isEdit={true}
-                      isOnlyHttp={true}
-                      value={this.webhookData}
-                      onChange={this.handleWebhookData}
-                    />
-                  ) : (
-                    <Container
-                      v-slots={{
-                        default: () => {
-                          return this.formData.formList.length && Object.keys(this.formData.formModel).length ? (
-                            <DynamicForm
-                              ref='dynamicform'
-                              formList={this.formData.formList}
-                              formModel={this.formData.formModel}
-                              formRules={this.formData.formRules}
-                              labelWidth={500}
-                              noAutoInput={true}
-                            />
-                          ) : (
-                            [
-                              <span
-                                key='no-data'
-                                class='nodata'
-                              >
-                                {this.t('当前无需填写参数')}
-                              </span>,
-                              <br key='line-break' />,
-                            ]
-                          );
-                        },
-                      }}
-                      title={this.formData.name}
-                    />
-                  )}
-                </div>
-                {!this.mealList.length ? (
-                  <div class='no-meal'>
-                    <i18n-t keypath='当前业务下没有可使用的处理套餐，请前往{0}页面配置'>
-                      <span
-                        class='link'
-                        onClick={() => {
-                          this.router.push({ name: 'set-meal' });
+                  {this.curMeal?.plugin_type !== 'webhook' && (
+                    <div class='template-list'>
+                      <div class='title'>{this.templateData.name}</div>
+                      <Select
+                        class='wrap-select'
+                        v-model={this.templateData.id}
+                        v-slots={{
+                          default: () => {
+                            return (this.templateData.allList?.[this.curMeal?.plugin_id] || []).map(item => {
+                              return (
+                                <Select.Option
+                                  id={Number(item.id)}
+                                  key={item.id}
+                                  name={item.name}
+                                />
+                              );
+                            });
+                          },
                         }}
-                      >
-                        {this.t('处理套餐')}
-                      </span>
-                    </i18n-t>
+                        behavior='simplicity'
+                        disabled={true}
+                        placeholder={this.t('请选择')}
+                      />
+                    </div>
+                  )}
+                  <div class='meal-content'>
+                    {this.curMeal?.plugin_type === 'webhook' ? (
+                      <HttpCallBack
+                        key={this.webhookKey}
+                        ref='httpCallBack'
+                        isEdit={true}
+                        isOnlyHttp={true}
+                        value={this.webhookData}
+                        onChange={this.handleWebhookData}
+                      />
+                    ) : (
+                      <Container
+                        v-slots={{
+                          default: () => {
+                            return this.formData.formList.length && Object.keys(this.formData.formModel).length ? (
+                              <DynamicForm
+                                ref='dynamicform'
+                                formList={this.formData.formList}
+                                formModel={this.formData.formModel}
+                                formRules={this.formData.formRules}
+                                labelWidth={500}
+                                noAutoInput={true}
+                              />
+                            ) : (
+                              [
+                                <span
+                                  key='no-data'
+                                  class='nodata'
+                                >
+                                  {this.t('当前无需填写参数')}
+                                </span>,
+                                <br key='line-break' />,
+                              ]
+                            );
+                          },
+                        }}
+                        title={this.formData.name}
+                      />
+                    )}
                   </div>
-                ) : undefined}
-              </div>
-            )}</div>
+                  {!this.mealList.length ? (
+                    <div class='no-meal'>
+                      <i18n-t keypath='当前业务下没有可使用的处理套餐，请前往{0}页面配置'>
+                        <span
+                          class='link'
+                          onClick={() => {
+                            this.router.push({ name: 'set-meal' });
+                          }}
+                        >
+                          {this.t('处理套餐')}
+                        </span>
+                      </i18n-t>
+                    </div>
+                  ) : undefined}
+                </div>
+              )}
+            </div>
           ),
           footer: () => (
             <div class='manual-process-dialog-footer'>
               <Button
                 key='confirm-button'
-                loading={this.confirmLoading}
                 disabled={this.loading || this.loadError || !this.mealId}
+                loading={this.confirmLoading}
                 theme='primary'
                 onClick={() => !this.confirmLoading && this.handleConfirm()}
               >

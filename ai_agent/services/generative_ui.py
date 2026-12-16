@@ -827,6 +827,7 @@ class TurnEvidenceStore:
         *,
         arguments: dict | None = None,
         time_window: dict | None = None,
+        resource_scope: dict | None = None,
         is_error: bool = False,
     ) -> str:
         parsed = raw_result
@@ -843,6 +844,7 @@ class TurnEvidenceStore:
                 "tool_name": str(tool_name or ""),
                 "arguments": deepcopy(arguments) if isinstance(arguments, dict) else {},
                 "time_window": deepcopy(time_window),
+                **({"resource_scope": deepcopy(resource_scope)} if resource_scope else {}),
                 "data": parsed,
                 "is_error": bool(is_error),
                 "bk_biz_id": self.bk_biz_id,
@@ -1171,6 +1173,133 @@ class GenerativeUIPublicationStore:
         if stored_biz is None or stored_biz != req_biz:
             return None
         return record
+
+    @classmethod
+    def get_authorized_for_mcp(
+        cls,
+        publication_id: str,
+        *,
+        tenant_id: str,
+        session_code: str,
+        username: str,
+        bk_biz_id,
+        turn_id: str = "",
+        assistant_message_id: str = "",
+        include_resource_context: bool = False,
+    ) -> dict | None:
+        """Fail-closed MCP artifact lookup verifying tenant, owner, biz, turn, message, and digest."""
+        if not publication_id or not tenant_id or not session_code or not username:
+            return None
+        record = cls.get_authorized(
+            publication_id,
+            session_code=session_code,
+            username=username,
+            bk_biz_id=bk_biz_id,
+        )
+        if not isinstance(record, dict) or str(record.get("publication_id") or "") != str(publication_id):
+            return None
+        stored_tenant = str(record.get("tenant_id") or "")
+        if stored_tenant and stored_tenant != str(tenant_id):
+            return None
+        if getattr(settings, "ENABLE_MULTI_TENANT_MODE", False) and stored_tenant != str(tenant_id):
+            return None
+        if turn_id and str(record.get("turn_id") or "") != str(turn_id):
+            return None
+        if assistant_message_id:
+            stored_msg = str(record.get("assistant_message_id") or "")
+            if stored_msg != str(assistant_message_id):
+                return None
+        spec = record.get("spec")
+        if not isinstance(spec, dict):
+            return None
+        card_type = str(record.get("card_type") or "")
+        source_alert_id = str(record.get("source_alert_id") or "")
+        query_context = record.get("query_context") if isinstance(record.get("query_context"), dict) else None
+        stored_digest = str(record.get("content_digest") or "")
+        expected_digest = compute_spec_digest(
+            card_type,
+            spec,
+            source_alert_id=source_alert_id,
+            query_context=query_context,
+        )
+        if not stored_digest or expected_digest != stored_digest:
+            return None
+        try:
+            validate_ui_spec(spec)
+        except Exception:
+            return None
+        artifact = {
+            "publication_id": str(record.get("publication_id") or publication_id),
+            "turn_id": str(record.get("turn_id") or turn_id),
+            "assistant_message_id": str(record.get("assistant_message_id") or assistant_message_id),
+            "sequence": int(record.get("sequence") or 0),
+            "contract_version": str(record.get("contract_version") or CONTRACT_VERSION),
+            "card_type": card_type,
+            "component": str(record.get("component") or ""),
+            "block_id": str(record.get("block_id") or ""),
+            "title": str(record.get("title") or ""),
+            "spec": spec,
+            "fallback_text": str(record.get("fallback_text") or ""),
+            "source_alert_id": source_alert_id,
+        }
+        if include_resource_context and query_context:
+            # Only the in-process IAM check needs these identifiers. Never forward raw query text.
+            artifact["query_context"] = {
+                key: query_context[key]
+                for key in (
+                    "bk_biz_id",
+                    "index_set_id",
+                    "target_type",
+                    "index_set_ids",
+                    "app_name",
+                    "service_name",
+                    "source_tool",
+                    "alert_id",
+                    "id",
+                    "requires_incident_view",
+                )
+                if key in query_context
+            }
+        return artifact
+
+    @classmethod
+    def list_authorized_for_mcp(
+        cls,
+        publication_refs: list[dict] | list[str],
+        *,
+        tenant_id: str,
+        session_code: str,
+        username: str,
+        bk_biz_id,
+        turn_id: str = "",
+        assistant_message_id: str = "",
+        limit: int = MAX_CARDS_PER_TURN,
+        include_resource_context: bool = False,
+    ) -> list[dict]:
+        """Check binding and integrity before providing optional resource identifiers for IAM."""
+        if not publication_refs or limit <= 0:
+            return []
+        artifacts: list[dict] = []
+        seen: set[str] = set()
+        for item in publication_refs:
+            pub_id = item.get("publication_id") if isinstance(item, dict) else item
+            if not isinstance(pub_id, str) or not pub_id or pub_id in seen:
+                continue
+            seen.add(pub_id)
+            artifact = cls.get_authorized_for_mcp(
+                pub_id,
+                tenant_id=tenant_id,
+                session_code=session_code,
+                username=username,
+                bk_biz_id=bk_biz_id,
+                turn_id=turn_id,
+                assistant_message_id=assistant_message_id,
+                include_resource_context=include_resource_context,
+            )
+            if artifact is not None:
+                artifacts.append(artifact)
+        artifacts.sort(key=lambda row: (row.get("sequence", 0), row.get("publication_id", "")))
+        return artifacts[:limit]
 
     @classmethod
     def latest_bound_alert_ids(cls, *, session_code: str, username: str, bk_biz_id) -> set[str]:
@@ -1511,7 +1640,7 @@ class TurnPublicationCollector:
                     fallback_text=card.get("fallback_text") or "",
                     tenant_id=self.tenant_id,
                     require_biz_id=require_biz_id,
-                    query_context=query_context,
+                    query_context={**(query_context or {}), **(card.get("query_context") or {})},
                 )
                 digest = record["content_digest"]
                 if digest not in by_digest:

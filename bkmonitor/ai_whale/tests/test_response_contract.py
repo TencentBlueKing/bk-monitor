@@ -236,7 +236,15 @@ def test_manual_request_rebuild_keeps_signed_origin_with_receipt_only(monkeypatc
     monkeypatch.setattr(resources.aidev_interface, "retrieve_owned_chat_session", Mock())
     create = Mock(return_value={"result": True, "data": {"id": "saved"}})
     monkeypatch.setattr(resources.aidev_interface, "create_chat_session_content", create)
-    submit = resources.CreateChatSessionContentResource().perform_request
+
+    def submit(message):
+        saved = resources.CreateChatSessionContentResource().perform_request(message)
+        # 写入和生成共用会话锁。只有已保存的轮次能接管，结束后才允许下一次写入。
+        params = create.call_args.kwargs["params"]
+        run = resources.ChatRun("session", "user", user_message={**params, "id": saved["id"]})
+        run.close()
+        return saved
+
     record = {
         "role": "user",
         "session_code": "session",
@@ -249,6 +257,7 @@ def test_manual_request_rebuild_keeps_signed_origin_with_receipt_only(monkeypatc
     assert extra["context"] == [] and extra["manual_alert_origin"]
     assert "request_key" not in str(first)
     second = submit({**record, "property": {"builtin_property": {"message_id": "two"}, "extra": extra}})
+    assert second["property"]["turn_id"] != first["property"]["turn_id"]
     assert second["property"]["extra"] == extra
     assert create.call_args.kwargs["params"]["property"]["extra"] == extra
     assert submit({**record, "content": "分析告警 42"}) == {"id": "saved"}

@@ -378,3 +378,31 @@ def test_non_alert_short_question_still_uses_general_suggestions(monkeypatch):
     assert prompt_suggestions.suggest_for_session(
         interface, session_code="general", username="alice", agent_code="agent"
     ) == ["两条曲线何时开始分化？"]
+
+
+@pytest.mark.parametrize("outcome", ["empty", "duplicate", "timeout", "failed", "stale", "active"])
+def test_fixed_start_survives_empty_suggestions_only_for_same_turn(monkeypatch, outcome):
+    from unittest.mock import Mock
+
+    from ai_agent.services import alert_followup
+
+    options = {"start": "重新分析告警 42", "timeline": "查看告警 42 的时间线"}
+    exchange = {"question": "分析告警 42", "recent_questions": [], "capabilities": ["timeline"]}
+    context = ("bound", exchange, [], options)
+    read = Mock(side_effect=[context, None if outcome == "stale" else context])
+    monkeypatch.setattr(prompt_suggestions, "_suggestion_context", read)
+    active = Mock(side_effect=[False, outcome == "active", False])
+    monkeypatch.setattr(ChatRun, "is_active", active)
+    remember = Mock()
+    monkeypatch.setattr(alert_followup, "remember_suggestions", remember)
+    raw = '[{"intent":"timeline","question":"分析告警 42"}]' if outcome == "duplicate" else "[]"
+    model = Mock(return_value=(outcome == "timeout", raw))
+    if outcome == "failed":
+        model.side_effect = TimeoutError()
+    monkeypatch.setattr(prompt_suggestions, "run_sync_with_timeout", model)
+    result = prompt_suggestions.suggest_for_session(
+        None, session_code="session", username="reader", agent_code="agent", bk_biz_id=7
+    )
+    assert result == ([] if outcome in ("stale", "active") else [options["start"]])
+    assert read.call_count == (1 if outcome == "active" else 2)
+    remember.assert_not_called()

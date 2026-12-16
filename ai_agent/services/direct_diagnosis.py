@@ -394,7 +394,11 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
         pending = {"analysis_id": receipt["analysis_id"]}
     elif isinstance(manual, ManualAlertSubmission):
         if retryable and manual.request_key:
-            answer = f"暂时无法确认告警 {alert_id} 的分析任务是否提交成功。请在本会话再次发送“重新分析告警 {alert_id}”，将沿用本次请求。"
+            answer = f"暂时无法确认告警 {alert_id} 的分析任务是否提交成功。"
+            if manual.retry_from_original:
+                answer += "本会话还有另一笔待确认的请求。请刷新会话后，在原消息上点击“重新生成”重试本次分析。"
+            else:
+                answer += f"请在本会话再次发送“重新分析告警 {alert_id}”，将沿用本次请求。"
             yield from _finish(question, answer, span, False, alert_queries=[])
             return
     elif manual and manual[0] == "progress" and manual[1] and (retryable or preflight_failed):

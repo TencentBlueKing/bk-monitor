@@ -48,6 +48,7 @@ export default defineConfig(({ mode }) => {
     entry: {
       index: resolve(__dirname, '../src/trace/apm-vue3-for-vue2.ts'),
       'ai-whale': resolve(__dirname, '../src/trace/apm-vue3-for-vue2-ai-whale.ts'),
+      profiling: resolve(__dirname, '../src/trace/pages/profiling-explore/profiling-explore-apm-entry.ts'),
     },
     outputDir: resolve(packageDir, 'dist'),
     metaDir: packageDir,

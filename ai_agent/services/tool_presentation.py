@@ -718,13 +718,23 @@ def build_generative_ui_tools(
                     try:
                         ensure_session_monitor_business_permission(request, biz_id, ("view_incident",))
                     except (PermissionDenied, AuthorizationUnavailable) as error:
-                        if result.get("source_type") == "incident_analysis":
-                            raise
                         unavailable = isinstance(error, AuthorizationUnavailable)
+                        # 仅带回已鉴权的监控告警字段，不能带出故障摘要及报告说明。
+                        summary = result.get("alert_summary") or {}
+                        public_keys = (
+                            "alert_id",
+                            "alert_name",
+                            "severity",
+                            "status",
+                            "begin_time",
+                            "end_time",
+                            "timeline",
+                            "trigger_note",
+                        )
                         return _err(
                             "incident_authorization_unavailable" if unavailable else "incident_permission_denied",
                             "暂时无法核实关联故障查看权限。" if unavailable else "当前用户无权查看关联故障诊断。",
-                            extra={"alert_summary": result.get("alert_summary") or {}},
+                            extra={"alert_summary": {key: summary[key] for key in public_keys if key in summary}},
                         )
         except PermissionDenied:
             return _err("permission_denied", "当前用户无权查看目标业务的告警分析。")
@@ -764,6 +774,7 @@ def build_generative_ui_tools(
                     {
                         "card_type": card["card_type"],
                         "data": card["data"],
+                        "query_context": card.get("query_context") or {},
                         "title": card.get("title") or "",
                         "block_id": f"{card['card_type']}-{resolved_alert_id}-{uuid4().hex[:6]}",
                     }
@@ -933,7 +944,19 @@ def build_generative_ui_tools(
                     sample_count=sample_count,
                     series=series or [],
                 )
-            ref = collector.publish("log_records", data, title=title or "日志明细")
+            context = {}
+            if result_ref and entry["tool_name"] == "search_logs":
+                scope = entry.get("resource_scope") or entry["arguments"]
+                context = {
+                    "source_tool": "search_logs",
+                    "bk_biz_id": entry["bk_biz_id"],
+                    **(
+                        {"target_type": "scene", "index_set_ids": scope.get("index_set_ids", [])}
+                        if scope.get("target_type") == "scene"
+                        else {"index_set_id": scope.get("index_set_id")}
+                    ),
+                }
+            ref = collector.publish("log_records", data, title=title or "日志明细", query_context=context)
         except CardNormalizationError as error:
             return _err("validation_error", str(error), field_path=error.field_path)
         except PublicationStorageError as error:

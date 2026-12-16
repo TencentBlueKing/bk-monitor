@@ -886,6 +886,23 @@ export default class BasicInfo extends tsc<IProps> {
     return STRING_CONDITION_METHOD_LIST.find(item => item.id === id)?.name || '';
   }
 
+  /** 同步合并粘贴的必采规则值，避免连续粘贴时读取到上一次更新前的值。 */
+  handlePaste(v: string, item: ISamplingRule) {
+    // 字符串规则可能与 appInfo 共用数组，原地修改会触发深度监听并重置编辑中的规则。
+    const values = new Set<string>(Array.isArray(item.value) ? item.value : []);
+    const initialSize = values.size;
+    for (const val of v.split(/[\r\n]+/)) {
+      if (val) values.add(val);
+    }
+    if (values.size > initialSize) {
+      values.delete(nullOptions.id);
+      item.value = [...values];
+      this.handleConditionChange();
+    }
+    // 候选值和自定义值已统一写入，避免 bk-tag-input 再次添加标签并触发 change。
+    return [];
+  }
+
   // value变化时触发
   async handleSamplingRuleValueChange(item, v: number | string[]) {
     await this.$nextTick();
@@ -1919,12 +1936,12 @@ export default class BasicInfo extends tsc<IProps> {
                                       list={
                                         this.samplingRuleValueMap[item.key] ? this.samplingRuleValueMap[item.key] : []
                                       }
+                                      paste-fn={(v: string) => this.handlePaste(v, item)}
                                       trigger='focus'
                                       value={item.value}
                                       allow-auto-match
                                       allow-create
                                       has-delete-icon
-                                      // paste-fn={v => this.handlePaste(v, item)}
                                       on-change={(v: string[]) => this.handleSamplingRuleValueChange(item, v)}
                                     />
                                   ),

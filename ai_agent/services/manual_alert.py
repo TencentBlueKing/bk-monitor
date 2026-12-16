@@ -76,6 +76,7 @@ class ManualAlertSubmission:
     scope_digest: str = ""
     request_key: str = ""
     confirmed: bool = False
+    retry_from_original: bool = False
 
     def reserve(self, *, tenant_id, username, bk_biz_id, alert_id):
         identity = [tenant_id, username, bk_biz_id, self.session_code, alert_id]
@@ -96,6 +97,8 @@ class ManualAlertSubmission:
                 records.filter(scope_digest=self.scope_digest, request_key=pending.request_key).update(
                     request_key=message.request_key
                 )
+            # 另一条待确认请求占用作用域时，只有重放原消息才能继续使用本次的键。
+            self.retry_from_original = not created and pending.request_key != message.request_key
             self.request_key = message.request_key
         return self.request_key
 

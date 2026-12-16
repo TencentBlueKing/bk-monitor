@@ -193,27 +193,33 @@ def suggest_for_session(interface, *, session_code, username, agent_code, bk_biz
         key = f"ai_whale:suggestions:v2:{fingerprint}"
         existing = cache.get(key)
         if isinstance(existing, list):
-            return (fixed + existing)[:3] if not binding_key or remember_suggestions(binding_key, existing) else []
+            return (fixed + existing)[:3] if not binding_key or remember_suggestions(binding_key, existing) else fixed
         # Bound duplicate generation across tabs and workers. A failed run can be retried after this short lease.
-        if not cache.add(f"{key}:active", True, timeout=_TIMEOUT + 2):
-            return []
-        expired, raw = run_sync_with_timeout(
-            lambda: _call_model(interface, agent_code, exchange, f"suggestions-{fingerprint}"), timeout=_TIMEOUT
-        )
-        if expired or ChatRun.is_active(session_code, username):
+        result = []
+        if cache.add(f"{key}:active", True, timeout=_TIMEOUT + 2):
+            try:
+                expired, raw = run_sync_with_timeout(
+                    lambda: _call_model(interface, agent_code, exchange, f"suggestions-{fingerprint}"), timeout=_TIMEOUT
+                )
+            except Exception as error:
+                logger.warning("Whale suggestion model unavailable, error_type=%s", type(error).__name__)
+                expired, raw = True, None
+            if not expired:
+                if binding_key:
+                    result = select_questions(_candidates(raw), exchange, recent_questions, options)
+                else:
+                    result = parse_suggestions(raw, exchange["question"])
+        if ChatRun.is_active(session_code, username):
             return []
         if binding_key:
-            result = select_questions(_candidates(raw), exchange, recent_questions, options)
-            if not result:
+            if not result and not fixed:
                 return []
-            # 别的标签页可能已完成下一轮并释放 ChatRun。绑定键包含轮次、消息 ID 和未截断的问答。
+            # 别的标签页可能已完成下一轮。即使只有固定入口，也必须重新核对当前问答和权限。
             latest = _suggestion_context(interface, session_code, username, bk_biz_id)
             if latest != context or ChatRun.is_active(session_code, username):
                 return []
-            if not remember_suggestions(binding_key, result):
-                return []
-        else:
-            result = parse_suggestions(raw, exchange["question"])
+            if result and not remember_suggestions(binding_key, result):
+                return fixed
         if result:
             cache.set(key, result, timeout=600)
         return (fixed + result)[:3]

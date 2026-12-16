@@ -118,10 +118,6 @@ def no_card_call_id(row):
     return None
 
 
-def is_diagnosis_call(row):
-    return row.get("name") == "publish_alert_diagnosis" or any(True for _ in diagnosis_call_ids(row))
-
-
 def is_unreferenced_diagnosis(row):
     # 旧版固定回复可能没有任何工具或卡片引用。
     extra = (row.get("property") or {}).get("extra") or {}
@@ -131,12 +127,30 @@ def is_unreferenced_diagnosis(row):
 def can_use_model_turn(records, access, *, diagnosis_called=False):
     """工具结果与自由表述可能先于卡片引用出现，必须整轮核验后才能交给模型。"""
     verified = False
+    pending = set()
+    seen = set()
     for row in records:
         role = str(row.get("role") or "").removeprefix("hidden-")
         if role not in ("assistant", "ai", "pause", "tool"):
             continue
-        diagnosis_called |= is_diagnosis_call(row)
         prop = row.get("property") or {}
+        turn_id = str(prop.get("turn_id") or "")
+        # 无卡回执只能解除同轮同一调用的保护。缺失、乱序和重复的回执不能作为凭证。
+        if role == "tool":
+            key = (turn_id, str(protocol_field(row, "tool_call_id") or ""))
+            if key in pending and no_card_call_id(row) == key[1]:
+                pending.remove(key)
+            elif key in seen or row.get("name") == "publish_alert_diagnosis":
+                diagnosis_called = True
+        else:
+            if row.get("name") == "publish_alert_diagnosis":
+                diagnosis_called = True
+            for call_id in diagnosis_call_ids(row):
+                key = (turn_id, call_id)
+                if not call_id or key in seen:
+                    diagnosis_called = True
+                pending.add(key)
+                seen.add(key)
         extra = prop.get("extra") or {}
         refs = history_list(extra.get(GENERATIVE_UI_EXTRA_KEY))
         if GENERATIVE_UI_EXTRA_KEY in extra:
@@ -146,7 +160,7 @@ def can_use_model_turn(records, access, *, diagnosis_called=False):
             if not authorized:
                 return False
             verified |= diagnosis
-    return not diagnosis_called or verified
+    return verified or not (diagnosis_called or pending)
 
 
 def _model_history(records, access):

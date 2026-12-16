@@ -54,6 +54,8 @@ export default defineComponent({
       required: true,
     },
     selectedFavorite: { type: Object, default: null },
+    showFavorite: { type: Boolean, default: true },
+    persistResident: { type: Boolean, default: true },
     placeholder: { type: String, default: '' },
     loading: Boolean,
   },
@@ -91,10 +93,14 @@ export default defineComponent({
     function getResidentConfig(key: string) {
       if (key !== configKey || !configRequest) {
         configKey = key;
-        configRequest = handleGetUserConfig<string[]>(key)
+        // 通用配置读取会在没有记录时自动创建。只读分享使用本页内存配置，禁止隐式写入。
+        const request = props.persistResident ? handleGetUserConfig<string[]>(key) : Promise.resolve([]);
+        configRequest = request
           .catch(() => undefined)
           .then(async saved => {
-            const list = Array.isArray(saved) ? saved.filter(item => typeof item === 'string') : [];
+            const keys = Array.isArray(saved) ? saved.filter(item => typeof item === 'string') : [];
+            // 链接中的常驻条件可能来自其他用户，即使本地设置不同也要让生效条件可见。
+            const list = [...new Set([...keys, ...props.commonWhere.map(item => item.key)])];
             if (configKey === key) residentKeys.value = list;
             await nextTick();
             return list;
@@ -104,7 +110,7 @@ export default defineComponent({
     }
 
     async function setResidentConfig(value: string) {
-      const saved = await handleSetUserConfig(value);
+      const saved = !props.persistResident || await handleSetUserConfig(value);
       if (saved) {
         const list = JSON.parse(value) as string[];
         residentKeys.value = list;
@@ -114,13 +120,14 @@ export default defineComponent({
     }
 
     watch(
-      () => props.configKey,
-      async (key, _, onCleanup) => {
+      [() => props.configKey, () => props.persistResident],
+      async ([key], _, onCleanup) => {
         let active = true;
         onCleanup(() => {
           active = false;
         });
         residentKeys.value = [];
+        configRequest = null;
         if (!key) return;
         showResident.value = true;
         const list = await getResidentConfig(key);
@@ -159,7 +166,7 @@ export default defineComponent({
             where={this.where}
             isShowClear
             isShowCopy
-            isShowFavorite
+            isShowFavorite={this.showFavorite}
             isShowResident
             isSingleMode
             onCommonWhereChange={where => this.$emit('commonChange', where)}

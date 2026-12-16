@@ -726,7 +726,21 @@ def test_unconfirmed_analysis_subject_never_becomes_a_card(extra):
 
 
 @pytest.mark.parametrize(
-    "status", ["running", "not_found", "missing_task", "mismatch", "failed", "denied", "timeout", 503, 404, 401]
+    "status",
+    [
+        "running",
+        "not_found",
+        "missing_task",
+        "mismatch",
+        "failed",
+        "denied",
+        "timeout",
+        503,
+        404,
+        401,
+        "incident_denied",
+        "incident_unavailable",
+    ],
 )
 def test_direct_report_only_offers_timeline_from_verified_document(settings, monkeypatch, status):
     from contextlib import nullcontext
@@ -782,9 +796,26 @@ def test_direct_report_only_offers_timeline_from_verified_document(settings, mon
         from rest_framework.exceptions import PermissionDenied
 
         fetch.side_effect = PermissionDenied()
+    elif status in ("incident_denied", "incident_unavailable"):
+        from rest_framework.exceptions import PermissionDenied
+
+        fetch.return_value.update(
+            schema_version="1.0",
+            status="succeeded",
+            source={
+                "type": "incident_analysis",
+                "reuse_incident": True,
+                "mode": 1,
+                "incident_id": "8",
+                "workspace_version_id": 3,
+            },
+            analysis={"incident_summary": "受限故障摘要", "incident_root_cause": "受限根因"},
+        )
+        error = PermissionDenied() if status == "incident_denied" else permissions.AuthorizationUnavailable()
+        monkeypatch.setattr(permissions, "ensure_session_monitor_business_permission", Mock(side_effect=error))
     api = SimpleNamespace(bk_incident=SimpleNamespace(get_alert_analysis_result=fetch))
     monkeypatch.setitem(sys.modules, "core.drf_resource", SimpleNamespace(api=api))
-    collector = TurnPublicationCollector(session_code="sample", username="alice", bk_biz_id=7)
+    collector = TurnPublicationCollector(session_code="sample", username="alice", tenant_id="tenant", bk_biz_id=7)
     tool = next(t for t in build_generative_ui_tools(collector) if t.name == "publish_alert_diagnosis")
     args = {"alert_id": alert_id, "components": ["report"]}
     events = list(diagnosis_events(tool, args, question, None))
@@ -801,7 +832,11 @@ def test_direct_report_only_offers_timeline_from_verified_document(settings, mon
     answer = done["content"]
     options = report_options({"question": question, "answer": answer}, {})
     questions = list(options.values()) if options is not None else None
-    if status in ("timeout", 503):
+    if status in ("incident_denied", "incident_unavailable"):
+        expected = "无权查看关联故障" if status == "incident_denied" else "暂时无法核实关联故障"
+        assert expected in answer and "告警恢复" in answer and public_result["is_error"]
+        assert "受限" not in str(events) and "无权查看目标业务" not in answer
+    elif status in ("timeout", 503):
         assert public_result["is_error"] and "alert_summary" not in public_result["result"]
         assert done["direct_answer"] and "暂时无法确认原因" in answer and "告警恢复" in answer
         assert "没有独立分析任务" not in answer and questions
@@ -887,7 +922,9 @@ def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, m
         lookup.assert_not_called()
         assert not any(frame["type"] == "CUSTOM" for frame in frames)
         assert "无权" in rows[-1]["content"]
-        assert not rows[-1]["property"].get("extra")
+        assert rows[-1]["property"]["extra"] == {
+            "evidence_scopes": [{"tool_name": "get_alert_info", "tool_args": {"id": "42"}}]
+        }
         return
     (turn,) = [span for span in exporter.get_finished_spans() if span.name.startswith("invoke_agent")]
     provider.shutdown()
@@ -1293,11 +1330,14 @@ def test_pending_submission_scope_and_late_confirmation(pending_requests):
     replay.confirmed = True
     replay.acknowledge()
     new_key = ManualAlertSubmission("session", "two").reserve(**scope)
-    assert ManualAlertSubmission("session", "one").reserve(**scope) == key
+    old = ManualAlertSubmission("session", "one")
+    assert old.reserve(**scope) == key and old.retry_from_original
+    assert not replay.retry_from_original
     initial.acknowledge()
     assert key != new_key == ManualAlertSubmission("session", "three").reserve(**scope)
 
 
+@pytest.mark.usefixtures("authorized_web_history")
 def test_manual_analysis_start_progress_history_and_completion(settings, monkeypatch, pending_requests):
     from contextlib import nullcontext
     from unittest.mock import Mock
@@ -1477,8 +1517,18 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
     ]
     ask(start, replay_id="new-id")
     assert client.start_alert_analysis.call_args.kwargs["request_key"] == accepted_key
+    # B 提交超时后，重新生成 A 也超时。普通重试仍属于 B。
+    client.start_alert_analysis.side_effect = [ReadTimeout(), ReadTimeout(), task]
     ask(start)
-    assert client.start_alert_analysis.call_args.kwargs["request_key"] != accepted_key
+    other_key = client.start_alert_analysis.call_args.kwargs["request_key"]
+    assert other_key != accepted_key and "沿用本次请求" in rows[-1]["content"]
+    rows[:] = [rows[0]]
+    ask(start, replay_id="new-id")
+    assert client.start_alert_analysis.call_args.kwargs["request_key"] == accepted_key
+    assert "刷新会话" in rows[-1]["content"] and "原消息" in rows[-1]["content"]
+    assert "沿用本次请求" not in rows[-1]["content"]
+    ask(start)
+    assert client.start_alert_analysis.call_args.kwargs["request_key"] == other_key
 
 
 @pytest.mark.parametrize("components", [["report"], ["trace"]])
@@ -1685,7 +1735,7 @@ def test_incident_reuse_checks_business_before_publication_and_history(settings,
     receipt = json.loads(asyncio.run(tool.handler(alert_id="42", components=["report"])))
     check.assert_called_once_with(user, 7, ("view_incident",))
     if not allowed:
-        assert receipt["error"] == "permission_denied" and not collector.refs
+        assert receipt["error"] == "incident_permission_denied" and not collector.refs
         assert "合成故障摘要" not in str(receipt)
         return
     assert receipt["source_type"] == "incident_analysis"
@@ -2009,6 +2059,7 @@ def test_segment_before_next_tool_preserves_text_and_checks_access_without_dupli
 
 
 @pytest.mark.parametrize("wire", [False, True])
+@pytest.mark.usefixtures("authorized_web_history")
 def test_free_diagnosis_segment_without_refs_hidden_only_in_its_turn(settings, wire):
     from ai_agent.services import agui_api
 
@@ -2081,9 +2132,21 @@ def test_no_card_diagnosis_preserves_text_and_followups(response):
         },
     ]
     scope = dict(session_code="s", username="reader", bk_biz_id=7)
+    from ai_agent.services.hermes_history import convert_session_context
+
+    def history():
+        return convert_session_context([*rows, {"role": "user", "content": "继续"}], **scope)[1]
+
     assert hydrate_history_records(rows, **scope) == rows
+    assert history()[-1]["content"] == "已核对告警时间线"
+    for field, value in (("turn_id", "other"), ("builtin_property", {"tool_call_id": "other"})):
+        original = rows[1]["property"][field]
+        rows[1]["property"][field] = value
+        assert "已核对告警时间线" not in str(history())
+        rows[1]["property"][field] = original
     rows[1]["content"] = json.dumps({"status": "staged", "components": ["alert_conclusion"], "card_count": 1})
     assert hydrate_history_records(rows, **scope)[-1]["content"] == UNAUTHORIZED_PLACEHOLDER
+    assert "已核对告警时间线" not in str(history())
     rows[1]["content"] = json.dumps(response)
     rows.append(
         {
@@ -2096,6 +2159,7 @@ def test_no_card_diagnosis_preserves_text_and_followups(response):
         }
     )
     assert hydrate_history_records(rows, **scope)[-2]["content"] == UNAUTHORIZED_PLACEHOLDER
+    assert "已核对告警时间线" not in str(history())
 
 
 def test_rebuild_signature_binds_exact_question_and_user_scope(monkeypatch):
