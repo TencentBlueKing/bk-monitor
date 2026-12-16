@@ -2363,15 +2363,19 @@ View 的 `origin_data.start_time` 取同组 View 快照中最小的有效 `start
 
 **连续同级事件的合并规则**
 
+同一父节点下，连续通过 Fetch 加载不同的 JS 和 CSS 文件时，折叠为一组。中间出现普通接口请求时，前后的静态资源分别分组。
+
 | 事件类型      | 事件条件 *[1]*                                                                                    | 组内须相同的字段                        |
 | ------------- | ------------------------------------------------------------------------------------------------- | --------------------------------------- |
 | Action        | `attributes.span_type = action`，且 `children` 缺省或为 `[]` *[2]*                                | 无，`span_name` 可不同                  |
 | 静态 Resource | `attributes.span_type = resource`，且 `attributes.resource.type` 取 `xhr`、`fetch` 以外的资源类型 | `attributes.resource.type`              |
-| 请求 Resource | `attributes.span_type = resource`，且 `attributes.resource.type` 取 `xhr` 或 `fetch`              | `attributes.resource.type`、`span_name` |
+| Fetch 静态资源 | `attributes.span_type = resource`，且 `attributes.resource.type = fetch`，URL 命中静态资源后缀 *[3]* | `attributes.resource.type`，`span_name` 可不同 |
+| 请求 Resource | `attributes.span_type = resource`，且 `attributes.resource.type` 为 `xhr` 或未命中静态资源后缀的 `fetch` | `attributes.resource.type`、`span_name` |
 | 其他 Span     | 其余事件类型                                                                                      | `attributes.span_type`、`span_name`     |
 
 - *[1] 开启「连续同类事件」后，按 `tree` 顺序合并同一父节点下连续满足条件的事件。`children` 取自树节点，其余字段相对 `origin_data`。*
 - *[2] 有子节点的 Action 单独成行，前后分别分组。「Action 关联事件」控制该行子事件的收起与展开。*
+- *[3] 取 `attributes.url.full` 路径最后一段的扩展名，忽略大小写、查询参数和片段。静态资源后缀为 `js`、`mjs`、`css`、`png`、`jpg`、`jpeg`、`gif`、`svg`、`webp`、`avif`、`ico`、`woff`、`woff2`、`ttf`、`otf`、`eot`、`mp3`、`mp4`、`webm`、`ogg`、`wasm`。Fetch 请求的 URL 缺失、无后缀或以 `.json` 结尾时，按普通请求处理。*
 
 **折叠标记中的事件数与异常数**
 
