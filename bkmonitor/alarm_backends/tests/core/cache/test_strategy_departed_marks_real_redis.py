@@ -9,10 +9,12 @@ specific language governing permissions and limitations under the License.
 
 策略ID列表与离场标记的发布，连一个私有的 redis-server 跑真实的 Lua 脚本和真实的 redis-py。
 
-时间线用假秒数；读方对缺席策略的宽限是 600 秒。三组场景：
+时间线用假秒数；读方对缺席策略的宽限是 600 秒。四组场景：
 - A：业务缓存暂缺时增量刷新把启用中的策略移出列表；同一分钟里全量刷新被增量抢先，也要按最新列表把它加回，不能拖过宽限。
 - B：本轮读库之后，别的刷新已经发布；即便本轮中途遇到连接错误、换了一个连接，旧结果也不能覆盖那次发布。
 - C：本轮查库确认停用之后、写入之前，用户又启用了它：不移除、不标记。
+- R：标记写下之后策略又启用了，但增量的历史游标看不到（不写历史的启用、启用的事务晚于读到它的那一轮提交、
+  那一轮没构建成）：读方确认标记之前，必须有一轮查过库、把它列回去。
 """
 
 import json
@@ -117,25 +119,31 @@ class HistoryTable:
 
 
 class QuerySet:
-    def __init__(self, ids):
-        self.ids = ids
+    def __init__(self, rows):
+        self.rows = rows
 
-    def values_list(self, *args, **kwargs):
-        return list(self.ids)
+    def values_list(self, *fields, flat=False):
+        if fields == ("id", "bk_biz_id"):
+            return list(self.rows)
+        assert flat and fields == ("id",)
+        return [strategy_id for strategy_id, _ in self.rows]
 
     def exclude(self, **kwargs):
         return self
 
 
 class StrategyTable:
-    """StrategyModel.objects：问的那一刻数据库里的 is_enabled。"""
+    """StrategyModel.objects：问的那一刻数据库里的 is_enabled（业务取 biz，没登记的取 2）。"""
 
     def __init__(self):
         self.enabled = set()
+        self.biz = {}
 
     def filter(self, id__in=(), is_enabled=None, **kwargs):
         assert is_enabled is True
-        return QuerySet([strategy_id for strategy_id in id__in if strategy_id in self.enabled])
+        return QuerySet(
+            [(strategy_id, self.biz.get(strategy_id, 2)) for strategy_id in id__in if strategy_id in self.enabled]
+        )
 
 
 def strategy(strategy_id, biz=2, update_time=900, enabled=True):
@@ -220,6 +228,10 @@ def world(isolated_redis, monkeypatch):
     def marks():
         return {int(field): json.loads(value) for field, value in client.hgetall(Manager.DEPARTED_CACHE_KEY).items()}
 
+    def refreshed_at():
+        value = client.get(Manager.REFRESHED_AT_CACHE_KEY)
+        return int(value) if value else None
+
     def publish_details(*configs):
         for config in configs:
             client.set(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=config["id"]), json.dumps(config))
@@ -235,6 +247,7 @@ def world(isolated_redis, monkeypatch):
         hooks=hooks,
         listed=listed,
         marks=marks,
+        refreshed_at=refreshed_at,
         publish_details=publish_details,
         monkeypatch=monkeypatch,
     )
@@ -247,6 +260,7 @@ def base_state(w, listed, enabled, details):
     w.db.enabled = set(enabled)
     for config in details:
         w.catalog[config["id"]] = config
+        w.db.biz[config["id"]] = config["bk_biz_id"]
     w.publish_details(*details)
 
 
@@ -355,10 +369,11 @@ def disabled_7(w):
     w.histories.add(7, "update", strategy(7, biz=2, update_time=950, enabled=False), at=950)
 
 
-def reenable_7(w, at=1005):
+def reenable_7(w, at=1005, history=True):
     w.db.enabled.add(7)
     w.catalog[7] = strategy(7, biz=2, update_time=at)
-    w.histories.add(7, "update", strategy(7, biz=2, update_time=at), at=at)
+    if history:
+        w.histories.add(7, "update", strategy(7, biz=2, update_time=at), at=at)
 
 
 def test_a_reenable_inside_the_round_is_neither_removed_nor_marked(world):
@@ -438,3 +453,124 @@ def test_a_round_overtaken_by_another_publication_does_not_overwrite_it(world, i
     # 旧结果没有提交：游标留在并发那轮推进到的位置，不倒回本轮的开始时刻
     assert int(w.client.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1010
     assert int(w.client.get(Manager.REFRESHED_AT_CACHE_KEY)) == 1010
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# R：标记之后又启用、历史游标看不到的，读方确认之前要有一轮查过库并列回去
+# ---------------------------------------------------------------------------------------------------------------
+MARGIN = 2  # 读方要求完成时刻不早于 departed_at + 2
+
+
+def reader_would_remove(w, strategy_id, listed_under=900, listed_version=900):
+    """读方的判法（对照 alarmd departedMarkResult）：策略不在列表里，标记新于读方最后一次列出它，且已被确认。"""
+    if strategy_id in w.listed():
+        return False
+    mark = w.marks().get(strategy_id)
+    refreshed = w.refreshed_at() or 0
+    return bool(
+        mark
+        and mark["state"] in ("disabled", "deleted")
+        and mark["departed_at"] >= listed_under
+        and 0 < listed_version < mark.get("changed_at", 0)
+        and refreshed >= mark["departed_at"] + MARGIN
+    )
+
+
+def mark_7_at_1000(w):
+    disabled_7(w)
+    w.clock[0] = 1000
+    Manager.smart_refresh()
+    assert w.listed() == [1] and w.marks()[7]["departed_at"] == 1000
+    # 写标记的这一轮自己的完成时刻不确认它
+    assert w.refreshed_at() == 1000 and not reader_would_remove(w, 7)
+
+
+def test_r_control_a_reenable_with_history_lists_it_again(world):
+    w = world
+    mark_7_at_1000(w)
+    reenable_7(w, at=1030)
+    w.clock[0] = 1060
+    Manager.smart_refresh()
+    assert w.listed() == [1, 7] and w.marks() == {}
+    assert not reader_would_remove(w, 7)
+
+
+def test_r_a_reenable_without_history_is_listed_again_before_the_mark_is_confirmed(world):
+    # 1030 经不写历史的入口重新启用（API v4 开关、导入 update(is_enabled=True)）：没有历史，下一轮按历史是安静轮
+    w = world
+    mark_7_at_1000(w)
+    reenable_7(w, at=1030, history=False)
+    w.clock[0] = 1060
+    Manager.smart_refresh()
+    assert w.listed() == [1, 7] and w.marks() == {}
+    assert w.refreshed_at() == 1060
+    assert not reader_would_remove(w, 7)
+    # 列回去这一轮推进游标，读方据此重读策略
+    assert int(w.client.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1060
+
+
+def test_r_an_enable_committed_after_the_round_that_read_its_history_is_not_confirmed_and_is_listed_again(world):
+    # Strategy.save 先写历史、后提交事务：1060 这一轮读到 1050 的启用历史时，库里还是停用
+    w = world
+    mark_7_at_1000(w)
+    w.histories.add(7, "update", strategy(7, biz=2, update_time=1050), at=1050)
+    w.clock[0] = 1060
+    Manager.smart_refresh()
+    # 本轮列不回去，也就不写完成时刻：读方继续按宽限，不确认这条标记
+    assert w.listed() == [1] and 7 in w.marks()
+    assert w.refreshed_at() == 1000
+    assert not reader_would_remove(w, 7)
+    assert int(w.client.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1060
+
+    reenable_7(w, at=1050, history=False)  # 1062 事务提交
+    w.clock[0] = 1120
+    Manager.smart_refresh()  # 历史游标已经过了那笔启用，按库补回
+    assert w.listed() == [1, 7] and w.marks() == {}
+    assert w.refreshed_at() == 1120
+    assert not reader_would_remove(w, 7)
+
+
+def test_r_a_rolled_back_enable_delays_the_confirmation_by_one_round_only(world):
+    # 写了启用历史、事务却回滚：本轮不写完成时刻，下一轮库里仍是停用，照常写，读方随即确认
+    w = world
+    mark_7_at_1000(w)
+    w.histories.add(7, "update", strategy(7, biz=2, update_time=1050), at=1050)
+    w.clock[0] = 1060
+    Manager.smart_refresh()
+    assert w.refreshed_at() == 1000
+    w.clock[0] = 1120
+    Manager.smart_refresh()
+    assert w.listed() == [1] and w.refreshed_at() == 1120
+    assert reader_would_remove(w, 7)
+
+
+def test_r_an_enabled_strategy_that_fails_to_build_keeps_the_refresh_time_back_until_it_is_listed(world):
+    # 重新启用后，那一轮构建它失败（比如一次 CMDB 错误把它跳过）：不确认标记，下一轮再构建
+    w = world
+    mark_7_at_1000(w)
+    reenable_7(w, at=1030)
+    config = w.catalog.pop(7)
+    w.clock[0] = 1060
+    Manager.smart_refresh()
+    assert w.listed() == [1] and 7 in w.marks()
+    assert w.refreshed_at() == 1000
+    assert not reader_would_remove(w, 7)
+
+    w.catalog[7] = config
+    w.clock[0] = 1120
+    Manager.smart_refresh()
+    assert w.listed() == [1, 7] and w.marks() == {}
+    assert w.refreshed_at() == 1120
+
+
+@pytest.mark.parametrize("age, relisted", [(0, True), (1, False)])
+def test_r_marks_older_than_the_recheck_window_are_not_looked_up(world, age, relisted):
+    # 离场超过 DEPARTED_RECHECK_SECONDS 的标记，读方已按宽限处理：安静轮不为它查库、不重建；正好在边界上的仍复查
+    w = world
+    mark_7_at_1000(w)
+    reenable_7(w, at=1030, history=False)
+    w.clock[0] = 1000 + Manager.DEPARTED_RECHECK_SECONDS + age
+    Manager.smart_refresh()
+    assert (w.listed() == [1, 7]) is relisted
+    assert (7 in w.marks()) is not relisted
+    assert w.refreshed_at() == w.clock[0]

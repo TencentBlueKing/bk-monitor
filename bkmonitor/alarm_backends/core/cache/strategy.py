@@ -105,8 +105,13 @@ class StrategyCacheManager(CacheManager):
     # （比较交换，不依赖连接状态：中途换了连接也不会失效）
     PUBLICATION_GENERATION_CACHE_KEY = CacheManager.CACHE_KEY_PREFIX + ".strategy_ids_generation"
     # 最近一轮成功完成的增量刷新的开始时刻（秒），没有变更的安静轮也写，冲突或出错的轮不写。不复用 last_updated：
-    # 安静轮推进它会让读方每轮整读全部策略。读方据此确认「离场标记写下之后，又有一轮增量看过数据库」
+    # 安静轮推进它会让读方每轮整读全部策略。读方据此确认「离场标记写下之后，又有一轮增量看过数据库」：
+    # 每一轮在开始之后查一次近期有标记的策略在库里是否启用，启用的（以及本轮历史里最后一笔是启用的）都列回列表、
+    # 删掉标记，才写这个时刻；有没列回去的（构建失败、启用的事务还没提交等），本轮不写
     REFRESHED_AT_CACHE_KEY = CacheManager.CACHE_KEY_PREFIX + ".strategy_refreshed_at"
+    # 写完成时刻之前复查的标记范围：departed_at 在本轮开始前这么多秒以内。读方对缺席策略的宽限是 600 秒，
+    # 更早离场的策略读方已按宽限移除，不再靠完成时刻确认
+    DEPARTED_RECHECK_SECONDS = 15 * 60
     # 全量刷新被增量抢先发布时，按最新列表重算、再核对数据库之后再试的次数
     FULL_PUBLICATION_ATTEMPTS = 3
     # KEYS: 发布代号, 策略ID列表, 离场标记；ARGV: 期望的代号（空串为不存在）, 列表 JSON, TTL, 要删的标记数 n,
@@ -972,6 +977,64 @@ return dropped
         return departed_at <= now - cls.DEPARTED_RETENTION_SECONDS
 
     @classmethod
+    def get_recently_departed_ids(cls, start_time: float) -> set[int]:
+        """departed_at 不早于本轮开始前 DEPARTED_RECHECK_SECONDS 的标记对应的策略号（解不开的标记不算，过期清理会删）。"""
+        since = int(start_time) - cls.DEPARTED_RECHECK_SECONDS
+        recent = set()
+        for field, value in cls.get_departed_marks().items():
+            if isinstance(field, bytes):
+                field = field.decode()
+            try:
+                departed_at = json.loads(value)["departed_at"]
+                strategy_id = int(field)
+            except (TypeError, ValueError, KeyError):
+                continue
+            if isinstance(departed_at, int) and not isinstance(departed_at, bool) and departed_at >= since:
+                recent.add(strategy_id)
+        return recent
+
+    @classmethod
+    def get_enabled_strategy_biz(cls, strategy_ids: set[int]) -> dict[int, int]:
+        """这些策略里库中启用、且不在停用空间里的：策略号 -> 业务（判据与全量刷新加回策略时相同）。"""
+        if not strategy_ids:
+            return {}
+        disabled_bkms_biz_ids = cls.get_disabled_bkms_biz_ids()
+        return {
+            strategy_id: bk_biz_id
+            for strategy_id, bk_biz_id in StrategyModel.objects.filter(id__in=strategy_ids, is_enabled=True)
+            .exclude(bk_biz_id__in=disabled_bkms_biz_ids)
+            .values_list("id", "bk_biz_id")
+        }
+
+    @classmethod
+    def get_latest_histories(cls, histories, strategy_ids: set[int]) -> dict:
+        """这些策略在本轮历史里的最后一笔（按写入时刻，同一时刻按自增 id）。"""
+        latest = {}
+        if not strategy_ids:
+            return latest
+        for history in histories:
+            if history.strategy_id not in strategy_ids:
+                continue
+            current = latest.get(history.strategy_id)
+            order = (history.create_time, getattr(history, "id", None) or 0)
+            if current is None or order > (current.create_time, getattr(current, "id", None) or 0):
+                latest[history.strategy_id] = history
+        return latest
+
+    @classmethod
+    def get_announced_enables(cls, histories, strategy_ids: set[int]) -> set[int]:
+        """
+        这些策略里，本轮历史的最后一笔不是停用或删除（与 get_departures 的判法相反）。Strategy.save 先写历史、后提交事务，
+        本轮读到这笔历史时库里可能还没启用：这种策略本轮列不回去，也就不能让读方按旧标记确认它停用了。
+        """
+        announced = set()
+        for strategy_id, history in cls.get_latest_histories(histories, strategy_ids).items():
+            content = history.content if isinstance(history.content, dict) else {}
+            if history.operate != "delete" and content.get("is_enabled") is not False:
+                announced.add(strategy_id)
+        return announced
+
+    @classmethod
     def get_departures(
         cls, histories, strategy_ids: set[int], biz_hints: dict[int, int] | None = None
     ) -> dict[int, tuple[str, int, str, int]]:
@@ -986,14 +1049,7 @@ return dropped
         租户先取缓存里的策略详情（与执行端读到的策略同一来源），再看历史内容；都没有时按业务换算（业务取详情、历史内容、
         或 biz_hints 里该策略所在查询分组的业务），全量刷新先删了详情的策略也能写上标记。换算不出就不猜。
         """
-        latest = {}
-        for history in histories:
-            if history.strategy_id not in strategy_ids:
-                continue
-            current = latest.get(history.strategy_id)
-            order = (history.create_time, getattr(history, "id", None) or 0)
-            if current is None or order > (current.create_time, getattr(current, "id", None) or 0):
-                latest[history.strategy_id] = history
+        latest = cls.get_latest_histories(histories, strategy_ids)
 
         departures = {}
         skipped = defaultdict(int)
@@ -1073,6 +1129,7 @@ return dropped
         :param to_be_deleted_strategy_ids: 可选参数，指定需要从缓存中删除的策略ID列表。
         :param departures: 可选参数，本轮因停用、删除离开的策略，见 get_departures。
         :param generation: 可选参数，增量刷新本轮读库之前读到的发布代号；不给时在读列表之前读。
+        :return: 发布的策略ID集合。
         """
         full = to_be_deleted_strategy_ids is None
         # 获取当前存在的业务ID列表
@@ -1132,10 +1189,10 @@ return dropped
 
             # 离场标记：只对有变化的策略号写或删；读不到就不写，保留上一版列表和标记
             departed_marks = cls.get_departed_marks()
-            now = math.ceil(time.time())
             published = {str(strategy_id) for strategy_id in updated_strategy_ids}
             if not expired_checked:
                 expired_checked = True
+                now = math.ceil(time.time())
                 cls.drop_expired_marks(
                     {
                         field: value
@@ -1144,24 +1201,29 @@ return dropped
                     }
                 )
             dropped_marks = [field for field in departed_marks if field in published]
-            new_marks = {
-                str(strategy_id): cls.encode_departed_mark(state, revision, now, bk_tenant_id, changed_at)
-                for strategy_id, (state, revision, bk_tenant_id, changed_at) in (departures or {}).items()
-                if strategy_id not in updated_strategy_ids
-            }
-            if new_marks:
+            departing_ids = [
+                strategy_id for strategy_id in (departures or {}) if strategy_id not in updated_strategy_ids
+            ]
+            if departing_ids:
                 # 写标记之前再查一次库：确认停用之后又被启用的，本轮不移除、不标记，留给下一轮。
-                # 剩下一个毫秒级的窄窗口：这次查库之后、EVAL 之前，恰好有一次不写历史的重新启用（API v4 开关、导入），
-                # 标记会照写；下一个安静轮写完成时刻后，读方会移除这个已启用的策略，最多到下一轮全量（6 分钟内）才列回来
+                # 这次查库之后、脚本写入之前的重新启用若不写历史（API v4 开关、导入），标记照写；读方要等
+                # departed_at + 2 之后开始的一轮写完成时刻才认它，那一轮写之前会复查近期标记、把启用的列回去（smart_refresh）。
+                # 例外：脚本写入比 departed_at 晚 2 秒以上、其间又有一轮开始并写完完成时刻，那一轮复查时还看不到这条标记，
+                # 读方会先移除这个已启用的策略，再下一轮（一分钟内）列回来
                 reenabled_ids = set(
-                    StrategyModel.objects.filter(
-                        id__in=[int(field) for field in new_marks], is_enabled=True
-                    ).values_list("id", flat=True)
+                    StrategyModel.objects.filter(id__in=departing_ids, is_enabled=True).values_list("id", flat=True)
                 )
                 if reenabled_ids:
                     raise StrategyPublicationConflict(
                         f"strategies enabled again during the round: {sorted(reenabled_ids)}"
                     )
+            # departed_at 在复查数据库之后取：到脚本写入只隔编码和一次往返，别的轮在它之后开始时已能读到这条标记
+            now = math.ceil(time.time())
+            new_marks = {
+                str(strategy_id): cls.encode_departed_mark(state, revision, now, bk_tenant_id, changed_at)
+                for strategy_id, (state, revision, bk_tenant_id, changed_at) in (departures or {}).items()
+                if strategy_id not in updated_strategy_ids
+            }
 
             if cls.publish_strategy_ids(expected_generation, updated_strategy_ids, dropped_marks, new_marks):
                 break
@@ -1193,6 +1255,7 @@ return dropped
                 logger.info(f"[smart_strategy_cache]: refresh_strategy_ids delete strategy: {strategy_id}")
                 # 从缓存中删除该策略的相关信息。
                 cls.cache.delete(cls.CACHE_KEY_TEMPLATE.format(strategy_id=strategy_id))
+        return updated_strategy_ids
 
     @classmethod
     def refresh_bk_biz_ids(cls, strategies: list[dict], partial=None):
@@ -1739,6 +1802,8 @@ return dropped
         """
         start_time = time.time()
         exc = None
+        # 在本轮任何查库之前读发布代号：写入时核对，期间别的刷新发布过就整轮放弃（publish_strategy_ids）
+        generation = cls.read_publication_generation()
         # 拿最近更新成功时间
         last_updated = cls.cache.get(cls.LAST_UPDATED_CACHE_KEY)
         if not last_updated:
@@ -1749,10 +1814,14 @@ return dropped
         timeshift = start_time - int(last_updated)
         # 获取策略列表并缓存
         histories = StrategyHistoryModel.objects.filter(create_time__gt=datetime.fromtimestamp(int(last_updated)))
+        # 近期留下离场标记、库里又启用了的策略（不写历史的重新启用、上一轮读到启用历史时事务还没提交、上一轮没构建成）：
+        # 历史游标已经过去，只能在这里按库补回。本轮把它们的业务一起重建、列回列表、删掉标记，才写完成时刻
+        recently_departed_ids = cls.get_recently_departed_ids(start_time)
+        relisted_biz = cls.get_enabled_strategy_biz(recently_departed_ids)
         # 若无变更策略，则记录日志并返回
-        if not histories.exists():
+        if not relisted_biz and not histories.exists():
             logger.info(f"[smart_strategy_cache]: no active strategy found in the past {timeshift} seconds, do nothing")
-            # 没有变更的安静轮也是一轮成功完成的增量刷新
+            # 没有变更的安静轮也是一轮成功完成的增量刷新（近期有标记的策略库里都没启用）
             cls.record_refresh_completed(start_time)
             # 记录执行时间并更新监控指标
             duration = time.time() - start_time
@@ -1760,11 +1829,14 @@ return dropped
             metrics.report_all()
             return
         logger.info(f"[smart_strategy_cache]: active strategy found in the past {timeshift} seconds")
+        if relisted_biz:
+            logger.info(
+                "[smart_strategy_cache]: departed strategies enabled again, relisting: %s", sorted(relisted_biz)
+            )
 
-        # 在查库确认停用、删除之前读发布代号：写入时核对，期间别的刷新发布过就整轮放弃（publish_strategy_ids）
-        generation = cls.read_publication_generation()
         # 处理变更的策略
         target_biz_set, to_be_deleted_strategy_ids = cls.handle_history_strategies(histories)
+        target_biz_set.update(relisted_biz.values())
 
         # 如果有策略待删除，则记录日志
         if to_be_deleted_strategy_ids:
@@ -1816,9 +1888,13 @@ return dropped
             if group_strategy_ids and group_strategy_ids <= processed_strategy_ids
         ]
 
+        # 本轮写完成时刻之前必须列回去的：近期有标记、库里启用的，和本轮历史最后一笔是启用的
+        must_be_listed = set(relisted_biz) | cls.get_announced_enables(histories, recently_departed_ids)
+        published = {}
+
         # 定义更新策略的函数列表
         def refresh_strategy_ids(_strategies):
-            return cls.refresh_strategy_ids(
+            published["ids"] = cls.refresh_strategy_ids(
                 _strategies,
                 [ids[0] for ids in to_be_deleted_strategy_ids],
                 departures=departures,
@@ -1916,7 +1992,17 @@ return dropped
                     sync_aiops_strategy_signal("modify", change_record["strategy_id"], changed_time)
 
         cls.cache.set(cls.LAST_UPDATED_CACHE_KEY, int(start_time), cls.CACHE_TIMEOUT)
-        # 本轮成功完成（列表已发布、索引都写完）：冲突、出错的轮在上面已经返回，不写
+        # 本轮成功完成（列表已发布、索引都写完）：冲突、出错的轮在上面已经返回，不写。
+        # 近期有标记、该列回去却没列回去的（构建失败、启用的事务还没提交），本轮也不写：读方继续按宽限，
+        # 下一轮再查；这些标记离场超过 DEPARTED_RECHECK_SECONDS 后不再挡
+        unlisted = must_be_listed - set(published.get("ids") or ())
+        if unlisted:
+            reason = "DEPARTED_STRATEGY_NOT_RELISTED"
+            metrics.ALARM_CACHE_STRATEGY_REFRESH_TIME_WITHHELD_COUNT.labels(reason=reason).inc()
+            logger.warning(
+                "[smart_strategy_cache]: refresh time withheld, reason=%s, strategies=%s", reason, sorted(unlisted)
+            )
+            return
         cls.record_refresh_completed(start_time)
 
 

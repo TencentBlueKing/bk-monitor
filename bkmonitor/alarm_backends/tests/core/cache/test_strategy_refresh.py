@@ -11,7 +11,7 @@ specific language governing permissions and limitations under the License.
 import json
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import DEFAULT, Mock
 
 import fakeredis
 import pytest
@@ -123,6 +123,17 @@ def state(monkeypatch):
     model_filter = Mock()
     model_filter.return_value.values_list.return_value = [1]
     model_filter.return_value.exclude.return_value = model_filter.return_value
+    strategy_biz = {}
+
+    def enabled_with_biz(*fields, **kwargs):
+        # 按 (id, bk_biz_id) 取时：values_list.return_value 里、且在这次 id__in 里的策略，业务默认 2
+        if fields != ("id", "bk_biz_id"):
+            return DEFAULT
+        asked = set(model_filter.call_args.kwargs.get("id__in", ()))
+        enabled = model_filter.return_value.values_list.return_value
+        return [(strategy_id, strategy_biz.get(strategy_id, 2)) for strategy_id in enabled if strategy_id in asked]
+
+    model_filter.return_value.values_list.side_effect = enabled_with_biz
     monkeypatch.setattr(module.StrategyModel.objects, "filter", model_filter)
     get_strategies = Mock(return_value=[current])
     monkeypatch.setattr(Manager, "get_strategies", get_strategies)
@@ -135,6 +146,7 @@ def state(monkeypatch):
         histories=histories,
         history_filter=history_filter,
         model_filter=model_filter,
+        strategy_biz=strategy_biz,
         get_strategies=get_strategies,
         clock=clock,
         spaces=spaces,
@@ -1267,3 +1279,137 @@ def test_full_refresh_writes_no_mark(state):
 def test_alarmd_reading_skips_marks_off_the_contract(field, value):
     # 对照：这条读法确实会跳过不合合同的值，上面用例里「能解开」才有意义
     assert alarmd_decodes(field, json.dumps(value)) is None
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# 写完成时刻之前复查近期有标记的策略（不写历史的重新启用、启用的事务晚于读到它的那一轮提交、那一轮没构建成）
+# ---------------------------------------------------------------------------------------------------------------
+def test_departed_at_is_taken_after_the_last_database_check(state):
+    # 每次查库耗时 5 秒：departed_at 不能早于写标记之前那次复查结束的时刻，否则复查期间开始的一轮会读不到这条标记
+    departing(state)
+    checked = []
+
+    def slow_query(*args, **kwargs):
+        state.clock[0] += 5
+        checked.append(state.clock[0])
+        return DEFAULT
+
+    state.model_filter.side_effect = slow_query
+    Manager.smart_refresh()
+    assert marks(state)[1]["departed_at"] >= checked[-1]
+
+
+def test_a_quiet_round_without_recent_marks_does_not_query_the_database(state):
+    state.histories.clear()
+    put_mark(state, 3, 1000 - Manager.DEPARTED_RECHECK_SECONDS - 1)
+    Manager.smart_refresh()
+    state.model_filter.assert_not_called()
+    state.get_strategies.assert_not_called()
+    assert int(state.cache.get(Manager.REFRESHED_AT_CACHE_KEY)) == 1000
+
+
+def test_a_quiet_round_relists_a_recently_marked_strategy_enabled_without_history(state, monkeypatch):
+    state.histories.clear()
+    state.cache.set(Manager.IDS_CACHE_KEY, "[2]")
+    put_mark(state, 1, 990)
+    state.strategy_biz[1] = 3
+    monkeypatch.setattr(Manager, "get_disabled_bkms_biz_ids", classmethod(lambda cls: {-5}))
+    state.get_strategies.return_value = [strategy(1, biz=3)]
+    Manager.smart_refresh()
+    state.get_strategies.assert_called_once_with({3})
+    # 判据与全量加回相同：停用空间里的策略不列回
+    state.model_filter.return_value.exclude.assert_any_call(bk_biz_id__in={-5})
+    assert set(Manager.get_strategy_ids()) == {1, 2}
+    assert marks(state) == {}
+    assert int(state.cache.get(Manager.REFRESHED_AT_CACHE_KEY)) == 1000
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1000
+
+
+def test_a_recently_marked_strategy_not_listed_again_withholds_the_refresh_time(state, monkeypatch, caplog):
+    # 本轮历史最后一笔是启用、库里还没启用（事务未提交）：列不回去，不写完成时刻，计数并记原因
+    withheld = Mock()
+    monkeypatch.setattr(module.metrics, "ALARM_CACHE_STRATEGY_REFRESH_TIME_WITHHELD_COUNT", withheld)
+    state.cache.set(Manager.IDS_CACHE_KEY, "[2]")
+    put_mark(state, 1, 990)
+    state.cache.set(Manager.REFRESHED_AT_CACHE_KEY, 950)
+    state.histories[:] = [history(1, "update", 42, 995, dict(state.current))]
+    state.model_filter.return_value.values_list.return_value = []
+    state.get_strategies.return_value = [strategy(2)]
+    with caplog.at_level("WARNING", logger="cache"):
+        Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert 1 in marks(state)
+    assert int(state.cache.get(Manager.REFRESHED_AT_CACHE_KEY)) == 950
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1000
+    withheld.labels.assert_called_once_with(reason="DEPARTED_STRATEGY_NOT_RELISTED")
+    withheld.labels.return_value.inc.assert_called_once_with()
+    assert "refresh time withheld, reason=DEPARTED_STRATEGY_NOT_RELISTED, strategies=[1]" in caplog.text
+
+
+def test_a_recent_disable_after_an_enable_in_the_same_round_does_not_withhold(state):
+    # 本轮历史里先启用后停用：最后一笔是停用，照常写新标记和完成时刻
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    state.cache.set(
+        Manager.CACHE_KEY_TEMPLATE.format(strategy_id=1), json.dumps({**state.current, "bk_tenant_id": "system"})
+    )
+    put_mark(state, 1, 950)
+    state.histories[:] = [
+        history(1, "update", 42, 960, dict(state.current)),
+        history(1, "update", 43, 970, {**state.current, "is_enabled": False}),
+    ]
+    state.model_filter.return_value.values_list.return_value = []
+    state.get_strategies.return_value = [strategy(2)]
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert marks(state)[1]["record_revision"] == 43
+    assert int(state.cache.get(Manager.REFRESHED_AT_CACHE_KEY)) == 1000
+
+
+def test_a_round_reads_the_generation_before_it_looks_up_recently_marked_strategies(state):
+    # 本轮查到 1 又启用了；查完之后它又被停用，另一轮把它留在列表外并写了新标记。本轮按旧结果列回去的写入要被代号拦下
+    state.histories.clear()
+    state.cache.set(Manager.IDS_CACHE_KEY, "[2]")
+    put_mark(state, 1, 990)
+    state.model_filter.return_value.values_list.return_value = [1]
+    state.get_strategies.return_value = [state.current, strategy(2)]
+    lookup = state.model_filter.return_value.values_list.side_effect
+    newer = Manager.encode_departed_mark("disabled", 77, 1001, "system", 1000)
+
+    def disabled_again_after_the_lookup(*fields, **kwargs):
+        rows = lookup(*fields, **kwargs)
+        if fields == ("id", "bk_biz_id"):
+            assert Manager.publish_strategy_ids(Manager.read_publication_generation(), {2}, [], {"1": newer})
+        return rows
+
+    state.model_filter.return_value.values_list.side_effect = disabled_again_after_the_lookup
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert marks(state)[1]["record_revision"] == 77
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+    assert not state.cache.exists(Manager.REFRESHED_AT_CACHE_KEY)
+
+
+def test_a_recently_marked_strategy_deleted_in_the_round_does_not_withhold(state):
+    # 停用留下标记之后又删除：本轮历史最后一笔是删除，改写成 deleted 标记，照常写完成时刻
+    state.cache.set(Manager.IDS_CACHE_KEY, "[2]")
+    put_mark(state, 1, 950)
+    state.histories[:] = [history(1, "delete", 44, 970, {})]
+    state.model_filter.return_value.values_list.return_value = []
+    state.get_strategies.return_value = [strategy(2)]
+    put_group(state, "old", [1])
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert marks(state)[1]["state"] == "deleted"
+    assert int(state.cache.get(Manager.REFRESHED_AT_CACHE_KEY)) == 1000
+
+
+def test_a_recently_marked_strategy_still_in_the_list_counts_as_listed(state):
+    # 判据是发布出去的列表，不是本轮构建的策略：还在列表里的（本轮没构建它），标记照删，完成时刻照写
+    state.histories.clear()
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    put_mark(state, 1, 990)
+    state.get_strategies.return_value = [strategy(2)]
+    Manager.smart_refresh()
+    assert set(Manager.get_strategy_ids()) == {1, 2}
+    assert marks(state) == {}
+    assert int(state.cache.get(Manager.REFRESHED_AT_CACHE_KEY)) == 1000
