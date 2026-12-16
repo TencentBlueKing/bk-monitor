@@ -86,12 +86,21 @@ def flow_attribute_fields(products: Sequence[str] = ()) -> set[str]:
 
 
 def flow_query_fields(
-    include_input_output: bool, input_output_preview: bool = False, products: Sequence[str] = ()
+    include_input_output: bool,
+    input_output_preview: bool = False,
+    products: Sequence[str] = (),
+    *,
+    include_status: bool = False,
 ) -> tuple[str, ...]:
     if include_input_output and not input_output_preview:
         return ()
     attributes: set[str] = flow_attribute_fields(products)
     extra_fields: set[str] = set()
+    if include_status and not include_input_output:
+        # 结构模式判定后会裁掉正文，纯 Token 统计无需读取输出。
+        attributes.add("gen_ai.output.messages")
+        if not products or LLMProduct.LANGFUSE.value in products:
+            attributes.add("langfuse.observation.output")
     if include_input_output:
         from .utils import CONTENT_FIELDS
 
