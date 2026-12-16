@@ -1694,6 +1694,154 @@ def test_review_fixes_multi_biz_trace_link_and_safe_site_url(monkeypatch):
     assert safe_link.startswith("/?bizId=42#/trace/home?")
 
 
+def test_review_fixes_alert_context_blocks_unbound_apm_card_and_span_map_mismatch(monkeypatch):
+    from ai_agent.services.alert_diagnosis_cards import _resolve_metric_unit
+
+    _mock_user_scope(monkeypatch)
+    tid_a, tid_b = "a" * 32, "b" * 32
+    sid_a, sid_b, sid_shared = "1" * 16, "2" * 16, "3" * 16
+
+    # 1. Page alert_context without explicit alert ID in text must NOT reuse an unbound apm_trace_detail card
+    c_apm = TurnPublicationCollector(
+        session_code="sess-apm-ctx", username="alice", bk_biz_id=7, turn_id="t-apm", tenant_id="default"
+    )
+    ref_apm = c_apm.publish(
+        "alert_trace",
+        {"items": [{"id": "s-1", "appName": "demo-app", "traceId": tid_a, "spanId": sid_a}]},
+        query_context={"trusted_trace_source": "apm_trace_detail", "app_name": "demo-app"},
+    )
+    c_apm.bind(assistant_message_id="msg-apm")
+    msg_apm = {
+        "id": "msg-apm",
+        "role": "assistant",
+        "status": "complete",
+        "property": {"turn_id": "t-apm", "extra": {GENERATIVE_UI_EXTRA_KEY: [ref_apm]}},
+    }
+    iface_ctx_only = SimpleNamespace(
+        retrieve_owned_chat_session=Mock(),
+        iter_chat_session_contents=lambda *a, **kw: [
+            {"role": "user", "content": "查一下最近一条 Trace"},
+            msg_apm,
+            {
+                "role": "user",
+                "content": "这些错误 Span 有哪些共同点？",
+                "property": {"turn_id": "t-alert", "extra": {"context": [{"__key": "alert_id", "__value": "20002"}]}},
+            },
+        ],
+        api_client=SimpleNamespace(api=object()),
+    )
+    h_ctx, r_ctx = prepare_history(iface_ctx_only, session_code="sess-apm-ctx", username="alice", bk_biz_id=7)
+    r_ctx.close()
+    assert h_ctx.trace_drilldown is True
+    assert h_ctx.trace_drilldown_context == {"mode": "missing"}
+
+    # Explicit trace_id still allows reusing the matching unbound apm_trace_detail card
+    iface_explicit = SimpleNamespace(
+        retrieve_owned_chat_session=Mock(),
+        iter_chat_session_contents=lambda *a, **kw: [
+            {"role": "user", "content": "查一下最近一条 Trace"},
+            msg_apm,
+            {
+                "role": "user",
+                "content": f"排查 trace {tid_a} 的报错",
+                "property": {"turn_id": "t-exp", "extra": {"context": [{"__key": "alert_id", "__value": "20002"}]}},
+            },
+        ],
+        api_client=SimpleNamespace(api=object()),
+    )
+    h_exp, r_exp = prepare_history(iface_explicit, session_code="sess-apm-ctx", username="alice", bk_biz_id=7)
+    r_exp.close()
+    assert h_exp.trace_drilldown_context["mode"] == "unique"
+    assert h_exp.trace_drilldown_context["target"]["trace_id"] == tid_a
+
+    # 2. Multi-trace runtime builds unique (app_name, span_id) -> trace_id map and skips ambiguous spans
+    _, eff_multi, _ = _prepare_trace_drilldown_runtime(
+        [],
+        None,
+        trace_drilldown=True,
+        trace_ctx={
+            "mode": "multiple",
+            "targets": [
+                {"app_name": "demo-app", "trace_id": tid_a, "span_ids": [sid_a, sid_shared]},
+                {"app_name": "demo-app", "trace_id": tid_b, "span_ids": [sid_b, sid_shared]},
+            ],
+            "total_targets": 2,
+            "truncated": False,
+        },
+        user_input=f"对比 trace {tid_a} 和 {tid_b}",
+    )
+    assert eff_multi["span_trace_map"] == {f"demo-app:{sid_a}": tid_a, f"demo-app:{sid_b}": tid_b}
+    assert f"demo-app:{sid_shared}" not in eff_multi["span_trace_map"]
+
+    # Querying sid_a (expected tid_a) when downstream returns tid_b flags mismatch even though tid_b is in trace_ids
+    tool_def = SimpleNamespace(
+        name="get_span_detail",
+        iam_action="view_business_v2",
+        read_only=True,
+        native_permission=False,
+        supports_time_range=False,
+        input_schema={
+            "type": "object",
+            "properties": {"app_name": {"type": "string"}, "span_id": {"type": "string"}},
+            "required": ["app_name", "span_id"],
+        },
+        limits={},
+    )
+    fake_registry = SimpleNamespace(
+        catalog_version="test", get=lambda name: tool_def if name == "get_span_detail" else None
+    )
+    monkeypatch.setattr(observability_tools, "get_tool_registry", lambda: fake_registry)
+    monkeypatch.setattr(observability_tools, "authenticated_session_user", Mock())
+    monkeypatch.setattr(
+        observability_tools,
+        "session_permission_state",
+        Mock(
+            return_value={
+                "authorized": True,
+                "state": "granted",
+                "authorization_source": "test",
+                "matched_action_id": "view_business_v2",
+            }
+        ),
+    )
+    monkeypatch.setattr(observability_tools, "log_mcp_event", Mock())
+    monkeypatch.setattr(
+        observability_tools,
+        "dispatch_tool",
+        lambda name, args: {"span_id": args["span_id"], "trace_id": tid_b, "span_name": "op"},
+    )
+    user_ctx = observability_tools.CapturedUserContext(
+        user=SimpleNamespace(username="alice", is_authenticated=True),
+        username="alice",
+        tenant_id="default",
+    )
+    session = observability_tools.InlineObservabilitySession(
+        user_ctx=user_ctx,
+        bk_biz_id=7,
+        followup_context=eff_multi,
+    )
+    monkeypatch.setattr(session, "_get_readonly_tool", lambda name: tool_def)
+    res_mapped_mismatch = session.execute_tool(
+        {"tool_name": "get_span_detail", "tool_args": {"app_name": "demo-app", "span_id": sid_a}}
+    )
+    assert res_mapped_mismatch["host_evidence"]["trace_id_mismatch"] is True
+    assert res_mapped_mismatch["host_evidence"]["expected_trace_id"] == tid_a
+    assert res_mapped_mismatch["host_evidence"]["actual_trace_id"] == tid_b
+
+    # Ambiguous span_id falls back to set check (tid_b is in trace_ids -> no mismatch)
+    res_shared_ok = session.execute_tool(
+        {"tool_name": "get_span_detail", "tool_args": {"app_name": "demo-app", "span_id": sid_shared}}
+    )
+    assert "trace_id_mismatch" not in (res_shared_ok.get("host_evidence") or {})
+
+    # 3. _resolve_metric_unit degrades gracefully when core.unit cannot be imported (minimal CI without six)
+    monkeypatch.setitem(sys.modules, "core.unit", None)
+    assert _resolve_metric_unit("%", allow_plain_text=True) == "%"
+    assert _resolve_metric_unit("percentunit", allow_plain_text=True) == "比值"
+    assert _resolve_metric_unit("none", allow_plain_text=True) == ""
+    assert _resolve_metric_unit("bad\nunit", allow_plain_text=True) == ""
+
+
 def test_conclusion_card_removes_internal_source_prepends_problem_and_keeps_legacy_compat(monkeypatch):
     # Real report omits internal BkFara source line; not_found hint omits internal name
     not_found = project_alert_analysis_result({"status": "not_found"}, components=["report"], alert_id="10001")

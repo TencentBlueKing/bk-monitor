@@ -285,8 +285,15 @@ def _resolve_metric_unit(raw_unit: Any, *, allow_plain_text: bool = False) -> st
     text = raw_unit.strip()
     if not text or text.lower() in {"none", "short"}:
         return ""
-    from core.errors.metric_meta import MetricUnitCategoryNotExist, MetricUnitIdInvalid
-    from core.unit import load_unit
+    try:
+        from core.errors.metric_meta import MetricUnitCategoryNotExist, MetricUnitIdInvalid
+        from core.unit import load_unit
+    except Exception:
+        if text.lower() == "percentunit":
+            return "比值"
+        if allow_plain_text and len(text) <= 20 and not _SAFE_UNIT_BAD_CHARS_RE.search(text):
+            return text
+        return ""
 
     try:
         unit = load_unit(text)

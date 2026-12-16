@@ -125,7 +125,6 @@ def resolve_recent_trace_targets(
     trace_id: str = "",
     trace_ids=None,
     expected_alert_ids=None,
-    explicit_alert_ids=None,
 ) -> dict | None:
     """从紧邻的已完成助手消息中安全提取已绑定 alert_trace 卡片的合法定位标识（不含错误正文）。"""
     from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
@@ -179,7 +178,6 @@ def resolve_recent_trace_targets(
     if single_tid := str(trace_id or "").strip().lower():
         filter_tids.add(single_tid)
     expected_alerts = {str(aid).strip() for aid in (expected_alert_ids or ()) if str(aid or "").strip()}
-    explicit_alerts = {str(aid).strip() for aid in (explicit_alert_ids or ()) if str(aid or "").strip()}
     targets_by_key: dict[tuple[str, str], dict] = {}
     needs_alert_check = False
     needs_incident_check = False
@@ -218,7 +216,7 @@ def resolve_recent_trace_targets(
         rec_alert_id = str(record.get("source_alert_id") or "")
         if expected_alerts and rec_alert_id and rec_alert_id not in expected_alerts:
             continue
-        if explicit_alerts and not rec_alert_id and not filter_tids:
+        if expected_alerts and not rec_alert_id and not filter_tids:
             continue
         rec_window = qctx.get("alert_window") if isinstance(qctx.get("alert_window"), dict) else None
         items = ((node.get("props") or {}).get("data") or {}).get("items") or []

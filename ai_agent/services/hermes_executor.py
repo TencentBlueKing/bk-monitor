@@ -496,6 +496,27 @@ def _prepare_trace_drilldown_runtime(
             elif target.get("app_name") and len(explicit_tids) <= 1:
                 effective_followup.setdefault("app_name", target["app_name"])
         elif mode == "multiple":
+            span_candidates: dict[tuple[str, str], set[str]] = {}
+            for target in trace_ctx.get("targets") or ():
+                if not isinstance(target, dict):
+                    continue
+                t_app = str(target.get("app_name") or "").strip()
+                t_tid = str(target.get("trace_id") or "").strip().lower()
+                if not t_app or not t_tid:
+                    continue
+                sids = []
+                if target.get("span_id"):
+                    sids.append(str(target["span_id"]).strip().lower())
+                for sid in target.get("span_ids") or ():
+                    if sid:
+                        sids.append(str(sid).strip().lower())
+                for sid in sids:
+                    span_candidates.setdefault((t_app, sid), set()).add(t_tid)
+            span_trace_map = {
+                f"{app}:{sid}": next(iter(tids)) for (app, sid), tids in span_candidates.items() if len(tids) == 1
+            }
+            if span_trace_map:
+                effective_followup["span_trace_map"] = span_trace_map
             trunc_note = ""
             if trace_ctx.get("truncated") and isinstance(trace_ctx.get("total_targets"), int):
                 trunc_note = (

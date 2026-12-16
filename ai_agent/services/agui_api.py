@@ -536,7 +536,6 @@ def prepare_history(
             bk_biz_id=bk_biz_id,
             trace_ids=explicit_tids,
             expected_alert_ids=expected_alerts,
-            explicit_alert_ids=explicit_alerts,
         )
         # 不提前写入 followup_context，避免屏蔽 plain_turn 与动态推荐追问的告警绑定校验。
         if explicit_tids:

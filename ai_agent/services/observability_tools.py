@@ -1086,14 +1086,25 @@ class InlineObservabilitySession:
                         actual_trace = (
                             str(summary_span.get("traceId") or summary_span.get("trace_id") or "").strip().lower()
                         )
-            expected_traces = [
-                str(tid).strip().lower()
-                for tid in (self.followup_context.get("trace_ids") or ())
-                if str(tid or "").strip()
-            ]
-            single_expected = str(self.followup_context.get("trace_id") or "").strip().lower()
-            if single_expected and single_expected not in expected_traces:
-                expected_traces.append(single_expected)
+            req_app = str(values.get("app_name") or "").strip()
+            req_span = str(values.get("span_id") or "").strip().lower()
+            span_trace_map = self.followup_context.get("span_trace_map")
+            mapped_expected = (
+                str(span_trace_map.get(f"{req_app}:{req_span}") or "").strip().lower()
+                if isinstance(span_trace_map, dict) and req_app and req_span
+                else ""
+            )
+            if mapped_expected:
+                expected_traces = [mapped_expected]
+            else:
+                expected_traces = [
+                    str(tid).strip().lower()
+                    for tid in (self.followup_context.get("trace_ids") or ())
+                    if str(tid or "").strip()
+                ]
+                single_expected = str(self.followup_context.get("trace_id") or "").strip().lower()
+                if single_expected and single_expected not in expected_traces:
+                    expected_traces.append(single_expected)
             if expected_traces and actual_trace and actual_trace not in expected_traces:
                 facts["trace_id_mismatch"] = True
                 if len(expected_traces) == 1:
