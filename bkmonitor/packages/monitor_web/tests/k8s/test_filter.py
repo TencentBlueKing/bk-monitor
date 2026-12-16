@@ -10,7 +10,7 @@ specific language governing permissions and limitations under the License.
 
 from unittest import mock
 
-from django.test import TestCase, override_settings
+from django.test import TestCase
 from django.utils import timezone
 
 from bkmonitor.models import BCSCluster
@@ -627,7 +627,6 @@ class TestWorkloadOverview(TestCase):
         self.assertEqual(expect_result, actual_result)
 
 
-@override_settings(K8S_LIST_QUERY_OPTIMIZE_ENABLED=True, K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST=[])
 class TestK8sListResources(TestCase):
     databases = {"default", "monitor_api"}
 
@@ -1433,7 +1432,7 @@ class TestK8sListResources(TestCase):
                 "sum by (workload_kind, workload_name, namespace, container_name, pod_name) "
                 '(last_over_time(rate(container_cpu_usage_seconds_total{bcs_cluster_id="BCS-K8S-00000",'
                 'container_name!="POD",namespace="blueking",workload_name="bk-monitor-web",'
-                'container_name=~"(monitor)"}[1m])[1m:]))'
+                'container_name=~"(monitor)"}[1m])[1m:1m]))'
             ),
         )
         query_result = [

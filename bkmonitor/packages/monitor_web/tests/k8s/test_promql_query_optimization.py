@@ -9,11 +9,8 @@ specific language governing permissions and limitations under the License.
 """
 
 import re
-from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
-
-from django.conf import settings
 
 try:
     import promql_parser
@@ -37,7 +34,6 @@ from monitor_web.k8s.core.promql_query import (
     _normalize_timestamp_ms,
     format_unify_query_promql_series,
     get_k8s_short_window,
-    is_k8s_list_query_optimize_enabled,
     query_k8s_promql_series,
 )
 from monitor_web.k8s.resources import K8sOverviewResource, ListK8SResources, ResourceTrendResource
@@ -63,11 +59,9 @@ def _raw_series(dimensions: dict[str, str], points: list[list[float | int | None
     }
 
 
-def _make_meta(meta_cls, *, optimize_templates: bool = True):
+def _make_meta(meta_cls):
     with patch("api.kubernetes.default.GetClusterInfoFromBcsSpaceResource.request", return_value={}):
-        meta = meta_cls(BIZ_ID, CLUSTER_ID)
-    meta.use_legacy_promql = not optimize_templates
-    return meta
+        return meta_cls(BIZ_ID, CLUSTER_ID)
 
 
 class TestPromqlFormatter(TestCase):
@@ -277,12 +271,6 @@ class TestPromqlFormatter(TestCase):
 
 
 class TestListResourcesPromqlStrategy(TestCase):
-    def setUp(self):
-        # 该模块为纯 unittest.TestCase，无法使用 Django override_settings，直接在运行时开启灰度
-        patcher = patch.object(settings, "K8S_LIST_QUERY_OPTIMIZE_ENABLED", True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
     def test_sum_short_window_hit_skips_full_window_fallback(self):
         meta = _make_meta(K8sContainerMeta)
         start_ts = END_TS - SEVEN_DAYS
@@ -640,32 +628,6 @@ class TestListResourcesPromqlStrategy(TestCase):
         self.assertIn("[1m])", fb_req["promql"])
         self.assertEqual([obj.name for obj in result], ["c-a"])
 
-    def test_gray_disabled_capacity_ratio_keeps_fixed_one_minute_numerator(self):
-        meta = _make_meta(K8sNodeMeta, optimize_templates=False)
-        start_ts = END_TS - SEVEN_DAYS
-        with (
-            patch("monitor_web.k8s.core.promql_query.settings") as mock_settings,
-            patch(
-                "monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.request", return_value={"series": []}
-            ) as mock_graph_uq,
-        ):
-            mock_settings.K8S_LIST_QUERY_OPTIMIZE_ENABLED = False
-            mock_settings.K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST = []
-            meta.get_from_promql(
-                start_ts,
-                END_TS,
-                order_by="-node_cpu_capacity_ratio",
-                page_size=20,
-                method="avg",
-            )
-        req = mock_graph_uq.call_args.args[0]
-        promql = req["query_configs"][0]["promql"]
-        filter_string = ",".join([meta.filter.filter_string(), 'resource="cpu"'])
-        request_expr = meta.pod_requests_with_sidecar_expr(filter_string)
-        self.assertIn(f"avg_over_time({request_expr}[1m:])", promql)
-        self.assertNotIn(f"avg_over_time({request_expr}[7d", promql)
-        self.assertNotIn(f"avg_over_time({request_expr}[1m:1m])", promql)
-
 
 class TestListAndTrendContract(TestCase):
     column = "container_cpu_usage_seconds_total"
@@ -691,7 +653,6 @@ class TestListAndTrendContract(TestCase):
             "count_mode": "has_more",
             "include_sort_values": True,
         }
-        self.enterContext(patch.object(settings, "K8S_LIST_QUERY_OPTIMIZE_ENABLED", True))
         self.enterContext(patch("monitor_web.k8s.resources.load_resource_meta", return_value=self.meta))
         self.enterContext(
             patch("monitor_web.k8s.resources.GetScenarioMetric.request", return_value={"unit": "core", "name": "CPU"})
@@ -964,25 +925,26 @@ class TestListAndTrendContract(TestCase):
                 listing = ListK8SResources().perform_request({**self.params, "method": "max"})
                 self.assertNotIn("sort_values", listing)
 
-    def test_gray_off_ignores_optional_fields(self):
-        with (
-            patch.object(settings, "K8S_LIST_QUERY_OPTIMIZE_ENABLED", False),
-            patch.object(settings, "K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST", []),
-            patch(
-                "monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.request", return_value={"series": []}
-            ),
-        ):
-            self.assertEqual(ListK8SResources().perform_request(self.params), {"count": 0, "items": []})
-        self.uq.assert_not_called()
+    def test_seven_day_cpu_list_and_chart_only_query_recent_minutes_when_page_is_full(self):
+        self.uq.return_value = {"series": [self.row("a", 3), self.row("b", 2), self.row("c", 1)]}
+        for mode, limit in (("has_more", 3), ("none", 2)):
+            with self.subTest(mode=mode):
+                self.uq.reset_mock()
+                result = ListK8SResources().perform_request(
+                    {**self.params, "count_mode": mode, "include_sort_values": mode == "has_more"}
+                )
+                self.uq.assert_called_once()
+                query = self.uq.call_args.args[0]
+                self.assertTrue(query["promql"].startswith(f"topk({limit},"))
+                self.assertIn("[1m])[1m:1m]", query["promql"])
+                self.assertEqual(query["step"], "60s")
+                self.assertEqual(int(query["start"]), self.end - K8S_SHORT_WINDOW_SECONDS)
+                self.assertEqual(int(query["end"]), self.end - 60)
+                self.assertEqual("sort_values" in result, mode == "has_more")
+                self.db.assert_not_called()
 
 
 class TestResourceTrendPromqlStrategy(TestCase):
-    def setUp(self):
-        # 该模块为纯 unittest.TestCase，无法使用 Django override_settings，直接在运行时开启灰度
-        patcher = patch.object(settings, "K8S_LIST_QUERY_OPTIMIZE_ENABLED", True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
     def test_trend_sum_uses_short_window_only_and_handles_empty_or_stale_series(self):
         start_ts = END_TS - SEVEN_DAYS
         latest_ms = LAST_MINUTE_MS
@@ -1094,166 +1056,6 @@ class TestResourceTrendPromqlStrategy(TestCase):
         mock_check_perm.assert_called_once_with(fake_request, expected_auth_data)
         self.assertEqual(validated["bcs_cluster_id"], CLUSTER_ID)
 
-    def test_gray_switch_controls_global_whitelist_and_legacy_fallback(self):
-        with patch("monitor_web.k8s.core.promql_query.settings") as mock_settings:
-            mock_settings.K8S_LIST_QUERY_OPTIMIZE_ENABLED = True
-            mock_settings.K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST = []
-            self.assertTrue(is_k8s_list_query_optimize_enabled(BIZ_ID))
-
-            mock_settings.K8S_LIST_QUERY_OPTIMIZE_ENABLED = False
-            mock_settings.K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST = [99]
-            self.assertFalse(is_k8s_list_query_optimize_enabled(BIZ_ID))
-            self.assertTrue(is_k8s_list_query_optimize_enabled(99))
-            self.assertTrue(is_k8s_list_query_optimize_enabled("99"))
-
-        # 配置项缺失（例如升级后未下发动态配置）时应默认关闭，保持旧链路
-        with patch("monitor_web.k8s.core.promql_query.settings", SimpleNamespace()):
-            self.assertFalse(is_k8s_list_query_optimize_enabled(BIZ_ID))
-
-        meta = _make_meta(K8sContainerMeta)
-        start_ts = END_TS - FIVE_DAYS
-        legacy_series = [
-            {
-                "dimensions": {
-                    "workload_kind": "Deployment",
-                    "workload_name": "app",
-                    "namespace": "ns-a",
-                    "pod_name": "pod-a",
-                    "container_name": "c-a",
-                },
-                "datapoints": [[0.5, LAST_MINUTE_MS]],
-            }
-        ]
-        with (
-            patch("monitor_web.k8s.core.promql_query.settings") as mock_settings,
-            patch("monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.request") as mock_graph_uq,
-            patch("api.unify_query.default.QueryDataByPromqlResource.request") as mock_promql_uq,
-        ):
-            mock_settings.K8S_LIST_QUERY_OPTIMIZE_ENABLED = False
-            mock_settings.K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST = []
-            mock_graph_uq.return_value = {"series": legacy_series}
-
-            objs = meta.get_from_promql(
-                start_ts, END_TS, order_by="-container_cpu_usage_seconds_total", page_size=20, method="sum"
-            )
-            self.assertEqual(len(objs), 1)
-            mock_promql_uq.assert_not_called()
-            mock_graph_uq.assert_called_once()
-            legacy_req = mock_graph_uq.call_args.args[0]
-            self.assertEqual(legacy_req["start_time"], start_ts)
-            self.assertEqual(legacy_req["end_time"], END_TS)
-            self.assertEqual(legacy_req["type"], "range")
-            self.assertEqual(legacy_req["query_configs"][0]["interval"], 60)
-
-            mock_graph_uq.reset_mock()
-            with (
-                patch("monitor_web.k8s.resources.load_resource_meta", return_value=_make_meta(K8sContainerMeta)),
-                patch(
-                    "monitor_web.k8s.resources.GetScenarioMetric.request",
-                    return_value={"unit": "core", "name": "CPU"},
-                ),
-            ):
-                trends = ResourceTrendResource().perform_request(
-                    {
-                        "bk_biz_id": BIZ_ID,
-                        "bcs_cluster_id": CLUSTER_ID,
-                        "resource_type": "container",
-                        "scenario": "performance",
-                        "resource_list": ["ns-a|pod-a:c-a"],
-                        "start_time": start_ts,
-                        "end_time": END_TS,
-                        "method": "avg",
-                        "filter_dict": {},
-                        "column": "container_cpu_usage_seconds_total",
-                    }
-                )
-            self.assertEqual(len(trends), 1)
-            mock_promql_uq.assert_not_called()
-            mock_graph_uq.assert_called_once()
-            trend_req = mock_graph_uq.call_args.args[0]
-            self.assertEqual(trend_req["start_time"], start_ts)
-            self.assertEqual(trend_req["end_time"], END_TS)
-            self.assertEqual(trend_req["type"], "range")
-            self.assertEqual(trend_req["query_configs"][0]["interval"], 60)
-
-    def test_trend_reads_gray_switch_once_per_request(self):
-        start_ts = END_TS - FIVE_DAYS
-        meta = _make_meta(K8sContainerMeta)
-        series_resp = {
-            "series": [
-                _raw_series(
-                    {"namespace": "ns-a", "pod_name": "pod-a", "container_name": "c-a"},
-                    [[0.5, LAST_MINUTE_MS]],
-                )
-            ]
-        }
-        with (
-            patch("monitor_web.k8s.resources.is_k8s_list_query_optimize_enabled", side_effect=[True, False]) as mock_sw,
-            patch("monitor_web.k8s.resources.load_resource_meta", return_value=meta),
-            patch("monitor_web.k8s.resources.GetScenarioMetric.request", return_value={"unit": "", "name": ""}),
-            patch("api.unify_query.default.QueryDataByPromqlResource.request", return_value=series_resp) as mock_uq,
-            patch("monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.request") as mock_legacy,
-        ):
-            trends = ResourceTrendResource().perform_request(
-                {
-                    "bk_biz_id": BIZ_ID,
-                    "bcs_cluster_id": CLUSTER_ID,
-                    "resource_type": "container",
-                    "scenario": "performance",
-                    "resource_list": ["ns-a|pod-a:c-a"],
-                    "start_time": start_ts,
-                    "end_time": END_TS,
-                    "method": "avg",
-                    "filter_dict": {},
-                    "column": "container_cpu_usage_seconds_total",
-                }
-            )
-        mock_sw.assert_called_once_with(BIZ_ID)
-        mock_uq.assert_called_once()
-        mock_legacy.assert_not_called()
-        self.assertEqual(len(trends), 1)
-        self.assertEqual(trends[0]["container_cpu_usage_seconds_total"]["datapoints"], [[0.5, LAST_MINUTE_MS]])
-
-    def test_trend_restores_meta_legacy_flag_after_request(self):
-        meta = _make_meta(K8sContainerMeta, optimize_templates=False)
-        self.assertTrue(meta.use_legacy_promql)
-        start_ts = END_TS - 600
-        payload = {
-            "bk_biz_id": BIZ_ID,
-            "bcs_cluster_id": CLUSTER_ID,
-            "resource_type": "container",
-            "scenario": "performance",
-            "resource_list": ["ns-a|pod-a:c-a"],
-            "start_time": start_ts,
-            "end_time": END_TS,
-            "method": "sum",
-            "filter_dict": {},
-            "column": "container_cpu_usage_seconds_total",
-        }
-        series_resp = {
-            "series": [
-                _raw_series(
-                    {"namespace": "ns-a", "pod_name": "pod-a", "container_name": "c-a"},
-                    [[0.5, LAST_MINUTE_MS]],
-                )
-            ]
-        }
-        with (
-            patch("monitor_web.k8s.resources.load_resource_meta", return_value=meta),
-            patch("monitor_web.k8s.resources.GetScenarioMetric.request", return_value={"unit": "", "name": ""}),
-            patch("api.unify_query.default.QueryDataByPromqlResource.request", return_value=series_resp),
-        ):
-            ResourceTrendResource().perform_request(payload)
-        self.assertTrue(meta.use_legacy_promql)
-
-        with (
-            patch("monitor_web.k8s.resources.load_resource_meta", return_value=meta),
-            patch("monitor_web.k8s.resources.GetScenarioMetric.request", side_effect=RuntimeError("boom")),
-        ):
-            with self.assertRaises(RuntimeError):
-                ResourceTrendResource().perform_request(payload)
-        self.assertTrue(meta.use_legacy_promql)
-
     def test_trend_chooses_recent_minute_independently_per_resource(self):
         start_ts = END_TS - FIVE_DAYS
         meta = _make_meta(K8sContainerMeta)
@@ -1292,56 +1094,6 @@ class TestResourceTrendPromqlStrategy(TestCase):
         by_res = {item["resource_name"]: item[column]["datapoints"] for item in trends}
         self.assertEqual(by_res["ns-a|pod-a:c-a"], [[0.3, LAST_MINUTE_MS - 120000]])
         self.assertEqual(by_res["ns-a|pod-b:c-b"], [[0.7, LAST_MINUTE_MS]])
-
-    def test_trend_legacy_endpoint_keeps_trailing_null_semantics(self):
-        start_ts = END_TS - FIVE_DAYS
-        latest_ms = END_TS * 1000
-        old_ms = (END_TS - 600) * 1000
-        legacy_series = {
-            "series": [
-                {
-                    "dimensions": {"namespace": "ns-a", "pod_name": "pod-live"},
-                    "datapoints": [[5, latest_ms]],
-                },
-                {
-                    "dimensions": {"namespace": "ns-a", "pod_name": "pod-stale"},
-                    "datapoints": [[7, old_ms], [None, latest_ms]],
-                },
-            ]
-        }
-        with (
-            patch("monitor_web.k8s.resources.is_k8s_list_query_optimize_enabled", return_value=False),
-            patch(
-                "monitor_web.k8s.resources.load_resource_meta",
-                return_value=_make_meta(K8sPodMeta, optimize_templates=False),
-            ),
-            patch(
-                "monitor_web.k8s.resources.GetScenarioMetric.request",
-                return_value={"unit": "bytes", "name": "Memory"},
-            ),
-            patch(
-                "monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.request",
-                return_value=legacy_series,
-            ) as mock_graph_uq,
-        ):
-            trends = ResourceTrendResource().perform_request(
-                {
-                    "bk_biz_id": BIZ_ID,
-                    "bcs_cluster_id": CLUSTER_ID,
-                    "resource_type": "pod",
-                    "scenario": "performance",
-                    "resource_list": ["ns-a|pod-live", "ns-a|pod-stale"],
-                    "start_time": start_ts,
-                    "end_time": END_TS,
-                    "method": "sum",
-                    "filter_dict": {},
-                    "column": "container_memory_working_set_bytes",
-                }
-            )
-        mock_graph_uq.assert_called_once()
-        by_name = {item["resource_name"]: item["container_memory_working_set_bytes"]["datapoints"] for item in trends}
-        self.assertEqual(by_name["ns-a|pod-live"], [[5, latest_ms]])
-        self.assertEqual(by_name["ns-a|pod-stale"], [[None, latest_ms]])
 
 
 class TestPromqlTemplatesSyntaxAndSemantics(TestCase):
@@ -1511,7 +1263,7 @@ class TestPromqlTemplatesSyntaxAndSemantics(TestCase):
                         self.assertNotIn(f"_over_time({request_expr}[7d", promql)
                         self._assert_valid_promql_structure(promql)
 
-    def test_gpu_anomaly_baseline_uses_fixed_step_in_optimized_templates(self):
+    def test_gpu_anomaly_baseline_uses_fixed_step_in_list_and_trend_queries(self):
         start_ts = END_TS - SEVEN_DAYS
         for meta_cls in (K8sNodeMeta, K8sClusterMeta):
             with self.subTest(meta=meta_cls.__name__):
@@ -1522,53 +1274,3 @@ class TestPromqlTemplatesSyntaxAndSemantics(TestCase):
                 self.assertIn("[1d:1m]", promql)
                 self.assertNotIn("[1d:1h]", promql)
                 self._assert_valid_promql_structure(promql)
-
-    def test_legacy_templates_match_baseline_when_gray_disabled(self):
-        start_ts = END_TS - SEVEN_DAYS
-
-        # 容量比分子：旧模板固定 [1m:] 窗口，不随 agg_interval 放大
-        for meta_cls in (K8sNodeMeta, K8sClusterMeta):
-            for metric, resource in (
-                ("node_cpu_capacity_ratio", "cpu"),
-                ("node_memory_capacity_ratio", "memory"),
-            ):
-                for method in ("sum", "avg", "max", "min", "count"):
-                    with self.subTest(meta=meta_cls.__name__, metric=metric, method=method):
-                        meta = _make_meta(meta_cls, optimize_templates=False)
-                        meta.set_agg_method(method)
-                        meta.set_agg_interval(start_ts, END_TS)
-                        promql = getattr(meta, f"meta_prom_with_{metric}")
-                        filter_string = ",".join([meta.filter.filter_string(), f'resource="{resource}"'])
-                        request_expr = meta.pod_requests_with_sidecar_expr(filter_string)
-                        self.assertIn(f"{meta.agg_method}_over_time({request_expr}[1m:])", promql)
-                        self.assertNotIn(f"_over_time({request_expr}[7d", promql)
-                        self.assertNotIn("[1m:1m]", promql)
-
-        # 裸 gauge 保持 [agg_interval:] 子查询，速率窗口保持 1m
-        container = _make_meta(K8sContainerMeta, optimize_templates=False)
-        container.set_agg_method("avg")
-        container.set_agg_interval(start_ts, END_TS)
-        memory_promql = container.meta_prom_with_container_memory_working_set_bytes
-        self.assertIn("[7d:]", memory_promql)
-        self.assertNotIn("[7d:1m]", memory_promql)
-        self.assertNotIn("[7d]", memory_promql)
-        cpu_promql = container.meta_prom_with_container_cpu_usage_seconds_total
-        self.assertIn("[1m])[7d:]", cpu_promql)
-        self.assertNotIn("[7d:1h]", cpu_promql)
-
-        # 复合表达式保持 [agg_interval:] 子查询
-        pod = _make_meta(K8sPodMeta, optimize_templates=False)
-        pod.set_agg_method("avg")
-        pod.set_agg_interval(start_ts, END_TS)
-        pod_memory_promql = pod.meta_prom_with_container_memory_working_set_bytes
-        self.assertIn("[7d:]", pod_memory_promql)
-        self.assertNotIn("[7d:1m]", pod_memory_promql)
-
-        # GPU 掉卡基线保持 [1d:]
-        for meta_cls in (K8sNodeMeta, K8sClusterMeta):
-            meta = _make_meta(meta_cls, optimize_templates=False)
-            meta.set_agg_method("avg")
-            meta.set_agg_interval(start_ts, END_TS)
-            promql = meta.meta_prom_with_node_gpu_anomaly_count
-            self.assertIn("[1d:]", promql)
-            self.assertNotIn("[1d:1m]", promql)

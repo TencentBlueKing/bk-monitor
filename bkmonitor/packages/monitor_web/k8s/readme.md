@@ -313,10 +313,10 @@ rest/v2/k8s/resources/list_resources/
 | count_mode     | str    | 否   | 默认 `total` 返回 `count`，`has_more` 返回是否还有下一页，`none` 只取列表 |
 | include_sort_values | bool | 否 | 是否请求排序列的值，默认为 False |
 
-后两个参数仅在 `with_history=true` 且查询优化开启时生效。滚动列表优先读取布尔值 `has_more`，缺少时使用 `count`。
+`count_mode` 和 `include_sort_values` 仅在 `with_history=true` 时生效。滚动列表优先读取布尔值 `has_more`，缺少时使用 `count`。
 排序列覆盖整页且数据完整时可返回 `sort_values`，格式与 `resource_trend` 相同。未返回或资源不匹配时，仍通过趋势接口取值。
 
-开启查询优化后，排序列和趋势列按资源分别从最近 3 个完整分钟中选取最新有效点，保留原时间戳和零值。
+排序列和趋势列按资源分别从最近 3 个完整分钟中选取最新有效点，保留原时间戳和零值。
 这 3 个分钟均无有效值时显示为空，更早的数据仍可参与列表排序。选择的时间范围不足 1 分钟时，仅在原始结束时间求值。
 `max`、`min`、`avg` 的窗口聚合保留原时间范围和取整规则，3 分钟仅限制返回结果的求值时刻。
 
