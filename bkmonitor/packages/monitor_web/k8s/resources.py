@@ -14,6 +14,7 @@ import time
 from collections import OrderedDict, defaultdict
 from typing import Any, Literal
 
+import promql_parser
 from django.core.exceptions import FieldError
 from django.core.paginator import Paginator
 from django.db.models import Count, Q, QuerySet
@@ -740,12 +741,9 @@ class ListK8SResources(K8sOverviewResource):
         if sort_series and len(sort_series) >= len(resource_list):
             values = {}
             for line in sort_series[: len(resource_list)]:
-                name = resource_meta.get_resource_name(line)
+                name = resource_meta.get_resource_name(line, include_namespace=True)
                 if resource_type in {"workload", "pod", "service", "ingress", "container"} and "|" not in name:
-                    namespace = line["dimensions"].get("namespace")
-                    if not namespace:
-                        break
-                    name = f"{namespace}|{name}"
+                    break
                 values[name] = line["datapoints"]
             if len(values) == len(resource_list):
                 metric = resource.k8s.get_scenario_metric(metric_id=column, scenario=scenario, bk_biz_id=bk_biz_id)
@@ -845,46 +843,34 @@ class ResourceTrendResource(K8sOverviewResource):
         ListK8SResources().add_filter(resource_meta, validated_request_data["filter_dict"])
         column = validated_request_data["column"]
         metric = resource.k8s.get_scenario_metric(metric_id=column, scenario=scenario, bk_biz_id=bk_biz_id)
-        if resource_type == "workload":
-            # workload 单独处理
-            promql_list = []
-            for wl in resource_list:
-                # workload 资源，需要带上namespace 信息: blueking|Deployment:bk-monitor-web
-                try:
-                    ns, wl = wl.split("|")
-                except ValueError:
-                    # 不符合预期的数据， ns置空
-                    ns = ""
-                tmp_filter_chain = []
-                tmp_filter_chain.append(load_resource_filter(resource_type, [wl]))
-                tmp_filter_chain.append(load_resource_filter("namespace", [ns]))
-                [resource_meta.filter.add(filter_obj) for filter_obj in tmp_filter_chain]
-                promql_list.append(getattr(resource_meta, f"meta_prom_with_{column}"))
-                [resource_meta.filter.remove(filter_obj) for filter_obj in tmp_filter_chain]
-            promql = " or ".join(promql_list)
-        elif resource_type in {"pod", "service", "ingress", "container"}:
-            promql = self.build_namespaced_trend_query(resource_meta, resource_type, column, resource_list)
+        if resource_type in {"workload", "pod", "service", "ingress", "container"}:
+            queries = self.build_namespaced_trend_queries(resource_meta, resource_type, column, resource_list)
         else:
             if resource_type != "cluster":
                 resource_meta.filter.add(load_resource_filter(resource_type, resource_list))
-            # 不用topk 因为有resource_list
-            promql = getattr(resource_meta, f"meta_prom_with_{column}")
+            queries = [(getattr(resource_meta, f"meta_prom_with_{column}"), [])]
+
+        # 旧客户端的无命名空间 ID 需要在所有批次中判断是否唯一。
+        series = []
+        complete_ids = set()
+        for promql, ids in queries:
+            batch = query_k8s_promql_series(
+                bk_biz_id=bk_biz_id, promql=promql, start_time=start_time, end_time=end_time
+            )
+            series.extend(batch)
+            if getattr(batch, "complete", False):
+                complete_ids.update(ids)
 
         series_map = {}
-        series = query_k8s_promql_series(bk_biz_id=bk_biz_id, promql=promql, start_time=start_time, end_time=end_time)
         bounds = get_k8s_query_bounds(start_time, end_time)
 
         if resource_type in {"pod", "service", "ingress", "container"}:
-            # 复合 ID 已通过查询构造时的校验。仅完整响应可以确认缺失项无数据，避免前端按 Pod 拆分重查。
-            if getattr(series, "complete", False):
-                series_map = {name: [] for name in resource_list if "|" in name}
+            # 仅完整批次中通过校验的复合 ID 可以确认无数据，避免前端按 Pod 拆分重查。
+            series_map = {name: [] for name in resource_list if name in complete_ids and "|" in name}
             named_series = self.iter_namespaced_trend_series(series, resource_list, resource_meta)
         else:
-            named_series = ((resource_meta.get_resource_name(line), line) for line in series)
+            named_series = ((resource_meta.get_resource_name(line, include_namespace=True), line) for line in series)
         for resource_name, line in named_series:
-            if resource_type == "workload":
-                # workload 补充namespace
-                resource_name = f"{line['dimensions']['namespace']}|{resource_name}"
             point = get_k8s_recent_point(line.get("datapoints"), bounds)
             # 同一资源的标签变化会产生多条时序，不让较旧或空的行覆盖更新的有效点。
             previous = series_map.get(resource_name)
@@ -905,11 +891,12 @@ class ResourceTrendResource(K8sOverviewResource):
             for name, datapoints in series_map.items()
         ]
 
-    @staticmethod
-    def build_namespaced_trend_query(
-        resource_meta: K8sResourceMeta, resource_type: str, column: str, resource_list: list[str]
-    ) -> str:
-        resources_by_namespace = defaultdict(list)
+    @classmethod
+    def build_namespaced_trend_queries(
+        cls, resource_meta: K8sResourceMeta, resource_type: str, column: str, resource_list: list[str]
+    ) -> list[tuple[str, list[str]]]:
+        # 只合并同 namespace、同 workload kind 或同 Pod 下的名称，保留原始 ID 供逐批判空。
+        groups = defaultdict(dict)
         for key in resource_list:
             namespace, separator, resource_name = str(key).partition("|")
             if separator:
@@ -919,31 +906,75 @@ class ResourceTrendResource(K8sOverviewResource):
                     raise serializers.ValidationError({"resource_list": str(exc)}) from exc
             else:
                 namespace, resource_name = None, namespace
-            pod_name = None
-            if resource_type == "container" and separator:
-                pod_name, pod_separator, resource_name = resource_name.partition(":")
+            owner = None
+            if resource_type == "workload":
+                # 兼容旧请求未带 namespace 的空匹配条件。
+                namespace = namespace or ""
+                kind, kind_separator, name = resource_name.partition(":")
+                if kind_separator:
+                    owner, resource_name = kind.strip(), name.strip()
+            elif resource_type == "container" and separator:
+                owner, pod_separator, resource_name = resource_name.partition(":")
                 if not pod_separator:
                     raise serializers.ValidationError({"resource_list": "A qualified container must include its Pod."})
-            for name in [resource_name] + ([pod_name] if pod_name is not None else []):
+            for name in [resource_name] + ([owner] if resource_type == "container" and separator else []):
                 if len(name) > 253 or not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", name):
                     raise serializers.ValidationError({"resource_list": "Invalid Kubernetes resource name."})
-            resources_by_namespace[(namespace, pod_name)].append(resource_name)
+            groups[namespace, owner][resource_name] = key
 
-        # Keep the selected namespace and authorization filters on every branch.
+        # 每个分支保留原有过滤条件，且临时条件不能影响下一组。
         base_filters = resource_meta.filter.filters
-        promql = []
+        branches = []
         try:
-            for (namespace, pod_name), resource_names in resources_by_namespace.items():
+            for (namespace, owner), resources in groups.items():
                 resource_meta.filter.filters = base_filters.copy()
                 if namespace is not None:
                     resource_meta.filter.add(load_resource_filter("namespace", namespace))
-                if pod_name is not None:
-                    resource_meta.filter.add(load_resource_filter("pod", pod_name))
-                resource_meta.filter.add(load_resource_filter(resource_type, resource_names))
-                promql.append(f"({getattr(resource_meta, f'meta_prom_with_{column}')})")
+                if owner:
+                    if resource_type == "workload":
+                        resource_meta.filter.add(load_resource_filter("workload", f"{owner}:"))
+                    else:
+                        resource_meta.filter.add(load_resource_filter("pod", owner))
+                if resource_type == "workload" and len(resources) > 1:
+                    # WorkloadFilter 只支持单值，kind 与名称都必须保留 workload 类型供关联指标排除。
+                    names = "|".join(re.escape(name) for name in resources)
+                    resource_meta.filter.add(load_resource_filter("workload", f"^({names})$", fuzzy=True))
+                else:
+                    resource_meta.filter.add(load_resource_filter(resource_type, list(resources)))
+                branches.append((getattr(resource_meta, f"meta_prom_with_{column}"), list(resources.values())))
         finally:
             resource_meta.filter.filters = base_filters
-        return " or ".join(promql)
+        return cls.batch_trend_queries(branches)
+
+    @staticmethod
+    def batch_trend_queries(branches: list[tuple[str, list[str]]]) -> list[tuple[str, list[str]]]:
+        # UQ queryList 对每个向量选择器计数，不能按资源个数或 or 文本切断指标内部的关联和比率。
+        query_limit = 20
+        batches = []
+        expressions, ids = [], []
+        used = 0
+        for expression, keys in branches:
+            selectors = 0
+
+            def count_selector(node):
+                nonlocal selectors
+                if isinstance(node, promql_parser.VectorSelector):
+                    selectors += 1
+                return True
+
+            promql_parser.walk(promql_parser.parse(expression), count_selector)
+            if selectors > query_limit:
+                raise serializers.ValidationError({"column": "Metric exceeds the PromQL query limit."})
+            if used + selectors > query_limit:
+                batches.append((" or ".join(expressions), ids))
+                expressions, ids = [], []
+                used = 0
+            expressions.append(f"({expression})")
+            ids.extend(keys)
+            used += selectors
+        if expressions:
+            batches.append((" or ".join(expressions), ids))
+        return batches
 
     @staticmethod
     def iter_namespaced_trend_series(series, resource_list, resource_meta):
