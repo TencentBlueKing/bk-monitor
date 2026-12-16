@@ -401,6 +401,10 @@ class ApplicationConfig(BkCollectorConfig):
         if all_app_config:
             config.update(all_app_config)
 
+        remote = self.get_sdk_remote_configs(NormalTypeValueConfig.APP_LEVEL).get(self.app_name)
+        if remote:
+            self.merge_config(config, {"sdk_remote_config": remote})
+
         service_configs = self.get_sub_configs("service_name", ApdexConfig.SERVICE_LEVEL)
         if service_configs:
             config["service_configs"] = service_configs
@@ -462,6 +466,23 @@ class ApplicationConfig(BkCollectorConfig):
             return []
 
         return json.loads(json_value)
+
+    def get_sdk_remote_configs(self, level: str) -> dict:
+        """Admin 保存时已校验，按作用域原样下发，保留显式清空的空数组。"""
+        scope = (self.bk_biz_id, self.app_name, level)
+        if self.config_cache:
+            cached = self.config_cache.get_app_configs(NormalTypeValueConfig, *scope)
+            rows = (row for row in cached if row.type == ConfigTypes.SDK_REMOTE_CONFIG)
+        else:
+            rows = NormalTypeValueConfig.configs(*scope).filter(type=ConfigTypes.SDK_REMOTE_CONFIG)
+
+        configs = {}
+        for row in rows:
+            try:
+                configs[row.config_key] = json.loads(row.value)
+            except json.JSONDecodeError:
+                logger.warning("忽略无法解析的 SDK 配置，配置 ID %s", row.pk)
+        return configs
 
     def get_metrics_filter_config(self) -> dict:
         params = {"bk_biz_id": self._application.bk_biz_id, "app_name": self._application.app_name}
@@ -739,7 +760,8 @@ class ApplicationConfig(BkCollectorConfig):
     def get_sub_configs(self, unique_key: str, config_level):
         apdex_configs = self.get_apdex_config(config_level)
         sampler_configs = self.get_random_sampler_config(config_level)
-        keys = set(sampler_configs.keys()) | set(apdex_configs.keys())
+        remote_configs = self.get_sdk_remote_configs(config_level) if config_level == ApdexConfig.SERVICE_LEVEL else {}
+        keys = sampler_configs.keys() | apdex_configs.keys() | remote_configs.keys()
         configs = []
         for key in sorted(keys):
             config = {}
@@ -749,6 +771,8 @@ class ApplicationConfig(BkCollectorConfig):
                 config["apdex_config"] = apdex_config
             if sampler_config:
                 config["sampler_config"] = sampler_config
+            if key in remote_configs:
+                config["sdk_remote_config"] = remote_configs[key]
             config["unique_key"] = key
             configs.append(config)
         return configs
@@ -1017,6 +1041,9 @@ class ApplicationConfig(BkCollectorConfig):
         """使用all_*_configs的配置替换configs中同 key 的配置"""
         help_merge_dict = {configs[key]: configs for configs in configs}
         for all_config in all_configs:
+            previous = help_merge_dict.get(all_config[key], {})
+            if "sdk_remote_config" in previous:
+                all_config = {**all_config, "sdk_remote_config": previous["sdk_remote_config"]}
             help_merge_dict[all_config[key]] = all_config
         return list(help_merge_dict.values())
 
