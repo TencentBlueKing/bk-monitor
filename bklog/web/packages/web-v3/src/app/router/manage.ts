@@ -25,6 +25,7 @@
  */
 
 import { defineComponent, h, type AsyncComponentLoader, type Component } from 'vue';
+import { readRuntimeFlag } from '@/shared/utils/runtime-flags';
 import type { RouteRecordRaw } from 'vue-router';
 
 import { createVersionedAsyncView, createManageAsyncView, timedManageLoader } from './async-view';
@@ -172,7 +173,7 @@ const getManageRoutes = (): RouteRecordRaw[] => [
     // 根据当前环境（外部版/内部版）自动重定向到管理页默认子页面
     redirect: to => {
       // 外部版:跳转到“日志提取任务”
-      if (window.IS_EXTERNAL && JSON.parse(window.IS_EXTERNAL as string)) {
+      if (readRuntimeFlag('IS_EXTERNAL')) {
         return {
           path: '/manage/log-extract-task',
           query: {

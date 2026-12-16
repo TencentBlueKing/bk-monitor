@@ -26,6 +26,7 @@
 
 import { ServicesInstance } from '@/platform/services';
 import { asDictionary } from '@/shared/utils/typed-record';
+import { readRuntimeFlag } from '@/shared/utils/runtime-flags';
 import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import useLocale from '@/shared/composables/use-locale';
@@ -85,7 +86,7 @@ export default defineComponent({
     const showGroupBy = computed(() => props.requestData?.group_by.length > 0 && props.displayMode === 'group');
     const isFlattenMode = computed(() => props.requestData?.group_by.length > 0 && props.displayMode !== 'group');
 
-    const isExternal = window.IS_EXTERNAL === true;
+    const isExternal = readRuntimeFlag('IS_EXTERNAL');
     const ownerBaseList = [
       {
         id: 'no_owner',

@@ -28,6 +28,7 @@
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Tag as TTag } from 'tdesign-vue-next';
 import { includesValue } from '@/shared/utils/typed-record';
+import { readRuntimeFlag } from '@/shared/utils/runtime-flags';
 
 import { computed, defineComponent, ref } from 'vue';
 import Stratege from './strategy/index';
@@ -114,7 +115,7 @@ export default defineComponent({
         (getGroupStr.value || getDimensionStr.value || getYearStr.value),
     );
 
-    const isExternal = window.IS_EXTERNAL === true;
+    const isExternal = readRuntimeFlag('IS_EXTERNAL');
 
     // PO 环境进入聚类设置需同时具备 log_search 与 log_clustering。
     // 只授聚类配置不能隐式获得检索权；只授检索能看结果但看不到设置入口。

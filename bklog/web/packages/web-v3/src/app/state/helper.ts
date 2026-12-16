@@ -28,6 +28,7 @@ import type { ApplicationState } from './application-store.type';
 import { BK_LOG_STORAGE, ConsitionItem } from './store.type.ts';
 import { getDefaultOp, REVERSE_OPERATOR_MAP, getOperatorRequestParam } from '@/app/state/scene-filter-config';
 import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
+import { readRuntimeFlag } from '@/shared/utils/runtime-flags';
 import { retrieveFieldCacheService, storeCacheService } from '@/platform/persistence/index';
 
 export { isFeatureToggleOn };
@@ -52,11 +53,9 @@ export type OldFilterAdditionStorageItem = {
   value: Record<string, any>[];
 };
 
-const isExternalEnv = () => (window.IS_EXTERNAL ? JSON.parse(`${window.IS_EXTERNAL}`) : false);
-
 export const isAiAssistantActive = (val: string[]) => {
   // PO 环境（外部版）关闭 AI 入口，与场景化检索同一识别方式
-  if (isExternalEnv()) {
+  if (readRuntimeFlag('IS_EXTERNAL')) {
     return false;
   }
   return isFeatureToggleOn('ai_assistant', val);

@@ -34,7 +34,7 @@ declare global {
     timezone: string;
     MONITOR_URL: string;
     BK_LOGIN_URL: string;
-    ESB_DISABLED?: boolean;
+    ESB_DISABLED?: boolean | string;
     BK_USER_WEB_API_URL: string;
     BK_USER_WEB_TENANT_ID: string;
     BK_PAAS_API_HOST: string;
@@ -50,7 +50,10 @@ declare global {
     __IS_MONITOR_COMPONENT__?: boolean; // 是否是监控组件
     __IS_MONITOR_TRACE__?: boolean; // 是否是监控Trace组件
     __IS_MONITOR_APM__?: boolean; // 是否是监控APM组件
-    IS_EXTERNAL: boolean | string; // 开发环境是 'false'，生产环境是 boolean
+    // 不同宿主可能下发布尔值或字符串，使用 readRuntimeFlag 读取。
+    IS_EXTERNAL: boolean | string;
+    ENABLE_CHECK_COLLECTOR?: boolean | string;
+    SHOW_PERSONAL_SETTINGS?: boolean | string;
     __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: boolean;
     bk_log_search_url: string;
     BKDATA_URL: string;
@@ -68,7 +71,7 @@ declare global {
     BKLOG_RUM_TOKEN?: string;
     BKLOG_RUM_ENABLED?: boolean | string;
     BKLOG_RUM?: {
-      enabled?: boolean;
+      enabled?: boolean | string;
       endpoint?: string;
       sdk?: string;
       token?: string;

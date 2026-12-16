@@ -25,12 +25,15 @@
 
   .common-list {
     max-height: 442px;
+    overflow-x: hidden;
     overflow-y: auto;
+
     .common-row {
       height: 32px;
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: var(--bklog-space-4);
       cursor: pointer;
       font-size: 12px;
       color: var(--td-text-color-primary);
@@ -38,8 +41,9 @@
 
       .row-left {
         display: inline-flex;
+        flex: 1;
+        min-width: 0;
         align-items: center;
-        width: calc(var(--index-set-ctx-width) - 30px);
 
         .bklog-icon {
           visibility: visible;
@@ -52,10 +56,14 @@
           display: inline-block;
           height: 22px;
           line-height: 22px;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
         }
       }
 
       .bklog-icon {
+        flex-shrink: 0;
         visibility: hidden;
       }
 
@@ -68,19 +76,31 @@
 
       &.multi {
         .row-item-list {
-          display: inline-flex;
+          flex: 1;
+          min-width: 0;
+        }
+
+        .row-tags {
+          display: flex;
           align-items: center;
-          width: calc(var(--index-set-ctx-width) - 50px);
+          gap: var(--bklog-space-4);
+
+          > div {
+            min-width: 0;
+            gap: var(--bklog-space-4);
+            overflow: hidden;
+          }
 
           .row-item {
+            flex: none;
+            max-width: 100%;
             background: var(--td-bg-color-component);
             border-radius: var(--bklog-standard-control-radius);
             padding: 0 8px;
-            margin-right: 4px;
-            // max-width: 200px;
-            text-overflow: ellipsis;
-            overflow: hidden;
-            white-space: nowrap;
+          }
+
+          .bklog-v3-ellipsis-num {
+            flex: none;
           }
         }
       }
@@ -90,4 +110,10 @@
       }
     }
   }
+}
+
+.bklog-v3-ellipsis-more-tip .row-item {
+  display: block;
+  line-height: var(--bklog-line-height-body);
+  overflow-wrap: anywhere;
 }

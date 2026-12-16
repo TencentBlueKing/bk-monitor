@@ -26,6 +26,7 @@
 
 import { nativeStateFixture } from './native-state-fixture.mjs';
 import { createServiceFixture } from './service-fixture.mjs';
+import { loadTypeScript } from './load-typescript.mjs';
 
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -47,6 +48,10 @@ export function loadScriptSetup(file, bindings, { inlineTemplate = false } = {})
     plugins: descriptor.scriptSetup?.lang === 'ts' ? ['typescript'] : [],
   });
   const imports = ast.program.body.filter(node => node.type === 'ImportDeclaration');
+  if (imports.some(node => node.source.value === '@/shared/utils/runtime-flags') && !bindings.readRuntimeFlag) {
+    const flags = loadTypeScript(new URL('../../src/shared/utils/runtime-flags.ts', import.meta.url));
+    dependencies.readRuntimeFlag = key => flags.readRuntimeFlag(key, bindings.window ?? globalThis.window);
+  }
   for (const declaration of imports)
     for (const specifier of declaration.specifiers) {
       if (declaration.source.value === 'vue' && specifier.type === 'ImportSpecifier')

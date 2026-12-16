@@ -56,10 +56,36 @@
     text-overflow: inherit;
 
     .indexset-value-list {
+      gap: var(--bklog-space-4);
       text-overflow: inherit;
 
+      > div {
+        gap: var(--bklog-space-8);
+      }
+
       .index-set-value-item {
+        flex: none;
         max-width: 200px;
+      }
+
+      .index-set-value-collapsed {
+        display: none;
+      }
+
+      // 折叠后保持网格首选宽度，剩余空间只分配给尚未显示完整的名称。
+      &:has(.index-set-value-collapsed) {
+        contain: inline-size;
+        contain-intrinsic-inline-size: var(--indexset-root-max-w);
+
+        .index-set-value-item {
+          flex: 1 1 200px;
+          max-width: max-content;
+        }
+      }
+
+      .bklog-v3-ellipsis-num {
+        flex: none;
+        font-size: var(--bklog-font-body);
       }
     }
   }
@@ -92,15 +118,16 @@
     .bklog-icon {
       transform: rotate(180deg);
     }
-
-    .indexset-shortcut {
-      display: none;
-    }
   }
+}
 
-  &:hover {
-    .indexset-shortcut {
-      display: none;
-    }
+.bklog-v3-ellipsis-more-tip .index-set-value-item {
+  display: block;
+  overflow-wrap: anywhere;
+  line-height: var(--bklog-line-height-action);
+
+  .index-set-lighten-name {
+    margin-left: var(--bklog-space-8);
+    color: var(--bk-text-caption);
   }
 }

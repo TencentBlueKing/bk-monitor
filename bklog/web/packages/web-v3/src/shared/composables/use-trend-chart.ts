@@ -599,6 +599,11 @@ export default ({ target, handleChartDataZoom, dynamicHeight }: TrandChartOption
     options.yAxis[0].axisLabel.formatter = (v: number) => abbreviateNumber(v);
     options.yAxis[0].splitNumber = dynamicHeight.value < 120 ? 2 : 4;
 
+    // 默认趋势的系列名为空；单个具名分组也需要保留图例空间。
+    const hasLegend = options.series.some(({ name }: { name?: string }) => name?.trim());
+    options.legend.show = hasLegend;
+    options.grid.bottom = hasLegend ? chartOption.grid.bottom : 4;
+
     // 格式化tooltip
     options.tooltip.formatter = (params: { value: [number, number | null]; seriesName: string; color: string }[]) => {
       // 计算结束时间：起始时间 + runningInterval

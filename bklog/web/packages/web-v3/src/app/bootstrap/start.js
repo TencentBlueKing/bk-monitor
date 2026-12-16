@@ -35,6 +35,7 @@ import { initOpenTelemetry } from '../../platform/observability/open-telemetry';
 import { pageTiming } from '../../platform/observability/page-timing';
 
 import { createApp, h, nextTick } from 'vue';
+import { isRuntimeFlag, readRuntimeFlag } from '@/shared/utils/runtime-flags';
 import { configureApp } from './configure-app';
 
 import i18n from '@/platform/i18n/i18n';
@@ -125,7 +126,7 @@ const mountedVueInstance = () => {
     useApplicationStore().updateState({ spaceResolveFailed: !space });
 
     let externalMenu = [];
-    if (window.IS_EXTERNAL && space) {
+    if (readRuntimeFlag('IS_EXTERNAL') && space) {
       externalMenu = getExternalMenuListBySpace(space) ?? [];
       useApplicationStore().updateState({
         externalMenu,
@@ -282,7 +283,7 @@ if (process.env.NODE_ENV === 'development') {
   ServicesInstance.meta.getEnvConstant().then(res => {
     const { data } = res;
     Object.keys(data).forEach(key => {
-      window[key] = data[key];
+      window[key] = isRuntimeFlag(key) ? readRuntimeFlag(key, data) : data[key];
     });
     window.FEATURE_TOGGLE = JSON.parse(data.FEATURE_TOGGLE);
     window.FEATURE_TOGGLE_WHITE_LIST = JSON.parse(data.FEATURE_TOGGLE_WHITE_LIST);

@@ -35,7 +35,7 @@ import {
 import { Button as TButton } from 'tdesign-vue-next';
 import { includesValue } from '@/shared/utils/typed-record';
 
-import { computed, defineComponent, nextTick, onScopeDispose, type PropType, ref } from 'vue';
+import { computed, defineComponent, nextTick, onScopeDispose, type PropType, ref, watchPostEffect } from 'vue';
 
 import useLocale from '@/shared/composables/use-locale';
 import { debounce } from 'lodash-es';
@@ -106,6 +106,23 @@ export default defineComponent({
     /** 标签是否由搜索完整匹配回填（用于区分手动点击，避免回退时误清） */
     const tagAppliedBySearch = ref(false);
     const refTagScrollContainer = ref<HTMLElement | null>(null);
+    const tagRow = ref<HTMLElement>();
+    const tagTrack = ref<HTMLElement>();
+    const hasTagOverflow = ref(false);
+
+    watchPostEffect((onCleanup) => {
+      const row = tagRow.value;
+      const track = tagTrack.value;
+      if (!row || !track) return;
+
+      // 按整行宽度判断，避免箭头的预留空间使临界宽度下的标签始终溢出。
+      const observer = new ResizeObserver(() => {
+        hasTagOverflow.value = track.offsetWidth > row.clientWidth;
+      });
+      observer.observe(row, { box: 'border-box' });
+      observer.observe(track);
+      onCleanup(() => observer.disconnect());
+    });
 
     /** 标签名小写 → 标签，供 O(1) 完整匹配 */
     const tagNameMap = computed(() => buildTagNameMap(indexSetTagList.value));
@@ -759,7 +776,13 @@ export default defineComponent({
               <span>{$t('隐藏无数据')}</span>
             </TCheckbox>
           </div>
-          <div class={['bklog-v3-tag-list', { 'is-empty': indexSetTagList.value.length === 0 }]}>
+          <div
+            ref={tagRow}
+            class={[
+              'bklog-v3-tag-list',
+              { 'is-empty': indexSetTagList.value.length === 0, 'has-overflow': hasTagOverflow.value },
+            ]}
+          >
             <div class='move-icon left-icon' onClick={(e) => tagScrollTo(e, 'left')}>
               <i class='bk-icon icon-angle-left-line' />
             </div>
@@ -767,16 +790,18 @@ export default defineComponent({
               <i class='bk-icon icon-angle-right-line' />
             </div>
             <div ref={refTagScrollContainer} class='tag-scroll-container'>
-              {indexSetTagList.value.map((item) => (
-                <span
-                  key={item.tag_id}
-                  data-tag-id={item.tag_id}
-                  class={['tag-item', { 'is-active': item.tag_id === tagItem.value.tag_id }]}
-                  onClick={() => handleTagItemClick(item)}
-                >
-                  {item.name}
-                </span>
-              ))}
+              <div ref={tagTrack} class='tag-track'>
+                {indexSetTagList.value.map((item) => (
+                  <span
+                    key={item.tag_id}
+                    data-tag-id={item.tag_id}
+                    class={['tag-item', { 'is-active': item.tag_id === tagItem.value.tag_id }]}
+                    onClick={() => handleTagItemClick(item)}
+                  >
+                    {item.name}
+                  </span>
+                ))}
+              </div>
             </div>
           </div>
         </div>
