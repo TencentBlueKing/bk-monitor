@@ -29,6 +29,7 @@ from apm.constants import (
     DiscoverRuleType,
 )
 from apm.core.sdk_config import SDKRemoteConfig
+from apm.models.application import ApmApplication
 from bkmonitor.utils.db import JsonField
 from constants.apm import OtlpKey, SpanKindKey, TrpcAttributes
 
@@ -788,24 +789,16 @@ class NormalTypeValueConfig(AppConfigBase):
         if self.type != ConfigTypes.SDK_REMOTE_CONFIG:
             return
 
-        from apm.models.application import ApmApplication
-
         if self.config_level not in (self.APP_LEVEL, self.SERVICE_LEVEL):
-            raise ValidationError(_("该配置项不支持当前配置级别"))
-        if self.config_level == self.APP_LEVEL:
-            if self.config_key != self.app_name:
-                raise ValidationError(_("应用级配置 key 必须为应用名称"))
-        elif self.config_level == self.SERVICE_LEVEL:
-            if not self.config_key or not self.config_key.strip():
-                raise ValidationError(_("服务级配置 key 必须为服务名"))
-            self.config_key = self.config_key.strip()
+            raise ValidationError({"config_level": _("仅支持应用级和服务级配置")})
+        if self.config_level == self.APP_LEVEL and self.config_key != self.app_name:
+            raise ValidationError({"config_key": _("应用级配置 key 必须为应用名称")})
         if not ApmApplication.objects.filter(bk_biz_id=self.bk_biz_id, app_name=self.app_name).exists():
             raise ValidationError(_("指定业务下的应用不存在"))
-        configs = self.configs(self.bk_biz_id, self.app_name, self.config_level).filter(
-            config_key=self.config_key, type=self.type
-        )
-        if configs.exclude(pk=self.pk).exists():
+        scope = self.configs(self.bk_biz_id, self.app_name, self.config_level)
+        if scope.filter(config_key=self.config_key, type=self.type).exclude(pk=self.pk).exists():
             raise ValidationError(_("该作用域已有同类型配置，请编辑原配置"))
+
         try:
             config = SDKRemoteConfig.model_validate_json(self.value)
         except pydantic.ValidationError as exc:

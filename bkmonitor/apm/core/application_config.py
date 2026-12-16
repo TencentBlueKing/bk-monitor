@@ -13,7 +13,6 @@ import json
 import logging
 from collections import defaultdict
 
-import pydantic
 from django.conf import settings
 from jinja2.sandbox import SandboxedEnvironment as Environment
 from opentelemetry import trace
@@ -26,7 +25,6 @@ from apm.constants import (
     GLOBAL_CONFIG_BK_BIZ_ID,
     ConfigTypes,
 )
-from apm.core.sdk_config import SDKRemoteConfig
 from apm.models import (
     ApdexConfig,
     ApmApplication,
@@ -469,34 +467,30 @@ class ApplicationConfig(BkCollectorConfig):
 
         return json.loads(json_value)
 
-    def get_normal_type_value(self, config_type: str) -> str | None:
-        if self.config_cache:
-            return self.config_cache.get_normal_type_value(self.bk_biz_id, self.app_name, config_type)
-        return NormalTypeValueConfig.get_app_value(self.bk_biz_id, self.app_name, config_type)
-
     def get_sdk_remote_configs(self, level: str) -> dict:
-        """按作用域组装配置项，显式空数组交给 Collector 处理。"""
+        """Admin 保存时已校验，按作用域原样下发，保留显式清空的空数组。"""
+        scope = (self.bk_biz_id, self.app_name, level)
         if self.config_cache:
-            rows = self.config_cache.get_app_configs(NormalTypeValueConfig, self.bk_biz_id, self.app_name, level)
+            cached = self.config_cache.get_app_configs(NormalTypeValueConfig, *scope)
+            rows = (row for row in cached if row.type == ConfigTypes.SDK_REMOTE_CONFIG)
         else:
-            rows = NormalTypeValueConfig.configs(self.bk_biz_id, self.app_name, level).filter(
-                type=ConfigTypes.SDK_REMOTE_CONFIG
-            )
+            rows = NormalTypeValueConfig.configs(*scope).filter(type=ConfigTypes.SDK_REMOTE_CONFIG)
 
         configs = {}
         for row in rows:
-            if row.type != ConfigTypes.SDK_REMOTE_CONFIG:
-                continue
             try:
-                config = SDKRemoteConfig.model_validate_json(row.value)
-            except pydantic.ValidationError:
-                logger.warning("忽略无效的 SDK 配置，应用 ID %s，配置 ID %s", self.application_id, row.pk)
-                continue
-            configs[row.config_key] = config.model_dump(exclude_none=True)
+                configs[row.config_key] = json.loads(row.value)
+            except json.JSONDecodeError:
+                logger.warning("忽略无法解析的 SDK 配置，配置 ID %s", row.pk)
         return configs
 
     def get_metrics_filter_config(self) -> dict:
-        json_value = self.get_normal_type_value(ConfigTypes.CODE_RELABEL_CONFIG)
+        params = {"bk_biz_id": self._application.bk_biz_id, "app_name": self._application.app_name}
+        if self.config_cache:
+            json_value = self.config_cache.get_normal_type_value(**params, config_type=ConfigTypes.CODE_RELABEL_CONFIG)
+        else:
+            json_value = NormalTypeValueConfig.get_app_value(**params, config_type=ConfigTypes.CODE_RELABEL_CONFIG)
+
         if not json_value:
             return {}
 
