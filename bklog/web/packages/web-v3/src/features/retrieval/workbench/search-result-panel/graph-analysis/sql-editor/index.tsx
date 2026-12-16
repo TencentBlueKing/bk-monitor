@@ -28,7 +28,7 @@
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
-import { computed, defineComponent, onBeforeUnmount, onMounted, ref, type Ref } from 'vue';
+import { computed, defineComponent, inject, onBeforeUnmount, onMounted, ref, type Ref, watch } from 'vue';
 
 import $http from '@/platform/http/index.js';
 import useFieldAliasRequestParams from '@/shared/composables/use-field-alias-request-params';
@@ -89,10 +89,16 @@ export default defineComponent({
 
     let abortController: AbortController | null = null;
     let disposed = false;
+    const active = inject('bklog.graph.active', ref(true));
+    let pendingRefresh = false;
     const syncControllers = new Set<AbortController>();
     const formatTimers = new Set<ReturnType<typeof setTimeout>>();
 
     const handleQueryBtnClick = () => {
+      if (!active.value) {
+        pendingRefresh = true;
+        return;
+      }
       const sql = editorInstance?.value?.getValue();
       if (!sql || isRequesting.value) {
         return;
@@ -233,6 +239,10 @@ export default defineComponent({
     };
 
     const handleSyncAdditionToSQL = (callback?: () => void) => {
+      if (!active.value) {
+        pendingRefresh = true;
+        return;
+      }
       const controller = new AbortController();
       syncControllers.add(controller);
       const { start_time, end_time, keyword } = retrieveParams.value;
@@ -261,6 +271,10 @@ export default defineComponent({
         )
         .then(resp => {
           if (disposed || controller.signal.aborted) return;
+          if (!active.value) {
+            pendingRefresh = true;
+            return;
+          }
           editorInstance.value.setValue(resp.data.sql);
           editorInstance.value.focus();
           onValueChange(resp.data.sql);
@@ -416,8 +430,18 @@ export default defineComponent({
       }
 
       // 这里表示来自原始日志收藏或者查询参数相关改变时触发
+      if (!active.value) {
+        pendingRefresh = true;
+        return;
+      }
       debounceSyncAdditionToSQL(handleQueryBtnClick);
     };
+
+    watch(active, visible => {
+      if (!visible || !pendingRefresh) return;
+      pendingRefresh = false;
+      debounceSyncAdditionToSQL(handleQueryBtnClick);
+    });
 
     const { addEvent } = useRetrieveEvent();
     addEvent(

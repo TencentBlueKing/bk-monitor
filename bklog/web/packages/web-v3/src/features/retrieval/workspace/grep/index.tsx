@@ -28,7 +28,7 @@
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
-import { defineComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { defineComponent, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { readBlobRespToJson } from '@/shared/lib/util';
 import { moduleLargeDataCacheService } from '@/platform/persistence/index';
@@ -64,6 +64,8 @@ export default defineComponent({
 
     const route = useRoute();
     const router = useRouter();
+    const active = inject('bklog.grep.active', ref(true));
+    let pendingRefresh = false;
 
     const searchValue = ref('');
     const field = ref((route.query.grep_field as string) ?? '');
@@ -149,6 +151,10 @@ export default defineComponent({
     };
 
     const requestGrepList = debounce(() => {
+      if (!active.value) {
+        pendingRefresh = true;
+        return;
+      }
       if (!field.value || !grepRequestResult.value.has_more) {
         return;
       }
@@ -309,7 +315,7 @@ export default defineComponent({
     };
 
     const handleLoadMore = () => {
-      if (!field.value || grepRequestResult.value.is_loading || grepRequestResult.value.is_error) return;
+      if (!active.value || !field.value || grepRequestResult.value.is_loading || grepRequestResult.value.is_error) return;
 
       grepRequestResult.value.offset += 100;
       requestGrepList();
@@ -317,6 +323,10 @@ export default defineComponent({
 
     const handleRequestResult = (runRequest = true, setDefField = false) => {
       if (runRequest) {
+        if (!active.value) {
+          pendingRefresh = true;
+          return;
+        }
         if (setDefField) {
           setDefaultFieldValue();
         }
@@ -394,14 +404,27 @@ export default defineComponent({
      * 重新加载检索总条数 和 检索的数据
      */
     const reloadGrepDataAndTotal = () => {
+      if (!active.value) {
+        pendingRefresh = true;
+        return;
+      }
+      pendingRefresh = false;
       requestGrepList();
       initGetGrepResultTotal();
     };
+
+    watch(active, visible => {
+      if (visible && pendingRefresh && !RetrieveHelper.isSearching) handleRequestResult(true, true);
+    });
 
     watch(
       () => store.rawFieldList.length,
       length => {
         if (!field.value && length > 0) {
+          if (!active.value) {
+            pendingRefresh = true;
+            return;
+          }
           setDefaultFieldValue();
           if (field.value) {
             resetGrepRequestResult(true);
