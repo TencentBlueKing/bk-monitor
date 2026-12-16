@@ -113,9 +113,8 @@ class SpaceTableIDRedis:
         else:
             space_redis_key = f"{space_type}__{space_id}"
 
-        # 推送数据
-        if values_to_redis:
-            RedisTools.hmset_to_redis(SPACE_TO_RESULT_TABLE_KEY, {space_redis_key: json.dumps(values_to_redis)})
+        # 推送数据（空空间写入 "{}"，避免清理最后一张结果表后旧路由残留并广播脏缓存）
+        RedisTools.hmset_to_redis(SPACE_TO_RESULT_TABLE_KEY, {space_redis_key: json.dumps(values_to_redis)})
 
         logger.info(
             "push redis space_to_result_table, space_type: %s, space_id: %s",
@@ -636,7 +635,7 @@ class SpaceTableIDRedis:
             for row in models.ResultTable.objects.filter(
                 bk_tenant_id=bk_tenant_id,
                 table_id__in=table_id_list,
-            ).values("table_id", "default_storage", "data_label", "labels")
+            ).values("table_id", "default_storage", "data_label", "labels", "is_enable", "is_deleted")
         }
         # ResultTable 的最终默认存储拥有最高判定优先级；不能用某个仍存在的 Storage，
         # 或 StorageClusterRecord.is_current，反向推断当前查询/写入存储。
@@ -678,6 +677,10 @@ class SpaceTableIDRedis:
         for table_id in table_id_list:
             rt = rt_map.get(table_id)
             if rt:
+                # 已软删或停用的日志虚拟路由表不得再次组装写回 Redis；仍保留在 claimed_table_ids 中，
+                # 防止被同名指标路由覆盖；无 ResultTable 的历史孤立 Storage 保持原有兼容逻辑。
+                if table_id.startswith("bklog_index_set_") and (rt["is_deleted"] or not rt["is_enable"]):
+                    continue
                 # 有 ResultTable 时严格服从 default_storage；另一类 Storage 即使仍保留，
                 # 也只能作为历史查询配置，不能成为顶层当前存储。
                 storage_type = rt["default_storage"]
