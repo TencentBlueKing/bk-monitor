@@ -225,11 +225,12 @@ class StrategyCacheManager(CacheManager):
     @classmethod
     def get_disabled_bkms_biz_ids(cls) -> set[int]:
         """每轮读取持久状态，策略执行资格不使用进程内空间缓存。"""
+        # 多租户下前缀因租户而异，数据库只粗筛，由 is_disabled_bkms_space 精确判定
         spaces = Space.objects.filter(
             space_type_id=SpaceTypeEnum.BKCI.value,
-            space_id__istartswith=BKMS_SPACE_ID_PREFIX,
+            space_id__icontains=BKMS_SPACE_ID_PREFIX,
             status=SpaceStatus.DISABLED.value,
-        ).values("id", "space_type_id", "space_id", "status")
+        ).values("id", "bk_tenant_id", "space_type_id", "space_id", "status")
         return {-space["id"] for space in spaces if is_disabled_bkms_space(space)}
 
     @classmethod
@@ -517,7 +518,9 @@ class StrategyCacheManager(CacheManager):
             elif len(item.get("algorithms", [])) > 1 and strict_kpi_access_delay(item) is not None:
                 # The old result table can override the aggregation period of the raw metric.
                 # Keep the effective period for every algorithm sharing this query.
-                legacy = query_config["intelligent_detect"][KPI_STRICT_LEGACY_ROUTE_KEY]["intelligent_detect"]
+                legacy = (query_config["intelligent_detect"].get(KPI_STRICT_LEGACY_ROUTE_KEY) or {}).get(
+                    "intelligent_detect", {}
+                )
                 interval = (legacy.get("extend_fields") or {}).get("agg_interval", legacy.get("agg_interval"))
                 if interval is not None:
                     query_config["agg_interval"] = interval

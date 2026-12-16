@@ -62,29 +62,36 @@ export const axiosInstance = axios.create({
   baseURL,
 });
 
+function getRequestContext() {
+  const store = useApplicationStore();
+  const isRetrievePage = /^#\/retrieve(?:\/|\?|$)/.test(window.location.hash);
+  return {
+    spaceUid: store.spaceUid,
+    timezone: isRetrievePage ? store.indexItem?.timezone : store.userMeta?.time_zone,
+  };
+}
+
 /**
  * request interceptor
  */
 axiosInstance.interceptors.request.use(
   config => {
+    const context = config.fromCache && config.cacheContext ? config.cacheContext : getRequestContext();
     const isRelativeUrl = !/^(https?:)?\/\//.test(config.url || '');
     if (isRelativeUrl && !config.headers['X-Bk-Language-Code']) {
-      config.headers['X-Bk-Language-Code'] = i18n.getLocale();
+      config.headers['X-Bk-Language-Code'] = context.locale ?? i18n.getLocale();
     }
     // 平台级索引集的所有检索子接口都需要请求空间，统一通过 header 传递
-    if (useApplicationStore().spaceUid) {
-      config.headers['X-Bk-Space-Uid'] = useApplicationStore().spaceUid;
+    if (context.spaceUid) {
+      config.headers['X-Bk-Space-Uid'] = context.spaceUid;
     }
     // if (window.__IS_MONITOR_COMPONENT__) {
     // 监控上层并没有使用 OT 这里直接自己生成traceparent id
     const traceparent = `00-${random(32, 'abcdef0123456789')}-${random(16, 'abcdef0123456789')}-01`;
     config.headers.Traceparent = traceparent;
     // }
-    // 检索模块使用时间选择器设置的时区，其它模块使用用户个人设置的时区
-    const isRetrievePage = /^#\/retrieve(?:\/|\?|$)/.test(window.location.hash);
-    const timezone = isRetrievePage ? useApplicationStore().indexItem?.timezone : useApplicationStore().userMeta?.time_zone;
-    if (timezone) {
-      config.headers['X-BKLOG-TIMEZONE'] = timezone;
+    if (context.timezone) {
+      config.headers['X-BKLOG-TIMEZONE'] = context.timezone;
     }
     return config;
   },
@@ -158,7 +165,11 @@ const http = {
   cache: new CachedPromise(),
   cancelRequest: requestId => http.queue.cancel(requestId),
   cancelCache: requestId => http.cache.delete(requestId),
-  cancel: requestId => Promise.all([http.cancelRequest(requestId), http.cancelCache(requestId)]),
+  cancel: requestId => {
+    // abort 监听器可能同步发起同 ID 的新请求，须先移除旧缓存。
+    const cleared = http.cancelCache(requestId);
+    return Promise.all([http.cancelRequest(requestId), cleared]);
+  },
 };
 
 Object.defineProperty(http, 'request', {
@@ -180,6 +191,30 @@ function getRequest(method) {
   return (url, data, config) => getPromise(method, url, data, config);
 }
 
+// 每个 requestId 仍只保留最近一份缓存，按 ID 清理的契约不变。请求参数不进入队列或诊断 ID。
+const cacheScopes = new WeakMap();
+function getCacheScope(method, url, data, config) {
+  // 私有取消、请求头和自定义传输不能与其他调用方共享。
+  if (config.signal || config.cancelToken || config.headers || config.auth || data?.ext) return;
+  const { bkBizId, userMeta } = useApplicationStore();
+  try {
+    return JSON.stringify([
+      method, url, bkBizId, userMeta?.bk_tenant_id, window.space_uid, window.bk_biz_id,
+      data, { ...config, clearCache: false },
+    ], (_, value) => {
+      if (typeof value === 'function' || typeof value === 'symbol' ||
+        (typeof value === 'number' && !Number.isFinite(value)) ||
+        (value && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype)) {
+        throw new TypeError('Unsupported cache value');
+      }
+      return value;
+    });
+  } catch {
+    // 非普通参数（如 FormData、循环引用）无法可靠比较，仍按正常请求发送。
+    return undefined;
+  }
+}
+
 /**
  * 实际发起 http 请求的函数，根据配置调用缓存的 promise 或者发起新的请求
  *
@@ -190,47 +225,71 @@ function getRequest(method) {
  *
  * @return {Promise} 本次http请求的Promise
  */
-async function getPromise(method, url, data, userConfig = {}) {
+function getPromise(method, url, data, userConfig = {}) {
   const config = initConfig(method, url, userConfig);
-  let promise;
-  if (config.cancelPrevious) {
-    await http.cancel(config.requestId);
-  }
-
+  const { requestId, fromCache } = config;
+  // Axios 拦截器在微任务中执行，必须使用与缓存判定相同的空间、时区和语言。
+  if (fromCache) config.cacheContext = { ...getRequestContext(), locale: i18n.getLocale() };
+  const scope = fromCache && getCacheScope(method, url, data, config);
   if (config.clearCache) {
-    http.cache.delete(config.requestId);
-  } else {
-    promise = http.cache.get(config.requestId);
+    http.cache.delete(requestId);
+  } else if (scope) {
+    const cached = http.cache.get(requestId);
+    if (cached && cacheScopes.get(cached) === scope) return cached;
   }
 
-  if (config.fromCache && promise) {
-    return promise;
+  // 默认 ID 只是服务操作名，不代表同一组参数或同一个调用方。
+  const cancelPrevious = !!userConfig?.requestId && config.cancelPrevious === true && !fromCache;
+  if (cancelPrevious) {
+    http.queue.cancelPrevious(requestId);
   }
 
-  promise = new Promise((resolve, reject) => {
-    const handleRequestError = error => {
-      Object.assign(config, error.config);
-      reject(error);
-    };
+  // 队列独占自己的取消能力，不覆盖调用方的 CancelToken，也不反向取消其共享 signal。
+  const controller = new AbortController();
+  const signal = config.signal ?? data?.ext?.signal;
+  const abort = () => controller.abort();
+  if (signal?.aborted) abort();
+  else signal?.addEventListener?.('abort', abort, { once: true });
+  config.signal = controller.signal;
 
-    try {
-      http.$request
-        .request(url, data, config)
-        .then(response => {
-          Object.assign(config, response.config || {});
-          handleResponse({ config, response, resolve, reject });
-        })
-        .catch(handleRequestError);
-    } catch (error) {
-      handleRequestError(error);
-    }
+  const promise = new Promise((resolve, reject) => {
+    http.$request
+      .request(url, data, config)
+      .then(response => {
+        Object.assign(config, response.config || {});
+        handleResponse({ config, response, resolve, reject });
+      })
+      .catch(reject);
   });
 
-  // 添加请求队列
-  http.queue.set(config);
-  // 添加请求缓存
-  http.cache.set(config.requestId, promise);
+  const evict = () => {
+    if (fromCache && http.cache.get(requestId) === promise) http.cache.delete(requestId);
+  };
+  const request = {
+    requestId,
+    fromCache,
+    cancelPrevious,
+    cancelWhenRouteChange: config.cancelWhenRouteChange,
+    cancelExcutor() {
+      evict();
+      abort();
+    },
+  };
+  http.queue.set(request);
+  if (scope) {
+    cacheScopes.set(promise, scope);
+    http.cache.set(requestId, promise);
+  }
 
+  // Axios 拦截器拿到的是配置副本，且组合服务会触发多次；只在外层 Promise 结束时收尾。
+  const finish = () => {
+    signal?.removeEventListener?.('abort', abort);
+    http.queue.delete(request);
+  };
+  promise.then(finish, () => {
+    evict();
+    finish();
+  });
   return promise;
 }
 
@@ -265,8 +324,6 @@ function handleResponse({ config, response, resolve, reject, status }) {
       resolve(config.originalResponse ? response : response.data, config);
     }
   }
-
-  http.queue.delete(config.requestId);
 }
 
 /**
@@ -283,7 +340,6 @@ function handleReject(error, config, reject) {
   }
 
   const traceparent = config?.headers?.Traceparent;
-  http.queue.delete(config.requestId);
 
   // 捕获 http status 错误
   if (config.globalError && error.response) {
@@ -398,7 +454,6 @@ function initConfig(method, url, userConfig) {
   //   traceparent,
   // };
   const defaultConfig = {
-    ...getCancelToken(),
     // http 请求默认 id
     requestId: `${method}_${url}`,
     // 是否全局捕获异常
@@ -409,30 +464,14 @@ function initConfig(method, url, userConfig) {
     clearCache: false,
     // 响应结果是否返回原始数据
     originalResponse: true,
-    // 当路由变更时取消请求
-    cancelWhenRouteChange: true,
-    // 取消上次请求
-    cancelPrevious: true,
+    // GET 也可能由菜单、空间下拉等跨页共享。仅页面独占且能处理取消的查询显式开启。
+    cancelWhenRouteChange: false,
+    // 仅显式指定 requestId 和 cancelPrevious 的请求互相替换
+    cancelPrevious: false,
     // 接口报错是否弹出 MessagePlugin
     catchIsShowMessage: true,
   };
-  return Object.assign(defaultConfig, copyUserConfig);
-}
-
-/**
- * 生成 http 请求的 cancelToken，用于取消尚未完成的请求
- *
- * @return {Object} {cancelToken: axios 实例使用的 cancelToken, cancelExcutor: 取消http请求的可执行函数}
- */
-function getCancelToken() {
-  let cancelExcutor;
-  const cancelToken = new axios.CancelToken(excutor => {
-    cancelExcutor = excutor;
-  });
-  return {
-    cancelToken,
-    cancelExcutor,
-  };
+  return { ...defaultConfig, ...copyUserConfig, requestId: copyUserConfig.requestId || defaultConfig.requestId };
 }
 
 // function getHttpService(url, serverList) {

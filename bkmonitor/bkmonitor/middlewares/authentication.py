@@ -28,6 +28,12 @@ class NoCsrfSessionAuthentication(SessionAuthentication):
         request.csrf_processing_done = True
 
 
+class BrowserCsrfSessionAuthentication(SessionAuthentication):
+    def enforce_csrf(self, request):
+        if not getattr(request, "api_token_authenticated", False):
+            super().enforce_csrf(request)
+
+
 class ApiTokenAuthBackend(ModelBackend):
     def authenticate(self, request, username: str, tenant_id: str, **kwargs):
         if not username:
@@ -96,6 +102,9 @@ class ApiTokenAuthenticationMiddleware(LoginRequiredMiddleware):
         else:
             # 观测场景、告警事件场景权限模式：保留原用户信息,判定action是否符合token鉴权场景
             request.token = token
+            # 此类令牌没有替换当前用户，浏览器仍须为会话身份提供 CSRF 令牌。
+            return
+        request.api_token_authenticated = True
         return
 
     def process_view(self, request, view, *args, **kwargs):

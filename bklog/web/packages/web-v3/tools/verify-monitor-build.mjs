@@ -1,18 +1,42 @@
-/* Copyright (C) 2021 THL A29 Limited, a Tencent company.
- * 蓝鲸智云PaaS平台 (BlueKing PaaS), MIT License. */
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+
 import {readFileSync,readdirSync,writeFileSync,existsSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {resolve,relative,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import postcss from 'postcss';
+import { readWorkspaceLock, v3LockInputs, webRoot } from './workspace-lock.mjs';
 const packageRoot=fileURLToPath(new URL('../',import.meta.url));
 const digest=content=>createHash('sha256').update(content).digest('hex');
 function walk(dir){return readdirSync(dir,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?walk(resolve(dir,entry.name)):[resolve(dir,entry.name)]).sort();}
 export function monitorBuildIdentity() {
   const sourceDigest=digest(walk(resolve(packageRoot,'src')).map(file=>relative(packageRoot,file)+'\0'+digest(readFileSync(file))).join('\n'));
-  const configs=['vite.config.ts','vite.application.config.mjs','vite.application-source.config.ts','vite.base.config.ts','vite.monitor.config.ts','tools/monitor-style-scope.mjs','tools/runtime-warning-patches.mjs','tools/production-delivery.mjs','tools/production-paths.mjs','tools/runtime-environment.html','tools/native-sdk-vue.mjs','tools/legacy-static-entry.mjs','tools/verify-legacy-deployment.mjs','tools/verify-monitor-build.mjs','tools/compile-messages.mjs','project.inlang/settings.json','project.inlang/paraglide.config.mjs','package.json','pnpm-lock.yaml'];
-  const inputs=[...configs.map(file=>resolve(packageRoot,file)).filter(existsSync),...walk(resolve(packageRoot,'migration-runtime'))];
-  const buildConfigDigest=digest(inputs.sort().map(file=>relative(packageRoot,file)+'\0'+digest(readFileSync(file))).join('\n'));
+  const configs=['vite.config.ts','vite.application.config.mjs','vite.application-source.config.ts','vite.base.config.ts','vite.monitor.config.ts','tools/monitor-style-scope.mjs','tools/runtime-warning-patches.mjs','tools/production-delivery.mjs','tools/production-paths.mjs','tools/runtime-environment.html','tools/native-sdk-vue.mjs','tools/legacy-static-entry.mjs','tools/verify-legacy-deployment.mjs','tools/verify-monitor-build.mjs','tools/compile-messages.mjs','project.inlang/settings.json','project.inlang/paraglide.config.mjs','package.json'];
+  // Root tool upgrades should not invalidate an otherwise identical V3 package.
+  const { packageManager, engines } = JSON.parse(readFileSync(new URL('package.json', webRoot), 'utf8'));
+  const dependencies = v3LockInputs(readWorkspaceLock());
+  const workspace=['../../pnpm-workspace.yaml','../../.pnpmfile.cjs','tools/workspace-lock.mjs'].map(file=>resolve(packageRoot,file));
+  const inputs=[...workspace,...configs.map(file=>resolve(packageRoot,file)).filter(existsSync),...walk(resolve(packageRoot,'migration-runtime'))];
+  const files = inputs.sort().map(file => [relative(packageRoot, file), digest(readFileSync(file))]);
+  const buildConfigDigest = digest(JSON.stringify({ files, packageManager, engines, dependencies }));
   return {sourceDigest,buildConfigDigest};
 }
 function verifyTraceOverlayScope(css) {

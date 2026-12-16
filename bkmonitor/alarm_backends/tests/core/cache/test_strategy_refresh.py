@@ -399,9 +399,37 @@ def test_disabled_bkms_scope_reads_fresh_spaces_and_uses_negative_ids(state):
     ]
     assert Manager.get_disabled_bkms_biz_ids() == {-101}
     module.Space.objects.filter.assert_called_once_with(
-        space_type_id="bkci", space_id__istartswith="bkms-", status="disabled"
+        space_type_id="bkci", space_id__icontains="bkms-", status="disabled"
     )
-    state.spaces.assert_called_once_with("id", "space_type_id", "space_id", "status")
+    state.spaces.assert_called_once_with("id", "bk_tenant_id", "space_type_id", "space_id", "status")
+
+
+def test_disabled_bkms_scope_requires_tenant_prefix_in_multi_tenant_mode(state, settings):
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    state.spaces.return_value = [
+        {
+            "id": 101,
+            "bk_tenant_id": "system",
+            "space_type_id": "bkci",
+            "space_id": "system-bkms-a",
+            "status": "disabled",
+        },
+        {
+            "id": 102,
+            "bk_tenant_id": "system",
+            "space_type_id": "bkci",
+            "space_id": "bkms-unprefixed",
+            "status": "disabled",
+        },
+        {
+            "id": 103,
+            "bk_tenant_id": "other",
+            "space_type_id": "bkci",
+            "space_id": "system-bkms-b",
+            "status": "disabled",
+        },
+    ]
+    assert Manager.get_disabled_bkms_biz_ids() == {-101}
 
 
 def test_get_strategies_map_excludes_only_disabled_bkms_and_restores_on_enable(state, monkeypatch):

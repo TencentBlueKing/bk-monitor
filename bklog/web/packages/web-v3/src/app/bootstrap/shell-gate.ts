@@ -52,6 +52,11 @@ export const releaseBootstrapNavWhenReady = () => {
   const shell = document.querySelector<HTMLElement>('.bklog-bootstrap-loading');
   if (!shell || shell.dataset.navReleased) return;
   if (!document.querySelector('.log-search-nav') && !bootstrapShellReleased) return;
+  // A redirect to retrieval mounts its own placeholders together with the real navigation.
+  if (shell.id === 'bklog-manage-shell') {
+    releaseBootstrapShell();
+    return;
+  }
   shell.dataset.navReleased = 'leaving';
   const nav = shell.querySelector<HTMLElement>('.bklog-bootstrap-loading__nav');
   const finish = () => {
@@ -75,6 +80,11 @@ export const releaseBootstrapShell = () => {
   bootstrapShellReleased = true;
   const shell = document.querySelector<HTMLElement>('.bklog-bootstrap-loading');
   if (!shell) return;
+  // The route skeleton is already mounted in the same position; swap without a second overlay.
+  if (shell.id === 'bklog-manage-shell') {
+    shell.dispatchEvent(new Event('bklog:release'));
+    return;
+  }
   shell.dataset.bodyReleased = 'leaving';
   const body = shell.querySelector<HTMLElement>('.bklog-bootstrap-loading__body');
   const finish = () => {

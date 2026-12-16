@@ -116,16 +116,22 @@ export default defineComponent({
     /** 手风琴展开的 View：一次只展开一张卡片，空串表示全部折叠 */
     const expandedKey = shallowRef('');
 
-    /** 当前 View 卡片的标识序列：内容（Span、关联 Trace）变化时保持稳定，仅切换视图集时才变 */
-    const viewKeys = computed(() => props.cards.map(card => card.key).join('|'));
+    /** 当前 View 卡片的标识集合：只比对集合、不比对顺序，切换升序 / 降序时保持已展开的卡片 */
+    const viewKeySet = computed(() =>
+      props.cards
+        .map(card => card.key)
+        .sort()
+        .join('|')
+    );
 
     /**
      * View 集变化时重选默认展开项：优先当前详情所在 View（会话时间轴下为包含当前 Span 的卡片），
-     * 其次首张卡片，保证至少有一张卡片可见内容且当前行在 DOM 中；仅关联 Trace 等卡片内数据变化时不重置，
+     * 其次首张卡片，保证至少有一张卡片可见内容且当前行在 DOM 中；切换升序 / 降序只改变卡片顺序、
+     * 集合不变，此时保留用户已展开的卡片；仅关联 Trace 等卡片内数据变化时也不重置，
      * 避免覆盖用户手动的展开 / 折叠。
      */
     watch(
-      viewKeys,
+      viewKeySet,
       () => {
         const cards = props.cards;
         if (!cards.length) {

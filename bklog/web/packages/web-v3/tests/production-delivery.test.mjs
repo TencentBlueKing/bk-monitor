@@ -1,4 +1,23 @@
-/* Copyright (C) 2021 THL A29 Limited, a Tencent company, MIT License. */
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync, existsSync } from 'node:fs';
@@ -12,6 +31,10 @@ import { productionHtml, environmentTemplate } from '../tools/production-deliver
 import { verifyProductionBuild } from '../tools/verify-production-build.mjs';
 import { resolveInstalledLogWeb, syncLegacyDeployment } from '../tools/legacy-static-entry.mjs';
 import { verifyLegacyDeployment } from '../tools/verify-legacy-deployment.mjs';
+import { parse } from 'yaml';
+import { assembleWebIndex } from '../../../scripts/assemble-web-index.mjs';
+import { checkDeclarations, checkInstallBoundary, undeclaredImports } from '../tools/check-workspace.mjs';
+import { readWorkspaceLock, v3LockInputs } from '../tools/workspace-lock.mjs';
 
 test('production directory and backend runtime template preserve the V2 server contract', () => {
   assert.equal(productionOutput, fileURLToPath(new URL('../../../../static/dist/v3/', import.meta.url)));
@@ -59,6 +82,69 @@ test('production artifact checks reject missing resources and origin-root asset 
   assert.throws(() => verifyProductionBuild(dir), /Missing/);
 });
 
+test('V3 uses the shared web lockfile and leaves the legacy npm packages outside the workspace', () => {
+  const webRoot = new URL('../../../', import.meta.url);
+  assert.ok(existsSync(new URL('pnpm-lock.yaml', webRoot)));
+  assert.equal(existsSync(new URL('../pnpm-lock.yaml', import.meta.url)), false);
+  const projects = spawnSync('pnpm', ['list', '--recursive', '--depth=-1', '--json'], {
+    cwd: webRoot,
+    encoding: 'utf8',
+  });
+  assert.equal(projects.status, 0, projects.stderr);
+  const names = JSON.parse(projects.stdout).map(project => project.name).sort();
+  assert.deepEqual(names, ['@bklog/web-tools', '@bklog/web-v3', 'blueking-log']);
+  const workspace = parse(readFileSync(new URL('pnpm-workspace.yaml', webRoot), 'utf8'));
+  const root = JSON.parse(readFileSync(new URL('package.json', webRoot), 'utf8'));
+  const tools = JSON.parse(readFileSync(new URL('scripts/package.json', webRoot), 'utf8'));
+  const lock = readWorkspaceLock();
+  checkInstallBoundary(workspace, root, lock);
+  checkDeclarations(tools, lock.importers.scripts);
+  assert.throws(() => checkInstallBoundary(workspace, { devDependencies: { tool: '1' } }, lock), /installed in CI/);
+  assert.throws(() => checkInstallBoundary({ ...workspace, packages: ['packages/*'] }, root, lock), /Unexpected workspace/);
+});
+
+test('V3 declarations reject stale specs and imports available only from the parent workspace', () => {
+  const manifest = { dependencies: { widget: '2.0.0' } };
+  const importer = { dependencies: { widget: { specifier: '1.0.0', version: '1.0.0' } } };
+  assert.throws(() => checkDeclarations(manifest, importer), /differs from pnpm-lock/);
+  const code = `<script setup>
+    import 'widget/style.css';
+    import '@/local';
+    import('@tools/root-only/subpath');
+    require('transitive');
+    // import 'ignored';
+  </script>`;
+  assert.deepEqual(undeclaredImports(code, 'sample.vue', new Set(['widget'])), ['@tools/root-only', 'transitive']);
+});
+
+test('monitor lock inputs track V3 aliases, peers and optional dependencies but not root-only tools', () => {
+  const lock = {
+    lockfileVersion: '9.0',
+    importers: {
+      '.': {},
+      scripts: { devDependencies: { tool: { version: '1' } } },
+      'packages/web-v3': { devDependencies: { alias: { version: 'widget@1(peer@2)' } } },
+    },
+    packages: { 'tool@1': {}, 'widget@1': {}, 'peer@2': {}, 'native@1': { resolution: { integrity: 'first' } } },
+    snapshots: {
+      'tool@1': {},
+      'widget@1(peer@2)': { dependencies: { peer: '2' }, optionalDependencies: { native: '1' } },
+      'peer@2': { dependencies: { widget: '1(peer@2)' } },
+      'native@1': {},
+    },
+  };
+  const fingerprint = () => JSON.stringify(v3LockInputs(lock));
+  const before = fingerprint();
+  delete lock.importers.scripts.devDependencies.tool;
+  delete lock.packages['tool@1'];
+  delete lock.snapshots['tool@1'];
+  assert.equal(fingerprint(), before);
+  lock.packages['native@1'].resolution.integrity = 'second';
+  assert.notEqual(fingerprint(), before);
+  delete lock.snapshots['peer@2'];
+  assert.throws(fingerprint, /Missing workspace lock entry/);
+});
+
 test('Make installer works on npm-only hosts and builds V3 then V2 into versioned dist dirs', t => {
   const dir = mkdtempSync(join(tmpdir(), 'bklog-build-bootstrap-synthetic-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -100,10 +186,12 @@ esac
   assert.equal(result.status, 0, result.stderr);
   const lines = readFileSync(trace, 'utf8').trim().split('\n');
   assert.ok(lines.length >= 4, `expected V3(pnpmx2)+V2(npmx2) calls, got ${lines.length}`);
-  assert.ok(lines[0].includes('/packages/web-v3|') && lines[0].includes('|--loglevel=error exec --yes --package pnpm@'));
-  assert.match(lines[0], /--ignore-workspace install --frozen-lockfile --prod=false$/);
-  assert.match(lines[1], /\|production\|--loglevel=error exec --yes --package pnpm@/);
-  assert.match(lines[1], /--ignore-workspace run build$/);
+  const webRoot = fileURLToPath(new URL('../../../', import.meta.url)).replace(/\/$/, '');
+  const { packageManager } = JSON.parse(readFileSync(join(webRoot, 'package.json'), 'utf8'));
+  assert.match(packageManager, /^pnpm@\d+\.\d+\.\d+$/);
+  const pnpm = `--loglevel=error exec --yes --package ${packageManager} -- pnpm`;
+  assert.equal(lines[0], `${webRoot}|development|${pnpm} --filter @bklog/web-v3 --fail-if-no-match install --frozen-lockfile --prod=false`);
+  assert.equal(lines[1], `${webRoot}|production|${pnpm} --dir packages/web-v3 run build`);
   assert.ok(lines.some(line => line.includes('/packages/web-v2|') && line.includes('|install --legacy-peer-deps')));
   assert.ok(lines.some(line => line.includes('/packages/web-v2|') && /\|production\|run build$/.test(line)));
   const rootIndex = readFileSync(join(fakeDist, 'index.html'), 'utf8');
@@ -113,6 +201,58 @@ esac
   assert.match(rootIndex, /js\/v2\.js/);
   assert.ok(existsSync(join(fakeDist, 'run-web-version.js')));
   assert.equal(existsSync(join(fakeDist, 'stale-root.txt')), false);
+});
+
+test('V3 management shell precedes the entry module, skips other modes and cleans up before Vue starts', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bklog-shell-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const version of ['v2', 'v3']) {
+    mkdirSync(join(dir, version));
+    writeFileSync(join(dir, version, 'index.html'), '<script src="app.js"></script>');
+  }
+  assembleWebIndex(dir);
+  const production = readFileSync(join(dir, 'index.html'), 'utf8');
+  const development = readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+  assert.ok(production.includes('id="bklog-manage-skeleton-style"'));
+  const chooser = production.match(/<body>[\s\S]*?<script>([\s\S]*?)<\/script>/)[1];
+  const standalone = development.match(/<script id="bklog-manage-bootstrap">([\s\S]*?)<\/script>/)[1];
+  function run(script, hash, version = 'V3', timing = true) {
+    const events = [];
+    const location = { hash, search: '' };
+    const window = Object.assign(new EventTarget(), {
+      RUN_WEB_VERSION: version, AJAX_URL_PREFIX: '/', BK_LOGIN_URL: '/',
+      performance: timing ? { mark: name => events.push(name) } : undefined,
+    });
+    let shell;
+    const document = {
+      getElementById: () => shell,
+      createElement: tag => Object.assign(new EventTarget(), {
+        tag, setAttribute() {}, remove() { shell = undefined; },
+      }),
+      body: { appendChild(el) { events.push(el.tag); if (el.tag === 'div') shell = el; } },
+    };
+    vm.runInNewContext(script, { window, location, document, URLSearchParams });
+    return { events, location, window, shell: () => shell };
+  }
+  for (const script of [standalone, chooser]) {
+    const entry = run(script, '#/manage');
+    assert.deepEqual(entry.events, ['div', 'bklog:manage-shell', ...(script === chooser ? ['script'] : [])]);
+    assert.match(entry.shell().innerHTML, /bklog-manage-skeleton--layout/);
+    entry.shell().dispatchEvent(new Event('bklog:release'));
+    assert.equal(entry.shell(), undefined);
+    for (const hash of ['#/manage?hl=1', '#/retrieve', '#/management']) assert.equal(run(script, hash).shell(), undefined);
+    assert.equal(run(script, '#/manage', 'V2').shell(), undefined);
+    const failed = run(script, '#/manage/list', 'V3', false);
+    assert.ok(failed.shell());
+    failed.window.dispatchEvent(new Event('unhandledrejection'));
+    assert.equal(failed.shell(), undefined);
+    const redirected = run(script, '#/manage/list');
+    redirected.location.hash = '#/retrieve';
+    redirected.window.dispatchEvent(new Event('hashchange'));
+    assert.equal(redirected.shell(), undefined);
+  }
+  assert.equal(run(chooser, '#/manage?RUN_WEB_VERSION=V2').shell(), undefined);
+  assert.ok(run(chooser, '#/manage?RUN_WEB_VERSION=V3', 'V2').shell());
 });
 
 test('RUN_WEB_VERSION prioritizes URL query (search/hash) over injected window.RUN_WEB_VERSION without localStorage leakage', () => {

@@ -27,7 +27,7 @@ from rum_web.constants import RumQueryMode
 from rum_web.handlers.builder.utils import get_safe_number
 from rum_web.handlers.query.base import BaseRumQuery, equal_filter
 from semconv.constants import SpanStatusCode
-from semconv.rum.constants import FrustrationType, ResourceType, RumSpanType, SessionPhase, ViewPhase
+from semconv.rum.constants import ErrorSource, FrustrationType, ResourceType, RumSpanType, SessionPhase, ViewPhase
 
 Record = dict[str, Any]
 Summaries = dict[str, Record]
@@ -47,6 +47,7 @@ class BaseFallbackRumQuery(BaseRumQuery, ABC):
         RumSpanType.ACTION.value: ("action_count",),
         RumSpanType.LONG_TASK.value: ("long_task_count",),
     }
+    JS_ERROR_SOURCES: tuple[str, ...] = (ErrorSource.WINDOW_ERROR.value, ErrorSource.UNHANDLED_REJECTION.value)
 
     def __init__(self, data_sources: list[TraceDatasourceTarget]):
         super().__init__([*data_sources])
@@ -91,6 +92,30 @@ class BaseFallbackRumQuery(BaseRumQuery, ABC):
     @property
     def raw_query(self) -> BaseRumQuery:
         return self.span_query
+
+    def query_detail(self, record_id: str) -> Record:
+        """优先查询对应生命周期记录，缺失时回退查询同业务 ID 最早一条 Span。"""
+        span: Record = super().query_detail(record_id)
+        if span:
+            return span
+        records: list[Record] = self.raw_query.query_list(
+            start_time=None,
+            end_time=None,
+            offset=0,
+            limit=1,
+            filters=[equal_filter(self.RECORD_ID_FIELD, [record_id])],
+            sort=["start_time"],
+        )
+        return records[0] if records else {}
+
+    def query_summary(self, record_id: str) -> Record:
+        """查询单条业务记录的汇总字段（预计算优先，回退复用列表聚合口径）。"""
+        if self.level_query is not None:
+            rows = self.level_query.query_list(None, None, 0, 1, [equal_filter(self.RECORD_ID_FIELD, [record_id])])
+            return flatten_dict_data(rows[0]) if rows else {}
+        ids: list[str] = [record_id]
+        q: QueryConfigBuilder = self._get_q(self.span_query.DEFAULT_TIME_FIELD).filter(**{self.group_field: ids})
+        return self._collect_summaries(ids, self._build_aggregation_tasks(ids, q)).get(record_id, {})
 
     def query_option_values(
         self,
@@ -162,39 +187,12 @@ class BaseFallbackRumQuery(BaseRumQuery, ABC):
         """追加层级专属补查任务。"""
         ...
 
-    def _build_summary_tasks(self, ids: list[str], q: QueryConfigBuilder) -> SummaryTasks:
-        count_fields: dict[tuple[str, ...], tuple[str, ...]] = {
-            (span_type, str(status.value)): fields
-            for span_type, fields in self.SPAN_COUNT_FIELDS.items()
-            for status in SpanStatusCode
-        }
-        count_fields.update(
-            {
-                (RumSpanType.RESOURCE.value, str(status.value)): ("request_count", "request_error_count")
-                if status == SpanStatusCode.ERROR
-                else ("request_count",)
-                for status in SpanStatusCode
-            }
-        )
+    def _build_aggregation_tasks(self, ids: list[str], q: QueryConfigBuilder) -> SummaryTasks:
         return [
             self._build_metric_task(ids, q, "start_time", "start_time", AggregatedMethod.MIN.value),
             self._build_metric_task(ids, q, "end_time", "end_time", AggregatedMethod.MAX.value),
             self._build_metric_task(ids, q, "trace_count", "links.trace_id", AggregatedMethod.COUNT.value),
-            partial(
-                self._query_counts,
-                ids,
-                q.filter(
-                    Q(**{"attributes.span_type": list(self.SPAN_COUNT_FIELDS)})
-                    | Q(
-                        **{
-                            "attributes.span_type": [RumSpanType.RESOURCE.value],
-                            "attributes.resource.type": [ResourceType.XHR.value, ResourceType.FETCH.value],
-                        }
-                    )
-                ),
-                ["attributes.span_type", "status.code"],
-                count_fields,
-            ),
+            self._build_span_count_task(ids, q),
             # 数组只用于筛选，对匹配的 Action 记录计数。
             self._build_metric_task(
                 ids,
@@ -208,8 +206,58 @@ class BaseFallbackRumQuery(BaseRumQuery, ABC):
                 "_index",
                 AggregatedMethod.COUNT.value,
             ),
+            self._build_js_error_count_task(ids, q),
+        ]
+
+    def _build_summary_tasks(self, ids: list[str], q: QueryConfigBuilder) -> SummaryTasks:
+        return [
+            *self._build_aggregation_tasks(ids, q),
             partial(self._query_snapshot, ids, q),
         ]
+
+    def _build_span_count_task(self, ids: list[str], q: QueryConfigBuilder) -> SummaryTask:
+        count_fields: dict[tuple[str, ...], tuple[str, ...]] = {
+            (span_type, str(status.value)): fields
+            for span_type, fields in self.SPAN_COUNT_FIELDS.items()
+            for status in SpanStatusCode
+        }
+        count_fields.update(
+            {
+                (RumSpanType.RESOURCE.value, str(status.value)): ("request_count", "request_error_count")
+                if status == SpanStatusCode.ERROR
+                else ("request_count",)
+                for status in SpanStatusCode
+            }
+        )
+        return partial(
+            self._query_counts,
+            ids,
+            q.filter(
+                Q(**{"attributes.span_type": list(self.SPAN_COUNT_FIELDS)})
+                | Q(
+                    **{
+                        "attributes.span_type": [RumSpanType.RESOURCE.value],
+                        "attributes.resource.type": [ResourceType.XHR.value, ResourceType.FETCH.value],
+                    }
+                )
+            ),
+            ["attributes.span_type", "status.code"],
+            count_fields,
+        )
+
+    def _build_js_error_count_task(self, ids: list[str], q: QueryConfigBuilder) -> SummaryTask:
+        return self._build_metric_task(
+            ids,
+            q.filter(
+                **{
+                    "attributes.span_type": [RumSpanType.ERROR.value],
+                    "attributes.error.source": list(self.JS_ERROR_SOURCES),
+                }
+            ),
+            "js_error_count",
+            "_index",
+            AggregatedMethod.COUNT.value,
+        )
 
     def _build_metric_task(
         self, ids: list[str], q: QueryConfigBuilder, target_field: str, field: str, method: str
@@ -295,7 +343,7 @@ class BaseFallbackRumQuery(BaseRumQuery, ABC):
     @staticmethod
     def _collect_summaries(ids: list[str], tasks: SummaryTasks) -> Summaries:
         summaries: Summaries = {record_id: {} for record_id in ids}
-        with ThreadPool(processes=6) as pool:
+        with ThreadPool(processes=len(tasks)) as pool:
             # 单个补查任务失败只丢失对应指标，不拖垮整页列表（异常已由 map_ignore_exception 记录）。
             for result in pool.map_ignore_exception(lambda task: task(), tasks):
                 for record_id, values in result.items():

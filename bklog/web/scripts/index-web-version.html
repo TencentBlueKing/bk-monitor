@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>${TITLE}</title>
     <!--BKLOG_RUNTIME_ENV-->
+    <!--BKLOG_MANAGE_STYLE-->
     <script src="${BK_STATIC_URL}/run-web-version.js"></script>
   </head>
   <body>
@@ -93,6 +94,9 @@
           window.BK_STATIC_URL = distRoot + '/' + ver;
           var assets = catalog[ver] || catalog.v3;
           if (!assets) throw new Error('Missing web build catalog for ' + ver);
+          if (ver === 'v3') {
+            /*BKLOG_MANAGE_BOOTSTRAP*/
+          }
           function abs(path) {
             return window.BK_STATIC_URL + '/' + String(path).replace(/^\/+/, '');
           }

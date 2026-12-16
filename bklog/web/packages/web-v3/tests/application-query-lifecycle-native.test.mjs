@@ -26,7 +26,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 import { defineStore, createPinia } from 'pinia';
+import { loadScriptSetup } from './helpers/load-script-setup.mjs';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 let fieldsRequest,
   seq = 0;
@@ -73,6 +75,7 @@ const mod = loadTypeScript(new URL('../src/app/state/actions/retrieve-search-act
   },
   '@/platform/persistence/utils/retrieve-field-meta': { normalizeRetrieveFields: (data) => data.fields ?? [] },
   '@/platform/persistence/utils/normalize-search-total': { normalizeSearchTotal: (x) => Number(x) || 0 },
+  '@/features/retrieval/core/grade-options': { getDefaultGradeOption: () => ({ disabled: true }) },
   '../helper.ts': {
     isSceneRetrieve: (state) => state.indexItem.retrieve_type === 'scene',
     formatAdditionalFields: (_state, list) => list,
@@ -138,7 +141,13 @@ const useQuery = defineStore('fixture.query', {
     requestPool: new Pool(),
   }),
   getters: {
-    retrieveParams: () => ({ size: 10, format: 'date', addition: [], sort_list: [], table_id_conditions: [] }),
+    retrieveParams: (state) => ({
+      size: state.indexItem.size ?? 10,
+      format: 'date',
+      addition: [],
+      sort_list: [],
+      table_id_conditions: [],
+    }),
     requestAddition: () => [],
   },
   actions: {
@@ -272,6 +281,96 @@ test('query cancellation, stale responses and request IDs remain scoped to the o
     globalThis.document = previousDocument;
   }
 });
+
+test('a superseded first page cannot publish rows after waiting for layout samples', async (t) => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  globalThis.window = { AJAX_URL_PREFIX: '/api' };
+  globalThis.document = { cookie: '' };
+  try {
+    jobs.length = 0;
+    const a = app();
+    const layout = Promise.withResolvers();
+    const read = t.mock.method(rowCache, 'getRows', () => layout.promise, { times: 1 });
+    const first = mod.requestIndexSetQueryAction(a);
+    jobs[0].resolve(response(['old']));
+    await Promise.resolve();
+    assert.equal(read.mock.callCount(), 1);
+    const next = mod.requestIndexSetQueryAction(a);
+    layout.resolve([]);
+    assert.equal((await first).ignored, true);
+    assert.deepEqual(a.indexSetQueryResult.row_keys, []);
+    assert.equal(a.indexSetQueryResult.is_loading, true);
+    jobs[1].resolve(response(['current']));
+    await next;
+    assert.deepEqual(a.indexSetQueryResult.row_keys, ['current']);
+    assert.equal(a.indexSetQueryResult.is_loading, false);
+  } finally {
+    globalThis.window = previousWindow;
+    globalThis.document = previousDocument;
+  }
+});
+
+test('successful appends release loading on every page, including a short final page', async () => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  globalThis.window = { AJAX_URL_PREFIX: '/api' };
+  globalThis.document = { cookie: '' };
+  try {
+    jobs.length = 0;
+    const a = app();
+    a.indexItem.size = 50;
+    const keys = Array.from({ length: 317 }, (_, i) => `row-${i}`);
+    for (let begin = 0; begin < keys.length; begin += a.indexItem.size) {
+      const pending = mod.requestIndexSetQueryAction(a, { isPagination: begin > 0 });
+      const job = jobs.at(-1);
+      assert.equal(job.options.body.begin, begin);
+      assert.equal(job.options.startSeq, begin);
+      assert.equal(a.indexSetQueryResult.is_pagination_loading, begin > 0);
+      job.options.onProgress({ stage: 'meta', meta: { total: keys.length } });
+      const batch = keys.slice(begin, begin + a.indexItem.size);
+      job.resolve(response(batch, keys.length));
+      assert.equal((await pending).length, batch.length);
+      assert.deepEqual(a.indexSetQueryResult.row_keys, keys.slice(0, begin + batch.length));
+      assert.equal(a.indexSetQueryResult.is_loading, false, `offset ${begin}`);
+      assert.equal(a.indexSetQueryResult.is_pagination_loading, false);
+    }
+  } finally {
+    globalThis.window = previousWindow;
+    globalThis.document = previousDocument;
+  }
+});
+
+test('pending cache maintenance does not hold pagination or let an old append finish a new search', async (t) => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  globalThis.window = { AJAX_URL_PREFIX: '/api' };
+  globalThis.document = { cookie: '' };
+  const maintenance = Promise.withResolvers();
+  try {
+    jobs.length = 0;
+    const a = app();
+    const first = mod.requestIndexSetQueryAction(a);
+    jobs[0].resolve(response(['first']));
+    await first;
+    t.mock.method(health, 'getActiveQueryKeys', () => maintenance.promise);
+    const more = mod.requestIndexSetQueryAction(a, { isPagination: true });
+    jobs[1].resolve(response(['second']));
+    const result = await Promise.race([more, new Promise((resolve) => setImmediate(() => resolve(null)))]);
+    assert.equal(result?.result, true);
+    const old = mod.requestIndexSetQueryAction(a, { isPagination: true });
+    const next = mod.requestIndexSetQueryAction(a);
+    jobs[2].resolve(response(['stale']));
+    assert.equal((await old).ignored, true);
+    assert.equal(a.indexSetQueryResult.is_loading, true);
+    assert.deepEqual(a.indexSetQueryResult.row_keys, []);
+    jobs[3].resolve(response(['new']));
+    await next;
+    assert.deepEqual(a.indexSetQueryResult.row_keys, ['new']);
+  } finally {
+    maintenance.resolve([]);
+    globalThis.window = previousWindow;
+    globalThis.document = previousDocument;
+  }
+});
+
 test('canceled load-more restores cached rows and totals without presenting an empty error', async () => {
   const previousWindow = globalThis.window,
     previousDocument = globalThis.document;
@@ -314,6 +413,98 @@ test('A → B → A gets fresh fields; stale success, error and finally cannot r
   assert.equal((await second).ignored,true);assert.deepEqual(a.apiErrorInfo,{});
   pending[2].resolve({data:{fields:[{field_name:'current'}],config_id:33,user_custom_config:{}}});
   await third;assert.equal(a.retrieve.configId,33);assert.equal(a.indexFieldInfo.is_loading,false);
+});
+
+test('index selection ignores superseded and canceled fields but still reports real field failures', async t => {
+  const previousWindow = globalThis.window;
+  globalThis.window = {};
+  t.after(() => {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  });
+  const store = app();
+  const events = [];
+  const queries = [];
+  const pending = [];
+  fieldsRequest = () => {
+    const job = Promise.withResolvers();
+    pending.push(job);
+    return job.promise;
+  };
+  let request;
+  store.storage = {};
+  store.updateUnionIndexList = list => { store.unionIndexList = list; };
+  store.requestIndexSetFieldInfo = () => (request = mod.requestIndexSetFieldInfoAction(store));
+  store.requestIndexSetQuery = () => queries.push(store.indexId);
+  const bar = loadScriptSetup(new URL('../src/features/retrieval/workbench/sub-bar/index.vue', import.meta.url), {
+    useApplicationStore: () => store,
+    useRoute: () => ({ params: {}, query: {} }),
+    useRouter: () => ({ replace() {} }),
+    isEqual: isDeepStrictEqual,
+    RetrieveHelper: { setIndexsetId() {}, routeQueryTabValueFix: () => ({}), fire: event => events.push(event) },
+    RetrieveEvent: { TREND_GRAPH_PENDING: 'pending', TREND_GRAPH_SEARCH: 'search' },
+  }).setup({}, { expose() {}, emit() {} });
+  const select = id => {
+    bar.handleIndexSetSelected({ ids: [id], items: [], isUnionIndex: false, pid: [] });
+    return request;
+  };
+  const first = select('A');
+  const latest = select('B');
+  pending[0].resolve({ data: { fields: [{ field_name: 'old' }] } });
+  await first;
+  assert.equal(store.indexSetQueryResult.is_error, false);
+  assert.equal(store.indexFieldInfo.is_loading, true);
+  assert.deepEqual(events, ['pending', 'pending']);
+  pending[1].resolve({ data: { fields: [{ field_name: 'current' }] } });
+  await latest;
+  assert.equal(store.indexFieldInfo.fields[0].field_name, 'current');
+  assert.deepEqual(queries, ['B']);
+
+  const canceled = select('C');
+  pending[2].reject({ code: 'ERR_CANCELED' });
+  await canceled;
+  assert.equal(store.indexSetQueryResult.exception_msg, '');
+  assert.equal(store.indexSetQueryResult.is_error, false);
+  assert.deepEqual(events, ['pending', 'pending', 'search', 'pending']);
+
+  const failed = select('D');
+  pending[3].reject(new Error('offline'));
+  await failed;
+  assert.equal(store.indexSetQueryResult.exception_msg, 'index-set-field-not-found');
+  assert.equal(store.indexSetQueryResult.is_error, true);
+  assert.deepEqual(queries, ['B']);
+});
+
+test('time changes stop after canceled or stale fields but still query when fields are ready', async () => {
+  const calls = [];
+  let response;
+  const store = {
+    indexItem: { isSceneFilterChanged: true },
+    retrieveParams: {},
+    updateIsSetDefaultTableColumn() {},
+    updateIndexItemParams() {},
+    requestIndexSetFieldInfo: async () => response,
+    requestIndexSetQuery: () => calls.push('query'),
+  };
+  const bar = loadScriptSetup(new URL('../src/features/retrieval/workbench/sub-bar/time-setting.vue', import.meta.url), {
+    useApplicationStore: () => store,
+    useRoute: () => ({ query: {} }),
+    useRouter: () => ({ replace() {} }),
+    RetrieveUrlResolver: class { resolveParamsToUrl() { return {}; } },
+    handleTransformToTimestamp: () => [1, 2],
+    updateTimezone() {},
+    RetrieveHelper: { fire: event => calls.push(event) },
+    RetrieveEvent: { SEARCH_TIME_CHANGE: 'time', SEARCH_TIME_ZONE_CHANGE: 'zone' },
+  }).setup({}, { expose() {} });
+  response = { ignored: true, reason: 'request-canceled' };
+  await bar.handleTimeRangeChange([1, 2]);
+  response = { ignored: true, reason: 'stale-fields' };
+  await bar.handleTimezoneChange('UTC');
+  assert.deepEqual(calls, []);
+  response = { data: { fields: [{}] } };
+  await bar.handleTimeRangeChange([1, 2]);
+  await bar.handleTimezoneChange('UTC');
+  assert.deepEqual(calls, ['query', 'time', 'query', 'zone']);
 });
 
 test('field preflight failure always clears query loading and pagination flags', async () => {

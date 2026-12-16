@@ -121,6 +121,7 @@ export default defineComponent({
 
     /** 当前用户累计上报统计 */
     const userReportStats = ref<UserReportStats | null>(null);
+    let clientInfoRequest = 0;
 
     /** 当前索引集ID */
     const indexSetId = ref<string>('');
@@ -236,6 +237,7 @@ export default defineComponent({
 
     /** ResizeObserver 实例 */
     let resizeObserver: ResizeObserver | null = null;
+    let resizeTimer: number | undefined;
 
     /** 空状态区域比 taskListPanel 高出的像素差值 */
     const EMPTY_STATE_HEIGHT_OFFSET = 91;
@@ -284,6 +286,7 @@ export default defineComponent({
     let taskListRequest = 0;
 
     const fetchTaskList = (params: SearchParams, isLoadMore = false) => {
+      if (isComponentDestroyed.value) return;
       const request = ++taskListRequest;
       const requestedPage = isLoadMore ? page.value : 1;
       if (!isLoadMore) {
@@ -320,7 +323,7 @@ export default defineComponent({
         query.end_time = endTime;
       }
 
-      ServicesInstance.clientLog.getTaskList({ query })
+      ServicesInstance.clientLog.getTaskList({ query }, { cancelWhenRouteChange: true })
         .then((res: any) => {
           if (request !== taskListRequest || isComponentDestroyed.value) return;
           const list: LogItem[] = (res?.data?.list ?? []).map(withSelectionKey);
@@ -360,6 +363,7 @@ export default defineComponent({
           if (!isLoadMore) {
             taskList.value = [];
             selectedLogItem.value = null;
+            userReportStats.value = null;
             clearBatchSelection();
           }
         })
@@ -456,11 +460,15 @@ export default defineComponent({
      * 请求用户信息
      */
     const fetchClientInfo = (item: LogItem) => {
-      if (!item.openid) {
-        userReportStats.value = null;
-        return;
-      }
+      const request = ++clientInfoRequest;
+      userReportStats.value = null;
+      if (!item.openid) return;
       const bkBizId = store.bkBizId;
+      const isCurrent = () =>
+        !isComponentDestroyed.value &&
+        request === clientInfoRequest &&
+        store.bkBizId === bkBizId &&
+        selectedLogItem.value?.openid === item.openid;
       const [startTime, endTime] = lastSearchParams.value.timeRange;
 
       const query: Record<string, any> = {
@@ -475,12 +483,12 @@ export default defineComponent({
         query.end_time = endTime;
       }
 
-      ServicesInstance.clientLog.getClientInfo({ query })
+      ServicesInstance.clientLog.getClientInfo({ query }, { cancelWhenRouteChange: true })
         .then((res: any) => {
-          userReportStats.value = res?.data;
+          if (isCurrent()) userReportStats.value = res?.data;
         })
         .catch((_err: any) => {
-          userReportStats.value = null;
+          if (isCurrent()) userReportStats.value = null;
         });
     };
 
@@ -650,7 +658,10 @@ export default defineComponent({
     };
 
     // 获取索引集ID
+    let indexSetRequest = 0;
     const getIndexSetId = async () => {
+      const request = ++indexSetRequest;
+      indexSetId.value = '';
       try {
         const params = {
           query: {
@@ -658,13 +669,16 @@ export default defineComponent({
           },
         };
 
-        const response = await ServicesInstance.collect.getTaskIndexSetId(params);
+        const response = await ServicesInstance.collect.getTaskIndexSetId(params, { cancelWhenRouteChange: true });
+        if (isComponentDestroyed.value || request !== indexSetRequest) return false;
         if (response.data && response.data.index_set_id) {
           indexSetId.value = String(response.data.index_set_id);
         }
       } catch (error) {
+        if (isComponentDestroyed.value || request !== indexSetRequest) return false;
         console.warn('获取索引集ID失败:', error);
       }
+      return true;
     };
 
     /** 业务切换后检查功能开关/权限，无权限则跳转 */
@@ -694,6 +708,8 @@ export default defineComponent({
           }
           // 重新触发搜索
           stopPolling();
+          taskListRequest++;
+          clientInfoRequest++;
           taskList.value = [];
           selectedLogItem.value = null;
           clearBatchSelection();
@@ -759,13 +775,14 @@ export default defineComponent({
         return;
       }
 
-      await getIndexSetId();
-      checkDownloadPermission();
+      const initialSpaceActive = await getIndexSetId();
+      if (isComponentDestroyed.value) return;
+      if (initialSpaceActive) checkDownloadPermission();
 
       // 使用 ResizeObserver 监听 content-wrapper 高度变化
       if (contentWrapperRef.value) {
-        let resizeTimer: number | null = null;
         resizeObserver = new ResizeObserver(() => {
+          if (isComponentDestroyed.value) return;
           if (resizeTimer) clearTimeout(resizeTimer);
           resizeTimer = window.setTimeout(() => {
             if (!isEmptyState.value && hasSearched.value) {
@@ -779,12 +796,13 @@ export default defineComponent({
       }
 
       recalcPagesizeAndSearch(false);
-      searchBarRef.value?.reSearch(false);
+      if (initialSpaceActive) searchBarRef.value?.reSearch(false);
     });
 
     onUnmounted(() => {
       isComponentDestroyed.value = true;
       stopPolling();
+      window.clearTimeout(resizeTimer);
       if (resizeObserver) {
         resizeObserver.disconnect();
         resizeObserver = null;

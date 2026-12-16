@@ -70,6 +70,7 @@ class CreateApplicationResource(Resource):
         description = serializers.CharField(label="描述", required=False, max_length=255, default="", allow_blank=True)
         client_type = serializers.CharField(label="前端类型", required=False, default="web")
         datasource_option = DatasourceOptionSerializer(label="数据源配置", required=False, allow_null=True)
+        owners = serializers.ListField(label="负责人列表", child=serializers.CharField(), required=False)
 
     class ResponseSerializer(serializers.ModelSerializer):
         class Meta:
@@ -99,6 +100,7 @@ class CreateApplicationResource(Resource):
             app_alias=app_alias,
             description=validated_request_data["description"],
             storage_options=validated_request_data.get("datasource_option"),
+            owners=validated_request_data.get("owners"),
         )
 
         from rum_web.tasks import RUMEvent, report_rum_application_event
@@ -164,7 +166,7 @@ class StartDataSourceResource(Resource):
         app.data_status = self.translate_data_status_when_start(app.data_status)
         res = api.rum_api.start_application(application_id=app.application_id)
         app.is_enabled = True
-        app.save()
+        app.save(update_fields=["data_status", "is_enabled", "update_user", "update_time"])
 
         from rum_web.tasks import RUMEvent, report_rum_application_event
 
@@ -192,7 +194,7 @@ class StopDataSourceResource(Resource):
         app.data_status = DataStatus.DISABLED
         res = api.rum_api.stop_application(application_id=app.application_id)
         app.is_enabled = False
-        app.save()
+        app.save(update_fields=["data_status", "is_enabled", "update_user", "update_time"])
 
         from rum_web.tasks import RUMEvent, report_rum_application_event
 
@@ -285,6 +287,7 @@ class SetupApplicationResource(Resource):
         span_datasource_config = SpanDatasourceConfigSerializer(required=False)
         application_apdex_config = serializers.DictField(label="Apdex配置", required=False)
         application_qps_config = serializers.IntegerField(label="QPS限制", required=False)
+        owners = serializers.ListField(label="负责人列表", child=serializers.CharField(), required=False)
 
     class ResponseSerializer(serializers.ModelSerializer):
         class Meta:
@@ -314,10 +317,21 @@ class SetupApplicationResource(Resource):
             return {}
 
     class ApplicationSetupProcessor(SetupProcessor):
-        update_key = ["app_alias", "description"]
+        update_key = ["app_alias", "description", "owners"]
 
         def setup(self):
-            Application.objects.filter(application_id=self._application.application_id).update(**self._params)
+            update_fields = self._params.copy()
+            new_owners = []
+            if "owners" in update_fields:
+                owners = Application.normalize_owners(update_fields["owners"])
+                previous_owners = set(Application.normalize_owners(self._application.owners))
+                new_owners = [owner for owner in owners if owner not in previous_owners]
+                update_fields["owners"] = owners
+
+            Application.objects.filter(application_id=self._application.application_id).update(**update_fields)
+            if new_owners:
+                # 与 APM 一致：仅给新增负责人授权，移出列表不回收 IAM 权限。
+                self._application.grant_owners_after_commit(new_owners, operator=get_global_user())
 
     class DatasourceSetupProcessor(SetupProcessor):
         group_key = "span_datasource_config"
@@ -374,8 +388,11 @@ class SetupApplicationResource(Resource):
 
     @atomic
     def perform_request(self, validated_request_data):
+        applications = Application.objects
+        if "owners" in validated_request_data:
+            applications = applications.select_for_update()
         try:
-            app = Application.objects.get(
+            app = applications.get(
                 bk_biz_id=validated_request_data["bk_biz_id"], app_name=validated_request_data["app_name"]
             )
         except Application.DoesNotExist:
@@ -402,7 +419,7 @@ class SetupApplicationResource(Resource):
                     processor.set_params(key, value)
                     need_handle_processors.append(processor)
 
-        for processor in need_handle_processors:
+        for processor in dict.fromkeys(need_handle_processors):
             processor.setup()
         Application.objects.filter(application_id=app.application_id).update(update_user=get_global_user())
 

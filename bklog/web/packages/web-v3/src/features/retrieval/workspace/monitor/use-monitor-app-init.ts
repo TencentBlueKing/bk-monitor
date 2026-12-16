@@ -51,6 +51,7 @@ export default (indexSetApi: () => Promise<any>) => {
   const leftFieldSettingShown = ref(true);
   const isPreApiLoaded = ref(false);
   const initializationFailed = ref(false);
+  let initSearchVersion = 0;
 
   const trendGraphHeight = ref(0);
 
@@ -274,12 +275,18 @@ export default (indexSetApi: () => Promise<any>) => {
         });
       }
 
+      const version = ++initSearchVersion;
       RetrieveHelper.setSearchingValue(true);
       const type = route.query.indexId ? 'single' : 'union';
       RetrieveHelper.setIndexsetId(store.indexItem.ids, type);
-      store.requestIndexSetFieldInfo().then(() => {
-        store.requestIndexSetQuery().then(() => {
+      store.requestIndexSetFieldInfo().then(resp => {
+        if (version !== initSearchVersion) return;
+        if (resp?.ignored) {
           RetrieveHelper.setSearchingValue(false);
+          return;
+        }
+        store.requestIndexSetQuery().then(() => {
+          if (version === initSearchVersion) RetrieveHelper.setSearchingValue(false);
         });
         RetrieveHelper.fire(RetrieveEvent.TREND_GRAPH_SEARCH);
       });
@@ -364,6 +371,7 @@ export default (indexSetApi: () => Promise<any>) => {
   );
 
   onUnmounted(() => {
+    initSearchVersion++;
     RetrieveHelper.destroy();
   });
 

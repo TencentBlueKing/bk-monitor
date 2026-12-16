@@ -383,7 +383,7 @@ export default defineComponent({
             if (store.isSceneMode && store.isSceneFilterEmpty) return;
             // 检索条件有变更时先加载字段信息
             if (store.indexItem.isSceneFilterChanged) {
-              await store.requestIndexSetFieldInfo();
+              if ((await store.requestIndexSetFieldInfo())?.ignored) return;
             }
             RetrieveHelper.fire(RetrieveEvent.SEARCH_VALUE_CHANGE);
             store.requestIndexSetQuery();
@@ -460,7 +460,7 @@ export default defineComponent({
       if (!(store.isSceneMode && store.isSceneFilterEmpty)) {
         // 检索条件有变更时先加载字段信息
         if (store.indexItem.isSceneFilterChanged) {
-          await store.requestIndexSetFieldInfo();
+          if ((await store.requestIndexSetFieldInfo())?.ignored) return;
         }
         // 触发查询
         store.requestIndexSetQuery();

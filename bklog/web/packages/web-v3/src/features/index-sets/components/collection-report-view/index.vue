@@ -3,8 +3,9 @@
   <t-drawer
     :visible="isShow"
     :z-index="drawerZIndex"
-    drawer-class-name="bklog-compat-drawer collection-report-detail"
+    class="bklog-compat-drawer collection-report-detail"
     attach="body"
+    :close-btn="true"
     close-on-esc-keydown
     close-on-overlay-click
     :footer="false"
@@ -15,9 +16,7 @@
       <div>{{ $t('一键检测') }}</div>
     </template>
     <template #body>
-      <div v-if="isShow">
-        <div class="check-info">{{ checkInfo }}</div>
-      </div>
+      <div v-if="isShow" class="bklog-collection-console">{{ checkInfo }}</div>
     </template>
   </t-drawer>
 </template>

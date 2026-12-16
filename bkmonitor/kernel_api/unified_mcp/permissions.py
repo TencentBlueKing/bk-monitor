@@ -307,14 +307,36 @@ def _principal(request, bk_biz_id=None):
         if request.META.get("HTTP_X_BK_TENANT_ID") != user.tenant_id:
             raise PermissionDenied("MCP tenant does not match the authenticated user.")
     if bk_biz_id is not None:
-        bk_biz_id = _parse_strict_biz_id(bk_biz_id)
-        from bkmonitor.utils.tenant import is_biz_in_tenant
-        from bkm_space.utils import bk_biz_id_to_space_uid
+        _validate_business_scope(user, _parse_strict_biz_id(bk_biz_id))
+    return user
 
-        if not is_biz_in_tenant(bk_biz_id, user.tenant_id):
-            raise PermissionDenied("MCP business does not belong to the authenticated tenant.")
-        if not bk_biz_id_to_space_uid(bk_biz_id):
-            raise PermissionDenied("MCP business has no resolvable query space.")
+
+def _validate_business_scope(user, bk_biz_id):
+    from bkm_space.utils import bk_biz_id_to_space_uid
+    from bkmonitor.utils.tenant import is_biz_in_tenant
+
+    if not is_biz_in_tenant(bk_biz_id, user.tenant_id):
+        raise PermissionDenied("MCP business does not belong to the authenticated tenant.")
+    if not bk_biz_id_to_space_uid(bk_biz_id):
+        raise PermissionDenied("MCP business has no resolvable query space.")
+
+
+def authenticated_session_user(request, bk_biz_id):
+    """Validate a user captured by the authenticated Web session before in-process dispatch."""
+    user = getattr(request, "user", None)
+    username = getattr(user, "username", None)
+    tenant_id = getattr(user, "tenant_id", None)
+    if (
+        getattr(user, "is_authenticated", False) is not True
+        or not isinstance(username, str)
+        or not username.strip()
+        or not isinstance(tenant_id, str)
+        or not tenant_id.strip()
+    ):
+        raise PermissionDenied("An authenticated session user and tenant are required.")
+    if not bk_biz_id:
+        raise ValidationError({"bk_biz_id": "A concrete business is required."})
+    _validate_business_scope(user, _parse_strict_biz_id(bk_biz_id))
     return user
 
 
@@ -446,6 +468,16 @@ def _log_resource(spec, bk_biz_id, item):
 def ensure_monitor_business_permission(request, bk_biz_id: int, action_ids) -> str:
     """校验当前网关用户对目标业务是否具备任一指定监控动作权限（严格关闭 skip_check）。"""
     user = _principal(request, bk_biz_id)
+    return _ensure_monitor_business_permission(user, bk_biz_id, action_ids)
+
+
+def ensure_session_monitor_business_permission(request, bk_biz_id: int, action_ids) -> str:
+    """Check a monitor action for the authenticated Web user."""
+    user = authenticated_session_user(request, bk_biz_id)
+    return _ensure_monitor_business_permission(user, bk_biz_id, action_ids)
+
+
+def _ensure_monitor_business_permission(user, bk_biz_id, action_ids):
     monitor = _monitor_permission(user)
     business_resource = _business_resource(bk_biz_id)
     for action_id in action_ids:
@@ -540,19 +572,32 @@ def _apply_guide(client, spec, resource, request):
 
 def permission_state(tool: ToolDefinition, request, bk_biz_id=None, resource_context=None, include_apply_guide=False):
     """权限探测与执行共用同一个 MCP 优先判定，并返回实际放行来源。"""
+    return _audited_permission_state(tool, request, bk_biz_id, resource_context, include_apply_guide, _principal)
+
+
+def session_permission_state(
+    tool: ToolDefinition, request, bk_biz_id, resource_context=None, include_apply_guide=False
+):
+    """Use the same tool policy with the authenticated Web session as the identity source."""
+    return _audited_permission_state(
+        tool, request, bk_biz_id, resource_context, include_apply_guide, authenticated_session_user, allow_legacy=True
+    )
+
+
+def _audited_permission_state(tool, request, bk_biz_id, context, include_apply_guide, principal, *, allow_legacy=False):
     try:
         _audit(tool, request, "scope", "started", bk_biz_id=bk_biz_id)
-        return _permission_state(tool, request, bk_biz_id, resource_context, include_apply_guide)
+        return _permission_state(tool, request, bk_biz_id, context, include_apply_guide, principal, allow_legacy)
     except Exception as exc:
         _audit(tool, request, "authorization", "aborted", bk_biz_id=bk_biz_id, error_type=type(exc).__name__)
         raise
 
 
-def _permission_state(tool, request, bk_biz_id, context, include_apply_guide):
+def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, principal, allow_legacy):
     """先校验资源，再按 MCP 独立权限、SaaS 原生权限顺序严格判定。"""
     context = context or {}
     spec = tool.resolve_native_permission(context)
-    if not spec:
+    if not spec and not allow_legacy:
         raise ImproperlyConfigured("Tool is not enabled for MCP-first permissions")
     if bk_biz_id is not None:
         bk_biz_id = _parse_strict_biz_id(bk_biz_id)
@@ -561,7 +606,9 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide):
                 {"bk_biz_id": "A concrete business is required; all-business sentinels are not allowed."}
             )
 
-    user = _principal(request, bk_biz_id)
+    user = principal(request, bk_biz_id)
+    if not spec:
+        return _legacy_session_permission_state(tool, request, bk_biz_id, user, include_apply_guide)
     result = {
         **tool.permission_payload(),
         "fallback_permission": tool._public_native_permission(spec),
@@ -700,6 +747,44 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide):
         result["legacy_permission"].update(primary_guide)
         result["fallback_permission"].update(_apply_guide(native_client, spec, native_resource, request))
     return {**result, "state": "missing", "authorized": False, "matched_action_id": ""}
+
+
+def _legacy_session_permission_state(tool, request, bk_biz_id, user, include_apply_guide):
+    """Apply every legacy action required by the tool when SaaS fallback is disabled."""
+    result = {
+        **tool.permission_payload(),
+        "tool_name": tool.name,
+        "resource": {"bk_biz_id": str(bk_biz_id)},
+        "state": "missing",
+        "authorized": False,
+        "authorization_source": "none",
+        "matched_action_id": "",
+    }
+    if tool.permission_exempt:
+        return {**result, "state": "exempt", "authorized": True, "authorization_source": "exempt"}
+    if not tool.legacy_action_ids:
+        return result
+
+    monitor = _monitor_permission(user)
+    resource = _business_resource(bk_biz_id)
+    for action_id in tool.legacy_action_ids:
+        query = monitor.make_request(action_id, [resource])
+        if not _checked_permission(tool, request, "legacy", monitor.iam_client, query, bk_biz_id):
+            result["action_id"] = action_id
+            if include_apply_guide:
+                result.update(
+                    _apply_guide(
+                        monitor.iam_client, {"system_id": query.system, "action_id": action_id}, resource, request
+                    )
+                )
+            return result
+    return {
+        **result,
+        "state": "granted",
+        "authorized": True,
+        "authorization_source": "legacy",
+        "matched_action_id": tool.iam_action,
+    }
 
 
 def execute_native_tool(tool: ToolDefinition, tool_args: dict, request):

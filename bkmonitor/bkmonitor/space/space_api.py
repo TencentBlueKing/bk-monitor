@@ -26,7 +26,7 @@ from rest_framework.exceptions import ValidationError
 from bkm_space import api as space_api
 from bkm_space.define import Space as SpaceDefine
 from bkm_space.define import SpaceTypeEnum
-from bkm_space.utils import BKMS_SPACE_ID_PREFIX
+from bkm_space.utils import get_bkms_space_id_prefix
 from bkmonitor.space.pinyin import pinyin_search_patterns
 from core.drf_resource import api
 from core.prometheus import metrics
@@ -270,7 +270,7 @@ class InjectSpaceApi(space_api.AbstractSpaceApi):
                     SpaceTypeEnum.BKCC.value,
                     "disabled",
                     SpaceTypeEnum.BKCI.value,
-                    BKMS_SPACE_ID_PREFIX + "%",
+                    get_bkms_space_id_prefix(bk_tenant_id) + "%",
                 ]
             )
         with tracer.start_as_current_span("space.read_records", record_exception=False) as span:
@@ -288,7 +288,7 @@ class InjectSpaceApi(space_api.AbstractSpaceApi):
             "s.id > %s",
             "NOT (BINARY s.status = %s AND s.space_type_id = %s AND BINARY s.space_id LIKE %s)",
         ]
-        params = [tenant, after_id, "disabled", SpaceTypeEnum.BKCI.value, BKMS_SPACE_ID_PREFIX + "%"]
+        params = [tenant, after_id, "disabled", SpaceTypeEnum.BKCI.value, get_bkms_space_id_prefix(tenant) + "%"]
         if not cls._restrict_to_biz_ids(conditions, params, biz_ids):
             return ["1=0"], []
         if space_uids:

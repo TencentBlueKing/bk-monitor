@@ -5,6 +5,7 @@ const path = require('node:path');
 const PKG_DIR = path.resolve(__dirname, '../apm-vue3-for-vue2');
 const DIST_JS = path.resolve(PKG_DIR, 'dist/index.js');
 const DIST_CSS = path.resolve(PKG_DIR, 'dist/index.css');
+const DIST_AI_WHALE = path.resolve(PKG_DIR, 'dist/ai-whale.js');
 const LOCK_FILE = path.resolve(PKG_DIR, '.ensure.lock');
 const WATCH_PID_FILE = path.resolve(PKG_DIR, '.watch.pid');
 const WEBPACK_ROOT = path.resolve(__dirname, '..');
@@ -13,7 +14,7 @@ const LOCK_POLL_MS = 300;
 /** Vue3 独立工程 / 移动端不会解析 monitor-ui 里的 Vue2 宿主容器，跳过以免白等一次 Vite */
 const SKIP_APPS = new Set(['trace', 'mobile']);
 
-const hasDist = () => fs.existsSync(DIST_JS) && fs.existsSync(DIST_CSS);
+const hasDist = () => [DIST_JS, DIST_CSS, DIST_AI_WHALE].every(file => fs.existsSync(file));
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 

@@ -1,0 +1,151 @@
+import re
+from base64 import b64encode
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from apigw_manager.apigw.providers import DecodedJWT
+from django.middleware.csrf import CSRF_SESSION_KEY, get_token
+from django.test import RequestFactory
+from django.utils.module_loading import import_string
+from rest_framework.authentication import BasicAuthentication
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.request import Request
+
+from bkmonitor.middlewares import authentication
+from bkmonitor.models import ApiAuthToken
+from config import default as default_config
+from config.role.web import REST_FRAMEWORK
+from monitor_adapter.home.views import external_callback, report_callback
+from monitor_web.grafana.views import GrafanaViewSet
+
+
+@pytest.fixture
+def browser_request(settings):
+    settings.CSRF_USE_SESSIONS = True
+    raw = RequestFactory().post("/", {"name": "sample"})
+    raw.user = SimpleNamespace(username="operator", is_authenticated=True, is_active=True)
+    raw.biz_id = 1
+    raw.session = {}
+    return raw
+
+
+def web_authentication_classes():
+    return tuple(import_string(path) for path in REST_FRAMEWORK["DEFAULT_AUTHENTICATION_CLASSES"])
+
+
+def web_request(raw):
+    return Request(
+        raw,
+        parsers=[FormParser(), MultiPartParser()],
+        authenticators=[auth_class() for auth_class in web_authentication_classes()],
+    )
+
+
+@pytest.mark.parametrize("with_token", [True, False])
+def test_cookie_write_uses_session_csrf(browser_request, with_token):
+    token = get_token(browser_request)
+    browser_request.session[CSRF_SESSION_KEY] = browser_request.META["CSRF_COOKIE"]
+    if with_token:
+        browser_request.META["HTTP_X_CSRFTOKEN"] = token
+        assert web_request(browser_request).user is browser_request.user
+    else:
+        with pytest.raises(PermissionDenied, match="CSRF"):
+            web_request(browser_request).user
+
+
+def test_basic_auth_keeps_its_existing_authenticator(browser_request, monkeypatch):
+    monkeypatch.setattr("rest_framework.authentication.authenticate", lambda **kwargs: browser_request.user)
+    browser_request.META["HTTP_AUTHORIZATION"] = "Basic " + b64encode(b"demo:offline").decode("ascii")
+    request = web_request(browser_request)
+    assert request.user is browser_request.user
+    assert isinstance(request.successful_authenticator, BasicAuthentication)
+
+
+@pytest.mark.parametrize("token_type", ["user", "scene_alert"])
+def test_only_identity_bearer_tokens_exempt_the_cookie_csrf_check(browser_request, monkeypatch, token_type):
+    record = SimpleNamespace(
+        is_expired=lambda: False,
+        is_allowed_view=lambda view: True,
+        is_allowed_namespace=lambda namespace: True,
+        type=token_type,
+        create_user="operator",
+        bk_tenant_id="system",
+    )
+    monkeypatch.setattr(ApiAuthToken.objects, "get", lambda **kwargs: record)
+    monkeypatch.setattr(authentication.auth, "authenticate", lambda **kwargs: browser_request.user)
+    monkeypatch.setattr(authentication.auth, "login", Mock())
+    browser_request.META["HTTP_AUTHORIZATION"] = "Bearer synthetic-token"
+    middleware = authentication.ApiTokenAuthenticationMiddleware(lambda request: None)
+    assert middleware.api_token_auth(browser_request, None) is None
+    if token_type == "user":
+        assert web_request(browser_request).user is browser_request.user
+    else:
+        with pytest.raises(PermissionDenied, match="CSRF"):
+            web_request(browser_request).user
+
+
+def test_validated_gateway_credentials_keep_their_csrf_contract(browser_request):
+    def endpoint(raw):
+        return web_request(raw).user
+
+    middleware = object.__new__(authentication.ApiGatewayJWTExternalMiddleware)
+    middleware.get_response = endpoint
+    middleware.provider = Mock(
+        **{"provide.return_value": DecodedJWT(gateway_name="demo", payload={"app": {"verified": True}})}
+    )
+    assert middleware(browser_request) is browser_request.user
+
+
+@pytest.mark.parametrize("action", ["save_to_dashboard", "time_series/unify_query"])
+def test_grafana_distinguishes_writes_from_legacy_queries(browser_request, monkeypatch, action):
+    monkeypatch.setattr(GrafanaViewSet, "authentication_classes", web_authentication_classes())
+    view = GrafanaViewSet()
+    view.request = browser_request
+    view.action_map = {"post": action}
+    session_authenticator = view.get_authenticators()[-1]
+    expected_class = (
+        authentication.BrowserCsrfSessionAuthentication
+        if action == "save_to_dashboard"
+        else authentication.NoCsrfSessionAuthentication
+    )
+    assert isinstance(session_authenticator, expected_class)
+
+
+@pytest.mark.parametrize("callback", [external_callback, report_callback])
+def test_explicitly_token_authenticated_webhooks_keep_their_csrf_exemption(callback):
+    assert callback.csrf_exempt
+
+
+def test_default_cors_disables_wildcard_origins():
+    assert default_config.CORS_ALLOW_ALL_ORIGINS is False
+    assert isinstance(default_config.CORS_ALLOWED_ORIGINS, list)
+    assert isinstance(default_config.CORS_ALLOWED_ORIGIN_REGEXES, list)
+
+
+def test_build_cors_origin_settings_appends_and_normalizes():
+    origins, regexes = default_config.build_cors_origin_settings(
+        "https://paas.example.com/o/bk_paas/",
+        "https://monitor.example.com/o/bk_monitorv3/?bizId=2",
+        "https://bklog.example.com/",
+        "https://paas.example.com|https://*.example.com|https://*.example.com:8443",
+        "https://grafana.example.com/d/1|*|https://*|https://*.com|ftp://ftp.example.com|https://user:pwd@bad.example.com",
+    )
+
+    assert origins == [
+        "https://paas.example.com",
+        "https://monitor.example.com",
+        "https://bklog.example.com",
+        "https://grafana.example.com",
+    ]
+    assert len(regexes) == 2
+
+    wildcard_pattern, port_pattern = (re.compile(pattern) for pattern in regexes)
+    assert wildcard_pattern.match("https://sub.example.com")
+    assert wildcard_pattern.match("https://a.b.example.com")
+    assert not wildcard_pattern.match("https://evil-example.com")
+    assert not wildcard_pattern.match("https://example.com.evil.com")
+    assert not wildcard_pattern.match("http://sub.example.com")
+    assert port_pattern.match("https://sub.example.com:8443")
+    assert not port_pattern.match("https://sub.example.com")

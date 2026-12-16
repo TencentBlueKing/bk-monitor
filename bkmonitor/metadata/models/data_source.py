@@ -349,7 +349,14 @@ class DataSource(models.Model):
         # data list 在consul中的作用被废弃，不再使用
         pass
 
-    def apply_to_namespace(self, target_namespace: str, bk_biz_id: int | None = None) -> dict:
+    def apply_to_namespace(
+        self,
+        target_namespace: str,
+        bk_biz_id: int | None = None,
+        *,
+        alias: str | None = None,
+        description: str | None = None,
+    ) -> dict:
         """将已登记的 DataId 共享到目标项目，保留原始 Kafka 通道与 topic。"""
         from metadata.models.data_link import DataIdConfig, utils
 
@@ -372,7 +379,13 @@ class DataSource(models.Model):
         source = api.bkdata.get_data_link(
             bk_tenant_id=self.bk_tenant_id, namespace=source_namespace, kind="dataids", name=name
         )
-        spec = {**source["spec"], "bizId": bk_biz_id}
+        default_alias = self.data_name.strip()[:100]
+        spec = {
+            **source["spec"],
+            "bizId": bk_biz_id,
+            "alias": alias or (default_alias if len(default_alias) >= 2 else name),
+            "description": description if description is not None else f"来源于监控平台的 DataID {self.bk_data_id}",
+        }
         if not (spec.get("predefined") or {}).get("topic"):
             # 动态申请或未显式指定 topic 的 DataId，复用源项目实际绑定的通道和 topic。
             binding = api.bkdata.get_data_link(
@@ -409,9 +422,18 @@ class DataSource(models.Model):
             ).exclude(name=name).delete()
         return {"bk_data_id": self.bk_data_id, "name": name, "target_namespace": target_namespace}
 
-    def register_to_bkbase(self, bk_biz_id: int, namespace: str = "bkmonitor", bkbase_data_name: str = ""):
+    def register_to_bkbase(
+        self,
+        bk_biz_id: int,
+        namespace: str = "bkmonitor",
+        bkbase_data_name: str = "",
+        *,
+        update_created_from: bool = True,
+    ):
         """
         将当前data_id注册到计算平台
+
+        update_created_from=False 仅注册资源，供原地升级单独安排归属切换。
 
         Args:
             bk_biz_id: 业务ID
@@ -452,9 +474,10 @@ class DataSource(models.Model):
         data_id_config = data_id_config_ins.compose_predefined_config(data_source=self)
         api.bkdata.apply_data_link(config=[data_id_config], bk_tenant_id=self.bk_tenant_id)
 
-        # 更新数据源的创建来源
-        self.created_from = DataIdCreatedFromSystem.BKDATA.value
-        self.save()
+        # 升级准备阶段只注册组件，避免归属变化触发后台清理 Transfer。
+        if update_created_from:
+            self.created_from = DataIdCreatedFromSystem.BKDATA.value
+            self.save()
 
     @classmethod
     def apply_for_data_id_from_bkdata(
@@ -858,7 +881,7 @@ class DataSource(models.Model):
                     space_type_id=space_type_id,
                     space_id=space_id,
                     bk_tenant_id=bk_tenant_id,
-                    bk_data_id=bk_data_id,
+                    bk_data_id=data_source.bk_data_id,
                     authorized_spaces=authorized_spaces,
                 )
         except Exception:

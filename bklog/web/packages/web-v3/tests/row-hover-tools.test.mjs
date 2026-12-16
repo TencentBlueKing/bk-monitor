@@ -1,5 +1,23 @@
-/* Copyright (C) 2021 THL A29 Limited, a Tencent company.
- * 蓝鲸智云PaaS平台 (BlueKing PaaS), MIT License. */
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -40,7 +58,7 @@ class Element extends EventTarget {
   }
 
   getBoundingClientRect() {
-    return { top: this.top, bottom: this.top + 30 };
+    return { top: this.top, bottom: this.top + 30, left: this.left ?? 0, right: this.right ?? 1000 };
   }
 
   getRootNode() {
@@ -113,6 +131,69 @@ async function setup(t, { shadow = false } = {}) {
     tick: ms => t.mock.timers.tick(ms),
   };
 }
+
+test('keeps the measured toolbar inside both edges of the result pane after horizontal scroll', async t => {
+  const f = await setup(t);
+  f.box.left = 240;
+  f.box.right = 850;
+  f.first.left = -400;
+  f.first.right = 1600;
+  f.move(f.first, 241);
+  f.overlay.offsetWidth = 220;
+  f.toolbar.value = f.overlay;
+  await nextTick();
+  assert.equal(f.hover.position.value.left - 110, 248);
+
+  f.box.fire('scroll');
+  f.move(f.first, 849);
+  f.tick(120);
+  assert.equal(f.hover.position.value.left + 110, 842);
+  f.move(f.second, 500);
+  assert.equal(f.hover.position.value.left, 500);
+});
+
+test('clips the result pane to the window and reduces padding when space is tight', async t => {
+  const f = await setup(t);
+  f.box.left = -100;
+  f.box.right = 1200;
+  f.move(f.first, 1);
+  assert.equal(f.hover.position.value.left, 88);
+  f.move(f.second, 999);
+  assert.equal(f.hover.position.value.left, 912);
+  f.box.left = 300;
+  f.box.right = 470;
+  f.move(f.first, 301);
+  assert.equal(f.hover.position.value.left, 385);
+});
+
+test('repositions on pane and toolbar resize without changing the active row or pointer anchor', async t => {
+  const f = await setup(t);
+  const observed = new Set();
+  let resize;
+  f.document.defaultView.ResizeObserver = class {
+    constructor(callback) { resize = callback; }
+    observe(element) { observed.add(element); }
+    disconnect() { observed.clear(); }
+  };
+  f.move(f.first, 350);
+  f.toolbar.value = f.overlay;
+  await nextTick();
+  assert.ok(observed.has(f.box) && observed.has(f.overlay));
+  const row = f.hover.getActive();
+  f.box.left = 300;
+  resize();
+  assert.equal(f.hover.position.value.left, 388);
+  f.overlay.offsetWidth = 240;
+  resize();
+  assert.equal(f.hover.position.value.left, 428);
+  f.box.left = 100;
+  resize();
+  assert.equal(f.hover.position.value.left, 350);
+  assert.equal(f.hover.getActive(), row);
+  f.toolbar.value = null;
+  await nextTick();
+  assert.equal(observed.size, 0);
+});
 
 test('wheel over the toolbar invalidates its actions immediately; momentum settles on the row below the stationary pointer', async t => {
   const f = await setup(t);

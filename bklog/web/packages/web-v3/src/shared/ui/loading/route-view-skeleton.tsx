@@ -28,6 +28,29 @@ import { defineComponent } from 'vue';
 
 import './route-view-skeleton.scss';
 
+// The entry HTML owns these styles so the first paint and both async fallbacks use identical geometry.
+function manageSkeleton(layout: boolean) {
+  return defineComponent({
+    name: layout ? 'ManageLayoutSkeleton' : 'ManageContentSkeleton',
+    compatConfig: { MODE: 3 },
+    setup() {
+      return () => (
+        <div
+          class={['bklog-manage-skeleton', { 'bklog-manage-skeleton--layout': layout }]}
+          data-testid={layout ? 'manage-layout-skeleton' : 'manage-content-skeleton'}
+          role='status'
+          aria-label='Loading'
+        >
+          <div class='bklog-manage-skeleton__panel' aria-hidden='true' />
+        </div>
+      );
+    },
+  });
+}
+
+export const ManageLayoutSkeleton = manageSkeleton(true);
+export const ManageContentSkeleton = manageSkeleton(false);
+
 const WIZARD_CARD_GROUPS = [2, 2, 3];
 
 export const CollectionCreateRouteSkeleton = defineComponent({

@@ -147,9 +147,110 @@
         .bklog-bootstrap-loading * { animation: none !important; transition: none !important; }
       }
     </style>
+    <!-- Also inlined by assemble-web-index.mjs. Keep the same geometry through Vue's two loading stages. -->
+    <style id="bklog-manage-skeleton-style">
+      #bklog-manage-shell {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        pointer-events: none;
+      }
+      #bklog-manage-shell .bklog-bootstrap-loading__nav {
+        flex: none;
+        height: var(--bklog-navigation-header-height, 52px);
+        background: var(--bklog-navigation-surface, #242b3b);
+        pointer-events: none;
+      }
+      #bklog-manage-shell .bklog-bootstrap-loading__body { flex: 1; pointer-events: none; }
+      .bklog-manage-skeleton {
+        box-sizing: border-box;
+        height: 100%;
+        min-height: 0;
+        padding: var(--bklog-space-16, 16px);
+        background: var(--bk-bg-page, #f2f6fc);
+        overflow: hidden;
+      }
+      .bklog-manage-skeleton--layout {
+        border-left: 60px solid var(--bklog-navigation-surface, #242b3b);
+        padding-top: calc(var(--bklog-navigation-header-height, 52px) + var(--bklog-space-16, 16px));
+        background: linear-gradient(var(--bklog-surface, white), var(--bklog-surface, white))
+          top / 100% var(--bklog-navigation-header-height, 52px) no-repeat var(--bk-bg-page, #f2f6fc);
+      }
+      .bklog-manage-skeleton__panel {
+        box-sizing: border-box;
+        height: 100%;
+        padding: var(--bklog-space-20, 20px);
+        border-radius: var(--bklog-panel-radius, 6px);
+        background: var(--bklog-surface, white);
+      }
+      .bklog-manage-skeleton__panel::before,
+      .bklog-manage-skeleton__panel::after {
+        content: '';
+        display: block;
+        border-radius: var(--bklog-standard-control-radius, 4px);
+        background: linear-gradient(90deg, var(--bk-bg-strong, #edf1f7) 25%, var(--bk-border-weak, #e6ebf5) 50%, var(--bk-bg-strong, #edf1f7) 75%);
+        background-size: 400% 100%;
+        animation: bklog-manage-shimmer 2.5s infinite linear;
+      }
+      .bklog-manage-skeleton__panel::before {
+        width: min(360px, 60%);
+        height: 32px;
+        margin-bottom: var(--bklog-space-16, 16px);
+      }
+      .bklog-manage-skeleton__panel::after {
+        height: calc(100% - 48px);
+        mask-image: repeating-linear-gradient(to bottom, black 0 14px, transparent 14px 42px);
+      }
+      @keyframes bklog-manage-shimmer {
+        from { background-position: 200% 0; }
+        to { background-position: -200% 0; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .bklog-manage-skeleton__panel::before, .bklog-manage-skeleton__panel::after { animation: none; }
+      }
+      .is-headless .bklog-manage-skeleton--layout { border: 0; padding-top: var(--bklog-space-16, 16px); background: var(--bk-bg-page); }
+    </style>
   </head>
   <body>
     <div id="app"></div>
+    <script id="bklog-manage-bootstrap">
+      (function () {
+        function isManageEntry() {
+          if (!/^#\/manage(?:\/|\?|$)/.test(location.hash)) return false;
+          var query = new URLSearchParams(location.hash.split('?')[1] || location.search);
+          return query.get('hl') !== '1' && !(query.get('from') === 'monitor' && window.self !== window.top);
+        }
+        if (window.RUN_WEB_VERSION !== 'V3' || !isManageEntry() || document.getElementById('bklog-manage-shell')) return;
+        var shell = document.createElement('div');
+        shell.id = 'bklog-manage-shell';
+        shell.className = 'bklog-bootstrap-loading';
+        shell.setAttribute('aria-busy', 'true');
+        shell.innerHTML =
+          '<div class="bklog-bootstrap-loading__nav"></div>' +
+          '<div class="bklog-bootstrap-loading__body bklog-manage-skeleton bklog-manage-skeleton--layout">' +
+          '<div class="bklog-manage-skeleton__panel"></div></div>';
+        document.body.appendChild(shell);
+        // Before Vue takes over, a failed entry module or a hash change must not strand the boot screen.
+        function close() {
+          window.removeEventListener('error', onError, true);
+          window.removeEventListener('unhandledrejection', close);
+          window.removeEventListener('hashchange', onHashChange);
+          shell.remove();
+        }
+        function onError(event) {
+          if (event.error || event.target.tagName === 'SCRIPT') close();
+        }
+        function onHashChange() {
+          if (!isManageEntry()) close();
+        }
+        shell.addEventListener('bklog:release', close, { once: true });
+        window.addEventListener('error', onError, true);
+        window.addEventListener('unhandledrejection', close);
+        window.addEventListener('hashchange', onHashChange);
+        try { window.performance?.mark?.('bklog:manage-shell'); } catch {}
+      })();
+    </script>
     <script>
       (function () {
         var path = (location.hash || '').replace(/^#/, '').split('?')[0];

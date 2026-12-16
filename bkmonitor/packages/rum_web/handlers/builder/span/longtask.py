@@ -8,12 +8,21 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-from rum_web.handlers.builder.base import KeyInfoSection, group
+from rum_web.handlers.builder.base import KeyInfoSection, KeyValueListSection, group
 from rum_web.handlers.builder.span.base import SpanBuilder, SpanOverview, named
 
 
 class LongTaskSpanOverview(SpanOverview):
     BADGES = named("elapsed_time")
+
+
+class LongTaskKeyInfoListSection(KeyValueListSection):
+    ITEMS = named(
+        "elapsed_time",
+        "attributes.long_task.blocking_duration",
+        "attributes.long_task.entry_type",
+        "attributes.action.ids",
+    )
 
 
 class LongTaskKeyInfoSection(KeyInfoSection):
@@ -26,4 +35,4 @@ class LongTaskKeyInfoSection(KeyInfoSection):
 
 class LongTaskSpanBuilder(SpanBuilder):
     OVERVIEW = LongTaskSpanOverview
-    SECTIONS = (LongTaskKeyInfoSection,)
+    SECTIONS = (LongTaskKeyInfoListSection, LongTaskKeyInfoSection)

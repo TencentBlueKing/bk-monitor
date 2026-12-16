@@ -2754,7 +2754,7 @@
   "tooltip_disable_clustering": "Stops clustering and deletes clustering alert strategies and email subscriptions. Raw logs are not affected.",
   "tooltip_clustering_updating": "Clustering settings are being updated. Disable it after the update finishes.",
   "label_keep_alert_group_raw_logs": "Default alert group, raw logs",
-  "warning_clustering_disable_reset": "After disabling, this page returns to the not-connected state. Re-connecting learns from scratch with the default settings; previous clustering rules, Patterns and remarks are no longer shown.",
+  "warning_clustering_disable_reset": "After disabling, this page returns to the not-connected state. Connecting again restarts the existing clustering task and keeps the current model and Patterns.",
   "error_disable_preview_failed": "Failed to load the items to be deleted. Reload them before disabling.",
   "status_disabling_clustering": "Disabling log clustering",
   "hint_disable_background": "Running in the background. You can leave this page.",

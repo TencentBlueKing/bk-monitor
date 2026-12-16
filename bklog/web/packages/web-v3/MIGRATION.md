@@ -298,7 +298,7 @@ web-v3/src/
 - 主应用启动使用 `app/state/pinia.ts`。独立测试/嵌入组件可显式传入 Pinia，组件内默认遵循注入的拥有者。请求池和查询会话按拥有者隔离；Devtools 的 action 代理不改变会话身份。
 - `app/state/index.ts` 和 `monitor-store-compatibility.ts` 只维护 Monitor 已发布的 logStore 协议（含第三参 config、对象调用、subscribeAction）。它们直接转发原生 action，不拥有第二份 state。内部业务禁止导入这一边界。
 - 已删除 `platform/state/domain-store.ts`、`state-runtime.ts`、旧 action/getter 字典、旧 retrieve 定义、`map-helpers.ts`、`use-store.ts`。
-- 执行 `pnpm --ignore-workspace check:native-state`，同时检查脚本和 Vue 模板，防止旧接口及字符串命名空间 selector 回流。该检查不能替代真实业务验收。
+- 执行 `pnpm check:native-state`，同时检查脚本和 Vue 模板，防止旧接口及字符串命名空间 selector 回流。该检查不能替代真实业务验收。
 
 本批证据见 `analyze-info/reports/alignment-audit-20261112/实施记录-03-根状态原生Pinia与Monitor聚类验证.md`；尚有存量测试和类型错误，不能据此宣称全业务验收通过。
 
@@ -325,12 +325,12 @@ web-v3/src/
 以「改一个 features 域」为例，人从写代码转向审查，代理按固定管线工作：
 
 1. **接任务、定边界**：按 `ai-native/task.schema.json` 建任务记录，先确定改动属于哪个域（如 `features/retrieval`），改动半径原则上不出域。
-2. **取上下文**：`pnpm --ignore-workspace ai:context --module=retrieval --limit=30` 拿到入口优先的文件清单、模块描述（`ai-native/modules/features-retrieval.json`：454 个文件、入口点、服务、跨域依赖）、受影响路由和 `failure-memory.json` 里该域的历史坑。
+2. **取上下文**：`pnpm ai:context --module=retrieval --limit=30` 拿到入口优先的文件清单、模块描述（`ai-native/modules/features-retrieval.json`：454 个文件、入口点、服务、跨域依赖）、受影响路由和 `failure-memory.json` 里该域的历史坑。
 3. **按契约改代码**：跨域只走 `platform/` 与 `shared/` 的公开接口；新文案直接 `t('原文')` 并补两份 messages JSON 后跑 `i18n:compile`；状态改动走 `app/state/` 同名文件。
-4. **看影响面**：`pnpm --ignore-workspace ai:impact features/retrieval/xxx.tsx` 反推受影响文件、模块与路由，确定回归范围。
-5. **机器验收**：`pnpm --ignore-workspace check:boundaries`（SDK 边界）→ `ai:check`（完整性/反向依赖/路由签名/图谱）→ `pnpm --ignore-workspace typecheck:regression`（对照 `typecheck-status.json`，无新增类型错误）→ `pnpm --ignore-workspace test` → `pnpm --ignore-workspace build`；或直接一条 `pnpm verify`。历史快照已退役，AI-Native 只校验当前源码。
+4. **看影响面**：`pnpm ai:impact features/retrieval/xxx.tsx` 反推受影响文件、模块与路由，确定回归范围。
+5. **机器验收**：`pnpm check:boundaries`（SDK 边界）→ `ai:check`（完整性/反向依赖/路由签名/图谱）→ `pnpm typecheck:regression`（对照 `typecheck-status.json`，无新增类型错误）→ `pnpm test` → `pnpm build`；或直接一条 `pnpm verify`。历史快照已退役，AI-Native 只校验当前源码。
 6. **双端对照**：与 V2（`:8001`）同空间逐功能点操作对照，静态图谱覆盖不到的动态路径必须浏览器实测（README 明确要求）。
-7. **刷新索引**：`pnpm --ignore-workspace ai:index` 刷新依赖图谱与模块描述；新增依赖债务、路由变化不会被自动接受，必须人工说明依据。
+7. **刷新索引**：`pnpm ai:index` 刷新依赖图谱与模块描述；新增依赖债务、路由变化不会被自动接受，必须人工说明依据。
 8. **失败闭环**：验收暴露的缺陷确认根因后写入 `failure-memory.json`（症状/根因/修复/验证/证据五要素齐全），下次 `ai:context` 自动带到同类任务面前；证据不齐的改动保持 `NEEDS_REVIEW` 或 `BLOCKED`，不允许强行交付。
 
 ### 架构图

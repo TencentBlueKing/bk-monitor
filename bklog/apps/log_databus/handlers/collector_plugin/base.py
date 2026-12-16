@@ -19,19 +19,25 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 import logging
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils.module_loading import import_string
+from django.utils.translation import gettext_lazy as _
+from rest_framework.exceptions import PermissionDenied
 
+from apps.api import TransferApi
 from apps.constants import UserOperationActionEnum, UserOperationTypeEnum
 from apps.decorators import user_operation_record
 from apps.log_databus.constants import ETLProcessorChoices
 from apps.log_databus.exceptions import (
+    CollectorPluginDataIdNotExistException,
     CollectorPluginNameDuplicateException,
     CollectorPluginNotExistException,
 )
 from apps.log_databus.handlers.collector import CollectorHandler
 from apps.log_databus.handlers.collector import HostCollectorHandler
 from apps.log_databus.models import CollectorConfig, CollectorPlugin, DataLinkConfig
+from apps.log_search.models import Space
 from apps.models import model_to_dict
 from apps.utils.local import get_request_username, get_request_tenant_id
 
@@ -268,6 +274,7 @@ class CollectorPluginHandler:
         return {
             "collector_plugin_id": self.collector_plugin.collector_plugin_id,
             "collector_plugin_name": self.collector_plugin.collector_plugin_name,
+            "bk_data_id": self.collector_plugin.bk_data_id,
         }
 
     def _build_instance_params(self) -> dict:
@@ -395,4 +402,62 @@ class CollectorPluginHandler:
         return {
             "collector_config_id": instance.collector_config_id,
             "collector_config_name": instance.collector_config_name,
+        }
+
+    def _check_namespace_scope(self, bk_biz_id: int) -> int:
+        """
+        校验插件归属与请求一致，返回可授权的 Data ID
+
+        公共插件（业务 ID 为 0）无法确定所属租户，Space.get_tenant_id 对 0 会回落到请求租户，
+        因此先行拦截；跨租户按不存在处理，避免暴露其他租户的插件。
+        """
+        plugin = self.collector_plugin
+        if not plugin.bk_biz_id:
+            raise CollectorPluginNotExistException()
+        if settings.ENABLE_MULTI_TENANT_MODE and (
+            Space.get_tenant_id(bk_biz_id=plugin.bk_biz_id, is_need_default=False) != get_request_tenant_id()
+        ):
+            raise CollectorPluginNotExistException()
+        if plugin.bk_biz_id != bk_biz_id:
+            raise PermissionDenied(_("请求业务与采集插件所属业务不一致"))
+        if not plugin.bk_data_id:
+            raise CollectorPluginDataIdNotExistException()
+        return plugin.bk_data_id
+
+    def list_authorized_namespaces(self, bk_biz_id: int) -> dict:
+        """
+        查询插件 Data ID 已登记的 BKBase 项目
+        """
+        bk_data_id = self._check_namespace_scope(bk_biz_id)
+        registered = TransferApi.list_data_source_namespaces(
+            {"bk_data_id": bk_data_id}, bk_tenant_id=get_request_tenant_id()
+        )
+        return {
+            "collector_plugin_id": self.collector_plugin.collector_plugin_id,
+            "bk_data_id": bk_data_id,
+            "namespaces": [
+                {"namespace": entry["namespace"], "data_id_name": entry["name"], "status": entry["status"]}
+                for entry in registered
+            ],
+        }
+
+    def authorize_namespace(self, bk_biz_id: int, namespace: str) -> dict:
+        """
+        将插件 Data ID 下发到目标 BKBase 项目
+
+        BKBase 项目列表接口依赖用户登录票据，应用身份调用时拿不到，因此这里不查询项目列表，
+        目标项目的存在性、所属业务和受管项目拦截都交给 Metadata，错误原样透传。
+        """
+        bk_data_id = self._check_namespace_scope(bk_biz_id)
+        result = TransferApi.apply_data_source(
+            {"bk_data_id": bk_data_id, "target_namespace": namespace},
+            bk_tenant_id=get_request_tenant_id(),
+            request_cookies=False,
+        )
+        return {
+            "collector_plugin_id": self.collector_plugin.collector_plugin_id,
+            "bk_data_id": bk_data_id,
+            "namespace": result["target_namespace"],
+            "data_id_name": result["name"],
+            "is_authorized": True,
         }

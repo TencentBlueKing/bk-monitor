@@ -14,11 +14,9 @@ from blueapps.account.decorators import login_exempt
 from django.conf import settings
 from django.http import HttpResponse
 from django.views.decorators.http import require_GET
-from rest_framework.authentication import SessionAuthentication
 
 from bkmonitor.iam import ActionEnum
 from bkmonitor.iam.drf import BusinessActionPermission
-from bkmonitor.middlewares.authentication import NoCsrfSessionAuthentication
 from core.drf_resource import resource
 from core.drf_resource.viewsets import ResourceRoute, ResourceViewSet
 
@@ -26,14 +24,6 @@ SCHEMA_CONFIGS = {}
 
 
 class AsCodeViewSet(ResourceViewSet):
-    def get_authenticators(self):
-        authenticators = super().get_authenticators()
-        authenticators = [
-            authenticator for authenticator in authenticators if not isinstance(authenticator, SessionAuthentication)
-        ]
-        authenticators.append(NoCsrfSessionAuthentication())
-        return authenticators
-
     def get_permissions(self):
         if self.action in ("import_config", "import_config_file"):
             return [BusinessActionPermission([ActionEnum.MANAGE_RULE, ActionEnum.MANAGE_NOTIFY_TEAM])]

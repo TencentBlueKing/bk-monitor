@@ -130,7 +130,7 @@ export default defineComponent({
         });
         const result = handleTransformToTimestamp(val as TimeRangeType, store.retrieveParams.format);
         store.updateIndexItemParams({ start_time: result[0], end_time: result[1], datePickerValue: val });
-        await store.requestIndexSetFieldInfo();
+        if ((await store.requestIndexSetFieldInfo())?.ignored) return;
         store.requestIndexSetQuery({ searchCount: store.indexSetQueryResult.search_count });
       },
     );

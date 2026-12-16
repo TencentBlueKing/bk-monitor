@@ -13,6 +13,7 @@ from apm_web.handlers.trace_handler.base import TraceHandler
 from apm_web.trace.diagram.base import TreeBuildingConfig
 from apm_web.trace.diagram.topo import TopoNode, trace_data_to_topo_data
 from bkmonitor.data_source.unify_query.builder import QueryConfigBuilder, UnifyQuerySet
+from bkmonitor.iam import ActionEnum, Permission
 from constants.data_source import DataSourceLabel, DataTypeLabel
 from monitor_api.middlewares import MonitorAPIMiddleware
 
@@ -157,6 +158,111 @@ def test_cross_app_and_llm_details_are_independent_of_large_trace_opt_in(reduce_
         expected_message: str = "" if span["span_id"] in cross_context_span_ids else spans[2]["status"]["message"]
         assert span["status"]["message"] == expected_message
     assert all(span["status"]["message"] for span in spans)
+
+
+def test_trace_error_messages_are_authorized_once_per_application() -> None:
+    from apm_web.trace.resources import TraceDetailResource
+
+    template = read_trace_list("simple")[0]
+    spans: list[dict] = []
+    for index, (biz, name, code, message) in enumerate(
+        [
+            (2, "entry", 2, "local"),
+            ("2", "child", 2, "first"),
+            (2, "child", 2, "second"),
+            (3, "child", 2, "hidden"),
+            (2, "child", 1, "not an error"),
+            (3, "child", 2, ""),
+            (2, "missing", 2, "unknown"),
+        ]
+    ):
+        span = copy.deepcopy(template)
+        span.update(
+            span_id=f"{index + 1:016x}",
+            parent_span_id="0000000000000001" if index else "",
+            bk_biz_id=biz,
+            app_name=name,
+            status={"code": code, "message": message},
+        )
+        spans.append(span)
+    action = ActionEnum.VIEW_APM_APPLICATION
+    request = SimpleNamespace(user=SimpleNamespace(username="viewer", tenant_id="tenant"), token=None)
+    with (
+        patch("apm_web.trace.resources.get_request", return_value=request),
+        patch("apm_web.trace.resources.Application.objects.filter") as lookup,
+        patch.object(
+            Permission, "batch_is_allowed", return_value={"11": {action.id: True}, "12": {action.id: False}}
+        ) as batch,
+        patch("apm_web.trace.resources.get_llm_entity_set", return_value=None),
+        patch(
+            "apm_web.trace.resources.api.apm_api.query_trace_detail",
+            return_value={"trace_data": spans, "relation_mapping": {}, "options": {}},
+        ),
+        patch("apm_web.trace.diagram.config.DiagramConfigController.read", return_value=None),
+    ):
+        lookup.return_value.values.return_value = [
+            {"application_id": 11, "bk_biz_id": 2, "app_name": "child"},
+            {"application_id": 12, "bk_biz_id": 3, "app_name": "child"},
+            # 同业务同名历史记录不能覆盖详情接口选择的首条应用。
+            {"application_id": 10, "bk_biz_id": 3, "app_name": "child"},
+        ]
+        result = TraceDetailResource().request({"bk_biz_id": 2, "app_name": "entry", "trace_id": template["trace_id"]})
+
+    lookup.assert_called_once()
+    assert lookup.call_args.kwargs["bk_tenant_id"] == "tenant"
+    batch.assert_called_once()
+    actions, groups = batch.call_args.args
+    assert actions == [action]
+    assert [str(group[0].id) for group in groups] == ["11", "12"]
+    originals = {item["span_id"]: item for item in result["original_data"]}
+    assert [originals[span["span_id"]]["status"]["message"] for span in spans] == [
+        "local",
+        "first",
+        "second",
+        "无权查看错误信息，请点击 Span 详情申请应用查看权限",
+        "",
+        "",
+        "",
+    ]
+    assert spans[3]["status"]["message"] == "hidden"
+    for item in result["trace_tree"]["spans"]:
+        if item["app_name"] == "child":
+            assert not item["attributes"] and not item["message"] and not item["events"]
+
+
+@pytest.mark.parametrize("failure", [None, RuntimeError("unavailable")])
+def test_missing_error_permission_never_exposes_message(failure: Exception | None) -> None:
+    from apm_web.trace.resources import TraceDetailResource
+
+    span = {"app_name": "other", "status": {"code": 2, "message": "private"}}
+    request = SimpleNamespace(user=SimpleNamespace(username="viewer", tenant_id="tenant"), token=None)
+    with (
+        patch("apm_web.trace.resources.get_request", return_value=request),
+        patch("apm_web.trace.resources.Application.objects.filter") as lookup,
+        patch.object(Permission, "batch_is_allowed", return_value={}, side_effect=failure) as batch,
+    ):
+        lookup.return_value.values.return_value = [{"application_id": 11, "bk_biz_id": 2, "app_name": "other"}]
+        permissions = TraceDetailResource._get_error_message_permissions([span], 2, "entry")
+    batch.assert_called_once()
+    TraceHandler.sanitize_span_details({"original_data": [span]}, 2, "entry", error_message_permissions=permissions)
+    assert span["status"] == {"code": 2, "message": ""}
+
+
+def test_skip_error_permission_lookup_without_targets_or_on_shared_trace() -> None:
+    from apm_web.trace.resources import TraceDetailResource
+
+    spans = [
+        {"app_name": "entry", "status": {"code": 2, "message": "local"}},
+        {"app_name": "other", "status": {"code": 1, "message": "ok"}},
+        {"app_name": "other", "status": {"code": 2, "message": ""}},
+    ]
+    with patch("apm_web.trace.resources.get_request") as request, patch("apm_web.trace.resources.Permission") as iam:
+        assert TraceDetailResource._get_error_message_permissions(spans, 2, "entry") == {}
+        request.assert_not_called()
+        request.return_value = SimpleNamespace(token=True)
+        spans.append({"app_name": "other", "status": {"code": 2, "message": "private"}})
+        assert TraceDetailResource._get_error_message_permissions(spans, 2, "entry") == {}
+        iam.assert_not_called()
 
 
 def test_large_trace_preserves_virtual_details_without_storage_lookup() -> None:

@@ -27,6 +27,7 @@ import {
   RUM_OUTCOME_TYPE_MAP,
   RUM_VIEW_LOADING_TYPE_ICONS,
   RumModeEnum,
+  RumRatingEnum,
   SESSION_ID_FIELD,
   SPAN_TYPE_FIELD,
   VIEW_ID_FIELD,
@@ -36,7 +37,13 @@ import { getRumSpanTypeLabel } from '../../utils/span-type-formatter';
 import { hasFieldValue } from './column-builder/column-layout';
 import ActionTargetCell from './components/action-target-cell/action-target-cell';
 import { canOpenSpanDetail, getSpanNameTooltip } from './components/field-value/detail-value';
-import { httpStatusAppearance, kindAppearance, spanTypeAppearance, statusAppearance } from './field-appearance';
+import {
+  getRatingClassByConfig,
+  httpStatusAppearance,
+  kindAppearance,
+  spanTypeAppearance,
+  statusAppearance,
+} from './field-appearance';
 
 import type { FieldRule } from '../../typings';
 
@@ -46,17 +53,59 @@ const viewCount = { drillDown: { idField: VIEW_ID_FIELD, targetMode: RumModeEnum
 /** 目标元素选择器字段：单元格按 > 切分展示，条件菜单也回取该字段原值。 */
 const ACTION_TARGET_SELECTOR_FIELD = 'attributes.action.target.selector';
 
+/** Custom 数值复用评级配色：正常绿、未设置橙、异常红。 */
+const CUSTOM_STATUS_VALUE_CLASS: Record<number, string> = {
+  0: 'rum-rating-value is-needs-improvement',
+  1: 'rum-rating-value is-good',
+  2: 'rum-rating-value is-poor',
+};
+
+/** 列表未下发 rating_config 时，按指标使用与详情一致的良好/需改进阈值。 */
+const VITAL_METRIC_RATING_THRESHOLDS: Record<string, [number, number]> = {
+  cls: [0.1, 0.25],
+  fcp: [1800, 3000],
+  inp: [200, 500],
+  lcp: [2500, 4000],
+  ttfb: [800, 1800],
+};
+
 /** 按真实字段名登记列表中的特殊展示与交互，未登记的字段走接口元数据。 */
 const fieldRules: Readonly<Record<string, FieldRule>> = {
   /** Span 名称的悬浮提示和详情资格分别判定。 */
   span_name: {
     byMode: { [RumModeEnum.SPAN]: { canOpenDetail: canOpenSpanDetail, getTooltip: getSpanNameTooltip } },
   },
+  /** Custom 类型的耗时列按当前行状态着色，其余类型保持普通文本。 */
+  elapsed_time: {
+    valueClass: context =>
+      context.row[SPAN_TYPE_FIELD] === 'custom'
+        ? CUSTOM_STATUS_VALUE_CLASS[Number(context.row['status.code'])] ?? ''
+        : '',
+  },
+  /** Vital 数值优先用接口阈值；列表未下发时按指标阈值着色。 */
+  'attributes.vital.value': {
+    valueClass: context => {
+      if (getRatingClassByConfig(context.field?.rating_config, context.value)) return '';
+      const metric = String(context.row['attributes.vital.metric'] ?? '').toLowerCase();
+      const thresholds = VITAL_METRIC_RATING_THRESHOLDS[metric];
+      const value = Number(context.value);
+      if (!thresholds || !Number.isFinite(value)) return '';
+
+      let rating: string = RumRatingEnum.POOR;
+      if (value <= thresholds[0]) rating = RumRatingEnum.GOOD;
+      else if (value <= thresholds[1]) rating = RumRatingEnum.NEEDS_IMPROVEMENT;
+
+      return `rum-rating-value is-${rating.replace('_', '-')}`;
+    },
+  },
   /** 会话视角中有行标识的会话 ID 可打开详情。 */
   [SESSION_ID_FIELD]: { byMode: { [RumModeEnum.SESSION]: { canOpenDetail: ({ rowId }) => !!rowId } } },
-  /** 页面视角中通过页面 ID 判定 URL 字段能否打开详情。 */
+  /** 页面视角中通过页面 ID 判定 URL 字段能否打开详情；Span 视角下只按设计稿强调文案。 */
   [VIEW_URL_FIELD]: {
-    byMode: { [RumModeEnum.VIEW]: { canOpenDetail: ({ row }) => hasFieldValue(row[VIEW_ID_FIELD]) } },
+    byMode: {
+      [RumModeEnum.VIEW]: { canOpenDetail: ({ row }) => hasFieldValue(row[VIEW_ID_FIELD]) },
+      [RumModeEnum.SPAN]: { itemTextClass: 'rum-field-view-url' },
+    },
   },
   [SPAN_TYPE_FIELD]: {
     appearance: spanTypeAppearance,

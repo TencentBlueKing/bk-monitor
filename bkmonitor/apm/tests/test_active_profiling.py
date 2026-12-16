@@ -68,7 +68,7 @@ def enable_apis(mocker):
         ]
     }
     mocks["apply_datasource"] = mocker.patch.object(ProfileDataSource, "apply_datasource")
-    mocks["refresh_consul"] = mocker.patch("apm.resources.refresh_active_profiling_consul_config.delay")
+    mocks["refresh_consul"] = mocker.patch("apm.task.tasks.refresh_active_profiling_consul_config.delay")
     return mocks
 
 
@@ -1034,10 +1034,12 @@ def beat_task(task_id, bk_host_id=456, **overrides):
 
 @pytest.mark.django_db(databases="__all__")
 def test_immediate_creates_rows_then_dispatches_with_execution_id_as_task_id(deploy_apis):
-    assert SubmitActiveProfilingTaskResource().request(IMMEDIATE_REQUEST) is None
+    result = SubmitActiveProfilingTaskResource().request(IMMEDIATE_REQUEST)
 
     execution = ActiveProfilingExecution.objects.get(bk_biz_id=2, schedule_type="immediate")
     assert execution.task_id == execution.id
+    # 返回执行行 id 作为 task_id，调用方可据此精确定位同一毫秒的多次立即执行
+    assert result == {"task_id": execution.id}
     assert (execution.scheduled_at, execution.task_name, execution.creator) == (
         1788310800000,
         "java-cpu-daily",
@@ -1103,11 +1105,12 @@ def test_immediate_keeps_dispatching_when_host_write_fails(deploy_apis, mocker):
         ActiveProfilingExecutionWriter, "write_started", autospec=True, side_effect=RuntimeError("db gone")
     )
 
-    assert SubmitActiveProfilingTaskResource().request(IMMEDIATE_REQUEST) is None
+    result = SubmitActiveProfilingTaskResource().request(IMMEDIATE_REQUEST)
 
     # 写库失败只记日志，其余主机照常下发；主机保留占位行，终态由采集端的 finished 经 BMW 补上
     assert deploy_apis["job"].call_count == 2
     execution = ActiveProfilingExecution.objects.get(bk_biz_id=2, schedule_type="immediate")
+    assert result == {"task_id": execution.id}
     assert host_states(execution, "status", "started_at", "event_time", "unknown_at") == [
         (456, "running", None, 0, 1788310800000 + 330 * 1000),
         (457, "running", None, 0, 1788310800000 + 330 * 1000),
@@ -1136,11 +1139,12 @@ def test_immediate_from_plan_records_source_task_and_keeps_own_task_id(deploy_ap
     # 停用的计划也可以立即执行
     plan = create_plan(is_enabled=False)
 
-    assert SubmitActiveProfilingTaskResource().request({**IMMEDIATE_REQUEST, "source_task_id": plan.id}) is None
+    result = SubmitActiveProfilingTaskResource().request({**IMMEDIATE_REQUEST, "source_task_id": plan.id})
 
     execution = ActiveProfilingExecution.objects.get(bk_biz_id=2, schedule_type="immediate")
     # 触发计划另记一列；task_id 仍是执行行自己的 id，下发给采集端的执行键不变
     assert (execution.source_task_id, execution.task_id) == (plan.id, execution.id)
+    assert result == {"task_id": execution.id}
     assert decode_cli_config(deploy_apis["job"].call_args_list[0]) == beat_task(
         execution.id, schedule=IMMEDIATE_SCHEDULE
     )
@@ -1361,8 +1365,11 @@ def test_saas_writes_never_regress_finished_host(deploy_apis):
 
 def create_planned_task(**overrides):
     request = {**TASK_SUBMIT_REQUEST, **overrides}
-    SubmitActiveProfilingTaskResource().request(request)
-    return ActiveProfilingTask.objects.get(bk_biz_id=request["bk_biz_id"], name=request["name"])
+    result = SubmitActiveProfilingTaskResource().request(request)
+    task = ActiveProfilingTask.objects.get(bk_biz_id=request["bk_biz_id"], name=request["name"])
+    # 计划提交返回计划 ID
+    assert result == {"task_id": task.id}
+    return task
 
 
 def sent_host_tasks(call):
@@ -3043,6 +3050,76 @@ def test_queries_fall_back_to_es_when_mysql_has_no_rows(query_rows, event_es, fa
     ]
     assert len(fallback_signals.warnings()) == 3
     assert all("switched to es" in args[0] and args[1] == "no_rows" for args in fallback_signals.warnings())
+
+
+def colliding_planned_and_immediate_events():
+    """同一业务同一毫秒只有 Event 的两次执行：计划 77 的一次执行（主机 456），
+    以及执行行 id 恰好也是 77 的一次立即执行（主机 457）；计划 ID 与执行行 id 取值空间不同，数值可能相同"""
+    immediate = {"bk_host_id": 457, "target": "127.0.0.2", "schedule_type": "immediate", **PLANNED_EVENT_KWARGS}
+    return [
+        finished_event("succeed", PLANNED_AT + 1000, PLANNED_AT + 32000, **PLANNED_EVENT_KWARGS),
+        started_event(PLANNED_AT + 1000, **PLANNED_EVENT_KWARGS),
+        finished_event("failed", PLANNED_AT + 1000, PLANNED_AT + 2000, message="no process", **immediate),
+        started_event(PLANNED_AT + 1000, **immediate),
+    ]
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize(
+    ("schedule_type", "bk_host_ids"),
+    [
+        ("cron", [456]),
+        ("immediate", [457]),
+        # 不传执行方式时保持原行为，按时间与 task_id 回查
+        (None, [456, 457]),
+    ],
+)
+def test_es_detail_separates_colliding_task_id_by_schedule_type(
+    query_rows, event_es, fallback_signals, schedule_type, bk_host_ids
+):
+    event_es.events.extend(colliding_planned_and_immediate_events())
+    request = {"bk_biz_id": 2, "task_id": 77, "scheduled_at": PLANNED_AT}
+    if schedule_type:
+        request["schedule_type"] = schedule_type
+
+    detail = QueryActiveProfilingExecutionDetailResource().request(request)
+
+    assert [host["bk_host_id"] for host in detail["hosts"]] == bk_host_ids
+    if schedule_type:
+        assert detail["schedule_type"] == schedule_type
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_mysql_detail_filters_task_id_by_schedule_type(query_rows, event_es, fallback_signals):
+    # 立即执行的 task_id 是执行行 id；按计划执行查同一 task_id 时不能命中这次立即执行，执行表查不到再回查 Event
+    execution = create_execution(
+        [
+            {
+                "bk_host_id": 456,
+                "ip": "127.0.0.1",
+                "status": "succeed",
+                "started_at": PLANNED_AT + 1000,
+                "finished_at": PLANNED_AT + 31000,
+            }
+        ],
+        schedule_type="immediate",
+        scheduled_at=PLANNED_AT,
+        task_name="adhoc",
+        collection_method="perf",
+        collection_type="native_cpu",
+        execution_status="succeed",
+    )
+    execution.task_id = execution.id
+    execution.save(update_fields=["task_id"])
+    request = {"bk_biz_id": 2, "task_id": execution.id, "scheduled_at": PLANNED_AT}
+
+    assert QueryActiveProfilingExecutionDetailResource().request({**request, "schedule_type": "immediate"})["id"] == (
+        execution.id
+    )
+    with pytest.raises(ValueError):
+        QueryActiveProfilingExecutionDetailResource().request({**request, "schedule_type": "cron"})
+    # 不传执行方式时保持原行为
+    assert QueryActiveProfilingExecutionDetailResource().request(request)["id"] == execution.id
 
 
 @pytest.mark.django_db(databases="__all__")

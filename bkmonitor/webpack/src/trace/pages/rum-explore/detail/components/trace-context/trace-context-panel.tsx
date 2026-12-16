@@ -284,9 +284,10 @@ export default defineComponent({
         );
       }
       return (
-        <div class='trace-context-card'>
+        <div class={['trace-context-card', { 'is-expanded': props.expanded }]}>
           <TimelineViewHeader
             data={props.view}
+            ellipsis={props.ellipsis}
             expanded={props.expanded}
             spanType={props.spanType}
             onToggle={() => emit('toggleExpand')}

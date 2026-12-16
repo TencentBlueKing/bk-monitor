@@ -234,7 +234,7 @@ export default defineComponent({
       const isSelected = ctx.selectedIds.value.includes(node.id);
       return (
         <div
-          key={node.id}
+          key={node.parentId ? `${node.parentId}:${node.id}` : node.id}
           style={{
             height: `${ctx.rowHeight}px`,
             paddingLeft: `${node.depth * 16 + 4}px`,

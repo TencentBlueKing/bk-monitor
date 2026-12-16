@@ -1,5 +1,23 @@
-/* Copyright (C) 2021 THL A29 Limited, a Tencent company.
- * 蓝鲸智云PaaS平台 (BlueKing PaaS), MIT License. */
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+
 import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { resolve, dirname, relative, extname, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -246,8 +264,9 @@ function main() {
     modules, files: (command === 'context' ? selected : affected).slice(0, limit), truncated: selected.length > limit,
     routeCount: routes.length, routes: routes.slice(0, limit).map(route => ({ name: route.name, path: route.path })),
     moduleDescriptors: readJson('modules.json').filter(item => modules.includes(item.id)).map(item => ({ id: item.id, descriptor: item.descriptor })),
+    requiredSkills: ['../../skills/required/change-safety/SKILL.md'],
     failureMemory: 'ai-native/failure-memory.json',
-    commands: ['pnpm --ignore-workspace ai:check', 'pnpm --ignore-workspace test', 'pnpm --ignore-workspace build'],
+    commands: ['pnpm ai:check', 'pnpm test', 'pnpm build'],
     limitations: 'Conservative static graph; route reachability includes both version branches. Browser and dynamic paths still require verification.' }, null, 2));
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

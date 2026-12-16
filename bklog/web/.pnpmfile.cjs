@@ -24,4 +24,14 @@
  * IN THE SOFTWARE.
  */
 
-module.exports = require('./packages/web-v3/.pnpmfile.cjs');
+const removed = new Set(['bk-magic-vue', 'bkui-vue', 'babel-plugin-import-bk-magic-vue', 'vue-i18n']);
+
+function readPackage(pkg) {
+  for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+    if (!pkg[field]) continue;
+    for (const name of removed) delete pkg[field][name];
+  }
+  return pkg;
+}
+
+module.exports = { hooks: { readPackage } };

@@ -25,9 +25,11 @@
  */
 
 import { Button as TButton } from 'tdesign-vue-next';
-import { defineComponent, ref } from 'vue';
+import { computed, defineComponent, inject, ref } from 'vue';
+import { ServicesInstance } from '@/platform/services';
 import useLocale from '@/shared/composables/use-locale';
 import clusterImg from '@/shared/assets/images/cluster-img/cluster.png';
+import { quixPage } from '../quix-page';
 import ClusterAccess from './cluster-access/index';
 
 import './index.scss';
@@ -51,10 +53,29 @@ export default defineComponent({
   },
   setup(props, { emit }) {
     const { t } = useLocale();
+    const quix = inject(quixPage, undefined);
+    const canReopen = computed(() => quix?.value?.phase === 'stopped' && quix.value.can_reopen);
+    const reopening = ref(false);
     const isShowDialog = ref(false);
 
-    const handleAccessCluster = () => {
-      isShowDialog.value = true;
+    const handleAccessCluster = async () => {
+      if (reopening.value) return;
+      if (!canReopen.value) {
+        isShowDialog.value = true;
+        return;
+      }
+      if (!props.indexSetId) return;
+      reopening.value = true;
+      try {
+        const result = await ServicesInstance.retrieve.reopenClusteringAccess({
+          params: { index_set_id: props.indexSetId },
+        });
+        if (result.code === 0) emit('create-cluster');
+      } catch (error) {
+        console.warn(error);
+      } finally {
+        reopening.value = false;
+      }
     };
 
     return () => (
@@ -69,9 +90,10 @@ export default defineComponent({
           <TButton
             style='margin-top: 32px;'
             theme='primary'
+            loading={reopening.value}
             onClick={handleAccessCluster}
           >
-            {t('接入日志聚类')}
+            {canReopen.value ? t('重新接入') : t('接入日志聚类')}
           </TButton>
         </div>
         <div class='right-box'>

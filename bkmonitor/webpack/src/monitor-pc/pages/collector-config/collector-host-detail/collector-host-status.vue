@@ -1,4 +1,3 @@
-<!-- eslint-disable vue/no-v-html -->
 <!--
 * Tencent is pleased to support the open source community by making
 * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
@@ -271,11 +270,7 @@
         v-bkloading="{ isLoading: side.loading }"
         class="side-detail fix-same-code"
       >
-        <!-- eslint-disable-next-line vue/no-v-html -->
-        <pre
-          class="side-detail-code fix-same-code"
-          v-html="transformJobUrl(side.detail)"
-        />
+        <pre class="side-detail-code fix-same-code"><safe-log :text="side.detail" /></pre>
       </div>
     </bk-sideslider>
   </div>
@@ -292,13 +287,14 @@ import {
 import { copyText } from 'monitor-common/utils/utils.js';
 
 import RightPanel from '../../../components/ip-select/right-panel';
+import SafeLog from '../../../components/safe-log/safe-log';
 import { SET_NAV_ROUTE_LIST } from '../../../store/modules/app';
-import { transformJobUrl } from '../../../utils/index';
 
 export default {
   name: 'CollectorHostStatus',
   components: {
     RightPanel,
+    SafeLog,
   },
   inject: ['authority', 'handleShowAuthorityDetail'],
   props: {
@@ -313,7 +309,6 @@ export default {
   },
   data() {
     return {
-      transformJobUrl,
       disBatch: false,
       header: {
         status: 'ALL',
@@ -718,7 +713,7 @@ export default {
   .side-detail {
     max-height: calc(100vh - 120px);
     padding: 10px 30px 10px 16px;
-    margin: 28px 40px 20px 40px;
+    margin: 28px 40px 20px;
     overflow-y: auto;
     color: #fff;
     background: #000;

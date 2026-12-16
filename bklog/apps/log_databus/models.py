@@ -482,6 +482,9 @@ class ContainerCollectorConfig(SoftDeleteModel):
 class BcsRule(SoftDeleteModel):
     rule_name = models.CharField(_("采集配置名称"), max_length=64)
     bcs_project_id = models.CharField(_("项目ID"), max_length=64, default="")
+    bk_app_code = models.CharField(_("接入的来源APP"), max_length=64, default="", blank=True)
+    bk_biz_id = models.BigIntegerField(_("业务ID"), null=True)
+    bcs_cluster_id = models.CharField(_("bcs集群ID"), max_length=128, default="", blank=True)
 
 
 class BcsStorageClusterConfig(SoftDeleteModel):

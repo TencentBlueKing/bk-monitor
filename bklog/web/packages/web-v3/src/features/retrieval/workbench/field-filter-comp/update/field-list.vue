@@ -230,7 +230,7 @@ const handleClickSelectConfig = async (item: FieldConfig) => {
   emit('select-fields-config', item.display_fields);
 
   // 应用模板后重新请求数据
-  await store.requestIndexSetFieldInfo();
+  if ((await store.requestIndexSetFieldInfo())?.ignored) return;
   await store.requestIndexSetQuery();
   RetrieveHelper.fire(RetrieveEvent.SORT_LIST_CHANGED);
 };

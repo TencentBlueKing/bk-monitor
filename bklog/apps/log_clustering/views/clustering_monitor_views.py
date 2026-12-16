@@ -25,6 +25,7 @@ from apps.api import MonitorApi
 from apps.generic import APIViewSet
 from apps.iam import ActionEnum, ResourceEnum
 from apps.iam.handlers.drf import (
+    IAMPermission,
     InstanceActionPermission,
     ViewBusinessPermission,
 )
@@ -96,6 +97,9 @@ class ClusteringMonitorViewSet(APIViewSet):
         }
         """
         params = self.params_valid(UserGroupsSerializer)
+        IAMPermission(
+            [ActionEnum.VIEW_BUSINESS], [ResourceEnum.BUSINESS.create_instance(params["bk_biz_id"])]
+        ).has_permission(request, self)
         data = MonitorApi.search_user_groups({"bk_biz_ids": [params["bk_biz_id"]], "ids": params["ids"]})
         return Response(data)
 

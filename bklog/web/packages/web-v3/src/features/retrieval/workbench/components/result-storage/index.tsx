@@ -139,7 +139,7 @@ export default defineComponent({
       });
 
       if (isSortListChanged) {
-        await store.requestIndexSetFieldInfo();
+        if ((await store.requestIndexSetFieldInfo())?.ignored) return;
         await store.requestIndexSetQuery();
         RetrieveHelper.fire(RetrieveEvent.SORT_LIST_CHANGED);
       }
@@ -186,7 +186,7 @@ export default defineComponent({
         dateTimeSort: includesValue(['asc', 'desc'], sortStatus.value),
         dateTimeSortList: sortList,
       });
-      await store.requestIndexSetFieldInfo();
+      if ((await store.requestIndexSetFieldInfo())?.ignored) return;
       await store.requestIndexSetQuery({ defaultSortList: sortList });
       RetrieveHelper.fire(RetrieveEvent.SORT_LIST_CHANGED, sortList);
     };

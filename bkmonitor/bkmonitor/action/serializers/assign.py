@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
 Copyright (C) 2017-2025 Tencent. All rights reserved.
@@ -64,7 +63,7 @@ class UpgradeConfigSerializer(serializers.Serializer):
 
     def to_internal_value(self, data):
         self.initial_data = data
-        return super(UpgradeConfigSerializer, self).to_internal_value(data)
+        return super().to_internal_value(data)
 
     def validate_user_groups(self, value):
         if self.initial_data.get("is_enabled") and not value:
@@ -79,7 +78,7 @@ class UpgradeConfigSerializer(serializers.Serializer):
 
 class UpgradeConfigField(serializers.JSONField):
     def run_validators(self, value):
-        super(UpgradeConfigField, self).run_validators(value)
+        super().run_validators(value)
         if value:
             upgrade_slz = UpgradeConfigSerializer(data=value)
             upgrade_slz.is_valid(raise_exception=True)
@@ -268,10 +267,10 @@ class AssignGroupSlz(serializers.ModelSerializer):
         if self.instance and self.instance == DATALINK_SOURCE:
             # 数据链路内置策略无法修改
             raise ValidationError(detail="Edit datalink builtin rules is forbidden")
-        return super(AssignGroupSlz, self).validate(attrs)
+        return super().validate(attrs)
 
     def to_representation(self, instance):
-        data = super(AssignGroupSlz, self).to_representation(instance)
+        data = super().to_representation(instance)
         data["edit_allowed"] = False if instance.source == DATALINK_SOURCE else True
         return data
 
@@ -285,7 +284,7 @@ class BatchAssignRulesSlz(serializers.Serializer):
 
     def to_internal_value(self, data):
         self.initial_data = data
-        internal_data = super(BatchAssignRulesSlz, self).to_internal_value(data)
+        internal_data = super().to_internal_value(data)
         for rule in internal_data["rules"]:
             rule.update(
                 {
@@ -336,19 +335,26 @@ class BatchAssignRulesSlz(serializers.Serializer):
         return value
 
     @staticmethod
-    def normalize_rules(rules, group_id, *, lock=False):
+    def normalize_rules(rules, group_id, *, bk_biz_id=None, lock=False):
         # 只需为省略旧/新动作字段的已有规则取回配置。按组批量读取，避免逐行查询。
         rule_ids = [
             rule["id"] for rule in rules if rule.get("id") and ("dispatch_config" not in rule or "actions" not in rule)
         ]
         queryset = AlertAssignRule.objects.filter(assign_group_id=group_id, id__in=rule_ids)
+        if bk_biz_id is not None:
+            queryset = queryset.filter(bk_biz_id=bk_biz_id)
         if lock:
             queryset = queryset.select_for_update()
         existing_actions = dict(queryset.values_list("id", "actions")) if rule_ids else {}
         return [normalize_rule_actions(rule, existing_actions.get(rule.get("id"), ())) for rule in rules]
 
     def validate(self, attrs):
-        return {**attrs, "rules": self.normalize_rules(attrs["rules"], attrs.get("assign_group_id"))}
+        return {
+            **attrs,
+            "rules": self.normalize_rules(
+                attrs["rules"], attrs.get("assign_group_id"), bk_biz_id=attrs.get("bk_biz_id")
+            ),
+        }
 
 
 class BatchSaveAssignRulesSlz(BatchAssignRulesSlz):
@@ -364,6 +370,9 @@ class BatchSaveAssignRulesSlz(BatchAssignRulesSlz):
         return value
 
     def validate(self, attrs):
+        group_id = attrs.get("assign_group_id")
+        if group_id and not AlertAssignGroup.objects.filter(id=group_id, bk_biz_id=attrs["bk_biz_id"]).exists():
+            raise ValidationError(detail="Assign group does not exist in target business")
         # 保留哪些字段由客户端显式提交，写入时用最新的规则配置再次合并。
         super().validate(attrs)
         return attrs
@@ -372,16 +381,18 @@ class BatchSaveAssignRulesSlz(BatchAssignRulesSlz):
     def save_rules(group, rules):
         new_rules = []
         existed_rules = []
-        for rule in BatchAssignRulesSlz.normalize_rules(rules, group.id, lock=True):
+        for rule in BatchAssignRulesSlz.normalize_rules(rules, group.id, bk_biz_id=group.bk_biz_id, lock=True):
             rule_id = rule.pop("id", None)
             rule["assign_group_id"] = group.id
             rule["bk_biz_id"] = group.bk_biz_id
             if rule_id:
                 existed_rules.append(rule_id)
-                AlertAssignRule.objects.filter(id=rule_id, assign_group_id=group.id).update(**rule)
+                AlertAssignRule.objects.filter(id=rule_id, assign_group_id=group.id, bk_biz_id=group.bk_biz_id).update(
+                    **rule
+                )
                 continue
             new_rules.append(AlertAssignRule(**rule))
-        group_rules = AlertAssignRule.objects.filter(assign_group_id=group.id)
+        group_rules = AlertAssignRule.objects.filter(assign_group_id=group.id, bk_biz_id=group.bk_biz_id)
         aborted_rules = list(group_rules.exclude(id__in=existed_rules).values_list("id", flat=True))
         if aborted_rules:
             group_rules.filter(id__in=aborted_rules).delete()
@@ -401,7 +412,9 @@ class BatchSaveAssignRulesSlz(BatchAssignRulesSlz):
         with transaction.atomic(using=router.db_for_write(AlertAssignGroup)):
             group_id = validated_data.get("assign_group_id")
             if group_id:
-                group = AlertAssignGroup.objects.select_for_update().get(id=group_id)
+                group = AlertAssignGroup.objects.select_for_update().get(
+                    id=group_id, bk_biz_id=validated_data["bk_biz_id"]
+                )
                 group.name = validated_data["name"]
                 group.priority = validated_data["priority"]
                 group.hash = ""

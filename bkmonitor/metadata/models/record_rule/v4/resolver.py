@@ -75,7 +75,7 @@ class RecordRuleV4Resolver:
         self.rule = queryset.get(pk=self.rule.pk)
         return self.rule
 
-    def resolve_current(self, force: bool = False, *, new_data_label: bool = False) -> RecordRuleV4Resolved | None:
+    def resolve_current(self, force: bool = False, *, output_created: bool = False) -> RecordRuleV4Resolved | None:
         """解析当前 spec，语义变化时创建新的 resolved 快照。"""
 
         self.reload_rule()
@@ -92,7 +92,7 @@ class RecordRuleV4Resolver:
         try:
             # 外部 check 可能耗时或失败，先在事务外完成，避免长时间持有行锁。
             records = list(spec.records.order_by("source_index", "id"))
-            runtime_records = self.resolve_runtime_records(records, new_data_label=new_data_label)
+            runtime_records = self.resolve_runtime_records(records, output_created=output_created)
         except Exception as err:
             if not self.is_spec_current(spec):
                 # 用户在 check 过程中更新了 spec，本次结果已经过期，直接丢弃。
@@ -191,26 +191,24 @@ class RecordRuleV4Resolver:
         return self.rule.current_spec_id == spec.pk and self.rule.generation == spec.generation
 
     def resolve_runtime_records(
-        self, records: list[RecordRuleV4SpecRecord], *, new_data_label: bool
+        self, records: list[RecordRuleV4SpecRecord], *, output_created: bool
     ) -> list[dict[str, Any]]:
         bindings = [self.prepare_self_reference(record) for record in records]
-        self_references = [
-            i for i, (self_reference, _) in enumerate(bindings) if self_reference and self.rule.data_label
-        ]
-        if new_data_label and self_references:
+        self_references = [i for i, (self_reference, _) in enumerate(bindings) if self_reference]
+        if output_created and self_references:
             sleep(1)
         results = [self.run_check(record, expression=expr) for record, (_, expr) in zip(records, bindings)]
 
         # route_info 将指标与逻辑 RT 关联起来；只看整条表达式的来源列表会误认同表其他指标。
         missing = [i for i in self_references if not self.has_output_route(records[i], results[i])]
-        if new_data_label and missing:
+        if output_created and missing:
             sleep(1)
             for i in missing:
                 results[i] = self.run_check(records[i], expression=bindings[i][1])
             missing = [i for i in missing if not self.has_output_route(records[i], results[i])]
         if missing:
             raise ValueError(
-                f"自引用指标 {records[missing[0]].metric_name} 在 data_label={self.rule.data_label} "
+                f"自引用指标 {records[missing[0]].metric_name} 在 table_id={self.rule.table_id} "
                 "的输出路由尚未就绪，请稍后重试"
             )
 
@@ -240,54 +238,58 @@ class RecordRuleV4Resolver:
         metric = record.metric_name
         if record.input_type != RecordRuleV4InputType.PROMQL.value or metric not in expression:
             return False, None
-        qualified = f"bkmonitor:{self.rule.data_label}:{metric}" if self.rule.data_label else metric
-        found = changed = False
+        self_names = {metric}
+        if self.rule.data_label:
+            self_names.add(f"bkmonitor:{self.rule.data_label}:{metric}")
+        qualified = f"bkmonitor:{self.rule.table_id}:{metric}" if self.rule.table_id else None
+        if qualified:
+            self_names.add(qualified)
+        external_selectors = []
+        found = False
 
         def bind_selector(node):
-            nonlocal found, changed
+            nonlocal found
             if not isinstance(node, promql.VectorSelector):
                 return None
-            if node.name:
-                if node.name not in (metric, qualified):
-                    return None
-                found = True
-                if node.name == qualified:
-                    return None
-                # 从已解析的节点只取选择器后缀，保留过滤条件、offset 和 @。
-                # 通过名称 matcher 构造非常规名称，避免数据标签进入表达式语法。
-                if re.fullmatch(r"[a-zA-Z_:][a-zA-Z0-9_:]*", qualified):
-                    changed = True
-                    return promql.parse(qualified + node.prettify()[len(node.name) :])
-
             groups = node.matchers.or_matchers or [node.matchers.matchers]
 
-            def exact_name(m):
-                return m.name == "__name__" and m.op == promql.MatchOp.Equal
+            def is_self(m):
+                return m.name == "__name__" and m.op == promql.MatchOp.Equal and m.value in self_names
 
-            names = [m.value for group in groups for m in group if exact_name(m)]
-            if not node.name and not any(name in (metric, qualified) for name in names):
+            matches = node.name in self_names if node.name else any(is_self(m) for group in groups for m in group)
+            if not matches:
+                if not qualified:
+                    external_selectors.append(node.prettify())
                 return None
             found = True
-            if qualified == metric or (not node.name and metric not in names):
-                return None
-            # 逐个序列化 label matcher；只改精确 __name__，保留其他值和 OR 分组。
+            # 完整 table_id 含点号，使用 __name__ 精确匹配，保留过滤条件、OR 分组和时间修饰符。
             operators = {"MatchOp.Equal": "=", "MatchOp.NotEqual": "!=", "MatchOp.Re": "=~", "MatchOp.NotRe": "!~"}
             branches = []
             for group in groups:
+                if not qualified and (node.name or any(is_self(m) for m in group)):
+                    continue
                 labels = [f"__name__={json.dumps(qualified)}"] if node.name else []
                 for m in group:
-                    value = qualified if exact_name(m) and m.value == metric else m.value
+                    value = qualified if is_self(m) else m.value
                     key = m.name if re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", m.name) else json.dumps(m.name)
                     labels.append(f"{key}{operators[str(m.op)]}{json.dumps(value, ensure_ascii=False)}")
                 branches.append(",".join(labels))
+            if not branches:
+                return None
             rendered = node.prettify()
             suffix = rendered.rpartition("}")[2] if "}" in rendered else rendered[len(node.name or "") :]
-            changed = True
-            return promql.parse("{" + " or ".join(branches) + "}" + suffix)
+            selector = "{" + " or ".join(branches) + "}" + suffix
+            if not qualified:
+                external_selectors.append(selector)
+                return None
+            return promql.parse(selector)
 
         try:
             tree = promql.transform(promql.parse(expression), post_visit=bind_selector)
-            return found, tree.prettify() if changed else None
+            if not found:
+                return False, None
+            # 首次只读预览尚未分配输出表，仅向 UQ 查询外部选择器，输出源由预览接口统一计数。
+            return True, tree.prettify() if qualified else " or ".join(external_selectors)
         except Exception as err:  # pylint: disable=broad-except
             logger.warning(
                 "Skipping PromQL self-reference detection, record_key: %s, error type: %s",
@@ -298,23 +300,30 @@ class RecordRuleV4Resolver:
 
     def resolve_record(self, spec_record: RecordRuleV4SpecRecord, *, preview: bool = False) -> dict[str, Any]:
         self_reference, expression = self.prepare_self_reference(spec_record)
-        check_result = self.run_check(spec_record, expression=expression)
+        # 纯自引用的首次预览没有可查询的外部选择器。
+        check_result = None if preview and expression == "" else self.run_check(spec_record, expression=expression)
         return self.resolved_payload(spec_record, self_reference, check_result, preview=preview)
 
     def resolved_payload(
         self,
         spec_record: RecordRuleV4SpecRecord,
         self_reference: bool,
-        check_result: dict[str, Any],
+        check_result: dict[str, Any] | None,
         *,
         preview: bool = False,
     ) -> dict[str, Any]:
-        data = check_result.get("data") or []
-        if not data:
+        data = (check_result or {}).get("data") or []
+        pending_output = preview and self_reference and not self.rule.table_id
+        if check_result is not None and not data:
             raise ValueError(f"unify-query check data is empty, record_key: {spec_record.record_key}")
 
         self.validate_storage_type(data, spec_record.record_key)
-        metricql = self.extract_metricql(data, spec_record.record_key)
+        # 外部选择器的路由探测结果不是完整表达式。首次预览保留原文，正式下发再生成 MetricQL。
+        metricql = (
+            spec_record.input_config["promql"]
+            if pending_output
+            else self.extract_metricql(data, spec_record.record_key)
+        )
         src_vm_table_ids = self.normalize_src_vm_table_ids(self.extract_src_vm_table_ids(data))
         src_result_table_configs = self.resolve_src_result_table_configs(src_vm_table_ids)
         output = self.rule.dst_vm_table_id

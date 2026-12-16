@@ -592,15 +592,10 @@ export default class TopoSelector extends Vue {
   private async getStaticTableData(params: any, type?: string) {
     const { selections = [], tableKeyword = '' } = params;
     if (type === 'selection-change' && !!selections.length) {
-      const list = this.getNodesIpList(selections);
-      let i = 0;
-      const len = list.length;
       const nodeMap = {};
-      while (i < len) {
-        const { bk_cloud_id, ip } = list[i];
-        const key = bk_cloud_id === undefined ? `${ip}|${bk_cloud_id}` : ip;
-        nodeMap[key] = { bk_cloud_id, ip };
-        i += 1;
+      for (const node of this.getNodesIpList(selections)) {
+        const { bk_cloud_id, ip } = node;
+        nodeMap[this.getIpKey(node)] = { bk_cloud_id, ip };
       }
       const ipNodes = Object.values(nodeMap);
       this.staticTableData = await getHostInstanceByIp({
@@ -768,8 +763,8 @@ export default class TopoSelector extends Vue {
       });
     }
   }
-  private getIpKey(item: any, hasCloudId: boolean) {
-    return hasCloudId ? `${item.bk_cloud_id}${item.ip}` : `${item.ip}`;
+  private getIpKey(item: any, hasCloudId = item.bk_cloud_id !== undefined) {
+    return hasCloudId ? `${item.ip}|${item.bk_cloud_id}` : `${item.ip}`;
   }
   // 静态类型的表格check事件
   private staticIpTableCheckChange(selectionsData: ITableCheckData) {

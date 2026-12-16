@@ -27,6 +27,7 @@
 import type { ComponentOptions } from 'vue';
 import createIpSelector from '@blueking/ip-selector-vue3/dist/index.js';
 
+import { allocateOverlayZIndex } from '@/shared/global/overlay';
 import { showMessage } from '@/shared/lib/message';
 
 /**
@@ -37,7 +38,11 @@ import { showMessage } from '@/shared/lib/message';
  * 这里统一导入完整单文件产物 `dist/index.js`，并显式声明 Vue3 `compatConfig.MODE = 3`。
  */
 export default (options: Record<string, unknown>) => {
-  const definition = createIpSelector({ messageHandler: showMessage, ...options });
+  const definition = createIpSelector({
+    messageHandler: showMessage,
+    paginationZIndex: () => allocateOverlayZIndex('DROPDOWN'),
+    ...options,
+  });
 
   return {
     ...definition,

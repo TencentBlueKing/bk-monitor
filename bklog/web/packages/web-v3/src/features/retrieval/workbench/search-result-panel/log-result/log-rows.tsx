@@ -344,7 +344,7 @@ export default defineComponent({
     const pageIndex = ref(1);
     /** 前端本地分页每页条数 */
     const pageSize = ref(50);
-    const isRending = ref(false);
+    const isReadingRows = ref(false);
 
     /** 按 row 对象弱引用缓存行配置（展开态等） */
     let tableRowConfig = new WeakMap();
@@ -357,7 +357,7 @@ export default defineComponent({
     // 前端本地分页 loadmore 触发器：
     // renderList 没有使用响应式，这里需要手动触发更新，所以这里使用一个计数器来触发更新
     const localUpdateCounter = ref(0);
-    /** 是否还有更多数据可加载（本地分页未耗尽或后端仍有下一页） */
+    /** 后端是否还有下一页；重新展开本地缓存时保留末页状态 */
     const hasMoreList = ref(true);
     /**
      * 当前实际渲染的行列表（非响应式，配合 localUpdateCounter 驱动视图更新）。
@@ -372,8 +372,7 @@ export default defineComponent({
     let paginationRequestToken = 0;
     /** 后端分页单飞锁，避免 IntersectionObserver 与 wheel 预加载并发取消 */
     let paginationRequestPromise: Promise<boolean> | null = null;
-    const isRequesting = ref(false);
-    let requestingTimer: ReturnType<typeof setTimeout> | null = null;
+    const isRequesting = computed(() => isPaginationLoading.value || isReadingRows.value);
     /**
      * 分页 append 结束时跳过「loading 结束重置横向滚动」：
      * append 不应把用户已滚动的位置拉回左侧。
@@ -407,6 +406,7 @@ export default defineComponent({
     /** IndexedDB 行缓存 key 列表；有值时优先走缓存渲染路径 */
     const rowKeys = computed<string[]>(() => indexSetQueryResult.value?.row_keys ?? []);
     const tableDataSize = computed(() => rowKeys.value.length || (indexSetQueryResult.value?.list?.length ?? 0));
+    const hasLocalPage = computed(() => pageIndex.value * pageSize.value < tableDataSize.value);
     const isUnionSearch = computed(() => store.isUnionSearch);
     /** 内存中的结果 list（无 row_keys 时的兜底数据源） */
     const tableList = computed<readonly Record<string, unknown>[]>(() => Object.freeze(indexSetQueryResult.value?.list ?? []));
@@ -460,9 +460,7 @@ export default defineComponent({
       renderTaskToken += 1;
       paginationRequestToken += 1;
       paginationRequestPromise = null;
-      requestingTimer && clearTimeout(requestingTimer);
-      requestingTimer = null;
-      isRequesting.value = false;
+      isReadingRows.value = false;
       isPaginationLoading.value = false;
       skipNextLoadingEndReset = false;
       renderList = Object.freeze([]);
@@ -493,7 +491,7 @@ export default defineComponent({
        * through tableDataSize/isLoading watchers. Therefore this event only needs to force reset while the request
        * is still in-flight or before any result rows are available.
        */
-      if (isLoading.value || isPageLoading.value || isRequesting.value || tableDataSize.value === 0) {
+      if (isLoading.value || isPageLoading.value || isPaginationLoading.value || tableDataSize.value === 0) {
         resetPageState();
       }
     });
@@ -504,7 +502,7 @@ export default defineComponent({
       if (store.isSceneMode && store.isSceneFilterEmpty) return;
       // 检索条件有变更时先加载字段信息
       if (store.indexItem.isSceneFilterChanged) {
-        await store.requestIndexSetFieldInfo();
+        if ((await store.requestIndexSetFieldInfo())?.ignored) return;
       }
       store.requestIndexSetQuery({ from: 'auto_refresh' });
     });
@@ -520,6 +518,7 @@ export default defineComponent({
     const setRenderList = (length?: number | null) => {
       renderTaskToken += 1;
       const taskToken = renderTaskToken;
+      isReadingRows.value = false;
       const queryKey = indexSetQueryResult.value?.row_query_key ?? '';
       const endIndex = length ?? tableDataSize.value;
 
@@ -548,6 +547,7 @@ export default defineComponent({
           return;
         }
 
+        isReadingRows.value = true;
         retrieveRowCacheService.getRenderEntries(keysToLoad).then(entries => {
           const isCurrentTask =
             taskToken === renderTaskToken &&
@@ -575,6 +575,8 @@ export default defineComponent({
           renderList = startIndex ? renderList.concat(nextRows) : nextRows;
           localUpdateCounter.value += 1;
           nextTick(RetrieveHelper.updateMarkElement.bind(RetrieveHelper));
+        }).finally(() => {
+          if (taskToken === renderTaskToken) isReadingRows.value = false;
         });
         return;
       }
@@ -1145,14 +1147,6 @@ export default defineComponent({
       return config;
     };
 
-    /** 延迟关闭 isRequesting，避免短间隔内重复触发加载态闪烁 */
-    const debounceSetLoading = (delay = 120) => {
-      requestingTimer && clearTimeout(requestingTimer);
-      requestingTimer = setTimeout(() => {
-        isRequesting.value = false;
-      }, delay);
-    };
-
     /** 行展开面板渲染配置（KV 字段列表） */
     const expandOption = {
       render: ({ row, rowIndex }: { row: ResultRow; rowIndex: number }) => {
@@ -1208,7 +1202,6 @@ export default defineComponent({
       }
 
       setRenderList(null);
-      debounceSetLoading();
 
       if (tableDataSize.value <= pageSize.value) {
         nextTick(RetrieveHelper.updateMarkElement.bind(RetrieveHelper));
@@ -1473,8 +1466,7 @@ type?: undefined; class?: undefined;
      * 2) 本地已展示完当前已拉取数据 → 发起后端 append 分页（单飞）
      */
     const loadMoreTableData = () => {
-      // IntersectionObserver 与 wheel 预加载可能在同一帧命中。Promise 锁用于保证后端分页严格单飞，
-      // 不依赖会被渲染定时器重置的 isRequesting，避免后一请求取消前一请求。
+      // IntersectionObserver 与 wheel 预加载可能在同一帧命中，共用本次分页请求。
       if (paginationRequestPromise) {
         return paginationRequestPromise;
       }
@@ -1491,15 +1483,10 @@ type?: undefined; class?: undefined;
         return Promise.resolve(false);
       }
 
-      if (pageIndex.value * pageSize.value < tableDataSize.value) {
-        hasMoreList.value = true;
-        requestingTimer && clearTimeout(requestingTimer);
-        requestingTimer = null;
-        isRequesting.value = true;
+      if (hasLocalPage.value) {
         pageIndex.value += 1;
         const maxLength = Math.min(pageSize.value * pageIndex.value, tableDataSize.value);
         setRenderList(maxLength);
-        debounceSetLoading(0);
         return Promise.resolve(false);
       }
 
@@ -1508,9 +1495,6 @@ type?: undefined; class?: undefined;
         const requestToken = paginationRequestToken;
         const requestQueryKey = indexSetQueryResult.value?.row_query_key ?? '';
         const requestStartSize = rowKeys.value.length;
-        requestingTimer && clearTimeout(requestingTimer);
-        requestingTimer = null;
-        isRequesting.value = true;
         isPaginationLoading.value = true;
         skipNextLoadingEndReset = true;
         const currentPromise = store.requestIndexSetQuery({ isPagination: true })
@@ -1518,7 +1502,7 @@ type?: undefined; class?: undefined;
             const isCurrentRequest =
               requestToken === paginationRequestToken &&
               requestQueryKey === (indexSetQueryResult.value?.row_query_key ?? '') &&
-              !resp?.ignored;
+              resp?.result === true;
             if (!isCurrentRequest) {
               return false;
             }
@@ -1542,7 +1526,6 @@ type?: undefined; class?: undefined;
             }
             paginationRequestPromise = null;
             isPaginationLoading.value = false;
-            debounceSetLoading(0);
             nextTick(RetrieveHelper.updateMarkElement.bind(RetrieveHelper));
           });
         paginationRequestPromise = currentPromise;
@@ -1572,12 +1555,33 @@ type?: undefined; class?: undefined;
     };
 
     // 监听滚动条滚动位置，判定是否需要拉取更多数据
-    const { offsetWidth, scrollWidth, computeRect, computeRectSync, getScrollElement } = useLazyRender({
+    const { offsetWidth, scrollWidth, computeRect, computeRectSync, getScrollElement, isLoadMoreVisible } = useLazyRender({
       loadMoreFn: loadMoreTableData,
       container: resultContainerIdSelector,
       rootElement: refRootElement,
       refLoadMoreElement,
     });
+
+    // 触底可能发生在分页或读缓存期间。占位元素持续可见时，Observer 不会再发送进入事件。
+    // 每次新行渲染完成只补查一次；失败、取消和空页没有新行，不会触发无限重试。
+    let checkedRenderVersion = -1;
+    watch(
+      [localUpdateCounter, isRequesting, isLoading, isFirstPageLayoutPending],
+      ([version, busy, loading, pending]) => {
+        if (busy || loading || pending || version === checkedRenderVersion) return;
+        checkedRenderVersion = version;
+        if (!isLoadMoreVisible.value || !renderList.length || !refLoadMoreElement.value) return;
+
+        // Vue 更新 DOM 后，Observer 的上一帧结果可能尚未刷新。
+        const footer = refLoadMoreElement.value.getBoundingClientRect();
+        const viewport = getScrollElement()?.getBoundingClientRect();
+        const bottom = Math.min(window.innerHeight, viewport?.bottom ?? window.innerHeight);
+        if (footer.height && footer.top < bottom && footer.bottom > Math.max(0, viewport?.top ?? 0)) {
+          loadMoreTableData();
+        }
+      },
+      { flush: 'post' },
+    );
 
     /**
      * 字段显隐后按当前列模型收敛横向滚动范围。
@@ -1739,7 +1743,7 @@ type?: undefined; class?: undefined;
 
     /** 向下滚动且接近底部时触发预加载（带冷却） */
     const shouldPreloadOnScrollDown = (event: WheelEvent) => {
-      if (!hasMoreList.value) return false;
+      if (!hasMoreList.value && !hasLocalPage.value) return false;
       if (isPreloading.value) return false;
 
       // 1️⃣ 判定向下滚动
@@ -2260,15 +2264,15 @@ type?: undefined; class?: undefined;
     };
 
     const loadingText = computed(() => {
-      if (isLoading.value && !isRequesting.value && !isPaginationLoading.value) {
+      if (isLoading.value && !isRequesting.value) {
         return '';
       }
 
-      if (hasMoreList.value && (isLoading.value || isRending.value || isPaginationLoading.value)) {
+      if (isRequesting.value) {
         return 'Loading ...';
       }
 
-      if (!(isRequesting.value || hasMoreList.value) || tableDataSize.value < pageSize.value) {
+      if ((!hasMoreList.value && !hasLocalPage.value) || tableDataSize.value < pageSize.value) {
         if (tableDataSize.value > 0) {
           return ` - 已加载所有数据: 共计 ${tableDataSize.value} 条 - `;
         }
@@ -2329,7 +2333,7 @@ type?: undefined; class?: undefined;
             return;
           }
 
-          if (!isRequesting.value) {
+          if (!isPaginationLoading.value) {
             nextTick(() => {
               scrollXOffsetLeft = 0;
               refScrollXBar.value?.scrollLeft(0);
@@ -2438,7 +2442,6 @@ type?: undefined; class?: undefined;
       selectionPopAnchorEl = null;
       savedSelection = null;
       savedSelectionRow = null;
-      requestingTimer && clearTimeout(requestingTimer);
       while (layoutTimers.length) {
         clearTimeout(layoutTimers.pop());
       }

@@ -1,12 +1,12 @@
 ### 功能描述
 
-设置当前租户下 BKMS 空间的启停状态。仅支持 `space_type_id=bkci` 且 `space_id` 以 `bkms-` 开头的空间。调用应用需申请本资源权限。
+设置当前租户下 BKMS 空间的启停状态。仅支持 `space_type_id=bkci` 且 `space_id` 以 `bkms-` 开头的空间；多租户环境下项目 ID 带租户前缀，需以 `<租户ID>-bkms-` 开头。调用应用需申请本资源权限。
 
 ### 请求参数
 
 | 字段 | 类型 | 必选 | 描述 |
 |---|---|---|---|
-| space_uid | str | 是 | 空间唯一标识，格式为 `bkci__bkms-<项目>` |
+| space_uid | str | 是 | 空间唯一标识，格式为 `bkci__bkms-<项目>`，多租户环境为 `bkci__<租户ID>-bkms-<项目>` |
 | status | str | 是 | `disabled` 停用，`normal` 启用 |
 
 ### 请求参数示例

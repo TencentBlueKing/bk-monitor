@@ -26,19 +26,64 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Teleport } from 'vue';
+import { createZIndexManager } from '../src/shared/global/overlay/z-index-manager.js';
+import { loadScriptSetup } from './helpers/load-script-setup.mjs';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 
 const { createBlock, createRenderer, h, nextTick, openBlock, ref, useAttrs } =
   loadTypeScript(new URL('../src/platform/compat/vue-runtime.mjs', import.meta.url));
 
-test('IP selector Vue3 wrapper supplies the host message handler and keeps MODE 3', () => {
+test('UI query keeps dialog clicks outside the IP tag and only submits on confirm', () => {
+  const component = loadScriptSetup(
+    new URL('../src/features/retrieval/workbench/search-bar/components/ip-selector.vue', import.meta.url),
+    { useLocale: () => ({ $t: key => key }) },
+    { inlineTemplate: true },
+  );
+  const events = [];
+  const props = { bkBizId: 'unit', isShow: true, value: {} };
+  const render = component.setup(props, { emit: (...args) => events.push(args) });
+  const dialog = () => {
+    const portal = render({}, []).children.find(child => child.type === Teleport);
+    assert.equal(portal?.props.to, 'body');
+    return portal.children[0].props;
+  };
+
+  const selected = { host_list: [{}] };
+  const first = dialog();
+  assert.equal(first['show-dialog'], true);
+  first.onChange(selected);
+  first['onUpdate:showDialog'](false);
+  assert.deepEqual(events, [['update:value', selected], ['change', selected], ['update:isShow', false]]);
+
+  events.length = 0;
+  props.value = selected;
+  props.isShow = false;
+  assert.equal(dialog()['show-dialog'], false);
+  props.isShow = true;
+  const reopened = dialog();
+  assert.equal(reopened['show-dialog'], true);
+  assert.equal(reopened.value, selected);
+  reopened['onUpdate:showDialog'](false);
+  assert.deepEqual(events, [['update:isShow', false]]);
+});
+
+test('IP selector Vue3 wrapper allocates pagination layers on demand and keeps host messages and MODE 3', () => {
   const props = { mode: { type: String, default: 'dialog' } };
   const emits = ['change', 'close-dialog'];
   const setup = () => () => null;
   const messages = [];
+  const manager = createZIndexManager();
+  const initialLayer = manager.getCurrent();
   let receivedOptions = null;
 
   const factory = loadTypeScript(new URL('../src/features/collection/ip-selector/bk-ip-selector-vue3.ts', import.meta.url), {
+    '@/shared/global/overlay': {
+      allocateOverlayZIndex(layer) {
+        assert.equal(layer, 'DROPDOWN');
+        return manager.nextLayerZIndex(layer);
+      },
+    },
     '@/shared/lib/message': { showMessage: message => messages.push(message) },
     '@blueking/ip-selector-vue3/dist/index.js': options => {
       receivedOptions = options;
@@ -54,8 +99,13 @@ test('IP selector Vue3 wrapper supplies the host message handler and keeps MODE 
   const options = { version: '3', serviceConfigError: false };
   const component = factory(options);
 
-  const { messageHandler, ...receivedConfig } = receivedOptions;
+  const { messageHandler, paginationZIndex, ...receivedConfig } = receivedOptions;
   assert.deepEqual(receivedConfig, options);
+  assert.equal(manager.getCurrent(), initialLayer);
+  const dialog = manager.nextLayerZIndex('DIALOG');
+  assert.ok(paginationZIndex() > dialog);
+  const nestedDialog = manager.nextLayerZIndex('DIALOG');
+  assert.ok(paginationZIndex() > nestedDialog);
   const feedback = { message: 'Copied', theme: 'success', delay: 3000 };
   messageHandler(feedback);
   assert.deepEqual(messages, [feedback]);

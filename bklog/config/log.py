@@ -157,3 +157,15 @@ def get_logging_config_dict(settings_module):
             v["handlers"].append("otlp")
 
     return logging_config
+
+
+def redact_rio_credentials(record):
+    """Blueapps 4.16rc9 会在验签失败时记录签名，调试时还会记录请求头。"""
+    if not isinstance(record.msg, str):
+        return True
+    if record.msg.startswith(("[RIO]未检测到请求标识", "RIO请求链接，检测到验证码")):
+        return False
+    if record.msg.startswith("[RIO] login signature error"):
+        record.msg = "[RIO] login signature error"
+        record.args = ()
+    return True

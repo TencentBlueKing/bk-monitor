@@ -16,9 +16,17 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR TH
 SOFTWARE.
 """
 
-from django.test import SimpleTestCase
+import json
+from unittest.mock import patch
 
+from django.test import SimpleTestCase, TestCase, override_settings
+from rest_framework.test import APIRequestFactory
+
+from apps.iam import ActionEnum
+from apps.tgpa.exceptions import TGPAFileOwnershipLookupError
 from apps.tgpa.handlers.report import TGPAReportHandler
+from apps.tgpa.models import TGPAReport
+from apps.tgpa.views import TGPATaskViewSet
 
 
 class TestTGPAReportHandler(SimpleTestCase):
@@ -86,3 +94,61 @@ class TestTGPAReportHandler(SimpleTestCase):
             query["bool"]["must"][1],
             {"wildcard": {"extend_info": {"value": r"*foo\*bar\?*"}}},
         )
+
+
+class TestTGPAReportDownloadOwnership(TestCase):
+    def test_stored_report_ownership_needs_no_catalog_query(self):
+        TGPAReport.objects.create(bk_biz_id=42, file_name="synthetic.zip", record_id=1)
+        with patch("apps.tgpa.handlers.report.QueryClientBkData") as catalog:
+            self.assertTrue(TGPAReportHandler.has_file_in_business(42, "synthetic.zip"))
+        catalog.assert_not_called()
+
+    @patch.object(TGPAReportHandler, "_get_result_table_id", return_value="synthetic")
+    @patch("apps.tgpa.handlers.report.QueryClientBkData")
+    def test_exact_catalog_lookup_is_independent_of_dashboard_period(self, catalog, _table):
+        query = catalog.return_value.query
+        query.return_value = {"hits": {"total": 1, "hits": [{"_source": {"cc_id": 42, "file_name": "synthetic.zip"}}]}}
+        self.assertTrue(TGPAReportHandler.has_file_in_business(42, "synthetic.zip"))
+        self.assertEqual(query.call_args.kwargs["index"], "synthetic_*")
+        self.assertEqual(
+            query.call_args.kwargs["body"]["query"],
+            {"bool": {"filter": [{"term": {"cc_id": 42}}, {"term": {"file_name": "synthetic.zip"}}]}},
+        )
+        query.return_value = {"hits": {"total": 0, "hits": []}}
+        self.assertFalse(TGPAReportHandler.has_file_in_business(42, "synthetic.zip"))
+
+    @patch.object(TGPAReportHandler, "_get_result_table_id", return_value="synthetic")
+    @patch("apps.tgpa.handlers.report.QueryClientBkData")
+    def test_incomplete_catalog_lookup_is_distinct_from_absence(self, catalog, _table):
+        catalog.return_value.query.return_value = {"timed_out": True, "hits": {"hits": []}}
+        with self.assertRaises(TGPAFileOwnershipLookupError):
+            TGPAReportHandler.has_file_in_business(42, "synthetic.zip")
+
+    @patch("apps.iam.handlers.drf.Permission")
+    @patch.object(TGPAReportHandler, "_get_result_table_id", return_value="synthetic")
+    @patch("apps.tgpa.handlers.report.QueryClientBkData")
+    @patch("apps.tgpa.handlers.task.TGPATaskHandler.stream_download_file")
+    @override_settings(IGNORE_IAM_PERMISSION=False)
+    def test_download_route_checks_business_and_streams_retained_reports(self, stream, catalog, _table, iam):
+        stream.return_value = (iter([b"demo"]), "synthetic.zip", 4)
+        query = catalog.return_value.query
+        query.return_value = {"hits": {"total": 1, "hits": [{"_source": {"cc_id": 42, "file_name": "synthetic.zip"}}]}}
+        view = TGPATaskViewSet.as_view({"get": "download_file"})
+
+        response = view(APIRequestFactory().get("/", {"bk_biz_id": 42, "file_name": "synthetic.zip"}))
+
+        self.assertTrue(response.streaming)
+        self.assertEqual(b"".join(response.streaming_content), b"demo")
+        self.assertEqual(query.call_args.kwargs["index"], "synthetic_*")
+        self.assertEqual(
+            query.call_args.kwargs["body"]["query"],
+            {"bool": {"filter": [{"term": {"cc_id": 42}}, {"term": {"file_name": "synthetic.zip"}}]}},
+        )
+        self.assertEqual(iam.return_value.is_allowed.call_args.kwargs["action"], ActionEnum.DOWNLOAD_CLIENT_LOG)
+        stream.assert_called_once_with(bk_biz_id=42, file_name="synthetic.zip")
+
+        query.return_value = {"hits": {"total": 0, "hits": []}}
+        denied = view(APIRequestFactory().get("/", {"bk_biz_id": 43, "file_name": "synthetic.zip"}))
+        self.assertFalse(json.loads(denied.content)["result"])
+        self.assertFalse(denied.streaming)
+        self.assertEqual(stream.call_count, 1)

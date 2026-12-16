@@ -14,7 +14,6 @@ import os
 import shutil
 import tarfile
 import tempfile
-import zipfile
 from collections import defaultdict
 from collections.abc import Iterable
 from copy import deepcopy
@@ -60,6 +59,7 @@ from bkmonitor.models import (
     UserGroup,
 )
 from bkmonitor.models.as_code import AsCodeImportTask
+from bkmonitor.utils.archive import ArchiveLimitError, iter_archive_files
 from bkmonitor.utils.request import get_request
 from bkmonitor.utils.serializers import BkBizIdSerializer
 from bkmonitor.views import serializers
@@ -90,6 +90,7 @@ class ImportConfigResource(Resource):
             configs=params["configs"],
             overwrite=params["overwrite"],
             incremental=params["incremental"],
+            dashboard_operator=params.get("dashboard_operator"),
         )
 
         try:
@@ -569,7 +570,7 @@ class ExportConfigResource(Resource):
                 "rules": [],
             }
 
-        assign_rules = AlertAssignRule.objects.filter(assign_group_id__in=list(groups_dict.keys()))
+        assign_rules = AlertAssignRule.objects.filter(bk_biz_id=bk_biz_id, assign_group_id__in=list(groups_dict.keys()))
         assign_rules_data = AssignRuleSlz(instance=assign_rules, many=True).data
 
         for assign_rule in assign_rules_data:
@@ -891,31 +892,17 @@ class ImportConfigFileResource(Resource):
         if not file.name:
             raise serializers.ValidationError(_("文件名不能为空"))
 
-        configs = {}
-        if file.name.endswith(".zip"):
-            with zipfile.ZipFile(file.file, "r") as zip_file:
-                for file_info in zip_file.infolist():
-                    config_name = self.parse_config_file_name(file_info.filename)
-                    if not config_name:
-                        continue
-                    with zip_file.open(file_info) as f:
-                        configs[config_name] = f.read().decode("utf-8")
-        elif file.name.endswith((".tar.gz", ".tgz")):
-            with tarfile.open(fileobj=file.file) as tar:
-                for member in tar.getmembers():
-                    # 判断是否是文件
-                    if not member.isfile():
-                        continue
-
-                    config_name = self.parse_config_file_name(member.name)
-                    if not config_name:
-                        continue
-                    f = tar.extractfile(member)
-                    if f:
-                        configs[config_name] = f.read().decode("utf-8")
-        else:
+        if not file.name.endswith((".zip", ".tar.gz", ".tgz")):
             raise serializers.ValidationError(_("文件格式错误，仅支持zip、tar.gz、tgz格式"))
-        return configs
+        try:
+            return {
+                name: contents.decode("utf-8")
+                for name, contents in iter_archive_files(
+                    file.file, is_zip=file.name.endswith(".zip"), select_name=self.parse_config_file_name
+                )
+            }
+        except ArchiveLimitError as error:
+            raise serializers.ValidationError(str(error)) from error
 
     @step(state="IMPORT", message=_lazy("配置导入中..."))
     def import_config(self, bk_biz_id: int, app: str, overwrite: bool, configs: dict, incremental: bool = False):

@@ -132,6 +132,7 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
       // 检索条件有变更时先加载字段信息
       if (store.indexItem.isSceneFilterChanged) {
         const resp = await store.requestIndexSetFieldInfo();
+        if (resp?.ignored) return;
         if (resp?.data?.fields?.length) {
           store.requestIndexSetQuery();
           RetrieveHelper.searchValueChange('filter', commonFilterAddition.value);
