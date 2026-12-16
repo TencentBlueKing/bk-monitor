@@ -534,7 +534,7 @@ class TimeSeriesGroup(CustomGroupBase):
         logger.info("bulk refresh rt fields successfully")
 
     @atomic(config.DATABASE_CONNECTION_NAME)
-    def update_metrics(self, metric_info, *, keep_disabled_metrics: bool = False):
+    def update_metrics(self, metric_info, *, keep_disabled_metrics: bool | None = None):
         # 判断是否真的存在某个group_id
         group_id = self.time_series_group_id
         try:
@@ -891,9 +891,7 @@ class TimeSeriesGroup(CustomGroupBase):
         """
         # 将 metric_group_dimensions 合并到 options，流向 ResultTableOption
         if metric_group_dimensions is not None:
-            if options is None:
-                options = {}
-            options["metric_group_dimensions"] = metric_group_dimensions
+            options = {**(options or {}), "metric_group_dimensions": metric_group_dimensions}
 
         result = self.modify_custom_group(
             operator=operator,
@@ -2203,7 +2201,7 @@ class TimeSeriesMetric(models.Model):
         group: TimeSeriesGroup,
         metric_info_list: list,
         *,
-        keep_disabled_metrics: bool = False,
+        keep_disabled_metrics: bool | None = None,
     ) -> bool:
         """
             更新或创建时序指标数据
@@ -2219,7 +2217,7 @@ class TimeSeriesMetric(models.Model):
                 "tag_list": {"module": {"values": ["foo",]}, "set": {"values": ["foo",]}, "partition": {}}
                 "last_modify_time": 1464567890123,
             }]
-            :param keep_disabled_metrics: 本次开启自动发现时保留已存在的禁用指标
+            :param keep_disabled_metrics: True 保留禁用指标，False 按白名单清理，None 沿用库内模式
             :return: True or raise
         """
         _metrics_dict = {
@@ -2243,7 +2241,7 @@ class TimeSeriesMetric(models.Model):
             cls._disable_default_scope_metrics(group_id, new_records, old_records, old_metric_to_ids)
 
         table_id = group.table_id
-        is_auto_discovery = group.is_auto_discovery()
+        is_auto_discovery = group.is_auto_discovery() if keep_disabled_metrics is None else keep_disabled_metrics
         default_units = cls.get_builtin_metric_units(group)
         # NOTE: 针对创建或者时间变动时，推送路由数据
         need_push_router = False
@@ -2255,7 +2253,7 @@ class TimeSeriesMetric(models.Model):
         # 批量更新
         if need_update_metrics:
             need_push_router |= cls._bulk_update_metrics(
-                _metrics_dict, need_update_metrics, group_id, is_auto_discovery or keep_disabled_metrics, default_units
+                _metrics_dict, need_update_metrics, group_id, is_auto_discovery, default_units
             )
 
         # 处理不在返回列表中的已存在指标，设置为非活跃
