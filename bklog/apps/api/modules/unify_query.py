@@ -34,7 +34,6 @@ class _UnifyQueryDataAPI(DataAPI):
         # Web 接口可直接传入请求体，只有本次按业务确定的后台身份可以作为执行账号。
         params = params.copy()
         params.pop(QUERY_USERNAME_HEADER, None)
-        params.pop(QUERY_FLAGS_HEADER, None)
         params.pop("_use_backend_query_username", None)
         if (
             params.get("bk_biz_id")
@@ -54,21 +53,23 @@ class _UnifyQueryDataAPI(DataAPI):
 
 def add_unify_query_header_before(params):
     use_backend_username = params.pop("_use_backend_query_username", False) is True
+    # 请求体中的同名字段会被 DataAPI 透传为请求头，先清理掉，仅由灰度配置统一注入。
     params.pop(QUERY_FLAGS_HEADER, None)
     params = add_esb_info_before_request(params)
+    raw_biz_id = params.get("bk_biz_id")
     space_uid = None
-    if params.get("bk_biz_id"):
-        space_uid = bk_biz_id_to_space_uid(params["bk_biz_id"])
+    if raw_biz_id:
+        space_uid = bk_biz_id_to_space_uid(raw_biz_id)
         if space_uid:
             params["X-Bk-Scope-Space-Uid"] = space_uid
     else:
         params["X-Bk-Scope-Skip-Space"] = "skip"
+        query_space_uid = params.get("space_uid")
+        if isinstance(query_space_uid, str) and query_space_uid:
+            raw_biz_id = space_uid_to_bk_biz_id(query_space_uid)
 
-    raw_biz_id = params.get("bk_biz_id")
-    if not raw_biz_id and isinstance(params.get("space_uid"), str) and params["space_uid"]:
-        raw_biz_id = space_uid_to_bk_biz_id(params["space_uid"])
     try:
-        biz_id = None if isinstance(raw_biz_id, bool) or raw_biz_id is None else (int(raw_biz_id) or None)
+        biz_id = int(raw_biz_id) if raw_biz_id else None
     except (TypeError, ValueError):
         biz_id = None
     if FeatureToggleObject.switch(DORIS_DIRECT_QUERY, biz_id=biz_id):
