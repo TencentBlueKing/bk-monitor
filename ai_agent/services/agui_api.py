@@ -13,6 +13,7 @@ from ai_agent.services.agui_history import (
     NO_EVIDENCE_KEY,
     AguiSessionHistory,
     EvidenceScopes,
+    alert_context_ids,
 )
 from ai_agent.services.alert_questions import record_recent_question, short_question_template
 from ai_agent.services.card_followup import resolve_followup, split_followup_input
@@ -46,21 +47,46 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
     records = platform_data(response)
     if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
         raise RuntimeError("平台返回了无效会话历史")
-    # Keep ordinary legacy Web messages intact. Check the complete turn before
-    # stripping private metadata or hydrating any of its bound publications.
+    # Keep ordinary legacy Web messages intact. Once a session has any evidence-bearing
+    # turn (tools, cards, scopes, or alert context), check that turn and any subsequent
+    # turn before stripping private metadata or hydrating any of its bound publications.
+    buckets = []
     protected = set()
+    has_evidence = False
+    synthetic_idx = 0
+    current_synthetic = ""
     for record in records:
-        if record.get("role") not in {"assistant", "ai", "tool"}:
-            continue
+        role = record.get("role")
         prop = record.get("property") or {}
+        tid = str(prop.get("turn_id") or "")
+        if tid:
+            bucket = tid
+            current_synthetic = ""
+        else:
+            if role == "user" or not current_synthetic:
+                synthetic_idx += 1
+                current_synthetic = f"\0legacy:{synthetic_idx}"
+            bucket = current_synthetic
+        buckets.append(bucket)
         extra = prop.get("extra")
+        if role == "user":
+            if (isinstance(extra, dict) and "alert_id" in extra) or any(
+                alert_context_ids(extra.get("context") if isinstance(extra, dict) else None, record.get("content"))
+            ):
+                has_evidence = True
+                protected.add(bucket)
+            continue
+        if role not in {"assistant", "ai", "tool"}:
+            continue
         if (
-            (record["role"] == "tool" and prop.get("turn_id"))
+            has_evidence
+            or (role == "tool" and (tid or session_code or username))
             or (isinstance(extra, dict) and (_PRIVATE_FIELDS.intersection(extra) or GENERATIVE_UI_EXTRA_KEY in extra))
             or record.get("tool_calls")
             or (prop.get("builtin_property") or {}).get("tool_calls")
         ):
-            protected.add(str(prop.get("turn_id") or ""))
+            has_evidence = True
+            protected.add(bucket)
     if protected:
         from ai_whale.mcp.sessions import authorized_web_turns
 
@@ -91,11 +117,11 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
         "user",
     }
     result = []
-    for record in records:
+    for record, bucket in zip(records, buckets):
         if record.get("role") not in roles:
             continue
         prop = record.get("property") or {}
-        if record["role"] != "user" and str(prop.get("turn_id") or "") in protected:
+        if record["role"] != "user" and bucket in protected:
             continue
         builtin = prop.get("builtin_property") or {}
         extra = prop.get("extra")

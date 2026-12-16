@@ -332,6 +332,8 @@ class AguiSessionHistory:
                 # Interrupted turns can still quote earlier turns' observations, so persist
                 # evidence scopes without setting final_answer so both MCP and Web re-check IAM.
                 self._attach_evidence_scopes(extra, message_id)
+                if extra.get(EVIDENCE_SCOPES_KEY) is None:
+                    extra.pop(EVIDENCE_SCOPES_KEY, None)
             return self._write(
                 "assistant", "".join(parts), message_id, status=status, extra=extra or None, tool_calls=[]
             )
@@ -388,7 +390,13 @@ class AguiSessionHistory:
             )
         elif kind == "RUN_ERROR":
             self.finish(interrupted=True)
-            self._write("assistant", event["message"], event["runId"], status="error", tool_calls=[])
+            extra = {}
+            self._attach_evidence_scopes(extra, event["runId"])
+            if extra.get(EVIDENCE_SCOPES_KEY) is None:
+                extra.pop(EVIDENCE_SCOPES_KEY, None)
+            self._write(
+                "assistant", event["message"], event["runId"], status="error", extra=extra or None, tool_calls=[]
+            )
 
     def finish(self, *, interrupted=False, publication_message_id=None):
         attach_metadata = not interrupted and not self.failed

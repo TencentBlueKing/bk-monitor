@@ -121,7 +121,7 @@ def _scene_index_set_ids(route, user, biz):
         return []
     physical = set()
     for table in tables:
-        if match := re.fullmatch(r"bklog_index_set_([1-9][0-9]{0,18})", table):
+        if match := re.fullmatch(r"bklog_index_set_([1-9][0-9]{0,18})(?:_.+)?", table):
             indices.add(int(match[1]))
         else:
             physical.add(table)

@@ -900,3 +900,92 @@ def test_interrupted_followup_turn_persists_inherited_scopes_and_hides_in_web_on
     assert "secret-from-index-4" not in str(web_rows)
     mcp_res = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
     assert mcp_res["partial"] and "secret-from-index-4" not in str(mcp_res)
+
+
+def test_web_history_hides_unattested_followup_alert_and_turnless_tool_rows(monkeypatch, interface):
+    monkeypatch.setattr(sessions, "authorize_observability_tool", Mock())
+    legacy = {"role": "assistant", "content": "ordinary-before-evidence"}
+    interface.rows.append(legacy)
+    _followup(interface, "first", "secret-from-index-5", index=5)
+    # Unattested follow-up turn after a protected turn (e.g., legacy or dropped scopes) must fail closed in Web.
+    interface.rows.extend(
+        [
+            {"role": "user", "content": "summarize again", "property": {"turn_id": "second"}},
+            {"role": "assistant", "content": "leaked-followup-summary", "property": {"turn_id": "second"}},
+            {"role": "tool", "content": "turnless-tool-output"},
+        ]
+    )
+    web_rows = agui_api.frontend_history(
+        {"data": interface.rows}, session_code=CODE, username=ACTOR.username, bk_biz_id=7
+    )
+    assert any(row.get("content") == "ordinary-before-evidence" for row in web_rows)
+    assert any(row.get("content") == "secret-from-index-5" for row in web_rows)
+    assert "leaked-followup-summary" not in str(web_rows)
+    assert "turnless-tool-output" not in str(web_rows)
+
+    # Direct alert-context turn without evidence_scopes must also fail closed in Web history.
+    alert_only = [
+        {
+            "role": "user",
+            "content": "分析告警",
+            "property": {"turn_id": "a1", "extra": {"context": [{"__key": "alert_id", "__value": "901"}]}},
+        },
+        {"role": "assistant", "content": "unattested-alert-body", "property": {"turn_id": "a1"}},
+    ]
+    filtered = agui_api.frontend_history({"data": alert_only}, session_code=CODE, username=ACTOR.username, bk_biz_id=7)
+    assert len(filtered) == 1 and filtered[0]["role"] == "user"
+
+
+def test_run_error_retains_evidence_scopes_for_authorized_user_and_hides_on_revoke(monkeypatch, interface):
+    monkeypatch.setattr(sessions, "authorize_observability_tool", Mock())
+    _followup(interface, "first", "evidence-from-index-6", index=6)
+    interface.rows.append({"role": "user", "content": "continue", "property": {"turn_id": "second"}})
+    history, handle = agui_api.prepare_history(
+        interface,
+        CODE,
+        ACTOR.username,
+        bk_biz_id=7,
+        history_filter=lambda session, rows: sessions.authorized_model_history(
+            ACTOR, SimpleNamespace(session_code=CODE, bk_biz_id=7, turn_id="second"), session, rows
+        ),
+    )
+    try:
+        history.record({"type": "TEXT_MESSAGE_START", "messageId": "second-partial"})
+        history.record({"type": "TEXT_MESSAGE_CONTENT", "delta": "partial-index-6"})
+        history.record({"type": "RUN_ERROR", "runId": "run-err-2", "message": "upstream timeout"})
+    finally:
+        handle.close()
+
+    # Authorized user keeps both partial answer and error message in MCP & Web (no false permission hiding).
+    mcp_ok = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert not mcp_ok["partial"]
+    assert "partial-index-6" in (mcp_ok["answer_text"] or "") and "upstream timeout" in (mcp_ok["answer_text"] or "")
+    web_ok = agui_api.frontend_history(
+        {"data": interface.rows}, session_code=CODE, username=ACTOR.username, bk_biz_id=7
+    )
+    assert "partial-index-6" in str(web_ok) and "upstream timeout" in str(web_ok)
+
+    # Once index 6 is revoked, both partial output and RUN_ERROR row are hidden on both MCP and Web.
+    def revoke(_actor, _biz, name, *, resource_context):
+        if name == "search_logs" and resource_context.get("index_set_id") == 6:
+            raise PermissionDenied()
+
+    monkeypatch.setattr(sessions, "authorize_observability_tool", revoke)
+    mcp_revoked = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert (
+        mcp_revoked["partial"]
+        and "partial-index-6" not in str(mcp_revoked)
+        and "upstream timeout" not in str(mcp_revoked)
+    )
+    web_revoked = agui_api.frontend_history(
+        {"data": interface.rows}, session_code=CODE, username=ACTOR.username, bk_biz_id=7
+    )
+    assert "partial-index-6" not in str(web_revoked) and "upstream timeout" not in str(web_revoked)
+
+
+def test_scene_index_set_ids_supports_suffixed_virtual_tables(monkeypatch):
+    monkeypatch.setattr(observability_tools, "log_index_sets", lambda user, biz: [])
+    assert observability_tools._scene_index_set_ids(
+        {"result_table_id": ["bklog_index_set_3", "bklog_index_set_15_doris"]}, ACTOR.user, 7
+    ) == [3, 15]
+    assert observability_tools._scene_index_set_ids({"result_table_id": ["bklog_index_set_0_bad"]}, ACTOR.user, 7) == []
