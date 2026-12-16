@@ -23,6 +23,7 @@ import copy
 import json
 import os
 from dataclasses import asdict
+from decimal import Decimal, localcontext
 
 import arrow
 from django.conf import settings
@@ -50,10 +51,23 @@ from apps.log_clustering.constants import (
 )
 from apps.log_clustering.exceptions import (
     BkdataFlowException,
+    QuixClusteringParamsInvalidException,
     BkdataStorageNotExistException,
     CollectorStorageNotExistException,
     DorisStorageNotExistException,
     QueryFieldsException,
+)
+from apps.log_clustering.filter_rules import (
+    EXTENDED_OPS,
+    FILTER_OP_TO_METHOD,
+    NEGATIVE_OPS,
+    NUMERIC_OPS,
+    UNARY_OPS,
+    WILDCARD_OPS,
+    match_missing,
+    normalize_op,
+    validate_filter_rule,
+    wildcard_to_like,
 )
 from apps.log_clustering.handlers.aiops.base import BaseAiopsHandler
 from apps.log_clustering.handlers.aiops.config import get_online_clustering_config
@@ -212,32 +226,40 @@ class DataFlowHandler(BaseAiopsHandler):
 
         rules = []
         is_not_null_rules = ""
-        fields_name_list = list({all_fields_dict.get(filter_rule.get("fields_name")) for filter_rule in filter_rules})
+        filter_rules = filter_rules or []
+        explicit_semantics = any(
+            normalize_op(r.get("op", "=")) in EXTENDED_OPS or "match_missing" in r for r in filter_rules
+        )
+        fields_name_list = (
+            list({all_fields_dict.get(rule.get("fields_name")) for rule in filter_rules})
+            if not explicit_semantics
+            else []
+        )
         if fields_name_list:
             if all_fields_dict.get(clustering_field) and all_fields_dict.get(clustering_field) in fields_name_list:
                 fields_name_list.remove(all_fields_dict.get(clustering_field))
             is_not_null_rules = OPERATOR_AND.join([f" `{field}` is not null " for field in fields_name_list if field])
 
-        for index, filter_rule in enumerate(filter_rules):
-            # 切割嵌套字段
-            field_name_parts = filter_rule.get("fields_name", "").split(".", 1)
-
-            if len(field_name_parts) == 1:
-                field_name = field_name_parts[0]
-                nested_field_name = ""
-            else:
-                field_name = field_name_parts[0]
-                nested_field_name = field_name_parts[1]
+        for filter_rule in filter_rules:
+            field_name, _, nested = filter_rule.get("fields_name", "").partition(".")
             if not all_fields_dict.get(field_name):
-                continue
-            if index > 0:
-                # 如果不是第一个条件，则把运算符加进去
-                rules.append(filter_rule.get("logic_operator"))
-
-            rule = cls.build_condition_list(
-                all_fields_dict, field_name, filter_rule, filter_rules, nested_field_name=nested_field_name
-            )
-            rules.extend(rule)
+                # A configured field can disappear from the source schema.
+                op = normalize_op(filter_rule.get("op", "="))
+                if not explicit_semantics:
+                    continue
+                condition = ["TRUE" if op == "not_exists" or match_missing(filter_rule, op, bool(nested)) else "FALSE"]
+            else:
+                condition = cls.build_condition_list(all_fields_dict, field_name, filter_rule, filter_rules, nested)
+            if rules:
+                logic_operator = (filter_rule.get("logic_operator") or "and").lower()
+                if logic_operator not in ("and", "or"):
+                    raise QuixClusteringParamsInvalidException("Unsupported clustering filter connector")
+                rules.append(logic_operator)
+            if explicit_semantics:
+                # SQL three-valued logic must not drop a record from both the filter and its complement.
+                rules.extend(["COALESCE((" + " ".join(condition) + "), FALSE)"])
+            else:
+                rules.extend(condition)
 
         if rules and is_not_null_rules != "":
             rules_str = " ".join([OPERATOR_AND, "(", is_not_null_rules, ")", OPERATOR_AND, "(", *rules, ")"])
@@ -265,48 +287,74 @@ class DataFlowHandler(BaseAiopsHandler):
 
     @classmethod
     def build_condition_list(cls, all_fields_dict, field_name, filter_rule, filter_rules, nested_field_name=None):
-        if not isinstance(filter_rule.get("value"), list):
-            filter_rule["value"] = [filter_rule.get("value")]
+        op = normalize_op(filter_rule.get("op", "="))
+        raw_value = filter_rule.get("value")
+        values = raw_value if isinstance(raw_value, list) else [raw_value]
+        identifier = "`" + all_fields_dict[field_name].replace("`", "``") + "`"
+        path = cls._quote_sql_literal("$." + nested_field_name) if nested_field_name else None
+        query_field_name = f"JSON_VALUE({identifier}, {path})" if path else identifier
+        if op not in FILTER_OP_TO_METHOD and op not in ("LIKE", "NOT LIKE"):
+            raise QuixClusteringParamsInvalidException("Unsupported clustering filter operator")
+        if op in EXTENDED_OPS:
+            _, values = validate_filter_rule(filter_rule)
+        missing_matches = match_missing(filter_rule, op, bool(path))
+        if op in UNARY_OPS:
+            wrapped = f"JSON_QUERY({identifier}, {path} WITH UNCONDITIONAL ARRAY WRAPPER)" if path else None
+            present = f"({wrapped} IS NOT NULL AND {wrapped} <> '[null]')" if path else f"{identifier} IS NOT NULL"
+            if op == "exists":
+                return [present]
+            if op == "not_exists":
+                return [f"NOT ({present})"]
+            if not path:
+                wrapped = f"JSON_ARRAY({identifier})"
+            expected = "[true]" if op == "is_true" else "[false]"
+            return [f"{wrapped} = '{expected}'"]
+        if op in NUMERIC_OPS:
+            number = Decimal(values[0])
+            with localcontext() as context:
+                context.prec = 40
+                if number.adjusted() >= 20 or number != number.quantize(Decimal("1e-18")):
+                    raise QuixClusteringParamsInvalidException(
+                        "V3 numeric filter requires at most 20 integer and 18 fractional digits"
+                    )
+            literal = cls._quote_sql_literal(format(number, "f"))
+            return [f"TRY_CAST({query_field_name} AS DECIMAL(38, 18)) {op} CAST({literal} AS DECIMAL(38, 18))"]
 
         result = []
-        # 如果有嵌套字段，则用JSON提取的方式
-        query_field_name = (
-            f"JSON_VALUE(`{all_fields_dict[field_name]}`, '$.{nested_field_name}')"
-            if nested_field_name
-            else f"`{all_fields_dict[field_name]}`"
-        )
-        for idx, val in enumerate(filter_rule.get("value")):
-            op = filter_rule.get("op", "=")
+        for idx, val in enumerate(values):
+            operator = op
             escape_clause = ""
-            if op in ("starts_with", "not_starts_with", "ends_with", "not_ends_with"):
+            if operator in WILDCARD_OPS:
+                val = wildcard_to_like(val)
+                operator = "NOT LIKE" if operator == "not_wildcard" else "LIKE"
+                escape_clause = " ESCAPE '!'"
+            elif operator in ("starts_with", "not_starts_with", "ends_with", "not_ends_with"):
                 # 自定义 LIKE 转义符，用户输入的 %、_ 和 ! 均按字面值匹配。
                 val = str(val).replace("!", "!!").replace("%", "!%").replace("_", "!_")
-                val = f"{val}%" if op.endswith("starts_with") else f"%{val}"
-                op = "NOT LIKE" if op.startswith("not_") else "LIKE"
+                val = f"{val}%" if operator.endswith("starts_with") else f"%{val}"
+                operator = "NOT LIKE" if operator.startswith("not_") else "LIKE"
                 escape_clause = " ESCAPE '!'"
-            elif op == "!=":
-                op = "<>"
-            elif op == "contains":
-                op = "LIKE"
+            elif operator == "!=":
+                operator = "<>"
+            elif operator == "contains":
+                operator = "LIKE"
                 val = f"%{val}%"
-            elif op == "not contains":
-                op = "NOT LIKE"
+            elif operator == "not contains":
+                operator = "NOT LIKE"
                 val = f"%{val}%"
             if idx > 0:
                 # 否定条件需要用 and 连接
-                if op in ["<>", "NOT LIKE"]:
+                if operator in ["<>", "NOT LIKE"]:
                     result.append("and")
                 else:
                     result.append("or")
             literal = cls._quote_sql_literal(val) + escape_clause
-            # 嵌套 JSON 字段 + 负向条件 (<> / NOT LIKE) 必须 null-safe:
-            # JSON_VALUE 在 key 缺失时返回 NULL, NULL <> 'xxx' 在 Flink SQL 下不为 TRUE,
-            # 会把本该参与聚类的日志(没填该 key 的)误过滤掉.
-            if nested_field_name and op in ("<>", "NOT LIKE"):
-                result.append(f"( {query_field_name} IS NULL OR {query_field_name} {op} {literal} )")
+            # Legacy nested negative comparisons also accept a missing field.
+            if missing_matches and op in NEGATIVE_OPS:
+                result.append(f"( {query_field_name} IS NULL OR {query_field_name} {operator} {literal} )")
             else:
-                result.extend([query_field_name, op, literal])
-        if len(filter_rule.get("value")) > 1 and len(filter_rules) > 1:
+                result.extend([query_field_name, operator, literal])
+        if len(values) > 1 and len(filter_rules) > 1:
             result.append(")")
             result.insert(0, "(")
         return result

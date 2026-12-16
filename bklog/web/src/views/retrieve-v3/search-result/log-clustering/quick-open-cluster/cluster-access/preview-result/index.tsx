@@ -29,6 +29,7 @@ import dayjs from 'dayjs';
 import useLocale from '@/hooks/use-locale';
 import * as echarts from 'echarts';
 import $http from '@/api';
+import { serializeClusteringFilterRules } from '@/components/filter-rule/operators';
 import weekOfYear from 'dayjs/plugin/weekOfYear';
 import isLeapYear from 'dayjs/plugin/isLeapYear';
 import type { Histogram, LogSearchResult } from '@/services/retrieve';
@@ -153,12 +154,14 @@ export default defineComponent({
 
     const generateQueryData = () => {
       const { start, end } = getCurrentWeekRange();
-      const addition = props.ruleList.map(item => ({
-        field: item.field_name,
-        operator: item.op,
-        value: item.value,
-        condition: item.logic_operator,
-      }));
+      const addition = serializeClusteringFilterRules(props.ruleList).map(
+        ({ fields_name, op, logic_operator, ...rest }) => ({
+          field: fields_name,
+          operator: op,
+          condition: logic_operator,
+          ...rest,
+        }),
+      );
 
       return {
         keyword: '*',

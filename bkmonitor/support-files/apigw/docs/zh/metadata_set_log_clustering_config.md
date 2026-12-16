@@ -41,6 +41,19 @@ Pattern 字段为 index_set_id、distance_threshold、signature、pattern、patt
 
 `binding` 为 BKBase `LogClusteringSink.spec.clustering.binding`，由调用方按 BKBase 协议组装。metadata 只校验必须提供 `index_id`（用于 BKBase 资源命名），其余字段原样保存和下发；过滤规则、距离档位、版本号和消息大小由调用方与 BKBase 校验。
 
+### 聚类过滤规则
+
+`binding.log_filter` 接受原有的平铺条件，也支持用 `{"condition":"and","rules":[...]}` 将一组条件放在一起。每一组内先求值 `and`，再求值 `or`。最多嵌套 4 层条件组，共 50 个叶子条件。
+
+| 操作符 | 值 |
+|--------|----|
+| `exists`、`not_exists` | 省略 `value` 或传 `[]`。缺失字段和 JSON `null` 视为不存在，空字符串视为存在。 |
+| `is_true`、`is_false` | 省略 `value` 或传 `[]`。仅匹配 JSON 布尔值。 |
+| `gt`、`gte`、`lt`、`lte` | `value` 为只含一个有限十进制数字字符串的数组。 |
+| `wildcard`、`not_wildcard` | `value` 为模式字符串数组。按整串区分大小写匹配，`*` 匹配任意长度，`?` 匹配单个字符，反斜杠将其后一个字符作为字面值。 |
+
+当业务希望负向条件在字段缺失时也通过，可以用条件组表达 `not_exists OR neq`。原有负向操作符在字段缺失时仍返回不匹配。使用新增操作符或条件组前，先确认当前集群的 BKBase Resource API、Controller 和 Databus Runtime 均支持新协议。
+
 新建链路可同时省略 `binding.state_index` 和 `recovery_resource`。
 
 ### 请求参数示例

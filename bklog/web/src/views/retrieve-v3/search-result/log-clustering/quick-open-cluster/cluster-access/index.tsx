@@ -28,6 +28,7 @@ import useLocale from '@/hooks/use-locale';
 import useStore from '@/hooks/use-store';
 import $http from '@/api';
 import FilterRule from '@/components/filter-rule';
+import { serializeClusteringFilterRules } from '@/components/filter-rule/operators';
 import PreviewResult from './preview-result';
 
 import './index.scss';
@@ -125,12 +126,7 @@ export default defineComponent({
           const data = {
             bk_biz_id: store.state.bkBizId,
             clustering_fields: formData.value.clustering_fields,
-            filter_rules: rules.map(item => ({
-              fields_name: item.field_name,
-              logic_operator: item.logic_operator,
-              op: item.op,
-              value: item.value,
-            })),
+            filter_rules: serializeClusteringFilterRules(rules),
           };
           const result = await $http.request('retrieve/createClusteringConfig', {
             params: {

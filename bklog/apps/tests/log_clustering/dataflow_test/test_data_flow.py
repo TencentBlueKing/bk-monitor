@@ -294,6 +294,33 @@ class TestPatternSearch(TestCase):
                 self.assertIn(expected, where)
                 self.assertIn(expected, complement)
 
+    def test_explicit_presence_does_not_add_a_global_not_null_guard(self):
+        filters = [
+            {"fields_name": "status", "op": "=", "value": "visible"},
+            {"fields_name": "meta", "op": "not_exists", "logic_operator": "or"},
+        ]
+        where, complement = DataFlowHandler._init_filter_rule(
+            filters, {"status": "status", "meta": "meta", "message": "message"}, "message"
+        )
+        self.assertIn("or COALESCE((NOT (`meta` IS NOT NULL)), FALSE)", where)
+        self.assertIn("or COALESCE((NOT (`meta` IS NOT NULL)), FALSE)", complement)
+
+    def test_compile_extended_predicates_and_escape_wildcard(self):
+        for field, path, rule, expected in (
+            ("meta", "flag", {"op": "is_false"}, "WITH UNCONDITIONAL ARRAY WRAPPER) = '[false]'"),
+            ("score", "", {"op": ">=", "value": "9007199254740993"}, "DECIMAL(38, 18)) >= CAST('9007199254740993'"),
+            ("meta", "name", {"op": "wildcard", "value": r"prefix\*?_%'!"}, "LIKE 'prefix*_!_!%''!!' ESCAPE '!'"),
+            ("meta", "name", {"op": "!=", "value": "ignored", "match_missing": False}, "<> 'ignored'"),
+            ("name", "", {"op": "not_wildcard", "value": "test*", "match_missing": True}, "`name` IS NULL OR"),
+        ):
+            with self.subTest(rule=rule):
+                parts = DataFlowHandler.build_condition_list(
+                    {field: field}, field, {"fields_name": field, **rule}, [rule], path
+                )
+                self.assertIn(expected, " ".join(parts))
+                if rule.get("match_missing") is False:
+                    self.assertNotIn("IS NULL OR", " ".join(parts))
+
     def test_build_doris_fields(self):
         all_fields = [
             {"field_name": "dtEventTimeStamp", "field_type": "timestamp"},
