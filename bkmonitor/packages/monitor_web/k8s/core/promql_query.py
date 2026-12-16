@@ -29,19 +29,6 @@ K8S_SHORT_WINDOW_SECONDS = 600
 # 默认基础步长（秒）
 K8S_BASE_STEP_SECONDS = 60
 
-# 自适应步长阶梯：(窗口时长上限秒数, 步长秒数)，保证常见窗口内步数稳定在 60~180 之间
-K8S_ADAPTIVE_STEP_LADDER = (
-    (1 * 3600, 60),  # ≤ 1h   -> 1m
-    (6 * 3600, 300),  # ≤ 6h   -> 5m
-    (24 * 3600, 900),  # ≤ 24h  -> 15m
-    (72 * 3600, 1800),  # ≤ 72h  -> 30m
-    (7 * 86400, 3600),  # ≤ 7d   -> 1h
-    (14 * 86400, 7200),  # ≤ 14d  -> 2h
-    (30 * 86400, 14400),  # ≤ 30d  -> 4h
-)
-# 超过阶梯末档（>30d）统一使用的步长，防止超长窗口步数失控
-K8S_MAX_STEP_SECONDS = 21600
-
 # 与 UnifyQuery.RE_DIMENSION_SUFFIX 保持一致：剥离多表关联后缀 "_tableN"
 RE_DIMENSION_SUFFIX = re.compile(r"_table\d+$")
 
@@ -89,31 +76,6 @@ def query_k8s_promql_legacy(
     return resource.grafana.graph_unify_query(query_params)["series"]
 
 
-def get_k8s_adaptive_step(start_time: int, end_time: int) -> int:
-    """K8s 列表/趋势专用自适应步长阶梯（秒）。
-
-    不复用 apm_web.utils.get_interval_number(..., interval="auto")，
-    因为后者在 >72h 时会直接跳到 1d，粒度过粗导致子查询/统计结果严重失真。
-    """
-    duration = max(int(end_time) - int(start_time), K8S_BASE_STEP_SECONDS)
-    for max_duration, step in K8S_ADAPTIVE_STEP_LADDER:
-        if duration <= max_duration:
-            return step
-    return K8S_MAX_STEP_SECONDS
-
-
-def format_promql_duration(seconds: int) -> str:
-    """将秒数格式化为合法的单单位 PromQL duration 字符串（下限 1m）。"""
-    seconds = max(int(seconds), K8S_BASE_STEP_SECONDS)
-    if seconds % 86400 == 0:
-        return f"{seconds // 86400}d"
-    if seconds % 3600 == 0:
-        return f"{seconds // 3600}h"
-    if seconds % 60 == 0:
-        return f"{seconds // 60}m"
-    return f"{seconds}s"
-
-
 def get_k8s_short_window(
     start_time: int,
     end_time: int,
@@ -159,7 +121,9 @@ def _normalize_timestamp_ms(raw_time: Any) -> int | None:
     return int(ts)
 
 
-def format_unify_query_promql_series(raw_series: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+def format_unify_query_promql_series(
+    raw_series: list[dict[str, Any]] | None, *, range_end_ms: int | None = None
+) -> list[dict[str, Any]]:
     """将 /query/ts/promql 原始 series 轻量转换为 K8s 列表/趋势所需结构。
 
     直接提取 dimensions 与 datapoints([[value, timestamp_ms], ...])，
@@ -168,7 +132,12 @@ def format_unify_query_promql_series(raw_series: list[dict[str, Any]] | None) ->
     formatted: list[dict[str, Any]] = []
     for row in raw_series or []:
         if "datapoints" in row and "dimensions" in row and "values" not in row:
-            formatted.append({"dimensions": dict(row["dimensions"]), "datapoints": row["datapoints"]})
+            points = row["datapoints"] or []
+            if range_end_ms is not None and points:
+                points = [point for point in points if point[1] != range_end_ms]
+                if not points:
+                    continue
+            formatted.append({"dimensions": dict(row["dimensions"]), "datapoints": points})
             continue
 
         dimensions = _extract_dimensions(row)
@@ -183,7 +152,10 @@ def format_unify_query_promql_series(raw_series: list[dict[str, Any]] | None) ->
 
         datapoints: list[list[Any]] = []
         skipped_point_count = 0
-        for point in row.get("values") or []:
+        # 列表排序与表格单元格只消费最后一个有效点。历史长窗口倒序查找，避免展开所有分钟。
+        values = row.get("values") or []
+        dropped_end = False
+        for point in reversed(values) if range_end_ms is not None else values:
             if len(point) <= max(time_idx, value_idx):
                 skipped_point_count += 1
                 continue
@@ -192,12 +164,22 @@ def format_unify_query_promql_series(raw_series: list[dict[str, Any]] | None) ->
                 # 时间戳缺失/非法：跳过该点，避免污染后续末点筛选与排序
                 skipped_point_count += 1
                 continue
+            if timestamp_ms == range_end_ms:
+                dropped_end = True
+                continue
             val = point[value_idx]
             if isinstance(val, float) and math.isnan(val):
                 val = None
             elif isinstance(val, int | float) and not isinstance(val, bool):
                 # 对齐旧图表链路 data_format：数值按 POINT_PRECISION 取整
                 val = round(val, getattr(settings, "POINT_PRECISION", 6))
+            if range_end_ms is not None:
+                if val is None:
+                    if not datapoints:
+                        datapoints.append([None, timestamp_ms])
+                    continue
+                datapoints = [[val, timestamp_ms]]
+                break
             datapoints.append([val, timestamp_ms])
 
         if skipped_point_count:
@@ -208,8 +190,17 @@ def format_unify_query_promql_series(raw_series: list[dict[str, Any]] | None) ->
                 dimensions,
             )
 
-        formatted.append({"dimensions": dimensions, "datapoints": datapoints})
+        if not dropped_end or datapoints:
+            formatted.append({"dimensions": dimensions, "datapoints": datapoints})
     return formatted
+
+
+class PromqlSeries(list):
+    """只有完整响应才能用于复用排序值或确认请求的资源无数据。"""
+
+    def __init__(self, series, *, complete: bool):
+        super().__init__(series)
+        self.complete = complete
 
 
 def query_k8s_promql_series(
@@ -220,7 +211,7 @@ def query_k8s_promql_series(
     end_time: int,
     step: int = K8S_BASE_STEP_SECONDS,
     instant: bool = False,
-) -> list[dict[str, Any]]:
+) -> PromqlSeries:
     """轻量执行 K8s PromQL 查询（直连 unify-query /query/ts/promql）。
 
     - 避开 GraphUnifyQueryResource 的图表格式化链路（AddNullDataProcessor / 逐点 dict 展开等）
@@ -230,14 +221,14 @@ def query_k8s_promql_series(
     start_ts = int(start_time)
     end_ts = int(end_time)
     step_seconds = max(int(step), 1)
-    aligned_end_ts: int | None = None
-    # 窗口不足一个 step 时不对齐也不丢弃末点，避免对齐后的求值点落到请求窗口之外
-    if not instant and end_ts - start_ts >= step_seconds:
+    # 旧 range 对齐后丢弃 E 点，实际展示的是 E - 60s。instant 保持相同的求值时刻、
+    # 60s step 和 UQ 偏移规则，不能拿原始 end 叠加一个自适应步长。
+    sub_step = end_ts - start_ts < step_seconds
+    if not sub_step:
         start_ts = time_interval_align(start_ts, step_seconds)
         end_ts = time_interval_align(end_ts, step_seconds)
-        if end_ts < start_ts:
-            end_ts = start_ts
-        aligned_end_ts = end_ts
+        if instant:
+            end_ts -= step_seconds
 
     cookies_filter = PrometheusTimeSeriesDataSource.filter_dict_to_promql_match(get_cookies_filter())
     params: dict[str, Any] = {
@@ -250,21 +241,22 @@ def query_k8s_promql_series(
         "timezone": timezone.get_current_timezone_name(),
         "is_verify_dimensions": False,
     }
-    if instant:
+    if instant or sub_step:
         params["instant"] = True
+    if sub_step:
+        # 窗口内无完整分钟时按原始结束时刻求值，避免 UQ 将起点对齐到窗外。
+        params["not_time_align"] = True
 
     response = api.unify_query.query_data_by_promql(**params)
-    series = format_unify_query_promql_series((response or {}).get("series"))
-    if not instant and aligned_end_ts is not None:
-        # 对齐旧链路 UnifyQuery.process_unify_query_data：range 查询丢弃时间戳等于对齐 end_time 的点
-        drop_ts_ms = aligned_end_ts * 1000
-        filtered_series: list[dict[str, Any]] = []
-        for line in series:
-            datapoints = line.get("datapoints") or []
-            kept = [point for point in datapoints if point[1] != drop_ts_ms]
-            if datapoints and not kept:
-                continue
-            line["datapoints"] = kept
-            filtered_series.append(line)
-        series = filtered_series
-    return series
+    series = format_unify_query_promql_series(
+        (response or {}).get("series"), range_end_ms=None if instant or sub_step else end_ts * 1000
+    )
+    status = (response or {}).get("status") or {}
+    complete = (
+        isinstance((response or {}).get("series"), list)
+        and not response.get("is_partial")
+        and not status.get("is_partial")
+        and not status.get("series_limit_reached")
+        and status.get("code") != "QUERY_TS_PARTIAL"
+    )
+    return PromqlSeries(series, complete=complete)

@@ -32,8 +32,6 @@ from monitor_web.k8s.core.gpu_compat import gpu_or
 from monitor_web.k8s.core.pod_memory import POD_MEMORY_METRICS, pod_memory_usage
 from monitor_web.k8s.core.promql_query import (
     K8S_BASE_STEP_SECONDS,
-    format_promql_duration,
-    get_k8s_adaptive_step,
     get_k8s_short_window,
     is_k8s_list_query_optimize_enabled,
     query_k8s_promql_legacy,
@@ -197,8 +195,6 @@ class K8sResourceMeta:
     only_fields = []
     method = ""
     agg_interval = ""
-    agg_step = ""
-    rate_window = "1m"
     use_legacy_promql = True
 
     @property
@@ -214,8 +210,6 @@ class K8sResourceMeta:
         self.bcs_cluster_id = bcs_cluster_id
         self.setup_filter()
         self.agg_interval = ""
-        self.agg_step = ""
-        self.rate_window = "1m"
         self.use_legacy_promql = True
         self.set_agg_method()
 
@@ -227,49 +221,18 @@ class K8sResourceMeta:
                 return filter_string
         return ""
 
-    def set_agg_interval(self, start_time, end_time, *, step: int | None = None):
-        """设置聚合查询的间隔与子查询步长/rate窗口。"""
-        if self.use_legacy_promql:
-            # 与基线模板逐字兼容：不输出显式子查询步长，速率窗口固定 1m
-            self.agg_step = ""
-            self.rate_window = "1m"
-            if self.method == "count":
-                self.agg_interval = ""
-            elif self.method == "sum":
-                self.agg_interval = hms_string(K8S_BASE_STEP_SECONDS, upper=True)
-            else:
-                self.agg_interval = hms_string(end_time - start_time, upper=True)
-            return
-
+    def set_agg_interval(self, start_time, end_time):
+        """只改变外层窗口，rate/increase 和子查询保持原有分钟精度。"""
         if self.method == "count":
-            # count表示数量 不用时间聚合；仍记录步长以供固定窗口子查询（如 node_gpu_anomaly_count）显式指定步长
-            step_seconds = step if step is not None else get_k8s_adaptive_step(start_time, end_time)
-            step_str = format_promql_duration(step_seconds)
             self.agg_interval = ""
-            self.agg_step = step_str
-            # rate/increase 窗口与求值步长对齐，避免长窗口只在网格点采样 1m 导致漏采
-            self.rate_window = step_str
-            return
-
-        if self.method == "sum":
-            # 默认sum表示当前最新值 sum ( last_over_time )
-            step_seconds = step if step is not None else K8S_BASE_STEP_SECONDS
-            duration = format_promql_duration(step_seconds)
-            self.agg_interval = duration
-            self.agg_step = duration
-            # rate/increase 窗口与桶步长对齐：短窗 step=60s 仍为 1m，回退放大步长时覆盖整个桶
-            self.rate_window = duration
-            return
-
-        # 其余方法表示时间范围内的聚合 avg_over_time / max_over_time / min_over_time
-        time_passed = max(int(end_time) - int(start_time), K8S_BASE_STEP_SECONDS)
-        step_seconds = step if step is not None else get_k8s_adaptive_step(start_time, end_time)
-        step_seconds = min(step_seconds, time_passed)
-        step_str = format_promql_duration(step_seconds)
-        self.agg_interval = hms_string(time_passed, upper=True)
-        self.agg_step = step_str
-        # 内层 rate/increase 窗口与子查询步长对齐，避免只采样每个网格点前的 1m 窗口
-        self.rate_window = step_str
+        elif self.method == "sum":
+            self.agg_interval = "1m"
+        else:
+            # 保留旧列表的窗口取整规则，避免只因开启优化就改变排名。
+            duration = end_time - start_time
+            if not self.use_legacy_promql:
+                duration = max(duration, K8S_BASE_STEP_SECONDS)
+            self.agg_interval = hms_string(duration, upper=True)
 
     def set_agg_method(self, method="sum"):
         self.method = method
@@ -278,22 +241,14 @@ class K8sResourceMeta:
             self.set_agg_interval(0, 1)
 
     @contextmanager
-    def _fixed_agg(self, method: str, agg_interval: str = "", rate_window: str = "1m"):
-        """临时覆盖聚合状态并在退出时还原，防止硬编码聚合属性污染后续两阶段查询状态。"""
-        prev_method = self.method
-        prev_agg_interval = self.agg_interval
-        prev_agg_step = self.agg_step
-        prev_rate_window = self.rate_window
+    def _fixed_agg(self, method: str):
+        """固定聚合方式的列不能改变后续查询的聚合状态。"""
+        previous = self.method, self.agg_interval
         try:
-            self.method = method
-            self.agg_interval = agg_interval
-            self.rate_window = rate_window
+            self.method, self.agg_interval = method, ""
             yield
         finally:
-            self.method = prev_method
-            self.agg_interval = prev_agg_interval
-            self.agg_step = prev_agg_step
-            self.rate_window = prev_rate_window
+            self.method, self.agg_interval = previous
 
     def setup_filter(self):
         """
@@ -434,103 +389,113 @@ class K8sResourceMeta:
         obj_list, _ = self._lines_to_resource_objs(lines)
         return obj_list
 
-    def get_from_promql(self, start_time, end_time, order_by="", page_size=20, method="sum"):
-        """
-        数据获取来源
-        """
-        optimize_enabled = is_k8s_list_query_optimize_enabled(self.bk_biz_id)
-        prev_legacy = getattr(self, "use_legacy_promql", True)
+    def get_from_promql(
+        self,
+        start_time,
+        end_time,
+        order_by="",
+        page_size=20,
+        method="sum",
+        *,
+        count_mode="total",
+        sort_series=None,
+        optimize_enabled=None,
+    ):
+        """按排序列取资源。滚动列表多取一个候选探测下一页，图表只取 TopK。"""
+        if optimize_enabled is None:
+            optimize_enabled = is_k8s_list_query_optimize_enabled(self.bk_biz_id)
+        prev_legacy = self.use_legacy_promql
         self.use_legacy_promql = not optimize_enabled
-        self.set_agg_method(method)
         try:
+            self.set_agg_method(method)
+            self.set_agg_interval(start_time, end_time)
             if not optimize_enabled:
-                self.set_agg_interval(start_time, end_time, step=K8S_BASE_STEP_SECONDS)
                 series = query_k8s_promql_legacy(
                     bk_biz_id=self.bk_biz_id,
                     promql=self.meta_prom_by_sort(order_by=order_by, page_size=page_size),
                     start_time=start_time,
                     end_time=end_time,
-                    interval=K8S_BASE_STEP_SECONDS,
                 )
                 return self._series_to_resource_objs(series, order_by=order_by, page_size=page_size)
 
-            if method in {"avg", "max", "min"}:
-                adaptive_step = get_k8s_adaptive_step(start_time, end_time)
-                self.set_agg_interval(start_time, end_time, step=adaptive_step)
-                series = query_k8s_promql_series(
+            instant = method in {"avg", "max", "min"}
+            limit = page_size + int(count_mode == "has_more")
+            # 单点 TopK 无法推断总数。需要总数的老客户端取每个资源的一个聚合值。
+            topk = None if instant and count_mode == "total" else limit
+            query_start = start_time
+            if not instant and count_mode != "total":
+                query_start, _ = get_k8s_short_window(start_time, end_time)
+                if query_start - start_time < K8S_BASE_STEP_SECONDS:
+                    query_start = start_time
+
+            def query(start, end, size):
+                return query_k8s_promql_series(
                     bk_biz_id=self.bk_biz_id,
-                    promql=self.meta_prom_by_sort(order_by=order_by, page_size=page_size),
-                    start_time=start_time,
-                    end_time=end_time,
-                    step=adaptive_step,
-                    instant=True,
+                    promql=self.meta_prom_by_sort(order_by=order_by, page_size=size),
+                    start_time=start,
+                    end_time=end,
+                    instant=instant,
                 )
-                return self._series_to_resource_objs(series, order_by=order_by, page_size=page_size)
 
-            # sum / count：优先查短尾窗（覆盖采集抖动），有效当前活跃资源已满足 page_size 时直接返回；
-            # 仅在不足 page_size 且总时间窗大于短尾窗时，按自适应步长回退查全窗口补充历史资源。
-            short_start, short_end = get_k8s_short_window(start_time, end_time)
-            self.set_agg_interval(short_start, short_end, step=K8S_BASE_STEP_SECONDS)
-            short_series = query_k8s_promql_series(
-                bk_biz_id=self.bk_biz_id,
-                promql=self.meta_prom_by_sort(order_by=order_by, page_size=page_size),
-                start_time=short_start,
-                end_time=short_end,
-                step=K8S_BASE_STEP_SECONDS,
-                instant=False,
-            )
-            short_current, short_historical, short_empty = self._classify_promql_series(short_series, page_size)
+            series = query(query_start, end_time, topk)
+            if instant and topk and len(series) >= limit:
+                # 多条时序可能映射到同一资源，不能把重复项算作下一页。
+                identities = set(self._resource_names(series))
+                if len(identities) < limit:
+                    series = query(query_start, end_time, None)
+
+            current, historical, empty = self._classify_promql_series(series, limit)
+            reverse = order_by.startswith("-")
             if order_by:
-                reverse = order_by.startswith("-")
-                short_current.sort(key=lambda x: x[0], reverse=reverse)
-                short_historical.sort(key=lambda x: (x[0], x[1]), reverse=reverse)
+                current.sort(key=lambda entry: entry[0], reverse=reverse)
+            objects, seen = self._lines_to_resource_objs(current)
 
-            current_objs, seen_resource_ids = self._lines_to_resource_objs(short_current)
-            if len(current_objs) >= page_size or short_start <= start_time:
-                remaining_lines = [(sort_value, line) for sort_value, _, line in short_historical] + short_empty
-                extra_objs, _ = self._lines_to_resource_objs(remaining_lines, seen_resource_ids=seen_resource_ids)
-                return current_objs + extra_objs
+            if sort_series is not None and getattr(series, "complete", False) and len(current) == len(objects):
+                # 只复用真实末点。历史补位、缺失或歧义行由前端整列回退到趋势查询。
+                for _, line in current[:page_size]:
+                    point = next(pt for pt in reversed(line["datapoints"]) if pt[0] is not None)
+                    sort_series.append({"dimensions": line["dimensions"], "datapoints": [point]})
 
-            adaptive_step = get_k8s_adaptive_step(start_time, end_time)
-            # 阶段 2 前显式重置聚合方法，与 _fixed_agg 构成双保险
-            self.set_agg_method(method)
-            self.set_agg_interval(start_time, end_time, step=adaptive_step)
-            fallback_series = query_k8s_promql_series(
-                bk_biz_id=self.bk_biz_id,
-                promql=self.meta_prom_by_sort(order_by=order_by, page_size=page_size),
-                start_time=start_time,
-                end_time=end_time,
-                step=adaptive_step,
-                instant=False,
-            )
-            fb_current, fb_historical, fb_empty = self._classify_promql_series(fallback_series, page_size)
-            # 阶段 1 已精确识别 current_objs；阶段 2 返回的所有序列（含宽桶末点命中的 fb_current）
-            # 一律归入历史候选池，保留各自真实最后有效时间戳与 short_historical 统一排序去重，
-            # 避免停报不足 1 个自适应步长的资源挤到刚停报数分钟的资源之前。
-            fb_current_as_historical = [
-                (
-                    sort_value,
-                    next((pt[1] for pt in reversed(line.get("datapoints") or []) if pt[0] is not None), 0),
-                    line,
-                )
-                for sort_value, line in fb_current
-            ]
-            merged_historical = short_historical + fb_current_as_historical + fb_historical
+            if count_mode != "total" and len(objects) >= limit:
+                return objects[:limit]
+
+            if query_start > start_time:
+                # 回退只补短窗之前的区间。两次使用同一 1m 网格，分界点仅由短窗保留。
+                recent = set(self._resource_names(line for _, _, line in historical))
+                # 一页活跃资源加任意额外历史资源，已经足以证明可继续滚动。
+                has_more = count_mode == "has_more" and len(objects) == page_size and bool(recent - seen)
+                older = [] if has_more else query(start_time, query_start, topk)
+                if not current:
+                    # 短窗完全停报时，仍让全窗口最近上报的一组资源排在历史高值之前。
+                    return self._series_to_resource_objs([*older, *series], order_by=order_by, page_size=limit)[:limit]
+                for line in older:
+                    try:
+                        if self.get_resource_name(line) in recent:
+                            continue
+                    except KeyError:
+                        continue
+                    last = next((pt for pt in reversed(line.get("datapoints") or []) if pt[0] is not None), None)
+                    if last is not None:
+                        historical.append((last[0], last[1], line))
+                    elif len(older) <= limit:
+                        empty.append((float("-inf"), line))
+
             if order_by:
-                reverse = order_by.startswith("-")
-                merged_historical.sort(key=lambda x: (x[0], x[1]), reverse=reverse)
-
-            merged_remaining = (
-                [(sort_value, line) for sort_value, _, line in merged_historical] + short_empty + fb_empty
-            )
-            extra_objs, _ = self._lines_to_resource_objs(merged_remaining, seen_resource_ids=seen_resource_ids)
-            return current_objs + extra_objs
+                historical.sort(key=lambda entry: (entry[0], entry[1]), reverse=reverse)
+            remaining = [(value, line) for value, _, line in historical] + empty
+            extra, _ = self._lines_to_resource_objs(remaining, seen_resource_ids=seen)
+            return objects + extra if count_mode == "total" else (objects + extra)[:limit]
         finally:
             self.set_agg_method()
             self.agg_interval = ""
-            self.agg_step = ""
-            self.rate_window = "1m"
             self.use_legacy_promql = prev_legacy
+
+    def _resource_names(self, series):
+        for line in series:
+            try:
+                yield self.get_resource_name(line)
+            except KeyError:
+                continue
 
     def get_resource_name(self, series):
         meta_field_list = [series["dimensions"][field] for field in self.resource_field_list]
@@ -563,14 +528,17 @@ class K8sResourceMeta:
     def meta_prom_by_sort(self, order_by="", page_size=20):
         order_field = order_by.strip("-")
 
-        meta_prom_func = f"meta_prom_with_{order_field}"
-        if hasattr(self, meta_prom_func):
-            if order_by.startswith("-"):
-                # desc
-                return f"topk({page_size}, {getattr(self, meta_prom_func)})"
-            else:
-                return f"topk({page_size}, {getattr(self, meta_prom_func)} * -1) * -1"
-        raise NotImplementedError(f"metric: {order_field} not supported")
+        expr = getattr(self, f"meta_prom_with_{order_field}", None)
+        if expr is None:
+            raise NotImplementedError(f"metric: {order_field} not supported")
+        if page_size is None:
+            return expr
+        if order_by.startswith("-"):
+            return f"topk({page_size}, {expr})"
+        if not self.use_legacy_promql:
+            # 升序取反要覆盖整个表达式，包括节点内存等带减法的指标。
+            expr = f"({expr})"
+        return f"topk({page_size}, {expr} * -1) * -1"
 
     @property
     def meta_prom_with_node_boot_time_seconds(self):
@@ -664,23 +632,11 @@ class K8sResourceMeta:
 
     @property
     def subquery_range(self) -> str:
-        """显式步长子查询区间，例如 [7d:1h] 或 [1m:1m]。"""
-        if self.use_legacy_promql:
-            return f"[{self.agg_interval}:]"
-        step = self.agg_step or "1m"
+        step = "" if self.use_legacy_promql else "1m"
         return f"[{self.agg_interval}:{step}]"
 
-    def over_time_expr(self, expr: str, *, is_selector: bool = False) -> str:
-        """按表达式形态生成 *_over_time 片段。
-
-        裸 vector selector（如 metric{...}）使用 range vector `[agg_interval]`，避免无意义的子查询；
-        复合表达式（如 gpu_or 的 `(a or b)`、pod_memory_usage、rate(...)）使用显式步长子查询 `[agg_interval:agg_step]`。
-        旧模板模式下保持基线子查询 `[agg_interval:]`。
-        """
-        if self.use_legacy_promql:
-            return f"{self.agg_method}_over_time({expr}[{self.agg_interval}:])"
-        if is_selector:
-            return f"{self.agg_method}_over_time({expr}[{self.agg_interval}])"
+    def over_time_expr(self, expr: str) -> str:
+        # 裸 gauge 也按分钟采样，避免直接对原始采样点计算造成权重及峰值变化。
         return f"{self.agg_method}_over_time({expr}{self.subquery_range})"
 
     def add_filter(self, filter_obj):
@@ -795,12 +751,12 @@ class K8sPodMeta(K8sResourceMeta, NetworkWithRelation):
         if self.agg_interval:
             return f"""label_replace(sum by (namespace, pod) ({self.label_join_pod(exclude)}
             sum by (namespace, pod)
-            ({self.agg_method}_over_time(rate({metric_name}{{{self.pod_filters.filter_string()}}}[{self.rate_window}]){self.subquery_range}))),
+            ({self.agg_method}_over_time(rate({metric_name}{{{self.pod_filters.filter_string()}}}[1m]){self.subquery_range}))),
             "pod_name", "$1", "pod", "(.*)")"""
 
         return f"""label_replace({self.agg_method} by (namespace, pod) ({self.label_join_pod(exclude)}
                     sum by (namespace, pod)
-                    (rate({metric_name}{{{self.pod_filters.filter_string()}}}[{self.rate_window}]))),
+                    (rate({metric_name}{{{self.pod_filters.filter_string()}}}[1m]))),
             "pod_name", "$1", "pod", "(.*)")"""
 
     def tpl_prom_with_rate(self, metric_name, exclude=""):
@@ -813,11 +769,11 @@ class K8sPodMeta(K8sResourceMeta, NetworkWithRelation):
             return (
                 f"sum by (workload_kind, workload_name, namespace, pod_name) "
                 f"({self.agg_method}_over_time(rate("
-                f"{metric_name}{{{self.filter.filter_string(exclude=exclude)}}}[{self.rate_window}]){self.subquery_range}))"
+                f"{metric_name}{{{self.filter.filter_string(exclude=exclude)}}}[1m]){self.subquery_range}))"
             )
         return (
             f"{self.method} by (workload_kind, workload_name, namespace, pod_name) "
-            f"(rate({metric_name}{{{self.filter.filter_string(exclude=exclude)}}}[{self.rate_window}]))"
+            f"(rate({metric_name}{{{self.filter.filter_string(exclude=exclude)}}}[1m]))"
         )
 
     def tpl_prom_with_nothing(self, metric_name, exclude=""):
@@ -828,14 +784,11 @@ class K8sPodMeta(K8sResourceMeta, NetworkWithRelation):
                 f"({self.pod_memory_usage(metric_name, exclude)})"
             )
             if self.agg_interval:
-                return self.over_time_expr(f"({usage})", is_selector=False)
+                return self.over_time_expr(f"({usage})")
             return usage
         if self.agg_interval:
             selector = f"{metric_name}{{{self.filter.filter_string(exclude=exclude)}}}"
-            return (
-                f"sum by (workload_kind, workload_name, namespace, pod_name) "
-                f"({self.over_time_expr(selector, is_selector=True)})"
-            )
+            return f"sum by (workload_kind, workload_name, namespace, pod_name) ({self.over_time_expr(selector)})"
 
         return (
             f"{self.method} by (workload_kind, workload_name, namespace, pod_name) "
@@ -848,14 +801,14 @@ class K8sPodMeta(K8sResourceMeta, NetworkWithRelation):
             return (
                 f"sum by (workload_kind, workload_name, namespace, pod_name) "
                 f"({self.agg_method}_over_time((increase("
-                f"container_cpu_cfs_throttled_periods_total{{{self.filter.filter_string()}}}[{self.rate_window}]) / increase("
-                f"container_cpu_cfs_periods_total{{{self.filter.filter_string()}}}[{self.rate_window}])){self.subquery_range}))"
+                f"container_cpu_cfs_throttled_periods_total{{{self.filter.filter_string()}}}[1m]) / increase("
+                f"container_cpu_cfs_periods_total{{{self.filter.filter_string()}}}[1m])){self.subquery_range}))"
             )
 
         return (
             f"{self.method} by (workload_kind, workload_name, namespace, pod_name) "
-            f"((increase(container_cpu_cfs_throttled_periods_total{{{self.filter.filter_string()}}}[{self.rate_window}]) / increase("
-            f"container_cpu_cfs_periods_total{{{self.filter.filter_string()}}}[{self.rate_window}])))"
+            f"((increase(container_cpu_cfs_throttled_periods_total{{{self.filter.filter_string()}}}[1m]) / increase("
+            f"container_cpu_cfs_periods_total{{{self.filter.filter_string()}}}[1m])))"
         )
 
     @property
@@ -1219,8 +1172,8 @@ class K8sClusterMeta(K8sResourceMeta):
         # 掉卡半双源(见 K8sNodeMeta.meta_prom_with_node_gpu_anomaly_count 说明):gpu_count 走 gpu_or,
         # max_over_time 用子查询 [1d:];ECC 半暂维持原生(dcgm ECC 默认禁用,任务 #4)。
         gpu_count_leaf = gpu_or("gpu_count", filter_string)
-        # 掉卡基线固定分辨率：旧模板保持 [1d:]；优化模板用 5m，避免跟随自适应步长变粗漏采短时掉卡
-        baseline_range = "[1d:]" if self.use_legacy_promql else "[1d:5m]"
+        # 掉卡基线固定分辨率：旧模板保持 [1d:]；优化模板显式保留 1m 步长
+        baseline_range = "[1d:]" if self.use_legacy_promql else "[1d:1m]"
         baseline = f"max by (bcs_cluster_id, node) (max_over_time({gpu_count_leaf}{baseline_range}))"
         current = f"max by (bcs_cluster_id, node) ({gpu_count_leaf})"
         return (
@@ -1305,7 +1258,7 @@ class K8sClusterMeta(K8sResourceMeta):
         # GPU 指标叶子走双源:(原生 or dcgm 等价);非 GPU 指标原样返回(见 gpu_compat.gpu_or)
         leaf = gpu_or(metric_name, filter_string)
         if self.agg_interval:
-            return f"sum by (bcs_cluster_id) ({self.over_time_expr(leaf, is_selector=not leaf.startswith('('))})"
+            return f"sum by (bcs_cluster_id) ({self.over_time_expr(leaf)})"
         return f"{self.method} by (bcs_cluster_id) ({leaf})"
 
     def tpl_prom_with_rate(self, metric_name, exclude="", filter_string=""):
@@ -1315,9 +1268,9 @@ class K8sClusterMeta(K8sResourceMeta):
             return (
                 f"sum by (bcs_cluster_id) "
                 f"({self.agg_method}_over_time(rate("
-                f"{metric_name}{{{filter_string}}}[{self.rate_window}]){self.subquery_range}))"
+                f"{metric_name}{{{filter_string}}}[1m]){self.subquery_range}))"
             )
-        return f"{self.method} by (bcs_cluster_id) (rate({metric_name}{{{filter_string}}}[{self.rate_window}]))"
+        return f"{self.method} by (bcs_cluster_id) (rate({metric_name}{{{filter_string}}}[1m]))"
 
 
 class K8sNodeMeta(K8sResourceMeta):
@@ -1505,8 +1458,8 @@ class K8sNodeMeta(K8sResourceMeta):
         # 因合成是复合表达式,max_over_time 用子查询 [1d:] 而非裸 [1d]。ECC 半暂维持原生(dcgm DCGM_FI_DEV_ECC_*
         # 默认 counters CSV 注释禁用,见任务 #4);dcgm-only 集群 ECC 半为空 -> baseline*0 = 0,掉卡半仍生效。
         gpu_count_leaf = gpu_or("gpu_count", filter_string)
-        # 掉卡基线固定分辨率：旧模板保持 [1d:]；优化模板用 5m，避免跟随自适应步长变粗漏采短时掉卡
-        baseline_range = "[1d:]" if self.use_legacy_promql else "[1d:5m]"
+        # 掉卡基线固定分辨率：旧模板保持 [1d:]；优化模板显式保留 1m 步长
+        baseline_range = "[1d:]" if self.use_legacy_promql else "[1d:1m]"
         baseline = f"max by (node) (max_over_time({gpu_count_leaf}{baseline_range}))"
         current = f"max by (node) ({gpu_count_leaf})"
         return (
@@ -1521,7 +1474,7 @@ class K8sNodeMeta(K8sResourceMeta):
         # GPU 指标叶子走双源:(原生 or dcgm 等价);非 GPU 指标原样返回(见 gpu_compat.gpu_or)
         leaf = gpu_or(metric_name, filter_string)
         if self.agg_interval:
-            return f"sum by (node) ({self.over_time_expr(leaf, is_selector=not leaf.startswith('('))})"
+            return f"sum by (node) ({self.over_time_expr(leaf)})"
         return f"{self.method} by (node) ({leaf})"
 
     def tpl_prom_with_rate(self, metric_name, exclude="", filter_string=""):
@@ -1531,9 +1484,9 @@ class K8sNodeMeta(K8sResourceMeta):
             return (
                 f"sum by (node) "
                 f"({self.agg_method}_over_time(rate("
-                f"{metric_name}{{{filter_string}}}[{self.rate_window}]){self.subquery_range}))"
+                f"{metric_name}{{{filter_string}}}[1m]){self.subquery_range}))"
             )
-        return f"{self.method} by (node) (rate({metric_name}{{{filter_string}}}[{self.rate_window}]))"
+        return f"{self.method} by (node) (rate({metric_name}{{{filter_string}}}[1m]))"
 
 
 class NameSpaceQuerySet(list):
@@ -1633,11 +1586,11 @@ class K8sNamespaceMeta(K8sResourceMeta, NetworkWithRelation):
             return f"""sum by (namespace) ({self.label_join_pod(exclude)}
             sum by (namespace, pod)
             ({self.agg_method}_over_time(
-            rate({metric_name}{{{self.pod_filters.filter_string()}}}[{self.rate_window}]){self.subquery_range})))"""
+            rate({metric_name}{{{self.pod_filters.filter_string()}}}[1m]){self.subquery_range})))"""
 
         return f"""{self.agg_method} by (namespace) ({self.label_join_pod(exclude)}
                     sum by (namespace, pod)
-                    (rate({metric_name}{{{self.pod_filters.filter_string()}}}[{self.rate_window}])))"""
+                    (rate({metric_name}{{{self.pod_filters.filter_string()}}}[1m])))"""
 
     # TKE GPU
     @property
@@ -1720,16 +1673,16 @@ class K8sNamespaceMeta(K8sResourceMeta, NetworkWithRelation):
         if self.agg_interval:
             return (
                 f"sum by (namespace) ({self.agg_method}_over_time(rate("
-                f"{metric_name}{{{self.filter.filter_string(exclude=exclude)}}}[{self.rate_window}]){self.subquery_range}))"
+                f"{metric_name}{{{self.filter.filter_string(exclude=exclude)}}}[1m]){self.subquery_range}))"
             )
-        return f"{self.method} by (namespace) (rate({metric_name}{{{self.filter.filter_string(exclude=exclude)}}}[{self.rate_window}]))"
+        return f"{self.method} by (namespace) (rate({metric_name}{{{self.filter.filter_string(exclude=exclude)}}}[1m]))"
 
     def tpl_prom_with_nothing(self, metric_name, exclude=""):
         """按内存排序的资源查询promql"""
         # GPU 指标叶子走双源:(原生 or dcgm 等价);非 GPU 指标原样返回(见 gpu_compat.gpu_or)
         leaf = gpu_or(metric_name, self.filter.filter_string(exclude=exclude))
         if self.agg_interval:
-            return f"sum by (namespace) ({self.over_time_expr(leaf, is_selector=not leaf.startswith('('))})"
+            return f"sum by (namespace) ({self.over_time_expr(leaf)})"
         return f"{self.method} by (namespace) ({leaf})"
 
     @property
@@ -1738,14 +1691,14 @@ class K8sNamespaceMeta(K8sResourceMeta, NetworkWithRelation):
             return (
                 f"sum by (namespace) "
                 f"({self.agg_method}_over_time((increase("
-                f"container_cpu_cfs_throttled_periods_total{{{self.filter.filter_string()}}}[{self.rate_window}]) / increase("
-                f"container_cpu_cfs_periods_total{{{self.filter.filter_string()}}}[{self.rate_window}])){self.subquery_range}))"
+                f"container_cpu_cfs_throttled_periods_total{{{self.filter.filter_string()}}}[1m]) / increase("
+                f"container_cpu_cfs_periods_total{{{self.filter.filter_string()}}}[1m])){self.subquery_range}))"
             )
 
         return (
             f"{self.method} by (namespace) "
-            f"((increase(container_cpu_cfs_throttled_periods_total{{{self.filter.filter_string()}}}[{self.rate_window}]) / increase("
-            f"container_cpu_cfs_periods_total{{{self.filter.filter_string()}}}[{self.rate_window}])))"
+            f"((increase(container_cpu_cfs_throttled_periods_total{{{self.filter.filter_string()}}}[1m]) / increase("
+            f"container_cpu_cfs_periods_total{{{self.filter.filter_string()}}}[1m])))"
         )
 
     @classmethod
@@ -1771,11 +1724,11 @@ class K8sIngressMeta(K8sResourceMeta, NetworkWithRelation):
             return f"""sum by (ingress, namespace) ({self.label_join_ingress(exclude)}
             sum by (namespace, pod)
             ({self.agg_method}_over_time(
-            rate({metric_name}{{{self.pod_filters.filter_string()}}}[{self.rate_window}]){self.subquery_range})))"""
+            rate({metric_name}{{{self.pod_filters.filter_string()}}}[1m]){self.subquery_range})))"""
 
         return f"""{self.agg_method} by (ingress, namespace) ({self.label_join_ingress(exclude)}
                     sum by (namespace, pod)
-                    (rate({metric_name}{{{self.pod_filters.filter_string()}}}[{self.rate_window}])))"""
+                    (rate({metric_name}{{{self.pod_filters.filter_string()}}}[1m])))"""
 
 
 class K8sServiceMeta(K8sResourceMeta, NetworkWithRelation):
@@ -1789,11 +1742,11 @@ class K8sServiceMeta(K8sResourceMeta, NetworkWithRelation):
             return f"""sum by (namespace, service) ({self.label_join_service(exclude)}
             sum by (namespace, pod)
             ({self.agg_method}_over_time(
-            rate({metric_name}{{{self.pod_filters.filter_string()}}}[{self.rate_window}]){self.subquery_range})))"""
+            rate({metric_name}{{{self.pod_filters.filter_string()}}}[1m]){self.subquery_range})))"""
 
         return f"""{self.agg_method} by (namespace, service) ({self.label_join_service(exclude)}
                     sum by (namespace, pod)
-                    (rate({metric_name}{{{self.pod_filters.filter_string()}}}[{self.rate_window}])))"""
+                    (rate({metric_name}{{{self.pod_filters.filter_string()}}}[1m])))"""
 
 
 class K8sWorkloadMeta(K8sResourceMeta):
@@ -1811,19 +1764,17 @@ class K8sWorkloadMeta(K8sResourceMeta):
         if self.agg_interval:
             return (
                 f"sum by (workload_kind, workload_name, namespace) ({self.agg_method}_over_time(rate("
-                f"{metric_name}{{{self.filter.filter_string(exclude=exclude)}}}[{self.rate_window}]){self.subquery_range}))"
+                f"{metric_name}{{{self.filter.filter_string(exclude=exclude)}}}[1m]){self.subquery_range}))"
             )
         return (
             f"{self.method} by (workload_kind, workload_name, namespace) "
-            f"(rate({metric_name}{{{self.filter.filter_string(exclude=exclude)}}}[{self.rate_window}]))"
+            f"(rate({metric_name}{{{self.filter.filter_string(exclude=exclude)}}}[1m]))"
         )
 
     def tpl_prom_with_nothing(self, metric_name, exclude=""):
         if self.agg_interval:
             selector = f"{metric_name}{{{self.filter.filter_string(exclude=exclude)}}}"
-            return (
-                f"sum by (workload_kind, workload_name, namespace) ({self.over_time_expr(selector, is_selector=True)})"
-            )
+            return f"sum by (workload_kind, workload_name, namespace) ({self.over_time_expr(selector)})"
         return (
             f"{self.method} by (workload_kind, workload_name, namespace) "
             f"({metric_name}{{{self.filter.filter_string(exclude=exclude)}}})"
@@ -1835,14 +1786,14 @@ class K8sWorkloadMeta(K8sResourceMeta):
             return (
                 f"sum by (workload_kind, workload_name, namespace) "
                 f"({self.agg_method}_over_time((increase("
-                f"container_cpu_cfs_throttled_periods_total{{{self.filter.filter_string()}}}[{self.rate_window}]) / increase("
-                f"container_cpu_cfs_periods_total{{{self.filter.filter_string()}}}[{self.rate_window}])){self.subquery_range}))"
+                f"container_cpu_cfs_throttled_periods_total{{{self.filter.filter_string()}}}[1m]) / increase("
+                f"container_cpu_cfs_periods_total{{{self.filter.filter_string()}}}[1m])){self.subquery_range}))"
             )
 
         return (
             f"{self.method} by (workload_kind, workload_name, namespace) "
-            f"((increase(container_cpu_cfs_throttled_periods_total{{{self.filter.filter_string()}}}[{self.rate_window}]) / increase("
-            f"container_cpu_cfs_periods_total{{{self.filter.filter_string()}}}[{self.rate_window}])))"
+            f"((increase(container_cpu_cfs_throttled_periods_total{{{self.filter.filter_string()}}}[1m]) / increase("
+            f"container_cpu_cfs_periods_total{{{self.filter.filter_string()}}}[1m])))"
         )
 
     @property
@@ -2057,11 +2008,11 @@ class K8sContainerMeta(K8sResourceMeta):
             return (
                 f"sum by (workload_kind, workload_name, namespace, container_name, pod_name) "
                 f"({self.agg_method}_over_time"
-                f"(rate({metric_name}{{{self.filter.filter_string(exclude=exclude)}}}[{self.rate_window}]){self.subquery_range}))"
+                f"(rate({metric_name}{{{self.filter.filter_string(exclude=exclude)}}}[1m]){self.subquery_range}))"
             )
         return (
             f"{self.method} by (workload_kind, workload_name, namespace, container_name, pod_name) "
-            f"(rate({metric_name}{{{self.filter.filter_string(exclude=exclude)}}}[{self.rate_window}]))"
+            f"(rate({metric_name}{{{self.filter.filter_string(exclude=exclude)}}}[1m]))"
         )
 
     def tpl_prom_with_nothing(self, metric_name, exclude=""):
@@ -2075,7 +2026,7 @@ class K8sContainerMeta(K8sResourceMeta):
                 )
             return (
                 f"sum by (workload_kind, workload_name, namespace, container_name, pod_name) "
-                f"({self.over_time_expr(selector, is_selector=True)})"
+                f"({self.over_time_expr(selector)})"
             )
         """按内存排序的资源查询promql"""
         return (
@@ -2089,14 +2040,14 @@ class K8sContainerMeta(K8sResourceMeta):
             return (
                 f"sum by (workload_kind, workload_name, namespace, pod_name, container_name) "
                 f"({self.agg_method}_over_time((increase("
-                f"container_cpu_cfs_throttled_periods_total{{{self.filter.filter_string()}}}[{self.rate_window}]) / increase("
-                f"container_cpu_cfs_periods_total{{{self.filter.filter_string()}}}[{self.rate_window}])){self.subquery_range}))"
+                f"container_cpu_cfs_throttled_periods_total{{{self.filter.filter_string()}}}[1m]) / increase("
+                f"container_cpu_cfs_periods_total{{{self.filter.filter_string()}}}[1m])){self.subquery_range}))"
             )
 
         return (
             f"{self.method} by (workload_kind, workload_name, namespace, pod_name, container_name) "
-            f"((increase(container_cpu_cfs_throttled_periods_total{{{self.filter.filter_string()}}}[{self.rate_window}]) / increase("
-            f"container_cpu_cfs_periods_total{{{self.filter.filter_string()}}}[{self.rate_window}])))"
+            f"((increase(container_cpu_cfs_throttled_periods_total{{{self.filter.filter_string()}}}[1m]) / increase("
+            f"container_cpu_cfs_periods_total{{{self.filter.filter_string()}}}[1m])))"
         )
 
     @property

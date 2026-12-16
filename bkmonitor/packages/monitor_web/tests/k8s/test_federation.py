@@ -181,7 +181,7 @@ class TestFederatedResources(TestCase):
                     with (
                         self.subTest(cluster=cluster, resource_type=resource_type, has_history=has_history),
                         patch(
-                            "monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.perform_request",
+                            "api.unify_query.default.QueryDataByPromqlResource.perform_request",
                             return_value={"series": series},
                         ) as query,
                     ):
@@ -243,14 +243,14 @@ class TestFederatedResources(TestCase):
     def test_removed_members_keep_historical_metrics_but_not_current_metadata(self):
         series = [{"dimensions": {"namespace": "removed", "pod_name": "removed-app"}, "datapoints": [[7, 60000]]}]
         with patch(
-            "monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.perform_request",
+            "api.unify_query.default.QueryDataByPromqlResource.perform_request",
             return_value={"series": series},
         ) as query:
             params = {"filter_dict": {"namespace": ["removed"]}}
             self.assertEqual(self.list_resources("pod", **params), {"count": 0, "items": []})
             result = self.list_resources("pod", with_history=True, **params)
             self.assertEqual(result, {"count": 1, "items": [{"pod": "removed-app", "namespace": "removed"}]})
-            config = query.call_args.args[0]["query_configs"][0]
+            config = query.call_args.args[0]
             self.assertIn(f'bcs_cluster_id="{self.proxy}"', config["promql"])
             self.assertIn('namespace="removed"', config["promql"])
             self.assertNotIn("required_promql_match", config)
@@ -416,7 +416,7 @@ class TestFederatedResources(TestCase):
             )
             self.assertEqual(namespace_overview["workload_count"], 3)
 
-            def query_history(meta, *_args):
+            def query_history(meta, *_args, **_kwargs):
                 self.assertIn('namespace=~"^(alpha|foreign|shared)$"', meta.filter.filter_string())
                 return []
 

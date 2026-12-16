@@ -310,6 +310,11 @@ rest/v2/k8s/resources/list_resources/
 | order_by       | str    | 否   | 排序, 默认为"desc", \["desc", "asc"\]                                                   |
 | method         | str    | 否   | 聚合方法, 默认"sum", \["max", "avg", "min", "sum", "count"\]                            |
 | column         | str    | 否   | [指标名](#column), 默认为"container_cpu_usage_seconds_total"                            |
+| count_mode     | str    | 否   | 默认 `total` 返回 `count`，`has_more` 返回是否还有下一页，`none` 只取列表 |
+| include_sort_values | bool | 否 | 是否请求排序列的值，默认为 False |
+
+后两个参数仅在 `with_history=true` 且查询优化开启时生效。滚动列表优先读取布尔值 `has_more`，缺少时使用 `count`。
+排序列覆盖整页且数据完整时可返回 `sort_values`，格式与 `resource_trend` 相同。未返回或资源不匹配时，仍通过趋势接口取值。
 
 #### column
 

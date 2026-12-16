@@ -89,6 +89,7 @@ def builders():
         "_lazy": lambda value: value,
         "_": lambda value: value,
         "FieldError": ValueError,
+        "QuerySet": type("QuerySet", (), {}),
         "NAMESPACED_RESOURCES": {"pod"},
         "get_federated_resource_scope": Mock(return_value=None),
         "validate_k8s_namespace": lambda namespace: namespace,
@@ -105,8 +106,7 @@ def builders():
         {
             "method",
             "agg_interval",
-            "agg_step",
-            "rate_window",
+            "_resource_names",
             "use_legacy_promql",
             "federated_resource_filter",
             "resource_field_list",
@@ -148,12 +148,18 @@ def builders():
     )
     for name in ("K8sContainerMeta", "K8sWorkloadMeta", "K8sNamespaceMeta"):
         load(META, namespace, name, {"tpl_prom_with_nothing"}, bases=["K8sResourceMeta"])
-    load(RESOURCES, namespace, "ListK8SResources", {"perform_request", "add_filter"})
+    load(RESOURCES, namespace, "ListK8SResources", {"perform_request", "add_filter", "iter_resource_records"})
     load(
         RESOURCES,
         namespace,
         "ResourceTrendResource",
-        {"perform_request", "build_namespaced_trend_query", "iter_namespaced_trend_series", "get_series_with_promql"},
+        {
+            "perform_request",
+            "build_namespaced_trend_query",
+            "iter_namespaced_trend_series",
+            "get_series_with_promql",
+            "format_trend_result",
+        },
     )
     load("packages/monitor_web/scene_view/builtin/constants/kubernetes.py", namespace)
     load(
@@ -376,7 +382,7 @@ class TestPodMemoryQueries(unittest.TestCase):
             },
         )
         query = self.query.call_args.kwargs["promql"]
-        self.assertTrue(query.startswith("topk(2, max_over_time((sum by"))
+        self.assertTrue(query.startswith("max_over_time((sum by"))
         self.assertIn("pod_memory_working_set_bytes", query)
 
     def test_real_trend_preserves_namespace_filters_on_each_branch(self):

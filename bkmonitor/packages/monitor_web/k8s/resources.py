@@ -31,7 +31,6 @@ from monitor_web.k8s.core.filters import load_resource_filter
 from monitor_web.k8s.core.meta import K8sResourceMeta, load_resource_meta
 from monitor_web.k8s.core.promql_query import (
     K8S_BASE_STEP_SECONDS,
-    get_k8s_adaptive_step,
     get_k8s_short_window,
     is_k8s_list_query_optimize_enabled,
     query_k8s_promql_legacy,
@@ -591,6 +590,8 @@ class ListK8SResources(K8sOverviewResource):
         scenario = serializers.ChoiceField(required=True, label="场景", choices=SCENARIO_CHOICES)
         # 历史出现过的资源
         with_history = serializers.BooleanField(required=False, default=False)
+        count_mode = serializers.ChoiceField(choices=["total", "has_more", "none"], default="total")
+        include_sort_values = serializers.BooleanField(default=False)
         # 分页
         page_size = serializers.IntegerField(required=False, default=5, label="分页大小")
         page = serializers.IntegerField(required=False, default=1, label="页数")
@@ -690,6 +691,15 @@ class ListK8SResources(K8sOverviewResource):
                 column = "node_boot_time_seconds"
 
         order_by = column if order_by == "asc" else f"-{column}"
+        optimize_enabled = is_k8s_list_query_optimize_enabled(bk_biz_id)
+        count_mode = validated_request_data.get("count_mode", "total") if optimize_enabled else "total"
+        sort_series = None
+        if (
+            optimize_enabled
+            and validated_request_data.get("include_sort_values")
+            and column == validated_request_data["column"]
+        ):
+            sort_series = []
 
         # Historical metrics use the proxy result table's existing space authorization.
         # Current membership only controls which physical metadata rows are expanded.
@@ -699,42 +709,75 @@ class ListK8SResources(K8sOverviewResource):
             order_by,
             page_count,
             validated_request_data["method"],
+            count_mode=count_mode,
+            sort_series=sort_series,
+            optimize_enabled=optimize_enabled,
         )
+        # 表格只探测下一行，图表只取 TopK。够用时不展开当前集群的元数据。
+        limit = page_count + int(count_mode == "has_more")
         resource_id_set = set()
-        for rs in history_resource_list:
-            record = rs.to_meta_dict()
-            resource_list.append(record)
-            resource_id_set.add(tuple(sorted(record.items())))
-        # promql 查询数据量不足，从db中补充
+        for item in history_resource_list:
+            record = item.to_meta_dict()
+            resource_id = tuple(sorted(record.items()))
+            if optimize_enabled and resource_id in resource_id_set:
+                continue
+            resource_id_set.add(resource_id)
+            if len(resource_list) < page_count:
+                resource_list.append(record)
+            if count_mode != "total" and len(resource_id_set) >= limit:
+                break
+
+        if count_mode == "total" or len(resource_id_set) < limit:
+            # 旧非联邦列表只排除与历史重复的元数据。优化列表和联邦列表还需要去重同名成员。
+            excluded_ids = resource_id_set
+            if not optimize_enabled and resource_meta.federated_resource_filter is None:
+                excluded_ids = resource_id_set.copy()
+            for record in self.iter_resource_records(resource_meta, scenario, count_mode):
+                resource_id = tuple(sorted(record.items()))
+                if len(resource_list) < page_count and resource_id not in excluded_ids:
+                    resource_list.append(record)
+                resource_id_set.add(resource_id)
+                if count_mode != "total" and len(resource_id_set) >= limit:
+                    break
+
+        result: dict[str, Any] = {"items": resource_list}
+        if count_mode == "total":
+            result["count"] = len(resource_id_set)
+        elif count_mode == "has_more":
+            result["has_more"] = len(resource_id_set) > page_count
+
+        # 只有本页全部命中当前有效点时才复用排序列，避免把补齐的历史值当作当前值。
+        if sort_series and len(sort_series) >= len(resource_list):
+            values = {}
+            for line in sort_series[: len(resource_list)]:
+                name = resource_meta.get_resource_name(line)
+                if resource_type in {"workload", "pod", "service", "ingress", "container"} and "|" not in name:
+                    namespace = line["dimensions"].get("namespace")
+                    if not namespace:
+                        break
+                    name = f"{namespace}|{name}"
+                values[name] = line["datapoints"]
+            if len(values) == len(resource_list):
+                metric = resource.k8s.get_scenario_metric(metric_id=column, scenario=scenario, bk_biz_id=bk_biz_id)
+                if metric:
+                    result["sort_values"] = ResourceTrendResource.format_trend_result(values, column, metric)
+        return result
+
+    @staticmethod
+    def iter_resource_records(resource_meta, scenario, count_mode):
         try:
-            meta_resource_list: list[dict] = [
-                k8s_resource.to_meta_dict() for k8s_resource in resource_meta.get_from_meta()
-            ]
-            if resource_meta.resource_field == "pod_name" and scenario == "network":
-                # 网络场景，pod不需要workload相关信息
-                [rs.pop("workload") for rs in meta_resource_list if rs.get("workload")]
+            rows = resource_meta.get_from_meta()
+            if count_mode != "total" and isinstance(rows, QuerySet):
+                rows = rows.iterator()
+            for row in rows:
+                record = row.to_meta_dict()
+                if resource_meta.resource_field == "pod_name" and scenario == "network" and record.get("workload"):
+                    record.pop("workload")
+                yield record
         except FieldError:
-            meta_resource_list = []
             # namespace 层级下尝试根据filter 类型进行重新查询
             if scenario == "network":
-                meta_resource_list = resource_meta.distinct(resource_meta.retry_get_from_meta())
-        all_resource_id_set = {tuple(sorted(rs.items())) for rs in meta_resource_list} | resource_id_set
-        total_count = len(all_resource_id_set)
-
-        if len(resource_list) < page_count:
-            # 基于需要返回的数量，进行分页
-            # 3.1 promql上报数据包含了meta数据，需要去重
-            for rs_dict in meta_resource_list:
-                resource_id = tuple(sorted(rs_dict.items()))
-                if resource_id not in resource_id_set:
-                    resource_list.append(rs_dict)
-                    if resource_meta.federated_resource_filter is not None:
-                        resource_id_set.add(resource_id)
-                    if len(resource_list) >= page_count:
-                        break
-        else:
-            resource_list = resource_list[:page_count]
-        return {"count": total_count, "items": resource_list}
+                yield from resource_meta.distinct(resource_meta.retry_get_from_meta())
 
     def set_default_column(self, scenario: str, column: str):
         """
@@ -810,26 +853,13 @@ class ResourceTrendResource(K8sOverviewResource):
         resource_meta.use_legacy_promql = not optimize_enabled
         try:
             resource_meta.set_agg_method(agg_method)
-            if not optimize_enabled:
-                is_instant = False
-                query_start_time, query_end_time = start_time, end_time
-                query_step = K8S_BASE_STEP_SECONDS
-                resource_meta.set_agg_interval(start_time, end_time, step=query_step)
-            else:
-                is_instant = agg_method in {"avg", "max", "min"}
-                if is_instant:
-                    query_start_time, query_end_time = start_time, end_time
-                    query_step = get_k8s_adaptive_step(start_time, end_time)
-                    resource_meta.set_agg_interval(start_time, end_time, step=query_step)
-                else:
-                    # sum / count 仅需最新时刻值，只查短尾窗（5~10m），无需回退历史全窗口
-                    query_start_time, query_end_time = get_k8s_short_window(start_time, end_time)
-                    query_step = K8S_BASE_STEP_SECONDS
-                    resource_meta.set_agg_interval(query_start_time, query_end_time, step=query_step)
+            is_instant = optimize_enabled and agg_method in {"avg", "max", "min"}
+            if optimize_enabled and not is_instant:
+                start_time, end_time = get_k8s_short_window(start_time, end_time)
+            resource_meta.set_agg_interval(start_time, end_time)
             ListK8SResources().add_filter(resource_meta, validated_request_data["filter_dict"])
             column = validated_request_data["column"]
             metric = resource.k8s.get_scenario_metric(metric_id=column, scenario=scenario, bk_biz_id=bk_biz_id)
-            unit = metric["unit"]
             if resource_type == "workload":
                 # workload 单独处理
                 promql_list = []
@@ -860,10 +890,10 @@ class ResourceTrendResource(K8sOverviewResource):
         series_map = {}
         series = self.get_series_with_promql(
             promql,
-            query_start_time,
-            query_end_time,
+            start_time,
+            end_time,
             bk_biz_id,
-            step=query_step,
+            step=K8S_BASE_STEP_SECONDS,
             instant=is_instant,
             use_lightweight=optimize_enabled,
         )
@@ -875,6 +905,9 @@ class ResourceTrendResource(K8sOverviewResource):
                         max_data_point = max(max_data_point, point[1])
 
         if resource_type in {"pod", "service", "ingress", "container"}:
+            # 复合 ID 已通过查询构造时的校验。仅完整响应可以确认缺失项无数据，避免前端按 Pod 拆分重查。
+            if optimize_enabled and getattr(series, "complete", False):
+                series_map = {name: [] for name in resource_list if "|" in name}
             named_series = self.iter_namespaced_trend_series(series, resource_list, resource_meta)
         else:
             named_series = ((resource_meta.get_resource_name(line), line) for line in series)
@@ -898,13 +931,19 @@ class ResourceTrendResource(K8sOverviewResource):
                     datapoints = points[-1:]
                 else:
                     datapoints = []
-            series_map[resource_name] = {
-                "datapoints": datapoints,
-                "unit": unit,
-                "value_title": metric["name"],
-            }
+            series_map[resource_name] = datapoints
 
-        return [{"resource_name": name, column: info} for name, info in series_map.items()]
+        return self.format_trend_result(series_map, column, metric)
+
+    @staticmethod
+    def format_trend_result(series_map, column, metric):
+        return [
+            {
+                "resource_name": name,
+                column: {"datapoints": datapoints, "unit": metric["unit"], "value_title": metric["name"]},
+            }
+            for name, datapoints in series_map.items()
+        ]
 
     @staticmethod
     def build_namespaced_trend_query(
