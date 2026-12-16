@@ -932,6 +932,7 @@ def refresh_bksaas_space_resouce():
             ]
             space_cluster[space_dict["app_code"]] = {v["bcs_cluster_id"] for v in val}
 
+    failed_count = len(failed_app_codes)
     if failed_app_codes:
         logger.error(
             "refresh bksaas space resource: %s of %s apps failed to get cluster namespace, keep previous resource",
@@ -944,7 +945,7 @@ def refresh_bksaas_space_resouce():
         create_and_update_paas_space_resource(space_cluster_namespaces)
         authorize_paas_space_cluster_data_source(space_cluster)
     elif space_cluster_namespaces:
-        sync_paas_space_resources(
+        failed_count += sync_paas_space_resources(
             resources=models.SpaceResource.objects.using(config.DATABASE_CONNECTION_NAME),
             data_sources=models.SpaceDataSource.objects.using(config.DATABASE_CONNECTION_NAME),
             space_type=space_type,
@@ -969,4 +970,4 @@ def refresh_bksaas_space_resouce():
             push_redis_keys.append(f"{space.space_type_id}__{space.space_id}")
     RedisTools.publish(SPACE_TO_RESULT_TABLE_CHANNEL, push_redis_keys)
 
-    logger.info("refresh bksaas space resource finished, total: %s, failed: %s", space_id_count, len(failed_app_codes))
+    logger.info("refresh bksaas space resource finished, total: %s, failed: %s", space_id_count, failed_count)

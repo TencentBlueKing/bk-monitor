@@ -229,8 +229,12 @@ def test_gateway_grant_failure_rolls_back_only_affected_space(
     from django.db import IntegrityError
     from django.db.models import QuerySet
 
-    gateway_refresh("failed", cluster_answer("b", "new"), (1,))
+    gateway_refresh("failed", cluster_answer("b", "new"), (1, 3))
+    sync_space.models.SpaceDataSource.objects.filter(space_id="failed").update(bk_tenant_id="system")
     gateway_refresh("healthy", cluster_answer("b", "new"), (1,))
+    gateway_refresh("unavailable", {"result": False, "data": []}, (1,))
+    logger = Mock()
+    monkeypatch.setattr(sync_space, "logger", logger)
     bulk_create = QuerySet.bulk_create
 
     def fail_one(queryset: Any, rows: list[Any], **kwargs: Any) -> Any:
@@ -241,8 +245,13 @@ def test_gateway_grant_failure_rolls_back_only_affected_space(
     monkeypatch.setattr(QuerySet, "bulk_create", fail_one)
     sync_space.refresh_bksaas_space_resouce.__wrapped__()
 
+    assert logger.info.call_args.args[1:] == (3, 2)
+
     sources = sync_space.models.SpaceDataSource.objects.filter(space_type_id="bksaas")
-    assert set(sources.filter(space_id="failed").values_list("bk_data_id", flat=True)) == {1}
+    assert set(sources.filter(space_id="failed").values_list("bk_data_id", "bk_tenant_id")) == {
+        (1, "system"),
+        (3, "system"),
+    }
     assert set(sources.filter(space_id="healthy").values_list("bk_data_id", flat=True)) == {2, 3, 4}
     assert sync_space.models.SpaceResource.objects.get(space_id="failed").dimension_values == registration("a", "old")
     assert sync_space.models.SpaceResource.objects.get(space_id="healthy").dimension_values == registration("b", "new")
@@ -267,3 +276,52 @@ def test_legacy_refresh_keeps_original_authorization(
     gateway.assert_not_called()
     refresh_env.authorize.assert_called_once_with({"app": {"a"}})
     assert refresh_env.stored["app"] == registration("a", "ns")
+
+
+def test_gateway_repairs_only_managed_tenants(gateway_refresh: Any) -> None:
+    """仅授权租户错误时也要原地纠正，不改空间自有数据源和无关授权。"""
+    gateway_refresh("app", cluster_answer("a", "old"), (1, 3, 4, 5))
+    sources = sync_space.models.SpaceDataSource.objects.filter(space_id="app")
+    sources.update(bk_tenant_id="system")
+    sync_space.models.SpaceDataSource.objects.create(
+        space_type_id="bksaas", space_id="app", bk_data_id=2, from_authorization=False
+    )
+    before = dict(sources.values_list("bk_data_id", "pk"))
+
+    sync_space.refresh_bksaas_space_resouce.__wrapped__()
+
+    assert dict(sources.values_list("bk_data_id", "pk")) == before
+    assert set(sources.filter(bk_tenant_id="tenant-a").values_list("bk_data_id", flat=True)) == {1, 3, 4}
+    assert set(sources.filter(bk_tenant_id="system").values_list("bk_data_id", flat=True)) == {2, 5}
+
+
+@pytest.mark.parametrize("esb_enabled", [False, True])
+def test_paas_create_and_route_tenant(monkeypatch: pytest.MonkeyPatch, esb_enabled: bool) -> None:
+    """关闭 ESB 后新建空间和两种路由查询均使用实际租户，原路径保留默认租户。"""
+    from bk_monitor_base.metadata.models.space import utils
+    from bk_monitor_base.metadata.models.space.space_table_id_redis import SpaceTableIDRedis
+
+    monkeypatch.setattr(sync_space.settings.blueking, "esb_enabled", esb_enabled)
+    monkeypatch.setattr(sync_space.settings.blueking, "enable_multi_tenancy", True)
+    monkeypatch.setattr(sync_space.settings.metadata, "bkpaas_authorized_data_id_list", [3])
+    client = Mock(return_value=cluster_answer("a", "ns"))
+    monkeypatch.setattr(bk_paas_api, "get_app_cluster_namespace_client", client)
+    sync_space.models.BCSClusterInfo.objects.create(
+        cluster_id="a", bk_tenant_id="tenant-a", bk_biz_id=1, port=1, K8sMetricDataID=1
+    )
+    sync_space.models.DataSourceResultTable.objects.create(
+        bk_data_id=1, table_id="cluster.metric", bk_tenant_id="tenant-a"
+    )
+
+    utils.create_space("tenant-a", "creator", "app", "bksaas", "app")
+
+    tenant = "system" if esb_enabled else "tenant-a"
+    assert client.call_args.kwargs["bk_tenant_id"] == tenant
+    assert sync_space.models.SpaceResource.objects.get(space_id="app").bk_tenant_id == tenant
+    sources = sync_space.models.SpaceDataSource.objects.filter(space_id="app")
+    assert set(sources.values_list("bk_data_id", "bk_tenant_id")) == {(1, tenant), (3, tenant)}
+    for tables in (None, ["cluster.metric"]):
+        routes = SpaceTableIDRedis()._compose_bksaas_space_cluster_table_ids(
+            "bksaas", "app", table_id_list=tables, bk_tenant_id="tenant-a"
+        )
+        assert set(routes) == (set() if esb_enabled else {"cluster.metric"})
