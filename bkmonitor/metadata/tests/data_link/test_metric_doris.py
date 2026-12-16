@@ -15,9 +15,10 @@ from metadata.config import DATABASE_CONNECTION_NAME
 from metadata.models.data_link import DataBusConfig, DataIdConfig, DataLink, DorisJobConfig, MetricDorisPipeline
 from metadata.models.data_link.constants import DataLinkKind
 from metadata.models.data_link.metric_options import MetricAggregateOption, MetricIngestOption
-from metadata.models.data_link.utils import find_registered_bkdata_data_id_name
-from metadata.resources.resources import CreateResultTableResource, ModifyResultTableResource
-from metadata.service import doris_job, metric_doris_reconcile
+from metadata.models.data_link.relation import _get_single_data_source_table_id
+from metadata.models.data_link.utils import find_registered_bkdata_data_id_name, get_data_source_related_info
+from metadata.resources.resources import CreateResultTableResource, KafkaTailResource, ModifyResultTableResource
+from metadata.service import doris_job, metric_doris_reconcile, vm_storage
 from metadata.service.metric_aggregate import successful_cutover
 from metadata.service.metric_doris import binding_for, compose_metric_configs
 from metadata.service.metric_doris_reconcile import reconcile_pipeline
@@ -146,7 +147,25 @@ def setup_links(mocker, settings):
     return ds, remote
 
 
-def test_independent_ingest_and_multiple_aggregates(setup_links, mocker):
+@pytest.fixture
+def original_table(setup_links):
+    ds, _ = setup_links
+    models.ResultTable.objects.create(
+        table_id="original.__default__",
+        table_name_zh="VM",
+        bk_tenant_id="system",
+        bk_biz_id=2,
+        is_custom_table=True,
+        schema_type="free",
+        default_storage="influxdb",
+    )
+    models.DataSourceResultTable.objects.create(
+        table_id="original.__default__", bk_data_id=ds.pk, bk_tenant_id="system"
+    )
+    return "original.__default__"
+
+
+def test_independent_ingest_and_multiple_aggregates(setup_links, original_table, mocker):
     ds, remote = setup_links
     conn = mocker.patch("metadata.service.doris_job.connect_cluster")
     conn.return_value.cursor.return_value.__enter__.return_value.fetchone.return_value = {
@@ -212,24 +231,110 @@ def test_independent_ingest_and_multiple_aggregates(setup_links, mocker):
         assert observed["metadata"]["annotations"]["task_stopped"] == str(stopped).lower()
         assert observed["spec"]["consumerGroup"] == group
         assert (pipeline(RAW).data_link_id, pipeline(RAW).output.name) == ids
-    models.ResultTable.objects.create(
-        table_id="original.__default__",
-        table_name_zh="VM",
-        bk_tenant_id="system",
-        bk_biz_id=2,
-        is_custom_table=True,
-        schema_type="free",
-        default_storage="influxdb",
-    )
-    models.DataSourceResultTable.objects.create(
-        table_id="original.__default__", bk_data_id=ds.pk, bk_tenant_id="system"
-    )
     mocker.patch.object(models.DataSource, "get_transfer_storage_conf", return_value=[])
     transfer_tables = {row["result_table"] for row in ds.to_json(is_consul_config=True)["result_table_list"]}
-    assert "original.__default__" in transfer_tables
+    assert original_table in transfer_tables
     assert transfer_tables.isdisjoint({RAW, AGG, "another.__default__"})
     assert DataBusConfig.objects.get(name="original_shipper").consumer_group == "existing_vm_group"
     assert remote["bkmonitor", "dataids", "primary_metrics"]["spec"].get("eventType") is None
+
+
+def test_vm_and_bcs_queries_keep_primary_rt(setup_links, original_table):
+    ds, _ = setup_links
+    cluster = models.BCSClusterInfo.objects.create(cluster_id="sample", bk_biz_id=2, port=1, K8sMetricDataID=ds.pk)
+    models.AccessVMRecord.objects.create(
+        result_table_id=original_table, vm_result_table_id="sample_vm", bk_base_data_id=1
+    )
+    create(RAW)
+    modify(RAW, option={"metric_ingest": INGEST})
+    create(AGG)
+    modify(AGG, option={"metric_aggregate": AGGREGATE})
+    bus = DataBusConfig.objects.get(name="original_shipper")
+
+    def check_original():
+        for query in (vm_storage.query_vm_datalink, vm_storage.query_vm_datalink_all):
+            assert [rt["result_table"] for rt in query(ds.pk)["result_table_list"]] == [original_table]
+        assert get_data_source_related_info(ds.pk)["result_table_id"] == original_table
+        assert vm_storage.query_bcs_cluster_vm_rts(cluster.cluster_id)["k8s_metric_rt"] == "sample_vm"
+        assert _get_single_data_source_table_id(bus, ds) == original_table
+
+    check_original()
+    modify(RAW, is_enable=False)
+    check_original()
+    modify(RAW, is_enable=True, option={})
+    check_original()
+    assert models.DataSourceResultTable.objects.filter(bk_data_id=ds.pk).count() == 3
+
+
+def test_extra_rt_before_original_registration(setup_links, mocker):
+    from metadata.task.config_refresh import refresh_datasource
+
+    ds, _ = setup_links
+    create(RAW)
+    modify(RAW, option={"metric_ingest": INGEST})
+    refresh = mocker.patch.object(models.DataSource, "refresh_outer_config")
+    refresh_datasource()
+    refresh.assert_not_called()
+
+    # 旁路先登记时仍可创建原采集组，同名 RT 和已有主表的约束保持不变。
+    table_id = "later.samples"
+    validate = models.TimeSeriesGroup._validate_datasource_result_table_relation
+    validate(ds.pk, table_id, ds.bk_tenant_id)
+    with pytest.raises(ValueError):
+        validate(ds.pk, RAW, ds.bk_tenant_id)
+    models.ResultTable.objects.create(table_id=table_id, is_custom_table=True, bk_biz_id=2)
+    models.DataSourceResultTable.objects.create(table_id=table_id, bk_data_id=ds.pk)
+    with pytest.raises(ValueError):
+        validate(ds.pk, "more.samples", ds.bk_tenant_id)
+    refresh_datasource()
+    refresh.assert_called_once()
+
+    models.DataSource.objects.filter(pk=ds.pk).update(created_from="bkdata")
+    models.AccessVMRecord.objects.create(
+        result_table_id=table_id, bk_base_data_id=1, bk_base_data_name="primary_metrics"
+    )
+    tail = mocker.patch("metadata.resources.resources.api.bkdata.tail_kafka_data", return_value=[])
+    KafkaTailResource().perform_request(
+        dict(bk_tenant_id=ds.bk_tenant_id, bk_data_id=ds.pk, size=1, use_gse_config=False, namespace="bkmonitor")
+    )
+    tail.assert_called_once_with(bk_tenant_id=ds.bk_tenant_id, namespace="bkmonitor", name="primary_metrics", limit=1)
+
+
+def test_primary_relations_are_tenant_scoped(setup_links):
+    create(RAW)
+    modify(RAW, option={"metric_ingest": INGEST})
+    other = models.DataSourceResultTable.objects.create(bk_tenant_id="another", bk_data_id=7, table_id=RAW)
+    assert list(models.DataSourceResultTable.get_primary_relations(table_id=RAW)) == [other]
+
+
+def test_builtin_check_leaves_extra_link_in_bklog(setup_links, original_table, settings, mocker):
+    from metadata.task import tasks
+
+    settings.ENABLE_V2_VM_DATA_LINK = settings.ENABLE_SPACE_BUILTIN_DATA_LINK = True
+    settings.SPACE_BUILTIN_DATA_LINK_MODE = "biz"
+    settings.ENABLE_PING_ALARM = False
+    ds, _ = setup_links
+    ds.data_name = "base_2_bkmonitorbeat_gather_up"
+    ds.save(update_fields=["data_name"])
+    for task in (
+        "create_basereport_datalink_for_bkcc",
+        "create_base_event_datalink_for_bkcc",
+        "create_system_proc_datalink_for_bkcc",
+    ):
+        mocker.patch.object(tasks, task)
+    rebuild = mocker.patch.object(tasks, "create_gather_up_datalink_for_bkcc")
+    models.BkBaseResultTable.objects.create(data_link_name="unrelated_vm", monitor_table_id=original_table)
+    extra_id = "z_extra.samples"
+    create(extra_id)
+    modify(extra_id, option={"metric_ingest": INGEST})
+    extra = pipeline(extra_id)
+    extra.data_link.apply_data_link(data_source=ds, table_id=extra_id)
+    tasks.check_bkcc_space_builtin_datalink([("system", 2)])
+    rebuild.assert_not_called()
+    extra.data_link.refresh_from_db()
+    extra.output.refresh_from_db()
+    assert extra.data_link.namespace == extra.output.namespace == "bklog"
+    assert DataBusConfig.objects.get(data_link_name=extra.data_link_id).namespace == "bklog"
 
 
 @pytest.mark.parametrize("kind", ["dorisbindings", "databuses"])

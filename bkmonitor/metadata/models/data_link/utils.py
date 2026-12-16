@@ -399,16 +399,16 @@ def get_data_source_related_info(bk_data_id):
     logger.info("get_data_source_related_info: try to get data_source related info for bk_data_id->[%s]", bk_data_id)
     try:
         ds = models.DataSource.objects.get(bk_data_id=bk_data_id)
-        dsrt = models.DataSourceResultTable.objects.get(bk_data_id=bk_data_id)
-        table_id = dsrt.table_id
-
-        vm_record = models.AccessVMRecord.objects.filter(result_table_id=table_id)
-
-        if vm_record.exists():
-            vm_record = vm_record.first()
-            vm_result_table_id = vm_record.vm_result_table_id
-        else:
-            vm_result_table_id = None
+        table_id = (
+            models.DataSourceResultTable.get_primary_relations(bk_tenant_id=ds.bk_tenant_id, bk_data_id=bk_data_id)
+            .get()
+            .table_id
+        )
+        vm_result_table_id = (
+            models.AccessVMRecord.objects.filter(bk_tenant_id=ds.bk_tenant_id, result_table_id=table_id)
+            .values_list("vm_result_table_id", flat=True)
+            .first()
+        )
 
         return {
             "bk_data_id": bk_data_id,

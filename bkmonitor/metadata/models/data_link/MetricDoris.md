@@ -2,13 +2,18 @@
 
 在 Metadata Django shell 使用下面两个示例。每个示例可以独立复制。首次接入传入所在业务的 `biz_id`（非 BKCC 空间传对应的负业务 ID）和同租户 Doris `cluster_id`。示例用的 `data_id` 必须已经配置原 Kafka 通道。先运行明细示例，再运行引用它的汇总示例。
 
+示例在同一事务内创建 RT 并配置链路，提交后 Worker 才开始下发。跨请求调用时，首次创建可直接传入完整的 `option` 并使用默认的 `is_sync_db=True`，后续用 `modify_result_table` 调整。单独创建空表再提交配置时，两次调用之间的 RT 尚未登记为独立指标表。
+
 明细输入采用标准指标上报结构，每个 `data[]` 项含毫秒级 `timestamp`、`metrics` 键值对象，以及可选的 `dimension` 和 `target`。一条上报中命中白名单的每个指标各写一行。
 
 ## 明细 RT
 
 ```python
+from django.db import transaction
 from core.drf_resource import resource
+from metadata.config import DATABASE_CONNECTION_NAME
 
+@transaction.atomic(using=DATABASE_CONNECTION_NAME)
 def configure_raw(tenant, data_id, biz_id, cluster_id, operator, data_label, *, table_id=None, create=False, tasks=4, days=7):
     table_id = table_id or f"timeseries_raw_apm_rpc_{data_id}.__default__"
     identity = dict(bk_tenant_id=tenant, table_id=table_id, operator=operator)
@@ -55,8 +60,11 @@ def configure_raw(tenant, data_id, biz_id, cluster_id, operator, data_label, *, 
 ## 汇总 RT
 
 ```python
+from django.db import transaction
 from core.drf_resource import resource
+from metadata.config import DATABASE_CONNECTION_NAME
 
+@transaction.atomic(using=DATABASE_CONNECTION_NAME)
 def configure_aggregate(tenant, data_id, biz_id, cluster_id, operator, source_table_id, data_label, *,
                         table_id=None, create=False, lookback=10, days=30, callee_method_index=""):
     table_id = table_id or f"timeseries_agg_apm_rpc_{data_id}_swip1m.__default__"

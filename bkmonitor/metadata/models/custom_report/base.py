@@ -157,7 +157,7 @@ class CustomGroupBase(models.Model):
             return
 
         existing_table_ids = list(
-            DataSourceResultTable.objects.filter(bk_data_id=bk_data_id, bk_tenant_id=bk_tenant_id).values_list(
+            DataSourceResultTable.get_primary_relations(bk_data_id=bk_data_id, bk_tenant_id=bk_tenant_id).values_list(
                 "table_id", flat=True
             )
         )

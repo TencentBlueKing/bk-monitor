@@ -458,6 +458,7 @@ class DataLink(models.Model):
     BK_LOG = "bk_log"  # 日志链路
     METRIC_DORIS_RAW = "metric_doris_raw"
     METRIC_DORIS_AGGREGATE = "metric_doris_aggregate"
+    METRIC_DORIS_STRATEGIES = (METRIC_DORIS_RAW, METRIC_DORIS_AGGREGATE)
     CUSTOM_FORMAT_VM = "custom_format_vm"
     UPTIMECHECK_TIME_SERIES = "uptimecheck_time_series"
     CUSTOM_FORMAT_ES = "custom_format_es"
@@ -613,6 +614,11 @@ class DataLink(models.Model):
     class Meta:
         verbose_name = "数据链路"
         verbose_name_plural = verbose_name
+
+    @classmethod
+    def get_primary_links(cls, **filters):
+        """只选取原有链路，指标 Doris 旁路使用独立消费组，不能接管 Transfer。"""
+        return cls.objects.filter(~models.Q(data_link_strategy__in=cls.METRIC_DORIS_STRATEGIES), **filters)
 
     def delete_data_link(self):
         """停止 Databus，保留链路及所有组件关系以支持历史数据查询。"""
@@ -3219,7 +3225,7 @@ class DataLink(models.Model):
                     "monitor_table_id": monitor_table_id,
                     "bkbase_data_name": ""
                     if self.data_link_strategy in utils.RANDOM_NAME_STRATEGIES
-                    or self.data_link_strategy in {self.METRIC_DORIS_RAW, self.METRIC_DORIS_AGGREGATE}
+                    or self.data_link_strategy in self.METRIC_DORIS_STRATEGIES
                     else self.data_link_name,
                     "storage_type": storage_type,
                     "status": DataLinkResourceStatus.INITIALIZING.value,
@@ -3716,7 +3722,7 @@ class DataLink(models.Model):
         from metadata.models.bkdata.result_table import BkBaseResultTable
 
         published_table_id = None
-        if self.data_link_strategy in {self.METRIC_DORIS_RAW, self.METRIC_DORIS_AGGREGATE}:
+        if self.data_link_strategy in self.METRIC_DORIS_STRATEGIES:
             # 同一逻辑 RT 可能有尚未成功执行的候选。通用元数据同步只能使用已发布的映射。
             published = DorisStorage.get_by_table_id(self.bk_tenant_id, table_id)
             published_table_id = published.bkbase_table_id

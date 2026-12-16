@@ -821,16 +821,9 @@ def rebuild_built_in_metric_datalink(bk_data_id: int, kafka_cluster_id: int):
             f"rebuild_built_in_metric_datalink: tenant({bk_tenant_id}) bk_data_id->[%s] not found", bk_data_id
         )
 
-    from metadata.models.data_link import MetricDorisPipeline
-
-    extra_tables = MetricDorisPipeline.objects.filter(
-        result_table__bk_tenant_id=bk_tenant_id, data_link__bk_data_id=bk_data_id
-    ).values("result_table__table_id")
-    table_ids = (
-        DataSourceResultTable.objects.filter(bk_tenant_id=bk_tenant_id, bk_data_id=bk_data_id)
-        .exclude(table_id__in=extra_tables)
-        .values_list("table_id", flat=True)
-    )
+    table_ids = DataSourceResultTable.get_primary_relations(
+        bk_tenant_id=bk_tenant_id, bk_data_id=bk_data_id
+    ).values_list("table_id", flat=True)
     if not table_ids:
         raise ValueError(
             f"rebuild_built_in_metric_datalink: tenant({bk_tenant_id}) bk_data_id->[%s] not found", bk_data_id

@@ -1560,6 +1560,17 @@ class DataSourceResultTable(models.Model):
         return f"<{self.bk_data_id},{self.table_id}>"
 
     @classmethod
+    def get_primary_relations(cls, **filters):
+        """原采集链路的 RT 关联。停用或清空 option 后，独立指标 RT 仍由自己的链路管理。"""
+        from metadata.models.data_link import MetricDorisPipeline
+
+        extra = MetricDorisPipeline.objects.filter(
+            result_table__bk_tenant_id=models.OuterRef("bk_tenant_id"),
+            result_table__table_id=models.OuterRef("table_id"),
+        )
+        return cls.objects.filter(~models.Exists(extra), **filters)
+
+    @classmethod
     def modify_table_id_datasource(cls, bk_tenant_id: str, table_id=None, bk_data_id=None):
         from metadata.models.space.constants import EtlConfigs
 

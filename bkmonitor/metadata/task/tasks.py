@@ -1042,7 +1042,7 @@ def check_bkcc_space_builtin_datalink(biz_list: list[tuple[str, int]]):
     # 获取已存在的DataLink名称
     data_link_key_to_namespaces: dict[tuple[str, str], str] = {
         (bk_tenant_id, data_link_name): namespace
-        for bk_tenant_id, data_link_name, namespace in DataLink.objects.values_list(
+        for bk_tenant_id, data_link_name, namespace in DataLink.get_primary_links().values_list(
             "bk_tenant_id", "data_link_name", "namespace"
         )
     }
@@ -1074,7 +1074,7 @@ def check_bkcc_space_builtin_datalink(biz_list: list[tuple[str, int]]):
     ]
     # bk_data_id -> table_id
     bk_data_id_to_table_id: dict[int, str] = dict(
-        models.DataSourceResultTable.objects.filter(bk_data_id__in=standard_bk_data_ids).values_list(
+        models.DataSourceResultTable.get_primary_relations(bk_data_id__in=standard_bk_data_ids).values_list(
             "bk_data_id", "table_id"
         )
     )
