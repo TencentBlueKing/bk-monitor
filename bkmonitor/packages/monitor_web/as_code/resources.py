@@ -57,6 +57,7 @@ from bkmonitor.models import (
     DutyRule,
     DutyRuleRelation,
     StrategyActionConfigRelation,
+    StrategyModel,
     UserGroup,
 )
 from bkmonitor.models.as_code import AsCodeImportTask
@@ -162,29 +163,58 @@ class ExportConfigResource(Resource):
         lock_filename = serializers.BooleanField(label="锁定文件名", default=False)
         with_id = serializers.BooleanField(label="带上ID", default=False)
 
+    @staticmethod
+    def _export_path(config: dict, lock_filename: bool) -> tuple[str, str]:
+        folder, filename = os.path.split(config["path"] or "")
+        if lock_filename or not config["path"]:
+            filename = config["name"].replace("/", "-") + ".yaml"
+        return folder, filename
+
+    @staticmethod
+    def _dump_config(parser, config: dict, with_id: bool) -> str:
+        transformed = parser.unparse(config)
+        if with_id:
+            transformed["id"] = config["id"]
+        return yaml.dump(transformed, allow_unicode=True)
+
     @classmethod
     def transform_configs(cls, parser, configs: list[dict[str, Any]], with_id: bool, lock_filename: bool):
-        """
-        配置转换为as_code格式
-        """
         for config in configs:
-            name = config["name"].replace("/", "-")
-            if config["path"]:
-                path, filename = os.path.split(config["path"])
-                # 如果锁定文件名，那么文件名就是配置名称
-                if lock_filename:
-                    filename = f"{name}.yaml"
-            else:
-                path = ""
-                filename = f"{name}.yaml"
+            folder, filename = cls._export_path(config, lock_filename)
+            yield folder, filename, cls._dump_config(parser, config, with_id)
 
-            transformed_config = parser.unparse(config)
+    @classmethod
+    def _rule_export_paths(cls, configs: list[dict], lock_filename: bool, flatten_folders: bool):
+        """按最终输出路径分组。内置策略优先保留原路径，其他策略只在导出时改名。"""
+        groups = defaultdict(list)
+        for config in configs:
+            folder, name = cls._export_path(config, lock_filename)
+            if flatten_folders:
+                folder = folder.replace("/", "-")
+            groups[folder, name].append(config)
 
-            # 是否需要带上ID
-            if with_id:
-                transformed_config["id"] = config["id"]
-
-            yield path, filename, yaml.dump(transformed_config, allow_unicode=True)
+        # list_strategy 不返回托管标记，仅在发生冲突时批量查询。
+        conflicts = [c["id"] for group in groups.values() if len(group) > 1 for c in group]
+        managed = set()
+        if conflicts:
+            managed = set(
+                StrategyModel.objects.filter(id__in=conflicts, bcs_rule_key__isnull=False).values_list("id", flat=True)
+            )
+        occupied = set(groups)
+        for (folder, name), group in groups.items():
+            if len(group) == 1:
+                yield folder, name, group[0]
+                continue
+            group.sort(key=lambda c: (c["id"] not in managed, c["id"]))
+            yield folder, name, group[0]
+            stem, ext = os.path.splitext(name)
+            index = 2
+            for config in group[1:]:
+                while (folder, f"{stem}-{index}{ext}") in occupied:
+                    index += 1
+                filename = f"{stem}-{index}{ext}"
+                occupied.add((folder, filename))
+                yield folder, filename, config
 
     @classmethod
     def export_rules(
@@ -194,6 +224,7 @@ class ExportConfigResource(Resource):
         app: str | None = None,
         with_id: bool = False,
         lock_filename: bool = False,
+        flatten_folders: bool = False,
     ) -> Iterable[tuple[str, str, str]]:
         """
         导出策略配置
@@ -254,7 +285,8 @@ class ExportConfigResource(Resource):
             set_templates=set_templates,
             dynamic_groups=dynamic_groups,
         )
-        yield from cls.transform_configs(parser, strategy_configs, with_id, lock_filename)
+        for folder, filename, config in cls._rule_export_paths(strategy_configs, lock_filename, flatten_folders):
+            yield folder, filename, cls._dump_config(parser, config, with_id)
 
     @classmethod
     def export_notice_groups(
@@ -779,6 +811,7 @@ class ExportConfigFileResource(ExportConfigResource):
                 app=app,
                 with_id=params["with_id"],
                 lock_filename=params["lock_filename"],
+                flatten_folders=True,
             ),
             "notice": self.export_notice_groups(
                 bk_biz_id=bk_biz_id,

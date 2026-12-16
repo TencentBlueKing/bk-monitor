@@ -247,6 +247,7 @@ def convert_rules(
     notice_group_ids: dict[str, int],
     action_ids: dict[str, int],
     overwrite: bool = False,
+    incremental: bool = False,
 ) -> list[dict]:
     """
     1. 渲染snippet配置, sort_keys，计算xxhash (path, snippet, md5, config)
@@ -261,7 +262,7 @@ def convert_rules(
     if app == bcs.BCS_APP:
         # 平台只按绑定或明确的历史来源匹配，绝不以同名策略覆盖业务版本。
         overwrite = False
-        path_strategies = bcs.match_rules(bk_biz_id, configs, strategies)
+        path_strategies = bcs.match_rules(bk_biz_id, configs, strategies, incremental=incremental)
     else:
         path_strategies = {strategy.path: strategy for strategy in strategies.filter(app=app)}
     name_strategies = {strategy.name.lower(): strategy for strategy in strategies} if overwrite else {}
@@ -748,6 +749,7 @@ def import_code_config(
         notice_group_ids=notice_group_ids,
         action_ids=action_ids,
         overwrite=overwrite,
+        incremental=incremental,
     )
 
     errors: dict[str, str] = get_errors(rule_records)

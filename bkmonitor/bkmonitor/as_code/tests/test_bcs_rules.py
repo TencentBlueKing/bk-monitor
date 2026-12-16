@@ -1,6 +1,9 @@
 import json
+import tarfile
 
 import pytest
+import yaml
+from django.db import connections, router
 from rest_framework.exceptions import ValidationError
 
 from bkmonitor.as_code import bcs, parse
@@ -8,7 +11,12 @@ from bkmonitor.middlewares import authentication
 from bkmonitor.models import ApiAuthToken, StrategyActionConfigRelation, StrategyModel, UserGroup
 from bkmonitor.models.as_code import AsCodeImportTask
 from bkmonitor.strategy.new_strategy import Strategy
-from monitor_web.as_code.resources import ImportConfigFileResource, ImportConfigResource
+from monitor_web.as_code.resources import (
+    ExportConfigFileResource,
+    ExportConfigResource,
+    ImportConfigFileResource,
+    ImportConfigResource,
+)
 from monitor_web.as_code.views import AsCodeViewSet
 
 pytestmark = pytest.mark.django_db(databases="__all__")
@@ -74,13 +82,98 @@ def test_reimport_and_cleanup_keep_business_copy():
     assert StrategyModel.objects.filter(pk=original.pk).exists()
 
 
-def test_unchanged_legacy_rule_is_bound_even_when_hash_matches():
+@pytest.mark.parametrize("incremental", [False, True])
+def test_unchanged_legacy_rule_is_bound_even_when_hash_matches(incremental):
     import_rules(rules())
     original = managed()
     StrategyModel.objects.filter(pk=original.pk).update(bcs_rule_key=None, is_enabled=False)
-    import_rules(rules())
+    import_rules(rules(), incremental=incremental)
     assert managed().pk == original.pk
     assert not managed().is_enabled
+
+
+@pytest.mark.parametrize("order", [("a", "b"), ("b", "a"), None])
+def test_duplicate_basenames_never_claim_flat_rule(order):
+    app = f"bcs-mr-bcs-cluster-auto-generate-monitor-rule-bcs-cluster-{BIZ}"
+    content = rules()["rule/" + PATH]
+    assert not parse.import_code_config(BIZ, app, {"rule/sample.yaml": content})
+    original = StrategyModel.objects.get(bk_biz_id=BIZ)
+    original.is_enabled = False
+    original.save()
+
+    configs = {f"rule/{folder}/sample.yaml": content for folder in ("a", "b")}
+    if order:
+        for folder in order:
+            import_rules({f"rule/{folder}/sample.yaml": content}, incremental=True)
+    else:
+        import_rules(configs)
+    original.refresh_from_db()
+    assert original.bcs_rule_key is None and not original.is_enabled and original.app == app
+    assert set(StrategyModel.objects.filter(bcs_rule_key__isnull=False).values_list("path", "is_enabled")) == {
+        ("a/sample.yaml", True),
+        ("b/sample.yaml", True),
+    }
+
+
+@pytest.mark.parametrize("archive", [True, False])
+def test_export_after_preserving_edited_rule(archive, mocker, monkeypatch, tmp_path):
+    import_rules(rules())
+    original = managed()
+    StrategyModel.objects.filter(pk=original.pk).update(bcs_rule_key=None, name="custom", is_enabled=False)
+    import_rules(rules())
+    platform = managed()
+    assert original.pk != platform.pk
+
+    # 导出查询使用同一策略库的另一个别名，测试中共用连接才能读到尚未提交的导入结果。
+    db = connections[router.db_for_write(StrategyModel)]
+    monkeypatch.setattr(connections._connections, "old_monitor_backend", db, raising=False)
+    cmdb = mocker.patch("monitor_web.as_code.resources.api", new=mocker.Mock()).cmdb
+    cmdb.get_topo_tree.return_value.convert_to_topo_link.return_value = {}
+    cmdb.get_dynamic_query.return_value = {"children": []}
+    cmdb.search_dynamic_group.return_value = []
+    params = {"bk_biz_id": BIZ, "rule_ids": [original.pk, platform.pk], "app": "bcs"}
+    if archive:
+        mocker.patch("monitor_web.as_code.resources.tempfile").mkdtemp.return_value = str(tmp_path)
+        mocker.patch("monitor_web.as_code.resources.default_storage").url.return_value = "/export"
+        mocker.patch("monitor_web.as_code.resources.send_frontend_report_event")
+        ExportConfigFileResource().request(**params)
+        with tarfile.open(tmp_path / "configs.tar.gz") as package:
+            files = {
+                member.name.removeprefix("configs/rule/"): yaml.safe_load(package.extractfile(member))
+                for member in package.getmembers()
+                if member.isfile()
+            }
+    else:
+        result = ExportConfigResource().request(
+            **params, recording_rule_ids=[], notice_group_ids=[], action_ids=[], assign_group_ids=[], dashboard_uids=[]
+        )
+        files = {key.replace("|", "/"): yaml.safe_load(value) for key, value in result["rule"].items()}
+    assert len(files) == 2
+    assert files[PATH]["name"] == platform.name
+    assert {(config["name"], config.get("enabled", True)) for config in files.values()} == {
+        ("custom", False),
+        (platform.name, True),
+    }
+    original.refresh_from_db()
+    assert original.path == PATH and original.app == "bcs" and not original.bcs_rule_key
+
+
+def test_archive_reserves_existing_names_after_flattening():
+    configs = [
+        {"id": 1, "path": "a/b/sample.yaml"},
+        {"id": 2, "path": "a-b/sample.yaml"},
+        {"id": 3, "path": "a-b/sample-2.yaml"},
+    ]
+
+    def paths(flatten):
+        entries = ExportConfigResource._rule_export_paths(configs, lock_filename=False, flatten_folders=flatten)
+        return {config["id"]: f"{folder}/{name}" for folder, name, config in entries}
+
+    assert paths(False) == {config["id"]: config["path"] for config in configs}
+    expected = {1: "a-b/sample.yaml", 2: "a-b/sample-3.yaml", 3: "a-b/sample-2.yaml"}
+    assert paths(True) == expected
+    configs.reverse()
+    assert paths(True) == expected
 
 
 @pytest.mark.parametrize("changed", [False, True])

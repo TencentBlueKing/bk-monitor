@@ -25,7 +25,7 @@ def rule_key(path: str) -> str:
     return hashlib.sha256(path.encode()).hexdigest()
 
 
-def match_rules(bk_biz_id: int, paths: dict, strategies) -> dict[str, StrategyModel]:
+def match_rules(bk_biz_id: int, paths: dict, strategies, *, incremental: bool) -> dict[str, StrategyModel]:
     """绑定优先。未绑定时只考虑本集合及旧集群导入的唯一候选。"""
     legacy_app = f"bcs-mr-bcs-cluster-auto-generate-monitor-rule-bcs-cluster-{bk_biz_id}"
     by_key = {}
@@ -37,7 +37,8 @@ def match_rules(bk_biz_id: int, paths: dict, strategies) -> dict[str, StrategyMo
             by_path[strategy.path].append(strategy)
 
     matches = {}
-    filenames = Counter(PurePosixPath(path).name for path in paths)
+    # 增量包看不到其他目录的同名规则，只有全量导入才能按唯一文件名兼容旧扁平路径。
+    filenames = Counter() if incremental else Counter(PurePosixPath(path).name for path in paths)
     for path in paths:
         bound = by_key.get(rule_key(path))
         if bound:
