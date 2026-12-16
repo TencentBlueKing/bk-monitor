@@ -75,16 +75,32 @@ logger = logging.getLogger("monitor_web")
 
 
 class _PlatformImportMixin:
+    # 旧 Web 已投递的实例反序列化时不执行 __init__，不能推定其有平台权限。
+    can_manage_bcs_rules = False
+    async_version = 2
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         # 异步导入仅序列化 Resource 实例，worker 中无法重新获取 Web 请求。
         request = get_request(peaceful=True)
         self.can_manage_bcs_rules = getattr(request, "can_manage_bcs_rules", False) is True
 
+    def _check_platform_permission(self, app):
+        if app == BCS_APP and not self.can_manage_bcs_rules:
+            raise serializers.ValidationError(_("BCS 内置策略仅允许平台导入"))
+
+    def apply_async(self, request_data, **kwargs):
+        # 与同步入口使用相同的 app 字段校验。旧 worker 不接受新任务参数，避免按旧逻辑覆盖业务策略。
+        field = self.RequestSerializer().fields["app"]
+        app = field.run_validation(field.get_value(request_data))
+        if app == BCS_APP:
+            self._check_platform_permission(app)
+            kwargs["kwargs"] = {**(kwargs.get("kwargs") or {}), "required_resource_version": 2}
+        return super().apply_async(request_data, **kwargs)
+
     def validate_request_data(self, request_data):
         params = super().validate_request_data(request_data)
-        if params["app"] == BCS_APP and not self.can_manage_bcs_rules:
-            raise serializers.ValidationError(_("BCS 内置策略仅允许平台导入"))
+        self._check_platform_permission(params["app"])
         return params
 
 

@@ -3,6 +3,7 @@ import tarfile
 
 import pytest
 import yaml
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connections, router
 from rest_framework.exceptions import ValidationError
 
@@ -12,6 +13,8 @@ from bkmonitor.models import ApiAuthToken, DetectModel, StrategyActionConfigRela
 from bkmonitor.models.as_code import AsCodeImportTask
 from bkmonitor.models.strategy import ItemModel, StrategyHistoryModel
 from bkmonitor.strategy.new_strategy import Strategy
+from core.drf_resource.exceptions import CustomException
+from core.drf_resource.tasks import run_perform_request
 from monitor_web.as_code.resources import (
     ExportConfigFileResource,
     ExportConfigResource,
@@ -504,6 +507,41 @@ def test_failed_batch_can_be_retried_without_orphan_strategies(monkeypatch):
         bcs.rule_key(PATH),
         bcs.rule_key("second.yaml"),
     }
+
+
+def test_old_queued_archive_keeps_ordinary_import_without_platform_permission(mocker):
+    importer = ImportConfigFileResource()
+    # 旧 Web 序列化的实例不包含权限字段。
+    del importer.can_manage_bcs_rules
+    mocker.patch("monitor_web.as_code.resources.send_frontend_report_event")
+    assert importer.import_config(BIZ, "as_code", True, rules())["result"]
+    assert StrategyModel.objects.get(bk_biz_id=BIZ).bcs_rule_key is None
+    with pytest.raises(ValidationError, match="BCS"):
+        importer.validate_request_data({"bk_biz_id": BIZ, "app": "bcs", "file": SimpleUploadedFile("a.zip", b"x")})
+
+
+@pytest.mark.parametrize("resource", [ImportConfigResource, ImportConfigFileResource])
+def test_only_platform_tasks_require_a_managed_import_worker(mocker, resource):
+    send = mocker.patch("core.drf_resource.base.run_perform_request.apply_async")
+    mocker.patch("core.drf_resource.base.get_request_username", return_value="operator")
+    mocker.patch("core.drf_resource.base.get_request_tenant_id", return_value="system")
+    importer = resource()
+    importer.delay({"bk_biz_id": BIZ})
+    assert "kwargs" not in send.call_args.kwargs
+    data = {"bk_biz_id": BIZ, "app": " bcs ", "can_manage_bcs_rules": True}
+    with pytest.raises(ValidationError, match="BCS"):
+        importer.delay(data)
+    send.assert_called_once()
+
+    importer.can_manage_bcs_rules = True
+    importer.delay(data)
+    options = send.call_args.kwargs
+    assert options["kwargs"] == {"required_resource_version": 2}
+    mocker.patch.object(resource, "async_version", 1)
+    perform = mocker.patch.object(importer, "perform_request")
+    with pytest.raises(CustomException, match="worker"):
+        run_perform_request.run(*options["args"], **options["kwargs"])
+    perform.assert_not_called()
 
 
 def test_platform_file_import_keeps_server_side_permission_in_worker(mocker):
