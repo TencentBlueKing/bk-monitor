@@ -569,6 +569,31 @@ def test_non_editable_strategy_rejected(config, request_data, api):
     api.save.assert_not_called()
 
 
+@pytest.mark.parametrize("locked", [False, True])
+def test_strategy_update_rejects_server_owned_strategy_even_with_forged_edit_flag(config, api, locked):
+    from kernel_api.unified_mcp.errors import build_mcp_error
+
+    request = deepcopy(config)
+    request.update(confirm=True, edit_allowed=True, source="custom")
+    if locked:
+
+        def change_protection(data, *, check_current, audit_operator):
+            config["edit_allowed"] = False
+            check_current(api.model)
+            api.save(**data)
+
+        api.save_with_audit.side_effect = change_protection
+    else:
+        config["edit_allowed"] = False
+        request["config_version"] = get_strategy_config_version(config)
+
+    with pytest.raises(alert.StrategyNotEditable, match="不允许编辑") as error:
+        alert.UpdateAlarmStrategyResource().perform_request(request)
+    assert build_mcp_error(error.value)[0] == 403
+    assert api.read.call_count == (2 if locked else 1)
+    api.save.assert_not_called()
+
+
 def test_save_timeout_is_not_retried(request_data, api):
     api.save.side_effect = TimeoutError("unknown write outcome")
     with pytest.raises(TimeoutError):
@@ -663,7 +688,8 @@ def test_full_save_reuses_explicit_identity_and_legacy_positions(config_ids, exp
         model.objects.filter.assert_not_called()
 
 
-def test_strategy_save_checks_locked_row_before_writing(mocker, settings):
+@pytest.mark.parametrize("mode", ["stale", "current", "unguarded"])
+def test_strategy_save_checks_locked_row_before_writing(mocker, settings, mode):
     from bkmonitor.strategy import new_strategy
     from monitor_web.strategies.resources import v2
 
@@ -675,25 +701,39 @@ def test_strategy_save_checks_locked_row_before_writing(mocker, settings):
     manager.filter.return_value.exclude.return_value.exists.return_value = False
     mocker.patch.object(new_strategy.StrategyHistoryModel, "objects")
     row = manager.select_for_update.return_value.get.return_value
-    strategy = Mock(id=1, bk_biz_id=2, items=[Mock(query_configs=[Mock(data_source_label="prometheus")])])
+    query = Mock(data_source_label="bk_monitor", agg_method="REAL_TIME", result_table_id="sample")
+    strategy = Mock(id=1, bk_biz_id=2, items=[Mock(query_configs=[query])])
     strategy.save.side_effect = lambda **kwargs: Strategy.save(strategy, **kwargs)
     strategy.check_aiops_access.return_value = (False, "")
     mocker.patch.object(v2, "Strategy", return_value=strategy)
     save = v2.SaveStrategyV2Resource()
-    for method in ("validate_realtime_kafka", "validate_cmdb_level", "validate_upgrade_user_groups"):
+    for method in ("validate_cmdb_level", "validate_upgrade_user_groups"):
         mocker.patch.object(save, method)
+    kafka = mocker.patch.object(v2, "api", Mock()).metadata.check_or_create_kafka_storage
+    kafka.side_effect = RuntimeError("stop before external write")
 
-    def conflict(locked):
+    def check_current(locked):
+        kafka.assert_not_called()
         assert locked is row
         atomic.assert_called_once_with(using=db)
         atomic.return_value.__enter__.assert_called_once()
         atomic.return_value.__exit__.assert_not_called()
         manager.select_for_update.return_value.get.assert_called_once_with(id=1, bk_biz_id=2)
-        raise ValidationError({"config_version": "stale"})
+        if mode == "stale":
+            raise ValidationError({"config_version": "stale"})
 
-    with pytest.raises(ValidationError, match="config_version"):
-        save.perform_request({}, check_current=conflict)
-    atomic.return_value.__exit__.assert_called_once()
+    if mode == "stale":
+        with pytest.raises(ValidationError, match="config_version"):
+            save.perform_request({}, check_current=check_current)
+        kafka.assert_not_called()
+    else:
+        with pytest.raises(RuntimeError, match="stop before external write"):
+            save.perform_request({}, check_current=check_current if mode == "current" else None)
+        kafka.assert_called_once_with(table_ids=["sample"])
+    if mode == "unguarded":
+        atomic.assert_not_called()
+    else:
+        atomic.return_value.__exit__.assert_called_once()
     row.save.assert_not_called()
     strategy.items[0].save.assert_not_called()
 

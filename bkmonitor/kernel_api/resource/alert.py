@@ -25,6 +25,7 @@ from constants.alert import DEFAULT_NOTICE_MESSAGE_TEMPLATE
 from constants.shield import ShieldEndPolicy
 from constants.strategy import DATALINK_SOURCE
 from core.drf_resource import resource
+from core.drf_resource.exceptions import CustomException
 from kernel_api.resource.mcp_response import MCPResource as Resource
 from fta_web.alert.resources import AlertTopNResource as FtaAlertTopNResource
 from fta_web.alert.resources import ListAlertTagsResource  # noqa
@@ -646,6 +647,12 @@ class CreateAlarmStrategyResource(Resource):
         return resource.strategies.save_strategy_v2.request(**request_data)
 
 
+class StrategyNotEditable(CustomException):
+    """保留管理接口原有的异常类型，个人直调时明确返回禁止编辑。"""
+
+    status_code = 403
+
+
 class UpdateAlarmStrategyResource(Resource):
     """使用完整配置更新单个告警策略（用于 AI MCP 请求）。"""
 
@@ -707,6 +714,9 @@ class UpdateAlarmStrategyResource(Resource):
             strategy = Strategy.from_models([row])[0]
             strategy.restore()
             config = strategy.to_dict(convert_dashboard=False)
+            # 只相信服务器还原的配置，首次读取和锁内复核都必须允许编辑。
+            if config.get("edit_allowed") is False or config.get("source") == DATALINK_SOURCE:
+                raise StrategyNotEditable(message="该策略不允许编辑")
             if expected_version != get_strategy_config_version(config):
                 raise ValidationError(
                     {"config_version": "策略已被其他操作更新，请重新调用 get_alarm_strategy 后再修改"}

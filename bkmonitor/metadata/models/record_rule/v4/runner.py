@@ -366,8 +366,12 @@ class RecordRuleV4Runner:
 
     @staticmethod
     def is_not_found_error(err: Exception) -> bool:
-        """粗略识别 bkbase Not Found 类错误。"""
+        """优先识别网关包装的 HTTP 状态，兼容没有 HTTP 错误码的业务异常。"""
 
+        response = getattr(err.__cause__ or err, "response", None)
+        status_code = getattr(response, "status_code", None)
+        if isinstance(status_code, int) and status_code >= 400:
+            return status_code == 404
         message = str(err).lower()
         return "not found" in message or "404" in message
 

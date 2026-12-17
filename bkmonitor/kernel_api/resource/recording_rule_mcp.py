@@ -39,13 +39,18 @@ class PreviewUpstreamError(APIException):
     default_detail = "预解析依赖服务调用失败，请稍后重试。"
 
 
+class PreviewUpstreamTimeout(PreviewUpstreamError):
+    status_code = 504
+    default_detail = "预解析依赖服务请求超时，请稍后重试。"
+
+
 class PreviewConfigResource(RecordingRuleMCPMixin, recording_rule.PreviewConfigResource):
     @staticmethod
     def resolve_error(error, path):
         # 网关可能把读超时包装成 BKAPIError。只检查异常类型，不回显上游地址和响应。
         cause = error.__cause__ if isinstance(error, BKAPIError) else error
         if isinstance(cause, requests.Timeout | ReadTimeoutError | TimeoutError):
-            return requests.Timeout("预解析依赖服务请求超时")
+            return PreviewUpstreamTimeout()
         if isinstance(error, BKAPIError | requests.RequestException):
             return PreviewUpstreamError()
 

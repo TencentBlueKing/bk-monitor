@@ -2408,15 +2408,25 @@ class SaveStrategyV2Resource(Resource):
     def perform_request(self, params, *, audit_operator=None, save_algorithm=True, check_current=None):
         strategy = Strategy(**params)
         strategy.convert()
-        self.validate_realtime_kafka(strategy)
+        if check_current is None:
+            self.validate_realtime_kafka(strategy)
         self.validate_cmdb_level(strategy)
         self.validate_upgrade_user_groups(strategy)
+
+        def prepare_update(locked):
+            # Kafka 存储可能在检查时被创建，过期请求必须在这一步之前退出。
+            check_current(locked)
+            self.validate_realtime_kafka(strategy)
 
         # issue_config 的生命周期（字段缺失 / 显式 null / dict upsert）与校验均由 Strategy 内部处理：
         # - Strategy.__init__ 通过 ISSUE_CONFIG_EMPTY sentinel 区分"字段未传"与"显式 null"，
         #   自动设置 _issue_config_in_request 与 self.issue_config
         # - strategy.save() → save_issue_config() 在落库前调用 IssueConfig.validate(self)
-        strategy.save(audit_operator=audit_operator, save_algorithm=save_algorithm, check_current=check_current)
+        strategy.save(
+            audit_operator=audit_operator,
+            save_algorithm=save_algorithm,
+            check_current=prepare_update if check_current is not None else None,
+        )
 
         # 编辑后需要重置AsCode相关配置
         StrategyModel.objects.filter(id=strategy.id).update(hash="", snippet="")

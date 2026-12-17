@@ -94,7 +94,16 @@ def test_all_tools_use_guarded_resources_and_real_routes(authenticated, mocker, 
 
 
 @pytest.mark.parametrize(
-    "observed,status", [("ok", "ok"), ("abnormal", "abnormal"), ("missing", "not_found"), ("", None), (None, None)]
+    "observed,status",
+    [
+        ("ok", "ok"),
+        ("abnormal", "abnormal"),
+        ("missing", "not_found"),
+        (404, "not_found"),
+        (503, None),
+        ("", None),
+        (None, None),
+    ],
 )
 def test_mcp_rule_observation_does_not_persist_state(authenticated, mocker, observed, status):
     rule = mocker.Mock()
@@ -107,6 +116,12 @@ def test_mcp_rule_observation_does_not_persist_state(authenticated, mocker, obse
         downstream.side_effect = TimeoutError("downstream unavailable")
     elif observed == "missing":
         downstream.side_effect = RuntimeError("Flow not found")
+    elif isinstance(observed, int):
+        response = requests.Response()
+        response.status_code = observed
+        error = BKAPIError(system_name="sample", result="" if observed == 404 else "not found")
+        error.__cause__ = requests.HTTPError(response=response)
+        downstream.side_effect = error
     else:
         downstream.return_value = {"status": {"phase": observed}}
     params = params_for(recording_rule_mcp.GetConfigResource)
@@ -195,6 +210,30 @@ def test_preview_masks_upstream_errors_and_preserves_timeouts(mocker, preview_re
         assert 0 < len(entry["message"]) < 128
     else:
         assert "errors" not in body["data"]
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_unified_preview_preserves_timeout_code(authenticated, mocker, wrapped):
+    from kernel_api.views.v4.unified_mcp import UnifiedMCPViewSet
+
+    mocker.patch.object(unified_mcp, "get_permission_client")
+    space = mocker.patch.object(recording_rule.PreviewConfigResource, "get_space")
+    space.return_value = SimpleNamespace(bk_tenant_id="tenant-a", space_type_id="bkcc", space_id="2")
+    timeout = requests.ReadTimeout("untrusted-detail")
+    error = BKAPIError(system_name="sample", result="untrusted-detail") if wrapped else timeout
+    if wrapped:
+        error.__cause__ = timeout
+    resolve_record = mocker.patch.object(recording_rule.RecordRuleV4Resolver, "resolve_record", side_effect=error)
+    router = ResourceRouter()
+    router.register("unified_mcp", UnifiedMCPViewSet)
+    url = "/api/v4/unified_mcp/execute_tool/"
+    match = resolve(url, urlconf=(path("api/v4/", include(router.urls)),))
+    body = {"tool_name": "preview_recording_rule", "tool_args": {"bk_biz_id": "2", "config": CONFIG}}
+    response = match.func(APIRequestFactory().post(url, body, format="json"), **match.kwargs)
+    resolve_record.assert_called_once()
+    assert response.data["result"] is False
+    assert response.data["code"] == 504
+    assert "untrusted-detail" not in str(response.data)
 
 
 @pytest.mark.parametrize("missing", ["user", "authenticated", "jwt", "verified", "username", "tenant"])
