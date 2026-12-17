@@ -183,6 +183,10 @@ def test_manual_group_replay_uses_native_alert_access_for_web_and_model(monkeypa
             "analysis": {
                 "alert_summary": {"alert_cause_reason": "合成结论"},
                 "alert_group": {"count": 2, "alert_ids": ["42", "43"]},
+                "tool_call_results": {
+                    "alerts_analysis": {"dimension_drill": [{"dimensions": {"region": "test"}}]},
+                    "events_analysis": {"changes": [{"event_name": "合成事件"}]},
+                },
             },
         },
         components=["report"],
@@ -193,11 +197,17 @@ def test_manual_group_replay_uses_native_alert_access_for_web_and_model(monkeypa
     monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", load)
     frames = _web_answer(interface, "重新分析告警 42", allow_manual_alert_submission=True)
     assert load.call_args.kwargs["manual"]
-    assert "关联成员" in str(frames) and "合成结论" in str(frames)
+    visible = ("关联成员", "合成结论", "合成事件")
+    assert all(text in str(frames) for text in visible)
     web = _web_history(interface)
-    assert "关联成员" in web[-1]["content"] and "合成结论" in web[-1]["content"]
+    assert all(text in web[-1]["content"] for text in visible)
     result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
-    assert [item["card_type"] for item in result["artifacts"]] == ["alert_conclusion", "alert_list"]
+    assert [item["card_type"] for item in result["artifacts"]] == [
+        "alert_conclusion",
+        "alert_list",
+        "alert_dimension",
+        "alert_event",
+    ]
     assert "requires_alert_view" not in str(result)
     run = SimpleNamespace(session_code=CODE, bk_biz_id=7, turn_id="next")
     owned = interface.retrieve_owned_chat_session.return_value
@@ -216,12 +226,44 @@ def test_report_permission_flag_does_not_replace_other_resource_checks(monkeypat
     monkeypatch.setattr(AlertDocument, "mget", lambda **kwargs: [alert])
     check = sessions._artifact_access_checker(ACTOR, 7, check_tool=lambda name, args: name == "get_alert_info")
     context = {"requires_alert_view": True}
-    assert not check({"card_type": "alert_list", "source_alert_id": "42"})
-    assert not check({"card_type": "alert_list", "query_context": context})
+    for kind in ("alert_list", "alert_event"):
+        assert not check({"card_type": kind, "source_alert_id": "42"})
+        assert not check({"card_type": kind, "source_alert_id": "42", "query_context": {"requires_alert_view": "true"}})
+        assert not check({"card_type": kind, "query_context": context})
     for kind in ("alert_log", "alert_trace", "metric_series"):
         assert not check({"card_type": kind, "source_alert_id": "42", "query_context": context})
     alert.bk_tenant_id = "other"
-    assert not check({"card_type": "alert_list", "source_alert_id": "42", "query_context": context})
+    for kind in ("alert_list", "alert_event"):
+        assert not check({"card_type": kind, "source_alert_id": "42", "query_context": context})
+
+
+@pytest.mark.parametrize(
+    ("kind", "resource", "required"),
+    [("alert_log", {"index_set_id": 3}, "search_logs"), ("alert_trace", {"app_name": "demo"}, "search_spans")],
+)
+def test_report_resource_panels_require_both_native_grants(monkeypatch, interface, kind, resource, required):
+    from bkmonitor.documents import AlertDocument
+
+    alert = SimpleNamespace(id="42", bk_tenant_id=ACTOR.tenant_id, event=SimpleNamespace(bk_biz_id=7))
+    monkeypatch.setattr(AlertDocument, "mget", lambda **kwargs: [alert])
+    grants = {"get_alert_info", required}
+
+    def permission(tool, request, biz, ctx, *, native_only=False):
+        granted = native_only and tool.name in grants
+        if tool.name == required:
+            granted = granted and resource.items() <= ctx.items()
+        return {"state": "granted" if granted else "missing", "authorization_source": "native"}
+
+    monkeypatch.setattr("kernel_api.unified_mcp.permissions.session_permission_state", permission)
+    context = {"requires_alert_view": True, **resource}
+    card = {"card_type": kind, "source_alert_id": "42", "query_context": context}
+    assert sessions._artifact_access_checker(ACTOR, 7)(card)
+    assert not sessions._artifact_access_checker(ACTOR, 7)({**card, "query_context": resource})
+    assert not sessions._artifact_access_checker(ACTOR, 7)({**card, "query_context": {"requires_alert_view": True}})
+    for name in ("get_alert_info", required):
+        grants.remove(name)
+        assert not sessions._artifact_access_checker(ACTOR, 7)(card)
+        grants.add(name)
 
 
 def _visible_web(rows):

@@ -167,6 +167,17 @@ _CARD_TYPE_TOOL_MAP: dict[str, str] = {
 }
 
 
+# 诊断面板来自同一份报告，来源告警已按原生权限复核。日志和 Trace 还须复核对应的索引集和应用。
+_DIAGNOSIS_CARD_TOOL_MAP = {
+    "alert_conclusion": "get_alert_info",
+    "alert_list": "get_alert_info",
+    "alert_dimension": "get_alert_info",
+    "alert_event": "get_alert_info",
+    "alert_log": "search_logs",
+    "alert_trace": "search_spans",
+}
+
+
 def _history_tool_access_checker(actor: WhaleActor, bk_biz_id: int):
     """Cache only identical tool/resource decisions within this read of the transcript."""
     decisions = {}
@@ -308,15 +319,14 @@ def _artifact_access_checker(actor: WhaleActor, bk_biz_id: int, *, check_tool=No
             context = artifact.get("query_context") or {}
             if not isinstance(context, dict):
                 return False
-            if card_type == "alert_list" and context.get("requires_alert_view") is True:
-                # 报告成员已在发布时按租户和业务核验，普通列表仍需 list_alerts 权限。
+            if context.get("requires_alert_view") is True and card_type in _DIAGNOSIS_CARD_TOOL_MAP:
                 if not source_alert_id:
                     return False
-                required_tool = "get_alert_info"
+                required_tool = _DIAGNOSIS_CARD_TOOL_MAP[card_type]
             if source_alert_id:
                 key = "id" if required_tool == "get_alert_info" else "alert_id"
                 context = {**context, key: source_alert_id}
-            if card_type == "alert_log" and not check_tool("search_logs", context):
+            if required_tool == "get_alert_log_relations" and not check_tool("search_logs", context):
                 return False
             return check_tool(required_tool, context)
         return True
