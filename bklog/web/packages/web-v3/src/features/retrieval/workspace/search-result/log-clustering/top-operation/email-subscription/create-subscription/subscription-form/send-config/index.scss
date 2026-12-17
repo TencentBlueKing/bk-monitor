@@ -8,17 +8,28 @@
     margin-top: 16px;
   }
 
-  .send-config-form {
-    .bk-form-content {
-      margin-left: 96px !important;
-      min-height: 20px;
+  .subscription-recipient,
+  .subscription-frequency {
+    > .t-form__controls > .t-form__controls-content {
+      flex-direction: column;
+      align-items: flex-start;
     }
-    .bk-label {
-      width: 72px !important;
-      padding: 0;
-      min-height: 20px !important;
-      height: 30px !important;
-    }
+  }
+
+  .subscription-recipient > .t-form__controls > .t-form__controls-content {
+    gap: var(--bklog-space-8);
+  }
+
+  .subscription-recipient-type {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .subscription-channel-input {
+    inline-size: 100%;
+    min-inline-size: 0;
   }
 
   .title {

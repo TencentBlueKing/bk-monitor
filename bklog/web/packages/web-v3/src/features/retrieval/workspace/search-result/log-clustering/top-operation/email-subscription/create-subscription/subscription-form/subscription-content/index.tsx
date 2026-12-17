@@ -227,7 +227,7 @@ export default defineComponent({
               rules,
             },
           }}
-          label-width={200}
+          label-width={96}
         >
           {props.mode === 'create' && (
             <t-form-item required-mark={false}
