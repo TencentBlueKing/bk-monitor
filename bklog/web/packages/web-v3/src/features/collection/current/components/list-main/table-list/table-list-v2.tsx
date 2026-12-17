@@ -39,7 +39,6 @@ import useLocale from '@/shared/composables/use-locale';
 import { getFeatureToggleStatus, isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
 
 import * as authorityMap from '@/shared/lib/authority-map';
-import tippy, { type Instance } from 'tippy.js';
 import { tenantManager, UserInfoLoadedEventData } from '@/features/retrieval/core/tenant-manager';
 import axios from 'axios';
 import {
@@ -240,7 +239,6 @@ const HEIGHT_CONSTANTS = {
  * 延迟时间常量
  */
 const DELAY_CONSTANTS = {
-  MENU_POP_INIT: 1000, // 菜单弹窗初始化延迟
   PAGINATION_HEIGHT_CALC: 150, // 分页高度计算延迟
   RESIZE_OBSERVER: 200, // 尺寸监听器延迟
 } as const;
@@ -465,7 +463,6 @@ export default defineComponent({
       }
     };
 
-    let tippyInstances: Instance[] = [];
     let collectStatusTimer: ReturnType<typeof setTimeout> | null = null;
     let isUnmounted = false;
     const IFilterValues = ref<IFilterValues>({
@@ -1513,18 +1510,6 @@ export default defineComponent({
     });
 
     /**
-     * 销毁所有 tippy 实例
-     * 使用 for...of 循环替代 forEach，提高性能
-     */
-    const destroyTippyInstances = () => {
-      for (const instance of tippyInstances) {
-        instance?.hide();
-        instance?.destroy();
-      }
-      tippyInstances = [];
-    };
-
-    /**
      * 重新刷新表格
      */
     const reloadList = () => {
@@ -1592,17 +1577,6 @@ export default defineComponent({
     };
 
     watch(
-      () => listLoading.value,
-      (val: boolean) => {
-        if (!val) {
-          setTimeout(() => {
-            initMenuPop();
-          }, DELAY_CONSTANTS.MENU_POP_INIT);
-        }
-      },
-    );
-
-    watch(
       () => (props.indexSet as IListItemData)?.index_set_id,
       () => {
         // 归属属于个人设置，切换索引集时保持不重置（「全部」视图下不生效但保留存储值）
@@ -1625,63 +1599,6 @@ export default defineComponent({
         getCollectorFieldEnums();
       },
     );
-
-    /**
-     * 初始化操作下拉列表的 tippy 实例
-     */
-    const initMenuPop = () => {
-      // 销毁旧实例，避免重复绑定
-      destroyTippyInstances();
-
-      const targets = document.querySelectorAll('.v2-log-collection-table .t-table--layout-fixed .table-more-btn');
-      // 确保 targets 存在且不为空
-      if (!targets || targets.length === 0) {
-        return;
-      }
-
-      // 将 NodeList 转换为数组，并过滤掉 null 值
-      const validTargets = Array.from(targets).filter((target): target is HTMLElement => target instanceof HTMLElement);
-
-      if (validTargets.length === 0) {
-        return;
-      }
-
-      try {
-        const instances = tippy(validTargets, {
-          trigger: 'click',
-          placement: 'bottom-end',
-          theme: 'light table-menu-popover',
-          interactive: true,
-          hideOnClick: true,
-          arrow: false,
-          offset: [0, 4],
-          appendTo: () => document.body,
-          onShow(instance) {
-            const ref = instance.reference as HTMLElement;
-            ref?.classList?.add('is-hover');
-          },
-          onHide(instance) {
-            const ref = instance.reference as HTMLElement;
-            ref?.classList?.remove('is-hover');
-          },
-          content(reference) {
-            const btn = reference as HTMLElement;
-            if (!btn) {
-              return document.createElement('div');
-            }
-            // 约定：内容紧跟在按钮后的兄弟元素中
-            const container = btn.nextElementSibling as HTMLElement | null;
-            const contentNode = container?.querySelector('.row-menu-content') as HTMLElement | null;
-            return (contentNode ?? container ?? document.createElement('div')) as unknown as Element;
-          },
-        });
-
-        // tippy 返回单个或数组，这里统一转为数组
-        tippyInstances = Array.isArray(instances) ? instances : [instances];
-      } catch (error) {
-        console.error('初始化菜单弹窗失败:', error);
-      }
-    };
 
     /** 获取全量标签列表 */
     const fetchLabelList = () => {
@@ -1768,7 +1685,6 @@ export default defineComponent({
 
     onBeforeUnmount(() => {
       tenantManager.off('userInfoUpdated', handleUserInfoUpdated);
-      destroyTippyInstances();
       // 清除状态轮询定时器
       stopCollectStatusTimer();
       // 标记组件已卸载
@@ -2136,11 +2052,6 @@ export default defineComponent({
     const handleMenuClick = (key: string, row: ITableRowData) => {
       // 前置校验：视觉禁用的菜单项，点击也不应执行
       if (!getOperatorCanClick(row, key)) return;
-
-      // 关闭所有 tippy 实例
-      for (const instance of tippyInstances) {
-        instance?.hide();
-      }
 
       if (key === 'data_processing') {
         if (!checkCollectionManageAuth(row)) return;
