@@ -385,7 +385,9 @@ class LookupPermissionsResource(Resource):
             result = _mixed_permission_scopes([target], validated_request_data, get_permission_client())
             result["config_action"] = target.iam_action
             if result["missing_permissions"]:
-                result["next_step"] = "申请对应业务的配置管理权限后重试"
+                result["next_step"] = (
+                    result["missing_permissions"][0].get("apply_guide") or "申请对应业务的配置管理权限后重试"
+                )
             return result
 
         selected_tools = registry.list(tool_name=tool_name, category=category)

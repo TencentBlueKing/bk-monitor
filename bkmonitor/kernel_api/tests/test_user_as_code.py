@@ -396,6 +396,14 @@ def test_import_denies_when_any_required_permission_is_missing(authenticated, mo
     perform.assert_not_called()
 
 
+def test_dashboard_probe_checks_role_and_propagates_provider_failure(authenticated):
+    authenticated.dashboard_role.return_value = GrafanaRole.Editor
+    assert user_as_code.can_import_dashboards(authenticated.request.user, 2)
+    authenticated.dashboard_role.side_effect = TimeoutError
+    with pytest.raises(TimeoutError):
+        user_as_code.can_import_dashboards(authenticated.request.user, 2)
+
+
 def test_import_dashboard_supports_v4_new_and_all_edit_and_rejects_viewer(authenticated, mocker):
     authenticated.dashboard_role.return_value = GrafanaRole.Viewer
     perform = mocker.patch.object(ImportConfigResource, "perform_request", return_value={"result": True})
@@ -405,6 +413,7 @@ def test_import_dashboard_supports_v4_new_and_all_edit_and_rejects_viewer(authen
     authenticated.permission.return_value.filter_visible_resource_ids.return_value = SimpleNamespace(
         all_granted=False, visible_ids=["101|d1"]
     )
+    assert user_as_code.can_import_dashboards(authenticated.request.user, 2) is False
     with pytest.raises(PermissionDenied, match="dashboard manage"):
         user_as_code.UserImportConfigResource().request(
             bk_biz_id=2,
@@ -417,6 +426,7 @@ def test_import_dashboard_supports_v4_new_and_all_edit_and_rejects_viewer(authen
     authenticated.permission.return_value.filter_visible_resource_ids.return_value = SimpleNamespace(
         all_granted=True, visible_ids=[]
     )
+    assert user_as_code.can_import_dashboards(authenticated.request.user, 2) is True
     assert user_as_code.UserImportConfigResource().request(
         bk_biz_id=2,
         configs={"grafana/d.json": "{}"},
@@ -1268,7 +1278,8 @@ def test_dashboard_import_uses_authenticated_operator(authenticated, mocker, ent
 
 
 @pytest.mark.parametrize("operator", [("editor", "Editor"), ("owner", "Admin"), None])
-def test_dashboard_import_grafana_identity(mocker, settings, operator):
+@pytest.mark.parametrize("overwrite", [True, False])
+def test_dashboard_import_grafana_identity(mocker, settings, operator, overwrite):
     from api.grafana import default as grafana
 
     settings.GRAFANA_URL = "http://grafana.invalid/"
@@ -1285,7 +1296,11 @@ def test_dashboard_import_grafana_identity(mocker, settings, operator):
     send.return_value.status_code = 200
     send.return_value.json.return_value = {"id": 4}
 
-    as_code_parse.sync_grafana_dashboards(2, {"folder/d.json": {"title": "d"}}, operator)
+    as_code_parse.sync_grafana_dashboards(
+        2, {"folder/d.json": {"title": "d", "uid": "retained"}}, operator, overwrite=overwrite
+    )
+    assert send.call_args.kwargs["json"]["overwrite"] is overwrite
+    assert send.call_args.kwargs["json"]["dashboard"]["uid"] == "retained"
     if operator:
         create_user.assert_called_once_with(operator[0], display_name="display")
         sync_role.assert_called_once_with(1, 3, operator[1])
@@ -1304,6 +1319,13 @@ def test_dashboard_import_grafana_identity(mocker, settings, operator):
     with pytest.raises(ValueError, match="denied"):
         as_code_parse.sync_grafana_dashboards(2, {"d.json": {"title": "d"}}, operator)
     send.assert_called_once()
+
+
+def test_dashboard_batch_rejects_invalid_paths_before_any_write(mocker):
+    create_org = mocker.patch.object(as_code_parse, "get_or_create_org")
+    with pytest.raises(ValueError, match="single folder"):
+        as_code_parse.sync_grafana_dashboards(2, {"a.json": {}, "a/b/c.json": {}})
+    create_org.assert_not_called()
 
 
 def test_mcp_dashboard_rejects_viewer_before_import(authenticated, mocker):

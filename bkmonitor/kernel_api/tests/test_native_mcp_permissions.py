@@ -140,6 +140,14 @@ def io(monkeypatch):
     monkeypatch.setattr(auth, "_log_iam", lambda user: iam)
     monkeypatch.setattr(auth, "log_index_sets", catalog)
     monkeypatch.setattr(auth, "_monitor_permission", lambda user: monitor)
+    # 这里只替换外部角色查询，V4 用户授权组合由 test_user_as_code 覆盖。
+    monkeypatch.setattr(
+        auth,
+        "_can_import_dashboards",
+        lambda user, biz: monitor.iam_client.is_allowed(
+            monitor.make_request("manage_dashboard_v2", [auth._business_resource(biz)])
+        ),
+    )
     dispatcher = ModuleType("kernel_api.unified_mcp.dispatcher")
     dispatcher.dispatch_tool = Mock(return_value={"ok": True})
     monkeypatch.setitem(sys.modules, dispatcher.__name__, dispatcher)
@@ -5046,7 +5054,7 @@ def test_config_check_never_inherits_query_permission(permission_lookup, io):
     io.dispatch.assert_not_called()
 
 
-def test_cli_discovery_reports_management_access_without_granting_writes(request_factory, io):
+def test_cli_discovery_reports_management_access_without_granting_writes(request_factory, io, monkeypatch):
     request = request_factory()
     lookup = source_method(
         "kernel_api/resource/unified_mcp.py",
@@ -5064,13 +5072,100 @@ def test_cli_discovery_reports_management_access_without_granting_writes(request
         "page_size": 50,
         "available_only": True,
     }
-    io.monitor.iam_client.is_allowed.side_effect = lambda q: q.action.id == "using_dashboard_mcp"
+    check = Mock(return_value=False)
+    monkeypatch.setattr(auth, "_can_import_dashboards", check)
+    io.monitor.iam_client.is_allowed.side_effect = AssertionError("unexpected legacy permission check")
     assert lookup(NS(), query)["tools"] == []
-    io.monitor.iam_client.is_allowed.side_effect = lambda q: q.action.id == "manage_dashboard_v2"
+    check.return_value = True
     cards = lookup(NS(), query)["tools"]
+    assert all(card["authorization_options"][0]["minimum_grafana_role"] == "Editor" for card in cards)
     assert {card["name"] for card in cards} == {"create_dashboard", "update_dashboard"}
     assert all(card["config_action"] == "manage_dashboard_v2" for card in cards)
     io.dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["create_dashboard", "update_dashboard"])
+def test_config_dashboard_uses_import_permissions(monkeypatch, direct_gateway, permission_lookup, io, name):
+    check = Mock(return_value=True)
+    monkeypatch.setattr(auth, "_can_import_dashboards", check)
+    io.monitor.iam_client.is_allowed.side_effect = AssertionError("unexpected legacy permission check")
+    params = {"bk_biz_id": 2, "configs": {"grafana/folder/a.json": "{}"}, "confirm": True}
+    assert permission_lookup(tool_name=name, bk_biz_id=2, for_config=True)["authorized"]
+    assert direct_gateway(name, params)[0].status_code == 200
+    check.return_value = False
+    missing = permission_lookup(tool_name=name, bk_biz_id=2, for_config=True)
+    assert not missing["authorized"]
+    assert "Editor" in missing["next_step"]
+    io.monitor.iam_client.get_apply_url.assert_not_called()
+    assert direct_gateway(name, params)[0].status_code == 403
+    io.dispatch.assert_called_once()
+
+
+@pytest.mark.parametrize("id_type", [int, str])
+def test_config_strategy_detail_round_trip(direct_gateway, io, id_type):
+    query = {
+        "id": id_type(4),
+        "alias": "a",
+        "data_source_label": "bk_monitor",
+        "data_type_label": "time_series",
+        "metric_field": "sample_count",
+        "data_label": "sample",
+        "unit": "ms",
+        "agg_interval": 60,
+    }
+    item = {
+        "id": id_type(3),
+        "name": "sample",
+        "query_configs": [query],
+        "no_data_config": {},
+        "target": [],
+        "algorithms": [{"id": 8, "type": "Threshold", "config": [[{"method": "gt", "threshold": 7}]]}],
+        "time_delay": 60,
+        "access_lookback_periods": 2,
+        "query_output_config": {"response_contract": "sample"},
+    }
+    detail = {
+        "id": id_type(1),
+        "bk_biz_id": 2,
+        "name": "sample",
+        "type": "monitor",
+        "source": "bk_monitor",
+        "scenario": "os",
+        "is_enabled": True,
+        "is_invalid": False,
+        "invalid_type": "",
+        "version": "v2",
+        "create_time": "earlier",
+        "update_time": "current",
+        "config_version": "revision",
+        "edit_allowed": True,
+        "create_user": "creator",
+        "update_user": "editor",
+        "items": [item],
+        "detects": [{"id": id_type(5), "level": 2, "trigger_config": {}, "recovery_config": {}}],
+        "notice": {"user_groups": [6], "user_group_list": []},
+        "actions": [{"id": 7, "user_group_list": []}],
+        "labels": [],
+        "app": "",
+        "path": "",
+        "priority": None,
+        "priority_group_key": "",
+        "metric_type": "time_series",
+        "issue_config": None,
+        "confirm": True,
+    }
+    item["algorithms"][0]["config"][0][0]["threshold"] = 9
+    response, *_ = direct_gateway("update_alarm_strategy", detail)
+    assert response.status_code == 200, response.content
+    sent = io.dispatch.call_args.args[1]
+    assert sent["config_version"] == "revision" and sent["update_time"] == "current"
+    assert not {"version", "edit_allowed", "create_time", "create_user", "update_user"}.intersection(sent)
+    assert sent["items"] == [{k: v for k, v in item.items() if k not in {"time_delay", "access_lookback_periods"}}]
+    assert sent["notice"] == {"user_groups": [6]} and sent["actions"] == [{"id": 7}]
+    assert "time_delay" in item
+    for invalid in [{"from_dashboard": {}}, {"config_version": None}, {"items": [{**item, "unknown": 0}]}]:
+        assert direct_gateway("update_alarm_strategy", {**detail, **invalid})[0].status_code == 400
+    io.dispatch.assert_called_once()
 
 
 def test_config_schema_reports_management_action_only():
@@ -5084,6 +5179,10 @@ def test_config_schema_reports_management_action_only():
     assert schema["permission"]["mode"] == "management"
     assert "MCP 权限优先" not in schema["description"]
     assert schema["permission"]["action_id"] == "manage_dashboard_v2"
+    assert schema["permission"]["authorization_options"] == [
+        {"minimum_grafana_role": "Editor"},
+        {"business_action": "new_dashboard", "all_dashboards_action": "edit_single_dashboard"},
+    ]
     assert schema["execution"]["requires_confirmation"] is True
     assert schema["input_schema"]["properties"]["configs"]["type"] == "object"
     with pytest.raises(ValidationError):
@@ -5092,7 +5191,13 @@ def test_config_schema_reports_management_action_only():
 
 @pytest.mark.parametrize(
     "path,content",
-    [("rule/a.yaml", "{}"), ("grafana/../a.json", "{}"), ("grafana/b.json", "[]"), ("grafana/b.json", "{")],
+    [
+        ("rule/a.yaml", "{}"),
+        ("grafana/a/b/c.json", "{}"),
+        ("grafana/../a.json", "{}"),
+        ("grafana/b.json", "[]"),
+        ("grafana/b.json", "{"),
+    ],
 )
 def test_config_dashboard_import_rejects_invalid_entries_as_a_batch(direct_gateway, io, path, content):
     params = {"bk_biz_id": "2", "configs": {"grafana/a.json": "{}", path: content}, "confirm": True}

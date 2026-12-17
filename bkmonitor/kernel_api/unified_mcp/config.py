@@ -1,12 +1,13 @@
 """Explicitly authorized user configuration operations, independent of MCP Server grants."""
 
 import json
-import posixpath
+from copy import deepcopy
 from dataclasses import replace
 
 from django.core.exceptions import ImproperlyConfigured
 from rest_framework.exceptions import ValidationError
 
+from bkmonitor.as_code.dashboard import split_dashboard_path
 from kernel_api.unified_mcp.registry import (
     NATIVE_PERMISSIONS,
     TOOL_ACTIONS,
@@ -55,18 +56,39 @@ def config_tool(tool: ToolDefinition) -> ToolDefinition | None:
     )
 
 
+def project_strategy_update(args: dict) -> dict:
+    """保留原始可写配置和并发版本，仅移除详情中的展示字段及后台维护字段。"""
+    result = deepcopy(args)
+    for key in ("version", "edit_allowed", "create_time", "create_user", "update_user"):
+        result.pop(key, None)
+    items = result.get("items")
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict):
+                item.pop("time_delay", None)
+                item.pop("access_lookback_periods", None)
+    notice = result.get("notice")
+    if isinstance(notice, dict):
+        notice.pop("user_group_list", None)
+    actions = result.get("actions")
+    if isinstance(actions, list):
+        for action in actions:
+            if isinstance(action, dict):
+                action.pop("user_group_list", None)
+    return result
+
+
 def validate_config_payload(tool, args):
     """Reject mixed imports before dispatch. The legacy importer silently drops non-dashboard paths."""
     if tool.name not in {"create_dashboard", "update_dashboard"}:
         return
     for path, content in args["configs"].items():
-        if (
-            not path.startswith("grafana/")
-            or not path.endswith(".json")
-            or posixpath.normpath(path) != path
-            or "\\" in path
-        ):
+        if not path.startswith("grafana/") or not path.endswith(".json"):
             raise ValidationError({"configs": "Expected dashboard JSON paths under grafana/."})
+        try:
+            split_dashboard_path(path.removeprefix("grafana/"))
+        except ValueError as exc:
+            raise ValidationError({"configs": str(exc)}) from exc
         try:
             dashboard = json.loads(content)
         except (ValueError, RecursionError) as exc:

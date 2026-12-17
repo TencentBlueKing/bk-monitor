@@ -31,7 +31,9 @@ def test_update_business_ids_allow_negative_business_ids(serializer_class):
     assert serializer_class().fields["bk_biz_id"].run_validation(-2) == -2
 
 
-def test_update_custom_report_forwards_parent_index_set_ids(monkeypatch):
+@pytest.mark.parametrize("changes", [{}, {"is_display": True}, {"category_id": "other", "description": "edited"}])
+def test_update_custom_report_forwards_parent_index_set_ids(monkeypatch, changes):
+    current = {"category_id": "application", "description": "original", "is_display": False}
     update_custom_report = Mock(return_value=True)
     monkeypatch.setattr(
         special_update_module,
@@ -43,6 +45,7 @@ def test_update_custom_report_forwards_parent_index_set_ids(monkeypatch):
                         "bk_biz_id": 2,
                         "collector_scenario_id": "custom",
                         "custom_type": "log",
+                        **current,
                     }
                 ),
                 update_custom_report=update_custom_report,
@@ -55,6 +58,7 @@ def test_update_custom_report_forwards_parent_index_set_ids(monkeypatch):
             "collector_config_id": 21,
             "collector_config_name": "custom",
             "parent_index_set_ids": [11, 12],
+            **changes,
             "confirm": True,
         }
     )
@@ -66,8 +70,36 @@ def test_update_custom_report_forwards_parent_index_set_ids(monkeypatch):
         "collector_config_id": 21,
         "updated": True,
     }
+    for key, value in (current | changes).items():
+        assert update_custom_report.call_args.kwargs[key] == value
     assert update_custom_report.call_args.kwargs["parent_index_set_ids"] == [11, 12]
     assert update_custom_report.call_args.kwargs["enforce_permission"] is True
+
+
+@pytest.mark.parametrize("existing", [{"description": ""}, {"description": None}, {"description": "existing"}])
+def test_custom_report_stops_when_existing_values_cannot_be_preserved(monkeypatch, existing):
+    collector = {
+        "bk_biz_id": 2,
+        "collector_scenario_id": "custom",
+        "custom_type": "log",
+        "category_id": "application",
+        **existing,
+    }
+    client = Mock()
+    client.data_bus_collectors.return_value = collector
+    monkeypatch.setattr(special_update_module, "api", SimpleNamespace(log_search=client))
+    with pytest.raises(ValidationError) as error:
+        UpdateCustomReportResource().perform_request(
+            {
+                "bk_biz_id": 2,
+                "collector_config_id": 21,
+                "collector_config_name": "custom",
+                "parent_index_set_ids": [11],
+                "confirm": True,
+            }
+        )
+    assert ("is_display" if existing["description"] else "description") in error.value.detail
+    client.update_custom_report.assert_not_called()
 
 
 def test_update_third_party_es_forwards_space_and_parent_index_set_ids(monkeypatch):

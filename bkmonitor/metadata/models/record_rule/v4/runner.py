@@ -313,6 +313,16 @@ class RecordRuleV4Runner:
                 return {"status": RecordRuleV4FlowStatus.NOT_FOUND.value}
             raise
 
+    def observe_flow_status(self, flow) -> str | None:
+        """仅读取运行状态，查询失败由调用方区分观测不可用与实际异常。"""
+        flow_info = api.bkdata.get_data_link(
+            bk_tenant_id=self.rule.bk_tenant_id,
+            namespace=RECORD_RULE_V4_BKBASE_NAMESPACE,
+            kind="flows",
+            name=flow.flow_name,
+        )
+        return self.extract_flow_status(flow_info or {})
+
     def refresh_flow_health(self) -> str:
         """观测 applied Flow 的实际状态并同步到 group condition。"""
 
@@ -325,13 +335,7 @@ class RecordRuleV4Runner:
             return RecordRuleV4FlowStatus.ABNORMAL.value
 
         try:
-            flow_info = api.bkdata.get_data_link(
-                bk_tenant_id=self.rule.bk_tenant_id,
-                namespace=RECORD_RULE_V4_BKBASE_NAMESPACE,
-                kind="flows",
-                name=flow.flow_name,
-            )
-            status = self.extract_flow_status(flow_info or {})
+            status = self.observe_flow_status(flow) or RecordRuleV4FlowStatus.ABNORMAL.value
             message = ""
             observe_succeeded = status == RecordRuleV4FlowStatus.OK.value
         except Exception as err:
@@ -368,8 +372,8 @@ class RecordRuleV4Runner:
         return "not found" in message or "404" in message
 
     @staticmethod
-    def extract_flow_status(flow_info: dict[str, Any]) -> str:
-        """把 bkbase 返回的多种状态结构归一成 ok / abnormal。"""
+    def extract_flow_status(flow_info: dict[str, Any]) -> str | None:
+        """把 bkbase 返回的多种状态结构归一成 ok / abnormal，缺失状态单独返回 None。"""
 
         status_info = flow_info.get("status") or {}
         if isinstance(status_info, str):
@@ -387,4 +391,4 @@ class RecordRuleV4Runner:
                         if str(value).lower() == "ok"
                         else RecordRuleV4FlowStatus.ABNORMAL.value
                     )
-        return RecordRuleV4FlowStatus.ABNORMAL.value
+        return None

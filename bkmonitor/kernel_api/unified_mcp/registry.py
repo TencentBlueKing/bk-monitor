@@ -1050,6 +1050,10 @@ class ToolDefinition:
         return args
 
     @property
+    def dashboard_import(self) -> bool:
+        return self.config_only and self.name in {"create_dashboard", "update_dashboard"}
+
+    @property
     def native_only(self) -> bool:
         return self.config_only or self.name in NATIVE_ONLY_PERMISSIONS
 
@@ -1123,7 +1127,14 @@ class ToolDefinition:
             return {"mode": "exempt", "reason": "platform-visible metadata discovery"}
         if self.native_only:
             mode = "management" if self.config_only else "native_only"
-            return {**self._public_native_permission(self.native_permission), "mode": mode}
+            payload = {**self._public_native_permission(self.native_permission), "mode": mode}
+            if self.dashboard_import:
+                # action_id 保留为 CLI 的稳定配置标识，实际授权取决于目标业务的权限模型。
+                payload["authorization_options"] = [
+                    {"minimum_grafana_role": "Editor"},
+                    {"business_action": "new_dashboard", "all_dashboards_action": "edit_single_dashboard"},
+                ]
+            return payload
         if self.native_permission:
             return {
                 "system_id": settings.BK_IAM_SYSTEM_ID,
@@ -1158,6 +1169,11 @@ class ToolDefinition:
             "description": self.description,
             "risk": self.risk,
             "execution_status": "executable",
+            **(
+                {"authorization_options": self.permission_payload()["authorization_options"]}
+                if self.dashboard_import
+                else {}
+            ),
             **({"config_action": self.iam_action} if self.config_only else {}),
             "requires_confirmation": self.requires_confirmation,
             "required_context": required_context,

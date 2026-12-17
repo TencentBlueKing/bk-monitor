@@ -646,6 +646,8 @@ def build_save_payload(
     bk_biz_id: str | int,
     folder: str = "",
     meta: dict[str, Any] | None = None,
+    *,
+    confirmed: bool = False,
 ) -> dict[str, Any]:
     enveloped = ensure_iac_envelope(dashboard)
     title = enveloped.get("title") or (meta or {}).get("title") or "dashboard"
@@ -664,9 +666,14 @@ def build_save_payload(
             "body_param": {
                 "bk_biz_id": str(bk_biz_id),
                 "configs": configs_obj,
+                "confirm": confirmed is True,
             }
         },
-        "note": "Pass mcp_arguments unchanged. configs is a dict: path -> Grafana JSON string. MCP schema may say string; the API requires a dict.",
+        "note": (
+            "Pass mcp_arguments unchanged."
+            if confirmed is True
+            else "Preview only. After user approval, rebuild with --confirm before calling MCP."
+        ),
     }
 
 
@@ -775,7 +782,7 @@ def cmd_extract_promql(args: argparse.Namespace) -> int:
 def cmd_build_save(args: argparse.Namespace) -> int:
     dashboard = load_json(args.file)
     meta = load_json(args.meta) if args.meta else {}
-    payload = build_save_payload(dashboard, args.bk_biz_id, args.folder or "", meta)
+    payload = build_save_payload(dashboard, args.bk_biz_id, args.folder or "", meta, confirmed=args.confirm)
     if args.out:
         dump_json(args.out, payload)
         payload["payload_file"] = str(Path(args.out))
@@ -836,6 +843,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--folder", default="")
     p.add_argument("--meta")
     p.add_argument("--out")
+    p.add_argument("--confirm", action="store_true", help="Build a writable payload only after user approval")
     p.set_defaults(func=cmd_build_save)
     return parser
 

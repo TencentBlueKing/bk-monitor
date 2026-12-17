@@ -22,7 +22,7 @@ description: Create a BlueKing iframe Grafana dashboard by generating complete G
 5. `python scripts/dashboard_tools.py summary --file dashboard.json` 自检 panel 列表。
 6. 对每个有查询的 panel：`validate-query`；再 `extract-promql`，无 `$变量` 时用 `execute_range_query` 探针（近 1h）。
 7. `build-save --file dashboard.json --bk-biz-id <id> --folder "<目录>"`。
-8. 向用户确认后，把返回的 `mcp_arguments` **原样**传给 `dashboard-edit.create_dashboard`。
+8. 先用上一步的结果预览业务、路径和 uid，禁止提交预览参数。用户确认后，给原命令加 `--confirm` 重新生成，检查 `body_param.confirm` 为布尔值 `true`，把新的 `mcp_arguments` **原样**传给 `dashboard-edit.create_dashboard`。
 9. 成功后把 summary（uid、每个 panel 的 id/title/type）回给用户，方便下一轮走 edit。
 
 ## 生成时必须带上

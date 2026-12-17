@@ -427,6 +427,15 @@ class AuthenticationMiddleware(MiddlewareMixin):
         except Exception as exc:
             # 所有失败都必须带可读原因：校验、权限、平台业务异常透传自身消息，未知异常至少返回类型和 trace_id。
             error_type = type(exc).__name__
+            if not unified and tool.name == "preview_recording_rule":
+                from core.errors.recording_rule import RecordingRulePreviewError
+                from kernel_api.exceptions import api_exception_handler
+
+                if isinstance(exc, RecordingRulePreviewError):
+                    # 预解析业务错误按原接口约定返回 200 和结构化 errors，其余异常沿用 MCP 转换。
+                    response = api_exception_handler(exc, {"request": request})
+                    status_code, status = response.status_code, "invalid_params"
+                    return JsonResponse(response.data, status=status_code)
             status_code, status, message, data = build_mcp_error(
                 exc, get_mcp_trace_id(request), request.META.get("HTTP_X_BKAPI_REQUEST_ID", "")
             )

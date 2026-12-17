@@ -21,12 +21,13 @@
 
 ## 写
 
-只传 `build-save` 给出的 `mcp_arguments`：
+`build-save` 默认生成 `confirm=false` 的预览，禁止提交。用户确认业务、路径、uid 和变更后，用相同文件和参数加 `--confirm` 重新生成，将新的 `mcp_arguments` 原样传给创建或更新工具。
 
 ```json
 {
   "body_param": {
     "bk_biz_id": "<bk_biz_id>",
+    "confirm": true,
     "configs": {
       "grafana/主机监控/主机监控仪表盘.json": "{...Grafana JSON string...}"
     }

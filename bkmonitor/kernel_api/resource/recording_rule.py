@@ -183,26 +183,28 @@ class GetConfigResource(RecordingRuleResource):
 
     def perform_request(self, params):
         rule = self.get_rule(params)
-        observation = None
-        if params["with_status"]:
-            if rule.get_applied_flow() is None:
-                observation = {"succeeded": False, "flow_status": None, "error": "尚未下发 Flow"}
-            else:
-                try:
-                    status = RecordRuleV4Operator(
-                        rule, source="api", operator=get_request_username(default="api")
-                    ).refresh_flow_health()
-                    event = rule.events.order_by("-id").first()
-                    message = (event.message or event.reason) if event else ""
-                    observation = {
-                        "succeeded": status == "ok",
-                        "flow_status": status,
-                        "error": "" if status == "ok" else message or status,
-                    }
-                except Exception as error:
-                    observation = {"succeeded": False, "flow_status": None, "error": str(error)}
-                rule.refresh_from_db()
+        observation = self.observe(rule) if params["with_status"] else None
         return {"rule": serialize_rule(rule), "config": dump_rule(rule), "observation": observation}
+
+    @staticmethod
+    def observe(rule):
+        if rule.get_applied_flow() is None:
+            return {"succeeded": False, "flow_status": None, "error": "尚未下发 Flow"}
+        try:
+            status = RecordRuleV4Operator(
+                rule, source="api", operator=get_request_username(default="api")
+            ).refresh_flow_health()
+            event = rule.events.order_by("-id").first()
+            message = (event.message or event.reason) if event else ""
+            observation = {
+                "succeeded": status == "ok",
+                "flow_status": status,
+                "error": "" if status == "ok" else message or status,
+            }
+        except Exception as error:
+            observation = {"succeeded": False, "flow_status": None, "error": str(error)}
+        rule.refresh_from_db()
+        return observation
 
 
 class ApplyConfigResource(RecordingRuleResource):

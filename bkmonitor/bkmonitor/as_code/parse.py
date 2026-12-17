@@ -32,6 +32,7 @@ from bkmonitor.action.utils import (
     get_user_group_strategies,
 )
 from bkmonitor.as_code import recording_rule
+from bkmonitor.as_code.dashboard import split_dashboard_path
 from bkmonitor.as_code.parse_yaml import (
     ActionConfigParser,
     AssignGroupRuleParser,
@@ -353,11 +354,19 @@ def convert_rules(
 
 
 def sync_grafana_dashboards(
-    bk_biz_id: int, dashboards: dict[str, dict], dashboard_operator: tuple[str, str] | None = None
+    bk_biz_id: int,
+    dashboards: dict[str, dict],
+    dashboard_operator: tuple[str, str] | None = None,
+    *,
+    overwrite: bool = False,
 ):
     """
     同步Grafana仪表盘配置
     """
+    # 先检查整批路径，避免已经导入部分仪表盘后才发现目录不合法。
+    entries = [
+        (split_dashboard_path(name), dashboard) for name, dashboard in dashboards.items() if name != "datasources.yaml"
+    ]
     org_id = get_or_create_org(bk_biz_id)["id"]
     # 用户可能从未打开过 Grafana，先按已授权的业务角色同步组织成员。
     username = "admin"
@@ -384,17 +393,12 @@ def sync_grafana_dashboards(
         datasource_uids[data_source["uid"]] = record
 
     # 获取数据源映射，并检查uid是否存在
-    datasource_mapping = dashboards.pop("datasources.yaml", {})
+    datasource_mapping = dashboards.get("datasources.yaml", {})
     for uid in datasource_mapping.values():
         if uid not in datasource_uids:
             raise ValueError(f"datasource({uid}) is not exist")
 
-    for path, dashboard in dashboards.items():
-        if "/" in path:
-            folder, path = path.split("/")
-        else:
-            folder = ""
-
+    for (folder, path), dashboard in entries:
         if not folder:
             folder_id = 0
         elif folder in folder_names_to_ids:
@@ -424,7 +428,12 @@ def sync_grafana_dashboards(
 
         dashboard.pop("id", None)
         result = api.grafana.import_dashboard(
-            dashboard=dashboard, org_id=org_id, inputs=inputs, overwrite=True, folderId=folder_id, username=username
+            dashboard=dashboard,
+            org_id=org_id,
+            inputs=inputs,
+            overwrite=overwrite,
+            folderId=folder_id,
+            username=username,
         )
         if not result["result"]:
             raise ValueError(f"import dashboard {path} failed, {result['message']}")
@@ -841,4 +850,4 @@ def import_code_config(
         ).exclude(id__in=saved_action_ids).update(app="", snippet="", hash="", path="")
 
     if dashboards:
-        sync_grafana_dashboards(bk_biz_id, dashboards, dashboard_operator)
+        sync_grafana_dashboards(bk_biz_id, dashboards, dashboard_operator, overwrite=overwrite)

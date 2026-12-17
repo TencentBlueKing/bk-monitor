@@ -88,6 +88,15 @@ class UpdateCustomReportResource(Resource):
         ensure_collector_belongs_to_biz(collector, bk_biz_id)
         ensure_custom_report(collector)
 
+        # 日志端会为省略的字段补默认值，并将空描述替换为采集项名称。
+        for field in ("category_id", "description", "is_display"):
+            if field in request_data:
+                continue
+            value = collector.get(field)
+            if value is None or (field == "description" and not value.strip()):
+                raise ValidationError({field: "无法保留原值，请确认后显式指定该字段。"})
+            request_data[field] = value
+
         result = api.log_search.update_custom_report(
             collector_config_id=collector_config_id,
             enforce_permission=True,

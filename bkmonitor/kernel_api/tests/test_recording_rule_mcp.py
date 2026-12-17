@@ -91,6 +91,70 @@ def test_all_tools_use_guarded_resources_and_real_routes(authenticated, mocker, 
     assert perform.call_count == 2
 
 
+@pytest.mark.parametrize("observed,status", [("ok", "ok"), ("abnormal", "abnormal"), ("", None), (None, None)])
+def test_mcp_rule_observation_does_not_persist_state(authenticated, mocker, observed, status):
+    rule = mocker.Mock()
+    flow = rule.get_applied_flow.return_value
+    mocker.patch.object(recording_rule.GetConfigResource, "get_rule", return_value=rule)
+    mocker.patch.object(recording_rule, "serialize_rule", return_value={})
+    mocker.patch.object(recording_rule, "dump_rule", return_value={})
+    downstream = mocker.patch("metadata.models.record_rule.v4.runner.api", mocker.Mock()).bkdata.get_data_link
+    if observed is None:
+        downstream.side_effect = TimeoutError("downstream unavailable")
+    else:
+        downstream.return_value = {"status": {"phase": observed}}
+    params = params_for(recording_rule_mcp.GetConfigResource)
+    assert dispatcher.dispatch_tool("get_recording_rule", params)["observation"] is None
+    downstream.assert_not_called()
+    result = dispatcher.dispatch_tool("get_recording_rule", {**params, "with_status": True})
+    observation = result["observation"]
+    assert observation["flow_status"] == status
+    assert observation["succeeded"] is (status == "ok")
+    if status is None:
+        assert observation["error"] == "Flow 状态暂时无法获取"
+    downstream.assert_called_once()
+    assert rule.method_calls == [mocker.call.get_applied_flow()]
+    assert not flow.method_calls
+
+
+@pytest.mark.parametrize("operation", ["create_recording_rule", "update_recording_rule"])
+@pytest.mark.parametrize("config", [{"name": "sample"}, {"rules": []}, "name: sample"])
+def test_mcp_invalid_rule_is_a_client_error(authenticated, operation, config):
+    from kernel_api.unified_mcp.errors import build_mcp_error
+
+    args = {"bk_biz_id": "2", "config": config, "confirm": True}
+    if operation == "update_recording_rule":
+        args["id"] = 42
+    with pytest.raises(ValidationError) as error:
+        dispatcher.dispatch_tool(operation, args)
+    status, _, message, _ = build_mcp_error(error.value)
+    assert status == 400 and "config" in message
+
+
+@pytest.mark.parametrize("config,code,field", [({}, "INVALID_CONFIG", "config"), (CONFIG, "RULE_NOT_FOUND", "id")])
+def test_standalone_preview_keeps_business_errors(authenticated, mocker, config, code, field):
+    from kernel_api.middlewares.authentication import AuthenticationMiddleware
+
+    request, *_ = authenticated
+    request.method = "POST"
+    request.GET = {}
+    request.content_type = "application/json"
+    request.path = "/api/v4/recording_rule_mcp/preview_config/"
+    mocker.patch.object(unified_mcp, "get_permission_client")
+    mocker.patch.object(recording_rule.PreviewConfigResource, "get_space")
+    rules = mocker.patch.object(recording_rule.recording_rule, "active_rules")
+    rules.return_value.get.side_effect = recording_rule.RecordRuleV4.DoesNotExist
+    middleware = AuthenticationMiddleware(lambda request: None)
+    mocker.patch.object(middleware, "_report_mcp_metric")
+    tool = get_tool_registry().get("preview_recording_rule")
+    response = middleware._handle_native_mcp(request, tool, {"bk_biz_id": "2", "id": 42, "config": config})
+    body = json.loads(response.content)
+    assert response.status_code == 200, body
+    assert body["result"] is False and str(body["code"]) == "3300004"
+    entry = body["data"]["errors"][0]
+    assert entry["code"] == code and entry["path"] == field and entry["message"]
+
+
 @pytest.mark.parametrize("missing", ["user", "authenticated", "jwt", "verified", "username", "tenant"])
 def test_mcp_rejects_unverified_users_before_execution(authenticated, mocker, missing):
     request, permission, _ = authenticated
