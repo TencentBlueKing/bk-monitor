@@ -2076,6 +2076,9 @@ def _fetch_standalone_alert_analysis(
                     result["_submission_confirmed"] = result["status"] != "alert_analysis_subject_mismatch" and raw.get(
                         "status"
                     ) in ("pending", "running", "succeeded", "failed")
+                    if result["_submission_confirmed"] and result.get("panel_errors") and not result.get("cards"):
+                        # 幂等重放可能直接返回已完成的报告。任务号只进服务端回执，不进工具错误消息。
+                        result["_submission_analysis_id"] = raw["analysis_id"]
                 if result.get("source_type") in {"incident_analysis", "incident_context"}:
                     if not params.get("include_incident"):
                         result = _analysis_upstream_error()
@@ -2253,8 +2256,10 @@ def load_and_project_alert_diagnosis(
     )
     if manual and manual[0] == "start":
         confirmed = standalone.pop("_submission_confirmed", False)
+        confirmed_id = standalone.pop("_submission_analysis_id", "")
         if submission:
             submission.confirmed = confirmed
+            submission.confirmed_analysis_id = confirmed_id
     if standalone["status"] in {"permission_denied", "alert_analysis_subject_mismatch", "authorization_unavailable"}:
         return standalone
 

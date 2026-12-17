@@ -1467,10 +1467,30 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
     }
     client = Mock()
     client.start_alert_analysis.side_effect = [ReadTimeout(), task, task, task]
+    only_log = {
+        **task,
+        "status": "succeeded",
+        "analysis": {
+            "tool_call_results": {
+                "logs_analysis": {"logs_from_alerts": [{"index_set_id": 3, "demo_log": "合成日志样本"}]}
+            }
+        },
+    }
+    only_trace = {
+        **task,
+        "status": "succeeded",
+        "analysis": {
+            "tool_call_results": {
+                "trace_analysis": {"trace_messages_analysis": [{"app_name": "demo", "error": "合成链路样本"}]}
+            }
+        },
+    }
     client.get_alert_analysis_result.side_effect = [
         ReadTimeout(),
         _http_failure(503),
         task,
+        only_log,
+        only_trace,
         {**task, "status": "succeeded", "analysis": {"alert_summary": {"alert_cause_reason": "新的结论"}}},
     ]
     monkeypatch.setitem(sys.modules, "core.drf_resource", SimpleNamespace(api=SimpleNamespace(bk_incident=client)))
@@ -1586,10 +1606,26 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
     assert key not in str(replay) and task_id not in str(replay)
     assert "正在进行" in replay[-1]["content"]
     assert replay[-1]["property"]["extra"]["alert_queries"] == ["progress"]
+    # 同一任务已完成，面板暂不可读。下一轮仍能查原任务，不能提交第二次或暴露任务号。
+    permit.side_effect = [
+        {"authorized": True},
+        permissions.AuthorizationUnavailable(),
+        {"authorized": True},
+        {"state": "missing", "authorized": False},
+        {"authorized": True},
+    ]
+    for message in ("暂时无法核实日志", "无权查看该Trace"):
+        frames = ask(progress)
+        assert message in rows[-1]["content"]
+        assert frames[-2]["value"]["questions"] == [progress]
+        assert rows[-1]["property"]["extra"]["manual_alert_task"] == {"alert_id": alert, "analysis_id": task_id}
+        assert task_id not in str(frames) and "样本" not in str(frames)
+        public = agui_api.frontend_history({"data": rows}, session_code="session", username="alice", bk_biz_id=7)
+        assert task_id not in str(public)
     frames = ask(progress)
     assert "新的结论" in "".join(item.get("delta", "") for item in frames)
     assert client.start_alert_analysis.call_count == 3
-    assert permit.call_count == 10
+    assert permit.call_count == 14
     permit.side_effect = None
     assert "manual_alert_task" not in rows[-1]["property"]["extra"]
     for call in client.get_alert_analysis_result.call_args_list:
@@ -1658,6 +1694,25 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
     assert "沿用本次请求" not in rows[-1]["content"]
     ask(start)
     assert client.start_alert_analysis.call_args.kwargs["request_key"] == other_key
+
+    # 发起分析时如果直接命中已完成的结果，也只需在权限恢复后查询原任务。
+    client.start_alert_analysis.side_effect = [only_log]
+    client.get_alert_analysis_result.side_effect = [only_log]
+    permit.side_effect = [
+        {"authorized": True},
+        {"state": "missing", "authorized": False},
+        {"authorized": True},
+        {"state": "granted", "authorized": True, "authorization_source": "native"},
+    ]
+    frames = ask(start)
+    starts = client.start_alert_analysis.call_count
+    assert "无权查看该日志" in rows[-1]["content"] and task_id not in str(frames)
+    assert rows[-1]["property"]["extra"]["manual_alert_task"]["analysis_id"] == task_id
+    frames = ask(progress)
+    assert task_id not in str(frames) and "合成日志样本" in str(frames)
+    assert client.start_alert_analysis.call_count == starts
+    assert client.get_alert_analysis_result.call_args.kwargs["analysis_id"] == task_id
+    assert "manual_alert_task" not in rows[-1]["property"]["extra"]
 
 
 @pytest.mark.parametrize("components", [["report"], ["trace"]])

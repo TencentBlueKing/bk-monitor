@@ -366,7 +366,7 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
     queries = None
     alert_id = arguments["alert_id"]
     pending = None
-    preflight_failed = not receipt.get("panel_errors") and receipt.get("error") in {
+    progress_read_failed = receipt.get("error") in {
         "authorization_unavailable",
         "alert_lookup_failed",
         "permission_denied",
@@ -379,7 +379,10 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
         answer = f"告警 {alert_id} 的手动分析正在进行中。可点击下方问题查看分析进度。"
         pending = {"analysis_id": receipt["analysis_id"]}
     elif isinstance(manual, ManualAlertSubmission):
-        if retryable and manual.request_key:
+        if receipt.get("panel_errors") and manual.confirmed_analysis_id:
+            answer = _reply(receipt, component)
+            pending = {"analysis_id": manual.confirmed_analysis_id}
+        elif retryable and manual.request_key:
             answer = f"暂时无法确认告警 {alert_id} 的分析任务是否提交成功。"
             if manual.retry_from_original:
                 answer += "本会话还有另一笔待确认的请求。请刷新会话后，在原消息上点击“重新生成”重试本次分析。"
@@ -387,8 +390,8 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
                 answer += f"请在本会话再次发送“重新分析告警 {alert_id}”，将沿用本次请求。"
             yield from _finish(question, answer, span, False, alert_queries=[])
             return
-    elif manual and manual[0] == "progress" and manual[1] and (retryable or preflight_failed):
-        if receipt.get("error") == "permission_denied":
+    elif manual and manual[0] == "progress" and manual[1] and (retryable or progress_read_failed):
+        if receipt.get("panel_errors") or receipt.get("error") == "permission_denied":
             answer = _reply(receipt, component)
         else:
             answer = f"暂时无法查询告警 {alert_id} 的分析进度，请稍后重试。"

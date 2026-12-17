@@ -104,6 +104,7 @@ class ManualAlertSubmission:
     request_key: str = ""
     confirmed: bool = False
     retry_from_original: bool = False
+    confirmed_analysis_id: str = ""
 
     def reserve(self, *, tenant_id, username, bk_biz_id, alert_id):
         identity = [tenant_id, username, bk_biz_id, self.session_code, alert_id]
