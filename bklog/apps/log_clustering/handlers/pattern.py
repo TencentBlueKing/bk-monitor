@@ -24,8 +24,10 @@ from itertools import chain
 
 import arrow
 from django.conf import settings
+from django.db import transaction
 from django.db.transaction import atomic
 from django.utils.functional import cached_property
+from rest_framework.exceptions import PermissionDenied
 
 from apps.api import MonitorApi
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject
@@ -56,6 +58,8 @@ from apps.log_clustering.models import (
     AiopsSignatureAndPattern,
     ClusteringConfig,
     ClusteringRemark,
+    LogClusteringOperation,
+    LogClusteringRuntime,
     SignatureStrategySettings,
 )
 from apps.log_clustering.utils.pattern import (
@@ -71,6 +75,7 @@ from apps.utils.function import map_if
 from apps.utils.local import (
     get_external_app_code,
     get_local_param,
+    get_request_tenant_id,
     get_request_username,
 )
 from apps.utils.log import logger
@@ -97,6 +102,18 @@ class PatternHandler:
         self._owner_config = query.get("owner_config", OwnerConfigEnum.ALL.value)
         self._owners = query.get("owners", [])
 
+    @cached_property
+    def remark_created_after(self):
+        """Quix 第二次及以后成功开启时截断历史。普通写接口和 Quix 查询使用相同的范围。"""
+        if (
+            not getattr(self, "runtime", None)
+            and not LogClusteringRuntime.objects.filter(
+                index_set_id=self._index_set_id, bk_tenant_id=get_request_tenant_id()
+            ).exists()
+        ):
+            return None
+        return LogClusteringOperation.reaccess_cutoff(self._index_set_id)
+
     def pattern_search(self):
         """
         aggs_result
@@ -119,6 +136,8 @@ class PatternHandler:
             }
         }
         """
+        # 在分发并发查询前固定时间边界，聚合、同比、模板和备注共用同一次开启记录。
+        remark_created_after = self.remark_created_after
         if self._show_new_pattern:
             result = self._new_class_multi_query()
         else:
@@ -135,14 +154,9 @@ class PatternHandler:
 
         # 业务下所有备注，signature 和 origin_pattern 可能不相同，按两者分别建索引后逐行挑候选。
         # 空记录也要保留：它可能是用户删光备注后的精确记录，丢掉会让该行重新继承祖先内容
-        clustering_remarks = ClusteringRemark.objects.filter(
-            bk_biz_id=self._clustering_config.bk_biz_id, source_app_code=get_external_app_code()
-        )
-        # 再次接入只隐藏本索引集在接入时刻之前的备注，不删除业务下其他索引集仍在使用的记录
-        remark_created_after = getattr(self, "remark_created_after", None)
-        if remark_created_after is not None:
-            clustering_remarks = clustering_remarks.filter(created_at__gte=remark_created_after)
-        clustering_remarks = clustering_remarks.values(
+        clustering_remarks = ClusteringRemark.visible_remarks(
+            self._clustering_config.bk_biz_id, remark_created_after
+        ).values(
             "id",
             "signature",
             "origin_pattern",
@@ -173,10 +187,10 @@ class PatternHandler:
             signature_pattern = signature_map_pattern.get(signature, "")
             signature_origin_pattern = signature_map_origin_pattern.get(signature) or signature_pattern
             signature_origin_log = signature_map_origin_log.get(signature) or ""
-            group_key = f"{signature}|{pattern.get('group', '')}"
+            group_key = self._bucket_key(pattern)
             year_on_year_compare = year_on_year_result.get(group_key, MIN_COUNT)
 
-            group = str(pattern.get("group", "")).split("|") if pattern.get("group") else []
+            group = self._group_values(pattern)
 
             group_dict = dict(zip(self._group_by, group))
 
@@ -219,6 +233,7 @@ class PatternHandler:
                     "year_on_year_count": year_on_year_compare,
                     "year_on_year_percentage": self._year_on_year_calculate_percentage(count, year_on_year_compare),
                     "group": group,
+                    "groups": group_dict,
                     "strategy_id": strategy_id,
                     "strategy_enabled": strategy_enabled,
                 }
@@ -408,12 +423,24 @@ class PatternHandler:
             yield values[index : index + chunk_size]
 
     @staticmethod
-    def _merge_pattern_aggs_results(pattern_aggs_results, size):
+    def _group_values(bucket):
+        if "group_values" in bucket:
+            return bucket["group_values"]
+        # 兼容只有展示字符串的旧聚合桶。
+        return str(bucket["group"]).split("|") if bucket.get("group") else []
+
+    @classmethod
+    def _bucket_key(cls, bucket):
+        # 使用原始维度，避免跨批合并或同比时把含分隔符的不同分组归到一起。
+        return bucket["key"], tuple(cls._group_values(bucket))
+
+    @classmethod
+    def _merge_pattern_aggs_results(cls, pattern_aggs_results, size):
         merged_pattern_aggs = {}
 
         for pattern_aggs in pattern_aggs_results:
             for pattern in pattern_aggs or []:
-                merge_key = (pattern.get("key", ""), pattern.get("group", ""))
+                merge_key = cls._bucket_key(pattern)
                 if merge_key not in merged_pattern_aggs:
                     merged_pattern_aggs[merge_key] = {**pattern, "doc_count": 0}
                 merged_pattern_aggs[merge_key]["doc_count"] += pattern.get("doc_count", MIN_COUNT)
@@ -466,9 +493,7 @@ class PatternHandler:
         new_query["end_time"] = end_time.strftime("%Y-%m-%d %H:%M:%S")
         new_query["time_range"] = "customized"
         buckets = self._get_pattern_aggs_result(self._index_set_id, new_query)
-        for bucket in buckets:
-            bucket["key"] = f"{bucket['key']}|{bucket.get('group', '')}"
-        return array_hash(buckets, "key", "doc_count")
+        return {self._bucket_key(bucket): bucket["doc_count"] for bucket in buckets}
 
     @staticmethod
     def _year_on_year_calculate_percentage(target, compare):
@@ -674,6 +699,7 @@ class PatternHandler:
             groups=params["groups"],
             group_fields=self._clustering_config.group_fields or [],
             allow_inherit=self._allow_remark_group_inherit,
+            remark_created_after=self.remark_created_after,
         )
 
     def set_clustering_owner(self, params: dict):
@@ -740,60 +766,77 @@ class PatternHandler:
                 monitor_handler.resave_new_cls_clustering_strategy()
         return model_to_dict(self._clustering_config)
 
-    @atomic
     def set_clustering_remark(self, params: dict, method: str = "create"):
-        """
-        日志聚类-数据指纹 页面展示信息修改
-        """
-        remark_obj = self._materialize_remark(params)
+        """编辑和删除只允许命中本人原文，未命中时保留前端依赖的 remark 列表。"""
+        bk_biz_id = self._clustering_config.bk_biz_id
+        if "bk_biz_id" in params and params["bk_biz_id"] != bk_biz_id:
+            raise PermissionDenied("已授权业务与聚类备注归属业务不一致。")
+        with ClusteringRemark.lock_group(bk_biz_id, params["groups"]):
+            return self._write_remark(params, method)
+
+    def _write_remark(self, params, method):
+        username = get_request_username()
         now = int(arrow.now().timestamp() * 1000)
-        # 如果不存在则新建  同时同步其它signature或origin_pattern相同的ClusteringRemark
         if method == "create":
-            remark_info = {"username": get_request_username(), "create_time": now, "remark": params["remark"]}
+            remark_obj = self._materialize_remark(params)
+            affected = {"username": username, "create_time": now, "remark": params["remark"]}
             if not remark_obj:
                 remark_obj = ClusteringRemark.objects.create(
                     bk_biz_id=self._clustering_config.bk_biz_id,
                     signature=params["signature"],
-                    origin_pattern=params["origin_pattern"],
+                    origin_pattern=params.get("origin_pattern") or "",
                     groups=params["groups"],
                     group_hash=ClusteringRemark.convert_groups_to_groups_hash(params["groups"]),
-                    remark=[remark_info],
+                    remark=[affected],
                 )
             else:
-                if remark_obj.remark:
-                    remark_obj.remark.append(remark_info)
-                else:
-                    remark_obj.remark = [remark_info]
-                remark_obj.save()
-        elif method == "update":
-            if not remark_obj:
-                return
-            # 当前备注信息修改
-            for remark in remark_obj.remark:
-                if (
-                    remark["create_time"] == params["create_time"]
-                    and remark["username"] == get_request_username()
-                    and remark["remark"] == params["old_remark"]
-                ):
-                    remark["remark"] = params["new_remark"]
-                    remark["create_time"] = now
-                    break
-            remark_obj.save()
-        elif method == "delete":
-            if not remark_obj:
-                return
-            for remark in remark_obj.remark:
-                if (
-                    remark["create_time"] == params["create_time"]
-                    and remark["username"] == get_request_username()
-                    and remark["remark"] == params["remark"]
-                ):
-                    remark_obj.remark.remove(remark)
-                    break
-            remark_obj.save()
+                remark_obj.remark = [*(remark_obj.remark or []), affected]
+                remark_obj.save(update_fields=["remark", "updated_at", "updated_by"])
+        elif method in ("update", "delete"):
+            target = {
+                "username": username,
+                "create_time": params["create_time"],
+                "remark": params["old_remark"] if method == "update" else params["remark"],
+            }
+            # 按展示规则只读定位，包括精确空记录对继承的阻断。未命中时前端仍能展示原列表。
+            origin_pattern = params.get("origin_pattern") or ""
+            bk_biz_id = self._clustering_config.bk_biz_id
+            exact = ClusteringRemark.get_exact_remark(
+                bk_biz_id, params["signature"], origin_pattern, params["groups"], self.remark_created_after
+            )
+            remark_obj = exact
+            if not exact and self._allow_remark_group_inherit:
+                candidates = ClusteringRemark.filter_matched_remarks(
+                    bk_biz_id, params["signature"], origin_pattern, self.remark_created_after
+                )
+                remark_obj = ClusteringRemark.resolve_inherited_content(
+                    candidates,
+                    signature=params["signature"],
+                    origin_pattern=origin_pattern,
+                    group_dict=params["groups"],
+                    group_fields=self._clustering_config.group_fields or [],
+                ).remark_source
+            affected = remark_obj.find_remark(target) if remark_obj else None
+            if not affected or (method == "update" and params["new_remark"] == target["remark"]):
+                return {"changed": False, "remark": (remark_obj.remark or []) if remark_obj else []}
+            if not exact:
+                # 物化与复核放进保存点：若父分组并发改动导致复核失败，回滚新建副本以保留继承关系。
+                sid = transaction.savepoint()
+                remark_obj = self._materialize_remark(params)
+                affected = remark_obj.find_remark(target) if remark_obj else None
+                if not affected:
+                    remarks = list(remark_obj.remark or []) if remark_obj else []
+                    transaction.savepoint_rollback(sid)
+                    return {"changed": False, "remark": remarks}
+                transaction.savepoint_commit(sid)
+            if method == "update":
+                affected.update(remark=params["new_remark"], create_time=now)
+            else:
+                remark_obj.remark.remove(affected)
+            remark_obj.save(update_fields=["remark", "updated_at", "updated_by"])
         else:
             return
-        return model_to_dict(remark_obj)
+        return {**model_to_dict(remark_obj), "changed": True, "affected_remark": affected}
 
     @classmethod
     def _generate_strategy_result(cls, strategy_result):

@@ -22,7 +22,7 @@ from jsonschema import Draft7Validator
 from rest_framework import serializers
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
-from kernel_api.unified_mcp.registry import NATIVE_PERMISSIONS, ToolDefinition
+from kernel_api.unified_mcp.registry import LOG_CLUSTERING_REMARK_TOOLS, NATIVE_PERMISSIONS, ToolDefinition
 
 logger = logging.getLogger(__name__)
 INTERNAL_FIELDS = {
@@ -589,6 +589,22 @@ def _ensure_monitor_business_permission(user, bk_biz_id, action_ids):
     raise PermissionDenied(f"Permission denied for actions {list(action_ids)} on business {bk_biz_id}.")
 
 
+def _clustering_remark_index(spec, bk_biz_id, item):
+    resource = _log_resource(spec, bk_biz_id, item)
+    if _parse_strict_biz_id(resource.attribute["bk_biz_id"]) != bk_biz_id:
+        raise PermissionDenied("Cannot write clustering remarks through an associated space.")
+    return resource
+
+
+def clustering_remark_principal(request, bk_biz_id: int, index_set_id: int):
+    """即使使用业务级 MCP 权限，也只允许写入本业务唯一可见的普通索引集。"""
+    user = _principal(request, bk_biz_id)
+    spec = NATIVE_PERMISSIONS["set_log_clustering_remark"]
+    item, _ = _visible_log_index_set(spec, user, bk_biz_id, {"index_set_id": index_set_id})
+    _clustering_remark_index(spec, bk_biz_id, item)
+    return user
+
+
 def ensure_log_index_set_permission(request, bk_biz_id: int, index_set_id: int, *, allow_legacy_log_mcp: bool = True):
     """校验日志索引集在当前业务目录唯一可见，并按归属空间核验日志查询权限。"""
     user = verified_mcp_or_inline_user(request, bk_biz_id)
@@ -845,6 +861,9 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, pr
         )
         if log_item is not None:
             result["resource"]["index_set_id"] = str(log_item.get("index_set_id"))
+            # 备注写入的权限探测与实际执行都只允许本业务的普通索引集。
+            if tool.name in LOG_CLUSTERING_REMARK_TOOLS:
+                native_resource = _clustering_remark_index(spec, bk_biz_id, log_item)
     else:
         raise ImproperlyConfigured(f"Unsupported native MCP IAM system: {spec['system_id']}")
 
@@ -900,7 +919,8 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, pr
         # 同一 ID 的类型和归属可能已经变化，SaaS 兜底必须按实时目录构造 IAM 资源。
         if log_item is not None and from_snapshot:
             log_item = _unique_log_index_set(log_index_sets(user, bk_biz_id), log_item["index_set_id"])
-        native_resource = _log_resource(spec, bk_biz_id, log_item)
+        if native_resource is None:
+            native_resource = _log_resource(spec, bk_biz_id, log_item)
         if native_only and log_item is not None:
             owner = _parse_strict_biz_id(native_resource.attribute["bk_biz_id"])
             if owner != bk_biz_id:

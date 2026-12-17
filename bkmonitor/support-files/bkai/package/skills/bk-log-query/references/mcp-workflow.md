@@ -116,6 +116,12 @@ sequenceDiagram
 }
 ```
 
+聚类备注写入与超时回读（配合 `log-clustering-edit` 或 `unified`）：
+
+- 写入备注前先调用 `search_log_clustering_pattern`，原样沿用目标行的 `signature`、`origin_pattern` 和 `groups`（无分组传 `{}`），获得用户明确确认后再传 `confirm=true` 执行写入。
+- 若备注新增、修改或删除请求发生客户端超时、网关 504 或返回结果不明，**禁止直接自动重发**（尤其是新增操作，可能导致重复追加）。
+- 按原 `bk_biz_id`、`index_set_id` 和原时间窗口重新调用 `search_log_clustering_pattern`，定位同一 `signature` 与 `groups` 下当前用户的备注列表（核对 `remark` 原文与毫秒级 `create_time`），确认变更是否已生效；仍无法确认结果时停止自动重试并向用户报告当前状态。
+
 #### 5. analyze_field
 
 分析字段分布。

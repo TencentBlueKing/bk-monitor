@@ -188,6 +188,38 @@ def test_log_collection_clean_config_mcp_contract():
     assert schema["additionalProperties"] is False
 
 
+def test_log_clustering_remark_mcp_contract():
+    paths = _load_paths(_RESOURCES_DIR / "internal/user/log_mcp.yaml")
+    search = paths["/mcp/search_log_clustering_pattern/"]["post"]
+    assert "groups" in search["description"]
+    for action, fields in (
+        ("set", {"remark"}),
+        ("update", {"old_remark", "new_remark", "create_time"}),
+        ("delete", {"remark", "create_time"}),
+    ):
+        name = f"{action}_log_clustering_remark"
+        operation = paths[f"/mcp/{name}/"]["post"]
+        assert operation["operationId"] == name
+        assert name in search["description"]
+        assert "search_log_clustering_pattern" in operation["description"]
+        assert "confirm=true" in operation["description"]
+        assert "不要自动重试" in operation["description"]
+        assert "Do not retry automatically" in operation["description"]
+        resource = operation["x-bk-apigateway-resource"]
+        assert resource["backend"]["method"] == "post"
+        assert resource["backend"]["path"] == f"/api/v4/log_search/{name}/"
+        assert resource["authConfig"]["userVerifiedRequired"] is True
+        assert resource["authConfig"]["resourcePermissionRequired"] is True
+        assert resource["authConfig"]["oauth2PersonalClientEnabled"] is False
+        schema = operation["requestBody"]["content"]["application/json"]["schema"]
+        required = {"bk_biz_id", "index_set_id", "signature", "origin_pattern", "groups", "confirm"} | fields
+        assert set(schema["required"]) == set(schema["properties"]) == required
+        assert schema["additionalProperties"] is False
+        assert schema["properties"]["confirm"]["enum"] == [True]
+        assert schema["properties"]["groups"]["additionalProperties"] == {"type": "string"}
+        assert schema["properties"]["origin_pattern"]["nullable"] is True
+
+
 def test_log_storage_cluster_discovery_mcp_contract():
     paths = _load_paths(_RESOURCES_DIR / "internal/user/log_collection_discovery_mcp.yaml")
     method = paths["/mcp/list_log_storage_clusters/"]["get"]

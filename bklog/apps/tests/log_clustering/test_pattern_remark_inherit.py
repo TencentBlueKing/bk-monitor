@@ -1,8 +1,13 @@
 import copy
+import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, local
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.db import connections
+from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
+from rest_framework.exceptions import PermissionDenied
 
 from apps.feature_toggle.handlers.toggle import Toggle
 from apps.log_clustering.constants import CLUSTERING_REMARK_GROUP_FALLBACK_BIZ_ID_BLACK_LIST
@@ -10,6 +15,9 @@ from apps.log_clustering.exceptions import ClusteringOwnersNotExistException
 from apps.log_clustering.handlers.clustering_monitor import ClusteringMonitorHandler
 from apps.log_clustering.handlers.pattern import PatternHandler
 from apps.log_clustering.models import AiopsSignatureAndPattern, ClusteringConfig, ClusteringRemark
+from apps.log_clustering.serializers import DeleteRemarkSerializer, SetRemarkSerializer, UpdateRemarkSerializer
+from apps.log_unifyquery.handler.pattern import UnifyQueryPatternHandler
+from bkm_space.middleware import ParamInjectMiddleware
 
 INDEX_SET_ID = 123
 BK_BIZ_ID = 2
@@ -276,6 +284,206 @@ class TestPatternRemarkMaterialize(TestCase):
     def base_params(self, **kwargs):
         return {"signature": SIGNATURE, "origin_pattern": "", "groups": copy.deepcopy(CURRENT_GROUPS), **kwargs}
 
+    def test_locked_candidates_require_case_sensitive_template_match(self):
+        other = build_remark(CURRENT_GROUPS, signature="one", origin_pattern="Example", remark=[INHERITED_REMARK])
+        params = self.base_params(
+            signature="two", origin_pattern="example", create_time=1000, remark="inherited remark"
+        )
+        # SQLite 默认区分大小写，这里模拟不区分大小写的数据库候选集，保留真实行锁与匹配流程。
+        with patch.object(
+            ClusteringRemark, "filter_matched_remarks", return_value=ClusteringRemark.objects.filter(pk=other.pk)
+        ):
+            self.assertEqual(self.handler.set_clustering_remark(params, "delete"), {"changed": False, "remark": []})
+        other.refresh_from_db()
+        self.assertEqual(other.remark, [INHERITED_REMARK])
+
+    def test_reject_related_business_before_reading_shared_remarks(self):
+        self.handler._clustering_config.related_space_pre_bk_biz_id = -1
+        for method in ("create", "update", "delete"):
+            with self.subTest(method=method), self.assertRaises(PermissionDenied), self.assertNumQueries(0):
+                self.handler.set_clustering_remark(self.base_params(bk_biz_id=-1), method)
+        self.source.refresh_from_db()
+        self.assertEqual(self.source.remark, [INHERITED_REMARK])
+        self.assertEqual(ClusteringRemark.objects.count(), 1)
+
+    @override_settings(BKM_SPACE_INJECT_REQUEST_ENABLED=True)
+    def test_remarks_keep_whitespace_and_raw_space_dimensions_through_middleware(self):
+        middleware = ParamInjectMiddleware(lambda request: None)
+        for groups in ({"bk_biz_id": "2"}, {"space_uid": "bkcc__2"}):
+            timestamp = None
+            for verb, path, serializer, method, fields in (
+                ("POST", "remark", SetRemarkSerializer, "create", {"remark": " a "}),
+                ("PUT", "update_remark", UpdateRemarkSerializer, "update", {"old_remark": " a ", "new_remark": " a  "}),
+                ("DELETE", "delete_remark", DeleteRemarkSerializer, "delete", {"remark": " a  "}),
+            ):
+                with self.subTest(groups=groups, method=method):
+                    params = self.base_params(bk_biz_id=BK_BIZ_ID, groups=groups, **fields)
+                    if timestamp:
+                        params["create_time"] = timestamp
+                    request = RequestFactory().generic(
+                        verb,
+                        f"/api/v1/pattern/{INDEX_SET_ID}/{path}/",
+                        json.dumps(params),
+                        content_type="application/json",
+                    )
+                    middleware.process_request(request)
+                    body = json.loads(request.body)
+                    self.assertEqual(body["groups"], groups)
+                    self.assertEqual(body["space_uid"], "bkcc__2")
+                    for field in fields:
+                        invalid = serializer(data={**body, field: " \t "})
+                        self.assertFalse(invalid.is_valid())
+                        self.assertIn(field, invalid.errors)
+                    valid = serializer(data=body)
+                    valid.is_valid(raise_exception=True)
+                    self.assertEqual(valid.validated_data["bk_biz_id"], BK_BIZ_ID)
+                    receipt = self.handler.set_clustering_remark(valid.validated_data, method)
+                    self.assertTrue(receipt["changed"])
+                    self.assertEqual(receipt["groups"], groups)
+                    self.assertEqual(receipt["affected_remark"]["remark"], " a " if method == "create" else " a  ")
+                    timestamp = receipt["affected_remark"]["create_time"]
+                    self.assertEqual(ClusteringRemark.objects.get(groups=groups).remark, receipt["remark"])
+            self.assertEqual(receipt["remark"], [])
+
+    def test_materialize_recheck_miss_rolls_back_savepoint_and_preserves_inheritance(self):
+        original_materialize = self.handler._materialize_remark
+
+        def stale_materialize(params):
+            # 模拟父分组并发修改后，物化出的副本已不再包含旧原文。
+            self.source.remark = [{"username": "tester", "create_time": 2000, "remark": "parent edited"}]
+            self.source.save(update_fields=["remark"])
+            return original_materialize(params)
+
+        with patch.object(self.handler, "_materialize_remark", side_effect=stale_materialize):
+            result = self.handler.set_clustering_remark(
+                self.base_params(create_time=1000, old_remark="inherited remark", new_remark="child edit"),
+                method="update",
+            )
+
+        self.assertEqual(result, {"changed": False, "remark": self.source.remark})
+        self.assertEqual(ClusteringRemark.objects.count(), 1)
+        self.assertFalse(
+            ClusteringRemark.objects.filter(
+                group_hash=ClusteringRemark.convert_groups_to_groups_hash(CURRENT_GROUPS)
+            ).exists()
+        )
+
+    def test_raw_group_values_match_written_remarks_and_keep_buckets_distinct(self):
+        for fields, dimensions in ((["host"], [[""], ["a|b"]]), (["a", "b"], [["x|y", "z"], ["x", "y|z"]])):
+            buckets = UnifyQueryPatternHandler.handle_result_formats(
+                {
+                    "series": [
+                        {"group_values": [SIGNATURE, *values], "values": [[0, i]]}
+                        for i, values in enumerate(dimensions, 1)
+                    ]
+                }
+            )
+            merged = PatternHandler._merge_pattern_aggs_results([[buckets[0]], [buckets[1]]], 10)
+            self.assertEqual(len(merged), 2)
+            handler = PatternHandler(INDEX_SET_ID, {**PARAMS, "group_by": fields, "year_on_year_hour": 1})
+            with (
+                patch.object(handler, "_get_pattern_aggs_result", return_value=buckets),
+                patch("apps.utils.local.get_local_param", return_value="UTC"),
+            ):
+                comparison = handler._get_year_on_year_aggs_result()
+            for i, values in enumerate(dimensions, 1):
+                handler.set_clustering_remark(self.base_params(groups=dict(zip(fields, values)), remark=str(i)))
+            with (
+                patch.object(
+                    handler, "_multi_query", return_value={"pattern_aggs": merged, "year_on_year_result": comparison}
+                ),
+                patch.object(handler, "_signature_patterns", return_value=[]),
+            ):
+                rows = handler.pattern_search()
+            for row in rows:
+                index = row["count"]
+                self.assertEqual(row["group"], dimensions[index - 1])
+                self.assertEqual(row["groups"], dict(zip(fields, row["group"])))
+                self.assertEqual(row["year_on_year_count"], index)
+                self.assertEqual([item["remark"] for item in row["remark"]], [str(index)])
+
+    def test_existing_remark_writes_only_update_text_and_audit_fields(self):
+        exact = build_remark(CURRENT_GROUPS, remark=[INHERITED_REMARK])
+        original_save = ClusteringRemark.save
+
+        def save_with_concurrent_change(obj, *args, **kwargs):
+            # 读取后其他操作更新了同一行的非备注字段，保存备注时不能把旧值写回。
+            self.assertEqual(set(kwargs["update_fields"]), {"remark", "updated_at", "updated_by"})
+            ClusteringRemark.objects.filter(pk=obj.pk).update(owners=["other"], strategy_id=9)
+            return original_save(obj, *args, **kwargs)
+
+        with patch.object(ClusteringRemark, "save", save_with_concurrent_change):
+            for method, fields in (
+                ("create", {"remark": "added"}),
+                ("update", {"old_remark": "inherited remark", "new_remark": "edited", "create_time": 1000}),
+                ("delete", {"remark": "edited"}),
+            ):
+                with self.subTest(method=method):
+                    if method == "delete":
+                        fields["create_time"] = exact.remark[0]["create_time"]
+                    ClusteringRemark.objects.filter(pk=exact.pk).update(owners=[], strategy_id=0)
+                    result = self.handler.set_clustering_remark(self.base_params(**fields), method)
+                    self.assertTrue(result["changed"])
+                    exact.refresh_from_db()
+                    self.assertEqual(exact.remark, result["remark"])
+                    self.assertEqual(exact.owners, ["other"])
+                    self.assertEqual(exact.strategy_id, 9)
+
+    def test_create_without_origin_pattern(self):
+        result = self.handler.set_clustering_remark(self.base_params(groups={}, origin_pattern=None, remark="first"))
+        self.assertTrue(result["changed"])
+        self.assertEqual(result["affected_remark"], result["remark"][0])
+        self.assertEqual(ClusteringRemark.objects.get(groups={}).origin_pattern, "")
+
+    def test_stale_or_foreign_remark_never_materializes_or_saves(self):
+        for method in ("update", "delete"):
+            for username, timestamp, text in (
+                ("other", 1000, "inherited remark"),
+                ("tester", 1001, "inherited remark"),
+                ("tester", 1000, "stale"),
+            ):
+                with (
+                    self.subTest(method=method, username=username, timestamp=timestamp, text=text),
+                    patch("apps.log_clustering.handlers.pattern.get_request_username", return_value=username),
+                    patch.object(ClusteringRemark, "save") as save,
+                ):
+                    params = self.base_params(create_time=timestamp, old_remark=text, new_remark="edited", remark=text)
+                    result = self.handler.set_clustering_remark(params, method)
+                    self.assertEqual(result, {"changed": False, "remark": [INHERITED_REMARK]})
+                    save.assert_not_called()
+                    self.assertEqual(ClusteringRemark.objects.count(), 1)
+
+    def test_same_text_does_not_materialize_or_change_timestamp(self):
+        params = self.base_params(create_time=1000, old_remark="inherited remark", new_remark="inherited remark")
+        with patch.object(self.handler, "_materialize_remark") as materialize:
+            result = self.handler.set_clustering_remark(params, "update")
+        materialize.assert_not_called()
+        self.assertEqual(result, {"changed": False, "remark": [INHERITED_REMARK]})
+
+    def test_exact_record_blocks_inheritance_and_foreign_edits(self):
+        exact = build_remark(CURRENT_GROUPS, remark=[{**INHERITED_REMARK, "username": "other"}])
+        with patch.object(ClusteringRemark, "save") as save:
+            for method in ("update", "delete"):
+                params = self.base_params(
+                    create_time=1000, old_remark="inherited remark", new_remark="edited", remark="inherited remark"
+                )
+                result = self.handler.set_clustering_remark(params, method)
+                self.assertFalse(result["changed"])
+                self.assertEqual(result["remark"], exact.remark)
+            save.assert_not_called()
+
+    def test_disabled_inheritance_cannot_delete_ancestor(self):
+        feature_config = {CLUSTERING_REMARK_GROUP_FALLBACK_BIZ_ID_BLACK_LIST: [BK_BIZ_ID]}
+        with patch(
+            "apps.log_clustering.handlers.pattern.FeatureToggleObject.toggle",
+            return_value=Toggle(feature_config=feature_config),
+        ):
+            result = self.handler.set_clustering_remark(
+                self.base_params(create_time=1000, remark="inherited remark"), "delete"
+            )
+        self.assertFalse(result["changed"])
+        self.assertEqual(ClusteringRemark.objects.count(), 1)
+
     def test_create_remark_keeps_inherited_content(self):
         self.handler.set_clustering_remark(self.base_params(remark="new remark"), method="create")
 
@@ -309,10 +517,13 @@ class TestPatternRemarkMaterialize(TestCase):
         self.assertEqual(self.source.remark, [INHERITED_REMARK])
 
     def test_delete_inherited_remark_after_materialize(self):
-        self.handler.set_clustering_remark(
+        result = self.handler.set_clustering_remark(
             self.base_params(create_time=1000, remark="inherited remark"), method="delete"
         )
 
+        self.assertTrue(result["changed"])
+        self.assertEqual(result["affected_remark"], INHERITED_REMARK)
+        self.assertEqual(result["remark"], [])
         self.assertEqual(self.get_materialized().remark, [])
         self.source.refresh_from_db()
         self.assertEqual(self.source.remark, [INHERITED_REMARK])
@@ -544,3 +755,75 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
         self.assertEqual(materialized.owners, ["admin"])
         self.assertEqual(materialized.strategy_id, 0)
         self.assertEqual(materialized.notice_group_id, 0)
+
+
+class TestConcurrentRemarkWrites(TransactionTestCase):
+    def setUp(self):
+        ClusteringConfig.objects.create(
+            index_set_id=INDEX_SET_ID,
+            min_members=1,
+            max_dist_list="",
+            predefined_varibles="",
+            delimeter="",
+            max_log_length=1,
+            bk_biz_id=BK_BIZ_ID,
+            group_fields=GROUP_FIELDS,
+        )
+
+    def concurrent_write(self, method, payloads):
+        barrier = Barrier(2, timeout=10)
+        user = local()
+        database = connections["default"]
+        share_connection = database.vendor == "sqlite" and database.is_in_memory_db()
+        if share_connection:
+            database.inc_thread_sharing()
+            self.addCleanup(database.dec_thread_sharing)
+
+        def write(payload):
+            try:
+                if share_connection:
+                    connections["default"] = database
+                user.name, fields = payload
+                handler = PatternHandler(INDEX_SET_ID, {})
+                barrier.wait()
+                return handler.set_clustering_remark(
+                    {"signature": SIGNATURE, "groups": CURRENT_GROUPS, **fields}, method
+                )
+            finally:
+                if not share_connection:
+                    connections.close_all()
+
+        with (
+            patch("apps.log_clustering.handlers.pattern.FeatureToggleObject.toggle", return_value=None),
+            patch("apps.log_clustering.handlers.pattern.get_request_username", side_effect=lambda: user.name),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            return list(pool.map(write, payloads))
+
+    def test_concurrent_first_create_then_edit_both_authors(self):
+        results = self.concurrent_write("create", [(name, {"remark": name}) for name in ("a", "b")])
+        self.assertTrue(all(r["changed"] for r in results))
+        exact = ClusteringRemark.objects.get(groups=CURRENT_GROUPS)
+        self.assertCountEqual([r["remark"] for r in exact.remark], ["a", "b"])
+        edits = [
+            (
+                r["username"],
+                {"create_time": r["create_time"], "old_remark": r["remark"], "new_remark": r["remark"] + "!"},
+            )
+            for r in exact.remark
+        ]
+        self.assertTrue(all(r["changed"] for r in self.concurrent_write("update", edits)))
+        exact.refresh_from_db()
+        self.assertCountEqual([r["remark"] for r in exact.remark], ["a!", "b!"])
+
+    def test_concurrent_inherited_edit_materializes_only_once_and_rechecks_target(self):
+        parent = build_remark({}, remark=[INHERITED_REMARK])
+        edits = [
+            ("tester", {"create_time": 1000, "old_remark": INHERITED_REMARK["remark"], "new_remark": text})
+            for text in ("a", "b")
+        ]
+        results = self.concurrent_write("update", edits)
+        self.assertCountEqual([r["changed"] for r in results], [True, False])
+        self.assertEqual(ClusteringRemark.objects.get(groups=CURRENT_GROUPS).remark, results[0]["remark"])
+        parent.refresh_from_db()
+        self.assertEqual(parent.remark, [INHERITED_REMARK])

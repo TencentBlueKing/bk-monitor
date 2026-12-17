@@ -21,7 +21,7 @@ class TestUnifyQueryPatternHandler(SimpleTestCase):
         self.assertEqual(reordered["series"][0]["group_values"], ["255ede58d2a3390db8117bc61d23c39a"])
         self.assertEqual(
             UnifyQueryPatternHandler.handle_result_formats(reordered),
-            [{"key": "255ede58d2a3390db8117bc61d23c39a", "doc_count": 14, "group": ""}],
+            [{"key": "255ede58d2a3390db8117bc61d23c39a", "doc_count": 14, "group": "", "group_values": []}],
         )
 
     def test_signature_alias_is_ordered_before_group_dimension(self):
@@ -49,6 +49,7 @@ class TestUnifyQueryPatternHandler(SimpleTestCase):
                     "key": "255ede58d2a3390db8117bc61d23c39a",
                     "doc_count": 4,
                     "group": "/tmp/svm.log",
+                    "group_values": ["/tmp/svm.log"],
                 }
             ],
         )
