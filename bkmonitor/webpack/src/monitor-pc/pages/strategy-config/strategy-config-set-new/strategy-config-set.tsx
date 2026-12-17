@@ -547,11 +547,11 @@ export default class StrategyConfigSet extends tsc<IStrategyConfigSetProps, IStr
 
   /* 提交按钮禁用状态 */
   get submitBtnDisabled() {
-    if (this.isMultivariateAnomalyDetection) {
-      return false;
-    }
     if (!this.editAllowed) {
       return true;
+    }
+    if (this.isMultivariateAnomalyDetection) {
+      return false;
     }
     return this.monitorDataEditMode === 'Edit'
       ? this.metricData?.filter(item => item.metric_id).length < 1 || this.monitorDataLoading
@@ -559,15 +559,7 @@ export default class StrategyConfigSet extends tsc<IStrategyConfigSetProps, IStr
   }
   /* 提交按钮禁用提示状态 */
   get submitBtnTipDisabled() {
-    if (this.isMultivariateAnomalyDetection) {
-      return true;
-    }
-    if (!this.editAllowed) {
-      return false;
-    }
-    return this.monitorDataEditMode === 'Edit'
-      ? !(this.metricData?.filter(item => item.metric_id).length < 1 || this.monitorDataLoading)
-      : !this.monitorDataLoading;
+    return !this.submitBtnDisabled;
   }
 
   /** 策略监控目标 */
@@ -1248,7 +1240,9 @@ export default class StrategyConfigSet extends tsc<IStrategyConfigSetProps, IStr
     } else {
       this.editStrategyIntelligentDetectList = [];
     }
-    if (!snapshotRes.name) {
+    if (strategyDetail?.is_bcs_managed) {
+      this.editAllowed = this.isClone;
+    } else if (!snapshotRes.name) {
       this.editAllowed = !!strategyDetail?.edit_allowed;
     }
     await this.handleProcessData({

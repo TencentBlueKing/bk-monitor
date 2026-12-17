@@ -486,6 +486,10 @@ ADVANCED_OPTIONS = OrderedDict(
                 label="BCS 数据合流配置", default={"is_enabled": False, "k8s_metric_rt": "", "custom_metric_rt": ""}
             ),
         ),
+        (
+            "BCS_RULE_PATH_MIGRATIONS",
+            slz.DictField(label="BCS 全量导入规则改名（旧相对路径到新相对路径）", child=slz.CharField(), default={}),
+        ),
         ("SINGLE_VM_SPACE_ID_LIST", slz.ListField(label="使用独立VM集群的空间ID列表", default=[])),
         (
             "ALWAYS_RUNNING_FAKE_BCS_CLUSTER_ID_LIST",

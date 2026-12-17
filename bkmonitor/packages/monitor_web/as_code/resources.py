@@ -38,6 +38,7 @@ from bkmonitor.action.serializers import (
     DutyRuleDetailSlz,
 )
 from bkmonitor.action.utils import get_assign_rule_related_resource_dict
+from bkmonitor.as_code.bcs import BCS_APP
 from bkmonitor.as_code.parse import import_code_config
 from bkmonitor.as_code.recording_rule import export_recording_rules
 from bkmonitor.as_code.parse_yaml import (
@@ -56,6 +57,7 @@ from bkmonitor.models import (
     DutyRule,
     DutyRuleRelation,
     StrategyActionConfigRelation,
+    StrategyModel,
     UserGroup,
 )
 from bkmonitor.models.as_code import AsCodeImportTask
@@ -72,7 +74,37 @@ from monitor_web.commons.report.resources import send_frontend_report_event
 logger = logging.getLogger("monitor_web")
 
 
-class ImportConfigResource(Resource):
+class _PlatformImportMixin:
+    # 旧 Web 已投递的实例反序列化时不执行 __init__，不能推定其有平台权限。
+    can_manage_bcs_rules = False
+    async_version = 2
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # 异步导入仅序列化 Resource 实例，worker 中无法重新获取 Web 请求。
+        request = get_request(peaceful=True)
+        self.can_manage_bcs_rules = getattr(request, "can_manage_bcs_rules", False) is True
+
+    def _check_platform_permission(self, app):
+        if app == BCS_APP and not self.can_manage_bcs_rules:
+            raise serializers.ValidationError(_("BCS 内置策略仅允许平台导入"))
+
+    def apply_async(self, request_data, **kwargs):
+        # 与同步入口使用相同的 app 字段校验。旧 worker 不接受新任务参数，避免按旧逻辑覆盖业务策略。
+        field = self.RequestSerializer().fields["app"]
+        app = field.run_validation(field.get_value(request_data))
+        if app == BCS_APP:
+            self._check_platform_permission(app)
+            kwargs["kwargs"] = {**(kwargs.get("kwargs") or {}), "required_resource_version": 2}
+        return super().apply_async(request_data, **kwargs)
+
+    def validate_request_data(self, request_data):
+        params = super().validate_request_data(request_data)
+        self._check_platform_permission(params["app"])
+        return params
+
+
+class ImportConfigResource(_PlatformImportMixin, Resource):
     """
     导入Code配置
     """
@@ -147,29 +179,62 @@ class ExportConfigResource(Resource):
         lock_filename = serializers.BooleanField(label="锁定文件名", default=False)
         with_id = serializers.BooleanField(label="带上ID", default=False)
 
+    @staticmethod
+    def _export_path(config: dict, lock_filename: bool) -> tuple[str, str]:
+        folder, filename = os.path.split(config["path"] or "")
+        if lock_filename or not config["path"]:
+            filename = config["name"].replace("/", "-") + ".yaml"
+        return folder, filename
+
+    @staticmethod
+    def _dump_config(parser, config: dict, with_id: bool) -> str:
+        transformed = parser.unparse(config)
+        if with_id:
+            transformed["id"] = config["id"]
+        return yaml.dump(transformed, allow_unicode=True)
+
     @classmethod
     def transform_configs(cls, parser, configs: list[dict[str, Any]], with_id: bool, lock_filename: bool):
-        """
-        配置转换为as_code格式
-        """
         for config in configs:
-            name = config["name"].replace("/", "-")
-            if config["path"]:
-                path, filename = os.path.split(config["path"])
-                # 如果锁定文件名，那么文件名就是配置名称
-                if lock_filename:
-                    filename = f"{name}.yaml"
-            else:
-                path = ""
-                filename = f"{name}.yaml"
+            folder, filename = cls._export_path(config, lock_filename)
+            yield folder, filename, cls._dump_config(parser, config, with_id)
 
-            transformed_config = parser.unparse(config)
+    @staticmethod
+    def _rule_json_key(folder: str, name: str) -> str:
+        return f"{folder}|{name}" if folder else name
 
-            # 是否需要带上ID
-            if with_id:
-                transformed_config["id"] = config["id"]
+    @classmethod
+    def _rule_export_paths(cls, configs: list[dict], lock_filename: bool, flatten_folders: bool):
+        """按最终输出路径分组。内置策略优先保留原路径，其他策略只在导出时改名。"""
+        # 无目录的策略名也可能包含 |，原名和备用名都要按实际写出的键判重。
+        output_key = os.path.join if flatten_folders else cls._rule_json_key
+        groups = defaultdict(list)
+        for config in configs:
+            folder, name = cls._export_path(config, lock_filename)
+            if flatten_folders:
+                folder = folder.replace("/", "-")
+            groups[output_key(folder, name)].append((folder, name, config))
 
-            yield path, filename, yaml.dump(transformed_config, allow_unicode=True)
+        # list_strategy 不返回托管标记，仅在发生冲突时批量查询。
+        conflicts = [config["id"] for group in groups.values() if len(group) > 1 for _, _, config in group]
+        managed = set()
+        if conflicts:
+            managed = set(
+                StrategyModel.objects.filter(id__in=conflicts, bcs_rule_key__isnull=False).values_list("id", flat=True)
+            )
+        occupied = set(groups)
+        for group in groups.values():
+            if len(group) > 1:
+                group.sort(key=lambda entry: (entry[2]["id"] not in managed, entry[2]["id"]))
+            yield group[0]
+            index = 2
+            for folder, name, config in group[1:]:
+                stem, ext = os.path.splitext(name)
+                while output_key(folder, f"{stem}-{index}{ext}") in occupied:
+                    index += 1
+                filename = f"{stem}-{index}{ext}"
+                occupied.add(output_key(folder, filename))
+                yield folder, filename, config
 
     @classmethod
     def export_rules(
@@ -179,6 +244,7 @@ class ExportConfigResource(Resource):
         app: str | None = None,
         with_id: bool = False,
         lock_filename: bool = False,
+        flatten_folders: bool = False,
     ) -> Iterable[tuple[str, str, str]]:
         """
         导出策略配置
@@ -239,7 +305,8 @@ class ExportConfigResource(Resource):
             set_templates=set_templates,
             dynamic_groups=dynamic_groups,
         )
-        yield from cls.transform_configs(parser, strategy_configs, with_id, lock_filename)
+        for folder, filename, config in cls._rule_export_paths(strategy_configs, lock_filename, flatten_folders):
+            yield folder, filename, cls._dump_config(parser, config, with_id)
 
     @classmethod
     def export_notice_groups(
@@ -604,8 +671,8 @@ class ExportConfigResource(Resource):
                 )
             },
             "rule": {
-                (f"{x[0]}|{x[1]}" if x[0] else x[1]): x[2]
-                for x in self.export_rules(
+                self._rule_json_key(folder, name): content
+                for folder, name, content in self.export_rules(
                     bk_biz_id=bk_biz_id,
                     app=params["app"],
                     rule_ids=params["rule_ids"],
@@ -764,6 +831,7 @@ class ExportConfigFileResource(ExportConfigResource):
                 app=app,
                 with_id=params["with_id"],
                 lock_filename=params["lock_filename"],
+                flatten_folders=True,
             ),
             "notice": self.export_notice_groups(
                 bk_biz_id=bk_biz_id,
@@ -838,7 +906,7 @@ class ExportAllConfigFileResource(ExportConfigFileResource):
         with_id = serializers.BooleanField(label="带上ID", default=False)
 
 
-class ImportConfigFileResource(Resource):
+class ImportConfigFileResource(_PlatformImportMixin, Resource):
     """
     导入配置（压缩包）
     """
@@ -906,7 +974,9 @@ class ImportConfigFileResource(Resource):
 
     @step(state="IMPORT", message=_lazy("配置导入中..."))
     def import_config(self, bk_biz_id: int, app: str, overwrite: bool, configs: dict, incremental: bool = False):
-        return ImportConfigResource().request(
+        importer = ImportConfigResource()
+        importer.can_manage_bcs_rules = self.can_manage_bcs_rules
+        return importer.request(
             bk_biz_id=bk_biz_id,
             app=app,
             overwrite=overwrite,
