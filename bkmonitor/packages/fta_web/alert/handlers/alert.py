@@ -1849,6 +1849,15 @@ class AlertQueryHandler(BaseBizQueryHandler):
             # 剔除指定字段
             for field in exclude:
                 cleaned_data.pop(field, None)
+        # 快照为旧执行端保留停发位，详情中的 noise 仍只表示旧全局阻断，不能回写原快照。
+        extra_info = cleaned_data.get("extra_info") or {}
+        matched = extra_info.get("matched_rule_info") or {}
+        result = matched.get("dispatch_result") or {}
+        if result.get("noise") and result.get("noise_scopes"):
+            cleaned_data["extra_info"] = {
+                **extra_info,
+                "matched_rule_info": {**matched, "dispatch_result": {**result, "noise": False}},
+            }
         return cleaned_data
 
     @classmethod

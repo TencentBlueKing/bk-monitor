@@ -78,13 +78,14 @@ class BackendAssignMatchManager(AlertAssignMatchManager):
         self.required_action_types = ORDINARY_ACTION_TYPES
         self._seen_types = None
         if cached is not None and cached[0] == priorities:
-            self.required_action_types = cached[1]
+            self.required_action_types, self.required_noise_scopes = cached[1:]
         else:
             self._seen_types = set()
+            self._seen_noise_scopes = set()
         yield from AssignCacheManager.iter_priority_rules(self.bk_biz_id, priorities)
         # 只有完整遍历才能排除不存在的动作。没有普通动作时，仍须继续寻找低层噪声。
         if self._seen_types is not None:
-            local.assign_cache[key] = (priorities, self._seen_types & ORDINARY_ACTION_TYPES or ORDINARY_ACTION_TYPES)
+            local.assign_cache[key] = (priorities, self._seen_types & ORDINARY_ACTION_TYPES, self._seen_noise_scopes)
 
     def make_rule_match(self, rule):
         match = AssignRuleMatch(
@@ -92,6 +93,7 @@ class BackendAssignMatchManager(AlertAssignMatchManager):
         )
         if self._seen_types is not None:
             self._seen_types.update(match.actions)
+            self._seen_noise_scopes.update(match.noise_scopes)
         return match
 
     def get_matched_rules(self):
@@ -143,7 +145,9 @@ class AlertAssigneeManager:
         生成告警分派管理对象
         :return:
         """
-        if AssignMode.BY_RULE not in self.assign_mode:
+        if not self._is_new and (
+            AssignMode.BY_RULE not in self.assign_mode or self.alert.is_dispatch_suppressed is True
+        ):
             self.match_manager = None
             logger.info(
                 "[ignore assign match] alert(%s) assign_mode(%s)",
@@ -159,6 +163,7 @@ class AlertAssigneeManager:
             notice_type=self.notice_type,
             record_history=self._is_new,
         )
+        manager.notification_pass = not self._is_new
         manager.run_match()
         self.is_matched = bool(manager.matched_rules)
         self.overrides_notice = any(rule.overrides_notice for rule in manager.matched_rules)
