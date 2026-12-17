@@ -1665,15 +1665,19 @@ def test_trace_projection_converts_microseconds_and_enriches_fields(monkeypatch)
         "ok",
         {
             "data": {
-                "total": 2,
+                "total": 3,
                 "list": [
                     {
                         "trace_id": tid1,
                         "app_name": "demo-app",
                         "root_service": "demo-svc",
-                        "root_span_name": "POST /v1/orders",
+                        "root_span_name": "HTTP POST /gateway",
+                        "root_service_span_name": "POST /v1/orders",
                         "error": True,
-                        "error_msg": "upstream timeout [link](https://evil.example.com)",
+                        "error_msg": (
+                            "upstream timeout Bearer tok_secret_123 password=pw_secret "
+                            "https://alice:topsecret@db.example.com/app [link](https://evil.example.com)"
+                        ),
                         "min_start_time": 1_760_000_000_000_000,
                         "trace_duration": 29_822_478,
                     },
@@ -1682,6 +1686,7 @@ def test_trace_projection_converts_microseconds_and_enriches_fields(monkeypatch)
                         "app_name": "demo-app",
                         "root_service": "demo-svc",
                         "root_span_name": "GET /health",
+                        "root_service_span_name": "GET /health",
                         "error": False,
                         "trace_duration": 0,
                     },
@@ -1701,22 +1706,61 @@ def test_trace_projection_converts_microseconds_and_enriches_fields(monkeypatch)
     first = projected["items"][0]
     assert first["duration_ms"] == 29822.48
     assert first["start_time"].endswith("+08:00")
-    assert "upstream timeout" in first["error_msg"] and "https://" not in first["error_msg"]
+    assert first["root_span_name"] == "HTTP POST /gateway"
+    assert first["root_service_span_name"] == "POST /v1/orders"
+    assert "upstream timeout" in first["error_msg"]
+    for secret in ("tok_secret_123", "pw_secret", "topsecret", "https://"):
+        assert secret not in first["error_msg"]
     assert first["web_url"].startswith("https://monitor.example.com/?bizId=2#/trace/home?")
     assert projected["items"][1]["duration_ms"] == 0.0
     assert projected["items"][2]["duration_ms"] == 850.0
     assert projected["items"][2]["web_url"] is None
     assert projected["top_endpoints"][0] == {
         "root_service": "demo-svc",
-        "root_span_name": "POST /v1/orders",
+        "root_service_span_name": "POST /v1/orders",
         "count": 1,
         "error_count": 1,
         "max_duration_ms": 29822.48,
     }
 
+    # Aggregation and error_count MUST cover ALL sampled rows (e.g. 15 rows) before slicing items to 10.
+    many_rows = [
+        {
+            "trace_id": f"{i:032x}",
+            "app_name": "demo-app",
+            "root_service": "svc-a",
+            "root_span_name": "client-call-a",
+            "root_service_span_name": "POST /slow",
+            "error": i < 2,
+            "trace_duration": (20 - i) * 1_000_000,
+        }
+        for i in range(10)
+    ] + [
+        {
+            "trace_id": f"{100 + i:032x}",
+            "app_name": "demo-app",
+            "root_service": "svc-b",
+            "root_span_name": "client-call-b",
+            "root_service_span_name": "GET /hot",
+            "error": True,
+            "trace_duration": 5_000_000,
+        }
+        for i in range(5)
+    ]
+    all_agg = _project_traces("ok", {"data": {"total": 15, "list": many_rows}}, bk_biz_id=2)
+    assert len(all_agg["items"]) == 10
+    assert all_agg["error_count"] == 7
+    assert all_agg["top_endpoints"][0] == {
+        "root_service": "svc-b",
+        "root_service_span_name": "GET /hot",
+        "count": 5,
+        "error_count": 5,
+        "max_duration_ms": 5000.0,
+    }
+
 
 def test_diagnosis_projection_extracts_structured_fields_and_enforces_panel_and_incident_iam(monkeypatch):
-    from ai_whale.mcp.alert_evidence import _project_diagnosis
+    from ai_whale.mcp.alert_evidence import _extract_alert_facts, _project_diagnosis
 
     monkeypatch.setattr(settings, "BK_MONITOR_HOST", "https://monitor.example.com")
     tid = "deadbeef" * 4
@@ -1732,7 +1776,11 @@ def test_diagnosis_projection_extracts_structured_fields_and_enforces_panel_and_
                 "data": {
                     "variant": "unlinked",
                     "fields": [
-                        {"label": "告警原因：", "value": "主调错误集中于存储查询超时", "panel": "summary"},
+                        {
+                            "label": "告警原因：",
+                            "value": "主调错误集中于存储查询超时 access_token=leak_diag_tok",
+                            "panel": "summary",
+                        },
                         {"label": "影响程度：", "value": "影响 2 个 Pod 的写链路", "panel": "summary"},
                         {
                             "label": "处理建议：",
@@ -1758,7 +1806,7 @@ def test_diagnosis_projection_extracts_structured_fields_and_enforces_panel_and_
                             "serviceName": "demo-svc",
                             "spanName": "POST /v1/query",
                             "traceId": tid,
-                            "error": "connection refused",
+                            "error": "connection refused Bearer leak_trace_tok",
                             "logCount": 3,
                         }
                     ],
@@ -1769,26 +1817,44 @@ def test_diagnosis_projection_extracts_structured_fields_and_enforces_panel_and_
                 "query_context": {"index_set_id": 12},
                 "data": {
                     "summary": "日志聚类 1 类",
-                    "items": [{"pattern": "timeout talking to storage", "sample": "err=timeout", "logCount": 5}],
+                    "items": [
+                        {
+                            "pattern": "timeout talking to storage api_key=leak_log_key",
+                            "sample": "RAW LOG BODY MUST NEVER BE EXPOSED",
+                            "logCount": 5,
+                        }
+                    ],
                 },
             },
         ],
     }
 
-    # Allow all panels: clean plain summary (no dict repr), no dead 数据来源, structured trace/log/dimension findings.
+    # Allow all panels: clean plain summary, secret redaction, NO raw log sample, structured trace/log/dimension.
     monkeypatch.setattr("ai_whale.mcp.alert_evidence.authorize_observability_tool", lambda *_a, **_kw: None)
     full = _project_diagnosis(raw_report, actor=_actor(), bk_biz_id=2, alert_id="99001")
     assert full["status"] == "available"
     assert full["source_type"] == "independent_report"
-    assert full["conclusion"] == full["summary"] == "主调错误集中于存储查询超时"
+    assert full["conclusion"] == full["summary"]
+    assert "主调错误集中于存储查询超时" in full["conclusion"]
+    for secret in ("leak_diag_tok", "leak_trace_tok", "leak_log_key", "RAW LOG BODY"):
+        assert secret not in str(full)
     assert "'conclusion'" not in full["summary"]
     assert all(f["label"] != "数据来源" for f in full["findings"])
     assert full["suggestions"] == ["检查下游存储连接池", "核对重试配置"]
     assert full["dimension_findings"][0]["alert_count"] == 4
     assert full["trace_findings"][0]["trace_id"] == tid
     assert full["trace_findings"][0]["web_url"].startswith("https://monitor.example.com/?bizId=2#/trace/home?")
-    assert full["log_findings"][0]["count"] == 5
+    assert full["log_findings"] == [{"pattern": "timeout talking to storage api_key=REDACTED", "count": 5}]
     assert "omitted_panels" not in full
+
+    # Respect include_logs=False and include_traces=False without marking omitted_panels.
+    no_subpanels = _project_diagnosis(
+        raw_report, actor=_actor(), bk_biz_id=2, alert_id="99001", include_traces=False, include_logs=False
+    )
+    assert "trace_findings" not in no_subpanels and "trace_summary" not in no_subpanels
+    assert "log_findings" not in no_subpanels and "log_summary" not in no_subpanels
+    assert "omitted_panels" not in no_subpanels
+    assert no_subpanels["card_types"] == ["alert_conclusion", "alert_dimension"]
 
     # Revoke search_spans and search_logs: panels MUST be omitted while authorized conclusion stays intact.
     def deny_trace_and_log(_actor, _biz, tool, *, resource_context=None):
@@ -1800,6 +1866,75 @@ def test_diagnosis_projection_extracts_structured_fields_and_enforces_panel_and_
     assert restricted["status"] == "available"
     assert restricted["omitted_panels"] == ["alert_trace", "alert_log"]
     assert "trace_findings" not in restricted and "log_findings" not in restricted
+
+    # Suggestion-only conclusion card MUST NOT backfill handling suggestions into conclusion/summary.
+    suggestions_only_raw = {
+        "status": "ready",
+        "source_type": "alert_analysis",
+        "summary": {"conclusion": "1. 重启异常实例"},
+        "cards": [
+            {
+                "card_type": "alert_conclusion",
+                "data": {
+                    "variant": "unlinked",
+                    "fields": [{"label": "处理建议：", "value": "1. 重启异常实例", "panel": "suggestion"}],
+                },
+            }
+        ],
+    }
+    sugg_only = _project_diagnosis(suggestions_only_raw, actor=_actor(), bk_biz_id=2, alert_id="99001")
+    assert sugg_only["status"] == "available"
+    assert sugg_only["suggestions"] == ["重启异常实例"]
+    assert sugg_only["summary"] == "" and "conclusion" not in sugg_only
+
+    # All-omitted trace-only report MUST distinguish explicit denial vs auth unavailable vs missing scope.
+    trace_only_scoped = {
+        "status": "ready",
+        "source_type": "alert_analysis",
+        "cards": [{"card_type": "alert_trace", "query_context": {"app_name": "demo-app"}, "data": {"items": []}}],
+    }
+    trace_only_unscoped = {
+        "status": "ready",
+        "source_type": "alert_analysis",
+        "cards": [{"card_type": "alert_trace", "query_context": {}, "data": {"items": []}}],
+    }
+    monkeypatch.setattr(
+        "ai_whale.mcp.alert_evidence.authorize_observability_tool", Mock(side_effect=PermissionDenied("no spans"))
+    )
+    assert _project_diagnosis(trace_only_scoped, actor=_actor(), bk_biz_id=2, alert_id="99001")["status"] == "forbidden"
+
+    monkeypatch.setattr(
+        "ai_whale.mcp.alert_evidence.authorize_observability_tool",
+        Mock(side_effect=AuthorizationUnavailable("iam down")),
+    )
+    unavail_diag = _project_diagnosis(trace_only_scoped, actor=_actor(), bk_biz_id=2, alert_id="99001")
+    assert unavail_diag["status"] == "unavailable" and "暂不可用" in unavail_diag["message"]
+
+    unscoped_diag = _project_diagnosis(trace_only_unscoped, actor=_actor(), bk_biz_id=2, alert_id="99001")
+    assert unscoped_diag["status"] == "unavailable" and "资源范围" in unscoped_diag["message"]
+
+    # Alert category translates raw detail `category` via CategoryTranslator and preserves unknown code, redacting description.
+    class FakeCategoryTranslator:
+        def translate(self, values):
+            return {v: ("应用监控-应用" if v == "applications" else "其他-其他") for v in values}
+
+    monkeypatch.setattr("fta_web.alert.handlers.translator.CategoryTranslator", FakeCategoryTranslator)
+    fake_doc = SimpleNamespace(event=SimpleNamespace(category="applications"), alert_name="demo", status="ABNORMAL")
+    facts_known = _extract_alert_facts(
+        fake_doc,
+        {"category": "applications", "description": "failed with password=hidden_pw", "status": "ABNORMAL"},
+        2,
+        "99001",
+    )
+    assert facts_known["category"] == "应用监控-应用"
+    assert "hidden_pw" not in facts_known["description"]
+    facts_unknown = _extract_alert_facts(
+        fake_doc,
+        {"category": "custom_cat", "status": "ABNORMAL"},
+        2,
+        "99001",
+    )
+    assert facts_unknown["category"] == "custom_cat"
 
     # Linked incident_context MUST enforce authorize_incident_view fail-closed.
     linked_raw = {

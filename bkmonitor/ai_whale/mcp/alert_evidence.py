@@ -25,6 +25,7 @@ from ai_agent.services.observability_tools import (
     InlinePermissionDenied,
     inprocess_request_scope,
 )
+from ai_agent.services.tool_presentation import sanitize_value
 from ai_whale.mcp.alert_graph import authorize_graph_query, read_authorized_alert_graph, verify_query_alert
 from ai_whale.mcp.contracts import (
     ALERT_ID_RE,
@@ -53,6 +54,7 @@ _ALERT_DOC_FIELDS = [
     "id",
     "bk_tenant_id",
     "event.bk_biz_id",
+    "event.category",
     "event.target_type",
     "event.target",
     "alert_name",
@@ -71,6 +73,33 @@ _ALERT_DOC_FIELDS = [
     "ack_duration",
     "extra_info",
 ]
+
+
+def _sanitize_evidence_text(value: Any, *, max_length: int = 160) -> str:
+    """Redact credentials/secrets via shared sanitize_value before display sanitization and truncation."""
+    if value is None:
+        return ""
+    return sanitize_untrusted_text(sanitize_value(value), max_length=max_length)
+
+
+def _translate_alert_category(raw_category: Any, raw_display: Any = None) -> str:
+    if isinstance(raw_display, str) and raw_display.strip():
+        return _sanitize_evidence_text(raw_display, max_length=64)
+    code = str(raw_category or "").strip()
+    if not code:
+        return ""
+    try:
+        from django.utils.translation import gettext as _
+        from fta_web.alert.handlers.translator import CategoryTranslator
+
+        translated = CategoryTranslator().translate([code]).get(code)
+        translated_text = str(translated or "").strip()
+        fallback_other = str(_("其他-其他"))
+        if translated_text and (translated_text not in {"其他-其他", fallback_other} or code == "other_rt"):
+            return _sanitize_evidence_text(translated_text, max_length=64)
+    except Exception:
+        pass
+    return _sanitize_evidence_text(code, max_length=64)
 
 
 def _make_captured_user(actor: WhaleActor) -> CapturedUserContext:
@@ -173,19 +202,23 @@ def _extract_alert_facts(
     dimensions: dict[str, str] = {}
     for row in raw.get("dimensions") or []:
         if isinstance(row, dict) and row.get("key") is not None:
-            dimensions[str(row["key"])[:64]] = sanitize_untrusted_text(row.get("value"), max_length=120)
+            dimensions[str(row["key"])[:64]] = _sanitize_evidence_text(row.get("value"), max_length=120)
 
     def _tri_bool(field: str) -> bool | None:
         val = raw.get(field, getattr(alert_doc, field, None))
         return val if isinstance(val, bool) else None
 
-    description = sanitize_untrusted_text(raw.get("description"), max_length=300)
-    category_display = sanitize_untrusted_text(raw.get("category_display"), max_length=64)
+    description = _sanitize_evidence_text(raw.get("description"), max_length=300)
+    raw_event = getattr(alert_doc, "event", None)
+    category_display = _translate_alert_category(
+        raw.get("category") or getattr(raw_event, "category", None),
+        raw.get("category_display"),
+    )
 
     return {
         "alert_id": alert_id,
         "bk_biz_id": bk_biz_id,
-        "alert_name": sanitize_untrusted_text(
+        "alert_name": _sanitize_evidence_text(
             raw.get("alert_name") or getattr(alert_doc, "alert_name", ""), max_length=160
         ),
         **({"category": category_display} if category_display else {}),
@@ -226,7 +259,7 @@ def _project_strategy_snapshot(raw: Any, severity: int | None) -> dict[str, Any]
     result: dict[str, Any] = {
         "status": "ok",
         "strategy_id": raw.get("id"),
-        "name": sanitize_untrusted_text(raw.get("name"), max_length=120),
+        "name": _sanitize_evidence_text(raw.get("name"), max_length=120),
         "version": str(raw.get("version") or ""),
     }
     for detect in raw.get("detects") or []:
@@ -263,17 +296,18 @@ def _authorize_diagnosis_panel(
     alert_id: str,
     card_type: str,
     query_context: Any,
-) -> bool:
+) -> str:
+    """Return one of 'allowed', 'denied', 'unavailable', 'unscoped'."""
     if card_type in {"alert_conclusion", "alert_dimension", "report", "diagnosis"}:
-        return True
+        return "allowed"
     if actor is None or bk_biz_id is None:
-        return False
+        return "unscoped"
     ctx = query_context if isinstance(query_context, dict) else {}
     try:
         if card_type == "alert_trace":
             app_name = ctx.get("app_name")
             if not isinstance(app_name, str) or not app_name.strip() or app_name != app_name.strip():
-                return False
+                return "unscoped"
             trace_ctx: dict[str, Any] = {"bk_biz_id": bk_biz_id}
             if alert_id:
                 trace_ctx["alert_id"] = alert_id
@@ -281,11 +315,11 @@ def _authorize_diagnosis_panel(
             authorize_observability_tool(
                 actor, bk_biz_id, "search_spans", resource_context={"bk_biz_id": bk_biz_id, "app_name": app_name}
             )
-            return True
+            return "allowed"
         if card_type == "alert_log":
             index_set_id = ctx.get("index_set_id")
             if type(index_set_id) is not int or index_set_id <= 0:
-                return False
+                return "unscoped"
             rel_ctx: dict[str, Any] = {"bk_biz_id": bk_biz_id}
             if alert_id:
                 rel_ctx["alert_id"] = alert_id
@@ -296,16 +330,18 @@ def _authorize_diagnosis_panel(
                 "search_logs",
                 resource_context={"bk_biz_id": bk_biz_id, "index_set_id": index_set_id},
             )
-            return True
+            return "allowed"
         if card_type == "alert_event":
             resource_ctx: dict[str, Any] = {"bk_biz_id": bk_biz_id}
             if alert_id:
                 resource_ctx["alert_id"] = alert_id
             authorize_observability_tool(actor, bk_biz_id, "get_alert_events", resource_context=resource_ctx)
-            return True
-    except Exception:
-        return False
-    return False
+            return "allowed"
+    except PermissionDenied:
+        return "denied"
+    except (AuthorizationUnavailable, Exception):
+        return "unavailable"
+    return "unscoped"
 
 
 def _extract_plain_diagnosis_summary(raw: dict[str, Any]) -> str:
@@ -313,13 +349,13 @@ def _extract_plain_diagnosis_summary(raw: dict[str, Any]) -> str:
     if isinstance(raw_summary, dict):
         candidate = raw_summary.get("conclusion")
         if isinstance(candidate, str) and candidate.strip():
-            return sanitize_untrusted_text(candidate, max_length=500)
+            return _sanitize_evidence_text(candidate, max_length=500)
         return ""
     if isinstance(raw_summary, str) and raw_summary.strip():
-        return sanitize_untrusted_text(raw_summary, max_length=500)
+        return _sanitize_evidence_text(raw_summary, max_length=500)
     raw_hint = raw.get("hint")
     if isinstance(raw_hint, str) and raw_hint.strip():
-        return sanitize_untrusted_text(raw_hint, max_length=500)
+        return _sanitize_evidence_text(raw_hint, max_length=500)
     return ""
 
 
@@ -329,6 +365,8 @@ def _project_diagnosis(
     actor: WhaleActor | None = None,
     bk_biz_id: int | None = None,
     alert_id: str = "",
+    include_traces: bool = True,
+    include_logs: bool = True,
 ) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return {"status": "unavailable"}
@@ -345,9 +383,9 @@ def _project_diagnosis(
 
     if mapped != "available":
         if raw.get("hint"):
-            out["message"] = sanitize_untrusted_text(raw["hint"], max_length=200)
+            out["message"] = _sanitize_evidence_text(raw["hint"], max_length=200)
         if alert_summary.get("trigger_note"):
-            out["trigger_note"] = sanitize_untrusted_text(alert_summary["trigger_note"], max_length=200)
+            out["trigger_note"] = _sanitize_evidence_text(alert_summary["trigger_note"], max_length=200)
         return out
 
     cards = raw.get("cards") if isinstance(raw.get("cards"), list) else []
@@ -385,6 +423,9 @@ def _project_diagnosis(
 
     authorized_card_types: list[str] = []
     omitted_panels: list[str] = []
+    omitted_panel_reasons: dict[str, str] = {}
+    has_conclusion_card = False
+    skipped_by_caller = False
     conclusion = ""
     findings: list[dict[str, str]] = []
     suggestions: list[str] = []
@@ -402,18 +443,27 @@ def _project_diagnosis(
         card_type = str(card.get("card_type") or "").strip().lower()
         if not card_type:
             continue
+        if card_type == "alert_trace" and not include_traces:
+            skipped_by_caller = True
+            continue
+        if card_type == "alert_log" and not include_logs:
+            skipped_by_caller = True
+            continue
         qctx = card.get("query_context") if isinstance(card.get("query_context"), dict) else {}
-        if not _authorize_diagnosis_panel(actor, bk_biz_id, alert_id, card_type, qctx):
+        decision = _authorize_diagnosis_panel(actor, bk_biz_id, alert_id, card_type, qctx)
+        if decision != "allowed":
             omitted_panels.append(card_type)
+            omitted_panel_reasons[card_type] = decision
             continue
         authorized_card_types.append(card_type)
         data = card.get("data") if isinstance(card.get("data"), dict) else {}
 
         if card_type == "alert_conclusion":
+            has_conclusion_card = True
             for field in data.get("fields") or []:
                 if not isinstance(field, dict):
                     continue
-                label = sanitize_untrusted_text(field.get("label"), max_length=40).rstrip("：:")
+                label = _sanitize_evidence_text(field.get("label"), max_length=40).rstrip("：:")
                 raw_val = field.get("value")
                 if not isinstance(raw_val, str) or not raw_val.strip():
                     continue
@@ -421,11 +471,11 @@ def _project_diagnosis(
                     continue
                 if field.get("panel") == "suggestion" or label in _SUGGESTION_LABELS:
                     for line in raw_val.splitlines():
-                        item = sanitize_untrusted_text(_NUMBERED_PREFIX_RE.sub("", line).strip(), max_length=240)
+                        item = _sanitize_evidence_text(_NUMBERED_PREFIX_RE.sub("", line).strip(), max_length=240)
                         if item and item not in suggestions and len(suggestions) < 6:
                             suggestions.append(item)
                     continue
-                clean_val = sanitize_untrusted_text(raw_val, max_length=500)
+                clean_val = _sanitize_evidence_text(raw_val, max_length=500)
                 if not clean_val:
                     continue
                 findings.append({"label": label or "结论", "value": clean_val})
@@ -437,7 +487,7 @@ def _project_diagnosis(
                 if not isinstance(row, dict) or not isinstance(row.get("dimensions"), dict):
                     continue
                 dims = {
-                    sanitize_untrusted_text(k, max_length=64): sanitize_untrusted_text(v, max_length=120)
+                    _sanitize_evidence_text(k, max_length=64): _sanitize_evidence_text(v, max_length=120)
                     for k, v in row["dimensions"].items()
                     if str(k).strip()
                 }
@@ -456,7 +506,7 @@ def _project_diagnosis(
 
         elif card_type == "alert_trace":
             if isinstance(data.get("summary"), str) and data["summary"].strip():
-                trace_summary = sanitize_untrusted_text(data["summary"], max_length=400)
+                trace_summary = _sanitize_evidence_text(data["summary"], max_length=400)
             panel_app = str(qctx.get("app_name") or "").strip()
             for row in (data.get("items") or [])[:5]:
                 if not isinstance(row, dict):
@@ -464,26 +514,26 @@ def _project_diagnosis(
                 raw_row_app = str(row.get("appName") or "").strip()
                 if raw_row_app and panel_app and raw_row_app != panel_app:
                     continue
-                item_app = sanitize_untrusted_text(raw_row_app or panel_app, max_length=80)
+                item_app = _sanitize_evidence_text(raw_row_app or panel_app, max_length=80)
                 tid = str(row.get("traceId") or "").strip()[:64]
                 entry = {}
                 if item_app:
                     entry["app_name"] = item_app
                 if row.get("serviceName"):
-                    entry["service_name"] = sanitize_untrusted_text(row["serviceName"], max_length=80)
+                    entry["service_name"] = _sanitize_evidence_text(row["serviceName"], max_length=80)
                 if row.get("spanName"):
-                    entry["span_name"] = sanitize_untrusted_text(row["spanName"], max_length=120)
+                    entry["span_name"] = _sanitize_evidence_text(row["spanName"], max_length=120)
                 if tid:
                     entry["trace_id"] = tid
                     trace_link = build_trace_web_url(bk_biz_id, app_name=item_app, trace_id=tid)
                     if trace_link:
                         entry["web_url"] = trace_link
                 if row.get("title"):
-                    entry["title"] = sanitize_untrusted_text(row["title"], max_length=120)
+                    entry["title"] = _sanitize_evidence_text(row["title"], max_length=120)
                 if row.get("pattern"):
-                    entry["pattern"] = sanitize_untrusted_text(row["pattern"], max_length=200)
+                    entry["pattern"] = _sanitize_evidence_text(row["pattern"], max_length=200)
                 if row.get("error"):
-                    entry["error"] = sanitize_untrusted_text(row["error"], max_length=240)
+                    entry["error"] = _sanitize_evidence_text(row["error"], max_length=240)
                 if isinstance(row.get("logCount"), int) and not isinstance(row.get("logCount"), bool):
                     entry["count"] = row["logCount"]
                 if entry:
@@ -491,15 +541,14 @@ def _project_diagnosis(
 
         elif card_type == "alert_log":
             if isinstance(data.get("summary"), str) and data["summary"].strip():
-                log_summary = sanitize_untrusted_text(data["summary"], max_length=400)
+                log_summary = _sanitize_evidence_text(data["summary"], max_length=400)
+            # Never project raw log sample bodies (`sample` / `demo_log`); keep only clustering pattern & count.
             for row in (data.get("items") or [])[:5]:
                 if not isinstance(row, dict):
                     continue
                 entry = {}
                 if row.get("pattern"):
-                    entry["pattern"] = sanitize_untrusted_text(row["pattern"], max_length=200)
-                if row.get("sample"):
-                    entry["sample"] = sanitize_untrusted_text(row["sample"], max_length=240)
+                    entry["pattern"] = _sanitize_evidence_text(row["pattern"], max_length=200)
                 if isinstance(row.get("logCount"), int) and not isinstance(row.get("logCount"), bool):
                     entry["count"] = row["logCount"]
                 if entry:
@@ -507,7 +556,7 @@ def _project_diagnosis(
 
         elif card_type == "alert_event":
             if isinstance(data.get("summary"), str) and data["summary"].strip():
-                event_summary = sanitize_untrusted_text(data["summary"], max_length=400)
+                event_summary = _sanitize_evidence_text(data["summary"], max_length=400)
             for grp in (data.get("groups") or [])[:5]:
                 if not isinstance(grp, dict):
                     continue
@@ -523,13 +572,13 @@ def _project_diagnosis(
                         ("time", "time", 40),
                     ):
                         if row.get(src_k):
-                            evt[dst_k] = sanitize_untrusted_text(row[src_k], max_length=limit)
+                            evt[dst_k] = _sanitize_evidence_text(row[src_k], max_length=limit)
                     if evt:
                         grp_items.append(evt)
                 if grp_items:
                     event_groups.append(
                         {
-                            "title": sanitize_untrusted_text(grp.get("title") or grp.get("id"), max_length=80),
+                            "title": _sanitize_evidence_text(grp.get("title") or grp.get("id"), max_length=80),
                             "total": grp.get("total") if isinstance(grp.get("total"), int) else len(grp_items),
                             "items": grp_items,
                         }
@@ -537,15 +586,31 @@ def _project_diagnosis(
 
     if not conclusion and findings:
         conclusion = findings[0]["value"]
-    if not conclusion:
+    if not conclusion and not has_conclusion_card and not skipped_by_caller:
         conclusion = _extract_plain_diagnosis_summary(raw)
 
-    if omitted_panels and not authorized_card_types and not conclusion:
+    if omitted_panels and not authorized_card_types and not conclusion and not suggestions:
+        reasons = set(omitted_panel_reasons.values())
+        if reasons == {"denied"}:
+            return {
+                "status": "forbidden",
+                "raw_status": status,
+                "source_type": source_type,
+                "omitted_panels": omitted_panels,
+                "message": "当前账号缺少查看诊断面板所需的观测权限。",
+            }
+        if "unavailable" in reasons:
+            msg = "权限服务暂不可用，暂时无法核验诊断面板权限。"
+        elif "denied" in reasons:
+            msg = "诊断面板因权限或资源范围不足已省略展示。"
+        else:
+            msg = "诊断面板缺少可核验的资源范围，已省略展示。"
         return {
-            "status": "forbidden",
+            "status": "unavailable",
             "raw_status": status,
             "source_type": source_type,
-            "message": "当前账号缺少查看诊断面板所需的观测权限。",
+            "omitted_panels": omitted_panels,
+            "message": msg,
         }
 
     out["source_type"] = source_type
@@ -574,7 +639,7 @@ def _project_diagnosis(
     if omitted_panels:
         out["omitted_panels"] = omitted_panels
     if alert_summary.get("report_note"):
-        out["report_note"] = sanitize_untrusted_text(alert_summary["report_note"], max_length=240)
+        out["report_note"] = _sanitize_evidence_text(alert_summary["report_note"], max_length=240)
     return out
 
 
@@ -661,50 +726,62 @@ def _project_traces(status: str, raw: dict[str, Any] | None, *, bk_biz_id: int |
     if not isinstance(rows, list) or not rows:
         return {"status": "partial" if status == "partial" else "empty", "total": 0, "items": []}
     items = []
-    for row in rows[:10]:
+    error_count = 0
+    endpoint_stats: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
         if not isinstance(row, dict):
             continue
-        trace_id = str(row.get("trace_id") or "")[:64]
-        app_name = sanitize_untrusted_text(row.get("app_name"), max_length=80)
-        error_msg = sanitize_untrusted_text(row.get("error_msg"), max_length=240)
-        start_time = format_shanghai_iso(row.get("min_start_time") or row.get("start_time"))
-        item: dict[str, Any] = {
-            "trace_id": trace_id,
-            "app_name": app_name,
-            "root_service": sanitize_untrusted_text(row.get("root_service"), max_length=80),
-            "root_span_name": sanitize_untrusted_text(row.get("root_span_name"), max_length=120),
-            "error": bool(row.get("error")),
-            "duration_ms": _normalize_trace_duration_ms(row),
-            "web_url": build_trace_web_url(bk_biz_id, app_name=app_name, trace_id=trace_id),
-        }
-        if error_msg:
-            item["error_msg"] = error_msg
-        if start_time:
-            item["start_time"] = start_time
-        items.append(item)
-    endpoint_stats: dict[tuple[str, str], dict[str, Any]] = {}
-    for item in items:
-        svc = item["root_service"]
-        span = item["root_span_name"]
-        if not svc and not span:
-            continue
-        key = (svc, span)
-        bucket = endpoint_stats.setdefault(
-            key,
-            {
-                "root_service": svc,
-                "root_span_name": span,
-                "count": 0,
-                "error_count": 0,
-                "max_duration_ms": None,
-            },
-        )
-        bucket["count"] += 1
-        if item["error"]:
-            bucket["error_count"] += 1
-        dur = item["duration_ms"]
-        if dur is not None and (bucket["max_duration_ms"] is None or dur > bucket["max_duration_ms"]):
-            bucket["max_duration_ms"] = dur
+        is_error = bool(row.get("error"))
+        if is_error:
+            error_count += 1
+        duration_ms = _normalize_trace_duration_ms(row)
+        root_service = _sanitize_evidence_text(row.get("root_service"), max_length=80)
+        root_span_name = _sanitize_evidence_text(row.get("root_span_name"), max_length=120)
+        root_service_span_name = _sanitize_evidence_text(row.get("root_service_span_name"), max_length=120)
+
+        # Aggregate across ALL authorized sampled traces using entry service + entry service span name.
+        if root_service or root_service_span_name:
+            key = (root_service, root_service_span_name)
+            bucket = endpoint_stats.setdefault(
+                key,
+                {
+                    "root_service": root_service,
+                    "root_service_span_name": root_service_span_name,
+                    "count": 0,
+                    "error_count": 0,
+                    "max_duration_ms": None,
+                },
+            )
+            bucket["count"] += 1
+            if is_error:
+                bucket["error_count"] += 1
+            if duration_ms is not None and (
+                bucket["max_duration_ms"] is None or duration_ms > bucket["max_duration_ms"]
+            ):
+                bucket["max_duration_ms"] = duration_ms
+
+        if len(items) < 10:
+            trace_id = str(row.get("trace_id") or "")[:64]
+            app_name = _sanitize_evidence_text(row.get("app_name"), max_length=80)
+            error_msg = _sanitize_evidence_text(row.get("error_msg"), max_length=240)
+            start_time = format_shanghai_iso(row.get("min_start_time") or row.get("start_time"))
+            item: dict[str, Any] = {
+                "trace_id": trace_id,
+                "app_name": app_name,
+                "root_service": root_service,
+                "root_span_name": root_span_name,
+                "error": is_error,
+                "duration_ms": duration_ms,
+                "web_url": build_trace_web_url(bk_biz_id, app_name=app_name, trace_id=trace_id),
+            }
+            if root_service_span_name:
+                item["root_service_span_name"] = root_service_span_name
+            if error_msg:
+                item["error_msg"] = error_msg
+            if start_time:
+                item["start_time"] = start_time
+            items.append(item)
+
     top_endpoints = sorted(
         endpoint_stats.values(),
         key=lambda e: (-e["error_count"], -e["count"], -(e["max_duration_ms"] or 0.0)),
@@ -712,7 +789,7 @@ def _project_traces(status: str, raw: dict[str, Any] | None, *, bk_biz_id: int |
     return {
         "status": "partial" if status == "partial" else "ok",
         "total": data.get("total", len(rows)) if isinstance(data, dict) else len(rows),
-        "error_count": sum(1 for item in items if item["error"]),
+        "error_count": error_count,
         **({"top_endpoints": top_endpoints} if top_endpoints else {}),
         "items": items,
     }
@@ -747,7 +824,7 @@ def _fetch_logs_summary(
     try:
         index_id = scope.index_id(relations)
     except LogScopeError as exc:
-        return {"status": "insufficient_correlation", "reason": sanitize_untrusted_text(str(exc), max_length=160)}
+        return {"status": "insufficient_correlation", "reason": _sanitize_evidence_text(str(exc), max_length=160)}
 
     meta_status, meta_res = _invoke_tool(
         session, {"tool_name": "get_index_set_fields", "tool_args": {"index_set_id": index_id}}
@@ -780,7 +857,7 @@ def _fetch_logs_summary(
         return {
             "status": "partial",
             "index_set_id": index_id,
-            "reason": sanitize_untrusted_text(str(exc), max_length=160),
+            "reason": _sanitize_evidence_text(str(exc), max_length=160),
         }
 
     return {
@@ -789,7 +866,7 @@ def _fetch_logs_summary(
         "checked_samples": summary.size,
         "hit_samples": summary.size,
         "trace_ids_count": len(summary.trace_counts),
-        "summary": sanitize_untrusted_text(summary.answer, max_length=320),
+        "summary": _sanitize_evidence_text(summary.answer, max_length=320),
         "window": {
             "start": format_shanghai_iso(scope.start),
             "end": format_shanghai_iso(scope.end),
@@ -834,14 +911,14 @@ def _fetch_instances_summary(
                     **(
                         {
                             "top_items": [
-                                {"name": sanitize_untrusted_text(name, max_length=128), "error_span_count": count}
+                                {"name": _sanitize_evidence_text(name, max_length=128), "error_span_count": count}
                                 for name, count in span_summary.top_items
                             ]
                         }
                         if span_summary.top_items
                         else {}
                     ),
-                    "summary": sanitize_untrusted_text(span_summary.answer, max_length=700),
+                    "summary": _sanitize_evidence_text(span_summary.answer, max_length=700),
                 }
 
     # Fall back to alert target endpoints (K8s / Host) with explicit real target_list counting.
@@ -861,7 +938,7 @@ def _fetch_instances_summary(
         "status": "insufficient_correlation",
         "correlation_strength": "insufficient",
         "reason": "未从告警上下文与关联目标中定位到具体受影响实例",
-        **({"summary": sanitize_untrusted_text(span_summary.answer, max_length=320)} if span_summary else {}),
+        **({"summary": _sanitize_evidence_text(span_summary.answer, max_length=320)} if span_summary else {}),
     }
 
 
@@ -1108,6 +1185,8 @@ def get_alert_evidence(
                     actor=actor,
                     bk_biz_id=resolved_biz,
                     alert_id=alert_id,
+                    include_traces=include_traces,
+                    include_logs=include_logs,
                 ),
             )
         )
