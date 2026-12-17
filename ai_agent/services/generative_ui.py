@@ -1256,6 +1256,7 @@ class GenerativeUIPublicationStore:
                     "source_tool",
                     "alert_id",
                     "id",
+                    "requires_alert_view",
                     "requires_incident_view",
                 )
                 if key in query_context
@@ -1373,6 +1374,16 @@ def requires_incident_view(record: dict) -> bool:
         return False
 
 
+def requires_alert_view(record: dict, *, linked: bool) -> bool:
+    """回放和追问共用原生告警权限，兼容只有来源告警 ID 的旧卡片。"""
+    context = record.get("query_context")
+    return bool(
+        linked
+        or (isinstance(context, dict) and context.get("requires_alert_view"))
+        or (record.get("source_alert_id") and str(record.get("card_type")).startswith("alert_"))
+    )
+
+
 def _can_replay_diagnosis(username, biz_id, tenant_id, incident):
     from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
     from kernel_api.unified_mcp.permissions import ensure_session_monitor_business_permission, session_permission_state
@@ -1466,11 +1477,7 @@ class HistoryPublicationAccess:
             if stored is None or (turn_id and stored.get("turn_id") and stored["turn_id"] != turn_id):
                 return [], diagnosis
             incident = requires_incident_view(stored)
-            if (
-                incident
-                or (stored.get("query_context") or {}).get("requires_alert_view")
-                or (stored.get("source_alert_id") and str(stored["card_type"]).startswith("alert_"))
-            ):
+            if requires_alert_view(stored, linked=incident):
                 diagnosis = True
                 if not self.can_replay(self.scope["username"], stored["bk_biz_id"], stored.get("tenant_id"), incident):
                     return [], True

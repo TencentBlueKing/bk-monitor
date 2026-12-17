@@ -76,7 +76,8 @@ def _record(*, tenant="tenant", incident=True, ordinary=False):
 
 
 @pytest.mark.parametrize("granted", [True, False])
-def test_report_replay_and_followup_require_native_alert_view(access, granted):
+@pytest.mark.parametrize("legacy", [True, False])
+def test_report_replay_and_followup_require_native_alert_view(access, granted, legacy):
     # 原生告警权限与 MCP 工具权限相反，验证两种情况下均以原生权限为准。
     def check(tool, request, biz, *, native_only=False, **kwargs):
         allowed = granted if native_only else not granted
@@ -88,7 +89,7 @@ def test_report_replay_and_followup_require_native_alert_view(access, granted):
         "alert_conclusion",
         {"variant": "unlinked", "fields": [{"label": "原因", "value": "protected"}]},
         source_alert_id="42",
-        query_context={"requires_alert_view": True},
+        query_context={} if legacy else {"requires_alert_view": True},
     )
     collector.bind(assistant_message_id="answer")
     row = {"role": "assistant", "content": "", "property": {"extra": {GENERATIVE_UI_EXTRA_KEY: collector.refs}}}

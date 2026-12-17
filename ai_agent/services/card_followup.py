@@ -11,6 +11,7 @@ from ai_agent.services.generative_ui import (
     GENERATIVE_UI_EXTRA_KEY,
     GenerativeUIPublicationStore,
     normalize_bk_biz_id,
+    requires_alert_view,
     requires_incident_view,
     resolve_canonical_card_type,
 )
@@ -254,11 +255,8 @@ def resolve_recent_trace_targets(
             if _valid_span_id(raw_sid) and raw_sid not in entry["span_ids"] and len(entry["span_ids"]) < 5:
                 entry["span_ids"].append(raw_sid)
         if matched_in_record:
-            if linked:
-                needs_incident_check = True
-                needs_alert_check = True
-            if rec_alert_id:
-                needs_alert_check = True
+            needs_incident_check |= linked
+            needs_alert_check |= requires_alert_view(record, linked=linked)
 
     try:
         with inprocess_request_scope(user, biz_id) as request:
@@ -269,7 +267,7 @@ def resolve_recent_trace_targets(
                 tool = get_tool_registry().get("get_alert_info")
                 if tool is None:
                     return {"mode": "permission_denied"}
-                state = session_permission_state(tool, request, biz_id, include_apply_guide=True)
+                state = session_permission_state(tool, request, biz_id, include_apply_guide=True, native_only=True)
                 if state["state"] != "granted":
                     return {"mode": "permission_denied"}
             if apm_apps_to_check:
@@ -401,7 +399,8 @@ def resolve_followup(ref: str, *, session_code: str, username: str, bk_biz_id) -
     if record is None or (record.get("tenant_id") and record["tenant_id"] != user.tenant_id):
         raise PermissionDenied(denied)
     linked = requires_incident_view(record)
-    if linked and not record.get("tenant_id"):
+    diagnosis = requires_alert_view(record, linked=linked)
+    if (linked or (diagnosis and getattr(settings, "ENABLE_MULTI_TENANT_MODE", False))) and not record.get("tenant_id"):
         raise PermissionDenied(denied)
     options = _options(record["spec"])
     if int(index) >= len(options):
@@ -415,7 +414,7 @@ def resolve_followup(ref: str, *, session_code: str, username: str, bk_biz_id) -
         context.pop("requires_incident_view", None)
         if linked:
             ensure_session_monitor_business_permission(request, bk_biz_id, ("view_incident",))
-        diagnosis = bool(context.pop("requires_alert_view", False) or linked)
+        context.pop("requires_alert_view", None)
         if diagnosis or context.get("alert_id"):
             tool = get_tool_registry().get("get_alert_info")
             state = session_permission_state(tool, request, bk_biz_id, include_apply_guide=True, native_only=diagnosis)

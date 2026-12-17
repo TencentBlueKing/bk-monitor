@@ -308,6 +308,11 @@ def _artifact_access_checker(actor: WhaleActor, bk_biz_id: int, *, check_tool=No
             context = artifact.get("query_context") or {}
             if not isinstance(context, dict):
                 return False
+            if card_type == "alert_list" and context.get("requires_alert_view") is True:
+                # 报告成员已在发布时按租户和业务核验，普通列表仍需 list_alerts 权限。
+                if not source_alert_id:
+                    return False
+                required_tool = "get_alert_info"
             if source_alert_id:
                 key = "id" if required_tool == "get_alert_info" else "alert_id"
                 context = {**context, key: source_alert_id}

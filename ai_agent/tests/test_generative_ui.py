@@ -1807,6 +1807,7 @@ def test_replay_group_rechecks_current_alert_access_and_tenant(settings, monkeyp
     from unittest.mock import Mock
 
     from ai_agent.services import observability_tools
+    from ai_agent.services.card_followup import resolve_followup
     from kernel_api.unified_mcp import permissions, registry
 
     settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
@@ -1816,7 +1817,8 @@ def test_replay_group_rechecks_current_alert_access_and_tenant(settings, monkeyp
     monkeypatch.setattr(observability_tools, "capture_user_context", lambda: user)
     monkeypatch.setattr(observability_tools, "inprocess_request_scope", lambda ctx, biz: nullcontext(user))
     monkeypatch.setattr(registry, "get_tool_registry", lambda: {"get_alert_info": "alert-tool"})
-    check = Mock(return_value={"authorized": True})
+    monkeypatch.setattr(permissions, "authenticated_session_user", Mock())
+    check = Mock(return_value={"state": "granted"})
     monkeypatch.setattr(permissions, "session_permission_state", check)
     scope = dict(session_code="test", username="reader", bk_biz_id=7)
     collector = TurnPublicationCollector(**scope, tenant_id="tenant", turn_id="turn")
@@ -1830,6 +1832,9 @@ def test_replay_group_rechecks_current_alert_access_and_tenant(settings, monkeyp
     record = {"role": "assistant", "content": "关联告警 43", "property": {"extra": {GENERATIVE_UI_EXTRA_KEY: [ref]}}}
     assert "合成告警" in hydrate_history_records([record], **scope)[0]["content"]
     check.assert_called_once_with("alert-tool", user, 7, native_only=True)
+    followup = resolve_followup(ref["publication_id"] + ".0", **scope)
+    assert followup["alert_id"] == "43" and "requires_alert_view" not in followup
+    check.assert_called_with("alert-tool", user, 7, include_apply_guide=True, native_only=True)
     check.return_value = {"authorized": False}
     blocked = hydrate_history_records([record], **scope)
     assert blocked[0]["content"] == UNAUTHORIZED_PLACEHOLDER

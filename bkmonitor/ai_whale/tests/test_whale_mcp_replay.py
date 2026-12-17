@@ -59,7 +59,7 @@ def interface(monkeypatch):
     cache.clear()
 
 
-def _web_answer(interface, question):
+def _web_answer(interface, question, *, allow_manual_alert_submission=False):
     interface.rows.append({"role": "user", "content": question, "property": {"turn_id": "web"}})
     history, run = agui_api.prepare_history(interface, CODE, ACTOR.username, bk_biz_id=7)
     response = hermes_executor.create_chat_completion(
@@ -72,6 +72,7 @@ def _web_answer(interface, question):
         switch_agent_by_scene=False,
         agui_history=history,
         agui_run=run,
+        allow_manual_alert_submission=allow_manual_alert_submission,
         bk_biz_id=7,
     )
     frames = [json.loads(line[6:]) for line in response.streaming_content if line.startswith(b"data: ")]
@@ -157,6 +158,70 @@ def test_real_stream_publication_and_iam_replay(monkeypatch, interface, kind):
     result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
     assert result["partial"] and result["turns"][0]["artifacts"] == []
     assert "synthetic" not in str(result) and source_text not in str(result) and "card followup" not in str(result)
+
+
+def test_manual_group_replay_uses_native_alert_access_for_web_and_model(monkeypatch, interface):
+    from ai_agent.services.alert_diagnosis_cards import normalize_alert_list_data
+    from bkmonitor.documents import AlertDocument
+
+    alert = SimpleNamespace(id="42", bk_tenant_id=ACTOR.tenant_id, event=SimpleNamespace(bk_biz_id=7))
+    monkeypatch.setattr(AlertDocument, "mget", lambda **kwargs: [alert])
+    allowed = True
+
+    def permission(tool, *args, native_only=False, **kwargs):
+        granted = allowed and native_only and tool.name == "get_alert_info"
+        return {"state": "granted" if granted else "missing", "authorized": granted, "authorization_source": "native"}
+
+    monkeypatch.setattr("kernel_api.unified_mcp.permissions.session_permission_state", permission)
+    data, _ = normalize_alert_list_data(
+        alerts=[{"id": "43", "title": "关联成员", "severity": 2, "status": "abnormal", "begin_time": 1}]
+    )
+    report = project_alert_analysis_result(
+        {
+            "status": "succeeded",
+            "source": {"type": "alert_analysis", "trigger_type": "manual"},
+            "analysis": {
+                "alert_summary": {"alert_cause_reason": "合成结论"},
+                "alert_group": {"count": 2, "alert_ids": ["42", "43"]},
+            },
+        },
+        components=["report"],
+        alert_id="42",
+        member_lookup=lambda ids: {"43": data["result"]["alerts"][0]},
+    )
+    load = Mock(return_value=report)
+    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", load)
+    frames = _web_answer(interface, "重新分析告警 42", allow_manual_alert_submission=True)
+    assert load.call_args.kwargs["manual"]
+    assert "关联成员" in str(frames) and "合成结论" in str(frames)
+    web = _web_history(interface)
+    assert "关联成员" in web[-1]["content"] and "合成结论" in web[-1]["content"]
+    result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert [item["card_type"] for item in result["artifacts"]] == ["alert_conclusion", "alert_list"]
+    assert "requires_alert_view" not in str(result)
+    run = SimpleNamespace(session_code=CODE, bk_biz_id=7, turn_id="next")
+    owned = interface.retrieve_owned_chat_session.return_value
+    interface.rows.append({"role": "user", "content": "continue", "property": {"turn_id": "next"}})
+    assert len(sessions.authorized_model_history(ACTOR, run, owned, interface.rows)) == len(interface.rows)
+
+    allowed = False
+    assert all(row["role"] == "user" for row in _visible_web(_web_history(interface)))
+    assert sessions.authorized_model_history(ACTOR, run, owned, interface.rows) == [interface.rows[-1]]
+
+
+def test_report_permission_flag_does_not_replace_other_resource_checks(monkeypatch, interface):
+    from bkmonitor.documents import AlertDocument
+
+    alert = SimpleNamespace(id="42", bk_tenant_id=ACTOR.tenant_id, event=SimpleNamespace(bk_biz_id=7))
+    monkeypatch.setattr(AlertDocument, "mget", lambda **kwargs: [alert])
+    check = sessions._artifact_access_checker(ACTOR, 7, check_tool=lambda name, args: name == "get_alert_info")
+    context = {"requires_alert_view": True}
+    assert not check({"card_type": "alert_list", "source_alert_id": "42"})
+    assert not check({"card_type": "alert_list", "query_context": context})
+    for kind in ("alert_log", "alert_trace", "metric_series"):
+        assert not check({"card_type": kind, "source_alert_id": "42", "query_context": context})
+    alert.bk_tenant_id = "other"
+    assert not check({"card_type": "alert_list", "source_alert_id": "42", "query_context": context})
 
 
 def _visible_web(rows):
