@@ -470,21 +470,59 @@ class CreateOrUpdateLogRouter(Resource):
             )
 
 
-def _clustering_route_cluster(tenant, table_info):
+def _clustering_route_sink_ids(tenant, table_info_list):
+    """事务外按索引集定位候选主键，避免加锁扫描 JSON 字段。"""
+    index_ids = {}
+    for info in table_info_list:
+        if (
+            info.get("storage_type", models.ClusterInfo.TYPE_ES) != models.ClusterInfo.TYPE_ES
+            or info.get("is_enable") is False
+        ):
+            continue
+        match = re.fullmatch(r"bklog_index_set_(\d+)_(?:pattern|clustered)\.__default__", info["table_id"])
+        if match:
+            index_ids[info["table_id"]] = match.group(1)
+    if not index_ids:
+        return {}
+
+    candidates = (
+        models.LogClusteringSinkConfig.objects.filter(
+            bk_tenant_id=tenant, binding__index_id__in=set(index_ids.values())
+        )
+        .order_by("pk")
+        .values_list("binding__index_id", "pk")
+    )
+    by_index = {}
+    for index_id, pk in candidates:
+        by_index.setdefault(str(index_id), pk)
+    return {table_id: by_index[index_id] for table_id, index_id in index_ids.items() if index_id in by_index}
+
+
+def _lock_clustering_route_sinks(tenant, sink_ids):
+    """可重复读下，先按主键顺序锁定本批 Sink，再读取切群提交后的路由和存储。"""
+    if not sink_ids:
+        return {}
+    pks = set(sink_ids.values())
+    locked = {
+        sink.pk: sink
+        for sink in models.LogClusteringSinkConfig.objects.select_for_update()
+        .filter(bk_tenant_id=tenant, pk__in=pks)
+        .order_by("pk")
+    }
+    if locked.keys() != pks:
+        raise serializers.ValidationError("log clustering route is no longer current")
+    return {table_id: locked[pk] for table_id, pk in sink_ids.items()}
+
+
+def _clustering_route_cluster(tenant, table_info, sink):
     """旧版重放会携带历史集群，仅接管当前聚类拥有的路由。"""
     from metadata.models.data_link.log_clustering import clustering_routes
 
-    match = re.fullmatch(r"bklog_index_set_(\d+)_(?:pattern|clustered)\.__default__", table_info["table_id"])
-    if match:
-        sink = models.LogClusteringSinkConfig.objects.filter(
-            bk_tenant_id=tenant, binding__index_id=match.group(1)
-        ).first()
-        if sink:
-            sink = models.LogClusteringSinkConfig.objects.select_for_update().get(pk=sink.pk)
-            origin = clustering_routes(sink).get(table_info["table_id"])
-            if not sink.attached or not origin or origin != table_info.get("origin_table_id"):
-                raise serializers.ValidationError("log clustering route is no longer current")
-            return models.ESStorage.objects.get(bk_tenant_id=tenant, table_id=origin).storage_cluster_id
+    if sink:
+        origin = clustering_routes(sink).get(table_info["table_id"])
+        if not sink.attached or not origin or origin != table_info.get("origin_table_id"):
+            raise serializers.ValidationError("log clustering route is no longer current")
+        return models.ESStorage.objects.get(bk_tenant_id=tenant, table_id=origin).storage_cluster_id
     if table_info.get("follow_origin_storage"):
         raise serializers.ValidationError("log clustering route has no matching sink")
     return table_info.get("cluster_id")
@@ -541,7 +579,9 @@ class BulkCreateOrUpdateLogRouter(Resource):
 
         # 批量处理所有表信息
         processed_table_ids = []
+        sink_ids = _clustering_route_sink_ids(bk_tenant_id, table_info_list)
         with atomic(config.DATABASE_CONNECTION_NAME):
+            sinks = _lock_clustering_route_sinks(bk_tenant_id, sink_ids)
             table_mapping = {
                 table.table_id: table
                 for table in models.ResultTable.objects.filter(
@@ -556,7 +596,7 @@ class BulkCreateOrUpdateLogRouter(Resource):
                 is_enable = table_info.get("is_enable")
                 requested_origin_table_id = table_info.get("origin_table_id")
                 requested_cluster_id = (
-                    _clustering_route_cluster(bk_tenant_id, table_info)
+                    _clustering_route_cluster(bk_tenant_id, table_info, sinks.get(table_id))
                     if storage_type == models.ClusterInfo.TYPE_ES and is_enable is not False
                     else table_info.get("cluster_id")
                 )

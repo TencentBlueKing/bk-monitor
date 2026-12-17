@@ -71,7 +71,6 @@ def clustering_routes(sink):
 
 def _sync_clustering_routes(sink, cluster_id):
     from metadata import models
-    from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
 
     routes = []
     for route, origin in clustering_routes(sink).items():
@@ -83,18 +82,31 @@ def _sync_clustering_routes(sink, cluster_id):
             routes.append(route)
     if routes:
         transaction.on_commit(
-            lambda: SpaceTableIDRedis().push_table_id_detail(
-                bk_tenant_id=sink.bk_tenant_id, table_id_list=routes, is_publish=True
-            ),
-            using=DATABASE_CONNECTION_NAME,
+            lambda: _publish_clustering_routes(sink.bk_tenant_id, routes), using=DATABASE_CONNECTION_NAME
         )
+
+
+def _publish_clustering_routes(tenant, routes):
+    """切群已经提交，派生路由发布失败不能中断源表刷新。补发只传表名，执行时读取最新配置。"""
+    from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
+
+    try:
+        SpaceTableIDRedis().push_table_id_detail(bk_tenant_id=tenant, table_id_list=routes, is_publish=True)
+    except Exception:
+        logger.exception("publish clustering routes failed, tenant=%s routes=%s", tenant, routes)
+        try:
+            from metadata.task.tasks import retry_clustering_routes
+
+            retry_clustering_routes.apply_async(args=(tenant, routes), countdown=5, retry=False)
+        except Exception:
+            logger.exception("enqueue clustering routes failed, tenant=%s routes=%s", tenant, routes)
 
 
 def _derived_index_settings(source, cluster):
     """索引级 ignore_above 从 ES 8.16 开始支持，字段映射不受影响。"""
     options = json.loads(source.index_settings or "{}")
-    version = re.match(r"(\d+)(?:\.(\d+))?", cluster.version or "")
-    if not version or tuple(map(int, version.groups("0"))) >= (8, 16):
+    version = re.fullmatch(r"(\d+)(?:\.(\d+)(?:\.\d+)?)?(?:-SNAPSHOT)?", cluster.version or "")
+    if version and tuple(map(int, version.groups("0"))) >= (8, 16):
         return options
 
     def remove_option(node, path):

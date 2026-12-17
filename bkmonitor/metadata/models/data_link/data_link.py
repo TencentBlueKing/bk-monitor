@@ -3243,13 +3243,9 @@ class DataLink(models.Model):
         # savepoint，外层异常触发时连带一起回滚，保证 "apply 不通过 -> 本地无副作用"。
         try:
             with transaction.atomic(using=DATABASE_CONNECTION_NAME):
-                clustering_link = (
-                    self.data_link_strategy == self.BK_LOG
-                    and LogClusteringSinkConfig.objects.filter(
-                        bk_tenant_id=self.bk_tenant_id, namespace=self.namespace, data_link_name=self.data_link_name
-                    ).exists()
-                )
-                if clustering_link or self.data_link_strategy in {
+                # 日志链路先锁原表再查聚类和存储，避免可重复读在等待切群提交前建立旧快照。
+                if self.data_link_strategy in {
+                    self.BK_LOG,
                     self.BCS_FEDERAL_PROXY_TIME_SERIES,
                     self.BCS_FEDERAL_SUBSET_TIME_SERIES,
                 }:
@@ -3684,11 +3680,21 @@ class DataLink(models.Model):
             if self.data_link_strategy == self.BK_LOG:
                 sink = next((c for c in configs if c["kind"] == DataLinkKind.LOGCLUSTERINGSINK.value), None)
                 bindings = [c for c in configs if c["kind"] == DataLinkKind.ESSTORAGEBINDING.value]
-                if sink and bindings:
-                    # 单独更新时只锁住本次提交，退避后重新校验。完整切群沿用原表的外层事务。
+                if bindings:
+                    # 解绑后的完整配置只剩原始 Binding，仍需锁住保留的 Sink 校验每次提交。
                     with transaction.atomic(using=DATABASE_CONNECTION_NAME):
-                        self._check_clustering_config(sink, bindings)
-                        return api.bkdata.apply_data_link(bk_tenant_id=self.bk_tenant_id, config=configs)
+                        current = (
+                            LogClusteringSinkConfig.objects.select_for_update()
+                            .filter(
+                                bk_tenant_id=self.bk_tenant_id,
+                                namespace=self.namespace,
+                                data_link_name=self.data_link_name,
+                            )
+                            .first()
+                        )
+                        if current or sink:
+                            self._check_clustering_config(current, sink, bindings)
+                            return api.bkdata.apply_data_link(bk_tenant_id=self.bk_tenant_id, config=configs)
             return api.bkdata.apply_data_link(bk_tenant_id=self.bk_tenant_id, config=configs)
         except StaleClusteringConfig:
             raise
@@ -3698,15 +3704,12 @@ class DataLink(models.Model):
             )
             raise e
 
-    def _check_clustering_config(self, config, bindings):
+    def _check_clustering_config(self, current, config, bindings):
         """每次发送前对照已保存的 Sink 和原表存储，防止退避期间切群后旧请求最后到达。"""
-        current = LogClusteringSinkConfig.objects.select_for_update().get(
-            bk_tenant_id=self.bk_tenant_id, namespace=self.namespace, data_link_name=self.data_link_name
-        )
-        if (
-            not current.attached
-            or current.name != config["metadata"]["name"]
-            or current.binding != config["spec"]["clustering"]["binding"]
+        if current is None or current.attached != (config is not None):
+            raise StaleClusteringConfig("log clustering attachment changed, rebuild configs")
+        if config and (
+            current.name != config["metadata"]["name"] or current.binding != config["spec"]["clustering"]["binding"]
         ):
             raise StaleClusteringConfig("log clustering binding changed, rebuild configs")
         source = ESStorage.objects.get(bk_tenant_id=self.bk_tenant_id, table_id=current.table_id)

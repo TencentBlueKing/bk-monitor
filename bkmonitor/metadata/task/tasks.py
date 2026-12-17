@@ -578,6 +578,15 @@ def _manage_es_storage(es_storage: models.ESStorage):
     metrics.report_all()  # 上报全部指标,包括索引轮转原因、轮转状态
 
 
+@app.task(
+    ignore_result=True, queue="celery_metadata_task_worker", autoretry_for=(Exception,), retry_backoff=5, max_retries=3
+)
+def retry_clustering_routes(bk_tenant_id: str, table_ids: list[str]):
+    """仅补发指定的聚类路由，避免空列表触发租户全量刷新。"""
+    if table_ids:
+        SpaceTableIDRedis().push_table_id_detail(bk_tenant_id=bk_tenant_id, table_id_list=table_ids, is_publish=True)
+
+
 # TODO: 多租户改造
 @app.task(ignore_result=True, queue="celery_metadata_task_worker")
 def push_and_publish_space_router(

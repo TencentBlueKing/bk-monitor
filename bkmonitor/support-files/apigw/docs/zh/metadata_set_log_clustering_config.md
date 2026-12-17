@@ -38,7 +38,7 @@ Pattern 字段为 index_set_id、distance_threshold、signature、pattern、patt
 
 切换 ES 集群时，Metadata 保留实体表、物理索引名和原 Binding 名称，更新存储目标并记录新的 StorageClusterRecord。历史分段继续用于查询，不迁移历史数据。
 
-调用方通过 `metadata_bulk_create_or_update_log_router` 首次注册聚类查询路由和 `signature` 别名。后续下发时，Metadata 更新当前聚类中与实体表匹配的已有路由，并在事务提交后发布。若发布失败，重新下发到同一集群也会补发。
+调用方通过 `metadata_bulk_create_or_update_log_router` 首次注册聚类查询路由和 `signature` 别名。后续下发时，Metadata 更新当前聚类中与实体表匹配的已有路由，并在事务提交后发布。若派生路由发布抛出异常，Metadata 记录错误并安排异步补发，源表路由继续刷新。补发时按表名读取最新配置。若补发任务入队失败或重试耗尽，重新下发到同一集群也会补发。
 
 #### binding
 

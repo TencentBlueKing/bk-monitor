@@ -15,7 +15,12 @@ from metadata.models.data_link.log_clustering import (
     prepare_clustering_stores,
 )
 from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
-from metadata.resources.log_clustering import apply_log_clustering_sink_only
+from metadata.models.constants import DataIdCreatedFromSystem
+from metadata.resources.log_clustering import OperateLogClusteringResource, apply_log_clustering_sink_only
+from metadata.resources.resources import ModifyResultTableResource
+from metadata.task.datalink import apply_log_datalink
+from metadata.task.tasks import retry_clustering_routes
+from metadata.resources.log_datalink import BulkCreateOrUpdateLogRouter
 from metadata.tests.data_link.test_log_clustering_sink import (
     BINDING,
     CLUSTERED_TARGET,
@@ -212,10 +217,13 @@ def test_source_switch_updates_clustering_routes_and_publishes_history(log_datal
     publish = mocker.patch.object(SpaceTableIDRedis, "push_table_id_detail")
     switch_source(710102, timezone.now())
     publish.side_effect = ConnectionError("route publish failed")
-    with pytest.raises(ConnectionError, match="route publish failed"):
-        with TestCase.captureOnCommitCallbacks(using=config.DATABASE_CONNECTION_NAME, execute=True):
-            prepare_clustering_stores(sink)
-            publish.assert_not_called()
+    enqueue = mocker.patch.object(
+        retry_clustering_routes, "apply_async", side_effect=ConnectionError("queue unavailable")
+    )
+    with TestCase.captureOnCommitCallbacks(using=config.DATABASE_CONNECTION_NAME, execute=True):
+        prepare_clustering_stores(sink)
+        publish.assert_not_called()
+    enqueue.assert_called_once()
     publish.assert_called_once_with(bk_tenant_id="system", table_id_list=routes, is_publish=True)
     # 首次发布失败，集群 ID 已落库时重放也应补发。
     publish.reset_mock(side_effect=True)
@@ -836,7 +844,20 @@ def test_switch_during_filter_update_and_retry_old_sink(log_datalink, mocker, mo
     assert pattern_storage(sink).storage_cluster_id == 710102
 
 
-@pytest.mark.parametrize("version, supported", [("7.17.1", False), ("8.15.2", False), ("8.16.0", True), ("9.0", True)])
+@pytest.mark.parametrize(
+    "version, supported",
+    [
+        (None, False),
+        ("", False),
+        ("unknown", False),
+        ("9.x", False),
+        ("7.17.1", False),
+        ("8.15.2", False),
+        ("8.16", True),
+        ("8.16.0", True),
+        ("9.0", True),
+    ],
+)
 def test_derived_settings_follow_es_version(log_datalink, version, supported):
     sink = create_clustering_sink(result={"mode": "append"})
     options = {"index.mapping.ignore_above": 256, "index": {"mapping": {"ignore_above": 256}, "refresh_interval": "5s"}}
@@ -884,8 +905,119 @@ def test_bkbase_retry_checks_latest_sink_and_storage(log_datalink, mocker, chang
         assert all(b["spec"]["storage"]["name"] == "pattern-test-710102" for b in bindings)
 
 
+@pytest.fixture
+def active_clustering_link(log_datalink, mocker):
+    link, ds = log_datalink
+    ds.created_from = DataIdCreatedFromSystem.BKDATA.value
+    ds.save(update_fields=["created_from"])
+    models.DataSourceResultTable.objects.create(
+        bk_tenant_id="system", table_id=LOG_TABLE_ID, bk_data_id=ds.bk_data_id, creator="test"
+    )
+    models.ResultTableOption.objects.filter(table_id=LOG_TABLE_ID).update(value_type=models.ResultTableOption.TYPE_DICT)
+    models.ResultTableOption.objects.create(
+        bk_tenant_id="system",
+        table_id=LOG_TABLE_ID,
+        name=models.ResultTableOption.OPTION_ENABLE_V4_LOG_DATA_LINK,
+        value="true",
+        value_type=models.ResultTableOption.TYPE_BOOL,
+        creator="test",
+    )
+    link.table_ids = [LOG_TABLE_ID]
+    link.bk_data_id = ds.bk_data_id
+    link.save()
+    sink = create_clustering_sink()
+    mocker.patch("metadata.task.datalink.find_registered_bkdata_data_id_name", return_value="registered")
+    mocker.patch.object(models.DataLink, "get_existing_component_config", return_value=None)
+    submit = mocker.patch("metadata.models.data_link.data_link.api.bkdata.apply_data_link", return_value={})
+    apply_log_datalink("system", LOG_TABLE_ID)
+    sink.refresh_from_db()
+    submit.reset_mock()
+    return sink, submit
+
+
 @pytest.mark.django_db(databases="__all__", transaction=True)
-def test_sink_only_waits_for_source_switch_before_preparing_fields(log_datalink, mocker):
+def test_derived_route_timeout_does_not_interrupt_source_refresh(active_clustering_link, mocker, settings):
+    settings.ENABLE_BMW_ROUTE_REFRESH = True
+    sink, submit = active_clustering_link
+    route = f"bklog_index_set_{BINDING['index_id']}_pattern.__default__"
+    models.ESStorage.objects.create(
+        bk_tenant_id="system", table_id=route, origin_table_id=sink.pattern_store["table_id"], storage_cluster_id=710101
+    )
+    models.ClusterInfo.objects.create(
+        bk_tenant_id="system",
+        cluster_id=710102,
+        cluster_name="pattern-test-710102",
+        cluster_type=models.ClusterInfo.TYPE_ES,
+        domain_name="example.com",
+        port=9200,
+        is_default_cluster=False,
+    )
+    mocker.patch("metadata.models.space.utils.get_space_by_table_id", return_value={})
+    mocker.patch.object(ModifyResultTableResource, "_notify_bkdata_if_needed")
+
+    def refresh(**kwargs):
+        if route in kwargs["table_ids"]:
+            raise TimeoutError("pattern timeout")
+
+    publish = mocker.patch(
+        "metadata.models.space.space_table_id_redis.api.bmw.refresh_result_table_route", side_effect=refresh
+    )
+    enqueue = mocker.patch.object(retry_clustering_routes, "apply_async")
+    ModifyResultTableResource().request(
+        bk_tenant_id="system",
+        table_id=LOG_TABLE_ID,
+        operator="test",
+        external_storage={models.ClusterInfo.TYPE_ES: {"storage_cluster_id": 710102}},
+    )
+    submit.assert_called_once()
+    assert models.ESStorage.objects.get(table_id=route).storage_cluster_id == 710102
+    assert [call.kwargs["table_ids"] for call in publish.call_args_list] == [[route], [LOG_TABLE_ID]]
+    enqueue.assert_called_once()
+    assert enqueue.call_args.kwargs["args"] == ("system", [route])
+    publish.reset_mock(side_effect=True)
+    retry_clustering_routes(*enqueue.call_args.kwargs["args"])
+    publish.assert_called_once_with(bk_tenant_id="system", table_ids=[route], is_publish=True)
+
+
+@pytest.mark.django_db(databases="__all__", transaction=True)
+@pytest.mark.parametrize("reattach", [False, True])
+def test_detach_retry_cannot_restore_old_binding(active_clustering_link, mocker, reattach):
+    sink, submit = active_clustering_link
+    submit.side_effect = [TimeoutError(), {}, {}]
+
+    def during_backoff(_):
+        from django.db import transaction
+
+        if reattach:
+            OperateLogClusteringResource().request(bk_tenant_id="system", table_id=LOG_TABLE_ID, action="attach")
+        else:
+            with transaction.atomic(using=config.DATABASE_CONNECTION_NAME):
+                switch_source(710102, timezone.now())
+                apply_log_datalink("system", LOG_TABLE_ID)
+
+    mocker.patch.object(models.DataLink.apply_data_link_with_retry.retry, "sleep", side_effect=during_backoff)
+    with pytest.raises(StaleClusteringConfig, match="attachment changed" if reattach else "source ES cluster changed"):
+        OperateLogClusteringResource().request(bk_tenant_id="system", table_id=LOG_TABLE_ID, action="detach")
+    sink.refresh_from_db()
+    assert sink.attached == reattach
+    assert submit.call_count == 2
+    if reattach:
+        assert any(c["kind"] == sink.kind for c in submit.call_args.kwargs["config"])
+        return
+    assert [
+        c["spec"]["storage"]["name"]
+        for call in submit.call_args_list
+        for c in call.kwargs["config"]
+        if c["kind"] == "ElasticSearchBinding"
+    ] == ["es_clustering_demo", "pattern-test-710102"]
+
+
+@pytest.mark.django_db(databases="__all__", transaction=True)
+@pytest.mark.parametrize(
+    "operation,repeatable_read",
+    [("sink_only", False), ("sink_only", True), ("full", False), ("full", True), ("route", False), ("route", True)],
+)
+def test_clustering_waits_for_source_switch(active_clustering_link, mocker, operation, repeatable_read):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
@@ -894,22 +1026,58 @@ def test_sink_only_waits_for_source_switch_before_preparing_fields(log_datalink,
     db = config.DATABASE_CONNECTION_NAME
     if not connections[db].features.has_select_for_update:
         pytest.skip("requires row locks")
-    link, ds = log_datalink
-    sink = create_clustering_sink()
-    compose(link, ds)
-    mocker.patch.object(link, "get_existing_component_config", return_value=None)
-    submit = mocker.patch("metadata.models.data_link.data_link.api.bkdata.apply_data_link", return_value={})
+    if repeatable_read and connections[db].vendor != "mysql":
+        pytest.skip("requires MySQL isolation levels")
+    sink, submit = active_clustering_link
+    link = models.DataLink.objects.get(data_link_name=sink.data_link_name)
+    routes = {
+        f"bklog_index_set_{BINDING['index_id']}_pattern.__default__": PATTERN_TARGET["table_id"],
+        f"bklog_index_set_{BINDING['index_id']}_clustered.__default__": LOG_TABLE_ID,
+    }
+    if operation == "route":
+        models.Space.objects.create(
+            bk_tenant_id="system", space_type_id="bkcc", space_id="2", space_code="demo", space_name="demo"
+        )
+        mocker.patch("metadata.resources.log_datalink.get_request_tenant_id", return_value="system")
+        mocker.patch.object(SpaceTableIDRedis, "push_space_table_ids")
+        mocker.patch.object(SpaceTableIDRedis, "push_table_id_detail")
+        mocker.patch.object(SpaceTableIDRedis, "push_data_label_table_ids")
+
     waiting = Event()
+    target = models.LogClusteringSinkConfig if operation == "route" else models.ResultTable
 
     def observe_lock(execute, sql, params, many, context):
-        if "FOR UPDATE" in sql and models.ResultTable._meta.db_table in sql:
+        if "FOR UPDATE" in sql and connections[db].ops.quote_name(target._meta.db_table) in sql:
             waiting.set()
         return execute(sql, params, many, context)
 
     def update():
         try:
+            if repeatable_read:
+                with connections[db].cursor() as cursor:
+                    cursor.execute("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             with connections[db].execute_wrapper(observe_lock):
-                apply_log_clustering_sink_only(link, sink, RAW_SINK)
+                if operation == "route":
+                    BulkCreateOrUpdateLogRouter().request(
+                        bk_tenant_id="system",
+                        space_type="bkcc",
+                        space_id="2",
+                        data_label="",
+                        table_info=[
+                            {
+                                "table_id": route,
+                                "origin_table_id": origin,
+                                "source_type": "log",
+                                "index_set": "demo",
+                                "follow_origin_storage": True,
+                            }
+                            for route, origin in routes.items()
+                        ],
+                    )
+                elif operation == "full":
+                    apply_log_datalink("system", LOG_TABLE_ID)
+                else:
+                    apply_log_clustering_sink_only(link, sink, RAW_SINK)
         finally:
             connections.close_all()
 
@@ -919,12 +1087,21 @@ def test_sink_only_waits_for_source_switch_before_preparing_fields(log_datalink,
             models.ResultTable.objects.select_for_update().get(table_id=LOG_TABLE_ID)
             models.ResultTableField.objects.select_for_update().get(table_id=LOG_TABLE_ID, field_name="__log_signature")
             switch_source(710102, timezone.now())
+            if operation == "route":
+                # 切群尚未提交，首次注册路由需要等待 Sink 行锁。
+                models.LogClusteringSinkConfig.objects.select_for_update().get(pk=sink.pk)
             pending = pool.submit(update)
             assert waiting.wait(timeout=10)
             models.DataLink.objects.select_for_update().get(pk=link.pk)
-            link.apply_data_link(bk_biz_id=2, data_source=ds, table_id=LOG_TABLE_ID)
+            apply_log_datalink("system", LOG_TABLE_ID)
         pending.result(timeout=15)
 
+    assert pattern_storage(sink).storage_cluster_id == 710102
+    assert models.BkBaseResultTable.objects.get(monitor_table_id=LOG_TABLE_ID).storage_cluster_id == 710102
+    if operation == "route":
+        for route in routes:
+            assert models.ESStorage.objects.get(table_id=route).storage_cluster_id == 710102
+        return
     assert submit.call_count == 2
     for call in submit.call_args_list:
         bindings = [c for c in call.kwargs["config"] if c["kind"] == "ElasticSearchBinding"]
