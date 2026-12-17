@@ -1309,7 +1309,6 @@ class LogClusteringSinkConfig(DataLinkResourceConfigBase):
     result = models.JSONField(verbose_name="聚类结果写入配置", default=dict)
     runtime_cluster = models.JSONField(verbose_name="聚类运行集群", default=dict)
     recovery_resource = models.JSONField(verbose_name="结果关联存储资源", default=dict)
-    operation_version = models.PositiveBigIntegerField(verbose_name="聚类操作版本", default=0)
     attached = models.BooleanField(verbose_name="是否被Databus引用", default=False)
 
     class Meta:

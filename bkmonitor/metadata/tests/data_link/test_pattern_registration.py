@@ -7,6 +7,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from metadata import config, models
+from metadata.models.data_link.data_link import StaleClusteringConfig
 from metadata.models.data_link.log_clustering import (
     PATTERN_FIELDS,
     PATTERN_KEYS,
@@ -210,6 +211,14 @@ def test_source_switch_updates_clustering_routes_and_publishes_history(log_datal
         )
     publish = mocker.patch.object(SpaceTableIDRedis, "push_table_id_detail")
     switch_source(710102, timezone.now())
+    publish.side_effect = ConnectionError("route publish failed")
+    with pytest.raises(ConnectionError, match="route publish failed"):
+        with TestCase.captureOnCommitCallbacks(using=config.DATABASE_CONNECTION_NAME, execute=True):
+            prepare_clustering_stores(sink)
+            publish.assert_not_called()
+    publish.assert_called_once_with(bk_tenant_id="system", table_id_list=routes, is_publish=True)
+    # 首次发布失败，集群 ID 已落库时重放也应补发。
+    publish.reset_mock(side_effect=True)
     with TestCase.captureOnCommitCallbacks(using=config.DATABASE_CONNECTION_NAME, execute=True):
         prepare_clustering_stores(sink)
         publish.assert_not_called()
@@ -839,3 +848,106 @@ def test_derived_settings_follow_es_version(log_datalink, version, supported):
         assert ("index.mapping.ignore_above" in inherited) == supported
         assert inherited["index"] == (options["index"] if supported else {"refresh_interval": "5s"})
     assert json.loads(models.ESStorage.objects.get(table_id=LOG_TABLE_ID).index_settings) == options
+
+
+@pytest.mark.parametrize("change", ["storage", "filter", "detach"])
+def test_bkbase_retry_checks_latest_sink_and_storage(log_datalink, mocker, change):
+    link, _ = log_datalink
+    sink = create_clustering_sink(result={"mode": "append"})
+    configs = prepare_clustering_stores(sink) + [sink.compose_config(RAW_SINK)]
+    submit = mocker.patch(
+        "metadata.models.data_link.data_link.api.bkdata.apply_data_link", side_effect=[TimeoutError(), {}]
+    )
+
+    def during_backoff(_):
+        if change == "storage":
+            switch_source(710102, timezone.now())
+        elif change == "filter":
+            sink.binding = {**sink.binding, "log_filter": {"op": "or"}}
+            sink.save(update_fields=["binding"])
+        else:
+            sink.attached = False
+            sink.save(update_fields=["attached"])
+
+    sleep = mocker.patch.object(link.apply_data_link_with_retry.retry, "sleep", side_effect=during_backoff)
+    with pytest.raises(StaleClusteringConfig):
+        link.apply_data_link_with_retry(configs)
+    sleep.assert_called_once()
+    submit.assert_called_once()
+    if change == "storage":
+        # 外层重新组装后提交到新集群。
+        mocker.patch.object(link, "get_existing_component_config", return_value=None)
+        apply_log_clustering_sink_only(link, sink, RAW_SINK)
+        assert submit.call_count == 2
+        bindings = [c for c in submit.call_args.kwargs["config"] if c["kind"] == "ElasticSearchBinding"]
+        assert len(bindings) == 2
+        assert all(b["spec"]["storage"]["name"] == "pattern-test-710102" for b in bindings)
+
+
+@pytest.mark.django_db(databases="__all__", transaction=True)
+def test_sink_only_waits_for_source_switch_before_preparing_fields(log_datalink, mocker):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from django.db import connections, transaction
+
+    db = config.DATABASE_CONNECTION_NAME
+    if not connections[db].features.has_select_for_update:
+        pytest.skip("requires row locks")
+    link, ds = log_datalink
+    sink = create_clustering_sink()
+    compose(link, ds)
+    mocker.patch.object(link, "get_existing_component_config", return_value=None)
+    submit = mocker.patch("metadata.models.data_link.data_link.api.bkdata.apply_data_link", return_value={})
+    waiting = Event()
+
+    def observe_lock(execute, sql, params, many, context):
+        if "FOR UPDATE" in sql and models.ResultTable._meta.db_table in sql:
+            waiting.set()
+        return execute(sql, params, many, context)
+
+    def update():
+        try:
+            with connections[db].execute_wrapper(observe_lock):
+                apply_log_clustering_sink_only(link, sink, RAW_SINK)
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic(using=db):
+            # 模拟 ResultTable.modify 在申请 DataLink 前已经持有原表和回写字段的锁。
+            models.ResultTable.objects.select_for_update().get(table_id=LOG_TABLE_ID)
+            models.ResultTableField.objects.select_for_update().get(table_id=LOG_TABLE_ID, field_name="__log_signature")
+            switch_source(710102, timezone.now())
+            pending = pool.submit(update)
+            assert waiting.wait(timeout=10)
+            models.DataLink.objects.select_for_update().get(pk=link.pk)
+            link.apply_data_link(bk_biz_id=2, data_source=ds, table_id=LOG_TABLE_ID)
+        pending.result(timeout=15)
+
+    assert submit.call_count == 2
+    for call in submit.call_args_list:
+        bindings = [c for c in call.kwargs["config"] if c["kind"] == "ElasticSearchBinding"]
+        assert bindings and all(c["spec"]["storage"]["name"] == "pattern-test-710102" for c in bindings)
+
+
+@pytest.mark.django_db(databases="__all__", transaction=True)
+def test_sink_only_retry_releases_transaction_during_backoff(log_datalink, mocker):
+    from django.db import connections
+
+    link, _ = log_datalink
+    sink = create_clustering_sink(result={"mode": "append"})
+    mocker.patch.object(link, "get_existing_component_config", return_value=None)
+    submit = mocker.patch(
+        "metadata.models.data_link.data_link.api.bkdata.apply_data_link", side_effect=[TimeoutError(), {}]
+    )
+    backoff_transactions = []
+
+    def during_backoff(_):
+        backoff_transactions.append(connections[config.DATABASE_CONNECTION_NAME].in_atomic_block)
+
+    mocker.patch.object(link.apply_data_link_with_retry.retry, "sleep", side_effect=during_backoff)
+    apply_log_clustering_sink_only(link, sink, RAW_SINK)
+    assert backoff_transactions == [False]
+    assert submit.call_count == 2
+    assert submit.call_args_list[0] == submit.call_args_list[1]

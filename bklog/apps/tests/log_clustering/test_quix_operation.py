@@ -391,9 +391,7 @@ class TestQuixEnableRunner(TestCase):
         self.assertEqual(self.operation.status, ClusteringOperationStatusEnum.SUCCESS.value)
         payload = self.transfer.set_log_clustering_config.call_args.args[0]
         self.assertEqual(payload["runtime_cluster"], QUIX_CONFIG["runtime_cluster"])
-        self.assertEqual(
-            {**self.operation.request_payloads["metadata_set"], "operation_seq": self.operation.pk}, payload
-        )
+        self.assertEqual(self.operation.request_payloads["metadata_set"], payload)
         self.assertEqual(self.transfer.get_log_clustering_status.call_args_list[1].args[0]["source_data_id"], 1001)
 
     def test_first_enable_on_clustering_cluster_keeps_existing_assignment(self):
@@ -588,9 +586,7 @@ class TestQuixEnableRunner(TestCase):
 
         QuixClusteringOperationRunner(self.operation.operation_id)._step_metadata_set()
 
-        self.assertEqual(
-            self.transfer.set_log_clustering_config.call_args.args[0], {**saved, "operation_seq": operation.pk}
-        )
+        self.assertEqual(self.transfer.set_log_clustering_config.call_args.args[0], saved)
 
     def test_old_metadata_and_route_retries_ignore_snapshot_cluster(self):
         runner = QuixClusteringOperationRunner(self.operation.operation_id)
@@ -605,7 +601,6 @@ class TestQuixEnableRunner(TestCase):
         retry = QuixClusteringOperationRunner(self.operation.operation_id)
         retry._step_metadata_set()
         payload = self.transfer.set_log_clustering_config.call_args.args[0]
-        self.assertEqual(payload["operation_seq"], self.operation.pk)
         for key in ("pattern_store", "result_store"):
             self.assertNotIn("cluster_id", payload[key])
         self.assertTrue(retry._step_register_query_routes())

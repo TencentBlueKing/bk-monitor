@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from django.conf import settings
 from django.db import models, transaction
-from tenacity import RetryError, retry, stop_after_attempt, wait_exponential
+from tenacity import RetryError, retry, retry_if_not_exception_type, stop_after_attempt, wait_exponential
 
 from constants.apm import normalize_app_name
 from constants.data_source import DataSourceLabel, DataTypeLabel
@@ -434,6 +434,10 @@ CUSTOM_EVENT_CLEAN_RULES: list[dict[str, Any]] = [
         },
     },
 ]
+
+
+class StaleClusteringConfig(Exception):
+    """聚类配置已变化，调用方需要重新组装，不能继续重放同一份配置。"""
 
 
 class DataLink(models.Model):
@@ -3140,19 +3144,6 @@ class DataLink(models.Model):
             metadata["labels"].update(monitor_labels)
 
     def apply_data_link(self, *args, **kwargs):
-        # 聚类的独立更新也会下发 ES Binding。共用链路锁，重试结束后再允许下一次组装。
-        if (
-            self.data_link_strategy == self.BK_LOG
-            and LogClusteringSinkConfig.objects.filter(
-                bk_tenant_id=self.bk_tenant_id, namespace=self.namespace, data_link_name=self.data_link_name
-            ).exists()
-        ):
-            with transaction.atomic(using=DATABASE_CONNECTION_NAME):
-                DataLink.objects.select_for_update().get(pk=self.pk)
-                return self._apply_data_link(*args, **kwargs)
-        return self._apply_data_link(*args, **kwargs)
-
-    def _apply_data_link(self, *args, **kwargs):
         """
         组装配置并下发数据链路
         声明BkBaseResultTable -> 组装链路资源配置 -> 调用API申请
@@ -3252,7 +3243,16 @@ class DataLink(models.Model):
         # savepoint，外层异常触发时连带一起回滚，保证 "apply 不通过 -> 本地无副作用"。
         try:
             with transaction.atomic(using=DATABASE_CONNECTION_NAME):
-                if self.data_link_strategy in {self.BCS_FEDERAL_PROXY_TIME_SERIES, self.BCS_FEDERAL_SUBSET_TIME_SERIES}:
+                clustering_link = (
+                    self.data_link_strategy == self.BK_LOG
+                    and LogClusteringSinkConfig.objects.filter(
+                        bk_tenant_id=self.bk_tenant_id, namespace=self.namespace, data_link_name=self.data_link_name
+                    ).exists()
+                )
+                if clustering_link or self.data_link_strategy in {
+                    self.BCS_FEDERAL_PROXY_TIME_SERIES,
+                    self.BCS_FEDERAL_SUBSET_TIME_SERIES,
+                }:
                     from metadata.models import ResultTable
 
                     ResultTable.objects.select_for_update().get(bk_tenant_id=self.bk_tenant_id, table_id=table_id)
@@ -3670,19 +3670,48 @@ class DataLink(models.Model):
                 if raise_on_error:
                     raise
 
-    @retry(stop=stop_after_attempt(4), wait=wait_exponential(multiplier=1, min=1, max=10))
+    @retry(
+        stop=stop_after_attempt(4),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        retry=retry_if_not_exception_type(StaleClusteringConfig),
+    )
     def apply_data_link_with_retry(self, configs: list[dict[str, Any]]):
         """
         根据指定配置，申请数据链路，具备重试机制，最多重试四次，最高等待10秒
         @param configs: 链路资源配置
         """
         try:
+            if self.data_link_strategy == self.BK_LOG:
+                sink = next((c for c in configs if c["kind"] == DataLinkKind.LOGCLUSTERINGSINK.value), None)
+                bindings = [c for c in configs if c["kind"] == DataLinkKind.ESSTORAGEBINDING.value]
+                if sink and bindings:
+                    # 单独更新时只锁住本次提交，退避后重新校验。完整切群沿用原表的外层事务。
+                    with transaction.atomic(using=DATABASE_CONNECTION_NAME):
+                        self._check_clustering_config(sink, bindings)
+                        return api.bkdata.apply_data_link(bk_tenant_id=self.bk_tenant_id, config=configs)
             return api.bkdata.apply_data_link(bk_tenant_id=self.bk_tenant_id, config=configs)
+        except StaleClusteringConfig:
+            raise
         except Exception as e:  # pylint: disable=broad-except
             logger.error(
                 "apply_data_link: data_link_name->[%s] apply error->[%s],configs->[%s]", self.data_link_name, e, configs
             )
             raise e
+
+    def _check_clustering_config(self, config, bindings):
+        """每次发送前对照已保存的 Sink 和原表存储，防止退避期间切群后旧请求最后到达。"""
+        current = LogClusteringSinkConfig.objects.select_for_update().get(
+            bk_tenant_id=self.bk_tenant_id, namespace=self.namespace, data_link_name=self.data_link_name
+        )
+        if (
+            not current.attached
+            or current.name != config["metadata"]["name"]
+            or current.binding != config["spec"]["clustering"]["binding"]
+        ):
+            raise StaleClusteringConfig("log clustering binding changed, rebuild configs")
+        source = ESStorage.objects.get(bk_tenant_id=self.bk_tenant_id, table_id=current.table_id)
+        if any(item["spec"]["storage"]["name"] != source.storage_cluster.cluster_name for item in bindings):
+            raise StaleClusteringConfig("source ES cluster changed, rebuild configs")
 
     def sync_metadata(
         self,

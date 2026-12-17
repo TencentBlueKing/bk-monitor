@@ -427,7 +427,7 @@ class QuixClusteringOperationRunner:
 
         params = self.operation.get_request_payload("metadata_set", build_payload)
         # 旧快照可能携带切换前的集群。保留原始幂等快照，只在发送副本上移除存储位置。
-        request = {**params, "operation_seq": self.operation.pk}
+        request = params.copy()
         for key in ("pattern_store", "result_store"):
             if key in request:
                 request[key] = {"table_id": request[key]["table_id"]}
@@ -560,7 +560,7 @@ class QuixClusteringOperationRunner:
         self._save_runtime(phase=ClusteringRuntimePhaseEnum.RUNNING.value)
 
     def _operate_metadata(self, action: str) -> bool:
-        TransferApi.operate_log_clustering(self._metadata_params(action=action, operation_seq=self.operation.pk))
+        TransferApi.operate_log_clustering(self._metadata_params(action=action))
         return True
 
     def _step_disable_clustering(self) -> bool:

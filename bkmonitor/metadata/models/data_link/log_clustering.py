@@ -73,17 +73,18 @@ def _sync_clustering_routes(sink, cluster_id):
     from metadata import models
     from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
 
-    changed = []
+    routes = []
     for route, origin in clustering_routes(sink).items():
         storage = models.ESStorage.objects.filter(
             bk_tenant_id=sink.bk_tenant_id, table_id=route, origin_table_id=origin
         )
-        if storage.exclude(storage_cluster_id=cluster_id).update(storage_cluster_id=cluster_id):
-            changed.append(route)
-    if changed:
+        # update 返回匹配行数。即使集群未变，也要补发上次提交后可能失败的路由。
+        if storage.update(storage_cluster_id=cluster_id):
+            routes.append(route)
+    if routes:
         transaction.on_commit(
             lambda: SpaceTableIDRedis().push_table_id_detail(
-                bk_tenant_id=sink.bk_tenant_id, table_id_list=changed, is_publish=True
+                bk_tenant_id=sink.bk_tenant_id, table_id_list=routes, is_publish=True
             ),
             using=DATABASE_CONNECTION_NAME,
         )
