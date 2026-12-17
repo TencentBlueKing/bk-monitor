@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from django.core.cache.backends.locmem import LocMemCache
 from django.test import TestCase
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
@@ -57,6 +58,8 @@ class TestQuixPatternQuery(TestCase):
             max_log_length=1000,
         )
         self.handler = QuixPatternHandler(self.runtime, self.params)
+        self.policy_cache = self.start_patch(MODULE + ".cache", new=LocMemCache(self.id(), {}))
+        self.addCleanup(self.policy_cache.clear)
         self.start_patch(
             "apps.log_unifyquery.handler.mapping.UnifyQueryMappingHandler.get_all_fields_by_index_id",
             return_value=([], []),
@@ -307,6 +310,84 @@ class TestQuixPatternQuery(TestCase):
         toggle.return_value = None
         self.assertFalse(pattern_full_lookup_enabled(42))
 
+    def test_disabled_lookup_skips_cache_and_metadata(self):
+        self.start_patch(MODULE + ".pattern_full_lookup_enabled", return_value=False)
+        self.start_patch(MODULE + ".get_local_param", return_value="Asia/Shanghai")
+        storage = self.start_patch(MODULE + ".TransferApi.get_result_table_storage")
+        with patch.object(self.policy_cache, "get") as read:
+            self.handler._pattern_lookup_start()
+        read.assert_not_called()
+        storage.assert_not_called()
+
+    def test_pattern_policy_expires_without_freezing_the_lookup_window(self):
+        self.start_patch(MODULE + ".pattern_full_lookup_enabled", return_value=True)
+        table = "2_bklog.index_set_42_pattern"
+        config = {"retention": 7, "warm_phase_days": 0, "extra": "unused"}
+        storage = self.start_patch(
+            MODULE + ".TransferApi.get_result_table_storage", return_value={table: {"storage_config": config}}
+        )
+        now = datetime(2026, 1, 12, tzinfo=timezone.utc)
+        clock = self.start_patch(MODULE + ".timezone.now", return_value=now)
+        with patch("time.time", return_value=now.timestamp()) as seconds:
+            with patch.object(self.policy_cache, "set", wraps=self.policy_cache.set) as write:
+                self.assertEqual(self.handler._pattern_lookup_start().datetime, now - timedelta(days=7))
+                write.assert_called_once()
+                self.assertEqual(write.call_args.args[1], (7, 0))
+            config["retention"] = 14
+            seconds.return_value += 299
+            clock.return_value = now + timedelta(seconds=299)
+            self.assertEqual(self.handler._pattern_lookup_start().datetime, clock.return_value - timedelta(days=7))
+            storage.assert_called_once()
+            seconds.return_value += 1
+            clock.return_value += timedelta(seconds=1)
+            self.assertEqual(self.handler._pattern_lookup_start().datetime, clock.return_value - timedelta(days=14))
+        self.assertEqual(storage.call_count, 2)
+
+    def test_pattern_policy_is_scoped_to_tenant_and_table(self):
+        self.start_patch(MODULE + ".pattern_full_lookup_enabled", return_value=True)
+        config = {"storage_config": {"retention": 7, "warm_phase_days": 0}}
+        storage = self.start_patch(
+            MODULE + ".TransferApi.get_result_table_storage",
+            return_value={"2_bklog.index_set_42_pattern": config, "other.index_set_42_pattern": config},
+        )
+        self.handler._pattern_lookup_start()
+        self.runtime.bk_tenant_id = "other"
+        self.handler._pattern_lookup_start()
+        self.runtime.table_id = "other.source"
+        self.handler._pattern_lookup_start()
+        self.handler._pattern_lookup_start()
+        self.assertEqual(storage.call_count, 3)
+
+    def test_invalid_pattern_policy_is_not_cached(self):
+        self.start_patch(MODULE + ".pattern_full_lookup_enabled", return_value=True)
+        self.start_patch(MODULE + ".get_local_param", return_value="Asia/Shanghai")
+        self.params.update(start_time="2026-01-11 08:00:00", end_time="2026-01-11 09:00:00")
+        now = datetime(2026, 1, 12, tzinfo=timezone.utc)
+        self.start_patch(MODULE + ".timezone.now", return_value=now)
+        config = {"retention": 0, "warm_phase_days": 0}
+        storage = self.start_patch(
+            MODULE + ".TransferApi.get_result_table_storage",
+            return_value={"2_bklog.index_set_42_pattern": {"storage_config": config}},
+        )
+        self.assertEqual(self.handler._pattern_lookup_start().datetime, now - timedelta(days=2))
+        config["retention"] = 7
+        self.assertEqual(self.handler._pattern_lookup_start().datetime, now - timedelta(days=7))
+        self.assertEqual(storage.call_count, 2)
+
+    def test_pattern_cache_failure_preserves_metadata_result(self):
+        self.start_patch(MODULE + ".pattern_full_lookup_enabled", return_value=True)
+        now = datetime(2026, 1, 12, tzinfo=timezone.utc)
+        self.start_patch(MODULE + ".timezone.now", return_value=now)
+        storage = self.start_patch(
+            MODULE + ".TransferApi.get_result_table_storage",
+            return_value={"2_bklog.index_set_42_pattern": {"storage_config": {"retention": 7, "warm_phase_days": 0}}},
+        )
+        for method in ("get", "set"):
+            self.policy_cache.clear()
+            with self.subTest(method=method), patch.object(self.policy_cache, method, side_effect=ConnectionError):
+                self.assertEqual(self.handler._pattern_lookup_start().datetime, now - timedelta(days=7))
+        self.assertEqual(storage.call_count, 2)
+
     def test_hot_lookup_uses_actual_retention_and_refreshes_each_batch(self):
         self.start_patch(MODULE + ".pattern_full_lookup_enabled", return_value=True)
         table = "2_bklog.index_set_42_pattern"
@@ -333,7 +414,7 @@ class TestQuixPatternQuery(TestCase):
     def test_storage_timeout_falls_back_to_page_window(self):
         self.start_patch(MODULE + ".pattern_full_lookup_enabled", return_value=True)
         self.start_patch(MODULE + ".get_local_param", return_value="Asia/Shanghai")
-        self.start_patch(MODULE + ".TransferApi.get_result_table_storage", side_effect=TimeoutError)
+        storage = self.start_patch(MODULE + ".TransferApi.get_result_table_storage", side_effect=TimeoutError)
         self.params.update(start_time="2026-01-11 08:00:00", end_time="2026-01-11 09:00:00")
         raw = self.start_patch(
             MODULE + ".UnifyQueryApi.query_ts_raw", return_value={"list": [{"signature": "a", "pattern": "A"}]}
@@ -344,6 +425,8 @@ class TestQuixPatternQuery(TestCase):
         expected_start = datetime(2026, 1, 10, tzinfo=timezone.utc)
         self.assertEqual(int(raw.call_args.args[0]["start_time"]), int(expected_start.timestamp() * 1000))
         self.assertEqual(rows[0]["pattern"], "A")
+        self.handler._pattern_lookup_start()
+        self.assertEqual(storage.call_count, 2)
 
     def test_hot_lookup_respects_reaccess_and_falls_back_if_warm(self):
         self.start_patch(MODULE + ".pattern_full_lookup_enabled", return_value=True)
@@ -361,6 +444,7 @@ class TestQuixPatternQuery(TestCase):
         self.params.update(start_time="2026-01-11 08:00:00", end_time="2026-01-11 09:00:00")
         self.handler._signature_patterns(["a"])
         self.assertEqual(int(raw.call_args.args[0]["start_time"]), int(cutoff.timestamp() * 1000))
+        self.policy_cache.clear()
         config["warm_phase_days"] = 2
         self.handler._signature_patterns(["a"])
         self.assertEqual(int(raw.call_args.args[0]["start_time"]), int((now - timedelta(days=2)).timestamp() * 1000))
