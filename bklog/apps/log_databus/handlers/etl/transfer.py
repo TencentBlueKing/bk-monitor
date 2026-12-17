@@ -36,7 +36,7 @@ from apps.log_clustering.models import ClusteringConfig, LogClusteringRuntime
 from apps.log_clustering.tasks.flow import update_clustering_clean
 from apps.log_databus.constants import EtlConfig, STORAGE_CLUSTER_TYPE
 from apps.log_databus.exceptions import CleanTemplateNotExistException
-from apps.log_databus.handlers.collector import CollectorHandler
+from apps.log_databus.handlers.collector.base import CollectorHandler, serialize_collector_update
 from apps.log_databus.handlers.collector_scenario import CollectorScenario
 from apps.log_databus.handlers.collector_scenario.custom_define import get_custom
 from apps.log_databus.handlers.etl.base import EtlHandler
@@ -216,6 +216,7 @@ class TransferEtlHandler(EtlHandler):
                 enqueue_err,
             )
 
+    @serialize_collector_update
     def reconcile_local_state(
         self,
         *,
@@ -296,6 +297,7 @@ class TransferEtlHandler(EtlHandler):
             clustering_update=clustering_update,
         )
 
+    @serialize_collector_update
     def update_or_create(
         self,
         etl_config,
@@ -340,9 +342,12 @@ class TransferEtlHandler(EtlHandler):
         etl_params = etl_params or {}
         user_fields = copy.deepcopy(fields)
 
-        index_set_obj = LogIndexSet.objects.filter(index_set_id=self.data.index_set_id).first()
+        # 自定义上报的排序、定位字段也参与结果表唯一键计算。锁定后同步下发，避免异步任务乱序覆盖。
+        is_custom = self.data.collector_scenario_id == CollectorScenarioEnum.CUSTOM.value
+        index_sets = LogIndexSet.objects.select_for_update() if is_custom else LogIndexSet.objects
+        index_set_obj = index_sets.filter(index_set_id=self.data.index_set_id).first()
         storage_switched = bool(index_set_obj and index_set_obj.storage_cluster_id != storage_cluster_id)
-        sync_result_table = bool(sync_result_table or storage_switched)
+        sync_result_table = bool(sync_result_table or storage_switched or is_custom)
 
         # 存储集群信息
         cluster_info = StorageHandler(storage_cluster_id).get_cluster_info_by_id()
@@ -418,7 +423,7 @@ class TransferEtlHandler(EtlHandler):
             es_version=es_version,
             hot_warm_config=cluster_info["cluster_config"].get("custom_option", {}).get("hot_warm_config"),
             es_shards=es_shards,
-            # 预读快照仅用于组装结果表。落库和失败重试保留 None，避免把旧字段写回索引集。
+            # 未提交的字段沿用当前值，失败重试仍保留 None，避免覆盖后续修改。
             sort_fields=index_set_obj.sort_fields if sort_fields is None and index_set_obj else sort_fields,
             target_fields=index_set_obj.target_fields if target_fields is None and index_set_obj else target_fields,
             total_shards_per_node=total_shards_per_node,
@@ -514,6 +519,7 @@ class TransferEtlHandler(EtlHandler):
             "es_shards": es_shards,
         }
 
+    @serialize_collector_update
     def patch_update(
         self,
         storage_cluster_id=None,

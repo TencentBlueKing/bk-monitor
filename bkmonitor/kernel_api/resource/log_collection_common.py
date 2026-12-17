@@ -125,7 +125,9 @@ def validate_storage_limits(request_data: dict, setup_config: dict) -> None:
 
 def validate_storage_update(storage: dict, cluster: dict) -> None:
     """按目标集群能力校验最终要写入的参数，避免部分配置已保存才发现不兼容。"""
-    if storage["allocation_min_days"] > 0 and not cluster.get("enable_hot_warm"):
+    # Doris 可以没有 ES 专用的冷热分层参数，不向下游补写缺省值。
+    allocation_min_days = storage.get("allocation_min_days", 0)
+    if allocation_min_days > 0 and not cluster.get("enable_hot_warm"):
         raise serializers.ValidationError(
             {
                 "allocation_min_days": [
@@ -134,7 +136,7 @@ def validate_storage_update(storage: dict, cluster: dict) -> None:
                 ]
             }
         )
-    if storage["allocation_min_days"] > storage["retention"]:
+    if allocation_min_days > storage["retention"]:
         raise serializers.ValidationError({"allocation_min_days": ["allocation_min_days cannot exceed retention."]})
     validate_storage_limits(storage, normalize_json_object(cluster.get("setup_config")))
 

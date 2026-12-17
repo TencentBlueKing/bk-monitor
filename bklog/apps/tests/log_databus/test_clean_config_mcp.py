@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
 
+from apps.api.modules.transfer import modify_result_table_before
 from apps.iam import ActionEnum
 from apps.iam.handlers.drf import InstanceActionPermission
 from apps.log_databus.handlers.collector.base import CollectorHandler
@@ -151,6 +152,31 @@ class CleanConfigSyncResultTableTests(SimpleTestCase):
                 self.assertTrue(serializer.is_valid(), serializer.errors)
                 actual = {k: v for k, v in serializer.validated_data.items() if k == "sync_result_table"}
                 self.assertEqual(actual, options)
+
+    def test_disabling_tiering_clears_both_fields_in_metadata_storage(self):
+        params = {
+            "default_storage": "elasticsearch",
+            "default_storage_config": {
+                "index_settings": {},
+                "warm_phase_days": 4,
+                "warm_phase_settings": {"old": True},
+            },
+        }
+        BkLogTextEtlStorage._deal_hot_warm_config(0, None, params)
+        with patch("apps.api.modules.transfer.add_esb_info_before_request", side_effect=lambda data: data):
+            storage = modify_result_table_before(params)["external_storage"]["elasticsearch"]
+        self.assertEqual(storage["warm_phase_days"], 0)
+        self.assertEqual(storage["warm_phase_settings"], {})
+
+    def test_unspecified_tiering_does_not_clear_es_settings(self):
+        params = {"default_storage": "elasticsearch", "default_storage_config": {}}
+        BkLogTextEtlStorage._deal_hot_warm_config(None, None, params)
+        self.assertEqual(params["default_storage_config"], {})
+
+    def test_doris_does_not_receive_es_tiering_parameters(self):
+        params = {"default_storage": "doris", "default_storage_config": {"expire_days": 10}}
+        BkLogTextEtlStorage._deal_hot_warm_config(0, None, params)
+        self.assertEqual(params["default_storage_config"], {"expire_days": 10})
 
     def test_result_table_dispatch_without_resave(self):
         for sync in (False, True):

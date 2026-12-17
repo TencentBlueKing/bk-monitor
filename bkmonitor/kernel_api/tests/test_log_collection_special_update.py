@@ -13,6 +13,13 @@ from kernel_api.resource.log_collection_special_update import (
 
 
 @pytest.fixture(autouse=True)
+def target_cluster(monkeypatch):
+    cluster = {"enable_hot_warm": True, "setup_config": {}}
+    monkeypatch.setattr(special_update_module, "resolve_storage_cluster", Mock(return_value=cluster))
+    return cluster
+
+
+@pytest.fixture(autouse=True)
 def mock_storage_cluster_visibility(monkeypatch):
     validator = Mock()
     monkeypatch.setattr(special_update_module, "ensure_storage_clusters_visible", validator)
@@ -159,6 +166,7 @@ def test_custom_report_preserves_doris_retention_when_updating_sort_fields(custo
     assert payload["sort_fields"] == ["time"]
     assert "target_fields" not in payload
     assert "es_shards" not in payload
+    assert "allocation_min_days" not in payload
 
 
 def test_custom_report_omits_unchanged_index_fields_and_keeps_explicit_empty_lists(custom_report):
@@ -167,6 +175,7 @@ def test_custom_report_omits_unchanged_index_fields_and_keeps_explicit_empty_lis
     payload = custom_report.update_custom_report.call_args.kwargs
     assert "target_fields" not in payload
     assert "sort_fields" not in payload
+    assert "require_unbound_template" not in payload
     update_custom_storage(sort_fields=[], target_fields=[])
     payload = custom_report.update_custom_report.call_args.kwargs
     assert payload["target_fields"] == payload["sort_fields"] == []
@@ -210,6 +219,23 @@ def test_custom_report_checks_target_limits_before_switch(monkeypatch, custom_re
     monkeypatch.setattr(special_update_module, "resolve_storage_cluster", Mock(return_value=cluster))
     with pytest.raises(ValidationError, match="retention"):
         update_custom_storage()
+    custom_report.update_custom_report.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("changes", "field"),
+    [
+        ({"retention": 2}, "allocation_min_days"),
+        ({"es_shards": 6}, "es_shards"),
+        ({"storage_replies": 3}, "storage_replies"),
+        ({"retention": 31}, "retention"),
+    ],
+)
+def test_same_cluster_validates_merged_storage_before_write(custom_report, target_cluster, changes, field):
+    target_cluster["setup_config"] = {"retention_days_max": 30, "number_of_replicas_max": 2, "es_shards_max": 5}
+    with pytest.raises(ValidationError) as exc:
+        update_custom_storage(**changes)
+    assert field in exc.value.detail
     custom_report.update_custom_report.assert_not_called()
 
 
@@ -291,6 +317,7 @@ def test_custom_report_forwards_complete_clean_config(custom_report):
     }
     update_custom_storage(**changes)
     payload = custom_report.update_custom_report.call_args.kwargs
+    assert payload["require_unbound_template"] is True
     assert all(payload[key] == value for key, value in changes.items())
     assert payload["retention"] == 30
     assert payload["allocation_min_days"] == 4

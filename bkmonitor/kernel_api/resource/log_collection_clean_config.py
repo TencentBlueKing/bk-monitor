@@ -175,6 +175,7 @@ class UpdateLogCollectorCleanConfigResource(Resource):
 
     def prepare_write(self, collector, bk_biz_id, request_data):
         ensure_clean_config_editable(collector)
+        request_data["require_unbound_template"] = True
         self.ensure_table_id_matches_collector(collector, request_data["table_id"])
         if request_data["etl_config"] == "bk_log_text":
             ignored_fields = [

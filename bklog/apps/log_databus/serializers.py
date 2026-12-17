@@ -1099,6 +1099,7 @@ class AliasSettingSerializer(serializers.Serializer):
 
 
 class CollectorEtlStorageSerializer(CollectorETLParamsFieldSerializer, PlatformIndexFieldsSerializer):
+    require_unbound_template = serializers.BooleanField(label=_("要求未关联清洗模板"), required=False)
     sync_result_table = serializers.BooleanField(label=_("是否同步更新结果表"), required=False)
     storage_only = serializers.BooleanField(label=_("是否仅更新存储配置"), required=False, default=False)
     table_id = serializers.CharField(label=_("结果表ID"), required=False)
@@ -1810,6 +1811,7 @@ class CustomCreateSerializer(CustomCollectorBaseSerializer, PlatformIndexFieldsS
 
 
 class CustomUpdateSerializer(CustomCollectorBaseSerializer, PlatformIndexFieldsSerializer):
+    require_unbound_template = serializers.BooleanField(label=_("要求未关联清洗模板"), required=False)
     sort_fields = serializers.ListField(label=_("排序字段"), required=False, allow_empty=True)
     target_fields = serializers.ListField(label=_("目标字段"), required=False, allow_empty=True)
 

@@ -7,6 +7,9 @@ from django.test import SimpleTestCase, TestCase
 from apps.log_databus.handlers.collector import base as collector
 from apps.log_databus.handlers.etl import base as etl
 from apps.log_databus.handlers.etl import transfer
+from apps.log_databus.handlers.etl_storage import base as storage_base
+from apps.log_databus.models import CollectorConfig
+from apps.log_databus.serializers import CollectorEtlStorageSerializer, CustomUpdateSerializer
 from apps.log_search.models import LogIndexSet
 
 
@@ -47,8 +50,84 @@ class TestCustomUpdateFields(SimpleTestCase):
                         self.assertEqual(update.call_args.kwargs[key], fields)
 
 
+class TestCollectorUpdateGuard(TestCase):
+    def setUp(self):
+        self.index = LogIndexSet.objects.create(
+            index_set_name="sample",
+            scenario_id="log",
+            storage_cluster_id=2,
+            target_fields=["old"],
+            sort_fields=["sort_key"],
+        )
+        self.config = CollectorConfig.objects.create(
+            collector_config_name="sample",
+            collector_scenario_id="custom",
+            custom_type="log",
+            bk_biz_id=1,
+            category_id="application",
+            index_set_id=self.index.pk,
+            table_id="sample.table",
+            storage_shards_size=1,
+            enable_v4=True,
+        )
+        self.params = {
+            "table_id": "table",
+            "etl_config": "bk_log_text",
+            "etl_params": {"retain_original_text": True},
+            "fields": [],
+            "storage_cluster_id": 2,
+            "retention": 10,
+            "allocation_min_days": 0,
+            "storage_replies": 0,
+        }
+
+    def test_template_bound_after_monitor_preflight_rejects_both_manual_writes(self):
+        custom = collector.CollectorHandler(data=self.config)
+        handler = transfer.TransferEtlHandler(self.config.pk)
+        CollectorConfig.objects.filter(pk=self.config.pk).update(clean_template_id=9)
+        for serializer, method, params in (
+            (CollectorEtlStorageSerializer, handler.update_or_create, self.params),
+            (CustomUpdateSerializer, custom.custom_update, {"collector_config_name": "edited"}),
+        ):
+            with self.subTest(serializer=serializer.__name__):
+                data = serializer(data={**params, "require_unbound_template": True})
+                self.assertTrue(data.is_valid(), data.errors)
+                with self.assertRaisesRegex(collector.ValidationError, "clean_template_id"):
+                    method(**data.validated_data)
+        self.config.refresh_from_db()
+        self.assertEqual(self.config.clean_template_id, 9)
+        self.assertEqual(self.config.collector_config_name, "sample")
+
+    def test_result_table_and_index_use_latest_fields_and_preserve_explicit_clear(self):
+        handler = transfer.TransferEtlHandler(self.config.pk)
+        LogIndexSet.objects.filter(pk=self.index.pk).update(target_fields=["latest"])
+        with (
+            patch.object(transfer, "StorageHandler") as storage,
+            patch.object(storage_base.TransferApi, "get_result_table", return_value={"table_id": self.config.table_id}),
+            patch.object(storage_base, "get_es_config", return_value={"ES_DATE_FORMAT": "%Y%m%d", "ES_SLICE_GAP": 1}),
+            patch("apps.log_databus.tasks.collector.modify_result_table_sync") as submit,
+            patch("apps.log_databus.tasks.collector.modify_result_table.delay") as enqueue,
+            patch.object(transfer.CollectorHandler, "create_clean_stash"),
+            patch.object(transfer.user_operation_record, "delay"),
+            patch.object(etl.IndexSetHandler, "update", return_value=self.index) as update_index,
+        ):
+            storage.return_value.get_cluster_info_by_id.return_value = {"cluster_config": {"version": "7.x"}}
+            handler.update_or_create(**self.params, sort_fields=[], username="tester")
+        enqueue.assert_not_called()
+        submit.assert_called_once()
+        payload = submit.call_args.args[0]
+        keys = payload["option"]["log_v4_data_link"]["es_storage_config"]["unique_field_list"]
+        self.assertIn("latest", keys)
+        self.assertNotIn("old", keys)
+        self.assertNotIn("sort_key", keys)
+        self.assertEqual(update_index.call_args.kwargs["target_fields"], ["latest"])
+        self.assertEqual(update_index.call_args.kwargs["sort_fields"], [])
+        self.assertEqual(payload["default_storage_config"]["warm_phase_days"], 0)
+        self.assertEqual(payload["default_storage_config"]["warm_phase_settings"], {})
+
+
 class TestIndexSetFieldPreservation(TestCase):
-    def test_partial_update_preserves_changes_made_during_metadata_write(self):
+    def test_non_custom_partial_update_preserves_changes_made_during_metadata_write(self):
         index_set = LogIndexSet.objects.create(
             index_set_name="sample",
             scenario_id="log",
@@ -58,6 +137,7 @@ class TestIndexSetFieldPreservation(TestCase):
         )
         handler = transfer.TransferEtlHandler()
         handler.data = Mock(
+            collector_scenario_id="row",
             index_set_id=index_set.pk,
             collector_config_name="sample",
             bk_biz_id=1,

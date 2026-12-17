@@ -110,7 +110,6 @@ class UpdateCustomReportResource(Resource):
         # custom_update 会将默认保留期、分片和副本写回。只有原 Doris 集群可以缺少 ES 专用参数。
         same_cluster = str(collector.get("storage_cluster_id")) == str(request_data["storage_cluster_id"])
         same_doris = same_cluster and collector.get("storage_cluster_type") == "doris"
-        check_tiering = request_data.get("allocation_min_days", 0) > 0
         fields = self.RequestSerializer().fields
         for field in ("retention", "allocation_min_days", "storage_replies", "es_shards"):
             if field in request_data:
@@ -123,9 +122,9 @@ class UpdateCustomReportResource(Resource):
             except ValidationError:
                 raise ValidationError({field: "无法保留当前存储参数，请确认后显式指定该字段。"}) from None
 
-        if not same_cluster or check_tiering:
-            cluster = resolve_storage_cluster(bk_biz_id, request_data["storage_cluster_id"])
-            validate_storage_update(request_data, cluster)
+        # 日志端会写回整组存储参数，原集群也必须校验回填后的最终组合。
+        cluster = resolve_storage_cluster(bk_biz_id, request_data["storage_cluster_id"])
+        validate_storage_update(request_data, cluster)
 
     def perform_request(self, validated_request_data):
         request_data = dict(validated_request_data)
@@ -142,6 +141,7 @@ class UpdateCustomReportResource(Resource):
 
         if "etl_config" in request_data:
             ensure_clean_config_editable(collector)
+            request_data["require_unbound_template"] = True
 
         # 日志端会为省略的字段补默认值，并将空描述替换为采集项名称。
         for field in ("category_id", "description", "is_display"):

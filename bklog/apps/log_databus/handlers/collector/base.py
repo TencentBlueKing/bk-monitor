@@ -23,6 +23,7 @@ import base64
 import datetime
 import re
 from collections import defaultdict
+from functools import wraps
 
 import arrow
 from django.conf import settings
@@ -129,6 +130,34 @@ from bkm_space.utils import bk_biz_id_to_space_uid
 COLLECTOR_RE = re.compile(r".*\d{6,8}$")
 NAMESPACE_DATA_SOURCE_ALIAS_MAX_LENGTH = 100
 NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH = 256
+
+
+def serialize_collector_update(method):
+    """自定义上报按采集项串行写入，手动清洗在同一把锁下复核模板关联。"""
+
+    @wraps(method)
+    def locked(self, *args, require_unbound_template=False, **kwargs):
+        if (
+            not require_unbound_template
+            and getattr(self.data, "collector_scenario_id", None) != CollectorScenarioEnum.CUSTOM.value
+        ):
+            return method(self, *args, **kwargs)
+
+        with transaction.atomic():
+            try:
+                self.data = CollectorConfig.objects.select_for_update().get(pk=self.data.pk)
+            except CollectorConfig.DoesNotExist:
+                raise CollectorConfigNotExistException()
+            self.storage_cluster_type = self.data.storage_cluster_type
+            if require_unbound_template and (
+                self.data.clean_template_id is not None or kwargs.get("clean_template_id") is not None
+            ):
+                raise ValidationError(
+                    {"clean_template_id": _("采集项已关联清洗模板，请重新读取后修改模板或解除关联。")}
+                )
+            return method(self, *args, **kwargs)
+
+    return locked
 
 
 class CollectorHandler:
@@ -574,6 +603,7 @@ class CollectorHandler:
             collector_config.update({"parent_index_set_ids": parent_index_set_ids})
         return collector_config
 
+    @serialize_collector_update
     def custom_update(
         self,
         collector_config_name=None,

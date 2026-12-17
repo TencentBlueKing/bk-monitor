@@ -1471,8 +1471,6 @@ class EtlStorage:
             "label": instance.category_id,
             "option": {},
             "field_list": [],
-            "warm_phase_days": 0,
-            "warm_phase_settings": {},
         }
         if labels is not None:
             params["labels"] = labels
@@ -2008,8 +2006,10 @@ class EtlStorage:
 
     @classmethod
     def _deal_hot_warm_config(cls, allocation_min_days: int, hot_warm_config: dict, params: dict) -> dict:
-        # 是否启用冷热集群
         if not allocation_min_days:
+            # 更新请求只将 default_storage_config 转为 external_storage。ES 必须显式清除旧分层规则。
+            if allocation_min_days == 0 and params.get("default_storage") == STORAGE_CLUSTER_TYPE:
+                params["default_storage_config"].update(warm_phase_days=0, warm_phase_settings={})
             return params
 
         if not hot_warm_config or not hot_warm_config.get("is_enabled"):

@@ -854,6 +854,7 @@ class UpdateLogCollectorCleanConfigResource(LogSearchAPIGWResource):
 
     class RequestSerializer(serializers.Serializer):
         sync_result_table = serializers.BooleanField(required=False, label="是否同步更新结果表")
+        require_unbound_template = serializers.BooleanField(required=False, label="要求未关联清洗模板")
         storage_only = serializers.BooleanField(required=False, label="是否仅更新存储配置")
         collector_config_id = serializers.IntegerField(required=True, label="采集项ID")
         table_id = serializers.CharField(required=False, label="结果表ID")
