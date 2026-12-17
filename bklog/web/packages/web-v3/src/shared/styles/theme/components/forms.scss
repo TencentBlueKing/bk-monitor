@@ -689,7 +689,8 @@ $invalid-controls: '.bklog-form-item--invalid > .t-form__controls:has(> .t-form_
   position: relative;
   anchor-scope: --bklog-field, --bklog-field-action;
 
-  > :is(.t-input__wrap, .t-textarea, .t-tag-input, .t-input-adornment) {
+  // normal 数字框没有步进按钮，和文本框一样在内部预留提示位置。
+  > :is(.t-input__wrap, .t-textarea, .t-tag-input, .t-input-adornment, .t-input-number--normal) {
     anchor-name: --bklog-field;
 
     .t-input, .t-textarea__inner {
@@ -698,7 +699,9 @@ $invalid-controls: '.bklog-form-item--invalid > .t-form__controls:has(> .t-form_
   }
 
   // 下拉箭头与清空按钮共用原生操作位。给图标左侧留空间，不移动操作热区。
-  > :is(.t-select__wrap, .t-select-input, .t-date-picker, .t-time-picker) {
+  // 单层容器只匹配独立下拉框或下拉框后跟说明的布局。
+  > :is(.t-select__wrap, .t-select-input, .t-date-picker, .t-time-picker),
+  > :where(div, span):has(> .t-select__wrap:only-child, > .t-select__wrap:first-child + span:last-child) {
     anchor-name: --bklog-field;
 
     .t-input > .t-input__suffix-icon {
@@ -752,7 +755,7 @@ $invalid-controls: '.bklog-form-item--invalid > .t-form__controls:has(> .t-form_
   }
 
   // Do not overlap steppers or cover a radio / checkbox hit target.
-  > :is(.t-input-number, .t-checkbox, .t-radio, .t-checkbox-group, .t-radio-group, .t-switch) {
+  > :is(.t-input-number:not(.t-input-number--normal), .t-checkbox, .t-radio, .t-checkbox-group, .t-radio-group, .t-switch) {
     anchor-name: --bklog-field;
 
     @supports (anchor-scope: --bklog-field) {
