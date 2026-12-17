@@ -28,3 +28,16 @@ def jsonify(data: Any) -> str:
             except UnicodeDecodeError:
                 return str(data)
         return str(data)
+
+
+# 蓝鲸各接口成功时返回的 code 不一致：ESB 为 0，经 API 网关的监控接口为 200，数据平台为 1500200，
+# 但都带布尔的 result。只按 code 判定会把成功调用记为错误，所以优先看 result。
+SUCCESS_CODES = frozenset({"0", "00", "200"})
+
+
+def is_blueking_success(result: dict) -> bool:
+    """蓝鲸接口 JSON 响应是否成功：有布尔 result 时以它为准，否则按 code 判定。"""
+    flag = result.get("result")
+    if isinstance(flag, bool):
+        return flag
+    return str(result.get("code", 0)) in SUCCESS_CODES
