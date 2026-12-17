@@ -2,6 +2,7 @@
 
 .cluster-step-container-main.cluster-disable-progress {
   .time-str { font-weight: 500; color: var(--bk-text-body); }
+  .disable-progress-icon { margin-inline-end: var(--bklog-space-8); }
   .bk-assist { color: var(--bklog-brand-primary); }
   .disable-sub-tip { margin-top: 8px; font-size: 12px; color: var(--bk-text-caption); }
   .step-container .step-item-container .step-item {

@@ -6983,7 +6983,7 @@
       ],
       "sharedContracts": [],
       "semanticDeclarations": 10,
-      "contextualDeclarations": 63,
+      "contextualDeclarations": 55,
       "localVisualProperties": [
         "background",
         "border-radius",
