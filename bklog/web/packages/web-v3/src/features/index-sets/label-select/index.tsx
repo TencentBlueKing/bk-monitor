@@ -27,6 +27,7 @@
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 import { Input, MessagePlugin as TDesignMessage, Popup, Tag } from 'tdesign-vue-next';
+import { LogFormField } from '@/shared/ui/form/feedback';
 import { Component, Emit, Prop, Ref } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
@@ -348,7 +349,7 @@ export default class IndexSetLabelSelect extends tsc<IProps> {
           {this.isShowNewGroupInput ? (
             <div class='new-label-editor'>
               <div class='new-label-input'>
-                <div class='new-label-input-wrap'>
+                <LogFormField class='new-label-input-wrap' error={this.labelEditError}>
                   <Input
                     ref='labelEditInput'
                     size='small'
@@ -364,7 +365,7 @@ export default class IndexSetLabelSelect extends tsc<IProps> {
                     }}
                     onEnter={(val: string) => this.handleLabelKeyDown(String(val ?? ''))}
                   />
-                </div>
+                </LogFormField>
                 <div class='operate-button'>
                   <span
                     class='bk-icon icon-check-line'
@@ -376,7 +377,6 @@ export default class IndexSetLabelSelect extends tsc<IProps> {
                   />
                 </div>
               </div>
-              {this.labelEditError && <div class='new-label-error'>{this.labelEditError}</div>}
             </div>
           ) : (
             <div

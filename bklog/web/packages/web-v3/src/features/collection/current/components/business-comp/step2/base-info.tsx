@@ -32,11 +32,11 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
 import {
   Button as TButton,
   Form as TForm,
-  FormItem as TFormItem,
   Input as TInput,
   Textarea as TTextarea,
   Tooltip as TTooltip,
 } from 'tdesign-vue-next';
+import { LogFormItem as TFormItem } from '@/shared/ui/form/feedback';
 import type { FormInstanceFunctions, FormRules } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 

@@ -41,7 +41,8 @@ import SourceTranslation from '@/platform/i18n/translation';
 import { Component, Emit, Prop, Ref, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
-import { Drawer as Sideslider, Form, FormItem, Input, Tooltip, Textarea, InputNumber, type FormInstanceFunctions, type FormRules, Collapse, CollapsePanel as CollapseItem, Table, Dialog, TagInput } from 'tdesign-vue-next';
+import { Drawer as Sideslider, Form, Input, Tooltip, Textarea, InputNumber, type FormInstanceFunctions, type FormRules, Collapse, CollapsePanel as CollapseItem, Table, Dialog, TagInput } from 'tdesign-vue-next';
+import { LogFormItem as FormItem } from '@/shared/ui/form/feedback';
 
 import './masking-add-rule.scss';
 import './masking-confirm-dialog.scss';

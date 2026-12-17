@@ -28,14 +28,13 @@
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import {
   Form as TForm,
-  FormItem as TFormItem,
   Input as TInput,
   Option as TOption,
   Select as TSelect,
-  Tooltip as TTooltip,
   type FormInstanceFunctions,
   type FormRules,
 } from 'tdesign-vue-next';
+import { LogFormItem as TFormItem } from '@/shared/ui/form/feedback';
 
 import { ServicesInstance } from '@/platform/services';
 import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref, type VNode } from 'vue';
@@ -938,16 +937,11 @@ export default defineComponent({
                         },
                       }}
                     >
-                      <TFormItem name='labelEditName'>
+                      <TFormItem name='labelEditName' status={labelError.value ? 'error' : undefined} tips={labelError.value}>
                         <TInput
                           ref={labelEditInputRef}
                           status={labelError.value ? 'error' : undefined}
                           onBlur={() => { void validateLabel('blur'); }}
-                          v-slots={{suffix: () => labelError.value ? (
-                            <TTooltip content={labelError.value} placement='top-right'>
-                              <i class='bk-icon icon-exclamation-circle-shape tooltips-icon' />
-                            </TTooltip>
-                          ) : null}}
                           value={verifyData.value.labelEditName}
                           onChange={value => { verifyData.value.labelEditName = String(value); }}
                           clearable

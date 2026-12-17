@@ -26,7 +26,8 @@
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { Button as TButton, Form as TForm, FormItem as TFormItem } from 'tdesign-vue-next';
+import { Button as TButton, Form as TForm } from 'tdesign-vue-next';
+import { LogFormItem as TFormItem } from '@/shared/ui/form/feedback';
 import type { FormInstanceFunctions, FormRules } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 

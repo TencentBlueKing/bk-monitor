@@ -234,12 +234,12 @@ import {
   MessagePlugin as TDesignMessage,
   Popup as TPopup,
   Form as TForm,
-  FormItem as TFormItem,
   Input as TInput,
   Select as TSelect,
   Option as TOption,
   Table as TTable,
 } from 'tdesign-vue-next';
+import { LogFormItem as TFormItem } from '@/shared/ui/form/feedback';
 import type {
   FormInstanceFunctions,
   FormRules,
@@ -391,6 +391,7 @@ const { setVisible: setFavoriteManageVisible, onValueChange: onFavoriteManageVal
 const isAPM = window.__IS_MONITOR_APM__;
 const rules: FormRules = {
   name: [
+    { required: true, message: $t('必填项'), trigger: 'blur' },
     {
       validator: () => /^[\u4e00-\u9fa5\w\s\-+]+$/.test(addGroupData.value.name),
       message: $t('组名不规范'),
@@ -401,7 +402,6 @@ const rules: FormRules = {
       message: $t('名称冲突'),
       trigger: 'blur',
     },
-    { required: true, message: $t('必填项'), trigger: 'blur' },
     { max: 30, message: $t('最大30字符'), trigger: 'blur' },
   ],
 };

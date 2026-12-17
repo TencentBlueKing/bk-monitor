@@ -30,10 +30,10 @@ import {
   Button as TButton,
   Dialog as TDialog,
   Form as TForm,
-  FormItem as TFormItem,
   Input as TInput,
   Textarea as TTextarea,
 } from 'tdesign-vue-next';
+import { LogFormItem as TFormItem } from '@/shared/ui/form/feedback';
 import type { FormInstanceFunctions, FormRule } from 'tdesign-vue-next';
 import SourceTranslation from '@/platform/i18n/translation';
 import { ServicesInstance } from '@/platform/services';

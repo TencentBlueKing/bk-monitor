@@ -180,7 +180,10 @@
     "forms": {
       "classes": [".bklog-form--drawer-stack", ".bklog-form--drawer-compact", ".bklog-form--drawer-cluster"],
       "styleFile": "src/shared/styles/theme/components/forms.scss",
+      "feedbackComponent": "src/shared/ui/form/feedback.ts",
       "rules": [
+        "表单项统一使用全局 t-form-item 或导入 LogFormItem；独立字段使用 LogFormField 的 error 属性，禁止业务自行定位校验提示",
+        "校验错误在控件右侧绝对定位，Hover 或键盘聚焦显示具体消息，不占行；保留必填标记、帮助文本、校验规则和提交契约",
         "右对齐表单标签留出 22px 尾部内边距，必填星号相对 label 右侧绝对定位不破坏对齐线",
         "顶置表单标签必填星号紧跟文案右侧 4px",
         "单选框标签统一 12/20px、var(--bk-text-body)"

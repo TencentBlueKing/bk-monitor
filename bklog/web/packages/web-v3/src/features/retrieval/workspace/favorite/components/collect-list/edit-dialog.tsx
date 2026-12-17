@@ -31,7 +31,8 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 
 
-import { Input as TInput, Textarea as TTextarea, Dialog as TDialog, Form as TForm, FormItem as TFormItem, Select as TSelect } from 'tdesign-vue-next';
+import { Input as TInput, Textarea as TTextarea, Dialog as TDialog, Form as TForm, Select as TSelect } from 'tdesign-vue-next';
+import { LogFormItem as TFormItem } from '@/shared/ui/form/feedback';
 import type { FormInstanceFunctions } from 'tdesign-vue-next';
 import { asDictionary } from '@/shared/utils/typed-record';
 

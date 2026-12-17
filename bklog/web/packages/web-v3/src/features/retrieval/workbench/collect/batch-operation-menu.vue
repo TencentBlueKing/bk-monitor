@@ -157,9 +157,9 @@ import {
   MessagePlugin as TDesignMessage,
   Popup as TPopup,
   Form as TForm,
-  FormItem as TFormItem,
   Dialog as TDialog,
 } from 'tdesign-vue-next';
+import { LogFormItem as TFormItem } from '@/shared/ui/form/feedback';
 import type { FormInstanceFunctions, FormRules, PopupVisibleChangeContext } from 'tdesign-vue-next';
 import type { FavoriteRecord, FavoriteGroup, FavoriteGroupId } from './favorite.types';
 import { ServicesInstance } from '@/platform/services';

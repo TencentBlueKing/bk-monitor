@@ -36,7 +36,6 @@ import {
   Dialog,
   Drawer,
   Form,
-  FormItem,
   Input,
   InputAdornment,
   Option,
@@ -58,6 +57,7 @@ import VueVirtualScroller from 'vue-virtual-scroller';
 import BkSearchSelect from '@/shared/ui/bk-search-select';
 import BkTagInput from '@/shared/ui/bk-tag-input';
 import LogIllustratedException from '@/shared/ui/empty-status/log-illustrated-exception';
+import { LogFormItem } from '@/shared/ui/form/feedback';
 import LogButton from '@/shared/ui/log-button/index.vue';
 import LogIcon from '@/shared/ui/log-icon/index';
 import { useDocLinks } from '@/shared/composables/use-doc-links';
@@ -99,7 +99,7 @@ export function configureApp(app: import('vue').App) {
   registerComponent(app, 'TTable', Table);
   registerComponent(app, 'TPopconfirm', Popconfirm);
   registerComponent(app, 'TForm', Form);
-  registerComponent(app, 'TFormItem', FormItem);
+  registerComponent(app, 'TFormItem', LogFormItem);
   registerComponent(app, 'bk-search-select', BkSearchSelect);
   registerComponent(app, 'bk-tag-input', BkTagInput);
   registerComponent(app, 'log-illustrated-exception', LogIllustratedException);

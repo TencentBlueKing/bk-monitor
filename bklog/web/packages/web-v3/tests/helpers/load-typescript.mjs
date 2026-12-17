@@ -39,6 +39,7 @@ export function loadTypeScript(file, dependencies = {}, compilerOptions = {}) {
     if (id in dependencies) return dependencies[id];
     if (/\.(scss|css)$/.test(id)) return {};
     if (id === '@/shared/utils/runtime-flags') return loadTypeScript(new URL('../../src/shared/utils/runtime-flags.ts', import.meta.url));
+    if (id === '@/shared/ui/form/feedback') return loadTypeScript(new URL('../../src/shared/ui/form/feedback.ts', import.meta.url), dependencies);
     if (id === './list-skeleton' || id === '@/shared/ui/loading/list-skeleton') return loadTypeScript(new URL('../../src/shared/ui/loading/list-skeleton.ts', import.meta.url), dependencies);
     if (id === '@/platform/compat/native-sdk-vue') return loadTypeScript(new URL('../../src/platform/compat/native-sdk-vue.ts', import.meta.url), { ...dependencies, '@vue/compat': compilerRequire('vue') });
     if (id === '@/shared/directives/log-tooltip') return loadTypeScript(new URL('../../src/shared/directives/log-tooltip.ts', import.meta.url), dependencies);
