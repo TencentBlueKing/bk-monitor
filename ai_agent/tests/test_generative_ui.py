@@ -561,6 +561,48 @@ def test_alert_analysis_distinguishes_failed_and_timed_out():
     )
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize(
+    ("panel", "defaults", "resources", "expected"),
+    [
+        ("log", {}, [{}], None),
+        ("log", {}, [{"index_set_id": True}], None),
+        ("log", {}, [{"index_set_id": 3}, {}], None),
+        ("log", {}, [{"index_set_id": 3}, {"index_set_id": 4}], None),
+        ("log", {"index_set_id": 3}, [{"index_set_id": 4}], None),
+        ("log", {"index_set_id": "3"}, [{}, {"index_set_id": 3}], {"index_set_id": 3}),
+        ("trace", {}, [{}], None),
+        ("trace", {}, [{"app_name": " demo "}], None),
+        ("trace", {}, [{"app_name": "demo", "appName": "other"}], None),
+        ("trace", {}, [{"app_name": "demo"}, {"app_name": "other"}], None),
+        ("trace", {}, [{"app_name": "demo"}, {"appName": "demo"}], {"app_name": "demo"}),
+    ],
+)
+def test_diagnosis_only_projects_single_resource_panels(legacy, panel, defaults, resources, expected):
+    key, rows_key = (
+        ("logs_analysis", "logs_from_alerts") if panel == "log" else ("trace_analysis", "trace_messages_analysis")
+    )
+    rows = [{"pattern": "仅限当前资源", **resource} for resource in resources]
+    if legacy:
+        panels = {key: {**defaults, "content": {rows_key: rows}, "individual_summary": "仅限当前资源"}}
+        result = project_diagnosis_panels(
+            {"incident_diagnosis": {"sub_panels": panels}}, components=[panel], alert_id="42"
+        )
+    else:
+        analysis = {"tool_call_results": {key: {**defaults, rows_key: rows}}}
+        result = project_alert_analysis_result(
+            {"status": "succeeded", "analysis": analysis}, components=[panel], alert_id="42"
+        )
+    if expected:
+        assert result["status"] == "ready"
+        assert result["cards"][0]["query_context"] == expected
+        assert result["summary"][f"{panel}_count"] == len(rows)
+    else:
+        assert result["status"] == "no_precomputed_analysis"
+        assert result["cards"] == [] and result["missing_panels"] == [panel]
+        assert "仅限当前资源" not in str(result)
+
+
 def test_project_bkfara_standalone_alert_analysis_result_validates_all_013_cards(settings):
     settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
     sample_response = {
@@ -604,6 +646,7 @@ def test_project_bkfara_standalone_alert_analysis_result_validates_all_013_cards
                 "logs_analysis": {
                     "logs_from_alerts": [
                         {
+                            "index_set_id": 3,
                             "pattern": "connection pool exhausted",
                             "demo_log": "timeout after 5000ms",
                             "log_count": 12,
@@ -856,7 +899,7 @@ def test_direct_report_only_offers_timeline_from_verified_document(settings, mon
 @pytest.mark.parametrize("question", ["帮我分析告警ID为42的告警事件", "请分析告警 id：42。"])
 def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, monkeypatch, authorized, question):
     from contextlib import nullcontext
-    from unittest.mock import Mock
+    from unittest.mock import ANY, Mock
 
     from ai_agent.services import agui_api, hermes_executor, observability_tools, tool_presentation
     from ai_agent.services.direct_diagnosis import REPORT_REPLY, report_options
@@ -931,8 +974,9 @@ def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, m
     first_text = turn.attributes["bk.turn.time_to_first_text_seconds"]
     assert 0 <= turn.attributes["bk.alert_analysis.registry_seconds"] <= first_text
     assert 0 <= turn.attributes["bk.alert_analysis.permission_seconds"] <= first_text
+    assert callable(lookup.call_args.kwargs["can_read_resource"])
     lookup.assert_called_once_with(
-        alert_id="42", bk_biz_id=7, components=["report"], username="alice", tenant_id="tenant"
+        can_read_resource=ANY, alert_id="42", bk_biz_id=7, components=["report"], username="alice", tenant_id="tenant"
     )
     assert rows[-1]["content"] == REPORT_REPLY
     assert "合成异常" in "".join(item.get("delta", "") for item in frames)
@@ -1602,7 +1646,9 @@ def test_verified_group_members_across_all_panels(settings, monkeypatch, compone
     analysis = {
         "alert_group": group,
         "alert_summary": {"alert_cause_reason": "合成原因"},
-        "tool_call_results": {"trace_analysis": {"trace_messages_analysis": [{"title": "合成追踪"}]}},
+        "tool_call_results": {
+            "trace_analysis": {"trace_messages_analysis": [{"app_name": "demo", "title": "合成追踪"}]}
+        },
     }
     raw = {
         "status": "succeeded",

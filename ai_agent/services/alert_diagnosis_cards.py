@@ -1073,23 +1073,32 @@ def extract_observability_from_evidence(
 
 def _panel_scope(panel, rows, key):
     """Only attribute a panel to a single resource if every displayed row is covered."""
-    context = panel.get("content")
-    default = panel.get(key)
-    if default is None and isinstance(context, dict):
-        default = context.get(key)
-    values = set()
+    if not isinstance(rows, list) or not rows:
+        return {}
+    keys = ("app_name", "appName") if key == "app_name" else (key,)
+
+    def declared(source):
+        return [source[k] for k in keys if source.get(k) is not None] if isinstance(source, dict) else []
+
+    # 面板和每行的资源标识必须一致，避免鉴权与展示使用不同别名或默认值。
+    resources = declared(panel) + declared(panel.get("content"))
+    has_default = bool(resources)
     for row in rows:
         if not isinstance(row, dict):
             return {}
-        value = row.get(key, row.get("appName") if key == "app_name" else None)
-        if value is None:
-            value = default
+        fields = declared(row)
+        if not fields and not has_default:
+            return {}
+        resources.extend(fields)
+
+    values = set()
+    for value in resources:
         if key == "index_set_id":
             if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 18:
                 value = int(value)
             if type(value) is not int or value <= 0:
                 return {}
-        elif not isinstance(value, str) or not value.strip():
+        elif not isinstance(value, str) or not value or value != value.strip():
             return {}
         values.add(value)
     return {key: values.pop()} if len(values) == 1 else {}
@@ -1225,6 +1234,10 @@ def project_diagnosis_panels(
                 trace_rows = raw_content.get("trace_messages_analysis") or raw_content.get("items") or []
             elif isinstance(raw_content, list):
                 trace_rows = raw_content
+            scope = _panel_scope(panel, trace_rows, "app_name")
+            if not scope:
+                missing_panels.append("trace")
+                continue
             items = []
             for idx, row in enumerate(trace_rows[:10]):
                 if not isinstance(row, dict):
@@ -1259,7 +1272,7 @@ def project_diagnosis_panels(
                     "card_type": "alert_trace",
                     "title": "Trace 分析",
                     "data": data,
-                    "query_context": _panel_scope(panel, trace_rows, "app_name"),
+                    "query_context": scope,
                 }
             )
             summary_notes["trace_count"] = len(items)
@@ -1277,6 +1290,10 @@ def project_diagnosis_panels(
                         log_rows.extend(val)
             elif isinstance(raw_content, list):
                 log_rows = raw_content
+            scope = _panel_scope(panel, log_rows, "index_set_id")
+            if not scope:
+                missing_panels.append("log")
+                continue
             items = []
             for idx, row in enumerate(log_rows[:10]):
                 if not isinstance(row, dict):
@@ -1307,7 +1324,7 @@ def project_diagnosis_panels(
                     "card_type": "alert_log",
                     "title": "日志聚类分析",
                     "data": data,
-                    "query_context": _panel_scope(panel, log_rows, "index_set_id"),
+                    "query_context": scope,
                 }
             )
             summary_notes["log_count"] = len(items)
@@ -1510,6 +1527,7 @@ def project_alert_analysis_result(
     components: list[str],
     alert_id: str,
     member_lookup=None,
+    can_read_resource=None,
 ) -> dict:
     """仅使用监控核验过的告警成员生成公开字段。未提供查询时只展示分组范围。"""
     # Older unversioned results may lack a subject. Never relabel a different alert as the requested one.
@@ -1672,6 +1690,10 @@ def project_alert_analysis_result(
             rows = (
                 panel.get("trace_messages_analysis") if isinstance(panel.get("trace_messages_analysis"), list) else []
             )
+            scope = _panel_scope(panel, rows, "app_name")
+            if not scope or (can_read_resource is not None and not can_read_resource("search_spans", scope)):
+                missing_panels.append("trace")
+                continue
             items = []
             for idx, row in enumerate(rows[:10]):
                 if not isinstance(row, dict):
@@ -1707,7 +1729,7 @@ def project_alert_analysis_result(
                     "card_type": "alert_trace",
                     "title": "Trace 分析",
                     "data": data,
-                    "query_context": _panel_scope(panel, rows, "app_name"),
+                    "query_context": scope,
                 }
             )
             summary_notes["trace_count"] = len(items)
@@ -1715,6 +1737,10 @@ def project_alert_analysis_result(
         elif comp == "log":
             panel = tools.get("logs_analysis") if isinstance(tools.get("logs_analysis"), dict) else {}
             rows = panel.get("logs_from_alerts") if isinstance(panel.get("logs_from_alerts"), list) else []
+            scope = _panel_scope(panel, rows, "index_set_id")
+            if not scope or (can_read_resource is not None and not can_read_resource("search_logs", scope)):
+                missing_panels.append("log")
+                continue
             items = []
             for idx, row in enumerate(rows[:10]):
                 if not isinstance(row, dict):
@@ -1741,7 +1767,7 @@ def project_alert_analysis_result(
                     "card_type": "alert_log",
                     "title": "日志聚类分析",
                     "data": data,
-                    "query_context": _panel_scope(panel, rows, "index_set_id"),
+                    "query_context": scope,
                 }
             )
             summary_notes["log_count"] = len(items)
@@ -1920,6 +1946,7 @@ def _fetch_standalone_alert_analysis(
     username: str = "",
     manual: tuple[str, str] | None = None,
     member_lookup=None,
+    can_read_resource=None,
 ) -> dict:
     """一次只读请求，优先独立分析。关联摘要只允许实名用户查询报告或结论时使用。"""
     from opentelemetry import trace
@@ -1997,7 +2024,11 @@ def _fetch_standalone_alert_analysis(
                 }
             else:
                 result = project_alert_analysis_result(
-                    raw, components=components, alert_id=alert_id, member_lookup=member_lookup
+                    raw,
+                    components=components,
+                    alert_id=alert_id,
+                    member_lookup=member_lookup,
+                    can_read_resource=can_read_resource,
                 )
                 if manual and result["status"] == "running":
                     result["analysis_id"] = raw["analysis_id"]
@@ -2089,6 +2120,7 @@ def load_and_project_alert_diagnosis(
     tenant_id: str,
     username: str = "",
     manual: ManualAlertSubmission | tuple[str, str] | None = None,
+    can_read_resource=None,
 ) -> dict:
     """Read the authorized alert and project existing analysis into scoped cards."""
     req_biz = normalize_bk_biz_id(bk_biz_id)
@@ -2177,6 +2209,7 @@ def load_and_project_alert_diagnosis(
         components=components,
         username=username,
         member_lookup=lambda ids: _verified_members(ids, AlertDocument, req_biz, tenant_id),
+        can_read_resource=can_read_resource,
         **({"manual": manual} if manual else {}),
     )
     if manual and manual[0] == "start":

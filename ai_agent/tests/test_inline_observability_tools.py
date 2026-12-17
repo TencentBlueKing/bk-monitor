@@ -453,8 +453,14 @@ def test_diagnosis_checks_current_user_before_reading_alert(monkeypatch, patched
     result = json.loads(asyncio.run(handler(alert_id="123")))
     if allowed:
         assert result["error"] == "not_found"
+        assert callable(loader.call_args.kwargs["can_read_resource"])
         loader.assert_called_once_with(
-            alert_id="123", bk_biz_id=127, components=["report"], username="alice", tenant_id="default"
+            can_read_resource=ANY,
+            alert_id="123",
+            bk_biz_id=127,
+            components=["report"],
+            username="alice",
+            tenant_id="default",
         )
     else:
         assert result["error"] == "permission_denied"
@@ -567,12 +573,23 @@ def test_ready_standalone_analysis_does_not_read_or_authorize_linked_incident(mo
     monkeypatch.setattr(auth, "ensure_session_monitor_business_permission", guard)
     fetch = Mock(return_value={"status": status, "is_mock": False, "source_type": "alert_analysis"})
     monkeypatch.setattr("ai_agent.services.alert_diagnosis_cards._fetch_standalone_alert_analysis", fetch)
+    check = Mock()
     result = load_and_project_alert_diagnosis(
-        tenant_id="default", alert_id="17000000001", bk_biz_id=127, components=["report"], username="alice"
+        can_read_resource=check,
+        tenant_id="default",
+        alert_id="17000000001",
+        bk_biz_id=127,
+        components=["report"],
+        username="alice",
     )
     assert result["status"] == status
     fetch.assert_called_once_with(
-        alert_id="17000000001", bk_biz_id=127, components=["report"], username="alice", member_lookup=ANY
+        can_read_resource=check,
+        alert_id="17000000001",
+        bk_biz_id=127,
+        components=["report"],
+        username="alice",
+        member_lookup=ANY,
     )
     guard.assert_not_called()
     docs.IncidentDocument.get.assert_not_called()
@@ -631,7 +648,7 @@ def test_alert_diagnosis_uses_only_standalone_result_even_for_linked_alerts(monk
     result = load_and_project_alert_diagnosis(tenant_id="default", **args)
     assert result["status"] == status
     assert ("alert_summary" in result) == (status != "permission_denied")
-    standalone.assert_called_once_with(**args, member_lookup=ANY)
+    standalone.assert_called_once_with(**args, member_lookup=ANY, can_read_resource=None)
     docs.IncidentDocument.get.assert_not_called()
     assert (
         load_and_project_alert_diagnosis(tenant_id="default", **{**args, "bk_biz_id": 128})["status"]
@@ -678,9 +695,14 @@ def test_real_query_accepts_explicit_non_mock_result(monkeypatch):
     monkeypatch.setitem(sys.modules, resource.__name__, resource)
     project = Mock(return_value={"status": "ready", "is_mock": False})
     monkeypatch.setattr(cards, "project_alert_analysis_result", project)
-    result = cards._fetch_standalone_alert_analysis(alert_id="17000000001", bk_biz_id=127, components=["report"])
+    check = Mock()
+    result = cards._fetch_standalone_alert_analysis(
+        can_read_resource=check, alert_id="17000000001", bk_biz_id=127, components=["report"]
+    )
     assert result["status"] == "ready"
-    project.assert_called_once_with(raw, components=["report"], alert_id="17000000001", member_lookup=None)
+    project.assert_called_once_with(
+        raw, components=["report"], alert_id="17000000001", member_lookup=None, can_read_resource=check
+    )
 
 
 @pytest.mark.parametrize(

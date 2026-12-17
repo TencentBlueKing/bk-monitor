@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from ai_agent.services.alert_diagnosis_cards import (
     ALERT_DIAGNOSIS_COMPONENTS,
@@ -794,10 +794,22 @@ def build_generative_ui_tools(
                     if guide.get("apply_url"):
                         extra["apply_url"] = guide["apply_url"]
                     return _err("permission_denied", "当前用户缺少告警查看权限。", extra=extra)
+
+                # 与历史回放使用相同的原生资源权限，单个面板不可用时保留报告其余内容。
+                def can_read_resource(tool_name, scope):
+                    try:
+                        permission = session_permission_state(
+                            get_tool_registry().get(tool_name), request, biz_id, scope, native_only=True
+                        )
+                    except (PermissionDenied, AuthorizationUnavailable, ValidationError):
+                        return False
+                    return permission.get("state") == "granted" and permission.get("authorization_source") == "native"
+
                 result = load_and_project_alert_diagnosis(
                     alert_id=resolved_alert_id,
                     bk_biz_id=biz_id,
                     components=selected,
+                    can_read_resource=can_read_resource,
                     username=user_ctx.username,
                     tenant_id=user_ctx.tenant_id,
                     **({"manual": manual} if manual else {}),

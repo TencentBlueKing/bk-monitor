@@ -103,10 +103,19 @@ def test_real_stream_publication_and_iam_replay(monkeypatch, interface, kind):
         "status": "succeeded",
         "analysis": {"tool_call_results": {"logs_analysis": {"logs_from_alerts": [row]}}},
     }
-    projection = project_alert_analysis_result(analysis, components=["log"], alert_id="42")
-    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", lambda **kw: projection)
+
+    def load(**kwargs):
+        return project_alert_analysis_result(
+            analysis, components=["log"], alert_id="42", can_read_resource=kwargs["can_read_resource"]
+        )
+
+    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", load)
     frames = _web_answer(interface, "告警 42 期间有哪些异常日志？" if kind == "direct" else "查看告警 42 的日志分析")
     assert "whale_iam_scope" not in str(frames)
+    if kind == "unattributed":
+        assert "synthetic" not in str(frames) + str(interface.rows)
+        assert not (interface.rows[-1]["property"].get("extra") or {}).get("generative_ui_publications")
+        return
     assert interface.rows[-1]["property"]["extra"]["generative_ui_publications"]
     if kind == "direct":
         scopes = [(r["property"].get("extra") or {}).get("whale_iam_scope") for r in interface.rows]
@@ -124,10 +133,6 @@ def test_real_stream_publication_and_iam_replay(monkeypatch, interface, kind):
     public = _web_history(interface)
     assert "whale_iam_scope" not in str(public) and "evidence_scopes" not in str(public)
     result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
-    if kind == "unattributed":
-        assert not result["artifacts"] and result["partial"]
-        assert _visible_web(public) == [interface.rows[0]]
-        return
     assert interface.rows[-1]["content"] in public[-1]["content"] and "generative_ui" in public[-1]["content"]
     assert any(row["role"] == "tool" for row in public)
     assert not result["partial"] and result["answer_text"] == interface.rows[-1]["content"]
@@ -160,7 +165,8 @@ def test_real_stream_publication_and_iam_replay(monkeypatch, interface, kind):
     assert "synthetic" not in str(result) and source_text not in str(result) and "card followup" not in str(result)
 
 
-def test_manual_group_replay_uses_native_alert_access_for_web_and_model(monkeypatch, interface):
+@pytest.mark.parametrize("resource_access", ["unscoped", "denied", "unavailable", "mcp"])
+def test_manual_group_replay_uses_native_alert_access_for_web_and_model(monkeypatch, interface, resource_access):
     from ai_agent.services.alert_diagnosis_cards import normalize_alert_list_data
     from bkmonitor.documents import AlertDocument
 
@@ -168,7 +174,20 @@ def test_manual_group_replay_uses_native_alert_access_for_web_and_model(monkeypa
     monkeypatch.setattr(AlertDocument, "mget", lambda **kwargs: [alert])
     allowed = True
 
+    scoped = resource_access != "unscoped"
+    checked = set()
+
     def permission(tool, *args, native_only=False, **kwargs):
+        if tool.name in {"search_logs", "search_spans"}:
+            assert native_only
+            assert args[-1] == ({"app_name": "demo"} if tool.name == "search_spans" else {"index_set_id": 3})
+            checked.add(tool.name)
+            if resource_access == "unavailable":
+                from kernel_api.unified_mcp.permissions import AuthorizationUnavailable
+
+                raise AuthorizationUnavailable()
+            if resource_access == "mcp":
+                return {"state": "granted", "authorized": True, "authorization_source": "mcp"}
         granted = allowed and native_only and tool.name == "get_alert_info"
         return {"state": "granted" if granted else "missing", "authorized": granted, "authorization_source": "native"}
 
@@ -176,27 +195,45 @@ def test_manual_group_replay_uses_native_alert_access_for_web_and_model(monkeypa
     data, _ = normalize_alert_list_data(
         alerts=[{"id": "43", "title": "关联成员", "severity": 2, "status": "abnormal", "begin_time": 1}]
     )
-    report = project_alert_analysis_result(
-        {
-            "status": "succeeded",
-            "source": {"type": "alert_analysis", "trigger_type": "manual"},
-            "analysis": {
-                "alert_summary": {"alert_cause_reason": "合成结论"},
-                "alert_group": {"count": 2, "alert_ids": ["42", "43"]},
-                "tool_call_results": {
-                    "alerts_analysis": {"dimension_drill": [{"dimensions": {"region": "test"}}]},
-                    "events_analysis": {"changes": [{"event_name": "合成事件"}]},
+    raw = {
+        "status": "succeeded",
+        "source": {"type": "alert_analysis", "trigger_type": "manual"},
+        "analysis": {
+            "alert_summary": {"alert_cause_reason": "合成结论"},
+            "logs_summary": "受限日志摘要",
+            "trace_summary": "受限链路摘要",
+            "alert_group": {"count": 2, "alert_ids": ["42", "43"]},
+            "tool_call_results": {
+                "alerts_analysis": {"dimension_drill": [{"dimensions": {"region": "test"}}]},
+                "events_analysis": {"changes": [{"event_name": "合成事件"}]},
+                "logs_analysis": {
+                    "logs_from_alerts": [{"demo_log": "受限日志", **({"index_set_id": 3} if scoped else {})}]
+                },
+                "trace_analysis": {
+                    "trace_messages_analysis": [
+                        {"app_name": "demo", "error": "受限链路"},
+                        {"app_name": "demo" if scoped else "other", "error": "受限链路"},
+                    ]
                 },
             },
         },
-        components=["report"],
-        alert_id="42",
-        member_lookup=lambda ids: {"43": data["result"]["alerts"][0]},
-    )
-    load = Mock(return_value=report)
+    }
+
+    def project(**kwargs):
+        return project_alert_analysis_result(
+            raw,
+            components=["report"],
+            alert_id="42",
+            member_lookup=lambda ids: {"43": data["result"]["alerts"][0]},
+            can_read_resource=kwargs["can_read_resource"],
+        )
+
+    load = Mock(side_effect=project)
     monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", load)
     frames = _web_answer(interface, "重新分析告警 42", allow_manual_alert_submission=True)
     assert load.call_args.kwargs["manual"]
+    assert checked == ({"search_logs", "search_spans"} if scoped else set())
+    assert "受限" not in str(frames) + str(interface.rows)
     visible = ("关联成员", "合成结论", "合成事件")
     assert all(text in str(frames) for text in visible)
     web = _web_history(interface)
