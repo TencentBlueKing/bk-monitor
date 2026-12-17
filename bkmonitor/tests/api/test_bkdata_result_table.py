@@ -90,7 +90,7 @@ def test_v4_single_tenant_page(v4, mocker, settings):
 
     mocker.patch.object(bkdata.APIResource, "perform_request", fetch)
     tables = bkdata.ListResultTableResource().request(bk_biz_id=1, bk_tenant_id="system")
-    assert calls[0][0].endswith("/v4/tenants/default/namespaces/")
+    assert calls[0][0].endswith("/system/v4/tenants/default/namespaces/")
     assert calls[1][0].endswith("/v4/namespaces/first/resulttables/")
     assert calls[1][1]["page_size"] == 500
     assert "mysql" in calls[1][1]["storages"].split(",")
@@ -133,9 +133,16 @@ def test_v4_detail(v4, mocker):
             for kind, name in [("VmStorageBinding", "metrics"), ("DorisBinding", "profiles")]
         ]
     }
-    fetch = mocker.patch.object(bkdata.APIResource, "perform_request", return_value=rt)
+    detail_urls = []
+
+    def fetch_detail(self, data):
+        detail_urls.append(self.get_request_url(data))
+        return rt
+
+    fetch = mocker.patch.object(bkdata.APIResource, "perform_request", side_effect=fetch_detail, autospec=True)
     data = bkdata.GetResultTableResource().request(bk_tenant_id="alpha", result_table_id="1_sample")
-    assert fetch.call_args.args[0]["tenant"] == "alpha"
+    assert detail_urls[0].endswith("/system/v4/result_tables/1_sample/")
+    assert fetch.call_args.args[1]["tenant"] == "alpha"
     assert data["storages"]["vm"]["storage_cluster"]["cluster_name"] == "metrics"
     assert data["storages"]["doris"]["expires"] == "5d"
     assert json.loads(data["storages"]["vm"]["storage_cluster"]["expires"])["list_expire"][0]["value"] == "2d"

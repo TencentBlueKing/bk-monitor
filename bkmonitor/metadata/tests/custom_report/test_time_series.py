@@ -11,6 +11,7 @@ specific language governing permissions and limitations under the License.
 import datetime
 
 import pytest
+from django.utils.timezone import make_aware
 
 from metadata import models
 
@@ -18,6 +19,7 @@ pytestmark = pytest.mark.django_db(databases="__all__")
 
 DEFAULT_GROUP_ID = 1
 DEFAULT_TABLE_ID = "test_demo.__default__"
+BLACK_LIST_OPTION = models.ResultTableOption.OPTION_ENABLE_FIELD_BLACK_LIST
 
 
 @pytest.fixture
@@ -125,56 +127,170 @@ def test_update_ts_metrics(create_and_delete_records):
 
 @pytest.mark.django_db(databases="__all__")
 def test_disable_ts_metrics(create_and_delete_records):
-    dt = datetime.datetime.now() + datetime.timedelta(days=2)
-    curr_time = int(dt.timestamp())
-    metric_info_list = [
-        {
-            "field_name": "disk_usage1",
-            "tag_value_list": {
-                "endpoint": {"last_update_time": curr_time, "values": None},
-            },
-            "last_modify_time": curr_time,
-            "is_active": False,
-        }
-    ]
-    last_modify_time = models.TimeSeriesMetric.objects.get(
-        group_id=DEFAULT_GROUP_ID, field_name="disk_usage1"
-    ).last_modify_time
-    assert last_modify_time.strftime("%Y-%m-%d") == datetime.datetime.now().strftime("%Y-%m-%d")
+    """自动发现模式保留禁用指标，并立即写入过期时间。"""
     group = models.TimeSeriesGroup.objects.get(time_series_group_id=DEFAULT_GROUP_ID)
-    models.TimeSeriesMetric.bulk_refresh_ts_metrics(group=group, metric_info_list=metric_info_list)
-    assert models.TimeSeriesMetric.objects.filter(group_id=DEFAULT_GROUP_ID).count() == 3
+    metric = models.TimeSeriesMetric.objects.get(group_id=group.pk, field_name="disk_usage1")
 
-    objs = models.TimeSeriesMetric.objects.filter(group_id=DEFAULT_GROUP_ID, field_name="disk_usage1")
-    assert objs.exists()
-    assert objs.get().last_modify_time.strftime("%Y") == "1969"
+    group.update_metrics([{"field_name": metric.field_name, "is_active": False}])
+
+    metric.refresh_from_db()
+    assert metric.last_modify_time == make_aware(datetime.datetime(1970, 1, 1))
+    assert models.TimeSeriesMetric.objects.filter(group_id=group.pk).count() == 3
+    assert {item["field_name"]: item["is_disabled"] for item in group.get_metric_info_list()} == {"disk_usage1": True}
+
+
+def set_auto_discovery(group, enabled):
+    models.ResultTableOption.create_option(
+        table_id=group.table_id,
+        bk_tenant_id=group.bk_tenant_id,
+        name=BLACK_LIST_OPTION,
+        value=enabled,
+        creator="test",
+    )
 
 
 @pytest.mark.django_db(databases="__all__")
 def test_delete_ts_metrics(create_and_delete_records):
-    dt = datetime.datetime.now() + datetime.timedelta(days=2)
-    curr_time = int(dt.timestamp())
-    metric_info_list = [
-        {
-            "field_name": "disk_usage1",
-            "tag_value_list": {
-                "endpoint": {"last_update_time": curr_time, "values": None},
-            },
-            "last_modify_time": curr_time,
-            "is_active": False,
-        }
-    ]
-    last_modify_time = models.TimeSeriesMetric.objects.get(
-        group_id=DEFAULT_GROUP_ID, field_name="disk_usage1"
-    ).last_modify_time
-    assert last_modify_time.strftime("%Y-%m-%d") == datetime.datetime.now().strftime("%Y-%m-%d")
-    assert models.TimeSeriesMetric.objects.filter(group_id=DEFAULT_GROUP_ID).count() == 3
+    """白名单模式只删除被禁用的指标，其他分组的同名指标仍可更新。"""
     group = models.TimeSeriesGroup.objects.get(time_series_group_id=DEFAULT_GROUP_ID)
-    models.TimeSeriesMetric.bulk_refresh_ts_metrics(group=group, metric_info_list=metric_info_list)
-    assert models.TimeSeriesMetric.objects.filter(group_id=DEFAULT_GROUP_ID).count() == 2
+    set_auto_discovery(group, False)
+    other = models.TimeSeriesMetric.objects.create(group_id=group.pk, field_name="disk_usage1", field_scope="other")
 
-    objs = models.TimeSeriesMetric.objects.filter(group_id=DEFAULT_GROUP_ID, field_name="disk_usage1")
-    assert not objs.exists()
+    group.update_metrics(
+        [
+            {"field_name": "disk_usage1", "is_active": False},
+            {"field_name": "disk_usage1", "field_scope": "other", "tag_list": [{"field_name": "endpoint"}]},
+        ],
+    )
+
+    assert models.TimeSeriesMetric.objects.filter(group_id=group.pk).count() == 3
+    remaining = models.TimeSeriesMetric.objects.get(group_id=group.pk, field_name="disk_usage1")
+    assert remaining.field_id == other.field_id
+    assert set(remaining.tag_list) == {"endpoint", "target"}
+
+
+@pytest.fixture
+def plugin_group(create_and_delete_records, mocker):
+    group = models.TimeSeriesGroup.objects.get(time_series_group_id=DEFAULT_GROUP_ID)
+    models.ResultTable.objects.create(
+        table_id=group.table_id,
+        bk_tenant_id=group.bk_tenant_id,
+        is_custom_table=True,
+        schema_type=models.ResultTable.SCHEMA_TYPE_FREE,
+        default_storage=group.DEFAULT_STORAGE,
+    )
+    mocker.patch.object(
+        models.ResultTable, "get_related_datasource", return_value=models.DataSource(etl_config="bk_exporter")
+    )
+    mocker.patch("metadata.models.space.utils.get_space_by_table_id", return_value={})
+    apply_datalink = mocker.patch.object(models.ResultTable, "apply_datalink")
+    return group, apply_datalink
+
+
+@pytest.mark.parametrize(
+    "mode_params",
+    [
+        {"enable_field_black_list": True},
+        {"options": {BLACK_LIST_OPTION: True}},
+        {"options": {BLACK_LIST_OPTION: "true"}},
+        {"options": {BLACK_LIST_OPTION: "1"}},
+    ],
+    ids=["explicit", "options", "string-true", "string-one"],
+)
+def test_enable_auto_discovery_keeps_disabled_metric(plugin_group, mode_params):
+    """白名单切到自动发现时，同次禁用的已有指标应保留原记录和配置。"""
+    group, apply_datalink = plugin_group
+    set_auto_discovery(group, False)
+    metric = models.TimeSeriesMetric.objects.get(group_id=group.pk, field_name="disk_usage1")
+    metric.field_config = {"alias": "custom"}
+    metric.save(update_fields=["field_config"])
+
+    group.modify_time_series_group(
+        operator="test",
+        metric_info_list=[{"field_name": metric.field_name, "is_active": False}],
+        **mode_params,
+    )
+
+    assert group.is_auto_discovery()
+    assert models.ResultTableOption.objects.get(table_id=group.table_id, name=BLACK_LIST_OPTION).get_value() is True
+    apply_datalink.assert_called_once_with(force_update=True)
+    metric.refresh_from_db()
+    assert metric.field_config == {"alias": "custom"}
+    assert metric.last_modify_time == make_aware(datetime.datetime(1970, 1, 1))
+    assert {item["field_name"]: item["is_disabled"] for item in group.get_metric_info_list()} == {"disk_usage1": True}
+
+
+@pytest.mark.parametrize("initial_mode", [True, None, 0], ids=["auto", "default", "legacy-int"])
+@pytest.mark.parametrize(
+    "mode_params",
+    [
+        {"enable_field_black_list": False},
+        {"options": {BLACK_LIST_OPTION: False}},
+        {"options": {BLACK_LIST_OPTION: "false"}},
+        {"options": {BLACK_LIST_OPTION: "0"}},
+    ],
+    ids=["explicit", "options", "string-false", "string-zero"],
+)
+def test_switch_to_whitelist_excludes_disabled_metrics(plugin_group, initial_mode, mode_params):
+    """切回白名单时清理已有禁用指标，且不创建同批新增的禁用指标。"""
+    group, apply_datalink = plugin_group
+    if initial_mode is not None:
+        set_auto_discovery(group, initial_mode)
+    assert group.is_auto_discovery()
+    group.modify_time_series_group(
+        operator="test",
+        metric_info_list=[
+            {"field_name": "disk_usage1", "is_active": False},
+            {"field_name": "new_metric", "is_active": False},
+            {"field_name": "disk_usage2", "is_active": True},
+        ],
+        **mode_params,
+    )
+
+    assert not group.is_auto_discovery()
+    assert models.ResultTableOption.objects.get(table_id=group.table_id, name=BLACK_LIST_OPTION).get_value() is False
+    apply_datalink.assert_called_once_with(force_update=True)
+    assert not models.TimeSeriesMetric.objects.filter(
+        group_id=group.pk, field_name__in=["disk_usage1", "new_metric"]
+    ).exists()
+    whitelist = models.DataLink(bk_tenant_id=group.bk_tenant_id)._compose_time_series_field_whitelist(group.table_id)
+    assert whitelist["metrics"] == ["disk_usage2"]
+
+
+@pytest.mark.parametrize("initial_mode", [False, True])
+@pytest.mark.parametrize("explicit_mode", [False, True])
+def test_explicit_mode_overrides_conflicting_option(plugin_group, initial_mode, explicit_mode):
+    """显式开关优先，即使与库内值相同也不能被 options 覆盖。"""
+    group, _ = plugin_group
+    set_auto_discovery(group, initial_mode)
+    options = {BLACK_LIST_OPTION: not explicit_mode, "enable_default_value": False}
+    original_options = options.copy()
+    group.modify_time_series_group(
+        operator="test",
+        enable_field_black_list=explicit_mode,
+        options=options,
+        metric_info_list=[{"field_name": "disk_usage1", "is_active": False}],
+    )
+
+    assert options == original_options
+    assert group.is_auto_discovery() is explicit_mode
+    assert models.TimeSeriesMetric.objects.filter(group_id=group.pk, field_name="disk_usage1").exists() is explicit_mode
+    assert (
+        models.ResultTableOption.objects.get(table_id=group.table_id, name="enable_default_value").get_value() is False
+    )
+
+
+@pytest.mark.parametrize("initial_mode", [False, True])
+def test_modify_metrics_without_mode_uses_stored_option(plugin_group, initial_mode):
+    group, apply_datalink = plugin_group
+    set_auto_discovery(group, initial_mode)
+
+    group.modify_time_series_group(
+        operator="test", metric_info_list=[{"field_name": "disk_usage1", "is_active": False}]
+    )
+
+    assert models.TimeSeriesMetric.objects.filter(group_id=group.pk, field_name="disk_usage1").exists() is initial_mode
+    apply_datalink.assert_not_called()
 
 
 @pytest.mark.django_db(databases="__all__")

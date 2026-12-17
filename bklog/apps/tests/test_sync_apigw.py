@@ -30,6 +30,20 @@ from apps.api.management.commands.sync_apigw import Command
 
 
 class SyncApiGatewayStageTests(SimpleTestCase):
+    @override_settings(ESB_DISABLED=True, APIGW_ENABLED=False)
+    def test_gateway_key_sync_is_independent_of_esb(self):
+        for switch in ("on", "off"):
+            with (
+                self.subTest(switch=switch),
+                override_settings(SYNC_APIGATEWAY_ENABLED=switch),
+                patch("apps.api.management.commands.sync_apigw.call_command") as command,
+            ):
+                Command().handle()
+                if switch == "off":
+                    command.assert_not_called()
+                else:
+                    command.assert_any_call("fetch_apigw_public_key", f"--gateway-name={settings.BK_APIGW_NAME}")
+
     @override_settings(SYNC_APIGATEWAY_ENABLED="on")
     def test_stage_definition_matches_release_target(self):
         definition_path = Path(settings.BASE_DIR) / "support-files" / "apigw" / "definition.yaml"

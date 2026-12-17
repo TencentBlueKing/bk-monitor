@@ -28,7 +28,7 @@ logger = logging.getLogger("ai_whale")
 _REPORT = re.compile(r"(?:帮我)?分析(?:一下)?告警([0-9]{1,32})(?:的告警事件)?")
 _PANEL = re.compile(r"查看告警([0-9]{1,32})的(trace|日志|异常维度|事件)分析")
 _PANELS = {"trace": "trace", "日志": "log", "异常维度": "dimension", "事件": "event"}
-PANEL_REPLY = "以下是这条告警已有的分析明细。"
+PANEL_REPLY = "以下是相关分析明细。"
 _MOCK_REPLY = "下方是测试数据，不能作为真实告警的诊断依据。"
 _TIMELINE_INTRO = "以下是监控记录的时间线。\n\n"
 _LEGACY_MISSING_NOTE = "这条告警还没有独立分析任务。"
@@ -51,7 +51,8 @@ _TIMELINE_NOTES = {
     "incident_permission_denied": "当前账号无权查看关联故障诊断。",
     "incident_authorization_unavailable": "暂时无法核实关联故障查看权限。",
 }
-REPORT_REPLY = "已读取这条告警的独立分析，详情见下方卡片。"
+REPORT_REPLY = "以下是这条告警的分析结果。"
+_LEGACY_REPORT_PREFIXES = (REPORT_REPLY, "已读取这条告警的独立分析，详情见下方卡片。", "独立报告中展示了")
 _REPORT_QUERIES = {
     "progress": "查看告警 {} 的分析进度",
     "start": "重新分析告警 {}",
@@ -156,7 +157,7 @@ def _direct_options(question, answer, refs, recent_questions, *, alert_queries):
         ):
             view = "timeline"
         elif view == "report":
-            if not cards or not answer.startswith(REPORT_REPLY):
+            if not cards or not answer.startswith(_LEGACY_REPORT_PREFIXES):
                 return None
         elif f"alert_{view}" not in cards or answer.startswith(_MOCK_REPLY):
             # 聚合与独立分析的范围说明不同，以实际发布的同类型面板确认单项查询成功。
@@ -278,15 +279,6 @@ def _reply(receipt, component):
         if receipt.get("source_type") == "incident_context":
             return "暂无这条告警的独立分析。下方卡片展示关联故障的排查线索，单条告警的根因仍需核实。"
         result = REPORT_REPLY if component == "report" else PANEL_REPLY
-        if component == "report":
-            summary = receipt.get("evidence_summary") or {}
-            items = []
-            for key, label in (("trace_count", "组 Trace"), ("log_count", "组日志"), ("dimension_count", "组异常维度")):
-                count = summary.get(key)
-                if type(count) is int and count > 0:
-                    items.append(f"{count} {label}")
-            if items:
-                result = "独立报告中展示了" + "、".join(items) + "，详情见下方卡片。"
         return result + (receipt.get("report_note") or "")
     return {
         "permission_denied": "当前用户无权查看该告警，请核对所属空间和告警查看权限。",

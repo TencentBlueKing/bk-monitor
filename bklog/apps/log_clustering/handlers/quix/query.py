@@ -26,10 +26,12 @@ from datetime import timedelta
 
 import arrow
 from django.conf import settings
+from django.core.cache import cache
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.api import TransferApi, UnifyQueryApi
+from apps.api.constants import CACHE_TIME_FIVE_MINUTES
 from apps.log_clustering.constants import (
     QUIX_SIGNATURE_FIELD,
     SIGNATURE_FIELD,
@@ -238,17 +240,40 @@ class QuixPatternHandler(PatternHandler):
                 raise result
         return results
 
+    def _pattern_storage_policy(self) -> tuple[int, int]:
+        tenant = self.runtime.bk_tenant_id
+        table_id = clustering_table_id(self.runtime, "pattern")
+        key = f"log_clustering:pattern_storage:{tenant}:{table_id}"
+        try:
+            cached = cache.get(key)
+            if cached is not None:
+                return cached
+        except Exception:
+            logger.warning("读取聚类模板存储缓存失败，回源查询 index_set_id=%s", self._index_set_id, exc_info=True)
+
+        # 存储接口还包含集群认证信息，只缓存计算查询窗口所需的天数。
+        storage = TransferApi.get_result_table_storage(
+            {"result_table_list": table_id, "storage_type": "elasticsearch"},
+            timeout=3,
+            bk_tenant_id=tenant,
+        )[table_id]["storage_config"]
+        days = int(storage["retention"])
+        warm_days = storage["warm_phase_days"]
+        if days <= 0 or not isinstance(warm_days, int) or warm_days < 0:
+            raise ValueError("聚类模板保留期或转暖天数无效")
+
+        policy = (days, warm_days)
+        try:
+            cache.set(key, policy, timeout=CACHE_TIME_FIVE_MINUTES)
+        except Exception:
+            logger.warning("写入聚类模板存储缓存失败 index_set_id=%s", self._index_set_id, exc_info=True)
+        return policy
+
     def _pattern_lookup_start(self):
         if pattern_full_lookup_enabled(self._index_set_id):
-            table_id = clustering_table_id(self.runtime, "pattern")
             try:
-                storage = TransferApi.get_result_table_storage(
-                    {"result_table_list": table_id, "storage_type": "elasticsearch"},
-                    timeout=3,
-                    bk_tenant_id=self.runtime.bk_tenant_id,
-                )[table_id]["storage_config"]
-                days = int(storage["retention"])
-                if days > 0 and storage.get("warm_phase_days") == 0:
+                days, warm_days = self._pattern_storage_policy()
+                if warm_days == 0:
                     return arrow.get(timezone.now()).shift(days=-days)
             except Exception:
                 logger.warning(

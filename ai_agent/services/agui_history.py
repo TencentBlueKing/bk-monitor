@@ -330,6 +330,8 @@ class AguiSessionHistory:
         self.manual_submission = None
         self.recent_questions = frozenset()
         self.agent_trace_id = ""
+        self.trace_drilldown = False
+        self.trace_drilldown_context = None
         self.write_guard = None
         self.evidence_store = None
         self.model_records = None

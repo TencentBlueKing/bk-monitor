@@ -1,5 +1,6 @@
 import copy
 import gzip
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -59,6 +60,46 @@ def test_trace_resource_compacts_group_members_only_when_requested(reduce_detail
     assert len(groups) == len(members) == 3
     assert all(not group["members"] or set(group["members"]) == members for group in groups)
     assert sum(bool(group["members"]) for group in groups) == (1 if reduce_details else 3)
+
+
+@pytest.mark.parametrize("branches", [1, 2])
+def test_trace_detail_preserves_deep_branches_and_topology(branches: int) -> None:
+    from apm_web.trace.resources import TraceDetailResource
+
+    depth: int = sys.getrecursionlimit() + 1
+    root: dict = copy.deepcopy(read_trace_list("simple")[0])
+    spans: list[dict] = [root]
+    # 两条同构分支会触发分组时的后代比较，以及拓扑中虚拟分组的逐层合并。
+    for branch in range(branches):
+        parent_id: str = root["span_id"]
+        for level in range(depth):
+            span_id: str = f"{branch}-{level}"
+            span: dict = copy.deepcopy(root)
+            span.update(span_id=span_id, parent_span_id=parent_id)
+            spans.append(span)
+            parent_id = span_id
+
+    with (
+        patch("apm_web.trace.resources.get_llm_entity_set", return_value=None),
+        patch(
+            "apm_web.trace.resources.api.apm_api.query_trace_detail",
+            return_value={"trace_data": spans, "relation_mapping": {}, "options": {}},
+        ),
+        patch("apm_web.trace.diagram.config.DiagramConfigController.read", return_value=None),
+    ):
+        result: dict = TraceDetailResource().request(
+            {"bk_biz_id": 2, "app_name": "app", "trace_id": root["trace_id"], "reduce_span_details": True}
+        )
+
+    assert result["trace_info"]["hierarchy_count"] == depth
+    assert len(result["trace_tree"]["spans"]) == len(spans)
+    assert [node["spans"] for node in result["topo_nodes"]] == [
+        [f"{branch}-{level}" for branch in range(branches)] for level in reversed(range(depth))
+    ] + [[root["span_id"]]]
+    assert result["topo_relation"] == [
+        {"source": f"0-{level - 1}" if level else root["span_id"], "target": f"0-{level}"}
+        for level in reversed(range(depth))
+    ]
 
 
 def test_trace_original_timestamps_are_preserved_without_copying_attributes() -> None:

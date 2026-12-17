@@ -1396,12 +1396,62 @@ def _can_replay_diagnosis(username, biz_id, tenant_id, incident):
         return False
 
 
+def required_apm_trace_apps(record: dict) -> tuple[str, ...] | None:
+    """Return APM app names that must pass get_trace_detail IAM before replaying an apm_trace_detail card."""
+    context = record.get("query_context")
+    if not isinstance(context, dict) or context.get("trusted_trace_source") != "apm_trace_detail":
+        return None
+    apps: set[str] = set()
+    ctx_app = str(context.get("app_name") or "").strip()
+    if ctx_app:
+        apps.add(ctx_app)
+    try:
+        spec = record["spec"]
+        items = spec["elements"][spec["root"]]["props"]["data"].get("items") or []
+    except (KeyError, TypeError, AttributeError):
+        items = []
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict):
+                item_app = str(item.get("appName") or "").strip()
+                if item_app:
+                    apps.add(item_app)
+    return tuple(sorted(apps))
+
+
+def _can_replay_apm_trace(tenant_id: str, username: str, bk_biz_id, app_name: str) -> bool:
+    """Recheck APM get_trace_detail permission for a stored apm_trace_detail card in the current Web session."""
+    try:
+        from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
+        from kernel_api.unified_mcp.permissions import session_permission_state
+        from kernel_api.unified_mcp.registry import get_tool_registry
+
+        user = capture_user_context()
+        biz_id = normalize_bk_biz_id(bk_biz_id)
+        if user is None or user.username != username or biz_id in (None, 0, -1):
+            return False
+        user_tenant = getattr(user, "tenant_id", "") or ""
+        if getattr(settings, "ENABLE_MULTI_TENANT_MODE", False) and not tenant_id:
+            return False
+        if user_tenant != (tenant_id or ""):
+            return False
+        with inprocess_request_scope(user, biz_id) as request:
+            tool = get_tool_registry().get("get_trace_detail")
+            if tool is None:
+                return False
+            return session_permission_state(tool, request, biz_id, {"app_name": app_name})["state"] == "granted"
+    except Exception as error:
+        logger.warning("Skip apm_trace_detail history card after permission check: %s", type(error).__name__)
+        return False
+
+
 class HistoryPublicationAccess:
     """页面、模型上下文和推荐问题共用绑定检查，鉴权结果仅在当前请求内复用。"""
 
     def __init__(self, session_code, username, bk_biz_id):
         self.scope = {"session_code": session_code, "username": username, "bk_biz_id": bk_biz_id}
         self.can_replay = lru_cache(maxsize=8)(_can_replay_diagnosis)
+        self.can_replay_trace = lru_cache(maxsize=32)(_can_replay_apm_trace)
 
     def authorized(self, refs, *, turn_id=None):
         diagnosis = has_diagnosis_publication(refs)
@@ -1423,6 +1473,13 @@ class HistoryPublicationAccess:
             ):
                 diagnosis = True
                 if not self.can_replay(self.scope["username"], stored["bk_biz_id"], stored.get("tenant_id"), incident):
+                    return [], True
+            apps = required_apm_trace_apps(stored)
+            if apps is not None:
+                tenant = stored.get("tenant_id") or ""
+                if not apps or not all(
+                    self.can_replay_trace(tenant, self.scope["username"], stored["bk_biz_id"], app) for app in apps
+                ):
                     return [], True
             records.append(stored)
         return records, diagnosis

@@ -20,13 +20,15 @@ from alarm_backends.core.i18n import i18n
 from alarm_backends.core.lock.service_lock import service_lock
 from alarm_backends.core.processor.base import BaseAbnormalPushProcessor
 from alarm_backends.core.storage.redis_cluster import get_node_by_strategy_id
-from alarm_backends.service.detect import DataPoint
+from alarm_backends.service.detect import DataPoint, acd_batch
 from core.prometheus import metrics
 
 logger = logging.getLogger("detect")
 
 
 class DetectProcess(BaseAbnormalPushProcessor):
+    acd_item_id = None
+
     def __init__(self, strategy_id: str, inline_trigger_enabled: bool | None = None):
         # note: 这里有个坑，进来的策略id是字符串
         self.strategy_id = strategy_id
@@ -37,6 +39,7 @@ class DetectProcess(BaseAbnormalPushProcessor):
         self.strategy = Strategy(strategy_id)
         i18n.set_biz(self.strategy.bk_biz_id)
         self.is_busy = False
+        self.acd_batch = False
 
     def pull_data(self, item, inputs=None):
         """
@@ -62,6 +65,19 @@ class DetectProcess(BaseAbnormalPushProcessor):
         data_channel = key.DATA_LIST_KEY.get_key(strategy_id=self.strategy_id, item_id=item.id)
         client = key.DATA_LIST_KEY.client
 
+        selected = acd_batch.enabled(self.strategy.items)
+        if selected:
+            batch = acd_batch.read(client, data_channel)
+            if batch is not None:
+                self.inputs[item.id] = [DataPoint(row, item) for row in batch]
+                if batch:
+                    client.ltrim(data_channel, 0, -len(batch) - 1)
+                    self.acd_item_id = item.id
+                self.is_busy = bool(client.llen(data_channel))
+                self.acd_batch = True
+                metrics.DETECT_PROCESS_DATA_COUNT.labels(strategy_id=metrics.TOTAL_TAG, type="pull").inc(len(batch))
+                return
+
         total_points = client.llen(data_channel)
         assert settings.SQL_MAX_LIMIT > 0, "SQL_MAX_LIMIT should bigger than zero"
         offset = min([total_points, settings.SQL_MAX_LIMIT])
@@ -76,6 +92,17 @@ class DetectProcess(BaseAbnormalPushProcessor):
             )
 
         records = client.lrange(data_channel, -offset, -1)
+
+        if selected:
+            # Older records may precede a newly published timestamp during rollout.
+            for index, raw in enumerate(reversed(records)):
+                if acd_batch.has_header(raw):
+                    if not index:
+                        raise ValueError("ACD queue changed during read")
+                    records = records[-index:]
+                    offset = index
+                    self.is_busy = self.acd_batch = True
+                    break
 
         # 上报detect拉取数据量
         metrics.DETECT_PROCESS_DATA_COUNT.labels(strategy_id=metrics.TOTAL_TAG, type="pull").inc(len(records))
@@ -153,11 +180,18 @@ class DetectProcess(BaseAbnormalPushProcessor):
             [item.id for item in self.strategy.items if self.outputs.get(item.id)] if inline_trigger_enabled else []
         )
         # 内联路径先只写异常详情；抢 Trigger 锁失败时再由 run_inline_trigger() 补写信号。
-        anomaly_count = self.push_abnormal_data(
-            self.outputs,
-            self.strategy_id,
-            publish_signal=not inline_trigger_enabled,
-        )
+        if self.acd_item_id is not None:
+            anomaly_count = acd_batch.publish(self.strategy_id, self.acd_item_id, self.outputs[self.acd_item_id])
+            if not anomaly_count:
+                self.inline_trigger_items = []
+            elif not inline_trigger_enabled:
+                self.publish_anomaly_signals([f"{self.strategy_id}.{self.acd_item_id}"])
+        else:
+            anomaly_count = self.push_abnormal_data(
+                self.outputs,
+                self.strategy_id,
+                publish_signal=not inline_trigger_enabled,
+            )
         if anomaly_count > 1000:
             # 获取 Redis 节点信息（带异常处理）
             try:

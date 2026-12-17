@@ -54,6 +54,8 @@ interface UseTableScrollOptimizeOptions {
   scrollContainerElement: TargetElementType;
   /** 需要优化 pointerEvents 的目标元素（可选，如无需优化可不传） */
   targetElement?: TargetElementType;
+  /** 在写入 pointer-events 之前读取滚动位置和容器尺寸 */
+  onBeforeScroll?: (event: Event) => void;
   /** 滚动时的额外回调（如隐藏 popover、触底加载），接收原始 scroll Event */
   onScroll?: (event: Event) => void;
 }
@@ -87,11 +89,19 @@ const resolveElement = (target: TargetElementType, options: ResolveElementOption
  * @param {TargetElementType} [options.targetElement] - 需要优化 pointerEvents 的目标元素，可省略
  * @param {TargetElementType} [options.rootElement] - 查找滚动容器的作用域根元素，可省略
  * @param {TargetElementType} options.scrollContainerElement - 滚动容器（字符串时在 rootElement 作用域内查找，也可直接传 DOM 元素 / ref）
+ * @param {(event: Event) => void} [options.onBeforeScroll] - 写入样式前的回调，用于读取布局
  * @param {(event: Event) => void} [options.onScroll] - 滚动时的额外回调，接收原始 scroll Event
  * @param {AddEventListenerOptions} [options.listenerOptions] - addEventListener 的配置项，默认 { passive: true }
  */
 export const useTableScrollOptimize = (options: UseTableScrollOptimizeOptions) => {
-  const { targetElement, onScroll, scrollContainerElement, rootElement, listenerOptions = { passive: true } } = options;
+  const {
+    targetElement,
+    onBeforeScroll,
+    onScroll,
+    scrollContainerElement,
+    rootElement,
+    listenerOptions = { passive: true },
+  } = options;
 
   /** 滚动容器元素 */
   let scrollContainerEl: HTMLElement = null;
@@ -113,6 +123,7 @@ export const useTableScrollOptimize = (options: UseTableScrollOptimizeOptions) =
    * @param {Event} event - 原始 scroll 事件对象
    */
   const handleScroll = (event: Event) => {
+    onBeforeScroll?.(event);
     updatePointerEvents('none');
     onScroll?.(event);
     scrollPointerEventsTimer && clearTimeout(scrollPointerEventsTimer);

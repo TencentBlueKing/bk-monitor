@@ -25,7 +25,7 @@ VIEW_LOADING_TYPE = FieldSpec(
     extra_config={"hover": hover.VIEW_LOADING_TYPE},
 )
 VIEW_URL = FieldSpec(field_name="view.url", field_alias=_("页面 URL"))
-VIEW_PREVIOUS_URL_TEMPLATE = FieldSpec(field_name="view.previous_url_template", field_alias=_("上一个页面"))
+VIEW_PREVIOUS_URL_TEMPLATE = FieldSpec(field_name="view.previous_url_template", field_alias=_("上一页面"))
 VIEW_REFERRER = FieldSpec(field_name="view.referrer", field_alias=_("初始来源 URL"))
 VIEW_URL_TEMPLATE = FieldSpec(
     field_name="view.url_template", field_alias=_("页面"), extra_config={"composite": composite.PAGE}
@@ -39,7 +39,7 @@ VIEW_LOADING_TIME = FieldSpec(
 )
 VIEW_LOADING_TIME_SOURCE = FieldSpec(
     field_name="view.loading_time_source",
-    field_alias=_("页面加载计时方式"),
+    field_alias=_("加载计时方式"),
     option_values=ViewLoadingTimeSource,
     extra_config={"hover": hover.VIEW_LOADING_TIME_SOURCE},
 )

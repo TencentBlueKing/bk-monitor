@@ -1,8 +1,10 @@
-# -*- coding: utf-8 -*-
 import json
 import logging
 import time
 
+from django.conf import settings
+
+from apps.utils.local import get_request_tenant_id
 from bk_monitor.api.http import http_get, http_post
 from bk_monitor.constants import ErrorEnum
 from bk_monitor.exceptions import MonitorReportResultException
@@ -10,8 +12,25 @@ from bk_monitor.exceptions import MonitorReportResultException
 logger = logging.getLogger("bk_monitor")
 
 
-class Client(object):
+class Client:
     """api请求client"""
+
+    GATEWAY_TIMEOUT = (5, 60)  # 连接、读取超时（秒）
+
+    # 网关资源与旧组件的路径不同，新增接口必须显式指定对应关系。
+    GATEWAY_PATHS = {
+        "metadata_get_data_id/": "metadata/get_data_id/",
+        "metadata_create_data_id/": "metadata/create_data_id/",
+        "metadata_modify_data_id/": "metadata/modify_data_id/",
+        "metadata_create_event_group/": "metadata/create_event_group/",
+        "metadata_create_time_series_group/": "metadata/create_time_series_group/",
+        "time_series/unify_query/": "data_query/time_series_unify_query/",
+        "get_ts_data/": "data_query/get_ts_data/",
+        "save_alarm_strategy/": "alarm_strategy/save/",
+        "delete_alarm_strategy/": "alarm_strategy/delete/",
+        "save_notice_group/": "legacy/save_notice_group/",
+        "delete_notice_group/": "legacy/delete_user_groups/",
+    }
 
     def __init__(self, bk_app_code, bk_app_secret, bk_username, monitor_host=None, report_host=None):
         self._bk_app_code = bk_app_code
@@ -21,7 +40,7 @@ class Client(object):
         self._monitor_host = monitor_host
         self._report_host = report_host
 
-    def _call_esb_api(self, http_func, path, data, timeout=None):
+    def _call_monitor_api(self, http_func, path, data, timeout=None):
         api_headers = {
             "bk_app_code": self._bk_app_code,
             "bk_app_secret": self._bk_app_secret,
@@ -33,10 +52,17 @@ class Client(object):
                 "operator": self._operator,
             }
         )
-        return self._call_api(http_func, self._monitor_host, path, data, headers, timeout=timeout)
+        host = self._monitor_host
+        if settings.ESB_DISABLED:
+            host = settings.BK_API_URL_TMPL.format(api_name="bk-monitor").rstrip("/") + "/prod/app/"
+            path = self.GATEWAY_PATHS[path]
+            headers["X-Bk-Tenant-Id"] = get_request_tenant_id()
+            if timeout is None:
+                timeout = self.GATEWAY_TIMEOUT
+        return self._call_api(http_func, host, path, data, headers, timeout=timeout)
 
     def _call_api(self, http_func, host, path, data, headers, timeout=None):
-        url = "{host}{path}".format(host=host, path=path)
+        url = f"{host}{path}"
 
         begin = time.time()
 
@@ -57,23 +83,23 @@ class Client(object):
 
     def get_data_id(self, data):
         path = "metadata_get_data_id/"
-        return self._call_esb_api(http_get, path, data)
+        return self._call_monitor_api(http_get, path, data)
 
     def create_data_id(self, data):
         path = "metadata_create_data_id/"
-        return self._call_esb_api(http_post, path, data)
+        return self._call_monitor_api(http_post, path, data)
 
     def modify_data_id(self, data):
         path = "metadata_modify_data_id/"
-        return self._call_esb_api(http_post, path, data)
+        return self._call_monitor_api(http_post, path, data)
 
     def create_event_group(self, data):
         path = "metadata_create_event_group/"
-        return self._call_esb_api(http_post, path, data)
+        return self._call_monitor_api(http_post, path, data)
 
     def create_time_series_group(self, data):
         path = "metadata_create_time_series_group/"
-        return self._call_esb_api(http_post, path, data)
+        return self._call_monitor_api(http_post, path, data)
 
     def custom_report(self, data):
         path = "v2/push/"
@@ -83,24 +109,24 @@ class Client(object):
 
     def save_alarm_strategy(self, data):
         path = "save_alarm_strategy/"
-        return self._call_esb_api(http_post, path, data)
+        return self._call_monitor_api(http_post, path, data)
 
     def delete_alarm_strategy(self, data):
         path = "delete_alarm_strategy/"
-        return self._call_esb_api(http_post, path, data)
+        return self._call_monitor_api(http_post, path, data)
 
     def delete_notice_group(self, data):
         path = "delete_notice_group/"
-        return self._call_esb_api(http_post, path, data)
+        return self._call_monitor_api(http_post, path, data)
 
     def save_notice_group(self, data):
         path = "save_notice_group/"
-        return self._call_esb_api(http_post, path, data)
+        return self._call_monitor_api(http_post, path, data)
 
     def get_ts_data(self, data):
         path = "get_ts_data/"
-        return self._call_esb_api(http_post, path, data)
+        return self._call_monitor_api(http_post, path, data)
 
     def unify_query(self, data):
         path = "time_series/unify_query/"
-        return self._call_esb_api(http_post, path, data)
+        return self._call_monitor_api(http_post, path, data)

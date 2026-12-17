@@ -12,8 +12,10 @@ import itertools
 import logging
 import operator
 
+import pydantic
 from django.conf import settings
 from django.core.cache import caches
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
@@ -26,6 +28,8 @@ from apm.constants import (
     ConfigTypes,
     DiscoverRuleType,
 )
+from apm.core.sdk_config import SDKRemoteConfig
+from apm.models.application import ApmApplication
 from bkmonitor.utils.db import JsonField
 from constants.apm import OtlpKey, SpanKindKey, TrpcAttributes
 
@@ -779,6 +783,29 @@ class NormalTypeValueConfig(AppConfigBase):
 
     type = models.CharField("配置类型", choices=ConfigTypes.choices(), max_length=32)
     value = models.TextField("配置值")
+
+    def clean(self) -> None:
+        super().clean()
+        if self.type != ConfigTypes.SDK_REMOTE_CONFIG:
+            return
+
+        if self.config_level not in (self.APP_LEVEL, self.SERVICE_LEVEL):
+            raise ValidationError({"config_level": _("仅支持应用级和服务级配置")})
+        if self.config_level == self.APP_LEVEL and self.config_key != self.app_name:
+            raise ValidationError({"config_key": _("应用级配置 key 必须为应用名称")})
+        if not ApmApplication.objects.filter(bk_biz_id=self.bk_biz_id, app_name=self.app_name).exists():
+            raise ValidationError(_("指定业务下的应用不存在"))
+        scope = self.configs(self.bk_biz_id, self.app_name, self.config_level)
+        if scope.filter(config_key=self.config_key, type=self.type).exclude(pk=self.pk).exists():
+            raise ValidationError(_("该作用域已有同类型配置，请编辑原配置"))
+
+        try:
+            config = SDKRemoteConfig.model_validate_json(self.value)
+        except pydantic.ValidationError as exc:
+            error = exc.errors(include_input=False, include_url=False)[0]
+            path = ".".join(map(str, error["loc"])) or "SDK"
+            raise ValidationError({"value": f"{path}：{error['msg']}"}) from exc
+        self.value = config.model_dump_json(exclude_none=True)
 
     @classmethod
     def get_app_value(cls, bk_biz_id, app_name, config_type):

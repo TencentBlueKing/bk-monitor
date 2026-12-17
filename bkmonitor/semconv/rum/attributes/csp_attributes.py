@@ -17,7 +17,7 @@ from semconv.rum.field import FieldSpec
 
 CSP_EFFECTIVE_DIRECTIVE = FieldSpec(
     field_name="csp.effective_directive",
-    field_alias=_("CSP 有效指令"),
+    field_alias=_("CSP 生效指令"),
     extra_config={"hover": hover.CSP_EFFECTIVE_DIRECTIVE},
 )
 CSP_BLOCKED_URI = FieldSpec(
@@ -33,7 +33,7 @@ CSP_DISPOSITION = FieldSpec(
 )
 CSP_VIOLATED_DIRECTIVE = FieldSpec(
     field_name="csp.violated_directive",
-    field_alias=_("CSP 违反指令"),
+    field_alias=_("CSP 违规指令"),
     extra_config={"hover": hover.CSP_VIOLATED_DIRECTIVE},
 )
 CSP_SOURCE_FILE = FieldSpec(field_name="csp.source_file", field_alias=_("CSP 源文件"))
@@ -45,7 +45,7 @@ CSP_COLUMN_NUMBER = FieldSpec(
 )
 CSP_STATUS_CODE = FieldSpec(
     field_name="csp.status_code",
-    field_alias=_("CSP 状态码"),
+    field_alias=_("CSP 页面状态码"),
     field_type=FieldTypeEnum.LONG.value,
     extra_config={"hover": hover.CSP_STATUS_CODE},
 )
