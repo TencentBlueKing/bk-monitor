@@ -358,7 +358,7 @@ def sync_grafana_dashboards(
     dashboards: dict[str, dict],
     dashboard_operator: tuple[str, str] | None = None,
     *,
-    overwrite: bool = False,
+    overwrite: bool = True,
 ):
     """
     同步Grafana仪表盘配置
@@ -610,7 +610,10 @@ def import_code_config(
     overwrite: bool = False,
     incremental=False,
     dashboard_operator: tuple[str, str] | None = None,
+    *,
+    dashboard_overwrite: bool = True,
 ):
+    # overwrite 控制跨分组覆盖；普通 AsCode 重复导入仪表盘仍按 UID 更新。
     # 配置分类
     rule_configs = {}
     rule_snippets = {}
@@ -850,4 +853,4 @@ def import_code_config(
         ).exclude(id__in=saved_action_ids).update(app="", snippet="", hash="", path="")
 
     if dashboards:
-        sync_grafana_dashboards(bk_biz_id, dashboards, dashboard_operator, overwrite=overwrite)
+        sync_grafana_dashboards(bk_biz_id, dashboards, dashboard_operator, overwrite=dashboard_overwrite)

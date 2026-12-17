@@ -1005,7 +1005,7 @@ def _execute_native_tool(tool, tool_args, request):
         value = args[resource_arg]
         if type(value) is not int or value < 1:
             raise ValidationError({resource_arg: "A positive integer resource ID is required."})
-    if tool.config_only and tool.name == "update_alarm_strategy":
+    if tool.name == "update_alarm_strategy":
         from kernel_api.unified_mcp.config import project_strategy_update
 
         args = project_strategy_update(args)

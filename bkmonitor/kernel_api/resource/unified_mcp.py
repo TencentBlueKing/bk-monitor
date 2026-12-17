@@ -529,6 +529,10 @@ class ExecuteToolResource(Resource):
             # Step 2: 在权限和 Resource 调用前执行完整 JSON Schema 校验；
             # 与原生权限路径一致，先把整数 bk_biz_id 转为 Schema 要求的字符串。
             normalize_biz_id_arg(tool_args)
+            if tool_name == "update_alarm_strategy":
+                from kernel_api.unified_mcp.config import project_strategy_update
+
+                tool_args = project_strategy_update(tool_args)
             errors = sorted(
                 Draft7Validator(tool.input_schema).iter_errors(tool_args),
                 key=lambda error: ".".join(str(part) for part in error.absolute_path),

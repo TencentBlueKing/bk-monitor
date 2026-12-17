@@ -56,6 +56,22 @@ def config_tool(tool: ToolDefinition) -> ToolDefinition | None:
     )
 
 
+def _normalize_query_ids(queries) -> None:
+    # QueryConfig 的嵌套 ID 不经过 IntegerField，只转换符合 Schema 的十进制字符串。
+    # 拒绝混有空白的 ID，避免查询按位置复用其他记录。
+    if not isinstance(queries, list):
+        return
+    for query in queries:
+        value = query.get("id") if isinstance(query, dict) else None
+        if isinstance(value, str):
+            if not value.isascii() or not value.isdecimal():
+                raise ValidationError({"query_configs": "Invalid query ID."})
+            try:
+                query["id"] = int(value)
+            except ValueError as exc:
+                raise ValidationError({"query_configs": "Invalid query ID."}) from exc
+
+
 def project_strategy_update(args: dict) -> dict:
     """保留原始可写配置和并发版本，仅移除详情中的展示字段及后台维护字段。"""
     result = deepcopy(args)
@@ -67,6 +83,7 @@ def project_strategy_update(args: dict) -> dict:
             if isinstance(item, dict):
                 item.pop("time_delay", None)
                 item.pop("access_lookback_periods", None)
+                _normalize_query_ids(item.get("query_configs"))
     notice = result.get("notice")
     if isinstance(notice, dict):
         notice.pop("user_group_list", None)

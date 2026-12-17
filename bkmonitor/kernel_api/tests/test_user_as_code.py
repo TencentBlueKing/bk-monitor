@@ -1263,6 +1263,7 @@ def test_dashboard_import_uses_authenticated_operator(authenticated, mocker, ent
         "bk_biz_id": 2,
         "configs": {"grafana/d.json": "{}"},
         "dashboard_operator": ("forged", "Admin"),
+        "dashboard_overwrite": entry == "create",
         "incremental": True,
     }
     if entry in ("create", "update"):
@@ -1273,6 +1274,7 @@ def test_dashboard_import_uses_authenticated_operator(authenticated, mocker, ent
         user_as_code.UserImportConfigResource().request(**params)
     else:
         ImportConfigResource().request(**params)
+    assert import_config.call_args.kwargs["dashboard_overwrite"] is (entry != "create")
     expected = None if entry == "application" else (authenticated.request.user.username, "Editor")
     assert import_config.call_args.kwargs["dashboard_operator"] == expected
 

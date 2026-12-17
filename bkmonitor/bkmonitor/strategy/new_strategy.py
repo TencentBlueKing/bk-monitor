@@ -46,6 +46,7 @@ from bkmonitor.data_source import load_data_source
 from bkmonitor.data_source.promql_expression import compile_promql_expression
 from bkmonitor.data_source.unify_query.functions import add_expression_functions
 from bkmonitor.dataflow.constant import AccessStatus
+from bkmonitor.db_routers import using_db
 from bkmonitor.middlewares.source import get_source_app_code
 from bkmonitor.models import Action as ActionModel
 from bkmonitor.models import ActionConfig, ActionNoticeMapping, NoticeTemplate, UserGroup
@@ -3165,7 +3166,7 @@ class Strategy(AbstractConfig):
 
         return content
 
-    def save(self, rollback=False, *, audit_operator=None, save_algorithm=True):
+    def save(self, rollback=False, *, audit_operator=None, save_algorithm=True, check_current=None):
         """
         保存策略配置
 
@@ -3220,12 +3221,17 @@ class Strategy(AbstractConfig):
 
         try:
             # select_for_update uses the write router, which need not select the default connection.
-            with transaction.atomic(using=router.db_for_write(StrategyModel)):
+            write_db = router.db_for_write(StrategyModel)
+            with transaction.atomic(using=write_db):
                 if self.id > 0:
                     strategies = StrategyModel.objects
-                    if strict_route_save:
+                    if strict_route_save or check_current is not None:
                         strategies = strategies.select_for_update()
                     strategy = strategies.get(id=self.id, bk_biz_id=self.bk_biz_id)
+                    if check_current is not None:
+                        # 锁定主记录后从同一写库重读子配置，校验通过前不能改动主表或子表。
+                        with using_db(write_db):
+                            check_current(strategy)
                     if strict_route_save:
                         # A full save can omit the backend-owned route and delay.
                         previous = Strategy.from_models([strategy])[0]

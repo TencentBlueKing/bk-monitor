@@ -110,7 +110,7 @@ class PreviewConfigResource(RecordingRuleResource):
             try:
                 resolved = resolver.resolve_record(spec_record, preview=True)
             except Exception as error:
-                raise RecordingRulePreviewError("RESOLVE_FAILED", str(error), f"config.rules[{index}]") from error
+                raise self.resolve_error(error, f"config.rules[{index}]") from error
             resolved.pop("record_key")
             records.append({"record": record["metric_name"], **resolved})
         # 与 Flow 的 source 生成口径一致：按 BKBase ResultTable 的 namespace/name 去重。
@@ -129,6 +129,10 @@ class PreviewConfigResource(RecordingRuleResource):
                 source_count=len(sources) + int(pending_output), rule_count=len(records)
             ),
         }
+
+    @staticmethod
+    def resolve_error(error, path):
+        return RecordingRulePreviewError("RESOLVE_FAILED", str(error), path)
 
 
 class CreateConfigResource(RecordingRuleResource):

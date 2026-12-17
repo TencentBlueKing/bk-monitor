@@ -7,7 +7,7 @@
 | 目录树 | `dashboard-query` | `get_dashboard_tree_list` |
 | 拉盘 | 同上 | `get_dashboard_detail_by_uid` |
 | 新建 | `dashboard-edit` | `create_dashboard` |
-| 更新 | 同上 | `update_dashboard` |
+| 局部编辑或整盘重做，保留已核实的原 uid | 同上 | `update_dashboard` |
 | 验数 | `metrics-query` | `execute_range_query` |
 | 业务 | `metadata-query` | `search_spaces` |
 

@@ -163,7 +163,8 @@ def test_registry_and_successful_bridge_audit(monkeypatch, request_data, api):
     assert result["audit"]["declared_operator"] == "alice"
     assert result["audit"]["request_caller"] == "gateway-user"
     assert result["result"]["requested_operator"] == "alice"
-    assert api.save_with_audit.call_args.kwargs == {"audit_operator": "alice"}
+    assert api.save_with_audit.call_args.kwargs["audit_operator"] == "alice"
+    assert callable(api.save_with_audit.call_args.kwargs["check_current"])
     api.validate_save.assert_called_once()
     api.load.assert_called_once_with(bk_biz_id=2, id=1)
     api.read.assert_called_once_with([api.model])
@@ -389,7 +390,8 @@ def test_audit_operator_accepts_storage_length_boundary(request_data, api):
     request_data["operator"] = "a" * 32
     result = management.manage_strategy_config(request_data)
     assert result["requested_operator"] == request_data["operator"]
-    assert api.save_with_audit.call_args.kwargs == {"audit_operator": request_data["operator"]}
+    assert api.save_with_audit.call_args.kwargs["audit_operator"] == request_data["operator"]
+    assert callable(api.save_with_audit.call_args.kwargs["check_current"])
 
 
 def test_creation_scope_update_preserves_ids_and_unedited_configuration(config, request_data, api):
@@ -661,6 +663,63 @@ def test_full_save_reuses_explicit_identity_and_legacy_positions(config_ids, exp
         model.objects.filter.assert_not_called()
 
 
+def test_strategy_save_checks_locked_row_before_writing(mocker, settings):
+    from bkmonitor.strategy import new_strategy
+    from monitor_web.strategies.resources import v2
+
+    settings.IS_ACCESS_BK_DATA = False
+    db = "strategy_writer"
+    mocker.patch.object(new_strategy.router, "db_for_write", return_value=db)
+    atomic = mocker.patch.object(new_strategy.transaction, "atomic")
+    manager = mocker.patch.object(new_strategy.StrategyModel, "objects")
+    manager.filter.return_value.exclude.return_value.exists.return_value = False
+    mocker.patch.object(new_strategy.StrategyHistoryModel, "objects")
+    row = manager.select_for_update.return_value.get.return_value
+    strategy = Mock(id=1, bk_biz_id=2, items=[Mock(query_configs=[Mock(data_source_label="prometheus")])])
+    strategy.save.side_effect = lambda **kwargs: Strategy.save(strategy, **kwargs)
+    strategy.check_aiops_access.return_value = (False, "")
+    mocker.patch.object(v2, "Strategy", return_value=strategy)
+    save = v2.SaveStrategyV2Resource()
+    for method in ("validate_realtime_kafka", "validate_cmdb_level", "validate_upgrade_user_groups"):
+        mocker.patch.object(save, method)
+
+    def conflict(locked):
+        assert locked is row
+        atomic.assert_called_once_with(using=db)
+        atomic.return_value.__enter__.assert_called_once()
+        atomic.return_value.__exit__.assert_not_called()
+        manager.select_for_update.return_value.get.assert_called_once_with(id=1, bk_biz_id=2)
+        raise ValidationError({"config_version": "stale"})
+
+    with pytest.raises(ValidationError, match="config_version"):
+        save.perform_request({}, check_current=conflict)
+    atomic.return_value.__exit__.assert_called_once()
+    row.save.assert_not_called()
+    strategy.items[0].save.assert_not_called()
+
+
+def test_strategy_update_preserves_second_query_identity_when_first_is_removed(config, mocker):
+    from bkmonitor.strategy import new_strategy
+    from kernel_api.unified_mcp.config import project_strategy_update
+
+    original = config["items"][0]
+    query = original["query_configs"][0]
+    original["query_configs"] = [{**query, "alias": "b", "id": "21"}]
+    original["expression"] = "b"
+    projected = project_strategy_update(config)
+    item = Item(strategy_id=1, **Item.Serializer().run_validation(projected["items"][0]))
+    first, second = Mock(id=20, alias="a"), Mock(id=21, alias="b")
+    manager = mocker.patch.object(new_strategy.QueryConfigModel, "objects")
+    manager.filter.return_value.only.return_value.order_by.return_value = [first, second]
+    manager.get.return_value = second
+    item.save_query_configs()
+    manager.get.assert_called_once_with(id=21, item_id=10, strategy_id=1)
+    manager.filter.assert_any_call(id__in=[20])
+    second.save.assert_called_once()
+    assert (second.id, second.alias) == (21, "b")
+    assert original["query_configs"][0]["id"] == "21"
+
+
 def test_item_and_query_serializer_round_trip(config):
     original = config["items"][0]
     patches = [
@@ -723,7 +782,7 @@ def test_detail_version_is_canonical_before_diagnostic_enrichment(monkeypatch, c
 
 
 @pytest.mark.parametrize("stale", [False, True])
-def test_original_full_update_uses_one_snapshot_and_keeps_complete_request(config, api, stale):
+def test_original_full_update_passes_version_guard_and_keeps_complete_request(config, api, stale):
     request = deepcopy(config)
     request.update(name="full API edit", confirm=True, audit_operator="untrusted-user")
     if stale:
@@ -739,7 +798,8 @@ def test_original_full_update_uses_one_snapshot_and_keeps_complete_request(confi
         assert result == {"id": 1}
         request.pop("confirm")
         api.save.assert_called_once_with(**request)
-        api.save_with_audit.assert_not_called()
+        assert api.save_with_audit.call_args.kwargs["audit_operator"] is None
+        assert callable(api.save_with_audit.call_args.kwargs["check_current"])
         api.normalize.assert_called_once_with(request, config)
         api.relations.assert_called_once_with(2, request)
         api.preflight.assert_called_once_with(request)
@@ -775,6 +835,19 @@ def test_management_prepared_configuration_uses_complete_request_serializer(conf
         management.manage_strategy_config(request_data)
     api.read.assert_called_once_with([api.model])
     api.normalize.assert_not_called()
+    api.save.assert_not_called()
+
+
+def test_strategy_write_rechecks_changed_child_configuration_after_lock(config, api):
+    def concurrent_edit(data, *, check_current, audit_operator):
+        config["notice"]["config"]["alarm_interval"] += 1
+        check_current(api.model)
+        api.save(**data)
+
+    api.save_with_audit.side_effect = concurrent_edit
+    with pytest.raises(ValidationError, match="config_version"):
+        alert.UpdateAlarmStrategyResource().perform_request({**deepcopy(config), "confirm": True})
+    assert api.read.call_count == 2
     api.save.assert_not_called()
 
 

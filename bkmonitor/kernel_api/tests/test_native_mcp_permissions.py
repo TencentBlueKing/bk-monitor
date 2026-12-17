@@ -5102,7 +5102,38 @@ def test_config_dashboard_uses_import_permissions(monkeypatch, direct_gateway, p
 
 
 @pytest.mark.parametrize("id_type", [int, str])
-def test_config_strategy_detail_round_trip(direct_gateway, io, id_type):
+@pytest.mark.parametrize("route", ["direct", "native", "legacy"])
+def test_config_strategy_detail_round_trip(direct_gateway, request_factory, io, id_type, route):
+    from kernel_api.unified_mcp.config import config_tool
+
+    name = "update_alarm_strategy"
+    tool = registry.get_tool_registry().get(name)
+    if route != "direct":
+        spec = config_tool(tool).native_permission if route == "native" else None
+        selected = replace(tool, native_permission=spec)
+        request = request_factory()
+        perform = source_method(
+            "kernel_api/resource/unified_mcp.py",
+            "ExecuteToolResource.perform_request",
+            normalize_biz_id_arg=auth.normalize_biz_id_arg,
+            get_tool_registry=lambda: NS(get=lambda _: selected),
+            get_request=lambda **kwargs: request,
+            Draft7Validator=Draft7Validator,
+            ValidationError=ValidationError,
+            get_permission_client=lambda: io.monitor,
+            execute_native_tool=auth.execute_native_tool,
+            dispatch_tool=io.dispatch,
+        )
+
+    def submit(args):
+        if route == "direct":
+            return direct_gateway(name, args)[0].status_code
+        try:
+            perform(NS(), {"tool_name": name, "tool_args": args})
+        except ValidationError:
+            return 400
+        return 200
+
     query = {
         "id": id_type(4),
         "alias": "a",
@@ -5155,16 +5186,26 @@ def test_config_strategy_detail_round_trip(direct_gateway, io, id_type):
         "confirm": True,
     }
     item["algorithms"][0]["config"][0][0]["threshold"] = 9
-    response, *_ = direct_gateway("update_alarm_strategy", detail)
-    assert response.status_code == 200, response.content
+    assert submit(detail) == 200
     sent = io.dispatch.call_args.args[1]
     assert sent["config_version"] == "revision" and sent["update_time"] == "current"
     assert not {"version", "edit_allowed", "create_time", "create_user", "update_user"}.intersection(sent)
-    assert sent["items"] == [{k: v for k, v in item.items() if k not in {"time_delay", "access_lookback_periods"}}]
+    expected = {k: v for k, v in item.items() if k not in {"time_delay", "access_lookback_periods"}}
+    expected["query_configs"] = [{**query, "id": 4}]
+    assert sent["items"] == [expected]
+    assert query["id"] == id_type(4)
     assert sent["notice"] == {"user_groups": [6]} and sent["actions"] == [{"id": 7}]
     assert "time_delay" in item
-    for invalid in [{"from_dashboard": {}}, {"config_version": None}, {"items": [{**item, "unknown": 0}]}]:
-        assert direct_gateway("update_alarm_strategy", {**detail, **invalid})[0].status_code == 400
+    for invalid in [
+        {"from_dashboard": {}},
+        {"config_version": None},
+        {"items": [{**item, "unknown": 0}]},
+        {"items": [{**item, "query_configs": [{**query, "id": " 4"}]}]},
+        {"items": [{**item, "query_configs": [{**query, "id": "4\n"}]}]},
+        {"items": [{**item, "query_configs": [{**query, "id": True}]}]},
+        {"confirm": False},
+    ]:
+        assert submit({**detail, **invalid}) == 400
     io.dispatch.assert_called_once()
 
 
