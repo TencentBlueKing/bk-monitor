@@ -390,7 +390,7 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
             </div>
             <bk-tag-input
               v-model={this.formData.authorized_users}
-              minCollapsedNum={1}
+              collapseTags
               allow-create={true}
               disabled={!!this.rowData && this.viewType === 'user'}
               list={this.authorizedShowUsersList}
@@ -505,7 +505,7 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
             </div>
             <bk-tag-input
               v-model={this.formData.authorized_users}
-              minCollapsedNum={1}
+              collapseTags
               allow-create={true}
               disabled={!!this.rowData && this.viewType === 'user'}
               list={this.authorizedShowUsersList}

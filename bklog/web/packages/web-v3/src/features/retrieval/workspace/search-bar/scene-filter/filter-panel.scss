@@ -223,31 +223,12 @@
           width: 100%;
           min-width: 0;
 
-          .scene-filter-tag-input {
-            width: 100%;
-            min-width: 0;
+          // 让联想列表跟随聚焦后展开的输入框，外层占位仍保持单行高度。
+          .scene-filter-tag-input.is-focused {
+            height: auto;
 
-            // 预留输入位置，标签在剩余空间中伸缩，折叠数量保持完整显示。
-            .t-input.t-input--prefix > .t-input__prefix {
-              display: inline-flex;
-              align-items: center;
-              vertical-align: middle;
-              max-width: calc(100% - 24px);
-              min-width: 0;
-            }
-
-            .t-tag:not(.scene-filter-collapsed-trigger) {
-              flex-shrink: 1;
-              max-width: 100%;
-              min-width: 36px;
-            }
-
-            .scene-filter-collapsed-trigger {
-              flex-shrink: 0;
-            }
-
-            .t-tag--text {
-              min-width: 0;
+            .bklog-tag-input__control {
+              position: relative;
             }
           }
 
