@@ -87,7 +87,7 @@ export default defineComponent({
               ))}
               <i
                 class='icon-monitor icon-mc-copy header-copy'
-                v-bk-tooltips={{ content: t('复制') }}
+                v-bk-tooltips={{ content: t('复制'), placement: 'bottom' }}
                 onClick={() => emit('copy')}
               />
             </div>
@@ -100,7 +100,7 @@ export default defineComponent({
                   <span class='item-label'>{item.label}：</span>
                   <span
                     class={{ 'item-value': true, 'is-link': item.isLink && !!item.value }}
-                    v-overflow-tips
+                    v-overflow-tips={{ placement: 'bottom' }}
                     onClick={() => handleItemClick(item)}
                   >
                     {item.value || '--'}

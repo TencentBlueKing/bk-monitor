@@ -165,7 +165,7 @@ def inventory(data_ids=None, *, scene=None, bk_tenant_id="system", uptime_source
             tasks_without_source.append(usage)
 
     relations = defaultdict(list)
-    for data_id, table_id in models.DataSourceResultTable.objects.filter(
+    for data_id, table_id in models.DataSourceResultTable.get_primary_relations(
         bk_tenant_id=bk_tenant_id, bk_data_id__in=ids
     ).values_list("bk_data_id", "table_id"):
         relations[data_id].append(table_id)

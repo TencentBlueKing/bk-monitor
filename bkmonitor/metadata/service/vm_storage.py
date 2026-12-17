@@ -101,15 +101,15 @@ def query_vm_datalink(bk_data_id: int) -> dict:
     # 添加数据源级别的选项
     ret_data["option"] = models.DataSourceOption.get_option(bk_data_id)
     # 添加结果表信息
-    result_table_id_list = [
-        info.table_id for info in models.DataSourceResultTable.objects.filter(bk_data_id=bk_data_id)
-    ]
+    result_table_id_list = models.DataSourceResultTable.get_primary_relations(
+        bk_tenant_id=ds.bk_tenant_id, bk_data_id=bk_data_id
+    ).values_list("table_id", flat=True)
     result_table_list = []
     # 获取存在的结果表
     real_table_ids = {
         rt["table_id"]: rt
         for rt in models.ResultTable.objects.filter(
-            table_id__in=result_table_id_list, is_deleted=False, is_enable=True
+            bk_tenant_id=ds.bk_tenant_id, table_id__in=result_table_id_list, is_deleted=False, is_enable=True
         ).values("table_id", "bk_biz_id", "schema_type")
     }
     if not real_table_ids:
@@ -120,9 +120,9 @@ def query_vm_datalink(bk_data_id: int) -> dict:
     # 获取结果表对应 VM 的数据源 ID
     tid_bk_base_data_ids = {
         obj["result_table_id"]: obj["bk_base_data_id"]
-        for obj in models.AccessVMRecord.objects.filter(result_table_id__in=real_table_id_list).values(
-            "result_table_id", "bk_base_data_id"
-        )
+        for obj in models.AccessVMRecord.objects.filter(
+            bk_tenant_id=ds.bk_tenant_id, result_table_id__in=real_table_id_list
+        ).values("result_table_id", "bk_base_data_id")
     }
     # 批量获取结果表级别选项
     table_id_option_dict = models.ResultTableOption.batch_result_table_option(
@@ -165,9 +165,9 @@ def query_vm_datalink_all(bk_data_id: int) -> dict:
 
     # 添加数据源级别的选项
     # 添加结果表信息
-    result_table_id_list = [
-        info.table_id for info in models.DataSourceResultTable.objects.filter(bk_data_id=bk_data_id)
-    ]
+    result_table_id_list = models.DataSourceResultTable.get_primary_relations(
+        bk_tenant_id=ds.bk_tenant_id, bk_data_id=bk_data_id
+    ).values_list("table_id", flat=True)
     result_table_list = []
     # 获取存在的结果表
     real_table_ids = {
@@ -234,16 +234,16 @@ def query_bcs_cluster_vm_rts(bcs_cluster_id: str) -> dict:
     # 通过数据源获取结果表
     data_id_table_id = {
         obj["bk_data_id"]: obj["table_id"]
-        for obj in models.DataSourceResultTable.objects.filter(bk_data_id__in=cluster_data_id.keys()).values(
-            "bk_data_id", "table_id"
-        )
+        for obj in models.DataSourceResultTable.get_primary_relations(
+            bk_tenant_id=cluster_info.bk_tenant_id, bk_data_id__in=cluster_data_id.keys()
+        ).values("bk_data_id", "table_id")
     }
     # 通过结果表获取 vm rt
     tid_vm_rt = {
         obj["result_table_id"]: {"vm_rt": obj["vm_result_table_id"], "bk_base_data_id": obj["bk_base_data_id"]}
-        for obj in models.AccessVMRecord.objects.filter(result_table_id__in=data_id_table_id.values()).values(
-            "result_table_id", "vm_result_table_id", "bk_base_data_id"
-        )
+        for obj in models.AccessVMRecord.objects.filter(
+            bk_tenant_id=cluster_info.bk_tenant_id, result_table_id__in=data_id_table_id.values()
+        ).values("result_table_id", "vm_result_table_id", "bk_base_data_id")
     }
     # 组装数据，返回集群对应的数据
     data = {}

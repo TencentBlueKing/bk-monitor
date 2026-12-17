@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { onBeforeUnmount, shallowRef } from 'vue';
+import { nextTick, onBeforeUnmount, shallowRef } from 'vue';
 
 import { useTippy } from 'vue-tippy';
 
@@ -31,6 +31,10 @@ import type { IRumHoverInfo } from '../typings';
 
 /** hover 展示延迟（毫秒），与全局 popover 交互习惯一致 */
 const SHOW_DELAY = 500;
+/** 卡片与触发 Key 的垂直间距 */
+const OFFSET_DISTANCE = 10;
+/** 交互热区需覆盖卡片与 Key 之间的间距，指针才能从 Key 移入卡片点击链接 */
+const INTERACTIVE_BORDER = 16;
 
 const instance = shallowRef<null | ReturnType<typeof useTippy>>(null);
 /**
@@ -44,42 +48,70 @@ export function useHoverInfo() {
   const hoverData = shallowRef<IRumHoverInfo>(null);
   let delayTimer: null | ReturnType<typeof setTimeout> = null;
   let isHover = true;
+  /** 主动销毁浮层时跳过 onHidden 清理，避免切换卡片时误销毁新实例 */
+  let closing = false;
 
-  function hide() {
-    if (delayTimer) {
-      clearTimeout(delayTimer);
-      delayTimer = null;
-    }
-    instance.value?.hide?.();
-    instance.value?.destroy?.();
-    instance.value = null;
+  function destroy(target: null | ReturnType<typeof useTippy>) {
+    if (!target) return;
+    closing = true;
+    target.hide?.();
+    target.destroy?.();
+    closing = false;
   }
 
-  function show(e: MouseEvent, content: Element) {
-    hide();
-    const current = useTippy(e.currentTarget as Element, {
-      content: () => content,
-      appendTo: () => document.body,
-      trigger: 'mouseenter',
-      animation: false,
-      maxWidth: 'none',
-      arrow: false,
-      interactive: true,
-      offset: [10, 0],
-      /** 卡片自带深色背景，浮层容器去底色与内边距，样式见 hover-info.scss */
-      theme: 'rum-hover-info-popover',
-      onHidden() {
-        hide();
-      },
-    });
-    instance.value = current;
+  function clearDelay() {
+    if (!delayTimer) return;
+    clearTimeout(delayTimer);
+    delayTimer = null;
+  }
+
+  function hide() {
+    clearDelay();
+    const current = instance.value;
+    instance.value = null;
+    destroy(current);
+  }
+
+  function show(e: MouseEvent, content: Element, info: IRumHoverInfo) {
+    clearDelay();
+    const target = e.currentTarget as Element;
+    const previous = instance.value;
     delayTimer = setTimeout(() => {
       delayTimer = null;
-      if (instance.value === current && isHover) {
-        current.show?.();
-      } else {
-        current.destroy?.();
+      /** 指针在延迟期间离开新 Key（如移入当前卡片）则取消切换，保留原卡片及其内容 */
+      if (!isHover) return;
+      if (previous && instance.value === previous) {
+        instance.value = null;
+        destroy(previous);
       }
+      let current: null | ReturnType<typeof useTippy> = null;
+      current = useTippy(target, {
+        content: () => content,
+        appendTo: () => document.body,
+        trigger: 'mouseenter',
+        animation: false,
+        maxWidth: 'none',
+        arrow: false,
+        interactive: true,
+        placement: 'bottom',
+        offset: [0, OFFSET_DISTANCE],
+        interactiveBorder: INTERACTIVE_BORDER,
+        /** 卡片自带深色背景，浮层容器去底色与内边距，样式见 hover-info.scss */
+        theme: 'rum-hover-info-popover',
+        onHidden() {
+          if (closing || !current) return;
+          if (instance.value === current) {
+            clearDelay();
+            instance.value = null;
+          }
+          current.destroy?.();
+        },
+      });
+      instance.value = current;
+      hoverData.value = info;
+      nextTick(() => {
+        if (instance.value === current) current?.show?.();
+      });
     }, SHOW_DELAY);
   }
 
@@ -91,9 +123,8 @@ export function useHoverInfo() {
       class: info ? 'cursor-pointer' : undefined,
       onMouseenter: (e: MouseEvent) => {
         isHover = true;
-        hoverData.value = info;
         if (info) {
-          show(e, content);
+          show(e, content, info);
         }
       },
       onMouseleave: () => {

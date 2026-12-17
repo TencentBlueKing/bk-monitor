@@ -98,7 +98,7 @@ export default defineComponent({
               class='sparkline-bar'
               v-bk-tooltips={{
                 content: sparklineTip(point),
-                placement: 'top',
+                placement: 'bottom',
                 /** 深色 tips 主题样式定义在 static/scss/global.scss */
                 extCls: 'tooltip-chart-tips-dark-theme',
               }}
@@ -158,6 +158,7 @@ export default defineComponent({
                 class='card-value'
                 v-overflow-tips={{
                   content: `${card.value}${card.growthRate ? card.growthRate.text : ''}${card.unit ? card.unit.text : ''}`,
+                  placement: 'bottom',
                 }}
                 onClick={card.click}
               >

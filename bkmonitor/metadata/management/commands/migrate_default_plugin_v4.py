@@ -223,14 +223,14 @@ class Command(BaseCommand):
         except models.KafkaTopicInfo.DoesNotExist:
             self.topic = ""
         self.linked_tables = list(
-            models.DataSourceResultTable.objects.filter(bk_tenant_id=self.tenant, bk_data_id=data_id)
+            models.DataSourceResultTable.get_primary_relations(bk_tenant_id=self.tenant, bk_data_id=data_id)
             .order_by("table_id")
             .values_list("table_id", flat=True)
         )
         # 历史 RT 可能已解除 DataID 关联；同插件前缀下的 RT 仍计入多表，包含 CMDB 表及停用表。
-        plugin_tables = models.ResultTable.objects.filter(bk_tenant_id=self.tenant).filter(
-            Q(table_id__in=self.linked_tables) | Q(table_id__startswith=f"{self.source.data_name}.")
-        )
+        plugin_tables = models.ResultTable.objects.filter(
+            bk_tenant_id=self.tenant, metricdorispipeline__isnull=True
+        ).filter(Q(table_id__in=self.linked_tables) | Q(table_id__startswith=f"{self.source.data_name}."))
         self.related_tables = sorted(set(self.linked_tables) | set(plugin_tables.values_list("table_id", flat=True)))
         self.table_id = f"{self.source.data_name}.__default__"
         if not self.related_tables:
@@ -417,7 +417,10 @@ class Command(BaseCommand):
     def component_records(self):
         components = list(
             DataIdConfig.objects.filter(
-                bk_tenant_id=self.tenant, namespace=self.namespace, bk_data_id=self.source.bk_data_id
+                bk_tenant_id=self.tenant,
+                namespace=self.namespace,
+                bk_data_id=self.source.bk_data_id,
+                event_type_override__isnull=True,
             )
         )
         link_names = models.BkBaseResultTable.objects.filter(

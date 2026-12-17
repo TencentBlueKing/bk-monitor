@@ -5,8 +5,10 @@ spec_version: 2
 release:
   # 发布版本号；
   # 资源配置更新，需更新此版本号才会发布资源版本，此版本号和 sdk 版本号一致，错误设置会影响调用方使用
-  version: 0.0.27
+  version: 0.0.28
+  # 版本标题
   title: "监控配置 MCP 资源支持个人令牌直调"
+  # 版本描述
   comment: "沿用原有 MCP 资源，按操作授权，校验写权限并要求显式确认，支持预计算规则查询与预览。"
 
 # 定义网关基本信息，用于命令 `sync_apigw_config`
@@ -320,6 +322,19 @@ stages:
           - retry_metric_collector
           - clone_metric_collector
           - delete_metric_collector
+      - <<: *mcp_server_defaults
+        name: "rum-query"
+        title: "蓝鲸观测-RUM用户体验监控查询MCP"
+        description: "蓝鲸观测MCP（Streamable HTTP）--RUM应用、会话/视图/Span检索、时间线与聚合统计只读查询服务"
+        resource_names:
+          - list_rum_applications
+          - list_rum_fields
+          - search_rum_records
+          - get_rum_record_detail
+          - get_rum_timeline
+          - get_rum_time_series
+          - get_rum_statistics
+          - get_rum_fields_topk
       - <<: *mcp_server_defaults
         name: "unified"
         title: "蓝鲸观测-统一聚合MCP"
