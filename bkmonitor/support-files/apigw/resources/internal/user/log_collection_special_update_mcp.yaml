@@ -6,9 +6,13 @@ paths:
         Update a custom-report collector. Requires confirm=true and collector_config_name. Supports cleaning,
         storage, display, owner, target/sort fields and parent_index_set_ids. Omit parent_index_set_ids to keep
         current membership. Send [] to clear all parent groups. Storage, cleaning, target and sort field changes
-        require storage_cluster_id. For Elasticsearch, also supply retention and allocation_min_days.
-        更新自定义上报采集项，必须确认 confirm=true。更新存储、清洗、定位或排序字段时必须传 storage_cluster_id，
-        ES 集群还需传 retention 和 allocation_min_days。仅更新展示、授权用户或归属索引组时无需指定集群。
+        require storage_cluster_id. Omitted storage settings are preserved. Supply any settings that cannot
+        be read from the collector. To change cleaning, provide nonempty etl_config, etl_params and fields together.
+        To reset to plain text, use update_log_collector_clean_config with etl_config=bk_log_text and fields=[].
+        更新自定义上报采集项，必须确认 confirm=true。更新存储、清洗、定位或排序字段时必须传 storage_cluster_id。
+        省略的存储参数沿用当前配置，无法读取的参数需显式指定。仅更新展示、授权用户或归属索引组时无需指定集群。
+        修改清洗配置须同时提交非空的 etl_config、etl_params 和 fields。如需恢复纯文本，请使用
+        update_log_collector_clean_config 完整替换，指定 etl_config=bk_log_text 和 fields=[]。
         不传 parent_index_set_ids 保持不变，传 [] 清空全部归属组。
       tags:
       - log_collection_mcp
@@ -50,9 +54,11 @@ paths:
                   description: ETL configuration type. 清洗类型。
                 etl_params:
                   type: object
+                  minProperties: 1
                   description: ETL parameters. 清洗参数。
                 fields:
                   type: array
+                  minItems: 1
                   items:
                     type: object
                   description: Cleaned field definitions. 清洗字段配置。

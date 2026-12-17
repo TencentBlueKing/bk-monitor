@@ -743,6 +743,8 @@ class UpdateAlarmStrategyResource(Resource):
             serializer = self.RequestSerializer(data=prepared_config)
             serializer.is_valid(raise_exception=True)
             request_data = remove_confirm(serializer.validated_data)
+        if request_data["source"] != current_config.get("source"):
+            raise ValidationError({"source": "更新策略时必须保留 get_alarm_strategy 返回的原始来源。"})
         normalize_strategy_metric_ids(request_data, current_config)
         ensure_strategy_relations_belong_to_biz(request_data["bk_biz_id"], request_data)
         _validate_strategy_before_write(request_data)

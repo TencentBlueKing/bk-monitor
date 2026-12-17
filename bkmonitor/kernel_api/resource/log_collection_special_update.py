@@ -72,15 +72,13 @@ class UpdateCustomReportResource(Resource):
 
         def validate(self, attrs):
             # 日志端仅在指定集群时执行清洗和存储更新。按字段是否出现判断，保留 0 和空列表的语义。
-            cluster_fields = {
+            clean_fields = {"etl_config", "etl_params", "fields"}
+            cluster_fields = clean_fields | {
                 "storage_cluster_type",
                 "retention",
                 "allocation_min_days",
                 "storage_replies",
                 "es_shards",
-                "etl_config",
-                "etl_params",
-                "fields",
                 "sort_fields",
                 "target_fields",
             }
@@ -88,12 +86,41 @@ class UpdateCustomReportResource(Resource):
                 raise serializers.ValidationError(
                     {"storage_cluster_id": "更新存储、清洗、排序或定位字段时必须指定存储集群 ID。"}
                 )
+            # 缺少清洗类型会回落到纯文本，参数或字段为空时日志端会直接复用旧配置。
+            if clean_fields.intersection(attrs) and not all(attrs.get(key) for key in clean_fields):
+                raise serializers.ValidationError(
+                    {
+                        "etl_config": "修改清洗配置须同时提交非空的 etl_config、etl_params 和 fields。"
+                        "本接口不支持清空清洗配置，请使用 update_log_collector_clean_config 完整替换。"
+                    }
+                )
             return attrs
 
         def validate_confirm(self, value: bool) -> bool:
             if not value:
                 raise serializers.ValidationError("写操作必须由用户确认，请设置 confirm=true")
             return value
+
+    def _preserve_storage(self, request_data: dict, collector: dict) -> None:
+        # custom_update 会将默认保留期、分片和副本写回。只有原 Doris 集群可以缺少 ES 专用参数。
+        same_cluster = str(collector.get("storage_cluster_id")) == str(request_data["storage_cluster_id"])
+        same_doris = same_cluster and collector.get("storage_cluster_type") == "doris"
+        fields = self.RequestSerializer().fields
+        for field in ("retention", "allocation_min_days", "storage_replies", "es_shards"):
+            if field in request_data:
+                continue
+            value = collector.get("storage_shards_nums" if field == "es_shards" else field)
+            if same_doris and field != "retention" and value is None:
+                continue
+            try:
+                request_data[field] = fields[field].run_validation(value)
+            except ValidationError:
+                raise ValidationError({field: "无法保留当前存储参数，请确认后显式指定该字段。"}) from None
+
+        # OTLP 采集项缺省时会重设排序和定位字段。
+        for field in ("sort_fields", "target_fields"):
+            if field not in request_data and collector.get(field) is not None:
+                request_data[field] = collector[field]
 
     def perform_request(self, validated_request_data):
         request_data = dict(validated_request_data)
@@ -116,6 +143,9 @@ class UpdateCustomReportResource(Resource):
             if value is None or (field == "description" and not value.strip()):
                 raise ValidationError({field: "无法保留原值，请确认后显式指定该字段。"})
             request_data[field] = value
+
+        if "storage_cluster_id" in request_data:
+            self._preserve_storage(request_data, collector)
 
         result = api.log_search.update_custom_report(
             collector_config_id=collector_config_id,

@@ -287,6 +287,7 @@ def test_update_alarm_strategy_uses_full_save(monkeypatch):
     monkeypatch.setattr(alert, "ensure_strategy_relations_belong_to_biz", lambda _bk_biz_id, _data: None)
     monkeypatch.setattr(alert, "get_strategy_config_version", lambda _value: "version-1")
     current_strategy_config = {
+        "source": "bkmonitorv3",
         "items": [
             {
                 "query_configs": [
@@ -299,7 +300,7 @@ def test_update_alarm_strategy_uses_full_save(monkeypatch):
                     }
                 ]
             }
-        ]
+        ],
     }
     current_strategy_obj = SimpleNamespace(
         restore=lambda: None,
@@ -396,6 +397,7 @@ def test_update_alarm_strategy_checks_snapshot_before_locking(monkeypatch):
             SimpleNamespace(
                 restore=lambda: None,
                 to_dict=lambda convert_dashboard: {
+                    "source": "bkmonitorv3",
                     "items": [
                         {
                             "query_configs": [
@@ -408,7 +410,7 @@ def test_update_alarm_strategy_checks_snapshot_before_locking(monkeypatch):
                                 }
                             ]
                         }
-                    ]
+                    ],
                 },
             )
         ],

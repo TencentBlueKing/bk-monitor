@@ -574,7 +574,7 @@ def test_strategy_update_rejects_server_owned_strategy_even_with_forged_edit_fla
     from kernel_api.unified_mcp.errors import build_mcp_error
 
     request = deepcopy(config)
-    request.update(confirm=True, edit_allowed=True, source="custom")
+    request.update(confirm=True, edit_allowed=True)
     if locked:
 
         def change_protection(data, *, check_current, audit_operator):
@@ -591,6 +591,15 @@ def test_strategy_update_rejects_server_owned_strategy_even_with_forged_edit_fla
         alert.UpdateAlarmStrategyResource().perform_request(request)
     assert build_mcp_error(error.value)[0] == 403
     assert api.read.call_count == (2 if locked else 1)
+    api.save.assert_not_called()
+
+
+@pytest.mark.parametrize("source", [alert.DATALINK_SOURCE, "other"])
+def test_strategy_update_rejects_source_change(config, api, source):
+    with pytest.raises(ValidationError) as error:
+        alert.UpdateAlarmStrategyResource().request(**{**config, "source": source, "confirm": True})
+    assert "source" in error.value.detail
+    api.normalize.assert_not_called()
     api.save.assert_not_called()
 
 

@@ -113,6 +113,138 @@ def test_update_custom_report_forwards_parent_index_set_ids(monkeypatch, changes
     assert update_custom_report.call_args.kwargs["enforce_permission"] is True
 
 
+@pytest.fixture
+def custom_report(monkeypatch):
+    client = Mock()
+    client.data_bus_collectors.return_value = {
+        "bk_biz_id": 2,
+        "collector_scenario_id": "custom",
+        "custom_type": "log",
+        "category_id": "application",
+        "description": "original",
+        "is_display": False,
+        "storage_cluster_id": 3,
+        "storage_cluster_type": "elasticsearch",
+        "retention": 30,
+        "allocation_min_days": 4,
+        "storage_replies": 2,
+        "storage_shards_nums": 5,
+        "target_fields": ["host"],
+    }
+    monkeypatch.setattr(special_update_module, "api", SimpleNamespace(log_search=client))
+    monkeypatch.setattr("kernel_api.resource.mcp_response.is_mcp_request", lambda: True)
+    return client
+
+
+def update_custom_storage(**changes):
+    return UpdateCustomReportResource().request(
+        bk_biz_id=2,
+        collector_config_id=21,
+        collector_config_name="custom",
+        storage_cluster_id=3,
+        confirm=True,
+        **changes,
+    )
+
+
+def test_custom_report_preserves_doris_retention_when_updating_sort_fields(custom_report):
+    current = custom_report.data_bus_collectors.return_value
+    current.update(
+        storage_cluster_type="doris", allocation_min_days=None, storage_replies=None, storage_shards_nums=None
+    )
+    update_custom_storage(sort_fields=["time"])
+    payload = custom_report.update_custom_report.call_args.kwargs
+    assert payload["retention"] == 30
+    assert payload["sort_fields"] == ["time"]
+    assert payload["target_fields"] == ["host"]
+    assert "es_shards" not in payload
+
+
+def test_custom_report_requires_retention_even_for_doris(custom_report):
+    custom_report.data_bus_collectors.return_value.update(storage_cluster_type="doris", retention=None)
+    with pytest.raises(ValidationError) as error:
+        update_custom_storage(sort_fields=["time"])
+    assert "retention" in error.value.detail
+    custom_report.update_custom_report.assert_not_called()
+
+
+@pytest.mark.parametrize(("cluster_id", "cluster_type"), [(3, "elasticsearch"), (4, "doris")])
+def test_custom_report_only_skips_missing_es_settings_for_current_doris(custom_report, cluster_id, cluster_type):
+    custom_report.data_bus_collectors.return_value.update(
+        storage_cluster_id=cluster_id, storage_cluster_type=cluster_type, storage_shards_nums=None
+    )
+    with pytest.raises(ValidationError) as error:
+        update_custom_storage(storage_cluster_type="doris")
+    assert "es_shards" in error.value.detail
+    custom_report.update_custom_report.assert_not_called()
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_custom_report_preserves_es_settings_and_zero_values(custom_report, explicit):
+    changes = {"allocation_min_days": 0, "storage_replies": 0}
+    if not explicit:
+        custom_report.data_bus_collectors.return_value.update(changes)
+    update_custom_storage(retention=14, **(changes if explicit else {}))
+    payload = custom_report.update_custom_report.call_args.kwargs
+    assert payload["retention"] == 14
+    assert payload["allocation_min_days"] == payload["storage_replies"] == 0
+    assert payload["es_shards"] == 5
+    assert "storage_shards_nums" not in payload
+    assert "etl_config" not in payload
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error_key"),
+    [
+        ("retention", None, "retention"),
+        ("retention", 0, "retention"),
+        ("allocation_min_days", None, "allocation_min_days"),
+        ("storage_replies", -1, "storage_replies"),
+        ("storage_shards_nums", 0, "es_shards"),
+    ],
+)
+def test_custom_report_rejects_unknown_storage_settings(custom_report, field, value, error_key):
+    custom_report.data_bus_collectors.return_value[field] = value
+    with pytest.raises(ValidationError) as error:
+        update_custom_storage(sort_fields=["time"])
+    assert error_key in error.value.detail
+    custom_report.update_custom_report.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"etl_config": "bk_log_json"},
+        {"etl_params": {"retain_original_text": False}},
+        {"fields": []},
+        {"etl_config": "bk_log_json", "etl_params": {}, "fields": [{"field_name": "key"}]},
+        {"etl_config": "bk_log_json", "etl_params": {"retain_original_text": False}, "fields": []},
+        {"etl_params": {"retain_original_text": True}, "fields": [{"field_name": "key"}]},
+    ],
+)
+def test_custom_report_rejects_incomplete_clean_config_before_write(custom_report, changes):
+    with pytest.raises(ValidationError) as error:
+        update_custom_storage(**changes)
+    assert "etl_config" in error.value.detail
+    custom_report.data_bus_collectors.assert_not_called()
+    custom_report.update_custom_report.assert_not_called()
+
+
+def test_custom_report_forwards_complete_clean_config(custom_report):
+    changes = {
+        "etl_config": "bk_log_json",
+        "etl_params": {"retain_original_text": False},
+        "fields": [{"field_name": "key", "field_type": "string", "is_delete": False}],
+    }
+    update_custom_storage(**changes)
+    payload = custom_report.update_custom_report.call_args.kwargs
+    assert all(payload[key] == value for key, value in changes.items())
+    assert payload["retention"] == 30
+    assert payload["allocation_min_days"] == 4
+    assert payload["storage_replies"] == 2
+    assert payload["es_shards"] == 5
+
+
 @pytest.mark.parametrize("existing", [{"description": ""}, {"description": None}, {"description": "existing"}])
 def test_custom_report_stops_when_existing_values_cannot_be_preserved(monkeypatch, existing):
     collector = {
