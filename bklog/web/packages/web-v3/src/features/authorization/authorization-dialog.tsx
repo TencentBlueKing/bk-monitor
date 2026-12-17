@@ -439,11 +439,11 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
                 ({this.$t('来源于授权人:')} {this.authorizer})
               </span>
             </div>
-            <t-select
+            <bk-select
               clearable
               popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
               v-model={this.formData.resources}
-              minCollapsedNum={1}
+              collapseTags
               disabled={!!this.rowData && this.viewType === 'resource'}
               multiple
               filterable
@@ -455,7 +455,7 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
                   label={String(item.text ?? item.uid ?? '')}
                 />
               ))}
-            </t-select>
+            </bk-select>
           </t-form-item>
         </div>
       );
@@ -559,11 +559,11 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
                 <div class='custom-label'>
                   <span class='label required'>{action.name}</span>
                 </div>
-                <t-select
+                <bk-select
                   clearable
                   popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                   v-model={action.select}
-                  minCollapsedNum={1}
+                  collapseTags
                   disabled={!!this.rowData && this.viewType === 'resource'}
                   multiple
                   filterable
@@ -576,7 +576,7 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
                       label={String(item.text ?? item.uid ?? '')}
                     />
                   ))}
-                </t-select>
+                </bk-select>
               </t-form-item>
             ))}
           </t-form>

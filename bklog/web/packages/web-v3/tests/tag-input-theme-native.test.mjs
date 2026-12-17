@@ -35,14 +35,22 @@ import { loadTypeScript } from './helpers/load-typescript.mjs';
 import { sharedComponentLiteralViolations } from '../tools/theme-style-coverage.mjs';
 
 const TagInput = { name: 'TagInput' };
-const { default: BkTagInput } = loadTypeScript(new URL('../src/shared/ui/bk-tag-input/index.tsx', import.meta.url), {
+const jsx = { jsx: ts.JsxEmit.ReactJSX, jsxImportSource: 'vue' };
+const dependencies = {
   vue: { ...vue, getCurrentInstance: () => null, onMounted: () => {}, onBeforeUnmount: () => {} },
   'tdesign-vue-next': { TagInput, Popup: 'popup', Tag: 'tag', Tooltip: 'tooltip' },
   'tdesign-icons-vue-next': { CloseCircleFilledIcon: 'close-icon' },
   '@/shared/global/overlay/overlay-registry.js': { overlayRegistry: { nextZIndex: () => 1 } },
+};
+const { default: BkTagInput } = loadTypeScript(new URL('../src/shared/ui/bk-tag-input/index.tsx', import.meta.url), {
+  ...dependencies,
+  '@/shared/ui/tag-collapse': loadTypeScript(new URL('../src/shared/ui/tag-collapse/index.tsx', import.meta.url), {
+    ...dependencies,
+    './visible-count': loadTypeScript(new URL('../src/shared/ui/tag-collapse/visible-count.ts', import.meta.url)),
+  }, jsx),
   './helpers': loadTypeScript(new URL('../src/shared/ui/bk-tag-input/helpers.ts', import.meta.url)),
   './index.scss': {},
-}, { jsx: ts.JsxEmit.ReactJSX, jsxImportSource: 'vue' });
+}, jsx);
 
 function setupTagInput(props, context) {
   const defaults = Object.fromEntries(Object.entries(BkTagInput.props).map(([name, prop]) =>

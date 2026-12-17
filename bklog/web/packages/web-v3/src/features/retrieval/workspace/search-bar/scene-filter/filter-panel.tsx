@@ -1002,6 +1002,7 @@ export default defineComponent({
                 clearable={true}
                 free-paste={true}
                 collapseTags
+                focusScope='.tag-input-wrapper'
                 tagProps={{ maxWidth: '100%' }}
                 onChange={(tags: string[]) => handleTagChange(field.key, tags)}
                 onRemoveAll={() => handleTagClear(field.key)}

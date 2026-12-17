@@ -465,10 +465,10 @@ export default defineComponent({
             <div class='file-search-options'>
               <div class='file-search-option'>
                 <div class='file-search-label'>{t('预览地址')}</div>
-                <t-select
+                <bk-select
                   clearable={false}
                   data-test-id='addNewExtraction_div_selectPreviewAddress'
-                  minCollapsedNum={1}
+                  collapseTags
                   popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                   value={previewIp.value}
                   multiple
@@ -482,7 +482,7 @@ export default defineComponent({
                       label={String(option.name ?? option.selectID ?? '')}
                     />
                   ))}
-                </t-select>
+                </bk-select>
               </div>
               <div class='file-search-option file-search-time'>
                 <div class='file-search-label'>{t('时间范围')}</div>

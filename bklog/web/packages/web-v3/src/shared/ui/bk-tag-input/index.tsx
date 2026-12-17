@@ -21,9 +21,7 @@
 import { CloseCircleFilledIcon } from 'tdesign-icons-vue-next';
 import {
   Popup as TPopup,
-  Tag as TTag,
   TagInput as TTagInput,
-  Tooltip as TTooltip,
   type TagInputChangeContext,
   type TagInputProps,
 } from 'tdesign-vue-next';
@@ -42,10 +40,10 @@ import {
   type VNodeChild,
 } from 'vue';
 
+import { useTagCollapse } from '@/shared/ui/tag-collapse';
 import { overlayRegistry } from '@/shared/global/overlay/overlay-registry.js';
 
 import {
-  computeCollapsedVisibleCount,
   filterTagOptions,
   normalizeTagOptions,
   parsePastedTags,
@@ -89,6 +87,8 @@ export default defineComponent({
     allowAutoMatch: { type: Boolean, default: false },
     allowNextFocus: { type: Boolean, default: true },
     collapseTags: { type: Boolean, default: false },
+    // 外部联想列表与输入框共用的最近祖先，避免按下候选项时提前收起标签。
+    focusScope: { type: String, default: undefined },
     minCollapsedNum: { type: Number, default: 0 },
     collapsedItems: { type: Function as PropType<TagInputProps['collapsedItems']>, default: undefined },
     contentWidth: { type: Number, default: undefined },
@@ -117,16 +117,16 @@ export default defineComponent({
     const hostRef = ref<HTMLElement | null>(null);
     const tagInputRef = ref<any>(null);
     const popupRef = ref<any>(null);
-    const measureRef = ref<HTMLElement | null>(null);
     const optionListRef = ref<HTMLElement | null>(null);
 
     const innerInputValue = ref('');
     const isFocused = ref(false);
     const activeOptionIndex = ref(-1);
-    const dynamicVisibleCount = ref(0);
     const triggerWidth = ref(0);
     const popupZIndex = ref(overlayRegistry.nextZIndex());
-    const tooltipZIndex = ref(overlayRegistry.nextZIndex());
+    const { visibleCount: dynamicVisibleCount, renderMeasure, renderBadge } = useTagCollapse(() =>
+      props.clearable && !props.disabled && !props.readonly ? 30 : 8,
+    );
 
     let hostObserver: ResizeObserver | null = null;
     let controlObserver: ResizeObserver | null = null;
@@ -215,42 +215,6 @@ export default defineComponent({
           triggerWidth.value = controlEl.getBoundingClientRect().width;
         }
         popupRef.value?.updatePopper?.();
-      });
-    };
-
-    const recomputeVisibleCount = () => {
-      if (!props.collapseTags || isFocused.value || currentTags.value.length <= 1) {
-        dynamicVisibleCount.value = 0;
-        return;
-      }
-
-      const controlEl = getControlElement();
-      const inputBox = controlEl?.querySelector<HTMLElement>(':scope > .t-input') ?? controlEl;
-      const measureEl = measureRef.value;
-      if (!inputBox || !measureEl) return;
-
-      const boxWidth = inputBox.getBoundingClientRect().width;
-      if (boxWidth <= 0) return;
-
-      const style = window.getComputedStyle(inputBox);
-      const paddingLeft = Number.parseFloat(style.paddingLeft) || 4;
-      const paddingRight = Number.parseFloat(style.paddingRight) || 8;
-      const hasClear = props.clearable && !props.disabled && !props.readonly && currentTags.value.length > 0;
-      const rightReserve = Math.max(paddingRight, hasClear ? 30 : 8);
-      const availableWidth = Math.max(0, boxWidth - paddingLeft - rightReserve - 6);
-
-      const tagNodes = Array.from(
-        measureEl.querySelectorAll<HTMLElement>('.bklog-tag-input__measure-tag:not(.bklog-tag-input__measure-more)'),
-      );
-      const moreNode = measureEl.querySelector<HTMLElement>('.bklog-tag-input__measure-more');
-      const tagWidths = tagNodes.map(node => Math.ceil(node.getBoundingClientRect().width));
-      const moreBadgeWidth = moreNode ? Math.ceil(moreNode.getBoundingClientRect().width) : 34;
-
-      dynamicVisibleCount.value = computeCollapsedVisibleCount({
-        tagWidths,
-        availableWidth,
-        gap: 4,
-        moreBadgeWidth,
       });
     };
 
@@ -403,47 +367,22 @@ export default defineComponent({
       document.removeEventListener('mousedown', onDocumentMousedown, true);
       activeOptionIndex.value = -1;
       emit('blur', rawInput, nextTags);
-      nextTick(recomputeVisibleCount);
     };
 
-    const renderDefaultCollapsedItems: TagInputProps['collapsedItems'] = (_h, { collapsedSelectedItems, count }) => {
-      const tooltipText = (collapsedSelectedItems || []).map(item => getTagDisplayText(String(item))).join(', ');
-      return (
-        <TTooltip
-          content={tooltipText}
-          placement='top'
-          theme='default'
-          zIndex={tooltipZIndex.value}
-          overlayClassName='bklog-popover-stop bklog-tag-input__collapsed-tooltip'
-        >
-          <span
-            class='bklog-tag-input__collapsed-wrap'
-            onMouseenter={() => {
-              tooltipZIndex.value = overlayRegistry.nextZIndex();
-            }}
-          >
-            <TTag
-              size={props.size}
-              closable={false}
-              title=''
-              class='bklog-tag-input__collapsed-tag'
-            >
-              +{count}
-            </TTag>
-          </span>
-        </TTooltip>
-      );
+    const renderDefaultCollapsedItems: TagInputProps['collapsedItems'] = (_h, { collapsedSelectedItems, count }) =>
+      renderBadge(count, collapsedSelectedItems.map(item => getTagDisplayText(String(item))).join(', '), props.size);
+
+    const isInsideInput = (target: Node | null) => {
+      if (!target) return false;
+      const control = getControlElement();
+      const scope = props.focusScope ? control?.closest(props.focusScope) : null;
+      return (scope ?? control)?.contains(target) || optionListRef.value?.contains(target);
     };
 
     const onDocumentMousedown = (e: MouseEvent) => {
-      if (!isFocused.value) return;
-      const target = e.target as Node | null;
-      const controlEl = getControlElement();
-      if (target && (controlEl?.contains(target) || optionListRef.value?.contains(target))) {
-        return;
-      }
+      if (!isFocused.value || isInsideInput(e.target as Node | null)) return;
       handleBlur(currentTags.value, { inputValue: resolvedInputValue.value });
-      controlEl?.querySelector<HTMLInputElement>('input')?.blur();
+      getControlElement()?.querySelector<HTMLInputElement>('input')?.blur();
     };
 
     const onControlFocusIn = (e: FocusEvent) => {
@@ -451,11 +390,7 @@ export default defineComponent({
     };
 
     const onControlFocusOut = (e: FocusEvent) => {
-      const controlEl = getControlElement();
-      const relatedTarget = e.relatedTarget as Node | null;
-      if (relatedTarget && (controlEl?.contains(relatedTarget) || optionListRef.value?.contains(relatedTarget))) {
-        return;
-      }
+      if (isInsideInput(e.relatedTarget as Node | null)) return;
       handleBlur(currentTags.value, { inputValue: resolvedInputValue.value, e });
     };
 
@@ -492,7 +427,6 @@ export default defineComponent({
           if (controlEl) {
             triggerWidth.value = controlEl.getBoundingClientRect().width;
           }
-          recomputeVisibleCount();
           if (dropdownVisible.value) {
             popupRef.value?.updatePopper?.();
           }
@@ -512,10 +446,7 @@ export default defineComponent({
       }
     };
 
-    onMounted(() => {
-      setupObservers();
-      nextTick(recomputeVisibleCount);
-    });
+    onMounted(setupObservers);
 
     onBeforeUnmount(() => {
       unbindFocusListeners();
@@ -527,7 +458,6 @@ export default defineComponent({
       () => [currentTags.value.join('\0'), isFocused.value, props.collapseTags, props.hasDeleteIcon],
       () => {
         nextTick(() => {
-          recomputeVisibleCount();
           if (dropdownVisible.value) syncPopper();
         });
       },
@@ -800,25 +730,13 @@ export default defineComponent({
           style={attrStyle as any}
         >
           {interactiveNode}
-          {!isFocused.value && currentTags.value.length > 1 && (
-            <div
-              ref={measureRef}
-              class='bklog-tag-input__measure'
-              aria-hidden='true'
-            >
-              {currentTags.value.map((tagVal, idx) => (
-                <span
-                  key={`${tagVal}-${idx}`}
-                  class={['bklog-tag-input__measure-tag', { 'has-close': !disableTagClose.value }]}
-                >
-                  {getTagDisplayText(tagVal)}
-                </span>
-              ))}
-              <span class='bklog-tag-input__measure-tag bklog-tag-input__measure-more'>
-                +{currentTags.value.length}
-              </span>
-            </div>
-          )}
+          {!isFocused.value &&
+            renderMeasure(
+              currentTags.value.map(value => ({
+                label: getTagDisplayText(value),
+                closable: !disableTagClose.value && !props.disabled && !props.readonly,
+              })),
+            )}
         </div>
       );
     };
