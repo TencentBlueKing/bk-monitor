@@ -148,7 +148,15 @@
     align-items: center;
     line-height: 40px;
 
+    > form {
+      flex: 1;
+      min-width: 0;
+    }
+
     .operate-button {
+      position: static;
+      display: flex;
+      flex-shrink: 0;
       justify-content: space-between;
       width: 45px;
       margin-left: 6px;

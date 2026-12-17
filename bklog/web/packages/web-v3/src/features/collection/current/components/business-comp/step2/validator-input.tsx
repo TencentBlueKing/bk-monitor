@@ -27,7 +27,8 @@
 import SampleColumnSelect from '@/features/collection/shared/sample-column-select';
 
 import { defineComponent, ref, reactive, computed, watch, nextTick, type PropType } from 'vue';
-import { Form as TForm, FormItem as TFormItem, Input as TInput, InputNumber as TInputNumber } from 'tdesign-vue-next';
+import { Form as TForm, Input as TInput, InputNumber as TInputNumber } from 'tdesign-vue-next';
+import { LogFormItem as TFormItem } from '@/shared/ui/form/feedback';
 import type { FormRules, InputProps } from 'tdesign-vue-next';
 
 import useLocale from '@/shared/composables/use-locale';

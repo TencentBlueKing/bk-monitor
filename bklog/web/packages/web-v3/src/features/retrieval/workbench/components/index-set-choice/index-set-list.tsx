@@ -29,8 +29,8 @@ import {
   Checkbox as TCheckbox,
   Input as TInput,
   Form as TForm,
-  FormItem as TFormItem,
 } from 'tdesign-vue-next';
+import { LogFormItem as TFormItem } from '@/shared/ui/form/feedback';
 
 import { Button as TButton } from 'tdesign-vue-next';
 import { includesValue } from '@/shared/utils/typed-record';

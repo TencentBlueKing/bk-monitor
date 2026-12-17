@@ -35,7 +35,6 @@ import useLocale from '@/shared/composables/use-locale';
 
 import {
   Form,
-  FormItem,
   Select,
   Option,
   Input,
@@ -45,6 +44,7 @@ import {
   Button,
   MessagePlugin,
 } from 'tdesign-vue-next';
+import { LogFormItem as FormItem } from '@/shared/ui/form/feedback';
 import BkTagInput from '@/shared/ui/bk-tag-input';
 import { toWorkerMessage } from '@/shared/lib/worker-message';
 import 'tdesign-vue-next/es/style/index.css';
@@ -300,8 +300,6 @@ export default defineComponent({
               <FormItem
                 class='grade-type-form-item'
                 name='type'
-                errorDisplayType='tooltips'
-                iconOffset={26}
               >
                 <Select
                   disabled={gradeOptionForm.value.disabled}
@@ -323,8 +321,6 @@ export default defineComponent({
                 <FormItem
                   class='grade-custom-field-form-item'
                   name='field'
-                  errorDisplayType='tooltips'
-                  iconOffset={26}
                 >
                   <Select
                     disabled={gradeOptionForm.value.disabled}

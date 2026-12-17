@@ -25,6 +25,7 @@
  */
 
 
+import { LogFormField } from '@/shared/ui/form/feedback';
 import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Alert as TAlert, DatePicker as TDatePicker, TimePicker as TTimePicker } from 'tdesign-vue-next';
@@ -1018,6 +1019,7 @@ class QuickCreateSubscription extends tsc<IProps> {
               id='subscriptor-item'
               label={this.$t('订阅人')}
               name='channels'
+              showErrorMessage={false}
               tabindex='1'
               required-mark
             >
@@ -1045,7 +1047,7 @@ class QuickCreateSubscription extends tsc<IProps> {
               {this.formData.subscriber_type === 'others' && (
                 <div class='bklog-subscription-channels'>
                   <TCheckbox v-model={this.formData.channels[0].is_enabled}>{this.$t('内部邮件')}</TCheckbox>
-                  <div data-is-show-error-msg={String(this.errorTips.user.isShow)}>
+                  <LogFormField error={this.errorTips.user.isShow ? this.errorTips.user.message : undefined} data-is-show-error-msg={String(this.errorTips.user.isShow)}>
                     <bk-user-selector
                       ref='user-input'
                       class='bklog-subscription-channel-field'
@@ -1070,8 +1072,7 @@ class QuickCreateSubscription extends tsc<IProps> {
                       onRemoveSelected={() => {}}
                       onSelectUser={() => {}}
                     />
-                    {this.errorTips.user.isShow && <div class='form-error-tip'>{this.errorTips.user.message}</div>}
-                  </div>
+                  </LogFormField>
 
                   <div class='bklog-subscription-channel-heading'>
                     <TCheckbox
@@ -1089,7 +1090,7 @@ class QuickCreateSubscription extends tsc<IProps> {
                       placement='right'
                       trigger='click'
                     >
-                      <div data-is-show-error-msg={String(this.errorTips.email.isShow)}>
+                      <LogFormField error={this.errorTips.email.isShow ? this.errorTips.email.message : undefined} data-is-show-error-msg={String(this.errorTips.email.isShow)}>
                         <t-input-adornment
                           v-slots={{ prepend: () => (
                               <span class='t-input-adornment__text'>
@@ -1106,7 +1107,7 @@ class QuickCreateSubscription extends tsc<IProps> {
                             placeholder=''
                           />
                         </t-input-adornment>
-                      </div>
+                      </LogFormField>
                     </TPopup>
 
                     <div data-is-show-error-msg='false'>
@@ -1127,7 +1128,6 @@ class QuickCreateSubscription extends tsc<IProps> {
                       </t-input-adornment>
                     </div>
                   </div>
-                  {this.errorTips.email.isShow && <div class='form-error-tip'>{this.errorTips.email.message}</div>}
 
                   <div style='margin-top: 10px;'>
                     <TCheckbox
@@ -1138,7 +1138,7 @@ class QuickCreateSubscription extends tsc<IProps> {
                     </TCheckbox>
                   </div>
 
-                  <div data-is-show-error-msg={String(this.errorTips.wxbot.isShow)}>
+                  <LogFormField error={this.errorTips.wxbot.isShow ? this.errorTips.wxbot.message : undefined} data-is-show-error-msg={String(this.errorTips.wxbot.isShow)}>
                     <TPopup
                       attach='body'
                       showArrow
@@ -1175,8 +1175,7 @@ class QuickCreateSubscription extends tsc<IProps> {
                         />
                       </t-input-adornment>
                     </TPopup>
-                  </div>
-                  {this.errorTips.wxbot.isShow && <div class='form-error-tip'>{this.errorTips.wxbot.message}</div>}
+                  </LogFormField>
                 </div>
               )}
             </t-form-item>

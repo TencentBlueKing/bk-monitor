@@ -42,10 +42,10 @@ import { computed, reactive, ref } from 'vue';
 import {
   Popup as TPopup,
   Form as TForm,
-  FormItem as TFormItem,
   Input as TInput,
   Button as TButton,
 } from 'tdesign-vue-next';
+import { LogFormItem as TFormItem } from '@/shared/ui/form/feedback';
 import type { FormInstanceFunctions } from 'tdesign-vue-next';
 import type { SortPair } from '../field-settings.types';
 

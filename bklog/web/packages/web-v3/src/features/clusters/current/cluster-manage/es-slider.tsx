@@ -38,7 +38,6 @@ import { defineComponent, ref, computed, watch } from 'vue';
 import {
   Drawer as TDrawer,
   Form as TForm,
-  FormItem as TFormItem,
   Input as TInput,
   Textarea as TTextarea,
   InputNumber as TInputNumber,
@@ -47,6 +46,7 @@ import {
   Tooltip as TTooltip,
   type FormInstanceFunctions,
 } from 'tdesign-vue-next';
+import { LogFormItem as TFormItem } from '@/shared/ui/form/feedback';
 import { useOverlayZIndex } from '@/shared/global/overlay/use-overlay-z-index';
 
 import { messageError } from '@/shared/lib/message';
@@ -870,6 +870,7 @@ export default defineComponent({
           connectFailedMessage.value = '';
           isShowManagement.value = false;
           isFirstShow.value = true;
+          validateForm.value?.clearValidate();
         }
       },
     );

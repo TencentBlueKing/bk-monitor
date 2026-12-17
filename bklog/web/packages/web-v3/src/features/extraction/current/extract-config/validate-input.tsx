@@ -26,6 +26,9 @@
 
 import { defineComponent, ref } from 'vue';
 
+import useLocale from '@/shared/composables/use-locale';
+import { LogFormField } from '@/shared/ui/form/feedback';
+
 export default defineComponent({
   name: 'ValidateInput',
   props: {
@@ -49,7 +52,8 @@ export default defineComponent({
   emits: ['change'],
 
   setup(props, { emit }) {
-    const isError = ref(false); // 是否显示错误状态
+    const { t } = useLocale();
+    const error = ref('');
 
     // 处理输入变化
     const handleChange = (val: string) => {
@@ -59,19 +63,24 @@ export default defineComponent({
     // 文本框失焦时校验
     const handleBlur = (val: string) => {
       const validator = props.validator as (newVal: string) => boolean;
-      isError.value = !validator(val);
+      if (validator(val)) {
+        error.value = '';
+        return;
+      }
+      // 目录和文件后缀的输入提示已包含各自的格式要求。
+      error.value = val ? props.placeholder || t('格式错误') : t('必填项');
     };
 
     return () => (
-      <div class='validate-input'>
+      <LogFormField class='validate-input' error={error.value}>
         <t-input
-          class={isError.value ? 'is-error' : ''}
+          class={error.value ? 'is-error' : ''}
           placeholder={props.placeholder}
           value={props.value}
           onBlur={handleBlur}
           onChange={handleChange}
         />
-      </div>
+      </LogFormField>
     );
   },
 });

@@ -672,6 +672,105 @@
   overflow-wrap: anywhere;
 }
 
+// LogFormItem owns only error presentation. Help, warning and success keep
+// their original placement. Never hide a message unless its icon is mounted.
+$invalid-controls: '.bklog-form-item--invalid > .t-form__controls:has(> .t-form__controls-content > .t-form__status .bklog-form-error)';
+
+:root #{$invalid-controls} {
+  &.t-is-error > .t-input__extra,
+  > .t-form-item-tips.t-is-error {
+    display: none;
+  }
+}
+
+:root :is(#{$invalid-controls} > .t-form__controls-content, .bklog-form-field--invalid) {
+  $feedback-space: calc(var(--bklog-space-24) + var(--bklog-space-4));
+
+  position: relative;
+  anchor-scope: --bklog-field, --bklog-field-action;
+
+  > :is(.t-input__wrap, .t-textarea, .t-tag-input, .t-input-adornment) {
+    anchor-name: --bklog-field;
+
+    .t-input, .t-textarea__inner {
+      padding-inline-end: $feedback-space;
+    }
+  }
+
+  // 下拉箭头与清空按钮共用原生操作位。给图标左侧留空间，不移动操作热区。
+  > :is(.t-select__wrap, .t-select-input, .t-date-picker, .t-time-picker) {
+    anchor-name: --bklog-field;
+
+    .t-input > .t-input__suffix-icon {
+      anchor-name: --bklog-field-action;
+    }
+
+    &:not(.t-date-picker) .t-input > .t-input__suffix-icon {
+      margin-inline-start: $feedback-space;
+    }
+
+    // 日期框按内容定宽。百分比在固有宽度计算时为零，布局后只从输入区扣除提示空间。
+    &.t-date-picker .t-input:has(> .t-input__suffix-icon) > .t-input__inner {
+      margin-inline-end: min(100%, var(--bklog-space-20));
+    }
+
+    // 多选换行时后缀脱离文档流，沿用 TDesign 测得的标签后缀宽度。
+    .t-tag-input--break-line.t-tag-input--with-tag > .t-input {
+      padding-inline-end: calc(
+        var(--td-comp-paddingLR-s) + var(--t-tag-input-suffix-width, 0px) +
+        var(--t-tag-input-suffix-icon-width, var(--bklog-space-24)) + var(--bklog-space-20)
+      );
+    }
+
+    .t-input:not(:has(> .t-input__suffix-icon)) {
+      padding-inline-end: $feedback-space;
+    }
+
+    &:has(.t-input__suffix-icon) ~ :is(.t-form__status, .bklog-form-error) {
+      right: $feedback-space;
+
+      @supports (anchor-scope: --bklog-field) {
+        position-anchor: --bklog-field-action;
+        right: calc(anchor(left, var(--bklog-space-24)) + var(--bklog-space-4));
+      }
+    }
+  }
+
+  > :is(.t-form__status, .bklog-form-error) {
+    position: absolute;
+    z-index: var(--bklog-z-raised);
+    top: 50%;
+    right: var(--bklog-space-8);
+    margin: 0;
+    transform: translateY(-50%);
+
+    @supports (anchor-scope: --bklog-field) {
+      position-anchor: --bklog-field;
+      top: anchor(center, 50%);
+      right: calc(anchor(right, 0px) + var(--bklog-space-8));
+    }
+  }
+
+  // Do not overlap steppers or cover a radio / checkbox hit target.
+  > :is(.t-input-number, .t-checkbox, .t-radio, .t-checkbox-group, .t-radio-group, .t-switch) {
+    anchor-name: --bklog-field;
+
+    @supports (anchor-scope: --bklog-field) {
+      ~ :is(.t-form__status, .bklog-form-error) {
+        right: max(0px, calc(anchor(right, 0px) - var(--bklog-space-20)));
+      }
+    }
+  }
+}
+
+:root .bklog-form-error {
+  display: inline-flex;
+  align-items: center;
+  color: var(--bklog-status-error);
+  font-size: var(--bklog-font-large);
+  cursor: help;
+}
+
 // Rate uses its gap prop for half-star pointer hit testing.
 :root .t-rate .t-rate__list {
   align-items: center;
