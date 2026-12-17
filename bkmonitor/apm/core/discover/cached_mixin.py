@@ -11,6 +11,7 @@ specific language governing permissions and limitations under the License.
 import datetime
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 import logging
 from itertools import islice
 
@@ -30,6 +31,8 @@ class CachedDiscoverMixin(ABC):
     application: ApmApplication
     MAX_COUNT: int = 100000
     CACHE_REFRESH_INTERVAL_SECONDS = 30
+    # 提供类级默认属性，兼容单测中未继承 DiscoverBase 的独立 Mixin 子类。
+    _check_lease: Callable[[], None] | None = None
 
     def begin_cache_batch(self):
         """仅在一次拓扑发现任务内合并已有对象的心跳。"""
@@ -243,16 +246,20 @@ class CachedDiscoverMixin(ABC):
             remain_instance_data = instances
         return overflow_delete_data, remain_instance_data
 
-    def _instance_clear_expired(self, instances: list[BaseInstanceData]) -> tuple[list, list]:
+    def _instance_clear_expired(
+        self, instances: list[BaseInstanceData], retention_days: int | None = None
+    ) -> tuple[list, list]:
         """
         清除过期数据
         :param instances: 实例数据
+        :param retention_days: 预加载的数据保留天数，未传入时按当前应用数据源读取
         :return: (过期的数据, 保留的数据)
         """
-        # mysql 中的 updated_at 时间字段, 它的时区是 UTC, 跟数据库保持一致
-        boundary = datetime.datetime.now(tz=pytz.UTC) - datetime.timedelta(
-            days=self.application.trace_datasource.retention
+        resolved_retention: int = (
+            self.application.trace_datasource.retention if retention_days is None else retention_days
         )
+        # mysql 中的 updated_at 时间字段, 它的时区是 UTC, 跟数据库保持一致
+        boundary = datetime.datetime.now(tz=pytz.UTC) - datetime.timedelta(days=resolved_retention)
         # 按照时间进行过滤
         expired_delete_data = []
         remain_instance_data = []
@@ -275,23 +282,39 @@ class CachedDiscoverMixin(ABC):
         cache_key = ApmCacheHandler.get_cache_key(self._get_cache_type(), self.bk_biz_id, self.app_name)
         return ApmCacheHandler().get_cache_data(cache_key)
 
-    def _clear_data(self, cache_data: dict, instance_data: list[BaseInstanceData]) -> set:
+    def _clear_data(
+        self,
+        cache_data: dict,
+        instance_data: list[BaseInstanceData],
+        retention_days: int | None = None,
+    ) -> set:
         """
         数据清除(过期 + 超量)
         :param cache_data: 缓存数据
         :param instance_data: mysql 数据
+        :param retention_days: 预加载的数据保留天数，未传入时按当前应用数据源读取
         :return: 需要删除的 instance keys
         """
         merge_data = self._merge_data(instance_data, cache_data)
-        # 过期数据
-        expired_delete_data, remain_instance_data = self._instance_clear_expired(merge_data)
+        # 过期数据：仅在显式传入 retention_days 时透传覆盖，规避 DiscoverBase.application 触发 N+1 SQL 且兼容旧单参桩。
+        if retention_days is None:
+            expired_delete_data, remain_instance_data = self._instance_clear_expired(merge_data)
+        else:
+            expired_delete_data, remain_instance_data = self._instance_clear_expired(
+                merge_data, retention_days=retention_days
+            )
         # 超量数据
         overflow_delete_data, remain_instance_data = self._instance_clear_if_overflow(remain_instance_data)
         delete_data = expired_delete_data + overflow_delete_data
 
         delete_ids, delete_keys = self._to_id_and_key(delete_data)
         if delete_ids:
-            # 清理会实际删除数据库记录，保留原因与少量定位样本，不输出完整 ID 列表。
+            resolved_retention: int = (
+                self.application.trace_datasource.retention if retention_days is None else retention_days
+            )
+            # 日志输出前先验租避免失租后打印误导日志；完成 QuerySet 主键预处理后紧邻 DELETE 再次验租阻止已失租删库。
+            if self._check_lease is not None:
+                self._check_lease()
             logger.log(
                 logging.WARNING if overflow_delete_data else logging.INFO,
                 "[apm_discovery] event=cleanup_started bk_biz_id=%s app_name=%s cache_type=%s "
@@ -301,14 +324,52 @@ class CachedDiscoverMixin(ABC):
                 self._get_cache_type(),
                 len(expired_delete_data),
                 len(overflow_delete_data),
-                self.application.trace_datasource.retention,
+                resolved_retention,
                 self.MAX_COUNT,
                 len(delete_ids),
                 list(islice(delete_ids, 10)),
             )
-            self.model.objects.filter(pk__in=delete_ids).delete()
+            delete_queryset = self.model.objects.filter(pk__in=delete_ids)
+            if self._check_lease is not None:
+                self._check_lease()
+            delete_queryset.delete()
 
         return delete_keys
+
+    def cleanup_idle(self, retention_days: int) -> None:
+        """对探活确认空闲的应用执行去重、过期与超量清理，并按最小开销维护 Redis 心跳。"""
+        # 空表早退：数据库无存量拓扑记录时不访问 Redis。
+        remain_data: dict = self.get_remain_data()
+        if not remain_data:
+            return
+
+        cache_handler = ApmCacheHandler()
+        cache_type: str = self._get_cache_type()
+        cache_key: str = cache_handler.get_cache_key(cache_type, self.bk_biz_id, self.app_name)
+        cache_expire: int = ApmCacheConfig.get_expire_time(cache_type)
+        cache_data: dict = cache_handler.get_cache_data(cache_key)
+        deleted_keys: set = self._clear_data(
+            cache_data,
+            list(remain_data.values()),
+            retention_days=retention_days,
+        )
+        # 无淘汰记录且缓存非空时仅发送轻量 EXPIRE 续期 7 天，避免全量 JSON 重序列化写入。
+        if not deleted_keys:
+            if cache_data:
+                if self._check_lease is not None:
+                    self._check_lease()
+                cache_handler.redis_client.expire(cache_key, cache_expire)
+            return
+
+        # 有淘汰记录时先在内存剔除过期项再验租，剩余非空则刷新 JSON，全部删空则直接 DEL 清除残留键。
+        for key in deleted_keys:
+            cache_data.pop(key, None)
+        if self._check_lease is not None:
+            self._check_lease()
+        if cache_data:
+            cache_handler.refresh_data(cache_key, cache_data, cache_expire)
+        else:
+            cache_handler.redis_client.delete(cache_key)
 
     def _refresh_cache_data(
         self,

@@ -169,11 +169,15 @@ class DiscoverBase(ABC):
         bk_biz_id,
         app_name,
         rule_instances: list[ApmTopoDiscoverRule] | None = None,
+        *,
+        check_lease: Callable[[], None] | None = None,
     ):
         self.bk_biz_id = bk_biz_id
         self.bk_tenant_id = bk_biz_id_to_bk_tenant_id(bk_biz_id)
         self.app_name = app_name
         self._rule_instances: list[ApmTopoDiscoverRule] | None = rule_instances
+        # 仅静默清理路径注入续期锁校验回调；常规活跃发现路径保持 None，不改变原有行为。
+        self._check_lease: Callable[[], None] | None = check_lease
 
     @property
     def application(self):
@@ -246,12 +250,22 @@ class DiscoverBase(ABC):
 
         return res if res else other_rule
 
-    def clear_if_overflow(self):
-        count = self.model.objects.filter(bk_biz_id=self.bk_biz_id, app_name=self.app_name).count()
-        if count > self.MAX_COUNT:
-            delete_count = count - self.MAX_COUNT
-            delete_pks = self.model.objects.order_by("updated_at").values_list("pk", flat=True)[:delete_count]
-            self.model.objects.filter(pk__in=list(delete_pks)).delete()
+    def clear_if_overflow(self) -> None:
+        # 必须限定当前 (bk_biz_id, app_name)，防止误统计并跨应用淘汰其他应用的旧拓扑记录。
+        queryset = self.model.objects.filter(bk_biz_id=self.bk_biz_id, app_name=self.app_name)
+        count: int = queryset.count()
+        if count <= self.MAX_COUNT:
+            return
+
+        delete_count: int = count - self.MAX_COUNT
+        # 先执行选主键 SQL 物化并完成删除 QuerySet 主键预处理，紧邻最终 DELETE 前验租防止失租后误删。
+        delete_pks: list[Any] = list(queryset.order_by("updated_at").values_list("pk", flat=True)[:delete_count])
+        if not delete_pks:
+            return
+        delete_queryset = self.model.objects.filter(pk__in=delete_pks)
+        if self._check_lease is not None:
+            self._check_lease()
+        delete_queryset.delete()
 
     def clear_expired(self):
         # clean expired topo data based on expiration
@@ -341,10 +355,13 @@ class DiscoverBase(ABC):
             # 保留的记录
             res[key] = keep_record
 
-        # 执行数据库删除操作
+        # 执行数据库删除操作（6 类缓存发现器的 get_remain_data 统一收敛于此，紧邻删除前验租防读表期间失租）
         if need_delete_ids:
             # 注意：这里需要子类提供 model 属性
-            self.model.objects.filter(id__in=need_delete_ids).delete()
+            delete_queryset = self.model.objects.filter(id__in=need_delete_ids)
+            if self._check_lease is not None:
+                self._check_lease()
+            delete_queryset.delete()
             logger.info(
                 f"[{self.__class__.__name__}] Deleted {len(need_delete_ids)} duplicate records: {need_delete_ids}"
             )
@@ -806,6 +823,49 @@ class TopoHandler:
         results: list[bool] = pool.map_ignore_exception(self._discover_handle, topo_params)
         return len(results) == len(topo_params) and all(results)
 
+    @classmethod
+    def calculate_fallback_start(cls, last_check: Any, end_time: int) -> int:
+        """根据 Redis 检查点计算按服务折叠兜底查询左边界（秒），供单应用兜底发现与共享表探活共用。"""
+        lower_bound: int = end_time - cls.FALLBACK_MAX_LOOKBACK_SECONDS
+        if last_check is None or last_check == "":
+            return lower_bound
+        try:
+            checkpoint: int = int(last_check)
+        except (TypeError, ValueError):
+            return lower_bound
+        # 时钟回拨或异常未来时间戳时回看完整 1 h 有界窗口，防止用大于等于当前时间的左边界漏扫数据。
+        if checkpoint >= end_time:
+            return lower_bound
+        return max(checkpoint, lower_bound)
+
+    @classmethod
+    def cleanup_idle(
+        cls,
+        bk_biz_id: int,
+        app_name: str,
+        retention_days: int,
+        check_lease: Callable[[], None] | None = None,
+    ) -> None:
+        """对探活确认空闲的应用执行轻量拓扑过期与超量清理，不加载发现规则且不改动检查点。"""
+        for discover_cls in DiscoverContainer.list_discovers(TelemetryDataType.TRACE.value):
+            if check_lease is not None:
+                check_lease()
+            # 显式传入空规则列表规避 ApmTopoDiscoverRule 规则查库，并在实例级绑定续期锁校验回调。
+            discoverer: DiscoverBase = discover_cls(
+                bk_biz_id,
+                app_name,
+                rule_instances=[],
+                check_lease=check_lease,
+            )
+            if isinstance(discoverer, CachedDiscoverMixin):
+                discoverer.cleanup_idle(retention_days)
+            elif discoverer.model is TopoNode:
+                # Trace 静默期间 Log / Profile 仍可能持续写入 TopoNode，需保留 100,000 上限淘汰与 180 天过期清理。
+                discoverer.clear_if_overflow()
+                if check_lease is not None:
+                    check_lease()
+                discoverer.clear_expired()
+
     def discover(self) -> bool:
         """常规发现后按服务折叠补齐稀疏服务，并记录所选 Span 的 Trace 心跳。"""
         start = datetime.datetime.now()
@@ -879,14 +939,7 @@ class TopoHandler:
         cache: ApmCacheHandler = ApmCacheHandler()
         check_key: str = cache.get_cache_key(ApmCacheType.TRACE_DISCOVERY_CHECK, self.bk_biz_id, self.app_name)
         last_check = cache.redis_client.get(check_key)
-        start_time: int = (
-            max(int(last_check), end_time - self.FALLBACK_MAX_LOOKBACK_SECONDS)
-            if last_check
-            else (end_time - self.FALLBACK_MAX_LOOKBACK_SECONDS)
-        )
-        # 时钟回拨时重新检查有界窗口，不能发布一个空窗口的成功位置。
-        if start_time >= end_time:
-            start_time = end_time - self.FALLBACK_MAX_LOOKBACK_SECONDS
+        start_time: int = self.calculate_fallback_start(last_check, end_time)
         fallback_started: float = time.monotonic()
         logger.info(
             "[trace_discovery] event=fallback_started bk_biz_id=%s app_name=%s task_id=%s "

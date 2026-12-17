@@ -661,22 +661,49 @@ class UnifyQuery:
             records = self.process_data_by_datasource(records)
         return records, is_partial, series_stat
 
-    def _query_reference_using_unify_query(
+    @staticmethod
+    def _is_usable_single_table_reference_response(params: dict[str, Any], data: Any) -> bool:
+        """校验单显式结果表的 Reference 响应已命中目标路由且未发生部分失败或空样本退化。"""
+        query_list: list[dict[str, Any]] = params.get("query_list") or []
+        if not isinstance(data, dict) or len(query_list) != 1:
+            return False
+
+        # 1. 路由命中校验：零路由（如表未同步至路由表）时 UQ 仍返回 HTTP 200 与空 series，须确认目标表在 result_table_id 中。
+        expected_table_id: Any = query_list[0].get("table_id")
+        table_ids: Any = data.get("result_table_id")
+        if not (isinstance(expected_table_id, str) and expected_table_id and isinstance(table_ids, list)):
+            return False
+        if expected_table_id not in table_ids:
+            return False
+
+        # 2. 完整性校验：拦截 ES 分片部分失败（is_partial 或 QUERY_TS_PARTIAL），但不拒绝其他非致命路由提示码（如字段映射兜底）。
+        status: Any = data.get("status")
+        if data.get("is_partial") is not False:
+            return False
+        if status is not None and (not isinstance(status, dict) or status.get("code") == "QUERY_TS_PARTIAL"):
+            return False
+
+        # 3. 序列结构校验：合法静默时 series 为空列表；非空时每条序列须携带非空样本点 values。
+        series: Any = data.get("series")
+        if not isinstance(series, list):
+            return False
+        return all(
+            isinstance(row, dict) and isinstance(row.get("values"), list) and bool(row["values"]) for row in series
+        )
+
+    def _execute_reference_using_unify_query(
         self,
         start_time: int,
         end_time: int,
         limit: int | None = None,
         offset: int | None = None,
         time_alignment: bool = True,
-        instant: bool = None,
-        order_by: str | None = None,
-    ) -> list[dict]:
-        """
-        使用统一查询模块进行查询
-        """
-        params = self.get_unify_query_params(start_time, end_time, time_alignment, order_by)
+        instant: bool | None = None,
+        order_by: list[str] | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, list[dict[str, Any]]]:
+        params: dict[str, Any] = self.get_unify_query_params(start_time, end_time, time_alignment, order_by)
         if not params["query_list"]:
-            return []
+            return params, None, []
 
         params["timezone"] = timezone.get_current_timezone_name()
 
@@ -694,10 +721,31 @@ class UnifyQuery:
             span.set_attribute("bk.unify_query.statement", params_json)
             span.set_attribute("bk.unify_query.api", "query_reference")
 
-            data = api.unify_query.query_reference(**params)
+            data: dict[str, Any] = api.unify_query.query_reference(**params)
             records: list[dict[str, Any]] = self.process_unify_query_data(params, data, end_time=end_time)
             records = self.process_data_by_datasource(records)
-        return records
+        return params, data, records
+
+    def _query_reference_using_unify_query(
+        self,
+        start_time: int,
+        end_time: int,
+        limit: int | None = None,
+        offset: int | None = None,
+        time_alignment: bool = True,
+        instant: bool | None = None,
+        order_by: list[str] | None = None,
+    ) -> list[dict]:
+        """使用统一查询模块进行 Reference 查询（保留 offset 参数兼容 kernel_api 等既有私有入口调用方）。"""
+        return self._execute_reference_using_unify_query(
+            start_time=start_time,
+            end_time=end_time,
+            limit=limit,
+            offset=offset,
+            time_alignment=time_alignment,
+            instant=instant,
+            order_by=order_by,
+        )[2]
 
     def _query_log_using_unify_query(
         self,
@@ -1052,46 +1100,54 @@ class UnifyQuery:
         )
         return {"series": data, "series_stat": series_stat}
 
-    def query_reference(
+    def _query_reference_internal(
         self,
-        start_time: int = None,
-        end_time: int = None,
+        start_time: int | None = None,
+        end_time: int | None = None,
         limit: int | None = settings.SQL_MAX_LIMIT,
         offset: int | None = None,
-        order_by: str | None = None,
-        *args,
+        order_by: list[str] | None = None,
+        *,
+        require_unify_query: bool = False,
         **kwargs,
-    ) -> list[dict]:
+    ) -> tuple[list[dict[str, Any]], bool]:
         if not self.data_sources:
-            return []
+            return [], False
 
         self.process_data_sources(self.data_sources)
+        use_uq: bool = self.use_unify_query()
+        # 要求可信回执的场景（如共享表探活）若未命中 UQ 开关，直接判定不可信由调用方回退，不冒用旧数据源路径。
+        if require_unify_query and not use_uq:
+            return [], False
 
-        exc = None
+        exc: Exception | None = None
+        data: list[dict[str, Any]] = []
+        is_usable: bool = False
         labels: dict[str, str] = self.get_observe_labels()
-        start_time, end_time = self.process_time_range(start_time, end_time)
+        resolved_start, resolved_end = self.process_time_range(start_time, end_time)
 
-        # 使用统一查询模块或原始数据源进行查询
-        if self.use_unify_query():
+        if use_uq:
             labels["api"] = "unify_query"
             try:
                 with metrics.DATASOURCE_QUERY_TIME.labels(**labels).time():
-                    data = self._query_reference_using_unify_query(
-                        start_time=start_time,
-                        end_time=end_time,
+                    params, raw_data, data = self._execute_reference_using_unify_query(
+                        start_time=resolved_start,
+                        end_time=resolved_end,
                         limit=limit,
                         time_alignment=kwargs.get("time_alignment", True),
                         instant=kwargs.get("instant"),
                         order_by=order_by,
                     )
+                    if require_unify_query:
+                        is_usable = self._is_usable_single_table_reference_response(params, raw_data)
             except Exception as e:
                 exc = e
         else:
+            labels["api"] = "query_api"
             try:
-                labels["api"] = "query_api"
                 with metrics.DATASOURCE_QUERY_TIME.labels(**labels).time():
                     data, _ = self._query_data_using_datasource(
-                        start_time=start_time, end_time=end_time, limit=limit, offset=offset, **kwargs
+                        start_time=resolved_start, end_time=resolved_end, limit=limit, offset=offset, **kwargs
                     )
             except Exception as e:
                 exc = e
@@ -1102,7 +1158,45 @@ class UnifyQuery:
         if exc:
             raise exc
 
-        return data
+        return data, is_usable
+
+    def query_reference(
+        self,
+        start_time: int = None,
+        end_time: int = None,
+        limit: int | None = settings.SQL_MAX_LIMIT,
+        offset: int | None = None,
+        order_by: list[str] | None = None,
+        *args,
+        **kwargs,
+    ) -> list[dict]:
+        return self._query_reference_internal(
+            start_time=start_time,
+            end_time=end_time,
+            limit=limit,
+            offset=offset,
+            order_by=order_by,
+            **kwargs,
+        )[0]
+
+    def query_reference_with_status(
+        self,
+        start_time: int | None = None,
+        end_time: int | None = None,
+        limit: int | None = settings.SQL_MAX_LIMIT,
+        *,
+        time_alignment: bool = True,
+        instant: bool | None = None,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """执行单显式结果表的 UnifyQuery Reference 查询并返回 (记录列表, 响应是否完整可信)。"""
+        return self._query_reference_internal(
+            start_time=start_time,
+            end_time=end_time,
+            limit=limit,
+            require_unify_query=True,
+            time_alignment=time_alignment,
+            instant=instant,
+        )
 
     def query_log(
         self,
