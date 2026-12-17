@@ -172,6 +172,7 @@ class ClusteringRemark(SoftDeleteModel):
         verbose_name=_("来源系统"), default=get_external_app_code, max_length=32, blank=True
     )
     notice_group_id = models.IntegerField(_("告警组id"), default=0)
+    strategy_recovery_pending = models.BooleanField(_("策略创建结果待恢复"), default=False)
 
     class Meta:
         index_together = ["signature", "group_hash"]

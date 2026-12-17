@@ -580,3 +580,66 @@ def test_upstream_http_502_maps_to_sanitized_api_error(context, action):
     with pytest.raises(BKAPIError) as exc_info:
         dispatch_tool(f"{action}_log_clustering_remark", arguments(action))
     assert "secret-gateway-502-body" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_response_body_read_timeout_after_headers_maps_to_504(context, action):
+    import requests as req
+    from urllib3.exceptions import ReadTimeoutError
+
+    from api.log_search.default import ClusteringRemarkTimeoutError
+    from kernel_api.unified_mcp.errors import build_mcp_error
+
+    # 模拟收到响应头后读取正文触发 urllib3 ReadTimeoutError：
+    # 真实 requests.Response.iter_content 会将其包装为 requests.ConnectionError(ReadTimeoutError)。
+    raw = Mock()
+    raw.stream.side_effect = ReadTimeoutError(None, "/internal/pattern/7/remark/", "Read timed out.")
+    response = req.Response()
+    response.status_code = 200
+    response.raw = raw
+    context.send.return_value = response
+
+    with pytest.raises(ClusteringRemarkTimeoutError) as exc_info:
+        dispatch_tool(f"{action}_log_clustering_remark", arguments(action))
+    status_code, status, message, _data = build_mcp_error(exc_info.value, "trace-1", "req-1")
+    assert status_code == 504
+    assert status == "error"
+    assert "search_log_clustering_pattern" in message
+    assert "不要自动重试" in message
+    assert "retry later" not in message.lower()
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_chunked_body_protocol_timeout_maps_to_504_and_non_timeout_connection_error_stays_502(context, action):
+    import requests as req
+    from urllib3.exceptions import ProtocolError, ReadTimeoutError
+
+    from api.log_search.default import ClusteringRemarkTimeoutError
+    from kernel_api.unified_mcp.errors import build_mcp_error
+
+    # 分块读取正文触发 ProtocolError(ReadTimeoutError) -> requests 包装为 ChunkedEncodingError。
+    raw = Mock()
+    raw.stream.side_effect = ProtocolError(
+        "Connection broken: ReadTimeoutError",
+        ReadTimeoutError(None, "/internal/pattern/7/remark/", "Read timed out."),
+    )
+    response = req.Response()
+    response.status_code = 200
+    response.raw = raw
+    context.send.return_value = response
+
+    with pytest.raises(ClusteringRemarkTimeoutError) as exc_info:
+        dispatch_tool(f"{action}_log_clustering_remark", arguments(action))
+    status_code, status, message, _data = build_mcp_error(exc_info.value, "trace-1", "req-1")
+    assert status_code == 504
+    assert status == "error"
+    assert "search_log_clustering_pattern" in message
+    assert "不要自动重试" in message
+
+    # 非超时的连接拒绝仍保持 ConnectionError -> 502，不被误判为 504。
+    context.send.side_effect = req.ConnectionError("Connection refused")
+    with pytest.raises(req.ConnectionError) as conn_exc:
+        dispatch_tool(f"{action}_log_clustering_remark", arguments(action))
+    status_code, status, _message, _data = build_mcp_error(conn_exc.value, "trace-1", "req-1")
+    assert status_code == 502
+    assert status == "error"

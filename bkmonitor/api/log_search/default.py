@@ -586,6 +586,29 @@ class _PatternRemarkResource(IndexSetResource):
     # APIResource 按子串过滤错误日志，避免记录下游回显的原文。
     ignore_error_msg_list = ("",)
 
+    @staticmethod
+    def _is_timeout_exception(exc) -> bool:
+        """递归识别客户端超时、HTTP 504 及响应体读取超时包装异常（如 ConnectionError/ChunkedEncodingError）。"""
+        stack = [exc]
+        seen = set()
+        while stack:
+            current = stack.pop()
+            if current is None or id(current) in seen:
+                continue
+            seen.add(id(current))
+            if isinstance(current, requests.Timeout | ReadTimeoutError | TimeoutError):
+                return True
+            if getattr(getattr(current, "response", None), "status_code", None) == 504:
+                return True
+            for attr in ("__cause__", "__context__", "reason"):
+                nested = getattr(current, attr, None)
+                if isinstance(nested, BaseException):
+                    stack.append(nested)
+            for arg in getattr(current, "args", ()):
+                if isinstance(arg, BaseException):
+                    stack.append(arg)
+        return False
+
     def perform_request(self, validated_request_data):
         data = dict(validated_request_data)
         if not data.pop("bk_username", None) or not data.pop("bk_tenant_id", None):
@@ -599,15 +622,17 @@ class _PatternRemarkResource(IndexSetResource):
                     raise PermissionDenied("当前空间不能写入该聚类备注。") from None
                 if code in {"36102005", "36102001"}:
                     raise serializers.ValidationError("目标索引集未开启日志聚类，无法写入聚类备注。") from None
-            cause = exc.__cause__
-            cause_status = getattr(getattr(cause, "response", None), "status_code", None)
-            if isinstance(cause, requests.Timeout | ReadTimeoutError) or cause_status == 504:
+            if self._is_timeout_exception(exc):
                 raise ClusteringRemarkTimeoutError() from None
             raise BKAPIError(
                 system_name=self.module_name, url=self.action, result="Clustering remark request failed."
             ) from None
         except (requests.Timeout, ReadTimeoutError):
             raise ClusteringRemarkTimeoutError() from None
+        except (requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as exc:
+            if self._is_timeout_exception(exc):
+                raise ClusteringRemarkTimeoutError() from None
+            raise
 
     @staticmethod
     def record_request_data_to_span(attribute, request_data):

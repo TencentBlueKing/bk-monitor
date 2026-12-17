@@ -1033,10 +1033,11 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
             with self.assertRaises(ApiRequestError):
                 self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
 
-        # 远程超时结果未知时，必须保留本次物化副本并记录 notice_group_id，避免重试更换 remark_id 重复建策略。
+        # 远程超时结果未知时，必须保留本次物化副本并记录 notice_group_id 与待恢复标记，避免重试更换 remark_id 重复建策略。
         exact = ClusteringRemark.objects.get(group_hash=ClusteringRemark.convert_groups_to_groups_hash(CURRENT_GROUPS))
         self.assertEqual(exact.notice_group_id, 666)
         self.assertEqual(exact.strategy_id, 0)
+        self.assertTrue(exact.strategy_recovery_pending)
 
         # 重试时按通知组 + 索引集 + 分组条件做跨语言唯一回查，不依赖翻译名称，也不误覆盖无关策略。
         matching_strategy = {
@@ -1108,11 +1109,13 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
         exact.refresh_from_db()
         self.assertEqual(exact.strategy_id, 999)
         self.assertTrue(exact.strategy_enabled)
+        self.assertFalse(exact.strategy_recovery_pending)
 
-        # 若监控端返回多条匹配策略（无法唯一确认），必须停止写入并报错。
+        # 若待恢复记录在监控端返回多条匹配策略（无法唯一确认），必须停止写入并报错。
         exact.strategy_id = 0
         exact.strategy_enabled = False
-        exact.save(update_fields=["strategy_id", "strategy_enabled"])
+        exact.strategy_recovery_pending = True
+        exact.save(update_fields=["strategy_id", "strategy_enabled", "strategy_recovery_pending"])
         with patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api:
             mock_api.search_user_groups.return_value = [
                 {"id": 666, "name": "g", "bk_biz_id": BK_BIZ_ID, "users": [{"type": "user", "id": "admin"}]}
@@ -1124,19 +1127,109 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
                 self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
             mock_api.save_alarm_strategy_v3.assert_not_called()
 
+    def test_deleted_original_strategy_does_not_overwrite_cloned_strategy(self):
+        # 监控端克隆的策略保留相同通知组、索引集和聚合条件，但修改了阈值/名称。
+        # 原策略被删除后（无论直接重新启用，还是先停用再启用），都不应进入恢复逻辑去覆盖克隆副本。
+        exact = build_remark(
+            CURRENT_GROUPS,
+            remark=[INHERITED_REMARK],
+            owners=["admin"],
+            strategy_id=999,
+            strategy_enabled=True,
+            notice_group_id=666,
+            strategy_recovery_pending=False,
+        )
+        cloned_strategy = {
+            "id": 1001,
+            "name": f"test_set#{exact.id}_日志聚类数量告警_copy",
+            "notice": {"user_groups": [666]},
+            "items": [
+                {
+                    "query_configs": [
+                        {
+                            "data_source_label": "bk_log_search",
+                            "index_set_id": INDEX_SET_ID,
+                            "agg_condition": [
+                                {"key": "__dist_05", "method": "eq", "value": [SIGNATURE]},
+                                {"key": "service_name", "method": "eq", "value": ["service_a"]},
+                                {"key": "func", "method": "eq", "value": ["func_a"]},
+                            ],
+                        }
+                    ]
+                }
+            ],
+        }
+
+        def search_strategy(query_params):
+            cond = query_params["conditions"][0]
+            if cond["key"] == "strategy_id":
+                return {"strategy_config_list": []}
+            return {"strategy_config_list": [cloned_strategy]}
+
+        # 场景 1：原策略被删后直接重新启用 -> 必须按新建处理，不带 id 覆盖克隆策略 1001。
+        with patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api:
+            mock_api.search_alarm_strategy_v3.side_effect = search_strategy
+            mock_api.search_user_groups.return_value = [
+                {"id": 666, "name": "g", "bk_biz_id": BK_BIZ_ID, "users": [{"type": "user", "id": "admin"}]}
+            ]
+            mock_api.save_alarm_strategy_v3.return_value = {"id": 1002}
+
+            result = self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
+            self.assertEqual(result, {"strategy_id": 1002})
+            self.assertNotIn("id", mock_api.save_alarm_strategy_v3.call_args.kwargs["params"])
+            # 只查了原 strategy_id=999，未按 user_group_id 触发恢复查询。
+            self.assertEqual(mock_api.search_alarm_strategy_v3.call_count, 1)
+            self.assertEqual(
+                mock_api.search_alarm_strategy_v3.call_args.args[0]["conditions"],
+                [{"key": "strategy_id", "value": [999]}],
+            )
+
+        exact.refresh_from_db()
+        self.assertEqual(exact.strategy_id, 1002)
+        self.assertTrue(exact.strategy_enabled)
+        self.assertFalse(exact.strategy_recovery_pending)
+
+        # 场景 2：原策略 1002 再次被删 -> 先停用清零 strategy_id（保留 notice_group_id），再重新启用 -> 同样按新建处理。
+        with patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api:
+            mock_api.search_alarm_strategy_v3.side_effect = search_strategy
+            disabled = self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=False))
+            self.assertEqual(disabled, {"strategy_id": None})
+
+        exact.refresh_from_db()
+        self.assertEqual(exact.strategy_id, 0)
+        self.assertEqual(exact.notice_group_id, 666)
+        self.assertFalse(exact.strategy_recovery_pending)
+
+        with patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api:
+            mock_api.search_alarm_strategy_v3.side_effect = search_strategy
+            mock_api.search_user_groups.return_value = [
+                {"id": 666, "name": "g", "bk_biz_id": BK_BIZ_ID, "users": [{"type": "user", "id": "admin"}]}
+            ]
+            mock_api.save_alarm_strategy_v3.return_value = {"id": 1003}
+
+            result = self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
+            self.assertEqual(result, {"strategy_id": 1003})
+            self.assertNotIn("id", mock_api.save_alarm_strategy_v3.call_args.kwargs["params"])
+            mock_api.search_alarm_strategy_v3.assert_not_called()
+
     def test_first_enable_writeback_failure_after_remote_save_keeps_copy(self):
         build_remark(
             {"service_name": "service_a"},
             remark=[INHERITED_REMARK],
             owners=["admin"],
         )
+        real_update = self.handler._update_remark_strategy_fields
+
+        def fail_only_final_writeback(remark_obj, groups, strategy_lock=None, **updates):
+            if "strategy_id" in updates:
+                raise RuntimeError("db writeback failed")
+            return real_update(remark_obj, groups, strategy_lock=strategy_lock, **updates)
+
         with (
             patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as mock_api,
             patch("apps.log_clustering.handlers.clustering_monitor.MonitorUtils") as mock_utils,
             patch("apps.log_clustering.handlers.clustering_monitor.LogIndexSet") as mock_index_set,
-            patch.object(
-                self.handler, "_update_remark_strategy_fields", side_effect=RuntimeError("db writeback failed")
-            ),
+            patch.object(self.handler, "_update_remark_strategy_fields", side_effect=fail_only_final_writeback),
         ):
             mock_api.search_user_groups.return_value = []
             mock_utils.save_notice_group.return_value = {"id": 666}
@@ -1150,6 +1243,7 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
         exact = ClusteringRemark.objects.get(group_hash=ClusteringRemark.convert_groups_to_groups_hash(CURRENT_GROUPS))
         self.assertEqual(exact.notice_group_id, 666)
         self.assertEqual(exact.strategy_id, 0)
+        self.assertTrue(exact.strategy_recovery_pending)
 
     def test_first_enable_failure_preserves_remark_modified_concurrently(self):
         build_remark(
@@ -1184,6 +1278,7 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
         self.assertEqual([item["remark"] for item in exact.remark], ["inherited remark", "concurrent"])
         self.assertEqual(exact.notice_group_id, 666)
         self.assertEqual(exact.strategy_id, 0)
+        self.assertFalse(exact.strategy_recovery_pending)
 
     def test_lock_strategy_renews_redis_lock_detects_loss_and_ignores_release_error(self):
         import time

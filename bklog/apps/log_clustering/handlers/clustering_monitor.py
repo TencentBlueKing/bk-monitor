@@ -701,9 +701,16 @@ class ClusteringMonitorHandler:
                 and not current.strategy_enabled
             ):
                 current.delete()
-            elif notice_group_id and not current.notice_group_id:
+                return
+            update_fields = []
+            if notice_group_id and not current.notice_group_id:
                 current.notice_group_id = notice_group_id
-                current.save(update_fields=["notice_group_id"])
+                update_fields.append("notice_group_id")
+            if allow_delete and current.strategy_recovery_pending:
+                current.strategy_recovery_pending = False
+                update_fields.append("strategy_recovery_pending")
+            if update_fields:
+                current.save(update_fields=update_fields)
 
     @staticmethod
     def _normalize_int_id(value):
@@ -851,11 +858,13 @@ class ClusteringMonitorHandler:
                 remark_id = remark_obj.id
                 strategy_id = remark_obj.strategy_id
                 notice_group_id = remark_obj.notice_group_id
+                recovery_pending = bool(remark_obj.strategy_recovery_pending)
                 owners = list(remark_obj.owners or [])
 
             created_notice_group_id = 0
             strategy_save_attempted = False
             saved_strategy_id = 0
+            track_recovery = False
             try:
                 if strategy_id:
                     conditions = [{"key": "strategy_id", "value": [strategy_id]}]
@@ -864,12 +873,14 @@ class ClusteringMonitorHandler:
                     )
                     if not result_data["strategy_config_list"]:
                         strategy_id = 0
+                        recovery_pending = False
                         self._update_remark_strategy_fields(
                             remark_obj,
                             groups,
                             strategy_lock=strategy_lock,
                             strategy_id=0,
                             strategy_enabled=False,
+                            strategy_recovery_pending=False,
                         )
                         if not params["strategy_enabled"]:
                             return {"strategy_id": None}
@@ -1013,9 +1024,15 @@ class ClusteringMonitorHandler:
                     "notice": notice,
                 }
 
-                if not strategy_id and notice_group_id and not created_notice_group_id and params["strategy_enabled"]:
-                    # 仅对复用已有通知组的重试场景按通知组+索引集+分组条件做跨语言唯一回查，
-                    # 首次新建通知组不会误命中业务内其他策略。
+                if (
+                    not strategy_id
+                    and recovery_pending
+                    and notice_group_id
+                    and not created_notice_group_id
+                    and params["strategy_enabled"]
+                ):
+                    # 仅对“首次创建结果未知”的持久化记录执行跨语言唯一回查；
+                    # 已确认原策略被删除时直接按新建处理，避免误匹配并覆盖监控端克隆出的独立策略。
                     strategy_id = self._recover_existing_pattern_strategy_id(
                         notice_group_id=notice_group_id,
                         label_index_set_id=label_index_set_id,
@@ -1024,6 +1041,22 @@ class ClusteringMonitorHandler:
 
                 if strategy_id:
                     request_params["id"] = strategy_id
+
+                # 仅对本次新建专用通知组（或前一次创建结果仍未知）的首次建策略持久化待恢复标记，
+                # 在调用远程保存前落盘，确保超时、进程异常或后续本地回写失败时均可安全恢复且不误命中历史克隆副本。
+                track_recovery = (
+                    (not strategy_id)
+                    and params["strategy_enabled"]
+                    and (bool(created_notice_group_id) or recovery_pending)
+                )
+                if track_recovery:
+                    self._update_remark_strategy_fields(
+                        remark_obj,
+                        groups,
+                        strategy_lock=strategy_lock,
+                        notice_group_id=notice_group_id,
+                        strategy_recovery_pending=True,
+                    )
 
                 strategy_lock.ensure_owned()
                 strategy_save_attempted = True
@@ -1037,14 +1070,15 @@ class ClusteringMonitorHandler:
                     strategy_id=strategy_id,
                     strategy_enabled=params["strategy_enabled"],
                     notice_group_id=notice_group_id,
+                    strategy_recovery_pending=False,
                 )
             except Exception as exc:
+                # 仅在确认监控端未创建策略（未发保存请求或收到明确业务拒绝）时撤销本次新建副本或清除待恢复标记；
+                # 超时/结果未知或拿到策略 ID 后回写失败必须保留副本、通知组与待恢复状态，避免失联和重复创建。
+                allow_delete = (not strategy_save_attempted) or (
+                    not saved_strategy_id and isinstance(exc, ApiResultError)
+                )
                 if created_by_strategy:
-                    # 仅在确认监控端未创建策略（未发保存请求或收到明确业务拒绝）时撤销本次新建副本；
-                    # 超时/结果未知或拿到策略 ID 后回写失败必须保留副本与通知组关联，避免失联和重复创建。
-                    allow_delete = (not strategy_save_attempted) or (
-                        not saved_strategy_id and isinstance(exc, ApiResultError)
-                    )
                     try:
                         self._cleanup_materialized_remark_on_failure(
                             remark_id,
@@ -1058,6 +1092,20 @@ class ClusteringMonitorHandler:
                     except Exception:  # pylint: disable=broad-except
                         logger.warning(
                             "Failed to cleanup materialized remark(%s) after strategy save failure.",
+                            remark_id,
+                            exc_info=True,
+                        )
+                elif track_recovery and allow_delete:
+                    try:
+                        self._update_remark_strategy_fields(
+                            remark_obj,
+                            groups,
+                            strategy_lock=strategy_lock,
+                            strategy_recovery_pending=False,
+                        )
+                    except Exception:  # pylint: disable=broad-except
+                        logger.warning(
+                            "Failed to reset strategy_recovery_pending on remark(%s) after strategy save failure.",
                             remark_id,
                             exc_info=True,
                         )
