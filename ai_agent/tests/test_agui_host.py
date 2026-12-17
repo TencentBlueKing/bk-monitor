@@ -59,6 +59,58 @@ def test_session_update_is_authorized_for_the_owner(owner_field):
     api.update_chat_session.assert_not_called()
 
 
+def test_session_detail_created_by_owner_is_accepted_without_list_lookup():
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    api = interface.api_client.api
+    response = {
+        "result": True,
+        "data": {
+            "session_code": "s1",
+            "created_by": "alice",
+            "updated_by": "alice",
+            "is_temporary": True,
+        },
+    }
+    api.retrieve_chat_session.return_value = response
+
+    assert interface.retrieve_owned_chat_session("s1", username="alice") == response
+    api.list_chat_session.assert_not_called()
+
+
+def test_session_detail_created_by_for_another_user_is_rejected():
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    api = interface.api_client.api
+    api.retrieve_chat_session.return_value = {
+        "result": True,
+        "data": {"session_code": "s1", "created_by": "bob", "is_temporary": True},
+    }
+    api.list_chat_session.return_value = {
+        "result": True,
+        "data": {"results": [{"session_code": "s1"}], "count": 1},
+    }
+
+    with pytest.raises(NotFound):
+        interface.retrieve_owned_chat_session("s1", username="alice")
+    api.list_chat_session.assert_not_called()
+
+
+def test_access_only_does_not_use_created_by_detail_as_owner():
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    api = interface.api_client.api
+    api.retrieve_chat_session.return_value = {
+        "result": True,
+        "data": {"session_code": "s1", "created_by": "alice", "is_temporary": True},
+    }
+    api.list_chat_session.return_value = {"result": True, "data": []}
+
+    with pytest.raises(NotFound):
+        interface.retrieve_owned_chat_session("s1", username="alice", access_only=True)
+    api.list_chat_session.assert_called_once()
+
+
 def test_legacy_session_without_owner_is_checked_against_user_session_list(monkeypatch):
     monkeypatch.setattr(settings, "AI_AGENT_STREAM_PROTOCOL", "agui", raising=False)
     interface = AIDevInterface.__new__(AIDevInterface)
