@@ -7,7 +7,12 @@ from bkm_space.utils import bk_biz_id_to_space_uid
 from core.drf_resource import api
 from kernel_api.resource.mcp_response import MCPResource as Resource
 from kernel_api.resource.log_collection import get_log_access_type
-from kernel_api.resource.log_collection_common import StrictMCPSerializer
+from kernel_api.resource.log_collection_common import (
+    StrictMCPSerializer,
+    ensure_clean_config_editable,
+    resolve_storage_cluster,
+    validate_storage_update,
+)
 from kernel_api.resource.log_collection_discovery import ensure_storage_clusters_visible
 from kernel_api.resource.log_collection_special_create import (
     BkDataIndexSerializer,
@@ -91,7 +96,7 @@ class UpdateCustomReportResource(Resource):
                 raise serializers.ValidationError(
                     {
                         "etl_config": "修改清洗配置须同时提交非空的 etl_config、etl_params 和 fields。"
-                        "本接口不支持清空清洗配置，请使用 update_log_collector_clean_config 完整替换。"
+                        "已关联模板时请修改模板或先解除关联。恢复纯文本请使用 update_log_collector_clean_config 完整替换。"
                     }
                 )
             return attrs
@@ -101,10 +106,11 @@ class UpdateCustomReportResource(Resource):
                 raise serializers.ValidationError("写操作必须由用户确认，请设置 confirm=true")
             return value
 
-    def _preserve_storage(self, request_data: dict, collector: dict) -> None:
+    def _preserve_storage(self, bk_biz_id: int, request_data: dict, collector: dict) -> None:
         # custom_update 会将默认保留期、分片和副本写回。只有原 Doris 集群可以缺少 ES 专用参数。
         same_cluster = str(collector.get("storage_cluster_id")) == str(request_data["storage_cluster_id"])
         same_doris = same_cluster and collector.get("storage_cluster_type") == "doris"
+        check_tiering = request_data.get("allocation_min_days", 0) > 0
         fields = self.RequestSerializer().fields
         for field in ("retention", "allocation_min_days", "storage_replies", "es_shards"):
             if field in request_data:
@@ -117,10 +123,9 @@ class UpdateCustomReportResource(Resource):
             except ValidationError:
                 raise ValidationError({field: "无法保留当前存储参数，请确认后显式指定该字段。"}) from None
 
-        # OTLP 采集项缺省时会重设排序和定位字段。
-        for field in ("sort_fields", "target_fields"):
-            if field not in request_data and collector.get(field) is not None:
-                request_data[field] = collector[field]
+        if not same_cluster or check_tiering:
+            cluster = resolve_storage_cluster(bk_biz_id, request_data["storage_cluster_id"])
+            validate_storage_update(request_data, cluster)
 
     def perform_request(self, validated_request_data):
         request_data = dict(validated_request_data)
@@ -135,6 +140,9 @@ class UpdateCustomReportResource(Resource):
         ensure_collector_belongs_to_biz(collector, bk_biz_id)
         ensure_custom_report(collector)
 
+        if "etl_config" in request_data:
+            ensure_clean_config_editable(collector)
+
         # 日志端会为省略的字段补默认值，并将空描述替换为采集项名称。
         for field in ("category_id", "description", "is_display"):
             if field in request_data:
@@ -145,8 +153,9 @@ class UpdateCustomReportResource(Resource):
             request_data[field] = value
 
         if "storage_cluster_id" in request_data:
-            self._preserve_storage(request_data, collector)
+            self._preserve_storage(bk_biz_id, request_data, collector)
 
+        # 不用预读的快照补齐排序或定位字段，交由日志端保存时保留最新值。
         result = api.log_search.update_custom_report(
             collector_config_id=collector_config_id,
             enforce_permission=True,

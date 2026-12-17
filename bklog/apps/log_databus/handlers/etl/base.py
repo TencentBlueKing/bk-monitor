@@ -63,7 +63,7 @@ from apps.log_search.constants import (
     FieldDateFormatEnum,
 )
 from apps.log_search.handlers.index_set import IndexSetHandler
-from apps.log_search.models import Scenario
+from apps.log_search.models import LogIndexSet, Scenario
 from apps.models import model_to_dict
 from apps.utils.db import array_group
 from apps.utils.local import get_request_username
@@ -359,6 +359,17 @@ class EtlHandler:
         index_set_name = _("[采集项]") + self.data.collector_config_name
 
         if self.data.index_set_id:
+            # 在本地保存事务里锁定索引集并补齐未传字段，不跨 metadata 请求持锁。
+            if sort_fields is None or target_fields is None:
+                current = (
+                    LogIndexSet.objects.select_for_update()
+                    .only("sort_fields", "target_fields")
+                    .get(index_set_id=self.data.index_set_id)
+                )
+                if sort_fields is None:
+                    sort_fields = current.sort_fields
+                if target_fields is None:
+                    target_fields = current.target_fields
             index_set_handler = IndexSetHandler(index_set_id=self.data.index_set_id)
             if not view_roles:
                 view_roles = index_set_handler.data.view_roles

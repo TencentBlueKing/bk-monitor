@@ -82,6 +82,7 @@ def test_update_custom_report_forwards_parent_index_set_ids(monkeypatch, changes
                         "bk_biz_id": 2,
                         "collector_scenario_id": "custom",
                         "custom_type": "log",
+                        "storage_cluster_id": 3,
                         **current,
                     }
                 ),
@@ -156,8 +157,60 @@ def test_custom_report_preserves_doris_retention_when_updating_sort_fields(custo
     payload = custom_report.update_custom_report.call_args.kwargs
     assert payload["retention"] == 30
     assert payload["sort_fields"] == ["time"]
-    assert payload["target_fields"] == ["host"]
+    assert "target_fields" not in payload
     assert "es_shards" not in payload
+
+
+def test_custom_report_omits_unchanged_index_fields_and_keeps_explicit_empty_lists(custom_report):
+    custom_report.data_bus_collectors.return_value.update(sort_fields=["time"], clean_template_id=9)
+    update_custom_storage(retention=20)
+    payload = custom_report.update_custom_report.call_args.kwargs
+    assert "target_fields" not in payload
+    assert "sort_fields" not in payload
+    update_custom_storage(sort_fields=[], target_fields=[])
+    payload = custom_report.update_custom_report.call_args.kwargs
+    assert payload["target_fields"] == payload["sort_fields"] == []
+
+
+def test_custom_report_rejects_clean_changes_on_bound_template(custom_report):
+    custom_report.data_bus_collectors.return_value["clean_template_id"] = 9
+    with pytest.raises(ValidationError, match="解除关联"):
+        update_custom_storage(
+            etl_config="bk_log_json",
+            etl_params={"retain_original_text": True},
+            fields=[{"field_name": "key", "field_type": "string", "is_delete": False}],
+        )
+    custom_report.update_custom_report.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("current_id", "changes"),
+    [(2, {}), (2, {"allocation_min_days": 2}), (3, {"allocation_min_days": 2})],
+)
+def test_custom_report_checks_target_tiering_before_any_write(monkeypatch, custom_report, current_id, changes):
+    custom_report.data_bus_collectors.return_value["storage_cluster_id"] = current_id
+    resolve = Mock(return_value={"enable_hot_warm": False})
+    monkeypatch.setattr(special_update_module, "resolve_storage_cluster", resolve)
+    with pytest.raises(ValidationError, match="allocation_min_days"):
+        update_custom_storage(description="edited", **changes)
+    resolve.assert_called_once_with(2, 3)
+    custom_report.update_custom_report.assert_not_called()
+
+
+def test_custom_report_allows_explicit_zero_when_switching_to_non_tiered_cluster(monkeypatch, custom_report):
+    custom_report.data_bus_collectors.return_value["storage_cluster_id"] = 2
+    monkeypatch.setattr(special_update_module, "resolve_storage_cluster", Mock(return_value={"enable_hot_warm": False}))
+    update_custom_storage(allocation_min_days=0)
+    assert custom_report.update_custom_report.call_args.kwargs["allocation_min_days"] == 0
+
+
+def test_custom_report_checks_target_limits_before_switch(monkeypatch, custom_report):
+    custom_report.data_bus_collectors.return_value["storage_cluster_id"] = 2
+    cluster = {"enable_hot_warm": True, "setup_config": {"retention_days_max": 10}}
+    monkeypatch.setattr(special_update_module, "resolve_storage_cluster", Mock(return_value=cluster))
+    with pytest.raises(ValidationError, match="retention"):
+        update_custom_storage()
+    custom_report.update_custom_report.assert_not_called()
 
 
 def test_custom_report_requires_retention_even_for_doris(custom_report):

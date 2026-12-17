@@ -207,6 +207,16 @@ def test_update_clean_config_forwards_complete_payload_and_returns_readback(monk
     }
 
 
+def test_full_replacement_rejects_bound_template_but_storage_update_keeps_it(storage_backend):
+    collector, _, _, write = storage_backend
+    collector["clean_template_id"] = 9
+    with pytest.raises(ValidationError, match="解除关联"):
+        UpdateLogCollectorCleanConfigResource().perform_request(build_request_data())
+    write.assert_not_called()
+    update_storage(retention=6)
+    assert write.call_args.kwargs["storage_only"] is True
+
+
 def test_update_clean_config_rejects_cross_business_before_write(monkeypatch):
     monkeypatch.setattr(
         api.log_search,

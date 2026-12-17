@@ -403,11 +403,6 @@ class TransferEtlHandler(EtlHandler):
                             f"{EtlStorage.separator_node_name}.", ""
                         )
 
-        if sort_fields is None and index_set_obj:
-            sort_fields = index_set_obj.sort_fields
-        if target_fields is None and index_set_obj:
-            target_fields = index_set_obj.target_fields
-
         # 1. meta-创建/修改结果表
         etl_storage = EtlStorage.get_instance(etl_config=etl_config)
         etl_storage.update_or_create_result_table(
@@ -423,8 +418,9 @@ class TransferEtlHandler(EtlHandler):
             es_version=es_version,
             hot_warm_config=cluster_info["cluster_config"].get("custom_option", {}).get("hot_warm_config"),
             es_shards=es_shards,
-            sort_fields=sort_fields,
-            target_fields=target_fields,
+            # 预读快照仅用于组装结果表。落库和失败重试保留 None，避免把旧字段写回索引集。
+            sort_fields=index_set_obj.sort_fields if sort_fields is None and index_set_obj else sort_fields,
+            target_fields=index_set_obj.target_fields if target_fields is None and index_set_obj else target_fields,
             total_shards_per_node=total_shards_per_node,
             labels=labels,
             resave_v4_source=resave_v4_source,

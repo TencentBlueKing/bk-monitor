@@ -642,11 +642,12 @@ class CollectorHandler:
 
         custom_config = get_custom(self.data.custom_type)
 
-        # otlp 上报自动补充 target_fields、sort_fields 默认值
-        if not target_fields and custom_config.default_target_fields:
-            target_fields = custom_config.default_target_fields.copy()
-        if not sort_fields and custom_config.default_sort_fields:
-            sort_fields = custom_config.default_sort_fields.copy()
+        # 仅初始化索引集时补 OTLP 默认值。已有索引集未传则保留，显式 [] 表示清空。
+        if not self.data.index_set_id:
+            if target_fields is None and custom_config.default_target_fields:
+                target_fields = custom_config.default_target_fields.copy()
+            if sort_fields is None and custom_config.default_sort_fields:
+                sort_fields = custom_config.default_sort_fields.copy()
 
         if etl_params and fields:
             # 1. 传递了清洗参数，则优先级最高
@@ -1255,17 +1256,17 @@ class CollectorHandler:
             params["alias"] = alias
 
         prefix = "来源于日志平台，采集项：" if name else "来源于日志平台"
-        suffix = "，采集项 ID：{}".format(self.data.collector_config_id)
+        suffix = f"，采集项 ID：{self.data.collector_config_id}"
         if self.data.index_set_id is not None:
-            suffix += "，索引集 ID：{}".format(self.data.index_set_id)
+            suffix += f"，索引集 ID：{self.data.index_set_id}"
         budget = max(0, NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH - len(prefix) - len(suffix))
         display_name = name[:budget]
         remaining = budget - len(display_name)
         # 括号段至少需要「（」、1 个字符的英文名和「）」，放不下时整段省略
         bracket = ""
         if name and name_en and remaining >= 3:
-            bracket = "（{}）".format(name_en[: remaining - 2])
-        params["description"] = "{}{}{}{}".format(prefix, display_name, bracket, suffix)
+            bracket = f"（{name_en[: remaining - 2]}）"
+        params["description"] = f"{prefix}{display_name}{bracket}{suffix}"
         return params
 
     def _namespace_data_id(self):

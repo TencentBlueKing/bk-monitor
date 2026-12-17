@@ -13,10 +13,11 @@ from kernel_api.resource.log_collection_common import (
     STORAGE_PARAM_FIELDS,
     StrictMCPSerializer,
     collector_clean_fields,
+    ensure_clean_config_editable,
     normalize_json_list,
     normalize_json_object,
     resolve_storage_cluster,
-    validate_storage_limits,
+    validate_storage_update,
 )
 
 SUPPORTED_ETL_CONFIGS = (
@@ -173,6 +174,7 @@ class UpdateLogCollectorCleanConfigResource(Resource):
             )
 
     def prepare_write(self, collector, bk_biz_id, request_data):
+        ensure_clean_config_editable(collector)
         self.ensure_table_id_matches_collector(collector, request_data["table_id"])
         if request_data["etl_config"] == "bk_log_text":
             ignored_fields = [
@@ -347,15 +349,5 @@ class UpdateLogCollectorStorageResource(UpdateLogCollectorCleanConfigResource):
             "allocation_min_days": (collector.get("allocation_min_days") or 0) if hot_warm and not switched else 0,
             **request_data,
         }
-        if storage["allocation_min_days"] > 0 and not hot_warm:
-            raise ValidationError(
-                {
-                    "allocation_min_days": [
-                        "Selected storage cluster does not enable hot-warm tiering; allocation_min_days must be 0."
-                    ]
-                }
-            )
-        if storage["allocation_min_days"] > storage["retention"]:
-            raise ValidationError({"allocation_min_days": ["allocation_min_days cannot exceed retention."]})
-        validate_storage_limits(storage, setup)
+        validate_storage_update(storage, cluster)
         return {**storage, "storage_only": True}, []
