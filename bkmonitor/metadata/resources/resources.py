@@ -547,8 +547,15 @@ class ModifyResultTableResource(Resource):
             bk_tenant_id=bk_tenant_id,
             origin_table_id=result_table.table_id,
         ).values_list("table_id", flat=True)
-        virtual_table_ids = sorted(set(chain(es_virtual_table_ids, doris_virtual_table_ids)))
-        table_ids = [result_table.table_id, *virtual_table_ids]
+        virtual_table_ids = set(chain(es_virtual_table_ids, doris_virtual_table_ids))
+        # 默认回写时 clustered 直接引用源表。已交给聚类异步发布的路由不能再同步等待 BMW。
+        if result_table.is_enable and any(t.endswith("_clustered.__default__") for t in virtual_table_ids):
+            for sink in models.LogClusteringSinkConfig.objects.filter(
+                bk_tenant_id=bk_tenant_id, table_id=result_table.table_id, attached=True
+            ):
+                if sink.result.get("mode") != "append":
+                    virtual_table_ids.discard(f"bklog_index_set_{sink.binding['index_id']}_clustered.__default__")
+        table_ids = [result_table.table_id, *sorted(virtual_table_ids)]
 
         logger.info(
             "ModifyResultTableResource: result table modified, now push routes for table_ids->[%s]",

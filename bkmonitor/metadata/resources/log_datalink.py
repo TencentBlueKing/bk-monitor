@@ -10,6 +10,7 @@ specific language governing permissions and limitations under the License.
 
 import datetime
 import logging
+import re
 from typing import Any
 
 from django.db.models import Q
@@ -23,6 +24,7 @@ from bkmonitor.utils.request import get_request_tenant_id
 from bkmonitor.utils.serializers import TenantIdField
 from bkmonitor.utils.user import get_request_username
 from core.drf_resource import Resource
+from core.errors.alarm_backends import LockError
 from metadata import config, models
 from metadata.models.constants import BULK_CREATE_BATCH_SIZE, BULK_UPDATE_BATCH_SIZE, EsSourceType
 from metadata.service.space_redis import SpaceTableIDRedis
@@ -164,6 +166,7 @@ def _sync_es_route_storage(
     requested_cluster_id: int | None,
     index_set: str | None,
     source_type: str | None,
+    publish_route_on_create: bool = True,
 ) -> None:
     """同步 ES 日志路由 Storage，并将结果表切换为 ES。
 
@@ -202,6 +205,7 @@ def _sync_es_route_storage(
             need_create_index=False,
             origin_table_id=resolved_origin_table_id,
             create_storage_cluster_record=False,
+            publish_route_on_create=publish_route_on_create,
         )
     else:
         update_values = {
@@ -302,6 +306,7 @@ def _create_or_update_log_router(
     source_type: str | None = None,
     requested_origin_table_id: str | None = None,
     bkbase_table_id: str | None = None,
+    publish_route_on_create: bool = True,
 ) -> models.ResultTable | None:
     """创建或更新日志路由的 ResultTable、options 和目标 Storage。"""
 
@@ -341,6 +346,7 @@ def _create_or_update_log_router(
             requested_cluster_id=requested_cluster_id,
             index_set=index_set,
             source_type=source_type,
+            publish_route_on_create=publish_route_on_create,
         )
     else:
         _sync_doris_route_storage(
@@ -469,6 +475,64 @@ class CreateOrUpdateLogRouter(Resource):
             )
 
 
+def _clustering_route_sink_ids(tenant, table_info_list):
+    """事务外按索引集定位候选主键，避免加锁扫描 JSON 字段。"""
+    index_ids = {}
+    for info in table_info_list:
+        if (
+            info.get("storage_type", models.ClusterInfo.TYPE_ES) != models.ClusterInfo.TYPE_ES
+            or info.get("is_enable") is False
+        ):
+            continue
+        match = re.fullmatch(r"bklog_index_set_(\d+)_(?:pattern|clustered)\.__default__", info["table_id"])
+        if match:
+            index_ids[info["table_id"]] = match.group(1)
+    if not index_ids:
+        return {}
+
+    candidates = (
+        models.LogClusteringSinkConfig.objects.filter(
+            bk_tenant_id=tenant, binding__index_id__in=set(index_ids.values())
+        )
+        .order_by("pk")
+        .values_list("binding__index_id", "pk")
+    )
+    by_index = {}
+    for index_id, pk in candidates:
+        by_index.setdefault(str(index_id), pk)
+    return {table_id: by_index[index_id] for table_id, index_id in index_ids.items() if index_id in by_index}
+
+
+def _lock_clustering_route_sinks(tenant, sink_ids):
+    """可重复读下，先按主键顺序锁定本批 Sink，再读取切群提交后的路由和存储。"""
+    if not sink_ids:
+        return {}
+    pks = set(sink_ids.values())
+    locked = {
+        sink.pk: sink
+        for sink in models.LogClusteringSinkConfig.objects.select_for_update()
+        .filter(bk_tenant_id=tenant, pk__in=pks)
+        .order_by("pk")
+    }
+    if locked.keys() != pks:
+        raise serializers.ValidationError("log clustering route is no longer current")
+    return {table_id: locked[pk] for table_id, pk in sink_ids.items()}
+
+
+def _clustering_route_cluster(tenant, table_info, sink):
+    """旧版重放会携带历史集群，仅接管当前聚类拥有的路由。"""
+    from metadata.models.data_link.log_clustering import clustering_routes
+
+    if sink:
+        origin = clustering_routes(sink).get(table_info["table_id"])
+        if not sink.attached or not origin or origin != table_info.get("origin_table_id"):
+            raise serializers.ValidationError("log clustering route is no longer current")
+        return models.ESStorage.objects.get(bk_tenant_id=tenant, table_id=origin).storage_cluster_id
+    if table_info.get("follow_origin_storage"):
+        raise serializers.ValidationError("log clustering route has no matching sink")
+    return table_info.get("cluster_id")
+
+
 class BulkCreateOrUpdateLogRouter(Resource):
     class RequestSerializer(serializers.Serializer):
         bk_tenant_id = TenantIdField(label="租户ID")
@@ -479,6 +543,7 @@ class BulkCreateOrUpdateLogRouter(Resource):
         class TableInfoSerializer(ParamsSerializer):
             table_id = serializers.CharField(required=True, label="结果表ID")
             cluster_id = serializers.IntegerField(required=False, allow_null=True, label="集群ID")
+            follow_origin_storage = serializers.BooleanField(required=False, default=False)
             index_set = serializers.CharField(required=False, allow_blank=True, label="索引集规则")
             source_type = serializers.CharField(required=False, allow_blank=True, label="数据源类型")
             bkbase_table_id = serializers.CharField(required=False, label="计算平台结果表ID")
@@ -519,7 +584,9 @@ class BulkCreateOrUpdateLogRouter(Resource):
 
         # 批量处理所有表信息
         processed_table_ids = []
+        sink_ids = _clustering_route_sink_ids(bk_tenant_id, table_info_list)
         with atomic(config.DATABASE_CONNECTION_NAME):
+            sinks = _lock_clustering_route_sinks(bk_tenant_id, sink_ids)
             table_mapping = {
                 table.table_id: table
                 for table in models.ResultTable.objects.filter(
@@ -533,7 +600,11 @@ class BulkCreateOrUpdateLogRouter(Resource):
                 options = table_info["options"]
                 is_enable = table_info.get("is_enable")
                 requested_origin_table_id = table_info.get("origin_table_id")
-                requested_cluster_id = table_info.get("cluster_id")
+                requested_cluster_id = (
+                    _clustering_route_cluster(bk_tenant_id, table_info, sinks.get(table_id))
+                    if storage_type == models.ClusterInfo.TYPE_ES and is_enable is not False
+                    else table_info.get("cluster_id")
+                )
                 index_set = table_info.get("index_set")
                 source_type = table_info.get("source_type")
                 bkbase_table_id = table_info.get("bkbase_table_id")
@@ -553,6 +624,8 @@ class BulkCreateOrUpdateLogRouter(Resource):
                         source_type=source_type,
                         requested_origin_table_id=requested_origin_table_id,
                         bkbase_table_id=bkbase_table_id,
+                        # 聚类虚拟表等别名和整批路由提交后，再持发布锁统一刷新。
+                        publish_route_on_create=table_id not in sinks,
                     )
                     if result_table is None:
                         logger.info(
@@ -586,13 +659,19 @@ class BulkCreateOrUpdateLogRouter(Resource):
             self._cleanup_excess_data_label_config(bk_tenant_id, data_label, processed_table_ids)
 
         self._push_space_routes(space_type, space_id)
-        if processed_table_ids:
-            logger.info("CreateOrUpdateLogDataLink: pushing routes for %d tables", len(processed_table_ids))
-            SpaceTableIDRedis().push_table_id_detail(
-                bk_tenant_id=bk_tenant_id,
-                table_id_list=processed_table_ids,
-                is_publish=True,
-            )
+        client = SpaceTableIDRedis()
+        ordinary_routes = [table_id for table_id in processed_table_ids if table_id not in sinks]
+        if ordinary_routes:
+            client.push_table_id_detail(bk_tenant_id=bk_tenant_id, table_id_list=ordinary_routes, is_publish=True)
+        if sinks:
+            # 首次注册或重放与切群任务可能交错。锁被占用时重新排队，不能在锁外发布旧快照。
+            from metadata.task.tasks import retry_clustering_routes
+
+            routes = [table_id for table_id in processed_table_ids if table_id in sinks]
+            try:
+                client.push_clustering_routes(bk_tenant_id, routes)
+            except LockError:
+                retry_clustering_routes.apply_async(args=(bk_tenant_id, routes), retry=False)
         if data_label and processed_table_ids:
             logger.info("CreateOrUpdateLogDataLink: pushing data_label route for [%s]", data_label)
             SpaceTableIDRedis().push_data_label_table_ids(
