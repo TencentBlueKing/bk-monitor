@@ -280,7 +280,11 @@ def _reply(receipt, component):
             return "暂无这条告警的独立分析。下方卡片展示关联故障的排查线索，单条告警的根因仍需核实。"
         result = REPORT_REPLY if component == "report" else PANEL_REPLY
         return result + (receipt.get("report_note") or "")
-    if receipt.get("panel_errors") and receipt.get("error") in {"permission_denied", "authorization_unavailable"}:
+    if receipt.get("panel_errors") and receipt.get("error") in {
+        "permission_denied",
+        "authorization_unavailable",
+        "unsupported_log_index_set",
+    }:
         from ai_agent.services.alert_diagnosis_cards import panel_permission_hint
 
         return panel_permission_hint(receipt["panel_errors"])

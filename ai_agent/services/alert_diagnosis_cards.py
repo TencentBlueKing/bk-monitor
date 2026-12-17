@@ -1524,7 +1524,9 @@ def _project_incident_context(raw: dict, alert_id: str, components: list[str]) -
 def panel_permission_hint(panel_errors: dict[str, str]) -> str:
     messages = []
     for panel, label in (("log", "日志索引集"), ("trace", "Trace 应用")):
-        if panel_errors.get(panel) == "permission_denied":
+        if panel_errors.get(panel) == "unsupported_log_index_set":
+            messages.append("当前不支持展示该类型日志索引集的分析数据。")
+        elif panel_errors.get(panel) == "permission_denied":
             messages.append(f"当前用户无权查看该{label}的分析数据。")
         elif panel_errors.get(panel) == "authorization_unavailable":
             messages.append(f"暂时无法核实{label}的查看权限，请稍后重试。")
@@ -1607,7 +1609,7 @@ def project_alert_analysis_result(
         if decision == "granted":
             return True
         panel_errors[panel_name] = (
-            "permission_denied" if decision == "permission_denied" else "authorization_unavailable"
+            decision if decision in {"permission_denied", "unsupported_log_index_set"} else "authorization_unavailable"
         )
         return False
 
@@ -1846,10 +1848,14 @@ def project_alert_analysis_result(
 
     if not cards and panel_errors:
         # 资源权限失败时不能按无分析结果处理，否则直查会错误触发原始数据补查。
+        # 仅有不支持的索引集时不续查。混合报告仍允许用户恢复其他面板的权限后重试。
+        status = next(
+            reason
+            for reason in ("permission_denied", "authorization_unavailable", "unsupported_log_index_set")
+            if reason in panel_errors.values()
+        )
         return {
-            "status": "permission_denied"
-            if "permission_denied" in panel_errors.values()
-            else "authorization_unavailable",
+            "status": status,
             "panel_errors": panel_errors,
             "hint": panel_permission_hint(panel_errors),
             "cards": [],
@@ -2076,7 +2082,10 @@ def _fetch_standalone_alert_analysis(
                     result["_submission_confirmed"] = result["status"] != "alert_analysis_subject_mismatch" and raw.get(
                         "status"
                     ) in ("pending", "running", "succeeded", "failed")
-                    if result["_submission_confirmed"] and result.get("panel_errors") and not result.get("cards"):
+                    if result.get("panel_errors") and result["status"] in {
+                        "permission_denied",
+                        "authorization_unavailable",
+                    }:
                         # 幂等重放可能直接返回已完成的报告。任务号只进服务端回执，不进工具错误消息。
                         result["_submission_analysis_id"] = raw["analysis_id"]
                 if result.get("source_type") in {"incident_analysis", "incident_context"}:
@@ -2260,7 +2269,12 @@ def load_and_project_alert_diagnosis(
         if submission:
             submission.confirmed = confirmed
             submission.confirmed_analysis_id = confirmed_id
-    if standalone["status"] in {"permission_denied", "alert_analysis_subject_mismatch", "authorization_unavailable"}:
+    if standalone["status"] in {
+        "permission_denied",
+        "alert_analysis_subject_mismatch",
+        "authorization_unavailable",
+        "unsupported_log_index_set",
+    }:
         return standalone
 
     timeline_data = {

@@ -42,6 +42,10 @@ class AuthorizationUnavailable(APIException):
     default_detail = "Permission service is unavailable. The request was not authorized."
 
 
+class UnsupportedLogIndexSet(ValidationError):
+    """原生权限不支持该索引集类型，仍按 DRF 校验失败响应。"""
+
+
 class MCPPermissionDenied(PermissionDenied):
     """保留权限状态中的 bool/null 类型，同时兼容 DRF 异常 introspection。"""
 
@@ -482,14 +486,17 @@ def _log_resource(spec, bk_biz_id, item):
         # 日志 IAM V3 引用监控空间资源，而不是日志系统内自建的 space。
         return Resource("bk_monitorv3", "space", str(bk_biz_id), {"name": str(bk_biz_id)})
     # ponytail: SaaS 兜底只支持普通索引集（含业务关联空间）；平台级／分组索引集需要后续显式建模。
+    unsupported_message = (
+        "Native log MCP does not yet support platform or grouped index sets, or incomplete catalog metadata."
+    )
     if (
-        item.get("is_platform_index") is not False
-        or item.get("is_group") is not False
+        item.get("is_platform_index") is True
+        or item.get("is_group") is True
         or item.get("platform_index_owner_space_uid")
     ):
-        raise ValidationError(
-            "Native log MCP does not yet support platform or grouped index sets, or incomplete catalog metadata."
-        )
+        raise UnsupportedLogIndexSet(unsupported_message)
+    if item.get("is_platform_index") is not False or item.get("is_group") is not False:
+        raise ValidationError(unsupported_message)
     from bkm_space.utils import space_uid_to_bk_biz_id
 
     # 与日志平台 Indices.create_simple_instance() 一致按归属空间鉴权；

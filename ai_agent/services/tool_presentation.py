@@ -725,6 +725,7 @@ def build_generative_ui_tools(
     from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
     from kernel_api.unified_mcp.permissions import (
         AuthorizationUnavailable,
+        UnsupportedLogIndexSet,
         ensure_session_monitor_business_permission,
         session_permission_state,
     )
@@ -805,6 +806,8 @@ def build_generative_ui_tools(
                         )
                     except (PermissionDenied, DjangoPermissionDenied):
                         return "permission_denied"
+                    except UnsupportedLogIndexSet:
+                        return "unsupported_log_index_set"
                     except (AuthorizationUnavailable, ImproperlyConfigured, ValidationError):
                         return "authorization_unavailable"
                     except Exception as error:

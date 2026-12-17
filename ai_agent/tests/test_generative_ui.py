@@ -1714,6 +1714,26 @@ def test_manual_analysis_start_progress_history_and_completion(settings, monkeyp
     assert client.get_alert_analysis_result.call_args.kwargs["analysis_id"] == task_id
     assert "manual_alert_task" not in rows[-1]["property"]["extra"]
 
+    # 平台级和分组索引集不支持原生查询，重试已完成任务不会改变资源类型。
+    for query, change in ((start, {"is_platform_index": True}), (progress, {"is_group": True})):
+        client.start_alert_analysis.side_effect = [only_log if query == start else task]
+        client.get_alert_analysis_result.side_effect = [only_log]
+        index = {"is_group": False, "is_platform_index": False, **change}
+
+        def check(tool, request, biz_id, context=None, **kwargs):
+            if context:
+                return permissions._log_resource({"resource_type": "indices"}, biz_id, index)
+            return {"authorized": True}
+
+        permit.side_effect = check
+        if query == progress:
+            ask(start)
+        frames = ask(query)
+        assert "不支持" in rows[-1]["content"] and "日志索引集" in rows[-1]["content"]
+        assert not any(text in str(frames) for text in (task_id, "合成日志样本", "稍后重试", "查询原始"))
+        extra = rows[-1]["property"].get("extra") or {}
+        assert "manual_alert_task" not in extra and "progress" not in extra.get("alert_queries", [])
+
 
 @pytest.mark.parametrize("components", [["report"], ["trace"]])
 def test_verified_group_members_across_all_panels(settings, monkeypatch, components):
