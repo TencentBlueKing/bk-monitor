@@ -15,6 +15,7 @@ UNIFYQUERY 模块，调用接口汇总
 import copy
 import json
 
+from django.utils.functional import SimpleLazyObject
 from django.utils.translation import gettext_lazy as _  # noqa
 
 from apps.api.base import DataAPI  # noqa
@@ -30,24 +31,18 @@ QUERY_FLAGS_HEADER = "X-Bk-Query-Flags"
 DORIS_DIRECT_QUERY_FLAGS = json.dumps({"doris_direct_query": True}, separators=(",", ":"))
 
 
-def _resolve_space_biz_id(space_uid: str) -> int | None:
-    try:
-        return space_uid_to_bk_biz_id(space_uid)
-    except Exception:
-        # 灰度反查可能回源 metadata，失败时仍按原路径查询。
-        return None
-
-
 def _doris_direct_query_enabled(params: dict) -> bool:
-    raw_biz_id = params.get("bk_biz_id")
-    space_uid = params.get("space_uid")
-    if not raw_biz_id and isinstance(space_uid, str) and space_uid:
-        return FeatureToggleObject.switch(DORIS_DIRECT_QUERY, biz_id=lambda: _resolve_space_biz_id(space_uid))
-    try:
-        biz_id = int(raw_biz_id) if raw_biz_id else None
-    except (TypeError, ValueError):
-        return False
-    return FeatureToggleObject.switch(DORIS_DIRECT_QUERY, biz_id=biz_id)
+    def resolve_biz_id() -> int:
+        try:
+            biz_id = int(params.get("bk_biz_id") or 0)
+            if not biz_id and params.get("space_uid"):
+                return space_uid_to_bk_biz_id(params["space_uid"])
+            return biz_id
+        except Exception:
+            return 0
+
+    # 仅在开关需要匹配业务名单时解析业务 ID，避免全开或全关时反查空间。
+    return FeatureToggleObject.switch(DORIS_DIRECT_QUERY, biz_id=SimpleLazyObject(resolve_biz_id))
 
 
 class ScrollQueryParams(dict):

@@ -114,12 +114,19 @@ class DorisDirectQueryTransportTests(TestCase):
             self.assertEqual(outgoing.headers["X-Bk-Scope-Skip-Space"], "skip")
             self.assertNotIn("bk_biz_id", json.loads(outgoing.body))
 
-    def test_off_does_not_look_up_business_for_rollout(self):
-        self.toggle.update(status="off")
+    def test_global_switch_does_not_look_up_business_for_rollout(self):
+        for status in ("off", "on"):
+            self.toggle.update(status=status)
+            with self.subTest(status=status), patch("apps.api.modules.unify_query.space_uid_to_bk_biz_id") as lookup:
+                self.api.query_ts_raw({"bk_biz_id": 0, "space_uid": "test__a"})
+                lookup.assert_not_called()
+                self.assert_query_flags(status == "on")
+
+    def test_business_id_takes_precedence_over_space_uid(self):
         with patch("apps.api.modules.unify_query.space_uid_to_bk_biz_id") as lookup:
-            self.api.query_ts_raw({"bk_biz_id": 0, "space_uid": "test__a"})
+            self.api.query_ts_raw({"bk_biz_id": "2", "space_uid": "bkcc__3"}, bk_tenant_id="system")
             lookup.assert_not_called()
-        self.assert_query_flags(False)
+        self.assert_query_flags(True)
 
     def test_space_rollout_uses_negative_business_id_and_respects_explicit_tenant(self):
         self.toggle.update(biz_id_white_list=[-2])
@@ -133,14 +140,28 @@ class DorisDirectQueryTransportTests(TestCase):
         self.assertEqual(self.send.call_args.args[1].headers["X-Bk-Tenant-Id"], "explicit")
         self.assert_query_flags(True)
 
-    def test_failed_lookup_does_not_break_queries_or_bypass_blacklist(self):
-        self.toggle.update(biz_id_white_list=[], biz_id_black_list=[2])
-        with patch("apps.api.modules.unify_query.space_uid_to_bk_biz_id", side_effect=RuntimeError):
-            self.api.query_ts_raw({"bk_biz_id": 0, "space_uid": "test__a"})
-        self.assert_query_flags(False)
-        for uid in ("bkcc__bad", "invalid"):
-            self.api.query_ts_raw({"space_uid": uid}, bk_tenant_id="system")
-            self.assert_query_flags(False)
+    def test_space_rollout_respects_business_blacklist(self):
+        self.toggle.update(biz_id_white_list=[], biz_id_black_list=[-2])
+        for biz_id, enabled in ((-2, False), (-3, True), (0, True)):
+            with (
+                self.subTest(biz_id=biz_id),
+                patch("apps.api.modules.unify_query.space_uid_to_bk_biz_id", return_value=biz_id) as lookup,
+            ):
+                self.api.query_ts_raw({"bk_biz_id": 0, "space_uid": "test__a"})
+                lookup.assert_called_once_with("test__a")
+                self.assert_query_flags(enabled)
+
+    def test_unknown_business_follows_feature_toggle(self):
+        for whitelist, blacklist in (([-2], []), ([], [-2])):
+            self.toggle.update(biz_id_white_list=whitelist, biz_id_black_list=blacklist)
+            enabled = FeatureToggleObject.switch(DORIS_DIRECT_QUERY, biz_id=0)
+            for uid in ("", "invalid", "bkcc__bad"):
+                with self.subTest(whitelist=whitelist, space_uid=uid):
+                    self.api.query_ts_raw({"bk_biz_id": 0, "space_uid": uid}, bk_tenant_id="system")
+                    self.assert_query_flags(enabled)
+            with patch("apps.api.modules.unify_query.space_uid_to_bk_biz_id", side_effect=RuntimeError):
+                self.api.query_ts_raw({"bk_biz_id": 0, "space_uid": "test__a"})
+                self.assert_query_flags(enabled)
 
     def test_concurrent_exports_keep_their_initial_flags_across_pages(self):
         handler = SimpleNamespace(

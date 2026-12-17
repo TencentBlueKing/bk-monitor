@@ -82,7 +82,7 @@ class FeatureToggleObject:
         5. 其他情况为True
         Args:
             name: [str] toggle name
-            biz_id: 业务 ID 或仅在匹配业务名单时调用的无参解析函数
+            biz_id: [int] 业务id
             default: [bool] 未配置开关时的默认值
         Returns:
             True or False
@@ -93,12 +93,6 @@ class FeatureToggleObject:
 
         if toggle.status == "off":
             return False
-
-        if toggle.status == "debug" and (toggle.biz_id_white_list or toggle.biz_id_black_list) and callable(biz_id):
-            biz_id = biz_id()
-            # 反查失败时不能将未知业务视为未命中黑名单。
-            if not biz_id:
-                return False
 
         if toggle.status == "debug" and toggle.biz_id_white_list:
             if biz_id and biz_id in toggle.biz_id_white_list:
