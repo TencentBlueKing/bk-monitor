@@ -70,6 +70,26 @@ class UpdateCustomReportResource(Resource):
         )
         confirm = serializers.BooleanField(required=True, label="确认执行更新")
 
+        def validate(self, attrs):
+            # 日志端仅在指定集群时执行清洗和存储更新。按字段是否出现判断，保留 0 和空列表的语义。
+            cluster_fields = {
+                "storage_cluster_type",
+                "retention",
+                "allocation_min_days",
+                "storage_replies",
+                "es_shards",
+                "etl_config",
+                "etl_params",
+                "fields",
+                "sort_fields",
+                "target_fields",
+            }
+            if "storage_cluster_id" not in attrs and cluster_fields.intersection(attrs):
+                raise serializers.ValidationError(
+                    {"storage_cluster_id": "更新存储、清洗、排序或定位字段时必须指定存储集群 ID。"}
+                )
+            return attrs
+
         def validate_confirm(self, value: bool) -> bool:
             if not value:
                 raise serializers.ValidationError("写操作必须由用户确认，请设置 confirm=true")

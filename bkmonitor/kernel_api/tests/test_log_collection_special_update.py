@@ -31,7 +31,44 @@ def test_update_business_ids_allow_negative_business_ids(serializer_class):
     assert serializer_class().fields["bk_biz_id"].run_validation(-2) == -2
 
 
-@pytest.mark.parametrize("changes", [{}, {"is_display": True}, {"category_id": "other", "description": "edited"}])
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"retention": 14},
+        {"allocation_min_days": 0},
+        {"storage_replies": 0},
+        {"es_shards": 2},
+        {"storage_cluster_type": "es"},
+        {"etl_config": "sample"},
+        {"etl_params": {}},
+        {"fields": []},
+        {"sort_fields": []},
+        {"target_fields": []},
+        {"is_display": True, "retention": 30},
+    ],
+)
+def test_custom_report_rejects_changes_ignored_without_storage_cluster(monkeypatch, changes):
+    client = Mock()
+    monkeypatch.setattr(special_update_module, "api", SimpleNamespace(log_search=client))
+    monkeypatch.setattr("kernel_api.resource.mcp_response.is_mcp_request", lambda: True)
+    with pytest.raises(ValidationError) as error:
+        UpdateCustomReportResource().request(
+            bk_biz_id=2, collector_config_id=21, collector_config_name="custom", confirm=True, **changes
+        )
+    assert "storage_cluster_id" in error.value.detail
+    client.data_bus_collectors.assert_not_called()
+    client.update_custom_report.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {},
+        {"is_display": True},
+        {"category_id": "other", "description": "edited"},
+        {"storage_cluster_id": 3, "retention": 14, "allocation_min_days": 0, "storage_replies": 0, "es_shards": 2},
+    ],
+)
 def test_update_custom_report_forwards_parent_index_set_ids(monkeypatch, changes):
     current = {"category_id": "application", "description": "original", "is_display": False}
     update_custom_report = Mock(return_value=True)
