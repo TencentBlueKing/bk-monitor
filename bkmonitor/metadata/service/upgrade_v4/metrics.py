@@ -15,7 +15,7 @@ def migrate_metric(data_id, *, vm_cluster_name, bk_tenant_id="system", bcs_clust
     if source.etl_config not in {"bk_standard_v2_time_series", "bk_exporter", "bk_standard"}:
         raise ValueError(f"DataID {data_id} 不是标准时序或采集插件，请使用对应场景入口")
     table_ids = list(
-        models.DataSourceResultTable.objects.filter(bk_tenant_id=bk_tenant_id, bk_data_id=data_id).values_list(
+        models.DataSourceResultTable.get_primary_relations(bk_tenant_id=bk_tenant_id, bk_data_id=data_id).values_list(
             "table_id", flat=True
         )
     )
@@ -85,7 +85,7 @@ def migrate_custom_formats(table_ids=None, *, bk_tenant_id="system", **route_opt
     from metadata.task.datalink import apply_custom_format_datalink
 
     sources = models.DataSource.objects.filter(bk_tenant_id=bk_tenant_id, etl_config="bk_custom_format", is_enable=True)
-    relations = models.DataSourceResultTable.objects.filter(
+    relations = models.DataSourceResultTable.get_primary_relations(
         bk_tenant_id=bk_tenant_id, bk_data_id__in=sources.values("bk_data_id")
     )
     tables = models.ResultTable.objects.filter(

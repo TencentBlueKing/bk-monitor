@@ -530,7 +530,6 @@ ADVANCED_OPTIONS = OrderedDict(
             slz.ListField(
                 label="按单时间点送检的离群检测策略（仅独立采集组）",
                 default=[],
-                child=slz.IntegerField(min_value=1),
                 max_length=8,
             ),
         ),

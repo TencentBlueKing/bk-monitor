@@ -1185,3 +1185,39 @@ def test_ai_whale_mcp_apigw_contract(tmp_path):
             "oauth2PersonalClientEnabled": True,
         }
         assert (tmp_path / f"docs/zh/{op}.md").is_file()
+
+
+def test_rum_mcp_apigw_contract(tmp_path):
+    """RUM 只读查询 MCP 契约：路径、后端路由、用户态个人令牌鉴权及自动生成文档完整一致。"""
+    import shutil
+
+    shutil.copytree(_RESOURCES_DIR, tmp_path / "resources")
+    merge_resources_func(tmp_path / "resources")
+    merged = yaml.safe_load((tmp_path / "resources.yaml").read_text())["paths"]
+
+    expected_tools = {
+        "/mcp/list_rum_applications/": ("post", "list_rum_applications", "/api/v4/rum_mcp/list_applications/"),
+        "/mcp/list_rum_fields/": ("get", "list_rum_fields", "/api/v4/rum_mcp/list_fields/"),
+        "/mcp/search_rum_records/": ("post", "search_rum_records", "/api/v4/rum_mcp/search_records/"),
+        "/mcp/get_rum_record_detail/": ("post", "get_rum_record_detail", "/api/v4/rum_mcp/get_record_detail/"),
+        "/mcp/get_rum_timeline/": ("post", "get_rum_timeline", "/api/v4/rum_mcp/get_timeline/"),
+        "/mcp/get_rum_time_series/": ("post", "get_rum_time_series", "/api/v4/rum_mcp/get_time_series/"),
+        "/mcp/get_rum_statistics/": ("post", "get_rum_statistics", "/api/v4/rum_mcp/get_statistics/"),
+        "/mcp/get_rum_fields_topk/": ("post", "get_rum_fields_topk", "/api/v4/rum_mcp/get_fields_topk/"),
+    }
+
+    for path, (method, operation_id, backend_path) in expected_tools.items():
+        operation = merged[path][method]
+        resource = operation["x-bk-apigateway-resource"]
+        assert operation["operationId"] == operation_id
+        assert resource["isPublic"] is True
+        assert resource["allowApplyPermission"] is True
+        assert resource["backend"]["method"] == method
+        assert resource["backend"]["path"] == backend_path
+        assert resource["authConfig"] == {
+            "appVerifiedRequired": False,
+            "userVerifiedRequired": True,
+            "resourcePermissionRequired": True,
+            "oauth2PersonalClientEnabled": True,
+        }
+        assert (tmp_path / "docs" / "zh" / f"{operation_id}.md").is_file()
