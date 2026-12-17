@@ -5,11 +5,9 @@ spec_version: 2
 release:
   # 发布版本号；
   # 资源配置更新，需更新此版本号才会发布资源版本，此版本号和 sdk 版本号一致，错误设置会影响调用方使用
-  version: 0.0.26
-  # 版本标题
-  title: "新增监控小鲸 MCP Anywhere 服务（ai-whale）"
-  # 版本描述
-  comment: "注册监控小鲸 MCP Anywhere（ai-whale）7 个个人态异步排查与单跳取证工具，生产环境公开，按用户所在租户和业务权限授权。"
+  version: 0.0.27
+  title: "监控配置 MCP 资源支持个人令牌直调"
+  comment: "沿用原有 MCP 资源，按操作授权，校验写权限并要求显式确认，支持预计算规则查询与预览。"
 
 # 定义网关基本信息，用于命令 `sync_apigw_config`
 apigateway:

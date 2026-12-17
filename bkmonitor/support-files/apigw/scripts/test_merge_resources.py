@@ -177,7 +177,7 @@ def test_log_collection_clean_config_mcp_contract():
     resource = storage["x-bk-apigateway-resource"]
     assert resource["backend"]["method"] == "post"
     assert resource["backend"]["path"] == "/api/v4/log_collection_clean_config/update_storage/"
-    assert not resource["authConfig"].get("oauth2PersonalClientEnabled")
+    assert resource["authConfig"]["oauth2PersonalClientEnabled"] is True
     schema = storage["requestBody"]["content"]["application/json"]["schema"]
     required = {"bk_biz_id", "collector_config_id", "confirm"}
     optional = {"storage_cluster_id", "retention", "allocation_min_days", "storage_replies", "es_shards"}
@@ -773,7 +773,7 @@ def _extract_dict_constant(tree: ast.Module, name: str) -> dict:
 
 
 def test_personal_tokens_are_opted_in_and_survive_merge(tmp_path):
-    """Keep personal authentication user-scoped and require explicit review of export opt-ins."""
+    """Keep personal authentication user-scoped and require explicit review of export and configuration opt-ins."""
     import shutil
 
     registry_path = _SCRIPT.parents[3] / "kernel_api/unified_mcp/registry.py"
@@ -783,6 +783,50 @@ def test_personal_tokens_are_opted_in_and_survive_merge(tmp_path):
     shutil.copytree(_RESOURCES_DIR, tmp_path / "resources")
     merge_resources_func(tmp_path / "resources")
     merged = yaml.safe_load((tmp_path / "resources.yaml").read_text())["paths"]
+    personal_token_config = {
+        "create_dashboard",
+        "update_dashboard",
+        "create_alarm_strategy",
+        "update_alarm_strategy",
+        "update_alarm_action_config",
+        "save_alarm_assign_group",
+        "delete_alarm_assign_group",
+        "create_alarm_shield",
+        "update_alarm_shield",
+        "disable_alarm_shield",
+        "create_alarm_notice_group",
+        "update_alarm_notice_group",
+        "fast_create_log_collector",
+        "fast_update_log_collector",
+        "update_log_collector_clean_config",
+        "update_log_collector_storage",
+        "create_custom_report",
+        "update_custom_report",
+        "create_bkdata_index_set",
+        "update_bkdata_index_set",
+        "create_third_party_es",
+        "update_third_party_es",
+        "create_metric_collector",
+        "update_metric_collector",
+        "toggle_metric_collector",
+        "retry_metric_collector",
+        "clone_metric_collector",
+        "delete_metric_collector",
+        "add_uptime_check_task",
+        "update_uptime_check_task",
+        "apply_uptime_check_task",
+        "toggle_uptime_check_task",
+        "clone_uptime_check_task",
+        "remove_uptime_check_task",
+        "create_recording_rule",
+        "update_recording_rule",
+        "delete_recording_rule",
+        "apply_recording_rule",
+        "create_active_profiling_plan",
+        "update_active_profiling_plan",
+        "switch_active_profiling_plan",
+        "delete_active_profiling_plan",
+    }
     personal_token_exports = {"export_profile_pprof"}
     external_user_personal_token_ops = {"user_as_code_import_config", "user_as_code_export_config"}
     enabled = set()
@@ -813,7 +857,18 @@ def test_personal_tokens_are_opted_in_and_survive_merge(tmp_path):
                 continue
             assert operation["tags"] == [merge_resources.PERSONAL_TOKEN_TAG]
             operation_capabilities = set(capabilities.get(aliases.get(name, name), ()))
-            assert not {"mutation", "task"}.intersection(operation_capabilities)
+            if name in personal_token_config:
+                assert "mutation" in operation_capabilities
+                assert path == f"/mcp/{name}/"
+                assert list(methods) == ["post"]
+                assert resource["backend"]["method"].lower() == "post"
+                assert config["resourcePermissionRequired"] is True
+                schema = operation["requestBody"]["content"]["application/json"]["schema"]
+                assert {"confirm", "bk_biz_id"} <= set(schema["required"])
+                assert schema["properties"]["confirm"]["type"] == "boolean"
+                assert schema["properties"]["confirm"]["enum"] == [True]
+            else:
+                assert not {"mutation", "task"}.intersection(operation_capabilities)
             if name in personal_token_exports:
                 assert "export" in operation_capabilities
                 assert config["resourcePermissionRequired"] is True
@@ -838,6 +893,7 @@ def test_personal_tokens_are_opted_in_and_survive_merge(tmp_path):
         "whale_get_session",
         "whale_ask",
         "whale_cancel_run",
+        *personal_token_config,
         *personal_token_exports,
         *external_user_personal_token_ops,
     } <= enabled

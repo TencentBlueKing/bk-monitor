@@ -176,8 +176,10 @@ def test_mcp_contract_requires_users_and_matches_registry():
     for tool_name, _, endpoint in TOOLS:
         operation = document["paths"][f"/mcp/{tool_name}/"]["post"]
         auth = operation["x-bk-apigateway-resource"]["authConfig"]
-        assert auth == {"appVerifiedRequired": False, "userVerifiedRequired": True, "resourcePermissionRequired": True}
         tool = registry.get(tool_name)
+        expected_auth = {"appVerifiedRequired": False, "userVerifiedRequired": True, "resourcePermissionRequired": True}
+        expected_auth["oauth2PersonalClientEnabled"] = True
+        assert auth == expected_auth
         assert tool.iam_action == (MANAGE if tool.risk == "mutation" else VIEW)
         assert tool.backend_method == "POST"
         assert tool.backend_path == f"/api/v4/recording_rule_mcp/{endpoint}/"

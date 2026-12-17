@@ -93,7 +93,7 @@ def request_factory():
         elif method == "HEAD":
             request = factory.head(path, body or {})
         else:
-            request = factory.post(path, json.dumps(body or {}), content_type="application/json")
+            request = factory.generic(method, path, json.dumps(body or {}), content_type="application/json")
         request.META["HTTP_X_BKAPI_MCP_SERVER_NAME"] = "bk-monitor-prod-unified"
         request.user = NS(username="alice", tenant_id="system", is_authenticated=True)
         request.jwt = NS(is_valid=True, user={"username": "alice", "verified": True})
@@ -4893,3 +4893,153 @@ def test_active_profiling_status_filter_is_an_array_in_unified_schema():
 
     assert not list(validator.iter_errors({**base, "filters": {"status": ["succeed", "failed"]}}))
     assert list(validator.iter_errors({**base, "filters": {"status": "succeed"}}))
+
+
+def test_config_policy_is_closed_and_independent_of_optional_native_fallback(monkeypatch):
+    from kernel_api.unified_mcp.config import config_tool, resolve_config_tool
+
+    monkeypatch.setattr(settings, "MCP_NATIVE_PERMISSION_TOOLS", [])
+    tools = registry.get_tool_registry().list()
+    changes = [tool for tool in tools if config_tool(tool)]
+    assert len(changes) == 42
+    for source in changes:
+        tool = resolve_config_tool(source.backend_path)
+        assert tool.name == source.name and not source.config_only
+        assert tool.config_only and tool.requires_confirmation and tool.risk == "mutation"
+        assert tool.input_schema["properties"]["confirm"]["enum"] == [True]
+        assert tool.native_permission["action_id"] == tool.iam_action
+        assert tool.iam_action.startswith("manage_") or tool.iam_action == "using_profiling_collect_mcp"
+    for name in ("run_uptime_check_test", "start_active_profiling", "search_logs", "create_log_extract_task"):
+        assert config_tool(registry.get_tool_registry().get(name)) is None
+    for path in ("/api/v4/ai_whale_mcp/whale_ask/", "/api/v4/unified_mcp/execute_tool/"):
+        assert resolve_config_tool(path) is None
+
+
+@pytest.mark.parametrize(
+    "name,fields,action,forward",
+    [
+        ("create_dashboard", {"configs": {"grafana/a.json": "{}"}}, "manage_dashboard_v2", False),
+        ("update_dashboard", {"configs": {"grafana/b.json": "{}"}}, "manage_dashboard_v2", False),
+        ("create_alarm_strategy", {"name": "sample", "scenario": "os"}, "manage_rule_v2", True),
+        ("delete_recording_rule", {"id": 3}, "manage_recording_rule_v2", True),
+        ("delete_metric_collector", {"id": 4}, "manage_collection_v2", True),
+        ("remove_uptime_check_task", {"task_id": 5}, "manage_synthetic_v2", True),
+    ],
+)
+@pytest.mark.parametrize("marker", [False, True])
+def test_config_user_requests_require_manage_action(direct_gateway, io, name, fields, action, forward, marker):
+    args = {"bk_biz_id": 2, "confirm": True, **fields}
+    io.monitor.iam_client.is_allowed.side_effect = lambda query: query.action.id != action
+    response, _, _, ordinary = direct_gateway(name, args, marker=marker, bearer=True)
+    assert response.status_code == 403
+    ordinary.assert_not_called()
+    io.dispatch.assert_not_called()
+    io.monitor.iam_client.is_allowed.side_effect = lambda query: query.action.id == action
+    response, request, _, ordinary = direct_gateway(name, args, marker=marker, missing_claim="app_code")
+    assert response.status_code == 200, response.content
+    assert request.biz_id == 2 and request.skip_check is False
+    expected = {"bk_biz_id": "2", **fields}
+    if forward:
+        expected["confirm"] = True
+    io.dispatch.assert_called_once_with(name, expected)
+    ordinary.assert_not_called()
+
+
+@pytest.mark.parametrize("confirm", [False, "true", 1, None])
+def test_config_confirmation_is_strict(direct_gateway, io, confirm):
+    args = {"bk_biz_id": "2", "configs": {"grafana/a.json": "{}"}}
+    if confirm is not None:
+        args["confirm"] = confirm
+    response, _, _, _ = direct_gateway("create_dashboard", args)
+    assert response.status_code == 400
+    io.dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [
+        {"verified": False},
+        {"gateway": False},
+        {"method": "GET"},
+        {"method": "PUT", "marker": True},
+        {"verified": False, "spoof_headers": True},
+        {"verified": False, "path": "/api/v4/grafana/create_dashboard.json", "script_name": "/monitor"},
+        {"gateway": False, "bearer": True},
+        {"user_name": "other"},
+    ],
+)
+def test_config_denies_unverified_or_unreviewed_requests(direct_gateway, io, opts):
+    args = {"bk_biz_id": "2", "configs": {"grafana/a.json": "{}"}, "confirm": True}
+    response, _, _, ordinary = direct_gateway("create_dashboard", args, **opts)
+    assert response.status_code == 403
+    ordinary.assert_not_called()
+    io.dispatch.assert_not_called()
+
+
+def test_config_check_never_inherits_query_permission(permission_lookup, io):
+    io.monitor.iam_client.is_allowed.side_effect = lambda query: query.action.id == "using_dashboard_mcp"
+    result = permission_lookup(tool_name="create_dashboard", bk_biz_id=2, for_config=True)
+    assert result["config_action"] == "manage_dashboard_v2"
+    assert result["scopes"][0]["mode"] == "management"
+    assert "legacy_permission" not in result["scopes"][0]
+    assert "fallback_permission" not in result["scopes"][0]
+    assert result["authorized"] is False
+    assert result["scopes"][0]["state"] == "missing"
+    with pytest.raises(ValidationError):
+        permission_lookup(tool_name="search_logs", bk_biz_id=2, for_config=True)
+    io.dispatch.assert_not_called()
+
+
+def test_cli_discovery_reports_management_access_without_granting_writes(request_factory, io):
+    request = request_factory()
+    lookup = source_method(
+        "kernel_api/resource/unified_mcp.py",
+        "LookupToolResource.perform_request",
+        get_tool_registry=registry.get_tool_registry,
+        permission_state=auth.permission_state,
+        get_request=lambda: request,
+    )
+    query = {
+        "for_cli": True,
+        "category": "dashboard",
+        "capability": "mutation",
+        "bk_biz_id": 2,
+        "page": 1,
+        "page_size": 50,
+        "available_only": True,
+    }
+    io.monitor.iam_client.is_allowed.side_effect = lambda q: q.action.id == "using_dashboard_mcp"
+    assert lookup(NS(), query)["tools"] == []
+    io.monitor.iam_client.is_allowed.side_effect = lambda q: q.action.id == "manage_dashboard_v2"
+    cards = lookup(NS(), query)["tools"]
+    assert {card["name"] for card in cards} == {"create_dashboard", "update_dashboard"}
+    assert all(card["config_action"] == "manage_dashboard_v2" for card in cards)
+    io.dispatch.assert_not_called()
+
+
+def test_config_schema_reports_management_action_only():
+    lookup = source_method(
+        "kernel_api/resource/unified_mcp.py",
+        "LookupToolSchemaResource.perform_request",
+        get_tool_registry=registry.get_tool_registry,
+        ValidationError=ValidationError,
+    )
+    schema = lookup(NS(), {"tool_name": "create_dashboard", "for_config": True})
+    assert schema["permission"]["mode"] == "management"
+    assert "MCP 权限优先" not in schema["description"]
+    assert schema["permission"]["action_id"] == "manage_dashboard_v2"
+    assert schema["execution"]["requires_confirmation"] is True
+    assert schema["input_schema"]["properties"]["configs"]["type"] == "object"
+    with pytest.raises(ValidationError):
+        lookup(NS(), {"tool_name": "search_logs", "for_config": True})
+
+
+@pytest.mark.parametrize(
+    "path,content",
+    [("rule/a.yaml", "{}"), ("grafana/../a.json", "{}"), ("grafana/b.json", "[]"), ("grafana/b.json", "{")],
+)
+def test_config_dashboard_import_rejects_invalid_entries_as_a_batch(direct_gateway, io, path, content):
+    params = {"bk_biz_id": "2", "configs": {"grafana/a.json": "{}", path: content}, "confirm": True}
+    response, *_ = direct_gateway("create_dashboard", params)
+    assert response.status_code == 400
+    io.dispatch.assert_not_called()

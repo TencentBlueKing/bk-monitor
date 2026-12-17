@@ -655,7 +655,13 @@ def _apply_guide(client, spec, resource, request):
 
 def permission_state(tool: ToolDefinition, request, bk_biz_id=None, resource_context=None, include_apply_guide=False):
     """权限探测与执行共用同一个 MCP 优先判定，并返回实际放行来源。"""
-    return _audited_permission_state(tool, request, bk_biz_id, resource_context, include_apply_guide, _principal)
+    state = _audited_permission_state(
+        tool, request, bk_biz_id, resource_context, include_apply_guide, _principal, native_only=tool.config_only
+    )
+    if tool.config_only:
+        for key in ("legacy_permission", "legacy_authorized", "fallback_permission"):
+            state.pop(key, None)
+    return state
 
 
 def session_permission_state(
@@ -842,7 +848,9 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, pr
         action_id=spec["action_id"],
         resource=native_resource,
     )
-    if include_apply_guide:
+    if include_apply_guide and tool.config_only:
+        result.update(_apply_guide(native_client, spec, native_resource, request))
+    elif include_apply_guide:
         primary_guide = _apply_guide(
             monitor.iam_client,
             {"system_id": legacy_query.system, "action_id": tool.iam_action},
@@ -941,6 +949,8 @@ def _execute_native_tool(tool, tool_args, request):
         raise ValidationError("Native MCP GET does not accept body arguments.")
     if not isinstance(tool_args, dict):
         raise ValidationError("tool_args must be an object.")
+    if tool.config_only and (request.method != "POST" or tool_args.get("confirm") is not True):
+        raise ValidationError({"confirm": "A configuration change requires explicit boolean true."})
     args = dict(tool_args)
     if INTERNAL_FIELDS.intersection(args):
         raise ValidationError("MCP identity and permission fields are server-owned.")
@@ -962,6 +972,10 @@ def _execute_native_tool(tool, tool_args, request):
     errors = list(Draft7Validator(tool.input_schema).iter_errors(args))
     if errors:
         raise ValidationError({"tool_args": errors[0].message})
+    if tool.config_only:
+        from kernel_api.unified_mcp.config import validate_config_payload
+
+        validate_config_payload(tool, args)
     if tool.name in {"search_logs", "analyze_field"}:
         target_type = args.get("target_type", "index_set")
         required_arg = "table_id_conditions" if target_type == "scene" else "index_set_id"

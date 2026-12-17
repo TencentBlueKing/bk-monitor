@@ -351,6 +351,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/update_alarm_strategy/:
     post:
       operationId: update_alarm_strategy
@@ -595,6 +596,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/search_alarm_shields/:
     post:
       operationId: search_alarm_shields
@@ -867,6 +869,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/update_alarm_shield/:
     post:
       operationId: update_alarm_shield
@@ -995,6 +998,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/disable_alarm_shield/:
     post:
       operationId: disable_alarm_shield
@@ -1042,6 +1046,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/search_alarm_notice_groups/:
     post:
       operationId: search_alarm_notice_groups
@@ -1198,6 +1203,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/update_alarm_notice_group/:
     post:
       operationId: update_alarm_notice_group
@@ -1289,6 +1295,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/search_alarm_action_configs/:
     get:
       operationId: search_alarm_action_configs
@@ -1455,6 +1462,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/search_alarm_assign_groups/:
     post:
       operationId: search_alarm_assign_groups
@@ -1661,6 +1669,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/delete_alarm_assign_group/:
     post:
       operationId: delete_alarm_assign_group
@@ -1708,3 +1717,4 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true

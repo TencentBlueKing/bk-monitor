@@ -968,6 +968,10 @@ class ToolDefinition:
     native_permission: dict[str, Any] | None = None  # 可选的原生权限及资源映射。
     output_schema: dict[str, Any] | None = None  # OpenAPI 成功响应中 data 的 Schema。
 
+    source_description: str = ""  # 原始接口说明，不含 MCP 权限回退提示。
+    personal_enabled: bool = False
+    config_only: bool = False  # 仅用户态配置路由设为 True，不使用宽泛的 MCP 查询权限。
+
     def standalone_query_args(self, query):
         """按 Schema 保留 query 数组，标量继续使用 QueryDict 的单值语义。"""
         args = query.dict()
@@ -1065,6 +1069,8 @@ class ToolDefinition:
         """生成模型可读的权限契约，不执行真实权限查询。"""
         if self.permission_exempt:
             return {"mode": "exempt", "reason": "platform-visible metadata discovery"}
+        if self.config_only:
+            return {"mode": "management", **self._public_native_permission(self.native_permission)}
         if self.native_permission:
             return {
                 "system_id": settings.BK_IAM_SYSTEM_ID,
@@ -1099,6 +1105,7 @@ class ToolDefinition:
             "description": self.description,
             "risk": self.risk,
             "execution_status": "executable",
+            **({"config_action": self.iam_action} if self.config_only else {}),
             "requires_confirmation": self.requires_confirmation,
             "required_context": required_context,
             "prerequisites": list(self.prerequisites),
@@ -1425,7 +1432,12 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
                     )
                     # Step 4: 归一化 Schema；写入、任务和导出工具统一要求显式确认。
                     source_schema = _extract_input_schema(operation)
-                    forwards_confirmation = "confirm" in source_schema.get("properties", {})
+                    # These resources require confirmation at the API boundary only.
+                    forwards_confirmation = "confirm" in source_schema.get("properties", {}) and tool_name not in {
+                        "create_dashboard",
+                        "update_dashboard",
+                        "fast_update_log_collector",
+                    }
                     requires_confirmation = risk != "query"
                     schema = _normalize_public_schema(tool_name, source_schema)
                     if requires_confirmation:
@@ -1469,6 +1481,7 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
                         category=category,
                         capabilities=capabilities,
                         description=description,
+                        source_description=operation.get("description", ""),
                         input_schema=schema,
                         backend_method=str(backend.get("method") or method).upper(),
                         backend_path=str(backend.get("path") or api_path),
@@ -1482,6 +1495,10 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
                         backend_derived_fields=BACKEND_DERIVED_FIELDS.get(tool_name, ()),
                         native_permission=deepcopy(NATIVE_PERMISSIONS[tool_name]) if tool_name in enabled else None,
                         output_schema=_extract_output_schema(operation),
+                        personal_enabled=(operation.get("x-bk-apigateway-resource") or {})
+                        .get("authConfig", {})
+                        .get("oauth2PersonalClientEnabled")
+                        is True,
                     )
 
     # Step 7: 校验工具、Metadata 和权限契约一一对应，避免静默漏注册或无权限开放。
@@ -1553,9 +1570,13 @@ def _cached_route_registry(base_dir: str, monitor_system_id: str) -> ToolRegistr
     return load_tool_registry(native_tools=())
 
 
+def get_route_tool(method: str, path: str) -> ToolDefinition | None:
+    return _cached_route_registry(str(settings.BASE_DIR), settings.BK_IAM_SYSTEM_ID).get_by_backend(method, path)
+
+
 def resolve_readonly_tool(method: str, path: str) -> ToolDefinition | None:
     """从目录识别只读路由和需要同样校验网关用户身份的 pprof 导出。"""
-    tool = _cached_route_registry(str(settings.BASE_DIR), settings.BK_IAM_SYSTEM_ID).get_by_backend(method, path)
+    tool = get_route_tool(method, path)
     if tool is None or (tool.risk != "query" and tool.name != "export_profile_pprof"):
         return None
     return get_tool_registry().get(tool.name)
