@@ -93,7 +93,7 @@ def test_registry_loads_all_repository_mcp_tools():
     assert export.iam_action == "using_apm_mcp"
     assert unified_registry.NATIVE_PERMISSIONS["llm_mcp_search_spans"]["resource_type"] == "apm_application"
     assert unified_registry.NATIVE_PERMISSIONS["search_rum_records"]["resource_type"] == "rum_application"
-    assert registry.get("search_rum_records").prerequisites == ("list_rum_applications", "get_rum_filter_fields")
+    assert registry.get("search_rum_records").prerequisites == ("list_rum_applications", "list_rum_fields")
     assert registry.get("list_rum_applications").iam_action == "view_business_v2"
     assert "apm_mcp_calculate_by_range" not in registry.names
 

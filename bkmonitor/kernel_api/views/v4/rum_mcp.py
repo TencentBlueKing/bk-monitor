@@ -17,7 +17,7 @@ from kernel_api.resource import rum_mcp as _rum_mcp
 class RumMCPViewSet(ResourceViewSet):
     resource_routes = [
         ResourceRoute("POST", _rum_mcp.ListRumApplicationsResource, endpoint="list_applications"),
-        ResourceRoute("GET", _rum_mcp.GetRumFilterFieldsResource, endpoint="get_filter_fields"),
+        ResourceRoute("GET", _rum_mcp.ListRumFieldsResource, endpoint="list_fields"),
         ResourceRoute("POST", _rum_mcp.SearchRumRecordsResource, endpoint="search_records"),
         ResourceRoute("POST", _rum_mcp.GetRumRecordDetailResource, endpoint="get_record_detail"),
         ResourceRoute("POST", _rum_mcp.GetRumTimelineResource, endpoint="get_timeline"),

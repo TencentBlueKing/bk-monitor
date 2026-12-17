@@ -500,8 +500,8 @@ class ListRumApplicationsResource(MCPResource):
         }
 
 
-class GetRumFilterFieldsResource(MCPResource, RumViewConfigResource):
-    """获取指定 RUM 应用在对应查询层级下的可过滤字段与视图配置。"""
+class ListRumFieldsResource(MCPResource, RumViewConfigResource):
+    """列出指定 RUM 应用在对应查询层级下的字段目录与视图配置。"""
 
     class RequestSerializer(RumViewConfigRequestSerializer):
         def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:

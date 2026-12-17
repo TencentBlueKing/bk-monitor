@@ -460,7 +460,7 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     "delete_metric_collector": _resource_executor(metric_collector_mcp.DeleteMetricCollectorResource),
     # RUM 用户体验监控
     "list_rum_applications": _resource_executor(rum_mcp.ListRumApplicationsResource),
-    "get_rum_filter_fields": _resource_executor(rum_mcp.GetRumFilterFieldsResource),
+    "list_rum_fields": _resource_executor(rum_mcp.ListRumFieldsResource),
     "search_rum_records": _resource_executor(rum_mcp.SearchRumRecordsResource),
     "get_rum_record_detail": _resource_executor(rum_mcp.GetRumRecordDetailResource),
     "get_rum_timeline": _resource_executor(rum_mcp.GetRumTimelineResource),

@@ -47,7 +47,7 @@ def _load_rum_mcp_viewset():
 
 RUM_TOOLS = {
     "list_rum_applications",
-    "get_rum_filter_fields",
+    "list_rum_fields",
     "search_rum_records",
     "get_rum_record_detail",
     "get_rum_timeline",
@@ -212,7 +212,7 @@ def test_rum_resources_inherit_rum_web_execution_without_double_validation(monke
     timeline_mock = Mock(return_value={"items": []})
     monkeypatch.setattr(rum_query_resources.SpanLevelHandler, "timeline", timeline_mock)
 
-    assert rum_mcp.GetRumFilterFieldsResource().request(bk_biz_id=2, app_name="demo", mode="span") == {"fields": []}
+    assert rum_mcp.ListRumFieldsResource().request(bk_biz_id=2, app_name="demo", mode="span") == {"fields": []}
     assert rum_mcp.SearchRumRecordsResource().request(
         bk_biz_id=2, app_name="demo", mode="view", start_time=1000, end_time=2000
     ) == {"list": []}
@@ -716,18 +716,18 @@ def test_rum_mcp_schema_limits_prerequisites_and_field_selection_docs(settings):
 
     catalog = unified_registry.get_tool_registry()
 
-    filter_fields_tool = catalog.get("get_rum_filter_fields")
+    filter_fields_tool = catalog.get("list_rum_fields")
     assert "is_searchable=true" in filter_fields_tool.description
     assert "supported_operations[].operator" in filter_fields_tool.description
     assert "is_agg=true" in filter_fields_tool.description
 
     ts_tool = catalog.get("get_rum_time_series")
-    assert ts_tool.prerequisites == ("list_rum_applications", "get_rum_filter_fields")
-    assert "get_rum_filter_fields" in ts_tool.description
+    assert ts_tool.prerequisites == ("list_rum_applications", "list_rum_fields")
+    assert "list_rum_fields" in ts_tool.description
     ts_payload = ts_tool.schema_payload(catalog.catalog_version)
     assert [item["tool"] for item in ts_payload["prerequisites"]] == [
         "list_rum_applications",
-        "get_rum_filter_fields",
+        "list_rum_fields",
     ]
     assert "filters" in ts_payload["prerequisites"][1]["condition"]
 
@@ -745,7 +745,7 @@ def test_rum_mcp_schema_limits_prerequisites_and_field_selection_docs(settings):
     assert set(operator_schema["enum"]) == set(rum_mcp.SUPPORTED_FILTER_OPERATORS)
 
     expected_max_results = {
-        "get_rum_filter_fields": None,
+        "list_rum_fields": None,
         "search_rum_records": 100,
         "get_rum_time_series": None,
         "get_rum_statistics": None,

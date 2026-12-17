@@ -419,7 +419,7 @@ for _name in (
 # RUM 应用目录只要求业务访问；单应用检索、时间线与聚合统计按 RUM 应用实例授权。
 NATIVE_ONLY_PERMISSIONS = {"list_rum_applications": _native_permission("view_business_v2")}
 for _name in (
-    "get_rum_filter_fields",
+    "list_rum_fields",
     "search_rum_records",
     "get_rum_record_detail",
     "get_rum_timeline",
@@ -569,7 +569,7 @@ CAPABILITIES = {
     "delete_metric_collector": ("mutation",),
     # RUM 用户体验监控
     "list_rum_applications": ("discovery",),
-    "get_rum_filter_fields": ("discovery",),
+    "list_rum_fields": ("discovery",),
     "search_rum_records": ("query",),
     "get_rum_record_detail": ("detail",),
     "get_rum_timeline": ("detail",),
@@ -838,7 +838,7 @@ TITLES.update(
         "delete_metric_collector": "删除指标采集配置",
         # RUM 用户体验监控
         "list_rum_applications": "列出 RUM 应用",
-        "get_rum_filter_fields": "获取 RUM 过滤字段",
+        "list_rum_fields": "列出 RUM 字段",
         "search_rum_records": "查询 RUM 记录",
         "get_rum_record_detail": "获取 RUM 记录详情",
         "get_rum_timeline": "获取 RUM 会话/视图时间线",
@@ -971,13 +971,13 @@ PREREQUISITES.update(
         "clone_metric_collector": ("get_metric_collector",),
         "delete_metric_collector": ("get_metric_collector",),
         # RUM 用户体验监控
-        "get_rum_filter_fields": ("list_rum_applications",),
-        "search_rum_records": ("list_rum_applications", "get_rum_filter_fields"),
+        "list_rum_fields": ("list_rum_applications",),
+        "search_rum_records": ("list_rum_applications", "list_rum_fields"),
         "get_rum_record_detail": ("search_rum_records",),
         "get_rum_timeline": ("search_rum_records",),
-        "get_rum_time_series": ("list_rum_applications", "get_rum_filter_fields"),
-        "get_rum_statistics": ("list_rum_applications", "get_rum_filter_fields"),
-        "get_rum_fields_topk": ("list_rum_applications", "get_rum_filter_fields"),
+        "get_rum_time_series": ("list_rum_applications", "list_rum_fields"),
+        "get_rum_statistics": ("list_rum_applications", "list_rum_fields"),
+        "get_rum_fields_topk": ("list_rum_applications", "list_rum_fields"),
     }
 )
 
@@ -1387,7 +1387,7 @@ def _build_prerequisites(tool: ToolDefinition) -> list[dict[str, Any]]:
                 "condition": "缺少 list_rum_applications 提供的参数时",
             },
             {
-                "tool": "get_rum_filter_fields",
+                "tool": "list_rum_fields",
                 "kind": "conditional",
                 "condition": "仅在需要传 filters 过滤且尚未取得对应 mode 的字段信息时",
             },

@@ -328,7 +328,7 @@ stages:
         description: "蓝鲸观测MCP（Streamable HTTP）--RUM应用、会话/视图/Span检索、时间线与聚合统计只读查询服务"
         resource_names:
           - list_rum_applications
-          - get_rum_filter_fields
+          - list_rum_fields
           - search_rum_records
           - get_rum_record_detail
           - get_rum_timeline

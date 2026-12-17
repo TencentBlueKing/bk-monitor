@@ -1197,7 +1197,7 @@ def test_rum_mcp_apigw_contract(tmp_path):
 
     expected_tools = {
         "/mcp/list_rum_applications/": ("post", "list_rum_applications", "/api/v4/rum_mcp/list_applications/"),
-        "/mcp/get_rum_filter_fields/": ("get", "get_rum_filter_fields", "/api/v4/rum_mcp/get_filter_fields/"),
+        "/mcp/list_rum_fields/": ("get", "list_rum_fields", "/api/v4/rum_mcp/list_fields/"),
         "/mcp/search_rum_records/": ("post", "search_rum_records", "/api/v4/rum_mcp/search_records/"),
         "/mcp/get_rum_record_detail/": ("post", "get_rum_record_detail", "/api/v4/rum_mcp/get_record_detail/"),
         "/mcp/get_rum_timeline/": ("post", "get_rum_timeline", "/api/v4/rum_mcp/get_timeline/"),

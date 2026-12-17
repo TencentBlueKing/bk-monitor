@@ -560,7 +560,7 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
     add(("list_rum_applications",), "view_business_v2")
     add(
         (
-            "get_rum_filter_fields",
+            "list_rum_fields",
             "search_rum_records",
             "get_rum_record_detail",
             "get_rum_timeline",
