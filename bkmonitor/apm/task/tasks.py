@@ -12,17 +12,15 @@ specific language governing permissions and limitations under the License.
 # 这里需要使用告警后台的celery应用，因为后台只有告警后台的worker实例
 import datetime
 import logging
-import math
 import time
 import traceback
 from collections import defaultdict
-from collections.abc import Iterable
 from typing import Any
 
 import requests
 from celery import current_task
 from django.conf import settings
-from django.db.models import Case, CharField, F, OuterRef, Q, Subquery, Value, When
+from django.db.models import Case, F, OuterRef, Q, Subquery, Value, When
 from django.utils import timezone
 from opentelemetry.trace import get_current_span
 
@@ -67,8 +65,8 @@ from metadata.models import ESStorage
 
 logger = logging.getLogger("apm")
 
-PROBE_BATCH_SIZE: int = 150
-IDLE_CLEANUP_INTERVAL_MINUTES: int = 360
+PROBE_BATCH_SIZE = 150
+IDLE_CLEANUP_INTERVAL_MINUTES = 360
 
 
 @app.task(bind=True, ignore_result=True, queue="celery_cron")
@@ -92,7 +90,7 @@ def handler(self, bk_biz_id, app_name):
         if not topo_handler.is_valid():
             status = "skipped"
             return
-        lock_key: str = _build_app_discover_lock_key(bk_biz_id, app_name)
+        lock_key = _app_discover_lock_key(bk_biz_id, app_name)
         lock = ApmCacheHandler.get_redis_client().lock(lock_key, timeout=60, thread_local=False)
         with renewing_redis_lock(lock, lock.timeout) as lease:
             if lease is None:
@@ -125,73 +123,49 @@ def handler(self, bk_biz_id, app_name):
         )
 
 
-def _build_app_discover_lock_key(bk_biz_id: int, app_name: str) -> str:
-    """构造单应用服务发现互斥锁键，供活跃发现 handler 与静默过期清理共用以防止键格式漂移。"""
+def _app_discover_lock_key(bk_biz_id: int, app_name: str) -> str:
     return f"apm.tasks.topo.discover.app.{settings.PLATFORM}.{settings.ENVIRONMENT}.{bk_biz_id}.{app_name}.lock"
 
 
-def _is_black_biz(bk_biz_id: int, black_list: Any) -> bool:
-    """判断业务是否命中 APM UnifyQuery 黑名单（兼容整数、字符串及全局通配符 '*'）。"""
-    return isinstance(black_list, list | tuple | set) and (
-        "*" in black_list or bk_biz_id in black_list or str(bk_biz_id) in black_list
-    )
-
-
 def _is_idle_cleanup_due(app_id: int, round_minute: int) -> bool:
-    """按 6 小时（36 个 10 分钟周期）错峰判定静默应用是否命中当轮轻量过期清理槽位。"""
-    # app_id 已按个位模 10 进入当分钟调度，此处取十位模 36 错峰，避免同槽位应用集中触发清理。
-    slots: int = IDLE_CLEANUP_INTERVAL_MINUTES // 10
+    # app_id 已按个位模 10 进入当分钟调度，取十位按 36 个 10 分钟周期（6 小时）错峰触发清理。
+    slots = IDLE_CLEANUP_INTERVAL_MINUTES // 10
     return (round_minute // 10) % slots == (app_id // 10) % slots
 
 
-def query_shared_rts_by_app_ids(app_ids: Iterable[int]) -> dict[int, str | None]:
-    """批量查询仍满足启用且非 eBPF 资格的应用当前首条共享 RT（独占或空表名时值为 None）。"""
-    ids: list[int] = list(app_ids)
-    if not ids:
+def query_shared_rts_by_app_ids(app_ids: list[int]) -> dict[int, str | None]:
+    """批量查询启用且非 eBPF 应用的首条 Trace 数据源共享表名（独占或无共享表时为 None）。"""
+    if not app_ids:
         return {}
 
-    # 对齐 ApmApplication.trace_datasource 的 .first() 语义：必须先按 pk 升序取首条记录，再判断是否绑定共享表，
-    # 不能预先过滤 shared_datasource_id__isnull=False，防止首条独占、次条脏共享记录的应用被误路由至探活分组。
-    first_ds = (
+    # 对齐 trace_datasource.first() 语义：先按 pk 升序取首条数据源，再判定是否绑定共享表。
+    first_shared_rt = (
         TraceDataSource.objects.filter(
             bk_biz_id=OuterRef("bk_biz_id"),
             app_name=OuterRef("app_name"),
         )
         .order_by("pk")
-        .annotate(
-            shared_rt=Case(
-                When(
-                    Q(shared_datasource_id__isnull=False) & ~Q(result_table_id=""),
-                    then=F("result_table_id"),
-                ),
-                default=Value(None),
-                output_field=CharField(),
-            )
-        )
+        .values_list(Case(When(shared_datasource_id__isnull=False, then=F("result_table_id"))))[:1]
     )
     rows = (
-        ApmApplication.objects.filter(pk__in=ids, is_enabled=True)
+        ApmApplication.objects.filter(pk__in=app_ids, is_enabled=True)
         .exclude(pk__in=EbpfApplicationConfig.objects.values("application_id"))
-        .annotate(shared_rt=Subquery(first_ds.values("shared_rt")[:1]))
-        .values_list("id", "shared_rt")
+        .values_list("id", Subquery(first_shared_rt))
     )
-    return dict(rows)
+    return {app_id: shared_rt or None for app_id, shared_rt in rows}
 
 
 def _probe_shared_rt_latest_end_us(rt_id: str, candidate_names: list[str], probe_now: int) -> dict[str, int]:
-    """跨业务查询指定共享表候选 app_name 在最近 1 小时内的最大 end_time（微秒），不可信时抛异常回退。"""
-    # bk_biz_id=None 配合系统租户线程上下文触发 UQ space_uid=None 与 X-Bk-Scope-Skip-Space 跨业务聚合；
-    # 同名应用仅共享唤醒信号，实际拓扑发现与写入仍由下游单应用 handler 按 (bk_biz_id, app_name) 严格隔离。
+    """跨业务聚合共享表候选 app_name 最近 1 小时的最大 end_time（微秒），分片部分失败时抛异常回退。"""
+    # bk_biz_id=None 配合系统租户上下文发起跨业务聚合；同名应用仅共享唤醒信号，实际发现仍按业务隔离。
     datasource = BkApmTraceDataSource(
         bk_biz_id=None,
-        bk_tenant_id=DEFAULT_TENANT_ID,
         table=rt_id,
         time_field=OtlpKey.END_TIME,
         filter_dict={"app_name__eq": candidate_names},
         metrics=[{"field": OtlpKey.END_TIME, "method": "MAX", "alias": "a"}],
         group_by=["app_name"],
         is_time_agg=False,
-        time_alignment=False,
     )
     query = UnifyQuery(
         bk_biz_id=None,
@@ -199,117 +173,71 @@ def _probe_shared_rt_latest_end_us(rt_id: str, candidate_names: list[str], probe
         data_sources=[datasource],
         expression="a",
     )
-    previous_tenant: str | None = get_local_tenant_id()
+    start_ms = (probe_now - TopoHandler.FALLBACK_MAX_LOOKBACK_SECONDS) * 1000
+    end_ms = probe_now * 1000
+    params = query.get_unify_query_params(start_ms, end_ms, time_alignment=False)
+    params["timezone"] = timezone.get_current_timezone_name()
+    params["instant"] = True
+    params["step"] = "1m"
+    params["query_list"][0].update({"limit": len(candidate_names), "from": 0})
+
+    previous_tenant = get_local_tenant_id()
     try:
         set_local_tenant_id(DEFAULT_TENANT_ID)
-        # UnifyQuery 入参按毫秒换算为秒级时间窗，而 ES 对 end_time 字段聚合返回的 _result_ 原样保持 16 位微秒精度。
-        records, is_usable = query.query_reference_with_status(
-            start_time=(probe_now - TopoHandler.FALLBACK_MAX_LOOKBACK_SECONDS) * 1000,
-            end_time=probe_now * 1000,
-            limit=len(candidate_names),
-            time_alignment=False,
-            instant=True,
-        )
+        raw_data = api.unify_query.query_reference(**params)
     finally:
         set_local_tenant_id(previous_tenant)
 
-    if not is_usable:
-        raise ValueError(f"unify_query reference response unusable for {rt_id}")
+    if raw_data.get("is_partial") or (raw_data.get("status") or {}).get("code") == "QUERY_TS_PARTIAL":
+        raise ValueError(f"partial unify_query reference response for {rt_id}")
 
-    latest_by_name: dict[str, int] = {}
-    for record in records:
-        app_name: Any = record.get("app_name")
-        raw_val: Any = record.get("_result_")
-        if not isinstance(app_name, str) or not app_name:
-            raise ValueError("invalid app_name in reference record")
-        # Python 中 bool 是 int 子类（isinstance(True, int) 为真），须显式排除布尔值与非有限浮点数。
-        if isinstance(raw_val, bool) or not isinstance(raw_val, int | float) or not math.isfinite(raw_val):
-            raise ValueError("invalid microsecond end_time in reference record")
-        end_us: int = int(raw_val)
-        if end_us <= 0 or raw_val != end_us:
-            raise ValueError("non-positive or fractional microsecond end_time in reference record")
-        if end_us > latest_by_name.get(app_name, 0):
-            latest_by_name[app_name] = end_us
-    return latest_by_name
+    records = query.process_unify_query_data(params, raw_data, end_time=end_ms)
+    return {
+        record["app_name"]: int(record["_result_"])
+        for record in records
+        if record.get("app_name") and record.get("_result_")
+    }
 
 
 def _probe_shared_rt_batch(
     client: Any,
     rt_id: str,
-    batch_items: list[tuple[int, int, str]],
+    batch_items: list[tuple[int, str, int]],
     probe_now: int,
-) -> tuple[list[tuple[int, int, str]], list[tuple[int, int, str, str]]]:
-    """对单批共享表候选执行 MGET 检查点读取与 UQ 探活，拆分为待派发活跃列表与静默候选列表。"""
-    # 父任务只读不写、不续期 TRACE_DISCOVERY_CHECK（保持 TopoHandler.discover 单写者不变量）：
-    # 若在静默轮将检查点推进至 probe_now，因采集链路存在 3 s～30 s 落盘延迟，晚到 Span 会在下一轮既早于 10 min 近窗
-    # 又早于新检查点而漏发现；只读检查点可让晚到数据在 1 h 探活窗内持续命中 >= fallback_start 而被补唤醒。
-    check_keys: list[str] = [
+) -> tuple[list[tuple[int, str, int]], list[tuple[int, str, int]]]:
+    # 父任务只读不推进检查点，避免晚落盘 Span 在下一轮落入 10 min 近窗与新检查点之间被漏扫。
+    check_keys = [
         ApmCacheHandler.get_cache_key(ApmCacheType.TRACE_DISCOVERY_CHECK, bk_biz_id, app_name)
-        for _, bk_biz_id, app_name in batch_items
+        for bk_biz_id, app_name, _ in batch_items
     ]
-    raw_checkpoints: list[Any] = client.mget(check_keys)
-    unique_names: list[str] = list(dict.fromkeys(app_name for _, _, app_name in batch_items))
-    latest_end_by_name: dict[str, int] = _probe_shared_rt_latest_end_us(rt_id, unique_names, probe_now)
+    raw_checkpoints = client.mget(check_keys)
+    unique_names = list(dict.fromkeys(app_name for _, app_name, _ in batch_items))
+    latest_end_by_name = _probe_shared_rt_latest_end_us(rt_id, unique_names, probe_now)
 
-    recent_window_start: int = probe_now - TopoHandler.TRACE_ID_LOOKBACK_SECONDS
-    to_dispatch: list[tuple[int, int, str]] = []
-    idle_batch: list[tuple[int, int, str, str]] = []
-    for (app_id, bk_biz_id, app_name), raw_ckpt in zip(batch_items, raw_checkpoints, strict=False):
-        fallback_start: int = TopoHandler.calculate_fallback_start(raw_ckpt, probe_now)
-        # 命中最近 10 min 常规窗口，或在 [fallback_start, probe_now - 10 min) 补扫窗口内存在未处理数据时均派发。
-        threshold_us: int = min(recent_window_start, fallback_start) * 1_000_000
-        latest_end_us: int | None = latest_end_by_name.get(app_name)
+    recent_window_start = probe_now - TopoHandler.TRACE_ID_LOOKBACK_SECONDS
+    active_apps: list[tuple[int, str, int]] = []
+    idle_apps: list[tuple[int, str, int]] = []
+    for (bk_biz_id, app_name, app_id), raw_ckpt in zip(batch_items, raw_checkpoints, strict=True):
+        fallback_start = TopoHandler.calculate_fallback_start(raw_ckpt, probe_now)
+        threshold_us = min(recent_window_start, fallback_start) * 1_000_000
+        latest_end_us = latest_end_by_name.get(app_name)
         if latest_end_us is not None and latest_end_us >= threshold_us:
-            to_dispatch.append((app_id, bk_biz_id, app_name))
+            active_apps.append((bk_biz_id, app_name, app_id))
         else:
-            idle_batch.append((app_id, bk_biz_id, app_name, rt_id))
-    return to_dispatch, idle_batch
-
-
-def _dispatch_app_handler(
-    client: Any,
-    key: str,
-    round_minute: int,
-    started_at: datetime.datetime,
-    bk_biz_id: int,
-    app_name: str,
-    app_id: int,
-) -> Exception | None:
-    """投递单应用 handler 并逐条确认写入分钟级 sent 集合，失败时返回异常供父任务重试。"""
-    try:
-        enqueued_at: float = time.time()
-        task = handler.apply_async(args=(bk_biz_id, app_name), headers={"discovery_enqueued_at": enqueued_at})
-    except Exception as exc:
-        logger.exception("[trace_discovery] event=dispatch_failed bk_biz_id=%s app_name=%s", bk_biz_id, app_name)
-        return exc
-    # 与发布确认逐条对应，重试时只补本轮尚未派发的应用。TTL 覆盖父任务最长有效期。
-    with client.pipeline() as pipe:
-        pipe.sadd(key, app_id)
-        pipe.expire(key, 3600)
-        pipe.execute()
-    logger.info(
-        "[trace_discovery] event=dispatched bk_biz_id=%s app_name=%s task_id=%s dispatch_delay_s=%.3f round=%s",
-        bk_biz_id,
-        app_name,
-        task.id,
-        enqueued_at - started_at.timestamp(),
-        round_minute,
-    )
-    return None
+            idle_apps.append((bk_biz_id, app_name, app_id))
+    return active_apps, idle_apps
 
 
 def _cleanup_idle_shared_apps(
-    cleanups_by_rt: dict[str, list[tuple[int, int, str]]],
+    cleanups_by_rt: dict[str, list[tuple[int, str, int]]],
     *,
     round_minute: int,
-    redis_client: Any = None,
+    redis_client: Any,
 ) -> None:
-    """在分钟派发锁释放后按共享表读取一次保留期，逐应用在原续期锁保护下执行轻量拓扑过期清理。"""
-    client = redis_client if redis_client is not None else ApmCacheHandler.get_redis_client()
+    """在分钟锁释放后按共享表读取一次保留期，逐应用持锁执行轻量拓扑过期清理。"""
     for rt_id, idle_items in cleanups_by_rt.items():
-        # 按共享表读取一次系统租户 ESStorage.retention，避免每个应用下 6 个发现器重复查询数据源保留期。
         try:
-            retention_days: int = (
+            retention_days = (
                 ESStorage.objects.filter(table_id=rt_id, bk_tenant_id=DEFAULT_TENANT_ID)
                 .values_list("retention", flat=True)
                 .get()
@@ -323,18 +251,9 @@ def _cleanup_idle_shared_apps(
             )
             continue
 
-        if not isinstance(retention_days, int) or retention_days <= 0:
-            logger.warning(
-                "[trace_discovery] event=probe_retention_invalid rt_id=%s round=%s retention_days=%s",
-                rt_id,
-                round_minute,
-                retention_days,
-            )
-            continue
-
-        for app_id, bk_biz_id, app_name in idle_items:
-            lock_key: str = _build_app_discover_lock_key(bk_biz_id, app_name)
-            lock = client.lock(lock_key, timeout=60, thread_local=False)
+        for bk_biz_id, app_name, app_id in idle_items:
+            lock_key = _app_discover_lock_key(bk_biz_id, app_name)
+            lock = redis_client.lock(lock_key, timeout=60, thread_local=False)
             try:
                 with renewing_redis_lock(lock, lock.timeout) as lease:
                     if lease is None:
@@ -347,10 +266,7 @@ def _cleanup_idle_shared_apps(
                             app_name,
                         )
                         continue
-                    # 迁表脚本不持发现应用锁：抢锁后再次核对归属，防止应用刚迁往长保留期新表却按旧表短保留期误删历史拓扑。
-                    if query_shared_rts_by_app_ids([app_id]).get(app_id) != rt_id:
-                        continue
-                    TopoHandler.cleanup_idle(bk_biz_id, app_name, retention_days, check_lease=lease)
+                    TopoHandler.cleanup_idle(bk_biz_id, app_name, retention_days)
             except Exception:
                 logger.exception(
                     "[trace_discovery] event=idle_cleanup_failed rt_id=%s round=%s app_id=%s bk_biz_id=%s app_name=%s",
@@ -385,16 +301,18 @@ def _dispatch_discovery_round(scheduled_time: datetime.datetime, started_at: dat
     applications = ApmApplication.objects.filter(Q(is_enabled=True) & ~Q(id__in=ebpf_application_ids)).values_list(
         "bk_biz_id", "app_name", "id", "create_time"
     )
-    due: list[tuple[int, str, int, bool]] = []
+    due: list[tuple[int, str, int]] = []
+    quick_app_ids: set[int] = set()
     for bk_biz_id, app_name, app_id, create_time in applications:
         # 新应用仍保留快速发现频率，未命中本轮的应用不访问 Redis 锁。
         if create_time > scheduled_time:
             continue
-        is_quick: bool = scheduled_time - create_time < quick_age
-        # 兼容 APM_APPLICATION_QUICK_REFRESH_INTERVAL=0 的配置关闭态（防取模除零），快刷应用后续走直派不进探活。
-        refresh_interval: int = interval_quick if is_quick and interval_quick > 0 else 10
+        is_quick = scheduled_time - create_time < quick_age
+        if is_quick:
+            quick_app_ids.add(app_id)
+        refresh_interval = interval_quick if is_quick and interval_quick > 0 else 10
         if app_id % refresh_interval == scheduled_time.minute % refresh_interval:
-            due.append((bk_biz_id, app_name, app_id, is_quick))
+            due.append((bk_biz_id, app_name, app_id))
     if not due:
         return
 
@@ -402,77 +320,76 @@ def _dispatch_discovery_round(scheduled_time: datetime.datetime, started_at: dat
     key = f"apm.tasks.topo.discover.{settings.PLATFORM}.{settings.ENVIRONMENT}.{round_minute}"
     client = ApmCacheHandler.get_redis_client()
     lock = client.lock(f"{key}.lock", timeout=60, thread_local=False)
-    due_cleanups_by_rt: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
+    due_cleanups_by_rt: dict[str, list[tuple[int, str, int]]] = defaultdict(list)
     last_error: Exception | None = None
 
     with renewing_redis_lock(lock, lock.timeout) as check_lease:
         if check_lease is None:
             raise LockError(msg=f"topology discovery round {round_minute} is being dispatched")
         sent = {int(app_id) for app_id in client.smembers(key)}
-        try:
-            black_list: Any = getattr(settings, "APM_UNIFY_QUERY_BLACK_BIZ_LIST", None) or []
-        except Exception:
-            logger.exception("[trace_discovery] event=black_biz_config_read_failed round=%s", round_minute)
-            black_list = ["*"]
-
-        # 已发送、新建快刷及 UQ 黑名单业务不参与共享表探活；若读取配置或查表失败则自然落回空映射走全量直派兜底。
-        probe_candidate_ids: list[int] = [
-            app_id
-            for bk_biz_id, _, app_id, is_quick in due
-            if app_id not in sent and not is_quick and not _is_black_biz(bk_biz_id, black_list)
-        ]
-        shared_rts_by_id: dict[int, str | None] = {}
-        if probe_candidate_ids:
-            try:
-                shared_rts_by_id = query_shared_rts_by_app_ids(probe_candidate_ids)
-            except Exception:
-                logger.exception("[trace_discovery] event=shared_rt_query_failed round=%s", round_minute)
-
-        skipped = 0
-        idle_skipped = 0
-        direct_due: list[tuple[int, str, int]] = []
-        probe_groups: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
-
-        for bk_biz_id, app_name, app_id, _ in due:
-            if app_id in sent:
-                skipped += 1
-                continue
-            shared_rt: str | None = shared_rts_by_id.get(app_id)
-            if shared_rt:
-                probe_groups[shared_rt].append((app_id, bk_biz_id, app_name))
-            else:
-                direct_due.append((bk_biz_id, app_name, app_id))
+        pending_due = [(bk_biz_id, app_name, app_id) for bk_biz_id, app_name, app_id in due if app_id not in sent]
+        skipped = len(due) - len(pending_due)
 
         def dispatch_one(bk_biz_id: int, app_name: str, app_id: int) -> None:
             nonlocal last_error
             check_lease()
-            err = _dispatch_app_handler(client, key, round_minute, started_at, bk_biz_id, app_name, app_id)
-            if err is not None:
-                last_error = err
+            try:
+                enqueued_at = time.time()
+                task = handler.apply_async(args=(bk_biz_id, app_name), headers={"discovery_enqueued_at": enqueued_at})
+            except Exception as exc:
+                last_error = exc
+                logger.exception(
+                    "[trace_discovery] event=dispatch_failed bk_biz_id=%s app_name=%s", bk_biz_id, app_name
+                )
+                return
+            # 与发布确认逐条对应，重试时只补本轮尚未派发的应用。TTL 覆盖父任务最长有效期。
+            with client.pipeline() as pipe:
+                pipe.sadd(key, app_id)
+                pipe.expire(key, 3600)
+                pipe.execute()
+            logger.info(
+                "[trace_discovery] event=dispatched bk_biz_id=%s app_name=%s task_id=%s dispatch_delay_s=%.3f round=%s",
+                bk_biz_id,
+                app_name,
+                task.id,
+                enqueued_at - started_at.timestamp(),
+                round_minute,
+            )
 
-        # 先完成独占数据源、快刷与黑名单应用的直派，确保非共享表应用不受后续 UQ 探活延迟影响。
-        for bk_biz_id, app_name, app_id in direct_due:
-            dispatch_one(bk_biz_id, app_name, app_id)
+        # 新建快刷与 UQ 黑名单业务不参与共享表探活。
+        shared_rts_by_id: dict[int, str | None] = {}
+        black_bizs = {str(item) for item in (settings.APM_UNIFY_QUERY_BLACK_BIZ_LIST or [])}
+        if "*" not in black_bizs:
+            probe_candidate_ids = [
+                app_id
+                for bk_biz_id, _, app_id in pending_due
+                if app_id not in quick_app_ids and str(bk_biz_id) not in black_bizs
+            ]
+            if probe_candidate_ids:
+                shared_rts_by_id = query_shared_rts_by_app_ids(probe_candidate_ids)
 
-        idle_candidates: list[tuple[int, int, str, str]] = []
-        probe_circuit_open: bool = False
+        # 独占数据源、快刷与黑名单应用先行直派，避免受后续共享表探活耗时影响。
+        probe_groups: dict[str, list[tuple[int, str, int]]] = defaultdict(list)
+        for bk_biz_id, app_name, app_id in pending_due:
+            shared_rt = shared_rts_by_id.get(app_id)
+            if shared_rt:
+                probe_groups[shared_rt].append((bk_biz_id, app_name, app_id))
+            else:
+                dispatch_one(bk_biz_id, app_name, app_id)
+
+        idle_skipped = 0
+        probe_circuit_open = False
         for rt_id, items in probe_groups.items():
             for offset in range(0, len(items), PROBE_BATCH_SIZE):
-                batch_items: list[tuple[int, int, str]] = items[offset : offset + PROBE_BATCH_SIZE]
+                batch_items = items[offset : offset + PROBE_BATCH_SIZE]
                 check_lease()
-                to_dispatch_batch: list[tuple[int, int, str]] = []
-                if probe_circuit_open:
-                    to_dispatch_batch = batch_items
-                else:
+                to_dispatch = batch_items
+                if not probe_circuit_open:
                     try:
-                        to_dispatch_batch, batch_idle = _probe_shared_rt_batch(
-                            client, rt_id, batch_items, int(time.time())
-                        )
+                        to_dispatch, idle_apps = _probe_shared_rt_batch(client, rt_id, batch_items, int(time.time()))
                     except Exception as exc:
-                        # UQ 底层单次 HTTP 超时为 60 s：遇连接或超时异常立即开启本轮熔断，剩余批次直接回退派发防连续卡死；
-                        # 单表零路由、部分失败或记录格式异常仅回退当前批次。
-                        if isinstance(exc, requests.Timeout | requests.ConnectionError):
-                            probe_circuit_open = True
+                        # 单次 UQ 超时为 60 s，遇网络异常开启本轮短路防连续阻塞；单批协议或数据异常仅回退当前批次。
+                        probe_circuit_open = isinstance(exc, requests.Timeout | requests.ConnectionError)
                         logger.exception(
                             "[trace_discovery] event=%s rt_id=%s round=%s batch_size=%s",
                             "probe_network_fallback" if probe_circuit_open else "probe_batch_fallback",
@@ -480,35 +397,17 @@ def _dispatch_discovery_round(scheduled_time: datetime.datetime, started_at: dat
                             round_minute,
                             len(batch_items),
                         )
-                        to_dispatch_batch = batch_items
                     else:
-                        # 静默应用不记入 sent 集合：若同分钟因其他应用入队失败触发 30 s 重试，期间新上报的数据仍可被重探唤醒。
-                        idle_candidates.extend(batch_idle)
+                        # 静默应用不记入 sent，若本轮因其他应用入队失败触发 30 s 重试，新到数据仍可被重探唤醒。
+                        idle_skipped += len(idle_apps)
+                        for bk_biz_id, app_name, app_id in idle_apps:
+                            if _is_idle_cleanup_due(app_id, round_minute):
+                                due_cleanups_by_rt[rt_id].append((bk_biz_id, app_name, app_id))
 
-                for app_id, bk_biz_id, app_name in to_dispatch_batch:
+                for bk_biz_id, app_name, app_id in to_dispatch:
                     dispatch_one(bk_biz_id, app_name, app_id)
 
-        # 统一复核全部静默候选的数据源归属：探活期间发生迁表或转独占（current_rts != rt_id）时立即回退直派。
-        if idle_candidates:
-            check_lease()
-            try:
-                current_rts: dict[int, str | None] = query_shared_rts_by_app_ids([item[0] for item in idle_candidates])
-            except Exception:
-                logger.exception("[trace_discovery] event=probe_recheck_fallback round=%s", round_minute)
-                for app_id, bk_biz_id, app_name, _ in idle_candidates:
-                    dispatch_one(bk_biz_id, app_name, app_id)
-            else:
-                for app_id, bk_biz_id, app_name, rt_id in idle_candidates:
-                    if app_id not in current_rts:
-                        continue
-                    if current_rts[app_id] != rt_id:
-                        dispatch_one(bk_biz_id, app_name, app_id)
-                    else:
-                        idle_skipped += 1
-                        if _is_idle_cleanup_due(app_id, round_minute):
-                            due_cleanups_by_rt[rt_id].append((app_id, bk_biz_id, app_name))
-
-        cleanup_due_count: int = sum(len(v) for v in due_cleanups_by_rt.values())
+        cleanup_due_count = sum(len(v) for v in due_cleanups_by_rt.values())
         logger.info(
             "[trace_discovery] event=dispatch_round round=%s due=%s already_sent=%s idle_skipped=%s cleanup_due=%s",
             round_minute,
@@ -518,7 +417,6 @@ def _dispatch_discovery_round(scheduled_time: datetime.datetime, started_at: dat
             cleanup_due_count,
         )
 
-    # 释放分钟派发锁后优先传播派发异常触发父任务 30 s 重试；仅正常完成派发的轮次在锁外执行 6 h 错峰轻量清理。
     if last_error:
         raise last_error
     if due_cleanups_by_rt:
