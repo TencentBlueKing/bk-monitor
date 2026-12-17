@@ -15,7 +15,6 @@ UNIFYQUERY 模块，调用接口汇总
 import copy
 import json
 
-from django.utils.functional import SimpleLazyObject
 from django.utils.translation import gettext_lazy as _  # noqa
 
 from apps.api.base import DataAPI  # noqa
@@ -23,7 +22,7 @@ from apps.api.modules.utils import add_esb_info_before_request, biz_to_tenant_ge
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject
 from apps.feature_toggle.plugins.constants import DORIS_DIRECT_QUERY
 from apps.utils.local import get_request, get_request_tenant_id
-from bkm_space.utils import bk_biz_id_to_space_uid, space_uid_to_bk_biz_id
+from bkm_space.utils import bk_biz_id_to_space_uid
 from config.domains import UNIFYQUERY_APIGATEWAY_ROOT  # noqa
 
 QUERY_USERNAME_HEADER = "X-Bk-Query-Username"
@@ -32,17 +31,12 @@ DORIS_DIRECT_QUERY_FLAGS = json.dumps({"doris_direct_query": True}, separators=(
 
 
 def _doris_direct_query_enabled(params: dict) -> bool:
-    def resolve_biz_id() -> int:
-        try:
-            biz_id = int(params.get("bk_biz_id") or 0)
-            if not biz_id and params.get("space_uid"):
-                return space_uid_to_bk_biz_id(params["space_uid"])
-            return biz_id
-        except Exception:
-            return 0
-
-    # 仅在开关需要匹配业务名单时解析业务 ID，避免全开或全关时反查空间。
-    return FeatureToggleObject.switch(DORIS_DIRECT_QUERY, biz_id=SimpleLazyObject(resolve_biz_id))
+    raw_biz_id = params.get("bk_biz_id")
+    try:
+        biz_id = 0 if isinstance(raw_biz_id, bool) else int(raw_biz_id or 0)
+    except (TypeError, ValueError):
+        biz_id = 0
+    return FeatureToggleObject.switch(DORIS_DIRECT_QUERY, biz_id=biz_id)
 
 
 class ScrollQueryParams(dict):
@@ -59,8 +53,6 @@ class ScrollQueryParams(dict):
 
 class _UnifyQueryDataAPI(DataAPI):
     def _send_request(self, params, timeout, request_id, request_cookies, bk_tenant_id):
-        from apps.log_search.models import Space
-
         # Web 接口可直接传入请求体，只有本次按业务确定的后台身份可以作为执行账号。
         params = params.copy()
         params.pop(QUERY_USERNAME_HEADER, None)
@@ -72,13 +64,12 @@ class _UnifyQueryDataAPI(DataAPI):
             and "bk_username" not in params
             and get_request(peaceful=True) is None
         ):
+            from apps.log_search.models import Space
+
             # 网关鉴权和 UQ 共用同一次空间查询。空间缺失时保留原来的网关租户回退。
             tenant = Space.get_tenant_id(bk_biz_id=params["bk_biz_id"], is_need_default=False)
             params["_use_backend_query_username"] = bool(tenant)
             bk_tenant_id = tenant or get_request_tenant_id()
-        elif not bk_tenant_id and "bk_biz_id" not in params and params.get("space_uid"):
-            # 场景检索可仅传空间，DataAPI 在 before_request 前就会解析租户。
-            bk_tenant_id = Space.get_tenant_id(space_uid=params["space_uid"])
         return super()._send_request(params, timeout, request_id, request_cookies, bk_tenant_id)
 
 
@@ -90,10 +81,9 @@ def add_unify_query_header_before(params):
         params.doris_direct_query if isinstance(params, ScrollQueryParams) else _doris_direct_query_enabled(params)
     )
     params = add_esb_info_before_request(params)
-    raw_biz_id = params.get("bk_biz_id")
     space_uid = None
-    if raw_biz_id:
-        space_uid = bk_biz_id_to_space_uid(raw_biz_id)
+    if params.get("bk_biz_id"):
+        space_uid = bk_biz_id_to_space_uid(params["bk_biz_id"])
         if space_uid:
             params["X-Bk-Scope-Space-Uid"] = space_uid
     else:
