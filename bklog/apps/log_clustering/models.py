@@ -23,11 +23,14 @@ import copy
 import hashlib
 import json
 import uuid
+from contextlib import contextmanager
+from threading import RLock
 from typing import NamedTuple
 
 import arrow
 from django.conf import settings
-from django.db import models, transaction
+from django.core.cache import cache
+from django.db import connection, models, transaction
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
@@ -251,26 +254,63 @@ class ClusteringRemark(SoftDeleteModel):
             owner_source=cls.select_inherited_remark(candidates, required_field="owners", **select_kwargs),
         )
 
+    # SQLite 没有行锁且同一时刻只允许一个写事务，单进程测试使用可重入锁。
+    _sqlite_write_lock = RLock()
+
     @classmethod
-    def filter_matched_remarks(cls, bk_biz_id: int, signature: str, origin_pattern: str = ""):
-        """同一业务下 signature 或 origin_pattern 命中的全部备注。"""
+    @contextmanager
+    def lock_group(cls, bk_biz_id, groups):
+        """先锁分组再开启事务，提交后释放。不同索引集及签名可能通过原始模板共享同一条记录。"""
+        if connection.vendor == "sqlite":
+            with cls._sqlite_write_lock, transaction.atomic():
+                yield
+        elif settings.USE_REDIS:
+            key = f"clustering_remark:{bk_biz_id}:{get_external_app_code()}:{cls.convert_groups_to_groups_hash(groups)}"
+            # 不能只锁已有备注行，首次新增或物化时还没有行可锁。获取锁失败时禁止无锁写入。
+            with cache.lock(key, timeout=60, blocking_timeout=5), transaction.atomic():
+                yield
+        else:
+            # 无 Redis 的部署按业务串行，所有共享备注的索引集都锁定同一条配置。
+            with transaction.atomic():
+                ClusteringConfig.objects.filter(bk_biz_id=bk_biz_id).select_for_update().earliest("pk")
+                yield
+
+    @classmethod
+    def visible_remarks(cls, bk_biz_id, remark_created_after=None):
+        queryset = cls.objects.filter(bk_biz_id=bk_biz_id, source_app_code=get_external_app_code())
+        if remark_created_after is not None:
+            queryset = queryset.filter(created_at__gte=remark_created_after)
+        return queryset
+
+    @classmethod
+    def filter_matched_remarks(
+        cls, bk_biz_id: int, signature: str, origin_pattern: str = "", remark_created_after=None
+    ):
+        """同一业务下 signature 或 origin_pattern 命中的可见备注。"""
         condition = Q(signature=signature)
         if origin_pattern:
             condition |= Q(origin_pattern=origin_pattern)
-        return cls.objects.filter(condition).filter(bk_biz_id=bk_biz_id, source_app_code=get_external_app_code())
+        return cls.visible_remarks(bk_biz_id, remark_created_after).filter(condition)
 
     @classmethod
-    def get_exact_remark(cls, bk_biz_id: int, signature: str, origin_pattern: str, groups: dict):
-        """定位当前分组组合的精确备注记录。"""
-        # 并发下可能物化出重复记录，按 id 定序保证后续写入始终落到同一条
-        return (
-            cls.filter_matched_remarks(bk_biz_id, signature, origin_pattern)
-            .filter(group_hash=cls.convert_groups_to_groups_hash(groups))
-            .order_by("id")
-            .first()
+    def get_exact_remark(
+        cls, bk_biz_id: int, signature: str, origin_pattern: str, groups: dict, remark_created_after=None
+    ):
+        """写事务内定位并锁定精确记录，历史重复记录按展示顺序处理。"""
+        candidates = cls.filter_matched_remarks(bk_biz_id, signature, origin_pattern, remark_created_after)
+        locked = candidates.filter(group_hash=cls.convert_groups_to_groups_hash(groups)).select_for_update()
+        # MySQL 排序规则可能忽略大小写，锁定后仍按展示侧的原始签名、模板和分组严格匹配。
+        return cls.select_exact_remark(locked, signature, origin_pattern, groups)
+
+    def find_remark(self, target: dict):
+        """按原作者、创建时间和原文精确定位，不受条目其他展示字段影响。"""
+        return next(
+            (item for item in self.remark or [] if all(item.get(key) == value for key, value in target.items())),
+            None,
         )
 
     @classmethod
+    @transaction.atomic(savepoint=False)
     def materialize_inherited_remark(
         cls,
         bk_biz_id: int,
@@ -279,6 +319,7 @@ class ClusteringRemark(SoftDeleteModel):
         groups: dict,
         group_fields: list,
         allow_inherit: bool = True,
+        remark_created_after=None,
     ):
         """
         写入前把继承来的内容复制成当前分组组合的独立记录。
@@ -287,12 +328,12 @@ class ClusteringRemark(SoftDeleteModel):
         strategy_id、strategy_enabled、notice_group_id 绑定具体分组组合的策略与告警组，复制后两条记录会指向
         同一策略互相干扰，因此不参与复制。
         """
-        exact_remark = cls.get_exact_remark(bk_biz_id, signature, origin_pattern, groups)
+        exact_remark = cls.get_exact_remark(bk_biz_id, signature, origin_pattern, groups, remark_created_after)
         if exact_remark or not allow_inherit:
             return exact_remark
 
         content = cls.resolve_inherited_content(
-            cls.filter_matched_remarks(bk_biz_id, signature, origin_pattern),
+            cls.filter_matched_remarks(bk_biz_id, signature, origin_pattern, remark_created_after),
             signature=signature,
             origin_pattern=origin_pattern,
             group_dict=groups,
@@ -302,21 +343,17 @@ class ClusteringRemark(SoftDeleteModel):
         if not remark_source and not owner_source:
             return None
 
-        remark_obj, __ = cls.objects.get_or_create(
+        # 备注写入已持有分组锁并复查精确记录。不能再用不区分大小写的 get_or_create 命中其他签名。
+        return cls.objects.create(
             bk_biz_id=bk_biz_id,
             signature=signature,
             group_hash=cls.convert_groups_to_groups_hash(groups),
-            source_app_code=get_external_app_code(),
-            is_deleted=False,
-            defaults={
-                "origin_pattern": origin_pattern or (remark_source or owner_source).origin_pattern,
-                "groups": groups,
-                # 编辑与删除按 create_time + username + 原文匹配，复制时必须原样保留这些字段
-                "remark": copy.deepcopy(remark_source.remark) if remark_source else [],
-                "owners": list(owner_source.owners or []) if owner_source else [],
-            },
+            origin_pattern=origin_pattern or (remark_source or owner_source).origin_pattern,
+            groups=groups,
+            # 编辑与删除按 create_time + username + 原文匹配，复制时必须原样保留这些字段
+            remark=copy.deepcopy(remark_source.remark) if remark_source else [],
+            owners=list(owner_source.owners or []) if owner_source else [],
         )
-        return remark_obj
 
 
 class ClusteringConfig(SoftDeleteModel):
@@ -671,6 +708,20 @@ class LogClusteringOperation(OperateRecordModel):
     class Meta:
         verbose_name = _("日志聚类轻量化操作记录")
         verbose_name_plural = _("日志聚类轻量化操作记录")
+
+    @classmethod
+    def reaccess_cutoff(cls, index_set_id):
+        """第二次及以后成功开启的时刻，首次开启或恢复时不额外截断。"""
+        opened_at = list(
+            cls.objects.filter(
+                index_set_id=index_set_id,
+                operation_type=ClusteringOperationTypeEnum.ENABLE.value,
+                status=ClusteringOperationStatusEnum.SUCCESS.value,
+            )
+            .order_by("-created_at")
+            .values_list("created_at", flat=True)[:2]
+        )
+        return opened_at[0] if len(opened_at) == 2 else None
 
     def get_idempotency_key(self, action: str) -> str:
         """由已持久化的操作 ID 和动作确定，重试保持一致，无需额外存储或写库。"""
