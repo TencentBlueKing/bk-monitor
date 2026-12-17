@@ -12,6 +12,7 @@ import copy
 import hashlib
 import json
 import logging
+from contextlib import contextmanager
 from typing import Any
 
 import pydantic
@@ -45,7 +46,7 @@ RESULT_MODES = ["update_original", "append"]
 
 class LogClusteringStoreSerializer(serializers.Serializer):
     table_id = serializers.CharField(label="结果表ID")
-    cluster_id = serializers.IntegerField(label="ES 集群ID")
+    cluster_id = serializers.IntegerField(label="兼容旧请求，实际跟随原表", required=False)
 
 
 class LogClusteringResourceRefSerializer(serializers.Serializer):
@@ -139,8 +140,29 @@ def get_log_clustering_sink(
 
 
 def lock_log_clustering_datalink(datalink: models.DataLink) -> None:
-    """同一链路上的聚类配置落库串行执行，避免并发首次接入分配出多个聚类 Sink"""
+    """与 DataLink.apply_data_link 共用链路行锁，串行保存和下发聚类配置。"""
     models.DataLink.objects.select_for_update().get(pk=datalink.pk)
+
+
+def advance_operation_version(sink, request):
+    """同一次操作先 enable/disable 再 set/detach。允许当前步骤重试，拒绝倒序写入。"""
+    seq = request.get("operation_seq")
+    version = 0 if seq is None else seq * 2 + int(request.get("action", "set") in ("set", "detach", "attach"))
+    if version < sink.operation_version:
+        raise ValidationError({"operation_seq": "log clustering operation has been superseded"})
+    sink.operation_version = version
+
+
+@contextmanager
+def locked_clustering_apply(datalink, sink):
+    """意图先提交，失败后同版本可重试。重新取得链路锁时检查是否已经有更新的操作。"""
+    with transaction.atomic(using=DATABASE_CONNECTION_NAME):
+        lock_log_clustering_datalink(datalink)
+        expected_version = sink.operation_version
+        sink.refresh_from_db()
+        if sink.operation_version != expected_version:
+            raise ValidationError({"operation_seq": "log clustering operation has been superseded"})
+        yield
 
 
 def get_log_clustering_raw_sink(datalink: models.DataLink) -> dict[str, str] | None:
@@ -575,6 +597,7 @@ class SetLogClusteringConfigResource(Resource):
     class RequestSerializer(serializers.Serializer):
         bk_tenant_id = TenantIdField(label="租户ID")
         table_id = serializers.CharField(label="监控结果表ID")
+        operation_seq = serializers.IntegerField(min_value=1, required=False)
         # 由调用方按 BKBase LogClusteringSink 协议组装，metadata 原样保存和下发。
         binding = serializers.DictField(label="聚类绑定配置")
         kafka_cluster_id = serializers.IntegerField(label="源日志 Kafka 集群 ID", min_value=1)
@@ -634,6 +657,8 @@ class SetLogClusteringConfigResource(Resource):
                     bk_biz_id=databus.bk_biz_id,
                     table_id=table_id,
                 )
+            advance_operation_version(sink, validated_request_data)
+            cluster_id = models.ESStorage.objects.get(bk_tenant_id=bk_tenant_id, table_id=table_id).storage_cluster_id
             mode = validated_request_data.get("result_mode") or sink.result.get("mode") or "update_original"
             result = {"mode": mode}
             if mode == "append":
@@ -643,34 +668,39 @@ class SetLogClusteringConfigResource(Resource):
                 if not result_store:
                     raise ValidationError({"result_store": "required when result_mode is append"})
                 # 同一结果表的已登记引用由准备存储时按当前集群覆盖
-                result = {**sink.result, **result_store, "mode": mode}
+                result = {**sink.result, **result_store, "mode": mode, "cluster_id": cluster_id}
             sink.result = result
-            sink.pattern_store = {**sink.pattern_store, **validated_request_data["pattern_store"]}
+            sink.pattern_store = {
+                **sink.pattern_store,
+                **validated_request_data["pattern_store"],
+                "cluster_id": cluster_id,
+            }
             for field, value in config_fields.items():
                 setattr(sink, field, value)
             sink.attached = True
             sink.save()
 
         # 本地绑定先提交；下发失败时调用方重试同一请求，按远端 Databus 实际引用情况重新下发
-        remote_databus = datalink.get_existing_component_config(
-            DataLinkKind.DATABUS.value, databus.name, databus.namespace
-        )
-        raw_sink = get_log_clustering_raw_sink(datalink)
-        attached_remotely = is_databus_referencing_sink(remote_databus, sink)
-        attach_cluster = validated_request_data.get("runtime_cluster")
-        if attach_cluster is not None and attached_remotely:
-            # 普通采集重下发可能已挂上 Sink，但还没有完成首次选群。
-            if source_databus_placement(bk_tenant_id, remote_databus) != "ordinary":
-                attach_cluster = None
-        if raw_sink and attached_remotely and attach_cluster is None:
-            apply_log_clustering_sink_only(datalink, sink, raw_sink)
-            applied_scope = "sink_only"
-        else:
-            from metadata.task.datalink import apply_log_datalink
+        with locked_clustering_apply(datalink, sink):
+            remote_databus = datalink.get_existing_component_config(
+                DataLinkKind.DATABUS.value, databus.name, databus.namespace
+            )
+            raw_sink = get_log_clustering_raw_sink(datalink)
+            attached_remotely = is_databus_referencing_sink(remote_databus, sink)
+            attach_cluster = validated_request_data.get("runtime_cluster")
+            if attach_cluster is not None and attached_remotely:
+                # 普通采集重下发可能已挂上 Sink，但还没有完成首次选群。
+                if source_databus_placement(bk_tenant_id, remote_databus) != "ordinary":
+                    attach_cluster = None
+            if raw_sink and attached_remotely and attach_cluster is None:
+                apply_log_clustering_sink_only(datalink, sink, raw_sink)
+                applied_scope = "sink_only"
+            else:
+                from metadata.task.datalink import apply_log_datalink
 
-            apply_options = {"attach_clustering_cluster": attach_cluster} if attach_cluster is not None else {}
-            apply_log_datalink(bk_tenant_id=bk_tenant_id, table_id=table_id, **apply_options)
-            applied_scope = "datalink"
+                apply_options = {"attach_clustering_cluster": attach_cluster} if attach_cluster is not None else {}
+                apply_log_datalink(bk_tenant_id=bk_tenant_id, table_id=table_id, **apply_options)
+                applied_scope = "datalink"
 
         logger.info(
             "SetLogClusteringConfigResource: table_id->[%s] sink->[%s] applied_scope->[%s]",
@@ -700,6 +730,7 @@ class OperateLogClusteringResource(Resource):
     class RequestSerializer(serializers.Serializer):
         bk_tenant_id = TenantIdField(label="租户ID")
         table_id = serializers.CharField(label="监控结果表ID")
+        operation_seq = serializers.IntegerField(min_value=1, required=False)
         action = serializers.ChoiceField(
             label="动作", choices=[*CLUSTERING_ENABLE_ACTIONS, *SINK_REFERENCE_ACTIONS, "prepare_source"]
         )
@@ -731,25 +762,27 @@ class OperateLogClusteringResource(Resource):
             sink = get_log_clustering_sink(datalink, for_update=True)
             if sink is None:
                 raise ValidationError(f"table_id({table_id}) has no log clustering config")
+            advance_operation_version(sink, validated_request_data)
             if action in SINK_REFERENCE_ACTIONS:
                 sink.attached = SINK_REFERENCE_ACTIONS[action]
-                sink.save()
+            sink.save(update_fields=["attached", "operation_version"])
 
-        if action in SINK_REFERENCE_ACTIONS:
-            from metadata.task.datalink import apply_log_datalink
+        with locked_clustering_apply(datalink, sink):
+            if action in SINK_REFERENCE_ACTIONS:
+                from metadata.task.datalink import apply_log_datalink
 
-            apply_log_datalink(bk_tenant_id=bk_tenant_id, table_id=table_id)
-        else:
-            remote_sink = datalink.get_existing_component_config(sink.kind, sink.name, sink.namespace)
-            if remote_sink is None:
-                raise ValidationError(f"log clustering sink({sink.name}) does not exist in BKBase")
-            # 保留完整远端配置，只更新开关；不把 status 等运行态写回，也不重下发 Databus。
-            config = {key: copy.deepcopy(remote_sink[key]) for key in ("kind", "metadata", "spec")}
-            config["spec"]["clustering"]["enabled"] = CLUSTERING_ENABLE_ACTIONS[action]
-            try:
-                datalink.apply_data_link_with_retry([config])
-            except RetryError as e:
-                raise e.__cause__ if e.__cause__ else e
+                apply_log_datalink(bk_tenant_id=bk_tenant_id, table_id=table_id)
+            else:
+                remote_sink = datalink.get_existing_component_config(sink.kind, sink.name, sink.namespace)
+                if remote_sink is None:
+                    raise ValidationError(f"log clustering sink({sink.name}) does not exist in BKBase")
+                # 保留完整远端配置，只更新开关；不把 status 等运行态写回，也不重下发 Databus。
+                config = {key: copy.deepcopy(remote_sink[key]) for key in ("kind", "metadata", "spec")}
+                config["spec"]["clustering"]["enabled"] = CLUSTERING_ENABLE_ACTIONS[action]
+                try:
+                    datalink.apply_data_link_with_retry([config])
+                except RetryError as e:
+                    raise e.__cause__ if e.__cause__ else e
 
         logger.info("OperateLogClusteringResource: table_id->[%s] sink->[%s] action->[%s]", table_id, sink.name, action)
         return {

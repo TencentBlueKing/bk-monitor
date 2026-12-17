@@ -3,9 +3,10 @@ import datetime
 import json
 
 import pytest
+from django.test import TestCase
 from django.utils import timezone
 
-from metadata import models
+from metadata import config, models
 from metadata.models.data_link.log_clustering import (
     PATTERN_FIELDS,
     PATTERN_KEYS,
@@ -169,7 +170,6 @@ def test_append_registers_original_fields_and_separate_targets(log_datalink, moc
     old_pattern = copy.deepcopy(sink.pattern_store)
     old_config = sink.compose_config(RAW_SINK)
     switch_source(710102, timezone.now())
-    declare_cluster(sink, 710102)
     switched_configs = prepare_clustering_stores(sink)
     assert sink.result["result_table"] == old_result["result_table"]
     assert sink.result["es_binding"] == old_result["es_binding"]
@@ -188,14 +188,14 @@ def test_append_registers_original_fields_and_separate_targets(log_datalink, moc
     assert merged["spec"]["clustering"]["result"] == bkbase_refs(sink.result)
 
 
-def test_declared_cluster_switch_leaves_routes_to_caller(log_datalink, mocker):
+def test_source_switch_updates_clustering_routes_and_publishes_history(log_datalink, mocker):
     sink = create_clustering_sink(result={"mode": "append"})
     prepare_clustering_stores(sink)
     routes = []
     for suffix, ref in (("pattern", sink.pattern_store), ("clustered", sink.result)):
         table = models.ResultTableConfig.objects.get(name=ref["result_table"]["name"])
         storage = models.ESStorage.objects.get(table_id=table.table_id)
-        route = f"bklog_index_set_test_{suffix}.__default__"
+        route = f"bklog_index_set_{BINDING['index_id']}_{suffix}.__default__"
         routes.append(route)
         models.ResultTable.objects.create(
             table_id=route, bk_tenant_id="system", default_storage="elasticsearch", is_custom_table=True
@@ -210,16 +210,13 @@ def test_declared_cluster_switch_leaves_routes_to_caller(log_datalink, mocker):
         )
     publish = mocker.patch.object(SpaceTableIDRedis, "push_table_id_detail")
     switch_source(710102, timezone.now())
-    declare_cluster(sink, 710102)
-    prepare_clustering_stores(sink)
-
-    # metadata 只切换实体表存储，不改写也不发布日志平台注册的路由。
-    publish.assert_not_called()
+    with TestCase.captureOnCommitCallbacks(using=config.DATABASE_CONNECTION_NAME, execute=True):
+        prepare_clustering_stores(sink)
+        publish.assert_not_called()
+    publish.assert_called_once_with(bk_tenant_id="system", table_id_list=routes, is_publish=True)
     assert set(models.ESStorage.objects.filter(table_id__in=routes).values_list("storage_cluster_id", flat=True)) == {
-        710101
+        710102
     }
-    # 日志平台按新集群重新注册后，路由带上实体表的全部历史分段。
-    models.ESStorage.objects.filter(table_id__in=routes).update(storage_cluster_id=710102)
     detail, _ = SpaceTableIDRedis()._compose_log_table_id_detail(bk_tenant_id="system", table_id_list=routes)
     assert len(detail) == 2
     for route, suffix in zip(routes, ("pattern", "clustered")):
@@ -258,13 +255,6 @@ def log_datalink(mocker):
 
 def bkbase_refs(store):
     return {key: value for key, value in store.items() if key not in ("table_id", "cluster_id")}
-
-
-def declare_cluster(sink, cluster_id):
-    """模拟日志平台切存储后按索引集当前集群重新声明聚类表。"""
-    sink.pattern_store = {**sink.pattern_store, "cluster_id": cluster_id}
-    if sink.result.get("mode") == "append":
-        sink.result = {**sink.result, "cluster_id": cluster_id}
 
 
 def pattern_storage(sink):
@@ -403,7 +393,6 @@ def test_switch_storage_keeps_fixed_name_and_all_history(log_datalink):
     assert first[1]["metadata"]["name"] == expected_binding_name
     second_time = timezone.now()
     switch_source(710102, second_time)
-    declare_cluster(sink, 710102)
     second = prepare_clustering_stores(sink)
     assert second[0] == first[0]
     assert second[1]["metadata"]["annotations"] == first[1]["metadata"]["annotations"]
@@ -420,7 +409,6 @@ def test_switch_storage_keeps_fixed_name_and_all_history(log_datalink):
     prepare_clustering_stores(sink)
     third_time = second_time + datetime.timedelta(seconds=30)
     switch_source(original_cluster, third_time)
-    declare_cluster(sink, original_cluster)
     third = prepare_clustering_stores(sink)
     assert third[1]["metadata"]["name"] == expected_binding_name
     records = list(models.StorageClusterRecord.objects.filter(table_id=storage.table_id).order_by("enable_time"))
@@ -455,7 +443,6 @@ def test_switch_storage_preserves_legacy_cluster_suffixed_binding_name(log_datal
     sink.save(update_fields=["pattern_store", "result"])
 
     switch_source(710102, timezone.now())
-    declare_cluster(sink, 710102)
     configs = prepare_clustering_stores(sink)
 
     assert configs[1]["metadata"]["name"] == legacy_pattern_binding
@@ -523,7 +510,6 @@ def test_reapply_recovers_original_binding_after_legacy_failed_cluster_switch(lo
     sink.save(update_fields=["pattern_store", "result"])
 
     switch_source(710102, timezone.now())
-    declare_cluster(sink, 710102)
     configs = prepare_clustering_stores(sink)
 
     assert configs[1]["metadata"]["name"] == original_pattern_binding
@@ -796,3 +782,60 @@ def test_only_pattern_disables_warm_phase(log_datalink):
             assert storage.warm_phase_days == 2
             assert storage.warm_phase_settings["allocation_attr_value"] == "slow"
         prepare_clustering_stores(sink)
+
+
+@pytest.mark.parametrize("mode", ["append", "update_original"])
+def test_switch_during_filter_update_and_retry_old_sink(log_datalink, mocker, mode):
+    link, ds = log_datalink
+    sink = create_clustering_sink(result={"mode": mode})
+    prepare_clustering_stores(sink)
+    old_store = dict(sink.pattern_store)
+    if mode == "update_original":
+        route = f"bklog_index_set_{BINDING['index_id']}_clustered.__default__"
+        models.ESStorage.objects.create(
+            bk_tenant_id=sink.bk_tenant_id, table_id=route, origin_table_id=LOG_TABLE_ID, storage_cluster_id=710101
+        )
+    sink.binding = {**sink.binding, "config_revision": 2}
+    sink.save(update_fields=["binding"])
+    remote = sink.compose_config(raw_sink=RAW_SINK)
+    remote["spec"]["clustering"]["binding"]["config_revision"] = 1
+    remote["status"] = {"phase": "Updating"}
+    mocker.patch.object(
+        link,
+        "get_existing_component_config",
+        side_effect=lambda kind, *args, **kwargs: remote if kind == sink.kind else None,
+    )
+    apply = mocker.patch.object(link, "apply_data_link_with_retry")
+    switch_source(710102, timezone.now())
+    link.apply_data_link(bk_biz_id=2, data_source=ds, table_id=LOG_TABLE_ID)
+    sink.refresh_from_db()
+    assert sink.pattern_store["cluster_id"] == 710102
+    assert sink.pattern_store["es_binding"] == old_store["es_binding"]
+    if mode == "append":
+        assert sink.result["cluster_id"] == 710102
+    if mode == "update_original":
+        assert models.ESStorage.objects.get(table_id=route).storage_cluster_id == 710102
+    sink.pattern_store = old_store
+    apply_log_clustering_sink_only(link, sink, RAW_SINK)
+    assert apply.call_count == 2
+    for call in apply.call_args_list:
+        configs = call.args[0]
+        bindings = [c for c in configs if c["kind"] == "ElasticSearchBinding"]
+        assert bindings and all(c["spec"]["storage"]["name"] == "pattern-test-710102" for c in bindings)
+        applied = next(c for c in configs if c["kind"] == sink.kind)
+        assert applied["spec"]["clustering"]["binding"]["config_revision"] == 2
+    assert pattern_storage(sink).storage_cluster_id == 710102
+
+
+@pytest.mark.parametrize("version, supported", [("7.17.1", False), ("8.15.2", False), ("8.16.0", True), ("9.0", True)])
+def test_derived_settings_follow_es_version(log_datalink, version, supported):
+    sink = create_clustering_sink(result={"mode": "append"})
+    options = {"index.mapping.ignore_above": 256, "index": {"mapping": {"ignore_above": 256}, "refresh_interval": "5s"}}
+    models.ESStorage.objects.filter(table_id=LOG_TABLE_ID).update(index_settings=json.dumps(options))
+    models.ClusterInfo.objects.filter(cluster_id=710101).update(version=version)
+    prepare_clustering_stores(sink)
+    for target in (sink.pattern_store, sink.result):
+        inherited = json.loads(models.ESStorage.objects.get(table_id=target["table_id"]).index_settings)
+        assert ("index.mapping.ignore_above" in inherited) == supported
+        assert inherited["index"] == (options["index"] if supported else {"refresh_interval": "5s"})
+    assert json.loads(models.ESStorage.objects.get(table_id=LOG_TABLE_ID).index_settings) == options

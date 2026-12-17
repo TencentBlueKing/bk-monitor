@@ -1639,7 +1639,7 @@ class DataLink(models.Model):
             if clustering_sink is not None:
                 from metadata.models.data_link.log_clustering import prepare_clustering_stores
 
-                bingding_configs.extend(prepare_clustering_stores(clustering_sink))
+                bingding_configs.extend(prepare_clustering_stores(clustering_sink, source=es_storage))
                 # 默认回写新增的系统字段须进入本轮源表声明。
                 fields = generate_result_table_field_list(
                     table_id=table_id,
@@ -3140,6 +3140,19 @@ class DataLink(models.Model):
             metadata["labels"].update(monitor_labels)
 
     def apply_data_link(self, *args, **kwargs):
+        # 聚类的独立更新也会下发 ES Binding。共用链路锁，重试结束后再允许下一次组装。
+        if (
+            self.data_link_strategy == self.BK_LOG
+            and LogClusteringSinkConfig.objects.filter(
+                bk_tenant_id=self.bk_tenant_id, namespace=self.namespace, data_link_name=self.data_link_name
+            ).exists()
+        ):
+            with transaction.atomic(using=DATABASE_CONNECTION_NAME):
+                DataLink.objects.select_for_update().get(pk=self.pk)
+                return self._apply_data_link(*args, **kwargs)
+        return self._apply_data_link(*args, **kwargs)
+
+    def _apply_data_link(self, *args, **kwargs):
         """
         组装配置并下发数据链路
         声明BkBaseResultTable -> 组装链路资源配置 -> 调用API申请

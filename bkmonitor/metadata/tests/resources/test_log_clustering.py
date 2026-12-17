@@ -307,20 +307,20 @@ def test_set_without_runtime_cluster_preserves_existing_placement(clustering_dat
 
 def test_result_mode_is_kept_unless_requested(clustering_datalink, bkbase):
     set_config(result_mode="append", result_store=CLUSTERED_TARGET)
-    assert get_sink().result == {"mode": "append", **CLUSTERED_TARGET}
+    assert get_sink().result == {"mode": "append", **CLUSTERED_TARGET, "cluster_id": 710101}
     # 日志平台只在首次开启时传入写入模式，重试和更新不传时沿用。
     set_config()
-    assert get_sink().result == {"mode": "append", **CLUSTERED_TARGET}
+    assert get_sink().result == {"mode": "append", **CLUSTERED_TARGET, "cluster_id": 710101}
 
 
-def test_store_tables_are_declared_by_caller(clustering_datalink, bkbase):
+def test_store_tables_follow_source_even_on_legacy_retry(clustering_datalink, bkbase):
     set_config()
     sink = get_sink()
-    assert sink.pattern_store == {**PATTERN_TARGET, **PATTERN_STORE}
+    assert sink.pattern_store == {**PATTERN_TARGET, **PATTERN_STORE, "cluster_id": 710101}
     assert sink.result == {"mode": "update_original"}
-    # 调用方声明新集群时覆盖登记值，已准备的资源引用保留到重新准备。
+    models.ESStorage.objects.filter(table_id=LOG_TABLE_ID).update(storage_cluster_id=PATTERN_CLUSTER_ID)
     set_config(pattern_store={**PATTERN_TARGET, "cluster_id": 710101})
-    assert get_sink().pattern_store == {**PATTERN_TARGET, "cluster_id": 710101, **PATTERN_STORE}
+    assert get_sink().pattern_store == {**PATTERN_TARGET, **PATTERN_STORE}
 
 
 @pytest.mark.parametrize(
@@ -1018,3 +1018,68 @@ def test_adaptor_is_prepared_then_read_back_as_clean(clustering_datalink, bkbase
     assert OperateLogClusteringResource().request(request) == {"prepared": True}
     delete.assert_called_once()
     assert not models.ResultTableOption.objects.filter(table_id=LOG_TABLE_ID, name=marker).exists()
+
+
+def test_old_filter_retry_cannot_overwrite_new_config(clustering_datalink, bkbase):
+    set_config(operation_seq=1)
+    attach_remotely(bkbase)
+    bkbase["remote_sink"]["status"]["phase"] = "Updating"
+    newer = {**BINDING, "config_revision": 2}
+    for _ in range(2):
+        set_config(operation_seq=2, binding=newer, pattern_store={"table_id": PATTERN_TARGET["table_id"]})
+    for old in ({"operation_seq": 1}, {}):
+        with pytest.raises(ValidationError, match="superseded"):
+            set_config(**old)
+    assert get_sink().binding == newer
+    assert bkbase["apply_data_link"].call_count == 2
+
+
+def test_detach_fences_delayed_disable_and_set(clustering_datalink, bkbase):
+    set_config(operation_seq=1)
+    attach_remotely(bkbase)
+    params = {"bk_tenant_id": "system", "table_id": LOG_TABLE_ID, "operation_seq": 2}
+    resource = OperateLogClusteringResource()
+    resource.request({**params, "action": "disable"})
+    resource.request({**params, "action": "detach"})
+    with pytest.raises(ValidationError, match="superseded"):
+        resource.request({**params, "action": "disable"})
+    with pytest.raises(ValidationError, match="superseded"):
+        set_config(operation_seq=1)
+    assert not get_sink().attached
+    resource.request({**params, "operation_seq": 3, "action": "enable"})
+    set_config(operation_seq=3)
+    assert get_sink().attached
+    with pytest.raises(ValidationError, match="superseded"):
+        resource.request({**params, "action": "detach"})
+    assert get_sink().attached
+
+
+def test_failed_new_apply_still_blocks_older_retry(clustering_datalink, bkbase):
+    set_config(operation_seq=1)
+    attach_remotely(bkbase)
+    newer = {**BINDING, "config_revision": 2}
+    bkbase["apply_data_link"].side_effect = [RuntimeError("timeout"), None]
+    with pytest.raises(RuntimeError, match="timeout"):
+        set_config(operation_seq=2, binding=newer)
+    with pytest.raises(ValidationError, match="superseded"):
+        set_config(operation_seq=1)
+    assert get_sink().binding == newer
+    set_config(operation_seq=2, binding=newer)
+    assert bkbase["apply_data_link"].call_count == 2
+
+
+def test_new_operation_between_save_and_apply_prevents_stale_dispatch(clustering_datalink, bkbase, mocker):
+    from metadata.resources import log_clustering
+
+    lock = log_clustering.lock_log_clustering_datalink
+    newer = {**BINDING, "config_revision": 2}
+
+    def acquire(datalink):
+        lock(datalink)
+        if wrapped.call_count == 2:
+            set_config(operation_seq=2, binding=newer)
+
+    wrapped = mocker.patch.object(log_clustering, "lock_log_clustering_datalink", side_effect=acquire)
+    with pytest.raises(ValidationError, match="superseded"):
+        set_config(operation_seq=1)
+    bkbase["apply_log_datalink"].assert_called_once()

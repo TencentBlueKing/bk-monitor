@@ -3,6 +3,7 @@ import datetime
 import pytest
 from django.db.models.query import QuerySet
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 
 from metadata import models
 from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
@@ -654,3 +655,51 @@ def test_virtual_es_route_accepts_blank_route_fields(route_storage_records):
     virtual_es = models.ESStorage.objects.get(bk_tenant_id=TENANT_ID, table_id=VIRTUAL_TABLE_ID)
     assert virtual_es.index_set == ""
     assert virtual_es.source_type == ""
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize("suffix", ["pattern", "clustered"])
+def test_clustering_route_retry_uses_current_origin(route_storage_records, suffix):
+    sink = models.LogClusteringSinkConfig.objects.create(
+        bk_tenant_id=TENANT_ID,
+        namespace="bklog",
+        bk_biz_id=int(SPACE_ID),
+        data_link_name="route_demo",
+        name="route_sink",
+        table_id=ENTITY_TABLE_ID,
+        binding={"index_id": "42"},
+        attached=True,
+        pattern_store={"table_id": ENTITY_TABLE_ID},
+        result={"mode": "update_original"},
+    )
+    route = f"bklog_index_set_42_{suffix}.__default__"
+
+    def register(**options):
+        return BulkCreateOrUpdateLogRouter().request(
+            bk_tenant_id=TENANT_ID,
+            space_type="bkcc",
+            space_id=SPACE_ID,
+            data_label="",
+            table_info=[
+                {
+                    "table_id": route,
+                    "origin_table_id": ENTITY_TABLE_ID,
+                    "index_set": "route_demo",
+                    "source_type": "log",
+                    "is_enable": True,
+                    **options,
+                }
+            ],
+        )
+
+    register(follow_origin_storage=True)
+    storage = models.ESStorage.objects.get(bk_tenant_id=TENANT_ID, table_id=route)
+    assert storage.storage_cluster_id == ES_CLUSTER_ID
+    models.ESStorage.objects.filter(pk=storage.pk).update(storage_cluster_id=ES_CLUSTER_ID + 1)
+    register(cluster_id=ES_CLUSTER_ID + 1)
+    storage.refresh_from_db()
+    assert storage.storage_cluster_id == ES_CLUSTER_ID
+    sink.attached = False
+    sink.save(update_fields=["attached"])
+    with pytest.raises(ValidationError, match="no longer current"):
+        register(cluster_id=ES_CLUSTER_ID + 1)

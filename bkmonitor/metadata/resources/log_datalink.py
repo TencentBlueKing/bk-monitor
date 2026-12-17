@@ -10,6 +10,7 @@ specific language governing permissions and limitations under the License.
 
 import datetime
 import logging
+import re
 from typing import Any
 
 from django.db.models import Q
@@ -469,6 +470,26 @@ class CreateOrUpdateLogRouter(Resource):
             )
 
 
+def _clustering_route_cluster(tenant, table_info):
+    """旧版重放会携带历史集群，仅接管当前聚类拥有的路由。"""
+    from metadata.models.data_link.log_clustering import clustering_routes
+
+    match = re.fullmatch(r"bklog_index_set_(\d+)_(?:pattern|clustered)\.__default__", table_info["table_id"])
+    if match:
+        sink = models.LogClusteringSinkConfig.objects.filter(
+            bk_tenant_id=tenant, binding__index_id=match.group(1)
+        ).first()
+        if sink:
+            sink = models.LogClusteringSinkConfig.objects.select_for_update().get(pk=sink.pk)
+            origin = clustering_routes(sink).get(table_info["table_id"])
+            if not sink.attached or not origin or origin != table_info.get("origin_table_id"):
+                raise serializers.ValidationError("log clustering route is no longer current")
+            return models.ESStorage.objects.get(bk_tenant_id=tenant, table_id=origin).storage_cluster_id
+    if table_info.get("follow_origin_storage"):
+        raise serializers.ValidationError("log clustering route has no matching sink")
+    return table_info.get("cluster_id")
+
+
 class BulkCreateOrUpdateLogRouter(Resource):
     class RequestSerializer(serializers.Serializer):
         bk_tenant_id = TenantIdField(label="租户ID")
@@ -479,6 +500,7 @@ class BulkCreateOrUpdateLogRouter(Resource):
         class TableInfoSerializer(ParamsSerializer):
             table_id = serializers.CharField(required=True, label="结果表ID")
             cluster_id = serializers.IntegerField(required=False, allow_null=True, label="集群ID")
+            follow_origin_storage = serializers.BooleanField(required=False, default=False)
             index_set = serializers.CharField(required=False, allow_blank=True, label="索引集规则")
             source_type = serializers.CharField(required=False, allow_blank=True, label="数据源类型")
             bkbase_table_id = serializers.CharField(required=False, label="计算平台结果表ID")
@@ -533,7 +555,11 @@ class BulkCreateOrUpdateLogRouter(Resource):
                 options = table_info["options"]
                 is_enable = table_info.get("is_enable")
                 requested_origin_table_id = table_info.get("origin_table_id")
-                requested_cluster_id = table_info.get("cluster_id")
+                requested_cluster_id = (
+                    _clustering_route_cluster(bk_tenant_id, table_info)
+                    if storage_type == models.ClusterInfo.TYPE_ES and is_enable is not False
+                    else table_info.get("cluster_id")
+                )
                 index_set = table_info.get("index_set")
                 source_type = table_info.get("source_type")
                 bkbase_table_id = table_info.get("bkbase_table_id")
