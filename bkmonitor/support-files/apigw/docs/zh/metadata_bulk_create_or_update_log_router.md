@@ -30,6 +30,8 @@
 
 新建或更新聚类 ES 路由时（`is_enable=true` 或省略），传入 `follow_origin_storage=true` 和 `origin_table_id`，省略 `cluster_id`。Metadata 校验 Sink 已挂接且实体表与当前聚类配置一致。旧请求即使省略 `follow_origin_storage`，已识别的聚类路由也使用实体表当前的 ES 集群。显式传入 `is_enable=false` 停用路由时，跳过上述聚类校验和选群逻辑。
 
+已识别的聚类路由与切群刷新任务共用发布锁。若同一路由正在发布，Metadata 会投递异步刷新任务，任务执行时重新读取最新存储。
+
 | 虚拟表 `table_id` | `origin_table_id` |
 |---|---|
 | `bklog_index_set_<index_id>_pattern.__default__` | Pattern 表的 `pattern_store.table_id` |

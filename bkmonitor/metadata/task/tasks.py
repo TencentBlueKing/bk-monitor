@@ -579,12 +579,16 @@ def _manage_es_storage(es_storage: models.ESStorage):
 
 
 @app.task(
-    ignore_result=True, queue="celery_metadata_task_worker", autoretry_for=(Exception,), retry_backoff=5, max_retries=3
+    ignore_result=True,
+    queue="celery_metadata_task_worker",
+    autoretry_for=(Exception,),
+    retry_backoff=5,
+    retry_jitter=False,
+    max_retries=7,
 )
 def retry_clustering_routes(bk_tenant_id: str, table_ids: list[str]):
-    """仅补发指定的聚类路由，避免空列表触发租户全量刷新。"""
-    if table_ids:
-        SpaceTableIDRedis().push_table_id_detail(bk_tenant_id=bk_tenant_id, table_id_list=table_ids, is_publish=True)
+    """锁竞争与发布失败都需要重试。退避窗口覆盖 BMW 单次刷新最长 300 秒的等待。"""
+    SpaceTableIDRedis().push_clustering_routes(bk_tenant_id, table_ids)
 
 
 # TODO: 多租户改造

@@ -24,6 +24,7 @@ from bkmonitor.utils.request import get_request_tenant_id
 from bkmonitor.utils.serializers import TenantIdField
 from bkmonitor.utils.user import get_request_username
 from core.drf_resource import Resource
+from core.errors.alarm_backends import LockError
 from metadata import config, models
 from metadata.models.constants import BULK_CREATE_BATCH_SIZE, BULK_UPDATE_BATCH_SIZE, EsSourceType
 from metadata.service.space_redis import SpaceTableIDRedis
@@ -652,13 +653,19 @@ class BulkCreateOrUpdateLogRouter(Resource):
             self._cleanup_excess_data_label_config(bk_tenant_id, data_label, processed_table_ids)
 
         self._push_space_routes(space_type, space_id)
-        if processed_table_ids:
-            logger.info("CreateOrUpdateLogDataLink: pushing routes for %d tables", len(processed_table_ids))
-            SpaceTableIDRedis().push_table_id_detail(
-                bk_tenant_id=bk_tenant_id,
-                table_id_list=processed_table_ids,
-                is_publish=True,
-            )
+        client = SpaceTableIDRedis()
+        ordinary_routes = [table_id for table_id in processed_table_ids if table_id not in sinks]
+        if ordinary_routes:
+            client.push_table_id_detail(bk_tenant_id=bk_tenant_id, table_id_list=ordinary_routes, is_publish=True)
+        if sinks:
+            # 首次注册或重放与切群任务可能交错。锁被占用时重新排队，不能在锁外发布旧快照。
+            from metadata.task.tasks import retry_clustering_routes
+
+            routes = [table_id for table_id in processed_table_ids if table_id in sinks]
+            try:
+                client.push_clustering_routes(bk_tenant_id, routes)
+            except LockError:
+                retry_clustering_routes.apply_async(args=(bk_tenant_id, routes), retry=False)
         if data_label and processed_table_ids:
             logger.info("CreateOrUpdateLogDataLink: pushing data_label route for [%s]", data_label)
             SpaceTableIDRedis().push_data_label_table_ids(

@@ -82,24 +82,18 @@ def _sync_clustering_routes(sink, cluster_id):
             routes.append(route)
     if routes:
         transaction.on_commit(
-            lambda: _publish_clustering_routes(sink.bk_tenant_id, routes), using=DATABASE_CONNECTION_NAME
+            lambda: _enqueue_clustering_routes(sink.bk_tenant_id, routes), using=DATABASE_CONNECTION_NAME
         )
 
 
-def _publish_clustering_routes(tenant, routes):
-    """切群已经提交，派生路由发布失败不能中断源表刷新。补发只传表名，执行时读取最新配置。"""
-    from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
-
+def _enqueue_clustering_routes(tenant, routes):
+    """切群已提交，不能同步等待派生路由刷新。任务只携带表名，重试时重新取数。"""
     try:
-        SpaceTableIDRedis().push_table_id_detail(bk_tenant_id=tenant, table_id_list=routes, is_publish=True)
-    except Exception:
-        logger.exception("publish clustering routes failed, tenant=%s routes=%s", tenant, routes)
-        try:
-            from metadata.task.tasks import retry_clustering_routes
+        from metadata.task.tasks import retry_clustering_routes
 
-            retry_clustering_routes.apply_async(args=(tenant, routes), countdown=5, retry=False)
-        except Exception:
-            logger.exception("enqueue clustering routes failed, tenant=%s routes=%s", tenant, routes)
+        retry_clustering_routes.apply_async(args=(tenant, routes), retry=False)
+    except Exception:
+        logger.exception("enqueue clustering routes failed, tenant=%s routes=%s", tenant, routes)
 
 
 def _derived_index_settings(source, cluster):

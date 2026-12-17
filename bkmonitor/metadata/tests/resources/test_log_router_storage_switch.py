@@ -659,7 +659,11 @@ def test_virtual_es_route_accepts_blank_route_fields(route_storage_records):
 
 @pytest.mark.django_db(databases="__all__")
 @pytest.mark.parametrize("suffix", ["pattern", "clustered"])
-def test_clustering_route_retry_uses_current_origin(route_storage_records, suffix):
+def test_clustering_route_retry_uses_current_origin(route_storage_records, suffix, mocker):
+    from metadata.task.tasks import retry_clustering_routes
+
+    lock = mocker.patch("alarm_backends.core.lock.service_lock.Cache").return_value.lock.return_value
+    enqueue = mocker.patch.object(retry_clustering_routes, "apply_async")
     sink = models.LogClusteringSinkConfig.objects.create(
         bk_tenant_id=TENANT_ID,
         namespace="bklog",
@@ -693,10 +697,16 @@ def test_clustering_route_retry_uses_current_origin(route_storage_records, suffi
         )
 
     register(follow_origin_storage=True)
+    lock.release.assert_called_once()
+    enqueue.assert_not_called()
+    lock.acquire.return_value = False
+    SpaceTableIDRedis.push_table_id_detail.reset_mock()
     storage = models.ESStorage.objects.get(bk_tenant_id=TENANT_ID, table_id=route)
     assert storage.storage_cluster_id == ES_CLUSTER_ID
     models.ESStorage.objects.filter(pk=storage.pk).update(storage_cluster_id=ES_CLUSTER_ID + 1)
     register(cluster_id=ES_CLUSTER_ID + 1)
+    SpaceTableIDRedis.push_table_id_detail.assert_not_called()
+    enqueue.assert_called_once_with(args=(TENANT_ID, [route]), retry=False)
     storage.refresh_from_db()
     assert storage.storage_cluster_id == ES_CLUSTER_ID
     sink.attached = False

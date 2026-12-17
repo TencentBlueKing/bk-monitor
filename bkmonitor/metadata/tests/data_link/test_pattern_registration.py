@@ -216,21 +216,21 @@ def test_source_switch_updates_clustering_routes_and_publishes_history(log_datal
         )
     publish = mocker.patch.object(SpaceTableIDRedis, "push_table_id_detail")
     switch_source(710102, timezone.now())
-    publish.side_effect = ConnectionError("route publish failed")
     enqueue = mocker.patch.object(
         retry_clustering_routes, "apply_async", side_effect=ConnectionError("queue unavailable")
     )
     with TestCase.captureOnCommitCallbacks(using=config.DATABASE_CONNECTION_NAME, execute=True):
         prepare_clustering_stores(sink)
-        publish.assert_not_called()
+        enqueue.assert_not_called()
     enqueue.assert_called_once()
-    publish.assert_called_once_with(bk_tenant_id="system", table_id_list=routes, is_publish=True)
-    # 首次发布失败，集群 ID 已落库时重放也应补发。
-    publish.reset_mock(side_effect=True)
+    publish.assert_not_called()
+    # 首次入队失败，集群 ID 已落库时重放也应补发。
+    enqueue.reset_mock(side_effect=True)
     with TestCase.captureOnCommitCallbacks(using=config.DATABASE_CONNECTION_NAME, execute=True):
         prepare_clustering_stores(sink)
-        publish.assert_not_called()
-    publish.assert_called_once_with(bk_tenant_id="system", table_id_list=routes, is_publish=True)
+        enqueue.assert_not_called()
+    enqueue.assert_called_once_with(args=("system", routes), retry=False)
+    publish.assert_not_called()
     assert set(models.ESStorage.objects.filter(table_id__in=routes).values_list("storage_cluster_id", flat=True)) == {
         710102
     }
@@ -936,13 +936,20 @@ def active_clustering_link(log_datalink, mocker):
 
 
 @pytest.mark.django_db(databases="__all__", transaction=True)
-def test_derived_route_timeout_does_not_interrupt_source_refresh(active_clustering_link, mocker, settings):
+def test_source_refresh_does_not_wait_for_derived_routes(active_clustering_link, mocker, settings, route_locks):
     settings.ENABLE_BMW_ROUTE_REFRESH = True
     sink, submit = active_clustering_link
     route = f"bklog_index_set_{BINDING['index_id']}_pattern.__default__"
-    models.ESStorage.objects.create(
-        bk_tenant_id="system", table_id=route, origin_table_id=sink.pattern_store["table_id"], storage_cluster_id=710101
-    )
+    clustered = f"bklog_index_set_{BINDING['index_id']}_clustered.__default__"
+    ordinary = "demo_search.__default__"
+    for table_id, origin in [
+        (route, sink.pattern_store["table_id"]),
+        (clustered, LOG_TABLE_ID),
+        (ordinary, LOG_TABLE_ID),
+    ]:
+        models.ESStorage.objects.create(
+            bk_tenant_id="system", table_id=table_id, origin_table_id=origin, storage_cluster_id=710101
+        )
     models.ClusterInfo.objects.create(
         bk_tenant_id="system",
         cluster_id=710102,
@@ -955,13 +962,7 @@ def test_derived_route_timeout_does_not_interrupt_source_refresh(active_clusteri
     mocker.patch("metadata.models.space.utils.get_space_by_table_id", return_value={})
     mocker.patch.object(ModifyResultTableResource, "_notify_bkdata_if_needed")
 
-    def refresh(**kwargs):
-        if route in kwargs["table_ids"]:
-            raise TimeoutError("pattern timeout")
-
-    publish = mocker.patch(
-        "metadata.models.space.space_table_id_redis.api.bmw.refresh_result_table_route", side_effect=refresh
-    )
+    publish = mocker.patch("metadata.models.space.space_table_id_redis.api.bmw.refresh_result_table_route")
     enqueue = mocker.patch.object(retry_clustering_routes, "apply_async")
     ModifyResultTableResource().request(
         bk_tenant_id="system",
@@ -971,12 +972,126 @@ def test_derived_route_timeout_does_not_interrupt_source_refresh(active_clusteri
     )
     submit.assert_called_once()
     assert models.ESStorage.objects.get(table_id=route).storage_cluster_id == 710102
-    assert [call.kwargs["table_ids"] for call in publish.call_args_list] == [[route], [LOG_TABLE_ID]]
-    enqueue.assert_called_once()
-    assert enqueue.call_args.kwargs["args"] == ("system", [route])
-    publish.reset_mock(side_effect=True)
+    publish.assert_called_once_with(bk_tenant_id="system", table_ids=[LOG_TABLE_ID, ordinary], is_publish=True)
+    enqueue.assert_called_once_with(args=("system", [route, clustered]), retry=False)
+    publish.reset_mock()
     retry_clustering_routes(*enqueue.call_args.kwargs["args"])
-    publish.assert_called_once_with(bk_tenant_id="system", table_ids=[route], is_publish=True)
+    publish.assert_called_once_with(bk_tenant_id="system", table_ids=[route, clustered], is_publish=True)
+    assert len(route_locks.call_args_list) == 2
+    assert all(
+        call.args[0].endswith(f":system:{table_id}")
+        for call, table_id in zip(route_locks.call_args_list, sorted([route, clustered]))
+    )
+
+
+@pytest.fixture
+def route_locks(mocker):
+    from threading import Lock
+
+    locks = {}
+
+    def make_lock(name, **kwargs):
+        lock = locks.setdefault(name, Lock())
+        return mocker.Mock(acquire=lock.acquire, release=lock.release)
+
+    factory = mocker.patch("alarm_backends.core.lock.service_lock.Cache").return_value.lock
+    factory.side_effect = make_lock
+    return factory
+
+
+def test_clustering_route_empty_task_never_triggers_full_refresh(mocker):
+    push = mocker.patch.object(SpaceTableIDRedis, "push_table_id_detail")
+    retry_clustering_routes("system", [])
+    push.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["hmset_to_redis", "publish"])
+def test_clustering_route_redis_failure_retries(failure, route_locks, mocker, settings):
+    from metadata.utils.redis_tools import RedisTools
+
+    settings.ENABLE_BMW_ROUTE_REFRESH = False
+    route = "bklog_index_set_42_pattern.__default__"
+    mocker.patch.object(SpaceTableIDRedis, "_compose_metric_table_id_detail", return_value={})
+    mocker.patch.object(
+        SpaceTableIDRedis, "_compose_log_table_id_detail", return_value=({route: {"storage_id": 1}}, {route})
+    )
+    for method in ("hmset_to_redis", "publish"):
+        mocker.patch.object(
+            RedisTools, method, side_effect=ConnectionError("redis unavailable") if method == failure else None
+        )
+    retry = mocker.patch.object(retry_clustering_routes, "retry", side_effect=ConnectionError("retry scheduled"))
+    with pytest.raises(ConnectionError, match="retry scheduled"):
+        retry_clustering_routes.run("system", [route])
+    assert str(retry.call_args.kwargs["exc"]) == "redis unavailable"
+
+
+def test_clustering_route_lost_lease_skips_redis_write(mocker, settings):
+    from contextlib import nullcontext
+
+    from core.errors.alarm_backends import CronLeaseLost
+    from metadata.utils.redis_tools import RedisTools
+
+    settings.ENABLE_BMW_ROUTE_REFRESH = False
+    route = "bklog_index_set_42_pattern.__default__"
+    check = mocker.Mock(side_effect=CronLeaseLost())
+    mocker.patch("alarm_backends.core.lock.service_lock.renewing_share_lock", return_value=nullcontext(check))
+    mocker.patch.object(SpaceTableIDRedis, "_compose_metric_table_id_detail", return_value={})
+    compose = mocker.patch.object(
+        SpaceTableIDRedis, "_compose_log_table_id_detail", return_value=({route: {"storage_id": 1}}, {route})
+    )
+    write = mocker.patch.object(RedisTools, "hmset_to_redis")
+    with pytest.raises(CronLeaseLost):
+        SpaceTableIDRedis().push_clustering_routes("system", [route])
+    compose.assert_called_once()
+    write.assert_not_called()
+
+
+def test_concurrent_clustering_route_refresh_rereads_after_contention(route_locks, mocker, settings):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from core.errors.alarm_backends import LockError
+    from metadata.utils.redis_tools import RedisTools
+
+    settings.ENABLE_BMW_ROUTE_REFRESH = False
+    route = "bklog_index_set_42_pattern.__default__"
+    cluster = 1
+    writes = []
+    reading = Event()
+    resume = Event()
+
+    def compose_route(**kwargs):
+        snapshot = cluster
+        if snapshot == 1:
+            reading.set()
+            assert resume.wait(5)
+        return {route: {"storage_id": snapshot}}, {route}
+
+    mocker.patch.object(SpaceTableIDRedis, "_compose_metric_table_id_detail", return_value={})
+    compose = mocker.patch.object(SpaceTableIDRedis, "_compose_log_table_id_detail", side_effect=compose_route)
+    mocker.patch.object(
+        RedisTools,
+        "hmset_to_redis",
+        side_effect=lambda _, values: writes.append(json.loads(values[route])["storage_id"]),
+    )
+    mocker.patch.object(RedisTools, "publish")
+    retry = mocker.patch.object(retry_clustering_routes, "retry", side_effect=RuntimeError("retry scheduled"))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(retry_clustering_routes.run, "system", [route])
+        try:
+            assert reading.wait(5)
+            cluster = 2
+            with pytest.raises(RuntimeError, match="retry scheduled"):
+                retry_clustering_routes.run("system", [route])
+            assert isinstance(retry.call_args.kwargs["exc"], LockError)
+            compose.assert_called_once()
+        finally:
+            resume.set()
+        first.result(timeout=5)
+
+    cluster = 3
+    retry_clustering_routes.run("system", [route])
+    assert writes == [1, 3]
 
 
 @pytest.mark.django_db(databases="__all__", transaction=True)
@@ -1017,7 +1132,7 @@ def test_detach_retry_cannot_restore_old_binding(active_clustering_link, mocker,
     "operation,repeatable_read",
     [("sink_only", False), ("sink_only", True), ("full", False), ("full", True), ("route", False), ("route", True)],
 )
-def test_clustering_waits_for_source_switch(active_clustering_link, mocker, operation, repeatable_read):
+def test_clustering_waits_for_source_switch(active_clustering_link, mocker, operation, repeatable_read, route_locks):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
