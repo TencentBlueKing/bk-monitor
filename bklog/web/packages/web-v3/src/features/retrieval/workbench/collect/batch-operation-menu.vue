@@ -79,7 +79,7 @@
                           :data="addGroupData"
                           :rules="rules"
                         >
-                          <TFormItem name="name" :label-width="0">
+                          <TFormItem class="add-group-field" name="name" :label-width="0">
                             <t-input ref="moveToGroupInputRef" v-model="addGroupData.name" />
                           </TFormItem>
                         </TForm>
@@ -433,7 +433,11 @@ watch(moveToGroupAddGroup, (val) => {
     .add-group-input {
       display: flex;
       align-items: center;
-      margin-top: 4px;
+      min-height: inherit;
+
+      .add-group-field {
+        margin-bottom: 0;
+      }
 
       .bk-icon {
         cursor: pointer;
