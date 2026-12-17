@@ -1,9 +1,4 @@
 .rum-summary-cards {
-  &.group-layout {
-    display: flex;
-    gap: 12px;
-  }
-
   .summary-card-group {
     display: flex;
     flex: 1;
@@ -12,20 +7,28 @@
     min-width: 0;
   }
 
+  /* 组标题：与卡片左边缘对齐，无内边距，字号 / 行高与区块标题一致 */
   .summary-card-group-title {
-    padding: 0 8px;
     font-size: 14px;
     font-weight: 500;
-    line-height: 28px;
-    color: #111214;
-    background: #f0f1f5;
-    border-radius: 4px;
+    line-height: 22px;
+    color: #232529;
   }
 
   .summary-card-row {
     display: flex;
     gap: 12px;
     align-items: stretch;
+  }
+
+  /* 并排分组时组内卡片间距按设计稿收窄到 8px，与组间 24px 区分 */
+  &.group-layout {
+    display: flex;
+    gap: 24px;
+
+    .summary-card-row {
+      gap: 8px;
+    }
   }
 
   .rum-summary-card {
@@ -43,32 +46,121 @@
       display: flex;
       gap: 8px;
       align-items: center;
-    }
+      font-family: 'Microsoft YaHei', sans-serif;
+      font-weight: 400;
 
-    .card-label {
-      font-size: 12px;
-      line-height: 20px;
-      color: #4d4f56;
-    }
+      .card-label {
+        font-size: 12px;
+        line-height: 20px;
+        color: #4d4f56;
 
-    .card-operation {
-      display: inline-flex;
-      gap: 2px;
-      align-items: center;
-      margin-left: auto;
-      font-size: 12px;
-      line-height: 20px;
-      color: #3a84ff;
-      cursor: pointer;
-    }
+        /** 有指标说明（hover 数据）时补点状下划线，提示可悬停查看，写法与 rating-bar / 瀑布图标签一致 */
+        &.cursor-pointer {
+          text-decoration: underline dotted 1px;
+          text-underline-offset: 2px;
+        }
+      }
 
-    .card-tag {
-      padding: 0 6px;
-      margin-left: auto;
-      font-size: 12px;
-      font-weight: 500;
-      line-height: 20px;
-      border-radius: 10px;
+      /* 卡片标题右侧的灰色辅助说明（如「每 1h 一桶」），贴右边展示 */
+      .card-hint {
+        margin-left: auto;
+        font-size: 12px;
+        line-height: 20px;
+        color: #7b8ba8;
+      }
+
+      .card-operation {
+        display: inline-flex;
+        gap: 2px;
+        align-items: center;
+        margin-left: auto;
+        font-size: 12px;
+        line-height: 20px;
+        color: #3a84ff;
+        cursor: pointer;
+      }
+
+      .card-tag {
+        padding: 0 6px;
+        margin-left: auto;
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 20px;
+        border-radius: 10px;
+      }
+
+      .card-status {
+        display: inline-flex;
+        flex-shrink: 0;
+        align-items: center;
+        height: 16px;
+        padding-right: 4px;
+        margin-left: auto;
+        font-family: 'PingFang SC', sans-serif;
+        font-size: 10px;
+        font-weight: 500;
+        line-height: 16px;
+        background: #fff;
+        border-radius: 999px;
+
+        .status-dot {
+          position: relative;
+          flex-shrink: 0;
+          width: 16px;
+          height: 16px;
+
+          &::before,
+          &::after {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            content: '';
+            border-radius: 50%;
+            transform: translate(-50%, -50%);
+          }
+
+          &::before {
+            width: 12px;
+            height: 12px;
+          }
+
+          &::after {
+            width: 6px;
+            height: 6px;
+          }
+        }
+
+        &.is-active {
+          color: #23ad89;
+
+          .status-dot {
+            /* 与时间轴 view-status 一致：外圈 #2caf5e 60% 再叠加 20% 不透明度，呈浅绿晕 */
+            &::before {
+              background: rgb(44 175 94 / 60%);
+              opacity: 0.2;
+            }
+
+            &::after {
+              background: #23ad89;
+            }
+          }
+        }
+
+        &.is-closed {
+          color: #49576b;
+
+          .status-dot {
+            /* 设计稿外圈为 #c1cde5 叠加 20% 不透明度，呈极浅灰晕；内点保持实色 */
+            &::before {
+              background: rgb(193 205 229 / 20%);
+            }
+
+            &::after {
+              background: #c1cde5;
+            }
+          }
+        }
+      }
     }
 
     .card-value-row {
@@ -80,39 +172,40 @@
       &.unit-value-row {
         align-items: baseline;
       }
-    }
 
-    .card-prefix-tag {
-      padding: 0 4px;
-      font-size: 16px;
-      font-weight: 700;
-      line-height: 28px;
-      color: #fff;
-      border-radius: 4px;
-    }
+      .card-prefix-tag {
+        padding: 0 4px;
+        font-size: 16px;
+        font-weight: 700;
+        line-height: 28px;
+        color: #fff;
+        border-radius: 4px;
+      }
 
-    .card-value {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      font-size: 20px;
-      font-weight: 500;
-      line-height: 32px;
-      color: #313238;
-      white-space: nowrap;
-    }
+      .card-value {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-family: Inter, sans-serif;
+        font-size: 20px;
+        font-weight: 500;
+        line-height: 32px;
+        color: #313238;
+        white-space: nowrap;
+      }
 
-    .card-unit {
-      flex-shrink: 0;
-      font-size: 14px;
-      font-weight: 500;
-      line-height: 22px;
-    }
+      .card-unit {
+        flex-shrink: 0;
+        font-size: 14px;
+        font-weight: 500;
+        line-height: 22px;
+      }
 
-    .card-growth {
-      flex-shrink: 0;
-      font-size: 14px;
-      font-weight: 500;
-      line-height: 22px;
+      .card-growth {
+        flex-shrink: 0;
+        font-size: 14px;
+        font-weight: 500;
+        line-height: 22px;
+      }
     }
 
     .card-sparkline {
@@ -120,11 +213,11 @@
       gap: 1px;
       align-items: flex-end;
       height: 32px;
-    }
 
-    .sparkline-bar {
-      flex: 1;
-      min-width: 2px;
+      .sparkline-bar {
+        flex: 1;
+        min-width: 2px;
+      }
     }
 
     .card-footer {
@@ -144,7 +237,82 @@
     }
 
     &.view-card {
-      padding: 8px;
+      padding: 6px 12px;
+
+      .card-label {
+        color: #49576b;
+      }
+
+      .card-value {
+        font-weight: 700;
+      }
+
+      .card-unit {
+        font-size: 12px;
+        font-weight: 700;
+        line-height: 20px;
+      }
+    }
+
+    &.related-count-card {
+      gap: 2px;
+      padding: 6px 12px;
+      border-color: #dde3f0;
+
+      .card-label {
+        color: #49576b;
+      }
+
+      .card-value {
+        font-size: 20px;
+        font-weight: 700;
+
+        /* 6 + 20 + 2 + 30 + 6 = 64，与设计稿卡片高度一致 */
+        line-height: 30px;
+
+        /* 主值带下划线，点击定位关联 Span（可点击态由 clickable-card 统一给出下划线 + 手型） */
+        text-decoration-line: underline;
+        text-decoration-style: solid;
+        text-underline-position: from-font;
+        cursor: pointer;
+
+        /* 数值配色按设计稿：资源数蓝、异常数与长任务数量橙 */
+        &.tone-link {
+          color: #3974ff;
+        }
+
+        &.tone-warning {
+          color: #e58d05;
+        }
+
+        /* 异常数主值及其下划线按设计稿为红色 */
+        &.tone-danger {
+          color: #e54040;
+          text-decoration-color: #e54040;
+        }
+      }
+    }
+
+    /* Error「影响范围」：一排四张，标题次级色、主值 20px 加粗、无下划线（主值配色由 CARD_TONE_COLOR 内联给出） */
+    &.impact-card {
+      gap: 2px;
+      padding: 6px 12px;
+      border-color: #dde3f0;
+
+      .card-label {
+        color: #49576b;
+      }
+
+      .card-value {
+        font-size: 20px;
+        font-weight: 700;
+        line-height: 30px;
+      }
+
+      /* 趋势卡以迷你柱状图代替主值，高度对齐其余卡片的主值行 */
+      .card-sparkline {
+        height: 30px;
+      }
     }
 
     &.vital-card {

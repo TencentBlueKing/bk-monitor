@@ -101,7 +101,7 @@ export default defineComponent({
         )}
         <div
           class='header-title'
-          v-overflow-tips={{ placement: 'top', theme: 'dark text-wrap' }}
+          v-overflow-tips={{ placement: 'top', theme: 'dark' }}
         >
           {label}
         </div>

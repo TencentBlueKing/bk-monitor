@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { computed, defineComponent, onBeforeUnmount, shallowRef, useTemplateRef } from 'vue';
+import { computed, defineComponent, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue';
 import type { PropType } from 'vue';
 
 import { Input } from 'bkui-vue';
@@ -65,6 +65,9 @@ function isJsonValue(value: string): boolean {
   }
 }
 
+/** Events 折叠块标识：与 useOriginData 产出的块 key 对齐，「点击定位」据此展开并滚动到该块 */
+const EVENTS_BLOCK_KEY = 'events';
+
 /**
  * 原始数据面板：Span / Attributes / Resource / Links / Events 五个折叠块。
  * Links 按 trace_id 分组，Events 按事件名分组，Events 支持按键或值搜索过滤。
@@ -80,6 +83,14 @@ export default defineComponent({
     keywords: {
       type: Object as PropType<Record<string, string>>,
       default: () => ({}),
+    },
+    /**
+     * 定位信号：值每递增一次，就展开 Events 块及其全部折叠分组并滚动过去。
+     * 由「堆栈信息：点击定位」触发，用递增计数而非布尔量保证连续点击都能重新定位。
+     */
+    locateSignal: {
+      type: Number,
+      default: 0,
     },
   },
   emits: {
@@ -177,6 +188,28 @@ export default defineComponent({
       next.has(rowId) ? next.delete(rowId) : next.add(rowId);
       jsonRows.value = next;
     }
+
+    /** 面板根节点，供「点击定位」在展开后查询 Events 块并滚动 */
+    const panelRef = shallowRef<HTMLElement | null>(null);
+
+    /**
+     * 定位信号变化：展开 Events 块与其全部折叠分组，待渲染完成后滚动到 Events 块。
+     * 展开后块体才渲染出来，故下一帧再查询目标元素。
+     */
+    watch(
+      () => props.locateSignal,
+      signal => {
+        if (!signal) return;
+        const eventsBlock = props.blocks.find(block => block.key === EVENTS_BLOCK_KEY);
+        if (!eventsBlock) return;
+        expandedKeys.value = new Set(expandedKeys.value).add(EVENTS_BLOCK_KEY);
+        collapsedGroups.value = new Set();
+        nextTick(() => {
+          const target = panelRef.value?.querySelector<HTMLElement>(`[data-origin-block="${EVENTS_BLOCK_KEY}"]`);
+          target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+      }
+    );
 
     /**
      * 渲染一行键值
@@ -293,6 +326,7 @@ export default defineComponent({
             'is-expanded': expanded,
             'is-divider-active': activeDividerBlockKey.value === block.key,
           }}
+          data-origin-block={block.key}
         >
           <div
             class='block-head'
@@ -370,7 +404,10 @@ export default defineComponent({
     }
 
     return () => (
-      <div class='rum-origin-data-panel'>
+      <div
+        ref={panelRef}
+        class='rum-origin-data-panel'
+      >
         {props.blocks.map(renderBlock)}
 
         <div style='display: none'>

@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { computed, defineComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue';
+import { computed, defineComponent, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue';
 import type { PropType } from 'vue';
 
 import { Exception } from 'bkui-vue';
@@ -103,6 +103,16 @@ export default defineComponent({
       type: Boolean,
       default: false,
     },
+    /** 当前定位到的搜索命中项 span_id：命中行中该行加橙色描边 */
+    activeMatchSpanId: {
+      type: String,
+      default: '',
+    },
+    /** 顶部吸顶的筛选栏节点：测量其高度，让 View 头部等吸顶元素顺延到它下方 */
+    filterBarRef: {
+      type: Object as PropType<HTMLElement | null>,
+      default: null,
+    },
   },
   emits: {
     fold: (_spanId: string, _kind: 'children' | 'same') => true,
@@ -146,6 +156,36 @@ export default defineComponent({
 
     /** 时间轴列表根节点，用于按标识查询卡片顶部位置以补偿滚动 */
     const listRef = useTemplateRef<HTMLElement>('listRef');
+
+    /**
+     * 顶部吸顶的筛选栏高度（含上内边距），注入为 --timeline-sticky-top，
+     * 让 View 头部、子 tab、事件表头与吸顶父行依次顺延到筛选栏下缘。
+     * 以布局高度 offsetHeight 计，其负 top 偏移不参与。
+     */
+    const stickyTop = shallowRef(0);
+    let filterBarObserver: ResizeObserver | null = null;
+    const syncFilterBarHeight = (bar: HTMLElement | null) => {
+      filterBarObserver?.disconnect();
+      filterBarObserver = null;
+      if (!bar) {
+        stickyTop.value = 0;
+        return;
+      }
+      stickyTop.value = bar.offsetHeight;
+      filterBarObserver = new ResizeObserver(() => {
+        stickyTop.value = bar.offsetHeight;
+      });
+      filterBarObserver.observe(bar);
+    };
+    watch(
+      () => props.filterBarRef,
+      bar => syncFilterBarHeight(bar),
+      { flush: 'post' }
+    );
+    onBeforeUnmount(() => {
+      filterBarObserver?.disconnect();
+      filterBarObserver = null;
+    });
 
     /** 向上查找最近的可滚动祖先（抽屉内容区），用于补偿滚动位置 */
     function getScrollParent(el: HTMLElement | null): HTMLElement | null {
@@ -194,6 +234,16 @@ export default defineComponent({
     watch(
       () => props.locateSignal,
       () => expandCurrentCard()
+    );
+
+    /** 搜索命中项翻页时展开包含该命中行的卡片，保证命中行在 DOM 中可见 */
+    watch(
+      () => props.activeMatchSpanId,
+      spanId => {
+        if (!spanId) return;
+        const target = props.cards.find(card => card.items.some(item => item.spanId === spanId));
+        if (target) expandedKey.value = target.key;
+      }
     );
 
     function renderEmpty() {
@@ -254,15 +304,20 @@ export default defineComponent({
       const isAsc = props.sort === RumTimelineSortEnum.ASC;
       const beginDivider = props.beginText ? renderDivider('begin') : null;
       const endDivider = props.endText ? renderDivider('end') : null;
+      /**
+       * 吸顶顺延量以 --timeline-sticky-top 注入列表容器，供 View 头部、子 tab、事件表头与吸顶父行依次叠加
+       */
       return (
         <div
           ref='listRef'
           class='rum-timeline'
+          style={{ '--timeline-sticky-top': `${stickyTop.value}px` }}
         >
           {isAsc ? beginDivider : endDivider}
           {props.cards.map(card => (
             <TraceContextPanel
               key={card.key}
+              activeMatchSpanId={props.activeMatchSpanId}
               ellipsis={props.ellipsis}
               error={props.error}
               expanded={expandedKey.value === card.key}
