@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from copy import copy, deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import json
 import logging
 import re
@@ -984,7 +985,9 @@ class InlineObservabilitySession:
                 scoped_request.native_mcp_tool = tool.name
             if tool_name == "get_trace_detail" and not args.get("row_keyword"):
                 # 仅本次进程内查询可在 MCP 超限时改为同一批 Span 的摘要，不能跳过本地行过滤。
-                scoped_request.inline_trace_summary = trace_detail_summary
+                scoped_request.inline_trace_summary = partial(
+                    trace_detail_summary, app_name=str(values.get("app_name") or "")
+                )
             # Follow-ups may inherit the actual resource from a server-bound card.
             resource_scope = {
                 key: values[key]
@@ -1066,6 +1069,53 @@ class InlineObservabilitySession:
                 "sum_us 仅含 timed_count 个有耗时的节点，可能并行或嵌套，不能相加当作整轮耗时。"
             )
         final_data = bounded.get("data")
+        if tool_name == "get_span_detail":
+            # 在结果压缩为 trace_summary 之前，优先从原始 Span 响应提取真实 trace_id。
+            actual_trace = ""
+            if isinstance(data, dict):
+                actual_trace = str(data.get("trace_id") or data.get("traceId") or "").strip().lower()
+            if not actual_trace and isinstance(final_data, dict):
+                actual_trace = str(final_data.get("trace_id") or final_data.get("traceId") or "").strip().lower()
+                if not actual_trace:
+                    summary_span = (
+                        final_data.get("trace_summary", {}).get("span")
+                        if isinstance(final_data.get("trace_summary"), dict)
+                        else None
+                    )
+                    if isinstance(summary_span, dict):
+                        actual_trace = (
+                            str(summary_span.get("traceId") or summary_span.get("trace_id") or "").strip().lower()
+                        )
+            req_app = str(values.get("app_name") or "").strip()
+            req_span = str(values.get("span_id") or "").strip().lower()
+            span_trace_map = self.followup_context.get("span_trace_map")
+            mapped_expected = (
+                str(span_trace_map.get(f"{req_app}:{req_span}") or "").strip().lower()
+                if isinstance(span_trace_map, dict) and req_app and req_span
+                else ""
+            )
+            if mapped_expected:
+                expected_traces = [mapped_expected]
+            else:
+                expected_traces = [
+                    str(tid).strip().lower()
+                    for tid in (self.followup_context.get("trace_ids") or ())
+                    if str(tid or "").strip()
+                ]
+                single_expected = str(self.followup_context.get("trace_id") or "").strip().lower()
+                if single_expected and single_expected not in expected_traces:
+                    expected_traces.append(single_expected)
+            if expected_traces and actual_trace and actual_trace not in expected_traces:
+                facts["trace_id_mismatch"] = True
+                if len(expected_traces) == 1:
+                    facts["expected_trace_id"] = expected_traces[0]
+                else:
+                    facts["expected_trace_ids"] = expected_traces
+                facts["actual_trace_id"] = actual_trace
+                facts["mismatch_hint"] = (
+                    "单 Span 查询按 span_id 返回最新记录，其所属 trace_id 与当前追问的目标 Trace 不一致，"
+                    "不能把该 Span 当作目标 Trace 的证据。"
+                )
         if tool_name == "get_index_set_fields" and isinstance(data, dict) and isinstance(data.get("config"), list):
             for item in data["config"]:
                 if (

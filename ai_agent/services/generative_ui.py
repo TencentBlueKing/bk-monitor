@@ -1390,6 +1390,55 @@ def _can_replay_incident(tenant_id: str, username: str, bk_biz_id) -> bool:
         return False
 
 
+def required_apm_trace_apps(record: dict) -> tuple[str, ...] | None:
+    """Return APM app names that must pass get_trace_detail IAM before replaying an apm_trace_detail card."""
+    context = record.get("query_context")
+    if not isinstance(context, dict) or context.get("trusted_trace_source") != "apm_trace_detail":
+        return None
+    apps: set[str] = set()
+    ctx_app = str(context.get("app_name") or "").strip()
+    if ctx_app:
+        apps.add(ctx_app)
+    try:
+        spec = record["spec"]
+        items = spec["elements"][spec["root"]]["props"]["data"].get("items") or []
+    except (KeyError, TypeError, AttributeError):
+        items = []
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict):
+                item_app = str(item.get("appName") or "").strip()
+                if item_app:
+                    apps.add(item_app)
+    return tuple(sorted(apps))
+
+
+def _can_replay_apm_trace(tenant_id: str, username: str, bk_biz_id, app_name: str) -> bool:
+    """Recheck APM get_trace_detail permission for a stored apm_trace_detail card in the current Web session."""
+    try:
+        from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
+        from kernel_api.unified_mcp.permissions import session_permission_state
+        from kernel_api.unified_mcp.registry import get_tool_registry
+
+        user = capture_user_context()
+        biz_id = normalize_bk_biz_id(bk_biz_id)
+        if user is None or user.username != username or biz_id in (None, 0, -1):
+            return False
+        user_tenant = getattr(user, "tenant_id", "") or ""
+        if getattr(settings, "ENABLE_MULTI_TENANT_MODE", False) and not tenant_id:
+            return False
+        if user_tenant != (tenant_id or ""):
+            return False
+        with inprocess_request_scope(user, biz_id) as request:
+            tool = get_tool_registry().get("get_trace_detail")
+            if tool is None:
+                return False
+            return session_permission_state(tool, request, biz_id, {"app_name": app_name})["state"] == "granted"
+    except Exception as error:
+        logger.warning("Skip apm_trace_detail history card after permission check: %s", type(error).__name__)
+        return False
+
+
 def hydrate_history_records(records: list[dict], *, session_code: str, username: str, bk_biz_id=None) -> list[dict]:
     """Always neutralize forged fences in assistant records, then re-attach authorized server-validated cards."""
     from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY, trace_footer
@@ -1400,6 +1449,7 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
 
     enabled = generative_ui_enabled()
     incident_access: dict[str, bool] = {}
+    apm_trace_access: dict[tuple[str, str], bool] = {}
     hydrated = []
     for record in records:
         if not isinstance(record, dict) or record.get("role") not in ("assistant", "ai"):
@@ -1444,6 +1494,23 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
                     if tenant_id not in incident_access:
                         incident_access[tenant_id] = _can_replay_incident(tenant_id, username, bk_biz_id)
                     if not incident_access[tenant_id]:
+                        continue
+                apm_apps = required_apm_trace_apps(stored)
+                if apm_apps is not None:
+                    tenant_id = stored.get("tenant_id") if isinstance(stored.get("tenant_id"), str) else ""
+                    if not apm_apps or (getattr(settings, "ENABLE_MULTI_TENANT_MODE", False) and not tenant_id):
+                        continue
+                    allowed = True
+                    for app_name in apm_apps:
+                        cache_key = (tenant_id, app_name)
+                        if cache_key not in apm_trace_access:
+                            apm_trace_access[cache_key] = _can_replay_apm_trace(
+                                tenant_id, username, bk_biz_id, app_name
+                            )
+                        if not apm_trace_access[cache_key]:
+                            allowed = False
+                            break
+                    if not allowed:
                         continue
                 try:
                     fences.append(format_generative_ui_fence(stored["spec"]))
