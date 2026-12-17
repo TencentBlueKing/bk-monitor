@@ -9,7 +9,7 @@
 
 ## Server 与权限
 
-共声明 22 个 Server，包括监控小鲸 `ai-whale`。`prod` 在 MCP 市场公开，`stage` 同步为非公开并保持启用。
+共声明 23 个 Server，包括监控小鲸 `ai-whale`。`prod` 在 MCP 市场公开，`stage` 同步为非公开并保持启用。
 `name` 使用现有名称的后缀，例如 `alarm`，网关生成
 `bk-monitor-prod-alarm`；监控小鲸生成 `bk-monitor-{stage}-ai-whale`。同名 Server 原位更新，既有访问地址保持有效；未声明的 Server 不由此接口删除。
 
@@ -54,6 +54,7 @@ Profiling 主动采集的 15 个工具与其他 APM 工具一样定义在 `apm_m
 | uptime-check-edit | 7 |
 | metric-collector-query | 6 |
 | metric-collector-edit | 6 |
+| rum-query | 8 |
 | unified | 5 |
 | ai-whale | 7 |
 
