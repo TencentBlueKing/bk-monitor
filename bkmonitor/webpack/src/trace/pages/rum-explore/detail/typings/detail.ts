@@ -128,6 +128,8 @@ export interface IRumWaterfallData {
   groups: IRumWaterfallGroup[];
   markers?: IRumWaterfallMarker[];
   milestones?: IRumWaterfallMilestone[];
+  /** 资源传输信息（资源详情请求时序右侧面板），字段别名与单位取自 view_config */
+  resource_transfer?: IRumDetailItem[];
   /** 总耗时，缺失时由各阶段推导 */
   total_duration?: number;
   unit: string;

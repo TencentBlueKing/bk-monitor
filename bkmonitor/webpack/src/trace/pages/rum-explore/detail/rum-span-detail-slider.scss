@@ -228,7 +228,7 @@
     }
 
     .rum-detail-sections {
-      margin-bottom: 40px;
+      margin-bottom: 24px;
     }
   }
 
@@ -241,6 +241,8 @@
 
     .rum-detail-card {
       width: 100%;
+      /* 时间轴顶部筛选栏吸顶，其左右负边距会用满卡片宽度，裁掉横向溢出避免出现横向滚动条 */
+      overflow-x: hidden;
     }
   }
 

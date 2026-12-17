@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { computed, defineComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue';
+import { computed, defineComponent, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue';
 import type { PropType } from 'vue';
 
 import { Exception } from 'bkui-vue';
@@ -103,6 +103,16 @@ export default defineComponent({
       type: Boolean,
       default: false,
     },
+    /** 当前定位到的搜索命中项 span_id：命中行中该行加橙色描边 */
+    activeMatchSpanId: {
+      type: String,
+      default: '',
+    },
+    /** 顶部吸顶的筛选栏节点：测量其高度，让 View 头部等吸顶元素顺延到它下方 */
+    filterBarRef: {
+      type: Object as PropType<HTMLElement | null>,
+      default: null,
+    },
   },
   emits: {
     fold: (_spanId: string, _kind: 'children' | 'same') => true,
@@ -115,6 +125,7 @@ export default defineComponent({
 
     /** 手风琴展开的 View：一次只展开一张卡片，空串表示全部折叠 */
     const expandedKey = shallowRef('');
+    const pendingMatchSpanId = shallowRef('');
 
     /** 当前 View 卡片的标识集合：只比对集合、不比对顺序，切换升序 / 降序时保持已展开的卡片 */
     const viewKeySet = computed(() =>
@@ -146,6 +157,36 @@ export default defineComponent({
 
     /** 时间轴列表根节点，用于按标识查询卡片顶部位置以补偿滚动 */
     const listRef = useTemplateRef<HTMLElement>('listRef');
+
+    /**
+     * 顶部吸顶的筛选栏高度（含上内边距），注入为 --timeline-sticky-top，
+     * 让 View 头部、子 tab、事件表头与吸顶父行依次顺延到筛选栏下缘。
+     * 以布局高度 offsetHeight 计，其负 top 偏移不参与。
+     */
+    const stickyTop = shallowRef(0);
+    let filterBarObserver: ResizeObserver | null = null;
+    const syncFilterBarHeight = (bar: HTMLElement | null) => {
+      filterBarObserver?.disconnect();
+      filterBarObserver = null;
+      if (!bar) {
+        stickyTop.value = 0;
+        return;
+      }
+      stickyTop.value = bar.offsetHeight;
+      filterBarObserver = new ResizeObserver(() => {
+        stickyTop.value = bar.offsetHeight;
+      });
+      filterBarObserver.observe(bar);
+    };
+    watch(
+      () => props.filterBarRef,
+      bar => syncFilterBarHeight(bar),
+      { flush: 'post' }
+    );
+    onBeforeUnmount(() => {
+      filterBarObserver?.disconnect();
+      filterBarObserver = null;
+    });
 
     /** 向上查找最近的可滚动祖先（抽屉内容区），用于补偿滚动位置 */
     function getScrollParent(el: HTMLElement | null): HTMLElement | null {
@@ -194,6 +235,33 @@ export default defineComponent({
     watch(
       () => props.locateSignal,
       () => expandCurrentCard()
+    );
+
+    /**
+     * 搜索命中项翻页时展开包含该命中行的卡片，保证命中行在 DOM 中可见。
+     * 命中行可能仍收在同卡片的折叠组内，此时 `card.items` 尚未物化该行，
+     * 先用待定位标记挂起，等数据层铺开折叠组后 `cards` 更新再重试；
+     * 一旦命中行进入 `items` 就清掉标记，避免关联 Trace 回填、切换排序或其它卡片
+     * 折叠刷新 `cards` 时把手风琴抢回命中卡片。
+     */
+    const expandMatchCard = () => {
+      const spanId = pendingMatchSpanId.value;
+      if (!spanId) return;
+      const target = props.cards.find(card => card.items.some(item => item.spanId === spanId));
+      if (!target) return;
+      expandedKey.value = target.key;
+      pendingMatchSpanId.value = '';
+    };
+    watch(
+      () => props.activeMatchSpanId,
+      spanId => {
+        pendingMatchSpanId.value = spanId ?? '';
+        expandMatchCard();
+      }
+    );
+    watch(
+      () => props.cards,
+      () => expandMatchCard()
     );
 
     function renderEmpty() {
@@ -254,15 +322,20 @@ export default defineComponent({
       const isAsc = props.sort === RumTimelineSortEnum.ASC;
       const beginDivider = props.beginText ? renderDivider('begin') : null;
       const endDivider = props.endText ? renderDivider('end') : null;
+      /**
+       * 吸顶顺延量以 --timeline-sticky-top 注入列表容器，供 View 头部、子 tab、事件表头与吸顶父行依次叠加
+       */
       return (
         <div
           ref='listRef'
           class='rum-timeline'
+          style={{ '--timeline-sticky-top': `${stickyTop.value}px` }}
         >
           {isAsc ? beginDivider : endDivider}
           {props.cards.map(card => (
             <TraceContextPanel
               key={card.key}
+              activeMatchSpanId={props.activeMatchSpanId}
               ellipsis={props.ellipsis}
               error={props.error}
               expanded={expandedKey.value === card.key}
