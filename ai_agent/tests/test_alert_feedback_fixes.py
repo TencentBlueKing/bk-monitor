@@ -169,6 +169,7 @@ def test_resolve_recent_trace_targets_unique_multiple_missing_and_isolation(monk
     assert resolved["mode"] == "unique"
     assert resolved["target"] == {"app_name": "demo-app", "trace_id": tid1, "span_id": sid1}
     assert resolved["alert_id"] == "10001"
+    assert permissions.session_permission_state.call_args.kwargs["native_only"] is True
     assert "sensitive-error-body" not in json.dumps(resolved)
     assert "raw-pattern" not in json.dumps(resolved)
 

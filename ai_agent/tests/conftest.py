@@ -2,6 +2,7 @@
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 from django.conf import settings
 from django.test import override_settings
@@ -27,3 +28,14 @@ def isolated_cache():
         cache.clear()
         yield
         cache.clear()
+
+
+@pytest.fixture
+def authorized_web_history(monkeypatch):
+    """隔离宿主的 Web 轮次鉴权，卡片引用和权限仍由真实的回放逻辑校验。"""
+
+    def authorized(session_code, username, biz, session, records, protected):
+        assert session_code and username and biz
+        return protected.copy()
+
+    monkeypatch.setitem(sys.modules, "ai_whale.mcp.sessions", SimpleNamespace(authorized_web_turns=authorized))
