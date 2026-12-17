@@ -126,9 +126,23 @@ class LogQueryResource(ApiAuthResource):
                 }
             ]
 
-    @staticmethod
-    def get_time(record: dict, time_field: str) -> int:
-        time_value = record.pop(time_field)
+    FALLBACK_TIME_FIELDS: tuple[str, ...] = ("time", "_time", "dtEventTimeStamp", "@timestamp")
+
+    @classmethod
+    def get_time(cls, record: dict, time_field: str, fallback_time: Any = None) -> int:
+        if time_field in record:
+            time_value = record.pop(time_field)
+        elif fallback_time not in (None, "", 0):
+            time_value = fallback_time
+        else:
+            time_value = None
+            for candidate in cls.FALLBACK_TIME_FIELDS:
+                if candidate in record and record[candidate] not in (None, ""):
+                    time_value = record.pop(candidate)
+                    break
+            if time_value is None:
+                logger.warning("missing time field %s in log record", time_field)
+                return int(arrow.now().timestamp)
 
         try:
             return parse_log_timestamp(time_value)
@@ -234,8 +248,9 @@ class LogQueryResource(ApiAuthResource):
         result = []
         for record in records:
             # UnifyQuery 查询结果携带 _meta 字段，需剔除。
-            record.pop("_meta", None)
-            _record: dict[str, Any] = {"time": self.get_time(record, time_field)}
+            meta = record.pop("_meta", None)
+            fallback_time = meta.get("_time_") if isinstance(meta, dict) else None
+            _record: dict[str, Any] = {"time": self.get_time(record, time_field, fallback_time=fallback_time)}
 
             if params["data_source_label"] in (DataSourceLabel.BK_MONITOR_COLLECTOR, DataSourceLabel.CUSTOM) and params[
                 "data_type_label"

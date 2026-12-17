@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
-from apps.log_search.constants import IndexSetDataType
+from apps.log_search.constants import DEFAULT_TIME_FIELD, IndexSetDataType, TimeFieldTypeEnum, TimeFieldUnitEnum
 from apps.log_search.exceptions import ParentIndexSetNotExistException
 from apps.log_search.handlers.index_set import IndexSetHandler
 from apps.log_search.models import LogIndexSet, LogIndexSetData, Scenario
@@ -116,6 +116,47 @@ class IndexSetGroupListTestCase(TestCase):
         group_item = self._get_item(index_sets, self.group.index_set_id)
         result_table_ids = {index["result_table_id"] for index in group_item["indices"]}
         self.assertEqual(result_table_ids, {"2_bklog.ugc_cpp", "2_bklog.ugc_go"})
+
+    def test_group_inherits_child_es_time_field(self):
+        es_group = self._create_index_set("自定义事件索引组", is_group=True)
+        es_child = LogIndexSet.objects.create(
+            index_set_name="自定义事件子索引",
+            space_uid=SPACE_UID,
+            scenario_id=Scenario.ES,
+            is_group=False,
+            time_field="time",
+            time_field_type=TimeFieldTypeEnum.LONG.value,
+            time_field_unit=TimeFieldUnitEnum.SECOND.value,
+        )
+        LogIndexSetData.objects.create(
+            index_set_id=es_child.index_set_id,
+            result_table_id="demo_event_index_*",
+            type=IndexSetDataType.RESULT_TABLE.value,
+            apply_status=LogIndexSetData.Status.NORMAL,
+            scenario_id=Scenario.ES,
+            bk_biz_id=BK_BIZ_ID,
+            time_field="time",
+        )
+        self._add_child_index_set(es_group, es_child)
+
+        # 未分组返回（供监控策略检索使用）与分组返回均应继承子索引集的真实时间字段
+        for is_group in (False, True):
+            index_sets = IndexSetHandler.get_user_index_set(SPACE_UID, is_group=is_group)
+            group_item = self._get_item(index_sets, es_group.index_set_id)
+            self.assertEqual(group_item["time_field"], "time")
+            self.assertEqual(group_item["time_field_type"], TimeFieldTypeEnum.LONG.value)
+            self.assertEqual(group_item["time_field_unit"], TimeFieldUnitEnum.SECOND.value)
+
+        # 仅按索引组 ID 过滤（子索引集不在主查询集内）时，也应通过批量回查继承子索引集时间字段
+        filtered = LogIndexSet.get_index_set(index_set_ids=[es_group.index_set_id])
+        self.assertEqual(len(filtered), 1)
+        self.assertEqual(filtered[0]["time_field"], "time")
+        self.assertEqual(filtered[0]["time_field_type"], TimeFieldTypeEnum.LONG.value)
+        self.assertEqual(filtered[0]["time_field_unit"], TimeFieldUnitEnum.SECOND.value)
+
+        # 原有 Scenario.LOG 采集索引组仍保持默认 dtEventTimeStamp
+        log_group_filtered = LogIndexSet.get_index_set(index_set_ids=[self.group.index_set_id])
+        self.assertEqual(log_group_filtered[0]["time_field"], DEFAULT_TIME_FIELD)
 
 
 class ParentIndexSetScopeTestCase(TestCase):
