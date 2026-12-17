@@ -1758,6 +1758,47 @@ def test_trace_projection_converts_microseconds_and_enriches_fields(monkeypatch)
         "max_duration_ms": 5000.0,
     }
 
+    # Grouping MUST use full raw names before stripping `{}`/`[]` or 120-char truncation so distinct endpoints stay separate.
+    long_prefix = "GET /api/v1/" + ("segment/" * 16)
+    distinct_rows = [
+        {
+            "trace_id": "a" * 32,
+            "app_name": "demo-app",
+            "root_service": "svc-x",
+            "root_service_span_name": "GET /users/{id}",
+            "error": True,
+            "trace_duration": 2_000_000,
+        },
+        {
+            "trace_id": "b" * 32,
+            "app_name": "demo-app",
+            "root_service": "svc-x",
+            "root_service_span_name": "GET /users/id",
+            "error": False,
+            "trace_duration": 100_000,
+        },
+        {
+            "trace_id": "c" * 32,
+            "app_name": "demo-app",
+            "root_service": "svc-x",
+            "root_service_span_name": long_prefix + "alpha",
+            "error": True,
+            "trace_duration": 3_000_000,
+        },
+        {
+            "trace_id": "d" * 32,
+            "app_name": "demo-app",
+            "root_service": "svc-x",
+            "root_service_span_name": long_prefix + "beta",
+            "error": False,
+            "trace_duration": 500_000,
+        },
+    ]
+    distinct_agg = _project_traces("ok", {"data": {"total": 4, "list": distinct_rows}}, bk_biz_id=2)
+    assert len(distinct_agg["top_endpoints"]) == 4
+    assert [ep["count"] for ep in distinct_agg["top_endpoints"]] == [1, 1, 1, 1]
+    assert [ep["error_count"] for ep in distinct_agg["top_endpoints"]] == [1, 1, 0, 0]
+
 
 def test_diagnosis_projection_extracts_structured_fields_and_enforces_panel_and_incident_iam(monkeypatch):
     from ai_whale.mcp.alert_evidence import _extract_alert_facts, _project_diagnosis
@@ -1856,6 +1897,56 @@ def test_diagnosis_projection_extracts_structured_fields_and_enforces_panel_and_
     assert "omitted_panels" not in no_subpanels
     assert no_subpanels["card_types"] == ["alert_conclusion", "alert_dimension"]
 
+    # When ALL diagnosis cards are skipped solely due to caller flags, return not_found (never empty available or forbidden).
+    log_only_raw = {
+        "status": "ready",
+        "source_type": "alert_analysis",
+        "summary": {"log_count": 1},
+        "cards": [
+            {
+                "card_type": "alert_log",
+                "query_context": {"index_set_id": 12},
+                "data": {"items": [{"pattern": "err", "logCount": 1}]},
+            }
+        ],
+    }
+    skipped_all = _project_diagnosis(log_only_raw, actor=_actor(), bk_biz_id=2, alert_id="99001", include_logs=False)
+    assert skipped_all["status"] == "not_found"
+    assert "omitted_panels" not in skipped_all
+    assert "没有可展示的诊断" in skipped_all["message"]
+
+    # Dimension redaction MUST preserve key context (plain sensitive keys, dotted suffixes, and JSON-encoded containers).
+    dim_secret_raw = {
+        "status": "ready",
+        "source_type": "alert_analysis",
+        "cards": [
+            {
+                "card_type": "alert_dimension",
+                "data": {
+                    "items": [
+                        {
+                            "dimensions": {
+                                "service_name": "demo-svc",
+                                "password": "plain_dim_password",
+                                "tags.token": "plain_dotted_token",
+                                "extra_json": '{"host": "node-1", "api_key": "json_secret_key", "nested": {"passwd": "nested_pw"}}',
+                            },
+                            "alertCount": 2,
+                        }
+                    ]
+                },
+            }
+        ],
+    }
+    dim_proj = _project_diagnosis(dim_secret_raw, actor=_actor(), bk_biz_id=2, alert_id="99001")
+    dims_out = dim_proj["dimension_findings"][0]["dimensions"]
+    assert dims_out["service_name"] == "demo-svc"
+    assert dims_out["password"] == "REDACTED"
+    assert dims_out["tags.token"] == "REDACTED"
+    assert "node-1" in dims_out["extra_json"]
+    for leaked in ("plain_dim_password", "plain_dotted_token", "json_secret_key", "nested_pw"):
+        assert leaked not in str(dims_out)
+
     # Revoke search_spans and search_logs: panels MUST be omitted while authorized conclusion stays intact.
     def deny_trace_and_log(_actor, _biz, tool, *, resource_context=None):
         if tool in {"search_spans", "search_logs"}:
@@ -1922,12 +2013,28 @@ def test_diagnosis_projection_extracts_structured_fields_and_enforces_panel_and_
     fake_doc = SimpleNamespace(event=SimpleNamespace(category="applications"), alert_name="demo", status="ABNORMAL")
     facts_known = _extract_alert_facts(
         fake_doc,
-        {"category": "applications", "description": "failed with password=hidden_pw", "status": "ABNORMAL"},
+        {
+            "category": "applications",
+            "description": "failed with password=hidden_pw",
+            "status": "ABNORMAL",
+            "dimensions": [
+                {"key": "service_name", "value": "demo-svc"},
+                {"key": "token", "value": "plain_alert_token"},
+                {"key": "tags.secret", "value": "plain_alert_secret"},
+                {"key": "meta", "value": '{"endpoint": "/ok", "password": "meta_json_pw"}'},
+            ],
+        },
         2,
         "99001",
     )
     assert facts_known["category"] == "应用监控-应用"
     assert "hidden_pw" not in facts_known["description"]
+    assert facts_known["dimensions"]["service_name"] == "demo-svc"
+    assert facts_known["dimensions"]["token"] == "REDACTED"
+    assert facts_known["dimensions"]["tags.secret"] == "REDACTED"
+    assert "/ok" in facts_known["dimensions"]["meta"]
+    for leaked in ("plain_alert_token", "plain_alert_secret", "meta_json_pw"):
+        assert leaked not in str(facts_known["dimensions"])
     facts_unknown = _extract_alert_facts(
         fake_doc,
         {"category": "custom_cat", "status": "ABNORMAL"},

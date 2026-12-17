@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
@@ -80,6 +81,54 @@ def _sanitize_evidence_text(value: Any, *, max_length: int = 160) -> str:
     if value is None:
         return ""
     return sanitize_untrusted_text(sanitize_value(value), max_length=max_length)
+
+
+def _decode_json_containers(value: Any, *, _depth: int = 0) -> Any:
+    if _depth >= 4:
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if 2 <= len(stripped) <= 4096 and stripped[0] in "{[" and stripped[-1] in "}]":
+            try:
+                parsed = json.loads(stripped)
+            except (ValueError, RecursionError):
+                return value
+            if isinstance(parsed, dict | list):
+                return _decode_json_containers(parsed, _depth=_depth + 1)
+        return value
+    if isinstance(value, dict):
+        return {k: _decode_json_containers(v, _depth=_depth + 1) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_decode_json_containers(item, _depth=_depth + 1) for item in value]
+    return value
+
+
+def _sanitize_dimensions_map(
+    raw_map: dict[Any, Any], *, key_max_length: int = 64, value_max_length: int = 120
+) -> dict[str, str]:
+    """Preserve dimension key context and decode JSON containers before running shared sanitize_value."""
+    decoded: dict[str, Any] = {}
+    for raw_key, raw_val in raw_map.items():
+        if raw_key is None:
+            continue
+        key_str = str(raw_key).strip()
+        if not key_str:
+            continue
+        decoded[key_str] = _decode_json_containers(raw_val)
+    redacted = sanitize_value(decoded)
+    clean: dict[str, str] = {}
+    for key_str, val in redacted.items():
+        if val != "[REDACTED]" and "." in key_str:
+            leaf = key_str.rsplit(".", 1)[-1]
+            if leaf and sanitize_value({leaf: val}).get(leaf) == "[REDACTED]":
+                val = "[REDACTED]"
+        display_val = (
+            json.dumps(val, ensure_ascii=False, separators=(",", ":")) if isinstance(val, dict | list) else val
+        )
+        clean_key = _sanitize_evidence_text(key_str, max_length=key_max_length)
+        if clean_key:
+            clean[clean_key] = sanitize_untrusted_text(display_val, max_length=value_max_length)
+    return clean
 
 
 def _translate_alert_category(raw_category: Any, raw_display: Any = None) -> str:
@@ -199,10 +248,11 @@ def _extract_alert_facts(
     end_int = int(end_raw) if isinstance(end_raw, int | float) and not isinstance(end_raw, bool) else None
     last_int = int(last_raw) if isinstance(last_raw, int | float) and not isinstance(last_raw, bool) else None
 
-    dimensions: dict[str, str] = {}
+    raw_dimensions: dict[str, Any] = {}
     for row in raw.get("dimensions") or []:
         if isinstance(row, dict) and row.get("key") is not None:
-            dimensions[str(row["key"])[:64]] = _sanitize_evidence_text(row.get("value"), max_length=120)
+            raw_dimensions[str(row["key"])] = row.get("value")
+    dimensions = _sanitize_dimensions_map(raw_dimensions, key_max_length=64, value_max_length=120)
 
     def _tri_bool(field: str) -> bool | None:
         val = raw.get(field, getattr(alert_doc, field, None))
@@ -486,11 +536,7 @@ def _project_diagnosis(
             for row in (data.get("items") or [])[:5]:
                 if not isinstance(row, dict) or not isinstance(row.get("dimensions"), dict):
                     continue
-                dims = {
-                    _sanitize_evidence_text(k, max_length=64): _sanitize_evidence_text(v, max_length=120)
-                    for k, v in row["dimensions"].items()
-                    if str(k).strip()
-                }
+                dims = _sanitize_dimensions_map(row["dimensions"], key_max_length=64, value_max_length=120)
                 if not dims:
                     continue
                 entry: dict[str, Any] = {"dimensions": dims}
@@ -611,6 +657,14 @@ def _project_diagnosis(
             "source_type": source_type,
             "omitted_panels": omitted_panels,
             "message": msg,
+        }
+
+    if skipped_by_caller and not authorized_card_types and not omitted_panels and not conclusion and not suggestions:
+        return {
+            "status": "not_found",
+            "raw_status": status,
+            "source_type": source_type,
+            "message": "当前选择范围内没有可展示的诊断内容。",
         }
 
     out["source_type"] = source_type
@@ -735,18 +789,17 @@ def _project_traces(status: str, raw: dict[str, Any] | None, *, bk_biz_id: int |
         if is_error:
             error_count += 1
         duration_ms = _normalize_trace_duration_ms(row)
-        root_service = _sanitize_evidence_text(row.get("root_service"), max_length=80)
-        root_span_name = _sanitize_evidence_text(row.get("root_span_name"), max_length=120)
-        root_service_span_name = _sanitize_evidence_text(row.get("root_service_span_name"), max_length=120)
+        raw_root_service = str(row.get("root_service") or "").strip()
+        raw_root_service_span = str(row.get("root_service_span_name") or "").strip()
 
-        # Aggregate across ALL authorized sampled traces using entry service + entry service span name.
-        if root_service or root_service_span_name:
-            key = (root_service, root_service_span_name)
+        # Group by full raw (root_service, root_service_span_name) so display cleaning/truncation never merges distinct endpoints.
+        if raw_root_service or raw_root_service_span:
+            key = (raw_root_service, raw_root_service_span)
             bucket = endpoint_stats.setdefault(
                 key,
                 {
-                    "root_service": root_service,
-                    "root_service_span_name": root_service_span_name,
+                    "_raw_service": raw_root_service,
+                    "_raw_span": raw_root_service_span,
                     "count": 0,
                     "error_count": 0,
                     "max_duration_ms": None,
@@ -763,6 +816,9 @@ def _project_traces(status: str, raw: dict[str, Any] | None, *, bk_biz_id: int |
         if len(items) < 10:
             trace_id = str(row.get("trace_id") or "")[:64]
             app_name = _sanitize_evidence_text(row.get("app_name"), max_length=80)
+            root_service = _sanitize_evidence_text(raw_root_service, max_length=80)
+            root_span_name = _sanitize_evidence_text(row.get("root_span_name"), max_length=120)
+            root_service_span_name = _sanitize_evidence_text(raw_root_service_span, max_length=120)
             error_msg = _sanitize_evidence_text(row.get("error_msg"), max_length=240)
             start_time = format_shanghai_iso(row.get("min_start_time") or row.get("start_time"))
             item: dict[str, Any] = {
@@ -782,10 +838,19 @@ def _project_traces(status: str, raw: dict[str, Any] | None, *, bk_biz_id: int |
                 item["start_time"] = start_time
             items.append(item)
 
-    top_endpoints = sorted(
-        endpoint_stats.values(),
-        key=lambda e: (-e["error_count"], -e["count"], -(e["max_duration_ms"] or 0.0)),
-    )[:5]
+    top_endpoints = [
+        {
+            "root_service": _sanitize_evidence_text(b["_raw_service"], max_length=80),
+            "root_service_span_name": _sanitize_evidence_text(b["_raw_span"], max_length=120),
+            "count": b["count"],
+            "error_count": b["error_count"],
+            "max_duration_ms": b["max_duration_ms"],
+        }
+        for b in sorted(
+            endpoint_stats.values(),
+            key=lambda e: (-e["error_count"], -e["count"], -(e["max_duration_ms"] or 0.0)),
+        )[:5]
+    ]
     return {
         "status": "partial" if status == "partial" else "ok",
         "total": data.get("total", len(rows)) if isinstance(data, dict) else len(rows),
