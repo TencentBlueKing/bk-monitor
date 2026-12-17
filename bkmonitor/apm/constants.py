@@ -594,6 +594,7 @@ class ConfigTypes:
     DROP_FIELDS_CONFIG = "drop_fields_config"
     ATTRIBUTES_CONFIG_LOGS = "attributes_config_logs"
     CODE_RELABEL_CONFIG = "code_relabel_config"
+    SDK_REMOTE_CONFIG = "sdk_remote_config"
 
     ALL_APP_CONFIG = "all_app_config"
     ALL_SERVICE_CONFIG = "all_service_config"
@@ -611,6 +612,7 @@ class ConfigTypes:
             (cls.DROP_FIELDS_CONFIG, _("后台 drop 字段配置")),
             (cls.ATTRIBUTES_CONFIG_LOGS, _("attributes 配置(logs)")),
             (cls.CODE_RELABEL_CONFIG, _("返回码重定义配置")),
+            (cls.SDK_REMOTE_CONFIG, _("SDK 远程配置")),
             (cls.ALL_APP_CONFIG, _("app全量配置")),
             (cls.ALL_SERVICE_CONFIG, _("service全量配置")),
             (cls.ALL_INSTANCE_CONFIG, _("instance全量配置")),

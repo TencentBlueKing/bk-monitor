@@ -525,6 +525,15 @@ ADVANCED_OPTIONS = OrderedDict(
             "ACCESS_DATA_BATCH_PROCESS_THRESHOLD",
             slz.IntegerField(label="access数据批量处理触发阈值(0为不触发)", default=0),
         ),
+        (
+            "ACD_SINGLE_TIMESTAMP_STRATEGY_IDS",
+            slz.ListField(
+                label="按单时间点送检的离群检测策略（仅独立采集组）",
+                default=[],
+                child=slz.IntegerField(min_value=1),
+                max_length=8,
+            ),
+        ),
         ("ACCESS_DATA_BATCH_PROCESS_SIZE", slz.IntegerField(label="access数据批量处理单次处理量", default=50000)),
         ("BASE64_ENCODE_TRIGGER_CHARS", slz.ListField(label="需要base64编码的特殊字符", default=[])),
         ("AIDEV_KNOWLEDGE_BASE_IDS", slz.ListField(label="aidev的知识库ID", default=[])),

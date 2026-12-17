@@ -145,4 +145,4 @@ def test_trace_correlates_child_span_and_persists_only_server_id(monkeypatch, se
     history.finish()
     assert stored[0]["property"]["extra"]["agent_trace_id"] == f"{root.context.trace_id:032x}"
     hydrated = hydrate_history_records(stored, session_code="test-session", username="test-user", bk_biz_id=3)
-    assert "[查看 Trace ↗](https://monitor.example.test/" in hydrated[0]["content"]
+    assert "[查看小鲸执行链路 ↗](https://monitor.example.test/" in hydrated[0]["content"]

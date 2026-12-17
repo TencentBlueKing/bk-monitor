@@ -30,7 +30,7 @@ def test_trace_falls_back_to_text_with_invalid_config(settings):
     settings.AI_WHALE_TRACE_APM_APP_NAME = "sample"
     settings.AI_WHALE_TRACE_APM_BIZ_ID = "7"
     trace_id = "a" * 32
-    assert trace_footer(trace_id) == f"Trace ID：`{trace_id}`"
+    assert trace_footer(trace_id) == f"小鲸执行链路 ID：`{trace_id}`"
     assert trace_footer("0" * 32) == ""
 
 
