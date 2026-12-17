@@ -83,30 +83,72 @@ def _sanitize_evidence_text(value: Any, *, max_length: int = 160) -> str:
     return sanitize_untrusted_text(sanitize_value(value), max_length=max_length)
 
 
+_MAX_JSON_DECODE_LEN = 4096
+_MAX_JSON_DECODE_DEPTH = 6
+
+
+def _looks_like_structured_text(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped:
+        return False
+    return stripped[0] in "{[" or any(marker in stripped for marker in ('{"', "{'", "[{"))
+
+
 def _decode_json_containers(value: Any, *, _depth: int = 0) -> Any:
-    if _depth >= 4:
-        return value
     if isinstance(value, str):
+        if not _looks_like_structured_text(value):
+            return value
         stripped = value.strip()
-        if 2 <= len(stripped) <= 4096 and stripped[0] in "{[" and stripped[-1] in "}]":
-            try:
-                parsed = json.loads(stripped)
-            except (ValueError, RecursionError):
-                return value
-            if isinstance(parsed, dict | list):
-                return _decode_json_containers(parsed, _depth=_depth + 1)
-        return value
+        if _depth >= _MAX_JSON_DECODE_DEPTH or len(stripped) > _MAX_JSON_DECODE_LEN:
+            return "[REDACTED]"
+        try:
+            parsed = json.loads(stripped)
+        except (ValueError, RecursionError):
+            return "[REDACTED]"
+        if isinstance(parsed, dict | list):
+            return _decode_json_containers(parsed, _depth=_depth + 1)
+        return "[REDACTED]"
     if isinstance(value, dict):
+        if _depth >= _MAX_JSON_DECODE_DEPTH:
+            return "[REDACTED]"
         return {k: _decode_json_containers(v, _depth=_depth + 1) for k, v in value.items()}
     if isinstance(value, list | tuple):
+        if _depth >= _MAX_JSON_DECODE_DEPTH:
+            return "[REDACTED]"
         return [_decode_json_containers(item, _depth=_depth + 1) for item in value]
     return value
+
+
+def _is_sensitive_key_name(key: str) -> bool:
+    if sanitize_value({key: "x"}).get(key) == "[REDACTED]":
+        return True
+    if "." in key:
+        leaf = key.rsplit(".", 1)[-1].strip()
+        if leaf and sanitize_value({leaf: "x"}).get(leaf) == "[REDACTED]":
+            return True
+    return False
+
+
+def _redact_structured_value(value: Any) -> Any:
+    """Recursively redact every dict level (including dicts inside lists) by full key and dotted leaf key."""
+    if isinstance(value, dict):
+        result: dict[str, Any] = {}
+        for raw_key, item in value.items():
+            key_str = str(raw_key)
+            if _is_sensitive_key_name(key_str):
+                result[key_str] = "[REDACTED]"
+            else:
+                result[key_str] = _redact_structured_value(item)
+        return result
+    if isinstance(value, list | tuple):
+        return [_redact_structured_value(item) for item in value]
+    return sanitize_value(value)
 
 
 def _sanitize_dimensions_map(
     raw_map: dict[Any, Any], *, key_max_length: int = 64, value_max_length: int = 120
 ) -> dict[str, str]:
-    """Preserve dimension key context and decode JSON containers before running shared sanitize_value."""
+    """Preserve dimension key context and fail-closed redact JSON containers across all nesting levels."""
     decoded: dict[str, Any] = {}
     for raw_key, raw_val in raw_map.items():
         if raw_key is None:
@@ -115,13 +157,9 @@ def _sanitize_dimensions_map(
         if not key_str:
             continue
         decoded[key_str] = _decode_json_containers(raw_val)
-    redacted = sanitize_value(decoded)
+    redacted = _redact_structured_value(decoded)
     clean: dict[str, str] = {}
     for key_str, val in redacted.items():
-        if val != "[REDACTED]" and "." in key_str:
-            leaf = key_str.rsplit(".", 1)[-1]
-            if leaf and sanitize_value({leaf: val}).get(leaf) == "[REDACTED]":
-                val = "[REDACTED]"
         display_val = (
             json.dumps(val, ensure_ascii=False, separators=(",", ":")) if isinstance(val, dict | list) else val
         )
@@ -789,6 +827,7 @@ def _project_traces(status: str, raw: dict[str, Any] | None, *, bk_biz_id: int |
         if is_error:
             error_count += 1
         duration_ms = _normalize_trace_duration_ms(row)
+        trace_id = str(row.get("trace_id") or "").strip()[:64]
         raw_root_service = str(row.get("root_service") or "").strip()
         raw_root_service_span = str(row.get("root_service_span_name") or "").strip()
 
@@ -800,6 +839,8 @@ def _project_traces(status: str, raw: dict[str, Any] | None, *, bk_biz_id: int |
                 {
                     "_raw_service": raw_root_service,
                     "_raw_span": raw_root_service_span,
+                    "_sample_trace_id": "",
+                    "_sample_is_error": False,
                     "count": 0,
                     "error_count": 0,
                     "max_duration_ms": None,
@@ -808,13 +849,15 @@ def _project_traces(status: str, raw: dict[str, Any] | None, *, bk_biz_id: int |
             bucket["count"] += 1
             if is_error:
                 bucket["error_count"] += 1
+            if trace_id and (not bucket["_sample_trace_id"] or (is_error and not bucket["_sample_is_error"])):
+                bucket["_sample_trace_id"] = trace_id
+                bucket["_sample_is_error"] = is_error
             if duration_ms is not None and (
                 bucket["max_duration_ms"] is None or duration_ms > bucket["max_duration_ms"]
             ):
                 bucket["max_duration_ms"] = duration_ms
 
         if len(items) < 10:
-            trace_id = str(row.get("trace_id") or "")[:64]
             app_name = _sanitize_evidence_text(row.get("app_name"), max_length=80)
             root_service = _sanitize_evidence_text(raw_root_service, max_length=80)
             root_span_name = _sanitize_evidence_text(row.get("root_span_name"), max_length=120)
@@ -845,6 +888,7 @@ def _project_traces(status: str, raw: dict[str, Any] | None, *, bk_biz_id: int |
             "count": b["count"],
             "error_count": b["error_count"],
             "max_duration_ms": b["max_duration_ms"],
+            **({"sample_trace_id": b["_sample_trace_id"]} if b["_sample_trace_id"] else {}),
         }
         for b in sorted(
             endpoint_stats.values(),

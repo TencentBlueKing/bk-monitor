@@ -1721,6 +1721,7 @@ def test_trace_projection_converts_microseconds_and_enriches_fields(monkeypatch)
         "count": 1,
         "error_count": 1,
         "max_duration_ms": 29822.48,
+        "sample_trace_id": tid1,
     }
 
     # Aggregation and error_count MUST cover ALL sampled rows (e.g. 15 rows) before slicing items to 10.
@@ -1756,6 +1757,7 @@ def test_trace_projection_converts_microseconds_and_enriches_fields(monkeypatch)
         "count": 5,
         "error_count": 5,
         "max_duration_ms": 5000.0,
+        "sample_trace_id": f"{100:032x}",
     }
 
     # Grouping MUST use full raw names before stripping `{}`/`[]` or 120-char truncation so distinct endpoints stay separate.
@@ -1798,6 +1800,7 @@ def test_trace_projection_converts_microseconds_and_enriches_fields(monkeypatch)
     assert len(distinct_agg["top_endpoints"]) == 4
     assert [ep["count"] for ep in distinct_agg["top_endpoints"]] == [1, 1, 1, 1]
     assert [ep["error_count"] for ep in distinct_agg["top_endpoints"]] == [1, 1, 0, 0]
+    assert {ep["sample_trace_id"] for ep in distinct_agg["top_endpoints"]} == {"a" * 32, "b" * 32, "c" * 32, "d" * 32}
 
 
 def test_diagnosis_projection_extracts_structured_fields_and_enforces_panel_and_incident_iam(monkeypatch):
@@ -1915,7 +1918,11 @@ def test_diagnosis_projection_extracts_structured_fields_and_enforces_panel_and_
     assert "omitted_panels" not in skipped_all
     assert "没有可展示的诊断" in skipped_all["message"]
 
-    # Dimension redaction MUST preserve key context (plain sensitive keys, dotted suffixes, and JSON-encoded containers).
+    # Dimension redaction MUST preserve key context (plain sensitive keys, nested dotted suffixes, lists, and fail-closed malformed/overlong/deep JSON).
+    deep_json = json.dumps({"password": "too_deep_secret"})
+    for _ in range(7):
+        deep_json = json.dumps({"layer": deep_json})
+    overlong_json = json.dumps({"password": "overlong_secret", "pad": "x" * 4500})
     dim_secret_raw = {
         "status": "ready",
         "source_type": "alert_analysis",
@@ -1929,7 +1936,16 @@ def test_diagnosis_projection_extracts_structured_fields_and_enforces_panel_and_
                                 "service_name": "demo-svc",
                                 "password": "plain_dim_password",
                                 "tags.token": "plain_dotted_token",
-                                "extra_json": '{"host": "node-1", "api_key": "json_secret_key", "nested": {"passwd": "nested_pw"}}',
+                                "extra_json": (
+                                    '{"host": "node-1", "api_key": "json_secret_key", '
+                                    '"tags.token": "nested_dotted_secret", '
+                                    '"items": [{"tags.passwd": "list_dotted_pw", "ok": "yes"}], '
+                                    '"nested": {"passwd": "nested_pw"}}'
+                                ),
+                                "overlong": overlong_json,
+                                "truncated": '{"password": "truncated_secret"',
+                                "joined": '{"a": 1}, {"password": "joined_secret"}',
+                                "too_deep": deep_json,
                             },
                             "alertCount": 2,
                         }
@@ -1943,8 +1959,22 @@ def test_diagnosis_projection_extracts_structured_fields_and_enforces_panel_and_
     assert dims_out["service_name"] == "demo-svc"
     assert dims_out["password"] == "REDACTED"
     assert dims_out["tags.token"] == "REDACTED"
+    assert dims_out["overlong"] == "REDACTED"
+    assert dims_out["truncated"] == "REDACTED"
+    assert dims_out["joined"] == "REDACTED"
     assert "node-1" in dims_out["extra_json"]
-    for leaked in ("plain_dim_password", "plain_dotted_token", "json_secret_key", "nested_pw"):
+    for leaked in (
+        "plain_dim_password",
+        "plain_dotted_token",
+        "json_secret_key",
+        "nested_dotted_secret",
+        "list_dotted_pw",
+        "nested_pw",
+        "overlong_secret",
+        "truncated_secret",
+        "joined_secret",
+        "too_deep_secret",
+    ):
         assert leaked not in str(dims_out)
 
     # Revoke search_spans and search_logs: panels MUST be omitted while authorized conclusion stays intact.
