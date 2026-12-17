@@ -2328,9 +2328,9 @@ class BaseIndexSetHandler:
                 if index_set.is_platform_index or raise_exception:
                     failed_platform_index_set_ids.add(index_set.index_set_id)
 
-        # Metadata 每次都重写整个空间的路由快照。同批有多个请求写同一空间时串行执行，
-        # 避免解绑多个父组时，较早读取的快照覆盖已清理的路由。
-        if len({item.space_uid for item in routed_index_sets.values()}) < len(routed_index_sets):
+        # BKCI 等空间也会刷新关联 BKCC 的整份快照。父组即使 space_uid 不同也可能写同一份路由。
+        spaces = {item.space_uid for item in routed_index_sets.values()}
+        if len(spaces) < len(routed_index_sets) or any(item.is_group for item in routed_index_sets.values()):
             multi_execute_func.max_workers = 1
 
         # MultiExecuteFunc 默认会把 worker 异常直接吞掉，必须显式取回才能判断路由是否真的落库

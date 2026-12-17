@@ -13,7 +13,6 @@ import logging
 import re
 from typing import Any
 
-from django.conf import settings
 from django.db.models import Q
 from django.db.transaction import atomic
 from django.utils import timezone
@@ -28,14 +27,13 @@ from core.drf_resource import Resource
 from core.errors.alarm_backends import LockError
 from metadata import config, models
 from metadata.models.constants import BULK_CREATE_BATCH_SIZE, BULK_UPDATE_BATCH_SIZE, EsSourceType
-from metadata.models.space.constants import RESULT_TABLE_DETAIL_DELETE_CHANNEL, RESULT_TABLE_DETAIL_KEY
-from metadata.models.space.utils import reformat_table_id
-from metadata.service.space_redis import SpaceTableIDRedis
-from metadata.utils.redis_tools import RedisTools
+from metadata.models.space.space_table_id_redis import (
+    LOG_VIRTUAL_TABLE_PREFIX,
+    SpaceTableIDRedis,
+    finalize_inactive_virtual_tables,
+)
 
 logger = logging.getLogger(__name__)
-
-LOG_VIRTUAL_TABLE_PREFIX = "bklog_index_set_"
 
 
 def _is_log_virtual_table_id(table_id: str) -> bool:
@@ -64,6 +62,7 @@ def _push_space_routes(
         SpaceTableIDRedis().push_space_table_ids(
             space_type=target_space_type,
             space_id=str(target_space_id),
+            bk_tenant_id=bk_tenant_id,
             is_publish=True,
         )
 
@@ -99,92 +98,6 @@ def _push_space_routes(
                 )
                 return
         _push_single(related_space.space_type_id, str(related_space.space_id))
-
-
-def _remove_table_id_details_from_redis(
-    *,
-    bk_tenant_id: str,
-    table_ids: list[str],
-    is_publish: bool = True,
-) -> list[str]:
-    """从 RESULT_TABLE_DETAIL_KEY 删除已停用虚拟路由表并发布到删除频道通知 UnifyQuery。
-
-    说明：
-    1. UnifyQuery 仅订阅 ``result_table_detail:channel:delete`` 执行本地缓存 Delete；
-       发送普通刷新频道会在 HGET 缺失后直接返回，无法移除实例内存中的旧详情。
-    2. BMW 暂无独立的 result_table_detail 删除接口且与本地推送共用同一套
-       RESULT_TABLE_DETAIL_KEY / 删除频道，直接执行 hdel + publish 可兼容两种刷新模式。
-    """
-
-    if not table_ids:
-        return []
-
-    redis_fields: list[str] = []
-    for table_id in dict.fromkeys(table_ids):
-        if len(table_id.split(".")) > 2:
-            logger.error(
-                "CleanLogRouter: invalid table_id contains too many dots, tenant->[%s], table_id->[%s]",
-                bk_tenant_id,
-                table_id,
-            )
-            continue
-        redis_table_id = reformat_table_id(table_id)
-        if settings.ENABLE_MULTI_TENANT_MODE:
-            redis_table_id = f"{redis_table_id}|{bk_tenant_id}"
-        redis_fields.append(redis_table_id)
-
-    if not redis_fields:
-        return []
-
-    RedisTools.hdel(RESULT_TABLE_DETAIL_KEY, redis_fields)
-    if is_publish:
-        RedisTools.publish(RESULT_TABLE_DETAIL_DELETE_CHANNEL, redis_fields)
-    return redis_fields
-
-
-def _finalize_inactive_virtual_tables(
-    *,
-    bk_tenant_id: str,
-    candidate_table_ids: list[str],
-    data_label: str = "",
-    clear_label_table_ids: list[str] | None = None,
-) -> list[str]:
-    """清理收尾：二次确认仍处于停用/软删状态后删 Redis 详情并广播删除频道，最后按范围清空 data_label。"""
-    unique_candidates = list(dict.fromkeys(candidate_table_ids))
-    if not unique_candidates:
-        return []
-
-    still_inactive_table_ids = list(
-        models.ResultTable.objects.filter(
-            bk_tenant_id=bk_tenant_id,
-            table_id__in=unique_candidates,
-        )
-        .filter(Q(is_enable=False) | Q(is_deleted=True))
-        .values_list("table_id", flat=True)
-    )
-    if not still_inactive_table_ids:
-        return []
-
-    _remove_table_id_details_from_redis(
-        bk_tenant_id=bk_tenant_id,
-        table_ids=still_inactive_table_ids,
-        is_publish=True,
-    )
-
-    if data_label:
-        clear_targets = (
-            still_inactive_table_ids
-            if clear_label_table_ids is None
-            else [tid for tid in still_inactive_table_ids if tid in set(clear_label_table_ids)]
-        )
-        if clear_targets:
-            models.ResultTable.objects.filter(
-                bk_tenant_id=bk_tenant_id,
-                table_id__in=clear_targets,
-                data_label=data_label,
-            ).filter(Q(is_enable=False) | Q(is_deleted=True)).update(data_label="")
-
-    return still_inactive_table_ids
 
 
 class ParamsSerializer(serializers.Serializer):
@@ -747,12 +660,12 @@ class BulkCreateOrUpdateLogRouter(Resource):
         sink_ids = _clustering_route_sink_ids(bk_tenant_id, table_info_list)
         with atomic(config.DATABASE_CONNECTION_NAME):
             sinks = _lock_clustering_route_sinks(bk_tenant_id, sink_ids)
-            table_mapping = {
-                table.table_id: table
-                for table in models.ResultTable.objects.filter(
-                    bk_tenant_id=bk_tenant_id, table_id__in=[info["table_id"] for info in table_info_list]
-                )
-            }
+            # 清理会在广播后清空 data_label。恢复路由必须等清理提交后再判断哪些字段需要写回。
+            table_ids = [info["table_id"] for info in table_info_list]
+            tables = models.ResultTable.objects.filter(bk_tenant_id=bk_tenant_id, table_id__in=table_ids)
+            if any(_is_log_virtual_table_id(tid) for tid in table_ids):
+                tables = tables.using(config.DATABASE_CONNECTION_NAME).select_for_update().order_by("table_id")
+            table_mapping = {table.table_id: table for table in tables}
 
             for table_info in table_info_list:
                 table_id = table_info["table_id"]
@@ -854,7 +767,7 @@ class BulkCreateOrUpdateLogRouter(Resource):
             )
 
         # 阶段二：空间/标签路由刷新全部成功后，再二次确认停用状态并删 Redis 详情、广播删除频道、清空多余虚拟表 data_label
-        finalized_table_ids = _finalize_inactive_virtual_tables(
+        finalized_table_ids = finalize_inactive_virtual_tables(
             bk_tenant_id=bk_tenant_id,
             candidate_table_ids=[*excess_virtual_table_ids, *disabled_virtual_table_ids],
             data_label=data_label,
@@ -901,7 +814,7 @@ class BulkCreateOrUpdateLogRouter(Resource):
             # 暂保留 data_label，待空间/标签路由刷新与 Redis 详情删除全部完成后再清空
             models.ResultTable.objects.filter(
                 bk_tenant_id=bk_tenant_id, table_id__in=virtual_table_ids, data_label=data_label
-            ).update(is_enable=False, is_deleted=True)
+            ).update(is_enable=False, is_deleted=True, last_modify_time=timezone.now())
 
         if entity_table_ids:
             # 实体结果表保持启用，需在刷新 data_label 路由前解绑 data_label，避免误停底层实体表
@@ -1058,7 +971,7 @@ class CleanLogRouter(Resource):
                 bk_tenant_id=bk_tenant_id,
                 table_id__in=virtual_table_ids,
                 data_label=data_label,
-            ).update(is_enable=False, is_deleted=True)
+            ).update(is_enable=False, is_deleted=True, last_modify_time=timezone.now())
 
         # 2. 刷新涉及空间（含关联 bkcc 空间）的 space_to_result_table 路由（按租户校验并去重）
         affected_spaces = self._resolve_affected_spaces(
@@ -1086,7 +999,7 @@ class CleanLogRouter(Resource):
 
         # 4. 二次确认仍处于停用/软删状态的虚拟表后删除 Redis 详情、广播删除频道并清空 data_label，
         #    避免并发误删期间重新启用的路由，且确保中途失败可按原 data_label 重试补偿。
-        still_inactive_table_ids = _finalize_inactive_virtual_tables(
+        still_inactive_table_ids = finalize_inactive_virtual_tables(
             bk_tenant_id=bk_tenant_id,
             candidate_table_ids=virtual_table_ids,
             data_label=data_label,

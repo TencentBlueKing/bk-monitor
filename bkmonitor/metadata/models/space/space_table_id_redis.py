@@ -17,7 +17,7 @@ from contextlib import ExitStack
 from typing import Any
 
 from django.conf import settings
-from django.db import DatabaseError
+from django.db import DatabaseError, transaction
 from django.db.models import Exists, JSONField, OuterRef, Q
 from django.db.models.functions import Cast
 from django.utils.timezone import now as tz_now
@@ -25,7 +25,7 @@ from django.utils.timezone import now as tz_now
 from constants.apm import ApmGlobalTablePrefix
 from constants.common import DEFAULT_TENANT_ID
 from core.drf_resource import api
-from metadata import models
+from metadata import config, models
 from metadata.models.constants import DEFAULT_MEASUREMENT, DataIdCreatedFromSystem
 from metadata.models.record_rule.constants import RECORD_RULE_V4_DELETED_RETENTION_DAYS
 from metadata.models.space import utils
@@ -38,6 +38,7 @@ from metadata.models.space.constants import (
     DBM_1001_TABLE_ID_PREFIX,
     P4_1001_TABLE_ID_PREFIX,
     RESULT_TABLE_DETAIL_CHANNEL,
+    RESULT_TABLE_DETAIL_DELETE_CHANNEL,
     RESULT_TABLE_DETAIL_KEY,
     SPACE_TO_RESULT_TABLE_CHANNEL,
     SPACE_TO_RESULT_TABLE_KEY,
@@ -65,6 +66,102 @@ from metadata.utils.db import filter_model_by_in_page, filter_query_set_by_in_pa
 from metadata.utils.redis_tools import RedisTools
 
 logger = logging.getLogger("metadata")
+
+
+LOG_VIRTUAL_TABLE_PREFIX = "bklog_index_set_"
+
+
+def _lock_virtual_tables(bk_tenant_id: str, table_ids: list[str]):
+    """发布和删除共用同一组行锁，按固定顺序当前读，避免使用事务旧快照。"""
+    return (
+        models.ResultTable.objects.using(config.DATABASE_CONNECTION_NAME)
+        .select_for_update()
+        .filter(bk_tenant_id=bk_tenant_id, table_id__in=table_ids)
+        .order_by("table_id")
+    )
+
+
+def _remove_table_id_details_from_redis(
+    *,
+    bk_tenant_id: str,
+    table_ids: list[str],
+    is_publish: bool = True,
+) -> list[str]:
+    """从 RESULT_TABLE_DETAIL_KEY 删除已停用虚拟路由表并发布到删除频道通知 UnifyQuery。
+
+    说明：
+    1. UnifyQuery 仅订阅 ``result_table_detail:channel:delete`` 执行本地缓存 Delete；
+       发送普通刷新频道会在 HGET 缺失后直接返回，无法移除实例内存中的旧详情。
+    2. BMW 暂无独立的 result_table_detail 删除接口且与本地推送共用同一套
+       RESULT_TABLE_DETAIL_KEY / 删除频道，直接执行 hdel + publish 可兼容两种刷新模式。
+    """
+
+    if not table_ids:
+        return []
+
+    redis_fields: list[str] = []
+    for table_id in dict.fromkeys(table_ids):
+        if len(table_id.split(".")) > 2:
+            logger.error(
+                "CleanLogRouter: invalid table_id contains too many dots, tenant->[%s], table_id->[%s]",
+                bk_tenant_id,
+                table_id,
+            )
+            continue
+        redis_table_id = reformat_table_id(table_id)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            redis_table_id = f"{redis_table_id}|{bk_tenant_id}"
+        redis_fields.append(redis_table_id)
+
+    if not redis_fields:
+        return []
+
+    RedisTools.hdel(RESULT_TABLE_DETAIL_KEY, redis_fields)
+    if is_publish:
+        RedisTools.publish(RESULT_TABLE_DETAIL_DELETE_CHANNEL, redis_fields)
+    return redis_fields
+
+
+@transaction.atomic(using=config.DATABASE_CONNECTION_NAME)
+def finalize_inactive_virtual_tables(
+    *,
+    bk_tenant_id: str,
+    candidate_table_ids: list[str],
+    data_label: str = "",
+    clear_label_table_ids: list[str] | None = None,
+) -> list[str]:
+    """清理收尾：二次确认仍处于停用/软删状态后删 Redis 详情并广播删除频道，最后按范围清空 data_label。"""
+    candidates = [tid for tid in candidate_table_ids if tid.startswith(LOG_VIRTUAL_TABLE_PREFIX)]
+    if not candidates:
+        return []
+
+    rows = _lock_virtual_tables(bk_tenant_id, candidates)
+    if data_label:
+        rows = rows.filter(data_label=data_label)
+    still_inactive_table_ids = list(
+        rows.filter(Q(is_enable=False) | Q(is_deleted=True)).values_list("table_id", flat=True)
+    )
+    if not still_inactive_table_ids:
+        return []
+
+    _remove_table_id_details_from_redis(
+        bk_tenant_id=bk_tenant_id,
+        table_ids=still_inactive_table_ids,
+        is_publish=True,
+    )
+
+    if data_label:
+        clear_targets = set(still_inactive_table_ids)
+        if clear_label_table_ids is not None:
+            clear_targets.intersection_update(clear_label_table_ids)
+        if clear_targets:
+            models.ResultTable.objects.using(config.DATABASE_CONNECTION_NAME).filter(
+                bk_tenant_id=bk_tenant_id,
+                table_id__in=clear_targets,
+                data_label=data_label,
+            ).filter(Q(is_enable=False) | Q(is_deleted=True)).update(data_label="")
+
+    return still_inactive_table_ids
 
 
 class SpaceTableIDRedis:
@@ -393,6 +490,9 @@ class SpaceTableIDRedis:
             api.bmw.refresh_result_table_route(
                 bk_tenant_id=bk_tenant_id, table_ids=table_id_list, is_publish=is_publish
             )
+            # BMW 在外部进程组装并写 Redis。RPC 期间不持有数据库锁，返回后清理途中停用的虚拟表。
+            if any(tid.startswith(LOG_VIRTUAL_TABLE_PREFIX) for tid in table_id_list):
+                finalize_inactive_virtual_tables(bk_tenant_id=bk_tenant_id, candidate_table_ids=table_id_list)
             return
 
         # 先按旧流程组装指标路由，后续由日志路由“认领”同名 table_id。这样既能保持
@@ -436,15 +536,25 @@ class SpaceTableIDRedis:
 
             if not batch_detail:
                 continue
-            for check_lease in log_lease_checks:
-                check_lease()
             try:
-                self._write_table_id_detail(
-                    bk_tenant_id=bk_tenant_id,
-                    table_id_detail=batch_detail,
-                    is_publish=is_publish,
-                    normalize_table_id=True,
-                )
+                with ExitStack() as stack:
+                    virtual_ids = [tid for tid in batch_detail if tid.startswith(LOG_VIRTUAL_TABLE_PREFIX)]
+                    if virtual_ids:
+                        # 组装期间可能已经清理。锁住仍有效的行直到写入和通知结束，兼容无 RT 的历史存储。
+                        stack.enter_context(transaction.atomic(using=config.DATABASE_CONNECTION_NAME))
+                        rows = _lock_virtual_tables(bk_tenant_id, virtual_ids)
+                        for tid, enabled, deleted in rows.values_list("table_id", "is_enable", "is_deleted"):
+                            if not enabled or deleted:
+                                batch_detail.pop(tid, None)
+                    # 等待行锁期间聚类发布租约可能已失效。
+                    for check_lease in log_lease_checks:
+                        check_lease()
+                    self._write_table_id_detail(
+                        bk_tenant_id=bk_tenant_id,
+                        table_id_detail=batch_detail,
+                        is_publish=is_publish,
+                        normalize_table_id=True,
+                    )
             except Exception:  # pylint: disable=broad-except
                 if raise_on_log_error:
                     raise
@@ -717,7 +827,7 @@ class SpaceTableIDRedis:
             if rt:
                 # 已软删或停用的日志虚拟路由表不得再次组装写回 Redis；仍保留在 claimed_table_ids 中，
                 # 防止被同名指标路由覆盖；无 ResultTable 的历史孤立 Storage 保持原有兼容逻辑。
-                if table_id.startswith("bklog_index_set_") and (rt["is_deleted"] or not rt["is_enable"]):
+                if table_id.startswith(LOG_VIRTUAL_TABLE_PREFIX) and (rt["is_deleted"] or not rt["is_enable"]):
                     continue
                 # 有 ResultTable 时严格服从 default_storage；另一类 Storage 即使仍保留，
                 # 也只能作为历史查询配置，不能成为顶层当前存储。

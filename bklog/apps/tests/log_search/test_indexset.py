@@ -3404,7 +3404,7 @@ class TestPlatformIndexListAndRouter(TestCase):
     def _index_set_with_rt(self, **extra):
         index_set = LogIndexSet.objects.create(
             index_set_name=extra.pop("index_set_name", "router_sync"),
-            space_uid=self.OWNER_SPACE,
+            space_uid=extra.pop("space_uid", self.OWNER_SPACE),
             scenario_id=Scenario.ES,
             **extra,
         )
@@ -3946,15 +3946,21 @@ class TestPlatformIndexListAndRouter(TestCase):
         self.assertEqual(set(group.get_child_index_set_ids()), {child_a.index_set_id, child_b.index_set_id})
 
     def test_unbind_child_serializes_nonempty_parent_routes_in_same_space(self):
-        """同空间两个父组解绑同一成员后，应串行刷新空间路由，各自只保留剩余成员。"""
-        child = self._index_set_with_rt(index_set_name="router_shared_child")
+        self._assert_serial_parent_refresh(self.OWNER_SPACE)
+
+    def test_unbind_child_serializes_bkci_and_related_bkcc_parent_routes(self):
+        """项目父组的刷新也会覆盖关联业务父组的空间快照。"""
+        self._assert_serial_parent_refresh("bkci__demo")
+
+    def _assert_serial_parent_refresh(self, child_space):
+        child = self._index_set_with_rt(index_set_name="router_shared_child", space_uid=child_space)
         parent_ids = []
         expected = {}
-        for suffix in ("a", "b"):
-            remaining = self._index_set_with_rt(index_set_name=f"router_remaining_{suffix}")
+        for suffix, space_uid in (("a", child_space), ("b", self.OWNER_SPACE)):
+            remaining = self._index_set_with_rt(index_set_name=f"router_remaining_{suffix}", space_uid=space_uid)
             group = LogIndexSet.objects.create(
                 index_set_name=f"router_parent_{suffix}",
-                space_uid=self.OWNER_SPACE,
+                space_uid=space_uid,
                 scenario_id=Scenario.ES,
                 is_group=True,
             )

@@ -13,7 +13,8 @@ import logging
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from itertools import groupby
 from typing import Any
 
 from django.conf import settings
@@ -2637,6 +2638,40 @@ def create_single_tenant_system_proc_datalink(data_bk_biz_id: int | None = None,
     SpaceTableIDRedis().push_table_id_detail(
         bk_tenant_id=DEFAULT_TENANT_ID, table_id_list=list(data_id_to_table_id.values()), is_publish=True
     )
+
+
+@app.task(ignore_result=True, queue="celery_metadata_task_worker")
+def reconcile_log_router_cleanup():
+    """软删后一直保留 data_label，直到 Redis 删除和广播全部成功。跳过仍在正常清理窗口内的记录。"""
+    from bkmonitor.utils.tenant import get_local_tenant_id, set_local_tenant_id
+    from metadata.resources.log_datalink import LOG_VIRTUAL_TABLE_PREFIX, CleanLogRouter
+
+    pending = (
+        models.ResultTable.objects.using(DATABASE_CONNECTION_NAME)
+        .filter(
+            table_id__startswith=LOG_VIRTUAL_TABLE_PREFIX,
+            is_deleted=True,
+            is_enable=False,
+            last_modify_time__lt=timezone.now() - timedelta(minutes=5),
+        )
+        .exclude(data_label__isnull=True)
+        .exclude(data_label="")
+        .order_by("bk_tenant_id", "data_label", "table_id")
+        .values_list("bk_tenant_id", "data_label", "table_id")
+    )
+    for (tenant, label), rows in groupby(pending.iterator(), key=lambda row: row[:2]):
+        table_ids = [row[2] for row in rows]
+        if not tenant:
+            continue
+        previous_tenant = get_local_tenant_id()
+        try:
+            set_local_tenant_id(tenant)
+            # 只重试本轮扫描命中的表，入口和删除前各自校验当前状态，不重放原始删除请求。
+            CleanLogRouter().request(bk_tenant_id=tenant, data_label=label, table_ids=table_ids, compensate_only=True)
+        except Exception:
+            logger.exception("reconcile_log_router_cleanup: tenant=%s, data_label=%s", tenant, label)
+        finally:
+            set_local_tenant_id(previous_tenant)
 
 
 @app.task(ignore_result=True, queue="celery_metadata_task_worker")

@@ -611,8 +611,8 @@ def test_clean_log_router_single_and_multi_tenant(settings, multi_tenant, bk_ten
         with (
             patch.object(SpaceTableIDRedis, "push_space_table_ids") as mock_push_space,
             patch.object(SpaceTableIDRedis, "push_data_label_table_ids") as mock_push_dl,
-            patch("metadata.resources.log_datalink.RedisTools.hdel") as mock_hdel,
-            patch("metadata.resources.log_datalink.RedisTools.publish") as mock_publish,
+            patch("metadata.utils.redis_tools.RedisTools.hdel") as mock_hdel,
+            patch("metadata.utils.redis_tools.RedisTools.publish") as mock_publish,
         ):
             CleanLogRouter().request(bk_tenant_id=bk_tenant_id, data_label=data_label)
     finally:
@@ -634,7 +634,7 @@ def test_clean_log_router_single_and_multi_tenant(settings, multi_tenant, bk_ten
         assert other_rt.is_deleted is False
         assert other_rt.data_label == data_label
 
-    mock_push_space.assert_called_once_with(space_type="bkcc", space_id="2", is_publish=True)
+    mock_push_space.assert_called_once_with(space_type="bkcc", space_id="2", bk_tenant_id=bk_tenant_id, is_publish=True)
     mock_push_dl.assert_called_once_with(data_label_list=[data_label], bk_tenant_id=bk_tenant_id, is_publish=True)
     mock_hdel.assert_called_once_with("bkmonitorv3:spaces:result_table_detail", [expected_detail_field])
     mock_publish.assert_called_once_with(
@@ -677,15 +677,15 @@ def test_clean_log_router_refreshes_related_bkcc_space(settings):
         patch("metadata.resources.log_datalink.SpaceApi.get_related_space", return_value=related_bkcc),
         patch.object(SpaceTableIDRedis, "push_space_table_ids") as mock_push_space,
         patch.object(SpaceTableIDRedis, "push_data_label_table_ids") as mock_push_dl,
-        patch("metadata.resources.log_datalink.RedisTools.hdel") as mock_hdel,
-        patch("metadata.resources.log_datalink.RedisTools.publish") as mock_publish,
+        patch("metadata.utils.redis_tools.RedisTools.hdel") as mock_hdel,
+        patch("metadata.utils.redis_tools.RedisTools.publish") as mock_publish,
     ):
         CleanLogRouter().request(bk_tenant_id="system", data_label=data_label)
 
     mock_push_space.assert_has_calls(
         [
-            call(space_type="bkci", space_id="demo_proj", is_publish=True),
-            call(space_type="bkcc", space_id="99", is_publish=True),
+            call(space_type="bkci", space_id="demo_proj", bk_tenant_id="system", is_publish=True),
+            call(space_type="bkcc", space_id="99", bk_tenant_id="system", is_publish=True),
         ]
     )
     mock_push_dl.assert_called_once_with(data_label_list=[data_label], bk_tenant_id="system", is_publish=True)
@@ -748,8 +748,8 @@ def test_bulk_create_or_update_log_router_cleanup_excess_virtual_and_protect_ent
             patch.object(SpaceTableIDRedis, "push_space_table_ids"),
             patch.object(SpaceTableIDRedis, "push_table_id_detail"),
             patch.object(SpaceTableIDRedis, "push_data_label_table_ids"),
-            patch("metadata.resources.log_datalink.RedisTools.hdel") as mock_hdel,
-            patch("metadata.resources.log_datalink.RedisTools.publish") as mock_publish,
+            patch("metadata.utils.redis_tools.RedisTools.hdel") as mock_hdel,
+            patch("metadata.utils.redis_tools.RedisTools.publish") as mock_publish,
         ):
             BulkCreateOrUpdateLogRouter().request(
                 bk_tenant_id=bk_tenant_id,
@@ -866,8 +866,8 @@ def test_clean_log_router_not_rewritten_by_full_or_targeted_detail_refresh(setti
     with (
         patch.object(SpaceTableIDRedis, "push_space_table_ids"),
         patch.object(SpaceTableIDRedis, "push_data_label_table_ids"),
-        patch("metadata.resources.log_datalink.RedisTools.hdel"),
-        patch("metadata.resources.log_datalink.RedisTools.publish"),
+        patch("metadata.utils.redis_tools.RedisTools.hdel"),
+        patch("metadata.utils.redis_tools.RedisTools.publish"),
     ):
         CleanLogRouter().request(bk_tenant_id="system", data_label=data_label)
 
@@ -953,8 +953,8 @@ def test_clean_log_router_retry_after_failure_and_skip_reenabled(settings):
     with (
         patch.object(SpaceTableIDRedis, "push_space_table_ids", side_effect=_reenable_during_space_push) as mock_space,
         patch.object(SpaceTableIDRedis, "push_data_label_table_ids") as mock_dl,
-        patch("metadata.resources.log_datalink.RedisTools.hdel") as mock_hdel,
-        patch("metadata.resources.log_datalink.RedisTools.publish") as mock_publish,
+        patch("metadata.utils.redis_tools.RedisTools.hdel") as mock_hdel,
+        patch("metadata.utils.redis_tools.RedisTools.publish") as mock_publish,
     ):
         CleanLogRouter().request(
             bk_tenant_id="system",
@@ -963,7 +963,7 @@ def test_clean_log_router_retry_after_failure_and_skip_reenabled(settings):
             table_ids=all_target_tables,
         )
 
-    mock_space.assert_called_once_with(space_type="bkcc", space_id="2", is_publish=True)
+    mock_space.assert_called_once_with(space_type="bkcc", space_id="2", bk_tenant_id="system", is_publish=True)
     mock_dl.assert_called_once_with(data_label_list=[data_label], bk_tenant_id="system", is_publish=True)
     mock_hdel.assert_called_once_with("bkmonitorv3:spaces:result_table_detail", [table_to_clean])
     mock_publish.assert_called_once_with("bkmonitorv3:spaces:result_table_detail:channel:delete", [table_to_clean])
@@ -1015,8 +1015,8 @@ def test_clean_log_router_skips_missing_and_cross_tenant_spaces_without_blocking
         with (
             patch.object(SpaceTableIDRedis, "push_space_table_ids") as mock_push_space,
             patch.object(SpaceTableIDRedis, "push_data_label_table_ids") as mock_push_dl,
-            patch("metadata.resources.log_datalink.RedisTools.hdel") as mock_hdel,
-            patch("metadata.resources.log_datalink.RedisTools.publish") as mock_publish,
+            patch("metadata.utils.redis_tools.RedisTools.hdel") as mock_hdel,
+            patch("metadata.utils.redis_tools.RedisTools.publish") as mock_publish,
         ):
             CleanLogRouter().request(
                 bk_tenant_id="tenant_a",
@@ -1103,7 +1103,7 @@ def test_bulk_create_or_update_log_router_two_phase_excess_cleanup_order_and_ret
         patch.object(SpaceTableIDRedis, "push_space_table_ids"),
         patch.object(SpaceTableIDRedis, "push_table_id_detail"),
         patch.object(SpaceTableIDRedis, "push_data_label_table_ids", side_effect=RuntimeError("dl push failed")),
-        patch("metadata.resources.log_datalink.RedisTools.hdel") as mock_hdel,
+        patch("metadata.utils.redis_tools.RedisTools.hdel") as mock_hdel,
     ):
         with pytest.raises(RuntimeError, match="dl push failed"):
             BulkCreateOrUpdateLogRouter().request(
@@ -1139,9 +1139,9 @@ def test_bulk_create_or_update_log_router_two_phase_excess_cleanup_order_and_ret
         patch.object(
             SpaceTableIDRedis, "push_data_label_table_ids", side_effect=lambda *a, **k: call_order.append("data_label")
         ),
-        patch("metadata.resources.log_datalink.RedisTools.hdel", side_effect=lambda *a, **k: call_order.append("hdel")),
+        patch("metadata.utils.redis_tools.RedisTools.hdel", side_effect=lambda *a, **k: call_order.append("hdel")),
         patch(
-            "metadata.resources.log_datalink.RedisTools.publish",
+            "metadata.utils.redis_tools.RedisTools.publish",
             side_effect=lambda *a, **k: call_order.append("publish_delete"),
         ),
     ):
@@ -1165,3 +1165,151 @@ def test_bulk_create_or_update_log_router_two_phase_excess_cleanup_order_and_ret
     assert call_order == ["space", "detail", "data_label", "hdel", "publish_delete"]
     excess_rt.refresh_from_db()
     assert excess_rt.data_label == ""
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_pending_cleanup_retries_only_unfinished_virtual_routes(settings, mocker):
+    """重试按租户和标签隔离，广播失败保留锚点；不清理正常停用、重新启用或刚删除的表。"""
+    from datetime import timedelta
+
+    from metadata.task.tasks import reconcile_log_router_cleanup
+
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    previous = get_local_tenant_id()
+    label = "bklog_index_set_501"
+    table_id = f"{label}_demo.__default__"
+    for tenant in ("tenant_a", "tenant_b"):
+        for tid, enabled, deleted in (
+            (table_id, False, True),
+            (f"{label}_restored", True, False),
+            (f"{label}_disabled", False, False),
+            ("demo.entity", False, True),
+        ):
+            models.ResultTable.objects.create(
+                bk_tenant_id=tenant,
+                table_id=tid,
+                data_label=label,
+                is_enable=enabled,
+                is_deleted=deleted,
+                is_custom_table=True,
+                default_storage=models.ClusterInfo.TYPE_ES,
+                bk_biz_id=0,
+            )
+
+    mocker.patch.object(SpaceTableIDRedis, "push_data_label_table_ids")
+    hdel = mocker.patch("metadata.utils.redis_tools.RedisTools.hdel")
+    publish = mocker.patch(
+        "metadata.utils.redis_tools.RedisTools.publish", side_effect=[RuntimeError("timeout"), None, None]
+    )
+    reconcile_log_router_cleanup.run()
+    hdel.assert_not_called()
+    rows = models.ResultTable.objects.filter(data_label=label)
+    rows.update(last_modify_time=timezone.now() - timedelta(minutes=10))
+    reconcile_log_router_cleanup.run()
+    assert get_local_tenant_id() == previous
+    assert list(rows.filter(table_id=table_id).values_list("bk_tenant_id", flat=True)) == ["tenant_a"]
+    reconcile_log_router_cleanup.run()
+    reconcile_log_router_cleanup.run()
+    assert not rows.filter(table_id=table_id).exists()
+    assert rows.count() == 6
+    assert [c.args[1] for c in hdel.call_args_list] == [
+        [f"{table_id}|tenant_a"],
+        [f"{table_id}|tenant_b"],
+        [f"{table_id}|tenant_a"],
+    ]
+    assert publish.call_count == 3
+
+
+@pytest.mark.django_db(databases="__all__", transaction=True)
+@pytest.mark.parametrize("cleanup", [True, False])
+def test_log_router_holds_row_lock_through_redis_publish(settings, mocker, cleanup):
+    """用独立连接验证写入和删除的广播期间，另一事务都不能改变同一张表。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from django.db import OperationalError, connections, transaction
+
+    from metadata import config
+    from metadata.models.space.space_table_id_redis import finalize_inactive_virtual_tables
+
+    db = config.DATABASE_CONNECTION_NAME
+    if not connections[db].features.has_select_for_update_nowait:
+        pytest.skip("requires NOWAIT row locks")
+    settings.ENABLE_BMW_ROUTE_REFRESH = False
+    table_id = "bklog_index_set_502_demo.__default__"
+    rt = models.ResultTable.objects.create(
+        bk_tenant_id="system",
+        table_id=table_id,
+        is_enable=not cleanup,
+        is_deleted=cleanup,
+        is_custom_table=True,
+        default_storage=models.ClusterInfo.TYPE_ES,
+    )
+
+    def try_lock():
+        try:
+            with transaction.atomic(using=db):
+                models.ResultTable.objects.using(db).select_for_update(nowait=True).get(pk=rt.pk)
+        finally:
+            connections[db].close()
+
+    def check_lock(*args):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with pytest.raises(OperationalError) as exc:
+                pool.submit(try_lock).result(timeout=5)
+            if connections[db].vendor == "mysql":
+                assert exc.value.args[0] == 3572
+
+    mocker.patch("metadata.utils.redis_tools.RedisTools.hdel")
+    mocker.patch("metadata.utils.redis_tools.RedisTools.hmset_to_redis")
+    publish = mocker.patch("metadata.utils.redis_tools.RedisTools.publish", side_effect=check_lock)
+    if cleanup:
+        finalize_inactive_virtual_tables(bk_tenant_id="system", candidate_table_ids=[table_id])
+    else:
+        mocker.patch.object(SpaceTableIDRedis, "_compose_metric_table_id_detail", return_value={})
+        mocker.patch.object(
+            SpaceTableIDRedis, "_compose_log_table_id_detail", return_value=({table_id: {}}, {table_id})
+        )
+        SpaceTableIDRedis().push_table_id_detail(
+            bk_tenant_id="system", table_id_list=[table_id], is_publish=True, raise_on_log_error=True
+        )
+    publish.assert_called_once()
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize("bmw", [True, False])
+def test_log_refresh_racing_with_cleanup(settings, mocker, bmw):
+    """重现组装完成后、写 Redis 前表已被清理的交错顺序。"""
+    settings.ENABLE_BMW_ROUTE_REFRESH = bmw
+    settings.ENABLE_MULTI_TENANT_MODE = False
+    table_id = "bklog_index_set_503_demo.__default__"
+    rt = models.ResultTable.objects.create(
+        bk_tenant_id="system",
+        table_id=table_id,
+        is_enable=True,
+        is_custom_table=True,
+        default_storage=models.ClusterInfo.TYPE_ES,
+    )
+
+    def stale_snapshot(**kwargs):
+        models.ResultTable.objects.filter(pk=rt.pk).update(is_enable=False, is_deleted=True)
+        return {table_id: {}}, {table_id}
+
+    if bmw:
+        mocker.patch(
+            "metadata.models.space.space_table_id_redis.api.bmw.refresh_result_table_route", side_effect=stale_snapshot
+        )
+    else:
+        mocker.patch.object(SpaceTableIDRedis, "_compose_metric_table_id_detail", return_value={})
+        mocker.patch.object(SpaceTableIDRedis, "_compose_log_table_id_detail", side_effect=stale_snapshot)
+    write = mocker.patch("metadata.utils.redis_tools.RedisTools.hmset_to_redis")
+    hdel = mocker.patch("metadata.utils.redis_tools.RedisTools.hdel")
+    publish = mocker.patch("metadata.utils.redis_tools.RedisTools.publish")
+    SpaceTableIDRedis().push_table_id_detail(
+        bk_tenant_id="system", table_id_list=[table_id], is_publish=True, raise_on_log_error=True
+    )
+    write.assert_not_called()
+    if bmw:
+        hdel.assert_called_once_with("bkmonitorv3:spaces:result_table_detail", [table_id])
+        publish.assert_called_once_with("bkmonitorv3:spaces:result_table_detail:channel:delete", [table_id])
+    else:
+        publish.assert_not_called()
