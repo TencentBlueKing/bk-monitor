@@ -12,12 +12,15 @@ import time
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
 from alarm_backends.service.fta_action.tasks.alert_assign import (
     AlertAssigneeManager,
     BackendAlertMatchContext,
 )
 from alarm_backends.service.fta_action.tasks.create_action import CreateActionProcessor
 from bkmonitor.action.alert_assign import AlertAssignMatchManager
+from bkmonitor.documents import AlertDocument
 from constants.action import ActionNoticeType, ActionSignal, AssignMode, UserGroupType
 
 
@@ -62,6 +65,7 @@ def build_match_alert():
 def build_create_action_case(subscription_notify_info):
     alert = mock.MagicMock()
     alert.is_dispatch_noise = False
+    alert.is_dispatch_suppressed = False
     alert.id = "alert-id"
     alert.to_dict.return_value = {}
     alert.is_no_data.return_value = False
@@ -515,6 +519,50 @@ def test_subscription_only_receiver_creates_notice_action_and_starts_noise_reduc
         alert,
         processor.generate_uuid,
     )
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        ({"ai_analysis": {"alert_chat_ids": ["a"], "incident_chat_ids": ["i"]}}, True),
+        ({"noise_scopes": ["ai"]}, True),
+        ({"noise_scopes": ["dispatch"]}, True),
+        ({"ai_analysis": None, "noise": False}, False),
+    ],
+)
+def test_third_party_subscriptions_follow_frozen_decision(result, expected):
+    processor, alert, manager = build_create_action_case(({"mail": ["subscriber"]}, {}))
+    processor.strategy_id = 0
+    doc = AlertDocument(extra_info={"matched_rule_info": {"dispatch_result": result}})
+    alert.has_ai_or_noise_decision = doc.has_ai_or_noise_decision
+    alert.is_dispatch_suppressed = doc.is_dispatch_suppressed
+    assert not manager.is_matched
+    run_create_action_case(processor)
+    assert manager.get_subscription_notify_info.called is expected
+    assert processor.do_create_action.called is expected
+
+
+def test_scoped_noise_preserves_subscription_without_fallback_or_reassignment():
+    processor, alert, manager = build_create_action_case(({"mail": ["subscriber"]}, {}))
+    alert.is_dispatch_suppressed = True
+    processor.notice["user_groups"] = [1]
+    run_create_action_case(processor)
+    manager.get_notify_info.assert_not_called()
+    manager.get_appointee_notify_info.assert_not_called()
+    manager.get_assignees.assert_not_called()
+    assert processor.do_create_action.call_args.kwargs["notice_info"] == ({"mail": ["subscriber"]}, {})
+    processor._process_issue_aggregation.assert_called_once()
+
+
+def test_scoped_noise_skips_empty_parent_but_keeps_strategy_package():
+    processor, alert, manager = build_create_action_case(({}, {}))
+    alert.is_dispatch_suppressed = True
+    processor.notice["user_groups"] = [1]
+    run_create_action_case(processor)
+    processor.do_create_action.assert_not_called()
+    assert processor.update_alert_documents.call_args.args[2] is True
+    run_create_action_case(processor, plugin_type="itsm")
+    processor.do_create_action.assert_called_once()
 
 
 def test_empty_final_receivers_skip_notice_action_and_noise_reduce():

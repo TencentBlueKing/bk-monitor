@@ -60,7 +60,7 @@ def test_registry_loads_all_repository_mcp_tools():
     root = Path(__file__).resolve().parents[2] / "support-files" / "apigw" / "resources" / "internal" / "user"
     registry = load_tool_registry(root)
 
-    assert len(registry) == 148
+    assert len(registry) == 156
     expected_category_counts = {
         "metrics": 5,
         "log": 10,
@@ -76,6 +76,7 @@ def test_registry_loads_all_repository_mcp_tools():
         "recording_rule": 7,
         "uptime_check": 13,
         "metric_collection": 12,
+        "rum": 8,
     }
     assert {category: len(registry.list(category=category)) for category in unified_registry.CATEGORIES} == (
         expected_category_counts
@@ -91,6 +92,9 @@ def test_registry_loads_all_repository_mcp_tools():
     assert export.requires_confirmation and export.forwards_confirmation
     assert export.iam_action == "using_apm_mcp"
     assert unified_registry.NATIVE_PERMISSIONS["llm_mcp_search_spans"]["resource_type"] == "apm_application"
+    assert unified_registry.NATIVE_PERMISSIONS["search_rum_records"]["resource_type"] == "rum_application"
+    assert registry.get("search_rum_records").prerequisites == ("list_rum_applications", "list_rum_fields")
+    assert registry.get("list_rum_applications").iam_action == "view_business_v2"
     assert "apm_mcp_calculate_by_range" not in registry.names
 
 
@@ -136,11 +140,19 @@ def test_private_mcp_sources_are_excluded_from_tool_search():
     registry = load_tool_registry(root)
 
     assert unified_registry.IGNORED_SOURCE_FILES == {
+        "ai_whale_mcp.yaml",
         "openclaw_recovering_mcp.yaml",
         "operation_mcp.yaml",
         "ops_mcp.yaml",
     }
     for tool_name in (
+        "whale_list_spaces",
+        "whale_get_duty_brief",
+        "whale_get_alert_evidence",
+        "whale_list_sessions",
+        "whale_get_session",
+        "whale_ask",
+        "whale_cancel_run",
         "search_openclaw_spans",
         "get_openclaw_trace_detail",
         "search_openclaw_logs",

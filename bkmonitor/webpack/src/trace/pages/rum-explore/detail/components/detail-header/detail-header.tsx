@@ -52,10 +52,10 @@ export default defineComponent({
   },
   setup(props, { emit }) {
     const { t } = useI18n();
-    /** 点击公共信息项：回传原始值，展示文本可能已经过单位换算或枚举别名 */
+    /** 点击公共信息项：回传检索字段与原始值，展示文本可能已经过单位换算或枚举别名 */
     const handleItemClick = (item: IRumOverviewItemVM) => {
       if (!item.isLink || !item.value) return;
-      emit('itemClick', item.key, String(item.rawValue ?? item.value));
+      emit('itemClick', item.searchKey, String(item.rawValue ?? item.value));
     };
     return () => {
       const { data } = props;
@@ -63,7 +63,10 @@ export default defineComponent({
       return (
         <div class='rum-detail-header'>
           {data.logo ? (
-            <div class='header-logo'>
+            <div
+              class={['header-logo', { 'is-themed': !!data.themeColor }]}
+              style={{ '--header-logo-color': data.themeColor || undefined }}
+            >
               <i class={`logo-icon icon-monitor ${data.logo}`} />
             </div>
           ) : null}
@@ -75,21 +78,22 @@ export default defineComponent({
               >
                 {data.title}
               </span>
+              <i
+                class='icon-monitor icon-mc-copy header-copy'
+                v-bk-tooltips={{ content: t('复制'), placement: 'bottom' }}
+                onClick={() => emit('copy')}
+              />
               {data.badges.map(badge => (
                 <span
                   key={badge.key}
                   style={{ backgroundColor: badge.bgColor, color: badge.color }}
-                  class='header-badge'
+                  class={['header-badge', badge.className, { 'is-status': !!badge.status }]}
                 >
+                  {badge.status ? <i class={['status-dot', badge.status.active ? 'is-active' : 'is-closed']} /> : null}
                   {badge.icon ? <i class={`header-badge-icon ${badge.icon}`} /> : null}
                   {badge.text}
                 </span>
               ))}
-              <i
-                class='icon-monitor icon-mc-copy header-copy'
-                v-bk-tooltips={{ content: t('复制') }}
-                onClick={() => emit('copy')}
-              />
             </div>
             <div class='header-info-items'>
               {data.items.map(item => (
@@ -100,7 +104,7 @@ export default defineComponent({
                   <span class='item-label'>{item.label}：</span>
                   <span
                     class={{ 'item-value': true, 'is-link': item.isLink && !!item.value }}
-                    v-overflow-tips
+                    v-overflow-tips={{ placement: 'bottom' }}
                     onClick={() => handleItemClick(item)}
                   >
                     {item.value || '--'}

@@ -36,6 +36,7 @@ import {
   TIMELINE_ACTION_FRUSTRATION_ALIAS,
   TIMELINE_LONG_TASK_ALIAS,
   TIMELINE_REQUEST_RESOURCE_TYPES,
+  TIMELINE_STATIC_RESOURCE_EXTENSIONS,
   VITAL_METRIC_META,
 } from '../constants';
 import { RumSectionTypeEnum } from '../constants';
@@ -78,6 +79,8 @@ export interface IRumTimelineBuildCtx {
   currentSpanId: string;
   /** 已就地展开的折叠 Tag，键为 `same:<spanId>` 或 `children:<spanId>` */
   expandedFolds: Set<string>;
+  /** 搜索命中的 span_id 集合（高亮展示，不裁行） */
+  matchSpanIds: Set<string>;
   recordMap: Map<string, IRumTimelineRecord>;
   /** 已检索到所属应用的关联 Trace，未命中的 trace_id 不展示入口 */
   traceInfoMap: Map<string, IRumTraceInfo>;
@@ -205,7 +208,8 @@ export function buildViewVM(
   const attributes = getAttributes(record);
   const children = viewNode.children ?? [];
   const keyInfo = getSectionData(record, SectionKeyEnum.KEY_INFO);
-  const duration = keyInfo?.duration?.['display.view.duration'];
+  /** 停留时长：key_info.duration 分组下发 { duration（微秒）, is_active } */
+  const duration = keyInfo?.duration?.duration;
   const loadingTime = keyInfo?.loading?.['attributes.view.loading_time'];
   const waterfallData = record?.sections?.find(section => section.type === RumSectionTypeEnum.WATERFALL)?.data as
     | IRumWaterfallData
@@ -238,7 +242,7 @@ export function buildViewVM(
     actionCount: children.filter(child => getAttributes(recordMap.get(child.span_id)).span_type === 'action').length,
     eventCount: countSubtree(children, recordMap, () => true),
     errorCount: countSubtree(children, recordMap, item => isTimelineError(item)),
-    durationText: isValidNumber(duration) ? formatUnitValue(Number(duration), 'ms') : '',
+    durationText: isValidNumber(duration) ? formatUnitValue(Number(duration), 'us') : '',
   };
 }
 
@@ -248,13 +252,81 @@ export function collectAllFoldKeys(nodes: IRumTimelineNode[] = [], ctx: IRumTime
 }
 
 /**
+ * @description 按事件列表的渲染顺序收集命中 span_id：与 `buildTimelineItems` 的行序一致
+ * （同层锚点行 → 同类兄弟 → 递归子事件），且始终下钻折叠组，不受 `expandedFolds` 影响。
+ *
+ * 这样 `n / total` 与翻页定位覆盖全部命中行（含仍收起的折叠成员），不会因用户手动收起命中组而丢失。
+ * 顶层 View 由调用方按渲染范围排除，不在此收集。
+ */
+export function collectOrderedMatchIds(nodes: IRumTimelineNode[] = [], ctx: IRumTimelineFoldCtx): string[] {
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const push = (spanId: string) => {
+    if (!ctx.matchSpanIds.has(spanId) || seen.has(spanId)) return;
+    seen.add(spanId);
+    ordered.push(spanId);
+  };
+  const walk = (list: IRumTimelineNode[]) => {
+    let index = 0;
+    while (index < list.length) {
+      const node = list[index];
+      const sameSiblings: IRumTimelineNode[] = [];
+      if (ctx.collapseSameTypes) {
+        let next = index + 1;
+        while (next < list.length && isSameEvent(node, list[next], ctx.recordMap)) {
+          sameSiblings.push(list[next]);
+          next++;
+        }
+        index = next;
+      } else {
+        index++;
+      }
+      push(node.span_id);
+      for (const sibling of sameSiblings) push(sibling.span_id);
+      walk(node.children ?? []);
+    }
+  };
+  walk(nodes);
+  return ordered;
+}
+
+/**
+ * @description 收集指定 span_id 所在折叠组的展开键：该 span 被合并进同类折叠或收进 Action 子事件时，
+ * 展开所在组即可让其行可见。
+ */
+export function collectFoldKeysForSpan(
+  nodes: IRumTimelineNode[] = [],
+  ctx: IRumTimelineFoldCtx,
+  spanId: string
+): string[] {
+  if (!spanId) return [];
+  return collectFoldGroups(nodes, ctx).reduce<string[]>((keys, group) => {
+    if (group.members.includes(spanId)) {
+      keys.push(group.key);
+    }
+    return keys;
+  }, []);
+}
+
+/**
  * @description 收集当前 Span 所在折叠组的展开键：当前 Span 被合并进同类折叠或收进 Action 子事件时，
  * 默认展开所在组，保证进入详情后当前行可见。
  */
 export function collectCurrentFoldKeys(nodes: IRumTimelineNode[] = [], ctx: IRumTimelineFoldCtx): string[] {
-  return collectFoldGroups(nodes, ctx)
-    .filter(group => group.members.includes(ctx.currentSpanId))
-    .map(group => group.key);
+  return collectFoldKeysForSpan(nodes, ctx, ctx.currentSpanId);
+}
+
+/**
+ * @description 收集任一命中 span_id 所在折叠组的展开键：搜索命中项被合并进同类折叠或收进 Action 子事件时，
+ * 展开所在组保证命中行可见（高亮不过滤，未命中的组保持用户设置）。
+ */
+export function collectMatchFoldKeys(nodes: IRumTimelineNode[] = [], ctx: IRumTimelineFoldCtx): string[] {
+  return collectFoldGroups(nodes, ctx).reduce<string[]>((keys, group) => {
+    if (group.members.some(member => ctx.matchSpanIds.has(member))) {
+      keys.push(group.key);
+    }
+    return keys;
+  }, []);
 }
 
 /**
@@ -413,13 +485,12 @@ function collectFoldGroups(nodes: IRumTimelineNode[], ctx: IRumTimelineFoldCtx):
       if (sameSiblings.length) {
         groups.push({ key: sameFoldKey(node.span_id), members: sameSiblings.map(sibling => sibling.span_id) });
       }
-      if (ctx.collapseActionChildren) {
-        const childNodes = node.children ?? [];
-        if (childNodes.length) {
-          groups.push({ key: childrenFoldKey(node.span_id), members: childNodes.map(child => child.span_id) });
-        }
-        walk(childNodes);
+      const childNodes = node.children ?? [];
+      /** 折叠键是否登记受「Action 关联事件」开关控制；子树遍历始终进行，保证子层「连续同类事件」折叠也被收集 */
+      if (ctx.collapseActionChildren && childNodes.length) {
+        groups.push({ key: childrenFoldKey(node.span_id), members: childNodes.map(child => child.span_id) });
       }
+      if (childNodes.length) walk(childNodes);
     }
   };
   walk(nodes);
@@ -449,11 +520,12 @@ function formatViewUrl(attributes: Record<string, any>): string {
 }
 
 /**
- * @description 判断两个相邻节点是否可合并为「连续同类事件」，口径同 timeline 接口协议 2.12.4「3）折叠、计数与筛选」
+ * @description 判断两个相邻节点是否可合并为「连续同类事件」，口径同 timeline 接口协议 2.12.3「3）折叠、计数与筛选」
  *
  * - Action：仅有子节点的 Action 需单独成行，`children` 缺省或为 `[]` 时才参与合并，组内 `span_name` 可不同；
  *   是否「有子节点」按接口树口径（`hadChildren`），避免去重清空后挂载 Action 的子节点后误判为可合并；
- * - 请求 Resource：`resource.type` 取 `xhr`、`fetch` 时须与 `span_name` 同时相同；
+ * - Fetch 静态资源：`resource.type = fetch` 且 URL 命中静态资源后缀时仅按 `resource.type` 合并，`span_name` 可不同；
+ * - 请求 Resource：`resource.type` 为 `xhr` 或未命中静态资源后缀的 `fetch` 时须与 `span_name` 同时相同；
  * - 静态 Resource：其余 Resource 仅按 `resource.type` 合并；
  * - 其他 Span：其余类型按 `span_name` 合并。
  */
@@ -471,12 +543,31 @@ function isSameEvent(a: IRumTimelineNode, b: IRumTimelineNode, recordMap: Map<st
   const spanNameB = String(recordMap.get(b.span_id)?.origin_data?.span_name ?? '');
   const resourceTypeA = String(attrA['resource.type'] ?? '');
   if (type === 'resource') {
-    if (TIMELINE_REQUEST_RESOURCE_TYPES.has(resourceTypeA)) {
-      return resourceTypeA === String(attrB['resource.type'] ?? '') && spanNameA === spanNameB;
-    }
-    return resourceTypeA === String(attrB['resource.type'] ?? '');
+    if (resourceTypeA !== String(attrB['resource.type'] ?? '')) return false;
+    const staticFetchA = resourceTypeA === 'fetch' && isStaticFetchResource(attrA);
+    const staticFetchB = resourceTypeA === 'fetch' && isStaticFetchResource(attrB);
+    /** Fetch 静态资源仅按 resource.type 合并，span_name 可不同 */
+    if (staticFetchA && staticFetchB) return true;
+    /** Fetch 静态资源与请求 Resource 属不同类别，即便 span_name 相同也不合并 */
+    if (staticFetchA !== staticFetchB) return false;
+    /** 请求 Resource（xhr 或未命中静态后缀的 fetch）须同时相同 resource.type 与 span_name */
+    if (TIMELINE_REQUEST_RESOURCE_TYPES.has(resourceTypeA)) return spanNameA === spanNameB;
+    /** 其余静态 Resource 仅按 resource.type 合并 */
+    return true;
   }
   return spanNameA === spanNameB;
+}
+
+/**
+ * @description fetch 请求是否命中静态资源后缀（口径同 timeline 接口协议 2.12.3）：
+ * 取 `attributes.url.full` 路径最后一段的扩展名，忽略大小写、查询参数和片段；URL 缺失、无后缀时按普通请求处理。
+ */
+function isStaticFetchResource(attributes: Record<string, any>): boolean {
+  const url = String(attributes['url.full'] ?? '');
+  const lastSegment = url.split(/[?#]/)[0].split('/').pop() ?? '';
+  const dotIndex = lastSegment.lastIndexOf('.');
+  if (dotIndex < 0) return false;
+  return TIMELINE_STATIC_RESOURCE_EXTENSIONS.has(lastSegment.slice(dotIndex + 1).toLowerCase());
 }
 
 /** 脚本耗时（毫秒），缺失或非数值时为 null */
@@ -559,6 +650,7 @@ function buildSpanVM(
     traceId,
     trace: ctx.traceInfoMap.get(traceId),
     isCurrent,
+    isMatch: ctx.matchSpanIds.has(node.span_id),
   };
 }
 

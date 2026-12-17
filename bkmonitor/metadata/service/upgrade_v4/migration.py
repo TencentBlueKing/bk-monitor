@@ -56,7 +56,7 @@ def migrate_apm_trace(data_id, *, bk_tenant_id="system"):
     ):
         raise ValueError("该 APM 来源使用尾部采样专用链路，不能按普通 Trace 入口迁移")
     tables = list(
-        models.DataSourceResultTable.objects.filter(bk_tenant_id=bk_tenant_id, bk_data_id=data_id).values_list(
+        models.DataSourceResultTable.get_primary_relations(bk_tenant_id=bk_tenant_id, bk_data_id=data_id).values_list(
             "table_id", flat=True
         )
     )

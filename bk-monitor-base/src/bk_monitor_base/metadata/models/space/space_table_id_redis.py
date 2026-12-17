@@ -1095,13 +1095,15 @@ class SpaceTableIDRedis:
                 cluster_info[res["cluster_id"]] = [{"bcs_cluster_id": res["cluster_id"], "namespace": None}]
         cluster_id_list = list(cluster_info.keys())
         # 获取集群下对应的数据源
-        data_id_cluster_id = get_cluster_data_ids(cluster_id_list, table_id_list)
+        # 直连网关时，全量和指定结果表刷新都必须按空间租户查询。
+        tenant_id = DEFAULT_TENANT_ID if settings.blueking.esb_enabled else bk_tenant_id
+        data_id_cluster_id = get_cluster_data_ids(cluster_id_list, table_id_list, bk_tenant_id=tenant_id)
         if not data_id_cluster_id:
             logger.error("space: %s__%s not found cluster", space_type, space_id)
             return default_values
         # 获取结果表及数据源
         table_id_data_id = get_result_tables_by_data_ids(
-            data_id_list=list(data_id_cluster_id.keys()), table_id_list=table_id_list
+            data_id_list=list(data_id_cluster_id.keys()), table_id_list=table_id_list, bk_tenant_id=tenant_id
         )
         # 组装 filter
         _values = {}

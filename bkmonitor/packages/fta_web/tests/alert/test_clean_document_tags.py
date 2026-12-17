@@ -67,6 +67,18 @@ class TestCleanDocumentTagsBoundToDimensions:
                 field.get_value_by_es_field = MagicMock(return_value=None)
             return AlertQueryHandler.clean_document(doc)
 
+    @pytest.mark.parametrize("scopes", [None, ["dispatch"], ["dispatch", "ai"]])
+    def test_detail_does_not_expose_compat_noise_as_global(self, scopes):
+        doc = _build_doc([], [])
+        stored = {"noise": True}
+        if scopes:
+            stored["noise_scopes"] = scopes
+        doc.to_dict.return_value["extra_info"] = {"matched_rule_info": {"dispatch_result": stored}}
+        result = self._clean(doc)["extra_info"]["matched_rule_info"]["dispatch_result"]
+        assert result["noise"] is (not scopes)
+        assert result.get("noise_scopes") == scopes
+        assert stored["noise"] is True
+
     def test_tags_bound_to_dimensions_when_both_present(self):
         """dimensions 非空 → tags 取自 dimensions（CMDB 补充场景的典型修复）。"""
         dimensions = [

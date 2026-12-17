@@ -684,7 +684,8 @@ APM_RESOURCE_FILTER_METRICS_ENABLED_APPS = {}
 APM_RESOURCE_FILTER_LOGS_ENABLED_APPS = {}
 APM_EBPF_ENABLED = False
 APM_TRPC_ENABLED = False
-# {2:["app1", "app2"], 3:["app_name"]}
+# 按业务配置 tRPC Trace 检索预设；应用列表包含 "*" 时表示该业务下全部应用
+# {"2": ["app1", "app2"], "3": ["*"]}
 APM_TRPC_APPS = {}
 APM_BMW_DEPLOY_BIZ_ID = 0
 # 在列表中业务，才会创建虚拟指标， [2]
@@ -1889,6 +1890,10 @@ if not os.getenv("BK_API_URL_TMPL"):
     os.environ["BK_API_URL_TMPL"] = f"{BK_COMPONENT_API_URL}/api/{{api_name}}"
 
 BK_API_URL_TMPL = os.getenv("BK_API_URL_TMPL")
+if ESB_DISABLED:
+    # PaaS（含插件）和蓝盾优先使用部署指定的网关，缺省时禁止回退到组件 API。
+    PAASV3_APIGW_BASE_URL = PAASV3_APIGW_BASE_URL or BK_API_URL_TMPL.format(api_name="bkpaas3").rstrip("/") + "/prod/"
+    DEVOPS_API_BASE_URL = DEVOPS_API_BASE_URL or BK_API_URL_TMPL.format(api_name="devops").rstrip("/") + "/prod/"
 
 # 内网collector域名
 INNER_COLLOCTOR_HOST = ""
@@ -2044,6 +2049,7 @@ SYNC_BKBASE_META_SUPPORTED_STORAGE_TYPES = ["mysql", "tspider", "hdfs"]
 # access数据批量处理
 ACCESS_DATA_BATCH_PROCESS_SIZE = 50000
 ACCESS_DATA_BATCH_PROCESS_THRESHOLD = 0
+ACD_SINGLE_TIMESTAMP_STRATEGY_IDS = []
 
 # metadata请求es超时配置, 单位为秒，默认10秒
 # 格式: {default: 10, 集群域名: 20}
@@ -2069,6 +2075,8 @@ ENABLE_CHECK_RESULT_CLEAN_HSCAN = False
 CHECK_RESULT_CLEAN_HSCAN_COUNT = 256
 CHECK_RESULT_CLEAN_HSCAN_MAX_FIELDS = 2048
 CHECK_RESULT_CLEAN_PIPELINE_COMMAND_LIMIT = 256
+# 每半小时（:17/:47，避开例行清理和 BCS 同步时刻）额外裁剪的策略 ID，最多 20 个，单次任务内按序处理。空列表保持原有清理频率。
+CHECK_RESULT_TRIM_STRATEGY_IDS = []
 
 # 支持来源 APIGW 列表
 FROM_APIGW_NAME = os.getenv("FROM_APIGW_NAME", "bk-monitor")

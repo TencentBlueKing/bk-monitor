@@ -59,6 +59,11 @@ export default defineComponent({
       type: String,
       default: 'icon-mc-share',
     },
+    /** 图标 tooltip 弹出位置，默认保持 right 以兼容其它页面 */
+    tooltipPlacement: {
+      type: String,
+      default: 'right',
+    },
   },
   setup(props) {
     const { t } = useI18n();
@@ -290,7 +295,7 @@ export default defineComponent({
     const tipsOpts = {
       content: !this.onlyCopy ? this.t('临时分享') : this.t('复制链接'),
       delay: 200,
-      placement: 'right',
+      placement: this.tooltipPlacement,
     };
     return (
       <div class='temporary-share'>

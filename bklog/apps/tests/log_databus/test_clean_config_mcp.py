@@ -317,7 +317,7 @@ class CleanConfigSyncResultTableTests(SimpleTestCase):
             self.assertEqual(reconcile_kwargs["bk_tenant_id"], "system")
             self.assertEqual(reconcile_kwargs["local_state"]["storage_cluster_id"], 501)
             self.assertEqual(reconcile_kwargs["local_state"]["storage_cluster_type"], "elasticsearch")
-            self.assertTrue(reconcile_kwargs["local_state"]["storage_switched"])
+            self.assertNotIn("storage_switched", reconcile_kwargs["local_state"])
 
     def test_reconcile_local_state_recovers_and_skips_stale_metadata(self):
         handler = transfer.TransferEtlHandler()

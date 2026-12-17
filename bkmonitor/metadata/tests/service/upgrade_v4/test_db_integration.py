@@ -10,8 +10,10 @@ from django.core.management.base import CommandError
 
 from core.drf_resource import api
 from metadata import models
+from metadata.models.data_link import MetricDorisPipeline
 from metadata.models.data_link.constants import DataLinkKind
 from metadata.management.commands.upgrade_v4 import Command
+from metadata.service.metric_doris_reconcile import reconcile_pipeline
 from metadata.service.upgrade_v4 import common, events, metrics, migration, plugins, prerequisites, routes, uptimecheck
 from metadata.task import datalink
 
@@ -512,6 +514,89 @@ def test_custom_format_preserves_transfer_consumer_group(records):
     )
     source.refresh_from_db()
     assert source.created_from == "bkgse"
+
+
+@pytest.fixture
+def extra_metric_tables(records, mocker):
+    source, original = records[0]()
+    cluster = models.ClusterInfo.objects.create(
+        cluster_name="sample_doris", cluster_type="doris", domain_name="localhost", port=9030, is_default_cluster=False
+    )
+    mocker.patch("metadata.task.datalink.reconcile_metric_doris_rt.delay")
+    mocker.patch("metadata.service.metric_doris_reconcile.refresh_routes")
+    raw, aggregate = "extra.samples", "extra.totals"
+    for name, option in (
+        (raw, {"metric_ingest": {"metrics": ["calls"]}}),
+        (aggregate, {"metric_aggregate": {"source_table_id": raw}}),
+    ):
+        models.ResultTable.create_result_table(
+            bk_data_id=source.pk,
+            table_id=name,
+            table_name_zh=name,
+            operator="tester",
+            bk_biz_id=original.bk_biz_id,
+            label=original.label,
+            schema_type="free",
+            is_custom_table=True,
+            is_time_field_only=True,
+            default_storage="doris",
+            default_storage_config={"storage_cluster_id": cluster.pk, "expire_days": 7},
+            option=option,
+        )
+    pipeline = MetricDorisPipeline.objects.get(result_table__table_id=raw)
+    pipeline.data_link.apply_data_link(data_source=source, table_id=raw)
+    return source, original
+
+
+@pytest.mark.parametrize("skip_status", [False, True])
+@pytest.mark.parametrize("stopped", [False, True])
+def test_extra_metric_tables_cannot_finalize_transfer(extra_metric_tables, skip_status, stopped):
+    source, original = extra_metric_tables
+    if stopped:
+        raw = models.ResultTable.objects.get(table_id="extra.samples")
+        raw.is_enable = False
+        raw.save(update_fields=["is_enable"])
+        raw.delete_datalink()
+        reconcile_pipeline(raw.pk)
+        assert not MetricDorisPipeline.objects.get(result_table=raw).phase
+    item = inventory([source.pk])["items"][0]
+    assert item["state"] == "pending"
+    assert [t["table_id"] for t in item["tables"]] == [original.table_id]
+    status = verification.component_status(source.pk)
+    assert not status["ready"] and not status["links"] and not status["components"]
+    args = ["--skip-status-check"] if skip_status else []
+    with pytest.raises(CommandError):
+        invoke("finalize", "--data-ids", str(source.pk), *args)
+    source.refresh_from_db()
+    assert source.created_from == "bkgse"
+    models.DataSource.delete_consul_config.assert_not_called()
+
+
+def test_extra_data_id_cannot_replace_the_original_registration(extra_metric_tables):
+    source, original = extra_metric_tables
+    models.DataLink.objects.create(data_link_name="primary_link", bk_data_id=source.pk, table_ids=[original.table_id])
+    with pytest.raises(ValueError, match="尚未登记 V4 DataId"):
+        common.finalize_transfer([source.pk])
+    models.DataSource.delete_consul_config.assert_not_called()
+
+
+def test_upgrade_and_finalize_only_the_original_table(extra_metric_tables, records):
+    source, original = extra_metric_tables
+    result = metrics.migrate_metric(source.pk, vm_cluster_name=records[1].cluster_name)
+    assert result["table_ids"] == [original.table_id]
+    assert invoke("finalize", "--data-ids", str(source.pk))["success"]
+    models.DataSource.delete_consul_config.assert_called_once_with()
+
+
+def test_original_multi_table_check_still_applies(extra_metric_tables, records):
+    source, _ = extra_metric_tables
+    table = models.ResultTable.objects.create(
+        table_id="other.sample", is_custom_table=True, bk_biz_id=2, default_storage="influxdb"
+    )
+    models.DataSourceResultTable.objects.create(bk_data_id=source.pk, table_id=table.table_id)
+    assert inventory([source.pk])["items"][0]["state"] == "blocked"
+    with pytest.raises(ValueError, match="多个启用结果表"):
+        metrics.migrate_metric(source.pk, vm_cluster_name=records[1].cluster_name)
 
 
 def test_finalize_default_succeeds_with_ready_components(records):

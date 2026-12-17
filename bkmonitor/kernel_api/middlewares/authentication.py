@@ -947,11 +947,136 @@ class AuthenticationMiddleware(MiddlewareMixin):
             request.token = token
         return
 
+    def _handle_ai_whale_mcp_auth(self, request, backend_path: str):
+        """Dedicated fail-closed gateway user authentication gate for Monitor XiaoJing MCP Anywhere.
+
+        Runs before login_exempt, application auth, ApiAuthToken fallback, and OpenClaw routing so
+        requests to `/api/v4/ai_whale_mcp/*` can never downgrade to app-level or admin credentials.
+        """
+        from ai_whale.mcp.contracts import AI_WHALE_MCP_PATH_PREFIX, AI_WHALE_MCP_SERVER_SUFFIX, WHALE_MCP_TOOLS
+        from ai_whale.mcp.errors import whale_error
+        from constants.mcp import extract_mcp_server_suffix
+        from kernel_api.middlewares.mcp_rate_limit import check_ai_whale_mcp_rate_limit
+
+        raw_tail = backend_path[len(AI_WHALE_MCP_PATH_PREFIX) :]
+        tool_name = raw_tail[:-1] if raw_tail.endswith("/") else raw_tail
+        if not tool_name or "/" in tool_name or "." in tool_name or tool_name not in WHALE_MCP_TOOLS:
+            return whale_error(request, 403, "PermissionDenied", "Invalid AI Whale MCP route")
+
+        if request.method != "POST":
+            return whale_error(request, 405, "MethodNotAllowed", "Method Not Allowed")
+
+        if "HTTP_X_ASYNC_TASK" in request.META:
+            return whale_error(request, 403, "PermissionDenied", "Async task header is not permitted for AI Whale MCP")
+
+        if request.GET or request.META.get("QUERY_STRING"):
+            return whale_error(request, 400, "ValidationError", "Query parameters are not allowed; send a JSON body")
+
+        content_type = (request.content_type or "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            return whale_error(request, 415, "UnsupportedMediaType", "Content-Type must be application/json")
+
+        if not self.use_apigw_auth(request):
+            log_mcp_event("gateway_auth_denied", request, level=logging.WARNING, reason="missing_apigw_jwt")
+            return whale_error(request, 403, "PermissionDenied", "AI Whale MCP requires an authenticated gateway user")
+
+        request.jwt = BkJWTClient(request, self.get_apigw_public_keys())
+        jwt_ok, _ = request.jwt.validate()
+        if not jwt_ok:
+            log_mcp_event("gateway_auth_denied", request, level=logging.WARNING, reason="invalid_jwt")
+            return whale_error(request, 403, "PermissionDenied", "Invalid gateway JWT")
+
+        jwt_user = request.jwt.user if isinstance(getattr(request.jwt, "user", None), dict) else {}
+        jwt_app = request.jwt.app if isinstance(getattr(request.jwt, "app", None), dict) else {}
+        username = jwt_user.get("username")
+        if jwt_user.get("verified") is not True or not isinstance(username, str) or not username.strip():
+            log_mcp_event("gateway_auth_denied", request, level=logging.WARNING, reason="unverified_user")
+            return whale_error(request, 403, "PermissionDenied", "AI Whale MCP requires a verified gateway user")
+
+        username = username.strip()
+        mcp_server_name = request.META.get("HTTP_X_BKAPI_MCP_SERVER_NAME", "")
+        if extract_mcp_server_suffix(mcp_server_name) != AI_WHALE_MCP_SERVER_SUFFIX:
+            log_mcp_event(
+                "gateway_auth_denied",
+                request,
+                level=logging.WARNING,
+                reason="unexpected_mcp_server",
+                mcp_server=mcp_server_name,
+            )
+            return whale_error(request, 403, "PermissionDenied", "Unexpected MCP server for AI Whale endpoint")
+
+        bk_tenant_id = DEFAULT_TENANT_ID
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            # Never call the auto-provisioning backend with an unsigned tenant supplied by the caller.
+            header = str(request.META.get("HTTP_X_BK_TENANT_ID") or "").strip()
+            claims = [jwt_user.get(key) for key in ("tenant_id", "bk_tenant_id") if jwt_user.get(key) not in (None, "")]
+            if not header or any(not isinstance(value, str) or value != header for value in claims):
+                return whale_error(request, 403, "PermissionDenied", "Missing or inconsistent tenant")
+            if claims:
+                bk_tenant_id = claims[0]
+            else:
+                try:
+                    bk_tenant_id = User.objects.filter(username=username).values_list("tenant_id", flat=True).first()
+                except Exception:
+                    return whale_error(request, 503, "AuthenticationUnavailable", "Unable to verify tenant")
+                if not bk_tenant_id or bk_tenant_id != header:
+                    return whale_error(request, 403, "PermissionDenied", "Unverified gateway tenant")
+        user = auth.authenticate(username=username, bk_tenant_id=bk_tenant_id)
+        if (
+            not user
+            or getattr(user, "is_authenticated", False) is not True
+            or getattr(user, "username", None) != username
+        ):
+            return whale_error(request, 403, "PermissionDenied", "Failed to authenticate gateway user")
+        if settings.ENABLE_MULTI_TENANT_MODE and getattr(user, "tenant_id", None) != bk_tenant_id:
+            log_mcp_event("gateway_auth_denied", request, level=logging.WARNING, reason="tenant_mismatch")
+            return whale_error(
+                request, 403, "PermissionDenied", "Authenticated user tenant does not match gateway tenant"
+            )
+
+        request.user = user
+        request.skip_check = False
+        request.biz_id = None
+
+        app_code = str(jwt_app.get("app_code") or "")
+        request.mcp_usage_event_id = secrets.token_hex(16)
+        request.mcp_usage_started_at = time.monotonic()
+        request.mcp_usage_username = username
+        request.mcp_usage_app_code = app_code
+        request.mcp_usage_entry_point = "ai_whale_mcp"
+        request.mcp_usage_operation = tool_name
+        request.mcp_usage_tool = tool_name
+        request.mcp_usage_target_tool = ""
+        request.mcp_permission_action = "view_business_v2"
+        request.mcp_permission_source = "identity_scoped"
+
+        log_mcp_event(
+            "request_received",
+            request,
+            app_code=app_code,
+            username=username,
+            tenant_id=bk_tenant_id,
+            mcp_server=mcp_server_name,
+            gateway_source=request.META.get("HTTP_X_BKAPI_FROM", ""),
+            request_event_id=request.mcp_usage_event_id,
+            tool=tool_name,
+        )
+
+        return check_ai_whale_mcp_rate_limit(
+            request,
+            username=username,
+            tool_name=tool_name,
+            mcp_server_name=mcp_server_name,
+            report_metric=self._report_mcp_metric,
+        )
+
     def process_view(self, request, view, *args, **kwargs):
         from kernel_api.mcp_read_routes import MCP_READ_PREFIX, is_application_read_route, is_user_gateway_route
 
         # Django resolves path_info after stripping SCRIPT_NAME on mounted deployments.
         backend_path = getattr(request, "path_info", request.path)
+        if backend_path.startswith("/api/v4/ai_whale_mcp/"):
+            return self._handle_ai_whale_mcp_auth(request, backend_path)
         is_application = is_application_read_route(request.method, backend_path)
         is_mcp_read = backend_path.startswith(MCP_READ_PREFIX)
         is_user_gateway = is_user_gateway_route(backend_path)

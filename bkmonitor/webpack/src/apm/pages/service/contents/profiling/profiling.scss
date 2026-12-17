@@ -1,0 +1,27 @@
+.apm-service-profiling {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  isolation: isolate;
+
+  .profiling-mount {
+    height: 100%;
+  }
+
+  .profiling-watermark {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+  }
+
+  .profiling-load-error {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+  }
+}

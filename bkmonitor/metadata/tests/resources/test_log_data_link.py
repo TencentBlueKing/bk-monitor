@@ -223,6 +223,7 @@ def test_create_or_update_log_doris_router_resource_for_bkcc(create_or_delete_re
                 "data_label": "bkdata_index_set_7839",
                 "labels": {},
                 "field_alias": {},
+                "options": {},
             }
 
             # 创建流程,先推送RT详情路由,再推送空间路由
@@ -266,6 +267,7 @@ def test_create_or_update_log_doris_router_resource_for_bkcc(create_or_delete_re
         "index_set": "2_bklog_pure_doris,2_bklog_doris_log",
         "table_type": models.DorisStorage.PRIMARY_TABLE_TYPE,
         "field_config_mapping": {},
+        "doris_storage_config": {},
         "expire_days": 30,
         "bk_tenant_id": "system",
     }
@@ -358,6 +360,7 @@ def test_create_or_update_log_doris_router_resource_for_bkcc(create_or_delete_re
                 "data_label": "bkdata_index_set_7839",
                 "labels": {},
                 "field_alias": {},
+                "options": {},
             }
 
             redis_key, redis_values = mock_hmset_to_redis.call_args.args

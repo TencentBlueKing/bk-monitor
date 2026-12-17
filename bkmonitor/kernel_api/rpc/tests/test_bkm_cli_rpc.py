@@ -240,3 +240,32 @@ def test_bkm_cli_op_call_does_not_accept_raw_func_name():
         )
 
     assert "未找到 bkm-cli op" in str(exc.value)
+
+
+def test_kernel_rpc_resource_normalizes_non_json_native_values_for_response_serializer():
+    from datetime import datetime
+    from decimal import Decimal
+
+    from kernel_api.resource.kernel_rpc import KernelRPCResource
+
+    KernelRPCRegistry.register_function(
+        func_name="bkm_cli.test_non_json_return",
+        summary="test non-json return",
+        description="test non-json return",
+        handler=lambda params: {
+            "updated_at": datetime(2026, 1, 2, 3, 4, 5),
+            "ratio": Decimal("0.75"),
+        },
+    )
+
+    payload = KernelRPCResource().perform_request(
+        {
+            "func_name": "bkm_cli.test_non_json_return",
+            "params": {"bk_tenant_id": "system"},
+        }
+    )
+
+    serializer = KernelRPCResource.ResponseSerializer(data=payload)
+    assert serializer.is_valid(), serializer.errors
+    assert payload["result"]["updated_at"] == "2026-01-02 03:04:05"
+    assert payload["result"]["ratio"] == "0.75"

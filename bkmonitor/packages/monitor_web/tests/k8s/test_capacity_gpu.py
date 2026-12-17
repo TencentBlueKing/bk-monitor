@@ -121,12 +121,12 @@ class TestCapacityGpuPromql(TestCase):
 
     def test_node_gpu_anomaly_count(self):
         ecc_filter = f'{FILTER},counter_type="aggregate"'
-        # 掉卡半 gpu_count 走双源(dcgm 用 count(DCGM_FI_DEV_GPU_UTIL) 合成);max_over_time 用子查询 [1d:]。
+        # 掉卡半 gpu_count 走双源(dcgm 用 count(DCGM_FI_DEV_GPU_UTIL) 合成);max_over_time 用子查询 [1d:1m]。
         # ECC 半维持原生(dcgm ECC 默认禁用,任务 #4),故 ecc 选择器仍是裸 gpu_ecc_error_count。
         count_leaf = _dual(
             f"gpu_count{{{FILTER}}}", f"count by (bcs_cluster_id, node) (DCGM_FI_DEV_GPU_UTIL{{{FILTER}}})"
         )
-        node_baseline = f"max by (node) (max_over_time({count_leaf}[1d:]))"
+        node_baseline = f"max by (node) (max_over_time({count_leaf}[1d:1m]))"
         node_current = f"max by (node) ({count_leaf})"
         # 注意最外层括号：meta_prom_by_sort 升序会拼接 " * -1"，裸 A + B 会因运算符优先级变成 A - B
         node_promql = K8sNodeMeta(2, "BCS-K8S-00000").meta_prom_with_node_gpu_anomaly_count
@@ -136,7 +136,7 @@ class TestCapacityGpuPromql(TestCase):
             f"((sum by (node) (increase(gpu_ecc_error_count{{{ecc_filter}}}[5m])) or {node_baseline} * 0)"
             f" + clamp_min({node_baseline} - ({node_current} or {node_baseline} * 0), 0))",
         )
-        cluster_baseline = f"max by (bcs_cluster_id, node) (max_over_time({count_leaf}[1d:]))"
+        cluster_baseline = f"max by (bcs_cluster_id, node) (max_over_time({count_leaf}[1d:1m]))"
         cluster_current = f"max by (bcs_cluster_id, node) ({count_leaf})"
         self.assertEqual(
             K8sClusterMeta(2, "BCS-K8S-00000").meta_prom_with_node_gpu_anomaly_count,

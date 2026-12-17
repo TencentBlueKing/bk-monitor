@@ -242,6 +242,7 @@ class _TransferApi:
             description=_("查询一个结果表的存储信息"),
             before_request=add_esb_info_before_request,
             after_request=get_result_table_storage_after,
+            max_response_record=0,  # 响应包含解码后的集群认证信息
             bk_tenant_id=result_table_to_tenant_getter("result_table_list"),
         )
         self.get_result_table_storage_status = DataAPI(

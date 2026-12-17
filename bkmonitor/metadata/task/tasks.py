@@ -578,6 +578,19 @@ def _manage_es_storage(es_storage: models.ESStorage):
     metrics.report_all()  # 上报全部指标,包括索引轮转原因、轮转状态
 
 
+@app.task(
+    ignore_result=True,
+    queue="celery_metadata_task_worker",
+    autoretry_for=(Exception,),
+    retry_backoff=5,
+    retry_jitter=False,
+    max_retries=7,
+)
+def retry_clustering_routes(bk_tenant_id: str, table_ids: list[str]):
+    """锁竞争与发布失败都需要重试。退避窗口覆盖 BMW 单次刷新最长 300 秒的等待。"""
+    SpaceTableIDRedis().push_clustering_routes(bk_tenant_id, table_ids)
+
+
 # TODO: 多租户改造
 @app.task(ignore_result=True, queue="celery_metadata_task_worker")
 def push_and_publish_space_router(
@@ -1042,7 +1055,7 @@ def check_bkcc_space_builtin_datalink(biz_list: list[tuple[str, int]]):
     # 获取已存在的DataLink名称
     data_link_key_to_namespaces: dict[tuple[str, str], str] = {
         (bk_tenant_id, data_link_name): namespace
-        for bk_tenant_id, data_link_name, namespace in DataLink.objects.values_list(
+        for bk_tenant_id, data_link_name, namespace in DataLink.get_primary_links().values_list(
             "bk_tenant_id", "data_link_name", "namespace"
         )
     }
@@ -1074,7 +1087,7 @@ def check_bkcc_space_builtin_datalink(biz_list: list[tuple[str, int]]):
     ]
     # bk_data_id -> table_id
     bk_data_id_to_table_id: dict[int, str] = dict(
-        models.DataSourceResultTable.objects.filter(bk_data_id__in=standard_bk_data_ids).values_list(
+        models.DataSourceResultTable.get_primary_relations(bk_data_id__in=standard_bk_data_ids).values_list(
             "bk_data_id", "table_id"
         )
     )
@@ -2640,3 +2653,7 @@ def reconcile_doris_jobs():
             reconcile_job(job_id)
         except Exception:
             logger.exception("reconcile_doris_jobs: job_id=%s", job_id)
+
+    from metadata.service.metric_doris_reconcile import reconcile_pending_pipelines
+
+    reconcile_pending_pipelines()

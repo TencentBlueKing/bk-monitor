@@ -57,35 +57,289 @@ class FlowLoadingTests(TestCase):
             "status": {"code": 2},
         }
         self.query.query_by_group_ids.side_effect = lambda **kwargs: [self.source, tool]
+        for product in ("default", "aidev", "galileo"):
+            self.topology.get_system.return_value = {"is_support_llm": True, "product": product}
+            for options in ({}, {"input_output_preview": True}, {"include_input_output": False}):
+                with self.subTest(product=product, options=options):
+                    self.query.query_by_group_ids.reset_mock()
+                    trace = self.request(**options)["traces"][0]
+                    self.assertEqual(
+                        self.query.query_by_group_ids.call_count,
+                        2 if options.get("include_input_output") is False else 1,
+                    )
+                    self.assertEqual(trace["status"], "success")
+                    self.assertEqual(trace["flow"][0]["childs"][0]["status"]["code"], 2)
+                    if options.get("include_input_output") is False:
+                        fields = self.query.query_by_group_ids.call_args.kwargs["fields"]
+                        self.assertIn("attributes.gen_ai.output.messages", fields)
+                        self.assertEqual(trace["output"], "")
+                        self.assertNotIn("gen_ai.output.messages", trace["flow"][0]["attributes"])
+
+    def test_structure_only_loads_main_output_by_trace_and_span_id(self):
+        from django.db.models import Q
+
+        for product, attrs, key in (
+            ("default", {"gen_ai.operation.name": "invoke_agent"}, "gen_ai.output.messages"),
+            (
+                "langfuse",
+                {"langfuse.observation.type": "span", "langfuse.internal.is_app_root": True},
+                "langfuse.observation.output",
+            ),
+        ):
+            with self.subTest(product=product):
+                self.topology.get_system.return_value = {"is_support_llm": True, "product": product}
+                root = {**self.source, "attributes": attrs}
+                child = {**root, "span_id": "child", "parent_span_id": "span-1", "status": {"code": 2}}
+                answer = "回答" if product == "langfuse" else self.source["attributes"][key]
+                row = {"trace_id": "trace-1", "span_id": "span-1", "attributes": {key: answer}}
+                query = self.query.query_by_group_ids
+                query.reset_mock()
+                query.side_effect = [[child, root], [row]]
+                trace = self.request(include_input_output=False)["traces"][0]
+                structure, output = query.call_args_list
+                self.assertNotIn("attributes.gen_ai.output.messages", structure.kwargs["fields"])
+                self.assertNotIn("attributes.langfuse.observation.output", structure.kwargs["fields"])
+                self.assertEqual(output.kwargs["group_field"], "span_id")
+                self.assertEqual(output.kwargs["group_ids"], ["span-1"])
+                self.assertEqual(output.kwargs["extra_filter"], Q(trace_id__eq=["trace-1"]))
+                self.assertEqual(output.kwargs["limit"], 1)
+                self.assertIn(f"attributes.{key}", output.kwargs["fields"])
+                self.assertEqual(trace["status"], "success")
+                self.assertEqual(trace["output"], "")
+                self.assertNotIn(key, root["attributes"])
+                self.assertNotIn("gen_ai.output.messages", trace["flow"][0]["attributes"])
+
+    def test_structure_keeps_original_error_when_main_output_unavailable(self):
+        root = {**self.source, "status": {"code": 2}, "attributes": {"gen_ai.operation.name": "invoke_agent"}}
+        for output in ([], [{**self.source, "trace_id": "other"}], TimeoutError()):
+            with self.subTest(output=output), mock.patch("apm_web.llm.resources.logger") as logger:
+                self.query.query_by_group_ids.side_effect = [[root], output]
+                trace = self.request(include_input_output=False)["traces"][0]
+                self.assertEqual(trace["status"], "error")
+                self.assertEqual(trace["flow"][0]["span_id"], "span-1")
+                self.assertEqual(logger.warning.called, isinstance(output, TimeoutError))
+
+    def test_langfuse_root_recovers_tool_error_in_all_flow_modes(self):
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "langfuse"}
+        root = {
+            **self.source,
+            "attributes": {
+                "langfuse.observation.type": "span",
+                "langfuse.internal.is_app_root": True,
+                "langfuse.observation.output": "回答",
+            },
+        }
+        tool = {
+            **self.source,
+            "span_id": "tool",
+            "parent_span_id": "span-1",
+            "attributes": {"langfuse.observation.type": "tool"},
+            "status": {"code": 2},
+        }
+        self.query.query_by_group_ids.side_effect = lambda **kwargs: [root, tool]
         for options in ({}, {"input_output_preview": True}, {"include_input_output": False}):
             with self.subTest(options=options):
-                self.query.query_by_group_ids.reset_mock()
                 trace = self.request(**options)["traces"][0]
-                self.query.query_by_group_ids.assert_called_once()
                 self.assertEqual(trace["status"], "success")
                 self.assertEqual(trace["flow"][0]["childs"][0]["status"]["code"], 2)
                 if options.get("include_input_output") is False:
-                    self.assertIn(
-                        "attributes.gen_ai.output.messages", self.query.query_by_group_ids.call_args.kwargs["fields"]
-                    )
+                    fields = self.query.query_by_group_ids.call_args.kwargs["fields"]
+                    self.assertIn("attributes.langfuse.observation.output", fields)
                     self.assertEqual(trace["output"], "")
                     self.assertNotIn("gen_ai.output.messages", trace["flow"][0]["attributes"])
 
-        self.topology.get_system.return_value = {"is_support_llm": True, "product": "aidev"}
+        ListFlowsResource.build_trace_flow(
+            11, "demo", "trace-1", self.topology, include_input_output=False, include_status=False
+        )
+        fields = self.query.query_by_group_ids.call_args.kwargs["fields"]
+        self.assertNotIn("attributes.langfuse.observation.output", fields)
+        self.assertNotIn("attributes.gen_ai.output.messages", fields)
+
+    def test_langfuse_only_confirmed_root_answers_override_errors(self):
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "langfuse"}
+        root = self.source
+        root["attributes"] = {"langfuse.observation.type": "span", "langfuse.internal.is_app_root": True}
+        child = {
+            **root,
+            "span_id": "child",
+            "parent_span_id": "span-1",
+            "end_time": 3,
+            "attributes": {
+                "langfuse.observation.type": "generation",
+                "langfuse.observation.output": "模型中间结果",
+            },
+        }
+        self.query.query_by_group_ids.side_effect = lambda **kwargs: [root, child]
+        for code, output, child_code, expected in (
+            (2, "错误信息", 1, "error"),
+            (1, "", 1, "success"),
+            (1, " ", 2, "error"),
+            (1, None, 2, "error"),
+            (1, "null", 2, "error"),
+            (0, "回答", 2, "error"),
+            (1, '{"error":"failed"}', 2, "error"),
+            (1, '{"role":"assistant","content":', 2, "error"),
+            (1, [{"role": "assistant", "content": "回答"}], 2, "success"),
+            (1, {"role": "assistant", "content": "调用", "finish_reason": "tool_calls"}, 2, "error"),
+            (1, {"role": "assistant", "content": "调用", "tool_calls": [{"name": "search"}]}, 2, "error"),
+            (1, [{"role": "assistant", "content": "历史"}, {"role": "assistant", "content": ""}], 2, "error"),
+            (1, {"role": "assistant", "content": [{"type": "thinking", "thinking": "思考"}]}, 2, "error"),
+            (
+                1,
+                {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "调用"}, {"type": "tool_use", "name": "search"}],
+                },
+                2,
+                "error",
+            ),
+        ):
+            with self.subTest(code=code, output=output, child_code=child_code):
+                root["status"] = {"code": code}
+                root["attributes"]["langfuse.observation.output"] = output
+                child["status"] = {"code": child_code}
+                self.assertEqual(self.request()["traces"][0]["status"], expected)
+
+    def test_langfuse_root_uses_normalized_parts_once_before_trimming(self):
+        from apm_web.llm.adapter import adapter_langfuse
+
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "langfuse"}
+        text = {"type": "text", "text": "回答"}
+        output = json.dumps({"role": "assistant", "content": [text]})
+        self.source.update(end_time=3, elapsed_time=2)
+        self.source["attributes"] = {
+            "langfuse.observation.type": "span",
+            "langfuse.internal.is_app_root": True,
+            "langfuse.observation.output": output,
+        }
+        child = {
+            **self.source,
+            "span_id": "child",
+            "parent_span_id": "span-1",
+            "end_time": 2,
+            "elapsed_time": 1,
+            "attributes": {"langfuse.observation.type": "generation", "langfuse.observation.output": "中间结果"},
+            "status": {"code": 2},
+        }
+        self.query.query_by_group_ids.side_effect = lambda **kwargs: [self.source, child]
+        for options in ({}, {"input_output_preview": True}, {"include_input_output": False}):
+            with (
+                self.subTest(options=options),
+                mock.patch.object(adapter_langfuse, "_parse", wraps=adapter_langfuse._parse) as parse,
+            ):
+                trace = self.request(**options)["traces"][0]
+                self.assertEqual(trace["status"], "success")
+                self.assertEqual(parse.call_args_list.count(mock.call(output)), 1)
+                self.assertNotIn("_display_only", trace["flow"][0])
+                if options.get("include_input_output") is False:
+                    self.assertNotIn(mock.call("中间结果"), parse.call_args_list)
+                    self.assertEqual(trace["output"], "")
+                else:
+                    self.assertEqual(trace["output"], "回答")
+
+    def test_langfuse_same_end_time_child_answer_cannot_recover_empty_root(self):
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "langfuse"}
+        self.source["attributes"] = {"langfuse.observation.type": "span", "langfuse.internal.is_app_root": True}
+        child = {
+            **self.source,
+            "span_id": "child",
+            "parent_span_id": "span-1",
+            "attributes": {"langfuse.observation.type": "generation", "langfuse.observation.output": "中间结果"},
+            "status": {"code": 2},
+        }
+        self.query.query_by_group_ids.side_effect = lambda **kwargs: [self.source, child]
         self.assertEqual(self.request()["traces"][0]["status"], "error")
+
+    def test_langfuse_root_event_cannot_override_failed_agent(self):
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "langfuse"}
+        attrs = {"langfuse.internal.is_app_root": True, "langfuse.observation.type": "span"}
+        root = {**self.source, "attributes": attrs, "status": {"code": 2}}
+        event = {
+            **self.source,
+            "span_id": "event",
+            "end_time": 3,
+            "attributes": {**attrs, "langfuse.observation.type": "event", "langfuse.observation.output": "事件"},
+        }
+        self.query.query_by_group_ids.side_effect = lambda **kwargs: [root, event]
+        self.assertEqual(self.request()["traces"][0]["status"], "error")
+
+    def test_langfuse_session_uses_last_root_and_keeps_empty_output(self):
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "langfuse"}
+        attrs = {"langfuse.observation.type": "span", "langfuse.internal.is_app_root": True}
+        self._assert_session_rounds(
+            "attributes.session.id",
+            answered_attrs={**attrs, "langfuse.observation.output": "回答"},
+            aborted_attrs=attrs,
+        )
+        for call in self.query.query_trace_preview.call_args_list:
+            self.assertEqual(call.kwargs["sort"][0], "attributes.langfuse.internal.is_app_root desc")
+
+    def test_legacy_aidev_agent_does_not_override_span_error_after_conversion(self):
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "aidev"}
+        self.source["span_name"] = "agent.execution"
+        self.source["attributes"].pop("gen_ai.operation.name")
+        self.source["status"] = {"code": 2}
+        trace = self.request()["traces"][0]
+        self.assertEqual(trace["output"], "回答")
+        self.assertEqual(trace["status"], "error")
+
+    def test_aidev_session_preview_checks_original_output_before_trimming(self):
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "aidev"}
+        self.query.query_group_trace_list.return_value = [
+            {"trace_id": "trace-1", "resource.service.name": "agent-service"}
+        ]
+        self.query.query_trace_errors.return_value = [{"trace_id": "trace-1"}]
+        self.source["attributes"]["gen_ai.operation.name"] = "invoke_workflow"
+        self.query.query_trace_preview.return_value = [self.source]
+        with mock.patch("apm_web.llm.resources.LLMMetricGroup.handle", return_value=[]):
+            result = ListFlowsResource().request(
+                {
+                    "bk_biz_id": 11,
+                    "app_name": "demo",
+                    "group_field": "attributes.gen_ai.conversation.id",
+                    "group_id": "conversation-1",
+                    "include_input_output": False,
+                }
+            )
+        trace = result["traces"][0]
+        self.assertEqual((trace["status"], trace["output"]), ("success", ""))
+        self.assertEqual(self.query.query_trace_preview.call_count, 2)
+        for call in self.query.query_trace_preview.call_args_list:
+            self.assertIn("attributes.gen_ai.output.messages", call.kwargs["fields"])
+        self.query.query_by_group_ids.assert_not_called()
 
     def test_missing_output_falls_back_to_span_status_but_explicit_empty_is_an_error(self):
         attrs = self.source["attributes"]
         attrs["gen_ai.operation.name"] = "invoke_agent"
         answer = json.dumps(attrs.pop("gen_ai.output.messages"))
         self.assertEqual(self.request()["traces"][0]["status"], "success")
-        attrs["gen_ai.output.messages"] = "[]"
-        self.assertEqual(self.request()["traces"][0]["status"], "error")
+        for empty in ("[]", [], "", "  "):
+            with self.subTest(empty=empty):
+                attrs["gen_ai.output.messages"] = empty
+                trace = self.request()["traces"][0]
+                self.assertEqual(trace["status"], "error")
+                self.assertEqual(trace["flow"][0]["attributes"].get("gen_ai.output.messages"), empty or None)
         self.source["status"] = {"code": 2}
         attrs.pop("gen_ai.output.messages")
         self.assertEqual(self.request()["traces"][0]["status"], "error")
         attrs["gen_ai.output.messages"] = answer
         self.assertEqual(self.request()["traces"][0]["status"], "success")
+
+    def test_standard_output_is_parsed_once_and_unknown_format_keeps_original_status(self):
+        from apm_web.llm.adapter import utils
+
+        attrs = self.source["attributes"]
+        attrs["gen_ai.operation.name"] = "invoke_agent"
+        output = json.dumps(attrs["gen_ai.output.messages"])
+        attrs["gen_ai.output.messages"] = output
+        self.source["status"] = {"code": 2}
+        with mock.patch.object(utils, "safe_parse", wraps=utils.safe_parse) as parse:
+            self.assertEqual(self.request(include_input_output=False)["traces"][0]["status"], "success")
+            self.assertEqual(parse.call_args_list.count(mock.call(output)), 1)
+        attrs["gen_ai.output.messages"] = "unknown"
+        for code, expected in ((1, "success"), (2, "error")):
+            self.source["status"] = {"code": code}
+            self.assertEqual(self.request()["traces"][0]["status"], expected)
 
     def test_nested_agent_and_intermediate_messages_are_not_final_answers(self):
         child = {
@@ -113,15 +367,26 @@ class FlowLoadingTests(TestCase):
                 self.assertEqual(self.request(input_output_preview=True)["traces"][0]["status"], "error")
 
     def test_session_uses_last_round_and_does_not_borrow_previous_answer(self):
-        field = "attributes.gen_ai.conversation.id"
+        self._assert_standard_session_rounds("attributes.gen_ai.conversation.id")
+
+    def test_aidev_session_uses_last_round_with_legacy_group_field(self):
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "aidev"}
+        self._assert_standard_session_rounds("attributes.agent.session.session_code")
+
+    def _assert_standard_session_rounds(self, query_field):
+        attrs = {**self.source["attributes"], "gen_ai.operation.name": "invoke_agent"}
+        self._assert_session_rounds(
+            query_field, answered_attrs=attrs, aborted_attrs={**attrs, "gen_ai.output.messages": "[]"}
+        )
+
+    def _assert_session_rounds(self, query_field, *, answered_attrs, aborted_attrs):
         self.query.query_group_list.return_value = ["session"]
         self.query.query_group_trace_list.return_value = [
-            {"trace_id": trace_id, field: "session"} for trace_id in ("answered", "aborted")
+            {"trace_id": trace_id, query_field: "session"} for trace_id in ("answered", "aborted")
         ]
+        answered = {**self.source, "trace_id": "answered", "attributes": answered_attrs}
+        aborted = {**self.source, "trace_id": "aborted", "attributes": aborted_attrs, "status": {"code": 2}}
         self.query.query_trace_errors.return_value = [{"trace_id": "answered"}, {"trace_id": "aborted"}]
-        attrs = {**self.source["attributes"], "gen_ai.operation.name": "invoke_agent"}
-        answered = {**self.source, "trace_id": "answered", "attributes": attrs}
-        aborted = {**self.source, "trace_id": "aborted", "attributes": {**attrs, "gen_ai.output.messages": "[]"}}
         self.query.query_trace_preview.return_value = [answered, aborted]
         with mock.patch("apm_web.llm.resources.LLMMetricGroup.handle", return_value=[]) as metrics:
             for end, status, output in ((3, "error", ""), (1, "success", "回答")):
@@ -135,7 +400,7 @@ class FlowLoadingTests(TestCase):
                         "service_name": "agent-service",
                         "start_time": 1,
                         "end_time": 5,
-                        "group_field": field,
+                        "group_field": "attributes.gen_ai.conversation.id",
                     }
                 )["items"][0]
                 self.assertEqual((item["status"], item["output"]), (status, output))
@@ -713,12 +978,12 @@ class FlowLoadingTests(TestCase):
         first_messages = weakref.ref(sources[0]["attributes"]["gen_ai.input.messages"])
         calls = 0
 
-        def adapt(raw, topology):
+        def adapt(raw, topology, main_call):
             nonlocal calls
             if calls:
                 self.assertIsNone(first_messages())
             calls += 1
-            return adapt_spans(raw, topology)
+            return adapt_spans(raw, topology, main_call)
 
         with mock.patch("apm_web.llm.builders.preview.adapt_spans", new=adapt):
             spans = prepare_flow_spans(sources, self.topology, include_input_output=True, preview=True)

@@ -180,7 +180,7 @@ class TestFederatedResources(TestCase):
                     with (
                         self.subTest(cluster=cluster, resource_type=resource_type, has_history=has_history),
                         patch(
-                            "monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.perform_request",
+                            "api.unify_query.default.QueryDataByPromqlResource.perform_request",
                             return_value={"series": series},
                         ) as query,
                     ):
@@ -242,14 +242,14 @@ class TestFederatedResources(TestCase):
     def test_removed_members_keep_historical_metrics_but_not_current_metadata(self):
         series = [{"dimensions": {"namespace": "removed", "pod_name": "removed-app"}, "datapoints": [[7, 60000]]}]
         with patch(
-            "monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.perform_request",
+            "api.unify_query.default.QueryDataByPromqlResource.perform_request",
             return_value={"series": series},
         ) as query:
             params = {"filter_dict": {"namespace": ["removed"]}}
             self.assertEqual(self.list_resources("pod", **params), {"count": 0, "items": []})
             result = self.list_resources("pod", with_history=True, **params)
             self.assertEqual(result, {"count": 1, "items": [{"pod": "removed-app", "namespace": "removed"}]})
-            config = query.call_args.args[0]["query_configs"][0]
+            config = query.call_args.args[0]
             self.assertIn(f'bcs_cluster_id="{self.proxy}"', config["promql"])
             self.assertIn('namespace="removed"', config["promql"])
             self.assertNotIn("required_promql_match", config)
@@ -325,16 +325,29 @@ class TestFederatedResources(TestCase):
             with (
                 self.subTest(resource_type=resource_type),
                 patch(
-                    "monitor_web.grafana.resources.unify_query.GraphUnifyQueryResource.perform_request",
+                    "api.unify_query.default.QueryDataByPromqlResource.perform_request",
                     return_value={"series": []},
                 ) as query,
             ):
                 meta = load_resource_meta(resource_type, 2, self.proxy)
                 meta.get_from_promql(1, 60, order_by="node_cpu_seconds_total")
-                ResourceTrendResource().get_series_with_promql("node_cpu_seconds_total", 1, 60, 2)
+                ResourceTrendResource()(
+                    {
+                        "bk_biz_id": 2,
+                        "bcs_cluster_id": self.proxy,
+                        "resource_type": resource_type,
+                        "resource_list": ["node"],
+                        "column": "node_cpu_seconds_total",
+                        "method": "count",
+                        "start_time": 1,
+                        "end_time": 60,
+                        "filter_dict": {},
+                    }
+                )
                 self.assertEqual(query.call_count, 2)
                 for call in query.call_args_list:
-                    self.assertNotIn("required_promql_match", call.args[0]["query_configs"][0])
+                    self.assertFalse(call.args[0].get("match"))
+                    self.assertNotIn("namespace=", call.args[0]["promql"])
 
     def test_workload_tree_total_matches_namespace_counts(self):
         now = timezone.now()
@@ -370,10 +383,10 @@ class TestFederatedResources(TestCase):
     def test_pod_trends_keep_namespaces_separate_and_preserve_unique_legacy_keys(self):
         column = "container_cpu_usage_seconds_total"
         series = [
-            {"dimensions": {"namespace": namespace, "pod_name": pod}, "datapoints": [[value, 60]]}
+            {"dimensions": {"namespace": namespace, "pod_name": pod}, "datapoints": [[value, 60000]]}
             for namespace, pod, value in (("alpha", "app", 1), ("beta", "app", 2), ("alpha", "legacy", 3))
         ]
-        with patch.object(ResourceTrendResource, "get_series_with_promql", return_value=series) as query:
+        with patch("monitor_web.k8s.resources.query_k8s_promql_series", return_value=series) as query:
             trends = ResourceTrendResource()(
                 {
                     "bk_biz_id": 2,
@@ -387,12 +400,12 @@ class TestFederatedResources(TestCase):
                     "filter_dict": {},
                 }
             )
-        promql = query.call_args.args[0]
+        promql = query.call_args.kwargs["promql"]
         self.assertIn('namespace="alpha",pod_name="app"', promql)
         self.assertIn('namespace="beta",pod_name="app"', promql)
         self.assertEqual(
             {item["resource_name"]: item[column]["datapoints"] for item in trends},
-            {"alpha|app": [[1, 60]], "beta|app": [[2, 60]], "legacy": [[3, 60]]},
+            {"alpha|app": [[1, 60000]], "beta|app": [[2, 60000]], "legacy": [[3, 60000]]},
         )
 
     def test_project_uses_proxy_namespaces_without_member_access(self):
@@ -414,7 +427,7 @@ class TestFederatedResources(TestCase):
             )
             self.assertEqual(namespace_overview["workload_count"], 3)
 
-            def query_history(meta, *_args):
+            def query_history(meta, *_args, **_kwargs):
                 self.assertIn('namespace=~"^(alpha|foreign|shared)$"', meta.filter.filter_string())
                 return []
 
@@ -831,7 +844,7 @@ class TestFederatedResources(TestCase):
                 series = [
                     {
                         "dimensions": {"namespace": namespace, field: "api", "pod_name": "app"},
-                        "datapoints": [[value, 60]],
+                        "datapoints": [[value, 60000]],
                     }
                     for namespace, value in (("alpha", 3), ("beta", 9))
                 ]
@@ -849,15 +862,15 @@ class TestFederatedResources(TestCase):
                     "end_time": 60,
                     "filter_dict": {},
                 }
-                with patch.object(ResourceTrendResource, "get_series_with_promql", return_value=series) as query:
+                with patch("monitor_web.k8s.resources.query_k8s_promql_series", return_value=series) as query:
                     trends = ResourceTrendResource()(params)
                 self.assertEqual(
                     {item["resource_name"]: item[column]["datapoints"] for item in trends},
-                    {f"alpha|{name}": [[3, 60]], f"beta|{name}": [[9, 60]]},
+                    {f"alpha|{name}": [[3, 60000]], f"beta|{name}": [[9, 60000]]},
                 )
-                self.assertIn('namespace="alpha"', query.call_args.args[0])
-                self.assertIn('namespace="beta"', query.call_args.args[0])
-                with patch.object(ResourceTrendResource, "get_series_with_promql", return_value=series[:1]):
+                self.assertIn('namespace="alpha"', query.call_args.kwargs["promql"])
+                self.assertIn('namespace="beta"', query.call_args.kwargs["promql"])
+                with patch("monitor_web.k8s.resources.query_k8s_promql_series", return_value=series[:1]):
                     legacy = ResourceTrendResource()({**params, "resource_list": ["api"]})
                 self.assertEqual(legacy[0]["resource_name"], name)
 

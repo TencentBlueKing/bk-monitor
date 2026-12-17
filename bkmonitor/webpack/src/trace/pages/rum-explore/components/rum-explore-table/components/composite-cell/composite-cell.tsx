@@ -23,75 +23,246 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type PropType, type SlotsType, computed, defineComponent } from 'vue';
-import type { VNodeChild } from 'vue';
+import { type PropType, computed, defineComponent } from 'vue';
+
+import { useI18n } from 'vue-i18n';
 
 import { ARRAY_ITEM_EMPTY_PLACEHOLDER } from '../../../../utils/array-field-formatter';
+import { getFieldRule } from '../../field-rules';
+import { hasFieldValue } from '../../utils';
+import FieldValue from '../field-value/field-value';
+import CompositeUrlLink from './components/composite-url-link/composite-url-link';
+import FieldBadge from './components/field-badge/field-badge';
 
-import type { CompositeRow, CompositeValue } from '../../../../typings';
+import type { RumEllipsisModeType } from '../../../../constants';
+import type {
+  CompositeEntryContext,
+  CompositeMember,
+  CompositeRow,
+  CompositeSection,
+  CompositeValue,
+  FieldBadgeSlot,
+  FieldRule,
+  FieldValueSlot,
+  IRumField,
+  IRumSpanRecord,
+  RumRenderContext,
+} from '../../../../typings';
 
 import './composite-cell.scss';
+
+/**
+ * @description 按当前记录取值并应用 show_if，保留可见区域在接口配置中的序号。
+ * @param sections 列级预解析后的复合布局
+ * @param row 列表接口返回的原始记录
+ * @returns 有可见成员的区域及其正文和标签
+ */
+const resolveRows = (sections: readonly CompositeSection[], row: IRumSpanRecord): CompositeRow[] => {
+  /**
+   * @description 为每个成员取原始值，只有主字段缺值时保留占位。
+   * @param members 当前区域的正文或标签配置
+   * @returns 满足展示条件的字段值
+   */
+  const resolveValues = (members: CompositeMember[]) =>
+    members.flatMap(({ field, isPrimary, key, showIf, type }) => {
+      const value = row[field.name];
+      const isPlaceholder = !hasFieldValue(value);
+      if (isPlaceholder && !isPrimary) return [];
+
+      /** 所有条件字段都要命中，每个字段的任一原始值命中即可。 */
+      const visible = showIf.every(([name, candidates]) => {
+        const raw = row[name];
+        const values = Array.isArray(raw) ? raw : [raw];
+        return values.some(item => item !== null && item !== undefined && candidates.has(String(item)));
+      });
+      return visible ? [{ field, isPlaceholder, key, type, value }] : [];
+    });
+
+  return sections.flatMap(({ index, items, badges, separator }) => {
+    const visibleItems = resolveValues(items);
+    const visibleBadges = resolveValues(badges);
+    return visibleItems.length || visibleBadges.length
+      ? [{ index, items: visibleItems, badges: visibleBadges, separator }]
+      : [];
+  });
+};
 
 export default defineComponent({
   name: 'RumCompositeCell',
   props: {
-    /** 已按当前记录解析的可见行，保留协议中的顺序和分隔符。 */
-    rows: { type: Array as PropType<CompositeRow[]>, required: true },
+    /** 当前表格的交互事件和悬浮层能力。 */
+    ctx: { type: Object as PropType<RumRenderContext>, required: true },
+    /** 正文文本的省略位置。 */
+    ellipsisMode: { type: String as PropType<RumEllipsisModeType>, required: true },
+    /** 复合列本身的字段元信息。 */
+    field: { type: Object as PropType<IRumField> },
+    /** 复合列的展示键，成员取值时使用各自的字段键。 */
+    fieldName: { type: String, required: true },
+    /** 列表接口返回的原始记录。 */
+    row: { type: Object as PropType<IRumSpanRecord>, required: true },
+    /** 用于详情和条件菜单定位的表格行标识。 */
+    rowId: { type: String, required: true },
+    /** 当前展示列的字段规则，提供各区域的覆盖逻辑。 */
+    rule: { type: Object as PropType<FieldRule>, required: true },
+    /** 已按列解析字段引用和展示条件的区域配置。 */
+    sections: { type: Array as PropType<readonly CompositeSection[]>, required: true },
   },
-  slots: Object as SlotsType<{
-    /** 渲染正文后的单个标签字段。 */
-    badge: (value: CompositeValue) => VNodeChild;
-    /** 渲染正文中的单个字段。 */
-    item: (value: CompositeValue) => VNodeChild;
-    /** 在当前行正文前插入入口。 */
-    prefix: (row: CompositeRow) => VNodeChild;
-    /** 在当前行标签后插入入口。 */
-    suffix: (row: CompositeRow) => VNodeChild;
-  }>,
-  setup(props) {
-    const isEmpty = computed(() => props.rows.length === 0);
-    return { isEmpty };
+  /**
+   * @description 缓存可见区域，并提供使用当前语言和表格悬浮层的默认前缀渲染。
+   * @param props 复合单元格属性
+   * @returns 可见区域和默认前缀渲染函数
+   */
+  setup: props => {
+    const { t } = useI18n();
+    // Trace 入口状态变化时复用按记录解析的可见区域。
+    const rows = computed(() => resolveRows(props.sections, props.row));
+
+    /**
+     * @description 从可见正文中读取首个 link 成员，只展示 HTTP 或 HTTPS 外链。
+     * @param section 当前记录中的可见区域
+     * @returns 外链节点，无可用链接时返回 null
+     */
+    const renderDefaultPrefix = (section: CompositeRow) => {
+      const url = section.items.find(item => item.type === 'link' && !item.isPlaceholder)?.value;
+      if (typeof url !== 'string') return null;
+      try {
+        if (!['http:', 'https:'].includes(new URL(url).protocol)) return null;
+      } catch {
+        return null;
+      }
+      return (
+        <CompositeUrlLink
+          hoverPopoverTools={props.ctx.hoverPopoverTools}
+          tooltip={t('前往')}
+          url={url}
+        />
+      );
+    };
+
+    return { renderDefaultPrefix, rows };
   },
+  /**
+   * @description 渲染可见区域并调用字段规则，缺少可见区域时显示占位。
+   * @returns 复合单元格根节点
+   */
   render() {
-    if (this.isEmpty) {
-      return <div class='explore-col rum-composite-col rum-empty-text'>{ARRAY_ITEM_EMPTY_PLACEHOLDER}</div>;
+    const { ctx, ellipsisMode, field, fieldName, row, rowId, rows, rule } = this;
+    /** 各区域的渲染器共用同一份可见行上下文。 */
+    const cell = { ctx, field, fieldName, row, rowId, rows };
+    const { composite } = rule;
+    const mode = ctx.mode;
+    const rootAttrs = composite?.getRootAttrs?.(cell);
+    if (!rows.length) {
+      return (
+        <div
+          {...rootAttrs}
+          class='explore-col rum-composite-col rum-empty-text'
+        >
+          {ARRAY_ITEM_EMPTY_PLACEHOLDER}
+        </div>
+      );
     }
+
+    /**
+     * @description 依次尝试复合列覆盖、成员字段规则和默认渲染，null 表示隐藏内容。
+     * @param member 已关联原始值的复合成员
+     * @param placement 成员所在的正文或标签区域
+     * @param entry 当前区域及复合列上下文
+     * @returns 成员节点或主字段占位
+     */
+    const renderMember = (member: CompositeValue, placement: 'badge' | 'item', entry: CompositeEntryContext) => {
+      const { field, isPlaceholder, value } = member;
+      if (isPlaceholder) return <span class='rum-empty-text'>{ARRAY_ITEM_EMPTY_PLACEHOLDER}</span>;
+      const memberFieldName = field.name;
+      const memberRule = memberFieldName === fieldName ? rule : getFieldRule(memberFieldName);
+      const modeRule = memberRule.byMode?.[mode];
+      if (placement === 'badge') {
+        return (
+          <FieldBadge
+            v-slots={
+              (composite?.renderBadge || modeRule?.renderBadge) && {
+                badge: (slot: FieldBadgeSlot) => {
+                  const args = { ...slot, ctx };
+                  const override = composite?.renderBadge?.(args, entry);
+                  if (override !== undefined) return override;
+                  const content = modeRule?.renderBadge?.(args);
+                  return content === undefined ? slot.renderDefault() : content;
+                },
+              }
+            }
+            context={{ field, fieldName: memberFieldName, placement, row, rowId, value }}
+            presentation={memberRule.badge}
+            valueClass={memberRule.valueClass}
+          />
+        );
+      }
+      return (
+        <FieldValue
+          v-slots={
+            (composite?.renderItem || modeRule?.renderValue) && {
+              value: (slot: FieldValueSlot) => {
+                const args = { ...slot, ctx };
+                const override = composite?.renderItem?.(args, entry);
+                if (override !== undefined) return override;
+
+                const content = modeRule?.renderValue?.(args);
+                return content === undefined ? slot.renderDefault() : content;
+              },
+            }
+          }
+          context={{ field, fieldName: memberFieldName, placement, row, rowId, value }}
+          ellipsisMode={ellipsisMode}
+          modeItemTextClass={modeRule?.itemTextClass}
+          presentation={memberRule}
+        />
+      );
+    };
+
     return (
-      <div class='explore-col rum-composite-col'>
-        {this.rows.map(row => (
-          <div
-            key={row.index}
-            class={['rum-composite-line', { 'is-secondary': row.index > 0 }]}
-          >
-            {this.$slots.prefix?.(row)}
-            {row.items.length > 0 && (
-              <span class='rum-composite-main'>
-                {row.items.map((item, index) => (
-                  <span
-                    key={item.key}
-                    class='rum-composite-member'
-                  >
-                    {index > 0 && row.separator && <span class='rum-composite-separator'>{row.separator}</span>}
-                    {this.$slots.item?.(item)}
-                  </span>
-                ))}
-              </span>
-            )}
-            {row.badges.length > 0 && (
-              <span class='rum-composite-badges'>
-                {row.badges.map(badge => (
-                  <span
-                    key={badge.key}
-                    class='rum-composite-badge'
-                  >
-                    {this.$slots.badge?.(badge)}
-                  </span>
-                ))}
-              </span>
-            )}
-            {this.$slots.suffix?.(row)}
-          </div>
-        ))}
+      <div
+        {...rootAttrs}
+        class='explore-col rum-composite-col'
+      >
+        {rows.map(section => {
+          const entry = { ...cell, section };
+          const prefix = composite?.renderPrefix?.(entry);
+          return (
+            <div
+              key={section.index}
+              class={['rum-composite-line', { 'is-secondary': section.index > 0 }]}
+            >
+              {prefix === undefined ? this.renderDefaultPrefix(section) : prefix}
+              {section.items.length > 0 && (
+                <span class='rum-composite-main'>
+                  {section.items.map((item, index) => (
+                    <span
+                      key={item.key}
+                      class='rum-composite-member'
+                    >
+                      {index > 0 && section.separator && (
+                        <span class='rum-composite-separator'>{section.separator}</span>
+                      )}
+                      {renderMember(item, 'item', entry)}
+                    </span>
+                  ))}
+                </span>
+              )}
+              {section.badges.length > 0 && (
+                <span class='rum-composite-badges'>
+                  {section.badges.map(badge => (
+                    <span
+                      key={badge.key}
+                      class='rum-composite-badge'
+                    >
+                      {renderMember(badge, 'badge', entry)}
+                    </span>
+                  ))}
+                </span>
+              )}
+              {composite?.renderSuffix?.(entry)}
+            </div>
+          );
+        })}
       </div>
     );
   },

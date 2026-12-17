@@ -5,6 +5,8 @@ from __future__ import annotations
 import ast
 import copy
 import json
+import logging
+import math
 import re
 import unittest
 from collections import defaultdict
@@ -14,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import arrow
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -56,16 +59,26 @@ class Pod:
 def builders():
     namespace = {
         "re": re,
+        "math": math,
+        "logging": logging,
+        "arrow": arrow,
+        "promql_parser": Mock(),  # Selector budgets are tested against the real parser in test_trend_batching.
         "encode_basestring": encode_basestring,
         "K8sResourceNotFound": ValueError,
         "MultiWorkloadError": ValueError,
         "BCSPod": Pod,
         "cached_property": property,
         "get_interval_number": lambda *_args, **_kwargs: 60,
+        "time_interval_align": lambda ts, interval: ts - (ts % interval) if interval else ts,
+        "timezone": SimpleNamespace(get_current_timezone_name=lambda: "Asia/Shanghai"),
+        "settings": SimpleNamespace(POINT_PRECISION=6),
+        "PrometheusTimeSeriesDataSource": SimpleNamespace(filter_dict_to_promql_match=lambda _f: ""),
+        "get_cookies_filter": lambda: {},
         "gpu_or": lambda metric, filters: f"{metric}{{{filters}}}",
         "NetworkWithRelation": object,
         "BuiltinProcessor": object,
         "Resource": object,
+        "ApiAuthResource": object,
         "K8sOverviewResource": object,
         "defaultdict": defaultdict,
         "copy": copy,
@@ -73,6 +86,7 @@ def builders():
         "_lazy": lambda value: value,
         "_": lambda value: value,
         "FieldError": ValueError,
+        "QuerySet": type("QuerySet", (), {}),
         "NAMESPACED_RESOURCES": {"pod"},
         "get_federated_resource_scope": Mock(return_value=None),
         "validate_k8s_namespace": lambda namespace: namespace,
@@ -80,6 +94,7 @@ def builders():
     load("bkmonitor/utils/time_tools.py", namespace, "hms_string")
     load("packages/monitor_web/k8s/core/pod_memory.py", namespace)
     load("packages/monitor_web/k8s/core/filters.py", namespace)
+    load("packages/monitor_web/k8s/core/promql_query.py", namespace)
     load(META, namespace, "FilterCollection", {"filter_string", "add", "remove"}, bases=[])
     load(
         META,
@@ -87,13 +102,20 @@ def builders():
         "K8sResourceMeta",
         {
             "method",
+            "agg_interval",
+            "_resource_names",
+            "window_metrics",
             "federated_resource_filter",
             "resource_field_list",
             "set_agg_interval",
             "set_agg_method",
             "agg_method",
+            "subquery_range",
+            "over_time_expr",
             "meta_prom_with_container_memory_working_set_bytes",
             "meta_prom_by_sort",
+            "_classify_promql_series",
+            "_lines_to_resource_objs",
             "get_from_promql",
             "get_resource_name",
             "clean_resource_obj",
@@ -122,12 +144,18 @@ def builders():
     )
     for name in ("K8sContainerMeta", "K8sWorkloadMeta", "K8sNamespaceMeta"):
         load(META, namespace, name, {"tpl_prom_with_nothing"}, bases=["K8sResourceMeta"])
-    load(RESOURCES, namespace, "ListK8SResources", {"perform_request", "add_filter"})
+    load(RESOURCES, namespace, "ListK8SResources", {"perform_request", "add_filter", "iter_resource_records"})
     load(
         RESOURCES,
         namespace,
         "ResourceTrendResource",
-        {"perform_request", "build_namespaced_trend_query", "iter_namespaced_trend_series", "get_series_with_promql"},
+        {
+            "perform_request",
+            "build_namespaced_trend_queries",
+            "batch_trend_queries",
+            "iter_namespaced_trend_series",
+            "format_trend_result",
+        },
     )
     load("packages/monitor_web/scene_view/builtin/constants/kubernetes.py", namespace)
     load(
@@ -214,8 +242,10 @@ class TestPodMemoryQueries(unittest.TestCase):
         self.ns = builders()
         self.meta = make_meta(self.ns, namespace="default", pod="demo-pod", workload="Deployment:demo")
         self.query = Mock(return_value={"series": []})
+        self.ns["api"] = SimpleNamespace(
+            unify_query=SimpleNamespace(query_data_by_promql=self.query),
+        )
         self.ns["resource"] = SimpleNamespace(
-            grafana=SimpleNamespace(graph_unify_query=self.query),
             k8s=SimpleNamespace(get_scenario_metric=lambda **_: {"unit": "bytes", "name": "memory"}),
         )
         self.ns["load_resource_meta"] = lambda *_: self.meta
@@ -347,14 +377,14 @@ class TestPodMemoryQueries(unittest.TestCase):
                 ],
             },
         )
-        query = self.query.call_args.args[0]["query_configs"][0]["promql"]
-        self.assertTrue(query.startswith("topk(2, max_over_time((sum by"))
+        query = self.query.call_args.kwargs["promql"]
+        self.assertTrue(query.startswith("max_over_time((sum by"))
         self.assertIn("pod_memory_working_set_bytes", query)
 
     def test_real_trend_preserves_namespace_filters_on_each_branch(self):
         self.query.return_value = {
             "series": [
-                {"dimensions": {"namespace": ns, "pod_name": "demo-pod"}, "datapoints": [[value, 60000]]}
+                {"dimensions": {"namespace": ns, "pod_name": "demo-pod"}, "datapoints": [[value, 540000]]}
                 for ns, value in (("default", 0), ("other", 20))
             ]
         }
@@ -373,8 +403,8 @@ class TestPodMemoryQueries(unittest.TestCase):
             }
         )
         self.assertEqual({line["resource_name"] for line in response}, {"default|demo-pod", "other|demo-pod"})
-        self.assertEqual(response[0][METRIC]["datapoints"], [[0, 60000]])
-        query = self.query.call_args.args[0]["query_configs"][0]["promql"]
+        self.assertEqual(response[0][METRIC]["datapoints"], [[0, 540000]])
+        query = self.query.call_args.kwargs["promql"]
         self.assertIn('namespace="other"', query)
         self.assertEqual(query.count('"parent", "__name__", "pod_memory_working_set_bytes"'), 2)
 
@@ -402,7 +432,7 @@ class TestPodMemoryQueries(unittest.TestCase):
                 "method": "count",
             }
         )
-        query = self.query.call_args.args[0]["query_configs"][0]["promql"]
+        query = self.query.call_args.kwargs["promql"]
         self.assertTrue(query.startswith("topk(2, count by"))
         self.assertNotIn("pod_memory_", query)
         self.ns["ResourceTrendResource"]().perform_request(
@@ -419,7 +449,7 @@ class TestPodMemoryQueries(unittest.TestCase):
                 "column": METRIC,
             }
         )
-        query = self.query.call_args.args[0]["query_configs"][0]["promql"]
+        query = self.query.call_args.kwargs["promql"]
         self.assertIn("count by (workload_kind, workload_name, namespace, pod_name)", query)
         self.assertNotIn("pod_memory_", query)
 

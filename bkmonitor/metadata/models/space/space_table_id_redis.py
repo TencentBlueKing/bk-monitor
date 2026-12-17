@@ -12,6 +12,8 @@ import datetime
 import itertools
 import json
 import logging
+from collections.abc import Callable
+from contextlib import ExitStack
 from typing import Any
 
 from django.conf import settings
@@ -75,7 +77,9 @@ class SpaceTableIDRedis:
     TABLE_ID_DETAIL_BATCH_SIZE = 500
     APM_APPLICATION_NAME_LABEL = "apm_application_name"
 
-    def push_space_table_ids(self, space_type: str, space_id: str, is_publish: bool | None = False):
+    def push_space_table_ids(
+        self, space_type: str, space_id: str, is_publish: bool | None = False, *, bk_tenant_id: str | None = None
+    ):
         """
         推送空间及对应的结果表和过滤条件
         多租户环境下,需要统一在table_id后拼接租户ID
@@ -84,7 +88,8 @@ class SpaceTableIDRedis:
         # NOTE: 为防止 space_id 传递非字符串，转换一次
         space_id = str(space_id)
 
-        space = models.Space.objects.get(space_type_id=space_type, space_id=space_id)
+        scope = {"bk_tenant_id": bk_tenant_id} if bk_tenant_id is not None else {}
+        space = models.Space.objects.get(space_type_id=space_type, space_id=space_id, **scope)
         bk_tenant_id = space.bk_tenant_id
         if settings.ENABLE_BMW_ROUTE_REFRESH:
             api.bmw.refresh_space_route(bk_tenant_id=bk_tenant_id, space_type=space_type, space_id=space_id)
@@ -319,12 +324,36 @@ class SpaceTableIDRedis:
             "push_bkbase_table_id_detail: push bkbase_table_detail for table_id_list->[%s] successfully", table_id_list
         )
 
+    def push_clustering_routes(self, bk_tenant_id: str, table_ids: list[str]):
+        """首次发布与补发共用可续租的路由锁，在锁内重新读取实体表、历史分段并发布。"""
+        from alarm_backends.core.lock.service_lock import renewing_share_lock
+        from core.errors.alarm_backends import LockError
+
+        if not table_ids:
+            return
+        with ExitStack() as stack:
+            checks = []
+            for table_id in sorted(set(table_ids)):
+                lease = stack.enter_context(renewing_share_lock(f"clustering_route:{bk_tenant_id}:{table_id}"))
+                if lease is None:
+                    raise LockError(msg=f"clustering route {table_id} is being published")
+                checks.append(lease)
+            self.push_table_id_detail(
+                bk_tenant_id=bk_tenant_id,
+                table_id_list=table_ids,
+                is_publish=True,
+                raise_on_log_error=True,
+                log_lease_checks=tuple(checks),
+            )
+
     def push_table_id_detail(
         self,
         *,
         bk_tenant_id: str,
         table_id_list: list[str] | None = None,
         is_publish: bool = False,
+        raise_on_log_error: bool = False,
+        log_lease_checks: tuple[Callable[[], None], ...] = (),
     ) -> None:
         """刷新一个租户的 ``result_table_detail`` 路由。
 
@@ -345,6 +374,8 @@ class SpaceTableIDRedis:
 
         :param bk_tenant_id: 本次刷新唯一允许读取和写入的租户 ID，不能为空。
         :param table_id_list: 待刷新的结果表 ID；``None`` 或 ``[]`` 表示租户全量刷新。
+        :param raise_on_log_error: 定向刷新聚类路由时传播日志批次写入和通知异常，供调用方重试。
+        :param log_lease_checks: 在耗时的组装结束后、写入 Redis 前确认路由锁仍然有效。
         :param is_publish: 写入 Redis 后是否向 ``RESULT_TABLE_DETAIL_CHANNEL`` 发布变更 field。
         """
 
@@ -395,6 +426,7 @@ class SpaceTableIDRedis:
             batch_detail, claimed_table_ids = self._compose_log_table_id_detail(
                 bk_tenant_id=bk_tenant_id,
                 table_id_list=batch_table_ids,
+                raise_on_log_error=raise_on_log_error,
             )
 
             # claimed_table_ids 与是否成功组装 payload 分开返回。即使当前 ES/Doris 配置
@@ -404,6 +436,8 @@ class SpaceTableIDRedis:
 
             if not batch_detail:
                 continue
+            for check_lease in log_lease_checks:
+                check_lease()
             try:
                 self._write_table_id_detail(
                     bk_tenant_id=bk_tenant_id,
@@ -412,6 +446,8 @@ class SpaceTableIDRedis:
                     normalize_table_id=True,
                 )
             except Exception:  # pylint: disable=broad-except
+                if raise_on_log_error:
+                    raise
                 # 延续原 ES/Doris 路由后处理的容错；普通指标路由写入仍按旧语义向上抛错。
                 logger.exception(
                     "push_table_id_detail: failed to write log route batch, tenant->[%s], batch_start->[%s]",
@@ -607,6 +643,7 @@ class SpaceTableIDRedis:
         *,
         bk_tenant_id: str,
         table_id_list: list[str],
+        raise_on_log_error: bool = False,
     ) -> tuple[dict[str, dict], set[str]]:
         """批量组装 ES/Doris 当前路由及混合存储历史分段。
 
@@ -622,6 +659,7 @@ class SpaceTableIDRedis:
 
         :param bk_tenant_id: 用于隔离 ResultTable、Storage、历史记录、集群和扩展配置。
         :param table_id_list: 当前批次的候选结果表 ID，调用方保证批次大小受控。
+        :param raise_on_log_error: 别名读取失败时抛出异常，避免用空映射覆盖已有路由。
         :return: ``(可写入 Redis 的路由详情, 被日志路由认领的 table_id 集合)``。
         """
 
@@ -784,6 +822,7 @@ class SpaceTableIDRedis:
         field_alias_map = self._get_field_alias_map(
             list(set(selected_table_ids) | set(record_source_table_id.values())),
             bk_tenant_id,
+            raise_on_error=raise_on_log_error,
         )
         # storage_cluster_records 需要同时包含 current 和 previous 分段，不能只筛
         # is_current=True；查询侧会依据相邻 enable_time 推导每一段的有效时间范围。
@@ -1064,7 +1103,9 @@ class SpaceTableIDRedis:
 
         return _table_id_detail
 
-    def _get_field_alias_map(self, table_id_list: list[str], bk_tenant_id: str | None = DEFAULT_TENANT_ID):
+    def _get_field_alias_map(
+        self, table_id_list: list[str], bk_tenant_id: str | None = DEFAULT_TENANT_ID, *, raise_on_error: bool = False
+    ):
         """
         构建字段别名映射map
         @param table_id_list: 结果表列表
@@ -1104,6 +1145,8 @@ class SpaceTableIDRedis:
             return field_alias_map
 
         except Exception as e:
+            if raise_on_error:
+                raise
             logger.error(
                 "_get_field_alias_map:Error getting field alias map for table_ids: %s, error: %s",
                 table_id_list,

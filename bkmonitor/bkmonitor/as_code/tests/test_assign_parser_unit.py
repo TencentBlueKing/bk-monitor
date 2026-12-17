@@ -18,6 +18,14 @@ from bkmonitor.as_code.parse_yaml import AssignGroupRuleParser
         ),
         ({"ai_analysis": {"user_groups": []}, "noise": False}, {"ai_analysis": {"user_groups": []}, "noise": False}),
         ({"ai_analysis": {}, "noise": False}, {"ai_analysis": {}, "noise": False}),
+        (
+            {"ai_analysis": {"alert_chat_ids": ["a"], "incident_chat_ids": ["i"]}, "noise": False},
+            {"ai_analysis": {"alert_chat_ids": ["a"], "incident_chat_ids": ["i"]}, "noise": False},
+        ),
+        (
+            {"ai_analysis": None, "noise": True, "noise_scopes": ["ai"]},
+            {"ai_analysis": None, "noise": True, "noise_scopes": ["ai"]},
+        ),
     ],
 )
 def test_dispatch_config_as_code_roundtrip(dispatch, exported_dispatch):

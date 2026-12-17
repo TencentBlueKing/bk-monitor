@@ -320,3 +320,73 @@ for action in ("verify", "userinfo"):
         f"https://gw.example.test/bk-login{separator}prod/login/api/v3/open/bk-tokens/{action}/"
         for action in ("verify", "userinfo")
     ]
+
+
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize("switch", [None, "true", "false"])
+@pytest.mark.parametrize("custom", [False, True])
+def test_paas_and_devops_gateway_settings(multi, switch, custom):
+    env = {
+        **os.environ,
+        "DJANGO_SETTINGS_MODULE": "settings",
+        "ENABLE_MULTI_TENANT_MODE": str(multi).lower(),
+        "BK_API_URL_TMPL": "https://gateway.example.test/api/{api_name}/",
+        "BKAPP_PAASV3_APIGW_BASE_URL": "https://paas.example.test/custom/" if custom else "",
+        "BKAPP_DEVOPS_API_BASE_URL": "https://ci.example.test/custom/" if custom else "",
+    }
+    env.pop("BKPAAS_ESB_ENABLED", None)
+    if switch is not None:
+        env["BKPAAS_ESB_ENABLED"] = switch
+    script = """
+from django.conf import settings
+print([settings.PAASV3_APIGW_BASE_URL, settings.DEVOPS_API_BASE_URL])
+"""
+    output = subprocess.check_output(
+        [sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[2], env=env, text=True
+    )
+    expected = [env["BKAPP_PAASV3_APIGW_BASE_URL"], env["BKAPP_DEVOPS_API_BASE_URL"]]
+    if not custom and switch == "false":
+        expected = ["https://gateway.example.test/api/bkpaas3/prod/", "https://gateway.example.test/api/devops/prod/"]
+    assert output.splitlines()[-1] == str(expected)
+
+
+@override_settings(ESB_DISABLED=True)
+def test_legacy_agent_status_does_not_send_ip_to_esb():
+    from api.gse.default import GetAgentStatus
+
+    with (
+        patch("requests.sessions.Session.request") as request,
+        pytest.raises(NotImplementedError, match="agent_id_list"),
+    ):
+        GetAgentStatus().perform_request({"hosts": [{"ip": "192.0.2.1", "bk_cloud_id": 0}]})
+    request.assert_not_called()
+
+
+@pytest.mark.parametrize("disabled", [False, True])
+def test_policy_migration_preserves_path_and_expiry(disabled):
+    from bkmonitor.iam.migrate import PolicyMigrator
+
+    resource = {
+        "system": "demo",
+        "subject": {"type": "user", "id": "owner"},
+        "actions": [{"id": "view"}],
+        "resources": [{"system": "demo", "type": "space"}],
+        "operate": "grant",
+        "asynchronous": False,
+        "expired_at": 123,
+    }
+    paths = [[{"type": "space", "id": "1"}]]
+    with (
+        override_settings(ESB_DISABLED=disabled, BK_ADMIN_USERNAME=None),
+        patch("bkmonitor.iam.migrate.Permission.get_iam_client") as client,
+        patch.object(PolicyMigrator, "_batch_path_authorization") as legacy,
+    ):
+        gateway = client.return_value.batch_grant_or_revoke_path_permission
+        PolicyMigrator().grant_resource_chunked(resource, paths)
+        used, unused = (gateway, legacy) if disabled else (legacy, gateway)
+        unused.assert_not_called()
+        used.assert_called_once()
+        params = used.call_args.args[0].to_dict()
+        assert params["expired_at"] == 123
+        assert params["resources"][0]["paths"] == paths
+        assert params["subject"] == resource["subject"]

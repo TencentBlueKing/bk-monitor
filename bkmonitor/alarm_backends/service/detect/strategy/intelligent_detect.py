@@ -30,7 +30,7 @@ from alarm_backends.service.detect.strategy import (
     RangeRatioAlgorithmsCollection,
     SDKPreDetectMixin,
 )
-from bkmonitor.strategy.strict_kpi import kpi_resource_control
+from bkmonitor.strategy.strict_kpi import kpi_sdk_control
 from core.drf_resource import api
 from core.errors.api import BKAPIError
 from core.prometheus import metrics
@@ -56,6 +56,10 @@ class IntelligentDetect(SDKPreDetectMixin, RangeRatioAlgorithmsCollection):
     AUTO_ALERT_LEVEL_MODE = "auto"
     DEFAULT_ALERT_LEVEL = 2
 
+    @property
+    def sdk_model_control(self) -> dict:
+        return kpi_sdk_control(self.validated_config, self.extra_config.get("grey_to_bkfara", False), self.extra_config)
+
     def generate_sdk_predict_params(self) -> dict:
         return {
             "predict_args": {
@@ -63,10 +67,9 @@ class IntelligentDetect(SDKPreDetectMixin, RangeRatioAlgorithmsCollection):
             },
             "serving_config": {
                 # 从 extra_config 中获取控制参数
-                "service_name": self.extra_config.get("service_name") or "default",
                 "grey_to_bkfara": self.extra_config.get("grey_to_bkfara", False),
                 "enable_week_compare": self.extra_config.get("enable_week_compare", False),
-                **kpi_resource_control(self.extra_config),
+                **self.sdk_model_control,
             },
             "extra_data": {
                 "history_anomaly": {
@@ -115,7 +118,7 @@ class IntelligentDetect(SDKPreDetectMixin, RangeRatioAlgorithmsCollection):
                 "input_points=%s returned_unique_points=%s matched_points=%s batch_failed_requests=%s",
                 item.strategy.id,
                 item.id,
-                self.extra_config.get("service_name") or "default",
+                self.sdk_model_control["service_name"],
                 self.extra_config.get("grey_to_bkfara", False),
                 batch_id,
                 observed_at_ms,

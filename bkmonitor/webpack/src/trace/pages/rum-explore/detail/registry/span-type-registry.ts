@@ -24,18 +24,32 @@
  * IN THE SOFTWARE.
  */
 import { RumModeEnum } from '../../constants';
-import { RumCardToneEnum, RumSectionTypeEnum, RumTimelineFilterCategoryEnum, SectionKeyEnum } from '../constants';
+import { formatUnitValue } from '../../utils';
+import {
+  ERROR_STACK_ROW_KEY,
+  EXCEPTION_STACKTRACE_FIELD,
+  RumCardToneEnum,
+  RumSectionTypeEnum,
+  RumTimelineFilterCategoryEnum,
+  RUM_EVENT_NAME_EXCEPTION,
+  RUM_EVENT_NAME_LONG_TASK_SCRIPT,
+  SectionKeyEnum,
+} from '../constants';
 import { getActionRelated, getErrorRelated, getLongTaskRelated, getViewRelated } from '../services';
+import { RumActionRelatedSpanTypeEnum } from '../typings/related';
 import { EMPTY_TEXT, formatCount } from './card-registry';
 
 import type { IRumFilter, IRumTimeRange, RumModeType } from '../../typings';
 import type {
   IRumCardResolveCtx,
   IRumDetailContext,
+  IRumKeyInfoRowVM,
   IRumRecordDetail,
   IRumRelatedData,
+  IRumScriptRowVM,
   IRumSparklinePoint,
   IRumSummaryCardVM,
+  RumActionRelatedSpanType,
   RumSectionType,
   RumTimelineFilterCategoryType,
 } from '../typings';
@@ -52,8 +66,17 @@ export type IRumExtraCardBuilder = (ctx: IRumCardResolveCtx) => null | Omit<IRum
 export interface IRumSpanTypeDetailConfig {
   /** 追加到指定区块尾部的卡片，key 为区块标识 */
   extraCards?: Record<string, IRumExtraCardBuilder[]>;
+  /** 追加到指定键值行区块尾部的行，key 为区块标识 */
+  extraKeyInfoRows?: Record<string, (ctx: IRumCardResolveCtx) => IRumKeyInfoRowVM[]>;
   /** 追加在接口区块之后的前端扩展区块 */
   extraSections?: IRumExtraSection[];
+  /**
+   * 前端不展示的接口区块标识（信息已由扩展区块或键值行覆盖）。
+   * 传数组时对所有情况生效；传谓词时按上下文（如资源类型）动态给出隐藏集合。
+   */
+  hiddenSections?: ((ctx: IRumCardResolveCtx) => string[]) | string[];
+  /** 覆盖指定区块的标题，key 为区块标识；返回空串时沿用 SECTION_TITLE_MAP 的兜底 */
+  sectionTitles?: Record<string, (ctx: IRumCardResolveCtx) => string>;
   /** 关联数据加载器，结果注入卡片推导上下文的 related */
   loadRelated?: (
     context: IRumDetailContext,
@@ -68,6 +91,8 @@ interface IRumExtraSection {
   /** summary_cards 区块的卡片构造器 */
   cards?: IRumExtraCardBuilder[];
   key: string;
+  /** script_table 区块的行构造器 */
+  scriptRows?: (ctx: IRumCardResolveCtx) => IRumScriptRowVM[];
   type: RumSectionType;
   /** key_value_list 区块的行构造器 */
   keyValues?: (ctx: IRumCardResolveCtx) => Array<{ label: string; value: string }>;
@@ -75,24 +100,31 @@ interface IRumExtraSection {
 
 /**
  * 计数类卡片：传了 onClick 的卡片有值时以可点击样式呈现（主值下划线 + 手型光标），
- * 0 或缺失时退化为普通文本且不可点击。
+ * 0 或缺失时退化为普通文本且不可点击；clickableWhenEmpty 用于 Action「关联计数」这类
+ * 无论计数是否为 0 都需要点击定位的卡片（主值始终带下划线可点击）；
+ * keepTone 用于纯展示计数卡，保留声明的主值配色。
  * @param onClick 点击处理，通过 ctx.handlers 使用抽屉的交互能力
  */
 const countCard =
   (
     config: Omit<IRumSummaryCardVM, 'key' | 'value'>,
     relatedKey: keyof IRumRelatedData,
-    onClick?: (ctx: IRumCardResolveCtx) => void
+    onClick?: (ctx: IRumCardResolveCtx) => void,
+    options?: { keepTone?: boolean; clickableWhenEmpty?: boolean }
   ): IRumExtraCardBuilder =>
   ctx => {
     const count = Number(ctx.related[relatedKey] ?? Number.NaN);
     const hasValue = Number.isFinite(count);
-    const clickable = hasValue && count > 0 && !!onClick;
+    const clickable = !!onClick && (options?.clickableWhenEmpty || (hasValue && count > 0));
     const click = clickable && onClick ? () => onClick(ctx) : undefined;
     return {
       ...config,
       value: hasValue ? formatCount(count) : EMPTY_TEXT,
-      tone: clickable ? (config.tone ?? RumCardToneEnum.LINK) : RumCardToneEnum.DEFAULT,
+      tone: options?.keepTone
+        ? config.tone
+        : clickable
+          ? (config.tone ?? RumCardToneEnum.LINK)
+          : RumCardToneEnum.DEFAULT,
       click,
     };
   };
@@ -102,6 +134,15 @@ const switchTraceContext =
   (category: RumTimelineFilterCategoryType): ((ctx: IRumCardResolveCtx) => void) =>
   ctx =>
     ctx.handlers?.switchTraceContext(category);
+
+/** Action「关联计数」卡片：点击后切到链路上下文，按当前 Action ID 关联的指定类型 Span 高亮定位 */
+const locateRelatedCount =
+  (spanType: RumActionRelatedSpanType): ((ctx: IRumCardResolveCtx) => void) =>
+  ctx => {
+    const actionId = String(ctx.related.targetActionId ?? '');
+    if (!actionId) return;
+    ctx.handlers?.locateRelatedCount?.(spanType, actionId);
+  };
 
 /** 从 Error 详情的关键信息里还原「同一个错误」的过滤条件 */
 function buildErrorFilters(detail: IRumRecordDetail): IRumFilter[] {
@@ -121,31 +162,124 @@ function buildErrorFilters(detail: IRumRecordDetail): IRumFilter[] {
     .map(field => ({ key: field, operator: 'equal', value: [String(merged[field])] }));
 }
 
-export const SPAN_TYPE_DETAIL_CONFIG: Record<string, IRumSpanTypeDetailConfig> = {
-  action: {
-    extraCards: {
-      [SectionKeyEnum.KEY_INFO]: [
-        countCard(
-          { label: t('触发请求数'), tone: RumCardToneEnum.LINK },
-          'resourceCount',
-          switchTraceContext(RumTimelineFilterCategoryEnum.REQUEST)
-        ),
-        countCard(
-          { label: t('错误数'), tone: RumCardToneEnum.DANGER },
-          'errorCount',
-          switchTraceContext(RumTimelineFilterCategoryEnum.ERROR)
-        ),
-        countCard(
-          { label: t('Long Tasks 数'), tone: RumCardToneEnum.LINK },
-          'longTaskCount',
-          switchTraceContext(RumTimelineFilterCategoryEnum.SLOW_NODE)
-        ),
-      ],
+/**
+ * 从 origin_data.events 里按事件名取事件：堆栈与长任务脚本都逐字段取自同一条事件，
+ * 不从 display 字段或 source_url 反解析。事件缺失时返回空数组。
+ */
+function pickEventsByName(ctx: IRumCardResolveCtx, name: string): Array<{ attributes?: Record<string, unknown> }> {
+  const events = ctx.originData?.events;
+  if (!Array.isArray(events)) return [];
+  return events.filter(event => String(event?.name ?? '') === name);
+}
+
+/**
+ * Error「异常信息」追加的「堆栈信息」行：
+ * 直接取 origin_data.events[] 中 name = exception 的事件，堆栈落在 attributes['exception.stacktrace']；
+ * 未上报堆栈时隐藏入口。点击后展开原始数据面板 Events 块内的全部折叠分组并滚动过去。
+ */
+function buildErrorExtraRows(ctx: IRumCardResolveCtx): IRumKeyInfoRowVM[] {
+  const stacktrace = pickEventsByName(ctx, RUM_EVENT_NAME_EXCEPTION)
+    .map(event => String(event?.attributes?.[EXCEPTION_STACKTRACE_FIELD] ?? ''))
+    .find(value => !!value);
+  if (!stacktrace) return [];
+  return [
+    {
+      key: ERROR_STACK_ROW_KEY,
+      label: `${t('堆栈信息')}：`,
+      value: t('点击定位'),
+      link: true,
+      onClick: ctx.handlers?.locateErrorStack,
     },
+  ];
+}
+
+/**
+ * 从 origin_data.events 逐条提取 name = long_task.script 的事件，组装归因脚本表格的行。
+ * 每个脚本事件对应一行，四个字段都从同一条事件内取，不从 source_url 解析；耗时缺失展示 --。
+ */
+function buildScriptRows(ctx: IRumCardResolveCtx): IRumScriptRowVM[] {
+  return pickEventsByName(ctx, RUM_EVENT_NAME_LONG_TASK_SCRIPT).map((event, index) => {
+    const attributes = event?.attributes ?? {};
+    const sourceUrl = String(attributes['long_task.script.source_url'] ?? '');
+    const rawDuration = attributes['long_task.script.duration'];
+    const hasDuration =
+      rawDuration !== null && rawDuration !== undefined && rawDuration !== '' && Number.isFinite(Number(rawDuration));
+    return {
+      key: `${index}:${sourceUrl}`,
+      sourceUrl,
+      invoker: String(attributes['long_task.script.invoker'] ?? ''),
+      position: String(attributes['long_task.script.source_char_position'] ?? ''),
+      duration: hasDuration ? formatUnitValue(rawDuration, 'ms') : '',
+    };
+  });
+}
+
+/** XHR / Fetch 资源地址标题，其余静态资源展示「资源地址」（与设计稿两种类型一致） */
+function buildResourceAddressTitle(ctx: IRumCardResolveCtx): string {
+  const resourceType = String(ctx.originData?.attributes?.['resource.type'] ?? '').toLowerCase();
+  const isXhrLike = resourceType === 'xhr' || resourceType === 'fetch';
+  return isXhrLike ? t('请求地址') : t('资源地址');
+}
+
+export const SPAN_TYPE_DETAIL_CONFIG: Record<string, IRumSpanTypeDetailConfig> = {
+  resource: {
+    /**
+     * Resource 详情按设计稿只有「请求地址」「请求时序 + 资源传输信息」两组内容：
+     * 关键信息（Method / 总耗时 / HTTP 状态 / 响应大小 四张卡片）已由请求地址区块与资源传输信息面板覆盖，不再渲染；
+     * 「资源详情」区块（资源类型 / 路径模板 / 协议 三张卡片）按设计稿对所有资源类型统一移除。
+     */
+    hiddenSections: [SectionKeyEnum.KEY_INFO, SectionKeyEnum.RESOURCE_INFO] as string[],
+    /** 请求地址 / 资源地址标题按资源类型区分，XHR / Fetch 才有「请求地址」语义 */
+    sectionTitles: {
+      [SectionKeyEnum.KEY_INFO_LIST]: buildResourceAddressTitle,
+    },
+  },
+
+  action: {
+    /**
+     * Action 详情按设计稿只有「操作信息」与「关联计数」两个区块：
+     * 交互类型、目标元素已在操作信息的键值行里给出，关键信息区块不再重复渲染
+     */
+    hiddenSections: [SectionKeyEnum.KEY_INFO],
+    extraSections: [
+      {
+        key: SectionKeyEnum.RELATED_COUNT,
+        type: RumSectionTypeEnum.SUMMARY_CARDS,
+        cards: [
+          countCard(
+            { label: t('资源数（同 ID 记录）'), tone: RumCardToneEnum.LINK, cardCls: 'related-count-card' },
+            'resourceCount',
+            locateRelatedCount(RumActionRelatedSpanTypeEnum.RESOURCE),
+            { keepTone: true, clickableWhenEmpty: true }
+          ),
+          countCard(
+            { label: t('异常数（同 ID 记录）'), tone: RumCardToneEnum.DANGER, cardCls: 'related-count-card' },
+            'errorCount',
+            locateRelatedCount(RumActionRelatedSpanTypeEnum.ERROR),
+            { keepTone: true, clickableWhenEmpty: true }
+          ),
+          countCard(
+            { label: t('长任务数量（同 ID 记录）'), tone: RumCardToneEnum.WARNING, cardCls: 'related-count-card' },
+            'longTaskCount',
+            locateRelatedCount(RumActionRelatedSpanTypeEnum.LONG_TASK),
+            { keepTone: true, clickableWhenEmpty: true }
+          ),
+        ],
+      },
+    ],
     loadRelated: (context, mode, detail) => getActionRelated(context, mode, detail),
   },
 
   long_task: {
+    /** 归因脚本取自 origin_data.events，关键信息区块的字段已在「长任务信息」键值行覆盖 */
+    hiddenSections: [SectionKeyEnum.KEY_INFO],
+    extraSections: [
+      {
+        key: SectionKeyEnum.SCRIPT,
+        type: RumSectionTypeEnum.SCRIPT_TABLE,
+        scriptRows: buildScriptRows,
+      },
+    ],
     loadRelated: (context, mode, detail) => {
       const keyInfo = detail.sections?.find(section => section.key === SectionKeyEnum.KEY_INFO);
       const data = (keyInfo?.data ?? {}) as Record<string, Record<string, unknown>>;
@@ -155,43 +289,28 @@ export const SPAN_TYPE_DETAIL_CONFIG: Record<string, IRumSpanTypeDetailConfig> =
   },
 
   error: {
-    extraCards: {
-      [SectionKeyEnum.KEY_INFO]: [
-        countCard(
-          { label: t('影响用户'), tone: RumCardToneEnum.DEFAULT, footer: [{ text: t('当前查询范围 · 相同错误信息') }] },
-          'userCount'
-        ),
-        countCard(
-          { label: t('发生次数'), tone: RumCardToneEnum.DEFAULT, footer: [{ text: t('当前查询范围') }] },
-          'occurrenceCount'
-        ),
-      ],
+    /**
+     * Error 详情按设计稿只有「异常信息」与「影响范围」两个区块：
+     * 关键信息（错误类型 / 来源文件）已被头部徽标与「异常信息」行覆盖，不再渲染。
+     */
+    hiddenSections: [SectionKeyEnum.KEY_INFO],
+    extraKeyInfoRows: {
+      [SectionKeyEnum.KEY_INFO_LIST]: buildErrorExtraRows,
     },
     extraSections: [
       {
         key: SectionKeyEnum.IMPACT,
         type: RumSectionTypeEnum.SUMMARY_CARDS,
         cards: [
-          ctx => {
-            const count = Number(ctx.related.userCount ?? Number.NaN);
-            const growth = Number(ctx.related.userGrowthRate ?? 0);
-            return {
-              label: t('影响用户数'),
-              value: Number.isFinite(count) ? formatCount(count) : EMPTY_TEXT,
-              /** 环比为 0 时不展示涨跌标签 */
-              growthRate: growth
-                ? {
-                    text: `${growth > 0 ? '+' : ''}${growth}%`,
-                    tone: growth > 0 ? RumCardToneEnum.DANGER : RumCardToneEnum.SUCCESS,
-                  }
-                : undefined,
-              footer: [{ text: t('当前查询范围 · 独立用户数') }],
-            };
-          },
-          countCard(
-            { label: t('影响会话数'), footer: [{ text: t('当前查询范围 · 独立 session_id 数') }] },
-            'sessionCount'
-          ),
+          countCard({ label: t('发生次数'), tone: RumCardToneEnum.LINK, cardCls: 'impact-card' }, 'occurrenceCount', undefined, {
+            keepTone: true,
+          }),
+          countCard({ label: t('影响用户数'), tone: RumCardToneEnum.WARNING, cardCls: 'impact-card' }, 'userCount', undefined, {
+            keepTone: true,
+          }),
+          countCard({ label: t('影响会话数'), tone: RumCardToneEnum.WARNING, cardCls: 'impact-card' }, 'sessionCount', undefined, {
+            keepTone: true,
+          }),
           ctx => {
             /** 关联数据已是 { time, value } 结构，直接透传给 sparkline；无趋势数据时整张卡片不渲染 */
             const trend = (ctx.related.trend ?? []) as IRumSparklinePoint[];
@@ -199,8 +318,9 @@ export const SPAN_TYPE_DETAIL_CONFIG: Record<string, IRumSpanTypeDetailConfig> =
             return {
               label: t('24 小时趋势'),
               value: '',
+              hint: t('每 1h 一桶'),
               sparkline: trend,
-              footer: [{ text: t('每 1h 一桶') }],
+              cardCls: 'impact-card',
             };
           },
         ],

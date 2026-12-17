@@ -408,6 +408,7 @@ class QueryDataByPromqlResource(UnifyQueryAPIResource):
         bk_biz_ids = serializers.ListField(child=serializers.CharField(), allow_empty=True, required=False)
         step = serializers.RegexField(required=False, regex=r"^\d+(ms|s|m|h|d|w|y)$")
         timezone = serializers.CharField(required=False)
+        not_time_align = serializers.BooleanField(required=False)
         down_sample_range = serializers.CharField(allow_blank=True, required=False)
         # 背景：默认情况下，unify-query 会对查询结果进行时序对齐，叠加上 SaaS 默认 drop 最后一个数据点逻辑，会导致数据不准确，
         # 该默认行为对基于一段时间配置汇总数据的视图非常不友好，会出现较大的误差，或者直接无数据。

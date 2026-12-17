@@ -24,20 +24,20 @@ def raw_field(name: str, field_type: str = FieldTypeEnum.KEYWORD.value) -> Field
     return replace(spec, field_name=name, field_type=spec.field_type or field_type)
 
 
-TRACE_COUNT = FieldSpec("trace_count", _("Trace 数量"), field_type="long", is_real=False)
-ERROR_COUNT = FieldSpec("error_count", _("错误数量"), field_type="long", is_real=False)
-JS_ERROR_COUNT = FieldSpec("js_error_count", _("JS 异常数量"), field_type="long", is_real=False)
-ACTION_COUNT = FieldSpec("action_count", _("动作数量"), field_type="long", is_real=False)
+TRACE_COUNT = FieldSpec("trace_count", _("关联 Trace 数"), field_type="long", is_real=False)
+ERROR_COUNT = FieldSpec("error_count", _("错误数"), field_type="long", is_real=False)
+JS_ERROR_COUNT = FieldSpec("js_error_count", _("JS 异常数"), field_type="long", is_real=False)
+ACTION_COUNT = FieldSpec("action_count", _("操作数"), field_type="long", is_real=False)
 FRUSTRATION_COUNT = FieldSpec(
     "frustration_count",
-    _("挫败行为数"),
+    _("异常点击数"),
     field_type="long",
     is_real=False,
     extra_config={"hover": hover.FRUSTRATION_COUNT},
 )
-REQUEST_COUNT = FieldSpec("request_count", _("API 请求数量"), field_type="long", is_real=False)
-REQUEST_ERROR_COUNT = FieldSpec("request_error_count", _("API 错误请求数量"), field_type="long", is_real=False)
-LONG_TASK_COUNT = FieldSpec("long_task_count", _("Long Task 数量"), field_type="long", is_real=False)
+REQUEST_COUNT = FieldSpec("request_count", _("请求数"), field_type="long", is_real=False)
+REQUEST_ERROR_COUNT = FieldSpec("request_error_count", _("失败请求数"), field_type="long", is_real=False)
+LONG_TASK_COUNT = FieldSpec("long_task_count", _("长任务数"), field_type="long", is_real=False)
 
 COUNT_FIELDS: tuple[FieldSpec, ...] = (
     TRACE_COUNT,

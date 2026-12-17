@@ -1,6 +1,6 @@
 # @blueking/apm-vue3-for-vue2
 
-> 把蓝鲸监控的**告警中心**与 **Trace 检索**（`src/trace`，Vue3 + TSX 工程）打成可嵌入的 Vue3 子应用，
+> 把蓝鲸监控的**告警中心**、**Trace 检索**和 **Profiling 检索**（`src/trace`，Vue3 + TSX 工程）打成可嵌入的 Vue3 子应用，
 > 供 **Vue2 宿主**（APM 等）在自己的页面里挂载，无需整站迁移到 Vue3。
 >
 > 如果你的工程本身是 Vue3、只想复用单个组件（检索筛选、PromQL 编辑器、图表等），
@@ -14,7 +14,7 @@
 npm install @blueking/apm-vue3-for-vue2
 ```
 
-产物：`index.js`（ESM 入口，代码按需拆成同目录若干 chunk）、`index.css`（样式）、`readme.md`。
+主入口 `index.js` 与独立入口 `profiling.js`、`ai-whale.js` 共用 `index.css` 和按需加载的 ESM 模块。
 
 ```ts
 // 样式需要引入一次（建议放在宿主组件或应用入口）
@@ -37,12 +37,20 @@ handle.unmount(); // 宿主销毁前必须调用，否则内存泄漏
 `mountTraceExplore` / `mountTraceSlider` / `mountHostPanel` 用法完全一致。`mountTraceSlider` 的 props 为 `{ isShow, appName, bizId, traceId }`，事件 `sliderClose`。`mountHostPanel` 用于单台主机的系统指标和进程，props 为 `{ isShow, bkHostId, ip, bkCloudId, bkBizId, timeRange, timezone, refreshInterval, activeTab, hostProcessName }`，事件同样是 `sliderClose`。子应用的 Vue3 实例（router / pinia / i18n）由包内自行创建，
 宿主只需提供一个挂载节点。
 
+### APM 服务的 Profiling 页签
+
+从 `@blueking/apm-vue3-for-vue2/profiling` 动态导入 `mountProfilingExplore`，调用方式仍是 `mountProfilingExplore(el, { props, onEvent })`。
+宿主提供 `bizId`、`appName`、`serviceName`、`timeRange`、`timezone`、`refreshInterval`、`refreshImmediate`、`lockTimeRange`、`readonly`，可通过 `exploreQuery` 恢复当前服务的检索快照。
+收到 `queryChange` 时将快照序列化一次交给 CommonPage 的 `profilingQuery` 参数。收到 `timeRangeChange` 时将绝对毫秒区间转换成宿主时区下的时间范围，锁定期间忽略此事件。
+切换服务、应用或页签时清理快照。更新用 `handle.update(props)`，移除前调用 `handle.unmount()`。
+
 ## 2. 导出
 
 | 导出名                                                                          | 说明                                                             |
 | ------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
 | `mountAlarmCenter(el, options)`                                                 | 挂载告警中心，返回 `{ update, unmount }`                         |
 | `mountTraceExplore(el, options)`                                                | 挂载 Trace 检索，返回 `{ update, unmount }`                      |
+| `mountProfilingExplore(el, options)`（`/profiling` 子入口）                     | 挂载 Profiling 检索，返回 `{ update, unmount }`                  |
 | `mountTraceSlider(el, options)`                                                 | 挂载 Trace 详情侧滑，返回 `{ update, unmount }`                  |
 | `mountHostPanel(el, options)`                                                   | 挂载单台主机的系统指标和进程抽屉，返回 `{ update, unmount }`     |
 | `AlarmCenterApm` / `TraceExploreApm` / `TraceSliderApm` / `HostObservePanelApm` | 根组件，供已有 Vue3 应用直接渲染（需自备 router / pinia / i18n） |
@@ -72,5 +80,5 @@ handle.unmount(); // 宿主销毁前必须调用，否则内存泄漏
 - **挂载期间的 `window.i18n`**：子应用加载时会临时使用宿主的 `window.i18n`，宿主可在 `await import`
   前后保存并恢复，避免全局被污染（参考 monitor-ui 内 `apm-alarm-center` 容器的实现）。
 - **异步挂载竞态**：`mount` 是在 `await import` 之后调用的，宿主组件若在此期间被销毁，需用标志位跳过挂载。
-- **嵌入态差异**：包内通过 `src/trace/common/embed-context.ts` 的运行时上下文识别「已被宿主嵌入」，
-  据此收敛查询的业务范围、隐藏宿主已提供的筛选控件、调整弹层样式，无需宿主额外配置。
+- **嵌入态差异**：Trace 检索等使用 `src/trace/common/embed-context.ts` 识别嵌入状态。
+  Profiling 通过独立入口收到的 `props` 固定应用和服务，直接复用应用服务检索组件。
