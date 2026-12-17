@@ -26,6 +26,7 @@
 
 
 import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tableFilterOptions } from '@/shared/ui/table/table-state';
 import { AddIcon } from 'tdesign-icons-vue-next';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Button as TButton } from 'tdesign-vue-next';
@@ -62,8 +63,7 @@ import type { IListItemData } from '../../../type';
 import StopTypeDialog from '../stop-type-dialog';
 import AddExistingCollectDialog from '../add-existing-collect-dialog';
 import TableComponent from '../../common-comp/table-component';
-import ClusterFilter from '@/features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.tsx';
-import '@/features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.scss';
+import ClusterFilter from '@/shared/ui/table/controlled-header-filter';
 import BklogPopover from '@/shared/ui/bklog-popover/index';
 import './table-list-v1.scss';
 
@@ -462,26 +462,6 @@ export default defineComponent({
       }
 
       return filterMaskingByToggle(MENU_LIST.filter(item => item.key !== (status !== 'terminated' ? 'start' : 'stop')));
-    };
-
-    /**
-     * 获取表格过滤配置
-     * @param filter - 过滤选项数组
-     * @returns 过滤配置对象
-     */
-    const getColumnsFilter = (filter: Array<{ label: string; value: string; key?: string }>) => {
-      const data = filter.map(item => ({
-        ...item,
-        label: item.label || item.key || '',
-      }));
-      return {
-        type: 'single',
-        list: [{ label: t('全部'), value: '' }, ...data],
-        confirmEvents: ['onChange'],
-        popupProps: {
-          overlayInnerClassName: 't-table__list-filter-input--sticky custom-filter-popup',
-        },
-      };
     };
 
     /**
@@ -941,7 +921,7 @@ export default defineComponent({
                     )}
                   </span>
                 ),
-                filter: getColumnsFilter(IS_RELATED_SPACE_ENUM),
+                filter: tableFilterOptions(IS_RELATED_SPACE_ENUM, false, { allLabel: t('全部'), compact: true }),
               },
             ]
           : []),
@@ -950,21 +930,21 @@ export default defineComponent({
           colKey: 'log_access_type',
           width: 140,
           cell: (h: unknown, { row }: { row: ITableRowData }) => <span>{row.log_access_type_name || '--'}</span>,
-          filter: getColumnsFilter(GLOBAL_CATEGORIES_ENUM),
+          filter: tableFilterOptions(GLOBAL_CATEGORIES_ENUM, false, { allLabel: t('全部') }),
         },
         {
           title: t('日志类型'),
           colKey: 'collector_scenario_id',
           width: 100,
           cell: (h: unknown, { row }: { row: ITableRowData }) => <span>{row.collector_scenario_name || '--'}</span>,
-          filter: getColumnsFilter(COLLECTOR_SCENARIO_ENUM),
+          filter: tableFilterOptions(COLLECTOR_SCENARIO_ENUM, false, { allLabel: t('全部') }),
         },
         {
           title: t('集群名'),
           colKey: 'storage_display_name',
           minWidth: 140,
           ellipsis: true,
-          filter: getColumnsFilter(IFilterValues.value.storage_display_name),
+          filter: tableFilterOptions(IFilterValues.value.storage_display_name, false, { allLabel: t('全部') }),
         },
         {
           title: t('过期时间'),
@@ -983,7 +963,6 @@ export default defineComponent({
               <ClusterFilter
                 title={t('标签')}
                 searchable
-                popoverMinWidth={200}
                 select={tagSelect.value}
                 selectList={filterLabelList.value}
                 toggle={() => handleToggleTagSelect()}
@@ -1013,14 +992,14 @@ export default defineComponent({
           colKey: 'status',
           width: 100,
           cell: (h: unknown, { row }: { row: ITableRowData }) => renderStatus(row),
-          filter: getColumnsFilter(STATUS_ENUM_FILTER),
+          filter: tableFilterOptions(STATUS_ENUM_FILTER, false, { allLabel: t('全部'), compact: true }),
         },
         {
           title: t('创建人'),
           colKey: 'created_by',
           width: 100,
           cell: (h: unknown, { row }: { row: ITableRowData }) => getName(row.created_by),
-          filter: getColumnsFilter(IFilterValues.value.created_by),
+          filter: tableFilterOptions(IFilterValues.value.created_by, false, { allLabel: t('全部') }),
         },
         {
           title: t('创建时间'),
@@ -1035,7 +1014,7 @@ export default defineComponent({
           width: 100,
           colKey: 'updated_by',
           cell: (h: unknown, { row }: { row: ITableRowData }) => getName(row.updated_by),
-          filter: getColumnsFilter(IFilterValues.value.updated_by),
+          filter: tableFilterOptions(IFilterValues.value.updated_by, false, { allLabel: t('全部') }),
         },
         {
           title: t('更新时间'),

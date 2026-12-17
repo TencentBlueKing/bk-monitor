@@ -52,6 +52,7 @@ import * as authorityMap from '@/shared/lib/authority-map';
 import { formatFileSize, isIPv6, getDefaultSettingSelectFiled, setDefaultSettingSelectFiled } from '@/shared/lib/util';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
+import { tableFilterOptions } from '@/shared/ui/table/table-state';
 import useLocale from '@/shared/composables/use-locale';
 import useRouter from '@/shared/composables/use-router';
 
@@ -736,16 +737,6 @@ export default defineComponent({
         Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value == null ? '' : String(value)])),
       );
     };
-    const singleColumnFilter = (list: Array<{ label: string; value: string | number }>) => ({
-      type: 'single' as const,
-      list,
-      showConfirmAndReset: false,
-      confirmEvents: ['onChange'],
-      popupProps: {
-        showArrow: false,
-        overlayInnerClassName: 't-table__list-filter-input--sticky custom-filter-popup',
-      },
-    });
 
     const tableColumns = computed<PrimaryTableCol[]>(() => [
       {
@@ -785,10 +776,7 @@ export default defineComponent({
               minWidth: '80',
               className: 'filter-column',
               cell: (_h, props) => props.row.source_name || '--',
-              filter: singleColumnFilter([
-                { label: t('全部'), value: '' },
-                ...sourceFilters.value.map((item) => ({ label: item.text, value: item.value })),
-              ]),
+              filter: tableFilterOptions(sourceFilters.value, false, { allLabel: t('全部'), compact: true }),
             } satisfies PrimaryTableCol,
           ]
         : []),
@@ -806,10 +794,11 @@ export default defineComponent({
               minWidth: '110',
               className: 'filter-column',
               cell: (_h, { row }) => getStateText(row.cluster_config.cluster_id),
-              filter: singleColumnFilter([
-                { label: t('全部'), value: '' },
-                ...sourceStateFilters.value.map((item) => ({ label: item.text, value: String(item.value) })),
-              ]),
+              filter: tableFilterOptions(
+                sourceStateFilters.value.map(item => ({ text: item.text, value: String(item.value) })),
+                false,
+                { allLabel: t('全部'), compact: true },
+              ),
             } satisfies PrimaryTableCol,
           ]
         : []),
