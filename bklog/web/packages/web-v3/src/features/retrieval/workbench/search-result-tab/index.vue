@@ -6,6 +6,7 @@ import { ServicesInstance } from '@/platform/services';
 
   import { getFeatureToggleStatus, isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
   import useLocale from '@/shared/composables/use-locale';
+  import { readRuntimeFlag } from '@/shared/utils/runtime-flags';
 
   import { computed, onMounted, ref, watch } from 'vue';
   import { useRoute } from "vue-router";
@@ -55,7 +56,7 @@ import { ServicesInstance } from '@/platform/services';
     return isFeatureToggleOn('bkdata_aiops_toggle', String(bkBizId.value), { defaultEnabled: isLocalToggle });
   });
 
-  const isExternal = computed(() => window.IS_EXTERNAL === true);
+  const isExternal = computed(() => readRuntimeFlag('IS_EXTERNAL'));
   const isSceneMode = computed(() => store.isSceneMode);
   const isClusteringEnable = computed(() => isAiopsToggle.value && !isSceneMode.value && !isPlatformIndex.value);
   const isChartEnable = computed(

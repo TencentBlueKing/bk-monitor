@@ -120,9 +120,11 @@
                       v-else
                       v-model.trim="props.row.alias_name"
                       class="alias-name"
-                      @blur="checkAliasNameItem(props.row)"
+                      :status="props.row.fieldErr ? 'error' : 'default'"
+                      @focus="editingAliasRow = props.row"
+                      @blur="handleAliasBlur(props.row)"
                     ></t-input>
-                    <template v-if="props.row.fieldErr">
+                    <template v-if="!isPreviewMode && props.row.fieldErr">
                       <i
                         v-log-tooltip.top="props.row.fieldErr"
                         style="right: 8px"
@@ -137,8 +139,10 @@
                   :class="{ 'is-required is-error': props.row.fieldErr }"
                 >
                   <t-input
+                    :ref="`fieldName-${props.row.field_index}`"
                     v-model.trim="props.row.field_name"
-                    class="participle-disabled-input"
+                    class="field-name-input participle-disabled-input"
+                    :status="props.row.fieldErr ? 'error' : 'default'"
                     :disabled="getFieldEditDisabled(props.row)"
                     @blur="checkFieldNameItem(props.row)"
                   ></t-input>
@@ -168,6 +172,7 @@
                     :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
                     v-model:value="props.row.field_type"
                     :clearable="false"
+                    :status="props.row.typeErr ? 'error' : 'default'"
                     :disabled="props.row.is_delete || isSetDisabled"
                     @change="
                       value => {
@@ -492,6 +497,7 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
         currentIsCaseSensitive: false,
         builtFieldVisible: false,
         keyword: '',
+        editingAliasRow: null,
         participleList: [
           {
             id: 'default',
@@ -569,16 +575,21 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
         return [...this.tableList, ...this.builtFields];
       },
       changeTableList() {
-        let currentTableList = this.builtFieldVisible ? this.tableAllList : this.tableList;
-        if (this.keyword) {
-          const query = this.keyword.toLowerCase();
-          currentTableList = currentTableList.filter(
-            item =>
-              item.field_name.toLowerCase().includes(query) ||
-              (item.query_alias?.toLowerCase().includes(query) ?? false),
-          );
+        const currentTableList = this.builtFieldVisible ? this.tableAllList : this.tableList;
+        const query = this.keyword?.toLowerCase();
+        const matches = row =>
+          !query ||
+          row === this.editingAliasRow ||
+          [row.field_name, row.alias_name, row.query_alias].some(name => name?.toLowerCase().includes(query));
+        const rows = [];
+        for (const row of currentTableList) {
+          const matched = matches(row);
+          if (matched) rows.push(row);
+          if (row.expand && row.children?.length) {
+            rows.push(...(matched ? row.children : row.children.filter(matches)));
+          }
         }
-        return currentTableList.flatMap(row => (row.expand && row.children?.length ? [row, ...row.children] : [row]));
+        return rows;
       },
       getParticipleWidth() {
         return useApplicationStore().isEnLanguage ? '65' : '50';
@@ -600,6 +611,7 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
     methods: {
     tableTitle,
       reset() {
+        this.editingAliasRow = null;
         const arr = [];
         const copyFields = cloneReactiveData(this.fields); // option指向地址bug
         const errTemp = {
@@ -752,8 +764,25 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
         this.currentTokenizeOnChars = state === 'custom' ? this.originalTextTokenizeOnChars : '';
       },
       judgeNumber,
+      async appendField(field) {
+        this.keyword = '';
+        let maxIndex = 0;
+        for (const row of this.tableAllList) {
+          maxIndex = Math.max(maxIndex, Number(row.field_index) || 0);
+          for (const child of row.children ?? []) {
+            maxIndex = Math.max(maxIndex, Number(child.field_index) || 0);
+          }
+        }
+        const fieldIndex = maxIndex + 1;
+        this.tableList.push({ ...field, field_index: fieldIndex, fieldErr: '', aliasErr: '', typeErr: false });
+        await this.$nextTick();
+        const input = this.$refs[`fieldName-${fieldIndex}`];
+        input?.$el?.scrollIntoView?.({ block: 'nearest' });
+        input?.focus?.();
+      },
       getData() {
-        const data = cloneReactiveData(this.changeTableList);
+        // 搜索、内置字段开关和子行展开只影响展示，不改变编辑快照或提交范围。
+        const data = cloneReactiveData(this.tableList);
 
         data.forEach(item => {
           if (Object.prototype.hasOwnProperty.call(item, 'fieldErr')) {
@@ -807,6 +836,7 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
             let result = true;
             this.formData.tableList.forEach(row => {
               if (!this.checkTypeItem(row)) {
+                this.revealInvalidField(row);
                 result = false;
               }
             });
@@ -863,9 +893,9 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
             this.formData.tableList.forEach(row => {
               // 如果有重命名，不判断字段名，判断重命名，如果为内置字段不判断
               if (!row.is_built_in) {
-                const hasAliasNameIssue = row.alias_name && !this.checkAliasNameItem(row);
-                const hasFieldNameIssue = this.checkFieldNameItem(row);
-                if (hasAliasNameIssue || hasFieldNameIssue) {
+                const isValid = row.alias_name ? this.checkAliasNameItem(row) : !this.checkFieldNameItem(row);
+                if (!isValid) {
+                  this.revealInvalidField(row);
                   result = false;
                 }
               }
@@ -882,6 +912,13 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
           }
         });
       },
+      handleAliasBlur(row) {
+        this.editingAliasRow = null;
+        if (!this.checkAliasNameItem(row)) this.revealInvalidField(row);
+      },
+      revealInvalidField(row) {
+        if (this.keyword && !this.changeTableList.includes(row)) this.keyword = '';
+      },
       checkAliasNameItem(row) {
         const { field_name: fieldName, alias_name: aliasName, is_delete: isDelete } = row;
         if (isDelete) {
@@ -895,6 +932,7 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
           }
           if (aliasName === fieldName) {
             row.fieldErr = this.$t('重命名与字段名重复');
+            return false;
           }
           if (
             this.globalsData.field_built_in.find(item => item.id === aliasName.toLocaleLowerCase()) &&
@@ -908,34 +946,8 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
         row.fieldErr = '';
         return true;
       },
-      checkAliasName() {
-        return new Promise((resolve, reject) => {
-          try {
-            let result = true;
-            this.formData.tableList.forEach(row => {
-              if (!row.is_built_in && !this.checkAliasNameItem(row)) {
-                result = false;
-              }
-            });
-            if (result) {
-              resolve();
-            } else {
-              console.warn('AliasName校验错误');
-              reject(result);
-            }
-          } catch (err) {
-            console.warn('AliasName校验错误');
-            reject(err);
-          }
-        });
-      },
-
       validateFieldTable() {
-        const promises = [];
-        promises.push(this.checkAliasName());
-        promises.push(this.checkFieldName());
-        promises.push(this.checkType());
-        return promises;
+        return [this.checkFieldName(), this.checkType()];
       },
       // visibleHandle() {
       //   if (this.isSettingDisable) return;
@@ -1051,7 +1063,7 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
         if (row.is_built_in) {
           return true;
         }
-        return !row.alias_name;
+        return !row.alias_name && row !== this.editingAliasRow;
       },
       validateInput(row) {
         if (!row.field_name) {
@@ -1109,6 +1121,20 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
         display: flex;
         align-items: center;
 
+        .field-name-box {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+          align-items: center;
+          width: 100%;
+
+          .alias-name {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+        }
+
         .ext-btn {
           font-size: 18px;
           cursor: pointer;
@@ -1117,6 +1143,24 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
             transform: rotate(-90deg);
           }
         }
+      }
+
+      .field-name-box,
+      :deep(.t-form__controls-content) {
+        position: relative;
+
+        &:has(.tooltips-icon) {
+          padding-right: var(--bklog-space-24);
+        }
+      }
+
+      .tooltips-icon {
+        position: absolute;
+        top: 50%;
+        font-size: var(--bklog-font-large);
+        color: var(--bklog-status-error);
+        cursor: pointer;
+        transform: translateY(-50%);
       }
 
       :deep(.bk-table-body) {

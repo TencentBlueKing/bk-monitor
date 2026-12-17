@@ -120,7 +120,8 @@ export default defineComponent({
       try {
         // 先进行表单验证
         const isValid = await formRef.value.validate();
-        if (!isValid) {
+        // TDesign 校验失败时返回字段错误对象，只有 true 允许提交。
+        if (isValid !== true) {
           return;
         }
 

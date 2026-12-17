@@ -41,11 +41,11 @@ import useLocale from '@/shared/composables/use-locale';
 import {
   NotifyPlugin,
   Form as TForm,
-  FormItem as TFormItem,
   Select as TSelect,
   InputNumber as TInputNumber,
   type FormInstanceFunctions,
 } from 'tdesign-vue-next';
+import { LogFormItem as TFormItem } from '@/shared/ui/form/feedback';
 
 import RuleOperate from './rule-operate/index';
 
@@ -118,7 +118,7 @@ export default defineComponent({
       clustering_fields: [
         {
           required: true,
-          trigger: 'blur' as const,
+          trigger: 'all' as const,
         },
       ],
       max_log_length: [

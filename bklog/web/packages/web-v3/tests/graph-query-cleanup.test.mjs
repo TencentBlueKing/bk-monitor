@@ -1,18 +1,38 @@
-/* Copyright (C) 2021 THL A29 Limited, a Tencent company, MIT License. */
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import * as Vue from 'vue';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
-test('leaving graph analysis aborts SQL generation and query, cancels debounce, and ignores late responses', async () => {
+test('hidden graph defers refresh; leaving aborts SQL generation and query and ignores late responses', async () => {
   const file = new URL(
       '../src/features/retrieval/workbench/search-result-panel/graph-analysis/sql-editor/index.tsx',
       import.meta.url,
     ),
     dependencies = {};
   for (const [, id] of readFileSync(file, 'utf8').matchAll(/from ['"]([^'"]+)['"]/g)) dependencies[id] = {};
-  let mount, unmount, exposed, resolveGeneration, resolveQuery, querySignal, generationSignal;
+  let mount, unmount, exposed, resolveGeneration, resolveQuery, querySignal, generationSignal, refresh;
+  const active = Vue.ref(false);
+  let generations = 0;
   const events = [],
     writes = [],
     cancellations = [];
@@ -23,6 +43,7 @@ test('leaving graph analysis aborts SQL generation and query, cancels debounce, 
   };
   dependencies.vue = {
     ...Vue,
+    inject: (key, fallback) => key === 'bklog.graph.active' ? active : fallback,
     defineComponent: x => x,
     onMounted: fn => {
       mount = fn;
@@ -46,7 +67,7 @@ test('leaving graph analysis aborts SQL generation and query, cancels debounce, 
   };
   dependencies['@/shared/composables/use-retrieve-event'] = {
     __esModule: true,
-    default: () => ({ addEvent: () => {} }),
+    default: () => ({ addEvent: (_, handler) => { refresh = handler; } }),
   };
   dependencies['@/shared/composables/use-resize-observe'] = { __esModule: true, default: () => {} };
   dependencies['lodash-es'] = {
@@ -64,6 +85,7 @@ test('leaving graph analysis aborts SQL generation and query, cancels debounce, 
     ServicesInstance: {
       graphAnalysis: {
         generateSql: (_, config) => {
+          generations++;
           generationSignal = config.signal;
           return new Promise(resolve => {
             resolveGeneration = resolve;
@@ -93,6 +115,12 @@ test('leaving graph analysis aborts SQL generation and query, cancels debounce, 
     },
   );
   mount();
+  refresh();
+  refresh();
+  assert.equal(generations, 0);
+  active.value = true;
+  await Vue.nextTick();
+  assert.equal(generations, 1);
   const request = exposed.handleQueryBtnClick();
   const initialEvents = events.length;
   unmount();

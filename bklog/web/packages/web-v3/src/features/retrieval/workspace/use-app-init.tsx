@@ -723,6 +723,60 @@ export default () => {
     reoverRouteParams();
   });
 
+  // 只接收浏览器前进、后退和手动修改 hash。页面内部的 router.replace 已由操作方提交检索。
+  let historyTarget: string | undefined;
+  const stopHistory = router.options.history.listen(to => {
+    historyTarget = to;
+  });
+  const stopRestore = router.afterEach((to, from, failure) => {
+    if (historyTarget !== to.fullPath) return;
+    historyTarget = undefined;
+    if (failure || to.name !== 'retrieve' || from.path !== to.path || store.isSceneMode) return;
+    const changed = (key: string) => to.query[key] !== from.query[key];
+    if (['spaceUid', 'bizId', 'unionList', 'retrieve_type', 'scene_active'].some(changed)) return;
+
+    const conditions = ['keyword', 'addition', 'search_mode', 'ip_chooser', 'host_scopes'];
+    const time = ['start_time', 'end_time', 'timezone', 'format', 'interval'];
+    const restoreConditions = conditions.some(changed);
+    const restoreTime = time.some(changed);
+    if (!restoreConditions && !restoreTime) return;
+
+    const resolver = new RouteUrlResolver({
+      route: to,
+      resolveFieldList: [...conditions, ...time, 'datePickerValue'],
+    });
+    const params = resolver.convertQueryToStore<Partial<RouteParams> & { interval?: string }>();
+    if (restoreConditions) {
+      const addition = params.addition ?? [];
+      const searchMode = params.search_mode ?? 'ui';
+      store.updateStorage({ [BK_LOG_STORAGE.SEARCH_TYPE]: searchMode === 'sql' ? 1 : 0 });
+      store.updateIndexItemParams({
+        keyword: params.keyword ?? '',
+        addition,
+        search_mode: searchMode,
+        ip_chooser: params.ip_chooser ?? addition.find(item => item.field === '_ip-select_')?.value?.[0] ?? {},
+        host_scopes: params.host_scopes ?? { modules: [], ips: '', target_nodes: [], target_node_type: '' },
+      });
+    }
+    if (restoreTime) {
+      const { start_time, end_time, datePickerValue, timezone, format, interval } = params;
+      store.updateIndexItemParams({
+        ...(start_time && end_time ? { start_time, end_time, datePickerValue } : {}),
+        timezone: timezone ?? store.indexItem.timezone,
+        format: format ?? store.indexItem.format,
+        interval: interval ?? 'auto',
+      });
+    }
+    RetrieveHelper.fire(RetrieveEvent.SEARCH_VALUE_CHANGE);
+    if (!to.query.tab || to.query.tab === 'origin') {
+      store.requestIndexSetQuery().catch(err => console.error('requestIndexSetQuery failed:', err));
+    }
+  });
+  onUnmounted(() => {
+    stopHistory();
+    stopRestore();
+  });
+
   const handleSpaceIdChange = () => {
     cancelPendingRetrieveRequests(store);
     // 与切换场景 tab 相同：取消请求后必须清字段/结果 loading，否则空筛选提前返回会永久转圈

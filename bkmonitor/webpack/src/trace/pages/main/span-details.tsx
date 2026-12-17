@@ -102,7 +102,7 @@ import { LLM_OPEN_SPAN_DETAIL_KEY } from './llm-observation/utils/open-span-deta
 import { formatSpanLinks } from './utils/format-span-links';
 
 import type { Span } from '../../components/trace-view/typings';
-import type { IFlameGraphDataItem } from 'monitor-ui/chart-plugins/hooks/profiling-graph/types';
+import type { IFlameGraphData } from '../../plugins/charts/profiling-graph/profiling-flame-graph/types';
 
 import './span-details.scss';
 import 'vue-json-pretty/lib/styles.css';
@@ -259,7 +259,7 @@ const SpanDetails = defineComponent({
 
     const spans = computed(() => store.spanGroupTree);
 
-    const profilingFlameGraph = shallowRef<IFlameGraphDataItem>(null);
+    const profilingFlameGraph = shallowRef<IFlameGraphData>(null);
 
     /** 主机容器接口 */
     let hostAndContainerCancelToken = null;
@@ -1043,7 +1043,7 @@ const SpanDetails = defineComponent({
 
     async function getFlameGraphData() {
       const { start_time, end_time } = getProfilingTimeRange();
-      const data: IFlameGraphDataItem = await apmProfileQuery(
+      const data: { flame_data?: IFlameGraphData } = await apmProfileQuery(
         {
           bk_biz_id: bizId.value,
           app_name: appName.value,

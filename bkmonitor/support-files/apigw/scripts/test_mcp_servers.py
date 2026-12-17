@@ -72,7 +72,7 @@ def test_only_target_stage_is_rendered_with_existing_backend(stage):
 def test_server_names_and_access_modes_follow_target_stage(stage, is_public):
     servers = _definition(stage)["stages"][0]["mcp_servers"]
     names = [server["name"] for server in servers]
-    assert len(names) == len(set(names)) == 21
+    assert len(names) == len(set(names)) == 22
     assert set(names) == {
         "metadata-query",
         "metrics-query",
@@ -95,6 +95,7 @@ def test_server_names_and_access_modes_follow_target_stage(stage, is_public):
         "metric-collector-query",
         "metric-collector-edit",
         "unified",
+        "ai-whale",
     }
     for server in servers:
         assert not server["name"].startswith("bk-monitor-")
@@ -161,6 +162,10 @@ def test_query_and_write_groups_remain_separate():
     assert servers["metric-collector-query"] | servers["metric-collector-edit"] == _source_operations(
         "metric_collector_mcp.yaml"
     )
+    assert servers["ai-whale"] == _source_operations("ai_whale_mcp.yaml")
+    for other_name, other_ops in servers.items():
+        if other_name != "ai-whale":
+            assert servers["ai-whale"].isdisjoint(other_ops)
 
 
 def test_disabled_sync_makes_no_changes():
@@ -247,7 +252,7 @@ def test_locked_sdk_loads_v2_definition_and_sends_mcp_servers(stage, is_public):
         command = McpCommand()
         definitions = command.get_definition(define=[], file=str(_DEFINITION), namespace="stages")
     assert stages == definitions
-    assert len(definitions[0]["mcp_servers"]) == 21
+    assert len(definitions[0]["mcp_servers"]) == 22
     manager = Mock()
     manager.sync_stage_mcp_servers.return_value = {
         "data": [{"id": 1, "name": f"bk-monitor-{stage}-alarm", "action": "update"}]

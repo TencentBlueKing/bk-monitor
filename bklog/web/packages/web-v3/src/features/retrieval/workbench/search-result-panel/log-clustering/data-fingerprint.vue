@@ -346,6 +346,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
   import TextHighlight from '@/shared/ui/text-highlight';
 
   import { copyMessage, formatDate, deepEqual } from '@/shared/lib/util';
+  import { readRuntimeFlag } from '@/shared/utils/runtime-flags';
   import EmptyStatus from '@/shared/ui/empty-status/index';
   import ClusteringLoader from '@/app/skeleton/clustering-loader';
   import BkUserSelector from '@/shared/ui/user-selector/legacy-contract';
@@ -504,7 +505,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         return useApplicationStore().userMeta?.username;
       },
       isExternal() {
-        return window.IS_EXTERNAL === true;
+        return readRuntimeFlag('IS_EXTERNAL');
       },
     },
     watch: {

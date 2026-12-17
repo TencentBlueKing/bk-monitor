@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { auditBusinessControls } from '../tools/business-control-audit.mjs';
@@ -33,9 +33,22 @@ test('globally used native tags are linked to TDesign, not to the compatibility 
   const bootstrap = readFileSync(new URL('../src/app/bootstrap/configure-app.ts', import.meta.url), 'utf8');
   const nativeImports = bootstrap.match(/import\s*{([^{}]*)}\s*from 'tdesign-vue-next';/)?.[1];
   assert.ok(nativeImports);
-  for (const name of ['Form', 'FormItem', 'Input', 'InputAdornment', 'Textarea', 'Select', 'Option', 'OptionGroup', 'Drawer', 'Popconfirm', 'Table', 'Dialog']) {
+  for (const name of ['Form', 'Input', 'InputAdornment', 'Textarea', 'Select', 'Option', 'OptionGroup', 'Drawer', 'Popconfirm', 'Table', 'Dialog']) {
     assert.match(nativeImports, new RegExp(`\\b${name}\\b`));
     assert.match(bootstrap, new RegExp(`registerComponent\\(app, 'T${name}', ${name}\\)`));
   }
   assert.doesNotMatch(bootstrap, /installLegacyBkControls|legacy-bk-controls/);
+});
+
+test('global and local form items use the same TDesign feedback component', () => {
+  const src = new URL('../src/', import.meta.url);
+  const bootstrap = readFileSync(new URL('app/bootstrap/configure-app.ts', src), 'utf8');
+  assert.match(bootstrap, /import { LogFormItem } from '@\/shared\/ui\/form\/feedback'/);
+  assert.match(bootstrap, /registerComponent\(app, 'TFormItem', LogFormItem\)/);
+  const nativeItem = /import\s*{[^{}]*\bFormItem\b[^{}]*}\s*from\s*['"]tdesign-vue-next['"]/;
+  assert.match(readFileSync(new URL('shared/ui/form/feedback.ts', src), 'utf8'), nativeItem);
+  for (const file of readdirSync(src, { recursive: true })) {
+    if (!/^(features|shared)\/.*\.(?:vue|[jt]sx?)$/.test(file) || file === 'shared/ui/form/feedback.ts') continue;
+    assert.doesNotMatch(readFileSync(new URL(file, src), 'utf8'), nativeItem, file);
+  }
 });

@@ -34,6 +34,56 @@ interface WatermarkOptions {
   font: string; // canvas font
   text: string; // 文本
   textColor: string; // 文本颜色
+  width?: number; // 同一行相邻水印的中心间距
+  height?: number; // 行距
+  rotate?: number; // 旋转角度，单位为度
+  staggered?: boolean; // 隔行错开半个间距
+}
+
+function drawWatermark(ctx: CanvasRenderingContext2D, text: string, options: WatermarkOptions) {
+  const { canvas } = ctx;
+  const { font, textColor, width, height, rotate, staggered } = options;
+  if (width == null && height == null && rotate == null && !staggered) {
+    // 未指定布局的图表沿用原有的测量字体、间距和绘制原点。
+    const size = Math.ceil(ctx.measureText(text).width * 3);
+    canvas.width = size;
+    canvas.height = size;
+    ctx.rotate(-Math.PI / 6);
+    ctx.font = font;
+    ctx.fillStyle = textColor;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, 0, 65);
+    return;
+  }
+
+  const angle = ((rotate ?? -30) * Math.PI) / 180;
+  const cos = Math.abs(Math.cos(angle));
+  const sin = Math.abs(Math.sin(angle));
+  ctx.font = font;
+  const metrics = ctx.measureText(text);
+  const textHeight = metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent || parseFloat(font) || 14;
+  // 交错时两行分别居于 1/4 和 3/4 处。按旋转后的包围盒留出边距，避免长用户名在平铺边界被裁切。
+  const minWidth = metrics.width * cos + textHeight * sin + 16;
+  const minHeight = metrics.width * sin + textHeight * cos + 16;
+  const rowHeight = Math.ceil(Math.max(height ?? 160, minHeight));
+  canvas.width = Math.ceil(Math.max(width ?? 240, staggered ? minWidth * 2 : minWidth));
+  canvas.height = staggered ? rowHeight * 2 : rowHeight;
+
+  // 设置画布尺寸会重置绘图状态，透明度由 textColor 一次性指定。
+  ctx.font = font;
+  ctx.fillStyle = textColor;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  function drawAt(x: number, y: number) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.fillText(text, 0, 0);
+    ctx.restore();
+  }
+  drawAt(canvas.width / (staggered ? 4 : 2), rowHeight / 2);
+  if (staggered) drawAt((canvas.width * 3) / 4, rowHeight * 1.5);
 }
 
 export default class WatermarkDirective {
@@ -49,24 +99,11 @@ export default class WatermarkDirective {
         };
         const options: WatermarkOptions = { ...defaults, ...binding.value };
         const userName = getUserCacheName(options.text);
-        const canvas: HTMLCanvasElement = document.createElement('canvas');
-        const ctx: CanvasRenderingContext2D | null = canvas.getContext('2d');
-        canvas.style.display = 'none';
-        ctx.globalAlpha = 0.5;
-        if (ctx) {
-          const textWidth: number = ctx.measureText(userName).width;
-          const offsetX: number = Math.ceil(textWidth * 3);
-          canvas.width = offsetX;
-          canvas.height = offsetX;
-
-          ctx.rotate(-Math.PI / 6);
-          ctx.font = options.font;
-          ctx.fillStyle = options.textColor;
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'middle';
-
-          ctx.fillText(userName, 0, 120 / 2 + 5);
-        }
+        if (!userName) return;
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        drawWatermark(ctx, userName, options);
         el.style.backgroundImage = `url(${canvas.toDataURL('image/png')})`;
       },
     });

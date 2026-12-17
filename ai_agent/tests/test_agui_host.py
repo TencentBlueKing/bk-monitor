@@ -79,6 +79,19 @@ def test_legacy_session_without_owner_is_checked_against_user_session_list(monke
     assert api.list_chat_session.call_args.kwargs["params"] == {"page": 1, "page_size": 100}
 
 
+@pytest.mark.parametrize("access_only", [True, False])
+@pytest.mark.parametrize("changes", [{"created_by": "user-b"}, {"session_code": "other"}])
+def test_session_detail_conflicts_are_rejected_in_both_modes(access_only, changes):
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    code = "monitor-2-" + "a" * 32
+    row = {"session_code": code, "username": "user-a"}
+    interface.api_client.api.list_chat_session.return_value = {"data": [row]}
+    interface.api_client.api.retrieve_chat_session.return_value = {"data": {**row, **changes}}
+    with pytest.raises(NotFound):
+        interface.retrieve_owned_chat_session(code, username="user-a", access_only=access_only)
+
+
 def test_recent_session_access_reads_current_owner_once_per_request():
     interface = AIDevInterface.__new__(AIDevInterface)
     interface.api_client = Mock()
@@ -345,3 +358,39 @@ def test_agui_sdk_or_save_error_reports_one_failure_and_no_completion(failure):
     statuses = [call.kwargs["status"] for call in reporter.report_request.call_args_list]
     assert statuses.count("error") == 1
     assert "completed" not in statuses
+
+
+def test_update_verified_session_contents_checks_once_and_reuses_snapshot():
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    api = interface.api_client.api
+    api.retrieve_chat_session.return_value = {"result": True, "data": {"username": "alice"}}
+    api.get_chat_session_contents.return_value = {"result": True, "data": [{"id": 17}, {"id": 18}]}
+    api.update_chat_session_content.return_value = {"result": True, "data": {"id": 17}}
+
+    updates = [{"id": 17, "content": "a"}, {"id": 18, "content": "b"}]
+    # Without pre-verified records, checks ownership and history only once for the full batch.
+    results = interface.update_verified_session_contents("s1", updates, username="alice")
+    assert len(results) == 2
+    assert api.retrieve_chat_session.call_count == 1
+    assert api.get_chat_session_contents.call_count == 1
+    assert api.update_chat_session_content.call_count == 2
+
+    # With pre-verified records snapshot, skips redundant ownership and history reads completely.
+    api.retrieve_chat_session.reset_mock()
+    api.get_chat_session_contents.reset_mock()
+    api.update_chat_session_content.reset_mock()
+    interface.update_verified_session_contents(
+        "s1", updates, username="alice", verified_records=[{"id": 17}, {"id": 18}]
+    )
+    api.retrieve_chat_session.assert_not_called()
+    api.get_chat_session_contents.assert_not_called()
+    assert api.update_chat_session_content.call_count == 2
+
+    # Unknown ID is rejected before any PUT is issued.
+    api.update_chat_session_content.reset_mock()
+    with pytest.raises(NotFound):
+        interface.update_verified_session_contents(
+            "s1", [{"id": 99, "content": "x"}], username="alice", verified_records=[{"id": 17}]
+        )
+    api.update_chat_session_content.assert_not_called()

@@ -36,9 +36,9 @@ import {
 } from 'vue';
 
 import { type TableProps, PrimaryTable } from '@blueking/tdesign-ui';
-import { sortTableGraph } from 'monitor-ui/chart-plugins/plugins/profiling-graph/table-graph/utils';
 import { useI18n } from 'vue-i18n';
 
+import { sortTableGraph } from '../../../../utils/profiling';
 import { diffTextColor, formatDiff, formatProfileValue, frameColor, rowValue } from '../../utils/flame-layout';
 import ProfileDetails from './profile-details';
 import ProfilePopup from './profile-popup';

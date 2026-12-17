@@ -104,12 +104,11 @@ export default defineComponent({
      * 是否是编辑状态
      */
     const isEdit = computed(() => !!collectId.value);
+    const isContainer = computed(() => ['container_file', 'container_stdout'].includes(typeKey.value));
     /**
      * 是否需要采集下发
      */
-    const isNeedIssue = computed(() =>
-      ['linux', 'winevent', 'container_file', 'container_stdout'].includes(typeKey.value),
-    );
+    const isNeedIssue = computed(() => isContainer.value || ['linux', 'winevent'].includes(typeKey.value));
     /**
      * 当前步骤流程
      * 根据不同的日志类型（第三方日志、自定义日志、标准日志）和编辑/新建模式返回对应的步骤配置
@@ -365,6 +364,7 @@ export default defineComponent({
         >
           <CollectIssuedSlider
             isShow={showCollectIssuedSlider.value}
+            isContainer={isContainer.value}
             status={currentStatus.value.status}
             config={dataConfig.value}
             collectorConfigId={currentCollectorId.value}

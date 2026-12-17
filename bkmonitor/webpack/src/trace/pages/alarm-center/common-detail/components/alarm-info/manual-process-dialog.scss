@@ -1,7 +1,11 @@
 .manual-process-dialog-wrap {
-  .meal-list {
-    width: 500px;
+  .meal-list,
+  .template-list {
+    width: 100%;
+    max-width: 500px;
+  }
 
+  .meal-list {
     .title {
       position: relative;
       font-size: 12px;
@@ -45,7 +49,6 @@
   }
 
   .template-list {
-    width: 500px;
     margin-top: 8px;
     font-size: 12px;
   }

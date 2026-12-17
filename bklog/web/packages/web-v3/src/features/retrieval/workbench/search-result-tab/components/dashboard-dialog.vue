@@ -7,7 +7,8 @@ import { ServicesInstance } from '@/platform/services';
 
 
   import { BK_LOG_STORAGE } from '@/app/state/store.type.ts';
-  import { Dialog, Form, FormItem, Input, Select, Option, Button, MessagePlugin } from 'tdesign-vue-next';
+  import { Dialog, Form, Input, Select, Option, Button, MessagePlugin } from 'tdesign-vue-next';
+  import { LogFormItem as FormItem } from '@/shared/ui/form/feedback';
   import { filterWithPinyin } from '@/platform/compat/tdesign/select-filter';
   import { useOverlayZIndex } from '@/shared/global/overlay/use-overlay-z-index';
   import 'tdesign-vue-next/es/style/index.css';

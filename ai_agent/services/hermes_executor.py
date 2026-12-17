@@ -204,6 +204,7 @@ def build_telemetry(agent_config, agent_code, username):
         enabled=enabled,
         agent_id=agent_code,
         agent_name=str(getattr(agent_config, "agent_name", "") or agent_code),
+        agent_description="监控智能助手，结合会话上下文和已授权的工具回答问题。",
         agent_version=str(getattr(settings, "VERSION", "") or ""),
         provider_name=resolve_hermes_provider_name(),
         user_id=username,
@@ -304,6 +305,8 @@ class HermesChatExecutor:
         with self._turn_span(direct=True) as span:
             started = time.monotonic()
             for event in direct_events(self.agui_history.user_input, span):
+                if "alert_queries" in event:
+                    self.agui_history.alert_queries = event.pop("alert_queries")
                 if started is not None and span is not None and event.get("event") == "text" and event.get("content"):
                     span.set_attribute("bk.turn.time_to_first_text_seconds", time.monotonic() - started)
                     started = None
@@ -331,10 +334,12 @@ class HermesChatExecutor:
             if span_context.is_valid and span_context.trace_flags.sampled:
                 self.agui_history.set_agent_trace_id(f"{span_context.trace_id:032x}")
             if direct:
-                span.set_attribute("gen_ai.operation.name", "invoke_agent")
-                span.set_attribute("gen_ai.agent.name", self.agent_code)
-                span.set_attribute("bk.turn.route", "direct_diagnosis")
-            yield span
+                from ai_agent.services.direct_trace import direct_turn
+
+                with direct_turn(span, self.agent_code, self.session_code):
+                    yield span
+            else:
+                yield span
 
     def _stream(self, agent, prompt, history, message, turn_span=None):
         from ai_agent.services.agui import public_tool_call
@@ -358,6 +363,9 @@ class HermesChatExecutor:
                 elif event.type in ("tool_start", "tool_end"):
                     call = event.tool_call
                     tool_call = public_tool_call(call, "start" if event.type == "tool_start" else "end")
+                    if self.agui_history is None:
+                        # Legacy SSE sends this payload directly to the client.
+                        tool_call.pop("_result_ref", None)
                     if event.type == "tool_start":
                         text = json.dumps(
                             {"action": call.name, "action_input": json.loads(tool_call["arguments"])},
@@ -435,9 +443,17 @@ def create_chat_completion(
 
     if agui_history is not None and (agui_history.session_code != session_code or agui_history.username != username):
         raise ValueError("会话与用户历史不一致")
+    if alert_reader := getattr(agui_history, "alert_reader", None):
+        build_inline_observability_tools = partial(build_inline_observability_tools, alert_reader=alert_reader)
     collector = None
     genui_tools = []
+    plain_turn = False
+    suggested_alert_id = None
+    short_template = None
     if agui_history is not None and execute_kwargs.get("stream", False) and generative_ui_enabled():
+        from ai_agent.services.alert_followup import resolve_suggested_alert
+        from ai_agent.services.alert_questions import short_question_template
+
         user_context = capture_user_context()
         collector = TurnPublicationCollector(
             session_code=session_code,
@@ -446,17 +462,19 @@ def create_chat_completion(
             turn_id=getattr(agui_history, "turn_id", ""),
             tenant_id=user_context.tenant_id if user_context else "",
         )
-        genui_tools = [*build_generative_ui_tools(collector), *build_component_tools(collector)]
+        plain_turn = not (switch_agent_by_scene or agui_history.followup_context or agui_history.has_input_context)
+        if plain_turn and user_context and user_context.username == username:
+            suggested_alert_id = resolve_suggested_alert(agui_history, collector)
+            if suggested_alert_id:
+                short_template = short_question_template(agui_history.user_input)
+        genui_tools = [
+            *build_generative_ui_tools(collector, suggested_alert_id=suggested_alert_id),
+            *build_component_tools(collector, suggested_alert_id=suggested_alert_id),
+        ]
 
     # prepare_history 已校验归属、轮次及最新用户消息。仅普通会话的固定问法可跳过模型装配。
     direct_events = None
-    if (
-        collector is not None
-        and not switch_agent_by_scene
-        and not agui_history.followup_context
-        and not agui_history.has_input_context
-    ):
-        from ai_agent.services.alert_followup import resolve_short_question
+    if plain_turn and (not suggested_alert_id or short_template):
         from ai_agent.services.alert_instances import instance_alert_id
         from ai_agent.services.alert_log_query import log_alert_id, trace_log_alert_id
         from ai_agent.services.alert_metric_query import threshold_alert_id, trend_alert_id
@@ -473,7 +491,7 @@ def create_chat_completion(
             trend_events,
         )
 
-        question = resolve_short_question(agui_history, collector) or agui_history.user_input
+        question = short_template.format(suggested_alert_id) if short_template else agui_history.user_input
         arguments = diagnosis_arguments(question)
         timeline_id = timeline_alert_id(question)
         trace_match_id = trace_log_alert_id(question)
@@ -482,16 +500,29 @@ def create_chat_completion(
         trend_id = trend_alert_id(question) or comparison_id
         instance_query_id = instance_alert_id(question)
         direct_id = timeline_id or trend_id or log_id or instance_query_id
-        if arguments:
-            direct_tool = next((tool for tool in genui_tools if tool.name == "publish_alert_diagnosis"), None)
-            if direct_tool:
-                direct_events = partial(diagnosis_events, direct_tool, arguments)
-        elif direct_id and (
+        can_observe = (
             user_context
             and user_context.username == username
             and collector.bk_biz_id not in (None, 0, -1)
             and getattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True)
-        ):
+        )
+        if arguments:
+            direct_tool = next((tool for tool in genui_tools if tool.name == "publish_alert_diagnosis"), None)
+            if direct_tool:
+                # 流式迭代时原请求可能已经退出。仅保留本次认证用户，缺报告时才装配查询工具。
+                observations = None
+                if can_observe and arguments["components"] == ["report"]:
+                    observations = partial(
+                        build_inline_observability_tools,
+                        captured_user=user_context,
+                        bk_biz_id=bk_biz_id,
+                        evidence_store=collector.evidence_store,
+                        direct_alert_id=arguments["alert_id"],
+                    )
+                direct_events = partial(
+                    diagnosis_events, direct_tool, arguments, observations=observations, collector=collector
+                )
+        elif direct_id and can_observe:
             direct_tools = build_inline_observability_tools(
                 bk_biz_id=bk_biz_id,
                 evidence_store=collector.evidence_store,
@@ -529,6 +560,14 @@ def create_chat_completion(
             is_temporary=is_temporary,
         )
         prepared = factory._build_from_session()
+        # Web and MCP check the exact paginated snapshot, including the latest user message.
+        # Never replace it with a second, unfiltered fetch from the platform.
+        if getattr(agui_history, "model_records", None) is not None:
+            prepared["session_context_data"] = agui_history.model_records
+        elif agui_history is not None:
+            # Adapters without a history filter may supply a newer context.
+            for row in prepared["session_context_data"]:
+                agui_history.evidence_scopes.observe(row)
         factory.handle_agent_switch(prepared["session_context_data"], prepared["agent_code"], prepared["switch_agent"])
 
         evidence_store = (
@@ -536,7 +575,12 @@ def create_chat_completion(
             if collector is not None
             else TurnEvidenceStore(session_code=session_code, username=username, bk_biz_id=bk_biz_id)
         )
+        if agui_history is not None:
+            agui_history.evidence_store = evidence_store
         followup = getattr(agui_history, "followup_context", None)
+        if suggested_alert_id:
+            agui_history.suggested_alert_id = suggested_alert_id
+            followup = {"dynamic_alert": True, "alert_id": suggested_alert_id}
         # 复杂原图回到模型时仍需完整的工具上下文。
         inline_obs_tools = []
         if getattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True) and bk_biz_id is not None:
@@ -551,7 +595,13 @@ def create_chat_completion(
             mounted_tool_names=[tool.name for tool in extra_tools],
             include_generative_ui=bool(genui_tools),
         )
-        if followup:
+        if suggested_alert_id:
+            extra_system_prompt += (
+                f"\n\n本轮追问上一条告警，目标限定为 alert_id={suggested_alert_id}。"
+                "保留用户问题中的分析要求，先用 get_alert_info 重新鉴权核对告警，再用只读工具取证。不得改用其他告警，不得复用历史权限。"
+                "未取得完整详情时说明限制，不能发布实时结论卡。"
+            )
+        elif followup:
             if followup.get("dimensions") and "execute_tool" in {tool.name for tool in inline_obs_tools}:
                 extra_system_prompt += (
                     "\n异常维度卡片的告警清单追问：直接查看 list_alerts 的参数，用选中维度和原时间窗查询。"
@@ -605,7 +655,7 @@ def create_chat_completion(
                 generative_ui_collector=collector,
             )
         return EnhancedStreamingResponseWrapper(stream, tracker).as_streaming_response()
-    except Exception:
+    except BaseException:
         if agui_run is not None:
             agui_run.close()
         raise

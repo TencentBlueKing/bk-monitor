@@ -283,7 +283,7 @@ export default defineComponent({
             'bklog-v3-indexset-container',
             {
               'is-opened': isOpened.value,
-              'is-multi': props.indexSetValue.length > 1,
+              'is-multi': selectedValues.value.length > 1,
             },
           ]}
           data-shortcut-key={shortcutKey}
@@ -309,6 +309,7 @@ export default defineComponent({
           <EllipsisTagList
             class='indexset-value-list'
             activeEllipsisCount={selectedValues.value.length > 1}
+            hiddenClassName='index-set-value-collapsed'
             list={selectedValues.value}
             placement='right'
             v-slots={{

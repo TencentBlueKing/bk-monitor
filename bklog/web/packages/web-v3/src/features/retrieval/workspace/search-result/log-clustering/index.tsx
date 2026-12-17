@@ -28,7 +28,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 
 import { ServicesInstance } from '@/platform/services';
-import { computed, defineComponent, provide, ref, watch, onMounted, onBeforeUnmount } from 'vue';
+import { computed, defineComponent, inject, provide, ref, watch, onMounted, onBeforeUnmount } from 'vue';
 import axios from 'axios';
 import { MessagePlugin } from 'tdesign-vue-next';
 import useLocale from '@/shared/composables/use-locale';
@@ -82,7 +82,7 @@ export default defineComponent({
 
     const topOperationRef = ref<any>(null);
     const logTableRef = ref<any>(null);
-    const isClusterActive = ref(true);
+    const isClusterActive = inject('bklog.cluster.active', ref(true));
     const isShowClusterStep = ref(true);
     const clusterStepData = ref<ClusteringConfigStatus | null>(null);
     const isInitPage = ref(true); // 是否是第一次进入数据指纹
@@ -452,6 +452,15 @@ export default defineComponent({
       },
     );
 
+    watch(isClusterActive, active => {
+      if (!active) {
+        statusRequest += 1;
+        stopPolling();
+      } else if (!isTableReady.value || isDisableRunning.value || isShowClusterStep.value) {
+        void clusterPolling();
+      }
+    });
+
     onMounted(() => {
       document.addEventListener('visibilitychange', handleVisibilityChange);
       if (!statusRequest) void clusterPolling();
@@ -459,13 +468,10 @@ export default defineComponent({
 
     onBeforeUnmount(() => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      if (isClusterActive.value) {
-        statusRequest += 1;
-        isClusterActive.value = false;
-        store.updateState({ clusterParams: null });
-        setRouteParams();
-        stopPolling(); // 停止状态轮询
-      }
+      statusRequest += 1;
+      stopPolling();
+      store.updateState({ clusterParams: null });
+      if (isClusterActive.value) setRouteParams();
     });
 
     return () => (

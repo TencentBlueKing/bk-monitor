@@ -1,15 +1,17 @@
 """APM 日志追问只读校验，所有场景使用合成数据。"""
 
 from pathlib import Path
+from types import SimpleNamespace
 import json
 from unittest.mock import Mock
 
 import pytest
 
-from ai_agent.services import agui_api, hermes_executor, observability_tools as obs
+from ai_agent.services import agui_api, direct_diagnosis, hermes_executor, observability_tools as obs
 from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id, trace_log_alert_id
+from ai_agent.services.generative_ui import TurnPublicationCollector
 from ai_agent.tests.test_generative_ui import _fake_api, _install_fake_hermes
-from ai_agent.tests.test_inline_observability_tools import _fake_request
+from ai_agent.tests.test_inline_observability_tools import _fake_request, _trend_alert
 
 _READS = ["get_alert_info", "get_alert_log_relations", "get_index_set_fields", "search_logs"]
 _MATCH = "告警 42 的错误日志能和 Trace 对上吗？"
@@ -153,6 +155,214 @@ def test_trace_match_counts_ids_separately_from_logs():
     answer = scope.match_traces(logs, data)
     assert "没有找到相同" in answer and "只覆盖部分" in answer and "不能排除" in answer
     assert "没有返回关联" in scope.match_traces(logs, {"list": []})
+
+
+@pytest.mark.parametrize("matched", [True, False])
+def test_compact_trace_match_distinguishes_valid_logs_from_sample_size(matched):
+    scope = AlertLogScope.from_alert(_alert(), "42", 7)
+    rows = [{**_row(), "trace_id": key * 32} for key in ("a", "A", "b", "0")]
+    rows.append({key: value for key, value in _row().items() if key != "trace_id"})
+    logs = scope.summarize({"list": rows, "total": 20, "done": True}, trace_only=True)
+    traces = _traces()
+    if not matched:
+        traces["list"][0]["trace_id"] = "f" * 32
+    answer = scope.match_traces(logs, traces, compact=True)
+    assert "5 条错误日志样本" in answer and "3 条带有效 Trace ID" in answer and "去重后 2 个" in answer
+    assert "a" * 32 not in answer and "匹配示例" not in answer
+    if matched:
+        assert "1 个相同的 Trace ID，对应 2 条错误日志" in answer
+    else:
+        assert "没有找到相同的 Trace ID" in answer and "未匹配不能排除关联" in answer
+
+
+@pytest.mark.parametrize(
+    "delay,with_metric,expected_reads,first_evidence",
+    [
+        (4, False, [], None),
+        (3.75, False, ["get_alert_info"], None),
+        (3, False, _READS, 4),
+        (0, False, [*_READS, "get_alert_traces"], 1),
+        (0, True, ["get_alert_info", "alert_graph_query", *_READS[1:], "get_alert_traces"], 0.5),
+    ],
+)
+def test_first_event_delay_counts_towards_log_budget(
+    monkeypatch, settings, delay, with_metric, expected_reads, first_evidence
+):
+    settings.USE_TZ = True
+    settings.BK_IAM_SYSTEM_ID = "sample"
+    settings.BASE_DIR = str(Path(__file__).resolve().parents[2] / "bkmonitor")
+    clock = Mock()
+    clock.monotonic.return_value = 0
+    monkeypatch.setattr(direct_diagnosis, "time", clock)
+    alert = {**_trend_alert(), **_alert()} if with_metric else _alert()
+    summary = {key: alert[key] for key in ("status", "begin_time", "end_time")}
+    summary.update(alert_id="42", timeline="告警 42 已恢复。")
+
+    async def publish(**kwargs):
+        return json.dumps({"error": "analysis_task_missing", "alert_summary": summary})
+
+    data = {
+        "get_alert_info": alert,
+        "alert_graph_query": {"series": [{"datapoints": [[9, 1700000040]]}]},
+        "get_alert_log_relations": [_index()],
+        "get_index_set_fields": _fields(),
+        "search_logs": {"list": [_row()], "total": 1, "done": True},
+        "get_alert_traces": _traces(),
+    }
+    store, reads = {}, []
+
+    def execute(tool_name, tool_args, **kwargs):
+        reads.append(tool_name)
+        clock.monotonic.return_value += 0.25
+        store[tool_name] = {"tool_name": tool_name, "arguments": tool_args, "bk_biz_id": 7, "data": data[tool_name]}
+        return {"status": "success", "result_ref": tool_name}
+
+    observations = Mock(return_value=[SimpleNamespace(name="execute_tool", handler=execute)])
+    attrs = {}
+    span = Mock(set_attribute=Mock(side_effect=attrs.__setitem__), is_recording=Mock(return_value=False))
+    events = direct_diagnosis.diagnosis_events(
+        SimpleNamespace(name="publish_alert_diagnosis", handler=publish),
+        {"alert_id": "42", "components": ["report"]},
+        "分析告警 42",
+        span,
+        observations=observations,
+        collector=SimpleNamespace(bk_biz_id=7, evidence_store=store),
+    )
+    assert next(events)["tool_call"]["phase"] == "start"
+    clock.monotonic.return_value += delay
+    done = list(events)[-1]
+    assert done["event"] == "done" and summary["timeline"] in done["content"]
+    assert reads == expected_reads
+    if not expected_reads:
+        observations.assert_not_called()
+    else:
+        observations.assert_called_once_with(deadline=4 if delay else 2)
+    if first_evidence is None:
+        assert attrs["bk.alert_analysis.supplement"] == "timeout"
+        assert attrs["bk.alert_analysis.answer_kind"] == "timeline_only"
+        assert "bk.alert_analysis.first_evidence_seconds" not in attrs
+    else:
+        assert attrs["bk.alert_analysis.first_evidence_seconds"] == first_evidence
+        if "get_alert_traces" not in reads:
+            assert attrs["bk.alert_analysis.answer_kind"] == "logs"
+            assert "暂未核实与 Trace 的关联" in done["content"]
+
+
+@pytest.mark.parametrize(
+    "case,expected_reads,expected_outcome",
+    [
+        ("match", [*_READS, "get_alert_traces"], "log_trace"),
+        ("metric_match", [*_READS, "get_alert_traces"], "metric_log_trace"),
+        ("metric_expired", _READS[:2], "verified"),
+        ("metric_partial", [*_READS, "get_alert_traces"], "metric_logs"),
+        ("trace_partial", [*_READS, "get_alert_traces"], "logs"),
+        ("no_trace", _READS, "logs"),
+        ("empty", _READS, "unsupported"),
+        ("wrong_service", _READS, "unsupported"),
+        ("denied", _READS[:2], "unsupported"),
+        ("trace_denied", _READS, "logs"),
+        ("expired", _READS[:2], "unsupported"),
+        ("trace_expired", _READS, "logs"),
+        ("disabled", _READS[:1], "unsupported"),
+    ],
+)
+def test_first_answer_supplements(monkeypatch, settings, case, expected_reads, expected_outcome):
+    _install_fake_hermes(monkeypatch)
+    settings.BK_IAM_SYSTEM_ID = "sample"
+    settings.USE_TZ = True
+    settings.BASE_DIR = str(Path(__file__).resolve().parents[2] / "bkmonitor")
+    clock = Mock()
+    clock.monotonic.return_value = 10
+    deadline = clock.monotonic() + 2
+    monkeypatch.setattr(direct_diagnosis, "time", clock)
+    monkeypatch.setattr(obs, "time", clock)
+    monkeypatch.setattr(obs, "_action_display_name", lambda action: action)
+    denied = {"denied": "get_index_set_fields", "trace_denied": "get_alert_traces"}.get(case)
+    expires_after = {
+        "expired": "get_alert_log_relations",
+        "metric_expired": "get_alert_log_relations",
+        "trace_expired": "search_logs",
+    }.get(case)
+    metric = case.startswith("metric_")
+    alert = {**_trend_alert(), **_alert()} if metric else _alert()
+    graph = Mock(return_value={"series": [{"datapoints": [[9, 1700000040]]}]})
+    monkeypatch.setattr(obs, "_read_alert_graph", graph)
+    checks, reads = [], []
+    row = _row()
+    if case == "no_trace":
+        row["trace_id"] = "0" * 32
+    if case == "wrong_service":
+        row["resource.service.name"] = "other"
+    rows = [] if case == "empty" else [row, row]
+
+    def permit(tool, *args, **kwargs):
+        checks.append(tool.name)
+        return {
+            "state": "missing" if tool.name == denied else "granted",
+            "authorization_source": "native",
+            "matched_action_id": "read",
+        }
+
+    def read(name, values):
+        reads.append((name, values))
+        if name == expires_after:
+            clock.monotonic.return_value = deadline
+        return {
+            "get_alert_info": alert,
+            "get_alert_log_relations": [_index()],
+            "get_index_set_fields": _fields(),
+            "search_logs": {"list": rows, "total": len(rows), "done": True},
+            "get_alert_traces": {**_traces(), "is_partial": case in ("trace_partial", "metric_partial")},
+        }[name]
+
+    monkeypatch.setattr(obs, "session_permission_state", permit)
+    monkeypatch.setattr(obs, "dispatch_tool", read)
+    collector = TurnPublicationCollector(session_code="session", username="alice", bk_biz_id=7)
+    tools = obs.build_inline_observability_tools(
+        bk_biz_id=7,
+        evidence_store=collector.evidence_store,
+        request=_fake_request(),
+        direct_alert_id="42",
+        deadline=deadline,
+    )
+    summary = {key: _alert()[key] for key in ("status", "begin_time", "end_time")}
+    events = direct_diagnosis._supplement(
+        {**summary, "alert_id": "42"},
+        collector,
+        tools,
+        direct_diagnosis._EvidenceTiming(clock.monotonic(), clock.monotonic()),
+        deadline=deadline,
+        include_logs=case != "disabled",
+    )
+    calls = []
+    with pytest.raises(StopIteration) as done:
+        while True:
+            calls.append(next(events))
+    facts, queries, outcome = done.value.value
+    assert outcome == expected_outcome
+    assert ("trace_match" in queries) == (case in ("match", "metric_match"))
+    assert [name for name, _ in reads] == expected_reads
+    expected_checks = [*expected_reads, denied] if denied else list(expected_reads)
+    if metric:
+        expected_checks.insert(1, "execute_range_query")
+        graph.assert_called_once()
+        assert "峰值为 9" in facts
+    assert checks == expected_checks
+    visible = json.dumps([calls, facts]).lower()
+    assert row["body"] not in visible and row["trace_id"] not in visible
+    if "search_logs" in expected_reads:
+        values = dict(reads)["search_logs"]
+        assert "trace_id" in values["keep_columns"] and "body" not in values["keep_columns"]
+        assert values["start_time"] == "1700000000" and values["end_time"] == "1700000060"
+    if case in ("match", "metric_match"):
+        assert "1 个相同的 Trace ID" in facts and "对应 2 条" in facts
+        assert "2 条带有效 Trace ID" in facts and "去重后 1 个" in facts
+    elif case == "no_trace":
+        assert "2 条" in facts and "缺少有效 Trace ID" in facts
+    elif expected_outcome in ("logs", "metric_logs"):
+        assert "2 条" in facts and "暂未核实" in facts and "对应 2 条" not in facts
+    elif not metric:
+        assert not facts
 
 
 @pytest.mark.parametrize("stamp", [1699999999999999, 1700000060000])

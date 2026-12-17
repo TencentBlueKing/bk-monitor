@@ -5,6 +5,7 @@ import ts from 'typescript';
 import * as Vue from 'vue';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 const root = new URL('../src/features/retrieval/workbench/components/index-set-choice/', import.meta.url);
+const feedback = loadTypeScript(new URL('../src/shared/ui/form/feedback.ts', import.meta.url));
 const native = Object.fromEntries(
   ['Checkbox', 'Input', 'Empty', 'Form', 'FormItem', 'Button', 'Loading'].map((name) => [name, { name }]),
 );
@@ -70,6 +71,7 @@ function setup(props) {
     {
       vue: Vue,
       'tdesign-vue-next': native,
+      '@/shared/ui/form/feedback': feedback,
       '@/shared/utils/typed-record': { includesValue: (list, value) => list.includes(value) },
       '@/shared/composables/use-locale': () => ({ $t: (x) => (x === 'bk.exception.searchEmpty' ? '搜索为空' : x) }),
       'lodash-es': { debounce },
@@ -77,6 +79,7 @@ function setup(props) {
       '../../../../../shared/ui/bklog-popover/index': Popover,
       './use-index-set-list': selection,
       './tag-search-sync': tagSync,
+      './format-display-name': loadTypeScript(new URL('format-display-name.ts', root)),
       '@/shared/ui/loading/list-skeleton': { renderFieldListSkeleton: () => Vue.h('div', { role: 'status' }) },
       './index-set-list.scss': {},
     },
@@ -198,10 +201,10 @@ test('union favorite shows native validation, emits only after name and allows c
     const buttons = () => all(form()).filter((n) => n.type === native.Button);
     buttons()[0].props.onClick(mouse());
     assert.equal(c.calls.length, 0);
-    assert.equal(find(form(), native.FormItem).props.status, 'error');
-    assert.equal(find(form(), native.FormItem).props.tips, '收藏名称不能为空');
+    assert.equal(find(form(), feedback.LogFormItem).props.status, 'error');
+    assert.equal(find(form(), feedback.LogFormItem).props.tips, '收藏名称不能为空');
     find(form(), native.Input).props.onChange('Owned combination');
-    assert.equal(find(form(), native.FormItem).props.status, undefined);
+    assert.equal(find(form(), feedback.LogFormItem).props.status, undefined);
     buttons()[0].props.onClick(mouse());
     assert.deepEqual(c.calls, [['favorite-change', 'Owned combination', true]]);
     assert.equal(hidden, 1);

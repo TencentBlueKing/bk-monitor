@@ -25,6 +25,7 @@
  */
 
 
+import { LogFormField } from '@/shared/ui/form/feedback';
 import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { DatePicker as TDatePicker, Input as TInput, Popup as TPopup, TimePicker as TTimePicker } from 'tdesign-vue-next';
@@ -499,6 +500,7 @@ export default defineComponent({
             class='subscription-recipient'
             label={t('订阅人')}
             name='channels'
+            showErrorMessage={false}
             tabindex='1'
             required-mark
           >
@@ -531,7 +533,7 @@ export default defineComponent({
                 >
                   {t('内部邮件')}
                 </TCheckbox>
-                <div data-is-show-error-msg={String(errorTips.value.user.isShow)}>
+                <LogFormField error={errorTips.value.user.isShow ? errorTips.value.user.message : undefined} data-is-show-error-msg={String(errorTips.value.user.isShow)}>
                   <bk-user-selector
                     ref='user-input'
                     class='bklog-subscription-channel-field'
@@ -557,8 +559,7 @@ export default defineComponent({
                     onRemoveSelected={() => {}}
                     onSelectUser={() => {}}
                   ></bk-user-selector>
-                  {errorTips.value.user.isShow && <div class='form-error-tip'>{errorTips.value.user.message}</div>}
-                </div>
+                </LogFormField>
 
                 <div class='bklog-subscription-channel-heading'>
                   <TCheckbox
@@ -577,7 +578,7 @@ export default defineComponent({
                     placement='right'
                     trigger='click'
                   >
-                    <div data-is-show-error-msg={String(errorTips.value.email.isShow)}>
+                    <LogFormField error={errorTips.value.email.isShow ? errorTips.value.email.message : undefined} data-is-show-error-msg={String(errorTips.value.email.isShow)}>
                       <t-input-adornment
                         v-slots={{ prepend: () => (
                             <span class='t-input-adornment__text'>
@@ -595,7 +596,7 @@ export default defineComponent({
                           placeholder=''
                         />
                       </t-input-adornment>
-                    </div>
+                    </LogFormField>
                   </TPopup>
 
                   <div data-is-show-error-msg='false'>
@@ -617,7 +618,6 @@ export default defineComponent({
                     </t-input-adornment>
                   </div>
                 </div>
-                {errorTips.value.email.isShow && <div class='form-error-tip'>{errorTips.value.email.message}</div>}
 
                 <div style='margin-top: 10px;'>
                   <TCheckbox
@@ -629,7 +629,7 @@ export default defineComponent({
                   </TCheckbox>
                 </div>
 
-                <div data-is-show-error-msg={String(errorTips.value.wxbot.isShow)}>
+                <LogFormField error={errorTips.value.wxbot.isShow ? errorTips.value.wxbot.message : undefined} data-is-show-error-msg={String(errorTips.value.wxbot.isShow)}>
                   <TPopup
                     attach='body'
                     showArrow
@@ -667,8 +667,7 @@ export default defineComponent({
                       />
                     </t-input-adornment>
                   </TPopup>
-                </div>
-                {errorTips.value.wxbot.isShow && <div class='form-error-tip'>{errorTips.value.wxbot.message}</div>}
+                </LogFormField>
               </div>
             )}
           </t-form-item>

@@ -127,8 +127,10 @@ export default defineComponent({
 
       return (
         <EllipsisTagList
+          class='row-tags'
           activeEllipsisCount={list.length > 1}
           list={list}
+          placement='bottom-start'
           v-slots={{
             item: (v: unknown) => <span class='row-item'>{v}</span>,
           }}

@@ -4,7 +4,8 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 import { ServicesInstance } from '@/platform/services';
 
   import { computed, ref, nextTick } from 'vue';
-  import { Popup, Form, FormItem, Input, Textarea, Select, Option, Button } from 'tdesign-vue-next';
+  import { Popup, Form, Input, Textarea, Select, Option, Button } from 'tdesign-vue-next';
+  import { LogFormItem as FormItem } from '@/shared/ui/form/feedback';
   import 'tdesign-vue-next/es/style/index.css';
 
   import useLocale from '@/shared/composables/use-locale';
