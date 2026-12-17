@@ -29,8 +29,8 @@ import type { MaybeRef } from 'vue';
 import dayjs from 'dayjs';
 import { useI18n } from 'vue-i18n';
 
-import { RUM_DETAIL_SPAN_TYPES } from '../../constants';
 import { useVisibleTraceLinks } from '../../composables/use-visible-trace-links';
+import { RUM_DETAIL_SPAN_TYPES } from '../../constants';
 import { formatUnitValue } from '../../utils';
 import { getRumSpanTypeLabel } from '../../utils/span-type-formatter';
 import {
@@ -48,7 +48,9 @@ import {
   childrenFoldKey,
   collectAllFoldKeys,
   collectCurrentFoldKeys,
+  collectFoldKeysForSpan,
   collectMatchFoldKeys,
+  collectOrderedMatchIds,
   dedupeTreeNodes,
   isTimelineError,
   sameFoldKey,
@@ -105,6 +107,12 @@ const CATEGORY_PREDICATES: Record<
 
 export type UseTraceContextReturn = ReturnType<typeof useTraceContext>;
 
+/** 搜索项内的单个过滤条件：key 为搜索 Key，values 为该 Key 的取值 */
+interface IRumSearchCondition {
+  key: RumTimelineSearchKeyType;
+  values: string[];
+}
+
 interface IUseTraceContextOptions {
   /** tab 是否激活，未激活时不发请求 */
   active: MaybeRef<boolean>;
@@ -122,12 +130,6 @@ interface IUseTraceContextOptions {
   scrollRoot: MaybeRef<Element | null>;
   /** 字段格式化函数，来自 useDetailFormatter */
   formatField: (fieldName: string, value: unknown) => string;
-}
-
-/** 搜索项内的单个过滤条件：key 为搜索 Key，values 为该 Key 的取值 */
-interface IRumSearchCondition {
-  key: RumTimelineSearchKeyType;
-  values: string[];
 }
 
 /**
@@ -187,6 +189,9 @@ export function useTraceContext({
   const tree = computed(() => dedupeTreeNodes(timeline.value?.tree ?? []));
   /** 搜索是否生效（搜索框有取值）；类别筛选单独判断，两者共同决定 hasFilter */
   const hasSearch = computed(() => searchValues.value.length > 0);
+  /** 顶层 View 节点的 span_id 集合：搜索只作用于事件行，View 自身不进入行级翻页序号 */
+  const topLevelViewIds = computed(() => new Set(tree.value.map(node => node.span_id)));
+
   /**
    * 搜索命中的 span_id 集合：每个搜索项各自匹配，项与项之间为与关系。
    * 关键字只标记高亮、不裁行，整条时间轴保持完整。
@@ -194,6 +199,7 @@ export function useTraceContext({
    * 命中「当前 Action ID 关联的指定类型 Span」，Action 自身与其它类型不命中。
    * 「连接 ID」按 attributes.websocket.connection.id 精确匹配，WebSocket 各相位 Span 同 View 可见。
    * 「Span 名称」为自由文本，按 span_name 不区分大小写模糊匹配。
+   * 顶层 View 在事件列表中不成行，命中与否都不进入行级高亮与翻页，故在此排除。
    */
   const matchSpanIds = computed(() => {
     const matched = new Set<string>();
@@ -201,6 +207,8 @@ export function useTraceContext({
     const conditions = searchValues.value.flatMap(resolveSearchConditions).filter(condition => condition.values.length);
     if (!conditions.length) return matched;
     for (const [spanId, record] of recordMap.value) {
+      /** 顶层 View 在事件列表中表现为卡片头部而非行，不参与命中计数与翻页定位 */
+      if (topLevelViewIds.value.has(spanId)) continue;
       const attributes: Record<string, unknown> = record?.origin_data?.attributes ?? {};
       const actionIds = getActionRelatedIds(attributes);
       const spanType = String(attributes.span_type ?? '');
@@ -223,27 +231,6 @@ export function useTraceContext({
     return matched;
   });
 
-  /** 按节点树的先序顺序取命中项：翻页与滚动定位都按这个顺序，保证与列表展示一致 */
-  const orderedMatchIds = computed(() => {
-    if (!matchSpanIds.value.size) return [] as string[];
-    const ordered: string[] = [];
-    const seen = new Set<string>();
-    const walk = (nodes: IRumTimelineNode[]) => {
-      for (const node of nodes) {
-        if (matchSpanIds.value.has(node.span_id) && !seen.has(node.span_id)) {
-          seen.add(node.span_id);
-          ordered.push(node.span_id);
-        }
-        walk(node.children ?? []);
-      }
-    };
-    walk(tree.value);
-    return ordered;
-  });
-
-  const matchCount = computed(() => orderedMatchIds.value.length);
-  /** 当前定位到的命中项 span_id：无命中时为空串 */
-  const activeMatchSpanId = computed(() => orderedMatchIds.value[activeMatchIndex.value] ?? '');
   /** 是否有生效的筛选：类别筛选会裁行，关键字搜索只高亮 */
   const hasFilter = computed(() => hasSearch.value || filterCategory.value !== RumTimelineFilterCategoryEnum.ALL);
 
@@ -336,6 +323,20 @@ export function useTraceContext({
     }))
   );
 
+  /**
+   * 命中项的翻页与滚动定位顺序：按事件列表的渲染顺序收集。
+   * `views` 已按 View 开始时间排序、子事件已按类别筛选裁行，与 `buildTimelineItems` 的产出顺序一致；
+   * 收集时始终下钻折叠组，覆盖仍收起的命中行，不受 `expandedFolds` 影响，避免用户收起命中组后命中丢失。
+   * 顶层 View 已在 `matchSpanIds` 中排除，不参与行级翻页。
+   */
+  const orderedMatchIds = computed(() =>
+    views.value.flatMap(view => collectOrderedMatchIds(view.children, foldCtx.value))
+  );
+
+  const matchCount = computed(() => orderedMatchIds.value.length);
+  /** 当前定位到的命中项 span_id：无命中时为空串 */
+  const activeMatchSpanId = computed(() => orderedMatchIds.value[activeMatchIndex.value] ?? '');
+
   /** 当前 Span 所在折叠组的展开键：定位当前时用于就地铺开所在组 */
   const currentFoldKeys = computed(() => {
     if (!currentSpan.value) return [];
@@ -408,6 +409,25 @@ export function useTraceContext({
     if (activeMatchIndex.value > count - 1) activeMatchIndex.value = count - 1;
   });
 
+  /**
+   * 翻页定位到被合并 / 收起的命中行时，先铺开其所在折叠组，保证该行进入 DOM 可供滚动定位。
+   * 只增补命中组、不覆盖用户其它展开设置；用户手动收起当前命中组时不在此重开。
+   */
+  watch(activeMatchSpanId, spanId => {
+    if (!spanId) return;
+    const keys = visibleViews.value.flatMap(view => collectFoldKeysForSpan(view.children, foldCtx.value, spanId));
+    if (!keys.length) return;
+    const next = new Set(expandedFolds.value);
+    let changed = false;
+    for (const key of keys) {
+      if (next.has(key)) continue;
+      next.add(key);
+      changed = true;
+    }
+    if (!changed) return;
+    expandedFolds.value = next;
+  });
+
   /** 折叠开关或筛选变化时重置折叠：类别筛选生效时铺开全部可见组，关键字搜索只铺开命中组 */
   watch([hasFilter, collapseSameTypes, collapseActionChildren, visibleViews, matchFoldKeys], () => {
     if (!hasFilter.value) {
@@ -432,7 +452,13 @@ export function useTraceContext({
       name: t('Span 类型'),
       multiple: true,
       async: false,
-      children: Array.from(RUM_DETAIL_SPAN_TYPES).map(value => ({ id: value, name: getRumSpanTypeLabel(value) })),
+      /** 顶层 View / 会话不在事件列表中成行，不提供为搜索候选，避免选中后必然「无结果」 */
+      children: Array.from(RUM_DETAIL_SPAN_TYPES).reduce<{ id: string; name: string }[]>((acc, value) => {
+        if (value !== 'view' && value !== 'session') {
+          acc.push({ id: value, name: getRumSpanTypeLabel(value) });
+        }
+        return acc;
+      }, []),
     },
     { id: RumTimelineSearchKeyEnum.ACTION_ID, name: 'Action ID', multiple: true, async: false },
     { id: RumTimelineSearchKeyEnum.WEBSOCKET_CONNECTION_ID, name: t('连接 ID'), multiple: true, async: false },

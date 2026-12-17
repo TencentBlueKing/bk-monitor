@@ -125,6 +125,7 @@ export default defineComponent({
 
     /** 手风琴展开的 View：一次只展开一张卡片，空串表示全部折叠 */
     const expandedKey = shallowRef('');
+    const pendingMatchSpanId = shallowRef('');
 
     /** 当前 View 卡片的标识集合：只比对集合、不比对顺序，切换升序 / 降序时保持已展开的卡片 */
     const viewKeySet = computed(() =>
@@ -236,14 +237,31 @@ export default defineComponent({
       () => expandCurrentCard()
     );
 
-    /** 搜索命中项翻页时展开包含该命中行的卡片，保证命中行在 DOM 中可见 */
+    /**
+     * 搜索命中项翻页时展开包含该命中行的卡片，保证命中行在 DOM 中可见。
+     * 命中行可能仍收在同卡片的折叠组内，此时 `card.items` 尚未物化该行，
+     * 先用待定位标记挂起，等数据层铺开折叠组后 `cards` 更新再重试；
+     * 一旦命中行进入 `items` 就清掉标记，避免关联 Trace 回填、切换排序或其它卡片
+     * 折叠刷新 `cards` 时把手风琴抢回命中卡片。
+     */
+    const expandMatchCard = () => {
+      const spanId = pendingMatchSpanId.value;
+      if (!spanId) return;
+      const target = props.cards.find(card => card.items.some(item => item.spanId === spanId));
+      if (!target) return;
+      expandedKey.value = target.key;
+      pendingMatchSpanId.value = '';
+    };
     watch(
       () => props.activeMatchSpanId,
       spanId => {
-        if (!spanId) return;
-        const target = props.cards.find(card => card.items.some(item => item.spanId === spanId));
-        if (target) expandedKey.value = target.key;
+        pendingMatchSpanId.value = spanId ?? '';
+        expandMatchCard();
       }
+    );
+    watch(
+      () => props.cards,
+      () => expandMatchCard()
     );
 
     function renderEmpty() {

@@ -252,13 +252,68 @@ export function collectAllFoldKeys(nodes: IRumTimelineNode[] = [], ctx: IRumTime
 }
 
 /**
+ * @description 按事件列表的渲染顺序收集命中 span_id：与 `buildTimelineItems` 的行序一致
+ * （同层锚点行 → 同类兄弟 → 递归子事件），且始终下钻折叠组，不受 `expandedFolds` 影响。
+ *
+ * 这样 `n / total` 与翻页定位覆盖全部命中行（含仍收起的折叠成员），不会因用户手动收起命中组而丢失。
+ * 顶层 View 由调用方按渲染范围排除，不在此收集。
+ */
+export function collectOrderedMatchIds(nodes: IRumTimelineNode[] = [], ctx: IRumTimelineFoldCtx): string[] {
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const push = (spanId: string) => {
+    if (!ctx.matchSpanIds.has(spanId) || seen.has(spanId)) return;
+    seen.add(spanId);
+    ordered.push(spanId);
+  };
+  const walk = (list: IRumTimelineNode[]) => {
+    let index = 0;
+    while (index < list.length) {
+      const node = list[index];
+      const sameSiblings: IRumTimelineNode[] = [];
+      if (ctx.collapseSameTypes) {
+        let next = index + 1;
+        while (next < list.length && isSameEvent(node, list[next], ctx.recordMap)) {
+          sameSiblings.push(list[next]);
+          next++;
+        }
+        index = next;
+      } else {
+        index++;
+      }
+      push(node.span_id);
+      for (const sibling of sameSiblings) push(sibling.span_id);
+      walk(node.children ?? []);
+    }
+  };
+  walk(nodes);
+  return ordered;
+}
+
+/**
+ * @description 收集指定 span_id 所在折叠组的展开键：该 span 被合并进同类折叠或收进 Action 子事件时，
+ * 展开所在组即可让其行可见。
+ */
+export function collectFoldKeysForSpan(
+  nodes: IRumTimelineNode[] = [],
+  ctx: IRumTimelineFoldCtx,
+  spanId: string
+): string[] {
+  if (!spanId) return [];
+  return collectFoldGroups(nodes, ctx).reduce<string[]>((keys, group) => {
+    if (group.members.includes(spanId)) {
+      keys.push(group.key);
+    }
+    return keys;
+  }, []);
+}
+
+/**
  * @description 收集当前 Span 所在折叠组的展开键：当前 Span 被合并进同类折叠或收进 Action 子事件时，
  * 默认展开所在组，保证进入详情后当前行可见。
  */
 export function collectCurrentFoldKeys(nodes: IRumTimelineNode[] = [], ctx: IRumTimelineFoldCtx): string[] {
-  return collectFoldGroups(nodes, ctx)
-    .filter(group => group.members.includes(ctx.currentSpanId))
-    .map(group => group.key);
+  return collectFoldKeysForSpan(nodes, ctx, ctx.currentSpanId);
 }
 
 /**
@@ -430,13 +485,12 @@ function collectFoldGroups(nodes: IRumTimelineNode[], ctx: IRumTimelineFoldCtx):
       if (sameSiblings.length) {
         groups.push({ key: sameFoldKey(node.span_id), members: sameSiblings.map(sibling => sibling.span_id) });
       }
-      if (ctx.collapseActionChildren) {
-        const childNodes = node.children ?? [];
-        if (childNodes.length) {
-          groups.push({ key: childrenFoldKey(node.span_id), members: childNodes.map(child => child.span_id) });
-        }
-        walk(childNodes);
+      const childNodes = node.children ?? [];
+      /** 折叠键是否登记受「Action 关联事件」开关控制；子树遍历始终进行，保证子层「连续同类事件」折叠也被收集 */
+      if (ctx.collapseActionChildren && childNodes.length) {
+        groups.push({ key: childrenFoldKey(node.span_id), members: childNodes.map(child => child.span_id) });
       }
+      if (childNodes.length) walk(childNodes);
     }
   };
   walk(nodes);

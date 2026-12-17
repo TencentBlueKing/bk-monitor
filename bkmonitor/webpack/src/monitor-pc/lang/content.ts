@@ -705,4 +705,10 @@ export default {
   长任务信息: 'Long task information',
   访问概况: 'Access overview',
   页面访问: 'Page access',
+  无结果: 'No results',
+  点击查看详情: 'Click to view details',
+  其他信息: 'Other information',
+  脚本线索: 'Script clue',
+  脚本触发来源: 'Script trigger source',
+  源码字符位置: 'Source character position',
 };
