@@ -1679,7 +1679,7 @@ def test_trace_projection_converts_microseconds_and_enriches_fields(monkeypatch)
                             "https://alice:topsecret@db.example.com/app [link](https://evil.example.com)"
                         ),
                         "min_start_time": 1_760_000_000_000_000,
-                        "trace_duration": 29_822_478,
+                        "trace_duration": 1_234_567,
                     },
                     {
                         "trace_id": tid2,
@@ -1704,7 +1704,7 @@ def test_trace_projection_converts_microseconds_and_enriches_fields(monkeypatch)
     assert projected["status"] == "ok"
     assert projected["error_count"] == 1
     first = projected["items"][0]
-    assert first["duration_ms"] == 29822.48
+    assert first["duration_ms"] == 1234.57
     assert first["start_time"].endswith("+08:00")
     assert first["root_span_name"] == "HTTP POST /gateway"
     assert first["root_service_span_name"] == "POST /v1/orders"
@@ -1720,7 +1720,7 @@ def test_trace_projection_converts_microseconds_and_enriches_fields(monkeypatch)
         "root_service_span_name": "POST /v1/orders",
         "count": 1,
         "error_count": 1,
-        "max_duration_ms": 29822.48,
+        "max_duration_ms": 1234.57,
         "sample_trace_id": tid1,
     }
 
@@ -1801,6 +1801,63 @@ def test_trace_projection_converts_microseconds_and_enriches_fields(monkeypatch)
     assert [ep["count"] for ep in distinct_agg["top_endpoints"]] == [1, 1, 1, 1]
     assert [ep["error_count"] for ep in distinct_agg["top_endpoints"]] == [1, 1, 0, 0]
     assert {ep["sample_trace_id"] for ep in distinct_agg["top_endpoints"]} == {"a" * 32, "b" * 32, "c" * 32, "d" * 32}
+
+
+def test_diagnosis_redacts_formatted_json_after_plain_dimension_items():
+    from ai_agent.services.alert_diagnosis_cards import project_alert_analysis_result
+    from ai_whale.mcp.alert_evidence import _project_diagnosis
+
+    dimensions = {
+        "mixed": [
+            "alpha",
+            '{ "password": "private_one", "label": "a, b" }',
+            "beta",
+            '[\n  {\n "meta.token": "private_two", "zone": "west" } ]',
+        ],
+        "truncated": ["alpha", '{\n "password": "private_three"'],
+        "ambiguous": 'prefix={ "password": "private_four" }',
+        "suffix": 'alpha, { "label": "west" }private_tail',
+        "oversized": 'alpha, { "password": "private_five" }' + "x" * 4096,
+        "plain": ["alpha", "beta"],
+    }
+    analysis = {"tool_call_results": {"alerts_analysis": {"dimension_drill": [{"dimensions": dimensions}]}}}
+    report = project_alert_analysis_result(
+        {"status": "succeeded", "analysis": analysis}, components=["dimension"], alert_id="123"
+    )
+    projected = _project_diagnosis(report)
+    result = projected["dimension_findings"][0]["dimensions"]
+    assert "private_" not in str(projected)
+    assert all(label in result["mixed"] for label in ("alpha", "a, b", "beta", "west"))
+    for key in ("truncated", "ambiguous", "suffix", "oversized"):
+        assert result[key] == "REDACTED"
+    assert result["plain"] == "alpha, beta"
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "[node(a)-password(private_one)] outlier",
+        "outlier [tags.ToKeN(private_two)-node(a)]",
+        "[node(a)-api-key(private_three)-client_secret(private_four)]",
+        "[node(a)-passwd(private_five(inner)private_tail)]",
+        "outlier [node(a)-credentials(private_six",
+        "outlier token(private_seven)",
+        '[node(a)-meta({ "password": "private_eight" })]',
+    ],
+)
+def test_alert_description_never_repeats_sensitive_cluster_values(description):
+    from ai_whale.mcp.alert_evidence import _extract_alert_facts
+
+    facts = _extract_alert_facts(None, {"description": description}, 2, "123")
+    assert "description" not in facts
+    assert "private_" not in str(facts)
+
+
+def test_alert_description_retains_ordinary_cluster_fields():
+    from ai_whale.mcp.alert_evidence import _extract_alert_facts
+
+    facts = _extract_alert_facts(None, {"description": "[node(a)-zone(west)] outlier"}, 2, "123")
+    assert facts["description"] == "node(a)-zone(west) outlier"
 
 
 def test_diagnosis_projection_extracts_structured_fields_and_enforces_panel_and_incident_iam(monkeypatch):

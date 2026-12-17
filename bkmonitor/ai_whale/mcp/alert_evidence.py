@@ -85,24 +85,44 @@ def _sanitize_evidence_text(value: Any, *, max_length: int = 160) -> str:
 
 _MAX_JSON_DECODE_LEN = 4096
 _MAX_JSON_DECODE_DEPTH = 6
+_DIMENSION_SEPARATOR = re.compile(r"\s*,\s*")
 
 
-def _looks_like_structured_text(text: str) -> bool:
-    stripped = text.strip()
-    if not stripped:
-        return False
-    return stripped[0] in "{[" or any(marker in stripped for marker in ('{"', "{'", "[{"))
+def _parse_joined_dimensions(text: str) -> list:
+    """Recover card items after a plain prefix without splitting commas inside JSON strings."""
+    decoder = json.JSONDecoder()
+    items = []
+    pos = 0
+    while pos < len(text):
+        if text[pos] in "{[":
+            item, end = decoder.raw_decode(text, pos)
+        else:
+            end = text.find(",", pos)
+            if end < 0:
+                end = len(text)
+            item = text[pos:end].strip()
+            if "{" in item or "[" in item:
+                raise ValueError("Ambiguous dimension prefix")
+        items.append(item)
+        if end == len(text):
+            break
+        separator = _DIMENSION_SEPARATOR.match(text, end)
+        if not separator or separator.end() == len(text):
+            raise ValueError("Ambiguous dimension suffix")
+        pos = separator.end()
+    return items
 
 
 def _decode_json_containers(value: Any, *, _depth: int = 0) -> Any:
     if isinstance(value, str):
-        if not _looks_like_structured_text(value):
+        if "{" not in value and "[" not in value:
             return value
         stripped = value.strip()
         if _depth >= _MAX_JSON_DECODE_DEPTH or len(stripped) > _MAX_JSON_DECODE_LEN:
             return "[REDACTED]"
         try:
-            parsed = json.loads(stripped)
+            # A value starting with a container must still be a single complete JSON document.
+            parsed = json.loads(stripped) if stripped[0] in "{[" else _parse_joined_dimensions(stripped)
         except (ValueError, RecursionError):
             return "[REDACTED]"
         if isinstance(parsed, dict | list):
@@ -127,6 +147,24 @@ def _is_sensitive_key_name(key: str) -> bool:
         if leaf and sanitize_value({leaf: "x"}).get(leaf) == "[REDACTED]":
             return True
     return False
+
+
+def _sanitize_alert_description(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    # parse_cluster emits [key(value)-key(value)] without escaping the values. A closing
+    # parenthesis can itself be part of the secret. Omit descriptions with sensitive keys
+    # or embedded containers whose boundaries cannot be recovered from this format.
+    if re.search(r"\([^()]*[\[{]", value):
+        return ""
+    for part in re.finditer(r"[^()\[\]]+", value):
+        if not value.startswith("(", part.end()):
+            continue
+        key = part.group().strip()
+        words = key.rsplit(maxsplit=1)
+        if _is_sensitive_key_name(key) or (len(words) == 2 and _is_sensitive_key_name(words[-1])):
+            return ""
+    return _sanitize_evidence_text(value, max_length=300)
 
 
 def _redact_structured_value(value: Any) -> Any:
@@ -296,7 +334,7 @@ def _extract_alert_facts(
         val = raw.get(field, getattr(alert_doc, field, None))
         return val if isinstance(val, bool) else None
 
-    description = _sanitize_evidence_text(raw.get("description"), max_length=300)
+    description = _sanitize_alert_description(raw.get("description"))
     raw_event = getattr(alert_doc, "event", None)
     category_display = _translate_alert_category(
         raw.get("category") or getattr(raw_event, "category", None),
