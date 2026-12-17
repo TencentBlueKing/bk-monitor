@@ -23,7 +23,8 @@ from api.cmdb.define import TopoTree
 from bkmonitor.as_code.parse import apply_latest_target, convert_rules, save_rule_records
 from bkmonitor.as_code.parse_yaml import StrategyConfigParser
 from bkmonitor.as_code.schema import StrategySchema
-from bkmonitor.strategy.new_strategy import Strategy
+from bkmonitor.models.strategy import ItemModel
+from bkmonitor.strategy.new_strategy import Item, Strategy
 
 pytestmark = pytest.mark.django_db(databases="__all__")
 
@@ -382,6 +383,111 @@ def test_convert_rules_auto_default_target_restores_default_on_overwrite(cmdb_ap
     assert records[0]["target_fallback_allowed"] is False
 
 
+def test_convert_rules_auto_target_dedup_distinguishes_sync_and_overwrite(cmdb_apis):
+    """同一 auto 默认全部文件：普通同步保留 UI 目标，随后覆盖导入不能被哈希去重跳过。"""
+    config = _promql_config()
+    config["query"]["target"] = _auto_default_target()
+    old_strategy = _old_strategy_for(config)
+
+    # 第一次：普通同步，保留 UI 目标，记录实际生效哈希（已移除 auto target）
+    with (
+        _mock_strategies([old_strategy]),
+        _mock_query_types({1: ("prometheus", "time_series")}),
+        _mock_item_targets([(1, _OLD_TARGET)]),
+    ):
+        sync_records = convert_rules(
+            bk_biz_id=2,
+            app="app1",
+            configs={"promql.yaml": deepcopy(config)},
+            snippets={},
+            notice_group_ids={"ops.yaml": 1},
+            action_ids={},
+        )
+
+    assert sync_records[0]["obj"].items[0].target == _OLD_TARGET
+    sync_hash = sync_records[0]["hash"]
+    old_strategy.hash = sync_hash
+
+    # 同一文件再次普通同步：哈希一致，跳过
+    with (
+        _mock_strategies([old_strategy]),
+        _mock_query_types({1: ("prometheus", "time_series")}),
+        _mock_item_targets([(1, _OLD_TARGET)]),
+    ):
+        skipped = convert_rules(
+            bk_biz_id=2,
+            app="app1",
+            configs={"promql.yaml": deepcopy(config)},
+            snippets={},
+            notice_group_ids={"ops.yaml": 1},
+            action_ids={},
+        )
+    assert skipped == []
+
+    # 同一文件改为覆盖导入：哈希需包含显式 target 语义，不能被跳过，结果恢复默认全部
+    with (
+        _mock_strategies([old_strategy]),
+        _mock_query_types({1: ("prometheus", "time_series")}),
+        _mock_item_targets([(1, _OLD_TARGET)]),
+    ):
+        overwrite_records = convert_rules(
+            bk_biz_id=2,
+            app="app1",
+            configs={"promql.yaml": deepcopy(config)},
+            snippets={},
+            notice_group_ids={"ops.yaml": 1},
+            action_ids={},
+            overwrite=True,
+        )
+
+    assert len(overwrite_records) == 1
+    assert overwrite_records[0]["hash"] != sync_hash
+    assert overwrite_records[0]["obj"].items[0].target == [[]]
+
+
+def test_convert_rules_undeclared_target_dedup_distinguishes_sync_and_overwrite(cmdb_apis):
+    """同一未声明 target 文件从普通同步切到覆盖导入时，不能被哈希去重跳过。"""
+    config = _promql_config()
+    old_strategy = _old_strategy_for(config)
+
+    with (
+        _mock_strategies([old_strategy]),
+        _mock_query_types({1: ("prometheus", "time_series")}),
+        _mock_item_targets([(1, _OLD_TARGET)]),
+    ):
+        sync_records = convert_rules(
+            bk_biz_id=2,
+            app="app1",
+            configs={"promql.yaml": deepcopy(config)},
+            snippets={},
+            notice_group_ids={"ops.yaml": 1},
+            action_ids={},
+        )
+
+    assert sync_records[0]["obj"].items[0].target == _OLD_TARGET
+    sync_hash = sync_records[0]["hash"]
+    old_strategy.hash = sync_hash
+
+    with (
+        _mock_strategies([old_strategy]),
+        _mock_query_types({1: ("prometheus", "time_series")}),
+        _mock_item_targets([(1, _OLD_TARGET)]),
+    ):
+        overwrite_records = convert_rules(
+            bk_biz_id=2,
+            app="app1",
+            configs={"promql.yaml": deepcopy(config)},
+            snippets={},
+            notice_group_ids={"ops.yaml": 1},
+            action_ids={},
+            overwrite=True,
+        )
+
+    assert len(overwrite_records) == 1
+    assert overwrite_records[0]["hash"] != sync_hash
+    assert overwrite_records[0]["obj"].items[0].target == [[]]
+
+
 def test_convert_rules_marks_target_managed_by_yaml(cmdb_apis):
     """YAML 显式声明 target 时标记为 YAML 托管，保存前无需重新读取 DB 目标。"""
     config = _promql_config()
@@ -552,6 +658,55 @@ def test_apply_latest_target_resets_incompatible_target(caplog):
     assert "latest target incompatible" in caplog.text
 
 
+def _make_parsed_item() -> Item:
+    return Item(strategy_id=1, name="cpu", no_data_config={}, target=deepcopy(_OLD_TARGET), id=10)
+
+
+def _mock_locked_item(target: list):
+    fake_item = SimpleNamespace(id=10, meta={}, target=deepcopy(target), save=mock.MagicMock())
+    qs = mock.MagicMock()
+    qs.get.return_value = fake_item
+    return fake_item, qs
+
+
+def test_item_save_uses_locked_target_committed_after_reread():
+    """重读后 UI 清空目标并落库，AsCode 实际写入时必须保留清空结果。"""
+    item = _make_parsed_item()
+    item._preserve_undeclared_target = True
+    item._undeclared_target_scenario = "os"
+    fake_item, qs = _mock_locked_item([[]])
+
+    with (
+        mock.patch.object(ItemModel.objects, "select_for_update", return_value=qs) as select_mock,
+        mock.patch.object(Item, "save_algorithms"),
+        mock.patch.object(Item, "save_query_configs"),
+    ):
+        item.save()
+
+    select_mock.assert_called_once()
+    assert fake_item.target == [[]]
+    assert item.target == [[]]
+
+
+def test_item_save_uses_locked_target_changed_after_reread():
+    """重读后 UI 改选新目标并落库，AsCode 实际写入时必须保留新目标。"""
+    item = _make_parsed_item()
+    item._preserve_undeclared_target = True
+    item._undeclared_target_scenario = "os"
+    newer_target = [[{"field": "host_topo_node", "method": "eq", "value": [{"bk_obj_id": "set", "bk_inst_id": 3}]}]]
+    fake_item, qs = _mock_locked_item(newer_target)
+
+    with (
+        mock.patch.object(ItemModel.objects, "select_for_update", return_value=qs),
+        mock.patch.object(Item, "save_algorithms"),
+        mock.patch.object(Item, "save_query_configs"),
+    ):
+        item.save()
+
+    assert fake_item.target == newer_target
+    assert item.target == newer_target
+
+
 def _record(obj, managed: bool, allowed: bool) -> dict:
     return {
         "obj": obj,
@@ -564,13 +719,16 @@ def _record(obj, managed: bool, allowed: bool) -> dict:
 
 
 def test_save_rule_records_rechecks_target_only_when_unmanaged():
-    """只有 YAML 未托管且允许兜底的策略，保存前才重新读取最新目标。"""
+    """只有 YAML 未托管且允许兜底的策略，保存前才重读并启用落库时目标保护。"""
     managed_obj = mock.MagicMock(id=1)
+    unmanaged_item = SimpleNamespace()
     unmanaged_obj = mock.MagicMock(id=2)
+    unmanaged_obj.scenario = "os"
+    unmanaged_obj.items = [unmanaged_item]
     disallowed_obj = mock.MagicMock(id=3)
 
     with (
-        mock.patch("bkmonitor.as_code.parse.apply_latest_target") as apply_mock,
+        mock.patch("bkmonitor.as_code.parse.apply_latest_target", return_value=True) as apply_mock,
         mock.patch("bkmonitor.as_code.parse.StrategyModel.objects.filter"),
     ):
         save_rule_records(
@@ -583,7 +741,10 @@ def test_save_rule_records_rechecks_target_only_when_unmanaged():
             "app1",
         )
 
-    apply_mock.assert_called_once_with(unmanaged_obj)
+    assert apply_mock.call_count == 2
+    assert all(call.args == (unmanaged_obj,) for call in apply_mock.call_args_list)
+    assert getattr(unmanaged_item, "_preserve_undeclared_target", False) is True
+    assert unmanaged_item._undeclared_target_scenario == "os"
 
 
 def test_strategy_parse_uses_fallback_target_when_yaml_omits_target():

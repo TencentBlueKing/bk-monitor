@@ -11,6 +11,7 @@ specific language governing permissions and limitations under the License.
 import json
 import logging
 from collections import defaultdict
+from copy import deepcopy
 from itertools import chain
 
 import xxhash
@@ -38,8 +39,6 @@ from bkmonitor.as_code.parse_yaml import (
     DutyRuleParser,
     NoticeGroupConfigParser,
     StrategyConfigParser,
-    is_reusable_target,
-    is_target_compatible_with_scenario,
 )
 from bkmonitor.models import (
     ActionConfig,
@@ -52,7 +51,7 @@ from bkmonitor.models import (
     StrategyModel,
     UserGroup,
 )
-from bkmonitor.strategy.new_strategy import Strategy
+from bkmonitor.strategy.new_strategy import Strategy, is_reusable_target, is_target_compatible_with_scenario
 from bkmonitor.utils.dict import nested_update
 from constants.action import ActionPluginType
 from core.drf_resource import api
@@ -241,6 +240,32 @@ def _load_cmdb_target_mappings(
     return topo_nodes, service_templates, set_templates, dynamic_groups
 
 
+_AUTO_TARGET_TYPES = {"host", "topo", "set_template", "service_template", "dynamic_group"}
+
+
+def _is_auto_default_target(config: dict) -> bool:
+    """判断配置的 target 是否为导出默认全部时生成的 auto 快照。"""
+    query = config.get("query")
+    if not isinstance(query, dict):
+        return False
+    target = query.get("target")
+    return (
+        isinstance(target, dict)
+        and target.get("mode") == "auto"
+        and target.get("type") in _AUTO_TARGET_TYPES
+        and target.get("nodes") == []
+    )
+
+
+def _rule_config_hash(config: dict, overwrite: bool) -> str:
+    """计算规则去重哈希；覆盖导入且未声明 target 时与普通同步区分语义。"""
+    query = config.get("query")
+    if overwrite and not (isinstance(query, dict) and "target" in query):
+        # 覆盖导入未声明 target 时语义为“默认全部”，普通同步为“保留 UI 目标”，不能共用哈希
+        return xxhash.xxh3_128_hexdigest(json.dumps({"config": config, "overwrite_default_target": True}))
+    return xxhash.xxh3_128_hexdigest(json.dumps(config))
+
+
 def convert_rules(
     bk_biz_id: int,
     app: str,
@@ -268,7 +293,13 @@ def convert_rules(
         if snippet:
             config = nested_update(config, snippet)
 
-        hash_str = xxhash.xxh3_128_hexdigest(json.dumps(config))
+        # auto 快照在普通同步中不接管 target：先移除再计算哈希，
+        # 避免同一文件从普通同步切换到覆盖导入时被相同哈希跳过。
+        if not overwrite and _is_auto_default_target(config):
+            config = deepcopy(config)
+            config["query"].pop("target", None)
+
+        hash_str = _rule_config_hash(config, overwrite)
 
         old_strategy = path_strategies.get(path)
         if old_strategy and hash_str == old_strategy.hash:
@@ -326,11 +357,6 @@ def convert_rules(
         target_fallback_allowed = False
         try:
             config = parser.check(config)
-            # 导出默认全部产生的 auto 快照：普通同步不接管 target，交由旧目标兜底；
-            # 覆盖导入（overwrite=True）保留显式空 target，用于还原“默认全部”。
-            target_config = config["query"].get("target") or {}
-            if target_config.get("mode") == "auto" and not target_config.get("nodes") and not overwrite:
-                config["query"].pop("target", None)
             target_managed_by_yaml = "target" in config["query"]
         except SchemaError as e:
             schema_error = e
@@ -385,24 +411,25 @@ def convert_rules(
     return records
 
 
-def apply_latest_target(strategy: Strategy) -> None:
+def apply_latest_target(strategy: Strategy) -> bool:
     """
     YAML 未声明 target 时，保存前重新读取最新 DB 目标。
 
     convert_rules 读取旧目标后还会经历 CMDB 解析与校验，期间用户可能已在页面修改或清空目标；
     保存前以最新 DB 值为准，避免把已提交的用户操作覆盖回旧值。
+    返回是否启用“实际落库时保护目标”（仅单监控项存量策略）。
     """
     if not strategy.id or not strategy.items:
-        return
+        return False
 
     targets = list(ItemModel.objects.filter(strategy_id=strategy.id).values_list("target", flat=True))
     if len(targets) != 1:
-        return
+        return False
 
     latest_target = targets[0]
     if is_target_compatible_with_scenario(latest_target, strategy.scenario):
         strategy.items[0].target = latest_target
-        return
+        return True
 
     if is_reusable_target(latest_target):
         logger.warning(
@@ -413,17 +440,27 @@ def apply_latest_target(strategy: Strategy) -> None:
             strategy.scenario,
         )
     strategy.items[0].target = [[]]
+    return True
 
 
 def save_rule_records(rule_records: list[dict], bk_biz_id: int, app: str) -> None:
-    """保存策略；YAML 未托管目标且允许兜底时，以保存前最新的 DB 目标为准。"""
+    """保存策略；YAML 未托管目标且允许兜底时，以实际落库时的最新 DB 目标为准。"""
     for record in rule_records:
-        # 避免覆盖 convert_rules 读取旧目标之后、保存之前新提交的 UI 修改
+        obj = record["obj"]
+        target_guarded = False
         if record.get("target_managed_by_yaml") is False and record.get("target_fallback_allowed"):
-            apply_latest_target(record["obj"])
-        record["obj"].convert()
-        record["obj"].save()
-        StrategyModel.objects.filter(bk_biz_id=bk_biz_id, id=record["obj"].id).update(
+            if apply_latest_target(obj):
+                target_guarded = True
+                # 在 Item.save 事务内再次加锁读取，覆盖 convert/保存过程中并发提交的 UI 修改
+                for item in obj.items:
+                    item._preserve_undeclared_target = True
+                    item._undeclared_target_scenario = obj.scenario
+        obj.convert()
+        if target_guarded:
+            # convert 可能耗时（如 Metadata 调用），保存前刷新内存目标，保证补全维度/历史使用最新值
+            apply_latest_target(obj)
+        obj.save()
+        StrategyModel.objects.filter(bk_biz_id=bk_biz_id, id=obj.id).update(
             app=app, snippet=record["snippet"], hash=record["hash"], path=record["path"]
         )
 

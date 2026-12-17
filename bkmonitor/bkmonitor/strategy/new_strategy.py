@@ -1557,6 +1557,53 @@ class QueryConfig(AbstractConfig):
 
 QUERY_OUTPUT_CONFIG_EMPTY = object()
 
+HOST_TARGET_FIELDS = {
+    TargetFieldType.host_topo,
+    TargetFieldType.host_ip,
+    TargetFieldType.host_target_ip,
+    TargetFieldType.host_service_template,
+    TargetFieldType.host_set_template,
+    TargetFieldType.dynamic_group,
+}
+SERVICE_TARGET_FIELDS = {
+    TargetFieldType.service_topo,
+    TargetFieldType.service_service_template,
+    TargetFieldType.service_set_template,
+}
+
+
+def is_reusable_target(target: Any) -> bool:
+    """校验是否为可复用的具体监控目标（排除默认全部、未配置及非法结构）。"""
+    if not isinstance(target, list) or not target:
+        return False
+    for group in target:
+        if not isinstance(group, list) or not group:
+            return False
+        for detail in group:
+            if (
+                not isinstance(detail, dict)
+                or not isinstance(detail.get("field"), str)
+                or not isinstance(detail.get("method"), str)
+                or not isinstance(detail.get("value"), list)
+                or not detail["value"]
+                or not all(isinstance(value, dict) for value in detail["value"])
+            ):
+                return False
+    return True
+
+
+def is_target_compatible_with_scenario(target: Any, scenario: str) -> bool:
+    """目标字段类型是否与 scenario 的主机/服务对象类型一致。"""
+    if not is_reusable_target(target):
+        return False
+    fields = {detail["field"] for group in target for detail in group}
+    is_service_scenario = scenario in SERVICE_SCENARIO
+    if fields <= SERVICE_TARGET_FIELDS:
+        return is_service_scenario
+    if fields <= HOST_TARGET_FIELDS:
+        return not is_service_scenario
+    return False
+
 
 class Item(AbstractConfig):
     """
@@ -1993,9 +2040,29 @@ class Item(AbstractConfig):
 
     def save(self):
         self.name = self.truncate_name(self.name)
+        preserve_undeclared_target = getattr(self, "_preserve_undeclared_target", False)
+        target_scenario = getattr(self, "_undeclared_target_scenario", "")
         try:
             if self.id > 0:
-                item: ItemModel = ItemModel.objects.get(id=self.id, strategy_id=self.strategy_id)
+                item_queryset = ItemModel.objects
+                if preserve_undeclared_target:
+                    # 在事务内锁住监控项行，确保实际写入时使用最新 DB 目标，不覆盖读取后新提交的 UI 修改
+                    item_queryset = item_queryset.select_for_update()
+                item: ItemModel = item_queryset.get(id=self.id, strategy_id=self.strategy_id)
+                if preserve_undeclared_target:
+                    latest_target = item.target
+                    if is_target_compatible_with_scenario(latest_target, target_scenario):
+                        self.target = latest_target
+                    else:
+                        if is_reusable_target(latest_target):
+                            logger.warning(
+                                "[strategy] latest target incompatible with scenario, reset to default all: "
+                                "strategy_id=%s, item_id=%s, scenario=%s",
+                                self.strategy_id,
+                                self.id,
+                                target_scenario,
+                            )
+                        self.target = [[]]
                 if self.query_output_config is QUERY_OUTPUT_CONFIG_EMPTY and isinstance(item.meta, dict):
                     current_query_output_config = item.meta.get("query_output_config")
                     if current_query_output_config is not None:

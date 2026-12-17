@@ -43,13 +43,17 @@ from bkmonitor.as_code.utils import (
     parse_user,
 )
 from bkmonitor.models import ActionPlugin, AlgorithmModel, DutyRule, MetricListCache
-from bkmonitor.strategy.new_strategy import Algorithm
+from bkmonitor.strategy.new_strategy import (
+    Algorithm,
+    is_reusable_target,
+    is_target_compatible_with_scenario,
+)
 from bkmonitor.utils.dict import nested_diff, nested_update
 from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
 from constants.action import DEFAULT_CONVERGE_CONFIG, NoticeChannel, NoticeWay
 from constants.common import DutyCategory, DutyGroupType
 from constants.data_source import DataSourceLabel, DataTypeLabel
-from constants.strategy import CUSTOM_PRIORITY_GROUP_PREFIX, TargetFieldType
+from constants.strategy import CUSTOM_PRIORITY_GROUP_PREFIX, SERVICE_SCENARIO
 
 logger = logging.getLogger(__name__)
 
@@ -57,55 +61,6 @@ LEVEL_NAME_TO_ID = {"fatal": 1, "warning": 2, "remind": 3}
 LEVEL_ID_TO_NAME = {v: k for k, v in LEVEL_NAME_TO_ID.items()}
 ACTION_PHASE_NAME_TO_ID = {"execute_failed": 1, "execute_success": 2, "execute": 3}
 ACTION_PHASE_ID_TO_NAME = {v: k for k, v in ACTION_PHASE_NAME_TO_ID.items()}
-
-# 服务实例场景；其余场景按主机目标处理（与 parse 内 target_prefix 的推导保持一致）
-SERVICE_SCENARIOS = ("component", "service_module", "service_process")
-HOST_TARGET_FIELDS = {
-    TargetFieldType.host_topo,
-    TargetFieldType.host_ip,
-    TargetFieldType.host_target_ip,
-    TargetFieldType.host_service_template,
-    TargetFieldType.host_set_template,
-    TargetFieldType.dynamic_group,
-}
-SERVICE_TARGET_FIELDS = {
-    TargetFieldType.service_topo,
-    TargetFieldType.service_service_template,
-    TargetFieldType.service_set_template,
-}
-
-
-def is_reusable_target(target: Any) -> bool:
-    """校验是否为可复用的具体监控目标（排除默认全部、未配置及非法结构）。"""
-    if not isinstance(target, list) or not target:
-        return False
-    for group in target:
-        if not isinstance(group, list) or not group:
-            return False
-        for detail in group:
-            if (
-                not isinstance(detail, dict)
-                or not isinstance(detail.get("field"), str)
-                or not isinstance(detail.get("method"), str)
-                or not isinstance(detail.get("value"), list)
-                or not detail["value"]
-                or not all(isinstance(value, dict) for value in detail["value"])
-            ):
-                return False
-    return True
-
-
-def is_target_compatible_with_scenario(target: Any, scenario: str) -> bool:
-    """目标字段类型是否与 scenario 的主机/服务对象类型一致。"""
-    if not is_reusable_target(target):
-        return False
-    fields = {detail["field"] for group in target for detail in group}
-    is_service_scenario = scenario in SERVICE_SCENARIOS
-    if fields <= SERVICE_TARGET_FIELDS:
-        return is_service_scenario
-    if fields <= HOST_TARGET_FIELDS:
-        return not is_service_scenario
-    return False
 
 
 class SnippetRenderer:
@@ -412,7 +367,7 @@ class StrategyConfigParser(BaseConfigParser):
             target_nodes = config["query"]["target"]["nodes"]
             nodes = []
             field = ""
-            target_prefix = "service" if scenario in SERVICE_SCENARIOS else "host"
+            target_prefix = "service" if scenario in SERVICE_SCENARIO else "host"
             if target_type == "host":
                 for node in target_nodes:
                     result = node.split("|")
