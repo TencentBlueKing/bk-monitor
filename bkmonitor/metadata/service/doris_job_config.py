@@ -137,3 +137,17 @@ def adopt_job(tenant, job_id, remote_id, *, relations=None):
     job.remote_id = remote_id
     job.reconcile_status = "ready"
     job.save()
+
+
+@transaction.atomic(using=DATABASE_CONNECTION_NAME)
+def change_registration(tenant, job_id, action, config=None):
+    """仅修改本地任务登记，不向 FE 发出 DDL。"""
+    job = DorisJobConfig.objects.select_for_update().get(pk=job_id, data_link__bk_tenant_id=tenant)
+    if job.reconcile_status in ("pending", "verifying"):
+        raise ValueError("请等待或撤销当前动作")
+    if action == "detach":
+        job.delete()
+    elif action == "relations":
+        replace_relations(job, config["sources"], config["targets"])
+    else:
+        raise ValueError("不支持的登记动作")
