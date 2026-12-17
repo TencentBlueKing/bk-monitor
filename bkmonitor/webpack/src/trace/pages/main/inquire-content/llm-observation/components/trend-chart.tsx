@@ -58,9 +58,14 @@ const GRID_TOP_PADDING = 8;
 const PLOT_HEIGHT = 40;
 /** 底部时间轴文案高度（axisLabel margin 8 + 字号 12） */
 const AXIS_LABEL_HEIGHT = 20;
-/** 上下两块绘图区之间的留白 */
-const PLOT_GAP = 4;
-/** 图表高度：顶部留白 + 上下各 40px 绘图区 + 4px 间隔 + 20px 时间轴 */
+/**
+ * 上下两块绘图区之间的留白。
+ * 接缝处的下块 Token 最小值标签通过 verticalAlignMinLabel 锚到下块网格内上沿，不再占用这段留白；
+ * 该值只决定两块柱体的视觉间隔。取 10px：既不浪费纵向空间，又能让接缝处 0us（上块最小值）
+ * 与 Token 最小值两个 12px 标签保持数像素净距。
+ */
+const PLOT_GAP = 10;
+/** 图表高度：顶部留白 + 上下各 40px 绘图区 + 接缝留白 + 20px 时间轴 */
 const CHART_HEIGHT = GRID_TOP_PADDING + PLOT_HEIGHT * 2 + PLOT_GAP + AXIS_LABEL_HEIGHT;
 /** Y 轴标签预留最小宽度，与设计稿 Y-耗时 / Y-Token 的 44px 对齐 */
 const AXIS_WIDTH = 44;
@@ -102,7 +107,9 @@ const resolveAxisMin = (values: number[]) => {
   const max = Math.max(...positives);
   // 数值完全相等时极差为 0，抬高基线会产生退化零值域，退回原始基线
   if (max === min) return 0;
-  return Math.max(0, min - (max - min) * AXIS_BASELINE_PADDING);
+  const baseline = min - (max - min) * AXIS_BASELINE_PADDING;
+  // 浮点运算会产生 935.0999999999885 这类尾差，直接透出会成为轴标签；向下取整到整数消除噪声
+  return Math.max(0, Math.floor(baseline));
 };
 
 /** 耗时 Y 轴刻度分段数 */
@@ -306,7 +313,7 @@ export default defineComponent({
             gridIndex: 0,
             data: times,
             boundaryGap: true,
-            // 两块接缝处不画线，仅保留 4px 留白分隔
+            // 两块接缝处不画线，仅保留 PLOT_GAP 留白分隔（下块 Token 最小值标签已锚到自身网格内侧）
             axisLine: { show: false },
             axisTick: { show: false },
             splitLine: { show: false },
@@ -333,7 +340,12 @@ export default defineComponent({
             axisLine: { show: false },
             axisTick: { show: false },
             splitLine: { show: true, lineStyle: { color: GRID_LINE_COLOR } },
-            axisLabel: { ...axisLabel, formatter: (value: number) => formatDuration(value || 0, '', 0) },
+            axisLabel: {
+              ...axisLabel,
+              // 0us 是耗时轴起点，与相邻刻度间距足够，强制显示避免被 hideOverlap 误隐藏
+              showMinLabel: true,
+              formatter: (value: number) => formatDuration(value || 0, '', 0),
+            },
           },
           {
             type: 'value',
@@ -345,7 +357,13 @@ export default defineComponent({
             axisLine: { show: false },
             axisTick: { show: false },
             splitLine: { show: true, lineStyle: { color: GRID_LINE_COLOR } },
-            axisLabel: { ...axisLabel, formatter: (value: number) => formatCompactToken(value || 0) },
+            axisLabel: {
+              ...axisLabel,
+              // 下块起点 Token 值同理是 0 轴起点，强制显示；并锚到下块网格内上沿，避免占用接缝留白
+              showMinLabel: true,
+              verticalAlignMinLabel: 'top',
+              formatter: (value: number) => formatCompactToken(value || 0),
+            },
           },
         ],
         brush: {
