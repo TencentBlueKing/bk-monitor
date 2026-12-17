@@ -809,6 +809,7 @@ def test_unconfirmed_analysis_subject_never_becomes_a_card(extra):
         404,
         401,
         "incident_denied",
+        "log_unavailable",
         "incident_unavailable",
     ],
 )
@@ -866,6 +867,20 @@ def test_direct_report_only_offers_timeline_from_verified_document(settings, mon
         from rest_framework.exceptions import PermissionDenied
 
         fetch.side_effect = PermissionDenied()
+    elif status == "log_unavailable":
+        fetch.return_value.update(
+            schema_version="1.0",
+            status="succeeded",
+            analysis={
+                "tool_call_results": {
+                    "logs_analysis": {"logs_from_alerts": [{"index_set_id": 3, "demo_log": "受限日志"}]}
+                }
+            },
+        )
+        auth = Mock(side_effect=[{"authorized": True}, RuntimeError("受限资源信息")])
+        monkeypatch.setattr(permissions, "session_permission_state", auth)
+        supplement = Mock(side_effect=AssertionError("unexpected raw lookup"))
+        monkeypatch.setattr("ai_agent.services.direct_diagnosis._supplement", supplement)
     elif status in ("incident_denied", "incident_unavailable"):
         from rest_framework.exceptions import PermissionDenied
 
@@ -888,7 +903,8 @@ def test_direct_report_only_offers_timeline_from_verified_document(settings, mon
     collector = TurnPublicationCollector(session_code="sample", username="alice", tenant_id="tenant", bk_biz_id=7)
     tool = next(t for t in build_generative_ui_tools(collector) if t.name == "publish_alert_diagnosis")
     args = {"alert_id": alert_id, "components": ["report"]}
-    events = list(diagnosis_events(tool, args, question, None))
+    observations = {"execute_tool": Mock()} if status == "log_unavailable" else None
+    events = list(diagnosis_events(tool, args, question, None, observations=observations))
     done = events[-1]
     public_result = events[1]["tool_call"]
     read.assert_called_once()
@@ -906,6 +922,12 @@ def test_direct_report_only_offers_timeline_from_verified_document(settings, mon
         expected = "无权查看关联故障" if status == "incident_denied" else "暂时无法核实关联故障"
         assert expected in answer and "告警恢复" in answer and public_result["is_error"]
         assert "受限" not in str(events) and "无权查看目标业务" not in answer
+    elif status == "log_unavailable":
+        assert auth.call_count == 2 and auth.call_args.kwargs["native_only"]
+        assert public_result["is_error"] and "暂时无法核实日志" in answer
+        assert "受限" not in str(events) and "时间线" not in answer
+        assert "alert_queries" not in done and "manual_alert_task" not in done
+        supplement.assert_not_called()
     elif status in ("timeout", 503):
         assert public_result["is_error"] and "alert_summary" not in public_result["result"]
         assert done["direct_answer"] and "暂时无法确认原因" in answer and "告警恢复" in answer

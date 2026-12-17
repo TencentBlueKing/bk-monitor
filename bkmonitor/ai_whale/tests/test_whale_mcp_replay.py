@@ -211,7 +211,9 @@ def test_single_panel_distinguishes_missing_data_from_iam_errors(monkeypatch, in
     assert "private IAM settings" not in str(frames) + str(interface.rows)
 
 
-@pytest.mark.parametrize("resource_access", ["unscoped", "denied", "unavailable", "mcp", "no_log_profile"])
+@pytest.mark.parametrize(
+    "resource_access", ["unscoped", "denied", "unavailable", "mcp", "no_log_profile", "apm_lookup_error"]
+)
 def test_manual_group_replay_uses_native_alert_access_for_web_and_model(monkeypatch, interface, resource_access):
     from ai_agent.services.alert_diagnosis_cards import normalize_alert_list_data
     from bkmonitor.documents import AlertDocument
@@ -232,6 +234,8 @@ def test_manual_group_replay_uses_native_alert_access_for_web_and_model(monkeypa
             checked.add(tool.name)
             if resource_access == "unavailable":
                 raise permissions.AuthorizationUnavailable()
+            if resource_access == "apm_lookup_error" and tool.name == "search_spans":
+                raise RuntimeError("受限应用元数据")
             if resource_access == "no_log_profile" and tool.name == "search_logs":
                 permissions._log_iam(ACTOR.user)
             if resource_access == "mcp":

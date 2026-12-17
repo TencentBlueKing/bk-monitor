@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from functools import wraps
 import json
+import logging
 import re
 import time
 from uuid import uuid4
@@ -805,6 +806,12 @@ def build_generative_ui_tools(
                     except (PermissionDenied, DjangoPermissionDenied):
                         return "permission_denied"
                     except (AuthorizationUnavailable, ImproperlyConfigured, ValidationError):
+                        return "authorization_unavailable"
+                    except Exception as error:
+                        # 资源目录或 IAM 客户端异常只影响当前面板，不向用户或日志透出资源明细。
+                        logging.getLogger("ai_whale").warning(
+                            "Diagnosis panel IAM unavailable: tool=%s error_type=%s", tool_name, type(error).__name__
+                        )
                         return "authorization_unavailable"
                     decision = permission.get("state") if isinstance(permission, dict) else None
                     if decision == "granted" and permission.get("authorization_source") == "native":
