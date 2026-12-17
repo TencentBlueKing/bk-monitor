@@ -135,9 +135,10 @@ def resolve_followup(ref: str, *, session_code: str, username: str, bk_biz_id) -
         context.pop("requires_incident_view", None)
         if linked:
             ensure_session_monitor_business_permission(request, bk_biz_id, ("view_incident",))
-        if context.pop("requires_alert_view", False) or linked or context.get("alert_id"):
+        diagnosis = bool(context.pop("requires_alert_view", False) or linked)
+        if diagnosis or context.get("alert_id"):
             tool = get_tool_registry().get("get_alert_info")
-            state = session_permission_state(tool, request, bk_biz_id, include_apply_guide=True)
+            state = session_permission_state(tool, request, bk_biz_id, include_apply_guide=True, native_only=diagnosis)
             if state["state"] != "granted":
                 raise PermissionDenied(denied)
     return {"action": title, **context}

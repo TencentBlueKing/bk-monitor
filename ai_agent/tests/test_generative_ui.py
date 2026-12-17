@@ -1829,7 +1829,7 @@ def test_replay_group_rechecks_current_alert_access_and_tenant(settings, monkeyp
     collector.bind(assistant_message_id="reply")
     record = {"role": "assistant", "content": "关联告警 43", "property": {"extra": {GENERATIVE_UI_EXTRA_KEY: [ref]}}}
     assert "合成告警" in hydrate_history_records([record], **scope)[0]["content"]
-    check.assert_called_once_with("alert-tool", user, 7)
+    check.assert_called_once_with("alert-tool", user, 7, native_only=True)
     check.return_value = {"authorized": False}
     blocked = hydrate_history_records([record], **scope)
     assert blocked[0]["content"] == UNAUTHORIZED_PLACEHOLDER

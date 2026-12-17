@@ -1388,7 +1388,8 @@ def _can_replay_diagnosis(username, biz_id, tenant_id, incident):
             if incident:
                 ensure_session_monitor_business_permission(request, biz_id, ("view_incident",))
             tool = get_tool_registry().get("get_alert_info")
-            state = session_permission_state(tool, request, biz_id)
+            # Web 诊断回放与手动分析共用原生告警查看权限，MCP 工具权限不能替代它。
+            state = session_permission_state(tool, request, biz_id, native_only=True)
             return state.get("state") == "granted" if "state" in state else state.get("authorized") is True
     except Exception as error:
         logger.info("Diagnosis replay unavailable: %s", type(error).__name__)
