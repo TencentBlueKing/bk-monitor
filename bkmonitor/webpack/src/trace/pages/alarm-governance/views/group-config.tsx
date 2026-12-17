@@ -37,17 +37,31 @@ import EmptyStatus from '@/components/empty-status/empty-status';
 
 import type { Workflow } from '../hooks/use-workflow';
 
+import './group-config.scss';
+
 export default defineComponent({
   name: 'GovernanceGroupConfig',
   props: {
+    /** 编辑流程 hook 返回值，驱动抽屉、导航与提交 */
     flow: { type: Object as PropType<Workflow>, required: true },
+    /** 编辑态的规则组 ID，新建时为空 */
     id: Number,
   },
   setup(props) {
+    /** 国际化翻译函数 */
     const { t } = useI18n();
+    /** 规则组本地编辑器，管理基本信息、行数据与字段错误 */
     const editor = useGroupEditor(props.id, props.flow);
+    /** 基本信息区域的 DOM 引用，用于聚焦首个错误字段 */
     const basic = useTemplateRef<HTMLElement>('basic');
+    /** 规则表格组件引用，用于聚焦行内错误 */
     const table = useTemplateRef<InstanceType<typeof RuleTable>>('table');
+    /**
+     * 定位并聚焦校验失败的字段或规则行
+     * @description 等待 DOM 更新后，基本信息错误聚焦到基本信息区域，行内错误交由表格定位；目标为空时不处理
+     * @param {ReturnType<typeof editor.submit>} target - 提交校验返回的定位目标，无需定位时为 undefined
+     * @returns {Promise<void>} 等待 DOM 更新与聚焦完成后兑现
+     */
     async function reveal(target: ReturnType<typeof editor.submit>) {
       if (!target) return;
       await nextTick();
@@ -70,6 +84,7 @@ export default defineComponent({
   },
   render() {
     const { t, flow, group, selected } = this;
+    /** 合并编辑流程与本地加载的忙碌态，用于禁用交互 */
     const busy = flow.busy.value || this.loading;
     if (this.error)
       return (
@@ -81,14 +96,14 @@ export default defineComponent({
       );
     return (
       <div class='ag-config-layout'>
-        <main class='ag-card ag-config'>
-          <h2>{t('基本信息')}</h2>
+        <main class='ag-config'>
+          <h2 class='ag-config-heading'>{t('基本信息')}</h2>
           <div
             ref='basic'
             class='ag-basic'
           >
-            <div class='ag-field'>
-              <label class='is-required'>{t('规则组名称')}</label>
+            <div class='ag-config-field'>
+              <label class='ag-required'>{t('规则组名称')}</label>
               <ValidationField message={this.fields.name}>
                 <Input
                   disabled={busy}
@@ -99,8 +114,8 @@ export default defineComponent({
                 />
               </ValidationField>
             </div>
-            <div class='ag-field'>
-              <label class='is-required'>{t('优先级')}</label>
+            <div class='ag-config-field'>
+              <label class='ag-required'>{t('优先级')}</label>
               <ValidationField message={this.fields.priority}>
                 <Input
                   disabled={busy}
@@ -114,9 +129,9 @@ export default defineComponent({
               </ValidationField>
             </div>
           </div>
-          <h2>{t('规则配置')}</h2>
-          <div class='ag-toolbar'>
-            <div class='ag-buttons'>
+          <h2 class='ag-config-heading'>{t('规则配置')}</h2>
+          <div class='ag-config-toolbar'>
+            <div class='ag-buttons ag-action-buttons'>
               <Button
                 disabled={busy}
                 theme='primary'

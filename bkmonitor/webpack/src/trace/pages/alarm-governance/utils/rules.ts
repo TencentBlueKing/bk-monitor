@@ -29,8 +29,11 @@ import { emptyAnalysis, writeRule } from '../transform';
 
 import type { BatchKey, ChangeSet, Condition, Mode, Rule, RuleGroup, Translate } from '../typings';
 
+/** 处理方式的展示顺序 */
 export const modes: Mode[] = ['dispatch', 'ai', 'noise'];
+/** 处理方式对应的展示名称 */
 export const modeNames = { dispatch: '告警分派', ai: 'AI 分析', noise: '标记为噪声' };
+/** 批量编辑字段对应的展示名称 */
 export const batchNames = {
   teams: '告警组',
   conditions: '匹配规则',
@@ -41,7 +44,9 @@ export const batchNames = {
   enabled: '状态',
   ai: 'AI 分析',
 };
+/** 可选的批量编辑字段清单，由展示名称映射派生 */
 export const batchKeys = Object.keys(batchNames) as BatchKey[];
+/** 匹配操作符对应的展示名称，同时作为受支持操作符的白名单 */
 export const methodNames = {
   eq: 'in',
   neq: 'not in',
@@ -51,22 +56,50 @@ export const methodNames = {
   nreg: 'nregex',
   issuperset: '⊇',
 };
+/** 等级调整选项的展示名称，下标即等级值，0 表示不调整 */
 export const severityNames = ['不调整', '致命', '预警', '提醒'];
+/**
+ * 取规则当前启用的处理方式
+ * @description 按固定的展示顺序返回，用于互斥校验与结果分组
+ * @param {Rule} rule - 待检查的规则
+ * @returns {Mode[]} 已启用的处理方式列表
+ */
 export const modeList = (rule: Rule) => modes.filter(mode => !!rule[mode]);
 
+/**
+ * 草稿的校验反馈集合
+ * @description 组级反馈与按行标识索引的规则级反馈分开存放
+ */
 export interface DraftErrors {
+  /** 组级字段的反馈 */
   group: GroupErrors;
+  /** 按草稿行标识索引的规则级反馈 */
   rows: Map<string, RuleErrors>;
 }
 
+/**
+ * 规则组字段的校验反馈
+ * @description 仅记录存在错误的字段，取值可直接展示
+ */
 export type GroupErrors = Partial<Record<'name' | 'priority' | 'rules', string>>;
 
+/**
+ * 规则单元格的校验反馈
+ * @description 用于表格单元格级别的错误标注
+ */
 export interface RuleCellErrors {
+  /** 处理方式相关的反馈 */
   actions?: string;
+  /** 匹配条件相关的反馈 */
   conditions?: string;
+  /** 启用状态相关的反馈 */
   enabled?: string;
 }
 
+/**
+ * 规则字段的校验反馈
+ * @description 仅记录存在错误的字段，取值可直接展示；批改时按字段范围裁剪
+ */
 export type RuleErrors = Partial<
   Record<
     | 'alertChatIds'
@@ -88,14 +121,30 @@ export type RuleErrors = Partial<
   >
 >;
 
+/**
+ * 搜索时可用的展示名称映射
+ * @description 让关键字既能匹配原始 ID 与值，也能匹配字段别名和候选项名称
+ */
 interface SearchLabels {
+  /** 字段到别名信息的映射 */
   fieldMap: Map<string, { alias?: string }>;
+  /** 流程 ID 到展示名称的映射 */
   processes: Map<number, string>;
+  /** 告警组 ID 到展示名称的映射 */
   teams: Map<number, string>;
+  /** 字段与值到展示名称的二级映射 */
   valueNames: Map<string, Map<string, string>>;
 }
 
-/** 先按每行原有的处理方式判断能否批改，避免为修改一个字段顺带启用分派或通知。 */
+/**
+ * 判断规则是否允许按字段批量批改
+ * @description 规则含不支持的动作时始终阻止；匹配条件与启用状态跳过后续限制，避免为改单个字段顺带启用分派或通知；
+ *              返回空串表示允许批改，否则返回可直接展示的阻止原因
+ * @param {Rule} rule - 待批改的规则
+ * @param {BatchKey} field - 待批改的字段
+ * @param {Translate} t - 文案翻译函数
+ * @returns {string} 阻止原因，允许批改时为空串
+ */
 export function batchReason(rule: Rule, field: BatchKey, t: Translate): string {
   if (rule.unsupported) return t('规则含有暂不支持的动作');
   if (field === 'conditions' || field === 'enabled') return '';
@@ -106,10 +155,23 @@ export function batchReason(rule: Rule, field: BatchKey, t: Translate): string {
   return '';
 }
 
+/**
+ * 判断规则组是否可编辑
+ * @description 需位于当前业务、editable 为 true 且配置版本 version 为 2
+ * @param {RuleGroup} group - 待判断的规则组
+ * @param {number} bizId - 当前业务 ID
+ * @returns 是否可编辑
+ */
 export function canEdit(group: RuleGroup, bizId: number) {
   return !!group && group.editable && group.bizId === bizId && group.version === 2;
 }
 
+/**
+ * 取出相对基线发生变化的草稿规则
+ * @description 按实际写入内容比较，新增行一律视为变化
+ * @param {ChangeSet} change - 整组替换的变更集
+ * @returns 发生变化的规则列表
+ */
 export function changedRules(change: ChangeSet) {
   const original = new Map(change.base.rules.map(rule => [rule.id, rule]));
   return change.draft.rules.filter(
@@ -117,6 +179,16 @@ export function changedRules(change: ChangeSet) {
   );
 }
 
+/**
+ * 计算规则组字段的校验反馈
+ * @description 校验名称、优先级与规则条数；优先级的范围和唯一性仅在创建或主动调整时校验，保留历史负优先级
+ * @param {RuleGroup} group - 当前草稿组
+ * @param {RuleGroup[]} groups - 已有规则组列表，用于唯一性判断
+ * @param {RuleGroup} base - 打开前的基线组
+ * @param {Translate} t - 文案翻译函数
+ * @param {number} [ruleCount] - 当前草稿规则条数，用于新建组的必填校验
+ * @returns {GroupErrors} 组级字段的校验反馈
+ */
 export function groupErrors(
   group: RuleGroup,
   groups: RuleGroup[],
@@ -124,6 +196,7 @@ export function groupErrors(
   t: Translate,
   ruleCount?: number
 ): GroupErrors {
+  /** 组级字段反馈累加器 */
   const errors: GroupErrors = {};
   const name = group.name.trim();
   const others = groups.filter(item => item.id !== group.id);
@@ -143,7 +216,16 @@ export function groupErrors(
   return errors;
 }
 
-/** 列表、调试和历史均可搜索真实匹配键、原始 ID 或展示名称。历史组名只能由快照传入。 */
+/**
+ * 判断规则是否命中搜索关键字
+ * @description 支持列表、调试和历史搜索真实匹配键、原始 ID 或展示名称，范围涵盖组名、规则与组 ID、标签、
+ *              备注、条件值及候选项名称；历史组名需由调用方传入快照值，关键字为空时直接命中
+ * @param {Rule} rule - 待匹配的规则
+ * @param {string} name - 规则组名称，由调用方传入
+ * @param {string} keyword - 已归一化的搜索关键字
+ * @param {SearchLabels} [labels] - 可选的展示名称映射
+ * @returns 是否命中关键字
+ */
 export function matchesRule(rule: Rule, name: string, keyword: string, labels?: SearchLabels) {
   if (!keyword) return true;
   const contains = (text?: number | string) =>
@@ -171,6 +253,12 @@ export function matchesRule(rule: Rule, name: string, keyword: string, labels?: 
   );
 }
 
+/**
+ * 计算下一个建议优先级
+ * @description 空列表返回 100；否则取最大优先级并按 5 的步长递增至下一个 5 的倍数，结果不在 1~9999 时返回 undefined
+ * @param {RuleGroup[]} groups - 已有规则组列表
+ * @returns 建议优先级，无可用值时为 undefined
+ */
 export function nextPriority(groups: RuleGroup[]) {
   if (!groups.length) return 100;
   const max = Math.max(...groups.map(group => group.priority));
@@ -178,6 +266,14 @@ export function nextPriority(groups: RuleGroup[]) {
   return value > 0 && value < 10000 ? value : undefined;
 }
 
+/**
+ * 按字段把批改表单的值应用到单条规则
+ * @description 先深拷贝原行再仅替换目标字段，不修改原规则；集合或嵌套结构均建立独立副本
+ * @param {Rule} source - 待批改的原规则
+ * @param {BatchKey} field - 本次批改的字段
+ * @param {Rule} form - 批改表单提供的规则值
+ * @returns {Rule} 批改后的新规则
+ */
 export function patchRule(source: Rule, field: BatchKey, form: Rule): Rule {
   const rule = cloneDeep(source);
   switch (field) {
@@ -212,7 +308,18 @@ export function patchRule(source: Rule, field: BatchKey, form: Rule): Rule {
   return rule;
 }
 
+/**
+ * 预览单条规则的批改结果
+ * @description 先判定阻止原因，关闭 AI 后无其他处理方式也会阻止；若批改结果与实际写入内容一致则返回阻止原因，
+ *              否则返回原行、原因与预览行
+ * @param {Rule} row - 待批改的原行
+ * @param {BatchKey} field - 本次批改的字段
+ * @param {Rule} form - 批改表单提供的规则值
+ * @param {Translate} t - 文案翻译函数
+ * @returns 原行、阻止原因与预览后的行
+ */
 export function previewPatch(row: Rule, field: BatchKey, form: Rule, t: Translate) {
+  /** 当前行的阻止原因，非空时不应用批改 */
   let reason = batchReason(row, field, t);
   if (!reason && field === 'ai' && !form.ai && !row.dispatch) reason = t('关闭后没有其他处理方式');
   const next = reason ? row : patchRule(row, field, form);
@@ -220,6 +327,13 @@ export function previewPatch(row: Rule, field: BatchKey, form: Rule, t: Translat
   if (!reason && isEqual(writeRule(row), writeRule(next))) reason = t('该字段与当前值一致');
   return { row, reason, next };
 }
+/**
+ * 删除指定位置的条件
+ * @description 删除后按原连接符修正后继项，避免跨组拼接
+ * @param {Condition[]} rows - 原条件列表
+ * @param {number} index - 待删除的下标
+ * @returns {Condition[]} 新的条件列表
+ */
 export function removeCondition(rows: Condition[], index: number) {
   const next = rows.filter((_, i) => i !== index);
   if (next[index] && (index === 0 || rows[index].join === 'or')) {
@@ -228,13 +342,28 @@ export function removeCondition(rows: Condition[], index: number) {
   }
   return next;
 }
-/** 检索面板确认时会填入 AND。以原行的连接符为准，空字符串与缺失的值数组也必须区分。 */
+/**
+ * 替换指定下标的条件并沿用原连接符
+ * @description 检索面板确认时会填入 AND，必须保留原行的连接符；空字符串连接符与缺失连接符语义不同，需分别保留
+ * @param {Condition[]} rows - 原条件列表
+ * @param {number} index - 待替换的下标
+ * @param {Omit<Condition, 'join'>} value - 检索面板确认的条件值，不含连接符
+ * @returns {Condition[]} 新的条件列表
+ */
 export function replaceCondition(rows: Condition[], index: number, value: Omit<Condition, 'join'>) {
   const next = rows.slice();
   next[index] = { ...value, join: rows[index]?.join ?? (index ? 'and' : '') };
   return next;
 }
-/** 接口反馈只针对提交时的值。修正一个控件时保留同一规则内其余未改动的反馈。 */
+/**
+ * 修正字段后清理已失效的接口校验反馈
+ * @description 接口反馈只针对提交时的值；逐字段对比前后值清除已修正的反馈，整条规则有变化时清除 modes，
+ *              组归属变化时整体清空
+ * @param {RuleErrors} errors - 原有的字段反馈
+ * @param {Rule} before - 修正前的规则
+ * @param {Rule} after - 修正后的规则
+ * @returns {RuleErrors} 保留下来的字段反馈
+ */
 export function retainFieldErrors(errors: RuleErrors, before: Rule, after: Rule): RuleErrors {
   const result = { ...errors };
   if (before.groupId !== after.groupId) return {};
@@ -258,9 +387,19 @@ export function retainFieldErrors(errors: RuleErrors, before: Rule, after: Rule)
   return result;
 }
 
-/** 单条、仅配置处理方式和批改共用同一套约束。批改只校验实际替换的字段及其关联约束。 */
+/**
+ * 计算规则字段的校验反馈
+ * @description 单条保存、仅配置处理方式与批改共用同一套约束；按 scope 决定完整校验或单字段校验，
+ *              批改只校验实际替换的字段及其关联约束
+ * @param {Rule} rule - 待校验的规则
+ * @param {Translate} t - 文案翻译函数
+ * @param {'actions' | 'rule' | BatchKey} [scope] - 校验范围：actions 为处理方式，rule 为整条规则，其余为单个批改字段；默认 rule
+ * @returns {RuleErrors} 规则级字段的校验反馈
+ */
 export function ruleErrors(rule: Rule, t: Translate, scope: 'actions' | 'rule' | BatchKey = 'rule'): RuleErrors {
+  /** 规则级字段反馈累加器 */
   const errors: RuleErrors = {};
+  /** 是否执行整条规则或处理方式级校验 */
   const full = scope === 'rule' || scope === 'actions';
   if (scope === 'rule' || scope === 'conditions') {
     const message = validateConditions(rule.conditions, t);
@@ -310,7 +449,15 @@ export function ruleErrors(rule: Rule, t: Translate, scope: 'actions' | 'rule' |
   return errors;
 }
 
-/** 仅针对当前选中的草稿调整互斥项。取消抽屉始终取回打开前的快照。 */
+/**
+ * 切换规则的处理方式并清理互斥配置
+ * @description 仅作用于当前选中的草稿副本，克隆原行后切换：启用噪声会清空分派配置与 AI 分析，
+ *              启用分派或 AI 时清除噪声；取消编辑由调用方取回打开前的快照
+ * @param {Rule} source - 当前草稿规则
+ * @param {Mode} mode - 要切换的处理方式
+ * @param {boolean} active - 是否启用该方式
+ * @returns {Rule} 切换后的新规则
+ */
 export function toggleMode(source: Rule, mode: Mode, active: boolean): Rule {
   const rule = cloneDeep(source);
   if (mode === 'noise') {
@@ -331,7 +478,16 @@ export function toggleMode(source: Rule, mode: Mode, active: boolean): Rule {
   return rule;
 }
 
-/** 删除意图来自明确的用户操作，不能从当前列表缺失的记录反推。 */
+/**
+ * 校验整组替换的变更集并返回首个阻止原因
+ * @description 删除意图只能来自显式删除清单，不能由当前草稿缺失反推；校验组归属、基线完整性、逐行约束与删除清单一致性，
+ *              原规则含不支持的动作，或草稿携带的历史 AI 配置与基线不一致时同样阻止保存
+ * @param {ChangeSet} change - 整组替换的变更集
+ * @param {number} bizId - 当前业务 ID
+ * @param {RuleGroup[]} groups - 已有规则组列表
+ * @param {Translate} t - 文案翻译函数
+ * @returns {string} 阻止保存的原因，校验通过时为空串
+ */
 export function validateChange(change: ChangeSet, bizId: number, groups: RuleGroup[], t: Translate) {
   const { base, draft, deleted } = change;
   if (base.group.id !== draft.group.id || draft.group.bizId !== bizId || base.group.bizId !== bizId) {
@@ -350,6 +506,7 @@ export function validateChange(change: ChangeSet, bizId: number, groups: RuleGro
   ) {
     return t('原始规则不完整，请重新加载');
   }
+  /** 基线规则按 ID 建立的对照表 */
   const existing = new Map(base.rules.map(row => [row.id, row]));
   for (const [index, rule] of draft.rules.entries()) {
     if ((rule.groupId != null && rule.groupId !== draft.group.id) || (rule.bizId != null && rule.bizId !== bizId)) {
@@ -374,6 +531,13 @@ export function validateChange(change: ChangeSet, bizId: number, groups: RuleGro
   return '';
 }
 
+/**
+ * 校验匹配条件列表
+ * @description 检查非空、字段与值完整性、dynamic_group 仅允许 eq、操作符白名单和正则合法性
+ * @param {Condition[]} conditions - 待校验的条件列表
+ * @param {Translate} t - 文案翻译函数
+ * @returns {string} 首个错误文案，通过时为空串
+ */
 export function validateConditions(conditions: Condition[], t: Translate) {
   if (!conditions.length) return t('请设置匹配规则');
   for (const condition of conditions) {
@@ -391,10 +555,28 @@ export function validateConditions(conditions: Condition[], t: Translate) {
   return '';
 }
 
+/**
+ * 取单字段校验的首个错误文案
+ * @description 用于批改表单按字段即时校验
+ * @param {Rule} rule - 待校验的规则
+ * @param {BatchKey} field - 本次批改的字段
+ * @param {Translate} t - 文案翻译函数
+ * @returns {string} 首个错误文案，通过时为空串
+ */
 export function validateField(rule: Rule, field: BatchKey, t: Translate) {
   return Object.values(ruleErrors(rule, t, field))[0] ?? '';
 }
 
+/**
+ * 取规则组校验的首个错误文案
+ * @description 复用组级反馈计算，按字段顺序返回第一项
+ * @param {RuleGroup} group - 当前草稿组
+ * @param {RuleGroup[]} groups - 已有规则组列表
+ * @param {RuleGroup} base - 打开前的基线组
+ * @param {Translate} t - 文案翻译函数
+ * @param {number} [ruleCount] - 当前草稿规则条数
+ * @returns {string} 首个错误文案，通过时为空串
+ */
 export function validateGroup(
   group: RuleGroup,
   groups: RuleGroup[],
@@ -405,10 +587,23 @@ export function validateGroup(
   return Object.values(groupErrors(group, groups, base, t, ruleCount))[0] ?? '';
 }
 
+/**
+ * 取规则校验的首个错误文案
+ * @description 复用规则级反馈计算，按字段顺序返回第一项
+ * @param {Rule} rule - 待校验的规则
+ * @param {Translate} t - 文案翻译函数
+ * @param {boolean} [actionsOnly] - 是否仅校验处理方式相关约束（跳过匹配条件）
+ * @returns {string} 首个错误文案，通过时为空串
+ */
 export function validateRule(rule: Rule, t: Translate, actionsOnly = false) {
   return Object.values(ruleErrors(rule, t, actionsOnly ? 'actions' : 'rule'))[0] ?? '';
 }
 
+/**
+ * 清除分派方式及其关联配置
+ * @description 原地重置分派开关、通知组、通知、流程、等级与标签（含展示名称）
+ * @param {Rule} rule - 待清理的规则
+ */
 function clearDispatch(rule: Rule) {
   rule.dispatch = false;
   rule.teams = [];
@@ -419,7 +614,15 @@ function clearDispatch(rule: Rule) {
   rule.tagNames = {};
 }
 
+/**
+ * 校验追加标签列表
+ * @description 检查 key:value 或 key=value 格式、非法字符与标签键重复
+ * @param {string[]} tags - 待校验的标签列表
+ * @param {Translate} t - 文案翻译函数
+ * @returns {string} 首个错误文案，通过时为空串
+ */
 function validateTags(tags: string[], t: Translate) {
+  /** 已出现的标签键集合，用于查重 */
   const keys = new Set<string>();
   for (const tag of tags) {
     const parts = tag.split(/[:=]/).map(v => v.trim());

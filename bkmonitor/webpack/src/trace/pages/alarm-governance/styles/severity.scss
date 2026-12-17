@@ -1,0 +1,15 @@
+@mixin severity-colors {
+  --ag-severity: #93a7cc;
+
+  &.level-1 {
+    --ag-severity: #e54040;
+  }
+
+  &.level-2 {
+    --ag-severity: #f5a11d;
+  }
+
+  &.level-3 {
+    --ag-severity: #3974ff;
+  }
+}

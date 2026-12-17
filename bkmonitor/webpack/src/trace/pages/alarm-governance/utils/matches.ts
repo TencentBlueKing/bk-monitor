@@ -28,22 +28,35 @@ import { matchesRule } from './rules';
 import type { MatchGroup, Mode, Rule, Sample } from '../typings';
 import type { ActionType } from '../typings/api';
 
+/**
+ * 结果列表的单行数据
+ * @description 由规则与告警样本组合而成，携带所在组的展示信息
+ */
 export interface MatchRow {
+  /** 该行是否生效 */
   effective: boolean;
+  /** 所属规则组 ID，尚无 ID 的组为 null */
   groupId: null | number;
+  /** 所属规则组名称 */
   groupName: string;
+  /** 行的稳定标识，由组、规则、样本和下标拼成 */
   key: string;
+  /** 所属规则组优先级 */
   priority: number;
+  /** 关联的草稿规则对象引用 */
   rule: Rule;
+  /** 关联的告警样本 */
   sample: Sample;
 }
 
+/** 各处理方式对应的动作类型，用于判定行的生效与压制 */
 const actionTypes: Record<Mode, ActionType[]> = {
   dispatch: ['notice', 'itsm'],
   ai: ['ai_analysis'],
   noise: ['noise'],
 };
 
+/** 后端压制原因枚举到中文展示文案的映射 */
 export const reasonKeys = {
   higher_priority_same_type: '更高优先级的同类动作已生效',
   higher_priority_ordinary: '更高优先级的非噪声动作已放行该方向',
@@ -52,12 +65,32 @@ export const reasonKeys = {
   strategy_only_notice: '策略仅使用默认通知，不参与分派方向裁决',
 };
 
+/**
+ * 分组后结果组的类型
+ * @description 由 groupMatches 的返回值元素推导，附带按规则聚合的行集合
+ */
 export type ResultGroup = ReturnType<typeof groupMatches>[number];
 
+/**
+ * 统计生效行涉及的告警数
+ * @description 按样本 ID 去重，同一告警被多条规则命中只计一次
+ * @param {MatchRow[]} rows - 结果行集合
+ * @returns {number} 受影响的告警数
+ */
 export function countAlerts(rows: MatchRow[]) {
   return new Set(rows.filter(row => row.effective).map(row => row.sample.id)).size;
 }
 
+/**
+ * 将结果行按规则聚合回规则组
+ * @description 以规则对象引用为键区分尚无 ID 的同键规则；搜索为空时为已启用该处理方式但无样本的规则保留空明细占位，
+ *              并剔除无命中且无展示必要的组与规则
+ * @param {MatchGroup[]} groups - 调试预览的规则组集合
+ * @param {MatchRow[]} rows - 已生成的结果行
+ * @param {Mode} mode - 当前处理方式
+ * @param {string} search - 当前搜索关键字，非空时不补充空明细占位
+ * @returns 附带行集合的结果组列表
+ */
 export function groupMatches(groups: MatchGroup[], rows: MatchRow[], mode: Mode, search: string) {
   // resultRows 保留了样本所属规则的对象引用。按引用聚合可区分同一草稿中多条尚无 ID 的规则。
   const byRule = new Map<Rule, MatchRow[]>();
@@ -78,7 +111,16 @@ export function groupMatches(groups: MatchGroup[], rows: MatchRow[], mode: Mode,
     .filter(group => group.rules.length);
 }
 
-/** 行的生效动作、压制与整条告警的裁决不是同一个维度。按行分类，不重新计算优先级。 */
+/**
+ * 按处理方式生成结果列表行并判定单行生效与压制
+ * @description 行级只依据生效动作或压制原因分类，不重新计算整条告警的裁决与优先级；规则或样本名称命中关键字时保留；
+ *              仅调整等级或追加标签算作分派生效，噪声模式下存在降噪方向即视为生效
+ * @param {MatchGroup[]} groups - 调试预览的规则组集合
+ * @param {Mode} mode - 当前处理方式
+ * @param {string} [search] - 搜索关键字，默认空串
+ * @param {Parameters<typeof matchesRule>[3]} [labels] - 可选的展示名称映射
+ * @returns {MatchRow[]} 结果行集合
+ */
 export function resultRows(
   groups: MatchGroup[],
   mode: Mode,
@@ -86,7 +128,9 @@ export function resultRows(
   labels?: Parameters<typeof matchesRule>[3]
 ): MatchRow[] {
   const keyword = search.trim().toLowerCase();
+  /** 结果行累加器 */
   const rows: MatchRow[] = [];
+  /** 当前处理方式对应的动作类型集合 */
   const types = actionTypes[mode];
   for (const group of groups) {
     for (const { rule, samples } of group.matches) {
@@ -117,10 +161,18 @@ export function resultRows(
   return rows;
 }
 
-/** 摘要按命中次数和受影响告警数分别统计。完全被压制的记录单列，不计入受影响告警。 */
+/**
+ * 统计数据摘要的命中次数、受影响告警数与完全压制样本数
+ * @description 命中次数直接累加组级统计；受影响告警按未压制样本 ID 去重，完全被压制的记录单列且不计入受影响告警
+ * @param {MatchGroup[]} groups - 调试预览的规则组集合
+ * @returns 命中次数、去重告警数和完全压制数
+ */
 export function sampleStats(groups: MatchGroup[]) {
+  /** 受影响告警 ID 集合，用于去重 */
   const ids = new Set<string>();
+  /** 完全被压制的样本数 */
   let suppressed = 0;
+  /** 组级命中次数累加值 */
   let count = 0;
   for (const group of groups) {
     count += group.count;

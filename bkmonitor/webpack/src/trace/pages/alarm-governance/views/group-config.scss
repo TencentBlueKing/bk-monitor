@@ -1,0 +1,118 @@
+.ag-config-layout {
+  display: flex;
+  flex: 1;
+  gap: 16px;
+  min-width: 0;
+  min-height: 0;
+  padding: 16px;
+}
+
+.ag-config {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 16px 24px 24px;
+  background: white;
+  border-radius: 6px;
+
+  .ag-config-heading {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 22px;
+    color: #232529;
+  }
+
+  .ag-basic {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 24px;
+    align-items: flex-start;
+    min-width: 0;
+    margin: 12px 0 32px;
+
+    .ag-config-field {
+      flex: 0 1 308px;
+      min-width: 140px;
+      margin: 0;
+    }
+  }
+
+  .ag-config-footer {
+    padding-top: 28px;
+
+    .bk-button {
+      min-width: 88px;
+    }
+  }
+}
+
+.ag-config-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: stretch;
+  min-width: 0;
+  margin-bottom: 20px;
+  line-height: 20px;
+  color: #49576b;
+
+  label {
+    align-self: flex-start;
+  }
+
+  .bk-input {
+    width: 100%;
+  }
+
+  &:last-child {
+    margin-bottom: 0;
+  }
+}
+
+.ag-config-toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  margin: 12px 0;
+
+  .ag-buttons {
+    flex-wrap: wrap;
+  }
+
+  .bk-button-primary:enabled:not(.is-outline) {
+    box-shadow: 0 2px 4px #3974ff14;
+  }
+}
+
+@media (width <= 980px) {
+  .ag-config-layout {
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .ag-config {
+    padding-inline: 16px;
+
+    .ag-basic .ag-config-field {
+      flex: 1 1 140px;
+    }
+
+    .ag-config-footer {
+      flex-wrap: wrap;
+      padding-top: 12px;
+    }
+  }
+}
+
+@media (width <= 720px) {
+  .ag-config-toolbar .ag-buttons {
+    flex: 1 0 100%;
+  }
+}

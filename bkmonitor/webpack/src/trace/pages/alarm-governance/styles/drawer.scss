@@ -1,0 +1,17 @@
+@mixin drawer-frame {
+  .bk-sideslider-header {
+    height: 52px;
+    border-bottom: 1px solid #dde3f0;
+  }
+
+  .bk-sideslider-content {
+    height: calc(100vh - 52px);
+    overflow: hidden;
+    background: white;
+  }
+
+  .bk-sideslider-title {
+    min-width: 0;
+    color: #232529;
+  }
+}

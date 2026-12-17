@@ -45,23 +45,40 @@ import type { RowOperation } from '../components/rule-table';
 import type { ChangeSet, GroupData, Rule, RuleGroup } from '../typings';
 import type { Workflow } from './use-workflow';
 
-/** 管理当前组的本地草稿和逐行撤销。单行编辑与批改先合入草稿，提交时再交给公共保存流程。 */
+/**
+ * 管理当前规则组的本地草稿与逐行撤销
+ * @description 单行编辑与批量修改先合入草稿，提交时再交给公共保存流程；维护基线、组信息、表格行与错误反馈，
+ * 新建页会自动放入一条空规则，卸载时同步清理脏标记
+ * @param {number} [id] - 规则组标识，省略时表示新建
+ * @param {Workflow} flow - 公共工作流实例，用于传递脏标记、字段错误与保存请求
+ * @returns 编辑器状态引用与行操作方法
+ */
 export function useGroupEditor(id: number | undefined, flow: Workflow) {
   const { t } = useI18n();
   const store = useGovernanceStore();
+  /** 草稿加载状态 */
   const loading = shallowRef(true);
+  /** 草稿加载错误信息 */
   const error = shallowRef('');
+  /** 与服务端核对用的整组基线 */
   const base = shallowRef<GroupData>();
+  /** 当前编辑的规则组信息 */
   const group = shallowRef<RuleGroup>();
+  /** 表格中的全部行，含已标记删除的行 */
   const rows = shallowRef<Rule[]>([]);
+  /** 当前勾选的行键 */
   const selected = shallowRef<string[]>([]);
+  /** 已标记删除但仍可撤销的行键 */
   const removed = shallowRef<string[]>([]);
+  /** 是否已发起过提交，用于控制错误展示 */
   const submitted = shallowRef(false);
   // 已保存的行删除后仍留在表格里供撤销，但不再参与校验、调试和保存。
+  /** 参与校验、调试和保存的有效草稿行 */
   const draftRows = computed(() => {
     const deleted = new Set(removed.value);
     return rows.value.filter(row => !deleted.has(row.key));
   });
+  /** 组级字段错误，合并服务端反馈与本地校验结果 */
   const fields = computed<GroupErrors>(() =>
     submitted.value
       ? {
@@ -70,6 +87,7 @@ export function useGroupEditor(id: number | undefined, flow: Workflow) {
         }
       : {}
   );
+  /** 按行键索引的行内错误 */
   const rowErrors = computed(() => {
     const errors = new Map<string, RuleCellErrors>();
     if (submitted.value) {
@@ -86,15 +104,20 @@ export function useGroupEditor(id: number | undefined, flow: Workflow) {
     return errors;
   });
   // base 用于和后端核对整组，originals 用于单行撤销，后者还包含新增、克隆时的初始值。
+  /** 各行初始内容快照，用于逐行撤销 */
   const originals = new Map<string, Rule>();
+  /** 当前编辑器是否仍然挂载 */
   let alive = true;
+  /** 当前勾选的规则行 */
   const checked = computed(() => rows.value.filter(row => selected.value.includes(row.key)));
+  /** 可撤销的行键，包含已删除或与初始值不一致的行 */
   const undoable = computed(() =>
     rows.value
       .filter(row => removed.value.includes(row.key) || !isEqual(originals.get(row.key), row))
       .map(row => row.key)
   );
   // 新建页自动放入一条空规则。保留初始行且未编辑时，直接离开无需提示丢弃草稿。
+  /** 本地草稿是否相对基线发生有效改动 */
   const changed = computed(
     () =>
       base.value &&
@@ -115,6 +138,10 @@ export function useGroupEditor(id: number | undefined, flow: Workflow) {
     flow.groupDirty.value = false;
   });
 
+  /**
+   * 加载当前组的编辑草稿
+   * @description 已有组按标识回读并校验编辑权限；新建组先检查 R2 能力，再给出空组与一条初始空规则，并记录各行初始快照
+   */
   async function load() {
     loading.value = true;
     error.value = '';
@@ -150,10 +177,18 @@ export function useGroupEditor(id: number | undefined, flow: Workflow) {
     }
   }
 
+  /**
+   * @description 清除工作流上的全局错误提示
+   */
   function clearError() {
     flow.error.value = '';
   }
 
+  /**
+   * 更新规则组字段
+   * @description 合并局部字段并清除全局错误，同时移除名称、优先级字段的旧错误反馈
+   * @param {Partial<RuleGroup>} fields - 待更新的组字段
+   */
   function editGroup(fields: Partial<RuleGroup>) {
     clearError();
     const feedback = flow.fieldErrors.value;
@@ -166,6 +201,11 @@ export function useGroupEditor(id: number | undefined, flow: Workflow) {
     group.value = { ...group.value, ...fields };
   }
 
+  /**
+   * 按行键合入规则更新
+   * @description 保留未涉及行的字段错误，并按更新前后的内容裁剪失效反馈
+   * @param {Rule[]} updates - 待合入的规则行
+   */
   function update(updates: Rule[]) {
     clearError();
     const patch = new Map(updates.map(row => [row.key, row]));
@@ -182,6 +222,12 @@ export function useGroupEditor(id: number | undefined, flow: Workflow) {
     rows.value = rows.value.map(row => patch.get(row.key) ?? row);
   }
 
+  /**
+   * 在指定位置插入新规则行
+   * @description 同时记录新增行的初始快照，供后续撤销使用
+   * @param {Rule[]} newRows - 待插入的规则行
+   * @param {number} [at] - 插入位置，默认追加到末尾
+   */
   function insert(newRows: Rule[], at = rows.value.length) {
     clearError();
     for (const row of newRows) originals.set(row.key, cloneDeep(row));
@@ -190,11 +236,21 @@ export function useGroupEditor(id: number | undefined, flow: Workflow) {
     rows.value = next;
   }
 
+  /**
+   * 克隆当前勾选的规则行
+   * @description 追加插入克隆行并清空勾选状态
+   */
   function cloneSelected() {
     insert(checked.value.map(cloneRule));
     selected.value = [];
   }
 
+  /**
+   * 执行表格行操作
+   * @description 按操作类型处理启停、克隆、插入、删除与撤销；已保存行的删除先标记以支持撤销，未保存行则直接移除
+   * @param {RowOperation} action - 行操作类型
+   * @param {Rule} row - 操作目标行
+   */
   function operate(action: RowOperation, row: Rule) {
     clearError();
     const index = rows.value.findIndex(item => item.key === row.key);
@@ -225,12 +281,19 @@ export function useGroupEditor(id: number | undefined, flow: Workflow) {
     }
   }
 
+  /**
+   * 提交本地草稿
+   * @description 先展示并定位校验错误，校验通过后组装变更集；调试模式只读草稿快照，保存模式交给公共写入流程，并在新组创建后回填组标识
+   * @param {boolean} debug - 是否仅打开调试结果
+   * @returns 校验未通过时的定位信息，通过时无返回值
+   */
   function submit(debug: boolean) {
     clearError();
     flow.fieldErrors.value = undefined;
     submitted.value = true;
     if (fields.value.name || fields.value.priority) return { basic: true };
     if (fields.value.rules || rowErrors.value.size) return { rowKey: rowErrors.value.keys().next().value };
+    /** 本次提交的整组变更集 */
     const change: ChangeSet = {
       base: base.value,
       draft: { group: group.value, rules: draftRows.value },
@@ -255,23 +318,41 @@ export function useGroupEditor(id: number | undefined, flow: Workflow) {
 
   void load();
   return {
+    /** 当前编辑的规则组信息 */
     group,
+    /** 表格中的全部行，含已标记删除的行 */
     rows,
+    /** 当前勾选的行键 */
     selected,
+    /** 当前勾选的规则行 */
     checked,
+    /** 已标记删除但仍可撤销的行键 */
     removed,
+    /** 可撤销的行键 */
     undoable,
+    /** 本地草稿是否相对基线发生有效改动 */
     changed,
+    /** 组级字段错误 */
     fields,
+    /** 按行键索引的行内错误 */
     rowErrors,
+    /** 草稿加载状态 */
     loading,
+    /** 草稿加载错误信息 */
     error,
+    /** 加载当前组的编辑草稿 */
     load,
+    /** 更新规则组字段 */
     editGroup,
+    /** 按行键合入规则更新 */
     update,
+    /** 在指定位置插入新规则行 */
     insert,
+    /** 克隆当前勾选的规则行 */
     cloneSelected,
+    /** 执行表格行操作 */
     operate,
+    /** 提交本地草稿 */
     submit,
   };
 }

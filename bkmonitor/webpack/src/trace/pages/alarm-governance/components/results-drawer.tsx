@@ -44,14 +44,25 @@ import type { Mode } from '../typings';
 import type { ResultGroup } from '../utils/matches';
 import type { DraftErrors } from '../utils/rules';
 
+import './results-drawer.scss';
+
 export default defineComponent({
   name: 'GovernanceResultsDrawer',
-  props: { request: { type: Object as PropType<ResultRequest>, required: true } },
-  emits: { close: (_errors?: DraftErrors) => true },
+  props: {
+    /** 结果查询请求参数，必传；携带草稿、初始样本、时间窗口与聚焦组，并按 history 区分历史命中与调试 */
+    request: { type: Object as PropType<ResultRequest>, required: true },
+  },
+  emits: {
+    /** 关闭抽屉，可携带草稿校验错误以便返回修改 */
+    close: (_errors?: DraftErrors) => true,
+  },
   setup(props) {
+    /** 国际化翻译函数 */
     const { t } = useI18n();
+    /** 结果查询的状态引用、派生数据与查询方法 */
     const results = useResults(props.request);
     // 手风琴一次只渲染当前组的规则。切组时重置条数，避免沿用上一组已展开的大量明细。
+    /** 当前展开分组内展示的规则条数上限，初始 10；加载更多时递增，切组后重置 */
     const ruleLimit = shallowRef(10);
     watch(results.expanded, () => {
       ruleLimit.value = 10;
@@ -60,7 +71,14 @@ export default defineComponent({
   },
   render() {
     const { t, request, unsupported, search, panels, rows } = this;
+    /** 抽屉标题：历史命中或全局调试，由 request.history 决定 */
     const title = request.history ? t('历史命中') : t('全局调试');
+    /**
+     * 渲染折叠面板标题
+     * @description 展示分组名、规则数、优先级与命中告警数
+     * @param {ResultGroup} group - 聚合分组数据
+     * @returns {VNode} 面板标题节点
+     */
     const panelTitle = (group: ResultGroup) => (
       <div class='ag-panel-title'>
         <b
@@ -82,6 +100,13 @@ export default defineComponent({
         </span>
       </div>
     );
+    /**
+     * 渲染折叠面板内容
+     * @description 仅当分组索引位于展开列表时渲染；逐条展示变更标记、动作摘要与结果表格，并支持每次再加载 10 条规则
+     * @param {ResultGroup} group - 聚合分组数据
+     * @param {number} index - 分组在折叠列表中的索引，用于判断是否展开
+     * @returns {VNode | false} 面板内容节点，未展开时返回 false
+     */
     const panelContent = (group: ResultGroup, index: number) =>
       this.expanded.includes(index) && (
         <div class='ag-panel-content'>
@@ -114,6 +139,11 @@ export default defineComponent({
           )}
         </div>
       );
+    /**
+     * 按当前状态选择结果区内容
+     * @description 依次处理接口未接入、规则校验失败、请求错误、加载中、空结果，再区分平铺表格与分组折叠面板
+     * @returns {VNode} 结果区节点
+     */
     const content = () => {
       if (unsupported)
         return (
@@ -125,9 +155,12 @@ export default defineComponent({
         );
       if (this.draftErrors)
         return (
-          <ValidationField message={this.error}>
+          <ValidationField
+            class='ag-validation-inset'
+            message={this.error}
+          >
             <div
-              class='ag-preview-title'
+              class='ag-result-validation-note'
               role='alert'
             >
               {t('规则校验未通过')}
@@ -197,7 +230,7 @@ export default defineComponent({
     return (
       <Sideslider
         width={request.history ? 'min(1200px, 100vw)' : 'min(960px, 100vw)'}
-        class='ag-slider ag-results'
+        class='ag-results'
         isShow={true}
         transfer={false}
         onClosed={() => this.$emit('close', this.draftErrors)}

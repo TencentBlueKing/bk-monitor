@@ -1,0 +1,60 @@
+.ag-summary-dialog {
+  .ag-buttons {
+    justify-content: flex-end;
+  }
+
+  .ag-preview-list {
+    max-height: 60vh;
+    overflow: auto;
+    font-size: 12px;
+    line-height: 20px;
+    color: #49576b;
+  }
+
+  .ag-error {
+    margin-top: 8px;
+  }
+}
+
+.ag-summary-dialog .ag-banner {
+  max-height: 25vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.ag-preview-item {
+  padding: 12px;
+  margin-top: 10px;
+  line-height: 22px;
+  background: #f7f9fc;
+  border: 1px solid #dde3f0;
+  border-radius: 4px;
+
+  .ag-save-preview-title,
+  .ag-preview-result {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    overflow-wrap: anywhere;
+  }
+
+  .ag-preview-state {
+    flex: none;
+    margin-left: auto;
+    color: #3974ff;
+  }
+
+  .ag-preview-state.confirmed {
+    color: #028749;
+  }
+
+  .ag-preview-state.failed,
+  .ag-preview-state.uncertain {
+    color: #e54040;
+  }
+
+  .ag-preview-result .bk-button {
+    margin-left: auto;
+    font-size: 12px;
+  }
+}

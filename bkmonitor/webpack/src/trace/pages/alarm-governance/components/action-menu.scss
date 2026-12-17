@@ -1,0 +1,26 @@
+@use '../styles/popup';
+
+.bk-popover.bk-pop2-content.ag-menu-popover[data-theme] {
+  @include popup.popup-surface;
+
+  .bk-dropdown-menu {
+    padding: 4px 0;
+    border: none;
+  }
+
+  .bk-dropdown-item {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    height: 32px;
+    padding: 0 12px;
+    line-height: 20px;
+    color: #49576b;
+  }
+
+  .icon-monitor {
+    width: 16px;
+    font-size: 16px;
+    line-height: 1;
+  }
+}
