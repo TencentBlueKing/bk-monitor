@@ -280,6 +280,10 @@ def _reply(receipt, component):
             return "暂无这条告警的独立分析。下方卡片展示关联故障的排查线索，单条告警的根因仍需核实。"
         result = REPORT_REPLY if component == "report" else PANEL_REPLY
         return result + (receipt.get("report_note") or "")
+    if receipt.get("panel_errors") and receipt.get("error") in {"permission_denied", "authorization_unavailable"}:
+        from ai_agent.services.alert_diagnosis_cards import panel_permission_hint
+
+        return panel_permission_hint(receipt["panel_errors"])
     return {
         "permission_denied": "当前用户无权查看该告警，请核对所属空间和告警查看权限。",
         "incident_permission_denied": _TIMELINE_NOTES["incident_permission_denied"],
@@ -362,7 +366,11 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
     queries = None
     alert_id = arguments["alert_id"]
     pending = None
-    preflight_failed = receipt.get("error") in {"authorization_unavailable", "alert_lookup_failed", "permission_denied"}
+    preflight_failed = not receipt.get("panel_errors") and receipt.get("error") in {
+        "authorization_unavailable",
+        "alert_lookup_failed",
+        "permission_denied",
+    }
     retryable = receipt.get("error") == "alert_analysis_timeout" or (
         receipt.get("error") == "alert_analysis_upstream_error"
         and receipt.get("upstream_http_status") in (None, 408, 429, 500, 502, 503, 504)

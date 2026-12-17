@@ -1521,13 +1521,23 @@ def _project_incident_context(raw: dict, alert_id: str, components: list[str]) -
     }
 
 
+def panel_permission_hint(panel_errors: dict[str, str]) -> str:
+    messages = []
+    for panel, label in (("log", "日志索引集"), ("trace", "Trace 应用")):
+        if panel_errors.get(panel) == "permission_denied":
+            messages.append(f"当前用户无权查看该{label}的分析数据。")
+        elif panel_errors.get(panel) == "authorization_unavailable":
+            messages.append(f"暂时无法核实{label}的查看权限，请稍后重试。")
+    return "".join(messages)
+
+
 def project_alert_analysis_result(
     raw_result: dict,
     *,
     components: list[str],
     alert_id: str,
     member_lookup=None,
-    can_read_resource=None,
+    resource_permission=None,
 ) -> dict:
     """仅使用监控核验过的告警成员生成公开字段。未提供查询时只展示分组范围。"""
     # Older unversioned results may lack a subject. Never relabel a different alert as the requested one.
@@ -1587,6 +1597,20 @@ def project_alert_analysis_result(
     cards: list[dict[str, Any]] = []
     missing_panels: list[str] = []
     summary_notes: dict[str, Any] = {}
+    panel_errors: dict[str, str] = {}
+
+    def readable(panel_name, scope):
+        if resource_permission is None:
+            return True
+        tool = "search_logs" if panel_name == "log" else "search_spans"
+        decision = resource_permission(tool, scope)
+        if decision == "granted":
+            return True
+        panel_errors[panel_name] = (
+            "permission_denied" if decision == "permission_denied" else "authorization_unavailable"
+        )
+        return False
+
     if members:
         # 单项面板和缺少结论的报告也必须说明聚合范围。
         summary_notes["alert_group_count"] = len(related) + 1
@@ -1691,7 +1715,7 @@ def project_alert_analysis_result(
                 panel.get("trace_messages_analysis") if isinstance(panel.get("trace_messages_analysis"), list) else []
             )
             scope = _panel_scope(panel, rows, "app_name")
-            if not scope or (can_read_resource is not None and not can_read_resource("search_spans", scope)):
+            if not scope:
                 missing_panels.append("trace")
                 continue
             items = []
@@ -1721,6 +1745,8 @@ def project_alert_analysis_result(
             if not items:
                 missing_panels.append("trace")
                 continue
+            if not readable(comp, scope):
+                continue
             data: dict[str, Any] = {"items": items}
             if isinstance(analysis.get("trace_summary"), str) and analysis["trace_summary"].strip():
                 data["summary"] = analysis["trace_summary"].strip()
@@ -1738,7 +1764,7 @@ def project_alert_analysis_result(
             panel = tools.get("logs_analysis") if isinstance(tools.get("logs_analysis"), dict) else {}
             rows = panel.get("logs_from_alerts") if isinstance(panel.get("logs_from_alerts"), list) else []
             scope = _panel_scope(panel, rows, "index_set_id")
-            if not scope or (can_read_resource is not None and not can_read_resource("search_logs", scope)):
+            if not scope:
                 missing_panels.append("log")
                 continue
             items = []
@@ -1758,6 +1784,8 @@ def project_alert_analysis_result(
                     items.append(item)
             if not items:
                 missing_panels.append("log")
+                continue
+            if not readable(comp, scope):
                 continue
             data = {"items": items}
             if isinstance(analysis.get("logs_summary"), str) and analysis["logs_summary"].strip():
@@ -1816,6 +1844,16 @@ def project_alert_analysis_result(
             cards.append({"card_type": "alert_event", "title": "事件分析", "data": data})
             summary_notes["event_groups"] = len(groups)
 
+    if not cards and panel_errors:
+        # 资源权限失败时不能按无分析结果处理，否则直查会错误触发原始数据补查。
+        return {
+            "status": "permission_denied"
+            if "permission_denied" in panel_errors.values()
+            else "authorization_unavailable",
+            "panel_errors": panel_errors,
+            "hint": panel_permission_hint(panel_errors),
+            "cards": [],
+        }
     if not cards:
         return {
             "status": "no_precomputed_analysis",
@@ -1830,6 +1868,7 @@ def project_alert_analysis_result(
     return {
         "status": "ready",
         "cards": cards,
+        **({"panel_errors": panel_errors} if panel_errors else {}),
         "missing_panels": missing_panels,
         "running_panels": [],
         "is_mock": is_mock,
@@ -1946,7 +1985,7 @@ def _fetch_standalone_alert_analysis(
     username: str = "",
     manual: tuple[str, str] | None = None,
     member_lookup=None,
-    can_read_resource=None,
+    resource_permission=None,
 ) -> dict:
     """一次只读请求，优先独立分析。关联摘要只允许实名用户查询报告或结论时使用。"""
     from opentelemetry import trace
@@ -2028,7 +2067,7 @@ def _fetch_standalone_alert_analysis(
                     components=components,
                     alert_id=alert_id,
                     member_lookup=member_lookup,
-                    can_read_resource=can_read_resource,
+                    resource_permission=resource_permission,
                 )
                 if manual and result["status"] == "running":
                     result["analysis_id"] = raw["analysis_id"]
@@ -2120,7 +2159,7 @@ def load_and_project_alert_diagnosis(
     tenant_id: str,
     username: str = "",
     manual: ManualAlertSubmission | tuple[str, str] | None = None,
-    can_read_resource=None,
+    resource_permission=None,
 ) -> dict:
     """Read the authorized alert and project existing analysis into scoped cards."""
     req_biz = normalize_bk_biz_id(bk_biz_id)
@@ -2209,14 +2248,14 @@ def load_and_project_alert_diagnosis(
         components=components,
         username=username,
         member_lookup=lambda ids: _verified_members(ids, AlertDocument, req_biz, tenant_id),
-        can_read_resource=can_read_resource,
+        resource_permission=resource_permission,
         **({"manual": manual} if manual else {}),
     )
     if manual and manual[0] == "start":
         confirmed = standalone.pop("_submission_confirmed", False)
         if submission:
             submission.confirmed = confirmed
-    if standalone["status"] in {"permission_denied", "alert_analysis_subject_mismatch"}:
+    if standalone["status"] in {"permission_denied", "alert_analysis_subject_mismatch", "authorization_unavailable"}:
         return standalone
 
     timeline_data = {

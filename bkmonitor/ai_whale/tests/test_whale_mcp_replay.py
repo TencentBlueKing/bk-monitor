@@ -106,7 +106,7 @@ def test_real_stream_publication_and_iam_replay(monkeypatch, interface, kind):
 
     def load(**kwargs):
         return project_alert_analysis_result(
-            analysis, components=["log"], alert_id="42", can_read_resource=kwargs["can_read_resource"]
+            analysis, components=["log"], alert_id="42", resource_permission=kwargs["resource_permission"]
         )
 
     monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", load)
@@ -165,13 +165,61 @@ def test_real_stream_publication_and_iam_replay(monkeypatch, interface, kind):
     assert "synthetic" not in str(result) and source_text not in str(result) and "card followup" not in str(result)
 
 
-@pytest.mark.parametrize("resource_access", ["unscoped", "denied", "unavailable", "mcp"])
+@pytest.mark.parametrize("panel", ["log", "trace"])
+@pytest.mark.parametrize(
+    ("access", "expected"),
+    [
+        ("denied", "无权"),
+        ("unavailable", "暂时无法核实"),
+        ("misconfigured", "暂时无法核实"),
+        ("empty", "暂无对应的分析结果"),
+    ],
+)
+def test_single_panel_distinguishes_missing_data_from_iam_errors(monkeypatch, interface, panel, access, expected):
+    from django.core.exceptions import ImproperlyConfigured
+    from kernel_api.unified_mcp import permissions
+
+    def permission(tool, *args, native_only=False, **kwargs):
+        if tool.name == "get_alert_info":
+            return {"state": "granted", "authorized": True, "authorization_source": "native"}
+        assert native_only and tool.name == ("search_logs" if panel == "log" else "search_spans")
+        if access == "misconfigured":
+            raise ImproperlyConfigured("private IAM settings")
+        return {"state": "missing" if access == "denied" else "unavailable", "authorized": False}
+
+    monkeypatch.setattr(permissions, "session_permission_state", permission)
+    tools = {
+        "logs_analysis": {"logs_from_alerts": [{"index_set_id": 3, "demo_log": "受限样本"}]},
+        "trace_analysis": {"trace_messages_analysis": [{"app_name": "demo", "error": "受限样本"}]},
+    }
+    raw = {"status": "succeeded", "analysis": {"tool_call_results": {} if access == "empty" else tools}}
+
+    def load(**kwargs):
+        assert kwargs["components"] == [panel]
+        return project_alert_analysis_result(
+            raw, components=[panel], alert_id="42", resource_permission=kwargs["resource_permission"]
+        )
+
+    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", load)
+    label = "日志" if panel == "log" else "Trace"
+    frames = _web_answer(interface, f"查看告警 42 的{label}分析")
+    text = interface.rows[-1]["content"]
+    assert expected in text
+    if access != "empty":
+        assert label in text and "暂无" not in text and "继续查询" not in text
+    assert "受限样本" not in str(frames) + str(interface.rows)
+    assert "private IAM settings" not in str(frames) + str(interface.rows)
+
+
+@pytest.mark.parametrize("resource_access", ["unscoped", "denied", "unavailable", "mcp", "no_log_profile"])
 def test_manual_group_replay_uses_native_alert_access_for_web_and_model(monkeypatch, interface, resource_access):
     from ai_agent.services.alert_diagnosis_cards import normalize_alert_list_data
     from bkmonitor.documents import AlertDocument
+    from kernel_api.unified_mcp import permissions
 
     alert = SimpleNamespace(id="42", bk_tenant_id=ACTOR.tenant_id, event=SimpleNamespace(bk_biz_id=7))
     monkeypatch.setattr(AlertDocument, "mget", lambda **kwargs: [alert])
+    monkeypatch.setattr(permissions.settings, "MCP_LOG_IAM_PROFILE", {}, raising=False)
     allowed = True
 
     scoped = resource_access != "unscoped"
@@ -183,9 +231,9 @@ def test_manual_group_replay_uses_native_alert_access_for_web_and_model(monkeypa
             assert args[-1] == ({"app_name": "demo"} if tool.name == "search_spans" else {"index_set_id": 3})
             checked.add(tool.name)
             if resource_access == "unavailable":
-                from kernel_api.unified_mcp.permissions import AuthorizationUnavailable
-
-                raise AuthorizationUnavailable()
+                raise permissions.AuthorizationUnavailable()
+            if resource_access == "no_log_profile" and tool.name == "search_logs":
+                permissions._log_iam(ACTOR.user)
             if resource_access == "mcp":
                 return {"state": "granted", "authorized": True, "authorization_source": "mcp"}
         granted = allowed and native_only and tool.name == "get_alert_info"
@@ -225,7 +273,7 @@ def test_manual_group_replay_uses_native_alert_access_for_web_and_model(monkeypa
             components=["report"],
             alert_id="42",
             member_lookup=lambda ids: {"43": data["result"]["alerts"][0]},
-            can_read_resource=kwargs["can_read_resource"],
+            resource_permission=kwargs["resource_permission"],
         )
 
     load = Mock(side_effect=project)

@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied as DjangoPermissionDenied
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from ai_agent.services.alert_diagnosis_cards import (
@@ -796,20 +797,27 @@ def build_generative_ui_tools(
                     return _err("permission_denied", "当前用户缺少告警查看权限。", extra=extra)
 
                 # 与历史回放使用相同的原生资源权限，单个面板不可用时保留报告其余内容。
-                def can_read_resource(tool_name, scope):
+                def resource_permission(tool_name, scope):
                     try:
                         permission = session_permission_state(
                             get_tool_registry().get(tool_name), request, biz_id, scope, native_only=True
                         )
-                    except (PermissionDenied, AuthorizationUnavailable, ValidationError):
-                        return False
-                    return permission.get("state") == "granted" and permission.get("authorization_source") == "native"
+                    except (PermissionDenied, DjangoPermissionDenied):
+                        return "permission_denied"
+                    except (AuthorizationUnavailable, ImproperlyConfigured, ValidationError):
+                        return "authorization_unavailable"
+                    decision = permission.get("state") if isinstance(permission, dict) else None
+                    if decision == "granted" and permission.get("authorization_source") == "native":
+                        return "granted"
+                    if decision in {"missing", "granted"}:
+                        return "permission_denied"
+                    return "authorization_unavailable"
 
                 result = load_and_project_alert_diagnosis(
                     alert_id=resolved_alert_id,
                     bk_biz_id=biz_id,
                     components=selected,
-                    can_read_resource=can_read_resource,
+                    resource_permission=resource_permission,
                     username=user_ctx.username,
                     tenant_id=user_ctx.tenant_id,
                     **({"manual": manual} if manual else {}),
@@ -855,6 +863,8 @@ def build_generative_ui_tools(
                 extra["alert_summary"] = result["alert_summary"]
             if result.get("running_panels"):
                 extra["running_panels"] = result["running_panels"]
+            if result.get("panel_errors"):
+                extra["panel_errors"] = result["panel_errors"]
             if result.get("missing_panels"):
                 extra["missing_panels"] = result["missing_panels"]
             if http_status := result.get("upstream_http_status"):
@@ -909,6 +919,7 @@ def build_generative_ui_tools(
                 "is_mock": bool(result.get("is_mock")),
                 "shown_panels": [c["card_type"] for c in result["cards"]],
                 "missing_panels": result.get("missing_panels") or [],
+                **({"panel_errors": result["panel_errors"]} if result.get("panel_errors") else {}),
                 "running_panels": result.get("running_panels") or [],
                 "evidence_summary": result.get("summary") or {},
                 **({"report_note": alert_summary["report_note"]} if alert_summary.get("report_note") else {}),

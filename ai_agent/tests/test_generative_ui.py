@@ -603,6 +603,33 @@ def test_diagnosis_only_projects_single_resource_panels(legacy, panel, defaults,
         assert "仅限当前资源" not in str(result)
 
 
+def test_resource_denial_is_separate_from_absent_panels_and_does_not_block_other_resources():
+    tools = {
+        "logs_analysis": {"logs_from_alerts": [{"index_set_id": 3, "demo_log": "不可见样本"}]},
+        "trace_analysis": {"trace_messages_analysis": [{"app_name": "demo", "error": "可见样本"}]},
+    }
+    raw = {"status": "succeeded", "analysis": {"tool_call_results": tools}}
+    permissions = {"search_spans": "granted", "search_logs": "authorization_unavailable"}
+
+    def report():
+        return project_alert_analysis_result(
+            raw, components=["report"], alert_id="42", resource_permission=lambda tool, scope: permissions[tool]
+        )
+
+    result = report()
+    assert result["status"] == "ready"
+    assert [card["card_type"] for card in result["cards"]] == ["alert_trace"]
+    assert result["panel_errors"] == {"log": "authorization_unavailable"}
+    assert "log" not in result["missing_panels"] and "log_count" not in result["summary"]
+    assert "不可见样本" not in str(result)
+
+    permissions["search_spans"] = "permission_denied"
+    result = report()
+    assert result["status"] == "permission_denied" and not result["cards"]
+    assert "无权" in result["hint"] and "暂时无法核实" in result["hint"]
+    assert "样本" not in str(result)
+
+
 def test_project_bkfara_standalone_alert_analysis_result_validates_all_013_cards(settings):
     settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
     sample_response = {
@@ -974,9 +1001,9 @@ def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, m
     first_text = turn.attributes["bk.turn.time_to_first_text_seconds"]
     assert 0 <= turn.attributes["bk.alert_analysis.registry_seconds"] <= first_text
     assert 0 <= turn.attributes["bk.alert_analysis.permission_seconds"] <= first_text
-    assert callable(lookup.call_args.kwargs["can_read_resource"])
+    assert callable(lookup.call_args.kwargs["resource_permission"])
     lookup.assert_called_once_with(
-        can_read_resource=ANY, alert_id="42", bk_biz_id=7, components=["report"], username="alice", tenant_id="tenant"
+        resource_permission=ANY, alert_id="42", bk_biz_id=7, components=["report"], username="alice", tenant_id="tenant"
     )
     assert rows[-1]["content"] == REPORT_REPLY
     assert "合成异常" in "".join(item.get("delta", "") for item in frames)
