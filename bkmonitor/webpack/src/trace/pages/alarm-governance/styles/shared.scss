@@ -8,6 +8,18 @@
   white-space: nowrap;
 }
 
+.ag-chip {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 20px;
+  color: #49576b;
+  overflow-wrap: anywhere;
+  background: #edf1f7;
+  border-radius: 4px;
+}
+
 .ag-banner {
   display: flex;
   flex: none;

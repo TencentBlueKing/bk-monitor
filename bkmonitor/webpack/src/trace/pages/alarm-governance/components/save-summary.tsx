@@ -109,7 +109,10 @@ export default defineComponent({
                     key={group.id || 'new'}
                     class='ag-preview-item'
                   >
-                    <ValidationField message={entry.fieldErrors ? entry.error : undefined}>
+                    <ValidationField
+                      class='ag-validation-inset'
+                      message={entry.fieldErrors ? entry.error : undefined}
+                    >
                       <div class='ag-save-preview-title'>
                         <b>{group.name}</b>
                         <PriorityBadge value={group.priority} />
