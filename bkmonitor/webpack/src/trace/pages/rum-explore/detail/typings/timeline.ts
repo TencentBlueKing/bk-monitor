@@ -116,6 +116,8 @@ export interface IRumTimelineSpanVM {
   icon: string;
   /** 当前详情的 Span */
   isCurrent: boolean;
+  /** 搜索命中该行（浅橙底高亮） */
+  isMatch: boolean;
   /** 资源大小文本，非 Resource 或缺失时为 -- */
   sizeText: string;
   spanId: string;

@@ -4,13 +4,15 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from functools import wraps
 import json
+import logging
 import re
 import time
 from uuid import uuid4
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from rest_framework.exceptions import PermissionDenied
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied as DjangoPermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from ai_agent.services.alert_diagnosis_cards import (
     ALERT_DIAGNOSIS_COMPONENTS,
@@ -24,6 +26,7 @@ from ai_agent.services.alert_diagnosis_cards import (
     normalize_metric_series_data,
     summarize_metric_series,
 )
+from ai_agent.services.manual_alert import ManualAlertSubmission
 from ai_agent.services.alert_followup import verified_alert_detail
 from ai_agent.services.card_interactions import decorate_trusted_card_data
 from ai_agent.services.generative_ui import (
@@ -597,6 +600,7 @@ def build_generative_ui_system_prompt(mounted_tool_names: set[str] | list[str] |
             "用户问某条告警的原因、影响或关联线索时，调用 `publish_alert_diagnosis` 读取这条告警的独立分析。"
             "报告和结论优先采用独立分析。返回 `source_type=incident_context` 时，卡片仅提供关联故障线索，"
             "不能将其当成单条告警的独立结论或已经确认的根因，不要另查整份故障诊断。"
+            "返回关联故障报告时注明范围为整个故障，告警聚合报告也需注明覆盖范围。"
             "原样传用户给出的纯数字 `alert_id`；明确追问刚展示的同一条告警时可省略 `alert_id`；"
             "只问日志、Trace、维度或事件等单项时，仅传对应 `components`（`report` 不可与其他项混传）。"
             "若用户追问的是某条具体 Trace ID / Span 详情或错误原因，不要调用 `publish_alert_diagnosis`，应直接查询 Trace/Span 详情。"
@@ -708,14 +712,20 @@ def _publication_tool_handler(handler):
     return invoke
 
 
-def build_generative_ui_tools(collector: TurnPublicationCollector, *, suggested_alert_id: str | None = None):
-    """Build the 6 reviewed HermesTool instances for controlled Generative UI publishing."""
+def build_generative_ui_tools(
+    collector: TurnPublicationCollector,
+    *,
+    suggested_alert_id: str | None = None,
+    manual: ManualAlertSubmission | tuple[str, str] | None = None,
+):
+    """Build reviewed card tools. A manual request is bound only to the direct user turn."""
     from hermes_core import HermesTool
 
     from ai_agent.services.direct_trace import alert_timing_span
     from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
     from kernel_api.unified_mcp.permissions import (
         AuthorizationUnavailable,
+        UnsupportedLogIndexSet,
         ensure_session_monitor_business_permission,
         session_permission_state,
     )
@@ -733,7 +743,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector, *, suggested_
             user_ctx is None
             or user_ctx.username != collector.username
             or (collector.tenant_id and user_ctx.tenant_id != collector.tenant_id)
-            or biz_id in (None, 0, -1)
+            or biz_id in (None, 0, -1, -2)
         ):
             return _err("permission_denied", "当前会话缺少已验证的用户或业务空间。")
 
@@ -767,22 +777,62 @@ def build_generative_ui_tools(collector: TurnPublicationCollector, *, suggested_
                 ready = time.monotonic()
                 span.set_attribute("bk.alert_analysis.registry_seconds", ready - started)
                 try:
-                    state = session_permission_state(tool, request, biz_id, include_apply_guide=True)
+                    native_only = manual is not None
+                    # 回执依赖原生告警权限。这里不传 id，避免在 IAM 判定前读取告警，归属由后续 mget 核验。
+                    state = session_permission_state(
+                        tool,
+                        request,
+                        biz_id,
+                        include_apply_guide=True,
+                        native_only=native_only,
+                    )
                 finally:
                     span.set_attribute("bk.alert_analysis.permission_seconds", time.monotonic() - ready)
                 if not state["authorized"]:
-                    extra = {"action_id": state.get("action_id") or tool.iam_action}
-                    if state.get("apply_url"):
-                        extra["apply_url"] = state["apply_url"]
+                    # 权限接口始终把原生权限指引放在 fallback_permission，顶层指引属于 MCP。
+                    guide = (state.get("fallback_permission") or {}) if native_only else state
+                    extra = {
+                        "action_id": guide.get("action_id") or ("view_event_v2" if native_only else tool.iam_action)
+                    }
+                    if guide.get("apply_url"):
+                        extra["apply_url"] = guide["apply_url"]
                     return _err("permission_denied", "当前用户缺少告警查看权限。", extra=extra)
+
+                # 与历史回放使用相同的原生资源权限，单个面板不可用时保留报告其余内容。
+                def resource_permission(tool_name, scope):
+                    try:
+                        permission = session_permission_state(
+                            get_tool_registry().get(tool_name), request, biz_id, scope, native_only=True
+                        )
+                    except (PermissionDenied, DjangoPermissionDenied):
+                        return "permission_denied"
+                    except UnsupportedLogIndexSet:
+                        return "unsupported_log_index_set"
+                    except (AuthorizationUnavailable, ImproperlyConfigured, ValidationError):
+                        return "authorization_unavailable"
+                    except Exception as error:
+                        # 资源目录或 IAM 客户端异常只影响当前面板，不向用户或日志透出资源明细。
+                        logging.getLogger("ai_whale").warning(
+                            "Diagnosis panel IAM unavailable: tool=%s error_type=%s", tool_name, type(error).__name__
+                        )
+                        return "authorization_unavailable"
+                    decision = permission.get("state") if isinstance(permission, dict) else None
+                    if decision == "granted" and permission.get("authorization_source") == "native":
+                        return "granted"
+                    if decision in {"missing", "granted"}:
+                        return "permission_denied"
+                    return "authorization_unavailable"
+
                 result = load_and_project_alert_diagnosis(
                     alert_id=resolved_alert_id,
                     bk_biz_id=biz_id,
                     components=selected,
+                    resource_permission=resource_permission,
                     username=user_ctx.username,
                     tenant_id=user_ctx.tenant_id,
+                    **({"manual": manual} if manual else {}),
                 )
-                linked = result.get("source_type") == "incident_context"
+                linked = result.get("source_type") in {"incident_context", "incident_analysis"}
                 if linked:
                     if not collector.tenant_id:
                         return _err("permission_denied", "无法核实当前会话的租户。")
@@ -791,22 +841,40 @@ def build_generative_ui_tools(collector: TurnPublicationCollector, *, suggested_
                         ensure_session_monitor_business_permission(request, biz_id, ("view_incident",))
                     except (PermissionDenied, AuthorizationUnavailable) as error:
                         unavailable = isinstance(error, AuthorizationUnavailable)
+                        # 仅带回已鉴权的监控告警字段，不能带出故障摘要及报告说明。
+                        summary = result.get("alert_summary") or {}
+                        public_keys = (
+                            "alert_id",
+                            "alert_name",
+                            "severity",
+                            "status",
+                            "begin_time",
+                            "end_time",
+                            "timeline",
+                            "trigger_note",
+                        )
                         return _err(
                             "incident_authorization_unavailable" if unavailable else "incident_permission_denied",
                             "暂时无法核实关联故障查看权限。" if unavailable else "当前用户无权查看关联故障诊断。",
-                            extra={"alert_summary": result.get("alert_summary") or {}},
+                            extra={"alert_summary": {key: summary[key] for key in public_keys if key in summary}},
                         )
         except PermissionDenied:
             return _err("permission_denied", "当前用户无权查看目标业务的告警分析。")
         except AuthorizationUnavailable:
             return _err("authorization_unavailable", "权限服务暂时不可用，请稍后重试。")
         status = result.get("status")
+        if manual and status == "running" and result.get("analysis_id"):
+            return json.dumps(
+                {"status": "running", "analysis_id": result["analysis_id"], "alert_id": resolved_alert_id}
+            )
         if status != "ready":
             extra = {}
             if result.get("alert_summary"):
                 extra["alert_summary"] = result["alert_summary"]
             if result.get("running_panels"):
                 extra["running_panels"] = result["running_panels"]
+            if result.get("panel_errors"):
+                extra["panel_errors"] = result["panel_errors"]
             if result.get("missing_panels"):
                 extra["missing_panels"] = result["missing_panels"]
             if http_status := result.get("upstream_http_status"):
@@ -819,8 +887,10 @@ def build_generative_ui_tools(collector: TurnPublicationCollector, *, suggested_
         window = {
             key: value for key in ("begin_time", "end_time") if type(value := alert_summary.get(key)) in (int, str)
         }
+        followup_context = {"requires_alert_view": True}
+        if window:
+            followup_context["alert_window"] = window
         is_mock = bool(result.get("is_mock"))
-        followup_context = {"alert_window": window} if window else {}
         if is_mock:
             followup_context["is_mock"] = True
         else:
@@ -855,9 +925,11 @@ def build_generative_ui_tools(collector: TurnPublicationCollector, *, suggested_
             extra={
                 "alert_id": resolved_alert_id,
                 "source_type": result["source_type"],
+                "bk_biz_id": biz_id,
                 "is_mock": bool(result.get("is_mock")),
                 "shown_panels": [c["card_type"] for c in result["cards"]],
                 "missing_panels": result.get("missing_panels") or [],
+                **({"panel_errors": result["panel_errors"]} if result.get("panel_errors") else {}),
                 "running_panels": result.get("running_panels") or [],
                 "evidence_summary": result.get("summary") or {},
                 **({"report_note": alert_summary["report_note"]} if alert_summary.get("report_note") else {}),
@@ -1059,7 +1131,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector, *, suggested_
         HermesTool(
             name="publish_alert_diagnosis",
             description=(
-                "优先展示指定告警已有的独立分析，无独立报告时可展示有权查看的关联故障线索。"
+                "优先展示指定告警的独立或聚合分析，无报告时可展示有权查看的关联故障分析或线索。"
                 "已有明确告警 ID 时逐字传入 alert_id；"
                 "追问上一轮刚展示的同一条告警（如只看日志或 Trace）时省略 alert_id，仅传所需 components。"
                 "仅用于读取告警分析报告或面板；追问具体 Trace ID / Span 详情或错误原因时不要调用本工具，应直接查 Trace/Span 详情。"

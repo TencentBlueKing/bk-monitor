@@ -13,6 +13,7 @@ from functools import wraps
 
 from celery import shared_task
 from celery.result import AsyncResult
+from django.utils.translation import gettext as _
 
 from bkmonitor.utils.tenant import set_local_tenant_id
 from bkmonitor.utils.user import set_local_username
@@ -22,15 +23,20 @@ logger = logging.getLogger(__name__)
 
 
 @shared_task(bind=True, queue="celery_resource")
-def run_perform_request(self, resource_obj, username: str, bk_tenant_id: str, request_data):
+def run_perform_request(
+    self, resource_obj, username: str, bk_tenant_id: str, request_data, *, required_resource_version: int = 1
+):
     """
     将resource作为异步任务执行
     :param self: 任务对象
     :param resource_obj: Resource实例
     :param request: 请求
     :param request_data: 请求数据
+    :param required_resource_version: 仅在新任务不能由旧实现安全执行时指定最低版本
     :return: resource处理后的返回数据
     """
+    if required_resource_version > getattr(type(resource_obj), "async_version", 1):
+        raise CustomException(_("当前 worker 不支持此版本的异步任务，请升级后重试"))
     set_local_username(username)
     set_local_tenant_id(bk_tenant_id)
 
@@ -78,8 +84,8 @@ def query_task_result(task_id):
             message = e.message
             data = e.data
         except Exception as e:
-            logger.exception("Caught exception when running async resource task : %s" % e)
-            message = "%s" % e
+            logger.exception("Caught exception when running async resource task : %s", e)
+            message = str(e)
             data = None
 
     return {

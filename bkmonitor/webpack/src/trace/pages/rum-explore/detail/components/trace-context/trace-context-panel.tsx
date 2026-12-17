@@ -95,6 +95,11 @@ export default defineComponent({
       type: Boolean,
       default: false,
     },
+    /** 当前定位到的搜索命中项 span_id：命中行中该行加橙色描边 */
+    activeMatchSpanId: {
+      type: String,
+      default: '',
+    },
   },
   emits: {
     toggleExpand: () => true,
@@ -212,6 +217,7 @@ export default defineComponent({
       return (
         <TimelineSpanRow
           key={item.spanId}
+          activeMatchSpanId={props.activeMatchSpanId}
           data={item}
           ellipsis={props.ellipsis}
           locateActive={props.locateActive}

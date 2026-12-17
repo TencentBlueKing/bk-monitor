@@ -697,7 +697,7 @@ def test_full_save_reuses_explicit_identity_and_legacy_positions(config_ids, exp
         model.objects.filter.assert_not_called()
 
 
-@pytest.mark.parametrize("mode", ["stale", "current", "unguarded"])
+@pytest.mark.parametrize("mode", ["stale", "current", "unguarded", "bcs"])
 def test_strategy_save_checks_locked_row_before_writing(mocker, settings, mode):
     from bkmonitor.strategy import new_strategy
     from monitor_web.strategies.resources import v2
@@ -710,6 +710,7 @@ def test_strategy_save_checks_locked_row_before_writing(mocker, settings, mode):
     manager.filter.return_value.exclude.return_value.exists.return_value = False
     mocker.patch.object(new_strategy.StrategyHistoryModel, "objects")
     row = manager.select_for_update.return_value.get.return_value
+    row.bcs_rule_key = "managed" if mode == "bcs" else None
     query = Mock(data_source_label="bk_monitor", agg_method="REAL_TIME", result_table_id="sample")
     strategy = Mock(id=1, bk_biz_id=2, items=[Mock(query_configs=[query])])
     strategy.save.side_effect = lambda **kwargs: Strategy.save(strategy, **kwargs)
@@ -731,8 +732,9 @@ def test_strategy_save_checks_locked_row_before_writing(mocker, settings, mode):
         if mode == "stale":
             raise ValidationError({"config_version": "stale"})
 
-    if mode == "stale":
-        with pytest.raises(ValidationError, match="config_version"):
+    if mode in {"stale", "bcs"}:
+        expected = "config_version" if mode == "stale" else "BCS"
+        with pytest.raises(ValidationError, match=expected):
             save.perform_request({}, check_current=check_current)
         kafka.assert_not_called()
     else:

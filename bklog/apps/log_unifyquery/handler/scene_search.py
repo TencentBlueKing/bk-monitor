@@ -14,6 +14,7 @@ from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 
 from apps.api import UnifyQueryApi
+from apps.api.modules.unify_query import ScrollQueryParams
 from apps.log_desensitize.handlers.desensitize import DesensitizeHandler
 from apps.log_desensitize.utils import merge_nested_data
 from apps.log_esquery.esquery.builder.query_string_builder import QueryStringBuilder
@@ -908,7 +909,7 @@ class SceneUnifyQueryHandler(UnifyQueryHandler):
             yield self._deal_query_result(search_result)
 
     def export_data(self, is_quick_export: bool = False):
-        search_params = copy.deepcopy(self.base_dict)
+        search_params = ScrollQueryParams(self.base_dict)
         search_params["limit"] = MAX_RESULT_WINDOW
         search_params["scroll"] = ASYNC_EXPORT_SCROLL
         search_params["slice_max"] = MAX_QUICK_EXPORT_ASYNC_SLICE_COUNT if is_quick_export else 0
@@ -931,7 +932,7 @@ class SceneUnifyQueryHandler(UnifyQueryHandler):
 
     def export_chart_data(self):
         """Stream chart data as CSV rows — scene variant without index_set_id."""
-        search_params = copy.deepcopy(self.base_dict)
+        search_params = ScrollQueryParams(self.base_dict)
         search_params["limit"] = MAX_RESULT_WINDOW
         max_result_count = MAX_ASYNC_COUNT
         total_count = 0

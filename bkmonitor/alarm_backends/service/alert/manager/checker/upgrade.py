@@ -45,7 +45,7 @@ class UpgradeChecker(BaseChecker):
         return upgrade_rule.need_upgrade(latest_upgrade_interval or alert_doc.duration, last_group_index)
 
     def check(self, alert: Alert):
-        if alert.is_dispatch_noise:
+        if alert.is_dispatch_noise or alert.is_dispatch_suppressed is True:
             return
         alert_doc = alert.to_document()
         notice_relation = alert_doc.strategy.get("notice", {}) if alert_doc.strategy else {}
@@ -75,6 +75,7 @@ class UpgradeChecker(BaseChecker):
             )
             try:
                 assign_manager = BackendAssignMatchManager(alert_doc, assign_mode=assign_mode)
+                assign_manager.notification_pass = True
             except BaseException as error:  # noqa
                 exc = error
                 logger.exception(

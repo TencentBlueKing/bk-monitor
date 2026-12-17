@@ -356,13 +356,16 @@ AssignGroupRuleSchema = Schema(
                         "field": str,
                         "value": [str],
                         "method": Or("eq", "neq", "include", "exclude", "reg", "nreg", "issuperset"),
-                        Optional("condition", default="and"): Or("and"),
+                        Optional("condition", default="and"): Or("and", "or", ""),
                     }
                 ],
                 Optional("notice_enabled"): bool,
                 Optional("dispatch_config"): {
-                    Optional("ai_analysis"): Or(None, {Optional("user_groups"): [str]}),
+                    Optional("ai_analysis"): Or(
+                        None, {Optional("user_groups"): [str]}, {"alert_chat_ids": [str], "incident_chat_ids": [str]}
+                    ),
                     Optional("noise"): bool,
+                    Optional("noise_scopes"): [Or("dispatch", "ai")],
                     Optional("noise_remark"): str,
                 },
                 Optional("upgrade_config", default=lambda: {"enabled": False, "user_groups": [], "interval": 1440}): {

@@ -194,6 +194,7 @@ DUTY_FIELDS = [
 
 
 def inspect_assign_config(params: dict[str, Any]) -> dict[str, Any]:
+    from bkmonitor.action.assign_compat import decode_ai_noise_rule
     from bkmonitor.models import AlertAssignGroup, AlertAssignRule, UserGroup
 
     bk_biz_id = _to_int(params.get("bk_biz_id"), "bk_biz_id")
@@ -240,7 +241,7 @@ def inspect_assign_config(params: dict[str, Any]) -> dict[str, Any]:
         "include_global": include_global,
         "exists": bool(groups or rules),
         "groups": [_serialize_model(group, GROUP_FIELDS) for group in groups],
-        "rules": [_serialize_model(rule, RULE_FIELDS) for rule in rules],
+        "rules": [decode_ai_noise_rule(_serialize_model(rule, RULE_FIELDS)) for rule in rules],
         "user_groups": user_groups,
         "missing_user_group_ids": sorted(set(user_group_ids) - {group["id"] for group in user_groups}),
     }

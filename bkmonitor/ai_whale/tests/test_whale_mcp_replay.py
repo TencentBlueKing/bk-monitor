@@ -59,7 +59,7 @@ def interface(monkeypatch):
     cache.clear()
 
 
-def _web_answer(interface, question):
+def _web_answer(interface, question, *, allow_manual_alert_submission=False):
     interface.rows.append({"role": "user", "content": question, "property": {"turn_id": "web"}})
     history, run = agui_api.prepare_history(interface, CODE, ACTOR.username, bk_biz_id=7)
     response = hermes_executor.create_chat_completion(
@@ -72,6 +72,7 @@ def _web_answer(interface, question):
         switch_agent_by_scene=False,
         agui_history=history,
         agui_run=run,
+        allow_manual_alert_submission=allow_manual_alert_submission,
         bk_biz_id=7,
     )
     frames = [json.loads(line[6:]) for line in response.streaming_content if line.startswith(b"data: ")]
@@ -102,10 +103,19 @@ def test_real_stream_publication_and_iam_replay(monkeypatch, interface, kind):
         "status": "succeeded",
         "analysis": {"tool_call_results": {"logs_analysis": {"logs_from_alerts": [row]}}},
     }
-    projection = project_alert_analysis_result(analysis, components=["log"], alert_id="42")
-    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", lambda **kw: projection)
+
+    def load(**kwargs):
+        return project_alert_analysis_result(
+            analysis, components=["log"], alert_id="42", resource_permission=kwargs["resource_permission"]
+        )
+
+    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", load)
     frames = _web_answer(interface, "告警 42 期间有哪些异常日志？" if kind == "direct" else "查看告警 42 的日志分析")
     assert "whale_iam_scope" not in str(frames)
+    if kind == "unattributed":
+        assert "synthetic" not in str(frames) + str(interface.rows)
+        assert not (interface.rows[-1]["property"].get("extra") or {}).get("generative_ui_publications")
+        return
     assert interface.rows[-1]["property"]["extra"]["generative_ui_publications"]
     if kind == "direct":
         scopes = [(r["property"].get("extra") or {}).get("whale_iam_scope") for r in interface.rows]
@@ -123,10 +133,6 @@ def test_real_stream_publication_and_iam_replay(monkeypatch, interface, kind):
     public = _web_history(interface)
     assert "whale_iam_scope" not in str(public) and "evidence_scopes" not in str(public)
     result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
-    if kind == "unattributed":
-        assert not result["artifacts"] and result["partial"]
-        assert _visible_web(public) == [interface.rows[0]]
-        return
     assert interface.rows[-1]["content"] in public[-1]["content"] and "generative_ui" in public[-1]["content"]
     assert any(row["role"] == "tool" for row in public)
     assert not result["partial"] and result["answer_text"] == interface.rows[-1]["content"]
@@ -157,6 +163,198 @@ def test_real_stream_publication_and_iam_replay(monkeypatch, interface, kind):
     result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
     assert result["partial"] and result["turns"][0]["artifacts"] == []
     assert "synthetic" not in str(result) and source_text not in str(result) and "card followup" not in str(result)
+
+
+@pytest.mark.parametrize("panel", ["log", "trace"])
+@pytest.mark.parametrize(
+    ("access", "expected"),
+    [
+        ("denied", "无权"),
+        ("unavailable", "暂时无法核实"),
+        ("misconfigured", "暂时无法核实"),
+        ("empty", "暂无对应的分析结果"),
+    ],
+)
+def test_single_panel_distinguishes_missing_data_from_iam_errors(monkeypatch, interface, panel, access, expected):
+    from django.core.exceptions import ImproperlyConfigured
+    from kernel_api.unified_mcp import permissions
+
+    def permission(tool, *args, native_only=False, **kwargs):
+        if tool.name == "get_alert_info":
+            return {"state": "granted", "authorized": True, "authorization_source": "native"}
+        assert native_only and tool.name == ("search_logs" if panel == "log" else "search_spans")
+        if access == "misconfigured":
+            raise ImproperlyConfigured("private IAM settings")
+        return {"state": "missing" if access == "denied" else "unavailable", "authorized": False}
+
+    monkeypatch.setattr(permissions, "session_permission_state", permission)
+    tools = {
+        "logs_analysis": {"logs_from_alerts": [{"index_set_id": 3, "demo_log": "受限样本"}]},
+        "trace_analysis": {"trace_messages_analysis": [{"app_name": "demo", "error": "受限样本"}]},
+    }
+    raw = {"status": "succeeded", "analysis": {"tool_call_results": {} if access == "empty" else tools}}
+
+    def load(**kwargs):
+        assert kwargs["components"] == [panel]
+        return project_alert_analysis_result(
+            raw, components=[panel], alert_id="42", resource_permission=kwargs["resource_permission"]
+        )
+
+    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", load)
+    label = "日志" if panel == "log" else "Trace"
+    frames = _web_answer(interface, f"查看告警 42 的{label}分析")
+    text = interface.rows[-1]["content"]
+    assert expected in text
+    if access != "empty":
+        assert label in text and "暂无" not in text and "继续查询" not in text
+    assert "受限样本" not in str(frames) + str(interface.rows)
+    assert "private IAM settings" not in str(frames) + str(interface.rows)
+
+
+@pytest.mark.parametrize(
+    "resource_access", ["unscoped", "denied", "unavailable", "mcp", "no_log_profile", "apm_lookup_error", "grouped"]
+)
+def test_manual_group_replay_uses_native_alert_access_for_web_and_model(monkeypatch, interface, resource_access):
+    from ai_agent.services.alert_diagnosis_cards import normalize_alert_list_data
+    from bkmonitor.documents import AlertDocument
+    from kernel_api.unified_mcp import permissions
+
+    alert = SimpleNamespace(id="42", bk_tenant_id=ACTOR.tenant_id, event=SimpleNamespace(bk_biz_id=7))
+    monkeypatch.setattr(AlertDocument, "mget", lambda **kwargs: [alert])
+    monkeypatch.setattr(permissions.settings, "MCP_LOG_IAM_PROFILE", {}, raising=False)
+    allowed = True
+
+    scoped = resource_access != "unscoped"
+    checked = set()
+
+    def permission(tool, *args, native_only=False, **kwargs):
+        if tool.name in {"search_logs", "search_spans"}:
+            assert native_only
+            assert args[-1] == ({"app_name": "demo"} if tool.name == "search_spans" else {"index_set_id": 3})
+            checked.add(tool.name)
+            if resource_access == "unavailable":
+                raise permissions.AuthorizationUnavailable()
+            if resource_access == "grouped" and tool.name == "search_logs":
+                permissions._log_resource({"resource_type": "indices"}, 7, {"is_group": True})
+            if resource_access == "apm_lookup_error" and tool.name == "search_spans":
+                raise RuntimeError("受限应用元数据")
+            if resource_access == "no_log_profile" and tool.name == "search_logs":
+                permissions._log_iam(ACTOR.user)
+            if resource_access == "mcp":
+                return {"state": "granted", "authorized": True, "authorization_source": "mcp"}
+        granted = allowed and native_only and tool.name == "get_alert_info"
+        return {"state": "granted" if granted else "missing", "authorized": granted, "authorization_source": "native"}
+
+    monkeypatch.setattr("kernel_api.unified_mcp.permissions.session_permission_state", permission)
+    data, _ = normalize_alert_list_data(
+        alerts=[{"id": "43", "title": "关联成员", "severity": 2, "status": "abnormal", "begin_time": 1}]
+    )
+    raw = {
+        "status": "succeeded",
+        "source": {"type": "alert_analysis", "trigger_type": "manual"},
+        "analysis": {
+            "alert_summary": {"alert_cause_reason": "合成结论"},
+            "logs_summary": "受限日志摘要",
+            "trace_summary": "受限链路摘要",
+            "alert_group": {"count": 2, "alert_ids": ["42", "43"]},
+            "tool_call_results": {
+                "alerts_analysis": {"dimension_drill": [{"dimensions": {"region": "test"}}]},
+                "events_analysis": {"changes": [{"event_name": "合成事件"}]},
+                "logs_analysis": {
+                    "logs_from_alerts": [{"demo_log": "受限日志", **({"index_set_id": 3} if scoped else {})}]
+                },
+                "trace_analysis": {
+                    "trace_messages_analysis": [
+                        {"app_name": "demo", "error": "受限链路"},
+                        {"app_name": "demo" if scoped else "other", "error": "受限链路"},
+                    ]
+                },
+            },
+        },
+    }
+
+    def project(**kwargs):
+        return project_alert_analysis_result(
+            raw,
+            components=["report"],
+            alert_id="42",
+            member_lookup=lambda ids: {"43": data["result"]["alerts"][0]},
+            resource_permission=kwargs["resource_permission"],
+        )
+
+    load = Mock(side_effect=project)
+    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", load)
+    frames = _web_answer(interface, "重新分析告警 42", allow_manual_alert_submission=True)
+    assert load.call_args.kwargs["manual"]
+    assert checked == ({"search_logs", "search_spans"} if scoped else set())
+    assert "受限" not in str(frames) + str(interface.rows)
+    visible = ("关联成员", "合成结论", "合成事件")
+    assert all(text in str(frames) for text in visible)
+    web = _web_history(interface)
+    assert all(text in web[-1]["content"] for text in visible)
+    result = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
+    assert [item["card_type"] for item in result["artifacts"]] == [
+        "alert_conclusion",
+        "alert_list",
+        "alert_dimension",
+        "alert_event",
+    ]
+    assert "requires_alert_view" not in str(result)
+    run = SimpleNamespace(session_code=CODE, bk_biz_id=7, turn_id="next")
+    owned = interface.retrieve_owned_chat_session.return_value
+    interface.rows.append({"role": "user", "content": "continue", "property": {"turn_id": "next"}})
+    assert len(sessions.authorized_model_history(ACTOR, run, owned, interface.rows)) == len(interface.rows)
+
+    allowed = False
+    assert all(row["role"] == "user" for row in _visible_web(_web_history(interface)))
+    assert sessions.authorized_model_history(ACTOR, run, owned, interface.rows) == [interface.rows[-1]]
+
+
+def test_report_permission_flag_does_not_replace_other_resource_checks(monkeypatch, interface):
+    from bkmonitor.documents import AlertDocument
+
+    alert = SimpleNamespace(id="42", bk_tenant_id=ACTOR.tenant_id, event=SimpleNamespace(bk_biz_id=7))
+    monkeypatch.setattr(AlertDocument, "mget", lambda **kwargs: [alert])
+    check = sessions._artifact_access_checker(ACTOR, 7, check_tool=lambda name, args: name == "get_alert_info")
+    context = {"requires_alert_view": True}
+    for kind in ("alert_list", "alert_event"):
+        assert not check({"card_type": kind, "source_alert_id": "42"})
+        assert not check({"card_type": kind, "source_alert_id": "42", "query_context": {"requires_alert_view": "true"}})
+        assert not check({"card_type": kind, "query_context": context})
+    for kind in ("alert_log", "alert_trace", "metric_series"):
+        assert not check({"card_type": kind, "source_alert_id": "42", "query_context": context})
+    alert.bk_tenant_id = "other"
+    for kind in ("alert_list", "alert_event"):
+        assert not check({"card_type": kind, "source_alert_id": "42", "query_context": context})
+
+
+@pytest.mark.parametrize(
+    ("kind", "resource", "required"),
+    [("alert_log", {"index_set_id": 3}, "search_logs"), ("alert_trace", {"app_name": "demo"}, "search_spans")],
+)
+def test_report_resource_panels_require_both_native_grants(monkeypatch, interface, kind, resource, required):
+    from bkmonitor.documents import AlertDocument
+
+    alert = SimpleNamespace(id="42", bk_tenant_id=ACTOR.tenant_id, event=SimpleNamespace(bk_biz_id=7))
+    monkeypatch.setattr(AlertDocument, "mget", lambda **kwargs: [alert])
+    grants = {"get_alert_info", required}
+
+    def permission(tool, request, biz, ctx, *, native_only=False):
+        granted = native_only and tool.name in grants
+        if tool.name == required:
+            granted = granted and resource.items() <= ctx.items()
+        return {"state": "granted" if granted else "missing", "authorization_source": "native"}
+
+    monkeypatch.setattr("kernel_api.unified_mcp.permissions.session_permission_state", permission)
+    context = {"requires_alert_view": True, **resource}
+    card = {"card_type": kind, "source_alert_id": "42", "query_context": context}
+    assert sessions._artifact_access_checker(ACTOR, 7)(card)
+    assert not sessions._artifact_access_checker(ACTOR, 7)({**card, "query_context": resource})
+    assert not sessions._artifact_access_checker(ACTOR, 7)({**card, "query_context": {"requires_alert_view": True}})
+    for name in ("get_alert_info", required):
+        grants.remove(name)
+        assert not sessions._artifact_access_checker(ACTOR, 7)(card)
+        grants.add(name)
 
 
 def _visible_web(rows):
@@ -586,6 +784,102 @@ def test_hermes_filters_both_legacy_and_revoked_evidence_before_model_preparatio
     assert prompt is None and message == "next"
     assert "result-3" in str(history) and "answer-3" in str(history)
     assert all(secret not in str(history) for secret in ("unattributed", "hidden", "result-4", "answer-4"))
+
+
+@pytest.mark.parametrize("question", ["重新分析告警 42", "重新分析告警 ID 为 42", "手动分析告警id：42"])
+def test_mcp_manual_alert_question_cannot_create_a_task(monkeypatch, interface, question):
+    from ai_agent.services import direct_diagnosis
+
+    monkeypatch.setattr(executor, "authorize_business_id", Mock())
+    monkeypatch.setattr(executor, "_get_aidev_interface", lambda: interface)
+    interface.create_chat_completion.side_effect = lambda **kw: hermes_executor.create_chat_completion(interface, **kw)
+    submission = Mock(side_effect=AssertionError("MCP must not submit an analysis"))
+    monkeypatch.setattr(direct_diagnosis, "ManualAlertSubmission", submission)
+    run, _ = WhaleSessionCoordinator.reserve_mcp_run(
+        tenant_id=ACTOR.tenant_id,
+        username=ACTOR.username,
+        bk_biz_id=7,
+        session_code=CODE,
+        idempotency_key="readonly",
+        normalized_input={"message": question},
+    )
+    interface.rows.append(
+        {
+            "role": "user",
+            "content": question,
+            "property": {"turn_id": run.turn_id, "builtin_property": {"message_id": run.user_message_id}},
+        }
+    )
+    assert WhaleSessionCoordinator.mark_run_queued(run)
+    assert executor.execute_run(run.request_id) == "succeeded"
+    submission.assert_not_called()
+    assert "未发起分析" in interface.rows[-1]["content"]
+    assert "manual_alert_task" not in interface.rows[-1]["property"].get("extra", {})
+    if "ID 为" in question:
+        interface.rows[-1]["tool_calls"] = "[]"
+    if "id：" in question:
+        interface.rows[-1]["property"].setdefault("builtin_property", {})["tool_calls"] = "[]"
+    denied = Mock(side_effect=PermissionDenied())
+    monkeypatch.setattr(sessions, "authorize_observability_tool", denied)
+    saved = sessions.get_whale_session(ACTOR, request_id=run.request_id, interface=interface)
+    assert not saved["partial"] and "未发起分析" in saved["answer_text"]
+    denied.assert_not_called()
+
+    from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY, NO_EVIDENCE_KEY, EvidenceScopes
+
+    reply = interface.rows[-1]
+    extra = reply["property"]["extra"]
+    assert extra[NO_EVIDENCE_KEY] and extra[EVIDENCE_SCOPES_KEY] == []
+    scopes = EvidenceScopes()
+    for row in interface.rows:
+        scopes.observe(row)
+    assert scopes.snapshot() == []
+    if "ID 为" in question:
+        # 客户端标记或改写过的回答不能免除告警证据检查。
+        reply["content"] += "附加内容"
+        denied.reset_mock()
+        hidden = sessions.get_whale_session(ACTOR, request_id=run.request_id, interface=interface)
+        assert "附加内容" not in hidden["answer_text"]
+        denied.assert_called()
+
+
+@pytest.mark.parametrize("scenario", ["denied", "other_alert", "other_turn", "newer_question", "other_user"])
+def test_manual_progress_survives_web_evidence_filter(monkeypatch, interface, scenario):
+    from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY
+    from ai_agent.services.direct_diagnosis import manual_diagnosis_request
+
+    task_id = "alert-v1-" + "b" * 32
+    extra = {
+        "manual_alert_task": {"alert_id": "43" if scenario == "other_alert" else "42", "analysis_id": task_id},
+        EVIDENCE_SCOPES_KEY: [{"tool_name": "get_alert_info", "tool_args": {"id": "42"}}],
+    }
+    interface.rows.extend(
+        [
+            {"role": "user", "content": "重新分析告警 42", "property": {"turn_id": "start"}},
+            {
+                "role": "assistant",
+                "content": "private answer",
+                "status": "complete",
+                "property": {"turn_id": "other" if scenario == "other_turn" else "start", "extra": extra},
+            },
+        ]
+    )
+    if scenario == "newer_question":
+        interface.rows.append({"role": "user", "content": "另一条问题", "property": {"turn_id": "other"}})
+    interface.rows.append({"role": "user", "content": "查看告警 42 的分析进度", "property": {"turn_id": "progress"}})
+    denied = Mock(side_effect=PermissionDenied())
+    monkeypatch.setattr(sessions, "authorize_observability_tool", denied)
+    username = "other" if scenario == "other_user" else ACTOR.username
+    history_filter, reader = sessions.web_history_access(CODE, username, 7)
+    history, _ = agui_api.prepare_history(
+        interface, CODE, username, bk_biz_id=7, run=Mock(), history_filter=history_filter, alert_reader=reader
+    )
+    assert "private answer" not in str(history.model_records)
+    assert task_id not in str(history.model_records)
+    if scenario == "denied":
+        denied.assert_called()
+        assert history.previous_exchange is None
+    assert manual_diagnosis_request(history, "42") == ("progress", task_id if scenario == "denied" else "")
 
 
 @pytest.mark.parametrize("path", ["graph", "traces"])

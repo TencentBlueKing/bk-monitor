@@ -112,6 +112,10 @@ class ApiTokenAuthenticationMiddleware(LoginRequiredMiddleware):
             user = auth.authenticate(username=username, tenant_id=record.bk_tenant_id)
             auth.login(request, user)
             request.skip_check = True
+            # 普通业务也能申请自己的 As Code 令牌，不能仅凭上传的分组名赋予平台维护权限。
+            request.can_manage_bcs_rules = token_type == "as_code" and (
+                "biz#all" in record.namespaces or record.params.get("manage_bcs_rules") is True
+            )
         elif token_type == "entity":
             # 实体关系权限模式：替换请求用户为令牌创建者
             username = record.create_user or get_backend_username(bk_tenant_id=record.bk_tenant_id)

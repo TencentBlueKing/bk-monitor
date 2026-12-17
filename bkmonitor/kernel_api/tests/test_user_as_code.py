@@ -721,6 +721,9 @@ def test_p1_assign_group_import_and_save_enforce_target_biz_isolation(authentica
         def select_for_update(self):
             return self
 
+        def values(self, *fields):
+            return [{key: getattr(item, key) for key in fields} for item in self._items]
+
         def values_list(self, *args, flat=False):
             return []
 
