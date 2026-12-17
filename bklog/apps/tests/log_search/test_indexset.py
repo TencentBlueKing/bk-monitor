@@ -21,6 +21,7 @@ the project delivered to anyone in the future.
 
 import copy
 import json
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock, patch
 
 import arrow
@@ -3943,6 +3944,54 @@ class TestPlatformIndexListAndRouter(TestCase):
         mock_bulk_router.assert_not_called()
         mock_clean_router.assert_not_called()
         self.assertEqual(set(group.get_child_index_set_ids()), {child_a.index_set_id, child_b.index_set_id})
+
+    def test_unbind_child_serializes_nonempty_parent_routes_in_same_space(self):
+        """同空间两个父组解绑同一成员后，应串行刷新空间路由，各自只保留剩余成员。"""
+        child = self._index_set_with_rt(index_set_name="router_shared_child")
+        parent_ids = []
+        expected = {}
+        for suffix in ("a", "b"):
+            remaining = self._index_set_with_rt(index_set_name=f"router_remaining_{suffix}")
+            group = LogIndexSet.objects.create(
+                index_set_name=f"router_parent_{suffix}",
+                space_uid=self.OWNER_SPACE,
+                scenario_id=Scenario.ES,
+                is_group=True,
+            )
+            parent_ids.append(group.index_set_id)
+            for member in (child, remaining):
+                LogIndexSetData.objects.create(
+                    index_set_id=group.index_set_id,
+                    result_table_id=str(member.index_set_id),
+                    scenario_id=Scenario.ES,
+                    bk_biz_id=2,
+                    type=IndexSetDataType.INDEX_SET.value,
+                    apply_status=LogIndexSetData.Status.NORMAL,
+                )
+            expected[f"bklog_index_set_{group.index_set_id}"] = [
+                BaseIndexSetHandler.get_rt_id(group.index_set_id, f"rt_{remaining.index_set_id}")
+            ]
+
+        with (
+            patch("apps.utils.thread.ThreadPoolExecutor", wraps=ThreadPoolExecutor) as pool,
+            patch("apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}),
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router", return_value={}
+            ) as bulk,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            IndexSetHandler(index_set_id=child.index_set_id).remove_from_parent_index_sets(parent_ids)
+            bulk.assert_not_called()
+
+        self.assertEqual(bulk.call_count, 2)
+        self.assertEqual(
+            {
+                call.args[0]["data_label"]: [row["table_id"] for row in call.args[0]["table_info"]]
+                for call in bulk.call_args_list
+            },
+            expected,
+        )
+        pool.assert_called_once_with(max_workers=1)
 
     def test_update_parent_index_sets_removes_stopped_child_and_syncs_parent_group(self):
         """停用子索引集（is_active=False）经由 update_parent_index_sets 移出父组时，仍应在提交后重算父组路由。"""
