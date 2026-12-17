@@ -2989,7 +2989,9 @@ class KafkaTailResource(Resource):
                 result = self._consume_with_gse_config_by_bk_data_id(bk_data_id, size)
                 result.reverse()
                 return result
-            dsrt = models.DataSourceResultTable.objects.filter(bk_tenant_id=bk_tenant_id, bk_data_id=bk_data_id).first()
+            dsrt = models.DataSourceResultTable.get_primary_relations(
+                bk_tenant_id=bk_tenant_id, bk_data_id=bk_data_id
+            ).first()
             if dsrt:
                 result_table = models.ResultTable.objects.get(bk_tenant_id=bk_tenant_id, table_id=dsrt.table_id)
         else:
@@ -3516,9 +3518,11 @@ class NotifyEsDataLinkAdaptNano(Resource):
         if table_id:
             pass
         elif bk_data_id:
-            table_id = models.DataSourceResultTable.objects.get(
-                bk_data_id=bk_data_id, bk_tenant_id=bk_tenant_id
-            ).table_id
+            table_id = (
+                models.DataSourceResultTable.get_primary_relations(bk_data_id=bk_data_id, bk_tenant_id=bk_tenant_id)
+                .get()
+                .table_id
+            )
 
         logger.info("NotifyEsDataLinkAdaptNano: table_id->[%s] changes to date_nanos,will adapt metadata", table_id)
 

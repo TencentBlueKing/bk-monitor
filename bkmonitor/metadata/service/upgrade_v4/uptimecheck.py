@@ -110,7 +110,7 @@ def switch_uptimecheck_tasks(task_ids, *, deploy=False):
         )
         if (
             not source.is_enable
-            or not models.DataLink.objects.filter(bk_tenant_id="system", bk_data_id=source.bk_data_id).exists()
+            or not models.DataLink.get_primary_links(bk_tenant_id="system", bk_data_id=source.bk_data_id).exists()
             or not models.AccessVMRecord.objects.filter(
                 bk_tenant_id="system",
                 result_table_id=group.table_id,
