@@ -8,7 +8,7 @@ def _conflicting_owner(row, username):
 
 
 def verify_owned_session_response(response, *, session_code, username):
-    """Reject conflicting detail responses. Legacy sessions without an owner still need a list lookup."""
+    """Reject conflicting detail responses. Only sessions without an explicit owner need a list lookup."""
     session = response.get("data") if isinstance(response, dict) and response.get("result") is not False else None
     if (
         not username
@@ -17,4 +17,4 @@ def verify_owned_session_response(response, *, session_code, username):
         or session.get("session_code") not in (None, "", session_code)
     ):
         raise NotFound("会话不存在或无权访问")
-    return bool(session.get("username") or session.get("bk_username"))
+    return bool(session.get("created_by") or session.get("username") or session.get("bk_username"))

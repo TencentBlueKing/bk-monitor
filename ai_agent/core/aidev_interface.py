@@ -167,8 +167,6 @@ class AIDevInterface:
         response = self.retrieve_chat_session(session_code, username=username)
         if verify_owned_session_response(response, session_code=session_code, username=username):
             return response
-        if not access_only and response.get("data", {}).get("created_by") == username:
-            return response
 
         # 旧协议没有明确的归属字段，按用户列表确认。已查过的第一页无需重复读取。
         while more:
