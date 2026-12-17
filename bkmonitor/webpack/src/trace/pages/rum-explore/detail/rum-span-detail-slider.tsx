@@ -188,7 +188,7 @@ export default defineComponent({
         traceContext.filterKeyword.value = '';
       },
     });
-    const { blocks, eventKeyword } = useOriginData(originData, toRef(props, 'fields'));
+    const { blocks, keywords } = useOriginData(originData, toRef(props, 'fields'));
 
     const isXhrOrFetch = computed(() => {
       const spanType = detail.value?.overview.items.find(item => item.field_name === 'display.span_type')?.value;
@@ -339,13 +339,13 @@ export default defineComponent({
       }
     );
 
-    /** 抽屉关闭后重置交互态：tab、Events 搜索关键字与时间轴的筛选，避免下次打开残留；嵌套抽屉复用本组件同样生效 */
+    /** 抽屉关闭后重置交互态：tab、原始数据块内搜索关键字与时间轴的筛选，避免下次打开残留；嵌套抽屉复用本组件同样生效 */
     watch(
       () => props.isShow,
       show => {
         if (show) return;
         activeTab.value = RumDetailTabEnum.BASIC;
-        eventKeyword.value = '';
+        keywords.value = {};
         traceContext.filterKeyword.value = '';
         traceContext.filterCategory.value = RumTimelineFilterCategoryEnum.ALL;
         traceContext.collapseSameTypes.value = true;
@@ -444,18 +444,22 @@ export default defineComponent({
               <div class='rum-detail-title'>
                 <span class='title-text'>{detailTitle.value}</span>
                 {recordId.value ? (
-                  <span class='title-sub'>
-                    <span class='sub-divider' />
-                    <span class='sub-label'>{recordIdLabel.value}:</span>
-                    <span class='sub-value'>{recordId.value}</span>
+                  <>
+                    <span class='title-sub'>
+                      <span class='sub-divider' />
+                      <span class='sub-text'>{`${recordIdLabel.value}: ${recordId.value}`}</span>
+                    </span>
                     {/* 分享链接只还原列表侧的详情上下文，嵌套抽屉不提供 */}
                     {props.nested ? null : (
-                      <TemporaryShareNew
-                        icon='icon-copy-link'
-                        type='rum'
-                      />
+                      <span class='title-share'>
+                        <TemporaryShareNew
+                          icon='icon-copy-link'
+                          tooltipPlacement='bottom'
+                          type='rum'
+                        />
+                      </span>
                     )}
-                  </span>
+                  </>
                 ) : null}
                 {/* 会话 / 页面入口：点击打开所在层级的详情抽屉，不再生成检索条件 */}
                 {jumpLinks.value.length ? (
@@ -551,7 +555,7 @@ export default defineComponent({
                     <span>{originData.value.links?.[0]?.trace_id || '--'}</span>
                     <i
                       class='icon-monitor icon-mc-copy copy-icon'
-                      v-bk-tooltips={{ content: t('复制') }}
+                      v-bk-tooltips={{ content: t('复制'), placement: 'bottom' }}
                       onClick={handleCopyTraceId}
                     />
                     <Button
@@ -572,11 +576,11 @@ export default defineComponent({
           {isSession.value ? null : <DetailSections sections={sectionVMs.value} />}
           <OriginDataPanel
             blocks={blocks.value}
-            eventKeyword={eventKeyword.value}
+            keywords={keywords.value}
             onConditionAdd={(key, value) => emit('conditionAdd', key, value)}
             onCopy={copyText}
-            onUpdate:eventKeyword={value => {
-              eventKeyword.value = value;
+            onUpdate:keyword={(blockKey, value) => {
+              keywords.value = { ...keywords.value, [blockKey]: value };
             }}
           />
         </div>
@@ -679,7 +683,7 @@ export default defineComponent({
           <div class='rum-detail-origin-json'>
             <span
               class='icon-monitor icon-mc-copy origin-json-copy'
-              v-bk-tooltips={{ content: t('复制') }}
+              v-bk-tooltips={{ content: t('复制'), placement: 'bottom' }}
               onClick={() => copyText(JSON.stringify(originData.value, null, 2))}
             />
             <div class='origin-json-scroll'>

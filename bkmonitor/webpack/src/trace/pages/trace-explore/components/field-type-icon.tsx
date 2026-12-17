@@ -38,6 +38,11 @@ export default defineComponent({
       type: String,
       required: true,
     },
+    /** 类型图标 tooltip 弹出位置，默认保持 top 以兼容其它页面 */
+    tooltipPlacement: {
+      type: String,
+      default: 'top',
+    },
   },
   setup(props) {
     const info = computed(() => fieldTypeMap[props.type] || fieldTypeMap.other);
@@ -50,7 +55,7 @@ export default defineComponent({
       <i
         style={{ color: this.info?.color, background: this.info?.bgColor, fontSize: this.info?.fontSize || '14px' }}
         class={[this.info?.icon, 'field-type-icon']}
-        v-bk-tooltips={{ content: this.info?.name }}
+        v-bk-tooltips={{ content: this.info?.name, placement: this.tooltipPlacement }}
       />
     );
   },
