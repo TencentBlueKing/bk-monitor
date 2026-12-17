@@ -1025,6 +1025,58 @@ def test_clustering_route_redis_failure_retries(failure, route_locks, mocker, se
     assert str(retry.call_args.kwargs["exc"]) == "redis unavailable"
 
 
+def test_clustering_route_alias_read_failure_preserves_redis(log_datalink, route_locks, mocker, settings):
+    from django.db import DatabaseError
+
+    from metadata.utils.redis_tools import RedisTools
+
+    settings.ENABLE_BMW_ROUTE_REFRESH = False
+    route = "bklog_index_set_42_clustered.__default__"
+    models.ResultTable.objects.create(
+        bk_tenant_id="system", table_id=route, default_storage=models.ClusterInfo.TYPE_ES, is_custom_table=True
+    )
+    models.ESStorage.objects.create(
+        bk_tenant_id="system",
+        table_id=route,
+        origin_table_id=LOG_TABLE_ID,
+        storage_cluster_id=710101,
+        source_type="log",
+        index_set="demo",
+    )
+    mocker.patch.object(SpaceTableIDRedis, "_compose_metric_table_id_detail", return_value={})
+    write = mocker.patch.object(RedisTools, "hmset_to_redis")
+    notify = mocker.patch.object(RedisTools, "publish")
+    retry = mocker.patch.object(retry_clustering_routes, "retry", side_effect=RuntimeError("retry scheduled"))
+    failure = DatabaseError("alias query failed")
+    query = mocker.patch.object(models.ESFieldQueryAliasOption.objects, "filter", side_effect=failure)
+    with pytest.raises(RuntimeError, match="retry scheduled"):
+        retry_clustering_routes.run("system", [route])
+    assert retry.call_args.kwargs["exc"] is failure
+    write.assert_not_called()
+    notify.assert_not_called()
+
+    # 普通刷新保持原有容错，查询失败仍允许空映射。
+    SpaceTableIDRedis().push_table_id_detail(bk_tenant_id="system", table_id_list=[route])
+    write.assert_called_once()
+    mocker.stop(query)
+    write.reset_mock()
+    # 查询成功且没有别名是正常状态，允许清空已有映射。
+    retry_clustering_routes.run("system", [route])
+    write.assert_called_once()
+    assert json.loads(next(iter(write.call_args.args[1].values())))["field_alias"] == {}
+    notify.assert_called_once()
+
+    models.ESFieldQueryAliasOption.objects.create(
+        bk_tenant_id="system",
+        table_id=route,
+        query_alias="signature",
+        field_path="__log_signature",
+        path_type="keyword",
+    )
+    retry_clustering_routes.run("system", [route])
+    assert json.loads(next(iter(write.call_args.args[1].values())))["field_alias"] == {"signature": "__log_signature"}
+
+
 def test_clustering_route_lost_lease_skips_redis_write(mocker, settings):
     from contextlib import nullcontext
 

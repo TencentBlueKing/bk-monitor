@@ -166,6 +166,7 @@ def _sync_es_route_storage(
     requested_cluster_id: int | None,
     index_set: str | None,
     source_type: str | None,
+    publish_route_on_create: bool = True,
 ) -> None:
     """同步 ES 日志路由 Storage，并将结果表切换为 ES。
 
@@ -204,6 +205,7 @@ def _sync_es_route_storage(
             need_create_index=False,
             origin_table_id=resolved_origin_table_id,
             create_storage_cluster_record=False,
+            publish_route_on_create=publish_route_on_create,
         )
     else:
         update_values = {
@@ -304,6 +306,7 @@ def _create_or_update_log_router(
     source_type: str | None = None,
     requested_origin_table_id: str | None = None,
     bkbase_table_id: str | None = None,
+    publish_route_on_create: bool = True,
 ) -> models.ResultTable | None:
     """创建或更新日志路由的 ResultTable、options 和目标 Storage。"""
 
@@ -343,6 +346,7 @@ def _create_or_update_log_router(
             requested_cluster_id=requested_cluster_id,
             index_set=index_set,
             source_type=source_type,
+            publish_route_on_create=publish_route_on_create,
         )
     else:
         _sync_doris_route_storage(
@@ -620,6 +624,8 @@ class BulkCreateOrUpdateLogRouter(Resource):
                         source_type=source_type,
                         requested_origin_table_id=requested_origin_table_id,
                         bkbase_table_id=bkbase_table_id,
+                        # 聚类虚拟表等别名和整批路由提交后，再持发布锁统一刷新。
+                        publish_route_on_create=table_id not in sinks,
                     )
                     if result_table is None:
                         logger.info(

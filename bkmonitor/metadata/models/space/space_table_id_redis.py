@@ -424,6 +424,7 @@ class SpaceTableIDRedis:
             batch_detail, claimed_table_ids = self._compose_log_table_id_detail(
                 bk_tenant_id=bk_tenant_id,
                 table_id_list=batch_table_ids,
+                raise_on_log_error=raise_on_log_error,
             )
 
             # claimed_table_ids 与是否成功组装 payload 分开返回。即使当前 ES/Doris 配置
@@ -640,6 +641,7 @@ class SpaceTableIDRedis:
         *,
         bk_tenant_id: str,
         table_id_list: list[str],
+        raise_on_log_error: bool = False,
     ) -> tuple[dict[str, dict], set[str]]:
         """批量组装 ES/Doris 当前路由及混合存储历史分段。
 
@@ -655,6 +657,7 @@ class SpaceTableIDRedis:
 
         :param bk_tenant_id: 用于隔离 ResultTable、Storage、历史记录、集群和扩展配置。
         :param table_id_list: 当前批次的候选结果表 ID，调用方保证批次大小受控。
+        :param raise_on_log_error: 别名读取失败时抛出异常，避免用空映射覆盖已有路由。
         :return: ``(可写入 Redis 的路由详情, 被日志路由认领的 table_id 集合)``。
         """
 
@@ -813,6 +816,7 @@ class SpaceTableIDRedis:
         field_alias_map = self._get_field_alias_map(
             list(set(selected_table_ids) | set(record_source_table_id.values())),
             bk_tenant_id,
+            raise_on_error=raise_on_log_error,
         )
         # storage_cluster_records 需要同时包含 current 和 previous 分段，不能只筛
         # is_current=True；查询侧会依据相邻 enable_time 推导每一段的有效时间范围。
@@ -1093,7 +1097,9 @@ class SpaceTableIDRedis:
 
         return _table_id_detail
 
-    def _get_field_alias_map(self, table_id_list: list[str], bk_tenant_id: str | None = DEFAULT_TENANT_ID):
+    def _get_field_alias_map(
+        self, table_id_list: list[str], bk_tenant_id: str | None = DEFAULT_TENANT_ID, *, raise_on_error: bool = False
+    ):
         """
         构建字段别名映射map
         @param table_id_list: 结果表列表
@@ -1133,6 +1139,8 @@ class SpaceTableIDRedis:
             return field_alias_map
 
         except Exception as e:
+            if raise_on_error:
+                raise
             logger.error(
                 "_get_field_alias_map:Error getting field alias map for table_ids: %s, error: %s",
                 table_id_list,
