@@ -16,6 +16,7 @@ import arrow
 from django.conf import settings
 
 from apps.api import UnifyQueryApi, BcsApi
+from apps.api.modules.unify_query import ScrollQueryParams
 from apps.api.modules.utils import get_non_bkcc_space_related_bkcc_biz_id
 from apps.feature_toggle.plugins.constants import LOG_DESENSITIZE
 from apps.log_clustering.models import ClusteringConfig
@@ -1228,7 +1229,7 @@ class UnifyQueryHandler:
         轮询滚动查询接口导出数据
         """
         index_set = self.index_info_list[0]["index_set_obj"]
-        search_params = copy.deepcopy(self.base_dict)
+        search_params = ScrollQueryParams(self.base_dict)
         # 单次导出条数：优先使用索引集配置的 result_window，兜底使用全局默认值
         search_params["limit"] = index_set.result_window or MAX_RESULT_WINDOW
         search_params["scroll"] = ASYNC_EXPORT_SCROLL
