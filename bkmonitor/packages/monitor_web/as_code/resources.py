@@ -14,7 +14,6 @@ import os
 import shutil
 import tarfile
 import tempfile
-import zipfile
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urljoin
@@ -57,6 +56,7 @@ from bkmonitor.models import (
 )
 from bkmonitor.models.as_code import AsCodeImportTask
 from bkmonitor.strategy.new_strategy import Strategy
+from bkmonitor.utils.archive import ArchiveLimitError, iter_archive_files
 from bkmonitor.views import serializers
 from constants.strategy import DATALINK_SOURCE
 from core.drf_resource import Resource, api
@@ -64,16 +64,6 @@ from core.drf_resource.tasks import step
 from monitor_web.grafana.utils import get_org_id
 
 logger = logging.getLogger("monitor_web")
-
-
-def _safe_extractall(zip_ref: zipfile.ZipFile, extract_dir: str) -> None:
-    extract_dir = os.path.realpath(extract_dir)
-    for member in zip_ref.namelist():
-        member_path = os.path.realpath(os.path.join(extract_dir, member))
-        if not member_path.startswith(extract_dir + os.sep) and member_path != extract_dir:
-            logger.warning("Skipping zip member outside destination: %s", member)
-            continue
-        zip_ref.extract(member, extract_dir)
 
 
 class ImportConfigResource(Resource):
@@ -551,37 +541,44 @@ class ImportConfigFileResource(Resource):
             params={"app": app, "overwrite": overwrite},
         )
 
+    @staticmethod
+    def parse_config_file_name(file_name: str) -> Optional[str]:
+        """
+        解析配置文件名
+        """
+        if file_name.startswith("./configs/"):
+            file_name = file_name[len("./configs/") :]
+        elif file_name.startswith("configs/"):
+            file_name = file_name[len("configs/") :]
+        else:
+            return None
+
+        if any(part == ".." for part in file_name.replace("\\", "/").split("/")):
+            return None
+
+        if file_name.endswith((".yaml", ".yml", ".json")):
+            return file_name
+        return None
+
     @step(state="DECOMPRESSION", message=_lazy("解压中..."))
     def decompression_and_read(self, file: File):
         """
-        解压文件并读取配置
+        直接读取压缩包中的文件内容而不解压
         """
-        with tempfile.TemporaryDirectory() as temp_path:
-            # 解压文件
-            if file.name.endswith(".zip"):
-                with zipfile.ZipFile(file.file, "r") as zip_file:
-                    _safe_extractall(zip_file, temp_path)
-            else:
-                with tarfile.open(fileobj=file.file) as tar:
-                    tar.extractall(temp_path, filter='data')
+        if not file.name:
+            raise serializers.ValidationError(_("文件名不能为空"))
 
-            temp_path = os.path.join(temp_path, "configs/")
-
-            # 读取文件
-            configs = {}
-            for path, dirs, filenames in os.walk(temp_path):
-                if not filenames:
-                    continue
-                path = str(path)
-                relative_path = path[len(temp_path) :]
-                for filename in filenames:
-                    filename = str(filename)
-                    if not filename.endswith((".yaml", ".yml", ".json")):
-                        continue
-                    f = open(os.path.join(path, filename))
-                    configs[f"{relative_path}/{filename}"] = f.read()
-                    f.close()
-        return configs
+        if not file.name.endswith((".zip", ".tar.gz", ".tgz")):
+            raise serializers.ValidationError(_("文件格式错误，仅支持zip、tar.gz、tgz格式"))
+        try:
+            return {
+                name: contents.decode("utf-8")
+                for name, contents in iter_archive_files(
+                    file.file, is_zip=file.name.endswith(".zip"), select_name=self.parse_config_file_name
+                )
+            }
+        except ArchiveLimitError as error:
+            raise serializers.ValidationError(str(error)) from error
 
     @step(state="IMPORT", message=_lazy("配置导入中..."))
     def import_config(self, bk_biz_id: int, app: str, overwrite: bool, configs: dict, incremental: bool = False):

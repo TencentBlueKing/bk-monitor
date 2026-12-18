@@ -17,7 +17,6 @@ import logging
 import os
 import re
 import shutil
-import tarfile
 import time
 from collections import namedtuple
 from distutils.version import StrictVersion
@@ -32,6 +31,7 @@ from django.utils.translation import ugettext_lazy as _lazy
 from rest_framework import serializers
 from six.moves import map
 
+from bkmonitor.utils.archive import ArchiveLimitError, extract_archive_to_dir
 from bkmonitor.utils.common_utils import safe_int
 from bkmonitor.utils.request import get_request
 from bkmonitor.utils.serializers import MetricJsonBaseSerializer
@@ -416,9 +416,10 @@ class PluginImportResource(Resource):
 
     def un_tar_gz_file(self, tar_obj):
         # 解压文件到临时目录
-        with tarfile.open(fileobj=tar_obj, mode="r:gz") as tar:
-            tar.extractall(self.tmp_path, filter='data')
-            self.filename_list = tar.getnames()
+        try:
+            self.filename_list = extract_archive_to_dir(tar_obj, self.tmp_path, mode="r:gz")
+        except ArchiveLimitError as error:
+            raise PluginParseError({"msg": str(error)}) from error
 
     def get_plugin(self):
         meta_yaml_path = ""

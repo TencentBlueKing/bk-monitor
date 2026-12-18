@@ -75,12 +75,12 @@ class BusinessActionPermission(IAMPermission):
         super(BusinessActionPermission, self).__init__(actions)
 
     def has_permission(self, request, view):
-        if not request.biz_id:
-            return True
         # request.biz_id 可能取自 URL、query 或业务 ID 别名字段，而资源按 bk_biz_id 读取（读请求取 query，其余取 body），
         # 两者需保持一致
         params = request.query_params if request.method in permissions.SAFE_METHODS else getattr(request, "data", None)
         param_biz_id = params.get("bk_biz_id") if hasattr(params, "get") else None
+        if not request.biz_id:
+            return param_biz_id in (None, "")
         if param_biz_id not in (None, "") and str(param_biz_id) != str(request.biz_id):
             return False
         self.resources = [ResourceEnum.BUSINESS.create_instance(request.biz_id)]

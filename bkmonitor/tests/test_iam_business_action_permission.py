@@ -32,6 +32,18 @@ class TestBusinessActionPermissionBizId(TestCase):
         allowed, _ = self._check(self._request("POST", None))
         self.assertTrue(allowed)
 
+    def test_without_biz_id_rejects_non_empty_param_biz_id(self):
+        allowed, perm_cls = self._check(self._request("POST", None, {"bk_biz_id": 3}))
+        self.assertFalse(allowed)
+        perm_cls.return_value.is_allowed.assert_not_called()
+
+        allowed, perm_cls = self._check(self._request("GET", "", query={"bk_biz_id": "3"}))
+        self.assertFalse(allowed)
+        perm_cls.return_value.is_allowed.assert_not_called()
+
+        allowed, _ = self._check(self._request("POST", 0, {"bk_biz_id": ""}))
+        self.assertTrue(allowed)
+
     def test_consistent_body_biz_id_is_checked_by_iam(self):
         allowed, perm_cls = self._check(self._request("POST", "2", {"bk_biz_id": 2}))
         self.assertTrue(allowed)

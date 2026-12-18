@@ -2,14 +2,12 @@
 echo "{{ divide_symbol | safe }}"
 mkdir -p {{ download_path | safe }}
 
-cat << 'EOF' > {{ test_config_file_path }}
-{{ test_config_yml | safe }}
-EOF
+printf '%s\n' {{ test_config_literal | safe }} > {{ test_config_file_path | safe }} || exit 1
 
-cd {{ setup_path }}
-./bkmonitorbeat -T  -c {{ test_config_file_path }}
+cd {{ setup_path | safe }}
+./bkmonitorbeat -T  -c {{ test_config_file_path | safe }}
 code=$?
 
-# rm -f {{ test_config_file_path }}  >/dev/null 2>&1
+# rm -f {{ test_config_file_path | safe }}  >/dev/null 2>&1
 
 exit $code

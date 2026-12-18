@@ -339,24 +339,44 @@ class TestTaskResource(Resource):
         config = data["config"]
         protocol = data["protocol"]
 
-        # 根据node_id列表获取拨测节点信息，这些信息用于选择用于测试的目标主机
+        # 根据node_id列表获取当前业务可用的拨测节点信息（本业务节点、公共节点或 biz_scope 可见节点）
+        target_biz_id_str = str(data["bk_biz_id"])
         all_nodes = UptimeCheckNode.objects.filter(id__in=data["node_id_list"])
         biz_nodes = []
         common_nodes = []
+        allowed_nodes = []
         for node in all_nodes:
+            raw_biz_scope = getattr(node, "biz_scope", None)
+            biz_scope = (
+                [str(biz_id) for biz_id in raw_biz_scope] if isinstance(raw_biz_scope, (list, tuple, set)) else []
+            )
+            is_own_node = str(node.bk_biz_id) == target_biz_id_str
+            is_scoped_node = target_biz_id_str in biz_scope
+            if not (is_own_node or node.is_common or is_scoped_node):
+                continue
             # 拨测任务测试前回填host_id
-            node.set_host_id()
-            if node.is_common:
+            host_id = node.set_host_id()
+            if host_id and not node.bk_host_id:
+                node.bk_host_id = host_id
+            allowed_nodes.append(node)
+            if node.is_common or (is_scoped_node and not is_own_node):
                 common_nodes.append(node)
             else:
                 biz_nodes.append(node)
 
+        if not allowed_nodes:
+            raise CustomException(_("节点测试失败: 未找到可用的拨测节点"))
+
         # 拨测版本校验,依赖bkmonitorbeat推荐版本：v3.5.0.303 # noqa
 
-        bk_host_ids = all_nodes.values_list("bk_host_id", flat=1).distinct()
-        all_plugin = api.node_man.plugin_search(
-            {"page": 1, "pagesize": len(bk_host_ids), "conditions": [], "bk_host_id": bk_host_ids}
-        )["list"]
+        bk_host_ids = list(dict.fromkeys(node.bk_host_id for node in allowed_nodes if node.bk_host_id))
+        all_plugin = (
+            api.node_man.plugin_search(
+                {"page": 1, "pagesize": len(bk_host_ids), "conditions": [], "bk_host_id": bk_host_ids}
+            )["list"]
+            if bk_host_ids
+            else []
+        )
         invalid_nodes = []
         for plugin in all_plugin:
             beat_plugin = list(filter(lambda x: x["name"] == "bkmonitorbeat", plugin["plugin_status"]))
