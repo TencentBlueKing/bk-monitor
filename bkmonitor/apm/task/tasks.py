@@ -127,12 +127,6 @@ def _app_discover_lock_key(bk_biz_id: int, app_name: str) -> str:
     return f"apm.tasks.topo.discover.app.{settings.PLATFORM}.{settings.ENVIRONMENT}.{bk_biz_id}.{app_name}.lock"
 
 
-def _is_idle_cleanup_due(app_id: int, round_minute: int) -> bool:
-    # app_id 已按个位模 10 进入当分钟调度，取十位按 36 个 10 分钟周期（6 小时）错峰触发清理。
-    slots = IDLE_CLEANUP_INTERVAL_MINUTES // 10
-    return (round_minute // 10) % slots == (app_id // 10) % slots
-
-
 def query_shared_rts_by_app_ids(app_ids: list[int]) -> dict[int, str | None]:
     """批量查询启用且非 eBPF 应用的首条 Trace 数据源共享表名（独占或无共享表时为 None）。"""
     if not app_ids:
@@ -295,6 +289,7 @@ def topo_discover_cron():
 
 
 def _dispatch_discovery_round(scheduled_time: datetime.datetime, started_at: datetime.datetime) -> None:
+    regular_interval = 10
     interval_quick = settings.APM_APPLICATION_QUICK_REFRESH_INTERVAL
     quick_age = datetime.timedelta(minutes=settings.APM_APPLICATION_QUICK_REFRESH_DELTA)
     ebpf_application_ids = [e["application_id"] for e in EbpfApplicationConfig.objects.all().values("application_id")]
@@ -310,7 +305,7 @@ def _dispatch_discovery_round(scheduled_time: datetime.datetime, started_at: dat
         is_quick = scheduled_time - create_time < quick_age
         if is_quick:
             quick_app_ids.add(app_id)
-        refresh_interval = interval_quick if is_quick and interval_quick > 0 else 10
+        refresh_interval = interval_quick if is_quick and interval_quick > 0 else regular_interval
         if app_id % refresh_interval == scheduled_time.minute % refresh_interval:
             due.append((bk_biz_id, app_name, app_id))
     if not due:
@@ -365,8 +360,7 @@ def _dispatch_discovery_round(scheduled_time: datetime.datetime, started_at: dat
                 for bk_biz_id, _, app_id in pending_due
                 if app_id not in quick_app_ids and str(bk_biz_id) not in black_bizs
             ]
-            if probe_candidate_ids:
-                shared_rts_by_id = query_shared_rts_by_app_ids(probe_candidate_ids)
+            shared_rts_by_id = query_shared_rts_by_app_ids(probe_candidate_ids)
 
         # 独占数据源、快刷与黑名单应用先行直派，避免受后续共享表探活耗时影响。
         probe_groups: dict[str, list[tuple[int, str, int]]] = defaultdict(list)
@@ -377,6 +371,9 @@ def _dispatch_discovery_round(scheduled_time: datetime.datetime, started_at: dat
             else:
                 dispatch_one(bk_biz_id, app_name, app_id)
 
+        # 常规应用已按 regular_interval（10 min）取模分入各分钟，需先整除消去分钟余数再按 6 小时周期错峰（避免 lcm(10, 36)=180 缩半周期）。
+        cleanup_slots = IDLE_CLEANUP_INTERVAL_MINUTES // regular_interval
+        cleanup_slot = (round_minute // regular_interval) % cleanup_slots
         idle_skipped = 0
         probe_circuit_open = False
         for rt_id, items in probe_groups.items():
@@ -400,21 +397,22 @@ def _dispatch_discovery_round(scheduled_time: datetime.datetime, started_at: dat
                     else:
                         # 静默应用不记入 sent，若本轮因其他应用入队失败触发 30 s 重试，新到数据仍可被重探唤醒。
                         idle_skipped += len(idle_apps)
-                        for bk_biz_id, app_name, app_id in idle_apps:
-                            if _is_idle_cleanup_due(app_id, round_minute):
-                                due_cleanups_by_rt[rt_id].append((bk_biz_id, app_name, app_id))
+                        due_cleanups_by_rt[rt_id].extend(
+                            (bk_biz_id, app_name, app_id)
+                            for bk_biz_id, app_name, app_id in idle_apps
+                            if (app_id // regular_interval) % cleanup_slots == cleanup_slot
+                        )
 
                 for bk_biz_id, app_name, app_id in to_dispatch:
                     dispatch_one(bk_biz_id, app_name, app_id)
 
-        cleanup_due_count = sum(len(v) for v in due_cleanups_by_rt.values())
         logger.info(
             "[trace_discovery] event=dispatch_round round=%s due=%s already_sent=%s idle_skipped=%s cleanup_due=%s",
             round_minute,
             len(due),
             skipped,
             idle_skipped,
-            cleanup_due_count,
+            sum(len(items) for items in due_cleanups_by_rt.values()),
         )
 
     if last_error:

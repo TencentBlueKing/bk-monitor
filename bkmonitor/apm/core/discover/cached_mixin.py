@@ -32,7 +32,8 @@ class CachedDiscoverMixin(ABC):
     CACHE_REFRESH_INTERVAL_SECONDS = 30
     _retention_days: int | None = None
 
-    def _get_retention_days(self) -> int:
+    @property
+    def retention_days(self) -> int:
         if self._retention_days is not None:
             return self._retention_days
         return self.application.trace_datasource.retention
@@ -256,7 +257,7 @@ class CachedDiscoverMixin(ABC):
         :return: (过期的数据, 保留的数据)
         """
         # mysql 中的 updated_at 时间字段, 它的时区是 UTC, 跟数据库保持一致
-        boundary = datetime.datetime.now(tz=pytz.UTC) - datetime.timedelta(days=self._get_retention_days())
+        boundary = datetime.datetime.now(tz=pytz.UTC) - datetime.timedelta(days=self.retention_days)
         # 按照时间进行过滤
         expired_delete_data = []
         remain_instance_data = []
@@ -305,7 +306,7 @@ class CachedDiscoverMixin(ABC):
                 self._get_cache_type(),
                 len(expired_delete_data),
                 len(overflow_delete_data),
-                self._get_retention_days(),
+                self.retention_days,
                 self.MAX_COUNT,
                 len(delete_ids),
                 list(islice(delete_ids, 10)),

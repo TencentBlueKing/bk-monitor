@@ -63,9 +63,8 @@ def fake_redis(mocker):
     return client
 
 
-def _make_uq_reference_response(rows, *, result_table_ids=None, is_partial=False, status=None):
+def _make_uq_reference_response(rows, *, is_partial=False, status=None):
     return {
-        "result_table_id": [] if result_table_ids is None else result_table_ids,
         "is_partial": is_partial,
         "status": status,
         "series": [
@@ -80,33 +79,6 @@ def _make_uq_reference_response(rows, *, result_table_ids=None, is_partial=False
             for app_name, value in rows
         ],
     }
-
-
-def _setup_two_rt_fallback_round(mocker, settings):
-    rt_bad = "apm_global.shared_trace_0002"
-    rt_healthy = "apm_global.shared_trace_0003"
-    scheduled_time = datetime.datetime(2026, 10, 26, 17, 0, tzinfo=datetime.timezone.utc)
-    old_created = scheduled_time - datetime.timedelta(hours=2)
-    settings.APM_APPLICATION_QUICK_REFRESH_INTERVAL = 2
-    settings.APM_APPLICATION_QUICK_REFRESH_DELTA = 30
-    settings.APM_UNIFY_QUERY_BLACK_BIZ_LIST = []
-    settings.UNIFY_QUERY_TABLE_MAPPING_CONFIG = {}
-    mocker.patch.object(tasks.time, "time", return_value=scheduled_time.timestamp())
-    mocker.patch.object(tasks.EbpfApplicationConfig.objects, "all").return_value.values.return_value = []
-    # round_minute = 29883900，(29883900 // 10) % 36 == 30，令 300 与 660 均命中 6 h 清理槽位并提供有效保留期正控。
-    mocker.patch.object(tasks.ApmApplication.objects, "filter").return_value.values_list.return_value = [
-        (2, "demo-a", 300, old_created),
-        (2, "demo-b", 20, old_created),
-        (2, "other-rt-idle", 660, old_created),
-    ]
-    rt_map = {300: rt_bad, 20: rt_bad, 660: rt_healthy}
-    mocker.patch.object(tasks, "query_shared_rts_by_app_ids", return_value=rt_map)
-    mocker.patch.object(
-        tasks.ESStorage.objects,
-        "filter",
-        return_value=SimpleNamespace(values_list=lambda *a, **kw: SimpleNamespace(get=lambda: 7)),
-    )
-    return scheduled_time, rt_healthy
 
 
 def test_shared_rt_probe_batches_and_retry_resilience(fake_redis, mocker, settings):
@@ -375,7 +347,6 @@ def test_probe_window_threshold_and_readonly_checkpoint(fake_redis, mocker, sett
                 ("missing-checkpoint", float((probe_now - 3500) * 1_000_000)),
                 ("clock-rollback", float((probe_now - 3500) * 1_000_000)),
             ],
-            result_table_ids=[mapped_rt_id],
             status={"code": "NON_FATAL_MAPPING_HINT", "message": "ok"},
         )
 
@@ -419,13 +390,37 @@ def test_probe_window_threshold_and_readonly_checkpoint(fake_redis, mocker, sett
         assert 0 < fake_redis.ttl(ck_key) <= 1800
 
 
-def test_staggered_cleanup_slot_hits_four_times_per_day():
-    for app_id in (10, 27, 167, 1024, 9999):
-        due_minute_mod = app_id % 10
-        hits = sum(
-            1 for round_minute in range(due_minute_mod, 24 * 60, 10) if tasks._is_idle_cleanup_due(app_id, round_minute)
-        )
-        assert hits == 4
+def test_staggered_cleanup_slot_hits_four_times_per_day(fake_redis, mocker, settings):
+    base_time = datetime.datetime(2026, 10, 26, 0, 0, tzinfo=datetime.timezone.utc)
+    old_created = base_time - datetime.timedelta(days=1)
+    settings.APM_APPLICATION_QUICK_REFRESH_INTERVAL = 2
+    settings.APM_APPLICATION_QUICK_REFRESH_DELTA = 30
+    settings.APM_UNIFY_QUERY_BLACK_BIZ_LIST = []
+    app_ids = (10, 27, 167, 1024, 9999)
+    rt_id = "apm_global.shared_trace_0002"
+    mocker.patch.object(tasks.EbpfApplicationConfig.objects, "all").return_value.values.return_value = []
+    mocker.patch.object(tasks.ApmApplication.objects, "filter").return_value.values_list.return_value = [
+        (2, f"demo-{app_id}", app_id, old_created) for app_id in app_ids
+    ]
+    mocker.patch.object(
+        tasks,
+        "query_shared_rts_by_app_ids",
+        side_effect=lambda ids: {app_id: rt_id for app_id in ids},
+    )
+    mocker.patch.object(tasks, "_probe_shared_rt_latest_end_us", return_value={})
+    cleanup_hits = {app_id: 0 for app_id in app_ids}
+
+    def record_cleanup(cleanups_by_rt, *, round_minute, redis_client):
+        for _, _, app_id in cleanups_by_rt[rt_id]:
+            cleanup_hits[app_id] += 1
+
+    mocker.patch.object(tasks, "_cleanup_idle_shared_apps", side_effect=record_cleanup)
+
+    for minute_offset in range(24 * 60):
+        tick = base_time + datetime.timedelta(minutes=minute_offset)
+        tasks._dispatch_discovery_round(tick, tick)
+
+    assert cleanup_hits == {app_id: 4 for app_id in app_ids}
 
 
 @pytest.mark.parametrize(
@@ -485,8 +480,33 @@ def test_network_errors_short_circuit_remaining_batches(fake_redis, mocker, sett
     ],
 )
 def test_partial_or_failed_probe_falls_back_single_batch(fake_redis, mocker, settings, bad_probe_effect):
-    scheduled_time, rt_healthy = _setup_two_rt_fallback_round(mocker, settings)
-    healthy_empty = _make_uq_reference_response([], result_table_ids=[])
+    rt_bad = "apm_global.shared_trace_0002"
+    rt_healthy = "apm_global.shared_trace_0003"
+    scheduled_time = datetime.datetime(2026, 10, 26, 17, 0, tzinfo=datetime.timezone.utc)
+    old_created = scheduled_time - datetime.timedelta(hours=2)
+    settings.APM_APPLICATION_QUICK_REFRESH_INTERVAL = 2
+    settings.APM_APPLICATION_QUICK_REFRESH_DELTA = 30
+    settings.APM_UNIFY_QUERY_BLACK_BIZ_LIST = []
+    settings.UNIFY_QUERY_TABLE_MAPPING_CONFIG = {}
+    mocker.patch.object(tasks.time, "time", return_value=scheduled_time.timestamp())
+    mocker.patch.object(tasks.EbpfApplicationConfig.objects, "all").return_value.values.return_value = []
+    # round_minute = 29883900，(29883900 // 10) % 36 == 30，令 300 与 660 均命中 6 h 清理槽位并提供有效保留期正控。
+    mocker.patch.object(tasks.ApmApplication.objects, "filter").return_value.values_list.return_value = [
+        (2, "demo-a", 300, old_created),
+        (2, "demo-b", 20, old_created),
+        (2, "other-rt-idle", 660, old_created),
+    ]
+    mocker.patch.object(
+        tasks,
+        "query_shared_rts_by_app_ids",
+        return_value={300: rt_bad, 20: rt_bad, 660: rt_healthy},
+    )
+    mocker.patch.object(
+        tasks.ESStorage.objects,
+        "filter",
+        return_value=SimpleNamespace(values_list=lambda *a, **kw: SimpleNamespace(get=lambda: 7)),
+    )
+    healthy_empty = {"result_table_id": [], "series": []}
     if bad_probe_effect == "mget_error":
         mocker.patch.object(fake_redis, "mget", side_effect=[RuntimeError("redis unavailable"), [None]])
         uq_spy = mocker.patch.object(tasks.api.unify_query, "query_reference", return_value=healthy_empty)
