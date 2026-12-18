@@ -10,9 +10,10 @@ from apps.log_databus.handlers.etl import base as etl
 from apps.log_databus.handlers.etl import transfer
 from apps.log_databus.handlers.etl_storage import base as storage_base
 from apps.log_databus.management.commands import migrate_log_collectors_to_v4 as migration
-from apps.log_databus.models import CollectorConfig
+from apps.log_databus.models import CleanStash, CollectorConfig
 from apps.log_databus.serializers import CollectorEtlStorageSerializer, CustomUpdateSerializer
-from apps.log_search.models import LogIndexSet
+from apps.log_search.handlers import index_set
+from apps.log_search.models import LogIndexSet, LogIndexSetData
 
 
 class TestCustomUpdateFields(SimpleTestCase):
@@ -236,8 +237,9 @@ class TestCollectorUpdateGuard(TestCase):
                     )
             enqueue.assert_called_once()
             state = enqueue.call_args.kwargs["local_state"]
-            self.assertEqual(state["scene_labels"], labels)
-            remote = {**submit.call_args.args[0], "is_enable": True}
+            self.assertIs(state["sync_scene_tags"], True)
+            self.assertNotIn("scene_labels", state)
+            remote = {**submit.call_args.args[0], "is_enable": True, "labels": {"scene": "refreshed"}}
             with (
                 patch.object(transfer.TransferApi, "get_result_table_uncached", return_value=remote),
                 patch.object(
@@ -251,11 +253,58 @@ class TestCollectorUpdateGuard(TestCase):
         self.index.refresh_from_db()
         self.assertEqual(
             self.index.tag_ids,
-            [str(collector.IndexSetTag.get_tag_id("scene", value="sample", tag_type=collector.TAG_TYPE_SCENE))],
+            [str(collector.IndexSetTag.get_tag_id("scene", value="refreshed", tag_type=collector.TAG_TYPE_SCENE))],
         )
 
-    def _fail_initial_write(self, *, fail_table_save=False):
+    def test_recovery_uses_current_labels_even_when_etl_revision_is_unchanged(self):
+        handler = transfer.TransferEtlHandler(self.config.pk)
+        state = {
+            "etl_config": "bk_log_text",
+            "storage_cluster_id": 2,
+            "storage_cluster_type": "elasticsearch",
+            "etl_revision": "same",
+            "scene_labels": {"stream": "old"},
+        }
+        remote = {
+            "table_id": self.config.table_id,
+            "bk_data_id": self.config.bk_data_id,
+            "default_storage": "elasticsearch",
+            "is_enable": True,
+            "option": {"bklog_etl_revision": "same"},
+            "labels": {"stream": "current"},
+        }
+        current = collector.IndexSetTag.get_tag_id("stream", value="current", tag_type=collector.TAG_TYPE_SCENE)
+        other = collector.IndexSetTag.get_tag_id("other")
+        LogIndexSet.objects.filter(pk=self.index.pk).update(tag_ids=[str(current), str(other)])
+        with (
+            patch.object(transfer.TransferApi, "get_result_table_uncached", return_value=remote) as get_table,
+            patch.object(
+                transfer.TransferApi,
+                "get_result_table_storage",
+                return_value={self.config.table_id: {"cluster_config": {"cluster_id": 2}}},
+            ),
+            patch.object(etl.IndexSetHandler, "update", return_value=self.index) as update,
+        ):
+            handler.reconcile_local_state(**state)
+            get_table.assert_called_once()
+            self.index.refresh_from_db()
+            self.assertCountEqual(self.index.tag_ids, [str(current), str(other)])
+            # 缺失与显式清空不同。信息不完整时重试，不能用任务快照覆盖标签。
+            del remote["labels"]
+            with self.assertRaisesRegex(RuntimeError, "labels"):
+                handler.reconcile_local_state(**state)
+            update.assert_called_once()
+            remote["labels"] = {}
+            handler.reconcile_local_state(**state)
+            self.index.refresh_from_db()
+            self.assertEqual(self.index.tag_ids, [str(other)])
+
+    def _fail_initial_write(self, *, fail_table_save=False, with_placeholder=False):
         CollectorConfig.objects.filter(pk=self.config.pk).update(table_id=None, index_set_id=None, enable_v4=False)
+        if with_placeholder:
+            self.config.refresh_from_db()
+            self.index = self.config.create_index_set()
+            self.assertFalse(self.index.is_active)
         handler = transfer.TransferEtlHandler(self.config.pk)
         table_id = collector.CollectorHandler.build_result_table_id(1, self.params["table_id"])
         failure = RuntimeError("local write failed")
@@ -293,6 +342,63 @@ class TestCollectorUpdateGuard(TestCase):
     def test_first_table_id_save_failure_is_recoverable(self):
         self._fail_initial_write(fail_table_save=True)
 
+    def test_first_non_custom_write_rolls_back_table_id_with_placeholder(self):
+        # 普通采集没有自定义上报的外层事务，不能单独提交 table_id。
+        CollectorConfig.objects.filter(pk=self.config.pk).update(collector_scenario_id="row")
+        state, _ = self._fail_initial_write(with_placeholder=True)
+        self.assertEqual(state["placeholder_index_set_id"], self.index.pk)
+        self.assertTrue(state["result_table_fields"]["enable_v4"])
+        self.index.refresh_from_db()
+        self.assertFalse(self.index.is_active)
+
+    def test_first_write_recovers_the_original_placeholder_but_not_a_stopped_index(self):
+        state, option = self._fail_initial_write(with_placeholder=True)
+        self.assertEqual(state["placeholder_index_set_id"], self.index.pk)
+        table_id = state["table_id"]
+        remote = {
+            "table_id": table_id,
+            "bk_data_id": self.config.bk_data_id,
+            "default_storage": "elasticsearch",
+            "option": option,
+            "is_enable": True,
+            "labels": {"scene": "initial"},
+        }
+        handler = transfer.TransferEtlHandler(self.config.pk)
+        with (
+            patch.object(transfer.TransferApi, "get_result_table_uncached", return_value=remote),
+            patch.object(
+                transfer.TransferApi,
+                "get_result_table_storage",
+                return_value={table_id: {"cluster_config": {"cluster_id": 2}}},
+            ),
+            patch.object(index_set.LogIndexSetHandler, "sync_router"),
+            patch.object(index_set.Permission, "grant_creator_action"),
+            patch.object(index_set.sync_single_index_set_mapping_snapshot, "delay"),
+            patch.object(index_set.sync_index_set_archive, "delay"),
+            patch.object(index_set.user_operation_record, "delay"),
+        ):
+            for placeholder_id in (None, self.index.pk + 1):
+                with self.subTest(placeholder_id=placeholder_id):
+                    mismatched = {**state, "placeholder_index_set_id": placeholder_id}
+                    self.assertIsNone(handler.reconcile_local_state(**mismatched))
+            with patch.dict(remote, is_enable=False):
+                self.assertIsNone(handler.reconcile_local_state(**state))
+            self.index.refresh_from_db()
+            self.assertFalse(self.index.is_active)
+            handler.reconcile_local_state(**state)
+            self.config.refresh_from_db()
+            self.index.refresh_from_db()
+            self.assertEqual(self.config.table_id, table_id)
+            self.assertEqual(self.config.index_set_id, self.index.pk)
+            self.assertTrue(self.index.is_active)
+            self.assertEqual(self.index.storage_cluster_id, 2)
+            self.assertEqual(LogIndexSetData.objects.get(index_set_id=self.index.pk).result_table_id, table_id)
+            self.assertEqual(CleanStash.objects.get(collector_config_id=self.config.pk).clean_type, state["etl_config"])
+            index_set.IndexSetHandler(self.index.pk).stop()
+            self.assertIsNone(handler.reconcile_local_state(**state))
+            self.index.refresh_from_db()
+            self.assertFalse(self.index.is_active)
+
     def test_create_recovers_verified_table_before_creating_index(self):
         state, option = self._fail_initial_write()
         table_id = state["table_id"]
@@ -309,6 +415,7 @@ class TestCollectorUpdateGuard(TestCase):
             "default_storage": "elasticsearch",
             "option": option,
             "is_enable": True,
+            "labels": {"scene": "initial"},
         }
         with (
             patch.object(transfer.TransferApi, "get_result_table_uncached", return_value=remote) as get_table,

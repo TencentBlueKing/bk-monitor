@@ -1520,7 +1520,9 @@ class EtlStorage:
         ):
             if hasattr(instance, "enable_v4"):
                 instance.enable_v4 = True
-                instance.save()
+                # 带版本的首次建表由 TransferEtlHandler 统一保存，避免提前提交 V4 和分片配置。
+                if not etl_revision:
+                    instance.save()
 
         # 获取清洗配置
         collector_scenario = CollectorScenario.get_instance(collector_scenario_id=instance.collector_scenario_id)
