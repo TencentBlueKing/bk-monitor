@@ -73,7 +73,11 @@ class GetContextResource(Resource):
         context_name = validated_request_data.get("context_name", None)
         # 获取csrf_token值无需获取context，提前返回
         if context_name and context_name == "csrf_token":
-            return {context_name: get_token(request)}
+            return {
+                "csrf_token": get_token(request),
+                "uin": request.user.username,
+                "bk_tenant_id": get_request_tenant_id(peaceful=True),
+            }
 
         if validated_request_data["with_biz_id"]:
             request.biz_id = validated_request_data["bk_biz_id"]
