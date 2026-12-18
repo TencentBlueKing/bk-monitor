@@ -1,1 +1,0 @@
-../../../../../skills/required/design-system/SKILL.md

@@ -1,1 +1,0 @@
-../../../../../skills/required/overlay-z-index/SKILL.md

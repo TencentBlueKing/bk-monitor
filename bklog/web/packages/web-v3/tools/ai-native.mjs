@@ -18,7 +18,7 @@
  * IN THE SOFTWARE.
  */
 
-import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, lstatSync, writeFileSync } from 'node:fs';
 import { resolve, dirname, relative, extname, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -31,6 +31,12 @@ const metadataRoot = resolve(packageRoot, 'ai-native');
 const requiredSkills = [
   '../../skills/required/change-safety/SKILL.md',
   '../../skills/required/test-graph-sync/SKILL.md',
+];
+// 专项技能也必须随仓库交付，但不加入每次 context / impact 的通用必读清单。
+const projectSkills = [
+  ...requiredSkills,
+  '../../skills/required/design-system/SKILL.md',
+  '../../skills/required/overlay-z-index/SKILL.md',
 ];
 const readJson = name => JSON.parse(readFileSync(resolve(metadataRoot, name), 'utf8'));
 export function walk(root) {
@@ -202,8 +208,11 @@ function readModules() {
 }
 export function check(graph) {
   const errors = [];
-  for (const skill of requiredSkills) {
-    if (!existsSync(resolve(packageRoot, skill))) errors.push(`missing required skill ${skill}`);
+  for (const skill of projectSkills) {
+    const path = resolve(packageRoot, skill);
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isFile() || !/^name:\s*\S+/m.test(readFileSync(path, 'utf8'))) {
+      errors.push(`expected a regular SKILL.md with a name, not a link or path: ${skill}`);
+    }
   }
   // Match the package test command. Helper files and external E2E cases are not unit test entries.
   const runnable = new Set(readdirSync(resolve(packageRoot, 'tests'), { withFileTypes: true })
