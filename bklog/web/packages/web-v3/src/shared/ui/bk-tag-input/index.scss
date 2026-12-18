@@ -78,49 +78,6 @@
   }
 }
 
-.bklog-tag-input__measure {
-  position: absolute;
-  top: 0;
-  left: 0;
-  display: inline-flex;
-  flex-wrap: nowrap;
-  gap: var(--bklog-space-4, 4px);
-  align-items: center;
-  height: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  visibility: hidden;
-  pointer-events: none;
-
-  .bklog-tag-input__measure-tag {
-    display: inline-flex;
-    flex-shrink: 0;
-    align-items: center;
-    box-sizing: border-box;
-    height: var(--bklog-tag-size-large, 22px);
-    padding-inline: calc(var(--bklog-space-4, 4px) + var(--bklog-space-2, 2px));
-    font-family: var(--td-font-family, inherit);
-    font-size: var(--bklog-font-body, 12px);
-    line-height: 1;
-    border: var(--bklog-border-width, 1px) solid transparent;
-
-    &.has-close {
-      padding-inline-end: calc(var(--bklog-space-4, 4px) + var(--bklog-space-2, 2px) + 18px);
-    }
-  }
-}
-
-.bklog-tag-input__collapsed-wrap {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-}
-
-.bklog-tag-input__collapsed-tag {
-  flex-shrink: 0;
-  cursor: default;
-}
-
 .bklog-tag-input__clear-icon {
   display: inline-flex;
   align-items: center;

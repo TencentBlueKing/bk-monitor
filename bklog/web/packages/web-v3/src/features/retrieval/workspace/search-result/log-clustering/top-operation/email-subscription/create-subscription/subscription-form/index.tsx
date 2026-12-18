@@ -99,7 +99,7 @@ export default defineComponent({
       getValue,
     });
     return () => (
-      <div class='quick-create-subscription-slider-container'>
+      <div class='quick-create-subscription-slider-container workspace-subscription-form'>
         <subscription-content
           ref={subscriptionContentRef}
           index-id={props.indexId}

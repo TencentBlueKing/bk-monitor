@@ -315,12 +315,12 @@ export default defineComponent({
             <div class='label-form-box'>
               <span class='label-title no-require'>{t('目标字段')}</span>
               <div class='form-box'>
-                <t-select
+                <bk-select
                   popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                   class='select-sort'
                   clearable={false}
                   value={configData.value.target_fields}
-                  minCollapsedNum={1}
+                  collapseTags
                   multiple
                   creatable
                   filterable
@@ -336,7 +336,7 @@ export default defineComponent({
                       label={String(option.name ?? option.id ?? '')}
                     />
                   ))}
-                </t-select>
+                </bk-select>
                 <InfoTips
                   class='block'
                   tips={t('用于标识日志文件来源及唯一性')}

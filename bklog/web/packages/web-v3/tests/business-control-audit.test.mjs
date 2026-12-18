@@ -9,7 +9,7 @@ test('retirement guard catches aliases, reexports, registrations, directives and
  try{
   mkdirSync(resolve(root,'platform/compat/tdesign'),{recursive:true});
   writeFileSync(resolve(root,'platform/compat/tdesign/bkui-vue.ts'),`import {bkMessage} from 'bk-magic-vue'; bkMessage({});`);
-  writeFileSync(resolve(root,'page.vue'),`<template><!-- <bk-button/> --><bk-input v-bkloading="busy" /><BkSelect /></template><script setup>import {bkButton as Button} from '@/platform/compat/tdesign/magic-controls';</script>`);
+  writeFileSync(resolve(root,'page.vue'),`<template><!-- <bk-button/> --><bk-input v-bkloading="busy" /><BkCheckbox /></template><script setup>import {bkButton as Button} from '@/platform/compat/tdesign/magic-controls';</script>`);
   writeFileSync(resolve(root,'page.tsx'),`import {bkMessage as Message} from '@/platform/compat/tdesign/magic-controls'; export {bkDialog} from '@/platform/compat/tdesign/magic-controls'; Message({}); app.component('BkTable', Table); app.directive('bkloading', loading); resolveComponent('bk-form'); const x=<bk-dialog/>;`);
   writeFileSync(resolve(root,'globals.d.ts'),`declare module 'bk-magic-vue' { export const bkButton: unknown; }`);
   const report=auditBusinessControls(root);

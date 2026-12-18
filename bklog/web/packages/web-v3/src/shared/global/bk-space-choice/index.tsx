@@ -78,6 +78,7 @@ export default defineComponent({
     const spaceBgColor = ref('#3799BA');
     const showBizList = ref(false);
     const bizListZIndex = useOverlayZIndex(showBizList, 'DROPDOWN');
+    const searchInputValue = ref('');
     const keyword = ref('');
     const searchTypeId = ref('');
     const exterlAuthSpaceName = ref('');
@@ -290,10 +291,11 @@ export default defineComponent({
       }
     };
 
-    // 业务搜索防抖处理
+    // 受控输入框需要同步回显，仅对列表过滤和排序防抖。
     const handleBizSearchDebounce = debounce(300, (v: string) => {
       keyword.value = v;
     });
+    watch(searchInputValue, handleBizSearchDebounce);
 
     // 点击下拉框外部，收起下拉框
     const handleClickOutSide = () => {
@@ -438,9 +440,11 @@ export default defineComponent({
               class='menu-select-search'
               clearable={false}
               placeholder={t('输入关键字')}
-              value={keyword.value}
+              value={searchInputValue.value}
               prefixIcon={() => <span class='bk-icon icon-search left-icon' />}
-              onChange={value => handleBizSearchDebounce(String(value ?? ''))}
+              onChange={value => {
+                searchInputValue.value = String(value ?? '');
+              }}
             />
             {/* 空间列表 */}
             {showSpaceTypeIdList.value && (

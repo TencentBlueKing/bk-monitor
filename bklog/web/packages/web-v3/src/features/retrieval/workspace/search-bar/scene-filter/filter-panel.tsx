@@ -29,12 +29,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 
 
-import {
-  Button as TButton,
-  Tag as TTag,
-  Tooltip as TTooltip,
-  type TagInputProps,
-} from 'tdesign-vue-next';
+import { Button as TButton, type TagInputProps } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { computed, defineComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
@@ -807,18 +802,6 @@ export default defineComponent({
       handleFieldChange(fieldName, []);
     };
 
-    const renderCollapsedItems: TagInputProps['collapsedItems'] = (
-      _h,
-      { collapsedSelectedItems, count },
-    ) => (
-      <TTooltip
-        content={collapsedSelectedItems.join(', ')}
-        placement='top'
-      >
-        <TTag class='scene-filter-collapsed-trigger'>+{count}</TTag>
-      </TTooltip>
-    );
-
     const renderSceneTabBar = () => (
       <div class='scene-tab-bar'>
         {sceneConfigs.value.map((scene: SceneConfig) => (
@@ -1018,8 +1001,8 @@ export default defineComponent({
                 allow-next-focus={true}
                 clearable={true}
                 free-paste={true}
-                minCollapsedNum={1}
-                collapsedItems={renderCollapsedItems}
+                collapseTags
+                focusScope='.tag-input-wrapper'
                 tagProps={{ maxWidth: '100%' }}
                 onChange={(tags: string[]) => handleTagChange(field.key, tags)}
                 onRemoveAll={() => handleTagClear(field.key)}

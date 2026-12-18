@@ -6963,7 +6963,10 @@
       },
       "componentClasses": [
         ".t-button",
+        ".t-button__suffix",
+        ".t-button__text",
         ".t-input",
+        ".t-is-loading",
         ".t-loading",
         ".t-loading--full",
         ".t-loading__fullscreen",
@@ -6980,11 +6983,13 @@
       ],
       "sharedContracts": [],
       "semanticDeclarations": 10,
-      "contextualDeclarations": 42,
+      "contextualDeclarations": 55,
       "localVisualProperties": [
+        "background",
+        "border-radius",
         "color"
       ],
-      "localVisualDeclarations": 1,
+      "localVisualDeclarations": 3,
       "pendingNormalization": 0
     },
     {

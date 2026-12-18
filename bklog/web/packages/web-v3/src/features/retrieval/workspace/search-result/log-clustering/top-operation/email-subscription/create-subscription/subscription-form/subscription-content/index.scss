@@ -8,24 +8,30 @@
     margin-top: 16px;
   }
 
-  .form-container {
-    .bk-form-item {
-      margin-top: 10px;
+  .form-container > .text-content {
+    margin-bottom: 0;
+
+    &:first-child {
+      margin-bottom: 10px;
     }
-    .bk-form-content {
-      margin-left: 96px !important;
-      min-height: 20px;
+
+    .t-form__label {
+      line-height: 30px;
     }
-    .bk-label {
-      width: 72px !important;
-      padding: 0;
-      min-height: 20px !important;
-      height: 30px !important;
+
+    .t-form__controls,
+    .t-form__controls-content {
+      min-height: 30px;
     }
   }
 
   .advanced-option {
-    margin: 4px 0 16px 84px;
+    margin: var(--bklog-space-4) 0 var(--bklog-space-16) 96px;
+
+    .t-button {
+      padding-inline-start: 0;
+      border-inline-start: 0;
+    }
   }
 
   .title {

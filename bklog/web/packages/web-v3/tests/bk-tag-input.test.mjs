@@ -25,8 +25,10 @@ import test from 'node:test';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 
 const helpersPath = path.resolve(import.meta.dirname, '../src/shared/ui/bk-tag-input/helpers.ts');
+const { computeCollapsedVisibleCount } = loadTypeScript(
+  new URL('../src/shared/ui/tag-collapse/visible-count.ts', import.meta.url),
+);
 const {
-  computeCollapsedVisibleCount,
   filterTagOptions,
   normalizeTagOptions,
   parsePastedTags,

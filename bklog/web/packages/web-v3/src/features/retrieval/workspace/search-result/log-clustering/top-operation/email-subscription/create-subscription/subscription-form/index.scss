@@ -5,3 +5,7 @@
   overflow-y: auto;
   background-color: var(--td-bg-color-container-hover);
 }
+
+.workspace-subscription-form .t-form .t-form__label--right {
+  padding-inline-end: var(--bklog-space-24);
+}

@@ -480,7 +480,7 @@ export default defineComponent({
               rules,
             },
           }}
-          label-width={200}
+          label-width={96}
         >
           <t-form-item
             label={t('订阅名称')}
@@ -497,6 +497,7 @@ export default defineComponent({
           {/* 需要自定义校验规则 */}
           <t-form-item
             id='subscriptor-item'
+            class='subscription-recipient'
             label={t('订阅人')}
             name='channels'
             showErrorMessage={false}
@@ -504,9 +505,8 @@ export default defineComponent({
             required-mark
           >
             {props.mode === 'create' && (
-              <div>
+              <div class='subscription-recipient-type'>
                 <TRadioGroup
-                  style='display: inline;'
                   value={formData.value.subscriber_type}
                   onChange={(value) => { if (typeof value === 'string') ((value: string) => (formData.value.subscriber_type = value))(value); }}
                 >
@@ -514,7 +514,7 @@ export default defineComponent({
                   <TRadioButton value='others'>{t('给他人')}</TRadioButton>
                 </TRadioGroup>
                 {formData.value.subscriber_type === 'others' && (
-                  <span style='margin-left: 10px;'>
+                  <span>
                     <i
                       style='margin-right: 10px; color: var(--bk-color-danger-02); font-size: 14px;'
                       class='bklog-icon bklog-info-fill'
@@ -586,7 +586,7 @@ export default defineComponent({
                             </span>
                           ) }}
                         ref='email-input'
-                        class='bklog-subscription-channel-field'
+                        class='subscription-channel-input'
                       >
                         <TInput
                           value={subscriberInput.value.email}
@@ -606,7 +606,7 @@ export default defineComponent({
                             <div class='group-text'>{t('提示文案')}</div>
                           </span>
                         ) }}
-                      class='bklog-subscription-channel-field bklog-subscription-channel-note'
+                      class='subscription-channel-input bklog-subscription-channel-note'
                     >
                       <TInput
                         value={formData.value.channels[1].send_text}
@@ -656,7 +656,7 @@ export default defineComponent({
                           </span>
                         ) }}
                       ref='wxbot-input'
-                      style='width: 465px;'
+                      class='subscription-channel-input'
                     >
                       <TInput
                         value={subscriberInput.value.wxbot}
@@ -674,7 +674,7 @@ export default defineComponent({
 
           {/* 需要自定义校验规则 */}
           <t-form-item
-            class='no-relative'
+            class='no-relative subscription-frequency'
             label={t('发送频率')}
             name='frequency'
             required-mark

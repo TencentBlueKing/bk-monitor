@@ -16,7 +16,7 @@ const legacyComponents = new Set([
   'alert', 'badge', 'button', 'checkbox', 'checkbox-group', 'collapse', 'collapse-item',
   'date-picker', 'dialog', 'dropdown-menu', 'exception', 'form', 'form-item', 'input',
   'option', 'option-group', 'pagination', 'popconfirm', 'popover', 'progress', 'radio',
-  'radio-button', 'radio-group', 'resize-layout', 'select', 'sideslider', 'slider', 'spin',
+  'radio-button', 'radio-group', 'resize-layout', 'sideslider', 'slider', 'spin',
   'steps', 'switch', 'switcher', 'tab', 'tab-panel', 'table', 'table-column', 'tag', 'textarea',
   'time-picker',
 ].map(name => `bk-${name}`));

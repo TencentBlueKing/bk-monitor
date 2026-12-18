@@ -26,27 +26,76 @@
   > span { height: 20%; }
 }
 
-// TDesign creates private Loading components inside select/table/button/dialog.
-// Keep their lifecycle and layout; replace only their default spinner visual.
-.t-loading:has(> .t-loading__gradient) {
-  > .t-loading__gradient { display: none; }
-  &::before {
-    @include loading-shimmer;
-    content: '';
-    display: inline-block;
-    width: 4em;
-    max-width: 100%;
-    height: 1em;
-    flex-shrink: 1;
-    mask-image: linear-gradient(to bottom, #000 0 20%, transparent 20% 40%, #000 40% 60%, transparent 60% 80%, #000 80%);
+// Loading buttons use V2 dots only for the built-in TDesign indicator.
+.t-button.t-is-loading:has(> .t-loading > .t-loading__gradient) {
+  > .t-loading {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+
+    > .t-loading__gradient { display: none; }
   }
+
+  // Preserve the label's width and accessible name while loading.
+  > :is(.t-button__text, .t-button__suffix) {
+    opacity: 0;
+  }
+
+  > .t-loading + .t-button__text:not(:empty) {
+    margin-left: 0;
+  }
+
+  // Use four independent opacity animations, matching V2's 6px dots and 10px pitch.
+  &::before,
+  &::after,
+  > .t-loading::before,
+  > .t-loading::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    translate: -50% -50%;
+    width: min(6px, 15%);
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: currentColor;
+    pointer-events: none;
+    animation: bklog-button-pulse 1s ease-in-out infinite both;
+
+    @media (prefers-reduced-motion: reduce) {
+      animation-play-state: paused;
+    }
+  }
+
+  &::before {
+    left: calc(50% - min(15px, 37.5%));
+    animation-delay: -0.72s;
+  }
+
+  > .t-loading::before {
+    left: calc(50% - min(5px, 12.5%));
+    animation-delay: -0.48s;
+  }
+
+  > .t-loading::after {
+    left: calc(50% + min(5px, 12.5%));
+    animation-delay: -0.24s;
+  }
+
+  &::after {
+    left: calc(50% + min(15px, 37.5%));
+  }
+}
+
+@keyframes bklog-button-pulse {
+  0% { opacity: 0; }
+  50% { opacity: 0.5; }
+  100% { opacity: 1; }
 }
 
 // Small controls must retain their original icon footprint.
 .t-button .t-loading,
 .t-input .t-loading,
 .t-select .t-loading {
-  &::before { width: 1em; }
   .bklog-loading-skeleton { width: 1em; gap: 2px; }
   .bklog-loading-skeleton__bar { height: 2px; }
 }

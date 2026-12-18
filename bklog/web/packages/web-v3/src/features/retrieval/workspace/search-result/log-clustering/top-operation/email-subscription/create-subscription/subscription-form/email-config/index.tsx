@@ -128,7 +128,7 @@ export default defineComponent({
               rules,
             },
           }}
-          label-width={200}
+          label-width={96}
         >
           <t-form-item
             label={t('邮件标题')}

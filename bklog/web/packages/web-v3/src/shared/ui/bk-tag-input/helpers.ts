@@ -98,39 +98,6 @@ export function filterTagOptions(params: {
   });
 }
 
-/**
- * Compute how many leading tags fit in a single line alongside a `+N` badge.
- * Returns `0` when no collapsing is needed (all tags fit or fewer than 2 tags).
- */
-export function computeCollapsedVisibleCount(params: {
-  tagWidths: number[];
-  availableWidth: number;
-  gap?: number;
-  moreBadgeWidth?: number;
-}): number {
-  const { tagWidths, availableWidth, gap = 4, moreBadgeWidth = 36 } = params;
-  if (tagWidths.length <= 1 || availableWidth <= 0) return 0;
-
-  let totalWidth = 0;
-  for (let i = 0; i < tagWidths.length; i += 1) {
-    totalWidth += tagWidths[i] + (i > 0 ? gap : 0);
-  }
-  if (totalWidth <= availableWidth) return 0;
-
-  let usedWidth = 0;
-  let visibleCount = 1;
-  for (let i = 0; i < tagWidths.length - 1; i += 1) {
-    const nextUsed = usedWidth + (i > 0 ? gap : 0) + tagWidths[i];
-    if (nextUsed + gap + moreBadgeWidth <= availableWidth) {
-      usedWidth = nextUsed;
-      visibleCount = i + 1;
-    } else {
-      break;
-    }
-  }
-  return Math.max(1, Math.min(visibleCount, tagWidths.length - 1));
-}
-
 export function resolveTagAddition(params: {
   currentTags: string[];
   candidate: string;

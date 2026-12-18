@@ -55,6 +55,7 @@ import 'tdesign-vue-next/es/loading/style/index.css';
 
 import VueVirtualScroller from 'vue-virtual-scroller';
 import BkSearchSelect from '@/shared/ui/bk-search-select';
+import BkSelect from '@/shared/ui/bk-select';
 import BkTagInput from '@/shared/ui/bk-tag-input';
 import LogIllustratedException from '@/shared/ui/empty-status/log-illustrated-exception';
 import { LogFormItem } from '@/shared/ui/form/feedback';
@@ -101,6 +102,7 @@ export function configureApp(app: import('vue').App) {
   registerComponent(app, 'TForm', Form);
   registerComponent(app, 'TFormItem', LogFormItem);
   registerComponent(app, 'bk-search-select', BkSearchSelect);
+  registerComponent(app, 'bk-select', BkSelect);
   registerComponent(app, 'bk-tag-input', BkTagInput);
   registerComponent(app, 'log-illustrated-exception', LogIllustratedException);
   app.config.globalProperties.$services = ServicesInstance;
