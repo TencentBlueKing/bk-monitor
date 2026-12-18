@@ -67,8 +67,9 @@
     white-space: nowrap;
   }
 
-  /* 列表行通用字体：设计稿正文为 Arial 12px/20px #49576b，复合列与徽标在各自块内覆盖 */
-  .explore-col {
+  /* 列表行通用字体：设计稿正文为 Arial 12px/20px #49576b，复合列与徽标在各自块内覆盖；
+   * 提升到公共表格主题同一层级，避免被 .common-table-wrapper .common-table .explore-col 覆盖 */
+  &.common-table-wrapper .common-table .explore-col {
     font-family: Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif;
     font-size: 12px;
     line-height: 20px;
