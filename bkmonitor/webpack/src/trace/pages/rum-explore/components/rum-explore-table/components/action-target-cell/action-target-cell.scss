@@ -4,9 +4,12 @@
   // 占满复合单元格正文的剩余宽度，作为 CollapseTags 溢出测量的可用宽度。
   flex: 1 1 0;
   min-width: 0;
+  font-family: Menlo, Monaco, Consolas, 'Courier New', monospace;
   font-size: 12px;
+  font-style: normal;
+  font-weight: 400;
   line-height: 20px;
-  color: inherit;
+  color: var(--Text-caption, #7b8ba8);
 
   // 单元格空白区域不参与命中，悬浮与点击只由路径内容触发（命中区由 CollapseArrayCell 恢复）。
   pointer-events: none;
@@ -17,22 +20,27 @@
   }
 
   .collapse-array-col.bk-common-tag-show {
-    --collapse-array-accent-color: #7b8ba8;
+    --collapse-array-accent-color: var(--Text-caption, #7b8ba8);
     --collapse-array-underline-color: currentColor;
 
-    // 路径根节点同样带 .explore-col，显式继承外层二级行文字色，避免被列表通用列正文色覆盖。
+    // 路径根节点同样带 .explore-col，显式继承文字色并统一 Menlo 字体，避免被列表通用列规则覆盖。
     &.explore-col.is-clickable {
+      font-family: Menlo, Monaco, Consolas, 'Courier New', monospace;
+      font-size: 12px;
+      font-style: normal;
+      font-weight: 400;
+      line-height: 20px;
       color: inherit;
     }
 
-    // 路径行带 hover 弹层，按设计稿默认展示下划线并跟随当前文字颜色。
+    // 路径下划线由整行容器连续绘制，贯穿全部分段间距与 +N，并跟随文字颜色变化。
     .item-tags,
     .collapse-tag {
       border-bottom-color: currentColor;
     }
 
     .collapse-tag {
-      font-weight: 700;
+      font-weight: 400;
     }
 
     // 值文本沿用二级行颜色，悬浮时随外层统一高亮。
