@@ -84,10 +84,11 @@
   }
 
   /* 事件列表表头：列顺序与行一致。
-     吸顶在 View 头部（44px）与 tabs（43px）之下：87px 再减去滚动容器的 24px 上内边距 */
+     吸顶在 View 头部（44px）与 tabs（43px）之下：87px 再减去滚动容器的 24px 上内边距；
+     顶部吸顶的筛选栏高度由 TimelineViewList 以 --timeline-sticky-top 注入，顺延到其下方 */
   .trace-context-table-header {
     position: sticky;
-    top: 63px;
+    top: calc(63px + var(--timeline-sticky-top, 0px));
     z-index: 2;
     display: flex;
     gap: 16px;
@@ -110,11 +111,12 @@
   }
 
   /* 卡片内子 tab：事件列表 / 页面加载时序，下划线样式。
-     吸顶在 View 头部（44px）之下：20px = 44px 减去滚动容器的 24px 上内边距；
+     吸顶在 View 头部（44px）之下：20px = 44px 减去滚动容器的 24px 上内边距，
+     再叠加顶部筛选栏高度 --timeline-sticky-top 顺延到其下方；
      需要不透明白底遮住滚动上来的事件行 */
   .trace-context-tabs {
     position: sticky;
-    top: 20px;
+    top: calc(20px + var(--timeline-sticky-top, 0px));
     z-index: 3;
     display: flex;
     gap: 24px;
@@ -184,11 +186,12 @@
     /* 无布局副作用：仅作为父行粘性吸顶的边界容器 */
     display: block;
 
-    /* 组首行（第一级父行）吸顶在事件表头下缘：63px 表头偏移 + 36px 表头高度；
+    /* 组首行（第一级父行）吸顶在事件表头下缘：63px 表头偏移 + 36px 表头高度，
+       再叠加顶部筛选栏高度 --timeline-sticky-top 顺延到其下方；
        行内定位旗标（z-index:1）需压在父行之下，故父行取 z-index:1 */
     > .timeline-span-row:first-child {
       position: sticky;
-      top: 99px;
+      top: calc(99px + var(--timeline-sticky-top, 0px));
       z-index: 1;
 
       /* 吸顶父行下方会滚出其他行，必须是实色底；错误行原为半透明浅红，这里合成不透明等价色 */

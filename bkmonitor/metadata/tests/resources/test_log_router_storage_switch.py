@@ -3,6 +3,7 @@ import datetime
 import pytest
 from django.db.models.query import QuerySet
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 
 from metadata import models
 from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
@@ -654,3 +655,113 @@ def test_virtual_es_route_accepts_blank_route_fields(route_storage_records):
     virtual_es = models.ESStorage.objects.get(bk_tenant_id=TENANT_ID, table_id=VIRTUAL_TABLE_ID)
     assert virtual_es.index_set == ""
     assert virtual_es.source_type == ""
+
+
+@pytest.fixture
+def clustering_route_sink(route_storage_records):
+    return models.LogClusteringSinkConfig.objects.create(
+        bk_tenant_id=TENANT_ID,
+        namespace="bklog",
+        bk_biz_id=int(SPACE_ID),
+        data_link_name="route_demo",
+        name="route_sink",
+        table_id=ENTITY_TABLE_ID,
+        binding={"index_id": "42"},
+        attached=True,
+        pattern_store={"table_id": ENTITY_TABLE_ID},
+        result={"mode": "update_original"},
+    )
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize("suffix", ["pattern", "clustered"])
+def test_clustering_route_retry_uses_current_origin(clustering_route_sink, suffix, mocker):
+    from metadata.task.tasks import retry_clustering_routes
+
+    lock = mocker.patch("alarm_backends.core.lock.service_lock.Cache").return_value.lock.return_value
+    enqueue = mocker.patch.object(retry_clustering_routes, "apply_async")
+    sink = clustering_route_sink
+    route = f"bklog_index_set_42_{suffix}.__default__"
+
+    def register(**options):
+        return BulkCreateOrUpdateLogRouter().request(
+            bk_tenant_id=TENANT_ID,
+            space_type="bkcc",
+            space_id=SPACE_ID,
+            data_label="",
+            table_info=[
+                {
+                    "table_id": route,
+                    "origin_table_id": ENTITY_TABLE_ID,
+                    "index_set": "route_demo",
+                    "source_type": "log",
+                    "is_enable": True,
+                    **options,
+                }
+            ],
+        )
+
+    register(follow_origin_storage=True)
+    SpaceTableIDRedis.push_table_id_detail.assert_called_once()
+    assert SpaceTableIDRedis.push_table_id_detail.call_args.kwargs["table_id_list"] == [route]
+    lock.release.assert_called_once()
+    enqueue.assert_not_called()
+    lock.acquire.return_value = False
+    SpaceTableIDRedis.push_table_id_detail.reset_mock()
+    storage = models.ESStorage.objects.get(bk_tenant_id=TENANT_ID, table_id=route)
+    assert storage.storage_cluster_id == ES_CLUSTER_ID
+    models.ESStorage.objects.filter(pk=storage.pk).update(storage_cluster_id=ES_CLUSTER_ID + 1)
+    register(cluster_id=ES_CLUSTER_ID + 1)
+    SpaceTableIDRedis.push_table_id_detail.assert_not_called()
+    enqueue.assert_called_once_with(args=(TENANT_ID, [route]), retry=False)
+    storage.refresh_from_db()
+    assert storage.storage_cluster_id == ES_CLUSTER_ID
+    sink.attached = False
+    sink.save(update_fields=["attached"])
+    with pytest.raises(ValidationError, match="no longer current"):
+        register(cluster_id=ES_CLUSTER_ID + 1)
+
+
+@pytest.mark.django_db(databases="__all__", transaction=True)
+def test_clustering_route_create_publishes_only_after_alias_commit(clustering_route_sink, mocker):
+    from django.db import connections
+
+    from metadata import config
+
+    route = "bklog_index_set_42_clustered.__default__"
+    mocker.patch("metadata.resources.log_datalink.get_request_username", return_value="test")
+    mocker.patch("alarm_backends.core.lock.service_lock.Cache")
+    params = dict(
+        bk_tenant_id=TENANT_ID,
+        space_type="bkcc",
+        space_id=SPACE_ID,
+        data_label="",
+        table_info=[
+            {
+                "table_id": route,
+                "origin_table_id": ENTITY_TABLE_ID,
+                "follow_origin_storage": True,
+                "index_set": "demo",
+                "source_type": "log",
+                "query_alias_settings": [{"field_name": "__log_signature", "query_alias": "signature"}],
+            }
+        ],
+    )
+    fail = mocker.patch.object(
+        models.ESFieldQueryAliasOption, "manage_query_alias_settings", side_effect=RuntimeError("alias save failed")
+    )
+    with pytest.raises(RuntimeError, match="alias save failed"):
+        BulkCreateOrUpdateLogRouter().request(**params)
+    assert not models.ESStorage.objects.filter(table_id=route).exists()
+    SpaceTableIDRedis.push_table_id_detail.assert_not_called()
+    mocker.stop(fail)
+
+    def check_commit(**kwargs):
+        assert not connections[config.DATABASE_CONNECTION_NAME].in_atomic_block
+        assert models.ESFieldQueryAliasOption.objects.filter(
+            bk_tenant_id=TENANT_ID, table_id=route, query_alias="signature", field_path="__log_signature"
+        ).exists()
+
+    SpaceTableIDRedis.push_table_id_detail.side_effect = check_commit
+    BulkCreateOrUpdateLogRouter().request(**params)
+    SpaceTableIDRedis.push_table_id_detail.assert_called_once()

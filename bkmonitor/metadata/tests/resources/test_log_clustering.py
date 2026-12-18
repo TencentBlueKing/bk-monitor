@@ -307,20 +307,20 @@ def test_set_without_runtime_cluster_preserves_existing_placement(clustering_dat
 
 def test_result_mode_is_kept_unless_requested(clustering_datalink, bkbase):
     set_config(result_mode="append", result_store=CLUSTERED_TARGET)
-    assert get_sink().result == {"mode": "append", **CLUSTERED_TARGET}
+    assert get_sink().result == {"mode": "append", **CLUSTERED_TARGET, "cluster_id": 710101}
     # 日志平台只在首次开启时传入写入模式，重试和更新不传时沿用。
     set_config()
-    assert get_sink().result == {"mode": "append", **CLUSTERED_TARGET}
+    assert get_sink().result == {"mode": "append", **CLUSTERED_TARGET, "cluster_id": 710101}
 
 
-def test_store_tables_are_declared_by_caller(clustering_datalink, bkbase):
+def test_store_tables_follow_source_even_on_legacy_retry(clustering_datalink, bkbase):
     set_config()
     sink = get_sink()
-    assert sink.pattern_store == {**PATTERN_TARGET, **PATTERN_STORE}
+    assert sink.pattern_store == {**PATTERN_TARGET, **PATTERN_STORE, "cluster_id": 710101}
     assert sink.result == {"mode": "update_original"}
-    # 调用方声明新集群时覆盖登记值，已准备的资源引用保留到重新准备。
+    models.ESStorage.objects.filter(table_id=LOG_TABLE_ID).update(storage_cluster_id=PATTERN_CLUSTER_ID)
     set_config(pattern_store={**PATTERN_TARGET, "cluster_id": 710101})
-    assert get_sink().pattern_store == {**PATTERN_TARGET, "cluster_id": 710101, **PATTERN_STORE}
+    assert get_sink().pattern_store == {**PATTERN_TARGET, **PATTERN_STORE}
 
 
 @pytest.mark.parametrize(

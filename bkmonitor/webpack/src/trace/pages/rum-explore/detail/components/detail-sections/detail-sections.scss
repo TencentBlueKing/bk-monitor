@@ -2,7 +2,7 @@
 .rum-detail-sections {
   display: flex;
   flex-direction: column;
-  gap: 40px;
+  gap: 24px;
 
   .cursor-pointer {
     cursor: pointer;
@@ -14,6 +14,34 @@
     gap: 8px;
   }
 
+  /* 双栏区块：左栏请求时序（自适应）、右栏资源传输信息（固定宽度），两栏各自持有标题行 */
+  .detail-section.is-split-panel {
+    flex-direction: row;
+    gap: 32px;
+    align-items: flex-start;
+
+    .split-panel-main {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .split-panel-aside {
+      display: flex;
+      flex: 0 0 221px;
+      flex-direction: column;
+      gap: 8px;
+      width: 221px;
+    }
+  }
+
+  /* 关联计数：卡片平铺成一排，间距按设计稿取 8px */
+  .detail-section-related-count .summary-card-row {
+    gap: 8px;
+  }
+
   .section-title-row {
     display: flex;
     gap: 12px;
@@ -22,10 +50,11 @@
   }
 
   .section-title {
+    font-family: 'PingFang SC', sans-serif;
     font-size: 14px;
     font-weight: 500;
     line-height: 22px;
-    color: #313238;
+    color: #232529;
   }
 
   .section-divider {
@@ -72,12 +101,28 @@
     align-items: stretch;
   }
 
+  /* 卡片骨架：外框与真实统计卡片一致，内部用占位行勾出标题与主值，加载时不是一块空白卡片 */
   .skeleton-card {
+    display: flex;
     flex: 1;
+    flex-direction: column;
+    gap: 8px;
+    justify-content: center;
     height: 70px;
+    padding: 8px 16px;
     background: #fff;
     border: 1px solid #c1cde5;
     border-radius: 4px;
+  }
+
+  .skeleton-card-label {
+    width: 56px;
+    height: 12px;
+  }
+
+  .skeleton-card-value {
+    width: 40%;
+    height: 20px;
   }
 
   /* 瀑布图区块：整块占位，高度与 .rum-waterfall 的时间轴 + 阶段行接近 */

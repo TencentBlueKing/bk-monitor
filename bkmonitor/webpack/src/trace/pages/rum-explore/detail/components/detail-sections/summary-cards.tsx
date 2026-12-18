@@ -29,8 +29,7 @@ import type { PropType } from 'vue';
 import dayjs from 'dayjs';
 
 import { useHoverInfo } from '../../composables/use-hover-info';
-import { CARD_TONE_COLOR } from '../../constants';
-import { RumCardToneEnum } from '../../constants';
+import { CARD_TONE_CLASS, CARD_TONE_COLOR, RumCardToneEnum } from '../../constants';
 import { formatCount } from '../../registry/card-registry';
 import HoverInfo from '../hover-info/hover-info';
 
@@ -98,7 +97,7 @@ export default defineComponent({
               class='sparkline-bar'
               v-bk-tooltips={{
                 content: sparklineTip(point),
-                placement: 'top',
+                placement: 'bottom',
                 /** 深色 tips 主题样式定义在 static/scss/global.scss */
                 extCls: 'tooltip-chart-tips-dark-theme',
               }}
@@ -109,7 +108,8 @@ export default defineComponent({
     }
 
     function renderCard(card: IRumSummaryCardVM) {
-      const toneColor = CARD_TONE_COLOR[card.tone ?? RumCardToneEnum.DEFAULT];
+      const tone = card.tone ?? RumCardToneEnum.DEFAULT;
+      const toneColor = CARD_TONE_COLOR[tone];
       const isClickable = !!card.click;
       return (
         <div
@@ -123,6 +123,7 @@ export default defineComponent({
             >
               {card.label}
             </span>
+            {card.hint ? <span class='card-hint'>{card.hint}</span> : null}
             {card.operation ? (
               <span
                 class='card-operation'
@@ -140,6 +141,12 @@ export default defineComponent({
                 {card.tag.text}
               </span>
             ) : null}
+            {card.status ? (
+              <span class={['card-status', card.status.active ? 'is-active' : 'is-closed']}>
+                <i class='status-dot' />
+                {card.status.text}
+              </span>
+            ) : null}
           </div>
           {card.sparkline ? (
             renderSparkline(card.sparkline)
@@ -155,9 +162,10 @@ export default defineComponent({
               ) : null}
               <span
                 style={{ color: toneColor }}
-                class='card-value'
+                class={['card-value', CARD_TONE_CLASS[tone]]}
                 v-overflow-tips={{
                   content: `${card.value}${card.growthRate ? card.growthRate.text : ''}${card.unit ? card.unit.text : ''}`,
+                  placement: 'bottom',
                 }}
                 onClick={card.click}
               >
@@ -222,7 +230,6 @@ export default defineComponent({
               </div>
             ))
           : props.rows.map((row, index) => renderRow(row, String(index)))}
-
         <div style='display: none'>
           <div ref='hoverInfo'>
             <HoverInfo data={hoverData.value} />

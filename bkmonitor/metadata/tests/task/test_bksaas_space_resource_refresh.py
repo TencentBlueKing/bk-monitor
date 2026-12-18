@@ -183,6 +183,7 @@ class TestRefreshBksaasSpaceResource(unittest.TestCase):
             "BULK_UPDATE_BATCH_SIZE": 100,
             "BULK_CREATE_BATCH_SIZE": 100,
             "share_lock": lambda **kwargs: lambda func: func,
+            "settings": SimpleNamespace(ESB_DISABLED=False),
             "authorize_paas_space_cluster_data_source": self.authorize,
         }
         load_definition("metadata/task/sync_space.py", "create_and_update_paas_space_resource", self.namespace)

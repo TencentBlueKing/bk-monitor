@@ -36,6 +36,8 @@ class SessionContentSerializer(serializers.Serializer):
             # Only the server can attest to a final answer or bind evidence to it.
             prop["extra"].pop("generative_ui_publications", None)
             prop["extra"].pop(AGENT_TRACE_ID_KEY, None)
+            prop["extra"].pop("manual_alert_task", None)
+            prop["extra"].pop("alert_queries", None)
             prop["extra"].pop("final_answer", None)
             prop["extra"].pop(HISTORY_SCOPE_KEY, None)
             prop["extra"].pop(EVIDENCE_SCOPES_KEY, None)

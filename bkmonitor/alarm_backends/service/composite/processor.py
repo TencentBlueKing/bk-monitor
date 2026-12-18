@@ -683,7 +683,7 @@ class CompositeProcessor:
                 action = None
                 if signal:
                     # 推送动作信号
-                    noise_lifecycle = self.alert.is_dispatch_noise and signal in (
+                    noise_lifecycle = (self.alert.is_dispatch_noise or self.alert.noise_scopes) and signal in (
                         ActionSignal.NO_DATA,
                         ActionSignal.RECOVERED,
                         ActionSignal.CLOSED,

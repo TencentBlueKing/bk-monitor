@@ -14,6 +14,7 @@ from itertools import chain
 from alarm_backends.core.cache.base import CacheManager
 from alarm_backends.core.cache.cmdb.business import BusinessManager
 from alarm_backends.core.cache.cmdb.dynamic_group import DynamicGroupManager
+from bkmonitor.action.assign_compat import decode_ai_noise_rule, encode_ai_noise_rule
 from bkmonitor.models.fta.assign import AlertAssignGroup, AlertAssignRule
 from bkmonitor.utils import extended_json
 from bkmonitor.utils.common_utils import chunks
@@ -61,7 +62,7 @@ class AssignCacheManager(CacheManager):
 
     @classmethod
     def get_assign_rules_by_group(cls, bk_biz_id, group_id):
-        return cls.get_rules_by_groups(bk_biz_id, [group_id])[group_id]
+        return [decode_ai_noise_rule(rule) for rule in cls.get_rules_by_groups(bk_biz_id, [group_id])[group_id]]
 
     @classmethod
     def _read_scopes(cls, bk_biz_id, ids, template, field):
@@ -102,7 +103,10 @@ class AssignCacheManager(CacheManager):
                 rules = cls.get_rules_by_groups(bk_biz_id, chain.from_iterable(groups.values()))
             for priority in batch:
                 if priority not in tiers:
-                    tiers[priority] = [rule for group in groups[priority] for rule in rules[group]]
+                    # 逐层还原本批次使用的条件，避免低层坏数据影响已生效的高层裁决。
+                    tiers[priority] = [
+                        decode_ai_noise_rule(rule) for group in groups[priority] for rule in rules[group]
+                    ]
                 yield priority, tiers[priority]
 
     @classmethod
@@ -164,6 +168,8 @@ class AssignCacheManager(CacheManager):
             group_base_info[group["id"]] = group
         group_rules = defaultdict(list)
         for rule in rules:
+            # 兼容早期仅写入方向、尚未保护条件的规则。
+            rule = encode_ai_noise_rule(rule)
             group_id = rule["assign_group_id"]
             rule["group_name"] = group_base_info[group_id]["name"]
             if any(condition["field"] == "dynamic_group" for condition in rule["conditions"]):

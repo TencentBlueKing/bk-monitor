@@ -571,9 +571,7 @@ class TestQuixEnableRunner(TestCase):
         self.assertEqual(params["result_mode"], "append")
         self.assertNotIn("runtime_cluster", params)
         self.assertEqual(params["pattern_store"]["table_id"], "2_bklog.index_set_42_pattern")
-        self.assertEqual(
-            params["result_store"], {"table_id": "2_bklog.index_set_42_clustered", "cluster_id": STORAGE_CLUSTER_ID}
-        )
+        self.assertEqual(params["result_store"], {"table_id": "2_bklog.index_set_42_clustered"})
         runner._step_metadata_set()
         self.assertEqual(self.transfer.set_log_clustering_config.call_args.args[0], params)
 
@@ -590,14 +588,36 @@ class TestQuixEnableRunner(TestCase):
 
         self.assertEqual(self.transfer.set_log_clustering_config.call_args.args[0], saved)
 
-    def test_store_tables_follow_source_database_and_index_set_cluster(self):
+    def test_old_metadata_and_route_retries_ignore_snapshot_cluster(self):
+        runner = QuixClusteringOperationRunner(self.operation.operation_id)
+        runner._step_create_task()
+        runner._step_metadata_set()
+        snapshot = runner.operation.request_payloads["metadata_set"]
+        snapshot["pattern_store"]["cluster_id"] = STORAGE_CLUSTER_ID
+        snapshot["result_mode"] = "append"
+        snapshot["result_store"] = {"table_id": "2_bklog.index_set_42_clustered", "cluster_id": STORAGE_CLUSTER_ID}
+        runner.operation.save(update_fields=["request_payloads"])
+        LogIndexSet.objects.filter(index_set_id=INDEX_SET_ID).update(storage_cluster_id=STORAGE_CLUSTER_ID + 1)
+        retry = QuixClusteringOperationRunner(self.operation.operation_id)
+        retry._step_metadata_set()
+        payload = self.transfer.set_log_clustering_config.call_args.args[0]
+        for key in ("pattern_store", "result_store"):
+            self.assertNotIn("cluster_id", payload[key])
+        self.assertTrue(retry._step_register_query_routes())
+        self.assertEqual(self.transfer.bulk_create_or_update_log_router.call_count, 2)
+        for call in self.transfer.bulk_create_or_update_log_router.call_args_list:
+            route = call.args[0]["table_info"][0]
+            self.assertNotIn("cluster_id", route)
+            self.assertTrue(route["follow_origin_storage"])
+        self.operation.refresh_from_db()
+        self.assertEqual(self.operation.request_payloads["metadata_set"], snapshot)
+
+    def test_store_tables_declare_names_only(self):
         runner = QuixClusteringOperationRunner(self.operation.operation_id)
         runner._step_create_task()
         runner._step_metadata_set()
         params = self.transfer.set_log_clustering_config.call_args.args[0]
-        self.assertEqual(
-            params["pattern_store"], {"table_id": "2_bklog.index_set_42_pattern", "cluster_id": STORAGE_CLUSTER_ID}
-        )
+        self.assertEqual(params["pattern_store"], {"table_id": "2_bklog.index_set_42_pattern"})
         self.assertNotIn("result_store", params)
         self.assertNotIn("recovery_resource", params)
         self.assertNotIn("state_index", params["binding"])
@@ -705,7 +725,8 @@ class TestQuixEnableRunner(TestCase):
         self.assertEqual(clustered["data_label"], "bklog_index_set_42_clustered")
         self.assertEqual(clustered["table_info"][0]["source_type"], "log")
         self.assertEqual(clustered["table_info"][0]["index_set"], "2_bklog_demo")
-        self.assertEqual(clustered["table_info"][0]["cluster_id"], STORAGE_CLUSTER_ID)
+        self.assertNotIn("cluster_id", clustered["table_info"][0])
+        self.assertTrue(clustered["table_info"][0]["follow_origin_storage"])
         self.assertEqual(
             clustered["table_info"][0]["query_alias_settings"],
             [{"field_name": "__log_signature", "query_alias": "signature"}],
@@ -714,7 +735,8 @@ class TestQuixEnableRunner(TestCase):
         self.assertEqual((pattern["space_type"], pattern["space_id"]), ("bkcc", "2"))
         self.assertEqual(pattern["table_info"][0]["index_set"], "2_bklog_index_set_42_pattern")
         self.assertEqual(pattern["table_info"][0]["origin_table_id"], "2_bklog.index_set_42_pattern")
-        self.assertEqual(pattern["table_info"][0]["cluster_id"], STORAGE_CLUSTER_ID)
+        self.assertNotIn("cluster_id", pattern["table_info"][0])
+        self.assertTrue(pattern["table_info"][0]["follow_origin_storage"])
         self.assertEqual(pattern["table_info"][0]["options"][0]["value"], "true")
         self.transfer.set_log_clustering_config.assert_called_once()
 
@@ -729,8 +751,8 @@ class TestQuixEnableRunner(TestCase):
         self.assertEqual(clustered["data_label"], "bklog_index_set_42_clustered")
         table = clustered["table_info"][0]
         self.assertEqual(
-            (table["origin_table_id"], table["index_set"], table["cluster_id"]),
-            ("2_bklog.index_set_42_clustered", "2_bklog_index_set_42_clustered", STORAGE_CLUSTER_ID),
+            (table["origin_table_id"], table["index_set"], table["follow_origin_storage"]),
+            ("2_bklog.index_set_42_clustered", "2_bklog_index_set_42_clustered", True),
         )
         self.assertEqual(table["query_alias_settings"], [{"field_name": "__log_signature", "query_alias": "signature"}])
         self.assertEqual(pattern["table_info"][0]["origin_table_id"], "2_bklog.index_set_42_pattern")

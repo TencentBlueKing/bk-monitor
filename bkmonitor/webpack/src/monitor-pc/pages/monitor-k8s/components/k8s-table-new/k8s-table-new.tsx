@@ -130,6 +130,13 @@ export interface TableSort {
 }
 
 type GetK8sColumnEnumValueType<T extends keyof typeof K8sTableColumnKeysEnum> = (typeof K8sTableColumnKeysEnum)[T];
+
+interface K8sResourceListResult {
+  count?: number;
+  has_more?: boolean;
+  items: K8sTableRow[];
+  sort_values?: Array<Partial<Pick<K8sTableRow, K8sTableColumnChartKey>> & { resource_name: string }>;
+}
 interface K8sTableNewEvent {
   onClearSearch: () => void;
   onRouterParamChange: (sort: Omit<K8sTableSortContainer, 'initDone'>) => void;
@@ -210,7 +217,7 @@ export default class K8sTableNew extends tsc<K8sTableNewProps, K8sTableNewEvent>
   };
   /** 接口返回表格数据 */
   tableData: K8sTableRow[] = [];
-  /** 表格数据总条数 */
+  /** 滚动加载阈值，兼容旧接口返回的总条数 */
   tableDataTotal = 0;
   /** 是否显示抽屉页 */
   sliderShow = false;
@@ -679,15 +686,17 @@ export default class K8sTableNew extends tsc<K8sTableNewProps, K8sTableNewEvent>
       this.asyncDataCache.clear();
     }
     // 汇聚类型
-    const method = this.metricsForConvergeMap[this.sortContainer.prop] || K8sConvergeTypeEnum.SUM;
+    const sortColumn = this.sortContainer.prop;
+    const method = this.metricsForConvergeMap[sortColumn] || K8sConvergeTypeEnum.SUM;
     // 资源类型
     const resourceType = this.resourceType;
 
     const { timeRange, ...filterCommonParams } = this.filterCommonParams;
     const formatTimeRange = handleTransformToTimestamp(timeRange);
-    const sortParams = this.sortContainer.prop
+    const sortParams = sortColumn
       ? {
-          column: this.sortContainer.prop,
+          column: sortColumn,
+          include_sort_values: true,
           order_by: this.sortContainer.orderBy,
         }
       : {};
@@ -701,6 +710,7 @@ export default class K8sTableNew extends tsc<K8sTableNewProps, K8sTableNewEvent>
       end_time: formatTimeRange[1],
       resource_type: resourceType,
       with_history: true,
+      count_mode: 'has_more',
       page_type: this.pagination.pageType,
       method,
     };
@@ -708,7 +718,7 @@ export default class K8sTableNew extends tsc<K8sTableNewProps, K8sTableNewEvent>
     const abortController = new AbortController();
     this.abortControllerQueue.add(abortController);
     try {
-      const data: { count: number; items: K8sTableRow[] } = await listK8sResources(requestParam, {
+      const data: K8sResourceListResult = await listK8sResources(requestParam, {
         signal: abortController.signal,
         needMessage: false,
       });
@@ -720,9 +730,28 @@ export default class K8sTableNew extends tsc<K8sTableNewProps, K8sTableNewEvent>
         !!config.needRefresh
       );
       this.tableData = data.items;
-      this.tableDataTotal = data.count;
+      this.tableDataTotal =
+        typeof data.has_more === 'boolean'
+          ? data.items.length + Number(data.has_more)
+          : (data.count ?? data.items.length);
       this.loadedQueryKey = queryKey;
-      this.loadAsyncData(resourceType, resourceParam);
+
+      // 只有排序结果覆盖整批待加载资源时才复用，避免拆批改变趋势列判断末点的时间基准。
+      const pending = resourceParam.get(sortColumn);
+      if (
+        pending &&
+        sortColumn === this.sortContainer.prop &&
+        method === (this.metricsForConvergeMap[sortColumn] || K8sConvergeTypeEnum.SUM) &&
+        Array.isArray(data.sort_values)
+      ) {
+        const byId = new Map(data.sort_values.map(row => [row?.resource_name, row]));
+        const values = Array.from(pending.ids, id => byId.get(id));
+        if (values.every(row => Array.isArray(row?.[sortColumn]?.datapoints))) {
+          this.renderTableBatchByBatch(sortColumn, values, pending.indexForId);
+          resourceParam.delete(sortColumn);
+        }
+      }
+      this.loadAsyncData(resourceType, resourceParam, undefined, formatTimeRange);
     } catch (err) {
       if (requestId !== this.requestId || abortController.signal.aborted || this.disposed) return;
       this.loadError = true;
@@ -829,14 +858,13 @@ export default class K8sTableNew extends tsc<K8sTableNewProps, K8sTableNewEvent>
   loadAsyncData(
     resourceType: K8sTableColumnResourceKey,
     resourceParam: Map<K8sTableColumnChartKey, { ids: Set<string>; indexForId: Record<string, number[]> }>,
-    requestColumns?: K8sTableColumnChartKey[]
+    requestColumns: K8sTableColumnChartKey[] = this.tableChartColumns.ids,
+    timestamps?: [number, number]
   ) {
-    let asyncColumns = requestColumns;
-    if (!requestColumns) {
-      asyncColumns = this.tableChartColumns.ids;
-    }
     const requestId = this.requestId;
-    for (const field of asyncColumns) {
+    const { timeRange, ...filterCommonParams } = this.filterCommonParams;
+    const [startTime, endTime] = timestamps ?? handleTransformToTimestamp(timeRange);
+    for (const field of requestColumns) {
       const { ids, indexForId } = resourceParam.get(field as K8sTableColumnChartKey) || {};
       if (!ids?.size) {
         continue;
@@ -845,12 +873,10 @@ export default class K8sTableNew extends tsc<K8sTableNewProps, K8sTableNewEvent>
       const controller = new AbortController();
       this.metricControllers.set(field, controller);
       this.abortControllerQueue.add(controller);
-      const { timeRange, ...filterCommonParams } = this.filterCommonParams;
-      const formatTimeRange = handleTransformToTimestamp(timeRange);
       const params = {
         ...filterCommonParams,
-        start_time: formatTimeRange[0],
-        end_time: formatTimeRange[1],
+        start_time: startTime,
+        end_time: endTime,
         column: field,
         method: this.metricsForConvergeMap[field] || K8sConvergeTypeEnum.SUM,
         resource_type: resourceType,

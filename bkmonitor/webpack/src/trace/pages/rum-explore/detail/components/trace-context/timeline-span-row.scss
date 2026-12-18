@@ -93,6 +93,23 @@
     background: rgb(255 240 240 / 70%);
   }
 
+  /*
+   * 搜索命中：全部命中行为浅橙底，当前翻页定位到的命中行再加橙色描边（设计稿两态）。
+   * 声明在 is-clickable / is-error 之后，保证命中底色不被悬浮或错误底色覆盖。
+   */
+  &.is-match {
+    background: #fff3e0;
+
+    &.is-match-active {
+      border-radius: 6px;
+      box-shadow: inset 0 0 0 1px #f5a11d;
+    }
+  }
+
+  &.is-clickable.is-match:hover {
+    background: #fff3e0;
+  }
+
   .col-time {
     font-family: Arial, sans-serif;
     font-size: 10px;

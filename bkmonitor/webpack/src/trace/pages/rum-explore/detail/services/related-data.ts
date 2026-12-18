@@ -119,6 +119,8 @@ export async function getActionRelated(
     resourceCount: pick('resource'),
     errorCount: pick('error'),
     longTaskCount: pick('long_task'),
+    relatedSpanTypes: ['resource', 'error', 'long_task'],
+    targetActionId: actionId,
   };
 }
 

@@ -1,16 +1,18 @@
 """Save public AG-UI events using the platform session-content write contract."""
 
+from dataclasses import dataclass
 import json
 import logging
 import re
 
-from ai_agent.services.alert_questions import alert_question_key
+from ai_agent.services.alert_questions import alert_question_key, start_alert_id
 from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY, valid_trace_id
-from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY
+from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, UNAUTHORIZED_PLACEHOLDER, has_diagnosis_publication
 
 logger = logging.getLogger("ai_whale")
 HISTORY_SCOPE_KEY = "whale_iam_scope"
 NO_EVIDENCE_KEY = "whale_no_evidence"
+MANUAL_READONLY_REPLY = "当前入口仅支持查询，未发起分析。请在监控告警详情页发起手动分析。"
 EVIDENCE_SCOPES_KEY = "evidence_scopes"
 UNVERIFIED_EVIDENCE_KEY = "whale_unverified_evidence"
 WEB_STOPPED_KEY = "whale_web_stopped"
@@ -71,12 +73,34 @@ def alert_context_ids(context, question=""):
                     break
 
 
+def is_manual_readonly_receipt(turn_id, row):
+    """Only the fixed, server-attested refusal has no alert lookup to authorize."""
+    prop = row.get("property") or {}
+    if not isinstance(prop, dict) or not isinstance(prop.get("builtin_property") or {}, dict):
+        return False
+    extra = prop.get("extra")
+    return bool(
+        turn_id
+        and prop.get("turn_id") == turn_id
+        and row.get("role") in {"assistant", "ai"}
+        and row.get("status") == "complete"
+        and row.get("content") == MANUAL_READONLY_REPLY
+        and isinstance(extra, dict)
+        and extra.get(NO_EVIDENCE_KEY) is True
+        and history_list(extra.get(EVIDENCE_SCOPES_KEY)) == []
+        and not extra.get(GENERATIVE_UI_EXTRA_KEY)
+        and not extra.get(UNVERIFIED_EVIDENCE_KEY)
+        and not record_has_tool_calls(row)
+    )
+
+
 class EvidenceScopes:
     """Deduplicated resource identifiers and bound card references, never raw query results."""
 
     def __init__(self):
         self._items = {}
         self._unverified = set()
+        self._manual_question = None
 
     def add(self, scope):
         self._items[json.dumps(scope, sort_keys=True)] = scope
@@ -87,13 +111,27 @@ class EvidenceScopes:
             return
         self.add({"tool_name": "get_alert_info", "tool_args": {"id": str(alert_id)}})
 
+    def _flush_manual_question(self, reply=None):
+        if self._manual_question is not None:
+            turn_id, question = self._manual_question
+            self._manual_question = None
+            if reply is None or not is_manual_readonly_receipt(turn_id, reply):
+                for alert_id in alert_context_ids(None, question):
+                    self.add_alert(alert_id)
+
     def observe(self, row):
+        self._flush_manual_question(row)
         prop = row.get("property") or {}
         extra = prop.get("extra") if isinstance(prop.get("extra"), dict) else {}
         if row.get("role") == "user":
             if "alert_id" in extra:
                 self.add_alert(extra["alert_id"])
-            for alert_id in alert_context_ids(extra.get("context"), row.get("content")):
+            # 仅延后固定手动指令的文本推断，显式上下文和真实工具证据始终单独校验。
+            question = row.get("content")
+            if start_alert_id(question):
+                self._manual_question = (prop.get("turn_id"), question)
+                question = ""
+            for alert_id in alert_context_ids(extra.get("context"), question):
                 self.add_alert(alert_id)
             return
         if row.get("role") not in {"assistant", "ai", "tool"}:
@@ -146,6 +184,7 @@ class EvidenceScopes:
         self.add_query(scope["tool_name"], scope["tool_args"])
 
     def snapshot(self):
+        self._flush_manual_question()
         return None if self._unverified else list(self._items.values())
 
 
@@ -254,12 +293,21 @@ def _value_matches_stored(expected, actual) -> bool:
     return False
 
 
+@dataclass(frozen=True)
+class WebHistory:
+    """Web 会话归属已核实。仅 records 可用于模型上下文，进度定位符只供服务端重新鉴权后查询。"""
+
+    records: list
+    progress_id: str
+
+
 class AguiSessionHistory:
     def __init__(self, api, session_code, *, username, turn_id, mark_final_answer=False):
         self.api = api
         self.session_code = session_code
         self.username = username
         self.turn_id = turn_id
+        self.user_message_id = turn_id
         self.mark_final_answer = mark_final_answer
         self.text = None
         self.tools = {}
@@ -276,8 +324,14 @@ class AguiSessionHistory:
         self.direct_alert_id = None
         self.suggested_alert_id = None
         self.alert_queries = None
+        self.manual_alert_task = None
+        self.manual_progress_id = None
+        self.manual_readonly = False
+        self.manual_submission = None
         self.recent_questions = frozenset()
         self.agent_trace_id = ""
+        self.trace_drilldown = False
+        self.trace_drilldown_context = None
         self.write_guard = None
         self.evidence_store = None
         self.model_records = None
@@ -369,9 +423,21 @@ class AguiSessionHistory:
             return
         extra[EVIDENCE_SCOPES_KEY] = scopes
 
-    def _final_metadata(self, extra, message_id):
+    def _final_metadata(self, extra, message_id, text=""):
         if self.mark_final_answer:
             extra["final_answer"] = True
+        # 只读入口直接返回固定提示，未使用会话中任何告警数据。
+        if (
+            self.manual_readonly
+            and not self.failed
+            and text == MANUAL_READONLY_REPLY
+            and start_alert_id(self.user_input)
+            and not self.tools
+            and not extra.get(GENERATIVE_UI_EXTRA_KEY)
+        ):
+            extra[NO_EVIDENCE_KEY] = True
+            extra[EVIDENCE_SCOPES_KEY] = []
+            return
         self._attach_evidence_scopes(extra, message_id)
 
     def _flush_text(self, status="complete", *, include_publications=False, final=False):
@@ -380,26 +446,37 @@ class AguiSessionHistory:
         message_id, parts = self.text
         self.text = None
         extra = {}
+        if not include_publications and parts and has_diagnosis_publication(self.pending_publications):
+            if status == "error" or self.failed:
+                parts = [UNAUTHORIZED_PLACEHOLDER]
+            else:
+                # 下一次工具调用会结束当前文字段。回放时仍须鉴权，卡片只在最终消息渲染一次。
+                extra[GENERATIVE_UI_EXTRA_KEY] = [
+                    {**ref, "text_only": True}
+                    for ref in self.pending_publications
+                    if str(ref.get("card_type")).startswith("alert_")
+                ]
         if include_publications and self.pending_publications:
             extra[GENERATIVE_UI_EXTRA_KEY] = list(self.pending_publications)
             self.pending_publications = []
         if include_publications and self.agent_trace_id:
             extra[AGENT_TRACE_ID_KEY] = self.agent_trace_id
+        if include_publications and self.manual_alert_task:
+            extra["manual_alert_task"] = self.manual_alert_task
         if include_publications and self.alert_queries is not None:
             # 只保存推荐问题的种类。点击后必须重新鉴权和查询，不能复用上次权限。
             extra["alert_queries"] = self.alert_queries
         if parts or extra:
+            text = "".join(parts)
             if include_publications:
-                self._final_metadata(extra, message_id)
+                self._final_metadata(extra, message_id, text)
             elif final or status == "error":
                 # Interrupted or write-failed turns can still quote observed evidence, so persist
                 # either verified evidence scopes or an explicit unverified marker without final_answer.
                 self._attach_evidence_scopes(extra, message_id)
             elif self.failed:
                 extra[UNVERIFIED_EVIDENCE_KEY] = True
-            return self._write(
-                "assistant", "".join(parts), message_id, status=status, extra=extra or None, tool_calls=[]
-            )
+            return self._write("assistant", text, message_id, status=status, extra=extra or None, tool_calls=[])
         return False
 
     def _finish_tool(self, call_id, result, *, status="complete", duration=0, result_ref=None):

@@ -50,6 +50,13 @@ from metadata.models.storage import ClusterInfo, DorisStorage, ESStorage, Surrea
 logger = logging.getLogger(__name__)
 
 
+@app.task(ignore_result=True, queue="celery_metadata_task_worker")
+def reconcile_metric_doris_rt(result_table_pk: int):
+    from metadata.service.metric_doris_reconcile import reconcile_pipeline
+
+    reconcile_pipeline(result_table_pk)
+
+
 def compose_custom_format_data_link_name(bk_tenant_id: str, bk_data_id: int, table_id: str) -> str:
     """生成不超过组件 64 字符限制且可重复计算的链路名称。"""
     digest = hashlib.sha256(f"{bk_tenant_id}:{bk_data_id}:{table_id}".encode()).hexdigest()[:16]
@@ -445,6 +452,48 @@ def apply_graph_relation_v4_datalink(bk_tenant_id: str, table_id: str) -> None:
         data_source.delete_consul_config()
 
 
+def _get_log_datalink_storages(bk_tenant_id: str, table_id: str) -> tuple[ESStorage | None, DorisStorage | None]:
+    """只读取当前 V4 配置声明的存储，排除仅为历史分段保留的记录。"""
+    datalink_option = ResultTableOption.objects.filter(
+        bk_tenant_id=bk_tenant_id, table_id=table_id, name=ResultTableOption.OPTION_V4_LOG_DATA_LINK
+    ).first()
+    if not datalink_option:
+        raise ValueError(f"apply_log_v4_datalink: tenant({bk_tenant_id}) {table_id} datalink option not found")
+
+    # 校验配置
+    try:
+        datalink_config = LogV4DataLinkOption(**datalink_option.get_value())
+    except (json.JSONDecodeError, TypeError) as e:
+        logger.error(
+            "apply_log_v4_datalink: tenant(%s) %s datalink option json parse error, %s",
+            bk_tenant_id,
+            table_id,
+            str(e),
+        )
+        raise ValueError(f"apply_log_v4_datalink: tenant({bk_tenant_id}) {table_id} datalink option is not json")
+    except ValidationError as e:
+        logger.error(
+            "apply_log_v4_datalink: tenant(%s) %s datalink option is invalid, %s", bk_tenant_id, table_id, str(e)
+        )
+        raise ValueError(f"apply_log_v4_datalink: tenant({bk_tenant_id}) {table_id} datalink option is invalid")
+
+    # 存储集群查询
+    es_storage: ESStorage | None = None
+    doris_storage: DorisStorage | None = None
+    if datalink_config.es_storage_config:
+        es_storage = ESStorage.objects.filter(bk_tenant_id=bk_tenant_id, table_id=table_id).first()
+        if not es_storage:
+            logger.error("apply_log_v4_datalink: tenant(%s) %s es storage not found", bk_tenant_id, table_id)
+            raise ValueError(f"apply_log_v4_datalink: tenant({bk_tenant_id}) {table_id} es storage not found")
+
+    if datalink_config.doris_storage_config:
+        doris_storage = DorisStorage.objects.filter(bk_tenant_id=bk_tenant_id, table_id=table_id).first()
+        if not doris_storage:
+            logger.error("apply_log_v4_datalink: tenant(%s) %s doris storage not found", bk_tenant_id, table_id)
+            raise ValueError(f"apply_log_v4_datalink: tenant({bk_tenant_id}) {table_id} doris storage not found")
+    return es_storage, doris_storage
+
+
 @app.task(ignore_result=True, queue="celery_metadata_task_worker")
 def apply_log_datalink(
     bk_tenant_id: str, table_id: str, attach_clustering_cluster: dict | None = None, *, finalize: bool = True
@@ -504,44 +553,7 @@ def apply_log_datalink(
         )
         ds.register_to_bkbase(bk_biz_id=rt.bk_biz_id, namespace="bklog", update_created_from=finalize)
 
-    # 读取option中的日志链路配置
-    datalink_option = ResultTableOption.objects.filter(
-        bk_tenant_id=bk_tenant_id, table_id=table_id, name=ResultTableOption.OPTION_V4_LOG_DATA_LINK
-    ).first()
-    if not datalink_option:
-        raise ValueError(f"apply_log_v4_datalink: tenant({bk_tenant_id}) {table_id} datalink option not found")
-
-    # 校验配置
-    try:
-        datalink_config = LogV4DataLinkOption(**datalink_option.get_value())
-    except (json.JSONDecodeError, TypeError) as e:
-        logger.error(
-            "apply_log_v4_datalink: tenant(%s) %s datalink option json parse error, %s",
-            bk_tenant_id,
-            table_id,
-            str(e),
-        )
-        raise ValueError(f"apply_log_v4_datalink: tenant({bk_tenant_id}) {table_id} datalink option is not json")
-    except ValidationError as e:
-        logger.error(
-            "apply_log_v4_datalink: tenant(%s) %s datalink option is invalid, %s", bk_tenant_id, table_id, str(e)
-        )
-        raise ValueError(f"apply_log_v4_datalink: tenant({bk_tenant_id}) {table_id} datalink option is invalid")
-
-    # 存储集群查询
-    es_storage: ESStorage | None = None
-    doris_storage: DorisStorage | None = None
-    if datalink_config.es_storage_config:
-        es_storage = ESStorage.objects.filter(bk_tenant_id=bk_tenant_id, table_id=table_id).first()
-        if not es_storage:
-            logger.error("apply_log_v4_datalink: tenant(%s) %s es storage not found", bk_tenant_id, table_id)
-            raise ValueError(f"apply_log_v4_datalink: tenant({bk_tenant_id}) {table_id} es storage not found")
-
-    if datalink_config.doris_storage_config:
-        doris_storage = DorisStorage.objects.filter(bk_tenant_id=bk_tenant_id, table_id=table_id).first()
-        if not doris_storage:
-            logger.error("apply_log_v4_datalink: tenant(%s) %s doris storage not found", bk_tenant_id, table_id)
-            raise ValueError(f"apply_log_v4_datalink: tenant({bk_tenant_id}) {table_id} doris storage not found")
+    _get_log_datalink_storages(bk_tenant_id, table_id)
 
     # 创建/更新V4链路配置
     bkbase_rt = BkBaseResultTable.objects.filter(bk_tenant_id=bk_tenant_id, monitor_table_id=table_id).first()
@@ -608,36 +620,30 @@ def apply_log_datalink(
             defaults={"bk_data_id": ds.bk_data_id, "table_ids": [table_id]},
         )
 
-        # 更新BkBaseResultTable状态
+        # 只写状态，避免把之前读取的集群 ID 覆盖回去。
         bkbase_rt.status = DataLinkResourceStatus.CREATING.value
-        bkbase_rt.save()
+        bkbase_rt.save(update_fields=["status", "last_modify_time"])
 
     apply_options = {"attach_clustering_cluster": attach_clustering_cluster} if attach_clustering_cluster else {}
     datalink.apply_data_link(
         bk_biz_id=rt.bk_biz_id, data_source=ds, table_id=table_id, consumer_group=consumer_group, **apply_options
     )
 
-    # 回填 BkBaseResultTable 的 bkbase_rt_name / bkbase_table_id / bkbase_data_name 等。
-    # 当 ES / Doris 两种存储同时存在时，按 ResultTable.default_storage 选择记录的存储类型；
-    # 否则回退到任一存在的 storage（兼容只配置单一存储的链路）。
-    # storage_cluster_id 直接传入 sync_metadata，由其反查 ClusterInfo 得到 storage_type。
-    sync_storage_cluster_id: int | None = None
-    if rt.default_storage == ClusterInfo.TYPE_DORIS and doris_storage is not None:
-        sync_storage_cluster_id = doris_storage.storage_cluster_id
-    elif rt.default_storage == ClusterInfo.TYPE_ES and es_storage is not None:
-        sync_storage_cluster_id = es_storage.storage_cluster_id
-    elif es_storage is not None:
-        sync_storage_cluster_id = es_storage.storage_cluster_id
-    elif doris_storage is not None:
-        sync_storage_cluster_id = doris_storage.storage_cluster_id
-    if sync_storage_cluster_id is not None:
-        datalink.sync_metadata(table_id=table_id, storage_cluster_id=sync_storage_cluster_id)
-    else:
-        logger.warning(
-            "apply_log_v4_datalink: tenant(%s) %s no storage cluster found, skip sync_metadata",
-            bk_tenant_id,
-            table_id,
-        )
+    # 远端下发期间可能已完成切群。按当前默认存储回填，锁内只做本地读写。
+    with transaction.atomic(using=DATABASE_CONNECTION_NAME):
+        current_rt = ResultTable.objects.select_for_update().get(bk_tenant_id=bk_tenant_id, table_id=table_id)
+        es_storage, doris_storage = _get_log_datalink_storages(bk_tenant_id, table_id)
+        storage = es_storage or doris_storage
+        if current_rt.default_storage == ClusterInfo.TYPE_DORIS and doris_storage is not None:
+            storage = doris_storage
+        if storage is not None:
+            datalink.sync_metadata(table_id=table_id, storage_cluster_id=storage.storage_cluster_id)
+        else:
+            logger.warning(
+                "apply_log_v4_datalink: tenant(%s) %s no storage cluster found, skip sync_metadata",
+                bk_tenant_id,
+                table_id,
+            )
 
     # 旧 Binding 保留给历史分段；仅在需要回填 BKBase 表名时读取 Doris Binding。
     if doris_storage and not doris_storage.bkbase_table_id:
@@ -814,9 +820,9 @@ def rebuild_built_in_metric_datalink(bk_data_id: int, kafka_cluster_id: int):
             f"rebuild_built_in_metric_datalink: tenant({bk_tenant_id}) bk_data_id->[%s] not found", bk_data_id
         )
 
-    table_ids = DataSourceResultTable.objects.filter(bk_tenant_id=bk_tenant_id, bk_data_id=bk_data_id).values_list(
-        "table_id", flat=True
-    )
+    table_ids = DataSourceResultTable.get_primary_relations(
+        bk_tenant_id=bk_tenant_id, bk_data_id=bk_data_id
+    ).values_list("table_id", flat=True)
     if not table_ids:
         raise ValueError(
             f"rebuild_built_in_metric_datalink: tenant({bk_tenant_id}) bk_data_id->[%s] not found", bk_data_id

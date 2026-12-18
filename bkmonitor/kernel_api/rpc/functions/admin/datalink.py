@@ -34,6 +34,7 @@ from kernel_api.rpc.functions.admin.common import (
     serialize_model,
     tenant_filter_kwargs,
 )
+from kernel_api.rpc.functions.admin.metric_doris import metric_pipeline
 from metadata import models
 from metadata.config import DATABASE_CONNECTION_NAME
 from metadata.models.data_link.data_link_configs import ClusterConfig, COMPONENT_CLASS_MAP
@@ -61,13 +62,13 @@ DRLRB_COMMON_FIELDS = [
 ]
 
 KIND_EXTRA_FIELDS = {
-    "DataId": ["bk_data_id"],
-    "ResultTable": ["table_id", "data_type", "bkbase_table_id"],
+    "DataId": ["bk_data_id", "event_type_override"],
+    "ResultTable": ["id", "table_id", "data_type", "bkbase_table_id"],
     "Flow": ["alias", "input_result_tables", "output_table_ids"],
     "ChannelBinding": ["bkbase_result_table_name", "channel_name"],
     "VmStorageBinding": ["vm_cluster_name", "bkbase_result_table_name", "table_id"],
     "ElasticSearchBinding": ["es_cluster_name", "table_id", "bkbase_result_table_name", "timezone"],
-    "DorisBinding": ["table_id", "bkbase_result_table_name", "doris_cluster_name", "physical_tables"],
+    "DorisBinding": ["id", "table_id", "bkbase_result_table_name", "doris_cluster_name", "physical_tables"],
     "SurrealDBBinding": ["table_id", "bkbase_result_table_name", "surrealdb_cluster_name"],
     "Databus": [
         "data_id_name",
@@ -286,7 +287,7 @@ def _fetch_component_config_for_item(instance, item, warnings_list):
         "kind": "必填，组件类型: " + _valid_kind_message(VALID_KINDS_FOR_LIST),
         "namespace": "可选，命名空间精确匹配",
         "namespaces": "可选，命名空间数组，最多 100 项；与 namespace 合并去重",
-        "search": "可选，按名称模糊匹配。Flow 还支持别名模糊匹配、输入结果表名称或 namespace/name 精确匹配、输出结果表 ID 精确匹配",
+        "search": "可选，按名称模糊匹配。ResultTable 和 DorisBinding 可精确匹配逻辑表 ID。Flow 还支持别名模糊匹配、输入结果表名称或 namespace/name 精确匹配、输出结果表 ID 精确匹配",
         "status": "可选，状态精确匹配",
         "statuses": "可选，状态数组，最多 100 项；与 status 合并去重",
         "bk_data_id": "可选，数据源 ID (DataId/Databus 类型)",
@@ -351,6 +352,8 @@ def list_components(params: dict[str, Any]) -> dict[str, Any]:
         if params.get("search"):
             search = str(params["search"]).strip()
             condition = Q(name__contains=search)
+            if kind in ("ResultTable", "DorisBinding"):
+                condition |= Q(table_id=search)
             if kind == "Flow":
                 namespace, _, name = search.rpartition("/")
                 source = {"name": name}
@@ -730,7 +733,7 @@ def list_datalinks(params: dict[str, Any]) -> dict[str, Any]:
 @KernelRPCRegistry.register(
     FUNC_DATALINK_DETAIL,
     summary="Admin 查询 DataLink 详情",
-    description="查询数据链路编排详情，包含关联的所有子组件。",
+    description="查询数据链路和子组件。指标 Doris 链路另含 metric_pipeline 和期望输出的 Job。",
     params_schema={
         "bk_tenant_id": "可选，租户 ID",
         "data_link_name": "必填，数据链路名称",
@@ -775,6 +778,8 @@ def get_datalink_detail(params: dict[str, Any]) -> dict[str, Any]:
         components[kind] = serialized_items
 
     data["components"] = components
+    if datalink.data_link_strategy in models.DataLink.METRIC_DORIS_STRATEGIES:
+        data["metric_pipeline"] = metric_pipeline(datalink)
 
     return build_response(
         operation="datalink.datalink_detail",

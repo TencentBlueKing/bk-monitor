@@ -71,7 +71,9 @@ class MatchDebugResource(Resource, metaclass=abc.ABCMeta):
         existed_rules = {
             rule["id"]: rule
             for rule in AssignRuleSlz(
-                instance=AlertAssignRule.objects.filter(assign_group_id=group_id), many=True, context={"for_match": True}
+                instance=AlertAssignRule.objects.filter(assign_group_id=group_id),
+                many=True,
+                context={"for_match": True},
             ).data
         }
         for rule in debug_rules:
@@ -157,6 +159,7 @@ class MatchDebugResource(Resource, metaclass=abc.ABCMeta):
         groups = {group["id"]: group for group in AssignGroupSlz(instance=groups_queryset, many=True).data}
         for group in groups.values():
             group.pop("id", None)
+            group.pop("dispatch_config_version", None)
 
         group_rules = defaultdict(list)
         priority_rules = defaultdict(list)
@@ -202,11 +205,17 @@ class MatchDebugResource(Resource, metaclass=abc.ABCMeta):
         dynamic_group_hosts = {}
         for alert in alerts:
             origin_severity = alert.severity
+            # 使用告警当时的策略来源。历史数据缺失策略时沿用原调试默认值。
+            strategy = alert.extra_info.to_dict().get("strategy") if alert.extra_info else None
+            notice = (strategy or {}).get("notice") or {}
+            assign_mode = (notice.get("options") or {}).get("assign_mode")
+            if not assign_mode:
+                assign_mode = [AssignMode.ONLY_NOTICE] if strategy else [AssignMode.BY_RULE]
             alert_manager = AlertAssignMatchManager(
                 alert,
                 notice_users=alert.assignee,
                 group_rules=sorted_priority_rules,
-                assign_mode=[AssignMode.BY_RULE],
+                assign_mode=assign_mode,
                 cmdb_attrs=self.get_alert_cmdb_attributes(alert),
                 explain=True,
                 dynamic_group_hosts=dynamic_group_hosts,
@@ -219,6 +228,7 @@ class MatchDebugResource(Resource, metaclass=abc.ABCMeta):
                 continue
             alert_info = {
                 "id": alert.id,
+                "assign_mode": assign_mode,
                 "origin_severity": origin_severity,
                 "severity": alert.severity,
                 "alert_name": alert.alert_name,
@@ -233,6 +243,8 @@ class MatchDebugResource(Resource, metaclass=abc.ABCMeta):
                         **alert_info,
                         "action_types": decision["action_types"],
                         "suppressed_actions": decision["suppressed_actions"],
+                        "noise_scopes": decision.get("noise_scopes", []),
+                        "suppressed_noise_scopes": decision.get("suppressed_noise_scopes", {}),
                         "dispatch_result": alert_manager.matched_rule_info["dispatch_result"],
                     }
                 )
