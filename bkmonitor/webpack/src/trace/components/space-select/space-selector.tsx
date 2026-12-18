@@ -80,6 +80,9 @@ const defaultRadioList = [
   { id: 'notify', bk_biz_id: 'notify', name: window.i18n.t('告警接收业务') },
 ];
 const specialIds = [authorityBizId, hasDataBizId, ...defaultRadioList.map(d => d.id)];
+const SPACE_INITIAL_SKELETON_COUNT = 6;
+const SPACE_APPEND_SKELETON_COUNT = 3;
+const SPACE_SKELETON_NAME_WIDTHS = ['52%', '68%', '44%', '60%', '74%', '48%', '56%'];
 
 export default defineComponent({
   name: 'SpaceSelector',
@@ -92,6 +95,7 @@ export default defineComponent({
     const selectRef = useTemplateRef<HTMLDivElement>('selectRef');
     const wrapRef = useTemplateRef<HTMLDivElement>('wrapRef');
     const typeListRef = useTemplateRef<HTMLDivElement>('typeListRef');
+    const spaceListRef = useTemplateRef<HTMLDivElement>('spaceListRef');
     const searchInputRef = useTemplateRef<InstanceType<typeof Input>>('searchInput');
 
     const localValue = shallowRef<(number | string)[]>([]);
@@ -283,6 +287,19 @@ export default defineComponent({
         highlightMovedByKeyboard = false;
         resetHighlight(first && !keyword && !searchTypeId.value);
       }
+      continueRemoteIfNeeded();
+    }
+
+    function continueRemoteIfNeeded() {
+      if (!remote || !isOpen.value || pageLoading.value || pageError.value) return;
+      if (!(remote.allowed.hasMore || remote.alerts.hasMore)) return;
+      nextTick(() => {
+        if (!remote || !isOpen.value || pageLoading.value || pageError.value) return;
+        if (!(remote.allowed.hasMore || remote.alerts.hasMore)) return;
+        const el = spaceListRef.value;
+        const unfilled = !pagination.data.length || Boolean(el && el.scrollHeight <= el.clientHeight + 1);
+        if (unfilled) void loadPage(false);
+      });
     }
 
     function retryPages() {
@@ -1149,6 +1166,27 @@ export default defineComponent({
     };
   },
   render() {
+    const showInitialSkeleton = this.pageLoading && !this.pagination.data.length;
+    const showAppendSkeleton = this.pageLoading && !!this.pagination.data.length;
+    const renderSkeletonRows = (count: number) =>
+      Array.from({ length: count }, (_, index) => (
+        <div
+          key={`space-skeleton-${index}`}
+          class='space-list-item space-list-skeleton-item'
+          aria-hidden='true'
+        >
+          {this.multiple && <span class='space-skeleton-block checkbox' />}
+          <span class='space-name'>
+            <span
+              class='space-skeleton-block name'
+              style={{ width: SPACE_SKELETON_NAME_WIDTHS[index % SPACE_SKELETON_NAME_WIDTHS.length] }}
+            />
+          </span>
+          <span class='space-tags'>
+            <span class='space-skeleton-block tag' />
+          </span>
+        </div>
+      ));
     return (
       <span
         class={[
@@ -1267,10 +1305,20 @@ export default defineComponent({
             </div>
 
             <div
+              ref='spaceListRef'
               class='space-list'
               onScroll={this.handleScroll}
             >
-              {this.pagination.data.length ? (
+              {showInitialSkeleton ? (
+                <div
+                  class='space-list-skeleton'
+                  aria-busy='true'
+                  aria-label={this.t('加载中...')}
+                  role='status'
+                >
+                  {renderSkeletonRows(SPACE_INITIAL_SKELETON_COUNT)}
+                </div>
+              ) : this.pagination.data.length ? (
                 this.pagination.data.map(item => (
                   <div
                     key={item.id}
@@ -1382,14 +1430,15 @@ export default defineComponent({
                   )}
                 </div>
               )}
-              {this.pageLoading && <div>{this.t('加载中...')}</div>}
-              {this.hasMore && !this.pageLoading && (
-                <Button
-                  text
-                  onClick={this.loadNext}
+              {showAppendSkeleton && (
+                <div
+                  class='space-list-skeleton is-append'
+                  aria-busy='true'
+                  aria-label={this.t('加载中...')}
+                  role='status'
                 >
-                  {this.t('加载更多...')}
-                </Button>
+                  {renderSkeletonRows(SPACE_APPEND_SKELETON_COUNT)}
+                </div>
               )}
               {(this.pageError || this.lookupError) && (
                 <Button

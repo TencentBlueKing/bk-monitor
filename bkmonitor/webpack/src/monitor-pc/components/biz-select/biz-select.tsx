@@ -47,6 +47,9 @@ import './biz-select.scss';
 const BIZ_SELECTOR_COMMON_IDS = 'BIZ_SELECTOR_COMMON_IDS';
 /** 业务组件常用业务缓存最大个数 */
 const BIZ_SELECTOR_COMMON_MAX = 5;
+const BIZ_INITIAL_SKELETON_COUNT = 8;
+const BIZ_APPEND_SKELETON_COUNT = 3;
+const BIZ_SKELETON_NAME_WIDTHS = [120, 148, 96, 132, 160, 108, 140, 112];
 const BIZ_COLOR_LIST = [
   '#7250A9',
   '#3563BE',
@@ -101,6 +104,7 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   @Ref() menuSearchInput: any;
   @Ref() popoverRef: any;
   @Ref('typeList') typeListRef: HTMLDivElement;
+  @Ref('bizList') bizListRef: HTMLUListElement;
 
   /** 点击只发起选择，父组件更新 value 后才记入常用业务。 */
   requestedBizId: number = null;
@@ -115,6 +119,9 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   popoverVersion = 0;
   get paged() {
     return this.remote && supportsSpaceDirectoryPages();
+  }
+  get listLoading() {
+    return this.waitingForSearch || (this.paged && this.pages.isLoading);
   }
   get pages() {
     return this.menu.pages;
@@ -170,9 +177,19 @@ export default class BizSelect extends tsc<IProps, IEvents> {
     const changed = await this.menu.load(this.directoryOptions, this.directoryReferences, append);
     if (changed && this.showBizList && context === this.directoryContext) {
       this.updateDirectoryRows(append ? undefined : !this.keyword && !this.searchTypeId);
+      this.continueDirectoryIfNeeded();
       return true;
     }
     return false;
+  }
+  continueDirectoryIfNeeded() {
+    this.$nextTick?.(() => {
+      const el = this.bizListRef;
+      if (!this.showBizList || !this.paged || this.listLoading || !this.pages.hasMore || this.pages.failed) return;
+      if (!el || el.scrollHeight <= el.clientHeight + 1) {
+        if (el) void this.loadDirectory(true);
+      }
+    });
   }
   beforeDestroy() {
     this.showBizList = false;
@@ -490,7 +507,7 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   handleSetListWidth() {
     const version = ++this.popoverVersion;
     this.showBizList = true;
-    if (this.paged) void this.loadDirectory(false, true);
+    if (this.paged) void this.loadDirectory(false, true).then(() => this.continueDirectoryIfNeeded());
     else this.updateDirectoryRows(true);
     const react = this.$el.getBoundingClientRect();
     this.listWidth = react.width <= this.minWidth ? this.minWidth : react.width;
@@ -643,6 +660,27 @@ export default class BizSelect extends tsc<IProps, IEvents> {
       next = items.length - 1;
     }
     this.highlightId = items[next].id;
+  }
+
+  renderSkeletonRows(count: number) {
+    return Array.from({ length: count }, (_, index) => (
+      <div
+        key={`biz-skeleton-${index}`}
+        class={['list-item', 'biz-list-skeleton-item', this.theme]}
+        aria-hidden='true'
+      >
+        <span class='list-item-left'>
+          <span
+            class='biz-skeleton-block name'
+            style={{ width: `${BIZ_SKELETON_NAME_WIDTHS[index % BIZ_SKELETON_NAME_WIDTHS.length]}px` }}
+          />
+          <span class='biz-skeleton-block id' />
+        </span>
+        <span class='list-item-right'>
+          <span class='biz-skeleton-block tag' />
+        </span>
+      </div>
+    ));
   }
 
   handleScroll(event) {
@@ -837,29 +875,40 @@ export default class BizSelect extends tsc<IProps, IEvents> {
                 </div>
               )}
               <ul
+                ref='bizList'
                 class='biz-list'
                 onScroll={this.handleScroll}
               >
-                <List
-                  canSetDefaultSpace={this.canSetDefaultSpace}
-                  checked={this.value}
-                  highlightId={this.highlightId}
-                  list={this.bizListFilter}
-                  loading={this.waitingForSearch || (this.paged && this.pages.isLoading)}
-                  theme={this.theme}
-                  onHide={() => this.popoverRef.instance.hide()}
-                  onSelected={this.handleBizChange}
-                />
-                {this.paged && this.pages.hasMore && (
-                  <li>
-                    <button
-                      disabled={this.pages.isLoading}
-                      type='button'
-                      onClick={() => this.loadDirectory(true)}
-                    >
-                      {this.$t('加载更多')}
-                    </button>
-                  </li>
+                {this.listLoading && !this.bizListFilter.length ? (
+                  <div
+                    class='biz-list-skeleton'
+                    aria-busy='true'
+                    aria-label={this.$t('加载中...')}
+                    role='status'
+                  >
+                    {this.renderSkeletonRows(BIZ_INITIAL_SKELETON_COUNT)}
+                  </div>
+                ) : (
+                  <List
+                    canSetDefaultSpace={this.canSetDefaultSpace}
+                    checked={this.value}
+                    highlightId={this.highlightId}
+                    list={this.bizListFilter}
+                    loading={this.listLoading}
+                    theme={this.theme}
+                    onHide={() => this.popoverRef.instance.hide()}
+                    onSelected={this.handleBizChange}
+                  />
+                )}
+                {this.paged && this.pages.isLoading && !!this.bizListFilter.length && (
+                  <div
+                    class='biz-list-skeleton is-append'
+                    aria-busy='true'
+                    aria-label={this.$t('加载中...')}
+                    role='status'
+                  >
+                    {this.renderSkeletonRows(BIZ_APPEND_SKELETON_COUNT)}
+                  </div>
                 )}
                 {this.paged && (this.pages.failed || this.pages.partial) && (
                   <li>
