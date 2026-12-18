@@ -1860,6 +1860,99 @@ def test_alert_description_retains_ordinary_cluster_fields():
     assert facts["description"] == "node(a)-zone(west) outlier"
 
 
+@pytest.mark.parametrize(
+    "description",
+    [
+        '{"host":"node-a","password":"private_value"}',
+        'detail: { "host": "node-a", "api_key": "private_value" }',
+        '[{"host":"node-a","items":[{"tags.ToKeN":"private_value"}]}]',
+        json.dumps({"host": "node-a", "extra": json.dumps({"passwd": "private_value"})}),
+        '[WARN] payload: {"host":"node-a","auth":{"cookie":"private_value"}}',
+    ],
+)
+def test_structured_description_redacts_before_display(description):
+    from ai_whale.mcp.alert_evidence import _extract_alert_facts
+
+    facts = _extract_alert_facts(None, {"description": description}, 2, "123")
+    assert "private_value" not in str(facts)
+    assert "REDACTED" in facts["description"]
+    assert "node-a" in facts["description"]
+    if description.startswith("detail:"):
+        assert facts["description"].startswith("detail:")
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        'detail: {"token":"private_value"',
+        '[{"password":"private_value"}',
+        "payload: {'secret': 'private_value'}",
+        '{"password":"private_value","padding":"' + "x" * 4096 + '"}',
+        '{"host":"node-a"} {"token":"private_value"',
+    ],
+    ids=["truncated-object", "truncated-array", "invalid-quotes", "oversized", "invalid-trailing-content"],
+)
+def test_unsafe_description_is_omitted(description):
+    from ai_whale.mcp.alert_evidence import _extract_alert_facts
+
+    facts = _extract_alert_facts(None, {"description": description}, 2, "123")
+    assert "description" not in facts
+
+
+def test_event_card_reason_uses_the_same_structured_description_filter(monkeypatch):
+    from ai_agent.services.alert_diagnosis_cards import project_alert_analysis_result
+    from ai_whale.mcp.alert_evidence import _project_diagnosis
+
+    monkeypatch.setattr("ai_whale.mcp.alert_evidence.authorize_observability_tool", lambda *_a, **_kw: None)
+    rows = [
+        {"description": 'detail: {"host":"node-a","auth.token":"private_value"}'},
+        {"title": "retry", "event_content": '{"password":"private_value"'},
+        {"title": "end", "reason": "[tags.token(private_value)] outlier"},
+    ]
+    analysis = {"tool_call_results": {"events_analysis": {"group": rows}}}
+    report = project_alert_analysis_result(
+        {"status": "succeeded", "analysis": analysis}, components=["event"], alert_id="123"
+    )
+    result = _project_diagnosis(report, actor=_actor(), bk_biz_id=2, alert_id="123")
+    assert "private_value" not in str(result)
+    items = result["event_groups"][0]["items"]
+    assert "node-a" in items[0]["reason"] and "REDACTED" in items[0]["reason"]
+    assert items[1:] == [{"title": "retry"}, {"title": "end"}]
+
+
+def test_dimension_route_placeholders_remain_distinct_from_literal_paths():
+    from ai_whale.mcp.alert_evidence import _extract_alert_facts
+
+    route = "GET /teams/{team_id}/jobs/{id}"
+    dimensions = [
+        {"key": "endpoint", "value": route},
+        {"key": "literal", "value": "GET /teams/team_id/jobs/id"},
+        {"key": "tags.token", "value": route},
+        {"key": "mixed", "value": route + ', {"password":"private_value","zone":"west"}'},
+        {"key": "invalid", "value": '/jobs/{"token":"private_value"}'},
+    ]
+    result = _extract_alert_facts(None, {"dimensions": dimensions}, 2, "123")["dimensions"]
+    assert result["endpoint"] == "GET /teams/:team_id/jobs/:id"
+    assert result["literal"] == "GET /teams/team_id/jobs/id"
+    assert result["tags.token"] == result["invalid"] == "REDACTED"
+    assert result["endpoint"] in result["mixed"] and "west" in result["mixed"]
+    assert "private_value" not in str(result)
+
+
+def test_trace_projection_redacts_structured_errors_without_masking_routes():
+    from ai_whale.mcp.alert_evidence import _project_traces
+
+    row = {
+        "root_service": "test-service",
+        "root_service_span_name": "POST /items/{id}",
+        "error_msg": 'failed: {"reason":"timeout","auth.token":"private_value"}',
+    }
+    result = _project_traces("ok", {"data": {"total": 1, "list": [row]}}, bk_biz_id=2)
+    assert "private_value" not in str(result)
+    assert "timeout" in result["items"][0]["error_msg"]
+    assert result["top_endpoints"][0]["root_service_span_name"] == "POST /items/:id"
+
+
 def test_diagnosis_projection_extracts_structured_fields_and_enforces_panel_and_incident_iam(monkeypatch):
     from ai_whale.mcp.alert_evidence import _extract_alert_facts, _project_diagnosis
 

@@ -76,16 +76,13 @@ _ALERT_DOC_FIELDS = [
 ]
 
 
-def _sanitize_evidence_text(value: Any, *, max_length: int = 160) -> str:
-    """Redact credentials/secrets via shared sanitize_value before display sanitization and truncation."""
-    if value is None:
-        return ""
-    return sanitize_untrusted_text(sanitize_value(value), max_length=max_length)
-
-
 _MAX_JSON_DECODE_LEN = 4096
 _MAX_JSON_DECODE_DEPTH = 6
 _DIMENSION_SEPARATOR = re.compile(r"\s*,\s*")
+_ROUTE_PARAMETER = re.compile(r"(?<=/)\{([A-Za-z_][A-Za-z0-9_.-]*)\}(?=/|[?,\s]|$)")
+_JSON_IN_TEXT = re.compile(r"""[\[{]\s*["'{\[]""")
+# Plain labels and parse_cluster groups such as [WARN] and [node(a)-zone(west)] are not JSON.
+_DESCRIPTION_CONTAINER = re.compile(r"\{|\[(?![-\w. ()/]+\])")
 
 
 def _parse_joined_dimensions(text: str) -> list:
@@ -115,6 +112,9 @@ def _parse_joined_dimensions(text: str) -> list:
 
 def _decode_json_containers(value: Any, *, _depth: int = 0) -> Any:
     if isinstance(value, str):
+        # Keep route templates distinct from literal path segments after display filtering removes braces.
+        if "/{" in value and not value.lstrip().startswith(("{", "[")):
+            value = _ROUTE_PARAMETER.sub(r":\1", value)
         if "{" not in value and "[" not in value:
             return value
         stripped = value.strip()
@@ -149,8 +149,10 @@ def _is_sensitive_key_name(key: str) -> bool:
     return False
 
 
-def _sanitize_alert_description(value: Any) -> str:
+def _sanitize_alert_description(value: Any, *, max_length: int = 300) -> str:
     if not isinstance(value, str):
+        return ""
+    if len(value) > _MAX_JSON_DECODE_LEN and ("{" in value or "[" in value):
         return ""
     # parse_cluster emits [key(value)-key(value)] without escaping the values. A closing
     # parenthesis can itself be part of the secret. Omit descriptions with sensitive keys
@@ -164,7 +166,7 @@ def _sanitize_alert_description(value: Any) -> str:
         words = key.rsplit(maxsplit=1)
         if _is_sensitive_key_name(key) or (len(words) == 2 and _is_sensitive_key_name(words[-1])):
             return ""
-    return _sanitize_evidence_text(value, max_length=300)
+    return _sanitize_evidence_text(value, max_length=max_length, container_pattern=_DESCRIPTION_CONTAINER)
 
 
 def _redact_structured_value(value: Any) -> Any:
@@ -181,6 +183,26 @@ def _redact_structured_value(value: Any) -> Any:
     if isinstance(value, list | tuple):
         return [_redact_structured_value(item) for item in value]
     return sanitize_value(value)
+
+
+def _sanitize_evidence_text(value: Any, *, max_length: int = 160, container_pattern: re.Pattern = _JSON_IN_TEXT) -> str:
+    """Redact structured fields and free-text credentials before display filtering and truncation."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        value = _ROUTE_PARAMETER.sub(r":\1", value)
+        # A diagnostic message can have a label before its JSON body. Never echo an
+        # ambiguous fragment if the remaining text is not one complete document.
+        if marker := container_pattern.search(value):
+            if len(value) > _MAX_JSON_DECODE_LEN:
+                return ""
+            decoded = _decode_json_containers(value[marker.start() :])
+            if not isinstance(decoded, dict | list):
+                return ""
+            value = value[: marker.start()] + json.dumps(
+                _redact_structured_value(decoded), ensure_ascii=False, separators=(",", ":")
+            )
+    return sanitize_untrusted_text(sanitize_value(value), max_length=max_length)
 
 
 def _sanitize_dimensions_map(
@@ -693,8 +715,10 @@ def _project_diagnosis(
                         ("reason", "reason", 200),
                         ("time", "time", 40),
                     ):
-                        if row.get(src_k):
-                            evt[dst_k] = _sanitize_evidence_text(row[src_k], max_length=limit)
+                        # Event cards can copy the original description into reason.
+                        sanitize = _sanitize_alert_description if src_k == "reason" else _sanitize_evidence_text
+                        if row.get(src_k) and (clean := sanitize(row[src_k], max_length=limit)):
+                            evt[dst_k] = clean
                     if evt:
                         grp_items.append(evt)
                 if grp_items:
