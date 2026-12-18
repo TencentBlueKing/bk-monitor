@@ -75,6 +75,25 @@ def test_log_time_skips_empty_fallback_field_and_prefers_meta_fallback_time() ->
     assert record_with_meta == {"custom_ts": 1791877020128, "time": "elapsed-12ms", "message": "ok"}
 
 
+@pytest.mark.parametrize("bad_value", [None, "", "invalid-time", True])
+def test_log_time_invalid_configured_field_falls_back_to_meta_time(bad_value: Any) -> None:
+    record = {"time": bad_value, "message": "old event"}
+    with mock.patch("monitor_web.grafana.resources.log.arrow.now", return_value=arrow.get(1791877449)):
+        timestamp = LogQueryResource.get_time(record, "time", fallback_time=1791877020128)
+
+    assert timestamp == 1791877020
+    assert record == {"message": "old event"}
+
+
+def test_log_time_skips_unparseable_fallback_field_and_preserves_it() -> None:
+    record = {"time": "elapsed-12ms", "@timestamp": "2026-10-13T07:37:00Z", "message": "ok"}
+    with mock.patch("monitor_web.grafana.resources.log.arrow.now", return_value=arrow.get(1791877449)):
+        timestamp = LogQueryResource.get_time(record, "dtEventTimeStamp", fallback_time="not-a-time")
+
+    assert timestamp == 1791877020
+    assert record == {"time": "elapsed-12ms", "message": "ok"}
+
+
 def test_log_time_missing_all_time_fields_falls_back_to_now_without_key_error() -> None:
     record = {"message": "no timestamp"}
     with mock.patch("monitor_web.grafana.resources.log.arrow.now", return_value=arrow.get(1791877449)):
