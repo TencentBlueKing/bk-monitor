@@ -798,28 +798,6 @@
 }
 
 .v2-log-collection-table-main {
-  .cluster-select-filter {
-    border: none;
-    box-shadow: none;
-    outline: none;
-    background: transparent;
-    line-height: normal;
-
-    &.is-focus {
-      border: none;
-      box-shadow: none;
-    }
-
-    .filter-box .bk-icon.icon-funnel{
-      margin-left: 8px;
-      color: #acadb7;
-
-      &.is-active {
-        color: var(--bklog-brand-primary);
-      }
-    }
-  }
-
   .index-set-select-trigger,
   .index-set-readonly-display {
     width: 100%;

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as Vue from 'vue';
 import { loadScriptSetup } from './helpers/load-script-setup.mjs';
+import { loadTypeScript } from './helpers/load-typescript.mjs';
+const { tableFilterOptions } = loadTypeScript(new URL('../src/shared/ui/table/table-state.ts', import.meta.url), { vue: Vue });
 const root = new URL('../src/features/retrieval/workbench/collect/', import.meta.url);
 const source = (file) => readFileSync(new URL(file, root), 'utf8');
 function favorite(id, name = 'Query', group = 2) {
@@ -57,6 +59,7 @@ function setup(file, props = {}, options = {}) {
     removeEventListener() {},
   };
   const component = loadScriptSetup(new URL(file, root), {
+    tableFilterOptions,
     ServicesInstance: { favorite: services },
     useStore: () => store,
     useLocale: () => ({ $t: (text) => text }),

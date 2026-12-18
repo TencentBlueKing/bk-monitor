@@ -45,6 +45,7 @@ import useLocale from '@/shared/composables/use-locale';
 import useResizeObserver from '@/shared/composables/use-resize-observe';
 
 import useUtils from '@/shared/composables/use-utils';
+import { tableFilterOptions } from '@/shared/ui/table/table-state';
 import TableComponent from '@/features/collection/current/components/common-comp/table-component';
 import { tenantManager, UserInfoLoadedEventData } from '@/features/retrieval/core/tenant-manager';
 
@@ -624,15 +625,6 @@ export default defineComponent({
       </div>
     );
 
-    const getColumnsFilter = (filterList: FilterOption[]) => ({
-      type: 'single',
-      list: [{ label: t('全部'), value: '' }, ...filterList],
-      confirmEvents: ['onChange'],
-      popupProps: {
-        overlayInnerClassName: 't-table__list-filter-input--sticky custom-filter-popup',
-      },
-    });
-
     const columns = computed(() => [
       {
         title: t('模板名称 / 描述'),
@@ -646,7 +638,7 @@ export default defineComponent({
         title: t('清洗方式'),
         colKey: 'clean_type',
         width: 170,
-        filter: getColumnsFilter(formatFilters.value),
+        filter: tableFilterOptions(formatFilters.value, false, { allLabel: t('全部'), compact: true }),
         cell: (_h: unknown, { row }: { row: CleanTemplateItem }) => (
           <span class={['clean-type-tag', CLEAN_TYPE_CLASS_MAP[row.clean_type]]}>{getFormatName(row)}</span>
         ),
@@ -687,14 +679,14 @@ export default defineComponent({
         title: t('创建'),
         colKey: 'created_by',
         width: 190,
-        filter: getColumnsFilter(createdByFilters.value),
+        filter: tableFilterOptions(createdByFilters.value, false, { allLabel: t('全部') }),
         cell: (_h: unknown, { row }: { row: CleanTemplateItem }) => renderOperatorTime(row.created_by, row.created_at),
       },
       {
         title: t('最近更新'),
         colKey: 'updated_by',
         width: 190,
-        filter: getColumnsFilter(updatedByFilters.value),
+        filter: tableFilterOptions(updatedByFilters.value, false, { allLabel: t('全部') }),
         cell: (_h: unknown, { row }: { row: CleanTemplateItem }) => renderOperatorTime(row.updated_by, row.updated_at),
       },
       {

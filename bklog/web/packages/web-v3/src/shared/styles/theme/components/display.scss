@@ -1575,30 +1575,123 @@
   }
 }
 
-:root .t-popup__content.custom-filter-popup {
+:root .bklog-table-filter-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--bklog-space-4);
+  vertical-align: middle;
+  margin: 0;
   padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
 
-  .t-table__filter-pop-content,
-  .t-table__filter-pop-content-inner,
-  .t-radio-group,
-  &.t-table__list-filter-input--sticky .t-table__filter-pop-content .t-table__filter-pop-content-inner .t-radio-group {
+  &:not(:has(span)) {
+    margin-inline-start: var(--bklog-space-4);
+  }
+
+  .filter-icon {
+    color: var(--bk-text-icon);
+    font-size: var(--bklog-space-12);
+    line-height: 1;
+  }
+
+  &:is(:hover, :focus-visible, [aria-expanded='true'], [aria-pressed='true'], .is-filtered) .filter-icon,
+  .filter-icon.is-filtered {
+    color: var(--td-brand-color);
+  }
+
+  &:focus-visible {
+    outline: var(--bklog-border-width) solid var(--td-brand-color);
+    outline-offset: var(--bklog-space-2);
+  }
+}
+
+:root .t-table__filter-icon-wrap:has(.bklog-table-filter-trigger) {
+  width: auto;
+  margin-left: var(--bklog-space-4);
+  gap: var(--bklog-space-4);
+
+  .bklog-table-filter-trigger {
+    margin: 0;
+  }
+}
+
+// 原生表格与自绘表头共用面板外观，仅列表参与滚动。
+:root .t-popup__content.bklog-table-filter {
+  --bklog-filter-hover: var(--bklog-option-surface-hover);
+  --bklog-filter-available: calc(100vw - var(--bklog-space-16));
+
+  box-sizing: border-box;
+  width: max-content;
+  min-width: min(var(--bklog-table-filter-min-width), var(--bklog-filter-available));
+  max-width: min(var(--bklog-table-filter-max-width), var(--bklog-filter-available));
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--bklog-panel-radius);
+  background: var(--td-bg-color-container);
+  box-shadow: var(--bklog-dropdown-shadow);
+  font-size: var(--bklog-font-body);
+
+  &.bklog-table-filter--compact {
+    max-width: min(var(--bklog-table-filter-compact-width), var(--bklog-filter-available));
+  }
+
+  &:has(.bklog-table-filter__footer, .t-table__filter--bottom-buttons) {
+    min-width: min(var(--bklog-table-filter-compact-width), var(--bklog-filter-available));
+  }
+
+  // 搜索时选项会变化，保持输入框与操作区位置稳定。
+  &:has(.bklog-table-filter__search) {
+    width: var(--bklog-table-filter-max-width);
+  }
+
+  .bklog-table-filter__panel,
+  .t-table__filter-pop-content {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - var(--bklog-space-32) * 2);
+  }
+
+  .bklog-table-filter__search {
+    flex: none;
+    box-sizing: border-box;
+    padding: var(--bklog-space-8) var(--bklog-space-12) var(--bklog-space-4);
+  }
+
+  .bklog-table-filter__options,
+  .t-table__filter-pop-content-inner {
+    box-sizing: border-box;
+    max-height: calc(8 * var(--bklog-control-size-medium) + var(--bklog-space-8));
+    min-height: 0;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    padding: var(--bklog-space-4) 0;
+  }
+
+  .bklog-table-filter__empty {
+    padding: var(--bklog-space-12);
+    color: var(--td-text-color-disabled);
+    text-align: center;
+  }
+
+  :is(.t-radio-group, .t-checkbox-group) {
+    display: flex;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 0;
+    width: 100%;
     margin: 0;
     padding: 0;
   }
 
-  .t-table__filter-pop-content-inner {
-    padding-block: var(--bklog-space-4);
-  }
-
-  .t-radio-group {
-    display: flex;
-    flex-direction: column;
-    gap: 0;
-  }
-
-  .t-radio {
+  :is(.t-radio, .t-checkbox) {
     display: flex;
     align-items: center;
+    gap: var(--bklog-space-8);
     box-sizing: border-box;
     width: 100%;
     height: var(--bklog-control-size-medium);
@@ -1611,43 +1704,65 @@
       display: none;
     }
 
-    > .t-radio__label {
+    // 隐藏圆点后，透明 input 会盖住行首文字并截断 label 的点击和悬停。
+    > .t-radio__former {
+      pointer-events: none;
+    }
+
+    > :is(.t-radio__label, .t-checkbox__label) {
+      display: block;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
       margin: 0;
       padding: 0;
       font-size: var(--bklog-font-body);
       line-height: var(--bklog-line-height-body);
-      color: var(--bklog-text-secondary);
+      color: inherit;
     }
 
-    &:hover:not(.t-is-disabled) {
-      background-color: var(--bklog-option-surface-hover);
+    &:not(.t-is-disabled) {
+      color: var(--td-text-color-secondary);
+
+      &:hover {
+        background-color: var(--bklog-filter-hover);
+      }
+
+      &.t-is-checked {
+        color: var(--td-brand-color);
+        background-color: var(--td-brand-color-light);
+      }
     }
 
-    &.t-is-checked > .t-radio__label {
-      color: var(--bklog-brand-primary);
-    }
-
-    &.t-is-checked {
-      background-color: var(--bklog-brand-tint);
+    &:focus-visible {
+      outline: var(--bklog-border-width) solid var(--td-brand-color);
+      outline-offset: calc(-1 * var(--bklog-border-width));
     }
   }
+
+  .bklog-table-filter__footer,
+  .t-table__filter--bottom-buttons {
+    display: flex;
+    flex: none;
+    justify-content: flex-end;
+    gap: var(--bklog-space-8);
+    padding: var(--bklog-space-8) var(--bklog-space-12);
+    border-top: var(--bklog-border-width) solid var(--td-border-level-1-color);
+
+    > .t-button + .t-button {
+      margin-left: 0;
+    }
+  }
+}
+
+:root[theme-mode='dark'] .t-popup__content.bklog-table-filter {
+  --bklog-filter-hover: var(--td-bg-color-container-hover);
 }
 
 :root .t-table {
   .t-table__header :is(.t-table__sort-icon, .t-table__filter-icon) > svg {
     font-size: var(--bklog-space-12);
-  }
-
-  .t-table__filter-icon-wrap .filter-icon {
-    color: var(--bklog-text-placeholder);
-    font-size: 13px;
-    line-height: 1;
-  }
-
-  .t-table__filter-icon-wrap:hover .filter-icon,
-  .t-table__filter-icon.t-is-focus .filter-icon,
-  .t-table__filter-icon-wrap .filter-icon.is-filtered {
-    color: var(--bklog-brand-primary);
   }
 
   .t-table__header > tr > th:not(.t-table__th-drag, .t-table__expandable-icon-cell),
