@@ -42,7 +42,7 @@ class RUMEvent(Enum):
     def event_template(self):
         body_template = {
             "app_create": _(
-                "\n有新 RUM 应用创建，请关注！"
+                "[RUM] 有新应用创建，请关注！"
                 "\n应用名称：{app_name},"
                 "\n应用别名：{app_alias}, "
                 "\n业务 ID：{bk_biz_id}, "
@@ -51,7 +51,7 @@ class RUMEvent(Enum):
                 "\n创建时间：{operate_time}"
             ),
             "app_update": _(
-                "\n有 RUM 应用更新，请关注！"
+                "[RUM] 有应用更新，请关注！"
                 "\n应用名称：{app_name},"
                 "\n应用别名：{app_alias}, "
                 "\n业务 ID：{bk_biz_id}, "
@@ -101,15 +101,14 @@ def report_rum_application_event(bk_biz_id, application_id, rum_event: RUMEvent)
     """
     logger.info(f"[report_rum_application_event] task start, bk_biz_id({bk_biz_id}), application_id({application_id})")
 
+    config_info = settings.APM_CUSTOM_EVENT_REPORT_CONFIG
+    if not config_info.get("data_id") or not config_info.get("token"):
+        logger.info("[report_rum_application_event] incomplete APM_CUSTOM_EVENT_REPORT_CONFIG, skip")
+        return
+
     application = Application.objects.get(application_id=application_id)
     data = build_event_body(application, bk_biz_id, rum_event)
-    config_info = settings.RUM_CUSTOM_EVENT_REPORT_CONFIG
-    data_id = config_info.get("data_id", "")
-    token = config_info.get("token", "")
-    if config_info and token:
-        custom_report_tool(data_id).send_data_by_http(data, token)
-    else:
-        logger.info("[report_rum_application_event] config is empty, do nothing")
+    custom_report_tool(config_info["data_id"]).send_data_by_http(data, config_info["token"])
 
     logger.info(
         f"[report_rum_application_event] task finished, bk_biz_id({bk_biz_id}), application_id({application_id})"
