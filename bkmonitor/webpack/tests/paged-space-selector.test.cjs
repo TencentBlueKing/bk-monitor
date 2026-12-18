@@ -195,10 +195,11 @@ test('keyboard and visible continuation work across empty pages and independent 
   f.take('alert').resolve(page([], 'B'));
   await tick();
   assert.deepEqual(f.ids(), []);
-  const next = f.clickText('加载更多...');
+  const next = Promise.resolve();
   f.take('allowed', { cursor: 'A' }).resolve(page([row(7)], 'C'));
   f.take('alert', { cursor: 'B' }).resolve(page([alert(8)]));
   await next;
+  await tick();
   assert.deepEqual(f.ids(), [7, 8]);
   f.key('ArrowDown');
   assert.equal(f.state.highlightId, 8);
@@ -287,7 +288,7 @@ for (const trigger of ['load more', 'ArrowDown']) {
     const f = await searchWithAlertContinuation([123]);
     assert.equal(f.state.highlightId, 123);
     if (trigger === 'ArrowDown') f.key('ArrowDown');
-    else f.clickText('加载更多...');
+    else f.state.loadNext();
     f.take('alert', { cursor: 'more' }).resolve(page([alert(12)]));
     await tick();
     assert.deepEqual(f.ids(), [12, 123]);
@@ -302,7 +303,7 @@ test('loading more preserves a keyboard choice that returned to the first row', 
   const f = await searchWithAlertContinuation([123, 124]);
   f.key('ArrowDown');
   f.key('ArrowUp');
-  const next = f.clickText('加载更多...');
+  const next = f.state.loadNext();
   f.take('alert', { cursor: 'more' }).resolve(page([alert(12)]));
   await next;
   assert.deepEqual(f.ids(), [12, 123, 124]);
@@ -415,7 +416,7 @@ test('local subset and older services continue to use the consumer-supplied list
 });
 
 for (const retry of [false, true]) {
-  test(`a bubbling ${retry ? 'retry' : 'load more'} click stays inside after loading removes the button`, async () => {
+  test(`a bubbling ${retry ? 'retry click' : 'empty-page continuation'} stays inside after loading`, async () => {
     const f = fixture({ value: [2] });
     f.take('allowed', { bk_biz_ids: '2' }).resolve(page([row(2)]));
     await tick();
@@ -428,7 +429,7 @@ for (const retry of [false, true]) {
     if (retry) search.reject(new Error('unavailable'));
     else search.resolve(page([], 'sparse-tail'));
     await tick();
-    const action = f.clickText(retry ? '部分空间未能确认，请重试' : '加载更多...', true);
+    const action = retry ? f.clickText('部分空间未能确认，请重试', true) : Promise.resolve();
     const next = f.take('allowed', { query: 'sparse', cursor: retry ? undefined : 'sparse-tail' });
     assert.equal(f.state.isOpen, true);
     next.resolve(page([row(304)]));

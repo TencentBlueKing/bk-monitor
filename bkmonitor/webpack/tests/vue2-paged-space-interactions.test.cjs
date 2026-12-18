@@ -168,10 +168,7 @@ function fixture(api, isSuperUser = false) {
         enter: () => input()['on-enter'](select.keyword),
         groups: () => select.bizListFilter.map(g => [g.name, g.children.map(row => row.id)]),
         button: label => find(select.render(), node => node.type === 'button' && node.children.includes(label)),
-        loading: () => {
-          const list = find(select.render(), node => node.type === List.default);
-          return !!find(create(List.default, list.props).render(), node => node.props?.role === 'status');
-        },
+        loading: () => !!find(select.render(), node => node.props?.role === 'status'),
         blur: () => input()['on-blur'](),
         flushBlur: () => timers.filter(timer => timer.delay === 200).forEach(timer => timer.callback()),
       };
@@ -519,7 +516,8 @@ test('dashboard reopens the same grouped menu and cursor without requesting its 
   assert.deepEqual(d.groups(), groups);
   assert.equal(d.select.demo.id, 8);
   assert.equal(d.select.highlightId, 3);
-  await d.button('加载更多').props.onClick();
+  assert.equal(d.button('加载更多'), undefined);
+  await d.select.loadDirectory(true);
   d.close();
   d.open();
   assert.deepEqual(d.groups().at(-1)[1], [8, 3, 4]);
