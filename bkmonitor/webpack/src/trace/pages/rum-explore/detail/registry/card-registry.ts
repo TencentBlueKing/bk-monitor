@@ -348,6 +348,51 @@ const CARD_DESCRIPTORS: Record<string, IRumCardDescriptor> = {
     ];
   },
 
+  /* ---------------- Session ---------------- */
+
+  /**
+   * 停留时长：会话持续时长（微秒自适应换算），标题右侧展示活跃 / 关闭状态胶囊，与 View 停留时长同口径。
+   * is_active 为 null 表示生命周期未知，按协议不展示状态胶囊。
+   */
+  'session.key_info.duration': data => {
+    const { text: value, suffix } = durationParts(data.duration);
+    const isActive = data.is_active;
+    return [
+      {
+        label: t('停留时长'),
+        value: text(value),
+        unit: suffix ? { text: suffix.trim() } : undefined,
+        status:
+          isActive === null || isActive === undefined
+            ? undefined
+            : { active: !!isActive, text: isActive ? t('活跃') : t('关闭') },
+        cardCls: 'session-card',
+      },
+    ];
+  },
+
+  /**
+   * 会话各项计数（设计稿：访问页面数 / 操作数 / API 请求数 / 请求失败数 / JS 异常数）。
+   * 请求失败数与 JS 异常数分别以危险 / 警告语义着色。
+   */
+  'session.key_info.counts': data => [
+    { label: t('访问页面数'), value: text(formatCount(data.view_count)), cardCls: 'session-card' },
+    { label: t('操作数'), value: text(formatCount(data.action_count)), cardCls: 'session-card' },
+    { label: t('API 请求数'), value: text(formatCount(data.request_count)), cardCls: 'session-card' },
+    {
+      label: t('请求失败数'),
+      value: text(formatCount(data.request_error_count)),
+      tone: RumCardToneEnum.DANGER,
+      cardCls: 'session-card',
+    },
+    {
+      label: t('JS 异常数'),
+      value: text(formatCount(data.js_error_count)),
+      tone: RumCardToneEnum.WARNING,
+      cardCls: 'session-card',
+    },
+  ],
+
   /* ---------------- View ---------------- */
 
   /**

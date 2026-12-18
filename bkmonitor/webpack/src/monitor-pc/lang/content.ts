@@ -711,4 +711,10 @@ export default {
   脚本线索: 'Script clue',
   脚本触发来源: 'Script trigger source',
   源码字符位置: 'Source character position',
+  'API 请求数': 'API request count',
+  会话概况: 'Session overview',
+  'JS 异常数': 'JS exception count',
+  访问页面数: 'Number of accessed pages',
+  操作数: 'Number of operations',
+  请求失败数: 'Number of failed requests',
 };

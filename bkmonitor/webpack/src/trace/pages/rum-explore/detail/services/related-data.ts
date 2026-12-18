@@ -105,7 +105,7 @@ export async function getActionRelated(
       cal_type: 'count',
       field: 'attributes.span_type',
       filters: [
-        { key: 'attributes.action.ids', operator: 'exists', value: [actionId] },
+        { key: 'attributes.action.ids', operator: 'equal', value: [actionId] },
         { key: 'attributes.session.id', operator: 'equal', value: [sessionId] },
         { key: 'attributes.view.id', operator: 'equal', value: [viewId] },
         { key: 'attributes.span_type', operator: 'equal', value: ['resource', 'error', 'long_task'] },
@@ -239,10 +239,17 @@ export async function getViewRelated(
   mode: RumModeType,
   detail: IRumRecordDetail
 ): Promise<IRumViewRelated | null> {
-  const viewId = String(detail.origin_data?.attributes?.['view.id'] || '');
-  const sessionId = String(
-    detail.overview?.items?.find(item => item.field_name === 'attributes.session.id')?.value ?? ''
-  );
+  /**
+   * View 详情的 view.id / session.id 落在 origin_data.attributes（ViewSpec 声明的原始字段），
+   * 公共信息项（overview.items）不包含 session.id，仅作兜底；两处都缺失时才不请求。
+   */
+  const readId = (field: string): string => {
+    const fromOrigin = detail.origin_data?.attributes?.[field.replace('attributes.', '')];
+    const fromOverview = detail.overview?.items?.find(item => item.field_name === field)?.value;
+    return String(fromOrigin || fromOverview || '');
+  };
+  const viewId = readId('attributes.view.id');
+  const sessionId = readId('attributes.session.id');
   if (!viewId || !sessionId) return null;
   const timeRange = { start_time: context.end_time - 86400, end_time: context.end_time + 86400 };
   const baseFilters: IRumFilter[] = [

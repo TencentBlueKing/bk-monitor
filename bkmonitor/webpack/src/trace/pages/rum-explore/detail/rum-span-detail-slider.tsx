@@ -669,7 +669,7 @@ export default defineComponent({
         { id: RumDetailTabEnum.BASIC, icon: 'icon-mc-list', label: t('基础信息') },
         {
           id: RumDetailTabEnum.TRACE_CONTEXT,
-          icon: 'icon-Tracing',
+          icon: isSession.value ? 'icon-timeline' : 'icon-Tracing',
           label: isSession.value ? t('时间轴') : t('链路上下文'),
         },
       ];
@@ -692,7 +692,7 @@ export default defineComponent({
     }
 
     function renderBasicInfo() {
-      /** 会话层级只展示原始数据：无关联 Trace 提示，也不渲染 span 区块 */
+      /** 会话层级无关联 Trace 提示；「会话概况」区块由接口 key_info 下发，其余 span 区块按类型渲染 */
       return (
         <div class='rum-detail-card'>
           {!isSession.value && isXhrOrFetch.value && traceInfo.value ? (
@@ -723,7 +723,7 @@ export default defineComponent({
               theme='info'
             />
           ) : null}
-          {isSession.value ? null : <DetailSections sections={sectionVMs.value} />}
+          <DetailSections sections={sectionVMs.value} />
           <OriginDataPanel
             blocks={blocks.value}
             keywords={keywords.value}

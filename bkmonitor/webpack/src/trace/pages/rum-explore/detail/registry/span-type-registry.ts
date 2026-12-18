@@ -144,30 +144,78 @@ const locateRelatedCount =
     ctx.handlers?.locateRelatedCount?.(spanType, actionId);
   };
 
-/** 从 Error 详情的关键信息里还原「同一个错误」的过滤条件 */
-function buildErrorFilters(detail: IRumRecordDetail): IRumFilter[] {
-  const keyInfo = detail.sections?.find(section => section.key === SectionKeyEnum.KEY_INFO);
-  const data = (keyInfo?.data ?? {}) as Record<string, Record<string, unknown>>;
-  const source = data.source ?? {};
-  const errorType = data.error_type ?? {};
-  const fields = [
+/** Error 来源缺失时按 window.error 的字段口径兜底（见接口协议 3.3 注 [1]） */
+const DEFAULT_ERROR_SOURCE = 'window.error';
+
+/** origin_data.attributes 内的字段前缀 */
+const ATTRIBUTES_FIELD_PREFIX = 'attributes.';
+
+/** 主 exception 事件内的字段前缀（落在 events.attributes.exception.*） */
+const EVENTS_ATTRIBUTES_FIELD_PREFIX = 'events.attributes.';
+
+/**
+ * 各错误来源下用于定位「同一个错误」的匹配字段（对齐接口协议 3.3）；
+ * attributes.* 取自 origin_data.attributes，events.attributes.exception.* 取自主 exception 事件。
+ */
+const ERROR_SOURCE_MATCH_FIELDS: Record<string, string[]> = {
+  'window.error': [
     'attributes.code.filepath',
     'attributes.code.lineno',
     'attributes.code.column',
     'events.attributes.exception.type',
-  ];
-  const merged = { ...source, ...errorType };
-  return fields
-    .filter(field => merged[field] !== undefined && merged[field] !== null && merged[field] !== '')
-    .map(field => ({ key: field, operator: 'equal', value: [String(merged[field])] }));
+  ],
+  resource: ['attributes.url.full'],
+  csp: ['attributes.csp.effective_directive', 'attributes.csp.disposition', 'attributes.csp.blocked_uri'],
+  blank_screen: ['attributes.view.url_template', 'attributes.blank_screen.reason'],
+  unhandledrejection: ['events.attributes.exception.message', 'events.attributes.exception.type'],
+  console: ['events.attributes.exception.message', 'events.attributes.exception.type'],
+  custom: ['events.attributes.exception.message', 'events.attributes.exception.type'],
+};
+
+/**
+ * 从 Error 的 origin_data 还原「同一个错误」的过滤条件（接口协议 3.3）：
+ * 按 attributes.error.source 选择匹配字段，来源存在时一并下发 error.source 的 equal 过滤；
+ * 字段取值优先取 attributes.*，异常消息 / 类型取主 exception 事件；缺失时按 window.error 兜底。
+ */
+function buildErrorFilters(detail: IRumRecordDetail): IRumFilter[] {
+  const attributes = (detail.origin_data?.attributes ?? {}) as Record<string, unknown>;
+  const rawSource = attributes['error.source'];
+  const source = rawSource === undefined || rawSource === null || rawSource === '' ? '' : String(rawSource);
+  const matchFields = ERROR_SOURCE_MATCH_FIELDS[source] ?? ERROR_SOURCE_MATCH_FIELDS[DEFAULT_ERROR_SOURCE];
+  const exceptionEvents = pickEventsByName(detail.origin_data, RUM_EVENT_NAME_EXCEPTION);
+
+  /** 逐条扫描 exception 事件取首个非空值，等价于取主 exception 事件的该字段 */
+  const readExceptionField = (field: string): unknown => {
+    for (const event of exceptionEvents) {
+      const value = event?.attributes?.[field];
+      if (value !== undefined && value !== null && value !== '') return value;
+    }
+    return undefined;
+  };
+
+  const filters: IRumFilter[] = [];
+  if (source) {
+    filters.push({ key: 'attributes.error.source', operator: 'equal', value: [source] });
+  }
+  for (const field of matchFields) {
+    const value = field.startsWith(EVENTS_ATTRIBUTES_FIELD_PREFIX)
+      ? readExceptionField(field.slice(EVENTS_ATTRIBUTES_FIELD_PREFIX.length))
+      : attributes[field.slice(ATTRIBUTES_FIELD_PREFIX.length)];
+    if (value === undefined || value === null || value === '') continue;
+    filters.push({ key: field, operator: 'equal', value: [String(value)] });
+  }
+  return filters;
 }
 
 /**
  * 从 origin_data.events 里按事件名取事件：堆栈与长任务脚本都逐字段取自同一条事件，
  * 不从 display 字段或 source_url 反解析。事件缺失时返回空数组。
  */
-function pickEventsByName(ctx: IRumCardResolveCtx, name: string): Array<{ attributes?: Record<string, unknown> }> {
-  const events = ctx.originData?.events;
+function pickEventsByName(
+  originData: Record<string, unknown> | undefined,
+  name: string
+): Array<{ attributes?: Record<string, unknown> }> {
+  const events = originData?.events;
   if (!Array.isArray(events)) return [];
   return events.filter(event => String(event?.name ?? '') === name);
 }
@@ -178,7 +226,7 @@ function pickEventsByName(ctx: IRumCardResolveCtx, name: string): Array<{ attrib
  * 未上报堆栈时隐藏入口。点击后展开原始数据面板 Events 块内的全部折叠分组并滚动过去。
  */
 function buildErrorExtraRows(ctx: IRumCardResolveCtx): IRumKeyInfoRowVM[] {
-  const stacktrace = pickEventsByName(ctx, RUM_EVENT_NAME_EXCEPTION)
+  const stacktrace = pickEventsByName(ctx.originData, RUM_EVENT_NAME_EXCEPTION)
     .map(event => String(event?.attributes?.[EXCEPTION_STACKTRACE_FIELD] ?? ''))
     .find(value => !!value);
   if (!stacktrace) return [];
@@ -198,7 +246,7 @@ function buildErrorExtraRows(ctx: IRumCardResolveCtx): IRumKeyInfoRowVM[] {
  * 每个脚本事件对应一行，四个字段都从同一条事件内取，不从 source_url 解析；耗时缺失展示 --。
  */
 function buildScriptRows(ctx: IRumCardResolveCtx): IRumScriptRowVM[] {
-  return pickEventsByName(ctx, RUM_EVENT_NAME_LONG_TASK_SCRIPT).map((event, index) => {
+  return pickEventsByName(ctx.originData, RUM_EVENT_NAME_LONG_TASK_SCRIPT).map((event, index) => {
     const attributes = event?.attributes ?? {};
     const sourceUrl = String(attributes['long_task.script.source_url'] ?? '');
     const rawDuration = attributes['long_task.script.duration'];
@@ -341,6 +389,17 @@ export const SPAN_TYPE_DETAIL_CONFIG: Record<string, IRumSpanTypeDetailConfig> =
     ],
     /** 影响面统计以 detail.origin_data 内的 Span end_time 为时间基准，详见 getErrorRelated */
     loadRelated: (context, mode, detail) => getErrorRelated(context, mode, buildErrorFilters(detail), detail),
+  },
+
+  session: {
+    /**
+     * Session 详情按设计稿只有「会话概况」一组卡片：
+     * 接口以 key_info（summary_cards）一次性下发 duration 与 counts 两个分组，
+     * 卡片描述符见 card-registry 的 session.key_info.*，区块编排见 section-transform-registry 的 buildSessionSections。
+     */
+    sectionTitles: {
+      [SectionKeyEnum.KEY_INFO]: () => t('会话概况'),
+    },
   },
 
   view: {
