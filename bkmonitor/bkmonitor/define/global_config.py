@@ -486,6 +486,10 @@ ADVANCED_OPTIONS = OrderedDict(
                 label="BCS 数据合流配置", default={"is_enabled": False, "k8s_metric_rt": "", "custom_metric_rt": ""}
             ),
         ),
+        (
+            "BCS_RULE_PATH_MIGRATIONS",
+            slz.DictField(label="BCS 全量导入规则改名（旧相对路径到新相对路径）", child=slz.CharField(), default={}),
+        ),
         ("SINGLE_VM_SPACE_ID_LIST", slz.ListField(label="使用独立VM集群的空间ID列表", default=[])),
         (
             "ALWAYS_RUNNING_FAKE_BCS_CLUSTER_ID_LIST",
@@ -524,6 +528,14 @@ ADVANCED_OPTIONS = OrderedDict(
         (
             "ACCESS_DATA_BATCH_PROCESS_THRESHOLD",
             slz.IntegerField(label="access数据批量处理触发阈值(0为不触发)", default=0),
+        ),
+        (
+            "ACD_SINGLE_TIMESTAMP_STRATEGY_IDS",
+            slz.ListField(
+                label="按单时间点送检的离群检测策略（仅独立采集组）",
+                default=[],
+                max_length=8,
+            ),
         ),
         ("ACCESS_DATA_BATCH_PROCESS_SIZE", slz.IntegerField(label="access数据批量处理单次处理量", default=50000)),
         ("BASE64_ENCODE_TRIGGER_CHARS", slz.ListField(label="需要base64编码的特殊字符", default=[])),

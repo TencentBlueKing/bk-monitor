@@ -26,6 +26,7 @@
 
 // 策略模块个性化的词条
 export default {
+  BCS内置: 'BCS built-in',
   添加查询: 'Add query',
   请填写计算表达式: 'Enter an expression',
   'strategy-目标IP': 'Target IP',

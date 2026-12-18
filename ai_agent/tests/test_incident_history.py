@@ -75,12 +75,42 @@ def _record(*, tenant="tenant", incident=True, ordinary=False):
     return {"role": "assistant", "content": "", "property": {"extra": {GENERATIVE_UI_EXTRA_KEY: collector.refs}}}
 
 
+@pytest.mark.parametrize("granted", [True, False])
+@pytest.mark.parametrize("legacy", [True, False])
+def test_report_replay_and_followup_require_native_alert_view(access, granted, legacy):
+    # 原生告警权限与 MCP 工具权限相反，验证两种情况下均以原生权限为准。
+    def check(tool, request, biz, *, native_only=False, **kwargs):
+        allowed = granted if native_only else not granted
+        return {"state": "granted" if allowed else "missing"}
+
+    access.alert.side_effect = check
+    collector = TurnPublicationCollector(**SCOPE, tenant_id="tenant")
+    ref = collector.publish(
+        "alert_conclusion",
+        {"variant": "unlinked", "fields": [{"label": "原因", "value": "protected"}]},
+        source_alert_id="42",
+        query_context={} if legacy else {"requires_alert_view": True},
+    )
+    collector.bind(assistant_message_id="answer")
+    row = {"role": "assistant", "content": "", "property": {"extra": {GENERATIVE_UI_EXTRA_KEY: collector.refs}}}
+    content = hydrate_history_records([row], **SCOPE)[0]["content"]
+    token = ref["publication_id"] + ".0"
+    if granted:
+        assert "protected" in content
+        assert resolve_followup(token, **SCOPE)["alert_id"] == "42"
+    else:
+        assert content == UNAUTHORIZED_PLACEHOLDER
+        with pytest.raises(PermissionDenied):
+            resolve_followup(token, **SCOPE)
+    access.incident.assert_not_called()
+
+
 def test_recheck_once_per_replay_and_keep_ordinary_card_when_access_revoked(access):
     record = _record(ordinary=True)
     allowed = hydrate_history_records([record, record], **SCOPE)
     assert all("protected" in row["content"] for row in allowed)
     access.incident.assert_called_once_with("request", 7, ("view_incident",))
-    access.alert.assert_called_once_with("alert-tool", "request", 7)
+    access.alert.assert_called_once_with("alert-tool", "request", 7, native_only=True)
 
     access.alert.return_value = {"state": "missing"}
     denied = hydrate_history_records(allowed, **SCOPE)

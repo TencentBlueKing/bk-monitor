@@ -1492,6 +1492,9 @@ class DeleteStrategyConfigResource(Resource):
         else:
             strategy_ids = params["ids"]
 
+        # 删除屏蔽前校验整批策略，避免拒绝删除后丢失原有屏蔽。
+        StrategyModel.ensure_editable(strategy_ids)
+
         # 删除相关联的屏蔽
         from bkmonitor.models import Shield
 
@@ -1916,6 +1919,16 @@ class BulkEditStrategyResource(Resource):
         edit_data = params["edit_data"]
 
         strategies = StrategyModel.objects.filter(bk_biz_id=bk_biz_id, id__in=params["id_list"])
+        if set(edit_data) == {"is_enabled"}:
+            # 旧接口会重写整条策略，内置策略的开关单独走局部更新。
+            managed_ids = [strategy.id for strategy in strategies if strategy.bcs_rule_key]
+            if managed_ids:
+                resource.strategies.update_partial_strategy_v2(
+                    bk_biz_id=bk_biz_id, ids=managed_ids, edit_data=edit_data
+                )
+                strategies = strategies.filter(bcs_rule_key__isnull=True)
+        else:
+            StrategyModel.ensure_editable(params["id_list"])
 
         for strategy in Strategy.from_models(strategies):
             self.update(strategy, edit_data)

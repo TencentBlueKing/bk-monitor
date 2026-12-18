@@ -27,7 +27,7 @@
 import { join } from '@/shared/global/utils/path';
 import { requestJson } from '@/platform/request/index';
 import { EventEmitter } from './event';
-import { resolveUserWebApiRoot } from './user-api-root';
+import { resolveUserWebApiRoot } from '@/platform/http/user-api-root';
 
 // 用户信息接口定义
 interface UserDisplayInfo {

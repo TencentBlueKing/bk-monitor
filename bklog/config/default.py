@@ -1400,8 +1400,8 @@ BK_APP_TENANT_ID = "system"
 ALL_TENANT_SET_ID = 1
 # 已经初始化的租户列表
 INITIALIZED_TENANT_LIST = [BK_APP_TENANT_ID]
-# 兼容非多租户模式
-APIGW_ENABLED = not (ENABLE_MULTI_TENANT_MODE or "test" in sys.argv)
+# Blueapps 用此开关在 ready 中从 ESB 拉取公钥。网关 JWT 验签独立使用 sync_apigw 同步的公钥。
+APIGW_ENABLED = not (ESB_DISABLED or ENABLE_MULTI_TENANT_MODE or "test" in sys.argv)
 USE_APIGW = ESB_DISABLED or os.getenv("BKAPP_USE_APIGW", "false").lower() == "true"
 
 # 与监控统一的 NodeMan V3 环境级总开关。为 true 时强制准入，其余取值为 false 并按 DB 灰度。

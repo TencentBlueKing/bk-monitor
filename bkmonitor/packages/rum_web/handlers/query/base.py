@@ -71,6 +71,7 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
         "parent_span_id",
         "attributes.session.id",
         "attributes.view.id",
+        "attributes.websocket.connection.id",
     }
 
     VIRTUAL_OPERATORS = {FilterOperator.EQUAL, FilterOperator.NOT_EQUAL}

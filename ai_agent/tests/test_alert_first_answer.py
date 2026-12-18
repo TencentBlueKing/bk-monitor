@@ -56,6 +56,7 @@ def spans(monkeypatch):
         ("forbidden", None),
     ],
 )
+@pytest.mark.usefixtures("authorized_web_history")
 def test_report_first_answer(settings, monkeypatch, spans, case, expected):
     for feature in ("TOOL_CONTENT", "TOOL_DEFINITIONS"):
         monkeypatch.setenv(f"BKAI_OTEL_HERMES_CAPTURE_{feature}", "false")
@@ -250,21 +251,31 @@ def test_report_first_answer(settings, monkeypatch, spans, case, expected):
         "empty": ["instances", "logs"],
         "invalid": ["instances", "logs"],
     }.get(expected, ["timeline"] if case == "ready" else [])
+    if case not in {"running", "error"}:
+        queries = ["start", *queries]
     assert rows[-1]["property"]["extra"]["alert_queries"] == queries
+    # 未发布诊断卡片时，已核验的监控时间线和追问不应在重新打开会话时消失。
+    if case != "ready":
+        settings.AI_AGENT_STREAM_PROTOCOL = "agui"
+        replay = agui_api.frontend_history({"data": rows}, session_code="session", username="alice", bk_biz_id=7)
+        assert answer in replay[-1]["content"]
+        assert replay[-1]["property"]["extra"]["alert_queries"] == queries
     assert frames[-2]["name"] == "monitor.report_suggestions"
     questions = frames[-2]["value"]["questions"]
-    assert len(questions) == len(queries) and all("告警 42" in q for q in questions)
+    assert len(questions) == min(3, len(queries)) and all("告警 42" in q for q in questions)
     # 主回答没有调用推荐模型。独立接口接收本轮可查范围，问题由模型自由措辞。
-    model = Mock(return_value=json.dumps([{"intent": queries[0], "question": "下一步如何验证？"}] if queries else []))
+    readonly = [kind for kind in queries if kind != "start"]
+    fixed = ["重新分析告警 42"] if "start" in queries else []
+    model = Mock(return_value=json.dumps([{"intent": readonly[0], "question": "下一步如何验证？"}] if readonly else []))
     monkeypatch.setattr(prompt_suggestions, "_call_model", model)
     suggestions = prompt_suggestions.suggest_for_session(
         interface, session_code="session", username="alice", agent_code="agent", bk_biz_id="7"
     )
-    if queries:
-        assert suggestions == ["下一步如何验证？"]
-        assert set(model.call_args.args[2]["capabilities"]) == set(queries)
+    if readonly:
+        assert suggestions == [*fixed, "下一步如何验证？"]
+        assert set(model.call_args.args[2]["capabilities"]) == set(readonly)
     else:
-        assert suggestions == []
+        assert suggestions == fixed
         model.assert_not_called()
     lookup.assert_called_once()
     expected_reads = ["get_alert_info"] if expected == "changed" or case in ("detail_denied", "unsupported") else []
@@ -466,5 +477,6 @@ def test_report_uses_only_shown_evidence_without_another_read(is_mock):
         # 返回 None 才不会把测试告警记成可以续查的真实目标。
         assert questions is None and "测试数据" in done["content"]
     else:
-        assert "3 组 Trace、1 组日志" in done["content"]
-        assert questions == ["查看告警 42 的时间线", "告警 42 的错误日志能和 Trace 对上吗？"]
+        assert done["content"] == "以下是这条告警的分析结果。"
+        assert "3 组 Trace" not in done["content"]
+        assert questions == ["重新分析告警 42", "查看告警 42 的时间线", "告警 42 的错误日志能和 Trace 对上吗？"]

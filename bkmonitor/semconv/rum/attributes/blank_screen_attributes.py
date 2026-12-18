@@ -17,20 +17,20 @@ from semconv.rum.constants import BlankScreenPhase, BlankScreenReason
 
 BLANK_SCREEN_PHASE = FieldSpec(
     field_name="blank_screen.phase",
-    field_alias=_("白屏记录阶段"),
+    field_alias=_("白屏检测阶段"),
     option_values=BlankScreenPhase,
     extra_config={"hover": hover.BLANK_SCREEN_PHASE},
 )
 BLANK_SCREEN_REASON = FieldSpec(
     field_name="blank_screen.reason",
-    field_alias=_("白屏原因"),
+    field_alias=_("白屏判定依据"),
     option_values=BlankScreenReason,
     extra_config={"hover": hover.BLANK_SCREEN_REASON},
 )
 BLANK_SCREEN_EMPTY_RATIO = FieldSpec(field_name="blank_screen.empty_ratio", field_alias=_("空白点占比"))
 BLANK_SCREEN_EMPTY_SAMPLE_COUNT = FieldSpec(
     field_name="blank_screen.empty_sample_count",
-    field_alias=_("空白点数量"),
+    field_alias=_("空白点数"),
     field_type=FieldTypeEnum.LONG.value,
 )
 BLANK_SCREEN_VALID_SAMPLE_COUNT = FieldSpec(

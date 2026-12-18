@@ -65,7 +65,7 @@ test('queue preserves duplicate entries, filter removal and selective route canc
 });
 
 // Exercise the actual service resolver and Axios interceptors without a network request.
-function createClient(t) {
+function createClient(t, getLocale = () => 'en') {
   const previous = globalThis.window;
   globalThis.window = { location: { hash: '' } };
   const store = {};
@@ -81,7 +81,7 @@ function createClient(t) {
     '@/shared/lib/bus': {},
     '@/shared/lib/collector-api-error': { showCaughtApiError: message => errors.push(message) },
     '@/shared/lib/util': {},
-    '@/platform/i18n/i18n': { getLocale: () => 'en' },
+    '@/platform/i18n/i18n': { getLocale },
     '@/platform/http/service-registry.ts': {
       a: { read: { url: '/a', method: 'GET' }, write: { url: '/b', method: 'post' } },
     },
@@ -102,6 +102,22 @@ function createClient(t) {
     });
   return { http, calls, store };
 }
+
+test('internal requests respect explicit language and use the locale captured for cache matching', async t => {
+  let locale = 'en';
+  const { http, calls } = createClient(t, () => locale);
+  const header = 'X-Bk-Language-Code';
+  const cached = http.request('a/read', {}, { fromCache: true });
+  locale = 'zh-cn';
+  const current = http.request('a/read', {}, { fromCache: true });
+  const ordinary = http.request('a/read');
+  const explicit = http.request('a/read', {}, { headers: { [header]: 'en' } });
+  const external = http.request('a/read', { ext: { url: 'https://example.test/read' } });
+  await setImmediate();
+  assert.deepEqual(calls.map(({ config }) => config.headers.get(header)), ['en', 'zh-cn', 'zh-cn', 'en', undefined]);
+  for (const call of calls) call.finish();
+  await Promise.all([cached, current, ordinary, explicit, external]);
+});
 
 function createTestRouter(http) {
   window.parent = { postMessage() {} };

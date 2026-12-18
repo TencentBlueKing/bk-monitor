@@ -54,7 +54,7 @@ def trace_url(trace_id) -> str:
 
 def trace_footer(trace_id) -> str:
     if url := trace_url(trace_id):
-        return f"[查看 Trace ↗]({url})"
+        return f"[查看小鲸执行链路 ↗]({url})"
     if valid_trace_id(trace_id):
-        return f"Trace ID：`{trace_id}`"
+        return f"小鲸执行链路 ID：`{trace_id}`"
     return ""

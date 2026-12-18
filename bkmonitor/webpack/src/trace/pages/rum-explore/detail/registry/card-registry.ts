@@ -32,6 +32,7 @@ import type {
   IRumCardDescriptor,
   IRumCardFooterPart,
   IRumCardResolveCtx,
+  IRumHoverInfo,
   IRumRatingConfig,
   IRumSummaryCardVM,
 } from '../typings';
@@ -114,7 +115,7 @@ const vitalCard = (): IRumCardDescriptor => data => {
     {
       label: metric,
       value: text(formatValue),
-      hover: data.hover,
+      hover: data.hover as IRumHoverInfo,
       unit: { text: suffix.trim(), tone: ratingToneMap[hitRating] },
       tone: ratingToneMap[hitRating],
       cardCls: `vital-card ${ratingToneMap[hitRating]}`,
@@ -349,14 +350,22 @@ const CARD_DESCRIPTORS: Record<string, IRumCardDescriptor> = {
 
   /* ---------------- View ---------------- */
 
-  /** 停留时长：视图停留时间，原始值以 ms 存储并自适应换算展示 */
+  /**
+   * 停留时长：视图停留时间（微秒自适应换算），头部右侧展示活跃 / 关闭状态。
+   * is_active 为 null 表示生命周期未知，按协议不展示状态胶囊。
+   */
   'view.key_info.duration': data => {
-    const { text: value, suffix } = formatUnitValueParts(data['display.view.duration'], 'ms');
+    const { text: value, suffix } = formatUnitValueParts(data.duration, 'us');
+    const isActive = data.is_active;
     return [
       {
         label: t('停留时长'),
         value: text(value),
         unit: suffix ? { text: suffix.trim() } : undefined,
+        status:
+          isActive === null || isActive === undefined
+            ? undefined
+            : { active: !!isActive, text: isActive ? t('活跃') : t('关闭') },
         cardCls: 'view-card',
       },
     ];

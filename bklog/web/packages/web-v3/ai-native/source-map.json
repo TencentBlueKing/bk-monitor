@@ -26,20 +26,6 @@
       "previousTarget": "platform/compat/tdesign/legacy-control-styles.js"
     },
     {
-      "source": "adapters/tdesign/legacy-functional.js",
-      "target": "platform/compat/tdesign/legacy-functional.ts",
-      "sourceSha256": "5ed9043f7e47fb528d22d12e46822fd92fa8f0d9f959f6d85bca99e8e37cc578",
-      "targetSha256": "5ed9043f7e47fb528d22d12e46822fd92fa8f0d9f959f6d85bca99e8e37cc578",
-      "previousTarget": "platform/compat/tdesign/legacy-functional.js"
-    },
-    {
-      "source": "adapters/tdesign/legacy-slot.js",
-      "target": "platform/compat/tdesign/legacy-slot.ts",
-      "sourceSha256": "f46d120327509fb25a4e59a9997992fc04c1698cf0dc3ba53a83300b11227f2f",
-      "targetSha256": "f46d120327509fb25a4e59a9997992fc04c1698cf0dc3ba53a83300b11227f2f",
-      "previousTarget": "platform/compat/tdesign/legacy-slot.js"
-    },
-    {
       "source": "adapters/tdesign/runtime-contract.js",
       "target": "platform/compat/tdesign/native-vue-runtime.ts",
       "sourceSha256": "8f2450e7c7a892ce9bc23995bdcd48cf6989dc03d5939b06776f8702dd3fb173",
@@ -4906,32 +4892,14 @@
       "targetSha256": "83b1454eb3f70fa39bcc632d3fb17e62176d07b87eb8df2d8446c79a258e6061"
     },
     {
-      "source": "views/manage-v2/log-collection/components/list-main/table-list/index.tsx",
-      "target": "features/collection/current/components/list-main/table-list/index.tsx",
-      "sourceSha256": "4375acb350eca5451acd8bd72b17603de7d1442c8ee5e5590f445dbb44296cfe",
-      "targetSha256": "4375acb350eca5451acd8bd72b17603de7d1442c8ee5e5590f445dbb44296cfe"
-    },
-    {
-      "source": "views/manage-v2/log-collection/components/list-main/table-list/table-list-v1.scss",
-      "target": "features/collection/current/components/list-main/table-list/table-list-v1.scss",
-      "sourceSha256": "5c11cb0c7ad891c46109707b43000b67305c1152cc701ea00f0d1174fc5d1e90",
-      "targetSha256": "e975a03d06be014b3cad5748a2de852e2664cd326a8aad7120f93e1c153b3b4e"
-    },
-    {
-      "source": "views/manage-v2/log-collection/components/list-main/table-list/table-list-v1.tsx",
-      "target": "features/collection/current/components/list-main/table-list/table-list-v1.tsx",
-      "sourceSha256": "3f971c2540ff908ec517358ca34b6a50ddcf957a644983a3c8f69837ef79ab32",
-      "targetSha256": "33ee994ec6f495cf7205e9e4ba225d0c0593a8bf88c89518940b30fde81be83b"
-    },
-    {
       "source": "views/manage-v2/log-collection/components/list-main/table-list/table-list-v2.scss",
-      "target": "features/collection/current/components/list-main/table-list/table-list-v2.scss",
+      "target": "features/collection/current/components/list-main/table-list/table-list.scss",
       "sourceSha256": "e68b529440072c4ad6f7f7c1351a34c76c4e434605d62353b0211dfd4136386b",
       "targetSha256": "2135ec6a2e11b287f4909edacea377c7ae901adc4b2307060109c7990363f608"
     },
     {
       "source": "views/manage-v2/log-collection/components/list-main/table-list/table-list-v2.tsx",
-      "target": "features/collection/current/components/list-main/table-list/table-list-v2.tsx",
+      "target": "features/collection/current/components/list-main/table-list/table-list.tsx",
       "sourceSha256": "8d2da5167cdc936479f557af669a30455a6fddfc42fdb1bcbd60f17101fac72f",
       "targetSha256": "1f5cc3c2ccc4f56c40eeab147cf0393d74158df56743f9c636b35f37a2ad2452"
     },
@@ -5292,7 +5260,7 @@
     },
     {
       "source": "views/retrieve-core/static.util.ts",
-      "target": "features/retrieval/core/static.util.ts",
+      "target": "shared/utils/search-regexp.ts",
       "sourceSha256": "c52677181a24e2c49faf617c107a9569e91c99a7a0cd68351da8a64c230c4389",
       "targetSha256": "c52677181a24e2c49faf617c107a9569e91c99a7a0cd68351da8a64c230c4389"
     },
@@ -6237,9 +6205,11 @@
     },
     {
       "source": "views/retrieve-v2/search-result-panel/log-clustering/components/quick-create-subscription-drawer/quick-create-subscription.scss",
-      "target": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-create-subscription-drawer/quick-create-subscription.scss",
+      "target": "shared/styles/theme/components/overlays.scss",
       "sourceSha256": "991b5fa290e36c62907c5c0fe4791f680071219691d9eeb1322c492a4fc92923",
-      "targetSha256": "991b5fa290e36c62907c5c0fe4791f680071219691d9eeb1322c492a4fc92923"
+      "targetSha256": "991b5fa290e36c62907c5c0fe4791f680071219691d9eeb1322c492a4fc92923",
+      "previousTarget": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-create-subscription-drawer/quick-create-subscription.scss",
+      "reason": "Both quick subscription drawers use the shared overlay layout for a scrollable form, fixed actions and send confirmation."
     },
     {
       "source": "views/retrieve-v2/search-result-panel/log-clustering/components/quick-create-subscription-drawer/quick-create-subscription.tsx",
@@ -7336,12 +7306,6 @@
       "targetSha256": "39249caa5f8ce659c40a3a758d50dc015d46b8d64d50340b0f992cdb1fb151dc"
     },
     {
-      "source": "views/retrieve-v3/search-result/log-clustering/top-operation/email-subscription/create-subscription/index.scss",
-      "target": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/index.scss",
-      "sourceSha256": "113d488bdb07563dd5996222c87848161f13529a58ce8e53f1bb6c5e88838510",
-      "targetSha256": "113d488bdb07563dd5996222c87848161f13529a58ce8e53f1bb6c5e88838510"
-    },
-    {
       "source": "views/retrieve-v3/search-result/log-clustering/top-operation/email-subscription/create-subscription/index.tsx",
       "target": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/index.tsx",
       "sourceSha256": "87a7216148095aab81d67c79199a79544b432e72b856bd4133de083135116bc8",
@@ -7867,6 +7831,22 @@
   ],
   "excluded": [
     {
+      "source": "adapters/tdesign/legacy-functional.js",
+      "target": "platform/compat/tdesign/legacy-functional.ts",
+      "sourceSha256": "5ed9043f7e47fb528d22d12e46822fd92fa8f0d9f959f6d85bca99e8e37cc578",
+      "targetSha256": "5ed9043f7e47fb528d22d12e46822fd92fa8f0d9f959f6d85bca99e8e37cc578",
+      "previousTarget": "platform/compat/tdesign/legacy-functional.js",
+      "reason": "Retired precompiled functional render helpers; no V3 control registers the patch."
+    },
+    {
+      "source": "adapters/tdesign/legacy-slot.js",
+      "target": "platform/compat/tdesign/legacy-slot.ts",
+      "sourceSha256": "f46d120327509fb25a4e59a9997992fc04c1698cf0dc3ba53a83300b11227f2f",
+      "targetSha256": "f46d120327509fb25a4e59a9997992fc04c1698cf0dc3ba53a83300b11227f2f",
+      "previousTarget": "platform/compat/tdesign/legacy-slot.js",
+      "reason": "Retired slot and column registration hooks; the only importer was the unused functional patch."
+    },
+    {
       "source": "components/filter-rule/.DS_Store",
       "target": "features/collection/filter-rule/.DS_Store",
       "sourceSha256": "a6c45c2cdf7ea3e3fc5f936a91dc0cc3315753413366de981eec1db374b1ec54",
@@ -7977,6 +7957,38 @@
       "targetSha256": "8685c6e6fabc378998989818b6bd7b9cda21dad1aa62556c8882699b3b36604e",
       "previousTarget": "app/state/getters/index.ts",
       "reason": "Native Pinia migration: state ownership and named actions/selectors moved into this domain; legacy context, dictionaries and business commit/dispatch callers removed. See implementation batch 03 for effect tests and explicit Monitor boundary."
+    },
+    {
+      "source": "views/manage-v2/log-collection/components/list-main/table-list/table-list-v1.scss",
+      "target": "features/collection/current/components/list-main/table-list/table-list.scss",
+      "sourceSha256": "5c11cb0c7ad891c46109707b43000b67305c1152cc701ea00f0d1174fc5d1e90",
+      "targetSha256": "e975a03d06be014b3cad5748a2de852e2664cd326a8aad7120f93e1c153b3b4e",
+      "previousTarget": "features/collection/current/components/list-main/table-list/table-list-v1.scss",
+      "reason": "The unused legacy collection table and its styles are retired in favor of the active implementation."
+    },
+    {
+      "source": "views/manage-v2/log-collection/components/list-main/table-list/table-list-v1.tsx",
+      "target": "features/collection/current/components/list-main/table-list/table-list.tsx",
+      "sourceSha256": "3f971c2540ff908ec517358ca34b6a50ddcf957a644983a3c8f69837ef79ab32",
+      "targetSha256": "33ee994ec6f495cf7205e9e4ba225d0c0593a8bf88c89518940b30fde81be83b",
+      "previousTarget": "features/collection/current/components/list-main/table-list/table-list-v1.tsx",
+      "reason": "The unused legacy collection table and its styles are retired in favor of the active implementation."
+    },
+    {
+      "source": "views/manage-v2/log-collection/components/list-main/table-list/index.tsx",
+      "target": "features/collection/current/components/list-main/table-list/table-list.tsx",
+      "sourceSha256": "4375acb350eca5451acd8bd72b17603de7d1442c8ee5e5590f445dbb44296cfe",
+      "targetSha256": "4375acb350eca5451acd8bd72b17603de7d1442c8ee5e5590f445dbb44296cfe",
+      "previousTarget": "features/collection/current/components/list-main/table-list/index.tsx",
+      "reason": "The collection page binds props and refresh-index-group directly to the table."
+    },
+    {
+      "source": "views/retrieve-v3/search-result/log-clustering/top-operation/email-subscription/create-subscription/index.scss",
+      "target": "shared/styles/theme/components/overlays.scss",
+      "sourceSha256": "113d488bdb07563dd5996222c87848161f13529a58ce8e53f1bb6c5e88838510",
+      "targetSha256": "113d488bdb07563dd5996222c87848161f13529a58ce8e53f1bb6c5e88838510",
+      "previousTarget": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/index.scss",
+      "reason": "Both quick subscription drawers use the shared overlay layout for a scrollable form, fixed actions and send confirmation."
     }
   ]
 }

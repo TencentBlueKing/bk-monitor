@@ -374,6 +374,7 @@ export default class K8SCharts extends tsc<
               start_time: formatTimeRange[0],
               end_time: formatTimeRange[1],
               with_history: true,
+              count_mode: 'none',
               page_size: Math.abs(this.limit),
               page: 1,
               page_type: 'scrolling',

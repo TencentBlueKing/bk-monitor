@@ -34,6 +34,7 @@ from kernel_api.rpc.functions.admin.common import (
     serialize_option,
 )
 from metadata import models
+from metadata.models.data_link import MetricDorisPipeline
 
 FUNC_RESULT_TABLE_LIST = "admin.result_table.list"
 FUNC_RESULT_TABLE_DETAIL = "admin.result_table.detail"
@@ -496,6 +497,13 @@ def get_result_table_detail(params: dict[str, Any]) -> dict[str, Any]:
         "result_table": _serialize_result_table_detail(result_table),
         "summary": _build_result_table_summary(bk_tenant_id, table_id),
     }
+
+    if result_table.default_storage == "doris":
+        data["metric_data_link_name"] = (
+            MetricDorisPipeline.objects.filter(result_table=result_table, data_link__bk_tenant_id=bk_tenant_id)
+            .values_list("data_link_id", flat=True)
+            .first()
+        )
 
     if "options" in includes:
         data["options"] = [

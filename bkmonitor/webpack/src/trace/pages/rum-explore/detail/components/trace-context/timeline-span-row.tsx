@@ -64,6 +64,11 @@ export default defineComponent({
       type: Boolean,
       default: false,
     },
+    /** 当前定位到的搜索命中项：命中行中该行额外加橙色描边（其余命中行为浅橙底） */
+    activeMatchSpanId: {
+      type: String,
+      default: '',
+    },
   },
   emits: {
     fold: (_spanId: string, _kind: 'children' | 'same') => true,
@@ -234,11 +239,7 @@ export default defineComponent({
               class='supplement-value'
               mode={props.ellipsis}
               text={text}
-              v-overflow-tips={{
-                placement: 'bottom',
-                /** 补充信息可能是不带空格的长字符串，text-wrap 主题让过长文本在 tips 框内换行 */
-                theme: 'text-wrap',
-              }}
+              v-overflow-tips={{ placement: 'bottom' }}
             />
           </span>
         );
@@ -285,11 +286,7 @@ export default defineComponent({
               class='supplement-text'
               mode={props.ellipsis}
               text={getSupplementText()}
-              v-overflow-tips={{
-                placement: 'bottom',
-                /** 补充信息可能是不带空格的长字符串，text-wrap 主题让过长文本在 tips 框内换行 */
-                theme: 'text-wrap',
-              }}
+              v-overflow-tips={{ placement: 'bottom' }}
             />
           ) : (
             <span class='supplement-segments'>
@@ -321,6 +318,8 @@ export default defineComponent({
             'is-clickable': !data.isCurrent,
             'is-error': data.error,
             'is-located': data.isCurrent && props.locateActive,
+            'is-match': data.isMatch,
+            'is-match-active': data.isMatch && data.spanId === props.activeMatchSpanId,
           }}
           data-span-id={data.spanId}
           data-trace-id={data.traceId || undefined}

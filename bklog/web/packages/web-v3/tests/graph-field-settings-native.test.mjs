@@ -32,11 +32,7 @@ const file = new URL(
   '../src/features/retrieval/workbench/search-result-panel/graph-analysis/common/field-settings.vue',
   import.meta.url,
 );
-const source = new URL(
-  '../../web-v2/src/views/retrieve-v2/search-result-panel/graph-analysis/common/field-settings.vue',
-  import.meta.url,
-);
-function fixture(file, options) {
+function fixture(options) {
   const events = [];
   const component = loadScriptSetup(file, {
     h: Vue.h,
@@ -60,44 +56,51 @@ const options = () => ({
   hiddenFields: [],
   category: 'line',
 });
-test('native graph selectors preserve V2 field exclusions, numeric metrics and current selections', () => {
-  const before = fixture(source, options()),
-    after = fixture(file, options());
-  for (const key of ['xFieldOptions', 'yFieldOptions', 'dimensionsOptions'])
-    assert.deepEqual(
-      after.model[key].value.map((row) => ({ id: row.value, disabled: row.disabled })),
-      before.model[key].value.map((row) => ({ id: row.item, disabled: row.disabled })),
-    );
-  assert.deepEqual(
-    after.model.yFieldOptions.value.map((row) => row.value),
-    ['log_count'],
-  );
-  after.props.options.xFields = [];
-  after.props.options.dimensions = ['minute1'];
-  assert.deepEqual(
-    after.model.xFieldOptions.value.map((row) => row.value),
-    ['host'],
-  );
-  assert.ok(after.model.dimensionsOptions.value.some((row) => row.value === 'minute1'));
+
+test('graph selectors keep their own selection, exclude other axes and restrict metrics to numeric fields', () => {
+  const { props, model } = fixture(options());
+  const minute = { value: 'minute1', label: 'minute1', disabled: false };
+  const count = { value: 'log_count', label: 'log_count', disabled: false };
+  const host = { value: 'host', label: 'host', disabled: false };
+  assert.deepEqual(model.xFieldOptions.value, [minute, host]);
+  assert.deepEqual(model.yFieldOptions.value, [count]);
+  assert.deepEqual(model.dimensionsOptions.value, [host]);
+
+  props.options.xFields = [];
+  props.options.dimensions = ['minute1'];
+  assert.deepEqual(model.xFieldOptions.value, [host]);
+  assert.deepEqual(model.dimensionsOptions.value, [minute, host]);
+
+  props.options.yFields = [];
+  props.options.xFields = ['log_count'];
+  assert.deepEqual(model.yFieldOptions.value, []);
+  props.options.xFields = [];
+  assert.deepEqual(model.yFieldOptions.value, [count]);
 });
-test('selector changes retain V2 axis and value payloads without changing parent drafts', () => {
-  const f = fixture(file, options());
-  for (const [axis, value] of [
-    ['yFields', ['log_count']],
-    ['xFields', ['host']],
-    ['dimensions', 'minute1'],
-    ['hiddenFields', []],
-  ]) {
-    f.model.change(axis, value);
-    assert.deepEqual(f.events.at(-1), ['update', axis, value]);
-  }
+
+test('selector changes emit one update per axis without changing parent drafts', () => {
+  const f = fixture(options());
+  f.model.change('yFields', ['log_count']);
+  f.model.change('xFields', ['host']);
+  f.model.change('dimensions', 'minute1');
+  f.model.change('hiddenFields', []);
+  assert.deepEqual(f.events, [
+    ['update', 'yFields', ['log_count']],
+    ['update', 'xFields', ['host']],
+    ['update', 'dimensions', 'minute1'],
+    ['update', 'hiddenFields', []],
+  ]);
   assert.deepEqual(f.props.options, options());
 });
-test('hidden-field choices preserve the V2 last-visible-field guard and its tooltip', () => {
-  const f = fixture(file, { ...options(), category: 'table', hiddenFields: ['host', 'minute1'] });
+
+test('hidden-field choices disable only the last visible field and explain why', () => {
+  const f = fixture({ ...options(), category: 'table', hiddenFields: ['host', 'minute1'] });
   let rows = f.model.hiddenFieldOptions.value;
-  assert.equal(rows.find((row) => row.value === 'log_count').disabled, true);
-  assert.equal(rows.find((row) => row.value === 'host').disabled, false);
+  assert.deepEqual(rows.map((row) => [row.value, row.disabled]), [
+    ['minute1', false],
+    ['log_count', true],
+    ['host', false],
+  ]);
   assert.equal(rows.find((row) => row.value === 'log_count').content().props.content, '至少需要一个字段');
   f.props.options.hiddenFields = ['host'];
   rows = f.model.hiddenFieldOptions.value;

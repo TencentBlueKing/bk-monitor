@@ -87,10 +87,19 @@ def run_batch(items, migrate, *, route_refresh="rt_and_data_label", is_publish=T
     return {"results": results, "routes": routing}
 
 
+def _transfer_registrations(bk_tenant_id, data_id):
+    """状态检查和跳过远端检查的收尾入口共用同一组原链路登记。"""
+    links = models.DataLink.get_primary_links(bk_tenant_id=bk_tenant_id, bk_data_id=data_id)
+    sources = DataIdConfig.objects.filter(
+        bk_tenant_id=bk_tenant_id, bk_data_id=data_id, event_type_override__isnull=True
+    )
+    return links, sources
+
+
 def check_data_link(data_id, *, bk_tenant_id="system"):
-    """单独查询所有已登记链路组件状态；不等待、不切换归属。"""
-    components = list(DataIdConfig.objects.filter(bk_tenant_id=bk_tenant_id, bk_data_id=data_id))
-    links = list(models.DataLink.objects.filter(bk_tenant_id=bk_tenant_id, bk_data_id=data_id))
+    """查询原采集链路已登记的组件状态，不切换归属。"""
+    links, sources = _transfer_registrations(bk_tenant_id, data_id)
+    components = list(sources)
     for link in links:
         for model in link.get_related_component_classes():
             components.extend(
@@ -127,9 +136,10 @@ def finalize_transfer(data_ids, *, bk_tenant_id="system"):
         item = inventory([data_id], bk_tenant_id=bk_tenant_id)["items"][0]
         if not source.is_enable or item["state"] != "pending":
             raise ValueError(f"DataID {data_id} 不属于可收尾的启用来源")
-        if not models.DataLink.objects.filter(bk_tenant_id=bk_tenant_id, bk_data_id=data_id).exists():
+        links, sources = _transfer_registrations(bk_tenant_id, data_id)
+        if not links.exists():
             raise ValueError(f"DataID {data_id} 尚未建立本地 V4 链路")
-        if not DataIdConfig.objects.filter(bk_tenant_id=bk_tenant_id, bk_data_id=data_id).exists():
+        if not sources.exists():
             raise ValueError(f"DataID {data_id} 尚未登记 V4 DataId")
         source.created_from = DataIdCreatedFromSystem.BKDATA.value
         source.save(update_fields=["created_from"])

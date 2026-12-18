@@ -141,7 +141,6 @@ class TransferEtlHandler(EtlHandler):
         user_fields,
         clean_template,
         clean_template_id_provided,
-        storage_switched,
         sync_result_table,
         clustering_update,
     ):
@@ -157,12 +156,6 @@ class TransferEtlHandler(EtlHandler):
             platform_index_visibility=platform_index_visibility,
             platform_index_filter=platform_index_filter,
         )
-
-        if storage_switched:
-            from apps.log_clustering.tasks.quix import follow_quix_clustering_storage
-
-            # 轻量化聚类的 Pattern/独立结果表及路由跟随索引集的新集群
-            transaction.on_commit(lambda: follow_quix_clustering_storage.delay(self.data.index_set_id))
 
         # 3. 更新完结果表之后, 如果存在fields的snapshot, 清理一次
         LogIndexSet.objects.filter(index_set_id=index_set["index_set_id"]).update(fields_snapshot={})
@@ -240,7 +233,7 @@ class TransferEtlHandler(EtlHandler):
         user_fields=None,
         clean_template_id=None,
         clean_template_id_provided=False,
-        storage_switched=False,
+        storage_switched=False,  # 兼容已入队的旧对账任务，聚类存储由 metadata 随源表下发
     ):
         """以 metadata 当前生效状态为准，幂等恢复 BKLog 本地索引集、存储类型与清洗缓存。"""
         if self.data.table_id:
@@ -299,7 +292,6 @@ class TransferEtlHandler(EtlHandler):
             user_fields=user_fields,
             clean_template=clean_template,
             clean_template_id_provided=clean_template_id_provided,
-            storage_switched=storage_switched,
             sync_result_table=True,
             clustering_update=clustering_update,
         )
@@ -458,7 +450,6 @@ class TransferEtlHandler(EtlHandler):
                 user_fields=user_fields,
                 clean_template=clean_template,
                 clean_template_id_provided=clean_template_id_provided,
-                storage_switched=storage_switched,
                 sync_result_table=sync_result_table,
                 clustering_update=clustering_update,
             )
@@ -480,7 +471,6 @@ class TransferEtlHandler(EtlHandler):
                         "user_fields": copy.deepcopy(user_fields),
                         "clean_template_id": clean_template.clean_template_id if clean_template else None,
                         "clean_template_id_provided": clean_template_id_provided,
-                        "storage_switched": storage_switched,
                     },
                     err,
                 )

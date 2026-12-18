@@ -26,56 +26,22 @@
 import { computed } from 'vue';
 
 import { type RumEllipsisModeType, isRumFieldSortable, RUM_RECORD_ID_FIELD_MAP } from '../../../constants';
-import { mapSortKeys, resolveColumnLayout } from '../column-builder/column-layout';
+import {
+  mapSortKeys,
+  resolveColumnLayout,
+  resolveCompositeSort,
+  resolveTableSort,
+} from '../column-builder/column-layout';
 import { buildRumColumnRenderer } from '../column-builder/column-renderer';
 
 import type { BaseTableColumn } from '../../../../trace-explore/components/trace-explore-table/typing';
-import type { FieldActions, IRumField, IRumSpanRecord, IRumTraceInfo, RumModeType } from '../../../typings';
-import type { FieldAnalysisSelection } from '../components/column-header/column-header';
-import type { RumSortOrder } from '../components/column-sort/column-sort';
-
-/** 列渲染器通过这些回调将用户操作交给表格。 */
-export interface RumColumnActions extends FieldActions {
-  /** 读取流式检索的命中结果，供复合列决定是否展示 Trace 入口。 */
-  getTraceInfo: (traceId: string) => IRumTraceInfo | undefined;
-  /** 判断当前行和数组列是否对应已打开的抽屉。 */
-  isActive: (rowId: string, fieldName: string) => boolean;
-  /** 复合列分类排序变更，order 为空表示取消排序。 */
-  onColumnSort: (order: RumSortOrder, field?: string) => void;
-  /** 打开数组字段所属记录的抽屉。 */
-  onEventsCellClick: (row: IRumSpanRecord, fieldName: string) => void;
-  /** 打开表头分析并传递已解析的候选字段。 */
-  onFieldAnalysis: (trigger: Element, selection: FieldAnalysisSelection) => void;
-  /** 用会话 ID 打开关联详情，来源行用于表格高亮。 */
-  onOpenSessionDetail: (row: IRumSpanRecord, sessionId: string) => void;
-  /** 用命中结果的业务和应用打开 Trace 详情。 */
-  onOpenTraceDetail: (trace: IRumTraceInfo) => void;
-}
-
-/**
- * @description 在复合列的分类候选里匹配当前请求排序，得到表头需要的分类字段与方向。
- * @param candidates 复合列可分类排序的字段
- * @param sort 当前请求排序，降序字段带减号前缀
- * @returns 命中的分类字段与排序方向，未命中时为空
- */
-const resolveCompositeSort = (candidates: IRumField[], sort: string | string[]) => {
-  const rules = Array.isArray(sort) ? sort : [sort];
-  for (const rule of rules) {
-    if (!rule) continue;
-    const descending = rule.startsWith('-');
-    const field = descending ? rule.slice(1) : rule;
-    if (candidates.some(item => item.name === field)) {
-      return { field, order: (descending ? 'desc' : 'asc') as RumSortOrder };
-    }
-  }
-  return { field: '', order: '' as RumSortOrder };
-};
+import type { IRumField, RumModeType, RumRenderContext } from '../../../typings';
 
 /**
  * @description 组装展示列及排序映射，保留表格列键和请求字段的各自语义。
  * @param props 表格基础列和当前检索状态
  * @param getFields 读取完整字段索引
- * @param actions 表格业务回调
+ * @param ctx 表格能力上下文
  * @returns 当前行标识、展示列和排序转换方法
  */
 export const useRumColumns = (
@@ -92,7 +58,7 @@ export const useRumColumns = (
     timezone: string;
   },
   getFields: () => ReadonlyMap<string, IRumField>,
-  actions: RumColumnActions
+  ctx: RumRenderContext
 ) => {
   const rowKey = computed(() => RUM_RECORD_ID_FIELD_MAP[props.mode]);
 
@@ -100,32 +66,31 @@ export const useRumColumns = (
     // 时间列格式化读取全局时区，切换时要重建表格列以触发单元格更新。
     const { timezone, mode, ellipsisMode } = props;
     const fields = getFields();
+    const columnKeys = new Set<string>();
     const sortFields = new Map<string, string>();
     const columns = props.baseColumns.map(column => {
+      columnKeys.add(column.colKey);
       const field = fields.get(column.colKey);
       const layout = resolveColumnLayout(field, fields);
-      const sortField = layout.sortField;
-      // 复合列改由表头分类排序接管，关闭 TDesign 原生排序；没有分类候选时仍回退原生排序。
-      const sortable = layout.sections
-        ? !layout.analysisFields.length && !!sortField && isRumFieldSortable(sortField)
-        : column.sorter;
-      if (sortable && sortField) sortFields.set(column.colKey, sortField.name);
-      const columnSort =
-        layout.sections && layout.analysisFields.length
-          ? resolveCompositeSort(layout.analysisFields, props.sort)
-          : undefined;
+      const { analysisFields, sections, sortField } = layout;
+      // 复合列优先由表头处理分类排序，没有候选时按主字段决定是否开启原生排序。
+      const hasCompositeSort = !!sections && analysisFields.length > 0;
+      const columnSort = hasCompositeSort ? resolveCompositeSort(analysisFields, props.sort) : undefined;
+      const sorter = sections ? !hasCompositeSort && !!sortField && isRumFieldSortable(sortField) : column.sorter;
+      if (sorter && sortField) sortFields.set(column.colKey, sortField.name);
       return {
         ...column,
-        ...buildRumColumnRenderer(column, field, layout, mode, actions, ellipsisMode, columnSort),
-        sorter: sortable,
+        ...buildRumColumnRenderer(column, field, layout, mode, ctx, ellipsisMode, columnSort),
+        sorter,
       };
     });
 
+    // 多列共用一个请求字段时优先回显同名列，否则保留最先出现的列。
     const sortColumns = new Map<string, string>();
-    for (const [column, fieldName] of sortFields) {
-      if (column === fieldName || !sortColumns.has(fieldName)) sortColumns.set(fieldName, column);
+    for (const [columnKey, fieldName] of sortFields) {
+      if (columnKey === fieldName || !sortColumns.has(fieldName)) sortColumns.set(fieldName, columnKey);
     }
-    return { columns, sortFields, sortColumns, timezone };
+    return { columnKeys, columns, sortFields, sortColumns, timezone };
   });
 
   return {
@@ -133,12 +98,10 @@ export const useRumColumns = (
     rowKey,
     /** 供 CommonTable 渲染的列配置。 */
     columns: computed(() => resolved.value.columns),
-    /** 将请求字段换成表头列键，用于同步排序状态；复合列排序由表头接管，需剔除其请求字段。 */
+    /** 仅回显具有对应展示列的请求排序。 */
     tableSort: computed(() => {
-      const columnKeys = new Set(resolved.value.columns.map(column => column.colKey));
-      const isKnownRule = (rule: string) => columnKeys.has(rule.replace(/^-/, ''));
-      const mapped = mapSortKeys(props.sort, resolved.value.sortColumns);
-      return Array.isArray(mapped) ? mapped.filter(isKnownRule) : isKnownRule(mapped) ? mapped : '';
+      const { columnKeys, sortColumns } = resolved.value;
+      return resolveTableSort(props.sort, sortColumns, columnKeys);
     }),
     /** 将表头列键还原为列表请求使用的排序字段。 */
     toQuerySort: (sort: string | string[]) => mapSortKeys(sort, resolved.value.sortFields),

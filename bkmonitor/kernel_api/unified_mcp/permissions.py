@@ -42,6 +42,10 @@ class AuthorizationUnavailable(APIException):
     default_detail = "Permission service is unavailable. The request was not authorized."
 
 
+class UnsupportedLogIndexSet(ValidationError):
+    """原生权限不支持该索引集类型，仍按 DRF 校验失败响应。"""
+
+
 class MCPPermissionDenied(PermissionDenied):
     """保留权限状态中的 bool/null 类型，同时兼容 DRF 异常 introspection。"""
 
@@ -189,6 +193,24 @@ def _apm_application_resource(bk_biz_id, context):
             "bk_biz_id": str(bk_biz_id),
             "_bk_iam_path_": f"/space,{bk_biz_id}/",
         },
+    )
+
+
+def _rum_application_resource(bk_biz_id, context, request):
+    """按业务和租户解析待鉴权的 RUM 应用实例。"""
+    from bkmonitor.iam import ResourceEnum
+    from rum_web.models.application import Application
+
+    app_name = serializers.CharField(allow_blank=False).run_validation(context.get("app_name"))
+    scope = {"bk_biz_id": bk_biz_id, "app_name": app_name}
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        scope["bk_tenant_id"] = request.user.tenant_id
+    try:
+        application = Application.objects.get(**scope)
+    except Application.DoesNotExist as exc:
+        raise PermissionDenied("The RUM application does not belong to the requested business.") from exc
+    return ResourceEnum.RUM_APPLICATION.create_instance_by_info(
+        {"application_id": application.application_id, "app_name": application.app_name, "bk_biz_id": bk_biz_id}
     )
 
 
@@ -464,14 +486,17 @@ def _log_resource(spec, bk_biz_id, item):
         # 日志 IAM V3 引用监控空间资源，而不是日志系统内自建的 space。
         return Resource("bk_monitorv3", "space", str(bk_biz_id), {"name": str(bk_biz_id)})
     # ponytail: SaaS 兜底只支持普通索引集（含业务关联空间）；平台级／分组索引集需要后续显式建模。
+    unsupported_message = (
+        "Native log MCP does not yet support platform or grouped index sets, or incomplete catalog metadata."
+    )
     if (
-        item.get("is_platform_index") is not False
-        or item.get("is_group") is not False
+        item.get("is_platform_index") is True
+        or item.get("is_group") is True
         or item.get("platform_index_owner_space_uid")
     ):
-        raise ValidationError(
-            "Native log MCP does not yet support platform or grouped index sets, or incomplete catalog metadata."
-        )
+        raise UnsupportedLogIndexSet(unsupported_message)
+    if item.get("is_platform_index") is not False or item.get("is_group") is not False:
+        raise ValidationError(unsupported_message)
     from bkm_space.utils import space_uid_to_bk_biz_id
 
     # 与日志平台 Indices.create_simple_instance() 一致按归属空间鉴权；
@@ -709,20 +734,26 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, pr
         return _legacy_session_permission_state(tool, request, bk_biz_id, user, include_apply_guide)
     result = {
         **tool.permission_payload(),
-        "fallback_permission": tool._public_native_permission(spec),
         "tool_name": tool.name,
         "resource": {},
         "native_authorized": None,
         "legacy_authorized": None,
         "authorization_source": "none",
     }
+    if not tool.native_only:
+        result["fallback_permission"] = tool._public_native_permission(spec)
     if bk_biz_id is not None:
         result["resource"]["bk_biz_id"] = str(bk_biz_id)
     if bk_biz_id is None:
         _audit(tool, request, "final", "requires_resource")
         return {**result, "state": "requires_resource", "authorized": False}
     resource_arg = spec.get("resource_arg")
-    if spec["resource_type"] in {"indices", "apm_application", "grafana_dashboard"} and context.get(resource_arg) in (
+    if spec["resource_type"] in {
+        "indices",
+        "apm_application",
+        "rum_application",
+        "grafana_dashboard",
+    } and context.get(resource_arg) in (
         None,
         "",
     ):
@@ -731,7 +762,6 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, pr
 
     monitor = _monitor_permission(user)
     legacy_resource = _business_resource(bk_biz_id)
-    legacy_query = monitor.make_request(tool.iam_action, [legacy_resource])
     native_resource = None
     log_item = None
     if spec["system_id"] == "bk_monitorv3":
@@ -740,6 +770,8 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, pr
             native_resource = legacy_resource
         elif spec["resource_type"] == "apm_application":
             native_resource = _apm_application_resource(bk_biz_id, context)
+        elif spec["resource_type"] == "rum_application":
+            native_resource = _rum_application_resource(bk_biz_id, context, request)
         elif spec["resource_type"] == "grafana_dashboard":
             native_resource = _dashboard_resource(bk_biz_id, context)
         else:
@@ -757,47 +789,49 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, pr
     target_arg = spec.get("target_arg")
     if target_arg in context:
         result["target"] = {"type": spec["target_kind"], "id": str(context[target_arg])}
-    _audit(
-        tool,
-        request,
-        "scope",
-        "resolved",
-        bk_biz_id=bk_biz_id,
-        system_id=legacy_query.system,
-        action_id=legacy_query.action.id,
-        resource=legacy_resource,
-    )
-    legacy_allowed = (
-        None
-        if native_only
-        else _checked_permission(tool, request, "legacy", monitor.iam_client, legacy_query, bk_biz_id)
-    )
-    result["legacy_authorized"] = legacy_allowed
-    result["legacy_permission"] = {
-        "system_id": legacy_query.system,
-        "action_id": tool.iam_action,
-        "resource_type": "space",
-        "resource_arg": "bk_biz_id",
-    }
-    if legacy_allowed:
+    if not tool.native_only:
+        legacy_query = monitor.make_request(tool.iam_action, [legacy_resource])
         _audit(
             tool,
             request,
-            "final",
-            "allowed",
+            "scope",
+            "resolved",
             bk_biz_id=bk_biz_id,
-            source="legacy",
             system_id=legacy_query.system,
-            action_id=tool.iam_action,
+            action_id=legacy_query.action.id,
             resource=legacy_resource,
         )
-        return {
-            **result,
-            "state": "granted",
-            "authorized": True,
-            "authorization_source": "legacy",
-            "matched_action_id": tool.iam_action,
+        legacy_allowed = (
+            None
+            if native_only
+            else _checked_permission(tool, request, "legacy", monitor.iam_client, legacy_query, bk_biz_id)
+        )
+        result["legacy_authorized"] = legacy_allowed
+        result["legacy_permission"] = {
+            "system_id": legacy_query.system,
+            "action_id": tool.iam_action,
+            "resource_type": "space",
+            "resource_arg": "bk_biz_id",
         }
+        if legacy_allowed:
+            _audit(
+                tool,
+                request,
+                "final",
+                "allowed",
+                bk_biz_id=bk_biz_id,
+                source="legacy",
+                system_id=legacy_query.system,
+                action_id=tool.iam_action,
+                resource=legacy_resource,
+            )
+            return {
+                **result,
+                "state": "granted",
+                "authorized": True,
+                "authorization_source": "legacy",
+                "matched_action_id": tool.iam_action,
+            }
 
     # 证据复核直接检查原生权限，其他请求仅在 MCP 明确拒绝后回退。
     if spec["system_id"] == "bk_log_search":
@@ -842,7 +876,9 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, pr
         action_id=spec["action_id"],
         resource=native_resource,
     )
-    if include_apply_guide:
+    if include_apply_guide and tool.native_only:
+        result.update(_apply_guide(native_client, spec, native_resource, request))
+    elif include_apply_guide:
         primary_guide = _apply_guide(
             monitor.iam_client,
             {"system_id": legacy_query.system, "action_id": tool.iam_action},

@@ -28,18 +28,25 @@ import type { MaybeRef } from 'vue';
 
 import { formatUnitValue } from '../../utils';
 import {
-  CARD_GROUP_TITLE_MAP,
+  ACTION_TARGET_SELECTOR_FIELD,
   CARDS_PER_ROW,
+  KEY_INFO_COPY_FIELDS,
+  KEY_INFO_MONO_FIELDS,
+  KEY_INFO_MUTED_FIELDS,
+  LONG_TASK_ACTION_IDS_FIELD,
   MILESTONES_KEY_MAP,
   RATING_FALLBACK_META,
   RATING_META,
+  RESOURCE_TRANSFER_IMAGE_FIELDS,
   RumSectionTypeEnum,
   SECTION_TITLE_MAP,
   VITAL_METRIC_META,
   WATERFALL_BLOCK_COLORS,
   WATERFALL_MERGED_PHASES,
+  WEBSOCKET_CONNECTION_ID_FIELD,
 } from '../constants';
-import { getCardDescriptor, itemToCard } from '../registry/card-registry';
+import { EMPTY_TEXT, getCardDescriptor, itemToCard } from '../registry/card-registry';
+import { transformSections } from '../registry/section-transform-registry';
 import { getSpanTypeDetailConfig } from '../registry/span-type-registry';
 import { formatDuration } from '@/components/trace-view/utils/date';
 
@@ -48,8 +55,10 @@ import type { IRumExtraCardBuilder } from '../registry/span-type-registry';
 import type {
   IRumCardHandlers,
   IRumCardResolveCtx,
+  IRumDetailItem,
   IRumDetailSection,
   IRumDetailSectionVM,
+  IRumKeyInfoRowVM,
   IRumRatingBarData,
   IRumRatingBarVM,
   IRumRatingConfig,
@@ -57,6 +66,7 @@ import type {
   IRumRecordDetail,
   IRumRelatedData,
   IRumSummaryCardVM,
+  IRumTransferRowVM,
   IRumWaterfallData,
   IRumWaterfallGroupVM,
   IRumWaterfallVM,
@@ -171,7 +181,15 @@ export function useDetailSections(
       originData: data.origin_data || {},
       related: unref(related),
     };
-    const { extraCards = {}, extraSections = [] } = getSpanTypeDetailConfig(type);
+    const {
+      extraCards = {},
+      extraKeyInfoRows = {},
+      extraSections = [],
+      hiddenSections,
+      sectionTitles = {},
+    } = getSpanTypeDetailConfig(type);
+    /** 静态数组直接使用；谓词形式按上下文（如资源类型）动态给出隐藏集合 */
+    const hiddenSectionKeys = typeof hiddenSections === 'function' ? hiddenSections(ctx) : (hiddenSections ?? []);
     const isRelatedLoading = unref(relatedLoading);
     const buildExtraCards = (builders: IRumExtraCardBuilder[], keyPrefix: string) =>
       builders
@@ -182,10 +200,13 @@ export function useDetailSections(
         .filter(Boolean) as IRumSummaryCardVM[];
 
     const vms = (data?.sections || []).reduce((acc, section) => {
+      /** 类型已声明的冗余区块直接跳过（如 Action 的关键信息，信息由操作信息行覆盖） */
+      if (hiddenSectionKeys.includes(section.key)) return acc;
       const base: IRumDetailSectionVM = {
         key: section.key,
         type: section.type,
-        title: SECTION_TITLE_MAP[section.key] || '',
+        /** 标题优先取 span 类型按资源类型等上下文动态给出的覆盖值 */
+        title: sectionTitles[section.key]?.(ctx) || SECTION_TITLE_MAP[section.key] || '',
       };
       switch (section.type) {
         case RumSectionTypeEnum.SUMMARY_CARDS: {
@@ -194,25 +215,8 @@ export function useDetailSections(
           const extras = extraCards[section.key]
             ? buildExtraCards(extraCards[section.key], `${section.key}_extra`)
             : [];
-          /** 登记了组标题的区块按分组形态渲染，标题由组标题栏承担，外层不再重复渲染标题行 */
-          const groupTitle = CARD_GROUP_TITLE_MAP[`${type}.${section.key}`] ?? CARD_GROUP_TITLE_MAP[section.key];
-          /** view的web_vitals需要前端特殊处理，把web_vitals放到key_info卡片中，横向展示 */
-          if (type === 'view' && section.key === 'web_vitals') {
-            const keyInfoCard = acc.find(item => item.key === 'key_info');
-            keyInfoCard.cardGroups.push({
-              key: section.key,
-              title: groupTitle,
-              rows: chunkCards([...cards, ...extras]),
-            });
-            return acc;
-          } else if (groupTitle) {
-            acc.push({
-              ...base,
-              cardGroups: [{ key: section.key, title: groupTitle, rows: chunkCards([...cards, ...extras]) }],
-            });
-          } else {
-            acc.push({ ...base, cardRows: chunkCards([...cards, ...extras]) });
-          }
+          /** 分组与排序等按 span 类型的编排交给各类型区块组件，这里只产出逐行卡片 */
+          acc.push({ ...base, cardRows: chunkCards([...cards, ...extras]) });
           break;
         }
         case RumSectionTypeEnum.WATERFALL: {
@@ -221,6 +225,8 @@ export function useDetailSections(
           acc.push({
             ...base,
             waterfall,
+            /** 资源传输信息面板仅在接口下发 resource_transfer 时渲染；image 类型按设计稿仅保留三项 */
+            transferRows: buildTransferRows(waterfallData.resource_transfer, ctx),
             subTitle: waterfallData.total_duration
               ? `${t('总耗时')}：${formatCompactDuration(waterfallData.total_duration, waterfallData.unit || 'us')}`
               : '',
@@ -231,6 +237,21 @@ export function useDetailSections(
         case RumSectionTypeEnum.RATING_BAR:
           acc.push({ ...base, ratingBar: buildRatingBar(section.data as IRumRatingBarData) });
           break;
+        case RumSectionTypeEnum.KEY_VALUE_LIST: {
+          /** 接口下发的关键信息（items）走横向键值行；按 span 类型追加的扩展行在末尾补上 */
+          const extraRows = extraKeyInfoRows[section.key]?.(ctx) ?? [];
+          const rows = [...buildKeyInfoRows(section.items, ctx), ...extraRows];
+          if (!rows.length) {
+            acc.push(base);
+            break;
+          }
+          acc.push({
+            ...base,
+            type: RumSectionTypeEnum.KEY_INFO_LIST,
+            keyInfoRows: rows,
+          });
+          break;
+        }
         default:
           acc.push(base);
       }
@@ -243,6 +264,13 @@ export function useDetailSections(
         title: SECTION_TITLE_MAP[extra.key] || '',
         loading: isRelatedLoading,
       };
+      /** 归因脚本取自 origin_data，不依赖关联数据，无脚本时直接不渲染 */
+      if (extra.type === RumSectionTypeEnum.SCRIPT_TABLE) {
+        const scriptRows = extra.scriptRows?.(ctx) ?? [];
+        if (!scriptRows.length) continue;
+        vms.push({ ...base, loading: false, scriptRows });
+        continue;
+      }
       if (extra.type === RumSectionTypeEnum.KEY_VALUE_LIST) {
         const keyValues = extra.keyValues?.(ctx) ?? [];
         if (!keyValues.length && !isRelatedLoading) continue;
@@ -254,10 +282,77 @@ export function useDetailSections(
       vms.push({ ...base, cardRows: chunkCards(cards) });
     }
 
-    return vms;
+    /** 归一化后按 span 类型做区块级编排，返回的就是渲染层直接消费的最终视图模型 */
+    return transformSections(type, vms);
   });
 
   return { sectionVMs };
+}
+
+/**
+ * @description 资源传输信息行：把接口 loading_timing.data.resource_transfer 的字段项翻译成一行 label：value
+ *
+ * 标题取字段别名（display. 字段由后端给出 field_alias），取值优先取后端格式化别名，
+ * 否则按字段元信息格式化（数值类字段的信封大小经 field_unit=bytes 换算，如 3.2 KiB）。
+ * image 类型按设计稿仅保留资源发起方式、资源获取方式与资源大小三项，其余类型沿用接口下发的全部字段。
+ */
+function buildTransferRows(items: IRumDetailItem[] | undefined, ctx: IRumCardResolveCtx): IRumTransferRowVM[] {
+  const isImage = String(ctx.originData?.attributes?.['resource.type'] ?? '').toLowerCase() === 'image';
+  return (items ?? []).reduce<IRumTransferRowVM[]>((rows, item) => {
+    if (!isImage || RESOURCE_TRANSFER_IMAGE_FIELDS.has(item.field_name)) {
+      rows.push({
+        key: item.field_name,
+        label: item.field_alias || ctx.getFieldAlias(item.field_name),
+        value: item.alias || ctx.formatField(item.field_name, item.value) || EMPTY_TEXT,
+      });
+    }
+    return rows;
+  }, []);
+}
+
+/**
+ * @description 关键信息横向键值行：把接口 key_info_list 的平铺字段项翻译成一行 label：value
+ *
+ * 标题取字段别名（display. 字段由后端给出 field_alias），取值优先取后端格式化别名，
+ * 否则按字段元信息格式化；完整地址这类字段登记为等宽字体并提供复制。
+ * 目标元素选择器额外带上悬浮面板数据，并标记为独占整行。
+ */
+function buildKeyInfoRows(items: IRumDetailSection['items'], ctx: IRumCardResolveCtx): IRumKeyInfoRowVM[] {
+  /** 目标元素的 DOM 层级（从外到内），缺失时交由 SelectorPanel 按 selector 顶层拆分 */
+  const rawTargetPath = ctx.originData?.attributes?.['action.target.path'];
+  const targetPath = Array.isArray(rawTargetPath) ? rawTargetPath.map(value => String(value)) : [];
+  return (items ?? []).map(item => {
+    const value = item.alias ?? ctx.formatField(item.field_name, item.value);
+    const isSelector = item.field_name === ACTION_TARGET_SELECTOR_FIELD;
+    /** WebSocket 连接 ID：行内追加「查看连接记录」动作，切到链路上下文按连接 ID 过滤定位（见协议 3.5） */
+    const isConnectionId = item.field_name === WEBSOCKET_CONNECTION_ID_FIELD;
+    const locateConnectionRecords = ctx.handlers?.locateConnectionRecords;
+    /** Long Task 关联操作 ID 列表：点击跳转链路上下文并高亮定位到关联 Action（见设计稿「关联操作」备注） */
+    const isLongTaskAction = item.field_name === LONG_TASK_ACTION_IDS_FIELD;
+    const locateRelatedAction = ctx.handlers?.locateRelatedAction;
+    const actionIds = isLongTaskAction
+      ? (Array.isArray(item.value) ? item.value : [item.value]).map(id => String(id ?? '')).filter(Boolean)
+      : [];
+    return {
+      key: item.field_name,
+      label: `${item.field_alias || ctx.getFieldAlias(item.field_name)}：`,
+      value: value || '',
+      mono: KEY_INFO_MONO_FIELDS.has(item.field_name),
+      muted: KEY_INFO_MUTED_FIELDS.has(item.field_name),
+      copy: KEY_INFO_COPY_FIELDS.has(item.field_name) && !!value,
+      link: isLongTaskAction && !!value,
+      onClick: isLongTaskAction && actionIds.length && locateRelatedAction
+        ? () => locateRelatedAction(actionIds)
+        : undefined,
+      action:
+        isConnectionId && value && locateConnectionRecords
+          ? { label: t('查看连接记录'), onClick: () => locateConnectionRecords(String(item.value ?? value)) }
+          : undefined,
+      /** 选择器独占整行，悬浮展开完整 Selector 与 DOM 层级 */
+      fullWidth: isSelector,
+      panel: isSelector ? { selector: String(item.value ?? ''), path: targetPath } : undefined,
+    };
+  });
 }
 
 /**

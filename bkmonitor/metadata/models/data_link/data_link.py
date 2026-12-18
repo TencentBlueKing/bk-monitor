@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from django.conf import settings
 from django.db import models, transaction
-from tenacity import RetryError, retry, stop_after_attempt, wait_exponential
+from tenacity import RetryError, retry, retry_if_not_exception_type, stop_after_attempt, wait_exponential
 
 from constants.apm import normalize_app_name
 from constants.data_source import DataSourceLabel, DataTypeLabel
@@ -107,6 +107,7 @@ DATABUS_MONITOR_SPACE_TYPES = {
     SpaceTypes.BKSAAS.value,
 }
 DATABUS_MONITOR_METRIC_STRATEGIES = {
+    "metric_doris_raw",
     "bk_standard_v2_time_series",
     "bk_exporter_time_series",
     "bk_standard_time_series",
@@ -436,6 +437,10 @@ CUSTOM_EVENT_CLEAN_RULES: list[dict[str, Any]] = [
 ]
 
 
+class StaleClusteringConfig(Exception):
+    """聚类配置已变化，调用方需要重新组装，不能继续重放同一份配置。"""
+
+
 class DataLink(models.Model):
     """
     一条完整的链路资源
@@ -455,6 +460,9 @@ class DataLink(models.Model):
     BASE_EVENT_V1 = "base_event_v1"  # 基础事件链路
     BK_APM_TAIL_SAMPLING = "bk_apm_tail_sampling"
     BK_LOG = "bk_log"  # 日志链路
+    METRIC_DORIS_RAW = "metric_doris_raw"
+    METRIC_DORIS_AGGREGATE = "metric_doris_aggregate"
+    METRIC_DORIS_STRATEGIES = (METRIC_DORIS_RAW, METRIC_DORIS_AGGREGATE)
     CUSTOM_FORMAT_VM = "custom_format_vm"
     UPTIMECHECK_TIME_SERIES = "uptimecheck_time_series"
     CUSTOM_FORMAT_ES = "custom_format_es"
@@ -477,6 +485,8 @@ class DataLink(models.Model):
         (UPTIMECHECK_TIME_SERIES, "共享拨测时序链路"),
         (CUSTOM_FORMAT_ES, "自定义格式 Elasticsearch 链路"),
         (CUSTOM_FORMAT_DORIS, "自定义格式 Doris 链路"),
+        (METRIC_DORIS_RAW, "指标明细 Doris 链路"),
+        (METRIC_DORIS_AGGREGATE, "指标汇总 Doris 链路"),
     )
 
     # 各个套餐所需要的链路资源
@@ -527,6 +537,8 @@ class DataLink(models.Model):
         UPTIMECHECK_TIME_SERIES: [ResultTableConfig, ChannelBindingConfig, VMStorageBindingConfig, DataBusConfig],
         CUSTOM_FORMAT_ES: [ResultTableConfig, ESStorageBindingConfig, DataBusConfig],
         CUSTOM_FORMAT_DORIS: [ResultTableConfig, DorisStorageBindingConfig, DataBusConfig],
+        METRIC_DORIS_RAW: [ResultTableConfig, DorisStorageBindingConfig, DataBusConfig],
+        METRIC_DORIS_AGGREGATE: [ResultTableConfig, DorisStorageBindingConfig],
     }
 
     STORAGE_TYPE_MAP = {
@@ -546,6 +558,8 @@ class DataLink(models.Model):
         UPTIMECHECK_TIME_SERIES: ClusterInfo.TYPE_VM,
         CUSTOM_FORMAT_ES: ClusterInfo.TYPE_ES,
         CUSTOM_FORMAT_DORIS: ClusterInfo.TYPE_DORIS,
+        METRIC_DORIS_RAW: ClusterInfo.TYPE_DORIS,
+        METRIC_DORIS_AGGREGATE: ClusterInfo.TYPE_DORIS,
     }
 
     DATABUS_TRANSFORMER_FORMAT = {
@@ -570,6 +584,11 @@ class DataLink(models.Model):
         (BCS_FEDERAL_SUBSET_TIME_SERIES, ResultTableConfig): "keep",
         (BCS_FEDERAL_SUBSET_TIME_SERIES, VMStorageBindingConfig): "keep",
         (BK_LOG, ResultTableConfig): "keep",
+        # 已发布的物理表由历史分段引用，强制清理缺席组件时同样保留其查询映射。
+        (METRIC_DORIS_RAW, ResultTableConfig): "keep",
+        (METRIC_DORIS_RAW, DorisStorageBindingConfig): "keep",
+        (METRIC_DORIS_AGGREGATE, ResultTableConfig): "keep",
+        (METRIC_DORIS_AGGREGATE, DorisStorageBindingConfig): "keep",
         (BASE_EVENT_V1, ESStorageBindingConfig): "keep",
         (BASE_EVENT_V1, DorisStorageBindingConfig): "keep",
         (BK_STANDARD_V2_EVENT, ESStorageBindingConfig): "keep",
@@ -599,6 +618,11 @@ class DataLink(models.Model):
     class Meta:
         verbose_name = "数据链路"
         verbose_name_plural = verbose_name
+
+    @classmethod
+    def get_primary_links(cls, **filters):
+        """只选取原有链路，指标 Doris 旁路使用独立消费组，不能接管 Transfer。"""
+        return cls.objects.filter(~models.Q(data_link_strategy__in=cls.METRIC_DORIS_STRATEGIES), **filters)
 
     def delete_data_link(self):
         """停止 Databus，保留链路及所有组件关系以支持历史数据查询。"""
@@ -641,6 +665,8 @@ class DataLink(models.Model):
     def _get_compose_method(self):
         """获取当前 strategy 对应的配置组装方法。"""
 
+        from metadata.service.metric_doris import compose_metric_configs
+
         if self.data_link_strategy == self.BK_APM_TAIL_SAMPLING:
             raise NotImplementedError("尾部采样链路由 APM 下发，metadata 仅登记组件归属。")
 
@@ -660,6 +686,8 @@ class DataLink(models.Model):
                 self.compose_system_proc_configs, data_link_strategy=DataLink.SYSTEM_PROC_PORT
             ),
             DataLink.BK_LOG: self.compose_log_configs,
+            DataLink.METRIC_DORIS_RAW: partial(compose_metric_configs, self),
+            DataLink.METRIC_DORIS_AGGREGATE: partial(compose_metric_configs, self),
             DataLink.BK_STANDARD_V2_EVENT: self.compose_custom_event_configs,
             DataLink.CUSTOM_FORMAT_VM: self.compose_custom_format_configs,
             DataLink.UPTIMECHECK_TIME_SERIES: self.compose_custom_format_configs,
@@ -1639,7 +1667,7 @@ class DataLink(models.Model):
             if clustering_sink is not None:
                 from metadata.models.data_link.log_clustering import prepare_clustering_stores
 
-                bingding_configs.extend(prepare_clustering_stores(clustering_sink))
+                bingding_configs.extend(prepare_clustering_stores(clustering_sink, source=es_storage))
                 # 默认回写新增的系统字段须进入本轮源表声明。
                 fields = generate_result_table_field_list(
                     table_id=table_id,
@@ -3201,6 +3229,7 @@ class DataLink(models.Model):
                     "monitor_table_id": monitor_table_id,
                     "bkbase_data_name": ""
                     if self.data_link_strategy in utils.RANDOM_NAME_STRATEGIES
+                    or self.data_link_strategy in self.METRIC_DORIS_STRATEGIES
                     else self.data_link_name,
                     "storage_type": storage_type,
                     "status": DataLinkResourceStatus.INITIALIZING.value,
@@ -3239,7 +3268,12 @@ class DataLink(models.Model):
         # savepoint，外层异常触发时连带一起回滚，保证 "apply 不通过 -> 本地无副作用"。
         try:
             with transaction.atomic(using=DATABASE_CONNECTION_NAME):
-                if self.data_link_strategy in {self.BCS_FEDERAL_PROXY_TIME_SERIES, self.BCS_FEDERAL_SUBSET_TIME_SERIES}:
+                # 日志链路先锁原表再查聚类和存储，避免可重复读在等待切群提交前建立旧快照。
+                if self.data_link_strategy in {
+                    self.BK_LOG,
+                    self.BCS_FEDERAL_PROXY_TIME_SERIES,
+                    self.BCS_FEDERAL_SUBSET_TIME_SERIES,
+                }:
                     from metadata.models import ResultTable
 
                     ResultTable.objects.select_for_update().get(bk_tenant_id=self.bk_tenant_id, table_id=table_id)
@@ -3657,19 +3691,55 @@ class DataLink(models.Model):
                 if raise_on_error:
                     raise
 
-    @retry(stop=stop_after_attempt(4), wait=wait_exponential(multiplier=1, min=1, max=10))
+    @retry(
+        stop=stop_after_attempt(4),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        retry=retry_if_not_exception_type(StaleClusteringConfig),
+    )
     def apply_data_link_with_retry(self, configs: list[dict[str, Any]]):
         """
         根据指定配置，申请数据链路，具备重试机制，最多重试四次，最高等待10秒
         @param configs: 链路资源配置
         """
         try:
+            if self.data_link_strategy == self.BK_LOG:
+                sink = next((c for c in configs if c["kind"] == DataLinkKind.LOGCLUSTERINGSINK.value), None)
+                bindings = [c for c in configs if c["kind"] == DataLinkKind.ESSTORAGEBINDING.value]
+                if bindings:
+                    # 解绑后的完整配置只剩原始 Binding，仍需锁住保留的 Sink 校验每次提交。
+                    with transaction.atomic(using=DATABASE_CONNECTION_NAME):
+                        current = (
+                            LogClusteringSinkConfig.objects.select_for_update()
+                            .filter(
+                                bk_tenant_id=self.bk_tenant_id,
+                                namespace=self.namespace,
+                                data_link_name=self.data_link_name,
+                            )
+                            .first()
+                        )
+                        if current or sink:
+                            self._check_clustering_config(current, sink, bindings)
+                            return api.bkdata.apply_data_link(bk_tenant_id=self.bk_tenant_id, config=configs)
             return api.bkdata.apply_data_link(bk_tenant_id=self.bk_tenant_id, config=configs)
+        except StaleClusteringConfig:
+            raise
         except Exception as e:  # pylint: disable=broad-except
             logger.error(
                 "apply_data_link: data_link_name->[%s] apply error->[%s],configs->[%s]", self.data_link_name, e, configs
             )
             raise e
+
+    def _check_clustering_config(self, current, config, bindings):
+        """每次发送前对照已保存的 Sink 和原表存储，防止退避期间切群后旧请求最后到达。"""
+        if current is None or current.attached != (config is not None):
+            raise StaleClusteringConfig("log clustering attachment changed, rebuild configs")
+        if config and (
+            current.name != config["metadata"]["name"] or current.binding != config["spec"]["clustering"]["binding"]
+        ):
+            raise StaleClusteringConfig("log clustering binding changed, rebuild configs")
+        source = ESStorage.objects.get(bk_tenant_id=self.bk_tenant_id, table_id=current.table_id)
+        if any(item["spec"]["storage"]["name"] != source.storage_cluster.cluster_name for item in bindings):
+            raise StaleClusteringConfig("source ES cluster changed, rebuild configs")
 
     def sync_metadata(
         self,
@@ -3696,6 +3766,14 @@ class DataLink(models.Model):
         from metadata.models import ClusterInfo
         from metadata.models.bkdata.result_table import BkBaseResultTable
 
+        published_table_id = None
+        if self.data_link_strategy in self.METRIC_DORIS_STRATEGIES:
+            # 同一逻辑 RT 可能有尚未成功执行的候选。通用元数据同步只能使用已发布的映射。
+            published = DorisStorage.get_by_table_id(self.bk_tenant_id, table_id)
+            published_table_id = published.bkbase_table_id
+            if not published_table_id:
+                return
+            storage_cluster_id = published.storage_cluster_id
         try:
             if storage_cluster_id is not None:
                 cluster = ClusterInfo.objects.get(bk_tenant_id=self.bk_tenant_id, cluster_id=storage_cluster_id)
@@ -3728,6 +3806,8 @@ class DataLink(models.Model):
             rt_queryset = rt_queryset.filter(
                 data_type="graph" if resolved_storage_type == ClusterInfo.TYPE_SURREALDB else "metric"
             )
+        if published_table_id:
+            rt_queryset = rt_queryset.filter(bkbase_table_id=published_table_id)
         rt_queryset = rt_queryset.order_by("-last_modify_time", "-id")
         rt = rt_queryset.first()
 

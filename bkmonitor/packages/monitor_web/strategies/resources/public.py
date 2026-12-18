@@ -72,6 +72,8 @@ class StrategyLabelResource(Resource):
             return attrs
 
     def edit_label(self, label_name, label_id=None, strategy_id=0, bk_biz_id=0):
+        if strategy_id:
+            StrategyModel.ensure_editable([strategy_id])
         # create/update label
         # 将父节点全部删除，再新建当前全路径节点。
         # 输入：label_name-> /a/b/c/
@@ -170,6 +172,7 @@ class DeleteStrategyLabelResource(Resource):
                     StrategyLabel.objects.create(label_name=parents[-1], bk_biz_id=0, strategy_id=0)
         elif strategy_id != 0:
             # 基于策略ID删除全部标签
+            StrategyModel.ensure_editable([strategy_id])
             StrategyLabel.objects.filter(strategy_id=strategy_id).delete()
 
 

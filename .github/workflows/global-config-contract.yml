@@ -1,0 +1,29 @@
+name: Global Settings registration contract
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'bkmonitor/bkmonitor/define/global_config.py'
+      - 'bkmonitor/bkmonitor/models/config.py'
+      - 'bkmonitor/bkmonitor/utils/common_utils.py'
+      - 'bkmonitor/tests/test_global_config_contract.py'
+      - '.github/workflows/global-config-contract.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+      PYTHONPATH: bkmonitor:bkmonitor/packages
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install minimal test dependencies
+        run: python -m pip install pytest==8.3.5 Django==4.2.30 djangorestframework==3.15.2 arrow==1.3.0 pytz==2025.2 six==1.17.0 python-dateutil==2.9.0.post0
+      - name: Global Settings registration contract
+        run: python -m pytest -p no:cacheprovider --noconftest -c /dev/null -q bkmonitor/tests/test_global_config_contract.py

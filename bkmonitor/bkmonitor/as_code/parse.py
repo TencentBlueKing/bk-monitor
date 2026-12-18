@@ -10,7 +10,7 @@ specific language governing permissions and limitations under the License.
 
 import json
 import logging
-from collections import defaultdict
+from collections import defaultdict, deque
 from itertools import chain
 
 import xxhash
@@ -25,19 +25,21 @@ from bkmonitor.action.serializers import (
     DutyRuleDetailSlz,
     UserGroupDetailSlz,
 )
+from bkmonitor.action.serializers.assign import split_dispatch_actions
 from bkmonitor.action.utils import (
     get_action_config_rules,
     get_action_config_strategy_dict,
     get_user_group_assign_rules,
     get_user_group_strategies,
 )
-from bkmonitor.as_code import recording_rule
+from bkmonitor.as_code import bcs, recording_rule
 from bkmonitor.as_code.parse_yaml import (
     ActionConfigParser,
     AssignGroupRuleParser,
     DutyRuleParser,
     NoticeGroupConfigParser,
     StrategyConfigParser,
+    is_reusable_target,
 )
 from bkmonitor.models import (
     ActionConfig,
@@ -45,6 +47,7 @@ from bkmonitor.models import (
     AlertAssignGroup,
     AlertAssignRule,
     DutyRule,
+    ItemModel,
     QueryConfigModel,
     StrategyModel,
     UserGroup,
@@ -247,6 +250,7 @@ def convert_rules(
     notice_group_ids: dict[str, int],
     action_ids: dict[str, int],
     overwrite: bool = False,
+    incremental: bool = False,
 ) -> list[dict]:
     """
     1. 渲染snippet配置, sort_keys，计算xxhash (path, snippet, md5, config)
@@ -255,8 +259,15 @@ def convert_rules(
     4. 配置转换 convert
     5. 配置写入 save
     """
-    strategies = StrategyModel.objects.filter(bk_biz_id=bk_biz_id).only("id", "path", "hash", "name", "app", "scenario")
-    path_strategies = {strategy.path: strategy for strategy in strategies.filter(app=app)}
+    strategies = StrategyModel.objects.filter(bk_biz_id=bk_biz_id).only(
+        "id", "path", "hash", "name", "app", "scenario", "bcs_rule_key"
+    )
+    if app == bcs.BCS_APP:
+        # 平台只按绑定或明确的历史来源匹配，绝不以同名策略覆盖业务版本。
+        overwrite = False
+        path_strategies = bcs.match_rules(bk_biz_id, configs, strategies, incremental=incremental)
+    else:
+        path_strategies = {strategy.path: strategy for strategy in strategies.filter(app=app)}
     name_strategies = {strategy.name.lower(): strategy for strategy in strategies} if overwrite else {}
 
     # 先完成 snippet 渲染与 hash 比对；全部未变更时跳过 CMDB 远程调用
@@ -269,7 +280,11 @@ def convert_rules(
         hash_str = xxhash.xxh3_128_hexdigest(json.dumps(config))
 
         old_strategy = path_strategies.get(path)
-        if old_strategy and hash_str == old_strategy.hash:
+        if (
+            old_strategy
+            and hash_str == old_strategy.hash
+            and (app != bcs.BCS_APP or old_strategy.bcs_rule_key == bcs.rule_key(path))
+        ):
             continue
 
         pending.append((path, config, snippet, hash_str, old_strategy))
@@ -291,6 +306,21 @@ def convert_rules(
         ):
             old_query_types[row["strategy_id"]].add((row["data_source_label"], row["data_type_label"]))
 
+    # YAML 未声明 target 时用旧策略目标兜底，避免 AsCode 同步覆盖 UI 修改。
+    # 仅单监控项策略可确定复用值；默认全部([[]])无复用意义，不纳入兜底。
+    old_targets: dict[int, list] = {}
+    if old_strategy_ids:
+        item_targets: dict[int, list] = defaultdict(list)
+        for strategy_id, target in ItemModel.objects.filter(strategy_id__in=old_strategy_ids).values_list(
+            "strategy_id", "target"
+        ):
+            item_targets[strategy_id].append(target)
+        old_targets = {
+            strategy_id: targets[0]
+            for strategy_id, targets in item_targets.items()
+            if len(targets) == 1 and is_reusable_target(targets[0])
+        }
+
     topo_nodes, service_templates, set_templates, dynamic_groups = _load_cmdb_target_mappings(bk_biz_id)
     parser = StrategyConfigParser(
         bk_biz_id=bk_biz_id,
@@ -304,6 +334,7 @@ def convert_rules(
 
     records = []
     for path, config, snippet, hash_str, old_strategy in pending:
+        path_old_strategy = old_strategy
         schema_error = parse_error = validate_error = obj = None
         try:
             config = parser.check(config)
@@ -315,13 +346,18 @@ def convert_rules(
                 old_strategy = name_strategies.get(config["name"].lower(), old_strategy)
 
             fallback_scenario = None
+            fallback_target = None
             if old_strategy:
                 new_query_type = (config["query"]["data_source"], config["query"]["data_type"])
                 if new_query_type in old_query_types.get(old_strategy.id, set()):
                     fallback_scenario = getattr(old_strategy, "scenario", None)
+                    # 仅同分组同路径命中同一条旧策略时，才允许沿用其页面已选目标；
+                    # overwrite 按名匹配到其他 path 的策略时不复用 target。
+                    if path_old_strategy and old_strategy.id == path_old_strategy.id:
+                        fallback_target = old_targets.get(path_old_strategy.id)
 
             try:
-                config = parser.parse(config, fallback_scenario=fallback_scenario)
+                config = parser.parse(config, fallback_scenario=fallback_scenario, fallback_target=fallback_target)
             except Exception as e:
                 logger.exception(e)
                 parse_error = e
@@ -343,6 +379,7 @@ def convert_rules(
                 "obj": obj,
                 "hash": hash_str,
                 "snippet": snippet,
+                "previous_bcs_rule_key": old_strategy.bcs_rule_key if app == bcs.BCS_APP and old_strategy else None,
                 "schema_error": schema_error,
                 "parse_error": parse_error,
                 "validate_error": validate_error,
@@ -430,6 +467,55 @@ def sync_grafana_dashboards(
             raise ValueError(f"import dashboard {path} failed, {result['message']}")
 
 
+def _restore_legacy_ai_rule_ids(config: dict) -> None:
+    """AsCode 导出不带行 ID。仅在原组内复用匹配旧 AI 配置的行，仍走保存时的持锁校验。"""
+    group_id = config.get("assign_group_id")
+    if not group_id:
+        return
+
+    def legacy_key(rule, dispatch):
+        ai = dispatch.get("ai_analysis")
+        if ai is None or "alert_chat_ids" in ai:
+            return None
+        conditions = tuple(
+            (c["field"], c.get("method", "eq"), tuple(map(str, c["value"])), c.get("condition") or "and")
+            for c in rule["conditions"]
+        )
+        # 同条件、同 AI 组可能有不同通知和升级路径。升级进度按行 ID 继承，不能按 YAML 顺序配对。
+        notice = next((a for a in rule["actions"] if a["action_type"] == "notice"), {"is_enabled": False})
+        upgrade = notice.get("upgrade_config") or {}
+        return (
+            conditions,
+            tuple(rule["user_groups"]),
+            tuple(ai["user_groups"]) if "user_groups" in ai else None,  # {} 继承告警组，区别于显式空组。
+            notice.get("is_enabled", True),
+            upgrade.get("is_enabled", False),
+            tuple(upgrade.get("user_groups", [])),
+            upgrade.get("upgrade_interval", 1440),
+            tuple(
+                (a.get("action_id"), a.get("is_enabled", True)) for a in rule["actions"] if a["action_type"] == "itsm"
+            ),
+        )
+
+    pending = defaultdict(deque)
+    reserved_ids = set()
+    for rule in config["rules"]:
+        if rule.get("id"):
+            reserved_ids.add(rule["id"])
+        elif key := legacy_key(rule, rule.get("dispatch_config", {})):
+            pending[key].append(rule)
+    if not pending:
+        return
+
+    existing = AlertAssignRule.objects.filter(bk_biz_id=config["bk_biz_id"], assign_group_id=group_id)
+    existing = existing.exclude(id__in=reserved_ids).order_by("id")
+    for row in existing.values("id", "conditions", "user_groups", "actions"):
+        _, dispatch = split_dispatch_actions(row["actions"])
+        candidates = pending.get(legacy_key(row, dispatch))
+        if candidates:
+            candidates.popleft()["id"] = row["id"]
+
+
 def convert_assign_groups(
     bk_biz_id: int,
     app: str,
@@ -484,6 +570,7 @@ def convert_assign_groups(
                 if old_rule_group:
                     config["assign_group_id"] = old_rule_group.id
 
+                _restore_legacy_ai_rule_ids(config)
                 serializer = BatchSaveAssignRulesSlz(data=config)
                 try:
                     serializer.is_valid(raise_exception=True)
@@ -741,18 +828,22 @@ def import_code_config(
         notice_group_ids=notice_group_ids,
         action_ids=action_ids,
         overwrite=overwrite,
+        incremental=incremental,
     )
 
     errors: dict[str, str] = get_errors(rule_records)
     if errors:
         return errors
 
-    for record in rule_records:
-        record["obj"].convert()
-        record["obj"].save()
-        StrategyModel.objects.filter(bk_biz_id=bk_biz_id, id=record["obj"].id).update(
-            app=app, snippet=record["snippet"], hash=record["hash"], path=record["path"]
-        )
+    if app == bcs.BCS_APP:
+        bcs.save_rules(bk_biz_id, rule_records)
+    else:
+        for record in rule_records:
+            record["obj"].convert()
+            record["obj"].save()
+            StrategyModel.objects.filter(bk_biz_id=bk_biz_id, id=record["obj"].id).update(
+                app=app, snippet=record["snippet"], hash=record["hash"], path=record["path"]
+            )
 
     assign_group_records = convert_assign_groups(
         bk_biz_id=bk_biz_id,
@@ -792,13 +883,16 @@ def import_code_config(
         saved_notice_ids = {record["obj"].instance.pk for record in notice_records}
         saved_action_ids = {record["obj"].instance.pk for record in action_records}
         # 不是增量更新，需要删除多余无用的资源
-        old_strategy_ids = list(
-            StrategyModel.objects.filter(bk_biz_id=bk_biz_id, app=app)
-            .exclude(path__in=list(rule_configs.keys()))
-            .exclude(id__in=saved_strategy_ids)
-            .values_list("id", flat=True)
-        )
-        Strategy.delete_by_strategy_ids(old_strategy_ids)
+        old_strategies = StrategyModel.objects.filter(bk_biz_id=bk_biz_id, app=app)
+        if app == bcs.BCS_APP:
+            # 旧策略即使仍带有相同的 app/path，也归业务所有。
+            removed = old_strategies.filter(bcs_rule_key__isnull=False).exclude(
+                bcs_rule_key__in=[bcs.rule_key(path) for path in rule_configs]
+            )
+            Strategy.delete_by_strategy_ids(list(removed.values_list("id", flat=True)), bcs_cleanup=True)
+        else:
+            removed = old_strategies.exclude(path__in=list(rule_configs.keys())).exclude(id__in=saved_strategy_ids)
+            Strategy.delete_by_strategy_ids(list(removed.values_list("id", flat=True)))
 
         # 删除旧的告警分派组和规则
         old_rule_group_ids = list(

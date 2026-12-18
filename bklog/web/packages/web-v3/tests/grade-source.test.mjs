@@ -24,153 +24,185 @@
  * IN THE SOFTWARE.
  */
 
-import { nativeStateFixture } from './helpers/native-state-fixture.mjs';
-import { createServiceFixture } from './helpers/service-fixture.mjs';
-
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { computed, defineComponent, nextTick, ref, watch, effectScope } from 'vue';
+import ts from 'typescript';
+import { effectScope, nextTick } from 'vue';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
-const { toWorkerMessage } = loadTypeScript(new URL('../src/shared/lib/worker-message.ts', import.meta.url));
-const require = createRequire(import.meta.url);
-const parser = require('@babel/parser');
-const { transformSync } = require('esbuild');
-const sourceFile = new URL('../../web-v2/src/components/monitor-echarts/components/grade-option.tsx', import.meta.url);
+import { createServiceFixture } from './helpers/service-fixture.mjs';
+
 const nativeFile = new URL('../src/features/charts/components/grade-option.tsx', import.meta.url);
-function fixture(file, valid = true) {
+const gradeTypes = loadTypeScript(new URL('../src/features/retrieval/core/interface.ts', import.meta.url));
+const gradeOptions = loadTypeScript(new URL('../src/features/retrieval/core/grade-options.ts', import.meta.url), {
+  './interface': gradeTypes,
+});
+const workerMessage = loadTypeScript(new URL('../src/shared/lib/worker-message.ts', import.meta.url));
+
+const expectedDefaults = {
+  disabled: false,
+  type: 'normal',
+  field: null,
+  fieldType: 'string',
+  valueType: 'value',
+  settings: [
+    ['level_1', 'fatal', '#D46D5D', '/\\b(?:FATAL|CRITICAL|EMERGENCY)\\b/i'],
+    ['level_2', 'error', '#F59789', '/\\b(?:ERROR|ERR|FAIL(?:ED|URE)?)\\b/i'],
+    ['level_3', 'warn', '#F5C78E', '/\\b(?:WARNING|WARN|ALERT|NOTICE)\\b/i'],
+    ['level_4', 'info', '#6FC5BF', '/\\b(?:INFO|INFORMATION)\\b/i'],
+    ['level_5', 'debug', '#92D4F1', '/\\b(?:DEBUG|DIAGNOSTIC)\\b/i'],
+    ['level_6', 'trace', '#A3B1CC', '/\\b(?:TRACE|TRACING)\\b/i'],
+    ['others', 'others', '#DCDEE5', '--'],
+  ].map(([id, name, color, regExp]) => ({ id, name, color, regExp, fieldValue: [], enable: true })),
+};
+
+function fixture(t, valid = true) {
   const calls = [];
-  const commits = [];
+  const updates = [];
   const messages = [];
   const events = [];
-  let exposed;
+  const validations = [];
+  const request = Promise.withResolvers();
+  const event = { type: 'click' };
   const store = {
-    state: {
-      indexId: '900103',
-      indexItem: { ids: ['900103', '900104'], isUnionIndex: true },
-      indexSetQueryResult: { row_query_key: 'q', cached_count: 0 },
-    },
-    getters: { rawFieldList: [] },
-    commit: (...args) => commits.push(args),
+    indexId: 'a',
+    indexItem: { ids: ['a', 'b'], isUnionIndex: true },
+    indexSetQueryResult: { row_query_key: 'q', cached_count: 0 },
+    rawFieldList: [],
+    updateIndexSetCustomConfig: data => updates.push(data),
   };
-  const bindings = {
-    computed,
-    defineComponent,
-    nextTick,
-    ref,
-    watch,
-    toWorkerMessage,
-    GradeFieldValueType: { VALUE: 'value', REGEXP: 'regexp' },
-    useApplicationStore: () => nativeStateFixture(store),
-    useStore: () => store,
-    useLocale: () => ({ $t: text => text }),
-    retrieveRowCacheService: { getRowsByQuery: async () => [] },
-    bkMessage(options) { messages.push(options.message); },
-    MessagePlugin: Object.assign(() => {}, {error: options => messages.push(options.content)}),
-    $http: {
-      request: async (...args) => {
-        calls.push(JSON.parse(JSON.stringify(args)));
-        return { result: false, message: 'test' };
+  const { default: component } = loadTypeScript(
+    nativeFile,
+    {
+      '../../retrieval/core/interface': gradeTypes,
+      '../../retrieval/core/grade-options': gradeOptions,
+      '@/shared/lib/worker-message': workerMessage,
+      '@/app/state/domains/application-store': { useApplicationStore: () => store },
+      '@/app/state/domains/retrieve-store': { useRetrieveStore: () => ({ $state: { flatIndexSetList: [] } }) },
+      '@/shared/composables/use-locale': () => ({ $t: text => text }),
+      '@/platform/services': {
+        ServicesInstance: createServiceFixture((...args) => {
+          calls.push(args);
+          return request.promise;
+        }),
+      },
+      '@/platform/persistence/index': {},
+      '../../../shared/lib/util': {},
+      '@/shared/ui/form/feedback': { LogFormItem: 'FormItem' },
+      '@/shared/ui/bk-tag-input': 'BkTagInput',
+      'tdesign-vue-next': {
+        Form: 'Form',
+        Select: 'Select',
+        Option: 'Option',
+        Input: 'Input',
+        Switch: 'Switch',
+        RadioGroup: 'RadioGroup',
+        Radio: 'Radio',
+        Button: 'Button',
+        MessagePlugin: { error: options => messages.push(options) },
       },
     },
-  };
-  bindings.ServicesInstance = createServiceFixture(bindings.$http.request);
-  let code = readFileSync(file, 'utf8');
-  const ast = parser.parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'] });
-  const imports = ast.program.body.filter(node => node.type === 'ImportDeclaration');
-  for (const declaration of imports)
-    for (const spec of declaration.specifiers)
-      if (!(spec.local.name in bindings)) bindings[spec.local.name] = spec.local.name;
-  for (const declaration of imports.reverse()) code = code.slice(0, declaration.start) + code.slice(declaration.end);
-  if (code.includes('const bkMessage')) delete bindings.bkMessage;
-  code = code.replace('export default', 'const __component =');
-  const h = (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) });
-  code = transformSync(code, { loader: 'tsx', jsxFactory: '__testH', target: 'es2022' }).code;
-  const component = new Function(...Object.keys(bindings), '__testH', `${code}\nreturn __component;`)(
-    ...Object.values(bindings),
-    h,
+    { jsx: ts.JsxEmit.ReactJSX, jsxImportSource: 'vue' },
   );
   const scope = effectScope();
-  const render = scope.run(() =>
-    component.setup(
-      {},
-      {
-        emit: (...args) => events.push(args),
-        expose: value => {
-          exposed = value;
-        },
-      },
-    ),
-  );
-  const tree = render();
-  function find(node, predicate) {
-    if (!node || typeof node !== 'object') return;
-    if (predicate(node)) return node;
-    for (const child of node.children || []) {
-      const found = find(child, predicate);
+  t.after(() => scope.stop());
+  const render = scope.run(() => component.setup({}, { emit: (...args) => events.push(args), expose() {} }));
+  function find(node, type, theme) {
+    if (node?.type === type && (!theme || node.props.theme === theme)) return node;
+    if (!Array.isArray(node?.children)) return;
+    for (const child of node.children.flat(Infinity)) {
+      const found = find(child, type, theme);
       if (found) return found;
     }
   }
-  const form = find(tree, node => node.type === 'bk-form' || node.type === 'Form');
-  form.props.ref.value = { validate: async () => valid, clearError() {}, clearValidate() {} };
-  const buttons = [];
-  function collect(node) {
-    if (!node || typeof node !== 'object') return;
-    if (node.type === 'bk-button' || node.type === 'Button') buttons.push(node);
-    for (const child of node.children || []) collect(child);
-  }
-  collect(tree);
+  const form = find(render(), 'Form');
+  form.props.ref.value = {
+    validate: async () => {
+      validations.push('validate');
+      return valid;
+    },
+    clearValidate: () => validations.push('clear'),
+  };
   return {
     calls,
     messages,
-    commits,
+    updates,
     events,
-    exposed,
-    submit: async () => {
-      await buttons[0].props.onClick({ type: 'click' });
-      for (let index = 0; index < 8; index++) await Promise.resolve();
+    event,
+    validations,
+    data: () => find(render(), 'Form').props.data,
+    submit: () => find(render(), 'Button', 'primary').props.onClick(event),
+    cancel: () => find(render(), 'Button', 'default').props.onClick(event),
+    loading: () => find(render(), 'Button', 'primary').props.loading,
+    finish: async result => {
+      request.resolve(result);
+      await request.promise;
+      await nextTick();
     },
-    cancel: () => buttons[1].props.onClick({ type: 'click' }),
-    stop: () => scope.stop(),
   };
 }
-test('native grade settings retain the complete V2 union configuration request', async () => {
-  const source = fixture(sourceFile);
-  const target = fixture(nativeFile);
-  try {
-    await source.submit();
-    await target.submit();
-    assert.deepEqual(target.calls, source.calls);
-    assert.deepEqual(target.messages, source.messages);
-    assert.deepEqual(target.messages, ['test']);
-    assert.equal(target.calls[0][0], 'retrieve/setIndexSetCustomConfig');
-    assert.equal(target.calls[0][1].data.index_set_config.grade_options.settings.length, 7);
-  } finally {
-    source.stop();
-    target.stop();
-  }
+
+test('grade settings send the complete union configuration once and report a failed save without updating state', async t => {
+  const f = fixture(t);
+  await f.submit();
+  assert.equal(f.loading(), true);
+  await f.submit();
+  await f.cancel();
+  assert.deepEqual(f.validations, ['validate']);
+  assert.deepEqual(f.calls, [
+    [
+      'retrieve/setIndexSetCustomConfig',
+      {
+        data: {
+          index_set_id: 'a',
+          index_set_ids: ['a', 'b'],
+          index_set_type: 'union',
+          index_set_config: { grade_options: expectedDefaults },
+        },
+      },
+    ],
+  ]);
+  await f.finish({ result: false, message: 'test' });
+  assert.equal(f.loading(), false);
+  assert.deepEqual(f.messages, [{ content: 'test' }]);
+  assert.deepEqual(f.updates, []);
+  assert.deepEqual(f.events, []);
 });
-test('native grade settings do not save when TDesign resolves an error list', async () => {
-  const target = fixture(nativeFile, { field: [{ result: false }] });
-  try {
-    await target.submit();
-    assert.deepEqual(target.calls, []);
-  } finally {
-    target.stop();
-  }
+
+test('grade settings update the store with a detached copy and emit change only after success', async t => {
+  const f = fixture(t);
+  await f.submit();
+  assert.deepEqual(f.updates, []);
+  assert.deepEqual(f.events, []);
+  await f.finish({ result: true });
+  assert.deepEqual(f.updates, [{ grade_options: expectedDefaults }]);
+  assert.deepEqual(f.events, [['change', { event: f.event, isSave: true, data: expectedDefaults }]]);
+  assert.deepEqual(f.messages, []);
+  assert.equal(f.loading(), false);
+  f.data().settings[0].enable = false;
+  assert.deepEqual(f.updates[0].grade_options, expectedDefaults);
 });
-test('native grade cancel resets the same defaults and emits the source cancellation payload', async () => {
-  const source = fixture(sourceFile);
-  const target = fixture(nativeFile);
-  try {
-    await source.cancel();
-    await target.cancel();
-    assert.deepEqual(JSON.parse(JSON.stringify(target.events)), JSON.parse(JSON.stringify(source.events)));
-    assert.equal(target.events[0][0], 'change');
-    assert.equal(target.events[0][1].isSave, false);
-  } finally {
-    source.stop();
-    target.stop();
-  }
+
+test('grade settings do not save when TDesign resolves an error list', async t => {
+  const f = fixture(t, { field: [{ result: false }] });
+  await f.submit();
+  assert.deepEqual(f.validations, ['validate']);
+  assert.equal(f.loading(), false);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.updates, []);
+  assert.deepEqual(f.events, []);
+  assert.deepEqual(f.messages, []);
+});
+
+test('grade cancel clears validation and emits the complete default configuration without saving', async t => {
+  const f = fixture(t);
+  const draft = f.data();
+  draft.type = 'custom';
+  draft.settings[0].enable = false;
+  await f.cancel();
+  assert.deepEqual(f.data(), expectedDefaults);
+  assert.deepEqual(f.validations, ['clear']);
+  assert.deepEqual(f.events, [['change', { event: f.event, isSave: false, data: expectedDefaults }]]);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.updates, []);
+  assert.deepEqual(f.messages, []);
 });

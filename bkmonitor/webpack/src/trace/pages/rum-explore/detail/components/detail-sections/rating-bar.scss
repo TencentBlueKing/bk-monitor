@@ -20,6 +20,12 @@
     font-weight: 500;
     line-height: 22px;
     color: #4d4f56;
+
+    /** 有指标说明（hover 数据）时补点状下划线，提示可悬停查看，写法与瀑布图标签一致 */
+    &.cursor-pointer {
+      text-decoration: underline dotted 1px;
+      text-underline-offset: 2px;
+    }
   }
 
   .rating-value-row {

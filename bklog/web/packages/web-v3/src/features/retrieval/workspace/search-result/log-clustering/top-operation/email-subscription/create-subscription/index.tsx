@@ -34,9 +34,6 @@ import useLocale from '@/shared/composables/use-locale';
 
 import SubscriptionForm from './subscription-form/index';
 
-
-import './index.scss';
-
 type TestSendingTarget = 'all' | 'self';
 
 export default defineComponent({
@@ -133,7 +130,7 @@ export default defineComponent({
         <t-drawer
           v-slots={{
             body: () => (props.value) ? (
-              <div>
+              <div class='quick-create-subscription-layout'>
                 <subscription-form
                   ref={createSubscriptionFormRef}
                   index-id={props.indexId}

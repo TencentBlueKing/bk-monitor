@@ -1,66 +1,135 @@
-import { getBaselineRoot } from '../tools/source-baseline.mjs';
-/* Copyright (C) 2021 THL A29 Limited, a Tencent company.
- * 蓝鲸智云PaaS平台 (BlueKing PaaS), MIT License. */
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { createRequire } from 'node:module';
-import { scan, impacted, architectureViolations, routeSignatures, resolveReference, packageRoot } from '../tools/ai-native.mjs';
-const require = createRequire(import.meta.url), ts = require('typescript');
-const registryModule = {};
-const registryCode = ts.transpileModule(readFileSync(new URL('../src/platform/http/service-registry.ts', import.meta.url), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
-new Function('exports', registryCode)(registryModule);
-const { default: registry, registerServiceDefinitions } = registryModule;
+import * as vue from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
 
-const manifest = JSON.parse(readFileSync(resolve(packageRoot, 'ai-native/source-map.json'))).files;
-const originalByTarget = new Map(manifest.map(item => [item.target, item.source]));
-function tokens(file, sourceRoot, owner, target) {
-  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.JSX, readFileSync(file, 'utf8'));
-  const result = [];
-  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
-    let value = scanner.getTokenText();
-    if (token === ts.SyntaxKind.StringLiteral) {
-      const path = resolveReference(owner, scanner.getTokenValue(), sourceRoot);
-      if (path) value = `origin:${target ? originalByTarget.get(path) : path}`;
+import ts from 'typescript';
+import { scan, check, impacted, architectureViolations, moduleTestErrors, routeSignatures, resolveReference, packageRoot } from '../tools/ai-native.mjs';
+import { loadTypeScript } from './helpers/load-typescript.mjs';
+
+const src = file => resolve(packageRoot, 'src', file);
+const { default: registry, registerServiceDefinitions } = loadTypeScript(src('platform/http/service-registry.ts'));
+const graph = scan();
+
+test('V3 service definitions publish callable operations with stable names and valid endpoints', () => {
+  const client = loadTypeScript(src('platform/services/runtime/service-client.ts'));
+  const entry = 'app/bootstrap/service-definitions.ts';
+  const imports = ts.preProcessFile(readFileSync(src(entry), 'utf8')).importedFiles;
+  const dependencies = {};
+  for (const { fileName } of imports) {
+    const file = resolveReference(entry, fileName);
+    assert.ok(file, `Unresolved service: ${fileName}`);
+    dependencies[fileName] = loadTypeScript(src(file), { '@/platform/services/runtime/service-client': client });
+  }
+  const definitions = loadTypeScript(src(entry), dependencies).default;
+  const services = client.createServices(definitions, () => ({ request: id => id }));
+  assert.deepEqual(definitions.grok.updateGrok, { method: 'put', url: '/databus/grok/:id/' });
+  assert.deepEqual(definitions.project.getMyProjectList, { method: 'get', url: '/meta/projects/mine/' });
+  for (const [name, method, action] of [
+    ['setRemark', 'post', 'remark'],
+    ['updateRemark', 'put', 'update_remark'],
+    ['deleteRemark', 'delete', 'delete_remark'],
+  ]) {
+    assert.deepEqual(definitions.logClustering[name], { method, url: `/pattern/:index_set_id/${action}/` });
+  }
+  assert.equal(services.clean.deleteClean, undefined);
+  for (const [namespace, operations] of Object.entries(definitions)) {
+    assert.ok(Object.keys(operations).length, namespace);
+    for (const [name, descriptor] of Object.entries(operations)) {
+      const id = `${namespace}/${name}`;
+      if (id === 'clean/deleteClean') {
+        assert.deepEqual(descriptor, {});
+        continue;
+      }
+      assert.match(descriptor.url, /^\S+$/, id);
+      if (descriptor.method !== undefined) assert.match(descriptor.method, /^(get|post|put|patch|delete)$/, id);
+      assert.equal(services[namespace][name].id, id);
+      assert.equal(services[namespace][name](), id);
     }
-    result.push([token, value]);
-  }
-  return result;
-}
-function endpointModule(file) {
-  const source = readFileSync(file, 'utf8');
-  const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
-  const edits = [];
-  for (const statement of ast.statements) {
-    if (!ts.isImportDeclaration(statement)) continue;
-    assert.equal(statement.moduleSpecifier.text, '@/platform/services/runtime/service-client', `Unexpected descriptor dependency: ${file}`);
-    edits.push([statement.getStart(ast), statement.end]);
-  }
-  let code = source;
-  for (const [start, end] of edits.reverse()) code = code.slice(0, start) + code.slice(end);
-  const { outputText } = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
-  const exports = {};
-  new Function('exports', 'defineEndpoint', outputText)(exports, definition => definition);
-  return exports;
-}
-test('typed domain endpoint definitions preserve every V2 method, URL and export', () => {
-  for (const item of manifest.filter(item => item.source.startsWith('services/') && /\.[jt]s$/.test(item.source) && item.target.includes('/services/'))) {
-    assert.deepEqual(endpointModule(resolve(packageRoot, 'src', item.target)),
-      endpointModule(resolve(getBaselineRoot(), item.source)), item.source);
   }
 });
 test('all route declarations retain paths, component branches and redirect expressions', () => {
-  const legacyRoutes = routeSignatures(getBaselineRoot(), 'router');
-  const expectedRoutes = legacyRoutes.map(route => {
-    if (route.path === '' && route.redirect && route.name === null) return { ...route, path: '/' };
-    if (route.path === '*' && route.name === 'exception') return { ...route, path: '/:pathMatch(.*)*' };
-    return route;
-  });
-  assert.deepEqual(routeSignatures(), expectedRoutes);
+  const expected = JSON.parse(readFileSync(resolve(packageRoot, 'ai-native/route-signatures.json'), 'utf8'));
+  assert.deepEqual(routeSignatures(), expected);
+});
+const inventory = JSON.parse(readFileSync(new URL('../ai-native/routes.json', import.meta.url), 'utf8'));
+
+test('V3 route inventory covers named entries and anonymous redirects without counting redirect destinations', () => {
+  const records = routeSignatures().filter(route => route.name || route.redirect);
+  const names = records.filter(route => route.name).map(route => route.name);
+  assert.equal(new Set(names).size, names.length);
+  assert.deepEqual(names.sort(), inventory.map(route => route.name).filter(Boolean).sort());
+  assert.deepEqual(records.filter(route => !route.name).map(route => route.path).sort(), ['/', 'collect']);
+  assert.equal(records.find(route => route.name === 'exception').path, '/:pathMatch(.*)*');
+});
+
+test('V3 management routes resolve their full paths, collection navigation and back targets', () => {
+  const routerFile = name => new URL(`../src/app/router/${name}.ts`, import.meta.url);
+  const routes = loadTypeScript(routerFile('manage'), {
+    './async-view': loadTypeScript(routerFile('async-view'), { vue }),
+    './use-manage-version': { useManageVersion: () => vue.ref(true) },
+    '@/shared/composables/use-locale': { t: key => key },
+    '@/shared/ui/loading/route-view-skeleton': {},
+  }).default();
+  const router = createRouter({ history: createMemoryHistory(), routes });
+  const expected = inventory.filter(entry => entry.targetRouter === 'app/router/manage.ts');
+  const records = router.getRoutes();
+  assert.equal(records.length, expected.length);
+  for (const entry of expected) {
+    // An empty child path resolves to the parent's path without another slash.
+    const path = entry.localPath === '' ? entry.path.replace(/\/$/, '') : entry.path;
+    const record = records.find(item => (item.name ?? null) === entry.name && item.path === path);
+    assert.ok(record, path);
+    if (record.meta.backName) assert.ok(router.hasRoute(record.meta.backName), path);
+  }
+  assert.equal(router.resolve('/manage/collect').matched.at(-1).redirect, '/manage/log-collection/collection-item');
+  for (const name of ['collection-item-list', 'manage-collection', 'collectAdd']) {
+    const record = records.find(item => item.name === name);
+    assert.equal(record.meta.navId, 'log-collection');
+    if (name !== 'collection-item-list') {
+      assert.equal(record.meta.needBack, true);
+      assert.equal(record.meta.backName, 'collection-item');
+    }
+  }
+});
+
+test('V3 source inventory, module boundaries and AI-Native dependency index stay in sync', () => {
+  assert.deepEqual(check(graph), []);
+});
+test('module test indexes reject stale or duplicate paths without blocking shared tests', () => {
+  const current = 'tests/current.test.mjs';
+  const runnable = new Set([current]);
+  assert.deepEqual(moduleTestErrors('app', [current], runnable), []);
+  assert.deepEqual(moduleTestErrors('shared', [current], runnable), []);
+  assert.deepEqual(moduleTestErrors('platform', [], runnable), []);
+  assert.deepEqual(moduleTestErrors('app', [current, current, 'tests/removed.test.mjs'], runnable), [
+    'app: duplicate test reference tests/current.test.mjs',
+    'app: unknown test reference tests/removed.test.mjs',
+  ]);
+  assert.deepEqual(moduleTestErrors('shared', current, runnable), ['shared: tests must be an array']);
 });
 test('HTTP registration preserves descriptor identity and existing namespace lookup', () => {
   const service = { url: '/databus/grok/:id/', method: 'put' };
@@ -91,7 +160,6 @@ test('graph resolves actual imports and reports missing relative modules without
 });
 
 test('service-call impact links actual Grok request handlers to their endpoint owner', () => {
-  const graph = scan();
   const callers = graph.edges.filter(edge => edge.kind === 'service-call' && edge.to === 'features/grok/services/grok.ts');
   assert(callers.length > 0);
   assert(callers.some(edge => edge.from.startsWith('features/grok/')));

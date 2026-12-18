@@ -4,47 +4,30 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 const sourceRoot = new URL('../src/', import.meta.url);
-const legacyRoot = new URL('../../web-v2/src/', import.meta.url);
-const files = [
-  ['shared/global/head-navi/index.tsx', 'global/head-navi/index.tsx'],
-  ['shared/global/json-view/index.ts', 'global/json-view/index.ts'],
-  ['features/collection/access/step-field.vue', 'components/collection-access/step-field.vue'],
-  [
-    'features/charts/value-formats-package/value-formats.ts',
-    'components/monitor-echarts/value-formats-package/value-formats.ts',
-  ],
-  [
-    'features/retrieval/workbench/field-filter-comp/field-item.tsx',
-    'views/retrieve-v2/field-filter-comp/field-item.tsx',
-  ],
-  [
-    'features/retrieval/workbench/components/text-segmentation/index.tsx',
-    'views/retrieve-v2/components/text-segmentation/index.tsx',
-  ],
-  [
-    'features/retrieval/workbench/search-result-panel/graph-analysis/sql-editor/lang.ts',
-    'views/retrieve-v2/search-result-panel/graph-analysis/sql-editor/lang.ts',
-  ],
-  [
-    'features/retrieval/workspace/search-result/original-log/components/origin-log-result/index.tsx',
-    'views/retrieve-v3/search-result/original-log/components/origin-log-result/index.tsx',
-  ],
-  [
-    'features/extraction/current/extract-config/config-slider.tsx',
-    'views/manage-v2/log-extract/extract-config/config-slider.tsx',
-  ],
-  [
-    'features/extraction/classic/manage-extract-permission/directory-manage.vue',
-    'views/manage/manage-extract/manage-extract-permission/directory-manage.vue',
-  ],
+const dotOperations = [
+  ['shared/global/head-navi/index.tsx', ['split', 'join']],
+  ['shared/global/json-view/index.ts', ['concat', 'join']],
+  ['features/collection/access/step-field.vue', ['includes', 'split', 'split', 'split']],
+  ['features/charts/value-formats-package/value-formats.ts', ['indexOf']],
+  ['features/retrieval/workbench/field-filter-comp/field-item.tsx', ['split']],
+  ['features/retrieval/workbench/components/text-segmentation/index.tsx', ['split']],
+  ['features/retrieval/workbench/search-result-panel/graph-analysis/sql-editor/lang.ts', ['indexOf', 'split']],
+  ['features/retrieval/workspace/search-result/original-log/components/origin-log-result/index.tsx', ['split']],
+  ['features/extraction/current/extract-config/config-slider.tsx', ['startsWith']],
+  ['features/extraction/classic/manage-extract-permission/directory-manage.vue', ['startsWith']],
 ];
 const calls = new Set(['split', 'join', 'concat', 'indexOf', 'includes', 'startsWith', 'endsWith']);
-function literals(url) {
+function parseSource(url) {
   let source = readFileSync(url, 'utf8');
   if (url.pathname.endsWith('.vue')) source = source.match(/<script\b[^>]*>([\s\S]*?)<\/script>/)?.[1] ?? '';
-  const ast = ts.createSourceFile(fileURLToPath(url), source, ts.ScriptTarget.Latest, true);
+  return ts.createSourceFile(fileURLToPath(url), source, ts.ScriptTarget.Latest, true);
+}
+
+function literals(url) {
   const result = [];
   function visit(node) {
+    // Visit the receiver first so a chained split('.').slice(...).join('.') follows evaluation order.
+    ts.forEachChild(node, visit);
     if (
       ts.isCallExpression(node) &&
       ts.isPropertyAccessExpression(node.expression) &&
@@ -54,16 +37,16 @@ function literals(url) {
       if (argument && ts.isStringLiteral(argument) && ['.', './index'].includes(argument.text))
         result.push([node.expression.name.text, argument.text]);
     }
-    ts.forEachChild(node, visit);
   }
-  visit(ast);
+  visit(parseSource(url));
   return result;
 }
-for (const [target, legacy] of files)
-  test(`V2 business delimiters remain unchanged: ${target}`, () => {
-    const expected = literals(new URL(legacy, legacyRoot));
-    assert.ok(expected.length > 0);
-    assert.deepEqual(literals(new URL(target, sourceRoot)), expected);
+for (const [target, operations] of dotOperations)
+  test(`business operations use a literal dot: ${target}`, () => {
+    assert.deepEqual(
+      literals(new URL(target, sourceRoot)),
+      operations.map(operation => [operation, '.']),
+    );
   });
 
 test('module entry resolution cannot rewrite a business delimiter anywhere in V3', () => {
@@ -82,9 +65,6 @@ test('module entry resolution cannot rewrite a business delimiter anywhere in V3
 });
 
 function businessParentPaths(url) {
-  let source = readFileSync(url, 'utf8');
-  if (url.pathname.endsWith('.vue')) source = source.match(/<script\b[^>]*>([\s\S]*?)<\/script>/)?.[1] ?? '';
-  const ast = ts.createSourceFile(fileURLToPath(url), source, ts.ScriptTarget.Latest, true);
   const values = [];
   function visit(node) {
     if (
@@ -93,22 +73,34 @@ function businessParentPaths(url) {
       !ts.isImportDeclaration(node.parent) &&
       !ts.isExportDeclaration(node.parent)
     ) {
-      values.push([ts.SyntaxKind[node.parent.kind], node.text]);
+      const parent = node.parent;
+      if (ts.isBinaryExpression(parent)) {
+        values.push([parent.left.getText(), parent.operatorToken.getText(), node.text]);
+      } else if (ts.isPropertyAssignment(parent)) {
+        values.push([parent.name.getText(), ':', node.text]);
+      } else {
+        values.push([ts.SyntaxKind[parent.kind], node.text]);
+      }
     }
     ts.forEachChild(node, visit);
   }
-  visit(ast);
+  visit(parseSource(url));
   return values;
 }
-for (const [target, legacy] of [
-  ['features/extraction/download/create/preview-files.vue', 'views/extract/create/preview-files.vue'],
-  [
-    'features/extraction/current/extract-task/task-create/preview-files.tsx',
-    'views/manage-v2/log-extract/extract-task/task-create/preview-files.tsx',
-  ],
-])
-  test(`file explorer parent directory preserves V2 protocol: ${target}`, () => {
-    const expected = businessParentPaths(new URL(legacy, legacyRoot));
-    assert.ok(expected.length > 0);
-    assert.deepEqual(businessParentPaths(new URL(target, sourceRoot)), expected);
-  });
+
+test('download preview recognizes and emits the parent directory path', () => {
+  const file = new URL('features/extraction/download/create/preview-files.vue', sourceRoot);
+  assert.deepEqual(businessParentPaths(file), [
+    ['path', '===', '../'],
+    ['path', ':', '../'],
+  ]);
+});
+
+test('task preview uses the parent path for the root guard, history restoration and navigation button', () => {
+  const file = new URL('features/extraction/current/extract-task/task-create/preview-files.tsx', sourceRoot);
+  assert.deepEqual(businessParentPaths(file), [
+    ['row.path', '===', '../'],
+    ['path', '===', '../'],
+    ['path', ':', '../'],
+  ]);
+});

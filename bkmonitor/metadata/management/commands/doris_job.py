@@ -5,12 +5,10 @@ from contextlib import closing
 from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
 
-from metadata.config import DATABASE_CONNECTION_NAME
 from metadata.models.data_link import DorisJobConfig
 from metadata.service.doris_job import connect, remote_job, request_action
-from metadata.service.doris_job_config import adopt_job, render_configs, replace_relations, save_configs
+from metadata.service.doris_job_config import adopt_job, change_registration, render_configs, save_configs
 
 
 class Command(BaseCommand):
@@ -105,14 +103,10 @@ class Command(BaseCommand):
                     tasks=True,
                 )["data"]
         elif action in ("detach", "relations"):
-            with transaction.atomic(using=DATABASE_CONNECTION_NAME):
-                job = jobs.select_for_update().get(pk=job_id)
-                if job.reconcile_status in ("pending", "verifying"):
-                    raise CommandError("请等待或撤销当前动作")
-                if action == "detach":
-                    job.delete()
-                else:
-                    replace_relations(job, config["sources"], config["targets"])
+            try:
+                change_registration(tenant, job_id, action, config)
+            except ValueError as error:
+                raise CommandError(str(error)) from error
             result = {"id": job_id}
         elif action == "adopt":
             try:

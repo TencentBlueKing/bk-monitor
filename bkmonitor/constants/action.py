@@ -28,6 +28,12 @@ class AssignActionType:
     NOISE = "noise"
 
 
+class NoiseScope:
+    DISPATCH = "dispatch"
+    AI = "ai"
+    ALL = (DISPATCH, AI)
+
+
 class ActionPluginType:
     NOTICE = "notice"
     WEBHOOK = "webhook"

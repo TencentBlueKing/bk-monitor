@@ -30,27 +30,22 @@ import { reactive, effectScope } from 'vue';
 import { loadScriptSetup } from './helpers/load-script-setup.mjs';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 const { toWorkerMessage } = loadTypeScript(new URL('../src/shared/lib/worker-message.ts', import.meta.url));
-const sourceFile = new URL('../../web-v2/src/views/retrieve-v2/result-comp/update/table-sort.vue', import.meta.url);
 const nativeFile = new URL('../src/features/retrieval/workbench/result-comp/update/table-sort.vue', import.meta.url);
-function fixture(file, initData) {
+
+function fixture(t, initData) {
   let seq = 0;
   const store = {
-    state: {
-      storage: { direction: 'start' },
-      globals: { fieldTypeMap: { keyword: { color: '#fff', textColor: '#000', icon: 'keyword' } } },
-    },
-    getters: {
-      filteredFieldList: [
-        { field_name: 'time', field_type: 'date', es_doc_values: true },
-        { field_name: 'host', field_type: 'keyword', es_doc_values: true },
-        { field_name: 'virtual', field_type: '__virtual__', es_doc_values: true },
-        { field_name: 'flat', field_type: 'flattened', es_doc_values: true },
-        { field_name: 'raw', field_type: 'text', es_doc_values: false },
-      ],
-    },
+    storage: { direction: 'start' },
+    filteredFieldList: [
+      { field_name: 'time', field_type: 'date', es_doc_values: true },
+      { field_name: 'host', field_type: 'keyword', es_doc_values: true },
+      { field_name: 'virtual', field_type: '__virtual__', es_doc_values: true },
+      { field_name: 'flat', field_type: 'flattened', es_doc_values: true },
+      { field_name: 'raw', field_type: 'text', es_doc_values: false },
+    ],
   };
-  const component = loadScriptSetup(file, {
-    useStore: () => store,
+  const component = loadScriptSetup(nativeFile, {
+    useApplicationStore: () => store,
     useLocale: () => ({ $t: text => text }),
     random: () => String(++seq),
     BK_LOG_STORAGE: { TEXT_ELLIPSIS_DIR: 'direction' },
@@ -58,42 +53,51 @@ function fixture(file, initData) {
     toWorkerMessage,
   });
   const scope = effectScope();
-  const vm = scope.run(() => component.setup({ initData, shouldRefresh: false }, { expose() {} }));
-  return { vm, stop: () => scope.stop() };
+  t.after(() => scope.stop());
+  return scope.run(() => component.setup({ initData, shouldRefresh: false }, { expose() {} }));
 }
-test('native sorting keeps V2 field exclusions, duplicate disabling and sort ordering', () => {
+
+test('sorting excludes unsupported fields, disables duplicates and preserves reordered complete pairs', t => {
   const input = [
     ['time', 'desc'],
     ['host', 'asc'],
   ];
-  const source = fixture(sourceFile, input);
-  const target = fixture(nativeFile, input);
-  try {
-    assert.deepEqual(target.vm.shadowSort.value, source.vm.shadowSort.value);
-    assert.deepEqual(target.vm.selectList.value, source.vm.selectList.value);
-    assert.deepEqual(
-      target.vm.selectList.value.map(x => x.field_name),
-      ['time', 'host'],
-    );
-    for (const f of [source, target]) {
-      f.vm.sortList.value.reverse();
-      f.vm.addTableItem();
-      f.vm.deleteTableItem(f.vm.sortList.value[0].key);
-    }
-    assert.deepEqual(target.vm.shadowSort.value, source.vm.shadowSort.value);
-  } finally {
-    source.stop();
-    target.stop();
-  }
+  const vm = fixture(t, input);
+  const time = { field_name: 'time', field_type: 'date', es_doc_values: true, disabled: true };
+  const host = { field_name: 'host', field_type: 'keyword', es_doc_values: true, disabled: true };
+  assert.deepEqual(vm.shadowSort.value, [['time', 'desc'], ['host', 'asc']]);
+  assert.deepEqual(vm.selectList.value, [time, host]);
+
+  vm.sortList.value.reverse();
+  assert.deepEqual(vm.shadowSort.value, [['host', 'asc'], ['time', 'desc']]);
+  vm.addTableItem();
+  assert.deepEqual(vm.sortList.value[2].sorts, ['', '']);
+  assert.deepEqual(vm.shadowSort.value, [['host', 'asc'], ['time', 'desc']]);
+  vm.deleteTableItem(vm.sortList.value[0].key);
+  assert.deepEqual(vm.shadowSort.value, [['time', 'desc']]);
+  assert.deepEqual(vm.selectList.value, [time, { ...host, disabled: false }]);
+  assert.deepEqual(input, [['time', 'desc'], ['host', 'asc']]);
 });
-test('native sorting clones reactive initial props without mutating the caller', () => {
+
+test('incomplete rows and cleared selects never reserve a sort field', t => {
+  const vm = fixture(t, []);
+  const row = vm.sortList.value[0].sorts;
+  vm.updateSortValue(row, 0, 'host');
+  assert.deepEqual(vm.shadowSort.value, []);
+  assert.equal(vm.selectList.value[1].disabled, false);
+  vm.updateSortValue(row, 1, 'asc');
+  assert.deepEqual(vm.shadowSort.value, [['host', 'asc']]);
+  assert.equal(vm.selectList.value[1].disabled, true);
+  vm.updateSortValue(row, 0, undefined);
+  assert.deepEqual(row, ['', 'asc']);
+  assert.deepEqual(vm.shadowSort.value, []);
+  assert.equal(vm.selectList.value[1].disabled, false);
+});
+
+test('native sorting clones reactive initial props without mutating the caller', t => {
   const input = reactive([['time', 'desc']]);
-  const target = fixture(nativeFile, input);
-  try {
-    target.vm.sortList.value[0].sorts[1] = 'asc';
-    assert.equal(input[0][1], 'desc');
-    assert.deepEqual(target.vm.shadowSort.value, [['time', 'asc']]);
-  } finally {
-    target.stop();
-  }
+  const vm = fixture(t, input);
+  vm.sortList.value[0].sorts[1] = 'asc';
+  assert.equal(input[0][1], 'desc');
+  assert.deepEqual(vm.shadowSort.value, [['time', 'asc']]);
 });

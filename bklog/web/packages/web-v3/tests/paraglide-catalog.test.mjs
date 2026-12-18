@@ -28,17 +28,31 @@ const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'ut
 const keys = read('../src/platform/i18n/legacy-message-keys.json');
 const catalogs = Object.fromEntries(['zh-cn', 'en'].map(locale => [locale, read(`../src/platform/i18n/messages/${locale}.json`)]));
 const { createTranslator } = loadTypeScript(new URL('../src/platform/i18n/translator.ts', import.meta.url), {vue: Vue});
-test('shared message IDs accept only punctuation aliases and load every generated function in both locales', () => {
+test('V3 catalogs match compiled messages and legacy keys share IDs only for punctuation aliases', () => {
   const canonicalKeys = new Map();
   for (const [key, id] of Object.entries(keys)) {
     const canonical = key.replace(/。$/, '');
     if (canonicalKeys.has(id)) assert.equal(canonicalKeys.get(id), canonical, `unexpected collision: ${key}`);
     else canonicalKeys.set(id, canonical);
   }
-  assert.equal(Object.keys(m).length, canonicalKeys.size);
-  for (const [key, id] of Object.entries(keys)) {
-    assert.equal(typeof m[id], 'function', key);
-    for (const locale of ['zh-cn', 'en']) assert.equal(typeof catalogs[locale][id], 'string', `${locale}:${key}`);
+  const ids = Object.keys(catalogs['zh-cn']).sort();
+  assert.deepEqual(Object.keys(catalogs.en).sort(), ids);
+  assert.deepEqual(Object.keys(m).sort(), ids);
+  for (const [id, key] of canonicalKeys) assert.ok(Object.hasOwn(m, id), key);
+  for (const id of ids) {
+    assert.equal(typeof m[id], 'function', id);
+    for (const locale of ['zh-cn', 'en']) assert.equal(typeof catalogs[locale][id], 'string', `${locale}:${id}`);
+  }
+});
+
+test('illustrated empty states distinguish missing data from no search matches in both locales', () => {
+  for (const [locale, empty, noMatches] of [
+    ['zh-cn', '暂无数据', '搜索无结果'],
+    ['en', 'No data', 'No search results'],
+  ]) {
+    const t = createTranslator(key => m[keys[key] ?? key], () => locale);
+    assert.equal(t('暂无数据'), empty);
+    assert.equal(t('搜索无结果'), noMatches);
   }
 });
 
@@ -47,7 +61,9 @@ test('compiled Paraglide preserves the full source catalog text and list/named i
   let checked = 0;
   for (const locale of ['zh-cn', 'en']) {
     const t = createTranslator(key => m[keys[key] ?? key], () => locale);
-    for (const [key, id] of Object.entries(keys)) {
+    const messages = new Map(Object.entries(keys));
+    for (const id of Object.keys(catalogs[locale])) messages.set(id, id);
+    for (const [key, id] of messages) {
       const source = catalogs[locale][id];
       const names = [...source.matchAll(/\{([\w$]+)\}/g)].map(match => match[1]);
       const inputs = value => names.every(name => /^\d+$/.test(name)) ? Array.from({length: Math.max(-1, ...names.map(Number)) + 1}, () => value) : Object.fromEntries(names.filter(name => !/^\d+$/.test(name)).map(name => [name, value]));
@@ -86,12 +102,10 @@ test('V3 package installation excludes the old translation engine, including SDK
   assert.doesNotMatch(readFileSync(new URL('../../../pnpm-lock.yaml', import.meta.url), 'utf8'), /vue-i18n|@intlify\//);
 });
 
-test('internal HTTP transports send X-Bk-Language-Code and dev proxy merges blueking_language cookie', async () => {
-  const httpSource = readFileSync(new URL('../src/platform/http/index.js', import.meta.url), 'utf8');
+test('internal fetch sends X-Bk-Language-Code and dev proxy merges blueking_language cookie', async () => {
   const requestSource = readFileSync(new URL('../src/platform/request/index.ts', import.meta.url), 'utf8');
   const viteBaseSource = readFileSync(new URL('../vite.base.config.ts', import.meta.url), 'utf8');
 
-  assert.match(httpSource, /config\.headers\['X-Bk-Language-Code'\]\s*=\s*i18n\.getLocale\(\)/);
   assert.match(requestSource, /headers\['X-Bk-Language-Code'\]\s*=\s*i18n\.getLocale\(\)/);
   assert.match(viteBaseSource, /export function mergeDevProxyCookie\(/);
   assert.match(viteBaseSource, /proxyReq\.setHeader\('Cookie', mergeDevProxyCookie\(liveCookie, incomingCookie\)\)/);

@@ -52,3 +52,14 @@ class AIWhaleGenerativeUIPublication(models.Model):
                 name="whale_genui_turn_dig_idx",
             ),
         ]
+
+
+class AIWhalePendingAlertSubmission(models.Model):
+    """手动分析待确认的作用域及各消息的重放映射。仅存摘要和随机请求键。"""
+
+    scope_digest = models.CharField(primary_key=True, max_length=64)
+    request_key = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "ai_whale_pending_alert_submission"
