@@ -2164,6 +2164,11 @@
     },
     {
       "from": "app/router/index.js",
+      "to": "shared/lib/worker-message.ts",
+      "kind": "module"
+    },
+    {
+      "from": "app/router/index.js",
       "to": "shared/utils/runtime-flags.ts",
       "kind": "module"
     },

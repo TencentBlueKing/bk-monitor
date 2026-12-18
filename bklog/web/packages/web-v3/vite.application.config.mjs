@@ -32,7 +32,6 @@ import { fileURLToPath } from 'node:url';
 import vue from '@vitejs/plugin-vue';
 import vueJsx from '@vitejs/plugin-vue-jsx';
 import native from './vite.application-source.config';
-import { monitorHostFixture } from './tools/monitor-host-fixture.mjs';
 import { legacyStaticEntry } from './tools/legacy-static-entry.mjs';
 import { productionDelivery } from './tools/production-delivery.mjs';
 import { productionOutput } from './tools/production-paths.mjs';
@@ -78,12 +77,11 @@ export default {
       name: 'application-dev-cache',
       apply: 'serve',
       config(config) {
-        // Concurrent dev and fixture servers must not replace each other's optimized chunks.
+        // Keep optimized chunks isolated across concurrent dev servers.
         return { cacheDir: resolve(here, 'node_modules/.vite-application-' + config.server.port) };
       },
     },
     paraglideVitePlugin({ ...paraglideConfig, project: resolve(here, 'project.inlang'), outdir: resolve(here, '.paraglide') }),
-    monitorHostFixture(here),
     legacyStaticEntry(),
     productionDelivery(),
     {

@@ -211,6 +211,9 @@ bkcodeai.json
 # Git worktrees
 worktrees/
 
+# Local pnpm store and project links
+.pnpm-store/
+
 ### PreCI ###
 .codecc
 

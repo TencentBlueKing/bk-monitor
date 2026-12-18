@@ -110,6 +110,9 @@ tests/
 
 # Track V3 unit tests; keep local browser harnesses and retired migration tooling tests local.
 !/packages/web-v3/tests/
+/analyze-info/harness/
+/packages/web-v3/fixtures/
+/packages/web-v3/tools/monitor-host-fixture.mjs
 /packages/web-v3/tests/browser/
 /packages/web-v3/tests/acceptance-route-contract.test.mjs
 /packages/web-v3/tests/full-business-gate.test.mjs
