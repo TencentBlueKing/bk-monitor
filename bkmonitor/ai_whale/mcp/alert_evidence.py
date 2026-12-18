@@ -14,7 +14,12 @@ from django.conf import settings
 from django.db import close_old_connections
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from ai_agent.services.alert_diagnosis_cards import load_and_project_alert_diagnosis
+from ai_agent.services.alert_diagnosis_cards import (
+    MAX_JSON_DECODE_LEN,
+    ROUTE_PARAMETER,
+    decode_json_containers,
+    load_and_project_alert_diagnosis,
+)
 from ai_agent.services.alert_instances import InstanceQuery
 from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError
 from ai_agent.services.alert_timeline import alert_status, alert_timeline
@@ -76,73 +81,15 @@ _ALERT_DOC_FIELDS = [
 ]
 
 
-_MAX_JSON_DECODE_LEN = 4096
-_MAX_JSON_DECODE_DEPTH = 6
-_DIMENSION_SEPARATOR = re.compile(r"\s*,\s*")
-_ROUTE_PARAMETER = re.compile(r"(?<=/)\{([A-Za-z_][A-Za-z0-9_.-]*)\}(?=/|[?,\s]|$)")
 _JSON_IN_TEXT = re.compile(r"""[\[{]\s*["'{\[]""")
 # Allow colons inside cluster values (host:port) but not in bare bracketed key/value text.
 _DESCRIPTION_CONTAINER = re.compile(r"\{|\[(?![-\w. /]*(?:\([-\w. :/]+\)[-\w. /]*)*\])")
 
 
-def _parse_joined_dimensions(text: str) -> list:
-    """Recover card items after a plain prefix without splitting commas inside JSON strings."""
-    decoder = json.JSONDecoder()
-    items = []
-    pos = 0
-    while pos < len(text):
-        if text[pos] in "{[":
-            item, end = decoder.raw_decode(text, pos)
-        else:
-            end = text.find(",", pos)
-            if end < 0:
-                end = len(text)
-            item = text[pos:end].strip()
-            if "{" in item or "[" in item:
-                raise ValueError("Ambiguous dimension prefix")
-        items.append(item)
-        if end == len(text):
-            break
-        separator = _DIMENSION_SEPARATOR.match(text, end)
-        if not separator or separator.end() == len(text):
-            raise ValueError("Ambiguous dimension suffix")
-        pos = separator.end()
-    return items
-
-
-def _decode_json_containers(value: Any, *, _depth: int = 0) -> Any:
-    if isinstance(value, str):
-        # Keep route templates distinct from literal path segments after display filtering removes braces.
-        if "/{" in value and not value.lstrip().startswith(("{", "[")):
-            value = _ROUTE_PARAMETER.sub(r":\1", value)
-        if "{" not in value and "[" not in value:
-            return value
-        stripped = value.strip()
-        if _depth >= _MAX_JSON_DECODE_DEPTH or len(stripped) > _MAX_JSON_DECODE_LEN:
-            return "[REDACTED]"
-        try:
-            # A value starting with a container must still be a single complete JSON document.
-            parsed = json.loads(stripped) if stripped[0] in "{[" else _parse_joined_dimensions(stripped)
-        except (ValueError, RecursionError):
-            return "[REDACTED]"
-        if isinstance(parsed, dict | list):
-            return _decode_json_containers(parsed, _depth=_depth + 1)
-        return "[REDACTED]"
-    if isinstance(value, dict):
-        if _depth >= _MAX_JSON_DECODE_DEPTH:
-            return "[REDACTED]"
-        return {k: _decode_json_containers(v, _depth=_depth + 1) for k, v in value.items()}
-    if isinstance(value, list | tuple):
-        if _depth >= _MAX_JSON_DECODE_DEPTH:
-            return "[REDACTED]"
-        return [_decode_json_containers(item, _depth=_depth + 1) for item in value]
-    return value
-
-
 def _sanitize_alert_description(value: Any, *, max_length: int = 300) -> str:
     if not isinstance(value, str):
         return ""
-    if len(value) > _MAX_JSON_DECODE_LEN and ("{" in value or "[" in value):
+    if len(value) > MAX_JSON_DECODE_LEN and ("{" in value or "[" in value):
         return ""
     # parse_cluster emits [key(value)-key(value)] without escaping the values. A closing
     # parenthesis can itself be part of the secret. Omit descriptions with sensitive keys
@@ -170,13 +117,13 @@ def _sanitize_evidence_text(value: Any, *, max_length: int = 160, container_patt
     if value is None:
         return ""
     if isinstance(value, str):
-        value = _ROUTE_PARAMETER.sub(r":\1", value)
+        value = ROUTE_PARAMETER.sub(r":\1", value)
         # A diagnostic message can have a label before its JSON body. Never echo an
         # ambiguous fragment if the remaining text is not one complete document.
         if marker := container_pattern.search(value):
-            if len(value) > _MAX_JSON_DECODE_LEN:
+            if len(value) > MAX_JSON_DECODE_LEN:
                 return ""
-            decoded = _decode_json_containers(value[marker.start() :])
+            decoded = decode_json_containers(value[marker.start() :])
             if not isinstance(decoded, dict | list):
                 return ""
             value = value[: marker.start()] + _redacted_json(decoded)
@@ -194,7 +141,7 @@ def _sanitize_dimensions_map(
         key_str = str(raw_key).strip()
         if not key_str:
             continue
-        decoded[key_str] = _decode_json_containers(raw_val)
+        decoded[key_str] = decode_json_containers(raw_val)
     redacted = sanitize_value(decoded, dotted_keys=True)
     clean: dict[str, str] = {}
     for key_str, val in redacted.items():
@@ -405,24 +352,47 @@ _NUMBERED_PREFIX_RE = re.compile(r"^\s*\d+[.、)）]\s*")
 _SOURCE_LABELS = frozenset({"数据来源"})
 _SUGGESTION_LABELS = frozenset({"处理建议"})
 _CONCLUSION_LABELS = frozenset({"告警原因", "关联故障结论"})
+_PROMQL_LABEL = re.compile(r'[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*(=~|!~|!=|=)[ \t]*("(?:[^"\\\r\n]|\\.)*")[ \t]*([,}])')
+
+
+def _suggestion_selector(text: str, start: int) -> tuple[str, int] | None:
+    """Accept only a complete, single-line PromQL selector, never a partial JSON object."""
+    if text[start] != "{":
+        return None
+    pos = start + 1
+    labels = []
+    while match := _PROMQL_LABEL.match(text, pos):
+        key, op, value, end = match.groups()
+        if is_sensitive_key(key, dotted_keys=True) or "{" in value or r"\"" in value:
+            value = '"[REDACTED]"'
+        labels.append(f"{key}{op}{value}")
+        pos = match.end()
+        if end == "}":
+            # Delimit labels explicitly because the display filter removes braces.
+            return " (" + ", ".join(labels) + ") ", pos
+    return None
 
 
 def _suggestion_lines(text: str) -> list[str]:
     """Redact complete JSON fragments before splitting numbered, possibly multiline suggestions."""
-    text = _ROUTE_PARAMETER.sub(r":\1", text)
+    text = ROUTE_PARAMETER.sub(r":\1", text)
     parts = []
     pos = 0
     decoder = json.JSONDecoder()
     while marker := _DESCRIPTION_CONTAINER.search(text, pos):
-        if len(text) > _MAX_JSON_DECODE_LEN:
+        if len(text) > MAX_JSON_DECODE_LEN:
             return []
+        parts.append(text[pos : marker.start()])
+        if selector := _suggestion_selector(text, marker.start()):
+            labels, pos = selector
+            parts.append(labels)
+            continue
         try:
             parsed, end = decoder.raw_decode(text, marker.start())
         except (ValueError, RecursionError):
             # A malformed fragment has no reliable end. Do not expose its inner lines.
             return []
-        parts.append(text[pos : marker.start()])
-        parts.append(_redacted_json(_decode_json_containers(parsed, _depth=1)))
+        parts.append(_redacted_json(decode_json_containers(parsed, _depth=1)))
         pos = end
     parts.append(text[pos:])
     return "".join(parts).splitlines()

@@ -1973,6 +1973,18 @@ def test_suggestion_body_is_redacted_before_splitting_lines():
     assert not result["summary"]
 
 
+def test_promql_suggestion_keeps_selectors_and_neighboring_lines():
+    query = 'rate(requests_total{job="api",code=~"5.."}[5m])'
+    result = _project_analysis({"handling_suggestions": f"1. inspect\n2. {query}\n3. retry"})
+    assert result["status"] == "available"
+    before, expression, after = result["suggestions"]
+    assert (before, after) == ("inspect", "retry")
+    assert "requests_total" in expression and 'job="api"' in expression and 'code=~"5.."' in expression
+    sensitive = _project_analysis({"handling_suggestions": 'rate(total{token=~"private_value"}[5m])\nretry'})
+    assert "private_value" not in str(sensitive)
+    assert sensitive["suggestions"][-1] == "retry"
+
+
 @pytest.mark.parametrize("body", ['{\n  "passwd": "private_value"', '[\n  {"cookie": "private_value"}'])
 def test_truncated_suggestion_body_cannot_fall_back_to_raw_summary(body):
     result = _project_analysis({"handling_suggestions": body})
@@ -2005,6 +2017,61 @@ def test_trace_sample_redacts_structured_keys_before_formatting(monkeypatch, fie
     assert "private_" not in str(result)
     assert "timeout" in result["trace_findings"][0]["error"]
     assert "REDACTED" in result["trace_findings"][0]["error"]
+
+
+@pytest.mark.parametrize(
+    "nested",
+    [
+        json.dumps({"region": "west", "auth.credential": "private_value"}),
+        json.dumps([{"details": json.dumps({"credentials": "private_value"})}]),
+        '{"credential":"private_value"',
+        "x" * 220 + "private_value",
+    ],
+)
+def test_trace_nested_sample_is_safe_before_publication_and_in_evidence(monkeypatch, nested):
+    from ai_agent.services.alert_diagnosis_cards import project_alert_analysis_result
+    from ai_agent.services.generative_ui import TurnPublicationCollector
+    from ai_whale.mcp.alert_evidence import _project_diagnosis
+
+    monkeypatch.setattr("ai_whale.mcp.alert_evidence.authorize_observability_tool", lambda *_a, **_kw: None)
+    row = {"app_name": "demo", "demo_log": [{"reason": "timeout"}, {"detail": nested}]}
+    analysis = {"tool_call_results": {"trace_analysis": {"trace_messages_analysis": [row]}}}
+    report = project_alert_analysis_result(
+        {"status": "succeeded", "analysis": analysis}, components=["trace"], alert_id="123"
+    )
+    staged = []
+    monkeypatch.setattr(GenerativeUIPublicationStore, "_stage_records", staged.extend)
+    collector = TurnPublicationCollector(session_code="sample", username="reader", bk_biz_id=2)
+    collector.publish_many(report["cards"], source_alert_id="123")
+    result = _project_diagnosis(report, actor=_actor(), bk_biz_id=2, alert_id="123")
+    assert len(staged) == 1 and "timeout" in str(staged[0]["spec"])
+    assert "timeout" in result["trace_findings"][0]["error"]
+    assert "private_value" not in str((staged, result))
+
+
+def test_trace_summary_without_visible_samples_requires_panel_permission(monkeypatch):
+    from ai_agent.services.alert_diagnosis_cards import project_alert_analysis_result
+    from ai_whale.mcp.alert_evidence import _project_diagnosis
+
+    panel = {"app_name": "demo", "trace_messages_analysis": [{"error": {"detail": "x" * 1100}}]}
+    analysis = {"trace_summary": "retry later", "tool_call_results": {"trace_analysis": panel}}
+    raw = {"status": "succeeded", "analysis": analysis}
+    permission = Mock(return_value="granted")
+    report = project_alert_analysis_result(raw, components=["trace"], alert_id="123", resource_permission=permission)
+    permission.assert_called_once_with("search_spans", {"app_name": "demo"})
+    assert report["cards"][0]["data"] == {"items": [], "summary": "retry later"}
+    authorize = Mock()
+    monkeypatch.setattr("ai_whale.mcp.alert_evidence.authorize_observability_tool", authorize)
+    result = _project_diagnosis(report, actor=_actor(), bk_biz_id=2, alert_id="123")
+    assert result["trace_summary"] == "retry later" and "trace_findings" not in result
+    authorize.side_effect = PermissionDenied()
+    denied = _project_diagnosis(report, actor=_actor(), bk_biz_id=2, alert_id="123")
+    assert denied["status"] == "forbidden" and "retry later" not in str(denied)
+    permission.return_value = "permission_denied"
+    blocked = project_alert_analysis_result(raw, components=["trace"], alert_id="123", resource_permission=permission)
+    assert blocked["status"] == "permission_denied" and "retry later" not in str(blocked)
+    del panel["app_name"]
+    assert "retry later" not in str(project_alert_analysis_result(raw, components=["trace"], alert_id="123"))
 
 
 def test_cluster_port_is_preserved_only_for_safe_groups():
