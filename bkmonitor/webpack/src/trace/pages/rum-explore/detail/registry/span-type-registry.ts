@@ -28,11 +28,11 @@ import { formatUnitValue } from '../../utils';
 import {
   ERROR_STACK_ROW_KEY,
   EXCEPTION_STACKTRACE_FIELD,
+  RUM_EVENT_NAME_EXCEPTION,
+  RUM_EVENT_NAME_LONG_TASK_SCRIPT,
   RumCardToneEnum,
   RumSectionTypeEnum,
   RumTimelineFilterCategoryEnum,
-  RUM_EVENT_NAME_EXCEPTION,
-  RUM_EVENT_NAME_LONG_TASK_SCRIPT,
   SectionKeyEnum,
 } from '../constants';
 import { getActionRelated, getErrorRelated, getLongTaskRelated, getViewRelated } from '../services';
@@ -91,18 +91,19 @@ interface IRumExtraSection {
   /** summary_cards 区块的卡片构造器 */
   cards?: IRumExtraCardBuilder[];
   key: string;
-  /** script_table 区块的行构造器 */
-  scriptRows?: (ctx: IRumCardResolveCtx) => IRumScriptRowVM[];
   type: RumSectionType;
   /** key_value_list 区块的行构造器 */
   keyValues?: (ctx: IRumCardResolveCtx) => Array<{ label: string; value: string }>;
+  /** script_table 区块的行构造器 */
+  scriptRows?: (ctx: IRumCardResolveCtx) => IRumScriptRowVM[];
 }
 
 /**
  * 计数类卡片：传了 onClick 的卡片有值时以可点击样式呈现（主值下划线 + 手型光标），
  * 0 或缺失时退化为普通文本且不可点击；clickableWhenEmpty 用于 Action「关联计数」这类
  * 无论计数是否为 0 都需要点击定位的卡片（主值始终带下划线可点击）；
- * keepTone 用于纯展示计数卡，保留声明的主值配色。
+ * keepTone 用于纯展示计数卡，保留声明的主值配色；
+ * skeleton 用于关联接口较慢、需在加载期展示主值骨架条的卡片（标题保留，仅主值区占位）。
  * @param onClick 点击处理，通过 ctx.handlers 使用抽屉的交互能力
  */
 const countCard =
@@ -110,15 +111,18 @@ const countCard =
     config: Omit<IRumSummaryCardVM, 'key' | 'value'>,
     relatedKey: keyof IRumRelatedData,
     onClick?: (ctx: IRumCardResolveCtx) => void,
-    options?: { keepTone?: boolean; clickableWhenEmpty?: boolean }
+    options?: { clickableWhenEmpty?: boolean; keepTone?: boolean; skeleton?: boolean }
   ): IRumExtraCardBuilder =>
   ctx => {
     const count = Number(ctx.related[relatedKey] ?? Number.NaN);
     const hasValue = Number.isFinite(count);
     const clickable = !!onClick && (options?.clickableWhenEmpty || (hasValue && count > 0));
     const click = clickable && onClick ? () => onClick(ctx) : undefined;
+    /** 骨架态只在数据未就绪且仍加载时生效，返回后即使为空也切回占位值展示 */
+    const loading = !!options?.skeleton && ctx.relatedLoading && !hasValue;
     return {
       ...config,
+      loading,
       value: hasValue ? formatCount(count) : EMPTY_TEXT,
       tone: options?.keepTone
         ? config.tone
@@ -173,6 +177,27 @@ const ERROR_SOURCE_MATCH_FIELDS: Record<string, string[]> = {
 };
 
 /**
+ * Error「异常信息」追加的「堆栈信息」行：
+ * 直接取 origin_data.events[] 中 name = exception 的事件，堆栈落在 attributes['exception.stacktrace']；
+ * 未上报堆栈时隐藏入口。点击后展开原始数据面板 Events 块内的全部折叠分组并滚动过去。
+ */
+function buildErrorExtraRows(ctx: IRumCardResolveCtx): IRumKeyInfoRowVM[] {
+  const stacktrace = pickEventsByName(ctx.originData, RUM_EVENT_NAME_EXCEPTION)
+    .map(event => String(event?.attributes?.[EXCEPTION_STACKTRACE_FIELD] ?? ''))
+    .find(value => !!value);
+  if (!stacktrace) return [];
+  return [
+    {
+      key: ERROR_STACK_ROW_KEY,
+      label: `${t('堆栈信息')}：`,
+      value: t('点击定位'),
+      link: true,
+      onClick: ctx.handlers?.locateErrorStack,
+    },
+  ];
+}
+
+/**
  * 从 Error 的 origin_data 还原「同一个错误」的过滤条件（接口协议 3.3）：
  * 按 attributes.error.source 选择匹配字段，来源存在时一并下发 error.source 的 equal 过滤；
  * 字段取值优先取 attributes.*，异常消息 / 类型取主 exception 事件；缺失时按 window.error 兜底。
@@ -207,38 +232,11 @@ function buildErrorFilters(detail: IRumRecordDetail): IRumFilter[] {
   return filters;
 }
 
-/**
- * 从 origin_data.events 里按事件名取事件：堆栈与长任务脚本都逐字段取自同一条事件，
- * 不从 display 字段或 source_url 反解析。事件缺失时返回空数组。
- */
-function pickEventsByName(
-  originData: Record<string, unknown> | undefined,
-  name: string
-): Array<{ attributes?: Record<string, unknown> }> {
-  const events = originData?.events;
-  if (!Array.isArray(events)) return [];
-  return events.filter(event => String(event?.name ?? '') === name);
-}
-
-/**
- * Error「异常信息」追加的「堆栈信息」行：
- * 直接取 origin_data.events[] 中 name = exception 的事件，堆栈落在 attributes['exception.stacktrace']；
- * 未上报堆栈时隐藏入口。点击后展开原始数据面板 Events 块内的全部折叠分组并滚动过去。
- */
-function buildErrorExtraRows(ctx: IRumCardResolveCtx): IRumKeyInfoRowVM[] {
-  const stacktrace = pickEventsByName(ctx.originData, RUM_EVENT_NAME_EXCEPTION)
-    .map(event => String(event?.attributes?.[EXCEPTION_STACKTRACE_FIELD] ?? ''))
-    .find(value => !!value);
-  if (!stacktrace) return [];
-  return [
-    {
-      key: ERROR_STACK_ROW_KEY,
-      label: `${t('堆栈信息')}：`,
-      value: t('点击定位'),
-      link: true,
-      onClick: ctx.handlers?.locateErrorStack,
-    },
-  ];
+/** XHR / Fetch 资源地址标题，其余静态资源展示「资源地址」（与设计稿两种类型一致） */
+function buildResourceAddressTitle(ctx: IRumCardResolveCtx): string {
+  const resourceType = String(ctx.originData?.attributes?.['resource.type'] ?? '').toLowerCase();
+  const isXhrLike = resourceType === 'xhr' || resourceType === 'fetch';
+  return isXhrLike ? t('请求地址') : t('资源地址');
 }
 
 /**
@@ -262,11 +260,17 @@ function buildScriptRows(ctx: IRumCardResolveCtx): IRumScriptRowVM[] {
   });
 }
 
-/** XHR / Fetch 资源地址标题，其余静态资源展示「资源地址」（与设计稿两种类型一致） */
-function buildResourceAddressTitle(ctx: IRumCardResolveCtx): string {
-  const resourceType = String(ctx.originData?.attributes?.['resource.type'] ?? '').toLowerCase();
-  const isXhrLike = resourceType === 'xhr' || resourceType === 'fetch';
-  return isXhrLike ? t('请求地址') : t('资源地址');
+/**
+ * 从 origin_data.events 里按事件名取事件：堆栈与长任务脚本都逐字段取自同一条事件，
+ * 不从 display 字段或 source_url 反解析。事件缺失时返回空数组。
+ */
+function pickEventsByName(
+  originData: Record<string, unknown> | undefined,
+  name: string
+): Array<{ attributes?: Record<string, unknown> }> {
+  const events = originData?.events;
+  if (!Array.isArray(events)) return [];
+  return events.filter(event => String(event?.name ?? '') === name);
 }
 
 export const SPAN_TYPE_DETAIL_CONFIG: Record<string, IRumSpanTypeDetailConfig> = {
@@ -350,15 +354,30 @@ export const SPAN_TYPE_DETAIL_CONFIG: Record<string, IRumSpanTypeDetailConfig> =
         key: SectionKeyEnum.IMPACT,
         type: RumSectionTypeEnum.SUMMARY_CARDS,
         cards: [
-          countCard({ label: t('发生次数'), tone: RumCardToneEnum.LINK, cardCls: 'impact-card' }, 'occurrenceCount', undefined, {
-            keepTone: true,
-          }),
-          countCard({ label: t('影响用户数'), tone: RumCardToneEnum.WARNING, cardCls: 'impact-card' }, 'userCount', undefined, {
-            keepTone: true,
-          }),
-          countCard({ label: t('影响会话数'), tone: RumCardToneEnum.WARNING, cardCls: 'impact-card' }, 'sessionCount', undefined, {
-            keepTone: true,
-          }),
+          countCard(
+            { label: t('发生次数'), tone: RumCardToneEnum.LINK, cardCls: 'impact-card' },
+            'occurrenceCount',
+            undefined,
+            {
+              keepTone: true,
+            }
+          ),
+          countCard(
+            { label: t('影响用户数'), tone: RumCardToneEnum.WARNING, cardCls: 'impact-card' },
+            'userCount',
+            undefined,
+            {
+              keepTone: true,
+            }
+          ),
+          countCard(
+            { label: t('影响会话数'), tone: RumCardToneEnum.WARNING, cardCls: 'impact-card' },
+            'sessionCount',
+            undefined,
+            {
+              keepTone: true,
+            }
+          ),
           ctx => {
             /** 关联数据已是 { time, value } 结构，直接透传给 sparkline；无趋势数据时整张卡片不渲染 */
             const trend = (ctx.related.trend ?? []) as IRumSparklinePoint[];
@@ -408,17 +427,20 @@ export const SPAN_TYPE_DETAIL_CONFIG: Record<string, IRumSpanTypeDetailConfig> =
         countCard(
           { label: t('请求'), tone: RumCardToneEnum.LINK, cardCls: 'view-card' },
           'resourceCount',
-          switchTraceContext(RumTimelineFilterCategoryEnum.REQUEST)
+          switchTraceContext(RumTimelineFilterCategoryEnum.REQUEST),
+          { skeleton: true }
         ),
         countCard(
           { label: t('错误'), tone: RumCardToneEnum.DANGER, cardCls: 'view-card' },
           'errorCount',
-          switchTraceContext(RumTimelineFilterCategoryEnum.ERROR)
+          switchTraceContext(RumTimelineFilterCategoryEnum.ERROR),
+          { skeleton: true }
         ),
         countCard(
           { label: t('动作'), tone: RumCardToneEnum.LINK, cardCls: 'view-card' },
           'spanCount',
-          switchTraceContext(RumTimelineFilterCategoryEnum.ACTION)
+          switchTraceContext(RumTimelineFilterCategoryEnum.ACTION),
+          { skeleton: true }
         ),
       ],
     },

@@ -175,11 +175,13 @@ export function useDetailSections(
     const data = unref(detail);
     if (!data) return [];
     const type = unref(spanType);
+    const isRelatedLoading = unref(relatedLoading);
     const ctx: IRumCardResolveCtx = {
       ...unref(baseCtx),
       handlers,
       originData: data.origin_data || {},
       related: unref(related),
+      relatedLoading: isRelatedLoading,
     };
     const {
       extraCards = {},
@@ -190,7 +192,6 @@ export function useDetailSections(
     } = getSpanTypeDetailConfig(type);
     /** 静态数组直接使用；谓词形式按上下文（如资源类型）动态给出隐藏集合 */
     const hiddenSectionKeys = typeof hiddenSections === 'function' ? hiddenSections(ctx) : (hiddenSections ?? []);
-    const isRelatedLoading = unref(relatedLoading);
     const buildExtraCards = (builders: IRumExtraCardBuilder[], keyPrefix: string) =>
       builders
         .map((build, index) => {
@@ -290,27 +291,6 @@ export function useDetailSections(
 }
 
 /**
- * @description 资源传输信息行：把接口 loading_timing.data.resource_transfer 的字段项翻译成一行 label：value
- *
- * 标题取字段别名（display. 字段由后端给出 field_alias），取值优先取后端格式化别名，
- * 否则按字段元信息格式化（数值类字段的信封大小经 field_unit=bytes 换算，如 3.2 KiB）。
- * image 类型按设计稿仅保留资源发起方式、资源获取方式与资源大小三项，其余类型沿用接口下发的全部字段。
- */
-function buildTransferRows(items: IRumDetailItem[] | undefined, ctx: IRumCardResolveCtx): IRumTransferRowVM[] {
-  const isImage = String(ctx.originData?.attributes?.['resource.type'] ?? '').toLowerCase() === 'image';
-  return (items ?? []).reduce<IRumTransferRowVM[]>((rows, item) => {
-    if (!isImage || RESOURCE_TRANSFER_IMAGE_FIELDS.has(item.field_name)) {
-      rows.push({
-        key: item.field_name,
-        label: item.field_alias || ctx.getFieldAlias(item.field_name),
-        value: item.alias || ctx.formatField(item.field_name, item.value) || EMPTY_TEXT,
-      });
-    }
-    return rows;
-  }, []);
-}
-
-/**
  * @description 关键信息横向键值行：把接口 key_info_list 的平铺字段项翻译成一行 label：value
  *
  * 标题取字段别名（display. 字段由后端给出 field_alias），取值优先取后端格式化别名，
@@ -341,9 +321,8 @@ function buildKeyInfoRows(items: IRumDetailSection['items'], ctx: IRumCardResolv
       muted: KEY_INFO_MUTED_FIELDS.has(item.field_name),
       copy: KEY_INFO_COPY_FIELDS.has(item.field_name) && !!value,
       link: isLongTaskAction && !!value,
-      onClick: isLongTaskAction && actionIds.length && locateRelatedAction
-        ? () => locateRelatedAction(actionIds)
-        : undefined,
+      onClick:
+        isLongTaskAction && actionIds.length && locateRelatedAction ? () => locateRelatedAction(actionIds) : undefined,
       action:
         isConnectionId && value && locateConnectionRecords
           ? { label: t('查看连接记录'), onClick: () => locateConnectionRecords(String(item.value ?? value)) }
@@ -429,6 +408,27 @@ function buildSummaryCards(section: IRumDetailSection, spanType: string, ctx: IR
     }
   }
   return cards;
+}
+
+/**
+ * @description 资源传输信息行：把接口 loading_timing.data.resource_transfer 的字段项翻译成一行 label：value
+ *
+ * 标题取字段别名（display. 字段由后端给出 field_alias），取值优先取后端格式化别名，
+ * 否则按字段元信息格式化（数值类字段的信封大小经 field_unit=bytes 换算，如 3.2 KiB）。
+ * image 类型按设计稿仅保留资源发起方式、资源获取方式与资源大小三项，其余类型沿用接口下发的全部字段。
+ */
+function buildTransferRows(items: IRumDetailItem[] | undefined, ctx: IRumCardResolveCtx): IRumTransferRowVM[] {
+  const isImage = String(ctx.originData?.attributes?.['resource.type'] ?? '').toLowerCase() === 'image';
+  return (items ?? []).reduce<IRumTransferRowVM[]>((rows, item) => {
+    if (!isImage || RESOURCE_TRANSFER_IMAGE_FIELDS.has(item.field_name)) {
+      rows.push({
+        key: item.field_name,
+        label: item.field_alias || ctx.getFieldAlias(item.field_name),
+        value: item.alias || ctx.formatField(item.field_name, item.value) || EMPTY_TEXT,
+      });
+    }
+    return rows;
+  }, []);
 }
 
 /** 把卡片列表按每行固定张数切行 */
