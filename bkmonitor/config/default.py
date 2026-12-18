@@ -608,6 +608,7 @@ APM_APDEX_T_VALUE = 800
 APM_SAMPLING_PERCENTAGE = 100
 APM_APP_QPS = 500
 
+# APM 和 RUM 应用事件共用同一个上报目标。
 APM_CUSTOM_EVENT_REPORT_CONFIG = {}
 
 # 新建应用时，指定存储集群的路由规则
@@ -733,8 +734,6 @@ RUM_APP_DEFAULT_ES_RETENTION = 7
 RUM_APP_DEFAULT_ES_SLICE_LIMIT = 100
 RUM_APP_DEFAULT_ES_REPLICAS = 0
 RUM_APP_DEFAULT_ES_SHARDS = 3
-
-RUM_CUSTOM_EVENT_REPORT_CONFIG = {}
 
 # ==============================================================================
 # elasticsearch for fta

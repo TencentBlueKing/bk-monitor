@@ -18,6 +18,7 @@ from django.db.utils import ConnectionHandler
 from iam import Resource
 
 from bkmonitor.iam import Permission, ResourceEnum
+from rum_web import tasks
 from rum_web.meta.resources import (
     CreateApplicationResource,
     GetApplicationInfoByAppNameResource,
@@ -79,6 +80,49 @@ def grant_targets(grant):
 
 def test_legacy_application_defaults_to_no_owners(application_db):
     assert Application.objects.get(application_id=41).owners == []
+
+
+def test_create_reports_once_after_commit(iam_grant, settings, mocker):
+    settings.APM_CUSTOM_EVENT_REPORT_CONFIG = {"data_id": 17, "token": mock.sentinel.token}
+    report = mocker.patch.object(tasks, "custom_report_tool")
+    mocker.patch("bkm_space.api.SpaceApi.get_space_detail", return_value=None)
+    task = tasks.report_rum_application_event
+    with transaction.atomic():
+        response = CreateApplicationResource().request(APP)
+        task.delay.assert_not_called()
+
+    task.delay.assert_called_once_with(
+        APP["bk_biz_id"], response["application_id"], rum_event=tasks.RUMEvent.APP_CREATE
+    )
+    task.run(*task.delay.call_args.args, **task.delay.call_args.kwargs)
+    report.assert_called_once_with(17)
+    send = report.return_value.send_data_by_http
+    send.assert_called_once_with(mock.ANY, mock.sentinel.token)
+    (event,) = send.call_args.args[0]
+    assert event["event_name"] == "监控平台新RUM应用创建"
+    assert event["dimension"]["bk_biz_id"] == APP["bk_biz_id"]
+    assert APP["app_name"] in event["event"]["content"]
+    assert "test-creator" in event["event"]["content"]
+
+
+def test_update_reports_to_same_apm_destination(iam_grant, settings, mocker):
+    settings.APM_CUSTOM_EVENT_REPORT_CONFIG = {"data_id": 17, "token": mock.sentinel.token}
+    report = mocker.patch.object(tasks, "custom_report_tool")
+    mocker.patch("bkm_space.api.SpaceApi.get_space_detail", return_value=None)
+    response = CreateApplicationResource().request(APP)
+    tasks.report_rum_application_event.run(APP["bk_biz_id"], response["application_id"], tasks.RUMEvent.APP_UPDATE)
+
+    report.assert_called_once_with(17)
+    send = report.return_value.send_data_by_http
+    send.assert_called_once_with(mock.ANY, mock.sentinel.token)
+    assert send.call_args.args[0][0]["event_name"] == "监控平台RUM应用更新"
+
+
+def test_rolled_back_create_does_not_report(iam_grant):
+    with pytest.raises(RuntimeError, match="rollback"), transaction.atomic():
+        CreateApplicationResource().request(APP)
+        raise RuntimeError("rollback")
+    tasks.report_rum_application_event.delay.assert_not_called()
 
 
 def test_create_and_read_owners_and_grant_app_and_space_permissions(iam_grant):

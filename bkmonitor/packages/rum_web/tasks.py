@@ -101,15 +101,14 @@ def report_rum_application_event(bk_biz_id, application_id, rum_event: RUMEvent)
     """
     logger.info(f"[report_rum_application_event] task start, bk_biz_id({bk_biz_id}), application_id({application_id})")
 
+    config_info = settings.APM_CUSTOM_EVENT_REPORT_CONFIG
+    if not config_info.get("data_id") or not config_info.get("token"):
+        logger.info("[report_rum_application_event] incomplete APM_CUSTOM_EVENT_REPORT_CONFIG, skip")
+        return
+
     application = Application.objects.get(application_id=application_id)
     data = build_event_body(application, bk_biz_id, rum_event)
-    config_info = settings.RUM_CUSTOM_EVENT_REPORT_CONFIG
-    data_id = config_info.get("data_id", "")
-    token = config_info.get("token", "")
-    if config_info and token:
-        custom_report_tool(data_id).send_data_by_http(data, token)
-    else:
-        logger.info("[report_rum_application_event] config is empty, do nothing")
+    custom_report_tool(config_info["data_id"]).send_data_by_http(data, config_info["token"])
 
     logger.info(
         f"[report_rum_application_event] task finished, bk_biz_id({bk_biz_id}), application_id({application_id})"

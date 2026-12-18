@@ -14,7 +14,7 @@ from typing import Any
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db.transaction import atomic
+from django.db.transaction import atomic, on_commit
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
@@ -105,10 +105,12 @@ class CreateApplicationResource(Resource):
 
         from rum_web.tasks import RUMEvent, report_rum_application_event
 
-        report_rum_application_event.delay(
-            validated_request_data["bk_biz_id"],
-            app.application_id,
-            rum_event=RUMEvent.APP_CREATE,
+        # 上报任务会回查应用，等外层事务提交后再投递。
+        on_commit(
+            lambda: report_rum_application_event.delay(
+                app.bk_biz_id, app.application_id, rum_event=RUMEvent.APP_CREATE
+            ),
+            robust=True,
         )
         return app
 
