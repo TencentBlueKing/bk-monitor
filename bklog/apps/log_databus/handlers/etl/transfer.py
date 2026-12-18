@@ -274,6 +274,35 @@ class TransferEtlHandler(EtlHandler):
         return rt_info if str(cluster["cluster_id"]) == str(storage_cluster_id) else None
 
     @transaction.atomic
+    def _stop_reconciled_table(self, table_id, etl_revision, storage_cluster_type, storage_cluster_id, index_set_id):
+        """本地关联已提交。补停失败可独立重试，期间用户重新启用则以启用为准。"""
+        self.data = CollectorConfig.objects.select_for_update().get(pk=self.collector_config_id)
+        if (
+            self.data.is_deleted
+            or self.data.is_active
+            or self.data.table_id != table_id
+            or self.data.index_set_id != index_set_id
+            or self.data.storage_cluster_type != storage_cluster_type
+        ):
+            return
+        index_set = (
+            LogIndexSet.objects.select_for_update()
+            .filter(
+                pk=index_set_id,
+                collector_config_id=self.data.pk,
+                storage_cluster_id=storage_cluster_id,
+                is_active=False,
+                is_deleted=False,
+            )
+            .first()
+        )
+        if not index_set:
+            return
+        rt_info = self._get_matching_result_table(table_id, etl_revision, storage_cluster_type, storage_cluster_id)
+        if rt_info and rt_info["is_enable"]:
+            EtlStorage.switch_result_table(self.data, is_enable=False)
+
+    @transaction.atomic
     def reconcile_local_state(
         self,
         *,
@@ -307,11 +336,15 @@ class TransferEtlHandler(EtlHandler):
             return None
         # 首次建表回滚后 stop() 没有 table_id，无法通知远端。只有原来的首次建表任务能补齐这次停用。
         restore_stopped = not self.data.is_active
+        if initial_write and self.data.table_id:
+            # 关联已恢复，重试只补停，不再用旧任务重写清洗配置。
+            if restore_stopped and etl_revision and placeholder_index_set_id in (None, self.data.index_set_id):
+                self._stop_reconciled_table(
+                    table_id, etl_revision, storage_cluster_type, storage_cluster_id, self.data.index_set_id
+                )
+            return None
         if restore_stopped and (
-            not initial_write
-            or not etl_revision
-            or self.data.table_id
-            or self.data.index_set_id != placeholder_index_set_id
+            not initial_write or not etl_revision or self.data.index_set_id != placeholder_index_set_id
         ):
             return None
         if not self._lock_index_set_for_reconciliation(placeholder_index_set_id):
@@ -378,7 +411,17 @@ class TransferEtlHandler(EtlHandler):
             LogIndexSet.objects.filter(pk=index_set["index_set_id"]).update(is_active=False)
             index_set["is_active"] = False
             if rt_info["is_enable"]:
-                EtlStorage.switch_result_table(self.data, is_enable=False)
+                # 先提交绑定，再通知远端。即使停表响应丢失，start() 也能找到并启用这张表。
+                transaction.on_commit(
+                    partial(
+                        self._stop_reconciled_table,
+                        table_id,
+                        etl_revision,
+                        storage_cluster_type,
+                        storage_cluster_id,
+                        index_set["index_set_id"],
+                    )
+                )
         return index_set
 
     @serialize_collector_update(lock_initial=True)
@@ -557,7 +600,12 @@ class TransferEtlHandler(EtlHandler):
                         "etl_revision": etl_revision,
                         "initial_write": is_add,
                         "placeholder_index_set_id": (
-                            index_set_obj.pk if is_add and index_set_obj and not index_set_obj.is_active else None
+                            index_set_obj.pk
+                            if is_add
+                            and index_set_obj
+                            and index_set_obj.collector_config_id == self.data.pk
+                            and index_set_obj.storage_cluster_id is None
+                            else None
                         ),
                         "sync_scene_tags": labels is not None,
                         "result_table_fields": {

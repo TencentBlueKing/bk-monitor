@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 
 from apps.api.modules.transfer import modify_result_table_before
 from apps.iam import ActionEnum
@@ -124,7 +124,7 @@ class CleanConfigMcpPermissionTests(SimpleTestCase):
         collector_handler.build_scene_labels.return_value = {"scene": "k8s", "stream": "stdout"}
         mock_get_collector_handler.return_value = collector_handler
 
-        ItsmHandler()._create_task(collect_id=1, sn="ticket-sn")
+        ItsmHandler().apply_approved_config(collect_id=1, sn="ticket-sn")
 
         etl_handler.update_or_create.assert_called_once_with(labels={"scene": "k8s", "stream": "stdout"})
         mock_sync_scene_tags.assert_called_once_with(202, {"scene": "k8s", "stream": "stdout"})
@@ -433,41 +433,6 @@ class CleanConfigSyncResultTableTests(SimpleTestCase):
             self.assertEqual(cfg["storage_cluster_id"], 501)
             self.assertEqual(cfg["storage_cluster_type"], "elasticsearch")
 
-    def test_itsm_callback_marks_success_only_after_apply_and_allows_replay(self):
-        itsm_handler = ItsmHandler()
-        status_box = {"status": "applying"}
-
-        collector_process = MagicMock()
-        collector_process.collector_config_id = 101
-        collector_process.itsm_has_success.side_effect = lambda: status_box["status"] == "success_apply"
-        collector_process.set_itsm_success.side_effect = lambda: status_box.update(status="success_apply")
-
-        ticket_info = {"sn": "SN001", "current_status": "FINISHED"}
-        ticket_detail = {"fields": [{"key": "approval_result", "value": "true"}]}
-
-        with (
-            patch("apps.log_databus.handlers.itsm.CollectorConfig.objects.get", return_value=collector_process),
-            patch.object(itsm_handler, "ticket_info", return_value=ticket_detail),
-            patch.object(
-                itsm_handler, "_create_task", side_effect=[RuntimeError("metadata error"), None]
-            ) as create_task,
-        ):
-            # 第一次回调应用配置失败：不得提前标记 SUCCESS_APPLY
-            with self.assertRaisesRegex(RuntimeError, "metadata error"):
-                itsm_handler.update_collect_itsm_status(ticket_info)
-            collector_process.set_itsm_success.assert_not_called()
-            self.assertEqual(status_box["status"], "applying")
-
-            # 第二次重放回调：状态仍为 applying，能够重新执行 _create_task 并在成功后标 SUCCESS_APPLY
-            itsm_handler.update_collect_itsm_status(ticket_info)
-            self.assertEqual(create_task.call_count, 2)
-            collector_process.set_itsm_success.assert_called_once()
-            self.assertEqual(status_box["status"], "success_apply")
-
-            # 第三次回调：已成功，直接幂等跳过
-            itsm_handler.update_collect_itsm_status(ticket_info)
-            self.assertEqual(create_task.call_count, 2)
-
     def test_itsm_status_setters_save_only_itsm_fields(self):
         collector = CollectorConfig()
         with patch.object(CollectorConfig, "save") as mock_save:
@@ -622,3 +587,48 @@ class CleanConfigSyncResultTableTests(SimpleTestCase):
                 fields=[],
                 sync_result_table=True,
             )
+
+
+class ItsmApprovalTests(TestCase):
+    def test_itsm_callback_marks_success_only_after_apply_and_allows_replay(self):
+        handler = ItsmHandler()
+        collector = CollectorConfig.objects.create(
+            collector_config_name="sample", collector_scenario_id="row", bk_biz_id=1, category_id="application"
+        )
+        ticket = {"sn": "sample-ticket", "current_status": "FINISHED"}
+        collector.set_itsm_applying(ticket["sn"])
+        detail = {"fields": [{"key": "approval_result", "value": "true"}]}
+        with (
+            patch.object(handler, "ticket_info", return_value=detail),
+            patch.object(handler, "apply_approved_config", side_effect=[RuntimeError("metadata error"), None]) as apply,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "metadata error"):
+                handler.update_collect_itsm_status(ticket)
+            collector.refresh_from_db()
+            self.assertTrue(collector.itsm_has_appling())
+            handler.update_collect_itsm_status(ticket)
+            collector.refresh_from_db()
+            self.assertTrue(collector.itsm_has_success())
+            handler.update_collect_itsm_status(ticket)
+            self.assertEqual(apply.call_count, 2)
+
+    def test_approval_cannot_replace_new_ticket_during_lookup(self):
+        handler = ItsmHandler()
+        collector = CollectorConfig.objects.create(
+            collector_config_name="sample", collector_scenario_id="row", bk_biz_id=1, category_id="application"
+        )
+        collector.set_itsm_applying("old-ticket")
+
+        def replace_ticket(sn):
+            collector.set_itsm_applying("new-ticket")
+            return {"fields": [{"key": "approval_result", "value": "true"}]}
+
+        with (
+            patch.object(handler, "ticket_info", side_effect=replace_ticket),
+            patch.object(handler, "apply_approved_config") as apply,
+        ):
+            handler.update_collect_itsm_status({"sn": "old-ticket", "current_status": "FINISHED"})
+            apply.assert_not_called()
+        collector.refresh_from_db()
+        self.assertTrue(collector.itsm_has_appling())
+        self.assertEqual(collector.itsm_ticket_sn, "new-ticket")

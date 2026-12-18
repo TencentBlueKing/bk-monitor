@@ -144,11 +144,16 @@ class EtlHandler:
                     "collector_detail": itsm_handler.generate_collector_detail_itsm_form(collect_config),
                 }
             )
-            collect_config.set_itsm_applying(sn)
-            if data["assessment_config"]["need_approval"]:
-                ItsmEtlConfig.objects.create(ticket_sn=sn, request_param=data)
+            # 回调能查到申请时，必须也能读到对应的清洗配置。
+            need_approval = data["assessment_config"]["need_approval"]
+            with transaction.atomic():
+                collect_config.set_itsm_applying(sn)
+                if need_approval:
+                    ItsmEtlConfig.objects.create(ticket_sn=sn, request_param=data)
+                else:
+                    collect_config.set_itsm_success()
+            if need_approval:
                 return itsm_handler.collect_itsm_status(collect_config_id), False
-            collect_config.set_itsm_success()
         return data, True
 
     def update_or_create(

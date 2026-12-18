@@ -520,8 +520,21 @@ class CollectorHandler:
 
         self._apply_clean_template_before_start()
 
+        # 已批准的首次清洗和启用共用事务。失败时仍保持停用，下次启用可重试。
+        apply_initial_config = (
+            not self.data.is_active
+            and not self.data.table_id
+            and self.data.etl_processor == ETLProcessorChoices.TRANSFER.value
+            and self.data.itsm_has_success()
+            and bool(self.data.itsm_ticket_sn)
+        )
         self.data.is_active = True
         self.data.save()
+        if apply_initial_config:
+            from apps.log_databus.handlers.itsm import ItsmHandler
+
+            ItsmHandler().apply_approved_config(self.data.pk, self.data.itsm_ticket_sn)
+            self.data.refresh_from_db()
 
         # 启用采集项
         if self.data.index_set_id:
@@ -530,8 +543,8 @@ class CollectorHandler:
 
         self._pre_start()
 
-        # 存在RT则启用RT
-        if self.data.table_id:
+        # 首次清洗新建的结果表已启用。
+        if self.data.table_id and not apply_initial_config:
             _, table_id = self.data.table_id.split(".")  # pylint: disable=unused-variable
             etl_storage = EtlStorage.get_instance(self.data.etl_config)
             etl_storage.switch_result_table(collector_config=self.data, is_enable=True)

@@ -33,7 +33,7 @@ from apps.feature_toggle.plugins.constants import (
     FEATURE_COLLECTOR_ITSM,
     ITSM_SERVICE_ID,
 )
-from apps.log_databus.constants import CollectItsmStatus
+from apps.log_databus.constants import CollectItsmStatus, ETLProcessorChoices
 from apps.log_databus.exceptions import (
     CollectItsmHasApply,
     CollectItsmNotExists,
@@ -137,23 +137,32 @@ class ItsmHandler:
                 continue
 
     def update_collect_itsm_status(self, ticket_info: dict):
-        collector_process = CollectorConfig.objects.get(itsm_ticket_sn=ticket_info.get("sn"))
-        ticket_detail_info = self.ticket_info(ticket_info.get("sn"))
-
-        if collector_process.itsm_has_success():
-            logger.info("don't set itsm status, because it has success")
+        if not self._ticket_is_finish(ticket_info):
             return
-        if self._ticket_is_finish(ticket_info):
-            if self._ticket_approve_result(ticket_detail_info):
-                self._create_task(collector_process.collector_config_id, ticket_info.get("sn"))
-                collector_process.set_itsm_success()
+        sn = ticket_info["sn"]
+        collector_id = CollectorConfig.objects.values_list("pk", flat=True).get(itsm_ticket_sn=sn)
+        ticket_detail_info = self.ticket_info(sn)
+        with transaction.atomic():
+            # 单号没有索引。查询工单后按主键锁定，和启停串行，并排除已被新申请替换的回调。
+            collector = CollectorConfig.objects.select_for_update().get(pk=collector_id, is_deleted=False)
+            if collector.itsm_ticket_sn != sn or collector.itsm_has_success():
                 return
-            collector_process.set_itsm_fail()
+            if self._ticket_approve_result(ticket_detail_info):
+                # 停用期间不建表。当前已批准工单的 ItsmEtlConfig 保留到显式启用时再应用。
+                if (
+                    collector.is_active
+                    or collector.table_id
+                    or collector.etl_processor != ETLProcessorChoices.TRANSFER.value
+                ):
+                    self.apply_approved_config(collector.pk, sn)
+                collector.set_itsm_success()
+                return
+            collector.set_itsm_fail()
 
-    def _create_task(self, collect_id, sn):
+    def apply_approved_config(self, collect_id, sn):
         itsm_etl_config = ItsmEtlConfig.objects.filter(ticket_sn=sn).first()
         if not itsm_etl_config:
-            logger.error(f"itsm etl config not found, ticket_sn: {sn} {collect_id}")
+            # 单独申请采集接入的工单没有清洗配置。
             return
         request_param = copy.deepcopy(itsm_etl_config.request_param or {})
         from apps.log_databus.handlers.etl import EtlHandler
