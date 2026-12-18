@@ -55,6 +55,7 @@ class QueryConfig(Query):
         self.reference_name: str = ""
         # unit：seconds
         self.interval: int | None = None
+        self.time_alignment: bool | None = None
         self.metrics: list[dict[str, Any]] = []
         self.dimension_fields: list[str] = []
         self.functions: list[dict[str, Any]] = []
@@ -65,6 +66,7 @@ class QueryConfig(Query):
         obj.data_label = self.data_label
         obj.reference_name = self.reference_name
         obj.interval = self.interval
+        obj.time_alignment = self.time_alignment
         obj.metrics = self.metrics[:]
         obj.functions = self.functions[:]
         obj.conditions = self.conditions[:]
@@ -129,6 +131,12 @@ class QueryConfigBuilder(BaseDataQuery, QueryMixin, DslMixin):
         clone = self._clone()
         for field in fields:
             clone.query.add_dimension_fields(field)
+        return clone
+
+    def time_alignment(self, enabled: bool) -> "QueryConfigBuilder":
+        """设置数据源的分桶方式，独立于查询集的起止时间对齐。"""
+        clone = self._clone()
+        clone.query.time_alignment = enabled
         return clone
 
     def interval(self, interval: int) -> "QueryConfigBuilder":
@@ -248,7 +256,8 @@ class QueryHelper:
         # 2. Data
         for query_config in query_body.get("query_configs") or []:
             if query_config.get("metrics"):
-                if query_config["is_time_agg"]:
+                # 存储端按 window 分桶时仍需保留时间聚合，但不经过 Prom 引擎。
+                if query_config["is_time_agg"] and query_config.get("time_alignment", True):
                     return cls._query_data
                 return cls._query_reference
 
@@ -333,6 +342,8 @@ class UnifyQueryCompiler(SQLCompiler):
                 "order_by": query_config_obj.order_by,
                 "is_time_agg": self.query.is_time_agg,
             }
+            if query_config_obj.time_alignment is not None:
+                query_config["time_alignment"] = query_config_obj.time_alignment
             if query_config_obj.interval:
                 query_config["interval"] = query_config_obj.interval
             if query_config_obj.index_set_id:
