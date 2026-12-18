@@ -33,6 +33,14 @@ def project_spans(data):
 
 
 @dataclass(frozen=True)
+class InstanceSummary:
+    answer: str
+    instance_count: int
+    span_count: int
+    pod_count: int = 0
+
+
+@dataclass(frozen=True)
 class InstanceQuery:
     scope: AlertLogScope
     kind: str
@@ -76,6 +84,10 @@ class InstanceQuery:
         }
 
     def summarize(self, data):
+        summary = self.summarize_with_counts(data)
+        return summary.answer if summary else None
+
+    def summarize_with_counts(self, data) -> InstanceSummary | None:
         # Span 列表未计算总数时可能同时返回非空 data 和 total=0。
         rows = data.get("data") if isinstance(data, dict) else None
         if not isinstance(rows, list) or len(rows) > _LIMIT or data.get("is_partial") or data.get("truncated"):
@@ -110,7 +122,7 @@ class InstanceQuery:
         role = "主调" if self.kind == "3" else "被调"
         prefix = f"告警 {scope.alert_id} 的服务 `{scope.service}`（{role}）"
         if not spans:
-            return prefix + "在告警时段内未返回错误 Span 样本，无法确认受影响实例。"
+            return InstanceSummary(prefix + "在告警时段内未返回错误 Span 样本，无法确认受影响实例。", 0, 0)
         instances, pods = Counter(), Counter()
         for _, instance, pod in spans.values():
             if isinstance(instance, str) and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,256}", instance) and instance.strip(":"):
@@ -120,7 +132,9 @@ class InstanceQuery:
         # 相同 Pod 名可能出现在不同命名空间，不能将名称数当成实例总数。
         counts, label = (pods, "Pod 名") if pods else (instances, "实例 ID")
         if not counts:
-            return prefix + f"有 {len(spans)} 个错误 Span，但缺少可核实的实例标识，无法确认影响范围。"
+            return InstanceSummary(
+                prefix + f"有 {len(spans)} 个错误 Span，但缺少可核实的实例标识，无法确认影响范围。", 0, len(spans)
+            )
         answer = (
             f"{prefix}的报错样本涉及 {len(counts)} 个不同的 {label}。"
             f"按耗时降序取样，去重后有 {len(spans)} 个错误 Span，来自 {len({key[0] for key in spans})} 条 Trace。"
@@ -132,7 +146,8 @@ class InstanceQuery:
         answer += "\n" + "".join(f"\n- `{name}` · {count} 个错误 Span" for name, count in counts.most_common(10))
         if len(counts) > 10:
             answer += f"\n\n仅列出样本数最多的 10 个 {label}。"
-        return answer + (
+        answer += (
             f"\n\n北京时间 {scope.start:%Y-%m-%d %H:%M:%S} 至 {scope.end:%Y-%m-%d %H:%M:%S}。"
             "仅统计返回的报错样本，不能据此确定全部受影响实例或根因。"
         )
+        return InstanceSummary(answer, len(instances), len(spans), len(pods))

@@ -1,4 +1,5 @@
 from datetime import timedelta
+from runpy import run_path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -6,10 +7,12 @@ from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.urls import resolve
 from django.utils import timezone
 
+from apps.api.modules import utils as api_utils
 from apps.constants import ApiTokenAuthType
 from apps.iam.handlers.drf import PlatformAwareIndexSearchPermission
 from apps.log_commons.models import ApiAuthToken
 from apps.log_commons.share import ShareHandler
+from apps.log_search.exceptions import BkJwtVerifyException
 from apps.middleware.api_token_middleware import ApiTokenAuthenticationMiddleware
 from apps.utils.local import get_request_tenant_id, temporary_request
 
@@ -32,6 +35,27 @@ class TestAPITokenAuthentication(SimpleTestCase):
         self.assertIs(request.user, authenticate.return_value)
         self.assertEqual(request.grafana_token_space_uid, token.space_uid)
         self.assertEqual(request.session, {})
+
+    @override_settings(BKAPP_IS_BKLOG_API=True, ESQUERY_WHITE_LIST=[], FEATURE_TOGGLE={"bkdata_token_auth": "on"})
+    def test_grafana_bkdata_auth_requires_verified_token_space(self):
+        # manage.py 默认加载后台任务分支，单独加载 Web 请求使用的鉴权函数。
+        with patch("sys.argv", ["gunicorn"]):
+            prepare = run_path(api_utils.__file__)["add_esb_info_before_request_for_bkdata_token"]
+
+        path = "/grafana/custom_es_datasource/_msearch"
+        request = self.factory.post(path, HTTP_X_BKLOG_TOKEN="sample-token")
+        token = ApiAuthToken(type=ApiTokenAuthType.GRAFANA.value, space_uid="bkcc__123")
+        with temporary_request(request):
+            # 只有请求头时，仍然必须走网关鉴权。
+            with self.assertRaises(BkJwtVerifyException):
+                prepare({"no_request": True})
+            with (
+                patch.object(ApiAuthToken.objects, "get", return_value=token),
+                patch("apps.middleware.api_token_middleware.auth.authenticate"),
+            ):
+                self.assertIsNone(self.middleware.process_view(request, resolve(path).func))
+            params = prepare({"no_request": True, "bk_username": "system"})
+            self.assertEqual(params["bkdata_authentication_method"], "token")
 
     def test_expired_token_is_rejected_before_authentication(self):
         view = resolve("/grafana/custom_es_datasource/12/_mapping").func

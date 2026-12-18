@@ -43,7 +43,7 @@ BROWSER = FieldSpec(
 )
 NETWORK = FieldSpec(
     field_name="virtual.network",
-    field_alias=_("网络质量"),
+    field_alias=_("网络"),
     field_type="keyword",
     is_real=False,
     extra_config={

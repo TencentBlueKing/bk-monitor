@@ -3,14 +3,20 @@
 import hashlib
 import json
 import logging
+import math
 import re
 import time
+import threading
+from contextlib import contextmanager
 from uuid import uuid4
 
 from django.conf import settings
-from django.core.cache import cache
+from django.core.cache import cache, caches
+from django.core.cache.backends.db import DatabaseCache
+from django.core.cache.backends.locmem import LocMemCache
 
 from ai_agent.services.agent_trace import trace_footer
+from ai_agent.services.agui_history import record_has_tool_calls
 from ai_agent.services.generative_ui import GenerativeFenceStreamFilter, generative_ui_enabled
 from ai_agent.services.tool_presentation import (
     GENERATIVE_UI_TOOL_NAMES,
@@ -22,17 +28,121 @@ from ai_agent.services.tool_presentation import (
 
 logger = logging.getLogger("ai_whale")
 _RUN_TTL = 14400
+_WEB_PENDING_TTL = 60
+_LOCAL_OWNER_LOCK = threading.RLock()
+_UPDATE_OWNER = """
+if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
+if tonumber(ARGV[2]) == 0 then return redis.call('del', KEYS[1]) end
+redis.call('set', KEYS[1], ARGV[3], 'EX', ARGV[2])
+return 1
+"""
+
+
+@contextmanager
+def cache_mutex(key):
+    """Serialize short cache mutations across workers, without holding a lock during HTTP calls."""
+    backend = caches["default"]
+    if isinstance(backend, DatabaseCache):
+        from django.db import connections, router, transaction
+
+        alias = router.db_for_write(backend.cache_model_class)
+        connection = connections[alias]
+        table = connection.ops.quote_name(backend._table)
+        # Use a bounded set of rows. UPDATE acquires the write lock on SQLite as well
+        # as on databases where SELECT FOR UPDATE is available.
+        # Separate lock levels so nested owner swaps cannot contend with an outer mutex.
+        level = "cas" if key.endswith(":cas") else "transition" if key.endswith(":transition") else "user"
+        marker = f"ai_agent:lock:{level}:" + hashlib.sha256(key.encode()).hexdigest()[:1]
+        if cache.get(marker) is None:
+            cache.add(marker, True, timeout=60)
+        with transaction.atomic(using=alias), connection.cursor() as cursor:
+            cursor.execute(f"UPDATE {table} SET value = value WHERE cache_key = %s", [backend.make_key(marker)])
+            if not cursor.rowcount:
+                raise RuntimeError("Unable to lock chat cache")
+            yield
+    elif callable(getattr(backend, "lock", None)):
+        with backend.lock(key, timeout=15, blocking_timeout=2, sleep=0.02):
+            yield
+    else:
+        with _LOCAL_OWNER_LOCK:
+            yield
+
+
+def set_chat_cache(key, value, ttl):
+    result = cache.set(key, value, timeout=ttl)
+    if result is False or (
+        result is None and not isinstance(caches["default"], LocMemCache) and cache.get(key) != value
+    ):
+        raise RuntimeError("Chat cache write was not confirmed")
+
+
+def update_chat_owner(key, owner, ttl=0, *, replacement=None):
+    """Compare and swap one ChatRun lease, including handover, renewal and deletion."""
+    value = owner if replacement is None else replacement
+    client = getattr(cache, "client", None)
+    if callable(getattr(client, "get_client", None)):
+        redis = client.get_client(write=True)
+        if callable(getattr(redis, "eval", None)):
+            return bool(
+                redis.eval(_UPDATE_OWNER, 1, client.make_key(key), client.encode(owner), ttl, client.encode(value))
+            )
+    with cache_mutex(f"{key}:cas"):
+        if cache.get(key) != owner:
+            return False
+        if not ttl:
+            return cache.delete(key)
+        set_chat_cache(key, value, ttl)
+        return True
+
+
+def _pending_prefix(record):
+    prop = record.get("property") or {}
+    identity = prop.get("turn_id") or (prop.get("builtin_property") or {}).get("message_id") or record.get("id")
+    if not identity:
+        return ""
+    return "web-pending:" + hashlib.sha256(str(identity).encode()).hexdigest() + ":"
+
+
+def _user_digest(record):
+    content = json.dumps(record.get("content"), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(content.encode()).hexdigest()
 
 
 def _sanitize(value):
     return sanitize_value(value)
 
 
+def normalize_duration_ms(value) -> int:
+    """统一工具耗时为非负整数毫秒，避免前端对浮点毫秒取模时产生 IEEE 754 尾数。"""
+    if isinstance(value, bool) or value is None:
+        return 0
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if not math.isfinite(numeric) or numeric <= 0:
+        return 0
+    try:
+        return int(round(numeric))
+    except (ValueError, OverflowError):
+        return 0
+
+
 def public_tool_call(call, phase):
     raw_name = str(getattr(call, "name", "") or "")
     arguments = format_public_tool_arguments(raw_name, getattr(call, "arguments", None))
-    content, is_error = format_public_tool_result(raw_name, getattr(call, "result", None))
+    receipt = getattr(call, "result", None)
+    if raw_name == "execute_tool" and phase == "end" and isinstance(receipt, str):
+        try:
+            receipt = json.loads(receipt)
+        except ValueError:
+            pass
+    # Retain the handle before the public result is clipped. Only the turn-local
+    # evidence store can turn it into a resource scope.
+    ref = receipt.get("result_ref") if raw_name == "execute_tool" and isinstance(receipt, dict) else None
+    content, is_error = format_public_tool_result(raw_name, receipt)
     return {
+        **({"_result_ref": ref} if phase == "end" and isinstance(ref, str) and not is_error else {}),
         "id": call.id,
         "name": raw_name,
         "display_name": tool_display_name(raw_name, getattr(call, "arguments", None)),
@@ -40,7 +150,7 @@ def public_tool_call(call, phase):
         "arguments": arguments,
         "result": content,
         "is_error": is_error,
-        "duration": getattr(call, "elapsed_ms", None) or 0,
+        "duration": normalize_duration_ms(getattr(call, "elapsed_ms", None)),
     }
 
 
@@ -51,13 +161,103 @@ def encode_event(event):
 class ChatRun:
     """The shared cache lets a stop request reach a stream in another worker."""
 
-    def __init__(self, session_code, username):
+    def __init__(self, session_code, username, *, writing=False, user_message=None):
         self.key = self.session_key(session_code, username)
         self.run_id = uuid4().hex
         self.cancel_key = f"{self.key}:{self.run_id}:stop"
         self.closed = False
-        if not cache.add(self.key, self.run_id, timeout=_RUN_TTL):
-            raise ValueError("当前会话仍有正在执行的请求，请先停止或等待完成")
+        prefix = _pending_prefix(user_message) if user_message else ""
+        try:
+            with cache_mutex(f"{self.key}:transition"):
+                if prefix and cache.get(f"{self.key}:{prefix}stop"):
+                    raise ValueError("本轮会话已停止，请重新提问")
+                acquired = cache.add(self.key, self.run_id, timeout=_WEB_PENDING_TTL)
+                if not acquired and prefix:
+                    owner = cache.get(self.key)
+                    if isinstance(owner, str) and owner.startswith(prefix):
+                        acquired = update_chat_owner(self.key, owner, _WEB_PENDING_TTL, replacement=self.run_id)
+                if not acquired:
+                    raise ValueError("当前会话仍有正在执行的请求，请先停止或等待完成")
+                # An ambiguous handover must never create a four-hour reservation.
+                if not writing and not update_chat_owner(self.key, self.run_id, _RUN_TTL):
+                    raise ValueError("当前会话预占已过期，请刷新后重试")
+        except BaseException:
+            self.close()
+            raise
+
+    def pending(self, record, *, uncertain=False):
+        """Only generation for this persisted user turn may take over a Web reservation."""
+        prefix = _pending_prefix(record)
+        if not prefix:
+            raise ValueError("无法确认当前会话轮次，请刷新后重试")
+        owner = prefix + self.run_id
+        if uncertain:
+            owner = f"web-uncertain:{_user_digest(record)}:{owner}"
+        turn_id = (record.get("property") or {}).get("turn_id")
+        with cache_mutex(f"{self.key}:transition"):
+            stopped = self.cancelled()
+            if stopped:
+                set_chat_cache(f"{self.key}:{prefix}stop", True, _RUN_TTL)
+            if not stopped or uncertain:
+                if turn_id:
+                    set_chat_cache(f"{self.key}:{prefix}turn", str(turn_id), _WEB_PENDING_TTL)
+                if not update_chat_owner(self.key, self.run_id, _WEB_PENDING_TTL, replacement=owner):
+                    raise ValueError("当前会话预占已过期，请刷新后重试")
+                self.closed = True
+        # Commit the cancellation marker even on a transactional database cache.
+        if stopped and not uncertain:
+            raise ValueError("本轮会话已停止，请重新提问")
+
+    @classmethod
+    def reconcile_web(cls, session_code, username, read_records):
+        """A missing row is not proof a timed-out POST failed. Keep its short lease."""
+        key = cls.session_key(session_code, username)
+        owner = cache.get(key)
+        if not isinstance(owner, str):
+            return
+        if owner.startswith("web-stopping:"):
+            parts = owner.split(":", 2)
+            turn_id = parts[1] if len(parts) >= 2 else ""
+            if not turn_id:
+                return
+            last_for_turn = None
+            for row in read_records():
+                if str((row.get("property") or {}).get("turn_id") or "") == turn_id and row.get("role") in {
+                    "user",
+                    "assistant",
+                    "ai",
+                    "tool",
+                }:
+                    last_for_turn = row
+            if (
+                last_for_turn is not None
+                and last_for_turn.get("role") in {"assistant", "ai"}
+                and last_for_turn.get("status") == "error"
+                and not record_has_tool_calls(last_for_turn)
+            ):
+                with cache_mutex(f"{key}:transition"):
+                    update_chat_owner(key, owner)
+            return
+        if not owner.startswith("web-uncertain:"):
+            return
+        _, digest, pending = owner.split(":", 2)
+        user = last = None
+        for last in read_records():
+            if last.get("role") == "user":
+                user = last
+        prefix = _pending_prefix(user) if user else ""
+        if not prefix or not pending.startswith(prefix) or digest != _user_digest(user):
+            return
+        with cache_mutex(f"{key}:transition"):
+            if cache.get(f"{key}:{prefix}stop") or (
+                last.get("role") in {"assistant", "ai"}
+                and last.get("status") in {"complete", "completed", "error"}
+                and _pending_prefix(last) == prefix
+                and not record_has_tool_calls(last)
+            ):
+                update_chat_owner(key, owner)
+            elif last is user:
+                update_chat_owner(key, owner, _WEB_PENDING_TTL, replacement=pending)
 
     def cancelled(self):
         return bool(cache.get(self.cancel_key))
@@ -66,8 +266,7 @@ class ChatRun:
         if not self.closed:
             self.closed = True
             try:
-                if cache.get(self.key) == self.run_id:
-                    cache.delete(self.key)
+                update_chat_owner(self.key, self.run_id)
                 cache.delete(self.cancel_key)
             except Exception as error:
                 logger.error("AG-UI run cleanup failed, error_type=%s", type(error).__name__)
@@ -82,13 +281,82 @@ class ChatRun:
         return bool(cache.get(cls.session_key(session_code, username)))
 
     @classmethod
-    def stop(cls, session_code, username):
+    def pending_stopped(cls, session_code, username, user_message):
+        """Only a stop for this persisted Web turn can close a user-only transcript."""
+        prefix = _pending_prefix(user_message)
+        return bool(prefix and cache.get(f"{cls.session_key(session_code, username)}:{prefix}stop"))
+
+    @classmethod
+    def stop(cls, session_code, username, *, interface=None):
         key = cls.session_key(session_code, username)
-        run_id = cache.get(key)
-        if not run_id:
-            return False
-        cache.set(f"{key}:{run_id}:stop", True, timeout=_RUN_TTL)
-        return True
+        stopped_pending_turn = None
+        stopping_owner = None
+        with cache_mutex(f"{key}:transition"):
+            run_id = cache.get(key)
+            if not run_id:
+                return False
+            if str(run_id).startswith("web-stopping:"):
+                return True
+            pending = str(run_id).split(":", 2)[-1] if str(run_id).startswith("web-uncertain:") else str(run_id)
+            if pending.startswith("web-pending:"):
+                prefix = pending.rsplit(":", 1)[0] + ":"
+                turn_id = cache.get(f"{key}:{prefix}turn")
+                set_chat_cache(f"{key}:{prefix}stop", True, _RUN_TTL)
+                if pending != run_id:
+                    stopped = True
+                elif turn_id and interface is not None:
+                    # Keep a bounded stopping lease until the terminal stop record is confirmed in AIDEV,
+                    # preventing MCP continuation from writing a new turn before the stop record lands.
+                    stopping_owner = f"web-stopping:{turn_id}:{uuid4().hex}"
+                    stopped = update_chat_owner(key, run_id, _WEB_PENDING_TTL, replacement=stopping_owner)
+                    if stopped:
+                        stopped_pending_turn = str(turn_id)
+                    else:
+                        stopping_owner = None
+                else:
+                    stopped = update_chat_owner(key, run_id)
+            else:
+                set_chat_cache(f"{key}:{run_id}:stop", True, _RUN_TTL)
+                return True
+        if stopped_pending_turn and interface is not None and stopping_owner is not None:
+            # Persist a closed terminal record so MCP continuation still works after cache TTL expires.
+            release_lease = False
+            try:
+                from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY, WEB_STOPPED_KEY
+
+                resp = interface.create_chat_session_content(
+                    params={
+                        "session_code": session_code,
+                        "role": "assistant",
+                        "content": "对话已停止",
+                        "status": "error",
+                        "property": {
+                            "turn_id": stopped_pending_turn,
+                            "builtin_property": {"message_id": f"{stopped_pending_turn}:stopped", "tool_calls": []},
+                            "extra": {EVIDENCE_SCOPES_KEY: [], WEB_STOPPED_KEY: True},
+                        },
+                    },
+                    username=username,
+                    timeout=5,
+                )
+                if not isinstance(resp, dict) or resp.get("result") is not False:
+                    data = resp.get("data") if isinstance(resp, dict) else None
+                    if not isinstance(resp, dict) or (isinstance(data, dict) and data.get("id")) or "data" not in resp:
+                        release_lease = True
+                else:
+                    # Explicit rejection means AIDEV did not commit the record; safe to release lease.
+                    release_lease = True
+            except OSError as error:
+                # Uncertain whether AIDEV committed the stop record; keep the bounded stopping lease
+                # so reconcile_web can observe it before a new turn is written.
+                logger.warning("AG-UI pending stop record write uncertain, error_type=%s", type(error).__name__)
+            except Exception as error:
+                logger.warning("AG-UI pending stop record write failed, error_type=%s", type(error).__name__)
+                release_lease = True
+            if release_lease:
+                with cache_mutex(f"{key}:transition"):
+                    update_chat_owner(key, stopping_owner)
+        return stopped
 
 
 def _card_chunk_delay() -> float:
@@ -107,13 +375,22 @@ _CARD_CLAIM = re.compile(
 
 def _events(session_code, chunks, history, run, on_error, *, generative_ui_collector=None):
     message_id = uuid4().hex
+    if generative_ui_collector is not None:
+        history.evidence_store = generative_ui_collector.evidence_store
     text_started = False
     completed = False
     direct_answer = None
+    followup_answer = None
+    failed_tool = False
     failed = False
     closing = False
     seen_calls, seen_results = set(), set()
     publication_failed = False
+    has_tool_calls = False
+    has_visible_tail_text = False
+    finish_reason = None
+    suppress_publications = False
+    trace_drilldown = bool(getattr(history, "trace_drilldown", False))
     pending_text = []
     use_fence_filter = generative_ui_collector is not None or generative_ui_enabled()
     fence_filter = GenerativeFenceStreamFilter() if use_fence_filter else None
@@ -123,8 +400,11 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
         "message": "本轮执行或会话保存未完成，请刷新历史确认后再试。",
     }
 
-    def emit(event):
-        history.record(event)
+    def emit(event, *, result_ref=None):
+        if event["type"] == "TEXT_MESSAGE_START" and generative_ui_collector is not None:
+            # 正文可能早于 done 中断，先登记待绑定卡片，只有完整结束才允许写入引用。
+            history.set_publications([] if suppress_publications else generative_ui_collector.refs)
+        history.record({**event, "_result_ref": result_ref} if result_ref else event)
         return encode_event(event)
 
     def checked_text(delta, *, final=False):
@@ -144,10 +424,12 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
         return _CARD_CLAIM.sub("卡片未能展示", text)
 
     def flush_filtered_text():
-        nonlocal text_started
+        nonlocal text_started, has_visible_tail_text
         tail = checked_text(fence_filter.flush() if fence_filter is not None else "", final=True)
         if not tail:
             return None
+        if tail.strip():
+            has_visible_tail_text = True
         events_out = []
         if not text_started:
             text_started = True
@@ -179,7 +461,25 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
             if kind == "done":
                 for frame in flush_filtered_text() or ():
                     yield frame
-                direct_answer = payload.get("content") if payload.get("direct_answer") else None
+                finish_reason = payload.get("finish_reason")
+                if not has_visible_tail_text and (
+                    trace_drilldown or (has_tool_calls and finish_reason == "max_iterations")
+                ):
+                    suppress_publications = True
+                    fallback_text = (
+                        "本次未能从实时 Span 查询中取得更多可核实的明细，暂时无法继续下探确认具体原因，"
+                        "请提供更精确的 Trace/Span 或缩小查询范围后重试。"
+                        if trace_drilldown
+                        else "本轮工具调用次数已达上限且未生成最终结论，请缩小查询范围或指定具体对象后重试。"
+                    )
+                    if not text_started:
+                        text_started = True
+                        yield emit({"type": "TEXT_MESSAGE_START", "messageId": message_id, "role": "assistant"})
+                    yield emit({"type": "TEXT_MESSAGE_CONTENT", "messageId": message_id, "delta": fallback_text})
+                    has_visible_tail_text = True
+                    direct_answer = None
+                else:
+                    direct_answer = payload.get("content") if payload.get("direct_answer") else None
                 completed = True
                 continue  # Its full text has already been emitted as deltas.
             call = payload.get("tool_call")
@@ -189,6 +489,8 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                     continue
                 for frame in flush_filtered_text() or ():
                     yield frame
+                has_tool_calls = True
+                has_visible_tail_text = False
                 if text_started:
                     yield emit({"type": "TEXT_MESSAGE_END", "messageId": message_id})
                     message_id, text_started = uuid4().hex, False
@@ -202,6 +504,7 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                     yield emit(start)
                     yield emit({"type": "TOOL_CALL_ARGS", "toolCallId": call_id, "delta": call["arguments"]})
                 if phase == "end":
+                    failed_tool = failed_tool or call["is_error"]
                     seen_results.add(call_id)
                     if call["name"] in GENERATIVE_UI_TOOL_NAMES or call["name"] == "publish_component":
                         publication_failed = call["is_error"]
@@ -214,7 +517,8 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                             "content": call["result"],
                             "isError": call["is_error"],
                             "duration": call["duration"],
-                        }
+                        },
+                        result_ref=call.get("_result_ref"),
                     )
                 continue
             if kind != "text" or not payload.get("content"):
@@ -226,6 +530,8 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                 delta = checked_text(delta)
                 if not delta:
                     continue
+            if delta.strip():
+                has_visible_tail_text = True
             if not text_started:
                 text_started = True
                 yield emit({"type": "TEXT_MESSAGE_START", "messageId": message_id, "role": "assistant"})
@@ -251,20 +557,43 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                 if (
                     not interrupted
                     and not history.failed
+                    and not suppress_publications
                     and generative_ui_collector is not None
                     and generative_ui_collector.has_publications()
                 ):
                     history.set_publications(generative_ui_collector.refs)
+                if not interrupted and not history.failed and getattr(history, "suggested_alert_id", None):
+                    from ai_agent.services.alert_recommendations import verified_queries
+
+                    # 不沿用上轮权限或能力。只有本轮重新核对了目标，才允许下一次无编号追问。
+                    history.alert_queries = []
+                    if (
+                        not failed_tool
+                        and not suppress_publications
+                        and history.text
+                        and generative_ui_collector is not None
+                    ):
+                        history.alert_queries = verified_queries(generative_ui_collector, history.suggested_alert_id)
+                        if history.alert_queries:
+                            followup_answer = "".join(history.text[1])
                 history.finish(interrupted=interrupted, publication_message_id=message_id)
                 if (
                     not interrupted
                     and not history.failed
+                    and not suppress_publications
                     and generative_ui_collector is not None
                     and generative_ui_collector.has_publications()
                 ):
                     generative_ui_collector.bind(
                         assistant_message_id=getattr(history, "last_assistant_message_id", "") or message_id
                     )
+                # 只有任务已确认且对话已完整落库，下一次显式提交才可以使用新键。
+                if (
+                    not interrupted
+                    and not history.failed
+                    and (submission := getattr(history, "manual_submission", None))
+                ):
+                    submission.acknowledge()
                 if interrupted and not closing and not history.failed:
                     history.record(error_event)
             except Exception as error:
@@ -274,7 +603,7 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                 run.close()
     blocks = []
     if not interrupted and not history.failed:
-        if generative_ui_collector is not None:
+        if not suppress_publications and generative_ui_collector is not None:
             blocks.extend(generative_ui_collector.fences)
         if footer := trace_footer(getattr(history, "agent_trace_id", None)):
             blocks.append(footer)
@@ -302,6 +631,10 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
             logger.error("AG-UI error reporting failed, error_type=%s", type(error).__name__)
         yield encode_event(error_event)
     else:
+        if followup_answer:
+            from ai_agent.services.alert_followup import remember_alert
+
+            remember_alert(history, generative_ui_collector, followup_answer)
         # 只在文字落库、卡片绑定完成后发送本轮追问。旧版客户端忽略此扩展事件。
         if direct_answer and generative_ui_collector is not None:
             from ai_agent.services.alert_followup import remember_alert

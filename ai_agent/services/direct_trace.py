@@ -14,6 +14,8 @@ _EXECUTION_FAILED = "tool_execution_failed"
 _ERRORS = {
     "permission_denied",
     "authorization_unavailable",
+    "incident_permission_denied",
+    "incident_authorization_unavailable",
     "timeout",
     "alert_analysis_timeout",
     "alert_analysis_upstream_error",

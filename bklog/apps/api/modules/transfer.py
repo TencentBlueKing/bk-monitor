@@ -242,6 +242,7 @@ class _TransferApi:
             description=_("查询一个结果表的存储信息"),
             before_request=add_esb_info_before_request,
             after_request=get_result_table_storage_after,
+            max_response_record=0,  # 响应包含解码后的集群认证信息
             bk_tenant_id=result_table_to_tenant_getter("result_table_list"),
         )
         self.get_result_table_storage_status = DataAPI(
@@ -521,6 +522,14 @@ class _TransferApi:
             url=self._build_url("bulk_create_or_update_log_router/", "metadata_bulk_create_or_update_log_router/"),
             module=self.MODULE,
             description=_("批量创建或更新metadata路由"),
+            before_request=add_esb_info_before_request,
+            bk_tenant_id=space_type_id_to_tenant_getter(),
+        )
+        self.clean_log_router = DataAPI(
+            method="POST",
+            url=self._build_url("clean_log_router/", "metadata_clean_log_router/"),
+            module=self.MODULE,
+            description=_("清理metadata日志路由"),
             before_request=add_esb_info_before_request,
             bk_tenant_id=space_type_id_to_tenant_getter(),
         )

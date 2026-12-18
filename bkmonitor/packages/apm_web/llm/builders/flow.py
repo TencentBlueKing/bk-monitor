@@ -65,7 +65,7 @@ class FlowBuilder:
         return _serialize_tokens(totals)
 
     def build(self) -> list[dict[str, Any]]:
-        """构造执行线，并在同一次递归中完成 Token 回填与统计收集。"""
+        """构造执行线，再从叶节点向上回填和统计 Token。"""
         self.flow = self._build_tree()
         self.statistics = {}
         for root in self.flow:
@@ -84,58 +84,65 @@ class FlowBuilder:
             for span in self.spans
             if span.get(OtlpKey.SPAN_ID) and span.get("span_type") in (SpanType.AGENT, SpanType.LLM, SpanType.TOOL)
         }
-        raw_span_ids = {span[OtlpKey.SPAN_ID] for span in self.raw_spans if span.get(OtlpKey.SPAN_ID)}
-        children_by_parent_id: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        raw_roots: list[dict[str, Any]] = []
+        remaining_ids = {span[OtlpKey.SPAN_ID] for span in self.raw_spans if span.get(OtlpKey.SPAN_ID)}
+        children_by_parent_id: dict[str, list[str]] = defaultdict(list)
+        raw_roots: list[str] = []
         for span in self.raw_spans:
             span_id = span.get(OtlpKey.SPAN_ID)
+            if not span_id:
+                continue
             parent_span_id = span.get(OtlpKey.PARENT_SPAN_ID)
-            if parent_span_id and parent_span_id in raw_span_ids and parent_span_id != span_id:
-                children_by_parent_id[parent_span_id].append(span)
+            if parent_span_id in remaining_ids and parent_span_id != span_id:
+                children_by_parent_id[parent_span_id].append(span_id)
             else:
-                raw_roots.append(span)
+                raw_roots.append(span_id)
 
         roots: list[dict[str, Any]] = []
 
-        def project(span: dict[str, Any], parent: dict[str, Any] | None) -> None:
-            node = nodes_by_span_id.get(span[OtlpKey.SPAN_ID])
+        # 调度链可能远深于展示树。逆序入栈以保留同一时间戳下的原始遍历顺序。
+        stack: list[tuple[str, list[dict[str, Any]]]] = [(span_id, roots) for span_id in reversed(raw_roots)]
+        while stack:
+            span_id, siblings = stack.pop()
+            # 同一节点只挂载一次，避免重复 ID 形成回边后遍历无法结束。
+            if span_id not in remaining_ids:
+                continue
+            remaining_ids.remove(span_id)
+            node = nodes_by_span_id.get(span_id)
             if node is not None:
-                if parent is None:
-                    roots.append(node)
-                else:
-                    parent["childs"].append(node)
-                parent = node
+                siblings.append(node)
+                siblings = node["childs"]
+            for child in reversed(children_by_parent_id.get(span_id, [])):
+                stack.append((child, siblings))
 
-            for child in children_by_parent_id.get(span[OtlpKey.SPAN_ID], []):
-                project(child, parent)
-
-        for raw_root in raw_roots:
-            project(raw_root, None)
         # 中间 Span 投影后，原始兄弟关系的时间顺序不一定等于展示节点的顺序。
         roots.sort(key=lambda node: node.get(OtlpKey.START_TIME) or 0)
         for node in nodes_by_span_id.values():
             node["childs"].sort(key=lambda child: child.get(OtlpKey.START_TIME) or 0)
         return roots
 
-    def _aggregate(self, node: dict[str, Any]) -> dict[str, int]:
-        """递归累加子树 Token，返回本节点对父层的贡献量。"""
-        attributes = node[OtlpKey.ATTRIBUTES]
-        totals = dict.fromkeys(TOKEN_ATTRIBUTES, 0)
-        for child in node["childs"]:
-            child_totals = self._aggregate(child)
-            for field in TOKEN_ATTRIBUTES:
-                totals[field] += child_totals[field]
+    def _aggregate(self, root: dict[str, Any]) -> None:
+        """按后序遍历汇总 Token，父节点只接收子节点完成回填后的贡献量。"""
+        stack: list[dict[str, Any]] = [root]
+        order: list[dict[str, Any]] = []
+        while stack:
+            node = stack.pop()
+            order.append(node)
+            stack.extend(node["childs"])
 
-        if node.get("span_type") == SpanType.LLM:
-            for field in TOKEN_ATTRIBUTES:
-                totals[field] += _read_token(attributes, field) or 0
-            return totals
+        subtotals: dict[str, dict[str, int]] = {}
+        for node in reversed(order):
+            totals: dict[str, int] = dict.fromkeys(TOKEN_ATTRIBUTES, 0)
+            for child in node["childs"]:
+                child_totals = subtotals.pop(child[OtlpKey.SPAN_ID])
+                for field in TOKEN_ATTRIBUTES:
+                    totals[field] += child_totals[field]
 
-        if node.get("span_type") == SpanType.AGENT:
-            return self._resolve_agent_tokens(node, totals)
-
-        # 非 LLM、非 Agent 的中间 Span 只透传子树统计
-        return totals
+            if node["span_type"] == SpanType.LLM:
+                for field in TOKEN_ATTRIBUTES:
+                    totals[field] += _read_token(node[OtlpKey.ATTRIBUTES], field) or 0
+            elif node["span_type"] == SpanType.AGENT:
+                totals = self._resolve_agent_tokens(node, totals)
+            subtotals[node[OtlpKey.SPAN_ID]] = totals
 
     def _resolve_agent_tokens(self, node: dict[str, Any], child_totals: dict[str, int]) -> dict[str, int]:
         """按字段解析 Agent Token：自报值优先，缺失字段回填子树统计，缺失与显式 0 区分对待。"""

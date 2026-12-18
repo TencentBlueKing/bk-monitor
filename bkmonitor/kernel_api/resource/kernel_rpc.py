@@ -8,6 +8,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import json
 from typing import Any
 
 from rest_framework import serializers
@@ -59,10 +60,15 @@ class KernelRPCResource(Resource):
 
         params = inject_bk_tenant_id(params)
 
+        raw_result = KernelRPCRegistry.execute(func_name, params)
+        # 出口统一做 JSON-safe 归一（与 BkmCliOpCallResource 保持一致），
+        # 避免函数返回 datetime / Decimal 等对象在写操作提交后触发 ResponseSerializer JSONField 校验失败。
+        result = json.loads(json.dumps(raw_result, default=str))
+
         return {
             "func_name": func_name,
             "protocol": "call",
-            "result": KernelRPCRegistry.execute(func_name, params),
+            "result": result,
         }
 
     def _handle_meta_protocol(self, params: dict[str, Any]) -> dict[str, Any]:

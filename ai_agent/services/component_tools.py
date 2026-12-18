@@ -7,6 +7,7 @@ import json
 from asgiref.sync import sync_to_async
 
 from ai_agent.services.alert_diagnosis_cards import extract_observability_from_evidence
+from ai_agent.services.card_interactions import decorate_trusted_card_data
 from ai_agent.services.generative_ui import (
     CARD_COMPONENT_MAP,
     CONTRACT_VERSION,
@@ -54,12 +55,15 @@ _CONTEXT_FIELDS = (
 
 
 def query_context_from_evidence(entry):
-    arguments = entry.get("arguments") or {}
+    arguments = {**(entry.get("arguments") or {}), **(entry.get("resource_scope") or {})}
     selected = {
         key: value
         for key in _CONTEXT_FIELDS
         if type(value := arguments.get(key)) in (str, int) and len(str(value)) <= 1000
     }
+    if arguments.get("target_type") == "scene":
+        selected.pop("index_set_id", None)
+        selected.update(target_type="scene", index_set_ids=(entry.get("resource_scope") or {}).get("index_set_ids", []))
     if entry.get("tool_name") == "get_alert_info" and str(arguments.get("id", "")).isdigit():
         selected["alert_id"] = str(arguments["id"])
     window = entry.get("time_window")
@@ -76,23 +80,58 @@ def _without_actions(value):
     return value
 
 
-def _trace_card(data: dict) -> dict | None:
+def _trace_card(data: dict, *, app_name: str = "") -> dict | None:
     summary = data.get("trace_summary")
-    if not isinstance(summary, dict) or not summary.get("slowest_children"):
+    if not isinstance(summary, dict):
         return None
-    items = [
-        {
+    resolved_app = str(summary.get("app_name") or app_name or "").strip()
+    error_samples = summary.get("error_samples") if isinstance(summary.get("error_samples"), list) else []
+    slowest = summary.get("slowest_children") if isinstance(summary.get("slowest_children"), list) else []
+    use_errors = bool(summary.get("error_count") and error_samples)
+    rows = error_samples if use_errors else slowest
+    if not rows:
+        return None
+    items = []
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict):
+            continue
+        is_cross_app = row.get("cross_app") is True
+        duration = row.get("duration_us")
+        label = str(
+            row.get("spanName") or ("跨应用 Span" if is_cross_app else ("错误 Span" if use_errors else "子调用"))
+        )
+        title = f"{label} · {duration / 1000:.2f} ms" if isinstance(duration, int | float) else label
+        item = {
             "id": f"span-{i}",
             **{k: str(v) for k in ("spanId", "traceId", "serviceName", "spanName") if (v := row.get(k))},
-            "appName": str(summary.get("app_name") or ""),
-            "title": f"{row.get('spanName') or '子调用'} · {row['duration_us'] / 1000:.2f} ms",
+            "title": title,
         }
-        for i, row in enumerate(summary["slowest_children"])
-    ]
+        if resolved_app and not is_cross_app:
+            item["appName"] = resolved_app
+        if use_errors and not is_cross_app:
+            err_msg = str(row.get("status_message") or "").strip()
+            if not err_msg and isinstance(row.get("error_events"), list):
+                for ev in row["error_events"]:
+                    if isinstance(ev, dict):
+                        err_msg = str(
+                            ev.get("exception.message")
+                            or ev.get("error.message")
+                            or ev.get("exception.type")
+                            or ev.get("error.type")
+                            or ""
+                        ).strip()
+                        if err_msg:
+                            break
+            if err_msg:
+                item["error"] = err_msg
+        items.append(item)
+    if not items:
+        return None
+    tail = "下方展示错误 Span 样本。" if use_errors else "下方展示最慢的子调用。"
     return {
         "data": {
             "items": items,
-            "summary": f"详情返回 {summary['span_count']} 个 Span，{summary['error_count']} 个标记错误。下方展示最慢的子调用。",
+            "summary": f"详情返回 {summary['span_count']} 个 Span，{summary['error_count']} 个标记错误。{tail}",
         }
     }
 
@@ -109,7 +148,7 @@ def _run_component_handler(fn):
     return invoke
 
 
-def build_component_tools(collector):
+def build_component_tools(collector, *, suggested_alert_id: str | None = None):
     from hermes_core import HermesTool
 
     from ai_agent.services.observability_tools import capture_user_context
@@ -144,18 +183,49 @@ def build_component_tools(collector):
         if result_ref and entry is None:
             return _err("invalid_evidence_ref", "请引用本轮成功的查询结果。")
         canonical = resolve_canonical_card_type(component)
+        if suggested_alert_id and canonical == "alert_conclusion":
+            return _err(
+                "alert_conclusion_requires_evidence", "告警追问请使用 publish_alert_conclusion_card 核验后发布。"
+            )
         context = query_context_from_evidence(entry) if entry else {}
         try:
+            trusted_evidence_card = False
             if entry and canonical in _OBSERVABILITY_CARDS:
-                data, _ = extract_observability_from_evidence(canonical, entry)
+                clean_caller = _without_actions(props) if isinstance(props, dict) else {}
+                extra_kwargs = {}
+                if canonical == "metric_series":
+                    result_hint = (
+                        clean_caller.get("data", {}).get("result")
+                        if isinstance(clean_caller.get("data"), dict)
+                        and isinstance(clean_caller["data"].get("result"), dict)
+                        else {}
+                    )
+                    caller_title = result_hint.get("title") or clean_caller.get("title") or ""
+                    if isinstance(caller_title, str) and caller_title.strip():
+                        extra_kwargs["title"] = caller_title.strip()
+                    if result_hint.get("dimensions") is not None:
+                        extra_kwargs["dimensions"] = result_hint["dimensions"]
+                data, _ = extract_observability_from_evidence(canonical, entry, **extra_kwargs)
                 props = {"data": data}
+                trusted_evidence_card = True
             if entry and canonical == "alert_trace" and entry["tool_name"] == "get_trace_detail":
-                props = _trace_card(entry["data"])
+                resolved_app = str(context.get("app_name") or "").strip()
+                props = _trace_card(entry["data"], app_name=resolved_app)
+                trusted_evidence_card = props is not None
+                if trusted_evidence_card:
+                    context["trusted_trace_source"] = "apm_trace_detail"
+                    if resolved_app:
+                        context["app_name"] = resolved_app
             if not isinstance(props, dict):
                 return _err("component_props_required", "请查看组件参数契约并提供符合契约的数据。")
+            sanitized_props = _without_actions(props)
+            if trusted_evidence_card and isinstance(sanitized_props.get("data"), dict):
+                sanitized_props["data"] = decorate_trusted_card_data(
+                    canonical, sanitized_props["data"], is_mock=False, bk_biz_id=collector.bk_biz_id
+                )
             ref = collector.publish(
                 component,
-                props=_without_actions(props),
+                props=sanitized_props,
                 source_alert_id=str(context.get("alert_id") or ""),
                 query_context=context,
             )

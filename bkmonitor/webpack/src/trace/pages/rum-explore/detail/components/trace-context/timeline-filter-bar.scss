@@ -1,5 +1,16 @@
 .timeline-filter-bar {
-  margin-bottom: 16px;
+  /*
+   * 吸顶在滚动容器 .rum-detail-card（24px 上内边距）顶部，紧贴抽屉 tab 下缘；
+   * 负 top 与外层左右 -40px + 内边距 40px 让其背景铺满卡片宽度，遮住滚动上来的卡片内容
+   */
+  position: sticky;
+  top: -24px;
+
+  /* 高于 View 头部（4）、子 tab（3）、事件表头（2）与吸顶父行（1） */
+  z-index: 5;
+  padding: 16px 40px;
+  margin: -16px -40px 0;
+  background: #fff;
 
   .timeline-filter-bar-header {
     display: flex;
@@ -39,7 +50,9 @@
     align-items: center;
 
     .timeline-tool-label {
+      font-family: 'Microsoft YaHei', sans-serif;
       font-size: 12px;
+      font-weight: 400;
       line-height: 20px;
       color: #49576b;
       white-space: nowrap;
@@ -88,17 +101,191 @@
 
   .timeline-filter-bar-body {
     display: flex;
-    gap: 16px;
+    gap: 12px;
     align-items: center;
     justify-content: space-between;
 
+    /*
+     * 搜索框对齐设计稿：容器 32px 高、4px 圆角、#C1CDE5 描边；
+     * bkui-vue 默认 30px / 2px / #c4c6cc，这里按设计覆写
+     */
     .filter-search {
       flex: 1;
+
+      .bk-search-select-container {
+        min-height: 32px;
+        padding: 0 8px;
+        border-color: #c1cde5;
+        border-radius: 4px;
+
+        /*
+         * bkui-vue 的输入区自身还叠了 .search-container(0 2px) 与 .search-container-input(0 10px) 两层缩进，
+         * 与容器内边距叠加后文字会缩到约 20px；设计稿是 8px，这里把两层横向缩进归零。
+         * 同时 bkui-vue 只为右侧 append 预留 42px，装不下「清空图标 + 翻页计数 + 搜索图标」，
+         * 加长已选条件会与之重叠；按右侧实际占宽（清空 16 + 间距 5 + 左箭头 14 + 计数约 27 +
+         * 右箭头 14 + 间距 10 + 搜索图标 16 ≈ 112px）放宽预留值。
+         */
+        .search-container {
+          gap: 4px;
+          max-width: calc(100% - 120px);
+          padding-right: 0;
+          padding-left: 0;
+        }
+
+        .search-container-input {
+          padding-right: 0;
+          padding-left: 0;
+        }
+
+        /* placeholder 与输入文本按设计取 #C1CDE5 */
+        .input-before::after,
+        .input-after::after {
+          color: #c1cde5;
+        }
+
+        /* 已选条件 Tag：浅蓝灰底、4px 圆角、#49576B 文字，与设计稿一致 */
+        .search-container-selected {
+          padding-left: 8px;
+          margin-left: 0;
+          font-size: 12px;
+          line-height: 18px;
+          color: #49576b;
+          background: #edf1f7;
+          border-radius: 4px;
+
+          &:hover {
+            background: #e4e9f2;
+          }
+
+          .selected-name {
+            margin-right: 18px;
+          }
+
+          /* 单个已选条件的移除按钮：跟随 Tag 文字色 */
+          .selected-clear {
+            top: 2px;
+            color: #93a7cc;
+
+            &:hover {
+              color: #49576b;
+            }
+          }
+        }
+
+        /*
+         * 右侧内容区（清空 / 翻页 / 搜索图标）由 bkui-vue 绝对定位在 .bk-search-select 上，
+         * 而该元素没有内边距，默认 right: 0 会让搜索图标贴住输入框右边缘。
+         * 设计稿中图标右缘距边框 8px，这里给定位容器补上同样的右边距。
+         */
+        .search-nextfix {
+          right: 8px;
+        }
+
+        /* 清空全部图标：bkui-vue 默认 12px #c4c6cc，按设计放大到 16px 并转 #93A7CC */
+        .search-clear {
+          width: 16px;
+          height: 16px;
+          margin-right: 5px;
+          font-size: 16px;
+          color: #93a7cc;
+
+          &:hover {
+            color: #49576b;
+          }
+        }
+      }
     }
 
+    /* 搜索框右侧：命中计数与翻页紧随搜索图标左侧，未命中时只保留搜索图标 */
+    .filter-search-append {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+
+      .filter-search-nav {
+        display: flex;
+        gap: 5px;
+        align-items: center;
+        color: #49576b;
+
+        .filter-search-count {
+          font-size: 12px;
+          line-height: 20px;
+          white-space: nowrap;
+        }
+
+        .filter-search-arrow {
+          font-size: 20px;
+          color: #7b8ba8;
+          cursor: pointer;
+
+          &:hover {
+            color: #3974ff;
+          }
+        }
+      }
+
+      /* 搜索生效但无命中：与 SearchSelect 的「无结果」语义一致 */
+      .filter-search-empty {
+        font-size: 12px;
+        line-height: 20px;
+        color: #7b8ba8;
+        white-space: nowrap;
+      }
+
+      /* 常驻搜索图标：仅作指示，不响应点击 */
+      .filter-search-icon {
+        font-size: 16px;
+        color: #7b8ba8;
+      }
+    }
+
+    /*
+     * 类别胶囊对齐设计稿：容器 #EDF1F7 底、4px 圆角、4px 内边距，选中项为白色圆角胶囊；
+     * 未选项沿用容器底色，使项间 1×12 的 #C1CDE5 分隔线保持可见。
+     * Radio.Group 的 class 与 bk-radio-capsule 落在同一元素上，故本规则自身即已覆盖其默认样式。
+     */
     .filter-categories {
       display: flex;
       align-items: center;
+      padding: 4px;
+      background-color: #edf1f7;
+      border-radius: 4px;
+
+      .bk-radio-button {
+        border-radius: 4px;
+
+        /* 项间分隔线：设计稿为 1×12 的 #C1CDE5，bkui-vue 默认 #dcdee5 */
+        &::before {
+          width: 1px;
+          height: 12px;
+          background: #c1cde5;
+        }
+
+        .bk-radio-button-label {
+          height: 24px;
+          padding: 0 12px;
+          font-family: 'PingFang SC', sans-serif;
+          font-size: 12px;
+          font-weight: 400;
+          line-height: 24px;
+          color: #49576b;
+          border-radius: 4px;
+        }
+
+        /* 选中项：白色胶囊 + 蓝色文字，并隐去自身右侧分隔线 */
+        &.is-checked {
+          background: #fff;
+
+          .bk-radio-button-label {
+            color: #3974ff;
+          }
+
+          &::before {
+            display: none;
+          }
+        }
+      }
     }
   }
 }

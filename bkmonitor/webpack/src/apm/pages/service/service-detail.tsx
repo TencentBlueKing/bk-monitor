@@ -30,6 +30,8 @@ import { destroyTimezone } from 'monitor-pc/i18n/dayjs';
 import CommonNavBar from 'monitor-pc/pages/monitor-k8s/components/common-nav-bar';
 import CommonPage from 'monitor-pc/pages/monitor-k8s/components/common-page-new';
 
+import { getServiceContentSlots, SERVICE_CONTENT_PANEL_TYPES } from './contents';
+
 import type { INavItem } from 'monitor-pc/pages/monitor-k8s/typings';
 import type { IViewOptions } from 'monitor-ui/chart-plugins/typings';
 
@@ -85,9 +87,11 @@ export default class MonitorK8s extends tsc<object> {
     return (
       <div class='monitor-k8s-detail'>
         <CommonPage
+          customContentPanelTypes={SERVICE_CONTENT_PANEL_TYPES}
           defaultViewOptions={this.viewOptions}
           sceneId={'apm_service'}
           sceneType={'detail'}
+          scopedSlots={getServiceContentSlots(this.$createElement)}
           onPageTitleChange={this.handlePageTitleChange}
           onTitleChange={this.headerTitleChange}
         >

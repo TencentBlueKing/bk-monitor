@@ -251,6 +251,19 @@ RUM_SEARCH_PAGE_GROUPS: dict[str, list[dict]] = {
             ],
         },
         {
+            "name": "WEBSOCKET",
+            "alias": "WebSocket",
+            "supported_span_types": [RumSpanType.WEBSOCKET.value],
+            "field_names": [
+                "attributes.websocket.phase",
+                "attributes.websocket.connection.id",
+                "attributes.websocket.error.phase",
+                "attributes.websocket.close.code",
+                "attributes.websocket.close.was_clean",
+                "attributes.websocket.close.reason",
+            ],
+        },
+        {
             "name": "VIEW",
             "alias": _("视图"),
             "supported_span_types": [RumSpanType.VIEW.value],

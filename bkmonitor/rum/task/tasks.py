@@ -8,14 +8,50 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import time
 import traceback
 
+from django.conf import settings
+from django.utils.translation import gettext as _
 from opentelemetry.trace import get_current_span
 
 from alarm_backends.service.scheduler.app import app
+from bkmonitor.utils.common_utils import get_local_ip
+from bkmonitor.utils.custom_report_tools import custom_report_tool
+from bkmonitor.utils.user import get_user_display_name
 from common.log import logger
 from rum.models import RumAppConfig, RumApplication
 from rum.core.application_config import RumApplicationConfig
+
+
+def _report_create_result(application: RumApplication, retry_count: int, error: Exception | None = None):
+    """区别于 SaaS 的应用创建事件，这里上报后台每次创建数据源的结果。"""
+    try:
+        config = settings.APM_CUSTOM_EVENT_REPORT_CONFIG
+        if not config.get("data_id") or not config.get("token"):
+            return
+
+        creator = get_user_display_name(application.create_user, bk_tenant_id=application.bk_tenant_id)
+        result = "创建成功"
+        if error is not None:
+            # 异常原文可能含下游请求参数，按 TraceId 关联后台日志查看详情。
+            result = f"创建失败，当前重试次数({retry_count})，异常类型：{type(error).__name__}"
+        trace_id = format(get_current_span().get_span_context().trace_id, "032x")
+        content = (
+            f"[RUM] [异步创建任务] 业务：{application.bk_biz_id}，应用：{application.app_name}，"
+            f"应用 ID：{application.id}，创建人：{creator}，数据源{result}  TraceId: {trace_id}"
+        )
+        event = {
+            "event_name": _("监控平台 RUM 后台"),
+            "target": get_local_ip(),
+            "timestamp": int(time.time() * 1000),
+            "dimension": {"bk_biz_id": application.bk_biz_id},
+            "event": {"content": content},
+        }
+        custom_report_tool(config["data_id"]).send_data_by_http([event], config["token"])
+    except Exception:
+        # 上报失败不能触发数据源重建，也不能阻断原有的重试和配置下发。
+        logger.exception(f"[create_application_async] failed to report RUM event for app_id:{application.id}")
 
 
 @app.task(ignore_result=True, queue="celery_cron")
@@ -37,6 +73,7 @@ def create_application_async(application_id, es_storage_config, cur_retry_times=
         )
     except Exception as e:
         logger.error(f"[create_application_async] app_id:{application_id} error: {e}\n{traceback.format_exc()}")
+        _report_create_result(application, cur_retry_times, error=e)
         next_retry_times = cur_retry_times + 1
         if next_retry_times <= 2:
             create_application_async.apply_async(
@@ -45,6 +82,7 @@ def create_application_async(application_id, es_storage_config, cur_retry_times=
             )
         return
 
+    _report_create_result(application, cur_retry_times)
     RumApplicationConfig.refresh_k8s([application])
 
 

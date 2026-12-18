@@ -534,7 +534,7 @@ class TimeSeriesGroup(CustomGroupBase):
         logger.info("bulk refresh rt fields successfully")
 
     @atomic(config.DATABASE_CONNECTION_NAME)
-    def update_metrics(self, metric_info):
+    def update_metrics(self, metric_info, *, keep_disabled_metrics: bool | None = None):
         # 判断是否真的存在某个group_id
         group_id = self.time_series_group_id
         try:
@@ -545,7 +545,9 @@ class TimeSeriesGroup(CustomGroupBase):
         # 刷新 tsScope
         new_metric_info_list = TimeSeriesScope.bulk_refresh_ts_scopes(group, metric_info)
         # 刷新 ts 中指标和维度
-        is_updated = TimeSeriesMetric.bulk_refresh_ts_metrics(group, new_metric_info_list)
+        is_updated = TimeSeriesMetric.bulk_refresh_ts_metrics(
+            group, new_metric_info_list, keep_disabled_metrics=keep_disabled_metrics
+        )
         # 刷新 rt 表中的指标和维度
         self.bulk_refresh_rt_fields(group.table_id, metric_info)
         return is_updated
@@ -889,9 +891,7 @@ class TimeSeriesGroup(CustomGroupBase):
         """
         # 将 metric_group_dimensions 合并到 options，流向 ResultTableOption
         if metric_group_dimensions is not None:
-            if options is None:
-                options = {}
-            options["metric_group_dimensions"] = metric_group_dimensions
+            options = {**(options or {}), "metric_group_dimensions": metric_group_dimensions}
 
         result = self.modify_custom_group(
             operator=operator,
@@ -1186,7 +1186,7 @@ class TimeSeriesGroup(CustomGroupBase):
             scope_map[scope.id] = scope
 
         # 获取过期分界线
-        last = datetime.datetime.now() - datetime.timedelta(seconds=settings.TIME_SERIES_METRIC_EXPIRED_SECONDS)
+        last = tz_now() - datetime.timedelta(seconds=settings.TIME_SERIES_METRIC_EXPIRED_SECONDS)
         time_series_metric_query = TimeSeriesMetric.objects.filter(group_id=self.time_series_group_id)
 
         # 如果是插件白名单模式，不需要判断过期时间
@@ -2093,21 +2093,22 @@ class TimeSeriesMetric(models.Model):
             if not metric_info:
                 continue
 
-            last_modify_time = make_aware(
-                datetime.datetime.fromtimestamp(metric_info.get("last_modify_time", time.time()))
-            )
-            # 当指标是禁用的, 如果开启自动发现 则需要时间设置为 1970; 否则，跳过记录
-            if not metric_info.get("is_active", True):
-                if is_auto_discovery:
-                    last_modify_time = make_aware(datetime.datetime(1970, 1, 1))
-                else:
-                    white_list_disabled_metric.add(obj.id)
+            if metric_info.get("is_active", True):
+                last_modify_time = make_aware(
+                    datetime.datetime.fromtimestamp(metric_info.get("last_modify_time", time.time()))
+                )
+                # 正常上报的指标每天最多刷新一次时间
+                is_need_update = (last_modify_time - obj.last_modify_time).days >= 1
+            elif is_auto_discovery:
+                # 自动发现模式保留记录，禁用时立即标记过期
+                last_modify_time = make_aware(datetime.datetime(1970, 1, 1))
+                is_need_update = last_modify_time != obj.last_modify_time
+            else:
+                # 白名单模式直接删除，不再参与后续批量更新
+                white_list_disabled_metric.add(obj.field_id)
+                continue
 
-            # 标识是否需要更新
-            is_need_update = False
-            # 先设置最后更新时间 1 天更新一次，减少对 db 的操作
-            if (last_modify_time - obj.last_modify_time).days >= 1:
-                is_need_update = True
+            if is_need_update:
                 obj.last_modify_time = last_modify_time
 
             # NOTE：当时间变更超过有效期阈值时，更新路由；适用`指标重新启用`场景
@@ -2199,6 +2200,8 @@ class TimeSeriesMetric(models.Model):
         cls,
         group: TimeSeriesGroup,
         metric_info_list: list,
+        *,
+        keep_disabled_metrics: bool | None = None,
     ) -> bool:
         """
             更新或创建时序指标数据
@@ -2214,6 +2217,7 @@ class TimeSeriesMetric(models.Model):
                 "tag_list": {"module": {"values": ["foo",]}, "set": {"values": ["foo",]}, "partition": {}}
                 "last_modify_time": 1464567890123,
             }]
+            :param keep_disabled_metrics: True 保留禁用指标，False 按白名单清理，None 沿用库内模式
             :return: True or raise
         """
         _metrics_dict = {
@@ -2237,7 +2241,7 @@ class TimeSeriesMetric(models.Model):
             cls._disable_default_scope_metrics(group_id, new_records, old_records, old_metric_to_ids)
 
         table_id = group.table_id
-        is_auto_discovery = group.is_auto_discovery()
+        is_auto_discovery = group.is_auto_discovery() if keep_disabled_metrics is None else keep_disabled_metrics
         default_units = cls.get_builtin_metric_units(group)
         # NOTE: 针对创建或者时间变动时，推送路由数据
         need_push_router = False

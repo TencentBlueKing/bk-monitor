@@ -37,20 +37,13 @@ import {
 } from 'vue';
 
 import { Exception } from 'bkui-vue';
-import { sortTableGraph } from 'monitor-ui/chart-plugins/plugins/profiling-graph/table-graph/utils';
-import {
-  type ProfileDataUnit,
-  parseProfileDataTypeValue,
-} from 'monitor-ui/chart-plugins/plugins/profiling-graph/utils';
-import { getSpanColorByName } from 'monitor-ui/chart-plugins/typings';
 import { useI18n } from 'vue-i18n';
 
+import { getSpanColorByName, sortTableGraph } from '../../../../utils/profiling';
+import { type ProfileDataUnit, parseProfileDataTypeValue } from '../utils';
+
 import type { DirectionType } from '../../../../typings';
-import type {
-  ITableTipsDetail,
-  ProfilingTableItem,
-  TableColumn,
-} from 'monitor-ui/chart-plugins/typings/profiling-graph';
+import type { ITableTipsDetail, ProfilingTableItem, TableColumn } from '../types';
 
 import './table-graph.scss';
 
@@ -346,48 +339,46 @@ export default defineComponent({
           </thead>
           <tbody>
             {this.tableData.length ? (
-              <>
-                {this.renderTableData.map(row => (
-                  <tr
-                    key={row.id}
-                    class={row.name === this.highlightName ? 'hightlight' : ''}
-                    onClick={() => this.handleHighlightClick(row.name)}
-                    onMousemove={e => this.handleRowMouseMove(e, row)}
-                    onMouseout={() => this.handleRowMouseout()}
-                  >
-                    <td>
-                      <div class='location-info'>
-                        <span
-                          style={`background-color: ${!this.localIsCompared ? row.color : '#dcdee5'}`}
-                          class='color-reference'
-                        />
-                        <span class={`text direction-${this.textDirection}`}>{row.name}</span>
-                        {/* <div class='trace-mark'>Trace</div> */}
-                      </div>
-                    </td>
-                    {this.localIsCompared
-                      ? [
-                          <td key={1}>{this.formatColValue(row.baseline)}</td>,
-                          <td key={2}>{this.formatColValue(row.comparison)}</td>,
-                          <td key={3}>{getDiffTpl(row)}</td>,
-                        ]
-                      : [
-                          <td
-                            key={4}
-                            style={this.getColStyle(row, 'self')}
-                          >
-                            {this.formatColValue(row.self)}
-                          </td>,
-                          <td
-                            key={5}
-                            style={this.getColStyle(row, 'total')}
-                          >
-                            {this.formatColValue(row.total)}
-                          </td>,
-                        ]}
-                  </tr>
-                ))}
-              </>
+              this.renderTableData.map(row => (
+                <tr
+                  key={row.id}
+                  class={row.name === this.highlightName ? 'hightlight' : ''}
+                  onClick={() => this.handleHighlightClick(row.name)}
+                  onMousemove={e => this.handleRowMouseMove(e, row)}
+                  onMouseout={() => this.handleRowMouseout()}
+                >
+                  <td>
+                    <div class='location-info'>
+                      <span
+                        style={`background-color: ${!this.localIsCompared ? row.color : '#dcdee5'}`}
+                        class='color-reference'
+                      />
+                      <span class={`text direction-${this.textDirection}`}>{row.name}</span>
+                      {/* <div class='trace-mark'>Trace</div> */}
+                    </div>
+                  </td>
+                  {this.localIsCompared
+                    ? [
+                        <td key={1}>{this.formatColValue(row.baseline)}</td>,
+                        <td key={2}>{this.formatColValue(row.comparison)}</td>,
+                        <td key={3}>{getDiffTpl(row)}</td>,
+                      ]
+                    : [
+                        <td
+                          key={4}
+                          style={this.getColStyle(row, 'self')}
+                        >
+                          {this.formatColValue(row.self)}
+                        </td>,
+                        <td
+                          key={5}
+                          style={this.getColStyle(row, 'total')}
+                        >
+                          {this.formatColValue(row.total)}
+                        </td>,
+                      ]}
+                </tr>
+              ))
             ) : (
               <tr>
                 <td colspan='3'>

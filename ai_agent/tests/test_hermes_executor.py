@@ -51,6 +51,20 @@ def test_stream_preserves_legacy_sse_and_caller_owned_persistence(executor):
     agent.close.assert_called_once()
 
 
+def test_legacy_stream_omits_private_history_reference(executor):
+    call = SimpleNamespace(
+        id="call",
+        name="execute_tool",
+        arguments={"tool_name": "search_logs"},
+        result={"data": "x" * 18000, "result_ref": "ev-1"},
+    )
+    agent = Mock()
+    agent.stream.return_value = iter([event("tool_end", tool_call=call), event("done", result=None)])
+    output = "".join(executor._stream(agent, None, [], "question"))
+    assert "execute_tool" in output and "已截断" in output
+    assert "_result_ref" not in output and "ev-1" not in output
+
+
 @pytest.mark.parametrize(
     "events", [[], [event("text_delta", delta="未完成")], [event("error", error="sk-sensitive-value")]]
 )

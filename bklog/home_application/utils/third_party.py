@@ -83,13 +83,12 @@ if settings.ESB_DISABLED:
     THIRD_PARTY_CHECK_API["bk_user"] = {"method": BKLoginApi.list_users, "kwargs": {"page_size": 1}}
 
 
-try:
-    if settings.PAASV3_API_HOST:
-        THIRD_PARTY_CHECK_API["paas"] = {
-            "method": BKPAASApi.get_minimal_app_list,
-            "kwargs": {"bk_username": DEFAULT_BK_USERNAME},
-        }
-except AttributeError:
+if settings.ESB_DISABLED or getattr(settings, "PAASV3_API_HOST", None):
+    THIRD_PARTY_CHECK_API["paas"] = {
+        "method": BKPAASApi.get_minimal_app_list,
+        "kwargs": {"bk_username": DEFAULT_BK_USERNAME},
+    }
+elif not hasattr(settings, "PAASV3_API_HOST"):
     THIRD_PARTY_CHECK_API["paas"] = {"method": BKPAASApi.get_app_info}
 
 

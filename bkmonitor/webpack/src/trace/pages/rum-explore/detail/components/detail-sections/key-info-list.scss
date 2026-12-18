@@ -1,0 +1,168 @@
+.rum-key-info-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px 48px;
+
+  .key-info-item {
+    display: flex;
+    gap: 2px;
+    align-items: center;
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 20px;
+
+    .key-info-label {
+      flex-shrink: 0;
+      font-family: 'PingFang SC', sans-serif;
+      color: #7b8ba8;
+    }
+
+    .key-info-value {
+      max-width: 600px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-family: 'PingFang SC', sans-serif;
+      color: #49576b;
+      word-break: break-all;
+      white-space: nowrap;
+
+      &.is-mono {
+        font-family: Menlo, Monaco, Consolas, monospace;
+        color: #232529;
+      }
+
+      /* 错误位置等次级信息：等宽字体但用次级色，弱于深色的错误来源 */
+      &.is-mono.is-muted {
+        color: #49576b;
+      }
+
+      /* 关联操作等跳转入口：蓝色链接样式，与设计稿一致 */
+      &.is-link {
+        font-family: Menlo, Monaco, Consolas, monospace;
+        color: #3974ff;
+        cursor: pointer;
+
+        &:hover {
+          color: #699dff;
+        }
+      }
+
+      /* 长任务耗时等取值：设计稿为加粗以突出 */
+      &.is-strong {
+        font-family: Arial, 'PingFang SC', sans-serif;
+        font-weight: 700;
+        color: #49576b;
+      }
+    }
+
+    .key-info-copy {
+      flex-shrink: 0;
+      margin-left: 6px;
+      font-size: 14px;
+      color: #3a84ff;
+      cursor: pointer;
+
+      &:hover {
+        color: #699dff;
+      }
+    }
+
+    /* 取值右侧的行内动作链接（如「查看连接记录」）：紧随复制图标，蓝色文字入口 */
+    .key-info-action {
+      flex-shrink: 0;
+      padding: 0;
+      margin-left: 6px;
+      font-size: 12px;
+      line-height: 20px;
+      color: #3974ff;
+      cursor: pointer;
+      background: none;
+      border: none;
+
+      &:hover {
+        color: #699dff;
+      }
+    }
+
+    /*
+     * 操作元素选择器：分段折叠展示，悬浮展开完整 Selector 与 DOM 层级面板。
+     * 最大宽度 720px，贴合内容收缩：内容不足 720px 时按内容宽度撑开，复制图标紧随其后；
+     * 超出部分由 CollapseArrayCell 折叠为 +N，避免选择器铺满整行把复制图标挤到末尾。
+     * 取值下方常驻 0.5px 下划线（设计稿 Frame 554 的底边框），鼠标悬浮整段时下划线与文本一并高亮为可点击蓝。
+     */
+    .key-info-selector {
+      display: flex;
+      flex: 0 1 auto;
+      min-width: 0;
+      max-width: 720px;
+
+      .collapse-array-col.bk-common-tag-show {
+        --collapse-array-accent-color: #49576b;
+
+        .item-tags,
+        .collapse-tag {
+          font-family: Menlo, Monaco, Consolas, monospace;
+          color: #49576b;
+          border-bottom: 0.5px solid #49576b;
+        }
+
+        .collapse-tag {
+          font-weight: 700;
+        }
+      }
+
+      /* 悬浮高亮：特异性高于骨架内 hover 规则，避免受产物 CSS 顺序影响 */
+      &:hover .collapse-array-col.bk-common-tag-show {
+        .item-tags,
+        .collapse-tag {
+          color: #3974ff;
+          border-bottom-color: #3974ff;
+        }
+      }
+    }
+  }
+
+  /* Error「异常信息」：每行独占一行纵向堆叠，行间距按设计稿取 4px */
+  &.is-stacked {
+    flex-direction: column;
+    gap: 4px;
+
+    /* 同一错误来源的明细字段并排成一条横向带，带内间距按设计稿取 48px */
+    .key-info-band {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 48px;
+      align-items: center;
+    }
+  }
+
+  /* Action「操作信息」：非整行项按每列固定行数分列，独占整行的项（操作元素选择器）落到网格下方 */
+  &.is-columns {
+    flex-direction: column;
+    gap: 4px;
+
+    .key-info-grid {
+      display: grid;
+      grid-template-rows: repeat(var(--key-info-rows-per-column, 1), auto);
+      grid-auto-columns: max-content;
+      grid-auto-flow: column;
+      gap: 4px 48px;
+      align-items: start;
+      justify-content: start;
+    }
+
+    /* 设计稿 Action 的等宽取值与普通取值同为 #49576b，仅字体等宽，不加深文本色 */
+    .key-info-value.is-mono {
+      color: #49576b;
+    }
+
+    /* Resource 完整地址等取值即使在分列布局下也以深色强调，不随分列区块弱化 */
+    .key-info-value.is-mono.is-emphasize {
+      color: #232529;
+    }
+
+    .key-info-item.is-full {
+      width: 100%;
+    }
+  }
+}

@@ -112,3 +112,12 @@ def test_invalid_request_does_not_connect(runtime, extra):
     with pytest.raises(Exception):
         jobs.list_doris_jobs(params(**extra))
     runtime[3].assert_not_called()
+
+
+def test_bound_job_uses_exact_remote_id(runtime):
+    cursor, _, _, _ = runtime
+    cursor.fetchall.side_effect = [[{"version": "3.0"}], [{"total": 0}], []]
+    jobs.list_doris_jobs(params(job_id="9007199254740993"))
+    sql, args = cursor.execute.call_args.args
+    assert "WHERE Id = %s" in sql
+    assert args == ("9007199254740993", 20, 0)

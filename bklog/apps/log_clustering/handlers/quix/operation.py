@@ -372,9 +372,7 @@ class QuixClusteringOperationRunner:
         )
         cluster_id = ((source.get("mq_config") or {}).get("cluster_config") or {}).get("cluster_id")
         if type(cluster_id) is not int or cluster_id <= 0:
-            raise QuixClusteringConfigInvalidException(
-                f"Invalid Kafka cluster ID for DataID {self.runtime.bk_data_id}"
-            )
+            raise QuixClusteringConfigInvalidException(f"Invalid Kafka cluster ID for DataID {self.runtime.bk_data_id}")
         pending["kafka_cluster_id"] = cluster_id
         self._save_runtime(pending_config=pending)
 
@@ -428,12 +426,17 @@ class QuixClusteringOperationRunner:
             return params
 
         params = self.operation.get_request_payload("metadata_set", build_payload)
-        result = TransferApi.set_log_clustering_config(params.copy())
+        # 旧快照可能携带切换前的集群。保留原始幂等快照，只在发送副本上移除存储位置。
+        request = params.copy()
+        for key in ("pattern_store", "result_store"):
+            if key in request:
+                request[key] = {"table_id": request[key]["table_id"]}
+        result = TransferApi.set_log_clustering_config(request)
         self._save_runtime(sink=result["sink"])
         return True
 
     def _clustering_config_params(self, result_mode: str, **params) -> dict:
-        """聚类配置请求：Pattern 表与独立结果表的名称和集群由日志平台决定。"""
+        """聚类配置请求：只声明表名，集群由 metadata 按源表当前存储解析。"""
         config = self.runtime.pending_config or self.runtime.active_config
         params["kafka_cluster_id"] = config["kafka_cluster_id"]
         targets = build_store_targets(self.runtime, result_mode)
@@ -450,12 +453,11 @@ class QuixClusteringOperationRunner:
             raise RuntimeError("; ".join(f"{error['source']}: {error['message']}" for error in errors))
         if not link_is_ready(status):
             return False
-        # 路由指向本次下发给 metadata 的表与集群
+        # 历史请求中的集群可能已过期，路由跟随实体表。
         request = self.operation.request_payloads["metadata_set"]
         index_set = LogIndexSet.objects.get(index_set_id=self.runtime.index_set_id)
         clustered = request.get("result_store") or {
             "table_id": self.runtime.table_id,
-            "cluster_id": index_set.storage_cluster_id,
         }
         space_type, space_id = parse_space_uid(index_set.space_uid)
         clustered_label = BaseIndexSetHandler.get_data_label(index_set.index_set_id, clustered_rt=True)
@@ -482,7 +484,7 @@ class QuixClusteringOperationRunner:
                             "origin_table_id": target["table_id"],
                             "storage_type": STORAGE_CLUSTER_TYPE,
                             "source_type": Scenario.LOG,
-                            "cluster_id": target["cluster_id"],
+                            "follow_origin_storage": True,
                             "index_set": target["table_id"].replace(".", "_"),
                             "options": [{"name": "need_add_time", "value_type": "bool", "value": "true"}],
                             **extra,

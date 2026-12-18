@@ -46,6 +46,13 @@ def _parse(value: Any) -> Any:
         return value
 
 
+def is_app_root(attrs: dict[str, Any]) -> bool:
+    # 同一轮的 event 也可能带根标记，不能用它判定回答。
+    if attrs.get("langfuse.internal.is_app_root") is not True:
+        return False
+    return str(attrs.get("langfuse.observation.type", "")).lower() in ("span", "agent", "chain")
+
+
 def _text_part(value: Any) -> dict[str, Any] | None:
     if value in (None, ""):
         return None
@@ -207,14 +214,34 @@ def _add_tool_content(target: dict[str, Any], span: dict[str, Any]) -> None:
         put(target, "gen_ai.tool.name", name)
 
 
-def _add_root_content(target: dict[str, Any], attrs: dict[str, Any]) -> None:
-    for source_key, target_key, role in (
-        ("langfuse.observation.input", "gen_ai.input.messages", "user"),
-        ("langfuse.observation.output", "gen_ai.output.messages", "assistant"),
-    ):
-        value = _parse(attrs.get(source_key))
-        if value not in (None, ""):
-            put(target, target_key, _messages(value, role))
+def _add_root_content(target: dict[str, Any], attrs: dict[str, Any]) -> bool:
+    """填充展示内容，返回末条输出能否用于判定。"""
+    put(target, "gen_ai.input.messages", _messages(_parse(attrs.get("langfuse.observation.input")), "user"))
+    if "gen_ai.output.messages" in target:
+        return True
+    raw = attrs.get("langfuse.observation.output")
+    output = _parse(raw)
+    # 展示允许把任意 JSON 转成文本，判定时排除截断内容、无角色对象和被过滤的末条消息。
+    values = output if isinstance(output, list) else [output]
+    messages = []
+    last_message = None
+    for item in values:
+        last_message = _message(item, "assistant")
+        if last_message:
+            messages.append(last_message)
+    put(target, "gen_ai.output.messages", messages)
+    if not last_message:
+        return False
+    if isinstance(output, str) and output == raw and output.lstrip().startswith(("{", "[", '"')):
+        return False
+    last = values[-1]
+    return isinstance(last, str) or (
+        isinstance(last, dict)
+        and bool(last.get("role"))
+        and isinstance(last.get("content"), str | list)
+        and not last.get("tool_calls")
+        and last.get("finish_reason") not in ("tool_call", "tool_calls", "tool_use")
+    )
 
 
 def _add_usage(target: dict[str, Any], attrs: dict[str, Any]) -> None:
@@ -287,6 +314,7 @@ def convert(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if observation_type == "agent":
             put(attributes, "gen_ai.agent.name", span.get("span_name"))
         _add_usage(attributes, attrs)
+        display_only = False
         if observation_type == "generation":
             _add_generation_content(attributes, attrs)
         elif observation_type == "tool":
@@ -294,7 +322,7 @@ def convert(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
         elif observation_type in {"agent", "chain"} or (
             observation_type == "span" and attrs.get("langfuse.internal.is_app_root") is True
         ):
-            _add_root_content(attributes, attrs)
+            display_only = not _add_root_content(attributes, attrs)
         if not attributes:
             continue
         spans.append(
@@ -309,6 +337,7 @@ def convert(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "status": span["status"],
                 "resource": span["resource"],
                 "attributes": attributes,
+                "_display_only": display_only,
             }
         )
     return spans

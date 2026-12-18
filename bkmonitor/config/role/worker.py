@@ -152,6 +152,7 @@ DEFAULT_CRONTAB = [
     # bcs cluster cache
     ("alarm_backends.core.cache.bcs_cluster", "*/10 * * * *", "global"),
     # clean detect result cache
+    ("alarm_backends.core.detect_result.opportunity.trim_scheduled_strategy", "17,47 * * * *", "global"),
     ("alarm_backends.core.detect_result.tasks.clean_expired_detect_result", "0 */2 * * *", "global"),
     ("alarm_backends.core.detect_result.tasks.clean_md5_to_dimension_cache", "0 23 * * *", "global"),
     # clean new series(新维度值检测) seen cache: 按 max_series 收口
@@ -326,14 +327,13 @@ LONG_TASK_CRONTAB = [
     ("metadata.task.custom_report.check_custom_event_group_sleep", "0 4 * * *", "global"),
     # ES 周期性任务 从report_cron 队列迁回 LONG_TASK_CRONTAB (周期调整 10-> 15min)
     ("metadata.task.config_refresh.refresh_es_storage", "*/15 * * * *", "global"),
-    # BkBase数据兜底任务,2h一次
-    ("metadata.task.bkbase.sync_bkbase_metadata_all", "0 */2 * * *", "global"),
     # BkBase RT 路由同步任务，6h一次
     ("metadata.task.bkbase.sync_bkbase_rt_meta_info_all", "0 */6 * * *", "global"),
     # 禁用采集项索引清理任务，30min
     ("metadata.task.config_refresh.manage_disable_es_storage", "*/30 * * * *", "global"),
     # BkBase V4 链路组件同步与状态自动兜底刷新，30min 一次
     ("metadata.task.refresh_data_link.refresh_data_link_status", "*/30 * * * *", "global"),
+    ("metadata.task.tasks.reconcile_log_router_cleanup", "*/5 * * * *", "global"),
     ("metadata.task.tasks.reconcile_doris_jobs", "* * * * *", "global"),
 ]
 

@@ -232,6 +232,8 @@ else:
             # 外部版请求转发 / 内嵌日志api页面 已通过日志saas鉴权逻辑，默认使用超级权限
             if (
                 getattr(req, "external_user", None)
+                # Grafana 令牌由中间件验证，数据源按令牌所属空间加载索引集。
+                or getattr(req, "grafana_token_space_uid", None)
                 or req.headers.get("X-SOURCE-APP-CODE", "") in settings.ESQUERY_WHITE_LIST
             ):
                 params = update_bkdata_auth_info(params)

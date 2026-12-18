@@ -54,6 +54,10 @@ export const RumSectionTypeEnum = {
   RATING_BAR: 'rating_bar',
   /** 平铺键值列表（前端扩展类型，用于「版本关联」这类无对应接口结构的区块） */
   KEY_VALUE_LIST: 'key_value_list',
+  /** 关键信息横向键值行（接口以 key_value_list 下发，见 SectionKeyEnum.KEY_INFO_LIST） */
+  KEY_INFO_LIST: 'key_info_list',
+  /** 归因脚本表格（前端扩展类型，数据取自 origin_data.events 的 long_task.script.* 字段） */
+  SCRIPT_TABLE: 'script_table',
 } as const;
 
 /** 详情抽屉的 Tab */
@@ -96,6 +100,23 @@ export const RumTimelineSortEnum = {
   DESC: 'desc',
 } as const;
 
+/**
+ * 链路上下文搜索框的搜索 Key（SearchSelect 的选项标识）：
+ * 选中「Action ID」时按 attributes.action.id 精确匹配；选中「Span 类型」时按 attributes.span_type 精确匹配；
+ * 选中「连接 ID」时按 attributes.websocket.connection.id 精确匹配；
+ * 选中「Span 名称」或不选 Key 直接输入时按 span_name 模糊匹配。
+ */
+export const RumTimelineSearchKeyEnum = {
+  /** Action ID：按 attributes.action.id 精确匹配 */
+  ACTION_ID: 'action_id',
+  /** Span 名称：按 span_name 模糊匹配 */
+  SPAN_NAME: 'span_name',
+  /** Span 类型：按 attributes.span_type 精确匹配 */
+  SPAN_TYPE: 'span_type',
+  /** 连接 ID：按 attributes.websocket.connection.id 精确匹配 */
+  WEBSOCKET_CONNECTION_ID: 'websocket_connection_id',
+} as const;
+
 /** 事件列表「事件名称」「补充信息」列文本超出时的省略位置 */
 export const RumTimelineEllipsisEnum = {
   /** 省略尾部：保留开头，末尾省略 */
@@ -135,7 +156,68 @@ export const OVERVIEW_LINK_FIELDS = new Set([
   'attributes.view.url_template',
   'attributes.session.id',
   'attributes.view.id',
+  'resource.service.version'
 ]);
+
+/**
+ * 后端拼装的公共信息项（display.*）到可检索字段的映射。
+ * 这类项的 field_name 不是可检索字段，值也是多个字段拼成的展示文本，
+ * 点击时需按 separator 截出可检索的那一段，再用映射的 field 生成检索条件：
+ * 服务「服务名@版本」取「@」前的服务名，终端「浏览器 · 操作系统」取「·」前的浏览器标识。
+ */
+export const OVERVIEW_DERIVED_LINK_FIELDS: Record<string, { field: string; separator: string }> = {
+  'display.service': { field: 'resource.service.name', separator: '@' },
+  'display.terminal': { field: 'virtual.browser', separator: '·' },
+};
+
+/**
+ * key_info_list 中以等宽字体（并加深文本色）展示的取值字段：完整地址 / 错误位置这类代码化文本。
+ */
+export const KEY_INFO_MONO_FIELDS = new Set([
+  'attributes.view.url',
+  'attributes.url.full',
+  'attributes.url.template',
+  'attributes.server.address',
+  'attributes.error.source',
+  'display.error.location',
+  'attributes.action.id',
+  'attributes.action.target.selector',
+]);
+
+/** key_info_list 中取值右侧提供复制图标的字段（可复制的完整地址 / 位置 / 操作标识 / 连接 ID） */
+export const KEY_INFO_COPY_FIELDS = new Set([
+  'attributes.view.url',
+  'attributes.url.full',
+  'display.error.location',
+  'attributes.action.id',
+  'attributes.action.target.selector',
+  'attributes.websocket.connection.id',
+]);
+
+/**
+ * key_info_list 中以次级色（#49576b）展示的等宽字段。
+ * 与 KEY_INFO_MONO_FIELDS 的深色（#232529）区分：同一区块内来源等信息用深色强调，位置类信息用次级色弱化。
+ */
+export const KEY_INFO_MUTED_FIELDS = new Set(['display.error.location']);
+
+/** Long Task 详情关联的 Action ID 列表字段：以「关联操作」行展示，点击跳转链路上下文并高亮定位 */
+export const LONG_TASK_ACTION_IDS_FIELD = 'attributes.action.ids';
+
+/** Error 详情的堆栈信息行标识（前端扩展行，有堆栈可定位时才展示「点击定位」入口） */
+export const ERROR_STACK_ROW_KEY = 'display.error.stack';
+
+/** Error「异常信息」的错误来源行标识（由接口 key_info_list 下发），作为该区块的首行展示 */
+export const ERROR_SOURCE_ROW_KEY = 'attributes.error.source';
+
+/**
+ * 堆栈信息与长任务脚本都逐条取自 origin_data.events，按事件名取对应事件，字段从同一条事件内取，
+ * 不从 source_url 或展示字段反解析。
+ */
+export const RUM_EVENT_NAME_EXCEPTION = 'exception';
+export const RUM_EVENT_NAME_LONG_TASK_SCRIPT = 'long_task.script';
+
+/** 异常事件里承载完整堆栈的 attributes 字段（display.error.location 只是文件路径与行号，不是堆栈） */
+export const EXCEPTION_STACKTRACE_FIELD = 'exception.stacktrace';
 
 /** 详情头部跳转时只按点击的 ID 检索、不携带当前页面其他过滤条件的公共信息项 */
 export const OVERVIEW_ISOLATED_LINK_FIELDS = new Set(['attributes.session.id', 'attributes.view.id']);
@@ -143,8 +225,14 @@ export const OVERVIEW_ISOLATED_LINK_FIELDS = new Set(['attributes.session.id', '
 /** 以微秒时间戳存储、需按日期时间展示的公共信息项 */
 export const OVERVIEW_DATETIME_FIELDS = new Set(['start_time', 'end_time']);
 
-/** 耗时类徽标的字段，统一渲染为灰蓝底 + 计时器图标 */
-export const DURATION_BADGE_FIELDS = new Set(['elapsed_time', 'attributes.vital.value', 'display.view.duration']);
+/**
+ * 耗时类徽标的字段，统一渲染为灰蓝底 + 计时器图标。
+ * `duration` 为会话 / View 的停留时长（微秒），与 elapsed_time 一样按耗时展示。
+ */
+export const DURATION_BADGE_FIELDS = new Set(['elapsed_time', 'duration', 'attributes.vital.value']);
+
+/** 存活状态徽标的字段（会话 / View 生命周期）：true 活跃、false 关闭，null 表示未知、不展示徽标 */
+export const ACTIVE_BADGE_FIELD = 'is_active';
 
 /** 类型类徽标的字段，统一渲染为主蓝底 */
 export const TYPE_BADGE_FIELDS = new Set([
@@ -153,15 +241,37 @@ export const TYPE_BADGE_FIELDS = new Set([
   'attributes.long_task.entry_type',
 ]);
 
+/** Error 详情的异常类型徽标字段，展示实色红底的错误类型（如 TypeError） */
+export const EXCEPTION_TYPE_BADGE_FIELD = 'events.attributes.exception.type';
+
 /** 徽标配色 */
 export const BADGE_COLOR = {
   /** 耗时徽标 */
-  duration: { bgColor: '#8F9FBD', color: '#FFFFFF' },
-  /** 类型徽标 */
+  duration: { bgColor: '#7B8BA8', color: '#FFFFFF' },
+  /** 类型徽标（span 类型未登记主题色时的兜底蓝） */
   type: { bgColor: '#3A84FF', color: '#FFFFFF' },
+  /** Error 异常类型徽标：实色红底，与 Error span 主题色同口径 */
+  exception: { bgColor: '#E54040', color: '#FFFFFF' },
+  /** 存活状态徽标：白底胶囊 + 状态圆点，活跃绿字 / 关闭灰字，口径与统计卡片、时间轴 View 状态胶囊一致 */
+  active: { bgColor: '#FFFFFF', color: '#23AD89' },
+  closed: { bgColor: '#FFFFFF', color: '#49576B' },
   /** 未命中任何规则时的兜底 */
-  default: { bgColor: '#8F9FBD', color: '#FFFFFF' },
+  default: { bgColor: '#7B8BA8', color: '#FFFFFF' },
 } as const;
+
+/**
+ * span 类型主题色：详情头部 LOGO 背景与类型徽标底色按当前 span 类型联动。
+ * 未登记的类型（含未选中类型）不覆盖，沿用默认主蓝。
+ */
+export const SPAN_TYPE_THEME_COLOR: Record<string, string> = {
+  resource: '#A07CDE',
+  error: '#E54040',
+  vital: '#5DA7A2',
+  long_task: '#EB9A1C',
+  action: '#D677C0',
+  view: '#4F90D1',
+  websocket: '#6DA861',
+};
 
 /** status.code  */
 export const STATUS_CODE_META: Record<string, { bgColor: string; color: string; text: string }> = {
@@ -287,10 +397,14 @@ export const WATERFALL_TTFB_MARKER_KEY = 'TTFB';
 export const SectionKeyEnum = {
   /** 关键信息 */
   KEY_INFO: 'key_info',
+  /** 关键信息横向键值行 */
+  KEY_INFO_LIST: 'key_info_list',
   /** 资源详情 */
   RESOURCE_INFO: 'resource_info',
   /** 请求时序 */
   LOADING_TIMING: 'loading_timing',
+  /** 资源传输信息（前端扩展区块，Resource 详情请求时序区块右侧面板） */
+  RESOURCE_TRANSFER: 'resource_transfer',
   /** 指标评级 */
   VITAL_RATING: 'vital_rating',
   /** 网页指标 */
@@ -299,6 +413,10 @@ export const SectionKeyEnum = {
   IMPACT: 'impact',
   /** 版本关联（前端扩展区块） */
   VERSION: 'version',
+  /** 关联计数（前端扩展区块） */
+  RELATED_COUNT: 'related-count',
+  /** 归因脚本（前端扩展区块，数据取自 origin_data.events） */
+  SCRIPT: 'script',
 } as const;
 
 /** 区块标题，key 未登记时不渲染标题行 */
@@ -306,23 +424,40 @@ export const SECTION_TITLE_MAP: Record<string, string> = {
   [SectionKeyEnum.KEY_INFO]: window.i18n.t('关键信息'),
   [SectionKeyEnum.RESOURCE_INFO]: window.i18n.t('资源详情'),
   [SectionKeyEnum.LOADING_TIMING]: window.i18n.t('请求时序'),
+  [SectionKeyEnum.RESOURCE_TRANSFER]: window.i18n.t('资源传输信息'),
   [SectionKeyEnum.WEB_VITALS]: window.i18n.t('网页指标'),
-  [SectionKeyEnum.IMPACT]: window.i18n.t('影响面统计'),
+  [SectionKeyEnum.IMPACT]: window.i18n.t('影响范围'),
   [SectionKeyEnum.VERSION]: window.i18n.t('版本关联'),
+  [SectionKeyEnum.RELATED_COUNT]: window.i18n.t('关联计数'),
+  [SectionKeyEnum.SCRIPT]: window.i18n.t('归因脚本'),
+};
+
+/** 卡片主值的语义色调类名，样式层按类名着色（同类卡片可被样式变体覆盖色值） */
+export const CARD_TONE_CLASS: Record<RumCardToneType, string> = {
+  [RumCardToneEnum.DEFAULT]: 'tone-default',
+  [RumCardToneEnum.SUCCESS]: 'tone-success',
+  [RumCardToneEnum.WARNING]: 'tone-warning',
+  [RumCardToneEnum.DANGER]: 'tone-danger',
+  [RumCardToneEnum.LINK]: 'tone-link',
 };
 
 /** 一行最多放几张统计卡片，超出换行 */
 export const CARDS_PER_ROW = 5;
 
-/**
- * 统计卡片分组的标题映射，key 为 `${spanType}.${sectionKey}`，未命中回退 `${sectionKey}`。
- * 登记的区块按分组形态渲染（组标题栏 + 组内卡片平铺，外层不再渲染区块标题行），
- * 未登记的保持原有的一字排开形态。
- */
-export const CARD_GROUP_TITLE_MAP: Record<string, string> = {
-  [`view.${SectionKeyEnum.KEY_INFO}`]: window.i18n.t('核心结果'),
-  [`view.${SectionKeyEnum.WEB_VITALS}`]: 'Web Vitals',
-};
+/** Action 目标元素选择器字段：独占整行展示，并提供悬浮 Selector 面板 */
+export const ACTION_TARGET_SELECTOR_FIELD = 'attributes.action.target.selector';
+
+/** WebSocket 连接地址字段（「连接信息」首列） */
+export const WEBSOCKET_URL_FIELD = 'attributes.url.full';
+
+/** WebSocket 连接 ID 字段：作为「查看连接记录」的筛选键，见接口协议 3.5 */
+export const WEBSOCKET_CONNECTION_ID_FIELD = 'attributes.websocket.connection.id';
+
+/** WebSocket 关闭相关字段前缀（命中时归类到「关闭信息」区块） */
+export const WEBSOCKET_CLOSE_FIELD_PREFIX = 'attributes.websocket.close.';
+
+/** WebSocket 错误相关字段前缀（命中时归类到「错误信息」区块） */
+export const WEBSOCKET_ERROR_FIELD_PREFIX = 'attributes.websocket.error.';
 
 /** origin_data 中不参与 Span 折叠块展示的嵌套字段（各自已有独立折叠块） */
 export const ORIGIN_NESTED_KEYS = new Set(['attributes', 'resource', 'events', 'links']);
@@ -335,6 +470,44 @@ export const MILESTONES_KEY_MAP = {
 
 /** 计入 View「请求数」的 resource.type */
 export const TIMELINE_REQUEST_RESOURCE_TYPES = new Set(['xhr', 'fetch']);
+
+/**
+ * fetch 请求按「Fetch 静态资源」合并的静态资源后缀（口径同 timeline 接口协议 2.12.3）。
+ * 取 `attributes.url.full` 路径最后一段的扩展名，忽略大小写、查询参数和片段。
+ */
+export const TIMELINE_STATIC_RESOURCE_EXTENSIONS = new Set([
+  'js',
+  'mjs',
+  'css',
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'svg',
+  'webp',
+  'avif',
+  'ico',
+  'woff',
+  'woff2',
+  'ttf',
+  'otf',
+  'eot',
+  'mp3',
+  'mp4',
+  'webm',
+  'ogg',
+  'wasm',
+]);
+
+/**
+ * image 类型 Resource 的资源传输信息面板只展示的字段（设计稿仅「资源发起方式 / 资源获取方式 / 资源大小」三项）。
+ * 其余资源类型沿用接口下发的全部字段。
+ */
+export const RESOURCE_TRANSFER_IMAGE_FIELDS = new Set([
+  'attributes.resource.initiator_type',
+  'attributes.resource.delivery_type',
+  'attributes.resource.size',
+]);
 
 /**
  * Action 异常点击枚举别名（口径同 2.12.4 徽章表），未命中直接展示原值。

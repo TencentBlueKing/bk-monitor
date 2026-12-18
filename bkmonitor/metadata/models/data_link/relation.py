@@ -195,7 +195,7 @@ def _merge_graph_dual_write_sibling_databus(
         }
         fallback_bk_data_id = resolved_bk_data_id or databus.bk_data_id
         data_source_result_table_ids = list(
-            DataSourceResultTable.objects.filter(
+            DataSourceResultTable.get_primary_relations(
                 bk_data_id=fallback_bk_data_id,
                 bk_tenant_id=databus.bk_tenant_id,
             )
@@ -310,7 +310,7 @@ def _restore_rebuilt_surrealdb_storage(surrealdb_binding: SurrealDBBindingConfig
 
 def _get_single_data_source_table_id(databus: DataBusConfig, data_source) -> str:
     table_ids = list(
-        DataSourceResultTable.objects.filter(
+        DataSourceResultTable.get_primary_relations(
             bk_tenant_id=databus.bk_tenant_id,
             bk_data_id=data_source.bk_data_id,
         ).values_list("table_id", flat=True)
@@ -415,6 +415,7 @@ def rebuild_simple_databus_relation(
             bk_tenant_id=databus.bk_tenant_id,
             namespace=databus.namespace,
             name=databus.data_id_name,
+            event_type_override__isnull=True,
         )
     except DataIdConfig.DoesNotExist:
         return skip(
@@ -516,7 +517,7 @@ def rebuild_simple_databus_relation(
         dsrt_instances = [dsrt_from_vm_record]
     else:
         dsrt_instances = list(
-            DataSourceResultTable.objects.filter(
+            DataSourceResultTable.get_primary_relations(
                 bk_tenant_id=databus.bk_tenant_id,
                 bk_data_id=data_source.bk_data_id,
             )
@@ -1079,6 +1080,7 @@ def rebuild_databus_relation(databus: DataBusConfig, dry_run: bool = True) -> Da
             bk_tenant_id=databus.bk_tenant_id,
             namespace=databus.namespace,
             name=databus.data_id_name,
+            event_type_override__isnull=True,
         )
     except DataIdConfig.DoesNotExist:
         logger.warning(
@@ -1232,7 +1234,7 @@ def rebuild_databus_relation(databus: DataBusConfig, dry_run: bool = True) -> Da
         for record in AccessVMRecord.objects.filter(vm_result_table_id__in=[rt.bkbase_table_id for rt in rt_instances])
     }
     data_source_result_table_ids = list(
-        DataSourceResultTable.objects.filter(
+        DataSourceResultTable.get_primary_relations(
             bk_data_id=data_source.bk_data_id,
             bk_tenant_id=databus.bk_tenant_id,
         )

@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 
 from django.conf import settings
 from django.db import transaction
@@ -57,16 +58,88 @@ def register_result_fields(table_id, tenant):
         )
 
 
-def prepare_clustering_stores(sink):
-    """按调用方登记的表名和集群，准备 Pattern 表及独立结果表。"""
+def clustering_routes(sink):
+    """只跟随当前聚类的虚拟表，普通检索和第三方路由由原调用方维护。"""
+    prefix = f"bklog_index_set_{sink.binding['index_id']}"
+    return {
+        f"{prefix}_pattern.__default__": sink.pattern_store["table_id"],
+        f"{prefix}_clustered.__default__": sink.result["table_id"]
+        if sink.result.get("mode") == "append"
+        else sink.table_id,
+    }
+
+
+def _sync_clustering_routes(sink, cluster_id):
+    from metadata import models
+
+    routes = []
+    for route, origin in clustering_routes(sink).items():
+        storage = models.ESStorage.objects.filter(
+            bk_tenant_id=sink.bk_tenant_id, table_id=route, origin_table_id=origin
+        )
+        # update 返回匹配行数。即使集群未变，也要补发上次提交后可能失败的路由。
+        if storage.update(storage_cluster_id=cluster_id):
+            routes.append(route)
+    if routes:
+        transaction.on_commit(
+            lambda: _enqueue_clustering_routes(sink.bk_tenant_id, routes), using=DATABASE_CONNECTION_NAME
+        )
+
+
+def _enqueue_clustering_routes(tenant, routes):
+    """切群已提交，不能同步等待派生路由刷新。任务只携带表名，重试时重新取数。"""
+    try:
+        from metadata.task.tasks import retry_clustering_routes
+
+        retry_clustering_routes.apply_async(args=(tenant, routes), retry=False)
+    except Exception:
+        logger.exception("enqueue clustering routes failed, tenant=%s routes=%s", tenant, routes)
+
+
+def _derived_index_settings(source, cluster):
+    """索引级 ignore_above 从 ES 8.16 开始支持，字段映射不受影响。"""
+    options = json.loads(source.index_settings or "{}")
+    version = re.fullmatch(r"(\d+)(?:\.(\d+)(?:\.\d+)?)?(?:-SNAPSHOT)?", cluster.version or "")
+    if version and tuple(map(int, version.groups("0"))) >= (8, 16):
+        return options
+
+    def remove_option(node, path):
+        key, *rest = path
+        if not rest:
+            node.pop(key, None)
+        elif isinstance(node.get(key), dict):
+            remove_option(node[key], rest)
+            if not node[key]:
+                node.pop(key)
+
+    for path in (
+        ("index.mapping.ignore_above",),
+        ("mapping.ignore_above",),
+        ("index.mapping", "ignore_above"),
+        ("mapping", "ignore_above"),
+        ("index", "mapping.ignore_above"),
+        ("index", "mapping", "ignore_above"),
+    ):
+        remove_option(options, path)
+    return options
+
+
+def prepare_clustering_stores(sink, source=None):
+    """完整下发与 Sink 单独重试都从原表读取同一份当前存储，忽略历史请求中的集群。"""
+    from metadata import models
     from metadata.models.data_link.utils import generate_result_table_field_list
 
     if not (sink.pattern_store or {}).get("table_id"):
         raise ValueError(f"log clustering sink({sink.name}) pattern storage is not declared")
-    configs, refs = _prepare_store(sink, "pattern", PATTERN_FIELDS, sink.pattern_store)
+    if source is None:
+        source = models.ESStorage.objects.get(bk_tenant_id=sink.bk_tenant_id, table_id=sink.table_id)
+    cluster = models.ClusterInfo.objects.get(
+        bk_tenant_id=sink.bk_tenant_id, cluster_id=source.storage_cluster_id, cluster_type=models.ClusterInfo.TYPE_ES
+    )
+    sink.pattern_store = {**sink.pattern_store, "cluster_id": cluster.cluster_id}
+    configs, refs = _prepare_store(sink, "pattern", PATTERN_FIELDS, sink.pattern_store, source, cluster)
     sink.pattern_store = {**sink.pattern_store, **refs}
     if sink.result.get("mode") == "append":
-        from metadata import models
         from metadata.models.result_table import LogV4DataLinkOption
 
         option = models.ResultTableOption.objects.get(
@@ -82,17 +155,18 @@ def prepare_clustering_stores(sink):
             )
         }
         fields.update(RESULT_FIELDS)
-        result_configs, result_refs = _prepare_store(sink, "clustered", fields, sink.result, es_config=es_config)
+        sink.result = {**sink.result, "cluster_id": cluster.cluster_id}
+        result_configs, result_refs = _prepare_store(
+            sink, "clustered", fields, sink.result, source, cluster, es_config=es_config
+        )
         sink.result = {**sink.result, **result_refs}
         configs.extend(result_configs)
     else:
-        from metadata import models
-
         register_result_fields(sink.table_id, sink.bk_tenant_id)
-        source = models.ESStorage.objects.get(table_id=sink.table_id, bk_tenant_id=sink.bk_tenant_id)
         if source.update_index_and_aliases(ahead_time=0, strict=True) is False:
             raise RuntimeError(f"{sink.table_id} ES 索引或写别名未准备完成")
     sink.save(update_fields=["pattern_store", "result"])
+    _sync_clustering_routes(sink, cluster.cluster_id)
     return configs
 
 
@@ -143,8 +217,20 @@ def _resolve_es_binding_name(tenant, namespace, name, table_id, target):
     return name
 
 
-def _prepare_store(sink, suffix, fields, target, *, es_config=None):
-    """按调用方声明的 table_id 与 ES 集群登记聚类结果或 Pattern 表，保留和轮转设置沿用源日志。
+def pattern_hot_routing(cluster) -> dict:
+    """按目标集群声明的属性固定热节点，普通集群不引入额外约束。"""
+    options = json.loads(cluster.custom_option or "{}")
+    policy = (options or {}).get("hot_warm_config") or {}
+    if not policy.get("is_enabled"):
+        return {}
+    name, value = policy.get("hot_attr_name"), policy.get("hot_attr_value")
+    if not name or not value:
+        raise ValueError("冷热集群缺少热节点属性")
+    return {f"index.routing.allocation.include.{name}": value}
+
+
+def _prepare_store(sink, suffix, fields, target, source, cluster, *, es_config=None):
+    """按调用方声明的 table_id 与原表 ES 集群登记聚类结果或 Pattern 表，保留和轮转设置沿用源日志。
 
     资源单独归组，避免被原日志链路的单 RT/Binding 认领和清理逻辑误处理。
     不创建 DataID、Databus 或源数据关联，只有聚类算子向该表写入。
@@ -154,10 +240,6 @@ def _prepare_store(sink, suffix, fields, target, *, es_config=None):
     tenant = sink.bk_tenant_id
     table_id = target["table_id"]
     name = f"bklog_{table_id.rsplit('.', 1)[-1]}"
-    source = models.ESStorage.objects.get(bk_tenant_id=tenant, table_id=sink.table_id)
-    cluster = models.ClusterInfo.objects.get(
-        bk_tenant_id=tenant, cluster_id=target["cluster_id"], cluster_type=models.ClusterInfo.TYPE_ES
-    )
     with transaction.atomic(using=DATABASE_CONNECTION_NAME):
         table, _ = models.ResultTable.objects.get_or_create(
             bk_tenant_id=tenant,
@@ -287,10 +369,13 @@ def _prepare_store(sink, suffix, fields, target, *, es_config=None):
             for key in ("date_format", "slice_size", "slice_gap", "retention", "warm_phase_days", "time_zone")
         }
         storage_options.update(
-            index_settings=json.loads(source.index_settings or "{}"),
+            index_settings=_derived_index_settings(source, cluster),
             warm_phase_settings=source.warm_phase_settings,
         )
         if suffix == "pattern":
+            # 模板跨日志时间窗口复用。关闭定时转冷，保留初始热节点约束和源表保留期。
+            storage_options.update(warm_phase_days=0, warm_phase_settings={})
+            storage_options["index_settings"].update(pattern_hot_routing(cluster))
             # Pattern Binding 使用按日写别名，与原表的日期格式独立。
             storage_options["date_format"] = "%Y%m%d"
             # 生命周期任务要求已登记 mapping；index_body 从 Pattern 自身的字段生成 properties。

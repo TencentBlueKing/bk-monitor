@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
 Copyright (C) 2017-2025 Tencent. All rights reserved.
@@ -11,14 +10,13 @@ specific language governing permissions and limitations under the License.
 
 import inspect
 import logging
-from typing import Optional
 
 from django.http import Http404
 from django.utils.translation import gettext_lazy as _lazy
 from opentelemetry.trace.span import Span
 from opentelemetry.util import types
 from rest_framework import status
-from rest_framework.exceptions import APIException
+from rest_framework.exceptions import APIException, PermissionDenied
 from rest_framework.response import Response
 
 from bkmonitor.utils.common_utils import failed
@@ -26,6 +24,12 @@ from core.errors import Error, ErrorDetails
 from core.errors.common import DrfApiError, HTTP404Error, UnknownError
 
 logger = logging.getLogger(__name__)
+
+
+class CsrfTokenMismatch(PermissionDenied):
+    """浏览器请求头中的令牌与当前会话不匹配，业务尚未执行。"""
+
+    code = 3300008
 
 
 class CustomException(Error):
@@ -58,7 +62,7 @@ def custom_exception_handler(exc, context):
         if getattr(exc, "auth_header", None):
             headers["WWW-Authenticate"] = exc.auth_header
         if getattr(exc, "wait", None):
-            headers["Retry-After"] = "%d" % exc.wait
+            headers["Retry-After"] = str(int(exc.wait))
         result = {
             "result": False,
             "code": exc.code,
@@ -74,17 +78,18 @@ def custom_exception_handler(exc, context):
         if getattr(exc, "auth_header", None):
             headers["WWW-Authenticate"] = exc.auth_header
         if getattr(exc, "wait", None):
-            headers["Retry-After"] = "%d" % exc.wait
+            headers["Retry-After"] = str(int(exc.wait))
+        code = exc.code if isinstance(exc, CsrfTokenMismatch) else DrfApiError.code
         msg = DrfApiError.drf_error_processor(exc.detail)
         error_detail = ErrorDetails(
             exc_type=type(exc).__name__,
-            exc_code=DrfApiError.code,
+            exc_code=code,
             overview=msg,
             detail=msg,
         ).to_dict()
         result = {
             "result": False,
-            "code": DrfApiError.code,
+            "code": code,
             "name": DrfApiError.name,
             "message": msg,
             "data": exc.detail,
@@ -132,7 +137,7 @@ def record_exception(
     span: Span,
     exception: Exception,
     attributes: types.Attributes = None,
-    timestamp: Optional[int] = None,
+    timestamp: int | None = None,
     escaped: bool = False,
     out_limit: int = None,
 ) -> None:
@@ -146,18 +151,18 @@ def record_exception(
         if out_limit and out_limit > 0:
             out_frames = out_frames[:out_limit]
         for item in reversed(out_frames):
-            row.append('  File "{}", line {}, in {}\n'.format(item.filename, item.lineno, item.function))
+            row.append(f'  File "{item.filename}", line {item.lineno}, in {item.function}\n')
             for line in item.code_context:
                 if line:
-                    row.append('    {}\n'.format(line.strip()))
+                    row.append(f"    {line.strip()}\n")
 
         for item in inspect.getinnerframes(tb):
-            row.append('  File "{}", line {}, in {}\n'.format(item.filename, item.lineno, item.function))
+            row.append(f'  File "{item.filename}", line {item.lineno}, in {item.function}\n')
             for line in item.code_context:
                 if line:
-                    row.append('    {}\n'.format(line.strip()))
+                    row.append(f"    {line.strip()}\n")
 
-        stacktrace = ''.join(row)
+        stacktrace = "".join(row)
     except Exception:  # pylint: disable=broad-except
         # workaround for python 3.4, format_exc can raise
         # an AttributeError if the __context__ on

@@ -41,8 +41,8 @@ import ApmCommonNavBar, {
 } from '../../components/apm-common-nav-bar/apm-common-nav-bar';
 import ListMenu, { type IMenuItem } from '../../components/list-menu/list-menu';
 import applicationStore from '../../store/modules/application';
-import { LLM_SESSION_PANEL_TYPE } from './contents/llm_session/constants';
-import LlmSession from './contents/llm_session/llm-session';
+import { getServiceContentSlots, SERVICE_CONTENT_PANEL_TYPES } from './contents';
+import { PROFILING_QUERY_KEY } from './contents/profiling/constants';
 
 import type { IAppSelectOptItem } from '../home/app-select';
 import type { TimeRangeType } from 'monitor-pc/components/time-range/time-range';
@@ -249,6 +249,8 @@ export default class Service extends tsc<object> {
     const service = listData.find(item => item.service_name === this.serviceName);
     const query = {
       ...this.$route.query,
+      // 同名服务属于不同应用，标签、数据类型及框选范围不能跨应用恢复。
+      [PROFILING_QUERY_KEY]: undefined,
       'filter-app_name': appName,
       'filter-service_name': service?.service_name,
       'filter-category': service?.category,
@@ -426,20 +428,19 @@ export default class Service extends tsc<object> {
             ref='commonPageRef'
             class={'apm-service-page'}
             backToOverviewKey={this.backToOverviewKey}
-            customContentPanelTypes={[LLM_SESSION_PANEL_TYPE]}
+            customContentPanelTypes={SERVICE_CONTENT_PANEL_TYPES}
             defaultDashboardId={this.dashboardId}
             defaultViewOptions={this.viewOptions}
             isShowSplitPanel={false}
             sceneId={'apm_service'}
             sceneType={'overview'}
+            scopedSlots={getServiceContentSlots(this.$createElement)}
             tab2SceneType
             onSceneTypeChange={this.handleSceneTypeChange}
             onTabChange={this.handleTabChange}
             onTimeRangeChange={this.handleTimeRangeChange}
             onTitleChange={this.handleTitleChange}
           >
-            {/* CommonPage 命中 LLM 会话面板类型时才渲染该插槽，组件也只在那时挂载 */}
-            <LlmSession slot='customContent' />
             {globalUrlFeatureMap.APM_SUBMENU && !isAidevEmbed() && (
               <ApmCommonNavBar
                 slot='nav'

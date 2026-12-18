@@ -8,6 +8,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from datetime import datetime
 from hashlib import sha256
 from typing import Any
 
@@ -114,6 +115,12 @@ def _normalize_business_namespaces(params: dict[str, Any], *, required: bool) ->
     return [f"biz#{biz_id}" for biz_id in biz_ids]
 
 
+def _serialize_datetime(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return value
+
+
 def _serialize_token(token: ApiAuthToken) -> dict[str, Any]:
     params = token.params if isinstance(token.params, dict) else {}
     app_code = params.get("app_code")
@@ -138,13 +145,13 @@ def _serialize_token(token: ApiAuthToken) -> dict[str, Any]:
         "app_code": app_code if token.type == AuthType.API and isinstance(app_code, str) else None,
         "params_keys": sorted(str(key) for key in params),
         "credential_present": bool(token.token),
-        "expire_time": token.expire_time,
+        "expire_time": _serialize_datetime(token.expire_time),
         "is_enabled": token.is_enabled,
         "is_deleted": token.is_deleted,
         "create_user": token.create_user,
-        "create_time": token.create_time,
+        "create_time": _serialize_datetime(token.create_time),
         "update_user": token.update_user,
-        "update_time": token.update_time,
+        "update_time": _serialize_datetime(token.update_time),
     }
 
 

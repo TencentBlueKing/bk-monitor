@@ -831,6 +831,13 @@ def test_personal_tokens_are_opted_in_and_survive_merge(tmp_path):
         "lookup_tool_schema",
         "lookup_permissions",
         "lookup_metadata",
+        "whale_list_spaces",
+        "whale_get_duty_brief",
+        "whale_get_alert_evidence",
+        "whale_list_sessions",
+        "whale_get_session",
+        "whale_ask",
+        "whale_cancel_run",
         *personal_token_exports,
         *external_user_personal_token_ops,
     } <= enabled
@@ -1059,3 +1066,158 @@ def test_user_as_code_api_contract(tmp_path):
         assert user_schema.get("required") == app_schema.get("required")
         assert user_schema.get("anyOf") == app_schema.get("anyOf")
         assert (_DOCS_DIR / f"{user_op_id}.md").exists()
+
+
+def test_merge_resources_rejects_duplicate_paths_across_files(tmp_path):
+    """不同 YAML 文件声明同一网关路径时必须在合并阶段 fail-fast，避免静默覆盖。"""
+    (tmp_path / "resources/internal/user").mkdir(parents=True)
+    doc_a = {
+        "paths": {
+            "/mcp/dup_test/": {
+                "post": {
+                    "operationId": "dup_test_a",
+                    "description": "a",
+                    "x-bk-apigateway-resource": {
+                        "backend": {"name": "default", "method": "post", "path": "/api/v4/a/"},
+                        "authConfig": {},
+                    },
+                }
+            }
+        }
+    }
+    doc_b = {
+        "paths": {
+            "/mcp/dup_test/": {
+                "post": {
+                    "operationId": "dup_test_b",
+                    "description": "b",
+                    "x-bk-apigateway-resource": {
+                        "backend": {"name": "default", "method": "post", "path": "/api/v4/b/"},
+                        "authConfig": {},
+                    },
+                }
+            }
+        }
+    }
+    (tmp_path / "resources/internal/user/a_mcp.yaml").write_text(yaml.safe_dump(doc_a), encoding="utf-8")
+    (tmp_path / "resources/internal/user/b_mcp.yaml").write_text(yaml.safe_dump(doc_b), encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate path '/mcp/dup_test/'"):
+        merge_resources_func(tmp_path / "resources")
+
+
+def test_merge_resources_rejects_intra_file_duplicate_yaml_keys(tmp_path):
+    """单文件内重复路径键必须在 YAML 解析阶段直接报错，不能静默覆盖。"""
+    for sub in ("internal/app", "internal/user", "external/app", "external/user"):
+        (tmp_path / "resources" / sub).mkdir(parents=True, exist_ok=True)
+    dup_yaml = (
+        "paths:\n"
+        "  /mcp/same_path/:\n"
+        "    post:\n"
+        "      operationId: first_op\n"
+        "      x-bk-apigateway-resource:\n"
+        "        backend:\n"
+        "          name: default\n"
+        "          method: post\n"
+        "          path: /api/v4/a/\n"
+        "        authConfig: {}\n"
+        "  /mcp/same_path/:\n"
+        "    post:\n"
+        "      operationId: second_op\n"
+        "      x-bk-apigateway-resource:\n"
+        "        backend:\n"
+        "          name: default\n"
+        "          method: post\n"
+        "          path: /api/v4/b/\n"
+        "        authConfig: {}\n"
+    )
+    (tmp_path / "resources/internal/user/dup_file.yaml").write_text(dup_yaml, encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate YAML key"):
+        merge_resources_func(tmp_path / "resources")
+
+
+def test_ai_whale_mcp_apigw_contract(tmp_path):
+    """监控小鲸 MCP Anywhere 7 个工具必须使用个人态鉴权并对齐独立后端路由。"""
+    import shutil
+
+    expected_ops = {
+        "whale_list_spaces",
+        "whale_get_duty_brief",
+        "whale_get_alert_evidence",
+        "whale_list_sessions",
+        "whale_get_session",
+        "whale_ask",
+        "whale_cancel_run",
+    }
+    whale_paths = _load_paths(_RESOURCES_DIR / "internal/user/ai_whale_mcp.yaml")
+    assert set(whale_paths) == {f"/mcp/{op}/" for op in expected_ops}
+    assert _operation_ids(whale_paths) == expected_ops
+
+    backend_root = _RESOURCES_DIR.parents[2]
+    view_tree = ast.parse((backend_root / "kernel_api/views/v4/ai_whale_mcp.py").read_text())
+    view_routes = {}
+    for node in ast.walk(view_tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "ResourceRoute":
+            endpoint = next(kw.value for kw in node.keywords if kw.arg == "endpoint")
+            view_routes[ast.literal_eval(endpoint)] = ast.literal_eval(node.args[0])
+    assert set(view_routes) == expected_ops
+
+    shutil.copytree(_RESOURCES_DIR, tmp_path / "resources")
+    merge_resources_func(tmp_path / "resources")
+    merged = yaml.safe_load((tmp_path / "resources.yaml").read_text())["paths"]
+    for op in expected_ops:
+        operation = merged[f"/mcp/{op}/"]["post"]
+        assert operation["operationId"] == op
+        assert view_routes[op] == "POST"
+        schema = operation["requestBody"]["content"]["application/json"]["schema"]
+        assert schema["additionalProperties"] is False
+        resource = operation["x-bk-apigateway-resource"]
+        assert resource["backend"] == {
+            "name": "default",
+            "method": "post",
+            "path": f"/api/v4/ai_whale_mcp/{op}/",
+            "matchSubpath": False,
+            "timeout": 30,
+        }
+        assert resource["authConfig"] == {
+            "userVerifiedRequired": True,
+            "appVerifiedRequired": False,
+            "resourcePermissionRequired": True,
+            "oauth2PersonalClientEnabled": True,
+        }
+        assert (tmp_path / f"docs/zh/{op}.md").is_file()
+
+
+def test_rum_mcp_apigw_contract(tmp_path):
+    """RUM 只读查询 MCP 契约：路径、后端路由、用户态个人令牌鉴权及自动生成文档完整一致。"""
+    import shutil
+
+    shutil.copytree(_RESOURCES_DIR, tmp_path / "resources")
+    merge_resources_func(tmp_path / "resources")
+    merged = yaml.safe_load((tmp_path / "resources.yaml").read_text())["paths"]
+
+    expected_tools = {
+        "/mcp/list_rum_applications/": ("post", "list_rum_applications", "/api/v4/rum_mcp/list_applications/"),
+        "/mcp/list_rum_fields/": ("get", "list_rum_fields", "/api/v4/rum_mcp/list_fields/"),
+        "/mcp/search_rum_records/": ("post", "search_rum_records", "/api/v4/rum_mcp/search_records/"),
+        "/mcp/get_rum_record_detail/": ("post", "get_rum_record_detail", "/api/v4/rum_mcp/get_record_detail/"),
+        "/mcp/get_rum_timeline/": ("post", "get_rum_timeline", "/api/v4/rum_mcp/get_timeline/"),
+        "/mcp/get_rum_time_series/": ("post", "get_rum_time_series", "/api/v4/rum_mcp/get_time_series/"),
+        "/mcp/get_rum_statistics/": ("post", "get_rum_statistics", "/api/v4/rum_mcp/get_statistics/"),
+        "/mcp/get_rum_fields_topk/": ("post", "get_rum_fields_topk", "/api/v4/rum_mcp/get_fields_topk/"),
+    }
+
+    for path, (method, operation_id, backend_path) in expected_tools.items():
+        operation = merged[path][method]
+        resource = operation["x-bk-apigateway-resource"]
+        assert operation["operationId"] == operation_id
+        assert resource["isPublic"] is True
+        assert resource["allowApplyPermission"] is True
+        assert resource["backend"]["method"] == method
+        assert resource["backend"]["path"] == backend_path
+        assert resource["authConfig"] == {
+            "appVerifiedRequired": False,
+            "userVerifiedRequired": True,
+            "resourcePermissionRequired": True,
+            "oauth2PersonalClientEnabled": True,
+        }
+        assert (tmp_path / "docs" / "zh" / f"{operation_id}.md").is_file()

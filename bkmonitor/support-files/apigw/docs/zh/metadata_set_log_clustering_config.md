@@ -4,12 +4,11 @@
 
 Databus 尚未引用聚类 Sink 时按日志链路完整下发（Databus.spec.sinks 改为引用聚类 Sink，原存储绑定作为 raw_sink）；
 已引用时下发 Pattern、可选独立结果表的 ResultTable／ES Binding 和聚类 Sink，默认回写时同步源 ResultTable 字段声明，不重复下发 Databus，raw_sink 取本链路当前唯一的 ES 存储绑定，无法唯一确定时仍按日志链路完整下发。
-首次接入时，`runtime_cluster` 设置 Databus 的 `spec.preferCluster`。如果重试时 Sink 已挂载，但 Databus 仍在普通集群，完整下发以补齐首次选群。已在聚类集群的任务沿用 BKBase 当前的调度配置，换群使用 BKBase 运维入口。
+首次接入时，`runtime_cluster` 设置 Databus 的 `spec.preferCluster`。如果重试时 Sink 已挂载，但 Databus 仍在普通集群，完整下发以补齐首次选群。已在聚类集群的任务沿用 BKBase 当前的调度配置。切换 Databus 运行集群使用 BKBase 运维入口，切换 ES 存储集群无需修改 `runtime_cluster`。
 省略 `runtime_cluster` 时由 BKBase 沿用已有分配，尚无分配时由 BKBase 自动选群。
 接口不等待 BKBase 排空，也不代表 Runtime 已采用新配置。
 
-同一链路的本地绑定在行锁内落库；同一索引集的变更由调用方串行发起。
-下发失败时，调用方可重试同一请求。下发范围按远端 Databus 的 Sink 引用及集群分配重新判断。
+同一索引集的聚类操作由调用方串行发起。若下发失败且该操作仍有效，可重试同一请求。Metadata 根据远端 Databus 的 Sink 引用及集群分配重新判断下发范围。向 BKBase 重试时，若聚类已解绑、绑定配置或源表 ES 集群已变化，Metadata 会停止重放旧配置。
 
 ### 请求参数
 
@@ -22,12 +21,14 @@ Databus 尚未引用聚类 Sink 时按日志链路完整下发（Databus.spec.si
 | runtime_cluster | dict | 否 | 已登记的 DatabusCluster 引用，用于首次接入时设置 Databus.spec.preferCluster，重试时可补齐首次选群 |
 | recovery_resource | dict | 否 | 已登记的 ElasticSearch 引用，用于结果关联上下文存储 |
 | result_mode | string | 否 | update_original（默认）或 append；省略时沿用已登记模式，是否允许切换由调用方决定 |
-| pattern_store | dict | 是 | Pattern 表：`table_id`（metadata 结果表 ID）、`cluster_id`（ES 集群 ID） |
-| result_store | dict | 否 | 独立聚类结果表，字段同 `pattern_store`；`append` 时必填，省略时沿用已登记值 |
+| pattern_store | dict | 是 | Pattern 表，必填字段为 `table_id`。可省略 `cluster_id`，传入时也不参与选群。 |
+| result_store | dict | 否 | 独立结果表，字段同 `pattern_store`。显式指定 `result_mode=append` 时必填。省略写入模式且沿用已有独立结果表时可省略。 |
 
 环境资源引用包含 kind、namespace、name，可选 tenant；所有引用必须属于请求租户。默认下发 `clustering.result.mode=update_original` 回写原表。
 
-Pattern 表与独立结果表的表名和 ES 集群由调用方决定，metadata 负责登记和生命周期，与原日志表的分工一致。`table_id`、`cluster_id` 只在 metadata 内使用，不下发给 BKBase。
+#### ES 存储与查询路由
+
+调用方指定 Pattern 表和独立结果表的 `table_id`。完整下发日志链路或单独更新聚类 Sink 时，Metadata 都从源日志表的 ESStorage 读取当前集群。过滤规则更新期间可以直接切换源表的 ES 集群，无需等待聚类进入 `running`。Sink 解绑期间跳过派生表，重新挂接时使用源表当时的集群。
 
 metadata 按 `pattern_store`（及 `append` 时的 `result_store`）登记实体 ResultTable，复用已有 ResultTableConfig、ESStorageBindingConfig、ESStorage 与 StorageClusterRecord。物理索引名由 `table_id` 推导（`.` 替换为 `_`），通过 Binding 注解 `physical_table_name` 指定给 BKBase；不同集群使用同一物理名。BKBase 资源名为 `bklog_<binding.index_id>_pattern` 或 `bklog_<binding.index_id>_clustered`，租户通过资源 tenant 隔离。两张表均不新增 DataID 或 Databus，写入仅来自聚类算子。
 
@@ -35,7 +36,9 @@ Pattern 字段为 index_set_id、distance_threshold、signature、pattern、patt
 
 独立结果表保留原日志字段，并追加 `__log_signature`（string）和 `__log_cluster_publish_revision`（long）；字段分词配置、轮转和保留设置沿用源日志。默认回写时，metadata 为源日志表登记这两个字段，在首次接入及重新下发时准备索引和写别名。关闭、重开不删除字段。
 
-调用方声明的 `cluster_id` 与已登记存储不同时，metadata 复用同一实体表、物理名和原 Binding 名称，原地更新目标集群，并记录新的 StorageClusterRecord；旧分段保留，不复制历史数据。metadata 不跟随源日志表自动切换，也不修改或发布查询路由。查询路由和 `signature` 别名由调用方通过现有日志路由接口注册，`origin_table_id` 指向实体表即可复用其历史分段。
+切换 ES 集群时，Metadata 保留实体表、物理索引名和原 Binding 名称，更新存储目标并记录新的 StorageClusterRecord。历史分段继续用于查询，不迁移历史数据。
+
+调用方通过 `metadata_bulk_create_or_update_log_router` 首次注册聚类查询路由和 `signature` 别名。后续下发时，Metadata 更新当前聚类中与实体表匹配的已有路由，并在事务提交后投递异步刷新任务。切群接口返回时，派生路由可能仍在刷新。任务按租户和路由加锁，再读取最新配置并发布。锁被占用或发布失败时自动重试。若任务入队失败或重试耗尽，重新下发到同一集群也会补发。
 
 #### binding
 
@@ -70,7 +73,7 @@ Pattern 字段为 index_set_id、distance_threshold、signature、pattern、patt
         "distance_threshold": "0.5"
     },
     "kafka_cluster_id": 12345,
-    "pattern_store": {"table_id": "2_bklog.42_pattern", "cluster_id": 3}
+    "pattern_store": {"table_id": "2_bklog.index_set_42_pattern"}
 }
 ```
 

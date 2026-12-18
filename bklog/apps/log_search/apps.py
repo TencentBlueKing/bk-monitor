@@ -91,7 +91,7 @@ class ApiConfig(AppConfig):
 
         is_deploy_monitor = False
         is_deploy_bkdata = False
-        if settings.IS_K8S_DEPLOY_MODE:
+        if settings.IS_K8S_DEPLOY_MODE or settings.ESB_DISABLED:
             from apps.api import BKPAASApi
 
             uni_apps_query_by_id_part_params = {"format": "bk_std_json", "include_deploy_info": True}

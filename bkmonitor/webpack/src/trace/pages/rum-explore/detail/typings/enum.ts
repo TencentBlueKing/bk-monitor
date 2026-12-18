@@ -30,6 +30,7 @@ import type {
   RumSectionTypeEnum,
   RumTimelineEllipsisEnum,
   RumTimelineFilterCategoryEnum,
+  RumTimelineSearchKeyEnum,
   RumTimelineSortEnum,
   RumTimelineTagToneEnum,
   RumTimelineViewTabEnum,
@@ -56,6 +57,9 @@ export type RumTimelineSortType = (typeof RumTimelineSortEnum)[keyof typeof RumT
 
 /** 事件列表「事件名称」「补充信息」列的省略位置取值 */
 export type RumTimelineEllipsisType = (typeof RumTimelineEllipsisEnum)[keyof typeof RumTimelineEllipsisEnum];
+
+/** 链路上下文搜索框的搜索 Key 取值 */
+export type RumTimelineSearchKeyType = (typeof RumTimelineSearchKeyEnum)[keyof typeof RumTimelineSearchKeyEnum];
 
 /** 事件列表标签语义色调取值 */
 export type RumTimelineTagToneType = (typeof RumTimelineTagToneEnum)[keyof typeof RumTimelineTagToneEnum];

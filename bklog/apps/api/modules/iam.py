@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making BK-LOG 蓝鲸日志平台 available.
 Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
@@ -23,6 +22,7 @@ the project delivered to anyone in the future.
 """
 权限中心模块
 """
+from django.conf import settings
 from django.utils.translation import gettext_lazy as _  # noqa
 
 from apps.api.base import DataAPI  # noqa
@@ -30,10 +30,15 @@ from apps.api.modules.utils import add_esb_info_before_request  # noqa
 from config.domains import IAM_APIGATEWAY_ROOT_V2  # noqa
 
 
-class _IAMApi(object):
+class _IAMApi:
     MODULE = _("IAM权限中心")
 
     def __init__(self):
+        if settings.ESB_DISABLED:
+            self.batch_instance = self._batch_instance
+            self.batch_path = self._batch_path
+            return
+
         self.batch_instance = DataAPI(
             method="POST",
             url=IAM_APIGATEWAY_ROOT_V2 + "authorization/batch_instance/",
@@ -59,6 +64,36 @@ class _IAMApi(object):
             default_return_value=None,
             before_request=add_esb_info_before_request,
         )
+
+    @staticmethod
+    def _gateway_client(bk_tenant_id):
+        from iam.api.client import Client
+
+        from apps.iam.backends.v3.config import V3Options
+        from apps.utils.local import get_request_tenant_id
+
+        options = V3Options.from_settings()
+        return Client(
+            options.app_code,
+            options.app_secret,
+            options.gateway_url,
+            bk_tenant_id=bk_tenant_id or get_request_tenant_id(),
+        )
+
+    @staticmethod
+    def _check_grant(response):
+        from apps.iam.backends.v3.exceptions import V3GrantError
+
+        ok, message, data = response
+        if not ok:
+            raise V3GrantError(message)
+        return data
+
+    def _batch_path(self, params, bk_tenant_id=""):
+        return self._check_grant(self._gateway_client(bk_tenant_id).batch_path_authorization(params))
+
+    def _batch_instance(self, params, bk_tenant_id=""):
+        return self._check_grant(self._gateway_client(bk_tenant_id).batch_instance_authorization(params))
 
 
 IAMApi = _IAMApi()

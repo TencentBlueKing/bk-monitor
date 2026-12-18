@@ -214,11 +214,13 @@ class AlertLogScope:
         answer += "日志命中数不等于独立故障数，时间重合也不能证明因果关系。"
         return LogSummary(answer, samples, traces, len(rows), query_complete)
 
-    def match_traces(self, logs: LogSummary, data: dict) -> str:
+    def match_traces(self, logs: LogSummary, data: dict, *, compact: bool = False) -> str:
         """只对照告警详情页的 Trace 抽样，不从日志正文猜测 ID。"""
         rows, config = data.get("list"), data.get("query_config")
         prefix = f"告警 {self.alert_id} 的日志与 Trace"
         if rows == []:
+            if compact:
+                raise LogScopeError("告警没有返回关联 Trace 样本。")
             return prefix + " 暂时无法核对，告警没有返回关联 Trace 样本。"
         if not isinstance(rows, list) or not isinstance(config, dict):
             raise LogScopeError("未取得完整的关联 Trace 样本，请核对告警详情。")
@@ -276,15 +278,23 @@ class AlertLogScope:
                 "对应链路在告警时段外开始，未计入时段内匹配。"
             )
         valid = logs.trace_counts.total()
-        answer += (
-            f"\n\n按服务 `{self.service}` 核对了 {logs.size} 条 ERROR、FATAL 日志样本，"
-            f"{valid} 条带有效 ID（去重后 {len(logs.trace_counts)} 个），{logs.size - valid} 条缺少有效 ID。"
-            f"关联接口抽取了 {len(records)} 条链路，{len(eligible)} 条在告警时段内开始。"
-        )
+        if compact:
+            answer += (
+                f"核实的 {logs.size} 条错误日志样本中，{valid} 条带有效 Trace ID（去重后 {len(logs.trace_counts)} 个）。"
+                f"时段内可比对的链路有 {len(eligible)} 条。"
+            )
+        else:
+            answer += (
+                f"\n\n按服务 `{self.service}` 核对了 {logs.size} 条 ERROR、FATAL 日志样本，"
+                f"{valid} 条带有效 ID（去重后 {len(logs.trace_counts)} 个），{logs.size - valid} 条缺少有效 ID。"
+                f"关联接口抽取了 {len(records)} 条链路，{len(eligible)} 条在告警时段内开始。"
+            )
         if not logs.query_complete:
             answer += "上游未确认日志查询完成。"
         if low > start or high < end:
             answer += "关联查询只覆盖部分告警时段。"
+        if compact:
+            return answer + "样本匹配仅供排查，不能据此判定根因。" if matched else answer + "未匹配不能排除关联。"
         if matched:
             answer += "\n\n匹配示例（按日志条数排序）" + "".join(
                 f"\n- `{key}` · {logs.trace_counts[key]} 条日志 · {'链路报错' if eligible[key] else '链路未标记错误'}"

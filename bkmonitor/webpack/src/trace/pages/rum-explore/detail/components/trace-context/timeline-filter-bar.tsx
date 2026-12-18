@@ -23,15 +23,16 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { computed, defineComponent } from 'vue';
+import { computed, defineComponent, shallowRef } from 'vue';
 import type { PropType } from 'vue';
 
-import { Checkbox, Input, Radio } from 'bkui-vue';
+import { Checkbox, Radio, SearchSelect } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
 import { RumTimelineEllipsisEnum, RumTimelineFilterCategoryEnum, RumTimelineSortEnum } from '../../constants';
 
 import type { RumTimelineEllipsisType, RumTimelineFilterCategoryType, RumTimelineSortType } from '../../typings';
+import type { ISearchItem, ISearchValue } from 'bkui-vue/lib/search-select/utils';
 
 import './timeline-filter-bar.scss';
 
@@ -74,8 +75,8 @@ const SORT_OPTIONS: { icon: string; id: RumTimelineSortType; label: string }[] =
 ];
 
 /**
- * 链路上下文 / 会话事件时间轴顶部的工具栏：排序、省略方式、折叠开关与快捷筛选。
- * 纯展示组件，筛选状态由 useTraceContext 维护。
+ * 链路上下文 / 会话事件时间轴顶部的工具栏：排序、省略方式、折叠开关与快捷键筛选。
+ * 纯展示组件，搜索与筛选状态由 useTraceContext 维护。
  */
 export default defineComponent({
   name: 'TimelineFilterBar',
@@ -90,9 +91,25 @@ export default defineComponent({
       type: String,
       default: '',
     },
-    keyword: {
-      type: String,
-      default: '',
+    /** 搜索取值（SearchSelect 模型）：Action ID 精确匹配、Span 名称模糊匹配 */
+    searchValues: {
+      type: Array as PropType<ISearchValue[]>,
+      default: () => [],
+    },
+    /** 搜索框可选 Key：Action ID / Span 名称 */
+    searchData: {
+      type: Array as PropType<ISearchItem[]>,
+      default: () => [],
+    },
+    /** 命中项数量，0 时不展示翻页控件 */
+    matchCount: {
+      type: Number,
+      default: 0,
+    },
+    /** 当前定位到的命中序号（0 起），展示为 n / total */
+    activeMatchIndex: {
+      type: Number,
+      default: 0,
     },
     category: {
       type: String as PropType<RumTimelineFilterCategoryType>,
@@ -120,22 +137,34 @@ export default defineComponent({
     },
   },
   emits: {
-    'update:keyword': (_value: string) => true,
+    'update:searchValues': (_value: ISearchValue[]) => true,
     'update:category': (_value: RumTimelineFilterCategoryType) => true,
     'update:sort': (_value: RumTimelineSortType) => true,
     'update:collapseSameTypes': (_value: boolean) => true,
     'update:collapseActionChildren': (_value: boolean) => true,
     'update:ellipsis': (_value: RumTimelineEllipsisType) => true,
+    /** 根节点挂载 / 卸载：供时间轴列表测量吸顶高度，让下方吸顶元素顺延 */
+    'update:filterBarRef': (_value: HTMLElement | null) => true,
+    /** 翻到上一个 / 下一个命中项 */
+    prevMatch: () => true,
+    nextMatch: () => true,
   },
   setup(props, { emit }) {
     const { t } = useI18n();
-    /** 排序排列的是多个 View，仅会话时间轴有多个 View 可排序；省略方式与折叠针对事件，两种维度都需要 */
+    /** 工具栏根节点：收起 SearchSelect 面板时作为「外部」事件的目标 */
+    const rootRef = shallowRef<HTMLElement | null>(null);
+    /**
+     * 排序排列的是多个 View，仅会话时间轴有多个 View 可排序；
+     * 省略方式与折叠针对事件，会话时间轴与链路上下文都要展示。
+     */
     const showSortTool = computed(() => props.scope === 'session');
+    /** 标题随维度切换：会话时间轴 / 链路上下文（事件时间线） */
+    const title = computed(() => (props.scope === 'session' ? t('会话事件时间轴') : t('事件时间线')));
 
     function renderSortTool() {
       return (
         <div class='timeline-tool'>
-          <span class='timeline-tool-label'>{t('排序方式：')}</span>
+          <span class='timeline-tool-label'>{t('排序方式')}：</span>
           <Radio.Group
             class='timeline-tool-capsule'
             modelValue={props.sort}
@@ -199,10 +228,70 @@ export default defineComponent({
       );
     }
 
+    /**
+     * 收起 SearchSelect 的候选项面板：面板只由组件内部的 clickoutside（mousedown + mouseup）关闭，
+     * 而翻页箭头渲染在其 append 插槽（组件容器内），真实点击会被判定为内部点击而不收起。
+     * 这里向工具栏根节点补发一次合成 mousedown + mouseup，
+     * 该节点在 SearchSelect 容器外，等价于点击面板外的空白区域。
+     * 注意必须派发到根节点而非 document.body：本组件运行在 bk-weweb 沙箱的 shadow DOM 内，
+     * SearchSelect 监听的是沙箱内的 document，主文档 body 上的事件到不了它。
+     */
+    function closeSearchPopover() {
+      const target = rootRef.value;
+      if (!target) return;
+      const options = { bubbles: true, composed: true, cancelable: true } as const;
+      target.dispatchEvent(new MouseEvent('mousedown', options));
+      target.dispatchEvent(new MouseEvent('mouseup', options));
+    }
+
+    /**
+     * 搜索框右侧内容：常驻搜索图标（对齐设计稿 Default 态）；
+     * 有命中时在其左侧追加 `< n / total >` 翻页计数，搜索生效但无命中时给出「无结果」，
+     * 由 useTraceContext 维护当前序号并驱动滚动定位。
+     */
+    function renderSearchAppend() {
+      return (
+        <div class='filter-search-append'>
+          {props.matchCount ? (
+            <div class='filter-search-nav'>
+              <i
+                class='icon-monitor icon-arrow-left filter-search-arrow'
+                onClick={(e: Event) => {
+                  e.stopPropagation();
+                  closeSearchPopover();
+                  emit('prevMatch');
+                }}
+              />
+              <span class='filter-search-count'>
+                {props.activeMatchIndex + 1} / {props.matchCount}
+              </span>
+              <i
+                class='icon-monitor icon-arrow-right filter-search-arrow'
+                onClick={(e: Event) => {
+                  e.stopPropagation();
+                  closeSearchPopover();
+                  emit('nextMatch');
+                }}
+              />
+            </div>
+          ) : props.searchValues.length ? (
+            <span class='filter-search-empty'>{t('无结果')}</span>
+          ) : null}
+          <i class='icon-monitor icon-mc-search filter-search-icon' />
+        </div>
+      );
+    }
+
     return () => (
-      <div class='timeline-filter-bar'>
+      <div
+        ref={el => {
+          rootRef.value = (el as HTMLElement | null) ?? null;
+          emit('update:filterBarRef', rootRef.value);
+        }}
+        class='timeline-filter-bar'
+      >
         <div class='timeline-filter-bar-header'>
-          <div class='timeline-title'>{t('会话事件时间轴')}</div>
+          <div class='timeline-title'>{title.value}</div>
           {props.durationText ? <div class='timeline-duration'>{props.durationText}</div> : null}
           <div class='timeline-header-tools'>
             {showSortTool.value ? renderSortTool() : null}
@@ -211,13 +300,14 @@ export default defineComponent({
           </div>
         </div>
         <div class='timeline-filter-bar-body'>
-          <Input
+          <SearchSelect
             class='filter-search'
             clearable={true}
-            modelValue={props.keyword}
-            placeholder={t('搜索 Span')}
-            type='search'
-            onUpdate:modelValue={value => emit('update:keyword', value as string)}
+            data={props.searchData}
+            modelValue={props.searchValues}
+            placeholder={t('可以按 Key 搜索，也可以不选 Key 直接输入后 Enter 模糊匹配')}
+            onUpdate:modelValue={value => emit('update:searchValues', value as ISearchValue[])}
+            v-slots={{ append: renderSearchAppend }}
           />
           <Radio.Group
             class='filter-categories'

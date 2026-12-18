@@ -19,6 +19,7 @@ from bkmonitor.documents import EventDocument
 from bkmonitor.documents.base import BaseDocument, Date
 from bkmonitor.documents.constants import ES_INDEX_SETTINGS
 from bkmonitor.models import NO_DATA_TAG_DIMENSION
+from constants.action import NoiseScope
 from constants.alert import (
     EVENT_SEVERITY,
     HANDLE_STAGE_DICT,
@@ -263,7 +264,19 @@ class AlertDocument(BaseDocument):
     @property
     def is_dispatch_noise(self) -> bool:
         match = getattr(self.extra_info, "matched_rule_info", None)
-        return getattr(getattr(match, "dispatch_result", None), "noise", False) is True
+        result = getattr(match, "dispatch_result", None)
+        return getattr(result, "noise", False) is True and not getattr(result, "noise_scopes", None)
+
+    @property
+    def is_dispatch_suppressed(self) -> bool:
+        match = getattr(self.extra_info, "matched_rule_info", None)
+        return NoiseScope.DISPATCH in getattr(getattr(match, "dispatch_result", None), "noise_scopes", ())
+
+    @property
+    def has_ai_or_noise_decision(self) -> bool:
+        match = getattr(self.extra_info, "matched_rule_info", None)
+        result = getattr(match, "dispatch_result", None)
+        return getattr(result, "ai_analysis", None) is not None or bool(getattr(result, "noise_scopes", None))
 
     @property
     def agg_dimensions(self):

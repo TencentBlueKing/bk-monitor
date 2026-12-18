@@ -16,6 +16,8 @@ from django.conf import settings
 from django.core.cache import cache
 from django.db import close_old_connections, router, transaction
 
+from ai_agent.services.alert_questions import is_diagnosis_scope_reply
+
 try:
     from jsonschema import Draft202012Validator
     from jsonschema import ValidationError as JsonSchemaError
@@ -825,6 +827,7 @@ class TurnEvidenceStore:
         *,
         arguments: dict | None = None,
         time_window: dict | None = None,
+        resource_scope: dict | None = None,
         is_error: bool = False,
     ) -> str:
         parsed = raw_result
@@ -841,11 +844,20 @@ class TurnEvidenceStore:
                 "tool_name": str(tool_name or ""),
                 "arguments": deepcopy(arguments) if isinstance(arguments, dict) else {},
                 "time_window": deepcopy(time_window),
+                **({"resource_scope": deepcopy(resource_scope)} if resource_scope else {}),
                 "data": parsed,
                 "is_error": bool(is_error),
                 "bk_biz_id": self.bk_biz_id,
             }
             return ref_id
+
+    def latest_entry(self, tool_name: str) -> dict | None:
+        """同时返回本轮查询结果与引用。最近一次失败时不回退到旧证据。"""
+        with self._lock:
+            for entry in reversed(self._entries.values()):
+                if entry["tool_name"] == tool_name:
+                    return None if entry["is_error"] else deepcopy(entry)
+        return None
 
     def get(self, ref_id: str) -> dict | None:
         if not isinstance(ref_id, str) or not ref_id.strip():
@@ -1163,6 +1175,134 @@ class GenerativeUIPublicationStore:
         return record
 
     @classmethod
+    def get_authorized_for_mcp(
+        cls,
+        publication_id: str,
+        *,
+        tenant_id: str,
+        session_code: str,
+        username: str,
+        bk_biz_id,
+        turn_id: str = "",
+        assistant_message_id: str = "",
+        include_resource_context: bool = False,
+    ) -> dict | None:
+        """Fail-closed MCP artifact lookup verifying tenant, owner, biz, turn, message, and digest."""
+        if not publication_id or not tenant_id or not session_code or not username:
+            return None
+        record = cls.get_authorized(
+            publication_id,
+            session_code=session_code,
+            username=username,
+            bk_biz_id=bk_biz_id,
+        )
+        if not isinstance(record, dict) or str(record.get("publication_id") or "") != str(publication_id):
+            return None
+        stored_tenant = str(record.get("tenant_id") or "")
+        if stored_tenant and stored_tenant != str(tenant_id):
+            return None
+        if getattr(settings, "ENABLE_MULTI_TENANT_MODE", False) and stored_tenant != str(tenant_id):
+            return None
+        if turn_id and str(record.get("turn_id") or "") != str(turn_id):
+            return None
+        if assistant_message_id:
+            stored_msg = str(record.get("assistant_message_id") or "")
+            if stored_msg != str(assistant_message_id):
+                return None
+        spec = record.get("spec")
+        if not isinstance(spec, dict):
+            return None
+        card_type = str(record.get("card_type") or "")
+        source_alert_id = str(record.get("source_alert_id") or "")
+        query_context = record.get("query_context") if isinstance(record.get("query_context"), dict) else None
+        stored_digest = str(record.get("content_digest") or "")
+        expected_digest = compute_spec_digest(
+            card_type,
+            spec,
+            source_alert_id=source_alert_id,
+            query_context=query_context,
+        )
+        if not stored_digest or expected_digest != stored_digest:
+            return None
+        try:
+            validate_ui_spec(spec)
+        except Exception:
+            return None
+        artifact = {
+            "publication_id": str(record.get("publication_id") or publication_id),
+            "turn_id": str(record.get("turn_id") or turn_id),
+            "assistant_message_id": str(record.get("assistant_message_id") or assistant_message_id),
+            "sequence": int(record.get("sequence") or 0),
+            "contract_version": str(record.get("contract_version") or CONTRACT_VERSION),
+            "card_type": card_type,
+            "component": str(record.get("component") or ""),
+            "block_id": str(record.get("block_id") or ""),
+            "title": str(record.get("title") or ""),
+            "spec": spec,
+            "fallback_text": str(record.get("fallback_text") or ""),
+            "source_alert_id": source_alert_id,
+        }
+        if include_resource_context and query_context:
+            # Only the in-process IAM check needs these identifiers. Never forward raw query text.
+            artifact["query_context"] = {
+                key: query_context[key]
+                for key in (
+                    "bk_biz_id",
+                    "index_set_id",
+                    "target_type",
+                    "index_set_ids",
+                    "app_name",
+                    "service_name",
+                    "source_tool",
+                    "alert_id",
+                    "id",
+                    "requires_alert_view",
+                    "requires_incident_view",
+                )
+                if key in query_context
+            }
+        return artifact
+
+    @classmethod
+    def list_authorized_for_mcp(
+        cls,
+        publication_refs: list[dict] | list[str],
+        *,
+        tenant_id: str,
+        session_code: str,
+        username: str,
+        bk_biz_id,
+        turn_id: str = "",
+        assistant_message_id: str = "",
+        limit: int = MAX_CARDS_PER_TURN,
+        include_resource_context: bool = False,
+    ) -> list[dict]:
+        """Check binding and integrity before providing optional resource identifiers for IAM."""
+        if not publication_refs or limit <= 0:
+            return []
+        artifacts: list[dict] = []
+        seen: set[str] = set()
+        for item in publication_refs:
+            pub_id = item.get("publication_id") if isinstance(item, dict) else item
+            if not isinstance(pub_id, str) or not pub_id or pub_id in seen:
+                continue
+            seen.add(pub_id)
+            artifact = cls.get_authorized_for_mcp(
+                pub_id,
+                tenant_id=tenant_id,
+                session_code=session_code,
+                username=username,
+                bk_biz_id=bk_biz_id,
+                turn_id=turn_id,
+                assistant_message_id=assistant_message_id,
+                include_resource_context=include_resource_context,
+            )
+            if artifact is not None:
+                artifacts.append(artifact)
+        artifacts.sort(key=lambda row: (row.get("sequence", 0), row.get("publication_id", "")))
+        return artifacts[:limit]
+
+    @classmethod
     def latest_bound_alert_ids(cls, *, session_code: str, username: str, bk_biz_id) -> set[str]:
         """Return distinct source_alert_id(s) from the latest confirmed bound turn for this user/session/biz."""
         req_biz = normalize_bk_biz_id(bk_biz_id)
@@ -1216,16 +1356,184 @@ class GenerativeUIPublicationStore:
         return set()
 
 
+def has_diagnosis_publication(refs: list) -> bool:
+    return any(isinstance(item, dict) and str(item.get("card_type")).startswith("alert_") for item in refs)
+
+
+def requires_incident_view(record: dict) -> bool:
+    """Older linked conclusion cards predate the stored permission flag."""
+    context = record.get("query_context")
+    if isinstance(context, dict) and context.get("requires_incident_view"):
+        return True
+    if record.get("card_type") != "alert_conclusion":
+        return False
+    try:
+        spec = record["spec"]
+        return spec["elements"][spec["root"]]["props"]["data"]["variant"] == "linked"
+    except (KeyError, TypeError):
+        return False
+
+
+def requires_alert_view(record: dict, *, linked: bool) -> bool:
+    """回放和追问共用原生告警权限，兼容只有来源告警 ID 的旧卡片。"""
+    context = record.get("query_context")
+    return bool(
+        linked
+        or (isinstance(context, dict) and context.get("requires_alert_view"))
+        or (record.get("source_alert_id") and str(record.get("card_type")).startswith("alert_"))
+    )
+
+
+def _can_replay_diagnosis(username, biz_id, tenant_id, incident):
+    from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
+    from kernel_api.unified_mcp.permissions import ensure_session_monitor_business_permission, session_permission_state
+    from kernel_api.unified_mcp.registry import get_tool_registry
+
+    try:
+        user = capture_user_context()
+        if not user or user.username != username or (tenant_id and user.tenant_id != tenant_id):
+            return False
+        if not tenant_id and (incident or getattr(settings, "ENABLE_MULTI_TENANT_MODE", False)):
+            return False
+        with inprocess_request_scope(user, biz_id) as request:
+            if incident:
+                ensure_session_monitor_business_permission(request, biz_id, ("view_incident",))
+            tool = get_tool_registry().get("get_alert_info")
+            # Web 诊断回放与手动分析共用原生告警查看权限，MCP 工具权限不能替代它。
+            state = session_permission_state(tool, request, biz_id, native_only=True)
+            return state.get("state") == "granted" if "state" in state else state.get("authorized") is True
+    except Exception as error:
+        logger.info("Diagnosis replay unavailable: %s", type(error).__name__)
+        return False
+
+
+def required_apm_trace_apps(record: dict) -> tuple[str, ...] | None:
+    """Return APM app names that must pass get_trace_detail IAM before replaying an apm_trace_detail card."""
+    context = record.get("query_context")
+    if not isinstance(context, dict) or context.get("trusted_trace_source") != "apm_trace_detail":
+        return None
+    apps: set[str] = set()
+    ctx_app = str(context.get("app_name") or "").strip()
+    if ctx_app:
+        apps.add(ctx_app)
+    try:
+        spec = record["spec"]
+        items = spec["elements"][spec["root"]]["props"]["data"].get("items") or []
+    except (KeyError, TypeError, AttributeError):
+        items = []
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict):
+                item_app = str(item.get("appName") or "").strip()
+                if item_app:
+                    apps.add(item_app)
+    return tuple(sorted(apps))
+
+
+def _can_replay_apm_trace(tenant_id: str, username: str, bk_biz_id, app_name: str) -> bool:
+    """Recheck APM get_trace_detail permission for a stored apm_trace_detail card in the current Web session."""
+    try:
+        from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
+        from kernel_api.unified_mcp.permissions import session_permission_state
+        from kernel_api.unified_mcp.registry import get_tool_registry
+
+        user = capture_user_context()
+        biz_id = normalize_bk_biz_id(bk_biz_id)
+        if user is None or user.username != username or biz_id in (None, 0, -1):
+            return False
+        user_tenant = getattr(user, "tenant_id", "") or ""
+        if getattr(settings, "ENABLE_MULTI_TENANT_MODE", False) and not tenant_id:
+            return False
+        if user_tenant != (tenant_id or ""):
+            return False
+        with inprocess_request_scope(user, biz_id) as request:
+            tool = get_tool_registry().get("get_trace_detail")
+            if tool is None:
+                return False
+            return session_permission_state(tool, request, biz_id, {"app_name": app_name})["state"] == "granted"
+    except Exception as error:
+        logger.warning("Skip apm_trace_detail history card after permission check: %s", type(error).__name__)
+        return False
+
+
+class HistoryPublicationAccess:
+    """页面、模型上下文和推荐问题共用绑定检查，鉴权结果仅在当前请求内复用。"""
+
+    def __init__(self, session_code, username, bk_biz_id):
+        self.scope = {"session_code": session_code, "username": username, "bk_biz_id": bk_biz_id}
+        self.can_replay = lru_cache(maxsize=8)(_can_replay_diagnosis)
+        self.can_replay_trace = lru_cache(maxsize=32)(_can_replay_apm_trace)
+
+    def authorized(self, refs, *, turn_id=None):
+        diagnosis = has_diagnosis_publication(refs)
+        if not generative_ui_enabled():
+            return [], diagnosis
+        records = []
+        for item in refs:
+            pub_id = item.get("publication_id") if isinstance(item, dict) else item
+            if not isinstance(pub_id, str) or not pub_id:
+                return [], diagnosis
+            stored = GenerativeUIPublicationStore.get_authorized(pub_id, **self.scope)
+            if stored is None or (turn_id and stored.get("turn_id") and stored["turn_id"] != turn_id):
+                return [], diagnosis
+            incident = requires_incident_view(stored)
+            if requires_alert_view(stored, linked=incident):
+                diagnosis = True
+                if not self.can_replay(self.scope["username"], stored["bk_biz_id"], stored.get("tenant_id"), incident):
+                    return [], True
+            apps = required_apm_trace_apps(stored)
+            if apps is not None:
+                tenant = stored.get("tenant_id") or ""
+                if not apps or not all(
+                    self.can_replay_trace(tenant, self.scope["username"], stored["bk_biz_id"], app) for app in apps
+                ):
+                    return [], True
+            records.append(stored)
+        return records, diagnosis
+
+
+def _diagnosis_turns(records):
+    """无卡片的直查回执不含受保护结论。只有可核对的无卡回执才能解除缺引用保护。"""
+    from ai_agent.services.agui_history import history_list
+    from ai_agent.services.hermes_history import diagnosis_call_ids, no_card_call_id
+
+    turns, protected, calls, no_cards = [], set(), set(), set()
+    current = ""
+    for index, record in enumerate(records):
+        row = record if isinstance(record, dict) else {}
+        prop = row.get("property")
+        prop = prop if isinstance(prop, dict) else {}
+        turn = str(prop.get("turn_id") or "")
+        role = row.get("role")
+        if role in ("user", "user-image", "hidden-user", "hidden"):
+            current = turn or ("user", index)
+        turn = turn or current
+        turns.append(turn)
+        if role in ("assistant", "ai", "hidden-assistant"):
+            calls.update((turn, call_id) for call_id in diagnosis_call_ids(row))
+            extra = prop.get("extra")
+            if isinstance(extra, dict) and has_diagnosis_publication(
+                history_list(extra.get(GENERATIVE_UI_EXTRA_KEY)) or []
+            ):
+                protected.add(turn)
+        elif role == "tool" and (call_id := no_card_call_id(row)):
+            no_cards.add((turn, call_id))
+    protected.update(turn for turn, _ in calls - no_cards)
+    return turns, protected
+
+
 def hydrate_history_records(records: list[dict], *, session_code: str, username: str, bk_biz_id=None) -> list[dict]:
     """Always neutralize forged fences in assistant records, then re-attach authorized server-validated cards."""
     from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY, trace_footer
+    from ai_agent.services.agui_history import history_list
 
     if not records:
         return records
 
-    enabled = generative_ui_enabled()
+    access = HistoryPublicationAccess(session_code, username, bk_biz_id)
     hydrated = []
-    for record in records:
+    turns, protected = _diagnosis_turns(records)
+    for turn, record in zip(turns, records, strict=True):
         if not isinstance(record, dict) or record.get("role") not in ("assistant", "ai"):
             hydrated.append(record)
             continue
@@ -1234,10 +1542,17 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
         safe_prose = neutralize_generative_ui_fences(raw_content) if isinstance(raw_content, str) else raw_content
         prop = record.get("property") if isinstance(record.get("property"), dict) else None
         extra = prop.get("extra") if isinstance(prop, dict) and isinstance(prop.get("extra"), dict) else None
-        pubs = extra.get(GENERATIVE_UI_EXTRA_KEY) if isinstance(extra, dict) else None
+        pubs = history_list(extra.get(GENERATIVE_UI_EXTRA_KEY)) if extra else None
         footer = trace_footer((extra or {}).get(AGENT_TRACE_ID_KEY))
 
         if not isinstance(pubs, list) or not pubs:
+            # 兼容旧版中断记录和平台丢失 extra 的情况。范围说明没有卡片引用时无法重新鉴权。
+            if is_diagnosis_scope_reply(raw_content) or (turn in protected and raw_content):
+                hidden = {**record, "content": UNAUTHORIZED_PLACEHOLDER}
+                if prop:
+                    hidden["property"] = {key: value for key, value in prop.items() if key != "extra"}
+                hydrated.append(hidden)
+                continue
             if footer:
                 safe_prose = append_fences_safely(safe_prose if isinstance(safe_prose, str) else "", [footer])
             if safe_prose != raw_content:
@@ -1246,33 +1561,36 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
                 hydrated.append(record)
             continue
 
-        fences: list[str] = []
-        all_authorized = enabled and bool(session_code) and bool(username)
-        if all_authorized:
-            for item in pubs:
-                pub_id = item.get("publication_id") if isinstance(item, dict) else item
-                if not isinstance(pub_id, str) or not pub_id:
-                    all_authorized = False
-                    break
-                stored = GenerativeUIPublicationStore.get_authorized(
-                    pub_id, session_code=session_code, username=username, bk_biz_id=bk_biz_id
-                )
-                if stored is None:
-                    all_authorized = False
-                    break
-                try:
-                    fences.append(format_generative_ui_fence(stored["spec"]))
-                except ValueError as error:
-                    logger.warning("Skip invalid stored generative_ui publication %s: %s", pub_id, error)
-                    all_authorized = False
-                    break
+        visible_pubs, fences = [], []
+        diagnosis = has_diagnosis_publication(pubs)
+        for item in pubs:
+            authorized, sensitive = access.authorized([item], turn_id=prop.get("turn_id"))
+            diagnosis |= sensitive
+            if not authorized:
+                continue
+            try:
+                if not (isinstance(item, dict) and item.get("text_only")):
+                    fences.append(format_generative_ui_fence(authorized[0]["spec"]))
+                visible_pubs.append(item)
+            except ValueError as error:
+                logger.warning("Skip invalid stored generative_ui publication: %s", error)
 
-        if all_authorized and fences:
+        if visible_pubs:
             base_text = strip_generative_ui_fences(raw_content) if isinstance(raw_content, str) else ""
+            visible_extra = extra
+            if len(visible_pubs) != len(pubs):
+                # 撤权后只回放仍可见的卡片，不保留可能引用受限结论的正文和追问。
+                base_text, footer = "", ""
+                visible_extra = {GENERATIVE_UI_EXTRA_KEY: visible_pubs}
             if footer:
                 fences.append(footer)
-            updated = {**record, "content": append_fences_safely(base_text, fences)}
-            hydrated.append(updated)
+            hydrated.append(
+                {
+                    **record,
+                    "property": {**prop, "extra": visible_extra},
+                    "content": append_fences_safely(base_text, fences),
+                }
+            )
             continue
 
         # Fail closed: scrub unauthorized publication references and never leak titles/fallbacks.
@@ -1280,6 +1598,10 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
         cleaned_content = (
             strip_generative_ui_fences(raw_content) if isinstance(raw_content, str) else ""
         ) or UNAUTHORIZED_PLACEHOLDER
+        # 聚合告警 ID 和故障链接也可能出现在卡片外的回复正文。
+        if diagnosis:
+            cleaned_content = UNAUTHORIZED_PLACEHOLDER
+            cleaned_extra = {}
         updated = {**record, "content": cleaned_content}
         if isinstance(prop, dict):
             updated_prop = dict(prop)
@@ -1383,7 +1705,7 @@ class TurnPublicationCollector:
                     fallback_text=card.get("fallback_text") or "",
                     tenant_id=self.tenant_id,
                     require_biz_id=require_biz_id,
-                    query_context=query_context,
+                    query_context={**(query_context or {}), **(card.get("query_context") or {})},
                 )
                 digest = record["content_digest"]
                 if digest not in by_digest:
