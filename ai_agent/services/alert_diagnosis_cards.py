@@ -1,5 +1,6 @@
 """Deterministic alert diagnosis projection and 0.1.3 card payload normalizers for AI Whale."""
 
+import json
 import logging
 import math
 import re
@@ -910,6 +911,22 @@ def _sample_to_text(value: Any, *, max_chars: int = 1000) -> str:
     return ""
 
 
+def _trace_sample_to_text(value: Any, *, max_chars: int = 1000) -> str:
+    """Keep field boundaries through redaction, including dotted keys in nested samples."""
+    from ai_agent.services.tool_presentation import sanitize_value
+
+    if not isinstance(value, dict | list):
+        return _sample_to_text(value, max_chars=max_chars)
+    if isinstance(value, list):
+        value = value[:5]
+    try:
+        text = json.dumps(sanitize_value(value, dotted_keys=True), ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError, RecursionError):
+        return ""
+    # A partial document cannot be safely interpreted by downstream evidence projections.
+    return text if len(text) <= max_chars else ""
+
+
 def _incident_text(value: Any, limit: int) -> str:
     """关联摘要仅接受短文本，旧版实体引用只保留显示名。"""
     from ai_agent.services.tool_presentation import sanitize_value
@@ -1122,7 +1139,7 @@ def project_alert_analysis_result(
                 ):
                     if isinstance(row.get(src_k), str) and row[src_k].strip():
                         item[dst_k] = row[src_k].strip()
-                err_sample = _sample_to_text(row.get("demo_log") or row.get("error"))
+                err_sample = _trace_sample_to_text(row.get("demo_log") or row.get("error"))
                 if err_sample:
                     item["error"] = err_sample
                 count = row.get("log_count")

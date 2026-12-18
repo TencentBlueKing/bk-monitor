@@ -1953,6 +1953,87 @@ def test_trace_projection_redacts_structured_errors_without_masking_routes():
     assert result["top_endpoints"][0]["root_service_span_name"] == "POST /items/:id"
 
 
+def _project_analysis(analysis):
+    from ai_agent.services.alert_diagnosis_cards import project_alert_analysis_result
+    from ai_whale.mcp.alert_evidence import _project_diagnosis
+
+    report = project_alert_analysis_result(
+        {"status": "succeeded", "analysis": analysis}, components=["report"], alert_id="123"
+    )
+    return _project_diagnosis(report, actor=_actor(), bk_biz_id=2, alert_id="123")
+
+
+def test_suggestion_body_is_redacted_before_splitting_lines():
+    payload = json.dumps({"zone": "west", "auth": [{"tags.token": "private_value"}]}, indent=2)
+    result = _project_analysis({"handling_suggestions": f"1. inspect\n2. detail: {payload}\n3. retry"})
+    assert "private_value" not in str(result)
+    assert result["suggestions"][0] == "inspect"
+    assert "west" in result["suggestions"][1] and "REDACTED" in result["suggestions"][1]
+    assert result["suggestions"][2:] == ["retry"]
+    assert not result["summary"]
+
+
+@pytest.mark.parametrize("body", ['{\n  "passwd": "private_value"', '[\n  {"cookie": "private_value"}'])
+def test_truncated_suggestion_body_cannot_fall_back_to_raw_summary(body):
+    result = _project_analysis({"handling_suggestions": body})
+    assert "private_value" not in str(result)
+    assert result["status"] == "not_found"
+
+
+@pytest.mark.parametrize("field", ["demo_log", "error"])
+@pytest.mark.parametrize(
+    "sample",
+    [
+        {"reason": "timeout", "token": "private_one", "cookie": "private_two", "passwd": "private_three"},
+        [{"reason": "timeout", "headers": [{"Cookie": "private_two", "auth.passwd": "private_three"}]}],
+    ],
+)
+def test_trace_sample_redacts_structured_keys_before_formatting(monkeypatch, field, sample):
+    from ai_agent.services.alert_diagnosis_cards import project_alert_analysis_result
+    from ai_whale.mcp.alert_evidence import _project_diagnosis
+
+    monkeypatch.setattr("ai_whale.mcp.alert_evidence.authorize_observability_tool", lambda *_a, **_kw: None)
+    original = json.dumps(sample)
+    row = {"app_name": "test-app", field: sample}
+    analysis = {"tool_call_results": {"trace_analysis": {"trace_messages_analysis": [row]}}}
+    report = project_alert_analysis_result(
+        {"status": "succeeded", "analysis": analysis}, components=["trace"], alert_id="123"
+    )
+    assert "private_" not in str(report)
+    assert json.dumps(sample) == original
+    result = _project_diagnosis(report, actor=_actor(), bk_biz_id=2, alert_id="123")
+    assert "private_" not in str(result)
+    assert "timeout" in result["trace_findings"][0]["error"]
+    assert "REDACTED" in result["trace_findings"][0]["error"]
+
+
+def test_cluster_port_is_preserved_only_for_safe_groups():
+    from ai_whale.mcp.alert_evidence import _sanitize_alert_description
+
+    assert _sanitize_alert_description("[instance(node-a:8080)-zone(west)] outlier") == (
+        "instance(node-a:8080)-zone(west) outlier"
+    )
+    assert not _sanitize_alert_description("[instance(node-a:8080)-tags.token(private_value)] outlier")
+    assert not _sanitize_alert_description('[instance(node-a:8080)-meta({"token":"private_value"})]')
+
+
+def test_empty_event_card_does_not_suppress_metric_followup(monkeypatch):
+    from ai_whale.mcp.alert_evidence import _build_next_actions
+
+    monkeypatch.setattr("ai_whale.mcp.alert_evidence.authorize_observability_tool", lambda *_a, **_kw: None)
+    analysis = {"tool_call_results": {"events_analysis": {"group": [{"description": '{"token":"private_value"'}]}}}
+    result = _project_analysis(analysis)
+    assert "private_value" not in str(result)
+    assert result["status"] == "not_found"
+    assert _build_next_actions(
+        alert_id="123", bk_biz_id=2, diagnosis=result, traces=None, logs=None, metrics={"status": "ok"}
+    )
+    mixed = _project_analysis({**analysis, "alert_summary": {"alert_cause_reason": "timeout"}})
+    assert mixed["status"] == "available" and mixed["card_types"] == ["alert_conclusion"]
+    summary_only = _project_analysis({**analysis, "events_summary": "one retry"})
+    assert summary_only["card_types"] == ["alert_event"] and summary_only["event_summary"] == "one retry"
+
+
 def test_diagnosis_projection_extracts_structured_fields_and_enforces_panel_and_incident_iam(monkeypatch):
     from ai_whale.mcp.alert_evidence import _extract_alert_facts, _project_diagnosis
 

@@ -26,7 +26,7 @@ from ai_agent.services.observability_tools import (
     InlinePermissionDenied,
     inprocess_request_scope,
 )
-from ai_agent.services.tool_presentation import sanitize_value
+from ai_agent.services.tool_presentation import is_sensitive_key, sanitize_value
 from ai_whale.mcp.alert_graph import authorize_graph_query, read_authorized_alert_graph, verify_query_alert
 from ai_whale.mcp.contracts import (
     ALERT_ID_RE,
@@ -81,8 +81,8 @@ _MAX_JSON_DECODE_DEPTH = 6
 _DIMENSION_SEPARATOR = re.compile(r"\s*,\s*")
 _ROUTE_PARAMETER = re.compile(r"(?<=/)\{([A-Za-z_][A-Za-z0-9_.-]*)\}(?=/|[?,\s]|$)")
 _JSON_IN_TEXT = re.compile(r"""[\[{]\s*["'{\[]""")
-# Plain labels and parse_cluster groups such as [WARN] and [node(a)-zone(west)] are not JSON.
-_DESCRIPTION_CONTAINER = re.compile(r"\{|\[(?![-\w. ()/]+\])")
+# Allow colons inside cluster values (host:port) but not in bare bracketed key/value text.
+_DESCRIPTION_CONTAINER = re.compile(r"\{|\[(?![-\w. /]*(?:\([-\w. :/]+\)[-\w. /]*)*\])")
 
 
 def _parse_joined_dimensions(text: str) -> list:
@@ -139,16 +139,6 @@ def _decode_json_containers(value: Any, *, _depth: int = 0) -> Any:
     return value
 
 
-def _is_sensitive_key_name(key: str) -> bool:
-    if sanitize_value({key: "x"}).get(key) == "[REDACTED]":
-        return True
-    if "." in key:
-        leaf = key.rsplit(".", 1)[-1].strip()
-        if leaf and sanitize_value({leaf: "x"}).get(leaf) == "[REDACTED]":
-            return True
-    return False
-
-
 def _sanitize_alert_description(value: Any, *, max_length: int = 300) -> str:
     if not isinstance(value, str):
         return ""
@@ -164,25 +154,15 @@ def _sanitize_alert_description(value: Any, *, max_length: int = 300) -> str:
             continue
         key = part.group().strip()
         words = key.rsplit(maxsplit=1)
-        if _is_sensitive_key_name(key) or (len(words) == 2 and _is_sensitive_key_name(words[-1])):
+        if is_sensitive_key(key, dotted_keys=True) or (
+            len(words) == 2 and is_sensitive_key(words[-1], dotted_keys=True)
+        ):
             return ""
     return _sanitize_evidence_text(value, max_length=max_length, container_pattern=_DESCRIPTION_CONTAINER)
 
 
-def _redact_structured_value(value: Any) -> Any:
-    """Recursively redact every dict level (including dicts inside lists) by full key and dotted leaf key."""
-    if isinstance(value, dict):
-        result: dict[str, Any] = {}
-        for raw_key, item in value.items():
-            key_str = str(raw_key)
-            if _is_sensitive_key_name(key_str):
-                result[key_str] = "[REDACTED]"
-            else:
-                result[key_str] = _redact_structured_value(item)
-        return result
-    if isinstance(value, list | tuple):
-        return [_redact_structured_value(item) for item in value]
-    return sanitize_value(value)
+def _redacted_json(value: dict | list) -> str:
+    return json.dumps(sanitize_value(value, dotted_keys=True), ensure_ascii=False, separators=(",", ":"))
 
 
 def _sanitize_evidence_text(value: Any, *, max_length: int = 160, container_pattern: re.Pattern = _JSON_IN_TEXT) -> str:
@@ -199,10 +179,8 @@ def _sanitize_evidence_text(value: Any, *, max_length: int = 160, container_patt
             decoded = _decode_json_containers(value[marker.start() :])
             if not isinstance(decoded, dict | list):
                 return ""
-            value = value[: marker.start()] + json.dumps(
-                _redact_structured_value(decoded), ensure_ascii=False, separators=(",", ":")
-            )
-    return sanitize_untrusted_text(sanitize_value(value), max_length=max_length)
+            value = value[: marker.start()] + _redacted_json(decoded)
+    return sanitize_untrusted_text(sanitize_value(value, dotted_keys=True), max_length=max_length)
 
 
 def _sanitize_dimensions_map(
@@ -217,7 +195,7 @@ def _sanitize_dimensions_map(
         if not key_str:
             continue
         decoded[key_str] = _decode_json_containers(raw_val)
-    redacted = _redact_structured_value(decoded)
+    redacted = sanitize_value(decoded, dotted_keys=True)
     clean: dict[str, str] = {}
     for key_str, val in redacted.items():
         display_val = (
@@ -429,6 +407,27 @@ _SUGGESTION_LABELS = frozenset({"处理建议"})
 _CONCLUSION_LABELS = frozenset({"告警原因", "关联故障结论"})
 
 
+def _suggestion_lines(text: str) -> list[str]:
+    """Redact complete JSON fragments before splitting numbered, possibly multiline suggestions."""
+    text = _ROUTE_PARAMETER.sub(r":\1", text)
+    parts = []
+    pos = 0
+    decoder = json.JSONDecoder()
+    while marker := _DESCRIPTION_CONTAINER.search(text, pos):
+        if len(text) > _MAX_JSON_DECODE_LEN:
+            return []
+        try:
+            parsed, end = decoder.raw_decode(text, marker.start())
+        except (ValueError, RecursionError):
+            # A malformed fragment has no reliable end. Do not expose its inner lines.
+            return []
+        parts.append(text[pos : marker.start()])
+        parts.append(_redacted_json(_decode_json_containers(parsed, _depth=1)))
+        pos = end
+    parts.append(text[pos:])
+    return "".join(parts).splitlines()
+
+
 def _is_linked_diagnosis(raw: dict[str, Any], cards: list[Any]) -> bool:
     if str(raw.get("source_type") or "") == "incident_context":
         return True
@@ -618,7 +617,7 @@ def _project_diagnosis(
                 if label in _SOURCE_LABELS:
                     continue
                 if field.get("panel") == "suggestion" or label in _SUGGESTION_LABELS:
-                    for line in raw_val.splitlines():
+                    for line in _suggestion_lines(raw_val):
                         item = _sanitize_evidence_text(_NUMBERED_PREFIX_RE.sub("", line).strip(), max_length=240)
                         if item and item not in suggestions and len(suggestions) < 6:
                             suggestions.append(item)
@@ -680,7 +679,7 @@ def _project_diagnosis(
                     entry["error"] = _sanitize_evidence_text(row["error"], max_length=240)
                 if isinstance(row.get("logCount"), int) and not isinstance(row.get("logCount"), bool):
                     entry["count"] = row["logCount"]
-                if entry:
+                if any(value != "" for value in entry.values()):
                     trace_findings.append(entry)
 
         elif card_type == "alert_log":
@@ -695,7 +694,7 @@ def _project_diagnosis(
                     entry["pattern"] = _sanitize_evidence_text(row["pattern"], max_length=200)
                 if isinstance(row.get("logCount"), int) and not isinstance(row.get("logCount"), bool):
                     entry["count"] = row["logCount"]
-                if entry:
+                if any(value != "" for value in entry.values()):
                     log_findings.append(entry)
 
         elif card_type == "alert_event":
@@ -735,7 +734,18 @@ def _project_diagnosis(
     if not conclusion and not has_conclusion_card and not skipped_by_caller:
         conclusion = _extract_plain_diagnosis_summary(raw)
 
-    if omitted_panels and not authorized_card_types and not conclusion and not suggestions:
+    # Authorization alone does not make a card usable. Filtering can remove every row.
+    content_by_type = {
+        "alert_conclusion": findings or suggestions,
+        "alert_dimension": dimension_findings,
+        "alert_trace": trace_summary or trace_findings,
+        "alert_log": log_summary or log_findings,
+        "alert_event": event_summary or event_groups,
+        "report": conclusion,
+        "diagnosis": conclusion,
+    }
+    visible_card_types = [kind for kind in authorized_card_types if content_by_type.get(kind)]
+    if omitted_panels and not visible_card_types and not conclusion:
         reasons = set(omitted_panel_reasons.values())
         if reasons == {"denied"}:
             return {
@@ -759,7 +769,7 @@ def _project_diagnosis(
             "message": msg,
         }
 
-    if skipped_by_caller and not authorized_card_types and not omitted_panels and not conclusion and not suggestions:
+    if not visible_card_types and not conclusion:
         return {
             "status": "not_found",
             "raw_status": status,
@@ -768,7 +778,7 @@ def _project_diagnosis(
         }
 
     out["source_type"] = source_type
-    out["card_types"] = authorized_card_types
+    out["card_types"] = visible_card_types
     out["summary"] = conclusion
     if conclusion:
         out["conclusion"] = conclusion
