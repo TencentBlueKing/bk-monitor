@@ -141,10 +141,38 @@ class FilerRuleSerializer(serializers.Serializer):
     logic_operator = serializers.CharField(required=False, allow_blank=True, allow_null=True)
 
 
+class ClusteringReplacementTextField(serializers.CharField):
+    def to_internal_value(self, data):
+        if not isinstance(data, str):
+            self.fail("invalid")
+        return super().to_internal_value(data)
+
+
+class ClusteringLogReplacementSerializer(serializers.Serializer):
+    method = serializers.ChoiceField(choices=("literal", "regex"))
+    pattern = ClusteringReplacementTextField(trim_whitespace=False)
+    replacement = ClusteringReplacementTextField(allow_blank=True, trim_whitespace=False)
+
+
+class ClusteringSinkIdentitySerializer(serializers.Serializer):
+    namespace = serializers.RegexField(r"\A[a-zA-Z0-9_][a-zA-Z0-9_.-]*\Z", max_length=64)
+    name = serializers.RegexField(r"\A[a-zA-Z0-9_][a-zA-Z0-9_.-]*\Z", max_length=64)
+
+
+class ImportClusteringLogReplacementsSerializer(serializers.Serializer):
+    index_set_id = serializers.IntegerField(min_value=1)
+    bk_biz_id = serializers.IntegerField()
+    task_id = serializers.CharField(max_length=64)
+    generation = serializers.IntegerField(min_value=1)
+    sink = ClusteringSinkIdentitySerializer()
+    log_replacements = ClusteringLogReplacementSerializer(many=True)
+
+
 class ClusteringConfigSerializer(serializers.Serializer):
     bk_biz_id = serializers.IntegerField()
     clustering_fields = serializers.CharField(required=False)
     filter_rules = serializers.ListField(child=FilerRuleSerializer(), required=False)
+    log_replacements = ClusteringLogReplacementSerializer(many=True, required=False)
     min_members = serializers.IntegerField(required=False)
     predefined_varibles = serializers.CharField(required=False, allow_blank=True)
     delimeter = serializers.CharField(required=False, allow_blank=True)
