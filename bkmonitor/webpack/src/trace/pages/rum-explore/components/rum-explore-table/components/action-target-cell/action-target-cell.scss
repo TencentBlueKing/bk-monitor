@@ -53,8 +53,9 @@
       background-color: currentColor;
     }
 
+    // +N 折叠标识按设计稿单独加粗，路径正文保持 400。
     .collapse-tag {
-      font-weight: 400;
+      font-weight: 700;
     }
 
     // 值文本沿用二级行颜色，悬浮时随外层统一高亮。
