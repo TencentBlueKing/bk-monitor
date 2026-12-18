@@ -24,7 +24,7 @@ pnpm --dir bklog/web/packages/web-v3 dev
 
 `pnpm build:apm`、`pnpm build:trace` 分别输出 `dist-monitor/apm`、`dist-monitor/trace`，校验 CommonJS 导出、CSS、Worker 和资源完整性，并记录构建快照。构建中源码发生变化或产物过期时会拒绝交付。
 
-`pnpm package:apm`、`pnpm package:trace` 将已验证产物写入 Web 根目录的对应交付目录，保留原包名和版本，不执行发布或自动升级版本，也不再保存替换前历史快照。
+`pnpm package:apm`、`pnpm package:trace` 将已验证产物写入 Web 根目录的对应交付目录，保留原包名和版本，不执行发布或自动升级版本。已有交付包在替换前会连同校验清单归档至 `~/.bklog/monitor-package-archives/`，用于回滚。
 
 本地 `http://localhost:4175/__fixtures__/monitor-host` 提供 Vue2 宿主与 Vue3 嵌入的挂载、参数更新、路由和销毁协议验证；该页仅用于开发，不包含在生产入口中。
 

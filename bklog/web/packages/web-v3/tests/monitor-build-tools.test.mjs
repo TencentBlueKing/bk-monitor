@@ -1,10 +1,28 @@
-/* Copyright (C) 2021 THL A29 Limited, a Tencent company.
- * 蓝鲸智云PaaS平台 (BlueKing PaaS), MIT License. */
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {resolve} from 'node:path';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,readdirSync,rmSync,existsSync} from 'node:fs';
+import os, {tmpdir} from 'node:os';
+import {dirname,resolve} from 'node:path';
 import {createRequire} from 'node:module';
 import {runtimeWarningPatchesVitePlugin} from '../tools/runtime-warning-patches.mjs';
 import postcss from 'postcss';
@@ -20,15 +38,31 @@ test('Trace control CSS preserves body overlays and valid keyframes without leak
  const apm=await postcss([monitorControlStyleScope('apm')]).process(css,{from:'/fixture/node_modules/bk-magic-vue/lib/ui/input.min.css'});
  assert.equal(apm.css,css);
 });
-function fixture(root) {
+function fixture(root, entry = 'MonitorTraceLog') {
  const output=resolve(root,'output');mkdirSync(resolve(output,'css'),{recursive:true});mkdirSync(resolve(output,'assets'));
- const names=['MonitorTraceLog','Vue2','configureMonitorApp','logStore','i18n','initMonitorState','initGlobalComponents','initWindowState'];
+ const names=[entry,'Vue2','configureMonitorApp','logStore','i18n','initMonitorState','initGlobalComponents','initWindowState'];
  writeFileSync(resolve(output,'build-identity.json'),JSON.stringify(monitorBuildIdentity()));
  writeFileSync(resolve(output,'main.js'),names.map(name=>`exports.${name} = {};`).join('\n'));
  writeFileSync(resolve(output,'css/main.css'),'.monitor-trace-log .t-input{background:url(../assets/fixture.woff)}');
  for(const file of ['fixture.woff','retrieve-search.worker-fixture.js','cluster-table.worker-fixture.js'])writeFileSync(resolve(output,'assets',file),'fixture');
  return output;
 }
+test('Monitor packaging keeps default rollback archives outside the web workspace', t => {
+ const root = mkdtempSync(resolve(tmpdir(), 'bklog-package-default-'));
+ t.after(() => rmSync(root, {recursive:true, force:true}));
+ const home = resolve(root, 'home');
+ t.mock.method(os, 'homedir', () => home);
+ const webRoot = resolve(root, 'web');
+ const output = fixture(root, 'MonitorApmLog');
+ mkdirSync(webRoot);
+ const first = packageMonitor('apm', {webRoot, output});
+ assert.equal(first.archive, undefined);
+ const second = packageMonitor('apm', {webRoot, output});
+ assert.equal(dirname(second.archive), resolve(home, '.bklog', 'monitor-package-archives'));
+ assert.ok(existsSync(second.archive));
+ assert.ok(existsSync(second.archive + '.json'));
+ assert.deepEqual(readdirSync(webRoot), ['monitor-apm-retrieve']);
+});
 test('Monitor packaging checks resources and archives previous outputs while preserving package version',()=>{
  const root=mkdtempSync(resolve(tmpdir(),'bklog-package-monitor-'));
  try {
@@ -36,6 +70,7 @@ test('Monitor packaging checks resources and archives previous outputs while pre
   mkdirSync(destination,{recursive:true});writeFileSync(resolve(destination,'main.js'),'previous artifact');
   writeFileSync(resolve(destination,'package.json'),JSON.stringify({name:'@blueking/monitor-trace-log',version:'fixture-version',main:'main.js'}));
   const result=packageMonitor('trace',{webRoot,output,archiveRoot:resolve(root,'archives')});
+  assert.equal(dirname(result.archive),resolve(root,'archives'));
   assert.equal(result.version,'fixture-version');assert.ok(existsSync(result.archive));
   assert.equal(JSON.parse(readFileSync(resolve(destination,'package.json'),'utf8')).version,'fixture-version');
   assert.match(readFileSync(resolve(destination,'main.js'),'utf8'),/exports.MonitorTraceLog/);

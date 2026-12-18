@@ -110,7 +110,6 @@ tests/
 
 # Track V3 unit tests; keep local browser harnesses and retired migration tooling tests local.
 !/packages/web-v3/tests/
-/analyze-info/harness/
 /packages/web-v3/fixtures/
 /packages/web-v3/tools/monitor-host-fixture.mjs
 /packages/web-v3/tests/browser/
@@ -128,7 +127,6 @@ tests/
 # Historical local capture inputs: never package or commit.
 /.aafe/.docs/
 /.aafe/runtime
-/analyze-info/reports
 /migration-project
 
 # AAFE: local AI Coding state; do not commit.
