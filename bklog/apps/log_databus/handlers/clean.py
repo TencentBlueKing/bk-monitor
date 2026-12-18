@@ -478,7 +478,7 @@ class CleanTemplateHandler:
             )
         return result
 
-    def preview(self, data: str):
+    def preview(self, data: str, *, collector: CollectorConfig | None = None):
         """使用模板配置解析日志样例。"""
         # etl_preview 会补充/消费部分参数，不能修改模板中持久化的配置。
         from apps.log_databus.handlers.etl import EtlHandler
@@ -489,6 +489,7 @@ class CleanTemplateHandler:
                 etl_params=copy.deepcopy(self.data.etl_params or {}),
                 data=data,
                 bk_biz_id=self.data.bk_biz_id,
+                collector=collector,
             )
         except (EtlPreviewException, ValidationError) as error:
             # 样例与清洗类型不匹配时，统一返回面向用户的提示；其他异常保持原样抛出。

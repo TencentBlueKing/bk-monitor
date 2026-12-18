@@ -7,7 +7,11 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 import logging
+import re
+from dataclasses import replace
 from urllib.parse import urlsplit
 
 from django.conf import settings
@@ -18,7 +22,7 @@ from jsonschema import Draft7Validator
 from rest_framework import serializers
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
-from kernel_api.unified_mcp.registry import ToolDefinition
+from kernel_api.unified_mcp.registry import NATIVE_PERMISSIONS, ToolDefinition
 
 logger = logging.getLogger(__name__)
 INTERNAL_FIELDS = {
@@ -36,6 +40,10 @@ INTERNAL_FIELDS = {
 class AuthorizationUnavailable(APIException):
     status_code = 503
     default_detail = "Permission service is unavailable. The request was not authorized."
+
+
+class UnsupportedLogIndexSet(ValidationError):
+    """原生权限不支持该索引集类型，仍按 DRF 校验失败响应。"""
 
 
 class MCPPermissionDenied(PermissionDenied):
@@ -188,6 +196,24 @@ def _apm_application_resource(bk_biz_id, context):
     )
 
 
+def _rum_application_resource(bk_biz_id, context, request):
+    """按业务和租户解析待鉴权的 RUM 应用实例。"""
+    from bkmonitor.iam import ResourceEnum
+    from rum_web.models.application import Application
+
+    app_name = serializers.CharField(allow_blank=False).run_validation(context.get("app_name"))
+    scope = {"bk_biz_id": bk_biz_id, "app_name": app_name}
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        scope["bk_tenant_id"] = request.user.tenant_id
+    try:
+        application = Application.objects.get(**scope)
+    except Application.DoesNotExist as exc:
+        raise PermissionDenied("The RUM application does not belong to the requested business.") from exc
+    return ResourceEnum.RUM_APPLICATION.create_instance_by_info(
+        {"application_id": application.application_id, "app_name": application.app_name, "bk_biz_id": bk_biz_id}
+    )
+
+
 def _dashboard_resource(bk_biz_id, context):
     """把 UID 解析为当前业务的 Grafana 仪表盘 IAM 实例。"""
     from bk_dataview.models import Dashboard, Org
@@ -272,6 +298,20 @@ def _validate_native_target(tool, spec, bk_biz_id, context):
         ensure_active_profiling_target_belongs_to_biz(target_kind, bk_biz_id, context)
 
 
+_STRICT_INT_RE = re.compile(r"^-?[0-9]+$")
+
+
+def _parse_strict_biz_id(value) -> int:
+    """严格解析整数业务 ID，拒绝 bool、浮点、带小数点或非 ASCII 数字符号的字符串。"""
+    if isinstance(value, bool):
+        raise ValidationError({"bk_biz_id": "A valid integer is required."})
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and _STRICT_INT_RE.fullmatch(value.strip()):
+        return int(value.strip())
+    raise ValidationError({"bk_biz_id": "A valid integer is required."})
+
+
 def _principal(request, bk_biz_id=None):
     """验证网关用户、JWT、租户及业务空间属于同一身份边界。"""
     user = getattr(request, "user", None)
@@ -292,13 +332,36 @@ def _principal(request, bk_biz_id=None):
         if request.META.get("HTTP_X_BK_TENANT_ID") != user.tenant_id:
             raise PermissionDenied("MCP tenant does not match the authenticated user.")
     if bk_biz_id is not None:
-        from bkmonitor.utils.tenant import is_biz_in_tenant
-        from bkm_space.utils import bk_biz_id_to_space_uid
+        _validate_business_scope(user, _parse_strict_biz_id(bk_biz_id))
+    return user
 
-        if not is_biz_in_tenant(bk_biz_id, user.tenant_id):
-            raise PermissionDenied("MCP business does not belong to the authenticated tenant.")
-        if not bk_biz_id_to_space_uid(bk_biz_id):
-            raise PermissionDenied("MCP business has no resolvable query space.")
+
+def _validate_business_scope(user, bk_biz_id):
+    from bkm_space.utils import bk_biz_id_to_space_uid
+    from bkmonitor.utils.tenant import is_biz_in_tenant
+
+    if not is_biz_in_tenant(bk_biz_id, user.tenant_id):
+        raise PermissionDenied("MCP business does not belong to the authenticated tenant.")
+    if not bk_biz_id_to_space_uid(bk_biz_id):
+        raise PermissionDenied("MCP business has no resolvable query space.")
+
+
+def authenticated_session_user(request, bk_biz_id):
+    """Validate a user captured by the authenticated Web session before in-process dispatch."""
+    user = getattr(request, "user", None)
+    username = getattr(user, "username", None)
+    tenant_id = getattr(user, "tenant_id", None)
+    if (
+        getattr(user, "is_authenticated", False) is not True
+        or not isinstance(username, str)
+        or not username.strip()
+        or not isinstance(tenant_id, str)
+        or not tenant_id.strip()
+    ):
+        raise PermissionDenied("An authenticated session user and tenant are required.")
+    if not bk_biz_id:
+        raise ValidationError({"bk_biz_id": "A concrete business is required."})
+    _validate_business_scope(user, _parse_strict_biz_id(bk_biz_id))
     return user
 
 
@@ -377,6 +440,30 @@ def call_log_api(name, **params):
     return call(**params, bk_username=request.user.username, bk_tenant_id=request.user.tenant_id)
 
 
+_LOG_CATALOG_SCOPE: ContextVar[dict | None] = ContextVar("mcp_log_catalog_scope", default=None)
+
+
+@contextmanager
+def log_catalog_read_scope(tenant_id: str, username: str, bk_biz_id: int):
+    """Share one visible log index-set catalog snapshot across a single transcript read."""
+    scope = {"key": (str(tenant_id), str(username), int(bk_biz_id)), "catalog": None}
+    token = _LOG_CATALOG_SCOPE.set(scope)
+    try:
+        yield scope
+    finally:
+        _LOG_CATALOG_SCOPE.reset(token)
+
+
+def _scoped_log_index_sets(user, bk_biz_id):
+    scope = _LOG_CATALOG_SCOPE.get()
+    key = (str(getattr(user, "tenant_id", "")), str(getattr(user, "username", "")), int(bk_biz_id))
+    if scope is not None and scope.get("key") == key:
+        if scope["catalog"] is None:
+            scope["catalog"] = log_index_sets(user, bk_biz_id)
+        return scope["catalog"]
+    return log_index_sets(user, bk_biz_id)
+
+
 def _visible_log_index_set(spec, user, bk_biz_id, context):
     """确认索引集在请求业务目录中唯一可见；业务级日志工具没有目录项。"""
     if spec["resource_type"] == "space":
@@ -384,7 +471,7 @@ def _visible_log_index_set(spec, user, bk_biz_id, context):
     if context.get("target_type", "index_set") != "index_set":
         raise ValidationError("Native log MCP currently supports fixed index sets only.")
     index_set_id = serializers.IntegerField(min_value=1).run_validation(context.get("index_set_id"))
-    catalog = log_index_sets(user, bk_biz_id)
+    catalog = _scoped_log_index_sets(user, bk_biz_id)
     matches = [
         item for item in catalog if isinstance(item, dict) and str(item.get("index_set_id")) == str(index_set_id)
     ]
@@ -399,14 +486,17 @@ def _log_resource(spec, bk_biz_id, item):
         # 日志 IAM V3 引用监控空间资源，而不是日志系统内自建的 space。
         return Resource("bk_monitorv3", "space", str(bk_biz_id), {"name": str(bk_biz_id)})
     # ponytail: SaaS 兜底只支持普通索引集（含业务关联空间）；平台级／分组索引集需要后续显式建模。
+    unsupported_message = (
+        "Native log MCP does not yet support platform or grouped index sets, or incomplete catalog metadata."
+    )
     if (
-        item.get("is_platform_index") is not False
-        or item.get("is_group") is not False
+        item.get("is_platform_index") is True
+        or item.get("is_group") is True
         or item.get("platform_index_owner_space_uid")
     ):
-        raise ValidationError(
-            "Native log MCP does not yet support platform or grouped index sets, or incomplete catalog metadata."
-        )
+        raise UnsupportedLogIndexSet(unsupported_message)
+    if item.get("is_platform_index") is not False or item.get("is_group") is not False:
+        raise ValidationError(unsupported_message)
     from bkm_space.utils import space_uid_to_bk_biz_id
 
     # 与日志平台 Indices.create_simple_instance() 一致按归属空间鉴权；
@@ -425,6 +515,116 @@ def _log_resource(spec, bk_biz_id, item):
             "_bk_iam_path_": f"/space,{owner_biz_id}/",
         },
     )
+
+
+def ensure_monitor_business_permission(request, bk_biz_id: int, action_ids) -> str:
+    """校验当前网关用户对目标业务是否具备任一指定监控动作权限（严格关闭 skip_check）。"""
+    user = _principal(request, bk_biz_id)
+    return _ensure_monitor_business_permission(user, bk_biz_id, action_ids)
+
+
+def ensure_session_monitor_business_permission(request, bk_biz_id: int, action_ids) -> str:
+    """Check a monitor action for the authenticated Web user."""
+    user = authenticated_session_user(request, bk_biz_id)
+    return _ensure_monitor_business_permission(user, bk_biz_id, action_ids)
+
+
+def _ensure_monitor_business_permission(user, bk_biz_id, action_ids):
+    monitor = _monitor_permission(user)
+    business_resource = _business_resource(bk_biz_id)
+    for action_id in action_ids:
+        query = monitor.make_request(action_id, [business_resource])
+        if _iam_allowed(monitor.iam_client, query):
+            return action_id
+    raise PermissionDenied(f"Permission denied for actions {list(action_ids)} on business {bk_biz_id}.")
+
+
+def ensure_log_index_set_permission(request, bk_biz_id: int, index_set_id: int, *, allow_legacy_log_mcp: bool = True):
+    """校验日志索引集在当前业务目录唯一可见，并按归属空间核验日志查询权限。"""
+    user = _principal(request, bk_biz_id)
+    spec = {
+        "system_id": "bk_log_search",
+        "action_id": "search_log_v2",
+        "resource_type": "indices",
+        "resource_arg": "index_set_id",
+    }
+    log_item = _visible_log_index_set(spec, user, bk_biz_id, {"index_set_id": index_set_id})
+    # 先校验索引集类型与归属空间一致性，防止关联空间或平台/分组索引集借助请求业务提前放行。
+    native_resource = _log_resource(spec, bk_biz_id, log_item)
+    owner_biz_id = _parse_strict_biz_id(native_resource.attribute["bk_biz_id"])
+    if owner_biz_id != int(bk_biz_id):
+        _principal(request, owner_biz_id)
+    if allow_legacy_log_mcp:
+        monitor = _monitor_permission(user)
+        legacy_query = monitor.make_request("using_log_mcp", [_business_resource(owner_biz_id)])
+        if _iam_allowed(monitor.iam_client, legacy_query):
+            return log_item
+    native_query = Request(
+        spec["system_id"],
+        Subject("user", user.username),
+        Action(spec["action_id"]),
+        [native_resource],
+        None,
+    )
+    if _iam_allowed(_log_iam(user), native_query):
+        return log_item
+    raise PermissionDenied(f"Permission denied for log index set {index_set_id} on space {owner_biz_id}.")
+
+
+def batch_session_log_index_permissions(tool, request, bk_biz_id: int, index_set_ids: list[int]) -> bool:
+    """Validate ownership of multiple log index sets against one catalog snapshot and batch-check IAM."""
+    native_cfg = NATIVE_PERMISSIONS.get(tool.name)
+    if not native_cfg:
+        raise PermissionDenied("Tool does not support batch log index-set authorization.")
+    tool = replace(tool, native_permission=native_cfg)
+    spec = tool.resolve_native_permission({"target_type": "index_set"})
+    if not spec or spec.get("system_id") != "bk_log_search" or spec.get("resource_type") != "indices":
+        raise PermissionDenied("Tool does not support batch log index-set authorization.")
+    user = authenticated_session_user(request, bk_biz_id)
+    unique_ids: list[int] = []
+    seen: set[int] = set()
+    for raw in index_set_ids:
+        if type(raw) is not int or raw <= 0:
+            raise PermissionDenied("Invalid log index_set_id.")
+        if raw not in seen:
+            seen.add(raw)
+            unique_ids.append(raw)
+    if not unique_ids:
+        raise PermissionDenied("At least one log index_set_id is required.")
+
+    resources = []
+    checked_owners = {int(bk_biz_id)}
+    for idx in unique_ids:
+        log_item = _visible_log_index_set(spec, user, bk_biz_id, {"index_set_id": idx})
+        native_resource = _log_resource(spec, bk_biz_id, log_item)
+        owner = _parse_strict_biz_id(native_resource.attribute["bk_biz_id"])
+        if owner not in checked_owners:
+            _validate_business_scope(user, owner)
+            checked_owners.add(owner)
+        resources.append(native_resource)
+
+    client = _log_iam(user)
+    if len(resources) > 1 and callable(getattr(client, "batch_is_allowed", None)):
+        batch_query = Request(spec["system_id"], Subject("user", user.username), Action(spec["action_id"]), [], None)
+        try:
+            decisions = client.batch_is_allowed(batch_query, [[res] for res in resources])
+        except Exception as exc:
+            raise AuthorizationUnavailable() from exc
+        if not isinstance(decisions, dict):
+            raise AuthorizationUnavailable("IAM batch_is_allowed did not return a dict.")
+        for res in resources:
+            decision = decisions.get(res.id)
+            if not isinstance(decision, bool):
+                raise AuthorizationUnavailable("IAM batch_is_allowed did not return a boolean decision.")
+            if not decision:
+                return False
+        return True
+
+    for res in resources:
+        query = Request(spec["system_id"], Subject("user", user.username), Action(spec["action_id"]), [res], None)
+        if not _checked_permission(tool, request, "native", client, query, bk_biz_id):
+            return False
+    return True
 
 
 def _apply_guide(client, spec, resource, request):
@@ -480,44 +680,80 @@ def _apply_guide(client, spec, resource, request):
 
 def permission_state(tool: ToolDefinition, request, bk_biz_id=None, resource_context=None, include_apply_guide=False):
     """权限探测与执行共用同一个 MCP 优先判定，并返回实际放行来源。"""
+    return _audited_permission_state(tool, request, bk_biz_id, resource_context, include_apply_guide, _principal)
+
+
+def session_permission_state(
+    tool: ToolDefinition, request, bk_biz_id, resource_context=None, include_apply_guide=False, *, native_only=False
+):
+    """Use the same tool policy with the authenticated Web session as the identity source."""
+    if native_only:
+        # Evidence reads require the underlying IAM action even when the standalone
+        # MCP route has not enabled native permission fallback for this tool.
+        tool = replace(tool, native_permission=NATIVE_PERMISSIONS[tool.name])
+    return _audited_permission_state(
+        tool,
+        request,
+        bk_biz_id,
+        resource_context,
+        include_apply_guide,
+        authenticated_session_user,
+        allow_legacy=not native_only,
+        native_only=native_only,
+    )
+
+
+def _audited_permission_state(
+    tool, request, bk_biz_id, context, include_apply_guide, principal, *, allow_legacy=False, native_only=False
+):
     try:
         _audit(tool, request, "scope", "started", bk_biz_id=bk_biz_id)
-        return _permission_state(tool, request, bk_biz_id, resource_context, include_apply_guide)
+        return _permission_state(
+            tool, request, bk_biz_id, context, include_apply_guide, principal, allow_legacy, native_only
+        )
     except Exception as exc:
         _audit(tool, request, "authorization", "aborted", bk_biz_id=bk_biz_id, error_type=type(exc).__name__)
         raise
 
 
-def _permission_state(tool, request, bk_biz_id, context, include_apply_guide):
+def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, principal, allow_legacy, native_only):
     """先校验资源，再按 MCP 独立权限、SaaS 原生权限顺序严格判定。"""
     context = context or {}
     spec = tool.resolve_native_permission(context)
-    if not spec:
+    if not spec and not allow_legacy:
         raise ImproperlyConfigured("Tool is not enabled for MCP-first permissions")
     if bk_biz_id is not None:
-        bk_biz_id = serializers.IntegerField().run_validation(bk_biz_id)
+        bk_biz_id = _parse_strict_biz_id(bk_biz_id)
         if not bk_biz_id or (tool.category == "alert" and bk_biz_id == -1):
             raise ValidationError(
                 {"bk_biz_id": "A concrete business is required; all-business sentinels are not allowed."}
             )
 
-    user = _principal(request, bk_biz_id)
+    user = principal(request, bk_biz_id)
+    if not spec:
+        return _legacy_session_permission_state(tool, request, bk_biz_id, user, include_apply_guide)
     result = {
         **tool.permission_payload(),
-        "fallback_permission": tool._public_native_permission(spec),
         "tool_name": tool.name,
         "resource": {},
         "native_authorized": None,
         "legacy_authorized": None,
         "authorization_source": "none",
     }
+    if not tool.native_only:
+        result["fallback_permission"] = tool._public_native_permission(spec)
     if bk_biz_id is not None:
         result["resource"]["bk_biz_id"] = str(bk_biz_id)
     if bk_biz_id is None:
         _audit(tool, request, "final", "requires_resource")
         return {**result, "state": "requires_resource", "authorized": False}
     resource_arg = spec.get("resource_arg")
-    if spec["resource_type"] in {"indices", "apm_application", "grafana_dashboard"} and context.get(resource_arg) in (
+    if spec["resource_type"] in {
+        "indices",
+        "apm_application",
+        "rum_application",
+        "grafana_dashboard",
+    } and context.get(resource_arg) in (
         None,
         "",
     ):
@@ -526,7 +762,6 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide):
 
     monitor = _monitor_permission(user)
     legacy_resource = _business_resource(bk_biz_id)
-    legacy_query = monitor.make_request(tool.iam_action, [legacy_resource])
     native_resource = None
     log_item = None
     if spec["system_id"] == "bk_monitorv3":
@@ -535,6 +770,8 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide):
             native_resource = legacy_resource
         elif spec["resource_type"] == "apm_application":
             native_resource = _apm_application_resource(bk_biz_id, context)
+        elif spec["resource_type"] == "rum_application":
+            native_resource = _rum_application_resource(bk_biz_id, context, request)
         elif spec["resource_type"] == "grafana_dashboard":
             native_resource = _dashboard_resource(bk_biz_id, context)
         else:
@@ -552,47 +789,57 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide):
     target_arg = spec.get("target_arg")
     if target_arg in context:
         result["target"] = {"type": spec["target_kind"], "id": str(context[target_arg])}
-    _audit(
-        tool,
-        request,
-        "scope",
-        "resolved",
-        bk_biz_id=bk_biz_id,
-        system_id=legacy_query.system,
-        action_id=legacy_query.action.id,
-        resource=legacy_resource,
-    )
-    legacy_allowed = _checked_permission(tool, request, "legacy", monitor.iam_client, legacy_query, bk_biz_id)
-    result["legacy_authorized"] = legacy_allowed
-    result["legacy_permission"] = {
-        "system_id": legacy_query.system,
-        "action_id": tool.iam_action,
-        "resource_type": "space",
-        "resource_arg": "bk_biz_id",
-    }
-    if legacy_allowed:
+    if not tool.native_only:
+        legacy_query = monitor.make_request(tool.iam_action, [legacy_resource])
         _audit(
             tool,
             request,
-            "final",
-            "allowed",
+            "scope",
+            "resolved",
             bk_biz_id=bk_biz_id,
-            source="legacy",
             system_id=legacy_query.system,
-            action_id=tool.iam_action,
+            action_id=legacy_query.action.id,
             resource=legacy_resource,
         )
-        return {
-            **result,
-            "state": "granted",
-            "authorized": True,
-            "authorization_source": "legacy",
-            "matched_action_id": tool.iam_action,
+        legacy_allowed = (
+            None
+            if native_only
+            else _checked_permission(tool, request, "legacy", monitor.iam_client, legacy_query, bk_biz_id)
+        )
+        result["legacy_authorized"] = legacy_allowed
+        result["legacy_permission"] = {
+            "system_id": legacy_query.system,
+            "action_id": tool.iam_action,
+            "resource_type": "space",
+            "resource_arg": "bk_biz_id",
         }
+        if legacy_allowed:
+            _audit(
+                tool,
+                request,
+                "final",
+                "allowed",
+                bk_biz_id=bk_biz_id,
+                source="legacy",
+                system_id=legacy_query.system,
+                action_id=tool.iam_action,
+                resource=legacy_resource,
+            )
+            return {
+                **result,
+                "state": "granted",
+                "authorized": True,
+                "authorization_source": "legacy",
+                "matched_action_id": tool.iam_action,
+            }
 
-    # 仅 MCP 明确拒绝才查 SaaS 原生权限；IAM／资源错误绝不能被当成 False。
+    # 证据复核直接检查原生权限，其他请求仅在 MCP 明确拒绝后回退。
     if spec["system_id"] == "bk_log_search":
         native_resource = _log_resource(spec, bk_biz_id, log_item)
+        if native_only and log_item is not None:
+            owner = _parse_strict_biz_id(native_resource.attribute["bk_biz_id"])
+            if owner != bk_biz_id:
+                _validate_business_scope(user, owner)
         native_query = Request(
             spec["system_id"], Subject("user", user.username), Action(spec["action_id"]), [native_resource], None
         )
@@ -629,7 +876,9 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide):
         action_id=spec["action_id"],
         resource=native_resource,
     )
-    if include_apply_guide:
+    if include_apply_guide and tool.native_only:
+        result.update(_apply_guide(native_client, spec, native_resource, request))
+    elif include_apply_guide:
         primary_guide = _apply_guide(
             monitor.iam_client,
             {"system_id": legacy_query.system, "action_id": tool.iam_action},
@@ -640,6 +889,44 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide):
         result["legacy_permission"].update(primary_guide)
         result["fallback_permission"].update(_apply_guide(native_client, spec, native_resource, request))
     return {**result, "state": "missing", "authorized": False, "matched_action_id": ""}
+
+
+def _legacy_session_permission_state(tool, request, bk_biz_id, user, include_apply_guide):
+    """Apply every legacy action required by the tool when SaaS fallback is disabled."""
+    result = {
+        **tool.permission_payload(),
+        "tool_name": tool.name,
+        "resource": {"bk_biz_id": str(bk_biz_id)},
+        "state": "missing",
+        "authorized": False,
+        "authorization_source": "none",
+        "matched_action_id": "",
+    }
+    if tool.permission_exempt:
+        return {**result, "state": "exempt", "authorized": True, "authorization_source": "exempt"}
+    if not tool.legacy_action_ids:
+        return result
+
+    monitor = _monitor_permission(user)
+    resource = _business_resource(bk_biz_id)
+    for action_id in tool.legacy_action_ids:
+        query = monitor.make_request(action_id, [resource])
+        if not _checked_permission(tool, request, "legacy", monitor.iam_client, query, bk_biz_id):
+            result["action_id"] = action_id
+            if include_apply_guide:
+                result.update(
+                    _apply_guide(
+                        monitor.iam_client, {"system_id": query.system, "action_id": action_id}, resource, request
+                    )
+                )
+            return result
+    return {
+        **result,
+        "state": "granted",
+        "authorized": True,
+        "authorization_source": "legacy",
+        "matched_action_id": tool.iam_action,
+    }
 
 
 def execute_native_tool(tool: ToolDefinition, tool_args: dict, request):
@@ -728,7 +1015,7 @@ def _execute_native_tool(tool, tool_args, request):
     if state["state"] != "granted":
         # 权限状态是保留 bool/null 的结构化数据，不是 ValidationError 消息树。
         raise MCPPermissionDenied(state)
-    request.biz_id = int(args["bk_biz_id"])
+    request.biz_id = _parse_strict_biz_id(args["bk_biz_id"])
     request.skip_check = False
     from kernel_api.unified_mcp.dispatcher import dispatch_tool
 

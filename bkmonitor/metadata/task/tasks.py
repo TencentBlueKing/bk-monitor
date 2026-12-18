@@ -13,8 +13,8 @@ import logging
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
-from itertools import chain
+from datetime import UTC, datetime, timedelta
+from itertools import chain, groupby
 from typing import Any
 
 from django.conf import settings
@@ -681,6 +681,19 @@ def _manage_es_storage(es_storage: models.ESStorage, skip_snapshot: RotationBatc
     return skipped_rotation
 
 
+@app.task(
+    ignore_result=True,
+    queue="celery_metadata_task_worker",
+    autoretry_for=(Exception,),
+    retry_backoff=5,
+    retry_jitter=False,
+    max_retries=7,
+)
+def retry_clustering_routes(bk_tenant_id: str, table_ids: list[str]):
+    """锁竞争与发布失败都需要重试。退避窗口覆盖 BMW 单次刷新最长 300 秒的等待。"""
+    SpaceTableIDRedis().push_clustering_routes(bk_tenant_id, table_ids)
+
+
 # TODO: 多租户改造
 @app.task(ignore_result=True, queue="celery_metadata_task_worker")
 def push_and_publish_space_router(
@@ -1070,6 +1083,27 @@ def process_gse_slot_message(message_id: str, bk_agent_id: str, content: str, re
         )
 
 
+def _ensure_bkcc_datasource_space(data_source: DataSource, bk_biz_id: int, *, has_owner: bool = False):
+    """新建或复用业务内置数据源时补齐空间归属，保留已有授权。"""
+    if data_source.is_platform_data_id:
+        return
+
+    space_type = SpaceTypes.BKCC.value
+    space_uid = f"{space_type}__{bk_biz_id}"
+    if not has_owner:
+        models.SpaceDataSource.objects.get_or_create(
+            bk_tenant_id=data_source.bk_tenant_id,
+            space_type_id=space_type,
+            space_id=str(bk_biz_id),
+            bk_data_id=data_source.bk_data_id,
+            defaults={"creator": "system", "from_authorization": False},
+        )
+    if data_source.space_uid != space_uid or data_source.space_type_id != space_type:
+        data_source.space_uid = space_uid
+        data_source.space_type_id = space_type
+        data_source.save(update_fields=["space_uid", "space_type_id"])
+
+
 @app.task(ignore_result=True, queue="celery_metadata_task_worker")
 def check_bkcc_space_builtin_datalink(biz_list: list[tuple[str, int]]):
     """
@@ -1083,7 +1117,8 @@ def check_bkcc_space_builtin_datalink(biz_list: list[tuple[str, int]]):
     logger.info("check_bkcc_space_builtin_datalink: start to check bkcc space builtin datalink")
 
     # 如果是按租户申请的，则只检查每个租户的默认业务
-    if settings.SPACE_BUILTIN_DATA_LINK_MODE == "tenant":
+    tenant_mode = settings.SPACE_BUILTIN_DATA_LINK_MODE == "tenant"
+    if tenant_mode:
         seen_tenants: set[str] = set()
         tenant_biz_list: list[tuple[str, int]] = []
         for bk_tenant_id, _ in biz_list:
@@ -1099,25 +1134,31 @@ def check_bkcc_space_builtin_datalink(biz_list: list[tuple[str, int]]):
                     continue
         biz_list = tenant_biz_list
 
-    # 获取已存在的数据源信息：(bk_tenant_id, data_name) -> (bk_data_id, etl_config)
-    # etl_config 用于判定是否为标准自定义时序数据源（bk_standard_v2_time_series）——这类数据源统一走
-    # create_bkbase_data_link，其 DataLink 名称由计算平台命名规则决定，需以 BkBaseResultTable 反查真实名。
-    data_source_info: dict[tuple[str, str], tuple[int, str]] = {
-        (bk_tenant_id, data_name): (bk_data_id, etl_config)
-        for bk_tenant_id, data_name, bk_data_id, etl_config in DataSource.objects.filter(
+    # 一次读取内置数据源与归属，避免巡检逐个查询或为补齐本地关联重新下发链路。
+    data_source_info = {
+        (ds.bk_tenant_id, ds.data_name): ds
+        for ds in DataSource.objects.filter(
             Q(data_name__endswith="_agent_event")
             | Q(data_name__endswith="_sys_base")
             | Q(data_name__endswith="_system_proc_port")
             | Q(data_name__endswith="_system_proc_perf")
             | Q(data_name__endswith="_pingserver")
             | Q(data_name__endswith="_bkmonitorbeat_gather_up")
-        ).values_list("bk_tenant_id", "data_name", "bk_data_id", "etl_config")
+        ).only("bk_tenant_id", "data_name", "etl_config", "space_uid", "space_type_id", "is_platform_data_id")
     }
+    if not tenant_mode:
+        owned_spaces = set(
+            models.SpaceDataSource.objects.filter(
+                bk_data_id__in=[ds.bk_data_id for ds in data_source_info.values()],
+                space_type_id=SpaceTypes.BKCC.value,
+                from_authorization=False,
+            ).values_list("bk_tenant_id", "space_id", "bk_data_id")
+        )
 
     # 获取已存在的DataLink名称
     data_link_key_to_namespaces: dict[tuple[str, str], str] = {
         (bk_tenant_id, data_link_name): namespace
-        for bk_tenant_id, data_link_name, namespace in DataLink.objects.values_list(
+        for bk_tenant_id, data_link_name, namespace in DataLink.get_primary_links().values_list(
             "bk_tenant_id", "data_link_name", "namespace"
         )
     }
@@ -1143,13 +1184,13 @@ def check_bkcc_space_builtin_datalink(biz_list: list[tuple[str, int]]):
     # 2) 经 DataSourceResultTable 拿到其监控结果表 ID（table_id）；
     # 3) 以 table_id 反查 BkBaseResultTable 记录的真实 data_link_name。
     standard_bk_data_ids = [
-        bk_data_id
-        for bk_data_id, etl_config in data_source_info.values()
-        if etl_config == EtlConfigs.BK_STANDARD_V2_TIME_SERIES.value
+        ds.bk_data_id
+        for ds in data_source_info.values()
+        if ds.etl_config == EtlConfigs.BK_STANDARD_V2_TIME_SERIES.value
     ]
     # bk_data_id -> table_id
     bk_data_id_to_table_id: dict[int, str] = dict(
-        models.DataSourceResultTable.objects.filter(bk_data_id__in=standard_bk_data_ids).values_list(
+        models.DataSourceResultTable.get_primary_relations(bk_data_id__in=standard_bk_data_ids).values_list(
             "bk_data_id", "table_id"
         )
     )
@@ -1166,6 +1207,8 @@ def check_bkcc_space_builtin_datalink(biz_list: list[tuple[str, int]]):
 
     # 遍历业务列表，检查是否存在对应的数据源名称，如果不存在，则执行对应任务创建数据源
     for bk_tenant_id, bk_biz_id in biz_list:
+        if bk_biz_id <= 0:
+            continue
         for (namespace, data_name_tpls), task in data_name_tpl_to_task.items():
             data_names: list[str] = [
                 data_name_tpl.format(bk_tenant_id=bk_tenant_id, bk_biz_id=bk_biz_id) for data_name_tpl in data_name_tpls
@@ -1183,12 +1226,18 @@ def check_bkcc_space_builtin_datalink(biz_list: list[tuple[str, int]]):
                     task(bk_tenant_id=bk_tenant_id, bk_biz_id=bk_biz_id)
                     break
 
+                data_source = data_source_info[data_source_key]
+                bk_data_id = data_source.bk_data_id
+                if not tenant_mode:
+                    _ensure_bkcc_datasource_space(
+                        data_source, bk_biz_id, has_owner=(bk_tenant_id, str(bk_biz_id), bk_data_id) in owned_spaces
+                    )
+
                 # 计算该数据源对应的 DataLink 名称候选集，作为幂等/命名空间判断的键。
                 # 标准自定义时序数据源（bk_standard_v2_time_series）经 create_bkbase_data_link 建链，DataLink 名称由
                 # 计算平台命名规则决定，故直接取 BkBaseResultTable 记录的真实 data_link_name（任一存在即算已建链），
                 # 避免依赖命名规则；其余数据源仍以监控侧原始 data_name 建链。
-                bk_data_id, etl_config = data_source_info[data_source_key]
-                if etl_config == EtlConfigs.BK_STANDARD_V2_TIME_SERIES.value:
+                if data_source.etl_config == EtlConfigs.BK_STANDARD_V2_TIME_SERIES.value:
                     monitor_table_id = bk_data_id_to_table_id.get(bk_data_id)
                     candidate_link_names = (
                         bkbase_rt_link_names.get((bk_tenant_id, monitor_table_id), []) if monitor_table_id else []
@@ -1279,6 +1328,9 @@ def _create_biz_standard_time_series_datalink_for_bkcc(
     Returns:
         创建或复用的 DataSource；任一环节失败返回 None。
     """
+    if bk_biz_id <= 0:
+        return None
+
     # 存储集群解析：仅需拿到 storage_cluster_name，链路申请与 AccessVMRecord 写入统一委托给
     # create_bkbase_data_link，无需在此维护 cluster 对象。
     if not storage_cluster_name:
@@ -1308,12 +1360,16 @@ def _create_biz_standard_time_series_datalink_for_bkcc(
             operator="system",
             source_label="bk_monitor",
             type_label="time_series",
+            space_uid=None if is_platform_data_id else f"{SpaceTypes.BKCC.value}__{bk_biz_id}",
             bk_biz_id=bk_biz_id,
             bk_tenant_id=bk_tenant_id,
             created_from=DataIdCreatedFromSystem.BKDATA.value,
             is_platform_data_id=is_platform_data_id,
             option=create_data_source_options,
         )
+
+    if not is_platform_data_id:
+        _ensure_bkcc_datasource_space(data_source, bk_biz_id)
 
     # DataSourceOption upsert
     for option_name, option_value in data_source_options.items():
@@ -1606,7 +1662,9 @@ def create_basereport_datalink_for_bkcc(
         "create_basereport_datalink_for_bkcc: start to create basereport datalink,for bk_biz_id->[%s]", bk_biz_id
     )
 
-    # 如果未开启多租户模式，则不创建
+    if bk_biz_id <= 0:
+        return
+
     if not settings.ENABLE_MULTI_TENANT_MODE:
         logger.error("create_basereport_datalink_for_bkcc: multi tenant mode is not enabled,return!")
         return
@@ -1621,26 +1679,11 @@ def create_basereport_datalink_for_bkcc(
             return
         storage_cluster_name = cluster_info.cluster_name
 
-    # 如果内置数据链路是按租户申请的，则只有业务ID等于租户下的运营业务时，才创建数据链路
-    # 如果是按租户申请的，数据源需要设置为公共数据源
-    is_platform_data_id = False
-    if settings.SPACE_BUILTIN_DATA_LINK_MODE == "tenant":
-        try:
-            default_biz_id = get_tenant_default_biz_id(bk_tenant_id)
-        except ValueError:
-            logger.error(
-                "create_basereport_datalink_for_bkcc: get tenant default biz id failed, bk_tenant_id->[%s], return!",
-                bk_tenant_id,
-            )
-            return
-        if bk_biz_id != default_biz_id:
-            logger.info(
-                "create_basereport_datalink_for_bkcc: bk_biz_id->[%s] is not the operation business of bk_tenant_id->[%s],return!",
-                bk_biz_id,
-                bk_tenant_id,
-            )
-            return
-        is_platform_data_id = True
+    is_platform_data_id = _resolve_platform_data_id_for_tenant(
+        bk_tenant_id, bk_biz_id, "create_basereport_datalink_for_bkcc"
+    )
+    if is_platform_data_id is None:
+        return
 
     # source -- 数据渠道 sys / dbm / devx / perforce
     source = BASEREPORT_SOURCE_SYSTEM
@@ -1670,6 +1713,7 @@ def create_basereport_datalink_for_bkcc(
             operator="system",
             source_label="bk_monitor",
             type_label="time_series",
+            space_uid=None if is_platform_data_id else f"{SpaceTypes.BKCC.value}__{bk_biz_id}",
             bk_biz_id=bk_biz_id,
             created_from=DataIdCreatedFromSystem.BKDATA.value,
             is_platform_data_id=is_platform_data_id,
@@ -1680,6 +1724,9 @@ def create_basereport_datalink_for_bkcc(
             data_name,
             data_source.bk_data_id,
         )
+
+    if not is_platform_data_id:
+        _ensure_bkcc_datasource_space(data_source, bk_biz_id)
 
     # TASK1 -- 监控平台侧元信息逻辑: DataSource, ResultTable, DataSourceResultTable, ResultTableField
     try:
@@ -1968,30 +2015,18 @@ def create_base_event_datalink_for_bkcc(
 
     logger.info("create_base_event_datalink_for_bkcc: try to create base event datalink for bk_biz_id->[%s]", bk_biz_id)
 
+    if bk_biz_id <= 0:
+        return
+
     if not settings.ENABLE_MULTI_TENANT_MODE:
         logger.error("create_base_event_datalink_for_bkcc: multi tenant mode is not enabled,return!")
         return
 
-    # 如果内置数据链路是按租户申请的，则只有业务ID等于租户下的运营业务时，才创建数据链路
-    # 如果是按租户申请的，数据源需要设置为公共数据源
-    is_platform_data_id = False
-    if settings.SPACE_BUILTIN_DATA_LINK_MODE == "tenant":
-        try:
-            default_biz_id = get_tenant_default_biz_id(bk_tenant_id)
-        except ValueError:
-            logger.error(
-                "create_base_event_datalink_for_bkcc: get tenant default biz id failed, bk_tenant_id->[%s], return!",
-                bk_tenant_id,
-            )
-            return
-        if bk_biz_id != default_biz_id:
-            logger.info(
-                "create_base_event_datalink_for_bkcc: bk_biz_id->[%s] is not the operation business of bk_tenant_id->[%s],return!",
-                bk_biz_id,
-                bk_tenant_id,
-            )
-            return
-        is_platform_data_id = True
+    is_platform_data_id = _resolve_platform_data_id_for_tenant(
+        bk_tenant_id, bk_biz_id, "create_base_event_datalink_for_bkcc"
+    )
+    if is_platform_data_id is None:
+        return
 
     if storage_type == ClusterInfo.TYPE_ES and not storage_cluster_name:
         cluster = ClusterInfo.objects.filter(
@@ -2002,8 +2037,6 @@ def create_base_event_datalink_for_bkcc(
             return
     else:
         cluster = _system_event_cluster(bk_tenant_id, storage_type, storage_cluster_name)
-
-    space_uid = f"{SpaceTypes.BKCC.value}__{bk_biz_id}"
 
     data_name = f"base_{bk_biz_id}_agent_event"
 
@@ -2023,12 +2056,15 @@ def create_base_event_datalink_for_bkcc(
             operator="system",
             source_label="bk_monitor",
             type_label="event",
-            space_uid=space_uid,
+            space_uid=None if is_platform_data_id else f"{SpaceTypes.BKCC.value}__{bk_biz_id}",
             bk_biz_id=bk_biz_id,
             bk_tenant_id=bk_tenant_id,
             created_from=DataIdCreatedFromSystem.BKDATA.value,
             is_platform_data_id=is_platform_data_id,
         )
+
+    if not is_platform_data_id:
+        _ensure_bkcc_datasource_space(data_source, bk_biz_id)
 
     logger.info(
         "create_base_event_datalink_for_bkcc: data source created,for bk_biz_id->[%s],bk_data_id->[%s]",
@@ -2267,30 +2303,17 @@ def create_system_proc_datalink_for_bkcc(bk_tenant_id: str, bk_biz_id: int, stor
         "create_system_proc_datalink_for_bkcc: try to create system proc datalink for bk_biz_id->[%s]", bk_biz_id
     )
 
-    # 如果未开启多租户模式，则不创建
+    if bk_biz_id <= 0:
+        return
+
     if not settings.ENABLE_MULTI_TENANT_MODE:
         return
 
-    # 如果内置数据链路是按租户申请的，则只有业务ID等于租户下的运营业务时，才创建数据链路
-    # 如果是按租户申请的，数据源需要设置为公共数据源
-    is_platform_data_id = False
-    if settings.SPACE_BUILTIN_DATA_LINK_MODE == "tenant":
-        try:
-            default_biz_id = get_tenant_default_biz_id(bk_tenant_id)
-        except ValueError:
-            logger.error(
-                "create_system_proc_datalink_for_bkcc: get tenant default biz id failed, bk_tenant_id->[%s], return!",
-                bk_tenant_id,
-            )
-            return
-        if bk_biz_id != default_biz_id:
-            logger.info(
-                "create_system_proc_datalink_for_bkcc: bk_biz_id->[%s] is not the operation business of bk_tenant_id->[%s],return!",
-                bk_biz_id,
-                bk_tenant_id,
-            )
-            return
-        is_platform_data_id = True
+    is_platform_data_id = _resolve_platform_data_id_for_tenant(
+        bk_tenant_id, bk_biz_id, "create_system_proc_datalink_for_bkcc"
+    )
+    if is_platform_data_id is None:
+        return
 
     # 如果未指定存储集群，则使用默认的VM集群
     if not storage_cluster_name:
@@ -2335,12 +2358,15 @@ def create_system_proc_datalink_for_bkcc(bk_tenant_id: str, bk_biz_id: int, stor
                 operator="system",
                 source_label="bk_monitor",
                 type_label="time_series",
-                space_uid=f"{SpaceTypes.BKCC.value}__{bk_biz_id}",
+                space_uid=None if is_platform_data_id else f"{SpaceTypes.BKCC.value}__{bk_biz_id}",
                 bk_biz_id=bk_biz_id,
                 bk_tenant_id=bk_tenant_id,
                 created_from=DataIdCreatedFromSystem.BKDATA.value,
                 is_platform_data_id=is_platform_data_id,
             )
+
+        if not is_platform_data_id:
+            _ensure_bkcc_datasource_space(data_source, bk_biz_id)
 
         # 创建结果表
         _, created = models.ResultTable.objects.update_or_create(
@@ -2717,6 +2743,40 @@ def create_single_tenant_system_proc_datalink(data_bk_biz_id: int | None = None,
 
 
 @app.task(ignore_result=True, queue="celery_metadata_task_worker")
+def reconcile_log_router_cleanup():
+    """软删后一直保留 data_label，直到 Redis 删除和广播全部成功。跳过仍在正常清理窗口内的记录。"""
+    from bkmonitor.utils.tenant import get_local_tenant_id, set_local_tenant_id
+    from metadata.resources.log_datalink import LOG_VIRTUAL_TABLE_PREFIX, CleanLogRouter
+
+    pending = (
+        models.ResultTable.objects.using(DATABASE_CONNECTION_NAME)
+        .filter(
+            table_id__startswith=LOG_VIRTUAL_TABLE_PREFIX,
+            is_deleted=True,
+            is_enable=False,
+            last_modify_time__lt=timezone.now() - timedelta(minutes=5),
+        )
+        .exclude(data_label__isnull=True)
+        .exclude(data_label="")
+        .order_by("bk_tenant_id", "data_label", "table_id")
+        .values_list("bk_tenant_id", "data_label", "table_id")
+    )
+    for (tenant, label), rows in groupby(pending.iterator(), key=lambda row: row[:2]):
+        table_ids = [row[2] for row in rows]
+        if not tenant:
+            continue
+        previous_tenant = get_local_tenant_id()
+        try:
+            set_local_tenant_id(tenant)
+            # 只重试本轮扫描命中的表，入口和删除前各自校验当前状态，不重放原始删除请求。
+            CleanLogRouter().request(bk_tenant_id=tenant, data_label=label, table_ids=table_ids, compensate_only=True)
+        except Exception:
+            logger.exception("reconcile_log_router_cleanup: tenant=%s, data_label=%s", tenant, label)
+        finally:
+            set_local_tenant_id(previous_tenant)
+
+
+@app.task(ignore_result=True, queue="celery_metadata_task_worker")
 def reconcile_doris_jobs():
     """pending 进入依赖检查，verifying 只回读上次 DDL 的结果。
     扫描结果只是候选 ID；同一 ID 被重叠的扫描选中时，由单 Job 行锁决定如何处理。
@@ -2730,3 +2790,7 @@ def reconcile_doris_jobs():
             reconcile_job(job_id)
         except Exception:
             logger.exception("reconcile_doris_jobs: job_id=%s", job_id)
+
+    from metadata.service.metric_doris_reconcile import reconcile_pending_pipelines
+
+    reconcile_pending_pipelines()

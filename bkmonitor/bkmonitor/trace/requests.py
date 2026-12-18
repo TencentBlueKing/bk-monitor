@@ -13,7 +13,7 @@ import json
 from opentelemetry.trace import Span, Status, StatusCode
 from requests import PreparedRequest, Response
 
-from bkmonitor.trace.utils import MAX_PARAMS_SIZE, jsonify
+from bkmonitor.trace.utils import MAX_PARAMS_SIZE, is_blueking_success, jsonify
 
 
 def requests_response_hook(span: Span, request: PreparedRequest, response: Response) -> None:
@@ -43,7 +43,7 @@ def requests_response_hook(span: Span, request: PreparedRequest, response: Respo
     if request_id:
         span.set_attribute("request_id", request_id)
 
-    if str(code) in ["0", "00", "200"]:
+    if is_blueking_success(json_result):
         span.set_status(Status(StatusCode.OK))
     else:
         span.set_status(Status(StatusCode.ERROR))

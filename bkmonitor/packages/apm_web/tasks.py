@@ -21,6 +21,7 @@ from django.db.models import Q
 from django.utils.functional import cached_property
 from django.utils.translation import gettext as _
 
+from api.unify_query.query_user import backend_query_batch
 from apm_web.constants import ApmCacheKey
 from apm_web.handlers.log_handler import (
     ServiceLogHandler,
@@ -151,6 +152,7 @@ def check_active_profiling_lag(bk_biz_id, bk_tenant_id):
 
 
 @shared_task(ignore_result=True)
+@backend_query_batch()
 def refresh_application():
     logger.info("[REFRESH_APPLICATION] task start")
 
@@ -191,6 +193,7 @@ def report_apm_application_event(
 
 
 @shared_task(ignore_result=True)
+@backend_query_batch()
 def refresh_apm_application_metric():
     logger.info("[refresh_apm_application_metric] task start")
 
@@ -316,6 +319,7 @@ def refresh_related_log_index_status() -> None:
 
 
 @shared_task(ignore_result=True)
+@backend_query_batch()
 def cache_application_k8s_related_indexes() -> None:
     """刷新启用 APM 应用的服务关联 K8S 日志索引缓存。"""
     logger.info("[CACHE_APPLICATION_K8S_RELATED_INDEXES] task start")
@@ -380,6 +384,7 @@ def cache_application_k8s_related_indexes() -> None:
 
 
 @shared_task(ignore_result=True)
+@backend_query_batch()
 def cache_application_scope_name():
     """
     1. 和已有的缓存数据做一个整合

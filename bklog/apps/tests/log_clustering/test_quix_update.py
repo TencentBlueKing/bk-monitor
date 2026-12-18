@@ -257,7 +257,7 @@ class TestQuixClusteringHandlerUpdate(TestCase):
             self.assertEqual((self.runtime.phase, self.runtime.pending_config), ("running", None))
         self.assertTrue(handler.disable())
 
-    def test_storage_switch_triggers_clustering_follow(self, mock_delay):
+    def test_storage_switch_during_update_does_not_start_another_operation(self, mock_delay):
         from apps.log_databus.handlers.etl.transfer import TransferEtlHandler
 
         self.index_set.storage_cluster_id = 1
@@ -282,12 +282,22 @@ class TestQuixClusteringHandlerUpdate(TestCase):
             patch("apps.log_databus.handlers.etl.transfer.CollectorHandler"),
             patch("apps.log_clustering.tasks.quix.follow_quix_clustering_storage.delay") as follow,
         ):
-            # 切存储不再要求先关闭聚类，提交后触发聚类表跟随；未切换时不触发。
-            for cluster_id, expected in ((1, 0), (2, 1)):
-                with self.captureOnCommitCallbacks(execute=True):
-                    etl.update_or_create(storage_cluster_id=cluster_id, **params)
-                self.assertEqual(follow.call_count, expected)
-            follow.assert_called_with(INDEX_SET_ID)
+            self.runtime.sink = {"name": "sink"}
+            self.runtime.save(update_fields=["sink"])
+            operation_id = QuixClusteringHandler(self.index_set).update({"filter_rules": WARN_RULES})
+            mock_delay.reset_mock()
+            with self.captureOnCommitCallbacks(execute=True):
+                etl.update_or_create(storage_cluster_id=2, **params)
+            call = etl_storage.get_instance.return_value.update_or_create_result_table.call_args
+            self.assertEqual(call.kwargs["storage_cluster_id"], 2)
+            self.assertTrue(call.kwargs["sync_result_table"])
+            follow.assert_not_called()
+            self.runtime.refresh_from_db()
+            self.assertEqual(self.runtime.phase, "updating")
+            self.assertEqual(
+                LogClusteringOperation.objects.filter(index_set_id=INDEX_SET_ID).latest("pk").operation_id, operation_id
+            )
+            mock_delay.assert_not_called()
 
             # 聚类未关闭时不能切到非 ES 集群，且不会先改结果表；关闭后放行。
             storage.return_value.get_cluster_info_by_id.return_value = {
@@ -304,38 +314,14 @@ class TestQuixClusteringHandlerUpdate(TestCase):
             etl.update_or_create(storage_cluster_id=3, **params)
             etl_storage.get_instance.assert_called_once()
 
-    def test_follow_storage_redeclares_running_clustering(self, mock_delay):
+    def test_legacy_storage_follow_delivery_cannot_replay_old_filters(self, mock_delay):
         from apps.log_clustering.tasks.quix import follow_quix_clustering_storage
 
         self.runtime.sink = {"name": "sink"}
         self.runtime.save(update_fields=["sink"])
+        count = LogClusteringOperation.objects.count()
         follow_quix_clustering_storage(INDEX_SET_ID)
-        operation = LogClusteringOperation.objects.get(
-            index_set_id=INDEX_SET_ID, operation_type=ClusteringOperationTypeEnum.UPDATE.value
-        )
-        self.assertEqual(operation.request_snapshot, {"filter_rules": ERROR_RULES, "update_model": False})
-        self.runtime.refresh_from_db()
-        self.assertEqual(self.runtime.phase, ClusteringRuntimePhaseEnum.UPDATING.value)
-        mock_delay.assert_called_once_with(operation.operation_id)
-
-        # 已有在途操作或非运行阶段时跳过，不影响切存储本身。
-        mock_delay.reset_mock()
-        follow_quix_clustering_storage(INDEX_SET_ID)
-        LogClusteringOperation.objects.filter(pk=operation.pk).update(
-            status=ClusteringOperationStatusEnum.SUCCESS.value
-        )
-        LogClusteringRuntime.objects.filter(pk=self.runtime.pk).update(phase=ClusteringRuntimePhaseEnum.STOPPED.value)
-        follow_quix_clustering_storage(INDEX_SET_ID)
-        mock_delay.assert_not_called()
-
-    def test_follow_storage_skips_runtime_without_sink(self, mock_delay):
-        from apps.log_clustering.tasks.quix import follow_quix_clustering_storage
-
-        follow_quix_clustering_storage(INDEX_SET_ID)
-        follow_quix_clustering_storage(INDEX_SET_ID + 1)
-        self.assertFalse(
-            LogClusteringOperation.objects.filter(operation_type=ClusteringOperationTypeEnum.UPDATE.value).exists()
-        )
+        self.assertEqual(LogClusteringOperation.objects.count(), count)
         mock_delay.assert_not_called()
 
     def test_changed_rules_start_update(self, mock_delay):

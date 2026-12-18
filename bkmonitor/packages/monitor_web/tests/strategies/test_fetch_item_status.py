@@ -11,8 +11,11 @@ specific language governing permissions and limitations under the License.
 from collections import defaultdict
 from unittest.mock import MagicMock, patch
 
+from django.core.cache import cache
 from elasticsearch_dsl import Search
+from elasticsearch_dsl.response import Response
 
+from bkmonitor.documents import AlertDocument
 from monitor_web.strategies.resources.public import FetchItemStatus
 
 from core.drf_resource import resource
@@ -226,3 +229,55 @@ class TestFetchItemStatus:
         params = {"bk_biz_id": 2, "metric_ids": [], "labels": ["APM-APP(demo)", "APM-SERVICE(svc)"]}
         actual = resource.strategies.fetch_item_status(params)
         assert actual == {"strategy_count": 3, "alert_count": 8}
+
+    def test_get_alarm_event_num_caches_by_biz_target_labels(self):
+        cache.clear()
+        requests = []
+
+        class FakeSearch(Search):
+            def execute(self, ignore_cache=False):
+                requests.append(self.to_dict())
+                return Response(
+                    self,
+                    {
+                        "aggregations": {
+                            "strategy_id": {
+                                "buckets": [{"key": "100", "doc_count": 3}, {"key": "200", "doc_count": 1}]
+                            }
+                        }
+                    },
+                )
+
+        try:
+            with patch.object(AlertDocument, "search", return_value=FakeSearch()):
+                first = FetchItemStatus.get_alarm_event_num(
+                    {"bk_biz_id": 2, "target": {"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": 0}, "labels": ["a", "b"]}
+                )
+                first[100] = 999
+                # 同业务同目标且 labels 顺序不同应命中同一缓存
+                second = FetchItemStatus.get_alarm_event_num(
+                    {"bk_biz_id": 2, "target": {"bk_target_cloud_id": 0, "bk_target_ip": "127.0.0.1"}, "labels": ["b", "a"]}
+                )
+                # 不同 target 单独回源
+                third = FetchItemStatus.get_alarm_event_num(
+                    {"bk_biz_id": 2, "target": {"bk_target_ip": "127.0.0.2", "bk_target_cloud_id": 0}, "labels": ["a", "b"]}
+                )
+
+            assert second == {100: 3, 200: 1}
+            assert third == {100: 3, 200: 1}
+            assert len(requests) == 2
+
+            # 缓存读写异常时降级直查 ES
+            with (
+                patch.object(AlertDocument, "search", return_value=FakeSearch()),
+                patch("monitor_web.strategies.resources.public.cache.get", side_effect=RuntimeError("redis down")),
+                patch("monitor_web.strategies.resources.public.cache.set", side_effect=RuntimeError("redis down")),
+            ):
+                degraded = FetchItemStatus.get_alarm_event_num(
+                    {"bk_biz_id": 2, "target": {"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": 0}, "labels": ["a"]}
+                )
+
+            assert degraded == {100: 3, 200: 1}
+            assert len(requests) == 3
+        finally:
+            cache.clear()

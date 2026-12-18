@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
 Copyright (C) 2017-2025 Tencent. All rights reserved.
@@ -10,17 +9,23 @@ specific language governing permissions and limitations under the License.
 """
 
 import urllib
-from unittest import skip
+from unittest import mock, skip
 
-import mock
 from django.test import Client, TestCase
 from fta_web.assign.resources import BatchUpdateResource, MatchDebugResource
+from rest_framework.exceptions import ValidationError
 
 from api.cmdb.define import Host, Module, Set
-from bkmonitor.action.serializers.assign import *  # noqa
+from bkmonitor.action.serializers.assign import (
+    AssignGroupSlz,
+    AssignRuleSlz,
+    ConditionSerializer,
+    UpgradeConfigSerializer,
+)
 from bkmonitor.documents import AlertDocument, EventDocument
 from bkmonitor.models import AlertAssignGroup, AlertAssignRule
 from bkmonitor.utils.elasticsearch.fake_elasticsearch import FakeElasticsearchBucket
+from constants.action import ActionPluginType
 from constants.alert import EventStatus
 
 mock.patch(
@@ -306,17 +311,21 @@ class TestAssignRuleResource(TestCase):
             "actions": [],
             "additional_tags": [],
             "alert_severity": 0,
-            "dispatch_config": {"ai_analysis": {"user_groups": [1]}, "noise": False},
+            "dispatch_config": {"ai_analysis": {"alert_chat_ids": ["a"], "incident_chat_ids": ["i"]}, "noise": False},
         }
-        inherited_rule = {**ai_rule, "user_groups": [2], "dispatch_config": {"ai_analysis": {}}}
-        previews = match_r.request({**req_data, "rules": [ai_rule, inherited_rule]})[0]
+        second = {"alert_chat_ids": ["b"], "incident_chat_ids": ["i"]}
+        second_rule = {**ai_rule, "user_groups": [2], "dispatch_config": {"ai_analysis": second}}
+        previews = match_r.request({**req_data, "rules": [ai_rule, second_rule]})[0]
         self.assertEqual(previews["alerts_count"], 2)
-        for preview, config in zip(previews["rules"], [{"user_groups": [1]}, {}]):
+        for preview, config in zip(previews["rules"], [ai_rule["dispatch_config"]["ai_analysis"], second]):
             self.assertNotIn("id", preview)
             self.assertEqual(preview["actions"], [])
             self.assertEqual(preview["dispatch_config"]["ai_analysis"], config)
             self.assertEqual(len(preview["alerts"]), 1)
-            self.assertEqual(preview["alerts"][0]["dispatch_result"]["ai_analysis"], {"user_groups": [1, 2]})
+            self.assertEqual(
+                preview["alerts"][0]["dispatch_result"]["ai_analysis"],
+                {"alert_chat_ids": ["a", "b"], "incident_chat_ids": ["i"]},
+            )
         new_group = match_r.request(
             {**req_data, "assign_group_id": None, "group_name": "Draft", "priority": 2, "rules": [ai_rule, ai_rule]}
         )[0]
@@ -357,6 +366,21 @@ class TestAssignRuleResource(TestCase):
         rule.update({"is_enabled": False})
         data = match_r.request(request_data=req_data)
         self.assertEqual(data[0]["rules"][0]["is_changed"], True)
+
+        # 仅默认通知的告警仍判断 AI 方向，不能用样本重放去改变通知来源。
+        alert.extra_info["strategy"] = {
+            "id": 1,
+            "scenario": "os",
+            "notice": {"options": {"assign_mode": ["only_notice"]}},
+        }
+        noise = {**ai_rule, "dispatch_config": {"noise": True, "noise_scopes": ["dispatch", "ai"]}}
+        with mock.patch("fta_web.assign.resources.AlertQueryHandler.search_raw", return_value=([alert], 1)):
+            high, low = match_r.request({**req_data, "rules": [noise]})
+        hit = high["rules"][0]["alerts"][0]
+        self.assertEqual(hit["noise_scopes"], ["ai"])
+        self.assertEqual(hit["suppressed_noise_scopes"], {"dispatch": "strategy_only_notice"})
+        self.assertEqual(hit["dispatch_result"]["noise_scopes"], ["ai"])
+        self.assertEqual(low["alerts_count"], 0)
 
     @skip("skipping")
     def test_rule_search_api(self):

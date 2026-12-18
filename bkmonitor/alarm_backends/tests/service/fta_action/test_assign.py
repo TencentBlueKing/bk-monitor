@@ -9,6 +9,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import copy
+import json
 import time
 
 from unittest import mock as _mock
@@ -19,6 +20,7 @@ from alarm_backends.core.alert import Alert
 from alarm_backends.core.cache.action_config import ActionConfigCacheManager
 from alarm_backends.core.cache.key import ALERT_SNAPSHOT_KEY
 from alarm_backends.service.alert.builder.processor import AlertBuilder
+from alarm_backends.service.alert.enricher.rule_assign import AssignInfoEnricher
 from alarm_backends.service.alert.manager.checker.upgrade import UpgradeChecker
 from alarm_backends.service.fta_action.tasks import create_actions
 from alarm_backends.tests.service.access.data.config import (
@@ -38,6 +40,7 @@ from alarm_backends.service.fta_action.tasks.alert_assign import (
     BackendAssignMatchManager,
 )
 from api.cmdb.define import Business, Host
+from bkmonitor.action.serializers.assign import BatchSaveAssignRulesSlz
 from bkmonitor.documents import AlertDocument, AlertLog, EventDocument
 from bkmonitor.models import (
     ActionConfig,
@@ -795,6 +798,54 @@ def init_configs():
 
 
 class TestAssignManager:
+    def test_ai_only_noise_preserves_rule_notice_and_itsm_on_rollback(
+        self, setup, alert, user_group_setup, biz_mock, init_configs
+    ):
+        # 策略默认发给组 1，高优先级只关闭 AI，低优先级应改发组 2 并建单。
+        alert.extra_info.strategy.notice.user_groups = [1]
+        alert.extra_info.strategy.notice.options.assign_mode = [AssignMode.ONLY_NOTICE, AssignMode.BY_RULE]
+        setup.user_groups = [2]
+        setup.actions[0].pop("upgrade_config")
+        setup.alert_severity = 0
+        setup.save()
+        high = AlertAssignGroup.objects.create(name="ai", bk_biz_id=2, priority=100)
+        conditions = [
+            {"field": "alert.name", "method": "eq", "value": ["other"], "condition": ""},
+            {"field": "alert.name", "method": "eq", "value": ["test assign"], "condition": "or"},
+        ]
+        rule = {
+            "conditions": conditions,
+            "is_enabled": True,
+            "dispatch_config": {"noise": True, "noise_scopes": ["ai"]},
+        }
+        rule_id = BatchSaveAssignRulesSlz.save_rules(high, [rule])["rules"][0]
+        AssignCacheManager.refresh()
+        AssignCacheManager.clear()
+        new_alert = Alert(data=alert.to_dict())
+        new_alert._is_new = True
+        AssignInfoEnricher([new_alert]).enrich()
+        doc = new_alert.to_document()
+        matched = doc.to_dict()["extra_info"]["matched_rule_info"]
+        assert matched["dispatch_result"] == {"noise": False, "noise_scopes": ["ai"], "ai_analysis": None}
+        assert matched["notice_appointees"] == [2]
+        snapshot = matched["rule_snaps"][str(rule_id)]
+        assert snapshot["conditions"] == conditions
+
+        # 旧刷新器直接复制库内条件。旧执行器对比快照时必须重新匹配，且每个 OR 分支都应跳过。
+        key = AssignCacheManager.GROUP_CACHE_KEY_TEMPLATE.format(bk_biz_id=2, group_id=high.id)
+        (raw,) = json.loads(AssignCacheManager.cache.get(key))
+        assert raw["conditions"] == AlertAssignRule.objects.get(pk=rule_id).conditions
+        legacy = AssignRuleMatch(raw, assign_rule_snap=snapshot, alert=doc)
+        assert legacy.is_changed
+        for name in ("other", "test assign"):
+            assert not legacy.is_matched({"alert.name": name})
+
+        AlertDocument.bulk_create([doc])
+        ids = create_actions(doc.extra_info.strategy["id"], "abnormal", alerts=[doc])
+        tasks = ActionInstance.objects.filter(id__in=ids)
+        assert tasks.get(is_parent_action=True).inputs["notify_info"] == {"weixin": ["admin"]}
+        assert tasks.filter(action_config_id=4444).count() == 1
+
     def test_by_assign(self, alert):
         rule = {
             "id": 1,

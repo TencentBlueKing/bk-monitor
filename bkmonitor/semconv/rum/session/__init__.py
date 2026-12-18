@@ -44,6 +44,7 @@ class SessionSpec(FieldSpec):
     )
     TRACE_COUNT = common.TRACE_COUNT
     ERROR_COUNT = common.ERROR_COUNT
+    JS_ERROR_COUNT = common.JS_ERROR_COUNT
     ACTION_COUNT = common.ACTION_COUNT
     FRUSTRATION_COUNT = common.FRUSTRATION_COUNT
     REQUEST_COUNT = common.REQUEST_COUNT
@@ -54,9 +55,9 @@ class SessionSpec(FieldSpec):
     CLOSE_TIME = common.CLOSE_TIME
     DURATION = common.DURATION
     START_TIME = common.START_TIME
-    VIEW_COUNT = FieldSpec("view_count", _("View 数量"), field_type="long", is_real=False)
-    ENTER_URL_TEMPLATE = FieldSpec("enter_url_template", _("入口视图 URL"), field_type="keyword", is_real=False)
-    EXIT_URL_TEMPLATE = FieldSpec("exit_url_template", _("退出视图 URL"), field_type="keyword", is_real=False)
+    VIEW_COUNT = FieldSpec("view_count", _("页面访问数"), field_type="long", is_real=False)
+    ENTER_URL_TEMPLATE = FieldSpec("enter_url_template", _("入口页面"), field_type="keyword", is_real=False)
+    EXIT_URL_TEMPLATE = FieldSpec("exit_url_template", _("退出页面"), field_type="keyword", is_real=False)
 
     @classmethod
     def fields(cls) -> list[FieldSpec]:

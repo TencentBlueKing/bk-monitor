@@ -67,21 +67,23 @@ class ArchiveViewSet(ModelViewSet):
                     "collector_config_id", [ActionEnum.MANAGE_COLLECTION], ResourceEnum.COLLECTION
                 )
             ]
-        if self.action in ["destroy", "update", "restore", "retrieve"]:
+        if self.action in ["destroy", "update", "restore", "retrieve", "state"]:
             archive_config_id = self.kwargs[self.lookup_field]
             archive_obj = ArchiveConfig.objects.filter(archive_config_id=int(archive_config_id)).first()
             if not archive_obj:
                 raise ArchiveNotFound
             if archive_obj.instance_type == ArchiveInstanceType.INDEX_SET.value:
+                action = ActionEnum.SEARCH_LOG if self.action == "state" else ActionEnum.MANAGE_INDICES
                 return [
                     IAMPermission(
-                        [ActionEnum.MANAGE_INDICES],
+                        [action],
                         [ResourceEnum.INDICES.create_instance(archive_obj.instance_id)],
                     )
                 ]
+            action = ActionEnum.VIEW_COLLECTION if self.action == "state" else ActionEnum.MANAGE_COLLECTION
             return [
                 IAMPermission(
-                    [ActionEnum.MANAGE_COLLECTION],
+                    [action],
                     [ResourceEnum.COLLECTION.create_instance(archive_obj.collector_config_id)],
                 )
             ]

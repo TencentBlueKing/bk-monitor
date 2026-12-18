@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 
 from apps.log_databus.constants import LogPluginInfo
 from apps.log_databus.nodeman_v3.client import get_client
-from apps.log_databus.nodeman_v3.identity import build_sub_config_name
+from apps.log_databus.nodeman_v3.identity import build_sub_config_name, sub_config_names_for_host
 from apps.log_databus.nodeman_v3.models import NodeManV3Binding, NodeManV3SubConfigTarget
 from apps.utils.log import logger
 
@@ -41,11 +41,17 @@ class HostConfigFacts:
     # template_name -> 该模板在主机上实际的落地文件名
     name_by_template: dict[str, str] = field(default_factory=dict)
 
+    def _file(self, config_file_name: str) -> dict:
+        for name in sub_config_names_for_host(config_file_name, self.bk_host_id):
+            if name in self.files:
+                return self.files[name]
+        return {}
+
     def md5_of(self, config_file_name: str) -> str:
-        return (self.files.get(config_file_name) or {}).get("md5") or ""
+        return self._file(config_file_name).get("md5") or ""
 
     def context_of(self, config_file_name: str) -> dict:
-        return (self.files.get(config_file_name) or {}).get("custom_config_context") or {}
+        return self._file(config_file_name).get("custom_config_context") or {}
 
 
 def read_host_config_facts(bk_biz_id: int, bk_host_id: int, plugin_name: str = LogPluginInfo.NAME) -> HostConfigFacts:
@@ -71,7 +77,7 @@ def read_host_config_facts(bk_biz_id: int, bk_host_id: int, plugin_name: str = L
     items = (client.list_config_files(bk_host_id, plugin_name) or {}).get("items") or []
     for item in items:
         config_file_name = item.get("name")
-        if not config_file_name:
+        if not config_file_name or item.get("bk_host_id", bk_host_id) != bk_host_id or item.get("is_main_config"):
             continue
         facts.files[config_file_name] = item
         template_name = item.get("template_name")
@@ -84,14 +90,7 @@ def check_sub_config_name_contract(binding: NodeManV3Binding, facts: HostConfigF
     """
     校验子配置落地文件名规则是否仍然成立，返回失配的模板名列表。
 
-    文件名规则 `<模板名去扩展名>_deploy_<策略ID><扩展名>` 来自 NodeMan 的
-    `internal/backend/dpmgr/utils.go`，现已写进
-    `docs/integration/deploy_policy/specify_plugin_sub_config_template.md`，
-    但仍然是对方可以单方面改的。改了之后我们的本地对账会全面失配，而表现只是
-    「状态页永远显示待下发」—— 没有任何报错，是典型的静默失效。
-
-    这里能做交叉校验是因为接口同时回传 `name` 与 `template_name`：按 template_name 找到
-    主机上那份文件，再拿它的真实 name 与我们推导的名字比。这是留档 §1.4 一直缺的在线信号。
+    同一台主机可使用同一模板下发多个策略，按本策略和目标主机的完整文件名核对。
     """
     if not binding.deploy_policy_id:
         return []
@@ -102,7 +101,10 @@ def check_sub_config_name_contract(binding: NodeManV3Binding, facts: HostConfigF
         if not actual:
             # 模板在主机上压根不存在，属于「没下发」而不是「命名规则变了」，不在本函数职责内
             continue
-        if actual != build_sub_config_name(template_name, binding.deploy_policy_id):
+        names = sub_config_names_for_host(
+            build_sub_config_name(template_name, binding.deploy_policy_id), facts.bk_host_id
+        )
+        if sum(facts.files.get(name, {}).get("template_name") == template_name for name in names) != 1:
             mismatched.append(template_name)
 
     if mismatched:

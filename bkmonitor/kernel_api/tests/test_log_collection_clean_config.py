@@ -9,6 +9,7 @@ from core.drf_resource import api
 from kernel_api.resource.log_collection_clean_config import (
     SUPPORTED_ETL_CONFIGS,
     UpdateLogCollectorCleanConfigResource,
+    UpdateLogCollectorStorageResource,
     build_clean_config_readback,
 )
 from kernel_api.views.v4.log_collection_clean_config import (
@@ -173,6 +174,7 @@ def test_update_clean_config_forwards_complete_payload_and_returns_readback(monk
     update_clean_config.assert_called_once_with(
         collector_config_id=101,
         enforce_permission=True,
+        sync_result_table=True,
         bk_username="alice",
         table_id="app_log",
         etl_config="bk_log_delimiter",
@@ -193,6 +195,7 @@ def test_update_clean_config_forwards_complete_payload_and_returns_readback(monk
     )
     assert get_collector.call_count == 2
     assert result["requested_by"] == "alice"
+    assert result["ignored_fields"] == []
     assert result["readback"]["clean_config"]["etl_params"]["retain_original_text"] is False
     assert result["readback"]["storage"]["allocation_min_days"] == 0
     assert result["readback"]["storage"]["storage_replies"] == 0
@@ -289,3 +292,207 @@ def test_build_clean_config_readback_handles_non_json_values_without_leaking_unr
     assert result["clean_config"]["etl_params"] == {}
     assert result["clean_config"]["fields"] == []
     assert "raw_config" not in result
+
+
+@pytest.mark.parametrize("etl_config", ["bk_log_text", "bk_log_json", "bk_log_regexp", "bk_log_delimiter"])
+def test_clean_config_sanitizes_echoed_builtins_but_keeps_log_time_collisions(etl_config):
+    collector = {
+        "etl_config": etl_config,
+        "fields": [{"field_name": name, "is_built_in": True} for name in ("path", "log", "time")],
+    }
+    fields = [
+        {"field_name": "PATH", "is_built_in": False},
+        {"alias_name": "__ext"},
+        {"field_name": "serverIp"},
+        {"field_name": "log", "is_built_in": True},
+        {"field_name": "log"},
+        {"field_name": "time"},
+        {"field_name": "path", "alias_name": "user_path"},
+    ]
+    prepared, ignored = UpdateLogCollectorCleanConfigResource().prepare_write(
+        collector, 7, build_request_data(etl_config=etl_config, fields=fields)
+    )
+    assert prepared["fields"] == ([] if etl_config == "bk_log_text" else fields[-3:])
+    if etl_config == "bk_log_text":
+        assert len(ignored) == len(fields)
+        assert all(item["reason"] == "bk_log_text_ignores_fields" for item in ignored)
+    else:
+        assert ignored == [
+            {"field_name": "PATH", "alias_name": "", "reason": "built_in_field"},
+            {"field_name": "", "alias_name": "__ext", "reason": "built_in_field"},
+            {"field_name": "serverIp", "alias_name": "", "reason": "built_in_field"},
+            {"field_name": "log", "alias_name": "", "reason": "built_in_field"},
+        ]
+    assert build_clean_config_readback(collector)["clean_config"]["fields"] == []
+
+
+@pytest.mark.parametrize(
+    "options,invalid",
+    [
+        ({}, "non_field_errors"),
+        ({"es_shards": 0}, "es_shards"),
+        ({"fields": []}, "fields"),
+        ({"storage_cluster_id": 501, "confirm": False}, "confirm"),
+        ({"sync_result_table": False}, "sync_result_table"),
+    ],
+)
+def test_storage_serializer_rejects_empty_or_out_of_scope_write(options, invalid):
+    data = {"collector_config_id": 101, "bk_biz_id": 7, "confirm": True, **options}
+    serializer = UpdateLogCollectorStorageResource.RequestSerializer(data=data)
+    assert not serializer.is_valid()
+    assert invalid in serializer.errors
+
+
+@pytest.fixture
+def storage_backend(monkeypatch):
+    collector = {
+        "bk_biz_id": 7,
+        "collector_config_id": 101,
+        "table_id": "app_log",
+        "etl_config": "bk_log_json",
+        "storage_cluster_id": "501",
+        "retention": 5,
+        "storage_shards_nums": 2,
+        "storage_replies": 1,
+        "allocation_min_days": 1,
+        "etl_params": '{"retain_extra_json": true, "ext_json_config": {"expand_depth": 2, "other": 1},'
+        '"metadata_fields": [{"field_name": "part", "value": "", "metadata_type": "path", "other": 1}],'
+        '"other": 1}',
+        "fields": '[{"field_name": "level", "option": {}, "other": 1}, {"field_name": "path", "is_built_in": true}]',
+    }
+    cluster = {
+        "storage_cluster_id": 501,
+        "enable_hot_warm": True,
+        "setup_config": {
+            "retention_days_default": 7,
+            "number_of_replicas_default": 0,
+            "es_shards_default": 1,
+            "retention_days_max": 7,
+            "number_of_replicas_max": 1,
+            "es_shards_max": 2,
+        },
+    }
+    read = Mock(return_value=collector)
+    write = Mock(return_value={"retention": 7})
+    monkeypatch.setattr("kernel_api.resource.log_collection_clean_config.get_request_username", lambda: "tester")
+    monkeypatch.setattr(api.log_search, "bk_log_search_cluster_groups", Mock(return_value=[cluster]))
+    monkeypatch.setattr(api.log_search, "data_bus_collectors", read)
+    monkeypatch.setattr(api.log_search, "update_log_collector_clean_config", write)
+    return collector, cluster, read, write
+
+
+def update_storage(**options):
+    serializer = UpdateLogCollectorStorageResource.RequestSerializer(
+        data={"collector_config_id": 101, "bk_biz_id": 7, "confirm": True, **options}
+    )
+    assert serializer.is_valid(), serializer.errors
+    return UpdateLogCollectorStorageResource().perform_request(serializer.validated_data)
+
+
+@pytest.mark.parametrize(
+    "switched,current_retention,expected_retention",
+    [
+        (False, 5, 5),
+        (True, 5, 5),
+        (True, None, 7),
+    ],
+)
+def test_storage_write_sends_storage_only_without_overwriting_clean_config(
+    storage_backend, switched, current_retention, expected_retention
+):
+    collector, _, read, write = storage_backend
+    collector["retention"] = current_retention
+    if switched:
+        collector["storage_cluster_id"] = -1
+    read.side_effect = [collector, {**collector, "storage_cluster_id": 501, "retention": expected_retention}]
+    result = update_storage(storage_cluster_id=501)
+    write.assert_called_once_with(
+        collector_config_id=101,
+        enforce_permission=True,
+        bk_username="tester",
+        sync_result_table=True,
+        storage_only=True,
+        storage_cluster_id=501,
+        retention=expected_retention,
+        allocation_min_days=0 if switched else 1,
+        es_shards=1 if switched else 2,
+        storage_replies=0 if switched else 1,
+    )
+    assert read.call_count == 2
+    assert result["ignored_fields"] == []
+    assert result["write_result"] == {"retention": 7}
+    assert result["readback"]["storage"]["storage_cluster_id"] == 501
+    assert result["status_query"]["arguments"] == {"bk_biz_id": 7, "collector_config_id": 101}
+
+
+def test_storage_only_text_sends_explicit_zeroes_without_clean_snapshot(storage_backend):
+    collector, _, _, write = storage_backend
+    collector.update(
+        table_id="",
+        collector_config_name_en="app_log",
+        etl_config="bk_log_text",
+        etl_params='{"retain_original_text": true, "ext_json_config": null, "metadata_fields": null}',
+    )
+    update_storage(storage_replies=0, allocation_min_days=0)
+    payload = write.call_args.kwargs
+    assert payload["storage_only"] is True
+    for clean_key in ("table_id", "etl_config", "etl_params", "fields"):
+        assert clean_key not in payload
+    assert payload["allocation_min_days"] == payload["storage_replies"] == 0
+    assert payload["retention"] == 5
+
+
+def test_downstream_log_search_clean_config_serializer_supports_storage_only():
+    serializer_cls = api.log_search.update_log_collector_clean_config.RequestSerializer
+    storage_only = serializer_cls(
+        data={
+            "collector_config_id": 101,
+            "storage_only": True,
+            "sync_result_table": True,
+            "storage_cluster_id": 501,
+            "retention": 7,
+            "allocation_min_days": 0,
+            "storage_replies": 0,
+            "es_shards": 1,
+        }
+    )
+    assert storage_only.is_valid(), storage_only.errors
+
+    missing_clean = serializer_cls(
+        data={
+            "collector_config_id": 101,
+            "storage_cluster_id": 501,
+            "retention": 7,
+            "allocation_min_days": 0,
+            "storage_replies": 0,
+            "es_shards": 1,
+        }
+    )
+    assert not missing_clean.is_valid()
+    for clean_key in ("table_id", "etl_config", "etl_params", "fields"):
+        assert clean_key in missing_clean.errors
+
+
+@pytest.mark.parametrize(
+    "overrides,cluster_overrides,options,error",
+    [
+        ({"table_id": ""}, {}, {"retention": 7}, "not initialized"),
+        ({"etl_config": "custom"}, {}, {"retention": 7}, "unsupported clean type"),
+        ({"storage_cluster_id": -1}, {}, {"retention": 7}, "specify storage_cluster_id"),
+        ({}, {}, {"storage_cluster_id": 502}, "not available"),
+        ({}, {"enable_hot_warm": False}, {"allocation_min_days": 1}, "hot-warm"),
+        ({}, {}, {"allocation_min_days": 6}, "cannot exceed retention"),
+        ({}, {}, {"retention": 8}, "exceeds"),
+        ({"storage_cluster_id": 500, "retention": 30}, {}, {"storage_cluster_id": 501}, "exceeds"),
+        ({}, {}, {"storage_replies": 2}, "exceeds"),
+        ({}, {}, {"es_shards": 3}, "exceeds"),
+    ],
+)
+def test_invalid_storage_update_never_writes(storage_backend, overrides, cluster_overrides, options, error):
+    collector, cluster, read, write = storage_backend
+    collector.update(overrides)
+    cluster.update(cluster_overrides)
+    with pytest.raises(ValidationError, match=error):
+        update_storage(**options)
+    read.assert_called_once()
+    write.assert_not_called()

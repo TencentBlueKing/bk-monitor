@@ -125,12 +125,16 @@ class DataIdConfig(DataLinkResourceConfigBase):
         verbose_name_plural = verbose_name
         unique_together = (("bk_tenant_id", "namespace", "name"),)
 
+    # 旧 Worker 注册时不写此列，NULL 表示原 DataId，沿用 ETL 推导的 eventType。
+    event_type_override = models.CharField(max_length=16, blank=True, null=True)
+
     def compose_predefined_config(self, data_source: "DataSource") -> dict[str, Any]:
         """按监控已有的 Data ID、Kafka 通道和 topic 注册 DataId。"""
+        is_log_source = (
+            data_source.etl_config in LOG_EVENT_ETL_CONFIGS or data_source.etl_config in UPTIMECHECK_V4_ETL_CONFIGS
+        )
         config = self.compose_config(
-            event_type="log"
-            if data_source.etl_config in LOG_EVENT_ETL_CONFIGS or data_source.etl_config in UPTIMECHECK_V4_ETL_CONFIGS
-            else "metric",
+            event_type=self.event_type_override or ("log" if is_log_source else "metric"),
             alias=data_source.data_name,
         )
         channel = {"kind": "KafkaChannel", "namespace": self.namespace, "name": data_source.mq_cluster.cluster_name}
@@ -1328,7 +1332,6 @@ class LogClusteringSinkConfig(DataLinkResourceConfigBase):
             "binding": self.binding,
             "kafka_resource": self.kafka_resource,
             "pattern_store": self.pattern_store,
-            "runtime_cluster": self.runtime_cluster,
         }
         missing = [field for field, value in required.items() if not value]
         if missing:
@@ -1352,7 +1355,6 @@ class LogClusteringSinkConfig(DataLinkResourceConfigBase):
                 "clustering": {
                     "kafka_resource": {{kafka_resource}},
                     "pattern_store": {{pattern_store}},
-                    "runtime_cluster": {{runtime_cluster}},
                     {% if recovery_resource %}
                     "recovery_resource": {{recovery_resource}},
                     {% endif %}
@@ -1370,7 +1372,6 @@ class LogClusteringSinkConfig(DataLinkResourceConfigBase):
             "kafka_resource": json.dumps(self.kafka_resource),
             "pattern_store": json.dumps(self._bkbase_refs(self.pattern_store)),
             "result": json.dumps(self._bkbase_refs(self.result or {"mode": "update_original"})),
-            "runtime_cluster": json.dumps(self.runtime_cluster),
             "recovery_resource": json.dumps(self.recovery_resource) if self.recovery_resource else None,
             "binding": json.dumps(self.binding),
         }

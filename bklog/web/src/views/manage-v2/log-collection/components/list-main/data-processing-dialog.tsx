@@ -40,13 +40,15 @@ export default defineComponent({
   props: {
     visible: { type: Boolean, default: false },
     collectorConfigId: { type: [Number, String], default: '' },
+    bkDataId: { type: [Number, String], default: '' },
   },
   emits: ['close'],
   setup(props, { emit }) {
     const { t } = useLocale();
     const state = useNamespaceAuthorization();
     const confirmRef = ref<{ show: () => void; hide: () => void } | null>(null);
-    const targetUrl = ref('');
+    const isAuthorized = computed(() => !!state.selectedNamespace.value?.is_authorized);
+    const bkDataId = computed(() => state.selectedNamespace.value?.bk_data_id ?? props.bkDataId);
     const selectedLabel = computed(() =>
       state.selectedNamespace.value ? namespaceLabel(state.selectedNamespace.value) : '',
     );
@@ -55,11 +57,15 @@ export default defineComponent({
     );
     const syncHint = () => t('您可以针对这部分数据进行清洗配置等操作，不会影响该采集。是否确认？');
     const canConfirm = computed(
-      () => !!state.selectedNamespace.value && !state.loading.value && !state.submitting.value,
+      () =>
+        !!state.selectedNamespace.value &&
+        !state.loading.value &&
+        !state.submitting.value &&
+        (!isAuthorized.value || !!bkDataId.value),
     );
     const confirmText = computed(() => {
       if (state.submitting.value) return t('授权中');
-      return targetUrl.value ? t('前往') : t('确定');
+      return isAuthorized.value ? t('前往') : t('确定');
     });
 
     const close = () => {
@@ -72,7 +78,6 @@ export default defineComponent({
       () => [props.visible, props.collectorConfigId],
       () => {
         confirmRef.value?.hide();
-        targetUrl.value = '';
         if (props.visible) void state.load(props.collectorConfigId);
         else state.reset();
       },
@@ -80,17 +85,17 @@ export default defineComponent({
     );
 
     const confirmAuthorization = async () => {
-      if (!canConfirm.value) return;
+      if (!canConfirm.value || isAuthorized.value) return;
       confirmRef.value?.hide();
-      const data = await state.authorize();
-      if (!data) return;
-      targetUrl.value = namespaceDataSourceUrl(window.BKBASE_V4_URL, data);
+      await state.authorize();
     };
 
     const handleConfirm = () => {
-      if (!canConfirm.value) return;
-      if (targetUrl.value) {
-        window.open(targetUrl.value, '_blank', 'noopener,noreferrer');
+      const namespace = state.selectedNamespace.value;
+      if (!namespace || !canConfirm.value) return;
+      if (namespace.is_authorized) {
+        const url = namespaceDataSourceUrl(window.BKBASE_V4_URL, { name: namespace.name, bk_data_id: bkDataId.value });
+        window.open(url, '_blank', 'noopener,noreferrer');
         close();
         return;
       }
@@ -208,7 +213,6 @@ export default defineComponent({
               class='namespace-select'
               onInput={(name: string) => {
                 confirmRef.value?.hide();
-                if (name !== state.selectedName.value) targetUrl.value = '';
                 state.selectedName.value = name;
               }}
             >
@@ -226,7 +230,7 @@ export default defineComponent({
                 </bk-option>
               ))}
             </bk-select>
-            {state.selectedNamespace.value && (
+            {state.selectedNamespace.value && !isAuthorized.value && (
               <div class='namespace-description'>
                 <div>{syncDescription.value}</div>
                 <div>{syncHint()}</div>

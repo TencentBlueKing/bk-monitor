@@ -42,6 +42,18 @@ def view_config(mode: str, precomputed: bool = False) -> dict[str, Any]:
         return RumViewConfigResource().request({"bk_biz_id": 2, "app_name": "test", "mode": mode})
 
 
+def test_span_field_aliases():
+    aliases = {field["field_name"]: field["field_alias"] for field in view_config("span")["fields"]}
+    assert aliases["attributes.view.url_template"] == "页面"
+    assert aliases["attributes.view.previous_url_template"] == "上一页面"
+    assert aliases["attributes.user.id"] == "用户"
+    assert aliases["attributes.action.end_reason"] == "操作结束原因"
+    assert aliases["attributes.action.position.x"] == "点击横坐标"
+    assert aliases["attributes.action.position.y"] == "点击纵坐标"
+    assert aliases["attributes.action.target.width"] == "操作元素宽度"
+    assert aliases["attributes.action.target.height"] == "操作元素高度"
+
+
 @pytest.mark.parametrize(
     "mode, precomputed", [("span", False), ("view", False), ("view", True), ("session", False), ("session", True)]
 )
@@ -55,7 +67,9 @@ def test_column_layouts_reference_available_fields_and_preserve_query_capabiliti
     if mode == "session":
         expected.add("attributes.session.id")
     if mode == "span":
-        expected.update({"span_name", "attributes.error.source", "attributes.resource.size"})
+        expected.update(
+            {"span_name", "attributes.error.source", "attributes.resource.size", "attributes.websocket.phase"}
+        )
     assert "display.action.target" not in fields
     assert set(composites) == expected
     for name, field in composites.items():
@@ -97,10 +111,10 @@ def test_column_layouts_reference_available_fields_and_preserve_query_capabiliti
     assert "resource.user_agent.name" in fields
     assert "resource.user_agent.name" not in config["display_fields"]
     assert all(not name.startswith("display.") for group in config["groups"] for name in group["field_names"])
-    for defaults in config.get("span_type_display_fields", {}).values():
+    for span_type, defaults in config.get("span_type_display_fields", {}).items():
         assert set(defaults) <= fields.keys()
         assert len(defaults) == len(set(defaults))
-        assert defaults[-1] == "end_time"
+        assert defaults[-1] == ("start_time" if span_type == "websocket" else "end_time")
     if mode == "span":
         assert config["display_fields"] == [
             "span_name",
@@ -151,6 +165,39 @@ def test_column_layouts_reference_available_fields_and_preserve_query_capabiliti
         ]
         assert fields["enter_url_template"]["is_searchable"] == precomputed
         assert bool(fields["enter_url_template"]["supported_operations"]) == precomputed
+
+
+def test_websocket_event_columns_and_filters():
+    config = view_config("span")
+    fields = {field["field_name"]: field for field in config["fields"]}
+    phase = "attributes.websocket.phase"
+    connection_id = "attributes.websocket.connection.id"
+    assert config["span_type_display_fields"]["websocket"] == [
+        "span_name",
+        phase,
+        connection_id,
+        "attributes.view.url_template",
+        "virtual.browser",
+        "attributes.user.id",
+        "start_time",
+    ]
+    assert {phase, connection_id} <= set(config["span_type_resident_fields"]["websocket"])
+    group = next(group for group in config["groups"] if group["name"] == "WEBSOCKET")
+    assert group["supported_span_types"] == ["websocket"]
+    assert set(group["field_names"]) == {name for name in fields if name.startswith("attributes.websocket.")}
+    assert fields[connection_id]["is_list"] and fields[connection_id]["is_searchable"]
+    assert not fields[connection_id]["is_agg"]
+    assert "equal" in {operation["operator"] for operation in fields[connection_id]["supported_operations"]}
+    assert [option["value"] for option in fields[phase]["option_values"]] == ["connect", "open", "error", "close"]
+    assert fields[phase]["extra_config"]["composite"]["sections"] == [
+        {"items": [{"field_name": phase}]},
+        {
+            "items": [
+                {"field_name": "attributes.websocket.error.phase", "show_if": {phase: ["error"]}},
+                {"field_name": "attributes.websocket.close.code", "show_if": {phase: ["close"]}},
+            ]
+        },
+    ]
 
 
 def test_page_column_has_identical_members_in_span_and_view():
@@ -261,14 +308,12 @@ def test_view_config_includes_frontend_selection_rules():
         "attributes.view.loading_type",
         "virtual.viewport",
     ]
+    assert "attributes.span_type" not in badges
     subtitle = layout["sections"][1]
-    assert {item["field_name"]: item["type"] for item in subtitle["items"] if "type" in item} == {
-        "attributes.view.url": "link",
-        "attributes.url.full": "link",
-    }
-    assert {item["field_name"]: item["show_if"] for item in subtitle["items"]} == {
-        "attributes.action.target.selector": {"attributes.span_type": ["action"]},
-        "status.message": {"attributes.span_type": ["error"]},
-        "attributes.view.url": {"attributes.span_type": ["view"]},
-        "attributes.url.full": {"attributes.span_type": ["resource"]},
-    }
+    assert subtitle["items"] == [
+        {"field_name": "attributes.action.target.selector", "show_if": {"attributes.span_type": ["action"]}},
+        {"field_name": "status.message", "show_if": {"attributes.span_type": ["error"]}},
+        {"field_name": "attributes.view.url", "type": "link", "show_if": {"attributes.span_type": ["view"]}},
+        {"field_name": "attributes.url.full", "type": "link", "show_if": {"attributes.span_type": ["resource"]}},
+        {"field_name": "attributes.url.full", "show_if": {"attributes.span_type": ["websocket"]}},
+    ]

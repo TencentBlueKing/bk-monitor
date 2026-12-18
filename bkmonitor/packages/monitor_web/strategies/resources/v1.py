@@ -32,6 +32,7 @@ from bkmonitor.models import (
 )
 from bkmonitor.models.metric_list_cache import MetricListCache
 from bkmonitor.strategy.new_strategy import Strategy, get_metric_id
+from bkmonitor.strategy.strict_kpi import BKFARA_RESOURCE, KPI_BKM
 from bkmonitor.utils.request import get_request, get_request_tenant_id
 from bkmonitor.utils.time_tools import strftime_local
 from bkmonitor.utils.user import get_global_user
@@ -1491,6 +1492,9 @@ class DeleteStrategyConfigResource(Resource):
         else:
             strategy_ids = params["ids"]
 
+        # 删除屏蔽前校验整批策略，避免拒绝删除后丢失原有屏蔽。
+        StrategyModel.ensure_editable(strategy_ids)
+
         # 删除相关联的屏蔽
         from bkmonitor.models import Shield
 
@@ -1702,6 +1706,10 @@ class StrategyConfigResource(Resource):
             if query_config.data_type_label != DataTypeLabel.TIME_SERIES:
                 continue
 
+            route = getattr(query_config, "intelligent_detect", {}) or {}
+            if route.get("use_sdk") or route.get(BKFARA_RESOURCE) == KPI_BKM:
+                continue
+
             # 如果查询条件中存在特殊的方法，则报错
             for condition in query_config.agg_condition:
                 if condition["method"] in AdvanceConditionMethod:
@@ -1911,10 +1919,20 @@ class BulkEditStrategyResource(Resource):
         edit_data = params["edit_data"]
 
         strategies = StrategyModel.objects.filter(bk_biz_id=bk_biz_id, id__in=params["id_list"])
+        if set(edit_data) == {"is_enabled"}:
+            # 旧接口会重写整条策略，内置策略的开关单独走局部更新。
+            managed_ids = [strategy.id for strategy in strategies if strategy.bcs_rule_key]
+            if managed_ids:
+                resource.strategies.update_partial_strategy_v2(
+                    bk_biz_id=bk_biz_id, ids=managed_ids, edit_data=edit_data
+                )
+                strategies = strategies.filter(bcs_rule_key__isnull=True)
+        else:
+            StrategyModel.ensure_editable(params["id_list"])
 
         for strategy in Strategy.from_models(strategies):
             self.update(strategy, edit_data)
-            strategy.save()
+            strategy.save(save_algorithm=False)
 
         self.refresh_target_cache(strategies, edit_data)
 

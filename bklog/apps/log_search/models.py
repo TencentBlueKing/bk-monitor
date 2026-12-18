@@ -22,6 +22,7 @@ the project delivered to anyone in the future.
 import datetime
 import hashlib
 import os
+import sys
 import time
 from collections import defaultdict
 from contextlib import contextmanager
@@ -30,8 +31,9 @@ from typing import Any
 import arrow
 from django.conf import settings
 from django.core.cache import cache
+from django.core.cache.backends.locmem import LocMemCache
 from django.db import connection, models
-from django.db.models import Q, Value
+from django.db.models import Exists, OuterRef, Q, Value
 from django.db.models.fields.json import KeyTransform, KeyTransformExact
 from django.db.models.functions import Cast
 from django.db.transaction import atomic
@@ -119,7 +121,12 @@ from bkm_ipchooser.constants import CommonEnum
 from bkm_space.api import AbstractSpaceApi
 from bkm_space.define import Space as SpaceDefine
 from bkm_space.define import SpaceTypeEnum
-from bkm_space.utils import bk_biz_id_to_space_uid, parse_space_uid, space_uid_to_bk_biz_id
+from bkm_space.utils import (
+    batch_space_uid_to_bk_biz_id,
+    bk_biz_id_to_space_uid,
+    parse_space_uid,
+    space_uid_to_bk_biz_id,
+)
 
 
 class GlobalConfig(models.Model):
@@ -561,8 +568,9 @@ class LogIndexSet(SoftDeleteModel):
         from bkm_space.api import SpaceApi
 
         bk_biz_ids, cmdb_biz_ids = set(), set()
+        bk_biz_id_map = batch_space_uid_to_bk_biz_id(space_uids)
         for space_uid in space_uids:
-            bk_biz_id = space_uid_to_bk_biz_id(space_uid)
+            bk_biz_id = bk_biz_id_map.get(space_uid, 0)
             if bk_biz_id:
                 bk_biz_ids.add(str(bk_biz_id))
             # 非 BKCC 空间的 bk_biz_id 是负数，配置方填的是关联的 CMDB 业务
@@ -758,7 +766,6 @@ class LogIndexSet(SoftDeleteModel):
                 # 拿到的是 filters 为空的全量路由，数据隔离形同虚设
                 index_set[PLATFORM_INDEX_OWNER_SPACE_UID_FIELD] = index_set["space_uid"]
                 index_set["space_uid"] = current_space_uid
-            index_set["bk_biz_id"] = space_uid_to_bk_biz_id(index_set["space_uid"])
             # 排除场景化检索路由标签（tag_type=scene），仅后端使用，不暴露给前端
             index_set["tags"] = [
                 tag
@@ -773,6 +780,10 @@ class LogIndexSet(SoftDeleteModel):
             for del_field in ["tag_ids"]:
                 index_set.pop(del_field)
             result.append(index_set)
+
+        bk_biz_ids = batch_space_uid_to_bk_biz_id(index_set["space_uid"] for index_set in result)
+        for index_set in result:
+            index_set["bk_biz_id"] = bk_biz_ids[index_set["space_uid"]]
 
         return sorted(result, key=lambda i: i["is_favorite"], reverse=True)
 
@@ -2179,10 +2190,42 @@ class Space(SoftDeleteModel):
         return cls.objects.filter(bk_tenant_id=tenant_id).values_list("space_uid", flat=True)
 
 
+_SPACE_DETAIL_CACHE = LocMemCache("bklog_space_detail", {"OPTIONS": {"MAX_ENTRIES": 5000}})
+
+
 class SpaceApi(AbstractSpaceApi):
     """
     空间的API实现
     """
+
+    # 进程内短缓存（测试默认关闭以避免用例间串缓存，单测可显式开启验证）
+    SPACE_DETAIL_CACHE_TTL = 0 if "test" in sys.argv else 60
+
+    @classmethod
+    def _space_detail_cache_key(cls, space_uid: str = "", id: int = 0) -> str:
+        if space_uid and id:
+            # 双参数查询可能回退到另一空间，不能复用单参数缓存。
+            return ""
+        if space_uid:
+            return f"uid:{space_uid}"
+        if id:
+            return f"id:{id}"
+        return ""
+
+    @classmethod
+    def clear_space_detail_cache(cls) -> None:
+        _SPACE_DETAIL_CACHE.clear()
+
+    @classmethod
+    def _get_space_detail_from_metadata(cls, space_uid: str = "", id: int = 0) -> None | SpaceDefine:
+        if space_uid:
+            space_type, space_id = cls.parse_space_uid(space_uid)
+            return SpaceDefine.from_dict(
+                TransferApi.get_space_detail({"space_type_id": space_type, "space_id": space_id, "no_request": True})
+            )
+        if id:
+            return SpaceDefine.from_dict(TransferApi.get_space_detail({"id": id, "no_request": True}))
+        return None
 
     @classmethod
     def _init_space(cls, space: Space) -> SpaceDefine:
@@ -2203,40 +2246,71 @@ class SpaceApi(AbstractSpaceApi):
 
     @classmethod
     def get_space_detail(cls, space_uid: str = "", id: int = 0) -> None | SpaceDefine:
+        ttl = cls.SPACE_DETAIL_CACHE_TTL
+        cache_key = cls._space_detail_cache_key(space_uid=space_uid, id=id) if ttl > 0 else ""
+        if cache_key:
+            cached_space = _SPACE_DETAIL_CACHE.get(cache_key)
+            if cached_space is not None:
+                return cached_space
+
         space = None
         if space_uid:
             space = Space.objects.filter(space_uid=space_uid).first()
         if not space and id:
             space = Space.objects.filter(id=id).first()
-        if space:
-            return cls._init_space(space)
 
-        # 如果 db 中找不到，则直接请求 metadata
-        if space_uid:
-            space_type, space_id = cls.parse_space_uid(space_uid)
-            return SpaceDefine.from_dict(
-                TransferApi.get_space_detail({"space_type_id": space_type, "space_id": space_id, "no_request": True})
-            )
-        if id:
-            return SpaceDefine.from_dict(TransferApi.get_space_detail({"id": id, "no_request": True}))
+        space_detail = (
+            cls._init_space(space) if space else cls._get_space_detail_from_metadata(space_uid=space_uid, id=id)
+        )
+        if cache_key and space_detail is not None:
+            _SPACE_DETAIL_CACHE.set(cache_key, space_detail, timeout=ttl)
+        return space_detail
 
     @classmethod
     def batch_get_space_detail(cls, space_uids: set[str]) -> dict:
+        space_uids = {uid for uid in space_uids if uid}
         if not space_uids:
             return {}
 
-        objs = Space.objects.filter(space_uid__in=space_uids)
+        ttl = cls.SPACE_DETAIL_CACHE_TTL
+        space_detail_map = {}
+        missing_uids = set(space_uids)
+        if ttl > 0:
+            key_to_uid = {cls._space_detail_cache_key(space_uid=uid): uid for uid in space_uids}
+            cached_map = _SPACE_DETAIL_CACHE.get_many(list(key_to_uid.keys()))
+            for cache_key, space_detail in cached_map.items():
+                if space_detail is not None:
+                    uid = key_to_uid[cache_key]
+                    space_detail_map[uid] = space_detail
+                    missing_uids.discard(uid)
 
-        space_detail_map = {obj.space_uid: cls._init_space(obj) for obj in objs}
+        if not missing_uids:
+            return space_detail_map
 
-        need_http_space_uids = space_uids - set(space_detail_map.keys())
+        # 由数据库判断 UID 是否等价，并与单查一致地保留主键最小的记录。
+        earlier_spaces = Space.objects.filter(space_uid=OuterRef("space_uid"), pk__lt=OuterRef("pk"))
+        spaces = list(Space.objects.filter(space_uid__in=missing_uids).filter(~Exists(earlier_spaces)))
+        fetched_map = {space.space_uid: cls._init_space(space) for space in spaces if space.space_uid in missing_uids}
 
-        for space_uid in need_http_space_uids:
-            space_type, space_id = cls.parse_space_uid(space_uid)
-            space_detail_map[space_uid] = SpaceDefine.from_dict(
-                TransferApi.get_space_detail({"space_type_id": space_type, "space_id": space_id, "no_request": True})
-            )
+        unresolved_uids = missing_uids - fetched_map.keys()
+        if not spaces:
+            # 批查返回 0 行说明本地库中无任何匹配（含大小写/重音变体），直接回源 metadata 避免冗余空查
+            for space_uid in unresolved_uids:
+                fetched_map[space_uid] = cls._get_space_detail_from_metadata(space_uid=space_uid)
+        else:
+            for space_uid in unresolved_uids:
+                fetched_map[space_uid] = cls.get_space_detail(space_uid=space_uid)
 
+        if ttl > 0:
+            to_cache = {
+                cls._space_detail_cache_key(space_uid=uid): detail
+                for uid, detail in fetched_map.items()
+                if detail is not None
+            }
+            if to_cache:
+                _SPACE_DETAIL_CACHE.set_many(to_cache, timeout=ttl)
+
+        space_detail_map.update(fetched_map)
         return space_detail_map
 
     @classmethod

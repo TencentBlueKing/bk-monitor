@@ -340,13 +340,16 @@ class ListApplicationInfoResource(Resource):
             ).values_list("level_key", "config_value")
         )
         biz_trpc_apps = settings.APM_TRPC_APPS.get(str(bk_biz_id)) or []
+        is_trpc_biz = "*" in biz_trpc_apps
         for app in apps:
             app_name = app["app_name"]
             app_id_str = str(app["application_id"])
             if app_id_str in amc_dict:
                 app["view_config"] = amc_dict[app_id_str]
             else:
-                app["view_config"] = TRPC_TRACE_VIEW_CONFIG if app_name in biz_trpc_apps else DEFAULT_TRACE_VIEW_CONFIG
+                app["view_config"] = (
+                    TRPC_TRACE_VIEW_CONFIG if is_trpc_biz or app_name in biz_trpc_apps else DEFAULT_TRACE_VIEW_CONFIG
+                )
         return apps
 
 

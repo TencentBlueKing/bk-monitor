@@ -251,6 +251,19 @@ RUM_SEARCH_PAGE_GROUPS: dict[str, list[dict]] = {
             ],
         },
         {
+            "name": "WEBSOCKET",
+            "alias": "WebSocket",
+            "supported_span_types": [RumSpanType.WEBSOCKET.value],
+            "field_names": [
+                "attributes.websocket.phase",
+                "attributes.websocket.connection.id",
+                "attributes.websocket.error.phase",
+                "attributes.websocket.close.code",
+                "attributes.websocket.close.was_clean",
+                "attributes.websocket.close.reason",
+            ],
+        },
+        {
             "name": "VIEW",
             "alias": _("视图"),
             "supported_span_types": [RumSpanType.VIEW.value],
@@ -314,6 +327,13 @@ for _mode, _spec in (("view", ViewSpec), ("session", SessionSpec)):
                 for field in _spec.fields()
                 if field.field_name.startswith("attributes.view.")
                 or field.field_name in {"enter_url_template", "exit_url_template"}
+            ],
+        },
+        {
+            "name": "TIMING",
+            "alias": _("页面时序"),
+            "field_names": [
+                field.field_name for field in _spec.fields() if field.field_name.startswith("attributes.timing.")
             ],
         },
         {

@@ -259,6 +259,8 @@ class QueryHelper:
     def _build_unify_query(cls, query_body: dict[str, Any]) -> UnifyQuery:
         data_sources: list[DataSource] = []
         for query_config in query_body["query_configs"]:
+            if "data_source_label" not in query_config or "data_type_label" not in query_config:
+                continue
             data_source_class = load_data_source(query_config["data_source_label"], query_config["data_type_label"])
             data_source = data_source_class(
                 bk_biz_id=query_body["bk_biz_id"], use_full_index_names=True, **query_config
@@ -277,16 +279,30 @@ class QueryHelper:
         return cls._get_query_func(query_body)(cls._build_unify_query(query_body), query_body)
 
     @classmethod
+    def query_scroll_log(cls, query_body: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+        unify_query: UnifyQuery = cls._build_unify_query(query_body)
+        return unify_query.query_scroll_log(
+            start_time=query_body["start_time"],
+            end_time=query_body["end_time"],
+            limit=query_body["limit"],
+            order_by=query_body["order_by"],
+            time_alignment=query_body["is_time_align"],
+            clear_cache=query_body.get("clear_cache", False),
+        )
+
+    @classmethod
     def query_log_with_total(cls, query_body: dict[str, Any]) -> tuple[list[dict[str, Any]], int | None]:
         configs = query_body["query_configs"]
         if (
             len(configs) != 1
+            or "data_source_label" not in configs[0]
             or configs[0]["metrics"]
             or configs[0]["group_by"]
             or configs[0]["dimension_fields"]
             or configs[0]["functions"]
             or query_body["functions"]
             or query_body["is_es_batch"]
+            or query_body.get("is_scroll")
             or query_body["expression"] != configs[0]["reference_name"]
         ):
             raise ValueError("exact total requires one plain raw query")
@@ -348,6 +364,8 @@ class UnifyQueryCompiler(SQLCompiler):
             "search_after_key": self.query.search_after_key,
             "is_time_align": self.query.is_time_align,
             "is_es_batch": self.query.is_es_batch,
+            "is_scroll": self.query.is_scroll,
+            "clear_cache": self.query.clear_cache,
         }
 
 
@@ -377,6 +395,8 @@ class UnifyQueryConfig:
         self.is_time_agg: bool = True
         self.is_time_align: bool = True
         self.is_es_batch: bool = False
+        self.is_scroll: bool = False
+        self.clear_cache: bool = False
         self.expression: str = ""
         self.functions: list[dict[str, Any]] = []
         self.query_configs: list[QueryConfig] = []
@@ -396,6 +416,8 @@ class UnifyQueryConfig:
         obj.is_time_agg = self.is_time_agg
         obj.is_time_align = self.is_time_align
         obj.is_es_batch = self.is_es_batch
+        obj.is_scroll = self.is_scroll
+        obj.clear_cache = self.clear_cache
         obj.expression = self.expression
         obj.functions = self.functions[:]
         obj.query_configs = self.query_configs[:]
@@ -428,6 +450,10 @@ class UnifyQueryConfig:
 
     def set_is_es_batch(self, is_es_batch: bool):
         self.is_es_batch = is_es_batch
+
+    def set_is_scroll(self, is_scroll: bool, clear_cache: bool = False):
+        self.is_scroll = is_scroll
+        self.clear_cache = clear_cache if is_scroll else False
 
     def set_expression(self, expression: str | None):
         if expression:
@@ -510,6 +536,10 @@ class CompilerMixin:
 
 
 class UnifyQuerySet(IterMixin, CompilerMixin):
+    @property
+    def done(self) -> bool | None:
+        return self._done
+
     def query_log_with_total(self) -> tuple[list[dict[str, Any]], int | None]:
         """查询原始明细及可信总数；无精确总数回执时返回 None。"""
         compiler = self.query.get_compiler(using=self.using)
@@ -519,7 +549,26 @@ class UnifyQuerySet(IterMixin, CompilerMixin):
     def __init__(self, query: UnifyQueryConfig = None):
         self.using = None
         self._result_cache = None
+        self._done: bool | None = None
         self.query = query or UnifyQueryConfig()
+
+    def __iter__(self):
+        if self.query.is_scroll:
+            self._result_cache = None
+        return super().__iter__()
+
+    def _fetch_all(self):
+        if not self.query.is_scroll:
+            return super()._fetch_all()
+        if self._result_cache is not None:
+            return
+
+        compiler = self.query.get_compiler(using=self.using)
+        _, params = compiler.as_sql()
+        records, done = QueryHelper.query_scroll_log(params)
+        self.query.clear_cache = False
+        self._result_cache = records
+        self._done = done
 
     def _clone(self) -> "UnifyQuerySet":
         query = self.query.clone()
@@ -563,6 +612,11 @@ class UnifyQuerySet(IterMixin, CompilerMixin):
     def is_es_batch(self, is_es_batch: bool = True) -> "UnifyQuerySet":
         clone = self._clone()
         clone.query.set_is_es_batch(is_es_batch)
+        return clone
+
+    def is_scroll(self, is_scroll: bool = True) -> "UnifyQuerySet":
+        clone = self._clone()
+        clone.query.set_is_scroll(is_scroll, clear_cache=is_scroll)
         return clone
 
     def func(self, _id: str, params: list[dict[str, Any]]) -> "UnifyQuerySet":

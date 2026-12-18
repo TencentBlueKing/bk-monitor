@@ -374,6 +374,50 @@ class TestQuixEnableRunner(TestCase):
         self.assertEqual(access["flow_run"]["status"], "PENDING")
 
     @patch("apps.log_clustering.handlers.quix.operation.CollectorConfig.objects.get")
+    def test_first_enable_on_ordinary_cluster_sends_explicit_clustering_target(self, collector_get):
+        collector_get.return_value.pk = 10
+        self.create_clustering_config()
+        self.operation.request_snapshot["prepare_source"] = True
+        self.operation.save(update_fields=["request_snapshot"])
+        self.transfer.get_log_clustering_status.side_effect = [
+            {"consumer": "v4", "ready": True, "prepared": True},
+            {"consumer": "v4", "databus_placement": "ordinary"},
+            ADOPTED_STATUS,
+        ]
+
+        self.assertIsNone(self.run_operation())
+
+        self.operation.refresh_from_db()
+        self.assertEqual(self.operation.status, ClusteringOperationStatusEnum.SUCCESS.value)
+        payload = self.transfer.set_log_clustering_config.call_args.args[0]
+        self.assertEqual(payload["runtime_cluster"], QUIX_CONFIG["runtime_cluster"])
+        self.assertEqual(self.operation.request_payloads["metadata_set"], payload)
+        self.assertEqual(self.transfer.get_log_clustering_status.call_args_list[1].args[0]["source_data_id"], 1001)
+
+    def test_first_enable_on_clustering_cluster_keeps_existing_assignment(self):
+        self.operation.request_snapshot["prepare_source"] = True
+        self.operation.save(update_fields=["request_snapshot"])
+        self.transfer.get_log_clustering_status.return_value = {"consumer": "v4", "databus_placement": "clustering"}
+        runner = QuixClusteringOperationRunner(self.operation.operation_id)
+        runner._step_create_task()
+        runner._step_metadata_set()
+
+        self.assertNotIn("runtime_cluster", self.transfer.set_log_clustering_config.call_args.args[0])
+
+    def test_first_enable_on_ordinary_cluster_requires_a_target(self):
+        self.operation.request_snapshot["prepare_source"] = True
+        self.operation.save(update_fields=["request_snapshot"])
+        self.transfer.get_log_clustering_status.return_value = {"consumer": "v4", "databus_placement": "ordinary"}
+        runner = QuixClusteringOperationRunner(self.operation.operation_id)
+        runner.quix_config = {"profile": QUIX_CONFIG["profile"]}
+        runner._step_create_task()
+
+        with self.assertRaisesMessage(QuixClusteringConfigInvalidException, "runtime_cluster is required"):
+            runner._step_metadata_set()
+
+        self.transfer.set_log_clustering_config.assert_not_called()
+
+    @patch("apps.log_clustering.handlers.quix.operation.CollectorConfig.objects.get")
     @patch("apps.log_databus.handlers.collector.CollectorHandler.get_instance")
     def test_prepare_transfer_adaptor_uses_existing_text_etl(self, handler_get, collector_get):
         from apps.log_databus.handlers.collector_scenario import CollectorScenario
@@ -446,10 +490,17 @@ class TestQuixEnableRunner(TestCase):
         self.transfer.operate_log_clustering.return_value = {"prepared": False}
         self.assertEqual(self.run_operation(), POLL_INTERVAL_SECONDS)
         self.bkfara.create_task.assert_not_called()
-        self.transfer.get_log_clustering_status.side_effect = [pending_cleanup, ADOPTED_STATUS]
+        self.transfer.get_log_clustering_status.side_effect = [
+            pending_cleanup,
+            {"consumer": "v4", "databus_placement": "ordinary"},
+            ADOPTED_STATUS,
+        ]
         self.transfer.operate_log_clustering.return_value = {"prepared": True}
         self.run_operation()
         self.bkfara.create_task.assert_called_once()
+        self.assertEqual(
+            self.transfer.set_log_clustering_config.call_args.args[0]["runtime_cluster"], QUIX_CONFIG["runtime_cluster"]
+        )
         save.assert_called_once()
 
     @patch("apps.log_clustering.tasks.quix.run_quix_clustering_operation.delay")
@@ -473,7 +524,12 @@ class TestQuixEnableRunner(TestCase):
             "source_revision": "adopted-clean",
             "option": {},
         }
-        self.transfer.get_log_clustering_status.side_effect = [readback, {"ready": False}, ADOPTED_STATUS]
+        self.transfer.get_log_clustering_status.side_effect = [
+            readback,
+            {"consumer": "v4", "databus_placement": "ordinary"},
+            {"ready": False},
+            ADOPTED_STATUS,
+        ]
         self.transfer.operate_log_clustering.return_value = {"prepared": True}
 
         index_set = LogIndexSet.objects.get(index_set_id=INDEX_SET_ID)
@@ -489,6 +545,9 @@ class TestQuixEnableRunner(TestCase):
         self.assertEqual(self.transfer.operate_log_clustering.call_args.args[0]["action"], "prepare_source")
         self.bkfara.create_task.assert_called_once()
         self.transfer.set_log_clustering_config.assert_called_once()
+        self.assertEqual(
+            self.transfer.set_log_clustering_config.call_args.args[0]["runtime_cluster"], QUIX_CONFIG["runtime_cluster"]
+        )
 
         self.assertIsNone(self.run_operation())
         self.operation.refresh_from_db()
@@ -510,21 +569,55 @@ class TestQuixEnableRunner(TestCase):
         runner._step_metadata_set()
         params = self.transfer.set_log_clustering_config.call_args.args[0]
         self.assertEqual(params["result_mode"], "append")
+        self.assertNotIn("runtime_cluster", params)
         self.assertEqual(params["pattern_store"]["table_id"], "2_bklog.index_set_42_pattern")
-        self.assertEqual(
-            params["result_store"], {"table_id": "2_bklog.index_set_42_clustered", "cluster_id": STORAGE_CLUSTER_ID}
-        )
+        self.assertEqual(params["result_store"], {"table_id": "2_bklog.index_set_42_clustered"})
         runner._step_metadata_set()
         self.assertEqual(self.transfer.set_log_clustering_config.call_args.args[0], params)
 
-    def test_store_tables_follow_source_database_and_index_set_cluster(self):
+    def test_metadata_retry_preserves_previously_saved_runtime_cluster(self):
+        runner = QuixClusteringOperationRunner(self.operation.operation_id)
+        runner._step_create_task()
+        runner._step_metadata_set()
+        operation = LogClusteringOperation.objects.get(pk=self.operation.pk)
+        saved = operation.request_payloads["metadata_set"]
+        saved["runtime_cluster"] = QUIX_CONFIG["runtime_cluster"]
+        operation.save(update_fields=["request_payloads"])
+
+        QuixClusteringOperationRunner(self.operation.operation_id)._step_metadata_set()
+
+        self.assertEqual(self.transfer.set_log_clustering_config.call_args.args[0], saved)
+
+    def test_old_metadata_and_route_retries_ignore_snapshot_cluster(self):
+        runner = QuixClusteringOperationRunner(self.operation.operation_id)
+        runner._step_create_task()
+        runner._step_metadata_set()
+        snapshot = runner.operation.request_payloads["metadata_set"]
+        snapshot["pattern_store"]["cluster_id"] = STORAGE_CLUSTER_ID
+        snapshot["result_mode"] = "append"
+        snapshot["result_store"] = {"table_id": "2_bklog.index_set_42_clustered", "cluster_id": STORAGE_CLUSTER_ID}
+        runner.operation.save(update_fields=["request_payloads"])
+        LogIndexSet.objects.filter(index_set_id=INDEX_SET_ID).update(storage_cluster_id=STORAGE_CLUSTER_ID + 1)
+        retry = QuixClusteringOperationRunner(self.operation.operation_id)
+        retry._step_metadata_set()
+        payload = self.transfer.set_log_clustering_config.call_args.args[0]
+        for key in ("pattern_store", "result_store"):
+            self.assertNotIn("cluster_id", payload[key])
+        self.assertTrue(retry._step_register_query_routes())
+        self.assertEqual(self.transfer.bulk_create_or_update_log_router.call_count, 2)
+        for call in self.transfer.bulk_create_or_update_log_router.call_args_list:
+            route = call.args[0]["table_info"][0]
+            self.assertNotIn("cluster_id", route)
+            self.assertTrue(route["follow_origin_storage"])
+        self.operation.refresh_from_db()
+        self.assertEqual(self.operation.request_payloads["metadata_set"], snapshot)
+
+    def test_store_tables_declare_names_only(self):
         runner = QuixClusteringOperationRunner(self.operation.operation_id)
         runner._step_create_task()
         runner._step_metadata_set()
         params = self.transfer.set_log_clustering_config.call_args.args[0]
-        self.assertEqual(
-            params["pattern_store"], {"table_id": "2_bklog.index_set_42_pattern", "cluster_id": STORAGE_CLUSTER_ID}
-        )
+        self.assertEqual(params["pattern_store"], {"table_id": "2_bklog.index_set_42_pattern"})
         self.assertNotIn("result_store", params)
         self.assertNotIn("recovery_resource", params)
         self.assertNotIn("state_index", params["binding"])
@@ -632,7 +725,8 @@ class TestQuixEnableRunner(TestCase):
         self.assertEqual(clustered["data_label"], "bklog_index_set_42_clustered")
         self.assertEqual(clustered["table_info"][0]["source_type"], "log")
         self.assertEqual(clustered["table_info"][0]["index_set"], "2_bklog_demo")
-        self.assertEqual(clustered["table_info"][0]["cluster_id"], STORAGE_CLUSTER_ID)
+        self.assertNotIn("cluster_id", clustered["table_info"][0])
+        self.assertTrue(clustered["table_info"][0]["follow_origin_storage"])
         self.assertEqual(
             clustered["table_info"][0]["query_alias_settings"],
             [{"field_name": "__log_signature", "query_alias": "signature"}],
@@ -641,7 +735,8 @@ class TestQuixEnableRunner(TestCase):
         self.assertEqual((pattern["space_type"], pattern["space_id"]), ("bkcc", "2"))
         self.assertEqual(pattern["table_info"][0]["index_set"], "2_bklog_index_set_42_pattern")
         self.assertEqual(pattern["table_info"][0]["origin_table_id"], "2_bklog.index_set_42_pattern")
-        self.assertEqual(pattern["table_info"][0]["cluster_id"], STORAGE_CLUSTER_ID)
+        self.assertNotIn("cluster_id", pattern["table_info"][0])
+        self.assertTrue(pattern["table_info"][0]["follow_origin_storage"])
         self.assertEqual(pattern["table_info"][0]["options"][0]["value"], "true")
         self.transfer.set_log_clustering_config.assert_called_once()
 
@@ -656,8 +751,8 @@ class TestQuixEnableRunner(TestCase):
         self.assertEqual(clustered["data_label"], "bklog_index_set_42_clustered")
         table = clustered["table_info"][0]
         self.assertEqual(
-            (table["origin_table_id"], table["index_set"], table["cluster_id"]),
-            ("2_bklog.index_set_42_clustered", "2_bklog_index_set_42_clustered", STORAGE_CLUSTER_ID),
+            (table["origin_table_id"], table["index_set"], table["follow_origin_storage"]),
+            ("2_bklog.index_set_42_clustered", "2_bklog_index_set_42_clustered", True),
         )
         self.assertEqual(table["query_alias_settings"], [{"field_name": "__log_signature", "query_alias": "signature"}])
         self.assertEqual(pattern["table_info"][0]["origin_table_id"], "2_bklog.index_set_42_pattern")
@@ -695,6 +790,44 @@ class TestQuixEnableRunner(TestCase):
         self.assertEqual(set_params["binding"]["task_id"], TASK_ID)
         self.assertEqual(set_params["binding"]["config_revision"], 1)
         self.bkfara.configure_clustering.assert_not_called()
+        # 首次接入没有 Sink，不能对不存在的远端资源发 enable
+        self.transfer.operate_log_clustering.assert_not_called()
+
+    def test_reaccess_enables_existing_sink_before_rebinding(self):
+        LogClusteringRuntime.objects.filter(index_set_id=INDEX_SET_ID).update(sink=SET_RESULT["sink"])
+        self.create_clustering_config()
+        order = []
+
+        def operate(params):
+            order.append(params["action"])
+            return {}
+
+        def set_config(params):
+            order.append("metadata_set")
+            return SET_RESULT
+
+        self.transfer.operate_log_clustering.side_effect = operate
+        self.transfer.set_log_clustering_config.side_effect = set_config
+
+        self.assertIsNone(self.run_operation())
+
+        self.assertEqual(order[:2], ["enable", "metadata_set"])
+        runtime = LogClusteringRuntime.objects.get(index_set_id=INDEX_SET_ID)
+        self.assertEqual(runtime.phase, ClusteringRuntimePhaseEnum.RUNNING.value)
+        self.assertEqual(runtime.sink, SET_RESULT["sink"])
+
+    def test_existing_stopped_task_without_sink_is_restarted(self):
+        LogClusteringRuntime.objects.filter(index_set_id=INDEX_SET_ID).update(bkfara_task_id="old-task", sink={})
+        self.bkfara.get_clustering.return_value["state"] = "STOPPED"
+        self.bkfara.restart_clustering.return_value = {"state": "RUNNING", "control_version": 4}
+
+        self.assertIsNone(self.run_operation())
+
+        self.bkfara.create_task.assert_not_called()
+        self.bkfara.restart_clustering.assert_called_once()
+        runtime = LogClusteringRuntime.objects.get(index_set_id=INDEX_SET_ID)
+        self.assertEqual(runtime.bkfara_task_id, "old-task")
+        self.assertEqual(runtime.phase, ClusteringRuntimePhaseEnum.RUNNING.value)
 
     def test_waiting_step_reschedules_without_recreating_task(self):
         self.bkfara.get_task.return_value = {"status": "TRAINING"}

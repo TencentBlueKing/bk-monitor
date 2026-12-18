@@ -36,13 +36,15 @@ import AiopsDimensionLint from '../plugins/aiops-dimension-lint/aiops-dimension-
 import AlarmEventChart from '../plugins/alarm-event-chart/alarm-event-chart';
 import ApdexChart from '../plugins/apdex-chart/apdex-chart';
 import ApmAlarmCenter from '../plugins/apm-alarm-center';
-import ApmLlmOverview from '../plugins/apm-llm-overview';
 import ApmCustomGraphV2 from '../plugins/apm-custom-graph-v2/apm-custom-graph-v2';
 import ApmCustomGraph from '../plugins/apm-custom-graph/apm-custom-graph';
 import ApmHeatmap from '../plugins/apm-heatmap/apm-heatmap';
+import ApmLlmOverview from '../plugins/apm-llm-overview';
+import ApmMonitorK8s from '../plugins/apm-monitor-k8s';
 import ApmRelationGraph from '../plugins/apm-relation-graph/apm-relation-graph';
 import ApmServiceCallerCallee from '../plugins/apm-service-caller-callee/apm-service-caller-callee';
 import ApmTimeSeries from '../plugins/apm-time-series/apm-time-series';
+import ApmTraceExplore from '../plugins/apm-trace-explore';
 import BarEchart from '../plugins/bar-echart/bar-echart';
 import ApmCallerBarChart from '../plugins/caller-bar-chart/caller-bar-chart';
 import ApmCallerLineChart from '../plugins/caller-line-chart/caller-line-chart';
@@ -61,11 +63,8 @@ import PercentageBarChart from '../plugins/percentage-bar/percentage-bar';
 import PerformanceChart from '../plugins/performance-chart/performance-chart';
 import PieEcharts from '../plugins/pie-echart/pie-echart';
 import PortStatusChart from '../plugins/port-status-chart/port-status-chart';
-import ProfilingGraph from '../plugins/profiling-graph/profiling-graph';
 import RatioRingChart from '../plugins/ratio-ring-chart/ratio-ring-chart';
 import RelatedLogChart from '../plugins/related-log-chart/related-log-chart';
-import ApmMonitorK8s from '../plugins/apm-monitor-k8s';
-
 // import RelationGraph from '../plugins/relation-graph/relation-graph';
 import ResourceChart from '../plugins/resource-chart/resource-chart';
 import StatusListChart from '../plugins/status-list-chart/status-list-chart';
@@ -77,7 +76,6 @@ import TextUnit from '../plugins/text-unit/text-unit';
 import TimeSeriesForecast from '../plugins/time-series-forecast/time-series-forecast';
 import TimeSeriesOutlier from '../plugins/time-series-outlier/time-series-outlier';
 import LineEcharts from '../plugins/time-series/time-series';
-import ApmTraceExplore from '../plugins/apm-trace-explore';
 import { initLogRetrieveWindowsFields } from '../utils/init-windows';
 
 import type { ChartTitleMenuType, IDataItem, PanelModel, ZrClickEvent } from '../typings';
@@ -464,15 +462,6 @@ export default class ChartWrapper extends tsc<IChartWrapperProps, IChartWrapperE
       case 'api_message':
         return (
           <MessageChart
-            clearErrorMsg={this.handleClearErrorMsg}
-            panel={this.panel}
-            onErrorMsg={this.handleErrorMsgChange}
-            onLoading={this.handleChangeLoading}
-          />
-        );
-      case 'profiling':
-        return (
-          <ProfilingGraph
             clearErrorMsg={this.handleClearErrorMsg}
             panel={this.panel}
             onErrorMsg={this.handleErrorMsgChange}

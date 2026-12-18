@@ -282,12 +282,15 @@ export const useHostTopoTree = (nodeId: ShallowRef<string>, readonly = false) =>
     viewportResetKey.value += 1;
   };
 
+  const getViewportAnchor = () => {
+    const row = visibleRows.value[Math.floor(viewportScrollTop / TOPO_ROW_HEIGHT) - visibleStart.value];
+    return row && { id: row.id, parentId: row.parentId };
+  };
+
   const applyTree = async (tree: IHostTopoTreeNode[], complete: boolean, version: number) => {
     if (disposed || version !== loadRequestVersion || (!complete && fullArrived)) return;
     const preserve = initialized;
     const anchorScrollTop = viewportScrollTop;
-    const firstVisible = Math.floor(anchorScrollTop / TOPO_ROW_HEIGHT);
-    const anchorId = visibleRows.value[firstVisible - visibleStart.value]?.id || '';
     const currentId = currentTargetId();
     // 仅空间根目标（空 nodeId 或 biz|当前空间号）在拓扑中找不到时回填真实根
     const fallbackToRoot =
@@ -307,7 +310,7 @@ export const useHostTopoTree = (nodeId: ShallowRef<string>, readonly = false) =>
       currentId,
       complete,
       preserve,
-      anchorId,
+      getViewportAnchor(),
       fallbackToRoot
     );
     if (disposed || version !== loadRequestVersion || (!complete && fullArrived)) return;
@@ -443,8 +446,7 @@ export const useHostTopoTree = (nodeId: ShallowRef<string>, readonly = false) =>
   ) => {
     const version = loadRequestVersion;
     const scrollTop = viewportScrollTop;
-    const anchor = visibleRows.value[Math.floor(scrollTop / TOPO_ROW_HEIGHT) - visibleStart.value]?.id || '';
-    const result = await topoTreeWorker.upsertChildren(id, children, page, anchor);
+    const result = await topoTreeWorker.upsertChildren(id, children, page, getViewportAnchor());
     if (disposed || version !== loadRequestVersion || fullArrived) return;
     if (scrollTop === viewportScrollTop && result.anchorOffset >= 0) {
       viewportScrollTop = result.anchorOffset * TOPO_ROW_HEIGHT + (scrollTop % TOPO_ROW_HEIGHT);
@@ -495,8 +497,8 @@ export const useHostTopoTree = (nodeId: ShallowRef<string>, readonly = false) =>
     loadTopoTree();
   };
 
-  /** 选中节点 / 主机 */
-  const handleSelectNode = (row: IHostTopoViewRow) => {
+  /** 所属模块只用于拓扑行定位，不传给选中主机的下游查询。 */
+  const handleSelectNode = ({ parentId: _parentId, ...row }: IHostTopoViewRow) => {
     selectedNode.value = row as unknown as IHostTopoTreeNode;
   };
 

@@ -12,17 +12,76 @@ specific language governing permissions and limitations under the License.
 UNIFYQUERY 模块，调用接口汇总
 """
 
+import copy
+import json
+
 from django.utils.translation import gettext_lazy as _  # noqa
 
 from apps.api.base import DataAPI  # noqa
 from apps.api.modules.utils import add_esb_info_before_request, biz_to_tenant_getter  # noqa
-from apps.utils.local import get_request
+from apps.feature_toggle.handlers.toggle import FeatureToggleObject
+from apps.feature_toggle.plugins.constants import DORIS_DIRECT_QUERY
+from apps.utils.local import get_request, get_request_tenant_id
 from bkm_space.utils import bk_biz_id_to_space_uid
 from config.domains import UNIFYQUERY_APIGATEWAY_ROOT  # noqa
 
+QUERY_USERNAME_HEADER = "X-Bk-Query-Username"
+QUERY_FLAGS_HEADER = "X-Bk-Query-Flags"
+DORIS_DIRECT_QUERY_FLAGS = json.dumps({"doris_direct_query": True}, separators=(",", ":"))
+
+
+def _doris_direct_query_enabled(params: dict) -> bool:
+    raw_biz_id = params.get("bk_biz_id")
+    try:
+        biz_id = 0 if isinstance(raw_biz_id, bool) else int(raw_biz_id or 0)
+    except (TypeError, ValueError):
+        biz_id = 0
+    return FeatureToggleObject.switch(DORIS_DIRECT_QUERY, biz_id=biz_id)
+
+
+class ScrollQueryParams(dict):
+    """直查标志参与 UQ 滚动会话标识，整次导出沿用首批的灰度结果。"""
+
+    def __init__(self, base_dict: dict):
+        super().__init__(copy.deepcopy(base_dict))
+        # 仅保存在对象属性上，避免被外部请求体指定或传入 UQ。
+        self.doris_direct_query = _doris_direct_query_enabled(self)
+
+    def copy(self):
+        return copy.copy(self)
+
+
+class _UnifyQueryDataAPI(DataAPI):
+    def _send_request(self, params, timeout, request_id, request_cookies, bk_tenant_id):
+        # Web 接口可直接传入请求体，只有本次按业务确定的后台身份可以作为执行账号。
+        params = params.copy()
+        params.pop(QUERY_USERNAME_HEADER, None)
+        params.pop("_use_backend_query_username", None)
+        if (
+            params.get("bk_biz_id")
+            and not bk_tenant_id
+            and not params.get("bk_tenant_id")
+            and "bk_username" not in params
+            and get_request(peaceful=True) is None
+        ):
+            from apps.log_search.models import Space
+
+            # 网关鉴权和 UQ 共用同一次空间查询。空间缺失时保留原来的网关租户回退。
+            tenant = Space.get_tenant_id(bk_biz_id=params["bk_biz_id"], is_need_default=False)
+            params["_use_backend_query_username"] = bool(tenant)
+            bk_tenant_id = tenant or get_request_tenant_id()
+        return super()._send_request(params, timeout, request_id, request_cookies, bk_tenant_id)
+
 
 def add_unify_query_header_before(params):
+    use_backend_username = params.pop("_use_backend_query_username", False) is True
+    # 请求体中的同名字段会被 DataAPI 透传为请求头，先清理掉，仅由灰度配置统一注入。
+    params.pop(QUERY_FLAGS_HEADER, None)
+    direct_query = (
+        params.doris_direct_query if isinstance(params, ScrollQueryParams) else _doris_direct_query_enabled(params)
+    )
     params = add_esb_info_before_request(params)
+    space_uid = None
     if params.get("bk_biz_id"):
         space_uid = bk_biz_id_to_space_uid(params["bk_biz_id"])
         if space_uid:
@@ -30,10 +89,21 @@ def add_unify_query_header_before(params):
     else:
         params["X-Bk-Scope-Skip-Space"] = "skip"
 
-    try:
-        username = get_request().user.username
-    except Exception:  # pylint: disable=broad-except
-        username = ""
+    if direct_query:
+        params[QUERY_FLAGS_HEADER] = DORIS_DIRECT_QUERY_FLAGS
+
+    request = get_request(peaceful=True)
+    username = getattr(getattr(request, "user", None), "username", "")
+    if use_backend_username and space_uid:
+        account = params.get("bk_username")
+        if (
+            isinstance(account, str)
+            and account
+            and account.isascii()
+            and account.isprintable()
+            and account.strip() == account
+        ):
+            params[QUERY_USERNAME_HEADER] = account
 
     # 后台分片导出可显式传独立来源 Name，隔离 UQ 的滚动会话；普通查询沿用用户／backend 来源。
     if username:
@@ -53,10 +123,16 @@ def add_data_after_request(response_data):
 class _UnifyQueryApi:
     MODULE = _("UNIFYQUERY模块")
 
-    HEADER_KEYS = ["X-Bk-Scope-Skip-Space", "X-Bk-Scope-Space-Uid", "Bk-Query-Source"]
+    HEADER_KEYS = [
+        "X-Bk-Scope-Skip-Space",
+        "X-Bk-Scope-Space-Uid",
+        "Bk-Query-Source",
+        QUERY_USERNAME_HEADER,
+        QUERY_FLAGS_HEADER,
+    ]
 
     def __init__(self):
-        self.query_ts = DataAPI(
+        self.query_ts = _UnifyQueryDataAPI(
             method="POST",
             url=UNIFYQUERY_APIGATEWAY_ROOT + "query/ts/",
             module=self.MODULE,
@@ -66,7 +142,7 @@ class _UnifyQueryApi:
             before_request=add_unify_query_header_before,
             bk_tenant_id=biz_to_tenant_getter(),
         )
-        self.query_ts_reference = DataAPI(
+        self.query_ts_reference = _UnifyQueryDataAPI(
             method="POST",
             url=UNIFYQUERY_APIGATEWAY_ROOT + "query/ts/reference/",
             module=self.MODULE,
@@ -76,7 +152,7 @@ class _UnifyQueryApi:
             before_request=add_unify_query_header_before,
             bk_tenant_id=biz_to_tenant_getter(),
         )
-        self.query_ts_raw = DataAPI(
+        self.query_ts_raw = _UnifyQueryDataAPI(
             method="POST",
             url=UNIFYQUERY_APIGATEWAY_ROOT + "query/ts/raw/",
             module=self.MODULE,
@@ -86,7 +162,7 @@ class _UnifyQueryApi:
             before_request=add_unify_query_header_before,
             bk_tenant_id=biz_to_tenant_getter(),
         )
-        self.query_ts_raw_with_scroll = DataAPI(
+        self.query_ts_raw_with_scroll = _UnifyQueryDataAPI(
             method="POST",
             url=UNIFYQUERY_APIGATEWAY_ROOT + "query/ts/raw_with_scroll/",
             module=self.MODULE,
@@ -96,7 +172,7 @@ class _UnifyQueryApi:
             before_request=add_unify_query_header_before,
             bk_tenant_id=biz_to_tenant_getter(),
         )
-        self.query_field_map = DataAPI(
+        self.query_field_map = _UnifyQueryDataAPI(
             method="POST",
             url=UNIFYQUERY_APIGATEWAY_ROOT + "query/ts/info/field_map/",
             module=self.MODULE,

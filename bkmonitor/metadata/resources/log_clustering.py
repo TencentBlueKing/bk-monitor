@@ -22,7 +22,7 @@ from rest_framework.exceptions import ValidationError
 from tenacity import RetryError
 
 from bkmonitor.utils.serializers import TenantIdField
-from core.drf_resource import Resource
+from core.drf_resource import Resource, api
 from metadata import models
 from metadata.config import DATABASE_CONNECTION_NAME
 from metadata.models.constants import DataIdCreatedFromSystem
@@ -31,7 +31,6 @@ from metadata.models.data_link import utils as data_link_utils
 from metadata.models.data_link.constants import DataLinkKind, DataLinkNameScene, DataLinkResourceStatus
 from metadata.models.data_link.data_link_configs import ClusterConfig
 from metadata.models.result_table import LogV4DataLinkOption
-from metadata.task.datalink import apply_log_datalink
 
 logger = logging.getLogger("metadata")
 
@@ -46,7 +45,7 @@ RESULT_MODES = ["update_original", "append"]
 
 class LogClusteringStoreSerializer(serializers.Serializer):
     table_id = serializers.CharField(label="结果表ID")
-    cluster_id = serializers.IntegerField(label="ES 集群ID")
+    cluster_id = serializers.IntegerField(label="兼容旧请求，实际跟随原表", required=False)
 
 
 class LogClusteringResourceRefSerializer(serializers.Serializer):
@@ -139,8 +138,9 @@ def get_log_clustering_sink(
     return queryset.first()
 
 
-def lock_log_clustering_datalink(datalink: models.DataLink) -> None:
-    """同一链路上的聚类配置落库串行执行，避免并发首次接入分配出多个聚类 Sink"""
+def lock_log_clustering_datalink(datalink: models.DataLink, table_id: str) -> None:
+    """与 ResultTable.modify 使用相同的原表、链路加锁顺序。"""
+    models.ResultTable.objects.select_for_update().get(bk_tenant_id=datalink.bk_tenant_id, table_id=table_id)
     models.DataLink.objects.select_for_update().get(pk=datalink.pk)
 
 
@@ -165,8 +165,23 @@ def is_databus_referencing_sink(databus_config: dict[str, Any] | None, sink: mod
 def apply_log_clustering_sink_only(
     datalink: models.DataLink, sink: models.LogClusteringSinkConfig, raw_sink: dict[str, str]
 ) -> None:
+    configs = _compose_log_clustering_sink_only(datalink, sink, raw_sink)
+    configs = datalink.merge_existing_component_configs(configs)
+    try:
+        datalink.apply_data_link_with_retry(configs)
+    except RetryError as e:
+        raise e.__cause__ if e.__cause__ else e
+
+
+@transaction.atomic(using=DATABASE_CONNECTION_NAME)
+def _compose_log_clustering_sink_only(datalink, sink, raw_sink):
+    """与 ResultTable.modify 同序。先锁原表再登记字段，提交后才合并远端配置和重试。"""
     from metadata.models.data_link.log_clustering import prepare_clustering_stores
 
+    models.ResultTable.objects.select_for_update().get(bk_tenant_id=sink.bk_tenant_id, table_id=sink.table_id)
+    sink.refresh_from_db()
+    if not sink.attached:
+        raise ValidationError("log clustering sink is detached")
     configs = prepare_clustering_stores(sink) + [sink.compose_config(raw_sink=raw_sink)]
     if sink.result.get("mode", "update_original") == "update_original":
         from metadata.models.data_link.utils import generate_result_table_field_list
@@ -194,11 +209,7 @@ def apply_log_clustering_sink_only(
                 )
             ),
         )
-    configs = datalink.merge_existing_component_configs(configs)
-    try:
-        datalink.apply_data_link_with_retry(configs)
-    except RetryError as e:
-        raise e.__cause__ if e.__cause__ else e
+    return configs
 
 
 def format_log_clustering_identity(bk_tenant_id: str, component: DataLinkResourceConfigBase) -> dict[str, str]:
@@ -348,6 +359,23 @@ def resave_clustering_source(result_table, request, changes):
         model.modify(**changes)
 
 
+def source_databus_placement(tenant: str, remote: dict[str, Any]) -> str:
+    preferred = remote["spec"].get("preferCluster")
+    if preferred:
+        namespace, name = preferred["namespace"], preferred["name"]
+    else:
+        assigned = remote.get("metadata", {}).get("annotations", {}).get("Cluster")
+        if not assigned:
+            return "unassigned"
+        _, namespace, name = assigned.rsplit("/", 2)
+
+    # 存量聚类集群登记在这个专用命名空间，资源类型仍是 clean。
+    if namespace == "log_clustering":
+        return "clustering"
+    cluster = api.bkdata.get_data_link(bk_tenant_id=tenant, kind="databusclusters", namespace=namespace, name=name)
+    return "clustering" if cluster["spec"]["clusterType"] == "logclustering" else "ordinary"
+
+
 def clustering_source(tenant, table_id, data_id, inspect_rules=True):
     """确认当前源消费者，并返回构造 Clean 所需的清洗字段；不返回 shipper 或连接配置。"""
     scope = {"bk_tenant_id": tenant, "table_id": table_id}
@@ -397,7 +425,7 @@ def clustering_source(tenant, table_id, data_id, inspect_rules=True):
     if str(data["spec"].get("predefined", {}).get("dataId")) != str(data_id):
         raise ValidationError("source databus consumes a different DataID")
     if not inspect_rules:
-        return {"consumer": "v4"}
+        return {"consumer": "v4", "databus_placement": source_databus_placement(tenant, remote)}
     # 已有 Databus 时，确认当前消费权已完成切换。
     if not models.DataSource.objects.filter(
         bk_tenant_id=tenant, bk_data_id=data_id, created_from=DataIdCreatedFromSystem.BKDATA.value
@@ -503,8 +531,7 @@ def clustering_source(tenant, table_id, data_id, inspect_rules=True):
 def prepare_clustering_source(tenant, table_id, data_id, revision, option):
     link = get_log_clustering_datalink(tenant, table_id, check_storage=False)
     with transaction.atomic(using=DATABASE_CONNECTION_NAME):
-        models.ResultTable.objects.select_for_update().get(bk_tenant_id=tenant, table_id=table_id)
-        lock_log_clustering_datalink(link)
+        lock_log_clustering_datalink(link, table_id)
         source = clustering_source(tenant, table_id, data_id)
         if source.get("prepared") and not source.get("transfer_cleanup_pending"):
             return {"prepared": True}
@@ -551,6 +578,7 @@ class SetLogClusteringConfigResource(Resource):
 
     Databus 尚未引用聚类 Sink 时（首次接入、关闭后重新保存）按日志链路完整下发；
     已引用时只下发聚类 Sink，过滤规则等绑定变更不重复下发 Databus；raw_sink 无法唯一确定时仍按日志链路完整下发。
+    若调用方仍带首次接入目标，且 Databus 已引用 Sink 但仍在普通集群，则完整下发以补齐首次选群。
     下发失败时调用方重试同一请求即可。
     过滤更新由 BKBase 内部完成交接，调用方无需先执行排空动作；本接口不代表 Runtime 已采用新配置。
     """
@@ -561,7 +589,7 @@ class SetLogClusteringConfigResource(Resource):
         # 由调用方按 BKBase LogClusteringSink 协议组装，metadata 原样保存和下发。
         binding = serializers.DictField(label="聚类绑定配置")
         kafka_cluster_id = serializers.IntegerField(label="源日志 Kafka 集群 ID", min_value=1)
-        runtime_cluster = LogClusteringResourceRefSerializer(label="专用 Databus 集群")
+        runtime_cluster = LogClusteringResourceRefSerializer(label="专用 Databus 集群", required=False)
         recovery_resource = LogClusteringResourceRefSerializer(label="结果关联存储资源", required=False)
         result_mode = serializers.ChoiceField(choices=RESULT_MODES, required=False)
         pattern_store = LogClusteringStoreSerializer(label="Pattern 表")
@@ -572,7 +600,9 @@ class SetLogClusteringConfigResource(Resource):
                 raise ValidationError({"binding": "index_id is required"})
             if attrs.get("result_mode") == "append" and not attrs.get("result_store"):
                 raise ValidationError({"result_store": "required when result_mode is append"})
-            references = [("runtime_cluster", attrs["runtime_cluster"], "DatabusCluster")]
+            references = []
+            if "runtime_cluster" in attrs:
+                references.append(("runtime_cluster", attrs["runtime_cluster"], "DatabusCluster"))
             if "recovery_resource" in attrs:
                 references.append(("recovery_resource", attrs["recovery_resource"], "ElasticSearch"))
             for field, ref, kind in references:
@@ -592,7 +622,6 @@ class SetLogClusteringConfigResource(Resource):
         config_fields = {
             "binding": validated_request_data["binding"],
             "kafka_resource": kafka_resource,
-            "runtime_cluster": validated_request_data["runtime_cluster"],
             "recovery_resource": validated_request_data.get("recovery_resource", {}),
         }
 
@@ -602,7 +631,7 @@ class SetLogClusteringConfigResource(Resource):
             raise ValidationError(f"table_id({table_id}) related datasource not found")
 
         with transaction.atomic(using=DATABASE_CONNECTION_NAME):
-            lock_log_clustering_datalink(datalink)
+            lock_log_clustering_datalink(datalink, table_id)
             sink = get_log_clustering_sink(datalink, for_update=True)
             is_new_sink = sink is None
             if is_new_sink:
@@ -616,6 +645,7 @@ class SetLogClusteringConfigResource(Resource):
                     bk_biz_id=databus.bk_biz_id,
                     table_id=table_id,
                 )
+            cluster_id = models.ESStorage.objects.get(bk_tenant_id=bk_tenant_id, table_id=table_id).storage_cluster_id
             mode = validated_request_data.get("result_mode") or sink.result.get("mode") or "update_original"
             result = {"mode": mode}
             if mode == "append":
@@ -625,9 +655,13 @@ class SetLogClusteringConfigResource(Resource):
                 if not result_store:
                     raise ValidationError({"result_store": "required when result_mode is append"})
                 # 同一结果表的已登记引用由准备存储时按当前集群覆盖
-                result = {**sink.result, **result_store, "mode": mode}
+                result = {**sink.result, **result_store, "mode": mode, "cluster_id": cluster_id}
             sink.result = result
-            sink.pattern_store = {**sink.pattern_store, **validated_request_data["pattern_store"]}
+            sink.pattern_store = {
+                **sink.pattern_store,
+                **validated_request_data["pattern_store"],
+                "cluster_id": cluster_id,
+            }
             for field, value in config_fields.items():
                 setattr(sink, field, value)
             sink.attached = True
@@ -638,19 +672,20 @@ class SetLogClusteringConfigResource(Resource):
             DataLinkKind.DATABUS.value, databus.name, databus.namespace
         )
         raw_sink = get_log_clustering_raw_sink(datalink)
-        if (
-            raw_sink
-            and is_databus_referencing_sink(remote_databus, sink)
-            and all(
-                (remote_databus["spec"].get("preferCluster") or {}).get(key, bk_tenant_id)
-                == sink.runtime_cluster.get(key, bk_tenant_id)
-                for key in ("kind", "namespace", "name", "tenant")
-            )
-        ):
+        attached_remotely = is_databus_referencing_sink(remote_databus, sink)
+        attach_cluster = validated_request_data.get("runtime_cluster")
+        if attach_cluster is not None and attached_remotely:
+            # 普通采集重下发可能已挂上 Sink，但还没有完成首次选群。
+            if source_databus_placement(bk_tenant_id, remote_databus) != "ordinary":
+                attach_cluster = None
+        if raw_sink and attached_remotely and attach_cluster is None:
             apply_log_clustering_sink_only(datalink, sink, raw_sink)
             applied_scope = "sink_only"
         else:
-            apply_log_datalink(bk_tenant_id=bk_tenant_id, table_id=table_id)
+            from metadata.task.datalink import apply_log_datalink
+
+            apply_options = {"attach_clustering_cluster": attach_cluster} if attach_cluster is not None else {}
+            apply_log_datalink(bk_tenant_id=bk_tenant_id, table_id=table_id, **apply_options)
             applied_scope = "datalink"
 
         logger.info(
@@ -708,7 +743,7 @@ class OperateLogClusteringResource(Resource):
         datalink = get_log_clustering_datalink(bk_tenant_id, table_id)
 
         with transaction.atomic(using=DATABASE_CONNECTION_NAME):
-            lock_log_clustering_datalink(datalink)
+            lock_log_clustering_datalink(datalink, table_id)
             sink = get_log_clustering_sink(datalink, for_update=True)
             if sink is None:
                 raise ValidationError(f"table_id({table_id}) has no log clustering config")
@@ -717,6 +752,8 @@ class OperateLogClusteringResource(Resource):
                 sink.save()
 
         if action in SINK_REFERENCE_ACTIONS:
+            from metadata.task.datalink import apply_log_datalink
+
             apply_log_datalink(bk_tenant_id=bk_tenant_id, table_id=table_id)
         else:
             remote_sink = datalink.get_existing_component_config(sink.kind, sink.name, sink.namespace)

@@ -310,6 +310,19 @@ rest/v2/k8s/resources/list_resources/
 | order_by       | str    | 否   | 排序, 默认为"desc", \["desc", "asc"\]                                                   |
 | method         | str    | 否   | 聚合方法, 默认"sum", \["max", "avg", "min", "sum", "count"\]                            |
 | column         | str    | 否   | [指标名](#column), 默认为"container_cpu_usage_seconds_total"                            |
+| count_mode     | str    | 否   | 默认 `total` 返回 `count`，`has_more` 返回是否还有下一页，`none` 只取列表 |
+| include_sort_values | bool | 否 | 是否请求排序列的值，默认为 False |
+
+`count_mode` 和 `include_sort_values` 仅在 `with_history=true` 时生效。滚动列表优先读取布尔值 `has_more`，缺少时使用 `count`。
+排序列覆盖整页且数据完整时可返回 `sort_values`，格式与 `resource_trend` 相同。未返回或资源不匹配时，仍通过趋势接口取值。
+
+排序列和趋势列按资源分别从最近 3 个完整分钟中选取最新有效点，保留原时间戳和零值。
+这 3 个分钟均无有效值时显示为空，更早的数据仍可参与列表排序。选择的时间范围不足 1 分钟时，仅在原始结束时间求值。
+`max`、`min`、`avg` 的窗口聚合保留原时间范围和取整规则，3 分钟仅限制返回结果的求值时刻。
+
+资源列表按命名空间区分同名资源。滚动列表和图表在最新态查询中先取最近 10 分钟，当前资源够用且分页状态已知时直接返回。
+需要补查时，从近到远按最多 24 小时一段串行查询，段间不重复分钟。只缺下一页的判断依据时，找到额外资源即停止。
+如果展示行不足，需跨段比较历史值。要求总数时也保留完整查询范围。趋势按命名空间合并同类资源，每批最多包含 20 个指标选择器。
 
 #### column
 

@@ -4,6 +4,15 @@ from copy import deepcopy
 
 from rest_framework import serializers
 
+from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY
+from ai_agent.services.agui_history import (
+    EVIDENCE_SCOPES_KEY,
+    HISTORY_SCOPE_KEY,
+    NO_EVIDENCE_KEY,
+    UNVERIFIED_EVIDENCE_KEY,
+    WEB_STOPPED_KEY,
+)
+
 
 class SessionContentSerializer(serializers.Serializer):
     session_code = serializers.CharField(max_length=64)
@@ -11,7 +20,7 @@ class SessionContentSerializer(serializers.Serializer):
     input = serializers.CharField(required=False, allow_blank=True, trim_whitespace=False)
     content = serializers.JSONField(required=False, allow_null=True)
     status = serializers.ChoiceField(
-        choices=("pending", "streaming", "complete", "error", "loading", "fail"), required=False
+        choices=("pending", "streaming", "complete", "error", "loading", "fail", "success"), required=False
     )
     property = serializers.DictField(required=False)
     message_id = serializers.CharField(required=False, max_length=255)
@@ -23,6 +32,18 @@ class SessionContentSerializer(serializers.Serializer):
     def validate(self, attrs):
         attrs = deepcopy(attrs)
         prop = attrs.get("property", {})
+        if isinstance(prop, dict) and isinstance(prop.get("extra"), dict):
+            # Only the server can attest to a final answer or bind evidence to it.
+            prop["extra"].pop("generative_ui_publications", None)
+            prop["extra"].pop(AGENT_TRACE_ID_KEY, None)
+            prop["extra"].pop("manual_alert_task", None)
+            prop["extra"].pop("alert_queries", None)
+            prop["extra"].pop("final_answer", None)
+            prop["extra"].pop(HISTORY_SCOPE_KEY, None)
+            prop["extra"].pop(EVIDENCE_SCOPES_KEY, None)
+            prop["extra"].pop(NO_EVIDENCE_KEY, None)
+            prop["extra"].pop(UNVERIFIED_EVIDENCE_KEY, None)
+            prop["extra"].pop(WEB_STOPPED_KEY, None)
         builtin = prop.get("builtin_property") or {}
         if not isinstance(builtin, dict):
             raise serializers.ValidationError({"property": "builtin_property 必须是对象"})

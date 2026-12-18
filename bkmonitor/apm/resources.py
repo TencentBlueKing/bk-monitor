@@ -95,11 +95,6 @@ from apm.serializers import (
     TraceFieldStatisticsInfoRequestSerializer,
     TraceFieldsTopkRequestSerializer,
 )
-from apm.task.tasks import (
-    create_or_update_tail_sampling,
-    delete_application_async,
-    refresh_active_profiling_consul_config,
-)
 from apm.utils.ui_optimizations import HistogramNiceNumberGenerator
 from bkm_space.api import SpaceApi
 from bkm_space.utils import space_uid_to_bk_biz_id
@@ -1955,6 +1950,9 @@ class DeleteApplicationResource(Resource):
         if not app:
             raise ValueError(_("应用不存在"))
 
+        # Read-only resources are also loaded by Web processes without worker configuration.
+        from apm.task.tasks import delete_application_async
+
         delete_application_async.delay(app.bk_biz_id, app.app_name, get_request_username())
 
 
@@ -1987,6 +1985,8 @@ class EnableActiveProfilingResource(Resource):
         bk_biz_id = serializers.IntegerField(label="业务ID")
 
     def perform_request(self, validated_request_data):
+        from apm.task.tasks import refresh_active_profiling_consul_config
+
         bk_biz_id = validated_request_data["bk_biz_id"]
         self._enable_profiling_datasource(bk_biz_id)
         self._enable_event_datasource(bk_biz_id, get_request_username())
@@ -2168,14 +2168,16 @@ class SubmitActiveProfilingTaskResource(Resource):
     RequestSerializer = ActiveProfilingTaskSubmitRequestSerializer
 
     def perform_request(self, validated_request_data):
+        """返回本次提交的 task_id：立即执行为执行行 id，计划为计划 ID。
+        立即执行按计划时间定位时同一毫秒可能有多次执行，调用方带上 task_id 才能精确定位"""
         bk_biz_id = validated_request_data["bk_biz_id"]
         if validated_request_data["schedule"]["type"] == "immediate":
-            ActiveProfilingImmediateHandler(bk_biz_id).execute(validated_request_data)
-            return
+            return {"task_id": ActiveProfilingImmediateHandler(bk_biz_id).execute(validated_request_data)}
 
         handler = ActiveProfilingNodeManHandler(bk_biz_id)
         task = ActiveProfilingTask.create_task(bk_biz_id, validated_request_data)
         handler.deploy(task)
+        return {"task_id": task.id}
 
 
 class EditActiveProfilingTaskResource(Resource):
@@ -2285,6 +2287,8 @@ class CreateOrUpdateBkdataFlowResource(Resource):
                 raise ValueError(f"没有找到app_name: {app_name}的Trace数据表")
 
             if settings.IS_ACCESS_BK_DATA:
+                from apm.task.tasks import create_or_update_tail_sampling
+
                 create_or_update_tail_sampling.delay(trace, ser.data, get_request_username())
                 return
 

@@ -36,6 +36,10 @@ import type { PrimaryTable } from '@blueking/tdesign-ui';
 /** 默认溢出 tooltip 单元格类名（通用，非页面专属） */
 export const DEFAULT_ELLIPSIS_CELL_CLASS_NAME = 'table-ellipsis-cell';
 
+export type EllipsisTippyOptions = Omit<TippyOptions, 'content' | 'onHidden' | 'trigger'>;
+
+export type ResolveEllipsisTippyOptions = (target: HTMLElement) => EllipsisTippyOptions | undefined;
+
 export interface UseTablePopoverOptions {
   /** popover 配置选项（透传给 vue-tippy） */
   popoverOptions?: Partial<TippyOptions>;
@@ -46,6 +50,7 @@ export interface UseTablePopoverOptions {
   ) => {
     content: PopoverContent;
     popoverTarget?: HTMLElement;
+    tippyOptions?: EllipsisTippyOptions;
   };
   /** popover 隐藏回调 */
   onHide?: () => void;
@@ -156,10 +161,10 @@ export const useTablePopover = (delegationRoot: DelegationRoot, options: UseTabl
       const targetDom: HTMLElement = target?.closest?.(options.trigger.selector);
       if (!targetDom) return;
 
-      const { content, popoverTarget } = options.getContentOptions(targetDom, e) || {};
+      const { content, popoverTarget, tippyOptions } = options.getContentOptions(targetDom, e) || {};
 
       if (content != null) {
-        handlePopoverShow(popoverTarget || targetDom, content as string);
+        handlePopoverShow(popoverTarget || targetDom, content as string, tippyOptions);
       }
     };
     if (options.trigger.delay === 0) {
@@ -186,11 +191,11 @@ export const useTablePopover = (delegationRoot: DelegationRoot, options: UseTabl
    * @description 打开 popover 气泡弹窗
    *
    */
-  const handlePopoverShow = (target: HTMLElement, content: TippyContent) => {
+  const handlePopoverShow = (target: HTMLElement, content: TippyContent, tippyOptions?: EllipsisTippyOptions) => {
     if (popoverInstance || popoverDelayTimer) {
       handlePopoverHide();
     }
-    popoverInstance = useTippy(target, {
+    const baseOptions: TippyOptions = {
       content: () => content,
       appendTo: () => document.body,
       trigger: options?.trigger?.eventType,
@@ -202,6 +207,13 @@ export const useTablePopover = (delegationRoot: DelegationRoot, options: UseTabl
         handlePopoverHide();
       },
       ...options.popoverOptions,
+    };
+    popoverInstance = useTippy(target, {
+      ...baseOptions,
+      ...tippyOptions,
+      content: baseOptions.content,
+      onHidden: baseOptions.onHidden,
+      trigger: baseOptions.trigger,
     });
     const popoverCache = popoverInstance;
     popoverDelayTimer = setTimeout(() => {
@@ -246,12 +258,14 @@ export const useTablePopover = (delegationRoot: DelegationRoot, options: UseTabl
 /**
  * @description 表格文本溢出省略弹出 popover 处理（基于 useTablePopover 的快捷封装）
  * @param {DelegationRoot} delegationRoot 事件委托根节点（支持原生 DOM 或组件实例）
- * @param {Omit<UseTablePopoverOptions, 'getContentOptions'>} [options] 配置选项（无需传入 getContentOptions）
+ * @param options 表格默认配置与按溢出节点解析的浮层配置
  * @returns 返回 popover 控制方法与事件监听初始化方法
  */
 export const useTableEllipsis = (
   delegationRoot: DelegationRoot,
-  options?: Omit<UseTablePopoverOptions, 'getContentOptions'>
+  options?: Omit<UseTablePopoverOptions, 'getContentOptions'> & {
+    resolveTippyOptions?: ResolveEllipsisTippyOptions;
+  }
 ) =>
   useTablePopover(delegationRoot, {
     trigger: {
@@ -261,7 +275,7 @@ export const useTableEllipsis = (
     getContentOptions: triggerDom => {
       const { isEllipsisActive, content } = isEllipsisActiveLine(triggerDom);
       if (!isEllipsisActive) return;
-      return { content };
+      return { content, tippyOptions: options?.resolveTippyOptions?.(triggerDom) };
     },
     popoverOptions: {
       ...(options?.popoverOptions || {}),

@@ -1,0 +1,328 @@
+"""
+Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
+Copyright (C) 2017-2025 Tencent. All rights reserved.
+Licensed under the MIT License (the "License"); you may not use this file except in compliance with the License.
+You may obtain a copy of the License at http://opensource.org/licenses/MIT
+Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on
+an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
+"""
+
+"""
+主动 Profiling 外部应用态接口，供流水线等外部系统调用：发起采集 -> 轮询状态 -> 查看结果或导出 pprof。
+
+与 MCP 门面（kernel_api.resource.apm）的差异：
+- 应用态请求没有已验证的网关用户，不走 MCP 的用户、租户与 MCP 权限校验；与其他外部应用态接口一致，
+  调用方由网关的应用权限审批与 app_code 的业务授权控制，网关请求按实际操作的业务再校验一次应用授权；
+- 写操作不需要 confirm；
+- 立即执行返回 task_id（执行行 id），查询与导出带上它精确定位，避免同一毫秒并发下发时定位到另一次执行；
+  执行详情在本进程直接调用后台接口按业务、时间与 task_id 精确查找（含 ES 回退），不经过任务历史分页；
+- 结果只在主机成功结束后查询，parsing 期间数据还未刷盘，调用方继续轮询。
+
+参数组装、目标主机解析、TopN 裁剪与 pprof 发布复用 MCP 门面的函数，门面本身不改动。
+"""
+
+import copy
+import logging
+import time
+from datetime import datetime
+
+from django.utils import timezone
+from django.utils.translation import gettext as _
+from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied, ValidationError
+
+from apm.constants import ACTIVE_PROFILING_ERROR_TYPE_DISPATCH_FAILED, ACTIVE_PROFILING_SUCCEED_STATUSES
+from apm.resources import QueryActiveProfilingExecutionDetailResource
+from apm_web.profile.active_collection import resources as active_collection
+from apm_web.profile.active_collection.serializers import TaskSubmitRequestSerializer
+from bkmonitor.utils.request import get_request, get_request_tenant_id
+from core.drf_resource import Resource
+from kernel_api.middlewares.authentication import AuthenticationMiddleware, is_match_api_token
+from kernel_api.resource.apm import (
+    RESULT_DEFAULT_LIMIT,
+    RESULT_MAX_LIMIT,
+    RESULT_SORT_FIELDS,
+    ExecutionKeySerializer,
+    ExportProfilePprofResource,
+    QueryActiveProfilingResultResource,
+    StartActiveProfilingResource,
+    ensure_active_profiling_enabled,
+    select_data_type,
+    user_facing_errors,
+    validate_page_request,
+)
+
+logger = logging.getLogger(__name__)
+
+# 只有成功结束、且已过数据刷盘窗口（parsing）的主机才有可查询的结果
+RESULT_READY_STATUSES = ACTIVE_PROFILING_SUCCEED_STATUSES
+PARSING_STATUS = "parsing"
+
+
+def ensure_app_can_access_business(bk_biz_id):
+    """中间件按请求参数中最先出现的业务字段校验应用授权，Resource 按请求体的 bk_biz_id 执行；
+    与图片渲染接口一致，网关请求按实际操作的业务再校验一次应用授权；拒绝时用 DRF 的 PermissionDenied，对外返回 403"""
+    request = get_request(peaceful=True)
+    if request and AuthenticationMiddleware.use_apigw_auth(request):
+        jwt_app = getattr(getattr(request, "jwt", None), "app", None) or {}
+        app_code = jwt_app.get("app_code")
+        if app_code:
+            scoped_request = copy.copy(request)
+            scoped_request.biz_id = bk_biz_id
+            if not is_match_api_token(scoped_request, get_request_tenant_id(), app_code):
+                raise PermissionDenied("You have no permission to access this business")
+
+
+class ActiveProfilingAppMixin:
+    """要求具体业务并按该业务校验应用授权；下发前确认业务已开通，查询与导出在取执行详情前检查开通状态"""
+
+    requires_enabled = False
+
+    def validate_request_data(self, request_data):
+        bk_biz_id = serializers.IntegerField().run_validation(request_data.get("bk_biz_id"))
+        if not bk_biz_id:
+            raise ValidationError({"bk_biz_id": _("bk_biz_id 必须是具体业务")})
+        ensure_app_can_access_business(bk_biz_id)
+        if self.requires_enabled:
+            ensure_active_profiling_enabled(bk_biz_id)
+        return super().validate_request_data(request_data)
+
+
+class ExecutionLocatorSerializer(ExecutionKeySerializer):
+    """执行定位键：立即执行的 task_id 是下发接口返回的执行行 id，传入后精确定位；计划执行必须传计划 ID"""
+
+    task_id = serializers.IntegerField(label="任务 ID", min_value=1, required=False)
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if attrs["schedule_type"] != "immediate" and "task_id" not in attrs:
+            raise serializers.ValidationError({"task_id": _("once_at/cron 执行必须传 task_id")})
+        return attrs
+
+
+class HostLocatorSerializer(ExecutionLocatorSerializer):
+    bk_host_id = serializers.IntegerField(label="主机 ID", required=False)
+    ip = serializers.CharField(label="主机 IP", required=False)
+    data_type = serializers.CharField(label="采样类型", required=False)
+    # 多进程用一次 perf 合并采集，样本带 pid 标签；不传时合并全部进程
+    pid = serializers.IntegerField(label="进程 PID", min_value=1, required=False)
+
+
+def build_execution_key(validated_request_data):
+    key = {field: validated_request_data[field] for field in ("bk_biz_id", "schedule_type", "scheduled_at")}
+    if "task_id" in validated_request_data:
+        key["task_id"] = validated_request_data["task_id"]
+    return key
+
+
+def get_execution_detail(execution_key):
+    """在本进程直接调用后台执行详情，按业务、执行方式、计划时间与 task_id 精确查找（MySQL 查不到时后台按 Event 回查，
+    两边都按执行方式过滤，计划 ID 与立即执行的执行行 id 数值相同时也不会混在一起）。
+    执行不属于该业务或不存在时后台抛 ValueError，转为 400；Event 回查失败也会表现为不存在，
+    立即执行由下发接口同步写入执行表，不经过回查，计划执行才可能暂时查不到。
+    下发失败时主机信息是作业平台的原始异常，对外只给固定说明，失败类型仍保留在 error_type"""
+    ensure_active_profiling_enabled(execution_key["bk_biz_id"])
+    with user_facing_errors():
+        detail = QueryActiveProfilingExecutionDetailResource().request(execution_key)
+    # 后台已按执行方式过滤，这里再核对一次作为兜底
+    if detail.get("schedule_type", execution_key["schedule_type"]) != execution_key["schedule_type"]:
+        raise ValidationError({"detail": _("执行记录不存在")})
+    for host in detail["hosts"]:
+        if host.get("error_type") == ACTIVE_PROFILING_ERROR_TYPE_DISPATCH_FAILED:
+            host["message"] = _("采集作业下发失败，请检查目标主机的 Agent 状态后重试")
+    return detail
+
+
+def find_execution_host(hosts, validated_request_data):
+    """在一次执行的主机中按 bk_host_id 或 ip 找到一台主机，ip 为执行记录的主内网 IP"""
+    if "bk_host_id" in validated_request_data:
+        matched = [host for host in hosts if host["bk_host_id"] == validated_request_data["bk_host_id"]]
+        if not matched:
+            raise ValidationError({"bk_host_id": _("该主机不在该次执行中")})
+    else:
+        matched = [host for host in hosts if host["ip"] == validated_request_data["ip"]]
+        if not matched:
+            raise ValidationError(
+                {
+                    "ip": _(
+                        "该 IP 不在该次执行中；执行按主机的主内网 IP 记录，请使用返回的 hosts[].ip，或改用 bk_host_id"
+                    )
+                }
+            )
+    if len(matched) > 1:
+        raise ValidationError({"ip": _("该 IP 在该次执行中对应多台主机，请改用 bk_host_id")})
+    return matched[0]
+
+
+def locate_result(execution_key, host, validated_request_data):
+    """定位单台主机一次采集的样本，返回 (主机摘要, 页面结果接口的定位参数, 本次采集包含的采样类型)；
+    带 task_id 时按样本的 task_id 标签精确匹配"""
+    result_key = {
+        "bk_biz_id": execution_key["bk_biz_id"],
+        "scheduled_at": execution_key["scheduled_at"],
+        "bk_host_id": host["bk_host_id"],
+        "started_at": host["started_at"],
+        "finished_at": host["finished_at"],
+    }
+    if "task_id" in execution_key:
+        result_key["task_id"] = execution_key["task_id"]
+
+    processes = host.get("processes") or []
+    if "pid" in validated_request_data:
+        pid = validated_request_data["pid"]
+        # 采集端上报了进程列表时校验 PID，列表为空（如 Golang 采集）时交给样本查询，查不到即没有数据
+        pids = {str(process.get("pid")) for process in processes if isinstance(process, dict)}
+        if pids and str(pid) not in pids:
+            raise ValidationError(
+                {
+                    "pid": _("该主机本次采集的进程中没有 PID {}，可选：{}").format(
+                        pid, "、".join(f"{process.get('process_name')}:{process.get('pid')}" for process in processes)
+                    )
+                }
+            )
+        result_key["pid"] = pid
+
+    summary = {
+        "bk_host_id": host["bk_host_id"],
+        "ip": host["ip"],
+        "status": host["status"],
+        "started_at": host["started_at"],
+        "finished_at": host["finished_at"],
+        "processes": processes,
+    }
+    with user_facing_errors():
+        data_types = [
+            item["key"] for item in active_collection.QueryResultDataTypesResource().request(**result_key)["data_types"]
+        ]
+    return summary, result_key, data_types
+
+
+class StartActiveProfilingAppResource(ActiveProfilingAppMixin, Resource):
+    """立即执行一次采集，返回执行定位键（schedule_type、scheduled_at、task_id）与目标主机"""
+
+    requires_enabled = True
+    RequestSerializer = StartActiveProfilingResource.RequestSerializer
+
+    def perform_request(self, validated_request_data):
+        nodes = StartActiveProfilingResource.resolve_nodes(validated_request_data)
+        scheduled_at = int(time.time() * 1000)
+        name = validated_request_data.get("name") or "{}_{}".format(
+            validated_request_data["collection_type"],
+            datetime.now(timezone.get_current_timezone()).strftime("%Y%m%d%H%M%S"),
+        )
+        schedule = {"type": "immediate", "timezone": timezone.get_current_timezone_name(), "execute_at": scheduled_at}
+        payload = StartActiveProfilingResource.build_payload(validated_request_data, nodes, schedule, name)
+        validate_page_request(TaskSubmitRequestSerializer, payload)
+        with user_facing_errors():
+            submitted = active_collection.SubmitTaskResource().request(**payload)
+        # 采集已下发，取不到 task_id（如滚动升级时请求到旧版本后台）也不能报错，否则调用方重试会重复采集
+        task_id = (submitted or {}).get("task_id")
+        if task_id is None:
+            logger.warning(
+                "[ActiveProfiling] submit returned no task_id, bk_biz_id->[%s], scheduled_at->[%s]",
+                validated_request_data["bk_biz_id"],
+                scheduled_at,
+            )
+        return {
+            "schedule_type": "immediate",
+            "scheduled_at": scheduled_at,
+            "task_id": task_id,
+            "name": name,
+            "collection_type": payload["collection_type"],
+            "collector_config": payload["collector_config"],
+            "hosts": nodes,
+        }
+
+
+class QueryActiveProfilingAppResource(ActiveProfilingAppMixin, Resource):
+    """查询一次执行：返回执行状态与全部主机状态；指定主机且该主机成功结束（不再是 parsing）时，
+    result 为该主机的函数 TopN，否则为 null，调用方按主机状态决定继续轮询还是终止"""
+
+    class RequestSerializer(HostLocatorSerializer):
+        sort_by = serializers.ChoiceField(label="排序字段", choices=RESULT_SORT_FIELDS, default="self")
+        limit = serializers.IntegerField(
+            label="返回函数数", min_value=1, max_value=RESULT_MAX_LIMIT, default=RESULT_DEFAULT_LIMIT
+        )
+
+    def perform_request(self, validated_request_data):
+        execution_key = build_execution_key(validated_request_data)
+        detail = get_execution_detail(execution_key)
+        result = None
+        if "bk_host_id" in validated_request_data or validated_request_data.get("ip"):
+            host = find_execution_host(detail["hosts"], validated_request_data)
+            if host["status"] in RESULT_READY_STATUSES:
+                result = self._query_top_n(execution_key, host, validated_request_data)
+        return {**detail, "result": result}
+
+    @staticmethod
+    def _query_top_n(execution_key, host, validated_request_data):
+        summary, result_key, data_types = locate_result(execution_key, host, validated_request_data)
+        if not data_types:
+            # parsing 只是固定的展示窗口，成功结束后数据可能仍未入库，也可能本次没有采到样本；调用方按整体超时判断
+            return {"host": summary, "data_types": [], "items": []}
+
+        data_type = select_data_type(data_types, validated_request_data.get("data_type"))
+        with user_facing_errors():
+            table = active_collection.QueryResultsResource().request(
+                **result_key, data_type=data_type, diagram_types=["table"]
+            )
+        result = {
+            "host": summary,
+            "data_types": data_types,
+            "data_type": data_type,
+            "unit": table.get("unit", ""),
+            **QueryActiveProfilingResultResource._top_n(
+                table.get("table_data"), validated_request_data["sort_by"], validated_request_data["limit"]
+            ),
+        }
+        if "pid" in result_key:
+            result["pid"] = result_key["pid"]
+        return result
+
+
+class ExportActiveProfilingAppResource(ActiveProfilingAppMixin, Resource):
+    """导出单台主机一次采集的 gzip pprof，返回 15 分钟有效的下载链接；主机须已成功结束且数据已刷盘"""
+
+    class RequestSerializer(HostLocatorSerializer):
+        def validate(self, attrs):
+            attrs = super().validate(attrs)
+            if "bk_host_id" not in attrs and not attrs.get("ip"):
+                raise serializers.ValidationError(_("bk_host_id 与 ip 至少传一个"))
+            return attrs
+
+    def perform_request(self, validated_request_data):
+        from apm_web.profile.views import EmptyProfileExport
+
+        execution_key = build_execution_key(validated_request_data)
+        host = find_execution_host(get_execution_detail(execution_key)["hosts"], validated_request_data)
+        if host["status"] == PARSING_STATUS:
+            raise ValidationError({"detail": _("该主机的采集数据仍在入库，请稍后重试")})
+        if host["status"] not in RESULT_READY_STATUSES:
+            raise ValidationError(
+                {"detail": _("该主机没有成功结束的采集（状态：{}），无法导出").format(host["status"])}
+            )
+
+        summary, result_key, data_types = locate_result(execution_key, host, validated_request_data)
+        if not data_types:
+            raise ValidationError(
+                {"profile": _("该次采集没有可导出的 Profiling 数据（状态：{}）").format(summary["status"])},
+                code="empty_profile",
+            )
+        data_type = select_data_type(data_types, validated_request_data.get("data_type"))
+        try:
+            profile = active_collection.ExportResultsResource().request(**result_key, data_type=data_type).content
+        except EmptyProfileExport as exc:
+            raise ValidationError({"profile": str(exc)}, code="empty_profile") from exc
+        except ValueError as exc:
+            # 页面导出在 SaaS 本地用 ValueError 报业务错误，如调用栈超过上限
+            raise ValidationError({"detail": str(exc)}) from exc
+        response = {
+            **ExportProfilePprofResource.publish_download(profile),
+            "data_type": data_type,
+            "data_types": data_types,
+            "host": summary,
+        }
+        if "pid" in result_key:
+            response["pid"] = result_key["pid"]
+        return response

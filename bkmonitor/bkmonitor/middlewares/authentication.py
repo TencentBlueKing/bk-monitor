@@ -8,6 +8,8 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import re
+
 from apigw_manager.apigw.authentication import ApiGatewayJWTMiddleware
 from apigw_manager.apigw.providers import PublicKeyProvider
 from blueapps.account import get_user_model
@@ -16,16 +18,47 @@ from django.conf import settings
 from django.contrib import auth
 from django.contrib.auth.backends import ModelBackend
 from django.http import HttpResponseForbidden
-from rest_framework.authentication import SessionAuthentication
+from rest_framework.authentication import CSRFCheck, SessionAuthentication
+from rest_framework.exceptions import PermissionDenied
 
 from bkmonitor.models import logger
 from bkmonitor.utils.user import get_admin_username, get_backend_username
 from constants.common import DEFAULT_TENANT_ID
+from core.drf_resource.exceptions import CsrfTokenMismatch
 
 
 class NoCsrfSessionAuthentication(SessionAuthentication):
     def enforce_csrf(self, request):
         request.csrf_processing_done = True
+
+
+def is_internal_dev_origin(request, **kwargs) -> bool:
+    """CORS 信号和会话 CSRF 共用同一条规则，只允许指定来源变更端口。"""
+    if settings.ROLE != "web" or settings.WEB_SECURITY_MODE != "internal_dev":
+        return False
+
+    origin = request.META.get("HTTP_ORIGIN", "")
+    match = re.fullmatch(r"(https?://[a-z0-9.-]+)(?::([1-9][0-9]{0,4}))?", origin)
+    if not match or (match[2] is not None and int(match[2]) > 65535):
+        return False
+    return any(match[1] == source.strip() for source in settings.INTERNAL_DEV_ORIGIN.split("|"))
+
+
+class BrowserCsrfSessionAuthentication(SessionAuthentication):
+    def enforce_csrf(self, request):
+        if getattr(request, "api_token_authenticated", False):
+            return
+        check = CSRFCheck(lambda request: None)
+        if is_internal_dev_origin(request):
+            # 仅扩展本次 DRF 检查实例的信任来源。
+            check.allowed_origins_exact.add(request.META["HTTP_ORIGIN"])
+        check.process_request(request)
+        reason = check.process_view(request, None, (), {})
+        if reason:
+            # Django 只返回拒绝原因，精确匹配请求头失配，排除来源、表单和格式错误。
+            if reason == check._bad_token_message("incorrect", settings.CSRF_HEADER_NAME):
+                raise CsrfTokenMismatch(f"CSRF Failed: {reason}")
+            raise PermissionDenied(f"CSRF Failed: {reason}")
 
 
 class ApiTokenAuthBackend(ModelBackend):
@@ -81,6 +114,10 @@ class ApiTokenAuthenticationMiddleware(LoginRequiredMiddleware):
             user = auth.authenticate(username=username, tenant_id=record.bk_tenant_id)
             auth.login(request, user)
             request.skip_check = True
+            # 普通业务也能申请自己的 As Code 令牌，不能仅凭上传的分组名赋予平台维护权限。
+            request.can_manage_bcs_rules = token_type == "as_code" and (
+                "biz#all" in record.namespaces or record.params.get("manage_bcs_rules") is True
+            )
         elif token_type == "entity":
             # 实体关系权限模式：替换请求用户为令牌创建者
             username = record.create_user or get_backend_username(bk_tenant_id=record.bk_tenant_id)
@@ -96,6 +133,9 @@ class ApiTokenAuthenticationMiddleware(LoginRequiredMiddleware):
         else:
             # 观测场景、告警事件场景权限模式：保留原用户信息,判定action是否符合token鉴权场景
             request.token = token
+            # 此类令牌没有替换当前用户，浏览器仍须为会话身份提供 CSRF 令牌。
+            return
+        request.api_token_authenticated = True
         return
 
     def process_view(self, request, view, *args, **kwargs):

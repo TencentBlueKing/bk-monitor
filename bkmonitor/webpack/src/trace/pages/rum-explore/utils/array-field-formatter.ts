@@ -78,8 +78,7 @@ export const formatFieldValue = (
     case RumFieldDisplayEnum.DURATION: {
       const number = Number(value);
       if (!Number.isFinite(number)) return String(value);
-      if (!unit || unit === 'ms' || unit === 'us') return formatUnitValue(number, unit || 'us');
-      return formatUnitValue(number, unit);
+      return formatUnitValue(number, unit || 'us');
     }
     default:
       if (unit) return formatUnitValue(value, unit);

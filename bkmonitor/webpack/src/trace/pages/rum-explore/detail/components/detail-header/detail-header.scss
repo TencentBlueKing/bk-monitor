@@ -16,6 +16,16 @@
     border-radius: 8px;
     box-shadow: 0 10px 15px 0 rgb(21 75 252 / 20%);
 
+    /* 命中 span 类型主题色时，按主题色重算渐变与投影 */
+    &.is-themed {
+      background: linear-gradient(
+        135deg,
+        color-mix(in srgb, var(--header-logo-color) 88%, #fff) 0%,
+        color-mix(in srgb, var(--header-logo-color) 82%, #000) 100%
+      );
+      box-shadow: 0 10px 15px 0 color-mix(in srgb, var(--header-logo-color) 20%, transparent);
+    }
+
     .logo-icon {
       font-size: 28px;
       color: #fff;
@@ -41,6 +51,7 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    font-family: Arial, sans-serif;
     font-size: 18px;
     font-weight: 700;
     line-height: 24px;
@@ -51,12 +62,8 @@
   .header-copy {
     flex-shrink: 0;
     font-size: 16px;
-    color: #979ba5;
+    color: #3974ff;
     cursor: pointer;
-
-    &:hover {
-      color: #3a84ff;
-    }
   }
 
   .header-badge {
@@ -65,10 +72,78 @@
     gap: 2px;
     align-items: center;
     padding: 0 4px;
+    font-family: 'Roboto Mono', monospace;
     font-size: 12px;
     font-weight: 700;
     line-height: 20px;
     border-radius: 4px;
+  }
+
+  .header-badge.is-exception {
+    font-family: 'PingFang SC', sans-serif;
+    font-weight: 500;
+  }
+
+  /* 存活状态胶囊：对齐 Figma「活跃/关闭」Tag-大（50×20，白底 + 状态圆点 + 12px Medium 彩字） */
+  .header-badge.is-status {
+    height: 20px;
+    padding: 0 6px 0 2px;
+    font-family: 'PingFang SC', sans-serif;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 20px;
+    background: #fff;
+    border-radius: 999px;
+
+    .status-dot {
+      position: relative;
+      flex-shrink: 0;
+      width: 16px;
+      height: 16px;
+
+      &::before,
+      &::after {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        content: '';
+        border-radius: 50%;
+        transform: translate(-50%, -50%);
+      }
+
+      &::before {
+        width: 12px;
+        height: 12px;
+      }
+
+      &::after {
+        width: 6px;
+        height: 6px;
+      }
+
+      &.is-active {
+        /* 外圈与时间轴 view-status 一致：#2caf5e 60% 再叠加 20% 不透明度，呈浅绿晕 */
+        &::before {
+          background: rgb(44 175 94 / 60%);
+          opacity: 0.2;
+        }
+
+        &::after {
+          background: #23ad89;
+        }
+      }
+
+      &.is-closed {
+        /* 外圈为 #c1cde5 叠加 20% 不透明度，呈极浅灰晕；内点保持实色 */
+        &::before {
+          background: rgb(193 205 229 / 20%);
+        }
+
+        &::after {
+          background: #c1cde5;
+        }
+      }
+    }
   }
 
   .header-badge-icon {
@@ -88,16 +163,19 @@
       align-items: center;
       width: calc(20% - 7px);
       font-size: 12px;
+      font-weight: 400;
       line-height: 20px;
 
       .item-label {
         flex-shrink: 0;
-        color: #8f9fbd;
+        font-family: 'PingFang SC', sans-serif;
+        color: #7b8ba8;
       }
 
       .item-value {
         overflow: hidden;
         text-overflow: ellipsis;
+        font-family: Arial, sans-serif;
         color: #4d4f56;
         white-space: nowrap;
 

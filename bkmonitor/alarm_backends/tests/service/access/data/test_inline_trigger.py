@@ -14,6 +14,7 @@ from alarm_backends.service.access.data import processor as access_processor
 from alarm_backends.service.access.data.processor import AccessBatchDataProcess, AccessDataProcess
 from alarm_backends.service.detect import process as detect_process
 from alarm_backends.service.trigger import runner
+from api.unify_query.query_user import get_backend_query_username
 from core.errors.alarm_backends import LockError
 
 
@@ -33,6 +34,8 @@ def test_access_merge_records_item_pair_after_anomaly_is_pushed(mocker):
     inline_candidate = mocker.MagicMock()
     inline_candidate.outputs = {1: ["anomaly"]}
     inline_candidate.inline_trigger_items = [1]
+    cached = mocker.patch("bkmonitor.utils.user.get_cached_backend_username", return_value="tenant-user")
+    inline_candidate.double_check.side_effect = lambda _: get_backend_query_username("tenant-a")
     detect_process_class = mocker.patch.object(
         detect_process,
         "DetectProcess",
@@ -49,6 +52,8 @@ def test_access_merge_records_item_pair_after_anomaly_is_pushed(mocker):
     processor._detect_and_push_abnormal()
 
     producer_context.assert_not_called()
+    cached.assert_called_once_with("tenant-a")
+    assert get_backend_query_username("tenant-a") is None
     detect_process_class.assert_called_once_with(10)
     inline_candidate.push_data.assert_called_once_with()
     assert processor.inline_trigger_items == [(10, 1)]

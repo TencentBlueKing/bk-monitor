@@ -17,7 +17,14 @@ import requests
 from django.conf import settings
 from rest_framework import serializers
 
-from api.unify_query.query_user import add_query_user_headers, strip_query_user_on_redirect
+from api.unify_query.query_user import (
+    QUERY_USERNAME_HEADER,
+    backend_query_batch,
+    get_backend_query_username,
+    get_query_username,
+    in_backend_query_batch,
+    strip_query_user_on_redirect,
+)
 from api.unify_query.relation_routing import (
     RELATION_MULTI_RESOURCE_PATH,
     RELATION_MULTI_RESOURCE_RANGE_PATH,
@@ -32,25 +39,33 @@ from bkmonitor.utils.request import get_request, get_request_tenant_id
 from bkmonitor.utils.serializers import TenantIdField
 from bkmonitor.utils.tenant import space_uid_to_bk_tenant_id
 from core.drf_resource import Resource
+from core.errors import api as api_errors
 from core.errors.api import BKAPIError
 
 logger = logging.getLogger("bkmonitor")
 
 
-def get_unify_query_url(space_uid: str):
+def get_unify_query_url(space_uid: str, query_source: str = ""):
     """
-    根据空间ID获取统一查询的URL
+    根据空间ID与查询来源（如 strategy / username / backend）获取统一查询的URL
     """
-    if not space_uid:
+    if not space_uid and not query_source:
         return settings.UNIFY_QUERY_URL
 
-    space_type, space_id = parse_space_uid(space_uid)
+    space_type, space_id = parse_space_uid(space_uid) if space_uid else ("", "")
+    source_type = query_source.split(":", 1)[0] if query_source else ""
     for routing_rule in settings.UNIFY_QUERY_ROUTING_RULES:
         url = routing_rule.get("url")
         if not url:
             continue
 
-        match_keys = {"space_type": space_type, "space_id": space_id, "space_uid": space_uid}
+        match_keys = {
+            "space_type": space_type,
+            "space_id": space_id,
+            "space_uid": space_uid,
+            "source": source_type,
+            "query_source": query_source,
+        }
 
         # 至少存在一个匹配条件
         if not (set(match_keys.keys()) & set(routing_rule.keys())):
@@ -89,7 +104,7 @@ class UnifyQueryAPIResource(Resource):
         if request and hasattr(request, "user"):
             username = request.user.username
         else:
-            username = ""
+            username = getattr(local, "uq_source_username", "")
 
         bk_biz_id = None
         space_uid = ""
@@ -122,7 +137,7 @@ class UnifyQueryAPIResource(Resource):
 
         resource_tenant_id = bk_tenant_id
         if params.get("bk_tenant_id") and space_uid and settings.ENABLE_MULTI_TENANT_MODE:
-            # 同时指定空间和租户时，签名还需要匹配该空间实际的租户。
+            # 同时指定空间和租户时，仅在空间属于该租户时传递执行账号。
             if getattr(space, "bk_tenant_id", None) != bk_tenant_id:
                 resource_tenant_id = None
         # 如果租户ID不存在，则使用请求的租户ID
@@ -134,28 +149,64 @@ class UnifyQueryAPIResource(Resource):
             self.v1beta3_path,
             bk_biz_id,
         )
-        url = urljoin(get_unify_query_url(space_uid), request_path.format(**params))
 
         headers = {}
-        requests_params = {"method": self.method, "url": url, "headers": headers}
         if space_uid is None or is_global:
             # 跨业务查询
             headers["X-Bk-Scope-Skip-Space"] = settings.APP_CODE
         elif space_uid:
             headers["X-Bk-Scope-Space-Uid"] = space_uid
-        if bk_tenant_id:
-            headers["X-Bk-Tenant-Id"] = bk_tenant_id
 
-        # 记录查询来源
+        # 查询来源与执行账号独立。后台取数由任务上下文开启。
+        query_tenant_id = params.pop("_query_tenant_id", None)
         headers["Bk-Query-Source"] = "backend"
+        query_username = None
         if username:
             headers["Bk-Query-Source"] = f"username:{username}"
+            # 后台仪表盘渲染按资源租户取执行账号，页面用户名只标识来源。
+            if (
+                resource_tenant_id
+                and resource_tenant_id == getattr(request, "grafana_query_tenant_id", None)
+                and resource_tenant_id == getattr(request.user, "tenant_id", None)
+            ):
+                if not hasattr(request, "grafana_query_username"):
+                    with backend_query_batch():
+                        request.grafana_query_username = get_backend_query_username(resource_tenant_id)
+                query_username = request.grafana_query_username
         elif getattr(local, "strategy_id", None):
             headers["Bk-Query-Source"] = f"strategy:{local.strategy_id}"
-            # 执行账号绑定资源租户，独立于查询来源及调用者的请求上下文。
             if resource_tenant_id and resource_tenant_id == getattr(local, "strategy_tenant_id", None):
-                if add_query_user_headers(headers, self.method, url):
-                    requests_params["hooks"] = {"response": strip_query_user_on_redirect}
+                query_username = get_query_username(resource_tenant_id)
+        elif in_backend_query_batch():
+            # 跨业务统计按租户取数，既有租户头和实际空间归属优先。
+            if query_tenant_id:
+                if bk_tenant_id and query_tenant_id != bk_tenant_id:
+                    resource_tenant_id = None
+                elif (
+                    space
+                    and settings.ENABLE_MULTI_TENANT_MODE
+                    and getattr(space, "bk_tenant_id", None) != query_tenant_id
+                ):
+                    resource_tenant_id = None
+                elif space_uid is None or space_uid == bk_biz_id_to_space_uid(0):
+                    bk_tenant_id = resource_tenant_id = query_tenant_id
+            if resource_tenant_id:
+                query_username = get_backend_query_username(resource_tenant_id)
+
+        try:
+            unify_query_base_url = get_unify_query_url(space_uid, query_source=headers["Bk-Query-Source"])
+        except TypeError:
+            # 兼容仅接受 space_uid 单参数的外部替换/测试桩。
+            unify_query_base_url = get_unify_query_url(space_uid)
+        url = urljoin(unify_query_base_url, request_path.format(**params))
+        requests_params = {"method": self.method, "url": url, "headers": headers}
+
+        if bk_tenant_id:
+            headers["X-Bk-Tenant-Id"] = bk_tenant_id
+        if query_username:
+            headers[QUERY_USERNAME_HEADER] = query_username
+            requests_params["hooks"] = {"response": strip_query_user_on_redirect}
+
         if self.method in ["PUT", "POST", "PATCH"]:
             requests_params["json"] = params
         elif self.method in ["GET", "HEAD", "DELETE"]:
@@ -165,9 +216,38 @@ class UnifyQueryAPIResource(Resource):
 
         result = r.status_code in [200, 204]
         if not result:
+            try:
+                err_data = json.loads(r.text)
+            except (TypeError, ValueError):
+                err_data = None
+            limit_error_cls = getattr(api_errors, "UnifyQueryLimitError", None)
+            if (
+                limit_error_cls is not None
+                and isinstance(err_data, dict)
+                and err_data.get("code") == limit_error_cls.QUERY_LIMIT_EXCEEDED_CODE
+            ):
+                raise limit_error_cls(system_name="unify-query", url=url, result=err_data)
             raise BKAPIError(system_name="unify-query", url=url, result=r.text)
 
-        return r.json()
+        data = r.json()
+        if isinstance(data, dict) and self.path in ("/query/ts", "/query/ts/promql", "/query/ts/reference"):
+            # 命名输出各自携带状态，顶层状态仅汇总其中一项。
+            outputs = data.get("outputs")
+            if not isinstance(outputs, list) or not outputs:
+                outputs = [data]
+            for output in outputs:
+                if not isinstance(output, dict):
+                    continue
+                status = output.get("status")
+                if isinstance(status, dict) and status.get("code") == "QUERY_TS_PARTIAL":
+                    logger.warning(
+                        "unify-query partial result: path=%s trace_id=%s reference=%s reason=%s",
+                        self.path,
+                        data.get("trace_id", ""),
+                        output.get("reference_name", ""),
+                        status.get("message", ""),
+                    )
+        return data
 
 
 class QueryDataResource(UnifyQueryAPIResource):
@@ -201,6 +281,13 @@ class QueryDataResource(UnifyQueryAPIResource):
 
     method = "POST"
     path = "/query/ts"
+
+    def validate_request_data(self, request_data):
+        params = super().validate_request_data(request_data)
+        # 仅在后台批次保留内部查询对象的租户，避免把它写入 TS 请求正文。
+        if in_backend_query_batch() and request_data.get("bk_tenant_id"):
+            params["_query_tenant_id"] = request_data["bk_tenant_id"]
+        return params
 
     class RequestSerializer(serializers.Serializer):
         query_list = serializers.ListField()
@@ -246,6 +333,17 @@ class QueryRawResource(UnifyQueryAPIResource):
         return super().perform_request(params)
 
 
+class QueryRawWithScrollResource(QueryRawResource):
+    """
+    滚动查询原始数据
+    """
+
+    path = "/query/ts/raw_with_scroll"
+
+    class RequestSerializer(QueryRawResource.RequestSerializer):
+        clear_cache = serializers.BooleanField(required=False)
+
+
 class QueryReferenceResource(UnifyQueryAPIResource):
     """
     查询原始数据
@@ -285,7 +383,10 @@ class QueryClusterMetricsDataResource(UnifyQueryAPIResource):
         instant = serializers.BooleanField(required=False)
 
         def validate(self, attrs):
-            logger.info(f"ClusterMetrics Query: {json.dumps(attrs)}")
+            payload = json.dumps(attrs)
+            if len(payload) > 16384:
+                payload = f"{payload[:16384]}...(truncated, total={len(payload)} chars)"
+            logger.info(f"ClusterMetrics Query: {payload}")
             return attrs
 
 
@@ -307,6 +408,7 @@ class QueryDataByPromqlResource(UnifyQueryAPIResource):
         bk_biz_ids = serializers.ListField(child=serializers.CharField(), allow_empty=True, required=False)
         step = serializers.RegexField(required=False, regex=r"^\d+(ms|s|m|h|d|w|y)$")
         timezone = serializers.CharField(required=False)
+        not_time_align = serializers.BooleanField(required=False)
         down_sample_range = serializers.CharField(allow_blank=True, required=False)
         # 背景：默认情况下，unify-query 会对查询结果进行时序对齐，叠加上 SaaS 默认 drop 最后一个数据点逻辑，会导致数据不准确，
         # 该默认行为对基于一段时间配置汇总数据的视图非常不友好，会出现较大的误差，或者直接无数据。
@@ -337,7 +439,11 @@ class QueryDataByPromqlResource(UnifyQueryAPIResource):
         output_list = serializers.ListField(child=serializers.DictField(), required=False)
 
         def validate(self, attrs):
-            logger.info(f"PROMQL_QUERY: {json.dumps(attrs)}")
+            # 保持自包含，避免隔离 AST 加载 RequestSerializer 时依赖模块级辅助函数。
+            payload = json.dumps(attrs)
+            if len(payload) > 16384:
+                payload = f"{payload[:16384]}...(truncated, total={len(payload)} chars)"
+            logger.info(f"PROMQL_QUERY: {payload}")
             return attrs
 
 

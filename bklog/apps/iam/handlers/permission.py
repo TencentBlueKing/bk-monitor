@@ -436,6 +436,8 @@ class Permission:
         actions: list[ActionMeta],
         resources: list[list[Resource]],
         raise_exception: bool = False,
+        *,
+        fail_on_dependency_error: bool = False,
     ):
         """
         查询某批资源某批操作是否有权限
@@ -447,6 +449,8 @@ class Permission:
         request = self.make_engine_batch_request(actions, resources)
         decision = self.mode_router.batch_is_allowed(request)
         self._record_batch_decision(decision, request)
+        if fail_on_dependency_error and any(item.decision.degraded for item in decision.items):
+            raise IAMDependencyError("Incomplete batch authorization")
         result = decision.as_allowed_dict()
 
         # ===== 针对demo业务的权限豁免 开始 ===== #

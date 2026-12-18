@@ -23,6 +23,14 @@ ADVANCED_OPTIONS = OrderedDict(
         ),
         ("UNIFY_QUERY_ROUTING_RULES", slz.ListField(label="统一查询路由规则", default=[])),
         (
+            "UNIFY_QUERY_MAX_TARGET_INSTANCES",
+            slz.IntegerField(
+                label="统一查询目标展开最大实例数上限（默认0表示不限制）",
+                default=getattr(settings, "UNIFY_QUERY_MAX_TARGET_INSTANCES", 0),
+                min_value=0,
+            ),
+        ),
+        (
             "ENABLE_BMW_ROUTE_REFRESH",
             slz.BooleanField(
                 label="通过 bk-monitor-worker 定向刷新 metadata 查询路由", default=settings.ENABLE_BMW_ROUTE_REFRESH
@@ -208,6 +216,24 @@ ADVANCED_OPTIONS = OrderedDict(
         (
             "MCP_MAX_RESPONSE_BYTES",
             slz.IntegerField(label="MCP最大JSON响应体大小（字节）", default=5 * 1024 * 1024, min_value=1),
+        ),
+        (
+            "MCP_RATE_LIMIT_CONFIG",
+            slz.DictField(
+                label="MCP入口限频配置（默认关闭，按用户+工具维度动态控制）",
+                default={
+                    "enabled": False,
+                    "dry_run": False,
+                    "window_seconds": 60,
+                    "default_tool_limit": 0,
+                    "user_limit": 0,
+                    "tool_limits": {},
+                    "user_overrides": {},
+                    "blocked_users": [],
+                    "whitelist_users": [],
+                    "exempt_tools": [],
+                },
+            ),
         ),
         (
             "APM_PROFILING_MCP_MAX_TIME_SPAN_SECONDS",
@@ -440,6 +466,7 @@ ADVANCED_OPTIONS = OrderedDict(
             "SYNC_BKBASE_META_BLACK_BIZ_ID_LIST",
             slz.ListField(label="同步计算平台RT元信息时的黑名单业务ID列表", default=[]),
         ),
+        ("ENABLE_BKBASE_RESULT_TABLE_V4", slz.BooleanField(label="使用 BKBase v4 查询结果表列表及详情", default=False)),
         ("ENABLE_SYNC_BKBASE_META_TASK", slz.BooleanField(label="是否开启计算平台RT元信息同步任务", default=False)),
         (
             "SYNC_BKBASE_META_SUPPORTED_STORAGE_TYPES",
@@ -458,6 +485,10 @@ ADVANCED_OPTIONS = OrderedDict(
             slz.JSONField(
                 label="BCS 数据合流配置", default={"is_enabled": False, "k8s_metric_rt": "", "custom_metric_rt": ""}
             ),
+        ),
+        (
+            "BCS_RULE_PATH_MIGRATIONS",
+            slz.DictField(label="BCS 全量导入规则改名（旧相对路径到新相对路径）", default={}),
         ),
         ("SINGLE_VM_SPACE_ID_LIST", slz.ListField(label="使用独立VM集群的空间ID列表", default=[])),
         (
@@ -497,6 +528,14 @@ ADVANCED_OPTIONS = OrderedDict(
         (
             "ACCESS_DATA_BATCH_PROCESS_THRESHOLD",
             slz.IntegerField(label="access数据批量处理触发阈值(0为不触发)", default=0),
+        ),
+        (
+            "ACD_SINGLE_TIMESTAMP_STRATEGY_IDS",
+            slz.ListField(
+                label="按单时间点送检的离群检测策略（仅独立采集组）",
+                default=[],
+                max_length=8,
+            ),
         ),
         ("ACCESS_DATA_BATCH_PROCESS_SIZE", slz.IntegerField(label="access数据批量处理单次处理量", default=50000)),
         ("BASE64_ENCODE_TRIGGER_CHARS", slz.ListField(label="需要base64编码的特殊字符", default=[])),
@@ -761,7 +800,10 @@ STANDARD_CONFIGS = OrderedDict(
         ("APM_PROFILING_ENABLED", slz.BooleanField(label=_("APM Profiling 开启功能"), default=False)),
         ("APM_EBPF_ENABLED", slz.BooleanField(label=_("APM 前端是否开启EBPF功能"), default=False)),
         ("APM_TRPC_ENABLED", slz.BooleanField(label=_("APM 是否针对TRPC有特殊配置"), default=False)),
-        ("APM_TRPC_APPS", slz.DictField(label=_("APM TRPC 应用标记"), default={})),
+        (
+            "APM_TRPC_APPS",
+            slz.DictField(label=_("APM TRPC 应用标记（应用列表包含 * 时表示整业务）"), default={}),
+        ),
         ("APM_APP_STORAGE_ROUTES", slz.ListField(label=_("APM 应用存储路由"), default=[])),
         (
             "APM_RESOURCE_FILTER_METRICS_ENABLED_APPS",

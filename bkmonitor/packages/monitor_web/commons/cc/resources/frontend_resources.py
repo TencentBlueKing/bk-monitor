@@ -144,7 +144,7 @@ class HostAgentStatusResource(Resource):
         biz_id = validated_request_data["bk_biz_id"]
 
         hosts = api.cmdb.get_host_by_topo_node(bk_biz_id=biz_id)
-        agent_status = resource.cc.get_agent_status(bk_biz_id=biz_id, hosts=hosts)
+        agent_status = resource.cc.get_agent_status(bk_biz_id=biz_id, hosts=hosts, push_host_target=False)
         agent_status_dict = {-1: _("未知"), 0: _("Agent正常"), 2: _("Agent未安装"), 3: _("无数据")}
 
         host_agent_status_list = []

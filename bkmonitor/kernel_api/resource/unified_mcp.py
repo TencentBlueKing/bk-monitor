@@ -143,15 +143,21 @@ def _mixed_permission_scopes(tools, params, permission):
                 )
             missing.append(item)
     unresolved = any(scope.get("state") == "requires_resource" for scope in scopes)
+    if unresolved:
+        next_step = "补充目标业务或资源上下文后重查"
+    elif missing:
+        next_step = (
+            "申请 SaaS 原生权限后重试"
+            if all(item.get("mode") == "native_only" for item in missing)
+            else "申请 MCP 独立权限或 SaaS 原生权限后重试"
+        )
+    else:
+        next_step = ""
     return {
         "authorized": bool(scopes) and all(scope["authorized"] for scope in scopes),
         "scopes": scopes,
         "missing_permissions": missing,
-        "next_step": "补充目标业务或资源上下文后重查"
-        if unresolved
-        else "申请 MCP 独立权限或 SaaS 原生权限后重试"
-        if missing
-        else "",
+        "next_step": next_step,
     }
 
 

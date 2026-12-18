@@ -19,7 +19,7 @@ from rest_framework.exceptions import ValidationError
 from bkmonitor.iam import ActionEnum, Permission, ResourceEnum
 from bkmonitor.utils.request import get_request, get_request_tenant_id
 from core.drf_resource import resource
-from kernel_api.resource import metric_collector_mcp, recording_rule_mcp, resource_find, uptime_check_mcp
+from kernel_api.resource import metric_collector_mcp, recording_rule_mcp, resource_find, rum_mcp, uptime_check_mcp
 from kernel_api.resource.apm import (
     ExportActiveProfilingResultResource,
     ExportProfilePprofResource,
@@ -77,6 +77,7 @@ from kernel_api.resource.alert import (
     UpdateMCPActionConfigResource,
     UpdateNoticeGroupResource,
 )
+from kernel_api.resource.dashboard_variable import GetDashboardVariableValueResource
 from kernel_api.resource.event import GetEventViewConfigResource, ListEventsResource, SearchEventLogResource
 from kernel_api.resource.grafana import CreateDashboardResource, UpdateDashboardResource
 from kernel_api.resource.log_collection import (
@@ -84,10 +85,18 @@ from kernel_api.resource.log_collection import (
     GetLogIndexSetResource,
     ListLogCollectorsResource,
 )
-from kernel_api.resource.log_collection_clean_config import UpdateLogCollectorCleanConfigResource
+from kernel_api.resource.log_collection_clean_config import (
+    UpdateLogCollectorCleanConfigResource,
+    UpdateLogCollectorStorageResource,
+)
 from kernel_api.resource.log_collection_create import FastCreateLogCollectorResource
-from kernel_api.resource.log_collection_discovery import ListResultTablesResource, ListThirdPartyESClustersResource
+from kernel_api.resource.log_collection_discovery import (
+    ListLogStorageClustersResource,
+    ListResultTablesResource,
+    ListThirdPartyESClustersResource,
+)
 from kernel_api.resource.log_collection_etl_preview import PreviewLogEtlResource
+from kernel_api.resource.log_collector_find import FindLogCollectorsResource
 from kernel_api.resource.log_collection_special_create import (
     CreateBkDataResource,
     CreateCustomReportResource,
@@ -384,6 +393,7 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     # 仪表盘
     "get_dashboard_tree_list": _resource_executor(GetDirectoryTree),
     "get_dashboard_detail_by_uid": _resource_executor(GetDashboardDetail),
+    "get_dashboard_variable_value": _resource_executor(GetDashboardVariableValueResource),
     "create_dashboard": _resource_executor(CreateDashboardResource),
     "update_dashboard": _resource_executor(UpdateDashboardResource),
     # 资源关联
@@ -391,9 +401,12 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     "find_relations_range": _resource_executor(QueryMultiResourceRelationRangeResource),
     # 日志采集
     "list_log_collectors": _resource_executor(ListLogCollectorsResource),
+    "find_log_collectors": _resource_executor(FindLogCollectorsResource),
     "get_log_collector": _resource_executor(GetLogCollectorResource),
     "get_log_index_set": _resource_executor(GetLogIndexSetResource),
     "update_log_collector_clean_config": _resource_executor(UpdateLogCollectorCleanConfigResource),
+    "update_log_collector_storage": _resource_executor(UpdateLogCollectorStorageResource),
+    "list_log_storage_clusters": _resource_executor(ListLogStorageClustersResource),
     "fast_create_log_collector": _resource_executor(FastCreateLogCollectorResource),
     "list_third_party_es_clusters": _resource_executor(ListThirdPartyESClustersResource),
     "list_result_tables": _resource_executor(ListResultTablesResource),
@@ -445,6 +458,15 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     "retry_metric_collector": _resource_executor(metric_collector_mcp.RetryMetricCollectorResource),
     "clone_metric_collector": _resource_executor(metric_collector_mcp.CloneMetricCollectorResource),
     "delete_metric_collector": _resource_executor(metric_collector_mcp.DeleteMetricCollectorResource),
+    # RUM 用户体验监控
+    "list_rum_applications": _resource_executor(rum_mcp.ListRumApplicationsResource),
+    "list_rum_fields": _resource_executor(rum_mcp.ListRumFieldsResource),
+    "search_rum_records": _resource_executor(rum_mcp.SearchRumRecordsResource),
+    "get_rum_record_detail": _resource_executor(rum_mcp.GetRumRecordDetailResource),
+    "get_rum_timeline": _resource_executor(rum_mcp.GetRumTimelineResource),
+    "get_rum_time_series": _resource_executor(rum_mcp.GetRumTimeSeriesResource),
+    "get_rum_statistics": _resource_executor(rum_mcp.GetRumStatisticsResource),
+    "get_rum_fields_topk": _resource_executor(rum_mcp.GetRumFieldsTopKResource),
 }
 
 

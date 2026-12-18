@@ -272,6 +272,27 @@ class ClusteringConfigViewSet(APIViewSet):
         """
         return Response({"operation_id": ClusteringConfigHandler(index_set_id=index_set_id).close()})
 
+    @detail_route(methods=["GET"], url_path="access/close/preview")
+    def close_access_preview(self, request, index_set_id, *args, **kwargs):
+        """
+        @api {get} /clustering_config/$index_set_id/access/close/preview/ 2_聚类设置-关闭接入前的待删除数量
+        @apiName close_clustering_access_preview
+        @apiGroup log_clustering
+        @apiSuccessExample {json} 成功返回:
+        {
+            "message": "",
+            "code": 0,
+            "data": {
+                "new_cls_strategy_count": 1,
+                "normal_strategy_count": 1,
+                "pattern_strategy_count": 3,
+                "subscription_count": 2
+            },
+            "result": true
+        }
+        """
+        return Response(ClusteringConfigHandler(index_set_id=index_set_id).close_preview())
+
     @detail_route(methods=["POST"], url_path="access/reopen")
     def reopen_access(self, request, index_set_id, *args, **kwargs):
         """

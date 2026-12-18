@@ -1,0 +1,37 @@
+.rum-resource-transfer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+
+  /* 每行白底、行底 1px 分隔线，与设计稿资源传输信息面板一致 */
+  .transfer-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 29px;
+    padding: 4px 0;
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 20px;
+    background: #fff;
+    border-bottom: 1px solid #e6ebf5;
+  }
+
+  .transfer-label {
+    flex-shrink: 0;
+    font-family: 'PingFang SC', sans-serif;
+    color: #7b8ba8;
+  }
+
+  .transfer-value {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: Menlo, Monaco, Consolas, monospace;
+    color: #49576b;
+    white-space: nowrap;
+  }
+}

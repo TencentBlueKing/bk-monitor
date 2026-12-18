@@ -12,6 +12,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 import yaml
@@ -95,11 +96,14 @@ SOURCE_FILES = {
     "recording_rule": ("recording_rule_mcp.yaml",),
     "uptime_check": ("uptime_check_mcp.yaml",),
     "metric_collection": ("metric_collector_mcp.yaml",),
+    "rum": ("rum_mcp.yaml",),
     "metadata": ("metadata_mcp.yaml",),
 }
 # 私有／专用 MCP 保留原入口，不进入 Tool Search 和 Unified 执行。
 # operation MCP 只服务内部运营场景，继续使用独立入口与 using_operation_mcp。
-IGNORED_SOURCE_FILES = frozenset({"openclaw_recovering_mcp.yaml", "operation_mcp.yaml", "ops_mcp.yaml"})
+IGNORED_SOURCE_FILES = frozenset(
+    {"ai_whale_mcp.yaml", "openclaw_recovering_mcp.yaml", "operation_mcp.yaml", "ops_mcp.yaml"}
+)
 CATEGORIES = tuple(SOURCE_FILES)
 
 # Unified 门面诊断操作共用同一认证入口；它们不执行业务工具，不属于业务 ToolRegistry。
@@ -283,13 +287,14 @@ for _name, _target in ACTIVE_PROFILING_TARGETS.items():
     if _target:
         NATIVE_PERMISSIONS[_name].update(target_kind=_target[0], target_arg=_target[1])
 
-# 仪表盘目录按业务角色授权，详情按具体仪表盘实例授权。
+# 仪表盘目录按业务角色授权，详情按具体仪表盘实例授权，变量查询入口按业务角色授权（实际数据权限在执行层校验）。
 NATIVE_PERMISSIONS["get_dashboard_tree_list"] = _native_permission("view_dashboard_v2")
 NATIVE_PERMISSIONS["get_dashboard_detail_by_uid"] = _native_permission(
     "view_single_dashboard",
     resource_type="grafana_dashboard",
     resource_arg="dashboard_uid",
 )
+NATIVE_PERMISSIONS["get_dashboard_variable_value"] = _native_permission("view_dashboard_v2")
 
 # 告警处置中的只读工具复用各自原页面的查看权限。
 for _name in (
@@ -307,8 +312,10 @@ NATIVE_PERMISSIONS["search_alarm_notice_groups"] = _native_permission("view_noti
 # 日志采集查询复用原 ViewSet 已有的业务访问或采集查看权限。
 for _name in (
     "list_log_collectors",
+    "find_log_collectors",
     "get_log_collector",
     "get_log_index_set",
+    "list_log_storage_clusters",
     "list_third_party_es_clusters",
     "list_result_tables",
     "list_log_index_set_groups",
@@ -349,6 +356,7 @@ for _name in ("create_dashboard", "update_dashboard"):
 # 日志采集写工具复用 Unified 旧路径已补回的采集管理权限。
 for _name in (
     "update_log_collector_clean_config",
+    "update_log_collector_storage",
     "fast_create_log_collector",
     "create_custom_report",
     "create_bkdata_index_set",
@@ -408,16 +416,37 @@ for _name in (
 ):
     NATIVE_PERMISSIONS[_name] = _native_permission("manage_collection_v2")
 
+# RUM 应用目录只要求业务访问；单应用检索、时间线与聚合统计按 RUM 应用实例授权。
+NATIVE_ONLY_PERMISSIONS = {"list_rum_applications": _native_permission("view_business_v2")}
+for _name in (
+    "list_rum_fields",
+    "search_rum_records",
+    "get_rum_record_detail",
+    "get_rum_timeline",
+    "get_rum_time_series",
+    "get_rum_statistics",
+    "get_rum_fields_topk",
+):
+    NATIVE_ONLY_PERMISSIONS[_name] = _native_permission(
+        "view_rum_application_v2",
+        resource_type="rum_application",
+        resource_arg="app_name",
+    )
+
+
+# 这些工具始终复用原 API 鉴权，动态白名单只控制有独立 MCP 权限的工具。
+NATIVE_PERMISSIONS.update(NATIVE_ONLY_PERMISSIONS)
+
 
 def native_tool_names() -> tuple[str, ...]:
-    """读取并校验动态启用的原生权限工具白名单。"""
+    """返回始终使用原生权限的工具和动态启用原生权限的工具。"""
     names = getattr(settings, "MCP_NATIVE_PERMISSION_TOOLS", [])
     if not isinstance(names, list | tuple) or any(not isinstance(name, str) for name in names):
         raise ImproperlyConfigured("MCP_NATIVE_PERMISSION_TOOLS must be a list of tool names")
     unknown = set(names) - NATIVE_PERMISSIONS.keys()
     if unknown:
         raise ImproperlyConfigured(f"Unsupported native MCP tools: {sorted(unknown)}")
-    return tuple(sorted(set(names)))
+    return tuple(sorted(set(names) | NATIVE_ONLY_PERMISSIONS.keys()))
 
 
 # 公共 Schema 归一化规则变化时递增，确保客户端不会沿用旧目录版本缓存。
@@ -507,6 +536,7 @@ CAPABILITIES = {
     # 仪表盘
     "get_dashboard_tree_list": ("discovery",),
     "get_dashboard_detail_by_uid": ("detail",),
+    "get_dashboard_variable_value": ("query",),
     # 资源关联
     "find_relations": ("relation",),
     "find_relations_range": ("relation",),
@@ -537,6 +567,15 @@ CAPABILITIES = {
     "retry_metric_collector": ("mutation",),
     "clone_metric_collector": ("mutation",),
     "delete_metric_collector": ("mutation",),
+    # RUM 用户体验监控
+    "list_rum_applications": ("discovery",),
+    "list_rum_fields": ("discovery",),
+    "search_rum_records": ("query",),
+    "get_rum_record_detail": ("detail",),
+    "get_rum_timeline": ("detail",),
+    "get_rum_time_series": ("query", "analysis"),
+    "get_rum_statistics": ("analysis",),
+    "get_rum_fields_topk": ("analysis",),
 }
 
 CAPABILITIES.update(
@@ -565,9 +604,12 @@ CAPABILITIES.update(
         "delete_alarm_assign_group": ("mutation",),
         # 日志采集
         "list_log_collectors": ("discovery",),
+        "find_log_collectors": ("discovery",),
         "get_log_collector": ("detail",),
         "get_log_index_set": ("detail",),
         "update_log_collector_clean_config": ("mutation",),
+        "update_log_collector_storage": ("mutation",),
+        "list_log_storage_clusters": ("discovery",),
         "fast_create_log_collector": ("mutation",),
         "list_third_party_es_clusters": ("discovery",),
         "list_result_tables": ("discovery",),
@@ -606,9 +648,11 @@ ADDITIONAL_IAM_ACTIONS = {
         name: ("view_business_v2",)
         for name in (
             "list_log_collectors",
+            "find_log_collectors",
             "get_log_collector",
             "get_log_index_set",
             "list_log_index_set_groups",
+            "list_log_storage_clusters",
             "list_third_party_es_clusters",
             "list_result_tables",
         )
@@ -624,6 +668,7 @@ ADDITIONAL_IAM_ACTIONS = {
         name: ("manage_collection_v2",)
         for name in (
             "update_log_collector_clean_config",
+            "update_log_collector_storage",
             "fast_create_log_collector",
             "create_custom_report",
             "create_bkdata_index_set",
@@ -709,6 +754,7 @@ TITLES = {
     "llm_mcp_calculate_by_range": "分析 LLM 指标",
     "get_dashboard_tree_list": "获取仪表盘目录树",
     "get_dashboard_detail_by_uid": "获取仪表盘详情",
+    "get_dashboard_variable_value": "获取仪表盘变量可选值",
     "find_relations": "查询资源关联",
     "find_relations_range": "查询资源关联变化",
 }
@@ -735,9 +781,12 @@ TITLES.update(
         "save_alarm_assign_group": "保存告警分派组",
         "delete_alarm_assign_group": "删除告警分派组",
         "list_log_collectors": "列出日志采集项",
+        "find_log_collectors": "查找日志采集项",
         "get_log_collector": "获取日志采集项",
         "get_log_index_set": "获取日志索引集",
         "update_log_collector_clean_config": "更新日志清洗配置",
+        "update_log_collector_storage": "修改日志采集存储配置",
+        "list_log_storage_clusters": "列出日志存储集群",
         "fast_create_log_collector": "快速创建日志采集项",
         "list_third_party_es_clusters": "列出第三方 ES 集群",
         "list_result_tables": "列出结果表",
@@ -787,6 +836,15 @@ TITLES.update(
         "retry_metric_collector": "重试指标采集失败实例",
         "clone_metric_collector": "克隆指标采集配置",
         "delete_metric_collector": "删除指标采集配置",
+        # RUM 用户体验监控
+        "list_rum_applications": "列出 RUM 应用",
+        "list_rum_fields": "列出 RUM 字段",
+        "search_rum_records": "查询 RUM 记录",
+        "get_rum_record_detail": "获取 RUM 记录详情",
+        "get_rum_timeline": "获取 RUM 会话/视图时间线",
+        "get_rum_time_series": "查询 RUM 趋势时序",
+        "get_rum_statistics": "分析 RUM 聚合指标",
+        "get_rum_fields_topk": "查询 RUM 字段 TopK",
     }
 )
 
@@ -850,6 +908,7 @@ PREREQUISITES: dict[str, tuple[str, ...]] = {
     "llm_mcp_search_spans": ("llm_mcp_search_flows",),
     "llm_mcp_calculate_by_range": ("list_apm_services",),
     "get_dashboard_detail_by_uid": ("get_dashboard_tree_list",),
+    "get_dashboard_variable_value": ("get_dashboard_detail_by_uid",),
 }
 PREREQUISITES.update(
     {
@@ -874,6 +933,8 @@ PREREQUISITES.update(
         "get_log_collector": ("list_log_collectors",),
         "get_log_index_set": ("list_log_collectors",),
         "update_log_collector_clean_config": ("get_log_collector",),
+        "update_log_collector_storage": ("get_log_collector",),
+        "fast_create_log_collector": ("list_log_storage_clusters",),
         "create_bkdata_index_set": ("list_result_tables",),
         "create_third_party_es": ("list_third_party_es_clusters", "list_result_tables"),
         "update_custom_report": ("get_log_collector",),
@@ -909,6 +970,14 @@ PREREQUISITES.update(
         "retry_metric_collector": ("get_metric_collector_status",),
         "clone_metric_collector": ("get_metric_collector",),
         "delete_metric_collector": ("get_metric_collector",),
+        # RUM 用户体验监控
+        "list_rum_fields": ("list_rum_applications",),
+        "search_rum_records": ("list_rum_applications", "list_rum_fields"),
+        "get_rum_record_detail": ("search_rum_records",),
+        "get_rum_timeline": ("search_rum_records",),
+        "get_rum_time_series": ("list_rum_applications", "list_rum_fields"),
+        "get_rum_statistics": ("list_rum_applications", "list_rum_fields"),
+        "get_rum_fields_topk": ("list_rum_applications", "list_rum_fields"),
     }
 )
 
@@ -935,7 +1004,7 @@ class ToolDefinition:
     input_schema: dict[str, Any]  # 提供给模型的归一化 JSON Schema。
     backend_method: str  # 原 APIGW 后端 HTTP 方法，仅用于路由和审计。
     backend_path: str  # 原 APIGW 后端路径，用于匹配 standalone 请求。
-    iam_action: str  # 工具所属 Server 的原 using_xxx_mcp 权限点。
+    iam_action: str  # 工具实际使用的 IAM 动作。
     prerequisites: tuple[str, ...] = ()  # 参数应从哪些前置工具取得。
     risk: str = "query"  # query、mutation 或 data_export。
     permission_exempt: bool = False  # 是否沿用平台可见目录等免业务权限语义。
@@ -977,9 +1046,13 @@ class ToolDefinition:
         return args
 
     @property
+    def native_only(self) -> bool:
+        return self.name in NATIVE_ONLY_PERMISSIONS
+
+    @property
     def legacy_action_ids(self) -> tuple[str, ...]:
         """返回执行时必须同时满足的旧 MCP 与原路由附加权限。"""
-        if self.permission_exempt or not self.iam_action:
+        if self.native_only or self.permission_exempt or not self.iam_action:
             return ()
         return (self.iam_action, *self.additional_iam_actions)
 
@@ -1044,6 +1117,8 @@ class ToolDefinition:
         """生成模型可读的权限契约，不执行真实权限查询。"""
         if self.permission_exempt:
             return {"mode": "exempt", "reason": "platform-visible metadata discovery"}
+        if self.native_only:
+            return {**self._public_native_permission(self.native_permission), "mode": "native_only"}
         if self.native_permission:
             return {
                 "system_id": settings.BK_IAM_SYSTEM_ID,
@@ -1276,10 +1351,12 @@ def _extract_limits(schema: dict[str, Any]) -> dict[str, Any]:
     description = " ".join(
         str(value.get("description", "")) for value in properties.values() if isinstance(value, dict)
     )
+    default_max_span = getattr(settings, "MCP_MAX_TIME_SPAN_SECONDS", 86400)
     if "86400" in description:
-        limits["max_time_span_seconds"] = 86400
+        limits["max_time_span_seconds"] = default_max_span
     if "1800" in description:
-        limits["max_time_span_seconds"] = 1800
+        profiling_max_span = getattr(settings, "APM_PROFILING_MCP_MAX_TIME_SPAN_SECONDS", 1800)
+        limits["max_time_span_seconds"] = min(default_max_span, profiling_max_span)
     return limits
 
 
@@ -1301,6 +1378,19 @@ def _build_prerequisites(tool: ToolDefinition) -> list[dict[str, Any]]:
                 "kind": "conditional",
                 "condition": "查找带 ES 存储的 BkBase 结果表时传 scenario_id=bkdata",
             }
+        ]
+    if tool.name == "get_rum_time_series":
+        return [
+            {
+                "tool": "list_rum_applications",
+                "kind": "conditional",
+                "condition": "缺少 list_rum_applications 提供的参数时",
+            },
+            {
+                "tool": "list_rum_fields",
+                "kind": "conditional",
+                "condition": "仅在需要传 filters 过滤且尚未取得对应 mode 的字段信息时",
+            },
         ]
     return [
         {"tool": tool_name, "kind": "conditional", "condition": f"缺少 {tool_name} 提供的参数时"}
@@ -1375,7 +1465,9 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
             path = root / filename
             raw = path.read_bytes()
             digest.update(raw)
-            document = yaml.safe_load(raw) or {}
+            # 保持 SafeLoader 的构造规则。纯 Python 安装仍使用原来的安全解析器。
+            document = yaml.load(raw, Loader=yaml.CSafeLoader) if hasattr(yaml, "CSafeLoader") else yaml.safe_load(raw)
+            document = document or {}
             for api_path, path_item in (document.get("paths") or {}).items():
                 for method, operation in path_item.items():
                     if method.lower() not in {"get", "post", "put", "patch", "delete"}:
@@ -1414,7 +1506,12 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
                         schema["required"] = list(dict.fromkeys([*schema.get("required", []), "confirm"]))
                     # Step 5: 只有动态配置显式启用的工具才注入 MCP 优先／SaaS 兜底权限契约。
                     description = operation.get("description", "")
-                    if tool_name in enabled:
+                    native_spec = NATIVE_ONLY_PERMISSIONS.get(tool_name)
+                    iam_action = TOOL_ACTIONS.get(tool_name, CATEGORY_ACTIONS.get(category, ""))
+                    if native_spec:
+                        iam_action = native_spec["action_id"]
+                    elif tool_name in enabled:
+                        native_spec = NATIVE_PERMISSIONS[tool_name]
                         description += (
                             " The original MCP permission is checked first; only its explicit denial falls back "
                             "to the SaaS permission. Errors and invalid resource scopes never trigger fallback. "
@@ -1449,7 +1546,7 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
                         input_schema=schema,
                         backend_method=str(backend.get("method") or method).upper(),
                         backend_path=str(backend.get("path") or api_path),
-                        iam_action=TOOL_ACTIONS.get(tool_name, CATEGORY_ACTIONS.get(category, "")),
+                        iam_action=iam_action,
                         prerequisites=PREREQUISITES.get(tool_name, ()),
                         risk=risk,
                         permission_exempt=tool_name in PERMISSION_EXEMPT_TOOL_NAMES,
@@ -1457,7 +1554,7 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
                         requires_confirmation=requires_confirmation,
                         forwards_confirmation=forwards_confirmation,
                         backend_derived_fields=BACKEND_DERIVED_FIELDS.get(tool_name, ()),
-                        native_permission=deepcopy(NATIVE_PERMISSIONS[tool_name]) if tool_name in enabled else None,
+                        native_permission=deepcopy(native_spec),
                         output_schema=_extract_output_schema(operation),
                     )
 
@@ -1488,6 +1585,7 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
                 "ignored_source_files": sorted(IGNORED_SOURCE_FILES),
                 "permission_exempt_tools": sorted(PERMISSION_EXEMPT_TOOL_NAMES),
                 "native_permissions": NATIVE_PERMISSIONS,
+                "native_only_tools": sorted(NATIVE_ONLY_PERMISSIONS),
                 "native_tools": enabled,
                 "monitor_system_id": settings.BK_IAM_SYSTEM_ID,
                 "source_files": SOURCE_FILES,
@@ -1508,14 +1606,20 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
     return ToolRegistry(tools, digest.hexdigest()[:12])
 
 
+# lru_cache 不合并并发的首次加载。仅共享工具定义，不缓存用户权限判断。
+_registry_lock = Lock()
+
+
 @lru_cache(maxsize=1)
 def _cached_tool_registry(enabled: tuple[str, ...], monitor_system_id: str) -> ToolRegistry:
-    return load_tool_registry()
+    return load_tool_registry(native_tools=enabled)
 
 
 def get_tool_registry() -> ToolRegistry:
     """按当前动态配置返回进程内缓存的工具目录。"""
-    return _cached_tool_registry(native_tool_names(), settings.BK_IAM_SYSTEM_ID)
+    enabled = native_tool_names()
+    with _registry_lock:
+        return _cached_tool_registry(enabled, settings.BK_IAM_SYSTEM_ID)
 
 
 @lru_cache(maxsize=1)

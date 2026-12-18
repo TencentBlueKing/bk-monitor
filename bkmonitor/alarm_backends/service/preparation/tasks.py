@@ -19,6 +19,7 @@ from alarm_backends.service.preparation.aiops.processor import (
     TsDependPreparationProcess,
 )
 from alarm_backends.service.scheduler.app import app
+from api.unify_query.query_user import backend_query_batch
 from constants.aiops import SDKDetectStatus
 from core.errors.alarm_backends import LockError
 
@@ -26,6 +27,7 @@ logger = logging.getLogger("preparation")
 
 
 @app.task(ignore_result=True, queue="celery_cron")
+@backend_query_batch()
 def refresh_aiops_sdk_depend_data(strategy_id, update_time: int = None, force: bool = False):
     """刷新用于AIOPS SDK异常检测的历史依赖数据.
 

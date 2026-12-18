@@ -149,7 +149,7 @@ def get_bcs_metric_table_id(bk_tenant_id: str, bk_data_id: int) -> str | None:
     if group_table_id:
         return group_table_id
 
-    table_ids = models.DataSourceResultTable.objects.filter(
+    table_ids = models.DataSourceResultTable.get_primary_relations(
         bk_tenant_id=bk_tenant_id,
         bk_data_id=bk_data_id,
     ).order_by("table_id")

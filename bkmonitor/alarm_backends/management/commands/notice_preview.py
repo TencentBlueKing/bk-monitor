@@ -13,6 +13,7 @@ from django.core.management.base import BaseCommand
 from django.conf import settings
 
 from alarm_backends.core.context import ActionContext
+from api.unify_query.query_user import backend_query_batch
 from bkmonitor.documents import ActionInstanceDocument, AlertDocument
 from bkmonitor.models import ActionInstance
 from bkmonitor.utils.send import Sender
@@ -58,6 +59,7 @@ class Command(BaseCommand):
         parser.add_argument("--notice-way", type=str, help="通知方式（如：mail、sms、weixin、wxwork-bot）")
         parser.add_argument("--action-id", type=int, help="动作实例 ID（可选）")
 
+    @backend_query_batch(warm=False)
     def handle(self, alert_id, *args, **options):
         notice_way = options.get("notice_way")
         action_id = options.get("action_id")

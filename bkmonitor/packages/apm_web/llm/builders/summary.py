@@ -133,8 +133,11 @@ class TraceSummary:
         converted_spans: list[dict[str, Any]],
         tokens: Mapping[str, float],
         has_error: bool = False,
+        has_final_answer: bool | None = None,
     ) -> dict[str, Any]:
         input_text, output_text = cls.trace_previews(converted_spans)
+        if has_final_answer is not None:
+            has_error = not has_final_answer
         start_time: int = min((span.get(OtlpKey.START_TIME, 0) for span in raw_spans), default=0)
         end_time: int = max((span.get(OtlpKey.END_TIME, start_time) for span in raw_spans), default=start_time)
 

@@ -8,14 +8,15 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from django.utils.translation import gettext_lazy as _
 
 from bkmonitor.data_source.format import flatten_dict_data
 from semconv.rum.constants import ResourceType
-from rum_web.handlers.builder.base import BaseSection, KeyInfoSection, WaterfallSection, group
+from semconv.rum.field import FieldSpec
+from rum_web.handlers.builder.base import BaseSection, KeyInfoSection, KeyValueListSection, WaterfallSection, group
 from rum_web.handlers.builder.constants import SectionType
 from rum_web.handlers.builder.hover import RESOURCE_PHASE_HOVERS
 from rum_web.handlers.builder.span.base import SpanBuilder, SpanOverview, named
@@ -86,6 +87,23 @@ class ResourceSpanOverview(SpanOverview):
     BADGES = named("elapsed_time", "attributes.resource.type", "attributes.http.response.status_code")
 
 
+class ResourceXhrAndFetchSpanOverview(SpanOverview):
+    BADGES = named(
+        "attributes.http.request.method",
+        "attributes.http.response.status_code",
+        "attributes.resource.type",
+        "elapsed_time",
+    )
+
+
+class ResourceXhrAndFetchKeyInfoListSection(KeyValueListSection):
+    ITEMS = named("attributes.url.full", "attributes.url.template", "attributes.server.address")
+
+
+class ResourceOthersKeyInfoListSection(KeyValueListSection):
+    ITEMS = named("attributes.url.full", "attributes.url.template")
+
+
 DURATION = group("duration", "elapsed_time")
 HTTP_RESULT = group("http_result", "attributes.http.response.status_code", "status.code")
 TRANSFER = group(
@@ -139,7 +157,34 @@ class LoadingTimingSection(WaterfallSection):
     # 按 A→E 顺序匹配，连接复用需要优先于普通网络请求。
     LAYOUTS = (CrossOriginLayout, ServiceWorkerLayout, LocalLayout, ReusedLayout, NetworkLayout)
 
+    def _build_resource_transfer(self) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = [
+            item.render(self.flatten_data)
+            for item in named(
+                "attributes.resource.initiator_type",
+                "attributes.resource.delivery_type",
+                "attributes.resource.protocol",
+            )
+        ]
+        if (blocking := self.flatten_data.get("attributes.resource.render_blocking_status")) is not None:
+            items.append({"field_name": "attributes.resource.render_blocking_status", "value": blocking})
+        items.extend(
+            item.render(self.flatten_data)
+            for item in named(
+                "attributes.resource.transfer_size",
+                "attributes.resource.encoded_body_size",
+            )
+        )
+        items.append({"field_name": "attributes.resource.size", "value": _decoded_body_size(self.flatten_data)})
+        return items
+
     def get_data(self) -> dict[str, Any] | None:
+        data: dict[str, Any] | None = self._build_waterfall()
+        if data is not None:
+            data["resource_transfer"] = self._build_resource_transfer()
+        return data
+
+    def _build_waterfall(self) -> dict[str, Any] | None:
         # SDK 双写期间优先使用旧时间点，沿用旧版瀑布图的判定和分段。
         for timing_prefix in (OLD_TIMING_PREFIX, CURRENT_TIMING_PREFIX):
             start = self.numeric_or_none(f"{timing_prefix}start_time")
@@ -219,20 +264,32 @@ class ResourceOthersResourceInfoSection(BaseSection):
 
 
 class ResourceXhrAndFetchSpanBuilder(SpanBuilder):
-    OVERVIEW = ResourceSpanOverview
-    SECTIONS = (ResourceXhrAndFetchKeyInfoSection, LoadingTimingSection)
+    OVERVIEW = ResourceXhrAndFetchSpanOverview
+    SECTIONS = (ResourceXhrAndFetchKeyInfoListSection, ResourceXhrAndFetchKeyInfoSection, LoadingTimingSection)
 
 
 class ResourceOthersSpanBuilder(SpanBuilder):
     OVERVIEW = ResourceSpanOverview
-    SECTIONS = (ResourceOthersKeyInfoSection, ResourceOthersResourceInfoSection, LoadingTimingSection)
+    SECTIONS = (
+        ResourceOthersKeyInfoListSection,
+        ResourceOthersKeyInfoSection,
+        ResourceOthersResourceInfoSection,
+        LoadingTimingSection,
+    )
 
 
 class ResourceSpanBuilder(SpanBuilder):
     XHR_FETCH_TYPES = frozenset({ResourceType.XHR.value, ResourceType.FETCH.value})
 
     @classmethod
-    def process(cls, span: dict[str, Any], related_spans: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
+    def process(
+        cls,
+        span: dict[str, Any],
+        related_spans: Sequence[dict[str, Any]] = (),
+        summary: Mapping[str, Any] | None = None,
+        *,
+        origin_fields: Sequence[FieldSpec] | None = None,
+    ) -> dict[str, Any]:
         resource_type = flatten_dict_data(span).get("attributes.resource.type")
         builder = ResourceXhrAndFetchSpanBuilder if resource_type in cls.XHR_FETCH_TYPES else ResourceOthersSpanBuilder
-        return builder.process(span, related_spans)
+        return builder.process(span, related_spans, summary=summary, origin_fields=origin_fields)

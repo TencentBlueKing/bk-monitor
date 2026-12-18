@@ -24,6 +24,7 @@ import functools
 import ipaddress
 import operator
 import re
+import socket
 from collections import defaultdict
 
 import arrow
@@ -66,7 +67,9 @@ from apps.log_databus.exceptions import (
 )
 from apps.log_databus.models import CollectorConfig, StorageCapacity, StorageUsed
 from apps.log_databus.utils.es_config import get_es_config
+from apps.log_esquery.exceptions import EsClientHostPortException
 from apps.log_esquery.utils.es_client import (
+    PinnedAddressESConnection,
     es_client_ping,
     es_socket_ping,
     get_es_client,
@@ -88,6 +91,10 @@ METADATA_CLUSTER_STATUS_MAX_WORKERS = 5
 METADATA_RESULT_TABLE_STATUS_BATCH_SIZE = 50
 # Doris 无等价指标的物理存储行字段，沿用前端既有占位样式，不能落成 0
 DORIS_STORAGE_ROW_PLACEHOLDER = "--"
+
+
+class IndexProbeError(Exception):
+    """索引探测失败。只携带可向命令行展示的原因。"""
 
 
 class StorageHandler:
@@ -221,7 +228,7 @@ class StorageHandler:
             # _match_biz_attr 的基线判定，异常一律按不可见处理，避免打挂整批。
             if not bk_biz_labels.get(SpacePropertyEnum.SPACE_TYPE.value):
                 for label_values in bk_biz_labels.values():
-                    if not isinstance(label_values, (list, tuple)) or not label_values:
+                    if not isinstance(label_values, list | tuple) or not label_values:
                         return False
             try:
                 return cls._match_biz_attr(bk_biz_id, bk_biz_labels)
@@ -710,10 +717,9 @@ class StorageHandler:
 
             # 不再为未配置可见范围的存量公共集群回填 all_biz：
             # 要求“未明确指定开放目标即不可选”，回填会让默认策略退化为 fail-open
-            if (
-                (cluster_obj["cluster_config"]["custom_option"].get("visible_config") or {}).get("visible_type", "")
-                == VisibleEnum.MULTI_BIZ.value
-            ):
+            if (cluster_obj["cluster_config"]["custom_option"].get("visible_config") or {}).get(
+                "visible_type", ""
+            ) == VisibleEnum.MULTI_BIZ.value:
                 index_sets = IndexSetHandler.get_index_set_for_storage(cluster_obj["cluster_config"]["cluster_id"])
                 cluster_obj["cluster_config"]["custom_option"]["visible_config"]["visible_bk_biz"] = [
                     {
@@ -782,10 +788,9 @@ class StorageHandler:
         # 不再为未配置可见范围的私有集群回填 current_biz：
         # 要求归属业务同样必须有显式开放目标才可见
         # 如果可见范围是多业务可见，则补充业务使用情况
-        elif (
-            (cluster_obj["cluster_config"]["custom_option"].get("visible_config") or {}).get("visible_type", "")
-            == VisibleEnum.MULTI_BIZ.value
-        ):
+        elif (cluster_obj["cluster_config"]["custom_option"].get("visible_config") or {}).get(
+            "visible_type", ""
+        ) == VisibleEnum.MULTI_BIZ.value:
             cluster_obj["cluster_config"]["custom_option"]["visible_config"]["visible_bk_biz"] = [
                 {
                     "bk_biz_id": bk_biz_id,
@@ -1336,9 +1341,12 @@ class StorageHandler:
 
             version = cluster_config.get("version", "")
 
-        es_client = get_es_client(
-            version=version, hosts=[domain_name], username=username, password=password, scheme=schema, port=port
-        )
+        if self.cluster_id:
+            es_client = get_es_client(
+                version=version, hosts=[domain_name], username=username, password=password, scheme=schema, port=port
+            )
+        else:
+            es_client = self._new_es_probe_client(domain_name, port, username, password, schema)
         # 数据节点
         datanode_list = []
         filter_datanode_list = []
@@ -1360,13 +1368,15 @@ class StorageHandler:
                 datanode_list.extend(self.flatten_json(attr, additional_params))
         except Exception as e:
             raise NodeSettingException(NodeSettingException.MESSAGE.format(error_info=e))
-        else:
-            # 筛选节点
-            for node in datanode_list:
-                # 对节点属性进行过滤，有些是内置的，需要忽略
-                if any(node["attr"].startswith(prefix) for prefix in NODE_ATTR_PREFIX_BLACKLIST):
-                    continue  # 如果以黑名单前缀开头则跳过
-                filter_datanode_list.append(node)
+        finally:
+            if not self.cluster_id:
+                es_client.transport.close()
+        # 筛选节点
+        for node in datanode_list:
+            # 对节点属性进行过滤，有些是内置的，需要忽略
+            if any(node["attr"].startswith(prefix) for prefix in NODE_ATTR_PREFIX_BLACKLIST):
+                continue  # 如果以黑名单前缀开头则跳过
+            filter_datanode_list.append(node)
         return filter_datanode_list
 
     @staticmethod
@@ -1642,18 +1652,21 @@ class StorageHandler:
         }
 
     @classmethod
-    def get_result_table_indices(cls, table_id):
-        return cls.get_result_tables_indices([table_id]).get(table_id, [])
+    def get_result_table_indices(cls, table_id, *, strict_es=False):
+        return cls.get_result_tables_indices([table_id], strict_es=strict_es).get(table_id, [])
 
     @classmethod
-    def get_result_tables_indices(cls, table_ids):
+    def get_result_tables_indices(cls, table_ids, *, strict_es=False):
+        """默认允许部分结果。ES 修复命令需要区分探测失败和已确认的空索引列表。"""
         table_ids = list(dict.fromkeys(table_ids))
         result = {table_id: [] for table_id in table_ids}
         for start in range(0, len(table_ids), METADATA_RESULT_TABLE_STATUS_BATCH_SIZE):
             batch_table_ids = table_ids[start : start + METADATA_RESULT_TABLE_STATUS_BATCH_SIZE]
             try:
                 storage_status = TransferApi.get_result_table_storage_status({"table_ids": batch_table_ids})
-            except Exception:  # pylint: disable=broad-except
+            except Exception as exc:  # pylint: disable=broad-except
+                if strict_es:
+                    raise IndexProbeError(f"Metadata 存储状态查询失败（{type(exc).__name__}）") from None
                 logger.exception(
                     "[storage] get result table storage statuses failed, table_ids=%s",
                     batch_table_ids,
@@ -1665,9 +1678,11 @@ class StorageHandler:
                 if table_id not in result:
                     continue
                 returned_table_ids.add(table_id)
-                result[table_id] = cls._get_result_table_indices_from_status(item)
+                result[table_id] = cls._get_result_table_indices_from_status(item, strict_es=strict_es)
             missing_table_ids = [table_id for table_id in batch_table_ids if table_id not in returned_table_ids]
             if missing_table_ids:
+                if strict_es:
+                    raise IndexProbeError("Metadata 未返回指定结果表")
                 logger.error(
                     "[storage] result table storage statuses missing items, table_ids=%s",
                     missing_table_ids,
@@ -1675,8 +1690,10 @@ class StorageHandler:
         return result
 
     @classmethod
-    def _get_result_table_indices_from_status(cls, item):
+    def _get_result_table_indices_from_status(cls, item, *, strict_es=False):
         if not item or item.get("error"):
+            if strict_es:
+                raise IndexProbeError("Metadata 结果表查询失败")
             logger.error(
                 "[storage] get result table storage status failed, table_id=%s, item=%s",
                 item.get("table_id") if item else None,
@@ -1690,17 +1707,19 @@ class StorageHandler:
         configured_storage_types = {
             storage_type for storage_type, storage_config in storage_configs.items() if storage_config
         }
-        if default_storage is None:
-            # 只有「唯一配置存储」这一无歧义场景才回退推导，双存储并存时宁可返回空也不猜
-            if len(configured_storage_types) != 1:
-                logger.warning(
-                    "[storage] skip result table indices without unambiguous default storage, "
-                    "table_id=%s, configured_storage_types=%s",
-                    item.get("table_id"),
-                    sorted(configured_storage_types),
-                )
-                return []
+        # 只有「唯一配置存储」这一无歧义场景才回退推导，双存储并存时宁可返回空也不猜
+        if default_storage is None and len(configured_storage_types) == 1:
             default_storage = next(iter(configured_storage_types))
+        if strict_es and (data.get("errors") or default_storage != STORAGE_CLUSTER_TYPE):
+            raise IndexProbeError("无法确认结果表的 ES 存储配置")
+        if default_storage is None:
+            logger.warning(
+                "[storage] skip result table indices without unambiguous default storage, "
+                "table_id=%s, configured_storage_types=%s",
+                item.get("table_id"),
+                sorted(configured_storage_types),
+            )
+            return []
         if default_storage not in (STORAGE_CLUSTER_TYPE, DORIS_CLUSTER_TYPE):
             return []
 
@@ -1711,12 +1730,12 @@ class StorageHandler:
 
         if default_storage == DORIS_CLUSTER_TYPE:
             return cls._build_doris_storage_rows(cluster_status)
-        return cls._build_es_storage_rows(cluster_status)
+        return cls._build_es_storage_rows(cluster_status, strict_es=strict_es)
 
     @classmethod
-    def _build_es_storage_rows(cls, cluster_status):
+    def _build_es_storage_rows(cls, cluster_status, *, strict_es=False):
         runtime = cluster_status.get("runtime") or {}
-        indices = (runtime.get("indices") or {}).get("items") or []
+        indices = (runtime.get("indices") or {}).get("items")
         health_unavailable = (
             cluster_status.get("runtime_skipped")
             or bool(cluster_status.get("errors"))
@@ -1725,9 +1744,12 @@ class StorageHandler:
                 for warning in cluster_status.get("warnings") or []
             )
         )
-        return cls.sort_indices(
-            [cls._build_result_table_index(index, health_unavailable=health_unavailable) for index in indices]
-        )
+        if strict_es and (health_unavailable or not isinstance(indices, list)):
+            raise IndexProbeError("ES 索引探测失败或未返回索引列表")
+        rows = [cls._build_result_table_index(index, health_unavailable=health_unavailable) for index in indices or []]
+        if strict_es and any(row["health"] not in {"green", "yellow", "red"} for row in rows):
+            raise IndexProbeError("ES 索引健康状态未知")
+        return cls.sort_indices(rows)
 
     @staticmethod
     def _build_result_table_index(index, health_unavailable=False):
@@ -1849,6 +1871,48 @@ class StorageHandler:
         except (TypeError, ValueError):
             return 0
 
+    @staticmethod
+    def _new_es_probe_client(domain_name, port, username, password, schema):
+        # The form supplies the protocol and port independently of the host.
+        schema = schema or DEFAULT_ES_SCHEMA
+        error_message = EsClientHostPortException.MESSAGE.format(host=domain_name, port=port)
+        if not port or not 1 <= port <= 65535 or schema not in {"http", "https"}:
+            raise EsClientHostPortException(error_message)
+        host = domain_name or ""
+        if host.startswith("[") and host.endswith("]") and ":" in host:
+            host = host[1:-1]
+        try:
+            addresses = [ipaddress.ip_address(host)]
+        except ValueError:
+            try:
+                host = host.encode("idna").decode("ascii")
+                if not re.fullmatch(r"[a-zA-Z0-9_](?:[a-zA-Z0-9_.-]{0,252}[a-zA-Z0-9_.])?", host):
+                    raise ValueError
+                records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
+                addresses = [ipaddress.ip_address(record[4][0]) for record in records]
+            except (ValueError, OSError) as exc:
+                raise EsClientHostPortException(error_message) from exc
+
+        if not addresses or any(
+            addr.is_loopback or addr.is_link_local or addr.is_unspecified or addr.is_multicast or addr.is_reserved
+            for addr in addresses
+        ):
+            raise EsClientHostPortException(error_message)
+
+        return get_es_client(
+            version="",
+            hosts=[host],
+            username=username,
+            password=password,
+            port=port,
+            scheme=schema,
+            timeout=10,
+            max_retries=0,
+            sniffer_timeout=None,
+            connection_class=PinnedAddressESConnection,
+            resolved_addresses=tuple(dict.fromkeys(str(addr) for addr in addresses)),
+        )
+
     def _send_detective(
         self,
         version: str,
@@ -1859,7 +1923,16 @@ class StorageHandler:
         version_info=False,
         schema=DEFAULT_ES_SCHEMA,
     ) -> bool | tuple:
-        # socket ping
+        if not self.cluster_id:
+            es_client = self._new_es_probe_client(domain_name, port, username, password, schema)
+            try:
+                info = es_client_ping(es_client, fetch_info=True)
+                number = self.dump_version_info(info, domain_name, port)
+                return True, number if version_info else ""
+            finally:
+                es_client.transport.close()
+
+        # Keep the existing check for registered storage.
         es_socket_ping(host=domain_name, port=port)
         # 利用es_client对用户名和密码的连通性进行验证, version默认走es7
         es_client = get_es_client(
@@ -1875,19 +1948,12 @@ class StorageHandler:
             return True, version_number
 
     def dump_version_info(self, info_dict: dict, domain_name: str, port: int) -> str:
-        if info_dict:
-            version = info_dict.get("version")
-            if version:
-                number = version.get("number")
-            else:
-                raise StorageUnKnowEsVersionException(
-                    StorageUnKnowEsVersionException.MESSAGE.format(ip=domain_name, port=port)
-                )
-        else:
+        version = info_dict.get("version") if isinstance(info_dict, dict) else None
+        number = version.get("number") if isinstance(version, dict) else None
+        if not isinstance(number, str) or not number:
             raise StorageUnKnowEsVersionException(
                 StorageUnKnowEsVersionException.MESSAGE.format(ip=domain_name, port=port)
             )
-
         return number
 
     def get_cluster_info_by_id(self):

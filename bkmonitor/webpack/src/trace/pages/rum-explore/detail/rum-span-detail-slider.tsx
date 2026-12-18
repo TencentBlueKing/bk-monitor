@@ -23,11 +23,21 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { computed, defineAsyncComponent, defineComponent, getCurrentInstance, shallowRef, toRef, watch } from 'vue';
-import type { Component, PropType } from 'vue';
+import {
+  computed,
+  defineAsyncComponent,
+  defineComponent,
+  getCurrentInstance,
+  nextTick,
+  shallowRef,
+  toRef,
+  watch,
+} from 'vue';
+import type { FunctionalComponent, PropType } from 'vue';
 
-import { Alert, Button, Exception, Sideslider } from 'bkui-vue';
+import { Alert, Button, Exception, Sideslider, Switcher } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
+import VueJsonPretty from 'vue-json-pretty';
 
 import { RUM_RECORD_ID_FIELD_MAP, RumModeEnum } from '../constants';
 import DetailHeader from './components/detail-header/detail-header';
@@ -56,9 +66,6 @@ import './rum-span-detail-slider.scss';
 const TraceSlider = defineAsyncComponent(
   () => import(/* webpackChunkName: "trace-slider" */ '@/components/trace-slider/trace-slider')
 );
-
-/** 抽屉宽度，与设计稿一致 */
-const SLIDER_WIDTH = 1280;
 
 /**
  * 详情抽屉（Span / View / Session 共用同一个 Sideslider 入口）。
@@ -106,6 +113,16 @@ export default defineComponent({
       type: Boolean,
       default: true,
     },
+    /** 是否展示右下角「定位当前」悬浮按钮：从 Session 列表页进入不显示，从其他层级跳转进入才显示。 */
+    showLocate: {
+      type: Boolean,
+      default: false,
+    },
+    /** 进入会话详情时来源行在时间轴树里的 span_id，作为「定位当前」的高亮对象。 */
+    sourceSpanId: {
+      type: String,
+      default: '',
+    },
   },
   emits: {
     'update:isShow': (_value: boolean) => true,
@@ -126,46 +143,45 @@ export default defineComponent({
     const { t } = useI18n();
     /** 列表侧切换上一个 / 下一个时保留当前 tab */
     const activeTab = shallowRef<RumDetailTabType>(RumDetailTabEnum.BASIC);
-    const spanType = computed(() => props.context?.span_type || '');
     const isFullscreen = shallowRef(false);
+    /** 顶部「原始数据」开关：开启后常规详情区整体切换为原始 JSON 视图 */
+    const showOriginData = shallowRef(false);
+    /** Error「堆栈信息：点击定位」信号：递增后由原始数据面板展开 Events 块并滚动过去 */
+    const errorStackLocateSignal = shallowRef(0);
+    /** 链路上下文的滚动容器：作为行可见性观察的 root */
+    const traceContextScrollRef = shallowRef<HTMLElement | null>(null);
+    /** 顶部吸顶的筛选栏节点：交由 TimelineViewList 测量高度，让 View 头部等吸顶元素顺延 */
+    const timelineFilterBarRef = shallowRef<HTMLElement | null>(null);
+    /** 定位当前：展开包含当前行的卡片并滚动到该行，scrollIntoView 命中最近的滚动祖先（本抽屉内容区） */
+    const locateSignal = shallowRef(0);
+    /** 当前定位标识（蓝色左缘竖线与「当前」旗标）是否已展示：默认不显示，点击「定位当前」后才显示 */
+    const locateActive = shallowRef(false);
+    const childContext = shallowRef<IRumDetailContext | null>(null);
+    const childShow = shallowRef(false);
+
+    /** 关联 Trace 不再新开窗口，直接在本抽屉之上叠一层 Trace 详情侧栏 */
+    const traceSliderShow = shallowRef(false);
+    const activeTraceInfo = shallowRef<IRumTraceInfo | null>(null);
+
+    const spanType = computed(() => props.context?.span_type || '');
     /** Error 影响面统计沿用页面所选时间范围，详情上下文里已带上 */
     const timeRange = computed<IRumTimeRange>(() => ({
       start_time: props.context?.start_time ?? 0,
       end_time: props.context?.end_time ?? 0,
     }));
 
-    /** 详情视角：嵌套抽屉展示的是链路上下文里的单个 Span（record_id 为 span_id），固定按 Span 语义查询与渲染 */
-    const detailMode = computed<RumModeType>(() => (props.nested ? RumModeEnum.SPAN : props.mode));
+    /**
+     * 详情视角：嵌套抽屉默认展示链路上下文里的单个 Span（record_id 为 span_id），
+     * 顶部 Session / View 入口跳转时由上下文显式指定层级，避免按 Span 语义取数。
+     */
+    const detailMode = computed<RumModeType>(() =>
+      props.nested ? (props.context?.mode ?? RumModeEnum.SPAN) : props.mode
+    );
     /** 是否为会话层级详情：会话的第二个 Tab 是时间轴，基础信息不渲染 span 区块 */
     const isSession = computed(() => detailMode.value === RumModeEnum.SESSION);
     /** 会话时间轴的取数维度 */
     const sessionId = computed(() => props.context?.record_id || '');
-
-    const { detail, related, loading, relatedLoading, traceInfo } = useSpanDetail({
-      context: toRef(props, 'context'),
-      mode: detailMode,
-      timeRange,
-    });
-
     const originData = computed(() => detail.value?.origin_data || {});
-    const { getField, formatField, copyText, resolveCtx } = useDetailFormatter(toRef(props, 'fields'), originData);
-    const { headerVM } = useDetailOverview(
-      detail,
-      spanType,
-      formatField,
-      getField,
-      toRef(props, 'retrievalFieldNames')
-    );
-    const { sectionVMs } = useDetailSections(detail, spanType, related, resolveCtx, relatedLoading, {
-      /** 跳到链路上下文并套用来源卡片对应的快捷筛选类别，清空关键字避免与类别叠加后筛空 */
-      switchTraceContext: category => {
-        activeTab.value = RumDetailTabEnum.TRACE_CONTEXT;
-        traceContext.filterCategory.value = category;
-        traceContext.filterKeyword.value = '';
-      },
-    });
-    const { blocks, eventKeyword } = useOriginData(originData, toRef(props, 'fields'));
-
     const isXhrOrFetch = computed(() => {
       const spanType = detail.value?.overview.items.find(item => item.field_name === 'display.span_type')?.value;
       return ['Resource(fetch)', 'Resource(xhr)'].includes(spanType as string);
@@ -200,18 +216,99 @@ export default defineComponent({
       return String(fromOrigin ?? fromOverview ?? '');
     });
 
-    /** 链路上下文的滚动容器：作为行可见性观察的 root */
-    const traceContextScrollRef = shallowRef<HTMLElement | null>(null);
+    /** 当前记录所属的 Session，标题栏跳转会话详情用（与会话时间轴的取数维度区分开） */
+    const ownerSessionId = computed(() => {
+      const fromOrigin = originData.value.attributes?.['session.id'];
+      const fromOverview = detail.value?.overview?.items?.find(
+        item => item.field_name === 'attributes.session.id'
+      )?.value;
+      return String(fromOrigin ?? fromOverview ?? '');
+    });
+
+    /** 标题栏的会话 / 页面跳转入口：打开所在层级的详情抽屉；与当前记录相同时不重复展示 */
+    const jumpLinks = computed(() =>
+      (
+        [
+          { id: RumModeEnum.SESSION, label: 'Session', value: ownerSessionId.value },
+          { id: RumModeEnum.VIEW, label: 'View', value: viewId.value },
+        ] as Array<{ id: RumModeType; label: string; value: string }>
+      ).filter(link => !!link.value && link.value !== recordId.value)
+    );
+    const bizId = computed(() => originData.value.bk_biz_id ?? window.cc_biz_id);
+    /** 第二个 Tab 的数据源：会话层级用会话时间轴，其余用链路上下文 */
+    const timeline = computed(() => (isSession.value ? sessionTimeline : traceContext));
+
+    /** 定位当前的高亮对象：会话时间轴取来源行 span_id，链路上下文取当前详情 Span */
+    const locateSpanId = computed(() => (isSession.value ? props.sourceSpanId : spanId.value));
+    /** 是否展示「定位当前」悬浮按钮：时间轴有内容、当前 Span 在事件列表中、从关联 Session 进入或链路上下文内展示当前 Span 时才展示 */
+    const canLocateCurrent = computed(
+      () =>
+        props.isShow &&
+        activeTab.value === RumDetailTabEnum.TRACE_CONTEXT &&
+        !!locateSpanId.value &&
+        timeline.value.cards.value.length > 0 &&
+        timeline.value.hasCurrentSpan.value &&
+        (isSession.value ? props.showLocate : true)
+    );
+
+    const { detail, related, loading, relatedLoading, traceInfo } = useSpanDetail({
+      context: toRef(props, 'context'),
+      mode: detailMode,
+      timeRange,
+    });
+
+    const { getField, formatField, copyText, resolveCtx } = useDetailFormatter(toRef(props, 'fields'), originData);
+    const { headerVM } = useDetailOverview(
+      detail,
+      spanType,
+      formatField,
+      getField,
+      toRef(props, 'retrievalFieldNames')
+    );
+    const { sectionVMs } = useDetailSections(detail, spanType, related, resolveCtx, relatedLoading, {
+      /** 跳到链路上下文并套用来源卡片对应的快捷筛选类别，清空搜索条件避免与类别叠加后筛空 */
+      switchTraceContext: category => {
+        activeTab.value = RumDetailTabEnum.TRACE_CONTEXT;
+        traceContext.filterCategory.value = category;
+        traceContext.updateSearchValues([]);
+      },
+      /** WebSocket「查看连接记录」：切到链路上下文 Tab，按连接 ID + Websocket 类型写入搜索条件并定位首个命中 */
+      locateConnectionRecords: connectionId => {
+        activeTab.value = RumDetailTabEnum.TRACE_CONTEXT;
+        /** 清空类别筛查避免与连接 ID 结果互相收紧 */
+        traceContext.filterCategory.value = RumTimelineFilterCategoryEnum.ALL;
+        traceContext.locateByConnectionId(connectionId);
+      },
+      /** Long Task「关联操作：点击查看详情」：切到链路上下文 Tab，写入 Action ID 搜索条件并定位首个命中 */
+      locateRelatedAction: actionIds => {
+        activeTab.value = RumDetailTabEnum.TRACE_CONTEXT;
+        /** 清空类别筛查避免与 Action ID 结果互相收紧 */
+        traceContext.filterCategory.value = RumTimelineFilterCategoryEnum.ALL;
+        traceContext.locateByActionIds(actionIds);
+      },
+      /** Action「关联计数」卡片：切到链路上下文 Tab，按 Action ID + Span 类型写入搜索条件并定位首个命中 */
+      locateRelatedCount: (spanType, actionId) => {
+        activeTab.value = RumDetailTabEnum.TRACE_CONTEXT;
+        traceContext.filterCategory.value = RumTimelineFilterCategoryEnum.ALL;
+        traceContext.locateByActionSpanType(spanType, actionId);
+      },
+      /** Error「堆栈信息：点击定位」：递增信号，交由原始数据面板展开 Events 块并滚动过去 */
+      locateErrorStack: () => {
+        errorStackLocateSignal.value += 1;
+      },
+    });
+    const { blocks, keywords } = useOriginData(originData, toRef(props, 'fields'));
+
     const setTraceContextScrollRef = (el: unknown) => {
       traceContextScrollRef.value = (el as HTMLElement) ?? null;
     };
-    const bizId = computed(() => originData.value.bk_biz_id ?? window.cc_biz_id);
 
-    /** 会话时间轴：按 session_id 取整个会话的 View 卡片（会话层级没有当前 Span） */
+    /** 会话时间轴：按 session_id 取整个会话的 View 卡片（会话层级没有当前 Span，定位对象取来源行 span_id） */
     const sessionTimeline = useTraceContext({
       active: computed(() => props.isShow && isSession.value && activeTab.value === RumDetailTabEnum.TRACE_CONTEXT),
       appName: computed(() => props.context?.app_name || ''),
       bizId,
+      currentSpanId: computed(() => props.sourceSpanId),
       dimension: sessionId,
       formatField,
       scope: 'session',
@@ -230,24 +327,151 @@ export default defineComponent({
       scrollRoot: traceContextScrollRef,
     });
 
-    /** 第二个 Tab 的数据源：会话层级用会话时间轴，其余用链路上下文 */
-    const timeline = computed(() => (isSession.value ? sessionTimeline : traceContext));
+    const handleLocateCurrent = () => {
+      if (!locateSpanId.value) return;
+      locateActive.value = true;
+      /** 先铺开当前 Span 所在的折叠组（默认收起，可能被合并进同类折叠或收进 Action 子事件） */
+      timeline.value.expandCurrentFolds();
+      /** 再扩展开关（可能被用户手动收起），切换后卡片内行才会渲染出来 */
+      locateSignal.value += 1;
+      nextTick(() => {
+        const container = traceContextScrollRef.value;
+        if (!container) return;
+        const row = container.querySelector<HTMLElement>(`[data-span-id="${locateSpanId.value}"]`);
+        row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    };
+
+    /**
+     * 命中行顶部吸顶的 View 头部 / 子 tab / 事件表头会遮挡滚动区上缘，
+     * 可见判定必须排除这段高度，否则被吸顶条盖住的行会被误判为已可见而不滚动。
+     * 吸顶条被顶住时其视口 top 高于自身容器的自然位置，据此取真实遮挡下缘。
+     */
+    function getTimelineVisibleTop(container: HTMLElement, containerRect: DOMRect) {
+      let visibleTop = containerRect.top;
+      const stickies = Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '.timeline-filter-bar, .timeline-view-header, .trace-context-tabs, .trace-context-table-header'
+        )
+      );
+      for (const sticky of stickies) {
+        const parentRect = sticky.parentElement?.getBoundingClientRect();
+        const rect = sticky.getBoundingClientRect();
+        const isStuck = !!parentRect && rect.top > parentRect.top + 1;
+        if (isStuck && rect.bottom > visibleTop) visibleTop = rect.bottom;
+      }
+      return visibleTop;
+    }
+
+    /** 命中行是否已完整落在「吸顶条下缘 ~ 容器底」这段真正可见的区域内 */
+    function isMatchRowVisible(container: HTMLElement, row: HTMLElement) {
+      const containerRect = container.getBoundingClientRect();
+      const rowRect = row.getBoundingClientRect();
+      return rowRect.top >= getTimelineVisibleTop(container, containerRect) && rowRect.bottom <= containerRect.bottom;
+    }
+
+    /**
+     * 命中行居中到真正可见区域的 scrollTop。
+     * 不能直接用 scrollIntoView(block: 'center')：它以整个滚动区为基准，行仍可能被吸顶条遮住。
+     */
+    function computeMatchScrollTop(container: HTMLElement, row: HTMLElement) {
+      const containerRect = container.getBoundingClientRect();
+      const rowRect = row.getBoundingClientRect();
+      const topInset = Math.max(0, getTimelineVisibleTop(container, containerRect) - containerRect.top);
+      const visibleHeight = containerRect.bottom - containerRect.top;
+      const rowTopInContent = rowRect.top - containerRect.top + container.scrollTop;
+      const target = rowTopInContent + rowRect.height / 2 - (topInset + visibleHeight) / 2;
+      const maxScrollTop = container.scrollHeight - container.clientHeight;
+      return Math.max(0, Math.min(target, maxScrollTop));
+    }
+
+    /** 从元素向上找最近的可滚动祖先：命中行的实际滚动容器即抽屉内容区 */
+    function resolveTimelineScroller(el: HTMLElement | null): HTMLElement | null {
+      let node = el?.parentElement ?? null;
+      while (node) {
+        const { overflowY } = getComputedStyle(node);
+        if (overflowY === 'auto' || overflowY === 'scroll') return node;
+        node = node.parentElement;
+      }
+      return null;
+    }
+
+    /** 命中行翻页 / 「关联操作」跳转后的滚动定位：命中行由橙色描边标识 */
+    const scrollToActiveMatch = () => {
+      const spanId = timeline.value.activeMatchSpanId.value;
+      if (!spanId) return;
+      const selector = `.timeline-span-row[data-span-id="${CSS.escape(spanId)}"]`;
+      /**
+       * 命中行所在卡片由 TimelineViewList 展开、所在折叠组由 useTraceContext 铺开，
+       * 行可能晚几帧才挂载，因此按帧重试等待行出现。
+       */
+      const MAX_RETRY = 20;
+      let retry = 0;
+      const scroll = () => {
+        const root = traceContextScrollRef.value;
+        if (!root) return;
+        const row = root.querySelector<HTMLElement>(selector);
+        if (!row) {
+          retry += 1;
+          if (retry <= MAX_RETRY) requestAnimationFrame(scroll);
+          return;
+        }
+        /** 滚动容器以命中行实际所处的可滚动祖先为准，避免 scrollTop 落在不滚动的元素上 */
+        const container = resolveTimelineScroller(row) ?? root;
+        /** 已完整可见则不再滚动，避免命中切换时产生无意义的抖动 */
+        if (isMatchRowVisible(container, row)) return;
+        container.scrollTo({ behavior: 'smooth', top: computeMatchScrollTop(container, row) });
+        /**
+         * 平滑滚动可能被「展开卡片引起的页高变化」打断，长距离滚动也未必按预期到位。
+         * 这里跟踪 scrollTop：平滑滚动启动需要几帧，故先给一段宽限期，
+         * 之后连续若干帧不再变化即视为动画结束或被打断；此时命中行仍在视口外就按最新布局落位。
+         */
+        const START_GRACE_FRAMES = 10;
+        const STILL_FRAMES = 6;
+        const MAX_FRAMES = 180;
+        let lastTop = container.scrollTop;
+        let stillFrames = 0;
+        let frames = 0;
+        const settleCheck = () => {
+          if (!container.isConnected || !row.isConnected) return;
+          if (isMatchRowVisible(container, row)) return;
+          frames += 1;
+          if (frames > START_GRACE_FRAMES) {
+            if (container.scrollTop === lastTop) {
+              stillFrames += 1;
+            } else {
+              lastTop = container.scrollTop;
+              stillFrames = 0;
+            }
+            if (stillFrames >= STILL_FRAMES) {
+              container.scrollTop = computeMatchScrollTop(container, row);
+              return;
+            }
+          }
+          if (frames <= MAX_FRAMES) requestAnimationFrame(settleCheck);
+        };
+        requestAnimationFrame(settleCheck);
+      };
+      nextTick(scroll);
+    };
+
+    /** 命中项翻页后滚动定位到新的当前命中行 */
+    watch(
+      () => timeline.value.activeMatchSpanId.value,
+      () => scrollToActiveMatch()
+    );
 
     // 等卡片渲染后，从同一个滚动容器注册所有 View 卡片里的关联 Trace。
     watch(
-      [traceContextScrollRef, timeline, () => timeline.value.cardItems.value],
+      [traceContextScrollRef, timeline, () => timeline.value.cards.value],
       ([container, ctx]) => ctx.observeRows(container),
       { flush: 'post' }
     );
 
     /** 链路上下文打开的嵌套抽屉，复用本组件定义递归渲染 */
-    const ChildSlider = getCurrentInstance()?.type as Component;
-    const childContext = shallowRef<IRumDetailContext | null>(null);
-    const childShow = shallowRef(false);
-
-    /** 关联 Trace 不再新开窗口，直接在本抽屉之上叠一层 Trace 详情侧栏 */
-    const traceSliderShow = shallowRef(false);
-    const activeTraceInfo = shallowRef<IRumTraceInfo | null>(null);
+    const ChildSlider = getCurrentInstance()?.type as unknown as
+      | FunctionalComponent<Record<string, unknown>>
+      | undefined;
 
     watch(
       () => props.context,
@@ -257,24 +481,34 @@ export default defineComponent({
         /** 切换到其他 Span 时关闭上一层 Trace 详情，避免展示上一个 Span 的关联 Trace */
         traceSliderShow.value = false;
         activeTraceInfo.value = null;
+        /** 切换记录时原始数据视图回到常规详情 */
+        showOriginData.value = false;
         /** 嵌套抽屉被替换成另一个 Span 时，与首次打开一致展示基础信息 */
         if (props.nested) activeTab.value = RumDetailTabEnum.BASIC;
       }
     );
 
-    /** 抽屉关闭后重置交互态：tab、Events 搜索关键字与时间轴的筛选，避免下次打开残留；嵌套抽屉复用本组件同样生效 */
+    /** 抽屉关闭后重置交互态：tab、原始数据块内搜索关键字与时间轴的筛选，避免下次打开残留；嵌套抽屉复用本组件同样生效 */
     watch(
       () => props.isShow,
       show => {
         if (show) return;
         activeTab.value = RumDetailTabEnum.BASIC;
-        eventKeyword.value = '';
-        traceContext.filterKeyword.value = '';
+        keywords.value = {};
+        traceContext.updateSearchValues([]);
         traceContext.filterCategory.value = RumTimelineFilterCategoryEnum.ALL;
-        sessionTimeline.filterKeyword.value = '';
+        traceContext.collapseSameTypes.value = true;
+        traceContext.collapseActionChildren.value = true;
+        sessionTimeline.updateSearchValues([]);
         sessionTimeline.filterCategory.value = RumTimelineFilterCategoryEnum.ALL;
+        sessionTimeline.collapseSameTypes.value = true;
+        sessionTimeline.collapseActionChildren.value = true;
+        locateSignal.value = 0;
+        locateActive.value = false;
+        errorStackLocateSignal.value = 0;
         traceSliderShow.value = false;
         activeTraceInfo.value = null;
+        showOriginData.value = false;
       }
     );
 
@@ -299,7 +533,13 @@ export default defineComponent({
 
     const handleTimelineSpanClick = (span: IRumTimelineSpanVM) => {
       if (!props.context) return;
-      const context: IRumDetailContext = { ...props.context, record_id: span.spanId, span_type: span.spanType };
+      /** 时间轴行统一按 Span 语义取数，避免继承上一层抽屉的层级 */
+      const context: IRumDetailContext = {
+        ...props.context,
+        record_id: span.spanId,
+        span_type: span.spanType,
+        mode: RumModeEnum.SPAN,
+      };
       if (props.nested) {
         emit('spanOpen', context);
         return;
@@ -311,7 +551,29 @@ export default defineComponent({
     /** 链路上下文头部点击「View 详情」，与 Span 行点击一致打开嵌套抽屉 */
     const handleTimelineViewClick = (view: IRumTimelineViewVM) => {
       if (!props.context) return;
-      const context: IRumDetailContext = { ...props.context, record_id: view.spanId, span_type: 'view' };
+      const context: IRumDetailContext = {
+        ...props.context,
+        record_id: view.spanId,
+        span_type: 'view',
+        mode: RumModeEnum.SPAN,
+      };
+      if (props.nested) {
+        emit('spanOpen', context);
+        return;
+      }
+      childContext.value = context;
+      childShow.value = true;
+    };
+
+    /** 顶部标题栏的会话 / 页面入口：打开所在层级的详情抽屉，只按点击的 ID 取数 */
+    const handleJumpLinkClick = (link: { id: RumModeType; value: string }) => {
+      if (!props.context) return;
+      const context: IRumDetailContext = {
+        ...props.context,
+        record_id: link.value,
+        span_type: link.id,
+        mode: link.id,
+      };
       if (props.nested) {
         emit('spanOpen', context);
         return;
@@ -332,19 +594,58 @@ export default defineComponent({
               <div class='rum-detail-title'>
                 <span class='title-text'>{detailTitle.value}</span>
                 {recordId.value ? (
-                  <span class='title-sub'>
-                    <span class='sub-divider' />
-                    <span class='sub-label'>{recordIdLabel.value}:</span>
-                    <span class='sub-value'>{recordId.value}</span>
+                  <>
+                    <span class='title-sub'>
+                      <span class='sub-divider' />
+                      <span class='sub-text'>{`${recordIdLabel.value}: ${recordId.value}`}</span>
+                    </span>
                     {/* 分享链接只还原列表侧的详情上下文，嵌套抽屉不提供 */}
                     {props.nested ? null : (
-                      <TemporaryShareNew
-                        icon='icon-copy-link'
-                        type='rum'
-                      />
+                      <span class='title-share'>
+                        <TemporaryShareNew
+                          icon='icon-copy-link'
+                          tooltipPlacement='bottom'
+                          type='rum'
+                        />
+                      </span>
                     )}
+                  </>
+                ) : null}
+                {/* 会话 / 页面入口：点击打开所在层级的详情抽屉，不再生成检索条件 */}
+                {jumpLinks.value.length ? (
+                  <span class='title-jumps'>
+                    {jumpLinks.value.map(link => (
+                      <span
+                        key={link.id}
+                        class='title-jump'
+                        onClick={() => handleJumpLinkClick(link)}
+                      >
+                        {link.label}
+                        <i class='icon-monitor icon-Jump title-jump-icon' />
+                      </span>
+                    ))}
                   </span>
                 ) : null}
+              </div>
+            ),
+            actions: () => (
+              <div class='btn-group-item origin-data-switch'>
+                <Switcher
+                  modelValue={showOriginData.value}
+                  size='small'
+                  theme='primary'
+                  onUpdate:modelValue={(value: string | number | boolean) => {
+                    showOriginData.value = !!value;
+                  }}
+                />
+                <span
+                  class='btn-text origin-data-switch-text'
+                  onClick={() => {
+                    showOriginData.value = !showOriginData.value;
+                  }}
+                >
+                  {t('原始数据')}
+                </span>
               </div>
             ),
           }}
@@ -368,7 +669,7 @@ export default defineComponent({
         { id: RumDetailTabEnum.BASIC, icon: 'icon-mc-list', label: t('基础信息') },
         {
           id: RumDetailTabEnum.TRACE_CONTEXT,
-          icon: 'icon-Tracing',
+          icon: isSession.value ? 'icon-timeline' : 'icon-Tracing',
           label: isSession.value ? t('时间轴') : t('链路上下文'),
         },
       ];
@@ -391,7 +692,7 @@ export default defineComponent({
     }
 
     function renderBasicInfo() {
-      /** 会话层级只展示原始数据：无关联 Trace 提示，也不渲染 span 区块 */
+      /** 会话层级无关联 Trace 提示；「会话概况」区块由接口 key_info 下发，其余 span 区块按类型渲染 */
       return (
         <div class='rum-detail-card'>
           {!isSession.value && isXhrOrFetch.value && traceInfo.value ? (
@@ -404,7 +705,7 @@ export default defineComponent({
                     <span>{originData.value.links?.[0]?.trace_id || '--'}</span>
                     <i
                       class='icon-monitor icon-mc-copy copy-icon'
-                      v-bk-tooltips={{ content: t('复制') }}
+                      v-bk-tooltips={{ content: t('复制'), placement: 'bottom' }}
                       onClick={handleCopyTraceId}
                     />
                     <Button
@@ -422,14 +723,15 @@ export default defineComponent({
               theme='info'
             />
           ) : null}
-          {isSession.value ? null : <DetailSections sections={sectionVMs.value} />}
+          <DetailSections sections={sectionVMs.value} />
           <OriginDataPanel
             blocks={blocks.value}
-            eventKeyword={eventKeyword.value}
+            keywords={keywords.value}
+            locateSignal={errorStackLocateSignal.value}
             onConditionAdd={(key, value) => emit('conditionAdd', key, value)}
             onCopy={copyText}
-            onUpdate:eventKeyword={value => {
-              eventKeyword.value = value;
+            onUpdate:keyword={(blockKey, value) => {
+              keywords.value = { ...keywords.value, [blockKey]: value };
             }}
           />
         </div>
@@ -442,47 +744,82 @@ export default defineComponent({
       /** 会话时间轴按会话取数，链路上下文按 View 取数 */
       const scope = isSession.value ? 'session' : 'view';
       return (
-        <div
-          ref={setTraceContextScrollRef}
-          class='rum-detail-card'
-        >
-          <TimelineFilterBar
-            category={ctx.filterCategory.value}
-            collapseMiddle={ctx.collapseMiddleView.value}
-            durationText={ctx.durationText.value}
-            keyword={ctx.filterKeyword.value}
-            scope={scope}
-            sort={ctx.sortOrder.value}
-            onUpdate:category={value => {
-              ctx.filterCategory.value = value;
-            }}
-            onUpdate:collapseMiddle={value => {
-              ctx.collapseMiddleView.value = value;
-            }}
-            onUpdate:keyword={value => {
-              ctx.filterKeyword.value = value;
-            }}
-            onUpdate:sort={value => {
-              ctx.sortOrder.value = value;
-            }}
-          />
-          <TimelineViewList
-            beginText={ctx.beginDateText.value}
-            cardItems={ctx.cardItems.value}
-            endText={ctx.endDurationText.value}
-            error={ctx.error.value}
-            hasFilter={ctx.hasFilter.value}
-            loading={ctx.loading.value}
-            scope={scope}
-            sort={ctx.sortOrder.value}
-            spanType={isSession.value ? RumModeEnum.SESSION : spanType.value}
-            onExpandFold={ctx.handleExpandFold}
-            onExpandHidden={ctx.handleExpandHiddenViews}
-            onSpanClick={handleTimelineSpanClick}
-            onToggleNode={ctx.handleToggleNode}
-            onTraceClick={handleTimelineTraceClick}
-            onViewClick={handleTimelineViewClick}
-          />
+        <div class='rum-detail-timeline'>
+          <div
+            ref={setTraceContextScrollRef}
+            class='rum-detail-card'
+          >
+            <TimelineFilterBar
+              onUpdate:filterBarRef={el => {
+                timelineFilterBarRef.value = el;
+              }}
+              category={ctx.filterCategory.value}
+              collapseActionChildren={ctx.collapseActionChildren.value}
+              collapseSameTypes={ctx.collapseSameTypes.value}
+              durationText={ctx.durationText.value}
+              ellipsis={ctx.ellipsis.value}
+              matchCount={ctx.matchCount.value}
+              activeMatchIndex={ctx.activeMatchIndex.value}
+              scope={scope}
+              searchData={ctx.searchKeyOptions}
+              searchValues={ctx.searchValues.value}
+              sort={ctx.sortOrder.value}
+              onUpdate:category={value => {
+                ctx.filterCategory.value = value;
+              }}
+              onUpdate:collapseActionChildren={value => {
+                ctx.collapseActionChildren.value = value;
+              }}
+              onUpdate:collapseSameTypes={value => {
+                ctx.collapseSameTypes.value = value;
+              }}
+              onUpdate:ellipsis={value => {
+                ctx.ellipsis.value = value;
+              }}
+              onUpdate:searchValues={value => {
+                ctx.updateSearchValues(value);
+              }}
+              onUpdate:sort={value => {
+                ctx.sortOrder.value = value;
+              }}
+              onNextMatch={ctx.nextMatch}
+              onPrevMatch={ctx.prevMatch}
+            />
+            <TimelineViewList
+              filterBarRef={timelineFilterBarRef.value}
+              activeMatchSpanId={ctx.activeMatchSpanId.value}
+              beginText={ctx.beginDateText.value}
+              cards={ctx.cards.value}
+              ellipsis={ctx.ellipsis.value}
+              endText={ctx.endDurationText.value}
+              error={ctx.error.value}
+              hasFilter={ctx.hasFilter.value}
+              loading={ctx.loading.value}
+              locateActive={locateActive.value}
+              locateSignal={locateSignal.value}
+              sort={ctx.sortOrder.value}
+              spanType={isSession.value ? RumModeEnum.SESSION : spanType.value}
+              onFold={ctx.handleToggleFold}
+              onSpanClick={handleTimelineSpanClick}
+              onTraceClick={handleTimelineTraceClick}
+              onViewClick={handleTimelineViewClick}
+            />
+          </div>
+          {/* 定位当前：悬浮在内容区右下角，不随内容滚动 */}
+          {canLocateCurrent.value ? (
+            <button
+              class='locate-current-btn'
+              type='button'
+              onClick={handleLocateCurrent}
+            >
+              <i class='icon-monitor icon-dingwei1' />
+              <span class='locate-current-text'>
+                {t('定位')}
+                <br />
+                {t('当前')}
+              </span>
+            </button>
+          ) : null}
         </div>
       );
     }
@@ -499,6 +836,21 @@ export default defineComponent({
             scene='part'
             type='empty'
           />
+        );
+      }
+      /** 原始数据视图：整体替换常规详情区（含公共信息与 Tab），关闭后恢复原详情 */
+      if (showOriginData.value) {
+        return (
+          <div class='rum-detail-origin-json'>
+            <span
+              class='icon-monitor icon-mc-copy origin-json-copy'
+              v-bk-tooltips={{ content: t('复制'), placement: 'bottom' }}
+              onClick={() => copyText(JSON.stringify(originData.value, null, 2))}
+            />
+            <div class='origin-json-scroll'>
+              <VueJsonPretty data={originData.value} />
+            </div>
+          </div>
         );
       }
       return (
@@ -555,7 +907,7 @@ export default defineComponent({
 
     return () => (
       <Sideslider
-        width={isFullscreen.value ? '100%' : SLIDER_WIDTH}
+        width={isFullscreen.value ? '100%' : '80%'}
         class={isSession.value ? 'rum-span-detail-slider rum-session-detail-slider' : 'rum-span-detail-slider'}
         v-slots={{
           header: renderTitle,

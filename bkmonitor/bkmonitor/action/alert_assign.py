@@ -19,14 +19,19 @@ from django.utils.translation import gettext as _
 from bkmonitor.documents import AlertDocument, AlertLog
 from bkmonitor.utils.common_utils import count_md5
 from bkmonitor.utils.range import load_condition_instance
-from constants.action import ActionPluginType, AssignActionType, AssignMode, UserGroupType
-from constants.alert import AI_ANALYZE_TAG, EVENT_SEVERITY_DICT, NOISE_TAG
+from constants.action import ActionPluginType, AssignActionType, AssignMode, NoiseScope, UserGroupType
+from constants.alert import AI_ANALYZE_TAG, AI_SUPPRESSED_TAG, DISPATCH_SUPPRESSED_TAG, EVENT_SEVERITY_DICT, NOISE_TAG
 from core.drf_resource import api
 
 logger = logging.getLogger("fta_action.run")
 
 LEGACY_ACTION_TYPES = {ActionPluginType.NOTICE, ActionPluginType.ITSM}
 ORDINARY_ACTION_TYPES = LEGACY_ACTION_TYPES | {AssignActionType.AI_ANALYSIS}
+ACTION_SCOPES = {
+    ActionPluginType.NOTICE: NoiseScope.DISPATCH,
+    ActionPluginType.ITSM: NoiseScope.DISPATCH,
+    AssignActionType.AI_ANALYSIS: NoiseScope.AI,
+}
 
 
 class UpgradeRuleMatch:
@@ -88,6 +93,7 @@ class AssignRuleMatch:
         self.alert = alert
         self.condition_cache = condition_cache
         self.matched_types = set()
+        self.matched_noise_scopes = set()
         self.apply_attributes = False
 
     @cached_property
@@ -202,6 +208,11 @@ class AssignRuleMatch:
             actions.setdefault(kind, action)
         return actions
 
+    @cached_property
+    def noise_scopes(self):
+        noise = self.actions.get(AssignActionType.NOISE)
+        return set(noise.get("noise_scopes", NoiseScope.ALL)) if noise else set()
+
     @property
     def notice_action(self):
         return self.actions.get(ActionPluginType.NOTICE, {})
@@ -229,7 +240,8 @@ class AssignRuleMatch:
 
     @property
     def additional_tags(self):
-        return [tag for tag in self.assign_rule.get("additional_tags", []) if tag["key"] != NOISE_TAG]
+        reserved = {NOISE_TAG, DISPATCH_SUPPRESSED_TAG, AI_SUPPRESSED_TAG}
+        return [tag for tag in self.assign_rule.get("additional_tags", []) if tag["key"] not in reserved]
 
     @property
     def alert_severity(self):
@@ -389,6 +401,7 @@ class AlertAssignMatchManager(AlertMatchContext):
     """
 
     required_action_types = ORDINARY_ACTION_TYPES
+    required_noise_scopes = set(NoiseScope.ALL)
 
     def __init__(
         self,
@@ -416,6 +429,7 @@ class AlertAssignMatchManager(AlertMatchContext):
         self.rule_snaps = extra_info.get("rule_snaps") or {}
         self.group_rules = group_rules or []
         self.explain = explain
+        self.notification_pass = False
         self.dynamic_group_hosts = dynamic_group_hosts if dynamic_group_hosts is not None else {}
         self.matched_rules: list[AssignRuleMatch] = []
         self.matched_rule_info = {
@@ -458,7 +472,7 @@ class AlertAssignMatchManager(AlertMatchContext):
         matched_rules = []
         self.matched_rule_info["matched_rules"] = []
         self.matched_rule_info["rule_snaps"] = {}
-        if AssignMode.BY_RULE not in self.assign_mode:
+        if AssignMode.BY_RULE not in self.assign_mode and not (record_history or self.explain):
             return matched_rules
         if record_history:
             self.matched_rule_info["history_complete"] = True
@@ -481,19 +495,36 @@ class AlertAssignMatchManager(AlertMatchContext):
         logger.exception("alert(%s) failed to collect full dispatch history", self.alert.id)
 
     def _match_priority_tiers(self, explain, record_history):
+        dispatch = AssignMode.BY_RULE in self.assign_mode
+        eligible = ORDINARY_ACTION_TYPES if dispatch else {AssignActionType.AI_ANALYSIS}
+        scopes = set(NoiseScope.ALL) if dispatch else {NoiseScope.AI}
+        if self.notification_pass:
+            # 后续通知只重算普通动作，AI 和降噪已在建档时冻结。
+            eligible = LEGACY_ACTION_TYPES
+            scopes.clear()
         resolved = set()
-        attributes_resolved = False
+        blocked = set()
+        attributes_resolved = not dispatch
         noise = AssignActionType.NOISE
         for priority, rules in self.iter_priority_rules():
+            decided = blocked | {ACTION_SCOPES[kind] for kind in resolved}
+            remaining = {kind for kind in eligible - resolved if ACTION_SCOPES[kind] not in blocked}
             hits = []
             for rule in rules:
                 if not rule.get("is_enabled"):
                     continue
                 match = self.make_rule_match(rule)
-                possible = match.actions.keys() - resolved
-                if resolved & ORDINARY_ACTION_TYPES:
-                    possible.discard(noise)
-                needed = noise not in resolved and (possible or (not attributes_resolved and match.uses_legacy_tier()))
+                directions = match.noise_scopes & scopes
+                # 通知重算时，带级别或标签的规则仍占用原属性层，避免低层空动作接管策略通知。
+                if match.noise_scopes and not directions and not self.notification_pass:
+                    continue
+                if not dispatch and not (directions or eligible & match.actions.keys()):
+                    continue
+                needed = (
+                    remaining & match.actions.keys()
+                    or directions - decided
+                    or (not attributes_resolved and match.uses_legacy_tier())
+                )
                 if not (needed or explain):
                     continue
                 try:
@@ -506,51 +537,78 @@ class AlertAssignMatchManager(AlertMatchContext):
                     # 本条规则已被压制，其他层仍可能有尚未裁决的动作。
                     self._mark_history_incomplete()
 
-            tier_types = {kind for hit in hits for kind in hit.actions}
-            winners = tier_types - resolved
-            noise_reason = (
-                "higher_priority_ordinary" if resolved & ORDINARY_ACTION_TYPES else "ordinary_at_same_priority"
-            )
-            if noise in resolved:
-                winners.clear()
-            elif (resolved | tier_types) & ORDINARY_ACTION_TYPES:
-                winners.discard(noise)
+            # 同层正向动作优先。放行一个方向后，该方向的另一个动作仍可在低层胜出。
+            winners = remaining & {kind for hit in hits for kind in hit.actions}
+            allowed = {ACTION_SCOPES[kind] for kind in winners}
+            suppressed_scopes = ({scope for hit in hits for scope in hit.noise_scopes} & scopes) - decided - allowed
 
             matched_rules = []
             for hit in hits:
                 hit.matched_types = hit.actions.keys() & winners
-                hit.apply_attributes = (
-                    not attributes_resolved
-                    and noise not in resolved
-                    and hit.uses_legacy_tier(noise_won=noise in winners)
+                hit.matched_noise_scopes = hit.noise_scopes & suppressed_scopes
+                if hit.matched_noise_scopes:
+                    hit.matched_types.add(noise)
+                hit.apply_attributes = not attributes_resolved and hit.uses_legacy_tier(
+                    noise_won=NoiseScope.DISPATCH in suppressed_scopes
                 )
-                if hit.matched_types or hit.apply_attributes:
+                if hit.matched_types or (hit.apply_attributes and (not self.notification_pass or not hit.actions)):
                     matched_rules.append(hit)
                 elif record_history:
                     self.matched_rule_info["rule_snaps"][str(hit.rule_id)] = hit.snapshot(history_only=True)
-                suppressed = {}
-                for kind in hit.actions.keys() - hit.matched_types:
-                    if noise in resolved and kind != noise:
-                        suppressed[kind] = "noise_won"
-                    elif kind == noise and noise not in resolved:
-                        suppressed[kind] = noise_reason
-                    else:
-                        suppressed[kind] = "higher_priority_same_type"
                 self.matched_rule_info["matched_rules"].append(
-                    {
-                        "rule_id": hit.rule_id,
-                        **hit.assign_group(),
-                        "priority": priority,
-                        "action_types": sorted(hit.matched_types),
-                        "suppressed_actions": suppressed,
-                    }
+                    self._explain_match(hit, priority, eligible, scopes, blocked, decided)
                 )
 
             resolved.update(winners)
-            attributes_resolved |= any(hit.apply_attributes for hit in hits)
-            required = ORDINARY_ACTION_TYPES if explain else self.required_action_types
-            # 仅 AI 命中时，低层旧规则仍可调整级别、标签或默认通知。
-            yield matched_rules, noise in resolved or (attributes_resolved and required <= resolved)
+            blocked.update(suppressed_scopes)
+            attributes_resolved |= NoiseScope.DISPATCH in blocked or any(hit.apply_attributes for hit in hits)
+            required = eligible if explain else self.required_action_types & eligible
+            finished = resolved | {kind for kind in eligible if ACTION_SCOPES[kind] in blocked}
+            checked_scopes = decided | allowed | suppressed_scopes
+            yield (
+                matched_rules,
+                (
+                    attributes_resolved
+                    and required <= finished
+                    and self.required_noise_scopes & scopes <= checked_scopes
+                ),
+            )
+
+    def _explain_match(self, hit, priority, eligible, scopes, blocked, decided):
+        suppressed = {}
+        for kind in hit.actions.keys() - hit.matched_types - {AssignActionType.NOISE}:
+            if kind not in eligible:
+                if not self.notification_pass:
+                    suppressed[kind] = "strategy_only_notice"
+            elif ACTION_SCOPES[kind] in blocked:
+                suppressed[kind] = "noise_won"
+            else:
+                suppressed[kind] = "higher_priority_same_type"
+        decision = {
+            "rule_id": hit.rule_id,
+            **hit.assign_group(),
+            "priority": priority,
+            "action_types": sorted(hit.matched_types),
+            "suppressed_actions": suppressed,
+        }
+        if hit.noise_scopes:
+            reasons = {}
+            for scope in NoiseScope.ALL:
+                if scope not in hit.noise_scopes or scope in hit.matched_noise_scopes:
+                    continue
+                if scope not in scopes:
+                    reasons[scope] = "strategy_only_notice"
+                elif scope in blocked:
+                    reasons[scope] = "higher_priority_same_type"
+                elif scope in decided:
+                    reasons[scope] = "higher_priority_ordinary"
+                else:
+                    reasons[scope] = "ordinary_at_same_priority"
+            decision["noise_scopes"] = [scope for scope in NoiseScope.ALL if scope in hit.matched_noise_scopes]
+            decision["suppressed_noise_scopes"] = reasons
+            if not hit.matched_noise_scopes:
+                suppressed[AssignActionType.NOISE] = next(iter(reasons.values()))
+        return decision
 
     def get_itsm_actions(self):
         """
@@ -589,10 +647,13 @@ class AlertAssignMatchManager(AlertMatchContext):
         all_severity = []
         additional_tags = []
         new_rule_snaps = {}
-        ai_groups = None
+        ai_groups = defaultdict(list)
         noise_rule = None
+        noise_scopes = set()
+        # 已建档的通知、升级和重试沿用原级别与标签。缺少建档快照的存量告警仍由首次分派补齐。
+        frozen_attributes = self.notification_pass and "matched_rule_info" in self.alert.extra_info
         for rule_obj in self.matched_rules:
-            if rule_obj.apply_attributes:
+            if rule_obj.apply_attributes and not frozen_attributes:
                 additional_tags.extend(rule_obj.additional_tags)
                 all_severity.append(rule_obj.alert_severity or self.alert.severity)
                 if rule_obj.alert_severity:
@@ -604,17 +665,29 @@ class AlertAssignMatchManager(AlertMatchContext):
             if ActionPluginType.ITSM in rule_obj.matched_types:
                 itsm_user_groups[rule_obj.itsm_action["action_id"]].extend(rule_obj.user_groups)
             if AssignActionType.AI_ANALYSIS in rule_obj.matched_types:
-                if ai_groups is None:
-                    ai_groups = []
                 ai_action = rule_obj.actions[AssignActionType.AI_ANALYSIS]
-                ai_groups.extend(ai_action.get("user_groups", rule_obj.assign_rule.get("user_groups", [])))
+                if "alert_chat_ids" in ai_action:
+                    for key in ("alert_chat_ids", "incident_chat_ids"):
+                        ai_groups[key].extend(ai_action[key])
+                else:
+                    ai_groups["user_groups"].extend(
+                        ai_action.get("user_groups", rule_obj.assign_rule.get("user_groups", []))
+                    )
+            noise_scopes.update(rule_obj.matched_noise_scopes)
             if noise_rule is None and AssignActionType.NOISE in rule_obj.matched_types:
                 noise_rule = rule_obj
             new_rule_snaps[str(rule_obj.rule_id)] = rule_obj.snapshot()
 
-        if noise_rule or ai_groups is not None:
+        if self.notification_pass or NoiseScope.AI in noise_scopes or ai_groups:
             # 老规则通过追加标签触发 AI；显式动作裁决后由告警构造器统一写系统标签。
             additional_tags = [tag for tag in additional_tags if tag["key"] != AI_ANALYZE_TAG]
+        # 计算结果只表达实际生效方向，给旧执行端的停发兼容位由建档时单独写入快照。
+        result = {
+            "ai_analysis": {key: list(dict.fromkeys(ids)) for key, ids in ai_groups.items()} or None,
+            "noise": False,
+        }
+        if noise_scopes:
+            result["noise_scopes"] = [scope for scope in NoiseScope.ALL if scope in noise_scopes]
         self.matched_rule_info.update(
             {
                 "notice_appointees": list(dict.fromkeys(notice_user_groups)),
@@ -622,10 +695,7 @@ class AlertAssignMatchManager(AlertMatchContext):
                 "itsm_actions": {
                     action_id: list(dict.fromkeys(groups)) for action_id, groups in itsm_user_groups.items()
                 },
-                "dispatch_result": {
-                    "ai_analysis": None if ai_groups is None else {"user_groups": list(dict.fromkeys(ai_groups))},
-                    "noise": noise_rule is not None,
-                },
+                "dispatch_result": result,
                 "severity": min(all_severity, default=0),
                 "additional_tags": additional_tags,
                 # 噪声流水引用实际标记噪声的组，其余情况保留最高生效组。
@@ -646,7 +716,8 @@ class AlertAssignMatchManager(AlertMatchContext):
             if self.severity:
                 self.alert.severity = self.severity
                 self.alert.extra_info["severity_source"] = self.severity_source
-            self.update_assign_tags()
+            if self.additional_tags:
+                self.update_assign_tags()
 
     def get_alert_log(self, evaluated_at=None):
         """
@@ -685,6 +756,9 @@ class AlertAssignMatchManager(AlertMatchContext):
                 "dispatch_result": self.matched_rule_info["dispatch_result"],
             },
         }
+        if self.notification_pass:
+            # 通知重试不能把当前规则或当前时间记作首次治理裁决。
+            description.pop("dispatch_evaluation")
         alert_log = dict(
             op_type=AlertLog.OpType.ACTION,
             event_id=current_time,

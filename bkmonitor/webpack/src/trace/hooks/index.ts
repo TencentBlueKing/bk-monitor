@@ -25,3 +25,4 @@
  */
 
 export * from './documentLink';
+export * from './use-latch';

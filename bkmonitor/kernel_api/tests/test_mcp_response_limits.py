@@ -131,6 +131,32 @@ def test_generic_guard_rejects_different_tool_results(limits, data):
         limits.MCPResource().validate_response_data(data)
 
 
+def test_only_inline_trace_can_retry_with_a_size_checked_summary(limits):
+    trace = source(
+        "kernel_api/resource/apm.py",
+        "QueryApmTraceDetailResource",
+        Resource=limits.MCPResource,
+        TimeSpanValidationPassThroughSerializer=object,
+        ValidationError=ValidationError,
+        get_request=limits.get_request,
+    )()
+    request = NS(META={}, native_mcp_tool="get_trace_detail")
+    limits.get_request.return_value = request
+    large = {"trace_data": [{"attributes": {"extra": "x" * 2000}}]}
+    with pytest.raises(ValidationError, match="result_too_large"):
+        trace.validate_response_data(large)
+    request.inline_trace_summary = Mock(return_value={"span_count": 1})
+    small = {"trace_data": [{}]}
+    assert trace.validate_response_data(small) is small
+    request.inline_trace_summary.assert_not_called()
+    assert trace.validate_response_data(large) == {"summary_only": True, "trace_summary": {"span_count": 1}}
+    request.inline_trace_summary.assert_called_once_with(large)
+    for invalid in (None, {"extra": "x" * 2000}):
+        request.inline_trace_summary.return_value = invalid
+        with pytest.raises(ValidationError, match="result_too_large"):
+            trace.validate_response_data(large)
+
+
 def test_success_result_and_parameters_are_not_rewritten(limits):
     limits.get_request.return_value = NS(META={}, native_mcp_tool="query")
     result = {"series": [{"datapoints": [[1, 1000]], "dimensions": {"pod": "demo"}}]}

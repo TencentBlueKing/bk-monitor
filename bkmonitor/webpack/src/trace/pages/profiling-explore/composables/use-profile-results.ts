@@ -28,7 +28,7 @@ import { type Ref, computed, onScopeDispose, shallowRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import { getProfile, getTrend } from '../services/profiling';
-import { getTrendQuery } from '../utils/query';
+import { getTrendQuery } from '../utils/application-query';
 
 import type { GraphMode, ProfileQuery, ProfileResult, TrendResult } from '../types';
 
@@ -154,7 +154,7 @@ export function useProfileResults({
     },
     { immediate: true }
   );
-  watch([trendKey, revision, active], loadTrends);
+  watch([trendKey, revision, active], loadTrends, { immediate: true });
   watch(graphMode, () => {
     if (graphMode.value === 'callgraph' && !profileLoading.value) loadCallGraph();
     else if (graphMode.value !== 'callgraph') {

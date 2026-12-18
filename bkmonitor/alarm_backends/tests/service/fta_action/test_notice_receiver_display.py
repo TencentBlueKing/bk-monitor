@@ -16,6 +16,8 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
+from django.conf import settings
+
 from bkmonitor.models.fta.action import ActionInstance
 from constants.action import ActionPluginType, ActionSignal, ActionStatus
 from core.errors.api import BKAPIError
@@ -997,3 +999,59 @@ class TestPrefetchTenantShortCircuit:
         assert maps["t1"] == {"u1": "u1"}
         assert maps["t2"] == {"u2": "u2"}
         assert maps["t3"] == {"u3": "u3"}
+
+
+class TestGetContentUrlFallback:
+    """get_content 的详情链接兜底：插件输出取不到 url 时不能落 null"""
+
+    def test_none_url_falls_back_to_action_detail(self):
+        """
+        插件 outputs 里 url 键存在但值为 None 时，必须降级到动作详情地址
+
+        jmespath 取不到值时返回 None 而不是丢键，kwargs.get("url", default)
+        只在键缺失时生效，会导致 content["url"] 为 None，流转记录落 url: null，
+        前端 window.open(null) 打开相对路径 /null 白屏。
+        """
+        action = make_action(inputs={"notice_receiver": ["uid_a"], "notice_way": "mail"})
+        action.outputs = {"url": None}
+
+        content = action.get_content(content_template=NEW_TEMPLATE)
+
+        # es_action_id = 创建时间戳 + 实例 id，默认地址由 settings.ACTION_DETAIL_URL 渲染
+        assert content["url"] == settings.ACTION_DETAIL_URL.format(
+            bk_biz_id=action.bk_biz_id, action_id=action.es_action_id
+        )
+        assert content["url"].endswith(f"#/event-center/action-detail/{action.es_action_id}")
+
+    def test_empty_url_falls_back_to_action_detail(self):
+        """url 为空字符串同样视为无链接"""
+        action = make_action(inputs={"notice_receiver": ["uid_a"], "notice_way": "mail"})
+        action.outputs = {"url": ""}
+
+        content = action.get_content(content_template=NEW_TEMPLATE)
+
+        assert content["url"] == settings.ACTION_DETAIL_URL.format(
+            bk_biz_id=action.bk_biz_id, action_id=action.es_action_id
+        )
+
+    def test_valid_url_kept(self):
+        """插件给出有效 url 时必须原样透出，不能被默认地址覆盖"""
+        action = make_action(inputs={"notice_receiver": ["uid_a"], "notice_way": "mail"})
+        action.outputs = {"url": "https://incident.example.com/flow/view/42"}
+
+        content = action.get_content(content_template=NEW_TEMPLATE)
+
+        assert content["url"] == "https://incident.example.com/flow/view/42"
+
+    def test_router_info_takes_precedence(self):
+        """router_info 分支由前端拼路由，不应带 url"""
+        action = make_action(inputs={"notice_receiver": ["uid_a"], "notice_way": "mail"})
+        action.outputs = {"url": None}
+
+        content = action.get_content(
+            content_template=NEW_TEMPLATE,
+            router_info={"router_name": "alarm-shield-detail", "params": {"shield_id": "1"}},
+        )
+
+        assert "url" not in content
+        assert content["router_info"]["router_name"] == "alarm-shield-detail"

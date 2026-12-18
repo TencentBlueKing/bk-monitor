@@ -24,6 +24,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from django.conf import settings
+from django.http import Http404
+from django.shortcuts import get_object_or_404
+from rest_framework.exceptions import PermissionDenied
 
 from apps.api import BkDataMetaApi, BkDataQueryApi
 from apps.api.modules.utils import result_table_id_to_bk_biz_id, update_bkdata_auth_info
@@ -65,7 +68,9 @@ class CustomIndexSetESDataSource:
     @classmethod
     def get_token(cls, space_uid: str):
         """获取token"""
-        token_obj, __ = ApiAuthToken.objects.get_or_create(space_uid=space_uid, type=ApiTokenAuthType.GRAFANA.value)
+        token_obj, __ = ApiAuthToken.objects.get_or_create(
+            space_uid=space_uid, type=ApiTokenAuthType.GRAFANA.value, params={}
+        )
         return token_obj.token
 
     @classmethod
@@ -170,9 +175,9 @@ class CustomESDataSourceTemplate:
     自定义ES数据源模板模板, 各个Scenario的数据源都继承这个模板
     """
 
-    def __init__(self, index_set_id: int):
+    def __init__(self, index_set_id: int, index_set: LogIndexSet | None = None):
         self.index_set_id = index_set_id
-        self.data: LogIndexSet = LogIndexSet.objects.filter(pk=index_set_id).first()
+        self.data = index_set if index_set is not None else LogIndexSet.objects.filter(pk=index_set_id).first()
         self.scenario_id: str = self.data.scenario_id
         self.storage_cluster_id: int = self.data.storage_cluster_id
         self.index: str = self.get_index()
@@ -315,15 +320,37 @@ class BkDataCustomESDataSource(CustomESDataSourceTemplate):
 class CustomESDataSourceHandler:
     """自定义es数据源"""
 
-    def __init__(self, index_set_id: int = None, sql_list: list[dict[str, Any]] = None):
+    def __init__(self, space_uid: str, index_set_id: int = None, sql_list: list[dict[str, Any]] = None):
+        if not space_uid:
+            raise PermissionDenied("Grafana data source token required")
         self.index_set_id = index_set_id
         self.sql_list = sql_list or []
         # 没传index_set_id时, 从sql_list里获取
         if not self.index_set_id and self.sql_list:
             self.index_set_id = int(self.sql_list[0]["index"])
-        self.data: LogIndexSet = LogIndexSet.objects.filter(pk=self.index_set_id).first()
+        self.data = get_object_or_404(LogIndexSet, pk=self.index_set_id)
+        if self.data.space_uid != space_uid and not self._allow_cross_space(space_uid, self.data.space_uid):
+            raise Http404("No LogIndexSet matches the given query.")
         self.scenario_id: str = self.data.scenario_id
         self.storage_cluster_id: int = self.data.storage_cluster_id
+
+    @staticmethod
+    def _allow_cross_space(source_uid: str, target_uid: str) -> bool:
+        # 临时兼容历史 Grafana 数据源。全量开启功能不代表允许跨空间访问。
+        toggle = FeatureToggleObject.toggle(name=GRAFANA_CUSTOM_ES_DATASOURCE)
+        if not target_uid or not toggle or toggle.status != "debug":
+            return False
+
+        allowed_ids = toggle.biz_id_white_list
+        if not isinstance(allowed_ids, list) or not allowed_ids:
+            return False
+
+        uids = {source_uid, target_uid}
+        spaces = Space.objects.filter(space_uid__in=uids, bk_biz_id__in=allowed_ids)
+        rows = list(spaces.values_list("space_uid", "bk_tenant_id"))
+        if len(rows) != 2 or {uid for uid, _ in rows} != uids:
+            return False
+        return rows[0][1] == rows[1][1]
 
     def get_instance(self) -> LogCustomESDataSource | ESCustomESDataSource | BkDataCustomESDataSource:
         """获取处理实例"""
@@ -331,7 +358,7 @@ class CustomESDataSourceHandler:
             Scenario.LOG: LogCustomESDataSource,
             Scenario.ES: ESCustomESDataSource,
             Scenario.BKDATA: BkDataCustomESDataSource,
-        }.get(self.scenario_id, LogCustomESDataSource)(index_set_id=self.index_set_id)
+        }.get(self.scenario_id, LogCustomESDataSource)(index_set_id=self.index_set_id, index_set=self.data)
 
     def mapping(self):
         return self.get_instance().mapping()

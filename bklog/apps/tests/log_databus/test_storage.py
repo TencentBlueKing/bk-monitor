@@ -21,6 +21,7 @@ the project delivered to anyone in the future.
 
 import copy
 import json
+from ipaddress import IPv4Address
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase, TestCase, override_settings
@@ -207,9 +208,10 @@ class TestFilterDorisCluster(TestCase):
 
     @staticmethod
     def _get_cluster_groups(cluster_obj):
-        with patch(
-            "apps.log_databus.handlers.storage.FeatureToggleObject.switch", return_value=True
-        ), patch("apps.log_databus.handlers.storage.MultiExecuteFunc") as mock_multi_execute:
+        with (
+            patch("apps.log_databus.handlers.storage.FeatureToggleObject.switch", return_value=True),
+            patch("apps.log_databus.handlers.storage.MultiExecuteFunc") as mock_multi_execute,
+        ):
             mock_multi_execute.return_value.run.return_value = {DORIS_CLUSTER_TYPE: [cluster_obj]}
             return StorageHandler().get_cluster_groups(
                 TARGET_BIZ,
@@ -1769,6 +1771,11 @@ class TestStorageRetentionCompat(TestCase):
 
 
 class TestStorageEs8Es9Compat(TestCase):
+    @staticmethod
+    def _test_node_ip(octet):
+        # Synthetic private ES node addresses used only by the mocked transport.
+        return str(IPv4Address(bytes((10, 0, 0, octet))))
+
     def test_is_data_node(self):
         from apps.log_databus.handlers.storage import StorageHandler
 
@@ -1801,29 +1808,29 @@ class TestStorageEs8Es9Compat(TestCase):
             "nodes": {
                 "coord_only": {
                     "name": "coord-1",
-                    "host": "10.0.0.1",
-                    "ip": "10.0.0.1",
+                    "host": self._test_node_ip(1),
+                    "ip": self._test_node_ip(1),
                     "roles": [],
                     "settings": {"node": {}},
                 },
                 "master_only": {
                     "name": "master-1",
-                    "host": "10.0.0.2",
-                    "ip": "10.0.0.2",
+                    "host": self._test_node_ip(2),
+                    "ip": self._test_node_ip(2),
                     "roles": ["master"],
                     "settings": {"node": {"attr": {"tag": "master"}}},
                 },
                 "hot_node": {
                     "name": "hot-1",
-                    "host": "10.0.0.3",
-                    "ip": "10.0.0.3",
+                    "host": self._test_node_ip(3),
+                    "ip": self._test_node_ip(3),
                     "roles": ["data_hot", "ingest"],
                     "settings": {"node": {"attr": {"tag": "hot", "transform": {"enabled": "true"}}}},
                 },
                 "warm_no_attr": {
                     "name": "warm-1",
-                    "host": "10.0.0.4",
-                    "ip": "10.0.0.4",
+                    "host": self._test_node_ip(4),
+                    "ip": self._test_node_ip(4),
                     "roles": ["data_warm"],
                     "settings": {"node": {}},
                 },
@@ -1842,7 +1849,7 @@ class TestStorageEs8Es9Compat(TestCase):
         ):
             attrs = StorageHandler().list_node_attrs(
                 bk_biz_id=2,
-                domain_name="127.0.0.1",
+                domain_name=self._test_node_ip(20),
                 port=9200,
                 username="u",
                 password="p",
@@ -1851,7 +1858,14 @@ class TestStorageEs8Es9Compat(TestCase):
         self.assertEqual(
             attrs,
             [
-                {"attr": "tag", "value": "hot", "id": "hot_node", "name": "hot-1", "host": "10.0.0.3", "ip": "10.0.0.3"},
+                {
+                    "attr": "tag",
+                    "value": "hot",
+                    "id": "hot_node",
+                    "name": "hot-1",
+                    "host": self._test_node_ip(3),
+                    "ip": self._test_node_ip(3),
+                },
             ],
         )
 
@@ -1862,17 +1876,17 @@ class TestStorageEs8Es9Compat(TestCase):
 
         mock_es_client = MagicMock()
         mock_es_client.cat.nodeattrs.return_value = [
-            {"host": "10.0.0.1", "attr": "temperature", "value": "hot", "ip": "10.0.0.1"},
-            {"host": "10.0.0.2", "attr": "temperature", "value": "warm", "ip": "10.0.0.2"},
+            {"host": self._test_node_ip(1), "attr": "temperature", "value": "hot", "ip": self._test_node_ip(1)},
+            {"host": self._test_node_ip(2), "attr": "temperature", "value": "warm", "ip": self._test_node_ip(2)},
         ]
         mock_es_client.cat.nodes.return_value = [
-            {"ip": "10.0.0.1", "node.role": "h"},
-            {"ip": "10.0.0.5", "node.role": "s"},
-            {"ip": "10.0.0.2", "node.role": "w"},
-            {"ip": "10.0.0.3", "node.role": "c"},
-            {"ip": "10.0.0.4", "node.role": "f"},
-            {"ip": "10.0.0.6", "node.role": "m"},
-            {"ip": "10.0.0.7", "node.role": "-"},
+            {"ip": self._test_node_ip(1), "node.role": "h"},
+            {"ip": self._test_node_ip(5), "node.role": "s"},
+            {"ip": self._test_node_ip(2), "node.role": "w"},
+            {"ip": self._test_node_ip(3), "node.role": "c"},
+            {"ip": self._test_node_ip(4), "node.role": "f"},
+            {"ip": self._test_node_ip(6), "node.role": "m"},
+            {"ip": self._test_node_ip(7), "node.role": "-"},
         ]
 
         params = {
@@ -1891,8 +1905,8 @@ class TestStorageEs8Es9Compat(TestCase):
             self.assertEqual(StorageHandler().get_hot_warm_node_info(params), (2, 3))
 
             mock_es_client.cat.nodes.return_value = [
-                {"ip": "10.0.0.8", "node.role": "di"},
-                {"ip": "10.0.0.9", "node.role": "m"},
+                {"ip": self._test_node_ip(8), "node.role": "di"},
+                {"ip": self._test_node_ip(9), "node.role": "m"},
             ]
             es7_params = {**params, "version": "7.17.13"}
             self.assertEqual(StorageHandler().get_hot_warm_node_info(es7_params), (1, 0))
@@ -1943,12 +1957,15 @@ class TestDorisVisibleRuleBizAttrFailClosed(SimpleTestCase):
                         "bk_biz_labels": labels,
                     },
                 }
-                with patch(
-                    "apps.log_databus.handlers.storage.bk_biz_id_to_space_uid",
-                    side_effect=AssertionError("should not be called"),
-                ), patch(
-                    "apps.log_databus.handlers.storage.SpaceApi.get_related_space",
-                    side_effect=AssertionError("should not be called"),
+                with (
+                    patch(
+                        "apps.log_databus.handlers.storage.bk_biz_id_to_space_uid",
+                        side_effect=AssertionError("should not be called"),
+                    ),
+                    patch(
+                        "apps.log_databus.handlers.storage.SpaceApi.get_related_space",
+                        side_effect=AssertionError("should not be called"),
+                    ),
                 ):
                     self.assertIs(
                         StorageHandler._can_visible_doris(self.OWNER_BIZ_ID, custom_option),
@@ -2030,9 +2047,11 @@ class TestDorisClusterManageVisibility(TestCase):
             custom_option={},
         )
 
-        with patch("apps.log_databus.handlers.storage.get_es_config", return_value=ES_CONFIG), patch(
-            "apps.log_databus.handlers.storage.FeatureToggleObject.switch", return_value=True
-        ), patch("apps.log_databus.handlers.storage.MultiExecuteFunc") as mock_multi_execute:
+        with (
+            patch("apps.log_databus.handlers.storage.get_es_config", return_value=ES_CONFIG),
+            patch("apps.log_databus.handlers.storage.FeatureToggleObject.switch", return_value=True),
+            patch("apps.log_databus.handlers.storage.MultiExecuteFunc") as mock_multi_execute,
+        ):
             mock_multi_execute.return_value.run.return_value = {DORIS_CLUSTER_TYPE: [cluster_obj]}
             result = StorageHandler().list(
                 BLUEKING_BK_BIZ_ID,
@@ -2054,11 +2073,11 @@ class TestDorisNullVisibleConfig(TestCase):
             custom_option={"visible_config": None},
         )
 
-        with patch(
-            "apps.log_databus.handlers.storage.get_es_config", return_value=ES_CONFIG
-        ), patch(
-            "apps.log_databus.handlers.storage.FeatureToggleObject.switch", return_value=True
-        ), patch("apps.log_databus.handlers.storage.MultiExecuteFunc") as mock_multi_execute:
+        with (
+            patch("apps.log_databus.handlers.storage.get_es_config", return_value=ES_CONFIG),
+            patch("apps.log_databus.handlers.storage.FeatureToggleObject.switch", return_value=True),
+            patch("apps.log_databus.handlers.storage.MultiExecuteFunc") as mock_multi_execute,
+        ):
             mock_multi_execute.return_value.run.return_value = {DORIS_CLUSTER_TYPE: [cluster_obj]}
             result = StorageHandler().get_cluster_groups_filter(
                 -101,
@@ -2317,9 +2336,7 @@ class TestDorisPublicClusterVisibleConfigWrite(TestCase):
     def setUp(self):
         # update_visible_config 末尾会投递操作记录任务；类级统一隔离，
         # 避免用例向真实 broker 发消息（CI 无 redis 时会连接失败）。
-        username_patcher = patch(
-            "apps.log_databus.handlers.storage.get_request_username", return_value="test_user"
-        )
+        username_patcher = patch("apps.log_databus.handlers.storage.get_request_username", return_value="test_user")
         record_patcher = patch("apps.log_databus.handlers.storage.user_operation_record.delay")
         username_patcher.start()
         self.addCleanup(username_patcher.stop)
@@ -2341,13 +2358,16 @@ class TestDorisPublicClusterVisibleConfigWrite(TestCase):
             },
         }
 
-        with patch(
-            "apps.log_databus.handlers.storage.TransferApi.get_cluster_info",
-            return_value=[cluster_obj],
-        ), patch(
-            "apps.log_databus.handlers.storage.TransferApi.modify_cluster_info",
-            return_value={},
-        ) as mock_modify:
+        with (
+            patch(
+                "apps.log_databus.handlers.storage.TransferApi.get_cluster_info",
+                return_value=[cluster_obj],
+            ),
+            patch(
+                "apps.log_databus.handlers.storage.TransferApi.modify_cluster_info",
+                return_value={},
+            ) as mock_modify,
+        ):
             StorageHandler(cluster_id=10).update_visible_config(params)
 
         self.assertEqual(
@@ -2370,13 +2390,16 @@ class TestDorisPublicClusterVisibleConfigWrite(TestCase):
             },
         }
 
-        with patch(
-            "apps.log_databus.handlers.storage.TransferApi.get_cluster_info",
-            return_value=[cluster_obj],
-        ), patch(
-            "apps.log_databus.handlers.storage.TransferApi.modify_cluster_info",
-            return_value={},
-        ) as mock_modify:
+        with (
+            patch(
+                "apps.log_databus.handlers.storage.TransferApi.get_cluster_info",
+                return_value=[cluster_obj],
+            ),
+            patch(
+                "apps.log_databus.handlers.storage.TransferApi.modify_cluster_info",
+                return_value={},
+            ) as mock_modify,
+        ):
             StorageHandler(cluster_id=10).update_visible_config(params)
 
         self.assertEqual(
@@ -2400,13 +2423,16 @@ class TestDorisPublicClusterVisibleConfigWrite(TestCase):
             },
         }
 
-        with patch(
-            "apps.log_databus.handlers.storage.TransferApi.get_cluster_info",
-            return_value=[cluster_obj],
-        ), patch(
-            "apps.log_databus.handlers.storage.TransferApi.modify_cluster_info",
-            return_value={},
-        ) as mock_modify:
+        with (
+            patch(
+                "apps.log_databus.handlers.storage.TransferApi.get_cluster_info",
+                return_value=[cluster_obj],
+            ),
+            patch(
+                "apps.log_databus.handlers.storage.TransferApi.modify_cluster_info",
+                return_value={},
+            ) as mock_modify,
+        ):
             StorageHandler(cluster_id=10).update_visible_config(params)
 
         self.assertEqual(

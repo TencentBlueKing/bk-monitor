@@ -507,6 +507,7 @@ def create_bksaas_space_resource(bk_tenant_id: str, space_type: str, space_id: s
     try:
         SpaceResource.objects.create(
             creator=creator,
+            bk_tenant_id=bk_tenant_id if settings.ESB_DISABLED else DEFAULT_TENANT_ID,
             space_type_id=space_type,
             space_id=space_id,
             resource_type=space_type,

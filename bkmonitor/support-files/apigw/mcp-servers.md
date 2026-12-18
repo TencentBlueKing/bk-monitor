@@ -9,11 +9,12 @@
 
 ## Server 与权限
 
-声明包含 21 个业务 Server。`prod` 在 MCP 市场公开，`stage` 同步为非公开并保持启用。
+共声明 23 个 Server，包括监控小鲸 `ai-whale`。`prod` 在 MCP 市场公开，`stage` 同步为非公开并保持启用。
 `name` 使用现有名称的后缀，例如 `alarm`，网关生成
-`bk-monitor-prod-alarm`。同名 Server 原位更新，既有访问地址保持有效；未声明的 Server 不由此接口删除。
+`bk-monitor-prod-alarm`；监控小鲸生成 `bk-monitor-{stage}-ai-whale`。同名 Server 原位更新，既有访问地址保持有效；未声明的 Server 不由此接口删除。
 
 全部声明的 Server 使用 Streamable HTTP，开启 OAuth2 公开客户端模式和个人令牌，关闭原始响应。
+监控小鲸的 7 个工具要求网关验证个人身份，后端按租户、业务和工具实时校验权限。每位用户每分钟最多请求 60 次，限流服务不可用时返回 503。Unified MCP 不收录这些工具，以免递归调用。
 内部运营入口 `operation-data-query` 不再使用，不纳入注册。线上既有入口不由本次同步停用或删除。
 声明不配置额外的 `target_app_codes`；普通应用的已有 Server 授权由网关保留。
 Server 的个人令牌开关与每个 API 资源的 `oauth2PersonalClientEnabled` 是两层控制；本次不修改资源级鉴权设置。
@@ -40,20 +41,38 @@ Profiling 主动采集的 15 个工具与其他 APM 工具一样定义在 `apm_m
 | event-query | 3 |
 | alarm | 12 |
 | alarm-handling | 18 |
-| dashboard-query | 2 |
+| dashboard-query | 3 |
 | dashboard-edit | 2 |
 | tracing | 12 |
 | profiling-query | 12 |
 | profiling-collect | 8 |
 | relation-query | 2 |
-| log-collector | 17 |
+| log-collector | 20 |
 | log-extract | 7 |
 | recording-rule | 7 |
 | uptime-check-query | 6 |
 | uptime-check-edit | 7 |
 | metric-collector-query | 6 |
 | metric-collector-edit | 6 |
+| rum-query | 8 |
 | unified | 5 |
+| ai-whale | 7 |
+
+## 从告警找指标
+
+在 `metrics-query` 中调用 `find_metrics`，设置 `mode=diagnostic` 并传入 `bk_biz_id` 和 `alert_id`。仅提供告警时，`trigger_metrics` 是触发指标，`alert_object_metrics` 是可按同一实体查询的其他候选。加 `keyword` 可检索任务相关的指标，加 `table_id` 可列出表内指标，两者同传时在指定表内匹配。
+
+从候选的 `templates` 选择语句，交给 `execute_range_query` 核验故障窗口内有无样本。实体身份缺失时检查 `entity_resolution`，跨天告警可用 `window_page` 获取后续分段。省略 `mode` 时沿用原有返回结构。Unified 可通过 `lookup_tool_schema` 获取相同的入参。
+
+## 按关键词查找日志采集配置
+
+在 `log-collector` 中调用 `find_log_collectors`，传入 `bk_biz_id` 和 `keyword`。结果只包含当前用户在该业务可查看的采集配置，按可见实例计算 `total` 和分页。可以将条目里的 `next_tool.arguments` 交给 `get_log_collector` 查看详情。索引集使用 `log-query` 中的 `find_index_sets` 单独查询。
+
+日志平台需要先支持按可见采集实例过滤，再启用监控侧的新工具。旧日志平台返回的列表缺少可见性确认标志时，工具会报告上游不可用。
+
+## 查询仪表盘变量可选值
+
+在 `dashboard-query` 中调用 `get_dashboard_variable_value`，先从 `get_dashboard_detail_by_uid` 读取 `templating.list` 变量定义，再传入 `bk_biz_id`、`scenario`、`type` 和 `params`（级联变量通过 `params.where` 传入上游已选值）。工具在 `using_dashboard_mcp`（或原生 `view_dashboard_v2`）入口校验之外，按变量实际访问的数据源校验对应的业务数据权限与资源归属（CMDB 主机/拓扑、采集配置、指标/事件结果表、日志索引集、PromQL、Kubernetes 集群资源）。
 
 ## 验证与发布验收
 

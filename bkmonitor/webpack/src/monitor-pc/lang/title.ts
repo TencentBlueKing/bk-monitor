@@ -393,6 +393,9 @@ export default {
   '目标元素 Selector': 'Target Element Selector',
   '完整 Selector': 'Full Selector',
   'DOM 层级 · 从外到内': 'DOM Hierarchy · Outermost to Innermost',
+  脚本列表: 'Script List',
+  脚本耗时: 'Script Duration',
+  脚本: 'Script',
   关联交互: 'Related Action',
   任务耗时: 'Task Duration',
   主要归因: 'Main Attribution',
@@ -419,7 +422,10 @@ export default {
   '{0}月{1}日 {2}': '{0}/{1} {2}',
   '会话结束 · 总时长 {0}': 'Session End · Total Duration {0}',
   会话事件时间轴: 'Session Event Timeline',
+  事件时间线: 'Event Timeline',
 
   // AIDev 嵌入 APM 权限等待页
   暂未检测到访问权限: 'Access permission not detected yet',
+  '共 {n} 个事件': 'Total {n} events',
+  '该 Pattern 共匹配到 {n} 条日志': 'This pattern matches {n} log entries',
 };

@@ -91,16 +91,28 @@ def test_records_observed_dispatch_status(manager_class, clock, status):
 
 
 @pytest.mark.parametrize(
-    ("result", "tag", "noise"),
+    ("result", "expected_keys", "noise"),
     [
-        ({"noise": True, "ai_analysis": None}, "is_noise", True),
-        ({"noise": False, "ai_analysis": {"user_groups": [37]}}, "is_ai_analyze", False),
+        ({"noise": True, "ai_analysis": None}, ["is_noise"], True),
+        ({"noise": False, "ai_analysis": {"user_groups": [37]}}, ["is_ai_analyze"], False),
+        ({"noise": False, "noise_scopes": ["ai"], "ai_analysis": None}, ["is_ai_suppressed"], False),
+        (
+            {
+                "noise": False,
+                "noise_scopes": ["dispatch"],
+                "ai_analysis": {"alert_chat_ids": ["chat-a"], "incident_chat_ids": ["chat-i"]},
+            },
+            ["is_ai_analyze", "is_dispatch_suppressed"],
+            False,
+        ),
     ],
 )
 @patch("alarm_backends.service.alert.enricher.rule_assign.AlertAssigneeManager")
-def test_frozen_dispatch_result_reaches_document_and_full_queue_message(manager_class, result, tag, noise):
+def test_frozen_dispatch_result_reaches_document_and_full_queue_message(manager_class, result, expected_keys, noise):
     manager = configure_assignment(manager_class)
-    manager.matched_rule_info.update(severity=0, dispatch_result=result)
+    manager.matched_rule_info.update(severity=0, dispatch_result=deepcopy(result))
+    scopes = result.get("noise_scopes", [])
+    original = [{"key": "is_ai_analyze", "value": "true"}] if noise or "ai" in scopes else []
     alert = Alert(
         {
             "id": "alert-id",
@@ -108,8 +120,8 @@ def test_frozen_dispatch_result_reaches_document_and_full_queue_message(manager_
             "create_time": 10,
             "latest_time": 10,
             "first_anomaly_time": 10,
-            "event": {"bk_biz_id": 2, "tags": [{"key": "is_ai_analyze", "value": "true"}] if noise else []},
-            "assign_tags": [{"key": "is_ai_analyze", "value": "true"}] if noise else [],
+            "event": {"bk_biz_id": 2, "tags": original},
+            "assign_tags": original,
             "extra_info": {"strategy": {"notice": {"user_groups": [], "options": {"assign_mode": ["by_rule"]}}}},
         }
     )
@@ -118,11 +130,14 @@ def test_frozen_dispatch_result_reaches_document_and_full_queue_message(manager_
     assert manager_class.call_args.kwargs["notice_user_groups"] == []
     assert manager_class.call_args.kwargs["assign_mode"] == ["by_rule"]
     doc = alert.to_document(include_all_fields=False)
-    expected = [{"key": "team", "value": "assigned"}, {"key": tag, "value": "true"}]
+    expected = [{"key": "team", "value": "assigned"}] + [{"key": key, "value": "true"} for key in expected_keys]
     assert doc.to_dict()["assign_tags"] == expected
     assert doc.to_dict()["event"]["tags"] == expected
     assert doc.is_dispatch_noise is noise
-    assert [log["op_type"] for log in alert.logs] == ([AlertLog.OpType.DISPATCH_NOISE] if noise else ["ASSIGN"])
+    assert doc.is_dispatch_suppressed is ("dispatch" in scopes)
+    assert [log["op_type"] for log in alert.logs] == (
+        [AlertLog.OpType.DISPATCH_NOISE] if noise or scopes else ["ASSIGN"]
+    )
 
     # 由快照重载的告警维持创建时的分类，不重复匹配或生成标噪流水。
     reloaded = Alert(doc.to_dict())
@@ -136,4 +151,8 @@ def test_frozen_dispatch_result_reaches_document_and_full_queue_message(manager_
     assert payload["assign_tags"] == expected
     assert "extra_info" not in payload
     assert "dispatch_result" not in payload and "ai_analysis" not in payload
-    assert doc.to_dict()["extra_info"]["matched_rule_info"]["dispatch_result"] == result
+    assert "chat-a" not in alarm.alert_info and "chat-i" not in alarm.alert_info
+    stored = doc.to_dict()["extra_info"]["matched_rule_info"]["dispatch_result"]
+    # 回滚后的旧执行端直接读取此位。AI 单向不能导致旧端停发。
+    assert stored == {**result, "noise": noise or "dispatch" in scopes}
+    assert manager.matched_rule_info["dispatch_result"] == result

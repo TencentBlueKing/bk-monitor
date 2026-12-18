@@ -23,6 +23,16 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+/** Action 关联计数卡片可定位的 span 类型，点击卡片时按该类型在链路上下文中定位 */
+export const RumActionRelatedSpanTypeEnum = {
+  RESOURCE: 'resource',
+  ERROR: 'error',
+  LONG_TASK: 'long_task',
+} as const;
+
+export type RumActionRelatedSpanType =
+  (typeof RumActionRelatedSpanTypeEnum)[keyof typeof RumActionRelatedSpanTypeEnum];
+
 /** Action 详情的关联数据，来自 statistics 接口按 span_type 分组的计数 */
 export interface IRumActionRelated {
   /** 关联错误数 */
@@ -31,6 +41,10 @@ export interface IRumActionRelated {
   longTaskCount: number;
   /** 触发的请求数 */
   resourceCount: number;
+  /** 当前 Action 的 ID，点击关联计数卡片时作为链路上下文的定位条件 */
+  targetActionId?: string;
+  /** 关联的 span 类型列表（与 resourceCount / errorCount / longTaskCount 对应） */
+  relatedSpanTypes?: RumActionRelatedSpanType[];
 }
 
 /** Error 详情的关联数据 */

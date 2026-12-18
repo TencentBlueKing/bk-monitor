@@ -2761,6 +2761,7 @@ class ESStorage(models.Model, StorageResultTable):
         origin_table_id=None,
         create_storage_cluster_record=True,
         raise_on_index_error=True,
+        publish_route_on_create=True,
         **kwargs,
     ):
         """
@@ -2785,6 +2786,7 @@ class ESStorage(models.Model, StorageResultTable):
         :param origin_table_id: 原始结果表ID
         :param create_storage_cluster_record: 是否创建当前存储集群记录，非默认存储创建时应关闭
         :param raise_on_index_error: 建索引失败是否抛出异常；关闭时保留存储配置，由周期任务补建
+        :param publish_route_on_create: 创建后立即发布路由。由调用方统一发布时可关闭。
         :param kwargs: 其他配置参数
         :return:
         """
@@ -2898,6 +2900,9 @@ class ESStorage(models.Model, StorageResultTable):
                 )
                 if raise_on_index_error:
                     raise
+
+        if not publish_route_on_create:
+            return new_record
 
         # 针对单个结果表推送数据很快，不用异步处理
         try:
@@ -3083,7 +3088,9 @@ class ESStorage(models.Model, StorageResultTable):
             # 查找发现，1. 这个es存储是归属于自定义事件的，而且 2. 不是在启动且未被删除的，那么不需要创建这个索引
             event_group = EventGroup.objects.get(table_id=self.table_id, bk_tenant_id=self.bk_tenant_id)
 
-            if not event_group.is_enable or event_group.is_delete or event_group.status == EventGroupStatus.SLEEP.value:
+            if (
+                not event_group.is_enable or event_group.is_delete or event_group.status == EventGroupStatus.SLEEP.value
+            ) and event_group.manages_result_table:
                 logger.info(
                     "table_id->[%s] is belong to event group and is disable or deleted, no index will create",
                     self.table_id,
@@ -3314,7 +3321,7 @@ class ESStorage(models.Model, StorageResultTable):
             # 查找发现，1. 这个es存储是归属于自定义事件的，而且 2. 不是在启动且未被删除的，那么不需要创建这个索引
             event_group = EventGroup.objects.get(table_id=self.table_id, bk_tenant_id=self.bk_tenant_id)
 
-            if not event_group.is_enable or event_group.is_delete:
+            if (not event_group.is_enable or event_group.is_delete) and event_group.manages_result_table:
                 logger.info(
                     "table_id->[%s] is belong to event group and is disable or deleted, no index will create",
                     self.table_id,

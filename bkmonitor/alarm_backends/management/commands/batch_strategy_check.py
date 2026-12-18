@@ -23,6 +23,7 @@ from alarm_backends.core.control.strategy import Strategy
 from alarm_backends.service.access.data.processor import AccessDataProcess, DataRecord
 from alarm_backends.service.detect import DataPoint
 from alarm_backends.service.detect.process import DetectProcess
+from api.unify_query.query_user import backend_query_batch
 
 logger = logging.getLogger("access.data")
 
@@ -152,6 +153,7 @@ class Command(BaseCommand):
             "--filter",
         )
 
+    @backend_query_batch(warm=False)
     def handle(self, strategy_id, *args, **options):
         try:
             from pyinstrument import Profiler

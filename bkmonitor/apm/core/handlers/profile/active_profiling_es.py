@@ -512,6 +512,9 @@ class ActiveProfilingEventQueryHandler:
         filter_dict = {"scheduled_at": scheduled_at}
         if "task_id" in params:
             filter_dict["task_id"] = params["task_id"]
+            # 计划 ID 与立即执行的执行行 id 数值可能相同，传入执行方式时一并过滤，避免把两次执行的 Event 合成一份
+            if params.get("schedule_type"):
+                filter_dict["schedule_type"] = [params["schedule_type"]]
         else:
             filter_dict["schedule_type"] = "immediate"
         # finished 可能在执行后很久才上报（如 once_at 配置晚到），窗口放到当前；两端各放宽一个运行窗口容忍上报端时钟偏差

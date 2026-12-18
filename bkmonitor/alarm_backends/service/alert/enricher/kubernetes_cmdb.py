@@ -20,6 +20,7 @@ from alarm_backends.core.alert import Alert
 from alarm_backends.core.cache.cmdb import HostIPManager, HostManager
 from alarm_backends.service.alert.enricher.base import BaseAlertEnricher
 from api.cmdb.define import Host
+from api.unify_query.query_user import backend_query_batch
 from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
 from bkmonitor.utils.thread_backend import ThreadPool
 from core.drf_resource import api
@@ -140,6 +141,7 @@ class KubernetesCMDBEnricher(BaseAlertEnricher):
             ",".join([alert.id for alert in self.alerts]),
         )
 
+    @backend_query_batch()
     def get_kubernetes_relations(self, biz_source_info_list):
         """
         获取容器关联关系

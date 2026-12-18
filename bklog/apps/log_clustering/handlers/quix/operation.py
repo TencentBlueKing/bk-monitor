@@ -40,6 +40,7 @@ from apps.log_clustering.exceptions import (
     QuixClusteringParamsInvalidException,
 )
 from apps.log_clustering.handlers.quix.adapter import build_binding, build_store_targets
+from apps.log_clustering.handlers.quix.cleanup import ClusteringAlertCleaner
 from apps.log_clustering.handlers.quix.payload import build_create_task_payload
 from apps.log_clustering.handlers.quix.config import get_quix_config
 from apps.log_clustering.models import ClusteringConfig, LogClusteringOperation, LogClusteringRuntime
@@ -82,9 +83,11 @@ class QuixClusteringOperationRunner:
     """
 
     STEPS = {
+        # 停用后再次接入沿用原聚类 Sink：先在 Databus 解绑状态下打开业务开关，再用新任务绑定挂回 Databus
         ClusteringOperationTypeEnum.ENABLE.value: [
             "create_task",
             "read_binding",
+            "enable_clustering",
             "metadata_set",
             "register_query_routes",
         ],
@@ -100,11 +103,13 @@ class QuixClusteringOperationRunner:
             "confirm_model_parameters",
         ],
         # Databus 恢复原存储绑定后即可停 Worker，允许放弃尚未处理的聚类积压。
+        # 告警与订阅在原存储恢复后清理，关闭失败时不会出现告警已删但仍在聚类。
         ClusteringOperationTypeEnum.DISABLE.value: [
             "disable_clustering",
             "clear_local_clustering",
             "detach",
             "wait_detached",
+            "clear_alert_subscriptions",
             "stop_completed",
         ],
         # 复用原任务、Topic、消费组和运行态模型，继续原消费位置
@@ -321,6 +326,11 @@ class QuixClusteringOperationRunner:
 
     def _step_create_task(self) -> bool:
         if self.runtime.bkfara_task_id:
+            # 停用发生在 Sink 落库之前时，本地只剩任务号。任务仍是 STOPPED，直接新建会 409。
+            clustering = BkFaraApi.get_clustering({"task_id": self.runtime.bkfara_task_id})
+            if clustering.get("state") == "STOPPED":
+                self._step_restart()
+            self._pin_source_kafka_cluster()
             return True
 
         def create_payload():
@@ -351,6 +361,21 @@ class QuixClusteringOperationRunner:
         self._save_runtime(bkfara_task_id=result["task_id"], pending_config=config)
         return True
 
+    def _pin_source_kafka_cluster(self) -> None:
+        """沿用已有任务时补上源 Kafka 集群，metadata 绑定依赖这个字段。"""
+        pending = dict(self.runtime.pending_config or {})
+        cluster_id = pending.get("kafka_cluster_id")
+        if type(cluster_id) is int and cluster_id > 0:
+            return
+        source = TransferApi.get_data_id(
+            {"bk_data_id": self.runtime.bk_data_id, "no_request": True}, bk_tenant_id=self.runtime.bk_tenant_id
+        )
+        cluster_id = ((source.get("mq_config") or {}).get("cluster_config") or {}).get("cluster_id")
+        if type(cluster_id) is not int or cluster_id <= 0:
+            raise QuixClusteringConfigInvalidException(f"Invalid Kafka cluster ID for DataID {self.runtime.bk_data_id}")
+        pending["kafka_cluster_id"] = cluster_id
+        self._save_runtime(pending_config=pending)
+
     def _step_read_binding(self) -> bool:
         if (
             self.runtime.kafka_binding
@@ -376,20 +401,42 @@ class QuixClusteringOperationRunner:
 
     def _step_metadata_set(self) -> bool:
         clustering_config = self.runtime.pending_config or self.runtime.active_config
-        params = self.operation.get_request_payload(
-            "metadata_set",
-            lambda: self._clustering_config_params(
+
+        def build_payload():
+            params = self._clustering_config_params(
                 binding=build_binding(self.runtime, clustering_config, self.quix_config.get("max_message_bytes")),
-                runtime_cluster=self.quix_config["runtime_cluster"],
                 result_mode=clustering_config.get("result_mode", "update_original"),
-            ),
-        )
-        result = TransferApi.set_log_clustering_config(params.copy())
+            )
+            if (
+                self.operation.operation_type == ClusteringOperationTypeEnum.ENABLE.value
+                and self.operation.request_snapshot.get("prepare_source")
+            ):
+                source = TransferApi.get_log_clustering_status(
+                    self._metadata_params(source_data_id=self.runtime.bk_data_id)
+                )
+                if source.get("databus_placement") == "ordinary":
+                    runtime_cluster = self.quix_config.get("runtime_cluster")
+                    if not runtime_cluster:
+                        raise QuixClusteringConfigInvalidException(
+                            QuixClusteringConfigInvalidException.MESSAGE.format(
+                                detail="runtime_cluster is required to move the source Databus from an ordinary cluster"
+                            )
+                        )
+                    params["runtime_cluster"] = runtime_cluster
+            return params
+
+        params = self.operation.get_request_payload("metadata_set", build_payload)
+        # 旧快照可能携带切换前的集群。保留原始幂等快照，只在发送副本上移除存储位置。
+        request = params.copy()
+        for key in ("pattern_store", "result_store"):
+            if key in request:
+                request[key] = {"table_id": request[key]["table_id"]}
+        result = TransferApi.set_log_clustering_config(request)
         self._save_runtime(sink=result["sink"])
         return True
 
     def _clustering_config_params(self, result_mode: str, **params) -> dict:
-        """聚类配置请求：Pattern 表与独立结果表的名称和集群由日志平台决定。"""
+        """聚类配置请求：只声明表名，集群由 metadata 按源表当前存储解析。"""
         config = self.runtime.pending_config or self.runtime.active_config
         params["kafka_cluster_id"] = config["kafka_cluster_id"]
         targets = build_store_targets(self.runtime, result_mode)
@@ -406,12 +453,11 @@ class QuixClusteringOperationRunner:
             raise RuntimeError("; ".join(f"{error['source']}: {error['message']}" for error in errors))
         if not link_is_ready(status):
             return False
-        # 路由指向本次下发给 metadata 的表与集群
+        # 历史请求中的集群可能已过期，路由跟随实体表。
         request = self.operation.request_payloads["metadata_set"]
         index_set = LogIndexSet.objects.get(index_set_id=self.runtime.index_set_id)
         clustered = request.get("result_store") or {
             "table_id": self.runtime.table_id,
-            "cluster_id": index_set.storage_cluster_id,
         }
         space_type, space_id = parse_space_uid(index_set.space_uid)
         clustered_label = BaseIndexSetHandler.get_data_label(index_set.index_set_id, clustered_rt=True)
@@ -438,7 +484,7 @@ class QuixClusteringOperationRunner:
                             "origin_table_id": target["table_id"],
                             "storage_type": STORAGE_CLUSTER_TYPE,
                             "source_type": Scenario.LOG,
-                            "cluster_id": target["cluster_id"],
+                            "follow_origin_storage": True,
                             "index_set": target["table_id"].replace(".", "_"),
                             "options": [{"name": "need_add_time", "value_type": "bool", "value": "true"}],
                             **extra,
@@ -537,6 +583,10 @@ class QuixClusteringOperationRunner:
         status = TransferApi.get_log_clustering_status(self._metadata_params())
         return not status.get("errors") and bool(status.get("detached"))
 
+    def _step_clear_alert_subscriptions(self) -> bool:
+        ClusteringAlertCleaner(self.runtime.index_set_id).run()
+        return True
+
     def _step_stop_completed(self) -> bool:
         if not self.runtime.bkfara_task_id:
             return True
@@ -578,7 +628,8 @@ class QuixClusteringOperationRunner:
         return True
 
     def _step_enable_clustering(self) -> bool:
-        return self._operate_metadata("enable")
+        # 首次接入还没有聚类 Sink，由 metadata_set 创建时默认打开
+        return self._operate_metadata("enable") if self.runtime.sink else True
 
     def _finish_reopen(self):
         self._save_runtime(phase=ClusteringRuntimePhaseEnum.RUNNING.value, candidate_boundary=None)

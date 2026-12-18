@@ -19,6 +19,7 @@ from itertools import zip_longest
 from django.conf import settings
 from django.core.management import BaseCommand
 
+from api.unify_query.query_user import backend_query_batch
 from apm.core.discover.precalculation.check import PreCalculateCheck
 from apm.core.discover.precalculation.daemon import DaemonTaskHandler
 from apm.core.discover.precalculation.task_spec import PreCalculateTaskSpec, PreCalculateTaskSpecProvider
@@ -120,6 +121,8 @@ class Command(BaseCommand):
         apps = ",".join([f"{app.bk_biz_id}:{app.id}:{app.app_name}" for app in task_spec.apps])
         return f"(data_id={task_spec.data_id}, shared={task_spec.is_shared}, apps=[{apps}])"
 
+    # 一次性命令退出时会等待线程池，只使用本地已有账号。
+    @backend_query_batch(warm=False)
     def handle(self, *args, **options):
         mode = options.get("mode")
         if mode == "reload":

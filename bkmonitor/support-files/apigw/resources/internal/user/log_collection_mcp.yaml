@@ -123,6 +123,63 @@ paths:
           appVerifiedRequired: false
           resourcePermissionRequired: true
           oauth2PersonalClientEnabled: true
+  /mcp/find_log_collectors/:
+    get:
+      operationId: find_log_collectors
+      description: >-
+        Search readable log collector configurations within a business by ID, name, English name or table identifier.
+        Returns only identifiers, names, match evidence and arguments for get_log_collector. Pagination and total
+        refer to readable collectors. 按 ID、名称、英文名或结果表标识查找业务内可查看的日志采集配置。
+        只返回定位和跳转字段，可将 next_tool 的参数交给 get_log_collector。分页与总数只统计可查看的采集配置。
+      tags:
+      - log_collection_mcp
+      parameters:
+      - in: query
+        name: bk_biz_id
+        required: true
+        schema:
+          type: integer
+        description: Business ID. 业务 ID。
+      - in: query
+        name: keyword
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: Search term, 1 to 128 characters. 搜索词，长度为 1 至 128 个字符。
+      - in: query
+        name: page
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+        description: Page number, starting from 1. 页码，从 1 开始。
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+        description: Items per page, at most 100. 每页最多 100 项。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /api/v4/log_collection/find_collectors/
+          matchSubpath: false
+          timeout: 30
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/get_log_collector/:
     get:
       operationId: get_log_collector
