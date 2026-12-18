@@ -1,3 +1,4 @@
+import json
 import re
 from base64 import b64encode
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ from rest_framework.views import APIView
 from bkmonitor.middlewares import authentication
 from bkmonitor.models import ApiAuthToken
 from bkmonitor.utils.local import local
+from bkmonitor.views.renderers import MonitorJSONRenderer
 from config import default as default_config
 from config.role.web import REST_FRAMEWORK
 from core.drf_resource.exceptions import custom_exception_handler
@@ -85,6 +87,10 @@ def test_session_rotation_rejects_before_save_and_refreshes_identity(browser_req
     response = SaveView.as_view()(browser_request)
     assert response.status_code == 403
     assert response.data["code"] == response.data["error_details"]["code"] == 3300008
+    response.render()
+    payload = json.loads(response.content)
+    assert payload["result"] is False
+    assert payload["code"] == payload["error_details"]["code"] == 3300008
     save.assert_not_called()
 
     monkeypatch.setattr(local, "current_request", current, raising=False)
@@ -116,7 +122,7 @@ def test_other_csrf_rejections_keep_generic_code(browser_request, failure):
         browser_request = form
     with pytest.raises(PermissionDenied) as exc:
         web_request(browser_request).user
-    assert custom_exception_handler(exc.value, {}).data["code"] == DrfApiError.code
+    assert_generic_denial(exc.value)
 
 
 def test_refresh_does_not_guess_missing_tenant(browser_request, settings, monkeypatch):
@@ -128,9 +134,17 @@ def test_refresh_does_not_guess_missing_tenant(browser_request, settings, monkey
 
 
 def test_permission_denied_keeps_generic_code():
-    response = custom_exception_handler(PermissionDenied(), {})
+    assert_generic_denial(PermissionDenied())
+
+
+def assert_generic_denial(exc):
+    response = custom_exception_handler(exc, {})
     assert response.status_code == 403
     assert response.data["code"] == DrfApiError.code
+    payload = json.loads(MonitorJSONRenderer().render(response.data, renderer_context={"response": response}))
+    assert payload["result"] is False
+    assert payload["code"] == 200  # 保留普通拒绝的历史响应格式
+    assert payload["error_details"]["code"] == DrfApiError.code
 
 
 @pytest.fixture(params=["bkop", "external"])
