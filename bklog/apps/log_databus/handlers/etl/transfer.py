@@ -42,6 +42,7 @@ from apps.log_databus.handlers.collector_scenario import CollectorScenario
 from apps.log_databus.handlers.collector_scenario.custom_define import get_custom
 from apps.log_databus.handlers.etl.base import EtlHandler
 from apps.log_databus.handlers.etl_storage import EtlStorage
+from apps.log_databus.handlers.itsm import ApprovedConfigRecovery
 from apps.log_databus.handlers.storage import StorageHandler
 from apps.log_databus.models import CleanTemplate, CollectorConfig
 from apps.log_search.constants import CollectorScenarioEnum
@@ -56,6 +57,8 @@ _RESULT_TABLE_FIELDS = ("enable_v4", "is_nanos", "storage_shards_nums", "storage
 
 
 class TransferEtlHandler(EtlHandler):
+    approval_recovery: ApprovedConfigRecovery | None = None
+
     def _validate_clean_template(self, clean_template_id):
         if clean_template_id is None:
             return None
@@ -225,12 +228,8 @@ class TransferEtlHandler(EtlHandler):
                 enqueue_err,
             )
 
-    def _lock_index_set_for_reconciliation(self, placeholder_index_set_id):
-        """索引集更新会自动启用它。只有首次建表前预建的原占位索引集允许从未启用状态恢复。"""
-        if placeholder_index_set_id is not None and self.data.index_set_id != placeholder_index_set_id:
-            return False
-        if not self.data.index_set_id:
-            return True
+    def _lock_index_set_for_reconciliation(self, placeholder_index_set_id) -> LogIndexSet | None:
+        """返回锁定的原索引集，只有首次建表前预建的占位索引集允许从未启用状态恢复。"""
         index_set = (
             LogIndexSet.objects.filter(pk=self.data.index_set_id, is_deleted=False)
             .select_for_update()
@@ -238,10 +237,12 @@ class TransferEtlHandler(EtlHandler):
             .first()
         )
         if index_set is None:
-            return False
+            return None
         if not self.data.table_id and placeholder_index_set_id is not None:
-            return index_set.collector_config_id == self.data.pk and index_set.storage_cluster_id is None
-        return index_set.is_active
+            if index_set.collector_config_id != self.data.pk or index_set.storage_cluster_id is not None:
+                return None
+            return index_set
+        return index_set if index_set.is_active else None
 
     def _get_matching_result_table(self, table_id, etl_revision, storage_cluster_type, storage_cluster_id):
         """返回核实过的当前结果表，过期任务返回 None，信息不全时交给任务重试。"""
@@ -291,7 +292,6 @@ class TransferEtlHandler(EtlHandler):
                 pk=index_set_id,
                 collector_config_id=self.data.pk,
                 storage_cluster_id=storage_cluster_id,
-                is_active=False,
                 is_deleted=False,
             )
             .first()
@@ -325,6 +325,7 @@ class TransferEtlHandler(EtlHandler):
         result_table_fields=None,
         initial_write=False,
         placeholder_index_set_id=None,
+        itsm_ticket_sn=None,
         sync_scene_tags=False,
         scene_labels=None,  # 兼容旧任务，只判断是否需要同步，不写回快照
         storage_switched=False,  # 兼容已入队的旧对账任务，聚类存储由 metadata 随源表下发
@@ -343,12 +344,18 @@ class TransferEtlHandler(EtlHandler):
                     table_id, etl_revision, storage_cluster_type, storage_cluster_id, self.data.index_set_id
                 )
             return None
-        if restore_stopped and (
-            not initial_write or not etl_revision or self.data.index_set_id != placeholder_index_set_id
-        ):
+        if restore_stopped and (not initial_write or not etl_revision):
             return None
-        if not self._lock_index_set_for_reconciliation(placeholder_index_set_id):
+        if (
+            restore_stopped or placeholder_index_set_id is not None
+        ) and self.data.index_set_id != placeholder_index_set_id:
             return None
+        keep_search = False
+        if self.data.index_set_id:
+            current_index = self._lock_index_set_for_reconciliation(placeholder_index_set_id)
+            if current_index is None:
+                return None
+            keep_search = current_index.is_active
         self.storage_cluster_type = self.data.storage_cluster_type
         table_id = table_id or self.data.table_id
         rt_info = self._get_matching_result_table(table_id, etl_revision, storage_cluster_type, storage_cluster_id)
@@ -406,10 +413,20 @@ class TransferEtlHandler(EtlHandler):
             clustering_update=clustering_update,
             scene_labels=current_labels,
         )
+        # 仅补齐本次已核验、已落库的审批。回调重放不得再次应用清洗或覆盖后续工单。
+        if (
+            initial_write
+            and etl_revision
+            and itsm_ticket_sn
+            and self.data.itsm_ticket_sn == itsm_ticket_sn
+            and self.data.itsm_has_appling()
+        ):
+            self.data.set_itsm_success()
         if restore_stopped:
-            # 索引集保存默认启用，必须在同一事务提交前恢复停用状态。上次停表已成功时只补本地关联。
-            LogIndexSet.objects.filter(pk=index_set["index_set_id"]).update(is_active=False)
-            index_set["is_active"] = False
+            # 仅停采集时原索引集仍可查询。没有原索引集则默认停用，不影响远端停表。
+            if not keep_search:
+                LogIndexSet.objects.filter(pk=index_set["index_set_id"]).update(is_active=False)
+                index_set["is_active"] = False
             if rt_info["is_enable"]:
                 # 先提交绑定，再通知远端。即使停表响应丢失，start() 也能找到并启用这张表。
                 transaction.on_commit(
@@ -570,6 +587,47 @@ class TransferEtlHandler(EtlHandler):
         if not view_roles:
             view_roles = []
 
+        def recovery_state():
+            return {
+                "table_id": self.data.table_id,
+                "etl_revision": etl_revision,
+                "initial_write": is_add,
+                "placeholder_index_set_id": (
+                    index_set_obj.pk
+                    if is_add
+                    and index_set_obj
+                    and index_set_obj.collector_config_id == self.data.pk
+                    and index_set_obj.storage_cluster_id is None
+                    else None
+                ),
+                "sync_scene_tags": labels is not None,
+                "result_table_fields": {
+                    field: getattr(self.data, field) for field in _RESULT_TABLE_FIELDS if hasattr(self.data, field)
+                },
+                "etl_config": etl_config,
+                "storage_cluster_id": storage_cluster_id,
+                "storage_cluster_type": storage_cluster_type,
+                "view_roles": view_roles,
+                "username": username or get_request_username(),
+                "sort_fields": sort_fields,
+                "target_fields": target_fields,
+                "is_platform_index": is_platform_index,
+                "platform_index_visibility": platform_index_visibility,
+                "platform_index_filter": platform_index_filter,
+                "etl_params": copy.deepcopy(etl_params),
+                "user_fields": copy.deepcopy(user_fields),
+                "clean_template_id": clean_template.clean_template_id if clean_template else None,
+                "clean_template_id_provided": clean_template_id_provided,
+            }
+
+        # 审批首次建表后，标签同步、启用订阅或审批状态保存仍可能回滚整个事务。
+        # 由最外层事务失败时统一投递一次，其他写入仍在本地保存失败时投递。
+        recovery = self.approval_recovery if is_add else None
+        if recovery is not None:
+            state = recovery_state()
+            state["itsm_ticket_sn"] = recovery.ticket_sn
+            recovery.enqueue = partial(self._enqueue_local_state_reconciliation, state)
+
         try:
             if is_add:
                 self.data.save(update_fields=["table_id"])
@@ -593,43 +651,8 @@ class TransferEtlHandler(EtlHandler):
                 scene_labels=labels if sync_scene_tags else None,
             )
         except Exception as err:
-            if etl_revision:
-                self._enqueue_local_state_reconciliation(
-                    {
-                        "table_id": self.data.table_id,
-                        "etl_revision": etl_revision,
-                        "initial_write": is_add,
-                        "placeholder_index_set_id": (
-                            index_set_obj.pk
-                            if is_add
-                            and index_set_obj
-                            and index_set_obj.collector_config_id == self.data.pk
-                            and index_set_obj.storage_cluster_id is None
-                            else None
-                        ),
-                        "sync_scene_tags": labels is not None,
-                        "result_table_fields": {
-                            field: getattr(self.data, field)
-                            for field in _RESULT_TABLE_FIELDS
-                            if hasattr(self.data, field)
-                        },
-                        "etl_config": etl_config,
-                        "storage_cluster_id": storage_cluster_id,
-                        "storage_cluster_type": storage_cluster_type,
-                        "view_roles": view_roles,
-                        "username": username or get_request_username(),
-                        "sort_fields": sort_fields,
-                        "target_fields": target_fields,
-                        "is_platform_index": is_platform_index,
-                        "platform_index_visibility": platform_index_visibility,
-                        "platform_index_filter": platform_index_filter,
-                        "etl_params": copy.deepcopy(etl_params),
-                        "user_fields": copy.deepcopy(user_fields),
-                        "clean_template_id": clean_template.clean_template_id if clean_template else None,
-                        "clean_template_id_provided": clean_template_id_provided,
-                    },
-                    err,
-                )
+            if etl_revision and recovery is None:
+                self._enqueue_local_state_reconciliation(recovery_state(), err)
             raise
 
         # add user_operation_record

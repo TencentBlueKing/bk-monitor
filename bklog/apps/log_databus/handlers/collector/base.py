@@ -87,6 +87,7 @@ from apps.log_databus.exceptions import (
 from apps.log_databus.handlers.collector_scenario import CollectorScenario
 from apps.log_databus.handlers.collector_scenario.custom_define import get_custom
 from apps.log_databus.handlers.etl_storage import EtlStorage
+from apps.log_databus.handlers.itsm import ApprovedConfigRecovery, ItsmHandler, approved_config_transaction
 from apps.log_databus.handlers.storage import StorageHandler
 from apps.log_databus.nodeman_v3.mode import resolve_nodeman_v3_collector_ids, should_use_nodeman_v3
 from apps.log_databus.models import (
@@ -250,8 +251,6 @@ class CollectorHandler:
         @param context:
         @return:
         """
-        from apps.log_databus.handlers.itsm import ItsmHandler
-
         itsm_info = ItsmHandler().collect_itsm_status(collect_config_id=collector_config["collector_config_id"])
         collector_config.update(
             {
@@ -508,12 +507,15 @@ class CollectorHandler:
         # 结果表修改仍由原有异步任务执行，这里只保证任务在采集项启用前完成提交。
         self.create_or_update_clean_config(is_update=True, params={})
 
-    @transaction.atomic
     def start(self, **kwargs):
         """
         启动采集配置
         :return: task_id
         """
+        with approved_config_transaction() as recovery:
+            return self._start(recovery)
+
+    def _start(self, recovery: ApprovedConfigRecovery):
         # 与停用态 V4 预置串行，并读取预置完成后的 enable_v4。
         self.data = CollectorConfig.objects.select_for_update().get(pk=self.data.pk)
         self._itsm_start_judge()
@@ -531,9 +533,7 @@ class CollectorHandler:
         self.data.is_active = True
         self.data.save()
         if apply_initial_config:
-            from apps.log_databus.handlers.itsm import ItsmHandler
-
-            ItsmHandler().apply_approved_config(self.data.pk, self.data.itsm_ticket_sn)
+            ItsmHandler().apply_approved_config(self.data.pk, self.data.itsm_ticket_sn, recovery=recovery)
             self.data.refresh_from_db()
 
         # 启用采集项

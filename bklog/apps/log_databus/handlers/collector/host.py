@@ -70,6 +70,7 @@ from apps.log_databus.exceptions import (
 )
 
 from apps.log_databus.handlers.collector_scenario import CollectorScenario
+from apps.log_databus.handlers.itsm import approved_config_transaction
 from apps.log_search.constants import CMDB_HOST_SEARCH_FIELDS
 from apps.log_search.handlers.index_set import IndexSetHandler
 from apps.models import model_to_dict
@@ -139,12 +140,13 @@ class HostCollectorHandler(CollectorHandler):
             return True
         return self._start_v2(**kwargs)
 
-    @transaction.atomic
     def _start_v2(self, **kwargs):
-        super().start()
-        if self.data.subscription_id:
-            return self._run_subscription_task()
-        return True
+        # 下发订阅失败也会回滚表关联，首次建表的恢复范围须覆盖整个 V2 启用事务。
+        with approved_config_transaction() as recovery:
+            super()._start(recovery)
+            if self.data.subscription_id:
+                return self._run_subscription_task()
+            return True
 
     def _pre_stop(self):
         if self.use_nodeman_v3:

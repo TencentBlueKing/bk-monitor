@@ -301,7 +301,8 @@ class TestCollectorUpdateGuard(TestCase):
             self.index.refresh_from_db()
             self.assertEqual(self.index.tag_ids, [str(other)])
 
-    def test_first_approval_while_stopped_waits_for_explicit_start_and_can_retry(self):
+    @contextmanager
+    def _initial_approval(self):
         ticket = {"sn": "sample-ticket", "current_status": "FINISHED"}
         self.config.collector_scenario_id = "row"
         self.config.table_id = self.config.index_set_id = None
@@ -323,11 +324,18 @@ class TestCollectorUpdateGuard(TestCase):
             patch.object(
                 storage_base.TransferApi,
                 "create_result_table",
-                side_effect=[RuntimeError("offline"), {"table_id": table_id}],
+                return_value={"table_id": table_id},
             ) as create,
-            patch.object(transfer.TransferApi, "switch_result_table"),
+            patch.object(transfer.TransferApi, "switch_result_table") as switch,
+            patch("apps.log_databus.tasks.collector.reconcile_collector_etl_local_state.delay") as enqueue,
         ):
             storage.return_value.get_cluster_info_by_id.return_value = {"cluster_config": {"version": "7.x"}}
+            yield host, approval, ticket, create, switch, enqueue
+
+    def test_first_approval_while_stopped_waits_for_explicit_start_and_can_retry(self):
+        with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
+            table_id = create.return_value["table_id"]
+            create.side_effect = [RuntimeError("offline"), {"table_id": table_id}]
             host.stop()
             with self.assertRaises(collector.CollectNotSuccessNotCanStart):
                 host.start()
@@ -351,6 +359,134 @@ class TestCollectorUpdateGuard(TestCase):
             host.stop()
             host.start()
             self.assertEqual(create.call_count, 2)
+            enqueue.assert_not_called()
+
+    @contextmanager
+    def _approved_table_recovery(self, create, enqueue):
+        enqueue.assert_called_once()
+        state = enqueue.call_args.kwargs["local_state"]
+        option = create.call_args.args[0]["option"]
+        self.assertEqual(state["etl_revision"], option["bklog_etl_revision"])
+        self.config.refresh_from_db()
+        self.assertIsNone(self.config.table_id)
+        self.assertIsNone(self.config.index_set_id)
+        self.assertFalse(self.config.is_active)
+        with (
+            patch.object(
+                transfer.TransferApi, "get_result_table_uncached", return_value=self._remote_table(state, option)
+            ),
+            patch.object(
+                transfer.TransferApi,
+                "get_result_table_storage",
+                return_value={state["table_id"]: {"cluster_config": {"cluster_id": 2}}},
+            ),
+        ):
+            yield transfer.TransferEtlHandler(self.config.pk), state
+
+    def test_approved_creation_recovers_when_v2_subscription_task_aborts_start(self):
+        with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
+            host.stop()
+            approval.update_collect_itsm_status(ticket)
+            CollectorConfig.objects.filter(pk=self.config.pk).update(subscription_id=1)
+            with (
+                patch.object(collector.NodeApi, "switch_subscription"),
+                patch.object(host, "_run_subscription_task", side_effect=RuntimeError("subscription failed")),
+                self.assertRaisesRegex(RuntimeError, "subscription failed"),
+            ):
+                host.start()
+            with self._approved_table_recovery(create, enqueue) as (handler, state):
+                with self.captureOnCommitCallbacks(execute=True):
+                    handler.reconcile_local_state(**state)
+                self.config.refresh_from_db()
+                self.assertEqual(self.config.table_id, state["table_id"])
+                self.assertFalse(self.config.is_active)
+                self.assertFalse(LogIndexSet.objects.get(pk=self.config.index_set_id).is_active)
+                switch.assert_called_once()
+                self.assertIs(switch.call_args.args[0]["is_enable"], False)
+
+    def test_approved_creation_reconciles_ticket_before_stop_retry_and_callback_replay(self):
+        with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
+            with (
+                patch.object(
+                    transfer.TransferEtlHandler, "_persist_local_state", side_effect=RuntimeError("local error")
+                ),
+                self.assertRaisesRegex(RuntimeError, "local error"),
+            ):
+                approval.update_collect_itsm_status(ticket)
+            host.stop()
+            with self._approved_table_recovery(create, enqueue) as (handler, state):
+                switch.side_effect = [RuntimeError("stop failed"), None]
+                with self.assertRaisesRegex(RuntimeError, "stop failed"), self.captureOnCommitCallbacks(execute=True):
+                    handler.reconcile_local_state(**state)
+                self.config.refresh_from_db()
+                self.assertTrue(self.config.itsm_has_success())
+                with patch.object(approval, "apply_approved_config") as apply:
+                    approval.update_collect_itsm_status(ticket)
+                    apply.assert_not_called()
+                handler.reconcile_local_state(**state)
+                self.assertEqual([call.args[0]["is_enable"] for call in switch.call_args_list], [False, False])
+                self.assertFalse(LogIndexSet.objects.get(pk=self.config.index_set_id).is_active)
+
+    def test_late_approval_failure_does_not_complete_a_replacement_ticket(self):
+        with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
+            with (
+                patch.object(CollectorConfig, "set_itsm_success", side_effect=RuntimeError("status failed")),
+                self.assertRaisesRegex(RuntimeError, "status failed"),
+            ):
+                approval.update_collect_itsm_status(ticket)
+            host.stop()
+            self.config.set_itsm_applying("next-ticket")
+            with self._approved_table_recovery(create, enqueue) as (handler, state):
+                self.assertEqual(state["itsm_ticket_sn"], ticket["sn"])
+                with self.captureOnCommitCallbacks(execute=True):
+                    handler.reconcile_local_state(**state)
+                self.config.refresh_from_db()
+                self.assertTrue(self.config.itsm_has_appling())
+                self.assertEqual(self.config.itsm_ticket_sn, "next-ticket")
+                switch.assert_called_once()
+
+    def test_approved_table_recovers_after_start_hook_failure(self):
+        with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
+            host.stop()
+            approval.update_collect_itsm_status(ticket)
+            with (
+                patch.object(host, "_pre_start", side_effect=RuntimeError("start failed")),
+                self.assertRaisesRegex(RuntimeError, "start failed"),
+            ):
+                collector.CollectorHandler.start(host)
+            with self._approved_table_recovery(create, enqueue) as (handler, state):
+                with self.captureOnCommitCallbacks(execute=True):
+                    handler.reconcile_local_state(**state)
+                switch.assert_called_once()
+                self.assertIs(switch.call_args.args[0]["is_enable"], False)
+
+    def test_stop_preserving_placeholder_search_still_disables_recovered_table(self):
+        state, option = self._fail_initial_write(with_placeholder=True, restart=True)
+        host = HostCollectorHandler(self.config.pk)
+        handler = transfer.TransferEtlHandler(self.config.pk)
+        with (
+            self._index_services(),
+            patch.object(
+                transfer.TransferApi, "get_result_table_uncached", return_value=self._remote_table(state, option)
+            ),
+            patch.object(
+                transfer.TransferApi,
+                "get_result_table_storage",
+                return_value={state["table_id"]: {"cluster_config": {"cluster_id": 2}}},
+            ),
+            patch.object(
+                transfer.TransferApi, "switch_result_table", side_effect=[RuntimeError("stop failed"), None]
+            ) as switch,
+        ):
+            host.stop(is_stop_index_set=False)
+            with self.assertRaisesRegex(RuntimeError, "stop failed"), self.captureOnCommitCallbacks(execute=True):
+                result = handler.reconcile_local_state(**state)
+            self.assertTrue(result["is_active"])
+            handler.reconcile_local_state(**state)
+            self.assertEqual([call.args[0]["is_enable"] for call in switch.call_args_list], [False, False])
+            self.index.refresh_from_db()
+            self.assertTrue(self.index.is_active)
+            self.assertEqual(LogIndexSetData.objects.get(index_set_id=self.index.pk).result_table_id, state["table_id"])
 
     def _fail_initial_write(self, *, fail_table_save=False, with_placeholder=False, restart=False):
         CollectorConfig.objects.filter(pk=self.config.pk).update(table_id=None, index_set_id=None, enable_v4=False)

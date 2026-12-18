@@ -21,6 +21,9 @@ the project delivered to anyone in the future.
 
 import copy
 import json
+from collections.abc import Callable
+from contextlib import contextmanager
+from dataclasses import dataclass
 
 from django.conf import settings
 from django.db import transaction
@@ -44,6 +47,31 @@ from apps.log_search.constants import CollectorScenarioEnum
 from apps.utils.local import get_request, get_request_username
 from apps.utils.local import single_tenant_backend_username
 from apps.utils.log import logger
+
+
+@dataclass
+class ApprovedConfigRecovery:
+    """一次审批或启用事务只应用一张工单，远端首次建表成功后才注册恢复操作。"""
+
+    ticket_sn: str = ""
+    enqueue: Callable[[Exception], None] | None = None
+
+    def clear(self):
+        self.enqueue = None
+
+
+@contextmanager
+def approved_config_transaction():
+    recovery = ApprovedConfigRecovery()
+    try:
+        with transaction.atomic():
+            # 先于后续提交回调清除恢复操作。提交后投递任务失败不代表本地事务回滚。
+            transaction.on_commit(recovery.clear)
+            yield recovery
+    except Exception as err:
+        if recovery.enqueue:
+            recovery.enqueue(err)
+        raise
 
 
 class ItsmHandler:
@@ -142,7 +170,7 @@ class ItsmHandler:
         sn = ticket_info["sn"]
         collector_id = CollectorConfig.objects.values_list("pk", flat=True).get(itsm_ticket_sn=sn)
         ticket_detail_info = self.ticket_info(sn)
-        with transaction.atomic():
+        with approved_config_transaction() as recovery:
             # 单号没有索引。查询工单后按主键锁定，和启停串行，并排除已被新申请替换的回调。
             collector = CollectorConfig.objects.select_for_update().get(pk=collector_id, is_deleted=False)
             if collector.itsm_ticket_sn != sn or collector.itsm_has_success():
@@ -154,12 +182,12 @@ class ItsmHandler:
                     or collector.table_id
                     or collector.etl_processor != ETLProcessorChoices.TRANSFER.value
                 ):
-                    self.apply_approved_config(collector.pk, sn)
+                    self.apply_approved_config(collector.pk, sn, recovery=recovery)
                 collector.set_itsm_success()
                 return
             collector.set_itsm_fail()
 
-    def apply_approved_config(self, collect_id, sn):
+    def apply_approved_config(self, collect_id, sn, *, recovery=None):
         itsm_etl_config = ItsmEtlConfig.objects.filter(ticket_sn=sn).first()
         if not itsm_etl_config:
             # 单独申请采集接入的工单没有清洗配置。
@@ -172,6 +200,10 @@ class ItsmHandler:
             request_param.pop(key, None)
         storage_only = request_param.pop("storage_only", False)
         etl_handler = EtlHandler.get_instance(collect_id)
+        if recovery is not None:
+            # 只在本次处理器实例上传递，不能由清洗请求参数指定工单。
+            recovery.ticket_sn = sn
+            etl_handler.approval_recovery = recovery
         collector_handler = CollectorHandler.get_instance(collect_id)
         labels = collector_handler.build_scene_labels()
         if storage_only:
