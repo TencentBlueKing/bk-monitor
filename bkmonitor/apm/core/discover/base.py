@@ -166,17 +166,14 @@ class DiscoverBase(ABC):
 
     def __init__(
         self,
-        bk_biz_id: int,
-        app_name: str,
+        bk_biz_id,
+        app_name,
         rule_instances: list[ApmTopoDiscoverRule] | None = None,
-        *,
-        retention_days: int | None = None,
-    ) -> None:
+    ):
         self.bk_biz_id = bk_biz_id
         self.bk_tenant_id = bk_biz_id_to_bk_tenant_id(bk_biz_id)
         self.app_name = app_name
         self._rule_instances: list[ApmTopoDiscoverRule] | None = rule_instances
-        self._retention_days = retention_days
 
     @property
     def application(self):
@@ -249,12 +246,14 @@ class DiscoverBase(ABC):
 
         return res if res else other_rule
 
-    def clear_if_overflow(self) -> None:
+    def clear_if_overflow(self):
         queryset = self.model.objects.filter(bk_biz_id=self.bk_biz_id, app_name=self.app_name)
         count = queryset.count()
         if count > self.MAX_COUNT:
-            delete_pks = list(queryset.order_by("updated_at").values_list("pk", flat=True)[: count - self.MAX_COUNT])
-            self.model.objects.filter(pk__in=delete_pks).delete()
+            delete_count = count - self.MAX_COUNT
+            # 只淘汰当前应用最旧的记录，不能跨应用删除。
+            delete_pks = queryset.order_by("updated_at").values_list("pk", flat=True)[:delete_count]
+            self.model.objects.filter(pk__in=list(delete_pks)).delete()
 
     def clear_expired(self):
         # clean expired topo data based on expiration
@@ -809,27 +808,6 @@ class TopoHandler:
         results: list[bool] = pool.map_ignore_exception(self._discover_handle, topo_params)
         return len(results) == len(topo_params) and all(results)
 
-    @classmethod
-    def calculate_fallback_start(cls, last_check: Any, end_time: int) -> int:
-        """根据 Redis 检查点计算兜底回看起点（秒），限制在最近 1 小时内。"""
-        lower_bound = end_time - cls.FALLBACK_MAX_LOOKBACK_SECONDS
-        if not last_check:
-            return lower_bound
-        start_time = max(int(last_check), lower_bound)
-        return lower_bound if start_time >= end_time else start_time
-
-    @classmethod
-    def cleanup_idle(cls, bk_biz_id: int, app_name: str, retention_days: int) -> None:
-        """对静默应用执行轻量拓扑过期与超量清理，不推进检查点。"""
-        for discover_cls in DiscoverContainer.list_discovers(TelemetryDataType.TRACE.value):
-            discoverer = discover_cls(bk_biz_id, app_name, retention_days=retention_days)
-            if isinstance(discoverer, CachedDiscoverMixin):
-                discoverer.cleanup_idle()
-            elif discoverer.model is TopoNode:
-                # Trace 静默期间 Log / Profile 仍可能写入 TopoNode，需保留超量与过期清理。
-                discoverer.clear_if_overflow()
-                discoverer.clear_expired()
-
     def discover(self) -> bool:
         """常规发现后按服务折叠补齐稀疏服务，并记录所选 Span 的 Trace 心跳。"""
         start = datetime.datetime.now()
@@ -903,7 +881,14 @@ class TopoHandler:
         cache: ApmCacheHandler = ApmCacheHandler()
         check_key: str = cache.get_cache_key(ApmCacheType.TRACE_DISCOVERY_CHECK, self.bk_biz_id, self.app_name)
         last_check = cache.redis_client.get(check_key)
-        start_time: int = self.calculate_fallback_start(last_check, end_time)
+        start_time: int = (
+            max(int(last_check), end_time - self.FALLBACK_MAX_LOOKBACK_SECONDS)
+            if last_check
+            else (end_time - self.FALLBACK_MAX_LOOKBACK_SECONDS)
+        )
+        # 时钟回拨时重新检查有界窗口，不能发布一个空窗口的成功位置。
+        if start_time >= end_time:
+            start_time = end_time - self.FALLBACK_MAX_LOOKBACK_SECONDS
         fallback_started: float = time.monotonic()
         logger.info(
             "[trace_discovery] event=fallback_started bk_biz_id=%s app_name=%s task_id=%s "

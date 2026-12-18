@@ -30,13 +30,6 @@ class CachedDiscoverMixin(ABC):
     application: ApmApplication
     MAX_COUNT: int = 100000
     CACHE_REFRESH_INTERVAL_SECONDS = 30
-    _retention_days: int | None = None
-
-    @property
-    def retention_days(self) -> int:
-        if self._retention_days is not None:
-            return self._retention_days
-        return self.application.trace_datasource.retention
 
     def begin_cache_batch(self):
         """仅在一次拓扑发现任务内合并已有对象的心跳。"""
@@ -257,7 +250,9 @@ class CachedDiscoverMixin(ABC):
         :return: (过期的数据, 保留的数据)
         """
         # mysql 中的 updated_at 时间字段, 它的时区是 UTC, 跟数据库保持一致
-        boundary = datetime.datetime.now(tz=pytz.UTC) - datetime.timedelta(days=self.retention_days)
+        boundary = datetime.datetime.now(tz=pytz.UTC) - datetime.timedelta(
+            days=self.application.trace_datasource.retention
+        )
         # 按照时间进行过滤
         expired_delete_data = []
         remain_instance_data = []
@@ -306,7 +301,7 @@ class CachedDiscoverMixin(ABC):
                 self._get_cache_type(),
                 len(expired_delete_data),
                 len(overflow_delete_data),
-                self.retention_days,
+                self.application.trace_datasource.retention,
                 self.MAX_COUNT,
                 len(delete_ids),
                 list(islice(delete_ids, 10)),
@@ -314,31 +309,6 @@ class CachedDiscoverMixin(ABC):
             self.model.objects.filter(pk__in=delete_ids).delete()
 
         return delete_keys
-
-    def cleanup_idle(self) -> None:
-        """对静默应用执行去重、过期与超量清理，并维护 Redis 心跳 TTL。"""
-        remain_data = self.get_remain_data()
-        if not remain_data:
-            return
-
-        cache_handler = ApmCacheHandler()
-        cache_type = self._get_cache_type()
-        cache_key = cache_handler.get_cache_key(cache_type, self.bk_biz_id, self.app_name)
-        cache_expire = ApmCacheConfig.get_expire_time(cache_type)
-        cache_data = cache_handler.get_cache_data(cache_key)
-        deleted_keys = self._clear_data(cache_data, list(remain_data.values()))
-        # 无淘汰记录时仅续期已有缓存键，避免全量 JSON 重写。
-        if not deleted_keys:
-            if cache_data:
-                cache_handler.redis_client.expire(cache_key, cache_expire)
-            return
-
-        valid_keys: set[str] = {self.to_cache_key(obj) for obj in remain_data.values()} - deleted_keys
-        cache_data = {key: ts for key, ts in cache_data.items() if key in valid_keys}
-        if cache_data:
-            cache_handler.refresh_data(cache_key, cache_data, cache_expire)
-        else:
-            cache_handler.redis_client.delete(cache_key)
 
     def _refresh_cache_data(
         self,
