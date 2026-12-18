@@ -225,7 +225,7 @@ export function recordAnalyze(entry: {
   };
   buf.records.push(rec);
   try {
-    console.info(`[BKLOG_ANALYZE][#${rec.seq}][${rec.stage}][${rec.kind}] ${rec.name}`, rec.summary || '');
+    console.info('[BKLOG_ANALYZE][#%s][%s][%s] %s', rec.seq, rec.stage, rec.kind, rec.name, rec.summary || '');
   } catch {
     // ignore console errors
   }

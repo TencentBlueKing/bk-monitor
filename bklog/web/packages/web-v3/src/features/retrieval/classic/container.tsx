@@ -81,6 +81,7 @@ export default defineComponent({
         const queryString = hashParts[1];
         const params = new URLSearchParams(queryString);
         for (const [key, value] of params) {
+          if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
           query[key] = value;
         }
       }

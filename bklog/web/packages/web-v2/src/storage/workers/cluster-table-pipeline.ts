@@ -202,7 +202,7 @@ const createFilterFn = (filterSort: ClusterFilterSort) => {
   const owners = filterSort.filter.owners ?? [];
   const remark = filterSort.filter.remark ?? [];
   const isRemarked = remark[0] === 'remarked';
-  const ownersMap = owners.reduce<Record<string, boolean>>((map, item) => Object.assign(map, { [item]: true }), {});
+  const ownersSet = new Set(owners);
   const filterOwners = owners.length > 0;
   const filterRemark = remark.length > 0;
   const noOwner = owners.length === 1 && owners[0] === 'no_owner';
@@ -211,7 +211,7 @@ const createFilterFn = (filterSort: ClusterFilterSort) => {
     let result = true;
     if (filterOwners) {
       const ownerList = getOwnerList(item.data?.owners);
-      result = noOwner ? ownerList.length > 0 : ownerList.some(owner => !!ownersMap[owner]);
+      result = noOwner ? ownerList.length > 0 : ownerList.some(owner => ownersSet.has(owner));
     }
     if (filterRemark && result) {
       result = isRemarked ? (item.data?.remark ?? []).length > 0 : !item.data?.remark?.length;

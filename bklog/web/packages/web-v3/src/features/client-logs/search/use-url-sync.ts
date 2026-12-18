@@ -89,6 +89,7 @@ export default () => {
 
     // 值为空则删除对应 key（undefined / null / '' / [] 都表示清除该参数）
     Object.keys(merged).forEach(key => {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') return;
       const val = merged[key];
       if (val === undefined || val === null || val === '' || (Array.isArray(val) && val.length === 0)) {
         delete merged[key];

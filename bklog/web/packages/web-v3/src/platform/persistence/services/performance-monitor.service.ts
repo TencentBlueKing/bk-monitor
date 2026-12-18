@@ -1766,18 +1766,21 @@ class PerformanceMonitorService {
       const now = Date.now();
       const raw = JSON.parse(localStorage.getItem(ACTIVE_TABS_KEY) || '{}');
       Object.keys(raw).forEach(tabId => {
+        if (tabId === '__proto__' || tabId === 'constructor' || tabId === 'prototype') return;
         if (now - Number(raw[tabId]?.updatedAt || 0) >= ACTIVE_TAB_TTL) delete raw[tabId];
       });
-      raw[this.tabId] = {
-        sessionId: this.sessionId,
-        updatedAt: now,
-        reason,
-        href: window.location.href,
-        route: this.context.routeFullPath,
-        routeName: this.context.routeName,
-        visibilityState: document.visibilityState,
-        memory: this.getMemorySnapshot(),
-      };
+      if (this.tabId !== '__proto__' && this.tabId !== 'constructor' && this.tabId !== 'prototype') {
+        raw[this.tabId] = {
+          sessionId: this.sessionId,
+          updatedAt: now,
+          reason,
+          href: window.location.href,
+          route: this.context.routeFullPath,
+          routeName: this.context.routeName,
+          visibilityState: document.visibilityState,
+          memory: this.getMemorySnapshot(),
+        };
+      }
       localStorage.setItem(ACTIVE_TABS_KEY, JSON.stringify(raw));
     } catch (error) {
       this.record('active-tab-update-failed', { reason, error: String(error) });
@@ -1795,8 +1798,16 @@ class PerformanceMonitorService {
   }
 
   private createSessionId() {
-    const suffix =
-      typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(16).slice(2);
+    let suffix = '';
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      suffix = crypto.randomUUID();
+    } else if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(8);
+      crypto.getRandomValues(bytes);
+      suffix = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+    } else {
+      suffix = String(Date.now());
+    }
     return `perf:${Date.now()}:${suffix}`;
   }
 

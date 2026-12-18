@@ -172,11 +172,14 @@ export default defineComponent({
     provide('bklog.graph.active', isGraphAnalysis);
     provide('bklog.grep.active', isGrep);
     provide('bklog.cluster.active', isClustering);
-    const visitedTabs = ref<Record<string, boolean>>({
-      [activeTab.value]: true,
-    });
+    const isSafeTabKey = (key: string) => key !== '__proto__' && key !== 'constructor' && key !== 'prototype';
+    const visitedTabs = ref<Record<string, boolean>>(
+      isSafeTabKey(activeTab.value) ? { [activeTab.value]: true } : {},
+    );
     watch(activeTab, value => {
-      visitedTabs.value[value] = true;
+      if (isSafeTabKey(value)) {
+        visitedTabs.value[value] = true;
+      }
     });
 
     return () => (

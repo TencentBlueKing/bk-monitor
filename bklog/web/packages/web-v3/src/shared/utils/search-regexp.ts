@@ -54,7 +54,7 @@ export function getSearchRegExp(
     try {
       return new RegExp(pattern, flags); // 创建 RegExp 对象
     } catch (error) {
-      console.error(`Invalid regular expression: ${regString}`, error);
+      console.error('Invalid regular expression: %s', regString, error);
       throw error; // 如果正则表达式无效，抛出错误
     }
   }
@@ -65,7 +65,7 @@ export function getSearchRegExp(
     const wrapperReg = fullMatch ? `^${formatRegString}$` : formatRegString;
     return new RegExp(wrapperReg, defaultFlags); // 转义特殊字符
   } catch (error) {
-    console.error(`Invalid regular expression: ${regString}`, error);
+    console.error('Invalid regular expression: %s', regString, error);
     throw error; // 如果正则表达式无效，抛出错误
   }
 }
