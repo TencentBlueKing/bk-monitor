@@ -25,7 +25,7 @@
  */
 
 import './public-path';
-import { initOpenTelemetry } from './open-telemetry';
+import { attachRumRouter, initOpenTelemetry, setRumUser } from './open-telemetry';
 
 import Vue from 'vue';
 import VueVirtualScroller from 'vue-virtual-scroller';
@@ -119,8 +119,6 @@ Vue.use(VueVirtualScroller);
 
 window.bus = bus;
 
-let rumInstance;
-
 const mountedVueInstance = () => {
   // Object.assign(window, localSettings);
   window.mainComponent = {
@@ -130,7 +128,7 @@ const mountedVueInstance = () => {
   };
 
   preload({ http, store, isHeadless: isHeadlessRoute() }).then(([spaceRequest]) => {
-    rumInstance?.setUser({ id: store.state.userMeta?.username });
+    setRumUser({ id: store.state.userMeta?.username });
 
     const { space, spaceUid, bkBizId } = spaceRequest.value ?? {};
     store.commit('updateState', { spaceResolveFailed: !space });
@@ -145,6 +143,7 @@ const mountedVueInstance = () => {
     }
 
     const router = getRouter(spaceUid, bkBizId, externalMenu);
+    attachRumRouter(router);
     setRouterErrorHandle(router);
     performanceMonitorService.init(router);
 
@@ -292,12 +291,12 @@ if (process.env.NODE_ENV === 'development') {
     window.FEATURE_TOGGLE_BLACK_LIST = JSON.parse(data.FEATURE_TOGGLE_BLACK_LIST);
     window.SPACE_UID_WHITE_LIST = JSON.parse(data.SPACE_UID_WHITE_LIST);
     window.FIELD_ANALYSIS_CONFIG = JSON.parse(data.FIELD_ANALYSIS_CONFIG);
-    rumInstance = initOpenTelemetry();
+    initOpenTelemetry();
     mountedVueInstance();
     Vue.config.devtools = true;
   });
 } else {
-  rumInstance = initOpenTelemetry();
+  initOpenTelemetry();
   mountedVueInstance();
   Vue.config.devtools = true;
 }
