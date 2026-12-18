@@ -384,9 +384,25 @@ defineExpose({
   overflow-y: auto;
 
   .field-alias-table {
-    // The small input already occupies 26px; keep only the vertical inset it needs.
+    --bklog-table-header-height: var(--bklog-table-header-medium);
+    --alias-row-height: 44px;
+
     > .t-table__content > table > .t-table__body > tr > td:not([colspan]) {
-      padding-block: var(--bklog-space-4);
+      height: var(--alias-row-height);
+      padding-block: 0;
+
+      &:last-child {
+        padding-inline: var(--bklog-space-8);
+      }
+    }
+
+    .alias-input .t-input {
+      height: calc(var(--alias-row-height) - var(--bklog-border-width));
+      padding-inline: 0;
+      cursor: text;
+      background: transparent;
+      border: 0;
+      box-shadow: none;
     }
 
     .sideslider-field-name {

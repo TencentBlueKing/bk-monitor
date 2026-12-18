@@ -36,6 +36,7 @@
     <template v-else-if="!basicLoading && collectorData">
       <basic-tab
         v-model:active="activePanel"
+        class="collection-detail-tabs"
         type="border-card"
       >
         <TabPanel
