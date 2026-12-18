@@ -135,7 +135,6 @@ class CreateDataIDResource(Resource):
             required=False,
             label="数据源创建来源",
             choices=[DataIdCreatedFromSystem.BKGSE.value, DataIdCreatedFromSystem.BKDATA.value],
-            default=DataIdCreatedFromSystem.BKGSE.value,
         )
 
     def perform_request(self, validated_request_data):
