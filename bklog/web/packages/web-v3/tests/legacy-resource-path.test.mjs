@@ -27,62 +27,100 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
 import ts from 'typescript';
+import { buildSealedManifest, resolveInstalledLogWeb } from '../tools/legacy-static-entry.mjs';
 
+const installed = resolveInstalledLogWeb();
+const { entryJs, entryCss } = installed.entry;
+const localRoot = 'https://example.test/logs/legacy-v1/assets/';
 const source = readFileSync(new URL('../src/features/retrieval/classic/helper.ts', import.meta.url), 'utf8');
-function load(response = new Response('', { headers: { 'content-type': 'application/javascript' } }), staticRoot) {
-  const code = ts.transpileModule(source.replaceAll('import.meta.env.BASE_URL', JSON.stringify('/logs/')), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
-  }).outputText;
+const code = ts.transpileModule(source.replaceAll('import.meta.env', 'viteEnv'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+}).outputText;
+const evaluate = new Function('exports', 'require', 'window', 'fetch', 'viteEnv', code);
+
+function load({ dev = false, staticRoot, fetch } = {}) {
   const exports = {};
-  new Function('exports', 'require', 'window', 'fetch', code)(exports,
-    () => ({ entryJs: 'js/main.js', entryCss: 'css/main.css' }),
+  evaluate(
+    exports,
+    createRequire(import.meta.url),
     { location: new URL('https://example.test/logs/#/retrieve/900101'), BK_STATIC_URL: staticRoot },
-    async () => response);
+    fetch,
+    { BASE_URL: dev ? '/logs/' : './', DEV: dev },
+  );
   return exports;
 }
+
 test('V1 entry and webpack lazy chunks share sealed assets under the deployment base', () => {
   const helper = load();
-  assert.equal(helper.getLegacyAssetRoot('/', 'https://example.test/#/retrieve/900101'), 'https://example.test/legacy-v1/assets/');
-  assert.equal(helper.getLegacyAssetRoot('./', 'https://example.test/logs/#/retrieve/900101'), 'https://example.test/logs/legacy-v1/assets/');
-  assert.equal(helper.getResourceUrl('js/main.js'), 'https://example.test/logs/legacy-v1/assets/js/main.js');
-  for (const dev of [true, false]) {
-    assert.match(helper.getEnvVariables(dev), /window\.__WEBPACK_PUBLIC_PATH__ = "https:\/\/example.test\/logs\/legacy-v1\/assets\/"/);
-  }
+  assert.equal(
+    helper.getLegacyAssetRoot('/', 'https://example.test/#/retrieve/900101'),
+    'https://example.test/legacy-v1/assets/',
+  );
+  assert.equal(helper.getLegacyAssetRoot('./', 'https://example.test/logs/#/retrieve/900101'), localRoot);
+  assert.equal(helper.getResourceUrl(entryJs), localRoot + entryJs);
+  assert.ok(helper.getEnvVariables(false).includes(`window.__WEBPACK_PUBLIC_PATH__ = "${localRoot}";`));
+  const dev = load({ dev: true, staticRoot: '/synthetic/static/dist' });
+  assert.equal(dev.getResourceUrl(entryJs), localRoot + entryJs);
+  assert.ok(dev.getEnvVariables(true).includes(`window.__WEBPACK_PUBLIC_PATH__ = "${localRoot}";`));
 });
+
 test('V1 validation rejects successful SPA HTML fallback instead of executing it as JavaScript', async () => {
-  const helper = load(new Response('<!doctype html>', { headers: { 'content-type': 'text/html; charset=utf-8' } }));
+  const helper = load({
+    fetch: async () => new Response(null, { headers: { 'content-type': 'text/html; charset=utf-8' } }),
+  });
   assert.equal(await helper.checkResourceExists('/missing.js'), false);
   assert.equal((await helper.validateResources()).valid, false);
 });
+
 test('V1 validation accepts real script and style responses and rejects missing resources', async () => {
-  assert.equal((await load().validateResources()).valid, true);
-  assert.equal(await load(new Response('', { status: 404 })).checkResourceExists('/missing.css'), false);
+  const types = new Map([
+    [localRoot + entryJs, 'application/javascript'],
+    [localRoot + entryCss, 'text/css'],
+  ]);
+  const helper = load({
+    fetch: async (url, { method }) => {
+      const type = types.get(url);
+      if (method !== 'HEAD' || !type) return new Response(null, { status: 404 });
+      return new Response(null, { headers: { 'content-type': type } });
+    },
+  });
+  assert.deepEqual(await helper.validateResources(), { valid: true });
+  assert.equal(await helper.checkResourceExists('/missing.css'), false);
+  types.delete(localRoot + entryCss);
+  assert.equal((await helper.validateResources()).valid, false);
 });
 
 test('V1 font adapter uses sealed font files and wins over lazy legacy icon styles', () => {
-  const helper = load();
-  const manifest = JSON.parse(readFileSync(new URL('../public/legacy-v1/sealed-manifest.json', import.meta.url), 'utf8'));
-  const css = helper.getLegacyFontStyles('https://example.test/logs/legacy-v1/assets/');
+  const helper = load({ dev: true });
+  const manifest = buildSealedManifest(installed);
+  const css = helper.getLegacyFontStyles(localRoot);
   assert.equal(helper.LEGACY_FONT_FACES.length, 7);
   for (const font of helper.LEGACY_FONT_FACES) {
     assert.ok(manifest.files.some(file => file.path === `fonts/${font.file}`), font.file);
-    const bytes = readFileSync(new URL(`../public/legacy-v1/assets/fonts/${font.file}`, import.meta.url));
+    const bytes = readFileSync(resolve(installed.distDir, 'fonts', font.file));
     assert.ok(bytes.length > 100, font.file);
-    assert.ok(css.includes(`https://example.test/logs/legacy-v1/assets/fonts/${font.file}`));
+    assert.ok(css.includes(`${localRoot}fonts/${font.file}`));
     if (font.selector) assert.ok(css.includes(`html body ${font.selector}{font-family:"${font.family}"!important;}`));
   }
   assert.match(css, /html body \.bk-icon/);
   assert.match(css, /html body \.bklog-icon/);
   assert.doesNotMatch(css, /url\(["']?\/fonts\//);
   const html = helper.generateIframeSrcdoc(true);
-  assert.ok(html.indexOf(css) > html.indexOf('<link rel="stylesheet"'));
+  const link = html.indexOf(`<link rel="stylesheet" href="${localRoot}${entryCss}">`);
+  assert.ok(link >= 0 && html.indexOf(css) > link);
 });
 
 test('V1 follows the backend static root for app-subpath and CDN deployments', () => {
   for (const base of ['/synthetic/static/dist', 'https://cdn.example.invalid/app/static/dist']) {
-    const helper = load(undefined, base);
-    const expected = new URL(base + '/legacy-v1/assets/js/main.js', 'https://example.test').href;
-    assert.equal(helper.getResourceUrl('js/main.js'), expected);
+    const helper = load({ staticRoot: base });
+    const root = new URL(base + '/legacy-v1/assets/', 'https://example.test').href;
+    assert.equal(helper.getResourceUrl(entryJs), root + entryJs);
+    const html = helper.generateIframeSrcdoc(false);
+    assert.ok(html.includes(`script.src = "${root}${entryJs}";`));
+    assert.ok(html.includes(`<link rel="stylesheet" href="${root}${entryCss}">`));
+    assert.ok(html.includes(`window.__WEBPACK_PUBLIC_PATH__ = "${root}";`));
   }
 });

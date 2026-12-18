@@ -3,7 +3,7 @@
   "id": "shared",
   "purpose": "跨域共享组件、hooks、样式与资源",
   "root": "src/shared",
-  "files": 369,
+  "files": 376,
   "entryPoints": [
     "shared/composables/log-query-compiler/detectors/index.ts",
     "shared/composables/log-query-compiler/index.ts",
@@ -19,6 +19,7 @@
     "shared/global/overlay/index.ts",
     "shared/ui/basic-tab/index.tsx",
     "shared/ui/bk-search-select/index.tsx",
+    "shared/ui/bk-select/index.tsx",
     "shared/ui/bk-tag-input/index.tsx",
     "shared/ui/bklog-popover/index.tsx",
     "shared/ui/confirm-popover/index.tsx",
@@ -28,6 +29,7 @@
     "shared/ui/log-button/index.vue",
     "shared/ui/log-icon/index.tsx",
     "shared/ui/step-box/index.vue",
+    "shared/ui/tag-collapse/index.tsx",
     "shared/ui/text-highlight/index.ts",
     "shared/ui/user-selector/index.tsx",
     "shared/utils/index.ts"

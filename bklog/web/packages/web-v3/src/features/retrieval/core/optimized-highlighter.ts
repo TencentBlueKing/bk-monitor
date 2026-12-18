@@ -26,7 +26,7 @@
 import Mark from 'mark.js';
 
 import { getTargetElement } from '../../../shared/composables/hooks-helper';
-import StaticUtil from './static.util.ts';
+import { getSearchRegExp } from '@/shared/utils/search-regexp';
 
 import type { Ref } from 'vue';
 // types.ts
@@ -579,7 +579,7 @@ export default class OptimizedHighlighter {
       const flag = this.caseSensitive ? 'g' : 'gi';
       const fullMatch = this.accuracy === 'exactly';
       const formatRegStr = false;
-      const regList = this.markKeywords.map(keyword => StaticUtil.getRegExp(keyword, flag, fullMatch, formatRegStr));
+      const regList = this.markKeywords.map(keyword => getSearchRegExp(keyword, flag, fullMatch, formatRegStr));
       instance.markRegExp(regList[0], {
         element: 'mark',
         exclude: ['mark'],

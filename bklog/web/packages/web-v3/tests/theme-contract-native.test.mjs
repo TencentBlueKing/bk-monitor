@@ -39,7 +39,15 @@ test('theme entry compiles form profiles without pulling business layouts into g
   root.walkRules(rule => { if (rule.selector.includes('bklog-form--drawer')) rules.push(rule); });
   assert.ok(rules.length >= 5);
   assert.ok(rules.some(rule => rule.selector.includes('.t-form.bklog-form--drawer-stack .t-form__item:last-child')));
-  assert.ok(rules.some(rule => rule.nodes.some(node => node.prop === '--bklog-form-item-adjacent' && node.value === 'var(--bklog-space-8)')));
+  const adjacent = new Map();
+  for (const rule of rules) {
+    rule.walkDecls('--bklog-form-item-adjacent', decl => adjacent.set(rule.selector, decl.value));
+  }
+  assert.equal(adjacent.get('.bklog-form--drawer-compact'), 'var(--bklog-space-12)');
+  assert.equal(adjacent.get('.bklog-form--drawer-stack'), '0px');
+  assert.equal(adjacent.get('.bklog-form--drawer-cluster'), '0px');
+  assert.ok(rules.some(rule => rule.selector.endsWith('.t-form__item + .t-form__item') &&
+    rule.nodes.some(node => node.prop === 'margin-top' && node.value === 'var(--bklog-form-item-adjacent)')));
   assert.doesNotMatch(css, /repository-card|source-item|debug-result-table/);
   assert.doesNotThrow(() => compile('src/shared/styles/theme/compat-drawer.scss'));
   assert.doesNotThrow(() => compile('src/shared/styles/theme/management-lists.scss'));

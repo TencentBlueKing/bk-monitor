@@ -31,7 +31,7 @@ import useLocale from '@/shared/composables/use-locale';
 
 import BkUserSelector from '@blueking/bk-user-selector/vue3';
 import { configureNativeSdkComponent } from '@/platform/compat/native-sdk-vue';
-import { resolveUserWebApiRoot } from '@/features/retrieval/core/user-api-root';
+import { resolveUserWebApiRoot } from '@/platform/http/user-api-root';
 configureNativeSdkComponent(BkUserSelector);
 
 import './index.scss';

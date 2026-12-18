@@ -35,7 +35,7 @@ import { urlArgs } from '../state/default-values';
 import { BK_LOG_STORAGE, ConsitionItem } from '../state/store.type.ts';
 import BkUserDisplayName from '@blueking/bk-user-display-name';
 import { tenantManager } from '../../features/retrieval/core/tenant-manager';
-import { resolveUserWebApiRoot } from '../../features/retrieval/core/user-api-root';
+import { resolveUserWebApiRoot } from '@/platform/http/user-api-root';
 import { updateBuiltInInitHiddenList } from '../../shared/constants/index';
 import { HttpClient } from '@/platform/http/types/index.ts';
 

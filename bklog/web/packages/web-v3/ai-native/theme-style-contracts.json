@@ -2119,26 +2119,7 @@
       "pendingNormalization": 0
     },
     {
-      "file": "features/collection/current/components/list-main/table-list/table-list-v1.scss",
-      "owner": "business-context",
-      "inline": {
-        "nativeStyleSites": 0,
-        "dynamicStyleSites": 0,
-        "pendingInlineNormalization": 0
-      },
-      "componentClasses": [
-        ".t-checkbox",
-        ".t-checkbox__label"
-      ],
-      "sharedContracts": [],
-      "semanticDeclarations": 2,
-      "contextualDeclarations": 1,
-      "localVisualProperties": [],
-      "localVisualDeclarations": 0,
-      "pendingNormalization": 0
-    },
-    {
-      "file": "features/collection/current/components/list-main/table-list/table-list-v2.scss",
+      "file": "features/collection/current/components/list-main/table-list/table-list.scss",
       "owner": "business-context",
       "inline": {
         "nativeStyleSites": 0,

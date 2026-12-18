@@ -26,111 +26,172 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computed, ref, nextTick, watch, effectScope } from 'vue';
+import { nextTick, effectScope } from 'vue';
 import { loadScriptSetup } from './helpers/load-script-setup.mjs';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
-const { filterWithPinyin } = loadTypeScript(new URL('../src/platform/compat/tdesign/select-filter.ts', import.meta.url));
-const sourceFile = new URL(
-  '../../web-v2/src/views/retrieve-v2/search-result-tab/components/dashboard-dialog.vue',
-  import.meta.url,
+import { createServiceFixture } from './helpers/service-fixture.mjs';
+
+const { filterWithPinyin } = loadTypeScript(
+  new URL('../src/platform/compat/tdesign/select-filter.ts', import.meta.url),
 );
 const nativeFile = new URL(
   '../src/features/retrieval/workbench/search-result-tab/components/dashboard-dialog.vue',
   import.meta.url,
 );
-const clone = value => JSON.parse(JSON.stringify(value));
-function fixture(file, searchType = 0) {
+
+function fixture(t, searchType = 0, response = { result: false }) {
   const calls = [];
   const events = [];
   const opens = [];
+  const messages = [];
   const store = {
-    state: { bkBizId: 99, indexItem: { ids: ['900103'] }, storage: { searchType } },
-    getters: {
-      retrieveParams: { addition: [{ field: 'log', operator: '=', value: ['ERROR'] }], keyword: 'level:ERROR' },
-    },
+    bkBizId: 1,
+    indexItem: { ids: ['2'] },
+    storage: { searchType },
+    retrieveParams: { addition: [{ field: 'log', operator: '=', value: ['ERROR'] }], keyword: 'level:ERROR' },
   };
-  const component = loadScriptSetup(file, {
-    ref,
-    computed,
-    watch,
-    useStore: () => store,
+  const component = loadScriptSetup(nativeFile, {
+    useApplicationStore: () => store,
     useLocale: () => ({ t: text => text }),
     BK_LOG_STORAGE: { SEARCH_TYPE: 'searchType' },
-    bkMessage() {},
-    MessagePlugin() {},
+    MessagePlugin: message => messages.push(message),
     window: { MONITOR_URL: 'https://monitor.example', open: (...args) => opens.push(args) },
-    $http: {
-      request: async (...args) => {
-        calls.push(clone(args));
-        return args[0] === 'retrieve/generateQueryString'
-          ? { data: { querystring: 'compiled-query' } }
-          : { result: false };
-      },
-    },
+    ServicesInstance: createServiceFixture(async (...args) => {
+      calls.push(args);
+      return args[0] === 'retrieve/generateQueryString' ? { data: { querystring: 'compiled-query' } } : response;
+    }),
   });
   const scope = effectScope();
+  t.after(() => scope.stop());
   const vm = scope.run(() => component.setup({ isShow: false }, { expose() {}, emit: (...args) => events.push(args) }));
-  return { vm, calls, events, opens, stop: () => scope.stop() };
+  return { vm, calls, events, opens, messages };
 }
-for (const searchType of [0, 1])
-  test(`dashboard save retains V2 compiled/UI or SQL request sequence (${searchType})`, async () => {
-    const source = fixture(sourceFile, searchType);
-    const target = fixture(nativeFile, searchType);
-    try {
-      for (const f of [source, target]) {
-        f.vm.directoryRawData.value = [
-          { id: 7, title: 'test-folder', dashboards: [{ id: 8, title: 'test-dashboard', uid: 'test-uid' }] },
-        ];
-        f.vm.formData.value.directory = 'folder_7';
-        await nextTick();
-        f.vm.formData.value.dashboard = '8';
-        f.vm.formData.value.chartName = 'test-chart';
-        f.vm.formRef.value = { validate: async () => true };
-        await f.vm.handleSubmit();
-      }
-      assert.deepEqual(target.calls, source.calls);
-      assert.equal(target.calls.at(-1)[0], 'dashboard/saveToDashboard');
-      assert.deepEqual(target.calls.at(-1)[1].data.dashboard_uids, ['test-uid']);
-    } finally {
-      source.stop();
-      target.stop();
-    }
+
+async function fillForm(vm) {
+  vm.visible.value = true;
+  vm.directoryRawData.value = [
+    { id: 7, title: 'test-folder', dashboards: [{ id: 8, title: 'test-dashboard', uid: 'test-uid' }] },
+  ];
+  vm.formData.value.dashboard = 'old';
+  vm.formData.value.directory = 'folder_7';
+  await nextTick();
+  assert.equal(vm.formData.value.dashboard, '');
+  vm.formData.value.dashboard = '8';
+  vm.formData.value.chartName = 'test-chart';
+}
+
+const compileQuery = [
+  'retrieve/generateQueryString',
+  { data: { addition: [{ field: 'log', operator: '=', value: ['ERROR'] }] } },
+];
+const saveChart = query => [
+  'dashboard/saveToDashboard',
+  {
+    data: {
+      panel_name: 'test-chart',
+      query_string: query,
+      index_set_id: 2,
+      dashboard_uids: ['test-uid'],
+      bk_biz_id: 1,
+    },
+  },
+];
+for (const [mode, searchType, expected] of [
+  ['UI', 0, [compileQuery, saveChart('compiled-query')]],
+  ['SQL', 1, [saveChart('level:ERROR')]],
+]) {
+  test(`dashboard submits the ${mode} query and stays open when saving fails`, async t => {
+    const { vm, calls, events, opens, messages } = fixture(t, searchType);
+    await fillForm(vm);
+    vm.formRef.value = { validate: async () => true };
+    await vm.handleSubmit();
+    assert.deepEqual(calls, expected);
+    assert.equal(vm.basicLoading.value, false);
+    assert.equal(vm.visible.value, true);
+    assert.deepEqual(vm.formData.value, { directory: 'folder_7', dashboard: '8', chartName: 'test-chart' });
+    assert.deepEqual(messages, [{ theme: 'error', content: '添加到仪表盘保存失败' }]);
+    assert.deepEqual(events, []);
+    assert.deepEqual(opens, []);
   });
-test('native dashboard validation error object prevents directory/query/save requests', async () => {
-  const f = fixture(nativeFile);
-  try {
-    f.vm.formRef.value = { validate: async () => ({ chartName: [{ result: false }] }) };
-    await f.vm.handleSubmit();
-    assert.deepEqual(f.calls, []);
-    assert.equal(f.vm.basicLoading.value, false);
-  } finally {
-    f.stop();
-  }
+}
+
+test('successful save clears validation, closes the dialog and opens the returned dashboard', async t => {
+  const { vm, calls, events, opens, messages } = fixture(t, 0, { result: true, data: [{ url: '/chart' }] });
+  await fillForm(vm);
+  let cleared = 0;
+  vm.formRef.value = { validate: async () => true, clearValidate: () => cleared++ };
+  await vm.handleSubmit();
+  assert.deepEqual(calls, [compileQuery, saveChart('compiled-query')]);
+  assert.equal(cleared, 1);
+  assert.equal(vm.basicLoading.value, false);
+  assert.equal(vm.visible.value, false);
+  assert.deepEqual(events, [['update:isShow', false]]);
+  assert.deepEqual(messages, [{ theme: 'success', content: '添加到仪表盘保存成功' }]);
+  assert.deepEqual(opens, [['https://monitor.example/?bizId=1#/chart', '_blank', 'noopener,noreferrer']]);
 });
-for (const type of ['directory', 'dashboard'])
-  test(`dashboard inline ${type} creation preserves V2 payload and cleanup`, async () => {
-    const source = fixture(sourceFile);
-    const target = fixture(nativeFile);
-    try {
-      for (const f of [source, target]) {
-        f.vm.formData.value.directory = 'folder_7';
-        await nextTick();
-        f.vm.newDirectoryName.value = ' folder ';
-        f.vm.newDashboardName.value = ' dashboard ';
-        f.vm.isCreatingDirectory.value = true;
-        f.vm.isCreatingDashboard.value = true;
-        await f.vm.saveItem(type);
-      }
-      assert.deepEqual(target.calls, source.calls);
-      assert.equal(target.calls[0][0], 'dashboard/createDashboardDirectory');
-      assert.equal(target.vm.isSaving.value, false);
-      assert.equal(target.vm.basicLoading.value, false);
-      assert.equal((type === 'directory' ? target.vm.newDirectoryName : target.vm.newDashboardName).value, '');
-    } finally {
-      source.stop();
-      target.stop();
-    }
+
+test('native dashboard validation error object prevents directory/query/save requests', async t => {
+  const { vm, calls, opens, events, messages } = fixture(t);
+  vm.formRef.value = { validate: async () => ({ chartName: [{ result: false }] }) };
+  await vm.handleSubmit();
+  assert.deepEqual(calls, []);
+  assert.equal(vm.basicLoading.value, false);
+  assert.deepEqual(opens, []);
+  assert.deepEqual(events, []);
+  assert.deepEqual(messages, []);
+});
+
+for (const [type, data] of [
+  ['directory', { title: 'folder', type: 'folder', bk_biz_id: 1 }],
+  ['dashboard', { title: 'dashboard', type: 'dashboard', folderId: '7', bk_biz_id: 1 }],
+]) {
+  test(`inline ${type} trims its title, prevents duplicate submits and cleans up after failure`, async t => {
+    const { vm, calls, messages } = fixture(t);
+    vm.formData.value.directory = 'folder_7';
+    await nextTick();
+    vm.newDirectoryName.value = ' folder ';
+    vm.newDashboardName.value = ' dashboard ';
+    vm.isCreatingDirectory.value = true;
+    vm.isCreatingDashboard.value = true;
+    const pending = vm.saveItem(type);
+    assert.equal(vm.isSaving.value, true);
+    assert.equal(vm.basicLoading.value, true);
+    await Promise.all([pending, vm.saveItem(type)]);
+    assert.deepEqual(calls, [['dashboard/createDashboardDirectory', { data }]]);
+    assert.equal(vm.isSaving.value, false);
+    assert.equal(vm.basicLoading.value, false);
+    assert.equal(vm.isCreatingDirectory.value, type !== 'directory');
+    assert.equal(vm.isCreatingDashboard.value, type !== 'dashboard');
+    assert.equal(vm.newDirectoryName.value, type === 'directory' ? '' : ' folder ');
+    assert.equal(vm.newDashboardName.value, type === 'dashboard' ? '' : ' dashboard ');
+    assert.deepEqual(vm.directoryRawData.value, []);
+    assert.deepEqual(messages, []);
   });
+}
+
+test('inline creation selects the new folder and clears the previous dashboard', async t => {
+  const { vm, messages } = fixture(t, 0, { result: true, data: { id: 9, title: 'new' } });
+  await fillForm(vm);
+  vm.startCreateDirectory();
+  vm.newDirectoryName.value = 'new';
+  await vm.saveItem('directory');
+  await nextTick();
+  assert.deepEqual(vm.directoryRawData.value[1], { id: 9, title: 'new', dashboards: [] });
+  assert.equal(vm.formData.value.directory, 'folder_9');
+  assert.equal(vm.formData.value.dashboard, '');
+  assert.deepEqual(messages, [{ theme: 'success', content: '目录创建成功' }]);
+});
+
+test('inline creation selects the new dashboard using its UID when the numeric ID is absent', async t => {
+  const { vm, messages } = fixture(t, 0, { result: true, data: { uid: 'new-uid' } });
+  await fillForm(vm);
+  vm.startCreateDashboard();
+  vm.newDashboardName.value = ' new ';
+  await vm.saveItem('dashboard');
+  assert.deepEqual(vm.directoryRawData.value[0].dashboards[1], { id: 'new-uid', title: 'new', uid: 'new-uid' });
+  assert.equal(vm.formData.value.dashboard, 'new-uid');
+  assert.deepEqual(messages, [{ theme: 'success', content: '仪表盘创建成功' }]);
+});
 test('native select filtering preserves case-insensitive, full pinyin, initials and empty-query searches', () => {
   const option = { label: '日志 API' };
   for (const q of ['日志', 'RiZhi', 'rz', 'api', '  ', 'rizhi api']) assert.equal(filterWithPinyin(q, option), true, q);

@@ -594,13 +594,29 @@
   }
 }
 
-.quick-create-subscription-slider .footer-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--bklog-space-8);
-  padding: var(--bklog-space-12) var(--bklog-space-24);
-  background-color: var(--td-bg-color-container);
+.quick-create-subscription-slider .quick-create-subscription-layout {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  height: 100%;
+
+  > .quick-create-subscription-slider-container {
+    padding: var(--bklog-space-20) var(--bklog-space-24) var(--bklog-space-12);
+    overflow-y: auto;
+    background-color: var(--td-bg-color-container);
+  }
+
+  > .footer-bar {
+    box-sizing: border-box;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--bklog-space-8);
+    min-height: var(--bklog-drawer-footer-height);
+    padding: var(--bklog-space-8) var(--bklog-space-24);
+    background-color: var(--td-bg-color-container);
+    box-shadow: var(--bklog-footer-bar-shadow);
+  }
 }
 
 .test-sending-result-dialog {

@@ -30,7 +30,7 @@ import useLocale from '@/shared/composables/use-locale';
 
 import { useOperation } from './hook/useOperation';
 import LeftList from './components/list-main/left-list';
-import TableList from './components/list-main/table-list/index';
+import TableList from './components/list-main/table-list/table-list';
 
 import type { IListItemData } from './type';
 

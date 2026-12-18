@@ -30,6 +30,7 @@
   "control_bk_exception_building_b3216208df63": "Building",
   "control_bk_exception_empty_f61f95345f01": "No Data",
   "control_bk_exception_searchempty_73fd13acd844": "Search Is Empty",
+  "illustrated_exception_no_search_results": "No search results",
   "control_bk_exception_login_38312556c527": "Please log in to Blueking",
   "control_bk_form_validpath_f9979c9983db": "Please configure a valid path",
   "control_bk_input_input_272836b60e77": "Please input",

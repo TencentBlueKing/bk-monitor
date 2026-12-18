@@ -24,100 +24,68 @@
  * IN THE SOFTWARE.
  */
 
-import { nativeStateFixture } from './helpers/native-state-fixture.mjs';
-import { createServiceFixture } from './helpers/service-fixture.mjs';
-
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
-import { computed, ref, nextTick } from 'vue';
-const require = createRequire(import.meta.url);
-const { parse, compileScript } = require('@vue/compiler-sfc');
-const parser = require('@babel/parser');
-const sourceFile = new URL('../../web-v2/src/views/retrieve-v2/search-bar/components/bookmark-pop.vue', import.meta.url);
-const nativeFile = new URL('../src/features/retrieval/workbench/search-bar/components/bookmark-pop.vue', import.meta.url);
-const clone = value => JSON.parse(JSON.stringify(value));
-function mountScript(
-  file,
-  {
-    scene = false,
-    union = false,
-    apm = false,
-    searchMode = 'ui',
-    addition = [],
-    commonFilterAddition = [],
-    extendParams = {},
-  } = {},
-) {
+import { setImmediate } from 'node:timers/promises';
+import { nextTick } from 'vue';
+import { loadScriptSetup } from './helpers/load-script-setup.mjs';
+import { loadTypeScript } from './helpers/load-typescript.mjs';
+import { createServiceFixture } from './helpers/service-fixture.mjs';
+
+const nativeFile = new URL(
+  '../src/features/retrieval/workbench/search-bar/components/bookmark-pop.vue',
+  import.meta.url,
+);
+const { ConditionOperator } = loadTypeScript(new URL('../src/app/state/condition-operator.ts', import.meta.url), {
+  '@/shared/utils/typed-record': loadTypeScript(new URL('../src/shared/utils/typed-record.ts', import.meta.url)),
+});
+
+function mountScript({
+  scene = false,
+  union = false,
+  apm = false,
+  searchMode = 'ui',
+  addition = [],
+  commonFilterAddition = [],
+  extendParams = {},
+  response = { result: false },
+} = {}) {
   const calls = [];
   const events = [];
-  const dispatches = [];
+  const messages = [];
+  let refreshes = 0;
   const store = {
-    state: {
-      spaceUid: 'test-space',
-      indexId: '900103',
-      indexItem: { ids: ['900103', '900104'], pid: ['p1', 'p2'], isUnionIndex: union, scene_active: 'host' },
-      favoriteList: [
-        { group_id: 1, name: 'private' },
-        { group_id: 2, name: 'unfiled' },
-      ],
-      retrieve: { flatIndexSetList: [] },
+    spaceUid: 'test-space',
+    indexId: '3',
+    indexItem: { ids: ['3', '4'], pid: ['p1', 'p2'], isUnionIndex: union, scene_active: 'host' },
+    favoriteList: [
+      { group_id: 1, name: 'private' },
+      { group_id: 2, name: 'unfiled' },
+    ],
+    isSceneMode: scene,
+    retrieveParams: {
+      table_id_conditions: [[{ field_name: 'app', op: '=', value: ['demo'] }]],
+      scene_filter_values: [{ field: 'host', operator: '=', value: ['h1'] }],
     },
-    getters: {
-      isSceneMode: scene,
-      'retrieve/sceneConfigList': [],
-      retrieveParams: {
-        table_id_conditions: [[{ field_name: 'app', op: '=', value: ['demo'] }]],
-        scene_filter_values: [{ field: 'host', operator: '=', value: ['h1'] }],
-      },
-    },
-    dispatch: (...args) => {
-      dispatches.push(args);
-      return Promise.resolve();
+    async requestFavoriteList() {
+      refreshes++;
     },
   };
-  const window = {
-    __IS_MONITOR_APM__: apm,
-    MONITOR_APM_APP_NAME: 'test-app',
-    MONITOR_APM_SERVICE_NAME: 'test-service',
-    mainComponent: { messageSuccess() {} },
-  };
-  const dependencies = {
-    computed,
-    ref,
-    nextTick,
+  const component = loadScriptSetup(nativeFile, {
+    ConditionOperator,
     useLocale: () => ({ $t: text => text }),
-    useApplicationStore: () => nativeStateFixture(store),
-    useStore: () => store,
-    $http: {
-      request: async (...args) => {
-        calls.push(clone(args));
-        return { result: false };
-      },
+    useApplicationStore: () => store,
+    ServicesInstance: createServiceFixture(async (...args) => {
+      calls.push(args);
+      return response;
+    }),
+    window: {
+      __IS_MONITOR_APM__: apm,
+      MONITOR_APM_APP_NAME: 'test-app',
+      MONITOR_APM_SERVICE_NAME: 'test-service',
+      mainComponent: { messageSuccess: message => messages.push(message) },
     },
-    ConditionOperator: class {
-      constructor(item) {
-        this.item = item;
-      }
-      getRequestParam() {
-        return this.item;
-      }
-    },
-  };
-  dependencies.ServicesInstance = createServiceFixture(dependencies.$http.request);
-  const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: fileURLToPath(file) });
-  let code = compileScript(descriptor, { id: 'bookmark-source-contract' }).content;
-  const ast = parser.parse(code, { sourceType: 'module' });
-  const imports = ast.program.body.filter(node => node.type === 'ImportDeclaration');
-  for (const declaration of imports)
-    for (const specifier of declaration.specifiers) {
-      if (!(specifier.local.name in dependencies)) dependencies[specifier.local.name] = () => null;
-    }
-  for (const declaration of imports.reverse()) code = code.slice(0, declaration.start) + code.slice(declaration.end);
-  code = code.replace('export default', 'return');
-  const component = new Function(...Object.keys(dependencies), 'window', code)(...Object.values(dependencies), window);
+  });
   const props = {
     sql: 'level:ERROR',
     addition,
@@ -128,25 +96,49 @@ function mountScript(
     matchSQLStr: false,
   };
   const vm = component.setup(props, { expose() {}, emit: (...args) => events.push(args) });
-  return { vm, calls, events, dispatches, store };
+  return { vm, calls, events, messages, refreshCount: () => refreshes };
 }
-for (const [name, options] of [
+
+const singleIndex = { index_set_type: 'single', index_set_id: '3' };
+const uiSearch = { search_mode: 'ui', keyword: '*', addition: [] };
+for (const [name, options, expected] of [
   [
     'ordinary conditions and IP chooser',
     {
       addition: [
         { field: 'level', operator: '=', value: ['ERROR'] },
         { field: 'ignored', disabled: true, value: [] },
-        { field: '_ip-select_', value: [{ ips: ['127.0.0.1'] }] },
+        { field: '_ip-select_', value: [{ ips: [{ ip: '192.0.2.1' }] }] },
       ],
       commonFilterAddition: [{ field: 'service', operator: '=', value: ['api'] }],
     },
+    {
+      ...singleIndex,
+      ...uiSearch,
+      addition: [
+        { field: 'level', operator: '=', value: ['ERROR'], hidden_values: [], disabled: false },
+        { field: 'service', operator: '=', value: ['api'] },
+      ],
+      ip_chooser: { ips: [{ ip: '192.0.2.1' }] },
+    },
   ],
-  ['union index', { union: true }],
-  ['scene and APM scope', { scene: true, apm: true }],
+  ['union index', { union: true }, { ...uiSearch, index_set_type: 'union', index_set_ids: ['3', '4'] }],
+  [
+    'scene and APM scope',
+    { scene: true, apm: true },
+    {
+      ...uiSearch,
+      source_type: 'scene',
+      scene_id: 'host',
+      table_id_conditions: [[{ field_name: 'app', op: '=', value: ['demo'] }]],
+      scene_filter_values: [{ field: 'host', operator: '=', value: ['h1'] }],
+      scope: { app_name: 'test-app', service_name: 'test-service' },
+    },
+  ],
   [
     'SQL with common conditions',
     { searchMode: 'sql', commonFilterAddition: [{ field: 'service', operator: '=', value: ['api'] }] },
+    { ...singleIndex, search_mode: 'sql', keyword: "level:ERROR AND (service = ['api'])", addition: [] },
   ],
   [
     'chart extension parameters',
@@ -154,48 +146,125 @@ for (const [name, options] of [
       searchMode: 'sqlChart',
       extendParams: { chart_params: { sql: 'SELECT count(*) FROM logs' }, aggregation: 'count' },
     },
+    {
+      ...singleIndex,
+      search_mode: 'sqlChart',
+      keyword: 'SELECT count(*) FROM logs',
+      addition: [],
+      chart_params: { sql: 'SELECT count(*) FROM logs' },
+      aggregation: 'count',
+    },
   ],
 ]) {
-  test(`bookmark migration retains actual V2 request: ${name}`, async () => {
-    const source = mountScript(sourceFile, options);
-    const target = mountScript(nativeFile, options);
-    for (const current of [source, target]) {
-      Object.assign(current.vm.favoriteData.value, {
-        name: 'test-favorite',
-        group_id: 2,
-        id: 17,
-        display_fields: ['log'],
-        is_enable_display_fields: true,
-      });
-      await current.vm.handleCreateRequest();
-    }
-    assert.deepEqual(target.calls, source.calls);
-    assert.equal(target.calls[0][0], 'favorite/createFavorite');
+  test(`bookmark submits the expected request and keeps the draft on failure: ${name}`, async () => {
+    const { vm, calls, events, messages, refreshCount } = mountScript(options);
+    vm.popoverShow.value = true;
+    Object.assign(vm.favoriteData.value, {
+      name: 'test-favorite',
+      group_id: 2,
+      id: 17,
+      display_fields: ['log'],
+      is_enable_display_fields: true,
+    });
+    await vm.handleCreateRequest();
+    assert.deepEqual(calls, [
+      [
+        'favorite/createFavorite',
+        {
+          params: { id: 17 },
+          data: {
+            name: 'test-favorite',
+            group_id: 2,
+            visible_type: 'public',
+            display_fields: ['log'],
+            is_enable_display_fields: true,
+            space_uid: 'test-space',
+            pid: ['p1', 'p2'],
+            index_set_ids: [],
+            index_set_names: [],
+            ip_chooser: {},
+            ...expected,
+          },
+        },
+      ],
+    ]);
+    assert.equal(vm.popoverShow.value, true);
+    assert.equal(vm.favoriteData.value.name, 'test-favorite');
+    assert.equal(vm.favoriteData.value.group_id, 2);
+    assert.equal(refreshCount(), 0);
+    assert.deepEqual(events, []);
+    assert.deepEqual(messages, []);
   });
 }
 test('TDesign validation error lists do not submit either favorite or group', async () => {
-  const { vm, calls } = mountScript(nativeFile);
+  const { vm, calls } = mountScript();
   vm.popoverFormRef.value = { validate: async () => ({ name: [{ result: false }] }) };
   vm.checkInputFormRef.value = { validate: async () => ({ groupName: [{ result: false }] }) };
   vm.handleSubmitFormData();
   vm.handleCreateGroup();
-  await nextTick();
-  await nextTick();
+  await setImmediate();
   assert.deepEqual(calls, []);
 });
-test('valid native form retains default unfiled group and source save route', async () => {
-  const { vm, calls } = mountScript(nativeFile);
-  vm.popoverFormRef.value = { validate: async () => true };
+test('valid form falls back to unfiled, closes and refreshes favorites after saving', async () => {
+  const { vm, calls, events, messages, refreshCount } = mountScript({ response: { result: true } });
+  vm.popoverFormRef.value = { validate: async () => true, clearValidate() {} };
+  vm.popoverShow.value = true;
+  vm.favoriteData.value.name = 'draft';
   vm.favoriteData.value.group_id = undefined;
   vm.handleSubmitFormData();
-  await nextTick();
-  await nextTick();
+  await setImmediate();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'favorite/createFavorite');
   assert.equal(calls[0][1].data.group_id, 2);
+  assert.equal(calls[0][1].data.visible_type, 'public');
+  assert.equal(vm.popoverShow.value, false);
+  assert.equal(vm.favoriteData.value.name, '');
+  assert.equal(vm.favoriteData.value.group_id, undefined);
+  assert.equal(refreshCount(), 1);
+  assert.deepEqual(messages, ['收藏成功']);
+  assert.deepEqual(events, [
+    ['instanceShow', false],
+    ['refresh', true],
+  ]);
 });
-test('explicit cancel resets the same source draft and notifies the parent', async () => {
-  const { vm, events } = mountScript(nativeFile);
-  vm.popoverFormRef.value = { clearValidate() {} };
-  vm.checkInputFormRef.value = { clearValidate() {} };
+test('creating a scene group refreshes favorites and selects the new group without saving a bookmark', async () => {
+  const { vm, calls, events, messages, refreshCount } = mountScript({
+    scene: true,
+    apm: true,
+    response: { result: true, data: { id: 5 } },
+  });
+  vm.checkInputFormRef.value = { validate: async () => true };
+  vm.verifyData.value.groupName = 'new-group';
+  vm.groupPopupVisible.value = true;
+  vm.isShowAddGroup.value = false;
+  vm.handleCreateGroup();
+  await setImmediate();
+  assert.deepEqual(calls, [
+    [
+      'favorite/createGroup',
+      {
+        data: {
+          name: 'new-group',
+          space_uid: 'test-space',
+          source_type: 'scene',
+          scope: { app_name: 'test-app', service_name: 'test-service' },
+        },
+      },
+    ],
+  ]);
+  assert.equal(refreshCount(), 1);
+  assert.equal(vm.favoriteData.value.group_id, 5);
+  assert.equal(vm.groupPopupVisible.value, false);
+  assert.equal(vm.isShowAddGroup.value, true);
+  assert.equal(vm.verifyData.value.groupName, '');
+  assert.deepEqual(messages, ['操作成功']);
+  assert.deepEqual(events, []);
+});
+test('explicit cancel resets both drafts and validations and notifies the parent without saving', async () => {
+  const { vm, events, calls, refreshCount } = mountScript();
+  const cleared = [];
+  vm.popoverFormRef.value = { clearValidate: () => cleared.push('favorite') };
+  vm.checkInputFormRef.value = { clearValidate: () => cleared.push('group') };
   vm.favoriteData.value.name = 'draft';
   vm.verifyData.value.groupName = 'draft-group';
   vm.popoverShow.value = true;
@@ -205,5 +274,8 @@ test('explicit cancel resets the same source draft and notifies the parent', asy
   assert.equal(vm.favoriteData.value.name, '');
   assert.equal(vm.favoriteData.value.group_id, undefined);
   assert.equal(vm.verifyData.value.groupName, '');
+  assert.deepEqual(cleared, ['favorite', 'group']);
+  assert.deepEqual(calls, []);
+  assert.equal(refreshCount(), 0);
   assert.deepEqual(events, [['instanceShow', false]]);
 });

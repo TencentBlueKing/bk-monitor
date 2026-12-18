@@ -24,6 +24,7 @@
   "bk.exception.building": "control_bk_exception_building_b3216208df63",
   "bk.exception.empty": "control_bk_exception_empty_f61f95345f01",
   "bk.exception.searchEmpty": "control_bk_exception_searchempty_73fd13acd844",
+  "搜索无结果": "illustrated_exception_no_search_results",
   "bk.exception.login": "control_bk_exception_login_38312556c527",
   "bk.form.validPath": "control_bk_form_validpath_f9979c9983db",
   "bk.input.input": "control_bk_input_input_272836b60e77",

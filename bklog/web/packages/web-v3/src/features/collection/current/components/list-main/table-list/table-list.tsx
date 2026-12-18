@@ -72,7 +72,7 @@ import BklogPopover from '@/shared/ui/bklog-popover/index';
 import LoadingIcon from '@/shared/ui/loading/status-icon';
 import { preloadCollectionCreateView } from '../../create-operation/preload';
 import RowMoreMenu from './row-more-menu';
-import './table-list-v2.scss';
+import './table-list.scss';
 
 const CancelToken = axios.CancelToken;
 const TAG_MORE_TRIGGER_FRAME_PADDING = 4;
@@ -271,7 +271,7 @@ const COL_KEY_TO_FIELD_ID_MAP: Record<string, string> = Object.entries(FIELD_ID_
 }, {});
 
 export default defineComponent({
-  name: 'TableListV2',
+  name: 'TableList',
   props: {
     indexSet: {
       type: Object as PropType<IListItemData>,

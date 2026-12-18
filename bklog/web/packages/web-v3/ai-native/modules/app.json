@@ -46,6 +46,7 @@
     "shared"
   ],
   "tests": [
+    "tests/architecture.test.mjs",
     "tests/async-route-view.test.mjs",
     "tests/state-upgrade.test.mjs",
     "tests/source-router.test.mjs"
