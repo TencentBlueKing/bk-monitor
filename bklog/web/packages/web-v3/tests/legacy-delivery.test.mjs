@@ -1,49 +1,61 @@
-/* Copyright (C) 2021 THL A29 Limited, a Tencent company, MIT License. */
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ *
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ *
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ *
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ *
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, cpSync, rmSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { rewriteLegacyEntry } from '../tools/legacy-static-entry.mjs';
+import { resolveInstalledLogWeb, rewriteLegacyEntry, syncLegacyDeployment } from '../tools/legacy-static-entry.mjs';
 import { verifyLegacyDeployment } from '../tools/verify-legacy-deployment.mjs';
-test('deployment verification rejects missing SPA-fallback or modified sealed V1 files', () => {
-  const root = mkdtempSync(resolve(tmpdir(), 'bklog-legacy-delivery-'));
-  try {
-    const expected = resolve(root, 'source'),
-      output = resolve(root, 'dist'),
-      deployed = resolve(output, 'legacy-v1');
-    mkdirSync(resolve(expected, 'assets'), { recursive: true });
-    const entries = [
-      ['main.js', 'sealed script'],
-      ['main.css', 'sealed style'],
-    ];
-    for (const [name, content] of entries) writeFileSync(resolve(expected, 'assets', name), content);
-    writeFileSync(resolve(expected, 'index.html'), '<div id="app"></div><script src="./host.js"></script>');
-    writeFileSync(resolve(expected, 'host.js'), '/* versioned same-origin host */');
-    writeFileSync(
-      resolve(expected, 'sealed-manifest.json'),
-      JSON.stringify({
-        hostReady: false,
-        entry: { entryJs: 'main.js', entryCss: 'main.css' },
-        files: entries.map(([path, content]) => ({ path, sha256: createHash('sha256').update(content).digest('hex') })),
-      }),
-    );
-    assert.throws(() => verifyLegacyDeployment(output, expected), /Missing/);
-    cpSync(expected, deployed, { recursive: true });
-    assert.deepEqual(verifyLegacyDeployment(output, expected), {
-      status: 'STATIC_DELIVERY_VERIFIED',
-      files: 2,
-      runtimeAccepted: false,
-    });
-    writeFileSync(resolve(deployed, 'index.html'), '<title>Vue3</title>');
-    assert.throws(() => verifyLegacyDeployment(output, expected), /differs/);
-    cpSync(expected, deployed, { recursive: true });
-    writeFileSync(resolve(deployed, 'assets/main.js'), 'changed');
-    assert.throws(() => verifyLegacyDeployment(output, expected), /Missing or changed/);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+
+test('deployment verification rejects missing, SPA-fallback or modified sealed V1 files', t => {
+  const output = mkdtempSync(resolve(tmpdir(), 'bklog-legacy-delivery-'));
+  t.after(() => rmSync(output, { recursive: true, force: true }));
+  assert.throws(() => verifyLegacyDeployment(output), /Missing deployed legacy V1 index\.html/);
+
+  const installed = resolveInstalledLogWeb();
+  const files = readdirSync(installed.distDir, { recursive: true, withFileTypes: true }).filter(file => file.isFile());
+  syncLegacyDeployment(output);
+  assert.deepEqual(verifyLegacyDeployment(output), {
+    status: 'STATIC_DELIVERY_VERIFIED',
+    version: installed.version,
+    files: files.length,
+    runtimeAccepted: false,
+  });
+
+  const index = resolve(output, 'legacy-v1/index.html');
+  const original = readFileSync(index);
+  writeFileSync(index, '<title>Vue3</title>');
+  assert.throws(() => verifyLegacyDeployment(output), /index\.html differs from its source/);
+  writeFileSync(index, original);
+  writeFileSync(resolve(output, 'legacy-v1/assets', installed.entry.entryJs), 'changed');
+  assert.throws(() => verifyLegacyDeployment(output), {
+    message: `Missing or changed legacy V1 asset: ${installed.entry.entryJs}`,
+  });
 });
 
 test('legacy directory entry is served before SPA fallback, including deployment subpaths', () => {

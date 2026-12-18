@@ -3,7 +3,7 @@
   "id": "features/retrieval",
   "purpose": "检索、查询、字段、结果、收藏、聚类及版本切换",
   "root": "src/features/retrieval",
-  "files": 472,
+  "files": 464,
   "entryPoints": [
     "features/retrieval/log-view/index.vue",
     "features/retrieval/log-view/log-view-control/index.tsx",
@@ -56,7 +56,6 @@
     "features/retrieval/workspace/search-result/log-clustering/log-table/content-table/pattern-analysis-slider/index.tsx",
     "features/retrieval/workspace/search-result/log-clustering/log-table/content-table/remark-edit-tip/index.tsx",
     "features/retrieval/workspace/search-result/log-clustering/log-table/index.tsx",
-    "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/filter-operate/index.tsx",
     "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/index.tsx",
     "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/sort-operate/index.tsx",
     "features/retrieval/workspace/search-result/log-clustering/quick-open-cluster/cluster-access/index.tsx",

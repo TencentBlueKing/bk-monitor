@@ -1,15 +1,37 @@
-/* Copyright (C) 2021 THL A29 Limited, a Tencent company, MIT License. */
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as Vue from 'vue';
 import { loadScriptSetup } from './helpers/load-script-setup.mjs';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
-import { baselineUrl } from '../tools/source-baseline.mjs';
+
 const constants = loadTypeScript(
   new URL('../src/features/retrieval/workbench/search-bar/utils/const.common.ts', import.meta.url),
-  {},
 );
-const current = new URL('../src/features/retrieval/workbench/search-bar/ui-mode/ui-input-option.vue', import.meta.url);
+const inputOption = new URL(
+  '../src/features/retrieval/workbench/search-bar/ui-mode/ui-input-option.vue',
+  import.meta.url,
+);
+
 class Popover {
   hide() {}
   uninstallInstance() {}
@@ -24,8 +46,8 @@ const clone = value =>
   Array.isArray(value)
     ? value.map(clone)
     : value && typeof value === 'object'
-      ? Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, clone(entry)]))
-      : value;
+    ? Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, clone(entry)]))
+    : value;
 const renderer = Vue.createRenderer({
   insert() {},
   remove() {},
@@ -38,7 +60,7 @@ const renderer = Vue.createRenderer({
   nextSibling: () => null,
   patchProp() {},
 });
-async function fixture(file, value = '', options = {}) {
+async function fixture(value = '', PopoverType = Popover) {
   const emits = [];
   const container = {};
   const fields = [
@@ -49,20 +71,18 @@ async function fixture(file, value = '', options = {}) {
       field_operator: [{ operator: '=', label: '=' }],
     },
   ];
-  const store = {
-    state: {
-      indexFieldInfo: { is_loading: false },
-      globals: { fieldTypeMap: {} },
-      storage: {},
-      retrieve: { flatIndexSetList: [] },
-    },
-    getters: { filteredFieldList: fields, rawFieldList: fields },
-  };
-  const component = loadScriptSetup(file, {
+  const component = loadScriptSetup(inputOption, {
     ...constants,
     includesValue: (list, candidate) => list.includes(candidate),
     asDictionary: value => value,
-    useStore: () => store,
+    useApplicationStore: () => ({
+      indexFieldInfo: { is_loading: false },
+      filteredFieldList: fields,
+      rawFieldList: fields,
+      storage: {},
+    }),
+    useGlobalsStore: () => ({ $state: { fieldTypeMap: {} } }),
+    useRetrieveStore: () => ({ $state: { flatIndexSetList: [] } }),
     useLocale: () => ({ t: value => value }),
     useFieldEgges: () => ({
       requestFieldEgges() {},
@@ -70,13 +90,18 @@ async function fixture(file, value = '', options = {}) {
       setIsRequesting() {},
       isValidateEgges: () => false,
     }),
-    PopInstanceUtil: options.Popover ?? Popover,
+    PopInstanceUtil: PopoverType,
     storeRuntimeCacheService: { getFieldAggsItems: () => ({}) },
     getOsCommandLabel: () => 'Cmd',
     getRegExp: (value, flags) => new RegExp(value, flags),
     getCharLength: value => value.length,
     BK_LOG_STORAGE: {},
-    document: { body: {}, activeElement: null, removeEventListener() {}, addEventListener() {} },
+    document: {
+      body: {},
+      activeElement: null,
+      removeEventListener() {},
+      addEventListener() {},
+    },
   });
   let state;
   renderer.render(
@@ -96,76 +121,133 @@ async function fixture(file, value = '', options = {}) {
   await Vue.nextTick();
   return { state, emits, stop: () => renderer.render(null, container) };
 }
-const cases = [
-  { field: 'level', type: 'keyword', operator: '=', value: ['ERROR'], allowed: true },
-  { field: 'count', type: 'integer', operator: '>', value: ['12'], allowed: true },
-  { field: 'count', type: 'integer', operator: '>', value: ['abc'], allowed: false },
-  { field: 'level', type: 'keyword', operator: '=', value: [], allowed: false },
-  { field: 'level', type: 'keyword', operator: 'exists', value: ['stale'], allowed: true, savedValue: [] },
-  { field: 'flag', type: 'boolean', operator: 'is false', value: ['stale'], allowed: true, savedValue: [] },
-  { field: 'level', type: 'keyword', operator: '', value: ['ERROR'], allowed: false },
-  { field: '_ip-select_', type: null, operator: '', value: [], allowed: true, ip: true },
-];
-test('UI condition submit preserves V2 values, numeric validation, valueless operators and IP chooser event', async () => {
-  for (const sample of cases) {
-    const results = [];
-    for (const file of [baselineUrl('views/retrieve-v2/search-bar/ui-mode/ui-input-option.vue'), current]) {
-      const { state, emits, stop } = await fixture(file);
-      try {
-        Object.assign(state.activeFieldItem.value, { field_name: sample.field, field_type: sample.type });
-        Object.assign(state.condition.value, { operator: sample.operator, value: [...sample.value] });
-        state.handelSaveBtnClick();
-        assert.equal(emits.length, sample.allowed ? 1 : 0, JSON.stringify(sample));
-        if (sample.allowed) {
-          assert.equal(emits[0][0], 'save');
-          if (sample.ip) assert.equal(emits[0][1], 'ip-select-show');
-          else {
-            assert.equal(emits[0][1].field, sample.field);
-            assert.deepEqual(emits[0][1].value, sample.savedValue ?? sample.value);
-          }
-        }
-        results.push(emits);
-      } finally {
-        stop();
-      }
-    }
-    assert.deepEqual(results[1], results[0]);
-  }
-});
-test('UI conditions retain restoration and cancel behavior from V2', async () => {
-  for (const file of [baselineUrl('views/retrieve-v2/search-bar/ui-mode/ui-input-option.vue'), current]) {
-    const value = { field: 'level', operator: '=', value: ['ERROR'], relation: 'AND', isInclude: false };
-    const { state, emits, stop } = await fixture(file, value);
-    try {
-      state.restoreFieldAndCondition();
-      assert.equal(state.activeFieldItem.value.field_name, 'level');
-      assert.deepEqual(state.condition.value.value, ['ERROR']);
-      assert.equal(state.condition.value.relation, 'AND');
-      state.handleCancelBtnClick();
-      assert.deepEqual(emits, [['cancel']]);
-      assert.deepEqual(value.value, ['ERROR'], 'cancel does not mutate the incoming condition');
-    } finally {
-      stop();
-    }
+
+test('UI condition save preserves typed values and clears stale values for valueless operators', async t => {
+  const { state, emits, stop } = await fixture();
+  t.after(stop);
+  for (const [field, type, operator, input, expected] of [
+    ['level', 'keyword', '=', ['ERROR'], ['ERROR']],
+    ['count', 'integer', '>', ['12'], ['12']],
+    ['count', 'float', '>', ['-1.5', '0'], ['-1.5', '0']],
+    ['level', 'keyword', 'exists', ['stale'], []],
+    ['level', 'keyword', 'does not exists', ['stale'], []],
+    ['flag', 'boolean', 'is false', ['stale'], []],
+    ['flag', 'boolean', 'is true', ['stale'], []],
+  ]) {
+    Object.assign(state.activeFieldItem.value, {
+      field_name: field,
+      field_type: type,
+    });
+    Object.assign(state.condition.value, { operator, value: input });
+    assert.equal(state.isSaveBtnActive.value, true, operator);
+    state.handelSaveBtnClick();
+    assert.deepEqual(emits.splice(0), [
+      [
+        'save',
+        {
+          field,
+          field_type: type,
+          operator,
+          value: expected,
+          relation: 'OR',
+          isInclude: false,
+          disabled: false,
+          hidden_values: [],
+        },
+      ],
+    ]);
+    assert.equal(state.activeFieldItem.value.field_name, '*');
+    assert.deepEqual(state.condition.value.value, []);
   }
 });
 
+test('invalid numeric tags, missing values and missing operators leave the draft unsaved', async t => {
+  const { state, emits, stop } = await fixture();
+  t.after(stop);
+  for (const [field, type, operator, value] of [
+    ['count', 'integer', '>', ['abc']],
+    ['count', 'long', '>', ['12', 'abc']],
+    ['level', 'keyword', '=', []],
+    ['level', 'keyword', '', ['ERROR']],
+  ]) {
+    Object.assign(state.activeFieldItem.value, {
+      field_name: field,
+      field_type: type,
+    });
+    Object.assign(state.condition.value, { operator, value: [...value] });
+    state.handelSaveBtnClick();
+    assert.deepEqual(emits, []);
+    assert.equal(state.activeFieldItem.value.field_name, field);
+    assert.equal(state.condition.value.operator, operator);
+    assert.deepEqual(state.condition.value.value, value);
+  }
+});
 
-test('field selection bubbling keeps the loading popup open; panel whitespace still closes it', async () => {
+test('IP selection opens the chooser without requiring an operator or value', async t => {
+  const { state, emits, stop } = await fixture();
+  t.after(stop);
+  state.activeFieldItem.value.field_name = '_ip-select_';
+  Object.assign(state.condition.value, { operator: '', value: [] });
+  assert.equal(state.isSaveBtnActive.value, true);
+  state.handelSaveBtnClick();
+  assert.deepEqual(emits, [['save', 'ip-select-show']]);
+  assert.equal(state.activeFieldItem.value.field_name, '*');
+});
+
+test('restoring and then cancelling an edited UI condition does not mutate the incoming values', async t => {
+  const value = {
+    field: 'level',
+    operator: '=',
+    value: ['ERROR'],
+    relation: 'AND',
+    isInclude: false,
+  };
+  const { state, emits, stop } = await fixture(value);
+  t.after(stop);
+  state.restoreFieldAndCondition();
+  assert.equal(state.activeFieldItem.value.field_name, 'level');
+  assert.equal(state.activeFieldItem.value.field_type, 'keyword');
+  assert.equal(state.condition.value.operator, '=');
+  assert.deepEqual(state.condition.value.value, ['ERROR']);
+  assert.equal(state.condition.value.relation, 'AND');
+  assert.equal(state.condition.value.isInclude, false);
+  state.condition.value.value.push('WARN');
+  state.handleCancelBtnClick();
+  assert.deepEqual(emits, [['cancel']]);
+  assert.deepEqual(value.value, ['ERROR']);
+  assert.equal(state.activeFieldItem.value.field_name, '*');
+  assert.deepEqual(state.condition.value.value, []);
+});
+
+test('field selection bubbling keeps the loading popup open; panel whitespace still closes it', async t => {
   const hidden = [];
+  const fieldRow = {};
+  const input = {};
+  const option = {};
   class VisiblePopover extends Popover {
-    isShown() { return true; }
-    hide(delay) { hidden.push(delay); }
+    isShown() {
+      return true;
+    }
+    hide(delay) {
+      hidden.push(delay);
+    }
+    getTippyInstance() {
+      return { popper: { contains: target => target === option } };
+    }
   }
-  const { state, stop } = await fixture(current, '', { Popover: VisiblePopover });
-  try {
-    const fieldRow = {}, blankPanel = {};
-    state.refSearchResultList.value = { contains: target => target === fieldRow };
-    state.handlePanelClick({ target: fieldRow });
+  const { state, stop } = await fixture('', VisiblePopover);
+  t.after(stop);
+  state.refSearchResultList.value = {
+    contains: target => target === fieldRow,
+  };
+  state.refConditionInput.value = { contains: target => target === input };
+  for (const target of [fieldRow, input, option]) {
+    state.handlePanelClick({ target });
+    state.handleDocumentClick({ target });
     assert.deepEqual(hidden, []);
-    state.handleDocumentClick({ target: fieldRow });
-    assert.deepEqual(hidden, []);
-    state.handlePanelClick({ target: blankPanel });
-    assert.deepEqual(hidden, [100]);
-  } finally { stop(); }
+  }
+  state.handlePanelClick({ target: {} });
+  assert.deepEqual(hidden, [100]);
+  state.handleDocumentClick({ target: {} });
+  assert.deepEqual(hidden, [100, 100]);
 });

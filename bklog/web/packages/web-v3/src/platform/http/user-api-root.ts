@@ -24,27 +24,40 @@
  * IN THE SOFTWARE.
  */
 
-import {readFileSync, realpathSync} from 'node:fs';
-import {resolve, sep, relative} from 'node:path';
-import {fileURLToPath, pathToFileURL} from 'node:url';
-import {createHash} from 'node:crypto';
+// 解析 bk-user-web 网关根地址，供用户展示信息接口拼接使用
 
-// Analysis-phase reference only. V2 retirement remains gated on full acceptance.
-const root = realpathSync(fileURLToPath(new URL('../../web-v2/src/', import.meta.url)));
-const inventory = JSON.parse(readFileSync(new URL('../../../analyze-info/source/entry-graph.json', import.meta.url), 'utf8'));
-const references = new Map(inventory.files.map(file => [file.file, file.sha256]));
-const hash = body => createHash('sha256').update(body).digest('hex');
-
-export function baselineUrl(sourcePath) {
-  const file = realpathSync(resolve(root, sourcePath));
-  if (!file.startsWith(root + sep)) throw new Error('BASELINE_PATH_OUTSIDE_V2');
-  const key = relative(root, file);
-  const expected = references.get(key);
-  if (!expected || hash(readFileSync(file)) !== expected) throw new Error('BASELINE_SOURCE_NOT_PINNED:' + key);
-  return pathToFileURL(file);
+export interface UserApiRootEnv {
+  nodeEnv?: string;
+  bkUserWebApiUrl?: string;
+  bkPaasApiHost?: string;
+  pageProtocol?: string;
 }
 
-export function getBaselineRoot() {
-  for (const file of inventory.files) baselineUrl(file.file);
-  return root;
+const DEV_GATEWAY_ROOT = '/api/bk-user-web/prod';
+
+function normalizeRoot(root: string, pageProtocol: string): string {
+  const normalized = root.trim().replace(/\/+$/, '');
+  if (!normalized || !pageProtocol) {
+    return normalized;
+  }
+  return normalized.replace(/^http:/i, pageProtocol);
+}
+
+export function resolveUserWebApiRoot(env: UserApiRootEnv): string {
+  if (env.nodeEnv === 'development') {
+    return DEV_GATEWAY_ROOT;
+  }
+
+  const pageProtocol = env.pageProtocol || '';
+  const configuredRoot = normalizeRoot(env.bkUserWebApiUrl || '', pageProtocol);
+  if (configuredRoot) {
+    return configuredRoot;
+  }
+
+  const paasHost = normalizeRoot(env.bkPaasApiHost || '', pageProtocol);
+  if (paasHost) {
+    return `${paasHost}${DEV_GATEWAY_ROOT}`;
+  }
+
+  throw new Error('bk-user-web gateway root is not configured');
 }

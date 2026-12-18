@@ -28,6 +28,10 @@ const { parse: parseSfc } = require('@vue/compiler-sfc');
 export const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 const sourceRoot = resolve(packageRoot, 'src');
 const metadataRoot = resolve(packageRoot, 'ai-native');
+const requiredSkills = [
+  '../../skills/required/change-safety/SKILL.md',
+  '../../skills/required/test-graph-sync/SKILL.md',
+];
 const readJson = name => JSON.parse(readFileSync(resolve(metadataRoot, name), 'utf8'));
 export function walk(root) {
   return readdirSync(root, { withFileTypes: true }).flatMap(entry =>
@@ -182,8 +186,30 @@ export function routeSignatures(root = sourceRoot, prefix = 'app/router') {
   }
   return result;
 }
+export function moduleTestErrors(id, tests, runnable) {
+  if (!Array.isArray(tests)) return [`${id}: tests must be an array`];
+  const errors = [];
+  const seen = new Set();
+  for (const path of tests) {
+    if (seen.has(path)) errors.push(`${id}: duplicate test reference ${path}`);
+    else if (!runnable.has(path)) errors.push(`${id}: unknown test reference ${path}`);
+    seen.add(path);
+  }
+  return errors;
+}
+function readModules() {
+  return readJson('modules.json').map(item => ({ ...item, data: readJson(item.descriptor.replace('ai-native/', '')) }));
+}
 export function check(graph) {
   const errors = [];
+  for (const skill of requiredSkills) {
+    if (!existsSync(resolve(packageRoot, skill))) errors.push(`missing required skill ${skill}`);
+  }
+  // Match the package test command. Helper files and external E2E cases are not unit test entries.
+  const runnable = new Set(readdirSync(resolve(packageRoot, 'tests'), { withFileTypes: true })
+    .filter(entry => entry.isFile() && !entry.name.startsWith('.') && entry.name.endsWith('.test.mjs'))
+    .map(entry => `tests/${entry.name}`));
+  for (const { id, data } of readModules()) errors.push(...moduleTestErrors(id, data.tests, runnable));
   const manifest = readJson('source-map.json');
   if (manifest.files.length + (manifest.excluded?.length || 0) + (manifest.consolidated?.length || 0) !== manifest.sourceCount) errors.push('source inventory count mismatch');
   const targets = new Set();
@@ -211,13 +237,13 @@ export function check(graph) {
 }
 function writeIndex(graph) {
   writeFileSync(resolve(metadataRoot, 'dependency-graph.json'), JSON.stringify(graph, null, 2) + '\n');
-  const previous = readJson('modules.json').map(item => ({ ...item, data: readJson(item.descriptor.replace('ai-native/', '')) }));
+  const previous = readModules();
   const modules = [...new Set(graph.files.map(moduleOf))].sort();
   const index = [];
   for (const id of modules) {
     const descriptor = `ai-native/modules/${id.replaceAll('/', '-')}.json`;
     const files = graph.files.filter(file => moduleOf(file) === id);
-    const old = previous.find(item => item.id === id)?.data || {};
+    const old = previous.find(item => item.id === id)?.data || { tests: [] };
     const data = { ...old, id, root: `src/${id}`, files: files.length,
       entryPoints: files.filter(file => /(?:^|\/)(?:index|main)\.(?:vue|tsx|ts|js)$/.test(file)),
       services: files.filter(file => file.includes('/services/')),
@@ -264,7 +290,7 @@ function main() {
     modules, files: (command === 'context' ? selected : affected).slice(0, limit), truncated: selected.length > limit,
     routeCount: routes.length, routes: routes.slice(0, limit).map(route => ({ name: route.name, path: route.path })),
     moduleDescriptors: readJson('modules.json').filter(item => modules.includes(item.id)).map(item => ({ id: item.id, descriptor: item.descriptor })),
-    requiredSkills: ['../../skills/required/change-safety/SKILL.md'],
+    requiredSkills,
     failureMemory: 'ai-native/failure-memory.json',
     commands: ['pnpm ai:check', 'pnpm test', 'pnpm build'],
     limitations: 'Conservative static graph; route reachability includes both version branches. Browser and dynamic paths still require verification.' }, null, 2));

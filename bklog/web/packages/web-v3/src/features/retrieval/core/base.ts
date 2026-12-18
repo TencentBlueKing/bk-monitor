@@ -28,7 +28,7 @@ import { asDictionary } from '@/shared/utils/typed-record';
 import { formatDate, formatDateNanos, random } from '../../../shared/lib/util';
 import { getRGBAColors } from './colors';
 import JsonFormatter from './json-formatter';
-import StaticUtil from './static.util.ts';
+import { getSearchRegExp } from '@/shared/utils/search-regexp';
 
 import type RetrieveEvent from './retrieve-events';
 import { EventEmitter } from './event';
@@ -204,6 +204,6 @@ export default class extends EventEmitter<RetrieveEvent> {
   }
 
   getRegExp(reg: RegExp | boolean | number | string, flgs?: string, fullMatch = false, formatRegStr = true): RegExp {
-    return StaticUtil.getRegExp(reg, flgs, fullMatch, formatRegStr);
+    return getSearchRegExp(reg, flgs, fullMatch, formatRegStr);
   }
 }

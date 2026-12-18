@@ -26,54 +26,55 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
+
 const { bus } = loadTypeScript(new URL('../src/shared/lib/bus.ts', import.meta.url));
-const rootRequire = createRequire(new URL('../../web-v2/package.json', import.meta.url));
-const Vue2 = rootRequire('vue');
-function scenario(target) {
-  target.$off();
+
+test('event bus binds callback context and supports arrays, once and single-listener removal', () => {
+  bus.$off();
   const trace = [];
   function listener(...args) {
-    trace.push([this === target, ...args]);
+    trace.push([this === bus, ...args]);
   }
-  target.$on(['a', 'b'], listener);
-  target.$once('a', listener);
-  target.$emit('a', 1);
-  target.$emit('a', 2);
-  target.$off('a', listener);
-  target.$emit('a', 3);
-  target.$emit('b', 4);
-  target.$once('c', listener);
-  target.$off('c', listener);
-  target.$emit('c', 5);
-  target.$on('d', listener);
-  target.$on('d', listener);
-  target.$off('d', listener);
-  target.$emit('d', 6);
-  target.$off();
-  target.$emit('b', 7);
-  return trace;
-}
-test('native event bus matches actual Vue2 callback context, once, arrays and removal semantics', () => {
-  assert.match(Vue2.version, /^2\./);
-  assert.deepEqual(scenario(bus), scenario(new Vue2()));
+  bus.$on(['a', 'b'], listener);
+  bus.$once('a', listener);
+  bus.$emit('a', 1);
+  bus.$emit('a', 2);
+  bus.$off('a', listener);
+  bus.$emit('a', 3);
+  bus.$emit('b', 4);
+  bus.$once('c', listener);
+  bus.$off('c', listener);
+  bus.$emit('c', 5);
+  bus.$on('d', listener);
+  bus.$on('d', listener);
+  bus.$off('d', listener);
+  bus.$emit('d', 6);
+  bus.$off();
+  bus.$emit('b', 7);
+  assert.deepEqual(trace, [
+    [true, 1],
+    [true, 1],
+    [true, 2],
+    [true, 4],
+    [true, 6],
+  ]);
 });
-test('listeners removed during emit still follow the source snapshot semantics', () => {
-  function run(target) {
-    const trace = [];
-    target.$off();
-    function second() {
-      trace.push(2);
-    }
-    target.$on('x', () => {
-      trace.push(1);
-      target.$off('x', second);
-    });
-    target.$on('x', second);
-    target.$emit('x');
-    target.$emit('x');
-    return trace;
+
+test('listeners removed during emit still run in the current snapshot but not the next', (t) => {
+  bus.$off();
+  t.after(() => bus.$off());
+  const trace = [];
+  function second() {
+    trace.push(2);
   }
-  assert.deepEqual(run(bus), run(new Vue2()));
+  bus.$on('x', () => {
+    trace.push(1);
+    bus.$off('x', second);
+  });
+  bus.$on('x', second);
+  bus.$emit('x');
+  assert.deepEqual(trace, [1, 2]);
+  bus.$emit('x');
+  assert.deepEqual(trace, [1, 2, 1]);
 });

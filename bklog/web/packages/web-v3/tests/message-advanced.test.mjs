@@ -92,7 +92,7 @@ test('message entry routes advanced objects away from plain TDesign content', ()
   );
 });
 
-test('both collection tables use the shared header, pagination and toolbar density', () => {
+test('collection table uses the shared header, pagination and toolbar density', () => {
   const themePath = '../src/shared/styles/theme/';
   const readTheme = file => readFileSync(new URL(themePath + file, import.meta.url), 'utf8');
   const density = readTheme('management-lists.scss');
@@ -104,11 +104,9 @@ test('both collection tables use the shared header, pagination and toolbar densi
   assert.match(readTheme('theme.scss'), /\$font-size-medium:\s*14px;/);
   assert.match(readTheme('tokens.scss'), /--bklog-line-height-action:\s*22px;/);
 
-  for (const variant of ['v1', 'v2']) {
-    const file = `../src/features/collection/current/components/list-main/table-list/table-list-${variant}.tsx`;
-    const source = readFileSync(new URL(file, import.meta.url), 'utf8');
-    for (const className of ['v2-log-collection-table', 'v2-log-collection-table-tool', 'log-collection-table']) {
-      assert.ok(source.includes(`class='${className}'`), `${variant} uses ${className}`);
-    }
-  }
+  const file = '../src/features/collection/current/components/list-main/table-list/table-list.tsx';
+  const source = readFileSync(new URL(file, import.meta.url), 'utf8');
+  assert.match(source, /class='v2-log-collection-table'/);
+  assert.match(source, /class=\{\{\s*'v2-log-collection-table-tool': true,\s*'is-wrapped': isToolWrapped\.value,/);
+  assert.match(source, /<TableComponent\s+class='log-collection-table'/);
 });

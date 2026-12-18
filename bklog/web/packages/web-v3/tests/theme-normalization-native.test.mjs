@@ -50,6 +50,17 @@ test('semantic equivalence resolves nested CSS functions without rewriting quote
   assert.equal(resolveSemanticVariables('var(--host-color, red)', () => 'white'), 'var(--host-color, red)');
 });
 
+test('semantic variables resolve across V3 and palette tokens and stop at circular references', () => {
+  const tokens = new Map([
+    ['--bklog-brand', 'var(--bk-color-brand)'],
+    ['--bk-color-brand', 'blue'],
+    ['--bklog-cycle', 'var(--bklog-cycle)'],
+  ]);
+  const resolve = token => tokens.get(token);
+  assert.equal(resolveSemanticVariables('var(--bklog-brand)', resolve), 'blue');
+  assert.equal(resolveSemanticVariables('var(--bklog-cycle)', resolve), 'var(--bklog-cycle)');
+});
+
 test('locale provider retains config identity until the locale changes', () => {
   let locale = 'zh-cn';
   const { default: provider } = loadTypeScript(new URL('../src/platform/i18n/locale-provider.ts', import.meta.url), {

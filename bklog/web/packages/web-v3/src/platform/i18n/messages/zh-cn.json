@@ -30,6 +30,7 @@
   "control_bk_exception_building_b3216208df63": "功能建设中",
   "control_bk_exception_empty_f61f95345f01": "没有数据",
   "control_bk_exception_searchempty_73fd13acd844": "搜索为空",
+  "illustrated_exception_no_search_results": "搜索无结果",
   "control_bk_exception_login_38312556c527": "请登入蓝鲸",
   "control_bk_form_validpath_f9979c9983db": "请配置合法的路径",
   "control_bk_input_input_272836b60e77": "请输入",

@@ -224,19 +224,19 @@ const checkRegexp = defineEndpoint({
 
 // 设置备注
 const setRemark = defineEndpoint({
-  url: '/pattern/:index_set_id/remark/ ',
+  url: '/pattern/:index_set_id/remark/',
   method: 'post',
 });
 
 // 更新备注
 const updateRemark = defineEndpoint({
-  url: '/pattern/:index_set_id/update_remark/ ',
+  url: '/pattern/:index_set_id/update_remark/',
   method: 'put',
 });
 
 // 删除备注
 const deleteRemark = defineEndpoint({
-  url: '/pattern/:index_set_id/delete_remark/ ',
+  url: '/pattern/:index_set_id/delete_remark/',
   method: 'delete',
 });
 

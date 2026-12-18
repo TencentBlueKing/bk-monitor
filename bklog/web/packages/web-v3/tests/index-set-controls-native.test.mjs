@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { renderToString } from '@vue/server-renderer';
 import ts from 'typescript';
 import * as Vue from 'vue';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
@@ -14,6 +15,25 @@ const Popover = { name: 'Popover' },
 const compiler = { jsx: ts.JsxEmit.ReactJSX, jsxImportSource: 'vue' };
 const selection = loadTypeScript(new URL('use-index-set-list.tsx', root), { vue: Vue }).default;
 const tagSync = loadTypeScript(new URL('tag-search-sync.ts', root));
+const exceptionTag = 'log-illustrated-exception';
+const illustrated = loadTypeScript(new URL('../src/shared/ui/empty-status/log-illustrated-exception.ts', import.meta.url), {
+  'tdesign-vue-next': native,
+  '@/shared/composables/use-locale': () => ({ t: key => `translated:${key}` }),
+  ...Object.fromEntries(
+    ['403', '404', '500', 'building', 'empty', 'login', 'search-empty'].map(type => [
+      `@/shared/assets/exception/${type}.svg`, `${type}.svg`,
+    ]),
+  ),
+}).default;
+function assertEmptyState(tree, type, title) {
+  const exception = find(tree, exceptionTag);
+  assert.equal(exception.props.type, type);
+  assert.equal(exception.props.scene, 'part');
+  const empty = illustrated.setup(exception.props, { attrs: {}, slots: {} })();
+  assert.equal(empty.type, native.Empty);
+  assert.equal(empty.children.title(), `translated:${title}`);
+  assert.equal(empty.children.image().props.src, `${type}.svg`);
+}
 function all(node) {
   if (!node) return [];
   if (Array.isArray(node)) return node.flatMap(all);
@@ -73,14 +93,13 @@ function setup(props) {
       'tdesign-vue-next': native,
       '@/shared/ui/form/feedback': feedback,
       '@/shared/utils/typed-record': { includesValue: (list, value) => list.includes(value) },
-      '@/shared/composables/use-locale': () => ({ $t: (x) => (x === 'bk.exception.searchEmpty' ? '搜索为空' : x) }),
+      '@/shared/composables/use-locale': () => ({ $t: key => key }),
       'lodash-es': { debounce },
       '../../../../../shared/lib/authority-map': { SEARCH_LOG_AUTH: 'SEARCH' },
       '../../../../../shared/ui/bklog-popover/index': Popover,
       './use-index-set-list': selection,
       './tag-search-sync': tagSync,
       './format-display-name': loadTypeScript(new URL('format-display-name.ts', root)),
-      '@/shared/ui/loading/list-skeleton': { renderFieldListSkeleton: () => Vue.h('div', { role: 'status' }) },
       './index-set-list.scss': {},
     },
     compiler,
@@ -131,7 +150,7 @@ test('search has immediate draft, delayed filtering and immediate clear without 
     c.stop();
   }
 });
-test('no-data visibility and empty search keep source filtering behavior', () => {
+test('no-data filtering and clearing a search restore the visible rows', () => {
   const c = setup({
     list: [node('a', 'With data'), node('b', 'Empty', { tags: [{ tag_id: 4, name: '无数据', color: '' }] })],
   });
@@ -141,7 +160,11 @@ test('no-data visibility and empty search keep source filtering behavior', () =>
     assert.equal(byClass(c.render(), 'index-set-item').length, 2);
     find(c.render(), native.Input).props.onChange('missing');
     c.timers[0].flush();
-    assert.equal(find(c.render(), native.Empty).props.title, '搜索为空');
+    assert.equal(byClass(c.render(), 'index-set-item').length, 0);
+    assertEmptyState(c.render(), 'search-empty', '搜索无结果');
+    find(c.render(), native.Input).props.onChange('');
+    assert.equal(find(c.render(), exceptionTag), undefined);
+    assert.equal(byClass(c.render(), 'index-set-item').length, 2);
   } finally {
     c.stop();
   }
@@ -214,7 +237,7 @@ test('union favorite shows native validation, emits only after name and allows c
     c.stop();
   }
 });
-test('history list keeps loading, source row events and item/all delete semantics', () => {
+test('history list keeps loading, source row events and item/all delete semantics', async () => {
   const events = [],
     scope = Vue.effectScope();
   const component = loadTypeScript(
@@ -222,9 +245,8 @@ test('history list keeps loading, source row events and item/all delete semantic
     {
       vue: Vue,
       'tdesign-vue-next': native,
-      '@/shared/composables/use-locale': () => ({ $t: (x) => (x === 'bk.exception.searchEmpty' ? '搜索为空' : x) }),
+      '@/shared/composables/use-locale': () => ({ $t: key => key }),
       '../../../../../shared/ui/ellipsis-tag-list/index': Tags,
-      '@/shared/ui/loading/list-skeleton': { renderDropdownListSkeleton: () => Vue.h('div', { role: 'status' }) },
       './common-list.scss': {},
     },
     compiler,
@@ -242,13 +264,17 @@ test('history list keeps loading, source row events and item/all delete semantic
   try {
     const render = scope.run(() => component.setup(props, { emit: (...args) => events.push(args) }));
     assert.equal(render().props['aria-busy'], true);
-    assert.ok(all(byClass(render(), 'common-list')[0]).some(node => node.props?.role === 'status'));
+    const loading = await renderToString(byClass(render(), 'common-list')[0]);
+    assert.match(loading, /role="status"/);
+    assert.match(loading, /bklog-dropdown-skeleton__item/);
     assert.equal(byClass(render(), 'common-header').length, 1);
-    assert.equal(find(render(), native.Empty), undefined);
+    assert.equal(find(render(), exceptionTag), undefined);
     props.isLoading = false;
-    assert.equal(find(render(), native.Empty).props.title, '暂无数据');
+    assert.equal(render().props['aria-busy'], false);
+    assertEmptyState(render(), 'empty', '暂无数据');
     const record = { id: 7, name: 'Saved', addition: [{ field: 'host', value: ['a'] }], search_mode: 'ui' };
     props.list = [record];
+    assert.equal(find(render(), exceptionTag), undefined);
     byClass(render(), 'common-row')[0].props.onClick();
     assert.deepEqual(events[0], ['value-click', record]);
     const event = mouse();
@@ -262,29 +288,40 @@ test('history list keeps loading, source row events and item/all delete semantic
   }
 });
 
-test('native search empty title preserves both frozen V2 locale strings', () => {
-  const keys = JSON.parse(
-    readFileSync(new URL('../src/platform/i18n/legacy-message-keys.json', import.meta.url), 'utf8'),
-  );
-  const zh = JSON.parse(readFileSync(new URL('../src/platform/i18n/messages/zh-cn.json', import.meta.url), 'utf8'));
-  const en = JSON.parse(readFileSync(new URL('../src/platform/i18n/messages/en.json', import.meta.url), 'utf8'));
-  const id = keys['bk.exception.searchEmpty'];
-  assert.equal(zh[id], '搜索为空');
-  assert.equal(en[id], 'Search Is Empty');
-  assert.match(
-    readFileSync(new URL('index-set-list.tsx', root), 'utf8'),
-    /title=\{type === 'search-empty' \? \$t\('bk.exception.searchEmpty'\)/,
-  );
+test('index options switch between empty and search-empty when metadata arrives during a search', () => {
+  const c = setup({});
+  try {
+    find(c.render(), native.Input).props.onChange('missing');
+    c.timers[0].flush();
+    assertEmptyState(c.render(), 'empty', '暂无数据');
+    c.state.list = [node('a', 'Demo')];
+    assertEmptyState(c.render(), 'search-empty', '搜索无结果');
+    c.state.list = [node('a', 'Demo'), node('b', 'Missing')];
+    assert.equal(find(c.render(), exceptionTag), undefined);
+    assert.equal(byClass(c.render(), 'index-set-item').length, 1);
+    assert.ok(text(byClass(c.render(), 'index-set-item')[0]).includes('Missing'));
+  } finally {
+    c.stop();
+  }
 });
 
-test('index options show row skeletons without hiding filters while the first request is pending', () => {
+test('index options show row skeletons without hiding filters while the first request is pending', async () => {
   const c = setup({ loading: true });
   try {
     assert.equal(byClass(c.render(), 'bklog-v3-content-filter').length, 1);
-    assert.equal(byClass(c.render(), 'bklog-v3-index-set-list')[0].props['aria-busy'], 'true');
-    assert.equal(find(c.render(), native.Empty), undefined);
+    const list = byClass(c.render(), 'bklog-v3-index-set-list')[0];
+    assert.equal(list.props['aria-busy'], 'true');
+    const loading = await renderToString(list);
+    assert.match(loading, /role="status"/);
+    assert.match(loading, /bklog-list-skeleton--fields/);
+    assert.match(loading, /bklog-list-skeleton__row/);
+    assert.equal(find(c.render(), exceptionTag), undefined);
     c.state.loading = false;
-    assert.equal(find(c.render(), native.Empty).props.title, '暂无数据');
+    assertEmptyState(c.render(), 'empty', '暂无数据');
+    c.state.list = [node('a', 'Demo')];
+    c.state.loading = true;
+    assert.equal(byClass(c.render(), 'index-set-item').length, 1);
+    assert.equal(find(c.render(), exceptionTag), undefined);
   } finally {
     c.stop();
   }

@@ -6,7 +6,7 @@ import ts from 'typescript';
 import * as Vue from 'vue';
 
 function fixture() {
-  const source = readFileSync(new URL('../src/features/collection/current/components/list-main/table-list/table-list-v2.tsx', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../src/features/collection/current/components/list-main/table-list/table-list.tsx', import.meta.url), 'utf8');
   const start = source.indexOf('    const renderParentIndexSetCell');
   const end = source.indexOf('    const settingFields', start);
   const saves = [], auth = [];
@@ -29,7 +29,7 @@ function fixture() {
   return { row, render, state, context, saves, auth, trigger };
 }
 
-test('index-set cell retains the V2 trigger, search, multi-select draft and close submission contracts', () => {
+test('index-set cell supports search and multi-select drafts and submits on close', () => {
   const f = fixture();
   let node = f.render(f.row);
   assert.equal(node.type, f.context.TSelect);
@@ -70,15 +70,28 @@ test('index-set cell preserves readonly and request-permission branches', () => 
 });
 
 
-test('updating index-set cell cannot reopen its editor from the custom trigger', () => {
+test('index-set cell shows a skeleton and blocks repeat edits until the update finishes', () => {
   const f = fixture();
   f.state.updatingIndexSetRowId.value = 1;
   const node = f.render(f.row);
   assert.equal(node.props.disabled, true);
   const trigger = f.trigger(node.props.valueDisplay());
   assert.equal(trigger.props['aria-busy'], true);
-  assert.ok(trigger.children.some(child => child?.props?.class === 'index-set-update-spinner'));
+  assert.match(trigger.props.class, /\btag-more-select-trigger\b/);
+  assert.match(trigger.props.class, /\bis-updating\b/);
+  const styles = readFileSync(new URL('../src/features/collection/current/components/list-main/table-list/table-list.scss', import.meta.url), 'utf8');
+  assert.match(styles, /&\.is-updating\s*\{[\s\S]*?&::before,\s*&::after\s*\{\s*@include loading-shimmer;/);
   trigger.props.onClick({});
   assert.equal(f.state.editingIndexSetRowId.value, '');
+  assert.equal(f.saves.length, 0);
+
+  f.state.updatingIndexSetRowId.value = '';
+  const ready = f.render(f.row);
+  const restored = f.trigger(ready.props.valueDisplay());
+  assert.equal(ready.props.disabled, false);
+  assert.equal(restored.props['aria-busy'], false);
+  assert.doesNotMatch(restored.props.class, /\bis-updating\b/);
+  restored.props.onClick({});
+  assert.equal(f.state.editingIndexSetRowId.value, 1);
   assert.equal(f.saves.length, 0);
 });

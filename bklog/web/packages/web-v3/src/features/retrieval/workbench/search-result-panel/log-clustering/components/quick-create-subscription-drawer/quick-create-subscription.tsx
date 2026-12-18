@@ -35,7 +35,6 @@ import CreateSubscriptionForm from './create-subscription-form';
 
 import type { TestSendingTarget } from './types/index';
 
-
 interface IProps {
   modelValue?: boolean;
 
@@ -115,7 +114,7 @@ class QuickCreateSubscription extends tsc<IProps> {
         <t-drawer
           v-slots={{
             body: () => (this.modelValue) ? (
-              <div>
+              <div class='quick-create-subscription-layout'>
                 <div class='quick-create-subscription-slider-container'>
                   {/* @ts-ignore */}
                   <create-subscription-form

@@ -8,6 +8,7 @@
 项目维护的必读技能统一存放在 [skills/required/](skills/required/)。每次任务开始时先核对以下条件，修改前读取并执行所有命中的技能，无需用户点名。多项命中时先执行通用技能，再叠加专项要求；交付前按最终差异复核。
 
 - **所有包及共享脚本的问题修复、功能变更** → [变更安全与回归检查](skills/required/change-safety/SKILL.md)：先复现问题或建立行为基线，最小化修改，验证目标结果、已有功能和副作用。
+- **所有包及共享脚本的功能、组件或测试新增、变更、迁移和移除** → [测试用例与图谱同步维护](skills/required/test-graph-sync/SKILL.md)：同步更新或删除相关用例，复核模块测试索引、依赖关系图谱和组件图谱。
 - **V3 页面布局、控件、样式或主题变更** → [设计系统](skills/required/design-system/SKILL.md)：核对设计 Token、组件规范和样式门禁。
 - **V3 弹窗、抽屉、下拉、提示层或层级问题** → [浮层与 z-index 管理](skills/required/overlay-z-index/SKILL.md)：核对挂载、层级、互斥与销毁行为。
 

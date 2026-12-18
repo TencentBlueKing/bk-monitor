@@ -28,108 +28,113 @@ import { test } from 'node:test';
 import ts from 'typescript';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { reactive, effect, stop } from 'vue';
+import { reactive, effect, stop, toRaw } from 'vue';
 import { createPinia } from 'pinia';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
+
 const { useCollectionStore } = loadTypeScript(
   new URL('../src/app/state/domains/collection-store.ts', import.meta.url),
   { '../pinia': { resolveApplicationPinia: (p) => p } },
 );
-const sourceRequire = createRequire(new URL('../package.json', import.meta.url));
-const { parse } = sourceRequire('@babel/parser');
-function load(relativePath) {
-  const url = new URL(relativePath, import.meta.url);
-  let source = readFileSync(url, 'utf8');
-  if (url.pathname.endsWith('.ts'))
-    source = ts.transpileModule(source, {
-      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-    }).outputText;
-  const ast = parse(source, { sourceType: 'module' });
-  const edits = [];
-  for (const node of ast.program.body) {
-    if (node.type === 'ImportDeclaration') edits.push({ start: node.start, end: node.end, text: '' });
-    if (node.type === 'ExportNamedDeclaration' && node.declaration)
-      edits.push({ start: node.start, end: node.declaration.start, text: '' });
-    if (node.type === 'ExportDefaultDeclaration')
-      edits.push({ start: node.start, end: node.start + 'export default'.length, text: 'module.exports =' });
-  }
-  for (const edit of edits.sort((a, b) => b.start - a.start))
-    source = source.slice(0, edit.start) + edit.text + source.slice(edit.end);
+
+function loadMutations() {
+  const url = new URL('../src/app/state/mutations/index.js', import.meta.url);
+  const { outputText } = ts.transpileModule(readFileSync(url, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
   const effects = [];
-  const cache = new Proxy(
-    {},
-    {
-      get:
-        (_, name) =>
-        (...args) => {
-          effects.push([name, ...JSON.parse(JSON.stringify(args))]);
-          return Promise.resolve();
-        },
-    },
-  );
+  // Snapshot each write before the next mutation changes the same reactive object.
+  const record = (name) => async (...args) => {
+    effects.push([name, ...structuredClone(args.map(toRaw))]);
+  };
+  const storeCacheService = {
+    setLocalStorageMirror: record('setLocalStorageMirror'),
+    setApiCache: record('setApiCache'),
+  };
   const context = {
-    module: { exports: {} },
+    exports: {},
     console,
-    storeCacheService: cache,
-    BkLogGlobalStorageKey: 'GLOBAL',
+    require(id) {
+      if (id === '@/platform/persistence/index') return { storeCacheService };
+      if (id === '../default-values.ts') return { BkLogGlobalStorageKey: 'GLOBAL' };
+      return {};
+    },
     localStorage: { setItem: (...args) => effects.push(['localStorage', ...args]) },
   };
-  context.Vue = {
-    set: (object, key, value) => (object[key] = value),
-    delete: (object, key) => {
-      delete object[key];
-    },
-  };
-  context.vue = context.Vue;
-  context.set = context.Vue.set;
-  if (relativePath.includes('/app/state/mutations/'))
-    source += '\nmodule.exports={updateAiMode,updateStorage,updateApiError,deleteApiError};';
-  vm.runInNewContext(source, context, { filename: fileURLToPath(url) });
-  return { value: context.module.exports, effects };
+  vm.runInNewContext(outputText, context, { filename: fileURLToPath(url) });
+  return { mutations: context.exports, effects };
 }
-const plain = (value) => JSON.parse(JSON.stringify(value));
-test('native mutations retain source state and persistence effects while Vue3 tracks new keys', () => {
-  const source = load('../../web-v2/src/store/mutations/index.js');
-  const native = load('../src/app/state/mutations/index.js');
-  const initial = () => ({ aiMode: {}, storage: {}, apiErrorInfo: {} });
-  const oldState = initial();
-  const state = reactive(initial());
-  let errorText;
+
+test('native mutations persist storage and API errors while Vue tracks added and deleted keys', (t) => {
+  const { mutations, effects } = loadMutations();
+  const state = reactive({ aiMode: {}, storage: {}, apiErrorInfo: {} });
+  const errorChanges = [];
   const runner = effect(() => {
-    errorText = state.apiErrorInfo.search;
+    errorChanges.push(state.apiErrorInfo.search);
   });
-  for (const [method, payload] of [
-    ['updateAiMode', { enabled: true }],
-    ['updateStorage', { width: 240 }],
-    ['updateApiError', { apiName: 'search', errorMessage: 'failed' }],
-    ['deleteApiError', 'search'],
-  ]) {
-    source.value[method](oldState, payload);
-    native.value[method](state, payload);
-    assert.deepEqual(plain(state), plain(oldState));
-    if (method === 'updateApiError') assert.equal(errorText, 'failed');
-  }
-  assert.equal(errorText, undefined);
-  assert.deepEqual(plain(native.effects), plain(source.effects));
-  stop(runner);
+  t.after(() => stop(runner));
+
+  mutations.updateAiMode(state, { enabled: true });
+  assert.deepEqual(state, { aiMode: { enabled: true }, storage: {}, apiErrorInfo: {} });
+  assert.deepEqual(effects, []);
+
+  mutations.updateStorage(state, { width: 240 });
+  const stored = { aiMode: { enabled: true }, storage: { width: 240 }, apiErrorInfo: {} };
+  const writes = [
+    ['localStorage', 'GLOBAL', '{"width":240}'],
+    ['setLocalStorageMirror', 'GLOBAL', { width: 240 }],
+  ];
+  assert.deepEqual(state, stored);
+  assert.deepEqual(effects, writes);
+
+  mutations.updateApiError(state, { apiName: 'search', errorMessage: 'failed' });
+  assert.deepEqual(state, { ...stored, apiErrorInfo: { search: 'failed' } });
+  assert.deepEqual(errorChanges, [undefined, 'failed']);
+  writes.push(['setApiCache', 'store/api-error-info', 'default', { search: 'failed' }]);
+  assert.deepEqual(effects, writes);
+
+  mutations.deleteApiError(state, 'search');
+  assert.deepEqual(state, stored);
+  assert.deepEqual(errorChanges, [undefined, 'failed', undefined]);
+  assert.deepEqual(effects, [...writes, ['setApiCache', 'store/api-error-info', 'default', {}]]);
 });
-test('collection upgrade preserves replace/patch semantics, including newly introduced keys', () => {
-  const source = load('../../web-v2/src/store/collect.js').value;
-  const native = useCollectionStore(createPinia());
-  const a = structuredClone(source.state),
-    b = native.$state;
-  for (const [method, payload] of [
-    ['setCurCollect', { id: 1 }],
-    ['updateCurCollect', { id: 2, name: 'source' }],
-    ['updateCurIndexSet', { id: 3 }],
-    ['updateScenarioMap', { container: true }],
-    ['updateExportCollectObj', { collectID: 4 }],
-  ]) {
-    source.mutations[method](a, payload);
-    native[method](payload);
-    assert.deepEqual(plain(a), plain(b));
-  }
+
+test('collection store replaces selections but patches current collection keys in place', () => {
+  const store = useCollectionStore(createPinia());
+  const expected = {
+    curCollect: {},
+    curIndexSet: {},
+    scenarioMap: null,
+    exportCollectObj: { collectID: null, syncType: [], collect: {} },
+  };
+  assert.deepEqual(store.$state, expected);
+
+  store.setCurCollect({ id: 1 });
+  expected.curCollect = { id: 1 };
+  assert.deepEqual(store.$state, expected);
+  const selected = store.curCollect;
+  store.updateCurCollect({ id: 2, name: 'sample' });
+  expected.curCollect = { id: 2, name: 'sample' };
+  assert.equal(store.curCollect, selected);
+  assert.deepEqual(store.$state, expected);
+
+  store.updateCurIndexSet({ id: 3 });
+  expected.curIndexSet = { id: 3 };
+  assert.deepEqual(store.$state, expected);
+  store.updateScenarioMap({ container: true });
+  expected.scenarioMap = { container: true };
+  assert.deepEqual(store.$state, expected);
+  store.updateExportCollectObj({ collectID: 4 });
+  expected.exportCollectObj = { collectID: 4 };
+  assert.deepEqual(store.$state, expected);
+
+  store.updateCurCollect({ id: 5 });
+  expected.curCollect = { id: 5, name: 'sample' };
+  assert.deepEqual(store.$state, expected);
+  store.setCurCollect({ id: 6 });
+  expected.curCollect = { id: 6 };
+  assert.notEqual(store.curCollect, selected);
+  assert.deepEqual(store.$state, expected);
 });

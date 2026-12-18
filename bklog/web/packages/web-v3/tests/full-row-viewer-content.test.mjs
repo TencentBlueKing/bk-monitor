@@ -40,7 +40,7 @@ const ranges = loadTypeScript(new URL('core/highlight-range.ts', retrieval));
 const highlight = loadTypeScript(new URL('core/page-highlight.ts', retrieval), {
   vue: Vue,
   './highlight-range': ranges,
-  './static.util.ts': loadTypeScript(new URL('core/static.util.ts', retrieval)),
+  '@/shared/utils/search-regexp': loadTypeScript(new URL('../../shared/utils/search-regexp.ts', retrieval)),
 });
 const markedJson = loadTypeScript(new URL('core/marked-json.ts', retrieval), { './highlight-range': ranges });
 
