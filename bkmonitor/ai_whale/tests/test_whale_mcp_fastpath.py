@@ -1963,6 +1963,63 @@ def _project_analysis(analysis):
     return _project_diagnosis(report, actor=_actor(), bk_biz_id=2, alert_id="123")
 
 
+@pytest.mark.parametrize("source", ["alert", "incident", "suggestion"])
+def test_loaded_conclusion_ignores_problem_and_scope(monkeypatch, source):
+    from ai_agent.services import alert_diagnosis_cards as cards
+    from ai_whale.mcp.alert_evidence import _project_diagnosis
+
+    alert_id = "1" + "0" * 10
+    doc = SimpleNamespace(
+        id=alert_id, event=SimpleNamespace(bk_biz_id=2), bk_tenant_id="tenant", alert_name="test alert", severity=2
+    )
+    monkeypatch.setitem(
+        sys.modules, "bkmonitor.documents", SimpleNamespace(AlertDocument=Mock(mget=lambda **kw: [doc]))
+    )
+    monkeypatch.setattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False, raising=False)
+    analysis = {"alert_group": {"alert_ids": [alert_id, "2"], "count": 2}, "handling_suggestions": "retry"}
+    raw = {"status": "succeeded", "is_mock": False, "analysis": analysis}
+    if source == "alert":
+        analysis["alert_summary"] = {"alert_cause_reason": "timeout"}
+    elif source == "incident":
+        raw.update(
+            status="incident_context",
+            subject={"type": "alert", "alert_id": alert_id},
+            incident_context={"incident_id": "3", "summary": "timeout"},
+        )
+    projected = cards.project_alert_analysis_result(raw, components=["report"], alert_id=alert_id)
+    monkeypatch.setattr(cards, "_fetch_standalone_alert_analysis", Mock(return_value=projected))
+    report = cards.load_and_project_alert_diagnosis(
+        alert_id=alert_id, bk_biz_id=2, components=["report"], tenant_id="tenant"
+    )
+    fields = report["cards"][0]["data"]["fields"]
+    assert fields[0]["label"] == "告警问题："
+    if source == "incident":
+        assert _project_diagnosis(report)["status"] == "forbidden"
+        monkeypatch.setattr("ai_whale.mcp.alert_evidence.authorize_incident_view", lambda *_: None)
+    else:
+        assert fields[1]["label"] == "分析范围："
+    result = _project_diagnosis(report, actor=_actor(), bk_biz_id=2, alert_id=alert_id)
+    if source == "suggestion":
+        assert not result["summary"] and "conclusion" not in result
+        assert result["suggestions"] == ["retry"]
+    else:
+        assert result["summary"] == result["conclusion"] == "timeout"
+
+
+def test_conclusion_prefers_cause_then_summary_then_substantive_finding():
+    from ai_whale.mcp.alert_evidence import _project_diagnosis
+
+    fields = [{"label": "数据范围：", "value": "scope"}, {"label": "分析方式：", "value": "group"}]
+    report = {"status": "ready", "cards": [{"card_type": "alert_conclusion", "data": {"fields": fields}}]}
+    assert _project_diagnosis(report)["status"] == "not_found"
+    fields.append({"label": "现象", "value": "symptom"})
+    assert _project_diagnosis(report)["summary"] == "symptom"
+    fields.append({"label": "影响程度", "value": "impact", "panel": "summary"})
+    assert _project_diagnosis(report)["summary"] == "impact"
+    fields.append({"label": "告警原因：", "value": "cause"})
+    assert _project_diagnosis(report)["summary"] == "cause"
+
+
 def test_suggestion_body_is_redacted_before_splitting_lines():
     payload = json.dumps({"zone": "west", "auth": [{"tags.token": "private_value"}]}, indent=2)
     result = _project_analysis({"handling_suggestions": f"1. inspect\n2. detail: {payload}\n3. retry"})
@@ -1983,6 +2040,33 @@ def test_promql_suggestion_keeps_selectors_and_neighboring_lines():
     sensitive = _project_analysis({"handling_suggestions": 'rate(total{token=~"private_value"}[5m])\nretry'})
     assert "private_value" not in str(sensitive)
     assert sensitive["suggestions"][-1] == "retry"
+
+
+def test_promql_suggestion_preserves_regex_only_in_safe_selectors():
+    query = 'rate(total{code=~"4..|5..",method!~"[GP].*",path=~"/v[0-9]{2}"}[5m])'
+    other = 'errors{zone="west"}'
+    text = f"1. check {query} + {other}\n2. [link](https://example.org) | retry"
+    result = _project_analysis({"handling_suggestions": text})
+    assert result["suggestions"] == [f"check {query} + {other}", "link(example.org) retry"]
+    unsafe = 'errors{token=~"private_value|other",job=~"[link](https://example.org)",code=~"4..|5.."}'
+    shown = _project_analysis({"handling_suggestions": unsafe})["suggestions"][0]
+    assert 'code=~"4..|5.."' in shown
+    assert "private_value" not in shown and "https://" not in shown and "[link](" not in shown
+
+
+def test_promql_suggestion_does_not_weaken_neighboring_json_redaction():
+    query = 'latency{route=~"/api/[ab]|/jobs"}'
+    extra = json.dumps({"zone": "west", "pwd": "private_value", "labels.token": "private_token"}, indent=2)
+    result = _project_analysis({"handling_suggestions": f"1. {query} details: {extra}\r\n2. retry"})
+    line, next_step = result["suggestions"]
+    assert query in line and "west" in line and next_step == "retry"
+    assert "private_" not in str(result)
+
+
+def test_promql_suggestion_never_truncates_a_query_into_a_different_expression():
+    query = 'total{code=~"' + "a|" * 120 + 'b"}'
+    result = _project_analysis({"handling_suggestions": f"inspect\n{query}\nretry"})
+    assert result["suggestions"] == ["inspect", "查询建议过长，已省略。", "retry"]
 
 
 @pytest.mark.parametrize("body", ['{\n  "passwd": "private_value"', '[\n  {"cookie": "private_value"}'])
@@ -2047,6 +2131,40 @@ def test_trace_nested_sample_is_safe_before_publication_and_in_evidence(monkeypa
     assert len(staged) == 1 and "timeout" in str(staged[0]["spec"])
     assert "timeout" in result["trace_findings"][0]["error"]
     assert "private_value" not in str((staged, result))
+
+
+@pytest.mark.parametrize(
+    "field,message",
+    [
+        ("demo_log", "[Errno 111] Connection refused"),
+        ("error", "[ERROR] upstream timeout"),
+        ("demo_log", "dial tcp [::1]:8080"),
+    ],
+)
+def test_trace_plain_brackets_survive_card_and_evidence_redaction(monkeypatch, field, message):
+    from ai_agent.services.alert_diagnosis_cards import project_alert_analysis_result
+    from ai_whale.mcp.alert_evidence import _project_diagnosis
+
+    monkeypatch.setattr("ai_whale.mcp.alert_evidence.authorize_observability_tool", lambda *_a, **_kw: None)
+    row = {"app_name": "demo", field: f"{message} token=private_value"}
+    analysis = {"tool_call_results": {"trace_analysis": {"trace_messages_analysis": [row]}}}
+    report = project_alert_analysis_result(
+        {"status": "succeeded", "analysis": analysis}, components=["trace"], alert_id="123"
+    )
+    assert message in report["cards"][0]["data"]["items"][0]["error"]
+    result = _project_diagnosis(report, actor=_actor(), bk_biz_id=2, alert_id="123")
+    error = result["trace_findings"][0]["error"]
+    assert message.replace("[", "").replace("]", "") in error
+    assert "REDACTED" in error and "private_value" not in str((report, result))
+
+
+@pytest.mark.parametrize(
+    "fragment", ['[ERROR] {"credential":"private_value"', '[Errno 2] ["private_value"', "[::1] [private_value"]
+)
+def test_trace_ambiguous_brackets_stay_redacted(fragment):
+    from ai_agent.services.alert_diagnosis_cards import _trace_sample_to_text
+
+    assert _trace_sample_to_text(fragment) == "[REDACTED]"
 
 
 def test_trace_summary_without_visible_samples_requires_panel_permission(monkeypatch):

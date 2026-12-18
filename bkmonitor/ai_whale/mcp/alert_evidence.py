@@ -349,10 +349,27 @@ def _project_strategy_snapshot(raw: Any, severity: int | None) -> dict[str, Any]
 
 
 _NUMBERED_PREFIX_RE = re.compile(r"^\s*\d+[.、)）]\s*")
-_SOURCE_LABELS = frozenset({"数据来源"})
+_SOURCE_LABELS = frozenset({"数据来源", "结论来源"})
 _SUGGESTION_LABELS = frozenset({"处理建议"})
 _CONCLUSION_LABELS = frozenset({"告警原因", "关联故障结论"})
+_CONCLUSION_METADATA = frozenset({"告警问题", "分析范围", "数据范围", "分析方式", "已核验关联告警", "恢复中"})
 _PROMQL_LABEL = re.compile(r'[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*(=~|!~|!=|=)[ \t]*("(?:[^"\\\r\n]|\\.)*")[ \t]*([,}])')
+_PROMQL_RANGE = re.compile(r"\[(?:[0-9]+(?:ms|[smhdwy]))+\]")
+_PROMQL_REGEX_TOKEN = re.compile(r"\||\[[\w^.:+ -]+\]|\{[0-9]+(?:,[0-9]*)?\}")
+_SUGGESTION_BOUNDARY = re.compile(r"[\r\n]|" + _DESCRIPTION_CONTAINER.pattern)
+_SUGGESTION_LIMIT = 240
+
+
+def _safe_selector_value(key: str, op: str, value: str) -> str:
+    """Preserve regex syntax only in validated matchers. Never rewrite a pattern silently."""
+    assignment = f"{key}={value}"
+    if is_sensitive_key(key) or sanitize_value(assignment) != assignment:
+        return '"[REDACTED]"'
+    # Check the remaining text against the normal display policy, including links and control characters.
+    plain = _PROMQL_REGEX_TOKEN.sub("", value) if op in {"=~", "!~"} else value
+    if r"\"" in value or "](" in value or sanitize_untrusted_text(plain, max_length=len(plain)) != plain:
+        return '"[REDACTED]"'
+    return value
 
 
 def _suggestion_selector(text: str, start: int) -> tuple[str, int] | None:
@@ -363,28 +380,49 @@ def _suggestion_selector(text: str, start: int) -> tuple[str, int] | None:
     labels = []
     while match := _PROMQL_LABEL.match(text, pos):
         key, op, value, end = match.groups()
-        if is_sensitive_key(key, dotted_keys=True) or "{" in value or r"\"" in value:
-            value = '"[REDACTED]"'
-        labels.append(f"{key}{op}{value}")
+        labels.append(f"{key}{op}{_safe_selector_value(key, op, value)}")
         pos = match.end()
         if end == "}":
-            # Delimit labels explicitly because the display filter removes braces.
-            return " (" + ", ".join(labels) + ") ", pos
+            selector = "{" + ",".join(labels) + "}"
+            if window := _PROMQL_RANGE.match(text, pos):
+                return selector + window.group(), window.end()
+            return selector, pos
     return None
 
 
 def _suggestion_lines(text: str) -> list[str]:
-    """Redact complete JSON fragments before splitting numbered, possibly multiline suggestions."""
-    text = ROUTE_PARAMETER.sub(r":\1", text)
+    """Sanitize prose and JSON separately from validated selectors, including multiline JSON."""
+    if len(text) > MAX_JSON_DECODE_LEN and _DESCRIPTION_CONTAINER.search(text):
+        return []
+    text = ROUTE_PARAMETER.sub(r":\1", text) + "\n"
+    lines = []
     parts = []
+    has_selector = False
     pos = 0
     decoder = json.JSONDecoder()
-    while marker := _DESCRIPTION_CONTAINER.search(text, pos):
-        if len(text) > MAX_JSON_DECODE_LEN:
-            return []
-        parts.append(text[pos : marker.start()])
+    while marker := _SUGGESTION_BOUNDARY.search(text, pos):
+        chunk = text[pos : marker.start()]
+        if chunk:
+            clean = sanitize_untrusted_text(sanitize_value(chunk), max_length=_SUGGESTION_LIMIT + 1)
+            if chunk[0].isspace():
+                parts.append(" ")
+            parts.append(clean)
+            if chunk[-1].isspace():
+                parts.append(" ")
+        if marker.group() in ("\r", "\n"):
+            line = _NUMBERED_PREFIX_RE.sub("", "".join(parts).strip()).strip()
+            if len(line) > _SUGGESTION_LIMIT:
+                # Never return a partial selector that could be mistaken for a different query.
+                line = "查询建议过长，已省略。" if has_selector else line[: _SUGGESTION_LIMIT - 1] + "…"
+            if line:
+                lines.append(line)
+            parts.clear()
+            has_selector = False
+            pos = marker.end()
+            continue
         if selector := _suggestion_selector(text, marker.start()):
             labels, pos = selector
+            has_selector = True
             parts.append(labels)
             continue
         try:
@@ -392,10 +430,10 @@ def _suggestion_lines(text: str) -> list[str]:
         except (ValueError, RecursionError):
             # A malformed fragment has no reliable end. Do not expose its inner lines.
             return []
-        parts.append(_redacted_json(decode_json_containers(parsed, _depth=1)))
+        redacted = _redacted_json(decode_json_containers(parsed, _depth=1))
+        parts.append(sanitize_untrusted_text(sanitize_value(redacted), max_length=_SUGGESTION_LIMIT))
         pos = end
-    parts.append(text[pos:])
-    return "".join(parts).splitlines()
+    return lines
 
 
 def _is_linked_diagnosis(raw: dict[str, Any], cards: list[Any]) -> bool:
@@ -544,6 +582,8 @@ def _project_diagnosis(
     has_conclusion_card = False
     skipped_by_caller = False
     conclusion = ""
+    summary_fallback = ""
+    finding_fallback = ""
     findings: list[dict[str, str]] = []
     suggestions: list[str] = []
     dimension_findings: list[dict[str, Any]] = []
@@ -580,15 +620,14 @@ def _project_diagnosis(
             for field in data.get("fields") or []:
                 if not isinstance(field, dict):
                     continue
-                label = _sanitize_evidence_text(field.get("label"), max_length=40).rstrip("：:")
+                label = _sanitize_evidence_text(field.get("label"), max_length=40).rstrip("：: ")
                 raw_val = field.get("value")
                 if not isinstance(raw_val, str) or not raw_val.strip():
                     continue
                 if label in _SOURCE_LABELS:
                     continue
                 if field.get("panel") == "suggestion" or label in _SUGGESTION_LABELS:
-                    for line in _suggestion_lines(raw_val):
-                        item = _sanitize_evidence_text(_NUMBERED_PREFIX_RE.sub("", line).strip(), max_length=240)
+                    for item in _suggestion_lines(raw_val):
                         if item and item not in suggestions and len(suggestions) < 6:
                             suggestions.append(item)
                     continue
@@ -596,8 +635,15 @@ def _project_diagnosis(
                 if not clean_val:
                     continue
                 findings.append({"label": label or "结论", "value": clean_val})
-                if not conclusion and (field.get("panel") == "summary" or label in _CONCLUSION_LABELS):
-                    conclusion = clean_val
+                # The loader prepends the alert title as a summary field, even for suggestion-only reports.
+                if label in _CONCLUSION_METADATA:
+                    continue
+                if label in _CONCLUSION_LABELS:
+                    conclusion = conclusion or clean_val
+                elif field.get("panel") == "summary":
+                    summary_fallback = summary_fallback or clean_val
+                else:
+                    finding_fallback = finding_fallback or clean_val
 
         elif card_type == "alert_dimension":
             for row in (data.get("items") or [])[:5]:
@@ -699,8 +745,9 @@ def _project_diagnosis(
                         }
                     )
 
-    if not conclusion and findings:
-        conclusion = findings[0]["value"]
+    conclusion = conclusion or summary_fallback or finding_fallback
+    if not conclusion and not suggestions:
+        findings.clear()  # Metadata alone does not constitute a diagnosis.
     if not conclusion and not has_conclusion_card and not skipped_by_caller:
         conclusion = _extract_plain_diagnosis_summary(raw)
 

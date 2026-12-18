@@ -23,6 +23,10 @@ _REPORT_ORDER = ("conclusion", "dimension", "trace", "log", "event")
 MAX_JSON_DECODE_LEN = 4096
 _MAX_JSON_DECODE_DEPTH = 6
 _DIMENSION_SEPARATOR = re.compile(r"\s*,\s*")
+_TRACE_TEXT_BRACKET = re.compile(
+    r"\[(?:(?:errno|winerror) -?\d+|trace|debug|info|warn(?:ing)?|error|fatal|critical|(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4})\]",
+    re.IGNORECASE,
+)
 ROUTE_PARAMETER = re.compile(r"(?<=/)\{([A-Za-z_][A-Za-z0-9_.-]*)\}(?=/|[?,\s]|$)")
 _TIMELINE_FIELDS = ("begin_time", "end_time", "first_anomaly_time", "create_time", "latest_time", "duration")
 _ALERT_ID_RE = re.compile(r"^[0-9]{1,32}$")
@@ -1470,6 +1474,10 @@ def _trace_sample_to_text(value: Any, *, max_chars: int = 1000) -> str:
 
     if not isinstance(value, str | dict | list):
         return ""
+    # A log prefix or bracketed IPv6 address is not a JSON array. Any other opening
+    # bracket still goes through the bounded decoder, including after a known prefix.
+    if isinstance(value, str) and "{" not in value and "[" not in _TRACE_TEXT_BRACKET.sub("", value):
+        return sanitize_value(value).strip()[:max_chars]
     if isinstance(value, list):
         value = value[:5]
     try:
