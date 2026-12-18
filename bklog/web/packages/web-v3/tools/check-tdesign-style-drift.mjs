@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 const project = fileURLToPath(new URL('../', import.meta.url));
-const baselineFile = process.argv[2] || fileURLToPath(new URL('../../../analyze-info/reports/alignment-audit-20261112/tdesign-style-inventory.json', import.meta.url));
+const baselineFile = process.argv[2] || fileURLToPath(new URL('../ai-native/tdesign-style-inventory.json', import.meta.url));
 const baseline = JSON.parse(readFileSync(baselineFile, 'utf8'));
 // The original inventory is historical. Later reviews apply to exact file/class pairs only.
 const reviewed = process.argv[2] ? {} : JSON.parse(

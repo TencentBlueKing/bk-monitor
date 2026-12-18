@@ -300,7 +300,7 @@ web-v3/src/
 - 已删除 `platform/state/domain-store.ts`、`state-runtime.ts`、旧 action/getter 字典、旧 retrieve 定义、`map-helpers.ts`、`use-store.ts`。
 - 执行 `pnpm check:native-state`，同时检查脚本和 Vue 模板，防止旧接口及字符串命名空间 selector 回流。该检查不能替代真实业务验收。
 
-本批证据见 `analyze-info/reports/alignment-audit-20261112/实施记录-03-根状态原生Pinia与Monitor聚类验证.md`；尚有存量测试和类型错误，不能据此宣称全业务验收通过。
+尚有存量测试和类型错误，不能据此宣称全业务验收通过。
 
 ### 1. 能力清单（V2 均不存在）
 

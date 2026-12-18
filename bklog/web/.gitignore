@@ -128,7 +128,8 @@ tests/
 # Historical local capture inputs: never package or commit.
 /.aafe/.docs/
 /.aafe/runtime
-/migration-project/evidence
+/analyze-info/reports
+/migration-project
 
 # AAFE: local AI Coding state; do not commit.
 .aafe/
