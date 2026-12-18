@@ -146,6 +146,7 @@ class TransferEtlHandler(EtlHandler):
         clean_template_id_provided,
         sync_result_table,
         clustering_update,
+        scene_labels=None,
     ):
         # 2. 创建/更新索引集
         index_set = self._update_or_create_index_set(
@@ -190,6 +191,9 @@ class TransferEtlHandler(EtlHandler):
             self._update_clean_template(clean_template)
         if self.data.collector_scenario_id == CollectorScenarioEnum.CUSTOM.value:
             get_custom(self.data.custom_type).after_etl_hook(self.data)
+        if scene_labels is not None:
+            # 首次建表和恢复都使用实际保存的索引集 ID。空字典表示清除原有场景标签。
+            CollectorHandler.sync_scene_tags_to_index_set(index_set["index_set_id"], scene_labels)
         if sync_result_table and clustering_update:
             transaction.on_commit(clustering_update)
         return index_set
@@ -223,12 +227,18 @@ class TransferEtlHandler(EtlHandler):
 
     def _matches_result_table(self, table_id, etl_revision, storage_cluster_type, storage_cluster_id):
         """持有采集项锁时核实本次提交，信息不全时交给任务重试。"""
-        if not table_id or (self.data.table_id and self.data.table_id != table_id):
+        if not self.data.is_active or not table_id or (self.data.table_id and self.data.table_id != table_id):
+            return False
+        # 停用不会变更 ETL 版本。索引集更新会自动启用它，对账不能撤销后续的停用操作。
+        if (
+            self.data.index_set_id
+            and not LogIndexSet.objects.select_for_update().filter(pk=self.data.index_set_id, is_active=True).exists()
+        ):
             return False
         rt_info = TransferApi.get_result_table_uncached(params={"table_id": table_id})
-        if not rt_info or not rt_info.get("default_storage"):
+        if not rt_info or not rt_info.get("default_storage") or rt_info.get("is_enable") is None:
             raise RuntimeError("Missing result table metadata for reconciliation")
-        if rt_info["default_storage"] != storage_cluster_type:
+        if not rt_info["is_enable"] or rt_info["default_storage"] != storage_cluster_type:
             return False
 
         remote_revision = (rt_info.get("option") or {}).get(EtlStorage.ETL_REVISION_OPTION)
@@ -251,7 +261,7 @@ class TransferEtlHandler(EtlHandler):
             raise RuntimeError("Missing storage cluster metadata for reconciliation")
         return str(cluster["cluster_id"]) == str(storage_cluster_id)
 
-    @serialize_collector_update
+    @transaction.atomic
     def reconcile_local_state(
         self,
         *,
@@ -272,9 +282,13 @@ class TransferEtlHandler(EtlHandler):
         table_id=None,
         etl_revision=None,
         result_table_fields=None,
+        scene_labels=None,
         storage_switched=False,  # 兼容已入队的旧对账任务，聚类存储由 metadata 随源表下发
     ):
         """以 metadata 当前生效状态为准，幂等恢复 BKLog 本地索引集、存储类型与清洗缓存。"""
+        # 新旧任务都与启停操作按相同顺序锁定采集项和索引集。
+        self.data = CollectorConfig.objects.select_for_update().get(pk=self.collector_config_id)
+        self.storage_cluster_type = self.data.storage_cluster_type
         table_id = table_id or self.data.table_id
         if not self._matches_result_table(table_id, etl_revision, storage_cluster_type, storage_cluster_id):
             logger.warning(
@@ -321,6 +335,7 @@ class TransferEtlHandler(EtlHandler):
             clean_template_id_provided=clean_template_id_provided,
             sync_result_table=True,
             clustering_update=clustering_update,
+            scene_labels=scene_labels,
         )
 
     @serialize_collector_update
@@ -350,8 +365,14 @@ class TransferEtlHandler(EtlHandler):
         resave_v4_source=None,
         *args,
         sync_result_table=False,
+        prepare_v4=False,
+        sync_scene_tags=False,
         **kwargs,
     ):
+        if prepare_v4:
+            # patch_update 和本方法都会重新加锁读取，必须在最后一次读取后应用迁移意图。
+            self.data.enable_v4 = True
+
         # 未显式传入模板 ID 时沿用采集项当前关联，避免请求中的清洗参数与模板关联产生偏差。
         clean_template_id_provided = clean_template_id is not _CLEAN_TEMPLATE_ID_NOT_PROVIDED
         if not clean_template_id_provided:
@@ -483,6 +504,7 @@ class TransferEtlHandler(EtlHandler):
                 clean_template_id_provided=clean_template_id_provided,
                 sync_result_table=sync_result_table,
                 clustering_update=clustering_update,
+                scene_labels=labels if sync_scene_tags else None,
             )
         except Exception as err:
             if etl_revision:
@@ -490,6 +512,7 @@ class TransferEtlHandler(EtlHandler):
                     {
                         "table_id": self.data.table_id,
                         "etl_revision": etl_revision,
+                        "scene_labels": labels,
                         "result_table_fields": {
                             field: getattr(self.data, field)
                             for field in _RESULT_TABLE_FIELDS
@@ -563,6 +586,8 @@ class TransferEtlHandler(EtlHandler):
         es_shards=None,
         sync_result_table=False,
         labels=None,
+        *,
+        prepare_v4=False,
     ):
         from apps.log_databus.handlers.collector import CollectorHandler
 
@@ -624,4 +649,6 @@ class TransferEtlHandler(EtlHandler):
             update_params["labels"] = labels
         if sync_result_table:
             update_params["sync_result_table"] = True
+        if prepare_v4:
+            update_params["prepare_v4"] = True
         return self.update_or_create(**update_params)

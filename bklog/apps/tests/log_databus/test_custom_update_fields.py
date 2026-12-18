@@ -1,5 +1,6 @@
 """自定义上报局部更新不应把预读到的定位、排序字段覆盖回索引集。"""
 
+from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase, TestCase
@@ -8,6 +9,7 @@ from apps.log_databus.handlers.collector import base as collector
 from apps.log_databus.handlers.etl import base as etl
 from apps.log_databus.handlers.etl import transfer
 from apps.log_databus.handlers.etl_storage import base as storage_base
+from apps.log_databus.management.commands import migrate_log_collectors_to_v4 as migration
 from apps.log_databus.models import CollectorConfig
 from apps.log_databus.serializers import CollectorEtlStorageSerializer, CustomUpdateSerializer
 from apps.log_search.models import LogIndexSet
@@ -82,6 +84,176 @@ class TestCollectorUpdateGuard(TestCase):
             "storage_replies": 0,
         }
 
+    def test_v4_preview_and_stopped_preparation_use_locked_custom_handler(self):
+        table_id = self.config.table_id
+        CollectorConfig.objects.filter(pk=self.config.pk).update(enable_v4=False)
+        detail = {**self.params, "storage_shards_nums": 1}
+        table = {"table_id": table_id, "bk_data_id": self.config.bk_data_id, "is_enable": True}
+
+        def capture(params):
+            raise migration.PayloadCaptured(params)
+
+        def prepare_stopped(params):
+            self.assertIs(params["is_enable"], False)
+            self.assertTrue(migration.get_clean_rules(params))
+            table["option"] = params["option"]
+
+        with (
+            patch.object(migration, "get_request_for_collector"),
+            patch.object(migration, "temporary_request", return_value=nullcontext()),
+            patch.object(migration, "check_es_index", return_value=("", None)),
+            patch.object(transfer, "StorageHandler") as storage,
+            patch.object(collector.CollectorHandler, "retrieve", return_value=detail),
+            patch.object(collector.CollectorHandler, "get_clean_stash", return_value=None),
+            patch.object(storage_base, "get_es_config", return_value={"ES_DATE_FORMAT": "%Y%m%d", "ES_SLICE_GAP": 1}),
+            patch.object(transfer.TransferApi, "get_result_table", return_value=table),
+            patch.object(migration.collector_tasks, "modify_result_table_sync", side_effect=prepare_stopped) as submit,
+        ):
+            storage.return_value.get_cluster_info_by_id.return_value = {"cluster_config": {"version": "7.x"}}
+            # 用普通保存路径生成同一采集项的 V3 基线，迁移必须保留字段且增加 V4 规则。
+            with patch.object(migration.collector_tasks, "modify_result_table_sync", side_effect=capture):
+                with self.assertRaises(migration.PayloadCaptured) as captured:
+                    transfer.TransferEtlHandler(self.config.pk).patch_update(sync_result_table=True)
+            table.update(captured.exception.params)
+            self.assertFalse(migration.get_clean_rules(table))
+            for active, expected in ((True, "WOULD_MIGRATE"), (False, "WOULD_PREPARE_V4")):
+                CollectorConfig.objects.filter(pk=self.config.pk).update(is_active=active)
+                LogIndexSet.objects.filter(pk=self.index.pk).update(is_active=active)
+                table["is_enable"] = active
+                state = {}
+                status, _ = migration.migrate_one(self.config.pk, "system", 1, False, state)
+                self.assertEqual(status, expected)
+                self.assertTrue(state["rules"])
+                self.config.refresh_from_db()
+                self.assertFalse(self.config.enable_v4)
+                submit.assert_not_called()
+            status, _ = migration.migrate_one(self.config.pk, "system", 1, True, {})
+            self.assertEqual(status, "PREPARED_V4")
+            submit.assert_called_once()
+        self.config.refresh_from_db()
+        self.index.refresh_from_db()
+        self.assertTrue(self.config.enable_v4)
+        self.assertFalse(self.config.is_active)
+        self.assertFalse(self.index.is_active)
+
+    def test_reconciliation_does_not_reactivate_stopped_resources(self):
+        handler = transfer.TransferEtlHandler(self.config.pk)
+        table_id = self.config.table_id
+        remote = {
+            "table_id": table_id,
+            "bk_data_id": self.config.bk_data_id,
+            "default_storage": "elasticsearch",
+            "option": {"bklog_etl_revision": "first"},
+        }
+        with (
+            patch.object(transfer.TransferApi, "get_result_table_uncached", return_value=remote),
+            patch.object(
+                transfer.TransferApi,
+                "get_result_table_storage",
+                return_value={table_id: {"cluster_config": {"cluster_id": 2}}},
+            ),
+            patch.object(handler, "_persist_local_state") as persist,
+        ):
+            for active, enabled, index_active in (
+                (False, False, False),
+                (False, True, True),
+                (True, False, True),
+                (True, True, False),
+            ):
+                with self.subTest(collector=active, result_table=enabled, index=index_active):
+                    CollectorConfig.objects.filter(pk=self.config.pk).update(is_active=active)
+                    LogIndexSet.objects.filter(pk=self.index.pk).update(is_active=index_active)
+                    remote["is_enable"] = enabled
+                    result = handler.reconcile_local_state(
+                        table_id=table_id,
+                        etl_revision="first",
+                        etl_config="bk_log_text",
+                        storage_cluster_id=2,
+                        storage_cluster_type="elasticsearch",
+                    )
+                    self.assertIsNone(result)
+                    persist.assert_not_called()
+                    self.index.refresh_from_db()
+                    self.assertEqual(self.index.is_active, index_active)
+
+    def test_legacy_reconciliation_checks_storage_and_recovers_active_collector(self):
+        CollectorConfig.objects.filter(pk=self.config.pk).update(
+            collector_scenario_id="row", storage_cluster_type="doris"
+        )
+        handler = transfer.TransferEtlHandler(self.config.pk)
+        state = {
+            "etl_config": "bk_log_text",
+            "storage_cluster_id": 2,
+            "storage_cluster_type": "elasticsearch",
+            "storage_switched": True,
+        }
+        remote = {"default_storage": "doris", "is_enable": True}
+        with (
+            patch.object(transfer.TransferApi, "get_result_table_uncached", return_value=remote),
+            patch.object(
+                transfer.TransferApi,
+                "get_result_table_storage",
+                return_value={self.config.table_id: {"cluster_config": {"cluster_id": 2}}},
+            ),
+            patch.object(
+                handler, "_update_or_create_index_set", return_value={"index_set_id": self.index.pk}
+            ) as update_index,
+            patch.object(collector.CollectorHandler, "create_clean_stash") as stash,
+        ):
+            self.assertIsNone(handler.reconcile_local_state(**state))
+            update_index.assert_not_called()
+            remote["default_storage"] = "elasticsearch"
+            self.assertEqual(handler.reconcile_local_state(**state), {"index_set_id": self.index.pk})
+            update_index.assert_called_once()
+            stash.assert_called_once()
+        self.config.refresh_from_db()
+        self.assertEqual(self.config.storage_cluster_type, "elasticsearch")
+        self.index.refresh_from_db()
+        self.assertEqual(self.index.fields_snapshot, {})
+
+    def test_scene_tag_failure_enqueues_recovery_and_restores_tags(self):
+        labels = {"scene": "sample"}
+        handler = collector.CollectorHandler(data=self.config)
+        with (
+            patch.object(handler, "build_bk_data_name", return_value=self.config.bk_data_name),
+            patch.object(handler, "build_scene_labels", return_value=labels),
+            patch.object(handler, "obtain_parent_index_set_ids"),
+            patch.object(collector, "IndexSetHandler"),
+            patch.object(transfer, "StorageHandler") as storage,
+            patch.object(storage_base.TransferApi, "get_result_table", return_value={"table_id": self.config.table_id}),
+            patch.object(storage_base, "get_es_config", return_value={"ES_DATE_FORMAT": "%Y%m%d", "ES_SLICE_GAP": 1}),
+            patch("apps.log_databus.tasks.collector.modify_result_table_sync") as submit,
+            patch("apps.log_databus.tasks.collector.reconcile_collector_etl_local_state.delay") as enqueue,
+            patch.object(transfer, "get_request_username", return_value="tester"),
+            patch.object(collector.CollectorHandler, "create_clean_stash"),
+            patch.object(etl.IndexSetHandler, "update", return_value=self.index),
+        ):
+            storage.return_value.get_cluster_info_by_id.return_value = {"cluster_config": {"version": "7.x"}}
+            with patch.object(collector.IndexSetTag, "get_tag_id", side_effect=RuntimeError("tag unavailable")):
+                with self.assertRaisesRegex(RuntimeError, "tag unavailable"):
+                    handler.custom_update(
+                        collector_config_name="sample", category_id="application", storage_cluster_id=2
+                    )
+            enqueue.assert_called_once()
+            state = enqueue.call_args.kwargs["local_state"]
+            self.assertEqual(state["scene_labels"], labels)
+            remote = {**submit.call_args.args[0], "is_enable": True}
+            with (
+                patch.object(transfer.TransferApi, "get_result_table_uncached", return_value=remote),
+                patch.object(
+                    transfer.TransferApi,
+                    "get_result_table_storage",
+                    return_value={self.config.table_id: {"cluster_config": {"cluster_id": 2}}},
+                ),
+            ):
+                transfer.TransferEtlHandler(self.config.pk).reconcile_local_state(**state)
+            submit.assert_called_once()
+        self.index.refresh_from_db()
+        self.assertEqual(
+            self.index.tag_ids,
+            [str(collector.IndexSetTag.get_tag_id("scene", value="sample", tag_type=collector.TAG_TYPE_SCENE))],
+        )
+
     def _fail_initial_write(self, *, fail_table_save=False):
         CollectorConfig.objects.filter(pk=self.config.pk).update(table_id=None, index_set_id=None, enable_v4=False)
         handler = transfer.TransferEtlHandler(self.config.pk)
@@ -105,7 +277,9 @@ class TestCollectorUpdateGuard(TestCase):
         ):
             storage.return_value.get_cluster_info_by_id.return_value = {"cluster_config": {"version": "7.x"}}
             with self.assertRaisesRegex(RuntimeError, "local write failed"):
-                handler.update_or_create(**self.params, username="tester")
+                handler.update_or_create(
+                    **self.params, username="tester", labels={"scene": "initial"}, sync_scene_tags=True
+                )
         self.config.refresh_from_db()
         self.assertIsNone(self.config.table_id)
         self.assertFalse(self.config.enable_v4)
@@ -129,7 +303,13 @@ class TestCollectorUpdateGuard(TestCase):
             self.assertEqual(kwargs["indexes"][0]["result_table_id"], table_id)
             return self.index
 
-        remote = {"table_id": table_id, "bk_data_id": 3, "default_storage": "elasticsearch", "option": option}
+        remote = {
+            "table_id": table_id,
+            "bk_data_id": 3,
+            "default_storage": "elasticsearch",
+            "option": option,
+            "is_enable": True,
+        }
         with (
             patch.object(transfer.TransferApi, "get_result_table_uncached", return_value=remote) as get_table,
             patch.object(transfer.TransferApi, "get_result_table_storage") as get_storage,
@@ -154,6 +334,11 @@ class TestCollectorUpdateGuard(TestCase):
         self.assertEqual(self.config.index_set_id, self.index.pk)
         self.assertTrue(self.config.enable_v4)
         self.assertEqual(self.config.storage_replies, 0)
+        self.index.refresh_from_db()
+        self.assertEqual(
+            self.index.tag_ids,
+            [str(collector.IndexSetTag.get_tag_id("scene", value="initial", tag_type=collector.TAG_TYPE_SCENE))],
+        )
 
     def test_delayed_reconciliation_cannot_overwrite_newer_same_cluster_write(self):
         self.assertEqual(transfer.TransferApi.get_result_table_uncached.cache_time, 0)
@@ -184,7 +369,7 @@ class TestCollectorUpdateGuard(TestCase):
             first = submit.call_args.args[0]
             self.assertEqual(state["etl_revision"], first["option"]["bklog_etl_revision"])
             handler.update_or_create(**self.params, target_fields=["second"], username="tester")
-            latest = submit.call_args.args[0]
+            latest = {**submit.call_args.args[0], "is_enable": True}
             self.assertNotEqual(latest["option"]["bklog_etl_revision"], state["etl_revision"])
             with (
                 patch.object(transfer.TransferApi, "get_result_table_uncached", return_value=latest),

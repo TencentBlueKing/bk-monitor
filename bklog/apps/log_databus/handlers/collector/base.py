@@ -133,13 +133,12 @@ NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH = 256
 
 
 def serialize_collector_update(method):
-    """自定义上报、手动清洗和带版本的对账任务在同一把采集项锁下复核并写入。"""
+    """自定义上报和手动清洗在采集项锁下复核并写入。"""
 
     @wraps(method)
     def locked(self, *args, require_unbound_template=False, **kwargs):
         if (
             not require_unbound_template
-            and not kwargs.get("etl_revision")
             and getattr(self.data, "collector_scenario_id", None) != CollectorScenarioEnum.CUSTOM.value
         ):
             return method(self, *args, **kwargs)
@@ -729,8 +728,11 @@ class CollectorHandler:
                 "platform_index_visibility": platform_index_visibility,
                 "platform_index_filter": platform_index_filter,
             }
-            etl_handler.update_or_create(**etl_params)
-            self._sync_scene_tags_to_index_set(etl_params["labels"])
+            if self.data.etl_processor == ETLProcessorChoices.TRANSFER.value:
+                etl_handler.update_or_create(**etl_params, sync_scene_tags=True)
+            else:
+                etl_handler.update_or_create(**etl_params)
+                self._sync_scene_tags_to_index_set(etl_params["labels"])
 
         self._authorization_owners(self.data, owners)
 

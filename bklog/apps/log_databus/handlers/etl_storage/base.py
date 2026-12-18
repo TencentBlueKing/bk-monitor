@@ -1752,7 +1752,10 @@ class EtlStorage:
         fields_dict = fields_dict or {}
 
         # 存储配置 && 清洗配置
-        collector_config = {"etl_params": result_table_config.get("option", {})}
+        # 对账版本仅供内部核对，不属于可编辑的清洗参数。保留原始结果表选项。
+        etl_params = (result_table_config.get("option") or {}).copy()
+        etl_params.pop(cls.ETL_REVISION_OPTION, None)
+        collector_config = {"etl_params": etl_params}
         if result_table_storage:
             collector_config["storage_cluster_id"] = result_table_storage["cluster_config"]["cluster_id"]
             collector_config["storage_cluster_name"] = result_table_storage["cluster_config"].get("cluster_name", "")
