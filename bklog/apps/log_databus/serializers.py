@@ -2124,6 +2124,7 @@ class LogCollectorSerializer(serializers.Serializer):
     )
     exclude_not_completed = serializers.BooleanField(label=_("排除未完成的采集项"), default=False)
     exclude_not_data = serializers.BooleanField(label=_("排除无数据的采集项"), default=False)
+    exclude_terminated = serializers.BooleanField(label=_("排除已停用的采集项"), default=False)
     include_related_spaces = serializers.BooleanField(label=_("是否包含关联空间中的采集项"), default=False)
     visible_collectors_only = serializers.BooleanField(default=False)
 
