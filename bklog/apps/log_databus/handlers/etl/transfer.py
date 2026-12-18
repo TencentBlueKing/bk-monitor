@@ -21,6 +21,7 @@ the project delivered to anyone in the future.
 
 import copy
 from functools import partial
+from uuid import uuid4
 
 from django.conf import settings
 from django.db import transaction
@@ -50,6 +51,8 @@ from apps.utils.log import logger
 
 
 _CLEAN_TEMPLATE_ID_NOT_PROVIDED = object()
+# 只恢复随结果表提交的采集项属性，不能把整个采集项的旧快照写回。
+_RESULT_TABLE_FIELDS = ("enable_v4", "is_nanos", "storage_shards_nums", "storage_shards_size", "storage_replies")
 
 
 class TransferEtlHandler(EtlHandler):
@@ -185,6 +188,8 @@ class TransferEtlHandler(EtlHandler):
         )
         if clean_template_id_provided:
             self._update_clean_template(clean_template)
+        if self.data.collector_scenario_id == CollectorScenarioEnum.CUSTOM.value:
+            get_custom(self.data.custom_type).after_etl_hook(self.data)
         if sync_result_table and clustering_update:
             transaction.on_commit(clustering_update)
         return index_set
@@ -216,6 +221,36 @@ class TransferEtlHandler(EtlHandler):
                 enqueue_err,
             )
 
+    def _matches_result_table(self, table_id, etl_revision, storage_cluster_type, storage_cluster_id):
+        """持有采集项锁时核实本次提交，信息不全时交给任务重试。"""
+        if not table_id or (self.data.table_id and self.data.table_id != table_id):
+            return False
+        rt_info = TransferApi.get_result_table_uncached(params={"table_id": table_id})
+        if not rt_info or not rt_info.get("default_storage"):
+            raise RuntimeError("Missing result table metadata for reconciliation")
+        if rt_info["default_storage"] != storage_cluster_type:
+            return False
+
+        remote_revision = (rt_info.get("option") or {}).get(EtlStorage.ETL_REVISION_OPTION)
+        if etl_revision != remote_revision:
+            return False
+        if etl_revision:
+            if not rt_info.get("table_id") or rt_info.get("bk_data_id") is None:
+                raise RuntimeError("Missing result table identity for reconciliation")
+            if rt_info["table_id"] != table_id or str(rt_info["bk_data_id"]) != str(self.data.bk_data_id):
+                return False
+        elif not self.data.table_id or self.data.collector_scenario_id == CollectorScenarioEnum.CUSTOM.value:
+            # 旧任务无法证明自定义上报的字段仍然有效，也不能据此新建关联。
+            return False
+
+        storage_info = TransferApi.get_result_table_storage(
+            params={"result_table_list": table_id, "storage_type": storage_cluster_type}
+        )
+        cluster = ((storage_info or {}).get(table_id) or {}).get("cluster_config") or {}
+        if cluster.get("cluster_id") is None:
+            raise RuntimeError("Missing storage cluster metadata for reconciliation")
+        return str(cluster["cluster_id"]) == str(storage_cluster_id)
+
     @serialize_collector_update
     def reconcile_local_state(
         self,
@@ -234,39 +269,30 @@ class TransferEtlHandler(EtlHandler):
         user_fields=None,
         clean_template_id=None,
         clean_template_id_provided=False,
+        table_id=None,
+        etl_revision=None,
+        result_table_fields=None,
         storage_switched=False,  # 兼容已入队的旧对账任务，聚类存储由 metadata 随源表下发
     ):
         """以 metadata 当前生效状态为准，幂等恢复 BKLog 本地索引集、存储类型与清洗缓存。"""
-        if self.data.table_id:
-            rt_info = TransferApi.get_result_table(params={"table_id": self.data.table_id}) or {}
-            remote_storage_type = rt_info.get("default_storage")
-            if remote_storage_type and remote_storage_type != storage_cluster_type:
-                logger.warning(
-                    "[reconcile_local_state] skip stale reconciliation: collector_config_id=%s, "
-                    "table_id=%s, expected_type=%s, remote_type=%s",
-                    self.collector_config_id,
-                    self.data.table_id,
-                    storage_cluster_type,
-                    remote_storage_type,
-                )
-                return None
-            storage_info = (
-                TransferApi.get_result_table_storage(
-                    params={"result_table_list": self.data.table_id, "storage_type": storage_cluster_type}
-                )
-                or {}
+        table_id = table_id or self.data.table_id
+        if not self._matches_result_table(table_id, etl_revision, storage_cluster_type, storage_cluster_id):
+            logger.warning(
+                "[reconcile_local_state] skip stale reconciliation: collector_config_id=%s, table_id=%s",
+                self.collector_config_id,
+                table_id,
             )
-            remote_cluster_id = (storage_info.get(self.data.table_id) or {}).get("cluster_config", {}).get("cluster_id")
-            if remote_cluster_id is not None and str(remote_cluster_id) != str(storage_cluster_id):
-                logger.warning(
-                    "[reconcile_local_state] skip stale reconciliation: collector_config_id=%s, "
-                    "table_id=%s, expected_cluster=%s, remote_cluster=%s",
-                    self.collector_config_id,
-                    self.data.table_id,
-                    storage_cluster_id,
-                    remote_cluster_id,
-                )
-                return None
+            return None
+
+        if etl_revision:
+            result_table_fields = result_table_fields or {}
+            for field in _RESULT_TABLE_FIELDS:
+                if field in result_table_fields:
+                    setattr(self.data, field, result_table_fields[field])
+            if not self.data.table_id:
+                # 首次建表后的事务可能已回滚。先补回关联，再用完整结果表 ID 创建索引集。
+                self.data.table_id = table_id
+                self.data.save(update_fields=["table_id"])
 
         clean_template = self._validate_clean_template(clean_template_id) if clean_template_id_provided else None
         clustering_update = None
@@ -410,6 +436,7 @@ class TransferEtlHandler(EtlHandler):
 
         # 1. meta-创建/修改结果表
         etl_storage = EtlStorage.get_instance(etl_config=etl_config)
+        etl_revision = uuid4().hex if sync_result_table or is_add else None
         etl_storage.update_or_create_result_table(
             self.data,
             table_id=table_id,
@@ -430,12 +457,15 @@ class TransferEtlHandler(EtlHandler):
             labels=labels,
             resave_v4_source=resave_v4_source,
             sync_result_table=sync_result_table,
+            etl_revision=etl_revision,
         )
 
         if not view_roles:
             view_roles = []
 
         try:
+            if is_add:
+                self.data.save(update_fields=["table_id"])
             index_set = self._persist_local_state(
                 etl_config=etl_config,
                 storage_cluster_id=storage_cluster_id,
@@ -455,9 +485,16 @@ class TransferEtlHandler(EtlHandler):
                 clustering_update=clustering_update,
             )
         except Exception as err:
-            if sync_result_table or is_add:
+            if etl_revision:
                 self._enqueue_local_state_reconciliation(
                     {
+                        "table_id": self.data.table_id,
+                        "etl_revision": etl_revision,
+                        "result_table_fields": {
+                            field: getattr(self.data, field)
+                            for field in _RESULT_TABLE_FIELDS
+                            if hasattr(self.data, field)
+                        },
                         "etl_config": etl_config,
                         "storage_cluster_id": storage_cluster_id,
                         "storage_cluster_type": storage_cluster_type,
@@ -504,9 +541,6 @@ class TransferEtlHandler(EtlHandler):
                 self.collector_config_id,
                 err,
             )
-        if self.data.collector_scenario_id == CollectorScenarioEnum.CUSTOM.value:
-            custom_config = get_custom(self.data.custom_type)
-            custom_config.after_etl_hook(self.data)
 
         return {
             "collector_config_id": self.data.collector_config_id,

@@ -379,7 +379,9 @@ class CleanConfigSyncResultTableTests(SimpleTestCase):
 
         # 1. metadata 与待恢复状态一致时，幂等补写索引集、存储类型与清洗缓存
         with (
-            patch.object(transfer.TransferApi, "get_result_table", return_value={"default_storage": "elasticsearch"}),
+            patch.object(
+                transfer.TransferApi, "get_result_table_uncached", return_value={"default_storage": "elasticsearch"}
+            ),
             patch.object(
                 transfer.TransferApi,
                 "get_result_table_storage",
@@ -401,7 +403,7 @@ class CleanConfigSyncResultTableTests(SimpleTestCase):
 
         # 2. metadata 已切到新集群时，跳过陈旧对账避免覆盖新状态
         with (
-            patch.object(transfer.TransferApi, "get_result_table", return_value={"default_storage": "doris"}),
+            patch.object(transfer.TransferApi, "get_result_table_uncached", return_value={"default_storage": "doris"}),
             patch.object(handler, "_persist_local_state") as persist_local,
         ):
             res = handler.reconcile_local_state(**local_state)

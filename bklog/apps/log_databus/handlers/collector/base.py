@@ -133,12 +133,13 @@ NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH = 256
 
 
 def serialize_collector_update(method):
-    """自定义上报按采集项串行写入，手动清洗在同一把锁下复核模板关联。"""
+    """自定义上报、手动清洗和带版本的对账任务在同一把采集项锁下复核并写入。"""
 
     @wraps(method)
     def locked(self, *args, require_unbound_template=False, **kwargs):
         if (
             not require_unbound_template
+            and not kwargs.get("etl_revision")
             and getattr(self.data, "collector_scenario_id", None) != CollectorScenarioEnum.CUSTOM.value
         ):
             return method(self, *args, **kwargs)
@@ -744,7 +745,17 @@ class CollectorHandler:
             "action": UserOperationActionEnum.UPDATE,
             "params": model_to_dict(self.data, exclude=["deleted_at", "created_at", "updated_at"]),
         }
-        user_operation_record.delay(operation_record)
+
+        def enqueue_audit():
+            try:
+                user_operation_record.delay(operation_record)
+            except Exception:
+                logger.exception(
+                    "[custom_update] enqueue user_operation_record failed, collector_config_id=%s",
+                    operation_record["record_object_id"],
+                )
+
+        transaction.on_commit(enqueue_audit)
 
     @abc.abstractmethod
     def _pre_destroy(self):

@@ -67,6 +67,7 @@ class TestCollectorUpdateGuard(TestCase):
             category_id="application",
             index_set_id=self.index.pk,
             table_id="sample.table",
+            bk_data_id=3,
             storage_shards_size=1,
             enable_v4=True,
         )
@@ -80,6 +81,145 @@ class TestCollectorUpdateGuard(TestCase):
             "allocation_min_days": 0,
             "storage_replies": 0,
         }
+
+    def _fail_initial_write(self, *, fail_table_save=False):
+        CollectorConfig.objects.filter(pk=self.config.pk).update(table_id=None, index_set_id=None, enable_v4=False)
+        handler = transfer.TransferEtlHandler(self.config.pk)
+        table_id = collector.CollectorHandler.build_result_table_id(1, self.params["table_id"])
+        failure = RuntimeError("local write failed")
+        fail_write = (
+            patch.object(CollectorConfig, "save", side_effect=failure)
+            if fail_table_save
+            else patch.object(handler, "_update_or_create_index_set", side_effect=failure)
+        )
+        with (
+            patch.object(transfer, "StorageHandler") as storage,
+            patch.object(storage_base.TransferApi, "get_result_table", return_value={}),
+            patch.object(storage_base.FeatureToggleObject, "switch", return_value=not fail_table_save),
+            patch.object(storage_base, "get_es_config", return_value={"ES_DATE_FORMAT": "%Y%m%d", "ES_SLICE_GAP": 1}),
+            patch.object(
+                storage_base.TransferApi, "create_result_table", return_value={"table_id": table_id}
+            ) as create,
+            fail_write,
+            patch("apps.log_databus.tasks.collector.reconcile_collector_etl_local_state.delay") as enqueue,
+        ):
+            storage.return_value.get_cluster_info_by_id.return_value = {"cluster_config": {"version": "7.x"}}
+            with self.assertRaisesRegex(RuntimeError, "local write failed"):
+                handler.update_or_create(**self.params, username="tester")
+        self.config.refresh_from_db()
+        self.assertIsNone(self.config.table_id)
+        self.assertFalse(self.config.enable_v4)
+        state = enqueue.call_args.kwargs["local_state"]
+        self.assertEqual(state["table_id"], table_id)
+        option = create.call_args.args[0]["option"]
+        self.assertTrue(state["etl_revision"])
+        self.assertEqual(option["bklog_etl_revision"], state["etl_revision"])
+        return state, option
+
+    def test_first_table_id_save_failure_is_recoverable(self):
+        self._fail_initial_write(fail_table_save=True)
+
+    def test_create_recovers_verified_table_before_creating_index(self):
+        state, option = self._fail_initial_write()
+        table_id = state["table_id"]
+
+        def create_index(**kwargs):
+            self.config.refresh_from_db()
+            self.assertEqual(self.config.table_id, table_id)
+            self.assertEqual(kwargs["indexes"][0]["result_table_id"], table_id)
+            return self.index
+
+        remote = {"table_id": table_id, "bk_data_id": 3, "default_storage": "elasticsearch", "option": option}
+        with (
+            patch.object(transfer.TransferApi, "get_result_table_uncached", return_value=remote) as get_table,
+            patch.object(transfer.TransferApi, "get_result_table_storage") as get_storage,
+            patch.object(transfer.CollectorHandler, "create_clean_stash"),
+            patch.object(etl.IndexSetHandler, "create", side_effect=create_index) as index_create,
+        ):
+            recovery = transfer.TransferEtlHandler(self.config.pk)
+            get_storage.return_value = {}
+            with self.assertRaisesRegex(RuntimeError, "Missing storage cluster"):
+                recovery.reconcile_local_state(**state)
+            get_storage.return_value = {table_id: {"cluster_config": {"cluster_id": 2}}}
+            for key, value in (("bk_data_id", 4), ("table_id", "sample.other"), ("option", {})):
+                with self.subTest(key=key), patch.dict(remote, {key: value}):
+                    self.assertIsNone(recovery.reconcile_local_state(**state))
+            self.config.refresh_from_db()
+            self.assertIsNone(self.config.table_id)
+            index_create.assert_not_called()
+            recovery.reconcile_local_state(**state)
+            get_table.assert_called_with(params={"table_id": table_id})
+            index_create.assert_called_once()
+        self.config.refresh_from_db()
+        self.assertEqual(self.config.index_set_id, self.index.pk)
+        self.assertTrue(self.config.enable_v4)
+        self.assertEqual(self.config.storage_replies, 0)
+
+    def test_delayed_reconciliation_cannot_overwrite_newer_same_cluster_write(self):
+        self.assertEqual(transfer.TransferApi.get_result_table_uncached.cache_time, 0)
+        self.assertGreater(transfer.TransferApi.get_result_table.cache_time, 0)
+        handler = transfer.TransferEtlHandler(self.config.pk)
+        table_id = self.config.table_id
+
+        def write_index(**kwargs):
+            LogIndexSet.objects.filter(pk=self.index.pk).update(target_fields=kwargs["target_fields"])
+            return self.index
+
+        with (
+            patch.object(transfer, "StorageHandler") as storage,
+            patch.object(storage_base.TransferApi, "get_result_table", return_value={"table_id": table_id}),
+            patch.object(storage_base, "get_es_config", return_value={"ES_DATE_FORMAT": "%Y%m%d", "ES_SLICE_GAP": 1}),
+            patch("apps.log_databus.tasks.collector.modify_result_table_sync") as submit,
+            patch("apps.log_databus.tasks.collector.reconcile_collector_etl_local_state.delay") as enqueue,
+            patch.object(
+                transfer.CollectorHandler, "create_clean_stash", side_effect=[RuntimeError("stash failed"), None]
+            ) as stash,
+            patch.object(transfer.user_operation_record, "delay"),
+            patch.object(etl.IndexSetHandler, "update", side_effect=write_index) as update_index,
+        ):
+            storage.return_value.get_cluster_info_by_id.return_value = {"cluster_config": {"version": "7.x"}}
+            with self.assertRaisesRegex(RuntimeError, "stash failed"):
+                handler.update_or_create(**self.params, target_fields=["first"], username="tester")
+            state = enqueue.call_args.kwargs["local_state"]
+            first = submit.call_args.args[0]
+            self.assertEqual(state["etl_revision"], first["option"]["bklog_etl_revision"])
+            handler.update_or_create(**self.params, target_fields=["second"], username="tester")
+            latest = submit.call_args.args[0]
+            self.assertNotEqual(latest["option"]["bklog_etl_revision"], state["etl_revision"])
+            with (
+                patch.object(transfer.TransferApi, "get_result_table_uncached", return_value=latest),
+                patch.object(
+                    transfer.TransferApi,
+                    "get_result_table_storage",
+                    return_value={table_id: {"cluster_config": {"cluster_id": 2}}},
+                ),
+            ):
+                self.assertIsNone(handler.reconcile_local_state(**state))
+                self.assertIsNone(handler.reconcile_local_state(**{**state, "etl_revision": None}))
+            self.assertEqual(stash.call_count, 2)
+            self.assertEqual(update_index.call_count, 2)
+        self.index.refresh_from_db()
+        self.assertEqual(self.index.target_fields, ["second"])
+
+    def test_audit_is_only_sent_after_commit_and_failure_does_not_undo_update(self):
+        handler = collector.CollectorHandler(data=self.config)
+        with (
+            patch.object(handler, "build_bk_data_name", return_value=self.config.bk_data_name),
+            patch.object(collector.CollectorHandler, "obtain_parent_index_set_ids"),
+            patch.object(collector, "IndexSetHandler"),
+            patch.object(collector, "get_request_username", return_value="tester"),
+            patch.object(
+                collector.user_operation_record, "delay", side_effect=RuntimeError("queue unavailable")
+            ) as send,
+            patch.object(collector.logger, "exception") as log_error,
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                handler.custom_update(collector_config_name="sample", category_id="application", description="updated")
+                send.assert_not_called()
+            send.assert_called_once()
+            log_error.assert_called_once()
+        self.config.refresh_from_db()
+        self.assertEqual(self.config.description, "updated")
 
     def test_template_bound_after_monitor_preflight_rejects_both_manual_writes(self):
         custom = collector.CollectorHandler(data=self.config)

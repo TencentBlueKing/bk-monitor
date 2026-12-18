@@ -226,15 +226,17 @@ class _TransferApi:
             description=_("查询一个数据源的ID"),
             before_request=add_esb_info_before_request,
         )
-        self.get_result_table = DataAPI(
-            method="GET",
-            url=self._build_url("get_result_table/", "metadata_get_result_table/"),
-            module=self.MODULE,
-            description=_("查询一个结果表的信息"),
-            before_request=add_esb_info_before_request,
-            bk_tenant_id=result_table_to_tenant_getter("table_id"),
-            cache_time=CACHE_TIME_FIVE_MINUTES,
-        )
+        result_table_query = {
+            "method": "GET",
+            "url": self._build_url("get_result_table/", "metadata_get_result_table/"),
+            "module": self.MODULE,
+            "description": _("查询一个结果表的信息"),
+            "before_request": add_esb_info_before_request,
+            "bk_tenant_id": result_table_to_tenant_getter("table_id"),
+        }
+        self.get_result_table = DataAPI(**result_table_query, cache_time=CACHE_TIME_FIVE_MINUTES)
+        # 对账必须核实当前提交，不能使用普通查询的缓存或修改全局客户端的缓存开关。
+        self.get_result_table_uncached = DataAPI(**result_table_query, cache_time=0)
         self.get_result_table_storage = DataAPI(
             method="GET",
             url=self._build_url("get_result_table_storage/", "metadata_get_result_table_storage/"),

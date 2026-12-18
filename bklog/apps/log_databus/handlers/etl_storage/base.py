@@ -72,6 +72,8 @@ class EtlStorage:
     清洗入库
     """
 
+    ETL_REVISION_OPTION = "bklog_etl_revision"
+
     # 子类需重载
     etl_config = None
     separator_node_name = "bk_separator_object"
@@ -1385,6 +1387,7 @@ class EtlStorage:
         resave_v4_source=None,
         *,
         sync_result_table=False,
+        etl_revision=None,
     ):
         """
         创建或更新结果表
@@ -1617,6 +1620,10 @@ class EtlStorage:
         if "time_option" in params and "es_doc_values" in params["time_option"]:
             del params["time_option"]["es_doc_values"]
 
+        # 版本与结果表一起提交，区分同一集群上先后成功的两次写入。
+        if etl_revision:
+            params["option"][self.ETL_REVISION_OPTION] = etl_revision
+
         # 兼容插件与采集项
         if not table_id:
             # 创建结果表
@@ -1628,7 +1635,8 @@ class EtlStorage:
             from apps.log_databus.tasks.collector import modify_result_table, modify_result_table_sync
 
             if resave_v4_source is None:
-                if sync_result_table:
+                # 首次本地关联时远端可能已建表。带版本的恢复任务只对应已同步提交的结果表。
+                if sync_result_table or etl_revision:
                     modify_result_table_sync(params)
                 else:
                     modify_result_table.delay(params)
@@ -1638,17 +1646,22 @@ class EtlStorage:
                     "revision": resave_v4_source["source_revision"],
                 }
                 modify_result_table_sync(params)
-                if not instance.enable_v4:
-                    instance.enable_v4 = True
-                    instance.save(update_fields=["enable_v4"])
+
+        # 带版本的提交由 TransferEtlHandler 在可对账的范围内落库，包括首次保存 table_id。
+        changed_fields = []
+        if resave_v4_source is not None and not instance.enable_v4:
+            instance.enable_v4 = True
+            changed_fields.append("enable_v4")
+        if hasattr(instance, "is_nanos") and instance.is_nanos != is_nanos:
+            instance.is_nanos = is_nanos
+            changed_fields.append("is_nanos")
 
         if not instance.table_id:
             instance.table_id = table_id
-            instance.save()
-
-        if hasattr(instance, "is_nanos") and instance.is_nanos != is_nanos:
-            instance.is_nanos = is_nanos
-            instance.save(update_fields=["is_nanos"])
+            if not etl_revision:
+                instance.save()
+        elif changed_fields and not etl_revision:
+            instance.save(update_fields=changed_fields)
 
         return {"table_id": instance.table_id, "params": params}
 
