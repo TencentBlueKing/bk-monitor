@@ -32,12 +32,16 @@ import { modeNames, severityNames } from '../utils/rules';
 
 import type { Mode, Rule } from '../typings';
 
+import './action-summary.scss';
+
 export const ModeBadge = defineComponent({
   name: 'GovernanceModeBadge',
   props: {
+    /** 处理方式，必传；决定图标样式与展示文案 */
     mode: { type: String as PropType<Mode>, required: true },
   },
   setup() {
+    /** 国际化翻译函数 */
     const { t } = useI18n();
     return { t };
   },
@@ -57,17 +61,30 @@ export const ModeBadge = defineComponent({
 export default defineComponent({
   name: 'GovernanceActionSummary',
   props: {
+    /** 待展示摘要的规则，必传 */
     rule: { type: Object as PropType<Rule>, required: true },
+    /** 是否紧凑展示，紧凑时隐藏处理方式徽标 */
     compact: Boolean,
+    /** 仅展示指定处理方式的分组，不传则展示全部分组 */
     mode: String as PropType<Mode>,
   },
   setup() {
+    /** 国际化翻译函数 */
     const { t } = useI18n();
+    /** 告警治理状态仓库，用于查询告警组与流程名称 */
     const store = useGovernanceStore();
     return { t, store };
   },
   render() {
     const { rule, t, store } = this;
+    /**
+     * 渲染一行摘要标签与取值列表
+     * @description 取值列表为空时不渲染该行，避免产生无内容的摘要项
+     * @param {string} name - 标签文案的国际化键
+     * @param {(number | string)[]} values - 以标签形式展示的取值列表
+     * @param {string} [prefix] - 可选的前置说明文案，默认空串
+     * @returns {VNode | false} 摘要行节点，无取值时为 false
+     */
     const label = (name: string, values: (number | string)[], prefix = '') =>
       values.length > 0 && (
         <div class='ag-summary-line'>
@@ -85,6 +102,13 @@ export default defineComponent({
           </div>
         </div>
       );
+    /**
+     * 按处理方式渲染分组摘要
+     * @description 指定 mode 且与当前分组不匹配时不渲染，紧凑模式下省略徽标
+     * @param {Mode} mode - 分组对应的处理方式
+     * @param {(VNode | false)[]} children - 分组内的摘要行节点集合
+     * @returns {VNode | false} 分组节点，未满足展示条件时为 false
+     */
     const group = (mode: Mode, children) =>
       (!this.mode || this.mode === mode) && (
         <div class='ag-summary-group'>
@@ -92,7 +116,13 @@ export default defineComponent({
           <div class='ag-summary-fields'>{children}</div>
         </div>
       );
+    /** 通知升级配置，未配置通知或升级时可能不存在 */
     const upgrade = rule.notice?.upgrade;
+    /**
+     * 将告警组标识映射为展示名称
+     * @param {number[]} ids - 告警组标识列表
+     * @returns {(number | string)[]} 按原顺序返回名称，未匹配时回退为原始标识
+     */
     const teamNames = (ids: number[]) => ids.map(id => store.teams.get(id) ?? id);
     return (
       <div class={['ag-summary', { 'is-compact': this.compact }]}>

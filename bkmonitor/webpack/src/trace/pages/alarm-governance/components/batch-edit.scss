@@ -1,0 +1,64 @@
+.ag-buttons.ag-action-buttons .bk-button.ag-batch-trigger:not(.is-text) {
+  min-width: 106px;
+
+  .ag-chevron-down {
+    color: #7b8ba8;
+  }
+
+  &:disabled .ag-chevron-down {
+    color: #dde3f0;
+  }
+
+}
+
+.ag-batch {
+  .ag-buttons {
+    justify-content: flex-end;
+  }
+
+  .ag-batch-content {
+    max-height: 60vh;
+    overflow: auto;
+    font-size: 12px;
+    line-height: 20px;
+    color: #49576b;
+  }
+
+  .ag-change-list {
+    max-height: 210px;
+    overflow-y: auto;
+
+    > div {
+      margin-top: 8px;
+      overflow-wrap: anywhere;
+    }
+
+    .ag-before {
+      color: #7b8ba8;
+      text-decoration: line-through;
+    }
+
+    .ag-after {
+      color: #3069f0;
+    }
+  }
+
+  .ag-batch-count {
+    margin-top: 12px;
+  }
+
+  details summary {
+    color: #3974ff;
+    cursor: pointer;
+  }
+
+  .ag-error {
+    margin-top: 8px;
+  }
+}
+
+.ag-batch .ag-banner {
+  max-height: 25vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}

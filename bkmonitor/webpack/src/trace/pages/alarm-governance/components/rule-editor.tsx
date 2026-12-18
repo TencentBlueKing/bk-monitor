@@ -38,7 +38,11 @@ import ValidationField, { focusFirstError } from './validation-field';
 
 import type { BatchKey, Mode, Rule } from '../typings';
 
+import './rule-editor.scss';
+
+/** 告警分派处理方式下按顺序渲染的字段键 */
 const fields: BatchKey[] = ['teams', 'process', 'tags', 'upgrade', 'severity'];
+/** 各处理方式配置区的校验字段，用于归集隐藏区错误并判断出错配置区 */
 const sectionFields: Record<Mode, (keyof RuleErrors)[]> = {
   dispatch: ['teams', 'process', 'tags', 'upgradeInterval', 'upgradeTeams', 'severity'],
   ai: ['legacy', 'alertChatIds', 'incidentChatIds'],
@@ -48,22 +52,41 @@ const sectionFields: Record<Mode, (keyof RuleErrors)[]> = {
 export default defineComponent({
   name: 'GovernanceRuleEditor',
   props: {
+    /** 编辑起始的规则数据，抽屉内会深拷贝为副本 */
     initial: { type: Object as PropType<Rule>, required: true },
+    /** 是否仅编辑处理方式，隐藏规则组、匹配条件与状态字段 */
     actionsOnly: Boolean,
+    /** 是否初始即启用本地校验并展示错误 */
     showErrors: Boolean,
+    /** 服务端返回的字段级校验错误 */
     fieldErrors: Object as PropType<RuleErrors>,
+    /** 是否处于提交等忙碌状态，为真时禁止关闭抽屉与取消 */
     busy: Boolean,
+    /** 请求级错误提示，展示在抽屉顶部横幅 */
     requestError: String,
   },
-  emits: { save: (_row: Rule) => true, cancel: () => true, edit: () => true },
+  emits: {
+    /** 携带编辑后的规则副本 */
+    save: (_row: Rule) => true,
+    /** 表示取消 */
+    cancel: () => true,
+    /** 表示副本已修改 */
+    edit: () => true,
+  },
   setup(props, { emit }) {
     const { t } = useI18n();
+    /** 治理状态仓库：提供规则组、可编辑性判断与候选项加载状态 */
     const store = useGovernanceStore();
     // 切换处理方式会清除互斥配置，抽屉内只改副本，取消时保留列表或组草稿中的原值。
+    /** 抽屉内编辑的规则深拷贝副本 */
     const row = shallowRef(cloneDeep(props.initial));
+    /** 表单滚动容器引用，用于定位首个错误提示 */
     const form = useTemplateRef<HTMLElement>('form');
+    /** 是否已启用校验：初始取 showErrors，提交后置为 true */
     const submitted = shallowRef(props.showErrors);
+    /** 服务端返回的字段级校验错误，字段修改后仅保留仍适用的项 */
     const remote = shallowRef<RuleErrors>(props.fieldErrors);
+    /** 启用校验后按当前副本计算的本地校验错误，含规则组可编辑性 */
     const local = computed<RuleErrors>(() => {
       if (!submitted.value) return {};
       const issues = ruleErrors(row.value, t, props.actionsOnly ? 'actions' : 'rule');
@@ -72,6 +95,7 @@ export default defineComponent({
       }
       return issues;
     });
+    /** 合并远端与本地错误（本地优先），并把禁用配置区的原因归集到处理方式入口 */
     const errors = computed(() => {
       const messages = { ...remote.value, ...local.value };
       // 历史配置可能仍带有已停用动作的参数。没有对应面板时，把原因放在可重新开启该动作的入口。
@@ -84,13 +108,24 @@ export default defineComponent({
       }
       return messages;
     });
+    /** 当前处于折叠状态的处理方式列表 */
     const collapsed = shallowRef<Mode[]>([]);
+    /** 当前用户可编辑的规则组候选 */
     const groups = computed(() => store.data.groups.filter(group => store.editable(group)));
+    /**
+     * 以新副本替换当前编辑的规则
+     * @description 不修改原对象；保留仍适用的远端字段错误，并派发 edit 通知副本已修改
+     * @param {Rule} value - 字段变更后的新规则副本
+     */
     const patch = (value: Rule) => {
       if (remote.value) remote.value = retainFieldErrors(remote.value, row.value, value);
       row.value = value;
       emit('edit');
     };
+    /**
+     * 展开出错的折叠配置区并聚焦首个错误提示
+     * @description 折叠时字段已卸载，需等待控件重新挂载后再聚焦
+     */
     function reveal() {
       // 折叠时字段会卸载，先展开出错的配置区，等控件重新挂载后再聚焦提示。
       collapsed.value = collapsed.value.filter(mode => !sectionFields[mode].some(key => errors.value[key]));
@@ -103,6 +138,10 @@ export default defineComponent({
         if (value) reveal();
       }
     );
+    /**
+     * 提交当前编辑副本
+     * @description 先置已提交标记启用本地校验；有错误时展开并聚焦，否则派发副本深拷贝
+     */
     function submit() {
       submitted.value = true;
       if (Object.keys(local.value).length) return reveal();
@@ -112,7 +151,13 @@ export default defineComponent({
   },
   render() {
     const { t, row, store, patch, errors } = this;
+    /** 当前所属规则组的优先级，用于选择器前缀徽标 */
     const priority = store.groupMap.get(row.groupId)?.priority;
+    /**
+     * 渲染指定通用字段的编辑项
+     * @param {BatchKey} field - 待渲染的字段键
+     * @returns {VNode} 绑定当前副本与错误状态的字段控件
+     */
     const actionField = (field: BatchKey) => (
       <RuleFields
         key={field}
@@ -122,7 +167,14 @@ export default defineComponent({
         onChange={patch}
       />
     );
+    /**
+     * 渲染单个处理方式的折叠配置区
+     * @description 按处理方式选择通用字段列表或专用配置组件，折叠时卸载内部控件
+     * @param {Mode} mode - 处理方式标识
+     * @returns {VNode} 可折叠的配置区
+     */
     const block = (mode: Mode) => {
+      /** 当前配置区是否处于折叠状态 */
       const closed = this.collapsed.includes(mode);
       return (
         <section
@@ -161,7 +213,7 @@ export default defineComponent({
     return (
       <Sideslider
         width='min(640px, 100vw)'
-        class='ag-slider ag-rule-editor'
+        class='ag-rule-editor'
         beforeClose={() => !this.busy}
         escClose={false}
         isShow={true}
@@ -171,6 +223,7 @@ export default defineComponent({
         onClosed={() => this.$emit('cancel')}
       >
         {{
+          /** 渲染抽屉主体，按 actionsOnly 决定字段展示范围并列出处理方式配置区 */
           default: () => (
             <div class='ag-drawer-body'>
               {this.requestError && (
@@ -187,8 +240,8 @@ export default defineComponent({
               >
                 {!this.actionsOnly && (
                   <>
-                    <div class='ag-field'>
-                      <label class='is-required'>{t('所属规则组')}</label>
+                    <div class='ag-editor-field'>
+                      <label class='ag-required'>{t('所属规则组')}</label>
                       <ValidationField message={errors.groupId}>
                         <Select
                           v-slots={{
@@ -224,9 +277,12 @@ export default defineComponent({
                     {actionField('enabled')}
                   </>
                 )}
-                <div class='ag-field'>
-                  <label class='is-required'>{t('处理方式')}</label>
-                  <ValidationField message={errors.modes}>
+                <div class='ag-editor-field'>
+                  <label class='ag-required'>{t('处理方式')}</label>
+                  <ValidationField
+                    class='ag-validation-inset'
+                    message={errors.modes}
+                  >
                     <ModePicker
                       rule={row}
                       onChange={patch}

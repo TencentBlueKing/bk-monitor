@@ -1,0 +1,186 @@
+@use '../styles/checkbox';
+
+.ag-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: stretch;
+  min-width: 0;
+  margin-bottom: 20px;
+  line-height: 20px;
+  color: #49576b;
+
+  label {
+    align-self: flex-start;
+  }
+
+  .bk-select,
+  .bk-tag-input,
+  .bk-input {
+    width: 100%;
+  }
+
+  .bk-checkbox-label {
+    font-size: 12px;
+  }
+
+  .bk-checkbox {
+    align-self: flex-start;
+    margin: 0;
+  }
+
+  &:last-child {
+    margin-bottom: 0;
+  }
+}
+
+.ag-severity-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ag-mode-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  align-items: center;
+
+  .bk-checkbox {
+    margin: 0;
+  }
+
+  .bk-checkbox-label {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    min-width: 0;
+    line-height: 20px;
+  }
+
+  .ag-hint {
+    display: inline-flex;
+    gap: 3px;
+    align-items: center;
+    margin-left: 4px;
+
+    &::before {
+      flex: none;
+      width: 12px;
+      height: 12px;
+      content: '';
+      background: url('../assets/info.svg') no-repeat;
+    }
+  }
+}
+
+:is(.ag-field, .ag-mode-picker, .ag-scopes) .bk-checkbox:not(.is-disabled) {
+  @include checkbox.checkbox-appearance;
+}
+
+// 两组平级选项均由 gap 控制间距，避免组件库的同级复选框缩进叠加到横排和纵排。
+.ag-mode-picker,
+.ag-scopes {
+  > .bk-checkbox ~ .bk-checkbox {
+    margin-left: 0;
+  }
+}
+
+.ag-noise,
+.ag-scopes,
+.ag-ai-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+
+  .bk-checkbox {
+    align-self: flex-start;
+    margin: 0;
+  }
+
+  .bk-checkbox-label {
+    font-size: 12px;
+  }
+
+  label {
+    margin-top: 8px;
+  }
+}
+
+.ag-ai-tip {
+  padding: 8px 12px;
+  font-size: 12px;
+  color: #49576b;
+  background: #f0f4ff;
+  border: 1px solid #c7d8ff;
+  border-radius: 4px;
+
+  a,
+  .bk-button {
+    padding-left: 6px;
+    font-size: 12px;
+  }
+}
+
+.ag-legacy {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.ag-indented {
+  padding-left: 22px;
+}
+
+.ag-upgrade {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 6px;
+
+  .ag-validation {
+    width: 80px;
+  }
+
+  .ag-validation.has-error {
+    width: 110px;
+  }
+
+  .bk-input {
+    height: 26px;
+  }
+}
+
+.ag-severity-options {
+  display: flex;
+
+  button {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    height: 32px;
+    font-size: 12px;
+    background: white;
+    border: 1px solid #c1cde5;
+
+    &:first-child {
+      border-radius: 4px 0 0 4px;
+    }
+
+    &:last-child {
+      border-radius: 0 4px 4px 0;
+    }
+
+    & + button {
+      margin-left: -1px;
+    }
+
+    &.selected {
+      z-index: 1;
+      background: #e5edff;
+      border-color: #3974ff;
+    }
+  }
+}

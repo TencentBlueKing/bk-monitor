@@ -43,21 +43,35 @@ import { useAppReadonlyInject } from '@/pages/provider';
 import { useAppStore } from '@/store/modules/app';
 
 import './alarm-governance.scss';
+import './styles/shared.scss';
 
 export default defineComponent({
   name: 'AlarmGovernance',
   setup() {
+    /** 国际化翻译函数 */
     const { t } = useI18n();
+    /** 当前路由信息，用于判断页面类型并读取规则组 ID 与模拟场景 */
     const route = useRoute();
+    /** 应用级 store，提供当前业务标识 */
     const app = useAppStore();
+    /** 应用级只读状态注入，未注入时按可编辑处理 */
     const readonly = useAppReadonlyInject() ?? false;
+    /** 治理页面共享状态 store，管理数据源、权限、目录与加载状态 */
     const store = useGovernanceStore();
+    /** 编辑流程 hook，管理面板、保存摘要、错误与提交状态 */
     const flow = useWorkflow();
+    /** 是否处于规则组配置页（新建或编辑） */
     const config = computed(() => route.name !== 'alarm-governance');
+    /** 编辑态的规则组 ID，新建时为 undefined */
     const id = computed(() => (route.name === 'alarm-governance-edit' ? Number(route.params.id) : undefined));
+    /** 开发构建下取自路由 governanceMock 的模拟场景，留空时回退默认场景；生产构建恒为空 */
     const scenario = computed(() =>
       process.env.NODE_ENV === 'development' ? String(route.query.governanceMock || '') : ''
     );
+    /**
+     * 重新初始化治理数据源
+     * @description 先清理当前编辑流程，再按当前业务、模拟场景与只读态启动数据源，启动过程异步执行且不阻塞
+     */
     function start() {
       flow.reset();
       void store.start(Number(app.bizId), scenario.value, t, readonly);
@@ -73,16 +87,30 @@ export default defineComponent({
   },
   render() {
     const { store, flow, t, config, id } = this;
+    /** 当前打开的单行规则编辑器状态，未打开时为 undefined */
     const editor = flow.editor.value;
+    /** 当前打开的批量编辑状态，未打开时为 undefined */
     const batch = flow.batch.value;
+    /** 是否无权访问页面或无权进入配置页 */
     const denied = !store.access.view || (config && !store.access.manage);
+    /** 导航栏标题，随列表页、新建与编辑态切换 */
     const title = !config ? t('告警治理') : id === undefined ? t('新建规则组') : t('编辑规则组');
+    /** 列表页标题旁的规则说明文案，空间不足时省略并悬停展示全文 */
     const description = t(
-      '告警分派和 AI 分析分别按规则组优先级生效。标记为噪声只影响勾选的方向，同优先级下优先执行该方向的非噪声规则。独立订阅和策略自带的处理套餐不受影响。'
+      '处理方式按优先级生效，最终被标记为噪声的告警将不会执行任何动作（包括：告警通知、处理套餐、告警分派、AI 分析、故障分析等）'
     );
+    /**
+     * 清空编辑流程中的错误提示
+     * @description 关闭错误横幅或编辑器内容变更时调用，仅重置错误文案
+     */
     const clear = () => {
       flow.error.value = '';
     };
+    /**
+     * 选择并渲染当前主体内容
+     * @description 依次处理数据源错误、无权限、列表页、加载中与配置页分支
+     * @returns 主体区域的 JSX 节点
+     */
     const page = () => {
       if (store.error)
         return (
@@ -126,21 +154,33 @@ export default defineComponent({
           v-slots={{
             custom: () => (
               <div class='ag-nav-title'>
-                <h1>{title}</h1>
+                <span
+                  class='ag-nav-heading'
+                  aria-level={1}
+                  role='heading'
+                >
+                  {title}
+                </span>
                 {!config && (
-                  <span
-                    class='ag-ellipsis'
-                    v-tippy={description}
-                  >
-                    {description}
-                  </span>
+                  <>
+                    <span
+                      class='ag-divider'
+                      aria-hidden='true'
+                    />
+                    <span
+                      class='ag-ellipsis'
+                      v-overflow-tips={{ theme: 'dark text-wrap', allowHTML: false }}
+                    >
+                      {description}
+                    </span>
+                  </>
                 )}
                 {store.mockScenario && <span class='ag-mock'>Mock · {store.mockScenario}</span>}
               </div>
             ),
             append: () =>
               !config && (
-                <div class='ag-buttons'>
+                <div class='ag-buttons ag-action-buttons'>
                   <Button
                     disabled={store.loading || denied || !store.source}
                     onClick={() => {

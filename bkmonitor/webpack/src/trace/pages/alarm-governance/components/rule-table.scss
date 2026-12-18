@@ -1,0 +1,146 @@
+@use '../styles/table';
+
+.ag-table-scroll {
+  @include table.table-appearance;
+
+  flex: 0 1 auto;
+  min-height: 0;
+
+  .ag-group-name {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    min-width: 0;
+    padding-top: 4px;
+    line-height: 20px;
+  }
+
+  .t-table table {
+    min-width: 900px;
+  }
+
+  .t-table td:first-child {
+    text-align: center;
+  }
+
+  .t-table .ag-validation-tip {
+    scroll-margin-top: 58px;
+  }
+
+  .t-table tr.ag-removed td:not(:last-child) {
+    text-decoration: line-through;
+    background: #f7f9fc;
+    opacity: 0.45;
+  }
+
+  &.is-config .t-table {
+    table {
+      min-width: 1010px;
+    }
+
+    th {
+      background: #edf1f7;
+    }
+
+    td {
+      padding: 2px 8px;
+      vertical-align: top;
+    }
+
+    td:first-child,
+    td:nth-child(4),
+    td:last-child {
+      vertical-align: middle;
+    }
+
+    td:first-child,
+    td:nth-child(4) {
+      padding: 8px;
+      text-align: center;
+    }
+  }
+
+  .ag-row-links {
+    display: flex;
+    gap: 16px;
+    white-space: nowrap;
+  }
+
+  .ag-row-links .bk-button {
+    min-height: 22px;
+    font-size: 12px;
+  }
+
+  > .bk-button {
+    display: block;
+    margin: 8px auto;
+  }
+}
+
+.ag-table-scroll.is-config {
+  .ag-conditions.is-editable:not(:has(> .ag-condition)),
+  .ag-action-trigger:not(.configured) {
+    min-height: 40px;
+    padding: 6px 11px;
+    border-radius: 0;
+
+    &:not(:hover, :focus-within, .is-open, [aria-expanded='true']) {
+      border-color: #dde3f0;
+    }
+  }
+
+  .ag-conditions.is-editable:not(:has(> .ag-condition)) .ag-add-condition {
+    padding-left: 0;
+  }
+}
+
+.ag-table-scroll .ag-conditions.is-editable:has(.ag-condition) {
+  padding: 8px;
+  border-color: transparent;
+
+  &:hover,
+  &:focus-within,
+  &.is-open {
+    border-color: #3974ff;
+  }
+}
+
+.ag-table-scroll .ag-conditions.is-editable:not(:hover, :focus-within) .ag-add-condition:not(:first-child) {
+  opacity: 0;
+}
+
+.ag-table-scroll .ag-conditions.is-editable:not(:hover, :focus-within) .ag-join.is-and {
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.ag-row-tools {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+
+  button {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    color: #49576b;
+    background: transparent;
+    border: none;
+
+    &:hover:not(:disabled) {
+      color: #3974ff;
+    }
+
+    &:disabled {
+      color: #c1cde5;
+      cursor: not-allowed;
+    }
+
+    i {
+      font-size: 18px;
+    }
+  }
+}

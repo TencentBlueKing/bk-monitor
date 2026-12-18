@@ -1,0 +1,24 @@
+@mixin select-trigger {
+  .bk-select-trigger .bk-input--text {
+    padding-right: 26px;
+  }
+
+  .ag-priority + .bk-input--text {
+    padding-left: 4px;
+  }
+
+  .bk-select-trigger .angle-down {
+    right: 7px;
+    width: 12px;
+    color: #7b8ba8;
+  }
+
+  &.is-disabled .angle-down {
+    color: #c1cde5;
+  }
+
+  &:is(.is-focus, .popover-show):not(.is-disabled) .bk-select-trigger .bk-input {
+    border-color: #3974ff;
+    box-shadow: 0 0 0 2px #3974ff14;
+  }
+}

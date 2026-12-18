@@ -1,0 +1,19 @@
+.ag-tag-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding-right: 4px;
+
+  .bk-button.is-text {
+    width: 22px;
+    height: 28px;
+    padding: 0;
+    font-size: 14px;
+    color: #7b8ba8;
+
+    &:hover:not(:disabled),
+    &:focus-visible {
+      color: #3974ff;
+    }
+  }
+}
