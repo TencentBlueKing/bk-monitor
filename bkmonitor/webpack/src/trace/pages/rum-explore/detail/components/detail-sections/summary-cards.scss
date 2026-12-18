@@ -293,6 +293,29 @@
       }
     }
 
+    /* Session「会话概况」：一排卡片（停留时长 + 各项计数），标题次级色、主值加粗（配色由 CARD_TONE_COLOR 内联给出） */
+    &.session-card {
+      gap: 2px;
+      padding: 6px 12px;
+      border-color: #dde3f0;
+
+      .card-label {
+        color: #49576b;
+      }
+
+      .card-value {
+        font-size: 18px;
+        font-weight: 700;
+        line-height: 28px;
+      }
+
+      .card-unit {
+        font-size: 12px;
+        font-weight: 700;
+        line-height: 20px;
+      }
+    }
+
     /* Error「影响范围」：一排四张，标题次级色、主值 20px 加粗、无下划线（主值配色由 CARD_TONE_COLOR 内联给出） */
     &.impact-card {
       gap: 2px;

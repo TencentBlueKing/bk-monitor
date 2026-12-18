@@ -289,6 +289,26 @@ function orderLongTaskRows(rows: IRumKeyInfoRowVM[]): IRumKeyInfoRowVM[] {
   );
 }
 
+/* --------------------------------- Session -------------------------------- */
+
+/**
+ * Session 详情区块编排：
+ * 「会话概况」的卡片（停留时长 + 各项计数，接口以 key_info 一次性下发）按设计稿平铺成一排，
+ * 卡片间距 8px（group-layout 口径，区别于逐行平铺的 12px），故按单组卡片组建模、组标题留空，
+ * 六张卡片全部落在同一行，不受 CARDS_PER_ROW 的换行约束。
+ */
+function buildSessionSections(sections: IRumDetailSectionVM[]): IRumDetailSectionVM[] {
+  return sections.map(section => {
+    if (section.key === SectionKeyEnum.KEY_INFO && section.cardRows?.length) {
+      return {
+        ...section,
+        cardGroups: [{ key: section.key, title: '', rows: [section.cardRows.flat()] }],
+      };
+    }
+    return section;
+  });
+}
+
 /* --------------------------------- WebSocket ------------------------------ */
 
 /** 「连接信息」区块固定展示的字段与顺序（设计稿：完整 URL 在左、连接 ID 在右） */
@@ -397,6 +417,7 @@ const SECTION_TRANSFORMS: Record<string, IRumSectionTransform> = {
   error: buildErrorSections,
   long_task: buildLongTaskSections,
   websocket: buildWebsocketSections,
+  session: buildSessionSections,
 };
 
 /**
