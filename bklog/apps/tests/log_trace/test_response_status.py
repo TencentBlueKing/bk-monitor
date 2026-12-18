@@ -19,27 +19,28 @@ We undertake not to change the open source license (MIT license) applicable to t
 the project delivered to anyone in the future.
 """
 
-import pytest
+from django.test import SimpleTestCase
 
 from apps.log_trace.response_status import is_blueking_success
 
+CASES = [
+    # 经 API 网关的监控接口、数据平台成功时 code 不为 0，以 result 为准
+    ({"result": True, "code": 200}, True),
+    ({"result": True, "code": "1500200"}, True),
+    ({"result": False, "code": 0}, False),
+    ({"result": False, "code": 3600404}, False),
+    # 没有布尔 result 时按 code 判定
+    ({"code": 0}, True),
+    ({"code": "00"}, True),
+    ({"code": 200}, True),
+    ({"code": 91}, False),
+    ({"result": "true", "code": 91}, False),
+    ({}, True),
+]
 
-@pytest.mark.parametrize(
-    ("body", "expected"),
-    [
-        # 经 API 网关的监控接口、数据平台成功时 code 不为 0，以 result 为准
-        ({"result": True, "code": 200}, True),
-        ({"result": True, "code": "1500200"}, True),
-        ({"result": False, "code": 0}, False),
-        ({"result": False, "code": 3600404}, False),
-        # 没有布尔 result 时按 code 判定
-        ({"code": 0}, True),
-        ({"code": "00"}, True),
-        ({"code": 200}, True),
-        ({"code": 91}, False),
-        ({"result": "true", "code": 91}, False),
-        ({}, True),
-    ],
-)
-def test_is_blueking_success(body, expected):
-    assert is_blueking_success(body) is expected
+
+class TestIsBluekingSuccess(SimpleTestCase):
+    def test_is_blueking_success(self):
+        for body, expected in CASES:
+            with self.subTest(body=body):
+                self.assertIs(is_blueking_success(body), expected)
