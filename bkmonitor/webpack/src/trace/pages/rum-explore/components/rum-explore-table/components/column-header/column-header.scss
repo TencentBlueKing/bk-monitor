@@ -16,9 +16,11 @@
     white-space: nowrap;
 
     .th-label {
+      font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
       font-size: 12px;
       font-weight: 500;
-      color: #313238;
+      line-height: 20px;
+      color: #232529;
 
       &.has-hover-info {
         cursor: pointer;
