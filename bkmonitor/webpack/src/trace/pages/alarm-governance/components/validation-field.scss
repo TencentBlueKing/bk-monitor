@@ -1,0 +1,122 @@
+@use '../styles/input-control';
+@use '../styles/select-control';
+
+// 控件后缀和校验提示各自占位，避免遮住下拉、复制、清空及数字步进按钮。
+.ag-validation {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+
+  &.has-error {
+    box-sizing: border-box;
+    padding-right: 30px;
+    border-radius: 4px;
+
+    &::after {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      content: '';
+      border: 1px solid #ea3636;
+      border-radius: inherit;
+    }
+
+    // TagInput 的实际边框在 trigger，错误态遮掉内部边框，避免在提示图标左边残留一条竖线。
+    > .bk-input,
+    > .bk-textarea,
+    > .bk-tag-input > .bk-tag-input-trigger,
+    > .bk-select .bk-select-trigger :is(.bk-select-tag, .bk-input, .bk-tag-input-trigger),
+    > .ag-conditions.is-editable,
+    > .ag-action-cell .ag-action-trigger {
+      border-color: transparent !important;
+      box-shadow: none !important;
+    }
+
+    &:has(> .bk-input, > .bk-textarea, > .bk-select, > .bk-tag-input) {
+      background: #fff;
+    }
+
+    &.ag-validation-inset {
+      padding-block: 6px;
+      padding-left: 8px;
+    }
+  }
+
+  .ag-validation-tip {
+    position: absolute;
+    top: 50%;
+    right: 4px;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    font-size: 16px;
+    line-height: 1;
+    color: #ea3636;
+    cursor: help;
+    scroll-margin: 44px 16px 16px;
+    background: transparent;
+    border: 0;
+    transform: translateY(-50%);
+  }
+}
+
+.ag-switch-field {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+
+  &.has-error {
+    padding: 4px 26px 4px 3px;
+  }
+
+  .ag-validation-tip {
+    right: 1px;
+  }
+}
+
+.ag-validation > :is(.bk-input, .bk-textarea),
+.ag-validation > .bk-tag-input > .bk-tag-input-trigger,
+.ag-validation .bk-select-trigger > .bk-input {
+  @include input-control.input-appearance;
+}
+
+.ag-validation .bk-select {
+  @include select-control.select-trigger;
+}
+
+.ag-validation .bk-tag-input .bk-tag-input-trigger {
+  .placeholder {
+    color: #c1cde5;
+  }
+
+  .tag-list .text {
+    color: #49576b;
+    background-color: #edf1f7;
+    border-radius: 4px;
+  }
+}
+
+.ag-validation .bk-input--number-control {
+  align-self: center;
+  width: 16px;
+  height: 20px;
+  padding: 0;
+  margin-right: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+
+  span {
+    justify-content: center;
+    width: 100%;
+    color: #7b8ba8;
+    background-color: #f2f6fc;
+
+    &:not(.is-disabled):hover {
+      color: #3974ff;
+      background-color: #e5edff;
+    }
+  }
+}

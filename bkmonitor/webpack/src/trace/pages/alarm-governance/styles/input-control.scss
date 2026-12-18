@@ -1,0 +1,36 @@
+@mixin input-appearance {
+  box-sizing: border-box;
+  color: #49576b;
+  background-color: #fff;
+  border-color: #c1cde5;
+  border-radius: 4px;
+
+  &:hover:not(.is-disabled, .disabled) {
+    border-color: #93a7cc;
+  }
+
+  &:is(.is-focused, .active):not(.is-disabled, .disabled) {
+    border-color: #3974ff;
+    box-shadow: 0 0 0 2px #3974ff14;
+  }
+
+  &:is(.is-disabled, .disabled) {
+    background-color: #f7f9fc;
+    border-color: #dde3f0;
+  }
+
+  .bk-input--text,
+  > textarea {
+    min-width: 0;
+    padding-inline: 7px;
+    font-size: 12px;
+    line-height: 20px;
+    color: inherit;
+    background-color: transparent;
+    border-radius: inherit;
+
+    &::placeholder {
+      color: #c1cde5;
+    }
+  }
+}

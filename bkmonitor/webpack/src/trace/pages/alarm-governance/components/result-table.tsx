@@ -38,23 +38,36 @@ import { modeNames } from '../utils/rules';
 import RuleConditions from './rule-conditions';
 import EmptyStatus from '@/components/empty-status/empty-status';
 
+import './result-table.scss';
+
+/** 动作键与展示文案的映射，文案值会传入 t 作为国际化键 */
 const actionLabels = { notice: '告警通知', itsm: '流程套餐', ai_analysis: 'AI 分析', noise: '标记为噪声' };
 
 export default defineComponent({
   name: 'GovernanceResultTable',
   props: {
+    /** 命中结果行，必传 */
     rows: { type: Array as PropType<MatchRow[]>, required: true },
+    /** 是否为历史命中视图；历史视图隐藏生效状态与裁决明细并追加匹配规则列 */
     history: Boolean,
+    /** 是否为平铺视图（不按规则组聚合）；平铺时追加匹配规则组列 */
     flat: Boolean,
+    /** 时间列展示所用时区，可选 */
     timezone: String,
   },
   setup(props) {
+    /** 国际化翻译函数 */
     const { t } = useI18n();
+    /** 告警治理状态仓库，用于查询告警组与流程名称及告警详情跳转 */
     const store = useGovernanceStore();
+    /** 当前展示的条数上限，初始 50；加载更多时递增，数据变化后重置 */
     const limit = shallowRef(50);
+    /** 当前表格排序状态 */
     const sort = shallowRef<TableSort>();
     // 部分调试样本不带时间。全部缺失时禁用时间排序，混合数据无论升降序都把缺失项放在末尾。
+    /** 是否至少有一条结果带有效时间戳，用于决定是否启用时间列排序 */
     const hasTimes = computed(() => props.rows.some(row => Number.isFinite(row.sample.time)));
+    /** 按当前排序状态派生且不修改原始数据的结果集 */
     const sorted = computed(() => {
       const value = Array.isArray(sort.value) ? sort.value[0] : sort.value;
       if (!value) return props.rows;
@@ -78,7 +91,18 @@ export default defineComponent({
   },
   render() {
     const { t, store } = this;
+    /**
+     * 将告警组标识列表拼接为展示名称
+     * @param {number[]} ids - 告警组标识列表
+     * @returns {string} 以 ', ' 连接的名称，未匹配时回退为原始标识
+     */
     const team = (ids: number[]) => ids.map(id => store.teams.get(id) ?? id).join(', ');
+    /**
+     * 渲染告警内容单元格的可展开裁决明细
+     * @description 汇总压制与降噪原因判定生效状态；非历史视图展开后额外展示压制原因、本条规则动作与最终裁决
+     * @param {MatchRow} row - 命中结果行
+     * @returns {VNode} 详情折叠节点
+     */
     const renderOutcome = (row: MatchRow) => {
       const { sample } = row;
       // 同一告警的最终裁决由多条规则共同产生，只用本行的生效状态和压制原因判断是否部分生效。
@@ -91,6 +115,7 @@ export default defineComponent({
       ];
       const result = sample.result;
       const ai = result?.ai_analysis;
+      /** 本行规则的生效状态：已被压制、部分生效或生效，由生效标记与压制原因共同判定 */
       const status = !row.effective ? t('已被压制') : reasons.length ? t('部分生效') : t('生效');
       return (
         <details class='ag-outcome'>
@@ -170,6 +195,7 @@ export default defineComponent({
         </details>
       );
     };
+    /** 表格列定义，按平铺与历史视图追加额外列 */
     const columns: TableProps['columns'] = [
       {
         colKey: 'name',

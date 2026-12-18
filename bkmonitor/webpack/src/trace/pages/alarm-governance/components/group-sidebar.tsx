@@ -38,7 +38,15 @@ import { TraceCellSkeleton } from '@/pages/trace-explore/components/trace-explor
 import type { Workflow } from '../hooks/use-workflow';
 import type { RuleGroup } from '../typings';
 
+import './group-sidebar.scss';
+
+/** 本地存储中侧栏折叠状态的键名 */
 const storageKey = 'bk-monitor-alarm-governance-collapsed';
+/**
+ * 读取本地存储中的侧栏折叠状态
+ * @description 仅存储值为 '1' 时视为折叠；访问存储失败时回退为展开状态
+ * @returns {boolean} 是否处于折叠状态
+ */
 function isCollapsed() {
   try {
     return localStorage.getItem(storageKey) === '1';
@@ -49,25 +57,42 @@ function isCollapsed() {
 
 export default defineComponent({
   name: 'GovernanceGroupSidebar',
-  props: { flow: { type: Object as PropType<Workflow>, required: true } },
-  emits: { select: (_id: number) => true },
+  props: {
+    /** 页面工作流对象，必传；用于判断忙碌状态、页面导航与删除规则组 */
+    flow: { type: Object as PropType<Workflow>, required: true },
+  },
+  emits: {
+    /** 选中的规则组标识，0 表示全部规则组 */
+    select: (_id: number) => true,
+  },
   setup() {
+    /** 国际化翻译函数 */
     const { t } = useI18n();
+    /** 告警治理状态仓库，提供规则组、规则、筛选与权限信息 */
     const store = useGovernanceStore();
+    /** 自定义规则组的搜索关键词 */
     const keyword = shallowRef('');
+    /** 侧栏折叠状态，初值取自本地存储 */
     const collapsed = shallowRef(isCollapsed());
+    /** 默认规则组，接口未提供默认组标识时不存在 */
     const defaults = computed(() => store.data.groups.find(group => group.isDefault));
+    /** 按关键词过滤的自定义规则组列表，不含默认组；名称匹配不区分大小写 */
     const groups = computed(() =>
       store.data.groups.filter(
         group => !group.isDefault && group.name.toLowerCase().includes(keyword.value.trim().toLowerCase())
       )
     );
+    /** 按规则组标识统计的组内规则总数，不受右侧列表筛选影响 */
     const counts = computed(() => {
       // 侧栏展示组内规则总数，右侧的关键词、处理方式及状态筛选只影响列表结果。
       const map = new Map<number, number>();
       for (const rule of store.data.rules) map.set(rule.groupId, (map.get(rule.groupId) ?? 0) + 1);
       return map;
     });
+    /**
+     * 切换侧栏折叠状态并尝试持久化
+     * @description 存储写入失败时忽略异常，仅保留当次页面的折叠状态
+     */
     function toggle() {
       collapsed.value = !collapsed.value;
       try {
@@ -80,7 +105,14 @@ export default defineComponent({
   },
   render() {
     const { t, flow, store, defaults, counts } = this;
+    /**
+     * 渲染单个自定义规则组行
+     * @description 可编辑且流程空闲时额外渲染编辑与删除操作菜单
+     * @param {RuleGroup} group - 待渲染的自定义规则组
+     * @returns {VNode} 规则组行节点
+     */
     const renderGroup = (group: RuleGroup) => {
+      /** 当前组是否可编辑且流程空闲，决定是否展示组级操作菜单 */
       const editable = store.editable(group) && !flow.busy.value;
       return (
         <div
@@ -136,7 +168,13 @@ export default defineComponent({
       <aside class={['ag-side', { 'is-collapsed': this.collapsed }]}>
         {!this.collapsed && (
           <>
-            <h3>{t('规则组')}</h3>
+            <span
+              class='ag-side-title'
+              aria-level={3}
+              role='heading'
+            >
+              {t('规则组')}
+            </span>
             <button
               class={['ag-side-item', { selected: !store.filter.group }]}
               type='button'

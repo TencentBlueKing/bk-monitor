@@ -32,17 +32,30 @@ import { useI18n } from 'vue-i18n';
 import { useInputIconTips } from '../hooks/use-input-icon-tips';
 import { copyText } from '@/components/selection-decoder/utils/clipboard';
 
+import './rule-tag-input.scss';
+
 export default defineComponent({
   name: 'GovernanceRuleTagInput',
   props: {
+    /** 当前标签值列表，变更通过 change 事件回传 */
     value: { type: Array as PropType<string[]>, required: true },
+    /** 输入占位文案 */
     placeholder: String,
   },
-  emits: { change: (_values: string[]) => true },
+  emits: {
+    /** 携带变更后的标签列表 */
+    change: (_values: string[]) => true,
+  },
   setup(props) {
     const { t } = useI18n();
     useInputIconTips(useTemplateRef<ComponentPublicInstance>('input'));
+    /** 是否正在写入剪贴板，用于避免重复点击 */
     const copying = shallowRef(false);
+    /**
+     * 复制全部标签
+     * @description 空列表或正在复制时直接返回；按实际写入结果提示，结束后复位状态
+     * @returns {Promise<void>} 复制与提示完成
+     */
     async function copy() {
       if (copying.value || !props.value.length) return;
       copying.value = true;

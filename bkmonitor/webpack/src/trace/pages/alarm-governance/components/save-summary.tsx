@@ -35,33 +35,49 @@ import ValidationField from './validation-field';
 
 import type { Workflow } from '../hooks/use-workflow';
 
+import './save-summary.scss';
+
+/** 各保存状态对应的展示文案键 */
 const labels = {
+  /** 尚未开始调试 */
   waiting: '等待预览',
+  /** 正在执行模拟调试 */
   previewing: '正在调试',
+  /** 调试完成等待用户确认 */
   ready: '待确认',
+  /** 正在写入规则 */
   saving: '正在保存',
+  /** 写入完成且已回读核验 */
   confirmed: '已保存并核验',
+  /** 调试或写入过程出错 */
   failed: '预览或保存失败',
+  /** 写入结果无法确认 */
   uncertain: '保存结果未确认',
 };
 
 export default defineComponent({
   name: 'GovernanceSaveSummary',
-  props: { flow: { type: Object as PropType<Workflow>, required: true } },
+  props: {
+    /** 保存流程对象，提供分组条目、忙碌状态与预览、提交、取消等方法 */
+    flow: { type: Object as PropType<Workflow>, required: true },
+  },
   setup(props) {
     const { t } = useI18n();
     // 任一组失败或写入结果未知时，主按钮先重新核验和预览，用户再次确认后才会提交。
+    /** 任一组失败或结果未确认时，需先重新核验与预览 */
     const retry = computed(() => props.flow.entries.value.some(item => ['failed', 'uncertain'].includes(item.state)));
+    /** 本次保存是否将清空某组的全部规则 */
     const destructive = computed(() => props.flow.entries.value.some(item => !item.change.draft.rules.length));
     return { t, retry, destructive };
   },
   render() {
     const { t, flow } = this;
+    /** 本次保存涉及的全部分组条目 */
     const entries = flow.entries.value;
     return (
       <Dialog
         width={580}
-        class='ag-dialog ag-summary-dialog'
+        class='ag-summary-dialog'
         closeIcon={false}
         escClose={false}
         isShow={true}
@@ -70,6 +86,7 @@ export default defineComponent({
         transfer={false}
       >
         {{
+          /** 渲染弹窗主体，逐组展示变更计数、清空警告、调试统计与错误提示 */
           default: () => (
             <div class='ag-preview-list'>
               <p>{t('基于最近 7 天内最新 1000 条告警模拟，不会发送通知或触发分析。')}</p>
@@ -79,17 +96,24 @@ export default defineComponent({
               {entries.map(entry => {
                 const { change, preview, state } = entry;
                 const { group, rules } = change.draft;
+                /** 本组相对原值发生变化的规则 */
                 const edited = changedRules(change);
+                /** 其中新增规则（id 为空）的条数 */
                 const added = edited.filter(row => row.id == null).length;
+                /** 调试结果的全局汇总统计 */
                 const stats = preview && sampleStats(preview);
+                /** 调试结果中对应本组的统计条目（新分组按 createdId 匹配） */
                 const target = preview?.find(item => item.id === (group.id ?? entry.createdId ?? null));
                 return (
                   <section
                     key={group.id || 'new'}
                     class='ag-preview-item'
                   >
-                    <ValidationField message={entry.fieldErrors ? entry.error : undefined}>
-                      <div class='ag-preview-title'>
+                    <ValidationField
+                      class='ag-validation-inset'
+                      message={entry.fieldErrors ? entry.error : undefined}
+                    >
+                      <div class='ag-save-preview-title'>
                         <b>{group.name}</b>
                         <PriorityBadge value={group.priority} />
                         <span class={['ag-preview-state', state]}>{t(labels[state])}</span>
@@ -153,6 +177,7 @@ export default defineComponent({
               })}
             </div>
           ),
+          /** 渲染弹窗底部操作区，依据重试与清空标记切换主按钮主题、文案与动作 */
           footer: () => (
             <div class='ag-buttons'>
               <Button

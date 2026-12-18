@@ -27,7 +27,13 @@ import { defineComponent, useId } from 'vue';
 
 import { ExclamationCircleShape } from 'bkui-vue/lib/icon';
 
-/** 只在本次提交的表单内定位。先滚动再聚焦，让键盘操作也能直接读到错误原因。 */
+import './validation-field.scss';
+
+/**
+ * 滚动并聚焦根节点内的首个校验错误提示
+ * @description 仅在给定根节点内查找，找不到时不操作；先滚动再聚焦，便于键盘操作直接读到原因
+ * @param {Element} [root] - 限定查找范围的表单根节点，省略时不执行任何操作
+ */
 export function focusFirstError(root?: Element) {
   const tip = root?.querySelector<HTMLButtonElement>('.ag-validation-tip');
   if (!tip) return;
@@ -38,8 +44,12 @@ export function focusFirstError(root?: Element) {
 /** 复用 BK Form 的错误图标与提示方式，兼容表格、组合控件和外部校验结果。 */
 export default defineComponent({
   name: 'GovernanceValidationField',
-  props: { message: String },
+  props: {
+    /** 当前字段错误信息，为空时不展示错误态 */
+    message: String,
+  },
   setup() {
+    /** 隐藏错误文案的描述标识，供 aria-describedby 关联 */
     return { description: `ag-validation-${useId()}` };
   },
   render() {

@@ -1,0 +1,88 @@
+.ag-mode {
+  position: relative;
+  box-sizing: border-box;
+  display: inline-flex;
+  flex: 0 0 96px;
+  gap: 4px;
+  align-items: center;
+  align-self: flex-start;
+  min-height: 22px;
+  padding: 0 8px;
+  margin-right: 16px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+  color: #3069f0;
+  background: #e5edff;
+  border-radius: 4px;
+
+  &::after {
+    position: absolute;
+    right: -16px;
+    width: 12px;
+    font-weight: 400;
+    color: #7b8ba8;
+    content: '：';
+  }
+
+  .ag-svg {
+    color: #3974ff;
+  }
+
+  &.noise {
+    color: #e58d05;
+    background: #ffefd6;
+
+    .ag-svg {
+      color: #e68d05;
+    }
+  }
+}
+
+.ag-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  line-height: 22px;
+  text-align: left;
+
+  .ag-summary-group {
+    display: flex;
+    gap: 4px;
+    align-items: flex-start;
+  }
+
+  .ag-summary-fields {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .ag-summary-line {
+    display: flex;
+    gap: 4px;
+    align-items: flex-start;
+  }
+
+  .ag-summary-label {
+    flex: 0 0 84px;
+    color: #7b8ba8;
+  }
+
+  .ag-values {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+    min-width: 0;
+    word-break: break-word;
+  }
+
+  .ag-chip {
+    line-height: 22px;
+  }
+}

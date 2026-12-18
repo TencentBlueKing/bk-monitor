@@ -46,11 +46,20 @@ import { focusFirstError } from './validation-field';
 
 import type { BatchKey, Rule } from '../typings';
 
+import './batch-edit.scss';
+
 export const BatchMenu = defineComponent({
   name: 'GovernanceBatchMenu',
-  props: { disabled: Boolean },
-  emits: { select: (_field: BatchKey) => true },
+  props: {
+    /** 是否禁用批量编辑入口 */
+    disabled: Boolean,
+  },
+  emits: {
+    /** 选中的待批量编辑字段键 */
+    select: (_field: BatchKey) => true,
+  },
   setup() {
+    /** 国际化翻译函数 */
     const { t } = useI18n();
     return { t };
   },
@@ -87,24 +96,42 @@ export const BatchMenu = defineComponent({
 export default defineComponent({
   name: 'GovernanceBatchEdit',
   props: {
+    /** 当前批量编辑的字段键，必传 */
     field: { type: String as PropType<BatchKey>, required: true },
+    /** 参与批量编辑的规则行，必传；可能包含被跳过的行 */
     rows: { type: Array as PropType<Rule[]>, required: true },
+    /** 是否处于提交中；用于展示保存加载态、禁用取消并阻止弹窗关闭 */
     busy: Boolean,
+    /** 提交失败时的接口请求错误提示文案，可选 */
     requestError: String,
+    /** 接口返回的按规则键索引的字段校验错误，可选 */
     fieldErrors: Object as PropType<Map<string, RuleErrors>>,
   },
-  emits: { save: (_original: Rule[], _rules: Rule[]) => true, cancel: () => true, edit: () => true },
+  emits: {
+    /** 提交时携带原行与新规则 */
+    save: (_original: Rule[], _rules: Rule[]) => true,
+    /** 取消并关闭批量编辑 */
+    cancel: () => true,
+    /** 表单已编辑 */
+    edit: () => true,
+  },
   setup(props, { emit }) {
+    /** 国际化翻译函数 */
     const { t } = useI18n();
+    /** 告警治理状态仓库，用于查询分组、告警组与流程名称 */
     const store = useGovernanceStore();
+    /** 批量编辑表单值，以一条初始化后的规则作为字段载体，不直接对应任一选中行 */
     const form = shallowRef<Rule>({
       ...newRule(),
       dispatch: true,
       notice: { enabled: true },
       ai: emptyAnalysis(),
     });
+    /** 弹窗内容容器的模板引用，用于聚焦首个错误提示 */
     const content = useTemplateRef<HTMLElement>('content');
+    /** 是否已尝试提交，控制本地校验错误是否展示 */
     const submitted = shallowRef(false);
+    /** 每条已选规则行的变更预览，含展示名称、原行、新规则与跳过原因 */
     const diff = computed(() =>
       props.rows.map((row, index) => {
         const name = [store.groupMap.get(row.groupId)?.name, `#${row.id ?? index + 1}`].filter(Boolean).join(' · ');
@@ -112,8 +139,11 @@ export default defineComponent({
       })
     );
     // 预览保留全部选中行及跳过原因。校验和提交复用同一批目标，确保提交内容与预览一致。
+    /** 适用（未跳过）的预览目标，供本地校验、错误聚合与提交共用 */
     const targets = computed(() => diff.value.filter(item => !item.reason));
+    /** 接口返回的字段校验错误，按规则键索引，由 fieldErrors 同步 */
     const remote = shallowRef<Map<string, RuleErrors>>();
+    /** 提交后按控件聚合的本地校验错误，未提交时为空，每个控件只取首个冲突 */
     const local = computed(() => {
       const messages: RuleErrors = {};
       if (!submitted.value) return messages;
@@ -126,6 +156,7 @@ export default defineComponent({
       }
       return messages;
     });
+    /** 合并本地与接口校验错误的展示集合，本地优先；同一控件仅取首个错误，告警组批改时升级组错误并入告警组 */
     const errors = computed(() => {
       const messages = { ...local.value };
       if (!remote.value) return messages;
@@ -139,6 +170,7 @@ export default defineComponent({
       }
       return messages;
     });
+    /** 同步接口校验错误，收到错误时在下一帧聚焦首个错误提示 */
     watch(
       () => props.fieldErrors,
       value => {
@@ -146,10 +178,15 @@ export default defineComponent({
         if (value) void nextTick(() => focusFirstError(content.value));
       }
     );
+    /** 表单变化时按字段差异清除已修正的接口校验错误 */
     watch(form, (after, before) => {
       if (!remote.value) return;
       remote.value = new Map([...remote.value].map(([key, issues]) => [key, retainFieldErrors(issues, before, after)]));
     });
+    /**
+     * 提交批量编辑
+     * @description 标记已提交并触发本地校验；存在错误时聚焦首个错误提示，校验通过且存在适用目标时派发 save 事件
+     */
     function save() {
       submitted.value = true;
       if (Object.keys(local.value).length) {
@@ -163,7 +200,18 @@ export default defineComponent({
         targets.value.map(item => item.next)
       );
     }
+    /**
+     * 生成指定字段在变更预览中的可读描述
+     * @description 告警组与流程标识优先映射为名称，未匹配时回退为原始标识；匹配条件按 AND/OR 拼接
+     * @param {Rule} row - 变更前后任一版本的规则
+     * @returns {string | undefined} 该字段的描述文案，未覆盖字段返回 undefined
+     */
     function describe(row: Rule) {
+      /**
+       * 将告警组标识列表拼接为展示名称
+       * @param {number[]} ids - 告警组标识列表
+       * @returns {string} 以 ', ' 连接的名称，未匹配时回退为原始标识
+       */
       const names = (ids: number[]) => ids.map(id => store.teams.get(id) ?? id).join(', ');
       switch (props.field) {
         case 'enabled':
@@ -208,7 +256,7 @@ export default defineComponent({
     return (
       <Dialog
         width={480}
-        class='ag-dialog ag-batch'
+        class='ag-batch'
         beforeClose={() => !this.busy}
         escClose={false}
         isShow={true}

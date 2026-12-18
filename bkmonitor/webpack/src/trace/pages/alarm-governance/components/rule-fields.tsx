@@ -40,10 +40,18 @@ import ValidationField from './validation-field';
 import type { BatchKey, Candidate, Rule, Upgrade } from '../typings';
 import type { NoiseScope } from '../typings/api';
 
+import './rule-fields.scss';
+
 export const ModePicker = defineComponent({
   name: 'GovernanceModePicker',
-  props: { rule: { type: Object as PropType<Rule>, required: true } },
-  emits: { change: (_row: Rule) => true },
+  props: {
+    /** 当前编辑的规则数据，各处理方式勾选状态取自 rule[mode] */
+    rule: { type: Object as PropType<Rule>, required: true },
+  },
+  emits: {
+    /** 携带切换处理方式后的规则 */
+    change: (_row: Rule) => true,
+  },
   setup() {
     const { t } = useI18n();
     return { t };
@@ -69,12 +77,23 @@ export const ModePicker = defineComponent({
 export const NoiseFields = defineComponent({
   name: 'GovernanceNoiseFields',
   props: {
+    /** 当前编辑的规则数据 */
     rule: { type: Object as PropType<Rule>, required: true },
+    /** 字段级校验错误集合 */
     errors: { type: Object as PropType<RuleErrors>, default: () => ({}) },
   },
-  emits: { change: (_row: Rule) => true },
+  emits: {
+    /** 携带更新后的规则 */
+    change: (_row: Rule) => true,
+  },
   setup(props, { emit }) {
     const { t } = useI18n();
+    /**
+     * 增删降噪方向
+     * @description 不允许清空到零个方向，否则忽略本次操作
+     * @param {NoiseScope} scope - 待切换的降噪方向
+     * @param {boolean} active - 是否勾选该方向：true 添加，false 移除
+     */
     function setScopes(scope: NoiseScope, active: boolean) {
       const { noise } = props.rule;
       const scopes = active ? [...noise.scopes, scope] : noise.scopes.filter(key => key !== scope);
@@ -85,10 +104,14 @@ export const NoiseFields = defineComponent({
   },
   render() {
     const { rule, t } = this;
+    /** 仅剩一个降噪方向时记录该方向，用于禁用对应复选框防止取消 */
     const retained = rule.noise.scopes.length === 1 ? rule.noise.scopes[0] : undefined;
     return (
       <div class='ag-noise'>
-        <ValidationField message={this.errors.scopes}>
+        <ValidationField
+          class='ag-validation-inset'
+          message={this.errors.scopes}
+        >
           <div class='ag-scopes'>
             <Checkbox
               disabled={retained === 'dispatch'}
@@ -125,17 +148,35 @@ export const NoiseFields = defineComponent({
 export default defineComponent({
   name: 'GovernanceRuleFields',
   props: {
+    /** 当前编辑的规则数据 */
     rule: { type: Object as PropType<Rule>, required: true },
+    /** 需要渲染的字段键 */
     field: { type: String as PropType<BatchKey>, required: true },
+    /** 字段级校验错误集合 */
     errors: { type: Object as PropType<RuleErrors>, default: () => ({}) },
+    /** 是否处于批量编辑场景 */
     batch: Boolean,
   },
-  emits: { change: (_row: Rule) => true },
+  emits: {
+    /** 携带字段变更后的规则 */
+    change: (_row: Rule) => true,
+  },
   setup(props, { emit }) {
     const { t } = useI18n();
+    /** 治理状态仓库：提供告警组与流程候选项、查看权限和数据来源 */
     const store = useGovernanceStore();
+    /**
+     * 合并字段片段并派发新规则
+     * @description 不修改原规则对象，派发浅合并后的新对象
+     * @param {Partial<Rule>} data - 待合并的字段片段
+     */
     const patch = (data: Partial<Rule>) => emit('change', { ...props.rule, ...data });
     // 仅首次开启时使用默认间隔，重新开启要保留已配置的间隔和通知顺序。
+    /**
+     * 更新通知升级配置
+     * @description 同时确保通知与升级开启，保留原有间隔与通知组顺序
+     * @param {Partial<Upgrade>} data - 待合并的升级配置片段
+     */
     const setUpgrade = (data: Partial<Upgrade>) =>
       patch({
         notice: {
@@ -147,7 +188,22 @@ export default defineComponent({
   },
   render() {
     const { t, rule, store, patch, setUpgrade, batch, errors } = this;
-    const label = (text: string, required = false) => <label class={{ 'is-required': required }}>{t(text)}</label>;
+    /**
+     * 渲染字段标签
+     * @param {string} text - 标签文案键
+     * @param {boolean} [required] - 是否标记为必填
+     * @returns {VNode} 标签节点
+     */
+    const label = (text: string, required = false) => <label class={{ 'ag-required': required }}>{t(text)}</label>;
+    /**
+     * 渲染多选下拉框
+     * @description 候选项不完整时补回规则已有标识，避免编辑其他字段时误清空；无告警组查看权限时禁用
+     * @param {Candidate[]} options - 可选候选项列表
+     * @param {number[]} ids - 当前已选标识列表
+     * @param {(ids: number[]) => void} onChange - 选中项变更回调，接收新的标识列表
+     * @param {number[]} [disabled] - 禁用选项的标识列表，默认不禁用
+     * @returns {VNode} 多选下拉节点
+     */
     const select = (
       options: Candidate[],
       ids: number[],
@@ -155,6 +211,7 @@ export default defineComponent({
       disabled: number[] = []
     ) => {
       // 候选可能因权限或加载失败而不完整。补回规则已有的 ID，避免编辑其他字段时误清空告警组。
+      /** 候选项中缺失但规则已引用的标识 */
       const missing = ids.filter(id => !options.some(item => item.id === id));
       return (
         <Select
@@ -178,6 +235,13 @@ export default defineComponent({
         </Select>
       );
     };
+    /**
+     * 渲染标签输入控件
+     * @param {string[]} values - 当前标签值列表
+     * @param {string} placeholder - 输入占位文案
+     * @param {(v: string[]) => void} update - 标签变更回调，接收新的标签列表
+     * @returns {VNode} 标签输入节点
+     */
     const tags = (values: string[], placeholder: string, update: (v: string[]) => void) => (
       <RuleTagInput
         placeholder={placeholder}
@@ -185,6 +249,11 @@ export default defineComponent({
         onChange={update}
       />
     );
+    /**
+     * 按字段键分发渲染对应表单项
+     * @description 覆盖匹配条件、状态、告警组、流程套餐、标签、通知升级、等级调整与智能分析
+     * @returns {VNode | undefined} 当前字段对应的表单内容，未匹配时返回 undefined
+     */
     const renderField = () => {
       switch (this.field) {
         case 'conditions':
@@ -283,14 +352,20 @@ export default defineComponent({
             </>
           );
         case 'upgrade': {
+          /** 当前规则的通知升级配置，未配置时为空 */
           const upgrade = rule.notice?.upgrade;
+          /** 通知与升级是否同时开启，决定展开详细配置 */
           const active = rule.notice?.enabled && upgrade?.enabled;
+          /** 非激活（折叠）或批量场景下归集到开关上的错误提示 */
           const switchError = [batch && errors.modes, !active && errors.upgradeInterval, !active && errors.upgradeTeams]
             .filter(Boolean)
             .join(' · ');
           return (
             <>
-              <ValidationField message={switchError}>
+              <ValidationField
+                class='ag-validation-inset'
+                message={switchError}
+              >
                 <Checkbox
                   disabled={!rule.notice?.enabled}
                   modelValue={!!upgrade?.enabled}
@@ -324,7 +399,7 @@ export default defineComponent({
         case 'severity':
           return (
             <ValidationField
-              class='ag-severity-field'
+              class='ag-severity-field ag-validation-inset'
               message={errors.severity}
             >
               <Checkbox
@@ -357,6 +432,7 @@ export default defineComponent({
             <>
               {batch && (
                 <ValidationField
+                  class='ag-validation-inset'
                   message={rule.ai ? errors.modes : errors.modes || errors.alertChatIds || errors.incidentChatIds}
                 >
                   <Checkbox
@@ -391,7 +467,10 @@ export default defineComponent({
                     )}
                   </div>
                   {rule.ai.legacy ? (
-                    <ValidationField message={errors.legacy || errors.alertChatIds || errors.incidentChatIds}>
+                    <ValidationField
+                      class='ag-validation-inset'
+                      message={errors.legacy || errors.alertChatIds || errors.incidentChatIds}
+                    >
                       <div class='ag-legacy'>
                         {t('历史告警组配置')}
                         <Button

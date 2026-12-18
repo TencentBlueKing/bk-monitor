@@ -25,10 +25,14 @@
  */
 import { type PropType, defineComponent } from 'vue';
 
+import './priority-badge.scss';
+
 export default defineComponent({
   name: 'GovernancePriorityBadge',
   props: {
+    /** 规则组优先级数值，必传 */
     value: { type: Number, required: true },
+    /** 展示变体，默认 small；folder 变体不渲染 P 前缀 */
     variant: { type: String as PropType<'emphasis' | 'folder' | 'small'>, default: 'small' },
   },
   render() {

@@ -1,0 +1,17 @@
+@mixin checkbox-appearance {
+  color: #49576b;
+
+  .bk-checkbox-input {
+    flex: none;
+    border-color: #7b8ba8;
+  }
+
+  &:hover .bk-checkbox-input {
+    border-color: #3974ff;
+  }
+
+  &.is-checked .bk-checkbox-input {
+    background-color: #3974ff;
+    border-color: #3974ff;
+  }
+}

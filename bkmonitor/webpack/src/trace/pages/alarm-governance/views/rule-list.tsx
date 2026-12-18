@@ -40,14 +40,24 @@ import { matchesRule, modeNames, modes } from '../utils/rules';
 import type { Workflow } from '../hooks/use-workflow';
 import type { Rule } from '../typings';
 
+import './rule-list.scss';
+
 export default defineComponent({
   name: 'GovernanceRuleList',
-  props: { flow: { type: Object as PropType<Workflow>, required: true } },
+  props: {
+    /** 编辑流程 hook 返回值，驱动抽屉、导航与提交 */
+    flow: { type: Object as PropType<Workflow>, required: true },
+  },
   setup(props) {
+    /** 国际化翻译函数 */
     const { t } = useI18n();
+    /** 治理页面共享状态 store，提供数据源、权限、目录与筛选状态 */
     const store = useGovernanceStore();
+    /** 当前勾选的规则 key 集合，可跨分组保留 */
     const selected = shallowRef<string[]>([]);
+    /** 当前筛选的规则组，未指定分组时为空 */
     const group = computed(() => store.groupMap.get(store.filter.group));
+    /** 按分组、处理方式、状态与关键词过滤后的规则行 */
     const rows = computed(() => {
       const { group: id, search, mode, status } = store.filter;
       const keyword = search.trim().toLowerCase();
@@ -57,25 +67,40 @@ export default defineComponent({
         return matchesRule(rule, store.groupMap.get(rule.groupId)?.name, keyword, store);
       });
     });
+    /** 已勾选且所属分组可编辑的规则行 */
     const checked = computed(() => {
       const keys = new Set(selected.value);
       return store.data.rules.filter(row => keys.has(row.key) && store.editable(store.groupMap.get(row.groupId)));
     });
+    /** 已勾选但未出现在当前筛选结果中的规则条数 */
     const hiddenSelections = computed(() => {
       const visible = new Set(rows.value.map(row => row.key));
       return checked.value.filter(row => !visible.has(row.key)).length;
     });
+    /** 当前分组或任一分组是否可编辑，决定新增入口可用性 */
     const hasEditable = computed(() =>
       group.value ? store.editable(group.value) : store.data.groups.some(item => store.editable(item))
     );
+    /**
+     * 局部更新筛选条件
+     * @description 仅当入参不含 group 字段时清空勾选，避免误改被当前筛选隐藏的规则
+     * @param {Partial<typeof store.filter>} value - 需要合并到 store.filter 的筛选字段
+     */
     function filter(value: Partial<typeof store.filter>) {
       store.filter = { ...store.filter, ...value };
-      // 左侧切换分组用于跨组选取。改变搜索条件时清空选择，避免把已过滤的规则一起改掉。
+      // 左侧切换分组用于跨组选取。改变搜索、处理方式或状态时清空选择，避免把已过滤的规则一起改掉。
       if (!('group' in value)) selected.value = [];
     }
+    /** 流程修订号或目录数据变化后清空勾选，避免保留已失效的行键 */
     watch([() => props.flow.revision.value, () => store.data], () => {
       selected.value = [];
     });
+    /**
+     * 处理表格行操作
+     * @description 所属分组不可编辑时直接忽略；仅处理编辑、启停与删除，其余行操作类型不作响应
+     * @param {RowOperation} action - 行操作类型
+     * @param {Rule} row - 被操作的规则行
+     */
     function operate(action: RowOperation, row: Rule) {
       if (!store.editable(store.groupMap.get(row.groupId))) return;
       if (action === 'edit') props.flow.openEditor(row);
@@ -86,6 +111,7 @@ export default defineComponent({
   render() {
     const { t, flow, store } = this;
     const { search, mode, status } = store.filter;
+    /** 合并数据刷新与编辑流程的忙碌态，用于禁用交互 */
     const busy = store.refreshing || flow.busy.value;
     return (
       <div class='ag-list-layout'>
@@ -93,16 +119,21 @@ export default defineComponent({
           flow={flow}
           onSelect={id => this.filter({ group: id })}
         />
-        <main class='ag-card ag-rule-list'>
+        <main class='ag-rule-list'>
           <div class='ag-list-title'>
-            <h2 v-overflow-tips={{ theme: 'dark text-wrap', allowHTML: false }}>
+            <span
+              class='ag-list-heading'
+              v-overflow-tips={{ theme: 'dark text-wrap', allowHTML: false }}
+              aria-level={2}
+              role='heading'
+            >
               {this.group?.name ?? t('全部规则组')}
-            </h2>
+            </span>
             <span class='ag-chip'>{store.loading ? '--' : this.rows.length}</span>
             {busy && !store.loading && <span class='ag-hint'>{t('加载中…')}</span>}
           </div>
-          <div class='ag-toolbar'>
-            <div class='ag-buttons'>
+          <div class='ag-list-toolbar'>
+            <div class='ag-buttons ag-action-buttons'>
               <Button
                 disabled={busy || !this.hasEditable}
                 theme='primary'
@@ -178,7 +209,7 @@ export default defineComponent({
                 />
               </Select>
               <SearchInput
-                placeholder={t('搜索规则组名称等其他关键词')}
+                placeholder={t('搜索 规则组名称 等其他关键词')}
                 value={search}
                 onChange={value => this.filter({ search: value })}
               />

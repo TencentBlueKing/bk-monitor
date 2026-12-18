@@ -1,0 +1,43 @@
+@use '../styles/popup';
+
+.bk-popover.bk-pop2-content.ag-select-popover[data-theme] {
+  @include popup.popup-surface;
+}
+
+.bk-popover.bk-pop2-content.bk-select-popover.ag-select-popover[data-theme] {
+  .bk-select-option {
+    padding: 0 8px 0 12px;
+    font-size: 12px;
+    line-height: 20px;
+    color: #49576b;
+
+    &:is(:hover, .is-hover):not(.is-disabled) {
+      background-color: #edf1f7;
+    }
+
+    &.is-selected:not(.is-checkbox, .is-disabled) {
+      color: #3974ff;
+      background-color: #e5edff;
+    }
+
+    &.is-disabled {
+      color: #c1cde5;
+    }
+  }
+
+  .bk-select-search-wrapper {
+    border-color: #dde3f0;
+
+    .icon-search {
+      color: #7b8ba8;
+    }
+
+    .bk-select-search-input {
+      color: #49576b;
+
+      &::placeholder {
+        color: #c1cde5;
+      }
+    }
+  }
+}

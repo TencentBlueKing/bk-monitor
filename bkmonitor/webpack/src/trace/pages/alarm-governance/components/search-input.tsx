@@ -29,10 +29,20 @@ import { Input } from 'bkui-vue';
 
 import { useInputIconTips } from '../hooks/use-input-icon-tips';
 
+import './search-input.scss';
+
 export default defineComponent({
   name: 'GovernanceSearchInput',
-  props: { value: String, placeholder: String },
-  emits: { change: (_value: string) => true },
+  props: {
+    /** 当前输入值 */
+    value: String,
+    /** 占位文案 */
+    placeholder: String,
+  },
+  emits: {
+    /** 携带字符串化后的输入值，空值转为空串 */
+    change: (_value: string) => true,
+  },
   setup() {
     useInputIconTips(useTemplateRef<ComponentPublicInstance>('input'));
     return {};

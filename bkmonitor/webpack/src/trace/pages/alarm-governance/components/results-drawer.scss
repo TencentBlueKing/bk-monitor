@@ -1,3 +1,30 @@
+@use '../styles/drawer';
+@use '../styles/checkbox';
+
+.ag-results {
+  @include drawer.drawer-frame;
+}
+
+.ag-result-tabs .bk-checkbox:not(.is-disabled) {
+  @include checkbox.checkbox-appearance;
+}
+
+@media (width <= 720px) {
+  .ag-results .ag-results-body {
+    padding-inline: 16px;
+  }
+
+  .ag-results .ag-result-tabs {
+    flex-direction: column;
+    align-items: flex-start;
+    padding-bottom: 8px;
+
+    .bk-tab {
+      width: 100%;
+    }
+  }
+}
+
 .ag-results-title {
   display: flex;
   gap: 8px;
@@ -158,7 +185,7 @@
     overflow: auto;
   }
 
-  .ag-preview-title {
+  .ag-result-validation-note {
     display: flex;
     gap: 8px;
     align-items: center;
@@ -267,59 +294,6 @@
 
     .ag-chip {
       background: #fff;
-    }
-  }
-}
-
-.ag-result-table {
-  .ag-alert-name {
-    position: relative;
-    padding-left: 8px;
-    color: #3069f0;
-
-    &::before {
-      position: absolute;
-      top: 4px;
-      bottom: 4px;
-      left: 0;
-      width: 3px;
-      content: '';
-      background: var(--ag-severity);
-      border-radius: 2px;
-    }
-
-    &:hover {
-      text-decoration: underline;
-    }
-  }
-
-  .ag-outcome summary {
-    display: flex;
-    gap: 4px;
-    align-items: center;
-    cursor: pointer;
-
-    .ag-ellipsis {
-      text-decoration: underline dotted #7b8ba8;
-      text-underline-offset: 3px;
-    }
-  }
-
-  .ag-suppressed {
-    flex: none;
-    color: #af6600;
-  }
-
-  .ag-outcome-detail {
-    padding: 8px;
-    margin-top: 8px;
-    overflow-wrap: anywhere;
-    white-space: normal;
-    background: #f7f9fc;
-    border-radius: 4px;
-
-    p {
-      margin: 2px 0;
     }
   }
 }

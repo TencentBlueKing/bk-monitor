@@ -28,6 +28,10 @@ function load(filename, dependencies = {}, cache = modules) {
   new Function('require', 'exports', 'window', 'process', 'vue', outputText)(
     id => {
       if (dependencies[id]) return dependencies[id];
+      if (id.startsWith('.') && id.endsWith('.scss')) {
+        assert.ok(fs.existsSync(path.resolve(path.dirname(file), id)), `Missing stylesheet ${id}`);
+        return {};
+      }
       if (id === 'tippy.js') return trace(id);
       if (id === '@/hooks/use-match-rule-fields') {
         return load(

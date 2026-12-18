@@ -36,10 +36,27 @@ import type {
   SavedRuleDTO,
 } from './typings/api';
 
+/** 新增草稿行的自增序号，用于生成稳定行标识 */
 let nextRow = 0;
+/**
+ * 生成新增草稿行的稳定标识
+ * @description 序号只在模块生命周期内递增，不依赖后端 ID
+ * @returns {string} 新建行的唯一标识
+ */
 export const newKey = () => `new-${++nextRow}`;
+/**
+ * 创建空的 AI 分析配置
+ * @description 两类通知群均为空数组，仍需通过双群校验
+ * @returns {Analysis} 空的 AI 分析配置
+ */
 export const emptyAnalysis = (): Analysis => ({ alertChatIds: [], incidentChatIds: [] });
 
+/**
+ * 复制一条草稿规则
+ * @description 清除原 ID 与省略标记，并为新行生成独立标识；历史 AI 配置改为可编辑的空配置
+ * @param {Rule} source - 待复制的规则
+ * @returns {Rule} 复制后的新规则
+ */
 export function cloneRule(source: Rule): Rule {
   const rule = cloneDeep(source);
   // 只有原 ID 可以沿用历史配置。复制产生新规则，历史 AI 配置需在新行补齐两类通知群。
@@ -50,6 +67,12 @@ export function cloneRule(source: Rule): Rule {
   return rule;
 }
 
+/**
+ * 创建一条默认草稿规则
+ * @description 初始为启用状态，处理方式与匹配条件均留空
+ * @param {number} [groupId] - 所属规则组 ID
+ * @returns {Rule} 默认规则
+ */
 export function newRule(groupId?: number): Rule {
   return {
     key: newKey(),
@@ -63,6 +86,12 @@ export function newRule(groupId?: number): Rule {
   };
 }
 
+/**
+ * 将规则组接口数据转换为前端结构
+ * @description settings 缺省时归一为空对象并独立克隆；edit_allowed 严格为 true 才可编辑
+ * @param {GroupDTO} raw - 规则组接口数据
+ * @returns {RuleGroup} 前端规则组
+ */
 export function readGroup(raw: GroupDTO): RuleGroup {
   return {
     id: raw.id,
@@ -75,6 +104,13 @@ export function readGroup(raw: GroupDTO): RuleGroup {
   };
 }
 
+/**
+ * 将规则接口数据转换为草稿行
+ * @description 拆解动作、条件、标签与扩展配置并推断分派标记；多动作结构或新版 AI 配置夹带 user_groups 时标为不支持
+ * @param {Partial<SavedRuleDTO>} raw - 规则接口数据，允许字段缺失
+ * @param {number} [groupId] - 所属规则组 ID，默认取原数据中的组 ID
+ * @returns {Rule} 草稿规则
+ */
 export function readRule(raw: Partial<SavedRuleDTO>, groupId = raw.assign_group_id): Rule {
   const actions = raw.actions || [];
   const notice = actions.find(action => action.action_type === 'notice');
@@ -124,6 +160,12 @@ export function readRule(raw: Partial<SavedRuleDTO>, groupId = raw.assign_group_
   };
 }
 
+/**
+ * 将接口 AI 分析配置解析为前端结构
+ * @description 按字段是否存在识别历史结构，新版空数组仍按双群校验处理，不视为历史配置
+ * @param {AnalysisDTO | null} [raw] - 接口中的 AI 分析配置
+ * @returns {Analysis | undefined} 前端配置，无配置时返回 undefined
+ */
 function readAnalysis(raw?: AnalysisDTO | null): Analysis | undefined {
   if (!raw) return undefined;
   // 按字段是否存在识别历史结构。新版空数组仍要走双群校验，不能回退为历史配置。
@@ -133,14 +175,30 @@ function readAnalysis(raw?: AnalysisDTO | null): Analysis | undefined {
   return { alertChatIds: [...(raw.alert_chat_ids || [])], incidentChatIds: [...(raw.incident_chat_ids || [])] };
 }
 
+/**
+ * 规整通知群 ID 列表
+ * @description 去除首尾空白并按首次出现顺序去重
+ * @param {string[]} values - 待规整的 ID 列表
+ * @returns {string[]} 规整后的 ID 列表
+ */
 export const normalizeIds = (values: string[]) => [
   ...new Set(values.map(id => (typeof id === 'string' ? id.trim() : id))),
 ];
 
+/**
+ * 将调试预览规则组转换为前端命中明细
+ * @description 仅草稿所属组复用草稿规则：既有行按 ID 关联、新增行按草稿顺序关联；样本按生效与被压制分别读取
+ * @param {DebugGroupDTO[]} raw - 调试预览的规则组列表
+ * @param {GroupData} [draft] - 当前草稿，提供时其所属组优先复用草稿规则对象
+ * @returns {MatchGroup[]} 前端规则组命中明细
+ */
 export function readMatches(raw: DebugGroupDTO[], draft?: GroupData): MatchGroup[] {
-  // 既有行按 ID 关联。停用行可能没有命中明细，新增行按新增草稿自身的顺序关联。
+  // 既有行按 ID 关联；停用行可能没有命中明细，不能按返回顺序对应。新增行按新增草稿自身的顺序关联。
+  /** 已有规则按 ID 建立的关联表 */
   const originals = new Map(draft?.rules.filter(rule => rule.id != null).map(rule => [rule.id, rule]));
+  /** 尚无 ID 的新增草稿行，按出现顺序关联 */
   const pending = draft?.rules.filter(rule => rule.id == null) ?? [];
+  /** 新增行的关联游标 */
   let next = 0;
   return raw.map(group => ({
     id: group.group_id,
@@ -166,6 +224,13 @@ export function readMatches(raw: DebugGroupDTO[], draft?: GroupData): MatchGroup
   }));
 }
 
+/**
+ * 将调试预览告警转换为前端样本
+ * @description 等级优先取调整后的值；ID 转为字符串，缺失字段按空值或空集合回退
+ * @param {DebugAlertDTO} raw - 调试预览告警数据
+ * @param {boolean} inactive - 是否被本规则完全压制
+ * @returns {Sample} 前端告警样本
+ */
 export function readSample(raw: DebugAlertDTO, inactive: boolean): Sample {
   return {
     id: String(raw.id),
@@ -181,7 +246,12 @@ export function readSample(raw: DebugAlertDTO, inactive: boolean): Sample {
   };
 }
 
-/** 调试和保存只共享白名单内的配置，任何样本或本地行键都不能参与写入。 */
+/**
+ * 构造调试预览与整组保存的请求主体
+ * @description 仅写入白名单内的组与规则配置，样本与本地行键不参与写入；组名去除首尾空白，新建组省略组 ID
+ * @param {GroupData} data - 待写入的组与其规则列表
+ * @returns {DraftDTO} 调试预览或整组保存的请求主体
+ */
 export function writeDraft({ group, rules }: GroupData): DraftDTO {
   return {
     bk_biz_id: group.bizId,
@@ -193,9 +263,17 @@ export function writeDraft({ group, rules }: GroupData): DraftDTO {
   };
 }
 
+/**
+ * 将草稿规则转换为整组写入的规则结构
+ * @description 仅写入白名单字段；停用动作也保留参数；标签按 : 或 = 拆解并附带展示名称；
+ *              已有 ID 且 omitDispatchConfig 为 true、未新增 AI 或降噪时省略 dispatch_config
+ * @param {Rule} rule - 待转换的草稿规则
+ * @returns {RuleDTO} 写入用的规则结构
+ */
 export function writeRule(rule: Rule): RuleDTO {
   const { notice, process, ai, noise } = rule;
   const upgrade = notice?.upgrade;
+  /** 写入动作列表的累加器，按通知、流程顺序填充 */
   const actions: RuleDTO['actions'] = [];
   // 动作停用时保留参数。若只写启用的动作，整组保存会丢失原有的升级顺序和 ITSM 流程。
   if (notice) {

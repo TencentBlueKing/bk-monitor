@@ -1,0 +1,62 @@
+@mixin table-appearance {
+  min-width: 0;
+  overflow: auto;
+  border: 1px solid #dde3f0;
+  border-radius: 4px;
+
+  .t-table {
+    --td-bg-color-secondarycontainer: #edf1f7;
+    --td-bg-color-container-hover: #f7f9fc;
+    --td-component-border: #dde3f0;
+
+    font-size: 12px;
+    color: #49576b;
+    border: none;
+
+    table {
+      width: 100%;
+    }
+
+    th,
+    td {
+      padding: 12px;
+      font-size: 12px;
+      line-height: 20px;
+      border-color: #dde3f0;
+    }
+
+    th {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      height: 42px;
+      padding-top: 0;
+      padding-bottom: 0;
+      font-weight: 500;
+      color: #232529;
+      white-space: nowrap;
+      background: #f7f9fc;
+    }
+
+    td {
+      vertical-align: top;
+      color: #49576b;
+    }
+
+    tr:last-child > td {
+      border-bottom: 0;
+    }
+
+    .t-table__content {
+      overflow: visible;
+    }
+
+    .t-table__empty {
+      padding: 48px 12px;
+    }
+  }
+
+  .t-checkbox {
+    vertical-align: middle;
+  }
+}

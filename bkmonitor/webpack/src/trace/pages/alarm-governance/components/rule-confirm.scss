@@ -1,0 +1,103 @@
+// 确认层挂到表格外，避免被滚动容器裁切。箭头的水平位置由浮层根据触发器和可用空间计算。
+.tippy-box[data-theme~='light'][data-theme~='ag-rule-confirm'] {
+  padding: 0;
+  color: #49576b;
+  background: #fff;
+  border: 0;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px #dde3f0, 0 2px 12px #2325291f;
+
+  &[data-reference-hidden] {
+    visibility: hidden;
+  }
+
+  > .tippy-arrow::before {
+    top: -9px;
+    left: -4px;
+    width: 24px;
+    height: 20px;
+    background: url('../assets/confirm-arrow.svg') no-repeat;
+    border: 0;
+    transform-origin: center;
+  }
+
+  &[data-placement^='top'] > .tippy-arrow::before {
+    top: auto;
+    bottom: -9px;
+    transform: rotate(180deg);
+  }
+}
+
+.ag-confirm-panel {
+  display: grid;
+  box-sizing: border-box;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 16px 12px;
+  width: min(320px, calc(100vw - 16px));
+  padding: 16px;
+  font-size: 12px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+
+  .ag-confirm-title {
+    margin-bottom: 8px;
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 24px;
+    color: #232529;
+  }
+
+  .ag-confirm-icon {
+    display: block;
+    width: 36px;
+    height: 36px;
+    background: #fff3e0 url('../assets/confirm-warning.svg') center no-repeat;
+    border-radius: 6px;
+
+    &.is-danger {
+      background-color: #fff0f0;
+      background-image: url('../assets/confirm-danger.svg');
+    }
+  }
+
+  .ag-confirm-footer {
+    display: flex;
+    grid-column: 1 / -1;
+    gap: 8px;
+    justify-content: flex-end;
+
+    .bk-button {
+      min-width: 56px;
+      height: 28px;
+      padding: 0 15px;
+      margin: 0;
+      font-size: 12px;
+      line-height: 20px;
+      color: #49576b;
+      border-color: #c1cde5;
+      border-radius: 6px;
+
+      &:focus-visible {
+        outline: 2px solid #3974ff;
+        outline-offset: 2px;
+      }
+
+      &:hover {
+        color: #3974ff;
+        border-color: #3974ff;
+      }
+
+      &.bk-button-primary {
+        color: #fff;
+        background: #3974ff;
+        border-color: #3974ff;
+        box-shadow: 0 2px 4px #3974ff14;
+
+        &:hover {
+          background: #3069f0;
+          border-color: #3069f0;
+        }
+      }
+    }
+  }
+}

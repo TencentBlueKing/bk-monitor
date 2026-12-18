@@ -1,0 +1,53 @@
+.ag-priority {
+  display: inline-flex;
+  flex: none;
+  gap: 1px;
+  align-items: center;
+  justify-content: center;
+
+  // 用最小宽度对齐普通优先级，同时保留五位数和历史负值的完整内容。
+  min-width: 28px;
+  height: 16px;
+  padding: 0 4px;
+  font:
+    500 9px/12px Roboto,
+    Roboto-Regular,
+    Arial,
+    sans-serif;
+  color: #8f81b7;
+  letter-spacing: -0.05em;
+  white-space: nowrap;
+  background: #eae6f5;
+  border-radius: 4px;
+
+  &.is-emphasis {
+    min-width: 36px;
+    height: 20px;
+    font-size: 12px;
+    color: #fff;
+    background: #8f81b7;
+  }
+
+  &.is-folder {
+    position: relative;
+    align-self: center;
+    min-width: 22px;
+    height: 14px;
+    margin-left: 7px;
+    color: #fff;
+    letter-spacing: -0.08em;
+    background: #7b8ba8;
+    border-radius: 0 2px 2px;
+    scale: 0.8;
+
+    &::before {
+      position: absolute;
+      top: -2px;
+      left: 0;
+      width: 12px;
+      height: 2px;
+      content: '';
+      background: url('../assets/priority-tab.svg') no-repeat;
+    }
+  }
+}

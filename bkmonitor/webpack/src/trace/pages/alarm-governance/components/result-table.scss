@@ -1,0 +1,59 @@
+@use '../styles/severity';
+@use '../styles/table';
+
+.ag-result-table {
+  @include table.table-appearance;
+
+  .ag-alert-name {
+    @include severity.severity-colors;
+
+    position: relative;
+    padding-left: 8px;
+    color: #3069f0;
+
+    &::before {
+      position: absolute;
+      top: 4px;
+      bottom: 4px;
+      left: 0;
+      width: 3px;
+      content: '';
+      background: var(--ag-severity);
+      border-radius: 2px;
+    }
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
+
+  .ag-outcome summary {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    cursor: pointer;
+
+    .ag-ellipsis {
+      text-decoration: underline dotted #7b8ba8;
+      text-underline-offset: 3px;
+    }
+  }
+
+  .ag-suppressed {
+    flex: none;
+    color: #af6600;
+  }
+
+  .ag-outcome-detail {
+    padding: 8px;
+    margin-top: 8px;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    background: #f7f9fc;
+    border-radius: 4px;
+
+    p {
+      margin: 2px 0;
+    }
+  }
+}

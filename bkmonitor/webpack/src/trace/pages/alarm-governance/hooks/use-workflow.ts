@@ -37,17 +37,38 @@ import { handleTransformToTimestamp } from '@/components/time-range/utils';
 
 import type { BatchKey, ChangeSet, GroupData, MatchGroup, Rule, RuleGroup, TimeWindow } from '../typings';
 
-/** 全局调试可携带编辑中的草稿。展开保存摘要时，initial 和 range 共同还原用户确认前看到的那次预览。 */
+/**
+ * 结果抽屉的请求参数
+ * @description 全局调试可携带编辑中的草稿；展开保存摘要时由 initial 与 range 共同还原用户确认前看到的那次预览；
+ * 结果抽屉据此区分历史查询、草稿调试与已保存预览三类入口
+ */
 export interface ResultRequest {
+  /** 可选草稿快照，用于按当前编辑内容调试 */
   draft?: GroupData;
+  /** 需要聚焦展开的规则组标识，可空 */
   focus?: number;
+  /** 是否为历史命中查询 */
   history?: boolean;
+  /** 已有的命中样本，避免重新请求 */
   initial?: MatchGroup[];
+  /** 预览实际使用的时间窗口（秒级），展开摘要时用于还原时间范围 */
   range?: TimeWindow;
 }
 
+/**
+ * 工作流 composable 的返回值类型
+ * @description 由 useWorkflow 的返回结构推导，供编辑器等消费方引用
+ */
 export type Workflow = ReturnType<typeof useWorkflow>;
 
+/**
+ * 弹出危险操作确认框
+ * @description 确认按钮为危险样式，且禁用关闭图标、快捷关闭与 ESC 关闭；用户确认或取消后以布尔值兑现结果
+ * @param {string} title - 确认框标题
+ * @param {string} subTitle - 确认框补充说明
+ * @param {string} confirmText - 确认按钮文案
+ * @returns {Promise<boolean>} 用户是否确认
+ */
 export function confirmAction(title: string, subTitle: string, confirmText: string) {
   return new Promise<boolean>(resolve => {
     InfoBox({
@@ -64,28 +85,54 @@ export function confirmAction(title: string, subTitle: string, confirmText: stri
   });
 }
 
-/** 串联列表与配置页共用的编辑、预览、确认和离开保护。单组写入与失败恢复由 services/save 负责。 */
+/**
+ * 串联列表页与配置页共用的编辑、预览、确认与离开保护流程
+ * @description 维护编辑器、批量编辑、结果抽屉与保存摘要状态，并统一处理路由守卫、空间切换与关闭页面前的确认；
+ * 单组写入与失败恢复由 services/save 负责
+ * @returns 工作流状态引用与各类操作方法
+ */
 export function useWorkflow() {
   const { t } = useI18n();
   const store = useGovernanceStore();
   const route = useRoute();
   const router = useRouter();
   // 两种入口共用编辑器。配置页提供 apply，只更新组内草稿。列表页省略 apply，进入整组预览流程。
+  /** 当前打开的单行编辑器状态 */
   const editor = shallowRef<{ apply?: (row: Rule) => void; row: Rule; showErrors?: boolean }>();
+  /** 当前打开的批量编辑状态 */
   const batch = shallowRef<{ apply?: (rows: Rule[]) => void; field: BatchKey; rows: Rule[] }>();
+  /** 结果抽屉的请求参数 */
   const results = shallowRef<ResultRequest>();
+  /** 待确认的分组保存条目 */
   const entries = shallowRef<SaveEntry[]>([]);
+  /** 是否存在进行中的写入或预览任务 */
   const busy = shallowRef(false);
+  /** 全局错误信息 */
   const error = shallowRef('');
+  /** 反馈到编辑中的字段级错误 */
   const fieldErrors = shallowRef<DraftErrors>();
+  /** 配置页本地草稿是否已修改 */
   const groupDirty = shallowRef(false);
+  /** 列表结构修订号，用于触发依赖刷新 */
   const revision = shallowRef(0);
+  /** 是否存在任何未保存的改动或待确认任务 */
   const dirty = computed(() => groupDirty.value || !!editor.value || !!batch.value || !!entries.value.length);
+  /** 本批预览共享的采样时间窗口 */
   let range: TimeWindow;
+  /** 复用中的离开确认结果，避免重复弹窗 */
   let leavePrompt: Promise<boolean>;
+  /** 建组成功后的回调，用于把本地草稿绑定到新组 */
   let allocated: (group: RuleGroup) => void;
+  /** 当前工作流是否仍然挂载 */
   let active = true;
 
+  /**
+   * 跳转到指定路由
+   * @description 开发构建下保留模拟场景查询参数，避免跳转后丢失联调状态
+   * @param {string} name - 目标路由名称
+   * @param {number} [id] - 可选的路由标识参数
+   * @returns 路由跳转的 Promise
+   */
   function navigate(name: string, id?: number) {
     const query =
       process.env.NODE_ENV === 'development' && route.query.governanceMock
@@ -94,6 +141,10 @@ export function useWorkflow() {
     return router.push({ name, params: id ? { id } : {}, query });
   }
 
+  /**
+   * 关闭编辑与批量编辑面板
+   * @description 关闭面板并清空全局错误；面板均无本地回填回调时同时清空字段级错误
+   */
   function closePanels() {
     if (!editor.value?.apply && !batch.value?.apply) fieldErrors.value = undefined;
     editor.value = undefined;
@@ -101,6 +152,10 @@ export function useWorkflow() {
     error.value = '';
   }
 
+  /**
+   * 重置工作流状态
+   * @description 关闭面板并清空保存条目、结果抽屉、脏标记与建组回调，递增修订号使列表重新挂载
+   */
   function reset() {
     closePanels();
     fieldErrors.value = undefined;
@@ -112,6 +167,11 @@ export function useWorkflow() {
     revision.value++;
   }
 
+  /**
+   * 离开页面前的拦截判定
+   * @description 有任务进行中直接拒绝；存在未保存改动时复用同一次确认结果，避免主站与子应用守卫重复弹窗
+   * @returns {Promise<boolean>} 是否允许离开
+   */
   async function beforeLeave() {
     if (busy.value) return false;
     if (!dirty.value) return true;
@@ -123,6 +183,11 @@ export function useWorkflow() {
     }
     return leavePrompt;
   }
+  /**
+   * 关闭或刷新浏览器前的保护
+   * @description 存在未保存改动或进行中任务时触发浏览器的离开提示
+   * @param {BeforeUnloadEvent} event - 页面卸载事件
+   */
   function beforeUnload(event: BeforeUnloadEvent) {
     if (dirty.value || busy.value) {
       event.preventDefault();
@@ -148,6 +213,10 @@ export function useWorkflow() {
     window.removeEventListener('beforeunload', beforeUnload);
   });
 
+  /**
+   * 完成整批写入后的收尾
+   * @description 重置工作流、提示成功并刷新列表；配置页入口在仍挂载时返回列表页
+   */
   async function complete() {
     const wasConfig = route.name !== 'alarm-governance';
     reset();
@@ -156,7 +225,12 @@ export function useWorkflow() {
     if (active && wasConfig) await navigate('alarm-governance');
   }
 
-  /** 每次 A5 只替换一个组。各组共享一个采样窗口，但结果不能相加作为联合模拟。 */
+/**
+ * 按顺序执行各组的预览或确认
+ * @description 每次 A5 只替换一个组，各组共享一个采样窗口，但结果不能相加作为联合模拟；
+ * 服务在原对象上更新状态，故在请求前后分别替换条目数组以驱动摘要进度，全部确认后收尾
+   * @param {'commit' | 'preview'} phase - 执行阶段，预览阶段初始化共享采样窗口
+   */
   async function run(phase: 'commit' | 'preview') {
     if (busy.value || !entries.value.length) return;
     const ctx = store.saveContext();
@@ -181,6 +255,12 @@ export function useWorkflow() {
     }
   }
 
+  /**
+   * 发起整组保存流程
+   * @description 空闲且具备管理权限时校验各变更集，通过后创建保存条目并进入预览阶段
+   * @param {ChangeSet[]} changes - 待写入的变更集列表
+   * @param {(group: RuleGroup) => void} [onCreated] - 建组成功后的回调，用于回填本地草稿
+   */
   function requestSave(changes: ChangeSet[], onCreated?: (group: RuleGroup) => void) {
     if (busy.value || !changes.length || !store.access.manage) return;
     fieldErrors.value = undefined;
@@ -197,7 +277,13 @@ export function useWorkflow() {
     void run('preview');
   }
 
-  // 列表气泡只确认当前行的启停或删除。保留整组调试和回读，失败时再交给摘要核验、重试。
+  /**
+   * 确认列表气泡中的单行启停或删除
+   * @description 仅在空闲、草稿无改动、列表未刷新且规则组可编辑时执行；保留整组调试与回读核验，
+   * 预览就绪后直接写入，失败时把条目交给保存摘要继续核验或重试
+   * @param {'remove' | 'toggle'} action - 行操作类型
+   * @param {Rule} row - 操作目标行
+   */
   async function confirmRow(action: 'remove' | 'toggle', row: Rule) {
     if (busy.value || dirty.value || store.refreshing || !row.id || !store.editable(store.groupMap.get(row.groupId))) return;
     const ctx = store.saveContext();
@@ -223,6 +309,13 @@ export function useWorkflow() {
     }
   }
 
+  /**
+   * 发起行级批量变更
+   * @description 先按组重读并合并出变更集，再交由整组保存流程处理；转交前释放合并期间的忙状态
+   * @param {Rule[]} originals - 原始行快照
+   * @param {Rule[]} updates - 编辑后的行
+   * @param {number[]} [deleted] - 需要删除的已保存行标识
+   */
   async function requestRows(originals: Rule[], updates: Rule[], deleted: number[] = []) {
     if (busy.value || !store.access.manage) return;
     busy.value = true;
@@ -241,9 +334,14 @@ export function useWorkflow() {
     }
   }
 
+  /**
+   * 关闭保存摘要
+   * @description 只要有一组可能已写入，就要求确认并刷新列表；仅未发生写入时把字段级错误带回仍在编辑的草稿
+   */
   async function dismissSummary() {
     if (busy.value) return;
     // 只要有一组可能已写入，关闭摘要就要重新拉取列表，不能把关闭当成整批撤销。
+    /** 是否存在任何一组可能已写入，关闭摘要时需刷新列表 */
     const partial = entries.value.some(
       entry => entry.state === 'confirmed' || entry.state === 'uncertain' || entry.createdId
     );
@@ -267,16 +365,33 @@ export function useWorkflow() {
     }
   }
 
+  /**
+   * 打开单行编辑器
+   * @param {Rule} row - 待编辑的规则行
+   * @param {(row: Rule) => void} [apply] - 配置页本地回填回调，省略时进入整组流程
+   * @param {boolean} [showErrors] - 是否立即展示字段级错误
+   */
   function openEditor(row: Rule, apply?: (row: Rule) => void, showErrors = false) {
     error.value = '';
     editor.value = { row, apply, showErrors };
   }
 
+  /**
+   * 打开批量编辑面板
+   * @param {BatchKey} field - 批量修改的字段
+   * @param {Rule[]} rows - 参与批量修改的规则行
+   * @param {(rows: Rule[]) => void} [apply] - 配置页本地回填回调
+   */
   function openBatch(field: BatchKey, rows: Rule[], apply?: (rows: Rule[]) => void) {
     error.value = '';
     batch.value = { rows, field, apply };
   }
 
+  /**
+   * 保存单行编辑器结果
+   * @description 有本地回填回调时直接合入草稿，否则进入行级变更流程
+   * @param {Rule} row - 编辑后的规则行
+   */
   function saveEditor(row: Rule) {
     if (editor.value.apply) {
       editor.value.apply(row);
@@ -284,6 +399,12 @@ export function useWorkflow() {
     } else void requestRows(row.id ? [editor.value.row] : [], [row]);
   }
 
+  /**
+   * 保存批量编辑结果
+   * @description 有本地回填回调时直接合入草稿，否则进入行级变更流程
+   * @param {Rule[]} originals - 原始行快照
+   * @param {Rule[]} rows - 编辑后的规则行
+   */
   function saveBatch(originals: Rule[], rows: Rule[]) {
     if (batch.value.apply) {
       batch.value.apply(rows);
@@ -291,6 +412,11 @@ export function useWorkflow() {
     } else void requestRows(originals, rows);
   }
 
+  /**
+   * 删除规则组
+   * @description 回读组数据并确认后，再次核对快照未变化才执行删除，成功后递增修订号并刷新列表
+   * @param {RuleGroup} group - 待删除的规则组
+   */
   async function removeGroup(group: RuleGroup) {
     if (busy.value || !store.editable(group)) return;
     const ctx = store.saveContext();
@@ -324,6 +450,11 @@ export function useWorkflow() {
     }
   }
 
+  /**
+   * 展开指定保存条目的预览结果
+   * @description 以已有初始样本和预览窗口还原确认前看到的结果，新建组用已分配的组标识补齐草稿与聚焦目标
+   * @param {SaveEntry} entry - 待展示预览的保存条目
+   */
   function showPreview(entry: SaveEntry) {
     const { draft } = entry.change;
     results.value = {
@@ -335,29 +466,53 @@ export function useWorkflow() {
   }
 
   return {
+    /** 当前打开的单行编辑器状态 */
     editor,
+    /** 当前打开的批量编辑状态 */
     batch,
+    /** 结果抽屉的请求参数 */
     results,
+    /** 待确认的分组保存条目 */
     entries,
+    /** 是否存在进行中的写入或预览任务 */
     busy,
+    /** 全局错误信息 */
     error,
+    /** 反馈到编辑中的字段级错误 */
     fieldErrors,
+    /** 配置页本地草稿是否已修改 */
     groupDirty,
+    /** 列表结构修订号 */
     revision,
+    /** 是否存在任何未保存的改动或待确认任务 */
     dirty,
+    /** 打开单行编辑器 */
     openEditor,
+    /** 打开批量编辑面板 */
     openBatch,
+    /** 保存单行编辑器结果 */
     saveEditor,
+    /** 保存批量编辑结果 */
     saveBatch,
+    /** 关闭编辑与批量编辑面板 */
     closePanels,
+    /** 重置工作流状态 */
     reset,
+    /** 跳转到指定路由 */
     navigate,
+    /** 确认列表气泡中的单行启停或删除 */
     confirmRow,
+    /** 发起行级批量变更 */
     requestRows,
+    /** 发起整组保存流程 */
     requestSave,
+    /** 按顺序执行各组的预览或确认 */
     run,
+    /** 关闭保存摘要 */
     dismissSummary,
+    /** 展开指定保存条目的预览结果 */
     showPreview,
+    /** 删除规则组 */
     removeGroup,
   };
 }
