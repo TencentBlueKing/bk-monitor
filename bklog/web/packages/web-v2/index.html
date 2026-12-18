@@ -30,10 +30,10 @@
               if (stored) window.RUN_WEB_VERSION = stored;
             } catch (e) {}
           }
-          var raw = String(window.RUN_WEB_VERSION || 'V3').toUpperCase();
-          window.RUN_WEB_VERSION = raw === 'V2' ? 'V2' : 'V3';
+          var raw = String(window.RUN_WEB_VERSION || 'V2').toUpperCase();
+          window.RUN_WEB_VERSION = raw === 'V3' ? 'V3' : 'V2';
         } catch (e) {
-          window.RUN_WEB_VERSION = window.RUN_WEB_VERSION || 'V3';
+          window.RUN_WEB_VERSION = window.RUN_WEB_VERSION || 'V2';
         }
       })();
     </script>

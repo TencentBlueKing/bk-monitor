@@ -253,6 +253,9 @@ test('V3 management shell precedes the entry module, skips other modes and clean
   }
   assert.equal(run(chooser, '#/manage?RUN_WEB_VERSION=V2').shell(), undefined);
   assert.ok(run(chooser, '#/manage?RUN_WEB_VERSION=V3', 'V2').shell());
+  assert.equal(run(chooser, '#/manage', '').shell(), undefined);
+  assert.equal(run(chooser, '#/manage', '${RUN_WEB_VERSION}').shell(), undefined);
+  assert.match(readFileSync(join(dir, 'run-web-version.js'), 'utf8'), /window\.RUN_WEB_VERSION\s*=\s*window\.RUN_WEB_VERSION\s*\|\|\s*'V2'/);
 });
 
 test('RUN_WEB_VERSION prioritizes URL query (search/hash) over injected window.RUN_WEB_VERSION without localStorage leakage', () => {
@@ -317,10 +320,22 @@ test('RUN_WEB_VERSION prioritizes URL query (search/hash) over injected window.R
   assert.equal(invalidQuery.version, 'V2');
   assert.deepEqual(invalidQuery.scripts, ['/static/dist/v2/js/v2.js']);
 
-  // 5. Missing query + unrendered placeholder falls back to default V3
-  const fallbackDefault = runCase({ injected: '${RUN_WEB_VERSION}', stored: 'V2' });
-  assert.equal(fallbackDefault.version, 'V3');
-  assert.deepEqual(fallbackDefault.scripts, ['/static/dist/v3/assets/v3.js']);
+  // 5. Missing query + unrendered placeholder falls back to default V2, ignoring stale localStorage
+  const fallbackDefault = runCase({ injected: '${RUN_WEB_VERSION}', stored: 'V3' });
+  assert.equal(fallbackDefault.version, 'V2');
+  assert.equal(fallbackDefault.staticUrl, '/static/dist/v2');
+  assert.deepEqual(fallbackDefault.scripts, ['/static/dist/v2/js/v2.js']);
+
+  // 6. Missing query + invalid injected value falls back to default V2
+  const invalidInjected = runCase({ injected: 'unknown', stored: 'V3' });
+  assert.equal(invalidInjected.version, 'V2');
+  assert.deepEqual(invalidInjected.scripts, ['/static/dist/v2/js/v2.js']);
+
+  // 7. URL query can explicitly select V3 even when injected value is missing or invalid
+  const queryV3 = runCase({ search: '?RUN_WEB_VERSION=V3', injected: '${RUN_WEB_VERSION}' });
+  assert.equal(queryV3.version, 'V3');
+  assert.equal(queryV3.staticUrl, '/static/dist/v3');
+  assert.deepEqual(queryV3.scripts, ['/static/dist/v3/assets/v3.js']);
 });
 
 test('legacy V1 deployment syncs in real time from installed @blueking/log-web matching package.json', t => {

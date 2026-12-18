@@ -114,7 +114,7 @@ function localizeIndex() {
   html = html.replaceAll('${TITLE}', '日志平台').replaceAll('${BK_STATIC_URL}', '/static/dist');
 
   writeFileSync(indexPath, html);
-  writeFileSync(join(distRoot, 'run-web-version.js'), "window.RUN_WEB_VERSION = window.RUN_WEB_VERSION || 'V3';\n");
+  writeFileSync(join(distRoot, 'run-web-version.js'), "window.RUN_WEB_VERSION = window.RUN_WEB_VERSION || 'V2';\n");
 }
 
 function resolveFile(urlPath) {

@@ -97,9 +97,9 @@ def mysetting(request):
         "BK_STATIC_URL": settings.STATIC_URL + "dist",
         # 前端运行版本（V2 / V3），供 index.html 选择静态资源目录
         "RUN_WEB_VERSION": (
-            "V2"
-            if str(getattr(settings, "RUN_WEB_VERSION", "V3") or "V3").strip().upper() == "V2"
-            else "V3"
+            "V3"
+            if str(getattr(settings, "RUN_WEB_VERSION", "V2") or "V2").strip().upper() == "V3"
+            else "V2"
         ),
         # 登录跳转链接
         "LOGIN_URL": ConfFixture.LOGIN_URL,

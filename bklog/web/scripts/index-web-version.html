@@ -57,7 +57,7 @@
             }
           } catch (e) {}
           var fromInjected = normalizeRunWebVersion(window.RUN_WEB_VERSION);
-          window.RUN_WEB_VERSION = fromInjected || 'V3';
+          window.RUN_WEB_VERSION = fromInjected || 'V2';
           return window.RUN_WEB_VERSION;
         }
 
@@ -86,13 +86,13 @@
 
         function loadVersionAssets() {
           var resolved = resolveRunWebVersion();
-          var ver = resolved === 'V2' ? 'v2' : 'v3';
+          var ver = resolved === 'V3' ? 'v3' : 'v2';
           window.RUN_WEB_VERSION = resolved;
           var distRoot = String(window.BK_STATIC_URL || '/static/dist')
             .replace(/\/+$/, '')
             .replace(/\/v[23]$/i, '');
           window.BK_STATIC_URL = distRoot + '/' + ver;
-          var assets = catalog[ver] || catalog.v3;
+          var assets = catalog[ver] || catalog.v2;
           if (!assets) throw new Error('Missing web build catalog for ' + ver);
           if (ver === 'v3') {
             /*BKLOG_MANAGE_BOOTSTRAP*/

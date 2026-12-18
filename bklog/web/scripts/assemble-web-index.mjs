@@ -83,7 +83,7 @@ export function assembleWebIndex(distRoot) {
   writeFileSync(resolve(distRoot, 'index.html'), shell);
   writeFileSync(
     resolve(distRoot, 'run-web-version.js'),
-    "window.RUN_WEB_VERSION = window.RUN_WEB_VERSION || 'V3';\n",
+    "window.RUN_WEB_VERSION = window.RUN_WEB_VERSION || 'V2';\n",
   );
   writeFileSync(
     resolve(distRoot, '.web-versions.json'),
