@@ -3312,6 +3312,9 @@ def test_global_exception_handlers_preserve_permission_state(handler_kind):
         handler = source_method(
             "core/drf_resource/exceptions.py",
             "custom_exception_handler",
+            CsrfTokenMismatch=source_method(
+                "core/drf_resource/exceptions.py", "CsrfTokenMismatch", PermissionDenied=PermissionDenied
+            ),
             Error=Error,
             APIException=APIException,
             DrfApiError=DrfApiError,
