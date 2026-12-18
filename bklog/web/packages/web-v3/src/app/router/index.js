@@ -47,6 +47,7 @@ import retrieveRoutes from './retrieve';
 import http from '@/platform/http/index';
 import { pageTiming } from '@/platform/observability/page-timing';
 import { stringifyLegacyQuery } from '@/platform/routing/source-router';
+import { toWorkerMessage } from '@/shared/lib/worker-message';
 import { readRuntimeFlag } from '@/shared/utils/runtime-flags';
 
 
@@ -174,16 +175,20 @@ export default (spaceId, bkBizId, externalMenu) => {
   // 路由前置守卫：处理外部跳转和重定向
   router.beforeEach((to, _, next) => {
     if (to.name === 'retrieve') {
-      window.parent.postMessage(
-        {
-          _MONITOR_URL_PARAMS_: to.params,
-          _MONITOR_URL_QUERY_: to.query,
-          _LOG_TO_MONITOR_: true,
-          _MONITOR_URL_: window.MONITOR_URL,
-        },
-        '*',
-        // window.MONITOR_URL,
-      );
+      // 路由参数可能包含 Vue Proxy，通知父窗口失败也应继续本次导航。
+      try {
+        window.parent.postMessage(
+          toWorkerMessage({
+            _MONITOR_URL_PARAMS_: to.params,
+            _MONITOR_URL_QUERY_: to.query,
+            _LOG_TO_MONITOR_: true,
+            _MONITOR_URL_: window.MONITOR_URL,
+          }),
+          '*',
+        );
+      } catch (error) {
+        console.warn('Failed to notify parent of retrieval route change', error?.name);
+      }
     }
     if (
       readRuntimeFlag('IS_EXTERNAL') &&

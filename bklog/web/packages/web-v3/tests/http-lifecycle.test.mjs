@@ -115,6 +115,7 @@ function createTestRouter(http) {
     '@/platform/http/index': http,
     '@/platform/observability/page-timing': {},
     '@/platform/routing/source-router': {},
+    '@/shared/lib/worker-message': loadTypeScript(new URL('../src/shared/lib/worker-message.ts', import.meta.url)),
     './dashboard': () => [],
     './monitor': () => [],
     './manage': () => [],

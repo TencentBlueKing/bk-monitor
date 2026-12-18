@@ -552,7 +552,8 @@ class RetrieveUrlResolver {
         const fieldValue = val?.value ?? val;
         const fieldOp = val?.op;
         if (Array.isArray(fieldValue)) {
-          result[key] = fieldValue;
+          // 保留提交时的值，避免路由持有 Pinia 的响应式数组。
+          result[key] = [...fieldValue];
         } else if (fieldValue !== undefined && fieldValue !== null && fieldValue !== '') {
           result[key] = String(fieldValue);
         }
