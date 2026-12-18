@@ -38,7 +38,7 @@ def _report_create_result(application: RumApplication, retry_count: int, error: 
             result = f"创建失败，当前重试次数({retry_count})，异常类型：{type(error).__name__}"
         trace_id = format(get_current_span().get_span_context().trace_id, "032x")
         content = (
-            f"[异步创建任务] 业务：{application.bk_biz_id}，应用：{application.app_name}，"
+            f"[RUM] [异步创建任务] 业务：{application.bk_biz_id}，应用：{application.app_name}，"
             f"应用 ID：{application.id}，创建人：{creator}，数据源{result}  TraceId: {trace_id}"
         )
         event = {

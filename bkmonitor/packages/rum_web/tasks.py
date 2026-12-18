@@ -42,7 +42,7 @@ class RUMEvent(Enum):
     def event_template(self):
         body_template = {
             "app_create": _(
-                "\n有新 RUM 应用创建，请关注！"
+                "[RUM] 有新应用创建，请关注！"
                 "\n应用名称：{app_name},"
                 "\n应用别名：{app_alias}, "
                 "\n业务 ID：{bk_biz_id}, "
@@ -51,7 +51,7 @@ class RUMEvent(Enum):
                 "\n创建时间：{operate_time}"
             ),
             "app_update": _(
-                "\n有 RUM 应用更新，请关注！"
+                "[RUM] 有应用更新，请关注！"
                 "\n应用名称：{app_name},"
                 "\n应用别名：{app_alias}, "
                 "\n业务 ID：{bk_biz_id}, "

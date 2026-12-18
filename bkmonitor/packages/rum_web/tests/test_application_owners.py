@@ -101,6 +101,7 @@ def test_create_reports_once_after_commit(iam_grant, settings, mocker):
     (event,) = send.call_args.args[0]
     assert event["event_name"] == "监控平台新RUM应用创建"
     assert event["dimension"]["bk_biz_id"] == APP["bk_biz_id"]
+    assert event["event"]["content"].startswith("[RUM] ")
     assert APP["app_name"] in event["event"]["content"]
     assert "test-creator" in event["event"]["content"]
 
@@ -115,7 +116,9 @@ def test_update_reports_to_same_apm_destination(iam_grant, settings, mocker):
     report.assert_called_once_with(17)
     send = report.return_value.send_data_by_http
     send.assert_called_once_with(mock.ANY, mock.sentinel.token)
-    assert send.call_args.args[0][0]["event_name"] == "监控平台RUM应用更新"
+    (event,) = send.call_args.args[0]
+    assert event["event_name"] == "监控平台RUM应用更新"
+    assert event["event"]["content"].startswith("[RUM] ")
 
 
 def test_rolled_back_create_does_not_report(iam_grant):

@@ -38,6 +38,7 @@ def test_create_success_reports_datasource_result(creation):
     (event,) = send.call_args.args[0]
     assert event["event_name"] == "监控平台 RUM 后台"
     assert event["dimension"]["bk_biz_id"] == application.bk_biz_id
+    assert event["event"]["content"].startswith("[RUM] ")
     for text in (application.app_name, application.create_user, "数据源创建成功", "TraceId:"):
         assert text in event["event"]["content"]
     refresh.assert_called_once_with([application])
@@ -53,6 +54,7 @@ def test_create_failure_reports_each_attempt_without_raw_error(creation, retry_c
     send = report.return_value.send_data_by_http
     send.assert_called_once()
     content = send.call_args.args[0][0]["event"]["content"]
+    assert content.startswith("[RUM] ")
     assert "数据源创建失败" in content
     assert f"当前重试次数({retry_count})" in content
     assert "ValueError" in content and "internal detail" not in content
