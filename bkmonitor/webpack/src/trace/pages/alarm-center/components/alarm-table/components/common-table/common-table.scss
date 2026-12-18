@@ -1,4 +1,5 @@
 /* stylelint-disable selector-class-pattern */
+@use 'sass:string';
 @use '../../../../../trace-explore/components/trace-explore-table/theme/trace-table.scss' as tableCommonTheme;
 
 .common-table-wrapper {
@@ -65,7 +66,8 @@
         direction: rtl;
 
         &::before {
-          content: '\200e';
+          // 保留 CSS 转义，避免 Sass 给压缩后的模块添加 BOM。
+          content: string.unquote('"\\200e"');
         }
       }
     }
