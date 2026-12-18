@@ -488,7 +488,7 @@ ADVANCED_OPTIONS = OrderedDict(
         ),
         (
             "BCS_RULE_PATH_MIGRATIONS",
-            slz.DictField(label="BCS 全量导入规则改名（旧相对路径到新相对路径）", child=slz.CharField(), default={}),
+            slz.DictField(label="BCS 全量导入规则改名（旧相对路径到新相对路径）", default={}),
         ),
         ("SINGLE_VM_SPACE_ID_LIST", slz.ListField(label="使用独立VM集群的空间ID列表", default=[])),
         (
