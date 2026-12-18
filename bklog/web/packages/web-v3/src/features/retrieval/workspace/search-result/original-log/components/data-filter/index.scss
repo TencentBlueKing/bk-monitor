@@ -1,0 +1,275 @@
+@use '../../../../../../../shared/styles/theme/components/contracts' as bklogControls;
+.filter-bar-main {
+  // Match the source toolbar's text metrics without changing the global theme.
+  --td-font-family: 'PingFang SC', 'Microsoft Yahei', Helvetica, Aria, sans-serif;
+  width: 100%;
+  font-family: 'PingFang SC', 'Microsoft Yahei', Helvetica, Aria, sans-serif;
+
+  .filter-item-top {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    margin-bottom: 8px;
+
+    .filter-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+
+      .filter-select-main {
+        position: relative;
+        flex: 0 0 72px;
+        width: 72px;
+        min-width: 72px;
+        margin-right: -1px;
+
+        &:hover {
+          z-index: 1;
+        }
+
+        &:focus-within {
+          z-index: 2;
+        }
+
+        .t-input {
+          @include bklogControls.join-next;
+        }
+      }
+
+      .filter-key-input {
+        position: relative;
+        flex: 1;
+        min-width: 0;
+
+        &:hover {
+          z-index: 1;
+        }
+
+        &:focus-within {
+          z-index: 2;
+        }
+
+        > .t-input {
+          @include bklogControls.join-previous;
+        }
+      }
+    }
+
+    .highlight-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      margin-left: 8px;
+      font-size: 12px;
+
+      .prefix-text {
+        box-sizing: border-box;
+        flex-shrink: 0;
+        width: 40px;
+        min-height: 32px;
+        color: var(--bklog-standard-control-text, var(--td-text-color-secondary));
+        background: var(--bklog-standard-control-surface-disabled, var(--td-bg-color-secondarycontainer));
+        border: var(--bklog-border-width) solid var(--bklog-standard-control-border, var(--td-border-level-2-color));
+        border-right: none;
+        border-radius: var(--bklog-standard-control-radius) 0 0 var(--bklog-standard-control-radius);
+        display: flex;
+        justify-content: center;
+        align-items: center;
+      }
+
+      .highlight-tag-input {
+        position: relative;
+        flex: 1;
+        min-width: 0;
+
+        &:hover {
+          z-index: 1;
+        }
+
+        &:focus-within {
+          z-index: 2;
+        }
+
+        > .t-input {
+          @include bklogControls.join-previous;
+        }
+
+        &:has(+ .highlight-control-main) > .t-input {
+          @include bklogControls.join-next;
+        }
+      }
+    }
+
+    .realtime-control-main {
+      margin-left: 8px;
+      display: flex;
+      gap: 8px;
+
+      .control-item {
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        color: var(--td-text-color-secondary);
+        background: var(--td-bg-color-component);
+        border: 0;
+        border-radius: var(--bklog-standard-control-radius);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 26px;
+        cursor: pointer;
+
+        &:hover {
+          background: var(--td-brand-color-light);
+        }
+
+        &:focus-visible {
+          outline: var(--bklog-border-width) solid var(--td-brand-color);
+          outline-offset: var(--bklog-space-2);
+        }
+
+        &.play-pause {
+          background: var(--td-brand-color-light);
+          color: var(--td-text-color-link);
+          font-size: 18px;
+
+          &:hover {
+            background: var(--td-brand-color-focus);
+          }
+        }
+      }
+    }
+  }
+
+  .context-highlight-tag {
+    font-family: 'PingFang SC', 'Microsoft Yahei', Helvetica, Aria, sans-serif;
+    height: 22px;
+    padding: 0 5px;
+    margin: 2px 5px 2px 0;
+    line-height: 20px;
+    color: var(--td-text-color-secondary);
+    border: var(--bklog-border-width) solid var(--td-component-stroke);
+    border-radius: var(--bklog-standard-control-radius);
+
+    .t-tag__icon-close {
+      width: 16px;
+      height: 16px;
+      margin-left: 0;
+    }
+  }
+
+  .filter-item-bottom {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+
+    .operate-left {
+      display: flex;
+      align-items: center;
+      font-size: 12px;
+      line-height: 18px;
+
+      .context-filter-checkbox {
+        flex: 0 0 16px;
+        width: 16px;
+        height: 18px;
+
+        .t-checkbox__label {
+          display: none;
+        }
+      }
+
+      .row-control {
+        display: flex;
+        align-items: center;
+
+        .row-control-input {
+          width: 48px;
+          height: 26px;
+          margin: 0 4px;
+
+          .t-input {
+            height: 26px;
+            padding: 0 4px;
+            line-height: 24px;
+            border: none;
+            border-bottom: solid 1px var(--bklog-border-muted, var(--bk-border-strong));
+            border-radius: 0;
+          }
+
+          input {
+            padding: 0;
+          }
+        }
+      }
+    }
+
+    .operate-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+
+      .context-locate-button {
+        color: var(--td-text-color-secondary);
+      }
+
+      .color-tip-main {
+        display: flex;
+        align-items: center;
+
+        .color-item {
+          display: flex;
+          align-items: center;
+          gap: 4px;
+          font-size: 12px;
+          color: var(--td-text-color-secondary);
+          margin-right: 24px;
+
+          .rect {
+            width: 12px;
+            height: 12px;
+            border-radius: var(--bklog-radius-control);
+          }
+        }
+      }
+
+      .log-display-type-main {
+        @include bklogControls.log-segmented-container;
+        width: 104px;
+
+        .type-item {
+          @include bklogControls.log-segmented-option;
+
+          &[aria-pressed="true"] {
+            @include bklogControls.log-segmented-selected;
+          }
+        }
+      }
+
+      .setting-main {
+        display: inline-grid;
+        flex-shrink: 0;
+        place-items: center;
+        width: var(--bklog-control-size-medium);
+        height: var(--bklog-control-size-medium);
+        padding: 0;
+        font-size: var(--bklog-space-16);
+        color: var(--bklog-text-strong, var(--td-text-color-primary));
+        cursor: pointer;
+        background-color: var(--bklog-surface-component, var(--td-bg-color-component));
+        border: 0;
+        border-radius: var(--bklog-radius-control);
+
+        &:hover {
+          background-color: var(--td-bg-color-component-hover);
+        }
+
+        &:focus-visible {
+          outline: var(--bklog-border-width) solid var(--td-brand-color);
+          outline-offset: calc(-1 * var(--bklog-border-width));
+        }
+      }
+    }
+  }
+}

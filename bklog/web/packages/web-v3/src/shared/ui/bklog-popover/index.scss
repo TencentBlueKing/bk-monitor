@@ -1,0 +1,76 @@
+.bklog-v3-popoover-wrapper {
+  font-size: var(--bklog-font-body);
+}
+
+
+[data-tippy-root] {
+
+  // Mixin: 基础 light 样式
+  @mixin bklog-basic-light-theme {
+    overflow: hidden;
+    color: var(--bk-text-body);
+    background-color: var(--bklog-surface);
+    border: var(--bklog-border-width) solid var(--bk-border-weak);
+    border-radius: var(--bklog-standard-control-radius);
+    box-shadow: var(--bklog-shadow-popup);
+
+    .tippy-content {
+      padding: 0;
+    }
+
+    .tippy-arrow {
+      color: var(--bklog-surface);
+
+      &::after {
+        background-color: var(--bklog-surface);
+        box-shadow: var(--bklog-shadow-popup);
+      }
+    }
+  }
+
+  // Mixin: 基础 dark 样式
+  @mixin bklog-basic-dark-theme {
+    overflow: hidden;
+    color: var(--bk-text-reverse);
+    background-color: var(--bklog-tooltip-surface);
+    border: var(--bklog-border-width) solid var(--bk-border-strong);
+    border-radius: var(--bklog-standard-control-radius);
+    box-shadow: var(--bklog-shadow-popup);
+
+    .tippy-arrow {
+      color: var(--bklog-tooltip-surface);
+
+      &::after {
+        background-color: var(--bklog-tooltip-surface);
+        box-shadow: var(--bklog-shadow-popup);
+      }
+    }
+  }
+
+  // 基础版本 - light（无 padding）
+  [data-theme='bklog-basic-light'] {
+    @include bklog-basic-light-theme;
+  }
+
+  // 基础版本 - dark（无 padding）
+  [data-theme='bklog-basic-dark'] {
+    @include bklog-basic-dark-theme;
+  }
+
+  // light 版本继承自 basic-light，添加 padding
+  [data-theme='bklog-light'] {
+    @include bklog-basic-light-theme;
+    padding: var(--bklog-space-8) var(--bklog-space-12);
+  }
+
+  // dark 版本继承自 basic-dark，添加 padding
+  [data-theme='bklog-dark'] {
+    @include bklog-basic-dark-theme;
+    padding: var(--bklog-space-8) var(--bklog-space-12);
+  }
+
+  .tippy-box:has(.auto-refresh-popover-content) {
+    overflow: hidden;
+    border-radius: var(--bklog-standard-control-radius);
+  }
+}

@@ -1,0 +1,63 @@
+@use '../../../../../shared/styles/theme/components/contracts' as bklogControls;
+.bklog-log-filter {
+  &.form-input {
+    height: 100%;
+
+    .t-form,
+    .t-select,
+    .t-form__item,
+    .t-select__wrap,
+    .t-input-number,
+    .t-form__controls,
+    .input-trigger {
+      @include bklogControls.control-fill;
+    }
+
+    .input-box {
+      display: flex;
+      align-items: center;
+      height: 100%;
+      padding-left: 10px;
+      background: var(--bklog-surface);
+    }
+
+    .t-input,
+    .input-trigger {
+      @include bklogControls.cell-editor;
+
+      &:hover {
+        border-color: var(--bklog-border-focus-light, #a4c6fe);
+      }
+    }
+
+    .none-border {
+      border: none;
+    }
+
+    .t-select {
+      border: none;
+    }
+
+    .t-form__controls {
+      height: 42px;
+    }
+
+    .t-form__controls .t-input__suffix {
+      top: 14px;
+    }
+  }
+}
+
+.bklog-log-filter.form-input {
+  .t-form__item {
+    margin: 0;
+  }
+  .t-form__controls-content,
+  .t-input__wrap,
+  .t-input {
+    @include bklogControls.control-fill;
+  }
+  .t-input-number {
+    width: 100%;
+  }
+}

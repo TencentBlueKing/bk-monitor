@@ -94,6 +94,8 @@ celerybeat-schedule
 
 # Environments
 .env
+.env.local
+.env.*.local
 .venv
 env/
 venv/
@@ -209,13 +211,29 @@ bkcodeai.json
 # Git worktrees
 worktrees/
 
+# Local pnpm store and project links
+.pnpm-store/
+
 ### PreCI ###
 .codecc
 
 .codebuddy
 .claude/
 bkmonitor-files/
+# Local agent runtime records and private validation exports
+/.aafe/runtime/
+
+# Private authentication and browser evidence
+.cookie
+.cookie.*
+.env.local
+.env.*.local
+*.har
+*.har.zip
+**/playwright-report/
+**/test-results/
+**/playwright/.auth/
 
 # Local mock data / captured network dumps (never commit to GitHub)
-*.har
 bklog/web/scripts/architecture-chema/mock/
+bklog/web/packages/e2e-skills/assets/architecture-chema/mock/

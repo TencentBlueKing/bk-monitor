@@ -1,0 +1,53 @@
+.grok-table {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+
+  .bk-table-header-wrapper {
+    .filter-column {
+      .cell {
+        display: flex;
+      }
+    }
+  }
+
+  .overflow-hidden-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    overflow-wrap: normal;
+    white-space: nowrap;
+  }
+
+  .origin-tag-wrapper {
+    display: flex;
+    align-items: center;
+
+    .origin-tag {
+      display: inline-block;
+      padding-inline: var(--bklog-space-8);
+      font-size: var(--bklog-font-body);
+      line-height: var(--bklog-line-height-action);
+      cursor: default;
+      border-radius: var(--bklog-standard-control-radius);
+    }
+
+    .origin-builtin {
+      color: var(--bklog-standard-control-text, var(--td-text-color-secondary));
+      background: var(--bklog-surface-subtle, var(--td-bg-color-secondarycontainer));
+    }
+
+    .origin-custom {
+      color: var(--bklog-brand-active, var(--td-brand-color));
+      background: var(--bklog-brand-tint, var(--td-brand-color-light));
+    }
+  }
+
+  .grok-table-operate {
+    display: flex;
+    align-items: center;
+
+    gap: var(--bklog-space-16);
+  }
+}

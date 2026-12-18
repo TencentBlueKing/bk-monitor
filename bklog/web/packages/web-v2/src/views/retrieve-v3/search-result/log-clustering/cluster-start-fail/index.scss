@@ -1,0 +1,211 @@
+.cluster-step-container-main {
+  display: flex;
+  justify-content: center;
+  min-height: calc(100vh - 410px);
+  padding-top: 90px;
+
+  .access-retry {
+    display: flex;
+    justify-content: center;
+    margin-top: 24px;
+  }
+
+  .top-time {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-size: 20px;
+
+    .time-str {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+
+      .error-main-title {
+        font-size: 24px;
+        font-weight: 700;
+        line-height: 32px;
+        color: #313238;
+        font-face: MicrosoftYaHei;
+      }
+
+      .bk-assist {
+        color: #3a84ff;
+        cursor: pointer;
+      }
+
+      .dash-line {
+        position: absolute;
+        right: 3px;
+        bottom: 3px;
+        width: 85px;
+        height: 2px;
+        border-bottom: 1px dashed #c4c6cc;
+      }
+    }
+
+    .rotate-icon {
+      left: -25px;
+    }
+
+    .re-access {
+      margin-top: 20px;
+
+      .icon-right-turn-line {
+        font-size: 18px;
+        transform: translateY(-1px);
+      }
+    }
+
+    .icon-error {
+      position: relative;
+      z-index: 99;
+      margin-right: 15px;
+      font-size: 42px;
+      color: #ea3636;
+    }
+
+    .time-tips {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+
+      .time {
+        display: inline-block;
+        padding: 4px;
+        margin: 0 8px;
+        font-size: 32px;
+        color: #3a84ff;
+        background: #f0f1f5;
+        border-radius: 4px;
+      }
+    }
+
+    .error-message {
+      width: 848px;
+      padding: 8px 16px;
+      margin-top: 16px;
+      font-size: 12px;
+      font-weight: 400;
+      line-height: 20px;
+      color: #313238;
+      background: #fff0f0;
+      border-radius: 8px;
+
+      .error-reason {
+        margin-right: 16px;
+        color: #e71818;
+      }
+
+      .error {
+        word-break: break-all; /* 允许在长单词或URL中间进行换行 */
+        white-space: pre-wrap; /* 保留换行符，但允许在必要时自动换行 */
+      }
+    }
+  }
+
+  .step-container {
+    display: flex;
+    margin-top: 24px;
+
+    .step-item-container {
+      display: flex;
+
+      .step-item {
+        width: 240px;
+        height: 320px;
+        background: #f5f7fa;
+        border-radius: 12px;
+
+        .image-content {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          width: 100%;
+          height: 200px;
+
+          img {
+            width: 160px;
+            height: 160px;
+          }
+        }
+
+        .step-description {
+          width: 240px;
+          font-size: 14px;
+          line-height: 20px;
+          color: #63656e;
+
+          .title-box {
+            display: flex;
+            align-items: center;
+            height: 28px;
+            padding-left: 16px;
+
+            .num-div {
+              margin-right: 6px;
+
+              .step-num {
+                height: 28px;
+                margin-top: 4px;
+                font-family: Arial-Black;
+                font-size: 32px;
+                font-weight: 900;
+                color: #a3b1cc;
+              }
+
+              .bk-icon {
+                font-size: 21px;
+              }
+
+              .icon-check-circle-shape {
+                color: #2dcb56;
+              }
+
+              .icon-close-circle-shape {
+                color: #ea3636;
+              }
+            }
+
+            .title {
+              font-family: MicrosoftYaHei-Bold;
+              font-size: 20px;
+              font-weight: 700;
+              color: #313238;
+            }
+          }
+
+          .description-text {
+            padding: 12px 26px 0 44px;
+            font-family: MicrosoftYaHei;
+            font-size: 12px;
+            line-height: 20px;
+            color: #4d4f56;
+          }
+        }
+
+        .finish {
+          color: #979ba5;
+        }
+
+        .link {
+          color: #3a84ff;
+          cursor: pointer;
+
+          span {
+            margin-left: 4px;
+          }
+        }
+      }
+    }
+
+    .icon-angle-double-right-line {
+      margin: 155px 25px 0;
+      color: rgba(105, 157, 244, 0.9);
+      opacity: 0.9;
+    }
+  }
+}

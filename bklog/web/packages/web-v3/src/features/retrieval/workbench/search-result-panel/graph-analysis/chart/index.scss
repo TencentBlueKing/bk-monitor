@@ -1,0 +1,111 @@
+.bklog-chart-container {
+  position: relative;
+  height: 100%;
+  min-height: 300px;
+  padding: 16px 0;
+
+  &.is-table {
+    padding-top: 0;
+  }
+
+  .bklog-chart-result-table {
+    position: sticky;
+    top: 0;
+    z-index: var(--bklog-z-base);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--bklog-space-16);
+    width: 100%;
+    padding: 8px 0;
+    background-color: var(--td-bg-color-container);
+
+    .chart-result-search {
+      width: 500px;
+      min-width: 0;
+    }
+
+    .chart-result-actions {
+      display: flex;
+      flex-shrink: 0;
+      align-items: center;
+      gap: var(--bklog-space-16);
+      white-space: nowrap;
+    }
+
+    .top-pagination {
+      width: auto;
+    }
+  }
+
+  .chart-canvas {
+    height: 100%;
+  }
+
+  .exception-wrap-item {
+    height: 100%;
+    padding: 10px;
+
+    .bk-exception-img {
+      height: 100%;
+
+      .exception-image {
+        height: 80%;
+      }
+    }
+
+    .title {
+      font-family: MicrosoftYaHei;
+      font-size: 16px;
+      color: var(--td-text-color-secondary);
+    }
+
+    .text-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      margin-top: 14px;
+      font-size: 14px;
+      color: var(--td-brand-color);
+
+      .text {
+        margin-bottom: 10px;
+        font-family: MicrosoftYaHei;
+        font-size: 12px;
+        color: var(--td-text-color-placeholder);
+      }
+    }
+  }
+
+  .bklog-chart-number-container {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+
+    .bklog-chart-number-list {
+      display: flex;
+      flex-wrap: wrap;
+
+      .bklog-chart-number-item {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 12px 18px;
+
+        .bklog-chart-number-label {
+          font-size: 18px;
+        }
+
+        .bklog-chart-number-value {
+          padding: 20px 0;
+          font-size: 40px;
+          color: var(--td-brand-color);
+        }
+      }
+    }
+  }
+}
