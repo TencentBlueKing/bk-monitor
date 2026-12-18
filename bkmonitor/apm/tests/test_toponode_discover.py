@@ -8,12 +8,14 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import datetime
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
 from apm.core.discover.node import NodeDiscover
-from apm.models import ApmTopoDiscoverRule
+from apm.models import ApmTopoDiscoverRule, TopoNode
 from constants.apm import TelemetryDataType
 
 BK_BIZ_ID = 2
@@ -443,3 +445,22 @@ def test_llm_metadata_survives_component_span_in_same_batch():
     topo_node, _ = run_discover(existing_node, [build_llm_span({"gen_ai.span.kind": "AGENT"}), build_component_span()])
 
     assert topo_node["extra_data"]["llm"]["product"] == "agentlens"
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_clear_if_overflow_only_deletes_current_app_nodes():
+    """超量淘汰只删除当前应用最旧的节点，不影响其他应用更旧的节点。"""
+    base_time = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+    for offset, (app_name, topo_key) in enumerate(
+        [("other_app", "other-oldest"), (APP_NAME, "current-old"), (APP_NAME, "current-new")]
+    ):
+        node = TopoNode.objects.create(bk_biz_id=BK_BIZ_ID, app_name=app_name, topo_key=topo_key)
+        TopoNode.objects.filter(pk=node.pk).update(updated_at=base_time + datetime.timedelta(minutes=offset))
+
+    discoverer = SimpleNamespace(model=TopoNode, bk_biz_id=BK_BIZ_ID, app_name=APP_NAME, MAX_COUNT=1)
+    NodeDiscover.clear_if_overflow(discoverer)
+
+    assert set(TopoNode.objects.values_list("app_name", "topo_key")) == {
+        ("other_app", "other-oldest"),
+        (APP_NAME, "current-new"),
+    }
