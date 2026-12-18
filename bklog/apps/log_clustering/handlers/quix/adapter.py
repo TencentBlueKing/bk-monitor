@@ -106,9 +106,26 @@ def convert_filter_rules(filter_rules: list[dict]) -> list[dict]:
             if condition not in FILTER_CONDITIONS:
                 raise _invalid(f"filter rule #{position} logic_operator({rule.get('logic_operator')}) is not supported")
 
-        log_filter.append(
-            {"key": key, "method": method, "value": [str(item) for item in values], "condition": condition}
-        )
+        legacy_negative = method in ("neq", "exclude", "not_starts_with", "not_ends_with")
+        match_missing = rule.get("match_missing", legacy_negative and "." in key)
+        negative = method in ("neq", "exclude") or method.startswith("not_")
+        if type(match_missing) is not bool or (match_missing and not negative):
+            raise _invalid(f"filter rule #{position} match_missing requires a boolean on a negative condition")
+
+        predicate = {"key": key, "method": method, "value": [str(item) for item in values], "condition": condition}
+        if match_missing:
+            # V3 negative comparisons on nested fields accept missing values.
+            # Keep their OR inside the original condition so it cannot bypass other predicates.
+            predicate = {
+                "condition": condition,
+                "rules": [
+                    {"key": key, "method": "not_exists", "value": [], "condition": ""},
+                    {**predicate, "condition": "or"},
+                ],
+            }
+        log_filter.append(predicate)
+    if sum(len(rule["rules"]) if "rules" in rule else 1 for rule in log_filter) > 50:
+        raise _invalid("log_filter cannot exceed 50 conditions after expanding missing-field rules")
     return log_filter
 
 
