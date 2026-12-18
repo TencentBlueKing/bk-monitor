@@ -31,7 +31,7 @@ import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch } fro
 
 import useLocale from '@/shared/composables/use-locale';
 
-import FilterOperate from './filter-operate/index';
+import LogTableHeaderFilter from '@/shared/ui/table/log-table-header-filter';
 // import useStore from "@/shared/composables/use-store";
 import HeadColumn from './head-column';
 import SortOperate from './sort-operate/index';
@@ -45,7 +45,6 @@ export default defineComponent({
   name: 'MainHeader',
   components: {
     SortOperate,
-    FilterOperate,
     HeadColumn,
   },
   props: {
@@ -311,7 +310,7 @@ export default defineComponent({
               >
                 <div class='sort-column'>
                   <span>{t('责任人')}</span>
-                  <filter-operate
+                  <LogTableHeaderFilter
                     ref={sortColumnRefs.owners}
                     list={ownerList.value}
                     onConfirm={(value: unknown) => handleConfirmFilter(value, 'owners')}
@@ -347,8 +346,9 @@ export default defineComponent({
               >
                 <div class='sort-column'>
                   <span>{t('备注')}</span>
-                  <filter-operate
+                  <LogTableHeaderFilter
                     ref={sortColumnRefs.remark}
+                    compact
                     list={remarkList}
                     multiple={false}
                     searchable={false}

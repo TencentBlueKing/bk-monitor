@@ -538,7 +538,7 @@ import { ServicesInstance } from '@/platform/services';
   import EmptyStatus from '../../../../shared/ui/empty-status/index';
   import IndexSetLabelSelect from '../../label-select/index';
   import CollectionReportView from '../../components/collection-report-view/index';
-  import ClusterFilter from '../../../retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.tsx';
+  import ControlledHeaderFilter from '@/shared/ui/table/controlled-header-filter';
   import issuedSlider from '@/features/collection/access/issued-slider.vue';
 
   export default {
@@ -1200,19 +1200,14 @@ import { ServicesInstance } from '@/platform/services';
       },
       renderTagsHeader(h, { column }) {
         const isActive = !!this.filterLabelList.length && !this.tagSelect.includes('all');
-        return h(ClusterFilter, {
-          props: {
-            title: column.label,
-            disabled: false,
-            select: this.tagSelect,
-            selectList: this.filterLabelList,
-            toggle: this.handleToggleTagSelect,
-            isActive,
-          },
-          on: {
-            selected: this.handleTagSelectChange,
-            submit: this.handleTagSubmit,
-          },
+        return h(ControlledHeaderFilter, {
+          title: column.label,
+          select: this.tagSelect,
+          selectList: this.filterLabelList,
+          toggle: this.handleToggleTagSelect,
+          isActive,
+          onSelected: this.handleTagSelectChange,
+          onSubmit: this.handleTagSubmit,
         });
       },
       formatUsage(dailyUsage, totalUsage) {

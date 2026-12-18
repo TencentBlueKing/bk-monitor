@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { parse, compileTemplate } from '@vue/compiler-sfc';
+import { loadTypeScript } from './helpers/load-typescript.mjs';
+const { tableFilterOptions } = loadTypeScript(new URL('../src/shared/ui/table/table-state.ts', import.meta.url));
 const slider = readFileSync(
   new URL('../src/features/clusters/current/cluster-manage/es-slider.tsx', import.meta.url),
   'utf8',
@@ -168,7 +170,7 @@ test('native table retains conditional columns, status filters, data cells and p
     formatFileSize: (v) => `${v}B`,
     getPercent: () => 0.5,
     TProgress: 'Progress',
-    singleColumnFilter: actual(table, 'singleColumnFilter', {}),
+    tableFilterOptions,
     renderColumnSettings: () => null,
     authorityMapComputed: ref({ MANAGE_ES_SOURCE_AUTH: 'manage' }),
     editDataSource: (row) => edits.push(row),

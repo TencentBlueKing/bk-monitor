@@ -729,8 +729,6 @@
     "features/retrieval/workbench/search-result-panel/index.vue",
     "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-operate.vue",
     "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-select-column.vue",
-    "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.scss",
-    "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.tsx",
     "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-popover.scss",
     "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-popover.tsx",
     "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-rule-dialog.scss",
@@ -904,8 +902,6 @@
     "features/retrieval/workspace/search-result/log-clustering/log-table/content-table/utils.ts",
     "features/retrieval/workspace/search-result/log-clustering/log-table/index.scss",
     "features/retrieval/workspace/search-result/log-clustering/log-table/index.tsx",
-    "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/filter-operate/index.scss",
-    "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/filter-operate/index.tsx",
     "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/head-column.tsx",
     "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/index.scss",
     "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/index.tsx",
@@ -1462,6 +1458,8 @@
     "shared/ui/log-icon/index.scss",
     "shared/ui/log-icon/index.tsx",
     "shared/ui/step-box/index.vue",
+    "shared/ui/table/controlled-header-filter.ts",
+    "shared/ui/table/log-table-header-filter.tsx",
     "shared/ui/table/table-state.ts",
     "shared/ui/tag-collapse/index.scss",
     "shared/ui/tag-collapse/index.tsx",
@@ -4386,6 +4384,11 @@
     },
     {
       "from": "features/authorization/authorization-list.tsx",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/authorization/authorization-list.tsx",
       "to": "features/authorization/authorization-dialog.tsx",
       "kind": "module"
     },
@@ -5177,6 +5180,11 @@
     {
       "from": "features/cleaning/current/clean-template/list.tsx",
       "to": "shared/composables/use-utils.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/cleaning/current/clean-template/list.tsx",
+      "to": "shared/ui/table/table-state.ts",
       "kind": "module"
     },
     {
@@ -6627,6 +6635,11 @@
     {
       "from": "features/clusters/current/cluster-manage/index.tsx",
       "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/clusters/current/cluster-manage/index.tsx",
+      "to": "shared/ui/table/table-state.ts",
       "kind": "module"
     },
     {
@@ -9366,6 +9379,11 @@
     },
     {
       "from": "features/collection/current/components/common-comp/table-component.tsx",
+      "to": "platform/ui/tdesign-config.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/common-comp/table-component.tsx",
       "to": "shared/ui/loading/management-list-loading.tsx",
       "kind": "module"
     },
@@ -10546,6 +10564,11 @@
     },
     {
       "from": "features/collection/current/components/list-main/table-list/table-list.tsx",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/list-main/table-list/table-list.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -10646,12 +10669,7 @@
     },
     {
       "from": "features/collection/current/components/list-main/table-list/table-list.tsx",
-      "to": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.tsx",
-      "kind": "module"
-    },
-    {
-      "from": "features/collection/current/components/list-main/table-list/table-list.tsx",
-      "to": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.scss",
+      "to": "shared/ui/table/controlled-header-filter.ts",
       "kind": "module"
     },
     {
@@ -13746,7 +13764,7 @@
     },
     {
       "from": "features/index-sets/log-collection/collection-item/index.vue",
-      "to": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.tsx",
+      "to": "shared/ui/table/controlled-header-filter.ts",
       "kind": "module"
     },
     {
@@ -14806,6 +14824,11 @@
     },
     {
       "from": "features/masking/components/masking-setting.tsx",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/masking/components/masking-setting.tsx",
       "to": "shared/ui/empty-status/index.vue",
       "kind": "module"
     },
@@ -15307,6 +15330,11 @@
     {
       "from": "features/retrieval/workbench/collect/favorite-manage-dialog.vue",
       "to": "shared/ui/form/feedback.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/collect/favorite-manage-dialog.vue",
+      "to": "shared/ui/table/table-state.ts",
       "kind": "module"
     },
     {
@@ -18490,21 +18518,6 @@
       "kind": "style-or-asset"
     },
     {
-      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.scss",
-      "to": "shared/styles/mixins/flex.scss",
-      "kind": "style-or-asset"
-    },
-    {
-      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.tsx",
-      "to": "shared/ui/loading/list-skeleton.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.tsx",
-      "to": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.scss",
-      "kind": "module"
-    },
-    {
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-popover.scss",
       "to": "shared/styles/mixins/flex.scss",
       "kind": "style-or-asset"
@@ -18941,7 +18954,7 @@
     },
     {
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/data-fingerprint.vue",
-      "to": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.tsx",
+      "to": "shared/ui/table/controlled-header-filter.ts",
       "kind": "module"
     },
     {
@@ -22535,16 +22548,6 @@
       "kind": "service-call"
     },
     {
-      "from": "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/filter-operate/index.tsx",
-      "to": "shared/composables/use-locale.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/filter-operate/index.tsx",
-      "to": "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/filter-operate/index.scss",
-      "kind": "module"
-    },
-    {
       "from": "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/index.tsx",
       "to": "platform/services/index.ts",
       "kind": "module"
@@ -22566,7 +22569,7 @@
     },
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/index.tsx",
-      "to": "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/filter-operate/index.tsx",
+      "to": "shared/ui/table/log-table-header-filter.tsx",
       "kind": "module"
     },
     {
@@ -27187,6 +27190,26 @@
     {
       "from": "shared/ui/log-icon/index.tsx",
       "to": "shared/ui/log-icon/index.scss",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/table/controlled-header-filter.ts",
+      "to": "shared/ui/table/log-table-header-filter.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/table/log-table-header-filter.tsx",
+      "to": "shared/composables/use-locale.ts",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/table/log-table-header-filter.tsx",
+      "to": "shared/global/overlay/index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/table/log-table-header-filter.tsx",
+      "to": "shared/ui/loading/list-skeleton.ts",
       "kind": "module"
     },
     {

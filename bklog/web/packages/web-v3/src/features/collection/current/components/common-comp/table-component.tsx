@@ -32,6 +32,7 @@ import { defineComponent, type PropType, computed, ref, onMounted, nextTick, onB
 
 import { FilterValue, TableSort, ConfigProvider as TConfigProvider, TdPaginationProps, Table as TTable } from 'tdesign-vue-next';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
+import { tableFilterIcon } from '@/platform/ui/tdesign-config';
 import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import useLocale from '@/shared/composables/use-locale';
 import tippy, { type Instance } from 'tippy.js';
@@ -160,7 +161,7 @@ export default defineComponent({
     const globalLocale = {
       table: {
         sortIcon: () => <i class='bk-icon icon-down-shape sort-icon' />,
-        filterIcon: () => <i class='bk-icon icon-funnel filter-icon' />,
+        filterIcon: tableFilterIcon,
       },
     };
     let columnConfigTippyInstance: Instance | null = null;
@@ -392,7 +393,7 @@ export default defineComponent({
 
         headerCells.forEach((cell, index) => {
           // 获取过滤图标
-          const filterIcon = cell.querySelector('.filter-icon');
+          const filterIcon = cell.querySelector('.t-table__filter-icon-wrap .filter-icon');
           if (!filterIcon) return;
 
           let colKey = '';

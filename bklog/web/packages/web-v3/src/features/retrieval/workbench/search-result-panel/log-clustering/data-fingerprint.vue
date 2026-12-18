@@ -352,7 +352,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
   import BkUserSelector from '@/shared/ui/user-selector/legacy-contract';
 
   import ClusterEventPopover from './components/finger-tools/cluster-popover.tsx';
-  import ClusterFilter from './components/finger-tools/cluster-filter';
+  import ClusterFilter from '@/shared/ui/table/controlled-header-filter';
   import fingerSelectColumn from './components/finger-select-column';
   import { getConditionRouterParams } from '../panel-util';
   import { RetrieveUrlResolver } from '@/app/state/url-resolver';
@@ -1126,7 +1126,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         return createVNode(ClusterFilter, {
           title: column.label,
           searchable: false,
-          popoverMinWidth: 170,
+          compact: true,
           disabled: false,
           select: this.remarkSelect,
           selectList: this.remarkList,
