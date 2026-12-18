@@ -23,6 +23,10 @@
           line-height: 20px;
         }
 
+        .popover-trigger .trigger-value {
+          width: 40px;
+        }
+
         .interval-label,
         .popover-trigger:not(.is-active) .trigger-value {
           color: var(--Text-strong, #232529);
