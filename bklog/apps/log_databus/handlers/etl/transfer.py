@@ -20,7 +20,6 @@ the project delivered to anyone in the future.
 """
 
 import copy
-from contextlib import nullcontext
 from functools import partial
 from uuid import uuid4
 
@@ -240,12 +239,9 @@ class TransferEtlHandler(EtlHandler):
         )
         if index_set is None:
             return False
-        return index_set.is_active or (
-            not self.data.table_id
-            and index_set.pk == placeholder_index_set_id
-            and index_set.collector_config_id == self.data.pk
-            and index_set.storage_cluster_id is None
-        )
+        if not self.data.table_id and placeholder_index_set_id is not None:
+            return index_set.collector_config_id == self.data.pk and index_set.storage_cluster_id is None
+        return index_set.is_active
 
     def _get_matching_result_table(self, table_id, etl_revision, storage_cluster_type, storage_cluster_id):
         """返回核实过的当前结果表，过期任务返回 None，信息不全时交给任务重试。"""
@@ -254,7 +250,7 @@ class TransferEtlHandler(EtlHandler):
         rt_info = TransferApi.get_result_table_uncached(params={"table_id": table_id})
         if not rt_info or not rt_info.get("default_storage") or rt_info.get("is_enable") is None:
             raise RuntimeError("Missing result table metadata for reconciliation")
-        if not rt_info["is_enable"] or rt_info["default_storage"] != storage_cluster_type:
+        if rt_info["default_storage"] != storage_cluster_type or (self.data.is_active and not rt_info["is_enable"]):
             return None
 
         remote_revision = (rt_info.get("option") or {}).get(EtlStorage.ETL_REVISION_OPTION)
@@ -298,6 +294,7 @@ class TransferEtlHandler(EtlHandler):
         table_id=None,
         etl_revision=None,
         result_table_fields=None,
+        initial_write=False,
         placeholder_index_set_id=None,
         sync_scene_tags=False,
         scene_labels=None,  # 兼容旧任务，只判断是否需要同步，不写回快照
@@ -306,11 +303,18 @@ class TransferEtlHandler(EtlHandler):
         """以 metadata 当前生效状态为准，幂等恢复 BKLog 本地索引集、存储类型与清洗缓存。"""
         # 新旧任务都与启停操作按相同顺序锁定采集项和索引集。
         self.data = CollectorConfig.objects.select_for_update().get(pk=self.collector_config_id)
-        if (
-            self.data.is_deleted
-            or not self.data.is_active
-            or not self._lock_index_set_for_reconciliation(placeholder_index_set_id)
+        if self.data.is_deleted:
+            return None
+        # 首次建表回滚后 stop() 没有 table_id，无法通知远端。只有原来的首次建表任务能补齐这次停用。
+        restore_stopped = not self.data.is_active
+        if restore_stopped and (
+            not initial_write
+            or not etl_revision
+            or self.data.table_id
+            or self.data.index_set_id != placeholder_index_set_id
         ):
+            return None
+        if not self._lock_index_set_for_reconciliation(placeholder_index_set_id):
             return None
         self.storage_cluster_type = self.data.storage_cluster_type
         table_id = table_id or self.data.table_id
@@ -350,7 +354,7 @@ class TransferEtlHandler(EtlHandler):
                 etl_config=etl_config,
                 etl_params=copy.deepcopy(etl_params or {}),
             )
-        return self._persist_local_state(
+        index_set = self._persist_local_state(
             etl_config=etl_config,
             storage_cluster_id=storage_cluster_id,
             storage_cluster_type=storage_cluster_type,
@@ -369,8 +373,15 @@ class TransferEtlHandler(EtlHandler):
             clustering_update=clustering_update,
             scene_labels=current_labels,
         )
+        if restore_stopped:
+            # 索引集保存默认启用，必须在同一事务提交前恢复停用状态。上次停表已成功时只补本地关联。
+            LogIndexSet.objects.filter(pk=index_set["index_set_id"]).update(is_active=False)
+            index_set["is_active"] = False
+            if rt_info["is_enable"]:
+                EtlStorage.switch_result_table(self.data, is_enable=False)
+        return index_set
 
-    @serialize_collector_update
+    @serialize_collector_update(lock_initial=True)
     def update_or_create(
         self,
         etl_config,
@@ -517,35 +528,34 @@ class TransferEtlHandler(EtlHandler):
             view_roles = []
 
         try:
-            # 普通采集可能没有外层事务。首次建表的本地关联、索引集和清洗配置必须一起提交。
-            with transaction.atomic() if is_add else nullcontext():
-                if is_add:
-                    self.data.save(update_fields=["table_id"])
-                index_set = self._persist_local_state(
-                    etl_config=etl_config,
-                    storage_cluster_id=storage_cluster_id,
-                    storage_cluster_type=storage_cluster_type,
-                    view_roles=view_roles,
-                    username=username,
-                    sort_fields=sort_fields,
-                    target_fields=target_fields,
-                    is_platform_index=is_platform_index,
-                    platform_index_visibility=platform_index_visibility,
-                    platform_index_filter=platform_index_filter,
-                    etl_params=etl_params,
-                    user_fields=user_fields,
-                    clean_template=clean_template,
-                    clean_template_id_provided=clean_template_id_provided,
-                    sync_result_table=sync_result_table,
-                    clustering_update=clustering_update,
-                    scene_labels=labels if sync_scene_tags else None,
-                )
+            if is_add:
+                self.data.save(update_fields=["table_id"])
+            index_set = self._persist_local_state(
+                etl_config=etl_config,
+                storage_cluster_id=storage_cluster_id,
+                storage_cluster_type=storage_cluster_type,
+                view_roles=view_roles,
+                username=username,
+                sort_fields=sort_fields,
+                target_fields=target_fields,
+                is_platform_index=is_platform_index,
+                platform_index_visibility=platform_index_visibility,
+                platform_index_filter=platform_index_filter,
+                etl_params=etl_params,
+                user_fields=user_fields,
+                clean_template=clean_template,
+                clean_template_id_provided=clean_template_id_provided,
+                sync_result_table=sync_result_table,
+                clustering_update=clustering_update,
+                scene_labels=labels if sync_scene_tags else None,
+            )
         except Exception as err:
             if etl_revision:
                 self._enqueue_local_state_reconciliation(
                     {
                         "table_id": self.data.table_id,
                         "etl_revision": etl_revision,
+                        "initial_write": is_add,
                         "placeholder_index_set_id": (
                             index_set_obj.pk if is_add and index_set_obj and not index_set_obj.is_active else None
                         ),

@@ -23,7 +23,7 @@ import base64
 import datetime
 import re
 from collections import defaultdict
-from functools import wraps
+from functools import partial, wraps
 
 import arrow
 from django.conf import settings
@@ -70,6 +70,7 @@ from apps.log_databus.constants import (
 from apps.log_databus.exceptions import (
     CollectNotSuccess,
     CollectNotSuccessNotCanStart,
+    CollectorActiveException,
     CollectorBkDataNameDuplicateException,
     CollectorConfigDataIdNotExistException,
     CollectorConfigNameDuplicateException,
@@ -132,22 +133,28 @@ NAMESPACE_DATA_SOURCE_ALIAS_MAX_LENGTH = 100
 NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH = 256
 
 
-def serialize_collector_update(method):
-    """自定义上报和手动清洗在采集项锁下复核并写入。"""
+def serialize_collector_update(method=None, *, lock_initial=False):
+    """首次建表、自定义上报和手动清洗与启停、对账共用采集项锁。"""
+    if method is None:
+        return partial(serialize_collector_update, lock_initial=lock_initial)
 
     @wraps(method)
     def locked(self, *args, require_unbound_template=False, **kwargs):
+        initial_write = lock_initial and not self.data.table_id
         if (
-            not require_unbound_template
+            not initial_write
+            and not require_unbound_template
             and getattr(self.data, "collector_scenario_id", None) != CollectorScenarioEnum.CUSTOM.value
         ):
             return method(self, *args, **kwargs)
 
         with transaction.atomic():
             try:
-                self.data = CollectorConfig.objects.select_for_update().get(pk=self.data.pk)
+                self.data = CollectorConfig.objects.select_for_update().get(pk=self.data.pk, is_deleted=False)
             except CollectorConfig.DoesNotExist:
                 raise CollectorConfigNotExistException()
+            if initial_write and not self.data.is_active:
+                raise CollectorActiveException()
             self.storage_cluster_type = self.data.storage_cluster_type
             if require_unbound_template and (
                 self.data.clean_template_id is not None or kwargs.get("clean_template_id") is not None

@@ -1508,11 +1508,29 @@ class EtlStorage:
         else:
             table_id = ""
             current_result_table_config = {}
+            # 首次建表可能已在远端成功、本地回滚。重试必须读取本次生效的表，不能用旧缓存。
+            initial_write = bool(etl_revision) and not instance.table_id
+            read_table = TransferApi.get_result_table_uncached if initial_write else TransferApi.get_result_table
             try:
-                current_result_table_config = TransferApi.get_result_table({"table_id": params["table_id"]})
+                current_result_table_config = read_table({"table_id": params["table_id"]})
                 table_id = current_result_table_config.get("table_id")
             except ApiResultError:
                 pass
+            if initial_write and current_result_table_config:
+                options = current_result_table_config.get("option")
+                if (
+                    table_id != params["table_id"].lower()
+                    or current_result_table_config.get("bk_data_id") is None
+                    or str(current_result_table_config["bk_data_id"]) != str(instance.bk_data_id)
+                    or not isinstance(options, dict)
+                    or current_result_table_config.get("is_enable") is None
+                ):
+                    raise ValidationError(_("无法确认已有结果表的归属或清洗配置，请刷新后重试"))
+                if not current_result_table_config["is_enable"]:
+                    raise ValidationError(_("已有结果表已停用，请核对采集项状态"))
+                # 本地 V4 开关随事务回滚时，按远端版本重新生成本次请求的清洗规则。
+                if options.get("enable_log_v4_data_link", bool(options.get("log_v4_data_link"))):
+                    instance.enable_v4 = True
 
         if not table_id and (
             storage_cluster_type == DORIS_CLUSTER_TYPE

@@ -1933,6 +1933,18 @@ class BaseIndexSetHandler:
         if self.is_trace_log:
             self.is_trace_log_pre_check()
 
+    @staticmethod
+    def _schedule_index_sync(task, index_set_id):
+        """仅在本地写入提交后刷新索引集，单个队列投递失败不影响其他回调。"""
+
+        def enqueue():
+            try:
+                task.delay(index_set_id)
+            except Exception:
+                logger.exception("Failed to enqueue %s for index_set_id=%s", task.name, index_set_id)
+
+        transaction.on_commit(enqueue)
+
     def create(self):
         tag_ids = []
         if self.bcs_cluster_id:
@@ -1995,7 +2007,7 @@ class BaseIndexSetHandler:
             )
 
         # 更新字段快照
-        sync_single_index_set_mapping_snapshot.delay(self.index_set_obj.index_set_id)
+        self._schedule_index_sync(sync_single_index_set_mapping_snapshot, self.index_set_obj.index_set_id)
         return self.index_set_obj
 
     @staticmethod
@@ -2452,10 +2464,10 @@ class BaseIndexSetHandler:
             self.sync_router(list(parent_index_sets))
 
         # 更新字段快照
-        sync_single_index_set_mapping_snapshot.delay(self.index_set_obj.index_set_id)
+        self._schedule_index_sync(sync_single_index_set_mapping_snapshot, self.index_set_obj.index_set_id)
 
         # 更新索引集归档配置
-        sync_index_set_archive.delay(self.index_set_obj.index_set_id)
+        self._schedule_index_sync(sync_index_set_archive, self.index_set_obj.index_set_id)
 
         return self.index_set_obj
 
