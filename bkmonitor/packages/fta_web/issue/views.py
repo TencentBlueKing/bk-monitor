@@ -82,6 +82,8 @@ class IssueViewSet(ResourceViewSet):
         "issue/recent_assignees",
         "issue/merge_sources",
         "issue/alert_enrich",
+        "issue/alert_issues",
+        "issue/shields",
         "issue/log_content",
         "tapd/workspace",
         "issue/get_tapd_fields",
@@ -276,6 +278,13 @@ class IssueViewSet(ResourceViewSet):
         ResourceRoute("GET", resource.issue.list_merge_sources, endpoint="issue/merge_sources"),
         # alert.issue_id → 主 Issue 展示信息 enrich（前端按需调用，模块解耦）
         ResourceRoute("POST", resource.issue.alert_issue_enrich, endpoint="issue/alert_enrich"),
+        # 告警跟进与 Issue 跟踪（FR-1 / FR-3 / FR-4 / FR-5）
+        ResourceRoute("GET", resource.issue.alert_issues, endpoint="issue/alert_issues"),
+        ResourceRoute("POST", resource.issue.create_issue_from_alert, endpoint="issue/create_from_alert"),
+        ResourceRoute("POST", resource.issue.link_alert_to_issue, endpoint="issue/link_alert"),
+        ResourceRoute("POST", resource.issue.update_issue_deadline, endpoint="issue/update_deadline"),
+        ResourceRoute("POST", resource.issue.create_issue_shields, endpoint="issue/create_shields"),
+        ResourceRoute("GET", resource.issue.list_issue_shields, endpoint="issue/shields"),
         # 批量查询 Issue 关联日志内容（针对日志类别告警）
         ResourceRoute("POST", resource.issue.issue_log_content, endpoint="issue/log_content"),
         # 获取已授权的tapd项目列表

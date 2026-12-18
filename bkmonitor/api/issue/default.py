@@ -111,3 +111,17 @@ class RegenerateTitleResource(IssueAPIResource):
 
     action = "/app/issue/regenerate_title/"
     method = "POST"
+
+
+class CreateFromAlertResource(IssueAPIResource):
+    """从告警人工新建 Issue"""
+
+    action = "/app/issue/create_from_alert/"
+    method = "POST"
+
+
+class UpdateDeadlineResource(IssueAPIResource):
+    """修改 Issue 预期解决时间"""
+
+    action = "/app/issue/update_deadline/"
+    method = "POST"

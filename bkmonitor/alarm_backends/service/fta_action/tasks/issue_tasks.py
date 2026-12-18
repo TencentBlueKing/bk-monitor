@@ -23,7 +23,8 @@ from api.unify_query.query_user import backend_query_batch
 from bkmonitor.documents.alert import AlertDocument
 from bkmonitor.documents.base import BulkActionType
 from bkmonitor.documents.issue import IssueActivityDocument, IssueDocument, IssueNotFoundError
-from bkmonitor.models.issue import IssueMergeRelation
+from bkmonitor.issue_followup.alert_relation import append_issue_id_to_alert_doc, build_issue_alert_es_query
+from bkmonitor.models.issue import IssueAlertRelation, IssueMergeRelation
 from bkmonitor.utils.common_utils import safe_int
 from bkmonitor.utils.issue_title import (
     TITLE_SOURCE_UNKNOWN,
@@ -33,7 +34,7 @@ from bkmonitor.utils.issue_title import (
     resolve_latest_name_change_operator,
 )
 from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
-from constants.issue import IssueActivityType, IssueStatus
+from constants.issue import IssueActivityType, IssueFollowUpConstant, IssueSource, IssueStatus
 
 logger = logging.getLogger("fta_action.issue")
 
@@ -43,6 +44,23 @@ ALERT_SCAN_PAGE_SIZE = 500
 
 
 PROGRESS_LOG_INTERVAL = 100
+
+
+@app.task(ignore_result=True, queue="celery_action_cron")
+def check_issue_deadline_reminders():
+    """分钟级周期任务：扫描并派发未解决 Issue 的到期前提醒（提前 15 分钟）与独立超时通知。"""
+    from bkmonitor.issue_followup.reminder import dispatch_due_issue_reminders
+
+    stats = dispatch_due_issue_reminders()
+    if any(stats.values()):
+        logger.info(
+            "[issue-reminder] check_issue_deadline_reminders: pre_reminded=%d timeout_notified=%d "
+            "cancelled=%d failed=%d",
+            stats["pre_reminded"],
+            stats["timeout_notified"],
+            stats["cancelled"],
+            stats["failed"],
+        )
 
 
 @app.task(ignore_result=True, queue="celery_action_cron")
@@ -158,7 +176,8 @@ def _renew_legacy_migration_done_sentinel_if_needed():
 def _process_single_issue(issue: IssueDocument, backfilled_strategies: set[str]):
     # legacy Issue（部署窗口期短期存在，由 post_migrate 切割为 RESOLVED）周期任务直接跳过：
     # 避免在 read-only 兜底分支承接多 fingerprint 告警时持续污染 alert_count / impact_scope / update_time
-    if not issue.fingerprint:
+    is_manual = issue.is_manual()
+    if not issue.fingerprint and not is_manual:
         logger.debug(
             "[issue] sync_issue_alert_stats: skip legacy issue (no fingerprint), strategy(%s) issue(%s)",
             issue.strategy_id,
@@ -166,17 +185,38 @@ def _process_single_issue(issue: IssueDocument, backfilled_strategies: set[str])
         )
         return
 
-    # 漏关联补偿：每个 strategy 在一个周期内只跑一次（去重 set 由调用方维护），
-    # 避免高基数策略下"每个 fingerprint Issue 都重复扫同策略 unlinked alerts"的 O(N×M) 放大
+    # 人工关联关系自愈补偿：若 MySQL 权威关系中存在告警，确保 ES issue_ids 已同步
+    try:
+        rel_alert_ids = list(
+            IssueAlertRelation.objects.filter(issue_id=str(issue.id)).values_list("alert_id", flat=True)[:200]
+        )
+        if rel_alert_ids:
+            existing_es_hits = (
+                AlertDocument.search(all_indices=True)
+                .filter("terms", _id=rel_alert_ids)
+                .filter(build_issue_alert_es_query([issue.id]))
+                .source(["id"])
+                .params(size=len(rel_alert_ids))
+                .execute()
+                .hits
+            )
+            synced_ids = {h.meta.id for h in existing_es_hits}
+            for missing_alert_id in rel_alert_ids:
+                if missing_alert_id not in synced_ids:
+                    append_issue_id_to_alert_doc(missing_alert_id, issue.id)
+    except Exception:
+        logger.warning("[issue] sync_issue_alert_stats: reconcile manual relations failed, issue(%s)", issue.id)
+
+    # 漏关联补偿：人工 Issue 不参与策略自动回填；自动 Issue 每个 strategy 在一个周期内只跑一次
     strategy_key = str(issue.strategy_id) if issue.strategy_id else ""
-    if strategy_key and strategy_key not in backfilled_strategies:
+    if not is_manual and strategy_key and strategy_key not in backfilled_strategies:
         try:
             _backfill_unlinked_alerts_for_strategy(strategy_key)
         finally:
             # 即使本次失败也加入 set，避免本周期内重复尝试（下一周期会重试）
             backfilled_strategies.add(strategy_key)
 
-    alert_search = AlertDocument.search(all_indices=True).filter("term", issue_id=issue.id).params(size=0)
+    alert_search = AlertDocument.search(all_indices=True).filter(build_issue_alert_es_query([issue.id])).params(size=0)
     alert_search.aggs.metric("alert_count", "value_count", field="id")
     alert_search.aggs.metric("max_begin_time", "max", field="begin_time")
 
@@ -290,8 +330,12 @@ def _backfill_unlinked_alerts_for_strategy(strategy_id: str):
     )
     for issue_hit in issues_search.scan():
         fp = getattr(issue_hit, "fingerprint", "") or ""
-        if not fp:
-            # legacy Issue 已由 _process_single_issue 入口跳过；此处再防御一次
+        if (
+            not fp
+            or getattr(issue_hit, "source", None) == IssueSource.MANUAL
+            or str(fp).startswith(IssueFollowUpConstant.MANUAL_FINGERPRINT_PREFIX)
+        ):
+            # legacy Issue 或人工新建 Issue 均不参与策略自动回填
             continue
         agg_config = getattr(issue_hit, "aggregate_config", None)
         if hasattr(agg_config, "to_dict"):
@@ -353,7 +397,7 @@ def _backfill_unlinked_alerts_for_strategy(strategy_id: str):
                     skipped_time += 1
                     matched = True  # 视为已命中（不再 fallback 到 broader group 错绑）
                     break
-                update_docs.append(AlertDocument(id=hit.id, issue_id=issue_id))
+                update_docs.append(AlertDocument(id=hit.id, issue_id=issue_id, issue_ids=[issue_id]))
                 matched = True
                 break
 
@@ -472,7 +516,7 @@ def _build_impact_scope(issue_id: str, aggregate_dimensions: list[str] | None = 
     k8s_clusters: dict[str, dict] = {}
     apm_apps: dict[str, dict] = {}
 
-    base_search = AlertDocument.search(all_indices=True).filter("term", issue_id=issue_id)
+    base_search = AlertDocument.search(all_indices=True).filter(build_issue_alert_es_query([issue_id]))
     for hits in _iter_alert_hit_batches(base_search, sort_fields=["id"]):
         for hit in hits:
             hit_dict = hit.to_dict()

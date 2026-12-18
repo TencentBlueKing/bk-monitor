@@ -807,6 +807,49 @@ class AlertQueryHandler(BaseBizQueryHandler):
 
         return search_object
 
+    def add_conditions(self, search_object, conditions: list = None):
+        """扩展父类条件过滤：对 issue_id 等值查询同时命中单值 issue_id、多值 issue_ids 与 MySQL 关联表。"""
+        raw_conditions = (
+            self.conditions if conditions is None else self.query_transformer.transform_condition_fields(conditions)
+        )
+        if not raw_conditions:
+            return search_object
+
+        from bkmonitor.issue_followup.alert_relation import build_issue_alert_es_query
+        from bkmonitor.models.issue import IssueAlertRelation
+
+        issue_eq_conditions = []
+        other_conditions = []
+        for cond in raw_conditions:
+            origin_key = cond.get("origin_key") or cond.get("key")
+            method = cond.get("method") or "eq"
+            if origin_key == "issue_id" and method == "eq" and cond.get("value"):
+                issue_eq_conditions.append(cond)
+            else:
+                other_conditions.append(cond)
+
+        if other_conditions:
+            search_object = super().add_conditions(search_object, conditions=other_conditions)
+
+        for cond in issue_eq_conditions:
+            raw_vals = cond["value"] if isinstance(cond["value"], list) else [cond["value"]]
+            ids = [str(v) for v in raw_vals if v]
+            if not ids:
+                continue
+            es_q = build_issue_alert_es_query(ids)
+            try:
+                db_alert_ids = list(
+                    IssueAlertRelation.objects.filter(issue_id__in=ids).values_list("alert_id", flat=True)[:1000]
+                )
+                if db_alert_ids:
+                    es_q = es_q | Q("terms", _id=db_alert_ids)
+            except Exception:
+                # fail-open：DB 异常时仅按 ES issue_id / issue_ids 过滤
+                pass
+            search_object = search_object.filter(es_q)
+
+        return search_object
+
     def search_raw(self, show_overview=False, show_aggs=False, show_dsl=False):
         search_object = self.get_search_object()
         search_object = self.add_conditions(search_object)

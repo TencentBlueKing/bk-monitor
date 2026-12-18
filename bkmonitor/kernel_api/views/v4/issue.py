@@ -18,7 +18,7 @@ from django.db import router, transaction
 from django.utils import timezone
 from rest_framework import serializers
 
-from constants.issue import IssueActivityType, IssuePriority, IssueStatus
+from constants.issue import IssueActivityType, IssueFollowUpConstant, IssuePriority, IssueSource, IssueStatus
 from core.drf_resource import Resource
 from core.drf_resource.viewsets import ResourceRoute, ResourceViewSet
 from core.errors.issue import IssueRenameConflictError
@@ -547,6 +547,11 @@ class MergeResource(Resource):
         except Exception as e:
             logger.warning("[issue-merge] merge activity bulk write failed: %s", e)
 
+        # 子 Issue 并入主 Issue 冻结后，取消子 Issue 原有的到期/超时提醒，仅按主 Issue 提醒
+        from bkmonitor.issue_followup.reminder import cancel_reminders_for_issues
+
+        cancel_reminders_for_issues(members + carried_member_ids)
+
         return {
             "status": "ok",
             "main_issue_id": main_id,
@@ -676,6 +681,16 @@ class SplitResource(Resource):
             bk_biz_id=bk_biz_id,
             reasons=reasons,
         )
+        # 拆分恢复独立后，按原期限评估是否恢复提醒计划（过期不补发）
+        from bkmonitor.issue_followup.reminder import reactivate_reminder_for_issue
+
+        for mid in member_ids:
+            try:
+                member_issue = IssueDocument.get_issue_or_raise(mid, bk_biz_id=bk_biz_id)
+                member_issue.status = IssueStatus.PENDING_REVIEW
+                reactivate_reminder_for_issue(member_issue, operator=operator)
+            except Exception as e:
+                logger.warning("[issue-merge] reactivate reminder after split failed, member(%s): %s", mid, e)
 
 
 class RegenerateTitleResource(Resource):
@@ -750,6 +765,129 @@ class RegenerateTitleResource(Resource):
         return {"bk_biz_id": bk_biz_id, "results": results}
 
 
+class CreateFromAlertResource(Resource):
+    """从告警人工新建 Issue（api role 端执行，写入 ES 文档与 CREATE 活动日志）。
+
+    向前兼容要点：
+    - 写入 ``source="manual"`` 且 ``fingerprint=f"manual:{issue.id}"``：
+      1) 避免被旧版 ``migrate_legacy_active_issues`` 误判为 legacy 无指纹活跃 Issue 而强行关闭；
+      2) 永不与自动聚合 32 位 MD5 指纹碰撞；
+      3) 不写入自动聚合 Redis 热缓存（``_update_redis_cache`` 自动跳过 manual）。
+    """
+
+    class RequestSerializer(serializers.Serializer):
+        bk_biz_id = serializers.IntegerField(label="业务ID")
+        name = serializers.CharField(label="Issue 名称", min_length=1, max_length=255)
+        assignee = serializers.ListField(label="负责人列表", child=serializers.CharField(min_length=1), required=False)
+        priority = serializers.ChoiceField(
+            label="优先级",
+            choices=[c[0] for c in IssuePriority.CHOICES],
+            required=False,
+            default=IssuePriority.DEFAULT,
+        )
+        expected_resolve_time = serializers.IntegerField(label="预期解决时间(Unix秒)", required=False, allow_null=True)
+        strategy_id = serializers.CharField(label="策略ID", required=False, allow_blank=True, default="")
+        strategy_name = serializers.CharField(label="策略名称", required=False, allow_blank=True, default="")
+        labels = serializers.ListField(label="标签", child=serializers.CharField(), required=False, default=list)
+        first_alert_time = serializers.IntegerField(label="首次告警时间", required=False, allow_null=True)
+        alert_id = serializers.CharField(label="触发告警ID", required=False, allow_blank=True, default="")
+        description = serializers.CharField(label="跟进备注", required=False, allow_blank=True, default="")
+        operator = serializers.CharField(label="操作人")
+
+    def perform_request(self, validated_request_data):
+        import time
+
+        now = int(time.time())
+        operator = validated_request_data["operator"]
+        assignees = validated_request_data.get("assignee") or [operator]
+        alert_time = validated_request_data.get("first_alert_time") or now
+        expected_resolve_time = validated_request_data.get("expected_resolve_time")
+
+        issue = IssueDocument(
+            strategy_id=str(validated_request_data.get("strategy_id") or ""),
+            bk_biz_id=str(validated_request_data["bk_biz_id"]),
+            name=validated_request_data["name"].strip(),
+            status=IssueStatus.UNRESOLVED,
+            is_regression=False,
+            assignee=assignees,
+            priority=validated_request_data.get("priority") or IssuePriority.DEFAULT,
+            alert_count=1,
+            first_alert_time=alert_time,
+            last_alert_time=alert_time,
+            impact_scope={},
+            strategy_name=validated_request_data.get("strategy_name") or "",
+            labels=list(validated_request_data.get("labels") or []),
+            aggregate_config={},
+            dimension_values={},
+            source=IssueSource.MANUAL,
+            expected_resolve_time=expected_resolve_time,
+            create_time=now,
+            update_time=now,
+        )
+        issue.fingerprint = f"{IssueFollowUpConstant.MANUAL_FINGERPRINT_PREFIX}{issue.id}"
+        issue._persist_and_cache(active=True, skip_empty=True)
+
+        activity_tuples = [
+            (
+                IssueActivityType.CREATE,
+                None,
+                IssueSource.MANUAL,
+                operator,
+                json.dumps(
+                    {"source": IssueSource.MANUAL, "alert_id": validated_request_data.get("alert_id") or ""},
+                    ensure_ascii=False,
+                ),
+            )
+        ]
+        description = (validated_request_data.get("description") or "").strip()
+        if description:
+            activity_tuples.append((IssueActivityType.COMMENT, None, None, operator, description))
+        activities = issue._write_activities(activity_tuples, now=now)
+
+        return {
+            "bk_biz_id": int(issue.bk_biz_id),
+            "issue_id": issue.id,
+            "name": issue.name,
+            "status": issue.status,
+            "source": issue.source,
+            "assignee": list(issue.assignee or []),
+            "priority": issue.priority,
+            "expected_resolve_time": expected_resolve_time,
+            "create_time": issue.create_time,
+            "update_time": issue.update_time,
+            "activities": activities or [],
+        }
+
+
+class UpdateDeadlineResource(Resource):
+    """修改 Issue 预期解决时间（不自动修改已创建屏蔽规则的结束时间）。"""
+
+    class RequestSerializer(serializers.Serializer):
+        bk_biz_id = serializers.IntegerField(label="业务ID")
+        issue_id = IssueIDField(label="Issue ID")
+        expected_resolve_time = serializers.IntegerField(label="预期解决时间(Unix秒)", required=True, allow_null=True)
+        operator = serializers.CharField(label="操作人")
+
+    def perform_request(self, validated_request_data):
+        issue = IssueDocument.get_issue_or_raise(
+            validated_request_data["issue_id"], bk_biz_id=validated_request_data["bk_biz_id"]
+        )
+        activities = issue.update_expected_resolve_time(
+            expected_resolve_time=validated_request_data["expected_resolve_time"],
+            operator=validated_request_data["operator"],
+        )
+        return {
+            "bk_biz_id": issue.bk_biz_id,
+            "issue_id": issue.id,
+            "status": issue.status,
+            "expected_resolve_time": (
+                int(issue.expected_resolve_time) if issue.expected_resolve_time is not None else None
+            ),
+            "update_time": issue.update_time,
+            "activities": activities or [],
+        }
+
+
 class IssueViewSet(ResourceViewSet):
     """
     Issue 接口
@@ -780,4 +918,8 @@ class IssueViewSet(ResourceViewSet):
         ResourceRoute("POST", SplitResource(), endpoint="split"),
         # 批量重跑 Issue LLM 标题（运维显式补偿，≤5，同步）
         ResourceRoute("POST", RegenerateTitleResource(), endpoint="regenerate_title"),
+        # 从告警人工新建 Issue
+        ResourceRoute("POST", CreateFromAlertResource(), endpoint="create_from_alert"),
+        # 修改 Issue 预期解决时间
+        ResourceRoute("POST", UpdateDeadlineResource(), endpoint="update_deadline"),
     ]
