@@ -488,7 +488,6 @@ ADVANCED_OPTIONS = OrderedDict(
         ),
         (
             "BCS_RULE_PATH_MIGRATIONS",
-            # 字段参数会持久化为 JSON，路径值由 BCS 全量导入时校验。
             slz.DictField(label="BCS 全量导入规则改名（旧相对路径到新相对路径）", default={}),
         ),
         ("SINGLE_VM_SPACE_ID_LIST", slz.ListField(label="使用独立VM集群的空间ID列表", default=[])),

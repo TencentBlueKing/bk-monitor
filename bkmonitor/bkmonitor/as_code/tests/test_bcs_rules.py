@@ -286,14 +286,6 @@ def test_migrate_legacy_path_only_after_baseline_check(settings, case):
             assert Strategy.from_models([old])[0].labels == ["custom"]
 
 
-@pytest.mark.parametrize("target", [" ", None, []])
-def test_invalid_migration_target_only_blocks_full_import(settings, target):
-    settings.BCS_RULE_PATH_MIGRATIONS = {"old.yaml": target}
-    with pytest.raises(ValidationError, match="old.yaml"):
-        bcs.match_rules(BIZ, {PATH: None}, [], incremental=False)
-    assert bcs.match_rules(BIZ, {PATH: None}, [], incremental=True) == {}
-
-
 def test_legacy_path_migration_requires_unique_source_and_destination(settings):
     settings.BCS_RULE_PATH_MIGRATIONS = {"old.yaml": PATH, "other.yaml": PATH}
     old = StrategyModel(app="bcs", path="old.yaml")

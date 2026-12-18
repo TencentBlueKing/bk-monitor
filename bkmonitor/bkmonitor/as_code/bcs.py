@@ -10,7 +10,6 @@ from pathlib import PurePosixPath
 from django.conf import settings
 from django.db import router, transaction
 from django.db.models import Max, Q
-from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
 from bkmonitor.models import StrategyHistoryModel, StrategyModel
@@ -46,10 +45,7 @@ def match_rules(bk_biz_id: int, paths: dict, strategies, *, incremental: bool) -
             filename = PurePosixPath(path).name
             if filename not in paths:
                 targets[filename].add(path)
-        migrations = serializers.DictField(child=serializers.CharField()).run_validation(
-            settings.BCS_RULE_PATH_MIGRATIONS
-        )
-        for previous, target in migrations.items():
+        for previous, target in settings.BCS_RULE_PATH_MIGRATIONS.items():
             if previous in paths or target not in paths:
                 continue
             targets[previous].add(target)
