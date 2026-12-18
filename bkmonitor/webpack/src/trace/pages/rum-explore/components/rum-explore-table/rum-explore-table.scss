@@ -67,6 +67,46 @@
     white-space: nowrap;
   }
 
+  /* 列表行通用字体：设计稿正文为 Arial 12px/20px #49576b，复合列与徽标在各自块内覆盖 */
+  .explore-col {
+    font-family: Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    font-size: 12px;
+    line-height: 20px;
+    color: #49576b;
+  }
+
+  /* 事件类型列：Arial 12px/20px 常规正文色，与筛选胶囊和图标配色区分 */
+  .rum-field-target[data-col-id='attributes.span_type'] > .rum-field-text {
+    font-family: Arial, sans-serif;
+    font-size: 12px;
+    font-style: normal;
+    font-weight: 400;
+    line-height: 20px;
+    color: #49576b;
+  }
+
+  /* 耗时列：全部类型统一 Arial 12px/20px 常规值，Custom 状态色继续由评级变量提供 */
+  .rum-field-target[data-col-id='elapsed_time'] > .rum-field-text {
+    font-family: Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    font-size: 12px;
+    font-style: normal;
+    font-weight: 400;
+    line-height: 20px;
+    color: var(--rum-rating-color, var(--Text-body, #49576b));
+  }
+
+  /* 用户与结束时间列：Arial 12px/20px 常规正文色并左对齐 */
+  .rum-field-target[data-col-id='attributes.user.id'] > .rum-field-text,
+  .rum-field-target[data-col-id='end_time'] > .rum-field-text {
+    font-family: Arial, sans-serif;
+    font-size: 12px;
+    font-style: normal;
+    font-weight: 400;
+    line-height: 20px;
+    color: var(--Text-body, #49576b);
+    text-align: left;
+  }
+
   .explore-col.is-align-right {
     justify-content: flex-end;
 

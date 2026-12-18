@@ -98,8 +98,10 @@ export const getRatingClass = (field: IRumField | undefined, value: unknown) =>
  * @returns 状态对应的评级样式类，其他类型或未知状态返回空串
  * @throws {TypeError} 状态码为 Symbol 等无法用 Number 转换的值时抛出
  */
-export const resolveCustomValueClass = ({ row }: ValueContext) => {
+export const resolveCustomValueClass = ({ row, value }: ValueContext) => {
   if (row[SPAN_TYPE_FIELD] !== 'custom') return '';
+  // 0 耗时保持普通正文色，不按 Custom 状态着警告色
+  if (value !== '' && value !== null && value !== undefined && Number(value) === 0) return '';
   const rating = CUSTOM_STATUS_RATINGS[Number(row['status.code'])];
   return RATING_VALUE_CLASSES.get(rating) ?? '';
 };
