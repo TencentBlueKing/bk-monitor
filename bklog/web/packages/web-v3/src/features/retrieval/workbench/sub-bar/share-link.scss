@@ -112,12 +112,3 @@
     min-width: 0;
   }
 }
-
-.bk-select-dropdown-content.bklog-v3-select-popover,
-.bklog-v3-select-popover {
-  overflow: hidden;
-  color: var(--bk-text-body);
-  background-color: var(--bklog-surface);
-  border-radius: var(--bklog-standard-control-radius);
-  box-shadow: var(--bklog-shadow-popup);
-}

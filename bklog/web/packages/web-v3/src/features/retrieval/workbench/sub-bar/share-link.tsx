@@ -65,9 +65,9 @@ export default defineComponent({
 
     const expireTime = ref('1m');
     const expireTimeList = ref([
-      { id: '1d', name: '1天' },
-      { id: '1w', name: '1周' },
-      { id: '1m', name: '1月' },
+      { value: '1d', label: '1天' },
+      { value: '1w', label: '1周' },
+      { value: '1m', label: '1月' },
     ]);
     const link = ref('');
 
@@ -222,8 +222,8 @@ export default defineComponent({
           return;
         }
 
-        if (!expireTimeList.value.some(item => item.id === val)) {
-          expireTimeList.value.push({ id: val, name: val });
+        if (!expireTimeList.value.some(item => item.value === val)) {
+          expireTimeList.value.push({ value: val, label: val });
         }
         handleExpireTimeChange(val);
       } else {
@@ -287,32 +287,25 @@ export default defineComponent({
             <t-select
               clearable
               class='bklog-share-expire'
+              options={expireTimeList.value}
+              panelBottomContent={() => (
+                <label class='bklog-select-panel-footer bklog-share-expire-custom'>
+                  <span>{t('自定义')}:</span>
+                  <TInput
+                    class='bklog-share-expire-input'
+                    placeholder='{number}d|w|m'
+                    size='small'
+                    onEnter={(value, { e }) => {
+                      e.stopPropagation();
+                      handleCustomExpireTimeChange(String(value));
+                    }}
+                  />
+                </label>
+              )}
               popupProps={{ overlayClassName: 'bklog-native-select-popup bklog-v3-select-popover' }}
               value={expireTime.value}
               onChange={handleExpireTimeChange}
-            >
-              {expireTimeList.value.map(item => (
-                <t-option
-                  value={item.id}
-                  key={item.id}
-                  label={String(item.name ?? item.id ?? '')}
-                >
-                  {item.name}
-                </t-option>
-              ))}
-
-              <div
-                style='display: flex; align-items: center; padding: 10px;'
-                class='bklog-v3-select-popover'
-              >
-                <span style='display: inline-block; min-width: fit-content;'>{t('自定义')}:</span>
-                <TInput
-                  style='width: 100%; height: 28px; margin-left: 4px;'
-                  placeholder='{number}d|w|m'
-                  onEnter={value => ((val: string) => handleCutomExpireTimeChange(val))(String(value))}
-                ></TInput>
-              </div>
-            </t-select>
+            />
           </div>
 
           <div style='display: flex; width: 100%; margin-top: 12px;'>

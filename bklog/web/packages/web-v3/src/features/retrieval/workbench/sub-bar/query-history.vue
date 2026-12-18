@@ -28,7 +28,7 @@
             </TInput>
           </div>
           <div :aria-busy="historyLoading">
-            <ul class="retrieve-history-list">
+            <ul class="retrieve-history-list" @scroll.passive="handleHistoryScroll">
               <li v-if="historyLoading">
                 <DropdownLoadingSkeleton :rows="3" :item-height="32" />
               </li>
@@ -42,12 +42,23 @@
                   class="list-item"
                   @click="handleClickHistory(item)"
                 >
-                  <TTooltip placement="top" :disabled="item.query_string.length < 5">
+                  <TTooltip
+                    placement="top"
+                    :popper-options="{ modifiers: [{ name: 'eventListeners', options: { scroll: false } }] }"
+                    :overlay-class-name="
+                      isScrolling || hoveredHistoryId !== item.id ? 'retrieve-history-tooltip-hidden' : 'retrieve-history-tooltip'
+                    "
+                    :disabled="item.query_string.length < 5"
+                  >
                     <template #content>
                       <div>{{ $t('检索时间') }}：{{ formatTime(item.created_at) }}</div>
                       <div>{{ $t('语句') }}："{{ item.query_string }}"</div>
                     </template>
-                    <div class="item-text">
+                    <div
+                      class="item-text"
+                      @mouseenter="hoveredHistoryId = item.id"
+                      @mouseleave="hoveredHistoryId = null"
+                    >
                       <span class="bklog-icon" :class="getClass(item.params.search_mode || item.search_mode)"></span>
                       <div class="text">{{ item.query_string }}</div>
                       <span v-if="!isMonitorComponent" class="history-bookmark" @click.stop>
@@ -74,8 +85,9 @@
 <script setup lang="ts">
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { computed } from 'vue';
+import { computed, onScopeDispose, ref } from 'vue';
 import dayjs from 'dayjs';
+import { debounce } from 'lodash-es';
 import { Button as TButton, Popup as TPopup, Input as TInput, Tooltip as TTooltip } from 'tdesign-vue-next';
 import { DropdownLoadingSkeleton } from '@/shared/ui/loading/skeleton';
 
@@ -110,11 +122,34 @@ const {
   }),
   (params) => emit('change', params),
 );
+const hoveredHistoryId = ref<string | number | null>(null);
+const isScrolling = ref(false);
+// 停滚时旧提示可能仍在淡出，只恢复鼠标当前所在行的提示。
+const restoreHistoryTooltip = debounce(() => {
+  isScrolling.value = false;
+}, 450);
+
+function handleHistoryScroll() {
+  isScrolling.value = true;
+  restoreHistoryTooltip();
+}
+
+onScopeDispose(restoreHistoryTooltip.cancel);
+
 const getClass = (mode?: string) => (mode === 'ui' ? 'bklog-ui1' : mode === 'sql' ? 'bklog-yuju1' : '');
 const formatTime = (value: string) => dayjs(value).format('YYYY-MM-DD HH:mm:ssZZ');
 </script>
 <style lang="scss">
 @use './query-history.scss' as *;
+.t-tooltip.retrieve-history-tooltip {
+  pointer-events: none;
+}
+
+.t-tooltip.retrieve-history-tooltip-hidden {
+  visibility: hidden;
+  transition: none;
+}
+
 .query-history-content .search-input.bklog-input--underline .t-input,
 .query-history-content .search-input.bklog-input--underline .t-input:is(:hover, :focus-within, .t-input--focused, .t-is-focused) {
   border-width: 0 0 var(--bklog-border-width);
