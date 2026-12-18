@@ -49,6 +49,7 @@ def equal_filter(field: str, values: types.FilterValue) -> types.Filter:
 class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
     USING: tuple[str, str] = (DataTypeLabel.LOG, DataSourceLabel.BK_RUM)
     DEFAULT_TIME_FIELD: str = "end_time"
+    TIME_AGG_EXACT_RANGE = True
     DEFAULT_SORT = ["-end_time"]
     RECORD_ID_FIELD = "span_id"
     FIELD_OPERATIONS = FIELD_OPERATIONS
@@ -389,9 +390,6 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
     ) -> list[dict[str, Any]]:
         if field in self.virtual_fields or any(dim in self.virtual_fields for dim in group_by):
             return query_virtual_grouped_values(self, queries, start_time, end_time, field, method, group_by, interval)
-        if self.TIME_BUCKET_FIELD in group_by:
-            # 与 time_series 一致，按原始查询范围聚合，首尾桶只统计窗口内的记录。
-            queries = [q.time_alignment(False) for q in queries]
         return super()._query_statistic_group(queries, start_time, end_time, field, method, group_by, interval)
 
     def statistics(
