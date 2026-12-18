@@ -1,0 +1,684 @@
+paths:
+  /mcp/list_rum_applications/:
+    post:
+      operationId: list_rum_applications
+      description: 'STEP 1 of the RUM (Real User Monitoring) observability workflow. List RUM applications in a business with optional filtering by keyword, enabled state, or data status. Returns application_id, app_name, app_alias, client_type, is_enabled, data_status, and is_create_finished. Pass the returned app_name to list_rum_fields, search_rum_records, get_rum_time_series, get_rum_statistics, or get_rum_fields_topk. RUM（用户体验监控）排查工作流第 1 步：分页查询业务下的 RUM 应用列表，支持按关键词、启用状态和数据状态过滤，返回 app_name 及数据状态，供后续字段发现、记录检索与统计工具使用。'
+      tags:
+      - rum_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                keyword:
+                  type: string
+                  description: Optional keyword to match app_name, app_alias, or description. 可选关键词，按应用名、别名或描述模糊筛选。
+                is_enabled:
+                  type: boolean
+                  description: Optional filter by whether the RUM application is enabled. 可选，按应用是否启用筛选。
+                data_status:
+                  type: string
+                  enum:
+                  - normal
+                  - no_data
+                  - disabled
+                  description: Optional filter by data status (normal, no_data, disabled). 可选，按数据上报状态筛选（normal/no_data/disabled）。
+                page:
+                  type: integer
+                  default: 1
+                  minimum: 1
+                  description: Page number, starting from 1. 页码，从 1 开始。
+                page_size:
+                  type: integer
+                  default: 20
+                  minimum: 1
+                  maximum: 100
+                  description: Page size, from 1 to 100. 每页条数，范围 1 到 100。
+      responses:
+        '200':
+          description: Paginated list of RUM applications in the target business.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/rum_mcp/list_applications/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/list_rum_fields/:
+    get:
+      operationId: list_rum_fields
+      description: 'STEP 2 of the RUM observability workflow. Get the field catalog, field types, operators, and view configuration for a RUM application under a specific query level (span, view, or session). PREREQUISITE: app_name comes from list_rum_applications. FIELD SELECTION RULES: First fetch fields for the target mode. The catalog also includes display-only fields (such as error_count) that cannot be filtered or aggregated. For filters, only select fields with is_searchable=true and choose operators from that field''s supported_operations[].operator. For group_by dimensions or Top-K fields, check is_agg=true. When start_time and end_time are provided, the query time span must not exceed 24 hours (86400s) by default. RUM 排查工作流第 2 步：获取指定 RUM 应用在对应层级（span/view/session）下的字段目录、类型、操作符和视图配置。前置：app_name 来自 list_rum_applications。字段选择规则：先按目标 mode 获取字段；返回目录同时包含只供展示、不支持过滤或分组的字段（如 error_count）。构造过滤条件（filters）时只选 is_searchable=true 的字段，并从该字段的 supported_operations[].operator 取操作符；选择分组维度（group_by）或 Top-K 字段（fields）时须检查 is_agg=true。传入 start_time 和 end_time 时，单次查询时间跨度默认不得超过 24 小时（86400 秒）。'
+      tags:
+      - rum_mcp
+      parameters:
+      - in: query
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: Business ID in BlueKing Monitor. 业务 ID。
+      - in: query
+        name: app_name
+        schema:
+          type: string
+        required: true
+        description: RUM application name from list_rum_applications. RUM 应用名称，来自 list_rum_applications。
+      - in: query
+        name: mode
+        schema:
+          type: string
+          enum:
+          - span
+          - view
+          - session
+          default: span
+        required: false
+        description: Query level mode (span, view, or session). Default is span. 查询层级模式（span/view/session），默认 span。
+      - in: query
+        name: start_time
+        schema:
+          type: integer
+          minimum: 1
+        required: false
+        description: 'Optional start timestamp in Unix seconds; when both timestamps are omitted, use the latest MCP time window (default 24 hours / 86400s). Calculate dynamically if provided, e.g. int(time.time()) - 3600. 可选开始时间（Unix 秒），同时省略起止时间时查询最近一个 MCP 时间窗口（默认 24 小时 / 86400 秒）。'
+      - in: query
+        name: end_time
+        schema:
+          type: integer
+          minimum: 0
+        required: false
+        description: 'Optional end timestamp in Unix seconds; must be provided together with start_time, and end_time - start_time must not exceed 24 hours (86400s) by default. Calculate dynamically if provided, e.g. int(time.time()). 可选结束时间（Unix 秒），需与 start_time 同时提供，且时间跨度默认不得超过 24 小时（86400 秒）。'
+      responses:
+        '200':
+          description: Field definitions and view configuration for the RUM application.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /api/v4/rum_mcp/list_fields/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/search_rum_records/:
+    post:
+      operationId: search_rum_records
+      description: 'STEP 3 of the RUM observability workflow. Search paginated RUM records at span (errors, resources, actions, vitals, longtasks), view (page views), or session level within a time range (Unix seconds). Query time span must not exceed 24 hours (86400s) by default; split longer ranges into batches. Exact ID searches and view/session summary enrichment stay strictly within the requested [start_time, end_time] window (use get_rum_record_detail or get_rum_timeline to inspect full retention by exact ID). PREREQUISITES: app_name from list_rum_applications; filter field names (is_searchable=true) and operators (supported_operations[].operator) from list_rum_fields for the same mode. Pass returned record IDs to get_rum_record_detail or session_id/view_id to get_rum_timeline to drill down. RUM 排查工作流第 3 步：按时间范围分页检索 RUM 的 span（错误、资源、交互、Web Vitals 等）、view（页面访问）或 session（用户会话）记录。单次查询时间跨度默认不得超过 24 小时（86400 秒），更长范围需分批查询；精确 ID 检索以及 view/session 列表汇总补查均严格限定在请求的 [start_time, end_time] 时间窗内（如需跨保留期按精确 ID 查详情或时间线，请改用 get_rum_record_detail 或 get_rum_timeline）。前置：app_name 来自 list_rum_applications，过滤字段名（is_searchable=true）及操作符（supported_operations[].operator）来自同 mode 下的 list_rum_fields。'
+      tags:
+      - rum_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - app_name
+              - start_time
+              - end_time
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                app_name:
+                  type: string
+                  description: RUM application name from list_rum_applications. RUM 应用名称，来自 list_rum_applications。
+                mode:
+                  type: string
+                  enum:
+                  - span
+                  - view
+                  - session
+                  default: span
+                  description: Query level mode (span, view, or session). Default is span. 查询层级模式（span/view/session），默认 span。
+                start_time:
+                  type: integer
+                  minimum: 1
+                  description: 'Start timestamp in Unix seconds. MUST calculate dynamically! Python: int(time.time()) - 3600. 查询开始时间（Unix 秒），必须动态计算！'
+                end_time:
+                  type: integer
+                  minimum: 0
+                  description: 'End timestamp in Unix seconds; must be greater than start_time, and end_time - start_time must not exceed 24 hours (86400s) by default. Calculate dynamically! Python: int(time.time()). 查询结束时间（Unix 秒），需晚于 start_time，且时间跨度默认不得超过 24 小时（86400 秒），必须动态计算！'
+                filters: &rum_filters
+                  type: array
+                  default: []
+                  description: Optional structured filter conditions. Only use fields with is_searchable=true and operators from supported_operations[].operator returned by list_rum_fields for the same mode. 可选结构化过滤条件列表，仅可使用同 mode 下 list_rum_fields 返回且 is_searchable=true 的字段及其 supported_operations[].operator。
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                    - key
+                    - operator
+                    - value
+                    properties:
+                      key:
+                        type: string
+                        description: Filterable field name (is_searchable=true) from list_rum_fields for the same mode. 字段名，须来自同 mode 下 list_rum_fields 且 is_searchable=true 的字段。
+                      operator:
+                        type: string
+                        enum:
+                        - equal
+                        - not_equal
+                        - like
+                        - not_like
+                        - gt
+                        - gte
+                        - lt
+                        - lte
+                        - between
+                        - exists
+                        - not exists
+                        description: Filter operator from the field's supported_operations[].operator in list_rum_fields (equal, not_equal, like, not_like, gt, gte, lt, lte, between, exists, not exists). 过滤操作符，须取自该字段在 list_rum_fields 中的 supported_operations[].operator（支持 equal/not_equal/like/not_like/gt/gte/lt/lte/between/exists/not exists）。
+                      value:
+                        type: array
+                        description: Filter values as strings. Must be non-empty for all operators except exists and not exists (which accept [] or [""]); between requires exactly 2 boundary values [lower, upper]. 过滤值列表（字符串数组）；除 exists / not exists 可传空数组或 [""] 外不可为空，between 必须传 2 个边界值 [下界, 上界]。
+                        items:
+                          type: string
+                          description: Single filter value. 单个过滤值。
+                      options:
+                        type: object
+                        additionalProperties: false
+                        description: Optional operator options. 可选操作符选项。
+                        properties:
+                          is_wildcard:
+                            type: boolean
+                            default: false
+                            description: Whether wildcard matching is enabled. 是否启用通配符匹配。
+                          group_relation:
+                            type: string
+                            enum:
+                            - AND
+                            - OR
+                            default: OR
+                            description: Logical relation among multiple values (AND or OR). 多值之间的逻辑关系（AND 或 OR）。
+                query_string:
+                  type: string
+                  default: ''
+                  description: Optional Lucene/query string expression. 可选查询字符串表达式。
+                offset:
+                  type: integer
+                  default: 0
+                  minimum: 0
+                  description: Pagination offset, starting from 0. 分页偏移量，从 0 开始。
+                limit:
+                  type: integer
+                  default: 20
+                  minimum: 1
+                  maximum: 100
+                  description: Page size, from 1 to 100. Default is 20. 每页返回条数，范围 1 到 100，默认 20。
+                sort:
+                  type: array
+                  default: []
+                  description: Optional sort fields (prefix with '-' for descending). 可选排序字段列表（降序加前缀 '-'）。
+                  items:
+                    type: string
+                    description: Sort expression such as -start_time or -elapsed_time. 排序表达式，如 -start_time 或 -elapsed_time。
+      responses:
+        '200':
+          description: Paginated list of matching RUM records.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/rum_mcp/search_records/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/get_rum_record_detail/:
+    post:
+      operationId: get_rum_record_detail
+      description: 'STEP 4 of the RUM observability workflow. Retrieve full detail for a single RUM record by record_id at the corresponding level (span_id for span, view_id for view, session_id for session). PREREQUISITE: record_id comes from search_rum_records. RUM 排查工作流第 4 步：按 record_id 获取单条 RUM 记录的完整详情（span 层传 span_id，view 层传 view_id，session 层传 session_id）。前置：record_id 来自 search_rum_records。'
+      tags:
+      - rum_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - app_name
+              - record_id
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                app_name:
+                  type: string
+                  description: RUM application name from list_rum_applications. RUM 应用名称，来自 list_rum_applications。
+                mode:
+                  type: string
+                  enum:
+                  - span
+                  - view
+                  - session
+                  default: span
+                  description: Query level mode matching the record_id (span, view, or session). 与 record_id 对应的查询层级模式（span/view/session）。
+                record_id:
+                  type: string
+                  description: Exact record identifier from search_rum_records (span_id, view_id, or session_id). 单条记录 ID（span_id/view_id/session_id），来自 search_rum_records。
+      responses:
+        '200':
+          description: Detailed payload of the target RUM record.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/rum_mcp/get_record_detail/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/get_rum_timeline/:
+    post:
+      operationId: get_rum_timeline
+      description: 'STEP 4 of the RUM observability workflow. Retrieve the chronological event timeline for a single user session (session_id) or page view (view_id), correlating views, user actions, API/resource requests, longtasks, Web Vitals, and JS errors. Exactly one of session_id or view_id must be provided; prefer view_id when diagnosing a single page to keep payloads compact. PREREQUISITE: session_id or view_id comes from search_rum_records. RUM 排查工作流第 4 步：按 session_id 或 view_id 还原会话或页面视图的完整时间线，串联页面跳转、交互、资源请求、长任务、Web Vitals 与 JS 错误。session_id 和 view_id 必须且只能传其一；单页排查优先传 view_id 以避免大 session 响应过大。'
+      tags:
+      - rum_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - app_name
+              oneOf:
+              - required:
+                - session_id
+              - required:
+                - view_id
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                app_name:
+                  type: string
+                  description: RUM application name from list_rum_applications. RUM 应用名称，来自 list_rum_applications。
+                session_id:
+                  type: string
+                  description: Exact RUM session ID (mutually exclusive with view_id). 会话 ID（与 view_id 二选一）。
+                view_id:
+                  type: string
+                  description: Exact RUM view ID (mutually exclusive with session_id). 视图 ID（与 session_id 二选一）。
+      responses:
+        '200':
+          description: Chronological timeline of RUM events for the requested session or view.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/rum_mcp/get_timeline/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/get_rum_time_series/:
+    post:
+      operationId: get_rum_time_series
+      description: 'Query time-bucketed count trends for RUM spans (grouped by attributes.span_type), views, or sessions within a time range. Query time span must not exceed 24 hours (86400s) by default; split longer ranges into batches. Exact ID searches also stay strictly within the requested [start_time, end_time] window. Useful for spotting error spikes, traffic drops, or abnormal bursts before listing individual records. PREREQUISITES: app_name comes from list_rum_applications; call list_rum_fields only when filtering with filters and you do not yet have the field catalog for the target mode (select fields with is_searchable=true and operators from supported_operations[].operator). 查询 RUM 记录数量的时间趋势（span 模式自动按 span_type 分组），用于快速识别错误突增或访问波动。单次查询时间跨度默认不得超过 24 小时（86400 秒），更长范围需分批查询；精确 ID 检索同样严格限定在请求的 [start_time, end_time] 时间窗内。前置：app_name 来自 list_rum_applications；仅在需要传 filters 过滤且尚未取得对应 mode 的字段信息时调用 list_rum_fields（选择 is_searchable=true 的字段及其 supported_operations[].operator）。'
+      tags:
+      - rum_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - app_name
+              - start_time
+              - end_time
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                app_name:
+                  type: string
+                  description: RUM application name from list_rum_applications. RUM 应用名称，来自 list_rum_applications。
+                mode:
+                  type: string
+                  enum:
+                  - span
+                  - view
+                  - session
+                  default: span
+                  description: Query level mode (span, view, or session). Default is span. 查询层级模式（span/view/session），默认 span。
+                start_time:
+                  type: integer
+                  minimum: 1
+                  description: 'Start timestamp in Unix seconds. MUST calculate dynamically! Python: int(time.time()) - 3600. 查询开始时间（Unix 秒），必须动态计算！'
+                end_time:
+                  type: integer
+                  minimum: 0
+                  description: 'End timestamp in Unix seconds; must be greater than start_time, and end_time - start_time must not exceed 24 hours (86400s) by default. Calculate dynamically! Python: int(time.time()). 查询结束时间（Unix 秒），需晚于 start_time，且时间跨度默认不得超过 24 小时（86400 秒），必须动态计算！'
+                interval:
+                  type: string
+                  default: auto
+                  description: Bucket interval in seconds as a positive integer string or "auto". 时间分桶间隔（正整数秒字符串或 "auto"），默认 auto。
+                filters: *rum_filters
+                query_string:
+                  type: string
+                  default: ''
+                  description: Optional Lucene/query string expression. 可选查询字符串表达式。
+      responses:
+        '200':
+          description: Time series trend data for matching RUM records.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/rum_mcp/get_time_series/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/get_rum_statistics/:
+    post:
+      operationId: get_rum_statistics
+      description: 'Run aggregated metric statistics on RUM fields with optional multi-time-shift baseline comparisons (e.g., 1d, 7d) and group_by dimensions (include "time" with interval for bucketed series). Query time span must not exceed 24 hours (86400s) by default; when splitting longer ranges into batches, per-batch distinct and cp50 (and unweighted avg) values CANNOT be directly combined into exact global results — report them per batch instead. Comparison time_shifts must stay within the application''s data retention period (and not extend into the future), otherwise the request returns 400. PREREQUISITES: app_name from list_rum_applications; field metadata from list_rum_fields for the same mode (filters require is_searchable=true and supported_operations[].operator; group_by dimensions require is_agg=true). RESPONSE INTERPRETATION: data.total is the number of grouped rows (NOT the sum of metric values). Each row in data.data has dimensions (group_by values, {} when ungrouped), one dynamic numeric/null key per time_shift ("0s" is the current/baseline window; "1d" is the same-length window shifted 1 day earlier), growth_rates[shift] = (baseline - shift) / shift * 100 in percentage points without "%" (self-comparison "0s" is 0), and proportions[shift] (only when cal_type=count) = share of that group in percentage points without "%". 执行 RUM 字段聚合统计与多时间偏移同比/环比分析（支持 avg/max/min/sum/count/distinct/cp50 及维度分组）。单次查询时间跨度默认不得超过 24 小时（86400 秒）；若将更长范围拆分为分批查询，各批次的 distinct、cp50（及未加权的 avg）不能直接合并成全局精确结果，应按批次展示。对比时间偏移窗口须完整落在应用数据保留期内且不超过当前时间，否则返回 400。前置：app_name 来自 list_rum_applications，字段信息来自同 mode 下的 list_rum_fields（过滤需选 is_searchable=true 及 supported_operations[].operator，分组维度需检查 is_agg=true）。返回解读：data.total 是分组条数而非指标总和；data.data 每条含 dimensions（分组值）、以时间偏移命名的指标值键（"0s" 表示当前基准窗口，"1d" 表示前移 1 天的等长窗口）、growth_rates（基准相对各偏移的增长率百分比数值，不含 %，公式 (基准-对比)/对比*100）以及 proportions（仅 cal_type=count 返回，占同偏移总量的百分比数值，不含 %）。'
+      tags:
+      - rum_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - app_name
+              - cal_type
+              - field
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                app_name:
+                  type: string
+                  description: RUM application name from list_rum_applications. RUM 应用名称，来自 list_rum_applications。
+                mode:
+                  type: string
+                  enum:
+                  - span
+                  - view
+                  - session
+                  default: span
+                  description: Query level mode (span, view, or session). Default is span. 查询层级模式（span/view/session），默认 span。
+                group_name:
+                  type: string
+                  enum:
+                  - origin
+                  default: origin
+                  description: Calculation group name; defaults to origin. 计算组名称，默认 origin。
+                cal_type:
+                  type: string
+                  enum:
+                  - avg
+                  - max
+                  - min
+                  - sum
+                  - count
+                  - distinct
+                  - cp50
+                  description: Aggregation method (avg, max, min, sum, count, distinct, cp50). 聚合计算方式。
+                field:
+                  type: string
+                  description: Target field name to aggregate, from list_rum_fields. 待聚合的目标字段名，来自 list_rum_fields。
+                start_time:
+                  type: integer
+                  minimum: 1
+                  description: 'Optional start timestamp in Unix seconds; must be paired with end_time. Omitting both uses the latest MCP time window (default 24 hours / 86400s). Calculate dynamically if provided, e.g. int(time.time()) - 3600. 可选开始时间（Unix 秒），需与 end_time 同时提供，均省略时使用最近一个 MCP 时间窗口（默认 24 小时 / 86400 秒）。'
+                end_time:
+                  type: integer
+                  minimum: 0
+                  description: 'Optional end timestamp in Unix seconds; must be greater than start_time, and end_time - start_time must not exceed 24 hours (86400s) by default. Calculate dynamically if provided, e.g. int(time.time()). 可选结束时间（Unix 秒），需晚于 start_time，且时间跨度默认不得超过 24 小时（86400 秒）。'
+                baseline:
+                  type: string
+                  default: 0s
+                  description: Baseline time shift such as 0s. 对比基准时间偏移，默认 0s。
+                time_shifts:
+                  type: array
+                  default: []
+                  maxItems: 2
+                  description: Optional comparison time shifts (at most 2 besides baseline, e.g., ["1d", "7d"]). 可选对比时间偏移列表（除基准外最多 2 个，如 ["1d", "7d"]）。
+                  items:
+                    type: string
+                    description: Time shift abbreviation such as 1h, 1d, 7d. 时间偏移缩写（如 1h、1d、7d）。
+                group_by:
+                  type: array
+                  default: []
+                  description: Optional grouping fields (select fields with is_agg=true from list_rum_fields for the same mode; include "time" for time-bucketed aggregation). 可选分组维度字段列表（须从同 mode 下 list_rum_fields 选择 is_agg=true 的字段；含 "time" 时按时间分桶）。
+                  items:
+                    type: string
+                    description: Grouping field name. 分组字段名。
+                interval:
+                  type: integer
+                  minimum: 1
+                  description: Optional bucket interval in seconds when group_by includes "time". When combined with virtual dimensions (e.g., virtual.browser), total time buckets across all time_shifts must not exceed 120. group_by 包含 "time" 时的分桶间隔（秒）；配合虚拟维度（如 virtual.browser）时，所有时间偏移合计总桶数不得超过 120。
+                filters: *rum_filters
+                query_string:
+                  type: string
+                  default: ''
+                  description: Optional Lucene/query string expression. 可选查询字符串表达式。
+      responses:
+        '200':
+          description: Aggregated statistics result with optional time-shift comparisons. 分组聚合统计结果（含可选时间偏移对比）。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [result, code, message, data]
+                properties:
+                  result:
+                    type: boolean
+                    enum: [true]
+                  code:
+                    type: integer
+                    enum: [200]
+                  message:
+                    type: string
+                  trace_id:
+                    type: string
+                  data:
+                    type: object
+                    required: [total, data]
+                    properties:
+                      total:
+                        type: integer
+                        minimum: 0
+                        description: Number of grouped rows in data.data (NOT the sum of metric counts). 分组结果条数，不是指标计数值总和。
+                      data:
+                        type: array
+                        description: Grouped aggregation rows. 分组统计结果列表。
+                        items:
+                          type: object
+                          additionalProperties: true
+                          required: [dimensions, growth_rates]
+                          description: 'One grouped row. Besides dimensions/growth_rates/proportions, each requested time_shift (e.g., "0s" for current baseline window, "1d" for 1-day-earlier equal-length window) appears as a top-level numeric or null field holding the aggregated metric value. 单条分组记录：除固定字段外，每个时间偏移（如当前基准窗口 "0s"、前移 1 天窗口 "1d"）作为顶层动态键返回对应聚合值（数值或 null）。'
+                          properties:
+                            dimensions:
+                              type: object
+                              additionalProperties: true
+                              description: Grouping dimension key-value pairs matching group_by ({} when ungrouped; bucket start Unix seconds when grouped by "time"). 分组维度键值对（未分组时为 {}，含 "time" 时为桶起点 Unix 秒）。
+                            growth_rates:
+                              type: object
+                              additionalProperties: true
+                              description: 'Baseline growth rate relative to each time_shift as a percentage number without "%" ((baseline - compare) / compare * 100; null if unavailable; baseline vs itself "0s" is 0). 基准相对各时间偏移的增长率百分比数值（不含 %），无法计算时为 null，"0s" 自比为 0。'
+                            proportions:
+                              type: object
+                              additionalProperties: true
+                              description: 'Returned only when cal_type="count": percentage share (0-100, without "%") of this group within the same time_shift total (null if total is 0 or row missing). 仅 cal_type="count" 返回：该分组占同时间偏移总量的百分比数值（不含 %），总量为 0 或无数据时为 null。'
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/rum_mcp/get_statistics/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/get_rum_fields_topk/:
+    post:
+      operationId: get_rum_fields_topk
+      description: 'Compute Top-K value distributions for one or more RUM fields (up to 10 fields) within a time range to quickly identify top failing pages, API endpoints, browsers, OS versions, or error types. Query time span must not exceed 24 hours (86400s) by default; when splitting longer ranges into batches, per-batch Top-K rankings and distinct_count CANNOT be directly merged into an exact global Top-K result or global distinct_count — report them per batch instead. PREREQUISITES: app_name from list_rum_applications; field metadata from list_rum_fields for the same mode (select fields with is_agg=true for fields, and is_searchable=true with supported_operations[].operator for filters). 批量查询 RUM 字段的 Top-K 分布（最多 10 个字段），用于快速定位高频报错页面、失败接口、受影响浏览器或系统版本。单次查询时间跨度默认不得超过 24 小时（86400 秒）；若将更长范围拆分为分批查询，各批次返回的 Top-K 列表和 distinct_count 不能直接拼接成全局精确 Top-K 排行或全局去重数，应按批次解读。前置：app_name 来自 list_rum_applications，字段信息来自同 mode 下的 list_rum_fields（Top-K 字段须检查 is_agg=true，过滤字段须选 is_searchable=true 及 supported_operations[].operator）。'
+      tags:
+      - rum_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - app_name
+              - start_time
+              - end_time
+              - fields
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                app_name:
+                  type: string
+                  description: RUM application name from list_rum_applications. RUM 应用名称，来自 list_rum_applications。
+                mode:
+                  type: string
+                  enum:
+                  - span
+                  - view
+                  - session
+                  default: span
+                  description: Query level mode (span, view, or session). Default is span. 查询层级模式（span/view/session），默认 span。
+                start_time:
+                  type: integer
+                  minimum: 1
+                  description: 'Start timestamp in Unix seconds. MUST calculate dynamically! Python: int(time.time()) - 3600. 查询开始时间（Unix 秒），必须动态计算！'
+                end_time:
+                  type: integer
+                  minimum: 0
+                  description: 'End timestamp in Unix seconds; must be greater than start_time, and end_time - start_time must not exceed 24 hours (86400s) by default. Calculate dynamically! Python: int(time.time()). 查询结束时间（Unix 秒），需晚于 start_time，且时间跨度默认不得超过 24 小时（86400 秒），必须动态计算！'
+                fields:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  description: List of aggregatable field names (1 to 10; check is_agg=true in list_rum_fields for the same mode). 查询字段名列表（1 到 10 个，须从同 mode 下 list_rum_fields 选择 is_agg=true 的字段）。
+                  items:
+                    type: string
+                    description: Target field name. 目标字段名。
+                limit:
+                  type: integer
+                  default: 10
+                  minimum: 1
+                  maximum: 50
+                  description: Number of top values per field (1 to 50). Default is 10. 每个字段返回的 Top 值条数（1 到 50），默认 10。
+                filters: *rum_filters
+                query_string:
+                  type: string
+                  default: ''
+                  description: Optional Lucene/query string expression. 可选查询字符串表达式。
+      responses:
+        '200':
+          description: Top-K value breakdown for each requested RUM field.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/rum_mcp/get_fields_topk/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true

@@ -18,7 +18,18 @@
 
   .collapse-array-col.bk-common-tag-show {
     --collapse-array-accent-color: #7b8ba8;
-    --collapse-array-underline-color: transparent;
+    --collapse-array-underline-color: currentColor;
+
+    // 路径根节点同样带 .explore-col，显式继承外层二级行文字色，避免被列表通用列正文色覆盖。
+    &.explore-col.is-clickable {
+      color: inherit;
+    }
+
+    // 路径行带 hover 弹层，按设计稿默认展示下划线并跟随当前文字颜色。
+    .item-tags,
+    .collapse-tag {
+      border-bottom-color: currentColor;
+    }
 
     .collapse-tag {
       font-weight: 700;
@@ -37,10 +48,10 @@
 
   // 悬浮路径任意位置时整条路径（含分隔符与 +N）按可点击色高亮。
   &:has(.item-tags:hover, .collapse-tag-visible:hover) {
-    color: #3a84ff;
+    color: #3974ff;
 
     .collapse-array-col.bk-common-tag-show {
-      --collapse-array-accent-color: #3a84ff;
+      --collapse-array-accent-color: #3974ff;
     }
   }
 }

@@ -30,7 +30,7 @@ def test_trace_falls_back_to_text_with_invalid_config(settings):
     settings.AI_WHALE_TRACE_APM_APP_NAME = "sample"
     settings.AI_WHALE_TRACE_APM_BIZ_ID = "7"
     trace_id = "a" * 32
-    assert trace_footer(trace_id) == f"Trace ID：`{trace_id}`"
+    assert trace_footer(trace_id) == f"小鲸执行链路 ID：`{trace_id}`"
     assert trace_footer("0" * 32) == ""
 
 
@@ -170,12 +170,15 @@ def test_typed_alert_questions_preserve_ids_and_skip_equivalent_suggestions():
     assert "查看告警 0042 的指标趋势" in suggestions
 
 
-def test_alert_model_ranks_free_questions_and_binds_only_validated_results(monkeypatch):
+def test_alert_model_ranks_free_questions_and_binds_only_validated_results(monkeypatch, settings):
     from unittest.mock import Mock
 
     from ai_agent.services import alert_followup, observability_tools
     from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY
 
+    from ai_agent.tests.test_generative_ui import bound_trace_refs
+
+    refs = bound_trace_refs(monkeypatch, settings, "alice", "tenant", "42")
     user = {"role": "user", "content": "分析告警 42", "property": {"turn_id": "current"}}
     answer = {
         "role": "assistant",
@@ -186,7 +189,7 @@ def test_alert_model_ranks_free_questions_and_binds_only_validated_results(monke
             "builtin_property": {"message_id": "reply"},
             "extra": {
                 "alert_queries": ["timeline", "trace_samples", "logs", "instances", "other"],
-                GENERATIVE_UI_EXTRA_KEY: [{"card_type": "alert_trace", "spec": "private-card-body"}],
+                GENERATIVE_UI_EXTRA_KEY: refs,
             },
         },
     }
@@ -375,3 +378,31 @@ def test_non_alert_short_question_still_uses_general_suggestions(monkeypatch):
     assert prompt_suggestions.suggest_for_session(
         interface, session_code="general", username="alice", agent_code="agent"
     ) == ["两条曲线何时开始分化？"]
+
+
+@pytest.mark.parametrize("outcome", ["empty", "duplicate", "timeout", "failed", "stale", "active"])
+def test_fixed_start_survives_empty_suggestions_only_for_same_turn(monkeypatch, outcome):
+    from unittest.mock import Mock
+
+    from ai_agent.services import alert_followup
+
+    options = {"start": "重新分析告警 42", "timeline": "查看告警 42 的时间线"}
+    exchange = {"question": "分析告警 42", "recent_questions": [], "capabilities": ["timeline"]}
+    context = ("bound", exchange, [], options)
+    read = Mock(side_effect=[context, None if outcome == "stale" else context])
+    monkeypatch.setattr(prompt_suggestions, "_suggestion_context", read)
+    active = Mock(side_effect=[False, outcome == "active", False])
+    monkeypatch.setattr(ChatRun, "is_active", active)
+    remember = Mock()
+    monkeypatch.setattr(alert_followup, "remember_suggestions", remember)
+    raw = '[{"intent":"timeline","question":"分析告警 42"}]' if outcome == "duplicate" else "[]"
+    model = Mock(return_value=(outcome == "timeout", raw))
+    if outcome == "failed":
+        model.side_effect = TimeoutError()
+    monkeypatch.setattr(prompt_suggestions, "run_sync_with_timeout", model)
+    result = prompt_suggestions.suggest_for_session(
+        None, session_code="session", username="reader", agent_code="agent", bk_biz_id=7
+    )
+    assert result == ([] if outcome in ("stale", "active") else [options["start"]])
+    assert read.call_count == (1 if outcome == "active" else 2)
+    remember.assert_not_called()

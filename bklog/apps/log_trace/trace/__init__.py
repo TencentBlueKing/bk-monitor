@@ -46,6 +46,7 @@ from opentelemetry.sdk.trace.sampling import ALWAYS_OFF, ALWAYS_ON, DEFAULT_OFF
 from opentelemetry.trace import Span, Status, StatusCode
 
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject
+from apps.log_trace.response_status import is_blueking_success
 from apps.log_trace.trace.elastic import BkElasticsearchInstrumentor
 from apps.utils import get_local_ip
 from apps.utils.local import get_request_username
@@ -130,7 +131,7 @@ def requests_callback(span: Span, request, response):
     except Exception:  # pylint: disable=broad-except
         pass
 
-    if code in [0, "0", "00"]:
+    if is_blueking_success(json_result):
         span.set_status(Status(StatusCode.OK))
     else:
         span.set_status(Status(StatusCode.ERROR))

@@ -163,7 +163,6 @@ export default defineComponent({
                         class={['instance-item-main', { 'is-clickable': isClickable }]}
                         v-overflow-tips={{
                           placement: 'top',
-                          theme: 'text-wrap',
                         }}
                       >
                         <span

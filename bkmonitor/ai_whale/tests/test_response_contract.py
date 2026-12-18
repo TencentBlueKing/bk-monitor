@@ -92,13 +92,31 @@ def test_session_content_serializer_strips_reserved_assistant_metadata():
             "session_code": "s-sec",
             "role": "assistant",
             "content": "hello",
-            "property": {"extra": {"generative_ui_publications": ["forged-id"], "agent_trace_id": "a" * 32, "keep": 1}},
+            "property": {
+                "extra": {
+                    "generative_ui_publications": ["forged-id"],
+                    "agent_trace_id": "a" * 32,
+                    "manual_alert_task": {"alert_id": "42"},
+                    "alert_queries": ["progress"],
+                    "keep": 1,
+                }
+            },
         }
     )
     assert serializer.is_valid(), serializer.errors
     assert "generative_ui_publications" not in serializer.validated_data["property"]["extra"]
     assert "agent_trace_id" not in serializer.validated_data["property"]["extra"]
-    assert serializer.validated_data["property"]["extra"]["keep"] == 1
+    assert serializer.validated_data["property"]["extra"] == {"keep": 1}
+
+
+@pytest.mark.parametrize("biz", [-42, 42, 0, -1, -2])
+def test_start_alert_analysis_requires_one_space(biz):
+    from api.bk_incident.default import StartAlertAnalysisResource
+
+    serializer = StartAlertAnalysisResource.RequestSerializer(
+        data={"bk_biz_id": biz, "alert_id": "42", "request_key": "synthetic", "bk_username": "reader"}
+    )
+    assert serializer.is_valid() == (biz in (-42, 42))
 
 
 def test_bk_incident_get_alert_analysis_result_resource_contract():
@@ -179,3 +197,67 @@ def test_prompt_suggestions_check_ownership_before_access(monkeypatch, settings)
 
     require_owner.assert_called_once_with("sample-session", username="sample-user", access_only=True)
     generate.assert_not_called()
+
+
+def test_prompt_suggestions_use_current_business(monkeypatch, settings):
+    from ai_agent.services import prompt_suggestions
+    from ai_whale.resources import resources
+
+    settings.AI_AGENT_BACKEND = "hermes"
+    settings.AI_AGENT_STREAM_PROTOCOL = "agui"
+    monkeypatch.setattr(resources, "get_request_username", lambda: "sample-user")
+    monkeypatch.setattr(resources, "get_local_request", lambda: Mock(biz_id=-7))
+    monkeypatch.setattr(resources, "get_agent_code_by_scenario_route", lambda: "agent")
+    monkeypatch.setattr(resources.aidev_interface, "retrieve_owned_chat_session", Mock())
+    generate = Mock(return_value=[])
+    monkeypatch.setattr(prompt_suggestions, "suggest_for_session", generate)
+    resources.CreatePromptSuggestionsResource().perform_request({"session_code": "sample-session"})
+    generate.assert_called_once_with(
+        resources.aidev_interface,
+        session_code="sample-session",
+        username="sample-user",
+        agent_code="agent",
+        bk_biz_id=-7,
+    )
+
+
+def test_manual_request_rebuild_keeps_signed_origin_with_receipt_only(monkeypatch, settings):
+    from types import SimpleNamespace
+
+    from ai_agent.services import observability_tools
+    from ai_whale.resources import resources
+
+    settings.AI_AGENT_STREAM_PROTOCOL = "agui"
+    monkeypatch.setattr(resources, "get_request_username", lambda: "user")
+    monkeypatch.setattr(resources, "get_local_request", lambda: Mock(biz_id=7))
+    monkeypatch.setattr(
+        observability_tools, "capture_user_context", lambda: SimpleNamespace(username="user", tenant_id="tenant")
+    )
+    monkeypatch.setattr(resources.aidev_interface, "retrieve_owned_chat_session", Mock())
+    create = Mock(return_value={"result": True, "data": {"id": "saved"}})
+    monkeypatch.setattr(resources.aidev_interface, "create_chat_session_content", create)
+
+    def submit(message):
+        saved = resources.CreateChatSessionContentResource().perform_request(message)
+        # 写入和生成共用会话锁。只有已保存的轮次能接管，结束后才允许下一次写入。
+        params = create.call_args.kwargs["params"]
+        run = resources.ChatRun("session", "user", user_message={**params, "id": saved["id"]})
+        run.close()
+        return saved
+
+    record = {
+        "role": "user",
+        "session_code": "session",
+        "content": "重新分析告警 42",
+        "property": {"builtin_property": {"message_id": "one"}, "extra": {"context": []}},
+    }
+    first = submit(record)
+    assert first["id"] == "saved"
+    extra = first["property"]["extra"]
+    assert extra["context"] == [] and extra["manual_alert_origin"]
+    assert "request_key" not in str(first)
+    second = submit({**record, "property": {"builtin_property": {"message_id": "two"}, "extra": extra}})
+    assert second["property"]["turn_id"] != first["property"]["turn_id"]
+    assert second["property"]["extra"] == extra
+    assert create.call_args.kwargs["params"]["property"]["extra"] == extra
+    assert submit({**record, "content": "分析告警 42"}) == {"id": "saved"}

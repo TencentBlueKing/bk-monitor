@@ -11,10 +11,10 @@
   background: none;
   border: 0;
 
-  &:is(button) {
+  &.explore-table-condition-menu {
     cursor: pointer;
 
-    &.explore-table-condition-menu:hover {
+    &:hover {
       color: var(--rum-field-target-hover-color, #3a84ff);
     }
   }

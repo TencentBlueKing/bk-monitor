@@ -8,6 +8,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from collections.abc import Iterable
 from contextlib import contextmanager
 from typing import Any
 
@@ -27,17 +28,17 @@ from bkmonitor.models import (
 )
 from bkmonitor.utils.time_tools import hms_string
 from core.drf_resource import api
-from monitor_web.k8s.core.filters import load_resource_filter
+from monitor_web.k8s.core.filters import escape_promql_regex, load_resource_filter
 from monitor_web.k8s.core.gpu_compat import gpu_or
 from monitor_web.k8s.core.pod_memory import POD_MEMORY_METRICS, pod_memory_usage
 from monitor_web.k8s.core.promql_query import (
     K8S_BASE_STEP_SECONDS,
+    K8S_HISTORY_WINDOW_SECONDS,
     K8S_RECENT_WINDOW_SECONDS,
+    empty_network_history_windows,
     get_k8s_query_bounds,
     get_k8s_recent_point,
     get_k8s_short_window,
-    is_k8s_list_query_optimize_enabled,
-    query_k8s_promql_legacy,
     query_k8s_promql_series,
 )
 
@@ -198,7 +199,6 @@ class K8sResourceMeta:
     only_fields = []
     method = ""
     agg_interval = ""
-    use_legacy_promql = True
 
     # 只有整条表达式按所选窗口聚合时，末端结果才能覆盖历史资源。
     # 固定聚合、瞬时配额和依赖实时关联的指标都需要保留历史补查能力。
@@ -234,7 +234,6 @@ class K8sResourceMeta:
         self.bcs_cluster_id = bcs_cluster_id
         self.setup_filter()
         self.agg_interval = ""
-        self.use_legacy_promql = True
         self.set_agg_method()
 
     @property
@@ -252,10 +251,8 @@ class K8sResourceMeta:
         elif self.method == "sum":
             self.agg_interval = "1m"
         else:
-            # 保留旧列表的窗口取整规则，避免只因开启优化就改变排名。
-            duration = end_time - start_time
-            if not self.use_legacy_promql:
-                duration = max(duration, K8S_BASE_STEP_SECONDS)
+            # 保留原有窗口取整规则，子查询至少覆盖一个分钟步长。
+            duration = max(end_time - start_time, K8S_BASE_STEP_SECONDS)
             self.agg_interval = hms_string(duration, upper=True)
 
     def set_agg_method(self, method="sum"):
@@ -325,52 +322,58 @@ class K8sResourceMeta:
         resource_ids = queryset.order_by().values("namespace", "name").annotate(first_id=Min("pk")).values("first_id")
         return queryset.filter(pk__in=resource_ids)
 
-    @staticmethod
     def _classify_promql_series(
-        series: list[dict[str, Any]],
+        self,
+        batches: Iterable[list[dict[str, Any]]],
         page_size: int,
+        count_mode: str,
     ) -> tuple[
         list[tuple[float | int, dict[str, Any]]],
         list[tuple[float | int, int, dict[str, Any]]],
         list[tuple[float | int, dict[str, Any]]],
     ]:
-        # 找到有值数据点的最大时间戳。
-        latest_point_time: int | None = max(
-            (point[1] for line in series for point in line.get("datapoints") or [] if point[0] is not None),
-            default=None,
-        )
-        if latest_point_time is None:
-            # 如果所有数据点都是 None，使用最后一个数据点的时间戳作为 latest_point_time。
-            latest_point_time = next((line["datapoints"][-1][1] for line in series if line.get("datapoints")), None)
+        """从新到旧按需读取。每条时序只保留最后有效点，再按资源去重。"""
+        current, historical = [], []
+        seen = set()
+        empty = {}
+        current_ids = set()
+        limit = page_size + int(count_mode == "has_more")
+        for batch in batches:
+            points = []
+            batch_keys = set()
+            for line in batch:
+                # 不同标签的时序可能映射到同一个资源，仍需参与本次排序。
+                key = frozenset(line["dimensions"].items())
+                if key in seen:
+                    continue
+                last = next((pt for pt in reversed(line.get("datapoints") or []) if pt[0] is not None), None)
+                if last is None:
+                    if len(batch) <= limit and key not in batch_keys:
+                        empty[key] = line
+                    continue
+                batch_keys.add(key)
+                empty.pop(key, None)
+                points.append((last[0], last[1], line))
 
-        include_empty_series: bool = len(series) <= page_size
-        empty_value_lines: list[tuple[float | int, dict[str, Any]]] = []
-        current_value_lines: list[tuple[float | int, dict[str, Any]]] = []
-        historical_value_lines: list[tuple[float | int, int, dict[str, Any]]] = []
-        for line in series:
-            if not line.get("datapoints"):
-                # 如果 datapoints 为空，跳过或使用负无穷
-                if include_empty_series:
-                    empty_value_lines.append((float("-inf"), line))
-                continue
+            # 只过滤较早区间的重复点。同一批的重复行仍参与排序，并阻止复用有歧义的值。
+            seen.update(batch_keys)
+            if not current and points:
+                # 尾窗停报时，全范围最近上报的这一组仍优先于其他历史高低值。
+                latest = max(timestamp for _, timestamp, _ in points)
+                current = [(value, line) for value, timestamp, line in points if timestamp == latest]
+                current_ids = set(self._resource_names(line for _, line in current))
+                if count_mode != "total" and len(current_ids) >= limit:
+                    break
+                points = [entry for entry in points if entry[1] != latest]
+            historical.extend(points)
+            # 只差下一页的证据时可提前结束。展示缺行时更早的高低值仍可能改变排序。
+            if count_mode == "has_more" and len(current_ids) == page_size:
+                if any(name not in current_ids for name in self._resource_names(line for _, _, line in points)):
+                    break
 
-            # 获取最后一个非空数据点
-            last_non_null_point: tuple[float | int, int] | None = next(
-                (point for point in reversed(line["datapoints"]) if point[0] is not None), None
-            )
-            last_non_null_value, last_non_null_time = last_non_null_point or (None, None)
-
-            if latest_point_time is not None and last_non_null_time == latest_point_time:
-                # 有数据的时序。
-                current_value_lines.append((last_non_null_value, line))
-            elif last_non_null_value is not None:
-                # 历史有数据的时序。
-                historical_value_lines.append((last_non_null_value, last_non_null_time or 0, line))
-            else:
-                # 没有任何有效值，只有候选数不超过 page_size 时才保留，沿用原有低优先级语义。
-                if include_empty_series:
-                    empty_value_lines.append((float("-inf"), line))
-        return current_value_lines, historical_value_lines, empty_value_lines
+        # 沿用候选数不超过限制时才保留空时序的语义。空点不能遮住更早的有效值。
+        empty_lines = [(float("-inf"), line) for line in empty.values()] if len(seen) + len(empty) <= limit else []
+        return current, historical, empty_lines
 
     def _lines_to_resource_objs(
         self,
@@ -382,7 +385,7 @@ class K8sResourceMeta:
         resource_ids = set() if seen_resource_ids is None else seen_resource_ids
         for _, line in lines:
             try:
-                resource_name = self.get_resource_name(line)
+                resource_name = self.get_resource_name(line, include_namespace=True)
             except KeyError:
                 # 如果没有维度字段，则当做无效数据
                 continue
@@ -392,26 +395,6 @@ class K8sResourceMeta:
                 obj_list.append(self.clean_resource_obj(resource_obj, line))
                 resource_ids.add(resource_name)
         return obj_list, resource_ids
-
-    def _series_to_resource_objs(
-        self,
-        series: list[dict[str, Any]],
-        *,
-        order_by: str,
-        page_size: int,
-    ) -> list[Any]:
-        current_value_lines, historical_value_lines, empty_value_lines = self._classify_promql_series(series, page_size)
-        if order_by:
-            reverse = order_by.startswith("-")
-            current_value_lines.sort(key=lambda x: x[0], reverse=reverse)
-            historical_value_lines.sort(key=lambda x: (x[0], x[1]), reverse=reverse)
-        lines: list[tuple[float | int, dict[str, Any]]] = (
-            current_value_lines
-            + [(sort_value, line) for sort_value, _, line in historical_value_lines]
-            + empty_value_lines
-        )
-        obj_list, _ = self._lines_to_resource_objs(lines)
-        return obj_list
 
     def get_from_promql(
         self,
@@ -423,25 +406,11 @@ class K8sResourceMeta:
         *,
         count_mode="total",
         sort_series=None,
-        optimize_enabled=None,
     ):
         """按排序列取资源。滚动列表多取一个候选探测下一页，图表只取 TopK。"""
-        if optimize_enabled is None:
-            optimize_enabled = is_k8s_list_query_optimize_enabled(self.bk_biz_id)
-        prev_legacy = self.use_legacy_promql
-        self.use_legacy_promql = not optimize_enabled
         try:
             self.set_agg_method(method)
             self.set_agg_interval(start_time, end_time)
-            if not optimize_enabled:
-                series = query_k8s_promql_legacy(
-                    bk_biz_id=self.bk_biz_id,
-                    promql=self.meta_prom_by_sort(order_by=order_by, page_size=page_size),
-                    start_time=start_time,
-                    end_time=end_time,
-                )
-                return self._series_to_resource_objs(series, order_by=order_by, page_size=page_size)
-
             aggregate = method in {"avg", "max", "min"}
             covers_history = aggregate and order_by.lstrip("-") in self.window_metrics
             limit = page_size + int(count_mode == "has_more")
@@ -451,11 +420,9 @@ class K8sResourceMeta:
             if aggregate:
                 query_start = recent_start
             elif count_mode == "total":
-                query_start = start_time
+                query_start, _ = get_k8s_short_window(start_time, end_time, K8S_HISTORY_WINDOW_SECONDS)
             else:
                 query_start, _ = get_k8s_short_window(start_time, end_time)
-            if not covers_history and query_start - start_time < K8S_BASE_STEP_SECONDS:
-                query_start = start_time
 
             def query(start, end, size):
                 return query_k8s_promql_series(
@@ -472,38 +439,40 @@ class K8sResourceMeta:
                 if len(identities) < limit:
                     series = query(query_start, end_time, None)
 
-            current, historical, empty = self._classify_promql_series(series, limit)
+            def batches():
+                yield series
+                if covers_history or query_start <= start_time:
+                    return
+                if aggregate:
+                    # 关联列只按分钟找历史候选，避免每分钟重复计算完整聚合窗口。
+                    self.set_agg_interval(start_time, start_time + K8S_BASE_STEP_SECONDS)
+                # 按同一网格划分左闭右开区间，避免不足一分钟的尾差触发额外求值。
+                first, _ = get_k8s_query_bounds(start_time, end_time)
+                boundary, _ = get_k8s_query_bounds(query_start, end_time)
+                skip = set()
+                for index, upper in enumerate(range(boundary, first, -K8S_HISTORY_WINDOW_SECONDS)):
+                    if upper in skip:
+                        continue
+                    lower = max(first, upper - K8S_HISTORY_WINDOW_SECONDS)
+                    batch = query(lower, upper, topk)
+                    yield batch
+                    # 展示行不足时必须跨段比较。只缺下一页依据时仍按原逻辑逐段早停。
+                    if (
+                        index == 0
+                        and isinstance(self, K8sNamespaceMeta)
+                        and count_mode == "has_more"
+                        and method == "sum"
+                        and len(series) < page_size
+                        and lower - first >= 2 * K8S_HISTORY_WINDOW_SECONDS
+                    ):
+                        skip = self._empty_network_windows(order_by.lstrip("-"), series, batch, first, lower)
+
+            current, historical, empty = self._classify_promql_series(batches(), page_size, count_mode)
             reverse = order_by.startswith("-")
             if order_by:
                 current.sort(key=lambda entry: entry[0], reverse=reverse)
             objects, seen = self._lines_to_resource_objs(current)
-
             enough = count_mode != "total" and len(objects) >= limit
-            if not enough and not covers_history and query_start > start_time:
-                # 回退只补短窗之前的区间。两次使用同一 1m 网格，分界点仅由短窗保留。
-                recent = set(self._resource_names(line for _, _, line in historical))
-                # 一页活跃资源加任意额外历史资源，已经足以证明可继续滚动。
-                has_more = count_mode == "has_more" and len(objects) == page_size and bool(recent - seen)
-                if aggregate and not has_more:
-                    # 历史仅用于补齐资源。带实时关联的比率列按分钟找候选，避免每分钟重算整个长窗口。
-                    self.set_agg_interval(start_time, start_time + K8S_BASE_STEP_SECONDS)
-                older = [] if has_more else query(start_time, query_start, topk)
-                if not current:
-                    # 短窗完全停报时，仍让全窗口最近上报的一组资源排在历史高值之前。
-                    history = self._series_to_resource_objs([*older, *series], order_by=order_by, page_size=limit)
-                    return history if count_mode == "total" else history[:limit]
-                for line in older:
-                    try:
-                        if self.get_resource_name(line) in recent:
-                            continue
-                    except KeyError:
-                        continue
-                    last = next((pt for pt in reversed(line.get("datapoints") or []) if pt[0] is not None), None)
-                    if last is not None:
-                        historical.append((last[0], last[1], line))
-                    elif len(older) <= limit:
-                        empty.append((float("-inf"), line))
-
             remaining = []
             if not enough:
                 if order_by:
@@ -534,26 +503,29 @@ class K8sResourceMeta:
         finally:
             self.set_agg_method()
             self.agg_interval = ""
-            self.use_legacy_promql = prev_legacy
 
     def _resource_names(self, series):
         for line in series:
             try:
-                yield self.get_resource_name(line)
+                yield self.get_resource_name(line, include_namespace=True)
             except KeyError:
                 continue
 
-    def get_resource_name(self, series):
+    def get_resource_name(self, series, *, include_namespace=False):
         meta_field_list = [series["dimensions"][field] for field in self.resource_field_list]
         resource_name = ":".join(meta_field_list)
-        if self.federated_resource_filter is not None and self.resource_field in {
+        if (self.federated_resource_filter is not None or include_namespace) and self.resource_field in {
             "pod_name",
             "container_name",
             "workload_name",
             "service",
             "ingress",
         }:
-            return f"{series['dimensions']['namespace']}|{resource_name}"
+            namespace = series["dimensions"].get("namespace")
+            if namespace:
+                return f"{namespace}|{resource_name}"
+            if self.federated_resource_filter is not None:
+                raise KeyError("namespace")
         return resource_name
 
     def clean_resource_obj(self, obj, series):
@@ -581,10 +553,8 @@ class K8sResourceMeta:
             return expr
         if order_by.startswith("-"):
             return f"topk({page_size}, {expr})"
-        if not self.use_legacy_promql:
-            # 升序取反要覆盖整个表达式，包括节点内存等带减法的指标。
-            expr = f"({expr})"
-        return f"topk({page_size}, {expr} * -1) * -1"
+        # 升序取反要覆盖整个表达式，包括节点内存等带减法的指标。
+        return f"topk({page_size}, ({expr}) * -1) * -1"
 
     @property
     def meta_prom_with_node_boot_time_seconds(self):
@@ -678,8 +648,7 @@ class K8sResourceMeta:
 
     @property
     def subquery_range(self) -> str:
-        step = "" if self.use_legacy_promql else "1m"
-        return f"[{self.agg_interval}:{step}]"
+        return f"[{self.agg_interval}:1m]"
 
     def over_time_expr(self, expr: str) -> str:
         # 裸 gauge 也按分钟采样，避免直接对原始采样点计算造成权重及峰值变化。
@@ -1038,10 +1007,9 @@ class K8sClusterMeta(K8sResourceMeta):
         filter_string = ",".join([filter_string] + ['resource="cpu"'])
         if self.agg_method:
             # 分子固定取最近 1m 的 request 聚合，不随外层聚合窗口放大
-            subquery_range = "[1m:]" if self.use_legacy_promql else "[1m:1m]"
             return (
                 "sum by (bcs_cluster_id)(sum by (bcs_cluster_id,pod) "
-                f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}{subquery_range}))"
+                f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}[1m:1m]))"
                 " / "
                 f"on (pod) group_left() count (count by (pod)"
                 f'(kube_pod_status_phase{{{self.bcs_cluster_id_filter},phase!="Evicted"}})) by (pod))'
@@ -1095,10 +1063,9 @@ class K8sClusterMeta(K8sResourceMeta):
         filter_string = ",".join([filter_string] + ['resource="memory"'])
         if self.agg_method:
             # 分子固定取最近 1m 的 request 聚合，不随外层聚合窗口放大
-            subquery_range = "[1m:]" if self.use_legacy_promql else "[1m:1m]"
             return (
                 "sum by (bcs_cluster_id)(sum by (bcs_cluster_id,pod) "
-                f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}{subquery_range}))"
+                f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}[1m:1m]))"
                 " / "
                 f"on (pod) group_left() count (count by (pod)"
                 f'(kube_pod_status_phase{{{self.bcs_cluster_id_filter},phase!="Evicted"}})) by (pod))'
@@ -1216,11 +1183,9 @@ class K8sClusterMeta(K8sResourceMeta):
         filter_string = self.filter.filter_string()
         ecc_filter = ",".join([filter_string, 'counter_type="aggregate"'])
         # 掉卡半双源(见 K8sNodeMeta.meta_prom_with_node_gpu_anomaly_count 说明):gpu_count 走 gpu_or,
-        # max_over_time 用子查询 [1d:];ECC 半暂维持原生(dcgm ECC 默认禁用,任务 #4)。
+        # max_over_time 用子查询 [1d:1m];ECC 半暂维持原生(dcgm ECC 默认禁用,任务 #4)。
         gpu_count_leaf = gpu_or("gpu_count", filter_string)
-        # 掉卡基线固定分辨率：旧模板保持 [1d:]；优化模板显式保留 1m 步长
-        baseline_range = "[1d:]" if self.use_legacy_promql else "[1d:1m]"
-        baseline = f"max by (bcs_cluster_id, node) (max_over_time({gpu_count_leaf}{baseline_range}))"
+        baseline = f"max by (bcs_cluster_id, node) (max_over_time({gpu_count_leaf}[1d:1m]))"
         current = f"max by (bcs_cluster_id, node) ({gpu_count_leaf})"
         return (
             "sum by (bcs_cluster_id) ("
@@ -1338,10 +1303,9 @@ class K8sNodeMeta(K8sResourceMeta):
         filter_string = ",".join([filter_string] + ['resource="cpu"'])
         if self.agg_method:
             # 分子固定取最近 1m 的 request 聚合，不随外层聚合窗口放大
-            subquery_range = "[1m:]" if self.use_legacy_promql else "[1m:1m]"
             return (
                 "sum by (node)(sum by (node,pod) "
-                f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}{subquery_range}))"
+                f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}[1m:1m]))"
                 " / "
                 f"on (pod) group_left() count (count by (pod)"
                 f'(kube_pod_status_phase{{{self.bcs_cluster_id_filter},phase!="Evicted"}})) by (pod))'
@@ -1396,10 +1360,9 @@ class K8sNodeMeta(K8sResourceMeta):
         filter_string = ",".join([filter_string] + ['resource="memory"'])
         if self.agg_method:
             # 分子固定取最近 1m 的 request 聚合，不随外层聚合窗口放大
-            subquery_range = "[1m:]" if self.use_legacy_promql else "[1m:1m]"
             return (
                 "sum by (node)(sum by (node,pod) "
-                f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}{subquery_range}))"
+                f"({self.agg_method}_over_time({self.pod_requests_with_sidecar_expr(filter_string)}[1m:1m]))"
                 " / "
                 f"on (pod) group_left() count (count by (pod)"
                 f'(kube_pod_status_phase{{{self.bcs_cluster_id_filter},phase!="Evicted"}})) by (pod))'
@@ -1501,12 +1464,10 @@ class K8sNodeMeta(K8sResourceMeta):
         filter_string = self.filter.filter_string()
         ecc_filter = ",".join([filter_string, 'counter_type="aggregate"'])
         # 掉卡半双源:gpu_count 走 gpu_or(dcgm 用 count(DCGM_FI_DEV_GPU_UTIL) 合成,见 gpu_compat._card_count);
-        # 因合成是复合表达式,max_over_time 用子查询 [1d:] 而非裸 [1d]。ECC 半暂维持原生(dcgm DCGM_FI_DEV_ECC_*
+        # 因合成是复合表达式,max_over_time 用子查询 [1d:1m] 而非裸 [1d]。ECC 半暂维持原生(dcgm DCGM_FI_DEV_ECC_*
         # 默认 counters CSV 注释禁用,见任务 #4);dcgm-only 集群 ECC 半为空 -> baseline*0 = 0,掉卡半仍生效。
         gpu_count_leaf = gpu_or("gpu_count", filter_string)
-        # 掉卡基线固定分辨率：旧模板保持 [1d:]；优化模板显式保留 1m 步长
-        baseline_range = "[1d:]" if self.use_legacy_promql else "[1d:1m]"
-        baseline = f"max by (node) (max_over_time({gpu_count_leaf}{baseline_range}))"
+        baseline = f"max by (node) (max_over_time({gpu_count_leaf}[1d:1m]))"
         current = f"max by (node) ({gpu_count_leaf})"
         return (
             f"((sum by (node) (increase(gpu_ecc_error_count{{{ecc_filter}}}[5m])) or {baseline} * 0)"
@@ -1625,6 +1586,47 @@ class K8sNamespaceMeta(K8sResourceMeta, NetworkWithRelation):
         self.filter.query_set = model.objects.values(*NameSpace.columns)
         self.column_mapping = {"pod_name": "name", "service": "name", "ingress": "name"}
         return self.get_from_meta()
+
+    def _empty_network_windows(self, column, tail, recent, first, upper) -> set[int]:
+        # 只为小集合做一次探测，限制排除正则的规模和单次查询覆盖的天数。
+        if not 0 < len(tail) <= 20 or len(tail) != len(recent) or upper - first > 30 * K8S_HISTORY_WINDOW_SECONDS:
+            return set()
+        # 仅处理直接从网络计数器按 namespace 聚合的列，不推断关联或比率的历史身份。
+        if self.federated_resource_filter is not None:
+            return set()
+        if column not in {
+            "nw_container_network_receive_bytes_total",
+            "nw_container_network_transmit_bytes_total",
+            "nw_container_network_receive_packets_total",
+            "nw_container_network_transmit_packets_total",
+            "nw_container_network_receive_errors_total",
+            "nw_container_network_transmit_errors_total",
+        }:
+            return set()
+        if any(f.resource_type in {"service", "ingress"} for f in self.filter.filters.values()):
+            return set()
+        if not (getattr(tail, "complete", False) and getattr(recent, "complete", False)):
+            return set()
+        if not tail.table_ids or tail.table_ids != recent.table_ids:
+            return set()
+
+        def namespaces(batch):
+            return {
+                line["dimensions"]["namespace"]
+                for line in batch
+                if line["dimensions"].keys() == {"namespace"}
+                and isinstance(line["dimensions"]["namespace"], str)
+                and line["dimensions"]["namespace"]
+                and any(pt[0] is not None for pt in line["datapoints"])
+            }
+
+        known = namespaces(tail)
+        if len(known) != len(tail) or known != namespaces(recent):
+            return set()
+        # 已见时序的最后有效点不会再变。排除条件仅用于存在性探测，绝不能下推到 TopK 排序。
+        names = "|".join(escape_promql_regex(ns) for ns in sorted(known))
+        selector = f'{self.clean_metric_name(column)}{{{self.pod_filters.filter_string()},namespace!~"^({names})$"}}'
+        return empty_network_history_windows(self.bk_biz_id, selector, first, upper, tail.table_ids)
 
     def nw_tpl_prom_with_rate(self, metric_name, exclude="container_exclude"):
         metric_name = self.clean_metric_name(metric_name)
@@ -2064,12 +2066,6 @@ class K8sContainerMeta(K8sResourceMeta):
     def tpl_prom_with_nothing(self, metric_name, exclude=""):
         if self.agg_interval:
             selector = f"{metric_name}{{{self.filter.filter_string(exclude=exclude)}}}"
-            if self.use_legacy_promql:
-                return (
-                    f"sum by (workload_kind, workload_name, namespace, container_name, pod_name) "
-                    f"({self.agg_method}_over_time"
-                    f" ({selector}[{self.agg_interval}:]))"
-                )
             return (
                 f"sum by (workload_kind, workload_name, namespace, container_name, pod_name) "
                 f"({self.over_time_expr(selector)})"

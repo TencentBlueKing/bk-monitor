@@ -1,0 +1,14 @@
+/*
+ * v-overflow-tips 溢出提示的默认换行样式，由 overflow-tips.ts 自动补上 `overflow-tips` 主题 token，
+ * 调用方无需再手动配置 theme。
+ *
+ * 放在指令旁而非全站 global.scss：APM 等嵌入宿主与 Vue3 组件包不加载 trace 主站的 global.scss，
+ * 只靠 global.scss 里的 text-wrap 主题时，嵌入场景的长串（URL 等）仍会撑破气泡。
+ * overflow-wrap: anywhere 让文本优先在空格处断行，无空格长串才在串内断开。
+ */
+.tippy-box[data-theme~='overflow-tips'] {
+  .tippy-content {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+}

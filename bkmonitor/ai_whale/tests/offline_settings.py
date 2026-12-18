@@ -84,6 +84,7 @@ INSTALLED_APPS = [
     "ai_whale.tests.offline_settings.OfflineMetadataAppConfig",
     "ai_whale.tests.offline_settings.OfflineApmAppConfig",
     "ai_whale.tests.offline_settings.OfflineApmWebAppConfig",
+    "rum_web",
     "ai_whale.tests.offline_settings.OfflineMonitorWebAppConfig",
     "ai_whale.tests.offline_settings.OfflineBaseAppConfig",
     "ai_whale.tests.offline_settings.OfflineMonitorAppConfig",

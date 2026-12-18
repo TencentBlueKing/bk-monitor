@@ -143,7 +143,7 @@ def test_custom_format_tail_uses_registered_data_id_config(mocker, namespace, et
     dsrt_queryset.first.return_value = SimpleNamespace(table_id=result_table.table_id)
     mocker.patch("metadata.resources.resources.models.DataSource.objects.get", return_value=datasource)
     dsrt_filter = mocker.patch(
-        "metadata.resources.resources.models.DataSourceResultTable.objects.filter", return_value=dsrt_queryset
+        "metadata.resources.resources.models.DataSourceResultTable.get_primary_relations", return_value=dsrt_queryset
     )
     result_table_get = mocker.patch(
         "metadata.resources.resources.models.ResultTable.objects.get", return_value=result_table
@@ -191,7 +191,9 @@ def test_custom_format_tail_returns_empty_when_data_id_config_is_missing(mocker)
     mocker.patch("metadata.resources.resources.models.DataSource.objects.get", return_value=datasource)
     dsrt_queryset = mocker.MagicMock()
     dsrt_queryset.first.return_value = None
-    mocker.patch("metadata.resources.resources.models.DataSourceResultTable.objects.filter", return_value=dsrt_queryset)
+    mocker.patch(
+        "metadata.resources.resources.models.DataSourceResultTable.get_primary_relations", return_value=dsrt_queryset
+    )
     mocker.patch(
         "metadata.resources.resources.models.ClusterInfo.objects.get", return_value=SimpleNamespace(is_auth=False)
     )

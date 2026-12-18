@@ -525,6 +525,14 @@ class _TransferApi:
             before_request=add_esb_info_before_request,
             bk_tenant_id=space_type_id_to_tenant_getter(),
         )
+        self.clean_log_router = DataAPI(
+            method="POST",
+            url=self._build_url("clean_log_router/", "metadata_clean_log_router/"),
+            module=self.MODULE,
+            description=_("清理metadata日志路由"),
+            before_request=add_esb_info_before_request,
+            bk_tenant_id=space_type_id_to_tenant_getter(),
+        )
         self.set_log_clustering_config = DataAPI(
             method="POST",
             url=self._build_url("set_log_clustering_config/", "metadata_set_log_clustering_config/"),

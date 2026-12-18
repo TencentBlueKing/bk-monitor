@@ -11,11 +11,16 @@ specific language governing permissions and limitations under the License.
 import json
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import DEFAULT, Mock
 
 import fakeredis
 import pytest
 import redis
+
+try:  # redis-py 认得的错误码会剥掉前缀、换成专门的异常类；用它自己的解析器造报错，和线上收到的一样
+    from redis._parsers.base import BaseParser
+except ImportError:  # redis-py 4.x
+    from redis.connection import BaseParser
 
 from alarm_backends.core.cache import strategy as module
 from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
@@ -44,6 +49,42 @@ def strategy(strategy_id=1, biz=2, group="new", sdk=False, nodata=False):
     }
 
 
+def run_script(cache, script, keys, args):
+    """fakeredis 不带 Lua：按 PUBLISH_SCRIPT、DROP_EXPIRED_MARKS_SCRIPT 的语义在这里照做一遍（单线程下等价于原子）；
+    脚本本身连真实 redis-server 测，见 test_strategy_departed_marks_real_redis.py。"""
+    if script == Manager.PUBLISH_SCRIPT:
+        generation_key, ids_key, marks_key = keys
+        if (cache.get(generation_key) or "") != str(args[0]):
+            return 0
+        drops = int(args[3])
+        fields, pairs = [str(field) for field in args[4 : 4 + drops]], args[4 + drops :]
+        if fields:
+            cache.hdel(marks_key, *fields)
+        for index in range(0, len(pairs) - 1, 2):
+            cache.hset(marks_key, pairs[index], pairs[index + 1])
+        cache.expire(marks_key, int(args[2]))
+        cache.set(ids_key, args[1], ex=int(args[2]))
+        cache.incr(generation_key)
+        cache.expire(generation_key, int(args[2]))
+        return 1
+    if script == Manager.PROBE_SCRIPT:
+        generation_key, ids_key, marks_key = keys
+        return [cache.get(generation_key) or "", cache.get(ids_key) or "", str(cache.hlen(marks_key))]
+    if script == Manager.RECORD_REFRESHED_SCRIPT:
+        (refreshed_key,) = keys
+        cache.set(refreshed_key, args[0], ex=int(args[1]))
+        return 1
+    if script == Manager.DROP_EXPIRED_MARKS_SCRIPT:
+        (marks_key,) = keys
+        dropped = 0
+        for index in range(0, len(args) - 1, 2):
+            if cache.hget(marks_key, args[index]) == args[index + 1]:
+                cache.hdel(marks_key, args[index])
+                dropped += 1
+        return dropped
+    raise AssertionError("unexpected script")
+
+
 class Histories(list):
     def exists(self):
         return bool(self)
@@ -61,6 +102,11 @@ def state(monkeypatch):
     cache.flushall()
     cache.set(Manager.BK_BIZ_IDS_CACHE_KEY, "[2, 3]")
     monkeypatch.setattr(Manager, "cache", cache)
+    monkeypatch.setattr(Manager, "_scripts_supported", None)
+    monkeypatch.setattr(Manager, "_scripts_last_known", None)
+    monkeypatch.setattr(
+        Manager, "_eval", classmethod(lambda cls, script, keys, args: run_script(cache, script, keys, args))
+    )
     for name in ("add_source_identity", "add_target_shield_condition", "add_enabled_cluster_condition"):
         monkeypatch.setattr(Manager, name, Mock(__name__=name))
     monkeypatch.setattr(module.BusinessManager, "keys", lambda: [2, 3])
@@ -77,6 +123,17 @@ def state(monkeypatch):
     model_filter = Mock()
     model_filter.return_value.values_list.return_value = [1]
     model_filter.return_value.exclude.return_value = model_filter.return_value
+    strategy_biz = {}
+
+    def enabled_with_biz(*fields, **kwargs):
+        # 按 (id, bk_biz_id) 取时：values_list.return_value 里、且在这次 id__in 里的策略，业务默认 2
+        if fields != ("id", "bk_biz_id"):
+            return DEFAULT
+        asked = set(model_filter.call_args.kwargs.get("id__in", ()))
+        enabled = model_filter.return_value.values_list.return_value
+        return [(strategy_id, strategy_biz.get(strategy_id, 2)) for strategy_id in enabled if strategy_id in asked]
+
+    model_filter.return_value.values_list.side_effect = enabled_with_biz
     monkeypatch.setattr(module.StrategyModel.objects, "filter", model_filter)
     get_strategies = Mock(return_value=[current])
     monkeypatch.setattr(Manager, "get_strategies", get_strategies)
@@ -89,6 +146,7 @@ def state(monkeypatch):
         histories=histories,
         history_filter=history_filter,
         model_filter=model_filter,
+        strategy_biz=strategy_biz,
         get_strategies=get_strategies,
         clock=clock,
         spaces=spaces,
@@ -522,3 +580,836 @@ def test_disabled_bkms_id_is_removed_even_when_cached_detail_is_missing(state):
     Manager.refresh_strategy_ids([])
     state.model_filter.return_value.exclude.assert_called_once_with(bk_biz_id__in={-101})
     assert Manager.get_strategy_ids() == [2]
+
+
+# 停用、删除的策略写在策略ID列表同前缀下的 departed_strategies（hash，field 为策略号），执行端据此不等缺席宽限
+DEPARTED_KEY = Manager.IDS_CACHE_KEY[: -len(".strategy_ids")] + ".departed_strategies"
+DAY = 86400
+
+
+def alarmd_decodes(field, raw):
+    """按告警执行端的读法解一条标记：策略号是规范十进制正整数；值是 JSON 对象，version 为 1，
+    state 为 disabled 或 deleted，record_revision 为非负整数，departed_at 为正整数，bk_tenant_id 非空，
+    changed_at 有就必须是正整数（没有时执行端不认它提前移除）；缺一个、类型不对（布尔、小数都不算整数）就跳过这条。"""
+    if not field.isdigit() or field != str(int(field)) or int(field) == 0:
+        return None
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return None
+
+    def integer(name):
+        number = value.get(name)
+        return number if isinstance(number, int) and not isinstance(number, bool) else None
+
+    if not isinstance(value, dict) or integer("version") != 1 or value.get("state") not in ("disabled", "deleted"):
+        return None
+    revision, departed_at, tenant = integer("record_revision"), integer("departed_at"), value.get("bk_tenant_id")
+    if revision is None or revision < 0 or departed_at is None or departed_at <= 0:
+        return None
+    if not isinstance(tenant, str) or not tenant:
+        return None
+    if "changed_at" in value and (integer("changed_at") is None or integer("changed_at") <= 0):
+        return None
+    return value
+
+
+def marks(state):
+    return {int(field): json.loads(raw) for field, raw in state.cache.hgetall(DEPARTED_KEY).items()}
+
+
+def put_mark(state, strategy_id, departed_at, state_name="disabled", revision=1):
+    value = {
+        "bk_tenant_id": "system",
+        "departed_at": departed_at,
+        "record_revision": revision,
+        "state": state_name,
+        "version": 1,
+    }
+    state.cache.hset(DEPARTED_KEY, str(strategy_id), json.dumps(value))
+
+
+def history(strategy_id, operate, history_id, at, content):
+    return SimpleNamespace(
+        id=history_id,
+        operate=operate,
+        strategy_id=strategy_id,
+        content=content,
+        create_time=datetime.fromtimestamp(at),
+    )
+
+
+def departing(state, operate="update", history_id=41, tenant="system"):
+    """策略 1 在本轮停用（或删除），策略 2 照常在列表里；数据库确认 1 已不启用。"""
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    detail = dict(state.current)
+    if tenant:
+        detail["bk_tenant_id"] = tenant
+    state.cache.set(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=1), json.dumps(detail))
+    state.cache.set(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=2), json.dumps(strategy(2)))
+    content = {} if operate == "delete" else {**state.current, "is_enabled": False}
+    state.histories[:] = [history(1, operate, history_id, 990, content)]
+    state.model_filter.return_value.values_list.return_value = []
+    state.get_strategies.return_value = [strategy(2)]
+
+
+@pytest.mark.parametrize("operate, expected_state", [("update", "disabled"), ("delete", "deleted")])
+def test_departure_is_marked_with_the_contract_value(state, operate, expected_state):
+    departing(state, operate=operate)
+    state.clock[0] = 1000.4
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    raw = state.cache.hgetall(DEPARTED_KEY)
+    assert set(raw) == {"1"}
+    assert json.loads(raw["1"]) == {
+        "bk_tenant_id": "system",
+        # 那笔停用或删除写进历史的时刻：执行端拿它和最后一次列出该策略那一版的 update_time 比
+        "changed_at": 990,
+        # 不早于写入的那一刻：执行端拿它和最后一次在列表里读到该策略的时刻比
+        "departed_at": 1001,
+        "record_revision": 41,
+        "state": expected_state,
+        "version": 1,
+    }
+    assert alarmd_decodes("1", raw["1"])
+    assert state.cache.ttl(DEPARTED_KEY) > 0
+
+
+def test_departed_at_is_not_earlier_than_the_round_that_removed_it(state, monkeypatch):
+    # 执行端拿 departed_at 和「最后一次在列表里读到该策略那一轮」的 last_updated 比，后者是那一轮的 int(开始时刻)；
+    # 所以取本进程这一轮的时刻（不早于本轮开始），不取历史或数据库里的变更时间
+    departing(state)
+    state.histories[0].create_time = datetime.fromtimestamp(5000)
+    ticks = iter([1000.7 + 0.1 * tick for tick in range(1000)])
+    monkeypatch.setattr(module.time, "time", lambda: next(ticks))
+    Manager.smart_refresh()
+    departed_at = marks(state)[1]["departed_at"]
+    last_updated = int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY))
+    assert last_updated == 1000
+    assert last_updated <= departed_at < last_updated + 60
+
+
+def test_mark_and_ids_are_written_together_or_not_at_all(state, monkeypatch):
+    # 列表和标记在同一个脚本里写：脚本没执行成，两样都不变，这一轮也不算完成
+    departing(state)
+
+    def publish_fails(cls, script, keys, args):
+        if script == Manager.PUBLISH_SCRIPT:
+            raise redis.ConnectionError("write failed")
+        return run_script(state.cache, script, keys, args)
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(publish_fails))
+    Manager.smart_refresh()
+    assert json.loads(state.cache.get(Manager.IDS_CACHE_KEY)) == [1, 2]
+    assert not state.cache.exists(DEPARTED_KEY)
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+    assert not state.cache.exists(Manager.REFRESHED_AT_CACHE_KEY)
+
+
+def test_mark_is_removed_when_the_strategy_is_published_again(state):
+    departing(state, history_id=41)
+    Manager.smart_refresh()
+    assert marks(state)[1]["record_revision"] == 41
+
+    state.clock[0] = 1060
+    state.histories[:] = [history(1, "update", 42, 1030, dict(state.current))]
+    state.model_filter.return_value.values_list.return_value = [1]
+    state.get_strategies.return_value = [state.current, strategy(2)]
+    Manager.smart_refresh()
+    assert set(Manager.get_strategy_ids()) == {1, 2}
+    assert marks(state) == {}
+
+    # 再次停用写的是之后那一笔历史，修订号变大，执行端不会把它当成上一条
+    state.clock[0] = 1120
+    departing(state, history_id=57)
+    Manager.smart_refresh()
+    assert marks(state)[1]["record_revision"] == 57
+
+
+def test_a_listed_strategy_never_keeps_a_mark(state):
+    # 并发的全量刷新可能把刚标记的策略又写回列表；只要它在列表里，标记就要去掉
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    put_mark(state, 2, 950)
+    Manager.smart_refresh()
+    assert set(Manager.get_strategy_ids()) == {1, 2}
+    assert 2 not in marks(state)
+
+
+def test_disable_and_enable_in_one_round_leave_no_mark(state):
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1]")
+    state.cache.set(
+        Manager.CACHE_KEY_TEMPLATE.format(strategy_id=1), json.dumps({**state.current, "bk_tenant_id": "system"})
+    )
+    state.histories[:] = [
+        history(1, "update", 41, 950, {**state.current, "is_enabled": False}),
+        history(1, "update", 42, 960, dict(state.current)),
+    ]
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [1]
+    assert marks(state) == {}
+
+
+def test_strategy_dropped_for_a_missing_business_gets_no_mark(state, monkeypatch):
+    # 业务暂时读不到时策略会被移出列表又加回（已知的抖动），这条路不写标记，执行端照旧走缺席宽限
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    state.cache.set(
+        Manager.CACHE_KEY_TEMPLATE.format(strategy_id=2), json.dumps({**strategy(2, biz=3), "bk_tenant_id": "system"})
+    )
+    monkeypatch.setattr(module.BusinessManager, "keys", lambda: [2])
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [1]
+    assert marks(state) == {}
+
+
+def test_departure_without_a_cached_tenant_takes_the_tenant_of_its_business(state, monkeypatch):
+    monkeypatch.setattr(module, "bk_biz_id_to_bk_tenant_id", lambda bk_biz_id: f"tenant-of-{bk_biz_id}")
+    departing(state, tenant=None)
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert marks(state)[1]["bk_tenant_id"] == "tenant-of-2"
+
+
+def test_a_deletion_whose_detail_a_full_refresh_removed_takes_the_business_of_its_group(state, monkeypatch):
+    # 全量刷新先删了详情，删除的历史里也没有内容：业务从它还在的查询分组里取
+    monkeypatch.setattr(module, "bk_biz_id_to_bk_tenant_id", lambda bk_biz_id: f"tenant-of-{bk_biz_id}")
+    departing(state, operate="delete")
+    state.cache.delete(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=1))
+    put_group(state, "old", [1], biz=3)
+    Manager.smart_refresh()
+    assert marks(state)[1]["bk_tenant_id"] == "tenant-of-3"
+    assert marks(state)[1]["state"] == "deleted"
+
+
+def test_departure_whose_tenant_cannot_be_told_is_not_marked(state, monkeypatch):
+    def unknown(bk_biz_id):
+        raise ValueError(f"convert bk_biz_id to bk_tenant_id failed, bk_biz_id: {bk_biz_id}")
+
+    monkeypatch.setattr(module, "bk_biz_id_to_bk_tenant_id", unknown)
+    departing(state, tenant=None)
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert marks(state) == {}
+
+
+def test_a_round_that_read_a_disable_does_not_undo_a_later_publication(state):
+    # 四步：A 查库确认策略 1 已停用；用户重新启用；B 读到最新状态，把 1 发布回列表并删掉标记；A 恢复执行。
+    # A 不能再把 1 移出列表、写一条比 B 的发布还新的标记，也不能推进游标或删详情
+    departing(state)
+    put_mark(state, 1, 900)
+
+    def republished_meanwhile(_bk_biz_ids):
+        Manager.refresh_strategy_ids([state.current, strategy(2)], to_be_deleted_strategy_ids=[])
+        return [strategy(2)]
+
+    state.get_strategies.side_effect = republished_meanwhile
+    Manager.smart_refresh()
+
+    assert set(Manager.get_strategy_ids()) == {1, 2}
+    assert marks(state) == {}
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+    assert state.cache.exists(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=1))
+
+    # 下一轮从同一个窗口重做：历史里停用之后还有启用，数据库确认启用，策略留在列表里
+    state.clock[0] = 1060
+    state.histories[:] = [
+        history(1, "update", 41, 990, {**state.current, "is_enabled": False}),
+        history(1, "update", 42, 1000, dict(state.current)),
+    ]
+    state.model_filter.return_value.values_list.return_value = [1]
+    state.get_strategies.side_effect = None
+    state.get_strategies.return_value = [state.current, strategy(2)]
+    Manager.smart_refresh()
+    assert set(Manager.get_strategy_ids()) == {1, 2}
+    assert marks(state) == {}
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1060
+
+
+def test_a_round_overtaken_by_a_publication_writes_no_group_or_index(state, monkeypatch):
+    departing(state)
+    put_group(state, "new", [1, 2])
+    refresh_strategy = Mock(side_effect=AssertionError("a dropped round must not write groups or details"))
+    monkeypatch.setattr(Manager, "refresh_strategy", refresh_strategy)
+
+    def republished_meanwhile(_bk_biz_ids):
+        Manager.refresh_strategy_ids([state.current, strategy(2), strategy(3)], to_be_deleted_strategy_ids=[])
+        return [strategy(2)]
+
+    state.get_strategies.side_effect = republished_meanwhile
+    Manager.smart_refresh()
+    assert set(Manager.get_strategy_ids()) == {1, 2, 3}
+    refresh_strategy.assert_not_called()
+    module.sync_aiops_strategy_signal.assert_not_called()
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+    assert not state.cache.exists(Manager.REFRESHED_AT_CACHE_KEY)
+
+
+def test_a_round_whose_departure_is_enabled_again_before_the_write_is_dropped(state):
+    # 查库确认停用之后、写入之前，用户又启用了它（没有别的刷新发布）：写标记之前再查一次库，本轮不移除、不标记
+    departing(state)
+
+    def enabled_again_meanwhile(_bk_biz_ids):
+        state.model_filter.return_value.values_list.return_value = [1]
+        return [strategy(2)]
+
+    state.get_strategies.side_effect = enabled_again_meanwhile
+    Manager.smart_refresh()
+    assert set(Manager.get_strategy_ids()) == {1, 2}
+    assert marks(state) == {}
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+    assert state.cache.exists(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=1))
+    assert not state.cache.exists(Manager.REFRESHED_AT_CACHE_KEY)
+
+
+def test_a_full_refresh_overtaken_by_a_publication_publishes_on_the_latest_list(state, monkeypatch):
+    # 全量读库期间增量刷新发布了一次：全量按最新列表重算、核对数据库后再写，不因为同一分钟的增量就跳过整轮
+    state.histories.clear()
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    put_mark(state, 1, 900)
+    state.model_filter.return_value.values_list.return_value = [2, 3]
+
+    def snapshot(bk_biz_ids=None):
+        Manager.refresh_strategy_ids([state.current, strategy(2), strategy(3)], to_be_deleted_strategy_ids=[])
+        return {1: state.current}
+
+    monkeypatch.setattr(Manager, "get_strategies_map", snapshot)
+    Manager.refresh()
+    assert set(Manager.get_strategy_ids()) == {1, 2, 3}
+    assert marks(state) == {}
+    assert int(state.cache.get(Manager.PUBLICATION_GENERATION_CACHE_KEY)) == 2
+
+
+def test_a_full_refresh_overtaken_on_every_attempt_skips_only_the_ids_and_marks(state, monkeypatch):
+    # 几次都被抢先才放弃列表和标记这一笔；只有全量会整份重写的索引照常写
+    state.histories.clear()
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    put_mark(state, 1, 900)
+    publish = Mock(return_value=False)
+    monkeypatch.setattr(Manager, "publish_strategy_ids", publish)
+
+    def snapshot(bk_biz_ids=None):
+        return {1: state.current}
+
+    monkeypatch.setattr(Manager, "get_strategies_map", snapshot)
+    rewritten = {}
+    for name in (
+        "refresh_strategy",
+        "refresh_real_time_strategy_ids",
+        "refresh_gse_alarm_strategy_ids",
+        "refresh_fta_alert_strategy_ids",
+        "refresh_bk_biz_ids",
+    ):
+        rewritten[name] = Mock(__name__=name)
+        monkeypatch.setattr(Manager, name, rewritten[name])
+    Manager.refresh()
+    assert json.loads(state.cache.get(Manager.IDS_CACHE_KEY)) == [1, 2]
+    assert 1 in marks(state)
+    assert publish.call_count == Manager.FULL_PUBLICATION_ATTEMPTS
+    for name, processor in rewritten.items():
+        assert processor.call_count == 1, name
+
+
+def test_a_full_refresh_overtaken_between_its_read_and_its_write_tries_again(state, monkeypatch):
+    # 全量每次尝试先读代号；在它读完、写入之前别的刷新发布了一次：按最新列表重算再写，两边的变化都留下
+    state.histories.clear()
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1]")
+    monkeypatch.setattr(Manager, "get_strategies_map", lambda bk_biz_ids=None: {1: state.current, 2: strategy(2)})
+    state.model_filter.return_value.values_list.return_value = [2, 3]
+    publish = Manager.publish_strategy_ids
+    attempts = []
+
+    def overtaken_once(generation, strategy_ids, dropped_marks, new_marks):
+        attempts.append(set(strategy_ids))
+        if len(attempts) == 1:
+            Manager.refresh_strategy_ids([state.current, strategy(3)], to_be_deleted_strategy_ids=[])
+        return publish(generation, strategy_ids, dropped_marks, new_marks)
+
+    monkeypatch.setattr(Manager, "publish_strategy_ids", overtaken_once)
+    Manager.refresh()
+    assert set(Manager.get_strategy_ids()) == {1, 2, 3}
+    assert attempts == [{1, 2}, {1, 3}, {1, 2, 3}]
+
+
+@pytest.mark.parametrize("still_enabled, listed", [([2], {1, 2}), ([], {1})])
+def test_a_full_refresh_adds_back_only_what_is_still_enabled(state, monkeypatch, still_enabled, listed):
+    # 快照读库在前：列表里没有、快照里有的策略，加回之前再查一次库，期间被停用的不加回
+    state.histories.clear()
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1]")
+    monkeypatch.setattr(Manager, "get_strategies_map", lambda bk_biz_ids=None: {1: state.current, 2: strategy(2)})
+    state.model_filter.return_value.values_list.return_value = still_enabled
+    Manager.refresh()
+    assert set(Manager.get_strategy_ids()) == listed
+
+
+def test_a_full_refresh_not_overtaken_publishes_ids_and_drops_listed_marks(state, monkeypatch):
+    state.histories.clear()
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    put_mark(state, 1, 900)
+    monkeypatch.setattr(Manager, "get_strategies_map", lambda bk_biz_ids=None: {1: state.current})
+    state.model_filter.return_value.values_list.return_value = [2]
+    Manager.refresh()
+    assert set(Manager.get_strategy_ids()) == {1, 2}
+    assert marks(state) == {}
+
+
+def test_full_refresh_drops_old_and_unreadable_marks_with_hscan(state, monkeypatch):
+    now = 1000
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1]")
+    put_mark(state, 1, now - DAY)  # 在列表里：去掉
+    put_mark(state, 5, now - 8 * DAY)  # 过了 7 天：去掉
+    put_mark(state, 6, now - 6 * DAY)  # 7 天内、不在列表：保留
+    state.cache.hset(DEPARTED_KEY, "7", "not json")  # 解不开：去掉
+    # 执行端整读这张表时超过上限就判为读不了，所以这里逐段扫，不整读
+    monkeypatch.setattr(state.cache, "hgetall", Mock(side_effect=AssertionError("whole-hash read")))
+    monkeypatch.setattr(state.cache, "hkeys", Mock(side_effect=AssertionError("whole-hash read")))
+    Manager.refresh_strategy_ids([state.current])
+    assert set(state.cache.hscan(DEPARTED_KEY, count=100)[1]) == {"6"}
+
+
+def test_expired_marks_are_dropped_even_when_the_publication_loses(state, monkeypatch):
+    # 清理过期标记和发布列表解耦：本轮被抢先、什么都没发布，过期标记照样清掉，标记表不会因此一直长
+    departing(state)
+    put_mark(state, 5, 1000 - 8 * DAY)
+    put_mark(state, 6, 1000 - DAY)
+    monkeypatch.setattr(Manager, "publish_strategy_ids", Mock(return_value=False))
+    Manager.smart_refresh()
+    assert set(marks(state)) == {6}
+    assert json.loads(state.cache.get(Manager.IDS_CACHE_KEY)) == [1, 2]
+
+
+def test_an_expired_mark_rewritten_after_it_was_read_is_kept(state, monkeypatch):
+    # 读到过期值之后，别的刷新又给这个策略写了新标记：只删值没变的，新标记留下
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1]")
+    put_mark(state, 5, 1000 - 8 * DAY)
+    stale = state.cache.hget(DEPARTED_KEY, "5")
+    put_mark(state, 5, 1000, revision=9)
+    monkeypatch.setattr(Manager, "get_departed_marks", classmethod(lambda cls: {"5": stale}))
+    Manager.refresh_strategy_ids([state.current])
+    assert marks(state)[5]["record_revision"] == 9
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "ERR unknown command `eval`, with args beginning with: ",
+        "NOPERM this user has no permissions to run the 'eval' command",
+        "CROSSSLOT Keys in request don't hash to the same slot",
+    ],
+)
+def test_where_scripts_cannot_run_ids_are_published_as_before_and_no_mark_or_refresh_time_is_written(
+    state, monkeypatch, caplog, refusal
+):
+    # 部署的 Redis 跑不了脚本（不认 EVAL、无权限、按槽分片）：退回改动前的写法，列表照常发布、列表里的标记照常删；
+    # 不写新标记，也删掉完成时刻，残留的标记不会再被读方当真；每次都计数、告警
+    def no_scripts(cls, script, keys, args):
+        raise BaseParser.parse_error(refusal)
+
+    fallback = Mock()
+    monkeypatch.setattr(module.metrics, "ALARM_CACHE_STRATEGY_PUBLICATION_FALLBACK_COUNT", fallback)
+    monkeypatch.setattr(Manager, "_eval", classmethod(no_scripts))
+    departing(state)
+    put_mark(state, 2, 950)
+    put_mark(state, 5, 1000 - 8 * DAY)
+    state.cache.set(Manager.REFRESHED_AT_CACHE_KEY, 940)
+    with caplog.at_level("WARNING", logger="cache"):
+        Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert marks(state) == {}
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1000
+    assert not state.cache.exists(Manager.REFRESHED_AT_CACHE_KEY)
+    assert "reason=SCRIPTS_UNSUPPORTED, step=publish_strategy_ids" in caplog.text
+    fallback.labels.assert_any_call(step="publish_strategy_ids")
+
+    # 安静轮也不写完成时刻，旧值照样删掉
+    state.histories.clear()
+    state.clock[0] = 1060
+    state.cache.set(Manager.REFRESHED_AT_CACHE_KEY, 1000)
+    Manager.smart_refresh()
+    assert not state.cache.exists(Manager.REFRESHED_AT_CACHE_KEY)
+
+
+def test_a_fallback_publication_drops_the_refresh_time_even_if_the_round_then_fails(state, monkeypatch):
+    def no_scripts(cls, script, keys, args):
+        raise BaseParser.parse_error("ERR unknown command `eval`, with args beginning with: ")
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(no_scripts))
+    monkeypatch.setattr(Manager, "refresh_strategy", Mock(side_effect=RuntimeError("publication of groups failed")))
+    departing(state)
+    state.cache.set(Manager.REFRESHED_AT_CACHE_KEY, 940)
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert not state.cache.exists(Manager.REFRESHED_AT_CACHE_KEY)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "OOM command not allowed when used memory > 'maxmemory'.",
+        "READONLY You can't write against a read only replica.",
+        "ERR Error running script (call to f_0123): @user_script:9: @user_script: 9: "
+        "-OOM command not allowed when used memory > 'maxmemory'.",
+        "ERR Error running script (call to f_0123): @user_script:2: @user_script: 2: "
+        "This Redis command is not allowed from scripts",
+    ],
+)
+def test_a_full_memory_fails_the_round_and_is_not_taken_for_missing_scripts(state, monkeypatch, refusal):
+    # 内存满、脚本运行出错是这一次的问题：本轮失败、不推进游标，进程不记成「跑不了脚本」，下一轮照常走脚本
+    full = [True]
+
+    def out_of_memory(cls, script, keys, args):
+        if script == Manager.PUBLISH_SCRIPT and full[0]:
+            raise BaseParser.parse_error(refusal)
+        return run_script(state.cache, script, keys, args)
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(out_of_memory))
+    departing(state)
+    Manager.smart_refresh()
+    assert json.loads(state.cache.get(Manager.IDS_CACHE_KEY)) == [1, 2]
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+    assert Manager._scripts_supported is True
+
+    full[0] = False
+    state.clock[0] = 1060
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert 1 in marks(state)
+
+
+def test_keys_a_script_reads_on_another_node_send_publication_to_the_fallback(state, monkeypatch):
+    # 按首键路由脚本的代理：脚本里读到的三个键和直接读到的对不上（这里脚本里读不到列表），就走退路，并计一次转入
+    changes = Mock()
+    monkeypatch.setattr(module.metrics, "ALARM_CACHE_STRATEGY_SCRIPTS_SUPPORT_CHANGE_COUNT", changes)
+
+    def first_key_routed(cls, script, keys, args):
+        if script == Manager.PROBE_SCRIPT:
+            return [state.cache.get(keys[0]) or "", "", "0"]
+        return run_script(state.cache, script, keys, args)
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(first_key_routed))
+    departing(state)
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert marks(state) == {}
+    assert Manager._scripts_supported is False
+    changes.labels.assert_called_once_with(state="unsupported", reason="KEYS_ON_DIFFERENT_NODES")
+
+
+def test_a_list_not_read_back_after_the_script_drops_the_round_and_turns_to_the_fallback(state, monkeypatch):
+    # 三个键都还不存在时探测比不出来；脚本把列表写到了别的节点，脚本外读回来不对：本轮放弃，不重写，下一轮走退路
+    def misrouted(cls, script, keys, args):
+        if script == Manager.PUBLISH_SCRIPT:
+            run_script(state.cache, script, [keys[0], "elsewhere." + keys[1], keys[2]], args)
+            return 1
+        return run_script(state.cache, script, keys, args)
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(misrouted))
+    departing(state)
+    Manager.smart_refresh()
+    assert json.loads(state.cache.get(Manager.IDS_CACHE_KEY)) == [1, 2]
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+    assert Manager._scripts_supported is False
+
+    state.clock[0] = 1060
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1060
+
+
+def test_a_publication_after_ours_is_not_taken_for_a_list_on_another_node(state, monkeypatch):
+    # 我们的脚本发布之后、读回之前别的进程又发布了一次：代号已经超过期望值加一，列表不是我们的，这不算写错节点
+    def overtaken_after_us(cls, script, keys, args):
+        applied = run_script(state.cache, script, keys, args)
+        if script == Manager.PUBLISH_SCRIPT and applied:
+            state.cache.set(Manager.IDS_CACHE_KEY, "[2, 9]")
+            state.cache.incr(Manager.PUBLICATION_GENERATION_CACHE_KEY)
+        return applied
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(overtaken_after_us))
+    departing(state)
+    Manager.smart_refresh()
+    assert Manager._scripts_supported is True
+    assert 1 in marks(state)
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1000
+
+
+def test_each_full_refresh_probes_again_and_recovers_the_scripts(state, monkeypatch):
+    # 跑不了脚本不是到进程重启为止：每次全量刷新重探，能跑了就回到比较交换，并计一次恢复
+    changes = Mock()
+    monkeypatch.setattr(module.metrics, "ALARM_CACHE_STRATEGY_SCRIPTS_SUPPORT_CHANGE_COUNT", changes)
+    monkeypatch.setattr(Manager, "_scripts_supported", False)
+    monkeypatch.setattr(Manager, "_scripts_last_known", False)
+    state.histories.clear()
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1]")
+    monkeypatch.setattr(Manager, "get_strategies_map", lambda bk_biz_ids=None: {1: state.current})
+    Manager.refresh()
+    assert Manager._scripts_supported is True
+    changes.labels.assert_called_once_with(state="supported", reason="PROBE_PASSED")
+    assert int(state.cache.get(Manager.PUBLICATION_GENERATION_CACHE_KEY)) == 1
+
+
+def test_a_quiet_round_notices_scripts_lost_after_the_probe(state, monkeypatch):
+    # 进程里探测过能跑脚本，之后部署换成跑不了的（比如切到按槽分片的代理）：安静轮写完成时刻时发现，删掉旧值、改走退路
+    state.histories.clear()
+    Manager.smart_refresh()
+    assert int(state.cache.get(Manager.REFRESHED_AT_CACHE_KEY)) == 1000
+    assert Manager._scripts_supported is True
+
+    def lost(cls, script, keys, args):
+        raise BaseParser.parse_error("CROSSSLOT Keys in request don't hash to the same slot")
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(lost))
+    state.clock[0] = 1060
+    Manager.smart_refresh()
+    assert not state.cache.exists(Manager.REFRESHED_AT_CACHE_KEY)
+    assert Manager._scripts_supported is False
+
+
+def test_the_script_probe_runs_once_per_process_and_a_transient_failure_is_not_remembered(state, monkeypatch):
+    probes = []
+    loading = [True]
+
+    def probing(cls, script, keys, args):
+        if script == Manager.PROBE_SCRIPT:
+            probes.append(keys)
+            if loading[0]:
+                raise redis.ResponseError("LOADING Redis is loading the dataset in memory")
+        return run_script(state.cache, script, keys, args)
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(probing))
+    departing(state)
+    Manager.smart_refresh()
+    # 瞬时错误：本轮失败，不推进游标，也不记成「跑不了脚本」
+    assert json.loads(state.cache.get(Manager.IDS_CACHE_KEY)) == [1, 2]
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+    assert Manager._scripts_supported is None
+
+    loading[0] = False
+    state.clock[0] = 1060
+    Manager.smart_refresh()
+    state.clock[0] = 1120
+    state.histories.clear()
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert 1 in marks(state)
+    # 探测拿的是发布用到的同一组键，进程里成功一次后不再探测
+    assert probes[1:] == [[Manager.PUBLICATION_GENERATION_CACHE_KEY, Manager.IDS_CACHE_KEY, DEPARTED_KEY]]
+
+
+@pytest.mark.parametrize("failure", [redis.ConnectionError("connection reset"), redis.TimeoutError("timed out")])
+def test_a_connection_failure_of_the_script_fails_the_round_instead_of_bypassing_it(state, monkeypatch, failure):
+    # 网络抖动不是「不提供 EVAL」：本轮失败，不写、不推进游标、不写完成时刻，下一轮重试
+    def flaky(cls, script, keys, args):
+        if script == Manager.PUBLISH_SCRIPT:
+            raise failure
+        return run_script(state.cache, script, keys, args)
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(flaky))
+    departing(state)
+    Manager.smart_refresh()
+    assert json.loads(state.cache.get(Manager.IDS_CACHE_KEY)) == [1, 2]
+    assert marks(state) == {}
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+    assert not state.cache.exists(Manager.REFRESHED_AT_CACHE_KEY)
+
+
+def test_a_script_error_other_than_a_missing_eval_is_not_taken_for_one(state, monkeypatch):
+    def broken_script(cls, script, keys, args):
+        raise redis.ResponseError("ERR Error running script")
+
+    monkeypatch.setattr(Manager, "_eval", classmethod(broken_script))
+    departing(state)
+    Manager.smart_refresh()
+    assert json.loads(state.cache.get(Manager.IDS_CACHE_KEY)) == [1, 2]
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+
+
+def test_a_quiet_round_records_that_it_completed(state):
+    state.histories.clear()
+    state.clock[0] = 1000.6
+    Manager.smart_refresh()
+    assert int(state.cache.get(Manager.REFRESHED_AT_CACHE_KEY)) == 1000
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+
+
+def test_a_round_that_publishes_records_that_it_completed(state):
+    departing(state)
+    Manager.smart_refresh()
+    assert int(state.cache.get(Manager.REFRESHED_AT_CACHE_KEY)) == 1000
+
+
+def test_a_round_that_fails_does_not_record_that_it_completed(state):
+    departing(state)
+    state.get_strategies.side_effect = RuntimeError("read failed")
+    Manager.smart_refresh()
+    assert not state.cache.exists(Manager.REFRESHED_AT_CACHE_KEY)
+
+
+def test_full_refresh_writes_no_mark(state):
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    state.cache.set(
+        Manager.CACHE_KEY_TEMPLATE.format(strategy_id=2), json.dumps({**strategy(2), "bk_tenant_id": "system"})
+    )
+    state.model_filter.return_value.values_list.return_value = []
+    Manager.refresh_strategy_ids([state.current])
+    assert Manager.get_strategy_ids() == [1]
+    assert not state.cache.exists(DEPARTED_KEY)
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("01", {"bk_tenant_id": "system", "departed_at": 1, "record_revision": 1, "state": "disabled", "version": 1}),
+        ("1", {"bk_tenant_id": "system", "departed_at": 1, "record_revision": 1, "state": "disabled"}),
+        ("1", {"bk_tenant_id": "", "departed_at": 1, "record_revision": 1, "state": "disabled", "version": 1}),
+        ("1", {"bk_tenant_id": "system", "departed_at": 1.0, "record_revision": 1, "state": "disabled", "version": 1}),
+        ("1", {"bk_tenant_id": "system", "departed_at": 1, "record_revision": True, "state": "disabled", "version": 1}),
+        ("1", {"bk_tenant_id": "system", "departed_at": 1, "record_revision": 1, "state": "paused", "version": 1}),
+        (
+            "1",
+            {
+                "bk_tenant_id": "system",
+                "changed_at": 0,
+                "departed_at": 1,
+                "record_revision": 1,
+                "state": "disabled",
+                "version": 1,
+            },
+        ),
+    ],
+)
+def test_alarmd_reading_skips_marks_off_the_contract(field, value):
+    # 对照：这条读法确实会跳过不合合同的值，上面用例里「能解开」才有意义
+    assert alarmd_decodes(field, json.dumps(value)) is None
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# 写完成时刻之前复查近期有标记的策略（不写历史的重新启用、启用的事务晚于读到它的那一轮提交、那一轮没构建成）
+# ---------------------------------------------------------------------------------------------------------------
+def test_departed_at_is_taken_after_the_last_database_check(state):
+    # 每次查库耗时 5 秒：departed_at 不能早于写标记之前那次复查结束的时刻，否则复查期间开始的一轮会读不到这条标记
+    departing(state)
+    checked = []
+
+    def slow_query(*args, **kwargs):
+        state.clock[0] += 5
+        checked.append(state.clock[0])
+        return DEFAULT
+
+    state.model_filter.side_effect = slow_query
+    Manager.smart_refresh()
+    assert marks(state)[1]["departed_at"] >= checked[-1]
+
+
+def test_a_quiet_round_without_recent_marks_does_not_query_the_database(state):
+    state.histories.clear()
+    put_mark(state, 3, 1000 - Manager.DEPARTED_RECHECK_SECONDS - 1)
+    Manager.smart_refresh()
+    state.model_filter.assert_not_called()
+    state.get_strategies.assert_not_called()
+    assert int(state.cache.get(Manager.REFRESHED_AT_CACHE_KEY)) == 1000
+
+
+def test_a_quiet_round_relists_a_recently_marked_strategy_enabled_without_history(state, monkeypatch):
+    state.histories.clear()
+    state.cache.set(Manager.IDS_CACHE_KEY, "[2]")
+    put_mark(state, 1, 990)
+    state.strategy_biz[1] = 3
+    monkeypatch.setattr(Manager, "get_disabled_bkms_biz_ids", classmethod(lambda cls: {-5}))
+    state.get_strategies.return_value = [strategy(1, biz=3)]
+    Manager.smart_refresh()
+    state.get_strategies.assert_called_once_with({3})
+    # 判据与全量加回相同：停用空间里的策略不列回
+    state.model_filter.return_value.exclude.assert_any_call(bk_biz_id__in={-5})
+    assert set(Manager.get_strategy_ids()) == {1, 2}
+    assert marks(state) == {}
+    assert int(state.cache.get(Manager.REFRESHED_AT_CACHE_KEY)) == 1000
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1000
+
+
+def test_a_recently_marked_strategy_not_listed_again_withholds_the_refresh_time(state, monkeypatch, caplog):
+    # 本轮历史最后一笔是启用、库里还没启用（事务未提交）：列不回去，不写完成时刻，计数并记原因
+    withheld = Mock()
+    monkeypatch.setattr(module.metrics, "ALARM_CACHE_STRATEGY_REFRESH_TIME_WITHHELD_COUNT", withheld)
+    state.cache.set(Manager.IDS_CACHE_KEY, "[2]")
+    put_mark(state, 1, 990)
+    state.cache.set(Manager.REFRESHED_AT_CACHE_KEY, 950)
+    state.histories[:] = [history(1, "update", 42, 995, dict(state.current))]
+    state.model_filter.return_value.values_list.return_value = []
+    state.get_strategies.return_value = [strategy(2)]
+    with caplog.at_level("WARNING", logger="cache"):
+        Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert 1 in marks(state)
+    assert int(state.cache.get(Manager.REFRESHED_AT_CACHE_KEY)) == 950
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1000
+    withheld.labels.assert_called_once_with(reason="DEPARTED_STRATEGY_NOT_RELISTED")
+    withheld.labels.return_value.inc.assert_called_once_with()
+    assert "refresh time withheld, reason=DEPARTED_STRATEGY_NOT_RELISTED, strategies=[1]" in caplog.text
+
+
+def test_a_recent_disable_after_an_enable_in_the_same_round_does_not_withhold(state):
+    # 本轮历史里先启用后停用：最后一笔是停用，照常写新标记和完成时刻
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    state.cache.set(
+        Manager.CACHE_KEY_TEMPLATE.format(strategy_id=1), json.dumps({**state.current, "bk_tenant_id": "system"})
+    )
+    put_mark(state, 1, 950)
+    state.histories[:] = [
+        history(1, "update", 42, 960, dict(state.current)),
+        history(1, "update", 43, 970, {**state.current, "is_enabled": False}),
+    ]
+    state.model_filter.return_value.values_list.return_value = []
+    state.get_strategies.return_value = [strategy(2)]
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert marks(state)[1]["record_revision"] == 43
+    assert int(state.cache.get(Manager.REFRESHED_AT_CACHE_KEY)) == 1000
+
+
+def test_a_round_reads_the_generation_before_it_looks_up_recently_marked_strategies(state):
+    # 本轮查到 1 又启用了；查完之后它又被停用，另一轮把它留在列表外并写了新标记。本轮按旧结果列回去的写入要被代号拦下
+    state.histories.clear()
+    state.cache.set(Manager.IDS_CACHE_KEY, "[2]")
+    put_mark(state, 1, 990)
+    state.model_filter.return_value.values_list.return_value = [1]
+    state.get_strategies.return_value = [state.current, strategy(2)]
+    lookup = state.model_filter.return_value.values_list.side_effect
+    newer = Manager.encode_departed_mark("disabled", 77, 1001, "system", 1000)
+
+    def disabled_again_after_the_lookup(*fields, **kwargs):
+        rows = lookup(*fields, **kwargs)
+        if fields == ("id", "bk_biz_id"):
+            assert Manager.publish_strategy_ids(Manager.read_publication_generation(), {2}, [], {"1": newer})
+        return rows
+
+    state.model_filter.return_value.values_list.side_effect = disabled_again_after_the_lookup
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert marks(state)[1]["record_revision"] == 77
+    assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 900
+    assert not state.cache.exists(Manager.REFRESHED_AT_CACHE_KEY)
+
+
+def test_a_recently_marked_strategy_deleted_in_the_round_does_not_withhold(state):
+    # 停用留下标记之后又删除：本轮历史最后一笔是删除，改写成 deleted 标记，照常写完成时刻
+    state.cache.set(Manager.IDS_CACHE_KEY, "[2]")
+    put_mark(state, 1, 950)
+    state.histories[:] = [history(1, "delete", 44, 970, {})]
+    state.model_filter.return_value.values_list.return_value = []
+    state.get_strategies.return_value = [strategy(2)]
+    put_group(state, "old", [1])
+    Manager.smart_refresh()
+    assert Manager.get_strategy_ids() == [2]
+    assert marks(state)[1]["state"] == "deleted"
+    assert int(state.cache.get(Manager.REFRESHED_AT_CACHE_KEY)) == 1000
+
+
+def test_a_recently_marked_strategy_still_in_the_list_counts_as_listed(state):
+    # 判据是发布出去的列表，不是本轮构建的策略：还在列表里的（本轮没构建它），标记照删，完成时刻照写
+    state.histories.clear()
+    state.cache.set(Manager.IDS_CACHE_KEY, "[1, 2]")
+    put_mark(state, 1, 990)
+    state.get_strategies.return_value = [strategy(2)]
+    Manager.smart_refresh()
+    assert set(Manager.get_strategy_ids()) == {1, 2}
+    assert marks(state) == {}
+    assert int(state.cache.get(Manager.REFRESHED_AT_CACHE_KEY)) == 1000

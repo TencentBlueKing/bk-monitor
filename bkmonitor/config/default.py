@@ -608,6 +608,7 @@ APM_APDEX_T_VALUE = 800
 APM_SAMPLING_PERCENTAGE = 100
 APM_APP_QPS = 500
 
+# APM 和 RUM 应用事件共用同一个上报目标。
 APM_CUSTOM_EVENT_REPORT_CONFIG = {}
 
 # 新建应用时，指定存储集群的路由规则
@@ -733,8 +734,6 @@ RUM_APP_DEFAULT_ES_RETENTION = 7
 RUM_APP_DEFAULT_ES_SLICE_LIMIT = 100
 RUM_APP_DEFAULT_ES_REPLICAS = 0
 RUM_APP_DEFAULT_ES_SHARDS = 3
-
-RUM_CUSTOM_EVENT_REPORT_CONFIG = {}
 
 # ==============================================================================
 # elasticsearch for fta
@@ -1911,6 +1910,9 @@ ES_CLUSTER_BLACKLIST = []
 # BCS 数据合流配置， 默认为 不启用
 BCS_DATA_CONVERGENCE_CONFIG = {}
 
+# BCS 全量导入时经确认的规则改名，键和值分别为 rule/ 下的旧、新相对路径。
+BCS_RULE_PATH_MIGRATIONS = {}
+
 # 独立的vm集群的空间列表
 SINGLE_VM_SPACE_ID_LIST = []
 
@@ -2049,6 +2051,7 @@ SYNC_BKBASE_META_SUPPORTED_STORAGE_TYPES = ["mysql", "tspider", "hdfs"]
 # access数据批量处理
 ACCESS_DATA_BATCH_PROCESS_SIZE = 50000
 ACCESS_DATA_BATCH_PROCESS_THRESHOLD = 0
+ACD_SINGLE_TIMESTAMP_STRATEGY_IDS = []
 
 # metadata请求es超时配置, 单位为秒，默认10秒
 # 格式: {default: 10, 集群域名: 20}
@@ -2129,10 +2132,6 @@ ENABLED_TARGET_CACHE_BK_BIZ_IDS = []
 
 # k8s灰度列表，关闭灰度: [0] 或删除该配置
 K8S_V2_BIZ_LIST = []
-
-# K8s 列表/趋势 PromQL 查询优化灰度开关（False 时仅对白名单业务灰度开启，True 时全量开启）
-K8S_LIST_QUERY_OPTIMIZE_ENABLED = False
-K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST = []
 
 # RUM 灰度列表，关闭灰度: [0] 或删除该配置
 RUM_BIZ_LIST = []

@@ -22,16 +22,28 @@ from requests.adapters import HTTPAdapter
 from urllib3.response import HTTPResponse
 
 from bkmonitor.trace.requests import requests_response_hook
+from bkmonitor.trace.utils import is_blueking_success
 
 
 @pytest.mark.parametrize(
-    ("code", "stream", "expected_status"),
-    [(0, False, StatusCode.OK), (91, False, StatusCode.ERROR), (91, True, StatusCode.UNSET)],
+    ("code", "stream", "expected_status", "result"),
+    [
+        (0, False, StatusCode.OK, None),
+        (91, False, StatusCode.ERROR, None),
+        (91, True, StatusCode.UNSET, None),
+        # 数据平台成功时 code 为 1500200，result 为 true
+        ("1500200", False, StatusCode.OK, True),
+        (0, False, StatusCode.ERROR, False),
+    ],
 )
-def test_requests_span_enrichment(monkeypatch, code, stream, expected_status):
+def test_requests_span_enrichment(monkeypatch, code, stream, expected_status, result):
+    body = {"code": code, "message": "fixture response", "errors": "fixture"}
+    if result is not None:
+        body["result"] = result
+
     def send(adapter, request, **kwargs):
         raw = HTTPResponse(
-            body=BytesIO(json.dumps({"code": code, "message": "fixture response", "errors": "fixture"}).encode()),
+            body=BytesIO(json.dumps(body).encode()),
             headers={"x-bkapi-request-id": "fixture-request-id"},
             status=200,
             preload_content=False,
@@ -70,3 +82,21 @@ def test_requests_span_enrichment(monkeypatch, code, stream, expected_status):
     finally:
         instrumentor.uninstrument()
         provider.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"result": True, "code": 200}, True),
+        ({"result": True, "code": "1500200"}, True),
+        ({"result": False, "code": 0}, False),
+        ({"code": 0}, True),
+        ({"code": "00"}, True),
+        ({"code": 200}, True),
+        ({"code": 91}, False),
+        ({"result": "true", "code": 91}, False),
+        ({}, True),
+    ],
+)
+def test_is_blueking_success(body, expected):
+    assert is_blueking_success(body) is expected

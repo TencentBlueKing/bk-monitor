@@ -1,9 +1,10 @@
 .timeline-view-header {
   /* 滚动卡片内容区时固定在顶部，作为该 View 区块的粘性表头；
      后续 tabs 与事件表头按它的 44px 高度依次下移吸顶。
-     滚动容器 .rum-detail-card 有 24px 上内边距，用负 top 抵消，使吸附位置紧贴抽屉 tab 下缘 */
+     滚动容器 .rum-detail-card 有 24px 上内边距，用负 top 抵消，使吸附位置紧贴抽屉 tab 下缘；
+     顶部吸顶的筛选栏高度由 TimelineViewList 以 --timeline-sticky-top 注入，View 头部吸顶在其下方 */
   position: sticky;
-  top: -24px;
+  top: calc(-24px + var(--timeline-sticky-top, 0px));
   z-index: 4;
   display: flex;
   flex: 0 0 auto;
@@ -124,7 +125,7 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    font-family: Menlo, monospace;
+    font-family: Menlo, Monaco, Consolas, 'Courier New', monospace;
     font-size: 13px;
     font-weight: 700;
     line-height: 20px;
@@ -290,9 +291,17 @@
     align-items: center;
     min-width: 0;
 
+    /* 设计稿两个入口均为 12×12 容器内嵌 9×9 字形：固定 12×12 容器并居中字形，
+       复制图标字形仅占 0.75em（按 12px 字号渲染为 9px），详情图标字形占满 1em（按 9px 字号渲染） */
     .view-url-icon {
+      display: inline-flex;
       flex-shrink: 0;
-      font-size: 12px;
+      align-items: center;
+      justify-content: center;
+      width: 12px;
+      height: 12px;
+      font-size: 9px;
+      line-height: 1;
       color: #49576b;
       cursor: pointer;
 
@@ -301,9 +310,9 @@
       }
     }
 
-    /* 复制入口图标按设计稿为 16px，详情入口仍为 12px */
     .icon-mc-copy {
-      font-size: 16px;
+      padding-top: 2px;
+      font-size: 12px;
     }
 
     .url-ellipsis {
@@ -318,8 +327,9 @@
       min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
-      font-family: 'Roboto Mono', monospace;
+      font-family: 'Roboto Mono', Menlo, Monaco, Consolas, 'Courier New', monospace;
       font-size: 11px;
+      font-weight: 400;
       line-height: 20px;
       color: #49576b;
       white-space: nowrap;

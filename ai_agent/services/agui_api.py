@@ -1,6 +1,7 @@
 """Session and message contracts used by the AG-UI HTTP endpoints."""
 
 from collections import deque
+from copy import deepcopy
 import hashlib
 import logging
 import time
@@ -11,7 +12,7 @@ from django.core.exceptions import ImproperlyConfigured
 from rest_framework.exceptions import NotFound
 
 from ai_agent.core.session_ownership import _conflicting_owner
-from ai_agent.services.agui import ChatRun
+from ai_agent.services.agui import ChatRun, normalize_duration_ms
 from ai_agent.services.agui_history import (
     EVIDENCE_SCOPES_KEY,
     HISTORY_SCOPE_KEY,
@@ -20,13 +21,22 @@ from ai_agent.services.agui_history import (
     WEB_STOPPED_KEY,
     AguiSessionHistory,
     EvidenceScopes,
+    WebHistory,
     alert_context_ids,
     history_list,
     record_has_tool_calls,
 )
 from ai_agent.services.alert_questions import record_recent_question
-from ai_agent.services.card_followup import resolve_followup, split_followup_input
+from ai_agent.services.card_followup import (
+    extract_explicit_alert_ids,
+    extract_explicit_trace_ids,
+    is_trace_drilldown_question,
+    resolve_followup,
+    resolve_recent_trace_targets,
+    split_followup_input,
+)
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, hydrate_history_records
+from ai_agent.services.manual_alert import manual_message
 
 logger = logging.getLogger("ai_whale")
 _PRIVATE_FIELDS = {EVIDENCE_SCOPES_KEY, HISTORY_SCOPE_KEY, NO_EVIDENCE_KEY, UNVERIFIED_EVIDENCE_KEY, WEB_STOPPED_KEY}
@@ -348,6 +358,7 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
         "user",
     }
     result = []
+    private = _PRIVATE_FIELDS | {"manual_alert_task"}
     for record, bucket in zip(records, buckets):
         if record.get("role") not in roles:
             continue
@@ -366,12 +377,29 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
                     placeholder["session_code"] = record["session_code"]
                 result.append(placeholder)
             continue
-        builtin = prop.get("builtin_property") or {}
-        extra = prop.get("extra")
-        if isinstance(extra, dict) and _PRIVATE_FIELDS.intersection(extra):
-            public = {key: value for key, value in extra.items() if key not in _PRIVATE_FIELDS}
-            record = {**record, "property": {**prop, "extra": public}}
-        result.append({**builtin, **record})
+        item = deepcopy(record)
+        item_prop = item.get("property") if isinstance(item.get("property"), dict) else {}
+        builtin = item_prop.get("builtin_property") if isinstance(item_prop.get("builtin_property"), dict) else {}
+        extra = item_prop.get("extra")
+        if isinstance(extra, dict) and private.intersection(extra):
+            item_prop["extra"] = {key: value for key, value in extra.items() if key not in private}
+        if item.get("role") == "user":
+            item, _ = manual_message(item, session_code=session_code, username=username, bk_biz_id=bk_biz_id)
+        merged = {**builtin, **item} if builtin else item
+        for container in (builtin or None, merged):
+            if not isinstance(container, dict):
+                continue
+            if "duration" in container:
+                container["duration"] = normalize_duration_ms(container["duration"])
+            additional = container.get("additional_kwargs")
+            if isinstance(additional, dict) and "duration" in additional:
+                additional["duration"] = normalize_duration_ms(additional["duration"])
+            tool_calls = container.get("tool_calls")
+            if isinstance(tool_calls, list):
+                for tc in tool_calls:
+                    if isinstance(tc, dict) and "duration" in tc:
+                        tc["duration"] = normalize_duration_ms(tc["duration"])
+        result.append(merged)
     return hydrate_history_records(
         result,
         session_code=str(session_code or ""),
@@ -410,18 +438,24 @@ def prepare_history(
     except NotFound as error:
         raise ValueError("会话不可用") from error
     # 遍历到最后一页确认当前轮次。只为短问保留相邻问答，另记近期短问题，避免长期会话累积大段工具结果。
-    user = last = previous = None
+    user = last = previous = prev_assistant = prev_user = None
     recent_questions = deque(maxlen=32)
     scopes = EvidenceScopes()
     records = interface.iter_chat_session_contents(session_code, username=username)
+    web_progress_id = None
     if history_filter is not None:
         original = list(records)
         records = history_filter(session, original)
+        if isinstance(records, WebHistory):
+            web_progress_id = records.progress_id
+            records = records.records
     for record in records:
         scopes.observe(record)
         record_recent_question(recent_questions, record)
         if record.get("role") == "user":
             previous = None
+            prev_user = user
+            prev_assistant = last if last and last.get("role") in ("assistant", "ai") else None
             # 动态推荐的问题没有固定句式。这里只保留相邻记录，是否属于本轮推荐由服务端校验。
             text = record.get("content")
             if (
@@ -453,6 +487,9 @@ def prepare_history(
     history.alert_reader = alert_reader
     if history_filter is not None:
         history.model_records = records
+    # 使用平台保存的消息标识，避免同一条消息用不同请求参数重放时更换幂等键。
+    _, origin = manual_message(user, session_code=session_code, username=username, bk_biz_id=bk_biz_id)
+    history.user_message_id = str(origin)
     if isinstance(session, dict) and isinstance(session.get("data"), dict):
         history.is_temporary = bool(session["data"].get("is_temporary", False))
     # 引用、指令及标签会改变完整提问。普通告警入口附带的业务和告警定位信息不影响问法。
@@ -470,6 +507,7 @@ def prepare_history(
         if previous and history_filter is not None and not _previous_turn_kept(original, records, previous[0]):
             previous = None
         history.previous_exchange = previous
+        history.manual_progress_id = web_progress_id
     history.recent_questions = frozenset(recent_questions)
     _, ref = split_followup_input(history.user_input)
     if ref:
@@ -488,6 +526,36 @@ def prepare_history(
         history.followup_context = resolve_followup(
             ref, session_code=session_code, username=username, bk_biz_id=bk_biz_id
         )
+    elif last is user and is_trace_drilldown_question(history.user_input):
+        history.trace_drilldown = True
+        if (
+            history_filter is not None
+            and prev_user is not None
+            and not _previous_turn_kept(original, records, prev_user)
+        ):
+            prev_assistant = None
+        explicit_tids = extract_explicit_trace_ids(history.user_input)
+        explicit_alerts = extract_explicit_alert_ids(history.user_input) | {
+            str(aid).strip() for aid in alert_context_ids(None, history.user_input) if aid not in (None, "")
+        }
+        context_alerts = {
+            str(aid).strip() for aid in alert_context_ids(history.alert_context, "") if aid not in (None, "")
+        }
+        expected_alerts = explicit_alerts or context_alerts
+        targets_ctx = resolve_recent_trace_targets(
+            prev_assistant,
+            session_code=session_code,
+            username=username,
+            bk_biz_id=bk_biz_id,
+            trace_ids=explicit_tids,
+            expected_alert_ids=expected_alerts,
+        )
+        # 不提前写入 followup_context，避免屏蔽 plain_turn 与动态推荐追问的告警绑定校验。
+        if explicit_tids:
+            if isinstance(targets_ctx, dict) and targets_ctx.get("mode") in {"unique", "multiple", "permission_denied"}:
+                history.trace_drilldown_context = targets_ctx
+        elif targets_ctx is not None:
+            history.trace_drilldown_context = targets_ctx
     if run is None:
         ChatRun.reconcile_web(session_code, username, lambda: (user, last))
         run = ChatRun(session_code, username, user_message=user)

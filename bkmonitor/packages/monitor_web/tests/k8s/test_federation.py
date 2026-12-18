@@ -13,7 +13,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth.models import AnonymousUser
-from django.test import TestCase, override_settings
+from django.test import TestCase
 from django.urls import resolve
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
@@ -38,7 +38,6 @@ from monitor_web.k8s.resources import (
 from monitor_web.k8s.views import ResourcesViewSet
 
 
-@override_settings(K8S_LIST_QUERY_OPTIMIZE_ENABLED=True, K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST=[])
 class TestFederatedResources(TestCase):
     databases = {"default", "monitor_api"}
     proxy, member_a, member_b, standalone, foreign, removed = (f"BCS-K8S-{number}" for number in range(92001, 92007))
@@ -332,7 +331,19 @@ class TestFederatedResources(TestCase):
             ):
                 meta = load_resource_meta(resource_type, 2, self.proxy)
                 meta.get_from_promql(1, 60, order_by="node_cpu_seconds_total")
-                ResourceTrendResource().get_series_with_promql("node_cpu_seconds_total", 1, 60, 2)
+                ResourceTrendResource()(
+                    {
+                        "bk_biz_id": 2,
+                        "bcs_cluster_id": self.proxy,
+                        "resource_type": resource_type,
+                        "resource_list": ["node"],
+                        "column": "node_cpu_seconds_total",
+                        "method": "count",
+                        "start_time": 1,
+                        "end_time": 60,
+                        "filter_dict": {},
+                    }
+                )
                 self.assertEqual(query.call_count, 2)
                 for call in query.call_args_list:
                     self.assertFalse(call.args[0].get("match"))
@@ -375,7 +386,7 @@ class TestFederatedResources(TestCase):
             {"dimensions": {"namespace": namespace, "pod_name": pod}, "datapoints": [[value, 60000]]}
             for namespace, pod, value in (("alpha", "app", 1), ("beta", "app", 2), ("alpha", "legacy", 3))
         ]
-        with patch.object(ResourceTrendResource, "get_series_with_promql", return_value=series) as query:
+        with patch("monitor_web.k8s.resources.query_k8s_promql_series", return_value=series) as query:
             trends = ResourceTrendResource()(
                 {
                     "bk_biz_id": 2,
@@ -389,7 +400,7 @@ class TestFederatedResources(TestCase):
                     "filter_dict": {},
                 }
             )
-        promql = query.call_args.args[0]
+        promql = query.call_args.kwargs["promql"]
         self.assertIn('namespace="alpha",pod_name="app"', promql)
         self.assertIn('namespace="beta",pod_name="app"', promql)
         self.assertEqual(
@@ -851,15 +862,15 @@ class TestFederatedResources(TestCase):
                     "end_time": 60,
                     "filter_dict": {},
                 }
-                with patch.object(ResourceTrendResource, "get_series_with_promql", return_value=series) as query:
+                with patch("monitor_web.k8s.resources.query_k8s_promql_series", return_value=series) as query:
                     trends = ResourceTrendResource()(params)
                 self.assertEqual(
                     {item["resource_name"]: item[column]["datapoints"] for item in trends},
                     {f"alpha|{name}": [[3, 60000]], f"beta|{name}": [[9, 60000]]},
                 )
-                self.assertIn('namespace="alpha"', query.call_args.args[0])
-                self.assertIn('namespace="beta"', query.call_args.args[0])
-                with patch.object(ResourceTrendResource, "get_series_with_promql", return_value=series[:1]):
+                self.assertIn('namespace="alpha"', query.call_args.kwargs["promql"])
+                self.assertIn('namespace="beta"', query.call_args.kwargs["promql"])
+                with patch("monitor_web.k8s.resources.query_k8s_promql_series", return_value=series[:1]):
                     legacy = ResourceTrendResource()({**params, "resource_list": ["api"]})
                 self.assertEqual(legacy[0]["resource_name"], name)
 

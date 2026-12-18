@@ -14,18 +14,33 @@ import abc
 from core.drf_resource.base import Resource
 from opentelemetry import trace
 from opentelemetry.trace.status import Status, StatusCode
-from bkmonitor.utils.request import get_request_username
+from bkmonitor.utils.request import get_request, get_request_username
 
 from core.drf_resource.exceptions import record_exception
 
 
 tracer = trace.get_tracer(__name__)
 
+# 调用方通过请求头 `X-Bkm-Fault-Tolerance: strict` 关闭容错：异常原样抛出，不再替换为默认数据。
+# 适用于需要区分「查询失败」与「查询成功但无数据」的自动化调用方；未携带该请求头时行为不变。
+FAULT_TOLERANCE_HEADER = "HTTP_X_BKM_FAULT_TOLERANCE"
+FAULT_TOLERANCE_STRICT = "strict"
+
+
+def is_fault_tolerance_disabled() -> bool:
+    """当前请求是否要求关闭容错（出错即报错）。没有请求上下文时保持容错。"""
+    request = get_request(peaceful=True)
+    if request is None:
+        return False
+    value = getattr(request, "META", {}).get(FAULT_TOLERANCE_HEADER, "")
+    return str(value).strip().lower() == FAULT_TOLERANCE_STRICT
+
 
 class FaultTolerantResource(Resource, abc.ABC):
     """
     支持异常容错的 Resource，将异常捕获并记录到调用链，返回默认数据。
     适用于对异常不敏感的场景，例如检索类场景，抛出大部分预期内异常（例如无数据）或者部分后台异常，但用户无需关注。
+    请求携带 `X-Bkm-Fault-Tolerance: strict` 时不容错，异常照常抛出，见 `is_fault_tolerance_disabled`。
     """
 
     DEFAULT_RESPONSE_DATA: Any = None
@@ -71,8 +86,8 @@ class FaultTolerantResource(Resource, abc.ABC):
                 # Set status in case exception was raised
                 span.set_status(Status(status_code=StatusCode.ERROR, description=exc_desc))
 
-                if self._is_validate_request_data_finished:
-                    # 非参数校验环节抛出的异常，均视为可容忍异常，返回默认数据。
+                if self._is_validate_request_data_finished and not is_fault_tolerance_disabled():
+                    # 非参数校验环节抛出的异常，均视为可容忍异常，返回默认数据；调用方要求不容错时照常抛出。
                     return self.handle_response_data(validated_request_data)
 
                 raise

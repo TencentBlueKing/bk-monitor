@@ -62,6 +62,7 @@ def builders():
         "math": math,
         "logging": logging,
         "arrow": arrow,
+        "promql_parser": Mock(),  # Selector budgets are tested against the real parser in test_trend_batching.
         "encode_basestring": encode_basestring,
         "K8sResourceNotFound": ValueError,
         "MultiWorkloadError": ValueError,
@@ -70,11 +71,7 @@ def builders():
         "get_interval_number": lambda *_args, **_kwargs: 60,
         "time_interval_align": lambda ts, interval: ts - (ts % interval) if interval else ts,
         "timezone": SimpleNamespace(get_current_timezone_name=lambda: "Asia/Shanghai"),
-        "settings": SimpleNamespace(
-            K8S_LIST_QUERY_OPTIMIZE_ENABLED=True,
-            K8S_LIST_QUERY_OPTIMIZE_BIZ_WHITE_LIST=[],
-            POINT_PRECISION=6,
-        ),
+        "settings": SimpleNamespace(POINT_PRECISION=6),
         "PrometheusTimeSeriesDataSource": SimpleNamespace(filter_dict_to_promql_match=lambda _f: ""),
         "get_cookies_filter": lambda: {},
         "gpu_or": lambda metric, filters: f"{metric}{{{filters}}}",
@@ -108,7 +105,6 @@ def builders():
             "agg_interval",
             "_resource_names",
             "window_metrics",
-            "use_legacy_promql",
             "federated_resource_filter",
             "resource_field_list",
             "set_agg_interval",
@@ -120,7 +116,6 @@ def builders():
             "meta_prom_by_sort",
             "_classify_promql_series",
             "_lines_to_resource_objs",
-            "_series_to_resource_objs",
             "get_from_promql",
             "get_resource_name",
             "clean_resource_obj",
@@ -156,9 +151,9 @@ def builders():
         "ResourceTrendResource",
         {
             "perform_request",
-            "build_namespaced_trend_query",
+            "build_namespaced_trend_queries",
+            "batch_trend_queries",
             "iter_namespaced_trend_series",
-            "get_series_with_promql",
             "format_trend_result",
         },
     )

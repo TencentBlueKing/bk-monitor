@@ -17,8 +17,8 @@ from alarm_backends.core.alert import Alert
 from alarm_backends.service.alert.enricher import BaseAlertEnricher
 from alarm_backends.service.fta_action.tasks.alert_assign import AlertAssigneeManager
 from bkmonitor.documents import AlertLog
-from constants.action import AssignMode
-from constants.alert import AI_ANALYZE_TAG, NOISE_TAG
+from constants.action import AssignMode, NoiseScope
+from constants.alert import AI_ANALYZE_TAG, AI_SUPPRESSED_TAG, DISPATCH_SUPPRESSED_TAG, NOISE_TAG
 from core.prometheus import metrics
 
 logger = logging.getLogger("alert.builder")
@@ -73,12 +73,30 @@ class AssignInfoEnricher(BaseAlertEnricher):
                 if assign_manager.matched_rule_info["severity"]:
                     alert.update_severity_source(assign_manager.severity_source)
                     alert.update_severity(assign_manager.matched_rule_info["severity"])
-                alert.update_extra_info("matched_rule_info", assign_manager.matched_rule_info)
-                tags = list(assign_manager.matched_rule_info["additional_tags"])
-                dispatch_result = assign_manager.matched_rule_info.get("dispatch_result", {})
-                if dispatch_result.get("ai_analysis"):
+                matched = assign_manager.matched_rule_info
+                dispatch_result = matched.get("dispatch_result", {})
+                scopes = dispatch_result.get("noise_scopes", [])
+                if NoiseScope.DISPATCH in scopes:
+                    # 旧执行端只看 noise。仅快照带停发兼容位，标签、调试与流水仍使用实际方向。
+                    matched = {**matched, "dispatch_result": {**dispatch_result, "noise": True}}
+                alert.update_extra_info("matched_rule_info", matched)
+                tags = list(matched["additional_tags"])
+                if dispatch_result.get("ai_analysis") and NoiseScope.AI not in scopes:
                     tags.append({"key": AI_ANALYZE_TAG, "value": "true"})
-                if dispatch_result.get("noise"):
+                if scopes:
+                    directions = []
+                    if NoiseScope.DISPATCH in scopes:
+                        tags.append({"key": DISPATCH_SUPPRESSED_TAG, "value": "true"})
+                        directions.append(_("告警分派"))
+                    if NoiseScope.AI in scopes:
+                        tags.append({"key": AI_SUPPRESSED_TAG, "value": "true"})
+                        directions.append(_("AI 分析"))
+                    alert.add_log(
+                        op_type=AlertLog.OpType.DISPATCH_NOISE,
+                        description=_("命中噪声规则，已跳过【{}】。").format("、".join(directions)),
+                        time=evaluated_at,
+                    )
+                elif dispatch_result.get("noise"):
                     tags.append({"key": NOISE_TAG, "value": "true"})
                     alert.add_log(
                         op_type=AlertLog.OpType.DISPATCH_NOISE,

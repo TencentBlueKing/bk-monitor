@@ -12,7 +12,6 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from apm_web.llm.adapter.utils import safe_parse
 from constants.apm import OtlpKey
 
 
@@ -21,62 +20,6 @@ class TraceSummary:
 
     _TEXT_PART_TYPES = {"", "text", "input_text", "output_text"}
     _OUTPUT_PREVIEW_KEYS = ("text", "reasoning", "tool_call", "tool_result")
-
-    @staticmethod
-    def main_agent(spans: list[dict[str, Any]]) -> dict[str, Any] | None:
-        """从首尾预览或完整链路选末次外层调用。子 Agent 可能晚于父级结束。"""
-        agents: list[dict[str, Any]] = [
-            span
-            for span in spans
-            if span.get("span_id")
-            and (span.get("attributes") or {}).get("gen_ai.operation.name") in ("invoke_agent", "invoke_workflow")
-        ]
-        if len(agents) <= 1:
-            return agents[0] if agents else None
-        parents: dict[str, str | None] = {
-            span["span_id"]: span.get("parent_span_id") for span in spans if span.get("span_id")
-        }
-        agent_ids: set[str] = {span["span_id"] for span in agents}
-
-        def is_outer(span: dict[str, Any]) -> bool:
-            parent = span.get("parent_span_id")
-            seen: set[str] = set()
-            while parent and parent not in seen:
-                if parent in agent_ids:
-                    return False
-                seen.add(parent)
-                parent = parents.get(parent)
-            return True
-
-        return max(
-            filter(is_outer, agents),
-            key=lambda span: (span.get("end_time") or 0, -(span.get("start_time") or 0)),
-            default=None,
-        )
-
-    @classmethod
-    def has_final_answer(cls, agent: dict[str, Any]) -> bool | None:
-        """未采集或无法解析时返回 None。不能用预览中的推理、工具兜底。"""
-        raw = agent["attributes"].get("gen_ai.output.messages")
-        if isinstance(raw, str) and not raw.strip():
-            return False
-        messages = safe_parse(raw)
-        if not isinstance(messages, list):
-            return None
-        if not messages:
-            return False
-        last = messages[-1]
-        if (
-            not isinstance(last, dict)
-            or not isinstance(last.get("parts"), list)
-            or not isinstance(last.get("role"), str)
-        ):
-            return None
-        if last.get("finish_reason") in ("tool_call", "tool_calls", "tool_use") or any(
-            isinstance(part, dict) and part.get("type") == "tool_call" for part in last["parts"]
-        ):
-            return False
-        return bool(cls._message_previews([last], "text", roles={"assistant", "model"}))
 
     @staticmethod
     def _preview_text(value: Any) -> str:

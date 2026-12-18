@@ -16,6 +16,7 @@ from typing import Any, ClassVar, Self
 from django.db import models
 from django.db.transaction import atomic
 from django.utils.translation import gettext as _
+from rest_framework.fields import BooleanField
 
 from metadata import config
 from metadata.models.common import Label
@@ -90,7 +91,7 @@ class CustomGroupBase(models.Model):
     def make_table_id(bk_biz_id, bk_data_id, bk_tenant_id: str, table_name: str | None = None) -> str:
         raise NotImplementedError
 
-    def update_metrics(self, metric_info):
+    def update_metrics(self, metric_info, *, keep_disabled_metrics: bool | None = None):
         raise NotImplementedError
 
     def set_table_id_disable(self):
@@ -157,7 +158,7 @@ class CustomGroupBase(models.Model):
             return
 
         existing_table_ids = list(
-            DataSourceResultTable.objects.filter(bk_data_id=bk_data_id, bk_tenant_id=bk_tenant_id).values_list(
+            DataSourceResultTable.get_primary_relations(bk_data_id=bk_data_id, bk_tenant_id=bk_tenant_id).values_list(
                 "table_id", flat=True
             )
         )
@@ -375,6 +376,16 @@ class CustomGroupBase(models.Model):
 
         return custom_group
 
+    @staticmethod
+    def _resolve_auto_discovery(enable_field_black_list: bool | None, options: dict[str, Any] | None) -> bool | None:
+        """显式开关优先，options 中的值按接口布尔字段解析。未指定时沿用库内模式。"""
+        if enable_field_black_list is None:
+            key = ResultTableOption.OPTION_ENABLE_FIELD_BLACK_LIST
+            if not options or key not in options:
+                return None
+            enable_field_black_list = options[key]
+        return BooleanField().to_internal_value(enable_field_black_list)
+
     def modify_custom_group(
         self,
         operator,
@@ -437,9 +448,10 @@ class CustomGroupBase(models.Model):
             is_change = True
             logger.info(f"{self.__class__.__name__}->[{self.custom_group_id}] has change enable->[{is_enable}]")
 
-        # 判断是否有维度信息的创建/修改
+        # 指标刷新先于结果表选项写入，两处必须使用同一个开关值。
+        auto_discovery = self._resolve_auto_discovery(enable_field_black_list, options)
         if metric_info_list is not None:
-            self.update_metrics(metric_info_list)
+            self.update_metrics(metric_info_list, keep_disabled_metrics=auto_discovery)
             is_change = True
             logger.info(
                 f"{self.__class__.__name__}->[{self.custom_group_id}] has create now metric list->[{len(metric_info_list)}]"
@@ -456,37 +468,22 @@ class CustomGroupBase(models.Model):
             self.save()
             logger.info(f"{self.__class__.__name__}->[{self.custom_group_id}] is updated by->[{operator}]")
 
-        # 判断黑白名单是否发生变化
-        if enable_field_black_list is not None:
-            current_enable_field_black_list_option = ResultTableOption.objects.filter(
-                table_id=self.table_id,
-                bk_tenant_id=self.bk_tenant_id,
-                name=ResultTableOption.OPTION_ENABLE_FIELD_BLACK_LIST,
-            ).first()
-            current_enable_field_black_list_option_value = (
-                current_enable_field_black_list_option.get_value() if current_enable_field_black_list_option else None
-            )
-            if current_enable_field_black_list_option_value != enable_field_black_list:
-                if options is None:
-                    options = {}
-                options[ResultTableOption.OPTION_ENABLE_FIELD_BLACK_LIST] = enable_field_black_list
-                logger.info(
-                    f"{self.__class__.__name__}->[{self.custom_group_id}] has change enable_field_black_list->[{enable_field_black_list}]"
-                )
-
         # 合并结果表选项内容
         rt_options: dict[str, Any] | None = None
-        if options is not None:
-            # 获取当前结果表的option配置
-            rt_options = {
+        if options is not None or auto_discovery is not None:
+            current_options = {
                 option_obj.name: option_obj.get_value()
                 for option_obj in ResultTableOption.objects.filter(
                     table_id=self.table_id,
                     bk_tenant_id=self.bk_tenant_id,
                 )
             }
-            # 合并结果表选项内容
-            rt_options.update(options)
+            key = ResultTableOption.OPTION_ENABLE_FIELD_BLACK_LIST
+            # 仅传开关且布尔值未变时跳过重写。历史整数 0 等于 False，但落库的 "0" 不代表白名单。
+            if options is not None or current_options.get(key) is not auto_discovery:
+                rt_options = {**current_options, **(options or {})}
+                if auto_discovery is not None:
+                    rt_options[key] = auto_discovery
 
         # 这里之前在split的情况下是不做field_list的更新的 之前的背景是会动态更新指标 而不应该用户去设置指标
         # 但是如果用户需要修改元信息的时候 会出现该接口无法更新的情况 所以这里先去掉这个限制

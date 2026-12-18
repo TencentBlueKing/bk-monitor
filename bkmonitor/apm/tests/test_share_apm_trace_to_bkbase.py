@@ -142,12 +142,104 @@ def test_does_not_guess_between_projects(dependencies):
     dependencies.source.apply_to_namespace.assert_called_once_with(target_namespace=NAMESPACE, bk_biz_id=BIZ)
 
 
-@pytest.mark.parametrize("explicit", [False, True])
-def test_does_not_select_another_business(dependencies, explicit):
+def test_does_not_select_another_business(dependencies):
     dependencies.namespaces.return_value = [project(biz_id=999)]
-    with pytest.raises(CommandError, match="可用"):
-        run(*(["--namespace", NAMESPACE] if explicit else []))
+    with pytest.raises(CommandError, match="可用.*--namespace"):
+        run()
     dependencies.detail.assert_not_called()
+    dependencies.source.apply_to_namespace.assert_not_called()
+
+
+def unlinked_space(dependencies):
+    dependencies.spaces.get_space_detail.return_value = SimpleNamespace(extend={"resources": []})
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("key", ["bk_biz_id", "bkBizId"])
+def test_explicit_namespace_does_not_require_related_business(dependencies, dry_run, key):
+    unlinked_space(dependencies)
+    dependencies.detail.return_value = project(name="dtlinker", biz_id="789", key=key)
+
+    output = run("--namespace", "dtlinker", *(["--dry-run"] if dry_run else []), biz_id=-4243055)
+
+    dependencies.spaces.get_space_detail.assert_not_called()
+    dependencies.namespaces.assert_not_called()
+    dependencies.detail.assert_called_once_with(bk_tenant_id="system", name="dtlinker")
+    assert "target_bk_biz_id=789" in output
+    assert "namespace=dtlinker" in output
+    if dry_run:
+        assert "未提交下发" in output
+        dependencies.source.apply_to_namespace.assert_not_called()
+    else:
+        dependencies.source.apply_to_namespace.assert_called_once_with(target_namespace="dtlinker", bk_biz_id=789)
+
+
+def test_explicit_namespace_of_another_business_uses_the_project_business(dependencies):
+    dependencies.namespaces.return_value = [project()]
+    dependencies.detail.return_value = project(name="other-business-project", biz_id=999)
+
+    output = run("--namespace", "other-business-project")
+
+    dependencies.spaces.get_space_detail.assert_not_called()
+    assert "target_bk_biz_id=999" in output
+    dependencies.source.apply_to_namespace.assert_called_once_with(
+        target_namespace="other-business-project", bk_biz_id=999
+    )
+
+
+def test_explicit_namespace_allows_space_with_multiple_related_businesses(dependencies):
+    dependencies.spaces.get_space_detail.return_value = SimpleNamespace(
+        extend={
+            "resources": [
+                {"resource_id": str(BIZ), "resource_type": "bkcc"},
+                {"resource_id": "999", "resource_type": "bkcc"},
+            ]
+        }
+    )
+
+    run("--namespace", NAMESPACE, biz_id=-42)
+
+    dependencies.spaces.get_space_detail.assert_not_called()
+    dependencies.source.apply_to_namespace.assert_called_once_with(target_namespace=NAMESPACE, bk_biz_id=BIZ)
+
+
+@pytest.mark.parametrize("namespace", ["bkmonitor", "bklog", ""])
+def test_explicit_managed_or_empty_namespace_does_not_share(dependencies, namespace):
+    with pytest.raises(CommandError, match="受管命名空间|有效的目标"):
+        run("--namespace", namespace)
+    dependencies.detail.assert_not_called()
+    dependencies.source.apply_to_namespace.assert_not_called()
+
+
+@pytest.mark.parametrize("detail", [None, {}, {"metadata": {"name": NAMESPACE}, "spec": {}}, project(biz_id="")])
+def test_explicit_namespace_without_project_or_business_does_not_share(dependencies, detail):
+    dependencies.detail.return_value = detail
+    with pytest.raises(CommandError, match="不存在或未配置所属业务"):
+        run("--namespace", NAMESPACE)
+    dependencies.source.apply_to_namespace.assert_not_called()
+
+
+def test_explicit_namespace_query_failure_does_not_share(dependencies):
+    dependencies.detail.side_effect = ValueError("namespace not found")
+    with pytest.raises(CommandError, match="查询目标 BKBase 项目失败"):
+        run("--namespace", "missing-project", "--dry-run")
+    dependencies.source.apply_to_namespace.assert_not_called()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_explicit_namespace_keeps_source_checks(dependencies, dry_run):
+    dependencies.registrations.return_value.exclude.return_value.exists.return_value = False
+    with pytest.raises(CommandError, match="尚未.*登记"):
+        run("--namespace", NAMESPACE, *(["--dry-run"] if dry_run else []))
+    dependencies.detail.assert_not_called()
+    dependencies.source.apply_to_namespace.assert_not_called()
+
+
+def test_unlinked_space_without_namespace_asks_for_namespace(dependencies):
+    unlinked_space(dependencies)
+    with pytest.raises(CommandError, match="没有可用的关联 CMDB 业务.*--namespace"):
+        run(biz_id=-4243055)
+    dependencies.namespaces.assert_not_called()
     dependencies.source.apply_to_namespace.assert_not_called()
 
 

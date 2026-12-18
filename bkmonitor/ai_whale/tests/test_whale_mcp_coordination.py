@@ -876,6 +876,7 @@ def test_database_cache_web_stream_handover_and_mcp_release(web):
                 _reserve()
 
             def complete(agui_run, agui_history, **kwargs):
+                assert kwargs["allow_manual_alert_submission"] is True
                 assert cache.get(agui_run.key) == agui_run.run_id
                 chunks = iter(['data: {"event":"text","content":"answer"}', 'data: {"event":"done"}'])
                 return stream_events(CODE, chunks, agui_history, agui_run, Mock())

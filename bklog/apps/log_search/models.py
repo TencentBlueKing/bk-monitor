@@ -688,27 +688,29 @@ class LogIndexSet(SoftDeleteModel):
         if is_trace_log:
             qs = qs.filter(is_trace_log=is_trace_log)
 
-        index_sets = qs.values(
-            "space_uid",
-            "index_set_id",
-            "index_set_name",
-            "collector_config_id",
-            "scenario_id",
-            "storage_cluster_id",
-            "category_id",
-            "created_at",
-            "time_field",
-            "time_field_type",
-            "time_field_unit",
-            "tag_ids",
-            "target_fields",
-            "sort_fields",
-            "support_doris",
-            "doris_table_id",
-            "is_group",
-            "is_platform_index",
-            "platform_index_visibility",
-            "platform_index_filter",
+        index_sets = list(
+            qs.values(
+                "space_uid",
+                "index_set_id",
+                "index_set_name",
+                "collector_config_id",
+                "scenario_id",
+                "storage_cluster_id",
+                "category_id",
+                "created_at",
+                "time_field",
+                "time_field_type",
+                "time_field_unit",
+                "tag_ids",
+                "target_fields",
+                "sort_fields",
+                "support_doris",
+                "doris_table_id",
+                "is_group",
+                "is_platform_index",
+                "platform_index_visibility",
+                "platform_index_filter",
+            )
         )
 
         # 获取接入场景
@@ -742,6 +744,63 @@ class LogIndexSet(SoftDeleteModel):
             "index_set_id",
         )
 
+        def _resolve_non_group_time_field(item, indices):
+            if item["time_field"]:
+                return (
+                    item["time_field"],
+                    item["time_field_type"] or TimeFieldTypeEnum.DATE.value,
+                    item["time_field_unit"] or TimeFieldUnitEnum.MILLISECOND.value,
+                )
+            resolved_field = indices[0].get("time_field") if indices else None
+            if item["scenario_id"] in [Scenario.BKDATA, Scenario.LOG] and not resolved_field:
+                resolved_field = DEFAULT_TIME_FIELD
+            return resolved_field, TimeFieldTypeEnum.DATE.value, TimeFieldUnitEnum.MILLISECOND.value
+
+        # 索引组默认以 Scenario.LOG 创建且自身不存 time_field，需从子索引集继承真实时间字段，
+        # 避免子索引集为第三方 ES（如 time）时被误填为 dtEventTimeStamp。
+        non_group_time_fields = {
+            item["index_set_id"]: _resolve_non_group_time_field(item, index_set_data.get(item["index_set_id"], []))
+            for item in index_sets
+            if not item["is_group"]
+        }
+        group_child_ids_map = {}
+        missing_child_ids = set()
+        for item in index_sets:
+            if item["is_group"] and not item["time_field"]:
+                child_ids = [
+                    int(idx["result_table_id"])
+                    for idx in index_set_data.get(item["index_set_id"], [])
+                    if str(idx["result_table_id"]).isdigit()
+                ]
+                group_child_ids_map[item["index_set_id"]] = child_ids
+                missing_child_ids.update(cid for cid in child_ids if cid not in non_group_time_fields)
+
+        if missing_child_ids:
+            missing_children = list(
+                cls.objects.filter(index_set_id__in=missing_child_ids, is_active=True).values(
+                    "index_set_id", "scenario_id", "time_field", "time_field_type", "time_field_unit"
+                )
+            )
+            need_data_child_ids = [c["index_set_id"] for c in missing_children if not c["time_field"]]
+            missing_child_data = (
+                array_group(
+                    list(
+                        LogIndexSetData.objects.filter(
+                            index_set_id__in=need_data_child_ids, apply_status=LogIndexSetData.Status.NORMAL
+                        )
+                        .values("index_set_id", "time_field")
+                        .all()
+                    ),
+                    "index_set_id",
+                )
+                if need_data_child_ids
+                else {}
+            )
+            for child in missing_children:
+                non_group_time_fields[child["index_set_id"]] = _resolve_non_group_time_field(
+                    child, missing_child_data.get(child["index_set_id"], [])
+                )
+
         result = []
         for index_set in index_sets:
             if show_indices:
@@ -750,14 +809,25 @@ class LogIndexSet(SoftDeleteModel):
                     continue
 
             if not index_set["time_field"]:
-                time_field = None
-                indices = index_set_data.get(index_set["index_set_id"], [])
-                if indices:
-                    time_field = indices[0].get("time_field")
-                if index_set["scenario_id"] in [Scenario.BKDATA, Scenario.LOG] and not time_field:
-                    time_field = DEFAULT_TIME_FIELD
-                index_set["time_field_type"] = TimeFieldTypeEnum.DATE.value
-                index_set["time_field_unit"] = TimeFieldUnitEnum.MILLISECOND.value
+                if index_set["is_group"]:
+                    resolved_time = None
+                    for child_id in group_child_ids_map.get(index_set["index_set_id"], []):
+                        candidate = non_group_time_fields.get(child_id)
+                        if candidate and candidate[0]:
+                            resolved_time = candidate
+                            break
+                    if resolved_time:
+                        time_field, time_field_type, time_field_unit = resolved_time
+                    else:
+                        time_field = (
+                            DEFAULT_TIME_FIELD if index_set["scenario_id"] in [Scenario.BKDATA, Scenario.LOG] else None
+                        )
+                        time_field_type = TimeFieldTypeEnum.DATE.value
+                        time_field_unit = TimeFieldUnitEnum.MILLISECOND.value
+                else:
+                    time_field, time_field_type, time_field_unit = non_group_time_fields[index_set["index_set_id"]]
+                index_set["time_field_type"] = time_field_type
+                index_set["time_field_unit"] = time_field_unit
                 index_set["time_field"] = time_field
 
             index_set["scenario_name"] = scenarios.get(index_set["scenario_id"])

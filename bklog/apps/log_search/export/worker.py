@@ -19,7 +19,6 @@ We undertake not to change the open source license (MIT license) applicable to t
 the project delivered to anyone in the future.
 """
 
-import copy
 import gzip
 import hashlib
 import shutil
@@ -31,6 +30,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from django.conf import settings
 
 from apps.api.exception import DataAPIException
+from apps.api.modules.unify_query import ScrollQueryParams
 from apps.log_search.constants import (
     ASYNC_EXPORT_SCROLL,
     ExportErrorCode,
@@ -71,7 +71,7 @@ def _write_rows(handler, payload, *, session_id):
 
     沿用旧链路的滚动查询，区别是读到 EOF 为止、不受 max_async_count 截断，并且有明确的时间预算。
     """
-    params = copy.deepcopy(handler.base_dict)
+    params = ScrollQueryParams(handler.base_dict)
     params.update(
         {
             "limit": handler.export_result_window,
@@ -92,7 +92,8 @@ def _write_rows(handler, payload, *, session_id):
                 raise PartError(ExportErrorCode.FETCH_TIMEOUT, "分片执行超过时间预算")
             # 与旧异步导出链路一致：首轮清空缓存，后续滚动复用同一份查询上下文
             # DataAPI 会原地提取并删除 header 键；每一批都用独立请求，不能污染滚动模板。
-            request_params = {**params, "clear_cache": first_request}
+            request_params = params.copy()
+            request_params["clear_cache"] = first_request
             batch, done = handler.export_scroll_batch(request_params)
             first_request = False
             if not batch and not done:

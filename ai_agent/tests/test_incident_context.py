@@ -48,7 +48,7 @@ def test_opt_in_only_for_report_or_conclusion(fetch, component):
     result = _fetch_standalone_alert_analysis(alert_id=ALERT, bk_biz_id=7, components=[component], username="reader")
     params = {"bk_biz_id": 7, "alert_id": ALERT, "bk_username": "reader"}
     if component in ("report", "conclusion"):
-        params["include_incident_context"] = True
+        params.update(include_incident_context=True, include_incident=True)
         assert result["status"] == "ready" and result["source_type"] == "incident_context"
         assert result["summary"] == {"evidence_count": 1}
     else:
