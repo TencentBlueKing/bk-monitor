@@ -29,6 +29,7 @@ import type { PropType } from 'vue';
 import { Checkbox, Radio, SearchSelect } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
+import RumEllipsisMode from '../../../components/rum-ellipsis-mode';
 import { RumTimelineEllipsisEnum, RumTimelineFilterCategoryEnum, RumTimelineSortEnum } from '../../constants';
 
 import type { RumTimelineEllipsisType, RumTimelineFilterCategoryType, RumTimelineSortType } from '../../typings';
@@ -44,28 +45,6 @@ const CATEGORY_OPTIONS: { id: RumTimelineFilterCategoryType; label: string }[] =
   { id: RumTimelineFilterCategoryEnum.REQUEST, label: window.i18n.t('请求') },
   { id: RumTimelineFilterCategoryEnum.ERROR, label: window.i18n.t('错误') },
   { id: RumTimelineFilterCategoryEnum.THIRD_PARTY, label: window.i18n.t('第三方资源') },
-];
-
-/**
- * 省略方式选项：图标取自 monitor-icons 的 icon-a-Property1xx 字形，渲染时按当前文字色着色。
- * 顺序即胶囊按钮的展示顺序，省略头部为设计稿默认选中项。
- */
-const ELLIPSIS_OPTIONS: { icon: string; id: RumTimelineEllipsisType; label: string }[] = [
-  {
-    id: RumTimelineEllipsisEnum.END,
-    label: window.i18n.t('省略尾部'),
-    icon: 'icon-a-Property1ab',
-  },
-  {
-    id: RumTimelineEllipsisEnum.MIDDLE,
-    label: window.i18n.t('省略中间'),
-    icon: 'icon-a-Property1az',
-  },
-  {
-    id: RumTimelineEllipsisEnum.START,
-    label: window.i18n.t('省略头部'),
-    icon: 'icon-a-Property1yz',
-  },
 ];
 
 /** 排序胶囊的两个方向与图标，顺序即展示顺序 */
@@ -185,49 +164,6 @@ export default defineComponent({
       );
     }
 
-    function renderEllipsisTool() {
-      return (
-        <div class='timeline-tool'>
-          <span class='timeline-tool-label'>{t('省略方式')}：</span>
-          <Radio.Group
-            class='timeline-tool-capsule is-icon-only'
-            modelValue={props.ellipsis}
-            type='capsule'
-            onChange={value => emit('update:ellipsis', value as RumTimelineEllipsisType)}
-          >
-            {ELLIPSIS_OPTIONS.map(option => (
-              <Radio.Button
-                key={option.id}
-                label={option.id}
-              >
-                <i class={`icon-monitor ${option.icon}`} />
-              </Radio.Button>
-            ))}
-          </Radio.Group>
-        </div>
-      );
-    }
-
-    function renderFoldTool() {
-      return (
-        <div class='timeline-tool is-fold'>
-          <span class='timeline-tool-label'>{t('折叠')}</span>
-          <Checkbox
-            modelValue={props.collapseSameTypes}
-            onChange={value => emit('update:collapseSameTypes', Boolean(value))}
-          >
-            {t('连续同类事件')}
-          </Checkbox>
-          <Checkbox
-            modelValue={props.collapseActionChildren}
-            onChange={value => emit('update:collapseActionChildren', Boolean(value))}
-          >
-            {t('Action 关联事件')}
-          </Checkbox>
-        </div>
-      );
-    }
-
     /**
      * 收起 SearchSelect 的候选项面板：面板只由组件内部的 clickoutside（mousedown + mouseup）关闭，
      * 而翻页箭头渲染在其 append 插槽（组件容器内），真实点击会被判定为内部点击而不收起。
@@ -295,19 +231,36 @@ export default defineComponent({
           {props.durationText ? <div class='timeline-duration'>{props.durationText}</div> : null}
           <div class='timeline-header-tools'>
             {showSortTool.value ? renderSortTool() : null}
-            {renderEllipsisTool()}
-            {renderFoldTool()}
+            <RumEllipsisMode
+              value={props.ellipsis}
+              onChange={value => emit('update:ellipsis', value as RumTimelineEllipsisType)}
+            />
+            <div class='timeline-tool is-fold'>
+              <span class='timeline-tool-label'>{t('折叠')}</span>
+              <Checkbox
+                modelValue={props.collapseSameTypes}
+                onChange={value => emit('update:collapseSameTypes', Boolean(value))}
+              >
+                {t('连续同类事件')}
+              </Checkbox>
+              <Checkbox
+                modelValue={props.collapseActionChildren}
+                onChange={value => emit('update:collapseActionChildren', Boolean(value))}
+              >
+                {t('Action 关联事件')}
+              </Checkbox>
+            </div>
           </div>
         </div>
         <div class='timeline-filter-bar-body'>
           <SearchSelect
             class='filter-search'
+            v-slots={{ append: renderSearchAppend }}
             clearable={true}
             data={props.searchData}
             modelValue={props.searchValues}
             placeholder={t('可以按 Key 搜索，也可以不选 Key 直接输入后 Enter 模糊匹配')}
             onUpdate:modelValue={value => emit('update:searchValues', value as ISearchValue[])}
-            v-slots={{ append: renderSearchAppend }}
           />
           <Radio.Group
             class='filter-categories'

@@ -64,14 +64,14 @@ export interface IRumCardFooterPart {
 
 /** 卡片可使用的抽屉交互能力，由 useDetailSections 注入，注册表通过 ctx.handlers 消费 */
 export interface IRumCardHandlers {
+  /** WebSocket「查看连接记录」：切到链路上下文 Tab，按连接 ID + Websocket 类型写入搜索框并定位首个命中 */
+  locateConnectionRecords?: (connectionId: string) => void;
   /** Error「堆栈信息：点击定位」：展开原始数据面板的 Events 块内全部折叠分组并滚动过去 */
   locateErrorStack?: () => void;
   /** Long Task「关联操作：点击查看详情」：切到链路上下文 Tab，把 Action ID 写入搜索框并定位首个命中 */
   locateRelatedAction?: (actionIds: string[]) => void;
   /** Action「关联计数」卡片：切到链路上下文 Tab，按关联 span 类型与当前 Action ID 写入搜索值并高亮定位 */
   locateRelatedCount?: (spanType: RumActionRelatedSpanType, actionId: string) => void;
-  /** WebSocket「查看连接记录」：切到链路上下文 Tab，按连接 ID + Websocket 类型写入搜索框并定位首个命中 */
-  locateConnectionRecords?: (connectionId: string) => void;
   /** 切到「链路上下文」tab 并套用指定的快捷筛选类别 */
   switchTraceContext: (category: RumTimelineFilterCategoryType) => void;
 }
@@ -84,6 +84,8 @@ export interface IRumCardResolveCtx {
   originData: Record<string, any>;
   /** 关联接口拉回的补充数据，未就绪时为空对象 */
   related: Record<string, unknown>;
+  /** 关联数据是否加载中，供依赖关联数据的卡片切换骨架态 */
+  relatedLoading: boolean;
   /** 复制文本到剪贴板并给出提示 */
   copyText: (value: string) => void;
   /** 按字段元信息格式化值（单位换算 + 枚举别名） */
@@ -142,6 +144,43 @@ export interface IRumDetailSectionVM {
   waterfall?: IRumWaterfallVM;
 }
 
+/**
+ * key_info_list 区块的一行（label：value）。
+ * 横向平铺展示当前 Span 的关键信息，如 View 的完整地址、加载类型。
+ */
+export interface IRumKeyInfoRowVM {
+  /** 取值右侧的行内动作链接（如 WebSocket 连接 ID 的「查看连接记录」），渲染在复制图标之后 */
+  action?: { label: string; onClick: () => void };
+  /**
+   * 纵向堆叠（stacked）展示时的分带标识：相邻且标识相同的行合并为一条横向带（行内横向排列），
+   * 未标识的行各自独占一行。用于 Error「异常信息」按错误来源把明细字段并排展示。
+   */
+  band?: string;
+  /** 值右侧是否提供复制图标（如完整地址） */
+  copy?: boolean;
+  /** 等宽取值在分列布局下仍以深色（#232529）强调，不随分列区块的次级色弱化（如 Resource 的完整地址） */
+  emphasize?: boolean;
+  /** 该行是否独占整行（如 Action 的操作元素选择器，不参与分列） */
+  fullWidth?: boolean;
+  key: string;
+  /** 字段展示名称（已追加分隔冒号） */
+  label: string;
+  /** 取值是否以蓝色链接样式展示（如「关联操作」的跳转入口） */
+  link?: boolean;
+  /** 取值是否以等宽字体展示（如完整地址 / 错误位置） */
+  mono?: boolean;
+  /** 取值的等宽文本是否用次级色（#49576b）展示（如 Error 的错误位置，弱于深色的错误来源） */
+  muted?: boolean;
+  /** 悬停展开的目标元素 Selector 面板数据（Action 的操作元素选择器） */
+  panel?: { path: string[]; selector: string };
+  /** 取值是否加粗展示（如长任务的耗时类取值） */
+  strong?: boolean;
+  /** 展示文本 */
+  value: string;
+  /** 取值点击回调：有值时按可点击样式呈现（如 Error 的「堆栈信息：点击定位」） */
+  onClick?: () => void;
+}
+
 /** 原始数据面板的一个折叠块 */
 export interface IRumOriginBlockVM {
   /** 分组块：Links 按 trace_id 分组、Events 按事件名分组，组内为键值列表 */
@@ -189,71 +228,6 @@ export interface IRumOverviewItemVM {
   value: string;
 }
 
-/**
- * key_info_list 区块的一行（label：value）。
- * 横向平铺展示当前 Span 的关键信息，如 View 的完整地址、加载类型。
- */
-export interface IRumKeyInfoRowVM {
-  /** 取值右侧的行内动作链接（如 WebSocket 连接 ID 的「查看连接记录」），渲染在复制图标之后 */
-  action?: { label: string; onClick: () => void };
-  /**
-   * 纵向堆叠（stacked）展示时的分带标识：相邻且标识相同的行合并为一条横向带（行内横向排列），
-   * 未标识的行各自独占一行。用于 Error「异常信息」按错误来源把明细字段并排展示。
-   */
-  band?: string;
-  /** 值右侧是否提供复制图标（如完整地址） */
-  copy?: boolean;
-  /** 等宽取值在分列布局下仍以深色（#232529）强调，不随分列区块的次级色弱化（如 Resource 的完整地址） */
-  emphasize?: boolean;
-  /** 该行是否独占整行（如 Action 的操作元素选择器，不参与分列） */
-  fullWidth?: boolean;
-  key: string;
-  /** 字段展示名称（已追加分隔冒号） */
-  label: string;
-  /** 取值是否以蓝色链接样式展示（如「关联操作」的跳转入口） */
-  link?: boolean;
-  /** 取值的等宽文本是否用次级色（#49576b）展示（如 Error 的错误位置，弱于深色的错误来源） */
-  muted?: boolean;
-  /** 取值是否以等宽字体展示（如完整地址 / 错误位置） */
-  mono?: boolean;
-  /** 取值点击回调：有值时按可点击样式呈现（如 Error 的「堆栈信息：点击定位」） */
-  onClick?: () => void;
-  /** 悬停展开的目标元素 Selector 面板数据（Action 的操作元素选择器） */
-  panel?: { path: string[]; selector: string };
-  /** 取值是否加粗展示（如长任务的耗时类取值） */
-  strong?: boolean;
-  /** 展示文本 */
-  value: string;
-}
-
-/**
- * 归因脚本表格的一行：逐条展示 long_task.script.* 事件字段。
- * 数据取自 record_detail.origin_data.events，与「脚本列表」悬浮面板同源。
- */
-export interface IRumScriptRowVM {
-  /** 脚本耗时文本，已按毫秒换算，缺失时为 -- */
-  duration: string;
-  key: string;
-  /** 脚本触发来源（invoker），缺失时为空 */
-  invoker: string;
-  /** 源码字符位置，缺失时为空 */
-  position: string;
-  /** 脚本线索（source_url 完整地址），缺失时为空 */
-  sourceUrl: string;
-}
-
-/**
- * 资源传输信息面板的一行：资源发起方式、获取方式、协议与大小。
- * 数据取自 record_detail 的 loading_timing.data.resource_transfer，标签与单位由字段元信息决定。
- */
-export interface IRumTransferRowVM {
-  key: string;
-  /** 字段展示名称 */
-  label: string;
-  /** 格式化后的取值文本，缺失时为 -- */
-  value: string;
-}
-
 /** 评级条视图模型 */
 export interface IRumRatingBarVM {
   /** Vital 指标整体的 hover 展示信息 */
@@ -285,6 +259,22 @@ export interface IRumRatingSegmentVM {
   threshold: string;
 }
 
+/**
+ * 归因脚本表格的一行：逐条展示 long_task.script.* 事件字段。
+ * 数据取自 record_detail.origin_data.events，与「脚本列表」悬浮面板同源。
+ */
+export interface IRumScriptRowVM {
+  /** 脚本耗时文本，已按毫秒换算，缺失时为 -- */
+  duration: string;
+  /** 脚本触发来源（invoker），缺失时为空 */
+  invoker: string;
+  key: string;
+  /** 源码字符位置，缺失时为空 */
+  position: string;
+  /** 脚本线索（source_url 完整地址），缺失时为空 */
+  sourceUrl: string;
+}
+
 /** 迷你柱状图的一个数据点 */
 export interface IRumSparklinePoint {
   /** 时间桶起点，秒级时间戳 */
@@ -310,13 +300,15 @@ export interface IRumSummaryCardVM {
   footer?: IRumCardFooterPart[];
   /** 主值右侧的环比增长率（如 +300%），涨跌语义配色，与 unit（单位）互斥使用 */
   growthRate?: { text: string; tone?: RumCardToneType };
-  /** 该标记的 hover 展示信息 */
-  hover?: IRumHoverInfo;
   /** 卡片标题右侧的灰色辅助说明（如「每 1h 一桶」） */
   hint?: string;
+  /** 该标记的 hover 展示信息 */
+  hover?: IRumHoverInfo;
   key: string;
   /** 卡片标题 */
   label: string;
+  /** 主值区是否展示骨架条（依赖关联数据的卡片在数据未就绪时使用） */
+  loading?: boolean;
   /** 主值右上角的操作入口（如「复制完整地址」） */
   operation?: { label: string; onClick: () => void };
   /** 主值前缀标签（如 HTTP Method 的 POST 色块） */
@@ -335,6 +327,18 @@ export interface IRumSummaryCardVM {
   value: string;
   /** 点击回调：有值时卡片按可点击样式呈现（主值下划线 + 手型光标），由注册表构造器通过 ctx.handlers 产出 */
   click?: () => void;
+}
+
+/**
+ * 资源传输信息面板的一行：资源发起方式、获取方式、协议与大小。
+ * 数据取自 record_detail 的 loading_timing.data.resource_transfer，标签与单位由字段元信息决定。
+ */
+export interface IRumTransferRowVM {
+  key: string;
+  /** 字段展示名称 */
+  label: string;
+  /** 格式化后的取值文本，缺失时为 -- */
+  value: string;
 }
 
 /** 瀑布图的 TTFB 分解说明 */

@@ -66,14 +66,6 @@
         margin-right: 4px;
         font-size: 14px;
       }
-
-      /* 省略方式只展示图标，按钮收成 24×24 */
-      &.is-icon-only {
-        .icon-monitor {
-          margin-right: 0;
-          font-size: 16px;
-        }
-      }
     }
 
     /* 折叠：文案 + 两个默认勾选的 Checkbox */
