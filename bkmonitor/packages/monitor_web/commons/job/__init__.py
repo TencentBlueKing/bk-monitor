@@ -13,7 +13,11 @@ import logging
 import ntpath
 import os
 import posixpath
+from base64 import b64encode
 from collections import defaultdict, namedtuple
+from shlex import quote
+from textwrap import wrap
+from uuid import uuid4
 
 import six
 from django.conf import settings
@@ -215,38 +219,32 @@ class JobTaskClient(object):
         """
         # 生成执行脚本
         test_filename = "test_bkmonitorbeat.yml"
-        script_content = self.render_script(
+        if system_info.bk_os_type == "windows" and attr_name == "script_content":
+            config_bytes = ("\r\n".join(test_config_yml.splitlines()) + "\r\n").encode("utf-8")
+            return self.render_script(
+                "windows",
+                "test.bat.tpl",
+                {
+                    "divide_symbol": self.get_divide_symbol(),
+                    "test_config_file_path": ntpath.join(settings.WINDOWS_FILE_DOWNLOAD_PATH, test_filename),
+                    "test_config_b64_lines": wrap(b64encode(config_bytes).decode("ascii"), width=76),
+                    "temporary_file_id": uuid4().hex,
+                    "setup_path": self.get_windows_setup_path(setup_path),
+                    "download_path": settings.WINDOWS_FILE_DOWNLOAD_PATH,
+                },
+            )
+
+        return self.render_script(
             "linux",
             "test.sh.tpl",
             {
                 "divide_symbol": self.get_divide_symbol(),
                 "test_config_file_path": posixpath.join(settings.LINUX_FILE_DOWNLOAD_PATH, test_filename),
-                "test_config_yml": test_config_yml,
+                "test_config_literal": quote(test_config_yml),
                 "setup_path": self.get_linux_setup_path(setup_path),
                 "download_path": settings.LINUX_FILE_DOWNLOAD_PATH,
             },
         )
-        system_special = (
-            dict(
-                windows=dict(
-                    script_content=self.render_script(
-                        "windows",
-                        "test.bat.tpl",
-                        {
-                            "divide_symbol": self.get_divide_symbol(),
-                            "test_config_file_path": posixpath.join(settings.WINDOWS_FILE_DOWNLOAD_PATH, test_filename),
-                            "test_config_yml": test_config_yml,
-                            "setup_path": self.get_windows_setup_path(setup_path),
-                            "download_path": settings.WINDOWS_FILE_DOWNLOAD_PATH,
-                        },
-                    ),
-                ),
-            ),
-        )
-
-        if system_info.bk_os_type in system_special:
-            return system_special[system_info.bk_os_type].get(attr_name, script_content)
-        return script_content
 
     def fast_execute_script(self, hosts, test_config_yml):
         """

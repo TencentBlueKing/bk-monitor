@@ -12,14 +12,12 @@ from django.db import transaction
 from django.db.models import Prefetch
 from django.utils.translation import ugettext_lazy as _
 from rest_framework import permissions, serializers, viewsets
-from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.serializers import Serializer
 
 from bkmonitor.iam import ActionEnum, Permission
 from bkmonitor.iam.drf import BusinessActionPermission, IAMPermission
-from bkmonitor.middlewares.authentication import NoCsrfSessionAuthentication
 from bkmonitor.utils.common_utils import safe_int
 from bkmonitor.utils.time_tools import utc2biz_str
 from core.drf_resource import api, resource
@@ -82,14 +80,6 @@ class MetricPluginViewSet(PermissionMixin, ResourceViewSet):
 class CollectorPluginViewSet(PermissionMixin, viewsets.ModelViewSet):
     queryset = CollectorPluginMeta.objects.all()
     serializer_class = Serializer
-
-    def get_authenticators(self):
-        authenticators = super(CollectorPluginViewSet, self).get_authenticators()
-        authenticators = [
-            authenticator for authenticator in authenticators if not isinstance(authenticator, SessionAuthentication)
-        ]
-        authenticators.append(NoCsrfSessionAuthentication())
-        return authenticators
 
     def get_permissions(self):
         try:

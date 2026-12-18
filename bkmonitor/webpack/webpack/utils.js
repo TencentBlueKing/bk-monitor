@@ -72,6 +72,7 @@ const pcBuildVariates = `
 window.site_url = "\${SITE_URL}"
 window.static_url = "\${STATIC_URL}"
 window.csrf_cookie_name = "\${CSRF_COOKIE_NAME}"
+window.csrf_token = "\${csrf_token}"
 </script>`;
 
 const externalBuildVariates = `
@@ -84,6 +85,7 @@ def to_json(val):
 window.site_url = "\${SITE_URL}"
 window.static_url = "\${STATIC_URL}"
 window.csrf_cookie_name = "\${CSRF_COOKIE_NAME}"
+window.csrf_token = "\${csrf_token}"
 window.bk_biz_ids = \${to_json(BK_BIZ_IDS) | n}
 </script>`;
 
