@@ -44,6 +44,7 @@ import dayjs from 'dayjs';
 import * as authorityMap from '../../shared/lib/authority-map';
 import EmptyStatus from '../../shared/ui/empty-status/index.vue';
 import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
+import { tableFilterOptions } from '@/shared/ui/table/table-state';
 import AuthorizationDialog from './authorization-dialog';
 
 import './authorization-list.scss';
@@ -868,15 +869,7 @@ export default class AuthorizationList extends tsc<object> {
       width,
       minWidth,
       sorter: sortable,
-      filter: filters ? {
-        type: 'multiple',
-        showConfirmAndReset: true,
-        style: {
-          maxHeight: '250px',
-          overflowY: 'auto',
-        },
-        list: filters.map(({ text, value }: { text: string; value: ResourceId }) => ({ label: text, value })),
-      } : undefined,
+      filter: tableFilterOptions(filters, true),
       cell: (_h, { row }) => this.renderCell(row as AuthorizationRow, column.prop),
     };
   }

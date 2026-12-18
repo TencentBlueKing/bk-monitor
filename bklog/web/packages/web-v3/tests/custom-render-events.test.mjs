@@ -106,7 +106,7 @@ test('clustering owner and remark filters retain field state, toggle and submit 
     assert.equal(node.props.on, undefined);
     if (kind === 'Remark') {
       assert.equal(node.props.searchable, false);
-      assert.equal(node.props.popoverMinWidth, 170);
+      assert.equal(node.props.compact, true);
     } else assert.equal(node.props.loading, true);
     node.props.toggle(true);
     node.props.onSelected('one');
@@ -119,4 +119,58 @@ test('clustering owner and remark filters retain field state, toggle and submit 
     state[key + 'Select'] = ['one'];
     assert.equal(render.call(state, undefined, { column: { label: kind } }).props.isActive, true);
   }
+});
+
+test('controlled clustering submits one normalized request per confirm, never on selection or close', () => {
+  const file = 'search-result-panel/log-clustering/data-fingerprint.vue';
+  const requests = [];
+  let loads = 0;
+  const state = {
+    requestData: { owners: [], owner_config: 'all', remark_config: 'all' },
+    getUserList: () => loads++,
+    $emit: (...args) => requests.push(args),
+  };
+  const toggle = method(file, 'handleToggleUserSelect').bind(state);
+  const select = method(file, 'handleUserSelectChange').bind(state);
+  const submit = method(file, 'handleUserSubmit').bind(state);
+  toggle(true);
+  select(['all', 'no_owner', 'sample']);
+  const draft = state.ownerSelect;
+  toggle(false);
+  assert.equal(loads, 1);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(state.ownerSelect, ['all']);
+  submit(draft);
+  select(['sample', 'all']);
+  submit(state.ownerSelect);
+  method(file, 'handleRemarkSelectChange').call(state, ['all', 'remarked']);
+  method(file, 'handleRemarkSubmit').call(state, state.remarkSelect);
+  assert.deepEqual(requests, [
+    ['handle-finger-operate', 'requestData', { owner_config: 'no_owner', owners: ['sample'] }, true],
+    ['handle-finger-operate', 'requestData', { owner_config: 'all', owners: [] }, true],
+    ['handle-finger-operate', 'requestData', { remark_config: 'remarked' }, true],
+  ]);
+});
+
+test('index-set tag header binds Vue 3 events, retains numeric IDs and maps all to an empty filter', () => {
+  const file = '../../index-sets/log-collection/collection-item/index.vue';
+  const calls = [];
+  const state = {
+    filterLabelList: [{ id: 0, name: 'Sample' }], tagSelect: ['all'], tagsData: { tags: [] },
+    handleFilterChange: value => calls.push([...value.tags]),
+  };
+  for (const name of ['handleTagSelectChange', 'handleTagSubmit', 'handleToggleTagSelect']) {
+    state[name] = method(file, name).bind(state);
+  }
+  const render = method(file, 'renderTagsHeader', { ControlledHeaderFilter: { render: () => null } });
+  const header = () => render.call(state, h, { column: { label: 'Tag' } }).props;
+  header().toggle(true);
+  header().onSelected(['all', 0]);
+  assert.deepEqual(header().select, [0]);
+  assert.equal(header().isActive, true);
+  assert.deepEqual(calls, []);
+  header().onSubmit(header().select);
+  header().onSelected([0, 'all']);
+  header().onSubmit(header().select);
+  assert.deepEqual(calls, [[0], []]);
 });

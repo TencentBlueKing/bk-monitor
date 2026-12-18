@@ -6194,14 +6194,8 @@
       "targetSha256": "2fbcf436d07c52319eb8a4af6ea65770cfca9039ddb80b59d78bab8dc6c898b9"
     },
     {
-      "source": "views/retrieve-v2/search-result-panel/log-clustering/components/finger-tools/cluster-filter.scss",
-      "target": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.scss",
-      "sourceSha256": "e2eda30af1358e6aa4b7d8f1993e48835458d1866e8daf0a243a842fb073b76e",
-      "targetSha256": "a656b54e17b5b9b2e01016c95e54516e769f5564ebc224444b07e0ab87733016"
-    },
-    {
       "source": "views/retrieve-v2/search-result-panel/log-clustering/components/finger-tools/cluster-filter.tsx",
-      "target": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.tsx",
+      "target": "shared/ui/table/controlled-header-filter.ts",
       "sourceSha256": "60b18a6fd396c3e81f91a4c6138978219a52af70b36180f37f64133ce35c092b",
       "targetSha256": "60b18a6fd396c3e81f91a4c6138978219a52af70b36180f37f64133ce35c092b"
     },
@@ -7211,13 +7205,13 @@
     },
     {
       "source": "views/retrieve-v3/search-result/log-clustering/log-table/main-header/filter-operate/index.scss",
-      "target": "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/filter-operate/index.scss",
+      "target": "shared/styles/theme/components/display.scss",
       "sourceSha256": "6ddce7639c2db05925f0da8e1d9ac7332cf98a6bbed929495956ac272204c3e0",
       "targetSha256": "6ddce7639c2db05925f0da8e1d9ac7332cf98a6bbed929495956ac272204c3e0"
     },
     {
       "source": "views/retrieve-v3/search-result/log-clustering/log-table/main-header/filter-operate/index.tsx",
-      "target": "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/filter-operate/index.tsx",
+      "target": "shared/ui/table/log-table-header-filter.tsx",
       "sourceSha256": "dd58cf20d5f2943d13d76d35fe8e410b71b1a790945bf6f4d5326476fa6bc022",
       "targetSha256": "b27b75356bd03bc1d8e2a36712d59366eb4ad1e090f452516ba3756b7950920a"
     },
@@ -7910,6 +7904,14 @@
   ],
   "hashSemantics": "sourceSha256 freezes the validated uncommitted baseline; targetSha256 records initial relocation output, not a prohibition on reviewed refactoring",
   "consolidated": [
+    {
+      "source": "views/retrieve-v2/search-result-panel/log-clustering/components/finger-tools/cluster-filter.scss",
+      "target": "shared/styles/theme/components/display.scss",
+      "sourceSha256": "e2eda30af1358e6aa4b7d8f1993e48835458d1866e8daf0a243a842fb073b76e",
+      "targetSha256": "a656b54e17b5b9b2e01016c95e54516e769f5564ebc224444b07e0ab87733016",
+      "previousTarget": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.scss",
+      "reason": "Native and custom column filters share the scoped table filter theme."
+    },
     {
       "source": "mixins/sidebar-diff-mixin.ts",
       "target": "shared/composables/use-sidebar-diff.ts",

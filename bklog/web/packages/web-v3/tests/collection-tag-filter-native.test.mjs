@@ -27,75 +27,91 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import ts from 'typescript';
+import { reactive, ref } from 'vue';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 
 const Popup = { name: 'NativePopup' };
-class ComponentBase {}
-let componentOptions;
-const Component = loadTypeScript(new URL('../src/features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.tsx', import.meta.url), {
+const Filter = loadTypeScript(new URL('../src/shared/ui/table/log-table-header-filter.tsx', import.meta.url), {
   'tdesign-vue-next': { Popup, Button: {}, Checkbox: {}, Input: {} },
-  'vue-property-decorator': {
-    Component: options => {
-      componentOptions = options;
-      return ctor => ctor;
-    },
-    Prop: () => () => {},
-    Emit: () => () => {},
-    Watch: () => () => {},
-  },
-  'vue-tsx-support': { Component: ComponentBase },
-  './cluster-filter.scss': {},
-}, { jsx: ts.JsxEmit.ReactJSX, jsxImportSource: 'vue', experimentalDecorators: true }).default;
+  '@/shared/composables/use-locale': () => ({ t: key => key }),
+  '@/shared/global/overlay': { useOverlayZIndex: () => ref(1) },
+}, { jsx: ts.JsxEmit.ReactJSX, jsxImportSource: 'vue' }).default;
+const Component = loadTypeScript(new URL('../src/shared/ui/table/controlled-header-filter.ts', import.meta.url), {
+  './log-table-header-filter': Filter,
+}).default;
+
 function fixture() {
-  const toggles = [], selected = [];
-  const vm = new Component();
-  Object.assign(vm, { title: '标签', searchable: true, popoverMinWidth: 200, select: ['all'], selectList: [{ id: 'all', name: '全部' }, { id: 'cluster-1', name: 'synthetic-cluster-two' }], loading: false, isActive: false, toggle: value => toggles.push(value), $t: value => value });
-  vm.handleSelectedOption = value => selected.push(value);
-  vm.watchSelectValue(vm.select);
-  return { vm, toggles, selected };
+  const toggles = [], selected = [], submitted = [];
+  const initial = ['all'];
+  const adapter = Component.setup({
+    title: '标签', searchable: true, select: initial,
+    selectList: [{ id: 'all', name: '全部' }, { id: 'cluster-1', name: 'synthetic-cluster-two' }],
+    toggle(open) {
+      toggles.push(open);
+      if (!open) props.modelValue = [...initial];
+    },
+  }, { emit: (type, ids) => (type === 'selected' ? selected : submitted).push(ids) });
+  const node = adapter();
+  assert.equal(node.type, Filter);
+  const props = reactive({ ...node.props, multiple: true });
+  const render = Filter.setup(props, {
+    expose() {},
+    emit: (type, ids) => (type === 'change' ? props.onChange : props.onConfirm)(ids),
+  });
+  const panel = () => render().props['v-slots'].content();
+  const visible = value => render().props.onVisibleChange(value);
+  const search = () => panel().children[0].props;
+  const options = () => panel().children[1].children[0];
+  const buttons = () => panel().children[2].children;
+  return { initial, props, render, visible, search, options, buttons, toggles, selected, submitted };
 }
 
 test('controlled filter accepts outside close, clears keyword and reports one close without submitting', () => {
-  const { vm, toggles } = fixture();
-  vm.toggleSelect(true);
-  vm.keyword = 'draft';
-  vm.selectValue = ['cluster-1'];
-  const popup = vm.render();
+  const { props, visible, search, render, toggles, submitted } = fixture();
+  visible(true);
+  search().onChange('draft');
+  props.modelValue = ['cluster-1'];
+  const popup = render();
   assert.equal(popup.type, Popup);
   popup.props.onVisibleChange(false);
-  assert.equal(vm.isShowSelectOption, false);
-  assert.equal(vm.keyword, '');
+  assert.equal(render().props.visible, false);
+  assert.equal(search().value, '');
   assert.deepEqual(toggles, [true, false]);
-  assert.deepEqual(vm.select, ['all']);
+  assert.deepEqual(props.modelValue, ['all']);
+  assert.deepEqual(submitted, []);
   popup.props.onVisibleChange(false);
   assert.deepEqual(toggles, [true, false]);
 });
 
 test('popup focus inside does not reset draft; search and selected events preserve values', () => {
-  const { vm, toggles, selected } = fixture();
-  vm.toggleSelect(true);
-  vm.keyword = 'TWO';
-  vm.selectValue = ['cluster-1'];
-  vm.render().props.onVisibleChange(true);
+  const { props, initial, visible, search, options, toggles, selected } = fixture();
+  visible(true);
+  search().onChange('TWO');
+  props.modelValue = ['cluster-1'];
+  visible(true);
   assert.deepEqual(toggles, [true]);
-  assert.equal(vm.keyword, 'TWO');
-  assert.deepEqual(vm.getVisibleOptions(), [{ id: 'cluster-1', name: 'synthetic-cluster-two' }]);
-  vm.handleOptionChange('cluster-1', false);
+  assert.equal(search().value, 'TWO');
+  assert.deepEqual(options().map(option => option.key), ['cluster-1']);
+  search().onChange(' CLUSTER-1 ');
+  assert.deepEqual(options().map(option => option.key), ['cluster-1']);
+  options()[0].props.onChange(false);
   assert.deepEqual(selected, [[]]);
-  assert.deepEqual(vm.select, ['all']);
+  assert.deepEqual(initial, ['all']);
 });
 
 test('cancel closes with a copied draft and submit retains original selected payload', () => {
-  assert.deepEqual(componentOptions.emits, ['selected', 'submit']);
-  const { vm, toggles } = fixture();
-  vm.toggleSelect(true);
-  vm.selectValue = ['cluster-1'];
-  vm.cancelFilter();
-  assert.deepEqual(vm.selectValue, ['all']);
-  assert.notEqual(vm.selectValue, vm.select);
-  assert.equal(vm.isShowSelectOption, false);
-  vm.select = ['cluster-1'];
-  vm.toggleSelect(true);
-  assert.deepEqual(vm.submitFilter(), ['cluster-1']);
+  assert.deepEqual(Component.emits, ['selected', 'submit']);
+  const { initial, props, visible, buttons, render, toggles, submitted } = fixture();
+  visible(true);
+  props.modelValue = ['cluster-1'];
+  buttons()[0].props.onClick();
+  assert.deepEqual(props.modelValue, ['all']);
+  assert.notEqual(props.modelValue, initial);
+  assert.equal(render().props.visible, false);
+  assert.deepEqual(submitted, []);
+  visible(true);
+  props.modelValue = ['cluster-1'];
+  buttons()[1].props.onClick();
+  assert.deepEqual(submitted, [['cluster-1']]);
   assert.deepEqual(toggles, [true, false, true, false]);
 });

@@ -240,6 +240,7 @@ import {
   Table as TTable,
 } from 'tdesign-vue-next';
 import { LogFormItem as TFormItem } from '@/shared/ui/form/feedback';
+import { tableFilterOptions } from '@/shared/ui/table/table-state';
 import type {
   FormInstanceFunctions,
   FormRules,
@@ -341,12 +342,7 @@ const tableColumns = computed<PrimaryTableCol[]>(() => [
     ellipsisTitle: true,
     title: $t('所属组'),
     cell: 'group_name',
-    filter: {
-      type: 'multiple',
-      showConfirmAndReset: true,
-      resetValue: [],
-      list: tableFilters.value.groups.map((item) => ({ label: item.text, value: item.value })),
-    },
+    filter: tableFilterOptions(tableFilters.value.groups, true),
   },
   {
     colKey: 'updated_by',
@@ -354,12 +350,7 @@ const tableColumns = computed<PrimaryTableCol[]>(() => [
     ellipsisTitle: true,
     title: $t('变更人'),
     cell: 'updated_by',
-    filter: {
-      type: 'multiple',
-      showConfirmAndReset: true,
-      resetValue: [],
-      list: tableFilters.value.names.map((item) => ({ label: item.text, value: item.value })),
-    },
+    filter: tableFilterOptions(tableFilters.value.names, true),
   },
   { colKey: 'updated_at', title: $t('变更时间'), sorter: true, ellipsis: true, ellipsisTitle: true },
   { colKey: 'operation', title: $t('操作'), cell: 'operation', width: 80 },

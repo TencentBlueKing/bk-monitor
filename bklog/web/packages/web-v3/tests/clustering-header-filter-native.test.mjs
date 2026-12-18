@@ -31,14 +31,11 @@ import ts from 'typescript';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 const controls = Object.fromEntries(['Button', 'Checkbox', 'Input', 'Popup'].map((name) => [name, { name }]));
 const component = loadTypeScript(
-  new URL(
-    '../src/features/retrieval/workspace/search-result/log-clustering/log-table/main-header/filter-operate/index.tsx',
-    import.meta.url,
-  ),
+  new URL('../src/shared/ui/table/log-table-header-filter.tsx', import.meta.url),
   {
     'tdesign-vue-next': controls,
     '@/shared/composables/use-locale': () => ({ t: (text) => text }),
-    './index.scss': {},
+    '@/shared/global/overlay': { useOverlayZIndex: () => Vue.ref(1) },
   },
   { jsx: ts.JsxEmit.ReactJSX, jsxImportSource: 'vue' },
 ).default;
@@ -75,7 +72,8 @@ function fixture(multiple = true) {
       panel()
         .children[1].children.flat()
         .filter((node) => node?.type?.name === 'Checkbox'),
-    buttons: () => panel().children[2].children,
+    confirm: () => panel().children[2].children.find(node => node.props.theme === 'primary').props.onClick(),
+    clear: () => panel().children[2].children.find(node => node.props.theme === 'default').props.onClick(),
   };
 }
 test('native header renders only a funnel trigger and retains explicit confirm/reset draft semantics', () => {
@@ -83,15 +81,18 @@ test('native header renders only a funnel trigger and retains explicit confirm/r
   try {
     const popup = f.render();
     assert.equal(popup.type.name, 'Popup');
+    assert.equal(popup.props.attach, 'body');
+    assert.equal(popup.props.showArrow, false);
+    assert.equal(popup.props.overlayInnerClassName, 'bklog-table-filter');
     assert.equal(popup.children.length, 1);
     assert.equal(popup.children[0].type, 'button');
     popup.props.onVisibleChange(true);
     f.options()[0].props.onChange(true);
     assert.deepEqual(f.events, []);
-    f.buttons()[0].props.onClick();
+    f.confirm();
     assert.deepEqual(f.events, [['confirm', ['alice']]]);
     assert.equal(f.render().props.visible, false);
-    f.buttons()[1].props.onClick();
+    f.clear();
     assert.deepEqual(f.events.at(-1), ['confirm', []]);
   } finally {
     f.stop();
@@ -102,10 +103,10 @@ test('remark single selection toggles and replaces using V2 array contract; sear
   try {
     f.options()[0].props.onChange(true);
     f.options()[1].props.onChange(true);
-    f.buttons()[0].props.onClick();
+    f.confirm();
     assert.deepEqual(f.events, [['confirm', ['bob']]]);
     f.options()[1].props.onChange(false);
-    f.buttons()[0].props.onClick();
+    f.confirm();
     assert.deepEqual(f.events.at(-1), ['confirm', []]);
     f.panel().children[0].props.onChange(' ALI ');
     assert.equal(f.options().length, 1);
@@ -113,6 +114,23 @@ test('remark single selection toggles and replaces using V2 array contract; sear
     assert.equal(f.options().length, 2);
     f.reset();
     assert.equal(f.options()[0].props.checked, false);
+  } finally {
+    f.stop();
+  }
+});
+test('Escape closes without submitting, clears search and retains draft until external reset', () => {
+  const f = fixture();
+  try {
+    f.render().props.onVisibleChange(true);
+    f.panel().children[0].props.onChange('ali');
+    f.options()[0].props.onChange(true);
+    f.panel().props.onKeydown({ key: 'Escape', stopPropagation() {} });
+    assert.equal(f.render().props.visible, false);
+    assert.equal(f.options().length, 2);
+    assert.equal(f.options()[0].props.checked, true);
+    f.reset();
+    assert.equal(f.options()[0].props.checked, false);
+    assert.deepEqual(f.events, []);
   } finally {
     f.stop();
   }

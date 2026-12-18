@@ -43,6 +43,7 @@ import { Input, Table, Dialog, Popup, Checkbox, type PrimaryTableCol } from 'tde
 import * as authorityMap from '../../../shared/lib/authority-map';
 import i18n from '../../../platform/i18n/i18n';
 import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
+import { tableFilterOptions } from '@/shared/ui/table/table-state';
 import EmptyStatus from '../../../shared/ui/empty-status/index.vue';
 import MaskingAddRule from './masking-add-rule';
 
@@ -743,13 +744,17 @@ export default class MaskingSetting extends tsc<IProps> {
         cell: (_h, scope) => matchExpressionSlot.default({ row: scope.row as MaskingRuleRow }) },
       { colKey: 'operator', title: (this.$t('label-脱敏算子') as string).replace('label-', ''),
         width: this.getTableWidth.maskingRules,
-        filter: { type: 'single', list: this.operatorFilters.map(item => ({ label: item.text, value: item.value })) },
+        filter: tableFilterOptions(this.operatorFilters, false, { compact: true, closeOnChange: false }),
         cell: (_h, scope) => maskingRuleSlot.default({ row: scope.row as MaskingRuleRow }) },
       { colKey: 'accessNum', title: this.$t('接入项'), width: this.getTableWidth.accessNum,
         align: 'center', sorter: true,
         cell: (_h, scope) => accessItemSlot.default({ row: scope.row as MaskingRuleRow }) },
       { colKey: 'updatedBy', title: this.$t('变更人'), width: 120,
-        filter: { type: 'single', list: [{ label: this.$t('全部'), value: '' }, ...this.updateSourceFilters.map(item => ({ label: String(item.text), value: String(item.value) }))] },
+        filter: tableFilterOptions(
+          this.updateSourceFilters.map(item => ({ text: String(item.text), value: String(item.value) })),
+          false,
+          { allLabel: this.$t('全部'), closeOnChange: false },
+        ),
         cell: (_h, { row }) => <span class='overflow-tips' v-log-overflow-tips>{row.updatedBy}</span> },
       { colKey: 'updatedAt', title: this.$t('变更时间'), width: 180,
         cell: (_h, { row }) => <span class='overflow-tips' v-log-overflow-tips>{row.updatedAt}</span> },

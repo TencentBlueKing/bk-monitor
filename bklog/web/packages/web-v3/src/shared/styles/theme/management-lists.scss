@@ -14,14 +14,6 @@
       border: none;
     }
 
-    .t-table__filter-icon-wrap {
-      color: var(--bk-text-icon);
-
-      .filter-icon {
-        color: var(--bk-text-icon);
-      }
-    }
-
     td .t-button--variant-text {
       font-size: var(--bklog-font-body);
     }
@@ -73,14 +65,6 @@
 
     .t-table__content {
       border: none;
-    }
-
-    .t-table__filter-icon-wrap {
-      color: var(--bk-text-icon);
-
-      .filter-icon {
-        color: var(--bk-text-icon);
-      }
     }
 
     .t-table__header th {
