@@ -149,8 +149,9 @@ class _TransferApi:
     MODULE = _("Metadata元数据")
 
     def invalidate_result_table_cache(self, table_id):
-        cache_key = self.get_result_table._build_cache_key({"table_id": table_id})
-        self.get_result_table._delete_cache(cache_key)
+        # 后台聚类通过 get_etl_config 查询，no_request 也参与原始参数的缓存键计算。
+        for params in ({"table_id": table_id}, {"table_id": table_id, "no_request": True}):
+            self.get_result_table._delete_cache(self.get_result_table._build_cache_key(params))
 
     def __init__(self):
         self.list_data_source_namespaces = DataAPI(

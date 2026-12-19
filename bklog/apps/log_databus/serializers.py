@@ -1812,6 +1812,11 @@ class CustomCreateSerializer(CustomCollectorBaseSerializer, PlatformIndexFieldsS
 
 class CustomUpdateSerializer(CustomCollectorBaseSerializer, PlatformIndexFieldsSerializer):
     require_unbound_template = serializers.BooleanField(label=_("要求未关联清洗模板"), required=False)
+    preserve_storage_fields = serializers.ListField(
+        label=_("需核对原值的存储字段"),
+        child=serializers.ChoiceField(choices=("storage_replies", "es_shards")),
+        required=False,
+    )
     sort_fields = serializers.ListField(label=_("排序字段"), required=False, allow_empty=True)
     target_fields = serializers.ListField(label=_("目标字段"), required=False, allow_empty=True)
 

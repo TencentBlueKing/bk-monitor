@@ -11,6 +11,7 @@ from django.utils import timezone
 from apps.api.modules.transfer import modify_result_table_after
 from apps.log_databus.handlers.collector import base as collector
 from apps.log_databus.handlers.collector.host import HostCollectorHandler
+from apps.log_databus.handlers.collector_batch_operation import CollectorBatchHandler
 from apps.log_databus.handlers.etl import base as etl
 from apps.log_databus.handlers.etl import transfer
 from apps.log_databus.handlers.etl_storage import base as storage_base
@@ -360,6 +361,86 @@ class TestCollectorUpdateGuard(TestCase):
             self.assertEqual(self.index.target_fields, ["new"])
             self.assertEqual(self.index.sort_fields, [])
 
+    def test_stale_inherited_storage_values_commit_recovery_and_require_refresh(self):
+        self.params["es_shards"] = 4
+        with self._pending_custom_write() as (handler, _, submit, _):
+            with patch.object(
+                transfer.TransferApi, "get_cluster_info", return_value=[{"cluster_type": "elasticsearch"}]
+            ):
+                data = CustomUpdateSerializer(
+                    data={
+                        "collector_config_name": "edited",
+                        "storage_cluster_id": 2,
+                        "retention": 14,
+                        "allocation_min_days": 0,
+                        "es_shards": 3,
+                        "storage_replies": 1,
+                        "preserve_storage_fields": ["es_shards", "storage_replies"],
+                    }
+                )
+                self.assertTrue(data.is_valid(), data.errors)
+            with self.assertRaises(collector.StorageSnapshotChanged):
+                handler.custom_update(**data.validated_data)
+            self.config.refresh_from_db()
+            self.assertEqual(self.config.collector_config_name, "sample")
+            self.assertEqual((self.config.storage_shards_nums, self.config.storage_replies), (4, 0))
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+            data.validated_data["es_shards"] = 4
+            with self.assertRaises(collector.StorageSnapshotChanged):
+                handler.custom_update(**data.validated_data)
+            submit.assert_called_once()
+            # 刷新后仅副本数是显式修改，分片数仍按已核实的值保留。
+            data.validated_data["preserve_storage_fields"] = ["es_shards"]
+            handler.custom_update(**data.validated_data)
+            self.config.refresh_from_db()
+            self.assertEqual((self.config.storage_shards_nums, self.config.storage_replies), (4, 1))
+            self.assertEqual(submit.call_count, 2)
+
+    def test_storage_updates_read_clean_stash_after_recovery(self):
+        for background in (False, True):
+            with self.subTest(background=background), self._pending_custom_write() as (_, remote, submit, _):
+                collector.CollectorHandler(self.config.pk).create_clean_stash(
+                    {
+                        "bk_biz_id": self.config.bk_biz_id,
+                        "clean_type": self.params["etl_config"],
+                        "etl_params": {"retain_original_text": False},
+                        "etl_fields": [{"field_name": "old", "field_type": "string"}],
+                    }
+                )
+                detail = {**self.params, "is_active": True, "storage_shards_nums": 1}
+                with (
+                    patch.object(collector.CollectorHandler, "retrieve", return_value=detail),
+                    patch.object(collector_tasks.Space, "get_tenant_id", return_value=local.get_request_tenant_id()),
+                ):
+                    if background:
+                        collector_tasks.update_collector_storage_config.run(2)
+                    else:
+                        batch = CollectorBatchHandler([self.config.pk], "modify_storage")
+                        result = batch.modify_storage(
+                            retention=14, storage_replies=0, es_shards=-1, allocation_min_days=-1
+                        )
+                        self.assertEqual(result[0]["status"], "SUCCESS", result)
+                self.assertEqual(submit.call_count, 2)
+                names = [field["field_name"] for field in remote["field_list"]]
+                self.assertIn("new", names)
+                self.assertNotIn("old", names)
+                self.assertTrue(
+                    CleanStash.objects.get(collector_config_id=self.config.pk).etl_params["retain_original_text"]
+                )
+                self.assertFalse(CollectorStartRecovery.objects.exists())
+
+    def test_storage_refresh_skips_rebound_cluster_and_batch_rechecks_active_state(self):
+        batch = CollectorBatchHandler([self.config.pk], "modify_storage")
+        with patch.object(transfer.TransferEtlHandler, "update_or_create") as write:
+            with patch.object(collector.CollectorHandler, "retrieve", return_value={"storage_cluster_id": 3}):
+                transfer.TransferEtlHandler(self.config.pk).patch_update(
+                    require_active=True, expected_storage_cluster_id=2
+                )
+            CollectorConfig.objects.filter(pk=self.config.pk).update(is_active=False)
+            result = batch.modify_storage(retention=-1, storage_replies=-1, es_shards=3, allocation_min_days=0)
+            self.assertEqual(result[0]["status"], "FAILED")
+            write.assert_not_called()
+
     def test_unconfirmed_custom_write_blocks_followup_without_losing_recovery(self):
         with self._pending_custom_write() as (_, remote, submit, task):
             with patch.dict(remote, option={"bklog_etl_revision": "previous"}):
@@ -375,8 +456,11 @@ class TestCollectorUpdateGuard(TestCase):
         with self._pending_custom_write() as (handler, remote, submit, task):
             cached = transfer.TransferApi.get_result_table
             collector_tasks.reconcile_collector_etl_local_state.run(**task)
-            cached._delete_cache.assert_called_once_with(cached._build_cache_key.return_value)
-            cached._build_cache_key.assert_called_once_with({"table_id": self.config.table_id})
+            self.assertEqual(cached._delete_cache.call_count, 2)
+            self.assertEqual(
+                [call.args[0] for call in cached._build_cache_key.call_args_list],
+                [{"table_id": self.config.table_id}, {"table_id": self.config.table_id, "no_request": True}],
+            )
             with patch.object(handler, "retrieve", side_effect=AssertionError("stale detail")):
                 handler.custom_update(
                     collector_config_name="sample", category_id="application", storage_cluster_id=2, retention=14
@@ -390,14 +474,18 @@ class TestCollectorUpdateGuard(TestCase):
     def test_successful_write_and_recovery_invalidate_the_same_detail_cache(self):
         response = {"data": {"table_id": self.config.table_id}}
         cached = transfer.TransferApi.get_result_table
-        key = cached._build_cache_key(response["data"])
-        cache.set(key, "previous")
-        self.assertEqual(cache.get(key), "previous")
+        keys = [
+            cached._build_cache_key(response["data"]),
+            cached._build_cache_key({**response["data"], "no_request": True}),
+        ]
+        self.assertNotEqual(*keys)
+        cache.set_many(dict.fromkeys(keys, "previous"))
+        self.assertEqual(cache.get_many(keys), dict.fromkeys(keys, "previous"))
         self.assertIs(modify_result_table_after(response), response)
-        self.assertIsNone(cache.get(key))
-        cache.set(key, "previous")
+        self.assertEqual(cache.get_many(keys), {})
+        cache.set_many(dict.fromkeys(keys, "previous"))
         transfer.TransferApi.invalidate_result_table_cache(self.config.table_id)
-        self.assertIsNone(cache.get(key))
+        self.assertEqual(cache.get_many(keys), {})
 
     def test_pending_custom_record_retry_keeps_original_write_error(self):
         with self._existing_custom_write() as (_, remote, submit, enqueue):

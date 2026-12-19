@@ -41,6 +41,7 @@ from apps.feature_toggle.plugins.constants import FEATURE_BKDATA_DATAID
 from apps.log_databus.constants import (
     CACHE_KEY_CLUSTER_INFO,
     DORIS_CLUSTER_TYPE,
+    ETLProcessorChoices,
     REGISTERED_SYSTEM_DEFAULT,
     RETRY_TIMES,
     STORAGE_CLUSTER_TYPE,
@@ -656,6 +657,12 @@ def update_collector_storage_config(storage_cluster_id):
                 continue
             # 后续查集群和改结果表都走这条租户，不能用应用默认租户
             set_local_param("bk_tenant_id", tenant_id)
+            if collector.is_custom_scenario and collector.etl_processor == ETLProcessorChoices.TRANSFER.value:
+                # 查询待刷新列表后采集项可能已切换集群，锁内对账后再确认归属。
+                EtlHandler.get_instance(collector.collector_config_id).patch_update(
+                    require_active=True, expected_storage_cluster_id=storage_cluster_id
+                )
+                continue
             handler = CollectorHandler.get_instance(collector.collector_config_id)
             collect_config = handler.retrieve()
             clean_stash = handler.get_clean_stash()

@@ -40,7 +40,7 @@ from apps.log_clustering.exceptions import QuixClusteringParamsInvalidException
 from apps.log_clustering.models import ClusteringConfig, LogClusteringRuntime
 from apps.log_clustering.tasks.flow import update_clustering_clean
 from apps.log_databus.constants import EtlConfig, STORAGE_CLUSTER_TYPE
-from apps.log_databus.exceptions import CleanTemplateNotExistException
+from apps.log_databus.exceptions import CleanTemplateNotExistException, CollectorActiveException
 from apps.log_databus.handlers.collector.base import CollectorHandler, serialize_collector_update
 from apps.log_databus.handlers.collector_scenario import CollectorScenario
 from apps.log_databus.handlers.collector_scenario.custom_define import get_custom
@@ -958,11 +958,20 @@ class TransferEtlHandler(EtlHandler):
         labels=None,
         *,
         prepare_v4=False,
+        require_active=False,
+        expected_storage_cluster_id=None,
     ):
         from apps.log_databus.handlers.collector import CollectorHandler
 
+        if require_active and not self.data.is_active:
+            raise CollectorActiveException()
         handler = CollectorHandler(self.collector_config_id)
         collect_config = handler.retrieve()
+        if (
+            expected_storage_cluster_id is not None
+            and collect_config["storage_cluster_id"] != expected_storage_cluster_id
+        ):
+            return
         clean_stash = handler.get_clean_stash()
 
         etl_config = collect_config["etl_config"] or EtlConfig.BK_LOG_TEXT
@@ -974,7 +983,8 @@ class TransferEtlHandler(EtlHandler):
             if use_clean_stash
             else copy.deepcopy(collect_config.get("etl_params") or {})
         )
-        if etl_config == EtlConfig.BK_LOG_TEXT:
+        # 自定义上报的纯文本清洗也可包含用户字段，存储更新须保留本次对账恢复的字段。
+        if etl_config == EtlConfig.BK_LOG_TEXT and not (use_clean_stash and self.data.is_custom_scenario):
             etl_fields = []
         elif use_clean_stash:
             etl_fields = [
@@ -990,7 +1000,7 @@ class TransferEtlHandler(EtlHandler):
         )
         retention = retention if retention is not None else collect_config["retention"]
         allocation_min_days = (
-            allocation_min_days if allocation_min_days is not None else collect_config["allocation_min_days"]
+            allocation_min_days if allocation_min_days is not None else collect_config.get("allocation_min_days") or 0
         )
         storage_replies = storage_replies if storage_replies is not None else collect_config["storage_replies"]
         es_shards = es_shards if es_shards is not None else collect_config["storage_shards_nums"]

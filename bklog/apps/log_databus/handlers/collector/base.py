@@ -135,6 +135,10 @@ NAMESPACE_DATA_SOURCE_ALIAS_MAX_LENGTH = 100
 NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH = 256
 
 
+class StorageSnapshotChanged(ValidationError):
+    """调用方回填的存储参数与锁内核实的当前配置不一致。"""
+
+
 def serialize_collector_update(method=None, *, lock_initial=False):
     """首次建表、自定义上报和手动清洗与启停、对账共用采集项锁。"""
     if method is None:
@@ -195,6 +199,10 @@ def serialize_collector_update(method=None, *, lock_initial=False):
                 # 在保存点内执行本次更新。回滚后仍持有采集项锁，下一次更新一定能看到恢复记录。
                 with transaction.atomic():
                     return method(self, *args, **kwargs)
+            except StorageSnapshotChanged as err:
+                # 保留已完成的对账，让调用方重新读取、校验最新配置。此次更新尚未发起写入。
+                dispatch = None
+                failure = err
             except Exception as err:
                 if recovery.custom_state is None:
                     raise
@@ -209,7 +217,8 @@ def serialize_collector_update(method=None, *, lock_initial=False):
                 failure = err
             finally:
                 self.write_recovery = None
-        dispatch(failure, pending=pending)
+        if dispatch:
+            dispatch(failure, pending=pending)
         raise failure
 
     return locked
@@ -730,7 +739,14 @@ class CollectorHandler:
         platform_index_visibility=None,
         platform_index_filter=None,
         owners=None,
+        preserve_storage_fields=None,
     ):
+        if preserve_storage_fields and storage_cluster_id:
+            if ("es_shards" in preserve_storage_fields and es_shards != self.data.storage_shards_nums) or (
+                "storage_replies" in preserve_storage_fields and storage_replies != self.data.storage_replies
+            ):
+                raise StorageSnapshotChanged(_("采集项存储配置已变更，请刷新后重试"))
+
         collector_config_update = {
             "collector_config_name": collector_config_name,
             "category_id": category_id,

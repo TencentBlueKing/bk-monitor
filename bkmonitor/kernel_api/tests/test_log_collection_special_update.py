@@ -167,6 +167,7 @@ def test_custom_report_preserves_doris_retention_when_updating_sort_fields(custo
     assert "target_fields" not in payload
     assert "es_shards" not in payload
     assert "allocation_min_days" not in payload
+    assert "preserve_storage_fields" not in payload
 
 
 def test_custom_report_omits_unchanged_index_fields_and_keeps_explicit_empty_lists(custom_report):
@@ -268,8 +269,18 @@ def test_custom_report_preserves_es_settings_and_zero_values(custom_report, expl
     assert payload["retention"] == 14
     assert payload["allocation_min_days"] == payload["storage_replies"] == 0
     assert payload["es_shards"] == 5
+    assert payload["preserve_storage_fields"] == (["es_shards"] if explicit else ["storage_replies", "es_shards"])
     assert "storage_shards_nums" not in payload
     assert "etl_config" not in payload
+
+
+def test_custom_report_only_marks_inherited_storage_values(custom_report):
+    update_custom_storage(es_shards=5, storage_replies=0)
+    assert "preserve_storage_fields" not in custom_report.update_custom_report.call_args.kwargs
+    with pytest.raises(ValidationError) as error:
+        update_custom_storage(preserve_storage_fields=[])
+    assert "preserve_storage_fields" in error.value.detail
+    custom_report.update_custom_report.assert_called_once()
 
 
 @pytest.mark.parametrize(

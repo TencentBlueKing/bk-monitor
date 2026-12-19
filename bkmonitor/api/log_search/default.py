@@ -72,7 +72,8 @@ class EtlPreviewRequestSerializer(serializers.Serializer):
         if isinstance(data, dict):
             unknown_fields = sorted(set(data) - set(self.fields))
             if unknown_fields:
-                raise serializers.ValidationError(f"Unsupported request fields: {', '.join(unknown_fields)}.")
+                # 顶层序列化器的 errors 需要字段映射，字符串错误会在构造 ReturnDict 时抛出异常。
+                raise serializers.ValidationError({field: ["Unsupported request field."] for field in unknown_fields})
         return super().to_internal_value(data)
 
     def validate(self, attrs):
