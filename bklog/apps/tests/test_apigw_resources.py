@@ -106,6 +106,26 @@ class ApiGatewayResourcesTests(SimpleTestCase):
                 f"{method} {path}",
             )
 
+    def test_internal_remark_resources_require_app_and_map_to_public_actions(self):
+        for method, path in USER_VERIFIED_RESOURCES:
+            with self.subTest(path=path):
+                verb = method.lower()
+                public = self.resources["paths"][path][verb]
+                operation = self.resources["paths"]["/internal" + path][verb]
+                self.assertEqual(operation["operationId"], "internal_" + public["operationId"])
+                resource = operation["x-bk-apigateway-resource"]
+                self.assertIs(resource["isPublic"], False)
+                self.assertIs(resource["allowApplyPermission"], False)
+                self.assertEqual(
+                    resource["authConfig"],
+                    {"userVerifiedRequired": False, "appVerifiedRequired": True, "resourcePermissionRequired": True},
+                )
+                backend = resource["backend"]
+                self.assertEqual(backend["method"], verb)
+                self.assertEqual(backend["path"], "/api/v1" + path)
+                resolved = resolve(backend["path"].format(index_set_id=1))
+                self.assertEqual(resolved.func.actions[verb], public["operationId"])
+
     def test_public_search_helper_resources_map_to_existing_actions(self):
         expected_backends = {
             "/search/index_set/{index_set_id}/aggs/terms/": (

@@ -2076,6 +2076,72 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn:
+  /internal/pattern/{index_set_id}/remark/:
+    post:
+      operationId: internal_set_remark
+      description: 日志平台-设置聚类标注
+      tags:
+      - 聚类
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v1/pattern/{index_set_id}/remark/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn:
+  /internal/pattern/{index_set_id}/update_remark/:
+    put:
+      operationId: internal_update_remark
+      description: 日志平台-编辑聚类标注
+      tags:
+      - 聚类
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        backend:
+          name: default
+          method: put
+          path: /api/v1/pattern/{index_set_id}/update_remark/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn:
+  /internal/pattern/{index_set_id}/delete_remark/:
+    delete:
+      operationId: internal_delete_remark
+      description: 日志平台-删除聚类标注
+      tags:
+      - 聚类
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        backend:
+          name: default
+          method: delete
+          path: /api/v1/pattern/{index_set_id}/delete_remark/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn:
   /list_bcs_collector/:
     get:
       operationId: list_bcs_collector

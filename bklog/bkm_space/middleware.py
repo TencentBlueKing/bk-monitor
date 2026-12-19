@@ -1,10 +1,14 @@
 import json
+import re
 
 from django.conf import settings
 from django.utils.deprecation import MiddlewareMixin
 from rest_framework.response import Response
 
 from bkm_space.utils import inject_space_field
+
+
+_PATTERN_REMARK_PATH = re.compile(r"/api/v1/pattern/[^/]+/(?:remark|update_remark|delete_remark)/?$")
 
 
 class ParamInjectMiddleware(MiddlewareMixin):
@@ -28,7 +32,12 @@ class ParamInjectMiddleware(MiddlewareMixin):
         if request.content_type == "application/json":
             try:
                 body = json.loads(request.body)
-                request._body = json.dumps(inject_space_field(body)).encode("utf-8")
+                # 备注的 groups 是原始日志维度，字段名即使是 bk_biz_id 也不代表请求空间。
+                if _PATTERN_REMARK_PATH.search(request.path_info):
+                    body = inject_space_field(body, max_depth=0)
+                else:
+                    body = inject_space_field(body)
+                request._body = json.dumps(body).encode("utf-8")
             except Exception:
                 pass
 
