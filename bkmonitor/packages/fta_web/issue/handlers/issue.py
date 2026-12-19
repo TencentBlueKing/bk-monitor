@@ -68,6 +68,8 @@ class IssueQueryTransformer(BaseQueryTransformer):
         QueryField("create_time", "创建时间"),
         QueryField("update_time", "更新时间"),
         QueryField("resolved_time", "解决时间"),
+        QueryField("source", "来源"),
+        QueryField("expected_resolve_time", "预期解决时间"),
         # fingerprint：按"同一具体问题"精确检索/聚合（同维度组合的所有 Issue 含历史）
         QueryField("fingerprint", "Issue 指纹"),
         # dimension_values：Flattened 动态 key，前端通过 conditions 传 dimension_values.{key}
@@ -868,6 +870,10 @@ class IssueQueryHandler(BaseBizQueryHandler):
         # is_resolved 基于当前状态判断（而非 resolved_time 是否存在），避免重开/合并成员残留 resolved_time 误判；
         # RESOLVED 与 ARCHIVED 均视为"已解决"（归档为终态，对用户而言已结案）
         cleaned["is_resolved"] = cleaned.get("status") in (IssueStatus.RESOLVED, IssueStatus.ARCHIVED)
+        cleaned["source"] = cleaned.get("source") or "auto"
+        from bkmonitor.issue_followup.reminder import is_issue_overdue
+
+        cleaned["is_overdue"] = is_issue_overdue(cleaned.get("status"), cleaned.get("expected_resolve_time"))
 
         # impact_scope 添加 display_name
         impact_scope = data.get("impact_scope") or {}
@@ -1221,8 +1227,10 @@ class IssueQueryHandler(BaseBizQueryHandler):
         member 聚合的 alert_count / anomaly_message resolve 到主 Issue 名下累加 / 取最新。
         """
         try:
+            from bkmonitor.issue_followup.alert_relation import build_issue_alert_es_query
+
             search_object = AlertDocument.search(start_time=start_time, end_time=end_time)
-            search_object = search_object.filter("terms", issue_id=issue_ids)
+            search_object = search_object.filter(build_issue_alert_es_query(issue_ids))
 
             issue_agg = search_object.aggs.bucket("issues", "terms", field="issue_id", size=len(issue_ids))
             issue_agg.metric(
@@ -1232,14 +1240,21 @@ class IssueQueryHandler(BaseBizQueryHandler):
                 sort=[{"begin_time": {"order": "desc"}}],
                 _source=["event.description"],
             )
-            # 统计每个 Issue 的告警数量
             issue_agg.metric("alert_count", "value_count", field="id")
+
+            # 多关联字段聚合：命中多 Issue 关联告警（向前兼容：存量告警无 issue_ids 时由 issues 桶兜底）
+            multi_agg = search_object.aggs.bucket("issues_multi", "terms", field="issue_ids", size=len(issue_ids))
+            multi_agg.metric(
+                "latest_alert",
+                "top_hits",
+                size=1,
+                sort=[{"begin_time": {"order": "desc"}}],
+                _source=["event.description"],
+            )
+            multi_agg.metric("alert_count", "value_count", field="id")
 
             result = search_object[:0].execute()
 
-            # 合并视图：把 member 的统计折叠到主 Issue 名下。alert_count 累加；
-            # anomaly_message 取最新（按 begin_time，但跨桶时简化为：保留首个非 "--" 的 description，
-            # 因为 top_hits 已按 begin_time desc 排序，先遍历到的 member 桶 description 即较新）。
             from bkmonitor.issue_merge import IssueMergeResolver
 
             def _display_id(raw_id: str) -> str:
@@ -1247,31 +1262,49 @@ class IssueQueryHandler(BaseBizQueryHandler):
                     return raw_id
                 return IssueMergeResolver.resolve_display_id(raw_id, merge_ctx)
 
-            msg_map: dict[str, str] = {}
-            count_map: dict[str, int] = {}
-            for issue_bucket in result.aggs.issues.buckets:
-                issue_id = issue_bucket.key
-                display = _display_id(issue_id)
-
-                # 解析 anomaly_message
-                anomaly_message = "--"
-                if hasattr(issue_bucket, "latest_alert") and issue_bucket.latest_alert:
-                    hits = issue_bucket.latest_alert.hits
+            def _extract_desc(bucket) -> str:
+                if hasattr(bucket, "latest_alert") and bucket.latest_alert:
+                    hits = bucket.latest_alert.hits
                     if hits and hits.hits and len(hits.hits) > 0:
                         hit = hits.hits[0]
-                        # top_hits 返回的 hit 是 AttrDict，_source 在 hit["_source"] 中
                         source = hit.to_dict().get("_source", {})
                         event_data = source.get("event", {})
                         description = event_data.get("description", "") if isinstance(event_data, dict) else ""
                         if description:
-                            anomaly_message = description
-                # 主 Issue 视角：若已有 anomaly_message 且当前为占位则不覆盖
+                            return description
+                return "--"
+
+            msg_map: dict[str, str] = {}
+            count_map: dict[str, int] = {}
+            target_set = set(issue_ids)
+
+            multi_buckets = {}
+            if hasattr(result.aggs, "issues_multi") and result.aggs.issues_multi:
+                for b in result.aggs.issues_multi.buckets:
+                    if b.key in target_set:
+                        multi_buckets[b.key] = b
+
+            single_buckets = {}
+            if hasattr(result.aggs, "issues") and result.aggs.issues:
+                for b in result.aggs.issues.buckets:
+                    if b.key in target_set:
+                        single_buckets[b.key] = b
+
+            for raw_iid in set(multi_buckets.keys()) | set(single_buckets.keys()):
+                display = _display_id(raw_iid)
+                mb = multi_buckets.get(raw_iid)
+                sb = single_buckets.get(raw_iid)
+                # 优先取数量更高的桶（新告警同时写了 issue_id 与 issue_ids，多关联时 multi 桶更全；
+                # 存量老告警仅有 issue_id，single 桶非空）
+                m_cnt = int(mb.alert_count.value or 0) if (mb and hasattr(mb, "alert_count")) else 0
+                s_cnt = int(sb.alert_count.value or 0) if (sb and hasattr(sb, "alert_count")) else 0
+                chosen = mb if m_cnt >= s_cnt and mb is not None else sb
+                cnt = max(m_cnt, s_cnt)
+                anomaly_message = _extract_desc(chosen) if chosen is not None else "--"
+
                 if display not in msg_map or msg_map[display] == "--":
                     msg_map[display] = anomaly_message
-
-                # 解析 alert_count（累加：主 + 多 member）
-                if hasattr(issue_bucket, "alert_count"):
-                    count_map[display] = count_map.get(display, 0) + int(issue_bucket.alert_count.value or 0)
+                count_map[display] = count_map.get(display, 0) + cnt
 
             fill_result["anomaly_message_map"] = msg_map
             fill_result["alert_count_map"] = count_map

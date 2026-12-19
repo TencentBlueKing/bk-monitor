@@ -98,6 +98,7 @@ class AlertSerializer(BaseSerializer):
         dimensions = serializers.DictField(required=False)
         bk_topo_node = serializers.DictField(required=False)
         dimension_conditions = serializers.ListField(required=False, child=DimensionConditionSlz(required=True))
+        dimension_conditions_map = serializers.DictField(required=False)
 
         def validate(self, attrs):
             if not attrs.get("alert_id") and not attrs.get("alert_ids"):

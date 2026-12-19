@@ -20,7 +20,7 @@ from bkmonitor.documents.constants import ES_INDEX_SETTINGS
 from bkmonitor.issue_merge import IssueMergeResolver
 from bkmonitor.utils.issue_id import generate_issue_style_id
 from bkmonitor.utils.issue_id import parse_timestamp_by_id as _parse_timestamp_by_id
-from constants.issue import IssueActivityType, IssueStatus
+from constants.issue import IssueActivityType, IssueFollowUpConstant, IssueSource, IssueStatus
 
 logger = logging.getLogger("fta_action.issue")
 
@@ -80,6 +80,11 @@ class IssueDocument(BaseDocument):
     # 支持前端按 dimension_values.bk_host_id="X" 直接过滤 Issue 列表 / 做 TopN 聚合。
     dimension_values = Flattened()
 
+    # 来源：auto（策略自动聚合）或 manual（告警跟进人工新建）；存量文档缺省视作 auto
+    source = field.Keyword()
+    # 预期解决时间（Unix 秒；null 表示未设置）
+    expected_resolve_time = Date(format=BaseDocument.DATE_FORMAT)
+
     create_time = Date(format=BaseDocument.DATE_FORMAT)
     update_time = Date(format=BaseDocument.DATE_FORMAT)
     resolved_time = Date(format=BaseDocument.DATE_FORMAT)
@@ -136,6 +141,13 @@ class IssueDocument(BaseDocument):
         if bk_biz_id is not None and int(issue.bk_biz_id) != int(bk_biz_id):
             raise IssueNotFoundError(f"Issue not found, issue_id={issue_id}")
         return issue
+
+    def is_manual(self) -> bool:
+        """是否为人工跟进新建的 Issue（不参与策略自动聚合与自动回填）。"""
+        if getattr(self, "source", None) == IssueSource.MANUAL:
+            return True
+        fp = getattr(self, "fingerprint", None) or ""
+        return isinstance(fp, str) and fp.startswith(IssueFollowUpConstant.MANUAL_FINGERPRINT_PREFIX)
 
     def to_cache_dict(self):
         """
@@ -213,6 +225,9 @@ class IssueDocument(BaseDocument):
         )
         # 级联同步所有 active member 的 ES status（关系不破坏，assignee 不动）
         self._cascade_follow_status(operator, target_status=IssueStatus.RESOLVED, kind="by_main_resolve")
+        from bkmonitor.issue_followup.reminder import cancel_reminders_for_issues
+
+        cancel_reminders_for_issues([self.id])
         return activities
 
     def archive(self, operator: str) -> list:
@@ -231,6 +246,9 @@ class IssueDocument(BaseDocument):
         )
         # 级联同步所有 active member 的 ES status
         self._cascade_follow_status(operator, target_status=IssueStatus.ARCHIVED, kind="by_main_archive")
+        from bkmonitor.issue_followup.reminder import cancel_reminders_for_issues
+
+        cancel_reminders_for_issues([self.id])
         return activities
 
     def reopen(self, operator: str) -> list:
@@ -253,6 +271,9 @@ class IssueDocument(BaseDocument):
         )
         # 级联同步：member 同步到 UNRESOLVED，与主复活语义一致
         self._cascade_follow_status(operator, target_status=IssueStatus.UNRESOLVED, kind="by_main_reopen")
+        from bkmonitor.issue_followup.reminder import reactivate_reminder_for_issue
+
+        reactivate_reminder_for_issue(self, operator=operator)
         return activities
 
     def restore(self, operator: str) -> list:
@@ -278,6 +299,9 @@ class IssueDocument(BaseDocument):
         )
         # 级联同步：member 跟随主回到归档前状态（与主复活语义一致）
         self._cascade_follow_status(operator, target_status=target_status, kind="by_main_restore")
+        from bkmonitor.issue_followup.reminder import reactivate_reminder_for_issue
+
+        reactivate_reminder_for_issue(self, operator=operator)
         return activities
 
     def add_comment(self, content: str, operator: str) -> list:
@@ -473,6 +497,33 @@ class IssueDocument(BaseDocument):
         return self._write_activities(
             [
                 (IssueActivityType.NAME_CHANGE, old_name, new_name, operator, content),
+            ]
+        )
+
+    def update_expected_resolve_time(self, expected_resolve_time: int | None, operator: str) -> list:
+        """修改预期解决时间（不改动已创建的告警屏蔽规则结束时间）。"""
+        IssueMergeResolver.assert_not_frozen(self.id)
+        old_val = int(self.expected_resolve_time) if self.expected_resolve_time else None
+        new_val = int(expected_resolve_time) if expected_resolve_time is not None else None
+        if old_val == new_val:
+            return self._read_activities()
+
+        self.expected_resolve_time = new_val
+        self.update_time = int(time.time())
+        # 清空期限时需写 null 到 ES，skip_empty=False 与 reopen 清空 resolved_time 保持一致
+        self._persist_and_cache(
+            active=self.status in IssueStatus.ACTIVE_STATUSES,
+            skip_empty=(new_val is not None),
+        )
+        return self._write_activities(
+            [
+                (
+                    IssueActivityType.DEADLINE_CHANGE,
+                    str(old_val) if old_val is not None else None,
+                    str(new_val) if new_val is not None else None,
+                    operator,
+                    None,
+                ),
             ]
         )
 
@@ -868,7 +919,10 @@ class IssueDocument(BaseDocument):
         防御性 guard：迁移函数已保证活跃 Issue 都有 fingerprint，但用户主动 reopen
         一个 fingerprint=null 的 legacy RESOLVED Issue 仍会走到这里。此时跳过缓存
         写入避免污染 "None" key；warning 日志暴露非预期路径。
+        人工新建 Issue 不参与策略自动聚合，跳过自动聚合热缓存。
         """
+        if self.is_manual():
+            return
         if not self.fingerprint:
             logger.warning(
                 "[issue] _update_redis_cache called on legacy issue without fingerprint, issue_id=%s",
@@ -887,9 +941,9 @@ class IssueDocument(BaseDocument):
     def _delete_redis_cache(self) -> None:
         """删除 Redis 热缓存（Issue 变为非活跃后）。
 
-        防御性 guard 同 _update_redis_cache：legacy Issue 跳过删除（无对应 key）。
+        防御性 guard 同 _update_redis_cache：legacy Issue 与人工 Issue 跳过删除（无对应 key）。
         """
-        if not self.fingerprint:
+        if self.is_manual() or not self.fingerprint:
             return
         from alarm_backends.core.cache.key import ISSUE_ACTIVE_CONTENT_KEY
 
@@ -1062,6 +1116,9 @@ def migrate_legacy_active_issues(batch_size: int = 500) -> int:
         .params(size=batch_size)
     )
     for hit in search.scan():
+        # 防御性跳过人工跟进创建的 Issue（正常路径已写入 manual:<id> 指纹）
+        if getattr(hit, "source", None) == IssueSource.MANUAL:
+            continue
         legacy_meta[hit.meta.id] = {
             "bk_biz_id": getattr(hit, "bk_biz_id", ""),
             "status": getattr(hit, "status", ""),

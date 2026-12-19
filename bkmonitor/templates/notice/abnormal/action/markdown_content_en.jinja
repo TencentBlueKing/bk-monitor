@@ -7,5 +7,6 @@
 [Detail]({{alarm.detail_url}})
 {{- "    [Ack alarm](%s)" % alarm.quick_ack_url if alarm.quick_ack_url else "" -}}
 {{- "    [Shield alarm](%s)" % alarm.quick_shield_url if alarm.quick_shield_url else "" -}}
+{{- "    [Follow up](%s)" % alarm.quick_followup_url if alarm.quick_followup_url else "" -}}
 {%- for info in alarm.redirect_infos[1:] %}    [{{ info.text }}]({{ info.url }}){% endfor %}
 {% endif %}

@@ -16,6 +16,7 @@ from .create_action import (  # noqa
     create_interval_actions,
 )
 from .issue_tasks import (  # noqa
+    check_issue_deadline_reminders,
     generate_issue_llm_title,
     refresh_issue_llm_title_examples,
     sync_issue_alert_stats,

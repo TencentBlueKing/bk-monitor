@@ -2773,6 +2773,22 @@ class IssueDetailResource(Resource):
         if not redirected_from:
             self._fill_split_info(display_id, bk_biz_id, result)
 
+        # 注入告警跟进与期限提醒扩展信息（向后兼容增量字段）
+        from bkmonitor.issue_followup.reminder import is_issue_overdue, serialize_reminder_schedule
+        from bkmonitor.models.issue import IssueReminderSchedule
+        from constants.issue import IssueFollowUpConstant
+
+        result["followup_api_version"] = IssueFollowUpConstant.FOLLOWUP_API_VERSION
+        sched = None
+        try:
+            sched = IssueReminderSchedule.objects.filter(bk_biz_id=bk_biz_id, issue_id=display_id).first()
+        except Exception:
+            logger.warning("[issue-followup] load reminder schedule failed (fail-open, issue_id=%s)", display_id)
+        if sched and sched.expected_resolve_time is not None:
+            result["expected_resolve_time"] = int(sched.expected_resolve_time.timestamp())
+        result["is_overdue"] = is_issue_overdue(result.get("status"), result.get("expected_resolve_time"))
+        result["reminder"] = serialize_reminder_schedule(sched)
+
         return result
 
     @staticmethod
@@ -2852,10 +2868,12 @@ class IssueDetailResource(Resource):
             else:
                 start_time = int(issue.create_time) - _FALLBACK_BUFFER
             end_time = int(time.time())
+            from bkmonitor.issue_followup.alert_relation import build_issue_alert_es_query
+
             search = (
                 AlertDocument.search(start_time=start_time, end_time=end_time)
                 .filter("term", **{"event.bk_biz_id": issue.bk_biz_id})
-                .filter("terms", issue_id=query_issue_ids)
+                .filter(build_issue_alert_es_query(query_issue_ids))
                 .sort({"create_time": {"order": "desc"}})
                 .params(size=1)
                 .source(["event.description"])
@@ -5655,3 +5673,14 @@ def tapd_user_oauth_callback(request):
 
     # 6) 302 重定向到 success_url（含 # 的前端地址）
     return HttpResponseRedirect(success_url)
+
+
+# 导出告警跟进与期限提醒 Resource，供 core.drf_resource.resource.issue 自动注册
+from fta_web.issue.followup_resources import (  # noqa: E402, F401
+    AlertIssuesResource,
+    CreateIssueFromAlertResource,
+    CreateIssueShieldsResource,
+    LinkAlertToIssueResource,
+    ListIssueShieldsResource,
+    UpdateIssueDeadlineResource,
+)
