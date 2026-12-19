@@ -45,7 +45,7 @@ from apps.log_databus.handlers.collector_scenario import CollectorScenario
 from apps.log_databus.handlers.collector_scenario.custom_define import get_custom
 from apps.log_databus.handlers.etl.base import EtlHandler
 from apps.log_databus.handlers.etl_storage import EtlStorage
-from apps.log_databus.handlers.itsm import ApprovedConfigRecovery
+from apps.log_databus.handlers.itsm import CollectorWriteRecovery
 from apps.log_databus.handlers.storage import StorageHandler
 from apps.log_databus.models import CleanTemplate, CollectorConfig, CollectorStartRecovery
 from apps.log_search.constants import CollectorScenarioEnum
@@ -64,7 +64,7 @@ class ResultTableWritePending(Exception):
 
 
 class TransferEtlHandler(EtlHandler):
-    approval_recovery: ApprovedConfigRecovery | None = None
+    write_recovery: CollectorWriteRecovery | None = None
 
     def _validate_clean_template(self, clean_template_id):
         if clean_template_id is None:
@@ -208,7 +208,7 @@ class TransferEtlHandler(EtlHandler):
             transaction.on_commit(clustering_update)
         return index_set
 
-    def _enqueue_local_state_reconciliation(self, local_state, err):
+    def _enqueue_local_state_reconciliation(self, local_state, err, *, persist=False):
         """远端提交结果不明或本地落库失败时，投递可重试的对账恢复任务。"""
         logger.exception(
             "[TransferEtlHandler] result table reconciliation required, "
@@ -219,10 +219,10 @@ class TransferEtlHandler(EtlHandler):
             local_state.get("storage_cluster_type"),
             err,
         )
-        # 审批恢复在启用事务回滚后才进入此处。先持久化，队列不可用时由定时任务补投。
+        # 最外层事务已回滚后才能持久化，队列不可用时由定时任务补投。
         dispatch = {}
         tenant_id = get_local_param("bk_tenant_id")
-        if local_state.get("itsm_ticket_sn"):
+        if persist:
             try:
                 pending = CollectorStartRecovery.pending(
                     self.collector_config_id, CollectorStartRecovery.TABLE, local_state
@@ -231,7 +231,7 @@ class TransferEtlHandler(EtlHandler):
                 tenant_id = pending.bk_tenant_id
             except Exception:
                 logger.exception(
-                    "Failed to persist approval recovery, collector_config_id=%s", self.collector_config_id
+                    "Failed to persist result table recovery, collector_config_id=%s", self.collector_config_id
                 )
         try:
             from apps.log_databus.tasks.collector import reconcile_collector_etl_local_state
@@ -444,6 +444,7 @@ class TransferEtlHandler(EtlHandler):
         result_table_fields=None,
         initial_write=False,
         placeholder_index_set_id=None,
+        bound_index_set_id=None,
         itsm_ticket_sn=None,
         bk_data_id=None,
         write_attempt=None,
@@ -455,6 +456,17 @@ class TransferEtlHandler(EtlHandler):
         # 新旧任务都与启停操作按相同顺序锁定采集项和索引集。
         self.data = CollectorConfig.origin_objects.select_for_update().filter(pk=self.collector_config_id).first()
         if not self.data:
+            return None
+        # 存量写入只能修复原关联，不能把清洗配置写入后续更换的索引集或重新关联已解绑的表。
+        if (
+            not initial_write
+            and bk_data_id is not None
+            and (
+                self.data.table_id != table_id
+                or self.data.bk_data_id != bk_data_id
+                or self.data.index_set_id != bound_index_set_id
+            )
+        ):
             return None
         if bk_data_id is None:
             bk_data_id = self.data.bk_data_id
@@ -729,7 +741,10 @@ class TransferEtlHandler(EtlHandler):
         # 1. meta-创建/修改结果表
         etl_storage = EtlStorage.get_instance(etl_config=etl_config)
         etl_revision = uuid4().hex if sync_result_table or is_add else None
-        recovery = self.approval_recovery if is_add else None
+        # 迁移预览会在提交前抛出异常以截取载荷，聚类重存也有独立的版本校验。
+        recover_custom = is_custom and not is_add and not prepare_v4 and resave_v4_source is None
+        approved_ticket_sn = self.write_recovery.ticket_sn if is_add and self.write_recovery else None
+        recovery = self.write_recovery if approved_ticket_sn or recover_custom else None
         if not view_roles:
             view_roles = []
 
@@ -775,8 +790,11 @@ class TransferEtlHandler(EtlHandler):
             state["bk_data_id"] = self.data.bk_data_id
             state["write_attempt"] = write_attempt
             state["result_table_fields"]["is_nanos"] = is_nanos
-            state["itsm_ticket_sn"] = recovery.ticket_sn
-            recovery.enqueue = partial(self._enqueue_local_state_reconciliation, state)
+            if approved_ticket_sn:
+                state["itsm_ticket_sn"] = approved_ticket_sn
+            else:
+                state["bound_index_set_id"] = self.data.index_set_id
+            recovery.enqueue = partial(self._enqueue_local_state_reconciliation, state, persist=True)
 
         etl_storage.update_or_create_result_table(
             self.data,
@@ -799,7 +817,7 @@ class TransferEtlHandler(EtlHandler):
             resave_v4_source=resave_v4_source,
             sync_result_table=sync_result_table,
             etl_revision=etl_revision,
-            approved_ticket_sn=recovery.ticket_sn if recovery else None,
+            approved_ticket_sn=approved_ticket_sn,
             before_write=register_recovery if recovery else None,
         )
 

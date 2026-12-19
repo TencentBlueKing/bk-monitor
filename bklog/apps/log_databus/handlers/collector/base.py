@@ -87,7 +87,7 @@ from apps.log_databus.exceptions import (
 from apps.log_databus.handlers.collector_scenario import CollectorScenario
 from apps.log_databus.handlers.collector_scenario.custom_define import get_custom
 from apps.log_databus.handlers.etl_storage import EtlStorage
-from apps.log_databus.handlers.itsm import ApprovedConfigRecovery, ItsmHandler, approved_config_transaction
+from apps.log_databus.handlers.itsm import CollectorWriteRecovery, ItsmHandler, collector_write_transaction
 from apps.log_databus.handlers.storage import StorageHandler
 from apps.log_databus.nodeman_v3.mode import resolve_nodeman_v3_collector_ids, should_use_nodeman_v3
 from apps.log_databus.models import (
@@ -154,7 +154,9 @@ def serialize_collector_update(method=None, *, lock_initial=False):
         ):
             return method(self, *args, **kwargs)
 
-        with approved_config_transaction() if assessment_sn else transaction.atomic() as recovery:
+        # custom_update / patch_update 嵌套调用清洗写入。只在最外层事务回滚后持久化恢复任务。
+        outer_recovery = getattr(self, "write_recovery", None)
+        with transaction.atomic() if outer_recovery else collector_write_transaction() as recovery:
             try:
                 self.data = CollectorConfig.objects.select_for_update().get(pk=self.data.pk, is_deleted=False)
             except CollectorConfig.DoesNotExist:
@@ -170,20 +172,22 @@ def serialize_collector_update(method=None, *, lock_initial=False):
                 raise ValidationError(
                     {"clean_template_id": _("采集项已关联清洗模板，请重新读取后修改模板或解除关联。")}
                 )
+            if outer_recovery:
+                return method(self, *args, **kwargs)
             if assessment_sn and not self.data.table_id:
                 recovery.ticket_sn = assessment_sn
-                self.approval_recovery = recovery
-                try:
-                    return method(self, *args, **kwargs)
-                finally:
-                    self.approval_recovery = None
-            return method(self, *args, **kwargs)
+            self.write_recovery = recovery
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                self.write_recovery = None
 
     return locked
 
 
 class CollectorHandler:
     data: CollectorConfig
+    write_recovery: CollectorWriteRecovery | None = None
 
     def __init__(self, collector_config_id=None, data=None):
         self.collector_config_id = collector_config_id
@@ -526,10 +530,10 @@ class CollectorHandler:
         启动采集配置
         :return: task_id
         """
-        with approved_config_transaction() as recovery:
+        with collector_write_transaction() as recovery:
             return self._start(recovery)
 
-    def _start(self, recovery: ApprovedConfigRecovery, *, undo_subscription=None):
+    def _start(self, recovery: CollectorWriteRecovery, *, undo_subscription=None):
         # 与停用态 V4 预置串行，并读取预置完成后的 enable_v4。
         self.data = CollectorConfig.objects.select_for_update().get(pk=self.data.pk)
         self._itsm_start_judge()
@@ -798,6 +802,7 @@ class CollectorHandler:
                 "platform_index_filter": platform_index_filter,
             }
             if self.data.etl_processor == ETLProcessorChoices.TRANSFER.value:
+                etl_handler.write_recovery = self.write_recovery
                 etl_handler.update_or_create(**etl_params, sync_scene_tags=True)
             else:
                 etl_handler.update_or_create(**etl_params)

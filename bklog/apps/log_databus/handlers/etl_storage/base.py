@@ -1508,6 +1508,19 @@ class EtlStorage:
             table_id = current_result_table_config["table_id"]
             if not table_id or table_id != instance.table_id or table_id != params["table_id"]:
                 raise ValidationError(_("原结果表不存在或已变更"))
+        elif before_write and instance.table_id:
+            # 已有关联的自定义上报只能修改原表。读失败时不能退回建表，也不能用缓存推断写前版本。
+            table_id = params["table_id"] = instance.table_id
+            current_result_table_config = TransferApi.get_result_table_uncached({"table_id": table_id}) or {}
+            options = current_result_table_config.get("option")
+            if (
+                current_result_table_config.get("table_id") != table_id
+                or current_result_table_config.get("bk_data_id") is None
+                or str(current_result_table_config["bk_data_id"]) != str(instance.bk_data_id)
+                or not isinstance(options, dict)
+            ):
+                raise ValidationError(_("无法确认已有结果表的归属或清洗配置，请刷新后重试"))
+            previous_revision = options.get(self.ETL_REVISION_OPTION)
         else:
             table_id = ""
             current_result_table_config = {}

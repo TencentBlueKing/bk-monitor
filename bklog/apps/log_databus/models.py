@@ -500,7 +500,7 @@ class ItsmEtlConfig(SoftDeleteModel):
 
 
 class CollectorStartRecovery(models.Model):
-    """审批、启用事务回滚后的待恢复操作。无关联表补停后保留归属和版本，清空重试时间。"""
+    """审批、启用或自定义上报更新回滚后的待恢复操作。无关联表补停后保留归属和版本，清空重试时间。"""
 
     TABLE = "table"
     SUBSCRIPTION = "subscription"

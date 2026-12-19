@@ -94,7 +94,7 @@ class TestCollectorUpdateGuard(TestCase):
         table_id = self.config.table_id
         CollectorConfig.objects.filter(pk=self.config.pk).update(enable_v4=False)
         detail = {**self.params, "storage_shards_nums": 1}
-        table = {"table_id": table_id, "bk_data_id": self.config.bk_data_id, "is_enable": True}
+        table = self._remote_table({"table_id": table_id}, {})
 
         def capture(params):
             raise migration.PayloadCaptured(params)
@@ -113,11 +113,16 @@ class TestCollectorUpdateGuard(TestCase):
             patch.object(collector.CollectorHandler, "get_clean_stash", return_value=None),
             patch.object(storage_base, "get_es_config", return_value={"ES_DATE_FORMAT": "%Y%m%d", "ES_SLICE_GAP": 1}),
             patch.object(transfer.TransferApi, "get_result_table", return_value=table),
+            patch.object(transfer.TransferApi, "get_result_table_uncached", return_value=table),
+            patch.object(collector_tasks.reconcile_collector_etl_local_state, "delay") as enqueue,
             patch.object(migration.collector_tasks, "modify_result_table_sync", side_effect=prepare_stopped) as submit,
         ):
             storage.return_value.get_cluster_info_by_id.return_value = {"cluster_config": {"version": "7.x"}}
             # 用普通保存路径生成同一采集项的 V3 基线，迁移必须保留字段且增加 V4 规则。
-            with patch.object(migration.collector_tasks, "modify_result_table_sync", side_effect=capture):
+            with (
+                patch.object(migration.collector_tasks, "modify_result_table_sync", side_effect=capture),
+                patch.object(transfer.TransferEtlHandler, "_enqueue_local_state_reconciliation"),
+            ):
                 with self.assertRaises(migration.PayloadCaptured) as captured:
                     transfer.TransferEtlHandler(self.config.pk).patch_update(sync_result_table=True)
             table.update(captured.exception.params)
@@ -135,6 +140,8 @@ class TestCollectorUpdateGuard(TestCase):
                 submit.assert_not_called()
             status, _ = migration.migrate_one(self.config.pk, "system", 1, True, {})
             self.assertEqual(status, "PREPARED_V4")
+            enqueue.assert_not_called()
+            self.assertFalse(CollectorStartRecovery.objects.exists())
             submit.assert_called_once()
         self.config.refresh_from_db()
         self.index.refresh_from_db()
@@ -255,6 +262,129 @@ class TestCollectorUpdateGuard(TestCase):
             [str(collector.IndexSetTag.get_tag_id("scene", value="sample", tag_type=collector.TAG_TYPE_SCENE))],
         )
 
+    @contextmanager
+    def _existing_custom_write(self):
+        remote = self._remote_table({"table_id": self.config.table_id}, {"bklog_etl_revision": "previous"})
+        handler = collector.CollectorHandler(data=self.config)
+        with (
+            self._index_services(),
+            patch.object(handler, "build_bk_data_name", return_value=self.config.bk_data_name),
+            patch.object(handler, "build_scene_labels", return_value={}),
+            patch.object(handler, "obtain_parent_index_set_ids"),
+            patch.object(collector, "IndexSetHandler"),
+            patch.object(transfer, "StorageHandler") as storage,
+            patch.object(storage_base, "get_es_config", return_value={"ES_DATE_FORMAT": "%Y%m%d", "ES_SLICE_GAP": 1}),
+            patch.object(transfer.TransferApi, "get_result_table", return_value={**remote, "option": {}}),
+            patch.object(transfer.TransferApi, "get_result_table_uncached", return_value=remote),
+            patch.object(
+                transfer.TransferApi,
+                "get_result_table_storage",
+                return_value={self.config.table_id: {"cluster_config": {"cluster_id": 2}}},
+            ),
+            patch.object(collector_tasks, "modify_result_table_sync") as submit,
+            patch.object(collector_tasks.reconcile_collector_etl_local_state, "delay") as enqueue,
+            patch.object(transfer, "get_request_username", return_value="tester"),
+        ):
+            storage.return_value.get_cluster_info_by_id.return_value = {"cluster_config": {"version": "7.x"}}
+            yield handler, remote, submit, enqueue
+
+    def test_existing_custom_timeout_recovers_committed_fields_after_outer_rollback(self):
+        with self._existing_custom_write() as (handler, remote, submit, enqueue):
+
+            def commit_then_timeout(params):
+                remote.update(params)
+                raise TimeoutError("lost response")
+
+            submit.side_effect = commit_then_timeout
+            enqueue.side_effect = RuntimeError("queue unavailable")
+            with self.assertRaisesRegex(TimeoutError, "lost response"):
+                handler.custom_update(
+                    collector_config_name="edited",
+                    category_id="application",
+                    storage_cluster_id=2,
+                    sort_fields=[],
+                    target_fields=["new"],
+                )
+            self.config.refresh_from_db()
+            self.index.refresh_from_db()
+            self.assertEqual(self.config.collector_config_name, "sample")
+            self.assertEqual(self.index.target_fields, ["old"])
+            self.assertEqual(self.index.sort_fields, ["sort_key"])
+            enqueue.assert_called_once()
+            pending = CollectorStartRecovery.objects.get()
+            self.assertEqual(pending.payload["write_attempt"], {"creating": False, "previous_revision": "previous"})
+            self.assertEqual(pending.payload["etl_revision"], remote["option"]["bklog_etl_revision"])
+            keys = remote["option"]["log_v4_data_link"]["es_storage_config"]["unique_field_list"]
+            self.assertIn("new", keys)
+            self.assertNotIn("sort_key", keys)
+            enqueue.side_effect = None
+            self._retry_pending()
+            self.assertEqual(enqueue.call_count, 2)
+            collector_tasks.reconcile_collector_etl_local_state.run(**enqueue.call_args.kwargs)
+            self.index.refresh_from_db()
+            self.assertEqual(self.index.target_fields, ["new"])
+            self.assertEqual(self.index.sort_fields, [])
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+            submit.assert_called_once()
+
+    def test_existing_custom_late_commit_waits_for_new_revision(self):
+        with self._existing_custom_write() as (_, remote, submit, enqueue):
+            submit.side_effect = TimeoutError("still writing")
+            handler = transfer.TransferEtlHandler(self.config.pk)
+            with self.assertRaises(TimeoutError):
+                handler.update_or_create(**self.params, sort_fields=["new"])
+            enqueue.assert_called_once()
+            task = enqueue.call_args.kwargs
+            collector_tasks.reconcile_collector_etl_local_state.run(**task)
+            self.assertTrue(CollectorStartRecovery.objects.filter(pk=task["recovery_id"]).exists())
+            self.index.refresh_from_db()
+            self.assertEqual(self.index.sort_fields, ["sort_key"])
+            remote.update(submit.call_args.args[0])
+            collector_tasks.reconcile_collector_etl_local_state.run(**task)
+            self.index.refresh_from_db()
+            self.assertEqual(self.index.sort_fields, ["new"])
+            self.assertEqual(self.index.target_fields, ["old"])
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+
+    def test_existing_custom_rejects_unknown_previous_table_before_writing(self):
+        with (
+            self._existing_custom_write() as (_, remote, submit, enqueue),
+            patch.object(transfer.TransferApi, "create_result_table") as create,
+        ):
+            for invalid in ({"table_id": "other"}, {"bk_data_id": 4}, {"option": None}):
+                with patch.dict(remote, invalid), self.assertRaises(storage_base.ValidationError):
+                    transfer.TransferEtlHandler(self.config.pk).update_or_create(**self.params)
+            create.assert_not_called()
+            submit.assert_not_called()
+            enqueue.assert_not_called()
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+
+    def test_existing_custom_outer_failure_keeps_only_the_original_binding(self):
+        with self._existing_custom_write() as (handler, remote, submit, enqueue):
+            submit.side_effect = remote.update
+            with (
+                patch.object(handler, "_authorization_owners", side_effect=RuntimeError("owner update failed")),
+                self.assertRaisesRegex(RuntimeError, "owner update failed"),
+            ):
+                handler.custom_update(
+                    collector_config_name="sample",
+                    category_id="application",
+                    storage_cluster_id=2,
+                    target_fields=["new"],
+                )
+            enqueue.assert_called_once()
+            task = enqueue.call_args.kwargs
+            self.assertNotIn("write_attempt", task["local_state"])
+            self.index.refresh_from_db()
+            self.assertEqual(self.index.target_fields, ["old"])
+            with patch.object(transfer.TransferEtlHandler, "_persist_local_state") as persist:
+                for change in ({"index_set_id": None}, {"table_id": None}, {"bk_data_id": 4}):
+                    CollectorConfig.objects.filter(pk=self.config.pk).update(
+                        **{"index_set_id": self.index.pk, "table_id": self.config.table_id, "bk_data_id": 3, **change}
+                    )
+                    transfer.TransferEtlHandler(self.config.pk).reconcile_local_state(**task["local_state"])
+                persist.assert_not_called()
+
     def test_scene_tag_failure_enqueues_recovery_and_restores_tags(self):
         labels = {"scene": "sample"}
         handler = collector.CollectorHandler(data=self.config)
@@ -264,7 +394,11 @@ class TestCollectorUpdateGuard(TestCase):
             patch.object(handler, "obtain_parent_index_set_ids"),
             patch.object(collector, "IndexSetHandler"),
             patch.object(transfer, "StorageHandler") as storage,
-            patch.object(storage_base.TransferApi, "get_result_table", return_value={"table_id": self.config.table_id}),
+            patch.object(
+                storage_base.TransferApi,
+                "get_result_table_uncached",
+                return_value=self._remote_table({"table_id": self.config.table_id}, {}),
+            ),
             patch.object(storage_base, "get_es_config", return_value={"ES_DATE_FORMAT": "%Y%m%d", "ES_SLICE_GAP": 1}),
             patch("apps.log_databus.tasks.collector.modify_result_table_sync") as submit,
             patch("apps.log_databus.tasks.collector.reconcile_collector_etl_local_state.delay") as enqueue,
@@ -1655,7 +1789,11 @@ class TestCollectorUpdateGuard(TestCase):
 
         with (
             patch.object(transfer, "StorageHandler") as storage,
-            patch.object(storage_base.TransferApi, "get_result_table", return_value={"table_id": table_id}),
+            patch.object(
+                storage_base.TransferApi,
+                "get_result_table_uncached",
+                return_value=self._remote_table({"table_id": table_id}, {}),
+            ),
             patch.object(storage_base, "get_es_config", return_value={"ES_DATE_FORMAT": "%Y%m%d", "ES_SLICE_GAP": 1}),
             patch("apps.log_databus.tasks.collector.modify_result_table_sync") as submit,
             patch("apps.log_databus.tasks.collector.reconcile_collector_etl_local_state.delay") as enqueue,
@@ -1731,7 +1869,11 @@ class TestCollectorUpdateGuard(TestCase):
         LogIndexSet.objects.filter(pk=self.index.pk).update(target_fields=["latest"])
         with (
             patch.object(transfer, "StorageHandler") as storage,
-            patch.object(storage_base.TransferApi, "get_result_table", return_value={"table_id": self.config.table_id}),
+            patch.object(
+                storage_base.TransferApi,
+                "get_result_table_uncached",
+                return_value=self._remote_table({"table_id": self.config.table_id}, {}),
+            ),
             patch.object(storage_base, "get_es_config", return_value={"ES_DATE_FORMAT": "%Y%m%d", "ES_SLICE_GAP": 1}),
             patch("apps.log_databus.tasks.collector.modify_result_table_sync") as submit,
             patch("apps.log_databus.tasks.collector.modify_result_table.delay") as enqueue,

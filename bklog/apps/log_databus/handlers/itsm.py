@@ -50,8 +50,8 @@ from apps.utils.log import logger
 
 
 @dataclass
-class ApprovedConfigRecovery:
-    """一次审批或启用事务只应用一张工单，首次关联结果表前登记恢复操作。"""
+class CollectorWriteRecovery:
+    """一次采集项事务对应一次结果表写入，审批建表时还需核对工单。"""
 
     ticket_sn: str = ""
     enqueue: Callable[[Exception], None] | None = None
@@ -63,8 +63,8 @@ class ApprovedConfigRecovery:
 
 
 @contextmanager
-def approved_config_transaction():
-    recovery = ApprovedConfigRecovery()
+def collector_write_transaction():
+    recovery = CollectorWriteRecovery()
     try:
         with transaction.atomic():
             # 先于后续提交回调清除恢复操作。提交后投递任务失败不代表本地事务回滚。
@@ -177,7 +177,7 @@ class ItsmHandler:
         sn = ticket_info["sn"]
         collector_id = CollectorConfig.objects.values_list("pk", flat=True).get(itsm_ticket_sn=sn)
         ticket_detail_info = self.ticket_info(sn)
-        with approved_config_transaction() as recovery:
+        with collector_write_transaction() as recovery:
             # 单号没有索引。查询工单后按主键锁定，和启停串行，并排除已被新申请替换的回调。
             collector = CollectorConfig.objects.select_for_update().get(pk=collector_id, is_deleted=False)
             if collector.itsm_ticket_sn != sn or collector.itsm_has_success():
@@ -210,7 +210,7 @@ class ItsmHandler:
         if recovery is not None:
             # 只在本次处理器实例上传递，不能由清洗请求参数指定工单。
             recovery.ticket_sn = sn
-            etl_handler.approval_recovery = recovery
+            etl_handler.write_recovery = recovery
         collector_handler = CollectorHandler.get_instance(collect_id)
         labels = collector_handler.build_scene_labels()
         if storage_only:
