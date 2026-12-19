@@ -34,6 +34,8 @@ class BaseQuery:
 
     # group_by 中的虚拟字段，表示按 interval 分桶。
     TIME_BUCKET_FIELD = "time"
+    # 按时间分组时，首尾桶是否仅统计查询范围内的数据。
+    TIME_AGG_EXACT_RANGE = False
 
     # 时间字段精度，用于时间字段查询时做乘法（秒 -> 毫秒）
     TIME_FIELD_ACCURACY = 1000
@@ -575,7 +577,7 @@ class BaseQuery:
         qs = (
             self.get_qs(start_time, end_time)
             .expression(self._sum_expression(fields))
-            .time_agg(time_agg)
+            .time_agg(time_agg, exact_range=self.TIME_AGG_EXACT_RANGE)
             .instant(instant)
             .limit(1 if instant and not group_by else self.QUERY_MAX_LIMIT)
         )
