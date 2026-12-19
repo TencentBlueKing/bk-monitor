@@ -44,10 +44,10 @@ from apps.log_databus.handlers.etl.base import EtlHandler
 from apps.log_databus.handlers.etl_storage import EtlStorage
 from apps.log_databus.handlers.itsm import ApprovedConfigRecovery
 from apps.log_databus.handlers.storage import StorageHandler
-from apps.log_databus.models import CleanTemplate, CollectorConfig
+from apps.log_databus.models import CleanTemplate, CollectorConfig, CollectorStartRecovery
 from apps.log_search.constants import CollectorScenarioEnum
 from apps.log_search.models import LogIndexSet
-from apps.utils.local import get_local_param, get_request_username
+from apps.utils.local import get_local_param, get_request_tenant_id, get_request_username
 from apps.utils.log import logger
 
 
@@ -212,13 +212,28 @@ class TransferEtlHandler(EtlHandler):
             local_state.get("storage_cluster_type"),
             err,
         )
+        # 审批恢复在启用事务回滚后才进入此处。先持久化，队列不可用时由定时任务补投。
+        dispatch = {}
+        tenant_id = get_local_param("bk_tenant_id")
+        if local_state.get("itsm_ticket_sn"):
+            try:
+                pending = CollectorStartRecovery.pending(
+                    self.collector_config_id, CollectorStartRecovery.TABLE, local_state
+                )
+                dispatch["recovery_id"] = pending.pk
+                tenant_id = pending.bk_tenant_id
+            except Exception:
+                logger.exception(
+                    "Failed to persist approval recovery, collector_config_id=%s", self.collector_config_id
+                )
         try:
             from apps.log_databus.tasks.collector import reconcile_collector_etl_local_state
 
             reconcile_collector_etl_local_state.delay(
                 collector_config_id=self.collector_config_id,
                 local_state=local_state,
-                bk_tenant_id=get_local_param("bk_tenant_id"),
+                bk_tenant_id=tenant_id,
+                **dispatch,
             )
         except Exception as enqueue_err:  # pylint: disable=broad-except
             logger.exception(
@@ -273,6 +288,18 @@ class TransferEtlHandler(EtlHandler):
         if cluster.get("cluster_id") is None:
             raise RuntimeError("Missing storage cluster metadata for reconciliation")
         return rt_info if str(cluster["cluster_id"]) == str(storage_cluster_id) else None
+
+    @transaction.atomic
+    def _stop_superseded_table(self, table_id, etl_revision, storage_cluster_type, storage_cluster_id):
+        """旧工单不能建立本地关联，提交版本记录后再复核，避免停掉后续申请创建的表。"""
+        self.data = CollectorConfig.objects.select_for_update().get(pk=self.collector_config_id)
+        if self.data.is_deleted or self.data.table_id or self.data.is_active:
+            return
+        rt_info = self._get_matching_result_table(table_id, etl_revision, storage_cluster_type, storage_cluster_id)
+        if rt_info and rt_info["is_enable"]:
+            unbound = copy.copy(self.data)
+            unbound.table_id = table_id
+            EtlStorage.switch_result_table(unbound, is_enable=False)
 
     @transaction.atomic
     def _stop_reconciled_table(self, table_id, etl_revision, storage_cluster_type, storage_cluster_id, index_set_id):
@@ -345,6 +372,27 @@ class TransferEtlHandler(EtlHandler):
                 )
             return None
         if restore_stopped and (not initial_write or not etl_revision):
+            return None
+        if itsm_ticket_sn and (
+            self.data.itsm_ticket_sn != itsm_ticket_sn
+            or not (self.data.itsm_has_appling() or self.data.itsm_has_success())
+        ):
+            # 新工单可能已在停用期间获批。不能写回旧表关联、模板或清洗缓存，否则启用会跳过新工单。
+            if not restore_stopped:
+                return None
+            previous = self._get_matching_result_table(table_id, etl_revision, storage_cluster_type, storage_cluster_id)
+            if previous and previous["is_enable"]:
+                CollectorStartRecovery.objects.get_or_create(
+                    collector_config_id=self.data.pk,
+                    bk_tenant_id=get_request_tenant_id() or "",
+                    action=CollectorStartRecovery.STOPPED_TABLE,
+                    payload={"table_id": table_id, "etl_revision": etl_revision, "bk_data_id": self.data.bk_data_id},
+                )
+                transaction.on_commit(
+                    partial(
+                        self._stop_superseded_table, table_id, etl_revision, storage_cluster_type, storage_cluster_id
+                    )
+                )
             return None
         if (
             restore_stopped or placeholder_index_set_id is not None
@@ -561,6 +609,7 @@ class TransferEtlHandler(EtlHandler):
         # 1. meta-创建/修改结果表
         etl_storage = EtlStorage.get_instance(etl_config=etl_config)
         etl_revision = uuid4().hex if sync_result_table or is_add else None
+        recovery = self.approval_recovery if is_add else None
         etl_storage.update_or_create_result_table(
             self.data,
             table_id=table_id,
@@ -582,6 +631,7 @@ class TransferEtlHandler(EtlHandler):
             resave_v4_source=resave_v4_source,
             sync_result_table=sync_result_table,
             etl_revision=etl_revision,
+            approved_ticket_sn=recovery.ticket_sn if recovery else None,
         )
 
         if not view_roles:
@@ -622,7 +672,6 @@ class TransferEtlHandler(EtlHandler):
 
         # 审批首次建表后，标签同步、启用订阅或审批状态保存仍可能回滚整个事务。
         # 由最外层事务失败时统一投递一次，其他写入仍在本地保存失败时投递。
-        recovery = self.approval_recovery if is_add else None
         if recovery is not None:
             state = recovery_state()
             state["itsm_ticket_sn"] = recovery.ticket_sn

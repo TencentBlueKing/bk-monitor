@@ -4,6 +4,7 @@ from contextlib import contextmanager, nullcontext
 from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase, TestCase
+from django.utils import timezone
 
 from apps.log_databus.handlers.collector import base as collector
 from apps.log_databus.handlers.collector.host import HostCollectorHandler
@@ -12,8 +13,9 @@ from apps.log_databus.handlers.etl import transfer
 from apps.log_databus.handlers.etl_storage import base as storage_base
 from apps.log_databus.handlers.itsm import ItsmHandler
 from apps.log_databus.management.commands import migrate_log_collectors_to_v4 as migration
-from apps.log_databus.models import CleanStash, CollectorConfig, ItsmEtlConfig
+from apps.log_databus.models import CleanStash, CollectorConfig, CollectorStartRecovery, ItsmEtlConfig
 from apps.log_databus.serializers import CollectorEtlStorageSerializer, CustomUpdateSerializer
+from apps.log_databus.tasks import collector as collector_tasks
 from apps.log_search.handlers import index_set
 from apps.log_search.models import LogIndexSet, LogIndexSetData
 
@@ -389,11 +391,14 @@ class TestCollectorUpdateGuard(TestCase):
             approval.update_collect_itsm_status(ticket)
             CollectorConfig.objects.filter(pk=self.config.pk).update(subscription_id=1)
             with (
-                patch.object(collector.NodeApi, "switch_subscription"),
+                patch.object(collector.NodeApi, "switch_subscription") as subscription,
+                patch.object(collector.NodeApi, "run_subscription_task", return_value={"task_id": 1}) as stop_task,
                 patch.object(host, "_run_subscription_task", side_effect=RuntimeError("subscription failed")),
                 self.assertRaisesRegex(RuntimeError, "subscription failed"),
             ):
                 host.start()
+            self.assertEqual([call.args[0]["action"] for call in subscription.call_args_list], ["enable", "disable"])
+            self.assertEqual(list(stop_task.call_args.args[0]["actions"].values()), ["STOP"])
             with self._approved_table_recovery(create, enqueue) as (handler, state):
                 with self.captureOnCommitCallbacks(execute=True):
                     handler.reconcile_local_state(**state)
@@ -443,7 +448,269 @@ class TestCollectorUpdateGuard(TestCase):
                 self.config.refresh_from_db()
                 self.assertTrue(self.config.itsm_has_appling())
                 self.assertEqual(self.config.itsm_ticket_sn, "next-ticket")
+                self.assertIsNone(self.config.table_id)
+                self.assertFalse(CleanStash.objects.filter(collector_config_id=self.config.pk).exists())
                 switch.assert_called_once()
+
+    def test_old_ticket_cannot_replace_active_collector_or_disable_new_binding(self):
+        state, option = self._fail_initial_write()
+        state["itsm_ticket_sn"] = "old"
+        handler = transfer.TransferEtlHandler(self.config.pk)
+        self.config.set_itsm_applying("new")
+        with (
+            patch.object(
+                transfer.TransferApi, "get_result_table_uncached", return_value=self._remote_table(state, option)
+            ),
+            patch.object(
+                transfer.TransferApi,
+                "get_result_table_storage",
+                return_value={state["table_id"]: {"cluster_config": {"cluster_id": 2}}},
+            ),
+            patch.object(transfer.TransferApi, "switch_result_table") as switch,
+            patch.object(handler, "_persist_local_state") as persist,
+        ):
+            handler.reconcile_local_state(**state)
+            CollectorConfig.objects.filter(pk=self.config.pk).update(is_active=False)
+            with self.captureOnCommitCallbacks(execute=True):
+                handler.reconcile_local_state(**state)
+                CollectorConfig.objects.filter(pk=self.config.pk).update(table_id="sample.new", is_active=True)
+            persist.assert_not_called()
+            switch.assert_not_called()
+
+    def test_superseded_recovery_cannot_install_old_rules_before_next_start(self):
+        with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
+            with (
+                patch.object(CollectorConfig, "set_itsm_success", side_effect=RuntimeError("status failed")),
+                self.assertRaisesRegex(RuntimeError, "status failed"),
+            ):
+                approval.update_collect_itsm_status(ticket)
+            host.stop()
+            new_ticket = {**ticket, "sn": "new-approved"}
+            self.config.set_itsm_applying(new_ticket["sn"])
+            ItsmEtlConfig.objects.create(ticket_sn=new_ticket["sn"], request_param={**self.params, "retention": 15})
+            approval.update_collect_itsm_status(new_ticket)
+            with self._approved_table_recovery(create, enqueue) as (handler, state):
+                with self.captureOnCommitCallbacks(execute=True):
+                    handler.reconcile_local_state(**state)
+                self.config.refresh_from_db()
+                self.assertIsNone(self.config.table_id)
+                self.assertIsNone(self.config.index_set_id)
+                self.assertTrue(self.config.itsm_has_success())
+                switch.assert_called_once()
+                self.assertFalse(switch.call_args.args[0]["is_enable"])
+                remote = self._remote_table(state, create.call_args.args[0]["option"])
+                remote["is_enable"] = False
+                with (
+                    patch.object(transfer.TransferApi, "get_result_table_uncached", return_value=remote),
+                    patch("apps.log_databus.tasks.collector.modify_result_table_sync") as modify,
+                ):
+                    with patch.dict(remote["option"], bklog_etl_revision="changed"):
+                        with self.assertRaises(storage_base.ValidationError):
+                            host.start()
+                    modify.assert_not_called()
+                    host.start()
+                    modify.assert_called_once()
+                    params = modify.call_args.args[0]
+                    self.assertEqual(params["default_storage_config"]["retention"], 15)
+                    self.assertTrue(params["is_enable"])
+                    self.assertNotEqual(params["option"]["bklog_etl_revision"], state["etl_revision"])
+                self.config.refresh_from_db()
+                self.assertEqual(self.config.table_id, state["table_id"])
+                self.assertTrue(self.config.is_active)
+                self.assertFalse(
+                    CollectorStartRecovery.objects.filter(action=CollectorStartRecovery.STOPPED_TABLE).exists()
+                )
+
+    def test_failed_recovery_dispatch_is_retried_from_database_and_cleared_after_stop(self):
+        with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
+            host.stop()
+            approval.update_collect_itsm_status(ticket)
+            enqueue.side_effect = RuntimeError("queue unavailable")
+            with patch.object(host, "_pre_start", side_effect=RuntimeError("start failed")):
+                with self.assertRaisesRegex(RuntimeError, "start failed"):
+                    host.start()
+            pending = CollectorStartRecovery.objects.get(action=CollectorStartRecovery.TABLE)
+            with self._approved_table_recovery(create, enqueue) as (_, state):
+                self.assertEqual(pending.payload["etl_revision"], state["etl_revision"])
+                enqueue.reset_mock(side_effect=True)
+                CollectorStartRecovery.objects.filter(pk=pending.pk).update(retry_at=timezone.now())
+                collector_tasks.retry_collector_start_recovery()
+                collector_tasks.retry_collector_start_recovery()
+                enqueue.assert_called_once()
+                self.assertEqual(enqueue.call_args.kwargs["recovery_id"], pending.pk)
+                kwargs = enqueue.call_args.kwargs
+                collector_tasks.reconcile_collector_etl_local_state.run(**{**kwargs, "bk_tenant_id": "other"})
+                self.assertTrue(CollectorStartRecovery.objects.filter(pk=pending.pk).exists())
+                with self.captureOnCommitCallbacks(execute=True):
+                    collector_tasks.reconcile_collector_etl_local_state.run(**kwargs)
+                collector_tasks.reconcile_collector_etl_local_state.run(**kwargs)
+                self.assertFalse(CollectorStartRecovery.objects.filter(pk=pending.pk).exists())
+                switch.assert_called_once()
+                self.assertFalse(switch.call_args.args[0]["is_enable"])
+
+    def test_retry_skips_restarted_or_replaced_subscription(self):
+        with patch.object(collector.NodeApi, "switch_subscription") as switch:
+            for active, current in [(True, 1), (False, 2)]:
+                with self.subTest(active=active, current=current):
+                    CollectorConfig.objects.filter(pk=self.config.pk).update(is_active=active, subscription_id=current)
+                    pending = CollectorStartRecovery.pending(
+                        self.config.pk, CollectorStartRecovery.SUBSCRIPTION, {"subscription_id": 1}
+                    )
+                    CollectorStartRecovery.objects.filter(pk=pending.pk).update(retry_at=timezone.now())
+                    collector_tasks.retry_collector_start_recovery()
+                    switch.assert_not_called()
+                    self.assertFalse(CollectorStartRecovery.objects.filter(pk=pending.pk).exists())
+
+    def test_another_worker_already_claimed_the_next_recovery(self):
+        for _ in range(2):
+            CollectorStartRecovery.pending(self.config.pk, CollectorStartRecovery.TABLE, {})
+        due = CollectorStartRecovery.objects.filter(collector_config_id=self.config.pk)
+        due.update(retry_at=timezone.now())
+
+        def competing_worker(**kwargs):
+            claimed = due.get(pk=kwargs["recovery_id"])
+            due.exclude(pk=claimed.pk).update(retry_at=claimed.retry_at)
+
+        with patch.object(
+            collector_tasks.reconcile_collector_etl_local_state, "delay", side_effect=competing_worker
+        ) as send:
+            collector_tasks.retry_collector_start_recovery()
+            send.assert_called_once()
+
+    def test_recovery_retries_one_failure_without_leaking_tenant_or_resurrecting_deleted_collector(self):
+        pending = CollectorStartRecovery.pending(self.config.pk, CollectorStartRecovery.TABLE, {})
+        prior = collector_tasks.get_local_param("bk_tenant_id")
+        collector_tasks.set_local_param("bk_tenant_id", "outer")
+        try:
+            CollectorStartRecovery.objects.filter(pk=pending.pk).update(retry_at=timezone.now())
+            with patch.object(
+                collector_tasks.reconcile_collector_etl_local_state, "delay", side_effect=RuntimeError("offline")
+            ):
+                collector_tasks.retry_collector_start_recovery()
+            self.assertEqual(collector_tasks.get_local_param("bk_tenant_id"), "outer")
+            pending.refresh_from_db()
+            self.assertGreater(pending.retry_at, timezone.now())
+            CollectorConfig.objects.filter(pk=self.config.pk).update(is_deleted=True)
+            collector_tasks.reconcile_collector_etl_local_state.run(
+                collector_config_id=self.config.pk,
+                local_state={},
+                bk_tenant_id=pending.bk_tenant_id,
+                recovery_id=pending.pk,
+            )
+            self.assertEqual(collector_tasks.get_local_param("bk_tenant_id"), "outer")
+            self.assertFalse(CollectorStartRecovery.objects.filter(pk=pending.pk).exists())
+        finally:
+            if prior is None:
+                collector_tasks.del_local_param("bk_tenant_id")
+            else:
+                collector_tasks.set_local_param("bk_tenant_id", prior)
+
+    def test_dispatch_survives_recovery_record_failure(self):
+        with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
+            host.stop()
+            approval.update_collect_itsm_status(ticket)
+            with (
+                patch.object(CollectorStartRecovery, "pending", side_effect=RuntimeError("db unavailable")),
+                patch.object(host, "_pre_start", side_effect=RuntimeError("start failed")),
+                self.assertRaisesRegex(RuntimeError, "start failed"),
+            ):
+                host.start()
+            enqueue.assert_called_once()
+            self.assertNotIn("recovery_id", enqueue.call_args.kwargs)
+            self.assertEqual(enqueue.call_args.kwargs["local_state"]["itsm_ticket_sn"], ticket["sn"])
+
+    def test_rejected_approval_never_installs_its_rules(self):
+        with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
+            host.stop()
+            approval.ticket_info.return_value = {"fields": [{"key": "approval_result", "value": "false"}]}
+            approval.update_collect_itsm_status(ticket)
+            host.start()
+            self.config.refresh_from_db()
+            self.assertFalse(self.config.itsm_has_success())
+            create.assert_not_called()
+            enqueue.assert_not_called()
+
+    def test_subscription_compensation_failure_retries_without_masking_start_error(self):
+        self.config.collector_scenario_id = "row"
+        self.config.subscription_id = 1
+        self.config.table_id = None
+        self.config.is_active = False
+        self.config.save()
+        host = HostCollectorHandler(self.config.pk)
+        with (
+            self._index_services(),
+            patch.object(host, "_run_subscription_task", side_effect=RuntimeError("dispatch failed")),
+            patch.object(
+                collector.NodeApi, "switch_subscription", side_effect=[None, RuntimeError("offline"), None]
+            ) as switch,
+            patch.object(collector.NodeApi, "run_subscription_task", return_value={"task_id": 1}) as stop_task,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "dispatch failed"):
+                host.start()
+            pending = CollectorStartRecovery.objects.get(action=CollectorStartRecovery.SUBSCRIPTION)
+            CollectorStartRecovery.objects.filter(pk=pending.pk).update(retry_at=timezone.now())
+            collector_tasks.retry_collector_start_recovery()
+            self.assertEqual(
+                [call.args[0]["action"] for call in switch.call_args_list], ["enable", "disable", "disable"]
+            )
+            HostCollectorHandler.stop_rolled_back_subscription(pending)
+            stop_task.assert_called_once()
+            self.assertFalse(CollectorStartRecovery.objects.filter(pk=pending.pk).exists())
+
+    def test_assessment_publishes_ticket_and_configuration_together(self):
+        permit = {"need_approval": True, "approvals": ["reviewer"], "log_assessment": "sample"}
+        data = {**self.params, "need_assessment": True, "assessment_config": permit}
+        handler = transfer.TransferEtlHandler(self.config.pk)
+        with (
+            patch.object(etl.FeatureToggleObject, "switch", return_value=True),
+            patch.object(ItsmHandler, "create_ticket", side_effect=["first", "second", "third"]),
+            patch.object(ItsmHandler, "collect_itsm_status", return_value={"status": "applying"}),
+            patch.object(ItsmHandler, "generate_collector_detail_itsm_form", return_value="sample"),
+            patch.object(CollectorConfig, "generate_itsm_title", return_value="sample"),
+        ):
+            with patch.object(ItsmEtlConfig.objects, "create", side_effect=RuntimeError("unavailable")):
+                with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                    handler.itsm_pre_hook(data, self.config.pk)
+            self.config.refresh_from_db()
+            self.assertFalse(self.config.itsm_has_appling())
+            self.assertFalse(handler.itsm_pre_hook(data, self.config.pk)[1])
+            self.assertTrue(ItsmEtlConfig.objects.filter(ticket_sn="second").exists())
+            permit["need_approval"] = False
+            self.assertTrue(handler.itsm_pre_hook(data, self.config.pk)[1])
+            self.config.refresh_from_db()
+            self.assertTrue(self.config.itsm_has_success())
+            self.assertFalse(ItsmEtlConfig.objects.filter(ticket_sn="third").exists())
+
+    def test_start_audit_queue_failure_does_not_rollback_approved_creation(self):
+        with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
+            host.stop()
+            approval.update_collect_itsm_status(ticket)
+            with patch.object(collector, "user_operation_record") as audit:
+                audit.delay.side_effect = RuntimeError("queue unavailable")
+                with self.captureOnCommitCallbacks(execute=True):
+                    host.start()
+                    audit.delay.assert_not_called()
+                audit.delay.assert_called_once()
+                audit.assert_called_once_with(audit.delay.call_args.args[0])
+            self.config.refresh_from_db()
+            self.assertTrue(self.config.is_active)
+            self.assertEqual(self.config.table_id, create.return_value["table_id"])
+            enqueue.assert_not_called()
+
+    def test_start_stays_committed_if_both_audit_writes_fail(self):
+        with (
+            self._index_services(),
+            patch.object(collector, "user_operation_record", side_effect=RuntimeError("audit unavailable")) as audit,
+            patch.object(collector.logger, "exception") as log,
+            patch.object(transfer.TransferApi, "switch_result_table"),
+        ):
+            audit.delay.side_effect = RuntimeError("queue unavailable")
+            CollectorConfig.objects.filter(pk=self.config.pk).update(is_active=False, etl_config="bk_log_text")
+            with self.captureOnCommitCallbacks(execute=True):
+                HostCollectorHandler(self.config.pk).start()
+            self.config.refresh_from_db()
+            self.assertTrue(self.config.is_active)
+            log.assert_called_once()
 
     def test_approved_table_recovers_after_start_hook_failure(self):
         with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
@@ -459,6 +726,33 @@ class TestCollectorUpdateGuard(TestCase):
                     handler.reconcile_local_state(**state)
                 switch.assert_called_once()
                 self.assertIs(switch.call_args.args[0]["is_enable"], False)
+
+    def test_stop_retry_rechecks_index_ownership_and_table_binding(self):
+        state, option = self._fail_initial_write(with_placeholder=True)
+        handler = transfer.TransferEtlHandler(self.config.pk)
+        CollectorConfig.objects.filter(pk=self.config.pk).update(is_active=False)
+        with (
+            self._index_services(),
+            patch.object(
+                transfer.TransferApi, "get_result_table_uncached", return_value=self._remote_table(state, option)
+            ),
+            patch.object(
+                transfer.TransferApi,
+                "get_result_table_storage",
+                return_value={state["table_id"]: {"cluster_config": {"cluster_id": 2}}},
+            ),
+            patch.object(transfer.TransferApi, "switch_result_table") as switch,
+        ):
+            for change in ({"collector_config_id": None}, {"is_deleted": True}):
+                LogIndexSet.objects.filter(pk=self.index.pk).update(**change)
+                self.assertIsNone(handler.reconcile_local_state(**state))
+                self.index.save(update_fields=list(change))
+            with self.captureOnCommitCallbacks(execute=True):
+                handler.reconcile_local_state(**state)
+                LogIndexSet.objects.filter(pk=self.index.pk).update(storage_cluster_id=3)
+            CollectorConfig.objects.filter(pk=self.config.pk).update(table_id="sample.replaced")
+            handler.reconcile_local_state(**state)
+            switch.assert_not_called()
 
     def test_stop_preserving_placeholder_search_still_disables_recovered_table(self):
         state, option = self._fail_initial_write(with_placeholder=True, restart=True)
@@ -846,6 +1140,12 @@ class TestCollectorUpdateGuard(TestCase):
             patch.object(etl.IndexSetHandler, "create", side_effect=create_index) as index_create,
         ):
             recovery = transfer.TransferEtlHandler(self.config.pk)
+            for key in ("default_storage", "is_enable", "bk_data_id", "table_id"):
+                with self.subTest(key=key), patch.dict(remote, {key: None}):
+                    with self.assertRaisesRegex(RuntimeError, "Missing result table"):
+                        recovery.reconcile_local_state(**state)
+            with patch.dict(remote, option={}):
+                self.assertIsNone(recovery.reconcile_local_state(**{**state, "etl_revision": None}))
             get_storage.return_value = {}
             with self.assertRaisesRegex(RuntimeError, "Missing storage cluster"):
                 recovery.reconcile_local_state(**state)

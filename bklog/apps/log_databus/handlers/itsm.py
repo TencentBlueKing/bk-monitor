@@ -55,9 +55,11 @@ class ApprovedConfigRecovery:
 
     ticket_sn: str = ""
     enqueue: Callable[[Exception], None] | None = None
+    undo_subscription: Callable[[], None] | None = None
 
     def clear(self):
         self.enqueue = None
+        self.undo_subscription = None
 
 
 @contextmanager
@@ -71,6 +73,11 @@ def approved_config_transaction():
     except Exception as err:
         if recovery.enqueue:
             recovery.enqueue(err)
+        if recovery.undo_subscription:
+            try:
+                recovery.undo_subscription()
+            except Exception:
+                logger.exception("Failed to restore subscription after collector start rollback")
         raise
 
 

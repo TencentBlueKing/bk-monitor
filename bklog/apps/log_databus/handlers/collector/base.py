@@ -515,10 +515,11 @@ class CollectorHandler:
         with approved_config_transaction() as recovery:
             return self._start(recovery)
 
-    def _start(self, recovery: ApprovedConfigRecovery):
+    def _start(self, recovery: ApprovedConfigRecovery, *, undo_subscription=None):
         # 与停用态 V4 预置串行，并读取预置完成后的 enable_v4。
         self.data = CollectorConfig.objects.select_for_update().get(pk=self.data.pk)
         self._itsm_start_judge()
+        was_active = self.data.is_active
 
         self._apply_clean_template_before_start()
 
@@ -541,6 +542,9 @@ class CollectorHandler:
             index_set_handler = IndexSetHandler(self.data.index_set_id)
             index_set_handler.start()
 
+        # V2 开订阅的响应也可能丢失。仅在原来停用时登记本次尝试打开的订阅。
+        if undo_subscription and not was_active and self.data.subscription_id:
+            recovery.undo_subscription = partial(undo_subscription, self.data.pk, self.data.subscription_id)
         self._pre_start()
 
         # 首次清洗新建的结果表已启用。
@@ -558,8 +562,21 @@ class CollectorHandler:
             "action": UserOperationActionEnum.START,
             "params": "",
         }
-        user_operation_record.delay(operation_record)
+        transaction.on_commit(partial(self._record_start, operation_record))
         return True
+
+    @staticmethod
+    def _record_start(operation_record):
+        try:
+            user_operation_record.delay(operation_record)
+        except Exception:
+            # 高优队列不可用时直接执行同一条本地审计写入，不让审计故障回滚采集状态。
+            try:
+                user_operation_record(operation_record)
+            except Exception:
+                logger.exception(
+                    "Failed to record collector start, collector_config_id=%s", operation_record["record_object_id"]
+                )
 
     @abc.abstractmethod
     def _pre_stop(self):

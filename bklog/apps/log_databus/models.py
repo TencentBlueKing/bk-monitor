@@ -20,6 +20,7 @@ the project delivered to anyone in the future.
 """
 
 from collections import defaultdict
+from datetime import timedelta
 from typing import Union
 
 from django.conf import settings
@@ -29,7 +30,7 @@ from apps.log_databus.exceptions import ArchiveNotFound, CollectorPluginNotImple
 from apps.models import MultiStrSplitByCommaFieldText
 from apps.utils.cache import cache_one_hour
 from apps.utils.function import map_if
-from apps.utils.local import get_request_username
+from apps.utils.local import get_request_tenant_id, get_request_username
 from apps.utils.log import logger
 from apps.utils.thread import MultiExecuteFunc
 from bkm_space.utils import bk_biz_id_to_space_uid
@@ -496,6 +497,30 @@ class BcsStorageClusterConfig(SoftDeleteModel):
 class ItsmEtlConfig(SoftDeleteModel):
     ticket_sn = models.CharField(_("itsm单据号"), max_length=255)
     request_param = models.JSONField(_("请求参数"))
+
+
+class CollectorStartRecovery(models.Model):
+    """审批、启用事务回滚后的待恢复操作。已停用的无关联表只保留归属和版本。"""
+
+    TABLE = "table"
+    SUBSCRIPTION = "subscription"
+    STOPPED_TABLE = "stopped_table"
+
+    collector_config_id = models.IntegerField(db_index=True)
+    bk_tenant_id = models.CharField(max_length=255, default="")
+    action = models.CharField(max_length=32)
+    payload = models.JSONField()
+    retry_at = models.DateTimeField(db_index=True, null=True)
+
+    @classmethod
+    def pending(cls, collector_config_id, action, payload):
+        return cls.objects.create(
+            collector_config_id=collector_config_id,
+            bk_tenant_id=get_request_tenant_id() or "",
+            action=action,
+            payload=payload,
+            retry_at=timezone.now() + timedelta(minutes=5),
+        )
 
 
 class DataLinkConfig(SoftDeleteModel):
