@@ -2068,6 +2068,44 @@ def test_promql_suggestion_preserves_complete_expressions_and_followups(query):
     promql_parser.parse(result["suggestions"][1])
 
 
+@pytest.mark.parametrize("query", ["up > 0", "up >= 1", "up<0.5", "up <= 1", "sum(up) > bool 0"])
+def test_promql_suggestion_keeps_comparisons_without_selectors_or_windows(query):
+    result = _project_analysis({"handling_suggestions": query})
+    assert result["status"] == "available"
+    assert result["suggestions"] == [query]
+    assert not result["summary"]
+    promql_parser.parse(result["suggestions"][0])
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "检查 rate(total[5m]) > 1 后重试",
+        "检查：up >= 1，确认后重试",
+        "检查指标: up > 0 后重试",
+        "Before restarting the service confirm the latest value of up > 0.5.",
+        '检查up{job="group#1"}<0.5后重试',
+        'check sum(rate(total{job="api"}[5m])) * 100 <= 0.5 then retry',
+    ],
+)
+def test_promql_suggestion_keeps_comparison_with_instructions(line):
+    for value, expected in ((line, [line]), ([line, "retry"], [line, "retry"])):
+        result = _project_analysis({"handling_suggestions": value})
+        assert result["status"] == "available"
+        assert result["suggestions"] == expected
+        assert not result["summary"]
+
+
+def test_promql_suggestion_sanitizes_prose_and_labels_around_comparisons():
+    line = '检查 rate(total{token="private_value",code=~"4..|5.."}[5m]) > 1 后查看 [link](https://example.org)'
+    result = _project_analysis({"handling_suggestions": [line, "retry"]})
+    assert result["suggestions"] == [
+        '检查 rate(total{token="[REDACTED]",code=~"4..|5.."}[5m]) > 1 后查看 link(example.org)',
+        "retry",
+    ]
+    assert "private_value" not in str(result)
+
+
 def test_promql_suggestion_preserves_embedded_query_without_exposing_unsafe_text():
     query = 'rate(total[5m]) + up{job="api"} * 100'
     text = f"检查 {query} 后重试\n[link](https://example.org) | retry\nmax_over_time(up[5m:1m])"
@@ -2081,7 +2119,20 @@ def test_promql_suggestion_keeps_unnumbered_decimal_operand():
 
 
 @pytest.mark.parametrize(
-    "query", ["max_over_time(up[5m:bad])", "max_over_time(up[5m:-1m])", 'up{job="api"} <script> 0', "rate(total[5m]) <"]
+    "query",
+    [
+        "max_over_time(up[5m:bad])",
+        "max_over_time(up[5m:-1m])",
+        'up{job="api"} <script> 0',
+        "up <script> 0",
+        "检查 up <script> 0 后重试",
+        "rate(total[5m]) <",
+        "检查 rate(total[5m]) > 后重试",
+        "检查 up > 1 + 后重试",
+        "up > 1 *",
+        "up > 1 2",
+        "up # ignore > 1",
+    ],
 )
 def test_promql_suggestion_skips_only_the_unusable_query(query):
     text = f"inspect\n{query}\nretry"
@@ -2110,7 +2161,9 @@ def test_promql_suggestion_does_not_weaken_neighboring_json_redaction():
     assert "private_" not in str(result)
 
 
-@pytest.mark.parametrize("query", ['total{code=~"' + "a|" * 120 + 'b"}', "rate(total[5m])" + " + up" * 50])
+@pytest.mark.parametrize(
+    "query", ['total{code=~"' + "a|" * 120 + 'b"}', "rate(total[5m])" + " + up" * 50, "up" + " + up" * 50 + " > 0"]
+)
 def test_promql_suggestion_never_truncates_a_query_into_a_different_expression(query):
     result = _project_analysis({"handling_suggestions": f"inspect\n{query}\nretry"})
     assert result["suggestions"] == ["inspect", "查询建议过长，已省略。", "retry"]

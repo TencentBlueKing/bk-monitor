@@ -363,6 +363,9 @@ _SUGGESTION_BOUNDARY = re.compile(
     + _DESCRIPTION_CONTAINER.pattern
 )
 _SUGGESTION_LIMIT = 240
+# Bound parser calls for ambiguous prose, even on lines containing many short words.
+_MAX_QUERY_BOUNDARIES = 8
+_PROSE_BOUNDARY = re.compile(r"[^\x00-\x7f]+|[,;!?]+|[.:](?=\s|$)|\s+")
 
 
 def _safe_selector_value(key: str, op: str, value: str) -> str:
@@ -399,8 +402,43 @@ def _suggestion_text(chunk: str) -> str:
     return (" " if chunk[0].isspace() else "") + clean + (" " if chunk[-1].isspace() else "")
 
 
+def _valid_suggestion_comparison(line: str) -> bool:
+    """Require one complete PromQL expression covering all angle brackets in the sanitized line."""
+    # Some tags are also valid chained comparisons.
+    if re.search(r"<[a-zA-Z!/][^<>]*>", line):
+        return False
+    operators = [i for i, char in enumerate(line) if char in "<>"]
+    starts, ends = [], []
+    for match in _PROSE_BOUNDARY.finditer(line):
+        # Whitespace alone cannot terminate an expression before another operand or operator.
+        if match.end() < operators[0] and (not match.group().isspace() or line[match.start() - 1].isalpha()):
+            starts.append(match.end())
+        elif match.start() > operators[-1] and (not match.group().isspace() or line[match.end()].isalpha()):
+            ends.append(match.start())
+    # Always try the entire line, then boundaries near the operators so long instructions
+    # do not use up the budget. Use the parser only for validation to keep the query spelling.
+    for start in [0, *starts[-_MAX_QUERY_BOUNDARIES:]]:
+        for end in [len(line), *ends[:_MAX_QUERY_BOUNDARIES]]:
+            try:
+                promql_parser.parse(line[start:end])
+            except ValueError:
+                continue
+            return True
+    return False
+
+
 def _suggestion_line(parts: list[str], has_query: bool) -> str:
     """Even positions are plain text, interleaved with already checked selectors, windows or JSON."""
+    # A comparison on a bare metric has neither a selector nor a window. Protect its operators
+    # before the plain-text sanitizer strips them, and validate them after redaction.
+    plain = "".join(parts[::2])
+    comparison = "<" in plain or ">" in plain
+    if comparison:
+        # A comment can hide an operator from the parser. Quoted labels have already been separated.
+        comment = plain.lstrip(" #*").partition("#")[2]
+        if "<" in comment or ">" in comment:
+            return ""
+        has_query = True
     for index in range(0, len(parts), 2):
         # Redact the whole fragment before separating operators from display text.
         # A '*' on either side of a selector is not a Markdown bullet.
@@ -409,18 +447,13 @@ def _suggestion_line(parts: list[str], has_query: bool) -> str:
             parts[index] = re.sub(r"[^*<>]+", lambda m: _suggestion_text(m.group()), chunk)
         else:
             parts[index] = _suggestion_text(chunk)
-    line = _NUMBERED_PREFIX_RE.sub("", "".join(parts).strip(" #*")).strip()
+    line = _NUMBERED_PREFIX_RE.sub("", "".join(parts).lstrip(" #*")).strip()
+    if not comparison:
+        line = line.rstrip(" #*")
     if len(line) > _SUGGESTION_LIMIT:
         return "查询建议过长，已省略。" if has_query else line[: _SUGGESTION_LIMIT - 1] + "…"
-    if "<" in line or ">" in line:
-        # Only allow comparison operators in complete queries. Some tag-like
-        # strings are also valid chained comparisons, so reject them explicitly.
-        if re.search(r"<[a-zA-Z!/][^<>]*>", line):
-            return ""
-        try:
-            promql_parser.parse(line)
-        except ValueError:
-            return ""
+    if ("<" in line or ">" in line) and not _valid_suggestion_comparison(line):
+        return ""
     return line
 
 
