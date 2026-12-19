@@ -1809,6 +1809,8 @@ MCP_NATIVE_PERMISSION_TOOLS: list[str] = []
 # Native log MVP requires an explicitly confirmed V3 current-action model.
 # {"mode": "v3-current", "gateway_url": "https://.../api/bk-iam/prod/"}
 MCP_LOG_IAM_PROFILE: dict = {}
+# 原生 MCP 只读工具的本业务索引集归属元数据缓存，设为 0 仅在单次执行内复用。
+MCP_LOG_INDEX_CATALOG_TTL = 30
 MCP_MAX_TIME_SPAN_SECONDS = 86400  # MCP 查询跨度限制
 # MCP Resource 专用 JSON 响应大小上限，单位为字节。
 MCP_MAX_RESPONSE_BYTES = 5 * 1024 * 1024

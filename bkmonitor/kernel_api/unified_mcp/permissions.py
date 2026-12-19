@@ -444,9 +444,9 @@ _LOG_CATALOG_SCOPE: ContextVar[dict | None] = ContextVar("mcp_log_catalog_scope"
 
 
 @contextmanager
-def log_catalog_read_scope(tenant_id: str, username: str, bk_biz_id: int):
-    """Share one visible log index-set catalog snapshot across a single transcript read."""
-    scope = {"key": (str(tenant_id), str(username), int(bk_biz_id)), "catalog": None}
+def log_catalog_read_scope(tenant_id: str, username: str, bk_biz_id: int, *, native_request=None):
+    """回看在一次读取内复用目录；原生只读工具只向分发层传递已核对的目标。"""
+    scope = {"key": (str(tenant_id), str(username), int(bk_biz_id)), "catalog": None, "request": native_request}
     token = _LOG_CATALOG_SCOPE.set(scope)
     try:
         yield scope
@@ -454,14 +454,23 @@ def log_catalog_read_scope(tenant_id: str, username: str, bk_biz_id: int):
         _LOG_CATALOG_SCOPE.reset(token)
 
 
-def _scoped_log_index_sets(user, bk_biz_id):
+def _log_catalog_scope(user, bk_biz_id):
     scope = _LOG_CATALOG_SCOPE.get()
     key = (str(getattr(user, "tenant_id", "")), str(getattr(user, "username", "")), int(bk_biz_id))
-    if scope is not None and scope.get("key") == key:
-        if scope["catalog"] is None:
-            scope["catalog"] = log_index_sets(user, bk_biz_id)
-        return scope["catalog"]
-    return log_index_sets(user, bk_biz_id)
+    return scope if scope is not None and scope["key"] == key else None
+
+
+def native_log_index_for_dispatch(bk_biz_id) -> list[dict] | None:
+    """只接受同一次原生执行已经检查过的目录项，其他入口仍自行校验目录。"""
+    from bkmonitor.utils.request import get_request
+
+    scope = _LOG_CATALOG_SCOPE.get()
+    if scope is None or scope["request"] is None:
+        return None
+    request = get_request(peaceful=True)
+    if request is not scope["request"] or _log_catalog_scope(request.user, _parse_strict_biz_id(bk_biz_id)) is None:
+        raise PermissionDenied("The log index set scope has changed.")
+    return scope["catalog"] or []
 
 
 def _visible_log_index_set(spec, user, bk_biz_id, context):
@@ -471,12 +480,24 @@ def _visible_log_index_set(spec, user, bk_biz_id, context):
     if context.get("target_type", "index_set") != "index_set":
         raise ValidationError("Native log MCP currently supports fixed index sets only.")
     index_set_id = serializers.IntegerField(min_value=1).run_validation(context.get("index_set_id"))
-    catalog = _scoped_log_index_sets(user, bk_biz_id)
+    scope = _log_catalog_scope(user, bk_biz_id)
+    if scope is None:
+        catalog = log_index_sets(user, bk_biz_id)
+    elif scope["request"] is not None:
+        from kernel_api.unified_mcp.log_catalog import read_log_index_catalog
+
+        catalog = read_log_index_catalog(user, bk_biz_id, index_set_id, log_index_sets)
+    else:
+        if scope["catalog"] is None:
+            scope["catalog"] = log_index_sets(user, bk_biz_id)
+        catalog = scope["catalog"]
     matches = [
         item for item in catalog if isinstance(item, dict) and str(item.get("index_set_id")) == str(index_set_id)
     ]
     if len(matches) != 1:
         raise PermissionDenied("The log index set is not uniquely visible in the requested space.")
+    if scope is not None and scope["request"] is not None:
+        scope["catalog"] = [{"index_set_id": index_set_id}]
     return matches[0]
 
 
@@ -1006,6 +1027,18 @@ def _execute_native_tool(tool, tool_args, request):
     if args.get("is_platform"):
         raise ValidationError("Native MCP does not support platform-wide metric discovery.")
     _audit(tool, request, "validation", "passed", bk_biz_id=args.get("bk_biz_id"))
+    if tool.risk == "query" and spec["system_id"] == "bk_log_search" and spec["resource_type"] == "indices":
+        with log_catalog_read_scope(
+            request.user.tenant_id,
+            request.user.username,
+            _parse_strict_biz_id(args["bk_biz_id"]),
+            native_request=request,
+        ):
+            return _authorize_and_dispatch(tool, args, request, spec)
+    return _authorize_and_dispatch(tool, args, request, spec)
+
+
+def _authorize_and_dispatch(tool, args, request, spec):
     state = permission_state(tool, request, args.get("bk_biz_id"), args, include_apply_guide=True)
     request.mcp_permission_source = state["authorization_source"]
     checked_action_id = state.get("matched_action_id")
