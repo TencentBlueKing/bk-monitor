@@ -366,6 +366,8 @@ _SUGGESTION_LIMIT = 240
 # Bound parser calls for ambiguous prose, even on lines containing many short words.
 _MAX_QUERY_BOUNDARIES = 8
 _PROSE_BOUNDARY = re.compile(r"[^\x00-\x7f]+|[,;!?]+|[.:](?=\s|$)|\s+")
+# Match quoted query arguments as a unit so their contents never become step separators.
+_STEP_TOKEN = re.compile(r"""(?P<quoted>"(?:[^"\\]|\\.)*"|(?<!\w)'(?:[^'\\]|\\.)*')|--?>|→""")
 
 
 def _safe_selector_value(key: str, op: str, value: str) -> str:
@@ -403,10 +405,7 @@ def _suggestion_text(chunk: str) -> str:
 
 
 def _valid_suggestion_comparison(line: str) -> bool:
-    """Require one complete PromQL expression covering all angle brackets in the sanitized line."""
-    # Some tags are also valid chained comparisons.
-    if re.search(r"<[a-zA-Z!/][^<>]*>", line):
-        return False
+    """Require one complete PromQL expression covering all angle brackets in this step."""
     operators = [i for i, char in enumerate(line) if char in "<>"]
     starts, ends = [], []
     for match in _PROSE_BOUNDARY.finditer(line):
@@ -427,17 +426,37 @@ def _valid_suggestion_comparison(line: str) -> bool:
     return False
 
 
+def _suggestion_steps(text: str) -> list[str]:
+    """Split only on normalized arrows, never on operators joined by display sanitization."""
+    if "→" not in text:
+        return [text]
+    steps = []
+    start = 0
+    for match in _STEP_TOKEN.finditer(text):
+        if match[0] == "→":
+            steps.append(text[start : match.start()])
+            start = match.end()
+    steps.append(text[start:])
+    return steps
+
+
 def _suggestion_line(parts: list[str], has_query: bool) -> str:
     """Even positions are plain text, interleaved with already checked selectors, windows or JSON."""
+    # Normalize step separators before detecting comparisons. In particular, '<-' can be
+    # a real comparison against a negative operand and must not be rewritten.
+    for index in range(0, len(parts), 2):
+        if "->" in parts[index]:
+            parts[index] = _STEP_TOKEN.sub(lambda match: match["quoted"] or "→", parts[index])
     # A comparison on a bare metric has neither a selector nor a window. Protect its operators
     # before the plain-text sanitizer strips them, and validate them after redaction.
     plain = "".join(parts[::2])
     comparison = "<" in plain or ">" in plain
     if comparison:
-        # A comment can hide an operator from the parser. Quoted labels have already been separated.
-        comment = plain.lstrip(" #*").partition("#")[2]
-        if "<" in comment or ">" in comment:
-            return ""
+        # A comment can hide an operator in the same step. A previous step may contain a number like #2.
+        for step in _suggestion_steps(plain):
+            comment = step.lstrip(" #*").partition("#")[2]
+            if "<" in comment or ">" in comment:
+                return ""
         has_query = True
     for index in range(0, len(parts), 2):
         # Redact the whole fragment before separating operators from display text.
@@ -452,8 +471,13 @@ def _suggestion_line(parts: list[str], has_query: bool) -> str:
         line = line.rstrip(" #*")
     if len(line) > _SUGGESTION_LIMIT:
         return "查询建议过长，已省略。" if has_query else line[: _SUGGESTION_LIMIT - 1] + "…"
-    if ("<" in line or ">" in line) and not _valid_suggestion_comparison(line):
-        return ""
+    if "<" in line or ">" in line:
+        # Tags can span step boundaries and can also parse as chained comparisons.
+        if re.search(r"<[a-zA-Z!/][^<>]*>", line):
+            return ""
+        for step in _suggestion_steps(line):
+            if ("<" in step or ">" in step) and not _valid_suggestion_comparison(step.strip()):
+                return ""
     return line
 
 

@@ -2096,6 +2096,38 @@ def test_promql_suggestion_keeps_comparison_with_instructions(line):
         assert not result["summary"]
 
 
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("检查网关 -> 确认上游服务 -> 重试", "检查网关 → 确认上游服务 → 重试"),
+        ("inspect->retry", "inspect→retry"),
+        ("don't stop --> don't retry", "don't stop → don't retry"),
+        ("检查 -> rate(total[5m]) > 1 -> 重试", "检查 → rate(total[5m]) > 1 → 重试"),
+        ("检查节点 #2 -> up > 0 -> 重试", "检查节点 #2 → up > 0 → 重试"),
+        ("up >= 1 -> up<-1 -> retry", "up >= 1 → up<-1 → retry"),
+    ],
+)
+def test_promql_suggestion_keeps_steps_separated_by_arrows(line, expected):
+    for value, suggestions in ((line, [expected]), ([line, "verify"], [expected, "verify"])):
+        result = _project_analysis({"handling_suggestions": value})
+        assert result["status"] == "available"
+        assert result["suggestions"] == suggestions
+        assert not result["summary"]
+
+
+def test_promql_suggestion_arrows_do_not_change_quoted_query_values():
+    query = 'label_replace(up{job="a→b"}, "dst", "a->b", "src", "(.*)") > 1'
+    result = _project_analysis({"handling_suggestions": f"check -> {query} -> retry"})
+    assert result["suggestions"] == [f"check → {query} → retry"]
+
+
+def test_promql_suggestion_arrows_keep_redaction_and_validation():
+    line = 'check -> rate(total{token="private_value"}[5m]) >= 1 -> retry'
+    result = _project_analysis({"handling_suggestions": [line, "inspect -> up <script> 0", "up > -> retry", "verify"]})
+    assert result["suggestions"] == ['check → rate(total{token="[REDACTED]"}[5m]) >= 1 → retry', "verify"]
+    assert "private_value" not in str(result)
+
+
 def test_promql_suggestion_sanitizes_prose_and_labels_around_comparisons():
     line = '检查 rate(total{token="private_value",code=~"4..|5.."}[5m]) > 1 后查看 [link](https://example.org)'
     result = _project_analysis({"handling_suggestions": [line, "retry"]})
@@ -2126,12 +2158,15 @@ def test_promql_suggestion_keeps_unnumbered_decimal_operand():
         'up{job="api"} <script> 0',
         "up <script> 0",
         "检查 up <script> 0 后重试",
+        "up <script -> status> 0",
+        "up -|> 0",
         "rate(total[5m]) <",
         "检查 rate(total[5m]) > 后重试",
         "检查 up > 1 + 后重试",
         "up > 1 *",
         "up > 1 2",
         "up # ignore > 1",
+        "inspect -> up # ignore > 1 -> retry",
     ],
 )
 def test_promql_suggestion_skips_only_the_unusable_query(query):
