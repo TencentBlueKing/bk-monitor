@@ -54,3 +54,7 @@ allowBuilds:
   simple-git-hooks: true
   vue-demi: true
   vuex-module-decorators: false
+
+# 0.1.3 的指标卡固定拼接百分号，先沿用原始刻度和标题单位。
+patchedDependencies:
+  '@blueking/ai-whale-cards@0.1.3': patches/ai-whale-cards-0.1.3.patch
