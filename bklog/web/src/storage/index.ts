@@ -66,3 +66,13 @@ export {
   storeCacheService,
   workerManagerService,
 };
+export {
+  INDEXEDDB_UNUSABLE_ERROR_MESSAGE,
+  classifyIndexedDBError,
+  formatIndexedDBDiagnosticReport,
+  getIndexedDBCategoryMetadata,
+  isIndexedDBUnavailableMessage,
+  type IndexedDBDiagnosticInfo,
+  type IndexedDBFailureCategory,
+  type IndexedDBFailureStage,
+} from './utils/indexeddb-diagnostic';

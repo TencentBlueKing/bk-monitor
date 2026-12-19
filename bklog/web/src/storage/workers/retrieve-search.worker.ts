@@ -1,7 +1,23 @@
 /*
  * Tencent is pleased to support the open source community by making
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
  */
+
 import JSONBigNumber from 'json-bignumber';
 
 import type { RetrieveRowStoreName } from '../core/db';
@@ -64,8 +80,15 @@ const postProgress = (id: string, stage: string, extra: Record<string, any> = {}
 };
 
 const postFailure = (id: string, error: any, stage: RetrieveSearchIngestStage, context: Record<string, any> = {}) => {
-  const errorCategory = categorizeIngestError(error);
+  const rawErrorCategory = categorizeIngestError(error);
+  const errorName = typeof error?.name === 'string' ? error.name : '';
   const message = error?.message || String(error);
+  const errorCategory =
+    rawErrorCategory === 'unknown' &&
+    stage === 'write' &&
+    /security|unknown|invalidstate|notsupported|abort/i.test(`${errorName} ${message}`)
+      ? 'indexeddb'
+      : rawErrorCategory;
   // logRetrieveSearchIngest('error', `worker search failed at ${stage}: ${message}`, {
   //   ...context,
   //   errorCategory,
@@ -75,8 +98,13 @@ const postFailure = (id: string, error: any, stage: RetrieveSearchIngestStage, c
   postMessageSafe({
     id,
     ok: false,
-    error: `[${stage}] ${message}`,
+    error:
+      errorCategory === 'indexeddb'
+        ? `IndexedDB is not usable in WebWorker search (${stage}: ${errorName ? `${errorName}: ` : ''}${message})`
+        : `[${stage}] ${message}`,
     errorCategory,
+    errorName,
+    rawErrorMessage: message,
     stage,
     ...context,
   });
@@ -118,18 +146,23 @@ const ingestJsonEnvelopeRows = async (
 
   const writeStartedAt = Date.now();
   const rowRepository = resolveRowRepository(message);
-  const rowKeys =
-    message.writeMode === 'append'
-      ? await rowRepository.appendRows(message.queryKey!, originRows, message.startSeq || 0, {
-          fieldMetadata: message.fieldMetadata || {},
-          fieldNames: message.fieldNames || [],
-          renderRows,
-        })
-      : await rowRepository.replaceRows(message.queryKey!, originRows, message.startSeq || 0, {
-          fieldMetadata: message.fieldMetadata || {},
-          fieldNames: message.fieldNames || [],
-          renderRows,
-        });
+  let rowKeys: string[];
+  try {
+    rowKeys =
+      message.writeMode === 'append'
+        ? await rowRepository.appendRows(message.queryKey!, originRows, message.startSeq || 0, {
+            fieldMetadata: message.fieldMetadata || {},
+            fieldNames: message.fieldNames || [],
+            renderRows,
+          })
+        : await rowRepository.replaceRows(message.queryKey!, originRows, message.startSeq || 0, {
+            fieldMetadata: message.fieldMetadata || {},
+            fieldNames: message.fieldNames || [],
+            renderRows,
+          });
+  } catch (error) {
+    throw Object.assign(error instanceof Error ? error : new Error(String(error)), { stage: 'write' });
+  }
   timings.write = Date.now() - writeStartedAt;
 
   const meta = { ...data };
@@ -201,7 +234,11 @@ const ingestNDJSONStream = async (
     if (event.event === 'meta') {
       const { event: _event, ...meta } = event;
       metaPayload = meta;
-      await writer.init();
+      try {
+        await writer.init();
+      } catch (error) {
+        throw Object.assign(error instanceof Error ? error : new Error(String(error)), { stage: 'write' });
+      }
       postProgress(message.id, 'meta', {
         meta: cloneSearchMeta(metaPayload),
         queryKey: message.queryKey,
@@ -218,7 +255,11 @@ const ingestNDJSONStream = async (
       if (!Number.isFinite(pageIndex) || !originRow) {
         continue;
       }
-      await writer.appendRow(pageIndex, originRow, renderRow);
+      try {
+        await writer.appendRow(pageIndex, originRow, renderRow);
+      } catch (error) {
+        throw Object.assign(error instanceof Error ? error : new Error(String(error)), { stage: 'write' });
+      }
       rowCount += 1;
       // 首行尽快反馈用于列宽布局；后续批次由 onFlush 推进逐步渲染。
       if (rowCount === 1) {
@@ -234,7 +275,12 @@ const ingestNDJSONStream = async (
 
   timings.stream = Date.now() - streamStartedAt;
   const writeStartedAt = Date.now();
-  const rowKeys = await writer.finish();
+  let rowKeys: string[];
+  try {
+    rowKeys = await writer.finish();
+  } catch (error) {
+    throw Object.assign(error instanceof Error ? error : new Error(String(error)), { stage: 'write' });
+  }
   timings.write = Date.now() - writeStartedAt;
 
   return {

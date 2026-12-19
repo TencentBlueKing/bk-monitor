@@ -30,18 +30,30 @@ import { bkMessage } from 'bk-magic-vue';
 
 import useStore from '../../../../hooks/use-store';
 import RetrieveHelper from '../../../retrieve-helper';
+import IndexeddbTroubleshooting from './indexeddb-troubleshooting';
 
 export default defineComponent({
   props: {
     type: {
       type: String as PropType<
-        'empty' | 'error' | 'hidden' | 'index-set-field-not-found' | 'index-set-not-found' | 'loading' | 'search-empty'
+        | 'empty'
+        | 'error'
+        | 'hidden'
+        | 'indexeddb-unsupported'
+        | 'index-set-field-not-found'
+        | 'index-set-not-found'
+        | 'loading'
+        | 'search-empty'
       >,
       default: 'hidden',
     },
     message: {
       type: String,
       default: '',
+    },
+    onRetry: {
+      type: Function as PropType<() => void>,
+      default: undefined,
     },
   },
   setup(props) {
@@ -190,6 +202,21 @@ export default defineComponent({
               </div>
             </div>
           </bk-exception>
+        );
+      }
+
+      if (props.type === 'indexeddb-unsupported') {
+        return (
+          <IndexeddbTroubleshooting
+            rawMessage={props.message}
+            onRetry={() => {
+              if (props.onRetry) {
+                props.onRetry();
+                return;
+              }
+              store.dispatch('requestIndexSetQuery');
+            }}
+          />
         );
       }
 

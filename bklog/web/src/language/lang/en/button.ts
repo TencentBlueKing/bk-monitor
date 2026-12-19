@@ -249,4 +249,9 @@ export default {
   查看完整说明: 'View the full guide',
   停用聚类: 'Disable clustering',
   重新获取: 'Reload',
+  重新检测并查询: 'Recheck and query',
+  刷新页面: 'Refresh page',
+  复制排查信息: 'Copy diagnostic info',
+  查看技术诊断详情: 'View technical diagnostic details',
+  收起技术诊断详情: 'Hide technical diagnostic details',
 };

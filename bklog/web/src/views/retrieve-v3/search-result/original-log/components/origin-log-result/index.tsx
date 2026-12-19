@@ -33,11 +33,17 @@ import SearchBar from '@/views/retrieve-v2/search-bar/index.vue';
 import { cloneDeep, debounce } from 'lodash-es';
 import RetrieveHelper from '@/views/retrieve-helper';
 import { buildHighlightHtml, parseResultMarkedText } from '@/views/retrieve-core/page-highlight';
-import { relatedLogSearchRowCacheService, retrieveRowCacheService, retrieveSearchWorkerService } from '@/storage';
+import {
+  isIndexedDBUnavailableMessage,
+  relatedLogSearchRowCacheService,
+  retrieveRowCacheService,
+  retrieveSearchWorkerService,
+} from '@/storage';
 import type { SearchStreamProgress } from '@/storage/services/retrieve-search-worker.service';
 import type { RetrieveRowRenderMeta } from '@/storage/utils/retrieve-render-meta';
 import { normalizeSearchTotal } from '@/storage/utils/normalize-search-total';
 import { resolveAddToSearch } from '@/hooks/log-query-compiler';
+import IndexeddbTroubleshooting from '@/views/retrieve-v2/search-result-panel/log-result/indexeddb-troubleshooting';
 
 import RenderJsonCell from './render-json-cell';
 import { buildOriginLogSearchFieldPayload, buildOriginLogSearchHeaders } from './build-origin-log-search-fields';
@@ -866,12 +872,20 @@ export default defineComponent({
                     colspan={3}
                     style='padding: 24px 16px; border-bottom: none;'
                   >
-                    <bk-exception
-                      scene='part'
-                      type='500'
-                    >
-                      <span>{exceptionMsg.value}</span>
-                    </bk-exception>
+                    {isIndexedDBUnavailableMessage(exceptionMsg.value) ? (
+                      <IndexeddbTroubleshooting
+                        compact={true}
+                        rawMessage={exceptionMsg.value}
+                        onRetry={() => handleSearch(requestOtherparams.search_mode || 'ui', true)}
+                      />
+                    ) : (
+                      <bk-exception
+                        scene='part'
+                        type='500'
+                      >
+                        <span>{exceptionMsg.value}</span>
+                      </bk-exception>
+                    )}
                   </td>
                 </tr>
               )}
