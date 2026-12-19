@@ -127,6 +127,7 @@ class EtlHandler:
                         raise EtlStorageUsedException()
 
     def itsm_pre_hook(self, data, collect_config_id):
+        self.assessment_ticket_sn = None
         if not FeatureToggleObject.switch(name=FEATURE_COLLECTOR_ITSM):
             return data, True
 
@@ -154,6 +155,8 @@ class EtlHandler:
                     collect_config.set_itsm_success()
             if need_approval:
                 return itsm_handler.collect_itsm_status(collect_config_id), False
+            # 仅将本次服务端登记成功的工单传给同一处理器，不能从请求参数取得。
+            self.assessment_ticket_sn = sn
         return data, True
 
     def update_or_create(

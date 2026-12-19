@@ -521,6 +521,187 @@ class TestCollectorUpdateGuard(TestCase):
                     CollectorStartRecovery.objects.filter(action=CollectorStartRecovery.STOPPED_TABLE).exists()
                 )
 
+    @contextmanager
+    def _supersede_while_active(self):
+        with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
+            with (
+                patch.object(CollectorConfig, "set_itsm_success", side_effect=RuntimeError("status failed")),
+                self.assertRaisesRegex(RuntimeError, "status failed"),
+            ):
+                approval.update_collect_itsm_status(ticket)
+            new_ticket = {**ticket, "sn": "replacement"}
+            self.config.set_itsm_applying(new_ticket["sn"])
+            ItsmEtlConfig.objects.create(ticket_sn=new_ticket["sn"], request_param={**self.params, "retention": 15})
+            task = enqueue.call_args.kwargs
+            state = task["local_state"]
+            remote = self._remote_table(state, create.call_args.args[0]["option"])
+            switch.side_effect = lambda params: remote.update(is_enable=params["is_enable"])
+            with (
+                patch.object(transfer.TransferApi, "get_result_table_uncached", return_value=remote),
+                patch.object(
+                    transfer.TransferApi,
+                    "get_result_table_storage",
+                    return_value={state["table_id"]: {"cluster_config": {"cluster_id": 2}}},
+                ),
+                patch("apps.log_databus.tasks.collector.modify_result_table_sync") as modify,
+            ):
+                # 用实际任务入口消费原记录，不能靠手工再次调用原对账方法补停。
+                with self.captureOnCommitCallbacks(execute=True):
+                    collector_tasks.reconcile_collector_etl_local_state.run(**task)
+                switch.assert_not_called()
+                self.config.refresh_from_db()
+                self.assertTrue(self.config.is_active)
+                self.assertIsNone(self.config.table_id)
+                self.assertFalse(CleanStash.objects.filter(collector_config_id=self.config.pk).exists())
+                enqueue.reset_mock()
+                yield host, approval, new_ticket, remote, switch, modify, enqueue
+
+    def _retry_pending(self):
+        CollectorStartRecovery.objects.filter(collector_config_id=self.config.pk, retry_at__isnull=False).update(
+            retry_at=timezone.now()
+        )
+        collector_tasks.retry_collector_start_recovery()
+
+    def test_superseded_table_survives_task_consumption_until_later_stop(self):
+        with self._supersede_while_active() as (host, _, _, remote, switch, _, _):
+            self._retry_pending()
+            switch.assert_not_called()
+            with self.captureOnCommitCallbacks(execute=True):
+                host.stop()
+                switch.assert_not_called()
+            switch.assert_called_once()
+            self._retry_pending()
+            self._retry_pending()
+            switch.assert_called_once()
+            self.assertFalse(remote["is_enable"])
+            self.config.refresh_from_db()
+            self.assertIsNone(self.config.table_id)
+            self.assertTrue(self.config.itsm_has_appling())
+            self.assertFalse(CollectorStartRecovery.objects.filter(retry_at__isnull=False).exists())
+
+    def test_stop_response_lost_after_superseded_task_is_not_replayed(self):
+        with self._supersede_while_active() as (host, _, _, remote, switch, _, _):
+            pending = CollectorStartRecovery.objects.get(action=CollectorStartRecovery.STOPPED_TABLE)
+
+            def stop_then_timeout(params):
+                remote["is_enable"] = params["is_enable"]
+                raise TimeoutError("lost stop response")
+
+            switch.side_effect = stop_then_timeout
+            with self.captureOnCommitCallbacks(execute=True):
+                host.stop()
+            self.assertFalse(remote["is_enable"])
+            self._retry_pending()
+            transfer.TransferEtlHandler.stop_superseded_table(pending)
+            switch.assert_called_once()
+            pending.refresh_from_db()
+            self.assertIsNone(pending.retry_at)
+
+    def test_superseded_table_is_forgotten_when_active_replacement_takes_over(self):
+        with self._supersede_while_active() as (_, approval, ticket, remote, switch, modify, _):
+            approval.update_collect_itsm_status(ticket)
+            modify.assert_called_once()
+            self.config.refresh_from_db()
+            self.assertEqual(self.config.table_id, remote["table_id"])
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+            self._retry_pending()
+            switch.assert_not_called()
+
+    def test_superseded_table_retry_never_stops_a_new_remote_revision(self):
+        with self._supersede_while_active() as (host, _, _, remote, switch, _, _):
+            host.stop()
+            remote["option"]["bklog_etl_revision"] = "different"
+            self._retry_pending()
+            switch.assert_not_called()
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+
+    def test_lost_reenable_response_recovers_committed_revision_and_stops_table(self):
+        with self._supersede_while_active() as (host, approval, ticket, remote, switch, modify, enqueue):
+            host.stop()
+            self._retry_pending()
+            approval.update_collect_itsm_status(ticket)
+            old_revision = remote["option"]["bklog_etl_revision"]
+
+            def commit_then_timeout(params):
+                remote.update(params)
+                raise TimeoutError("response lost")
+
+            modify.side_effect = commit_then_timeout
+            with self.assertRaisesRegex(TimeoutError, "response lost"):
+                host.start()
+            self.assertTrue(remote["is_enable"])
+            self.assertNotEqual(remote["option"]["bklog_etl_revision"], old_revision)
+            self.config.refresh_from_db()
+            self.assertFalse(self.config.is_active)
+            self.assertIsNone(self.config.table_id)
+            enqueue.assert_called_once()
+            task = enqueue.call_args.kwargs
+            self.assertEqual(task["local_state"]["etl_revision"], remote["option"]["bklog_etl_revision"])
+            with self.captureOnCommitCallbacks(execute=True):
+                collector_tasks.reconcile_collector_etl_local_state.run(**task)
+            self.config.refresh_from_db()
+            self.assertFalse(remote["is_enable"])
+            self.assertEqual(self.config.table_id, remote["table_id"])
+            self.assertFalse(self.config.is_active)
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+            host.start()
+            self.assertTrue(remote["is_enable"])
+            modify.assert_called_once()
+
+    def test_timeout_before_remote_commit_keeps_old_proof_and_allows_retry(self):
+        with self._supersede_while_active() as (host, approval, ticket, remote, switch, modify, enqueue):
+            host.stop()
+            self._retry_pending()
+            approval.update_collect_itsm_status(ticket)
+            modify.side_effect = TimeoutError("no commit")
+            with self.assertRaisesRegex(TimeoutError, "no commit"):
+                host.start()
+            collector_tasks.reconcile_collector_etl_local_state.run(**enqueue.call_args.kwargs)
+            self.config.refresh_from_db()
+            self.assertIsNone(self.config.table_id)
+            self.assertFalse(remote["is_enable"])
+            switch.assert_called_once()
+            modify.side_effect = lambda params: remote.update(params)
+            host.start()
+            self.assertTrue(remote["is_enable"])
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+
+    def test_assessed_write_reuses_only_its_own_successful_ticket_after_rejection(self):
+        with self._supersede_while_active() as (host, approval, ticket, remote, switch, modify, enqueue):
+            host.stop()
+            self._retry_pending()
+            approval.ticket_info.return_value = {"fields": [{"key": "approval_result", "value": "false"}]}
+            approval.update_collect_itsm_status(ticket)
+            host.start()
+            handler = transfer.TransferEtlHandler(self.config.pk)
+            data = {
+                **self.params,
+                "need_assessment": True,
+                "assessment_config": {"need_approval": False, "approvals": [], "log_assessment": "sample"},
+            }
+            with (
+                patch.object(ItsmHandler, "create_ticket", side_effect=["first", "second"]),
+                patch.object(ItsmHandler, "generate_collector_detail_itsm_form", return_value="sample"),
+                patch.object(CollectorConfig, "generate_itsm_title", return_value="sample"),
+            ):
+                self.assertTrue(handler.itsm_pre_hook(data, self.config.pk)[1])
+                self.config.set_itsm_applying("replaced")
+                self.config.set_itsm_success()
+                with self.assertRaises(collector.ValidationError):
+                    handler.update_or_create(**self.params)
+                self.assertTrue(handler.itsm_pre_hook(data, self.config.pk)[1])
+                with self.assertRaises(storage_base.ValidationError):
+                    transfer.TransferEtlHandler(self.config.pk).update_or_create(
+                        **self.params, approved_ticket_sn="second"
+                    )
+                modify.assert_not_called()
+                handler.update_or_create(**self.params)
+            modify.assert_called_once()
+            self.assertTrue(modify.call_args.args[0]["is_enable"])
+            self.config.refresh_from_db()
+            self.assertEqual(self.config.table_id, remote["table_id"])
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+
     def test_failed_recovery_dispatch_is_retried_from_database_and_cleared_after_stop(self):
         with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
             host.stop()

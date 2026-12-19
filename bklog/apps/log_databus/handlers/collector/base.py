@@ -95,6 +95,7 @@ from apps.log_databus.models import (
     CleanStash,
     CollectorConfig,
     CollectorPlugin,
+    CollectorStartRecovery,
     ContainerCollectorConfig,
     DataLinkConfig,
 )
@@ -142,18 +143,24 @@ def serialize_collector_update(method=None, *, lock_initial=False):
     @wraps(method)
     def locked(self, *args, require_unbound_template=False, **kwargs):
         initial_write = lock_initial and not self.data.table_id
+        assessment_sn = getattr(self, "assessment_ticket_sn", None) if lock_initial else None
+        if assessment_sn:
+            self.assessment_ticket_sn = None
         if (
             not initial_write
+            and not assessment_sn
             and not require_unbound_template
             and getattr(self.data, "collector_scenario_id", None) != CollectorScenarioEnum.CUSTOM.value
         ):
             return method(self, *args, **kwargs)
 
-        with transaction.atomic():
+        with approved_config_transaction() if assessment_sn else transaction.atomic() as recovery:
             try:
                 self.data = CollectorConfig.objects.select_for_update().get(pk=self.data.pk, is_deleted=False)
             except CollectorConfig.DoesNotExist:
                 raise CollectorConfigNotExistException()
+            if assessment_sn and (self.data.itsm_ticket_sn != assessment_sn or not self.data.itsm_has_success()):
+                raise ValidationError(_("评估工单已变更，请刷新后重试"))
             if initial_write and not self.data.is_active:
                 raise CollectorActiveException()
             self.storage_cluster_type = self.data.storage_cluster_type
@@ -163,6 +170,13 @@ def serialize_collector_update(method=None, *, lock_initial=False):
                 raise ValidationError(
                     {"clean_template_id": _("采集项已关联清洗模板，请重新读取后修改模板或解除关联。")}
                 )
+            if assessment_sn and not self.data.table_id:
+                recovery.ticket_sn = assessment_sn
+                self.approval_recovery = recovery
+                try:
+                    return method(self, *args, **kwargs)
+                finally:
+                    self.approval_recovery = None
             return method(self, *args, **kwargs)
 
     return locked
@@ -605,6 +619,15 @@ class CollectorHandler:
             _, table_id = self.data.table_id.split(".")  # pylint: disable=unused-variable
             etl_storage = EtlStorage.get_instance(self.data.etl_config)
             etl_storage.switch_result_table(collector_config=self.data, is_enable=False)
+        elif self.data.itsm_ticket_sn:
+            # 旧工单建表后本地已回滚。只在本次停用提交后通知远端，失败由定时任务重试。
+            for pending in CollectorStartRecovery.objects.filter(
+                collector_config_id=self.data.pk,
+                bk_tenant_id=get_request_tenant_id() or "",
+                action=CollectorStartRecovery.STOPPED_TABLE,
+                retry_at__isnull=False,
+            ):
+                transaction.on_commit(partial(self._stop_unbound_table, pending))
 
         # add user_operation_record
         operation_record = {
@@ -617,6 +640,15 @@ class CollectorHandler:
         }
         user_operation_record.delay(operation_record)
         return True
+
+    @staticmethod
+    def _stop_unbound_table(pending):
+        from apps.log_databus.handlers.etl.transfer import TransferEtlHandler
+
+        try:
+            TransferEtlHandler.stop_superseded_table(pending)
+        except Exception:
+            logger.exception("Failed to stop unbound result table, recovery_id=%s", pending.pk)
 
     def retrieve(self, use_request=True):
         """

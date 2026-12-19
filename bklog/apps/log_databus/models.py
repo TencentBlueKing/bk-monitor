@@ -500,7 +500,7 @@ class ItsmEtlConfig(SoftDeleteModel):
 
 
 class CollectorStartRecovery(models.Model):
-    """审批、启用事务回滚后的待恢复操作。已停用的无关联表只保留归属和版本。"""
+    """审批、启用事务回滚后的待恢复操作。无关联表补停后保留归属和版本，清空重试时间。"""
 
     TABLE = "table"
     SUBSCRIPTION = "subscription"
@@ -511,6 +511,16 @@ class CollectorStartRecovery(models.Model):
     action = models.CharField(max_length=32)
     payload = models.JSONField()
     retry_at = models.DateTimeField(db_index=True, null=True)
+
+    @classmethod
+    def unbound_tables(cls, collector, table_id):
+        return cls.objects.filter(
+            collector_config_id=collector.pk,
+            bk_tenant_id=get_request_tenant_id() or "",
+            action=cls.STOPPED_TABLE,
+            payload__table_id=table_id,
+            payload__bk_data_id=collector.bk_data_id,
+        )
 
     @classmethod
     def pending(cls, collector_config_id, action, payload):

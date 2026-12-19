@@ -62,7 +62,6 @@ from apps.log_search.constants import (
     TimeFieldUnitEnum,
 )
 from apps.log_search.models import Scenario
-from apps.utils.local import get_request_tenant_id
 from apps.utils import is_match_variate
 from apps.utils.codecs import unicode_str_decode, unicode_str_decode_keep_non_ascii
 from apps.utils.db import array_group
@@ -1390,6 +1389,7 @@ class EtlStorage:
         sync_result_table=False,
         etl_revision=None,
         approved_ticket_sn=None,
+        before_modify=None,
     ):
         """
         创建或更新结果表
@@ -1531,21 +1531,15 @@ class EtlStorage:
                 if not current_result_table_config["is_enable"]:
                     # 只允许复用本采集项因工单替换而补停的同一版本，和新规则一起同步启用。
                     revision = options.get(self.ETL_REVISION_OPTION)
-                    stopped = CollectorStartRecovery.objects.filter(
-                        collector_config_id=instance.pk,
-                        bk_tenant_id=get_request_tenant_id() or "",
-                        action=CollectorStartRecovery.STOPPED_TABLE,
-                        payload={"table_id": table_id, "etl_revision": revision, "bk_data_id": instance.bk_data_id},
-                    )
+                    stopped = CollectorStartRecovery.unbound_tables(instance, table_id)
                     if (
                         not approved_ticket_sn
                         or approved_ticket_sn != instance.itsm_ticket_sn
                         or not revision
-                        or not stopped.exists()
+                        or not stopped.filter(payload__etl_revision=revision).exists()
                     ):
                         raise ValidationError(_("已有结果表已停用，请核对采集项状态"))
                     params["is_enable"] = True
-                    stopped.delete()
                 # 本地 V4 开关随事务回滚时，按远端版本重新生成本次请求的清洗规则。
                 if options.get("enable_log_v4_data_link", bool(options.get("log_v4_data_link"))):
                     instance.enable_v4 = True
@@ -1675,6 +1669,8 @@ class EtlStorage:
             if resave_v4_source is None:
                 # 首次本地关联时远端可能已建表。带版本的恢复任务只对应已同步提交的结果表。
                 if sync_result_table or etl_revision:
+                    if before_modify:
+                        before_modify(table_id, is_nanos)
                     modify_result_table_sync(params)
                 else:
                     modify_result_table.delay(params)

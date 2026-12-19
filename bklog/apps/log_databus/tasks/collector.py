@@ -764,6 +764,7 @@ def reconcile_collector_etl_local_state(self, collector_config_id, local_state, 
 def retry_collector_start_recovery():
     """重试回滚后未完成的操作，兼容消息未投递、丢失和消费重试耗尽。"""
     from apps.log_databus.handlers.collector.host import HostCollectorHandler
+    from apps.log_databus.handlers.etl.transfer import TransferEtlHandler
 
     now = timezone.now()
     due = CollectorStartRecovery.objects.filter(retry_at__lte=now).order_by("retry_at")[:100]
@@ -778,6 +779,8 @@ def retry_collector_start_recovery():
             set_local_param("bk_tenant_id", pending.bk_tenant_id or None)
             if pending.action == CollectorStartRecovery.SUBSCRIPTION:
                 HostCollectorHandler.stop_rolled_back_subscription(pending)
+            elif pending.action == CollectorStartRecovery.STOPPED_TABLE:
+                TransferEtlHandler.stop_superseded_table(pending)
             elif pending.action == CollectorStartRecovery.TABLE:
                 reconcile_collector_etl_local_state.delay(
                     collector_config_id=pending.collector_config_id,
