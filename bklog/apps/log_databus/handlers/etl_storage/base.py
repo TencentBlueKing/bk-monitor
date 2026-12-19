@@ -1389,7 +1389,7 @@ class EtlStorage:
         sync_result_table=False,
         etl_revision=None,
         approved_ticket_sn=None,
-        before_modify=None,
+        before_write=None,
     ):
         """
         创建或更新结果表
@@ -1501,6 +1501,7 @@ class EtlStorage:
         # 增加冷热集群配置参数
         params = self._deal_hot_warm_config(allocation_min_days, hot_warm_config, params)
 
+        previous_revision = None
         # 聚类重存使用本次回读的字段与清洗配置，metadata 持锁校验同一版本。
         if resave_v4_source is not None:
             current_result_table_config = resave_v4_source["result_table"]
@@ -1528,15 +1529,15 @@ class EtlStorage:
                     or current_result_table_config.get("is_enable") is None
                 ):
                     raise ValidationError(_("无法确认已有结果表的归属或清洗配置，请刷新后重试"))
+                previous_revision = options.get(self.ETL_REVISION_OPTION)
                 if not current_result_table_config["is_enable"]:
                     # 只允许复用本采集项因工单替换而补停的同一版本，和新规则一起同步启用。
-                    revision = options.get(self.ETL_REVISION_OPTION)
                     stopped = CollectorStartRecovery.unbound_tables(instance, table_id)
                     if (
                         not approved_ticket_sn
                         or approved_ticket_sn != instance.itsm_ticket_sn
-                        or not revision
-                        or not stopped.filter(payload__etl_revision=revision).exists()
+                        or not previous_revision
+                        or not stopped.filter(payload__etl_revision=previous_revision).exists()
                     ):
                         raise ValidationError(_("已有结果表已停用，请核对采集项状态"))
                     params["is_enable"] = True
@@ -1656,6 +1657,14 @@ class EtlStorage:
         if etl_revision:
             params["option"][self.ETL_REVISION_OPTION] = etl_revision
 
+        # 创建与修改都可能在响应超时后才提交。建表时 metadata 会将完整表名转为小写。
+        if before_write:
+            before_write(
+                table_id or params["table_id"].lower(),
+                is_nanos,
+                {"creating": not table_id, "previous_revision": previous_revision},
+            )
+
         # 兼容插件与采集项
         if not table_id:
             # 创建结果表
@@ -1669,8 +1678,6 @@ class EtlStorage:
             if resave_v4_source is None:
                 # 首次本地关联时远端可能已建表。带版本的恢复任务只对应已同步提交的结果表。
                 if sync_result_table or etl_revision:
-                    if before_modify:
-                        before_modify(table_id, is_nanos)
                     modify_result_table_sync(params)
                 else:
                     modify_result_table.delay(params)

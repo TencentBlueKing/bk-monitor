@@ -505,6 +505,7 @@ class CollectorStartRecovery(models.Model):
     TABLE = "table"
     SUBSCRIPTION = "subscription"
     STOPPED_TABLE = "stopped_table"
+    RETRY_INTERVAL = timedelta(minutes=5)
 
     collector_config_id = models.IntegerField(db_index=True)
     bk_tenant_id = models.CharField(max_length=255, default="")
@@ -529,8 +530,22 @@ class CollectorStartRecovery(models.Model):
             bk_tenant_id=get_request_tenant_id() or "",
             action=action,
             payload=payload,
-            retry_at=timezone.now() + timedelta(minutes=5),
+            retry_at=timezone.now() + cls.RETRY_INTERVAL,
         )
+
+    def defer_unconfirmed_write(self):
+        """首次仍是写前状态，等一个调度周期再确认。重复投递不提前结束或延长等待。"""
+        attempt = self.payload["write_attempt"]
+        now = timezone.now()
+        if "recheck_after" not in attempt:
+            retry_at = now + self.RETRY_INTERVAL
+            attempt["recheck_after"] = retry_at.timestamp()
+            CollectorStartRecovery.objects.filter(
+                pk=self.pk, payload__write_attempt__recheck_after__isnull=True
+            ).update(payload=self.payload, retry_at=retry_at)
+        elif now.timestamp() >= attempt["recheck_after"]:
+            # 延迟复核仍明确为原版本或尚未建表。查询失败不会进入此分支。
+            self.delete()
 
 
 class DataLinkConfig(SoftDeleteModel):

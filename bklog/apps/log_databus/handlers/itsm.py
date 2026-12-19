@@ -51,7 +51,7 @@ from apps.utils.log import logger
 
 @dataclass
 class ApprovedConfigRecovery:
-    """一次审批或启用事务只应用一张工单，远端首次建表成功后才注册恢复操作。"""
+    """一次审批或启用事务只应用一张工单，首次关联结果表前登记恢复操作。"""
 
     ticket_sn: str = ""
     enqueue: Callable[[Exception], None] | None = None

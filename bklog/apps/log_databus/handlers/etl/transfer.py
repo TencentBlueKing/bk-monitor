@@ -20,6 +20,7 @@ the project delivered to anyone in the future.
 """
 
 import copy
+import re
 from functools import partial
 from uuid import uuid4
 
@@ -31,6 +32,7 @@ from django.utils.translation import gettext as _
 from apps.api import TransferApi
 from apps.constants import UserOperationActionEnum, UserOperationTypeEnum
 from apps.decorators import user_operation_record
+from apps.exceptions import ApiResultError
 
 from apps.log_clustering.constants import ClusteringRuntimePhaseEnum
 from apps.log_clustering.exceptions import QuixClusteringParamsInvalidException
@@ -55,6 +57,10 @@ from apps.utils.log import logger
 _CLEAN_TEMPLATE_ID_NOT_PROVIDED = object()
 # 只恢复随结果表提交的采集项属性，不能把整个采集项的旧快照写回。
 _RESULT_TABLE_FIELDS = ("enable_v4", "is_nanos", "storage_shards_nums", "storage_shards_size", "storage_replies")
+
+
+class ResultTableWritePending(Exception):
+    """写请求未收到响应，当前读到的仍是提交前的状态。"""
 
 
 class TransferEtlHandler(EtlHandler):
@@ -261,26 +267,46 @@ class TransferEtlHandler(EtlHandler):
         return index_set if index_set.is_active else None
 
     @staticmethod
-    def _get_matching_result_table(data, table_id, etl_revision, storage_cluster_type, storage_cluster_id):
+    def _get_matching_result_table(
+        data, table_id, etl_revision, storage_cluster_type, storage_cluster_id, write_attempt=None
+    ):
         """返回核实过的当前结果表，过期任务返回 None，信息不全时交给任务重试。"""
         if not table_id or (data.table_id and data.table_id != table_id):
             return None
-        rt_info = TransferApi.get_result_table_uncached(params={"table_id": table_id})
+        try:
+            rt_info = TransferApi.get_result_table_uncached(params={"table_id": table_id})
+        except ApiResultError as err:
+            if (
+                write_attempt
+                and write_attempt["creating"]
+                and re.search(r"\bResultTable matching query does not exist\b", str(err), re.I)
+            ):
+                raise ResultTableWritePending from err
+            raise
+        if write_attempt and write_attempt["creating"] and rt_info == {}:
+            raise ResultTableWritePending
         if not rt_info or not rt_info.get("default_storage") or rt_info.get("is_enable") is None:
             raise RuntimeError("Missing result table metadata for reconciliation")
-        if rt_info["default_storage"] != storage_cluster_type or (data.is_active and not rt_info["is_enable"]):
-            return None
 
         remote_revision = (rt_info.get("option") or {}).get(EtlStorage.ETL_REVISION_OPTION)
-        if etl_revision != remote_revision:
-            return None
         if etl_revision:
             if not rt_info.get("table_id") or rt_info.get("bk_data_id") is None:
                 raise RuntimeError("Missing result table identity for reconciliation")
             if rt_info["table_id"] != table_id or str(rt_info["bk_data_id"]) != str(data.bk_data_id):
                 return None
+            # 远端事务尚未提交时，旧表可能仍处于停用状态或仍使用原存储。
+            if (
+                write_attempt
+                and not write_attempt["creating"]
+                and remote_revision == write_attempt["previous_revision"]
+            ):
+                raise ResultTableWritePending
         elif not data.table_id or data.collector_scenario_id == CollectorScenarioEnum.CUSTOM.value:
             # 旧任务无法证明自定义上报的字段仍然有效，也不能据此新建关联。
+            return None
+        if etl_revision != remote_revision or rt_info["default_storage"] != storage_cluster_type:
+            return None
+        if data.is_active and not rt_info["is_enable"]:
             return None
 
         storage_info = TransferApi.get_result_table_storage(
@@ -292,10 +318,30 @@ class TransferEtlHandler(EtlHandler):
         return rt_info if str(cluster["cluster_id"]) == str(storage_cluster_id) else None
 
     @classmethod
+    def _stop_unbound_table(
+        cls, data, table_id, etl_revision, storage_cluster_type, storage_cluster_id, bk_data_id, write_attempt=None
+    ):
+        """仅操作经核实的原表，绝不把旧关联写回已删除或已改绑的采集项。调用方持有采集项锁。"""
+        if not table_id or not etl_revision or CollectorConfig.objects.filter(table_id__iexact=table_id).exists():
+            return False
+        original = copy.copy(data)
+        original.table_id = table_id
+        original.bk_data_id = bk_data_id
+        original.is_active = False
+        rt_info = cls._get_matching_result_table(
+            original, table_id, etl_revision, storage_cluster_type, storage_cluster_id, write_attempt
+        )
+        if not rt_info:
+            return False
+        if rt_info["is_enable"]:
+            EtlStorage.switch_result_table(original, is_enable=False)
+        return True
+
+    @classmethod
     @transaction.atomic
     def stop_superseded_table(cls, pending):
         """原任务已消费。新工单接管前保留补停依据，停用后再核实远端，绝不恢复旧清洗配置。"""
-        data = CollectorConfig.objects.select_for_update().filter(pk=pending.collector_config_id).first()
+        data = CollectorConfig.origin_objects.select_for_update().filter(pk=pending.collector_config_id).first()
         pending = (
             CollectorStartRecovery.objects.select_for_update()
             .filter(
@@ -309,21 +355,23 @@ class TransferEtlHandler(EtlHandler):
         if not pending:
             return
         state = pending.payload
-        if not data or data.is_deleted or data.table_id or data.bk_data_id != state["bk_data_id"]:
+        if not data or (not data.is_deleted and data.table_id == state["table_id"]):
             pending.delete()
             return
-        if data.is_active:
+        detached = data.is_deleted or bool(data.table_id) or data.bk_data_id != state["bk_data_id"]
+        if not detached and data.is_active:
             return
-        rt_info = cls._get_matching_result_table(
-            data, state["table_id"], state["etl_revision"], state["storage_cluster_type"], state["storage_cluster_id"]
+        verified = cls._stop_unbound_table(
+            data,
+            state["table_id"],
+            state["etl_revision"],
+            state["storage_cluster_type"],
+            state["storage_cluster_id"],
+            state["bk_data_id"],
         )
-        if not rt_info:
+        if detached or not verified:
             pending.delete()
             return
-        if rt_info["is_enable"]:
-            unbound = copy.copy(data)
-            unbound.table_id = state["table_id"]
-            EtlStorage.switch_result_table(unbound, is_enable=False)
         pending.retry_at = None
         pending.save(update_fields=["retry_at"])
 
@@ -381,13 +429,33 @@ class TransferEtlHandler(EtlHandler):
         initial_write=False,
         placeholder_index_set_id=None,
         itsm_ticket_sn=None,
+        bk_data_id=None,
+        write_attempt=None,
         sync_scene_tags=False,
         scene_labels=None,  # 兼容旧任务，只判断是否需要同步，不写回快照
         storage_switched=False,  # 兼容已入队的旧对账任务，聚类存储由 metadata 随源表下发
     ):
         """以 metadata 当前生效状态为准，幂等恢复 BKLog 本地索引集、存储类型与清洗缓存。"""
         # 新旧任务都与启停操作按相同顺序锁定采集项和索引集。
-        self.data = CollectorConfig.objects.select_for_update().get(pk=self.collector_config_id)
+        self.data = CollectorConfig.origin_objects.select_for_update().filter(pk=self.collector_config_id).first()
+        if not self.data:
+            return None
+        if bk_data_id is None:
+            bk_data_id = self.data.bk_data_id
+        if (
+            initial_write
+            and itsm_ticket_sn
+            and (
+                self.data.is_deleted
+                or (self.data.table_id and self.data.table_id != table_id)
+                or (not self.data.table_id and self.data.bk_data_id != bk_data_id)
+            )
+        ):
+            # 可能在首次恢复任务消费前就已删除或改绑，只补停旧表，不恢复任何本地状态。
+            self._stop_unbound_table(
+                self.data, table_id, etl_revision, storage_cluster_type, storage_cluster_id, bk_data_id, write_attempt
+            )
+            return None
         if self.data.is_deleted:
             return None
         # 首次建表回滚后 stop() 没有 table_id，无法通知远端。只有原来的首次建表任务能补齐这次停用。
@@ -407,7 +475,7 @@ class TransferEtlHandler(EtlHandler):
         ):
             # 新工单可能已在停用期间获批。不能写回旧表关联、模板或清洗缓存，否则启用会跳过新工单。
             previous = self._get_matching_result_table(
-                self.data, table_id, etl_revision, storage_cluster_type, storage_cluster_id
+                self.data, table_id, etl_revision, storage_cluster_type, storage_cluster_id, write_attempt
             )
             if previous and previous["is_enable"]:
                 # 原任务完成后只保留经核实的表身份。采集项仍启用时，后续停用由定时任务补偿。
@@ -440,7 +508,7 @@ class TransferEtlHandler(EtlHandler):
         self.storage_cluster_type = self.data.storage_cluster_type
         table_id = table_id or self.data.table_id
         rt_info = self._get_matching_result_table(
-            self.data, table_id, etl_revision, storage_cluster_type, storage_cluster_id
+            self.data, table_id, etl_revision, storage_cluster_type, storage_cluster_id, write_attempt
         )
         if rt_info is None:
             logger.warning(
@@ -682,11 +750,14 @@ class TransferEtlHandler(EtlHandler):
                 "clean_template_id_provided": clean_template_id_provided,
             }
 
-        def register_recovery(remote_table_id, is_nanos):
-            # 已有表随新配置重新启用时，调用超时也可能已提交。先记下本次下发的身份和版本，
-            # 回滚后由对账任务无缓存复核，旧版本仍生效时不建立关联。
+        state = None
+
+        def register_recovery(remote_table_id, is_nanos, write_attempt):
+            nonlocal state
             state = recovery_state()
             state["table_id"] = remote_table_id
+            state["bk_data_id"] = self.data.bk_data_id
+            state["write_attempt"] = write_attempt
             state["result_table_fields"]["is_nanos"] = is_nanos
             state["itsm_ticket_sn"] = recovery.ticket_sn
             recovery.enqueue = partial(self._enqueue_local_state_reconciliation, state)
@@ -713,11 +784,13 @@ class TransferEtlHandler(EtlHandler):
             sync_result_table=sync_result_table,
             etl_revision=etl_revision,
             approved_ticket_sn=recovery.ticket_sn if recovery else None,
-            before_modify=register_recovery if recovery else None,
+            before_write=register_recovery if recovery else None,
         )
 
-        if recovery is not None and not recovery.enqueue:
-            register_recovery(self.data.table_id, self.data.is_nanos)
+        if state is not None:
+            # 已收到写入成功响应。之后本地失败仍需恢复，但旧版本无需等待迟到提交。
+            state.pop("write_attempt")
+            state["table_id"] = self.data.table_id
 
         try:
             if is_add:

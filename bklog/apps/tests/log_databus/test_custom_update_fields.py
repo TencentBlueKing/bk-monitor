@@ -18,6 +18,7 @@ from apps.log_databus.serializers import CollectorEtlStorageSerializer, CustomUp
 from apps.log_databus.tasks import collector as collector_tasks
 from apps.log_search.handlers import index_set
 from apps.log_search.models import LogIndexSet, LogIndexSetData
+from apps.utils import local
 
 
 class TestCustomUpdateFields(SimpleTestCase):
@@ -141,6 +142,26 @@ class TestCollectorUpdateGuard(TestCase):
         self.assertFalse(self.config.is_active)
         self.assertFalse(self.index.is_active)
 
+    def test_stale_handlers_skip_deleted_or_rebound_collector_before_metadata_calls(self):
+        custom = collector.CollectorHandler(data=self.config)
+        handler = transfer.TransferEtlHandler(self.config.pk)
+        state = {
+            "table_id": self.config.table_id,
+            "etl_config": "bk_log_text",
+            "storage_cluster_id": 2,
+            "storage_cluster_type": "elasticsearch",
+        }
+        with patch.object(transfer.TransferApi, "get_result_table_uncached") as read:
+            CollectorConfig.objects.filter(pk=self.config.pk).update(table_id="sample.replacement")
+            self.assertIsNone(handler.reconcile_local_state(**state))
+            CollectorConfig.objects.filter(pk=self.config.pk).update(is_deleted=True)
+            self.assertIsNone(handler.reconcile_local_state(**state))
+            with self.assertRaises(collector.CollectorConfigNotExistException):
+                custom.custom_update(collector_config_name="edited")
+            CollectorConfig.origin_objects.filter(pk=self.config.pk).delete()
+            self.assertIsNone(handler.reconcile_local_state(**state))
+            read.assert_not_called()
+
     def test_reconciliation_does_not_reactivate_stopped_resources(self):
         handler = transfer.TransferEtlHandler(self.config.pk)
         table_id = self.config.table_id
@@ -215,6 +236,24 @@ class TestCollectorUpdateGuard(TestCase):
         self.assertEqual(self.config.storage_cluster_type, "elasticsearch")
         self.index.refresh_from_db()
         self.assertEqual(self.index.fields_snapshot, {})
+
+    def test_bkbase_still_syncs_scene_tags_after_custom_update(self):
+        CollectorConfig.objects.filter(pk=self.config.pk).update(etl_processor="bkbase")
+        handler = collector.CollectorHandler(data=self.config)
+        with (
+            patch.object(handler, "build_bk_data_name", return_value=self.config.bk_data_name),
+            patch.object(handler, "build_scene_labels", return_value={"scene": "sample"}),
+            patch.object(collector.CollectorHandler, "obtain_parent_index_set_ids"),
+            patch.object(collector, "IndexSetHandler"),
+            patch.object(etl.EtlHandler, "get_instance") as get_etl,
+        ):
+            handler.custom_update(collector_config_name="sample", category_id="application", storage_cluster_id=2)
+        self.assertNotIn("sync_scene_tags", get_etl.return_value.update_or_create.call_args.kwargs)
+        self.index.refresh_from_db()
+        self.assertEqual(
+            self.index.tag_ids,
+            [str(collector.IndexSetTag.get_tag_id("scene", value="sample", tag_type=collector.TAG_TYPE_SCENE))],
+        )
 
     def test_scene_tag_failure_enqueues_recovery_and_restores_tags(self):
         labels = {"scene": "sample"}
@@ -361,7 +400,12 @@ class TestCollectorUpdateGuard(TestCase):
             host.stop()
             host.start()
             self.assertEqual(create.call_count, 2)
-            enqueue.assert_not_called()
+            # 首次创建请求抛错，结果未知。再次启用已成功接管同一张表，旧任务不得补停。
+            enqueue.assert_called_once()
+            switch.reset_mock()
+            collector_tasks.reconcile_collector_etl_local_state.run(**enqueue.call_args.kwargs)
+            switch.assert_not_called()
+            self.assertFalse(CollectorStartRecovery.objects.exists())
 
     @contextmanager
     def _approved_table_recovery(self, create, enqueue):
@@ -452,7 +496,7 @@ class TestCollectorUpdateGuard(TestCase):
                 self.assertFalse(CleanStash.objects.filter(collector_config_id=self.config.pk).exists())
                 switch.assert_called_once()
 
-    def test_old_ticket_cannot_replace_active_collector_or_disable_new_binding(self):
+    def test_old_ticket_stops_only_original_table_after_binding_changes_before_commit(self):
         state, option = self._fail_initial_write()
         state["itsm_ticket_sn"] = "old"
         handler = transfer.TransferEtlHandler(self.config.pk)
@@ -475,7 +519,11 @@ class TestCollectorUpdateGuard(TestCase):
                 handler.reconcile_local_state(**state)
                 CollectorConfig.objects.filter(pk=self.config.pk).update(table_id="sample.new", is_active=True)
             persist.assert_not_called()
-            switch.assert_not_called()
+            switch.assert_called_once()
+            self.assertEqual(switch.call_args.args[0]["table_id"], state["table_id"])
+            self.assertFalse(switch.call_args.args[0]["is_enable"])
+            self.config.refresh_from_db()
+            self.assertEqual(self.config.table_id, "sample.new")
 
     def test_superseded_recovery_cannot_install_old_rules_before_next_start(self):
         with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
@@ -615,6 +663,177 @@ class TestCollectorUpdateGuard(TestCase):
             switch.assert_not_called()
             self.assertFalse(CollectorStartRecovery.objects.exists())
 
+    def test_destroy_after_supersession_stops_verified_table_without_restoring_collector(self):
+        with self._supersede_while_active() as (host, _, _, remote, switch, _, _):
+            with patch.object(collector.CollectorScenario, "get_instance"), self.captureOnCommitCallbacks(execute=True):
+                host.destroy()
+                switch.assert_not_called()
+            switch.assert_called_once()
+            self.assertFalse(remote["is_enable"])
+            self.assertFalse(CollectorConfig.objects.filter(pk=self.config.pk).exists())
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+
+    def test_active_replacement_with_different_table_leaves_only_old_table_to_stop(self):
+        with self._supersede_while_active() as (host, _, _, remote, switch, _, _):
+            CollectorConfig.objects.filter(pk=self.config.pk).update(table_id="sample.other", bk_data_id=4)
+            self._retry_pending()
+            switch.assert_called_once()
+            self.assertEqual(switch.call_args.args[0]["table_id"], remote["table_id"])
+            self.assertEqual(switch.call_args.args[0]["bk_data_id"], remote["bk_data_id"])
+            self.assertFalse(remote["is_enable"])
+            self.config.refresh_from_db()
+            self.assertTrue(self.config.is_active)
+            self.assertEqual(self.config.table_id, "sample.other")
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+
+    def test_deleted_collector_never_stops_table_replaced_by_another_data_source(self):
+        with self._supersede_while_active() as (host, _, _, remote, switch, _, _):
+            remote["bk_data_id"] += 1
+            with patch.object(collector.CollectorScenario, "get_instance"), self.captureOnCommitCallbacks(execute=True):
+                host.destroy()
+            switch.assert_not_called()
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+
+    def test_pending_stop_is_discarded_if_the_same_table_is_bound_before_retry(self):
+        with self._supersede_while_active() as (_, _, _, remote, switch, _, _):
+            CollectorConfig.objects.filter(pk=self.config.pk).update(table_id=remote["table_id"])
+            self._retry_pending()
+            switch.assert_not_called()
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+
+    def test_prior_table_adopted_by_another_collector_is_not_stopped(self):
+        with self._supersede_while_active() as (host, _, _, remote, switch, _, _):
+            host.stop()
+            CollectorConfig.objects.create(
+                collector_config_name="new-owner",
+                collector_scenario_id="row",
+                bk_biz_id=1,
+                table_id=remote["table_id"],
+                bk_data_id=remote["bk_data_id"],
+            )
+            self._retry_pending()
+            switch.assert_not_called()
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+
+    def test_lost_create_response_before_remote_commit_recovers_only_after_table_appears(self):
+        with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
+            host.stop()
+            approval.update_collect_itsm_status(ticket)
+            create.side_effect = TimeoutError("lost creation response")
+            with self.assertRaises(TimeoutError):
+                host.start()
+            enqueue.assert_called_once()
+            task = enqueue.call_args.kwargs
+            state = task["local_state"]
+            self.assertEqual(state["table_id"], create.call_args.args[0]["table_id"].lower())
+            collector_tasks.reconcile_collector_etl_local_state.run(**task)
+            self.assertTrue(CollectorStartRecovery.objects.filter(pk=task["recovery_id"]).exists())
+            switch.assert_not_called()
+            with self._approved_table_recovery(create, enqueue):
+                self._retry_pending()
+                with self.captureOnCommitCallbacks(execute=True):
+                    collector_tasks.reconcile_collector_etl_local_state.run(**enqueue.call_args.kwargs)
+            self.config.refresh_from_db()
+            self.assertFalse(self.config.is_active)
+            self.assertEqual(self.config.table_id, state["table_id"])
+            switch.assert_called_once()
+            self.assertFalse(switch.call_args.args[0]["is_enable"])
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+
+    def test_missing_table_delays_create_check_but_lookup_error_does_not_expire_recovery(self):
+        with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
+            host.stop()
+            approval.update_collect_itsm_status(ticket)
+            create.side_effect = TimeoutError("lost response")
+            with self.assertRaises(TimeoutError):
+                host.start()
+            task = enqueue.call_args.kwargs
+            with patch.object(
+                transfer.TransferApi,
+                "get_result_table_uncached",
+                side_effect=transfer.ApiResultError("ResultTable matching query does not exist"),
+            ):
+                collector_tasks.reconcile_collector_etl_local_state.run(**task)
+            pending = CollectorStartRecovery.objects.get(pk=task["recovery_id"])
+            with (
+                patch.object(timezone, "now", return_value=pending.retry_at),
+                patch.object(
+                    transfer.TransferApi,
+                    "get_result_table_uncached",
+                    side_effect=transfer.ApiResultError("unavailable"),
+                ),
+                patch.object(
+                    collector_tasks.reconcile_collector_etl_local_state, "retry", side_effect=RuntimeError("retry")
+                ),
+                self.assertRaisesRegex(RuntimeError, "retry"),
+            ):
+                collector_tasks.reconcile_collector_etl_local_state.run(**task)
+            self.assertTrue(CollectorStartRecovery.objects.filter(pk=pending.pk).exists())
+            switch.assert_not_called()
+
+    def test_lost_create_response_without_durable_record_defers_queue_retry(self):
+        with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
+            host.stop()
+            approval.update_collect_itsm_status(ticket)
+            create.side_effect = TimeoutError("lost response")
+            with patch.object(CollectorStartRecovery, "pending", side_effect=RuntimeError("offline")):
+                with self.assertRaises(TimeoutError):
+                    host.start()
+            with (
+                patch.object(
+                    collector_tasks.reconcile_collector_etl_local_state, "retry", side_effect=RuntimeError("retry")
+                ) as retry,
+                self.assertRaisesRegex(RuntimeError, "retry"),
+            ):
+                collector_tasks.reconcile_collector_etl_local_state.run(**enqueue.call_args.kwargs)
+            self.assertEqual(retry.call_args.kwargs["countdown"], CollectorStartRecovery.RETRY_INTERVAL.total_seconds())
+            switch.assert_not_called()
+
+    def test_destroy_before_first_recovery_closes_unbound_table_without_installing_rules(self):
+        with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):
+            host.stop()
+            approval.update_collect_itsm_status(ticket)
+            create.side_effect = TimeoutError("lost creation response")
+            with self.assertRaises(TimeoutError):
+                host.start()
+            with (
+                self._approved_table_recovery(create, enqueue),
+                patch.object(collector.CollectorScenario, "get_instance"),
+            ):
+                host.destroy()
+                collector_tasks.reconcile_collector_etl_local_state.run(**enqueue.call_args.kwargs)
+            switch.assert_called_once()
+            self.assertFalse(switch.call_args.args[0]["is_enable"])
+            self.assertFalse(CollectorConfig.objects.filter(pk=self.config.pk).exists())
+            self.assertFalse(CleanStash.objects.filter(collector_config_id=self.config.pk).exists())
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+
+    def test_old_revision_before_late_commit_keeps_recovery_across_duplicate_delivery(self):
+        with self._supersede_while_active() as (host, approval, ticket, remote, switch, modify, enqueue):
+            host.stop()
+            self._retry_pending()
+            approval.update_collect_itsm_status(ticket)
+            modify.side_effect = TimeoutError("write in progress")
+            with self.assertRaises(TimeoutError):
+                host.start()
+            task = enqueue.call_args.kwargs
+            for _ in range(2):
+                collector_tasks.reconcile_collector_etl_local_state.run(**task)
+                self.assertTrue(CollectorStartRecovery.objects.filter(pk=task["recovery_id"]).exists())
+            self.config.refresh_from_db()
+            self.assertIsNone(self.config.table_id)
+            switch.assert_called_once()
+            remote.update(modify.call_args.args[0])
+            self._retry_pending()
+            self.assertEqual(enqueue.call_count, 2)
+            with self.captureOnCommitCallbacks(execute=True):
+                collector_tasks.reconcile_collector_etl_local_state.run(**enqueue.call_args.kwargs)
+            self.config.refresh_from_db()
+            self.assertFalse(self.config.is_active)
+            self.assertEqual(self.config.table_id, remote["table_id"])
+            self.assertFalse(remote["is_enable"])
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+
     def test_lost_reenable_response_recovers_committed_revision_and_stops_table(self):
         with self._supersede_while_active() as (host, approval, ticket, remote, switch, modify, enqueue):
             host.stop()
@@ -657,6 +876,12 @@ class TestCollectorUpdateGuard(TestCase):
             with self.assertRaisesRegex(TimeoutError, "no commit"):
                 host.start()
             collector_tasks.reconcile_collector_etl_local_state.run(**enqueue.call_args.kwargs)
+            pending = CollectorStartRecovery.objects.get(pk=enqueue.call_args.kwargs["recovery_id"])
+            self.assertGreater(pending.retry_at, timezone.now())
+            with patch.object(timezone, "now", return_value=pending.retry_at):
+                collector_tasks.retry_collector_start_recovery()
+                collector_tasks.reconcile_collector_etl_local_state.run(**enqueue.call_args.kwargs)
+            self.assertFalse(CollectorStartRecovery.objects.filter(pk=pending.pk).exists())
             self.config.refresh_from_db()
             self.assertIsNone(self.config.table_id)
             self.assertFalse(remote["is_enable"])
@@ -760,9 +985,7 @@ class TestCollectorUpdateGuard(TestCase):
 
     def test_recovery_retries_one_failure_without_leaking_tenant_or_resurrecting_deleted_collector(self):
         pending = CollectorStartRecovery.pending(self.config.pk, CollectorStartRecovery.TABLE, {})
-        prior = collector_tasks.get_local_param("bk_tenant_id")
-        collector_tasks.set_local_param("bk_tenant_id", "outer")
-        try:
+        with patch.object(local._local, "bk_tenant_id", "outer", create=True):
             CollectorStartRecovery.objects.filter(pk=pending.pk).update(retry_at=timezone.now())
             with patch.object(
                 collector_tasks.reconcile_collector_etl_local_state, "delay", side_effect=RuntimeError("offline")
@@ -780,11 +1003,6 @@ class TestCollectorUpdateGuard(TestCase):
             )
             self.assertEqual(collector_tasks.get_local_param("bk_tenant_id"), "outer")
             self.assertFalse(CollectorStartRecovery.objects.filter(pk=pending.pk).exists())
-        finally:
-            if prior is None:
-                collector_tasks.del_local_param("bk_tenant_id")
-            else:
-                collector_tasks.set_local_param("bk_tenant_id", prior)
 
     def test_dispatch_survives_recovery_record_failure(self):
         with self._initial_approval() as (host, approval, ticket, create, switch, enqueue):

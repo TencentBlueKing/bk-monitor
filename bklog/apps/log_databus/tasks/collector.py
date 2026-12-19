@@ -720,7 +720,10 @@ def modify_result_table_sync(params):
 
 @high_priority_task(bind=True, max_retries=3, default_retry_delay=10, ignore_result=True)
 def reconcile_collector_etl_local_state(self, collector_config_id, local_state, bk_tenant_id=None, recovery_id=None):
-    """metadata 已提交后本地状态落库失败时的可重试对账恢复任务。"""
+    """写入结果未知或本地落库失败时，按远端当前版本恢复。"""
+    from apps.log_databus.handlers.etl.transfer import ResultTableWritePending, TransferEtlHandler
+
+    pending = None
     previous_tenant = get_local_param("bk_tenant_id")
     if bk_tenant_id:
         set_local_param("bk_tenant_id", bk_tenant_id)
@@ -734,11 +737,16 @@ def reconcile_collector_etl_local_state(self, collector_config_id, local_state, 
             ).first()
             if pending is None:
                 return
-            if not CollectorConfig.objects.filter(pk=collector_config_id, is_deleted=False).exists():
+            local_state = pending.payload
+        if local_state.get("initial_write") and local_state.get("itsm_ticket_sn"):
+            # 锁内读取原始采集项，已软删除时只清理未关联表。普通处理器初始化会过滤这类记录。
+            etl_handler = TransferEtlHandler()
+            etl_handler.collector_config_id = collector_config_id
+        else:
+            if pending and not CollectorConfig.objects.filter(pk=collector_config_id).exists():
                 pending.delete()
                 return
-            local_state = pending.payload
-        etl_handler = EtlHandler.get_instance(collector_config_id)
+            etl_handler = EtlHandler.get_instance(collector_config_id)
         etl_handler.reconcile_local_state(**local_state)
         if recovery_id is not None:
             pending.delete()
@@ -746,6 +754,11 @@ def reconcile_collector_etl_local_state(self, collector_config_id, local_state, 
             "[reconcile_collector_etl_local_state] reconciled successfully, collector_config_id->%s",
             collector_config_id,
         )
+    except ResultTableWritePending as exc:
+        if pending is None:
+            # 事务回滚后数据库暂不可用时仅有队列消息，同样要为迟到提交留出复核间隔。
+            raise self.retry(exc=exc, countdown=CollectorStartRecovery.RETRY_INTERVAL.total_seconds())
+        pending.defer_unconfirmed_write()
     except Exception as exc:  # pylint: disable=broad-except
         logger.exception(
             "[reconcile_collector_etl_local_state] reconcile failed, collector_config_id->%s, reason: %s",
@@ -771,7 +784,7 @@ def retry_collector_start_recovery():
     for pending in due:
         # 多个调度进程只允许一个领取。进程中断后下一轮可以重新领取。
         if not CollectorStartRecovery.objects.filter(pk=pending.pk, retry_at=pending.retry_at).update(
-            retry_at=now + datetime.timedelta(minutes=5)
+            retry_at=now + CollectorStartRecovery.RETRY_INTERVAL
         ):
             continue
         previous_tenant = get_local_param("bk_tenant_id")
