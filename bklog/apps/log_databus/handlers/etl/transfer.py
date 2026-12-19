@@ -289,6 +289,18 @@ class TransferEtlHandler(EtlHandler):
             raise RuntimeError("Missing result table metadata for reconciliation")
 
         remote_revision = (rt_info.get("option") or {}).get(EtlStorage.ETL_REVISION_OPTION)
+        if write_attempt and etl_revision and remote_revision == etl_revision:
+            # metadata 分别读取主表和版本选项，可能读到新版本和提交前的启停状态。
+            # 两次结果不一致时走普通重试，不能按延迟复核后仍未提交的情况清除任务。
+            latest = TransferApi.get_result_table_uncached(params={"table_id": table_id}) or {}
+            identity_fields = ("table_id", "bk_data_id", "bk_tenant_id", "default_storage", "is_enable")
+            if (
+                (latest.get("option") or {}).get(EtlStorage.ETL_REVISION_OPTION) != etl_revision
+                or any(latest.get(field) != rt_info.get(field) for field in identity_fields)
+                or latest.get("default_storage") != storage_cluster_type
+            ):
+                raise RuntimeError("Inconsistent result table metadata after uncertain write")
+            rt_info = latest
         if etl_revision:
             if not rt_info.get("table_id") or rt_info.get("bk_data_id") is None:
                 raise RuntimeError("Missing result table identity for reconciliation")
@@ -315,7 +327,11 @@ class TransferEtlHandler(EtlHandler):
         cluster = ((storage_info or {}).get(table_id) or {}).get("cluster_config") or {}
         if cluster.get("cluster_id") is None:
             raise RuntimeError("Missing storage cluster metadata for reconciliation")
-        return rt_info if str(cluster["cluster_id"]) == str(storage_cluster_id) else None
+        if str(cluster["cluster_id"]) != str(storage_cluster_id):
+            if write_attempt:
+                raise RuntimeError("Unexpected storage cluster after uncertain write")
+            return None
+        return rt_info
 
     @classmethod
     def _stop_unbound_table(

@@ -834,6 +834,81 @@ class TestCollectorUpdateGuard(TestCase):
             self.assertFalse(remote["is_enable"])
             self.assertFalse(CollectorStartRecovery.objects.exists())
 
+    def test_mixed_snapshot_after_late_commit_keeps_recovery_until_confirmed(self):
+        with self._supersede_while_active() as (host, approval, ticket, remote, switch, modify, enqueue):
+            host.stop()
+            self._retry_pending()
+            approval.update_collect_itsm_status(ticket)
+            modify.side_effect = TimeoutError("write in progress")
+            with self.assertRaises(TimeoutError):
+                host.start()
+            task = enqueue.call_args.kwargs
+            collector_tasks.reconcile_collector_etl_local_state.run(**task)
+            pending = CollectorStartRecovery.objects.get(pk=task["recovery_id"])
+
+            # metadata 在读取主表和选项之间提交。延迟复核读到新版本和旧停用状态。
+            remote.update(modify.call_args.args[0])
+            mixed = {**remote, "is_enable": False}
+            with (
+                patch.object(timezone, "now", return_value=pending.retry_at),
+                patch.object(transfer.TransferApi, "get_result_table_uncached", side_effect=[mixed, remote]) as read,
+                patch.object(
+                    collector_tasks.reconcile_collector_etl_local_state, "retry", side_effect=RuntimeError("retry")
+                ),
+                self.assertRaisesRegex(RuntimeError, "retry"),
+            ):
+                collector_tasks.reconcile_collector_etl_local_state.run(**task)
+            self.assertEqual(read.call_count, 2)
+            self.config.refresh_from_db()
+            self.assertIsNone(self.config.table_id)
+            self.assertTrue(CollectorStartRecovery.objects.filter(pk=pending.pk).exists())
+            switch.assert_called_once()
+
+            self._retry_pending()
+            with self.captureOnCommitCallbacks(execute=True):
+                collector_tasks.reconcile_collector_etl_local_state.run(**enqueue.call_args.kwargs)
+            self.config.refresh_from_db()
+            self.assertEqual(self.config.table_id, remote["table_id"])
+            self.assertFalse(self.config.is_active)
+            self.assertFalse(remote["is_enable"])
+            self.assertEqual(switch.call_count, 2)
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+
+    def test_uncertain_write_checks_two_snapshots_and_uses_latest_labels(self):
+        handler = transfer.TransferEtlHandler(self.config.pk)
+        table_id = self.config.table_id
+        first = self._remote_table({"table_id": table_id}, {"bklog_etl_revision": "new"})
+        attempt = {"creating": False, "previous_revision": "old"}
+        with (
+            patch.object(transfer.TransferApi, "get_result_table_uncached") as read,
+            patch.object(transfer.TransferApi, "get_result_table_storage") as storage,
+        ):
+            for changed in (
+                {"option": {"bklog_etl_revision": "other"}},
+                {"default_storage": "doris"},
+                {"bk_data_id": 4},
+                {"table_id": "sample.other"},
+                {"is_enable": False},
+            ):
+                with self.subTest(changed=changed), self.assertRaises(RuntimeError):
+                    read.side_effect = [first, {**first, **changed}]
+                    handler._get_matching_result_table(self.config, table_id, "new", "elasticsearch", 2, attempt)
+            storage.assert_not_called()
+            latest = {**first, "labels": {"scene": "updated"}}
+            read.side_effect = [first, latest, first, latest]
+            storage.return_value = {table_id: {"cluster_config": {"cluster_id": 3}}}
+            with self.assertRaises(RuntimeError):
+                handler._get_matching_result_table(self.config, table_id, "new", "elasticsearch", 2, attempt)
+            storage.return_value = {table_id: {"cluster_config": {"cluster_id": 2}}}
+            result = handler._get_matching_result_table(self.config, table_id, "new", "elasticsearch", 2, attempt)
+            self.assertEqual(result["labels"], latest["labels"])
+            read.reset_mock()
+            read.side_effect = [first]
+            self.assertEqual(
+                handler._get_matching_result_table(self.config, table_id, "new", "elasticsearch", 2), first
+            )
+            read.assert_called_once_with(params={"table_id": table_id})
+
     def test_lost_reenable_response_recovers_committed_revision_and_stops_table(self):
         with self._supersede_while_active() as (host, approval, ticket, remote, switch, modify, enqueue):
             host.stop()
