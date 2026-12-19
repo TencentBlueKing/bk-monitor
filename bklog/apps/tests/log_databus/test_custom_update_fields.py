@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from django.core.cache import cache
 from django.db import transaction
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
 from apps.api.modules.transfer import modify_result_table_after
@@ -61,6 +61,14 @@ class TestCustomUpdateFields(SimpleTestCase):
                         self.assertEqual(update.call_args.kwargs[key], fields)
 
 
+@override_settings(
+    CACHES={
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "collector-update-guard-test",
+        }
+    }
+)
 class TestCollectorUpdateGuard(TestCase):
     def setUp(self):
         self.index = LogIndexSet.objects.create(
