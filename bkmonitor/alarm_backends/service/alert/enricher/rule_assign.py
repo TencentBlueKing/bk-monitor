@@ -29,6 +29,28 @@ class AssignInfoEnricher(BaseAlertEnricher):
     告警分派动作
     """
 
+    @staticmethod
+    def _notification_snapshot(assignee: AlertAssigneeManager, notice: dict) -> dict | None:
+        """记录建档时普通通知选中的组。订阅、后续重匹配和实际送达不属于这份快照。"""
+        matched = assignee.match_manager.matched_rule_info
+        result = matched.get("dispatch_result", {})
+        scopes = result.get("noise_scopes", [])
+        if NoiseScope.DISPATCH in scopes or (not scopes and result.get("noise")):
+            return {"source": "suppressed", "user_groups": [], "follow_groups": []}
+        if assignee.overrides_notice:
+            # 仅流程或旧空动作也可能接管通知，空组不能回退到策略。
+            return {
+                "source": "dispatch",
+                "user_groups": matched["notice_appointees"],
+                "follow_groups": matched["follow_groups"],
+            }
+        if AssignMode.ONLY_NOTICE not in assignee.assign_mode:
+            return {"source": "none", "user_groups": [], "follow_groups": []}
+        if notice.get("user_groups") is None:
+            # 策略快照缺失与明确配置了空数组是不同状态。
+            return None
+        return {"source": "strategy", "user_groups": notice["user_groups"], "follow_groups": []}
+
     def enrich_alert(self, alert: Alert) -> Alert:
         if alert.shield_end_close:
             # 屏蔽托管告警不执行分派，其他信息丰富仍由 factory 继续处理。
@@ -50,12 +72,13 @@ class AssignInfoEnricher(BaseAlertEnricher):
             exc = None
             assign_labels["rule_group_id"] = None
             try:
-                assign_manager = AlertAssigneeManager(
+                assignee = AlertAssigneeManager(
                     alert=alert.to_document(),
                     notice_user_groups=user_groups,
                     assign_mode=assign_mode,
                     new_alert=alert.is_new(),
-                ).match_manager
+                )
+                assign_manager = assignee.match_manager
             except Exception as error:
                 exc = error
                 assign_manager = None
@@ -68,7 +91,12 @@ class AssignInfoEnricher(BaseAlertEnricher):
             else:
                 status = "matched" if assign_manager.matched_rules else "unmatched"
             evaluated_at = int(time.time()) if status != "not_executed" else None
-            alert.update_extra_info("dispatch_evaluation", {"status": status, "evaluated_at": evaluated_at})
+            evaluation = {"status": status, "evaluated_at": evaluated_at}
+            if assign_manager is not None:
+                notification = self._notification_snapshot(assignee, notice)
+                if notification is not None:
+                    evaluation["notification"] = notification
+            alert.update_extra_info("dispatch_evaluation", evaluation)
             if assign_manager:
                 if assign_manager.matched_rule_info["severity"]:
                     alert.update_severity_source(assign_manager.severity_source)
