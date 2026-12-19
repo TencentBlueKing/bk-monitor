@@ -737,6 +737,7 @@ class CollectorHandler:
         platform_index_filter=None,
         owners=None,
         preserve_storage_fields=None,
+        preserve_base_fields=None,
     ):
         if preserve_storage_fields and storage_cluster_id:
             if ("es_shards" in preserve_storage_fields and es_shards != self.data.storage_shards_nums) or (
@@ -762,8 +763,10 @@ class CollectorHandler:
                 f"[modify_data_name] bk_data_id=>{self.data.bk_data_id}, data_name {self.data.bk_data_name}=>{bk_data_name}"
             )
 
+        # self.data 已在采集项锁内重新读取。跳过缺省字段，避免序列化默认值或名称覆盖最新记录。
         for key, value in collector_config_update.items():
-            setattr(self.data, key, value)
+            if not preserve_base_fields or key not in preserve_base_fields:
+                setattr(self.data, key, value)
         try:
             self.data.save()
         except IntegrityError:

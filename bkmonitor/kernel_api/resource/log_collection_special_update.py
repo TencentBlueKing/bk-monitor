@@ -158,14 +158,10 @@ class UpdateCustomReportResource(Resource):
             ensure_clean_config_editable(collector)
             request_data["require_unbound_template"] = True
 
-        # 日志端会为省略的字段补默认值，并将空描述替换为采集项名称。
-        for field in ("category_id", "description", "is_display"):
-            if field in request_data:
-                continue
-            value = collector.get(field)
-            if value is None or (field == "description" and not value.strip()):
-                raise ValidationError({field: "无法保留原值，请确认后显式指定该字段。"})
-            request_data[field] = value
+        # 只传缺省字段名，避免将预读到的旧值写回。日志端加锁后保留这些字段的当前值。
+        omitted = [field for field in ("category_id", "description", "is_display") if field not in request_data]
+        if omitted:
+            request_data["preserve_base_fields"] = omitted
 
         if "storage_cluster_id" in request_data:
             self._preserve_storage(bk_biz_id, request_data, collector)

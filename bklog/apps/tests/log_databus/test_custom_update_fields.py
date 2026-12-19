@@ -363,6 +363,56 @@ class TestCollectorUpdateGuard(TestCase):
             self.assertEqual(self.index.target_fields, ["new"])
             self.assertEqual(self.index.sort_fields, [])
 
+    def test_custom_update_preserves_latest_omitted_fields_after_lock(self):
+        # 请求校验后另一笔更新提交，处理器仍持有旧采集项对象。
+        with self._existing_custom_write() as (handler, _, submit, _):
+            data = CustomUpdateSerializer(
+                data={
+                    "collector_config_name": "sample",
+                    "description": "edited",
+                    "preserve_base_fields": ["category_id", "is_display"],
+                }
+            )
+            self.assertTrue(data.is_valid(), data.errors)
+            CollectorConfig.objects.filter(pk=self.config.pk).update(category_id="changed", is_display=False)
+            handler.custom_update(**data.validated_data)
+            self.config.refresh_from_db()
+            self.assertEqual(self.config.category_id, "changed")
+            self.assertFalse(self.config.is_display)
+            self.assertEqual(self.config.description, "edited")
+            submit.assert_not_called()
+
+    def test_custom_update_keeps_blank_description_and_explicit_false(self):
+        with self._existing_custom_write() as (handler, _, _, _):
+            for description in ("latest", ""):
+                with self.subTest(description=description):
+                    data = CustomUpdateSerializer(
+                        data={
+                            "collector_config_name": "renamed",
+                            "category_id": "edited",
+                            "is_display": False,
+                            "preserve_base_fields": ["description"],
+                        }
+                    )
+                    self.assertTrue(data.is_valid(), data.errors)
+                    CollectorConfig.objects.filter(pk=self.config.pk).update(description=description, is_display=True)
+                    handler.custom_update(**data.validated_data)
+                    self.config.refresh_from_db()
+                    self.assertEqual(self.config.description, description)
+                    self.assertEqual(self.config.category_id, "edited")
+                    self.assertFalse(self.config.is_display)
+
+    def test_custom_update_without_preservation_flags_keeps_legacy_defaults(self):
+        data = CustomUpdateSerializer(data={"collector_config_name": "sample"})
+        self.assertTrue(data.is_valid(), data.errors)
+        CollectorConfig.objects.filter(pk=self.config.pk).update(description="previous", is_display=False)
+        with self._existing_custom_write() as (handler, _, _, _):
+            handler.custom_update(**data.validated_data)
+        self.config.refresh_from_db()
+        self.assertEqual(self.config.description, "sample")
+        self.assertEqual(self.config.category_id, data.validated_data["category_id"])
+        self.assertTrue(self.config.is_display)
+
     def test_stale_inherited_storage_values_commit_recovery_and_require_refresh(self):
         self.params["es_shards"] = 4
         with self._pending_custom_write() as (handler, _, submit, _):

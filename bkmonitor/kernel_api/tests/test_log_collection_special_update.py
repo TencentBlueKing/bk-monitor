@@ -76,6 +76,7 @@ def test_custom_report_rejects_changes_ignored_without_storage_cluster(monkeypat
         {},
         {"is_display": True},
         {"category_id": "other", "description": "edited"},
+        {"category_id": "other", "description": "", "is_display": False},
         {"storage_cluster_id": 3, "retention": 14, "allocation_min_days": 0, "storage_replies": 0, "es_shards": 2},
     ],
 )
@@ -118,10 +119,14 @@ def test_update_custom_report_forwards_parent_index_set_ids(monkeypatch, changes
         "collector_config_id": 21,
         "updated": True,
     }
-    for key, value in (current | changes).items():
-        assert update_custom_report.call_args.kwargs[key] == value
-    assert update_custom_report.call_args.kwargs["parent_index_set_ids"] == [11, 12]
-    assert update_custom_report.call_args.kwargs["enforce_permission"] is True
+    payload = update_custom_report.call_args.kwargs
+    for key, value in changes.items():
+        assert payload[key] == value
+    omitted = current.keys() - changes.keys()
+    assert omitted.isdisjoint(payload)
+    assert set(payload.get("preserve_base_fields", [])) == omitted
+    assert payload["parent_index_set_ids"] == [11, 12]
+    assert payload["enforce_permission"] is True
 
 
 @pytest.fixture
@@ -360,30 +365,25 @@ def test_custom_report_forwards_complete_clean_config(custom_report):
     assert payload["es_shards"] == 5
 
 
-@pytest.mark.parametrize("existing", [{"description": ""}, {"description": None}, {"description": "existing"}])
-def test_custom_report_stops_when_existing_values_cannot_be_preserved(monkeypatch, existing):
-    collector = {
-        "bk_biz_id": 2,
-        "collector_scenario_id": "custom",
-        "custom_type": "log",
-        "category_id": "application",
-        **existing,
-    }
-    client = Mock()
-    client.data_bus_collectors.return_value = collector
-    monkeypatch.setattr(special_update_module, "api", SimpleNamespace(log_search=client))
+@pytest.mark.parametrize("description", ["", None, "existing"])
+def test_custom_report_leaves_omitted_fields_to_locked_update(custom_report, description):
+    current = custom_report.data_bus_collectors.return_value
+    current["description"] = description
+    current.pop("is_display")
+    UpdateCustomReportResource().request(
+        bk_biz_id=2, collector_config_id=21, collector_config_name="custom", confirm=True
+    )
+    payload = custom_report.update_custom_report.call_args.kwargs
+    assert set(payload["preserve_base_fields"]) == {"category_id", "description", "is_display"}
+    assert set(payload["preserve_base_fields"]).isdisjoint(payload)
+
+
+def test_custom_report_rejects_user_supplied_preservation_flags(custom_report):
     with pytest.raises(ValidationError) as error:
-        UpdateCustomReportResource().perform_request(
-            {
-                "bk_biz_id": 2,
-                "collector_config_id": 21,
-                "collector_config_name": "custom",
-                "parent_index_set_ids": [11],
-                "confirm": True,
-            }
-        )
-    assert ("is_display" if existing["description"] else "description") in error.value.detail
-    client.update_custom_report.assert_not_called()
+        update_custom_storage(preserve_base_fields=["description"])
+    assert "preserve_base_fields" in error.value.detail
+    custom_report.data_bus_collectors.assert_not_called()
+    custom_report.update_custom_report.assert_not_called()
 
 
 def test_update_third_party_es_forwards_space_and_parent_index_set_ids(monkeypatch):
