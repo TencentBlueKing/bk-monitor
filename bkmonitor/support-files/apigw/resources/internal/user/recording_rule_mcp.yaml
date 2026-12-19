@@ -50,6 +50,7 @@ paths:
         authConfig:
           appVerifiedRequired: false
           userVerifiedRequired: true
+          oauth2PersonalClientEnabled: true
           resourcePermissionRequired: true
       tags:
       - recording_rule_mcp
@@ -111,6 +112,7 @@ paths:
           appVerifiedRequired: false
           userVerifiedRequired: true
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
       tags:
       - recording_rule_mcp
   /mcp/update_recording_rule/:
@@ -177,6 +179,7 @@ paths:
           appVerifiedRequired: false
           userVerifiedRequired: true
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
       tags:
       - recording_rule_mcp
   /mcp/delete_recording_rule/:
@@ -230,6 +233,7 @@ paths:
           appVerifiedRequired: false
           userVerifiedRequired: true
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
       tags:
       - recording_rule_mcp
   /mcp/get_recording_rule/:
@@ -255,6 +259,7 @@ paths:
         authConfig:
           appVerifiedRequired: false
           userVerifiedRequired: true
+          oauth2PersonalClientEnabled: true
           resourcePermissionRequired: true
       requestBody:
         required: true
@@ -335,6 +340,7 @@ paths:
           appVerifiedRequired: false
           userVerifiedRequired: true
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
       tags:
       - recording_rule_mcp
   /mcp/list_recording_rules/:
@@ -360,6 +366,7 @@ paths:
         authConfig:
           appVerifiedRequired: false
           userVerifiedRequired: true
+          oauth2PersonalClientEnabled: true
           resourcePermissionRequired: true
       requestBody:
         required: true

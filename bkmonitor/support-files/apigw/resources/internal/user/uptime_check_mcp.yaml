@@ -510,6 +510,7 @@ paths:
           appVerifiedRequired: false
           userVerifiedRequired: true
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
 
   /mcp/update_uptime_check_task/:
     post:
@@ -596,6 +597,7 @@ paths:
           appVerifiedRequired: false
           userVerifiedRequired: true
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
 
   /mcp/apply_uptime_check_task/:
     post:
@@ -645,6 +647,7 @@ paths:
           appVerifiedRequired: false
           userVerifiedRequired: true
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
 
   /mcp/toggle_uptime_check_task/:
     post:
@@ -701,6 +704,7 @@ paths:
           appVerifiedRequired: false
           userVerifiedRequired: true
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
 
   /mcp/clone_uptime_check_task/:
     post:
@@ -754,6 +758,7 @@ paths:
           appVerifiedRequired: false
           userVerifiedRequired: true
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
 
   /mcp/remove_uptime_check_task/:
     post:
@@ -803,3 +808,4 @@ paths:
           appVerifiedRequired: false
           userVerifiedRequired: true
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true

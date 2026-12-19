@@ -248,7 +248,12 @@ paths:
               required:
               - bk_biz_id
               - configs
+              - confirm
               properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
                 configs:
                   type: object
                   minProperties: 1
@@ -258,7 +263,7 @@ paths:
                 bk_biz_id:
                   type: string
                   description: Business ID in BlueKing Monitor. 业务ID。
-        required: false
+        required: true
         description: ''
       x-bk-apigateway-resource:
         isPublic: false
@@ -276,6 +281,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/update_dashboard/:
     post:
       operationId: update_dashboard
@@ -290,7 +296,12 @@ paths:
               required:
               - bk_biz_id
               - configs
+              - confirm
               properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
                 configs:
                   type: object
                   minProperties: 1
@@ -300,7 +311,7 @@ paths:
                 bk_biz_id:
                   type: string
                   description: Business ID in BlueKing Monitor. 业务ID。
-        required: false
+        required: true
         description: ''
       x-bk-apigateway-resource:
         isPublic: false
@@ -318,3 +329,4 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true

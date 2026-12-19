@@ -31,7 +31,7 @@ from apps.decorators import user_operation_record
 from apps.exceptions import ApiRequestError, ApiResultError
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject
 from apps.feature_toggle.plugins.constants import FEATURE_COLLECTOR_ITSM
-from apps.log_databus.models import CollectorConfig
+from apps.log_databus.models import CollectorConfig, CollectorStartRecovery
 from apps.log_databus.serializers import (
     FastCollectorCreateSerializer,
     FastCollectorUpdateSerializer,
@@ -70,6 +70,7 @@ from apps.log_databus.exceptions import (
 )
 
 from apps.log_databus.handlers.collector_scenario import CollectorScenario
+from apps.log_databus.handlers.itsm import collector_write_transaction
 from apps.log_search.constants import CMDB_HOST_SEARCH_FIELDS
 from apps.log_search.handlers.index_set import IndexSetHandler
 from apps.models import model_to_dict
@@ -139,12 +140,36 @@ class HostCollectorHandler(CollectorHandler):
             return True
         return self._start_v2(**kwargs)
 
-    @transaction.atomic
     def _start_v2(self, **kwargs):
-        super().start()
-        if self.data.subscription_id:
-            return self._run_subscription_task()
-        return True
+        # 下发订阅失败也会回滚表关联，首次建表的恢复范围须覆盖整个 V2 启用事务。
+        with collector_write_transaction() as recovery:
+            super()._start(recovery, undo_subscription=self._restore_subscription)
+            if self.data.subscription_id:
+                return self._run_subscription_task()
+            return True
+
+    @classmethod
+    def _restore_subscription(cls, collector_id, subscription_id):
+        # 先在原事务外落库，远端异常时由定时任务再次校验并重试。
+        pending = CollectorStartRecovery.pending(
+            collector_id, CollectorStartRecovery.SUBSCRIPTION, {"subscription_id": subscription_id}
+        )
+        cls.stop_rolled_back_subscription(pending)
+
+    @classmethod
+    @transaction.atomic
+    def stop_rolled_back_subscription(cls, pending):
+        config = (
+            CollectorConfig.objects.select_for_update().filter(pk=pending.collector_config_id, is_deleted=False).first()
+        )
+        if not CollectorStartRecovery.objects.select_for_update().filter(pk=pending.pk).exists():
+            return
+        if config and not config.is_active and config.subscription_id == pending.payload["subscription_id"]:
+            handler = cls(config.pk, data=config)
+            if not handler.use_nodeman_v3:
+                handler._pre_stop()
+                handler._run_subscription_task("STOP")
+        pending.delete()
 
     def _pre_stop(self):
         if self.use_nodeman_v3:

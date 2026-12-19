@@ -19,13 +19,13 @@ description: 蓝鲸监控 iframe 二开 Grafana 仪表盘的新建与局部编�
 | --- | --- |
 | 无 uid，要一张新盘 | `./skills/dash-create/SKILL.md` |
 | 有 uid /「改这个盘」/ 改某一张图 | `./skills/dash-edit/SKILL.md` |
-| 「整盘重做 / 推倒重来」 | 先确认覆盖，再走 **create + 原 uid**，不走 edit |
+| 「整盘重做 / 推倒重来」 | 按 `./skills/dash-create/SKILL.md` 生成完整配置，保留已核实的原 uid，用户确认覆盖后调用 `update_dashboard` |
 
 未给 `bk_biz_id` 时先问。写入前必须确认业务、目录、是否覆盖。
 
 ## 硬规则
 
-1. **Create 产出完整 Grafana 10 JSON**；**Edit 只产出 operations**，由脚本改磁盘上的 JSON。
+1. 新建和整盘重做产出完整 Grafana 10 JSON。新建调用 `create_dashboard`，整盘重做调用 `update_dashboard`。局部编辑只产出 operations，由脚本修改本地 JSON。
 2. 编辑路径禁止把整盘 JSON 读进对话，禁止手写 `update_dashboard` 的完整 configs。
 3. 写入只认 **uid**。禁止用 title 碰运气覆盖。
 4. 二开字段（`mode`、`query_configs`、`source`、`cluster`、`host`、`promqlAlias` 以及未知字段）必须保留。脚本是 patch，不是重建。

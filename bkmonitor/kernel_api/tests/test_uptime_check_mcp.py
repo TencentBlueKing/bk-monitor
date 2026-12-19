@@ -255,7 +255,7 @@ def test_uptime_check_mcp_contracts_routes_and_dual_permissions():
         assert tool.backend_path == f"/api/v4/uptime_check_mcp/{endpoint}/"
         assert tool_name in dispatcher.TOOL_EXECUTORS
         auth_cfg = paths[f"/mcp/{tool_name}/"][method.lower()]["x-bk-apigateway-resource"]["authConfig"]
-        assert not auth_cfg.get("oauth2PersonalClientEnabled")
+        assert auth_cfg.get("oauth2PersonalClientEnabled", False) is (tool_name != "run_uptime_check_test")
         resolve(tool.backend_path, urlconf=urlconf)
 
     assert get_mcp_permission_action_by_server_name("bk-monitor-prod-uptime-check-query") == QUERY_ACTION

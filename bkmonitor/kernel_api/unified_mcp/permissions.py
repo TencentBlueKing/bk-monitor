@@ -678,9 +678,18 @@ def _apply_guide(client, spec, resource, request):
     return result
 
 
+def _can_import_dashboards(user, bk_biz_id):
+    from kernel_api.resource.user_as_code import can_import_dashboards
+
+    return can_import_dashboards(user, bk_biz_id)
+
+
 def permission_state(tool: ToolDefinition, request, bk_biz_id=None, resource_context=None, include_apply_guide=False):
     """权限探测与执行共用同一个 MCP 优先判定，并返回实际放行来源。"""
-    return _audited_permission_state(tool, request, bk_biz_id, resource_context, include_apply_guide, _principal)
+    state = _audited_permission_state(tool, request, bk_biz_id, resource_context, include_apply_guide, _principal)
+    if tool.config_only:
+        state.pop("legacy_authorized", None)
+    return state
 
 
 def session_permission_state(
@@ -776,7 +785,8 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, pr
             native_resource = _dashboard_resource(bk_biz_id, context)
         else:
             raise ImproperlyConfigured(f"Unsupported monitor MCP resource type: {spec['resource_type']}")
-        native_query = monitor.make_request(spec["action_id"], [native_resource])
+        if not tool.dashboard_import:
+            native_query = monitor.make_request(spec["action_id"], [native_resource])
     elif spec["system_id"] == "bk_log_search":
         # 业务目录可见性是两种权限共用的归属边界，先于两种 IAM 判定；索引集类型与归属空间
         # 只决定 SaaS 兜底能否使用，留到 MCP 明确无权后再解析，不能拦住有 MCP 权限的用户。
@@ -844,7 +854,10 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, pr
             spec["system_id"], Subject("user", user.username), Action(spec["action_id"]), [native_resource], None
         )
     native_client = monitor.iam_client if spec["system_id"] == "bk_monitorv3" else _log_iam(user)
-    native_allowed = _checked_permission(tool, request, "native", native_client, native_query, bk_biz_id)
+    if tool.dashboard_import:
+        native_allowed = _can_import_dashboards(user, bk_biz_id)
+    else:
+        native_allowed = _checked_permission(tool, request, "native", native_client, native_query, bk_biz_id)
     result["native_authorized"] = native_allowed
     if native_allowed:
         _audit(
@@ -854,7 +867,7 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, pr
             "allowed",
             bk_biz_id=bk_biz_id,
             source="native",
-            system_id=native_query.system,
+            system_id=spec["system_id"],
             action_id=spec["action_id"],
             resource=native_resource,
         )
@@ -872,11 +885,13 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, pr
         "final",
         "denied",
         bk_biz_id=bk_biz_id,
-        system_id=native_query.system,
+        system_id=spec["system_id"],
         action_id=spec["action_id"],
         resource=native_resource,
     )
-    if include_apply_guide and tool.native_only:
+    if include_apply_guide and tool.dashboard_import:
+        result["apply_guide"] = "需要仪表盘 Editor 及以上角色，或业务新建仪表盘权限及全部仪表盘的编辑权限。"
+    elif include_apply_guide and tool.native_only:
         result.update(_apply_guide(native_client, spec, native_resource, request))
     elif include_apply_guide:
         primary_guide = _apply_guide(
@@ -977,6 +992,8 @@ def _execute_native_tool(tool, tool_args, request):
         raise ValidationError("Native MCP GET does not accept body arguments.")
     if not isinstance(tool_args, dict):
         raise ValidationError("tool_args must be an object.")
+    if tool.config_only and (request.method != "POST" or tool_args.get("confirm") is not True):
+        raise ValidationError({"confirm": "A configuration change requires explicit boolean true."})
     args = dict(tool_args)
     if INTERNAL_FIELDS.intersection(args):
         raise ValidationError("MCP identity and permission fields are server-owned.")
@@ -995,9 +1012,17 @@ def _execute_native_tool(tool, tool_args, request):
         value = args[resource_arg]
         if type(value) is not int or value < 1:
             raise ValidationError({resource_arg: "A positive integer resource ID is required."})
+    if tool.name == "update_alarm_strategy":
+        from kernel_api.unified_mcp.config import project_strategy_update
+
+        args = project_strategy_update(args)
     errors = list(Draft7Validator(tool.input_schema).iter_errors(args))
     if errors:
         raise ValidationError({"tool_args": errors[0].message})
+    if tool.config_only:
+        from kernel_api.unified_mcp.config import validate_config_payload
+
+        validate_config_payload(tool, args)
     if tool.name in {"search_logs", "analyze_field"}:
         target_type = args.get("target_type", "index_set")
         required_arg = "table_id_conditions" if target_type == "scene" else "index_set_id"
