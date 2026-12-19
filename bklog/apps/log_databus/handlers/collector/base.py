@@ -81,6 +81,7 @@ from apps.log_databus.exceptions import (
     RegexInvalidException,
     RegexMatchException,
     ResultTableNotExistException,
+    StorageSnapshotChanged,
     SubscriptionInfoNotFoundException,
     CollectorIdNotExistException,
 )
@@ -133,10 +134,6 @@ from bkm_space.utils import bk_biz_id_to_space_uid
 COLLECTOR_RE = re.compile(r".*\d{6,8}$")
 NAMESPACE_DATA_SOURCE_ALIAS_MAX_LENGTH = 100
 NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH = 256
-
-
-class StorageSnapshotChanged(ValidationError):
-    """调用方回填的存储参数与锁内核实的当前配置不一致。"""
 
 
 def serialize_collector_update(method=None, *, lock_initial=False):
@@ -745,7 +742,7 @@ class CollectorHandler:
             if ("es_shards" in preserve_storage_fields and es_shards != self.data.storage_shards_nums) or (
                 "storage_replies" in preserve_storage_fields and storage_replies != self.data.storage_replies
             ):
-                raise StorageSnapshotChanged(_("采集项存储配置已变更，请刷新后重试"))
+                raise StorageSnapshotChanged()
 
         collector_config_update = {
             "collector_config_name": collector_config_name,

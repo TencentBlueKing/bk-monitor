@@ -1,5 +1,6 @@
 """自定义上报局部更新不应把预读到的定位、排序字段覆盖回索引集。"""
 
+import json
 from contextlib import contextmanager, nullcontext
 from unittest.mock import Mock, patch
 
@@ -8,6 +9,7 @@ from django.db import transaction
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
+from apps import generic
 from apps.api.modules.transfer import modify_result_table_after
 from apps.log_databus.handlers.collector import base as collector
 from apps.log_databus.handlers.collector.host import HostCollectorHandler
@@ -379,8 +381,14 @@ class TestCollectorUpdateGuard(TestCase):
                     }
                 )
                 self.assertTrue(data.is_valid(), data.errors)
-            with self.assertRaises(collector.StorageSnapshotChanged):
+            with self.assertRaises(collector.StorageSnapshotChanged) as conflict:
                 handler.custom_update(**data.validated_data)
+            with patch.object(generic, "_notify"):
+                response = generic.custom_exception_handler(conflict.exception, {"request": None})
+            body = json.loads(response.content)
+            self.assertFalse(body["result"])
+            self.assertEqual(body["code"], "3631214")
+            self.assertIn("刷新", body["message"])
             self.config.refresh_from_db()
             self.assertEqual(self.config.collector_config_name, "sample")
             self.assertEqual((self.config.storage_shards_nums, self.config.storage_replies), (4, 0))

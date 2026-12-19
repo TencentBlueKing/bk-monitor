@@ -5,6 +5,8 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from bkm_space.utils import bk_biz_id_to_space_uid
 from core.drf_resource import api
+from core.errors.api import BKAPIError
+from core.errors.collecting import CollectConfigVersionChanged
 from kernel_api.resource.mcp_response import MCPResource as Resource
 from kernel_api.resource.log_collection import get_log_access_type
 from kernel_api.resource.log_collection_common import (
@@ -23,6 +25,13 @@ from kernel_api.resource.log_collection_special_create import (
 
 class StrictUpdateSerializer(StrictMCPSerializer):
     unsupported_api_name = "MCP update API"
+
+
+class StorageSnapshotConflict(CollectConfigVersionChanged):
+    """仅将日志端锁内复核发现的存储配置冲突映射为 HTTP 409。"""
+
+    status_code = 409
+    bklog_code = "3631214"
 
 
 def ensure_collector_belongs_to_biz(collector: dict, bk_biz_id: int) -> None:
@@ -162,11 +171,16 @@ class UpdateCustomReportResource(Resource):
             self._preserve_storage(bk_biz_id, request_data, collector)
 
         # 不用预读的快照补齐排序或定位字段，交由日志端保存时保留最新值。
-        result = api.log_search.update_custom_report(
-            collector_config_id=collector_config_id,
-            enforce_permission=True,
-            **request_data,
-        )
+        try:
+            result = api.log_search.update_custom_report(
+                collector_config_id=collector_config_id,
+                enforce_permission=True,
+                **request_data,
+            )
+        except BKAPIError as error:
+            if isinstance(error.data, dict) and str(error.data.get("code")) == StorageSnapshotConflict.bklog_code:
+                raise StorageSnapshotConflict() from error
+            raise
         return {
             "collector_config_id": collector_config_id,
             "updated": result if isinstance(result, bool) else True,

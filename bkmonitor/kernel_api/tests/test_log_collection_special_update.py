@@ -4,12 +4,15 @@ from unittest.mock import Mock
 import pytest
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from core.errors.api import BKAPIError
+from core.errors.collecting import CollectConfigVersionChanged
 from kernel_api.resource import log_collection_special_update as special_update_module
 from kernel_api.resource.log_collection_special_update import (
     UpdateBkDataResource,
     UpdateCustomReportResource,
     UpdateThirdPartyESResource,
 )
+from kernel_api.unified_mcp.errors import build_mcp_error
 
 
 @pytest.fixture(autouse=True)
@@ -153,6 +156,27 @@ def update_custom_storage(**changes):
         confirm=True,
         **changes,
     )
+
+
+@pytest.mark.parametrize("code", ["3631214", 3631214])
+def test_custom_report_storage_conflict_returns_refresh_hint(custom_report, code):
+    custom_report.update_custom_report.side_effect = BKAPIError(result={"code": code, "message": "upstream detail"})
+    with pytest.raises(CollectConfigVersionChanged) as error:
+        update_custom_storage(retention=14)
+    status, _, message, data = build_mcp_error(error.value)
+    assert status == 409
+    assert data["error_code"] == CollectConfigVersionChanged.code
+    assert "刷新" in message and "重试" in message
+    assert "upstream detail" not in message
+    custom_report.update_custom_report.assert_called_once()
+
+
+def test_custom_report_unrelated_upstream_error_is_not_a_storage_conflict(custom_report):
+    failure = BKAPIError(result={"code": "3600400", "message": "invalid input"})
+    custom_report.update_custom_report.side_effect = failure
+    with pytest.raises(BKAPIError) as error:
+        update_custom_storage(retention=14)
+    assert error.value is failure
 
 
 def test_custom_report_preserves_doris_retention_when_updating_sort_fields(custom_report):
