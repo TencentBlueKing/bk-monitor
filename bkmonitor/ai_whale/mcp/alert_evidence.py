@@ -10,6 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Any
 
+import promql_parser
 from django.conf import settings
 from django.db import close_old_connections
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -348,15 +349,19 @@ def _project_strategy_snapshot(raw: Any, severity: int | None) -> dict[str, Any]
     return result
 
 
-_NUMBERED_PREFIX_RE = re.compile(r"^\s*\d+[.、)）]\s*")
+_NUMBERED_PREFIX_RE = re.compile(r"^\s*\d+(?:\.(?!\d)|[、)）])\s*")
 _SOURCE_LABELS = frozenset({"数据来源", "结论来源"})
 _SUGGESTION_LABELS = frozenset({"处理建议"})
 _CONCLUSION_LABELS = frozenset({"告警原因", "关联故障结论"})
 _CONCLUSION_METADATA = frozenset({"告警问题", "分析范围", "数据范围", "分析方式", "已核验关联告警", "恢复中"})
 _PROMQL_LABEL = re.compile(r'[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*(=~|!~|!=|=)[ \t]*("(?:[^"\\\r\n]|\\.)*")[ \t]*([,}])')
-_PROMQL_RANGE = re.compile(r"\[(?:[0-9]+(?:ms|[smhdwy]))+\]")
 _PROMQL_REGEX_TOKEN = re.compile(r"\||\[[\w^.:+ -]+\]|\{[0-9]+(?:,[0-9]*)?\}")
-_SUGGESTION_BOUNDARY = re.compile(r"[\r\n]|" + _DESCRIPTION_CONTAINER.pattern)
+# A closed duration after a metric, selector or expression has a known boundary even
+# when its step is invalid. Match it before the generic JSON container detector.
+_SUGGESTION_BOUNDARY = re.compile(
+    r"[\r\n]|(?<=[\w:)}])[ \t]*(?P<window>\[[ \t]*[0-9][0-9.smhdwy \t]*(?::[a-zA-Z0-9.: \t-]*)?\])(?!\()|"
+    + _DESCRIPTION_CONTAINER.pattern
+)
 _SUGGESTION_LIMIT = 240
 
 
@@ -383,46 +388,74 @@ def _suggestion_selector(text: str, start: int) -> tuple[str, int] | None:
         labels.append(f"{key}{op}{_safe_selector_value(key, op, value)}")
         pos = match.end()
         if end == "}":
-            selector = "{" + ",".join(labels) + "}"
-            if window := _PROMQL_RANGE.match(text, pos):
-                return selector + window.group(), window.end()
-            return selector, pos
+            return "{" + ",".join(labels) + "}", pos
     return None
 
 
+def _suggestion_text(chunk: str) -> str:
+    if not chunk or chunk.isspace():
+        return " " if chunk else ""
+    clean = sanitize_untrusted_text(chunk, max_length=_SUGGESTION_LIMIT + 1)
+    return (" " if chunk[0].isspace() else "") + clean + (" " if chunk[-1].isspace() else "")
+
+
+def _suggestion_line(parts: list[str], has_query: bool) -> str:
+    """Even positions are plain text, interleaved with already checked selectors, windows or JSON."""
+    for index in range(0, len(parts), 2):
+        # Redact the whole fragment before separating operators from display text.
+        # A '*' on either side of a selector is not a Markdown bullet.
+        chunk = sanitize_value(parts[index])
+        if has_query:
+            parts[index] = re.sub(r"[^*<>]+", lambda m: _suggestion_text(m.group()), chunk)
+        else:
+            parts[index] = _suggestion_text(chunk)
+    line = _NUMBERED_PREFIX_RE.sub("", "".join(parts).strip(" #*")).strip()
+    if len(line) > _SUGGESTION_LIMIT:
+        return "查询建议过长，已省略。" if has_query else line[: _SUGGESTION_LIMIT - 1] + "…"
+    if "<" in line or ">" in line:
+        # Only allow comparison operators in complete queries. Some tag-like
+        # strings are also valid chained comparisons, so reject them explicitly.
+        if re.search(r"<[a-zA-Z!/][^<>]*>", line):
+            return ""
+        try:
+            promql_parser.parse(line)
+        except ValueError:
+            return ""
+    return line
+
+
 def _suggestion_lines(text: str) -> list[str]:
-    """Sanitize prose and JSON separately from validated selectors, including multiline JSON."""
+    """Sanitize prose and JSON separately from PromQL, including multiline JSON."""
     if len(text) > MAX_JSON_DECODE_LEN and _DESCRIPTION_CONTAINER.search(text):
         return []
     text = ROUTE_PARAMETER.sub(r":\1", text) + "\n"
     lines = []
     parts = []
-    has_selector = False
+    has_query = False
+    invalid_window = False
     pos = 0
     decoder = json.JSONDecoder()
     while marker := _SUGGESTION_BOUNDARY.search(text, pos):
-        chunk = text[pos : marker.start()]
-        if chunk:
-            clean = sanitize_untrusted_text(sanitize_value(chunk), max_length=_SUGGESTION_LIMIT + 1)
-            if chunk[0].isspace():
-                parts.append(" ")
-            parts.append(clean)
-            if chunk[-1].isspace():
-                parts.append(" ")
+        parts.append(text[pos : marker.start()])
         if marker.group() in ("\r", "\n"):
-            line = _NUMBERED_PREFIX_RE.sub("", "".join(parts).strip()).strip()
-            if len(line) > _SUGGESTION_LIMIT:
-                # Never return a partial selector that could be mistaken for a different query.
-                line = "查询建议过长，已省略。" if has_selector else line[: _SUGGESTION_LIMIT - 1] + "…"
-            if line:
+            if not invalid_window and (line := _suggestion_line(parts, has_query)):
                 lines.append(line)
             parts.clear()
-            has_selector = False
+            has_query = invalid_window = False
+            pos = marker.end()
+            continue
+        if window := marker.group("window"):
+            has_query = True
+            try:
+                promql_parser.parse("up" + window)
+            except ValueError:
+                invalid_window = True
+            parts.append(marker.group())
             pos = marker.end()
             continue
         if selector := _suggestion_selector(text, marker.start()):
             labels, pos = selector
-            has_selector = True
+            has_query = True
             parts.append(labels)
             continue
         try:

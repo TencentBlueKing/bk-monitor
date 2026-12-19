@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import django
+import promql_parser
 import pytest
 from django.apps import apps
 from django.conf import settings
@@ -2042,6 +2043,52 @@ def test_promql_suggestion_keeps_selectors_and_neighboring_lines():
     assert sensitive["suggestions"][-1] == "retry"
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        'up{job="api"} * 100',
+        'up * {job="api"}',
+        'up{job="api"} * {zone="west"}',
+        'up{job="api"}*{zone="west"}',
+        'up{job="api"}*on(job) group_left(zone) target_info{zone="west"}',
+        "rate(http_requests_total[5m])",
+        "rate(total[300])",
+        "max_over_time(up[5m:1m])",
+        "max_over_time(up[1h:])",
+        "max_over_time(up [5m : 1m])",
+        'max_over_time((up{job="api"} * 100)[1h30m:5m])',
+        'sum(rate(total{job="api"}[5m])) / sum(rate(total[5m])) * 100 >= 3',
+        "rate(requests_total[5m]) < 0.5",
+        "1.5 * rate(total[5m])",
+    ],
+)
+def test_promql_suggestion_preserves_complete_expressions_and_followups(query):
+    result = _project_analysis({"handling_suggestions": ["inspect", query, "retry"]})
+    assert result["suggestions"] == ["inspect", query, "retry"]
+    promql_parser.parse(result["suggestions"][1])
+
+
+def test_promql_suggestion_preserves_embedded_query_without_exposing_unsafe_text():
+    query = 'rate(total[5m]) + up{job="api"} * 100'
+    text = f"检查 {query} 后重试\n[link](https://example.org) | retry\nmax_over_time(up[5m:1m])"
+    result = _project_analysis({"handling_suggestions": text})
+    assert result["suggestions"] == [f"检查 {query} 后重试", "link(example.org) retry", "max_over_time(up[5m:1m])"]
+
+
+def test_promql_suggestion_keeps_unnumbered_decimal_operand():
+    query = "1.5 * rate(total[5m])"
+    assert _project_analysis({"handling_suggestions": query})["suggestions"] == [query]
+
+
+@pytest.mark.parametrize(
+    "query", ["max_over_time(up[5m:bad])", "max_over_time(up[5m:-1m])", 'up{job="api"} <script> 0', "rate(total[5m]) <"]
+)
+def test_promql_suggestion_skips_only_the_unusable_query(query):
+    text = f"inspect\n{query}\nretry"
+    result = _project_analysis({"handling_suggestions": text})
+    assert result["suggestions"] == ["inspect", "retry"]
+
+
 def test_promql_suggestion_preserves_regex_only_in_safe_selectors():
     query = 'rate(total{code=~"4..|5..",method!~"[GP].*",path=~"/v[0-9]{2}"}[5m])'
     other = 'errors{zone="west"}'
@@ -2063,8 +2110,8 @@ def test_promql_suggestion_does_not_weaken_neighboring_json_redaction():
     assert "private_" not in str(result)
 
 
-def test_promql_suggestion_never_truncates_a_query_into_a_different_expression():
-    query = 'total{code=~"' + "a|" * 120 + 'b"}'
+@pytest.mark.parametrize("query", ['total{code=~"' + "a|" * 120 + 'b"}', "rate(total[5m])" + " + up" * 50])
+def test_promql_suggestion_never_truncates_a_query_into_a_different_expression(query):
     result = _project_analysis({"handling_suggestions": f"inspect\n{query}\nretry"})
     assert result["suggestions"] == ["inspect", "查询建议过长，已省略。", "retry"]
 
