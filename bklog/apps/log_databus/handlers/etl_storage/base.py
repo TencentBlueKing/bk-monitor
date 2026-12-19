@@ -99,6 +99,19 @@ class EtlStorage:
             raise NotImplementedError(f"{etl_config} not implement, error: {error}")
 
     @classmethod
+    def read_bound_result_table(cls, instance):
+        """只从原表读取自定义上报配置。读取失败不能退回建表或套用缓存。"""
+        table = TransferApi.get_result_table_uncached({"table_id": instance.table_id}) or {}
+        if (
+            table.get("table_id") != instance.table_id
+            or table.get("bk_data_id") is None
+            or str(table["bk_data_id"]) != str(instance.bk_data_id)
+            or not isinstance(table.get("option"), dict)
+        ):
+            raise ValidationError(_("无法确认已有结果表的归属或清洗配置，请刷新后重试"))
+        return table
+
+    @classmethod
     def get_etl_config(cls, result_table_config, default="bk_log_text"):
         """
         根据RT表配置返回etl_config类型
@@ -1390,6 +1403,7 @@ class EtlStorage:
         etl_revision=None,
         approved_ticket_sn=None,
         before_write=None,
+        current_table=None,
     ):
         """
         创建或更新结果表
@@ -1511,16 +1525,8 @@ class EtlStorage:
         elif before_write and instance.table_id:
             # 已有关联的自定义上报只能修改原表。读失败时不能退回建表，也不能用缓存推断写前版本。
             table_id = params["table_id"] = instance.table_id
-            current_result_table_config = TransferApi.get_result_table_uncached({"table_id": table_id}) or {}
-            options = current_result_table_config.get("option")
-            if (
-                current_result_table_config.get("table_id") != table_id
-                or current_result_table_config.get("bk_data_id") is None
-                or str(current_result_table_config["bk_data_id"]) != str(instance.bk_data_id)
-                or not isinstance(options, dict)
-            ):
-                raise ValidationError(_("无法确认已有结果表的归属或清洗配置，请刷新后重试"))
-            previous_revision = options.get(self.ETL_REVISION_OPTION)
+            current_result_table_config = current_table or self.read_bound_result_table(instance)
+            previous_revision = current_result_table_config["option"].get(self.ETL_REVISION_OPTION)
         else:
             table_id = ""
             current_result_table_config = {}

@@ -54,11 +54,15 @@ class CollectorWriteRecovery:
     """一次采集项事务对应一次结果表写入，审批建表时还需核对工单。"""
 
     ticket_sn: str = ""
-    enqueue: Callable[[Exception], None] | None = None
+    enqueue: Callable[..., None] | None = None
+    custom_state: dict | None = None
+    current_table: dict | None = None
     undo_subscription: Callable[[], None] | None = None
 
     def clear(self):
         self.enqueue = None
+        self.custom_state = None
+        self.current_table = None
         self.undo_subscription = None
 
 

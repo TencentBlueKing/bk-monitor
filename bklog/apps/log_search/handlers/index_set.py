@@ -562,6 +562,8 @@ class IndexSetHandler(APIModel):
         is_platform_index=None,
         platform_index_visibility=None,
         platform_index_filter=None,
+        *,
+        preserve_active=False,
     ):
         index_set_handler = self.get_index_set_handler(self.scenario_id)
         view_roles = []
@@ -586,7 +588,7 @@ class IndexSetHandler(APIModel):
             is_platform_index=is_platform_index,
             platform_index_visibility=platform_index_visibility,
             platform_index_filter=platform_index_filter,
-        ).update_index_set(self.data)
+        ).update_index_set(self.data, preserve_active=preserve_active)
 
         # add user_operation_record
         operation_record = {
@@ -1896,7 +1898,7 @@ class BaseIndexSetHandler:
         logger.info(f"[create_index_set]post_create index_set_name=>{self.index_set_name}")
         return index_set
 
-    def update_index_set(self, index_set_obj):
+    def update_index_set(self, index_set_obj, *, preserve_active=False):
         """
         更新索引集
         :param index_set_obj: 索引集对象
@@ -1906,7 +1908,7 @@ class BaseIndexSetHandler:
         self.pre_update()
         logger.info(f"[update_index_set]pre_update index_set_name=>{self.index_set_name}")
 
-        index_set = self.update()
+        index_set = self.update(preserve_active=preserve_active)
         logger.info(f"[update_index_set]update index_set_name=>{self.index_set_name}")
 
         self.post_update(index_set)
@@ -2336,7 +2338,7 @@ class BaseIndexSetHandler:
         if self.is_trace_log:
             self.is_trace_log_pre_check()
 
-    def update(self):
+    def update(self, *, preserve_active=False):
         if self.category_id:
             self.index_set_obj.category_id = self.category_id
 
@@ -2350,9 +2352,10 @@ class BaseIndexSetHandler:
         self.index_set_obj.storage_cluster_id = self.storage_cluster_id
         self.index_set_obj.is_trace_log = self.is_trace_log
 
-        # 更新 is_active字段
-        need_sync_parent_router = False if self.index_set_obj.is_active else True
-        self.index_set_obj.is_active = True
+        # 对账只修复配置，不启用用户已经停用的索引集。
+        need_sync_parent_router = not preserve_active and not self.index_set_obj.is_active
+        if not preserve_active:
+            self.index_set_obj.is_active = True
 
         # 时间字段更新
         self.index_set_obj.time_field = self.time_field

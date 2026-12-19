@@ -28,6 +28,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from django.utils.translation import gettext as _
+from rest_framework.exceptions import ValidationError
 
 from apps.api import TransferApi
 from apps.constants import UserOperationActionEnum, UserOperationTypeEnum
@@ -157,6 +158,7 @@ class TransferEtlHandler(EtlHandler):
         sync_result_table,
         clustering_update,
         scene_labels=None,
+        preserve_active=False,
     ):
         # 2. 创建/更新索引集
         index_set = self._update_or_create_index_set(
@@ -169,6 +171,7 @@ class TransferEtlHandler(EtlHandler):
             is_platform_index=is_platform_index,
             platform_index_visibility=platform_index_visibility,
             platform_index_filter=platform_index_filter,
+            preserve_active=preserve_active,
         )
 
         # 3. 更新完结果表之后, 如果存在fields的snapshot, 清理一次
@@ -208,7 +211,7 @@ class TransferEtlHandler(EtlHandler):
             transaction.on_commit(clustering_update)
         return index_set
 
-    def _enqueue_local_state_reconciliation(self, local_state, err, *, persist=False):
+    def _enqueue_local_state_reconciliation(self, local_state, err, *, persist=False, pending=None):
         """远端提交结果不明或本地落库失败时，投递可重试的对账恢复任务。"""
         logger.exception(
             "[TransferEtlHandler] result table reconciliation required, "
@@ -218,21 +221,23 @@ class TransferEtlHandler(EtlHandler):
             local_state.get("storage_cluster_id"),
             local_state.get("storage_cluster_type"),
             err,
+            exc_info=err,
         )
-        # 最外层事务已回滚后才能持久化，队列不可用时由定时任务补投。
+        # 自定义上报在释放采集项锁前已保存记录。审批恢复在外层事务回滚后落库。
         dispatch = {}
         tenant_id = get_local_param("bk_tenant_id")
-        if persist:
+        if persist and pending is None:
             try:
                 pending = CollectorStartRecovery.pending(
                     self.collector_config_id, CollectorStartRecovery.TABLE, local_state
                 )
-                dispatch["recovery_id"] = pending.pk
-                tenant_id = pending.bk_tenant_id
             except Exception:
                 logger.exception(
                     "Failed to persist result table recovery, collector_config_id=%s", self.collector_config_id
                 )
+        if pending is not None:
+            dispatch["recovery_id"] = pending.pk
+            tenant_id = pending.bk_tenant_id
         try:
             from apps.log_databus.tasks.collector import reconcile_collector_etl_local_state
 
@@ -250,7 +255,7 @@ class TransferEtlHandler(EtlHandler):
                 enqueue_err,
             )
 
-    def _lock_index_set_for_reconciliation(self, placeholder_index_set_id) -> LogIndexSet | None:
+    def _lock_index_set_for_reconciliation(self, placeholder_index_set_id, *, bound_custom=False) -> LogIndexSet | None:
         """返回锁定的原索引集，只有首次建表前预建的占位索引集允许从未启用状态恢复。"""
         index_set = (
             LogIndexSet.objects.filter(pk=self.data.index_set_id, is_deleted=False)
@@ -260,6 +265,8 @@ class TransferEtlHandler(EtlHandler):
         )
         if index_set is None:
             return None
+        if bound_custom:
+            return index_set if index_set.collector_config_id in (None, self.data.pk) else None
         if not self.data.table_id and placeholder_index_set_id is not None:
             if index_set.collector_config_id != self.data.pk or index_set.storage_cluster_id is not None:
                 return None
@@ -421,6 +428,38 @@ class TransferEtlHandler(EtlHandler):
         if rt_info and rt_info["is_enable"]:
             EtlStorage.switch_result_table(self.data, is_enable=False)
 
+    @classmethod
+    def reconcile_before_custom_write(cls, data, *, prepare_v4=False):
+        """调用方已锁定采集项。先恢复上次已生效的配置，再用它生成本次局部更新。"""
+        pending_writes = (
+            CollectorStartRecovery.objects.select_for_update()
+            .filter(
+                collector_config_id=data.pk,
+                bk_tenant_id=get_request_tenant_id() or "",
+                action=CollectorStartRecovery.TABLE,
+                payload__initial_write=False,
+                payload__table_id=data.table_id,
+                payload__bk_data_id=data.bk_data_id,
+            )
+            .order_by("pk")
+        )
+        for pending in pending_writes:
+            if pending.payload.get("bound_index_set_id") != data.index_set_id:
+                continue
+            if prepare_v4:
+                # 迁移预览和停用预置只生成载荷，不能在预览中执行对账副作用。
+                raise ValidationError(_("自定义上报配置正在恢复，请稍后再迁移"))
+            handler = cls(data.pk)
+            try:
+                restored = handler.reconcile_local_state(**pending.payload)
+            except ResultTableWritePending:
+                restored = None
+            if restored is None:
+                raise ValidationError(_("上次自定义上报更新尚未确认，请稍后重试"))
+            pending.delete()
+            data = handler.data
+        return data
+
     @transaction.atomic
     def reconcile_local_state(
         self,
@@ -468,6 +507,13 @@ class TransferEtlHandler(EtlHandler):
             )
         ):
             return None
+        bound_custom = bool(
+            not initial_write
+            and etl_revision
+            and bk_data_id is not None
+            and bound_index_set_id is not None
+            and self.data.collector_scenario_id == CollectorScenarioEnum.CUSTOM.value
+        )
         if bk_data_id is None:
             bk_data_id = self.data.bk_data_id
         if (
@@ -487,7 +533,7 @@ class TransferEtlHandler(EtlHandler):
         if self.data.is_deleted:
             return None
         # 首次建表回滚后 stop() 没有 table_id，无法通知远端。只有原来的首次建表任务能补齐这次停用。
-        restore_stopped = not self.data.is_active
+        restore_stopped = not self.data.is_active and not bound_custom
         if initial_write and self.data.table_id:
             # 关联已恢复，重试只补停，不再用旧任务重写清洗配置。
             if restore_stopped and etl_revision and placeholder_index_set_id in (None, self.data.index_set_id):
@@ -529,7 +575,7 @@ class TransferEtlHandler(EtlHandler):
             return None
         keep_search = False
         if self.data.index_set_id:
-            current_index = self._lock_index_set_for_reconciliation(placeholder_index_set_id)
+            current_index = self._lock_index_set_for_reconciliation(placeholder_index_set_id, bound_custom=bound_custom)
             if current_index is None:
                 return None
             keep_search = current_index.is_active
@@ -545,6 +591,10 @@ class TransferEtlHandler(EtlHandler):
                 table_id,
             )
             return None
+
+        if bound_custom:
+            # 响应丢失时正常写入的缓存清理回调不会运行。只在已核实目标版本后失效普通详情。
+            TransferApi.invalidate_result_table_cache(table_id)
 
         # 独立刷新场景标签不会变更 ETL 版本。复用本次无缓存查询，空字典表示清空。
         current_labels = None
@@ -592,6 +642,7 @@ class TransferEtlHandler(EtlHandler):
             sync_result_table=True,
             clustering_update=clustering_update,
             scene_labels=current_labels,
+            preserve_active=bound_custom,
         )
         # 仅补齐本次已核验、已落库的审批。回调重放不得再次应用清洗或覆盖后续工单。
         if (
@@ -794,6 +845,7 @@ class TransferEtlHandler(EtlHandler):
                 state["itsm_ticket_sn"] = approved_ticket_sn
             else:
                 state["bound_index_set_id"] = self.data.index_set_id
+                recovery.custom_state = state
             recovery.enqueue = partial(self._enqueue_local_state_reconciliation, state, persist=True)
 
         etl_storage.update_or_create_result_table(
@@ -819,6 +871,7 @@ class TransferEtlHandler(EtlHandler):
             etl_revision=etl_revision,
             approved_ticket_sn=approved_ticket_sn,
             before_write=register_recovery if recovery else None,
+            current_table=recovery.current_table if recovery else None,
         )
 
         if state is not None:

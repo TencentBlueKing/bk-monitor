@@ -350,6 +350,7 @@ class EtlHandler:
         is_platform_index=None,
         platform_index_visibility=None,
         platform_index_filter=None,
+        preserve_active=False,
     ):
         """
         创建索引集
@@ -394,6 +395,7 @@ class EtlHandler:
                 is_platform_index=is_platform_index,
                 platform_index_visibility=platform_index_visibility,
                 platform_index_filter=platform_index_filter,
+                preserve_active=preserve_active,
             )
         else:
             if not view_roles:

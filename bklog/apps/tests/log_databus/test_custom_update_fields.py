@@ -3,9 +3,12 @@
 from contextlib import contextmanager, nullcontext
 from unittest.mock import Mock, patch
 
+from django.core.cache import cache
+from django.db import transaction
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
+from apps.api.modules.transfer import modify_result_table_after
 from apps.log_databus.handlers.collector import base as collector
 from apps.log_databus.handlers.collector.host import HostCollectorHandler
 from apps.log_databus.handlers.etl import base as etl
@@ -96,9 +99,6 @@ class TestCollectorUpdateGuard(TestCase):
         detail = {**self.params, "storage_shards_nums": 1}
         table = self._remote_table({"table_id": table_id}, {})
 
-        def capture(params):
-            raise migration.PayloadCaptured(params)
-
         def prepare_stopped(params):
             self.assertIs(params["is_enable"], False)
             self.assertTrue(migration.get_clean_rules(params))
@@ -120,12 +120,13 @@ class TestCollectorUpdateGuard(TestCase):
             storage.return_value.get_cluster_info_by_id.return_value = {"cluster_config": {"version": "7.x"}}
             # 用普通保存路径生成同一采集项的 V3 基线，迁移必须保留字段且增加 V4 规则。
             with (
-                patch.object(migration.collector_tasks, "modify_result_table_sync", side_effect=capture),
-                patch.object(transfer.TransferEtlHandler, "_enqueue_local_state_reconciliation"),
+                transaction.atomic(),
+                self._index_services(),
+                patch.object(migration.collector_tasks, "modify_result_table_sync") as baseline,
             ):
-                with self.assertRaises(migration.PayloadCaptured) as captured:
-                    transfer.TransferEtlHandler(self.config.pk).patch_update(sync_result_table=True)
-            table.update(captured.exception.params)
+                transfer.TransferEtlHandler(self.config.pk).patch_update(sync_result_table=True)
+                table.update(baseline.call_args.args[0])
+                transaction.set_rollback(True)
             self.assertFalse(migration.get_clean_rules(table))
             for active, expected in ((True, "WOULD_MIGRATE"), (False, "WOULD_PREPARE_V4")):
                 CollectorConfig.objects.filter(pk=self.config.pk).update(is_active=active)
@@ -245,11 +246,12 @@ class TestCollectorUpdateGuard(TestCase):
         self.assertEqual(self.index.fields_snapshot, {})
 
     def test_bkbase_still_syncs_scene_tags_after_custom_update(self):
-        CollectorConfig.objects.filter(pk=self.config.pk).update(etl_processor="bkbase")
+        CollectorConfig.objects.filter(pk=self.config.pk).update(etl_processor="bkbase", etl_config="bk_log_text")
         handler = collector.CollectorHandler(data=self.config)
         with (
             patch.object(handler, "build_bk_data_name", return_value=self.config.bk_data_name),
             patch.object(handler, "build_scene_labels", return_value={"scene": "sample"}),
+            patch.object(handler, "retrieve", return_value=self.params),
             patch.object(collector.CollectorHandler, "obtain_parent_index_set_ids"),
             patch.object(collector, "IndexSetHandler"),
             patch.object(etl.EtlHandler, "get_instance") as get_etl,
@@ -287,6 +289,138 @@ class TestCollectorUpdateGuard(TestCase):
         ):
             storage.return_value.get_cluster_info_by_id.return_value = {"cluster_config": {"version": "7.x"}}
             yield handler, remote, submit, enqueue
+
+    @contextmanager
+    def _pending_custom_write(self):
+        with self._existing_custom_write() as (handler, remote, submit, enqueue):
+            submit.side_effect = TimeoutError("lost response")
+            enqueue.side_effect = RuntimeError("queue unavailable")
+            field = {"field_name": "new", "alias_name": "", "field_type": "string", "option": {"es_type": "keyword"}}
+            with self.assertRaises(TimeoutError):
+                transfer.TransferEtlHandler(self.config.pk).update_or_create(
+                    **{**self.params, "fields": [field]}, sort_fields=[], target_fields=["new"], labels={}
+                )
+            remote.update(submit.call_args.args[0])
+            submit.side_effect = remote.update
+            yield handler, remote, submit, enqueue.call_args.kwargs
+
+    def test_pending_custom_recovery_preserves_stop_and_index_status(self):
+        CollectorConfig.objects.filter(pk=self.config.pk).update(etl_config="bk_log_text")
+        for stop_index in (True, False):
+            with self.subTest(stop_index=stop_index), self._pending_custom_write() as (handler, remote, submit, task):
+                with (
+                    patch.object(collector, "IndexSetHandler", index_set.IndexSetHandler),
+                    patch.object(handler, "_pre_stop"),
+                    patch.object(handler, "_pre_start"),
+                    patch.object(transfer.TransferApi, "switch_result_table", side_effect=remote.update) as switch,
+                ):
+                    handler.stop(is_stop_index_set=stop_index)
+                    with self.captureOnCommitCallbacks(execute=True):
+                        collector_tasks.reconcile_collector_etl_local_state.run(**task)
+                    self.config.refresh_from_db()
+                    self.index.refresh_from_db()
+                    self.assertFalse(self.config.is_active)
+                    self.assertEqual(self.index.is_active, not stop_index)
+                    self.assertFalse(remote["is_enable"])
+                    switch.assert_called_once()
+                    self.assertEqual(self.index.target_fields, ["new"])
+                    self.assertEqual(self.index.sort_fields, [])
+                    self.assertFalse(CollectorStartRecovery.objects.exists())
+                    handler.start()
+                    self.index.refresh_from_db()
+                    self.assertTrue(self.index.is_active)
+                    self.assertEqual(self.index.target_fields, ["new"])
+                    self.assertTrue(remote["is_enable"])
+                    submit.assert_called_once()
+                    LogIndexSet.objects.filter(pk=self.index.pk).update(target_fields=["old"], sort_fields=["sort_key"])
+
+    def test_pending_custom_write_recovered_before_storage_only_update(self):
+        with self._pending_custom_write() as (handler, remote, submit, task):
+            with patch.object(handler, "retrieve", side_effect=AssertionError("stale detail")):
+                handler.custom_update(
+                    collector_config_name="sample", category_id="application", storage_cluster_id=2, retention=12
+                )
+            self.assertEqual(submit.call_count, 2)
+            self.assertNotEqual(remote["option"]["bklog_etl_revision"], task["local_state"]["etl_revision"])
+            keys = remote["option"]["log_v4_data_link"]["es_storage_config"]["unique_field_list"]
+            self.assertIn("new", keys)
+            self.assertNotIn("old", keys)
+            self.assertNotIn("sort_key", keys)
+            self.assertFalse(CollectorStartRecovery.objects.exists())
+            collector_tasks.reconcile_collector_etl_local_state.run(**task)
+            self.index.refresh_from_db()
+            self.assertEqual(self.index.target_fields, ["new"])
+            self.assertEqual(self.index.sort_fields, [])
+
+    def test_unconfirmed_custom_write_blocks_followup_without_losing_recovery(self):
+        with self._pending_custom_write() as (_, remote, submit, task):
+            with patch.dict(remote, option={"bklog_etl_revision": "previous"}):
+                with self.assertRaises(collector.ValidationError):
+                    transfer.TransferEtlHandler(self.config.pk).update_or_create(**self.params)
+            submit.assert_called_once()
+            self.assertTrue(CollectorStartRecovery.objects.filter(pk=task["recovery_id"]).exists())
+            collector_tasks.reconcile_collector_etl_local_state.run(**task)
+            self.index.refresh_from_db()
+            self.assertEqual(self.index.target_fields, ["new"])
+
+    def test_recovered_custom_storage_change_uses_fresh_cleaning_rules(self):
+        with self._pending_custom_write() as (handler, remote, submit, task):
+            cached = transfer.TransferApi.get_result_table
+            collector_tasks.reconcile_collector_etl_local_state.run(**task)
+            cached._delete_cache.assert_called_once_with(cached._build_cache_key.return_value)
+            cached._build_cache_key.assert_called_once_with({"table_id": self.config.table_id})
+            with patch.object(handler, "retrieve", side_effect=AssertionError("stale detail")):
+                handler.custom_update(
+                    collector_config_name="sample", category_id="application", storage_cluster_id=2, retention=14
+                )
+            cached.assert_not_called()
+            self.assertEqual(submit.call_count, 2)
+            self.assertIn("new", [field["field_name"] for field in remote["field_list"]])
+            stash = CleanStash.objects.get(collector_config_id=self.config.pk)
+            self.assertIn("new", [field["field_name"] for field in stash.etl_fields])
+
+    def test_successful_write_and_recovery_invalidate_the_same_detail_cache(self):
+        response = {"data": {"table_id": self.config.table_id}}
+        cached = transfer.TransferApi.get_result_table
+        key = cached._build_cache_key(response["data"])
+        cache.set(key, "previous")
+        self.assertEqual(cache.get(key), "previous")
+        self.assertIs(modify_result_table_after(response), response)
+        self.assertIsNone(cache.get(key))
+        cache.set(key, "previous")
+        transfer.TransferApi.invalidate_result_table_cache(self.config.table_id)
+        self.assertIsNone(cache.get(key))
+
+    def test_pending_custom_record_retry_keeps_original_write_error(self):
+        with self._existing_custom_write() as (_, remote, submit, enqueue):
+            submit.side_effect = TimeoutError("write timeout")
+            with (
+                patch.object(CollectorStartRecovery, "pending", side_effect=RuntimeError("insert failed")),
+                self.assertRaisesRegex(TimeoutError, "write timeout"),
+            ):
+                transfer.TransferEtlHandler(self.config.pk).update_or_create(**self.params)
+            enqueue.assert_called_once()
+            self.assertNotIn("recovery_id", enqueue.call_args.kwargs)
+            remote.update(submit.call_args.args[0])
+            collector_tasks.reconcile_collector_etl_local_state.run(**enqueue.call_args.kwargs)
+            self.assertTrue(CleanStash.objects.filter(collector_config_id=self.config.pk).exists())
+
+    def test_custom_recovery_preflight_respects_migration_tenant_and_binding(self):
+        with self._pending_custom_write() as (_, _, submit, task):
+            with (
+                patch.object(transfer.TransferEtlHandler, "reconcile_local_state") as restore,
+                self.assertRaises(collector.ValidationError),
+            ):
+                transfer.TransferEtlHandler(self.config.pk).patch_update(prepare_v4=True)
+            restore.assert_not_called()
+            with patch.object(transfer.TransferEtlHandler, "reconcile_local_state") as restore:
+                with patch.object(transfer, "get_request_tenant_id", return_value="different"):
+                    transfer.TransferEtlHandler.reconcile_before_custom_write(self.config)
+                self.config.index_set_id = None
+                transfer.TransferEtlHandler.reconcile_before_custom_write(self.config)
+                restore.assert_not_called()
+            submit.assert_called_once()
+            self.assertTrue(CollectorStartRecovery.objects.filter(pk=task["recovery_id"]).exists())
 
     def test_existing_custom_timeout_recovers_committed_fields_after_outer_rollback(self):
         with self._existing_custom_write() as (handler, remote, submit, enqueue):
@@ -1782,6 +1916,7 @@ class TestCollectorUpdateGuard(TestCase):
         self.assertGreater(transfer.TransferApi.get_result_table.cache_time, 0)
         handler = transfer.TransferEtlHandler(self.config.pk)
         table_id = self.config.table_id
+        remote = self._remote_table({"table_id": table_id}, {})
 
         def write_index(**kwargs):
             LogIndexSet.objects.filter(pk=self.index.pk).update(target_fields=kwargs["target_fields"])
@@ -1792,13 +1927,18 @@ class TestCollectorUpdateGuard(TestCase):
             patch.object(
                 storage_base.TransferApi,
                 "get_result_table_uncached",
-                return_value=self._remote_table({"table_id": table_id}, {}),
+                return_value=remote,
+            ),
+            patch.object(
+                transfer.TransferApi,
+                "get_result_table_storage",
+                return_value={table_id: {"cluster_config": {"cluster_id": 2}}},
             ),
             patch.object(storage_base, "get_es_config", return_value={"ES_DATE_FORMAT": "%Y%m%d", "ES_SLICE_GAP": 1}),
-            patch("apps.log_databus.tasks.collector.modify_result_table_sync") as submit,
+            patch("apps.log_databus.tasks.collector.modify_result_table_sync", side_effect=remote.update) as submit,
             patch("apps.log_databus.tasks.collector.reconcile_collector_etl_local_state.delay") as enqueue,
             patch.object(
-                transfer.CollectorHandler, "create_clean_stash", side_effect=[RuntimeError("stash failed"), None]
+                transfer.CollectorHandler, "create_clean_stash", side_effect=[RuntimeError("stash failed"), None, None]
             ) as stash,
             patch.object(transfer.user_operation_record, "delay"),
             patch.object(etl.IndexSetHandler, "update", side_effect=write_index) as update_index,
@@ -1822,8 +1962,9 @@ class TestCollectorUpdateGuard(TestCase):
             ):
                 self.assertIsNone(handler.reconcile_local_state(**state))
                 self.assertIsNone(handler.reconcile_local_state(**{**state, "etl_revision": None}))
-            self.assertEqual(stash.call_count, 2)
-            self.assertEqual(update_index.call_count, 2)
+            # 首次失败，第二次写前先恢复，再应用显式提交的新字段。旧任务重放不再写入。
+            self.assertEqual(stash.call_count, 3)
+            self.assertEqual(update_index.call_count, 3)
         self.index.refresh_from_db()
         self.assertEqual(self.index.target_fields, ["second"])
 

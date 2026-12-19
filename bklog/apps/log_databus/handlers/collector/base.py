@@ -154,7 +154,7 @@ def serialize_collector_update(method=None, *, lock_initial=False):
         ):
             return method(self, *args, **kwargs)
 
-        # custom_update / patch_update 嵌套调用清洗写入。只在最外层事务回滚后持久化恢复任务。
+        # custom_update / patch_update 嵌套调用清洗写入，只有外层负责恢复和投递。
         outer_recovery = getattr(self, "write_recovery", None)
         with transaction.atomic() if outer_recovery else collector_write_transaction() as recovery:
             try:
@@ -165,6 +165,18 @@ def serialize_collector_update(method=None, *, lock_initial=False):
                 raise ValidationError(_("评估工单已变更，请刷新后重试"))
             if initial_write and not self.data.is_active:
                 raise CollectorActiveException()
+            bound_custom = (
+                self.data.collector_scenario_id == CollectorScenarioEnum.CUSTOM.value
+                and self.data.etl_processor == ETLProcessorChoices.TRANSFER.value
+                and self.data.table_id
+            )
+            if bound_custom and (not outer_recovery or outer_recovery.ticket_sn):
+                from apps.log_databus.handlers.etl.transfer import TransferEtlHandler
+
+                # 必须早于模板校验、清洗详情读取和未传字段的合并。
+                self.data = TransferEtlHandler.reconcile_before_custom_write(
+                    self.data, prepare_v4=kwargs.get("prepare_v4", False)
+                )
             self.storage_cluster_type = self.data.storage_cluster_type
             if require_unbound_template and (
                 self.data.clean_template_id is not None or kwargs.get("clean_template_id") is not None
@@ -178,9 +190,27 @@ def serialize_collector_update(method=None, *, lock_initial=False):
                 recovery.ticket_sn = assessment_sn
             self.write_recovery = recovery
             try:
-                return method(self, *args, **kwargs)
+                if not bound_custom:
+                    return method(self, *args, **kwargs)
+                # 在保存点内执行本次更新。回滚后仍持有采集项锁，下一次更新一定能看到恢复记录。
+                with transaction.atomic():
+                    return method(self, *args, **kwargs)
+            except Exception as err:
+                if recovery.custom_state is None:
+                    raise
+                try:
+                    pending = CollectorStartRecovery.pending(
+                        self.data.pk, CollectorStartRecovery.TABLE, recovery.custom_state
+                    )
+                except Exception:
+                    # 持久化异常时由外层退出事务后重试，保留原始写入错误。
+                    raise err
+                dispatch = recovery.enqueue
+                failure = err
             finally:
                 self.write_recovery = None
+        dispatch(failure, pending=pending)
+        raise failure
 
     return locked
 
@@ -756,14 +786,26 @@ class CollectorHandler:
             # 1. 传递了清洗参数，则优先级最高
             etl_params, etl_config, fields = etl_params, etl_config, fields
         elif self.data.etl_config:
-            # 2. 如果本身配置过清洗，则直接使用
-            collector_detail = self.retrieve()
+            # 2. 局部更新按锁内核实的当前表解析清洗规则，不回写普通详情缓存里的旧配置。
+            if (
+                storage_cluster_id
+                and self.data.table_id
+                and self.data.etl_processor == ETLProcessorChoices.TRANSFER.value
+            ):
+                table = EtlStorage.read_bound_result_table(self.data)
+                self.write_recovery.current_table = table
+                etl_config = EtlStorage.get_etl_config(table, default=self.data.etl_config)
+                collector_detail = EtlStorage.get_instance(etl_config).parse_result_table_config(
+                    copy.deepcopy(table), fields_dict=self.get_fields_dict(self.data.pk)
+                )
+            else:
+                collector_detail = self.retrieve()
+                etl_config = collector_detail["etl_config"]
             # need drop built in field
             collector_detail["fields"] = map_if(
                 collector_detail["fields"], if_func=lambda field: not field["is_built_in"]
             )
             etl_params = collector_detail["etl_params"]
-            etl_config = collector_detail["etl_config"]
             fields = collector_detail["fields"]
         else:
             # 3. 默认清洗规则，根据自定义类型来

@@ -141,13 +141,16 @@ def modify_result_table_after(params):
     @return:
     """
     # 清除获取结果表的缓存
-    cache_key = Transfer.get_result_table._build_cache_key({"table_id": params["data"]["table_id"]})
-    Transfer.get_result_table._delete_cache(cache_key)
+    Transfer.invalidate_result_table_cache(params["data"]["table_id"])
     return params
 
 
 class _TransferApi:
     MODULE = _("Metadata元数据")
+
+    def invalidate_result_table_cache(self, table_id):
+        cache_key = self.get_result_table._build_cache_key({"table_id": table_id})
+        self.get_result_table._delete_cache(cache_key)
 
     def __init__(self):
         self.list_data_source_namespaces = DataAPI(
