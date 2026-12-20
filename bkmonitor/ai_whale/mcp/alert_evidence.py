@@ -355,11 +355,14 @@ _SUGGESTION_LABELS = frozenset({"处理建议"})
 _CONCLUSION_LABELS = frozenset({"告警原因", "关联故障结论"})
 _CONCLUSION_METADATA = frozenset({"告警问题", "分析范围", "数据范围", "分析方式", "已核验关联告警", "恢复中"})
 _PROMQL_LABEL = re.compile(r'[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*(=~|!~|!=|=)[ \t]*("(?:[^"\\\r\n]|\\.)*")[ \t]*([,}])')
+_PROMQL_QUOTED = r"""(?:"(?:[^"\\\r\n]|\\.)*"|(?<!\w)'(?:[^'\\\r\n]|\\.)*')"""
+_PROMQL_ARGUMENT = re.compile(rf"(?:{_PROMQL_QUOTED}|`[^`\r\n]*`)")
 _PROMQL_REGEX_TOKEN = re.compile(r"\||\[[\w^.:+ -]+\]|\{[0-9]+(?:,[0-9]*)?\}")
-# A closed duration after a metric, selector or expression has a known boundary even
-# when its step is invalid. Match it before the generic JSON container detector.
+# PromQL label functions end in a sequence of string arguments after the vector. Match the
+# entire suffix through the final quote, before interpreting regex characters as windows or JSON.
 _SUGGESTION_BOUNDARY = re.compile(
-    r"[\r\n]|(?<=[\w:)}])[ \t]*(?P<window>\[[ \t]*[0-9][0-9.smhdwy \t]*(?::[a-zA-Z0-9.: \t-]*)?\])(?!\()|"
+    rf"[\r\n]|(?P<arguments>,[ \t]*{_PROMQL_ARGUMENT.pattern}(?:[ \t]*,[ \t]*{_PROMQL_ARGUMENT.pattern})*)(?=[ \t]*\))|"
+    r"(?<=[\w:)}])[ \t]*(?P<window>\[[ \t]*[0-9][0-9.smhdwy \t]*(?::[a-zA-Z0-9.: \t-]*)?\])(?!\()|"
     + _DESCRIPTION_CONTAINER.pattern
 )
 _SUGGESTION_LIMIT = 240
@@ -367,7 +370,15 @@ _SUGGESTION_LIMIT = 240
 _MAX_QUERY_BOUNDARIES = 8
 _PROSE_BOUNDARY = re.compile(r"[^\x00-\x7f]+|[,;!?]+|[.:](?=\s|$)|\s+")
 # Match quoted query arguments as a unit so their contents never become step separators.
-_STEP_TOKEN = re.compile(r"""(?P<quoted>"(?:[^"\\]|\\.)*"|(?<!\w)'(?:[^'\\]|\\.)*')|--?>|→""")
+_STEP_TOKEN = re.compile(rf"(?P<quoted>{_PROMQL_QUOTED})|--?>|→")
+
+
+def _safe_query_literal(value: str, *, regex: bool) -> bool:
+    """Check display safety without rewriting the original literal."""
+    plain = _PROMQL_REGEX_TOKEN.sub("", value) if regex else value
+    # Ignore literal arrows and repeated spaces for the display check only.
+    plain = re.sub(" +", " ", plain.replace("->", "→"))
+    return "](" not in value and sanitize_untrusted_text(plain, max_length=len(plain)) == plain
 
 
 def _safe_selector_value(key: str, op: str, value: str) -> str:
@@ -375,9 +386,7 @@ def _safe_selector_value(key: str, op: str, value: str) -> str:
     assignment = f"{key}={value}"
     if is_sensitive_key(key) or sanitize_value(assignment) != assignment:
         return '"[REDACTED]"'
-    # Check the remaining text against the normal display policy, including links and control characters.
-    plain = _PROMQL_REGEX_TOKEN.sub("", value) if op in {"=~", "!~"} else value
-    if r"\"" in value or "](" in value or sanitize_untrusted_text(plain, max_length=len(plain)) != plain:
+    if r"\"" in value or not _safe_query_literal(value, regex=op in {"=~", "!~"}):
         return '"[REDACTED]"'
     return value
 
@@ -441,7 +450,7 @@ def _suggestion_steps(text: str) -> list[str]:
 
 
 def _suggestion_line(parts: list[str], has_query: bool) -> str:
-    """Even positions are plain text, interleaved with already checked selectors, windows or JSON."""
+    """Even positions are plain text, interleaved with checked query fragments or redacted JSON."""
     # Normalize step separators before detecting comparisons. In particular, '<-' can be
     # a real comparison against a negative operand and must not be rewritten.
     for index in range(0, len(parts), 2):
@@ -489,16 +498,28 @@ def _suggestion_lines(text: str) -> list[str]:
     lines = []
     parts = []
     has_query = False
-    invalid_window = False
+    invalid_query = False
     pos = 0
     decoder = json.JSONDecoder()
     while marker := _SUGGESTION_BOUNDARY.search(text, pos):
         parts.append(text[pos : marker.start()])
         if marker.group() in ("\r", "\n"):
-            if not invalid_window and (line := _suggestion_line(parts, has_query)):
+            if not invalid_query and (line := _suggestion_line(parts, has_query)):
                 lines.append(line)
             parts.clear()
-            has_query = invalid_window = False
+            has_query = invalid_query = False
+            pos = marker.end()
+            continue
+        if arguments := marker.group("arguments"):
+            has_query = True
+            # Keep raw string contents, but do not expose Markdown delimiters in tool output.
+            if "`" in arguments:
+                arguments = _PROMQL_ARGUMENT.sub(
+                    lambda m: json.dumps(m[0][1:-1], ensure_ascii=False) if m[0].startswith("`") else m[0], arguments
+                )
+            if sanitize_value(arguments) != arguments or not _safe_query_literal(arguments, regex=True):
+                invalid_query = True
+            parts.append(arguments)
             pos = marker.end()
             continue
         if window := marker.group("window"):
@@ -506,7 +527,7 @@ def _suggestion_lines(text: str) -> list[str]:
             try:
                 promql_parser.parse("up" + window)
             except ValueError:
-                invalid_window = True
+                invalid_query = True
             parts.append(marker.group())
             pos = marker.end()
             continue

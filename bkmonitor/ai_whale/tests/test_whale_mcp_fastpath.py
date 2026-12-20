@@ -2121,6 +2121,66 @@ def test_promql_suggestion_arrows_do_not_change_quoted_query_values():
     assert result["suggestions"] == [f"check → {query} → retry"]
 
 
+@pytest.mark.parametrize(
+    "literal",
+    [
+        '"node[12]->(.*)"',
+        '"node[5m]->(.*)"',
+        "'node[5m:1m]->(.*)'",
+        '"node[0-9]{1,2}->(a|b)"',
+        '"node[12]->(.*)  suffix"',
+        r'"node\"[12]->(.*)"',
+    ],
+)
+def test_promql_suggestion_preserves_quoted_regex_before_splitting_windows_and_steps(literal):
+    query = f'label_replace(up, "dst", "$1", "src", {literal}) > 0'
+    result = _project_analysis({"handling_suggestions": query})
+    assert result["status"] == "available"
+    shown = result["suggestions"][0]
+    assert promql_parser.parse(shown).lhs.args[-1].val == promql_parser.parse(query).lhs.args[-1].val
+    assert shown == query
+    assert not result["summary"]
+
+    mixed = f'label_replace(rate(total{{job="api"}}[5m]), "dst", "$1", "src", {literal}) >= 1'
+    result = _project_analysis({"handling_suggestions": [f"check -> {mixed} -> retry", "verify"]})
+    assert result["suggestions"] == [f"check → {mixed} → retry", "verify"]
+
+
+def test_promql_suggestion_keeps_raw_string_contents_without_markdown():
+    query = 'label_replace(up, "dst", "$1", "src", `node[12]->(.*)`)'
+    shown = _project_analysis({"handling_suggestions": query})["suggestions"][0]
+    assert "`" not in shown
+    assert promql_parser.parse(shown).args[-1].val == promql_parser.parse(query).args[-1].val
+
+
+def test_promql_suggestion_keeps_quoted_arguments_separate_from_secrets_and_prose():
+    query = 'label_replace(up{token="private_value"}, "dst", "$1", "src", "node[5m]->(.*)") > 0'
+    extra = json.dumps({"zone": "west", "auth.token": "private_value"}, indent=2)
+    result = _project_analysis(
+        {
+            "handling_suggestions": [
+                query,
+                f"detail: {extra}",
+                'see ("https://example.org")',
+                'check, "https://example.org", retry',
+            ]
+        }
+    )
+    shown, detail, *prose = result["suggestions"]
+    assert shown == query.replace("private_value", "[REDACTED]")
+    assert "west" in detail and "REDACTED" in detail
+    assert prose == ['see ("example.org")', 'check, "example.org", retry']
+    assert "private_value" not in str(result)
+
+
+@pytest.mark.parametrize("unsafe", ["token=private_value", "<b>text</b>", "[link](https://example.org)", "a\u202eb"])
+def test_promql_suggestion_omits_unsafe_quoted_arguments(unsafe):
+    query = f'label_replace(up, "dst", "$1", "src", "{unsafe}")'
+    result = _project_analysis({"handling_suggestions": ["inspect", query, "retry"]})
+    assert result["suggestions"] == ["inspect", "retry"]
+    assert not result["summary"]
+
+
 def test_promql_suggestion_arrows_keep_redaction_and_validation():
     line = 'check -> rate(total{token="private_value"}[5m]) >= 1 -> retry'
     result = _project_analysis({"handling_suggestions": [line, "inspect -> up <script> 0", "up > -> retry", "verify"]})
