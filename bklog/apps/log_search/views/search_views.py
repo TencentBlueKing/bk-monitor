@@ -430,9 +430,10 @@ class SearchViewSet(APIViewSet):
         data = self.params_valid(SearchAttrSerializer)
         index_set = self.get_object()
         _apply_index_set_search_bk_biz_id(index_set, data, request)
-        if any(signature_condition(item.get("field", "")) for item in data.get("addition", [])):
+        signature_filter = any(signature_condition(item.get("field", "")) for item in data.get("addition", []))
+        if signature_filter or "__dist_05" in (data.get("keyword") or ""):
             runtime = get_query_runtime(index_set_id)
-            if runtime:
+            if runtime and (signature_filter or runtime.is_bkdata):
                 apply_query_scope(index_set, data, request)
                 if not runtime.active_config:
                     raise serializers.ValidationError(_("聚类配置尚未生效"))

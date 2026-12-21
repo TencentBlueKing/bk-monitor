@@ -2522,13 +2522,19 @@ class BaseIndexSetHandler:
     @classmethod
     def get_clean_data_labels(cls, index_set_id: int) -> list[str]:
         """返回索引集/索引组需要联动清理的全部日志路由 data_label（默认、分析、聚类、Pattern）。"""
+        from apps.log_clustering.handlers.quix.adapter import bkdata_label
+        from apps.log_clustering.models import LogClusteringRuntime
+
         base_data_label = cls.get_data_label(index_set_id)
-        return [
+        labels = [
             base_data_label,
             f"{base_data_label}_analysis",
             f"{base_data_label}_clustered",
             f"{base_data_label}_pattern",
         ]
+        if LogClusteringRuntime.objects.filter(index_set_id=index_set_id, source_type=Scenario.BKDATA).exists():
+            labels.extend(bkdata_label(index_set_id, suffix) for suffix in ("clustered", "pattern"))
+        return labels
 
     @staticmethod
     def _extract_router_space(index_set: LogIndexSet) -> tuple[str, str]:

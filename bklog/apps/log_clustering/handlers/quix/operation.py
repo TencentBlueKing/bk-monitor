@@ -40,6 +40,7 @@ from apps.log_clustering.exceptions import (
     QuixClusteringParamsInvalidException,
 )
 from apps.log_clustering.handlers.quix.adapter import build_binding, build_store_targets
+from apps.log_clustering.handlers.quix import bkdata
 from apps.log_clustering.handlers.quix.cleanup import ClusteringAlertCleaner
 from apps.log_clustering.handlers.quix.payload import build_create_task_payload
 from apps.log_clustering.handlers.quix.config import get_quix_config
@@ -140,6 +141,11 @@ class QuixClusteringOperationRunner:
             if self.operation.status not in ClusteringOperationStatusEnum.runnable_statuses():
                 return None
             self.runtime.refresh_from_db()
+            if self.runtime.is_bkdata and self.operation.operation_type not in (
+                ClusteringOperationTypeEnum.UPDATE.value,
+                ClusteringOperationTypeEnum.UPDATE_MODEL.value,
+            ):
+                return self._fail("check_source", "已接管的数据平台聚类任务暂不支持此操作")
             self.operation.status = ClusteringOperationStatusEnum.RUNNING.value
             self.operation.save(update_fields=["status", "updated_at", "updated_by"])
 
@@ -400,6 +406,8 @@ class QuixClusteringOperationRunner:
         return True
 
     def _step_metadata_set(self) -> bool:
+        if self.runtime.is_bkdata:
+            return bkdata.update_inputs(self.runtime)
         clustering_config = self.runtime.pending_config or self.runtime.active_config
 
         def build_payload():
@@ -446,6 +454,9 @@ class QuixClusteringOperationRunner:
         return self._metadata_params(**params)
 
     def _step_register_query_routes(self) -> bool:
+        if self.runtime.is_bkdata:
+            # 输入变更不涉及表或路由变更，只等独立链路回读。
+            return bkdata.update_inputs(self.runtime, confirm=True)
         status = TransferApi.get_log_clustering_status(self._metadata_params())
         errors = status.get("errors") or []
         if errors:
@@ -508,10 +519,20 @@ class QuixClusteringOperationRunner:
             return True
 
         def build_payload():
-            current = BkFaraApi.get_task_parameters({"task_id": self.runtime.bkfara_task_id})
+            if self.runtime.is_bkdata:
+                bkdata.check_source(LogIndexSet.objects.get(index_set_id=self.runtime.index_set_id), self.runtime)
+                bkdata.check_task(self.runtime)
+                resource, ready = bkdata.read_sink(self.runtime)
+                bkdata.require(
+                    ready and bkdata.input_matches(resource, self.runtime.active_config),
+                    "现有聚类链路未就绪或输入配置已变化",
+                )
+                version = self.runtime.control_version
+            else:
+                version = BkFaraApi.get_task_parameters({"task_id": self.runtime.bkfara_task_id})["control_version"]
             return {
                 "task_id": self.runtime.bkfara_task_id,
-                "expected_control_version": current["control_version"],
+                "expected_control_version": version,
                 "training": {"parameters": self.operation.request_snapshot["model_parameters"]},
             }
 

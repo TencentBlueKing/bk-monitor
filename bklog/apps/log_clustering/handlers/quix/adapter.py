@@ -143,6 +143,11 @@ def build_binding(runtime: LogClusteringRuntime, clustering_config: dict, max_me
     return binding
 
 
+def bkdata_label(index_set_id, suffix):
+    # 独立于原有 V3 路由，切换和回退只依赖本地运行绑定。
+    return f"bklog_index_set_{index_set_id}_v4_{suffix}"
+
+
 def clustering_table_id(runtime: LogClusteringRuntime, suffix: str) -> str:
     database = runtime.table_id.split(".", 1)[0]
     return f"{database}.index_set_{runtime.index_set_id}_{suffix}"

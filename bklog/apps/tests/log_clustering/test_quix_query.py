@@ -531,6 +531,26 @@ class TestQuixPatternQuery(TestCase):
             result_query(42, self.runtime.active_config, params)
         self.assertEqual(QuixPatternHandler(self.runtime, {**self.params, "pattern_level": "07"}).pattern_search(), [])
 
+    def test_adopted_sample_accepts_physical_signature(self):
+        self.runtime.active_config.update(result_mode="append", clustered_rt="result", pattern_rt="templates")
+        query = self.start_patch(MODULE + ".result_query").return_value
+        query.base_dict = {"query_list": [{}]}
+        query._deal_query_result.return_value = {"origin_log_list": [{"__log_signature": "a", "message": "text"}]}
+        rows = [{"signature": "a", "group": []}]
+        self.handler._fill_origin_logs(rows)
+        self.assertEqual(rows[0]["origin_log"], "text")
+
+    def test_adopted_results_and_patterns_use_isolated_labels(self):
+        config = self.runtime.active_config
+        config.update(result_mode="append", clustered_rt="result", pattern_rt="templates")
+        query = result_query(42, config, self.params).base_dict
+        self.assertEqual(query["query_list"][0]["table_id"], "bklog_index_set_42_v4_clustered")
+        raw = self.start_patch(MODULE + ".UnifyQueryApi.query_ts_raw", return_value={"list": []})
+        policy = self.start_patch(MODULE + ".TransferApi.get_result_table_storage")
+        self.handler._signature_patterns(["a"])
+        self.assertEqual(raw.call_args.args[0]["query_list"][0]["table_id"], "bklog_index_set_42_v4_pattern")
+        policy.assert_not_called()
+
     def test_append_drilldown_preserves_business_field_and_resolves_signature(self):
         config = {**self.runtime.active_config, "result_mode": "append"}
         for field in ("__dist_05", "signature", "__log_signature"):

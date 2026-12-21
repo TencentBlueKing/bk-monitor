@@ -87,6 +87,15 @@ class QuixClusteringHandler:
         self.index_set = log_index_set
         self.index_set_id = log_index_set.index_set_id
 
+    @staticmethod
+    def _check_lifecycle(runtime):
+        if runtime and runtime.is_bkdata:
+            raise QuixClusteringParamsInvalidException(
+                QuixClusteringParamsInvalidException.MESSAGE.format(
+                    detail=_("已接管的数据平台聚类任务暂不支持停用或重新开启")
+                )
+            )
+
     def enable(self, params: dict) -> dict:
         from apps.log_clustering.handlers.clustering_config import ClusteringConfigHandler
         from apps.log_clustering.tasks.quix import run_quix_clustering_operation
@@ -95,6 +104,7 @@ class QuixClusteringHandler:
             ClusteringConfigHasExistException.MESSAGE.format(index_set_id=self.index_set_id)
         )
         runtime = LogClusteringRuntime.objects.filter(index_set_id=self.index_set_id).first()
+        self._check_lifecycle(runtime)
         if runtime and self._should_restart_existing_task(runtime):
             # BKFara 按 index_id 只保留一个任务。停用只是 STOPPED，原任务还在，再次接入必须重开它。
             return self._restart_existing_task()
@@ -201,10 +211,15 @@ class QuixClusteringHandler:
             filter_rules = params.get("filter_rules", business_config.filter_rules or [])
             clustering_fields = params.get("clustering_fields") or runtime.active_config["input_mapping"]["log"]
             clustering_config = build_clustering_config(clustering_fields, filter_rules)
-            for key in ("result_mode", "kafka_cluster_id"):
+            for key in ("result_mode", "kafka_cluster_id", "clustered_rt", "pattern_rt"):
                 if key in runtime.active_config:
                     clustering_config[key] = runtime.active_config[key]
-            if clustering_config["input_mapping"] != runtime.active_config["input_mapping"]:
+            if runtime.is_bkdata and clustering_config != runtime.active_config:
+                fields = {field["field_name"] for field in self.index_set.get_fields()["fields"]}
+                required = {clustering_fields, *(rule["key"] for rule in clustering_config["log_filter"])}
+                if not required <= fields:
+                    raise QuixClusteringParamsInvalidException(_("聚类字段或过滤字段不在源索引集中"))
+            elif clustering_config["input_mapping"] != runtime.active_config["input_mapping"]:
                 collector = CollectorConfig.objects.get(collector_config_id=runtime.collector_config_id)
                 ClusteringConfigHandler.pre_check_fields(
                     fields=collector.get_etl_config()["fields"],
@@ -279,6 +294,7 @@ class QuixClusteringHandler:
         from apps.log_clustering.tasks.quix import run_quix_clustering_operation
 
         runtime = LogClusteringRuntime.objects.get(index_set_id=self.index_set_id)
+        self._check_lifecycle(runtime)
         operation = None
         if runtime.phase == ClusteringRuntimePhaseEnum.DISABLING.value:
             # 续跑沿用已固定的候选边界
@@ -303,6 +319,7 @@ class QuixClusteringHandler:
 
     def get_disable_preview(self) -> dict:
         """停用前展示将删除的告警策略与订阅数量，实际删除以执行时的存量为准"""
+        self._check_lifecycle(LogClusteringRuntime.objects.filter(index_set_id=self.index_set_id).first())
         return ClusteringAlertCleaner(self.index_set_id).preview()
 
     @transaction.atomic
@@ -311,6 +328,7 @@ class QuixClusteringHandler:
         from apps.log_clustering.tasks.quix import run_quix_clustering_operation
 
         runtime = LogClusteringRuntime.objects.select_for_update().get(index_set_id=self.index_set_id)
+        self._check_lifecycle(runtime)
         if not runtime.sink or not runtime.bkfara_task_id:
             detail = (
                 _("未建立聚类 Sink 绑定，请通过开启入口接入聚类")
@@ -439,7 +457,7 @@ class QuixClusteringHandler:
             else {"status": status_code.PENDING, "message": _("等待执行")}
         )
         phase = runtime.phase
-        can_reopen = bool(runtime.sink and runtime.bkfara_task_id)
+        can_reopen = not runtime.is_bkdata and bool(runtime.sink and runtime.bkfara_task_id)
         if (
             phase == ClusteringRuntimePhaseEnum.DISABLING.value
             and operation
@@ -465,7 +483,7 @@ class QuixClusteringHandler:
         """只续跑页面看到的失败操作，沿用它保存的请求和已完成步骤。"""
         from apps.log_clustering.tasks.quix import run_quix_clustering_operation
 
-        LogClusteringRuntime.objects.select_for_update().get(index_set_id=self.index_set_id)
+        runtime = LogClusteringRuntime.objects.select_for_update().get(index_set_id=self.index_set_id)
         operation = LogClusteringOperation.objects.select_for_update().filter(index_set_id=self.index_set_id).last()
         if (
             not operation
@@ -473,6 +491,11 @@ class QuixClusteringHandler:
             or operation.status != ClusteringOperationStatusEnum.FAILED.value
         ):
             raise QuixClusteringParamsInvalidException(_("只能重试当前失败的聚类操作，请刷新状态"))
+        if operation.operation_type not in (
+            ClusteringOperationTypeEnum.UPDATE.value,
+            ClusteringOperationTypeEnum.UPDATE_MODEL.value,
+        ):
+            self._check_lifecycle(runtime)
         operation.status = ClusteringOperationStatusEnum.PENDING.value
         operation.retry_count = 0
         operation.last_error = ""
