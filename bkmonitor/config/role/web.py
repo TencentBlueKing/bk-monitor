@@ -111,6 +111,8 @@ MIDDLEWARE = (
     "bkm_space.middleware.ParamInjectMiddleware",
     "bkmonitor.middlewares.prometheus.MetricsAfterMiddleware",  # 必须放到最后面
 )
+if locals().get("CORS_MIDDLEWARE_ENABLED", False):
+    MIDDLEWARE = ("corsheaders.middleware.CorsMiddleware",) + MIDDLEWARE
 
 
 DATABASES = locals()["DATABASES"]

@@ -207,10 +207,14 @@ class TestCorsConfigHelpers(TestCase):
         origins, regexes = build_cors_origin_settings(
             "https://PAAS.example.test/o/bk_monitorv3/",
             "https://paas.example.test/other",
-            "https://*.sub.example.test:8443|http://127.0.0.1:8080",
-            "https://user:pass@bad.example.test|https://*.com|ftp://bad.example.test|https://*bad.example.test",
+            "https://*.sub.example.test:8443|http://127.0.0.1:8080,https://comma.example.test/",
+            "https://user:pass@bad.example.test|https://*.com|ftp://bad.example.test|https://*bad.example.test|"
+            "http://:8080|http://badport.example.test:70000",
         )
-        self.assertEqual(origins, ["https://paas.example.test", "http://127.0.0.1:8080"])
+        self.assertEqual(
+            origins,
+            ["https://paas.example.test", "http://127.0.0.1:8080", "https://comma.example.test"],
+        )
         self.assertEqual(len(regexes), 1)
         pattern = re.compile(regexes[0])
         self.assertIsNotNone(pattern.match("https://a.sub.example.test:8443"))
@@ -324,10 +328,13 @@ class TestUptimeCheckScriptRendering(TestCase):
         self.assertIn("printf '%s\\n'", linux_script)
         self.assertNotIn("cat <<", linux_script)
 
-        win_script = client.render_context(windows_system_info, "script_content", sample_yml, r"c:\gse")
+        win_script = client.render_context(
+            windows_system_info, "script_content", sample_yml, r"D:\Program Files\gse"
+        )
         self.assertIn("-----BEGIN CERTIFICATE-----", win_script)
         self.assertIn("certutil.exe", win_script)
-        self.assertIn("bkmonitorbeat.exe", win_script)
+        self.assertIn('cd /d "D:\\Program Files\\gse\\plugins\\bin"', win_script)
+        self.assertIn('bkmonitorbeat.exe -T  -c "', win_script)
 
     def test_uptime_check_test_task_filters_nodes_by_biz_common_and_scope(self):
         from core.drf_resource.exceptions import CustomException
@@ -731,11 +738,103 @@ class TestAuthAndViewsValidation(TestCase):
             alert_view.check_permissions(alert_view.request)
 
         ep_view = EventPluginViewSet()
+        ep_view.action = "list"
         ep_view.request = SimpleNamespace(
             method="GET", biz_id=None, query_params={"bk_biz_id": "2"}, data={}, authenticators=[]
         )
         with self.assertRaises(drf_exceptions.PermissionDenied):
             ep_view.check_permissions(ep_view.request)
+
+    def test_event_plugin_viewset_write_and_token_permission_boundaries(self):
+        from core.errors.iam import PermissionDeniedError
+        from fta_web.event_plugin import resources as ep_resources
+        from fta_web.event_plugin import views as ep_views
+
+        # Write actions on plugin definitions never fall back to MANAGE_COLLECTION even when bk_biz_id is omitted/set
+        for method, action_name, biz_id in [
+            ("POST", "create", None),
+            ("PUT", "update", None),
+            ("DELETE", "destroy", None),
+            ("POST", "create", "2"),
+            ("PUT", "update", "2"),
+            ("DELETE", "destroy", "2"),
+            ("POST", "import", None),
+            ("POST", "import", "0"),
+            ("POST", "instance/install", None),
+            ("PUT", "instance", "0"),
+            ("GET", "instance/token", None),
+            ("GET", "instance/token", "0"),
+        ]:
+            ep_view = ep_views.EventPluginViewSet()
+            ep_view.action = action_name
+            ep_view.request = SimpleNamespace(
+                method=method,
+                biz_id=biz_id,
+                query_params={},
+                data={},
+                authenticators=[],
+                user=SimpleNamespace(username="tester"),
+            )
+            with mock.patch.object(
+                ep_views.IAMPermission, "has_permission", side_effect=PermissionDeniedError("denied")
+            ), mock.patch.object(ep_views.BusinessActionPermission, "has_permission", return_value=True) as biz_perm:
+                with self.assertRaises(PermissionDeniedError):
+                    ep_view.check_permissions(ep_view.request)
+                biz_perm.assert_not_called()
+
+        # Business-scoped import with non-zero biz_id falls back to MANAGE_COLLECTION
+        ep_view = ep_views.EventPluginViewSet()
+        ep_view.action = "import"
+        ep_view.request = SimpleNamespace(
+            method="POST",
+            biz_id="2",
+            query_params={},
+            data={"bk_biz_id": "2"},
+            authenticators=[],
+            user=SimpleNamespace(username="tester"),
+        )
+        with mock.patch.object(
+            ep_views.IAMPermission, "has_permission", side_effect=PermissionDeniedError("denied")
+        ), mock.patch.object(ep_views.BusinessActionPermission, "has_permission", return_value=True) as biz_perm:
+            ep_view.check_permissions(ep_view.request)
+            biz_perm.assert_called_once()
+
+        # GetEventPluginTokenResource blocks cross-business token access (including biz_id alias via request)
+        foreign_instance = SimpleNamespace(id=10, bk_biz_id=9, data_id=100, token="secret", ingest_config={})
+        with mock.patch.object(ep_resources.EventPluginInstance.objects, "get", return_value=foreign_instance):
+            with self.assertRaises(ep_resources.EventPluginInstance.DoesNotExist):
+                ep_resources.GetEventPluginTokenResource().perform_request({"id": "10", "bk_biz_id": 2})
+            with mock.patch.object(ep_resources, "get_request", return_value=SimpleNamespace(biz_id="2")):
+                with self.assertRaises(ep_resources.EventPluginInstance.DoesNotExist):
+                    ep_resources.GetEventPluginTokenResource().perform_request({"id": "10"})
+            # Matching biz_id succeeds
+            res = ep_resources.GetEventPluginTokenResource().perform_request({"id": "10", "bk_biz_id": 9})
+            self.assertEqual(res, {"token": "secret"})
+
+        # event_plugin_media allows MANAGE_COLLECTION fallback and sandboxes XML responses
+        req = SimpleNamespace(user=SimpleNamespace(username="tester"))
+        biz_plugin = SimpleNamespace(bk_biz_id=2, version="1.0.0")
+        xml_bytes = b"<root/>"
+        fake_xml = FileResponse(io.BytesIO(xml_bytes), filename="info.xml", content_type="application/xml")
+        with mock.patch.object(ep_views.EventPluginV2.objects, "get", return_value=biz_plugin), mock.patch.object(
+            ep_views, "Permission"
+        ) as perm_cls, mock.patch.object(
+            ep_views.resource.event_plugin,
+            "get_event_plugin",
+            return_value={"package_dir": "pkg", "ingest_config": {}},
+        ), mock.patch.object(
+            ep_views.resource.event_plugin,
+            "get_event_plugin_instance",
+            return_value={"instances": []},
+        ), mock.patch.object(
+            ep_views.PackageHandler, "get_media_root", return_value="/tmp"
+        ), mock.patch.object(
+            ep_views, "serve", return_value=fake_xml
+        ):
+            perm_cls.return_value.is_allowed_by_biz.side_effect = [False, True]
+            resp = ep_views.event_plugin_media(req, plugin_id="demo", path="info.xml")
+        self.assertEqual(resp["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(resp["Content-Security-Policy"], "sandbox")
 
     def test_as_code_and_plugin_and_export_import_archive_integration(self):
         from rest_framework.exceptions import ValidationError
@@ -804,3 +903,35 @@ class TestAuthAndViewsValidation(TestCase):
                     plugin_res.un_tar_gz_file(io.BytesIO(b""))
         finally:
             shutil.rmtree(plugin_res.tmp_path, ignore_errors=True)
+
+        # Additional extractors: event_plugin handler, file_manager, datadog manager
+        from core.errors.event_plugin import PluginParseError as EventPluginParseError
+        from fta_web.event_plugin.handler import PackageHandler
+        from monitor_web.commons.file_manager import (
+            FileManagerException,
+            PluginFileManager,
+        )
+        from monitor_web.plugin.manager.datadog import DataDogPluginManager
+
+        with mock.patch(
+            "fta_web.event_plugin.handler.iter_archive_files", side_effect=ArchiveLimitError("limit")
+        ):
+            with self.assertRaises(EventPluginParseError):
+                PackageHandler.from_tar_file(io.BytesIO(b""))
+
+        with mock.patch(
+            "monitor_web.commons.file_manager.extract_archive_to_dir", side_effect=ArchiveLimitError("limit")
+        ):
+            with self.assertRaises(FileManagerException):
+                PluginFileManager.extract_file(io.BytesIO(b""), "/tmp/unused")
+
+        dd_zip = _make_zip([("a.txt", b"12345"), ("b.txt", b"67890")])
+        tmp_dd = tempfile.mkdtemp()
+        try:
+            with zipfile.ZipFile(dd_zip, "r") as zf:
+                with self.assertRaises(ArchiveLimitError):
+                    DataDogPluginManager._safe_extractall(zf, tmp_dd, max_bytes=8)
+                with self.assertRaises(ArchiveLimitError):
+                    DataDogPluginManager._safe_extractall(zf, tmp_dd, max_members=1)
+        finally:
+            shutil.rmtree(tmp_dd, ignore_errors=True)

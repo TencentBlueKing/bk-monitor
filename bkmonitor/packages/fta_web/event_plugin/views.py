@@ -41,9 +41,21 @@ UNSUPPORTED_TEMPLATE_TAGS = re.compile(r"\{%\s*(load|debug|ssi|include|extends|i
 
 
 class EventPluginViewSet(ResourceViewSet):
+    BUSINESS_WRITE_ACTIONS = {
+        "import",
+        "instance/install",
+        "instance",
+        "instance/disable_collect",
+    }
+
     def check_permissions(self, request):
-        if self.request.method in permissions.SAFE_METHODS:
-            permission = BusinessActionPermission([ActionEnum.VIEW_BUSINESS])
+        is_safe_method = self.request.method in permissions.SAFE_METHODS
+        has_biz_scope = bool(request.biz_id) and str(request.biz_id) != "0"
+        if is_safe_method:
+            if self.action == "instance/token" and not has_biz_scope:
+                permission = IAMPermission([ActionEnum.MANAGE_GLOBAL_SETTING])
+            else:
+                permission = BusinessActionPermission([ActionEnum.VIEW_BUSINESS])
             # 有采集管理权限的人员，也可以接入告警源
         else:
             permission = IAMPermission([ActionEnum.MANAGE_GLOBAL_SETTING])
@@ -52,6 +64,10 @@ class EventPluginViewSet(ResourceViewSet):
                 self.permission_denied(request)
             return
         except PermissionDeniedError:
+            if not is_safe_method and (self.action not in self.BUSINESS_WRITE_ACTIONS or not has_biz_scope):
+                raise
+            if is_safe_method and self.action == "instance/token" and not has_biz_scope:
+                raise
             permission = BusinessActionPermission([ActionEnum.MANAGE_COLLECTION])
         if not permission.has_permission(request, self):
             self.permission_denied(request)
@@ -100,10 +116,13 @@ def event_plugin_media(request, *args, **kwargs):
     """
     plugin_id = kwargs.pop("plugin_id")
     plugin_obj = EventPluginV2.objects.get(plugin_id=plugin_id, is_latest=True)
-    if plugin_obj.bk_biz_id and not Permission(request=request).is_allowed_by_biz(
-        plugin_obj.bk_biz_id, ActionEnum.VIEW_BUSINESS
-    ):
-        return HttpResponseForbidden()
+    if plugin_obj.bk_biz_id:
+        media_permission = Permission(request=request)
+        if not (
+            media_permission.is_allowed_by_biz(plugin_obj.bk_biz_id, ActionEnum.VIEW_BUSINESS)
+            or media_permission.is_allowed_by_biz(plugin_obj.bk_biz_id, ActionEnum.MANAGE_COLLECTION)
+        ):
+            return HttpResponseForbidden()
     plugin = resource.event_plugin.get_event_plugin(plugin_id=plugin_id, version=plugin_obj.version)
     plugin_instances = resource.event_plugin.get_event_plugin_instance(
         plugin_id=plugin_id, bk_biz_id=plugin_obj.bk_biz_id, version=plugin_obj.version
@@ -148,6 +167,6 @@ def event_plugin_media(request, *args, **kwargs):
         response = StreamingHttpResponse([content], content_type=content_type)
     response["X-Content-Type-Options"] = "nosniff"
     media_type = response.get("Content-Type", "").partition(";")[0].strip().lower()
-    if media_type in {"text/html", "application/xhtml+xml", "image/svg+xml"}:
+    if media_type in {"text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml"}:
         response["Content-Security-Policy"] = "sandbox"
     return response

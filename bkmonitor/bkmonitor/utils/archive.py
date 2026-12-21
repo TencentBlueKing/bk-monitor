@@ -27,7 +27,11 @@ class ArchiveLimitError(ValueError):
     """The archive exceeds parser limits or contains an unsupported entry."""
 
 
-def _check_zip_directory_limits(file: BinaryIO, max_members: int, max_metadata_bytes: int):
+def check_zip_directory_limits(
+    file: BinaryIO,
+    max_members: int = MAX_ARCHIVE_MEMBERS,
+    max_metadata_bytes: int = MAX_ARCHIVE_METADATA_BYTES,
+):
     # ZipFile allocates the central directory before exposing infolist().
     record = zipfile._EndRecData(file)
     if record is None:
@@ -99,7 +103,7 @@ def _bounded_tar_info(remaining_metadata_bytes: int) -> Type[tarfile.TarInfo]:
             if self.size:
                 raise ArchiveLimitError(_("导入包非普通文件不能包含数据"))
 
-        def _proc_gnusparse_10(self, next_member, archive, pax_headers):
+        def _proc_gnusparse_10(self, next_member, pax_headers, archive):
             # This type stores its sparse map outside the bounded PAX header.
             raise ArchiveLimitError(_("导入包不支持稀疏文件"))
 
@@ -147,7 +151,7 @@ def _iter_archive_streams(
         remaining_bytes -= size
 
     if is_zip:
-        _check_zip_directory_limits(file, max_members, max_metadata_bytes)
+        check_zip_directory_limits(file, max_members, max_metadata_bytes)
         with zipfile.ZipFile(file, "r") as archive:
             for member in archive.infolist():
                 if member.filename.endswith("/"):

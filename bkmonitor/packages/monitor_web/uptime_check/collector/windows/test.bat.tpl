@@ -1,6 +1,6 @@
 @echo off
 echo {{ divide_symbol | safe }}
-if not exist {{ download_path | safe }} md {{ download_path | safe }}
+if not exist "{{ download_path | safe }}" md "{{ download_path | safe }}"
 
 set "config_b64=%TEMP%\bkmonitorbeat_{{ temporary_file_id }}.b64"
 (
@@ -14,6 +14,6 @@ set "config_status=%ERRORLEVEL%"
 del /q "%config_b64%"
 if not "%config_status%"=="0" exit /b %config_status%
 
-cd {{ setup_path | safe }}
+cd /d "{{ setup_path | safe }}"
 
-bkmonitorbeat.exe -T  -c {{ test_config_file_path | safe }} || exit 1
+bkmonitorbeat.exe -T  -c "{{ test_config_file_path | safe }}" || exit 1

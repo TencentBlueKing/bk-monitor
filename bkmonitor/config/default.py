@@ -22,6 +22,7 @@ from bkcrypto.symmetric.options import AESSymmetricOptions, SM4SymmetricOptions
 from bkcrypto.utils.convertors import Base64Convertor
 from blueapps.conf.default_settings import *  # noqa
 from blueapps.conf.log import get_logging_config_dict
+from corsheaders.defaults import default_headers as _cors_default_headers
 from django.utils.translation import gettext_lazy as _
 
 from bkmonitor.utils.i18n import TranslateDict
@@ -1122,20 +1123,22 @@ def build_cors_origin_settings(*candidate_sources: str) -> Tuple[List[str], List
     for source in candidate_sources:
         if not source:
             continue
-        for raw_item in str(source).split("|"):
+        for raw_item in re.split(r"[|,]", str(source)):
             candidate = raw_item.strip()
             if not candidate:
                 continue
             parsed = urlsplit(candidate)
             scheme = parsed.scheme.lower()
             netloc = parsed.netloc.strip()
-            if scheme not in ("http", "https") or not netloc:
+            if scheme not in ("http", "https") or not netloc or not parsed.hostname:
                 continue
             if "@" in netloc or parsed.username is not None or parsed.password is not None:
                 continue
             try:
                 port = parsed.port
             except ValueError:
+                continue
+            if port is not None and not (1 <= port <= 65535):
                 continue
 
             if "*" in netloc:
@@ -1171,9 +1174,14 @@ def resolve_cors_allow_all(allow_all_env: Optional[str], allowed_origins_env: Op
 
 
 _cors_allowed_origins_env = os.environ.get("BKAPP_CORS_ALLOWED_ORIGINS", "")
+_cors_allow_all_origins_env = os.environ.get("BKAPP_CORS_ALLOW_ALL_ORIGINS")
+CORS_MIDDLEWARE_ENABLED = bool(
+    (_cors_allowed_origins_env or "").strip() or (_cors_allow_all_origins_env or "").strip()
+)
 CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOW_HEADERS = list(_cors_default_headers) + ["source-app", "traceparent", "x-async-task"]
 CORS_ORIGIN_ALLOW_ALL = resolve_cors_allow_all(
-    os.environ.get("BKAPP_CORS_ALLOW_ALL_ORIGINS"),
+    _cors_allow_all_origins_env,
     _cors_allowed_origins_env,
 )
 CORS_ORIGIN_WHITELIST, CORS_ORIGIN_REGEX_WHITELIST = build_cors_origin_settings(

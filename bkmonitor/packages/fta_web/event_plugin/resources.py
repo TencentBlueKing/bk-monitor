@@ -36,6 +36,7 @@ from bkmonitor.models import EventPluginV2 as EventPlugin
 from bkmonitor.models import PluginMainType, PluginType, Scenario
 from bkmonitor.models.fta import PluginStatus
 from bkmonitor.utils.cipher import transform_data_id_to_token
+from bkmonitor.utils.request import get_request
 from bkmonitor.utils.serializers import StringSplitListField
 from bkmonitor.utils.template import jinja_render
 from bkmonitor.utils.time_tools import utc2biz_str
@@ -589,9 +590,20 @@ class GetEventPluginTokenResource(Resource):
 
     class RequestSerializer(serializers.Serializer):
         id = serializers.CharField(label="安装插件配置ID")
+        bk_biz_id = serializers.IntegerField(required=False, label="业务ID")
 
     def perform_request(self, validated_data):
         instance = EventPluginInstance.objects.get(id=validated_data["id"])
+        bk_biz_id = validated_data.get("bk_biz_id")
+        if bk_biz_id in (None, ""):
+            bk_biz_id = getattr(get_request(peaceful=True), "biz_id", None)
+        if (
+            bk_biz_id not in (None, "")
+            and str(bk_biz_id) != "0"
+            and instance.bk_biz_id
+            and str(instance.bk_biz_id) != str(bk_biz_id)
+        ):
+            raise EventPluginInstance.DoesNotExist()
         if not instance.data_id:
             raise DataIDNotSetError()
 

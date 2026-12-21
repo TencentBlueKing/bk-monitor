@@ -489,11 +489,19 @@ class TestTaskResource(Resource):
                 if not failed_content_list:
                     ok_result.append(RESULT_MSG["0"])
                 else:
-                    q_params = Q(bk_host_id=success_info["bk_host_id"])
-                    if success_info["ip"]:
-                        q_params = Q(ip=success_info["ip"]) | Q(bk_host_id=success_info["bk_host_id"])
-                    node = all_nodes.filter(q_params).first()
-                    fail_result.append("node:{node}, log:{log}".format(node=node.name, log=" | ".join(error_message)))
+                    matched_node = next(
+                        (
+                            item
+                            for item in allowed_nodes
+                            if item.bk_host_id == success_info["bk_host_id"]
+                            or (success_info["ip"] and item.ip == success_info["ip"])
+                        ),
+                        None,
+                    )
+                    node_name = matched_node.name if matched_node else (
+                        success_info["ip"] or success_info["bk_host_id"]
+                    )
+                    fail_result.append("node:{node}, log:{log}".format(node=node_name, log=" | ".join(error_message)))
 
             if len(fail_result):
                 raise CustomException("\n".join(fail_result))
