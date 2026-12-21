@@ -63,12 +63,15 @@ class DynamicSettings:
         """第一层缓存：内存缓存（locmem）"""
         return locmem_cache
 
+    @property
+    def _redis_cache(self):
+        """保留默认 Redis 入口，供二次确认策略等调用方清除配置缓存。"""
+        return redis_cache if self.has_redis_cache else None
+
     def _redis_cache_for(self, name):
         """可为个别配置指定同一 Redis 的短超时连接池，其余配置沿用原连接。"""
-        if not self.has_redis_cache:
-            return None
         alias = self._redis_aliases.get(name)
-        return caches[alias] if alias else redis_cache
+        return caches[alias] if alias and self.has_redis_cache else self._redis_cache
 
     def serialize(self, value):
         """序列化值（仅用于 Redis）"""
@@ -101,12 +104,13 @@ class DynamicSettings:
                     locmem.set(name, deserialized_value, self.__cache_expires__)
                 return deserialized_value
 
-        # 第三层：从数据库获取。DB 异常时只使用默认值，不缓存，避免短暂抖动污染后续读取。
+        # 第三层：从数据库获取。读取失败时不缓存回退值，下一次请求可立即重试。
         try:
             value = self._global_config_model.get(name, value, raise_exception=True)
         except Exception:
-            logger.warning("get dynamic setting %s from db failed, using default without cache", name, exc_info=True)
-            return value
+            logger.warning("get dynamic setting %s from db failed, using fallback without cache", name, exc_info=True)
+            # 无法确认管理员是否关闭了目录缓存时，禁止跨请求复用。正常缺省仍使用配置默认值。
+            return 0 if name == "MCP_LOG_INDEX_CATALOG_TTL" else value
 
         # 同时写入两层缓存
         if locmem:

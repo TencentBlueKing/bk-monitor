@@ -129,6 +129,65 @@ def test_dynamic_ttl_uses_catalog_pool_only_for_this_setting(monkeypatch):
     default.delete.assert_not_called()
 
 
+def test_catalog_pool_preserves_double_check_cache_invalidation(monkeypatch):
+    from bkmonitor.utils import dynamic_settings
+    from config.role.api import DYNAMIC_SETTINGS_REDIS_ALIASES
+    from kernel_api.rpc.functions.bkm_cli import double_check_strategy
+
+    locmem, default, catalog = Mock(), Mock(), Mock()
+    monkeypatch.setattr(dynamic_settings, "locmem_cache", locmem)
+    monkeypatch.setattr(dynamic_settings, "redis_cache", default)
+    monkeypatch.setattr(dynamic_settings, "caches", {"mcp_log_catalog": catalog})
+    wrapped = SimpleNamespace(DYNAMIC_SETTINGS_REDIS_ALIASES=DYNAMIC_SETTINGS_REDIS_ALIASES)
+    proxy = dynamic_settings.DynamicSettings(wrapped, Mock())
+    monkeypatch.setattr(double_check_strategy, "settings", SimpleNamespace(_wrapped=proxy))
+
+    double_check_strategy._clear_dynamic_setting_cache(double_check_strategy.CONFIG_KEY)
+    locmem.delete.assert_called_once_with(double_check_strategy.CONFIG_KEY)
+    default.delete.assert_called_once_with(double_check_strategy.CONFIG_KEY)
+    catalog.delete.assert_not_called()
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_ttl_db_failure_bypasses_snapshot_without_caching_fallback(log_read, shared_cache, monkeypatch, warm):
+    from bkmonitor.utils import dynamic_settings
+    from config.role.api import DYNAMIC_SETTINGS_REDIS_ALIASES
+
+    if warm:
+        log_read.execute()
+        log_read.catalog.reset_mock()
+        shared_cache.add.reset_mock()
+    locmem = LocMemCache("synthetic-dynamic-settings", {})
+    locmem.clear()
+    default = Mock()
+    default.has_key.return_value = False
+    monkeypatch.setattr(dynamic_settings, "locmem_cache", locmem)
+    monkeypatch.setattr(dynamic_settings, "redis_cache", default)
+    monkeypatch.setattr(dynamic_settings, "caches", {"mcp_log_catalog": shared_cache})
+    wrapped = SimpleNamespace(
+        CACHES=log_catalog.settings.CACHES,
+        MCP_LOG_INDEX_CATALOG_TTL=30,
+        MCP_MAX_RESPONSE_BYTES=100,
+        DYNAMIC_SETTINGS_REDIS_ALIASES=DYNAMIC_SETTINGS_REDIS_ALIASES,
+    )
+    model = Mock()
+    model.get.side_effect = TimeoutError
+    proxy = dynamic_settings.DynamicSettings(wrapped, model)
+    monkeypatch.setattr(log_catalog, "settings", proxy)
+
+    # 无论目录快照是否已存在，配置库持续异常时每次都应回源，且不写入临时回退值。
+    log_read.execute()
+    log_read.execute()
+    assert log_read.catalog.call_count == 2
+    shared_cache.add.assert_not_called()
+    assert not locmem.has_key("MCP_LOG_INDEX_CATALOG_TTL")
+    assert not shared_cache.has_key("MCP_LOG_INDEX_CATALOG_TTL")
+    assert proxy.MCP_MAX_RESPONSE_BYTES == 100
+    model.get.side_effect = lambda name, default, **kwargs: default
+    assert proxy.MCP_LOG_INDEX_CATALOG_TTL == 30
+    model.get.assert_called_with("MCP_LOG_INDEX_CATALOG_TTL", 30, raise_exception=True)
+
+
 def test_one_catalog_lookup_per_native_execution_with_cache_disabled(log_read):
     assert log_read.execute() == {"list": []}
     log_read.catalog.assert_called_once_with(log_read.request.user, 7)
