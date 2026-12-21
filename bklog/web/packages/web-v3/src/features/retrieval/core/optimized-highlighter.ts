@@ -342,7 +342,7 @@ export default class OptimizedHighlighter {
   private hasSpecialChars(keyword: string): boolean {
     // 检查是否包含可能被 mark.js 当作单词边界处理的字符
     // 包括 : - _ 等，这些字符可能导致关键字被拆分成多个部分
-    return /[:;_-|]/.test(keyword);
+    return /[:;_\-|]/.test(keyword);
   }
 
   /**

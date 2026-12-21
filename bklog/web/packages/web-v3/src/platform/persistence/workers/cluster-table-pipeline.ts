@@ -207,7 +207,10 @@ const createFilterFn = (filterSort: ClusterFilterSort) => {
   const isRemarked = remark[0] === 'remarked';
   const includeNoOwner = owners.includes('no_owner');
   const namedOwners = owners.filter(item => item !== 'no_owner');
-  const namedOwnerSet = new Set(namedOwners);
+  const namedOwnerMap = namedOwners.reduce<Record<string, boolean>>(
+    (map, item) => Object.assign(map, { [item]: true }),
+    {},
+  );
   const filterOwners = owners.length > 0;
   const filterRemark = remark.length > 0;
 
@@ -216,7 +219,7 @@ const createFilterFn = (filterSort: ClusterFilterSort) => {
     if (filterOwners) {
       const ownerList = getOwnerList(item.data?.owners);
       const matchNoOwner = includeNoOwner && !hasAssignedOwner(ownerList);
-      const matchNamed = namedOwners.length > 0 && ownerList.some(owner => namedOwnerSet.has(owner));
+      const matchNamed = namedOwners.length > 0 && ownerList.some(owner => !!namedOwnerMap[owner]);
       result = matchNoOwner || matchNamed;
     }
     if (filterRemark && result) {

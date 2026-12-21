@@ -609,7 +609,7 @@ export default {
       } else if (this.isUnionSearch) {
         downRequestUrl = `/search/index_set/union_async_export/`;
       } else {
-        downRequestUrl = `/search/index_set/${encodeURIComponent(String(this.routerIndexSet))}/quick_export/`;
+        downRequestUrl = `/search/index_set/${this.routerIndexSet}/quick_export/`;
       }
       const data = {
         ...params,
@@ -657,7 +657,7 @@ export default {
         downRequestUrl = '/search/index_set/union_search/export/';
         Object.assign(params, { index_set_ids: this.unionIndexList });
       } else {
-        downRequestUrl = `/search/index_set/${encodeURIComponent(String(this.routerIndexSet))}/export/`;
+        downRequestUrl = `/search/index_set/${this.routerIndexSet}/export/`;
       }
       const data = {
         ...params,

@@ -7,7 +7,6 @@ export const getLocationQueryParams = (): Record<string, string> => {
     }
     const search = source.startsWith('?') ? source : `?${source}`;
     new URLSearchParams(search).forEach((value, key) => {
-      if (key === '__proto__' || key === 'constructor' || key === 'prototype') return;
       query[key] = value;
     });
   };

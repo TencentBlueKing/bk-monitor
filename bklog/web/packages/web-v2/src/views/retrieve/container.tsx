@@ -221,7 +221,7 @@ export default defineComponent({
               type: 'update-route-params',
               payload: { spaceUid, bkBizId },
             },
-            '*',
+            window.location.origin,
           );
         }
       },

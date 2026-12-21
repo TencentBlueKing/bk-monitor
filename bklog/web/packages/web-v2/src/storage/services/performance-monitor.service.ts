@@ -1764,21 +1764,18 @@ class PerformanceMonitorService {
       const now = Date.now();
       const raw = JSON.parse(localStorage.getItem(ACTIVE_TABS_KEY) || '{}');
       Object.keys(raw).forEach(tabId => {
-        if (tabId === '__proto__' || tabId === 'constructor' || tabId === 'prototype') return;
         if (now - Number(raw[tabId]?.updatedAt || 0) >= ACTIVE_TAB_TTL) delete raw[tabId];
       });
-      if (this.tabId !== '__proto__' && this.tabId !== 'constructor' && this.tabId !== 'prototype') {
-        raw[this.tabId] = {
-          sessionId: this.sessionId,
-          updatedAt: now,
-          reason,
-          href: window.location.href,
-          route: this.context.routeFullPath,
-          routeName: this.context.routeName,
-          visibilityState: document.visibilityState,
-          memory: this.getMemorySnapshot(),
-        };
-      }
+      raw[this.tabId] = {
+        sessionId: this.sessionId,
+        updatedAt: now,
+        reason,
+        href: window.location.href,
+        route: this.context.routeFullPath,
+        routeName: this.context.routeName,
+        visibilityState: document.visibilityState,
+        memory: this.getMemorySnapshot(),
+      };
       localStorage.setItem(ACTIVE_TABS_KEY, JSON.stringify(raw));
     } catch (error) {
       this.record('active-tab-update-failed', { reason, error: String(error) });
