@@ -2146,6 +2146,62 @@ def test_promql_suggestion_preserves_quoted_regex_before_splitting_windows_and_s
     assert result["suggestions"] == [f"check → {mixed} → retry", "verify"]
 
 
+@pytest.mark.parametrize("pattern", ["([0-9]{1,2})", "node[12]->(.*)", "node[5m]->(.*)"])
+def test_promql_suggestion_keeps_multiline_label_regex_and_neighboring_steps(pattern):
+    query = f'label_replace(\n  up, "dst", "$1", "src", "{pattern}")'
+    for value in (query, ["inspect", query, "retry"]):
+        result = _project_analysis({"handling_suggestions": value})
+        assert result["status"] == "available"
+        assert not result["summary"]
+        if isinstance(value, list):
+            before, shown, after = result["suggestions"]
+            assert (before, after) == ("inspect", "retry")
+        else:
+            (shown,) = result["suggestions"]
+        assert promql_parser.parse(shown).args[-1].val == pattern
+
+
+def test_promql_suggestion_multiline_label_arguments_keep_literal_text_and_redaction():
+    query = (
+        'label_join(\r\n  label_replace(rate(total{job="api",token="private_value"}[5m]),\r\n'
+        '    "dst", "$1", "src",\r\n    "node[12]->(.*)  suffix"\r\n  ),\r\n'
+        '  "key", "|", "dst", "zone"\r\n) > 0'
+    )
+    result = _project_analysis({"handling_suggestions": f"check -> {query} -> retry"})
+    (line,) = result["suggestions"]
+    before, shown, after = line.split(" → ")
+    assert (before, after) == ("check", "retry")
+    assert 'token="[REDACTED]"' in shown
+    assert "private_value" not in str(result)
+    assert promql_parser.parse(shown).lhs.args[0].args[-1].val == "node[12]->(.*)  suffix"
+
+
+def test_promql_suggestion_multiline_label_call_keeps_hashes_inside_strings_only():
+    query = 'label_replace\n(up, # choose label (\n "dst", "$1", "src", "node#2[12]->(.*)") > 0'
+    result = _project_analysis({"handling_suggestions": query})
+    (shown,) = result["suggestions"]
+    assert "choose label" not in shown
+    assert promql_parser.parse(shown).lhs.args[-1].val == "node#2[12]->(.*)"
+
+
+@pytest.mark.parametrize("first", ["label_replace(", "label_join(up,", 'label_replace(up, "unfinished'])
+def test_promql_suggestion_incomplete_multiline_label_call_does_not_merge_prose(first):
+    result = _project_analysis({"handling_suggestions": f"{first}\ncheck (primary)\nretry"})
+    assert result["suggestions"][-2:] == ["check (primary)", "retry"]
+
+
+def test_promql_suggestion_multiline_label_call_does_not_swallow_other_instructions():
+    extra = json.dumps({"zone": "west", "auth.token": "private_value"}, indent=2)
+    query = 'label_replace(\n up, "dst", "$1", "src", "token=private_value")'
+    prose = '检查 ("https://a.example.org", "https://b.example.org")'
+    result = _project_analysis({"handling_suggestions": ["inspect", query, prose, f"detail: {extra}", "retry"]})
+    first, urls, detail, last = result["suggestions"]
+    assert (first, last) == ("inspect", "retry")
+    assert urls == '检查 ("a.example.org", "b.example.org")'
+    assert "west" in detail and "REDACTED" in detail
+    assert "private_value" not in str(result)
+
+
 def test_promql_suggestion_keeps_raw_string_contents_without_markdown():
     query = 'label_replace(up, "dst", "$1", "src", `node[12]->(.*)`)'
     shown = _project_analysis({"handling_suggestions": query})["suggestions"][0]
