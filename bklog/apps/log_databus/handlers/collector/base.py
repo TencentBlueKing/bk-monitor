@@ -712,6 +712,21 @@ class CollectorHandler:
             collector_config.update({"parent_index_set_ids": parent_index_set_ids})
         return collector_config
 
+    def _check_inherited_storage_days(self, fields, retention, allocation_min_days):
+        # 详情读取早于采集项锁。对账后从当前结果表复核，不能用待切换的目标集群查询。
+        table_id = self.data.table_id
+        if not table_id:
+            raise StorageSnapshotChanged()
+        tables = TransferApi.get_result_table_storage(
+            params={"result_table_list": table_id, "storage_type": self.data.storage_cluster_type}
+        )
+        storage = (tables.get(table_id) or {}).get("storage_config") or {}
+        if "retention" in fields and str(get_storage_retention(storage)) != str(retention):
+            raise StorageSnapshotChanged()
+        # 未查到分层天数不能当成已关闭。显式提交的 0 不参与继承值校验。
+        if "allocation_min_days" in fields and str(storage.get("warm_phase_days")) != str(allocation_min_days):
+            raise StorageSnapshotChanged()
+
     @serialize_collector_update
     def custom_update(
         self,
@@ -744,6 +759,8 @@ class CollectorHandler:
                 "storage_replies" in preserve_storage_fields and storage_replies != self.data.storage_replies
             ):
                 raise StorageSnapshotChanged()
+            if "retention" in preserve_storage_fields or "allocation_min_days" in preserve_storage_fields:
+                self._check_inherited_storage_days(preserve_storage_fields, retention, allocation_min_days)
 
         collector_config_update = {
             "collector_config_name": collector_config_name,

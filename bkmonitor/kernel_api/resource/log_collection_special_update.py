@@ -129,15 +129,14 @@ class UpdateCustomReportResource(Resource):
                 continue
             try:
                 request_data[field] = fields[field].run_validation(value)
-                if field in ("storage_replies", "es_shards"):
-                    inherited.append(field)
+                inherited.append(field)
             except ValidationError:
                 raise ValidationError({field: "无法保留当前存储参数，请确认后显式指定该字段。"}) from None
 
         # 日志端会写回整组存储参数，原集群也必须校验回填后的最终组合。
         cluster = resolve_storage_cluster(bk_biz_id, request_data["storage_cluster_id"])
         validate_storage_update(request_data, cluster)
-        # 分片和副本来自采集项本地记录。日志端须在加锁对账后复核，不能把旧值当成显式变更。
+        # 日志端在加锁对账后按字段复核采集项和结果表，避免把旧值当成显式变更。
         if inherited:
             request_data["preserve_storage_fields"] = inherited
 

@@ -454,6 +454,55 @@ class TestCollectorUpdateGuard(TestCase):
             self.assertEqual((self.config.storage_shards_nums, self.config.storage_replies), (4, 1))
             self.assertEqual(submit.call_count, 2)
 
+    def test_sort_update_rechecks_inherited_storage_after_another_write(self):
+        with self._existing_custom_write() as (handler, remote, submit, _):
+            table = collector.TransferApi.get_result_table_storage.return_value[self.config.table_id]
+            table["storage_config"] = {"retention": 30, "warm_phase_days": 0}
+            with patch.object(
+                transfer.TransferApi, "get_cluster_info", return_value=[{"cluster_type": "elasticsearch"}]
+            ):
+                data = CustomUpdateSerializer(
+                    data={
+                        "collector_config_name": "edited",
+                        "storage_cluster_id": 2,
+                        "sort_fields": [],
+                        "retention": 30,
+                        "allocation_min_days": 0,
+                        "preserve_storage_fields": ["retention", "allocation_min_days"],
+                    }
+                )
+                self.assertTrue(data.is_valid(), data.errors)
+
+            # 排序请求已读取详情，另一个请求先把保留期改成 14 天。
+            submit.side_effect = remote.update
+            handler.custom_update(
+                collector_config_name="sample", category_id="application", storage_cluster_id=2, retention=14
+            )
+            table["storage_config"] = remote["default_storage_config"]
+            self.assertEqual(table["storage_config"]["retention"], 14)
+            with self.assertRaises(collector.StorageSnapshotChanged):
+                handler.custom_update(**data.validated_data)
+
+            data.validated_data["retention"] = 14
+            for storage in ({"retention": 14, "warm_phase_days": 3}, {}, {"retention": 14}):
+                with self.subTest(storage=storage):
+                    table["storage_config"] = storage
+                    with self.assertRaises(collector.StorageSnapshotChanged):
+                        handler.custom_update(**data.validated_data)
+            submit.assert_called_once()
+            self.config.refresh_from_db()
+            self.index.refresh_from_db()
+            self.assertEqual(self.config.collector_config_name, "sample")
+            self.assertEqual(self.index.sort_fields, ["sort_key"])
+
+            # 刷新后显式关闭冷热分层，不能把 0 当成缺省值。
+            table["storage_config"] = {"retention": 14, "warm_phase_days": 3}
+            data.validated_data["preserve_storage_fields"] = ["retention"]
+            handler.custom_update(**data.validated_data)
+            self.assertEqual(remote["default_storage_config"]["warm_phase_days"], 0)
+            self.index.refresh_from_db()
+            self.assertEqual(self.index.sort_fields, [])
+
     def test_storage_updates_read_clean_stash_after_recovery(self):
         for background in (False, True):
             with self.subTest(background=background), self._pending_custom_write() as (_, remote, submit, _):

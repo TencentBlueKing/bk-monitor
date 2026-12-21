@@ -1819,7 +1819,7 @@ class CustomUpdateSerializer(CustomCollectorBaseSerializer, PlatformIndexFieldsS
     )
     preserve_storage_fields = serializers.ListField(
         label=_("需核对原值的存储字段"),
-        child=serializers.ChoiceField(choices=("storage_replies", "es_shards")),
+        child=serializers.ChoiceField(choices=("retention", "allocation_min_days", "storage_replies", "es_shards")),
         required=False,
     )
     sort_fields = serializers.ListField(label=_("排序字段"), required=False, allow_empty=True)
