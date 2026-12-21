@@ -104,7 +104,7 @@ export default defineComponent({
 
     return () => {
       const { data } = props;
-      const statusMeta = data.status && VIEW_STATUS_META[data.status];
+      const statusMeta = VIEW_STATUS_META[data.status] ?? VIEW_STATUS_META.ended;
       const countTip = t('该 View 含有 {0} 个事件，其中有 {1} 个异常', [data.eventCount, data.errorCount]);
 
       return (
@@ -132,12 +132,10 @@ export default defineComponent({
                 v-overflow-tips={{ placement: 'bottom' }}
               />
               {data.isCurrent ? <span class='current-span-tag'>{t('当前 Span')}</span> : null}
-              {statusMeta ? (
-                <span class={['view-status', statusMeta.className]}>
-                  <i class='status-dot' />
-                  {t(statusMeta.label)}
-                </span>
-              ) : null}
+              <span class={['view-status', statusMeta.className]}>
+                <i class='status-dot' />
+                {t(statusMeta.label)}
+              </span>
               {data.loadingType ? (
                 <span class='view-tag'>
                   <i class={['icon-monitor', RUM_VIEW_LOADING_TYPE_ICONS[data.loadingTypeValue] ?? 'icon-View']} />

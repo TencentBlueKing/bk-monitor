@@ -2332,7 +2332,6 @@ View 的 `origin_data.start_time` 取同组 View 快照中最小的有效 `start
 | 页面标题     | `origin_data.attributes.view.url_template`<br />`origin_data.span_name`                               | 优先取页面路径模板，缺失时取 Span 名称                    |
 | 页面链接     | `origin_data.attributes.view.url`                                                                     | 完整 URL                                                  |
 | 进入时间     | `origin_data.start_time`                                                                               | 微秒，展示为 `HH:mm:ss.SSS`                               |
-| 页面状态     | `sections.key_info.data.duration.status` | 缺失时仅单页查询可用 `$.status`，会话时间轴隐藏该页状态标签 |
 | View 排序    | `origin_data.start_time` | 按微秒时间戳切换升降序 |
 | 加载类型     | `origin_data.attributes.view.loading_type`<br />`sections.key_info.data.loading["attributes.view.loading_type"]`                                      | 展示枚举别名                                              |
 | 加载耗时     | `sections.key_info.data.loading["attributes.view.loading_time"]`                                      | 毫秒                                                      |
