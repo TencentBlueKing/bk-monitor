@@ -1278,6 +1278,101 @@ class TestAuthAndViewsValidation(TestCase):
         self.assertEqual(excluded_paths, [["a.json", "b.yaml"]])
         mock_delete_strategies.assert_called_once_with([])
 
+        # Single-file re-import of a legacy backslash strategy path that would become a snippet must abort before import
+        legacy_snippet_zip = SimpleUploadedFile(
+            "legacy_snippet.zip",
+            _make_zip([(r"configs/rule/snippets\cpu.json", b'{"name": "legacy"}')]).getvalue(),
+        )
+        legacy_task = SimpleNamespace(file=legacy_snippet_zip, result=None, save=mock.Mock())
+        legacy_strategy_qs = mock.MagicMock()
+        legacy_strategy_qs.values_list.return_value = [r"snippets\cpu.json"]
+        with mock.patch.object(as_code_res, "create_task_record", return_value=legacy_task), mock.patch(
+            "monitor_web.as_code.resources.StrategyModel.objects.filter", return_value=legacy_strategy_qs
+        ) as mock_legacy_filter, mock.patch.object(as_code_res, "import_config") as mock_import_cfg:
+            with self.assertRaises(ValidationError) as ctx:
+                as_code_res.perform_request(
+                    {
+                        "bk_biz_id": 2,
+                        "app": "as_code",
+                        "overwrite": False,
+                        "file": legacy_snippet_zip,
+                        "incremental": False,
+                    }
+                )
+        self.assertIn("配置片段", str(ctx.exception))
+        mock_legacy_filter.assert_called_once_with(bk_biz_id=2, app="as_code", path__in=[r"snippets\cpu.json"])
+        mock_import_cfg.assert_not_called()
+
+        # Single-file re-import of a legacy backslash strategy path whose normalized path changes also aborts safely
+        legacy_ops_tar = SimpleUploadedFile(
+            "legacy_ops.tar.gz",
+            _make_tar_gz([(r"configs/rule/ops\cpu.json", b'{"name": "legacy_ops"}')]).getvalue(),
+        )
+        legacy_ops_task = SimpleNamespace(file=legacy_ops_tar, result=None, save=mock.Mock())
+        legacy_ops_qs = mock.MagicMock()
+        legacy_ops_qs.values_list.return_value = [r"ops\cpu.json"]
+        with mock.patch.object(as_code_res, "create_task_record", return_value=legacy_ops_task), mock.patch(
+            "monitor_web.as_code.resources.StrategyModel.objects.filter", return_value=legacy_ops_qs
+        ), mock.patch.object(as_code_res, "import_config") as mock_import_cfg:
+            with self.assertRaises(ValidationError) as ctx:
+                as_code_res.perform_request(
+                    {
+                        "bk_biz_id": 2,
+                        "app": "as_code",
+                        "overwrite": False,
+                        "file": legacy_ops_tar,
+                        "incremental": False,
+                    }
+                )
+        self.assertIn("反斜杠", str(ctx.exception))
+        mock_import_cfg.assert_not_called()
+
+        # When no existing DB record uses the legacy backslash path, import proceeds normally
+        fresh_snippet_zip = SimpleUploadedFile(
+            "fresh_snippet.zip",
+            _make_zip([(r"configs/rule/snippets\cpu.json", b'{"name": "fresh"}')]).getvalue(),
+        )
+        fresh_task = SimpleNamespace(file=fresh_snippet_zip, result=None, save=mock.Mock())
+        empty_legacy_qs = mock.MagicMock()
+        empty_legacy_qs.values_list.return_value = []
+        with mock.patch.object(as_code_res, "create_task_record", return_value=fresh_task), mock.patch(
+            "monitor_web.as_code.resources.StrategyModel.objects.filter", return_value=empty_legacy_qs
+        ), mock.patch.object(as_code_res, "import_config", return_value={"result": True}) as mock_import_cfg:
+            res = as_code_res.perform_request(
+                {
+                    "bk_biz_id": 2,
+                    "app": "as_code",
+                    "overwrite": False,
+                    "file": fresh_snippet_zip,
+                    "incremental": False,
+                }
+            )
+        self.assertEqual(res, {"result": True})
+        mock_import_cfg.assert_called_once()
+
+        # Pure Windows ZIP path (configs\rule\win.yaml) triggers no legacy POSIX DB lookup
+        win_zip = SimpleUploadedFile(
+            "win.zip",
+            _make_zip([(r"configs\rule\win.yaml", b"name: win\n")]).getvalue(),
+        )
+        win_task = SimpleNamespace(file=win_zip, result=None, save=mock.Mock())
+        with mock.patch.object(as_code_res, "create_task_record", return_value=win_task), mock.patch(
+            "monitor_web.as_code.resources.StrategyModel.objects.filter"
+        ) as mock_win_filter, mock.patch.object(
+            as_code_res, "import_config", return_value={"result": True}
+        ) as mock_import_cfg:
+            as_code_res.perform_request(
+                {
+                    "bk_biz_id": 2,
+                    "app": "as_code",
+                    "overwrite": False,
+                    "file": win_zip,
+                    "incremental": False,
+                }
+            )
+        mock_win_filter.assert_not_called()
+        mock_import_cfg.assert_called_once()
+
         with mock.patch("monitor_web.as_code.resources.iter_archive_files", side_effect=ArchiveLimitError("limit")):
             with self.assertRaises(ValidationError):
                 as_code_res.decompression_and_read(SimpleUploadedFile("demo.zip", b"x"))
