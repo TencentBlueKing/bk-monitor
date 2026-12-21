@@ -425,7 +425,6 @@
   import { mapState as mapPiniaState } from 'pinia';
 
 
-import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
@@ -437,7 +436,7 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
   import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
   import { useIntroResize } from '@/shared/composables/use-intro-resize';
   import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
-  import { createChangeDetector } from '@/shared/lib/change-detector';
+  import { combineDetectors, createChangeDetector } from '@/shared/lib/change-detector';
   import { getCurrentInstance } from 'vue';
   import { useStorageClusterForm } from '@/features/collection/composables/use-storage-cluster-form';
 
@@ -464,14 +463,7 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
       // 新建时链路和过期时间分别异步填充，不能重新采集其他已输入的字段。
       const linkDetector = createChangeDetector(() => proxy.formData.data_link_id ?? '');
       const retentionDetector = createChangeDetector(() => String(proxy.formData.retention || proxy.defaultRetention));
-      const detector = {
-        hasChanges: () => formDetector.hasChanges() || linkDetector.hasChanges() || retentionDetector.hasChanges(),
-        captureBaseline() {
-          formDetector.captureBaseline();
-          linkDetector.captureBaseline();
-          retentionDetector.captureBaseline();
-        },
-      };
+      const detector = combineDetectors(formDetector, linkDetector, retentionDetector);
       usePageChangeDetector(detector);
       return {
         ...useIntroResize(400),
@@ -502,11 +494,11 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
         storageList: [], // 存储集群
         selectedStorageCluster: {}, // 选择的es集群
         isOpenWindow: true, // 是否展开使用列表
-        isSubmit: false, // 是否提交
         containerLoading: false, // 全局loading
         pageSkeletonZIndex: Z_INDEX_LAYERS.PAGE_TOP,
         isEdit: false, // 是否是编辑
         submitLoading: false,
+        disposed: false,
         collectorId: null,
         formData: {
           bk_data_id: '',
@@ -664,13 +656,13 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
     },
     mounted() {
       this.containerLoading = true;
+      this.detector.captureBaseline();
       this.checkDorisAccess();
       if (this.isEdit) {
         // 编辑模式：先获取详情确定集群类型，再获取对应集群列表，最后回填表单
         this.initEditFlow();
       } else {
         // 新建模式：原有逻辑不变
-        this.detector.captureBaseline();
         Promise.all([this.getLinkData(), this.getStorage()])
           .then(async () => {
             await this.initFormData();
@@ -682,6 +674,9 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
       this.$nextTick(() => {
         this.maxIntroWidth = this.$refs.addNewCustomBoxRef.clientWidth - 380;
       });
+    },
+    beforeUnmount() {
+      this.disposed = true;
     },
     methods: {
       renderPageFormSkeleton: renderDrawerFormSkeleton,
@@ -738,7 +733,6 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
         this.submitLoading = true;
         return assertValidForm(this.$refs.validateForm).then(
           () => {
-            if (this.isCloseDataLink) delete this.formData.data_link_id;
             const submitData = {
               ...this.formData,
               storage_replies: Number(this.formData.storage_replies),
@@ -749,12 +743,14 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
               target_fields: this.fieldSettingData.targetFields || [],
             };
 
+            if (this.isCloseDataLink) delete submitData.data_link_id;
             if (this.isDorisMode) {
               delete submitData.es_shards;
               delete submitData.storage_replies;
               delete submitData.allocation_min_days;
             }
 
+            const markSaved = this.detector.prepareBaseline();
             return ServicesInstance.custom[this.isEdit ? 'setCustom' : 'createCustom']({
                 params: {
                   collector_config_id: this.collectorId,
@@ -762,10 +758,10 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
                 data: submitData,
               })
               .then(res => {
-                if (!res.result) return;
+                if (this.disposed || !res.result) return;
                 this.messageSuccess(this.$t('保存成功'));
-                this.isSubmit = true;
-                this.cancel();
+                markSaved();
+                if (!this.detector.hasChanges()) this.cancel();
               });
           },
           () => {},
@@ -806,6 +802,7 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
             },
           });
           const detailData = detailRes?.data;
+          if (this.disposed || !detailData) return;
 
           // 第二步：根据详情中的 storage_cluster_type 设置集群类型
           if (this.isDorisEnabled && detailData?.storage_cluster_type === 'doris') {
@@ -823,6 +820,7 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
           await Promise.all([this.getLinkData(), this.getStorage()]);
 
           // 第四步：集群列表已就绪，回填表单数据
+          if (this.disposed) return;
           this.fillEditFormData(detailData);
           // 等待 watcher 自身的 nextTick 回调：先填充热数据天数，再修正上限。
           const afterStorageUpdate = () => new Promise(resolve => this.$nextTick(resolve));
@@ -916,20 +914,6 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
             if (convertStr.length < 5) this.isTextValid = true;
           });
       },
-    },
-
-    beforeRouteLeave(to, from, next) {
-      if (!this.isSubmit && !useApplicationStore().showRouterLeaveTip && this.detector.hasChanges()) {
-        showConfirmation({
-          title: this.$t('是否放弃本次操作？'),
-          cancelFn: () => next(false),
-          confirmFn: () => {
-            next();
-          },
-        });
-        return;
-      }
-      next();
     },
   };
 </script>

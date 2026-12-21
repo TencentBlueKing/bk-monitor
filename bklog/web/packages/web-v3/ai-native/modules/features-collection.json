@@ -35,6 +35,9 @@
     "shared"
   ],
   "tests": [
+    "tests/cleaning-leave.test.mjs",
+    "tests/collection-step-leave.test.mjs",
+    "tests/extract-mask-leave.test.mjs",
     "tests/sidebar-diff.test.mjs"
   ],
   "sourceMap": "ai-native/source-map.json",

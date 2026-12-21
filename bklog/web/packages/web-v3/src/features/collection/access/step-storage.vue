@@ -365,6 +365,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
   import { createChangeDetector } from '@/shared/lib/change-detector';
+  import { cloneReactiveData } from '@/shared/lib/clone-reactive-data';
   import { projectManages } from '@/shared/lib/util';
   import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
   import { getCurrentInstance } from 'vue';
@@ -408,6 +409,7 @@ import { ServicesInstance } from '@/platform/services';
         refresh: false,
 
         isLoading: false,
+        disposed: false,
         basicLoading: true,
         isUnmodifiable: false,
         isUnmodfyIndexName: false,
@@ -587,9 +589,14 @@ import { ServicesInstance } from '@/platform/services';
         this.updateRouteClusterType('doris');
       }
       await this.getStorage();
+      if (this.disposed) return;
       await this.getCleanStash();
+      if (this.disposed) return;
       this.getDetail();
       this.exportStorage();
+    },
+    beforeUnmount() {
+      this.disposed = true;
     },
     created() {
       this.startStorageWatching();
@@ -656,6 +663,7 @@ import { ServicesInstance } from '@/platform/services';
       // 存储入库
       fieldCollection(callback) {
         const data = this.getSubmitData();
+        const markSaved = this.changeDetector.prepareBaseline();
 
         this.isLoading = true;
         ServicesInstance.collect.fieldCollection({
@@ -668,7 +676,9 @@ import { ServicesInstance } from '@/platform/services';
             },
           })
           .then(res => {
-            if (res.code === 0) {
+            if (!this.disposed && res.code === 0) {
+              markSaved();
+              if (this.changeDetector.hasChanges()) return callback?.(false);
               // this.storageList = res.data
               // this.formData.storage_cluster_id = this.storageList[0].storage_cluster_id
               if (res.data) {
@@ -690,14 +700,11 @@ import { ServicesInstance } from '@/platform/services';
                   callback(true);
                   return;
                 }
-                this.$emit('change-submit', true);
                 this.$emit('step-change', 'back');
                 return;
               }
-              // 只有在不展示日志脱敏的情况下才改变保存状态
-              if (!this.isShowMaskingTemplate) this.$emit('change-submit', true);
               this.$emit('step-change');
-            }
+            } else callback?.(false);
           })
           .catch(() => callback?.(false))
           .finally(() => {
@@ -721,6 +728,7 @@ import { ServicesInstance } from '@/platform/services';
             this.fieldCollection(callback);
           },
           validator => {
+            callback?.(false);
             console.warn('保存失败', validator);
           },
         );
@@ -764,11 +772,11 @@ import { ServicesInstance } from '@/platform/services';
           collector_config_name_en: collectorConfigNameEn,
         } = this.curCollect;
         const option = { time_zone: '', time_format: '' };
-        const copyFields = fields ? structuredClone(fields) : [];
+        const copyFields = fields ? cloneReactiveData(fields) : [];
         copyFields.forEach(row => {
           row.value = '';
           if (row.is_delete) {
-            const copyRow = Object.assign(structuredClone(this.rowTemplate), structuredClone(row));
+            const copyRow = Object.assign(cloneReactiveData(this.rowTemplate), row);
             Object.assign(row, copyRow);
           }
           if (row.option) {
@@ -812,7 +820,7 @@ import { ServicesInstance } from '@/platform/services';
               // separator_field_list: ''
             },
 
-            etlParams ? structuredClone(etlParams) : {},
+            etlParams ? cloneReactiveData(etlParams) : {},
           ),
           fields: copyFields.filter(item => !item.is_built_in),
           retention: retention ? `${retention}` : this.defaultRetention,
@@ -837,9 +845,6 @@ import { ServicesInstance } from '@/platform/services';
         this.basicLoading = false;
       },
       cancel() {
-        if (this.isFinishCreateStep) {
-          this.$emit('change-submit', true);
-        }
         let routeName;
         const { backRoute, ...reset } = this.$route.query;
         if (backRoute) {

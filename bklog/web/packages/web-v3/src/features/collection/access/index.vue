@@ -83,7 +83,6 @@
           :operate-type="operateType"
           @change-clean="isCleaning = true"
           @change-index-set-id="v => (indexSetId = v)"
-          @change-submit="v => (isSubmit = v)"
           @reset-cur-collect-val="() => getDetail()"
           @set-assessment-item="v => (applyData = v)"
           @step-change="stepChange"
@@ -152,9 +151,10 @@ import { ServicesInstance } from '@/platform/services';
     data() {
       return {
         authPageInfo: null,
+        disposed: false,
         basicLoading: true,
         isCleaning: false,
-        isSubmit: false,
+        stepDialog: null,
         isUpdate: false, // 判断第一步是否是处于编辑状态
         isItsm: isFeatureToggleOn('collect_itsm', [
           String(useApplicationStore().bkBizId),
@@ -195,9 +195,6 @@ import { ServicesInstance } from '@/platform/services';
       };
     },
     computed: {
-      ...mapPiniaState(useApplicationStore, {
-        showRouterLeaveTip: state => state.showRouterLeaveTip,
-      }),
       ...mapPiniaState(useCollectionStore, ['curCollect']),
       ...mapPiniaState(useApplicationStore, {"bkBizId": "bkBizId"}),
       ...mapPiniaState(useApplicationStore, {"spaceUid": "spaceUid"}),
@@ -252,31 +249,20 @@ import { ServicesInstance } from '@/platform/services';
       this.initPage();
     },
 
-    beforeRouteLeave(to, from, next) {
-      if (!this.isSubmit && !this.isSwitch && !this.showRouterLeaveTip) {
-        if (!this.hasPageChanges()) {
-          next();
-          return;
-        }
-        showConfirmation({
-          title: this.$t('是否放弃本次操作？'),
-          cancelFn: () => next(false),
-          confirmFn: () => {
-            next();
-          },
-        });
-        return;
-      }
-      // 离开路由时清空采集配置导入数据
+    beforeUnmount() {
+      this.disposed = true;
+      this.stepDialog?.close();
+      this.stepDialog = null;
+      // 后续守卫仍可能取消导航，实际卸载时再清空本次导入的配置。
       useCollectionStore().updateExportCollectObj({
         collectID: null,
         syncType: [],
         collect: {},
       });
-      next();
     },
     methods: {
       hasPageChanges() {
+        if (this.isSwitch || this.isCleaning || this.authPageInfo || this.getCurrentComponent === 'stepResult') return false;
         return this.containerLoading || this.$refs.currentRef?.getIsUpdateSubmitValue?.(true) !== false;
       },
       // 先校验页面权限再初始化
@@ -303,6 +289,7 @@ import { ServicesInstance } from '@/platform/services';
                   ],
                 };
           const res = await useApplicationStore().checkAndGetData(paramData);
+          if (this.disposed) return;
           if (res.isAllowed === false) {
             this.authPageInfo = res.data;
             this.basicLoading = false;
@@ -324,8 +311,9 @@ import { ServicesInstance } from '@/platform/services';
           // 克隆时 请求初始数据
           try {
             const detailRes = await this.getDetail();
+            if (this.disposed) return;
             // 是否完成过一次完整的步骤
-            this.isFinishCreateStep = !!detailRes.table_id && type !== 'clone';
+            this.isFinishCreateStep = !!detailRes?.table_id && type !== 'clone';
             this.operateType = routeType;
           } catch (e) {
             console.warn(e);
@@ -383,33 +371,22 @@ import { ServicesInstance } from '@/platform/services';
           });
           return;
         }
+        if (num && num < this.curStep) return this.handleStepsChange(num);
         this.curStep = num || this.curStep + 1;
       },
       // 获取详情
-      getDetail() {
-        return new Promise((resolve, reject) => {
-          ServicesInstance.collect.details({
-              // manualSchema: true,
-              params: {
-                collector_config_id: this.$route.params.collectorId,
-              },
-            })
-            .then(async res => {
-              if (res.data) {
-                const collect = res.data;
-                this.isPhysics = collect.environment !== 'container';
-                if (collect.collector_scenario_id !== 'wineventlog' && this.isPhysics && collect?.params.paths) {
-                  collect.params.paths = collect.params.paths.map(item => ({ value: item }));
-                }
-                this.itsmTicketIsApplying = false;
-                useCollectionStore().setCurCollect(collect);
-                resolve(res.data);
-              }
-            })
-            .catch(err => {
-              reject(err);
-            });
+      async getDetail() {
+        const { data: collect } = await ServicesInstance.collect.details({
+          params: { collector_config_id: this.$route.params.collectorId },
         });
+        if (this.disposed || !collect) return;
+        this.isPhysics = collect.environment !== 'container';
+        if (collect.collector_scenario_id !== 'wineventlog' && this.isPhysics && collect.params?.paths) {
+          collect.params.paths = collect.params.paths.map(item => ({ value: item }));
+        }
+        this.itsmTicketIsApplying = false;
+        useCollectionStore().setCurCollect(collect);
+        return collect;
       },
       // 获取状态
       getCollectStatus(idStr) {
@@ -419,48 +396,46 @@ import { ServicesInstance } from '@/platform/services';
           },
         });
       },
-      async handleStepsChange(current) {
-        if ((await this.stepChangeBeforeFn()) !== false) {
-          this.curStep = Number(current);
-        }
-      },
-      /** 步骤切换时触发该函数 */
-      stepChangeBeforeFn() {
-        if (this.containerLoading) return false;
-        /** 编辑状态切换步骤时 判断下是否修改过当前的值 */
-        const isUpdateSubmitValue = this.$refs.currentRef?.getIsUpdateSubmitValue?.() || false;
-        if (!isUpdateSubmitValue) {
+      handleStepsChange(current) {
+        if (Number(current) === this.curStep || this.containerLoading || this.stepDialog || this.isChangeStepLoading) return;
+        const step = this.$refs.currentRef;
+        const move = () => {
+          if (step !== this.$refs.currentRef) return;
           this.forceShowComponent = '';
-          return true;
-        }
-        return new Promise(resolve => {
-          showConfirmation({
-            title: this.$t('是否保存本次操作？'),
-            confirmLoading: true,
-            confirmFn: async () => {
-              await new Promise(infoResolve => {
-                if (this.$refs.currentRef?.stepSubmitFun) {
-                  if (this.isChangeStepLoading) return;
-                  // 正在请求中
-                  this.isChangeStepLoading = true;
-                  this.$refs.currentRef.stepSubmitFun(isCanChangeStep => {
-                    resolve(isCanChangeStep);
-                    infoResolve(isCanChangeStep);
-                    this.isChangeStepLoading = false;
-                    if (isCanChangeStep) this.forceShowComponent = '';
-                  });
-                  return;
-                }
-                infoResolve(false);
-                resolve(false);
-              });
-            },
-            cancelFn: () => {
-              this.forceShowComponent = '';
-              resolve(true);
-            },
-          });
+          this.curStep = Number(current);
+        };
+        if (!step || step.isLoading || step.isHandle || step.submitLoading) return;
+        if (!this.hasPageChanges()) return move();
+        const canSave = this.isFinishCreateStep && !!step.stepSubmitFun && step.getIsUpdateSubmitValue?.() === true;
+        // 只有明确点击“丢弃”才放弃草稿，Esc、遮罩和关闭按钮均留在当前步骤。
+        const finish = leave => {
+          if (this.stepDialog?.id !== dialog.id) return;
+          this.stepDialog = null;
+          if (leave) move();
+        };
+        const dialog = showConfirmation({
+          title: this.$t(canSave ? '是否保存本次操作？' : '是否放弃本次操作？'),
+          okText: this.$t(canSave ? '保存' : '丢弃'),
+          cancelText: this.$t(canSave ? '丢弃' : '取消'),
+          confirmLoading: canSave,
+          confirmFn: async () => {
+            if (this.stepDialog?.id !== dialog.id || this.isChangeStepLoading) return;
+            if (!canSave) return finish(true);
+            this.isChangeStepLoading = true;
+            try {
+              const saved = await new Promise(resolve => step.stepSubmitFun(resolve));
+              finish(saved === true);
+            } catch {
+              finish(false);
+            } finally {
+              this.isChangeStepLoading = false;
+            }
+          },
+          cancelFn: () => finish(canSave && !this.isChangeStepLoading),
+          closeFn: () => finish(false),
+          onClose: () => finish(false),
         });
+        this.stepDialog = dialog;
       },
     },
   };

@@ -72,6 +72,8 @@ type StorageFormState = IFormData & Partial<CleanFormState> & {
   storage_replies: string | number; es_shards: string | number; need_assessment: boolean;
   storage_cluster_id?: number; clean_template_id?: number | null; bk_data_id?: number;
   custom_type?: string;
+  target_fields?: string[];
+  sort_fields?: string[];
 };
 export default defineComponent({
   name: 'StepStorage',
@@ -97,7 +99,7 @@ export default defineComponent({
     },
   },
 
-  emits: ['prev', 'cancel'],
+  emits: ['prev', 'cancel', 'detail'],
 
   setup(props, { emit, expose }) {
     const { t } = useLocale();
@@ -312,19 +314,21 @@ export default defineComponent({
     const isUpdate = computed(() => isCollectionEditRoute(route.name) && props.isEdit);
 
     // 清洗缓存只回填上一步的数据，不能覆盖等待期间用户已修改的存储配置。
-    const changeDetector = createChangeDetector(() => ({
+    const storageValues = () => ({
       clusterType: activeTab.value,
       clusterId: clusterSelect.value,
       retention: formData.value.retention,
       allocationMinDays: formData.value.allocation_min_days,
       storageReplies: formData.value.storage_replies,
       esShards: formData.value.es_shards,
-    }));
+    });
+    let changeDetector = createChangeDetector(storageValues);
     const initializing = ref(true);
     let stashReady: Promise<boolean> | undefined;
     let disposed = false;
     onBeforeUnmount(() => { disposed = true; });
-    const hasConfigChanged = (leavingPage = false) => initializing.value ? leavingPage : changeDetector.hasChanges();
+    const hasConfigChanged = (leavingPage = false) =>
+      (leavingPage && submitLoading.value) || (initializing.value ? leavingPage : changeDetector.hasChanges());
 
     /** 是否为编辑模式 */
     const isEditMode = computed(() => isCollectionEditRoute(route.name));
@@ -438,7 +442,9 @@ export default defineComponent({
       if (props.configData?.storage_cluster_type) {
         clusterType = props.configData.storage_cluster_type;
       }
-      const isStorageEdit = isEditMode.value && !!route.query.step;
+      // 从配置步骤返回时 query.step 可能仍存在，不要用历史详情覆盖本次自定义上报草稿。
+      const hasCustomConfig = isCustomReport.value && !!props.configData.collector_config_id;
+      const isStorageEdit = isEditMode.value && !!route.query.step && !hasCustomConfig;
       if (isStorageEdit) {
         await ServicesInstance.collect.details(
             {
@@ -447,7 +453,7 @@ export default defineComponent({
             { catchIsShowMessage: false },
           )
           .then(res => {
-            if (res?.data) {
+            if (!disposed && res?.data) {
               useCollectionStore().setCurCollect(res.data);
               const { storage_cluster_id: storageClusterId, storage_cluster_type: storageClusterType } = res.data;
               if (storageClusterType) {
@@ -465,6 +471,7 @@ export default defineComponent({
             showClusterSelectError(error);
           });
       }
+      if (disposed) return;
       await handleTabClick(clusterType ?? activeTab.value, true);
       if (disposed) return;
       changeDetector.captureBaseline();
@@ -672,13 +679,8 @@ export default defineComponent({
         renderFn: renderStorage,
       },
     ];
-    /**
-     * 自定义上报存储保存
-     * @param options 保存选项配置
-     * @param options.action 操作类型: 'next'(默认) | 'saveOnly'
-     * @param options.callback 保存完成后的回调函数
-     */
-    const handleCustomSubmit = ({ action = 'next', callback }: ISubmitOptions = {}) => {
+    /** 自定义上报存储保存 */
+    const handleCustomSubmit = async () => {
       const {
         collector_config_name: collectorConfigName,
         collector_config_name_en,
@@ -708,9 +710,9 @@ export default defineComponent({
         collector_config_name_en,
         collector_config_name: collectorConfigName || indexSetName,
         bk_biz_id: Number(bkBizId.value),
-        target_fields: props.configData.target_fields || [],
-        sort_fields: props.configData.sort_fields || [],
-        data_link_id: props.configData.data_link_id || '',
+        target_fields: formData.value.target_fields || [],
+        sort_fields: formData.value.sort_fields || [],
+        data_link_id: formData.value.data_link_id || '',
       };
 
       if (isDorisMode.value) {
@@ -719,38 +721,23 @@ export default defineComponent({
         delete (submitData as Partial<typeof submitData>).allocation_min_days;
       }
 
-      return ServicesInstance.custom[isUpdate.value ? 'setCustom' : 'createCustom']({
-          params: {
-            collector_config_id: props.configData.collector_config_id,
-          },
-          data: submitData,
-        })
-        .then(res => {
-          if (!res?.result) {
-            showCollectSaveFailure(res, t('保存失败'));
-            callback?.(false);
-            return;
-          }
-          showMessage(t('保存成功'));
-          if (action === 'saveOnly') {
-            // 只保存，不跳转
-            callback?.(true);
-          } else {
-            emit('cancel');
-          }
-        })
-        .catch(err => {
-          showUnshownRequestError(err, t('保存失败'));
-          callback?.(false);
-        });
+      const savedConfig = { ...formData.value, ...submitData };
+      const res = await ServicesInstance.custom[isUpdate.value ? 'setCustom' : 'createCustom']({
+        params: { collector_config_id: formData.value.collector_config_id },
+        data: submitData,
+      });
+      if (disposed) return false;
+      if (!res?.result) {
+        showCollectSaveFailure(res, t('保存失败'));
+        return false;
+      }
+      showMessage(t('保存成功'));
+      // 基础配置和存储一起落库，通知向导更新详情并解除跨步草稿保护。
+      emit('detail', savedConfig);
+      return true;
     };
-    /**
-     * 采集场景提交
-     * @param options 保存选项配置
-     * @param options.action 操作类型: 'next'(默认) | 'saveOnly'
-     * @param options.callback 保存完成后的回调函数
-     */
-    const handleNormalSubmit = ({ action = 'next', callback }: ISubmitOptions = {}) => {
+    /** 采集场景提交 */
+    const handleNormalSubmit = async (action: ISubmitOptions['action']) => {
       // 从 formData 读取清洗相关数据，与旧版保持一致
       const {
         etl_config,
@@ -792,30 +779,19 @@ export default defineComponent({
         table_id: tableId,
         storage_cluster_id: clusterSelect.value,
       };
-      return ServicesInstance.collect.fieldCollection({
-          params: {
-            collector_config_id: collectorConfigId,
-          },
-          data,
-        })
-        .then(res => {
-          if (res.data) {
-            if (action === 'saveOnly') {
-              // 只保存，不跳转
-              callback?.(true);
-            } else {
-              emit('cancel');
-              useCollectionStore().updateCurCollect({ ...formData.value, ...data, ...res.data });
-            }
-          } else {
-            showCollectSaveFailure(res, t('保存失败'));
-            callback?.(false);
-          }
-        })
-        .catch(err => {
-          showUnshownRequestError(err, t('保存失败'));
-          callback?.(false);
-        });
+      const res = await ServicesInstance.collect.fieldCollection({
+        params: { collector_config_id: collectorConfigId },
+        data,
+      });
+      if (disposed) return false;
+      if (!res?.data || res.result === false) {
+        showCollectSaveFailure(res, t('保存失败'));
+        return false;
+      }
+      if (action !== 'saveOnly') {
+        useCollectionStore().updateCurCollect({ ...formData.value, ...data, ...res.data });
+      }
+      return true;
     };
     /**
      * 保存配置
@@ -824,7 +800,7 @@ export default defineComponent({
      * @param options.callback 保存完成后的回调函数
      */
     const handleSubmitSave = async ({ action = 'next', callback }: ISubmitOptions = {}) => {
-      if (initializing.value || loading.value || submitLoading.value) {
+      if (disposed || initializing.value || loading.value || submitLoading.value) {
         callback?.(false);
         return;
       }
@@ -850,11 +826,27 @@ export default defineComponent({
           return;
         }
         if (disposed) return;
-        const submit = isCustomReport.value ? handleCustomSubmit : handleNormalSubmit;
-        await submit({ action, callback });
+        // 以发送请求时的值为基线；请求期间的新编辑不能被迟到的成功响应清除。
+        const submitted = createChangeDetector(storageValues);
+        submitted.captureBaseline();
+        const success = await (isCustomReport.value ? handleCustomSubmit() : handleNormalSubmit(action));
+        if (disposed) return;
+        if (success) changeDetector = submitted;
+        if (!success || submitted.hasChanges()) {
+          callback?.(false);
+          return;
+        }
+      } catch (err) {
+        if (!disposed) {
+          showUnshownRequestError(err, t('保存失败'));
+          callback?.(false);
+        }
+        return;
       } finally {
         submitLoading.value = false;
       }
+      if (action === 'saveOnly') callback?.(true);
+      else emit('cancel');
     };
     /**
      * 初始化回填数据
@@ -881,6 +873,7 @@ export default defineComponent({
     expose({
       hasConfigChanged,
       handleSubmitSave,
+      isSubmitting: () => submitLoading.value,
     });
 
     return () => (

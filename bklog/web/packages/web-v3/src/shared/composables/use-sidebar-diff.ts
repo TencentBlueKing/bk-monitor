@@ -34,33 +34,47 @@ export function useSidebarDiff<Form extends object>(formData: MaybeRefOrGetter<F
   const session = shallowRef<ReturnType<typeof createChangeDetector>>();
   const isDataInit = computed(() => !!session.value);
   const isChange = computed(() => session.value?.hasChanges() ?? false);
-  onScopeDispose(() => { session.value = undefined; });
+  let cancelPending: (() => void) | undefined;
+  onScopeDispose(() => {
+    cancelPending?.();
+    session.value = undefined;
+  });
 
   function initSidebarFormData() {
+    cancelPending?.();
     const detector = createChangeDetector(() => toValue(formData));
     detector.captureBaseline();
     session.value = detector;
   }
 
   function isSidebarClosed(): Promise<boolean> {
-    const current = session.value;
+    // 重复点击只允许第一次调用方执行关闭，不能共用同一个成功结果。
+    if (cancelPending) return Promise.resolve(false);
+    if (session.value && !session.value.hasChanges()) {
+      session.value = undefined;
+      return Promise.resolve(true);
+    }
     return new Promise(resolve => {
-      const confirm = () => {
-        if (session.value !== current) return resolve(false);
-        session.value = undefined;
-        resolve(true);
+      const finish = (confirmed: boolean) => {
+        if (cancelPending !== cancel) return;
+        cancelPending = undefined;
+        if (confirmed) session.value = undefined;
+        resolve(confirmed);
       };
-      // 关闭时同步读取，避免同一轮输入尚未触发 watch，或 Date 被原地修改。
-      if (!current || current.hasChanges()) {
-        showConfirmation({
-          extCls: 'sideslider-close-cls',
-          title: t('确认离开当前页？'),
-          subTitle: t('离开将会导致未保存信息丢失'),
-          okText: t('离开'),
-          confirmFn: confirm,
-          cancelFn: () => resolve(false),
-        });
-      } else confirm();
+      const cancel = () => {
+        finish(false);
+        dialog?.close();
+      };
+      const dialog = showConfirmation({
+        extCls: 'sideslider-close-cls',
+        title: t('确认离开当前页？'),
+        subTitle: t('离开将会导致未保存信息丢失'),
+        okText: t('离开'),
+        confirmFn: () => finish(true),
+        cancelFn: () => finish(false),
+        onClose: () => finish(false),
+      });
+      cancelPending = cancel;
     });
   }
 

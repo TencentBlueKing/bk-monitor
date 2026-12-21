@@ -70,7 +70,7 @@ export default defineComponent({
 
     const store = useApplicationStore();
     const route = useRoute();
-    const navMenu = useNavMenu({ t });
+    const navMenu = useNavMenu();
 
     const mySpaceList = navMenu.mySpaceList;
     const checkSpaceChange = navMenu.checkSpaceChange;
@@ -353,7 +353,6 @@ export default defineComponent({
               space,
             }) as LocationQueryRaw,
           };
-      navMenu.isFirstLoad.value = false;
       checkSpaceChange(space, location, () => {
         if (props.isExternalAuth) {
           exterlAuthSpaceName.value = space.space_name;

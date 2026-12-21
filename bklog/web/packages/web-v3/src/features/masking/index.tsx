@@ -30,7 +30,7 @@ import { MessagePlugin as TDesignMessage, Button as Button } from 'tdesign-vue-n
 import { ServicesInstance } from '@/platform/services';
 import { includesValue } from '@/shared/utils/typed-record';
 import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
-import { createChangeDetector } from '@/shared/lib/change-detector';
+import { hasChangesSince } from '@/shared/lib/change-detector';
 
 import { Component, Ref } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
@@ -52,19 +52,23 @@ Component.registerHooks(['beforeRouteEnter']);
 @Component
 export default class FieldMaskingSeparate extends tsc<IProps> {
   submitLoading = false;
+  private disposed = false;
+
+  beforeUnmount() {
+    this.disposed = true;
+  }
 
   curCollect = {
     index_set_id: '',
   };
 
   @Ref('maskingField') private readonly maskingFieldRef!: MaskingField;
-  private detector!: ReturnType<typeof createChangeDetector>;
+  private baseline?: ReturnType<MaskingField['getQueryConfigParams']>;
 
   created() {
-    this.detector = createChangeDetector(() => this.maskingFieldRef.getQueryConfigParams());
     usePageChangeDetector({
-      hasChanges: () => !this.maskingFieldRef || this.maskingFieldRef.isShowRuleSideslider ||
-        this.submitLoading || this.detector.hasChanges(),
+      hasChanges: () => this.submitLoading || !!this.maskingFieldRef?.isShowRuleSideslider ||
+        (this.baseline !== undefined && hasChangesSince(this.baseline, this.maskingFieldRef.getQueryConfigParams())),
     });
     this.curCollect = {
       index_set_id: this.$route.params.indexSetId,
@@ -89,8 +93,9 @@ export default class FieldMaskingSeparate extends tsc<IProps> {
   }
 
   async submitSelectRule(stepChange = false) {
-    const data = (this.maskingFieldRef as any).getQueryConfigParams();
-    const isUpdate = (this.maskingFieldRef as any).isUpdate;
+    if (this.submitLoading || !this.baseline) return;
+    const data = this.maskingFieldRef.getQueryConfigParams();
+    const isUpdate = this.maskingFieldRef.isUpdate;
     if (!(data.field_configs.length || isUpdate)) {
       this.$router.go(-1);
       return;
@@ -105,7 +110,10 @@ export default class FieldMaskingSeparate extends tsc<IProps> {
         params: { index_set_id: this.curCollect?.index_set_id },
         data,
       });
-      if (res.result && stepChange) {
+      if (this.disposed || !res.result) return;
+      this.baseline = data;
+      if (stepChange) {
+        this.submitLoading = false;
         TDesignMessage("success", { content: this.$t('操作成功') });
         this.$router.go(-1);
       }
@@ -136,7 +144,7 @@ export default class FieldMaskingSeparate extends tsc<IProps> {
             collectData={this.curCollect}
             isHiddenSyncNum={this.isHiddenSyncNum}
             isIndexSetMasking={false}
-            onInitEditComparedData={() => this.detector.captureBaseline()}
+            onInitEditComparedData={() => { this.baseline = this.maskingFieldRef.getQueryConfigParams(); }}
             onChangeData={() => this.submitSelectRule()}
           />
         </div>

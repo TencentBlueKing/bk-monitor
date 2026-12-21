@@ -101,7 +101,6 @@ const stateTpl = {
   activeManageNav: {},
   activeManageSubNav: {},
   showFieldsConfigPopoverNum: 0,
-  showRouterLeaveTip: false,
   // 新人指引
   userGuideData: {},
   curCustomReport: null,

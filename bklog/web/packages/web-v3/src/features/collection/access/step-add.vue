@@ -523,6 +523,7 @@ import { ServicesInstance } from '@/platform/services';
 
   import { projectManages, random, deepEqual } from '@/shared/lib/util';
   import { createChangeDetector } from '@/shared/lib/change-detector';
+  import { cloneReactiveData } from '@/shared/lib/clone-reactive-data';
   import LogIpSelector, { toTransformNode, toSelectorNode } from '@/features/collection/ip-selector/log-ip-selector';
   import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
   import ContainerSvg from '@/shared/assets/images/container-icons/Container.svg';
@@ -747,6 +748,7 @@ import { ServicesInstance } from '@/platform/services';
         },
         isTextValid: true,
         isHandle: false,
+        disposed: false,
         isClone: false,
         globals: {},
         localParams: {}, // 缓存的初始数据 用于对比编辑时表单是否有属性更改
@@ -935,12 +937,11 @@ import { ServicesInstance } from '@/platform/services';
     },
     created() {
       this.isClone = this.$route.query?.type === 'clone';
-      useApplicationStore().updateState({ showRouterLeaveTip: false });
-      this.configBaseObj = structuredClone(this.formData.configs[0]); // 生成配置项的基础对象
+      this.configBaseObj = cloneReactiveData(this.formData.configs[0]); // 生成配置项的基础对象
       this.getLinkData();
       // 克隆与编辑均进行数据回填
       if (this.isUpdate || this.isClone) {
-        const cloneCollect = structuredClone(this.curCollect);
+        const cloneCollect = cloneReactiveData(this.curCollect);
         this.initFromData(cloneCollect);
         if (!this.isPhysicsEnvironment) {
           const initFormData = this.initContainerFormData(cloneCollect);
@@ -974,6 +975,10 @@ import { ServicesInstance } from '@/platform/services';
       }
       this.$nextTick(() => this.changeDetector.captureBaseline());
     },
+    beforeUnmount() {
+      this.disposed = true;
+      clearTimeout(this.formTime);
+    },
     methods: {
       handleIndexImportClick() {
         this.isIndexImportShow = true;
@@ -1003,7 +1008,7 @@ import { ServicesInstance } from '@/platform/services';
        * @returns { Object } 返回初始化后的Form表单
        */
       initContainerFormData(formData, initType = 'all', isYamlData = false) {
-        const curFormData = structuredClone(formData);
+        const curFormData = cloneReactiveData(formData);
         if (!curFormData.extra_labels.length && initType !== 'collect') {
           curFormData.extra_labels = [
             {
@@ -1117,7 +1122,7 @@ import { ServicesInstance } from '@/platform/services';
        * @returns { Object } 返回初始化后的Form表单
        */
       getInitFormData(formData) {
-        const curFormData = structuredClone(formData);
+        const curFormData = cloneReactiveData(formData);
         // win_event类型不需要初始化分隔符的过滤条件
         if (!curFormData.params.conditions?.separator_filters && curFormData.collector_scenario_id !== 'wineventlog') {
           curFormData.params.conditions.separator_filters = [{ fieldindex: '', word: '', op: '=', logic_op: 'and' }];
@@ -1131,7 +1136,7 @@ import { ServicesInstance } from '@/platform/services';
       },
       /** 导航切换提交函数 */
       stepSubmitFun(callback) {
-        this.startCollect(callback);
+        this.startCollect(callback).catch(() => callback(false));
       },
       // 开始采集
       async startCollect(callback) {
@@ -1143,6 +1148,7 @@ import { ServicesInstance } from '@/platform/services';
         const compareParams = this.handleParams(true);
         if (deepEqual(this.localParams, compareParams)) {
           this.isHandle = false;
+          this.changeDetector.captureBaseline();
           if (this.isFinishCreateStep) {
             // 保存的情况下, 没有任何改变, 回退到列表
             if (callback) {
@@ -1245,30 +1251,7 @@ import { ServicesInstance } from '@/platform/services';
         } else {
           requestUrl = ServicesInstance.collect.addCollection;
         }
-        const updateData = { params: urlParams, data: params };
-        requestUrl(updateData)
-          .then(res => {
-            if (res.code === 0) {
-              useCollectionStore()[this.isUpdate ? 'updateCurCollect' : 'setCurCollect'](Object.assign({}, this.formData, params, res.data));
-              this.$emit('update:is-update', true);
-              this.setDetail(res.data.collector_config_id);
-              // 物理环境编辑情况
-              if (this.isFinishCreateStep) {
-                if (callback) {
-                  callback(true);
-                  return;
-                }
-                this.cancel();
-              } else {
-                // 新增情况直接下一步
-                this.$emit('step-change');
-              }
-            }
-          })
-          .catch(() => callback?.(false))
-          .finally(() => {
-            this.isHandle = false;
-          });
+        return this.submitCollection(requestUrl, urlParams, params, callback, false);
       },
       // 容器日志新增/修改采集
       setContainerCollection(params, callback) {
@@ -1283,36 +1266,28 @@ import { ServicesInstance } from '@/platform/services';
           requestUrl = ServicesInstance.container.create;
         }
         const data = Object.assign(params, this.isYaml ? this.yamlFormData : {}, { yaml_config_enabled: this.isYaml });
-        const updateData = { params: urlParams, data };
-        requestUrl(updateData)
-          .then(res => {
-            if (res.code === 0) {
-              useCollectionStore()[this.isUpdate ? 'updateCurCollect' : 'setCurCollect'](Object.assign({}, this.formData, params, res.data));
-              this.$emit('update:is-update', true);
-              this.setDetail(res.data.collector_config_id);
-              // 容器环境没有下发步骤 直接回到列表或者下一步
-              if (this.isFinishCreateStep) {
-                if (callback) {
-                  callback(true);
-                  return;
-                }
-                this.cancel();
-              } else {
-                this.$emit('update:container-loading', false);
-                this.$emit('step-change');
-              }
-            }
-          })
-          .catch(error => {
-            console.warn(error);
-            callback?.(false);
-            // this.isShowSubmitErrorDialog = true;
-            // this.submitErrorMessage = error.message;
-          })
-          .finally(() => {
-            this.isHandle = false;
-            this.$emit('update:container-loading', false);
-          });
+        return this.submitCollection(requestUrl, urlParams, data, callback, true);
+      },
+      async submitCollection(request, params, data, callback, isContainer) {
+        const markSaved = this.changeDetector.prepareBaseline();
+        try {
+          const submitted = cloneReactiveData({ ...this.formData, ...data });
+          const res = await request({ params, data });
+          if (res.code !== 0 || !res.data || this.disposed) return callback?.(false);
+          useCollectionStore()[this.isUpdate ? 'updateCurCollect' : 'setCurCollect']({ ...submitted, ...res.data });
+          this.$emit('update:is-update', true);
+          this.setDetail(res.data.collector_config_id);
+          markSaved();
+          if (this.changeDetector.hasChanges()) return callback?.(false);
+          if (callback) return callback(true);
+          if (this.isFinishCreateStep) this.cancel();
+          else this.$emit('step-change');
+        } catch {
+          callback?.(false);
+        } finally {
+          this.isHandle = false;
+          if (isContainer) this.$emit('update:container-loading', false);
+        }
       },
       /**
        * @desc: 获取提交参数
@@ -1320,7 +1295,7 @@ import { ServicesInstance } from '@/platform/services';
        * @returns {Object} 返回提交参数数据
        */
       handleParams(forCompare = false) {
-        const formData = structuredClone(this.formData);
+        const formData = cloneReactiveData(this.formData);
         const {
           collector_config_name,
           collector_config_name_en,
@@ -1377,7 +1352,7 @@ import { ServicesInstance } from '@/platform/services';
               item.container.workload_type = '';
               item.container.workload_name = '';
             }
-            const cloneNamespaces = structuredClone(item.namespaces);
+            const cloneNamespaces = cloneReactiveData(item.namespaces);
             delete item.namespaces;
             item[namespacesKey] = cloneNamespaces;
             item.label_selector = this.getSelectorQueryParams(item.labelSelector, {
@@ -1436,7 +1411,7 @@ import { ServicesInstance } from '@/platform/services';
        * @param { Object } passParams
        */
       filterParams(passParams) {
-        let params = structuredClone(passParams);
+        let params = cloneReactiveData(passParams);
         if (!this.isWinEventLog) {
           if (!this.hasMultilineReg) {
             // 行首正则未开启
@@ -1479,10 +1454,6 @@ import { ServicesInstance } from '@/platform/services';
       },
       // 取消操作
       cancel() {
-        // 保存, 回退到列表
-        if (this.isFinishCreateStep) {
-          this.$emit('change-submit', true);
-        }
         let routeName;
         const { backRoute, ...reset } = this.$route.query;
         if (backRoute) {
@@ -1552,11 +1523,12 @@ import { ServicesInstance } from '@/platform/services';
       },
       // 新增的时候更新详情
       setDetail(id) {
+        const spaceUid = useApplicationStore().spaceUid;
         ServicesInstance.collect.details({
             params: { collector_config_id: id },
           })
           .then(res => {
-            if (res.data) {
+            if (res.data && this.curCollect.collector_config_id === id && spaceUid === useApplicationStore().spaceUid) {
               useCollectionStore().setCurCollect(res.data);
             }
           });
@@ -1603,7 +1575,7 @@ import { ServicesInstance } from '@/platform/services';
       },
       handleAddNewContainerConfig() {
         // 添加配置项
-        const newContainerConfig = structuredClone(this.configBaseObj);
+        const newContainerConfig = cloneReactiveData(this.configBaseObj);
         this.publicLetterIndex += 1;
         newContainerConfig.noQuestParams.letterIndex = this.publicLetterIndex;
         this.formData.configs.push(newContainerConfig);

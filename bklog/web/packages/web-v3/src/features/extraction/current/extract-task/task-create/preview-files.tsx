@@ -318,6 +318,7 @@ export default defineComponent({
       extractionDirection.value = 'forward';
       explorerRequestVersion += 1;
       const version = explorerRequestVersion;
+      const initialSelection = selectedFilePathSet.value;
       timeRange.value = timeRangeVal;
       timeValue.value = [formatDate(new Date(startTime), false), formatDate(new Date(endTime), false)];
       isSearchChild.value = isSearchChildVal;
@@ -344,8 +345,10 @@ export default defineComponent({
           }
           historyStack.value = [{ exploreList: [], fileOrPath: path }];
           explorerList.value = res.data;
-          setSelectedFilePaths(downloadFiles);
-          emitSelectedFiles();
+          if (selectedFilePathSet.value === initialSelection) {
+            setSelectedFilePaths(downloadFiles);
+            emitSelectedFiles();
+          }
           return true;
         })
         .catch(err => {

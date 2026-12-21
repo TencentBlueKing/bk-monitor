@@ -34,7 +34,7 @@ import { RadioGroup as TRadioGroup, Radio as TRadio } from 'tdesign-vue-next';
 
 import { Button as TButton, MessagePlugin } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
-import { defineComponent, ref, computed, onMounted } from 'vue';
+import { defineComponent, ref, computed, onBeforeUnmount, onMounted } from 'vue';
 
 import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { Z_INDEX_LAYERS } from '@/shared/global/overlay/z-index-manager.js';
@@ -42,7 +42,7 @@ import ValidateUserSelector from '@/shared/ui/user-selector/index';
 import useLocale from '@/shared/composables/use-locale';
 import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
 import useRouter from '@/shared/composables/use-router';
-import { createChangeDetector } from '@/shared/lib/change-detector';
+import { hasChangesSince } from '@/shared/lib/change-detector';
 
 
 
@@ -54,13 +54,14 @@ export default defineComponent({
   setup() {
     const store = useApplicationStore();
     const router = useRouter();
+    let disposed = false;
+    onBeforeUnmount(() => { disposed = true; });
     const { t } = useLocale();
 
     const formRef = ref<any>(null); // 表单ref
     const hostListRef = ref<any>(null); // 主机列表ul ref
     const basicLoading = ref(false); // 基础信息loading
     const submitLoading = ref(false); // 提交按钮loading
-    const isSubmit = ref(false); // 是否已提交
     const userApi = (window as any).BK_LOGIN_URL; // 用户选择器API
     const isAdminError = ref(false); // 人员是否为空
     const cacheOperator = ref<any[]>([]); // 缓存的人员
@@ -98,24 +99,24 @@ export default defineComponent({
     const isK8sDeploy = computed(() => useGlobalsStore().globalsData?.is_k8s_deploy); // 是否k8s部署
     const isShowCommon = computed(() => router.currentRoute?.params?.linkId && editInitLinkType.value === 'common'); // 是否展示内网链路
 
-    const readForm = () => ({
-      ...formData.value,
-      hosts: formData.value.hosts.map(({ keyId: _keyId, ...host }: Record<string, unknown>) => host),
+    const readForm = (form = formData.value) => ({
+      ...form,
+      operator: [...form.operator],
+      hosts: form.hosts.map(({ keyId: _keyId, ...host }: Record<string, unknown>) => host),
     });
-    const detector = createChangeDetector(readForm);
-    usePageChangeDetector(detector);
+    let baseline = readForm();
+    usePageChangeDetector({ hasChanges: () => hasChangesSince(baseline, readForm()) });
 
     // 初始化表单数据
     const init = async () => {
       const linkId = router.currentRoute?.params?.linkId;
       if (linkId) {
-        const pending = createChangeDetector(readForm);
-        pending.captureBaseline();
         try {
           basicLoading.value = true;
           const res = await ServicesInstance.extractManage.getLogExtractLinkDetail({
             params: { link_id: linkId },
           });
+          if (disposed) return;
           const { link_id: _linkId, ...otherData } = res.data;
           const data = otherData;
           data.hosts.forEach((item: any, idx: number) => {
@@ -125,12 +126,16 @@ export default defineComponent({
           if (data.link_type === 'qcloud_cos') {
             data.qcloud_secret_key = res.qcloud_secret_key || '******';
           }
-          const edited = pending.hasChanges();
-          Object.assign(formData.value, data);
+          // 详情是编辑基线，只回填等待期间未改动的字段。
+          const current = readForm();
+          for (const key of Object.keys(data)) {
+            if (!hasChangesSince(baseline[key], current[key])) formData.value[key] = data[key];
+          }
+          baseline = { ...baseline, ...readForm(data) };
           basicLoading.value = false;
-          editInitLinkType.value = formData.value.link_type;
-          if (!edited) detector.captureBaseline();
+          editInitLinkType.value = baseline.link_type;
         } catch (e) {
+          if (disposed) return;
           console.warn(e);
           router.push({ name: 'extract-link-list', query: { spaceUid: store.spaceUid } });
         } finally {
@@ -142,7 +147,7 @@ export default defineComponent({
         if (isK8sDeploy.value) {
           formData.value.link_type = 'qcloud_cos';
         }
-        detector.captureBaseline();
+        baseline = readForm();
       }
     };
 
@@ -190,11 +195,12 @@ export default defineComponent({
 
         await assertValidForm(formRef.value);
 
-        if (isError || isAdminError.value) {
+        if (disposed || isError || isAdminError.value) {
           return;
         }
 
-        let requestData = { ...formData.value };
+        const submitted = readForm();
+        let requestData = { ...submitted };
         if (requestData.link_type === 'common') {
           const {
             qcloud_cos_bucket: _qcloudCosBucket,
@@ -208,25 +214,17 @@ export default defineComponent({
         if (requestData.link_type === 'qcloud_cos' && requestData.qcloud_secret_key === '******') {
           requestData.qcloud_secret_key = '';
         }
-        requestData.hosts = requestData.hosts.map((host: any) => {
-          const { keyId: _keyId, ...rest } = host;
-          return rest;
-        });
         requestData.operator = requestData.operator[0];
         const linkId = router.currentRoute?.params?.linkId;
-        if (linkId) {
-          await ServicesInstance.extractManage.updateLogExtractLink({
-            params: { link_id: linkId },
-            data: requestData,
-          });
-          MessagePlugin.success(t('保存成功'));
-        } else {
-          await ServicesInstance.extractManage.createLogExtractLink({
-            data: requestData,
-          });
-          MessagePlugin.success(t('创建成功'));
-        }
-        isSubmit.value = true;
+        const res = linkId
+          ? await ServicesInstance.extractManage.updateLogExtractLink({
+              params: { link_id: linkId },
+              data: requestData,
+            })
+          : await ServicesInstance.extractManage.createLogExtractLink({ data: requestData });
+        if (disposed || !res || res.result === false) return;
+        baseline = submitted;
+        MessagePlugin.success(linkId ? t('保存成功') : t('创建成功'));
         router.push({ name: 'extract-link-list', query: { spaceUid: store.spaceUid } });
       } catch (e) {
         console.warn(e);

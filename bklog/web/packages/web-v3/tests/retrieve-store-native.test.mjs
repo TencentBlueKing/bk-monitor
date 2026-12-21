@@ -96,6 +96,38 @@ test('native retrieve preserves ID normalization, permission order, tree keys, f
   assert.equal(store.isIndexSetLoading, false);
   assert.deepEqual(store.indexSetList, []);
 });
+test('late space responses cannot replace current indices, scenes or loading state, including back navigation', async () => {
+  const pinia = createPinia();
+  const store = mod.useRetrieveStore(pinia);
+  const load = key => {
+    business.set(pinia, key);
+    const indices = Promise.withResolvers();
+    const scenes = Promise.withResolvers();
+    indexRequest = () => indices.promise;
+    sceneRequest = () => scenes.promise;
+    const done = Promise.all([store.getIndexSetList({ spaceUid: key }), store.requestSceneConfigs()]);
+    return id => {
+      indices.resolve({ data: [{ index_set_id: id }] });
+      scenes.resolve({ data: [{ id }] });
+      return done;
+    };
+  };
+  const first = load('a');
+  const second = load('b');
+  const back = load('a');
+  await second(2);
+  assert.equal(store.isIndexSetLoading, true);
+  assert.equal(store.sceneConfigs.is_loading, true);
+  assert.deepEqual(store.flatIndexSetList, []);
+  await back(3);
+  const [staleResult] = await first(1);
+  assert.equal(staleResult[1][0].index_set_id, '1');
+  assert.equal(store.flatIndexSetList[0].index_set_id, '3');
+  assert.equal(store.sceneConfigs.data[0].id, 3);
+  assert.equal(store.isIndexSetLoading, false);
+  assert.equal(store.sceneConfigs.is_loading, false);
+});
+
 test('scene requests use the action owning Pinia instance and retain failure/empty/finally semantics', async () => {
   const pa = createPinia(),
     pb = createPinia();

@@ -37,7 +37,7 @@ import { CheckboxGroup as TCheckboxGroup, Checkbox as TCheckbox, RadioGroup as T
 import { Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
-import { computed, defineAsyncComponent, defineComponent, onMounted, ref, onBeforeMount, nextTick, watch } from 'vue';
+import { computed, defineAsyncComponent, defineComponent, onMounted, ref, onBeforeMount, onBeforeUnmount, nextTick, watch } from 'vue';
 
 import { toTransformNode, toSelectorNode, type ITarget, type INodeType } from '@/features/collection/ip-selector/ip-selector-nodes';
 import useLocale from '@/shared/composables/use-locale';
@@ -318,7 +318,9 @@ export default defineComponent({
     const formData = ref<CollectionFormState>({
       ...baseFormData.value,
     });
-    const changeDetector = createChangeDetector(() => formData.value, () => ({
+    let disposed = false;
+    onBeforeUnmount(() => { disposed = true; });
+    const createDetector = () => createChangeDetector(() => formData.value, () => ({
       collectorType: collectorType.value,
       logType: logType.value,
       isBlacklist: isBlacklist.value,
@@ -326,8 +328,9 @@ export default defineComponent({
       selectedSpecies: selectLogSpeciesList.value,
       otherSpecies: otherSpeciesList.value,
     }));
-    // 切步仍沿用原编辑标记的触发范围，恢复初值后跳过确认；不修改下一步和提交的判断。
+    let changeDetector = createDetector();
     const hasConfigChanged = (leavingPage = false) => {
+      if (leavingPage && loadingSave.value) return true;
       if (!leavingPage && !isConfigChange.value) return false;
       return changeDetector.hasChanges();
     };
@@ -769,7 +772,7 @@ export default defineComponent({
           params: { collector_config_id: collectorConfigId },
         });
 
-        if (!res.data) {
+        if (disposed || !res.data) {
           return;
         }
 
@@ -1506,13 +1509,21 @@ export default defineComponent({
           bcs_cluster_id,
         );
       }
+      const submitted = createDetector();
+      submitted.captureBaseline();
       return requestUrl({
           params: urlParams,
           data: requestData,
         })
         .then(res => {
+          if (disposed) return;
           if (!res?.result) {
             showCollectSaveFailure(res, t('保存失败'));
+            callback?.(false);
+            return;
+          }
+          changeDetector = submitted;
+          if (submitted.hasChanges()) {
             callback?.(false);
             return;
           }
@@ -1521,10 +1532,12 @@ export default defineComponent({
             ...res.data,
           };
           useCollectionStore()[isUpdate.value ? 'updateCurCollect' : 'setCurCollect'](newConfig);
-          res.result && showMessage(t('保存成功'));
+          showMessage(t('保存成功'));
+          isConfigChange.value = false;
+          savingAction.value = undefined;
           // 根据 action 参数决定执行不同操作
           if (action === 'saveOnly') {
-            // 只保存，不跳转
+            emit('detail', newConfig);
             callback?.(true);
           } else if (action === 'back') {
             goListPage();
@@ -1545,7 +1558,7 @@ export default defineComponent({
      * @param options.callback 保存完成后的回调函数
      */
     const handleSubmitSave = ({ action = 'next', callback }: ISubmitOptions = {}) => {
-      if (loading.value || loadingSave.value) {
+      if (disposed || loading.value || loadingSave.value) {
         callback?.(false);
         return;
       }
@@ -1592,6 +1605,7 @@ export default defineComponent({
       return Promise.resolve()
         .then(() => baseInfoRef.value.validate())
         .then(() => {
+          if (disposed) return;
           if (props.scenarioId !== 'winevent' && !isLineRuleValid) {
             showMessage(t('请完善段日志规则'), 'error');
             callback?.(false);
@@ -1606,6 +1620,7 @@ export default defineComponent({
            * 判断用户是否有修改行为，如果没有则直接跳转到下一步
            */
           if (!isConfigChange.value) {
+            savingAction.value = undefined;
             if (action === 'saveOnly') {
               // 只保存，不跳转
               callback?.(true);
@@ -1652,6 +1667,7 @@ export default defineComponent({
     expose({
       hasConfigChanged,
       handleSubmitSave,
+      isSubmitting: () => loadingSave.value,
     });
 
     return () => (
@@ -1736,6 +1752,7 @@ export default defineComponent({
             isIndexConfigImport.value = val;
           }}
           onUpdate={(data: IFormData) => {
+            isConfigChange.value = true;
             formData.value = {
               ...formData.value,
               ...data,

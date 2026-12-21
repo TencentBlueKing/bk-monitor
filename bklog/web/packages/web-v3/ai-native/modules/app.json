@@ -49,6 +49,7 @@
     "tests/architecture.test.mjs",
     "tests/async-route-view.test.mjs",
     "tests/monitor-build-tools.test.mjs",
+    "tests/retrieve-store-native.test.mjs",
     "tests/state-upgrade.test.mjs",
     "tests/source-router.test.mjs"
   ],

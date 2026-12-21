@@ -18,18 +18,20 @@
  * IN THE SOFTWARE.
  */
 
+function isDataContainer(value: object) {
+  const proto = Object.getPrototypeOf(value);
+  return (Array.isArray(value) || proto === Object.prototype || proto === null) &&
+    !Object.getOwnPropertySymbols(value).some(key => Object.prototype.propertyIsEnumerable.call(value, key));
+}
+
 // 只读取表单自身的可枚举数据，支持响应式代理。特殊对象应由调用方投影为业务值。
 function snapshot(value: unknown, parents = new Set<object>()): unknown {
   if (typeof value === 'function' || typeof value === 'symbol') throw new TypeError('Unsupported form value');
   if (value === null || typeof value !== 'object') return value;
   if (value instanceof Date && Number.isFinite(value.getTime())) return new Date(value.getTime());
 
-  const proto = Object.getPrototypeOf(value);
-  if (parents.has(value) || (!Array.isArray(value) && proto !== Object.prototype && proto !== null)) {
+  if (parents.has(value) || !isDataContainer(value)) {
     throw new TypeError('Expected acyclic form data');
-  }
-  if (Object.getOwnPropertySymbols(value).some(key => Object.prototype.propertyIsEnumerable.call(value, key))) {
-    throw new TypeError('Expected string keys');
   }
   parents.add(value);
   const result = Array.isArray(value)
@@ -42,13 +44,14 @@ function snapshot(value: unknown, parents = new Set<object>()): unknown {
   return result;
 }
 
+// 左侧始终是无环快照。右侧直接读当前值，遇到第一处变化就停止，不再复制整棵表单。
 function equal(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
   if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
   if (left instanceof Date || right instanceof Date) {
     return left instanceof Date && right instanceof Date && left.getTime() === right.getTime();
   }
-  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  if (Array.isArray(left) !== Array.isArray(right) || !isDataContainer(right)) return false;
   if (Array.isArray(left) && Array.isArray(right) && left.length !== right.length) return false;
   const keys = Object.keys(left);
   return (
@@ -60,7 +63,7 @@ function equal(left: unknown, right: unknown): boolean {
 /** 已有独立初始值的表单可直接比较。无法可靠比较时保留原有离开提示。 */
 export function hasChangesSince(initial: unknown, current: unknown): boolean {
   try {
-    return !equal(snapshot(initial), snapshot(current));
+    return !equal(snapshot(initial), current);
   } catch {
     return true;
   }
@@ -74,12 +77,18 @@ export function createChangeDetector<T>(read: () => T, readRelated?: () => unkno
     baseline = undefined;
   }
 
-  function captureBaseline() {
+  // 只提交发起保存时的快照。等待请求时发生的编辑仍属未保存变更。
+  function prepareBaseline() {
     try {
-      baseline = { form: snapshot(read()) as T, related: snapshot(readRelated?.()) };
+      const saved = { form: snapshot(read()) as T, related: snapshot(readRelated?.()) };
+      return () => { baseline = saved; };
     } catch {
-      reset();
+      return reset;
     }
+  }
+
+  function captureBaseline() {
+    prepareBaseline()();
   }
 
   /** 仅用于新建时异步填入的标量默认值，不覆盖用户已选择的值或重置其他编辑。 */
@@ -92,11 +101,24 @@ export function createChangeDetector<T>(read: () => T, readRelated?: () => unkno
 
   function hasChanges() {
     try {
-      return !baseline || !equal(baseline.form, snapshot(read())) || !equal(baseline.related, snapshot(readRelated?.()));
+      return !baseline || !equal(baseline.form, read()) || !equal(baseline.related, readRelated?.());
     } catch {
       return true;
     }
   }
 
-  return { captureBaseline, applyDefault, hasChanges, reset };
+  return { captureBaseline, prepareBaseline, applyDefault, hasChanges, reset };
+}
+
+/** 分开回填的字段在保存时仍属于同一份草稿。 */
+export function combineDetectors(...detectors: { hasChanges(): boolean; prepareBaseline(): () => void }[]) {
+  function prepareBaseline() {
+    const commits = detectors.map(detector => detector.prepareBaseline());
+    return () => commits.forEach(commit => commit());
+  }
+  return {
+    hasChanges: () => detectors.some(detector => detector.hasChanges()),
+    captureBaseline: () => prepareBaseline()(),
+    prepareBaseline,
+  };
 }

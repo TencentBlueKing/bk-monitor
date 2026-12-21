@@ -34,6 +34,7 @@ import { defineAsyncComponent, defineComponent, onBeforeUnmount, onMounted, ref,
 import useLocale from '@/shared/composables/use-locale';
 import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
 import { createChangeDetector } from '@/shared/lib/change-detector';
+import { cloneReactiveData } from '@/shared/lib/clone-reactive-data';
 import { useRoute, useRouter } from 'vue-router';
 import { CollectionStepFormSkeleton } from '@/shared/ui/loading/route-view-skeleton';
 import { useCollectList } from '../../hook/useCollectList';
@@ -175,6 +176,7 @@ export default defineComponent({
     const isStepsControllable = computed(() => {
       return (
         isEdit.value &&
+        !isClone.value &&
         (dataConfig.value as any).storage_cluster_id !== -1 &&
         (dataConfig.value as any).storage_cluster_id !== null
       );
@@ -209,6 +211,14 @@ export default defineComponent({
     const pollingTimer = ref<number | null>(null);
     /** 当前步骤组件的 ref */
     const currentStepRef = ref<any>(null);
+    // 自定义上报“下一步”只校验，草稿与已保存的详情分开，直到存储提交成功。
+    const customReportDraft = ref<object>();
+    const hasStepChanges = () => {
+      const source = currentStepRef.value;
+      if (customReportDraft.value || source?.isSubmitting?.()) return true;
+      if (source?.hasPageChanges) return source.hasPageChanges() !== false;
+      return source?.hasConfigChanged?.(true) !== false;
+    };
     // 脱敏独立页由自身注册检测器；其余步骤只复用现有的变更判断。
     if (!isMaskingRoute.value) {
       const category = createChangeDetector(() => typeKey.value);
@@ -217,13 +227,12 @@ export default defineComponent({
         hasChanges: () => {
           const key = currentStep.value.find(item => item.icon === step.value)?.key;
           if (key === 'classify') return category.hasChanges();
-          if (key === 'bkdata') return currentStepRef.value?.hasPageChanges?.() !== false;
-          return currentStepRef.value?.hasConfigChanged?.(true) !== false;
+          return hasStepChanges();
         },
       });
     }
-    /** 切换步骤时的 loading 状态 */
-    const isChangeStepLoading = ref(false);
+    let stepRevision = 0;
+    let closeStepDialog: (() => void) | undefined;
 
     // 在 setup 阶段就初始化 typeKey，避免 watch 导致组件重新挂载
     if (isEdit.value || isClone.value) {
@@ -265,8 +274,10 @@ export default defineComponent({
       }
     });
     watch(step, () => {
+      stepRevision++;
+      currentStepRef.value = null;
       nextTick(syncWizardFooter);
-    });
+    }, { flush: 'sync' });
     /**
      * 清除轮询定时器
      */
@@ -279,6 +290,7 @@ export default defineComponent({
 
     onBeforeUnmount(() => {
       isUnmounted = true;
+      closeStepDialog?.();
       if (resizeObserver) {
         resizeObserver.disconnect();
         resizeObserver = null;
@@ -374,56 +386,58 @@ export default defineComponent({
       url && window.open(`${url}/${docPath}`, '_blank', 'noopener,noreferrer');
     };
 
-    /**
-     * 步骤切换前的处理函数
-     * @param targetStep 目标步骤
-     * @returns Promise<boolean> 是否允许切换步骤
-     */
-    const handleStepChange = async (targetStep: number) => {
-      // 获取当前步骤组件
-      const currentComponentRef = currentStepRef.value;
+    const handleStepChange = (targetStep: number) => {
+      const source = currentStepRef.value;
+      if (isUnmounted || closeStepDialog || !source || source.isSubmitting?.()) return;
+      if (targetStep === step.value || !currentStep.value.some(item => item.icon === targetStep)) return;
 
-      // 检查是否有修改
-      const isChanged = currentComponentRef?.hasConfigChanged?.() || false;
-      if (!isChanged) {
+      const move = () => {
+        customReportDraft.value = undefined;
         step.value = targetStep;
-        return true;
+      };
+      if (!hasStepChanges()) {
+        move();
+        return;
       }
 
-      return new Promise<boolean>(resolve => {
-        showConfirmation({
-          title: t('是否保存本次操作？'),
-          confirmLoading: true,
-          confirmFn: () => {
-            if (currentComponentRef?.handleSubmitSave) {
-              if (isChangeStepLoading.value) return;
-              isChangeStepLoading.value = true;
-
-              return new Promise<boolean>(infoResolve => {
-                currentComponentRef.handleSubmitSave({
-                  action: 'saveOnly',
-                  callback: (success: boolean) => {
-                    isChangeStepLoading.value = false;
-                    if (success) {
-                      // 保存成功后切换步骤
-                      step.value = targetStep;
-                    }
-                    // 保存流程结束后关闭确认弹窗，保存结果仅用于控制是否切换步骤
-                    infoResolve(true);
-                    resolve(success);
-                  },
-                });
-              });
-            }
-            step.value = targetStep;
-            resolve(true);
-          },
-          cancelFn: () => {
-            // 放弃修改，直接切换步骤
-            step.value = targetStep;
-            resolve(true);
-          },
-        });
+      // 每次确认只允许一个结果。关闭或卸载后，旧保存回调不能再推进当前向导。
+      const revision = stepRevision;
+      let finishSave: (() => void) | undefined;
+      const finish = (proceed: boolean) => {
+        if (closeStepDialog !== close) return;
+        closeStepDialog = undefined;
+        finishSave?.();
+        if (proceed && !isUnmounted && revision === stepRevision && source === currentStepRef.value) move();
+      };
+      const stay = () => finish(false);
+      const discard = () => finish(!finishSave);
+      const save = () => {
+        if (finishSave || closeStepDialog !== close) return false;
+        return new Promise<void>(resolve => {
+          finishSave = resolve;
+          const result = source.handleSubmitSave({ action: 'saveOnly', callback: finish });
+          // 清洗步骤可能先返回 Promise 再通过 callback 报告保存结果。
+          Promise.resolve(result).catch(stay);
+        }).catch(stay);
+      };
+      const close = () => {
+        stay();
+        dialog?.close();
+      };
+      closeStepDialog = close;
+      // 新建/克隆不能调用编辑专用的 saveOnly；仅修改清洗样例时也没有可保存的配置。
+      const canSave =
+        isEdit.value && !isClone.value && !!source.handleSubmitSave &&
+        (!!customReportDraft.value || source.hasConfigChanged?.() === true);
+      const dialog = showConfirmation({
+        title: canSave ? t('是否保存本次操作？') : t('是否放弃本次操作？'),
+        okText: canSave ? t('保存') : t('丢弃'),
+        cancelText: canSave ? t('丢弃') : t('取消'),
+        confirmLoading: canSave,
+        confirmFn: canSave ? save : discard,
+        cancelFn: canSave ? discard : stay,
+        closeFn: stay,
+        onClose: stay,
       });
     };
 
@@ -432,6 +446,8 @@ export default defineComponent({
     });
 
     return () => {
+      const revision = stepRevision;
+      const isCurrent = () => !isUnmounted && revision === stepRevision;
       const currentStepInfo = currentStep.value.find(item => item.icon === step.value);
       const Component = currentStepInfo?.components;
       const currentStepKey = currentStepInfo?.key;
@@ -489,7 +505,7 @@ export default defineComponent({
                   separator='line'
                   theme='default'
                   onChange={(current: string | number) => {
-                    void handleStepChange(Number(current));
+                    if (isCurrent() && isStepsControllable.value) handleStepChange(Number(current));
                   }}
                 >
                   {currentStep.value.map(item => (
@@ -514,14 +530,21 @@ export default defineComponent({
             {...stepStatusProps}
             ref={currentStepRef}
             onVnodeMounted={syncWizardFooter}
-            configData={dataConfig.value}
+            configData={customReportDraft.value ?? dataConfig.value}
             scenarioId={typeKey.value}
-            onCancel={handleCancel}
+            onCancel={() => {
+              if (isCurrent() && !closeStepDialog) handleCancel();
+            }}
             onHandle={handleFunction}
             isEdit={isEdit.value}
             isClone={isClone.value}
             onNext={(data: { collector_config_id?: any; }) => {
-              dataConfig.value = data;
+              if (!isCurrent() || closeStepDialog) return;
+              if (currentStepKey === 'custom-report' && currentStepRef.value?.hasConfigChanged?.() !== false) {
+                customReportDraft.value = cloneReactiveData(data);
+              } else {
+                dataConfig.value = data;
+              }
               if (isNeedIssue.value && currentStepKey === 'configuration') {
                 currentCollectorId.value = data.collector_config_id;
                 currentStatus.value = {
@@ -533,10 +556,12 @@ export default defineComponent({
               step.value = step.value + 1;
             }}
             onPrev={() => {
-              step.value = step.value - 1;
+              if (isCurrent()) handleStepChange(step.value - 1);
             }}
             onDetail={(data: { collector_config_id?: any; }) => {
-              dataConfig.value = data;
+              if (!isCurrent()) return;
+              customReportDraft.value = undefined;
+              dataConfig.value = typeKey.value === 'custom_report' ? cloneReactiveData(data) : data;
               currentCollectorId.value = data.collector_config_id;
             }}
           />
