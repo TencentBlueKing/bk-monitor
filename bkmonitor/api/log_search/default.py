@@ -11,9 +11,12 @@ specific language governing permissions and limitations under the License.
 import abc
 import re
 
+import requests
 import six
 from django.conf import settings
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
+from urllib3.exceptions import ReadTimeoutError
 
 from bkmonitor.utils.cache import CacheType
 from constants.log_collection import (
@@ -28,6 +31,8 @@ from constants.log_collection import (
     SUPPORTED_ETL_PREVIEW_CONFIGS,
 )
 from core.drf_resource import APIResource
+from core.errors import Error
+from core.errors.api import BKAPIError
 
 
 class EtlPreviewParamsSerializer(serializers.Serializer):
@@ -558,6 +563,102 @@ class SearchPatternResource(IndexSetResource):
 
     action = "/pattern/{index_set_id}/search/"
     method = "POST"
+
+
+class ClusteringRemarkTimeoutError(Error):
+    """备注写入读超时：结果未知，明确指引调用方先回读核实且禁止自动重试。"""
+
+    status_code = 504
+    code = 3300504
+    name = "ClusteringRemarkTimeoutError"
+    message_tpl = (
+        "日志聚类备注写入超时，结果未知。请先调用 search_log_clustering_pattern 核实目标分组的本人备注，"
+        "无法确认结果时不要自动重试。"
+    )
+
+
+class _PatternRemarkResource(IndexSetResource):
+    """写请求只使用显式网关身份，正文及下游错误回显不进入调用链。"""
+
+    USE_IMPLICIT_USER_AUTH = False
+    INSERT_BK_USERNAME_TO_REQUEST_DATA = False
+    cache_type = None
+    backend_cache_type = None
+    support_data_collect = False
+    # APIResource 按子串过滤错误日志，避免记录下游回显的原文。
+    ignore_error_msg_list = ("",)
+
+    @staticmethod
+    def _is_timeout_exception(exc) -> bool:
+        """递归识别客户端超时、HTTP 504 及响应体读取超时包装异常（如 ConnectionError/ChunkedEncodingError）。"""
+        stack = [exc]
+        seen = set()
+        while stack:
+            current = stack.pop()
+            if current is None or id(current) in seen:
+                continue
+            seen.add(id(current))
+            if isinstance(current, requests.Timeout | ReadTimeoutError | TimeoutError):
+                return True
+            if getattr(getattr(current, "response", None), "status_code", None) == 504:
+                return True
+            for attr in ("__cause__", "__context__", "reason"):
+                nested = getattr(current, attr, None)
+                if isinstance(nested, BaseException):
+                    stack.append(nested)
+            for arg in getattr(current, "args", ()):
+                if isinstance(arg, BaseException):
+                    stack.append(arg)
+        return False
+
+    def perform_request(self, validated_request_data):
+        data = dict(validated_request_data)
+        identity = (data.pop("bk_username", None), data.pop("bk_tenant_id", None))
+        if not all(isinstance(value, str) and value.strip() for value in identity):
+            raise serializers.ValidationError("Clustering remarks require an explicit user and tenant.")
+        try:
+            return super().perform_request(data)
+        except (BKAPIError, requests.RequestException, ReadTimeoutError, TimeoutError) as exc:
+            if isinstance(exc, BKAPIError) and isinstance(exc.data, dict):
+                code = str(exc.data.get("code") or "")
+                if code == "3600403":
+                    raise PermissionDenied("当前空间不能写入该聚类备注。") from None
+                if code in {"36102005", "36102001"}:
+                    raise serializers.ValidationError("目标索引集未开启日志聚类，无法写入聚类备注。") from None
+            if self._is_timeout_exception(exc):
+                raise ClusteringRemarkTimeoutError() from None
+            if isinstance(exc, requests.ConnectionError):
+                # MCP 将连接错误映射为 502，避免携带下游地址或请求信息。
+                raise requests.ConnectionError("Clustering remark connection failed.") from None
+            raise BKAPIError(
+                system_name=self.module_name, url=self.action, result="Clustering remark request failed."
+            ) from None
+
+    @staticmethod
+    def record_request_data_to_span(attribute, request_data):
+        # 请求体包含备注原文与日志模板。
+        return
+
+
+class SetPatternRemarkResource(_PatternRemarkResource):
+    """新增聚类备注。"""
+
+    method = "POST"
+    action = "/internal/pattern/{index_set_id}/remark/"
+
+
+class UpdatePatternRemarkResource(_PatternRemarkResource):
+    """修改聚类备注。"""
+
+    method = "PUT"
+    action = "/internal/pattern/{index_set_id}/update_remark/"
+
+
+class DeletePatternRemarkResource(_PatternRemarkResource):
+    """删除聚类备注。"""
+
+    method = "DELETE"
+    action = "/internal/pattern/{index_set_id}/delete_remark/"
 
 
 class ListEsRouterResource(LogSearchAPIGWResource):

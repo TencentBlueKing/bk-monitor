@@ -5,11 +5,11 @@ spec_version: 2
 release:
   # 发布版本号；
   # 资源配置更新，需更新此版本号才会发布资源版本，此版本号和 sdk 版本号一致，错误设置会影响调用方使用
-  version: 0.0.27
+  version: 0.0.28
   # 版本标题
-  title: "新增 RUM 用户体验监控查询 MCP"
+  title: "日志聚类备注支持 MCP"
   # 版本描述
-  comment: "新增 /mcp/ 下的 RUM 应用列表、字段配置、记录检索、详情、时间线、趋势、统计与 TopK 查询工具，并注册 rum-query MCP Server。"
+  comment: "新增 log-clustering-edit 和 Unified 聚类备注增删改工具，聚类查询返回可直接使用的 groups。"
 
 # 定义网关基本信息，用于命令 `sync_apigw_config`
 apigateway:
@@ -94,6 +94,14 @@ stages:
           - search_index_set_context
           - analyze_field
           - search_log_clustering_pattern
+      - <<: *mcp_server_defaults
+        name: "log-clustering-edit"
+        title: "蓝鲸观测-日志聚类备注 MCP"
+        description: "新增、修改和删除日志聚类备注，仅可修改或删除本人备注，写入前须确认。"
+        resource_names:
+          - set_log_clustering_remark
+          - update_log_clustering_remark
+          - delete_log_clustering_remark
       - <<: *mcp_server_defaults
         name: "log-scene-search"
         title: "蓝鲸观测-日志场景化检索 MCP"
