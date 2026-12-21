@@ -111,7 +111,11 @@ def _bounded_tar_info(remaining_metadata_bytes: int) -> Type[tarfile.TarInfo]:
     return BoundedTarInfo
 
 
-def _normalize_member_path(raw_name: str) -> Optional[str]:
+def _is_windows_drive_prefix(part: str) -> bool:
+    return len(part) >= 2 and part[1] == ":" and ("A" <= part[0] <= "Z" or "a" <= part[0] <= "z")
+
+
+def normalize_member_path(raw_name: str) -> Optional[str]:
     if not raw_name:
         return None
     if "\x00" in raw_name or raw_name.startswith(("/", "\\")):
@@ -122,13 +126,18 @@ def _normalize_member_path(raw_name: str) -> Optional[str]:
     for part in normalized.split("/"):
         if part in ("", "."):
             continue
-        if part == ".." or ":" in part:
+        if part == "..":
+            raise ArchiveLimitError(_("导入包包含非法文件路径"))
+        if (not parts and _is_windows_drive_prefix(part)) or (os.name == "nt" and ":" in part):
             raise ArchiveLimitError(_("导入包包含非法文件路径"))
         parts.append(part)
 
     if not parts:
         return None
     return "/".join(parts)
+
+
+_normalize_member_path = normalize_member_path
 
 
 def _iter_archive_streams(

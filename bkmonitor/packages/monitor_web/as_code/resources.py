@@ -541,23 +541,52 @@ class ImportConfigFileResource(Resource):
             params={"app": app, "overwrite": overwrite},
         )
 
+    LEGACY_CONFIG_MODELS = (
+        ("rule/", "rule/snippets/", StrategyModel),
+        ("duty/", "duty/snippets/", DutyRule),
+        ("notice/", "notice/snippets/", UserGroup),
+        ("action/", "action/snippets", ActionConfig),
+        ("assign_group/", None, AlertAssignGroup),
+    )
+
     @staticmethod
     def parse_config_file_name(file_name: str) -> Optional[str]:
         """
         解析配置文件名
         """
-        if file_name.startswith("./configs/"):
-            file_name = file_name[len("./configs/") :]
-        elif file_name.startswith("configs/"):
-            file_name = file_name[len("configs/") :]
-        else:
+        if not file_name or "\x00" in file_name or file_name.startswith(("/", "\\")) or file_name.endswith(("/", "\\")):
             return None
 
-        if any(part == ".." for part in file_name.replace("\\", "/").split("/")):
+        raw_parts = file_name.replace("\\", "/").split("/")
+        if any(part == ".." for part in raw_parts):
             return None
 
-        if file_name.endswith((".yaml", ".yml", ".json")):
-            return file_name
+        parts = [part for part in raw_parts if part not in ("", ".")]
+        if len(parts) < 2 or parts[0] != "configs":
+            return None
+
+        if parts[-1].endswith((".yaml", ".yml", ".json")):
+            return "/".join(parts[1:])
+        return None
+
+    @staticmethod
+    def parse_legacy_posix_config_file_name(file_name: str) -> Optional[str]:
+        """
+        按旧版 POSIX 路径语义解析配置文件名（仅折叠 `/` 下的空段与 `.`，保留文件名中的反斜杠）
+        """
+        if not file_name or "\x00" in file_name or file_name.startswith("/") or file_name.endswith("/"):
+            return None
+
+        raw_parts = file_name.split("/")
+        if any(part == ".." for part in raw_parts):
+            return None
+
+        parts = [part for part in raw_parts if part not in ("", ".")]
+        if len(parts) < 2 or parts[0] != "configs":
+            return None
+
+        if parts[-1].endswith((".yaml", ".yml", ".json")):
+            return "/".join(parts[1:])
         return None
 
     @step(state="DECOMPRESSION", message=_lazy("解压中..."))
@@ -570,15 +599,62 @@ class ImportConfigFileResource(Resource):
 
         if not file.name.endswith((".zip", ".tar.gz", ".tgz")):
             raise serializers.ValidationError(_("文件格式错误，仅支持zip、tar.gz、tgz格式"))
+        legacy_path_changes: List[Tuple[str, str]] = []
+        self._legacy_path_changes = legacy_path_changes
+
+        def select_config_name(raw_name: str) -> Optional[str]:
+            normalized_name = self.parse_config_file_name(raw_name)
+            if normalized_name is None:
+                return None
+            if "\\" in raw_name:
+                legacy_name = self.parse_legacy_posix_config_file_name(raw_name)
+                if legacy_name and legacy_name != normalized_name:
+                    legacy_path_changes.append((legacy_name, normalized_name))
+            return normalized_name
+
         try:
-            return {
-                name: contents.decode("utf-8")
-                for name, contents in iter_archive_files(
-                    file.file, is_zip=file.name.endswith(".zip"), select_name=self.parse_config_file_name
-                )
-            }
+            configs = {}
+            for name, contents in iter_archive_files(
+                file.file, is_zip=file.name.endswith(".zip"), select_name=select_config_name
+            ):
+                if name in configs:
+                    raise serializers.ValidationError(_("配置路径规范化后重复: %s") % name)
+                configs[name] = contents.decode("utf-8")
+            return configs
         except ArchiveLimitError as error:
             raise serializers.ValidationError(str(error)) from error
+
+    def validate_legacy_paths(self, bk_biz_id: int, app: str) -> None:
+        """
+        当归档内包含旧版 POSIX 反斜杠文件名且同业务同 app 已有存量记录时，阻止规范化改变路径或类别导致误删
+        """
+        legacy_changes = getattr(self, "_legacy_path_changes", None) or []
+        if not legacy_changes:
+            return
+
+        grouped = {}
+        for legacy_name, normalized_name in legacy_changes:
+            for prefix, snippet_prefix, model in self.LEGACY_CONFIG_MODELS:
+                if legacy_name.startswith(prefix) and (
+                    not snippet_prefix or not legacy_name.startswith(snippet_prefix)
+                ):
+                    old_rel_path = legacy_name[len(prefix) :]
+                    grouped.setdefault((prefix, snippet_prefix, model), []).append((old_rel_path, normalized_name))
+                    break
+
+        for (_prefix, snippet_prefix, model), entries in grouped.items():
+            candidate_paths = [old_rel_path for old_rel_path, _ in entries]
+            existing_paths = set(
+                model.objects.filter(bk_biz_id=bk_biz_id, app=app, path__in=candidate_paths).values_list(
+                    "path", flat=True
+                )
+            )
+            for old_rel_path, normalized_name in entries:
+                if old_rel_path not in existing_paths:
+                    continue
+                if snippet_prefix and normalized_name.startswith(snippet_prefix):
+                    raise serializers.ValidationError(_("已有配置路径会被识别为配置片段，请先迁移: %s") % old_rel_path)
+                raise serializers.ValidationError(_("已有配置路径包含反斜杠，规范化后路径发生变化，请先迁移: %s") % old_rel_path)
 
     @step(state="IMPORT", message=_lazy("配置导入中..."))
     def import_config(self, bk_biz_id: int, app: str, overwrite: bool, configs: dict, incremental: bool = False):
@@ -598,6 +674,7 @@ class ImportConfigFileResource(Resource):
             file=params["file"],
         )
         configs = self.decompression_and_read(task.file)
+        self.validate_legacy_paths(bk_biz_id=params["bk_biz_id"], app=params["app"])
         result = self.import_config(
             bk_biz_id=params["bk_biz_id"],
             app=params["app"],

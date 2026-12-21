@@ -18,7 +18,11 @@ from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.utils.translation import ugettext as _
 
-from bkmonitor.utils.archive import ArchiveLimitError, iter_archive_files
+from bkmonitor.utils.archive import (
+    ArchiveLimitError,
+    iter_archive_files,
+    normalize_member_path,
+)
 from core.errors.event_plugin import PluginParseError
 
 logger = logging.getLogger(__name__)
@@ -107,14 +111,14 @@ class PackageHandler:
         base_path_prefix = real_base_path + os.sep
 
         def select_member_name(raw_name):
-            if "\x00" in raw_name:
+            try:
+                member_name = normalize_member_path(raw_name)
+            except ArchiveLimitError:
                 logger.warning("zip/tar member outside destination: %s", raw_name)
                 return None
-            member_name = os.path.normpath(raw_name.replace("\\", "/"))
-            if os.path.isabs(member_name) or member_name in ("", ".") or member_name.startswith(".."):
-                logger.warning("zip/tar member outside destination: %s", raw_name)
+            if not member_name:
                 return None
-            member_path = os.path.realpath(os.path.join(base_path, member_name))
+            member_path = os.path.realpath(os.path.join(base_path, *member_name.split("/")))
             if not member_path.startswith(base_path_prefix):
                 logger.warning("zip/tar member outside destination: %s", raw_name)
                 return None

@@ -50,7 +50,9 @@ def get_uptime_check_task_params_test():
 
 
 def mock_node_model(mocker):
-    node = UptimeCheckNode(bk_biz_id=2, ip="10.0.1.10", plat_id=0, is_common=False, update_user="admin", bk_host_id=1)
+    node = UptimeCheckNode(
+        id=10002, bk_biz_id=2, ip="10.0.1.10", plat_id=0, is_common=False, update_user="admin", bk_host_id=1
+    )
     all_nodes = FilterList()
     all_nodes.append(node)
     filter_func = mocker.patch("monitor_web.models.uptime_check.UptimeCheckNode.objects.filter", return_value=all_nodes)
@@ -58,7 +60,9 @@ def mock_node_model(mocker):
 
 
 def mock_node_model_common(mocker):
-    node = UptimeCheckNode(bk_biz_id=2, ip="10.0.1.10", plat_id=0, is_common=True, update_user="admin", bk_host_id=1)
+    node = UptimeCheckNode(
+        id=10002, bk_biz_id=2, ip="10.0.1.10", plat_id=0, is_common=True, update_user="admin", bk_host_id=1
+    )
     all_nodes = FilterList()
     all_nodes.append(node)
     filter_func = mocker.patch("monitor_web.models.uptime_check.UptimeCheckNode.objects.filter", return_value=all_nodes)
@@ -185,7 +189,7 @@ class TestTaskResultMessages:
     @pytest.fixture
     def run_test_task(self, mocker):
         """隔离节点与下发接口，验证真实预检方法对采集结果的处理。"""
-        node = mocker.Mock(bk_biz_id=2, bk_host_id=1, ip="", is_common=False)
+        node = mocker.Mock(id=1, bk_biz_id=2, bk_host_id=1, ip="", is_common=False)
         node.name = "probe-node"
         nodes = mocker.MagicMock()
         nodes.__iter__.side_effect = lambda: iter([node])
