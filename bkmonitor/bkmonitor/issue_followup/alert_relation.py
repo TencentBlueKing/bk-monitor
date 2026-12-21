@@ -9,11 +9,108 @@ specific language governing permissions and limitations under the License.
 """
 
 import logging
+import time
 from typing import Any
 
 from elasticsearch_dsl import Q
 
 logger = logging.getLogger("fta_action.issue")
+
+_APPEND_ISSUE_IDS_PAINLESS_SCRIPT = (
+    "if (ctx._source.issue_id == null || ctx._source.issue_id == '') {"
+    " ctx._source.issue_id = params.primary_issue_id;"
+    " }"
+    " if (ctx._source.issue_ids == null) {"
+    " ctx._source.issue_ids = new ArrayList();"
+    " }"
+    " if (ctx._source.issue_id != null && ctx._source.issue_id != ''"
+    " && !ctx._source.issue_ids.contains(ctx._source.issue_id)) {"
+    " ctx._source.issue_ids.add(ctx._source.issue_id);"
+    " }"
+    " for (def iid : params.issue_ids) {"
+    " if (iid != null && iid != '' && !ctx._source.issue_ids.contains(iid)) {"
+    " ctx._source.issue_ids.add(iid);"
+    " }"
+    " }"
+)
+
+
+def _extract_alert_bk_biz_id(alert: Any) -> int | None:
+    if alert is None:
+        return None
+    raw = getattr(getattr(alert, "event", None), "bk_biz_id", None)
+    if raw is None and hasattr(alert, "to_dict"):
+        alert_dict = alert.to_dict()
+        raw = alert_dict.get("bk_biz_id") or (alert_dict.get("event") or {}).get("bk_biz_id")
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _resolve_alert_live_doc(alert_id: str) -> tuple[str | None, Any, Any, int | None]:
+    """查找告警当前真实所在 ES ``_index`` 与现有 issue 字段（覆盖跨天 reindex 场景）。
+
+    Returns:
+        ``(target_index, existing_issue_id, existing_issue_ids, bk_biz_id)``
+    """
+    from bkmonitor.documents.alert import AlertDocument
+
+    try:
+        ts = AlertDocument.parse_timestamp_by_id(alert_id)
+    except Exception:
+        ts = None
+
+    search = (
+        AlertDocument.search(start_time=ts, end_time=int(time.time()))
+        if ts is not None
+        else AlertDocument.search(all_indices=True)
+    )
+    hits = (
+        search.filter("term", id=str(alert_id))
+        .sort("-update_time")
+        .source(["issue_id", "issue_ids", "event.bk_biz_id"])
+        .params(size=2)
+        .execute()
+        .hits
+    )
+    if not hits:
+        return None, None, None, None
+    hit = hits[0]
+    target_index = getattr(getattr(hit, "meta", None), "index", None)
+    existing_issue_id = getattr(hit, "issue_id", None)
+    existing_issue_ids = getattr(hit, "issue_ids", None)
+    biz_id = _extract_alert_bk_biz_id(hit)
+    return target_index, existing_issue_id, existing_issue_ids, biz_id
+
+
+def build_alert_issue_append_doc(
+    alert_id: str,
+    primary_issue_id: str,
+    issue_ids: list[str],
+    target_index: str | None = None,
+):
+    """构造带原子 painless script 与真实 ``_index`` 的 AlertDocument 更新对象。"""
+    from bkmonitor.documents.alert import AlertDocument
+
+    dedup_ids = list(dict.fromkeys(str(i).strip() for i in issue_ids if i and str(i).strip()))
+    if not dedup_ids and primary_issue_id:
+        dedup_ids = [str(primary_issue_id).strip()]
+    doc = AlertDocument(id=str(alert_id), issue_id=str(primary_issue_id), issue_ids=dedup_ids)
+    if target_index:
+        doc._es_index_override = target_index
+    doc._es_update_script = {
+        "lang": "painless",
+        "source": _APPEND_ISSUE_IDS_PAINLESS_SCRIPT,
+        "params": {
+            "primary_issue_id": str(primary_issue_id),
+            "issue_ids": dedup_ids,
+        },
+    }
+    doc._es_retry_on_conflict = 3
+    return doc
 
 
 def normalize_alert_issue_ids(raw_issue_id: Any = None, raw_issue_ids: Any = None) -> list[str]:
@@ -58,51 +155,73 @@ def build_issue_alert_es_query(issue_ids: list[str] | str) -> Q:
     return Q("bool", should=[Q("terms", issue_id=ids), Q("terms", issue_ids=ids)], minimum_should_match=1)
 
 
-def append_issue_id_to_alert_doc(alert_id: str, issue_id: str, alert=None) -> list[str]:
-    """向 AlertDocument 追加关联 Issue ID（保留单值 ``issue_id`` 向前兼容，并追加去重 ``issue_ids``）。
+def append_issue_id_to_alert_doc(
+    alert_id: str,
+    issue_id: str,
+    alert=None,
+    bk_biz_id: int | None = None,
+    alert_index: str | None = None,
+) -> list[str]:
+    """向 AlertDocument 原子追加关联 Issue ID（定位真实 ``_index`` + painless script UPDATE）。
 
     策略：
+    - 绝不使用 ``UPSERT`` 写由 ``alert_id[:10]`` 推导的创建日索引，防止跨天 reindex 的告警在旧索引
+      制造残缺幽灵文档；总是定位真实 ``_index`` 执行带 ``retry_on_conflict=3`` 的 scripted UPDATE；
     - ``issue_id`` 始终保持为单个字符串（已有值则保留不覆盖，无值则写入当前 ``issue_id``），
-      保证滚动发布或回滚时旧版代码 / 旧前端读取 ``alert.issue_id`` 不发生类型变化。
-    - ``issue_ids`` 保存全部关联的 Issue ID 列表（去重保序），供 M:N 查询和统计使用。
+      保证滚动发布或回滚时旧版代码 / 旧前端读取 ``alert.issue_id`` 不发生类型变化；
+    - ``issue_ids`` 在 ES 服务端原子去重追加，并发多路跟进不会丢关联。
     """
     from bkmonitor.documents.alert import AlertDocument
     from bkmonitor.documents.base import BulkActionType
 
     existing_issue_id = None
     existing_issue_ids = None
+    target_index = alert_index or getattr(getattr(alert, "meta", None), "index", None)
+    resolved_biz_id = bk_biz_id if bk_biz_id is not None else _extract_alert_bk_biz_id(alert)
 
     if alert is not None:
         existing_issue_id = getattr(alert, "issue_id", None)
         existing_issue_ids = getattr(alert, "issue_ids", None)
-    else:
+
+    # 若尚未定位真实 _index，则查 ES 获取最新副本的 _index（跨天 reindex 告警必在今日/结束日索引）
+    if not target_index:
         try:
-            fetched = AlertDocument.get(alert_id)
-            if fetched is not None:
-                existing_issue_id = getattr(fetched, "issue_id", None)
-                existing_issue_ids = getattr(fetched, "issue_ids", None)
+            fetched_index, fetched_iid, fetched_iids, fetched_biz = _resolve_alert_live_doc(str(alert_id))
+            target_index = fetched_index
+            if existing_issue_id is None:
+                existing_issue_id = fetched_iid
+            if existing_issue_ids is None:
+                existing_issue_ids = fetched_iids
+            if resolved_biz_id is None:
+                resolved_biz_id = fetched_biz
         except Exception as exc:
             logger.warning(
-                "[issue-followup] fetch alert before append_issue_id failed, alert(%s) issue(%s): %s",
+                "[issue-followup] resolve alert index before append_issue_id failed, alert(%s) issue(%s): %s",
                 alert_id,
                 issue_id,
                 exc,
             )
 
     existing_list = normalize_alert_issue_ids(existing_issue_id, existing_issue_ids)
-    # 同步并入 MySQL 权威关系表（防并发 ES 写后读延迟导致漏掉另一条人工关联）
-    try:
-        from bkmonitor.models.issue import IssueAlertRelation
+    # 同步并入 MySQL 权威关系表（带 bk_biz_id 前导索引列，避免全表扫描）
+    if resolved_biz_id is not None:
+        try:
+            from bkmonitor.models.issue import IssueAlertRelation
 
-        db_issue_ids = list(
-            IssueAlertRelation.objects.filter(alert_id=str(alert_id)).order_by("id").values_list("issue_id", flat=True)
-        )
-        for db_iid in db_issue_ids:
-            if db_iid and db_iid not in existing_list:
-                existing_list.append(db_iid)
-    except Exception:
-        # fail-open：DB 不可用或单测未启 DB 时仍可完成 ES 追加
-        pass
+            db_issue_ids = list(
+                IssueAlertRelation.objects.filter(
+                    bk_biz_id=int(resolved_biz_id),
+                    alert_id=str(alert_id),
+                )
+                .order_by("id")
+                .values_list("issue_id", flat=True)
+            )
+            for db_iid in db_issue_ids:
+                if db_iid and db_iid not in existing_list:
+                    existing_list.append(db_iid)
+        except Exception:
+            # fail-open：DB 不可用或单测未启 DB 时仍可完成 ES 追加
+            pass
 
     merged_ids = list(existing_list)
     if issue_id not in merged_ids:
@@ -119,17 +238,31 @@ def append_issue_id_to_alert_doc(alert_id: str, issue_id: str, alert=None) -> li
         alert.issue_id = primary_issue_id
         alert.issue_ids = merged_ids
 
-    update_doc = AlertDocument(id=alert_id, issue_id=primary_issue_id, issue_ids=merged_ids)
+    # 若 ES 中未找到该告警且无明确 _index，严禁盲目 UPSERT 造幽灵文档
+    if not target_index and alert is None:
+        logger.warning(
+            "[issue-followup] skip ES append because live alert index not found, alert(%s) issue(%s)",
+            alert_id,
+            issue_id,
+        )
+        return merged_ids
+
+    update_doc = build_alert_issue_append_doc(
+        alert_id=str(alert_id),
+        primary_issue_id=primary_issue_id,
+        issue_ids=merged_ids,
+        target_index=target_index,
+    )
     try:
-        AlertDocument.bulk_create([update_doc], action=BulkActionType.UPSERT)
+        AlertDocument.bulk_create([update_doc], action=BulkActionType.UPDATE)
     except Exception as exc:
         logger.warning(
-            "[issue-followup] alert issue_ids ES write failed (retry), alert(%s) issue(%s): %s",
+            "[issue-followup] alert issue_ids ES scripted update failed (retry), alert(%s) issue(%s): %s",
             alert_id,
             issue_id,
             exc,
         )
-        AlertDocument.bulk_create([update_doc], action=BulkActionType.UPSERT)
+        AlertDocument.bulk_create([update_doc], action=BulkActionType.UPDATE)
 
     return merged_ids
 
@@ -166,7 +299,12 @@ def link_alert_to_issue(
         relation.update_user = operator
         relation.save(update_fields=["idempotency_key", "update_user", "update_time"])
 
-    merged_ids = append_issue_id_to_alert_doc(str(alert_id), str(issue_id), alert=alert)
+    merged_ids = append_issue_id_to_alert_doc(
+        str(alert_id),
+        str(issue_id),
+        alert=alert,
+        bk_biz_id=int(bk_biz_id),
+    )
     return created, merged_ids
 
 

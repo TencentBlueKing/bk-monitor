@@ -23,7 +23,11 @@ from api.unify_query.query_user import backend_query_batch
 from bkmonitor.documents.alert import AlertDocument
 from bkmonitor.documents.base import BulkActionType
 from bkmonitor.documents.issue import IssueActivityDocument, IssueDocument, IssueNotFoundError
-from bkmonitor.issue_followup.alert_relation import append_issue_id_to_alert_doc, build_issue_alert_es_query
+from bkmonitor.issue_followup.alert_relation import (
+    append_issue_id_to_alert_doc,
+    build_alert_issue_append_doc,
+    build_issue_alert_es_query,
+)
 from bkmonitor.models.issue import IssueAlertRelation, IssueMergeRelation
 from bkmonitor.utils.common_utils import safe_int
 from bkmonitor.utils.issue_title import (
@@ -185,11 +189,13 @@ def _process_single_issue(issue: IssueDocument, backfilled_strategies: set[str])
         )
         return
 
-    # 人工关联关系自愈补偿：若 MySQL 权威关系中存在告警，确保 ES issue_ids 已同步
+    # 人工关联关系自愈补偿：若 MySQL 权威关系中存在告警，确保 ES issue_ids 已同步（带 bk_biz_id 命中前导索引）
     try:
-        rel_alert_ids = list(
-            IssueAlertRelation.objects.filter(issue_id=str(issue.id)).values_list("alert_id", flat=True)[:200]
-        )
+        issue_biz_id = safe_int(issue.bk_biz_id)
+        rel_qs = IssueAlertRelation.objects.filter(issue_id=str(issue.id))
+        if issue_biz_id:
+            rel_qs = rel_qs.filter(bk_biz_id=issue_biz_id)
+        rel_alert_ids = list(rel_qs.values_list("alert_id", flat=True)[:200])
         if rel_alert_ids:
             existing_es_hits = (
                 AlertDocument.search(all_indices=True)
@@ -203,7 +209,7 @@ def _process_single_issue(issue: IssueDocument, backfilled_strategies: set[str])
             synced_ids = {h.meta.id for h in existing_es_hits}
             for missing_alert_id in rel_alert_ids:
                 if missing_alert_id not in synced_ids:
-                    append_issue_id_to_alert_doc(missing_alert_id, issue.id)
+                    append_issue_id_to_alert_doc(missing_alert_id, issue.id, bk_biz_id=issue_biz_id or None)
     except Exception:
         logger.warning("[issue] sync_issue_alert_stats: reconcile manual relations failed, issue(%s)", issue.id)
 
@@ -397,7 +403,15 @@ def _backfill_unlinked_alerts_for_strategy(strategy_id: str):
                     skipped_time += 1
                     matched = True  # 视为已命中（不再 fallback 到 broader group 错绑）
                     break
-                update_docs.append(AlertDocument(id=hit.id, issue_id=issue_id, issue_ids=[issue_id]))
+                hit_index = getattr(getattr(hit, "meta", None), "index", None)
+                update_docs.append(
+                    build_alert_issue_append_doc(
+                        alert_id=hit.id,
+                        primary_issue_id=issue_id,
+                        issue_ids=[issue_id],
+                        target_index=hit_index if isinstance(hit_index, str) else None,
+                    )
+                )
                 matched = True
                 break
 
@@ -409,7 +423,7 @@ def _backfill_unlinked_alerts_for_strategy(strategy_id: str):
         if not update_docs:
             continue
         try:
-            AlertDocument.bulk_create(update_docs, action=BulkActionType.UPSERT)
+            AlertDocument.bulk_create(update_docs, action=BulkActionType.UPDATE)
             total += len(update_docs)
         except Exception:
             logger.exception("[issue] backfill failed, strategy(%s)", strategy_id)

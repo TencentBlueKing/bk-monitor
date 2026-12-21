@@ -224,10 +224,11 @@ class IssueDocument(BaseDocument):
             ]
         )
         # 级联同步所有 active member 的 ES status（关系不破坏，assignee 不动）
-        self._cascade_follow_status(operator, target_status=IssueStatus.RESOLVED, kind="by_main_resolve")
+        member_ids = self._cascade_follow_status(operator, target_status=IssueStatus.RESOLVED, kind="by_main_resolve")
         from bkmonitor.issue_followup.reminder import cancel_reminders_for_issues
 
-        cancel_reminders_for_issues([self.id])
+        cancel_ids = [self.id, *member_ids] if isinstance(member_ids, (list, tuple, set)) else [self.id]
+        cancel_reminders_for_issues(cancel_ids)
         return activities
 
     def archive(self, operator: str) -> list:
@@ -245,10 +246,11 @@ class IssueDocument(BaseDocument):
             ]
         )
         # 级联同步所有 active member 的 ES status
-        self._cascade_follow_status(operator, target_status=IssueStatus.ARCHIVED, kind="by_main_archive")
+        member_ids = self._cascade_follow_status(operator, target_status=IssueStatus.ARCHIVED, kind="by_main_archive")
         from bkmonitor.issue_followup.reminder import cancel_reminders_for_issues
 
-        cancel_reminders_for_issues([self.id])
+        cancel_ids = [self.id, *member_ids] if isinstance(member_ids, (list, tuple, set)) else [self.id]
+        cancel_reminders_for_issues(cancel_ids)
         return activities
 
     def reopen(self, operator: str) -> list:
@@ -808,7 +810,7 @@ class IssueDocument(BaseDocument):
                     exc_info=True,
                 )
 
-    def _cascade_follow_status(self, operator: str, target_status: str, kind: str) -> None:
+    def _cascade_follow_status(self, operator: str, target_status: str, kind: str) -> list[str]:
         """主状态变更时同步所有 active member 的 ES status 到 target_status。
 
         语义：合并 = 同一根因/事件组，主状态变更 → member 跟随。**不破坏关系**（关系仍
@@ -839,10 +841,10 @@ class IssueDocument(BaseDocument):
                 target_status,
                 exc_info=True,
             )
-            return
+            return []
 
         if not member_ids:
-            return
+            return []
 
         # touch update_time：active 关系下 update_time 语义为"最近一次主状态 cascade 触达"。
         # 这样 list_conflicts / repair --mode=follow_status_resync 的 update_time__gte 时间窗
@@ -868,6 +870,7 @@ class IssueDocument(BaseDocument):
             main_issue_id=self.id,
             bk_biz_id=self.bk_biz_id,
         )
+        return member_ids
 
     def _get_pre_archive_status(self) -> str:
         """
@@ -890,20 +893,22 @@ class IssueDocument(BaseDocument):
             logger.exception("Failed to get pre_archive_status from activity log, issue_id=%s", self.id)
         return IssueStatus.PENDING_REVIEW
 
-    def _persist_and_cache(self, active: bool, skip_empty: bool = True) -> None:
+    def _persist_and_cache(self, active: bool, skip_empty: bool = True, refresh: str | bool | None = None) -> None:
         """
         UPSERT ES + 缓存处理。
         失败重试 1 次；仍失败则 raise IssueDocumentWriteError。
 
         skip_empty: 透传给 bulk_create。默认 True（跳过 None 字段，做增量更新）；
         置 False 时 None 字段会以 null 写入 ES，用于显式清空某字段（如 reopen 清空 resolved_time）。
+        refresh: 可选透传 ES bulk refresh（如人工单次建单传 "wait_for" 保证写后 0ms 可搜索）。
         """
+        bulk_kwargs = {"refresh": refresh} if refresh is not None else {}
         try:
-            IssueDocument.bulk_create([self], action=BulkActionType.UPSERT, skip_empty=skip_empty)
+            IssueDocument.bulk_create([self], action=BulkActionType.UPSERT, skip_empty=skip_empty, **bulk_kwargs)
         except Exception as e:
             logger.warning("IssueDocument UPSERT failed, retrying once, issue_id=%s: %s", self.id, e)
             try:
-                IssueDocument.bulk_create([self], action=BulkActionType.UPSERT, skip_empty=skip_empty)
+                IssueDocument.bulk_create([self], action=BulkActionType.UPSERT, skip_empty=skip_empty, **bulk_kwargs)
             except Exception as e2:
                 logger.error("IssueDocument UPSERT retry failed, issue_id=%s: %s", self.id, e2)
                 raise IssueDocumentWriteError(f"IssueDocument write failed: issue_id={self.id}") from e2

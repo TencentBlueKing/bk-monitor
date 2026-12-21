@@ -818,35 +818,47 @@ class AlertQueryHandler(BaseBizQueryHandler):
         from bkmonitor.issue_followup.alert_relation import build_issue_alert_es_query
         from bkmonitor.models.issue import IssueAlertRelation
 
-        issue_eq_conditions = []
+        issue_conditions = []
         other_conditions = []
         for cond in raw_conditions:
             origin_key = cond.get("origin_key") or cond.get("key")
             method = cond.get("method") or "eq"
-            if origin_key == "issue_id" and method == "eq" and cond.get("value"):
-                issue_eq_conditions.append(cond)
+            if origin_key == "issue_id" and method in ("eq", "neq") and cond.get("value"):
+                issue_conditions.append(cond)
             else:
                 other_conditions.append(cond)
 
         if other_conditions:
             search_object = super().add_conditions(search_object, conditions=other_conditions)
 
-        for cond in issue_eq_conditions:
+        # 提取有效业务 ID 集合以命中 IssueAlertRelation(bk_biz_id, issue_id) 前导索引
+        biz_filter_ids = [
+            int(b)
+            for b in (getattr(self, "authorized_bizs", None) or getattr(self, "bk_biz_ids", None) or [])
+            if b and int(b) != -1
+        ]
+
+        for cond in issue_conditions:
+            method = cond.get("method") or "eq"
             raw_vals = cond["value"] if isinstance(cond["value"], list) else [cond["value"]]
             ids = [str(v) for v in raw_vals if v]
             if not ids:
                 continue
             es_q = build_issue_alert_es_query(ids)
             try:
-                db_alert_ids = list(
-                    IssueAlertRelation.objects.filter(issue_id__in=ids).values_list("alert_id", flat=True)[:1000]
-                )
+                rel_qs = IssueAlertRelation.objects.filter(issue_id__in=ids)
+                if biz_filter_ids:
+                    rel_qs = rel_qs.filter(bk_biz_id__in=biz_filter_ids)
+                db_alert_ids = list(rel_qs.values_list("alert_id", flat=True)[:1000])
                 if db_alert_ids:
                     es_q = es_q | Q("terms", _id=db_alert_ids)
             except Exception:
                 # fail-open：DB 异常时仅按 ES issue_id / issue_ids 过滤
                 pass
-            search_object = search_object.filter(es_q)
+            if method == "neq":
+                search_object = search_object.exclude(es_q)
+            else:
+                search_object = search_object.filter(es_q)
 
         return search_object
 
@@ -933,14 +945,25 @@ class AlertQueryHandler(BaseBizQueryHandler):
                 buckets = aggregation[field].key.value.buckets
             else:
                 buckets = aggregation[field].buckets
-            for bucket in buckets:
-                dimensions[field] = bucket.key
-                self._get_buckets(result, dimensions, bucket, agg_fields[1:])
+            if isinstance(buckets, dict):
+                for bucket_key, bucket in buckets.items():
+                    dimensions[field] = bucket_key
+                    self._get_buckets(result, dimensions, bucket, agg_fields[1:])
+            else:
+                for bucket in buckets:
+                    dimensions[field] = bucket.key
+                    self._get_buckets(result, dimensions, bucket, agg_fields[1:])
         else:
             dimension_tuple: tuple = tuple(dimensions.items())
             result[dimension_tuple] = aggregation
 
-    def date_histogram(self, interval: str = "auto", group_by: list[str] | None = None, bucket_size: int = 100):
+    def date_histogram(
+        self,
+        interval: str = "auto",
+        group_by: list[str] | None = None,
+        bucket_size: int = 100,
+        issue_scope_map: dict[str, list[str]] | None = None,
+    ):
         new_interval: int = self.calculate_agg_interval(self.start_time, self.end_time, interval)
 
         # 默认按status聚合
@@ -994,11 +1017,24 @@ class AlertQueryHandler(BaseBizQueryHandler):
             "time", "date_histogram", field="begin_time", fixed_interval=f"{new_interval}s"
         )
 
-        # 维度聚合
-        for field in group_by:
-            ended_object = self.add_agg_bucket(ended_object, field, size=bucket_size)
-            new_anomaly_object = self.add_agg_bucket(new_anomaly_object, field, size=bucket_size)
-            old_anomaly_object = self.add_agg_bucket(old_anomaly_object, field, size=bucket_size)
+        # 维度聚合：按 issue_id 分组且传入 issue_scope_map 时，使用 filters 桶同时命中
+        # issue_id 与多值 issue_ids，并在单桶内对合并主/子 Issue 自动去重
+        if issue_scope_map and group_by == ["issue_id"]:
+            from bkmonitor.issue_followup.alert_relation import build_issue_alert_es_query
+
+            scope_filters = {
+                disp_id: build_issue_alert_es_query(scope_ids).to_dict()
+                for disp_id, scope_ids in issue_scope_map.items()
+                if scope_ids
+            }
+            ended_object = ended_object.bucket("issue_id", "filters", filters=scope_filters)
+            new_anomaly_object = new_anomaly_object.bucket("issue_id", "filters", filters=scope_filters)
+            old_anomaly_object = old_anomaly_object.bucket("issue_id", "filters", filters=scope_filters)
+        else:
+            for field in group_by:
+                ended_object = self.add_agg_bucket(ended_object, field, size=bucket_size)
+                new_anomaly_object = self.add_agg_bucket(new_anomaly_object, field, size=bucket_size)
+                old_anomaly_object = self.add_agg_bucket(old_anomaly_object, field, size=bucket_size)
 
         # 查询
         search_result = search_object[:0].execute()

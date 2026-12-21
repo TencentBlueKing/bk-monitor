@@ -574,8 +574,16 @@ class IssueAggregationProcessor:
         """写入 AlertDocument.issue_id / issue_ids（追加去重，不覆盖已有人工/自动关联），失败重试 1 次"""
         from bkmonitor.issue_followup.alert_relation import append_issue_id_to_alert_doc
 
+        biz_id = None
         try:
-            append_issue_id_to_alert_doc(self.alert.id, issue.id, alert=self.alert)
+            raw_biz = getattr(issue, "bk_biz_id", None) or self.strategy.get("bk_biz_id")
+            if raw_biz is not None and str(raw_biz).strip():
+                biz_id = int(raw_biz)
+        except (TypeError, ValueError):
+            biz_id = None
+
+        try:
+            append_issue_id_to_alert_doc(self.alert.id, issue.id, alert=self.alert, bk_biz_id=biz_id)
         except Exception as e2:
             logger.error(
                 "[issue] alert issue_id write failed permanently, strategy(%s) issue(%s) alert(%s) error=%s",

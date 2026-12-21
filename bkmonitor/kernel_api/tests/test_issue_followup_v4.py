@@ -17,21 +17,31 @@ from unittest import mock
 import pytest
 from django.utils import timezone
 
+from alarm_backends.service.converge.shield.shield_obj import ShieldObj
 from bkmonitor.documents.issue import IssueDocument
 from bkmonitor.issue_followup.reminder import upsert_reminder_schedule
+from bkmonitor.models.base import Shield
 from bkmonitor.models.issue import IssueReminderSchedule
 from constants.issue import IssueFollowUpConstant, IssueSource, IssueStatus
-from kernel_api.views.v4.issue import CreateFromAlertResource, MergeResource, UpdateDeadlineResource
+from constants.shield import ShieldCategory, ShieldEndPolicy
+from kernel_api.views.v4.issue import (
+    CreateFromAlertResource,
+    EvaluateShieldCoverageResource,
+    MergeResource,
+    UpdateDeadlineResource,
+)
 
 pytestmark = pytest.mark.django_db
 
 
 class TestKernelIssueFollowUpV4:
-    def test_create_from_alert_sets_manual_source_and_synthetic_fingerprint(self):
+    def test_create_from_alert_sets_manual_source_synthetic_fingerprint_and_wait_for_refresh(self):
         persisted = []
+        captured_kwargs = {}
 
         def fake_bulk_create(docs, action=None, skip_empty=True, **kwargs):
             persisted.extend(docs)
+            captured_kwargs.update(kwargs)
 
         with (
             mock.patch.object(IssueDocument, "bulk_create", side_effect=fake_bulk_create),
@@ -39,6 +49,7 @@ class TestKernelIssueFollowUpV4:
         ):
             res = CreateFromAlertResource().request(
                 bk_biz_id=2,
+                issue_id="1700000000123456",
                 name="人工排查 CPU 告警",
                 operator="tester",
                 expected_resolve_time=1800000000,
@@ -46,13 +57,88 @@ class TestKernelIssueFollowUpV4:
                 alert_id="a_001",
             )
 
+        assert res["issue_id"] == "1700000000123456"
         assert res["status"] == IssueStatus.UNRESOLVED
         assert res["source"] == IssueSource.MANUAL
         assert res["assignee"] == ["tester"]
+        assert captured_kwargs.get("refresh") == "wait_for"
         assert len(persisted) == 1
         doc = persisted[0]
         assert doc.is_manual() is True
         assert doc.fingerprint == f"{IssueFollowUpConstant.MANUAL_FINGERPRINT_PREFIX}{doc.id}"
+
+    def test_evaluate_shield_coverage_filters_cross_biz_and_separates_issue_vs_other(self):
+        now_dt = timezone.now()
+        s_issue = Shield.objects.create(
+            bk_biz_id=2,
+            category=ShieldCategory.ALERT,
+            end_policy=ShieldEndPolicy.NOTIFY_ONCE,
+            begin_time=now_dt - timedelta(minutes=5),
+            end_time=now_dt + timedelta(hours=2),
+            failure_time=now_dt + timedelta(hours=2),
+            cycle_config={"type": 1, "week_list": [], "day_list": [], "begin_time": "", "end_time": ""},
+            dimension_config={"strategy_id": 100},
+            notice_config={},
+            description="issue shield",
+            is_quick=True,
+            is_enabled=True,
+        )
+        a_biz2 = SimpleNamespace(
+            id="alert_b2",
+            strategy_id=100,
+            alert_name="CPU 高",
+            event=SimpleNamespace(bk_biz_id=2),
+            to_dict=lambda: {"bk_biz_id": 2, "event": {"bk_biz_id": 2}},
+        )
+        a_biz9 = SimpleNamespace(
+            id="alert_b9",
+            strategy_id=200,
+            alert_name="其他业务告警",
+            event=SimpleNamespace(bk_biz_id=9),
+            to_dict=lambda: {"bk_biz_id": 9, "event": {"bk_biz_id": 9}},
+        )
+        fake_matcher = mock.MagicMock()
+        fake_matcher.is_match.return_value = True
+
+        with (
+            mock.patch("bkmonitor.documents.alert.AlertDocument.mget", return_value=[a_biz2, a_biz9]),
+            mock.patch("alarm_backends.service.converge.shield.shield_obj.AlertShieldObj", return_value=fake_matcher),
+        ):
+            res = EvaluateShieldCoverageResource().request(
+                bk_biz_id=2,
+                alert_ids=["alert_b2", "alert_b9"],
+                issue_shield_ids=[s_issue.id],
+            )
+
+        assert res["summary"]["total_alerts"] == 1
+        assert res["summary"]["covered_count"] == 1
+        assert [c["alert_id"] for c in res["alerts_coverage"]] == ["alert_b2"]
+        assert res["alerts_coverage"][0]["is_shielded_by_issue_rules"] is True
+        assert res["shield_covered_alerts"][str(s_issue.id)] == ["alert_b2"]
+
+    def test_shield_obj_parses_dimension_conditions_for_event_category(self):
+        """P1-6：category=EVENT 的存量屏蔽编辑 dimension_conditions 后可被 ShieldObj 正常解析。"""
+        now_dt = timezone.now()
+        obj = ShieldObj(
+            {
+                "id": 99,
+                "bk_biz_id": 2,
+                "category": ShieldCategory.EVENT,
+                "begin_time": now_dt - timedelta(minutes=5),
+                "end_time": now_dt + timedelta(hours=1),
+                "cycle_config": {"type": 1},
+                "dimension_config": {
+                    "strategy_id": 100,
+                    "dimension_conditions": [
+                        {"key": "bk_target_ip", "method": "eq", "value": ["192.0.2.10"], "condition": "and"}
+                    ],
+                },
+                "is_quick": True,
+                "scope_type": "",
+            }
+        )
+        assert obj.dimension_check.is_match({"strategy_id": 100, "bk_target_ip": "192.0.2.10"}) is True
+        assert obj.dimension_check.is_match({"strategy_id": 100, "bk_target_ip": "192.0.2.99"}) is False
 
     def test_update_deadline_persists_expected_resolve_time(self):
         doc = IssueDocument(

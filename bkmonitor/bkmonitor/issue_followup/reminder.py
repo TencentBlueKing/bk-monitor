@@ -15,12 +15,15 @@ from urllib.parse import urlencode
 
 import pytz
 from django.conf import settings
+from django.db import IntegrityError, router, transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
 from constants.issue import IssueFollowUpConstant, IssueStatus
 
 logger = logging.getLogger("fta_action.issue")
+
+_RECENT_SCHEDULE_GRACE_SECONDS = 120
 
 
 def _ts_to_dt(ts: int | float | datetime | None) -> datetime | None:
@@ -121,53 +124,29 @@ def upsert_reminder_schedule(
     ref_now = now or timezone.now()
     lead_delta = timedelta(seconds=IssueFollowUpConstant.PRE_REMIND_LEAD_SECONDS)
 
-    schedule = IssueReminderSchedule.objects.filter(issue_id=str(issue_id)).first()
-    created = schedule is None
-    deadline_changed = False
-
-    if created:
-        due_dt = _ts_to_dt(expected_resolve_time)
-        pre_dt = (due_dt - lead_delta) if due_dt is not None else None
-        normalized_receivers = normalize_remind_receivers(remind_receivers)
-        active_flag = bool(is_active and due_dt is not None)
-        pre_reminded_ver = 1 if (due_dt is not None and due_dt <= ref_now) else 0
-        schedule = IssueReminderSchedule.objects.create(
-            bk_biz_id=int(bk_biz_id),
-            issue_id=str(issue_id),
-            expected_resolve_time=due_dt,
-            remind_receivers=normalized_receivers,
-            schedule_version=1,
-            pre_remind_at=pre_dt,
-            pre_reminded_version=pre_reminded_ver,
-            timeout_notified_version=0,
-            is_active=active_flag,
-            create_request_id=create_request_id,
-            create_user=operator,
-            update_user=operator,
-        )
-        deadline_changed = due_dt is not None
-    else:
+    def _apply_update_locked(schedule_obj):
         update_fields = ["update_user", "update_time"]
-        schedule.update_user = operator
+        schedule_obj.update_user = operator
+        changed = False
 
         if update_receivers:
-            schedule.remind_receivers = normalize_remind_receivers(remind_receivers)
+            schedule_obj.remind_receivers = normalize_remind_receivers(remind_receivers)
             update_fields.append("remind_receivers")
 
         if update_deadline:
             new_due_dt = _ts_to_dt(expected_resolve_time)
-            old_due_ts = _dt_to_ts(schedule.expected_resolve_time)
+            old_due_ts = _dt_to_ts(schedule_obj.expected_resolve_time)
             new_due_ts = _dt_to_ts(new_due_dt)
             if old_due_ts != new_due_ts:
-                deadline_changed = True
-                schedule.expected_resolve_time = new_due_dt
-                schedule.pre_remind_at = (new_due_dt - lead_delta) if new_due_dt is not None else None
-                schedule.schedule_version = int(schedule.schedule_version or 0) + 1
-                schedule.last_error = ""
-                schedule.last_error_time = None
+                changed = True
+                schedule_obj.expected_resolve_time = new_due_dt
+                schedule_obj.pre_remind_at = (new_due_dt - lead_delta) if new_due_dt is not None else None
+                schedule_obj.schedule_version = int(schedule_obj.schedule_version or 0) + 1
+                schedule_obj.last_error = ""
+                schedule_obj.last_error_time = None
                 if new_due_dt is not None and new_due_dt <= ref_now:
                     # 期限已过不再补发到期前提醒
-                    schedule.pre_reminded_version = schedule.schedule_version
+                    schedule_obj.pre_reminded_version = schedule_obj.schedule_version
                 update_fields.extend(
                     [
                         "expected_resolve_time",
@@ -179,12 +158,49 @@ def upsert_reminder_schedule(
                     ]
                 )
 
-        new_active = bool(is_active and schedule.expected_resolve_time is not None)
-        if schedule.is_active != new_active:
-            schedule.is_active = new_active
+        new_active = bool(is_active and schedule_obj.expected_resolve_time is not None)
+        if schedule_obj.is_active != new_active:
+            schedule_obj.is_active = new_active
             update_fields.append("is_active")
 
-        schedule.save(update_fields=list(dict.fromkeys(update_fields)))
+        schedule_obj.save(update_fields=list(dict.fromkeys(update_fields)))
+        return schedule_obj, changed
+
+    # 显式指定写入库并使用行锁（select_for_update）序列化同 Issue 并发改期，
+    # 保证每次有效改期获得严格单调的 schedule_version，避免并发复用同一版本导致新期限漏发提醒。
+    db_alias = router.db_for_write(IssueReminderSchedule)
+    with transaction.atomic(using=db_alias):
+        schedule = IssueReminderSchedule.objects.select_for_update().filter(issue_id=str(issue_id)).first()
+        deadline_changed = False
+
+        if schedule is None:
+            due_dt = _ts_to_dt(expected_resolve_time)
+            pre_dt = (due_dt - lead_delta) if due_dt is not None else None
+            normalized_receivers = normalize_remind_receivers(remind_receivers)
+            active_flag = bool(is_active and due_dt is not None)
+            pre_reminded_ver = 1 if (due_dt is not None and due_dt <= ref_now) else 0
+            try:
+                with transaction.atomic(using=db_alias):
+                    schedule = IssueReminderSchedule.objects.create(
+                        bk_biz_id=int(bk_biz_id),
+                        issue_id=str(issue_id),
+                        expected_resolve_time=due_dt,
+                        remind_receivers=normalized_receivers,
+                        schedule_version=1,
+                        pre_remind_at=pre_dt,
+                        pre_reminded_version=pre_reminded_ver,
+                        timeout_notified_version=0,
+                        is_active=active_flag,
+                        create_request_id=create_request_id,
+                        create_user=operator,
+                        update_user=operator,
+                    )
+                deadline_changed = due_dt is not None
+            except IntegrityError:
+                schedule = IssueReminderSchedule.objects.select_for_update().get(issue_id=str(issue_id))
+                schedule, deadline_changed = _apply_update_locked(schedule)
+        else:
+            schedule, deadline_changed = _apply_update_locked(schedule)
 
     should_immediate_pre_remind = bool(
         deadline_changed
@@ -259,7 +275,11 @@ def reactivate_reminder_for_issue(issue, operator: str | None = None, now: datet
         if (
             schedule.expected_resolve_time - ref_now
         ) <= lead_delta and schedule.pre_reminded_version < schedule.schedule_version:
-            dispatch_due_issue_reminders(now=ref_now, issue_id=str(issue.id))
+            dispatch_due_issue_reminders(
+                now=ref_now,
+                issue_id=str(issue.id),
+                known_issues={str(issue.id): issue},
+            )
     except Exception:
         logger.warning(
             "[issue-reminder] reactivate reminder failed (fail-open, issue_id=%s)",
@@ -268,13 +288,99 @@ def reactivate_reminder_for_issue(issue, operator: str | None = None, now: datet
         )
 
 
+def _get_biz_role_users(bk_biz_id: int) -> dict[str, list[str]]:
+    """角色安全地加载 CMDB 业务角色成员映射（兼容 worker/api 与 web role）。"""
+    role = getattr(settings, "ROLE", "")
+    if role in ("worker", "api"):
+        try:
+            from alarm_backends.core.context.utils import get_business_roles
+
+            return get_business_roles(int(bk_biz_id)) or {}
+        except Exception:
+            logger.warning("[issue-reminder] get_business_roles via cache failed, bk_biz_id=%s", bk_biz_id)
+    try:
+        from core.drf_resource import api
+
+        businesses = api.cmdb.get_business(bk_biz_ids=[int(bk_biz_id)]) or []
+        if not businesses:
+            return {}
+        biz = businesses[0]
+        raw_dict = biz.__dict__ if hasattr(biz, "__dict__") else (biz if isinstance(biz, dict) else {})
+        return {
+            key: value
+            for key, value in raw_dict.items()
+            if isinstance(value, list) and key not in ("operator", "bk_bak_operator")
+        }
+    except Exception:
+        logger.warning("[issue-reminder] get_business_roles fallback failed, bk_biz_id=%s", bk_biz_id)
+        return {}
+
+
+def _get_biz_timezone(bk_biz_id: int) -> pytz.BaseTzInfo:
+    """获取业务配置时区（失败时回退到服务端默认时区 / Asia/Shanghai）。"""
+    role = getattr(settings, "ROLE", "")
+    tz_name = ""
+    if role in ("worker", "api"):
+        try:
+            from alarm_backends.core.cache.cmdb.business import BusinessManager
+
+            biz = BusinessManager.get(int(bk_biz_id))
+            tz_name = getattr(biz, "time_zone", "") or ""
+        except Exception:
+            tz_name = ""
+    if not tz_name:
+        try:
+            from core.drf_resource import api
+
+            businesses = api.cmdb.get_business(bk_biz_ids=[int(bk_biz_id)]) or []
+            if businesses:
+                tz_name = getattr(businesses[0], "time_zone", "") or ""
+        except Exception:
+            tz_name = ""
+    if tz_name:
+        try:
+            return pytz.timezone(tz_name)
+        except Exception:
+            pass
+    try:
+        return pytz.timezone(getattr(settings, "TIME_ZONE", "Asia/Shanghai") or "Asia/Shanghai")
+    except Exception:
+        return pytz.timezone("Asia/Shanghai")
+
+
+def _format_biz_time(dt: datetime, bk_biz_id: int) -> str:
+    """按业务时区格式化时间并附带时区标识（对齐 PRD §3 要求）。"""
+    tz = _get_biz_timezone(bk_biz_id)
+    aware_dt = timezone.make_aware(dt, pytz.UTC) if timezone.is_naive(dt) else dt
+    return aware_dt.astimezone(tz).strftime("%Y-%m-%d %H:%M:%S %Z")
+
+
+def _extract_entries_users(entries: list[dict[str, Any]] | None, biz_roles: dict[str, list[str]]) -> list[str]:
+    resolved: list[str] = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        etype = entry.get("type")
+        eid = entry.get("id")
+        if etype == "user" and eid:
+            val = str(eid).strip()
+            if val and val not in resolved:
+                resolved.append(val)
+        elif etype == "group" and eid:
+            for member in biz_roles.get(str(eid)) or []:
+                val = str(member).strip()
+                if val and val not in resolved:
+                    resolved.append(val)
+    return resolved
+
+
 def resolve_remind_recipients(
     bk_biz_id: int,
     remind_receivers: list[dict[str, Any]] | None,
     assignees: list[str] | None,
     now: datetime | None = None,
 ) -> tuple[list[str], list[str]]:
-    """实时解析最终企微收件人列表（通知组有效成员/值班人 + 直选人员 + 当前负责人，合并去重）。
+    """实时解析最终企微收件人列表（通知组有效成员/CMDB 角色/值班人 + 直选人员 + 当前负责人，合并去重）。
 
     Returns:
         ``(usernames, errors)``
@@ -314,8 +420,15 @@ def resolve_remind_recipients(
     if not group_ids:
         return users, errors
 
-    # 2. 解析通知组（区分轮值组与普通组）
+    # 2. 解析通知组（区分轮值组与普通组，支持 CMDB 角色展开）
     groups = {g.id: g for g in UserGroup.objects.filter(id__in=group_ids, bk_biz_id=int(bk_biz_id), is_deleted=False)}
+    biz_roles_cache: dict[str, list[str]] | None = None
+
+    def _get_roles() -> dict[str, list[str]]:
+        nonlocal biz_roles_cache
+        if biz_roles_cache is None:
+            biz_roles_cache = _get_biz_role_users(int(bk_biz_id))
+        return biz_roles_cache
 
     for gid in group_ids:
         group = groups.get(gid)
@@ -349,19 +462,26 @@ def resolve_remind_recipients(
                     if hasattr(plan, "is_active_plan") and not plan.is_active_plan(data_time=local_now_str):
                         continue
                     rule_matched = True
-                    for entry in plan.users or []:
-                        if entry.get("type") == "user" and entry.get("id"):
-                            if entry["id"] not in group_resolved:
-                                group_resolved.append(entry["id"])
+                    plan_users = plan.users or []
+                    roles = (
+                        _get_roles() if any(e.get("type") == "group" for e in plan_users if isinstance(e, dict)) else {}
+                    )
+                    for u in _extract_entries_users(plan_users, roles):
+                        if u not in group_resolved:
+                            group_resolved.append(u)
                 if rule_matched and hit_first:
                     break
         else:
-            arrange = DutyArrange.objects.filter(user_group_id=group.id).order_by("id").first()
-            if arrange:
-                for entry in arrange.users or []:
-                    if entry.get("type") == "user" and entry.get("id"):
-                        if entry["id"] not in group_resolved:
-                            group_resolved.append(entry["id"])
+            for arrange in DutyArrange.objects.filter(user_group_id=group.id).order_by("id"):
+                arr_users = arrange.users or []
+                roles = _get_roles() if any(e.get("type") == "group" for e in arr_users if isinstance(e, dict)) else {}
+                extracted = _extract_entries_users(arr_users, roles)
+                if extracted:
+                    for u in extracted:
+                        if u not in group_resolved:
+                            group_resolved.append(u)
+                    # 与 AlertAssignee.get_group_users_without_duty 保持一致：命中首条有效编排即停止
+                    break
 
         if not group_resolved:
             errors.append(f"通知组「{group.name or gid}」当前无有效成员或值班人员")
@@ -373,13 +493,23 @@ def resolve_remind_recipients(
 
 
 def _get_expiring_issue_shield_hint(bk_biz_id: int, issue_id: str, now: datetime) -> str:
-    """若该 Issue 关联的屏蔽规则仍在有效期内，返回其真实结束时间提示。"""
+    """若该 Issue（含合并成员）关联的屏蔽规则仍在有效期内，返回其真实结束时间提示。"""
     try:
+        from bkmonitor.issue_merge import IssueMergeResolver, MergeResolverContext
         from bkmonitor.models.base import Shield
         from bkmonitor.models.issue import IssueShieldRelation
 
+        scope_issue_ids = [str(issue_id)]
+        try:
+            ctx = MergeResolverContext(int(bk_biz_id))
+            ctx.load()
+            if not ctx.degraded:
+                scope_issue_ids = IssueMergeResolver.expand_to_full_ids([str(issue_id)], ctx)
+        except Exception:
+            pass
+
         shield_ids = list(
-            IssueShieldRelation.objects.filter(bk_biz_id=int(bk_biz_id), issue_id=str(issue_id)).values_list(
+            IssueShieldRelation.objects.filter(bk_biz_id=int(bk_biz_id), issue_id__in=scope_issue_ids).values_list(
                 "shield_id", flat=True
             )
         )
@@ -391,7 +521,7 @@ def _get_expiring_issue_shield_hint(bk_biz_id: int, issue_id: str, now: datetime
         if not active_shields:
             return ""
         nearest = active_shields[0]
-        end_str = timezone.localtime(nearest.end_time).strftime("%Y-%m-%d %H:%M:%S")
+        end_str = _format_biz_time(nearest.end_time, int(bk_biz_id))
         return f"\n关联屏蔽结束时间：{end_str}（规则 #{nearest.id}）"
     except Exception:
         return ""
@@ -414,7 +544,7 @@ def send_issue_reminder_notice(schedule, issue, notice_kind: str, now: datetime 
         _record_schedule_error(schedule, err_msg, ref_now)
         return False, err_msg
 
-    due_local = timezone.localtime(schedule.expected_resolve_time).strftime("%Y-%m-%d %H:%M:%S %Z")
+    due_local = _format_biz_time(schedule.expected_resolve_time, int(schedule.bk_biz_id))
     query = urlencode(
         {
             "alarmType": "issues",
@@ -450,7 +580,7 @@ def send_issue_reminder_notice(schedule, issue, notice_kind: str, now: datetime 
             title=title,
             content=content,
         )
-        invalid = (results or {}).get("username_check", {}).get("invalid") or []
+        invalid = ((results or {}).get("username_check") or {}).get("invalid") or []
         detail_errors = (results or {}).get("message_detail") or {}
         err_parts = list(resolve_errors)
         if invalid:
@@ -493,8 +623,17 @@ def _record_schedule_error(schedule, error_msg: str, err_time: datetime | None) 
         logger.warning("[issue-reminder] persist last_error failed, schedule_id=%s", schedule.pk, exc_info=True)
 
 
-def dispatch_due_issue_reminders(now: datetime | None = None, issue_id: str | None = None) -> dict[str, int]:
-    """扫描并派发到点的到期前提醒与超时通知（严格至多一次，多副本并发安全）。"""
+def dispatch_due_issue_reminders(
+    now: datetime | None = None,
+    issue_id: str | None = None,
+    known_issues: dict[str, Any] | None = None,
+) -> dict[str, int]:
+    """扫描并派发到点的到期前提醒与超时通知（严格至多一次，多副本并发安全）。
+
+    Args:
+        known_issues: 同步立即派发路径（新建/改期/reopen/restore/split）传入的已知内存态 Issue 映射，
+                      避免受 ES 1s refresh 延迟影响读到旧终态或误报 IssueNotFoundError 导致计划失活。
+    """
     from bkmonitor.documents.issue import IssueDocument, IssueNotFoundError
     from bkmonitor.issue_merge import IssueMergeResolver
     from bkmonitor.models.issue import IssueReminderSchedule
@@ -513,16 +652,28 @@ def dispatch_due_issue_reminders(now: datetime | None = None, issue_id: str | No
     ).order_by("expected_resolve_time")[:500]
 
     for schedule in due_qs:
-        try:
-            issue = IssueDocument.get_issue_or_raise(schedule.issue_id, bk_biz_id=schedule.bk_biz_id)
-        except IssueNotFoundError:
-            IssueReminderSchedule.objects.filter(pk=schedule.pk).update(is_active=False, update_time=ref_now)
-            stats["cancelled"] += 1
-            continue
-        except Exception as exc:
-            logger.warning("[issue-reminder] fetch issue failed, issue_id=%s: %s", schedule.issue_id, exc)
-            stats["failed"] += 1
-            continue
+        issue = (known_issues or {}).get(schedule.issue_id)
+        if issue is None:
+            try:
+                issue = IssueDocument.get_issue_or_raise(schedule.issue_id, bk_biz_id=schedule.bk_biz_id)
+            except IssueNotFoundError:
+                # 刚创建的计划可能处于 ES refresh 窗口期，宽限期内跳过交由下一分钟重试，避免误永久失活
+                if (
+                    schedule.create_time is not None
+                    and (ref_now - schedule.create_time).total_seconds() < _RECENT_SCHEDULE_GRACE_SECONDS
+                ):
+                    logger.info(
+                        "[issue-reminder] issue not visible yet within grace window, retry next tick, issue_id=%s",
+                        schedule.issue_id,
+                    )
+                    continue
+                IssueReminderSchedule.objects.filter(pk=schedule.pk).update(is_active=False, update_time=ref_now)
+                stats["cancelled"] += 1
+                continue
+            except Exception as exc:
+                logger.warning("[issue-reminder] fetch issue failed, issue_id=%s: %s", schedule.issue_id, exc)
+                stats["failed"] += 1
+                continue
 
         # 发送前重新核对 Issue 状态和合并冻结状态
         is_frozen = False
@@ -539,6 +690,7 @@ def dispatch_due_issue_reminders(now: datetime | None = None, issue_id: str | No
         ver = schedule.schedule_version
 
         # 分支 1：已到达/超过预期解决时间 → 发送一次超时通知（不补发到期前提醒）
+        # 抢占阶段只推进 version 防并发重复，仅在发送成功（ok=True）后回写 timeout_notified_time
         if schedule.expected_resolve_time <= ref_now and schedule.timeout_notified_version < ver:
             claimed = IssueReminderSchedule.objects.filter(
                 pk=schedule.pk,
@@ -547,13 +699,17 @@ def dispatch_due_issue_reminders(now: datetime | None = None, issue_id: str | No
                 timeout_notified_version__lt=ver,
             ).update(
                 timeout_notified_version=ver,
-                timeout_notified_time=ref_now,
                 pre_reminded_version=ver,
                 is_active=False,
                 update_time=ref_now,
             )
             if claimed:
                 ok, _ = send_issue_reminder_notice(schedule, issue, notice_kind="timeout", now=ref_now)
+                if ok:
+                    IssueReminderSchedule.objects.filter(pk=schedule.pk).update(
+                        timeout_notified_time=ref_now,
+                        update_time=timezone.now(),
+                    )
                 stats["timeout_notified" if ok else "failed"] += 1
             continue
 
@@ -570,11 +726,15 @@ def dispatch_due_issue_reminders(now: datetime | None = None, issue_id: str | No
                 pre_reminded_version__lt=ver,
             ).update(
                 pre_reminded_version=ver,
-                pre_reminded_time=ref_now,
                 update_time=ref_now,
             )
             if claimed:
                 ok, _ = send_issue_reminder_notice(schedule, issue, notice_kind="pre_remind", now=ref_now)
+                if ok:
+                    IssueReminderSchedule.objects.filter(pk=schedule.pk).update(
+                        pre_reminded_time=ref_now,
+                        update_time=timezone.now(),
+                    )
                 stats["pre_reminded" if ok else "failed"] += 1
 
     return stats

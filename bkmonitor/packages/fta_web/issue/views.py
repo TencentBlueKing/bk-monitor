@@ -220,10 +220,15 @@ class IssueViewSet(ResourceViewSet):
 
     def get_permissions(self):
         # 查询变更记录为只读操作，使用 VIEW_EVENT 权限
+        # 为 Issue 创建快捷屏蔽同时校验 MANAGE_EVENT 与 MANAGE_DOWNTIME
         # 其余写操作（指派、解决、改优先级、添加跟进）使用 MANAGE_EVENT 权限
-        base_perm = self.IssueBusinessActionPermission(
-            [ActionEnum.VIEW_EVENT if self.action in self.READ_ONLY_ENDPOINTS else ActionEnum.MANAGE_EVENT]
-        )
+        if self.action in self.READ_ONLY_ENDPOINTS:
+            actions = [ActionEnum.VIEW_EVENT]
+        elif self.action == "issue/create_shields":
+            actions = [ActionEnum.MANAGE_EVENT, ActionEnum.MANAGE_DOWNTIME]
+        else:
+            actions = [ActionEnum.MANAGE_EVENT]
+        base_perm = self.IssueBusinessActionPermission(actions)
         # 所有 TAPD 相关接口需前置校验 TAPD 用户态授权
         if self.action in self.TAPD_ENDPOINTS:
             return [base_perm, self.TAPDAuthPermission(actions=[])]

@@ -51,6 +51,7 @@ class BaseSerializer(serializers.Serializer):
     description = serializers.CharField(required=False, label="屏蔽原因", allow_blank=True)
     is_quick = serializers.BooleanField(required=False, label="是否是快捷屏蔽", default=False)
     label = serializers.CharField(required=False, label="标签", default="", allow_blank=True)
+    source = serializers.CharField(required=False, label="屏蔽来源", default="", allow_blank=True)
 
     def validate(self, attrs):
         if attrs["end_policy"] == ShieldEndPolicy.CLOSE and (
@@ -98,7 +99,10 @@ class AlertSerializer(BaseSerializer):
         dimensions = serializers.DictField(required=False)
         bk_topo_node = serializers.DictField(required=False)
         dimension_conditions = serializers.ListField(required=False, child=DimensionConditionSlz(required=True))
-        dimension_conditions_map = serializers.DictField(required=False)
+        dimension_conditions_map = serializers.DictField(
+            required=False,
+            child=serializers.ListField(child=DimensionConditionSlz(required=True)),
+        )
 
         def validate(self, attrs):
             if not attrs.get("alert_id") and not attrs.get("alert_ids"):

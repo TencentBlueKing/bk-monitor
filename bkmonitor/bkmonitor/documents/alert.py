@@ -165,7 +165,11 @@ class AlertDocument(BaseDocument):
         hits = cls.search(start_time=ts, end_time=int(time.time())).filter("term", id=id).execute().hits
         if not hits:
             raise AlertNotFoundError({"alert_id": id})
-        return cls(**hits[0].to_dict())
+        doc = cls(**hits[0].to_dict())
+        hit_index = getattr(getattr(hits[0], "meta", None), "index", None)
+        if hit_index:
+            doc.meta.index = hit_index
+        return doc
 
     @classmethod
     def mget(cls, ids, fields: list[str] | dict[str, list[str]] | None = None) -> list["AlertDocument"]:

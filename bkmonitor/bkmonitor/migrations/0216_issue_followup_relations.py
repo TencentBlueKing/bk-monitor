@@ -36,6 +36,7 @@ class Migration(migrations.Migration):
                 "indexes": [
                     models.Index(fields=["bk_biz_id", "alert_id"], name="idx_iar_biz_alert"),
                     models.Index(fields=["bk_biz_id", "issue_id"], name="idx_iar_biz_issue"),
+                    models.Index(fields=["issue_id"], name="idx_iar_issue"),
                     models.Index(fields=["bk_biz_id", "idempotency_key"], name="idx_iar_biz_idem"),
                 ],
             },
@@ -128,8 +129,14 @@ class Migration(migrations.Migration):
                 "indexes": [
                     models.Index(fields=["is_active", "pre_remind_at"], name="idx_irs_active_pre"),
                     models.Index(fields=["is_active", "expected_resolve_time"], name="idx_irs_active_due"),
-                    models.Index(fields=["bk_biz_id", "create_request_id"], name="idx_irs_biz_req_id"),
                 ],
             },
+        ),
+        migrations.AddConstraint(
+            model_name="issuereminderschedule",
+            constraint=models.UniqueConstraint(
+                fields=("bk_biz_id", "create_request_id"),
+                name="uniq_irs_biz_req_id",
+            ),
         ),
     ]

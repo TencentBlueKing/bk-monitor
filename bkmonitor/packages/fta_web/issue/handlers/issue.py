@@ -660,6 +660,37 @@ class IssueQueryHandler(BaseBizQueryHandler):
             for issue in issues:
                 issue["tapd_count"] = tapd_count_map.get(issue.get("id"), 0)
 
+        # 期限与提醒配置批量注入：对齐 PRD §6 候选列表展示原期限、超时状态与提醒人配置（fail-open）
+        if issues:
+            from bkmonitor.issue_followup.reminder import is_issue_overdue
+            from bkmonitor.models.issue import IssueReminderSchedule
+
+            page_issue_ids = [i["id"] for i in issues if i.get("id")]
+            page_sched_biz_ids = list({int(i["bk_biz_id"]) for i in issues if i.get("bk_biz_id")})
+            sched_map = {}
+            try:
+                sched_map = {
+                    s.issue_id: s
+                    for s in IssueReminderSchedule.objects.filter(
+                        issue_id__in=page_issue_ids,
+                        bk_biz_id__in=page_sched_biz_ids,
+                    )
+                }
+            except Exception:
+                logger.warning("Failed to query reminder schedules for issue list, fail-open", exc_info=True)
+            for issue in issues:
+                sched = sched_map.get(issue.get("id"))
+                if sched is not None:
+                    issue["expected_resolve_time"] = (
+                        int(sched.expected_resolve_time.timestamp())
+                        if sched.expected_resolve_time is not None
+                        else None
+                    )
+                    issue["remind_receivers"] = list(sched.remind_receivers or [])
+                else:
+                    issue.setdefault("remind_receivers", [])
+                issue["is_overdue"] = is_issue_overdue(issue.get("status"), issue.get("expected_resolve_time"))
+
         # 兼容旧客户端：默认仍同步返回趋势；新列表链路关闭趋势后改调独立接口。
         if show_trend:
             self.add_alert_trend(issues)
@@ -1041,6 +1072,18 @@ class IssueQueryHandler(BaseBizQueryHandler):
         )
         fill_thread.start()
 
+        # 按展示 Issue 构造主+成员 IDs 范围映射（同时覆盖 issue_id / issue_ids 且合并视图不重复计数）
+        if merge_ctx is not None and not merge_ctx.degraded:
+            from bkmonitor.issue_merge import IssueMergeResolver
+
+            issue_scope_map = {
+                issue["id"]: IssueMergeResolver.expand_to_full_ids([issue["id"]], merge_ctx)
+                for issue in issues
+                if issue.get("id")
+            }
+        else:
+            issue_scope_map = {issue["id"]: [issue["id"]] for issue in issues if issue.get("id")}
+
         # 查询告警趋势：≤7天直接单次请求，>7天走时间分片并行查询
         SLICED_THRESHOLD = 7 * 24 * 60 * 60  # 7天
         try:
@@ -1054,6 +1097,7 @@ class IssueQueryHandler(BaseBizQueryHandler):
                     interval=interval,
                     conditions=[{"key": "issue_id", "value": alert_query_issue_ids, "method": "eq"}],
                     group_by=["issue_id"],
+                    issue_scope_map=issue_scope_map,
                 )
             else:
                 result = IssueAlertDateHistogramResultResource.sliced_date_histogram(
@@ -1063,6 +1107,7 @@ class IssueQueryHandler(BaseBizQueryHandler):
                     interval=interval,
                     handler_kwargs={
                         "conditions": [{"key": "issue_id", "value": alert_query_issue_ids, "method": "eq"}],
+                        "issue_scope_map": issue_scope_map,
                     },
                     group_by=["issue_id"],
                 )
@@ -1181,6 +1226,10 @@ class IssueQueryHandler(BaseBizQueryHandler):
         TREND_QUERY_BATCH_SIZE = 100
         for index in range(0, len(alert_query_issue_ids), TREND_QUERY_BATCH_SIZE):
             batch_issue_ids = alert_query_issue_ids[index : index + TREND_QUERY_BATCH_SIZE]
+            batch_scope_map: dict[str, list[str]] = {}
+            for raw_id in batch_issue_ids:
+                disp = IssueMergeResolver.resolve_display_id(raw_id, merge_ctx)
+                batch_scope_map.setdefault(disp, []).append(raw_id)
             result = IssueAlertDateHistogramResultResource().request(
                 bk_biz_ids=self.bk_biz_ids,
                 # 复用本 handler 已算好的鉴权结果：内层 AlertQueryHandler 若自行调用
@@ -1195,6 +1244,7 @@ class IssueQueryHandler(BaseBizQueryHandler):
                 conditions=[{"key": "issue_id", "value": batch_issue_ids, "method": "eq"}],
                 group_by=["issue_id"],
                 bucket_size=len(batch_issue_ids),
+                issue_scope_map=batch_scope_map,
             )
             for dimension_tuple, status_series in result.items():
                 if dimension_tuple == "default_time_series":
@@ -1221,18 +1271,40 @@ class IssueQueryHandler(BaseBizQueryHandler):
         fill_result: dict,
         merge_ctx=None,
     ) -> None:
-        """后台线程：查询每个 Issue 最新告警的 description 作为 anomaly_message，同时统计 alert_count。
+        """后台线程：查询每个展示 Issue 最新告警的 description 作为 anomaly_message，同时统计精确 alert_count。
 
-        合并视图：``issue_ids`` 已被 caller 扩展为 ``[main, ...members]``；本函数把按
-        member 聚合的 alert_count / anomaly_message resolve 到主 Issue 名下累加 / 取最新。
+        使用按展示 Issue（主 + 全部 active member）构造的 ES ``filters`` 聚合桶，
+        单桶内以 OR 同时匹配旧单值 ``issue_id`` 与新多值 ``issue_ids``：
+        - 混合旧单值与新多值告警时精确取并集，不因取 ``max`` 少算；
+        - 合并视图下同一告警同时关联主/子 Issue 时只计数一次，杜绝重复计数。
         """
         try:
             from bkmonitor.issue_followup.alert_relation import build_issue_alert_es_query
+            from bkmonitor.issue_merge import IssueMergeResolver
+
+            def _display_id(raw_id: str) -> str:
+                if merge_ctx is None or merge_ctx.degraded:
+                    return raw_id
+                return IssueMergeResolver.resolve_display_id(raw_id, merge_ctx)
+
+            display_to_scope: dict[str, list[str]] = {}
+            for raw_id in issue_ids:
+                disp = _display_id(raw_id)
+                scope = display_to_scope.setdefault(disp, [])
+                if raw_id not in scope:
+                    scope.append(raw_id)
+            if not display_to_scope:
+                fill_result["anomaly_message_map"] = {}
+                fill_result["alert_count_map"] = {}
+                return
 
             search_object = AlertDocument.search(start_time=start_time, end_time=end_time)
             search_object = search_object.filter(build_issue_alert_es_query(issue_ids))
 
-            issue_agg = search_object.aggs.bucket("issues", "terms", field="issue_id", size=len(issue_ids))
+            scope_filters = {
+                disp: build_issue_alert_es_query(scope_ids).to_dict() for disp, scope_ids in display_to_scope.items()
+            }
+            issue_agg = search_object.aggs.bucket("issues_by_display", "filters", filters=scope_filters)
             issue_agg.metric(
                 "latest_alert",
                 "top_hits",
@@ -1240,27 +1312,8 @@ class IssueQueryHandler(BaseBizQueryHandler):
                 sort=[{"begin_time": {"order": "desc"}}],
                 _source=["event.description"],
             )
-            issue_agg.metric("alert_count", "value_count", field="id")
-
-            # 多关联字段聚合：命中多 Issue 关联告警（向前兼容：存量告警无 issue_ids 时由 issues 桶兜底）
-            multi_agg = search_object.aggs.bucket("issues_multi", "terms", field="issue_ids", size=len(issue_ids))
-            multi_agg.metric(
-                "latest_alert",
-                "top_hits",
-                size=1,
-                sort=[{"begin_time": {"order": "desc"}}],
-                _source=["event.description"],
-            )
-            multi_agg.metric("alert_count", "value_count", field="id")
 
             result = search_object[:0].execute()
-
-            from bkmonitor.issue_merge import IssueMergeResolver
-
-            def _display_id(raw_id: str) -> str:
-                if merge_ctx is None or merge_ctx.degraded:
-                    return raw_id
-                return IssueMergeResolver.resolve_display_id(raw_id, merge_ctx)
 
             def _extract_desc(bucket) -> str:
                 if hasattr(bucket, "latest_alert") and bucket.latest_alert:
@@ -1276,35 +1329,21 @@ class IssueQueryHandler(BaseBizQueryHandler):
 
             msg_map: dict[str, str] = {}
             count_map: dict[str, int] = {}
-            target_set = set(issue_ids)
 
-            multi_buckets = {}
-            if hasattr(result.aggs, "issues_multi") and result.aggs.issues_multi:
-                for b in result.aggs.issues_multi.buckets:
-                    if b.key in target_set:
-                        multi_buckets[b.key] = b
+            raw_buckets = getattr(getattr(result.aggs, "issues_by_display", None), "buckets", None)
+            if isinstance(raw_buckets, dict):
+                bucket_items = list(raw_buckets.items())
+            elif raw_buckets:
+                bucket_items = [(getattr(b, "key", None), b) for b in raw_buckets]
+            else:
+                bucket_items = []
 
-            single_buckets = {}
-            if hasattr(result.aggs, "issues") and result.aggs.issues:
-                for b in result.aggs.issues.buckets:
-                    if b.key in target_set:
-                        single_buckets[b.key] = b
-
-            for raw_iid in set(multi_buckets.keys()) | set(single_buckets.keys()):
-                display = _display_id(raw_iid)
-                mb = multi_buckets.get(raw_iid)
-                sb = single_buckets.get(raw_iid)
-                # 优先取数量更高的桶（新告警同时写了 issue_id 与 issue_ids，多关联时 multi 桶更全；
-                # 存量老告警仅有 issue_id，single 桶非空）
-                m_cnt = int(mb.alert_count.value or 0) if (mb and hasattr(mb, "alert_count")) else 0
-                s_cnt = int(sb.alert_count.value or 0) if (sb and hasattr(sb, "alert_count")) else 0
-                chosen = mb if m_cnt >= s_cnt and mb is not None else sb
-                cnt = max(m_cnt, s_cnt)
-                anomaly_message = _extract_desc(chosen) if chosen is not None else "--"
-
-                if display not in msg_map or msg_map[display] == "--":
-                    msg_map[display] = anomaly_message
-                count_map[display] = count_map.get(display, 0) + cnt
+            for disp_id, bucket in bucket_items:
+                if not disp_id:
+                    continue
+                cnt = int(getattr(bucket, "doc_count", 0) or 0)
+                count_map[disp_id] = cnt
+                msg_map[disp_id] = _extract_desc(bucket) if cnt > 0 else "--"
 
             fill_result["anomaly_message_map"] = msg_map
             fill_result["alert_count_map"] = count_map

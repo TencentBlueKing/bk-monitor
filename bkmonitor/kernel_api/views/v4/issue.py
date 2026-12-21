@@ -777,6 +777,7 @@ class CreateFromAlertResource(Resource):
 
     class RequestSerializer(serializers.Serializer):
         bk_biz_id = serializers.IntegerField(label="业务ID")
+        issue_id = IssueIDField(label="可选预分配 Issue ID（幂等创建用）", required=False, allow_null=True)
         name = serializers.CharField(label="Issue 名称", min_length=1, max_length=255)
         assignee = serializers.ListField(label="负责人列表", child=serializers.CharField(min_length=1), required=False)
         priority = serializers.ChoiceField(
@@ -795,17 +796,45 @@ class CreateFromAlertResource(Resource):
         operator = serializers.CharField(label="操作人")
 
     def perform_request(self, validated_request_data):
-        import time
-
         now = int(time.time())
+        bk_biz_id = int(validated_request_data["bk_biz_id"])
         operator = validated_request_data["operator"]
         assignees = validated_request_data.get("assignee") or [operator]
         alert_time = validated_request_data.get("first_alert_time") or now
         expected_resolve_time = validated_request_data.get("expected_resolve_time")
+        preset_issue_id = validated_request_data.get("issue_id")
+
+        # 幂等保护：若调用方传入预分配 issue_id 且 ES 中已存在，则直接返回已有 Issue，不重复写活动日志
+        if preset_issue_id:
+            try:
+                existing = IssueDocument.get_issue_or_raise(preset_issue_id, bk_biz_id=bk_biz_id)
+                return {
+                    "bk_biz_id": int(existing.bk_biz_id),
+                    "issue_id": existing.id,
+                    "name": existing.name,
+                    "status": existing.status,
+                    "source": getattr(existing, "source", None) or IssueSource.MANUAL,
+                    "assignee": list(existing.assignee or []),
+                    "priority": existing.priority,
+                    "expected_resolve_time": (
+                        int(existing.expected_resolve_time)
+                        if getattr(existing, "expected_resolve_time", None) is not None
+                        else None
+                    ),
+                    "create_time": existing.create_time,
+                    "update_time": existing.update_time,
+                    "activities": [],
+                }
+            except Exception:
+                pass
+
+        init_kwargs = {}
+        if preset_issue_id:
+            init_kwargs["id"] = str(preset_issue_id)
 
         issue = IssueDocument(
             strategy_id=str(validated_request_data.get("strategy_id") or ""),
-            bk_biz_id=str(validated_request_data["bk_biz_id"]),
+            bk_biz_id=str(bk_biz_id),
             name=validated_request_data["name"].strip(),
             status=IssueStatus.UNRESOLVED,
             is_regression=False,
@@ -823,9 +852,11 @@ class CreateFromAlertResource(Resource):
             expected_resolve_time=expected_resolve_time,
             create_time=now,
             update_time=now,
+            **init_kwargs,
         )
         issue.fingerprint = f"{IssueFollowUpConstant.MANUAL_FINGERPRINT_PREFIX}{issue.id}"
-        issue._persist_and_cache(active=True, skip_empty=True)
+        # 人工单次建单使用 refresh="wait_for"，保证后续立刻回读 alert_issues / 立即提醒 0ms 可见
+        issue._persist_and_cache(active=True, skip_empty=True, refresh="wait_for")
 
         activity_tuples = [
             (
@@ -888,6 +919,159 @@ class UpdateDeadlineResource(Resource):
         }
 
 
+class EvaluateShieldCoverageResource(Resource):
+    """评估指定告警集合在当前业务内的真实屏蔽覆盖状态（api role 执行，与现网 AlertShieldObj 口径一致）。
+
+    为何必须落在 api role：``AlertShieldObj`` 依赖 ``alarm_backends.core.cache``（含 Redis 锁、
+    动态分组缓存与策略缓存），而 ``web`` role 的 settings 不含 ``REDIS_CELERY_CONF``，直接在 web 进程
+    导入会触发模块加载期 ``AttributeError``。
+    """
+
+    MAX_EVAL_ALERTS = 200
+
+    class RequestSerializer(serializers.Serializer):
+        bk_biz_id = serializers.IntegerField(label="业务ID")
+        alert_ids = serializers.ListField(
+            label="待评估告警ID列表",
+            child=serializers.CharField(),
+            required=False,
+            default=list,
+            max_length=200,
+        )
+        issue_shield_ids = serializers.ListField(
+            label="当前 Issue 关联屏蔽规则 ID 列表",
+            child=serializers.IntegerField(),
+            required=False,
+            default=list,
+        )
+
+    @staticmethod
+    def _is_alert_in_biz(alert, bk_biz_id: int) -> bool:
+        alert_biz = getattr(getattr(alert, "event", None), "bk_biz_id", None)
+        if alert_biz is None and hasattr(alert, "to_dict"):
+            alert_dict = alert.to_dict()
+            alert_biz = alert_dict.get("bk_biz_id") or (alert_dict.get("event") or {}).get("bk_biz_id")
+        if alert_biz is None:
+            return False
+        try:
+            return int(alert_biz) == int(bk_biz_id)
+        except (TypeError, ValueError):
+            return False
+
+    @staticmethod
+    def _shield_to_matcher_config(shield) -> dict:
+        return {
+            "id": shield.id,
+            "bk_biz_id": shield.bk_biz_id,
+            "category": shield.category,
+            "begin_time": shield.begin_time,
+            "end_time": shield.end_time,
+            "cycle_config": shield.cycle_config or {},
+            "dimension_config": shield.dimension_config or {},
+            "is_quick": shield.is_quick,
+            "scope_type": shield.scope_type or "",
+            "end_policy": shield.end_policy,
+        }
+
+    def perform_request(self, validated_request_data):
+        from alarm_backends.service.converge.shield.shield_obj import AlertShieldObj
+        from bkmonitor.documents.alert import AlertDocument
+        from bkmonitor.models.base import Shield
+
+        bk_biz_id = int(validated_request_data["bk_biz_id"])
+        alert_ids = list(dict.fromkeys(str(a).strip() for a in validated_request_data.get("alert_ids") or [] if a))[
+            : self.MAX_EVAL_ALERTS
+        ]
+        issue_shield_ids = [int(sid) for sid in validated_request_data.get("issue_shield_ids") or []]
+        issue_shield_id_set = set(issue_shield_ids)
+        now_dt = timezone.now()
+
+        read_partial = False
+        alerts = []
+        if alert_ids:
+            try:
+                raw_alerts = AlertDocument.mget(ids=alert_ids)
+                alerts = [a for a in raw_alerts if a is not None and self._is_alert_in_biz(a, bk_biz_id)]
+            except Exception as exc:
+                read_partial = True
+                logger.warning("[issue-followup] mget alerts in evaluate_shield_coverage failed: %s", exc)
+
+        active_matchers: list[tuple[int, AlertShieldObj]] = []
+        matcher_failed = False
+        if alerts:
+            try:
+                active_biz_shields = list(
+                    Shield.objects.filter(bk_biz_id=bk_biz_id, is_enabled=True, end_time__gt=now_dt).order_by("-id")
+                )
+                for s in active_biz_shields:
+                    try:
+                        active_matchers.append((s.id, AlertShieldObj(self._shield_to_matcher_config(s))))
+                    except Exception:
+                        matcher_failed = True
+                        read_partial = True
+            except Exception:
+                matcher_failed = True
+                read_partial = True
+
+        shield_covered_alerts: dict[str, list[str]] = {str(sid): [] for sid in issue_shield_ids}
+        alerts_coverage = []
+        covered_count = 0
+        uncovered_alert_ids = []
+        unknown_alert_ids = []
+
+        for alert in alerts:
+            matched_issue_ids = []
+            matched_other_ids = []
+            eval_error = matcher_failed
+            for sid, matcher in active_matchers:
+                try:
+                    if matcher.is_match(alert):
+                        if sid in issue_shield_id_set:
+                            matched_issue_ids.append(sid)
+                            shield_covered_alerts.setdefault(str(sid), []).append(alert.id)
+                        else:
+                            matched_other_ids.append(sid)
+                except Exception:
+                    eval_error = True
+                    read_partial = True
+
+            if matched_issue_ids or matched_other_ids:
+                effective_status = "shielded"
+                covered_count += 1
+            elif eval_error:
+                effective_status = "unknown"
+                unknown_alert_ids.append(alert.id)
+            else:
+                effective_status = "unshielded"
+                uncovered_alert_ids.append(alert.id)
+
+            alerts_coverage.append(
+                {
+                    "alert_id": alert.id,
+                    "strategy_id": int(getattr(alert, "strategy_id", 0) or 0),
+                    "alert_name": getattr(alert, "alert_name", "") or "",
+                    "effective_shield_status": effective_status,
+                    "is_shielded_by_issue_rules": bool(matched_issue_ids),
+                    "is_shielded_by_other_rules": bool(matched_other_ids),
+                    "matched_issue_shield_ids": matched_issue_ids,
+                    "matched_other_shield_ids": matched_other_ids,
+                }
+            )
+
+        return {
+            "bk_biz_id": bk_biz_id,
+            "read_partial": read_partial,
+            "shield_covered_alerts": shield_covered_alerts,
+            "alerts_coverage": alerts_coverage,
+            "summary": {
+                "total_alerts": len(alerts),
+                "covered_count": covered_count,
+                "uncovered_alert_ids": uncovered_alert_ids,
+                "unknown_alert_ids": unknown_alert_ids,
+            },
+        }
+
+
 class IssueViewSet(ResourceViewSet):
     """
     Issue 接口
@@ -922,4 +1106,6 @@ class IssueViewSet(ResourceViewSet):
         ResourceRoute("POST", CreateFromAlertResource(), endpoint="create_from_alert"),
         # 修改 Issue 预期解决时间
         ResourceRoute("POST", UpdateDeadlineResource(), endpoint="update_deadline"),
+        # 评估告警真实屏蔽覆盖状态（api role 执行）
+        ResourceRoute("POST", EvaluateShieldCoverageResource(), endpoint="evaluate_shield_coverage"),
     ]

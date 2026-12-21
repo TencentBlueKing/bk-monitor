@@ -18,6 +18,7 @@ from typing import Any
 import arrow
 from dateutil import parser as dateutil_parser
 from django.conf import settings
+from django.db import transaction
 from django.db.models import Q
 from django.utils.translation import gettext as _
 from rest_framework.exceptions import ValidationError
@@ -526,9 +527,10 @@ class BulkAddAlertShieldResource(AddShieldResource):
                 )
             )
         created_ids = []
-        for shield_obj in shields:
-            shield_obj.save()
-            created_ids.append(shield_obj.id)
+        with transaction.atomic():
+            for shield_obj in shields:
+                shield_obj.save()
+                created_ids.append(shield_obj.id)
         return {"message": "success", "ids": created_ids}
 
 
@@ -551,6 +553,7 @@ class EditShieldResource(Resource):
         label = serializers.CharField(required=False, label="标签", default=None, allow_blank=True)
         dimension_conditions = serializers.ListField(
             required=False,
+            min_length=1,
             child=DimensionConditionSlz(required=True),
             label="告警屏蔽维度条件（可选）",
         )

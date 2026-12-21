@@ -18,9 +18,11 @@ from unittest import mock
 import pytest
 from django.utils import timezone
 
-from bkmonitor.documents.issue import IssueDocument, migrate_legacy_active_issues
+from bkmonitor.documents.base import BulkActionType
+from bkmonitor.documents.issue import IssueDocument, IssueNotFoundError, migrate_legacy_active_issues
 from bkmonitor.issue_followup.alert_relation import (
     append_issue_id_to_alert_doc,
+    build_alert_issue_append_doc,
     build_issue_alert_es_query,
     normalize_alert_issue_ids,
 )
@@ -82,24 +84,54 @@ class TestAlertIssueMultiLinkForwardCompat:
         assert normalize_alert_issue_ids(None, ["i2", "i2", "i1"]) == ["i2", "i1"]
         assert normalize_alert_issue_ids(None, None) == []
 
-    def test_append_issue_id_preserves_single_issue_id_and_appends_issue_ids(self):
-        """向前兼容核心：AlertDocument.issue_id 保持单字符串不覆写，issue_ids 保留全部关联。"""
-        alert = _make_fake_alert(alert_id="a_multi_1", issue_id="issue_auto_1", issue_ids=["issue_auto_1"])
-        captured = []
+    def test_append_issue_id_preserves_single_issue_id_and_uses_scripted_update_on_real_index(self):
+        """向前兼容 + 并发安全 + 跨天防幽灵文档：必须使用真实 _index 与 painless script UPDATE。"""
+        alert = _make_fake_alert(alert_id="17000000001", issue_id="issue_auto_1", issue_ids=["issue_auto_1"])
+        alert.meta = SimpleNamespace(index="bkfta_alert_20261221_0")
+        captured_docs = []
+        captured_actions = []
 
         def fake_bulk_create(docs, action=None, **kwargs):
-            captured.extend(docs)
+            captured_docs.extend(docs)
+            captured_actions.append(action)
 
         with mock.patch("bkmonitor.documents.alert.AlertDocument.bulk_create", side_effect=fake_bulk_create):
-            merged = append_issue_id_to_alert_doc("a_multi_1", "issue_manual_2", alert=alert)
+            merged = append_issue_id_to_alert_doc("17000000001", "issue_manual_2", alert=alert, bk_biz_id=2)
 
         assert merged == ["issue_auto_1", "issue_manual_2"]
         assert alert.issue_id == "issue_auto_1"
         assert alert.issue_ids == ["issue_auto_1", "issue_manual_2"]
-        assert len(captured) == 1
-        assert captured[0].issue_id == "issue_auto_1"
-        assert isinstance(captured[0].issue_id, str)
-        assert list(captured[0].issue_ids) == ["issue_auto_1", "issue_manual_2"]
+        assert captured_actions == [BulkActionType.UPDATE]
+        assert len(captured_docs) == 1
+        action_body = captured_docs[0].prepare_action(action=BulkActionType.UPDATE)
+        assert action_body["_op_type"] == "update"
+        assert action_body["_index"] == "bkfta_alert_20261221_0"
+        assert action_body["retry_on_conflict"] == 3
+        assert "script" in action_body
+        assert "doc" not in action_body
+        assert action_body["script"]["params"]["primary_issue_id"] == "issue_auto_1"
+        assert action_body["script"]["params"]["issue_ids"] == ["issue_auto_1", "issue_manual_2"]
+
+    def test_append_issue_id_skips_es_write_when_live_alert_missing_no_ghost_upsert(self):
+        """ES 查无此告警时绝不盲目 UPSERT 造跨天残缺幽灵文档。"""
+        with (
+            mock.patch(
+                "bkmonitor.issue_followup.alert_relation._resolve_alert_live_doc",
+                return_value=(None, None, None, None),
+            ),
+            mock.patch("bkmonitor.documents.alert.AlertDocument.bulk_create") as mock_bulk,
+        ):
+            merged = append_issue_id_to_alert_doc("17000000009", "issue_manual_x", alert=None, bk_biz_id=2)
+        assert merged == ["issue_manual_x"]
+        mock_bulk.assert_not_called()
+
+    def test_build_alert_issue_append_doc_preserves_target_index(self):
+        doc = build_alert_issue_append_doc(
+            "17000000002", "i_main", ["i_main", "i_sub"], target_index="bkfta_alert_today"
+        )
+        body = doc.prepare_action(action=BulkActionType.UPDATE)
+        assert body["_index"] == "bkfta_alert_today"
+        assert body["script"]["params"]["issue_ids"] == ["i_main", "i_sub"]
 
     def test_build_issue_alert_es_query_matches_both_fields(self):
         q = build_issue_alert_es_query(["i1", "i2"]).to_dict()
@@ -163,34 +195,30 @@ class TestFollowUpResourcesFR1:
 
     def test_create_from_alert_idempotent_and_shield_failure_does_not_fail_followup(self):
         alert = _make_fake_alert(alert_id="a_create_1", bk_biz_id=2)
-        create_resp = {
-            "issue_id": "issue_new_101",
-            "bk_biz_id": 2,
-            "name": "跟进测试",
-            "status": IssueStatus.UNRESOLVED,
-            "source": IssueSource.MANUAL,
-            "assignee": ["alice"],
-            "expected_resolve_time": int((timezone.now() + timedelta(hours=24)).timestamp()),
-        }
-        fake_issue = SimpleNamespace(
-            id="issue_new_101",
-            bk_biz_id="2",
-            name="跟进测试",
-            status=IssueStatus.UNRESOLVED,
-            assignee=["alice"],
-        )
+        alert.meta = SimpleNamespace(index="bkfta_alert_20261221_0")
+        due_ts = int((timezone.now() + timedelta(hours=24)).timestamp())
+
+        def fake_create_from_alert(**kwargs):
+            return {
+                "issue_id": kwargs.get("issue_id") or "issue_new_101",
+                "bk_biz_id": 2,
+                "name": kwargs["name"],
+                "status": IssueStatus.UNRESOLVED,
+                "source": IssueSource.MANUAL,
+                "assignee": kwargs["assignee"],
+                "expected_resolve_time": due_ts,
+            }
 
         with (
             mock.patch("fta_web.issue.followup_resources._fetch_alert_in_biz", return_value=alert),
             mock.patch("fta_web.issue.followup_resources.get_request_username", return_value="alice"),
             mock.patch(
-                "fta_web.issue.followup_resources.api.issue.create_from_alert", return_value=create_resp
+                "fta_web.issue.followup_resources.api.issue.create_from_alert", side_effect=fake_create_from_alert
             ) as m_create,
             mock.patch("bkmonitor.documents.alert.AlertDocument.bulk_create"),
             mock.patch(
                 "fta_web.issue.followup_resources._create_single_issue_shield", side_effect=RuntimeError("shield down")
             ),
-            mock.patch.object(IssueDocument, "get_issue_or_raise", return_value=fake_issue),
         ):
             res1 = CreateIssueFromAlertResource().request(
                 bk_biz_id=2,
@@ -203,26 +231,45 @@ class TestFollowUpResourcesFR1:
                     "end_time": "2026-12-19 20:00:00",
                 },
             )
+            created_issue_id = res1["issue_id"]
             assert res1["created"] is True
             assert res1["associated"] is True
             assert res1["shield_result"]["requested"] is True
             assert res1["shield_result"]["status"] == "failed"
             assert IssueAlertRelation.objects.filter(
-                bk_biz_id=2, alert_id="a_create_1", issue_id="issue_new_101"
+                bk_biz_id=2, alert_id="a_create_1", issue_id=created_issue_id
             ).exists()
 
-            # 同幂等键重提：不再调用 create_from_alert 多建 Issue
-            res2 = CreateIssueFromAlertResource().request(
-                bk_biz_id=2,
-                alert_id="a_create_1",
+            fake_issue = SimpleNamespace(
+                id=created_issue_id,
+                bk_biz_id="2",
                 name="跟进测试",
-                client_request_id="req-idem-001",
+                status=IssueStatus.UNRESOLVED,
+                assignee=["alice"],
             )
+            # 模拟已有屏蔽关系，确认幂等重试带 shield.enabled=True 不会重复创建屏蔽
+            IssueShieldRelation.objects.create(
+                bk_biz_id=2, issue_id=created_issue_id, shield_id=8801, source="issue_followup"
+            )
+            with mock.patch.object(IssueDocument, "get_issue_or_raise", return_value=fake_issue):
+                res2 = CreateIssueFromAlertResource().request(
+                    bk_biz_id=2,
+                    alert_id="a_create_1",
+                    name="跟进测试",
+                    client_request_id="req-idem-001",
+                    shield={
+                        "enabled": True,
+                        "begin_time": "2026-12-18 20:00:00",
+                        "end_time": "2026-12-19 20:00:00",
+                    },
+                )
             assert res2["created"] is False
-            assert res2["issue_id"] == "issue_new_101"
+            assert res2["issue_id"] == created_issue_id
+            assert res2["shield_result"]["status"] == "succeeded"
+            assert res2["shield_result"]["shield_id"] == 8801
             assert m_create.call_count == 1
 
-    def test_create_from_alert_link_failure_exposes_issue_id_for_retry(self):
+    def test_create_from_alert_link_failure_exposes_issue_id_in_data_for_retry(self):
         alert = _make_fake_alert(alert_id="a_link_fail", bk_biz_id=2)
         create_resp = {
             "issue_id": "issue_created_before_fail",
@@ -241,7 +288,58 @@ class TestFollowUpResourcesFR1:
         ):
             with pytest.raises(IssueAlertLinkFailedError) as exc_info:
                 CreateIssueFromAlertResource().request(bk_biz_id=2, alert_id="a_link_fail", name="建单后关联失败")
-            assert exc_info.value.extra["issue_id"] == "issue_created_before_fail"
+            assert exc_info.value.data["issue_id"] == "issue_created_before_fail"
+
+    def test_create_from_alert_shield_enforces_manage_downtime_permission(self):
+        """无屏蔽管理权限时，建单与关联仍成功，屏蔽结果报 failed 而非绕过 IAM。"""
+        alert = _make_fake_alert(alert_id="a_no_downtime", bk_biz_id=2)
+        alert.meta = SimpleNamespace(index="bkfta_alert_20261221_0")
+        create_resp = {
+            "issue_id": "issue_no_dt_1",
+            "bk_biz_id": 2,
+            "name": "无屏蔽权限测试",
+            "status": IssueStatus.UNRESOLVED,
+            "source": IssueSource.MANUAL,
+            "assignee": ["alice"],
+            "expected_resolve_time": int((timezone.now() + timedelta(hours=24)).timestamp()),
+        }
+        with (
+            mock.patch("fta_web.issue.followup_resources._fetch_alert_in_biz", return_value=alert),
+            mock.patch("fta_web.issue.followup_resources.get_request_username", return_value="alice"),
+            mock.patch("fta_web.issue.followup_resources.api.issue.create_from_alert", return_value=create_resp),
+            mock.patch("bkmonitor.documents.alert.AlertDocument.bulk_create"),
+            mock.patch("fta_web.issue.followup_resources.Permission.is_allowed_by_biz", return_value=False),
+            mock.patch("fta_web.issue.followup_resources.resource.shield.add_shield") as mock_add_shield,
+        ):
+            res = CreateIssueFromAlertResource().request(
+                bk_biz_id=2,
+                alert_id="a_no_downtime",
+                name="无屏蔽权限测试",
+                shield={
+                    "enabled": True,
+                    "begin_time": "2026-12-18 20:00:00",
+                    "end_time": "2026-12-19 20:00:00",
+                },
+            )
+        assert res["associated"] is True
+        assert res["shield_result"]["status"] == "failed"
+        assert "屏蔽管理权限" in res["shield_result"]["error"]
+        mock_add_shield.assert_not_called()
+
+    def test_link_alert_checks_biz_before_frozen_no_cross_biz_leak(self):
+        """跨业务传入已冻结子 Issue 时应先抛 IssueNotFoundError，而非泄露冻结状态。"""
+        alert = _make_fake_alert(alert_id="a_cross_biz_1", bk_biz_id=2)
+        with (
+            mock.patch("fta_web.issue.followup_resources._fetch_alert_in_biz", return_value=alert),
+            mock.patch("fta_web.issue.followup_resources.get_request_username", return_value="alice"),
+            mock.patch.object(IssueDocument, "get_issue_or_raise", side_effect=IssueNotFoundError("not found")),
+            mock.patch("fta_web.issue.followup_resources.IssueMergeResolver.assert_not_frozen") as mock_frozen,
+        ):
+            with pytest.raises(IssueNotFoundError):
+                LinkAlertToIssueResource().request(
+                    bk_biz_id=2, alert_id="a_cross_biz_1", issue_id="other_biz_frozen_issue"
+                )
+        mock_frozen.assert_not_called()
 
     def test_create_from_alert_missing_alert_raises_not_found(self):
         with mock.patch("fta_web.issue.followup_resources._fetch_alert_in_biz", return_value=None):
@@ -396,7 +494,7 @@ class TestShieldEditAndCoverageFR3:
         assert len(res["failed"]) == 1
         assert res["failed"][0]["alert_id"] == "a2"
 
-        # 覆盖率评估：当规则匹配抛出异常时，绝不显示为 unshielded，必须标 unknown
+        # 覆盖率评估：web role 委派 api.issue.evaluate_shield_coverage；过滤跨业务告警；RPC 异常降级 unknown
         now_dt = timezone.now()
         s_active = Shield.objects.create(
             bk_biz_id=2,
@@ -414,42 +512,106 @@ class TestShieldEditAndCoverageFR3:
         )
         IssueShieldRelation.objects.create(bk_biz_id=2, issue_id="issue_s_1", shield_id=s_active.id, alert_ids=["a1"])
         alert_1 = _make_fake_alert(alert_id="a1", bk_biz_id=2)
+        alert_other_biz = _make_fake_alert(alert_id="a_other", bk_biz_id=999)
         with (
             mock.patch.object(IssueDocument, "get_issue_or_raise", return_value=fake_issue),
-            mock.patch("bkmonitor.documents.alert.AlertDocument.mget", return_value=[alert_1]),
+            mock.patch("bkmonitor.documents.alert.AlertDocument.mget", return_value=[alert_1, alert_other_biz]),
             mock.patch(
-                "alarm_backends.service.converge.shield.shield_obj.AlertShieldObj", side_effect=RuntimeError("boom")
-            ),
+                "fta_web.issue.followup_resources.api.issue.evaluate_shield_coverage",
+                side_effect=RuntimeError("api unavailable"),
+            ) as mock_eval,
         ):
-            cov = ListIssueShieldsResource().request(bk_biz_id=2, issue_id="issue_s_1", alert_ids="a1")
+            cov = ListIssueShieldsResource().request(bk_biz_id=2, issue_id="issue_s_1", alert_ids="a1,a_other")
 
+        # 确认跨业务告警 a_other 被拦截，不透传给评估接口也不出现在结果中
+        assert mock_eval.call_args.kwargs["alert_ids"] == ["a1"]
         assert cov["read_partial"] is True
+        assert [a["alert_id"] for a in cov["alerts_coverage"]] == ["a1"]
         assert cov["alerts_coverage"][0]["effective_shield_status"] == "unknown"
         assert cov["summary"]["unknown_alert_ids"] == ["a1"]
         assert cov["summary"]["uncovered_alert_ids"] == []
+
+    def test_edit_alert_shield_rejects_empty_dimension_conditions(self):
+        """显式传 dimension_conditions=[] 必须被拒绝，防止静默扩大屏蔽范围到整条策略。"""
+        slz = EditShieldResource.RequestSerializer(
+            data={
+                "id": 1,
+                "bk_biz_id": 2,
+                "begin_time": "2026-12-18 20:00:00",
+                "end_time": "2026-12-19 20:00:00",
+                "cycle_config": {"type": 1},
+                "shield_notice": False,
+                "dimension_conditions": [],
+            }
+        )
+        assert not slz.is_valid()
+        assert "dimension_conditions" in slz.errors
 
 
 class TestDeadlineRemindersAndLifecycleFR4FR5:
     """FR-4 / FR-5：预期解决时间、通知组解析、至多一次发送、改期/解决/合并取消/重开恢复。"""
 
-    def test_resolve_remind_recipients_merges_group_user_and_assignee(self):
+    def test_resolve_remind_recipients_merges_group_cmdb_role_user_and_assignee(self):
         ug = UserGroup.objects.create(bk_biz_id=2, name="核心值班组", need_duty=False, desc="")
+        DutyArrange.objects.create(user_group_id=ug.id, users=[])
         DutyArrange.objects.create(
             user_group_id=ug.id,
-            users=[{"type": "user", "id": "bob"}, {"type": "user", "id": "carol"}],
+            users=[{"type": "user", "id": "bob"}, {"type": "group", "id": "bk_biz_maintainer"}],
         )
-        users, errors = resolve_remind_recipients(
-            bk_biz_id=2,
-            remind_receivers=[
-                {"type": "group", "id": ug.id},
-                {"type": "group", "id": 999999},  # 无效通知组
-                {"type": "user", "id": "dave"},
-            ],
-            assignees=["alice", "bob"],
-        )
+        with mock.patch(
+            "bkmonitor.issue_followup.reminder._get_biz_role_users",
+            return_value={"bk_biz_maintainer": ["carol", "bob"]},
+        ):
+            users, errors = resolve_remind_recipients(
+                bk_biz_id=2,
+                remind_receivers=[
+                    {"type": "group", "id": ug.id},
+                    {"type": "group", "id": 999999},  # 无效通知组
+                    {"type": "user", "id": "dave"},
+                ],
+                assignees=["alice", "bob"],
+            )
         assert users == ["alice", "bob", "dave", "carol"]
         assert len(errors) == 1
         assert "999999" in errors[0]
+
+    def test_dispatch_grace_window_and_known_issues_and_failed_send_no_timestamp(self):
+        """ES refresh 宽限期内不误失活；known_issues 直发不查 ES；发送失败不写 pre_reminded_time。"""
+        base_now = timezone.now().replace(microsecond=0)
+        due_time = base_now + timedelta(minutes=10)
+        sched, imm = upsert_reminder_schedule(
+            bk_biz_id=2,
+            issue_id="issue_grace_1",
+            operator="alice",
+            expected_resolve_time=due_time,
+            remind_receivers=[{"type": "user", "id": "alice"}],
+            now=base_now,
+        )
+        assert imm is True
+
+        # 1. 后台扫描在刚创建 120s 内遇 IssueNotFoundError：跳过重试，不置 is_active=False
+        with mock.patch.object(IssueDocument, "get_issue_or_raise", side_effect=IssueNotFoundError("not refreshed")):
+            s_grace = dispatch_due_issue_reminders(now=base_now, issue_id="issue_grace_1")
+        sched.refresh_from_db()
+        assert s_grace["cancelled"] == 0
+        assert sched.is_active is True
+
+        # 2. 透传 known_issues 时绕过 ES search，发送失败则记录 last_error 且 pre_reminded_time 保持 None
+        known = SimpleNamespace(
+            id="issue_grace_1", bk_biz_id="2", name="刚建单", status=IssueStatus.UNRESOLVED, assignee=["alice"]
+        )
+        with (
+            mock.patch.object(IssueDocument, "get_issue_or_raise", side_effect=AssertionError("should not query ES")),
+            mock.patch("core.drf_resource.api.cmsi.send_msg", side_effect=RuntimeError("cmsi error")),
+        ):
+            s_fail = dispatch_due_issue_reminders(
+                now=base_now, issue_id="issue_grace_1", known_issues={"issue_grace_1": known}
+            )
+        sched.refresh_from_db()
+        assert s_fail["failed"] == 1
+        assert sched.pre_reminded_version == sched.schedule_version
+        assert sched.pre_reminded_time is None
+        assert "cmsi error" in sched.last_error
 
     def test_pre_remind_and_timeout_strictly_at_most_once(self):
         base_now = timezone.now().replace(microsecond=0)

@@ -125,3 +125,10 @@ class UpdateDeadlineResource(IssueAPIResource):
 
     action = "/app/issue/update_deadline/"
     method = "POST"
+
+
+class EvaluateShieldCoverageResource(IssueAPIResource):
+    """评估告警在当前业务内的真实屏蔽覆盖状态"""
+
+    action = "/app/issue/evaluate_shield_coverage/"
+    method = "POST"

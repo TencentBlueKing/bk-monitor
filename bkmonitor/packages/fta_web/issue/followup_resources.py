@@ -13,14 +13,19 @@ specific language governing permissions and limitations under the License.
 import json
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
+from django.db import IntegrityError
 from django.utils import timezone
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 
 from bkmonitor.documents.alert import AlertDocument
-from bkmonitor.documents.issue import IssueActivityDocument, IssueDocument
+from bkmonitor.documents.issue import IssueActivityDocument, IssueDocument, IssueNotFoundError
+from bkmonitor.iam import ActionEnum
+from bkmonitor.iam.permission import Permission
 from bkmonitor.issue_followup.alert_relation import (
     build_issue_alert_es_query,
     get_alert_linked_issue_ids,
@@ -36,7 +41,8 @@ from bkmonitor.issue_followup.reminder import (
 from bkmonitor.issue_merge import IssueMergeResolver, MergeResolverContext
 from bkmonitor.models.base import Shield
 from bkmonitor.models.issue import IssueAlertRelation, IssueReminderSchedule, IssueShieldRelation
-from bkmonitor.utils.request import get_request_username
+from bkmonitor.utils.issue_id import generate_issue_style_id
+from bkmonitor.utils.request import get_request_tenant_id, get_request_username
 from bkmonitor.utils.shield import format_dimension_conditions_display
 from constants.issue import (
     IssueActivityType,
@@ -51,8 +57,6 @@ from core.errors.issue import IssueAlertLinkFailedError, IssueAlertNotFoundError
 from monitor_web.shield.serializers import DimensionConditionSlz
 
 logger = logging.getLogger("fta_web.issue")
-
-_UNSET = object()
 
 
 class RemindReceiverSerializer(serializers.Serializer):
@@ -120,24 +124,40 @@ class InlineShieldConfigSerializer(serializers.Serializer):
     notice_config = serializers.DictField(label="屏蔽通知配置", required=False, default=dict)
 
 
+def _is_alert_in_biz(alert: AlertDocument | None, bk_biz_id: int) -> bool:
+    """校验告警文档是否归属目标业务空间。"""
+    if alert is None:
+        return False
+    alert_biz = getattr(getattr(alert, "event", None), "bk_biz_id", None)
+    if alert_biz is None:
+        alert_dict = alert.to_dict() if hasattr(alert, "to_dict") else {}
+        alert_biz = alert_dict.get("bk_biz_id") or (alert_dict.get("event") or {}).get("bk_biz_id")
+    if alert_biz is None:
+        return False
+    try:
+        return int(alert_biz) == int(bk_biz_id)
+    except (TypeError, ValueError):
+        return False
+
+
 def _fetch_alert_in_biz(alert_id: str, bk_biz_id: int) -> AlertDocument | None:
     """按 alert_id 读取告警并校验业务归属；不存在或跨业务返回 None。"""
     try:
         alert = AlertDocument.get(str(alert_id))
     except Exception:
         return None
-    if alert is None:
-        return None
-    alert_biz = getattr(getattr(alert, "event", None), "bk_biz_id", None)
-    if alert_biz is None:
-        alert_dict = alert.to_dict() if hasattr(alert, "to_dict") else {}
-        alert_biz = alert_dict.get("bk_biz_id") or (alert_dict.get("event") or {}).get("bk_biz_id")
-    try:
-        if alert_biz is not None and int(alert_biz) != int(bk_biz_id):
-            return None
-    except (TypeError, ValueError):
+    if not _is_alert_in_biz(alert, bk_biz_id):
         return None
     return alert
+
+
+def _ensure_downtime_permission(bk_biz_id: int, operator: str) -> None:
+    """校验当前用户是否具备目标业务的屏蔽管理权限（与 ShieldViewSet 保持一致）。"""
+    if not operator:
+        raise PermissionDenied("当前用户无该业务屏蔽管理权限")
+    perm = Permission(username=operator, bk_tenant_id=get_request_tenant_id())
+    if not perm.is_allowed_by_biz(int(bk_biz_id), ActionEnum.MANAGE_DOWNTIME):
+        raise PermissionDenied(f"当前用户无业务 {bk_biz_id} 的屏蔽管理权限")
 
 
 def _create_single_issue_shield(
@@ -147,10 +167,21 @@ def _create_single_issue_shield(
     operator: str,
 ) -> dict[str, Any]:
     """创建单条告警屏蔽规则并写入 IssueShieldRelation 与活动日志。"""
+    _ensure_downtime_permission(bk_biz_id, operator)
+
     alert_id = str(item["alert_id"])
     alert = _fetch_alert_in_biz(alert_id, bk_biz_id)
     if alert is None:
         raise IssueAlertNotFoundError()
+
+    # 校验所有传入的 target alert_ids 均归属当前业务，防止写入跨业务告警 ID
+    raw_target_ids = list(dict.fromkeys([str(a) for a in (item.get("alert_ids") or [alert_id]) if a]))
+    extra_target_ids = [aid for aid in raw_target_ids if aid != alert_id]
+    if extra_target_ids:
+        valid_extra = {a.id for a in AlertDocument.mget(ids=extra_target_ids) if _is_alert_in_biz(a, bk_biz_id)}
+        target_alert_ids = [alert_id] + [aid for aid in extra_target_ids if aid in valid_extra]
+    else:
+        target_alert_ids = [alert_id]
 
     dim_config: dict[str, Any] = {"alert_id": alert_id}
     if item.get("dimension_conditions"):
@@ -177,7 +208,6 @@ def _create_single_issue_shield(
     created = resource.shield.add_shield(payload)
     shield_id = int(created["id"])
 
-    target_alert_ids = list(dict.fromkeys([str(a) for a in (item.get("alert_ids") or [alert_id]) if a]))
     strategy_id = int(getattr(alert, "strategy_id", 0) or 0)
     IssueShieldRelation.objects.get_or_create(
         bk_biz_id=int(bk_biz_id),
@@ -236,22 +266,9 @@ def _shield_status_info(shield: Shield, now_dt: datetime) -> tuple[str, str]:
         return "disabled", "已解除"
     if shield.end_time and shield.end_time <= now_dt:
         return "expired", "已过期"
+    if shield.begin_time and shield.begin_time > now_dt:
+        return "pending", "未开始"
     return "active", "屏蔽中"
-
-
-def _shield_to_matcher_config(shield: Shield) -> dict[str, Any]:
-    return {
-        "id": shield.id,
-        "bk_biz_id": shield.bk_biz_id,
-        "category": shield.category,
-        "begin_time": shield.begin_time,
-        "end_time": shield.end_time,
-        "cycle_config": shield.cycle_config or {},
-        "dimension_config": shield.dimension_config or {},
-        "is_quick": shield.is_quick,
-        "scope_type": shield.scope_type or "",
-        "end_policy": shield.end_policy,
-    }
 
 
 class AlertIssuesResource(Resource):
@@ -349,15 +366,15 @@ class AlertIssuesResource(Resource):
                 partial_errors.append(f"issue_missing:{display_id}")
                 continue
             status_val = getattr(hit, "status", "") or ""
-            due_ts = (
-                int(sched.expected_resolve_time.timestamp())
-                if (sched and sched.expected_resolve_time)
-                else (
+            # MySQL IssueReminderSchedule 存在时以其 expected_resolve_time 为权威（含显式清空为 None）
+            if sched is not None:
+                due_ts = int(sched.expected_resolve_time.timestamp()) if sched.expected_resolve_time else None
+            else:
+                due_ts = (
                     int(getattr(hit, "expected_resolve_time", 0))
                     if getattr(hit, "expected_resolve_time", None)
                     else None
                 )
-            )
             items.append(
                 {
                     "id": display_id,
@@ -436,50 +453,116 @@ class CreateIssueFromAlertResource(Resource):
         assignees = validated_request_data.get("assignee") or ([operator] if operator else [])
         client_request_id = (validated_request_data.get("client_request_id") or "").strip() or None
 
-        # 幂等检查：相同 (bk_biz_id, client_request_id) 已建过 Issue 时复用该 Issue，只补齐关联
-        existing_sched = (
-            IssueReminderSchedule.objects.filter(bk_biz_id=bk_biz_id, create_request_id=client_request_id).first()
-            if client_request_id
-            else None
-        )
+        alert_name = getattr(alert, "alert_name", "") or getattr(alert, "strategy_name", "") or f"Alert {alert_id}"
+        planned_name = (validated_request_data.get("name") or "").strip() or alert_name
+        strategy_id = str(getattr(alert, "strategy_id", "") or "")
+        strategy_name = ""
+        labels: list[str] = []
+        strategy_snap = getattr(alert, "strategy", None)
+        if isinstance(strategy_snap, dict):
+            strategy_name = strategy_snap.get("name") or ""
+            labels = [lb for lb in (strategy_snap.get("labels") or []) if isinstance(lb, str)]
+
+        ref_now = timezone.now()
+        lead_delta = timedelta(seconds=IssueFollowUpConstant.PRE_REMIND_LEAD_SECONDS)
+
+        def _materialize_issue(target_issue_id: str | None) -> dict[str, Any]:
+            rpc_kwargs = {
+                "bk_biz_id": bk_biz_id,
+                "name": planned_name,
+                "assignee": assignees,
+                "priority": validated_request_data.get("priority") or IssuePriority.DEFAULT,
+                "expected_resolve_time": expected_resolve_time,
+                "strategy_id": strategy_id,
+                "strategy_name": strategy_name,
+                "labels": labels,
+                "first_alert_time": int(getattr(alert, "begin_time", 0) or now_ts),
+                "alert_id": alert_id,
+                "description": validated_request_data.get("description") or "",
+                "operator": operator,
+            }
+            if target_issue_id:
+                rpc_kwargs["issue_id"] = target_issue_id
+            return api.issue.create_from_alert(**rpc_kwargs)
 
         created_new_issue = False
-        if existing_sched is not None:
-            issue_id = existing_sched.issue_id
-            existing_issue = IssueDocument.get_issue_or_raise(issue_id, bk_biz_id=bk_biz_id)
-            issue_name = existing_issue.name
-            issue_status = existing_issue.status
-            issue_assignees = list(existing_issue.assignee or [])
-            issue_due = (
-                int(existing_sched.expected_resolve_time.timestamp()) if existing_sched.expected_resolve_time else None
-            )
-            issue_receivers = list(existing_sched.remind_receivers or [])
-            should_immediate_pre_remind = False
-        else:
-            alert_name = getattr(alert, "alert_name", "") or getattr(alert, "strategy_name", "") or f"Alert {alert_id}"
-            issue_name = (validated_request_data.get("name") or "").strip() or alert_name
-            strategy_id = str(getattr(alert, "strategy_id", "") or "")
-            strategy_name = ""
-            labels: list[str] = []
-            strategy_snap = getattr(alert, "strategy", None)
-            if isinstance(strategy_snap, dict):
-                strategy_name = strategy_snap.get("name") or ""
-                labels = [lb for lb in (strategy_snap.get("labels") or []) if isinstance(lb, str)]
+        should_immediate_pre_remind = False
+        sched: IssueReminderSchedule | None = None
 
-            create_resp = api.issue.create_from_alert(
-                bk_biz_id=bk_biz_id,
-                name=issue_name,
-                assignee=assignees,
-                priority=validated_request_data.get("priority") or IssuePriority.DEFAULT,
-                expected_resolve_time=expected_resolve_time,
-                strategy_id=strategy_id,
-                strategy_name=strategy_name,
-                labels=labels,
-                first_alert_time=int(getattr(alert, "begin_time", 0) or now_ts),
-                alert_id=alert_id,
-                description=validated_request_data.get("description") or "",
-                operator=operator,
+        if client_request_id:
+            # 原子占位：利用 (bk_biz_id, create_request_id) DB 唯一约束在任何 ES 副作用前锁定预分配 issue_id，
+            # 彻底杜绝并发重复建单及"建单成功但写计划前中断"导致的重试多建。
+            planned_issue_id = generate_issue_style_id(now_ts)
+            due_dt = (
+                datetime.fromtimestamp(int(expected_resolve_time), tz=timezone.utc)
+                if expected_resolve_time is not None
+                else None
             )
+            pre_dt = (due_dt - lead_delta) if due_dt is not None else None
+            pre_reminded_ver = 1 if (due_dt is not None and due_dt <= ref_now) else 0
+            try:
+                sched, reserved_created = IssueReminderSchedule.objects.get_or_create(
+                    bk_biz_id=bk_biz_id,
+                    create_request_id=client_request_id,
+                    defaults={
+                        "issue_id": planned_issue_id,
+                        "expected_resolve_time": due_dt,
+                        "remind_receivers": remind_receivers,
+                        "schedule_version": 1,
+                        "pre_remind_at": pre_dt,
+                        "pre_reminded_version": pre_reminded_ver,
+                        "timeout_notified_version": 0,
+                        "is_active": bool(due_dt is not None),
+                        "create_user": operator,
+                        "update_user": operator,
+                    },
+                )
+            except IntegrityError:
+                sched = IssueReminderSchedule.objects.get(bk_biz_id=bk_biz_id, create_request_id=client_request_id)
+                reserved_created = False
+
+            issue_id = sched.issue_id
+            if reserved_created:
+                create_resp = _materialize_issue(issue_id)
+                issue_name = create_resp["name"]
+                issue_status = create_resp["status"]
+                issue_assignees = list(create_resp.get("assignee") or assignees)
+                issue_due = create_resp.get("expected_resolve_time")
+                issue_receivers = list(sched.remind_receivers or [])
+                created_new_issue = True
+                should_immediate_pre_remind = bool(
+                    sched.is_active
+                    and sched.expected_resolve_time is not None
+                    and ref_now < sched.expected_resolve_time
+                    and (sched.expected_resolve_time - ref_now) <= lead_delta
+                    and sched.pre_reminded_version < sched.schedule_version
+                )
+            else:
+                try:
+                    existing_issue = IssueDocument.get_issue_or_raise(issue_id, bk_biz_id=bk_biz_id)
+                    issue_name = existing_issue.name
+                    issue_status = existing_issue.status
+                    issue_assignees = list(existing_issue.assignee or [])
+                    issue_due = int(sched.expected_resolve_time.timestamp()) if sched.expected_resolve_time else None
+                    issue_receivers = list(sched.remind_receivers or [])
+                except IssueNotFoundError:
+                    # 上次抢占后 ES 建单未完成：按同一个预分配 issue_id 补齐 ES 持久化（幂等）
+                    create_resp = _materialize_issue(issue_id)
+                    issue_name = create_resp["name"]
+                    issue_status = create_resp["status"]
+                    issue_assignees = list(create_resp.get("assignee") or assignees)
+                    issue_due = create_resp.get("expected_resolve_time")
+                    issue_receivers = list(sched.remind_receivers or [])
+                    created_new_issue = True
+                    should_immediate_pre_remind = bool(
+                        sched.is_active
+                        and sched.expected_resolve_time is not None
+                        and ref_now < sched.expected_resolve_time
+                        and (sched.expected_resolve_time - ref_now) <= lead_delta
+                        and sched.pre_reminded_version < sched.schedule_version
+                    )
+        else:
+            create_resp = _materialize_issue(None)
             issue_id = str(create_resp["issue_id"])
             issue_name = create_resp["name"]
             issue_status = create_resp["status"]
@@ -494,11 +577,11 @@ class CreateIssueFromAlertResource(Resource):
                 expected_resolve_time=issue_due,
                 remind_receivers=remind_receivers,
                 is_active=(issue_status in IssueStatus.ACTIVE_STATUSES),
-                create_request_id=client_request_id,
+                create_request_id=None,
             )
             issue_receivers = list(sched.remind_receivers or [])
 
-        # 建立告警 ↔ Issue 关联（失败时抛出携带 issue_id 的错误，供前端仅重试关联）
+        # 建立告警 ↔ Issue 关联（失败时在 data.issue_id 返回已建 Issue ID，供前端仅重试关联）
         try:
             link_alert_to_issue(
                 bk_biz_id=bk_biz_id,
@@ -516,43 +599,66 @@ class CreateIssueFromAlertResource(Resource):
                 issue_id,
                 alert_id,
             )
-            raise IssueAlertLinkFailedError(extra={"issue_id": issue_id, "alert_id": alert_id}) from exc
+            raise IssueAlertLinkFailedError(data={"issue_id": issue_id, "alert_id": alert_id}) from exc
 
-        # 距到期不足 15 分钟且未到期：新建确认关联后立即提醒一次
+        # 距到期不足 15 分钟且未到期：新建确认关联后立即提醒一次（透传已知内存态 Issue 防 ES refresh 延迟误取消）
         if should_immediate_pre_remind:
             try:
-                dispatch_due_issue_reminders(issue_id=issue_id)
+                known_issue = SimpleNamespace(
+                    id=issue_id,
+                    bk_biz_id=str(bk_biz_id),
+                    name=issue_name,
+                    status=issue_status,
+                    assignee=issue_assignees,
+                )
+                dispatch_due_issue_reminders(issue_id=issue_id, known_issues={issue_id: known_issue})
             except Exception:
                 logger.warning("[issue-followup] immediate pre-remind failed, issue(%s)", issue_id, exc_info=True)
 
         # 确认关联成功后再按需执行快捷屏蔽；屏蔽失败不影响跟进成功
+        # 幂等重入时若该 Issue 已创建过跟进屏蔽，直接复用已有 shield_id，避免重复创建屏蔽规则
         shield_cfg = validated_request_data.get("shield")
         shield_result: dict[str, Any] = {"requested": False, "status": "skipped", "shield_id": None, "error": None}
         if shield_cfg and shield_cfg.get("enabled"):
             shield_result["requested"] = True
-            try:
-                shield_item = {
-                    **shield_cfg,
-                    "alert_id": alert_id,
-                    "alert_ids": [alert_id],
-                }
-                created_shield = _create_single_issue_shield(
+            existing_shield_rel = (
+                IssueShieldRelation.objects.filter(
                     bk_biz_id=bk_biz_id,
                     issue_id=issue_id,
-                    item=shield_item,
-                    operator=operator,
+                    source="issue_followup",
                 )
+                .order_by("-id")
+                .first()
+                if not created_new_issue
+                else None
+            )
+            if existing_shield_rel is not None:
                 shield_result["status"] = "succeeded"
-                shield_result["shield_id"] = created_shield["shield_id"]
-            except Exception as exc:
-                logger.warning(
-                    "[issue-followup] inline shield creation failed (issue linked ok), issue(%s) alert(%s): %s",
-                    issue_id,
-                    alert_id,
-                    exc,
-                )
-                shield_result["status"] = "failed"
-                shield_result["error"] = str(exc)
+                shield_result["shield_id"] = existing_shield_rel.shield_id
+            else:
+                try:
+                    shield_item = {
+                        **shield_cfg,
+                        "alert_id": alert_id,
+                        "alert_ids": [alert_id],
+                    }
+                    created_shield = _create_single_issue_shield(
+                        bk_biz_id=bk_biz_id,
+                        issue_id=issue_id,
+                        item=shield_item,
+                        operator=operator,
+                    )
+                    shield_result["status"] = "succeeded"
+                    shield_result["shield_id"] = created_shield["shield_id"]
+                except Exception as exc:
+                    logger.warning(
+                        "[issue-followup] inline shield creation failed (issue linked ok), issue(%s) alert(%s): %s",
+                        issue_id,
+                        alert_id,
+                        exc,
+                    )
+                    shield_result["status"] = "failed"
+                    shield_result["error"] = str(exc)
 
         return {
             "issue_id": issue_id,
@@ -587,8 +693,9 @@ class LinkAlertToIssueResource(Resource):
         if alert is None:
             raise IssueAlertNotFoundError()
 
-        IssueMergeResolver.assert_not_frozen(issue_id)
+        # 先校验业务归属再检查冻结态，避免跨业务探测已合并子 Issue
         issue = IssueDocument.get_issue_or_raise(issue_id, bk_biz_id=bk_biz_id)
+        IssueMergeResolver.assert_not_frozen(issue.id)
 
         created, _ = link_alert_to_issue(
             bk_biz_id=bk_biz_id,
@@ -648,8 +755,9 @@ class UpdateIssueDeadlineResource(Resource):
         issue_id = str(validated_request_data["issue_id"])
         operator = get_request_username()
 
-        IssueMergeResolver.assert_not_frozen(issue_id)
+        # 先校验业务归属再检查冻结态，避免跨业务探测已合并子 Issue
         issue = IssueDocument.get_issue_or_raise(issue_id, bk_biz_id=bk_biz_id)
+        IssueMergeResolver.assert_not_frozen(issue.id)
 
         update_deadline = "expected_resolve_time" in validated_request_data
         update_receivers = "remind_receivers" in validated_request_data
@@ -682,7 +790,7 @@ class UpdateIssueDeadlineResource(Resource):
 
         if should_immediate_pre_remind:
             try:
-                dispatch_due_issue_reminders(issue_id=issue.id)
+                dispatch_due_issue_reminders(issue_id=issue.id, known_issues={issue.id: issue})
                 sched.refresh_from_db()
             except Exception:
                 logger.warning(
@@ -768,8 +876,6 @@ class ListIssueShieldsResource(Resource):
         alert_ids = serializers.CharField(label="可选逗号分隔告警ID", required=False, allow_blank=True, default="")
 
     def perform_request(self, validated_request_data: dict[str, Any]) -> dict[str, Any]:
-        from alarm_backends.service.converge.shield.shield_obj import AlertShieldObj
-
         bk_biz_id = int(validated_request_data["bk_biz_id"])
         issue_id = str(validated_request_data["issue_id"])
         now_dt = timezone.now()
@@ -797,12 +903,16 @@ class ListIssueShieldsResource(Resource):
         issue_shield_ids = list(rel_by_shield.keys())
         issue_shield_objs = {s.id: s for s in Shield.objects.filter(bk_biz_id=bk_biz_id, id__in=issue_shield_ids)}
 
-        # 2. 收集待评估的关联告警（显式传入优先，否则合并 MySQL 关联表 + ES 查询）
+        # 2. 收集待评估的关联告警（过滤非当前业务空间的告警）
         explicit_ids = [s.strip() for s in (validated_request_data.get("alert_ids") or "").split(",") if s.strip()]
         alerts: list[AlertDocument] = []
         try:
             if explicit_ids:
-                alerts = [a for a in AlertDocument.mget(ids=explicit_ids[: self.MAX_EVAL_ALERTS]) if a is not None]
+                alerts = [
+                    a
+                    for a in AlertDocument.mget(ids=explicit_ids[: self.MAX_EVAL_ALERTS])
+                    if _is_alert_in_biz(a, bk_biz_id)
+                ]
             else:
                 db_alert_ids = list(
                     IssueAlertRelation.objects.filter(bk_biz_id=bk_biz_id, issue_id__in=scope_issue_ids).values_list(
@@ -824,77 +934,60 @@ class ListIssueShieldsResource(Resource):
                 missing_db_ids = [aid for aid in db_alert_ids if aid not in by_id]
                 if missing_db_ids:
                     for a in AlertDocument.mget(ids=missing_db_ids):
-                        if a is not None:
+                        if _is_alert_in_biz(a, bk_biz_id):
                             by_id[a.id] = a
                 alerts = list(by_id.values())[: self.MAX_EVAL_ALERTS]
         except Exception:
             read_partial = True
             logger.warning("[issue-followup] load alerts for shield coverage failed, issue(%s)", canonical_issue_id)
 
-        # 3. 加载业务内全部当前生效屏蔽规则做真实匹配
-        active_biz_shields: list[Shield] = []
-        active_matchers: list[tuple[int, AlertShieldObj]] = []
-        matcher_failed = False
-        try:
-            active_biz_shields = list(
-                Shield.objects.filter(bk_biz_id=bk_biz_id, is_enabled=True, end_time__gt=now_dt).order_by("-id")
-            )
-            for s in active_biz_shields:
-                try:
-                    active_matchers.append((s.id, AlertShieldObj(_shield_to_matcher_config(s))))
-                except Exception:
-                    matcher_failed = True
-                    read_partial = True
-        except Exception:
-            matcher_failed = True
-            read_partial = True
-
-        # 4. 逐条告警评估真实覆盖情况
-        issue_shield_id_set = set(issue_shield_ids)
+        # 3. 委派给 api role 的 EvaluateShieldCoverageResource 执行真实 AlertShieldObj 匹配
+        #    （web role 无 REDIS_CELERY_CONF，禁止在 web 进程导入 alarm_backends.service.converge.shield.shield_obj）
         shield_covered_alerts: dict[int, list[str]] = {sid: [] for sid in issue_shield_ids}
         alerts_coverage: list[dict[str, Any]] = []
         covered_count = 0
         uncovered_alert_ids: list[str] = []
         unknown_alert_ids: list[str] = []
 
-        for alert in alerts:
-            matched_issue_ids: list[int] = []
-            matched_other_ids: list[int] = []
-            eval_error = matcher_failed
-            for sid, matcher in active_matchers:
-                try:
-                    if matcher.is_match(alert):
-                        if sid in issue_shield_id_set:
-                            matched_issue_ids.append(sid)
-                            shield_covered_alerts[sid].append(alert.id)
-                        else:
-                            matched_other_ids.append(sid)
-                except Exception:
-                    eval_error = True
+        if alerts:
+            try:
+                eval_resp = api.issue.evaluate_shield_coverage(
+                    bk_biz_id=bk_biz_id,
+                    alert_ids=[a.id for a in alerts],
+                    issue_shield_ids=issue_shield_ids,
+                )
+                if eval_resp.get("read_partial"):
                     read_partial = True
-
-            if matched_issue_ids or matched_other_ids:
-                effective_status = "shielded"
-                covered_count += 1
-            elif eval_error:
-                effective_status = "unknown"
-                unknown_alert_ids.append(alert.id)
-            else:
-                effective_status = "unshielded"
-                uncovered_alert_ids.append(alert.id)
-
-            alerts_coverage.append(
-                {
-                    "alert_id": alert.id,
-                    "strategy_id": int(getattr(alert, "strategy_id", 0) or 0),
-                    "alert_name": getattr(alert, "alert_name", "") or "",
-                    "effective_shield_status": effective_status,
-                    "is_shielded_by_issue_rules": bool(matched_issue_ids),
-                    "is_shielded_by_other_rules": bool(matched_other_ids),
-                    "matched_issue_shield_ids": matched_issue_ids,
-                    "matched_other_shield_ids": matched_other_ids,
-                }
-            )
+                raw_covered = eval_resp.get("shield_covered_alerts") or {}
+                for sid in issue_shield_ids:
+                    shield_covered_alerts[sid] = list(raw_covered.get(str(sid)) or raw_covered.get(sid) or [])
+                alerts_coverage = list(eval_resp.get("alerts_coverage") or [])
+                summary_data = eval_resp.get("summary") or {}
+                covered_count = int(summary_data.get("covered_count", 0))
+                uncovered_alert_ids = list(summary_data.get("uncovered_alert_ids") or [])
+                unknown_alert_ids = list(summary_data.get("unknown_alert_ids") or [])
+            except Exception as exc:
+                # 滚动升级窗口或 api 不可用时 fail-open 降级为 unknown，绝不误报为 unshielded（PRD §6）
+                read_partial = True
+                logger.warning(
+                    "[issue-followup] evaluate_shield_coverage rpc failed (degrade to unknown), issue(%s): %s",
+                    canonical_issue_id,
+                    exc,
+                )
+                for alert in alerts:
+                    unknown_alert_ids.append(alert.id)
+                    alerts_coverage.append(
+                        {
+                            "alert_id": alert.id,
+                            "strategy_id": int(getattr(alert, "strategy_id", 0) or 0),
+                            "alert_name": getattr(alert, "alert_name", "") or "",
+                            "effective_shield_status": "unknown",
+                            "is_shielded_by_issue_rules": False,
+                            "is_shielded_by_other_rules": False,
+                            "matched_issue_shield_ids": [],
+                            "matched_other_shield_ids": [],
+                        }
+                    )
 
         # 5. 组装 Issue 关联屏蔽规则列表
         issue_shields_out: list[dict[str, Any]] = []
