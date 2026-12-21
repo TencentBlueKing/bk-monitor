@@ -85,6 +85,7 @@ from monitor_web.uptime_check.serializers import (
     UptimeCheckTaskBaseSerializer,
     UptimeCheckTaskSerializer,
     is_uptime_check_node_allowed,
+    parse_uptime_check_node_ids,
 )
 
 MAX_DISPLAY_TASK = 3
@@ -340,18 +341,11 @@ class TestTaskResource(Resource):
         config = data["config"]
         protocol = data["protocol"]
 
-        raw_node_ids = data["node_id_list"]
-        if not raw_node_ids:
-            raise CustomException(_("节点测试失败: 未找到可用的拨测节点"))
-
-        requested_node_ids = set()
-        for node_id in raw_node_ids:
-            if isinstance(node_id, bool):
-                raise CustomException(_("部分拨测节点不可用，请刷新后重新选择"))
-            try:
-                requested_node_ids.add(int(node_id))
-            except (TypeError, ValueError):
-                raise CustomException(_("部分拨测节点不可用，请刷新后重新选择"))
+        requested_node_ids = set(
+            parse_uptime_check_node_ids(
+                data["node_id_list"], empty_error_message=_("节点测试失败: 未找到可用的拨测节点")
+            )
+        )
 
         # 根据node_id列表获取当前业务可用的拨测节点信息（本业务节点、公共节点或 biz_scope 可见节点）
         target_biz_id_str = str(data["bk_biz_id"])

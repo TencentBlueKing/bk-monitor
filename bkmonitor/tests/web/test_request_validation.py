@@ -390,14 +390,14 @@ class TestUptimeCheckScriptRendering(TestCase):
         self.assertIn("部分拨测节点不可用", str(ctx.exception))
         mock_collector.assert_not_called()
 
-        # Empty or invalid node_id_list is rejected cleanly
-        for bad_ids in ([], ["not-an-int"], [True]):
+        # Empty, blank, float, bool, zero/negative, or invalid node_id_list is rejected consistently
+        for bad_ids in ([], [""], [None], [10, ""], [10.9], [10.0], ["10.9"], ["not-an-int"], [True], [0], [-1], ["²"]):
             with self.assertRaises(CustomException):
                 TestTaskResource().perform_request(
                     {"bk_biz_id": 2, "protocol": "HTTP", "node_id_list": bad_ids, "config": {}}
                 )
 
-        # UptimeCheckTaskSerializer also enforces node visibility on save
+        # UptimeCheckTaskSerializer shares identical node_id parsing and enforces node visibility on save
         from monitor_web.uptime_check.serializers import UptimeCheckTaskSerializer
 
         common_node = mock.Mock(id=30, bk_biz_id=9, is_common=True, biz_scope=[])
@@ -418,8 +418,18 @@ class TestUptimeCheckScriptRendering(TestCase):
                 UptimeCheckTaskSerializer._validate_node_id_list(2, [10, 20])
         self.assertIn("部分拨测节点不可用", str(ctx.exception))
 
-        # Verify create/update entrypoints reject unauthorized nodes before touching DB transaction
+        # Verify create/update entrypoints reject invalid, blank, float, and unauthorized nodes before DB writes
         serializer = UptimeCheckTaskSerializer()
+        for bad_ids in ([], [""], [None], [10, ""], [10.9], [True], [0]):
+            fake_task = mock.Mock(bk_biz_id=2)
+            with mock.patch("monitor_web.uptime_check.serializers.UptimeCheckTask.objects.create") as mock_create_task:
+                with self.assertRaises(CustomException):
+                    serializer.create({"bk_biz_id": 2, "name": "t1", "node_id_list": bad_ids})
+                mock_create_task.assert_not_called()
+            with self.assertRaises(CustomException):
+                serializer.update(fake_task, {"name": "t1", "node_id_list": bad_ids})
+            fake_task.nodes.clear.assert_not_called()
+
         with mock.patch(
             "monitor_web.uptime_check.serializers.UptimeCheckNode.objects.filter",
             return_value=[own_node, unshared_node],
@@ -983,6 +993,21 @@ class TestAuthAndViewsValidation(TestCase):
             },
         )
         self.assertIsNone(ImportConfigFileResource.parse_config_file_name("configs/rule/dir.yaml/"))
+
+        # Normalized path collisions in both ZIP and tar.gz (either member order) must be rejected
+        collision_pairs = [
+            [(r"configs/rule/ops\cpu.json", b'{"name": "a"}'), ("configs/rule/ops/cpu.json", b'{"name": "b"}')],
+            [("configs/rule/ops/cpu.json", b'{"name": "b"}'), (r"configs/rule/ops\cpu.json", b'{"name": "a"}')],
+            [("configs/rule/a.json", b'{"name": "a"}'), ("configs/./rule/a.json", b'{"name": "b"}')],
+            [("configs/./rule/a.json", b'{"name": "b"}'), ("configs/rule/a.json", b'{"name": "a"}')],
+        ]
+        for pair in collision_pairs:
+            with self.assertRaises(ValidationError) as ctx:
+                as_code_res.decompression_and_read(SimpleUploadedFile("dup.zip", _make_zip(pair).getvalue()))
+            self.assertIn("重复", str(ctx.exception))
+            with self.assertRaises(ValidationError) as ctx:
+                as_code_res.decompression_and_read(SimpleUploadedFile("dup.tar.gz", _make_tar_gz(pair).getvalue()))
+            self.assertIn("重复", str(ctx.exception))
 
         # Equivalent paths in default full import (incremental=False) must preserve existing strategies
         from bkmonitor.as_code import parse as as_code_parse

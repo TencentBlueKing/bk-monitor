@@ -8,6 +8,9 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+import re
+from typing import List
+
 import arrow
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -42,6 +45,34 @@ def is_uptime_check_node_allowed(node, bk_biz_id) -> bool:
     raw_biz_scope = getattr(node, "biz_scope", None)
     biz_scope = [str(biz_id) for biz_id in raw_biz_scope] if isinstance(raw_biz_scope, (list, tuple, set)) else []
     return str(node.bk_biz_id) == target_biz_id_str or bool(node.is_common) or target_biz_id_str in biz_scope
+
+
+def parse_uptime_check_node_ids(node_id_list, empty_error_message=None) -> List[int]:
+    """
+    解析并校验非空拨测节点 ID 列表，拒绝空项、布尔值、浮点数及其他非正整数值
+    """
+    if not isinstance(node_id_list, (list, tuple)) or not node_id_list:
+        raise CustomException(empty_error_message or _("部分拨测节点不可用，请刷新后重新选择"))
+
+    parsed_ids: List[int] = []
+    for node_id in node_id_list:
+        if isinstance(node_id, bool):
+            raise CustomException(_("部分拨测节点不可用，请刷新后重新选择"))
+        if isinstance(node_id, int):
+            parsed = node_id
+        elif isinstance(node_id, str):
+            stripped = node_id.strip()
+            if not stripped or not re.fullmatch(r"[0-9]+", stripped):
+                raise CustomException(_("部分拨测节点不可用，请刷新后重新选择"))
+            parsed = int(stripped)
+        else:
+            raise CustomException(_("部分拨测节点不可用，请刷新后重新选择"))
+
+        if parsed <= 0:
+            raise CustomException(_("部分拨测节点不可用，请刷新后重新选择"))
+        parsed_ids.append(parsed)
+
+    return parsed_ids
 
 
 class AuthorizeConfigSerializer(AuthorizeConfigSlz):
@@ -333,20 +364,7 @@ class UptimeCheckTaskSerializer(UptimeCheckTaskBaseSerializer):
 
     @staticmethod
     def _validate_node_id_list(bk_biz_id, node_id_list):
-        if not node_id_list:
-            return []
-        requested_ids = []
-        for node_id in node_id_list:
-            if node_id is None or node_id == "":
-                continue
-            if isinstance(node_id, bool):
-                raise CustomException(_("部分拨测节点不可用，请刷新后重新选择"))
-            try:
-                requested_ids.append(int(node_id))
-            except (TypeError, ValueError):
-                raise CustomException(_("部分拨测节点不可用，请刷新后重新选择"))
-        if not requested_ids:
-            return []
+        requested_ids = parse_uptime_check_node_ids(node_id_list)
         requested_set = set(requested_ids)
         allowed_ids = {
             node.id
@@ -359,7 +377,7 @@ class UptimeCheckTaskSerializer(UptimeCheckTaskBaseSerializer):
 
     def create(self, validated_data):
         # 处理节点信息
-        nodes = self._validate_node_id_list(validated_data["bk_biz_id"], validated_data.pop("node_id_list", []))
+        nodes = self._validate_node_id_list(validated_data["bk_biz_id"], validated_data.pop("node_id_list", None))
         groups = validated_data.pop("group_id_list", [])
 
         with transaction.atomic():
@@ -369,8 +387,7 @@ class UptimeCheckTaskSerializer(UptimeCheckTaskBaseSerializer):
                 raise CustomException(_("已存在相同名称的拨测任务"))
             task = UptimeCheckTask.objects.create(**validated_data)
             for node in nodes:
-                if node:
-                    task.nodes.add(node)
+                task.nodes.add(node)
             for group in groups:
                 group = UptimeCheckGroup.objects.get(id=group)
                 group.tasks.add(task.id)
@@ -382,7 +399,7 @@ class UptimeCheckTaskSerializer(UptimeCheckTaskBaseSerializer):
 
     def update(self, instance, validated_data):
         bk_biz_id = validated_data.get("bk_biz_id", instance.bk_biz_id)
-        nodes = self._validate_node_id_list(bk_biz_id, validated_data.pop("node_id_list", []))
+        nodes = self._validate_node_id_list(bk_biz_id, validated_data.pop("node_id_list", None))
         groups = validated_data.pop("group_id_list", [])
 
         for attr, value in list(validated_data.items()):

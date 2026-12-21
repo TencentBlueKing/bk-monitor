@@ -572,12 +572,14 @@ class ImportConfigFileResource(Resource):
         if not file.name.endswith((".zip", ".tar.gz", ".tgz")):
             raise serializers.ValidationError(_("文件格式错误，仅支持zip、tar.gz、tgz格式"))
         try:
-            return {
-                name: contents.decode("utf-8")
-                for name, contents in iter_archive_files(
-                    file.file, is_zip=file.name.endswith(".zip"), select_name=self.parse_config_file_name
-                )
-            }
+            configs = {}
+            for name, contents in iter_archive_files(
+                file.file, is_zip=file.name.endswith(".zip"), select_name=self.parse_config_file_name
+            ):
+                if name in configs:
+                    raise serializers.ValidationError(_("配置路径规范化后重复: %s") % name)
+                configs[name] = contents.decode("utf-8")
+            return configs
         except ArchiveLimitError as error:
             raise serializers.ValidationError(str(error)) from error
 
