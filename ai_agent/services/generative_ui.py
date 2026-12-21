@@ -377,6 +377,19 @@ def component_catalog() -> dict:
     return _load_contracts()[0]["components"]
 
 
+@lru_cache(maxsize=1)
+def sdk_component_catalog():
+    """Share the exported schema snapshot, including local search terms, across turns."""
+    from hermes_core.generative_ui import ComponentCatalog
+
+    catalog, schema = _load_contracts()
+    titles = {meta["catalog_key"]: meta["title"] for meta in CARD_COMPONENT_MAP.values()}
+    components = {
+        name: {**meta, "title": titles.get(name, meta.get("title", ""))} for name, meta in catalog["components"].items()
+    }
+    return ComponentCatalog({**catalog, "components": components}, schema, version=CONTRACT_VERSION)
+
+
 def _literal_validator(schema, registry):
     # 通用协议的 literal 递归允许数字和 literal 数组，故纯数字二元组数组也满足该分支。
     # 仅匹配当前子协议中的这一个 items 对象，不按引用名称匹配其他作用域的同名定义。
@@ -809,7 +822,7 @@ def append_fences_safely(prose: str, fences: list[str]) -> str:
 
 
 class TurnEvidenceStore:
-    """Turn-scoped registry for verified tool query results referenced via short result_ref IDs."""
+    """Turn-scoped registry for query results referenced via opaque result_ref IDs."""
 
     def __init__(self, *, session_code: str, username: str, bk_biz_id=None, turn_id: str = ""):
         self.session_code = str(session_code)
@@ -818,7 +831,6 @@ class TurnEvidenceStore:
         self.turn_id = str(turn_id or "")
         self._lock = Lock()
         self._entries: dict[str, dict] = {}
-        self._counter = 0
 
     def record(
         self,
@@ -837,8 +849,8 @@ class TurnEvidenceStore:
             except (ValueError, TypeError):
                 parsed = raw_result
         with self._lock:
-            self._counter += 1
-            ref_id = f"ev-{self._counter}"
+            # Never let a previous turn's first reference alias a new query.
+            ref_id = f"ev-{uuid4().hex}"
             self._entries[ref_id] = {
                 "ref_id": ref_id,
                 "tool_name": str(tool_name or ""),
@@ -1646,6 +1658,11 @@ class TurnPublicationCollector:
         self._items: list[tuple[dict, str]] = []
         self._by_digest: dict[str, dict] = {}
         self._bound = False
+        self.component_turn = None
+
+    def discard_components(self):
+        if self.component_turn is not None and not self._bound:
+            self.component_turn.discard()
 
     def publish(
         self,
@@ -1659,6 +1676,7 @@ class TurnPublicationCollector:
         fallback_text: str = "",
         require_biz_id: bool = True,
         query_context: dict | None = None,
+        stage_component=None,
     ) -> dict:
         return self.publish_many(
             [
@@ -1674,10 +1692,13 @@ class TurnPublicationCollector:
             source_alert_id=source_alert_id,
             query_context=query_context,
             require_biz_id=require_biz_id,
+            stage_component=stage_component,
         )[0]
 
-    def publish_many(self, cards, *, source_alert_id="", query_context=None, require_biz_id=True):
+    def publish_many(self, cards, *, source_alert_id="", query_context=None, require_biz_id=True, stage_component=None):
         """先校验整组卡片，再一起登记。不让无效的后续卡片留下半份报告。"""
+        if stage_component is not None and len(cards) != 1:
+            raise ValueError("通用组件只支持逐张发布")
         if require_biz_id and self.bk_biz_id is None:
             raise ValueError("当前会话缺少有效的业务空间标识 (bk_biz_id)，无法发布业务卡片")
         with self._lock:
@@ -1711,12 +1732,20 @@ class TurnPublicationCollector:
                 if digest not in by_digest:
                     if record["sequence"] >= self.max_cards:
                         raise ValueError(f"本轮最多发布 {self.max_cards} 张卡片，请合并展示或在下一轮继续")
+                    # Generic tools and dedicated shortcuts share order, quota and deduplication.
+                    if stage_component is not None:
+                        record["publication_id"] = stage_component(spec["elements"]["card"]["props"])
                     ref = GenerativeUIPublicationStore._ref(record)
                     by_digest[digest] = ref
                     records.append(record)
                     items.append((ref, _encode_validated_fence(spec)))
                 refs.append(dict(by_digest[digest]))
-            GenerativeUIPublicationStore._stage_records(records)
+            try:
+                GenerativeUIPublicationStore._stage_records(records)
+            except PublicationStorageError:
+                if stage_component is not None:
+                    self.discard_components()
+                raise
             self._items.extend(items)
             self._by_digest = by_digest
             return refs
@@ -1726,14 +1755,23 @@ class TurnPublicationCollector:
             if self._bound or not self._items:
                 return
             pub_ids = [ref["publication_id"] for ref, _ in self._items]
-            GenerativeUIPublicationStore.bind_publications(
-                pub_ids,
-                session_code=self.session_code,
-                username=self.username,
-                bk_biz_id=self.bk_biz_id,
-                turn_id=self.turn_id,
-                assistant_message_id=assistant_message_id,
-            )
+
+            def persist(publications):
+                if any(item.publication_id not in pub_ids for item in publications):
+                    raise PublicationStorageError("组件未完成登记")
+                GenerativeUIPublicationStore.bind_publications(
+                    pub_ids,
+                    session_code=self.session_code,
+                    username=self.username,
+                    bk_biz_id=self.bk_biz_id,
+                    turn_id=self.turn_id,
+                    assistant_message_id=assistant_message_id,
+                )
+                return True
+
+            # An empty SDK batch does not call persist. Shortcuts still need their binding.
+            if self.component_turn is None or not self.component_turn.commit(persist):
+                persist(())
             self._bound = True
 
     @property

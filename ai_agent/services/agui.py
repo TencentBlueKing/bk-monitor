@@ -601,6 +601,8 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                 interrupted, history.failed = True, True
                 logger.error("AG-UI history cleanup failed, error_type=%s", type(error).__name__)
             finally:
+                if generative_ui_collector is not None:
+                    generative_ui_collector.discard_components()
                 run.close()
     blocks = []
     if not interrupted and not history.failed:

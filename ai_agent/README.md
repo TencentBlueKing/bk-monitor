@@ -68,6 +68,16 @@ Hermes 只执行当前智能体挂载的 Python/MCP 工具及知识查询，不�
 
 上述调用方保存与旧 SSE 约定只适用于 `legacy` 模式。公共默认保留 `legacy`，升级环境必须与新版前端一起切换协议。
 
+### 智能渲染
+
+开启 `AI_AGENT_BACKEND=hermes` 和 `AI_WHALE_GENERATIVE_UI_ENABLED=true` 后，监控在 Django 启动时将
+[`catalog.json`](services/contracts/generative_ui/catalog.json) 和 [`spec.schema.json`](services/contracts/generative_ui/spec.schema.json)
+加载为 SDK 组件目录。新增组件时同步更新前端注册和这两份导出文件，并核对契约版本。服务端不会扫描前端源码。
+
+每轮对话独立创建 `GenerativeUITurn`。`lookup_component` 检索组件及属性，`publish_component` 提交展示请求。
+指标、告警列表、事件和日志必须引用本轮成功查询返回的 `result_ref`。监控从查询结果提取可展示字段，SDK 校验组件和属性。
+通用工具与专用诊断工具共用发布顺序、去重和数量限制。监控保存回答并绑定卡片后才发送渲染内容，回放和追问仍需检查权限。
+
 ## 私有运行时镜像
 
 普通镜像默认 `AI_AGENT_HERMES_ENABLED=false`，只执行 `uv sync --locked`，不依赖私有索引、额外构建参数或流水线改造。
@@ -90,6 +100,8 @@ docker buildx build --platform linux/amd64 --load -f bkmonitor/Dockerfile \
 ```
 
 默认安装包版本由 `Dockerfile` 中的 `AI_AGENT_HERMES_PACKAGES` 固定，可按需通过 `--build-arg AI_AGENT_HERMES_PACKAGES=...` 覆盖（支持标准 `pkg==version` 或带 `#sha256=` 的无凭据 HTTPS Wheel 直链）。
+
+如果构建流水线覆盖了上述参数，请同步升级到 `bkai-hermes-core[generative-ui]==0.8.2` 和 `bkai-otel-hermes==1.3.0`。镜像检查会校验 SDK 版本和智能渲染接口。
 
 安装脚本 `bkmonitor/scripts/install_ai_agent_runtime.py` 会从 `bkmonitor/pyproject.toml`（主依赖与 `aidev` 依赖组）自动提取宿主已安装版本作为 `-c` 约束文件，配合 `--no-binary=pillow` 与 `--upgrade-strategy=only-if-needed` 执行安装；安装后复核宿主直接依赖零漂移，并运行 `pip check` 与 `check_ai_agent_runtime.py --required`。无需手工维护第二份分平台锁文件，也不与宿主 `uv.lock` 哈希强耦合。
 
