@@ -1003,6 +1003,7 @@ export default defineComponent({
                 residentSettingOnlyId={this.residentSettingOnlyId}
                 residentSettingTransferDisable={spanTypeCtx.activeSpanType.value !== ALL_SPAN_TYPE}
                 selectFavorite={favoriteCtx.selectedFavorite.value}
+                submitInputOnSearch={true}
                 tagValueDisplayFormatter={this.tagValueDisplayFormatter}
                 where={queryCtx.where.value}
                 whereFormatter={traceWhereFormatter}

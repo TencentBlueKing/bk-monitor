@@ -65,6 +65,7 @@ export default defineComponent({
   emits: RETRIEVAL_FILTER_EMITS,
   setup(props, { emit }) {
     const elRef = useTemplateRef('el');
+    const uiSelectorRef = useTemplateRef<InstanceType<typeof UiSelector>>('uiSelector');
     const { t } = useI18n();
 
     const showResidentSetting = shallowRef(false);
@@ -399,7 +400,11 @@ export default defineComponent({
     }
     function handleClickSearchBtn() {
       if (mode.value === EMode.ui) {
-        handleChange();
+        if (props.submitInputOnSearch && uiSelectorRef.value?.inputValue) {
+          uiSelectorRef.value.handleEnter();
+        } else {
+          handleChange();
+        }
       } else {
         handleQsValueChange(qsValue.value);
         emit('queryStringChange', qsValue.value);
@@ -507,6 +512,7 @@ export default defineComponent({
           <div class={['filter-content', { 'bg-fff0f0': this.isShowQueryStringError }]}>
             {this.mode === EMode.ui ? (
               <UiSelector
+                ref='uiSelector'
                 clearKey={this.clearKey}
                 fields={this.localFields}
                 fieldSearchAutoFocus={this.fieldSearchAutoFocus}

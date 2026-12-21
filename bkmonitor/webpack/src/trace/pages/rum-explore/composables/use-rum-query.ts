@@ -49,6 +49,8 @@ interface IUseRumQueryOptions {
   extraFilters: Ref<IRumFilter[]>;
 }
 
+const FULL_TEXT_KEY = '*';
+
 const EMPTY_COMMON_PARAMS: IRumCommonParams = {
   app_name: '',
   mode: RumModeEnum.SPAN,
@@ -96,17 +98,30 @@ export const useRumQuery = ({ extraFilters, ellipsisMode }: IUseRumQueryOptions)
    */
   const whereValueCache = shallowRef<IWhereItem[]>([]);
 
-  function buildFilters(): IRumFilter[] {
+  /** UI 的全文标签不是存储字段，按字面短语检索，避免选择器中的冒号和括号被解析成语法。 */
+  function buildUiQuery() {
     const merged = mergeWhereList(where.value || [], commonWhere.value || []) as IRumFilter[];
-    return [...merged, ...extraFilters.value];
+    const filters: IRumFilter[] = [];
+    const phrases: string[] = [];
+    for (const item of merged) {
+      if (item.key !== FULL_TEXT_KEY) {
+        filters.push(item);
+        continue;
+      }
+      for (const value of item.value) {
+        if (String(value).trim()) phrases.push(`"${String(value).replace(/["\\]/g, '\\$&')}"`);
+      }
+    }
+    return { filters: [...filters, ...extraFilters.value], query_string: phrases.join(' AND ') };
   }
 
   function handleQuery() {
     commonParams.value = {
       app_name: store.appName,
       mode: store.mode,
-      query_string: filterMode.value === EMode.queryString ? queryString.value : '',
-      filters: filterMode.value === EMode.queryString ? extraFilters.value : buildFilters(),
+      ...(filterMode.value === EMode.queryString
+        ? { query_string: queryString.value, filters: extraFilters.value }
+        : buildUiQuery()),
     };
     setUrlParams();
   }
@@ -226,7 +241,7 @@ export const useRumQuery = ({ extraFilters, ellipsisMode }: IUseRumQueryOptions)
 
   /** 用当前 tab 的可检索字段把生效条件写回共用缓存：这些字段以当前值为准，其它字段保留。 */
   function saveWhereValueCache(fieldKeys: string[]) {
-    const keySet = new Set(fieldKeys);
+    const keySet = new Set([...fieldKeys, FULL_TEXT_KEY]);
     const nextKeys = new Set((where.value || []).map(item => item?.key));
     const kept = whereValueCache.value.filter(item => !keySet.has(item.key) && !nextKeys.has(item.key));
     whereValueCache.value = [...kept, ...cloneWhereList(where.value)];
@@ -234,7 +249,7 @@ export const useRumQuery = ({ extraFilters, ellipsisMode }: IUseRumQueryOptions)
 
   /** 按目标 tab 的可检索字段取出缓存条件；没有的 key 不返回，缓存本身不动。 */
   function projectWhere(fieldKeys: string[]) {
-    const keySet = new Set(fieldKeys);
+    const keySet = new Set([...fieldKeys, FULL_TEXT_KEY]);
     return whereValueCache.value.filter(item => keySet.has(item.key)).map(item => cloneResidentWhereItem(item));
   }
 
@@ -308,7 +323,7 @@ export const useRumQuery = ({ extraFilters, ellipsisMode }: IUseRumQueryOptions)
   }
 
   async function generateQueryStringFn() {
-    const filters = buildFilters();
+    const { filters, query_string: fullText } = buildUiQuery();
     // 无条件时后端会返回空语句，直接短路省掉一次请求与 loading 抖动
     if (filters.length) {
       generateQueryStringLoading.value = true;
@@ -318,9 +333,9 @@ export const useRumQuery = ({ extraFilters, ellipsisMode }: IUseRumQueryOptions)
         filters,
       }).catch(() => null);
       generateQueryStringLoading.value = false;
-      return res;
+      return res && fullText ? `${fullText} AND ${res}` : res;
     }
-    return '';
+    return fullText;
   }
 
   async function modeChange(mode: EMode) {
