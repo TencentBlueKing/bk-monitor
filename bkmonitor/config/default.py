@@ -12,14 +12,17 @@ specific language governing permissions and limitations under the License.
 """
 import ntpath
 import os
+import re
 import sys
-from urllib.parse import urljoin
+from typing import List, Optional, Tuple
+from urllib.parse import urljoin, urlsplit
 
 from bkcrypto import constants
 from bkcrypto.symmetric.options import AESSymmetricOptions, SM4SymmetricOptions
 from bkcrypto.utils.convertors import Base64Convertor
 from blueapps.conf.default_settings import *  # noqa
 from blueapps.conf.log import get_logging_config_dict
+from corsheaders.defaults import default_headers as _cors_default_headers
 from django.utils.translation import gettext_lazy as _
 
 from bkmonitor.utils.i18n import TranslateDict
@@ -1108,6 +1111,85 @@ BK_SOPS_HOST = os.getenv("BK_SOPS_URL", "{}/o/bk_sops/".format(BK_PAAS_HOST))
 BK_BCS_HOST = os.getenv("BK_BCS_URL", "{}/o/bk_bcs_app/".format(BK_PAAS_HOST))
 BK_CI_URL = os.getenv("BK_CI_URL") or os.getenv("BKAPP_BK_CI_URL", "")
 BK_MONITOR_HOST = os.getenv("BK_MONITOR_HOST", "{}/o/bk_monitorv3/".format(BK_PAAS_HOST.rstrip("/")))
+
+
+def build_cors_origin_settings(*candidate_sources: str) -> Tuple[List[str], List[str]]:
+    """Build normalized exact origins and anchored wildcard regexes for django-cors-headers."""
+    origins: List[str] = []
+    origin_regexes: List[str] = []
+    seen_origins = set()
+    seen_regexes = set()
+
+    for source in candidate_sources:
+        if not source:
+            continue
+        for raw_item in re.split(r"[|,]", str(source)):
+            candidate = raw_item.strip()
+            if not candidate:
+                continue
+            parsed = urlsplit(candidate)
+            scheme = parsed.scheme.lower()
+            netloc = parsed.netloc.strip()
+            if scheme not in ("http", "https") or not netloc or not parsed.hostname:
+                continue
+            if "@" in netloc or parsed.username is not None or parsed.password is not None:
+                continue
+            try:
+                port = parsed.port
+            except ValueError:
+                continue
+            if port is not None and not (1 <= port <= 65535):
+                continue
+
+            if "*" in netloc:
+                host = (parsed.hostname or "").lower()
+                if not host.startswith("*."):
+                    continue
+                suffix = host[2:]
+                if not suffix or "*" in suffix or "." not in suffix or suffix.startswith(".") or suffix.endswith("."):
+                    continue
+                port_part = f":{port}" if port is not None else ""
+                pattern = rf"^{re.escape(scheme)}://(?:[^/.:@\s]+\.)+{re.escape(suffix)}{port_part}$"
+                if pattern not in seen_regexes:
+                    seen_regexes.add(pattern)
+                    origin_regexes.append(pattern)
+                continue
+
+            origin = f"{scheme}://{netloc.lower()}"
+            if origin not in seen_origins:
+                seen_origins.add(origin)
+                origins.append(origin)
+
+    return origins, origin_regexes
+
+
+def resolve_cors_allow_all(allow_all_env: Optional[str]) -> bool:
+    """Resolve CORS allow-all flag; defaults to False unless explicitly enabled via env."""
+    raw_allow_all = (allow_all_env or "").strip().lower()
+    if raw_allow_all in ("true", "1", "yes", "on"):
+        return True
+    return False
+
+
+_cors_allowed_origins_env = os.environ.get("BKAPP_CORS_ALLOWED_ORIGINS", "")
+_cors_allow_all_origins_env = os.environ.get("BKAPP_CORS_ALLOW_ALL_ORIGINS")
+CORS_MIDDLEWARE_ENABLED = bool(
+    (_cors_allowed_origins_env or "").strip() or (_cors_allow_all_origins_env or "").strip()
+)
+CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOW_HEADERS = list(_cors_default_headers) + ["source-app", "traceparent", "x-async-task"]
+CORS_ORIGIN_ALLOW_ALL = resolve_cors_allow_all(_cors_allow_all_origins_env)
+CORS_ORIGIN_WHITELIST, CORS_ORIGIN_REGEX_WHITELIST = build_cors_origin_settings(
+    BK_PAAS_HOST,
+    BK_MONITOR_HOST,
+    BKLOGSEARCH_HOST,
+    os.environ.get("BKAPP_CSRF_TRUSTED_ORIGINS", ""),
+    _cors_allowed_origins_env,
+)
+CORS_ALLOW_ALL_ORIGINS = CORS_ORIGIN_ALLOW_ALL
+CORS_ALLOWED_ORIGINS = CORS_ORIGIN_WHITELIST
+CORS_ALLOWED_ORIGIN_REGEXES = CORS_ORIGIN_REGEX_WHITELIST
+
 ACTION_DETAIL_URL = "%s?bizId={bk_biz_id}/#/event-center/action-detail/{action_id}" % BK_MONITOR_HOST
 EVENT_CENTER_URL = urljoin(
     BK_MONITOR_HOST, "?bizId={bk_biz_id}#/event-center?queryString=action_id%20%3A%20{collect_id}"

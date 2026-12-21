@@ -144,6 +144,7 @@ export default class Config extends tsc<IConfig> {
     const res = await getEventPluginToken(this.instanceId)
       .catch(() => {})
       .finally(() => (this.pushKeyLoading = false));
+    if (!res) return;
     this.isHidePushKey = false;
     this.pushKey = res.token;
   }

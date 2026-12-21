@@ -22,12 +22,19 @@ from django.template import engines
 from django.template.base import VariableNode
 from django.utils.translation import ugettext as _
 
+from bkmonitor.utils.archive import (
+    MAX_ARCHIVE_BYTES,
+    MAX_ARCHIVE_MEMBERS,
+    MAX_ARCHIVE_METADATA_BYTES,
+    ArchiveLimitError,
+    check_zip_directory_limits,
+    extract_zipfile_to_dir,
+)
 from core.errors.plugin import PluginParseError
 from monitor_web.commons.file_manager import PluginFileManager
 from monitor_web.plugin.constant import OS_TYPE_TO_DIRNAME
 from monitor_web.plugin.manager.base import PluginManager
 from monitor_web.plugin.serializers import DataDogSerializer
-
 
 logger = logging.getLogger(__name__)
 
@@ -41,22 +48,38 @@ class DataDogPluginManager(PluginManager):
     templates_dirname = "datadog_templates"
 
     @staticmethod
-    def _safe_extractall(zip_ref: zipfile.ZipFile, extract_dir: str) -> None:
-        extract_dir = os.path.realpath(extract_dir)
-        for member in zip_ref.namelist():
-            member_path = os.path.realpath(os.path.join(extract_dir, member))
-            if not member_path.startswith(extract_dir + os.sep) and member_path != extract_dir:
-                logger.warning("Skipping zip member outside destination: %s", member)
-                continue
-            zip_ref.extract(member, extract_dir)
+    def _safe_extractall(
+        zip_ref: zipfile.ZipFile,
+        extract_dir: str,
+        max_bytes: int = MAX_ARCHIVE_BYTES,
+        max_members: int = MAX_ARCHIVE_MEMBERS,
+    ) -> None:
+        extract_zipfile_to_dir(
+            zip_ref,
+            extract_dir,
+            max_bytes=max_bytes,
+            max_members=max_members,
+            skip_invalid_path=True,
+            logger=logger,
+        )
 
     def fetch_lib_dirs(self):
         file_dict = {}
         for os_type, exporter_info in list(self.version.config.file_config.items()):
             file_instance = PluginFileManager(exporter_info["file_id"])
             extract_dir = os.path.join(self.tmp_path, os_type, "lib")
-            with zipfile.ZipFile(file_instance.file_obj.file_data.file, "r") as zip_ref:
-                self._safe_extractall(zip_ref, extract_dir)
+            file_obj = file_instance.file_obj.file_data.file
+            try:
+                check_zip_directory_limits(
+                    file_obj,
+                    max_members=MAX_ARCHIVE_MEMBERS,
+                    max_metadata_bytes=MAX_ARCHIVE_METADATA_BYTES,
+                )
+                file_obj.seek(0)
+                with zipfile.ZipFile(file_obj, "r") as zip_ref:
+                    self._safe_extractall(zip_ref, extract_dir)
+            except ArchiveLimitError as error:
+                raise PluginParseError({"msg": str(error)})
             file_dict[os_type] = [{"dir_name": "lib", "dir_path": extract_dir}]
         return file_dict
 

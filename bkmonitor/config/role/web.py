@@ -111,6 +111,10 @@ MIDDLEWARE = (
     "bkm_space.middleware.ParamInjectMiddleware",
     "bkmonitor.middlewares.prometheus.MetricsAfterMiddleware",  # 必须放到最后面
 )
+if locals().get("CORS_MIDDLEWARE_ENABLED", False):
+    if "corsheaders" not in INSTALLED_APPS:
+        INSTALLED_APPS += ("corsheaders",)
+    MIDDLEWARE = ("corsheaders.middleware.CorsMiddleware",) + MIDDLEWARE
 
 
 DATABASES = locals()["DATABASES"]
@@ -380,6 +384,10 @@ REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "monitor_api.pagination.MonitorAPIPagination",
     "PAGE_SIZE": 20,
     "DEFAULT_PERMISSION_CLASSES": ("monitor_web.permissions.BusinessViewPermission",),
+    "DEFAULT_AUTHENTICATION_CLASSES": (
+        "bkmonitor.middlewares.authentication.BrowserCsrfSessionAuthentication",
+        "rest_framework.authentication.BasicAuthentication",
+    ),
 }
 
 #
@@ -560,9 +568,6 @@ AUTHENTICATION_BACKENDS = (
 )
 
 INGESTER_HOST = os.getenv("BKAPP_INGESTER_HOST", "http://ingester.bkfta.service.consul")
-
-# CORS配置
-CORS_ALLOW_ALL_ORIGINS = True
 
 # BK-Repo
 if os.getenv("USE_BKREPO", os.getenv("BKAPP_USE_BKREPO", "")).lower() == "true":

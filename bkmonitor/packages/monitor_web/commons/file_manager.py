@@ -13,12 +13,12 @@ specific language governing permissions and limitations under the License.
 import hashlib
 import os
 import shutil
-import tarfile
 
 from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import UploadedFile
 from django.utils.translation import ugettext as _
 
+from bkmonitor.utils.archive import ArchiveLimitError, extract_archive_to_dir
 from monitor_web.models.file import UploadedFileInfo
 from monitor_web.models.plugin import CollectorPluginMeta
 
@@ -179,8 +179,10 @@ class PluginFileManager(BaseFileManager):
 
     @classmethod
     def extract_file(cls, file_data, file_path):
-        with tarfile.open(fileobj=file_data, mode="r:gz") as tar:
-            tar.extractall(file_path, filter='data')
+        try:
+            extract_archive_to_dir(file_data, file_path, is_zip=False, mode="r:gz")
+        except ArchiveLimitError as error:
+            raise FileManagerException(str(error))
         return file_path
 
     @classmethod

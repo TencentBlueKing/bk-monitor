@@ -30,6 +30,13 @@ from rest_framework.exceptions import ValidationError
 from api.grafana.exporter import DashboardExporter
 from bkmonitor.iam import ActionEnum, Permission
 from bkmonitor.models import ItemModel, QueryConfigModel, StrategyModel
+from bkmonitor.utils.archive import (
+    MAX_ARCHIVE_BYTES,
+    MAX_ARCHIVE_MEMBERS,
+    MAX_ARCHIVE_METADATA_BYTES,
+    ArchiveLimitError,
+    extract_archive_to_dir,
+)
 from bkmonitor.utils.request import get_request
 from bkmonitor.utils.text import convert_filename
 from bkmonitor.utils.time_tools import now
@@ -440,7 +447,7 @@ class ExportPackageResource(Resource):
                 os.path.join(
                     self.package_path,
                     "view_config_directory",
-                    "{}_{}.json".format(convert_filename(view_config_file_name), view_config_id),
+                    convert_filename("{}_{}.json".format(view_config_file_name, view_config_id)),
                 ),
                 "w",
             ) as fs:
@@ -706,11 +713,22 @@ class UploadPackageResource(Resource):
     class RequestSerializer(serializers.Serializer):
         file_data = serializers.FileField(required=True, label="文件内容")
 
+    MAX_PACKAGE_BYTES = MAX_ARCHIVE_BYTES
+    MAX_PACKAGE_MEMBERS = MAX_ARCHIVE_MEMBERS
+    MAX_PACKAGE_METADATA_BYTES = MAX_ARCHIVE_METADATA_BYTES
+
     def un_tar_package(self):
         file_instance = self.file_manager.file_obj
         try:
-            t = tarfile.open(fileobj=file_instance.file_data.file)
-            t.extractall(path=self.parse_path, filter='data')
+            extract_archive_to_dir(
+                file_instance.file_data.file,
+                self.parse_path,
+                max_bytes=self.MAX_PACKAGE_BYTES,
+                max_members=self.MAX_PACKAGE_MEMBERS,
+                max_metadata_bytes=self.MAX_PACKAGE_METADATA_BYTES,
+            )
+        except ArchiveLimitError as error:
+            raise UploadPackageError({"msg": str(error)}) from error
         except Exception as e:
             logger.exception("压缩包解压失败: {}".format(e))
             raise UploadPackageError({"msg": _("导入文件格式不正确，需要是.tar.gz/.tgz/.tar.bz2/.tbz2等后缀(gzip或bzip2压缩)")})
@@ -864,7 +882,7 @@ class UploadPackageResource(Resource):
         try:
             file_data = validated_request_data["file_data"]
             file_name = file_data.name
-            if file_data.size > 500 * 1024 * 1024:
+            if file_data.size > self.MAX_PACKAGE_BYTES:
                 raise UploadPackageError({"msg": _("插件包不能大于500M")})
 
             upload_file_ids = set(UploadedFileInfo.objects.values_list("id", flat=True))

@@ -32,12 +32,14 @@ from core.unit import load_unit
 
 logger = logging.getLogger("fta_action.run")
 
+SCRIPT_JSON_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026"})
+
 
 def get_chart_image(chart_data):
     try:
         template_path = os.path.join(settings.BASE_DIR, "alarm_backends", "templates", "image_exporter")
         template = get_template("image_exporter/graph.html")
-        html_string = template.render({"context": json.dumps(chart_data)})
+        html_string = template.render({"context": json.dumps(chart_data).translate(SCRIPT_JSON_ESCAPES)})
         return render_html_string_to_graph(html_string, template_path)
     except Exception as e:
         logger.error("get_chart_image fail", e)
