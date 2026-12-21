@@ -45,7 +45,7 @@ const fields: BatchKey[] = ['teams', 'process', 'tags', 'upgrade', 'severity'];
 /** 各处理方式配置区的校验字段，用于归集隐藏区错误并判断出错配置区 */
 const sectionFields: Record<Mode, (keyof RuleErrors)[]> = {
   dispatch: ['teams', 'process', 'tags', 'upgradeInterval', 'upgradeTeams', 'severity'],
-  ai: ['legacy', 'alertChatIds', 'incidentChatIds'],
+  ai: ['analysis', 'legacy', 'alertChatIds', 'incidentChatIds'],
   noise: ['scopes', 'remark'],
 };
 
@@ -77,7 +77,7 @@ export default defineComponent({
     const { t } = useI18n();
     /** 治理状态仓库：提供规则组、可编辑性判断与候选项加载状态 */
     const store = useGovernanceStore();
-    // 切换处理方式会清除互斥配置，抽屉内只改副本，取消时保留列表或组草稿中的原值。
+    // 抽屉内只改副本，取消时保留列表或组草稿中的原值。
     /** 抽屉内编辑的规则深拷贝副本 */
     const row = shallowRef(cloneDeep(props.initial));
     /** 表单滚动容器引用，用于定位首个错误提示 */
@@ -95,13 +95,20 @@ export default defineComponent({
       }
       return issues;
     });
+    // 有些存量规则独立设置了级别或标签。修改这些属性无需启用普通通知。
+    const standaloneAttributes = computed(() =>
+      !row.value.dispatch && !props.initial.dispatch && !!(props.initial.severity || props.initial.tags.length)
+    );
     /** 合并远端与本地错误（本地优先），并把禁用配置区的原因归集到处理方式入口 */
     const errors = computed(() => {
       const messages = { ...remote.value, ...local.value };
       // 历史配置可能仍带有已停用动作的参数。没有对应面板时，把原因放在可重新开启该动作的入口。
       for (const mode of modes) {
         if (row.value[mode]) continue;
-        const hidden = sectionFields[mode].map(key => messages[key]).filter(Boolean);
+        const hidden = sectionFields[mode]
+          .filter(key => !standaloneAttributes.value || (key !== 'tags' && key !== 'severity'))
+          .map(key => messages[key])
+          .filter(Boolean);
         if (hidden.length) {
           messages.modes = [messages.modes, t(modeNames[mode]), ...hidden].filter(Boolean).join(' · ');
         }
@@ -145,9 +152,11 @@ export default defineComponent({
     function submit() {
       submitted.value = true;
       if (Object.keys(local.value).length) return reveal();
-      emit('save', cloneDeep(row.value));
+      const saved = cloneDeep(row.value);
+      if (saved.noise) delete saved.noise.previous;
+      emit('save', saved);
     }
-    return { store, t, row, errors, groups, collapsed, patch, submit };
+    return { store, t, row, errors, groups, collapsed, patch, submit, standaloneAttributes };
   },
   render() {
     const { t, row, store, patch, errors } = this;
@@ -301,6 +310,14 @@ export default defineComponent({
                   </div>
                 )}
                 {modeList(row).map(block)}
+                {this.standaloneAttributes && (
+                  <div class='ag-action-block'>
+                    <div class='ag-action-content'>
+                      {actionField('tags')}
+                      {actionField('severity')}
+                    </div>
+                  </div>
+                )}
               </div>
               <div class='ag-drawer-footer'>
                 <Button

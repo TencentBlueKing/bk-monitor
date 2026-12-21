@@ -26,7 +26,7 @@
 import { matchesRule } from './rules';
 
 import type { MatchGroup, Mode, Rule, Sample } from '../typings';
-import type { ActionType } from '../typings/api';
+import type { ActionType, NoiseScope } from '../typings/api';
 
 /**
  * 结果列表的单行数据
@@ -64,6 +64,13 @@ export const reasonKeys = {
   noise_won: '更高优先级的噪声已拦截该方向',
   strategy_only_notice: '策略仅使用默认通知，不参与分派方向裁决',
 };
+
+/** 方向优先于旧全局标志。没有裁决、没有阻断、旧版全局阻断分别展示，不能用规则配置补猜。 */
+export function resolveNoiseScopes(result: Sample['result']): NoiseScope[] | 'all' | undefined {
+  if (!result) return undefined;
+  if (result.noise_scopes?.length) return result.noise_scopes;
+  return result.noise ? 'all' : [];
+}
 
 /**
  * 分组后结果组的类型

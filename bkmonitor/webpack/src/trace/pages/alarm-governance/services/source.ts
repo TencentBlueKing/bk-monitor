@@ -46,13 +46,9 @@ export interface Access {
 }
 
 /**
- * 真实接口与模拟数据源共用的能力边界
- * @description 上层的预览、写入与回读只依赖此接口声明的方法，不感知具体数据来源；
- * 未提供 history 时页面展示未接入提示，不能用当前规则调试代替历史
+ * 告警治理接口能力。未提供 history 时展示未接入提示，不能用当前规则调试代替历史。
  */
 export interface GovernanceSource {
-  /** 是否使用模拟数据源 */
-  mock: boolean;
   /** 可选的资源管理页入口地址，缺失时不展示跳转链接 */
   resourceUrl?: string;
   /** 新建规则组 */
@@ -95,6 +91,9 @@ export type MatchFields = Pick<
  * @description 仅按已知字段逐层解析，不从异常文本推断结构
  */
 interface ApiFailure {
+  status?: number;
+  result?: boolean;
+  code?: number;
   /** 嵌套的异常数据 */
   data?: ApiFailure;
   /** 错误详情，可为字符串或含提示信息的对象 */
@@ -136,12 +135,12 @@ export async function catalog(source: GovernanceSource): Promise<Catalog> {
 export function errorText(error: unknown, fallback: string, draft?: GroupData, t?: Translate) {
   const e = error as ApiFailure;
   const details = e?.data?.error_details ?? e?.error_details;
-  const detail = typeof details === 'string' ? details : details?.popup_message || details?.detail;
-  const message = detail || e?.data?.message || e?.message || (typeof error === 'string' ? error : '');
+  const detail = typeof details === 'string' ? details : messages(details?.popup_message) || messages(details?.detail);
+  if (detail) return detail;
+  const message = e?.data?.message || e?.message || (typeof error === 'string' ? error : '');
   /** 服务端返回的规则级错误列表，按提交下标排列 */
-  const issues = e?.data?.data?.rules ?? e?.data?.rules ?? e?.rules ?? (message as ApiFailure)?.rules;
-  /** 用于按字段提取错误信息的异常主体 */
-  const form = e?.data?.data ?? e?.data ?? e;
+  const form = validationBody(e);
+  const issues = form.rules;
   if (draft && t) {
     const group = groupMessages(fieldMap(form));
     // 服务端下标属于实际提交数组，不能按筛选、排序后的表格下标定位。
@@ -153,7 +152,7 @@ export function errorText(error: unknown, fallback: string, draft?: GroupData, t
         return reason && t('第 {index} 行，{error}', { index: i + 1, error: (id ? `#${id} · ` : '') + reason });
       })
       .filter(Boolean);
-    const reasons = [...Object.values(group), ...rows];
+    const reasons = [formMessage(form), ...Object.values(group), ...rows].filter(Boolean);
     if (reasons.length) return reasons.join(' / ');
   }
   /** 兜底解析时依次检查的已知字段 */
@@ -178,6 +177,26 @@ export function errorText(error: unknown, fallback: string, draft?: GroupData, t
   );
 }
 
+/** HTTP 200 的业务错误和非 2xx 的响应包装不同，字段错误也可能放在 message 中。 */
+function validationBody(error: ApiFailure) {
+  // Error.name 是异常类型，展开后会丢失原型，不能把它作为规则组名称错误。
+  if (!error?.data && error instanceof Error) return {};
+  const body = fieldMap(error?.data?.data ?? error?.data ?? error);
+  return {
+    ...fieldMap(error?.message),
+    ...fieldMap(error?.data?.message),
+    ...fieldMap(body.message),
+    ...body,
+  };
+}
+
+function formMessage(body: Record<string, unknown>) {
+  return [body.dispatch_config, body.user_groups, body.non_field_errors]
+    .map(value => messages(value))
+    .filter(Boolean)
+    .join(' · ');
+}
+
 /**
  * 按提交下标提取组级与行级字段错误
  * @description 仅识别接口明示的字段，绝不从自然语言推断出错控件；下标必须在提交快照中解析；
@@ -188,10 +207,16 @@ export function errorText(error: unknown, fallback: string, draft?: GroupData, t
  */
 export function readFieldErrors(error: unknown, draft: GroupData): DraftErrors | undefined {
   const e = error as ApiFailure;
-  const body = fieldMap(e?.data?.data ?? e?.data ?? e);
+  // 网关错误、超时和权限异常即使带回部分字段，也不能用来证明本次写入已被拒绝。
+  if (e?.status != null && ![200, 400, 422].includes(e.status)) return;
+  if (e?.status == null && error instanceof Error) return;
+  if (e?.result === false && ([401, 403, 408].includes(e.code) || (e.code >= 500 && e.code < 600))) return;
+  const body = validationBody(e);
   /** 汇总后的字段级错误集合 */
   const result: DraftErrors = { group: groupMessages(body), rows: new Map() };
-  const rules = body.rules ?? fieldMap(body.message).rules;
+  const form = formMessage(body);
+  if (form) result.form = form;
+  const rules = body.rules;
   if (Array.isArray(rules))
     rules.forEach((item, index) => {
       const row = draft.rules[index];
@@ -214,11 +239,13 @@ export function readFieldErrors(error: unknown, draft: GroupData): DraftErrors |
       add('severity', issue.alert_severity);
       const config = fieldMap(issue.dispatch_config);
       const ai = fieldMap(config.ai_analysis);
+      add('analysis', ai.non_field_errors ?? (Array.isArray(config.ai_analysis) ? config.ai_analysis : undefined));
       add('alertChatIds', ai.alert_chat_ids);
       add('incidentChatIds', ai.incident_chat_ids);
       add('scopes', config.noise_scopes);
       add('remark', config.noise_remark);
-      if (!errors.alertChatIds && !errors.incidentChatIds && !errors.scopes && !errors.remark)
+      if (config.non_field_errors) add('modes', config.non_field_errors);
+      else if (!errors.analysis && !errors.alertChatIds && !errors.incidentChatIds && !errors.scopes && !errors.remark)
         add('modes', issue.dispatch_config);
       if (Array.isArray(issue.actions)) {
         for (const action of issue.actions) {
@@ -230,7 +257,12 @@ export function readFieldErrors(error: unknown, draft: GroupData): DraftErrors |
       if (!errors.process && !errors.upgradeInterval && !errors.upgradeTeams) add('modes', issue.actions);
       if (Object.keys(errors).length) result.rows.set(row.key, errors);
     });
-  if (result.rows.size || Object.keys(result.group).length) return result;
+  if (result.form || result.rows.size || Object.keys(result.group).length) return result;
+  // 序列化器有时把校验错误格式化为纯文字。没有行号时不猜测控件归属。
+  if (e?.status === 400 || e?.status === 422 || (e?.result === false && [400, 422].includes(e.code))) {
+    const text = errorText(error, '');
+    if (text) return { ...result, form: text };
+  }
 }
 
 /**

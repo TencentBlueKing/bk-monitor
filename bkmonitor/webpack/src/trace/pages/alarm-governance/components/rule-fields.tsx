@@ -30,7 +30,7 @@ import { Button, Checkbox, Input, Select, Switcher } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
 import { useGovernanceStore } from '../store/governance';
-import { emptyAnalysis } from '../transform';
+import { emptyAnalysis, parseTags, tagText } from '../transform';
 import { type RuleErrors, modeNames, modes, severityNames, toggleMode } from '../utils/rules';
 import RuleConditions from './rule-conditions';
 import RuleTagInput from './rule-tag-input';
@@ -293,10 +293,10 @@ export default defineComponent({
               <ValidationField message={errors.teams}>
                 {select(store.lookups.teams, rule.teams, teams => patch({ teams }))}
               </ValidationField>
-              {!batch && !rule.notice?.enabled && (
+              {!batch && (
                 <Checkbox
-                  modelValue={false}
-                  onChange={() => patch({ notice: { ...rule.notice, enabled: true } })}
+                  modelValue={!!rule.notice?.enabled}
+                  onChange={enabled => patch({ notice: { ...rule.notice, enabled } })}
                 >
                   {t('启用告警通知')}
                 </Checkbox>
@@ -347,7 +347,9 @@ export default defineComponent({
             <>
               {label('追加标签')}
               <ValidationField message={errors.tags}>
-                {tags(rule.tags, t('按回车添加，格式为 key:value'), values => patch({ tags: values }))}
+                {tags(rule.tags.map(tagText), t('按回车添加，格式为 key:value'), values =>
+                  patch({ tags: parseTags(values, rule.tags) })
+                )}
               </ValidationField>
             </>
           );
@@ -368,7 +370,7 @@ export default defineComponent({
               >
                 <Checkbox
                   disabled={!rule.notice?.enabled}
-                  modelValue={!!upgrade?.enabled}
+                  modelValue={!!active}
                   onChange={enabled => setUpgrade({ enabled })}
                 >
                   {t('通知升级')}
@@ -433,7 +435,7 @@ export default defineComponent({
               {batch && (
                 <ValidationField
                   class='ag-validation-inset'
-                  message={rule.ai ? errors.modes : errors.modes || errors.alertChatIds || errors.incidentChatIds}
+                  message={rule.ai ? errors.modes : errors.modes || errors.analysis || errors.alertChatIds || errors.incidentChatIds}
                 >
                   <Checkbox
                     modelValue={!!rule.ai}
@@ -444,7 +446,10 @@ export default defineComponent({
                 </ValidationField>
               )}
               {rule.ai && (
-                <div class='ag-ai-fields'>
+                <ValidationField
+                  class='ag-ai-fields ag-validation-inset'
+                  message={errors.analysis}
+                >
                   <div class='ag-ai-tip'>
                     {t('可前往 BKFARA 配置业务的智能体、Skills、知识库和代码库，提升分析效果。')}
                     {store.source?.resourceUrl ? (
@@ -498,7 +503,7 @@ export default defineComponent({
                       </ValidationField>
                     </>
                   )}
-                </div>
+                </ValidationField>
               )}
             </>
           );
