@@ -340,7 +340,7 @@ class TestUptimeCheckScriptRendering(TestCase):
         from monitor_web.uptime_check.resources import TestTaskResource
 
         # Node belonging to another business without is_common/biz_scope is excluded
-        foreign_node = mock.Mock(bk_biz_id=9, bk_host_id=90, ip="", is_common=False, biz_scope=[])
+        foreign_node = mock.Mock(id=999, bk_biz_id=9, bk_host_id=90, ip="", is_common=False, biz_scope=[])
         foreign_qs = mock.MagicMock()
         foreign_qs.__iter__.return_value = iter([foreign_node])
         with mock.patch(
@@ -354,9 +354,92 @@ class TestUptimeCheckScriptRendering(TestCase):
                 )
         mock_plugin_search.assert_not_called()
 
+        # Mixed valid and unavailable/foreign nodes must fail instead of returning overall success
+        own_node = mock.Mock(id=10, bk_biz_id=2, bk_host_id=10, ip="", is_common=False, biz_scope=[])
+        unshared_node = mock.Mock(id=20, bk_biz_id=9, bk_host_id=20, ip="", is_common=False, biz_scope=[])
+        mixed_qs = mock.MagicMock()
+        mixed_qs.__iter__.return_value = iter([own_node, unshared_node])
+        with mock.patch(
+            "monitor_web.uptime_check.resources.UptimeCheckNode.objects.filter", return_value=mixed_qs
+        ), mock.patch(
+            "monitor_web.uptime_check.resources.api.node_man.plugin_search"
+        ) as mock_plugin_search, mock.patch(
+            "monitor_web.uptime_check.resources.UptimeCheckCollector"
+        ) as mock_collector:
+            with self.assertRaises(CustomException) as ctx:
+                TestTaskResource().perform_request(
+                    {"bk_biz_id": 2, "protocol": "HTTP", "node_id_list": [10, 20], "config": {}}
+                )
+        self.assertIn("部分拨测节点不可用", str(ctx.exception))
+        own_node.set_host_id.assert_not_called()
+        mock_plugin_search.assert_not_called()
+        mock_collector.assert_not_called()
+
+        # Missing/deleted node alongside a valid node is also rejected
+        partial_qs = mock.MagicMock()
+        partial_qs.__iter__.return_value = iter([own_node])
+        with mock.patch(
+            "monitor_web.uptime_check.resources.UptimeCheckNode.objects.filter", return_value=partial_qs
+        ), mock.patch(
+            "monitor_web.uptime_check.resources.UptimeCheckCollector"
+        ) as mock_collector:
+            with self.assertRaises(CustomException) as ctx:
+                TestTaskResource().perform_request(
+                    {"bk_biz_id": 2, "protocol": "HTTP", "node_id_list": [10, 888], "config": {}}
+                )
+        self.assertIn("部分拨测节点不可用", str(ctx.exception))
+        mock_collector.assert_not_called()
+
+        # Empty or invalid node_id_list is rejected cleanly
+        for bad_ids in ([], ["not-an-int"], [True]):
+            with self.assertRaises(CustomException):
+                TestTaskResource().perform_request(
+                    {"bk_biz_id": 2, "protocol": "HTTP", "node_id_list": bad_ids, "config": {}}
+                )
+
+        # UptimeCheckTaskSerializer also enforces node visibility on save
+        from monitor_web.uptime_check.serializers import UptimeCheckTaskSerializer
+
+        common_node = mock.Mock(id=30, bk_biz_id=9, is_common=True, biz_scope=[])
+        scoped_save_node = mock.Mock(id=40, bk_biz_id=9, is_common=False, biz_scope=["2"])
+        with mock.patch(
+            "monitor_web.uptime_check.serializers.UptimeCheckNode.objects.filter",
+            return_value=[own_node, common_node, scoped_save_node],
+        ):
+            self.assertEqual(
+                UptimeCheckTaskSerializer._validate_node_id_list(2, [10, "30", 40]),
+                [10, 30, 40],
+            )
+        with mock.patch(
+            "monitor_web.uptime_check.serializers.UptimeCheckNode.objects.filter",
+            return_value=[own_node, unshared_node],
+        ):
+            with self.assertRaises(CustomException) as ctx:
+                UptimeCheckTaskSerializer._validate_node_id_list(2, [10, 20])
+        self.assertIn("部分拨测节点不可用", str(ctx.exception))
+
+        # Verify create/update entrypoints reject unauthorized nodes before touching DB transaction
+        serializer = UptimeCheckTaskSerializer()
+        with mock.patch(
+            "monitor_web.uptime_check.serializers.UptimeCheckNode.objects.filter",
+            return_value=[own_node, unshared_node],
+        ), mock.patch("monitor_web.uptime_check.serializers.UptimeCheckTask.objects.create") as mock_create_task:
+            with self.assertRaises(CustomException):
+                serializer.create({"bk_biz_id": 2, "name": "t1", "node_id_list": [10, 20]})
+        mock_create_task.assert_not_called()
+
+        fake_task = mock.Mock(bk_biz_id=2)
+        with mock.patch(
+            "monitor_web.uptime_check.serializers.UptimeCheckNode.objects.filter",
+            return_value=[own_node, unshared_node],
+        ):
+            with self.assertRaises(CustomException):
+                serializer.update(fake_task, {"name": "t1", "node_id_list": [10, 20]})
+        fake_task.nodes.clear.assert_not_called()
+
         # Cross-business node explicitly listed in biz_scope is allowed and dispatched via common_node_operate
         scoped_node = mock.Mock(
-            bk_biz_id=9, bk_host_id=91, ip="", is_common=False, biz_scope=["2"], update_user="admin"
+            id=91, bk_biz_id=9, bk_host_id=91, ip="", is_common=False, biz_scope=["2"], update_user="admin"
         )
         scoped_qs = mock.MagicMock()
         scoped_qs.__iter__.return_value = iter([scoped_node])
@@ -381,7 +464,7 @@ class TestUptimeCheckScriptRendering(TestCase):
 
         # Node with bk_host_id=None backfilled by set_host_id() is included in plugin_search and dispatch
         backfilled_node = mock.Mock(
-            bk_biz_id=2, bk_host_id=None, ip="127.0.0.1", plat_id=0, is_common=False, biz_scope=[]
+            id=92, bk_biz_id=2, bk_host_id=None, ip="127.0.0.1", plat_id=0, is_common=False, biz_scope=[]
         )
         backfilled_node.set_host_id.return_value = 92
         backfilled_qs = mock.MagicMock()
@@ -410,7 +493,7 @@ class TestUptimeCheckScriptRendering(TestCase):
 
         # Node whose set_host_id() returns None skips plugin_search instead of calling pagesize=0
         unresolved_node = mock.Mock(
-            bk_biz_id=2, bk_host_id=None, ip="127.0.0.1", plat_id=0, is_common=False, biz_scope=[]
+            id=93, bk_biz_id=2, bk_host_id=None, ip="127.0.0.1", plat_id=0, is_common=False, biz_scope=[]
         )
         unresolved_node.set_host_id.return_value = None
         unresolved_qs = mock.MagicMock()
@@ -866,19 +949,103 @@ class TestAuthAndViewsValidation(TestCase):
         from monitor_web.export_import.resources import UploadPackageResource
         from monitor_web.plugin.resources import PluginImportResource
 
-        # as_code valid zip + limit error
+        # as_code valid zip + normalized equivalent paths + limit error
         as_code_res = ImportConfigFileResource()
         valid_zip = _make_zip(
             [
                 ("configs/rule/demo.yaml", b"name: demo"),
+                ("configs/./rule/dot.json", b'{"name": "dot"}'),
+                ("configs//rule//slash.yml", b"name: slash"),
+                ("././configs/rule/./sub/nested.yaml", b"name: nested"),
+                ("configs/rule/CPU:high.yaml", b"name: colon"),
                 ("./configs/notice/demo.json", b"{}"),
+                (r"configs\action\win.yaml", b"name: win"),
                 ("configs/../escape.yaml", b"nope"),
+                ("configs/rule/../notice/escape2.yaml", b"nope"),
+                ("/configs/rule/abs.yaml", b"nope"),
+                ("C:/configs/rule/drive.yaml", b"nope"),
+                ("configs/rule/bad\x00.yaml", b"nope"),
                 ("other/file.yaml", b"nope"),
             ]
         )
         uploaded = SimpleUploadedFile("demo.zip", valid_zip.getvalue())
         configs = as_code_res.decompression_and_read(uploaded)
-        self.assertEqual(configs, {"rule/demo.yaml": "name: demo", "notice/demo.json": "{}"})
+        self.assertEqual(
+            configs,
+            {
+                "rule/demo.yaml": "name: demo",
+                "rule/dot.json": '{"name": "dot"}',
+                "rule/slash.yml": "name: slash",
+                "rule/sub/nested.yaml": "name: nested",
+                "rule/CPU:high.yaml": "name: colon",
+                "notice/demo.json": "{}",
+                "action/win.yaml": "name: win",
+            },
+        )
+        self.assertIsNone(ImportConfigFileResource.parse_config_file_name("configs/rule/dir.yaml/"))
+
+        # Equivalent paths in default full import (incremental=False) must preserve existing strategies
+        from bkmonitor.as_code import parse as as_code_parse
+
+        equiv_zip = _make_zip(
+            [
+                ("configs/./rule/a.json", b'{"name": "a"}'),
+                ("configs//rule/b.yaml", b"name: b\n"),
+            ]
+        )
+        parsed_configs = as_code_res.decompression_and_read(SimpleUploadedFile("equiv.zip", equiv_zip.getvalue()))
+        excluded_paths = []
+        mock_strategy_qs = mock.MagicMock()
+
+        def capture_exclude(**kwargs):
+            excluded_paths.append(sorted(kwargs.get("path__in", [])))
+            res_qs = mock.MagicMock()
+            res_qs.values_list.return_value = []
+            return res_qs
+
+        mock_strategy_qs.exclude.side_effect = capture_exclude
+        mock_empty_qs = mock.MagicMock()
+        mock_empty_qs.__iter__.return_value = iter([])
+        mock_empty_qs.only.return_value = []
+        mock_empty_qs.values_list.return_value = []
+        mock_empty_qs.exclude.return_value = mock_empty_qs
+
+        with mock.patch.object(as_code_parse, "convert_duty_rules", return_value=[]), mock.patch.object(
+            as_code_parse, "convert_notices", return_value=[]
+        ), mock.patch.object(as_code_parse, "convert_actions", return_value=[]), mock.patch.object(
+            as_code_parse, "convert_rules", return_value=[]
+        ) as mock_convert_rules, mock.patch.object(
+            as_code_parse, "convert_assign_groups", return_value=[]
+        ), mock.patch.object(
+            as_code_parse.DutyRule.objects, "all", return_value=mock_empty_qs
+        ), mock.patch.object(
+            as_code_parse.UserGroup.objects, "filter", return_value=mock_empty_qs
+        ), mock.patch.object(
+            as_code_parse.ActionConfig.objects, "filter", return_value=mock_empty_qs
+        ), mock.patch.object(
+            as_code_parse.ActionPlugin.objects, "get", side_effect=as_code_parse.ActionPlugin.DoesNotExist
+        ), mock.patch.object(
+            as_code_parse.StrategyModel.objects, "filter", return_value=mock_strategy_qs
+        ), mock.patch.object(
+            as_code_parse.AlertAssignGroup.objects, "filter", return_value=mock_empty_qs
+        ), mock.patch.object(
+            as_code_parse.Strategy, "delete_by_strategy_ids"
+        ) as mock_delete_strategies, mock.patch.object(
+            as_code_parse, "get_user_group_strategies", return_value={}
+        ), mock.patch.object(
+            as_code_parse, "get_user_group_assign_rules", return_value={}
+        ), mock.patch.object(
+            as_code_parse, "get_action_config_strategy_dict", return_value={}
+        ), mock.patch.object(
+            as_code_parse, "get_action_config_rules", return_value={}
+        ):
+            errors = as_code_parse.import_code_config(
+                bk_biz_id=2, app="as_code", configs=parsed_configs, overwrite=False, incremental=False
+            )
+        self.assertIsNone(errors)
+        self.assertEqual(sorted(mock_convert_rules.call_args[1]["configs"].keys()), ["a.json", "b.yaml"])
+        self.assertEqual(excluded_paths, [["a.json", "b.yaml"]])
+        mock_delete_strategies.assert_called_once_with([])
 
         with mock.patch("monitor_web.as_code.resources.iter_archive_files", side_effect=ArchiveLimitError("limit")):
             with self.assertRaises(ValidationError):

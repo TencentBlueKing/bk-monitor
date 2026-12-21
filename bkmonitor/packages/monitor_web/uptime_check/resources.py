@@ -84,6 +84,7 @@ from monitor_web.uptime_check.serializers import (
     ConfigSlz,
     UptimeCheckTaskBaseSerializer,
     UptimeCheckTaskSerializer,
+    is_uptime_check_node_allowed,
 )
 
 MAX_DISPLAY_TASK = 3
@@ -339,33 +340,42 @@ class TestTaskResource(Resource):
         config = data["config"]
         protocol = data["protocol"]
 
+        raw_node_ids = data["node_id_list"]
+        if not raw_node_ids:
+            raise CustomException(_("节点测试失败: 未找到可用的拨测节点"))
+
+        requested_node_ids = set()
+        for node_id in raw_node_ids:
+            if isinstance(node_id, bool):
+                raise CustomException(_("部分拨测节点不可用，请刷新后重新选择"))
+            try:
+                requested_node_ids.add(int(node_id))
+            except (TypeError, ValueError):
+                raise CustomException(_("部分拨测节点不可用，请刷新后重新选择"))
+
         # 根据node_id列表获取当前业务可用的拨测节点信息（本业务节点、公共节点或 biz_scope 可见节点）
         target_biz_id_str = str(data["bk_biz_id"])
-        all_nodes = UptimeCheckNode.objects.filter(id__in=data["node_id_list"])
+        all_nodes = UptimeCheckNode.objects.filter(id__in=list(requested_node_ids))
+        allowed_nodes = [node for node in all_nodes if is_uptime_check_node_allowed(node, data["bk_biz_id"])]
+
+        if not allowed_nodes:
+            raise CustomException(_("节点测试失败: 未找到可用的拨测节点"))
+
+        if requested_node_ids != {node.id for node in allowed_nodes}:
+            raise CustomException(_("部分拨测节点不可用，请刷新后重新选择"))
+
         biz_nodes = []
         common_nodes = []
-        allowed_nodes = []
-        for node in all_nodes:
-            raw_biz_scope = getattr(node, "biz_scope", None)
-            biz_scope = (
-                [str(biz_id) for biz_id in raw_biz_scope] if isinstance(raw_biz_scope, (list, tuple, set)) else []
-            )
-            is_own_node = str(node.bk_biz_id) == target_biz_id_str
-            is_scoped_node = target_biz_id_str in biz_scope
-            if not (is_own_node or node.is_common or is_scoped_node):
-                continue
+        for node in allowed_nodes:
             # 拨测任务测试前回填host_id
             host_id = node.set_host_id()
             if host_id and not node.bk_host_id:
                 node.bk_host_id = host_id
-            allowed_nodes.append(node)
-            if node.is_common or (is_scoped_node and not is_own_node):
+            is_own_node = str(node.bk_biz_id) == target_biz_id_str
+            if node.is_common or not is_own_node:
                 common_nodes.append(node)
             else:
                 biz_nodes.append(node)
-
-        if not allowed_nodes:
-            raise CustomException(_("节点测试失败: 未找到可用的拨测节点"))
 
         # 拨测版本校验,依赖bkmonitorbeat推荐版本：v3.5.0.303 # noqa
 

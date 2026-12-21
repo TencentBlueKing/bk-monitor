@@ -546,18 +546,19 @@ class ImportConfigFileResource(Resource):
         """
         解析配置文件名
         """
-        if file_name.startswith("./configs/"):
-            file_name = file_name[len("./configs/") :]
-        elif file_name.startswith("configs/"):
-            file_name = file_name[len("configs/") :]
-        else:
+        if not file_name or "\x00" in file_name or file_name.startswith(("/", "\\")) or file_name.endswith(("/", "\\")):
             return None
 
-        if any(part == ".." for part in file_name.replace("\\", "/").split("/")):
+        raw_parts = file_name.replace("\\", "/").split("/")
+        if any(part == ".." for part in raw_parts):
             return None
 
-        if file_name.endswith((".yaml", ".yml", ".json")):
-            return file_name
+        parts = [part for part in raw_parts if part not in ("", ".")]
+        if len(parts) < 2 or parts[0] != "configs":
+            return None
+
+        if parts[-1].endswith((".yaml", ".yml", ".json")):
+            return "/".join(parts[1:])
         return None
 
     @step(state="DECOMPRESSION", message=_lazy("解压中..."))

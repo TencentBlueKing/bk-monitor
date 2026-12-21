@@ -34,6 +34,16 @@ from monitor_web.models.uptime_check import (
 from monitor_web.uptime_check.constants import TASK_MIN_PERIOD
 
 
+def is_uptime_check_node_allowed(node, bk_biz_id) -> bool:
+    """
+    判断拨测节点是否对指定业务可见（本业务节点、公共节点或 biz_scope 可见节点）
+    """
+    target_biz_id_str = str(bk_biz_id)
+    raw_biz_scope = getattr(node, "biz_scope", None)
+    biz_scope = [str(biz_id) for biz_id in raw_biz_scope] if isinstance(raw_biz_scope, (list, tuple, set)) else []
+    return str(node.bk_biz_id) == target_biz_id_str or bool(node.is_common) or target_biz_id_str in biz_scope
+
+
 class AuthorizeConfigSerializer(AuthorizeConfigSlz):
     insecure_skip_verify = serializers.BooleanField(required=False, default=False)
 
@@ -321,9 +331,35 @@ class UptimeCheckTaskSerializer(UptimeCheckTaskBaseSerializer):
         else:
             return None
 
+    @staticmethod
+    def _validate_node_id_list(bk_biz_id, node_id_list):
+        if not node_id_list:
+            return []
+        requested_ids = []
+        for node_id in node_id_list:
+            if node_id is None or node_id == "":
+                continue
+            if isinstance(node_id, bool):
+                raise CustomException(_("部分拨测节点不可用，请刷新后重新选择"))
+            try:
+                requested_ids.append(int(node_id))
+            except (TypeError, ValueError):
+                raise CustomException(_("部分拨测节点不可用，请刷新后重新选择"))
+        if not requested_ids:
+            return []
+        requested_set = set(requested_ids)
+        allowed_ids = {
+            node.id
+            for node in UptimeCheckNode.objects.filter(id__in=list(requested_set))
+            if is_uptime_check_node_allowed(node, bk_biz_id)
+        }
+        if requested_set != allowed_ids:
+            raise CustomException(_("部分拨测节点不可用，请刷新后重新选择"))
+        return requested_ids
+
     def create(self, validated_data):
         # 处理节点信息
-        nodes = validated_data.pop("node_id_list", [])
+        nodes = self._validate_node_id_list(validated_data["bk_biz_id"], validated_data.pop("node_id_list", []))
         groups = validated_data.pop("group_id_list", [])
 
         with transaction.atomic():
@@ -345,7 +381,8 @@ class UptimeCheckTaskSerializer(UptimeCheckTaskBaseSerializer):
         return task
 
     def update(self, instance, validated_data):
-        nodes = validated_data.pop("node_id_list", [])
+        bk_biz_id = validated_data.get("bk_biz_id", instance.bk_biz_id)
+        nodes = self._validate_node_id_list(bk_biz_id, validated_data.pop("node_id_list", []))
         groups = validated_data.pop("group_id_list", [])
 
         for attr, value in list(validated_data.items()):
