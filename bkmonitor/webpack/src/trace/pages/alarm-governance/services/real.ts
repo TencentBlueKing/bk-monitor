@@ -59,8 +59,6 @@ export function realSource(bizId: number, t: Translate, signal: AbortSignal): Go
   const options = { needMessage: false, needBiz: false, reject403: true, signal };
 
   return {
-    /** 标识该实现为真实接口数据源 */
-    mock: false,
     /** 创建匹配字段加载器，每次调用生成独立的字段能力集合 */
     createFields: () => useMatchRuleFields(bizId),
     /**

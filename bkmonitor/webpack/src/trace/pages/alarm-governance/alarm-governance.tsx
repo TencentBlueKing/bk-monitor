@@ -50,7 +50,7 @@ export default defineComponent({
   setup() {
     /** 国际化翻译函数 */
     const { t } = useI18n();
-    /** 当前路由信息，用于判断页面类型并读取规则组 ID 与模拟场景 */
+    /** 当前路由信息，用于判断页面类型并读取规则组 ID */
     const route = useRoute();
     /** 应用级 store，提供当前业务标识 */
     const app = useAppStore();
@@ -64,20 +64,16 @@ export default defineComponent({
     const config = computed(() => route.name !== 'alarm-governance');
     /** 编辑态的规则组 ID，新建时为 undefined */
     const id = computed(() => (route.name === 'alarm-governance-edit' ? Number(route.params.id) : undefined));
-    /** 开发构建下取自路由 governanceMock 的模拟场景，留空时回退默认场景；生产构建恒为空 */
-    const scenario = computed(() =>
-      process.env.NODE_ENV === 'development' ? String(route.query.governanceMock || '') : ''
-    );
     /**
      * 重新初始化治理数据源
-     * @description 先清理当前编辑流程，再按当前业务、模拟场景与只读态启动数据源，启动过程异步执行且不阻塞
+     * @description 先清理当前编辑流程，再按当前业务与只读态加载权限和规则
      */
     function start() {
       flow.reset();
-      void store.start(Number(app.bizId), scenario.value, t, readonly);
+      void store.start(Number(app.bizId), t, readonly);
     }
-    // 列表和配置页共用数据源。切换业务或 Mock 场景时重新初始化，模块内导航只清理当前编辑流程。
-    watch([() => app.bizId, scenario], start, { immediate: true });
+    // 切换业务重新加载权限和规则，模块内导航只清理当前编辑流程。
+    watch(() => app.bizId, start, { immediate: true });
     watch(
       () => route.fullPath,
       () => flow.reset()
@@ -97,7 +93,7 @@ export default defineComponent({
     const title = !config ? t('告警治理') : id === undefined ? t('新建规则组') : t('编辑规则组');
     /** 列表页标题旁的规则说明文案，空间不足时省略并悬停展示全文 */
     const description = t(
-      '处理方式按优先级生效，最终被标记为噪声的告警将不会执行任何动作（包括：告警通知、处理套餐、告警分派、AI 分析、故障分析等）'
+      '告警分派和 AI 分析分别按规则组优先级生效。标记为噪声只影响勾选的方向，同优先级下优先执行该方向的非噪声规则。独立订阅和策略自带的处理套餐不受影响。'
     );
     /**
      * 清空编辑流程中的错误提示
@@ -175,7 +171,6 @@ export default defineComponent({
                     </span>
                   </>
                 )}
-                {store.mockScenario && <span class='ag-mock'>Mock · {store.mockScenario}</span>}
               </div>
             ),
             append: () =>
@@ -266,7 +261,10 @@ export default defineComponent({
           <ResultsDrawer
             request={flow.results.value}
             onClose={errors => {
-              if (config && errors) flow.fieldErrors.value = errors;
+              if (config && errors) {
+                flow.fieldErrors.value = errors;
+                flow.error.value = errors.form || '';
+              }
               flow.results.value = undefined;
             }}
           />

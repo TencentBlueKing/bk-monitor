@@ -174,7 +174,12 @@ export interface Rule {
   /** 草稿行的稳定标识，用于勾选、撤销和定位校验错误。后端通过 id 识别已有规则。 */
   key: string;
   /** 降噪配置，含方向与备注 */
-  noise?: { remark: string; scopes: NoiseScope[] };
+  noise?: {
+    remark: string;
+    scopes: NoiseScope[];
+    /** 仅本次编辑暂存，取消标噪时恢复动作，不覆盖期间修改的条件、状态和所属组。 */
+    previous?: Pick<Rule, 'ai' | 'dispatch' | 'notice' | 'process' | 'severity' | 'tags' | 'teams'>;
+  };
   /** 通知配置，可选带升级配置 */
   notice?: { enabled: boolean; upgrade?: Upgrade };
   /** A2 回读未返回扩展配置时置 true；同 ID 编辑未新增 AI 或降噪时继续省略 dispatch_config */
@@ -183,14 +188,19 @@ export interface Rule {
   process?: { enabled: boolean; id: number };
   /** 等级调整值，0 表示不调整 */
   severity: number;
-  /** 标签展示名称，按 `key:value` 索引 */
-  tagNames?: Record<string, { display_key?: string; display_value?: string }>;
-  /** 标签列表，每项为 key:value 形式的字符串 */
-  tags: string[];
+  /** 原始键值与可选展示名称独立保存，避免整组回写时重新切分历史标签。 */
+  tags: RuleTag[];
   /** 首次通知的告警组 ID 列表 */
   teams: number[];
   /** 是否含有暂不支持的多动作结构 */
   unsupported?: boolean;
+}
+
+export interface RuleTag {
+  key: string;
+  value: string;
+  displayKey?: string;
+  displayValue?: string;
 }
 
 /**
@@ -223,6 +233,8 @@ export interface RuleGroup {
 export interface Sample {
   /** 告警生效的动作类型列表；仅调整等级或标签时可为空 */
   actions: ActionType[];
+  /** 本次模拟所用的历史样本通知来源 */
+  assignMode: string[];
   /** 按降噪方向记录的压制原因 */
   blockedScopes: DebugAlertDTO['suppressed_noise_scopes'];
   /** 告警内容，缺失时为空串 */
@@ -231,14 +243,18 @@ export interface Sample {
   id: string;
   /** 本规则在该告警上完全被压制。部分生效的样本仍在生效列表，压制原因按动作或方向记录。 */
   inactive: boolean;
+  /** 样本对应的指标 */
+  metrics: NonNullable<DebugAlertDTO['metrics']>;
   /** 告警名称 */
   name: string;
   /** 降噪方向列表 */
   noiseScopes: NoiseScope[];
-  /** 分派结果，保留后端扩展字段 */
+  /** 模拟调整前的原始等级 */
+  originSeverity?: number;
+  /** 整条告警的最终裁决，缺失时不能推断是否阻断 */
   result?: DebugAlertDTO['dispatch_result'];
   /** 调整后的等级，缺失时回退原始等级 */
-  severity: number;
+  severity?: number;
   /** 按动作类型记录的压制原因 */
   suppressed: DebugAlertDTO['suppressed_actions'];
   /** 告警发生时间，可省略 */

@@ -446,16 +446,10 @@ export default class App extends tsc<object> {
   // 切换业务
   async handleBizChange(v: number) {
     if (!(await canSwitchSpace(+v))) return;
-    let governanceQuery: { governanceMock: string } | undefined;
     // 切空间会先更新业务并重建 route-view，早于子应用的路由守卫。
     if (this.$route.meta.navId === 'alarm-governance') {
       const page = this.$route.matched.at(-1)?.instances?.noCache as { beforeSpaceChange?: () => Promise<boolean> };
       if (page?.beforeSpaceChange && !(await page.beforeSpaceChange())) return;
-      // 子应用可以独立更新 hash。切空间只保留显式启用的开发数据源，不携带原业务的组 ID。
-      if (process.env.NODE_ENV === 'development') {
-        const scenario = this.$router.resolve(location.hash.slice(1)).route.query.governanceMock;
-        if (scenario) governanceQuery = { governanceMock: String(scenario) };
-      }
     }
     this.handleHeaderSettingShowChange(false);
     this.showBizList = false;
@@ -501,7 +495,7 @@ export default class App extends tsc<object> {
         this.$store.commit('app/SET_BIZ_CHANGE_PENDING', parentRoute.name);
         const hasAuth = await this.handleUpdateRoute({ bizId: `${v}` }, promise);
         hasAuth &&
-          this.$router.push({ name: parentRoute.name, params: { bizId: `${v}` }, query: governanceQuery }, () => {
+          this.$router.push({ name: parentRoute.name, params: { bizId: `${v}` } }, () => {
             this.routeViewKey = random(10);
             this.$store.commit('app/SET_BIZ_CHANGE_PENDING', '');
           });
@@ -536,8 +530,7 @@ export default class App extends tsc<object> {
         return;
       });
     } else {
-      const path = governanceQuery && this.$router.resolve({ name: navId, query: governanceQuery }).route.fullPath;
-      await this.handleUpdateRoute({ bizId: `${v}` }, promise, path).then(hasAuth => {
+      await this.handleUpdateRoute({ bizId: `${v}` }, promise).then(hasAuth => {
         if (hasAuth) {
           this.routeViewKey = random(10);
         }

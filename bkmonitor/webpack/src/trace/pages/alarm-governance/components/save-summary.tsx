@@ -63,8 +63,7 @@ export default defineComponent({
   },
   setup(props) {
     const { t } = useI18n();
-    // 任一组失败或写入结果未知时，主按钮先重新核验和预览，用户再次确认后才会提交。
-    /** 任一组失败或结果未确认时，需先重新核验与预览 */
+    // 确认被拒的字段可返回原表单修正。其他失败或未确认的写入先回读核验，再重新预览。
     const retry = computed(() => props.flow.entries.value.some(item => ['failed', 'uncertain'].includes(item.state)));
     /** 本次保存是否将清空某组的全部规则 */
     const destructive = computed(() => props.flow.entries.value.some(item => !item.change.draft.rules.length));
@@ -74,6 +73,8 @@ export default defineComponent({
     const { t, flow } = this;
     /** 本次保存涉及的全部分组条目 */
     const entries = flow.entries.value;
+    const revise = flow.canRevise.value;
+    const confirmText = this.destructive ? t('确认清空并保存') : t('确认保存');
     return (
       <Dialog
         width={580}
@@ -183,16 +184,18 @@ export default defineComponent({
               <Button
                 loading={flow.busy.value}
                 theme={this.destructive && !this.retry ? 'danger' : 'primary'}
-                onClick={() => flow.run(this.retry ? 'preview' : 'commit')}
+                onClick={() => revise ? flow.dismissSummary() : flow.run(this.retry ? 'preview' : 'commit')}
               >
-                {this.retry ? t('重新核对并预览') : this.destructive ? t('确认清空并保存') : t('确认保存')}
+                {revise ? t('返回修改') : this.retry ? t('重新核对并预览') : confirmText}
               </Button>
-              <Button
-                disabled={flow.busy.value}
-                onClick={flow.dismissSummary}
-              >
-                {t('取消')}
-              </Button>
+              {!revise && (
+                <Button
+                  disabled={flow.busy.value}
+                  onClick={flow.dismissSummary}
+                >
+                  {t('取消')}
+                </Button>
+              )}
             </div>
           ),
         }}

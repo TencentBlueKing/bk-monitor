@@ -30,8 +30,8 @@ export default {
   告警治理: 'Alert governance',
   告警治理加载失败: 'Could not load alert governance',
   编辑规则组: 'Edit rule group',
-  '处理方式按优先级生效，最终被标记为噪声的告警将不会执行任何动作（包括：告警通知、处理套餐、告警分派、AI 分析、故障分析等）':
-    'Actions take effect in priority order. Alerts ultimately marked as noise will not trigger any actions, including alert notifications, action packages, alert dispatch, AI analysis, and incident analysis.',
+  '告警分派和 AI 分析分别按规则组优先级生效。标记为噪声只影响勾选的方向，同优先级下优先执行该方向的非噪声规则。独立订阅和策略自带的处理套餐不受影响。':
+    'Alert dispatch and AI analysis follow rule group priorities independently. Noise suppression only affects the selected actions. At equal priority, non-noise rules take precedence for each action. Independent subscriptions and workflows configured on the strategy are unaffected.',
   历史命中: 'Match history',
   全局调试: 'Global simulation',
   '当前环境不支持 R2，已禁用新版编辑与调试':
@@ -65,6 +65,10 @@ export default {
   已被压制: 'Suppressed',
   部分生效: 'Partially applied',
   本条规则: 'This rule',
+  样本通知来源: 'Sample notification source',
+  按规则分派: 'Rule-based routing',
+  策略默认通知: 'Default strategy notifications',
+  '已命中，未返回生效动作': 'Matched with no effective actions returned',
   实际拦截: 'Actually blocked',
   告警最终裁决: 'Final alert decision',
   暂无裁决信息: 'No decision available',
@@ -85,10 +89,6 @@ export default {
   空字符串: 'Empty string',
   切换条件关系: 'Switch between AND and OR',
   加载前面的规则: 'Load previous rules',
-  模拟加载失败: 'Simulated load failure',
-  '模拟保存失败，可重试': 'Simulated save failure. Retry to continue.',
-  模拟保存超时: 'Simulated save timeout',
-  未知的模拟场景: 'Unknown mock scenario',
   添加匹配条件: 'Add condition',
   自定义维度键: 'Custom dimension key',
   使用此维度: 'Use this dimension',

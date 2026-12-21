@@ -33,8 +33,8 @@ import { getAlarmCenterDetailUrl } from 'monitor-common/utils/alarm-center-route
 import { useI18n } from 'vue-i18n';
 
 import { useGovernanceStore } from '../store/governance';
-import { type MatchRow, reasonKeys } from '../utils/matches';
-import { modeNames } from '../utils/rules';
+import { type MatchRow, reasonKeys, resolveNoiseScopes } from '../utils/matches';
+import { modeNames, severityNames } from '../utils/rules';
 import RuleConditions from './rule-conditions';
 import EmptyStatus from '@/components/empty-status/empty-status';
 
@@ -42,6 +42,7 @@ import './result-table.scss';
 
 /** 动作键与展示文案的映射，文案值会传入 t 作为国际化键 */
 const actionLabels = { notice: '告警通知', itsm: '流程套餐', ai_analysis: 'AI 分析', noise: '标记为噪声' };
+const assignModeLabels = { by_rule: '按规则分派', only_notice: '策略默认通知' };
 
 export default defineComponent({
   name: 'GovernanceResultTable',
@@ -97,6 +98,7 @@ export default defineComponent({
      * @returns {string} 以 ', ' 连接的名称，未匹配时回退为原始标识
      */
     const team = (ids: number[]) => ids.map(id => store.teams.get(id) ?? id).join(', ');
+    const level = (id: number) => severityNames[id] ? t(severityNames[id]) : String(id);
     /**
      * 渲染告警内容单元格的可展开裁决明细
      * @description 汇总压制与降噪原因判定生效状态；非历史视图展开后额外展示压制原因、本条规则动作与最终裁决
@@ -115,12 +117,15 @@ export default defineComponent({
       ];
       const result = sample.result;
       const ai = result?.ai_analysis;
-      /** 本行规则的生效状态：已被压制、部分生效或生效，由生效标记与压制原因共同判定 */
-      const status = !row.effective ? t('已被压制') : reasons.length ? t('部分生效') : t('生效');
+      const scopes = resolveNoiseScopes(result);
+      // 只改属性或兼容旧配置的行也会进入 alerts，不能从空动作推断已接管普通通知。
+      const matched = sample.actions.length || sample.noiseScopes.length ? t('生效') : t('已命中，未返回生效动作');
+      // 当前分类没有生效动作时，整条规则仍可在另一方向生效。只有 suppressed_alerts 表示完全被压制。
+      const status = sample.inactive ? t('已被压制') : reasons.length ? t('部分生效') : matched;
       return (
         <details class='ag-outcome'>
           <summary>
-            {!this.history && (!row.effective || !!reasons.length) && <span class='ag-suppressed'>{status}</span>}
+            {!this.history && (sample.inactive || !!reasons.length) && <span class='ag-suppressed'>{status}</span>}
             <span
               class='ag-ellipsis'
               v-overflow-tips={{ theme: 'dark text-wrap', allowHTML: false }}
@@ -132,12 +137,28 @@ export default defineComponent({
             {sample.content && <p>{sample.content}</p>}
             {!this.history && (
               <>
+                {!!sample.assignMode.length && (
+                  <p>
+                    {t('样本通知来源')} ·{' '}
+                    {sample.assignMode.map(mode => assignModeLabels[mode] ? t(assignModeLabels[mode]) : mode).join(', ')}
+                  </p>
+                )}
+                {!!sample.metrics.length && (
+                  <p>
+                    {t('指标')} · {sample.metrics.map(metric => metric.name || metric.id).join(', ')}
+                  </p>
+                )}
+                {sample.originSeverity != null && sample.severity != null && sample.originSeverity !== sample.severity && (
+                  <p>
+                    {t('等级调整')} · {level(sample.originSeverity)} → {level(sample.severity)}
+                  </p>
+                )}
                 <p>
-                  {t('本条规则')} · {status} {sample.actions.map(key => t(actionLabels[key])).join(', ')}
+                  {t('本条规则')} · {status} {sample.actions.map(key => t(actionLabels[key] ?? key)).join(', ')}
                 </p>
                 {!!sample.noiseScopes.length && (
                   <p>
-                    {t('实际拦截')} · {sample.noiseScopes.map(scope => t(modeNames[scope])).join(', ')}
+                    {t('实际拦截')} · {sample.noiseScopes.map(scope => t(modeNames[scope] ?? scope)).join(', ')}
                   </p>
                 )}
                 {reasons.map(([name, code], i) => (
@@ -149,35 +170,22 @@ export default defineComponent({
                   </p>
                 ))}
                 <b>{t('告警最终裁决')}</b>
-                {result ? (
+                {scopes !== undefined ? (
                   <>
                     <p>
                       {t('实际拦截')} ·{' '}
-                      {result.noise
+                      {scopes === 'all'
                         ? t('全部')
-                        : result.noise_scopes?.map(scope => t(modeNames[scope])).join(', ') || t('无')}
+                        : scopes.map(scope => t(modeNames[scope] ?? scope)).join(', ') || t('无')}
                     </p>
-                    {Array.isArray(result.notice_appointees) && (
-                      <p>
-                        {t('告警组')} · {team(result.notice_appointees) || '--'}
-                      </p>
-                    )}
-                    {result.itsm_actions && (
-                      <p>
-                        {t('流程套餐')} ·{' '}
-                        {Object.keys(result.itsm_actions)
-                          .map(id => store.processes.get(Number(id)) || id)
-                          .join(', ') || '--'}
-                      </p>
-                    )}
                     {ai?.alert_chat_ids && (
                       <p>
-                        {t('告警分析通知给')} · {ai.alert_chat_ids.join(', ')}
+                        {t('告警分析通知给')} · {ai.alert_chat_ids.join(', ') || '--'}
                       </p>
                     )}
                     {ai?.incident_chat_ids && (
                       <p>
-                        {t('故障分析通知给')} · {ai.incident_chat_ids.join(', ')}
+                        {t('故障分析通知给')} · {ai.incident_chat_ids.join(', ') || '--'}
                       </p>
                     )}
                     {ai?.user_groups && (

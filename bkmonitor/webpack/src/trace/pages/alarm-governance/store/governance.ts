@@ -58,8 +58,6 @@ export const useGovernanceStore = defineStore('alarm-governance', () => {
   const lookups = shallowRef<Lookups>({ teams: [], processes: [] });
   /** 匹配字段能力集合 */
   const fields = shallowRef<MatchFields>();
-  /** 开发构建下使用的模拟场景标识 */
-  const mockScenario = shallowRef('');
   /** 首次加载状态 */
   const loading = shallowRef(true);
   /** 列表刷新状态 */
@@ -192,24 +190,19 @@ export const useGovernanceStore = defineStore('alarm-governance', () => {
 
   /**
    * 启动指定空间的治理数据加载
-   * @description 重置状态并绑定新的取消控制器，空间或模拟场景变化时清空筛选条件；校验空间标识后按构建环境
-   * 选择模拟或真实数据源，依次加载权限、候选数据、匹配字段与目录（无查看权限时提前结束）；
-   * 开发构建仅允许切换模拟场景，参数缺失、无效或加载失败都不能改走真实接口
+   * @description 切换空间时清空筛选并中止旧请求，校验空间标识和查看权限后再加载候选数据、匹配字段与目录
    * @param {number} id - 业务空间标识
-   * @param {string} scenario - 开发构建下的模拟场景标识，缺省为 demo，非开发构建忽略
    * @param {Translate} t - 国际化翻译函数
    * @param {boolean} readonly - 是否只读进入，只读时关闭管理权限
    */
-  async function start(id: number, scenario: string, t: Translate, readonly: boolean) {
+  async function start(id: number, t: Translate, readonly: boolean) {
     stop();
     const current = new AbortController();
     controller = current;
     translate = t;
-    const nextScenario = process.env.NODE_ENV === 'development' ? scenario || 'demo' : '';
-    if (id !== bizId.value || nextScenario !== mockScenario.value) {
+    if (id !== bizId.value) {
       filter.value = { group: 0, search: '', mode: '', status: '' };
     }
-    mockScenario.value = nextScenario;
     bizId.value = id;
     loading.value = true;
     refreshing.value = false;
@@ -222,12 +215,7 @@ export const useGovernanceStore = defineStore('alarm-governance', () => {
     fields.value = undefined;
     try {
       if (!Number.isSafeInteger(id) || id === 0 || id === -1) throw new Error(t('业务空间尚未解析，暂时无法加载规则'));
-      // 联调前开发构建只允许切换模拟场景。参数缺失、无效或加载失败都不能改走真实接口。
-      const next =
-        process.env.NODE_ENV === 'development'
-          ? (await import('../mock/source')).mockSource(id, nextScenario, t)
-          : realSource(id, t, current.signal);
-      if (current.signal.aborted) return;
+      const next = realSource(id, t, current.signal);
       source.value = next;
       const perms = await next.permissions();
       if (current.signal.aborted) return;
@@ -247,8 +235,6 @@ export const useGovernanceStore = defineStore('alarm-governance', () => {
   return {
     /** 当前空间绑定的数据源 */
     source,
-    /** 开发构建下使用的模拟场景标识 */
-    mockScenario,
     /** 当前业务空间标识 */
     bizId,
     /** 规则组与规则的目录数据 */
