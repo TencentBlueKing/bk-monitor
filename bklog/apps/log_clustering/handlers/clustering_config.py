@@ -43,6 +43,7 @@ from apps.log_clustering.exceptions import (
     CollectorEsStorageNotExistException,
     CollectorStorageNotExistException,
     DorisStorageNotExistException,
+    QuixClusteringParamsInvalidException,
     RegexTemplateNotExistException,
 )
 from apps.log_clustering.handlers.aiops.config import get_online_clustering_config
@@ -130,6 +131,7 @@ class ClusteringConfigHandler:
         if self._use_quix_clustering(log_index_set):
             return QuixClusteringHandler(log_index_set).enable(params)
 
+        self._check_legacy_replacements(params)
         clustering_config = ClusteringConfig.get_by_index_set_id(index_set_id=index_set_id, raise_exception=False)
 
         if clustering_config:
@@ -241,6 +243,7 @@ class ClusteringConfigHandler:
             log_index_set = LogIndexSet.objects.get(index_set_id=self.index_set_id)
             return QuixClusteringHandler(log_index_set).update(params)
 
+        self._check_legacy_replacements(params)
         params = {
             "index_set_id": self.index_set_id,
             "params": params,
@@ -298,7 +301,16 @@ class ClusteringConfigHandler:
             raise ClusteringAccessNotSupportedException()
         return QuixClusteringHandler(LogIndexSet.objects.get(index_set_id=self.index_set_id))
 
+    @staticmethod
+    def _check_legacy_replacements(params):
+        if "log_replacements" in params:
+            raise QuixClusteringParamsInvalidException(
+                QuixClusteringParamsInvalidException.MESSAGE.format(detail=_("仅 V4 聚类支持配置日志替换规则"))
+            )
+
     def synchronous_update(self, params):
+        if "regex_rule_type" not in params and "log_replacements" in params:
+            return [self.update(params)]
         regex_template_id = params["regex_template_id"]
         if params["regex_rule_type"] == RegexRuleTypeEnum.CUSTOMIZE.value:
             # 当 regex_rule_type 为 customize 时，regex_template_id 设为0，predefined_varibles 按前端的传的保存
