@@ -115,12 +115,7 @@ export default defineComponent({
     const { t } = useLocale();
 
     // 复用组合式导航逻辑（含空间切换、菜单高亮、外部版菜单计算等）
-    const navMenu = useNavMenu({
-      t,
-      bkInfo: (window as any).$bkInfo,
-      http: (window as any).$http,
-      emit,
-    });
+    const navMenu = useNavMenu({ t });
 
     // 组件本地状态：仅保存视图 UI 状态，业务状态统一走 store
     const state = reactive({

@@ -40,7 +40,9 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { Z_INDEX_LAYERS } from '@/shared/global/overlay/z-index-manager.js';
 import ValidateUserSelector from '@/shared/ui/user-selector/index';
 import useLocale from '@/shared/composables/use-locale';
+import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
 import useRouter from '@/shared/composables/use-router';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 
 
 
@@ -96,10 +98,19 @@ export default defineComponent({
     const isK8sDeploy = computed(() => useGlobalsStore().globalsData?.is_k8s_deploy); // 是否k8s部署
     const isShowCommon = computed(() => router.currentRoute?.params?.linkId && editInitLinkType.value === 'common'); // 是否展示内网链路
 
+    const readForm = () => ({
+      ...formData.value,
+      hosts: formData.value.hosts.map(({ keyId: _keyId, ...host }: Record<string, unknown>) => host),
+    });
+    const detector = createChangeDetector(readForm);
+    usePageChangeDetector(detector);
+
     // 初始化表单数据
     const init = async () => {
       const linkId = router.currentRoute?.params?.linkId;
       if (linkId) {
+        const pending = createChangeDetector(readForm);
+        pending.captureBaseline();
         try {
           basicLoading.value = true;
           const res = await ServicesInstance.extractManage.getLogExtractLinkDetail({
@@ -114,9 +125,11 @@ export default defineComponent({
           if (data.link_type === 'qcloud_cos') {
             data.qcloud_secret_key = res.qcloud_secret_key || '******';
           }
+          const edited = pending.hasChanges();
           Object.assign(formData.value, data);
           basicLoading.value = false;
           editInitLinkType.value = formData.value.link_type;
+          if (!edited) detector.captureBaseline();
         } catch (e) {
           console.warn(e);
           router.push({ name: 'extract-link-list', query: { spaceUid: store.spaceUid } });
@@ -125,8 +138,11 @@ export default defineComponent({
             isDisableCommon.value = true;
           }
         }
-      } else if (isK8sDeploy.value) {
-        formData.value.link_type = 'qcloud_cos';
+      } else {
+        if (isK8sDeploy.value) {
+          formData.value.link_type = 'qcloud_cos';
+        }
+        detector.captureBaseline();
       }
     };
 

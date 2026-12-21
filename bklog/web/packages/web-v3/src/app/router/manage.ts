@@ -222,6 +222,7 @@ const getManageRoutes = (): RouteRecordRaw[] => [
                 name: 'manage-collection',
                 meta: {
                   title: '日志采集',
+                  readOnlyDetail: true,
                   needBack: true,
                   backName: 'collection-item',
                   navId: 'log-collection',
@@ -337,6 +338,7 @@ const getManageRoutes = (): RouteRecordRaw[] => [
                 name: 'log-index-set-manage',
                 meta: {
                   title: '日志采集',
+                  readOnlyDetail: true,
                   needBack: true,
                   backName: 'log-index-set-list',
                   navId: 'log-collection',
@@ -436,6 +438,7 @@ const getManageRoutes = (): RouteRecordRaw[] => [
             name: 'bkdata-index-set-manage',
             meta: {
               title: '计算平台',
+              readOnlyDetail: true,
               needBack: true,
               backName: 'bkdata-index-set-list',
               navId: 'bk-data-collection',
@@ -503,6 +506,7 @@ const getManageRoutes = (): RouteRecordRaw[] => [
             name: 'es-index-set-manage',
             meta: {
               title: '第三方ES',
+              readOnlyDetail: true,
               needBack: true,
               backName: 'es-index-set-list',
               navId: 'es-collection',
@@ -594,6 +598,7 @@ const getManageRoutes = (): RouteRecordRaw[] => [
             name: 'custom-report-detail',
             meta: {
               title: '自定义上报',
+              readOnlyDetail: true,
               needBack: true,
               backName: 'custom-report-list',
               navId: 'custom-report',
@@ -912,6 +917,7 @@ const getManageRoutes = (): RouteRecordRaw[] => [
             name: 'bkdata-track-manage',
             meta: {
               title: '数据平台接入',
+              readOnlyDetail: true,
               needBack: true,
               backName: 'bkdata-track-list',
               navId: 'bk-data-track',

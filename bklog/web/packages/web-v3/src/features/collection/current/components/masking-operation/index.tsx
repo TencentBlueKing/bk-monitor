@@ -39,6 +39,8 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { Z_INDEX_LAYERS } from '@/shared/global/overlay/z-index-manager.js';
 import MaskingField from '@/features/masking/components/masking-field';
 import useLocale from '@/shared/composables/use-locale';
+import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 
 import { useRoute, useRouter } from "vue-router";
 
@@ -65,6 +67,13 @@ export default defineComponent({
     const collectData = ref<IMaskingCollectData>({});
     // MaskingField 在 created 阶段请求数据且不监听 collectData，需等待真实 index_set_id 就绪后再挂载。
     const isCollectDataReady = ref(false);
+    const detector = createChangeDetector(() => maskingFieldRef.value.getQueryConfigParams());
+    usePageChangeDetector({
+      hasChanges: () => {
+        const field = maskingFieldRef.value;
+        return !field || field.isShowRuleSideslider || submitLoading.value || detector.hasChanges();
+      },
+    });
 
     const typeKey = computed(() => String(route.query.typeKey || ''));
     const isCollectMaskingRoute = computed(() => route.name === 'collectMasking');
@@ -193,6 +202,7 @@ export default defineComponent({
               collectData={collectData.value}
               isHiddenSyncNum={isHiddenSyncNum.value}
               isIndexSetMasking={isCollectMasking.value}
+              onInitEditComparedData={detector.captureBaseline}
               onChangeData={() => submitSelectRule()}
             />
           )}

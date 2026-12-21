@@ -1025,7 +1025,7 @@ import { ServicesInstance } from '@/platform/services';
   import useFullscreenLoading from '@/shared/composables/use-fullscreen-loading';
 
   import * as authorityMap from '../../../shared/lib/authority-map';
-  import { deepEqual } from '../../../shared/lib/util';
+  import { createChangeDetector } from '@/shared/lib/change-detector';
   import {
     DEFAULT_EXPAND_DEPTH,
     EXT_JSON_EXPAND_DEPTH_TOGGLE,
@@ -1262,11 +1262,8 @@ import { ServicesInstance } from '@/platform/services';
         catchEtlConfig: '',
         catchFields: [],
         isFinishCatchFrom: false,
-        /** 编辑时最后的参数判断 */
-        editComparedData: {
-          isLogOriginLast: false,
-          comparedVal: {},
-        },
+        changeDetector: createChangeDetector(() => this.getFieldChangeState()),
+        sampleDetector: createChangeDetector(() => ({ log: this.logOriginal, path: this.pathExample })),
         enLabelWidth: 180,
         fieldNameList: [],
         templateKeyWord: '',
@@ -1571,14 +1568,17 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       }
     },
     async mounted() {
+      if (!this.isSetEdit) this.sampleDetector.captureBaseline();
       // 清洗列表进入
       if (this.isCleanField) {
+        this.changeDetector.captureBaseline();
         this.initCleanItem();
         return;
       }
 
       // 清洗模板进入
       if (this.isTempField) {
+        this.changeDetector.captureBaseline();
         this.initCleanTemp();
         return;
       }
@@ -1598,6 +1598,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
 
       // 采集项编辑进入
       this.getDetail();
+      this.$nextTick(() => this.changeDetector.captureBaseline());
       let collectorID;
       if (this.exportCollectObj.syncType.includes('field_clear_config')) {
         collectorID = this.exportCollectObj.collectID;
@@ -1660,11 +1661,13 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
             if (data.length) {
               this.cleanCollectorList = data;
               if (this.isEditCleanItem) {
+                const untouched = !this.changeDetector.hasChanges();
                 if (this.isSetEdit) {
                   this.cleanCollector = this.setId;
                 } else {
                   this.cleanCollector = this.$route.params.collectorId;
                 }
+                if (untouched) this.$nextTick(() => this.changeDetector.captureBaseline());
               } else this.basicLoading = false;
             } else this.basicLoading = false;
           })
@@ -1688,7 +1691,9 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
             })
             .then(res => {
               if (res.data) {
+                const untouched = !this.changeDetector.hasChanges();
                 this.setTempDetail(res.data);
+                if (untouched) this.$nextTick(() => this.changeDetector.captureBaseline());
               }
             })
             .finally(() => {
@@ -2472,12 +2477,6 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
           .finally(() => {
             this.isExtracting = false;
             this.catchEtlConfig = this.params.etl_config;
-            this.$nextTick(() => {
-              if (!this.editComparedData.isLogOriginLast && this.isFinishCreateStep) {
-                this.editComparedData.isLogOriginLast = true;
-                this.editComparedData.comparedVal = this.getSubmitParams();
-              }
-            });
           });
       },
       savaFormData() {
@@ -2506,6 +2505,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
               this.jsonText = data.origin || {};
               this.pathExample = this.jsonText.filename;
               this.logOriginal = data.etl.data || '';
+              if (!this.isSetEdit) this.sampleDetector.captureBaseline();
               if (this.logOriginal) {
                 this.requestEtlPreview(type);
               }
@@ -2596,6 +2596,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
             },
           })
           .then(res => {
+            const untouched = !this.changeDetector.hasChanges();
             if (res.data) {
               const { clean_type: cleanType, etl_params: etlParams, etl_fields: etlFields } = res.data;
               this.formData.fields.splice(0, this.formData.fields.length);
@@ -2649,10 +2650,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
                 this.defaultParticipleStr = etlParams.original_text_tokenize_on_chars;
               }
             }
-            // 暂存信息可能为空 对比项仍需赋值
-            if (this.isFinishCreateStep) {
-              this.editComparedData.comparedVal = this.getSubmitParams();
-            }
+            if (untouched) this.$nextTick(() => this.changeDetector.captureBaseline());
           })
           .finally(() => {
             this.basicLoading = false;
@@ -2668,7 +2666,9 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
           .then(async res => {
             if (res.data) {
               useCollectionStore().setCurCollect(res.data);
+              const untouched = !this.changeDetector.hasChanges();
               this.getDetail();
+              if (untouched) this.$nextTick(() => this.changeDetector.captureBaseline());
               await this.getCleanStash(id);
               this.getDataLog('init');
             }
@@ -2895,16 +2895,36 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         };
         return data;
       },
-      /** 判断是否有更改过值 */
-      getIsUpdateSubmitValue() {
-        // 如果还在初始化的时候快速切换其他导航则直接跳转 不进行数据修改判断
-        if (this.basicLoading) return false;
-        const fieldTableData = this.getNotParticipleFieldTableData();
-        const editParams = this.editComparedData.comparedVal;
-        const params = this.getSubmitParams(fieldTableData);
-        editParams.etl_fields = this.getFieldComparedKeys(editParams.etl_fields);
-        params.etl_fields = this.getFieldComparedKeys(params.etl_fields);
-        return !deepEqual(editParams, params);
+      // 表格内部持有编辑中的字段；只读取配置，不把异步预览值、内置字段或校验状态算作修改。
+      getFieldChangeState() {
+        const fields = this.$refs.fieldTable.tableList
+          .filter(field => !field.is_built_in && !field.is_objectKey)
+          .map(field => ({
+            field_name: field.field_name,
+            alias_name: field.alias_name,
+            field_type: field.field_type,
+            is_analyzed: field.is_analyzed,
+            tokenize_on_chars: field.tokenize_on_chars,
+            is_case_sensitive: field.is_case_sensitive,
+            is_delete: field.is_delete,
+            option: field.option,
+          }));
+        return {
+          formData: { ...this.formData, fields },
+          params: this.params,
+          cleanCollector: this.cleanCollector,
+          activePanel: this.activePanel,
+          enableMetaData: this.enableMetaData,
+          metaDataList: this.metaDataList,
+          expandDepthSelect: this.expandDepthSelect,
+          originParticipleState: this.originParticipleState,
+          visibleBkBiz: this.visibleBkBiz,
+          saveTempName: this.saveTempName,
+        };
+      },
+      getIsUpdateSubmitValue(leavingPage = false) {
+        if (this.basicLoading) return leavingPage;
+        return this.changeDetector.hasChanges() || (leavingPage && this.sampleDetector.hasChanges());
       },
       getNotParticipleFieldTableData() {
         const fieldsData = this.$refs.fieldTable.getData() || [];
@@ -2935,32 +2955,6 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         });
         Object.assign(fieldsData, result);
         return fieldsData;
-      },
-      /** 最后字段对比的对象 */
-      getFieldComparedKeys(fields) {
-        const fieldComparedKeys = [
-          'field_name',
-          'field_type',
-          'is_analyzed',
-          'tokenize_on_chars',
-          'is_case_sensitive',
-          'is_delete',
-          'option',
-        ];
-        return fields.map(item =>
-          Object.entries(item).reduce((acc, [fKey, fVal]) => {
-            if (fieldComparedKeys.includes(fKey)) {
-              acc[fKey] = fVal;
-              if (fKey === 'option') {
-                acc[fKey] = {
-                  time_format: fKey.time_format,
-                  time_zone: fKey.time_zone,
-                };
-              }
-            }
-            return acc;
-          }, {}),
-        );
       },
       /** 获取fields */
       async requestFields(indexSetId) {

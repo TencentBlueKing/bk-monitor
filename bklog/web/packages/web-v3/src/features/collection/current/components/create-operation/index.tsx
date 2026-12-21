@@ -32,6 +32,8 @@ import { Steps as TSteps, StepItem as TStepItem } from 'tdesign-vue-next';
 import { defineAsyncComponent, defineComponent, onBeforeUnmount, onMounted, ref, computed, watch, nextTick } from 'vue';
 
 import useLocale from '@/shared/composables/use-locale';
+import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 import { useRoute, useRouter } from 'vue-router';
 import { CollectionStepFormSkeleton } from '@/shared/ui/loading/route-view-skeleton';
 import { useCollectList } from '../../hook/useCollectList';
@@ -207,6 +209,19 @@ export default defineComponent({
     const pollingTimer = ref<number | null>(null);
     /** 当前步骤组件的 ref */
     const currentStepRef = ref<any>(null);
+    // 脱敏独立页由自身注册检测器；其余步骤只复用现有的变更判断。
+    if (!isMaskingRoute.value) {
+      const category = createChangeDetector(() => typeKey.value);
+      category.captureBaseline();
+      usePageChangeDetector({
+        hasChanges: () => {
+          const key = currentStep.value.find(item => item.icon === step.value)?.key;
+          if (key === 'classify') return category.hasChanges();
+          if (key === 'bkdata') return currentStepRef.value?.hasPageChanges?.() !== false;
+          return currentStepRef.value?.hasConfigChanged?.(true) !== false;
+        },
+      });
+    }
     /** 切换步骤时的 loading 状态 */
     const isChangeStepLoading = ref(false);
 

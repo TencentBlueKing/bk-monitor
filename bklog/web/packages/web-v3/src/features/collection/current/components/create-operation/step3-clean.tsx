@@ -27,7 +27,7 @@
 import { runDialogConfirmation, isDialogConfirming } from '@/shared/ui/dialog/run-dialog-confirmation';
 import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { cloneDeep } from 'lodash-es';
-import { defineAsyncComponent, defineComponent, ref, onMounted, computed, onBeforeUnmount, watch } from 'vue';
+import { defineAsyncComponent, defineComponent, ref, onMounted, computed, onBeforeUnmount, watch, nextTick } from 'vue';
 import { Alert as TAlert, Select as TSelect } from 'tdesign-vue-next';
 import { Switch as TSwitch, RadioGroup as TRadioGroup, Radio as TRadio, Checkbox as TCheckbox } from 'tdesign-vue-next';
 import { Button as TButton, Dialog as TDialog, MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
@@ -56,6 +56,8 @@ import { useOperation } from '../../hook/useOperation';
 import { useCollectList } from '../../hook/useCollectList';
 import { showCollectSaveFailure, showMessage, showUnshownRequestError, visibleScopeSelectList } from '../../utils';
 import { deepClone, deepEqual, judgeNumber, MAX_INT_VALUE } from '@/shared/lib/util';
+import { createChangeDetector } from '@/shared/lib/change-detector';
+import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
 import { resolveCleanTemplateDraft } from '@/features/management/manage-v2/utils/clean-template';
 import FieldList from '../business-comp/step3/field-list';
 import InfoTips from '../common-comp/info-tips';
@@ -157,10 +159,6 @@ export default defineComponent({
     const fieldListRef = ref();
     const grokModeEnabled = ref(true);
     let isUnmounted = false;
-    /**
-     * 初始表单数据快照，用于对比是否有变更
-     */
-    const initialFormData = ref<CleanFormState | null>(null);
     /** 模板核心配置快照，仅用于判断保存模板时是否需要同步提醒 */
     const initialTemplateConfigSnapshot = ref<TemplateConfigSnapshot | null>(null);
 
@@ -615,16 +613,29 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
       }
     };
 
-    /**
-     * 保存初始表单数据快照
-     */
-    const saveInitialFormData = () => {
-      initialFormData.value = structuredClone({
-        ...formData.value,
-        expandDepthSelect: expandDepthSelect.value,
-      });
-      initialCleanTemplateId.value = getSubmitCleanTemplateId();
-    };
+    const changeDetector = createChangeDetector(() => ({
+      formData: formData.value,
+      cleaningMode: cleaningMode.value,
+      cleanRuleMode: cleanRuleMode.value,
+      cleanTemplateId: getSubmitCleanTemplateId(),
+      collectorId: cleanCollectorId.value,
+      delimiter: delimiter.value,
+      grokModeEnabled: grokModeEnabled.value,
+      enableMetaData: enableMetaData.value,
+      originParticipleState: originParticipleState.value,
+      expandDepthSelect: expandDepthSelect.value,
+      visibleBkBiz: visibleBkBiz.value,
+      templateName: templateName.value,
+      templateDescription: templateDescription.value,
+    }));
+    // 样例会独立刷新，只更新样例快照，不覆盖用户已经编辑的清洗配置。
+    const sampleDetector = createChangeDetector(() => ({ log: logOriginal.value, path: pathExample.value }));
+    const hasConfigChanged = (leavingPage = false) =>
+      (leavingPage && (basicLoading.value || sampleDetector.hasChanges())) || changeDetector.hasChanges();
+    if (props.isCleanField || props.isTempField) {
+      // 独立清洗页面没有采集向导父组件，仅复用已有的切空间确认。
+      usePageChangeDetector({ hasChanges: () => hasConfigChanged(true) });
+    }
 
     /** 构造模板实际提交的清洗参数，保证变更判断与提交口径一致 */
     const buildTemplateEtlParams = (): EtlParams => {
@@ -671,27 +682,20 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
       initialTemplateConfigSnapshot.value === null ||
       !deepEqual(getTemplateConfigSnapshot(), initialTemplateConfigSnapshot.value);
 
-    /**
-     * 判断配置是否有变更
-     */
-    const hasConfigChanged = () => {
-      return (
-        !deepEqual({ ...formData.value, expandDepthSelect: expandDepthSelect.value }, initialFormData.value) ||
-        getSubmitCleanTemplateId() !== initialCleanTemplateId.value
-      );
-    };
-
     const isEditCleanItem = computed(() => route.name === 'clean-edit' || route.name === 'v2-clean-edit');
 
     // 用于追踪 separator_regexp 的变化，确保响应式更新
     const separatorRegexp = computed(() => formData.value.etl_params.separator_regexp);
 
     onMounted(async () => {
+      sampleDetector.captureBaseline();
       // 清洗列表进入
       if (props.isCleanField) {
         initCleanItem();
         if (isEditCleanItem.value) {
           await handleCollectorChange(Number(route.params.collectorId));
+        } else {
+          changeDetector.captureBaseline();
         }
         return;
       }
@@ -699,7 +703,8 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
       if (props.isTempField) {
         cleaningMode.value = 'bk_log_json';
         initCleanItem();
-        isEditTemp.value && initCleanTemp();
+        if (isEditTemp.value) initCleanTemp();
+        else changeDetector.captureBaseline();
         return;
       }
       const id = isUpdate.value ? route.params.collectorId : route.query.collectorId;
@@ -757,6 +762,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
           if (res.data) {
             setTempDetail(resolveCleanTemplateDraft(res.data));
             saveInitialTemplateConfigSnapshot();
+            nextTick(changeDetector.captureBaseline);
           }
         })
         .finally(() => {
@@ -772,18 +778,24 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
             collector_config_id: id,
           },
         });
+        const untouched = !changeDetector.hasChanges();
         if (res.data) {
           const { etl_params } = res.data;
           applyEtlConfigToForm(res.data);
           formData.value.visible_bk_biz_id = res.data.visible_bk_biz_id ?? [];
           visibleBkBiz.value = res.data.visible_bk_biz_id ?? [];
+          // 模板关联同步写入后会等待详情；分段记录基线，避免吞掉等待期间的输入。
+          if (untouched) nextTick(changeDetector.captureBaseline);
           await restoreCleanTemplateAssociation(res.data.clean_template_id);
+          const beforeDepthInit = untouched && !changeDetector.hasChanges();
           initExpandDepthFromEtlParams(etl_params);
+          if (beforeDepthInit) nextTick(changeDetector.captureBaseline);
           cacheTemplateData.value = deepClone(formData.value);
           return;
         }
         formData.value.etl_params.retain_original_text = true;
         formData.value.etl_params.enable_retain_content = true;
+        if (untouched) nextTick(changeDetector.captureBaseline);
         cacheTemplateData.value = deepClone(formData.value);
       } catch (error) {
         console.log(error);
@@ -810,8 +822,10 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
         ...props.configData,
         etl_fields: eltField,
       };
-      // 保存初始表单数据快照
-      saveInitialFormData();
+      initialCleanTemplateId.value = getSubmitCleanTemplateId();
+      // 新增清洗时，主动选择采集项及其联动回填都属于用户修改。
+      const initializing = !props.isCleanField || isEditCleanItem.value;
+      if (initializing) changeDetector.captureBaseline();
       if (!id) {
         return;
       }
@@ -824,6 +838,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
             return;
           }
           if (res.data) {
+            const untouched = initializing && !changeDetector.hasChanges();
             // 克隆时不覆盖curCollect，避免把第一步创建的新采集项ID覆盖为旧ID
             if (!props.isClone) {
               useCollectionStore().setCurCollect(res.data);
@@ -886,13 +901,14 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
               etl_fields: copyFields.filter((item: { is_built_in: any; }) => !item.is_built_in),
             };
             initExpandDepthFromEtlParams(formData.value.etl_params);
+            if (untouched) nextTick(changeDetector.captureBaseline);
             await restoreCleanTemplateAssociation(res.data.clean_template_id);
             cacheTemplateData.value = deepClone(formData.value);
 
             if (props.isEdit || props.isClone || props.isCleanField) {
               getDataLog('init');
               await getCleanStash(id);
-              saveInitialFormData();
+              initialCleanTemplateId.value = getSubmitCleanTemplateId();
             }
           }
         })
@@ -1250,6 +1266,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
             jsonText.value = data.origin || {};
             pathExample.value = jsonText.value.filename;
             logOriginal.value = data.etl.data || '';
+            sampleDetector.captureBaseline();
             copyBuiltField.value.forEach(item => {
               const fieldName = item.field_name;
               if (fieldName) {

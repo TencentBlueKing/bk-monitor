@@ -71,7 +71,7 @@ export default defineComponent({
     const store = useApplicationStore();
     const route = useRoute();
     const router = useRouter();
-    const navMenu = useNavMenu({ t, bkInfo: (window as any).bkInfo, http: (window as any).$http, emit });
+    const navMenu = useNavMenu({ t });
 
     const mySpaceList = navMenu.mySpaceList;
     const checkSpaceChange = navMenu.checkSpaceChange;
@@ -393,19 +393,19 @@ export default defineComponent({
 
     // 点击业务选项
     const handleClickMenuItem = (space: any) => {
-      debounceUpdateRouter(space);
       try {
         if (props.isExternalAuth) {
+          debounceUpdateRouter(space);
           exterlAuthSpaceName.value = space.space_name;
           emit('space-change', space.space_uid);
           return;
         }
         navMenu.isFirstLoad.value = false;
-        checkSpaceChange(space.space_uid);
-        // 更新常用业务缓存
-        if (space.id) {
-          updateCacheBizId(Number(space.id));
-        }
+        checkSpaceChange(space.space_uid, () => {
+          // needBack 由导航栏直接返回列表，不能再调度一次当前页的路由更新。
+          if (!route.meta.needBack || store.spaceResolveFailed) debounceUpdateRouter(space);
+          if (space.id) updateCacheBizId(Number(space.id));
+        });
       } catch (error) {
         console.warn(error);
       } finally {

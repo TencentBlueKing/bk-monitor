@@ -37,6 +37,7 @@ import { Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { defineComponent, ref, watch, computed, type PropType } from 'vue';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 
 import useLocale from '@/shared/composables/use-locale';
 
@@ -211,7 +212,7 @@ export default defineComponent({
   },
   emits: ['next', 'prev', 'cancel'],
 
-  setup(props, { emit }) {
+  setup(props, { emit, expose }) {
     // ==================== 基础依赖 ====================
     const { t } = useLocale();
     const route = useRoute();
@@ -281,6 +282,12 @@ export default defineComponent({
       target_fields: [],
       sort_fields: [],
       parent_index_set_ids: [],
+    });
+    const detector = createChangeDetector(() => ({ config: configData.value, timeIndex: timeIndex.value }));
+    if (!props.isEdit) detector.captureBaseline();
+    // 仅切空间读取，不向采集步骤新增保存提示。
+    expose({
+      hasPageChanges: () => loading.value || submitLoading.value || isShowDialog.value || detector.hasChanges(),
     });
 
     const skeletonConfig = {
@@ -556,6 +563,7 @@ export default defineComponent({
             time_field_unit,
           };
         }
+        detector.captureBaseline();
 
         /**
          * 如果有索引，初始化显示列表和字段选择列表
@@ -600,6 +608,7 @@ export default defineComponent({
           }
 
           // 处理路由参数设置默认集群（仅新建模式）
+          const untouched = !detector.hasChanges();
           const targetClusterId = route.query.cluster;
           if (targetClusterId) {
             const numericClusterId = Number(targetClusterId);
@@ -621,6 +630,7 @@ export default defineComponent({
              */
             configData.value.storage_cluster_id = clusterList.value[0]?.storage_cluster_id ?? null;
           }
+          if (untouched) detector.captureBaseline();
         }
       } catch (error) {
         console.log('获取集群列表失败:', error);

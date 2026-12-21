@@ -38,7 +38,7 @@ import { Component as tsc } from 'vue-tsx-support';
 
 
 
-import { deepEqual } from '../../../shared/lib/util';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 import MaskingField from '../../masking/components/masking-field';
 
 import './step-masking.scss';
@@ -63,7 +63,7 @@ export default class StepMasking extends tsc<IProps> {
   /** 应用模式下 是否请求了接口 */
   isApplicationSubmit = false;
 
-  editComparedData = {};
+  changeDetector: ReturnType<typeof createChangeDetector> | null = null;
 
   @Ref('maskingField') private readonly maskingFieldRef!: HTMLElement; // 移动到分组实例
 
@@ -89,18 +89,17 @@ export default class StepMasking extends tsc<IProps> {
   }
 
   initEditCompared() {
-    if (this.isFinishCreateStep) {
-      this.editComparedData = (this.maskingFieldRef as any).getQueryConfigParams();
-    }
+    this.changeDetector = createChangeDetector(() => (this.maskingFieldRef as any).getQueryConfigParams());
+    this.changeDetector.captureBaseline();
   }
 
-  getIsUpdateSubmitValue() {
-    // 如果还在初始化的时候快速切换其他导航则直接跳转 不进行数据修改判断
-    if ((this.maskingFieldRef as any).tableLoading) {
-      return false;
+  getIsUpdateSubmitValue(leavingPage = false) {
+    const field = this.maskingFieldRef as any;
+    if (!field || field.tableLoading) {
+      return leavingPage;
     }
-    const params = (this.maskingFieldRef as any).getQueryConfigParams();
-    return !deepEqual(this.editComparedData, params);
+    if (leavingPage && (this.submitLoading || field.isShowRuleSideslider)) return true;
+    return this.changeDetector?.hasChanges() ?? true;
   }
 
   /** 导航切换提交函数 */

@@ -51,7 +51,7 @@ import { showClusterSelectError } from '@/shared/lib/collector-api-error';
 import { getFormValidateMessage } from '../../save-failure';
 import { showCollectSaveFailure, showMessage, showUnshownRequestError } from '../../utils';
 import ClusterTable from '../business-comp/step4/cluster-table';
-import { deepEqual } from '@/shared/lib/util';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 
 import { isCollectionEditRoute } from './route-utils';
 
@@ -148,10 +148,6 @@ export default defineComponent({
       ...normalizeStorageFields(props.configData),
     });
     const cleanStash = ref({});
-    /**
-     * 初始表单数据快照，用于对比是否有变更
-     */
-    const initialFormData = ref<StorageFormState | null>(null);
 
     const bkBizId = computed(() => store.bkBizId);
     const spaceUid = computed(() => store.spaceUid);
@@ -315,19 +311,17 @@ export default defineComponent({
      */
     const isUpdate = computed(() => isCollectionEditRoute(route.name) && props.isEdit);
 
-    /**
-     * 保存初始表单数据快照
-     */
-    const saveInitialFormData = () => {
-      initialFormData.value = structuredClone(formData.value);
-    };
-
-    /**
-     * 判断配置是否有变更
-     */
-    const hasConfigChanged = () => {
-      return initialFormData.value !== null && !deepEqual(formData.value, initialFormData.value);
-    };
+    // 清洗缓存只回填上一步的数据，不能覆盖等待期间用户已修改的存储配置。
+    const changeDetector = createChangeDetector(() => ({
+      clusterType: activeTab.value,
+      clusterId: clusterSelect.value,
+      retention: formData.value.retention,
+      allocationMinDays: formData.value.allocation_min_days,
+      storageReplies: formData.value.storage_replies,
+      esShards: formData.value.es_shards,
+    }));
+    let initializing = true;
+    const hasConfigChanged = (leavingPage = false) => initializing ? leavingPage : changeDetector.hasChanges();
 
     /** 是否为编辑模式 */
     const isEditMode = computed(() => isCollectionEditRoute(route.name));
@@ -465,10 +459,11 @@ export default defineComponent({
           });
       }
       await handleTabClick(clusterType ?? activeTab.value, true);
+      changeDetector.captureBaseline();
       if (!isCustomReport.value) {
         await getCleanStash();
       }
-      saveInitialFormData();
+      initializing = false;
     });
 
     /**

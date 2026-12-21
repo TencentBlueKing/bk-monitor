@@ -522,6 +522,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
   import { projectManages, random, deepEqual } from '@/shared/lib/util';
+  import { createChangeDetector } from '@/shared/lib/change-detector';
   import LogIpSelector, { toTransformNode, toSelectorNode } from '@/features/collection/ip-selector/log-ip-selector';
   import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
   import ContainerSvg from '@/shared/assets/images/container-icons/Container.svg';
@@ -750,6 +751,13 @@ import { ServicesInstance } from '@/platform/services';
         globals: {},
         localParams: {}, // 缓存的初始数据 用于对比编辑时表单是否有属性更改
         editComparedData: {}, // 编辑保存时 保存不判断基本信息 去除基本信息后的所有值
+        // 只用于离开确认，提交与下发仍使用原有的参数快照。
+        changeDetector: createChangeDetector(() => ({
+          formData: this.formData,
+          currentEnvironment: this.currentEnvironment,
+          isYaml: this.isYaml,
+          yamlFormData: this.yamlFormData,
+        })),
         showIpSelectorDialog: false,
         collectTargetTarget: {
           // 已(动态)选择 静态主机 节点 服务模板 集群模板
@@ -965,6 +973,7 @@ import { ServicesInstance } from '@/platform/services';
           }
         });
       }
+      this.$nextTick(() => this.changeDetector.captureBaseline());
     },
     methods: {
       handleIndexImportClick() {
@@ -980,7 +989,9 @@ import { ServicesInstance } from '@/platform/services';
           });
           this.linkConfigurationList = res.data.filter(item => item.is_active);
           if (this.linkConfigurationList.length && !this.isCloneOrUpdate) {
+            const untouched = !this.changeDetector.hasChanges();
             this.formData.data_link_id = this.linkConfigurationList[0].data_link_id;
+            if (untouched) this.changeDetector.captureBaseline();
           }
         } catch (e) {
           console.warn(e);
@@ -1751,8 +1762,7 @@ import { ServicesInstance } from '@/platform/services';
       },
       /** 判断是否有改值 */
       getIsUpdateSubmitValue() {
-        const params = this.handleParams(true);
-        return !deepEqual(this.localParams, params);
+        return this.changeDetector.hasChanges();
       },
       /**
        * @desc: 用户操作合并form数据

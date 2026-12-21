@@ -120,6 +120,7 @@ import { ServicesInstance } from '@/platform/services';
   import advanceCleanLand from '@/features/collection/access/advance-clean-land';
   import AuthContainerPage from '@/shared/ui/common/auth-container-page';
   import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
+  import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
 
 
   import * as authorityMap from '../../../shared/lib/authority-map';
@@ -247,13 +248,19 @@ import { ServicesInstance } from '@/platform/services';
       },
     },
     created() {
+      usePageChangeDetector({ hasChanges: this.hasPageChanges });
       this.initPage();
     },
 
     beforeRouteLeave(to, from, next) {
       if (!this.isSubmit && !this.isSwitch && !this.showRouterLeaveTip) {
+        if (!this.hasPageChanges()) {
+          next();
+          return;
+        }
         showConfirmation({
           title: this.$t('是否放弃本次操作？'),
+          cancelFn: () => next(false),
           confirmFn: () => {
             next();
           },
@@ -269,6 +276,9 @@ import { ServicesInstance } from '@/platform/services';
       next();
     },
     methods: {
+      hasPageChanges() {
+        return this.containerLoading || this.$refs.currentRef?.getIsUpdateSubmitValue?.(true) !== false;
+      },
       // 先校验页面权限再初始化
       async initPage() {
         try {

@@ -278,7 +278,7 @@ import { ServicesInstance } from '@/platform/services';
       handleNavClick(item) {
         if (item.id === this.currentChoice) return;
 
-        if (this.isSubmit) {
+        if (this.isSubmit || this.$refs.clusterRef?.getIsChangeRule?.() === false) {
           this.currentChoice = item.id;
           this.showComponent = item.componentsName;
           this.isSubmit = false;
@@ -344,7 +344,7 @@ import { ServicesInstance } from '@/platform/services';
         return true;
       },
       closeSetting() {
-        if (this.isSubmit || !this.$refs.clusterRef.getIsChangeRule()) {
+        if (this.isSubmit || this.$refs.clusterRef?.getIsChangeRule?.() === false) {
           this.isOpenPage = false;
           return;
         }

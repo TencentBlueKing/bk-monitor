@@ -31,6 +31,7 @@
   >
     <article class="article">
       <step-field
+        ref="fieldRef"
         :is-temp-field="true"
         @change-submit="changeSubmit"
       />
@@ -43,6 +44,7 @@
 import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { mapState as mapPiniaState } from 'pinia';
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
 
   import stepField from '@/features/collection/access/step-field';
 
@@ -62,10 +64,14 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
       }),
     },
 
+    created() {
+      usePageChangeDetector({ hasChanges: this.hasPageChanges });
+    },
     beforeRouteLeave(to, from, next) {
-      if (!this.isSubmit && !this.showRouterLeaveTip) {
+      if (!this.isSubmit && !this.showRouterLeaveTip && this.hasPageChanges()) {
         showConfirmation({
           title: this.$t('是否放弃本次操作？'),
+          cancelFn: () => next(false),
           confirmFn: () => {
             next();
           },
@@ -76,6 +82,9 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
     },
     methods: {
       renderDrawerInlineFormSkeleton,
+      hasPageChanges() {
+        return this.$refs.fieldRef?.getIsUpdateSubmitValue?.(true) !== false;
+      },
       changeSubmit(isSubmit) {
         this.isSubmit = isSubmit;
       },

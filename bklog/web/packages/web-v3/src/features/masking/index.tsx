@@ -29,6 +29,8 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 import { MessagePlugin as TDesignMessage, Button as Button } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 import { includesValue } from '@/shared/utils/typed-record';
+import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 
 import { Component, Ref } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
@@ -55,9 +57,15 @@ export default class FieldMaskingSeparate extends tsc<IProps> {
     index_set_id: '',
   };
 
-  @Ref('maskingField') private readonly maskingFieldRef!: HTMLElement; // 移动到分组实例
+  @Ref('maskingField') private readonly maskingFieldRef!: MaskingField;
+  private detector!: ReturnType<typeof createChangeDetector>;
 
   created() {
+    this.detector = createChangeDetector(() => this.maskingFieldRef.getQueryConfigParams());
+    usePageChangeDetector({
+      hasChanges: () => !this.maskingFieldRef || this.maskingFieldRef.isShowRuleSideslider ||
+        this.submitLoading || this.detector.hasChanges(),
+    });
     this.curCollect = {
       index_set_id: this.$route.params.indexSetId,
     };
@@ -128,6 +136,7 @@ export default class FieldMaskingSeparate extends tsc<IProps> {
             collectData={this.curCollect}
             isHiddenSyncNum={this.isHiddenSyncNum}
             isIndexSetMasking={false}
+            onInitEditComparedData={() => this.detector.captureBaseline()}
             onChangeData={() => this.submitSelectRule()}
           />
         </div>

@@ -41,6 +41,7 @@ import { computed, defineAsyncComponent, defineComponent, onMounted, ref, onBefo
 
 import { toTransformNode, toSelectorNode, type ITarget, type INodeType } from '@/features/collection/ip-selector/ip-selector-nodes';
 import useLocale from '@/shared/composables/use-locale';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 import { loadLogIpSelector, preloadLogIpSelector } from './preload';
 import { useRoute } from 'vue-router';
 
@@ -186,13 +187,6 @@ export default defineComponent({
      */
     const isConfigChange = ref(false);
 
-    /**
-     * 判断配置是否有变更
-     */
-    const hasConfigChanged = () => {
-      return isConfigChange.value;
-    };
-
     const baseConditions = {
       type: 'none',
       // match_type: 'include',
@@ -324,6 +318,20 @@ export default defineComponent({
     const formData = ref<CollectionFormState>({
       ...baseFormData.value,
     });
+    const changeDetector = createChangeDetector(() => ({
+      formData: formData.value,
+      collectorType: collectorType.value,
+      logType: logType.value,
+      isBlacklist: isBlacklist.value,
+      eventSettings: eventSettingList.value.map(({ type, list }) => ({ type, list })),
+      selectedSpecies: selectLogSpeciesList.value,
+      otherSpecies: otherSpeciesList.value,
+    }));
+    // 切步仍沿用原编辑标记的触发范围，恢复初值后跳过确认；不修改下一步和提交的判断。
+    const hasConfigChanged = (leavingPage = false) => {
+      if (!leavingPage && !isConfigChange.value) return false;
+      return changeDetector.hasChanges();
+    };
 
     /**
      * 根据类型初始化数据
@@ -395,7 +403,9 @@ export default defineComponent({
             clusterList.value = res.data;
             // 编辑/克隆场景下，bcs_cluster_id 由详情数据决定，不使用集群列表的默认值
             if (!(props.isEdit || props.isClone)) {
+              const untouched = !changeDetector.hasChanges();
               formData.value.bcs_cluster_id = clusterList.value[0]?.cluster_id || '';
+              if (untouched) changeDetector.captureBaseline();
             }
           }
         })
@@ -419,7 +429,9 @@ export default defineComponent({
         });
         linkConfigurationList.value = res.data.filter((item: { is_active: any; }) => item.is_active);
         if (linkConfigurationList.value.length && !isCloneOrUpdate.value) {
+          const untouched = !changeDetector.hasChanges();
           formData.value.data_link_id = linkConfigurationList.value[0].data_link_id;
+          if (untouched) changeDetector.captureBaseline();
         }
       } catch (e) {
         console.log(e);
@@ -516,6 +528,7 @@ export default defineComponent({
           ...formData.value,
           ...props.configData,
         };
+        nextTick(changeDetector.captureBaseline);
       }
     });
     /**
@@ -772,6 +785,7 @@ export default defineComponent({
         // 更新 store 中的当前采集配置
         useCollectionStore().setCurCollect(res.data);
         await nextTick();
+        changeDetector.captureBaseline();
         isConfigChange.value = false;
       } catch (err) {
         console.log('获取采集配置详情失败:', err);

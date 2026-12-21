@@ -34,6 +34,7 @@
       class="article"
     >
       <step-field
+        ref="fieldRef"
         :cur-step="curStep"
         :is-clean-field="true"
         @change-clean="isCleaning = true"
@@ -66,6 +67,7 @@ import { mapState as mapPiniaState } from 'pinia';
   // import stepStorage from '@/features/collection/access/step-storage';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
 import advanceCleanLand from '@/features/collection/access/advance-clean-land';
   import stepField from '@/features/collection/access/step-field';
 
@@ -92,10 +94,14 @@ import advanceCleanLand from '@/features/collection/access/advance-clean-land';
       }),
     },
 
+    created() {
+      usePageChangeDetector({ hasChanges: this.hasPageChanges });
+    },
     beforeRouteLeave(to, from, next) {
-      if (!this.isSubmit && !this.showRouterLeaveTip) {
+      if (!this.isSubmit && !this.showRouterLeaveTip && this.hasPageChanges()) {
         showConfirmation({
           title: this.$t('是否放弃本次操作？'),
+          cancelFn: () => next(false),
           confirmFn: () => {
             next();
           },
@@ -106,6 +112,9 @@ import advanceCleanLand from '@/features/collection/access/advance-clean-land';
     },
     methods: {
       renderDrawerInlineFormSkeleton,
+      hasPageChanges() {
+        return this.$refs.fieldRef?.getIsUpdateSubmitValue?.(true) !== false;
+      },
       changeSubmit(isSubmit) {
         this.isSubmit = isSubmit;
       },

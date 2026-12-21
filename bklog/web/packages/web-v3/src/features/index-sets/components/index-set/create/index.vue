@@ -358,6 +358,9 @@ import { Z_INDEX_LAYERS } from '@/shared/global/overlay/z-index-manager.js';
 import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 
+  import { getCurrentInstance } from 'vue';
+  import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
+  import { createChangeDetector } from '@/shared/lib/change-detector';
   import { projectManages } from '@/shared/lib/util';
   import AuthContainerPage from '@/shared/ui/common/auth-container-page';
   import VueDraggable from 'vuedraggable-vue3';
@@ -369,6 +372,31 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 
   export default {
     name: 'IndexSetCreate',
+    setup() {
+      const { proxy } = getCurrentInstance();
+      const formDetector = createChangeDetector(() => {
+        const { index_set_name, category_id, indexes, target_fields, sort_fields } = proxy.formData;
+        return {
+          index_set_name,
+          category_id,
+          indexes: indexes.map(item => item.result_table_id),
+          target_fields,
+          sort_fields,
+          timeIndex: proxy.timeIndex,
+        };
+      });
+      // URL 预选集群与详情并行加载，晚到的预选只更新集群基线。
+      const clusterDetector = createChangeDetector(() => proxy.formData.storage_cluster_id);
+      const detector = {
+        hasChanges: () => formDetector.hasChanges() || clusterDetector.hasChanges(),
+        captureBaseline() {
+          formDetector.captureBaseline();
+          clusterDetector.captureBaseline();
+        },
+      };
+      usePageChangeDetector(detector);
+      return { detector, clusterDetector };
+    },
     components: {
       SelectCollection,
       SelectEs,
@@ -454,9 +482,10 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
     },
 
     beforeRouteLeave(to, from, next) {
-      if (!this.isSubmit && !this.showRouterLeaveTip) {
+      if (!this.isSubmit && !this.showRouterLeaveTip && this.detector.hasChanges()) {
         showConfirmation({
           title: this.$t('是否放弃本次操作？'),
+          cancelFn: () => next(false),
           confirmFn: () => {
             next();
           },
@@ -473,6 +502,8 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
           this.basicLoading = true;
           const isEdit = this.$route.name.endsWith('edit');
           this.isEdit = isEdit;
+          if (isEdit) this.clusterDetector.captureBaseline();
+          else this.detector.captureBaseline();
           const paramData = isEdit
             ? {
                 action_ids: [authorityMap.MANAGE_INDICES_AUTH],
@@ -512,6 +543,7 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
               time_field_type: data.time_field_type,
               time_field_unit: data.time_field_unit,
             };
+            this.detector.captureBaseline();
             await this.handleChangeShowTableList(data.indexes[0].result_table_id, true);
           }
         } catch (err) {
@@ -556,8 +588,12 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
           this.clusterList = s1.concat(s2).filter(item => !item.is_platform);
           if (this.$route.query.cluster) {
             const clusterId = this.$route.query.cluster;
-            if (this.clusterList.some(item => item.storage_cluster_id === Number(clusterId))) {
+            if (
+              !this.clusterDetector.hasChanges() &&
+              this.clusterList.some(item => item.storage_cluster_id === Number(clusterId))
+            ) {
               this.formData.storage_cluster_id = Number(clusterId);
+              this.clusterDetector.captureBaseline();
             }
           }
         } catch (e) {

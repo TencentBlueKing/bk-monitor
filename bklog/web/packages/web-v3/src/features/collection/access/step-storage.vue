@@ -364,7 +364,8 @@ import { useCollectionStore } from '@/app/state/domains/collection-store';
 import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
-  import { deepEqual, projectManages } from '@/shared/lib/util';
+  import { createChangeDetector } from '@/shared/lib/change-detector';
+  import { projectManages } from '@/shared/lib/util';
   import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
   import { getCurrentInstance } from 'vue';
   import { useStorageClusterForm } from '@/features/collection/composables/use-storage-cluster-form';
@@ -531,7 +532,12 @@ import { ServicesInstance } from '@/platform/services';
         shardsMax: 7,
         isForcedFillAssessment: false, // 是否必须容量评估
         editStorageClusterID: null, // 存储页进入时判断是否有选择过存储集群
-        editComparedData: {},
+        changeDetector: createChangeDetector(() => ({
+          formData: this.formData,
+          clusterType: this.clusterType,
+          customRetentionDay: this.customRetentionDay,
+          customHotDataDay: this.customHotDataDay,
+        })),
         isDorisMode: false, // 是否为doris集群模式
         clusterType: 'elasticsearch', // 当前集群类型
         clusterLoading: false, // 切换集群类型时的加载状态
@@ -904,11 +910,10 @@ import { ServicesInstance } from '@/platform/services';
         return this.isCanUseAssessment && (logAssessment !== '' || needApproval);
       },
       /** 判断提交信息是否有更改过值 */
-      getIsUpdateSubmitValue() {
-        // 如果还在初始化的时候快速切换其他导航则直接跳转 不进行数据修改判断
-        if (this.basicLoading) return false;
-        const params = this.getSubmitData();
-        return !deepEqual(this.editComparedData, params);
+      getIsUpdateSubmitValue(leavingPage = false) {
+        // 初始化时延续原切步放行，离页则保留确认。
+        if (this.basicLoading) return leavingPage;
+        return this.changeDetector.hasChanges();
       },
       getSubmitData() {
         const {
@@ -1032,7 +1037,7 @@ import { ServicesInstance } from '@/platform/services';
               retention,
             });
           }
-          this.editComparedData = this.getSubmitData();
+          this.$nextTick(() => this.changeDetector.captureBaseline());
         });
       },
     },

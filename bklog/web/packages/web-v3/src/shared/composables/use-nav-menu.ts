@@ -34,18 +34,15 @@ import { computed, ref } from 'vue';
 import * as authorityMap from '@/shared/lib/authority-map';
 import useRoute from '@/shared/composables/use-route';
 import useRouter from '@/shared/composables/use-router';
+import { pageHasChanges } from '@/shared/composables/use-page-change-detector';
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 
 import { getExternalDefaultRoute, routeNameToExternalMenu } from '@/app/router/helper';
 import reportLogStore from '@/app/state/modules/report-log';
 import { BK_LOG_STORAGE } from '@/app/state/store.type.ts';
 
-export function useNavMenu(options: {
-  t: (_msg: string) => string;
-  bkInfo: any;
-  http: any;
-  emit?: (_event: 'welcome', ..._args: unknown[]) => void;
-}) {
-  const { t, bkInfo } = options;
+export function useNavMenu(options: { t: (_msg: string) => string }) {
+  const { t } = options;
   const store = useApplicationStore();
   const route = useRoute();
   const router = useRouter();
@@ -124,23 +121,16 @@ export function useNavMenu(options: {
       const currentMenu = routeNameToExternalMenu(route.name as string);
       if (currentMenu !== null && !includesValue(externalMenu.value, currentMenu)) {
         const targetRoute = getExternalDefaultRoute(externalMenu.value);
-        router.push({ name: targetRoute === 'manage' ? 'extract-home' : targetRoute });
-        return;
+        return router.push({ name: targetRoute === 'manage' ? 'extract-home' : targetRoute });
       }
     }
     if (route.name !== 'retrieve' && !isFirstLoad.value) {
       const { name, meta, params, query } = route as any;
       const routingHop = meta.needBack && !isFirstLoad.value ? meta.backName : name ? name : 'retrieve';
-      const newQuery = {
-        ...query,
-        spaceUid,
-      };
-      if (query.bizId) {
-        newQuery.spaceUid = spaceUid;
-      }
+      const newQuery = { ...query, spaceUid: newSpaceUid };
       const { bizId: removedBizId, ...otherNewQuery } = newQuery;
       const { indexId: removedIndexId, ...otherParams } = params;
-      router.push({
+      return router.push({
         name: routingHop,
         params: {
           ...otherParams,
@@ -150,7 +140,7 @@ export function useNavMenu(options: {
     }
   };
 
-  const spaceChange = async (newSpaceUid = '') => {
+  const spaceChange = async (newSpaceUid = '', confirmed = false) => {
     store.updateSpace(newSpaceUid);
     if (newSpaceUid) {
       const space = mySpaceList.value.find((item: any) => item.space_uid === newSpaceUid);
@@ -164,7 +154,13 @@ export function useNavMenu(options: {
       }
     }
     if (newSpaceUid) {
-      await setRouter(newSpaceUid);
+      // 仅本次已确认的导航跳过路由中的重复询问，失败或取消也必须清理。
+      if (confirmed) store.updateState({ showRouterLeaveTip: true });
+      try {
+        await setRouter(newSpaceUid);
+      } finally {
+        if (confirmed) store.updateState({ showRouterLeaveTip: false });
+      }
     }
 
     // 首次加载应用路由触发上报还未获取到 spaceUid ，需手动执行上报
@@ -178,22 +174,35 @@ export function useNavMenu(options: {
     }
   };
 
-  const checkSpaceChange = (newSpaceUid = '') => {
-    if (!isFirstLoad.value && (route.meta as any)?.needBack) {
-      store.updateState({ showRouterLeaveTip: true });
-
-      bkInfo({
-        title: t('是否放弃本次操作？'),
-        confirmFn: () => {
-          spaceChange(newSpaceUid);
-        },
-        cancelFn: () => {
-          store.updateState({ showRouterLeaveTip: false });
-        },
-      });
-      return;
+  let pending = false;
+  const checkSpaceChange = (newSpaceUid: string, onAllowed: () => void) => {
+    if (pending) return;
+    const needsBack = !isFirstLoad.value && route.meta.needBack;
+    if (!needsBack || !pageHasChanges(route)) {
+      onAllowed();
+      return spaceChange(newSpaceUid);
     }
-    spaceChange(newSpaceUid);
+
+    const source = route.fullPath;
+    pending = true;
+    let switching = false;
+    showConfirmation({
+      title: t('是否放弃本次操作？'),
+      confirmFn: async () => {
+        if (!pending || switching) return false;
+        switching = true;
+        try {
+          if (route.fullPath !== source) return;
+          onAllowed();
+          await spaceChange(newSpaceUid, true);
+        } finally {
+          pending = false;
+        }
+      },
+      cancelFn: () => {
+        if (!switching) pending = false;
+      },
+    });
   };
 
   return {

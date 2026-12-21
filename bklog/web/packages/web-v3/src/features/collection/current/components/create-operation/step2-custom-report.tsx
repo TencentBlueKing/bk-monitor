@@ -34,7 +34,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
 import { useCollectionStore } from '@/app/state/domains/collection-store';
 
 
-import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 import { Alert as TAlert } from 'tdesign-vue-next';
 
 import { Button as TButton } from 'tdesign-vue-next';
@@ -44,8 +44,6 @@ import { defineComponent, ref, computed, onMounted } from 'vue';
 
 import useLocale from '@/shared/composables/use-locale';
 import { useRoute } from 'vue-router';
-
-import { deepEqual } from '@/shared/lib/util';
 
 import { useOperation } from '../../hook/useOperation';
 import BaseInfo from '../business-comp/step2/base-info';
@@ -78,22 +76,6 @@ export default defineComponent({
     const loading = ref(false);
     const submitLoading = ref(false);
     const bkBizId = computed(() => store.bkBizId);
-    /**
-     * 初始表单数据快照，用于对比是否有变更
-     */
-    const initialFormData = ref(null);
-    /**
-     * 保存初始表单数据快照
-     */
-    const saveInitialFormData = () => {
-      initialFormData.value = cloneReactiveData(configData.value);
-    };
-    /**
-     * 判断配置是否有变更
-     */
-    const hasConfigChanged = () => {
-      return !deepEqual(configData.value, initialFormData.value);
-    };
     const configData = ref({
       collector_config_name_en: '',
       custom_type: 'log',
@@ -108,6 +90,8 @@ export default defineComponent({
       index_set_id: '',
       data_link_id: '',
     });
+    const changeDetector = createChangeDetector(() => configData.value);
+    const hasConfigChanged = () => changeDetector.hasChanges();
     /** 目标字段选择列表 */
     const targetFieldSelectList = ref<{ id: string; name: string }[]>([]);
     const targetFieldSelectMap = computed(() => new Set(targetFieldSelectList.value.map(item => item.id)));
@@ -188,7 +172,7 @@ export default defineComponent({
           };
           useCollectionStore().setCurCollect(responseData);
           // 保存初始表单数据快照
-          saveInitialFormData();
+          if (res?.data) changeDetector.captureBaseline();
           emit('detail', configData.value);
           // 编辑模式下初始化字段选择列表
           if (indexSetId) {
@@ -199,6 +183,7 @@ export default defineComponent({
           Object.assign(configData.value, {
             retention: retention ? `${retention}` : defaultRetention.value,
           });
+          changeDetector.captureBaseline();
         }
       } finally {
         loading.value = false;
@@ -248,7 +233,9 @@ export default defineComponent({
         });
         linkConfigurationList.value = res.data.filter((item: { is_active: any; }) => item.is_active);
         if (linkConfigurationList.value.length && !isUpdate.value) {
+          const untouched = !changeDetector.hasChanges();
           configData.value.data_link_id = linkConfigurationList.value[0].data_link_id;
+          if (untouched) changeDetector.captureBaseline();
         }
       } catch (e) {
         console.log(e);

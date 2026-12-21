@@ -436,6 +436,8 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
   import ClusterTypeTabs from '@/features/clusters/current/cluster-manage/cluster-type-tabs';
   import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
   import { useIntroResize } from '@/shared/composables/use-intro-resize';
+  import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
+  import { createChangeDetector } from '@/shared/lib/change-detector';
   import { getCurrentInstance } from 'vue';
   import { useStorageClusterForm } from '@/features/collection/composables/use-storage-cluster-form';
 
@@ -445,8 +447,39 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 
   export default {
     setup() {
-      const instance = getCurrentInstance();
-      return { ...useIntroResize(400), ...useStorageClusterForm(() => instance.proxy) };
+      const { proxy } = getCurrentInstance();
+      const formDetector = createChangeDetector(() => {
+        const { data_link_id: _linkId, retention: _retention, ...fields } = proxy.formData;
+        return {
+          ...fields,
+          storage_replies: String(fields.storage_replies),
+          es_shards: String(fields.es_shards),
+          allocation_min_days: String(fields.allocation_min_days),
+          clusterType: proxy.clusterType,
+          fieldSettingData: proxy.fieldSettingData,
+          customRetentionDay: proxy.customRetentionDay,
+          customHotDataDay: proxy.customHotDataDay || '',
+        };
+      });
+      // 新建时链路和过期时间分别异步填充，不能重新采集其他已输入的字段。
+      const linkDetector = createChangeDetector(() => proxy.formData.data_link_id ?? '');
+      const retentionDetector = createChangeDetector(() => String(proxy.formData.retention || proxy.defaultRetention));
+      const detector = {
+        hasChanges: () => formDetector.hasChanges() || linkDetector.hasChanges() || retentionDetector.hasChanges(),
+        captureBaseline() {
+          formDetector.captureBaseline();
+          linkDetector.captureBaseline();
+          retentionDetector.captureBaseline();
+        },
+      };
+      usePageChangeDetector(detector);
+      return {
+        ...useIntroResize(400),
+        ...useStorageClusterForm(() => proxy),
+        detector,
+        linkDetector,
+        retentionDetector,
+      };
     },
     name: 'CustomReportCreate',
     components: {
@@ -611,8 +644,9 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
           const {
             params: { collectorId },
           } = this.$route;
-          if (val.length > 0 && !collectorId) {
+          if (val.length > 0 && !collectorId && !this.linkDetector.hasChanges()) {
             this.formData.data_link_id = val[0]?.data_link_id;
+            this.linkDetector.captureBaseline();
           }
         },
       },
@@ -636,6 +670,7 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
         this.initEditFlow();
       } else {
         // 新建模式：原有逻辑不变
+        this.detector.captureBaseline();
         Promise.all([this.getLinkData(), this.getStorage()])
           .then(async () => {
             await this.initFormData();
@@ -760,6 +795,7 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
         Object.assign(this.formData, {
           retention: retention ? `${retention}` : this.defaultRetention,
         });
+        if (!retention) this.retentionDetector.captureBaseline();
       },
       async initEditFlow() {
         try {
@@ -788,6 +824,11 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 
           // 第四步：集群列表已就绪，回填表单数据
           this.fillEditFormData(detailData);
+          // 等待 watcher 自身的 nextTick 回调：先填充热数据天数，再修正上限。
+          const afterStorageUpdate = () => new Promise(resolve => this.$nextTick(resolve));
+          await afterStorageUpdate();
+          await afterStorageUpdate();
+          this.detector.captureBaseline();
         } catch (e) {
           console.warn(e);
         } finally {
@@ -878,9 +919,10 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
     },
 
     beforeRouteLeave(to, from, next) {
-      if (!this.isSubmit) {
+      if (!this.isSubmit && !useApplicationStore().showRouterLeaveTip && this.detector.hasChanges()) {
         showConfirmation({
           title: this.$t('是否放弃本次操作？'),
+          cancelFn: () => next(false),
           confirmFn: () => {
             next();
           },

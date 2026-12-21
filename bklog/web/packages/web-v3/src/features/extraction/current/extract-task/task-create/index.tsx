@@ -30,6 +30,8 @@ import { Alert as TAlert } from 'tdesign-vue-next';
 
 import { Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
+import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
+import { createChangeDetector, hasChangesSince } from '@/shared/lib/change-detector';
 import { asDictionary } from '@/shared/utils/typed-record';
 
 import { defineComponent, ref, computed, onMounted, nextTick } from 'vue';
@@ -88,6 +90,31 @@ export default defineComponent({
     const textFilterRef = ref<any>(null);
     const previewRef = ref<any>(null);
 
+    const readInputs = () => ({
+      targetNodeType: targetNodeType.value,
+      targetNodes: targetNodes.value,
+      ipList: ipList.value,
+      fileOrPath: fileOrPath.value,
+      directoryInput: previewRef.value.directoryInput,
+      previewIp: previewRef.value.previewIp,
+      timeRange: previewRef.value.timeRange,
+      timeValue: previewRef.value.timeStringValue,
+      isSearchChild: previewRef.value.isSearchChild,
+      extractionDirection: previewRef.value.extractionDirection,
+      filterType: textFilterRef.value.filterType,
+      filterContent: textFilterRef.value.filterContent,
+      remark: remark.value,
+    });
+    const detector = createChangeDetector(() => ({
+      ...readInputs(),
+      downloadFiles: downloadFiles.value,
+      linkId: linkId.value,
+    }));
+    usePageChangeDetector(detector);
+
+    // 默认链路和克隆文件并行回填，等待期间单独检查其他输入，避免吞掉用户编辑。
+    const pending = createChangeDetector(readInputs);
+
     const selectedCount = computed(() => {
       return targetNodeType.value === 'INSTANCE' ? ipList.value.length : targetNodes.value.length;
     });
@@ -144,6 +171,7 @@ export default defineComponent({
         if (!Object.keys(cloneData).length) {
           cloneData = (await manageDraftCacheService.get('cloneData')) || {};
         }
+        const edited = pending.hasChanges();
         sessionStorage.removeItem('cloneData');
         manageDraftCacheService.remove('cloneData').catch(() => {});
 
@@ -167,9 +195,10 @@ export default defineComponent({
         remark.value = cloneData.remark; // 克隆备注
         // 获取目录下拉列表和预览地址
         initCloneDisplayName(); // 克隆时 请求displayName列表来展示预览字段
-        handleCloneAvailablePaths(cloneData);
+        const pathsReady = handleCloneAvailablePaths(cloneData);
         await nextTick();
-        previewRef.value?.handleClone(cloneData);
+        const filesReady = previewRef.value?.handleClone(cloneData);
+        pending.captureBaseline();
 
         if (cloneNodeType === 'TOPO') {
           ipSelectorOriginalValue.value = { node_list: toSelectorNode(targetNodes.value, 'TOPO') };
@@ -180,7 +209,11 @@ export default defineComponent({
         } else {
           ipSelectorOriginalValue.value = { host_list: toSelectorNode(ipList.value, 'INSTANCE') };
         }
+        const [pathsState, filesLoaded] = await Promise.all([pathsReady, filesReady]);
+        if (edited || !pathsState || !filesLoaded) return;
+        return pathsState === 'selection-reset' ? [] : cloneData.file_path;
       }
+      return route.name === 'extract-clone' ? undefined : [];
     };
 
     // 初始化克隆模式的显示名称
@@ -215,12 +248,13 @@ export default defineComponent({
 
     // 获取提取链路列表
     const getExtractLinkList = () => {
-      ServicesInstance.extract.getExtractLinkList({
+      return ServicesInstance.extract.getExtractLinkList({
           data: { bk_biz_id: store.bkBizId },
         })
         .then(res => {
           extractLinks.value = res.data;
           linkId.value = extractLinks.value[0]?.link_id || null;
+          return linkId.value;
         })
         .catch(e => {
           console.warn(e);
@@ -245,8 +279,17 @@ export default defineComponent({
         .then(res => {
           availablePaths.value = (res.data.strategies ?? []).map((item: any) => item.file_path);
           if (cloneNodeType !== 'INSTANCE' && res.data.ip_list?.length) {
+            const edited = pending.hasChanges() || hasChangesSince(cloneData.file_path, downloadFiles.value);
             ipList.value = res.data.ip_list;
+            // 拓扑目标重新解析后，预览组件会联动重置预览地址和已选文件。
+            if (!edited) {
+              return nextTick(() => {
+                pending.captureBaseline();
+                return 'selection-reset';
+              });
+            }
           }
+          return 'ready';
         })
         .catch(e => {
           console.warn(e);
@@ -432,9 +475,19 @@ export default defineComponent({
     };
 
     // 生命周期
-    onMounted(() => {
-      checkIsClone();
-      getExtractLinkList();
+    onMounted(async () => {
+      pending.captureBaseline();
+      const [files, defaultLink] = await Promise.all([checkIsClone(), getExtractLinkList()]);
+      if (
+        defaultLink !== undefined &&
+        linkId.value === defaultLink &&
+        Array.isArray(files) &&
+        !hasChangesSince(files, downloadFiles.value) &&
+        !pending.hasChanges()
+      ) {
+        detector.captureBaseline();
+      }
+      pending.reset();
     });
 
     // 主渲染函数
