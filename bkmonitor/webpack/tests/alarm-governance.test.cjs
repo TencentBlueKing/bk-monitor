@@ -1030,6 +1030,31 @@ test('server validation messages reference submitted rows even if the list has a
   assert.equal(errorText({}, 'error'), 'error');
 });
 
+test('popup style tokens fall back to readable error details', () => {
+  for (const theme of ['error', 'primary', 'warning', 'danger']) {
+    assert.equal(
+      errorText({ data: { error_details: { popup_message: theme, detail: '真实错误详情' } } }, 'fallback'),
+      '真实错误详情'
+    );
+  }
+  assert.equal(
+    errorText(
+      {
+        result: false,
+        code: 500,
+        message: '服务器内部错误',
+        error_details: { type: 'UnknownError', overview: '服务内部异常', detail: 'None', popup_message: 'danger' },
+      },
+      'fallback'
+    ),
+    '服务内部异常'
+  );
+  assert.equal(
+    errorText({ message: '服务器内部错误', error_details: { popup_message: 'danger' } }, 'fallback'),
+    '服务器内部错误'
+  );
+});
+
 test('接口按提交时规则顺序定位嵌套字段，不把异常消息或未知下标标在输入控件上', async () => {
   const {
     change: { draft },

@@ -49,8 +49,8 @@ const formErrorKeys = [
   'non_field_errors',
 ] as const;
 
-/** 旧版错误详情用这些值表示弹框样式，正文取 detail 或 message。 */
-const popupMessageThemes = new Set(['error', 'primary', 'warning']);
+/** 错误详情用这些值表示弹框样式，正文取 detail 或 message。 */
+const popupMessageThemes = new Set(['error', 'primary', 'warning', 'danger']);
 
 /**
  * 组装规则目录
