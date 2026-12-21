@@ -1163,7 +1163,7 @@ def build_cors_origin_settings(*candidate_sources: str) -> Tuple[List[str], List
     return origins, origin_regexes
 
 
-def resolve_cors_allow_all(allow_all_env: Optional[str], allowed_origins_env: Optional[str] = None) -> bool:
+def resolve_cors_allow_all(allow_all_env: Optional[str]) -> bool:
     """Resolve CORS allow-all flag; defaults to False unless explicitly enabled via env."""
     raw_allow_all = (allow_all_env or "").strip().lower()
     if raw_allow_all in ("true", "1", "yes", "on"):
@@ -1178,10 +1178,7 @@ CORS_MIDDLEWARE_ENABLED = bool(
 )
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_HEADERS = list(_cors_default_headers) + ["source-app", "traceparent", "x-async-task"]
-CORS_ORIGIN_ALLOW_ALL = resolve_cors_allow_all(
-    _cors_allow_all_origins_env,
-    _cors_allowed_origins_env,
-)
+CORS_ORIGIN_ALLOW_ALL = resolve_cors_allow_all(_cors_allow_all_origins_env)
 CORS_ORIGIN_WHITELIST, CORS_ORIGIN_REGEX_WHITELIST = build_cors_origin_settings(
     BK_PAAS_HOST,
     BK_MONITOR_HOST,

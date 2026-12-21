@@ -188,18 +188,18 @@ class TestCorsConfigHelpers(TestCase):
         exec(compile(source[start:end], default_path, "exec"), namespace)
         return namespace["build_cors_origin_settings"], namespace["resolve_cors_allow_all"]
 
-    def test_resolve_cors_allow_all_linkage(self):
+    def test_resolve_cors_allow_all(self):
         _, resolve_cors_allow_all = self._load_helpers()
         # Defaults to False unless explicitly enabled via BKAPP_CORS_ALLOW_ALL_ORIGINS
-        self.assertFalse(resolve_cors_allow_all(None, ""))
-        self.assertFalse(resolve_cors_allow_all("", "   "))
-        self.assertFalse(resolve_cors_allow_all(None, "https://app.example.test"))
-        self.assertFalse(resolve_cors_allow_all("", "https://app.example.test"))
-        self.assertFalse(resolve_cors_allow_all("false", ""))
-        self.assertFalse(resolve_cors_allow_all("0", ""))
-        self.assertTrue(resolve_cors_allow_all("true", ""))
-        self.assertTrue(resolve_cors_allow_all("true", "https://app.example.test"))
-        self.assertTrue(resolve_cors_allow_all("1", "https://app.example.test"))
+        self.assertFalse(resolve_cors_allow_all(None))
+        self.assertFalse(resolve_cors_allow_all(""))
+        self.assertFalse(resolve_cors_allow_all("   "))
+        self.assertFalse(resolve_cors_allow_all("false"))
+        self.assertFalse(resolve_cors_allow_all("0"))
+        self.assertTrue(resolve_cors_allow_all("true"))
+        self.assertTrue(resolve_cors_allow_all("1"))
+        self.assertTrue(resolve_cors_allow_all("yes"))
+        self.assertTrue(resolve_cors_allow_all("on"))
 
     def test_build_cors_origin_settings(self):
         build_cors_origin_settings, _ = self._load_helpers()
@@ -975,5 +975,19 @@ class TestAuthAndViewsValidation(TestCase):
             extracted = extract_archive_to_dir(sym_zip_buf, tmp_dd, is_zip=True)
             self.assertEqual(extracted, ["regular.txt"])
             self.assertFalse(os.path.exists(os.path.join(tmp_dd, "link_entry")))
+
+            # Skip mode applies the same backslash and colon path normalization as strict mode
+            tricky_zip = _make_zip(
+                [
+                    (r"sub\..\..\outside.txt", b"bad1"),
+                    ("C:drive_prefixed.txt", b"bad2"),
+                    ("nested/good.txt", b"good"),
+                ]
+            )
+            with zipfile.ZipFile(tricky_zip, "r") as zf:
+                DataDogPluginManager._safe_extractall(zf, tmp_dd)
+            self.assertTrue(os.path.exists(os.path.join(tmp_dd, "nested", "good.txt")))
+            self.assertFalse(os.path.exists(os.path.join(tmp_dd, "C:drive_prefixed.txt")))
+            self.assertFalse(os.path.exists(os.path.join(tmp_dd, "outside.txt")))
         finally:
             shutil.rmtree(tmp_dd, ignore_errors=True)

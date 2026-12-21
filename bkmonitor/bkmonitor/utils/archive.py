@@ -249,6 +249,26 @@ def extract_zipfile_to_dir(
     if len(infolist) > max_members:
         raise ArchiveLimitError(_("导入包文件数量超过限制"))
 
+    def resolve_safe_path(raw_name: str) -> Optional[Tuple[str, str]]:
+        try:
+            rel = _normalize_member_path(raw_name)
+        except ArchiveLimitError:
+            if skip_invalid_path:
+                if logger is not None:
+                    logger.warning("Skipping zip member outside destination: %s", raw_name)
+                return None
+            raise
+        if rel is None:
+            return None
+        target = os.path.realpath(os.path.join(dest_real, *rel.split("/")))
+        if not target.startswith(dest_real + os.sep):
+            if skip_invalid_path:
+                if logger is not None:
+                    logger.warning("Skipping zip member outside destination: %s", raw_name)
+                return None
+            raise ArchiveLimitError(_("导入包包含非法文件路径"))
+        return rel, target
+
     remaining_bytes = max_bytes
     extracted_files: List[str] = []
     for member in infolist:
@@ -256,25 +276,15 @@ def extract_zipfile_to_dir(
         if member_name.endswith("/"):
             if member.file_size:
                 raise ArchiveLimitError(_("导入包非普通文件不能包含数据"))
-            if skip_invalid_path:
-                if "\x00" in member_name or member_name.startswith(("/", "\\")):
-                    if logger is not None:
-                        logger.warning("Skipping zip member outside destination: %s", member_name)
-                    continue
-                dir_path = os.path.realpath(os.path.join(dest_real, member_name))
-                if not dir_path.startswith(dest_real + os.sep) and dir_path != dest_real:
-                    if logger is not None:
-                        logger.warning("Skipping zip member outside destination: %s", member_name)
-                    continue
-                if dir_path != dest_real:
-                    if os.path.isfile(dir_path):
-                        raise ArchiveLimitError(_("导入包包含非法文件路径"))
-                    try:
-                        os.makedirs(dir_path, exist_ok=True)
-                    except (FileExistsError, NotADirectoryError) as error:
-                        raise ArchiveLimitError(_("导入包包含非法文件路径")) from error
-            else:
-                _normalize_member_path(member_name)
+            resolved_dir = resolve_safe_path(member_name)
+            if skip_invalid_path and resolved_dir is not None:
+                dir_path = resolved_dir[1]
+                if os.path.isfile(dir_path):
+                    raise ArchiveLimitError(_("导入包包含非法文件路径"))
+                try:
+                    os.makedirs(dir_path, exist_ok=True)
+                except (FileExistsError, NotADirectoryError) as error:
+                    raise ArchiveLimitError(_("导入包包含非法文件路径")) from error
             continue
 
         if member.file_size < 0 or member.file_size > remaining_bytes:
@@ -286,26 +296,10 @@ def extract_zipfile_to_dir(
                 logger.warning("Skipping zip symlink member: %s", member_name)
             continue
 
-        if skip_invalid_path:
-            if not member_name or "\x00" in member_name or member_name.startswith(("/", "\\")):
-                if logger is not None:
-                    logger.warning("Skipping zip member outside destination: %s", member_name)
-                continue
-            target_path = os.path.realpath(os.path.join(dest_real, member_name))
-            if not target_path.startswith(dest_real + os.sep) and target_path != dest_real:
-                if logger is not None:
-                    logger.warning("Skipping zip member outside destination: %s", member_name)
-                continue
-            if target_path == dest_real:
-                continue
-            rel_path = os.path.relpath(target_path, dest_real).replace(os.sep, "/")
-        else:
-            rel_path = _normalize_member_path(member_name)
-            if rel_path is None:
-                continue
-            target_path = os.path.realpath(os.path.join(dest_real, *rel_path.split("/")))
-            if not target_path.startswith(dest_real + os.sep):
-                raise ArchiveLimitError(_("导入包包含非法文件路径"))
+        resolved = resolve_safe_path(member_name)
+        if resolved is None:
+            continue
+        rel_path, target_path = resolved
 
         with archive.open(member) as entry:
             _write_bounded_entry(entry, target_path, member.file_size)
