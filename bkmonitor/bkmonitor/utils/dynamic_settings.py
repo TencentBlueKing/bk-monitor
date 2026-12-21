@@ -56,16 +56,19 @@ class DynamicSettings:
         if kms.enabled():
             self.__name_list__.difference_update(("SAAS_APP_CODE", "SAAS_SECRET_KEY"))
         self.has_redis_cache = redis_cache is not None
+        self._redis_aliases = getattr(wrapped, "DYNAMIC_SETTINGS_REDIS_ALIASES", {})
 
     @property
     def _locmem_cache(self):
         """第一层缓存：内存缓存（locmem）"""
         return locmem_cache
 
-    @property
-    def _redis_cache(self):
-        """第二层缓存：Redis 缓存"""
-        return redis_cache if self.has_redis_cache else None
+    def _redis_cache_for(self, name):
+        """可为个别配置指定同一 Redis 的短超时连接池，其余配置沿用原连接。"""
+        if not self.has_redis_cache:
+            return None
+        alias = self._redis_aliases.get(name)
+        return caches[alias] if alias else redis_cache
 
     def serialize(self, value):
         """序列化值（仅用于 Redis）"""
@@ -80,16 +83,15 @@ class DynamicSettings:
         if name not in self.__name_list__:
             return value
 
-        locmem = self._locmem_cache
-        redis = self._redis_cache
-
         # 第一层：从 locmem 缓存获取
+        locmem = self._locmem_cache
         if locmem and locmem.has_key(name):
             value = locmem.get(name)
             if value is not None:
                 return value
 
         # 第二层：从 redis 缓存获取
+        redis = self._redis_cache_for(name)
         if redis and redis.has_key(name):
             value = redis.get(name)
             if value is not None:
@@ -119,7 +121,7 @@ class DynamicSettings:
             self._global_config_model.set(name, value)
             # 同时删除两层缓存
             locmem = self._locmem_cache
-            redis = self._redis_cache
+            redis = self._redis_cache_for(name)
             if locmem:
                 locmem.delete(name)
             if redis:
@@ -132,7 +134,7 @@ class DynamicSettings:
     def __delattr__(self, name):
         # 从缓存中删除
         locmem = self._locmem_cache
-        redis = self._redis_cache
+        redis = self._redis_cache_for(name)
         if locmem:
             locmem.delete(name)
         if redis:

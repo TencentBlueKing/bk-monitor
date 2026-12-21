@@ -26,10 +26,24 @@ for _setting in dir(_module):
     if _setting == _setting.upper():
         locals()[_setting] = getattr(_module, _setting)
 
-# 复用worker CACHES
+# 复用 worker 缓存配置，仅为 API 的 MCP 日志目录增加短超时连接池。
 from config.role import worker
 
-CACHES = worker.CACHES
+
+def _api_caches(worker_caches):
+    caches = worker_caches.copy()
+    if "redis" in caches:
+        # django-redis 按 URL 共享连接池，仅设置别名或 OPTIONS 会复用无超时的连接。
+        redis = caches["redis"]
+        caches["mcp_log_catalog"] = {
+            **redis,
+            "LOCATION": f"{redis['LOCATION']}?socket_connect_timeout=0.2&socket_timeout=0.2",
+        }
+    return caches
+
+
+CACHES = _api_caches(worker.CACHES)
+DYNAMIC_SETTINGS_REDIS_ALIASES = {"MCP_LOG_INDEX_CATALOG_TTL": "mcp_log_catalog"}
 
 # 覆盖默认配置
 RABBITMQ_HOST, RABBITMQ_PORT, RABBITMQ_VHOST, RABBITMQ_USER, RABBITMQ_PASS, _ = get_rabbitmq_settings(

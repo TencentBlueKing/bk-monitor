@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 _LOCK_SECONDS = 10
 _WAIT_SECONDS = 2
+_CACHE_ALIAS = "mcp_log_catalog"
 
 
 def _is_local_index(item, bk_biz_id: int, space_uid: str) -> bool:
@@ -74,34 +75,51 @@ def _read_or_lock(cache, key):
     return snapshot, None
 
 
-def read_log_index_catalog(user, bk_biz_id: int, index_set_id: int, load: Callable) -> list:
-    """命中时只返回目标项；缺项、缓存不可用或等待超时均按原身份实时查询一次。"""
+def _cache_params(user, bk_biz_id: int) -> tuple[str, int, str] | None:
     from bkm_space.utils import bk_biz_id_to_space_uid
 
+    tenant_id = getattr(user, "tenant_id", None)
+    username = getattr(user, "username", None)
+    if not tenant_id or not username or _CACHE_ALIAS not in settings.CACHES:
+        return None
     ttl = getattr(settings, "MCP_LOG_INDEX_CATALOG_TTL", 0)
-    if type(ttl) is not int or not 0 < ttl <= 30 or "redis" not in settings.CACHES:
-        return load(user, bk_biz_id)
-
+    if type(ttl) is not int or not 0 < ttl <= 30:
+        return None
     space_uid = bk_biz_id_to_space_uid(bk_biz_id)
     if not space_uid:
-        return load(user, bk_biz_id)
-    identity = json.dumps([user.tenant_id, user.username, bk_biz_id, space_uid, ttl])
+        return None
+    identity = json.dumps([tenant_id, username, bk_biz_id, space_uid, ttl])
     key = "bkmonitor:mcp:log-index:v1:" + hashlib.sha256(identity.encode()).hexdigest()
+    return key, ttl, space_uid
+
+
+def read_log_index_catalog(user, bk_biz_id: int, index_set_id: int, load: Callable) -> tuple[list, bool]:
+    """返回目录和跨请求命中标记。缓存不可用时按原身份实时查询一次。"""
+    try:
+        params = _cache_params(user, bk_biz_id)
+    except Exception as exc:
+        # 动态配置和空间解析也可能依赖外部存储，不能因此阻断实时目录查询。
+        logger.warning("MCP log catalog cache setup failed: %s", type(exc).__name__)
+        params = None
+    if params is None:
+        return load(user, bk_biz_id), False
+
+    key, ttl, space_uid = params
     index_id = str(index_set_id)
     lock = None
     try:
         try:
-            cache = caches["redis"]
+            cache = caches[_CACHE_ALIAS]
             snapshot, lock = _read_or_lock(cache, key)
             if lock is not None:
                 # 第一次未命中到拿到锁之间，前一个进程可能已经填好缓存。
                 snapshot = cache.get(key)
             item = snapshot.get(index_id) if snapshot is not None else None
             if _is_local_index(item, bk_biz_id, space_uid) and item.get("index_set_id") == index_id:
-                return [item]
+                return [item], True
         except Exception as exc:
             logger.warning("MCP log catalog cache read failed: %s", type(exc).__name__)
-            return load(user, bk_biz_id)
+            return load(user, bk_biz_id), False
 
         # 回源错误必须原样向上传递，不能当作缓存错误重试或使用过期数据。
         started = time.monotonic()
@@ -111,10 +129,11 @@ def read_log_index_catalog(user, bk_biz_id: int, index_set_id: int, load: Callab
                 entries = _snapshot(catalog, bk_biz_id, space_uid)
                 elapsed = time.monotonic() - started
                 if entries and elapsed < min(ttl, _LOCK_SECONDS):
+                    # django-redis 按毫秒写入剩余 TTL，整秒取整会延长快照寿命或使 1 秒配置失效。
                     cache.add(key, entries, timeout=ttl - elapsed)
             except Exception as exc:
                 logger.warning("MCP log catalog cache write failed: %s", type(exc).__name__)
-        return catalog
+        return catalog, False
     finally:
         if lock is not None:
             try:

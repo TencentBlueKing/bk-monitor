@@ -473,32 +473,41 @@ def native_log_index_for_dispatch(bk_biz_id) -> list[dict] | None:
     return scope["catalog"] or []
 
 
-def _visible_log_index_set(spec, user, bk_biz_id, context):
-    """确认索引集在请求业务目录中唯一可见；业务级日志工具没有目录项。"""
-    if spec["resource_type"] == "space":
-        return None
-    if context.get("target_type", "index_set") != "index_set":
-        raise ValidationError("Native log MCP currently supports fixed index sets only.")
-    index_set_id = serializers.IntegerField(min_value=1).run_validation(context.get("index_set_id"))
-    scope = _log_catalog_scope(user, bk_biz_id)
-    if scope is None:
-        catalog = log_index_sets(user, bk_biz_id)
-    elif scope["request"] is not None:
-        from kernel_api.unified_mcp.log_catalog import read_log_index_catalog
-
-        catalog = read_log_index_catalog(user, bk_biz_id, index_set_id, log_index_sets)
-    else:
-        if scope["catalog"] is None:
-            scope["catalog"] = log_index_sets(user, bk_biz_id)
-        catalog = scope["catalog"]
+def _unique_log_index_set(catalog, index_set_id):
     matches = [
         item for item in catalog if isinstance(item, dict) and str(item.get("index_set_id")) == str(index_set_id)
     ]
     if len(matches) != 1:
         raise PermissionDenied("The log index set is not uniquely visible in the requested space.")
+    return matches[0]
+
+
+def _visible_log_index_set(spec, user, bk_biz_id, context, *, native_request=None) -> tuple[dict | None, bool]:
+    """返回请求业务内唯一可见的目录项，以及它是否来自跨请求快照。"""
+    if spec["resource_type"] == "space":
+        return None, False
+    if context.get("target_type", "index_set") != "index_set":
+        raise ValidationError("Native log MCP currently supports fixed index sets only.")
+    index_set_id = serializers.IntegerField(min_value=1).run_validation(context.get("index_set_id"))
+    scope = _log_catalog_scope(user, bk_biz_id)
+    # 批量校验、历史回看等即使嵌套在工具执行中，也不能消费或覆盖其跨请求快照。
+    if scope is not None and scope["request"] is not native_request:
+        scope = None
+    from_snapshot = False
+    if scope is None:
+        catalog = log_index_sets(user, bk_biz_id)
+    elif scope["request"] is not None:
+        from kernel_api.unified_mcp.log_catalog import read_log_index_catalog
+
+        catalog, from_snapshot = read_log_index_catalog(user, bk_biz_id, index_set_id, log_index_sets)
+    else:
+        if scope["catalog"] is None:
+            scope["catalog"] = log_index_sets(user, bk_biz_id)
+        catalog = scope["catalog"]
+    item = _unique_log_index_set(catalog, index_set_id)
     if scope is not None and scope["request"] is not None:
         scope["catalog"] = [{"index_set_id": index_set_id}]
-    return matches[0]
+    return item, from_snapshot
 
 
 def _log_resource(spec, bk_biz_id, item):
@@ -569,7 +578,7 @@ def ensure_log_index_set_permission(request, bk_biz_id: int, index_set_id: int, 
         "resource_type": "indices",
         "resource_arg": "index_set_id",
     }
-    log_item = _visible_log_index_set(spec, user, bk_biz_id, {"index_set_id": index_set_id})
+    log_item, _ = _visible_log_index_set(spec, user, bk_biz_id, {"index_set_id": index_set_id})
     # 先校验索引集类型与归属空间一致性，防止关联空间或平台/分组索引集借助请求业务提前放行。
     native_resource = _log_resource(spec, bk_biz_id, log_item)
     owner_biz_id = _parse_strict_biz_id(native_resource.attribute["bk_biz_id"])
@@ -616,7 +625,7 @@ def batch_session_log_index_permissions(tool, request, bk_biz_id: int, index_set
     resources = []
     checked_owners = {int(bk_biz_id)}
     for idx in unique_ids:
-        log_item = _visible_log_index_set(spec, user, bk_biz_id, {"index_set_id": idx})
+        log_item, _ = _visible_log_index_set(spec, user, bk_biz_id, {"index_set_id": idx})
         native_resource = _log_resource(spec, bk_biz_id, log_item)
         owner = _parse_strict_biz_id(native_resource.attribute["bk_biz_id"])
         if owner not in checked_owners:
@@ -801,7 +810,9 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, pr
     elif spec["system_id"] == "bk_log_search":
         # 业务目录可见性是两种权限共用的归属边界，先于两种 IAM 判定；索引集类型与归属空间
         # 只决定 SaaS 兜底能否使用，留到 MCP 明确无权后再解析，不能拦住有 MCP 权限的用户。
-        log_item = _visible_log_index_set(spec, user, bk_biz_id, context)
+        log_item, from_snapshot = _visible_log_index_set(
+            spec, user, bk_biz_id, context, native_request=request if principal is _principal else None
+        )
         if log_item is not None:
             result["resource"]["index_set_id"] = str(log_item.get("index_set_id"))
     else:
@@ -856,6 +867,9 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, pr
 
     # 证据复核直接检查原生权限，其他请求仅在 MCP 明确拒绝后回退。
     if spec["system_id"] == "bk_log_search":
+        # 同一 ID 的类型和归属可能已经变化，SaaS 兜底必须按实时目录构造 IAM 资源。
+        if log_item is not None and from_snapshot:
+            log_item = _unique_log_index_set(log_index_sets(user, bk_biz_id), log_item["index_set_id"])
         native_resource = _log_resource(spec, bk_biz_id, log_item)
         if native_only and log_item is not None:
             owner = _parse_strict_biz_id(native_resource.attribute["bk_biz_id"])
@@ -987,7 +1001,7 @@ def _execute_native_tool(tool, tool_args, request):
     """校验请求契约、权限和资源范围后调用共享 dispatcher。"""
     if not tool.native_permission:
         raise ImproperlyConfigured("Tool is not enabled for native permissions")
-    _principal(request)
+    user = _principal(request)
     if request.method not in {"GET", "POST"}:
         raise ValidationError("Native MCP accepts GET or POST only.")
     if "HTTP_X_ASYNC_TASK" in request.META:
@@ -1029,8 +1043,8 @@ def _execute_native_tool(tool, tool_args, request):
     _audit(tool, request, "validation", "passed", bk_biz_id=args.get("bk_biz_id"))
     if tool.risk == "query" and spec["system_id"] == "bk_log_search" and spec["resource_type"] == "indices":
         with log_catalog_read_scope(
-            request.user.tenant_id,
-            request.user.username,
+            getattr(user, "tenant_id", ""),
+            getattr(user, "username", ""),
             _parse_strict_biz_id(args["bk_biz_id"]),
             native_request=request,
         ):
