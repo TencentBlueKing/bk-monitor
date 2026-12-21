@@ -215,6 +215,7 @@ class UserGroupsSerializer(serializers.Serializer):
 class StrategySerializer(serializers.Serializer):
     level = serializers.ChoiceField(label=_("告警级别"), choices=StrategiesAlarmLevelEnum.get_choices())
     user_groups = serializers.ListField(child=serializers.IntegerField(), label=_("告警组"))
+    is_enabled = serializers.BooleanField(label=_("是否启用"), required=False, allow_null=True)
 
 
 class NewClsStrategySerializer(StrategySerializer):

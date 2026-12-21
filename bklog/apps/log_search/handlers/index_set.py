@@ -658,16 +658,38 @@ class IndexSetHandler(APIModel):
         暂停索引集
         """
         index_set = LogIndexSet.objects.get(index_set_id=self.index_set_id)
+        if not index_set.is_active:
+            return
+        parent_ids = index_set.get_parent_index_set_ids()
         index_set.is_active = False
         index_set.save()
+        self._schedule_active_change_sync(parent_ids)
 
     def start(self):
         """
         启动索引集
         """
         index_set = LogIndexSet.objects.get(index_set_id=self.index_set_id)
+        if index_set.is_active:
+            return
+        parent_ids = index_set.get_parent_index_set_ids()
         index_set.is_active = True
         index_set.save()
+        self._schedule_active_change_sync(parent_ids)
+
+    def _schedule_active_change_sync(self, parent_ids: list[int]):
+        if not parent_ids:
+            return
+        from apps.log_clustering.handlers.group import schedule_group_clustering_route_sync
+
+        schedule_group_clustering_route_sync(parent_ids)
+
+        def _sync_normal():
+            parent_index_sets = list(LogIndexSet.objects.filter(index_set_id__in=parent_ids, is_group=True))
+            if parent_index_sets:
+                BaseIndexSetHandler.sync_router(parent_index_sets)
+
+        transaction.on_commit(_sync_normal)
 
     def add_index(
         self,
@@ -1598,6 +1620,24 @@ class IndexSetHandler(APIModel):
     def update_alias_settings(self, alias_settings):
         # 纳秒字段别名不支持用户修改
         alias_settings = [alias for alias in alias_settings if alias.get("field_name") != "dtEventTimeStampNanos"]
+        for alias in alias_settings:
+            query_alias = alias.get("query_alias")
+            field_name = alias.get("field_name")
+            if (
+                query_alias in (QUIX_SIGNATURE_FIELD, SIGNATURE_FIELD)
+                or field_name == QUIX_SIGNATURE_FIELD
+            ) and not (
+                field_name == QUIX_SIGNATURE_FIELD and query_alias == SIGNATURE_FIELD
+            ):
+                raise IndexSetAliasSettingsException(
+                    IndexSetAliasSettingsException.MESSAGE.format(
+                        conflict_info={
+                            "field_name": field_name,
+                            "query_alias": query_alias,
+                            "result_tables": [],
+                        }
+                    )
+                )
         is_doris = str(IndexSetTag.get_tag_id("Doris", tag_type=TAG_TYPE_INNER)) in list(self.data.tag_ids)
         multi_execute_func = MultiExecuteFunc()
         if not is_doris:
@@ -1703,6 +1743,12 @@ class IndexSetHandler(APIModel):
                     )
                 )
 
+        if self.data.is_group:
+            from apps.log_clustering.handlers.group import schedule_group_clustering_route_sync
+
+            schedule_group_clustering_route_sync([self.index_set_id])
+            return {"index_set_id": self.index_set_id}
+
         # 聚类结果表是独立的一条路由，不会随源表路由一起刷新。
         # 不在这里同步，用户改完别名要等到下一次聚类 flow 变更才生效。
         # 必须传当前入口索引集 ID：聚类路由按入口 ID 注册，归一到原始索引集会污染另一条路由。
@@ -1713,6 +1759,9 @@ class IndexSetHandler(APIModel):
             index_set_id=self.index_set_id,
             query_alias_settings=alias_settings,
         )
+        from apps.log_clustering.handlers.group import schedule_parent_group_clustering_sync
+
+        schedule_parent_group_clustering_sync(self.index_set_id)
         return {"index_set_id": self.index_set_id}
 
     def add_to_parent_index_sets(self, parent_index_set_ids: list[int]):
@@ -1756,8 +1805,9 @@ class IndexSetHandler(APIModel):
         ]
         if to_create:
             LogIndexSetData.objects.bulk_create(to_create)
-            if self.data.is_active:
-                BaseIndexSetHandler.sync_router(list(parent_index_sets))
+            from apps.log_clustering.handlers.group import schedule_index_set_member_change_sync
+
+            schedule_index_set_member_change_sync(self.index_set_id, old_parent_ids=created_parent_ids)
 
     def remove_from_parent_index_sets(self, parent_index_set_ids: list[int]):
         """
@@ -1765,12 +1815,14 @@ class IndexSetHandler(APIModel):
         """
         if not parent_index_set_ids:
             return
+        old_parent_ids = list(set(self.data.get_parent_index_set_ids()) | set(parent_index_set_ids))
         LogIndexSetData.objects.filter(
             index_set_id__in=parent_index_set_ids,
             result_table_id=self.index_set_id,
         ).delete()
-        # 无论被移除子索引集是否处于启用状态，只要发生父组解绑就应在事务提交后按剩余成员重算父组路由
-        BaseIndexSetHandler.schedule_sync_router_by_ids(parent_index_set_ids)
+        from apps.log_clustering.handlers.group import schedule_index_set_member_change_sync
+
+        schedule_index_set_member_change_sync(self.index_set_id, old_parent_ids=old_parent_ids)
 
     def update_parent_index_sets(self, new_parent_index_set_ids: list | None):
         """
@@ -2241,6 +2293,13 @@ class BaseIndexSetHandler:
         failed_platform_index_set_ids = set()
         multi_execute_func = MultiExecuteFunc()
         for index_set in index_sets:
+            if index_set.is_group:
+                from apps.log_clustering.models import ClusteringGroupDeleteTask
+
+                if ClusteringGroupDeleteTask.objects.filter(index_set_id=index_set.index_set_id).exclude(
+                    stage=ClusteringGroupDeleteTask.Stage.DONE
+                ).exists():
+                    continue
             try:
                 base_data_label = cls.get_data_label(index_set.index_set_id)
                 analysis_data_label = f"{base_data_label}_analysis"
@@ -2311,16 +2370,25 @@ class BaseIndexSetHandler:
                 # 2. 仅默认路由为空、分析路由仍有效时，仅清理默认及衍生聚类/Pattern 路由，保留 _analysis；
                 # 3. 混合索引组默认路由非空、但分析路由已清空时，仅清理 _analysis，保留默认路由。
                 if not default_has_tables and not analysis_has_tables:
-                    cls.schedule_clean_router(index_set)
+                    if index_set.is_group:
+                        # 空组只清理普通及分析路由，聚类路由由组级同步或删组任务处理
+                        cls.schedule_clean_router(
+                            index_set, data_label_list=[base_data_label, analysis_data_label]
+                        )
+                    else:
+                        cls.schedule_clean_router(index_set)
                 elif not default_has_tables and analysis_has_tables:
-                    cls.schedule_clean_router(
-                        index_set,
-                        data_label_list=[
-                            label
-                            for label in cls.get_clean_data_labels(index_set.index_set_id)
-                            if label != analysis_data_label
-                        ],
-                    )
+                    if index_set.is_group:
+                        cls.schedule_clean_router(index_set, data_label_list=[base_data_label])
+                    else:
+                        cls.schedule_clean_router(
+                            index_set,
+                            data_label_list=[
+                                label
+                                for label in cls.get_clean_data_labels(index_set.index_set_id)
+                                if label != analysis_data_label
+                            ],
+                        )
                 elif default_has_tables and not analysis_has_tables and index_set.is_group:
                     cls.schedule_clean_router(index_set, data_label_list=[analysis_data_label])
             except Exception as e:
@@ -2474,11 +2542,14 @@ class BaseIndexSetHandler:
             self.parent_index_set_ids
         )
 
-        # 更新归属索引集的路由
+        # 从停用恢复为启用时联动父组普通与聚类路由
         if need_sync_parent_router:
             parent_index_set_ids = self.index_set_obj.get_parent_index_set_ids()
-            parent_index_sets = LogIndexSet.objects.filter(index_set_id__in=parent_index_set_ids)
-            self.sync_router(list(parent_index_sets))
+            from apps.log_clustering.handlers.group import schedule_index_set_member_change_sync
+
+            schedule_index_set_member_change_sync(
+                self.index_set_obj.index_set_id, old_parent_ids=parent_index_set_ids
+            )
 
         # 更新字段快照
         sync_single_index_set_mapping_snapshot.delay(self.index_set_obj.index_set_id)

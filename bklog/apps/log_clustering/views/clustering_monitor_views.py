@@ -41,6 +41,8 @@ from apps.log_clustering.serializers import (
 from apps.utils.drf import detail_route, list_route
 
 
+from apps.log_search.models import LogIndexSet
+
 class ClusteringMonitorViewSet(APIViewSet):
     lookup_field = "index_set_id"
     # 仅校验业务访问权限：不绑定 index_set 的列表动作
@@ -103,6 +105,17 @@ class ClusteringMonitorViewSet(APIViewSet):
         data = MonitorApi.search_user_groups({"bk_biz_ids": [params["bk_biz_id"]], "ids": params["ids"]})
         return Response(data)
 
+    @staticmethod
+    def _is_group(index_set_id):
+        return LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).exists()
+
+    def _monitor_handler(self, index_set_id):
+        from apps.log_clustering.handlers.group_monitor import GroupClusteringMonitorHandler
+
+        if self._is_group(index_set_id):
+            return GroupClusteringMonitorHandler(index_set_id)
+        return ClusteringMonitorHandler(index_set_id)
+
     @detail_route(methods=["get"], url_path="get_strategy")
     def get_strategy(self, request, index_set_id=None):
         """
@@ -137,7 +150,7 @@ class ClusteringMonitorViewSet(APIViewSet):
         if not obj or not obj.strategy_id:
             return Response({})
         strategy_id = obj.strategy_id
-        return Response(ClusteringMonitorHandler(index_set_id=index_set_id).get_strategy(strategy_type, strategy_id))
+        return Response(self._monitor_handler(index_set_id).get_strategy(strategy_type, strategy_id))
 
     @detail_route(methods=["post"], url_path="new_cls_strategy")
     def create_or_update_new_cls_strategy(self, request, index_set_id=None):
@@ -157,7 +170,7 @@ class ClusteringMonitorViewSet(APIViewSet):
         strategy_type = StrategiesType.NEW_CLS_strategy
         params = self.params_valid(NewClsStrategySerializer)
         return Response(
-            ClusteringMonitorHandler(index_set_id=index_set_id).create_or_update_clustering_strategy(
+            self._monitor_handler(index_set_id).create_or_update_clustering_strategy(
                 strategy_type, params
             )
         )
@@ -181,7 +194,7 @@ class ClusteringMonitorViewSet(APIViewSet):
         params = self.params_valid(NormalStrategySerializer)
 
         return Response(
-            ClusteringMonitorHandler(index_set_id=index_set_id).create_or_update_clustering_strategy(
+            self._monitor_handler(index_set_id).create_or_update_clustering_strategy(
                 strategy_type, params
             )
         )
@@ -203,4 +216,4 @@ class ClusteringMonitorViewSet(APIViewSet):
         """
         params = self.params_valid(StrategyTypeSerializer)
         strategy_type = params["strategy_type"]
-        return Response(ClusteringMonitorHandler(index_set_id=index_set_id).delete_strategy(strategy_type))
+        return Response(self._monitor_handler(index_set_id).delete_strategy(strategy_type))

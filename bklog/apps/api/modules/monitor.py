@@ -93,6 +93,15 @@ class _MonitorApi:
             before_request=add_esb_info_before_request,
             bk_tenant_id=biz_to_tenant_getter(),
         )
+        self.update_partial_strategy_v3_api = DataAPI(
+            method="POST",
+            url=self._build_url("alarm_strategy/update_bulk/v3/", "alarm_strategy/update_bulk/v3/"),
+            module=self.MODULE,
+            description="局部更新告警策略V3",
+            default_return_value=None,
+            before_request=add_esb_info_before_request,
+            bk_tenant_id=biz_to_tenant_getter(),
+        )
         self.query_log_relation = DataAPI(
             method="POST",
             url=self._build_url("apm/query_log_relation/", "query_log_relation"),
@@ -189,6 +198,40 @@ class _MonitorApi:
             before_request=add_esb_info_before_request,
             bk_tenant_id=biz_to_tenant_getter(),
         )
+
+
+    def update_partial_strategy_v3(self, params: dict) -> dict:
+        """局部更新策略开关；旧网关未提供局部更新时读取完整策略后保存并核对。"""
+        if self.use_apigw:
+            return self.update_partial_strategy_v3_api(params) or {}
+        bk_biz_id = params["bk_biz_id"]
+        ids = params.get("ids") or []
+        edit_data = params.get("edit_data") or {}
+        results = []
+        for strategy_id in ids:
+            searched = self.search_alarm_strategy_v3(
+                {
+                    "bk_biz_id": bk_biz_id,
+                    "conditions": [{"key": "strategy_id", "value": [str(strategy_id)]}],
+                }
+            ) or {}
+            candidates = searched.get("strategy_config_list") or []
+            strategy = next(
+                (item for item in candidates if str(item.get("id")) == str(strategy_id)), None
+            )
+            if strategy is None:
+                raise RuntimeError(f"alarm strategy not found: {strategy_id}")
+            updated = {**strategy, **edit_data, "id": strategy["id"], "bk_biz_id": bk_biz_id}
+            updated = {
+                key: value
+                for key, value in updated.items()
+                if value is not None or key not in ("app", "path", "priority_group_key")
+            }
+            saved = self.save_alarm_strategy_v3(
+                params={"bk_biz_id": bk_biz_id, "strategy_config": updated}
+            ) or {}
+            results.append(saved or {"id": strategy_id})
+        return {"data": results}
 
     @property
     def use_apigw(self):

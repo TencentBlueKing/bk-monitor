@@ -3,9 +3,11 @@
 import json
 import logging
 import re
+from typing import NamedTuple
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from metadata.config import DATABASE_CONNECTION_NAME
@@ -24,6 +26,167 @@ PATTERN_FIELDS = {
     "dtEventTimeStamp": "long",
 }
 PATTERN_KEYS = ["index_set_id", "distance_threshold", "signature"]
+
+_GROUP_CLUSTERING_ROUTE_PATTERN = re.compile(
+    r"^bklog_index_set_(?P<group_id>\d+)_c_(?P<child_id>\d+)_(?P<kind>pattern|clustered)\.__default__$"
+)
+_SINGLE_CLUSTERING_ROUTE_PATTERN = re.compile(
+    r"^bklog_index_set_(?P<child_id>\d+)_(?P<kind>pattern|clustered)\.__default__$"
+)
+
+
+class ClusteringVirtualTableId(NamedTuple):
+    group_id: str | None
+    child_id: str
+    kind: str
+
+
+def parse_clustering_virtual_table_id(table_id: str) -> ClusteringVirtualTableId | None:
+    """解析日志聚类虚拟表名，区分单集表与父组聚合表。"""
+    if not table_id or len(table_id) > 128:
+        return None
+    match = _GROUP_CLUSTERING_ROUTE_PATTERN.fullmatch(table_id)
+    if match:
+        return ClusteringVirtualTableId(
+            group_id=match.group("group_id"), child_id=match.group("child_id"), kind=match.group("kind")
+        )
+    match = _SINGLE_CLUSTERING_ROUTE_PATTERN.fullmatch(table_id)
+    if match:
+        return ClusteringVirtualTableId(group_id=None, child_id=match.group("child_id"), kind=match.group("kind"))
+    return None
+
+
+def clustering_route_origin(sink, kind: str) -> str:
+    """按路由类型获取当前聚类对应的物理结果表。"""
+    if kind == "pattern":
+        return (sink.pattern_store or {}).get("table_id") or ""
+    if kind == "clustered":
+        result = sink.result or {}
+        if result.get("mode") == "append":
+            return result.get("table_id") or ""
+        return sink.table_id or ""
+    return ""
+
+
+def clustering_routes(sink):
+    """只跟随当前聚类的虚拟表，普通检索和第三方路由由原调用方维护。"""
+    prefix = f"bklog_index_set_{sink.binding['index_id']}"
+    return {
+        f"{prefix}_pattern.__default__": clustering_route_origin(sink, "pattern"),
+        f"{prefix}_clustered.__default__": clustering_route_origin(sink, "clustered"),
+    }
+
+
+def active_clustering_route_table_ids(sink) -> list[str]:
+    """当前租户下该 Sink 应维护的启用单集表及父组表，仅保留与子集及来源一致的虚拟表。"""
+    from metadata import models
+
+    index_id = str((sink.binding or {}).get("index_id") or "")
+    if not index_id.isdigit():
+        return []
+    origins_by_kind = {
+        kind: origin
+        for kind in ("pattern", "clustered")
+        if (origin := clustering_route_origin(sink, kind))
+    }
+    if not origins_by_kind:
+        return []
+
+    storages = models.ESStorage.objects.filter(
+        bk_tenant_id=sink.bk_tenant_id, origin_table_id__in=set(origins_by_kind.values())
+    ).values_list("table_id", "origin_table_id")
+    candidates = set()
+    for table_id, origin_table_id in storages:
+        parsed = parse_clustering_virtual_table_id(table_id)
+        if not parsed or parsed.child_id != index_id:
+            continue
+        if origins_by_kind.get(parsed.kind) != origin_table_id:
+            continue
+        candidates.add(table_id)
+    if not candidates:
+        return []
+
+    enabled_table_ids = set(
+        models.ResultTable.objects.filter(
+            bk_tenant_id=sink.bk_tenant_id,
+            table_id__in=candidates,
+            is_enable=True,
+            is_deleted=False,
+        ).values_list("table_id", flat=True)
+    )
+    return sorted(candidates & enabled_table_ids)
+
+
+def _sync_clustering_routes(sink, cluster_id):
+    from metadata import models
+
+    table_ids = active_clustering_route_table_ids(sink)
+    if not table_ids:
+        return
+    with transaction.atomic(using=DATABASE_CONNECTION_NAME):
+        models.ESStorage.objects.filter(
+            bk_tenant_id=sink.bk_tenant_id, table_id__in=table_ids
+        ).update(storage_cluster_id=cluster_id)
+        models.LogClusteringSinkConfig.objects.filter(
+            bk_tenant_id=sink.bk_tenant_id, pk=sink.pk
+        ).update(route_sync_pending=True, route_sync_version=F("route_sync_version") + 1)
+        sink.refresh_from_db(fields=["route_sync_pending", "route_sync_version"])
+    transaction.on_commit(
+        lambda: _enqueue_clustering_routes_for_sink(sink.bk_tenant_id, sink.pk), using=DATABASE_CONNECTION_NAME
+    )
+
+
+def _enqueue_clustering_routes_for_sink(tenant, sink_pk):
+    """切群已提交，异步任务会按最新版本重新选取活跃路由并确认发布。"""
+    try:
+        from metadata.task.tasks import publish_clustering_routes_for_sink
+
+        publish_clustering_routes_for_sink.apply_async(args=(tenant, sink_pk), retry=False)
+    except Exception:
+        logger.exception("enqueue clustering routes failed, tenant=%s sink_pk=%s", tenant, sink_pk)
+
+
+def _enqueue_clustering_routes(tenant, routes):
+    """兼容旧补发入口，任务只携带表名，重试时重新取数。"""
+    try:
+        from metadata.task.tasks import retry_clustering_routes
+
+        retry_clustering_routes.apply_async(args=(tenant, routes), retry=False)
+    except Exception:
+        logger.exception("enqueue clustering routes failed, tenant=%s routes=%s", tenant, routes)
+
+
+def publish_clustering_routes_for_sink(bk_tenant_id: str, sink_pk: int) -> None:
+    """按 Sink 当前版本发布活跃路由，仅当版本未变化时确认待补发标记。"""
+    from metadata import models
+    from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
+
+    sink = models.LogClusteringSinkConfig.objects.filter(bk_tenant_id=bk_tenant_id, pk=sink_pk).first()
+    if not sink or not sink.route_sync_pending:
+        return
+    version = sink.route_sync_version
+    table_ids = active_clustering_route_table_ids(sink)
+    if not table_ids:
+        current = models.LogClusteringSinkConfig.objects.filter(bk_tenant_id=bk_tenant_id, pk=sink_pk).first()
+        if not current or current.route_sync_version != version:
+            return
+        table_ids = active_clustering_route_table_ids(current)
+        if not table_ids:
+            # 空列表不触发全租户刷新，仅确认当前版本确实没有活跃表。
+            models.LogClusteringSinkConfig.objects.filter(
+                bk_tenant_id=bk_tenant_id,
+                pk=sink_pk,
+                route_sync_pending=True,
+                route_sync_version=version,
+            ).update(route_sync_pending=False)
+            return
+    SpaceTableIDRedis().push_clustering_routes(bk_tenant_id, table_ids)
+    models.LogClusteringSinkConfig.objects.filter(
+        bk_tenant_id=bk_tenant_id,
+        pk=sink_pk,
+        route_sync_pending=True,
+        route_sync_version=version,
+    ).update(route_sync_pending=False)
 
 
 RESULT_FIELDS = {
@@ -56,44 +219,6 @@ def register_result_fields(table_id, tenant):
             bk_tenant_id=tenant,
             defaults={"value": "long" if kind == "long" else "keyword", "value_type": "string", "creator": "system"},
         )
-
-
-def clustering_routes(sink):
-    """只跟随当前聚类的虚拟表，普通检索和第三方路由由原调用方维护。"""
-    prefix = f"bklog_index_set_{sink.binding['index_id']}"
-    return {
-        f"{prefix}_pattern.__default__": sink.pattern_store["table_id"],
-        f"{prefix}_clustered.__default__": sink.result["table_id"]
-        if sink.result.get("mode") == "append"
-        else sink.table_id,
-    }
-
-
-def _sync_clustering_routes(sink, cluster_id):
-    from metadata import models
-
-    routes = []
-    for route, origin in clustering_routes(sink).items():
-        storage = models.ESStorage.objects.filter(
-            bk_tenant_id=sink.bk_tenant_id, table_id=route, origin_table_id=origin
-        )
-        # update 返回匹配行数。即使集群未变，也要补发上次提交后可能失败的路由。
-        if storage.update(storage_cluster_id=cluster_id):
-            routes.append(route)
-    if routes:
-        transaction.on_commit(
-            lambda: _enqueue_clustering_routes(sink.bk_tenant_id, routes), using=DATABASE_CONNECTION_NAME
-        )
-
-
-def _enqueue_clustering_routes(tenant, routes):
-    """切群已提交，不能同步等待派生路由刷新。任务只携带表名，重试时重新取数。"""
-    try:
-        from metadata.task.tasks import retry_clustering_routes
-
-        retry_clustering_routes.apply_async(args=(tenant, routes), retry=False)
-    except Exception:
-        logger.exception("enqueue clustering routes failed, tenant=%s routes=%s", tenant, routes)
 
 
 def _derived_index_settings(source, cluster):

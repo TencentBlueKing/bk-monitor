@@ -69,6 +69,16 @@ class ClusteringConfigViewSet(APIViewSet):
         # 其余按 index_set_id 定位的动作，统一校验日志检索权限
         return [InstanceActionPermission([ActionEnum.SEARCH_LOG], ResourceEnum.INDICES)]
 
+    @staticmethod
+    def _is_group(index_set_id):
+        return LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).exists()
+
+    def _reject_group(self, index_set_id):
+        if self._is_group(index_set_id):
+            from apps.log_clustering.exceptions import ClusteringGroupOperationNotSupportedException
+
+            raise ClusteringGroupOperationNotSupportedException()
+
     @list_route(methods=["GET"], url_path="list_configs")
     def list_configs(self, request, *args, **kwargs):
         """
@@ -124,10 +134,15 @@ class ClusteringConfigViewSet(APIViewSet):
             ]
         }
         """
+        if self._is_group(index_set_id):
+            from apps.log_clustering.handlers.group_monitor import GroupClusteringConfigHandler
+
+            return Response(GroupClusteringConfigHandler(index_set_id).retrieve())
         return Response(ClusteringConfigHandler(index_set_id=index_set_id).retrieve())
 
     @detail_route(methods=["GET"], url_path="start")
     def start(self, request, *args, index_set_id=None, **kwargs):
+        self._reject_group(index_set_id)
         return Response(ClusteringConfigHandler(index_set_id=index_set_id).online_start())
 
     @list_route(methods=["GET"], url_path="pipeline/state")
@@ -151,6 +166,7 @@ class ClusteringConfigViewSet(APIViewSet):
 
     @detail_route(methods=["POST"], url_path="access/create")
     def create_access(self, request, index_set_id, *args, **kwargs):
+        self._reject_group(index_set_id)
         """
         @api {post} /clustering_config/$index_set_id/access/create/ 2_聚类设置-接入
         @apiName access_clustering_config
@@ -204,6 +220,7 @@ class ClusteringConfigViewSet(APIViewSet):
 
     @detail_route(methods=["POST"], url_path="access/update")
     def update_access(self, request, index_set_id, *args, **kwargs):
+        self._reject_group(index_set_id)
         """
         @api {post} /clustering_config/$index_set_id/access/update/ 2_聚类设置-更新接入
         @apiName access_clustering_config
@@ -258,6 +275,7 @@ class ClusteringConfigViewSet(APIViewSet):
 
     @detail_route(methods=["POST"], url_path="access/close")
     def close_access(self, request, index_set_id, *args, **kwargs):
+        self._reject_group(index_set_id)
         """
         @api {post} /clustering_config/$index_set_id/access/close/ 2_聚类设置-关闭接入
         @apiName close_clustering_access
@@ -274,6 +292,7 @@ class ClusteringConfigViewSet(APIViewSet):
 
     @detail_route(methods=["GET"], url_path="access/close/preview")
     def close_access_preview(self, request, index_set_id, *args, **kwargs):
+        self._reject_group(index_set_id)
         """
         @api {get} /clustering_config/$index_set_id/access/close/preview/ 2_聚类设置-关闭接入前的待删除数量
         @apiName close_clustering_access_preview
@@ -295,6 +314,7 @@ class ClusteringConfigViewSet(APIViewSet):
 
     @detail_route(methods=["POST"], url_path="access/reopen")
     def reopen_access(self, request, index_set_id, *args, **kwargs):
+        self._reject_group(index_set_id)
         """
         @api {post} /clustering_config/$index_set_id/access/reopen/ 2_聚类设置-重开接入
         @apiName reopen_clustering_access
@@ -312,6 +332,7 @@ class ClusteringConfigViewSet(APIViewSet):
     @detail_route(methods=["POST"], url_path="access/preview")
     def preview_access(self, request, index_set_id=None):
         """首次开启前，在有检索权限的源索引集查询最近的样例和趋势。"""
+        self._reject_group(index_set_id)
         data = self.params_valid(DateHistogramSerializer)
         params = {
             "index_set_ids": [index_set_id],
@@ -331,6 +352,7 @@ class ClusteringConfigViewSet(APIViewSet):
 
     @detail_route(methods=["POST"], url_path=r"access/retry/(?P<operation_id>[0-9a-f]+)")
     def retry_access(self, request, index_set_id, operation_id):
+        self._reject_group(index_set_id)
         return Response({"operation_id": ClusteringConfigHandler(index_set_id=index_set_id).retry(operation_id)})
 
     @detail_route(methods=["GET"], url_path="access/status")
@@ -358,6 +380,10 @@ class ClusteringConfigViewSet(APIViewSet):
             "result":true
         }
         """
+        if self._is_group(index_set_id):
+            from apps.log_clustering.handlers.group_monitor import GroupClusteringConfigHandler
+
+            return Response(GroupClusteringConfigHandler(index_set_id).get_access_status())
         task_id = request.query_params.get("task_id")
         include_update = request.query_params.get("include_update")
         return Response(
@@ -436,6 +462,7 @@ class ClusteringConfigViewSet(APIViewSet):
 
     @detail_route(methods=["GET"], url_path="sample_log")
     def sample_log(self, request, *args, index_set_id=None, **kwargs):
+        self._reject_group(index_set_id)
         """
         @api {get} /clustering_config/$index_set_id/sample_log/ 聚类设置-采集日志抽样
         @apiName sample_clustering_log

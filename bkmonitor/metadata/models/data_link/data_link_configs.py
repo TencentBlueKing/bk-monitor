@@ -1314,6 +1314,8 @@ class LogClusteringSinkConfig(DataLinkResourceConfigBase):
     runtime_cluster = models.JSONField(verbose_name="聚类运行集群", default=dict)
     recovery_resource = models.JSONField(verbose_name="结果关联存储资源", default=dict)
     attached = models.BooleanField(verbose_name="是否被Databus引用", default=False)
+    route_sync_pending = models.BooleanField(verbose_name="路由待补发", default=False)
+    route_sync_version = models.BigIntegerField(verbose_name="路由同步版本", default=0)
 
     class Meta:
         verbose_name = "日志聚类Sink配置"

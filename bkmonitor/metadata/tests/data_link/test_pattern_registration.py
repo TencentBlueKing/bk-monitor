@@ -19,7 +19,7 @@ from metadata.models.constants import DataIdCreatedFromSystem
 from metadata.resources.log_clustering import OperateLogClusteringResource, apply_log_clustering_sink_only
 from metadata.resources.resources import ModifyResultTableResource
 from metadata.task.datalink import apply_log_datalink
-from metadata.task.tasks import retry_clustering_routes
+from metadata.task.tasks import publish_clustering_routes_for_sink, retry_clustering_routes
 from metadata.resources.log_datalink import BulkCreateOrUpdateLogRouter
 from metadata.tests.data_link.test_log_clustering_sink import (
     BINDING,
@@ -217,20 +217,26 @@ def test_source_switch_updates_clustering_routes_and_publishes_history(log_datal
     publish = mocker.patch.object(SpaceTableIDRedis, "push_table_id_detail")
     switch_source(710102, timezone.now())
     enqueue = mocker.patch.object(
-        retry_clustering_routes, "apply_async", side_effect=ConnectionError("queue unavailable")
+        publish_clustering_routes_for_sink, "apply_async", side_effect=ConnectionError("queue unavailable")
     )
     with TestCase.captureOnCommitCallbacks(using=config.DATABASE_CONNECTION_NAME, execute=True):
         prepare_clustering_stores(sink)
         enqueue.assert_not_called()
-    enqueue.assert_called_once()
+    enqueue.assert_called_once_with(args=("system", sink.pk), retry=False)
     publish.assert_not_called()
+    sink.refresh_from_db()
+    assert sink.route_sync_pending is True
+    assert sink.route_sync_version == 1
     # 首次入队失败，集群 ID 已落库时重放也应补发。
     enqueue.reset_mock(side_effect=True)
     with TestCase.captureOnCommitCallbacks(using=config.DATABASE_CONNECTION_NAME, execute=True):
         prepare_clustering_stores(sink)
         enqueue.assert_not_called()
-    enqueue.assert_called_once_with(args=("system", routes), retry=False)
+    enqueue.assert_called_once_with(args=("system", sink.pk), retry=False)
     publish.assert_not_called()
+    sink.refresh_from_db()
+    assert sink.route_sync_pending is True
+    assert sink.route_sync_version == 2
     assert set(models.ESStorage.objects.filter(table_id__in=routes).values_list("storage_cluster_id", flat=True)) == {
         710102
     }
@@ -947,6 +953,9 @@ def test_source_refresh_does_not_wait_for_derived_routes(active_clustering_link,
         (clustered, LOG_TABLE_ID),
         (ordinary, LOG_TABLE_ID),
     ]:
+        models.ResultTable.objects.create(
+            table_id=table_id, bk_tenant_id="system", default_storage="elasticsearch", is_custom_table=True
+        )
         models.ESStorage.objects.create(
             bk_tenant_id="system", table_id=table_id, origin_table_id=origin, storage_cluster_id=710101
         )
@@ -963,7 +972,7 @@ def test_source_refresh_does_not_wait_for_derived_routes(active_clustering_link,
     mocker.patch.object(ModifyResultTableResource, "_notify_bkdata_if_needed")
 
     publish = mocker.patch("metadata.models.space.space_table_id_redis.api.bmw.refresh_result_table_route")
-    enqueue = mocker.patch.object(retry_clustering_routes, "apply_async")
+    enqueue = mocker.patch.object(publish_clustering_routes_for_sink, "apply_async")
     ModifyResultTableResource().request(
         bk_tenant_id="system",
         table_id=LOG_TABLE_ID,
@@ -973,15 +982,19 @@ def test_source_refresh_does_not_wait_for_derived_routes(active_clustering_link,
     submit.assert_called_once()
     assert models.ESStorage.objects.get(table_id=route).storage_cluster_id == 710102
     publish.assert_called_once_with(bk_tenant_id="system", table_ids=[LOG_TABLE_ID, ordinary], is_publish=True)
-    enqueue.assert_called_once_with(args=("system", [route, clustered]), retry=False)
+    enqueue.assert_called_once_with(args=("system", sink.pk), retry=False)
     publish.reset_mock()
-    retry_clustering_routes(*enqueue.call_args.kwargs["args"])
-    publish.assert_called_once_with(bk_tenant_id="system", table_ids=[route, clustered], is_publish=True)
+    publish_clustering_routes_for_sink(*enqueue.call_args.kwargs["args"])
+    publish.assert_called_once_with(
+        bk_tenant_id="system", table_ids=sorted([route, clustered]), is_publish=True
+    )
     assert len(route_locks.call_args_list) == 2
     assert all(
         call.args[0].endswith(f":system:{table_id}")
         for call, table_id in zip(route_locks.call_args_list, sorted([route, clustered]))
     )
+    sink.refresh_from_db()
+    assert sink.route_sync_pending is False
 
 
 @pytest.fixture

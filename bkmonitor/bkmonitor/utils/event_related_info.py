@@ -93,6 +93,13 @@ def get_alert_relation_info(alert: AlertDocument, length_limit=True, query_confi
             .first()
         )
 
+    has_group_marker, group_index_set_id = get_log_group_marker(alert.strategy, get_alert_query_config_or_none(alert))
+    if has_group_marker:
+        content = get_alert_info_for_log_clustering_group(alert, group_index_set_id)
+        if length_limit:
+            content = content[: settings.EVENT_RELATED_INFO_LENGTH] if settings.EVENT_RELATED_INFO_LENGTH else content
+        return content
+
     alert_info_getters: dict[str, Callable[[AlertDocument, str], str]] = {
         ClusteringType.COUNT: get_alert_info_for_log_clustering_count,
         ClusteringType.NEW_CLASS: get_alert_info_for_log_clustering_new_class,
@@ -289,6 +296,144 @@ def get_clustering_log(
     content = json.dumps(record, ensure_ascii=False)
     return content
 
+
+
+GROUP_ALLOWED_FIELDS = (
+    "bklog_link",
+    "pattern",
+    "owners",
+    "remark_text",
+    "remark_user",
+    "remark_time",
+    "group_by",
+    "log",
+)
+
+
+def _normalize_strategy_label(label) -> str:
+    return str(label or "").strip("/")
+
+
+def get_log_group_marker(strategy: dict[str, Any], query_config: dict[str, Any] | None) -> tuple[bool, str]:
+    """识别索引组聚类策略标记并核对 Count/Group 标签与查询目标一致。"""
+    labels = [_normalize_strategy_label(label) for label in strategy.get("labels") or []]
+    group_ids = set()
+    count_ids = set()
+    has_group = False
+    for label in labels:
+        parts = label.split("/")
+        if len(parts) == 3 and parts[0] == "LogClustering" and parts[1] == "Group" and parts[2].isdigit():
+            has_group = True
+            group_ids.add(parts[2])
+        elif len(parts) == 3 and parts[0] == "LogClustering" and parts[1] == "Count" and parts[2].isdigit():
+            count_ids.add(parts[2])
+    if not has_group:
+        return False, ""
+    if len(group_ids) != 1 or count_ids != group_ids:
+        return True, ""
+    group_id = next(iter(group_ids))
+    if not query_config or str(query_config.get("index_set_id") or "") != group_id:
+        return True, ""
+    return True, group_id
+
+
+def get_alert_info_for_log_clustering_group(alert: AlertDocument, group_index_set_id: str) -> str:
+    """组级告警只通过组 Pattern 接口组装结构化关联信息，不回落原始日志兜底。"""
+    if not group_index_set_id:
+        return "{}"
+    query_config = get_alert_query_config_or_none(alert)
+    if not query_config or str(query_config.get("index_set_id") or "") != str(group_index_set_id):
+        return "{}"
+    time_range = get_log_clustering_time_range(alert, ClusteringType.COUNT)
+    if not time_range:
+        return "{}"
+    start_time, end_time = time_range
+    dimensions = (alert.origin_alarm or {}).get("data", {}).get("dimensions")
+    if not isinstance(dimensions, dict) or not dimensions:
+        return "{}"
+    signature = dimensions.get("signature")
+    if signature in (None, ""):
+        return "{}"
+    signature = str(signature)
+    builtin_fields = {"signature", "sensitivity", "__dist_05"}
+    group_by = [
+        field
+        for field in query_config.get("agg_dimension") or []
+        if field not in builtin_fields and field not in ("", None)
+    ]
+    group_values = []
+    for field in group_by:
+        if field not in dimensions or dimensions[field] is None:
+            return "{}"
+        group_values.append(str(dimensions[field]))
+    record: dict[str, Any] = {}
+    addition = [
+        {"field": "signature", "operator": "=", "value": signature},
+        *[
+            {"field": field, "operator": "=", "value": value}
+            for field, value in zip(group_by, group_values)
+        ],
+    ]
+    params = {
+        "bizId": alert.event.bk_biz_id,
+        "addition": json.dumps(addition),
+        "start_time": time_tools.utc2biz_str(start_time),
+        "end_time": time_tools.utc2biz_str(end_time),
+    }
+    record["bklog_link"] = f"{settings.BKLOGSEARCH_HOST}#/retrieve/{group_index_set_id}?{urlencode(params)}"
+    if group_by:
+        record["group_by"] = group_by
+    record["log"] = ""
+    pattern_params = {
+        "bizId": alert.event.bk_biz_id,
+        "addition": addition,
+        "start_time": time_tools.utc2biz_str(start_time),
+        "end_time": time_tools.utc2biz_str(end_time),
+        "index_set_id": group_index_set_id,
+        "show_new_pattern": False,
+        "include_origin_log": True,
+        "size": 1,
+    }
+    if group_by:
+        pattern_params["group_by"] = group_by
+    try:
+        patterns = api.log_search.search_pattern(pattern_params)
+    except Exception as e:  # pylint: disable=broad-except
+        logger.exception("[get_alert_info_for_log_clustering_group] search pattern error: %s", e)
+        patterns = []
+    matched_row = None
+    for row in patterns or []:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("signature") or "") != signature:
+            continue
+        row_group = [str(value) for value in row.get("group") or []]
+        if row_group != group_values:
+            continue
+        matched_row = row
+        break
+    if matched_row:
+        record["pattern"] = matched_row.get("pattern") or ""
+        record["owners"] = ",".join(str(owner) for owner in matched_row.get("owners") or [])
+        remark_list = matched_row.get("remark") or []
+        if remark_list:
+            remark = remark_list[-1]
+            if isinstance(remark, dict):
+                record["remark_text"] = remark.get("remark") or ""
+                record["remark_user"] = remark.get("username") or ""
+                create_time = remark.get("create_time")
+                if create_time is not None:
+                    try:
+                        record["remark_time"] = (
+                            arrow.get(create_time / 1000).to("local").format("YYYY-MM-DD HH:mm")
+                        )
+                    except Exception:
+                        record["remark_time"] = ""
+        if matched_row.get("origin_log_resolved"):
+            record["log"] = matched_row.get("origin_log") or ""
+    # 只输出协议允许字段并返回非空序列化记录，避免调用方继续走通用日志查询
+    record = {key: record[key] for key in GROUP_ALLOWED_FIELDS if key in record}
+    return json.dumps(record, ensure_ascii=False)
 
 def get_alert_relation_info_for_log(alert: AlertDocument, is_raw=False):
     bk_biz_id: int = alert.event.bk_biz_id

@@ -558,6 +558,10 @@ class GetLogClusteringStatusViewSet(MetaViewSet):
     resource_routes = [ResourceRoute("GET", resource.GetLogClusteringStatusResource)]
 
 
+class GetLogClusteringRoutesStatusViewSet(MetaViewSet):
+    resource_routes = [ResourceRoute("POST", resource.GetLogClusteringRoutesStatusResource)]
+
+
 class ModifyDataIdSourceViewSet(MetaViewSet):
     resource_routes = [ResourceRoute("POST", resource.ModifyDataIdSource)]
 

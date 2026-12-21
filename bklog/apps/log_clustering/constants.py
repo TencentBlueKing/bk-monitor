@@ -208,6 +208,29 @@ NEW_SERIES_NOTICE_TEMPLATE = (
 """
 )
 
+GROUP_NORMAL_NOTICE_TEMPLATE = (
+    _CLUSTERING_NOTICE_HEADER
+    + """
+**内容:** 日志聚类检测到数量突增异常, 异常类型: {{alarm.bkm_info.alert_msg}}, 近 {{ (strategy.items[0].query_configs[0]["agg_interval"] / 60) | int }} 分钟出现次数 ({{alarm.current_value | int }})
+**负责人:** {{ alarm.log_related_fields.owners or '无' }}
+**备注:** {% if alarm.log_related_fields.remark_text %}{{ alarm.log_related_fields.remark_text }}【{{ alarm.log_related_fields.remark_time }}】({{ alarm.log_related_fields.remark_user }} ){% else %}无{% endif %}
+**日志示例:** {{ (alarm.log_related_fields.log or '无') | truncate(1024, true, '...', 0) }}
+{% if alarm.log_related_fields.bklog_link %}[更多日志]({{ alarm.log_related_fields.bklog_link }}){% endif %}
+"""
+)
+
+# 组级单 Pattern 模板使用结构化日志关联字段，不解析可能被截断的 related_info。
+GROUP_PATTERN_NOTICE_TEMPLATE = (
+    _CLUSTERING_NOTICE_HEADER
+    + """
+**Pattern:** {{ alarm.log_related_fields.pattern or '' }}
+**负责人:** {{ alarm.log_related_fields.owners or '无' }}
+**备注:** {% if alarm.log_related_fields.remark_text %}{{ alarm.log_related_fields.remark_text }}【{{ alarm.log_related_fields.remark_time }}】({{ alarm.log_related_fields.remark_user }} ){% else %}无{% endif %}
+**日志示例:** {{ (alarm.log_related_fields.log or '无') | truncate(1024, true, '...', 0) }}
+{% if alarm.log_related_fields.bklog_link %}[更多日志]({{ alarm.log_related_fields.bklog_link }}){% endif %}
+"""
+)
+
 PATTERN_MONITOR_MSG_BY_SWITCH = """
 {{content.level}}
 {{content.begin_time}}

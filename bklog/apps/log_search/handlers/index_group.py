@@ -19,7 +19,9 @@ We undertake not to change the open source license (MIT license) applicable to t
 the project delivered to anyone in the future.
 """
 
+from django.conf import settings
 from django.db import transaction
+from django.utils import timezone
 
 from apps.iam import Permission, ResourceEnum
 from apps.log_search.constants import IndexSetDataType
@@ -29,7 +31,7 @@ from apps.log_search.exceptions import (
     ChildIndexSetNotExistException,
 )
 from apps.log_search.handlers.index_set import BaseIndexSetHandler, IndexSetHandler
-from apps.log_search.models import LogIndexSet, LogIndexSetData, Scenario, SpaceApi
+from apps.log_search.models import LogIndexSet, LogIndexSetData, Scenario, Space, SpaceApi
 from apps.utils import APIModel
 from bkm_space.define import SpaceTypeEnum
 from bkm_space.utils import space_uid_to_bk_biz_id
@@ -124,14 +126,102 @@ class IndexGroupHandler(APIModel):
         self.data.save(update_fields=["index_set_name"])
         return self.data
 
-    @transaction.atomic
     def delete_index_group(self):
-        """
-        删除索引组
-        """
-        LogIndexSetData.objects.filter(index_set_id=self.data.index_set_id).delete()
-        self.data.delete()
-        BaseIndexSetHandler.schedule_clean_router(self.data)
+        """持有组锁创建持久化删除任务并软删索引组，清理由异步任务续跑。"""
+        from apps.log_clustering.handlers.group import (
+            enqueue_group_delete_task,
+            group_clustering_lock,
+        )
+        from apps.log_clustering.models import (
+            ClusteringGroupConfig,
+            ClusteringGroupDeleteTask,
+            ClusteringGroupPatternStrategy,
+            ClusteringGroupRouteState,
+            ClusteringSubscription,
+            SignatureStrategySettings,
+        )
+
+        group_id = self.index_set_id
+        task_id = None
+        with group_clustering_lock(group_id):
+            with transaction.atomic():
+                group = LogIndexSet.objects.select_for_update().filter(
+                    index_set_id=group_id, is_group=True
+                ).first()
+                if not group:
+                    existing = ClusteringGroupDeleteTask.objects.filter(
+                        index_set_id=group_id
+                    ).exclude(stage=ClusteringGroupDeleteTask.Stage.DONE).first()
+                    task_id = existing.pk if existing else None
+                else:
+                    tenant_id = Space.get_tenant_id(space_uid=group.space_uid) or settings.BK_APP_TENANT_ID
+                    existing = ClusteringGroupDeleteTask.objects.filter(
+                        bk_tenant_id=tenant_id, index_set_id=group_id
+                    ).first()
+                    if existing:
+                        task_id = existing.pk
+                    else:
+                        group_config = ClusteringGroupConfig.objects.filter(
+                            index_set_id=group_id
+                        ).first()
+                        monitor_bk_biz_id = (
+                            (group_config.related_space_pre_bk_biz_id or group_config.bk_biz_id)
+                            if group_config
+                            else space_uid_to_bk_biz_id(group.space_uid)
+                        )
+                        signature_bindings = list(
+                            SignatureStrategySettings.objects.filter(
+                                index_set_id=group_id, signature="", strategy_id__gt=0
+                            ).values("strategy_id", "strategy_type", "bk_biz_id")
+                        )
+                        pattern_bindings = list(
+                            ClusteringGroupPatternStrategy.objects.filter(
+                                index_set_id=group_id, strategy_id__gt=0
+                            ).values("strategy_id", "remark_id")
+                        )
+                        snapshot = {
+                            "strategies": [
+                                {
+                                    "strategy_id": int(item["strategy_id"]),
+                                    "strategy_type": item.get("strategy_type") or "",
+                                    "source": "signature",
+                                }
+                                for item in signature_bindings
+                            ]
+                            + [
+                                {
+                                    "strategy_id": int(item["strategy_id"]),
+                                    "strategy_type": "pattern",
+                                    "remark_id": item["remark_id"],
+                                    "source": "pattern",
+                                }
+                                for item in pattern_bindings
+                            ],
+                            "route_attempts": [],
+                        }
+                        space_type, __, space_id = (group.space_uid or "").partition("__")
+                        task = ClusteringGroupDeleteTask.objects.create(
+                            bk_tenant_id=tenant_id,
+                            index_set_id=group_id,
+                            space_type=space_type,
+                            space_id=space_id,
+                            bk_biz_id=space_uid_to_bk_biz_id(group.space_uid) or 0,
+                            monitor_bk_biz_id=monitor_bk_biz_id or 0,
+                            strategy_snapshot=snapshot,
+                            data_labels=BaseIndexSetHandler.get_clean_data_labels(group_id),
+                            stage=ClusteringGroupDeleteTask.Stage.CLEAN_STRATEGIES,
+                        )
+                        task_id = task.pk
+
+                        LogIndexSetData.objects.filter(index_set_id=group_id).delete()
+                        group.delete()
+                        ClusteringSubscription.objects.filter(index_set_id=group_id).delete()
+                        ClusteringGroupConfig.objects.filter(index_set_id=group_id).delete()
+                        ClusteringGroupRouteState.objects.filter(index_set_id=group_id).update(
+                            pending_sync=False, updated_at=timezone.now()
+                        )
+        if task_id:
+            enqueue_group_delete_task(task_id)
 
     def add_child_index_sets(self, child_index_set_ids: list):
         """
@@ -169,15 +259,21 @@ class IndexGroupHandler(APIModel):
         ]
         if to_create:
             LogIndexSetData.objects.bulk_create(to_create)
-            BaseIndexSetHandler.sync_router(self.data)
+            from apps.log_clustering.handlers.group import schedule_group_clustering_route_sync
+
+            schedule_group_clustering_route_sync([self.data.index_set_id])
+            transaction.on_commit(lambda: BaseIndexSetHandler.sync_router(self.data))
 
     def remove_child_index_sets(self, child_index_set_ids: list):
         """
         从索引组中移除索引集
         """
+        from apps.log_clustering.handlers.group import schedule_group_clustering_route_sync
+
         LogIndexSetData.objects.filter(
             index_set_id=self.data.index_set_id, result_table_id__in=child_index_set_ids
         ).delete()
+        schedule_group_clustering_route_sync([self.data.index_set_id])
         BaseIndexSetHandler.schedule_sync_router_by_ids([self.data.index_set_id])
 
     @staticmethod

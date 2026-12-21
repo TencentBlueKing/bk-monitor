@@ -592,6 +592,40 @@ def retry_clustering_routes(bk_tenant_id: str, table_ids: list[str]):
     SpaceTableIDRedis().push_clustering_routes(bk_tenant_id, table_ids)
 
 
+@app.task(
+    ignore_result=True,
+    queue="celery_metadata_task_worker",
+    autoretry_for=(Exception,),
+    retry_backoff=5,
+    retry_jitter=False,
+    max_retries=7,
+)
+def publish_clustering_routes_for_sink(bk_tenant_id: str, sink_pk: int):
+    """按 Sink 重新选取当前活跃单集表与父组表并发布，成功后条件清除待补发标记。"""
+    from metadata.models.data_link.log_clustering import publish_clustering_routes_for_sink as publish
+
+    publish(bk_tenant_id, sink_pk)
+
+
+@app.task(ignore_result=True, queue="celery_metadata_task_worker")
+def reconcile_pending_clustering_routes():
+    """周期补发切群提交后入队失败或版本未确认的聚类路由。"""
+    from metadata.models.data_link.log_clustering import publish_clustering_routes_for_sink as publish
+
+    pending = (
+        models.LogClusteringSinkConfig.objects.filter(route_sync_pending=True)
+        .order_by("pk")
+        .values_list("bk_tenant_id", "pk")
+    )
+    for bk_tenant_id, sink_pk in pending.iterator():
+        try:
+            publish(bk_tenant_id, sink_pk)
+        except Exception:
+            logger.exception(
+                "reconcile_pending_clustering_routes: tenant=%s sink_pk=%s", bk_tenant_id, sink_pk
+            )
+
+
 # TODO: 多租户改造
 @app.task(ignore_result=True, queue="celery_metadata_task_worker")
 def push_and_publish_space_router(

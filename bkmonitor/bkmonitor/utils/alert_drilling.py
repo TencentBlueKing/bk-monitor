@@ -112,10 +112,14 @@ def get_alert_dimensions(alert: AlertDocument) -> dict[str, Any]:
 
 
 def _get_log_clustering_type(label: str) -> str:
-    """获取日志聚类标签类型。"""
-    if label.startswith("LogClustering/NewClass/") and label.split("/")[-1]:
+    """按规范化完整路径识别日志聚类标签，忽略首尾斜杠。"""
+    normalized = str(label or "").strip("/")
+    parts = normalized.split("/")
+    if len(parts) != 3 or parts[0] != "LogClustering" or not parts[2]:
+        return ""
+    if parts[1] == "NewClass":
         return ClusteringType.NEW_CLASS
-    if label.startswith("LogClustering/Count/") and label.split("/")[-1]:
+    if parts[1] == "Count":
         return ClusteringType.COUNT
     return ""
 
@@ -125,7 +129,8 @@ def get_log_clustering_info(strategy: dict[str, Any]) -> tuple[str, str]:
     for label in strategy.get("labels") or []:
         clustering_type = _get_log_clustering_type(label)
         if clustering_type:
-            index_set_id: str = label.split("/")[-1]
+            normalized = str(label).strip("/")
+            index_set_id = normalized.split("/")[-1]
             if index_set_id:
                 return clustering_type, index_set_id
     return "", ""

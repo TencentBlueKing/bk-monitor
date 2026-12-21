@@ -136,6 +136,77 @@ class ClusteredLogQuery(UnifyQueryPatternHandler):
         # 请求不带排序，页面顺序在这里按计数补齐；terms 截断时默认也保留计数最高的签名。
         return sorted(super().query_pattern(), key=lambda row: row["doc_count"], reverse=True)
 
+    def query_pattern_with_meta(self, size: int | None = None, group_by: list | None = None):
+        """返回保留分组值边界的候选桶及每批完整性、截断风险信息。"""
+        from apps.log_clustering.constants import EX_MAX_SIZE, MIN_COUNT
+        from apps.log_unifyquery.partial import is_partial_result
+
+        size = int(size or self.search_params.get("size") or EX_MAX_SIZE)
+        group_by = list(group_by if group_by is not None else (self.search_params.get("group_by") or []))
+        query_condition = deepcopy(self.base_dict)
+        dimensions = [SIGNATURE_FIELD, *group_by]
+        for query in query_condition["query_list"]:
+            query["limit"] = size
+            query["function"] = [{"method": "count", "dimensions": dimensions}]
+        query_condition["order_by"] = []
+        result = self.query_ts_reference(query_condition, raise_exception=True) or {}
+        series = result.get("series") or []
+        partial = is_partial_result(result)
+        reported_limit = result.get("limit") or result.get("agg_limit") or result.get("max_size")
+        server_limit = getattr(settings, "GROUP_AGG_SERVER_MAX_SIZE", EX_MAX_SIZE)
+        try:
+            server_limit = int(server_limit)
+        except (TypeError, ValueError):
+            server_limit = EX_MAX_SIZE
+        effective_limit = min(size, server_limit)
+        if reported_limit:
+            try:
+                effective_limit = min(effective_limit, int(reported_limit))
+            except (TypeError, ValueError):
+                pass
+        explicit_truncated = bool(
+            result.get("is_truncated")
+            or result.get("truncated")
+            or (result.get("status") or {}).get("code") in {"QUERY_TS_TRUNCATED", "QUERY_AGG_TRUNCATED"}
+        )
+        truncated = explicit_truncated or len(series) >= effective_limit
+        rows = []
+        for item in series:
+            values = item.get("values") or []
+            if not values or len(values[0]) <= 1:
+                continue
+            group_keys = list(item.get("group_keys") or [])
+            group_values = list(item.get("group_values") or [])
+            value_map = dict(zip(group_keys, group_values)) if group_keys else {}
+            if not value_map and group_values:
+                value_map = dict(zip(dimensions, group_values))
+            signature = value_map.get(SIGNATURE_FIELD, value_map.get("__log_signature", values[0][0]))
+            groups = [value_map.get(field, "") for field in group_by]
+            rows.append(
+                {
+                    "key": str(signature),
+                    "doc_count": values[0][1],
+                    "group_values": [str(value) for value in groups],
+                    "group": "|".join(str(value) for value in groups),
+                }
+            )
+        # 同批内保证键聚合不丢边界；占位零不使用。
+        merged = {}
+        for row in rows:
+            merge_key = (row["key"], tuple(row["group_values"]))
+            if merge_key not in merged:
+                merged[merge_key] = row
+            else:
+                merged[merge_key]["doc_count"] += row["doc_count"]
+        return {
+            "rows": list(merged.values()),
+            "is_partial": partial,
+            "truncated": truncated,
+            "raw_series_count": len(series),
+            "effective_limit": effective_limit,
+            "limit_known": True,
+        }
+
     @staticmethod
     def query_ts_reference(search_dict, raise_exception=True):
         # 签名聚合只读桶计数。-_value 会被转成按签名字段的文档排序，

@@ -689,3 +689,101 @@ class LogClusteringOperation(OperateRecordModel):
             {"step": step, "status": status, "message": message, "time": timezone.now().strftime("%Y-%m-%d %H:%M:%S")}
         )
         self.save(update_fields=["step", "steps", "updated_at", "updated_by"])
+
+
+class ClusteringGroupConfig(SoftDeleteModel):
+    index_set_id = models.IntegerField(_("索引组ID"), unique=True, db_index=True)
+    bk_biz_id = models.IntegerField(_("业务ID"), db_index=True)
+    related_space_pre_bk_biz_id = models.IntegerField(_("关联空间业务ID"), null=True, blank=True)
+    group_fields = models.JSONField(_("分组字段"), default=list)
+    new_cls_strategy_enable = models.BooleanField(_("是否开启新类告警"), default=False)
+    normal_strategy_enable = models.BooleanField(_("是否开启数量突增告警"), default=False)
+
+    class Meta:
+        verbose_name = _("日志聚类索引组配置")
+        verbose_name_plural = _("日志聚类索引组配置")
+
+
+class ClusteringGroupPatternStrategy(SoftDeleteModel):
+    index_set_id = models.IntegerField(_("索引组ID"), db_index=True)
+    remark_id = models.IntegerField(_("聚类备注ID"), db_index=True)
+    strategy_id = models.IntegerField(_("监控策略ID"), default=0)
+    strategy_enabled = models.BooleanField(_("是否启用策略"), default=False)
+    notice_group_id = models.IntegerField(_("通知组ID"), default=0)
+
+    class Meta:
+        verbose_name = _("日志聚类组级单Pattern策略")
+        verbose_name_plural = _("日志聚类组级单Pattern策略")
+        unique_together = (("index_set_id", "remark_id"),)
+
+
+class ClusteringGroupRouteState(OperateRecordModel):
+    bk_tenant_id = models.CharField(_("租户ID"), max_length=64, default=settings.BK_APP_TENANT_ID, db_index=True)
+    index_set_id = models.IntegerField(_("索引组ID"), db_index=True)
+    pending_version = models.BigIntegerField(_("待同步版本"), default=0)
+    published_version = models.BigIntegerField(_("已发布版本"), default=0)
+    pending_sync = models.BooleanField(_("是否待同步"), default=False)
+    first_ready_at = models.DateTimeField(_("首次路由就绪时间"), null=True, blank=True)
+    last_error = models.TextField(_("最近错误"), default="", blank=True)
+
+    class Meta:
+        verbose_name = _("日志聚类组路由同步状态")
+        verbose_name_plural = _("日志聚类组路由同步状态")
+        unique_together = (("bk_tenant_id", "index_set_id"),)
+
+
+class ClusteringGroupDeleteTask(OperateRecordModel):
+    class Stage:
+        CLEAN_STRATEGIES = "CLEAN_STRATEGIES"
+        CLEAN_ROUTES = "CLEAN_ROUTES"
+        DONE = "DONE"
+
+        CHOICES = (
+            (CLEAN_STRATEGIES, _("清理策略")),
+            (CLEAN_ROUTES, _("清理路由")),
+            (DONE, _("已完成")),
+        )
+
+    bk_tenant_id = models.CharField(_("租户ID"), max_length=64, default=settings.BK_APP_TENANT_ID, db_index=True)
+    index_set_id = models.IntegerField(_("索引组ID"), db_index=True)
+    space_type = models.CharField(_("空间类型"), max_length=32, default="", blank=True)
+    space_id = models.CharField(_("空间ID"), max_length=64, default="", blank=True)
+    bk_biz_id = models.IntegerField(_("业务ID"), default=0)
+    monitor_bk_biz_id = models.IntegerField(_("监控业务ID"), default=0)
+    strategy_snapshot = models.JSONField(_("策略归属快照"), default=dict)
+    data_labels = models.JSONField(_("待清理路由标签"), default=list)
+    completed_data_labels = models.JSONField(_("已完成路由标签"), default=list)
+    stage = models.CharField(_("当前阶段"), max_length=32, choices=Stage.CHOICES, default=Stage.CLEAN_STRATEGIES)
+    last_error = models.TextField(_("最近错误"), default="", blank=True)
+    finished_at = models.DateTimeField(_("结束时间"), null=True, blank=True)
+
+    class Meta:
+        verbose_name = _("日志聚类索引组删除任务")
+        verbose_name_plural = _("日志聚类索引组删除任务")
+        unique_together = (("bk_tenant_id", "index_set_id"),)
+
+
+class ClusteringGroupStrategyOperation(OperateRecordModel):
+    class Status:
+        PENDING = "pending"
+        REMOTE_APPLIED = "remote_applied"
+        CONFIRMED = "confirmed"
+        FAILED = "failed"
+
+    bk_tenant_id = models.CharField(_("租户ID"), max_length=64, default=settings.BK_APP_TENANT_ID, db_index=True)
+    index_set_id = models.IntegerField(_("索引组ID"), db_index=True)
+    bk_biz_id = models.IntegerField(_("监控业务ID"), default=0)
+    strategy_type = models.CharField(_("策略类型"), max_length=32)
+    remark_id = models.IntegerField(_("聚类备注ID"), default=0)
+    operation = models.CharField(_("操作意图"), max_length=32)
+    status = models.CharField(_("进度状态"), max_length=32, default=Status.PENDING)
+    ownership_key = models.CharField(_("归属键"), max_length=255, default="", blank=True)
+    remote_strategy_id = models.IntegerField(_("远端策略ID"), default=0)
+    progress = models.JSONField(_("操作进度"), default=dict)
+    last_error = models.TextField(_("最近错误"), default="", blank=True)
+    finished_at = models.DateTimeField(_("结束时间"), null=True, blank=True)
+
+    class Meta:
+        verbose_name = _("日志聚类组策略待处理操作")
+        verbose_name_plural = _("日志聚类组策略待处理操作")
+        indexes = [models.Index(fields=["bk_tenant_id", "index_set_id", "status"], name="group_strategy_op_status_idx")]

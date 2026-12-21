@@ -79,6 +79,18 @@ from apps.utils.time_handler import DAY
 
 
 class ClusteringMonitorHandler:
+    def __new__(cls, index_set_id=None, *args, **kwargs):
+        if cls is ClusteringMonitorHandler and index_set_id is not None:
+            from apps.log_search.models import LogIndexSet
+
+            if LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).values_list(
+                "is_group", flat=True
+            ).first() is True:
+                from apps.log_clustering.handlers.group_monitor import GroupClusteringMonitorHandler
+
+                return GroupClusteringMonitorHandler(index_set_id)
+        return super().__new__(cls)
+
     def __init__(self, index_set_id):
         self.index_set_id = index_set_id
         self.index_set = LogIndexSet.objects.filter(index_set_id=self.index_set_id).first()
@@ -676,6 +688,9 @@ class ClusteringMonitorHandler:
             allow_inherit=is_remark_group_inherit_allowed(self.conf, self.clustering_config.bk_biz_id),
         )
 
+        if remark_obj and isinstance(getattr(remark_obj, "pk", None), int):
+            # 与组级单 Pattern 启停共用精确备注行锁，锁内重读最新负责人和绑定状态
+            remark_obj = ClusteringRemark.objects.select_for_update().get(pk=remark_obj.pk)
         if not remark_obj:
             # 该分组组合既没有备注记录也没有可继承内容：启用缺少责任人，停用则没有策略可停
             if params["strategy_enabled"]:

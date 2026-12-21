@@ -677,53 +677,10 @@ class PatternHandler:
         )
 
     def set_clustering_owner(self, params: dict):
-        """
-        日志聚类-数据指纹 页面展示信息修改
-        """
-        remark_obj = self._materialize_remark(params)
+        """日志聚类-数据指纹 页面展示信息修改（与组级绑定共享备注锁统一处理）。"""
+        from apps.log_clustering.handlers.group_pattern import set_shared_remark_owner_for_single
 
-        owners = list(set(params.get("owners", [])))
-
-        if not remark_obj:
-            remark_obj = ClusteringRemark(
-                bk_biz_id=self._clustering_config.bk_biz_id,
-                signature=params["signature"],
-                origin_pattern=params["origin_pattern"],
-                groups=params["groups"],
-                group_hash=ClusteringRemark.convert_groups_to_groups_hash(params["groups"]),
-                owners=owners,
-            )
-        else:
-            remark_obj.owners = owners
-        remark_obj.save()
-
-        if not remark_obj.strategy_id or not remark_obj.strategy_enabled:
-            return model_to_dict(remark_obj)
-        # 更新告警组
-        if settings.USE_NEW_MONITOR_APIGATEWAY:
-            user_group = MonitorApi.search_user_groups(
-                {"bk_biz_ids": [self._clustering_config.bk_biz_id], "ids": [remark_obj.notice_group_id]}
-            )[0]
-            MonitorApi.save_notice_group(
-                params={
-                    "id": remark_obj.notice_group_id,
-                    "name": user_group["name"],
-                    "bk_biz_id": user_group["bk_biz_id"],
-                    "duty_arranges": [{"users": [{"type": "user", "id": name} for name in remark_obj.owners]}],
-                    "alert_notice": DEFAULT_ALERT_NOTICE,
-                    "action_notice": DEFAULT_ACTION_NOTICE,
-                }
-            )
-        else:
-            MonitorApi.save_notice_group(
-                params={
-                    "id": remark_obj.notice_group_id,
-                    "notice_receiver": [{"type": "user", "id": name} for name in remark_obj.owners],
-                    "bk_biz_id": self._clustering_config.bk_biz_id,
-                }
-            )
-
-        return model_to_dict(remark_obj)
+        return set_shared_remark_owner_for_single(self, params)
 
     @atomic
     def update_group_fields(self, group_fields: list):
@@ -814,3 +771,11 @@ class PatternHandler:
         for owner in owners:
             result.update(owner)
         return list(result)
+
+
+def __getattr__(name):
+    if name == "GroupPatternHandler":
+        from apps.log_clustering.handlers.group_pattern import GroupPatternHandler
+
+        return GroupPatternHandler
+    raise AttributeError(name)

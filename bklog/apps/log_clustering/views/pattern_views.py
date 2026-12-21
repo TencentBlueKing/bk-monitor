@@ -49,6 +49,25 @@ from apps.log_search.models import LogIndexSet
 from apps.utils.drf import detail_route
 
 
+
+def _is_group_index_set(index_set_id):
+    from apps.log_search.models import LogIndexSet
+
+    return LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).exists()
+
+
+def _group_pattern_handler(index_set_id, query=None):
+    from apps.log_clustering.handlers.group_pattern import GroupPatternHandler
+
+    return GroupPatternHandler(index_set_id, query or {})
+
+
+def _reject_group_index_set(index_set_id):
+    if _is_group_index_set(index_set_id):
+        from apps.log_clustering.exceptions import ClusteringGroupOperationNotSupportedException
+
+        raise ClusteringGroupOperationNotSupportedException()
+
 class PatternViewSet(APIViewSet):
     lookup_field = "index_set_id"
     serializer_class = serializers.Serializer
@@ -152,6 +171,14 @@ class PatternViewSet(APIViewSet):
             index_set_id = clustering_config.index_set_id
 
         query_data = self.params_valid(PatternSearchSerlaizer)
+        if _is_group_index_set(index_set_id):
+            apply_query_scope(LogIndexSet.objects.get(index_set_id=index_set_id), query_data, request)
+            rows, meta = _group_pattern_handler(index_set_id, query_data).pattern_search_with_meta()
+            response = Response(rows)
+            response["X-BKLog-Pattern-Partial"] = str(bool(meta["partial"])).lower()
+            response["X-BKLog-Pattern-Truncated"] = str(bool(meta["truncated"])).lower()
+            response["X-BKLog-Pattern-Compare-Unavailable"] = str(bool(meta["compare_unavailable"])).lower()
+            return response
         runtime = get_query_runtime(index_set_id)
         if runtime:
             apply_query_scope(LogIndexSet.objects.get(index_set_id=index_set_id), query_data, request)
@@ -160,6 +187,7 @@ class PatternViewSet(APIViewSet):
 
     @detail_route(methods=["POST"], url_path="placeholder_distribution")
     def placeholder_distribution(self, request, index_set_id):
+        _reject_group_index_set(index_set_id)
         """
         @api {post} /pattern/$index_set_id/placeholder_distribution/ 日志聚类-占位符值分布
         @apiName placeholder_distribution
@@ -241,6 +269,7 @@ class PatternViewSet(APIViewSet):
 
     @detail_route(methods=["POST"], url_path="placeholder_trend")
     def placeholder_trend(self, request, index_set_id):
+        _reject_group_index_set(index_set_id)
         """
         @api {post} /pattern/$index_set_id/placeholder_trend/ 日志聚类-占位符趋势分析
         @apiName placeholder_trend
@@ -314,6 +343,7 @@ class PatternViewSet(APIViewSet):
 
     @detail_route(methods=["POST"], url_path="placeholder_samples")
     def placeholder_samples(self, request, index_set_id):
+        _reject_group_index_set(index_set_id)
         """
         @api {post} /pattern/$index_set_id/placeholder_samples/ 日志聚类-占位符相关样本
         @apiName placeholder_samples
@@ -399,6 +429,7 @@ class PatternViewSet(APIViewSet):
 
     @detail_route(methods=["POST"], url_path="placeholder_export")
     def placeholder_export(self, request, index_set_id):
+        _reject_group_index_set(index_set_id)
         """
         @api {post} /pattern/$index_set_id/placeholder_export/ 日志聚类-占位符值分布导出
         @apiName placeholder_export
@@ -564,6 +595,8 @@ class PatternViewSet(APIViewSet):
         }
         """
         params = self.params_valid(UpdateRemarkSerializer)
+        if _is_group_index_set(index_set_id):
+            return Response(_group_pattern_handler(index_set_id).set_clustering_remark(params=params, method="update"))
         return Response(PatternHandler(index_set_id, {}).set_clustering_remark(params=params, method="update"))
 
     @detail_route(methods=["DELETE"], url_path="delete_remark")
@@ -616,6 +649,8 @@ class PatternViewSet(APIViewSet):
         }
         """
         params = self.params_valid(DeleteRemarkSerializer)
+        if _is_group_index_set(index_set_id):
+            return Response(_group_pattern_handler(index_set_id).set_clustering_remark(params=params, method="delete"))
         return Response(PatternHandler(index_set_id, {}).set_clustering_remark(params=params, method="delete"))
 
     @detail_route(methods=["POST"], url_path="owner")
@@ -657,6 +692,8 @@ class PatternViewSet(APIViewSet):
         }
         """
         params = self.params_valid(SetOwnerSerializer)
+        if _is_group_index_set(index_set_id):
+            return Response(_group_pattern_handler(index_set_id).set_clustering_owner(params=params))
         return Response(PatternHandler(index_set_id, {}).set_clustering_owner(params=params))
 
     @detail_route(methods=["GET"], url_path="list_owners")
@@ -673,6 +710,8 @@ class PatternViewSet(APIViewSet):
             "message": ""
         }
         """
+        if _is_group_index_set(index_set_id):
+            return Response(_group_pattern_handler(index_set_id).get_signature_owners())
         return Response(PatternHandler(index_set_id, {}).get_signature_owners())
 
     @detail_route(methods=["POST"], url_path="group_fields")
@@ -695,6 +734,8 @@ class PatternViewSet(APIViewSet):
         }
         """
         params = self.params_valid(UpdateGroupFieldsSerializer)
+        if _is_group_index_set(index_set_id):
+            return Response(_group_pattern_handler(index_set_id).update_group_fields(group_fields=params["group_fields"]))
         return Response(PatternHandler(index_set_id, {}).update_group_fields(group_fields=params["group_fields"]))
 
     @detail_route(methods=["POST"], url_path="pattern_strategy")
@@ -722,4 +763,12 @@ class PatternViewSet(APIViewSet):
         }
         """
         params = self.params_valid(PatternStrategySerializer)
+        from apps.log_search.models import LogIndexSet
+
+        if LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).exists():
+            from apps.log_clustering.handlers.group_monitor import GroupClusteringMonitorHandler
+
+            return Response(
+                GroupClusteringMonitorHandler(index_set_id).create_or_update_pattern_strategy(params)
+            )
         return Response(ClusteringMonitorHandler(index_set_id=index_set_id).create_or_update_pattern_strategy(params))

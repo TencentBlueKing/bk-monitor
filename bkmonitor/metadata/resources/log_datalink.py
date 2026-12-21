@@ -10,7 +10,6 @@ specific language governing permissions and limitations under the License.
 
 import datetime
 import logging
-import re
 from typing import Any
 
 from django.db.models import Q
@@ -546,6 +545,12 @@ class CreateOrUpdateLogRouter(Resource):
             )
 
 
+def _parse_clustering_virtual_table_id(table_id):
+    from metadata.models.data_link.log_clustering import parse_clustering_virtual_table_id
+
+    return parse_clustering_virtual_table_id(table_id)
+
+
 def _clustering_route_sink_ids(tenant, table_info_list):
     """事务外按索引集定位候选主键，避免加锁扫描 JSON 字段。"""
     index_ids = {}
@@ -555,9 +560,9 @@ def _clustering_route_sink_ids(tenant, table_info_list):
             or info.get("is_enable") is False
         ):
             continue
-        match = re.fullmatch(r"bklog_index_set_(\d+)_(?:pattern|clustered)\.__default__", info["table_id"])
-        if match:
-            index_ids[info["table_id"]] = match.group(1)
+        parsed = _parse_clustering_virtual_table_id(info["table_id"])
+        if parsed:
+            index_ids[info["table_id"]] = parsed.child_id
     if not index_ids:
         return {}
 
@@ -590,12 +595,22 @@ def _lock_clustering_route_sinks(tenant, sink_ids):
     return {table_id: locked[pk] for table_id, pk in sink_ids.items()}
 
 
-def _clustering_route_cluster(tenant, table_info, sink):
+def _clustering_route_cluster(tenant, table_info, sink, data_label=""):
     """旧版重放会携带历史集群，仅接管当前聚类拥有的路由。"""
-    from metadata.models.data_link.log_clustering import clustering_routes
+    from metadata.models.data_link.log_clustering import clustering_route_origin
 
     if sink:
-        origin = clustering_routes(sink).get(table_info["table_id"])
+        parsed = _parse_clustering_virtual_table_id(table_info["table_id"])
+        if (
+            not parsed
+            or parsed.child_id != str((sink.binding or {}).get("index_id") or "")
+            or (
+                parsed.group_id
+                and data_label != f"bklog_index_set_{parsed.group_id}_{parsed.kind}"
+            )
+        ):
+            raise serializers.ValidationError("log clustering route is no longer current")
+        origin = clustering_route_origin(sink, parsed.kind)
         if not sink.attached or not origin or origin != table_info.get("origin_table_id"):
             raise serializers.ValidationError("log clustering route is no longer current")
         return models.ESStorage.objects.get(bk_tenant_id=tenant, table_id=origin).storage_cluster_id
@@ -674,7 +689,7 @@ class BulkCreateOrUpdateLogRouter(Resource):
                 is_enable = table_info.get("is_enable")
                 requested_origin_table_id = table_info.get("origin_table_id")
                 requested_cluster_id = (
-                    _clustering_route_cluster(bk_tenant_id, table_info, sinks.get(table_id))
+                    _clustering_route_cluster(bk_tenant_id, table_info, sinks.get(table_id), data_label)
                     if storage_type == models.ClusterInfo.TYPE_ES and is_enable is not False
                     else table_info.get("cluster_id")
                 )
@@ -1012,3 +1027,113 @@ class CleanLogRouter(Resource):
             data_label,
             compensate_only,
         )
+
+
+class GetLogClusteringRoutesStatusResource(Resource):
+    """只读查询日志聚类虚拟路由状态，供日志平台核对路由集合、存储、别名与补发状态。"""
+
+    class RequestSerializer(serializers.Serializer):
+        bk_tenant_id = TenantIdField(label="租户ID")
+        space_type = serializers.CharField(label="空间类型")
+        space_id = serializers.CharField(label="空间ID")
+        data_labels = serializers.ListField(
+            child=serializers.CharField(), min_length=1, label="数据标签列表"
+        )
+
+    def perform_request(self, validated_request_data: dict[str, Any]) -> dict[str, Any]:
+        import json
+
+        from django.conf import settings
+
+        from metadata.models.space.constants import RESULT_TABLE_DETAIL_KEY
+        from metadata.models.space.utils import reformat_table_id
+        from metadata.utils.redis_tools import RedisTools
+
+        bk_tenant_id = validated_request_data["bk_tenant_id"]
+        space_type = validated_request_data["space_type"]
+        space_id = validated_request_data["space_id"]
+        data_labels = list(dict.fromkeys(validated_request_data["data_labels"]))
+        models.Space.objects.get(space_type_id=space_type, space_id=space_id, bk_tenant_id=bk_tenant_id)
+
+        rows = list(
+            models.ResultTable.objects.filter(
+                bk_tenant_id=bk_tenant_id,
+                data_label__in=data_labels,
+                table_id__startswith=LOG_VIRTUAL_TABLE_PREFIX,
+            ).values("table_id", "data_label", "is_enable", "is_deleted", "default_storage")
+        )
+        table_ids = [row["table_id"] for row in rows]
+        storages = {
+            storage["table_id"]: storage
+            for storage in models.ESStorage.objects.filter(
+                bk_tenant_id=bk_tenant_id, table_id__in=table_ids
+            ).values("table_id", "storage_cluster_id", "origin_table_id")
+        }
+
+        alias_map: dict[str, dict[str, str]] = {}
+        for alias in models.ESFieldQueryAliasOption.objects.filter(
+            bk_tenant_id=bk_tenant_id, table_id__in=table_ids, is_deleted=False
+        ).values("table_id", "query_alias", "field_path"):
+            alias_map.setdefault(alias["table_id"], {})[alias["query_alias"]] = alias["field_path"]
+
+        redis_fields = []
+        for table_id in table_ids:
+            field = reformat_table_id(table_id) if len(table_id.split(".")) <= 2 else table_id
+            if settings.ENABLE_MULTI_TENANT_MODE:
+                field = f"{field}|{bk_tenant_id}"
+            redis_fields.append(field)
+        redis_details: dict[str, dict] = {}
+        if redis_fields:
+            for table_id, raw_value in zip(
+                table_ids, RedisTools.hmget(RESULT_TABLE_DETAIL_KEY, redis_fields) or []
+            ):
+                if not raw_value:
+                    continue
+                try:
+                    detail = json.loads(raw_value)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(detail, dict):
+                    redis_details[table_id] = detail
+
+        child_ids = set()
+        parsed_tables = {}
+        for table_id in table_ids:
+            parsed = _parse_clustering_virtual_table_id(table_id)
+            if parsed:
+                parsed_tables[table_id] = parsed
+                child_ids.add(parsed.child_id)
+        pending_sink_by_child = {}
+        if child_ids:
+            pending_sink_by_child = {
+                str(index_id): pk
+                for pk, index_id in models.LogClusteringSinkConfig.objects.filter(
+                    bk_tenant_id=bk_tenant_id,
+                    route_sync_pending=True,
+                    binding__index_id__in=child_ids,
+                ).values_list("pk", "binding__index_id")
+            }
+
+        tables = {}
+        for row in rows:
+            table_id = row["table_id"]
+            storage = storages.get(table_id) or {}
+            redis_detail = redis_details.get(table_id) or {}
+            parsed = parsed_tables.get(table_id)
+            pending_sink_pk = pending_sink_by_child.get(parsed.child_id) if parsed else None
+            tables[table_id] = {
+                "data_label": row["data_label"],
+                "is_enable": row["is_enable"],
+                "is_deleted": row["is_deleted"],
+                "default_storage": row["default_storage"],
+                "storage_cluster_id": storage.get("storage_cluster_id"),
+                "origin_table_id": storage.get("origin_table_id"),
+                "query_alias_settings": alias_map.get(table_id, {}),
+                "route_sync_pending": pending_sink_pk is not None,
+                "pending_sink_pk": pending_sink_pk,
+                "redis_published": bool(redis_detail),
+                "redis_storage_id": redis_detail.get("storage_id"),
+                "redis_data_label": redis_detail.get("data_label"),
+                "redis_field_alias": redis_detail.get("field_alias") or {},
+            }
+        return {"tables": tables, "pending_sink_pks": sorted(set(pending_sink_by_child.values()))}

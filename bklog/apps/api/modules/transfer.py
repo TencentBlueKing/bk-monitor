@@ -557,6 +557,16 @@ class _TransferApi:
             before_request=add_esb_info_before_request,
             bk_tenant_id=result_table_to_tenant_getter("table_id"),
         )
+        self.get_log_clustering_routes_status = DataAPI(
+            method="POST",
+            url=self._build_url(
+                "get_log_clustering_routes_status/", "metadata_get_log_clustering_routes_status/"
+            ),
+            module=self.MODULE,
+            description=_("查询日志聚类路由状态"),
+            before_request=add_esb_info_before_request,
+            bk_tenant_id=space_type_id_to_tenant_getter(),
+        )
         self.list_kafka_tail = DataAPI(
             method="GET",
             url=self._build_url("kafka_tail/", "metadata_kafka_tail/"),

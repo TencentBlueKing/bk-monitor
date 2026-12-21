@@ -260,6 +260,7 @@ CELERY_IMPORTS = (
     "apps.log_clustering.tasks.msg",
     "apps.log_clustering.tasks.quix",
     "apps.log_clustering.tasks.sync_pattern",
+    "apps.log_clustering.tasks.group",
     "apps.log_clustering.tasks.subscription",
     "apps.log_extract.tasks.extract",
 )

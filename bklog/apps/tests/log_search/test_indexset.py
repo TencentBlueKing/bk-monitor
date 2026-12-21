@@ -3609,20 +3609,6 @@ class TestPlatformIndexListAndRouter(TestCase):
                         "space_id": space_id,
                     },
                 ),
-                (
-                    {
-                        "data_label": f"bklog_index_set_{empty_group.index_set_id}_clustered",
-                        "space_type": space_type,
-                        "space_id": space_id,
-                    },
-                ),
-                (
-                    {
-                        "data_label": f"bklog_index_set_{empty_group.index_set_id}_pattern",
-                        "space_type": space_type,
-                        "space_id": space_id,
-                    },
-                ),
             ],
         )
 
@@ -3677,7 +3663,8 @@ class TestPlatformIndexListAndRouter(TestCase):
         )
 
     def test_delete_index_group_cleans_only_group_routers(self):
-        """直接删除非空索引组：事务提交后只清理组路由，保留子索引集及其路由。"""
+        """直接删除非空索引组：持有组锁保存删组任务并软删组，保留子索引集及其路由。"""
+        from apps.log_clustering.models import ClusteringGroupDeleteTask
         from apps.log_search.constants import IndexSetDataType
         from apps.log_search.handlers.index_group import IndexGroupHandler
 
@@ -3698,46 +3685,27 @@ class TestPlatformIndexListAndRouter(TestCase):
         )
         space_type, space_id = self.OWNER_SPACE.split("__", 1)
 
-        with patch(
-            "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
-        ) as mock_clean_router:
-            with self.captureOnCommitCallbacks(execute=True):
-                IndexGroupHandler(index_set_id=group.index_set_id).delete_index_group()
+        with (
+            patch("apps.log_clustering.handlers.group.enqueue_group_delete_task") as mock_enqueue,
+            patch("apps.log_clustering.handlers.group.group_clustering_lock") as mock_lock,
+        ):
+            mock_lock.return_value.__enter__.return_value = None
+            IndexGroupHandler(index_set_id=group.index_set_id).delete_index_group()
 
-        self.assertCountEqual(
-            [c.args for c in mock_clean_router.call_args_list],
-            [
-                (
-                    {
-                        "data_label": f"bklog_index_set_{group.index_set_id}",
-                        "space_type": space_type,
-                        "space_id": space_id,
-                    },
-                ),
-                (
-                    {
-                        "data_label": f"bklog_index_set_{group.index_set_id}_analysis",
-                        "space_type": space_type,
-                        "space_id": space_id,
-                    },
-                ),
-                (
-                    {
-                        "data_label": f"bklog_index_set_{group.index_set_id}_clustered",
-                        "space_type": space_type,
-                        "space_id": space_id,
-                    },
-                ),
-                (
-                    {
-                        "data_label": f"bklog_index_set_{group.index_set_id}_pattern",
-                        "space_type": space_type,
-                        "space_id": space_id,
-                    },
-                ),
-            ],
+        mock_enqueue.assert_called_once()
+        task = ClusteringGroupDeleteTask.objects.get(index_set_id=group.index_set_id)
+        self.assertEqual(
+            set(task.data_labels),
+            {
+                f"bklog_index_set_{group.index_set_id}",
+                f"bklog_index_set_{group.index_set_id}_analysis",
+                f"bklog_index_set_{group.index_set_id}_clustered",
+                f"bklog_index_set_{group.index_set_id}_pattern",
+            },
         )
-        self.assertFalse(LogIndexSet.objects.filter(index_set_id=group.index_set_id).exists())
+        self.assertEqual(task.space_type, space_type)
+        self.assertEqual(task.space_id, space_id)
+        self.assertFalse(LogIndexSet.origin_objects.get(index_set_id=group.index_set_id).is_deleted is False)
         self.assertTrue(LogIndexSet.objects.filter(index_set_id=child.index_set_id).exists())
 
     def test_delete_stopped_child_index_set_cleans_emptied_parent_group(self):
@@ -3783,11 +3751,9 @@ class TestPlatformIndexListAndRouter(TestCase):
                 f"bklog_index_set_{child.index_set_id}_pattern",
                 f"bklog_index_set_{group.index_set_id}",
                 f"bklog_index_set_{group.index_set_id}_analysis",
-                f"bklog_index_set_{group.index_set_id}_clustered",
-                f"bklog_index_set_{group.index_set_id}_pattern",
             },
         )
-        self.assertEqual(len(cleaned_labels), 8)
+        self.assertEqual(len(cleaned_labels), 6)
 
     def test_delete_stopped_child_index_set_syncs_parent_group_with_remaining_member(self):
         """父组有 A、B 两成员，A 先停用再删除：提交后清理 A 路由，且父组仅同步剩余成员 B。"""
@@ -4032,11 +3998,9 @@ class TestPlatformIndexListAndRouter(TestCase):
             {
                 f"bklog_index_set_{group.index_set_id}",
                 f"bklog_index_set_{group.index_set_id}_analysis",
-                f"bklog_index_set_{group.index_set_id}_clustered",
-                f"bklog_index_set_{group.index_set_id}_pattern",
             },
         )
-        self.assertEqual(len(cleaned_labels), 4)
+        self.assertEqual(len(cleaned_labels), 2)
 
     def test_remove_child_from_platform_parent_group_rollback_does_not_sync(self):
         """平台级父索引组移除子成员后事务回滚，同样不应提前同步或清理父组路由。"""
