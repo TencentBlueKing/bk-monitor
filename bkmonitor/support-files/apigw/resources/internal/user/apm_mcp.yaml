@@ -1982,6 +1982,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/update_active_profiling_plan/:
     post:
       operationId: update_active_profiling_plan
@@ -2151,6 +2152,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/switch_active_profiling_plan/:
     post:
       operationId: switch_active_profiling_plan
@@ -2199,6 +2201,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/delete_active_profiling_plan/:
     post:
       operationId: delete_active_profiling_plan
@@ -2243,6 +2246,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/cancel_active_profiling/:
     post:
       operationId: cancel_active_profiling

@@ -110,6 +110,14 @@ python manage.py sync_apigw
 2. grant_permissions进行授权是增量的，如果不是需要在蓝鲸部署时就进行授权，不需要加到这里，直接在网页上授权即可。
 3. `resources.yaml` 按 OpenAPI 3.0.1 校验，Schema 的 `type` 必须是字符串，可空字段使用 `nullable: true`，不能写成 `["string", "null"]`。合并脚本会提前拦截，否则网关返回 `40002 校验失败`，migrate Job 的 init 容器会失败。
 
+## 用户态配置接口
+
+配置命令直调原有的 `POST /mcp/<操作名>/`。仅在经过审核的写操作上启用 `oauth2PersonalClientEnabled: true`，保留原有 operationId、后端路径和资源授权。通用执行接口不开放个人令牌。
+
+- 这些路径使用同一套写权限校验，携带 MCP 来源标记也必须通过。网关验证用户和租户后，服务端检查业务、配置参数、目标资源归属及对应管理权限。主动采集计划要求 `using_profiling_collect_mcp`。所有操作都必须明确传入布尔值 `confirm=true`。
+- 在 `lookup_tool` 传 `for_cli=true` 可筛选用户态查询和已登记的配置操作。在 `lookup_tool_schema` 或 `lookup_permissions` 传 `for_config=true` 可查询单个配置契约或检查指定业务的管理权限。预检不执行变更，写入时再次鉴权。
+- 接入新操作时，同步核对管理动作、业务归属校验、确认字段转发及 CLI 命令目录。先部署包含权限及确认校验的服务端，再同步并发布网关资源，最后按需要给个人令牌添加对应资源范围。服务端和网关版本不匹配时应停止调用。
+
 ## 用户态只读工具的认证与权限
 
 只读观测接口可在 `x-bk-apigateway-resource.authConfig` 中显式配置

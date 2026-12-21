@@ -72,7 +72,8 @@ class EtlPreviewRequestSerializer(serializers.Serializer):
         if isinstance(data, dict):
             unknown_fields = sorted(set(data) - set(self.fields))
             if unknown_fields:
-                raise serializers.ValidationError(f"Unsupported request fields: {', '.join(unknown_fields)}.")
+                # 顶层序列化器的 errors 需要字段映射，字符串错误会在构造 ReturnDict 时抛出异常。
+                raise serializers.ValidationError({field: ["Unsupported request field."] for field in unknown_fields})
         return super().to_internal_value(data)
 
     def validate(self, attrs):
@@ -854,6 +855,7 @@ class UpdateLogCollectorCleanConfigResource(LogSearchAPIGWResource):
 
     class RequestSerializer(serializers.Serializer):
         sync_result_table = serializers.BooleanField(required=False, label="是否同步更新结果表")
+        require_unbound_template = serializers.BooleanField(required=False, label="要求未关联清洗模板")
         storage_only = serializers.BooleanField(required=False, label="是否仅更新存储配置")
         collector_config_id = serializers.IntegerField(required=True, label="采集项ID")
         table_id = serializers.CharField(required=False, label="结果表ID")

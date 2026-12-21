@@ -5,7 +5,7 @@ paths:
       description: >-
         Update collection-only fields. It can replace index-set membership with parent_index_set_ids; omit that
         field to keep membership unchanged or send [] to remove all parent groups. Never changes cleaning, fields,
-        storage or environment. No confirm parameter. params top-level keys are shallow-merged; conditions, target_nodes,
+        storage or environment. Requires explicit confirmation. params top-level keys are shallow-merged; conditions, target_nodes,
         configs and extra_labels are full replacements. Omit fields you do not want to change; explicit
         empty values such as target_nodes=[] will be written. Do not send masked ****** secrets from get_log_collector.
         Host cannot change collector_scenario_id; container cannot change bcs_cluster_id. Use returned
@@ -22,7 +22,12 @@ paths:
               required:
               - bk_biz_id
               - collector_config_id
+              - confirm
               properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
                 bk_biz_id:
                   type: integer
                   description: Business ID in BlueKing Monitor. Identifies the business space. 业务ID，用于标识业务空间。
@@ -1008,3 +1013,4 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true

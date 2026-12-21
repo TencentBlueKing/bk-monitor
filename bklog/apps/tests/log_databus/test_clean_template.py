@@ -1236,7 +1236,7 @@ class TestCleanTemplateAssociation(CleanTemplateTestCase):
             ),
             patch("apps.log_databus.handlers.etl.transfer.CollectorHandler.create_clean_stash"),
             patch("apps.log_databus.handlers.etl.transfer.user_operation_record.delay"),
-            patch("apps.api.TransferApi.get_result_table", side_effect=ApiResultError("")),
+            patch("apps.api.TransferApi.get_result_table_uncached", side_effect=ApiResultError("")),
             patch(
                 "apps.api.TransferApi.create_result_table",
                 return_value={"table_id": "biz_706_clean_table"},
