@@ -297,7 +297,8 @@ export default defineComponent({
         if (!remote || !isOpen.value || pageLoading.value || pageError.value) return;
         if (!(remote.allowed.hasMore || remote.alerts.hasMore)) return;
         const el = spaceListRef.value;
-        const unfilled = !pagination.data.length || Boolean(el && el.scrollHeight <= el.clientHeight + 1);
+        const unfilled =
+          !pagination.data.length || Boolean(el && el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 1);
         if (unfilled) void loadPage(false);
       });
     }
@@ -1446,6 +1447,14 @@ export default defineComponent({
                   onClick={this.retryPages}
                 >
                   {this.t('部分空间未能确认，请重试')}
+                </Button>
+              )}
+              {this.pageError && this.hasMore && !this.pageLoading && (
+                <Button
+                  text
+                  onClick={this.loadNext}
+                >
+                  {this.t('加载更多...')}
                 </Button>
               )}
             </div>

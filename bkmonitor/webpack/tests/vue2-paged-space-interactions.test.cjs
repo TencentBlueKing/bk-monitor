@@ -746,3 +746,21 @@ for (const admin of [true, false]) {
     assert.ok(f.calls.every(call => call.bk_biz_ids !== '0'));
   });
 }
+
+test('unlaid-out BizSelect list does not auto-paginate, and partial page exposes manual load more', async () => {
+  const f = fixture(p => {
+    if (p.include_demo || p.space_uids) return page();
+    if (p.cursor === 'more') return page([space(22)]);
+    return page([space(21)], true, 'more');
+  });
+  const d = f.dashboard();
+  d.select.bizListRef = { clientHeight: 0, scrollHeight: 0 };
+  d.open();
+  await tick();
+  assert.equal(f.calls.filter(c => c.cursor === 'more').length, 0);
+  const moreBtn = d.button('加载更多');
+  assert.ok(moreBtn, 'manual load more button should be visible on partial page with hasMore');
+  await moreBtn.props.onClick();
+  assert.equal(f.calls.filter(c => c.cursor === 'more').length, 1);
+  assert.deepEqual(d.groups(), [['', [21, 22]]]);
+});

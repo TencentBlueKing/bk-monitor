@@ -531,3 +531,19 @@ test('incomplete normal authorization keeps confirmed rows and retries unresolve
   assert.equal(f.state.canMakeCurrent(8), true);
   f.destroy();
 });
+
+test('unlaid-out container does not auto-paginate non-empty list, and partial error keeps manual load more', async () => {
+  const f = fixture({ hasAuthApply: true });
+  f.open();
+  f.take('allowed').resolve(page([row(7)], 'next-allowed'));
+  f.take('alert').reject(new Error('alert unavailable'));
+  await tick();
+  assert.equal(f.state.pageError, true);
+  assert.equal(f.state.hasMore, true);
+  assert.deepEqual(f.calls, []);
+  f.clickText('加载更多...');
+  f.take('allowed', { cursor: 'next-allowed' }).resolve(page([row(8)]));
+  await tick();
+  assert.deepEqual(f.ids(), [7, 8]);
+  f.destroy();
+});

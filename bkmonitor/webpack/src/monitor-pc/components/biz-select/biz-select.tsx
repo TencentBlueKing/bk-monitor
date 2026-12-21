@@ -185,9 +185,18 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   continueDirectoryIfNeeded() {
     this.$nextTick?.(() => {
       const el = this.bizListRef;
-      if (!this.showBizList || !this.paged || this.listLoading || !this.pages.hasMore || this.pages.failed) return;
-      if (!el || el.scrollHeight <= el.clientHeight + 1) {
-        if (el) void this.loadDirectory(true);
+      if (
+        !this.showBizList ||
+        !this.paged ||
+        this.listLoading ||
+        !this.pages.hasMore ||
+        this.pages.failed ||
+        this.pages.partial
+      ) {
+        return;
+      }
+      if (el && el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 1) {
+        void this.loadDirectory(true);
       }
     });
   }
@@ -917,6 +926,16 @@ export default class BizSelect extends tsc<IProps, IEvents> {
                       onClick={() => this.loadDirectory(this.pages.failed && this.menu.ready && this.pages.hasMore)}
                     >
                       {this.$t('部分空间未能确认，请重试')}
+                    </button>
+                  </li>
+                )}
+                {this.paged && (this.pages.failed || this.pages.partial) && this.pages.hasMore && !this.listLoading && (
+                  <li>
+                    <button
+                      type='button'
+                      onClick={() => this.loadDirectory(true)}
+                    >
+                      {this.$t('加载更多')}
                     </button>
                   </li>
                 )}
