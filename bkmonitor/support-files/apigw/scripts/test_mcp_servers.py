@@ -264,3 +264,22 @@ def test_locked_sdk_loads_v2_definition_and_sends_mcp_servers(stage, is_public):
     payload = manager.sync_stage_mcp_servers.call_args.kwargs
     assert payload["name"] == stage
     assert all(server["is_public"] is is_public for server in payload["mcp_servers"])
+
+
+def test_log_mcp_query_string_descriptions_include_wildcard_guidance():
+    doc = yaml.safe_load((_APIGW_DIR / "resources/internal/user/log_mcp.yaml").read_text())
+    operations = {
+        operation["operationId"]: operation
+        for methods in doc["paths"].values()
+        for operation in methods.values()
+    }
+    for op_id in ("search_logs", "analyze_field"):
+        schema = operations[op_id]["requestBody"]["content"]["application/json"]["schema"]
+        query_string = schema["properties"]["query_string"]
+        desc = query_string["description"]
+        assert query_string["type"] == "string"
+        assert query_string["default"] == "*"
+        assert 'log:"keyword"' in desc
+        assert "*keyword*" in desc
+        assert "LIKE" in desc
+        assert "两端通配符" in desc
