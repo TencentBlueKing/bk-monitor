@@ -1163,14 +1163,12 @@ def build_cors_origin_settings(*candidate_sources: str) -> Tuple[List[str], List
     return origins, origin_regexes
 
 
-def resolve_cors_allow_all(allow_all_env: Optional[str], allowed_origins_env: Optional[str]) -> bool:
-    """Resolve CORS allow-all flag; defaults to True when BKAPP_CORS_ALLOWED_ORIGINS is unset."""
+def resolve_cors_allow_all(allow_all_env: Optional[str], allowed_origins_env: Optional[str] = None) -> bool:
+    """Resolve CORS allow-all flag; defaults to False unless explicitly enabled via env."""
     raw_allow_all = (allow_all_env or "").strip().lower()
     if raw_allow_all in ("true", "1", "yes", "on"):
         return True
-    if raw_allow_all in ("false", "0", "no", "off"):
-        return False
-    return not bool((allowed_origins_env or "").strip())
+    return False
 
 
 _cors_allowed_origins_env = os.environ.get("BKAPP_CORS_ALLOWED_ORIGINS", "")

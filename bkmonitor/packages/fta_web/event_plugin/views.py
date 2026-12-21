@@ -51,11 +51,8 @@ class EventPluginViewSet(ResourceViewSet):
     def check_permissions(self, request):
         is_safe_method = self.request.method in permissions.SAFE_METHODS
         has_biz_scope = bool(request.biz_id) and str(request.biz_id) != "0"
-        if is_safe_method:
-            if self.action == "instance/token" and not has_biz_scope:
-                permission = IAMPermission([ActionEnum.MANAGE_GLOBAL_SETTING])
-            else:
-                permission = BusinessActionPermission([ActionEnum.VIEW_BUSINESS])
+        if is_safe_method and self.action != "instance/token":
+            permission = BusinessActionPermission([ActionEnum.VIEW_BUSINESS])
             # 有采集管理权限的人员，也可以接入告警源
         else:
             permission = IAMPermission([ActionEnum.MANAGE_GLOBAL_SETTING])
@@ -66,7 +63,7 @@ class EventPluginViewSet(ResourceViewSet):
         except PermissionDeniedError:
             if not is_safe_method and (self.action not in self.BUSINESS_WRITE_ACTIONS or not has_biz_scope):
                 raise
-            if is_safe_method and self.action == "instance/token" and not has_biz_scope:
+            if self.action == "instance/token" and not has_biz_scope:
                 raise
             permission = BusinessActionPermission([ActionEnum.MANAGE_COLLECTION])
         if not permission.has_permission(request, self):

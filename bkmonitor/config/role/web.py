@@ -112,6 +112,8 @@ MIDDLEWARE = (
     "bkmonitor.middlewares.prometheus.MetricsAfterMiddleware",  # 必须放到最后面
 )
 if locals().get("CORS_MIDDLEWARE_ENABLED", False):
+    if "corsheaders" not in INSTALLED_APPS:
+        INSTALLED_APPS += ("corsheaders",)
     MIDDLEWARE = ("corsheaders.middleware.CorsMiddleware",) + MIDDLEWARE
 
 

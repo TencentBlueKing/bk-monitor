@@ -190,15 +190,14 @@ class TestCorsConfigHelpers(TestCase):
 
     def test_resolve_cors_allow_all_linkage(self):
         _, resolve_cors_allow_all = self._load_helpers()
-        # Both unset -> True (preserve existing deployment behavior)
-        self.assertTrue(resolve_cors_allow_all(None, ""))
-        self.assertTrue(resolve_cors_allow_all("", "   "))
-        # Allowed origins configured -> defaults to False
+        # Defaults to False unless explicitly enabled via BKAPP_CORS_ALLOW_ALL_ORIGINS
+        self.assertFalse(resolve_cors_allow_all(None, ""))
+        self.assertFalse(resolve_cors_allow_all("", "   "))
         self.assertFalse(resolve_cors_allow_all(None, "https://app.example.test"))
         self.assertFalse(resolve_cors_allow_all("", "https://app.example.test"))
-        # Explicit env overrides take precedence
         self.assertFalse(resolve_cors_allow_all("false", ""))
         self.assertFalse(resolve_cors_allow_all("0", ""))
+        self.assertTrue(resolve_cors_allow_all("true", ""))
         self.assertTrue(resolve_cors_allow_all("true", "https://app.example.test"))
         self.assertTrue(resolve_cors_allow_all("1", "https://app.example.test"))
 
@@ -782,24 +781,30 @@ class TestAuthAndViewsValidation(TestCase):
                     ep_view.check_permissions(ep_view.request)
                 biz_perm.assert_not_called()
 
-        # Business-scoped import with non-zero biz_id falls back to MANAGE_COLLECTION
-        ep_view = ep_views.EventPluginViewSet()
-        ep_view.action = "import"
-        ep_view.request = SimpleNamespace(
-            method="POST",
-            biz_id="2",
-            query_params={},
-            data={"bk_biz_id": "2"},
-            authenticators=[],
-            user=SimpleNamespace(username="tester"),
-        )
-        with mock.patch.object(
-            ep_views.IAMPermission, "has_permission", side_effect=PermissionDeniedError("denied")
-        ), mock.patch.object(ep_views.BusinessActionPermission, "has_permission", return_value=True) as biz_perm:
-            ep_view.check_permissions(ep_view.request)
-            biz_perm.assert_called_once()
+        # Business-scoped import and instance/token with non-zero biz_id fall back to MANAGE_COLLECTION
+        for method, action_name in [("POST", "import"), ("GET", "instance/token")]:
+            ep_view = ep_views.EventPluginViewSet()
+            ep_view.action = action_name
+            ep_view.request = SimpleNamespace(
+                method=method,
+                biz_id="2",
+                query_params={"bk_biz_id": "2"},
+                data={"bk_biz_id": "2"},
+                authenticators=[],
+                user=SimpleNamespace(username="tester"),
+            )
+            with mock.patch.object(
+                ep_views.IAMPermission, "has_permission", side_effect=PermissionDeniedError("denied")
+            ), mock.patch.object(
+                ep_views.BusinessActionPermission, "__init__", return_value=None
+            ) as biz_init, mock.patch.object(
+                ep_views.BusinessActionPermission, "has_permission", return_value=True
+            ) as biz_perm:
+                ep_view.check_permissions(ep_view.request)
+                biz_init.assert_called_once_with([ep_views.ActionEnum.MANAGE_COLLECTION])
+                biz_perm.assert_called_once()
 
-        # GetEventPluginTokenResource blocks cross-business token access (including biz_id alias via request)
+        # GetEventPluginTokenResource blocks cross-business and unauthorized global (bk_biz_id=0) token access
         foreign_instance = SimpleNamespace(id=10, bk_biz_id=9, data_id=100, token="secret", ingest_config={})
         with mock.patch.object(ep_resources.EventPluginInstance.objects, "get", return_value=foreign_instance):
             with self.assertRaises(ep_resources.EventPluginInstance.DoesNotExist):
@@ -810,6 +815,22 @@ class TestAuthAndViewsValidation(TestCase):
             # Matching biz_id succeeds
             res = ep_resources.GetEventPluginTokenResource().perform_request({"id": "10", "bk_biz_id": 9})
             self.assertEqual(res, {"token": "secret"})
+
+        global_instance = SimpleNamespace(id=11, bk_biz_id=0, data_id=101, token="global-secret", ingest_config={})
+        with mock.patch.object(
+            ep_resources.EventPluginInstance.objects, "get", return_value=global_instance
+        ), mock.patch.object(
+            ep_resources, "get_request", return_value=SimpleNamespace(biz_id="2", user=SimpleNamespace(username="u"))
+        ), mock.patch.object(
+            ep_resources, "Permission"
+        ) as perm_cls:
+            perm_cls.return_value.is_allowed.side_effect = PermissionDeniedError("denied")
+            with self.assertRaises(PermissionDeniedError):
+                ep_resources.GetEventPluginTokenResource().perform_request({"id": "11", "bk_biz_id": 2})
+            perm_cls.return_value.is_allowed.side_effect = None
+            perm_cls.return_value.is_allowed.return_value = True
+            res = ep_resources.GetEventPluginTokenResource().perform_request({"id": "11", "bk_biz_id": 2})
+            self.assertEqual(res, {"token": "global-secret"})
 
         # event_plugin_media allows MANAGE_COLLECTION fallback and sandboxes XML responses
         req = SimpleNamespace(user=SimpleNamespace(username="tester"))
@@ -933,5 +954,26 @@ class TestAuthAndViewsValidation(TestCase):
                     DataDogPluginManager._safe_extractall(zf, tmp_dd, max_bytes=8)
                 with self.assertRaises(ArchiveLimitError):
                     DataDogPluginManager._safe_extractall(zf, tmp_dd, max_members=1)
+
+            # Directory entry with non-zero payload is rejected uniformly via archive.py
+            bad_dir_buf = io.BytesIO()
+            with zipfile.ZipFile(bad_dir_buf, "w") as zf:
+                zf.writestr("dir/", b"non-empty-dir-data")
+            bad_dir_buf.seek(0)
+            with zipfile.ZipFile(bad_dir_buf, "r") as zf:
+                with self.assertRaises(ArchiveLimitError):
+                    DataDogPluginManager._safe_extractall(zf, tmp_dd)
+
+            # Zip symlink member is skipped without extracting target text
+            sym_zip_buf = io.BytesIO()
+            with zipfile.ZipFile(sym_zip_buf, "w") as zf:
+                zi = zipfile.ZipInfo("link_entry")
+                zi.external_attr = (0o120777 << 16)
+                zf.writestr(zi, b"target_path")
+                zf.writestr("regular.txt", b"ok")
+            sym_zip_buf.seek(0)
+            extracted = extract_archive_to_dir(sym_zip_buf, tmp_dd, is_zip=True)
+            self.assertEqual(extracted, ["regular.txt"])
+            self.assertFalse(os.path.exists(os.path.join(tmp_dd, "link_entry")))
         finally:
             shutil.rmtree(tmp_dd, ignore_errors=True)

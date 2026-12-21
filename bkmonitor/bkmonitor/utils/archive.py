@@ -10,6 +10,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import os
+import stat
 import struct
 import tarfile
 import zipfile
@@ -159,6 +160,8 @@ def _iter_archive_streams(
                         raise ArchiveLimitError(_("导入包非普通文件不能包含数据"))
                     continue
                 charge_size(member.file_size)
+                if stat.S_ISLNK(member.external_attr >> 16):
+                    continue
                 name = select_name(member.filename) if select_name is not None else member.filename
                 if name is not None:
                     with archive.open(member) as entry:
@@ -210,6 +213,107 @@ def iter_archive_files(
         yield name, data
 
 
+def _write_bounded_entry(entry: BinaryIO, target_path: str, expected_size: int) -> None:
+    parent_dir = os.path.dirname(target_path)
+    if os.path.isfile(parent_dir) or os.path.isdir(target_path):
+        raise ArchiveLimitError(_("导入包包含非法文件路径"))
+    try:
+        os.makedirs(parent_dir, exist_ok=True)
+        written = 0
+        with open(target_path, "wb") as out:
+            while True:
+                chunk = entry.read(ARCHIVE_EXTRACT_CHUNK_SIZE)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > expected_size:
+                    raise ArchiveLimitError(_("导入包解压大小超过限制"))
+                out.write(chunk)
+    except (IsADirectoryError, NotADirectoryError, FileExistsError) as error:
+        raise ArchiveLimitError(_("导入包包含非法文件路径")) from error
+
+
+def extract_zipfile_to_dir(
+    archive: zipfile.ZipFile,
+    dest_dir: str,
+    *,
+    max_bytes: int = MAX_ARCHIVE_BYTES,
+    max_members: int = MAX_ARCHIVE_MEMBERS,
+    skip_invalid_path: bool = False,
+    logger=None,
+) -> List[str]:
+    """Extract regular members from an open ZipFile into dest_dir under size, count, and path bounds."""
+    os.makedirs(dest_dir, exist_ok=True)
+    dest_real = os.path.realpath(dest_dir)
+    infolist = archive.infolist()
+    if len(infolist) > max_members:
+        raise ArchiveLimitError(_("导入包文件数量超过限制"))
+
+    remaining_bytes = max_bytes
+    extracted_files: List[str] = []
+    for member in infolist:
+        member_name = member.filename
+        if member_name.endswith("/"):
+            if member.file_size:
+                raise ArchiveLimitError(_("导入包非普通文件不能包含数据"))
+            if skip_invalid_path:
+                if "\x00" in member_name or member_name.startswith(("/", "\\")):
+                    if logger is not None:
+                        logger.warning("Skipping zip member outside destination: %s", member_name)
+                    continue
+                dir_path = os.path.realpath(os.path.join(dest_real, member_name))
+                if not dir_path.startswith(dest_real + os.sep) and dir_path != dest_real:
+                    if logger is not None:
+                        logger.warning("Skipping zip member outside destination: %s", member_name)
+                    continue
+                if dir_path != dest_real:
+                    if os.path.isfile(dir_path):
+                        raise ArchiveLimitError(_("导入包包含非法文件路径"))
+                    try:
+                        os.makedirs(dir_path, exist_ok=True)
+                    except (FileExistsError, NotADirectoryError) as error:
+                        raise ArchiveLimitError(_("导入包包含非法文件路径")) from error
+            else:
+                _normalize_member_path(member_name)
+            continue
+
+        if member.file_size < 0 or member.file_size > remaining_bytes:
+            raise ArchiveLimitError(_("导入包解压大小超过限制"))
+        remaining_bytes -= member.file_size
+
+        if stat.S_ISLNK(member.external_attr >> 16):
+            if logger is not None:
+                logger.warning("Skipping zip symlink member: %s", member_name)
+            continue
+
+        if skip_invalid_path:
+            if not member_name or "\x00" in member_name or member_name.startswith(("/", "\\")):
+                if logger is not None:
+                    logger.warning("Skipping zip member outside destination: %s", member_name)
+                continue
+            target_path = os.path.realpath(os.path.join(dest_real, member_name))
+            if not target_path.startswith(dest_real + os.sep) and target_path != dest_real:
+                if logger is not None:
+                    logger.warning("Skipping zip member outside destination: %s", member_name)
+                continue
+            if target_path == dest_real:
+                continue
+            rel_path = os.path.relpath(target_path, dest_real).replace(os.sep, "/")
+        else:
+            rel_path = _normalize_member_path(member_name)
+            if rel_path is None:
+                continue
+            target_path = os.path.realpath(os.path.join(dest_real, *rel_path.split("/")))
+            if not target_path.startswith(dest_real + os.sep):
+                raise ArchiveLimitError(_("导入包包含非法文件路径"))
+
+        with archive.open(member) as entry:
+            _write_bounded_entry(entry, target_path, member.file_size)
+        extracted_files.append(rel_path)
+
+    return extracted_files
+
+
 def extract_archive_to_dir(
     file: BinaryIO,
     dest_dir: str,
@@ -221,13 +325,18 @@ def extract_archive_to_dir(
     max_metadata_bytes: int = MAX_ARCHIVE_METADATA_BYTES,
 ) -> List[str]:
     """Extract regular archive entries to dest_dir under size, count, metadata, and path bounds."""
+    if is_zip:
+        check_zip_directory_limits(file, max_members, max_metadata_bytes)
+        with zipfile.ZipFile(file, "r") as archive:
+            return extract_zipfile_to_dir(archive, dest_dir, max_bytes=max_bytes, max_members=max_members)
+
     os.makedirs(dest_dir, exist_ok=True)
     dest_real = os.path.realpath(dest_dir)
     extracted_files: List[str] = []
 
     for rel_path, entry, expected_size in _iter_archive_streams(
         file,
-        is_zip=is_zip,
+        is_zip=False,
         mode=mode,
         select_name=_normalize_member_path,
         max_bytes=max_bytes,
@@ -237,23 +346,7 @@ def extract_archive_to_dir(
         target_path = os.path.realpath(os.path.join(dest_real, *rel_path.split("/")))
         if not target_path.startswith(dest_real + os.sep):
             raise ArchiveLimitError(_("导入包包含非法文件路径"))
-        parent_dir = os.path.dirname(target_path)
-        if os.path.isfile(parent_dir) or os.path.isdir(target_path):
-            raise ArchiveLimitError(_("导入包包含非法文件路径"))
-        try:
-            os.makedirs(parent_dir, exist_ok=True)
-            written = 0
-            with open(target_path, "wb") as out:
-                while True:
-                    chunk = entry.read(ARCHIVE_EXTRACT_CHUNK_SIZE)
-                    if not chunk:
-                        break
-                    written += len(chunk)
-                    if written > expected_size:
-                        raise ArchiveLimitError(_("导入包解压大小超过限制"))
-                    out.write(chunk)
-        except (IsADirectoryError, NotADirectoryError, FileExistsError) as error:
-            raise ArchiveLimitError(_("导入包包含非法文件路径")) from error
+        _write_bounded_entry(entry, target_path, expected_size)
         extracted_files.append(rel_path)
 
     return extracted_files

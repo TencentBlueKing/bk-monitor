@@ -13,7 +13,6 @@ specific language governing permissions and limitations under the License.
 import logging
 import os
 import shutil
-import stat
 import uuid
 import zipfile
 
@@ -24,12 +23,12 @@ from django.template.base import VariableNode
 from django.utils.translation import ugettext as _
 
 from bkmonitor.utils.archive import (
-    ARCHIVE_EXTRACT_CHUNK_SIZE,
     MAX_ARCHIVE_BYTES,
     MAX_ARCHIVE_MEMBERS,
     MAX_ARCHIVE_METADATA_BYTES,
     ArchiveLimitError,
     check_zip_directory_limits,
+    extract_zipfile_to_dir,
 )
 from core.errors.plugin import PluginParseError
 from monitor_web.commons.file_manager import PluginFileManager
@@ -55,49 +54,14 @@ class DataDogPluginManager(PluginManager):
         max_bytes: int = MAX_ARCHIVE_BYTES,
         max_members: int = MAX_ARCHIVE_MEMBERS,
     ) -> None:
-        os.makedirs(extract_dir, exist_ok=True)
-        extract_dir = os.path.realpath(extract_dir)
-        infolist = zip_ref.infolist()
-        if len(infolist) > max_members:
-            raise ArchiveLimitError(_("导入包文件数量超过限制"))
-
-        remaining_bytes = max_bytes
-        for member in infolist:
-            if member.file_size < 0 or member.file_size > remaining_bytes:
-                raise ArchiveLimitError(_("导入包解压大小超过限制"))
-            remaining_bytes -= member.file_size
-
-            member_name = member.filename
-            if not member_name or "\x00" in member_name or member_name.startswith(("/", "\\")):
-                logger.warning("Skipping zip member outside destination: %s", member_name)
-                continue
-            member_path = os.path.realpath(os.path.join(extract_dir, member_name))
-            if not member_path.startswith(extract_dir + os.sep) and member_path != extract_dir:
-                logger.warning("Skipping zip member outside destination: %s", member_name)
-                continue
-            if stat.S_ISLNK(member.external_attr >> 16):
-                logger.warning("Skipping zip symlink member: %s", member_name)
-                continue
-            if member_path == extract_dir:
-                continue
-            if member_name.endswith("/"):
-                os.makedirs(member_path, exist_ok=True)
-                continue
-
-            parent_dir = os.path.dirname(member_path)
-            if os.path.isfile(parent_dir) or os.path.isdir(member_path):
-                raise ArchiveLimitError(_("导入包包含非法文件路径"))
-            os.makedirs(parent_dir, exist_ok=True)
-            written = 0
-            with zip_ref.open(member) as src, open(member_path, "wb") as dst:
-                while True:
-                    chunk = src.read(ARCHIVE_EXTRACT_CHUNK_SIZE)
-                    if not chunk:
-                        break
-                    written += len(chunk)
-                    if written > member.file_size:
-                        raise ArchiveLimitError(_("导入包解压大小超过限制"))
-                    dst.write(chunk)
+        extract_zipfile_to_dir(
+            zip_ref,
+            extract_dir,
+            max_bytes=max_bytes,
+            max_members=max_members,
+            skip_invalid_path=True,
+            logger=logger,
+        )
 
     def fetch_lib_dirs(self):
         file_dict = {}

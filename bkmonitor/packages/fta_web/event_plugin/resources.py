@@ -30,6 +30,7 @@ from bkmonitor.event_plugin.serializers import (
     HttpPullInstOptionSerializer,
     NormalizationConfig,
 )
+from bkmonitor.iam import ActionEnum, Permission
 from bkmonitor.models import EventPluginInstance
 from bkmonitor.models import EventPluginV2
 from bkmonitor.models import EventPluginV2 as EventPlugin
@@ -590,20 +591,24 @@ class GetEventPluginTokenResource(Resource):
 
     class RequestSerializer(serializers.Serializer):
         id = serializers.CharField(label="安装插件配置ID")
-        bk_biz_id = serializers.IntegerField(required=False, label="业务ID")
+        bk_biz_id = serializers.IntegerField(required=False, label=_("业务ID"))
 
     def perform_request(self, validated_data):
         instance = EventPluginInstance.objects.get(id=validated_data["id"])
-        bk_biz_id = validated_data.get("bk_biz_id")
-        if bk_biz_id in (None, ""):
-            bk_biz_id = getattr(get_request(peaceful=True), "biz_id", None)
-        if (
-            bk_biz_id not in (None, "")
-            and str(bk_biz_id) != "0"
-            and instance.bk_biz_id
-            and str(instance.bk_biz_id) != str(bk_biz_id)
-        ):
-            raise EventPluginInstance.DoesNotExist()
+        request = get_request(peaceful=True)
+        if not instance.bk_biz_id:
+            if request is not None:
+                Permission(request=request).is_allowed(ActionEnum.MANAGE_GLOBAL_SETTING, raise_exception=True)
+        else:
+            bk_biz_id = validated_data.get("bk_biz_id")
+            if bk_biz_id in (None, ""):
+                bk_biz_id = getattr(request, "biz_id", None)
+            if (
+                bk_biz_id not in (None, "")
+                and str(bk_biz_id) != "0"
+                and str(instance.bk_biz_id) != str(bk_biz_id)
+            ):
+                raise EventPluginInstance.DoesNotExist()
         if not instance.data_id:
             raise DataIDNotSetError()
 
