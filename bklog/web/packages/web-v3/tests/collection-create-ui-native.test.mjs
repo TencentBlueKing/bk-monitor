@@ -98,13 +98,24 @@ test('report drawer preserves nested data, copy and close; empty state does not 
   assert.equal(drawer.type, LogDrawer);
   assert.equal(drawer.props.closeBtn, undefined);
   const slots = drawer.props['v-slots'];
-  const native = LogDrawer.setup({}, { attrs: drawer.props, slots })();
+  const emitted = [];
+  const native = LogDrawer.setup({}, { attrs: drawer.props, slots, emit: (...args) => emitted.push(args) })();
   assert.equal(native.type, Drawer);
   assert.equal(native.props.footer, false);
   assert.equal(native.props.onClose, drawer.props.onClose);
   assert.equal(native.children.body, slots.body);
-  assert.equal(native.children.header, slots.header);
-  const arrow = native.props.closeBtn();
+  assert.equal(native.props.closeBtn, false);
+  const header = native.children.header();
+  assert.equal(header.props.class, 'bklog-drawer-header');
+  const [arrow, title] = header.children;
+  assert.equal(title.children[0].props.class, 'report-log-slider-header');
+  const click = new Event('click');
+  arrow.props.onClick(click);
+  assert.deepEqual(emitted, [
+    ['closeBtnClick', { e: click }],
+    ['close', { trigger: 'close-btn', e: click }],
+    ['update:visible', false],
+  ]);
   assert.equal(arrow.type, 'button');
   assert.equal(arrow.props.type, 'button');
   assert.equal(arrow.props['aria-label'], '关闭');

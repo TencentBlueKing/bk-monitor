@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { compile } from 'sass';
 import postcss from 'postcss';
 import { readFileSync } from 'node:fs';
+import { renderToString } from 'vue/server-renderer';
+import { loadTypeScript } from './helpers/load-typescript.mjs';
 
 const css = compile('src/shared/styles/theme/tdesign-bklog.scss').css;
 const root = postcss.parse(css);
@@ -65,17 +67,42 @@ test('standard right drawers share a leading arrow without changing the footer l
 
   const rules = new Map();
   root.walkRules(rule => {
-    if (rule.selector.includes('.bklog-drawer-close')) {
+    if (rule.selector.startsWith('.bklog-drawer-')) {
       rules.set(rule.selector, Object.fromEntries(rule.nodes.map(node => [node.prop, node.value])));
     }
   });
-  const panel = '.t-drawer--right > .t-drawer__content-wrapper';
-  const button = rules.get(panel + ' > .t-drawer__close-btn:has(> .bklog-drawer-close)');
-  assert.equal(button.inset, '0 auto auto 0');
+  const button = rules.get('.bklog-drawer-close');
   assert.equal(button.width, '30px');
   assert.equal(button.height, '52px');
-  const header = rules.get(panel + ':has(> .t-drawer__close-btn > .bklog-drawer-close) > .t-drawer__header');
-  assert.equal(header['padding-left'], '46px');
-  assert.equal(rules.get('.bklog-drawer-close').background, 'var(--bklog-brand-primary)');
+  assert.equal(button.background, 'var(--bklog-brand-primary)');
+  const header = rules.get('.bklog-drawer-header');
+  assert.equal(header.display, 'flex');
+  assert.equal(header.gap, 'var(--bklog-space-16)');
   assert.equal(rules.get('.bklog-drawer-close::after').transform, 'rotate(45deg)');
+  assert.doesNotMatch(css, /\.t-drawer__close-btn[^{}]*\.bklog-drawer-close/);
+});
+
+test('the right drawer renders its own button with a string, render function or slotted title', async () => {
+  const { LogDrawer } = loadTypeScript(new URL('../src/shared/ui/log-drawer.ts', import.meta.url), {
+    '@/shared/composables/use-locale': { t: key => key },
+  });
+  const footer = () => 'actions';
+  for (const [attrs, slots, expected] of [
+    [{ header: 'Title' }, {}, 'Title'],
+    [{ header: h => h('strong', 'Title') }, {}, '<strong>Title</strong>'],
+    [{}, { header: () => 'Actions' }, 'Actions'],
+  ]) {
+    const drawer = LogDrawer.setup({}, { attrs, slots: { ...slots, footer } })();
+    assert.equal(drawer.props.closeBtn, false);
+    assert.equal(drawer.children.footer, footer);
+    const html = await renderToString(drawer.children.header());
+    assert.equal(html.match(/<button\b/g)?.length, 1);
+    assert.match(html, /class="bklog-drawer-close"/);
+    assert.ok(html.includes(expected), html);
+  }
+  for (const attrs of [{ header: false }, { placement: 'left' }]) {
+    const drawer = LogDrawer.setup({}, { attrs, slots: { footer } })();
+    assert.equal(drawer.children.header, undefined);
+    assert.equal(drawer.children.footer, footer);
+  }
 });

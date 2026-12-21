@@ -29,17 +29,38 @@ import { defineComponent, h } from 'vue';
 
 import { t } from '@/shared/composables/use-locale';
 
-// 只替换关闭按钮的内容。点击冒泡给 Drawer，保留原有的关闭事件、确认流程和可见性同步。
-const renderCloseButton = () => h('button', {
-  type: 'button',
-  class: 'bklog-drawer-close',
-  'aria-label': t('关闭'),
-});
-
 export const LogDrawer = defineComponent(
-  (_: Omit<DrawerProps, 'closeBtn'>, { attrs, slots }) => () => {
-    if (attrs.placement && attrs.placement !== 'right') return h(Drawer, attrs, slots);
-    return h(Drawer, { ...attrs, closeBtn: slots.closeBtn ? true : renderCloseButton }, slots);
+  (_: Omit<DrawerProps, 'closeBtn'>, { attrs, slots, emit }) => {
+    // 与原生 Drawer 的点击顺序一致。可见性由调用方控制，保留未保存确认流程。
+    const close = (e: MouseEvent) => {
+      emit('closeBtnClick', { e });
+      emit('close', { trigger: 'close-btn', e });
+      emit('update:visible', false);
+    };
+
+    return () => {
+      if (attrs.placement && attrs.placement !== 'right') return h(Drawer, attrs, slots);
+      if (slots.closeBtn || slots['close-btn']) return h(Drawer, { ...attrs, closeBtn: true }, slots);
+
+      const header = attrs.header as DrawerProps['header'];
+      if (header === false) return h(Drawer, attrs, slots);
+
+      return h(Drawer, { ...attrs, header: true, closeBtn: false }, {
+        ...slots,
+        header: () => {
+          const title = typeof header === 'function' ? header(h) : typeof header === 'string' ? header : slots.header?.();
+          return h('div', { class: 'bklog-drawer-header' }, [
+            h('button', {
+              type: 'button',
+              class: 'bklog-drawer-close',
+              'aria-label': t('关闭'),
+              onClick: close,
+            }),
+            h('div', { class: 'bklog-drawer-title' }, [title]),
+          ]);
+        },
+      });
+    };
   },
   { name: 'LogDrawer', inheritAttrs: false },
 );

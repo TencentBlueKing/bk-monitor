@@ -5966,7 +5966,6 @@
       },
       "componentClasses": [
         ".t-button",
-        ".t-drawer--right",
         ".t-drawer__body",
         ".t-drawer__cancel",
         ".t-drawer__close-btn",
@@ -5978,17 +5977,16 @@
       ],
       "sharedContracts": [],
       "semanticDeclarations": 22,
-      "contextualDeclarations": 46,
+      "contextualDeclarations": 44,
       "localVisualProperties": [
         "border-bottom",
-        "border-radius",
         "border-top",
         "box-shadow",
         "color",
         "font-weight",
         "line-height"
       ],
-      "localVisualDeclarations": 9,
+      "localVisualDeclarations": 8,
       "pendingNormalization": 0
     },
     {
