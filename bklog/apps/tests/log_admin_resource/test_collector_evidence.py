@@ -2,6 +2,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase, override_settings
 
+from apps.exceptions import PermissionError as BklogPermissionError
 from apps.exceptions import ValidationError
 from apps.log_admin_resource.handlers.collector_evidence import (
     FUNCTIONS,
@@ -178,16 +179,90 @@ class CollectorHostSnapshotTest(SimpleTestCase):
         mock_query_subscriptions.assert_called_once_with({**params, "source_type": "subscription"})
         mock_status.assert_called_once_with([], no_request=True, bk_tenant_id="tenant-a")
 
-    def test_host_query_requires_nonempty_ip_and_nonnegative_cloud_id(self):
+    def test_host_query_requires_nonempty_ip_and_valid_cloud_id(self):
         for params, message in (
             ({}, "ip or bk_host_id with bk_biz_id is required"),
             ({"ip": "   "}, "ip or bk_host_id with bk_biz_id is required"),
             ({"ip": "127.0.0.1", "bk_cloud_id": True}, "bk_cloud_id must be an integer"),
             ({"ip": "127.0.0.1", "bk_cloud_id": "invalid"}, "bk_cloud_id must be an integer"),
-            ({"ip": "127.0.0.1", "bk_cloud_id": -1}, "bk_cloud_id must not be negative"),
+            ({"ip": "127.0.0.1", "bk_cloud_id": -2}, "bk_cloud_id"),
+            ({"ip": "127.0.0.1", "bk_cloud_id": -1.5}, "bk_cloud_id"),
+            ({"bk_host_id": 1, "bk_biz_id": 2, "bk_cloud_id": -2}, "bk_cloud_id"),
+            ({"bk_host_id": 1, "bk_biz_id": 2, "bk_cloud_id": False}, "bk_cloud_id"),
         ):
             with self.subTest(params=params), self.assertRaisesRegex(ValidationError, message):
                 get_collector_host_snapshot(params)
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    @patch(
+        "apps.log_admin_resource.handlers.collector_evidence._platform_probe", return_value={"probe_status": "success"}
+    )
+    @patch("apps.log_admin_resource.handlers.collector_evidence.HostCollectorHandler")
+    @patch("apps.log_admin_resource.handlers.platform_source.CCApi.list_hosts_without_biz")
+    def test_unassigned_cloud_preserved_for_ip_and_direct_host(self, mock_hosts, mock_handler, _probe):
+        host = {"bk_host_id": 101, "bk_biz_id": 2, "bk_cloud_id": -1}
+        mock_hosts.return_value = {"count": 1, "info": [host]}
+        lookup = mock_handler.return_value.list_collectors_by_host
+        lookup.return_value = []
+        schema = FUNCTIONS["bklog.collector.host_snapshot"]["params_schema"]
+        for params in ({"ip": "127.0.0.1", "bk_cloud_id": -1}, host):
+            with self.subTest(params=params):
+                validate_params(params, schema, "params")
+                result = get_collector_host_snapshot(params)
+                self.assertEqual(result["query"]["bk_cloud_id"], -1)
+                lookup.assert_called_once_with({**host, "no_request": True, "bk_tenant_id": "tenant-a"})
+                lookup.reset_mock()
+        mock_hosts.assert_called_once()
+        rules = mock_hosts.call_args.kwargs["params"]["host_property_filter"]["rules"]
+        self.assertIn({"field": "bk_cloud_id", "operator": "equal", "value": -1}, rules)
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    @patch("apps.log_admin_resource.handlers.inspection.Space.origin_objects.filter")
+    @patch(
+        "apps.log_admin_resource.handlers.collector_evidence._platform_probe", return_value={"probe_status": "success"}
+    )
+    @patch("apps.log_admin_resource.handlers.collector_evidence.HostCollectorHandler")
+    @patch("apps.log_admin_resource.handlers.platform_source.CCApi.list_hosts_without_biz")
+    def test_unassigned_cloud_respects_business_tenant(self, mock_hosts, mock_handler, mock_probe, mock_spaces):
+        host = {"bk_host_id": 101, "bk_biz_id": 2, "bk_cloud_id": -1}
+        mock_hosts.return_value = {"count": 1, "info": [host]}
+        lookup = mock_handler.return_value.list_collectors_by_host
+        lookup.return_value = []
+        for params in ({"ip": "127.0.0.1", "bk_cloud_id": -1}, host):
+            for allowed in (True, False):
+                with self.subTest(params=params, allowed=allowed):
+                    mock_spaces.reset_mock()
+                    mock_handler.reset_mock()
+                    mock_probe.reset_mock()
+                    mock_spaces.return_value.filter.return_value.exists.return_value = allowed
+                    if allowed:
+                        get_collector_host_snapshot(params)
+                        lookup.assert_called_once_with({**host, "no_request": True, "bk_tenant_id": "tenant-a"})
+                    else:
+                        with self.assertRaises(BklogPermissionError):
+                            get_collector_host_snapshot(params)
+                        mock_handler.assert_not_called()
+                        mock_probe.assert_not_called()
+                    mock_spaces.assert_called_with(bk_tenant_id="tenant-a")
+                    mock_spaces.return_value.filter.assert_called_with(bk_biz_id=host["bk_biz_id"])
+
+    @patch("apps.log_admin_resource.handlers.collector_evidence.HostCollectorHandler")
+    @patch("apps.log_admin_resource.handlers.platform_source.CCApi.list_hosts_without_biz")
+    def test_missing_unassigned_host_does_not_retry_without_cloud(self, mock_hosts, mock_handler):
+        mock_hosts.return_value = {"count": 0, "info": []}
+
+        result = get_collector_host_snapshot({"ip": "2001:db8::1", "bk_cloud_id": -1})
+
+        mock_hosts.assert_called_once()
+        self.assertEqual(
+            mock_hosts.call_args.kwargs["params"]["host_property_filter"]["rules"],
+            [
+                {"field": "bk_host_innerip_v6", "operator": "equal", "value": "2001:db8::1"},
+                {"field": "bk_cloud_id", "operator": "equal", "value": -1},
+            ],
+        )
+        self.assertEqual(result["collector_runtime"]["probe_status"], "skipped")
+        mock_handler.assert_not_called()
 
     @patch("apps.log_admin_resource.handlers.collector_evidence.HostCollectorHandler")
     @patch("apps.log_admin_resource.handlers.collector_evidence.query_platform_source")
