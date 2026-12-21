@@ -318,8 +318,7 @@ export default defineComponent({
     const formData = ref<CollectionFormState>({
       ...baseFormData.value,
     });
-    const changeDetector = createChangeDetector(() => ({
-      formData: formData.value,
+    const changeDetector = createChangeDetector(() => formData.value, () => ({
       collectorType: collectorType.value,
       logType: logType.value,
       isBlacklist: isBlacklist.value,
@@ -403,9 +402,7 @@ export default defineComponent({
             clusterList.value = res.data;
             // 编辑/克隆场景下，bcs_cluster_id 由详情数据决定，不使用集群列表的默认值
             if (!(props.isEdit || props.isClone)) {
-              const untouched = !changeDetector.hasChanges();
-              formData.value.bcs_cluster_id = clusterList.value[0]?.cluster_id || '';
-              if (untouched) changeDetector.captureBaseline();
+              changeDetector.applyDefault('bcs_cluster_id', clusterList.value[0]?.cluster_id || '');
             }
           }
         })
@@ -429,9 +426,7 @@ export default defineComponent({
         });
         linkConfigurationList.value = res.data.filter((item: { is_active: any; }) => item.is_active);
         if (linkConfigurationList.value.length && !isCloneOrUpdate.value) {
-          const untouched = !changeDetector.hasChanges();
-          formData.value.data_link_id = linkConfigurationList.value[0].data_link_id;
-          if (untouched) changeDetector.captureBaseline();
+          changeDetector.applyDefault('data_link_id', linkConfigurationList.value[0].data_link_id);
         }
       } catch (e) {
         console.log(e);

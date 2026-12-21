@@ -20,7 +20,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { parse, compileTemplate } from '@vue/compiler-sfc';
+import ts from 'typescript';
 import { effectScope, reactive, ref, nextTick } from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 const changes = loadTypeScript(new URL('../src/shared/lib/change-detector.ts', import.meta.url));
 let prompt;
@@ -136,8 +140,40 @@ test('unavailable or invalid data never reuses an earlier clean baseline', () =>
   }
 });
 
-test('space changes consult mounted forms before cache writes and only bypass the confirmed navigation', async () => {
-  const route = { name: 'edit', fullPath: '/edit', meta: { needBack: true, backName: 'list' }, query: {}, params: {} };
+test('late defaults only rebase their own fields and never override a manual choice', () => {
+  const form = reactive({ name: '', link: '', cluster: null });
+  const related = reactive({ tags: [] });
+  const detector = changes.createChangeDetector(() => form, () => related);
+  detector.captureBaseline();
+  form.name = 'draft';
+  related.tags.push('x');
+  detector.applyDefault('link', 'first');
+  detector.applyDefault('cluster', 1);
+  assert.equal(detector.hasChanges(), true);
+  form.name = '';
+  assert.equal(detector.hasChanges(), true);
+  related.tags.pop();
+  assert.equal(detector.hasChanges(), false);
+  form.cluster = 2;
+  detector.applyDefault('cluster', 3);
+  assert.equal(form.cluster, 2);
+  assert.equal(detector.hasChanges(), true);
+  form.cluster = 1;
+  assert.equal(detector.hasChanges(), false);
+});
+
+test('space changes commit only on successful navigation, before the destination renders', async () => {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { name: 'edit', path: '/edit', component: {}, meta: { needBack: true, backName: 'list' } },
+      { name: 'list', path: '/list', component: {} },
+      { name: 'retrieve', path: '/retrieve/:indexId?', component: {} },
+      { name: 'unavailable', path: '/unavailable', component: async () => { throw new Error('load failed'); } },
+    ],
+  });
+  await router.push('/edit?spaceUid=a');
+  const route = new Proxy({}, { get: (_, key) => router.currentRoute.value[key] });
   const vue = await import('vue');
   const routeDependency = { '@/shared/composables/use-route': () => route };
   const page = loadTypeScript(new URL('../src/shared/composables/use-page-change-detector.ts', import.meta.url), {
@@ -145,13 +181,23 @@ test('space changes consult mounted forms before cache writes and only bypass th
     vue: { ...vue, onActivated() {}, onDeactivated() {} },
   });
   const calls = [];
+  const space = { space_uid: 'b', bk_biz_id: 2, permission: { view: true } };
   const store = {
-    mySpaceList: [{ space_uid: 'b', permission: { view: true } }],
+    mySpaceList: [space],
+    spaceUid: 'a',
+    storage: { uid: 'a', biz: 1 },
     updateState: patch => Object.assign(store, patch),
-    updateSpace: id => calls.push(id),
-    updateStorage() {},
+    updateSpace: id => { store.spaceUid = id; calls.push(id); },
+    updateStorage: patch => Object.assign(store.storage, patch),
   };
   let dialog;
+  let blocked = true;
+  router.beforeEach(to => {
+    calls.push([to.name, to.query.spaceUid, store.showRouterLeaveTip, store.spaceUid]);
+    return !blocked;
+  });
+  const rendered = [];
+  const stop = vue.watch(router.currentRoute, () => rendered.push(store.spaceUid));
   const { useNavMenu } = loadTypeScript(new URL('../src/shared/composables/use-nav-menu.ts', import.meta.url), {
     ...routeDependency,
     '@/shared/composables/use-page-change-detector': page,
@@ -160,23 +206,26 @@ test('space changes consult mounted forms before cache writes and only bypass th
     '@/shared/utils/typed-record': {},
     '@/shared/lib/authority-map': { VIEW_BUSINESS: 'view' },
     '@/shared/composables/use-router': () => ({
-      push: target => calls.push([target.name, target.query.spaceUid, store.showRouterLeaveTip]),
+      get currentRoute() { return router.currentRoute.value; },
+      push: target => router.push(target).catch(error => error), resolve: router.resolve, afterEach: router.afterEach,
     }),
     '@/app/router/helper': {},
     '@/app/state/modules/report-log': {},
-    '@/app/state/store.type.ts': { BK_LOG_STORAGE: {} },
+    '@/app/state/store.type.ts': { BK_LOG_STORAGE: { BK_SPACE_UID: 'uid', BK_BIZ_ID: 'biz' } },
     '@/shared/ui/dialog/show-confirmation': { showConfirmation: options => { dialog = options; } },
   });
   const nav = useNavMenu({ t: s => s });
   nav.isFirstLoad.value = false;
-  const switchSpace = () => nav.checkSpaceChange('b', () => calls.push('cache'));
+  const switchSpace = () => nav.checkSpaceChange(space, { name: 'edit', query: { spaceUid: 'b' } }, () => calls.push('cache'));
   const scope = effectScope();
   let dirty = false;
   assert.equal(page.pageHasChanges(route), true);
   scope.run(() => page.usePageChangeDetector({ hasChanges: () => dirty }));
   await switchSpace();
   assert.equal(dialog, undefined);
-  assert.deepEqual(calls, ['cache', 'b', ['list', 'b', undefined]]);
+  assert.deepEqual(calls, [['list', 'b', undefined, 'a']]);
+  assert.deepEqual(store.storage, { uid: 'a', biz: 1 });
+  assert.equal(store.spaceUid, 'a');
   calls.length = 0;
   dirty = true;
   switchSpace();
@@ -187,11 +236,143 @@ test('space changes consult mounted forms before cache writes and only bypass th
   assert.deepEqual(calls, []);
   switchSpace();
   await dialog.confirmFn();
-  assert.deepEqual(calls, ['cache', 'b', ['list', 'b', true]]);
+  assert.deepEqual(calls, [['list', 'b', true, 'a']]);
+  assert.deepEqual(store.storage, { uid: 'a', biz: 1 });
+  assert.equal(store.spaceUid, 'a');
   assert.equal(store.showRouterLeaveTip, false);
+  calls.length = 0;
+  blocked = false;
+  switchSpace();
+  await dialog.confirmFn();
+  assert.deepEqual(calls, [['list', 'b', true, 'a'], 'b', 'cache']);
+  assert.deepEqual(store.storage, { uid: 'b', biz: 2 });
+  assert.deepEqual(rendered, ['b']);
+  assert.equal(store.showRouterLeaveTip, false);
+  assert.equal(route.name, 'list');
+  stop();
   dirty = false;
   scope.stop();
   assert.equal(page.pageHasChanges(route), true);
   route.meta.readOnlyDetail = true;
   assert.equal(page.pageHasChanges(route), false);
+
+  const other = { space_uid: 'c', bk_biz_id: 3, permission: { view: true } };
+  router.onError(() => {});
+  const select = name => nav.checkSpaceChange(other, { name, query: { spaceUid: 'c', bizId: '3' } }, () => calls.push('cache'));
+  await select('unavailable');
+  assert.equal(route.name, 'list');
+  assert.deepEqual(store.storage, { uid: 'b', biz: 2 });
+
+  const guard = Promise.withResolvers();
+  const remove = router.beforeResolve(() => guard.promise);
+  const switching = select('retrieve');
+  switchSpace();
+  guard.resolve(true);
+  await switching;
+  remove();
+  assert.equal(route.name, 'retrieve');
+  assert.deepEqual(store.storage, { uid: 'c', biz: 3 });
+  assert.equal(calls.filter(v => v === 'cache').length, 2);
+  await router.push('/retrieve/x?spaceUid=c&bizId=3');
+  await select('retrieve');
+  assert.equal(route.params.indexId, 'x');
+});
+
+test('cluster settings protect Esc, cancel, repeated close, and edits after saving and reopening', () => {
+  const url = new URL('../src/features/retrieval/workbench/setting-modal/index.vue', import.meta.url);
+  const { descriptor } = parse(readFileSync(url, 'utf8'));
+  const template = compileTemplate({ id: 'settings', filename: url.pathname, source: descriptor.template.content });
+  assert.deepEqual(template.errors, []);
+  assert.match(template.code, /onClose:\s*_ctx\.closeSetting/);
+  const script = ts.transpileModule(descriptor.script.content, { compilerOptions: { module: ts.ModuleKind.CommonJS } });
+  const exports = {};
+  const dialogs = [];
+  new Function('exports', 'require', script.outputText)(exports, () => ({ showConfirmation: options => dialogs.push(options) }));
+  const component = exports.default;
+  let dirty = true;
+  const vm = {
+    ...component.methods, ...component.data.call({ $t: s => s }), $t: s => s,
+    $emit() {}, isOpenPage: true, $refs: { clusterRef: { getIsChangeRule: () => dirty } },
+  };
+  vm.closeSetting();
+  vm.closeSetting();
+  assert.equal(dialogs.length, 1);
+  dialogs[0].cancelFn();
+  assert.equal(vm.isOpenPage, true);
+  vm.updateLogFields();
+  assert.equal(vm.isOpenPage, false);
+  vm.isOpenPage = true;
+  component.watch.value.call(vm, true);
+  vm.closeSetting();
+  assert.equal(vm.isOpenPage, true);
+  dialogs[1].confirmFn();
+  assert.equal(vm.isOpenPage, false);
+  vm.isOpenPage = true;
+  dirty = false;
+  vm.closeSetting();
+  assert.equal(vm.isOpenPage, false);
+  assert.equal(dialogs.length, 2);
+});
+
+test('storage edits made while clean settings load are guarded and saved only with the loaded fields', async () => {
+  const vue = await import('vue');
+  const stash = Promise.withResolvers();
+  const requested = Promise.withResolvers();
+  const submissions = [];
+  let mounted, exposed, cards;
+  const file = new URL('../src/features/collection/current/components/create-operation/step4-storage.tsx', import.meta.url);
+  const { default: component } = loadTypeScript(file, {
+    vue: { ...vue, onMounted: fn => { mounted = fn; }, onBeforeUnmount() {} },
+    'vue-router': { useRoute: () => ({ query: {}, params: {} }) },
+    'tdesign-vue-next': { Button: 'button', InputNumber: 'input', Collapse: 'div', CollapsePanel: 'div' },
+    '@/shared/composables/use-locale': () => ({ t: s => s }),
+    '@/shared/composables/use-router': () => ({ replace() {} }),
+    '@/shared/ui/form/validate': { assertValidForm: async () => {} },
+    '@/app/state/domains/application-store': { useApplicationStore: () => ({}) },
+    '@/app/state/domains/collection-store': { useCollectionStore: () => ({}) },
+    '@/shared/lib/change-detector': changes,
+    '@/shared/lib/collector-api-error': {},
+    '@/platform/services': { ServicesInstance: {
+      collect: {
+        getStorage: async () => ({ data: [] }),
+        fieldCollection: async ({ data }) => { submissions.push(data); return { data: true }; },
+      },
+      clean: { getCleanStash: () => { requested.resolve(); return stash.promise; } },
+    } },
+    '../../../../clusters/current/cluster-manage/cluster-type-tabs.tsx': {},
+    '../../../../clusters/current/cluster-manage/use-cluster-type': {
+      CLUSTER_TYPES: { ES: 'es' },
+      useClusterType: ({ onTabChange }) => ({
+        activeTab: ref('es'), isDorisMode: ref(false), checkDorisAccess() {}, handleTabClick: onTabChange.bind(null, 'es', '', true),
+      }),
+    },
+    '../../hook/useOperation': { useOperation: () => ({ cardRender: value => { cards = value; }, sortByPermission: v => v }) },
+    '../../save-failure': {}, '../../utils': {}, '../business-comp/step4/cluster-table': {},
+    './route-utils': { isCollectionEditRoute: () => true },
+  }, { jsx: ts.JsxEmit.ReactJSX, jsxImportSource: 'vue' });
+  const render = component.setup({ isEdit: true, configData: { storage_cluster_id: 1, collector_config_id: 1 } },
+    { emit() {}, expose: api => { exposed = api; } });
+  const ready = mounted();
+  await requested.promise;
+  render();
+  const findInput = node => {
+    if (node?.props?.onChange && node.props.value === 7) return node.props;
+    if (Array.isArray(node)) return node.map(findInput).find(Boolean);
+    if (node?.children) return findInput(node.children);
+  };
+  const retention = findInput(cards.find(card => card.key === 'storage').renderFn());
+  assert.equal(exposed.hasConfigChanged(), false);
+  retention.onChange(8);
+  assert.equal(exposed.hasConfigChanged(), true);
+  assert.equal(exposed.hasConfigChanged(true), true);
+  const saving = exposed.handleSubmitSave({ action: 'saveOnly' });
+  await nextTick();
+  assert.equal(submissions.length, 0);
+  stash.resolve({ data: { etl_fields: [{ field_name: 'x' }] } });
+  await Promise.all([ready, saving]);
+  assert.equal(submissions.length, 1);
+  assert.equal(submissions[0].retention, 8);
+  assert.deepEqual(submissions[0].fields, [{ field_name: 'x' }]);
+  retention.onChange(7);
+  assert.equal(exposed.hasConfigChanged(), false);
 });

@@ -752,8 +752,7 @@ import { ServicesInstance } from '@/platform/services';
         localParams: {}, // 缓存的初始数据 用于对比编辑时表单是否有属性更改
         editComparedData: {}, // 编辑保存时 保存不判断基本信息 去除基本信息后的所有值
         // 只用于离开确认，提交与下发仍使用原有的参数快照。
-        changeDetector: createChangeDetector(() => ({
-          formData: this.formData,
+        changeDetector: createChangeDetector(() => this.formData, () => ({
           currentEnvironment: this.currentEnvironment,
           isYaml: this.isYaml,
           yamlFormData: this.yamlFormData,
@@ -989,9 +988,7 @@ import { ServicesInstance } from '@/platform/services';
           });
           this.linkConfigurationList = res.data.filter(item => item.is_active);
           if (this.linkConfigurationList.length && !this.isCloneOrUpdate) {
-            const untouched = !this.changeDetector.hasChanges();
-            this.formData.data_link_id = this.linkConfigurationList[0].data_link_id;
-            if (untouched) this.changeDetector.captureBaseline();
+            this.changeDetector.applyDefault('data_link_id', this.linkConfigurationList[0].data_link_id);
           }
         } catch (e) {
           console.warn(e);

@@ -120,7 +120,7 @@ export default defineComponent({
     /**
      * 链路配置列表
      */
-    const linkConfigurationList = ref([]);
+    const linkConfigurationList = ref<{ data_link_id: string; link_group_name?: string }[]>([]);
     const linkListLoading = ref(false);
 
     /**
@@ -233,9 +233,7 @@ export default defineComponent({
         });
         linkConfigurationList.value = res.data.filter((item: { is_active: any; }) => item.is_active);
         if (linkConfigurationList.value.length && !isUpdate.value) {
-          const untouched = !changeDetector.hasChanges();
-          configData.value.data_link_id = linkConfigurationList.value[0].data_link_id;
-          if (untouched) changeDetector.captureBaseline();
+          changeDetector.applyDefault('data_link_id', linkConfigurationList.value[0].data_link_id);
         }
       } catch (e) {
         console.log(e);

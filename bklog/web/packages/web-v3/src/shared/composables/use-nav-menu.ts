@@ -30,6 +30,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
 import { includesValue } from '@/shared/utils/typed-record';
 
 import { computed, ref } from 'vue';
+import type { RouteLocationRaw } from 'vue-router';
 
 import * as authorityMap from '@/shared/lib/authority-map';
 import useRoute from '@/shared/composables/use-route';
@@ -69,32 +70,17 @@ export function useNavMenu(options: { t: (_msg: string) => string }) {
     return `${window.location.origin + siteUrl}#/retrieve?spaceUid=${id}`;
   };
 
-  const checkSpaceAuth = async (space: any) => {
-    if (space?.permission?.[authorityMap.VIEW_BUSINESS]) {
-      useGlobalsStore().updateAuthContainerInfo(null);
-      return;
-    }
-    try {
-      store.updateSpace(space.space_uid);
-      const res = await store.getApplyData({
-        action_ids: [authorityMap.VIEW_BUSINESS],
-        resources: [
-          {
-            type: 'space',
-            id: space.space_uid,
-          },
-        ],
-      });
-      useGlobalsStore().updateAuthContainerInfo(res.data);
-    } catch (err) {
-      console.warn(err);
-    }
+  const getSpaceAuth = async (space: any) => {
+    if (space.permission?.[authorityMap.VIEW_BUSINESS]) return null;
+    const res = await store.getApplyData({
+      action_ids: [authorityMap.VIEW_BUSINESS],
+      resources: [{ type: 'space', id: space.space_uid }],
+    });
+    return res.data;
   };
 
-  const updateExternalMenuBySpace = (newSpaceUid: string) => {
+  const getExternalMenu = (externalPermissions: string[]) => {
     const list: string[] = [];
-    const curSpace = (mySpaceList.value || []).find((item: any) => item.space_uid === newSpaceUid);
-    const externalPermissions: string[] = curSpace?.external_permission || [];
     for (const permission of externalPermissions) {
       if (permission === 'log_search') {
         list.push('retrieve');
@@ -104,101 +90,93 @@ export function useNavMenu(options: { t: (_msg: string) => string }) {
         list.push('client-log-search');
       }
     }
-    // 聚类配置等功能级授权项不对应菜单，需要保留原始授权项供页面内判断
-    store.updateState({ externalMenu: list, externalPermissions });
+    return { externalMenu: list, externalPermissions };
   };
 
-  const setRouter = async (newSpaceUid: string) => {
-    if (isExternal.value) {
-      updateExternalMenuBySpace(newSpaceUid);
-    }
-    // 空间解析失败的恢复跳转由空间选择器统一处理，避免覆盖原始 IndexId。
-    if (store.spaceResolveFailed) {
-      return;
-    }
-    // 外部版：当前路由在新业务不可用时，重定向到第一个可用路由
-    if (isExternal.value) {
+  const getTarget = (spaceUid: string, menu: string[] | undefined, fallback: RouteLocationRaw): RouteLocationRaw => {
+    if (store.spaceResolveFailed) return fallback;
+    if (menu) {
       const currentMenu = routeNameToExternalMenu(route.name as string);
-      if (currentMenu !== null && !includesValue(externalMenu.value, currentMenu)) {
-        const targetRoute = getExternalDefaultRoute(externalMenu.value);
-        return router.push({ name: targetRoute === 'manage' ? 'extract-home' : targetRoute });
+      if (currentMenu !== null && !includesValue(menu, currentMenu)) {
+        const targetRoute = getExternalDefaultRoute(menu);
+        return { name: targetRoute === 'manage' ? 'extract-home' : targetRoute, query: { spaceUid } };
       }
     }
-    if (route.name !== 'retrieve' && !isFirstLoad.value) {
-      const { name, meta, params, query } = route as any;
-      const routingHop = meta.needBack && !isFirstLoad.value ? meta.backName : name ? name : 'retrieve';
-      const newQuery = { ...query, spaceUid: newSpaceUid };
-      const { bizId: removedBizId, ...otherNewQuery } = newQuery;
-      const { indexId: removedIndexId, ...otherParams } = params;
-      return router.push({
-        name: routingHop,
-        params: {
-          ...otherParams,
-        },
-        query: otherNewQuery,
-      });
+    if (route.meta.needBack && route.meta.backName) {
+      const { bizId: _bizId, ...query } = route.query;
+      const { indexId: _indexId, ...params } = route.params;
+      return { name: route.meta.backName as string, params, query: { ...query, spaceUid } };
     }
-  };
-
-  const spaceChange = async (newSpaceUid = '', confirmed = false) => {
-    store.updateSpace(newSpaceUid);
-    if (newSpaceUid) {
-      const space = mySpaceList.value.find((item: any) => item.space_uid === newSpaceUid);
-      await checkSpaceAuth(space);
-    }
-    store.updateStorage({ [BK_LOG_STORAGE.BK_SPACE_UID]: newSpaceUid });
-    for (const item of mySpaceList.value) {
-      if (item.space_uid === newSpaceUid) {
-        store.updateStorage({ [BK_LOG_STORAGE.BK_BIZ_ID]: item.bk_biz_id });
-        break;
-      }
-    }
-    if (newSpaceUid) {
-      // 仅本次已确认的导航跳过路由中的重复询问，失败或取消也必须清理。
-      if (confirmed) store.updateState({ showRouterLeaveTip: true });
-      try {
-        await setRouter(newSpaceUid);
-      } finally {
-        if (confirmed) store.updateState({ showRouterLeaveTip: false });
-      }
-    }
-
-    // 首次加载应用路由触发上报还未获取到 spaceUid ，需手动执行上报
-    if (store.isAppFirstLoad && newSpaceUid) {
-      const { name, meta } = route as any;
-      reportLogStore.reportRouteLog({
-        route_id: name,
-        nav_id: meta.navId,
-        external_menu: externalMenu.value,
-      });
-    }
+    return fallback;
   };
 
   let pending = false;
-  const checkSpaceChange = (newSpaceUid: string, onAllowed: () => void) => {
-    if (pending) return;
-    const needsBack = !isFirstLoad.value && route.meta.needBack;
-    if (!needsBack || !pageHasChanges(route)) {
-      onAllowed();
-      return spaceChange(newSpaceUid);
-    }
-
-    const source = route.fullPath;
+  const checkSpaceChange = (
+    space: any,
+    location: RouteLocationRaw,
+    onSwitched: () => void,
+    externalAuth = false,
+  ) => {
+    if (pending || !space?.space_uid) return;
+    const source = router.currentRoute;
+    const uid = space.space_uid;
+    // 重选检索页当前空间不能清除路径中的索引集或场景查询参数。
+    if (source.name === 'retrieve' && !store.spaceResolveFailed && source.query.spaceUid === uid &&
+        source.query.bizId === String(space.bk_biz_id) && store.spaceUid === uid) return;
+    const needsConfirmation = !externalAuth && !isFirstLoad.value && route.meta.needBack && pageHasChanges(route);
     pending = true;
     let switching = false;
+    const switchSpace = async () => {
+      if (!pending || switching) return false;
+      switching = true;
+      try {
+        if (router.currentRoute !== source) return;
+        const auth = externalAuth ? null : await getSpaceAuth(space);
+        if (router.currentRoute !== source) return;
+        const menu = !externalAuth && isExternal.value ? getExternalMenu(space.external_permission || []) : undefined;
+        const target = externalAuth ? location : getTarget(uid, menu?.externalMenu, location);
+        const commit = () => {
+          store.updateSpace(uid);
+          store.updateStorage({
+            [BK_LOG_STORAGE.BK_SPACE_UID]: uid,
+            [BK_LOG_STORAGE.BK_BIZ_ID]: space.bk_biz_id,
+          });
+          if (menu) store.updateState(menu);
+          if (!externalAuth) useGlobalsStore().updateAuthContainerInfo(auth);
+          onSwitched();
+          if (!externalAuth && store.isAppFirstLoad) {
+            reportLogStore.reportRouteLog({
+              route_id: route.name,
+              nav_id: route.meta.navId,
+              external_menu: externalMenu.value,
+            });
+          }
+        };
+        if (router.resolve(target).fullPath === source.fullPath) {
+          if (source.query.spaceUid === uid) commit();
+          return;
+        }
+        // afterEach 在目标页挂载前执行；取消、加载失败和重定向到其他空间均不写入。
+        const removeHook = router.afterEach((to, from, failure) => {
+          if (!failure && from === source && to.query.spaceUid === uid) commit();
+        });
+        try {
+          if (needsConfirmation) store.updateState({ showRouterLeaveTip: true });
+          await router.push(target);
+        } finally {
+          removeHook();
+          if (needsConfirmation) store.updateState({ showRouterLeaveTip: false });
+        }
+      } catch (error) {
+        console.warn(error);
+      } finally {
+        pending = false;
+      }
+    };
+    if (!needsConfirmation) return switchSpace();
     showConfirmation({
       title: t('是否放弃本次操作？'),
-      confirmFn: async () => {
-        if (!pending || switching) return false;
-        switching = true;
-        try {
-          if (route.fullPath !== source) return;
-          onAllowed();
-          await spaceChange(newSpaceUid, true);
-        } finally {
-          pending = false;
-        }
-      },
+      confirmFn: switchSpace,
       cancelFn: () => {
         if (!switching) pending = false;
       },
@@ -216,9 +194,6 @@ export function useNavMenu(options: { t: (_msg: string) => string }) {
     externalMenu,
     getDemoProjectUrl,
     checkSpaceChange,
-    spaceChange,
-    checkSpaceAuth,
-    updateExternalMenuBySpace,
     isFirstLoad,
   };
 }

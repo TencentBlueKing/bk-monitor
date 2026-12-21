@@ -283,7 +283,7 @@ export default defineComponent({
       sort_fields: [],
       parent_index_set_ids: [],
     });
-    const detector = createChangeDetector(() => ({ config: configData.value, timeIndex: timeIndex.value }));
+    const detector = createChangeDetector(() => configData.value, () => timeIndex.value);
     if (!props.isEdit) detector.captureBaseline();
     // 仅切空间读取，不向采集步骤新增保存提示。
     expose({
@@ -608,29 +608,14 @@ export default defineComponent({
           }
 
           // 处理路由参数设置默认集群（仅新建模式）
-          const untouched = !detector.hasChanges();
           const targetClusterId = route.query.cluster;
-          if (targetClusterId) {
-            const numericClusterId = Number(targetClusterId);
-            const isClusterValid = clusterList.value.some(
-              cluster => Number(cluster.storage_cluster_id) === numericClusterId,
-            );
-
-            if (isClusterValid) {
-              configData.value.storage_cluster_id = numericClusterId;
-            } else {
-              /**
-               * 如果路由参数中的集群无效，使用第一个可用集群
-               */
-              configData.value.storage_cluster_id = clusterList.value[0]?.storage_cluster_id ?? null;
-            }
-          } else {
-            /**
-             * 没有路由参数，使用第一个可用集群
-             */
-            configData.value.storage_cluster_id = clusterList.value[0]?.storage_cluster_id ?? null;
-          }
-          if (untouched) detector.captureBaseline();
+          const isClusterValid = targetClusterId && clusterList.value.some(
+            cluster => Number(cluster.storage_cluster_id) === Number(targetClusterId),
+          );
+          detector.applyDefault(
+            'storage_cluster_id',
+            isClusterValid ? Number(targetClusterId) : clusterList.value[0]?.storage_cluster_id ?? null,
+          );
         }
       } catch (error) {
         console.log('获取集群列表失败:', error);

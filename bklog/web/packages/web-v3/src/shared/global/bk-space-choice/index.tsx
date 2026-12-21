@@ -36,7 +36,7 @@ import { getAllSpaceList } from '@/app/bootstrap/preload';
 import { SPACE_TYPE_MAP } from '@/app/state/constant';
 import { BK_LOG_STORAGE } from '@/app/state/store.type.ts';
 import { debounce } from 'throttle-debounce';
-import { useRouter, useRoute } from 'vue-router';
+import { useRoute, type LocationQueryRaw } from 'vue-router';
 
 import * as authorityMap from '../../lib/authority-map';
 
@@ -70,7 +70,6 @@ export default defineComponent({
 
     const store = useApplicationStore();
     const route = useRoute();
-    const router = useRouter();
     const navMenu = useNavMenu({ t });
 
     const mySpaceList = navMenu.mySpaceList;
@@ -337,53 +336,35 @@ export default defineComponent({
         });
     };
 
-    // 单例 debounce：每次点击复用同一实例，连续切业务才真正防抖
-    const debounceUpdateRouter = debounce(60, async (space: any) => {
-      store.updateSpace(space.space_uid);
-      store.updateStorage({
-        [BK_LOG_STORAGE.BK_SPACE_UID]: space.space_uid,
-        [BK_LOG_STORAGE.BK_BIZ_ID]: space.bk_biz_id,
-      });
-
-      if (store.spaceResolveFailed && !props.isExternalAuth) {
-        const location = buildSpaceRecoveryLocation({
-          routeName: route.name as string,
-          params: route.params,
-          query: route.query,
-          space,
-        });
-        await router.push(location);
-        // 导航成功后才挂载检索页；失败或已选择其他空间时保留恢复态。
-        if (
-          route.name === 'retrieve' &&
-          route.query.spaceUid === space.space_uid &&
-          route.query.bizId === `${space.bk_biz_id}` &&
-          store.spaceUid === space.space_uid
-        ) {
+    // 每次选择只发起一次导航，避免延迟的第二次跳转覆盖失败或取消的结果。
+    const debounceUpdateRouter = debounce(60, (space: any, source: string) => {
+      if (route.fullPath !== source) return;
+      const recovery = store.spaceResolveFailed && !props.isExternalAuth;
+      const routeName = route.name as string;
+      const location = recovery
+        ? buildSpaceRecoveryLocation({ routeName, params: route.params, query: route.query, space })
+        : {
+            name: routeName === 'un-authorized' ? (route.query.page_from as string) : routeName,
+            params: routeName === 'retrieve' ? omitRouteIndexId(route.params) : { ...route.params, indexId: undefined },
+            query: buildSpaceSwitchQuery({
+              routeName,
+              query: route.query,
+              storeRetrieveType: store.indexItem?.retrieve_type,
+              space,
+            }) as LocationQueryRaw,
+          };
+      navMenu.isFirstLoad.value = false;
+      checkSpaceChange(space, location, () => {
+        if (props.isExternalAuth) {
+          exterlAuthSpaceName.value = space.space_name;
+          emit('space-change', space.space_uid);
+          return;
+        }
+        if (recovery && route.name === 'retrieve' && route.query.bizId === `${space.bk_biz_id}`) {
           store.updateState({ spaceResolveFailed: false, tenantMismatch: null });
         }
-        return;
-      }
-
-      if (`${space.bk_biz_id}` !== route.query.bizId || space.space_uid !== route.query.spaceUid) {
-        const routeName = route.name === 'un-authorized' ? (route.query.page_from as string) : undefined;
-        const appendOptions = routeName ? { name: routeName } : {};
-        const nextParams =
-          route.name === 'retrieve'
-            ? omitRouteIndexId(route.params ?? {})
-            : { ...(route.params ?? {}), indexId: undefined };
-
-        router.push({
-          ...appendOptions,
-          params: nextParams,
-          query: buildSpaceSwitchQuery({
-            routeName: route.name as string,
-            query: route.query ?? {},
-            storeRetrieveType: store.indexItem?.retrieve_type,
-            space,
-          }),
-        });
-      }
+        if (space.id) updateCacheBizId(Number(space.id));
+      }, props.isExternalAuth);
     });
 
     // 点击空间类型选项
@@ -393,25 +374,9 @@ export default defineComponent({
 
     // 点击业务选项
     const handleClickMenuItem = (space: any) => {
-      try {
-        if (props.isExternalAuth) {
-          debounceUpdateRouter(space);
-          exterlAuthSpaceName.value = space.space_name;
-          emit('space-change', space.space_uid);
-          return;
-        }
-        navMenu.isFirstLoad.value = false;
-        checkSpaceChange(space.space_uid, () => {
-          // needBack 由导航栏直接返回列表，不能再调度一次当前页的路由更新。
-          if (!route.meta.needBack || store.spaceResolveFailed) debounceUpdateRouter(space);
-          if (space.id) updateCacheBizId(Number(space.id));
-        });
-      } catch (error) {
-        console.warn(error);
-      } finally {
-        showBizList.value = false;
-        selectedIndex.value = -1; // 重置选中索引
-      }
+      debounceUpdateRouter(space, route.fullPath);
+      showBizList.value = false;
+      selectedIndex.value = -1;
     };
 
     // 更新缓存的常用业务ids

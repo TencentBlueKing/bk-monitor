@@ -37,7 +37,7 @@ import type { IClusterItem } from '../business-comp/step4/cluster-table';
 import type { IFormData } from '../../type';
 import type { CleanFormState } from './clean-form.type';
 
-import { computed, defineComponent, onMounted, ref } from 'vue';
+import { computed, defineComponent, onBeforeUnmount, onMounted, ref } from 'vue';
 
 import useLocale from '@/shared/composables/use-locale';
 import useRouter from '@/shared/composables/use-router';
@@ -320,8 +320,11 @@ export default defineComponent({
       storageReplies: formData.value.storage_replies,
       esShards: formData.value.es_shards,
     }));
-    let initializing = true;
-    const hasConfigChanged = (leavingPage = false) => initializing ? leavingPage : changeDetector.hasChanges();
+    const initializing = ref(true);
+    let stashReady: Promise<boolean> | undefined;
+    let disposed = false;
+    onBeforeUnmount(() => { disposed = true; });
+    const hasConfigChanged = (leavingPage = false) => initializing.value ? leavingPage : changeDetector.hasChanges();
 
     /** 是否为编辑模式 */
     const isEditMode = computed(() => isCollectionEditRoute(route.name));
@@ -400,7 +403,7 @@ export default defineComponent({
         id = Number(route.params.collectorId);
       }
       if (!id) {
-        return;
+        return true;
       }
       try {
         const res = await ServicesInstance.clean.getCleanStash({
@@ -408,6 +411,7 @@ export default defineComponent({
             collector_config_id: id,
           },
         });
+        if (disposed) return false;
         if (res.data) {
           cleanStash.value = res.data;
           // 回填清洗配置到 formData，与旧版保持一致
@@ -419,8 +423,11 @@ export default defineComponent({
             fields: res.data.etl_fields,
           };
         }
+        return true;
       } catch (error) {
-        console.log(error);
+        stashReady = undefined;
+        if (!disposed) showUnshownRequestError(error, t('获取清洗配置失败'));
+        return false;
       }
     };
     onMounted(async () => {
@@ -459,11 +466,13 @@ export default defineComponent({
           });
       }
       await handleTabClick(clusterType ?? activeTab.value, true);
+      if (disposed) return;
       changeDetector.captureBaseline();
+      initializing.value = false;
       if (!isCustomReport.value) {
-        await getCleanStash();
+        // 存储已可编辑，切步立即检查修改；只有实际保存需要等待清洗配置。
+        stashReady = getCleanStash();
       }
-      initializing = false;
     });
 
     /**
@@ -550,6 +559,7 @@ export default defineComponent({
         </div>
         <t-form required-mark-position='right'
           ref={storageFormRef}
+          disabled={initializing.value}
           label-width={100}
           {...{ ...{ data: formData.value, rules: formRules.value } }}
         >
@@ -814,7 +824,7 @@ export default defineComponent({
      * @param options.callback 保存完成后的回调函数
      */
     const handleSubmitSave = async ({ action = 'next', callback }: ISubmitOptions = {}) => {
-      if (loading.value || submitLoading.value) {
+      if (initializing.value || loading.value || submitLoading.value) {
         callback?.(false);
         return;
       }
@@ -825,6 +835,13 @@ export default defineComponent({
       }
       submitLoading.value = true;
       try {
+        // 加载失败不得用默认清洗参数覆盖原配置，下次显式保存时再重试。
+        if (!isCustomReport.value) stashReady ??= getCleanStash();
+        if (stashReady && !(await stashReady)) {
+          callback?.(false);
+          return;
+        }
+        if (disposed) return;
         try {
           await assertValidForm(storageFormRef.value);
         } catch (err) {
@@ -832,6 +849,7 @@ export default defineComponent({
           callback?.(false);
           return;
         }
+        if (disposed) return;
         const submit = isCustomReport.value ? handleCustomSubmit : handleNormalSubmit;
         await submit({ action, callback });
       } finally {

@@ -66,30 +66,37 @@ export function hasChangesSince(initial: unknown, current: unknown): boolean {
   }
 }
 
-/** 每个编辑会话独立持有快照。read 包含所有可编辑字段及联动依赖，不包含 UI 状态。 */
-export function createChangeDetector<T>(read: () => T) {
-  const unset = Symbol('unset');
-  let baseline: unknown = unset;
+/** 表单与联动依赖分开记录，异步默认值只能更新对应的表单字段。 */
+export function createChangeDetector<T>(read: () => T, readRelated?: () => unknown) {
+  let baseline: { form: T; related: unknown } | undefined;
 
   function reset() {
-    baseline = unset;
+    baseline = undefined;
   }
 
   function captureBaseline() {
     try {
-      baseline = snapshot(read());
+      baseline = { form: snapshot(read()) as T, related: snapshot(readRelated?.()) };
     } catch {
       reset();
     }
   }
 
+  /** 仅用于新建时异步填入的标量默认值，不覆盖用户已选择的值或重置其他编辑。 */
+  function applyDefault<K extends keyof T>(key: K, value: T[K] & (string | number | null)) {
+    const form = read();
+    if (baseline && !Object.is(form[key], baseline.form[key])) return;
+    form[key] = value;
+    if (baseline) baseline.form[key] = value;
+  }
+
   function hasChanges() {
     try {
-      return baseline === unset || !equal(baseline, snapshot(read()));
+      return !baseline || !equal(baseline.form, snapshot(read())) || !equal(baseline.related, snapshot(readRelated?.()));
     } catch {
       return true;
     }
   }
 
-  return { captureBaseline, hasChanges, reset };
+  return { captureBaseline, applyDefault, hasChanges, reset };
 }
