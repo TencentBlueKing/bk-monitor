@@ -483,16 +483,21 @@ export default defineComponent({
         activeTraceInfo.value = null;
         /** 切换记录时原始数据视图回到常规详情 */
         showOriginData.value = false;
-        /** 嵌套抽屉被替换成另一个 Span 时，与首次打开一致展示基础信息 */
-        if (props.nested) activeTab.value = RumDetailTabEnum.BASIC;
+        /** 嵌套抽屉被替换成另一个 Span 时，与首次打开一致展示默认 Tab（会话层级为时间轴） */
+        if (props.nested) {
+          activeTab.value = isSession.value ? RumDetailTabEnum.TRACE_CONTEXT : RumDetailTabEnum.BASIC;
+        }
       }
     );
 
-    /** 抽屉关闭后重置交互态：tab、原始数据块内搜索关键字与时间轴的筛选，避免下次打开残留；嵌套抽屉复用本组件同样生效 */
+    /** 抽屉打开时按层级决定默认 tab（会话层级为时间轴）；关闭后重置交互态，避免下次打开残留；嵌套抽屉复用本组件同样生效 */
     watch(
       () => props.isShow,
       show => {
-        if (show) return;
+        if (show) {
+          activeTab.value = isSession.value ? RumDetailTabEnum.TRACE_CONTEXT : RumDetailTabEnum.BASIC;
+          return;
+        }
         activeTab.value = RumDetailTabEnum.BASIC;
         keywords.value = {};
         traceContext.updateSearchValues([]);
