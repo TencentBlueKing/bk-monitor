@@ -1,0 +1,201 @@
+.log-result-main {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+
+  .collapse-main {
+    width: calc(4 * var(--bklog-space-16));
+    height: var(--bklog-space-16);
+    background: var(--bklog-standard-control-border);
+    border-radius: var(--bklog-standard-control-radius) var(--bklog-standard-control-radius) 0 0;
+    position: absolute;
+    top: 0;
+    right: 50%;
+    transform: translateX(50%);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--bklog-brand-primary);
+    }
+
+    .collpase-icon {
+      transform: rotate(-90deg);
+      font-size: var(--bklog-space-16);
+      color: var(--bklog-text-inverse);
+
+      &.is-collapsed {
+        transform: rotate(90deg);
+      }
+    }
+  }
+
+  .origin-log-title-bar {
+    display: flex;
+    align-items: center;
+    margin: 10px 16px 12px 16px;
+    font-size: 14px;
+
+    .origin-log-title {
+      font-weight: 500;
+      color: var(--td-text-color-primary);
+    }
+
+    .origin-log-title-divider {
+      flex: 0 0 1px;
+      width: 1px;
+      height: var(--bklog-space-12);
+      background: var(--bklog-standard-control-border-disabled);
+      margin: 0 8px 0 12px;
+    }
+
+    .origin-log-title-description {
+      color: var(--td-text-color-placeholder);
+    }
+  }
+
+  .search-main {
+    padding: 0 16px;
+    margin-bottom: 8px;
+
+    &.is-monitor-apm {
+      .tippy-arrow {
+        display: none !important;
+      }
+    }
+
+    .search-bar-container {
+      box-shadow: none;
+
+      .search-options {
+        border: solid 1px var(--td-component-stroke);
+        border-radius: var(--bklog-standard-control-radius) 0 0 2px;
+      }
+
+      .search-sql-query {
+        border: solid 1px var(--td-component-stroke);
+        border-left: none;
+      }
+
+      .search-items {
+        border: solid 1px var(--td-component-stroke);
+        border-left: none;
+      }
+    }
+
+    // The platform SearchBar already owns its full outer frame. Keep only
+    // the mode divider here; legacy segmented frames remain for Monitor hosts.
+    .search-bar-wrapper.log-platform .search-bar-container {
+      .search-options {
+        border-width: 0 1px 0 0;
+      }
+
+      .search-items,
+      .search-sql-query {
+        border: 0;
+      }
+    }
+
+    .tippy-arrow {
+      bottom: -25px !important;
+      z-index: var(--bklog-z-message);
+    }
+  }
+
+  .content-main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+
+    .log-result-table {
+      flex: 1;
+      height: 100%;
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+
+      .table-header {
+        height: 32px;
+        background: var(--td-bg-color-secondarycontainer);
+        border-bottom: solid 1px var(--td-component-stroke);
+
+        th {
+          font-weight: 400;
+          font-size: 12px;
+          color: var(--td-text-color-primary);
+          text-align: left;
+        }
+      }
+
+      tbody {
+        font-size: 12px;
+        color: var(--td-text-color-primary);
+        font-family: Roboto-Regular;
+        font-weight: 400;
+
+        tr {
+          cursor: pointer;
+          border-top: solid 1px transparent;
+          border-bottom: solid 1px var(--td-component-stroke);
+
+          &.is-choosed {
+            background: var(--bklog-log-view-located, var(--td-brand-color-light));
+            border-top-color: var(--td-brand-color-focus);
+            border-bottom: 1px solid var(--td-brand-color-focus);
+
+            .index-column {
+              .choosed-bgd {
+                display: block;
+              }
+            }
+          }
+        }
+
+        td {
+          .index-column {
+            position: relative;
+            height: 100%;
+            width: 100%;
+            padding-left: 42px;
+            display: flex;
+            align-items: center;
+
+            .choosed-bgd {
+              position: absolute;
+              top: -1px;
+              left: 0;
+              width: 24px;
+              height: 24px;
+              background: var(--td-brand-color);
+              clip-path: polygon(0 0, 100% 0, 0 100%);
+              display: none;
+
+              .check-icon-main {
+                position: absolute;
+                top: -2px;
+                left: 2px;
+                font-size: 12px;
+                color: var(--td-text-color-anti);
+
+                &.is-monitor-apm-icon {
+                  top: -8px;
+                  left: -2px;
+                  font-size: 20px;
+                }
+              }
+            }
+          }
+
+          mark {
+            color: var(--td-text-color-primary);
+            background: var(--bklog-log-view-hit, var(--td-warning-color-light));
+          }
+        }
+      }
+    }
+  }
+}

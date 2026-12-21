@@ -1,0 +1,117 @@
+@use '@/shared/styles/mixins/flex.scss' as *;
+.markdown-control {
+  align-items: center;
+  width: 100%;
+  height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--bk-border-strong);
+  @include flex-justify(space-between);
+
+  &.control-dark {
+    color: #999999;
+    background: #2E2E2E;
+    border-top: none;
+
+    .right .jump-btn {
+      color: #E6E6E6;
+      background: #575757;
+      border: none;
+    }
+  }
+
+  &.control-light {
+    background: var(--bklog-surface);
+  }
+
+  .left {
+    @include flex-center();
+
+    .color-item {
+      margin-right: 30px;
+      @include flex-center();
+
+      .color-block {
+        width: 12px;
+        height: 12px;
+        margin-right: 6px;
+      }
+    }
+  }
+
+  .right {
+    > div {
+      @include flex-center();
+    }
+
+    .btn-pre, .btn-next, .bk-page-count-right {
+      display: none;
+    }
+
+    .jump-input-wrapper {
+      display: flex;
+      align-items: center;
+      height: 24px;
+      padding: 0 8px;
+      cursor: pointer;
+      background-color: transparent;
+      border-radius: var(--bklog-standard-control-radius);
+
+      &:hover,
+      &.focus {
+        color: #2d3542;
+        background-color: var(--bklog-surface-component);
+      }
+
+      &.focus {
+        border: 1px solid var(--bklog-brand-primary);
+        box-shadow: 0px 0px 4px rgba(58, 132, 255, 0.4);
+      }
+    }
+
+    .jump-input{
+      min-width: 22px;
+      height: 16px;
+      font-size: 14px;
+      line-height: 16px;
+      text-align: center;
+      background-color: transparent;
+      border: 0;
+      border-radius: var(--bklog-standard-control-radius);
+      transition: all .15s;
+
+      &:hover,
+      &:focus{
+        border-color: var(--bklog-brand-primary);
+      }
+    }
+
+    .jump-btn {
+      width: 26px;
+      height: 26px;
+      margin-left: 8px;
+      color: var(--bk-text-body);
+      cursor: pointer;
+      background: var(--bklog-surface-component);
+      border: 1px solid #dde4eb;
+      border-radius: var(--bklog-standard-control-radius);
+      transition: all 0.2s;
+
+      @include flex-center();
+  
+      &:hover {
+        color: var(--bk-text-reverse);
+        background: var(--bk-text-caption);
+        transition: all 0.2s;
+      }
+  
+      .bk-icon {
+        font-size: 20px;
+        font-weight: 500;
+      }
+
+      &.next {
+        transform: rotateX(180deg);
+      }
+    }
+  }
+}

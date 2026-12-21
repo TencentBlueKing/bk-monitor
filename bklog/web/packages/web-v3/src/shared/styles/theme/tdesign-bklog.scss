@@ -1,0 +1,13 @@
+// Shared entry for main application and APM/Trace. Preserve module order.
+@use '../../ui/loading/skeleton.scss';
+@use './tokens';
+@use './overlay';
+@use './tdesign-tokens';
+@use './components/buttons';
+@use './components/overlays';
+@use './components/options';
+@use './components/display';
+@use './components/forms';
+@use './compat-drawer';
+@use './management-lists';
+@use './components/query-action';

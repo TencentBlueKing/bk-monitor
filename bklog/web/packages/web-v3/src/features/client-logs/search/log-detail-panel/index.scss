@@ -1,0 +1,340 @@
+.client-log-search-root .client-log-card.log-detail-panel {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  background-color: var(--bklog-surface);
+  padding: 0;
+  gap: 16px;
+
+  &.is-fullscreen {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: var(--bklog-z-message);
+    border-radius: 0;
+    border: none;
+
+    .expand-icon {
+      display: none;
+    }
+  }
+
+  .expand-icon {
+    position: absolute;
+    top: 12px;
+    left: -12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-color: var(--bklog-surface);
+    border: 1px solid #E4E9F2;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    cursor: pointer;
+    transform: rotate(180deg);
+    z-index: var(--bklog-z-page);
+  }
+
+  .log-detail-content {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  /* 头部样式 */
+  .detail-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 24px 0;
+
+    .header-left {
+      display: flex;
+      align-items: center;
+
+      .title {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--bk-text-strong);
+        margin: 0;
+        line-height: 22px;
+        margin-right: 8px;
+      }
+
+      .device-info {
+        font-size: 13px;
+        color: #8F9FBD;
+        line-height: 22px;
+        position: relative;
+        padding-left: 12px;
+        margin-right: 8px;
+
+        /* 使用伪元素实现分隔线 */
+        &::before {
+          content: '';
+          position: absolute;
+          left: 0;
+          top: 50%;
+          transform: translateY(-50%);
+          width: 1px;
+          height: 14px;
+          background-color: var(--bk-border-form);
+        }
+      }
+    }
+
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+
+      .t-button {
+        border-radius: 6px;
+        border: 1px solid #C1CDE6;
+
+        span {
+          display: flex;
+          align-items: center;
+        }
+
+        i {
+          margin-right: 4px;
+          font-size: var(--bklog-font-action);
+        }
+      }
+    }
+  }
+
+  /* 扩展字段内容 */
+  .ext-content {
+    margin: 12px 24px 0;
+    padding: 8px 12px;
+    border-radius: 6px;
+    border: 1px solid #A3C5FD;
+    background: #F0F5FF;
+    font-size: 12px;
+    color: #4E5E7A;
+    line-height: 20px;
+    display: flex;
+    align-items: flex-start;
+    gap: 4px;
+
+    .bklog-icon {
+      line-height: 20px;
+      font-size: 12px;
+    }
+
+    .ext-label {
+      font-weight: 600;
+      margin-right: 4px;
+      line-height: 20px;
+    }
+
+    .ext-value {
+      flex: 1;
+    }
+  }
+
+  /* 未采集状态内容 */
+  .uncollected-content {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding-bottom: 80px;
+
+    .exception-image {
+      height: 200px;
+      max-width: 100%;
+      object-fit: contain;
+    }
+
+    .tip {
+      font-size: 14px;
+      color: var(--bk-text-body);
+      text-align: center;
+      margin-bottom: 16px;
+    }
+  }
+
+  .tab-container { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
+  .client-log-detail-tabs { flex: none; height: 40px; padding: 0 16px; border-bottom: 1px solid #f0f1f5; }
+  .client-log-detail-tab {
+    height: 40px;
+    padding: 0 8px;
+    color: var(--bklog-brand-primary);
+    font-size: 13px;
+    font-weight: 500;
+    background: transparent;
+    border: 0;
+    border-bottom: 3px solid currentColor;
+  }
+  .client-log-detail-tabpanel {
+    flex: 1;
+    min-height: 0;
+    padding: var(--bklog-space-16) var(--bklog-space-24) 0;
+    overflow: hidden;
+  }
+
+  /* 原始日志面板：左右分栏布局 */
+  .original-log-content {
+    display: flex;
+    height: 100%;
+    overflow: hidden;
+    background-color: #212429;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+
+    /* 左侧文件树 */
+    .file-tree-sidebar {
+      position: relative;
+      width: 240px;
+      min-width: 240px;
+      height: 100%;
+      padding-top: 8px;
+      overflow-y: auto;
+      border-right: 1px solid #000;
+      transition: width 0.2s ease, min-width 0.2s ease, padding 0.2s ease, border 0.2s ease;
+
+      &.is-collapsed {
+        width: 0;
+        min-width: 0;
+        padding: 0;
+        border-right: none;
+        overflow: hidden;
+      }
+
+      .client-log-file-tree {
+        height: 100%;
+        background: transparent;
+
+        .t-tree__icon:not(:empty):hover {
+          background-color: transparent;
+        }
+
+        &::-webkit-scrollbar {
+          width: 4px;
+          height: 4px;
+          background-color: #dedede;
+        }
+
+        &::-webkit-scrollbar-thumb {
+          background-color: #aaa;
+          border-radius: 2px;
+        }
+      }
+
+      .tree-node-content {
+        display: flex;
+        align-items: center;
+        padding-right: 10px;
+
+        .bklog-icon {
+          font-size: 16px;
+          margin-right: 6px;
+          color: var(--bk-text-caption);
+        }
+
+        .node-name {
+          font-size: 12px;
+          color: var(--bk-text-body);
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        &.is-active {
+          .node-name {
+            color: var(--bk-text-reverse);
+          }
+
+          .bklog-icon {
+            color: var(--bk-text-reverse);
+          }
+        }
+      }
+    }
+
+    /* 右侧文件内容 */
+    .file-content-area {
+      flex: 1;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      padding-top: 8px;
+      position: relative;
+
+      .toolbar-wrapper {
+        flex-shrink: 0;
+        background: var(--bklog-surface);
+      }
+
+      .log-content-scroll {
+        position: relative;
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+
+        &::-webkit-scrollbar {
+          width: 4px;
+          height: 8px;
+          background-color: #dedede
+        }
+
+        &::-webkit-scrollbar-thumb {
+          background-color: #aaa;
+          border-radius: 2px;
+        }
+
+        .client-log-viewer {
+          min-height: 100%;
+        }
+
+        .log-load-more {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          padding: 12px 0 16px;
+          font-size: 12px;
+          color: var(--bk-text-caption);
+        }
+      }
+
+      /* 回到顶部按钮 */
+      .scroll-to-top-btn {
+        position: absolute;
+        right: 16px;
+        bottom: 16px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        border-radius: 4px;
+        opacity: 0.6;
+        background: #4E4E4E;
+        box-shadow: 0 2px 8px 0 #1919290a;
+        cursor: pointer;
+        z-index: var(--bklog-z-page);
+
+        .bklog-icon {
+          color: var(--bk-text-reverse);
+          font-size: 16px;
+        }
+
+        &:hover {
+          opacity: 1;
+        }
+      }
+    }
+  }
+}

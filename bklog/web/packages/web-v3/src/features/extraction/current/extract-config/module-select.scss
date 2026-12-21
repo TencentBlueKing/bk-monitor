@@ -1,0 +1,78 @@
+:root .t-dialog__position:has(> .extract-target-dialog) {
+  padding: var(--bklog-space-16);
+}
+
+:root .t-dialog.extract-target-dialog {
+  display: flex;
+  flex-direction: column;
+  max-inline-size: 100%;
+  max-block-size: calc(100dvh - 2 * var(--bklog-space-16));
+
+  > .t-dialog__header,
+  > .t-dialog__footer {
+    flex: none;
+  }
+
+  .target-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--bklog-space-12);
+    inline-size: 100%;
+    min-inline-size: 0;
+  }
+
+  .target-search {
+    flex: 1 1 200px;
+    min-inline-size: 0;
+    max-inline-size: 300px;
+
+    .t-icon {
+      margin-right: 0;
+      font-size: var(--bklog-font-large);
+    }
+  }
+
+  &.t-dialog--default > .t-dialog__body {
+    display: flex;
+    flex-direction: column;
+    min-block-size: 0;
+    padding-block: var(--bklog-space-16);
+    overflow: hidden;
+  }
+
+  .tree-container {
+    box-sizing: border-box;
+    block-size: 440px;
+    min-block-size: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border: var(--bklog-border-width) solid var(--td-component-border);
+    border-radius: var(--bklog-standard-control-radius);
+  }
+
+  .t-tree {
+    padding: var(--bklog-space-4) var(--bklog-space-8);
+
+    // 随父节点选中的子项保留禁用勾选标识，仅主动选中的节点高亮。
+    .t-tree__label.t-is-disabled.t-is-checked {
+      font-weight: 400;
+      background-color: transparent;
+
+      .t-checkbox__label {
+        color: var(--td-text-color-secondary);
+      }
+    }
+  }
+
+  .checkbox-container {
+    display: flex;
+    align-items: center;
+    min-block-size: var(--bklog-control-size-large);
+    // 对齐模块行复选框，预留树的图标和标签间距。
+    padding-inline-start: calc(var(--bklog-space-8) + var(--bklog-space-20) + var(--bklog-space-2));
+    background: var(--td-bg-color-secondarycontainer);
+    border-block-end: var(--bklog-border-width) solid var(--td-component-border);
+  }
+}

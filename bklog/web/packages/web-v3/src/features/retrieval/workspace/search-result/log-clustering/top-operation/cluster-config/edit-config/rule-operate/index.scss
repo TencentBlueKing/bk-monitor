@@ -1,0 +1,156 @@
+.rule-operate-main {
+  width: 100%;
+  display: flex;
+  align-items: center;
+
+  .type-choose-main {
+    // width: 120px;
+    display: flex;
+    gap: 16px;
+    align-items: center;
+
+    .t-radio {
+      margin-right: 0;
+      font-size: var(--bklog-font-body, 12px);
+    }
+
+    .t-radio__label {
+      margin-left: 2px;
+      padding-left: 0;
+    }
+  }
+
+  .right-oprate-main {
+    flex: 1;
+
+    .custom-operate-main {
+      width: 100%;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      justify-content: flex-end;
+
+      .operate-btn {
+        font-size: 12px;
+      }
+    }
+
+    .template-operate-main {
+      width: 100%;
+      display: flex;
+      margin-left: 12px;
+      align-items: center;
+
+      .template-select {
+        width: 320px;
+      }
+    }
+  }
+}
+
+.rule-template-unbind-main {
+  .warn-title {
+    font-size: 16px;
+    color: var(--bk-text-strong);
+    margin-bottom: 16px;
+  }
+
+  .template-name {
+    margin-bottom: 12px;
+  }
+
+  .tip-display {
+    margin-bottom: 16px;
+  }
+}
+
+.template-select-popover {
+  .template-manage-extension {
+    box-sizing: border-box;
+    height: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--bklog-space-4);
+    color: var(--bk-text-body);
+    background: var(--bklog-surface-disabled);
+    border-top: var(--bklog-border-width) solid var(--bk-border-weak);
+    cursor: pointer;
+
+    &:hover {
+      color: var(--bklog-brand-primary);
+      background: var(--td-brand-color-light);
+    }
+  }
+}
+:root .t-popup.cluster-mode-switch-confirm {
+  .t-popconfirm__icon--default {
+    display: none;
+  }
+  .t-popconfirm__buttons {
+    display: flex;
+    flex-direction: row;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+  .t-popconfirm__buttons .t-button.t-popconfirm__confirm {
+    order: 0;
+    margin: 0;
+    min-width: 80px;
+    padding: 0;
+  }
+  .t-popconfirm__buttons .t-button.t-popconfirm__cancel {
+    order: 1;
+    min-width: 58px;
+    padding: 0;
+  }
+  .switch-title {
+    font-size: var(--bklog-font-action, 14px);
+    line-height: 22px;
+    color: var(--bklog-text-primary, var(--bk-text-strong));
+  }
+  .switch-description {
+    margin-top: 8px;
+    font-size: var(--bklog-font-body, 12px);
+    line-height: var(--bklog-line-height-body, 20px);
+    color: var(--bklog-text-secondary, var(--bk-text-body));
+  }
+}
+
+:root .t-popup.cluster-template-unbind-confirm {
+  .t-popup__content { padding: 0; }
+  .t-popconfirm__content {
+    padding: 16px;
+  }
+  .t-popconfirm__icon--default {
+    display: none;
+  }
+  .t-popconfirm__inner {
+    width: 100%;
+    max-width: none;
+    font-size: var(--bklog-font-body, 12px);
+    line-height: var(--bklog-line-height-body, 20px);
+    color: var(--bklog-text-secondary, var(--bk-text-body));
+  }
+  .warn-title {
+    line-height: 22px;
+  }
+  .t-popconfirm__buttons {
+    display: flex;
+    flex-direction: row;
+    justify-content: flex-end;
+    gap: 4px;
+    margin-top: 0;
+  }
+  .t-popconfirm__buttons .t-button {
+    min-width: 56px;
+    padding: 0;
+  }
+  .t-popconfirm__confirm {
+    order: 0;
+    margin: 0;
+  }
+  .t-popconfirm__cancel {
+    order: 1;
+  }
+}

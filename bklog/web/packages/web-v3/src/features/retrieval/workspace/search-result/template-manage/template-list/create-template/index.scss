@@ -1,0 +1,34 @@
+.add-template-btn {
+  width: 32px;
+  height: 32px;
+  background: var(--bk-color-brand-05);
+  border-radius: var(--bklog-standard-control-radius);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--bklog-brand-primary);
+
+    .add-icon {
+      color: var(--bk-text-reverse);
+    }
+  }
+
+  .add-icon {
+    font-size: 26px;
+    color: var(--bklog-brand-primary);
+  }
+}
+
+.create-template-popover {
+  .create-template-main {
+    .operate-btns {
+      margin-top: 16px;
+      display: flex;
+      gap: 8px;
+      justify-content: flex-end;
+    }
+  }
+}

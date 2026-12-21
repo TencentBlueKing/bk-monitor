@@ -1,0 +1,228 @@
+<!--
+* Tencent is pleased to support the open source community by making
+* 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+*
+* Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+*
+* 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+*
+* License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+*
+* ---------------------------------------------------
+* Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+* documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+* the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+* to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+*
+* The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+* the Software.
+*
+* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+* THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+* AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+* CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+* IN THE SOFTWARE.
+-->
+<template>
+  <div class="check-container">
+    <div
+      v-show="!isShowAddInput"
+      class="add-new"
+      @click="handleShowAddInput"
+    >
+      <t-button :variant="(true) ? 'text' : ('base')"
+        class="config-btn"
+
+      >
+        <i class="bk-icon icon-plus-circle-shape"></i>
+        <span>{{ btnStr }}</span>
+      </t-button>
+    </div>
+    <t-form
+      required-mark-position="right"
+      v-show="isShowAddInput"
+      ref="checkInputForm"
+      style="width: 100%"
+      :label-width="0"
+      :data="verifyData"
+      :rules="verifyRules"
+    >
+      <t-form-item
+        name="inputStr"
+        :required-mark="false"
+      >
+        <div class="config-tab-item">
+          <t-input
+            v-model="verifyData.inputStr"
+            :placeholder="placeholder"
+            @enter="handleAddNew"
+          ></t-input>
+          <div class="panel-operate">
+            <i
+              class="bk-icon icon-check-line"
+              @click="handleAddNew"
+            ></i>
+            <i
+              class="bk-icon icon-close-line-2"
+              @click="handleCancelNew"
+            ></i>
+          </div>
+        </div>
+      </t-form-item>
+    </t-form>
+  </div>
+</template>
+<script>
+  export default {
+    emits: ['update:value', 'created'],
+    props: {
+      value: {
+        type: String,
+        default: '',
+      },
+      btnStr: {
+        type: String,
+        default: '',
+      },
+      templateList: {
+        type: Array,
+        default: () => [],
+      },
+      placeholder: {
+        type: String,
+        default: '',
+      },
+    },
+    data() {
+      return {
+        verifyData: {
+          inputStr: '',
+        },
+        isShowAddInput: false,
+        verifyRules: {
+          inputStr: [
+            {
+              validator: this.checkName,
+              message: this.$t('{n}不规范, 包含特殊符号', { n: this.$t('模板名') }),
+              trigger: 'blur',
+            },
+            {
+              validator: this.checkExistName,
+              message: this.$t('模板名重复'),
+              trigger: 'blur',
+            },
+            {
+              required: true,
+              message: this.$t('必填项'),
+              trigger: 'blur',
+            },
+            {
+              max: 30,
+              message: this.$t('不能多于{n}个字符', { n: 30 }),
+              trigger: 'blur',
+            },
+          ],
+        },
+      };
+    },
+    computed: {
+      inputStr: {
+        get() {
+          return this.value;
+        },
+        set(v) {
+          this.$emit('update:value', v);
+        },
+      },
+    },
+    methods: {
+      checkName() {
+        if (this.verifyData.inputStr.trim() === '') return true;
+        return /^[\u4e00-\u9fa5_a-zA-Z0-9`~!@#$%^&*()_\-+=<>?:"{}|\s,./;'\\[\]·~！@#￥%……&*（）——\-+={}|《》？：“”【】、；‘'，。、]+$/im.test(
+          this.verifyData.inputStr.trim(),
+        );
+      },
+      checkExistName() {
+        return !this.templateList.some(item => item.name === this.verifyData.inputStr);
+      },
+      async handleAddNew() {
+        if ((await this.$refs.checkInputForm.validate()) !== true) return;
+        this.inputStr = this.verifyData.inputStr;
+        this.$emit('created', this.verifyData.inputStr);
+        this.isShowAddInput = false;
+      },
+      handleCancelNew() {
+        this.verifyData.inputStr = '';
+        this.isShowAddInput = false;
+      },
+      handleShowAddInput() {
+        this.isShowAddInput = true;
+        this.verifyData.inputStr = this.inputStr;
+        this.$refs.checkInputForm.clearValidate();
+      },
+    },
+  };
+</script>
+<style lang="scss" scoped>
+  @use '@/shared/styles/mixins/flex.scss' as *;
+
+  .check-container {
+    .add-new {
+      height: 40px;
+      color: var(--bklog-brand-primary);
+      cursor: pointer;
+
+      .config-btn {
+        width: 100%;
+        height: 100%;
+        font-size: 12px;
+        line-height: 100%;
+        @include flex-center();
+
+        .bk-icon {
+          transform: translateY(-1px);
+        }
+      }
+    }
+
+    .config-tab-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      height: 40px;
+
+      .config-input {
+        width: 100%;
+      }
+
+      .panel-name {
+        max-width: 100px;
+        padding-left: 20px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .panel-operate {
+        flex-shrink: 0;
+        margin-left: 10px;
+        font-size: 14px;
+        color: var(--bk-text-caption);
+        cursor: pointer;
+
+        .edit-icon:hover {
+          color: var(--bklog-brand-primary);
+        }
+
+        .icon-check-line {
+          color: var(--bklog-brand-primary);
+        }
+
+        .icon-close-line-2 {
+          color: var(--bklog-status-error-active);
+        }
+      }
+    }
+  }
+</style>

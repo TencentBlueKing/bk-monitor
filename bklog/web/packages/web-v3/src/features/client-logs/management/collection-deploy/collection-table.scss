@@ -1,0 +1,99 @@
+@use '@/shared/styles/theme/components/contracts' as bklogControls;
+
+.log-table {
+  .name-button {
+    justify-content: flex-start;
+    width: 100%;
+    max-width: 100%;
+    padding: 0;
+    text-align: left;
+
+    .t-button__text {
+      display: block;
+      width: 100%;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .name-button-text {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      overflow-wrap: normal;
+      white-space: nowrap;
+    }
+
+  }
+
+  .status-row {
+    display: flex;
+    align-items: center;
+
+    .status-icon {
+      display: flex;
+      flex: none;
+      align-items: center;
+      justify-content: center;
+      width: 16px;
+      height: 16px;
+      margin-right: 7px;
+
+      .status-dot {
+        @include bklogControls.execution-status-dot;
+      }
+
+      .status-failed {
+        background: var(--bklog-message-error-surface);
+        border-color: var(--bklog-status-error);
+      }
+
+      .status-success {
+        background: var(--bklog-message-success-surface);
+        border-color: var(--bklog-status-success);
+      }
+
+      .status-pending {
+        background: var(--bklog-alert-warning-surface);
+        border-color: var(--bklog-status-warning-accent);
+      }
+
+      .status-stopped {
+        background: var(--bklog-option-surface-hover);
+        border-color: var(--bklog-standard-control-border);
+      }
+    }
+  }
+
+  .log-table-operate {
+    display: flex;
+    align-items: center;
+
+    .king-button {
+      flex: none;
+      margin-right: 16px;
+    }
+  }
+
+  .bk-table {
+    .bk-table-header-wrapper {
+      .filter-column {
+        .cell {
+          display: flex;
+        }
+      }
+    }
+
+    .bk-table-fixed-right-patch {
+      display: none;
+      width: 0px;
+    }
+  }
+
+  div.overflow-hidden-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    overflow-wrap: normal;
+    white-space: nowrap;
+  }
+}

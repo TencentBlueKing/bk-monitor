@@ -1,0 +1,36 @@
+.grok-manage {
+  box-sizing: border-box;
+  height: 100%;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  padding: var(--bklog-space-16);
+  overflow: hidden;
+  background: var(--bklog-surface);
+  border-radius: var(--bklog-panel-radius);
+  box-shadow: var(--bklog-card-shadow);
+
+  .operating-area {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--bklog-space-8) var(--bklog-space-16);
+    align-items: center;
+    justify-content: space-between;
+    margin-block-end: var(--bklog-space-16);
+
+    .operating-left {
+      display: flex;
+      align-items: center;
+    }
+
+    .operating-right {
+      width: min(480px, 100%);
+      margin-left: auto;
+
+      .bk-input-text,
+      .t-input__wrap {
+        width: 100%;
+      }
+    }
+  }
+}

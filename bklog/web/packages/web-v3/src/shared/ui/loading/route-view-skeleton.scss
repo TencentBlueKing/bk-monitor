@@ -1,0 +1,159 @@
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ *
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ *
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ *
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ *
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+
+@use './shimmer' as *;
+
+.bklog-route-wizard-skeleton {
+  box-sizing: border-box;
+  min-height: calc(100% - 32px);
+  margin: var(--bklog-space-16);
+  padding: var(--bklog-space-20) var(--bklog-space-24);
+  background: var(--bklog-surface);
+  border-radius: var(--bklog-panel-radius);
+  box-shadow: var(--bklog-card-shadow);
+
+  &__steps {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--bklog-space-24);
+    margin-bottom: var(--bklog-space-24);
+    padding-bottom: var(--bklog-space-16);
+    border-bottom: 1px solid var(--bk-border-weak);
+  }
+
+  &__step {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--bklog-space-8);
+  }
+
+  &__step-dot {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    @include loading-shimmer;
+  }
+
+  &__step-label {
+    width: 64px;
+    height: 14px;
+    @include loading-shimmer;
+  }
+
+  &__section {
+    margin-bottom: var(--bklog-space-24);
+  }
+
+  &__section-title {
+    width: 88px;
+    height: 16px;
+    margin-bottom: var(--bklog-space-12);
+    @include loading-shimmer;
+  }
+
+  &__cards {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--bklog-space-12);
+  }
+
+  &__card {
+    width: 220px;
+    height: 72px;
+    border-radius: var(--bklog-panel-radius);
+    @include loading-shimmer;
+  }
+
+  &__actions {
+    display: flex;
+    gap: var(--bklog-space-8);
+    padding-top: var(--bklog-space-12);
+  }
+
+  &__btn {
+    width: 88px;
+    height: 32px;
+    border-radius: var(--bklog-standard-control-radius);
+    @include loading-shimmer;
+  }
+}
+
+.bklog-route-form-skeleton {
+  position: relative;
+  box-sizing: border-box;
+  min-height: 480px;
+  padding: var(--bklog-space-16) var(--bklog-space-24);
+  background: var(--bk-bg-page);
+
+  &__card {
+    margin-bottom: var(--bklog-space-16);
+    padding: var(--bklog-space-20) var(--bklog-space-24);
+    background: var(--bklog-surface);
+    border-radius: var(--bklog-panel-radius);
+    box-shadow: var(--bklog-card-shadow);
+  }
+
+  &__title {
+    width: 96px;
+    height: 16px;
+    margin-bottom: var(--bklog-space-16);
+    @include loading-shimmer;
+  }
+
+  &__row {
+    display: grid;
+    grid-template-columns: 110px minmax(0, 560px);
+    align-items: center;
+    gap: var(--bklog-space-16);
+    margin-bottom: var(--bklog-space-16);
+
+    &:last-child {
+      margin-bottom: 0;
+    }
+  }
+
+  &__label {
+    justify-self: end;
+    width: 64px;
+    height: 12px;
+    @include loading-shimmer;
+  }
+
+  &__control {
+    height: 32px;
+    border-radius: var(--bklog-standard-control-radius);
+    @include loading-shimmer;
+
+    &.is-tall {
+      height: 64px;
+    }
+
+    &.is-short {
+      width: min(220px, 100%);
+    }
+  }
+}
