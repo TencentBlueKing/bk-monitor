@@ -110,33 +110,6 @@ export default defineComponent({
           </div>
         </div>
       );
-    const tags = label('追加标签', rule.tags.map(tagText));
-    const severity = !!rule.severity && (
-      <div class='ag-summary-line'>
-        <span class='ag-summary-label'>{t('等级调整')}</span>
-        <span class={`ag-severity level-${rule.severity}`}>
-          <i class='icon-monitor icon-mc-alarm-abnormal' />
-          {t(severityNames[rule.severity])}
-        </span>
-      </div>
-    );
-    /**
-     * 按处理方式渲染分组摘要
-     * @description 指定 mode 且与当前分组不匹配时不渲染，紧凑模式下省略徽标
-     * @param {Mode} mode - 分组对应的处理方式
-     * @param {(VNode | false)[]} children - 分组内的摘要行节点集合
-     * @returns {VNode | false} 分组节点，未满足展示条件时为 false
-     */
-    const group = (mode: Mode, children) =>
-      (!this.mode || this.mode === mode) && (
-        <div class='ag-summary-group'>
-          {!this.compact && <ModeBadge mode={mode} />}
-          <div class='ag-summary-fields'>
-            {children}
-            {!rule.dispatch && [tags, severity]}
-          </div>
-        </div>
-      );
     /** 通知升级配置，未配置通知或升级时可能不存在 */
     const upgrade = rule.notice?.upgrade;
     /**
@@ -162,6 +135,23 @@ export default defineComponent({
         </span>
       </div>
     );
+    /**
+     * 按处理方式渲染分组摘要
+     * @description 指定 mode 且与当前分组不匹配时不渲染，紧凑模式下省略徽标
+     * @param {Mode} mode - 分组对应的处理方式
+     * @param {(VNode | false)[]} children - 分组内的摘要行节点集合
+     * @returns {VNode | false} 分组节点，未满足展示条件时为 false
+     */
+    const group = (mode: Mode, children) =>
+      (!this.mode || this.mode === mode) && (
+        <div class='ag-summary-group'>
+          {!this.compact && <ModeBadge mode={mode} />}
+          <div class='ag-summary-fields'>
+            {children}
+            {this.mode && !rule.dispatch && [tags, severity]}
+          </div>
+        </div>
+      );
     return (
       <div class={['ag-summary', { 'is-compact': this.compact }]}>
         {rule.unsupported && <span class='ag-summary-warning'>{t('规则含有暂不支持的动作')}</span>}
