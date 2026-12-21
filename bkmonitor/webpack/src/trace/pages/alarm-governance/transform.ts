@@ -25,16 +25,22 @@
  */
 import { cloneDeep } from 'lodash';
 
-import type { Analysis, GroupData, MatchGroup, Rule, RuleGroup, RuleTag, Sample } from './typings';
 import type {
+  Analysis,
   AnalysisDTO,
   DebugAlertDTO,
   DebugGroupDTO,
   DraftDTO,
+  GroupData,
   GroupDTO,
+  MatchGroup,
+  Rule,
   RuleDTO,
+  RuleGroup,
+  RuleTag,
+  Sample,
   SavedRuleDTO,
-} from './typings/api';
+} from './typings';
 
 /** 新增草稿行的自增序号，用于生成稳定行标识 */
 let nextRow = 0;
@@ -52,19 +58,6 @@ export const newKey = () => `new-${++nextRow}`;
 export const emptyAnalysis = (): Analysis => ({ alertChatIds: [], incidentChatIds: [] });
 
 export const tagText = ({ key, value }: RuleTag) => `${key}:${value}`;
-
-/** 仅切分新输入的首个分隔符。未改动的标签保留原始空白、展示名及键值内的分隔符。 */
-export function parseTags(values: string[], original: RuleTag[] = []): RuleTag[] {
-  const existing = new Map(original.map(tag => [tagText(tag), tag]));
-  return values.map(text => {
-    const tag = existing.get(text);
-    if (tag) return tag;
-    const separator = text.search(/[:=]/);
-    return separator < 0
-      ? { key: text.trim(), value: '' }
-      : { key: text.slice(0, separator).trim(), value: text.slice(separator + 1).trim() };
-  });
-}
 
 /**
  * 复制一条草稿规则
@@ -100,6 +93,18 @@ export function newRule(groupId?: number): Rule {
     severity: 0,
     tags: [],
   };
+}
+
+/** 复用仍在输入框中的存量标签，新增项只拆分第一个分隔符。 */
+export function parseTags(values: string[], original: RuleTag[] = []): RuleTag[] {
+  const remaining = [...original];
+  return values.map(text => {
+    const existing = remaining.findIndex(tag => tagText(tag) === text);
+    if (existing !== -1) return remaining.splice(existing, 1)[0];
+    const separator = text.search(/[:=]/);
+    if (separator === -1) return { key: text.trim(), value: '' };
+    return { key: text.slice(0, separator).trim(), value: text.slice(separator + 1).trim() };
+  });
 }
 
 /**
@@ -244,7 +249,7 @@ export function readMatches(raw: DebugGroupDTO[], draft?: GroupData): MatchGroup
 
 /**
  * 将调试预览告警转换为前端样本
- * @description 等级优先取调整后的值；ID 转为字符串，缺失字段按空值或空集合回退
+ * @description 保留样本的通知来源和关联指标。等级优先取调整后的值，动作和压制原因缺失时按空集合回退。
  * @param {DebugAlertDTO} raw - 调试预览告警数据
  * @param {boolean} inactive - 是否被本规则完全压制
  * @returns {Sample} 前端告警样本

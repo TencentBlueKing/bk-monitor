@@ -30,15 +30,14 @@ import { useI18n } from 'vue-i18n';
 
 import { BatchMenu } from '../components/batch-edit';
 import GroupSidebar from '../components/group-sidebar';
-import RuleTable, { type RowOperation } from '../components/rule-table';
+import RuleTable from '../components/rule-table';
 import SearchInput from '../components/search-input';
 import { selectPopoverOptions, selectSlots } from '../components/select-options';
 import { useGovernanceStore } from '../store/governance';
 import { newRule } from '../transform';
 import { matchesRule, modeNames, modes } from '../utils/rules';
 
-import type { Workflow } from '../hooks/use-workflow';
-import type { Rule } from '../typings';
+import type { RowOperation, Rule, Workflow } from '../typings';
 
 import './rule-list.scss';
 
@@ -129,18 +128,19 @@ export default defineComponent({
             >
               {this.group?.name ?? t('全部规则组')}
             </span>
-            <span class='ag-chip'>{store.loading ? '--' : this.rows.length}</span>
-            {busy && !store.loading && <span class='ag-hint'>{t('加载中…')}</span>}
+            <span class='ag-list-count'>{store.loading ? '--' : this.rows.length}</span>
+            {busy && !store.loading && <span class='ag-list-loading'>{t('加载中…')}</span>}
           </div>
           <div class='ag-list-toolbar'>
-            <div class='ag-buttons ag-action-buttons'>
+            <div class='ag-list-actions'>
               <Button
+                class='ag-list-create-button'
                 disabled={busy || !this.hasEditable}
                 theme='primary'
                 onClick={() => flow.openEditor(newRule(this.group?.id))}
               >
                 <i
-                  class='ag-svg ag-add'
+                  class='icon-monitor icon-mc-add ag-rule-add-icon'
                   aria-hidden='true'
                 />
                 {t('规则')}
@@ -151,9 +151,9 @@ export default defineComponent({
               />
               {!!this.checked.length && (
                 <>
-                  <span class='ag-hint'>{t('已选 {n} 条', { n: this.checked.length })}</span>
+                  <span class='ag-list-selection-count'>{t('已选 {n} 条', { n: this.checked.length })}</span>
                   {!!this.hiddenSelections && (
-                    <span class='ag-warn'>{t('含其他组 {n} 条', { n: this.hiddenSelections })}</span>
+                    <span class='ag-list-hidden-selection'>{t('含其他组 {n} 条', { n: this.hiddenSelections })}</span>
                   )}
                   <Button
                     disabled={busy}

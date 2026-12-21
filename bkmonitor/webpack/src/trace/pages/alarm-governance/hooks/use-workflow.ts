@@ -29,37 +29,23 @@ import { InfoBox, Message } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
 
-import { type SaveEntry, commitEntry, createEntry, mergeRows, previewEntry } from '../services/save';
+import { commitEntry, createEntry, mergeRows, previewEntry } from '../services/save';
 import { errorText, readGroupData, sameSnapshot } from '../services/source';
 import { useGovernanceStore } from '../store/governance';
-import { type DraftErrors, type RuleErrors, batchErrorField, changedRules, validateChange } from '../utils/rules';
+import { batchErrorField, changedRules, validateChange } from '../utils/rules';
 import { handleTransformToTimestamp } from '@/components/time-range/utils';
 
-import type { BatchKey, ChangeSet, GroupData, MatchGroup, Rule, RuleGroup, TimeWindow } from '../typings';
-
-/**
- * 结果抽屉的请求参数
- * @description 全局调试可携带编辑中的草稿；展开保存摘要时由 initial 与 range 共同还原用户确认前看到的那次预览；
- * 结果抽屉据此区分历史查询、草稿调试与已保存预览三类入口
- */
-export interface ResultRequest {
-  /** 可选草稿快照，用于按当前编辑内容调试 */
-  draft?: GroupData;
-  /** 需要聚焦展开的规则组标识，可空 */
-  focus?: number;
-  /** 是否为历史命中查询 */
-  history?: boolean;
-  /** 已有的命中样本，避免重新请求 */
-  initial?: MatchGroup[];
-  /** 预览实际使用的时间窗口（秒级），展开摘要时用于还原时间范围 */
-  range?: TimeWindow;
-}
-
-/**
- * 工作流 composable 的返回值类型
- * @description 由 useWorkflow 的返回结构推导，供编辑器等消费方引用
- */
-export type Workflow = ReturnType<typeof useWorkflow>;
+import type {
+  BatchKey,
+  ChangeSet,
+  DraftErrors,
+  ResultRequest,
+  Rule,
+  RuleErrors,
+  RuleGroup,
+  SaveEntry,
+  TimeWindow,
+} from '../typings';
 
 /**
  * 弹出危险操作确认框
@@ -227,10 +213,10 @@ export function useWorkflow() {
     if (active && wasConfig) await navigate('alarm-governance');
   }
 
-/**
- * 按顺序执行各组的预览或确认
- * @description 每次 A5 只替换一个组，各组共享一个采样窗口，但结果不能相加作为联合模拟；
- * 服务在原对象上更新状态，故在请求前后分别替换条目数组以驱动摘要进度，全部确认后收尾
+  /**
+   * 按顺序执行各组的预览或确认
+   * @description 每次 A5 只替换一个组，各组共享一个采样窗口，但结果不能相加作为联合模拟；
+   * 服务在原对象上更新状态，故在请求前后分别替换条目数组以驱动摘要进度，全部确认后收尾
    * @param {'commit' | 'preview'} phase - 执行阶段，预览阶段初始化共享采样窗口
    */
   async function run(phase: 'commit' | 'preview') {
@@ -287,14 +273,16 @@ export function useWorkflow() {
    * @param {Rule} row - 操作目标行
    */
   async function confirmRow(action: 'remove' | 'toggle', row: Rule) {
-    if (busy.value || dirty.value || store.refreshing || !row.id || !store.editable(store.groupMap.get(row.groupId))) return;
+    if (busy.value || dirty.value || store.refreshing || !row.id || !store.editable(store.groupMap.get(row.groupId)))
+      return;
     const ctx = store.saveContext();
     busy.value = true;
     error.value = '';
     try {
-      const [change] = action === 'remove'
-        ? await mergeRows(ctx, [row], [], [row.id])
-        : await mergeRows(ctx, [row], [{ ...row, enabled: !row.enabled }]);
+      const [change] =
+        action === 'remove'
+          ? await mergeRows(ctx, [row], [], [row.id])
+          : await mergeRows(ctx, [row], [{ ...row, enabled: !row.enabled }]);
       if (!active || !ctx.active()) return;
       const entry = createEntry(change);
       range = handleTransformToTimestamp(['now-7d', 'now']);
@@ -346,7 +334,10 @@ export function useWorkflow() {
     const targets = field ? new Set(changedRules(entry.change).map(row => row.key)) : undefined;
     for (const [key, issues] of feedback.rows) {
       if (editor.value && editor.value.row.key !== key) return entry.error;
-      if (field && (!targets.has(key) || Object.keys(issues).some(name => !batchErrorField(field, name as keyof RuleErrors)))) {
+      if (
+        field &&
+        (!targets?.has(key) || Object.keys(issues).some(name => !batchErrorField(field, name as keyof RuleErrors)))
+      ) {
         return entry.error;
       }
     }
@@ -380,7 +371,7 @@ export function useWorkflow() {
         .filter(Boolean)
         .join(' / ');
       entries.value = [];
-      // 已建组的 ID 已由 allocated 回填到配置页，保留编辑基线，避免再次建组。
+      // 建组回调已将真实组 ID 写入配置草稿。仅刷新已完成的批次结果，保留正在编辑的面板。
       if (confirmed.size) {
         revision.value++;
         await store.refresh();

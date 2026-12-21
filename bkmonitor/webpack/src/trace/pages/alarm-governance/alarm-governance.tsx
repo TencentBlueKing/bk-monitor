@@ -43,7 +43,6 @@ import { useAppReadonlyInject } from '@/pages/provider';
 import { useAppStore } from '@/store/modules/app';
 
 import './alarm-governance.scss';
-import './styles/shared.scss';
 
 export default defineComponent({
   name: 'AlarmGovernance',
@@ -72,7 +71,7 @@ export default defineComponent({
       flow.reset();
       void store.start(Number(app.bizId), t, readonly);
     }
-    // 切换业务重新加载权限和规则，模块内导航只清理当前编辑流程。
+    // 列表和配置页共用数据源。切换业务时重新初始化，模块内导航只清理当前编辑流程。
     watch(() => app.bizId, start, { immediate: true });
     watch(
       () => route.fullPath,
@@ -164,7 +163,7 @@ export default defineComponent({
                       aria-hidden='true'
                     />
                     <span
-                      class='ag-ellipsis'
+                      class='ag-nav-description'
                       v-overflow-tips={{ theme: 'dark text-wrap', allowHTML: false }}
                     >
                       {description}
@@ -175,25 +174,33 @@ export default defineComponent({
             ),
             append: () =>
               !config && (
-                <div class='ag-buttons ag-action-buttons'>
+                <div class='ag-nav-actions'>
                   <Button
-                    disabled={store.loading || denied || !store.source}
+                    disabled={store.loading || !!store.error || denied || !store.source}
                     onClick={() => {
                       flow.results.value = { history: true };
                     }}
                   >
-                    <i class='ag-svg ag-history' />
+                    <i
+                      class='icon-monitor icon-History ag-history-icon'
+                      aria-hidden='true'
+                    />
                     {t('历史命中')}
                   </Button>
                   <Button
-                    disabled={!store.access.manage || !store.supportsR2 || flow.busy.value}
+                    disabled={
+                      store.loading || !!store.error || !store.access.manage || !store.supportsR2 || flow.busy.value
+                    }
                     theme='primary'
                     outline
                     onClick={() => {
                       flow.results.value = { focus: store.filter.group };
                     }}
                   >
-                    <i class='ag-svg ag-debug' />
+                    <i
+                      class='icon-monitor icon-a-debugtiaoshi ag-debug-icon'
+                      aria-hidden='true'
+                    />
                     {t('全局调试')}
                   </Button>
                 </div>
@@ -203,10 +210,10 @@ export default defineComponent({
           needBack={config}
         />
         {!store.loading && !denied && !store.error && !store.supportsR2 && (
-          <div class='ag-banner'>{t('当前环境不支持 R2，已禁用新版编辑与调试')}</div>
+          <div class='ag-page-banner'>{t('当前环境不支持 R2，已禁用新版编辑与调试')}</div>
         )}
-        {!config && !denied && (store.lookupError || store.fieldError) && (
-          <div class='ag-banner'>
+        {!denied && !store.error && (store.lookupError || (!config && store.fieldError)) && (
+          <div class='ag-page-banner'>
             {store.lookupError || store.fieldError}
             <Button
               text
@@ -218,7 +225,7 @@ export default defineComponent({
         )}
         {flow.error.value && !editor && !batch && (
           <div
-            class='ag-banner ag-error'
+            class='ag-page-banner is-error'
             role='alert'
           >
             {flow.error.value}
