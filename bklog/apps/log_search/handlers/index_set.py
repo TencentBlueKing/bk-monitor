@@ -2348,8 +2348,12 @@ class BaseIndexSetHandler:
             multi_execute_func.max_workers = 1
 
         # MultiExecuteFunc 默认会把 worker 异常直接吞掉，必须显式取回才能判断路由是否真的落库
+        bkdata_ids = set()
         for data_label, result in multi_execute_func.run(return_exception=True).items():
             if not isinstance(result, Exception):
+                item = routed_index_sets.get(data_label)
+                if item and item.scenario_id == Scenario.BKDATA and data_label == cls.get_data_label(item.index_set_id):
+                    bkdata_ids.add(item.index_set_id)
                 continue
             logger.error("create or update log router(%s) failed：%s", data_label, result)
             failed_index_set = routed_index_sets.get(data_label)
@@ -2362,6 +2366,16 @@ class BaseIndexSetHandler:
                     index_set_ids=",".join(str(index_set_id) for index_set_id in sorted(failed_platform_index_set_ids))
                 )
             )
+
+        # 仅对准备过接管且源路由已成功同步的入口联动修复，空索引集仍由清理分支处理。
+        if bkdata_ids:
+            from apps.log_clustering.handlers.dataflow.dataflow_handler import DataFlowHandler
+            from apps.log_clustering.models import ClusteringConfig
+
+            for index_set_id in ClusteringConfig.objects.filter(
+                index_set_id__in=bkdata_ids, options__bkdata_legacy_route__isnull=False
+            ).values_list("index_set_id", flat=True):
+                DataFlowHandler.sync_clustered_route(index_set_id, raise_exception=raise_exception)
 
     def pre_update(self):
         if self.is_trace_log:
@@ -2537,13 +2551,21 @@ class BaseIndexSetHandler:
     @classmethod
     def get_clean_data_labels(cls, index_set_id: int) -> list[str]:
         """返回索引集/索引组需要联动清理的全部日志路由 data_label（默认、分析、聚类、Pattern）。"""
+        from apps.log_clustering.handlers.quix.adapter import bkdata_pattern_label
+        from apps.log_clustering.models import ClusteringConfig
+
         base_data_label = cls.get_data_label(index_set_id)
-        return [
+        labels = [
             base_data_label,
             f"{base_data_label}_analysis",
             f"{base_data_label}_clustered",
             f"{base_data_label}_pattern",
         ]
+        if ClusteringConfig.objects.filter(
+            index_set_id=index_set_id, options__bkdata_legacy_route__isnull=False
+        ).exists():
+            labels.append(bkdata_pattern_label(index_set_id))
+        return labels
 
     @staticmethod
     def _extract_router_space(index_set: LogIndexSet) -> tuple[str, str]:

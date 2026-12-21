@@ -51,6 +51,7 @@ from apps.log_clustering.exceptions import (
     QuixClusteringParamsInvalidException,
 )
 from apps.log_clustering.handlers.dataflow.constants import OnlineTaskTrainingArgs
+from apps.log_search.models import Scenario
 from apps.models import OperateRecordModel, SoftDeleteModel
 from apps.utils.local import get_external_app_code
 
@@ -408,6 +409,12 @@ class ClusteringConfig(SoftDeleteModel):
     def placeholder_analysis_supported(self) -> bool:
         return self.storage_type == StorageTypeEnum.DORIS.value and bool(self.clustered_rt)
 
+    def legacy_cluster_id(self, default):
+        route = (self.options or {}).get("bkdata_legacy_route") if isinstance(self.options, dict) else None
+        if route and route["index_set"] == self.clustered_rt:
+            return route["cluster_id"]
+        return default
+
     @classmethod
     def get_by_index_set_id(cls, index_set_id: int, raise_exception: bool = True) -> "ClusteringConfig":
         obj = ClusteringConfig.objects.filter(
@@ -572,9 +579,15 @@ class LogClusteringRuntime(OperateRecordModel):
     index_set_id = models.IntegerField(_("索引集id"), unique=True)
     bk_biz_id = models.IntegerField(_("业务id"))
     bk_tenant_id = models.CharField(_("租户ID"), max_length=64, default=settings.BK_APP_TENANT_ID)
-    collector_config_id = models.IntegerField(_("采集项id"))
-    table_id = models.CharField(_("监控结果表ID"), max_length=255)
-    bk_data_id = models.IntegerField(_("数据源ID"))
+    source_type = models.CharField(
+        _("接入来源"),
+        max_length=16,
+        default=Scenario.LOG,
+        choices=((Scenario.LOG, _("采集接入")), (Scenario.BKDATA, _("数据平台"))),
+    )
+    collector_config_id = models.IntegerField(_("采集项id"), null=True, blank=True)
+    table_id = models.CharField(_("源结果表ID"), max_length=255)
+    bk_data_id = models.IntegerField(_("数据源ID"), null=True, blank=True)
     phase = models.CharField(_("运行阶段"), max_length=32, choices=ClusteringRuntimePhaseEnum.get_choices())
 
     bkfara_task_id = models.CharField(_("BKFara 任务ID"), max_length=64, default="", blank=True)
@@ -595,6 +608,10 @@ class LogClusteringRuntime(OperateRecordModel):
     class Meta:
         verbose_name = _("日志聚类轻量化运行绑定")
         verbose_name_plural = _("日志聚类轻量化运行绑定")
+
+    @property
+    def is_bkdata(self):
+        return self.source_type == Scenario.BKDATA
 
     @classmethod
     @transaction.atomic
