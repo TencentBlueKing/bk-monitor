@@ -2,7 +2,7 @@ paths:
   /mcp/get_dashboard_tree_list/:
     get:
       operationId: get_dashboard_tree_list
-      description: Get dashboard directory tree in a business. Returns hierarchical view with folders and dashboards including UID, name, tags. Use as entry point to discover dashboards before get_dashboard_detail. Similar to Grafana's folder/dashboard listing. 获取业务下仪表盘目录树。返回包含文件夹和仪表盘的层级视图，包括UID、名称、标签。作为入口工具在get_dashboard_detail前发现仪表盘。类似Grafana的目录列表。
+      description: Get dashboard directory tree in a business. Returns hierarchical view with folders and dashboards including UID, name, tags. Pass a dashboard UID to get_dashboard_detail_by_uid to read its configuration. 获取业务下仪表盘目录树。返回包含文件夹和仪表盘的层级视图，包括UID、名称、标签。用返回的仪表盘 UID 调用 get_dashboard_detail_by_uid 读取完整配置。
       tags:
       - dashboard_mcp
       parameters:
@@ -237,7 +237,7 @@ paths:
   /mcp/create_dashboard/:
     post:
       operationId: create_dashboard
-      description: Create new dashboard using Dashboard as Code approach. configs is a dict where key is path like "grafana/folder/name.json" and value is JSON string of Grafana 10 dashboard config (use json.dumps). Config should include __inputs, __requires, panels, title, uid. Get valid config structure from get_dashboard_detail. 使用Dashboard as Code方式创建新仪表盘。configs是字典，key为路径如"grafana/目录/名称.json"，value为Grafana 10仪表盘配置的JSON字符串(用json.dumps转换)。配置需包含__inputs、__requires、panels、title、uid。可从get_dashboard_detail获取有效配置结构。
+      description: Create new dashboard using Dashboard as Code approach. configs is a dict where key is path like "grafana/folder/name.json" and value is JSON string of Grafana 10 dashboard config (use json.dumps). Config should include __inputs, __requires, panels, title, uid. Use get_dashboard_detail_by_uid from dashboard-query to read a template. 使用Dashboard as Code方式创建新仪表盘。configs是字典，key为路径如"grafana/目录/名称.json"，value为Grafana 10仪表盘配置的JSON字符串(用json.dumps转换)。配置需包含__inputs、__requires、panels、title、uid。可通过 dashboard-query 的 get_dashboard_detail_by_uid 读取模板。
       tags:
       - dashboard_mcp
       requestBody:
@@ -253,13 +253,17 @@ paths:
                 confirm:
                   type: boolean
                   enum: [true]
-                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+                  description: >-
+                    After explicit user confirmation, set body_param.confirm to true in dashboard-edit.
+                    For direct HTTP requests, set confirm in the JSON body.
+                    用户明确确认后，调用 dashboard-edit 时将 body_param.confirm 设为 true，与 configs 同级。
+                    直接调用 HTTP 接口时，将 confirm 放在 JSON 请求体中。
                 configs:
                   type: object
                   minProperties: 1
                   additionalProperties:
                     type: string
-                  description: 'Dashboard config dict. Key: path like "grafana/folder/dashboard.json" (folder is optional). Value: JSON string of Grafana 10 dashboard config (json.dumps the dashboard object only, not the whole configs). Must include __inputs, __requires, panels, title. Get template from get_dashboard_detail. 仪表盘配置字典。Key: 路径如 "grafana/目录/仪表盘.json"（目录可选）。Value: 单张 Grafana 10 仪表盘配置的 JSON 字符串（只 dumps 盘配置，不要 dumps 整个 configs）。必须包含 __inputs、__requires、panels、title。可从 get_dashboard_detail 获取模板。'
+                  description: 'Dashboard config dict. Key: path like "grafana/folder/dashboard.json" (folder is optional). Value: JSON string of Grafana 10 dashboard config (json.dumps the dashboard object only, not the whole configs). Must include __inputs, __requires, panels, title. 仪表盘配置字典。Key: 路径如 "grafana/目录/仪表盘.json"（目录可选）。Value: 单张 Grafana 10 仪表盘配置的 JSON 字符串（只 dumps 盘配置，不要 dumps 整个 configs）。必须包含 __inputs、__requires、panels、title。'
                 bk_biz_id:
                   type: string
                   description: Business ID in BlueKing Monitor. 业务ID。
@@ -285,7 +289,7 @@ paths:
   /mcp/update_dashboard/:
     post:
       operationId: update_dashboard
-      description: 'Update existing dashboard. First get current config via get_dashboard_detail, modify it, then submit. configs format same as create_dashboard: key is path, value is JSON string. If uid or title matches existing dashboard, it will be overwritten. 更新现有仪表盘。先通过get_dashboard_detail获取当前配置，修改后提交。configs格式与create_dashboard相同：key为路径，value为JSON字符串。如果uid或title与现有仪表盘匹配，将被覆盖。'
+      description: 'Update existing dashboard. Read the full configuration with get_dashboard_detail_by_uid from dashboard-query, then submit the edited configuration with the original UID. configs format same as create_dashboard: key is path, value is JSON string. If uid or title matches existing dashboard, it will be overwritten. 更新现有仪表盘。先通过 dashboard-query 的 get_dashboard_detail_by_uid 读取完整配置，保留原 UID，修改后提交。configs格式与create_dashboard相同：key为路径，value为JSON字符串。如果uid或title与现有仪表盘匹配，将被覆盖。'
       tags:
       - dashboard_mcp
       requestBody:
@@ -301,7 +305,11 @@ paths:
                 confirm:
                   type: boolean
                   enum: [true]
-                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+                  description: >-
+                    After explicit user confirmation, set body_param.confirm to true in dashboard-edit.
+                    For direct HTTP requests, set confirm in the JSON body.
+                    用户明确确认后，调用 dashboard-edit 时将 body_param.confirm 设为 true，与 configs 同级。
+                    直接调用 HTTP 接口时，将 confirm 放在 JSON 请求体中。
                 configs:
                   type: object
                   minProperties: 1
