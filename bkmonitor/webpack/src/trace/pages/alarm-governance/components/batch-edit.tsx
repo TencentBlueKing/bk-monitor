@@ -29,9 +29,10 @@ import { Button, Dialog } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
 import { useGovernanceStore } from '../store/governance';
-import { emptyAnalysis, newRule } from '../transform';
+import { emptyAnalysis, newRule, tagText } from '../transform';
 import {
   type RuleErrors,
+  batchErrorField,
   batchKeys,
   batchNames,
   methodNames,
@@ -164,8 +165,8 @@ export default defineComponent({
         const issues = remote.value.get(next.key);
         if (!issues) continue;
         for (const key of Object.keys(issues) as (keyof RuleErrors)[]) {
-          const field = props.field === 'teams' && key === 'upgradeTeams' ? 'teams' : key;
-          messages[field] ??= `${name} · ${issues[key]}`;
+          const field = batchErrorField(props.field, key);
+          if (field) messages[field] ??= `${name} · ${issues[key]}`;
         }
       }
       return messages;
@@ -238,7 +239,7 @@ export default defineComponent({
             ? (store.processes.get(row.process.id) || row.process.id) + (row.process.enabled ? '' : t('（已停用）'))
             : t('无');
         case 'tags':
-          return row.tags.join(', ');
+          return row.tags.map(tagText).join(', ');
         case 'severity':
           return t(severityNames[row.severity]);
         case 'ai':

@@ -96,6 +96,7 @@ export async function commitEntry(ctx: SaveContext, entry: SaveEntry) {
   entry.state = 'saving';
   entry.error = '';
   entry.fieldErrors = undefined;
+  let writing: 'create' | 'save' | undefined;
   try {
     assertValid(ctx, entry);
     // 确认只授权本次预览的写入内容。后续仅能补入 A3 分配的组 ID。
@@ -109,7 +110,9 @@ export async function commitEntry(ctx: SaveContext, entry: SaveEntry) {
       assertValid(ctx, entry);
       // 建组和写规则是两次独立请求。先标记建组结果待确认，避免请求超时后直接重复建组。
       entry.createUnknown = true;
+      writing = 'create';
       const group = await source.create(draft.group);
+      writing = undefined;
       if (
         !Number.isSafeInteger(group.id) ||
         group.id <= 0 ||
@@ -128,15 +131,22 @@ export async function commitEntry(ctx: SaveContext, entry: SaveEntry) {
     const body = cloneDeep(entry.reviewed);
     body.assign_group_id = draft.group.id ?? entry.createdId;
     entry.attempted = true;
+    writing = 'save';
     entry.receipt = await source.save(body);
+    writing = undefined;
     if (!entry.receipt) throw new Error(t('保存结果未确认'));
     const current = await readGroupData(source, body.assign_group_id, t);
     if (!verifyWritten(entry, current)) throw new Error(t('回读结果与草稿不一致'));
     entry.saved = current;
     entry.state = 'confirmed';
   } catch (error) {
+    // 只有写接口本身明确拒绝了参数，才能返回原表单。回读失败仍需核验，不能重发。
+    if (writing) entry.fieldErrors = readFieldErrors(error, entry.change.draft);
+    if (entry.fieldErrors) {
+      if (writing === 'create') entry.createUnknown = false;
+      if (writing === 'save') entry.attempted = false;
+    }
     entry.state = entry.attempted || entry.createUnknown ? 'uncertain' : 'failed';
-    entry.fieldErrors = readFieldErrors(error, entry.change.draft);
     entry.error = errorText(error, t('保存失败，请重试'), entry.change.draft, t);
   }
 }

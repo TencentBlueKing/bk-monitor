@@ -28,6 +28,7 @@ import { type PropType, defineComponent } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import { useGovernanceStore } from '../store/governance';
+import { tagText } from '../transform';
 import { modeNames, severityNames } from '../utils/rules';
 
 import type { Mode, Rule } from '../typings';
@@ -102,6 +103,16 @@ export default defineComponent({
           </div>
         </div>
       );
+    const tags = label('追加标签', rule.tags.map(tagText));
+    const severity = !!rule.severity && (
+      <div class='ag-summary-line'>
+        <span class='ag-summary-label'>{t('等级调整')}</span>
+        <span class={`ag-severity level-${rule.severity}`}>
+          <i class='icon-monitor icon-mc-alarm-abnormal' />
+          {t(severityNames[rule.severity])}
+        </span>
+      </div>
+    );
     /**
      * 按处理方式渲染分组摘要
      * @description 指定 mode 且与当前分组不匹配时不渲染，紧凑模式下省略徽标
@@ -113,7 +124,10 @@ export default defineComponent({
       (!this.mode || this.mode === mode) && (
         <div class='ag-summary-group'>
           {!this.compact && <ModeBadge mode={mode} />}
-          <div class='ag-summary-fields'>{children}</div>
+          <div class='ag-summary-fields'>
+            {children}
+            {!rule.dispatch && [tags, severity]}
+          </div>
         </div>
       );
     /** 通知升级配置，未配置通知或升级时可能不存在 */
@@ -136,7 +150,7 @@ export default defineComponent({
                 (store.processes.get(rule.process.id) ?? rule.process.id) +
                   (rule.process.enabled ? '' : t('（已停用）')),
               ]),
-            label('追加标签', rule.tags),
+            tags,
             rule.notice?.enabled &&
               upgrade?.enabled &&
               label(
@@ -144,15 +158,7 @@ export default defineComponent({
                 teamNames(upgrade.teams),
                 t('告警时长超过 {minutes} 分钟，逐个通知', { minutes: upgrade.interval })
               ),
-            !!rule.severity && (
-              <div class='ag-summary-line'>
-                <span class='ag-summary-label'>{t('等级调整')}</span>
-                <span class={`ag-severity level-${rule.severity}`}>
-                  <i class='icon-monitor icon-mc-alarm-abnormal' />
-                  {t(severityNames[rule.severity])}
-                </span>
-              </div>
-            ),
+            severity,
           ])}
         {rule.ai &&
           group(

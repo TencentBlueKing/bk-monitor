@@ -32,7 +32,7 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vu
 import { type SaveEntry, commitEntry, createEntry, mergeRows, previewEntry } from '../services/save';
 import { errorText, readGroupData, sameSnapshot } from '../services/source';
 import { useGovernanceStore } from '../store/governance';
-import { type DraftErrors, validateChange } from '../utils/rules';
+import { type DraftErrors, type RuleErrors, batchErrorField, changedRules, validateChange } from '../utils/rules';
 import { handleTransformToTimestamp } from '@/components/time-range/utils';
 
 import type { BatchKey, ChangeSet, GroupData, MatchGroup, Rule, RuleGroup, TimeWindow } from '../typings';
@@ -117,6 +117,13 @@ export function useWorkflow() {
   const revision = shallowRef(0);
   /** 是否存在任何未保存的改动或待确认任务 */
   const dirty = computed(() => groupDirty.value || !!editor.value || !!batch.value || !!entries.value.length);
+  /** 结果未知的写入必须先回读，校验拒绝才可以携原草稿直接返回。 */
+  const canRevise = computed(
+    () =>
+      !!(editor.value || batch.value || route.name !== 'alarm-governance') &&
+      entries.value.some(entry => entry.state === 'failed' && entry.fieldErrors) &&
+      !entries.value.some(entry => entry.state === 'uncertain')
+  );
   /** 本批预览共享的采样时间窗口 */
   let range: TimeWindow;
   /** 复用中的离开确认结果，避免重复弹窗 */
@@ -128,17 +135,12 @@ export function useWorkflow() {
 
   /**
    * 跳转到指定路由
-   * @description 开发构建下保留模拟场景查询参数，避免跳转后丢失联调状态
    * @param {string} name - 目标路由名称
    * @param {number} [id] - 可选的路由标识参数
    * @returns 路由跳转的 Promise
    */
   function navigate(name: string, id?: number) {
-    const query =
-      process.env.NODE_ENV === 'development' && route.query.governanceMock
-        ? { governanceMock: route.query.governanceMock }
-        : {};
-    return router.push({ name, params: id ? { id } : {}, query });
+    return router.push({ name, params: id ? { id } : {} });
   }
 
   /**
@@ -334,12 +336,57 @@ export function useWorkflow() {
     }
   }
 
+  /** 单行或批改也提交整组。后台指出的其他行或隐藏字段只能在顶部保留原行号和原因。 */
+  function revisionMessage(entry: SaveEntry) {
+    const feedback = entry.fieldErrors;
+    if (!feedback) return entry.error;
+    if (!editor.value && !batch.value) return feedback.form;
+    if (Object.keys(feedback.group).length) return entry.error;
+    const field = batch.value?.field;
+    const targets = field ? new Set(changedRules(entry.change).map(row => row.key)) : undefined;
+    for (const [key, issues] of feedback.rows) {
+      if (editor.value && editor.value.row.key !== key) return entry.error;
+      if (field && (!targets.has(key) || Object.keys(issues).some(name => !batchErrorField(field, name as keyof RuleErrors)))) {
+        return entry.error;
+      }
+    }
+    return feedback.form;
+  }
+
   /**
    * 关闭保存摘要
    * @description 只要有一组可能已写入，就要求确认并刷新列表；仅未发生写入时把字段级错误带回仍在编辑的草稿
    */
   async function dismissSummary() {
     if (busy.value) return;
+    if (canRevise.value) {
+      const issues = entries.value.filter(entry => entry.fieldErrors);
+      const confirmed = new Set(entries.value.filter(entry => entry.state === 'confirmed').map(entry => entry.saved.group.id));
+      // 在原批改窗口中继续修正，已成功组退出本次选择，不能再次写入。
+      if (batch.value && confirmed.size) {
+        batch.value = { ...batch.value, rows: batch.value.rows.filter(row => !confirmed.has(row.groupId)) };
+      }
+      fieldErrors.value = {
+        group: issues[0].fieldErrors.group,
+        rows: new Map(issues.flatMap(entry => [...entry.fieldErrors.rows])),
+      };
+      error.value = entries.value
+        .filter(entry => entry.state === 'failed')
+        .map(entry => {
+          const message = revisionMessage(entry);
+          if (!message) return '';
+          return batch.value || editor.value ? `${entry.change.draft.group.name} · ${message}` : message;
+        })
+        .filter(Boolean)
+        .join(' / ');
+      entries.value = [];
+      // 已建组的 ID 已由 allocated 回填到配置页，保留编辑基线，避免再次建组。
+      if (confirmed.size) {
+        revision.value++;
+        await store.refresh();
+      }
+      return;
+    }
     // 只要有一组可能已写入，关闭摘要就要重新拉取列表，不能把关闭当成整批撤销。
     /** 是否存在任何一组可能已写入，关闭摘要时需刷新列表 */
     const partial = entries.value.some(
@@ -350,13 +397,6 @@ export function useWorkflow() {
       !(await confirmAction(t('退出保存确认？'), t('已写入的配置不会撤销。请核对最新结果后再编辑。'), t('退出并刷新')))
     )
       return;
-    // 只把未发生写入的字段反馈带回仍在编辑的草稿。部分写入继续走原有核验/刷新流程。
-    if (!partial && (editor.value || batch.value || route.name !== 'alarm-governance')) {
-      const errors = entries.value.map(entry => entry.fieldErrors).filter(Boolean);
-      if (errors.length) {
-        fieldErrors.value = { group: errors[0].group, rows: new Map(errors.flatMap(item => [...item.rows])) };
-      }
-    }
     entries.value = [];
     if (partial) {
       closePanels();
@@ -486,6 +526,7 @@ export function useWorkflow() {
     revision,
     /** 是否存在任何未保存的改动或待确认任务 */
     dirty,
+    canRevise,
     /** 打开单行编辑器 */
     openEditor,
     /** 打开批量编辑面板 */

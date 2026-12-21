@@ -85,10 +85,14 @@ export interface DebugAlertDTO {
   action_types: ActionType[];
   /** 告警名称 */
   alert_name: string;
+  /** 样本的策略通知来源，不代表本次模拟选中的通知对象 */
+  assign_mode?: string[];
   /** 告警内容，可省略 */
   content?: string;
   /** 告警 ID */
   id: string;
+  /** 样本指标，部分数据仅提供指标 ID */
+  metrics?: { id: string; name?: string }[];
   /** 降噪方向列表 */
   noise_scopes?: NoiseScope[];
   /** 原始等级，用于等级未调整时回退 */
@@ -99,13 +103,11 @@ export interface DebugAlertDTO {
   suppressed_actions?: Partial<Record<ActionType, string>>;
   /** 按降噪方向记录的压制原因 */
   suppressed_noise_scopes?: Partial<Record<NoiseScope, string>>;
-  /** 分派结果，允许携带后端扩展字段 */
+  /** 同一告警的最终裁决。告警详情上的负责人和流程属于 matched_rule_info，不在这里。 */
   dispatch_result?: {
-    /** 后端附加的扩展字段 */
-    [key: string]: unknown;
     /** AI 分析配置，未配置时为 null */
     ai_analysis?: AnalysisDTO | null;
-    /** 是否标记为噪声 */
+    /** 旧版全局阻断标志，只有无有效方向时才使用 */
     noise?: boolean;
     /** 降噪方向列表 */
     noise_scopes?: NoiseScope[];
@@ -193,6 +195,8 @@ export interface GroupDTO {
   source?: null | string;
   /** 更新时间，可为空 */
   update_time?: null | string;
+  /** 最近修改人，只读 */
+  update_user?: null | string;
 }
 
 /**
@@ -241,6 +245,8 @@ export interface SavedRuleDTO extends RuleDTO {
   bk_biz_id: number;
   /** 规则 ID */
   id: number;
+  /** 回读的负责人或关注人角色，整组编辑不写此字段 */
+  user_type?: 'follower' | 'main';
 }
 
 /**

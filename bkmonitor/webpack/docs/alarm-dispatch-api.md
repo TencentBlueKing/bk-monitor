@@ -1,8 +1,14 @@
-# 告警分派 API 联调手册 · AI 分析与定向降噪
+# 告警治理与告警分派 API 联调手册 · R3
 
-**适用版本**　TAPD #140574793 · 2026-12-14 R2 · 规则组能力 `dispatch_config_version: 2`。2026-12-15 对照 `master@b0d7aca463` 核对。本文以需求指定的 R2 为开发目标，接口是否可用须在目标环境确认。
+**适用版本**　2026-12-18 R3，前端需求 #140574793。2026-12-21 对照告警治理实现核对。R3 是文档修订号。规则编辑、调试和保存沿用 v2，组能力仍为 `dispatch_config_version: 2`。详情新增字段按每条告警的实际返回判断，不能按组版本、前端版本或发布日期判断。
 
-覆盖监控平台 `#/alarm-dispatch`（列表）、`#/alarm-dispatch-config/:id`（配置规则）和告警详情「视图 → 分派和通知」。路径相对监控 Web 站点，保留尾部 `/`。以下字段均以 HTTP 实际传输的名称为准。
+| 入口 | 要解决的问题 | 取数边界 |
+| --- | --- | --- |
+| 配置 → 告警配置 → 告警治理 | `#/trace/alarm-governance` 查看规则，`#/trace/alarm-governance/add` 新建组，`#/trace/alarm-governance/edit/:id` 编辑组。`:id` 是组 ID | A1–A9。开发与生产均使用当前业务的真实接口和权限。调试只预览，确认写入会修改实际配置 |
+| 告警中心 → 告警详情 → 视图 → 告警治理 | 解释单条告警建档时的命中、处置和普通通知来源 | D1 读历史，D2、D3 查实际执行。第 7 节描述 R3 对接要求，详情页改造另行验收 |
+| 旧告警分派 | `#/alarm-dispatch`、`#/alarm-dispatch-config/:id` | 保留原绑定、CSV 和统一条件编辑。旧入口及其迁移限制见[第 11 节](#legacy) |
+
+**从 R2 升级时先核对** [各组匹配时间](#d1-time)、[属性裁决](#result-v2)、[普通通知来源](#d1-notification)和[混合裁决示例](#d1-mixed)。配置页的历史命中列表另有查询协议，本手册中的 D1 只查一条告警，不能用它逐行拼接列表，也不能拿当前规则调试结果还原历史。
 
 > **整组保存会删除本次未带回的原规则。** 修改一行也要先取该组全部规则。读取失败、只有分页或筛选子集时禁止保存。调试和保存共用一份完整草稿。新版字段只走 `match_debug_v2/` 和 `batch_update_v2/`。
 
@@ -11,8 +17,8 @@
 | 接入列表、新建、改名、删除 | [调用顺序](#overview) → [请求与错误](#protocol) → [组和规则查询](#groups) |
 | 开发新增、编辑、复制和批改 | [规则字段](#models) → [双群与降噪](#config-v2) → [回填与提交映射](#mapping) → [完整草稿](#draft-v2) |
 | 验证调试和保存 | [效果调试](#a5-v2) → [整组保存](#a6-v2) → [回读核对](#readback) |
-| 解释一次告警 | [当时的命中和快照](#d1) → [最终裁决](#result-v2) → [流转记录](#d2) → [普通通知任务](#d3) |
-| 联调排查 | [验收清单和接入缺口](#r2-checks) · [条件选项与普通告警组](#options) · [侧栏和权限](#related) · [旧接口迁移](#legacy) |
+| 解释一次告警 | [命中与快照](#d1) → [通知来源](#d1-notification) → [处理方式卡片](#d1-cards) → [流转记录](#d2) → [普通通知任务](#d3) |
+| 联调排查 | [验收清单和接入范围](#r3-checks) · [条件选项与普通告警组](#options) · [侧栏和权限](#related) · [旧接口迁移](#legacy) |
 
 <a id="overview"></a>
 <a id="changes"></a>
@@ -20,22 +26,22 @@
 
 规则组决定优先级，规则记录条件与动作，普通告警组提供人员。AI 结果群单独配置。告警分派与 AI 分析分别裁决，前端展示后台返回的结果。独立订阅和策略自带的处理套餐不受定向降噪影响。
 
-| 操作 | 方法与路径 | 读取结果或下一步 | 本期变化 |
+| 操作 | 方法与路径 | 读取结果或下一步 | 接口说明 |
 | --- | --- | --- | --- |
-| [A1 进入分派页](#a1) | GET `/fta/assign/rule_groups/` | 规则组数组，检查版本与可编辑性 | 返回扩展 |
-| [A2 读规则](#a2) | GET `/fta/assign/rules/` | 按 `assign_group_id` 关联组，编辑时按组取全 | 返回扩展 |
-| [A3 新建组](#a3) | POST `/fta/assign/rule_groups/` | 组对象，取 `id` 与能力版本 | 返回扩展 |
-| [A4 列表改名或调整优先级](#a4) | PATCH `/fta/assign/rule_groups/{pk}/` | 组对象，刷新 A1、A2 | 沿用 |
-| [A5-v2 效果调试](#a5-v2) | POST `/fta/assign/rule_operate/match_debug_v2/` | 组 → 规则 → 生效和被压制的样本 | **新增** |
-| [A6-v2 确认保存](#a6-v2) | POST `/fta/assign/rule_operate/batch_update_v2/` | 规则 ID 清单，再调 A2、A8 | **新增** |
+| [A1 加载规则组](#a1) | GET `/fta/assign/rule_groups/` | 规则组数组，检查版本与可编辑性 | 读取扩展字段 |
+| [A2 读规则](#a2) | GET `/fta/assign/rules/` | 按 `assign_group_id` 关联组，编辑时按组取全 | 读取扩展字段 |
+| [A3 新建组](#a3) | POST `/fta/assign/rule_groups/` | 组对象，取 `id` 与能力版本 | 读取扩展字段 |
+| [A4 旧列表改名或调整优先级](#a4) | PATCH `/fta/assign/rule_groups/{pk}/` | 组对象，刷新 A1、A2 | 沿用 |
+| [A5-v2 效果调试](#a5-v2) | POST `/fta/assign/rule_operate/match_debug_v2/` | 组 → 规则 → 生效和被压制的样本 | 已绑定 v2 |
+| [A6-v2 确认保存](#a6-v2) | POST `/fta/assign/rule_operate/batch_update_v2/` | 规则 ID 清单，再调 A2、A8 | 已绑定 v2 |
 | [A7 确认删组](#a7) | DELETE `/fta/assign/rule_groups/{pk}/` | 刷新组和规则，仅限明确删除操作 | 沿用 |
-| [A8 读当前组](#a8) | GET `/fta/assign/rule_groups/{pk}/` | 回读组设置、对比当前优先级 | 返回扩展 |
-| [A9 读当前规则](#a9) | GET `/fta/assign/rules/{pk}/` | 读取当前配置，再用返回的组 ID 查 A8 | 返回扩展 |
-| [D1 进入告警详情](#d1) | GET `/fta/alert/v2/alert/detail/` | 匹配状态、历史规则和最终裁决 | 返回扩展 |
-| [D2 展开流转记录](#d2) | POST `/fta/alert/v2/alert/log/` | 流水数组，筛选中加入 `DISPATCH_NOISE` | 调用调整 |
+| [A8 读当前组](#a8) | GET `/fta/assign/rule_groups/{pk}/` | 回读组设置、对比当前优先级 | 读取扩展字段 |
+| [A9 读当前规则](#a9) | GET `/fta/assign/rules/{pk}/` | 读取当前配置，再用返回的组 ID 查 A8 | 读取扩展字段 |
+| [D1 进入告警详情](#d1) | GET `/fta/alert/v2/alert/detail/` | 各组命中时间、通知来源、历史快照和最终裁决 | R3 扩展 |
+| [D2 展开流转记录](#d2) | POST `/fta/alert/v2/alert/log/` | 流水数组，筛选中加入 `DISPATCH_NOISE` | 按需加载 |
 | [D3 展开通知状态](#d3) | GET `/fta/alert/v2/action/detail/sub_actions/` | 按接收人和渠道组织的普通通知状态 | 沿用 |
 
-R2 附件速查表对应其中 10 项。A4、A7 沿用现有组操作。当前分派页的候选与关联接口集中在第 9、10 节。两个新增 POST 在本地基线的 [assign 模块](../src/monitor-api/modules/assign.js) 尚未注册，下文对应函数名为建议命名。
+路径相对监控 Web API 根，保留尾部 `/`。R3 速查表覆盖上表中的 10 项，A4、A7 列出已有的组操作以便区分。两个 v2 POST 已在 [assign 模块](../src/monitor-api/modules/assign.js) 注册，由[告警治理服务](../src/trace/pages/alarm-governance/services/real.ts)调用。客户端有绑定不能证明目标环境已经部署。
 
 ### 首次联调的核对路径
 
@@ -46,24 +52,30 @@ R2 附件速查表对应其中 10 项。A4、A7 沿用现有组操作。当前�
 
 ```mermaid
 sequenceDiagram
-    participant P as 分派页面
+    participant P as 告警治理配置页
     participant S as 监控 Web API
     participant D as 告警详情
-    P->>S: A1 组列表或 A3 用户确认建组
-    S-->>P: 组 ID、版本与编辑权限
-    P->>S: A2 按组读全部规则
-    alt 版本为 2 且具备管理权限并可编辑
-        P->>S: A5-v2 完整草稿和样本时间
+    P->>S: A1 查询可见组和能力
+    opt 编辑已有组
+        P->>S: A2 按组读全部规则，A8 读完整组设置
+    end
+    alt 权限允许且目标组支持 v2，或用户新建组
+        P->>S: A5-v2 完整草稿和样本时间，新组暂不传 ID
         S-->>P: 按组返回生效和被压制的样本
-        opt 用户确认保存
-            P->>S: A6-v2 原完整草稿
-            S-->>P: 保留和删除的规则 ID
-            P->>S: A2、A8 回读并核对
+        opt 用户确认且草稿未变化
+            opt 新建组
+                P->>S: A3 创建组，核对真实 ID、版本和编辑权限
+            end
+            opt 目标组可写且基线一致
+                P->>S: A6-v2 确认过的完整草稿和组 ID
+                S-->>P: 保存后组内 ID 与已删除 ID
+                P->>S: A2、A8 回读并核对
+            end
         end
     else 能力或权限不足
         P->>P: 保留草稿并说明原因
     end
-    D->>S: D1 按告警 ID 读历史裁决
+    D->>S: D1 按业务和告警 ID 读历史裁决
     opt 展开与当前配置对比
         D->>S: A9 读单条规则，再按当前组 ID 读 A8
     end
@@ -88,7 +100,7 @@ sequenceDiagram
 - 页面使用已有登录态，封装处理 CSRF、来源和追踪信息，并设置 `X-Requested-With: XMLHttpRequest`。文档中的请求模板省略认证信息。
 - 组和规则的读取、条件键查询使用 `view_rule_v2`，新增、修改、删除、**效果调试**、批量保存使用 `manage_rule_v2`。CMDB 属性查询沿用通用业务访问校验。告警组读权限为 `view_notify_team_v2`。全局资源还涉及租户和对象权限，仅凭按钮可见或 `edit_allowed` 无法确认写权限。
 
-**R2 权限与标识**　A5-v2、A6-v2 都要求 `manage_rule_v2`，详情、流水、子任务沿用已有告警权限，展开当前规则另需 `view_rule_v2`。业务未解析时暂停请求，禁止以全局业务 0 代替。区分空间解析失败、组件加载失败、无权限与成功返回空组。告警 ID、群聊 ID 全程使用字符串，避免大整数精度丢失。
+**权限与标识**　A5-v2、A6-v2 都要求 `manage_rule_v2`。详情、流水和子任务沿用已有告警权限，展开当前规则另需 `view_rule_v2`。业务未解析时暂停请求，禁止用全局业务 0 占位。空间解析失败、组件加载失败、无权限和成功返回空组要分开展示。告警 ID、群聊 ID 保留字符串，组 ID、规则 ID、普通告警组 ID 使用整数。接口时间戳为 Unix 秒，展示时转换为毫秒并标注时区。
 
 ### 2.2 页面请求与响应包装
 
@@ -131,7 +143,7 @@ Web 的 AJAX 中间件可将成功状态及部分服务端异常统一转换为 
 
 ### 2.3 失败与行级错误
 
-`result=false` 进入异常分支。非 2xx 检查 `err.status`、`err.data`，优先展示 `error_details.popup_message` 或 `error_details.detail`，再取 `message`。超时、取消等情况可能没有错误体。调试或保存失败保留草稿。
+HTTP 200 或 `code=200` 都不足以确定业务成功。`result=false` 进入异常分支。非 2xx 检查 `err.status` 和 `err.data`，优先展示 `error_details.popup_message` 或 `error_details.detail`，再读 `message`。后者可以是文本或字段错误对象。网络异常或取消可能没有错误体。
 
 例如漏填故障群时，序列化层可能按下列结构给出错误。`rules[0]` 对应**提交数组**第一项，应按本次提交的行键映射回表格，第二项 `{}` 表示该行无此错误。外层也可能只返回文本或顶层 `dispatch_config`、`user_groups` 错误，无法定位行时放在表单顶部。
 
@@ -139,15 +151,22 @@ Web 的 AJAX 中间件可将成功状态及部分服务端异常统一转换为 
 {"rules":[{"dispatch_config":{"ai_analysis":{"non_field_errors":["{{双群校验提示}}"]}}},{}]}
 ```
 
+| 失败阶段 | 处理方式 |
+| --- | --- |
+| A2、A8 读取不完整或 A5-v2 调试失败 | 保留草稿并停止写入，不能显示为空组或零命中 |
+| A3、A6-v2 明确拒绝输入 | 按本次提交的下标映射到原草稿的行键。双群联合错误标在 AI 区域。组级、跨行或本次编辑无法修改的错误放在表单顶部，保留可用的组名、行号和原因 |
+| A3、A6-v2 超时、网关错误或提交后回读失败 | 写入结果待核对。不能只凭响应内某个字段判定未保存。先核实是否已建组或写入，避免重发新增行。已知新组 ID 时保留并复用 |
+
+
 请求实现见 [请求工厂](../src/monitor-api/base.ts)、[响应拦截器](../src/monitor-api/axios/axios.ts)、[Web 渲染器](../../bkmonitor/views/renderers.py) 和 [AJAX 中间件](../../packages/monitor_api/middlewares.py)。
 
 <a id="groups"></a>
 ## 3. 列表、新建、改名与删除
 
-列表用 A1 的 `id` 与 A2 的 `assign_group_id` 关联。编辑时等待组信息和按组读取的规则均成功，再回填统一条件及开放提交。组名、优先级、`settings` 取组对象，规则本身无独立名称。列表和编辑器都应显示降噪方向与备注。
+列表用 A1 的 `id` 与 A2 的 `assign_group_id` 关联。编辑已有组时，按组并行读取 A2 和 A8，两者都成功后才建立保存基线。组名、优先级和 `settings` 取组对象。规则无独立名称，列表与编辑器均应保留降噪方向和备注。
 
 <a id="a1"></a>
-### A1 · 查询规则组【R2 返回扩展】
+### A1 · 查询规则组
 
 **GET `/fta/assign/rule_groups/`** · `model.listAssignGroup` · 无需分页。
 
@@ -157,7 +176,7 @@ Web 的 AJAX 中间件可将成功状态及部分服务端异常统一转换为 
 | `name` / `name__icontains` | string | 可选，精确名称 / 忽略大小写的包含匹配，页面未传 |
 | `priority` | int | 可选，优先级精确过滤，页面未传 |
 
-默认按 `priority` 降序，**不分页**。`data: AssignGroup[]`，无可见组时为 `[]`。配置页用路由 `:id` 在此数组中查找目标组，同时取所有优先级用于冲突提示。
+A1 返回当前业务及可见全局组，默认按 `priority` 降序，不分页。`data: AssignGroup[]`，无可见组时为 `[]`。列表用它关联 A2 并检查优先级冲突，进入某组后用 A8 读取最新设置。
 
 ```text
 GET /fta/assign/rule_groups/?bk_biz_id={{业务ID}}
@@ -187,26 +206,26 @@ GET /fta/assign/rule_groups/?bk_biz_id={{业务ID}}
 | `id` | int | 规则组主键，作为配置页路由 ID、A4/A7/A8 的 `{pk}` 和 A2/A5-v2/A6-v2 的 `assign_group_id`。页面新建时省略 |
 | `bk_biz_id` | int | 所属业务。注意区分当前正在浏览的业务与全局组的归属 |
 | `name` | string | 非空组名，模型长度 128。新建及列表改名用此字段，批量改名用 `group_name` |
-| `priority` | int | 数值越大越先匹配。前端输入范围 1–10000。建组序列化器默认 0，批量保存必填 |
-| `settings` | object | 组设置，默认 `{}`。后端按 JSON 存储 |
-| `settings.public_conditions?` | boolean | 配置页是否启用统一条件回显。条件明细仍在各条规则的 `conditions` 中 |
-| `source` | string 或 null | 来源系统。`__datalink_collecting__` 表示数据链路内置组 |
-| `update_user` / `update_time` | string 或 null | 最后更新人标识和格式化时间，由服务端维护。R2 允许空值，有时间时按当前时区展示 |
-| `edit_allowed` | boolean | 根据来源计算。内置组为 false，页面禁用配置与删除，批量保存也会校验 |
-| `dispatch_config_version?` | int | **R2 新增，只读**。组返回 `"dispatch_config_version": 2` 才能按新版提交双群及方向。此字段不表示权限或并发版本 |
+| `priority` | int | 数值越大优先级越高。创建接口省略时默认 0。前端新增或调整时只允许 1–10000 的整数，未改动的历史值按原值展示和提交。整组保存必填 |
+| `settings` | object | 组设置，创建默认 `{}`。编辑时保留原对象的全部键 |
+| `settings.public_conditions?` | boolean | 旧配置页的统一条件开关。条件明细仍在每条规则的 `conditions` 中 |
+| `source` | string 或 null | 只读来源。不能据此推断是否为默认组、接口版本或写权限 |
+| `update_user` / `update_time` | string 或 null | 最近修改人和格式化时间，均只读。不要把时间字符串当时间戳 |
+| `edit_allowed` | boolean | 仅为 true 时才允许继续检查写权限。告警治理还要求属于当前业务、有管理权限且版本为 2 |
+| `dispatch_config_version?` | int | 只读。值为整数 `2` 时支持双群及定向降噪。不能用作并发版本或判断单条告警是否有历史快照 |
 
-**判版顺序**　读取目标组的 `dispatch_config_version` → 检查 `edit_allowed` 与业务管理权限 → 调用对应 v2 接口。空列表不能判版，也不能为探测能力自动创建组。用户实际建组后检查 A3 响应。版本缺失、值不符或 v2 不可用时保留草稿，提示环境能力不支持或保存未确认，禁止降级提交新字段。
+**能力检查**　已有组逐组检查版本和可编辑性，不能因一组支持 v2 就放开其他组。空列表无法判版，禁止自动创建探测组。新建时先用无 ID 草稿预览，用户确认后核对 A3 返回值，再决定能否写入 A6-v2。版本不支持、v2 不通或结果未确认时保留草稿，不降级提交。
 
 <a id="a2"></a>
-### A2 · 查询分派规则【R2 返回扩展】
+### A2 · 查询分派规则
 
 **GET `/fta/assign/rules/`** · `model.listAssignRule` · 读列表、编辑底稿及保存后回读。
 
 | Query | 类型 | 要求和含义 |
 | --- | --- | --- |
 | `bk_biz_id` | int | 页面必带，查询业务及全局规则 |
-| `page` | int | 可选，从 1 开始，列表传 1 |
-| `page_size` | int | 可选，默认 100，上限 1000，列表传 1000 |
+| `page` | int | 可选，从 1 开始，旧列表传 1 |
+| `page_size` | int | 可选，默认 100，上限 1000，旧列表传 1000。按组查询不受该分页上限限制 |
 | `assign_group_id` | int | 可选，配置页按一个规则组精确过滤，提供有效值后取消分页 |
 | `assign_group_ids` | string | 可选，传 JSON 编码的整数数组字符串，非空数组触发多组过滤并取消分页。不要传逗号串或重复的 `assign_group_ids[]` |
 
@@ -216,7 +235,11 @@ GET /fta/assign/rules/?bk_biz_id={{业务ID}}&assign_group_id={{规则组ID}}
 GET /fta/assign/rules/?bk_biz_id={{业务ID}}&assign_group_ids=%5B{{组ID甲}}%2C{{组ID乙}}%5D
 ```
 
-`data: AssignRule[]`，结构见[第 4 节](#models)。分页时读顶层 `_meta`，按组时没有该字段。单组和多组过滤**二选一**。多组传 `JSON.stringify(组ID数组)`，由请求层做一次 URL 编码。页面列表只请求第一页，滚动只追加渲染已加载的组。超过 1000 条时应按页取全或按组查询，不能把页面首屏当作整组底稿。
+`data: AssignRule[]`，结构见[第 4 节](#models)。单组和多组过滤**二选一**。多组传 `JSON.stringify(组ID数组)`，由请求层做一次 URL 编码。
+
+- 告警治理列表按 A1 的 ID 每批最多 60 个组请求 A2，只有一个组时用 `assign_group_id`。分批用于限制 URL 长度，不截断单组内的规则。
+- 编辑、保存和回读按单组取全。`needRes: true` 保留外层包装。若出现分页 `_meta`、重复 ID、错误归属或不完整规则，停止保存。A8 缺少有效的 `settings` 对象时也不能用空对象补齐。
+- 旧列表无组过滤时只请求第一页，滚动只追加渲染已加载的数据。禁止将这页、筛选结果或选中行直接作为整组底稿。
 
 以下为一条开启 AI 的规则在修改前的返回值。A2 返回由此类对象组成的数组，A9 直接返回对象。普通通知和标噪的字段见[规则字典](#models)。可用「组名 + 规则 ID」区分同组多条规则。
 
@@ -243,7 +266,7 @@ GET /fta/assign/rules/?bk_biz_id={{业务ID}}&assign_group_ids=%5B{{组ID甲}}%2
 ```
 
 <a id="a3"></a>
-### A3 · 新建规则组【R2 返回扩展】
+### A3 · 新建规则组
 
 **POST `/fta/assign/rule_groups/`** · `model.createAssignGroup`。
 
@@ -252,12 +275,14 @@ GET /fta/assign/rules/?bk_biz_id={{业务ID}}&assign_group_ids=%5B{{组ID甲}}%2
 ```
 
 - Body 必填 `bk_biz_id: int`、`name: string`。`priority: int` 在页面必填，后端可省略。`settings?: object` 默认 `{}`。页面不提交 `rules`。
-- 首组建议优先级为 100。已有组时，页面取首组优先级 `p`，若能被 5 整除则加 5，否则取 `p + 10 - p % 5`。建议值达到 10000 时留空等待输入。
-- 页面检查非空、部分 emoji 和优先级冲突。服务端在当前业务及全局组内校验组名及显式优先级唯一，组名不能以 `集成内置` 或 `Datalink BuiltIn` 开头。
-- 成功返回 `data: AssignGroup`。读取 `data.id` 跳转配置页。R2 同时取 `data.dispatch_config_version` 和 `data.edit_allowed`，创建请求无需传这两个字段。只要 A3 成功，后续即使取消编辑也会留下已创建的空组。
+- 首组建议优先级为 100。已有组时取最大优先级 `p`，能被 5 整除则加 5，否则取 `p + 10 - p % 5`。建议值不在 1–9999 时留空等待输入。
+- 前端检查组名非空、长度、表情及冲突。当前业务及可见全局组内，组名和显式优先级不得重复。组名不能以 `集成内置` 或 `Datalink BuiltIn` 开头。
+- 新版新建页要求至少一条规则。先 A5-v2 调试无 ID 草稿，确认后才调用 A3。成功返回 `data: AssignGroup`。核对业务、名称、真实组 ID、`dispatch_config_version` 和 `edit_allowed`，创建请求不传只读字段。
+- A3 和 A6-v2 是两次写入。A3 已成功但规则未保存时保留组 ID，重试前核对组仍为空且设置未变。A3 超时且无 ID 时先用 A1 核对，同名或同优先级只能提示可能已建组，不能据此认领并覆盖。
+- 旧入口在新建弹窗确认时直接创建，再跳转配置页。取消后续规则编辑不会撤销已创建的组。
 
 <a id="a4"></a>
-### A4 · 列表直接改名或改优先级
+### A4 · 旧列表直接改名或改优先级
 
 **PATCH `/fta/assign/rule_groups/{pk}/`** · `model.partialUpdateAssignGroup`。
 
@@ -268,7 +293,7 @@ GET /fta/assign/rules/?bk_biz_id={{业务ID}}&assign_group_ids=%5B{{组ID甲}}%2
 {"bk_biz_id": {{业务ID}}, "priority": {{新优先级}}}
 ```
 
-同 A3 的名称和优先级校验，排除当前组。未提交属性保持原值。返回 `data: AssignGroup`，随后刷新 A1、A2。配置页顶部的同名操作会带上草稿进入 A5-v2，确认后走 A6-v2。
+沿用 A3 的名称和优先级校验，排除当前组。未提交属性保持原值。返回 `data: AssignGroup`，随后刷新 A1、A2。新版告警治理的组名和优先级随整组草稿调试、保存，使用 `group_name` 和 `priority`。
 
 <a id="a7"></a>
 ### A7 · 删除规则组
@@ -280,7 +305,7 @@ GET /fta/assign/rules/?bk_biz_id={{业务ID}}&assign_group_ids=%5B{{组ID甲}}%2
 | Path | `pk` | int | 必填，要删除的规则组 ID |
 | Body | `bk_biz_id` | int | 页面封装补充的业务上下文 |
 
-若需预览删除效果，先向 A5-v2 传 `exclude_groups: [{{规则组ID}}]`。只有用户确认删除指定组后才发 A7。普通模拟即使带了排除项，也不允许调用 A7。A7 不接收 `exclude_groups` 或匹配结果。后端先删除该组全部规则，再将组标记为已删除并停用。页面无恢复入口。
+新版删组在确认前按 A2、A8 读取规则数和组信息，用户确认后重读核对。如有变更则中止，未变才调用 A7。后端删除该组全部规则，再将组标记为已删除并停用，页面无恢复入口。A5-v2 的 `exclude_groups` 仅影响模拟，A7 不接收排除列表或匹配结果。
 
 ```text
 DELETE /fta/assign/rule_groups/{{规则组ID}}/
@@ -290,7 +315,7 @@ DELETE /fta/assign/rule_groups/{{规则组ID}}/
 成功无业务对象，页面按请求成功判断，随后重新请求 A1、A2。原生删除响应可能是 204，Web AJAX 经过中间件处理后按成功包装读取，勿依赖返回的规则列表。
 
 <a id="a8"></a>
-### A8 · 查询一个规则组【R2 返回扩展】
+### A8 · 查询一个规则组
 
 **GET `/fta/assign/rule_groups/{pk}/`** · `model.retrieveAssignGroup`
 
@@ -301,7 +326,7 @@ GET /fta/assign/rule_groups/{{规则组ID}}/?bk_biz_id={{业务ID}}
 ```
 
 <a id="a9"></a>
-### A9 · 查询一条当前规则【R2 返回扩展】
+### A9 · 查询一条当前规则
 
 **GET `/fta/assign/rules/{pk}/`** · `model.retrieveAssignRule`
 
@@ -324,7 +349,7 @@ A2、A9 读取规则。A5-v2 和 A6-v2 的 `rules[]` 只提交下表的草稿字
 | `assign_group_id` | int | A2 返回，分派规则组 ID。与接收人的告警组 ID 属于不同资源 |
 | `is_enabled` | boolean | 可选，序列化器默认 false。页面新增行初始为 true。false 保留规则但跳过匹配 |
 | `user_groups` | int[] | 普通告警组 ID，来源 B1。通知或 ITSM 启用时必填。未开 AI 也未标噪时同样必填。纯 AI、纯噪声可传 `[]` |
-| `conditions` | Condition[] | 必填且至少一项，按原顺序匹配。R2 停用行仍须满足保存校验 |
+| `conditions` | Condition[] | 必填且至少一项，按原顺序匹配。停用行仍须满足保存校验 |
 | `actions` | AssignAction[] | 普通通知与处理套餐。建议显式提交，清空时传 `[]`。不得把 AI 或噪声作为普通动作写入 |
 | `dispatch_config` | DispatchConfig | 可选，AI 分析和噪声配置。省略与显式关闭含义不同，见 [4.4](#config-v2) |
 | `alert_severity` | int | 可选，默认 `0` 保持原样，`1` 致命、`2` 预警、`3` 提醒 |
@@ -364,24 +389,24 @@ A2、A9 读取规则。A5-v2 和 A6-v2 的 `rules[]` 只提交下表的草稿字
 | `upgrade_config.user_groups` | int[] | 升级组，按数组顺序逐级通知。启用后页面要求至少一组，不能与首次通知组重叠 |
 | `upgrade_config.upgrade_interval` | int | 分钟。启用时显式传正整数。关闭时页面可传 0。内部校验器的默认 60 不保证写回原 JSON，执行逻辑缺值取 0 |
 
-追加标签 `additional_tags[]` 的 `key: string` 和 `value: string` 必填，`display_key?: string`、`display_value?: string` 是展示文本，默认空串。编辑器支持 `key:value` 和 `key=value`，键值非空、分隔符只有一个、同一规则内键不能重复。普通标签提交 `key` 和 `value` 即可。后端拒绝尖括号、&、单双引号和反引号。
+追加标签 `additional_tags[]` 中的 `key`、`value` 为必填字符串，`display_key`、`display_value` 可选，展示文本为空时省略。新输入兼容 `key:value` 和 `key=value`，只切分首个分隔符，保留值中的后续分隔符。键值不能为空，同一规则内键不能重复。后端拒绝尖括号、&、单双引号和反引号。编辑已有行时保留未修改标签的原始键值、空白和非空展示名。
 
-**R2 保留普通动作**　`actions` 只放 `notice` 和 `itsm`。已有 ITSM 若为停用，必须显式带 `is_enabled:false`，避免仅提交类型和 ID 时恢复默认启用状态。仅增加 AI 时保留原通知、升级组、间隔、级别与标签。`display_key`、`display_value` 为空串时省略。
+**保留普通动作**　`actions` 只放 `notice` 和 `itsm`。关闭普通通知时保留停用动作及升级参数。已有 ITSM 若为停用，必须显式带 `is_enabled:false`，避免回存后恢复默认启用。仅增加 AI 时保留原通知、升级组、间隔、级别与标签。
 
 <a id="config-v2"></a>
-### 4.4 DispatchConfig【R2 双群与定向降噪】
+### 4.4 DispatchConfig · 双群与定向降噪
 
 以下路径相对 `rules[i].dispatch_config`。A2 和 A9 读取配置，A5-v2 和 A6-v2 提交同形对象。**规则开关、动作开关和历史裁决相互独立**。不要把调试的 `dispatch_result` 或详情快照的 `actions` 直接回填到表单。
 
-| JSON 字段 | 类型 | 表单映射（相对 `dispatchConfig`） | R2 约束与含义 |
+| JSON 字段 | 类型 | 告警治理规则模型 | 约束与含义 |
 | --- | --- | --- | --- |
-| `ai_analysis` | object 或 null | `aiAnalysis` | 关闭显式 AI 传 null。新开或重新配置时必须同时提供下面两类群 |
-| `ai_analysis.alert_chat_ids` | string[] | `aiAnalysis.alertChatIds` | **新增**。告警分析结果的企微群 ID，至少一个非空字符串 |
-| `ai_analysis.incident_chat_ids` | string[] | `aiAnalysis.incidentChatIds` | **新增**。故障分析结果的企微群 ID，至少一个非空字符串 |
-| `ai_analysis.user_groups` | int[] | 历史值原样保留 | **兼容旧数据**。禁止与双群混传。规则顶层 `user_groups` 和通知升级组继续使用整数 ID |
-| `noise` | boolean | `noise` | 显式配置内默认 false。为 true 时本行不能启用通知、ITSM 或 AI |
-| `noise_scopes` | string[] | `noiseScopes` | **新增**。只在标噪时传。可选 `dispatch`、`ai` 或两项，禁止 `[]`。新建打开时默认双选 |
-| `noise_remark` | string | `noiseRemark` | 标噪备注，可选，去首尾空白。显式提交配置时省略、传空串或关闭标噪均清空 |
+| `ai_analysis` | object 或 null | `ai` | 关闭显式 AI 传 null。新开或重新配置时必须同时提供两类群 |
+| `ai_analysis.alert_chat_ids` | string[] | `ai.alertChatIds` | 告警分析结果的企微群 ID，至少一个非空字符串 |
+| `ai_analysis.incident_chat_ids` | string[] | `ai.incidentChatIds` | 故障分析结果的企微群 ID，至少一个非空字符串 |
+| `ai_analysis.user_groups` | int[] | `ai.legacy.user_groups` | 原 ID 下历史配置可保留，禁止与双群混写。规则顶层告警组和升级组仍为整数 ID |
+| `noise` | boolean | 是否有 `noise` 对象 | 显式配置内默认 false。为 true 时本行不能启用通知、ITSM 或 AI |
+| `noise_scopes` | string[] | `noise.scopes` | 只在标噪时传。可选 `dispatch`、`ai` 或两项，禁止 `[]`。新建打开时默认双选 |
+| `noise_remark` | string | `noise.remark` | 可选，去首尾空白。显式提交配置时省略、传空串或关闭标噪均清空 |
 
 双群分别去首尾空白、按首次出现顺序去重，两个类别独立保留。同一数组含空白项、数字，或任一数组缺失、为空都要拒绝。使用企微群原始字符串 ID，不能传群名、逗号拼接串、普通告警组 ID 或 C2 的「渠道 + 组 ID」。不自行设置固定长度，未解析名称时展示 ID。
 
@@ -398,7 +423,7 @@ A2、A9 读取规则。A5-v2 和 A6-v2 的 `rules[]` 只提交下表的草稿字
 
 #### 省略、关闭与历史值迁移
 
-| 传值或场景 | R2 行为 |
+| 传值或场景 | 写入结果及兼容要求 |
 | --- | --- |
 | 省略整个 `dispatch_config` | 同业务、同组、同 ID 保留原扩展配置。新增行默认关闭。其他普通字段没有这一保留保证 |
 | `dispatch_config:{}` | 清除 AI 与标噪，仍需通过普通告警组校验 |
@@ -410,18 +435,21 @@ A2、A9 读取规则。A5-v2 和 A6-v2 的 `rules[]` 只提交下表的草稿字
 <a id="mapping"></a>
 ### 4.5 表单回填与提交映射
 
-接口返回保留下划线键，表单使用驼峰键时按下表映射。只转换已知的结构字段。保留 `settings` 的其他键、条件的 `field` 和 `value`、字符串规则 ID、动作原因字典、接收人和渠道等动态键的原文。
+以下对应 [告警治理规则模型](../src/trace/pages/alarm-governance/typings/index.ts)和[转换函数](../src/trace/pages/alarm-governance/transform.ts)。请求字段保持接口的下划线命名，不能把页面模型直接序列化发送。
 
-| 读取位置 | 表单值 | 提交位置和注意事项 |
+| 读取位置 | 页面模型 | 提交位置和注意事项 |
 | --- | --- | --- |
-| 组 `id` / `name` / `priority` | 目标组 ID、组名、优先级 | `assign_group_id` / `group_name` / `priority`。创建组时使用 `name` |
-| 组 `settings.public_conditions` | 统一条件开关 | 合并回原 `settings`，将实际条件写到每一行 |
-| 规则 `id` / `is_enabled` | `id` / `isEnabled` | 原 ID 保留，新增或复制省略 ID。保留 false |
-| `user_groups` / `alert_severity` | `userGroups` / `alertSeverity` | 顶层普通告警组和等级调整，保留空数组与 0 |
-| `actions[]` 中的 `notice` | `upgradeConfig.noticeIsEnabled`，另取动作内的升级配置 | 通知开关回到动作 `is_enabled`，升级开关回到 `upgrade_config.is_enabled`。无通知动作时勿自动补启用的通知 |
-| `actions[]` 中的 `itsm` | 套餐 ID 与流程开关 | `action_id` 与 `is_enabled` 同时保留，禁用流程不能被回存为启用 |
-| `conditions` / `additional_tags` | 条件数组 / `additionalTags` | 保留顺序和字符串类型，勿仅因候选项缺失清空原值 |
-| `dispatch_config` | `dispatchConfig`，子字段见 [4.4](#config-v2) | 明确区分省略、空对象和内部 null。复制时独立复制双群和方向数组 |
+| 组 `id` / `name` / `priority` | `group.id` / `group.name` / `group.priority` | `assign_group_id` / `group_name` / `priority`。创建组时使用 `name` |
+| 组 `settings` | `group.settings` | 合并回原对象，保留 `public_conditions` 及页面不认识的键 |
+| 规则 `id` / `is_enabled` | `id` / `enabled` | 原 ID 保留，新增或复制省略 ID。明确写回 false |
+| `user_groups` / `alert_severity` | `teams` / `severity` | 顶层普通告警组和等级调整，保留空数组与 0 |
+| `actions[]` 中的 `notice` | `notice.enabled`、`notice.upgrade` | 映射 `is_enabled` 和 `upgrade_config`。回填 `actions:[]` 时勿自动补启用的通知 |
+| `actions[]` 中的 `itsm` | `process.id`、`process.enabled` | `action_id` 与 `is_enabled` 同时保留 |
+| `conditions[]` 的 `field / method / value / condition` | `field / method / values / join` | 保留条件顺序、AND/OR、空串及自定义字段。候选项缺失时保留原值 |
+| `additional_tags[]` | `tags[]` 的 `key / value / displayKey / displayValue` | 展示名映回 `display_key / display_value`。仅修改属性无需额外开启通知 |
+| `dispatch_config` | `ai`、`noise` 及 `omitDispatchConfig` | 明确区分省略、空对象和内部 null，见 [4.4](#config-v2)。复制时单独复制双群和方向数组 |
+
+`dispatch` 是页面派生状态。标噪前暂存的 `noise.previous` 只在本次编辑内生效。取消标噪时恢复先前的动作配置，保留期间修改的条件、状态和组归属，重新校验。临时键、快照、只读角色和展示用的裁决字段均不提交。
 
 首次打开、复制、撤销、批量修改、空行判断及离开前的变更检查均应覆盖双群、方向、备注和开关。只改备注或仅把 true 改成 false 也要标记已修改。规则加载出错时保留草稿并禁止提交，不能创建一个空白行冒充已加载的组。
 
@@ -512,9 +540,9 @@ A2、A9 读取规则。A5-v2 和 A6-v2 的 `rules[]` 只提交下表的草稿字
 
 <a id="debug"></a>
 <a id="a5-v2"></a>
-## 5. A5-v2 · 效果调试【新增】
+## 5. A5-v2 · 效果调试
 
-**POST `/fta/assign/rule_operate/match_debug_v2/`** · 建议绑定 `assign.matchDebugV2`，基线尚未注册。只模拟，不写规则、不发通知、不调用 BKFara。
+**POST `/fta/assign/rule_operate/match_debug_v2/`** · `assign.matchDebugV2` · 已在 [assign 模块](../src/monitor-api/modules/assign.js) 注册。只模拟，不写规则、不发通知、不调用 BKFara。
 
 | 输入方式 | Body 与默认值 |
 | --- | --- |
@@ -547,7 +575,7 @@ A2、A9 读取规则。A5-v2 和 A6-v2 的 `rules[]` 只提交下表的草稿字
 }
 ```
 
-**不要将模拟排除接到删组回调。** 当前抽屉 `excludeGroups` 非空时，`handleSave` 会调用 A7。普通预览中的 `exclude_groups` 不应导致任何写操作。
+**模拟排除与删组分开处理。** 新版全局调试只调用 A5-v2。旧版抽屉的 `excludeGroups` 非空时，`handleSave` 会调用 A7，不能把普通预览接入该删除流程。
 
 ### 5.2 响应与计数
 
@@ -588,24 +616,26 @@ A2、A9 读取规则。A5-v2 和 A6-v2 的 `rules[]` 只提交下表的草稿字
 | `rules[].alerts` | DebugAlert[] | 生效、部分生效及按原逻辑命中的样本 |
 | `rules[].suppressed_alerts` | DebugAlert[] | 条件命中但整条规则未生效，不计入 `alerts_count`。禁用、未匹配不属于压制 |
 
-`alerts_count` 为 0 时仍要允许展开压制原因。两个样本数组都为空只说明本次样本无对应记录。统计受影响告警数时按字符串 `id` 去重。调试失败要展示错误并保留原草稿，不能显示零命中。
+`alerts_count` 为 0 时仍要允许展开压制原因。两个样本数组都为空只说明本次样本无对应记录。统计生效影响范围时按 `alerts` 内的字符串告警 ID 跨行去重。完全被压制的记录另计。调试失败保留草稿并展示错误，不能显示零命中。
 
 ### 5.3 生效动作与压制原因
 
 以下相对 `rules[].alerts[]` 或 `rules[].suppressed_alerts[]`。同一告警的不同命中行共享最终 `dispatch_result`，本条动作和方向可能不同。
 
-| 样本字段 | 类型 | R2 解读 |
+| 样本字段 | 类型 | 读取方式 |
 | --- | --- | --- |
 | `id` | string | 告警 ID，点击跳转到告警中心。区别于规则、规则组的整数 ID |
 | `alert_name` / `content` | string | 告警名、事件描述，缺少描述时可为空 |
 | `origin_severity` / `severity` | int | 匹配前与重算后的严重级别 |
 | `metrics` | object[] | `id: string` 为指标标识，`name?: string 或 null` 为翻译出的名称，展示时可回退到 ID |
-| `assign_mode` | string[] | 样本当时的通知来源。有策略但未指定来源时按 `only_notice`，无策略按 `by_rule`。动态分组按当前数据展开 |
-| `action_types` | string[] | 本条生效的 `notice`、`itsm`、`ai_analysis`、`noise`，仅变更属性时可为空 |
+| `assign_mode` | string[] | 样本策略允许的通知来源。有策略但未指定时按 `only_notice`，无策略按 `by_rule`。它不能替代 D1 的 `notification.source` 或 D3 的执行结果 |
+| `action_types` | string[] | 本条生效的 `notice`、`itsm`、`ai_analysis`、`noise`。仅调整属性或兼容旧规则时可为空，空数组不能证明普通通知已被分派接管 |
 | `suppressed_actions` | object | 未生效动作 → 原因码。可与生效动作并存 |
 | `noise_scopes` | string[] | 本条实际生效的拦截方向，可能少于规则配置 |
 | `suppressed_noise_scopes` | object | 本条未生效的方向 → 原因码。只拦一项时仍可解释另一项 |
-| `dispatch_result` | object | 整条告警的最终结果，字段与 [D1 的裁决](#result-v2)共用。新版即使双向拦截，`noise` 仍为 false |
+| `dispatch_result` | object | 单条告警跨规则合并后的裁决。只读取这里实际返回的方向及 AI 结果，详见 [D1 裁决规则](#result-v2)。负责人组和流程属于 D1 的 `matched_rule_info`，不从这里取 |
+
+以 `alerts` 和 `suppressed_alerts` 区分整条规则的命中状态。`alerts` 中若部分动作或方向被压制，要同时解释生效项和原因。仅有属性变更、未返回生效动作时可显示「已命中，未返回生效动作」。调试按当前规则展开动态分组，不会修改原告警快照。告警时间缺失时显示 `--`，不能拿采样时间或 D1 的匹配时间代替。
 
 以 [4.6 完整草稿](#draft-v2) 为例。假设本次只抽到一条告警，允许按规则分派，高组两行和低组通知均满足条件。按相同告警 ID 核对三个位置。
 
@@ -620,6 +650,11 @@ A2、A9 读取规则。A5-v2 和 A6-v2 的 `rules[]` 只提交下表的草稿字
 ```text
 {
   "id": "{{告警ID}}",
+  "alert_name": "{{告警名称}}",
+  "content": "{{告警内容}}",
+  "metrics": [{"id": "{{指标ID}}", "name": "{{指标名称}}"}],
+  "origin_severity": {{调整前等级}},
+  "severity": {{调整后等级}},
   "assign_mode": ["by_rule"],
   "action_types": [],
   "suppressed_actions": {"notice": "noise_won"},
@@ -662,11 +697,11 @@ A2、A9 读取规则。A5-v2 和 A6-v2 的 `rules[]` 只提交下表的草稿字
 
 <a id="save"></a>
 <a id="a6-v2"></a>
-## 6. A6-v2 · 整组保存与回读【新增】
+## 6. A6-v2 · 整组保存与回读
 
-**POST `/fta/assign/rule_operate/batch_update_v2/`** · 建议绑定 `assign.batchUpdateV2`，基线尚未注册。只写一个已存在的组。新组先 A3，拿到真实 ID 并确认版本。
+**POST `/fta/assign/rule_operate/batch_update_v2/`** · `assign.batchUpdateV2` · 已在 [assign 模块](../src/monitor-api/modules/assign.js) 注册。一次只写一个已存在的组。新组确认后先 A3，拿到真实 ID 并检查版本。
 
-| Body 字段 | 类型 | R2 写入约定 |
+| Body 字段 | 类型 | 写入约定 |
 | --- | --- | --- |
 | `bk_biz_id` | int | 必填，与组所属业务一致 |
 | `assign_group_id` | int | 必填，不能传 null。调试可以临时建组，保存必须使用真实组 |
@@ -675,7 +710,15 @@ A2、A9 读取规则。A5-v2 和 A6-v2 的 `rules[]` 只提交下表的草稿字
 | `settings` | object | 可选，省略写成 `{}`。以原组设置为基础合并修改，保留 `public_conditions` 等键 |
 | `rules` | AssignRule[] | **页面必须显式传完整数组**，包括未改和停用行。后端缺省 `[]` 会删除整组原规则。用户确认清空后才可提交空数组 |
 
-**请求体使用 [4.6 完整草稿](#draft-v2)**。调试通过后由用户确认。保存时去掉采样时间、数量和 `exclude_groups`。调试结果属于展示数据，不要把结果里的 `rules` 数组当作请求。
+**请求体使用 [4.6 完整草稿](#draft-v2)**。A5-v2 与 A6-v2 复用同一份组数据，除新建后补入组 ID 外，草稿变化须重新预览。A6-v2 去掉采样时间、数量和 `exclude_groups`，不能用含 `alerts`、`is_changed`、`suppressed_alerts`、`dispatch_result` 的调试结果回写。
+
+| 操作 | 确认时机与请求顺序 |
+| --- | --- |
+| 单独全局调试 | 仅 A5-v2。修改时间范围也只重新查询 |
+| 列表启停或删除单条规则 | 气泡确认后才读取完整组，依次预览、核对基线、写入和回读。取消时不提交 |
+| 编辑规则、配置组或跨组批改 | A5-v2 返回后查看影响摘要，确认后逐组 A6-v2 并回读 |
+| 新建组 | A5-v2 无 ID 草稿 → 确认 → A3 → 检查已分配组 → A6-v2 → 回读 |
+| 删除整个组 | 按 [A7](#a7) 二次核对组并删除。与提交 `rules:[]` 清空组内规则分开处理 |
 
 ### 6.1 成功响应
 
@@ -699,10 +742,10 @@ A2、A9 读取规则。A5-v2 和 A6-v2 的 `rules[]` 只提交下表的草稿字
 ### 6.2 提交前检查与保存后回读
 
 1. A2 按组取完整列表。拒绝把失败、分页、搜索结果或选中行当作整组。按原 ID 合并改动，检查所有已有 ID 都属于当前业务和组且无重复。**原 ID 集合减去保留 ID 集合**必须恰好等于主动删除项，错误 ID 未必会触发后端报错。
-2. `handleStartDebug` 生成完整草稿，`getRuleMatchDebug` 用 A5-v2 预览。用户确认后 `handleSave` 用 A6-v2 保存这份草稿，不能把 `alerts`、`is_changed`、`suppressed_alerts`、`dispatch_result` 等展示字段带回。
-3. 校验返回的业务和组 ID。核对删除集合，不按返回顺序给新增行配 ID。
-4. 按返回业务、组 ID 调 A2，再 [A8 单组](#a8)。用完整规则重建表格，核对 ID、双群、单向或双向、备注、普通动作和组设置后才更新本地基线。失败、超时或不一致时保留草稿并提示未确认，先回读再决定是否重试。
-5. 跨组批改按 `assign_group_id` 分组取全、合并、逐组调试保存和核验。发现外部变更先重读合并。保留已成功组，只处理未确认组。当前抽屉只取 `ruleGroupsData[0]`，不能一次塞入多组。旧 CSV 缺失扩展字段，导入前需提示丢失风险。
+2. [保存流程](../src/trace/pages/alarm-governance/services/save.ts)由 `previewEntry` 记录预览过的完整草稿。`commitEntry` 在写入前核对草稿、权限和组基线。发现外部变更时先重读、合并再预览。两次请求之间仍有并发窗口，客户端复查无法提供原子写入保证。
+3. 校验返回的业务和组 ID。核对 `aborted_rules` 与用户主动删除的 ID 集合，不按返回顺序给新增行配 ID。
+4. 按组并行读 A2 和 [A8](#a8)。用完整规则重建表格，核对 ID、双群、方向、备注、普通动作和组设置。回读通过后才更新本地基线。
+5. 跨组批改按 `assign_group_id` 分组取全、合并、逐组预览和核验。各组预览分别替换一个组，影响数不能相加当作联合调试结果。失败保留成功组，只处理未确认组。详见[异常恢复](#protocol)。
 
 ```text
 GET /fta/assign/rules/?bk_biz_id={{响应中的业务ID}}&assign_group_id={{响应中的规则组ID}}
@@ -715,23 +758,24 @@ GET /fta/assign/rule_groups/{{响应中的规则组ID}}/?bk_biz_id={{响应中�
 | A2 的原有行 | 原 ID 未变，普通通知、流程开关、升级、级别和标签与预期一致 | 排查是否丢失 false、空数组或误删未选中的规则 |
 | A2 的 AI 与降噪行 | 双群分别去重、拦截方向不扩大、备注保留或按用户意图清除 | 检查原始响应和表单映射，不能回退旧接口写入 |
 | A8 的组属性 | 组名、优先级、原有设置和本次修改均符合预期 | 先确认其他编辑者的更改，再合并草稿 |
-| 响应超时或回读失败 | 状态为「保存结果未确认」 | 先回读。直接重发含无 ID 新行的原请求可能重复创建或替换行 |
+| A6-v2 超时或回读失败 | 重读后按原 ID、删除项、各新增行内容及组属性核对，确认已落库则不再发送 | 无法确认时保留草稿和已知回执。直接重发含无 ID 新行的请求可能重复创建或替换行 |
 
 <a id="history"></a>
 ## 7. 告警详情、流转记录和普通通知任务
 
-在告警详情「视图」的「维度分析」和「告警流转记录」之间增加「分派和通知」。进入详情复用 D1，按处理方式展开当时的规则及原因。查看流转记录走 D2，普通通知才用 D3 取执行明细。告警列表不逐行请求详情。
+R3 的目标入口为「告警中心 → 告警详情 → 视图 → 告警治理」，放在「维度分析」和「告警流转记录」之间。保留现有默认页签和右侧 AI 面板。**首屏只复用已加载的 D1**，不在告警列表逐行加载详情。D2 在查看流转记录时请求，D3 只查普通通知任务。本节描述接口契约，当前配置页的实现不代表详情页已完成接入。
 
 | 要回答的问题 | 数据来源 |
 | --- | --- |
 | 现在如何配置 | [A2](#a2) 或 [单条 GET](#a9) 的 `dispatch_config` |
 | 这份草稿对历史样本会怎样 | [A5-v2](#a5-v2) 的 `rules[].alerts`、`suppressed_alerts` |
-| 告警当时匹配了什么 | D1 的 `extra_info.dispatch_evaluation` 及 `extra_info.matched_rule_info.matched_rules` |
+| 告警当时是否匹配、何时命中各组 | D1 的 `extra_info.dispatch_evaluation.status`、`evaluated_at` 以及 `extra_info.matched_rule_info.matched_rules[].matched_at` |
 | 当时配置了哪些动作，最终哪些生效 | D1 的 `extra_info.matched_rule_info.rule_snaps` 保存历史配置，`extra_info.matched_rule_info.dispatch_result` 保存最终裁决 |
+| 建档时普通通知选了哪些组 | D1 的 `extra_info.dispatch_evaluation.notification`。即使只命中 AI 或噪声也要单独核对 |
 | 普通通知执行得怎样 | D2 的通知流水 → D3 的接收人、渠道与子任务状态。上述接口均不能证明 AI 结果已送达 |
 
 <a id="d1"></a>
-### D1 · 告警详情【R2 返回扩展】
+### D1 · 告警详情【R3 返回扩展】
 
 **GET `/fta/alert/v2/alert/detail/`** · `alert_v2.alertDetail` · 已有接口。Query 必填 `bk_biz_id: int`、`id: string`。可选 `ownership_only: boolean` 默认 false，true 时仅返回归属，无法读取裁决。调用时传查询对象，不能只传裸 ID。
 
@@ -739,7 +783,7 @@ GET /fta/assign/rule_groups/{{响应中的规则组ID}}/?bk_biz_id={{响应中�
 GET /fta/alert/v2/alert/detail/?bk_biz_id={{业务ID}}&id={{告警ID}}
 ```
 
-以下为 [4.6 草稿](#draft-v2) 保存后，另一条同条件新告警的 `data` 节选。`dispatch_evaluation` 和 `matched_rule_info` 在详情中是同级字段。对照 [5.3 调试结果](#debug)，新增标噪行已有服务端 ID，低组通知即使被压制也可从快照查看。快照的键使用规则 ID 的字符串形式。
+以下为 [4.6 草稿](#draft-v2) 保存后，另一条同条件新告警的 `data` 节选。`dispatch_evaluation` 和 `matched_rule_info` 在 `extra_info` 下同级。`notification.source="suppressed"` 说明普通通知被拦截。对照 [5.3 调试结果](#debug)，新增标噪行已有服务端 ID，低组通知即使被压制也可从快照查看。
 
 ```text
 {
@@ -747,15 +791,27 @@ GET /fta/alert/v2/alert/detail/?bk_biz_id={{业务ID}}&id={{告警ID}}
   "bk_biz_id": {{业务ID}},
   "extra_info": {
     "strategy": {"notice": {"options": {"assign_mode": ["by_rule"]}, "user_groups": {{策略组ID数组}}}},
-    "dispatch_evaluation": {"status": "matched", "evaluated_at": {{匹配秒或null}}},
+    "dispatch_evaluation": {
+      "status": "matched",
+      "evaluated_at": {{整轮评估秒或null}},
+      "notification": {"source": "suppressed", "user_groups": [], "follow_groups": []}
+    },
     "matched_rule_info": {
       "history_complete": true,
+      "notice_appointees": [],
+      "follow_groups": [],
+      "notice_upgrade_user_groups": [],
+      "itsm_actions": {},
+      "severity": 0,
+      "additional_tags": [],
+      "group_info": {"group_id": {{规则组ID}}, "group_name": "{{当时组名}}"},
       "matched_rules": [
         {
           "rule_id": {{已有规则ID}},
           "group_id": {{规则组ID}},
           "group_name": "{{当时组名}}",
           "priority": {{当时优先级}},
+          "matched_at": {{高组首次命中秒}},
           "action_types": ["ai_analysis"],
           "suppressed_actions": {}
         },
@@ -764,6 +820,7 @@ GET /fta/alert/v2/alert/detail/?bk_biz_id={{业务ID}}&id={{告警ID}}
           "group_id": {{规则组ID}},
           "group_name": "{{当时组名}}",
           "priority": {{当时优先级}},
+          "matched_at": {{高组首次命中秒}},
           "action_types": ["noise"],
           "suppressed_actions": {},
           "noise_scopes": ["dispatch"],
@@ -774,6 +831,7 @@ GET /fta/alert/v2/alert/detail/?bk_biz_id={{业务ID}}&id={{告警ID}}
           "group_id": {{低组ID}},
           "group_name": "{{低组名称}}",
           "priority": {{低组优先级}},
+          "matched_at": {{低组首次命中秒}},
           "action_types": [],
           "suppressed_actions": {"notice": "noise_won"}
         }
@@ -815,9 +873,17 @@ GET /fta/alert/v2/alert/detail/?bk_biz_id={{业务ID}}&id={{告警ID}}
 }
 ```
 
+<a id="d1-time"></a>
 #### 匹配状态与时间
 
-先读 `extra_info.dispatch_evaluation.status: string`。`evaluated_at: int 或 null` 为 Unix 秒，展示时标明时区。缺失时显示「匹配时间未知」，不代入告警产生时间、流水写入时间或请求时间。
+先读 `extra_info.dispatch_evaluation.status`，再分别展示整轮评估和每组首次命中时间。两类时间均为 Unix 秒，转换为毫秒后展示日期和时区。
+
+| 位置（相对 `extra_info`） | 类型 | 含义与缺失处理 |
+| --- | --- | --- |
+| `dispatch_evaluation.evaluated_at` | int 或 null | 整轮评估时间。无值时显示「评估时间未知」 |
+| `matched_rule_info.matched_rules[].matched_at` | int，可缺省 | 建档时该组首次命中条件的时间。生效和被压制的行都可有。同一组的命中时间相同，不同组也可能相同。缺失时显示「组匹配时间未知」 |
+
+组匹配时间不会因调试、重新通知、升级、修改策略或刷新页面变化。禁止用整轮时间、告警产生时间、流水时间或当前时间补组时间。D1 请求失败、无权限和已请求成功但无历史字段分别处理。
 
 | `status` | 解释与处理 |
 | --- | --- |
@@ -827,36 +893,43 @@ GET /fta/alert/v2/alert/detail/?bk_biz_id={{业务ID}}&id={{告警ID}}
 | `not_executed` | 未执行，例如屏蔽托管 |
 | `unknown` 或字段缺失 | 结果未知。只展示实际留存的事实，不推断当时的优先级、时间或裁决 |
 
-基线后端对缺少状态的旧数据，在 `matched_rule_info.rule_snaps` 或 `group_info` 非空时可补 `matched`，否则补 `unknown`。`shield_end_close` 优先补 `not_executed`，补出的时间为 null。前端沿用实际返回，不再次推断。
+旧告警可能只保留部分配置快照。即使有快照也不能据此伪造 `status`、命中时间或最终裁决。组版本 `dispatch_config_version` 只用于配置接口能力判断。
 
 <a id="result-v2"></a>
 #### 命中与最终裁决
 
-以下路径相对 `extra_info.matched_rule_info`。历史记录可能缺少整个对象或子字段。调试样本也使用下表的 `dispatch_result` 结构。
+以下路径相对 `extra_info.matched_rule_info`。历史数据可能缺少整个对象或部分字段。调试样本只共用 `dispatch_result` 的裁决字段，不能从中读取 D1 的负责人、关注组或流程字典。
 
 | 路径 | 类型 | 读取方式 |
 | --- | --- | --- |
 | `history_complete` | boolean? | false 提示「部分规则历史不可用」，仍展示已记录的最终裁决 |
 | `matched_rules[]` | object[] | `rule_id/group_id/priority` 为 int，`group_name` 为 string。历史组名和优先级**取该条命中**，不能用当前组或快照补算 |
-| `matched_rules[].action_types` / `suppressed_actions` | string[] / object | 生效动作与被压制动作原因。仅旧属性变更时可显示「已命中，无生效动作」 |
-| `matched_rules[].noise_scopes` / `suppressed_noise_scopes` | string[]? / object? | **R2** 本条实际拦截方向和未生效方向 → 原因。可能两项同时出现，[原因码同 A5-v2](#a5-v2) |
-| `dispatch_result.noise` | boolean | 历史 true 表示旧全局阻断，沿用历史手工操作限制。**新版即使双向拦截仍为 false**，定向降噪本身不禁用手工操作 |
-| `dispatch_result.noise_scopes` | string[]? | **R2** 整条告警实际拦截方向。已取得新版裁决时缺省表示无定向拦截，整个结果缺失表示信息不足 |
-| `dispatch_result.ai_analysis` | object 或 null | 非空时按类别取合并去重的 `alert_chat_ids: string[]`、`incident_chat_ids: string[]`。兼容已有 `user_groups: int[]`，可能与双群并存于结果中 |
+| `matched_rules[].matched_at` | int? | [本组首次命中时间](#d1-time)，包括被压制的行 |
+| `matched_rules[].attributes_selected` | boolean? | 配置了级别调整或追加标签时可返回。true 表示入选属性裁决层，false 表示未入选，缺失表示未知。不能逐项断定某个级别或标签最终被采纳 |
+| `matched_rules[].action_types` / `suppressed_actions` | string[] / object | 生效动作及被压制动作的原因。空动作数组不能用来判断属性入选、通知接管或送达 |
+| `matched_rules[].noise_scopes` / `suppressed_noise_scopes` | string[]? / object? | 本条实际拦截方向及未生效方向的原因，两者可同时出现。[原因码同 A5-v2](#a5-v2) |
+| `dispatch_result.noise_scopes` | string[]? | **非空方向优先**。出现 `dispatch` 表示拦截分派，出现 `ai` 表示拦截自动分析。即便同时有 `noise:true`，也只按方向解释 |
+| `dispatch_result.noise` | boolean | 方向缺失或为空且此值为 true 才按旧全局阻断处理，沿用历史手工操作限制。定向降噪本身不禁用手工操作 |
+| `dispatch_result.ai_analysis` | object 或 null | 非空时按类别取合并去重的 `alert_chat_ids: string[]`、`incident_chat_ids: string[]`。历史 `user_groups: int[]` 可与双群并存于裁决结果中 |
 | `rule_snaps` | object | 字符串规则 ID → 当时配置。包含历史留存的被压制行 |
 | `group_info` | object | 代表组的 `group_id: int`、`group_name: string`，不可用于枚举所有命中组 |
 | `notice_appointees` / `follow_groups` | int[] | 分派的负责人告警组、关注组，尚不能证明人员收到通知 |
 | `notice_upgrade_user_groups` | 数组 | 兼容的升级组字段，可能为空。核对当时升级设置看快照中的通知动作，实际执行看流水 |
-| `itsm_actions` | object | 字符串套餐 ID → 告警组 ID 整数数组 |
-| `severity` / `additional_tags` | int / object[] | 0 表示没有新的级别调整。最终告警级别读详情顶层 `severity`。标签项含 `key`、`value` |
+| `itsm_actions` | object | 字符串套餐 ID → 告警组 ID 整数数组。`{"42":[]}` 表示选中流程 42，关联组数组为空 |
+| `severity` / `additional_tags` | int / object[] | 0 表示没有新的级别调整。最终级别读详情的 `data.severity`，标签按实际结果展示，不能用后续低层规则覆盖 |
 
-**AI 为 null 时的判断顺序**　先确认存在有效裁决，再检查旧全局阻断与 `ai` 方向。未被拦截且 `ai_analysis` 为 null 时，检查 `matched_rule_info.additional_tags` 是否有 `key="is_ai_analyze"` 且 `value="true"`（字符串）。有则显示「历史 AI 标签，无双群快照」，否则显示「沿用 BKFara 默认策略」。有双群只表示分析规则已生效，不显示分析完成或发送成功。
+**先判定阻断方向，再解释 AI。** 整份 `dispatch_result` 缺失时显示裁决信息不足。已取得有效结果、没有非空方向且 `noise:false` 时，表示没有降噪拦截。例如 `{"noise":true,"noise_scopes":["dispatch"]}` 只拦截分派，AI 仍单独判断。
+
+1. AI 被拦截时显示「AI 分析已被降噪拦截」，即使 `ai_analysis:null` 也不显示默认分析。
+2. 未被拦截且 `ai_analysis` 为对象时，分开展示告警群、故障群和历史告警组，不能据此声称分析完成或发送成功。
+3. 未被拦截且 `ai_analysis` 明确为 null 时，检查 `matched_rule_info.additional_tags` 中是否有 `{"key":"is_ai_analyze","value":"true"}`。有则显示「历史 AI 标签，无双群快照」，否则显示「沿用 BKFara 默认策略」。字段缺失不推断为 null。
 
 #### 展开快照与对比当前配置
 
 1. 从每条命中取 `rule_id`，按 `extra_info.matched_rule_info.rule_snaps[String(rule_id)]` 关联。条件优先读 `configured_conditions`，缺少时读 `conditions`。外层 `extra_info.rule_snaps` 可能只存生效规则，不能替代这里的历史快照。
 2. 保留快照中的普通通知和 ITSM 动作。将历史扩展动作按下表转换到可比结构，再比较当前规则。忽略升级进度等运行时字段。
-3. 用户展开对比时才按业务和规则 ID 请求 [`retrieveAssignRule`](#a9)，用返回的 **当前** `assign_group_id` 请求 [A8](#a8)。当前组名和优先级仅用于比较，不覆盖历史。区分变更、无权限、当前配置不可用与已删除。单次 404 也可能是归属不匹配，只有明确删除证据才标记已删除。
+3. 展开对比时，具备查看权限才用业务 ID 和规则 ID 请求 [A9](#a9)，再按返回的**当前** `assign_group_id` 请求 [A8](#a8)。历史组名、优先级仍以命中记录为准。规则换组时同时显示原组与当前组。跳转 `#/trace/alarm-governance/edit/:id` 使用当前组 ID，并保留业务上下文。
+4. 当前配置不可读、无权限和已删除分别提示。单个 404 不能证明删除。动态分组仅保留展开后的主机集合时，也不能据此断言规则已变更。无管理权限时只展示可读信息，单行查询失败不影响其他卡片。切换业务或告警后清空展开状态，丢弃不属于当前业务与告警 ID 的异步结果。
 
 快照普通字段沿用[规则字典](#models)。`id` 为规则 ID，`assign_group_id` 为当时组 ID，`is_enabled` 为规则开关。条件保留 `field`、`method`、`value`、`condition`。`user_groups`、`user_type`、`alert_severity` 和 `additional_tags` 分别表示原接收组、角色、等级调整和追加标签。对比时区分字段缺失和显式空值。
 
@@ -866,21 +939,107 @@ GET /fta/alert/v2/alert/detail/?bk_biz_id={{业务ID}}&id={{告警ID}}
 | `noise` | `noise_scopes`、`remark` | `dispatch_config.noise=true`、`dispatch_config.noise_scopes`、`dispatch_config.noise_remark` |
 | `notice`、`itsm` | 普通动作开关、升级配置、套餐 ID | `actions[]`，首次组仍取规则顶层 `user_groups` |
 
-#### 普通通知来源
+<a id="d1-notification"></a>
+#### 建档时的普通通知来源
 
-读 `extra_info.strategy.notice.options.assign_mode: string[]` 和 `extra_info.strategy.notice.user_groups: int[]`。先检查历史 `noise=true`，再检查最终 `noise_scopes` 是否含 `dispatch`。已拦截时不展示默认组回退。未拦截时按下表解释。独立订阅仅在来源可确认时单列，不靠人员重合推断。
+优先读取 `extra_info.dispatch_evaluation.notification`。该对象与 `status`、`evaluated_at` 同级，可整项缺失。即使命中 AI 或降噪也要独立展示普通通知来源。后续通知、升级或恢复可能重新匹配，订阅另行合并，实际执行查 [D2](#d2) 和 [D3](#d3)。
 
-| 当时的来源 | 普通通知的解释 |
+| 字段 | 类型 | 读取规则 |
+| --- | --- | --- |
+| `source` | string | 取下表四种来源。缺失或未知时只展示已知事实 |
+| `user_groups` | int[] | 普通通知的负责人告警组 ID。明确的空数组表示此类未选组 |
+| `follow_groups` | int[] | 分派关注组 ID。与负责人分开展示，只有关注组也算选中了通知对象 |
+
+| `source` | 建档时的决定 | 展示与回退 |
+| --- | --- | --- |
+| `strategy` | 选用策略原生通知 | 展示策略通知组。明确为空时提示「策略未配置可用通知组」 |
+| `dispatch` | 分派接管普通通知 | 展示负责人和关注组。两数组均为空时提示「分派已接管，未选中普通通知组」。可能仅命中 ITSM 或由历史空动作接管，不回退策略组 |
+| `none` | 未选中分派通知，且无策略默认通知来源 | 显示「未选中普通通知来源」，不补策略组 |
+| `suppressed` | 分派方向被拦截，或存在旧全局阻断 | 显示「普通通知已被降噪拦截」，不回退策略组，不据此隐藏独立订阅 |
+
+**未命中但有策略通知的 D1 节选。** 下例仍应列出策略组 20 和 21。若策略仅允许按规则分派且未命中，则以服务端返回的 `source:"none"` 和两个空数组为准。
+
+```json
+{
+  "extra_info": {
+    "dispatch_evaluation": {
+      "status": "unmatched",
+      "evaluated_at": 1797206402,
+      "notification": {"source":"strategy","user_groups":[20,21],"follow_groups":[]}
+    },
+    "matched_rule_info": {"matched_rules":[],"rule_snaps":{},"history_complete":true}
+  }
+}
+```
+
+**缺字段时的处理。** 旧告警、未执行、匹配失败、结果未知或无法回读策略组时都可能没有 `notification`。缺失不等于 `none`，缺失数组也不等于 `[]`。先展示 D1 的实际状态。只有旧记录有充分历史证据时才按下表兼容，不请求当前策略拼接当时的选组结果。
+
+1. 检查[最终裁决](#result-v2)。有非空 `noise_scopes` 时只按方向判断，只有方向缺失或为空且 `noise:true` 才是旧全局阻断。分派被拦截时不回退普通通知。整份裁决缺失时不补造阻断结论。
+2. 核对当时的 `extra_info.strategy.notice.options.assign_mode` 和 `extra_info.strategy.notice.user_groups`。确认未阻断普通分派后，再结合实际的接管证据解释。
+
+| 历史 `assign_mode` | 普通通知的解释 |
 | --- | --- |
-| 仅 `only_notice` | 策略自身告警组。显式 AI 仍独立评估 |
+| 仅 `only_notice` | 走策略自身告警组，AI 仍独立评估 |
 | 仅 `by_rule` | 只使用规则分派，无分派对象时不回退 |
-| 同时包含两项 | 有规则通知则使用分派对象。未命中、仅命中纯 AI 时沿用策略组。仅命中旧空动作或仅命中 ITSM 时普通组为空 |
-| 当时配置缺失 | 提示「当时通知配置不可用」。确实取到空对象列表才提示「无可用通知对象」 |
+| 同时包含两项 | 有分派通知则使用分派对象。未命中或只命中纯 AI 时可沿用策略组。只有生效 ITSM 或已确认由历史空动作接管时，不回退策略组。无法确定时显示来源未知 |
+| 当时配置缺失 | 提示「当时通知配置不可用」。只有确认读到空对象列表才提示无可用通知对象 |
+
+`action_types:[]` 不足以证明接管。例如高优先级行只拦 AI 并调整属性，低层空动作行可能仅留下命中记录。不要以这行覆盖建档时的级别和标签，也不能据此隐藏默认通知。订阅只在来源可确认时单列，不按收件人重合推断。
+
+<a id="d1-cards"></a>
+#### 从命中行到卡片和弹层
+
+| 卡片 | 参与的命中行 | 结果与展开信息 |
+| --- | --- | --- |
+| 告警分派 | 生效或被压制的 `notice`、`itsm`，以及配置了级别或标签的行 | 普通通知取 `notification`，流程取 `matched_rule_info.itsm_actions` 的键，升级配置取快照的 `upgrade_config`。属性的配置值、是否入选和最终值分开显示 |
+| AI 分析 | 生效或被压制的 `ai_analysis` | 群列表取 `dispatch_result.ai_analysis`。单行快照仅解释当时配置，不合并所有命中行的群来推算结果 |
+| 标记为噪声 | 有 `noise` 生效动作、压制原因或分方向裁决的行 | 配置方向和备注取快照，实际拦截与未生效原因取该行的 `noise_scopes` 和 `suppressed_noise_scopes`。整条告警结论取 `dispatch_result` |
+
+- 同时查看 `action_types` 和 `suppressed_actions` 的键，同一行可进入多张卡。仅配置但停用的动作不算命中。若同时有 `suppressed_actions.noise` 和分方向原因，不重复计数。
+- 每张卡按 `group_id` 去重，组内保留每条 `rule_id` 的详情，按历史优先级降序展示并保留同级项。有生效项的组进入主结果，有压制项时展开标明原因。属性单独显示「入选裁决层」「未入选」或「未知」。
+- 「另有 N 个未生效规则组」只统计当前卡上**明确全部未生效**的不同组。弹层保留全部已知组，零生效仍可展开。若 `history_complete=false` 或证据不足，提示历史不全，不声称已知总数。
+- 名称优先用现有字典。缺失时按业务合并请求 [B1、B2](#options)，保留负责人、关注、升级等角色。补查得到的是当前名称。无权限、已删除或查不到时保留类型和 ID。企微群字符串 ID 不查普通告警组。
+
+<a id="d1-mixed"></a>
+#### 混合裁决示例
+
+以下为独立的 R3 示例，省略历史快照。策略允许默认通知及规则分派，默认组为 20、21。组 17 的普通通知与双向噪声同级，组 18 配置 AI，组 19 只配流程。
+
+```json
+{
+  "severity": 1,
+  "extra_info": {
+    "dispatch_evaluation": {
+      "status": "matched",
+      "evaluated_at": 1797206402,
+      "notification": {"source":"dispatch","user_groups":[30],"follow_groups":[]}
+    },
+    "matched_rule_info": {
+      "history_complete": true,
+      "dispatch_result": {"ai_analysis":null,"noise":false,"noise_scopes":["ai"]},
+      "itsm_actions": {"42":[]},
+      "matched_rules": [
+        {"rule_id":31,"group_id":17,"group_name":"一线通知","priority":100,"matched_at":1797206400,"action_types":["notice"],"suppressed_actions":{},"attributes_selected":true},
+        {"rule_id":32,"group_id":17,"group_name":"一线通知","priority":100,"matched_at":1797206400,"action_types":["noise"],"suppressed_actions":{},"noise_scopes":["ai"],"suppressed_noise_scopes":{"dispatch":"ordinary_at_same_priority"}},
+        {"rule_id":33,"group_id":18,"group_name":"AI 兜底","priority":90,"matched_at":1797206401,"action_types":[],"suppressed_actions":{"ai_analysis":"noise_won"},"attributes_selected":false},
+        {"rule_id":34,"group_id":19,"group_name":"流程","priority":80,"matched_at":1797206402,"action_types":["itsm"],"suppressed_actions":{}}
+      ]
+    }
+  }
+}
+```
+
+| 核对项 | 展示结果 |
+| --- | --- |
+| 告警分派 | 组 17 选择告警组 30，不再列策略组 20、21。组 19 的流程 42 仍然生效，即使关联组数组为空 |
+| 属性与时间 | 组 17 两行共用 `matched_at`，与整轮 `evaluated_at` 不同。规则 31 入选属性层，规则 33 未入选。最终级别以顶层 `severity:1` 为准 |
+| AI 分析 | 组 18 的 AI 被拦截，原因是 `noise_won`。此处 `ai_analysis:null` 不能解释成沿用默认分析 |
+| 标记为噪声 | 组 17 仅拦截 AI，分派方向因 `ordinary_at_same_priority` 放行。该组部分生效，不计入噪声卡的全部未生效组数 |
 
 <a id="d2"></a>
-### D2 · 告警流转记录【R2 调用调整】
+### D2 · 告警流转记录
 
-**POST `/fta/alert/v2/alert/log/`** · `alert_v2.listAlertLog` · 基线已有标噪流水。当前页面默认传全部已知类型，但筛选项缺 `DISPATCH_NOISE`，会漏掉标噪。R2 在原白名单、过滤选项和展示映射中追加该值。下例仅筛分派相关记录，不替换页面的其他选项。
+**POST `/fta/alert/v2/alert/log/`** · `alert_v2.listAlertLog`。`operate:[]` 表示不限制类型。显式传白名单时，须在原数组、筛选项和展示映射中补上 `DISPATCH_NOISE`，保留其他类型及节点过滤。下例只筛分派相关记录。
 
 ```text
 {"bk_biz_id":{{业务ID}},"id":"{{告警ID}}","operate":["ACTION","DISPATCH_NOISE"],"limit":{{每页条数}}}
@@ -899,7 +1058,7 @@ GET /fta/alert/v2/alert/detail/?bk_biz_id={{业务ID}}&id={{告警ID}}
 | 记录条件 | 如何处理 |
 | --- | --- |
 | `operate="DISPATCH_NOISE"` | 仅保证通用字段。方向取 D1，不解析中文文案。`action_id` 可能只是日志 ID |
-| `operate="ACTION"` 且 `action_plugin_type="assign"` | 首次非标噪分派可在记录同级带 `dispatch_evaluation.{status,evaluated_at,matched_rules,dispatch_result}`，旧记录和重试可能缺少。与 D1 的嵌套层级不同。`action_id` 可能是时间戳 |
+| `operate="ACTION"` 且 `action_plugin_type="assign"` | 首次非标噪分派可在记录同级带 `dispatch_evaluation.{status,evaluated_at,matched_rules,dispatch_result}`，命中行可有 `matched_at`、`attributes_selected`。旧记录和重试可能缺少。普通通知来源只读 D1 的 `notification`。此处 `action_id` 可能是时间戳，不可查 D3 |
 | `operate="ACTION"` 且 `action_plugin_type="notice"` | 取有效 `action_id` 转为字符串，作为 D3 的 `parent_action_id` |
 
 标噪流水的返回结构如下。`offset` 用于继续翻页。若需展示被阻断的方向，仍以 D1 的最终裁决为准。
@@ -918,11 +1077,11 @@ GET /fta/alert/v2/alert/detail/?bk_biz_id={{业务ID}}&id={{告警ID}}
 ```
 
 <a id="d3"></a>
-### D3 · 普通通知任务【R2 沿用】
+### D3 · 普通通知任务
 
 **GET `/fta/alert/v2/action/detail/sub_actions/`** · `alert_v2.subActionDetail` · Query 必填 `bk_biz_id: int` 和 `parent_action_id: string`。只使用 D2 普通通知流水中的父任务 ID，不能用告警 ID、分派时间戳或标噪日志 ID。
 
-上例中的低组普通通知已被拦截，无需为这条命中查 D3。联调通知明细时另选存在 `ACTION` 且 `action_plugin_type="notice"` 流水的告警。
+仅当 D2 的 `operate="ACTION"` 且 `action_plugin_type="notice"` 时，用 `String(item.action_id)` 调用 `subActionDetail({ bk_biz_id, parent_action_id })`。例如 D1 第一份示例中的低组普通通知被拦截，无需为这条被压制的命中单独请求 D3。
 
 ```text
 GET /fta/alert/v2/action/detail/sub_actions/?bk_biz_id={{业务ID}}&parent_action_id={{普通通知父任务ID}}
@@ -945,19 +1104,24 @@ GET /fta/alert/v2/action/detail/sub_actions/?bk_biz_id={{业务ID}}&parent_actio
 
 <a id="evidence"></a>
 <a id="r2-checks"></a>
+<a id="r3-checks"></a>
 ## 8. 联调与排查
 
 ### 8.1 验收清单
 
-以下是 R2 的预期行为，尚未在目标环境执行。
+下表为 R3 联调预期，需在目标环境逐项核对。模板和本地测试不能代替真实请求及送达验证。
 
 | 场景 | 预期与核对位置 |
 | --- | --- |
-| 一条告警同时命中 [R2 草稿](#draft-v2)两行和低优先级组的普通通知 | A5-v2 高组 `alerts_count=2`，低组为 0。低组通知仍在 `suppressed_alerts`，`suppressed_actions.notice=noise_won`。按告警 ID 去重只有 1 条，AI 生效，分派被拦。模拟不创建任务 |
+| 一条告警同时命中 [完整草稿](#draft-v2)的两行和低优先级组的普通通知 | A5-v2 高组 `alerts_count=2`，低组为 0。低组通知仍在 `suppressed_alerts`，`suppressed_actions.notice=noise_won`。按告警 ID 去重只有 1 条，AI 生效，分派被拦。模拟不创建任务 |
 | 保存并验证上例 | A6-v2 返回 ID 数组。回读确认原 ID、新行、告警群、故障群、单向勾选和备注。用同条件新告警在 D1 展开低组被压制原因，在 D2 查标噪。旧告警保持原快照 |
 | 同级普通通知与双向噪声，另有低级 AI | 普通通知生效，最终只拦 `ai`。噪声行的 `suppressed_noise_scopes.dispatch=ordinary_at_same_priority`。新标噪不禁用手工操作 |
 | 纯 AI、仅拦 AI、仅拦分派及同级多条 AI | 无普通组的纯 AI、纯噪声可调试保存。未拦方向独立工作。同层两类群分别去重，不补低层群。订阅与策略自带套餐不受定向降噪影响 |
-| 只有默认通知，或同时选择两种来源 | 仅默认时策略通知照常、AI 独立评估。混合时对照 D1，未命中、仅旧空动作、仅 ITSM、仅 AI 的普通组依次为策略组、空、空、策略组 |
+| 未命中但允许策略通知，或仅按规则分派且未命中 | D1 分别核对 `notification.source=strategy` 与 `none`，只有前者列策略组。即使仅命中 AI 也要核对通知来源 |
+| 仅 ITSM 或旧空动作接管、只有关注组 | `source=dispatch` 且两组皆空时不展示策略兜底。仅 `follow_groups` 非空时单列关注组 |
+| [混合裁决](#d1-mixed) | 组 17 的两行时间一致，分派放行，AI 被拦。组 18 的属性未入选，组 19 流程保留，零生效组仍可展开 |
+| 旧告警缺字段或 `history_complete=false` | 不补造组时间、通知来源或未生效总数。方向与 `noise:true` 并存时方向优先。已知裁决仍可展示 |
+| 快速切换业务或告警，原规则已修改或删除 | 丢弃前一次对比的迟到响应。保留建档快照，区分现配置已变更、已删除和无权限 |
 | 只填一类群、空白、数字、混用旧组或同条标噪加动作 | 阻止调试和提交，定位到行及字段。关闭最后一个动作重新检查普通告警组 |
 | 复制历史规则、清空备注、局部编辑和跨组部分失败 | 原 ID 可保留旧 AI 结构，复制需双群。清空备注可回读确认。未改行和组设置不丢，已成功组不重复新增 |
 | 无权限、缺版本、请求超时、快照不完整或无回执 | 区分错误、未命中与无配置。保留草稿，写入状态不明先回读，不降级写入。无回执不标成功 |
@@ -967,35 +1131,36 @@ GET /fta/alert/v2/action/detail/sub_actions/?bk_biz_id={{业务ID}}&parent_actio
 
 | 现象 | 核对位置 |
 | --- | --- |
-| 规则少于预期 | A2 分页看 `_meta.count`，编辑组用单组过滤取全。列表滚动只追加本地渲染 |
-| 用户只点了新建然后退出，组仍存在 | A3 创建时已入库。取消后续规则草稿不会撤销建组 |
+| 规则少于预期 | 新版核对 A1 的组 ID 与各批 A2 返回。旧入口无组过滤时检查 `_meta.count`，不能拿单页数据保存 |
+| 新建后退出，组仍存在 | 确认 A3 是否已成功。新版在确认前仅预览，旧入口可先建组再编辑。取消后续提交不自动删除已创建的组 |
 | 双群或方向保存后消失 | 对照 A2 原始返回、表单回填、A5-v2 和 A6-v2 的两个请求体以及 A2 回读。两个 POST 中的规则字段应相同 |
-| 仅 AI 也被要求选普通组 | 检查 `validateAlarmGroup`、`debugVerificatory` 两处校验，以及空 `actions` 是否被误填默认通知 |
-| 只改开关或备注，保存按钮未启用 | 查看 `RuleData` 初始化、空行和变更比较，特别检查 false、空数组和 null。测试第一行撤销、复制和批量修改 |
+| 仅 AI 也被要求选普通组 | 检查 `ruleErrors`、普通通知和 ITSM 开关，以及空 `actions` 是否被误填默认通知 |
+| 只改开关或备注，保存按钮未启用 | 检查 `writeRule` 和变更比较，特别核对 false、空数组、null 与省略的区别。旧入口另查 `RuleData` |
 | 调试与旧告警详情不同 | 调试使用历史样本、当前参与模拟的规则和动态分组。详情读取当时的裁决和快照 |
 | 只看到告警分派，没有标噪记录 | D2 的 `operate` 非空时需包含 `DISPATCH_NOISE`。检查过滤项、图标和展示映射 |
 | 无法获取普通通知执行状态 | D2 只选择 `ACTION` 且插件为 `notice` 的流水。D3 的键来自父任务 ID，不能用告警 ID、标噪 ID 或分派流水时间戳 |
 | 候选项缺失 | 核对 B6、B9、B10 的页长，B11、B12 的时间窗及字段分批，B13 只读首个监控项。保留原 ID |
-| 只改组名 | 列表使用 A4。配置页有规则草稿时用 A5-v2、A6-v2 保留整组 |
+| 只改组名 | 旧列表使用 A4 的 `name`。新版配置页将 `group_name` 与完整草稿一起提交 A5-v2 和 A6-v2 |
 
 ### 8.3 依据与验证范围
 
 | 证据 | 已核对的内容 |
 | --- | --- |
-| 浏览器只读观察 | 列表、新建弹窗及取消、已有组配置页。核对 A1、A2、B1–B12 的请求方法和参数名，以及组、规则、条件、候选项等响应结构。观察到 C12 请求 |
-| 源码分析 | 组操作、单条查询、B13–B14、侧栏与权限、告警详情及流水。两条新增 POST 的目标字段来自 R2 附件 |
-| TAPD 正文与最新附件 | #140574793，《告警分派与AI分析-前端API入参与返回字段-20261214-R2.md》，附件 ID `1010158081548647629`。R2 第 2–3 节对应本文第 3–4 节，第 4–5 节对应本文第 5–6 节，第 6–7 节对应 D1–D3，第 8 节对应错误与验收清单 |
-| R2 分派页差异 | 基线 `assign` 模块只有旧版调试和保存绑定。`RuleData` 未组装 `dispatch_config`，当前抽屉以 `alerts` 为主。需补能力判断、双群和方向回填、分方向结果与完整组回读 |
-| R2 详情侧差异 | 三个 `alert_v2` 绑定已存在。基线后端已有历史状态、快照和标噪流水。`fetchAlarmDetail` 捕获异常后返回 null，需保留错误种类。详情类型与渲染需补历史字段，流水默认筛选需加入 `DISPATCH_NOISE` |
-| 已有测试用例阅读 | 组名和优先级、规则校验、批量更新、扩展动作保留、优先级和噪声压制。未执行这些测试 |
-| 未做的操作 | 未在线上提交新增、修改、删除、调试或排班预览。未实测 R2 能力版本、两个 v2 POST、D1–D3 或实际投递。未保存抓包、业务数据或截图 |
+| 协议来源 | 2026-12-18《告警分派、AI 分析与降噪 · 前端 API 入参与返回字段》R3。原稿第 2–5 节对应本文第 3–6 节，第 6–7 节对应 D1–D3，第 8 节对应错误与验收清单 |
+| 配置页 | 对照 Vue3 告警治理的真实接口、字段转换、校验和保存流程。两条 v2 POST 已注册。旧分派入口保留原调用，不能由此推定旧编辑器会写入新字段 |
+| 详情页 | 已有 D1、D2、D3 请求绑定。R3 详情页签、组时间、通知来源和流水筛选为对接要求。`fetchAlarmDetail` 的空结果不能直接解释成未命中，接入时需保留失败类型 |
+| 旧入口参考 | 旧版曾只读观察列表、新建弹窗及配置页的 A1、A2、B1–B12、C12。本次按 R3 和源码核对，旧观察不作为新版后端验收依据 |
+| 验证范围 | 文档使用占位模板及隔离示例。未验证目标环境的部署、线上写入、真实裁决或通知送达。配置页历史命中列表、独立 BKFara 页面及详情改造另行验收 |
 
 ### 8.4 前端与服务端源码定位
 
 | 主题 | 阅读入口 |
 | --- | --- |
-| 页面操作 | [列表](../src/monitor-pc/pages/alarm-dispatch/alarm-dispatch.tsx) · [编辑器](../src/monitor-pc/pages/alarm-dispatch/alarm-dispatch-config.tsx) · [调试侧栏](../src/monitor-pc/pages/alarm-dispatch/components/debugging-result.tsx) |
-| 字段组装 | [RuleData.getSubmitParams](../src/monitor-pc/pages/alarm-dispatch/typing/index.ts) · [allKVOptions 和策略维度](../src/monitor-pc/pages/alarm-dispatch/typing/condition.ts) · [条件选择器](../src/monitor-pc/pages/alarm-dispatch/components/common-condition-new.tsx) |
+| 告警治理 | [主站路由](../src/monitor-pc/router/manager/alarm-governance.ts) · [业务与权限](../src/trace/pages/alarm-governance/store/governance.ts) · [接口调用](../src/trace/pages/alarm-governance/services/real.ts) · [目录与错误解析](../src/trace/pages/alarm-governance/services/source.ts) |
+| 字段与调试 | [接口字段](../src/trace/pages/alarm-governance/typings/api.ts) · [转换](../src/trace/pages/alarm-governance/transform.ts) · [表单校验](../src/trace/pages/alarm-governance/utils/rules.ts) · [裁决展示](../src/trace/pages/alarm-governance/components/result-table.tsx) |
+| 编辑与回读 | [控制流程](../src/trace/pages/alarm-governance/hooks/use-workflow.ts) · [整组保存](../src/trace/pages/alarm-governance/services/save.ts) · [前端回归用例](../tests/alarm-governance.test.cjs) |
+| 旧分派入口 | [列表](../src/monitor-pc/pages/alarm-dispatch/alarm-dispatch.tsx) · [编辑器](../src/monitor-pc/pages/alarm-dispatch/alarm-dispatch-config.tsx) · [调试侧栏](../src/monitor-pc/pages/alarm-dispatch/components/debugging-result.tsx) · [RuleData.getSubmitParams](../src/monitor-pc/pages/alarm-dispatch/typing/index.ts) |
+| 条件候选 | [治理与 AI 设置的共用查询](../src/trace/hooks/use-match-rule-fields.ts) · [旧版策略维度](../src/monitor-pc/pages/alarm-dispatch/typing/condition.ts) · [旧版条件选择器](../src/monitor-pc/pages/alarm-dispatch/components/common-condition-new.tsx) |
 | 请求注册 | [分派操作](../src/monitor-api/modules/assign.js) · [模型接口](../src/monitor-api/modules/model.js) · [其他模块](../src/monitor-api/modules/) |
 | 告警详情与通知 | [alert_v2 接口](../src/monitor-api/modules/alert_v2.js) · [详情请求](../src/trace/pages/alarm-center/services/alarm-detail.ts) · [详情类型](../src/trace/pages/alarm-center/typings/detail.ts) · [流水筛选](../src/trace/pages/alarm-center/common-detail/components/alarm-view/alarm-records.tsx) · [通知明细](../src/trace/pages/alarm-center/common-detail/components/alarm-view/components/notice-status-dialog.tsx) |
 | 历史与流水来源 | [v2 视图](../../packages/fta_web/alert_v2/views.py) · [详情、流水、普通通知子任务](../../packages/fta_web/alert/resources.py) · [流水处理器](../../packages/fta_web/alert/handlers/alert_log.py) · [匹配状态写入](../../alarm_backends/service/alert/enricher/rule_assign.py) |
@@ -1011,7 +1176,7 @@ GET /fta/alert/v2/action/detail/sub_actions/?bk_biz_id={{业务ID}}&parent_actio
 <a id="options"></a>
 ## 9. 条件、告警组和套餐候选接口
 
-B1–B12 在列表或编辑页初始化时已观察。B13、B14 按策略条件触发，依据源码。除特别注明外均带 `bk_biz_id: int`，下表及小节只补充其他参数。跨模块响应列出页面使用和解释这些值所需的字段，其他模块的扩展字段以各自接口为准。
+B1、B2 用于告警组和流程名称，B3–B14 供条件选择、候选查询和补充维度使用。除特别注明外，均带 `bk_biz_id: int`。旧页初始化可请求 B1–B12，新版根据权限和需要加载。联调时以各入口实际调用为准。
 
 | 编号 | 触发点 | 方法和站点路径 | 前端模块和函数 |
 | --- | --- | --- | --- |
@@ -1041,8 +1206,8 @@ B1–B12 在列表或编辑页初始化时已观察。B13、B14 按策略条件�
 | B1 排班 | `need_duty: boolean`、`duty_rules: int[]`、`channels: string[]`、`timezone: string` | 是否轮值、轮值规则、渠道及排班时区 |
 | B1 关联信息 | `strategy_count: int`、`rules_count: int`、`edit_allowed/delete_allowed: boolean`、`config_source: string` | 关联策略及规则数、允许编辑/删除、配置来源（UI 或 YAML） |
 | B2 套餐 | `id: int`、`name: string`、`bk_biz_id: int`、`desc: string`、`is_enabled: boolean` | 写入 `actions[].action_id` 的是套餐 `id`，由该 ID 进入 C6 |
-| B2 插件 | `plugin_id: int`、`plugin_name: string`、`plugin_type: string 或 null` | `plugin_id` 用于 C7–C9。列表筛选 `itsm`，配置页筛选 `itsm` 和 `itsmv4`，提交动作类型统一为 `itsm` |
-| B2 统计 | `strategy_count/execute_count: int`、`edit_allowed/delete_allowed: boolean` | 关联策略数、近 7 天执行次数及操作可用性。`with_advance_fields=no` 时跳过统计，页面默认获取 |
+| B2 插件 | `plugin_id: int`、`plugin_name: string`、`plugin_type: string 或 null` | `plugin_id` 用于 C7–C9。新版按 `itsm`、`itsmv4` 筛选流程，提交动作统一为 `itsm`。当前流程停用不改变历史裁决 |
+| B2 统计 | `strategy_count/execute_count: int`、`edit_allowed/delete_allowed: boolean` | 关联策略数、近 7 天执行次数及操作可用性。告警治理调用 `listActionConfig` 时传 `with_advance_fields=no`，不依赖统计字段 |
 
 例如，选择 B1 的两个接收组和 B2 的一个套餐，字段映射为 `user_groups = [告警组甲.id, 告警组乙.id]` 和 `actions[].action_id = 套餐.id`。B1 需要告警组查看权限，B2 需要策略查看权限。若候选查询失败，应保留原 ID 并核查权限，避免把暂时无法显示名称误判为已删除。
 
@@ -1181,7 +1346,7 @@ B9 请求采用策略模块的指标接口。条件中的 `value` 在此处是�
 <a id="related"></a>
 ## 10. 详情侧栏、空间和权限接口
 
-以下是留在分派页面内即可触发的依赖。C1–C10 默认带当前 `bk_biz_id: int`，C11–C13 的作用域单独说明。除 C12 在页面初始化期间观察到请求外，本节根据调用方和服务端源码整理。未进入告警组管理、套餐管理或告警中心执行其他操作。
+C1–C10 是旧分派入口的关联侧栏依赖，默认带当前 `bk_biz_id: int`。C11–C13 的作用域单独说明。新版加载治理规则时也用 C12 检查当前业务权限。
 
 | 编号 | 方法和站点路径 | 前端模块和函数 |
 | --- | --- | --- |
@@ -1206,7 +1371,7 @@ B9 请求采用策略模块的指标接口。条件中的 `value` 在此处是�
 | API | 请求和触发条件 | 响应 `data` 与用途 |
 | --- | --- | --- |
 | C1 通知方式 | 告警组侧栏已有非空字典时复用，套餐侧栏也调用。`show_all?: boolean=false` 默认只列启用的方式 | `{type: string, label: string, channel: string, icon?: string, name?: string}[]`。分别为方式标识、名称、渠道、图标和提示名称 |
-| C2 群列表 | C1 含 `channel=bkchat` 时调用，传业务 ID | `{id: string, name: string}[]`。标识由通知方式、竖线和原 ID 拼成，名称含群名及触发器名。此复合 ID 不能填入 R2 的两类 AI 群数组 |
+| C2 群列表 | C1 含 `channel=bkchat` 时调用，传业务 ID | `{id: string, name: string}[]`。标识由通知方式、竖线和原 ID 拼成，名称含群名及触发器名。此复合 ID 不能填入 两类 AI 群数组 |
 | C3 告警组详情 | Path `pk: int` 为 B1 的告警组 ID | 单个告警组对象，见下表。轮值时按 `duty_rules` 加载 C4、C5 |
 | C4 轮值规则 | `need_duty=true` 时全量查询，无显式过滤，不分页 | `{id: int, name: string, category: string, ...}[]`。按 C3 的规则 ID 顺序关联，`regular` 常规、`handoff` 交替 |
 | C5 排班预览 | `need_duty=true` 时请求，切换日期重复调用。轮值规则非空由后端校验 | 按轮值规则返回计划数组，详见下文 |
@@ -1275,13 +1440,13 @@ C10 的 `conditions[].value` 为套餐 ID 数组。`page: int` 从 1 开始，`p
 | API | 参数和触发条件 | 响应 `data` 与用途 |
 | --- | --- | --- |
 | C11 空间查询 | 侧栏归属业务非零、缓存中缺失且启用分页目录。`needBiz=false` 为前端配置，Query 用 `mode=page`、`bk_biz_ids: string`（逗号分隔）、`page_size: int`（此处通常 1，范围 1–100）、`cursor?: string` | `items[]` 按 `bk_biz_id: int` 取 `space_name: string`，`next_cursor: string 或 null`、`partial?: boolean` 指示后续分页和部分结果。兼容旧目录数组 |
-| C12 权限判断 | 页面初始化按权限缓存补查，超级用户或临时分享场景可跳过。Body `action_ids: string[]` 非空，常见为 `manage_rule_v2`、`manage_notify_team_v2` 的待查询子集 | `{action_id: string, is_allowed: boolean}[]`，按动作 ID 控制页面入口 |
+| C12 权限判断 | 告警治理初始化和切换业务时批量查询规则查看、管理及告警组查看权限。旧入口可根据权限缓存补查不同子集 | `{action_id: string, is_allowed: boolean}[]`，逐个动作判定，缺少告警组查看权限时跳过 B1 |
 | C13 权限详情 | 套餐允许编辑但当前账号缺相应权限时点击编辑，Body `action_ids: string[]` 通常含 `manage_rule_v2` | `apply_url: string` 为申请地址，`authority_list: object` 为 IAM 申请信息，含 `system`、`actions[].id/name` 和 `related_resource_types[]`。查询本身不提交申请 |
 
-C12、C13 传 `bk_biz_id: int` 或 `space_uid: string`，非空的 `space_uid` 优先解析为业务。C12 批量检查权限的请求如下。
+C12、C13 传 `bk_biz_id: int` 或 `space_uid: string`，非空的 `space_uid` 优先解析为业务。告警治理先解析业务，再显式传入 `bk_biz_id`。C12 请求如下。
 
 ```text
-{"bk_biz_id": {{业务ID}}, "action_ids": ["manage_rule_v2", "manage_notify_team_v2"]}
+{"bk_biz_id": {{业务ID}}, "action_ids": ["view_rule_v2", "manage_rule_v2", "view_notify_team_v2"]}
 ```
 
 **用户显示名组件的外部依赖**。多租户或禁用 ESB 且用户服务、租户配置可用时，更新人等展示使用独立用户服务。单用户 GET `/api/v3/open-web/tenant/users/{id}/display_info/` 取 `data.display_name: string`。多用户组件还支持 GET `/api/v3/open-web/tenant/users/-/display_info/`，Query `bk_usernames: string` 逗号分隔，取 `data[].bk_username/display_name`。组件可复用缓存，配置缺失时可直接显示原标识。这两个地址使用用户服务基址，不计入本文的监控 API 数量。
@@ -1290,7 +1455,7 @@ C12、C13 传 `bk_biz_id: int` 或 `space_uid: string`，非空的 `space_uid` �
 <a id="unused"></a>
 ## 11. 迁移附录 · 旧版入口和其他模型操作
 
-本节仅供排查现有调用。**R2 的调试和保存只使用第 5、6 节**。版本缺失、接口不可用或回读异常时保留草稿并提示，禁止自动把新字段交给旧版或单条 PATCH。
+本节仅供排查现有调用。**告警治理的调试和整组保存只使用第 5、6 节**。版本缺失、接口不可用或回读异常时保留草稿并提示，禁止自动把新字段交给旧版或单条 PATCH。
 
 ### 11.1 两个旧版入口
 
@@ -1302,9 +1467,9 @@ C12、C13 传 `bk_biz_id: int` 或 `space_uid: string`，非空的 `space_uid` �
 
 迁移至 [A6-v2](#a6-v2)。旧版已经按组替换，旧 AI 接收组用整数 ID，不能直接转为企微群字符串。保留旧规则与关闭配置的区别见 [4.4](#config-v2)。
 
-### 11.2 未用于 R2 整组保存的其他模型接口
+### 11.2 未用于 v2 整组保存的其他模型接口
 
-单纯启停普通旧规则可沿用已有 PATCH。A8、A9 两个 GET 已纳入主流程，其余模型写接口列在下表备查。
+旧入口可沿用 PATCH 启停普通旧规则。新版列表启停和删除单条规则均走 A5-v2、A6-v2。A8、A9 两个 GET 已纳入主流程，其余模型写接口列在下表备查。
 
 | 方法和路径 | 前端函数 | 作用与主要参数 |
 | --- | --- | --- |
@@ -1314,8 +1479,8 @@ C12、C13 传 `bk_biz_id: int` 或 `space_uid: string`，非空的 `space_uid` �
 | PATCH `/fta/assign/rules/{pk}/` | `partialUpdateAssignRule` | 按规则 ID 局部更新，显式提交的动作数组整体替换 |
 | DELETE `/fta/assign/rules/{pk}/` | `destroyAssignRule` | 按规则 ID 删除单条，区别于 A7 删组 |
 
-### 11.3 沿用的页面本地操作
+### 11.3 旧分派页本地操作
 
-列表搜索、排序、折叠和分批渲染在浏览器内完成。搜索框匹配告警组名称、规则组 ID、追加标签的键、值或键值对。路由 `groupName`、`group_id` 用来预填搜索，后者优先。配置页的查找替换、统一设置、批量启停、撤销和删除行先改本地草稿，持久化统一走 A6-v2。
+列表搜索、排序、折叠和分批渲染在浏览器内完成。搜索框匹配告警组名称、规则组 ID、追加标签的键、值或键值对。路由 `groupName`、`group_id` 用来预填搜索，后者优先。配置页的查找替换、统一设置、批量启停、撤销和删除行先改本地草稿，旧页通过 `assign.batchUpdate` 保存，新版不提供这些旧工具。
 
-CSV 导出使用当前表格的告警组、匹配规则、通知升级、流程、等级调整、追加标签和状态七列。导入要求当前语言的列头及顺序一致，解析后追加为新行。CSV 不含规则 ID、`dispatch_config` 和 `user_type`，无法完整往返扩展配置。导入导出没有文件上传或下载 API。
+CSV 导出使用当前表格的告警组、匹配规则、通知升级、流程、等级调整、追加标签和状态七列。导入要求当前语言的列头及顺序一致，解析后追加为新行。CSV 不含规则 ID、`dispatch_config` 和 `user_type`，无法完整往返扩展配置。导入前须提示丢失风险，不能当作新版的整组备份。导入导出没有文件上传或下载 API。
