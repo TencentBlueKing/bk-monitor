@@ -2,7 +2,6 @@
   <t-drawer
     v-if="localVisible"
     v-model:visible="localVisible"
-    :close-btn="true"
     :footer="false"
     size="min(100vw, 1000px)"
     attach="body"
@@ -78,7 +77,7 @@
 </template>
 
 <script>
-  import { Drawer as TDrawer } from 'tdesign-vue-next';
+  import { LogDrawer as TDrawer } from '@/shared/ui/log-drawer';
 
   import FullRowViewerContent from './full-row-viewer-content.vue';
 

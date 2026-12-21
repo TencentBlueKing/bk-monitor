@@ -1,42 +1,45 @@
 @use './components/actions' as actions;
 
-// V2 right-hand sidesliders close from the leading edge of the title bar.
-.bklog-compat-drawer.t-drawer--right,
-.bklog-cluster-drawer.t-drawer--right {
-  > .t-drawer__content-wrapper:has(> .t-drawer__header) {
-    &:has(> .t-drawer__close-btn > .t-icon-close) > .t-drawer__header {
-      padding-left: 46px;
-    }
+// 只重置原生标题栏的留白，箭头与标题的排版由公共插槽负责。
+:root .t-drawer__header:has(.bklog-drawer-header) {
+  align-items: flex-start;
+  min-height: 52px;
+  padding: 0;
+}
 
-    > .t-drawer__close-btn:has(> .t-icon-close) {
-      inset: 0 auto auto 0;
-      width: 30px;
-      height: 52px;
-      color: var(--bklog-text-inverse, #fff);
-      background: var(--bklog-brand-primary, #3a84ff);
-      border-radius: 0;
+.bklog-drawer-header {
+  display: flex;
+  align-items: center;
+  gap: var(--bklog-space-16);
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 52px;
+  padding-right: var(--bklog-space-20);
+}
 
-      &:hover {
-        background: var(--bklog-brand-hover, #699df4);
-      }
+.bklog-drawer-title {
+  flex: 1;
+  min-width: 0;
+}
 
-      &:active {
-        background: var(--bklog-brand-active, #2761dd);
-      }
+.bklog-drawer-close {
+  display: grid;
+  flex: none;
+  width: 30px;
+  height: 52px;
+  padding: 0;
+  place-items: center;
+  font-size: 24px;
+  color: var(--bklog-text-inverse);
+  cursor: pointer;
+  background: var(--bklog-brand-primary);
+  border: 0;
+  border-radius: 0;
 
-      > .t-icon-close {
-        display: none;
-      }
-
-      &::after {
-        width: 7px;
-        height: 7px;
-        border-top: 2px solid currentColor;
-        border-right: 2px solid currentColor;
-        content: '';
-        transform: rotate(45deg);
-      }
-    }
+  &:focus-visible {
+    outline: var(--bklog-border-width) solid currentColor;
+    outline-offset: -2px;
   }
 }
 

@@ -31,7 +31,6 @@
       :drawer-class-name="'bklog-compat-drawer'"
       :close-on-overlay-click="true"
       :close-on-esc-keydown="true"
-      :close-btn="true"
       :footer="false"
       :attach="'body'"
       :visible="showSlider"

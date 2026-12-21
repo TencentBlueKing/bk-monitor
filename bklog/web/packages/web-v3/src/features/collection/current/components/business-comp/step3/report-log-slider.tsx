@@ -24,12 +24,13 @@
  * IN THE SOFTWARE.
  */
 
+import { LogDrawer as Drawer } from '@/shared/ui/log-drawer';
 import JsonFormatWrapper from '@/shared/global/json-format-wrapper.vue';
 
 import { defineComponent, ref, watch } from 'vue';
 import { overlayRegistry } from '@/shared/global/overlay/overlay-registry.js';
 import { Z_INDEX_LAYERS } from '@/shared/global/overlay/z-index-manager.js';
-import { Drawer, Button } from 'tdesign-vue-next';
+import { Button } from 'tdesign-vue-next';
 
 import useLocale from '@/shared/composables/use-locale';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
@@ -90,7 +91,6 @@ export default defineComponent({
         drawerClassName='report-log-slider-main'
         visible={props.isShow}
         footer={false}
-        closeBtn={true}
         closeOnOverlayClick
         closeOnEscKeydown
         onClose={() => {

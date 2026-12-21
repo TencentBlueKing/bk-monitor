@@ -34,7 +34,6 @@ import {
   Checkbox,
   CheckboxGroup,
   Dialog,
-  Drawer,
   Form,
   Input,
   InputAdornment,
@@ -59,6 +58,7 @@ import BkSelect from '@/shared/ui/bk-select';
 import BkTagInput from '@/shared/ui/bk-tag-input';
 import LogIllustratedException from '@/shared/ui/empty-status/log-illustrated-exception';
 import { LogFormItem } from '@/shared/ui/form/feedback';
+import { LogDrawer } from '@/shared/ui/log-drawer';
 import LogButton from '@/shared/ui/log-button/index.vue';
 import LogIcon from '@/shared/ui/log-icon/index';
 import { useDocLinks } from '@/shared/composables/use-doc-links';
@@ -96,7 +96,7 @@ export function configureApp(app: import('vue').App) {
   registerComponent(app, 'TOption', Option);
   registerComponent(app, 'TOptionGroup', OptionGroup);
   registerComponent(app, 'TDialog', Dialog);
-  registerComponent(app, 'TDrawer', Drawer);
+  registerComponent(app, 'TDrawer', LogDrawer);
   registerComponent(app, 'TTable', Table);
   registerComponent(app, 'TPopconfirm', Popconfirm);
   registerComponent(app, 'TForm', Form);

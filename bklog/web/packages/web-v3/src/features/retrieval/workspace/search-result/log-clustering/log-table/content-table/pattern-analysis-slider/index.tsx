@@ -977,7 +977,6 @@ export default defineComponent({
         drawerClassName={['bklog-compat-drawer', 'pattern-analysis-slider'].filter(Boolean).join(' ')}
         closeOnOverlayClick={true}
         closeOnEscKeydown={true}
-        closeBtn={true}
         footer={false}
         attach={'body'}
         visible={props.isShow}

@@ -5,7 +5,6 @@
     :z-index="drawerZIndex"
     class="bklog-compat-drawer collection-report-detail"
     attach="body"
-    :close-btn="true"
     close-on-esc-keydown
     close-on-overlay-click
     :footer="false"

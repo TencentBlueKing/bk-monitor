@@ -24,10 +24,11 @@
  * IN THE SOFTWARE.
  */
 
+import { LogDrawer as TDrawer } from '@/shared/ui/log-drawer';
 import { renderFieldListSkeleton } from '@/shared/ui/loading/list-skeleton';
 import { Alert as TAlert } from 'tdesign-vue-next';
 
-import { Button as TButton, Drawer as TDrawer } from 'tdesign-vue-next';
+import { Button as TButton } from 'tdesign-vue-next';
 import { useOverlayZIndex } from '@/shared/global/overlay';
 import { ServicesInstance } from '@/platform/services';
 

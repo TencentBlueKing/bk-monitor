@@ -5966,7 +5966,6 @@
       },
       "componentClasses": [
         ".t-button",
-        ".t-drawer--right",
         ".t-drawer__body",
         ".t-drawer__cancel",
         ".t-drawer__close-btn",
@@ -5974,18 +5973,20 @@
         ".t-drawer__content-wrapper",
         ".t-drawer__footer",
         ".t-drawer__header",
-        ".t-icon",
-        ".t-icon-close"
+        ".t-icon"
       ],
       "sharedContracts": [],
-      "semanticDeclarations": 20,
-      "contextualDeclarations": 43,
+      "semanticDeclarations": 22,
+      "contextualDeclarations": 44,
       "localVisualProperties": [
-        "border-radius",
-        "border-right",
-        "border-top"
+        "border-bottom",
+        "border-top",
+        "box-shadow",
+        "color",
+        "font-weight",
+        "line-height"
       ],
-      "localVisualDeclarations": 3,
+      "localVisualDeclarations": 8,
       "pendingNormalization": 0
     },
     {

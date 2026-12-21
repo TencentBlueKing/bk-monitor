@@ -25,6 +25,7 @@
  */
 
 
+import { LogDrawer as TDrawer } from '@/shared/ui/log-drawer';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 
@@ -36,7 +37,6 @@ import { ServicesInstance } from '@/platform/services';
 
 import { defineComponent, ref, computed, watch } from 'vue';
 import {
-  Drawer as TDrawer,
   Form as TForm,
   Input as TInput,
   Textarea as TTextarea,
@@ -1502,7 +1502,6 @@ export default defineComponent({
           size='640px'
           visible={props.showSlider}
           header={isEdit.value ? t('编辑集群') : t('新建集群')}
-          closeBtn={true}
           attach='body'
           closeOnEscKeydown
           closeOnOverlayClick

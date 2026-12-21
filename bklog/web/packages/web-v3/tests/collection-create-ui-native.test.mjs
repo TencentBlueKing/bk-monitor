@@ -75,10 +75,16 @@ test('cluster loading, empty and populated states are exclusive and preserve sel
 test('report drawer preserves nested data, copy and close; empty state does not invent a log', async () => {
   const Drawer = { name: 'Drawer' }, Button = { name: 'Button' }, Json = { name: 'Json' };
   const EmptyStatus = { name: 'EmptyStatus' };
+  const { LogDrawer } = loadTypeScript(new URL('../src/shared/ui/log-drawer.ts', import.meta.url), {
+    vue: Vue,
+    'tdesign-vue-next': { Drawer },
+    '@/shared/composables/use-locale': { t: key => key },
+  });
   const copies = [], messages = [], events = [];
   const { default: component } = loadTypeScript(new URL('../src/features/collection/current/components/business-comp/step3/report-log-slider.tsx', import.meta.url), {
     vue: Vue,
-    'tdesign-vue-next': { Drawer, Button },
+    'tdesign-vue-next': { Button },
+    '@/shared/ui/log-drawer': { LogDrawer },
     '@/shared/global/overlay/overlay-registry.js': { overlayRegistry: { nextZIndex: () => 3000 } },
     '@/shared/global/overlay/z-index-manager.js': { Z_INDEX_LAYERS: { DRAWER: 2000 } },
     '@/shared/global/json-format-wrapper.vue': Json,
@@ -89,9 +95,36 @@ test('report drawer preserves nested data, copy and close; empty state does not 
   const props = Vue.reactive({ isShow: true, jsonText: { nested: { count: 2 }, items: ['synthetic'] } });
   const render = component.setup(props, { emit: (...args) => events.push(args) });
   let drawer = render();
-  assert.equal(drawer.type, Drawer);
+  assert.equal(drawer.type, LogDrawer);
+  assert.equal(drawer.props.closeBtn, undefined);
+  const slots = drawer.props['v-slots'];
+  const emitted = [];
+  const native = LogDrawer.setup({}, { attrs: drawer.props, slots, emit: (...args) => emitted.push(args) })();
+  assert.equal(native.type, Drawer);
+  assert.equal(native.props.footer, false);
+  assert.equal(native.props.onClose, drawer.props.onClose);
+  assert.equal(native.children.body, slots.body);
+  assert.equal(native.props.closeBtn, false);
+  const header = native.children.header();
+  assert.equal(header.props.class, 'bklog-drawer-header');
+  const [arrow, title] = header.children;
+  assert.equal(title.children[0].props.class, 'report-log-slider-header');
+  const click = new Event('click');
+  arrow.props.onClick(click);
+  assert.deepEqual(emitted, [
+    ['closeBtnClick', { e: click }],
+    ['close', { trigger: 'close-btn', e: click }],
+    ['update:visible', false],
+  ]);
+  assert.equal(arrow.type, 'button');
+  assert.equal(arrow.props.type, 'button');
+  assert.equal(arrow.props['aria-label'], '关闭');
+  assert.equal(arrow.props.class, 'bklog-drawer-close');
+  const closeBtn = () => Vue.h('button');
+  const custom = LogDrawer.setup({}, { attrs: {}, slots: { closeBtn } })();
+  assert.equal(custom.props.closeBtn, true);
+  assert.equal(custom.children.closeBtn, closeBtn);
   assert.equal(drawer.props.size, 'min(596px, 100vw)');
-  assert.equal(drawer.props.closeBtn, true);
   const json = descendants(drawer.props['v-slots'].body()).find(n => n.type === Json);
   assert.equal(json.props.data, props.jsonText);
   const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
