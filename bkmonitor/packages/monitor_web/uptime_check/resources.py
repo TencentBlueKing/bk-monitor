@@ -23,7 +23,6 @@ from distutils.version import StrictVersion
 import arrow
 import yaml
 from django.conf import settings
-from django.db.models import Q
 from django.forms.models import model_to_dict
 from django.utils.translation import ugettext as _
 from requests.auth import to_native_string
@@ -2380,8 +2379,10 @@ class FileImportUptimeCheckResource(Resource):
         conf_list = []
         failed_detail = []
         biz_id = validated_request_data["bk_biz_id"]
-        # 取出当前业务下的所有节点
-        self.all_uptime_check_node = list(UptimeCheckNode.objects.filter(Q(bk_biz_id=biz_id) | Q(is_common=1)))
+        # 取出当前业务可见的所有节点（本业务节点、公共节点及 biz_scope 可见节点）
+        self.all_uptime_check_node = [
+            node for node in UptimeCheckNode.objects.all() if is_uptime_check_node_allowed(node, biz_id)
+        ]
         # 数据解析和组装
         for task_conf in validated_request_data["task_list"]:
             try:
@@ -2683,37 +2684,49 @@ class ImportUptimeCheckTaskResource(Resource):
         }
 
     def get_nodes(self, data, bk_biz_id):
-        node_id_list = data["target_conf"].get("node_id_list", [])
-        node_list = data["target_conf"].get("node_list", [])
+        raw_node_id_list = data["target_conf"].get("node_id_list") or []
+        node_list = data["target_conf"].get("node_list") or []
         if not data["target_conf"]["bk_biz_id"]:
             data["target_conf"]["bk_biz_id"] = bk_biz_id
 
         for i in node_list:
             if not i["target_conf"]["bk_biz_id"]:
                 i["target_conf"]["bk_biz_id"] = bk_biz_id
+            elif str(i["target_conf"]["bk_biz_id"]) != str(bk_biz_id):
+                raise CustomException(_("节点业务与目标业务不一致，请检查节点配置"))
 
-        if not node_list and not node_id_list:
+        if not node_list and not raw_node_id_list:
             raise CustomException(_("下发配置缺少节点信息，请填写node_list或node_id_list"))
-        for i in node_id_list:
-            try:
-                UptimeCheckNode.objects.get(Q(id=i, bk_biz_id=bk_biz_id) | Q(id=i, is_common=True))
-            except Exception:
-                raise CustomException(_("节点{}不存在，请检查节点信息").format(i))
+
+        node_id_list = []
+        if raw_node_id_list:
+            node_id_list = parse_uptime_check_node_ids(raw_node_id_list)
+            requested_existing_ids = set(node_id_list)
+            allowed_existing_ids = {
+                node.id
+                for node in UptimeCheckNode.objects.filter(id__in=list(requested_existing_ids))
+                if is_uptime_check_node_allowed(node, bk_biz_id)
+            }
+            if requested_existing_ids != allowed_existing_ids:
+                raise CustomException(_("部分拨测节点不可用，请刷新后重新选择"))
 
         result_id_list = []
         if node_list:
-            result = ImportUptimeCheckNodeResource().request({"conf_list": node_list})
+            result = ImportUptimeCheckNodeResource().request({"conf_list": node_list, "bk_biz_id": bk_biz_id})
             if result["failed"]["total"] > 0:
                 raise CustomException(_("节点创建失败，请检查节点创建信息，{}").format(result["failed"]["detail"]))
             result_id_list = [i["node_id"] for i in result["success"]["detail"]]
 
-        node_id_list.extend(result_id_list)
-        nodes = UptimeCheckNode.objects.filter(
-            Q(bk_biz_id=data["target_conf"]["bk_biz_id"], id__in=node_id_list) | Q(id__in=node_id_list, is_common=True)
-        )
-        if not nodes:
-            raise CustomException(_("节点不存在，请检查节点配置"))
-        return nodes, node_id_list
+        combined_node_ids = parse_uptime_check_node_ids(node_id_list + result_id_list)
+        requested_set = set(combined_node_ids)
+        nodes = [
+            node
+            for node in UptimeCheckNode.objects.filter(id__in=list(requested_set))
+            if is_uptime_check_node_allowed(node, bk_biz_id)
+        ]
+        if not nodes or requested_set != {node.id for node in nodes}:
+            raise CustomException(_("部分拨测节点不可用，请刷新后重新选择"))
+        return nodes, combined_node_ids
 
     def get_groups(self, group_names, bk_biz_id):
         group_name_list = group_names.split(",")
@@ -2721,8 +2734,7 @@ class ImportUptimeCheckTaskResource(Resource):
         return groups
 
     def create_task(self, data, bk_biz_id):
-        own_bk_biz_id = data["target_conf"]["bk_biz_id"] if data["target_conf"]["bk_biz_id"] else bk_biz_id
-        nodes, node_id_list = self.get_nodes(data, own_bk_biz_id)
+        nodes, node_id_list = self.get_nodes(data, bk_biz_id)
         groups = self.get_groups(data["collector_conf"]["groups"], bk_biz_id)
         task_create_data = data["collector_conf"]
         if task_create_data["config"]["period"] < TASK_MIN_PERIOD:
@@ -2761,7 +2773,7 @@ class ImportUptimeCheckTaskResource(Resource):
                 }
             )
 
-        tasks = UptimeCheckTask.objects.filter(name=task_create_data["name"])
+        tasks = UptimeCheckTask.objects.filter(bk_biz_id=bk_biz_id, name=task_create_data["name"])
         if tasks:
             tasks.update(**task_create_data)
             task_obj = tasks[0]

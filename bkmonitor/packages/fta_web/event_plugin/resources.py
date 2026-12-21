@@ -141,6 +141,18 @@ class UpdateEventPluginResource(BaseEventPluginResource):
 
     def perform_request(self, validated_data):
         instance = EventPlugin.objects.get(plugin_id=validated_data["plugin_id"], version=validated_data["version"])
+        request = get_request(peaceful=True)
+        target_biz_id = validated_data.get("bk_biz_id")
+        if target_biz_id in (None, "") and request is not None:
+            target_biz_id = getattr(request, "biz_id", None)
+        if not instance.bk_biz_id:
+            if request is not None:
+                Permission(request=request).is_allowed(ActionEnum.MANAGE_GLOBAL_SETTING, raise_exception=True)
+        elif target_biz_id not in (None, "") and str(instance.bk_biz_id) != str(target_biz_id):
+            if request is not None:
+                Permission(request=request).is_allowed(ActionEnum.MANAGE_GLOBAL_SETTING, raise_exception=True)
+            else:
+                raise ValidationError(detail=_("无权修改非当前业务的事件插件"))
         serializer = get_serializer(instance.plugin_type, instance, data=validated_data)
         serializer.is_valid(raise_exception=True)
 
@@ -190,7 +202,24 @@ class ImportEventPluginResource(BaseEventPluginResource):
     def perform_request(self, validated_data):
         handler = PackageHandler.from_tar_file(validated_data["file_data"])
         plugin_info = handler.parse()
-        plugin_info["bk_biz_id"] = validated_data["bk_biz_id"]
+        target_biz_id = validated_data["bk_biz_id"]
+        request = get_request(peaceful=True)
+
+        if not target_biz_id and request is not None:
+            Permission(request=request).is_allowed(ActionEnum.MANAGE_GLOBAL_SETTING, raise_exception=True)
+
+        plugin_id = plugin_info.get("plugin_id")
+        if plugin_id:
+            existing_biz_ids = list(
+                EventPlugin.objects.filter(plugin_id=plugin_id).values_list("bk_biz_id", flat=True)
+            )
+            if any(str(biz_id) != str(target_biz_id) for biz_id in existing_biz_ids):
+                if request is not None:
+                    Permission(request=request).is_allowed(ActionEnum.MANAGE_GLOBAL_SETTING, raise_exception=True)
+                else:
+                    raise ValidationError(detail=_("无权修改非当前业务的事件插件"))
+
+        plugin_info["bk_biz_id"] = target_biz_id
 
         try:
             data = resource.event_plugin.create_event_plugin(plugin_info)
@@ -200,8 +229,10 @@ class ImportEventPluginResource(BaseEventPluginResource):
             else:
                 raise e
 
-        # 更新一波包路径
-        EventPlugin.objects.filter(plugin_id=data["plugin_id"]).update(package_dir=handler.get_package_dir())
+        # 更新一波包路径（仅限当前归属业务，避免误改全局或其他业务同名插件）
+        EventPlugin.objects.filter(plugin_id=data["plugin_id"], bk_biz_id=data["bk_biz_id"]).update(
+            package_dir=handler.get_package_dir()
+        )
         data["package_dir"] = handler.get_package_dir()
 
         return data
@@ -448,6 +479,7 @@ class CreateEventPluginInstanceResource(EventPluginInstanceBaseResource):
                 plugin_id=validated_data["plugin_id"],
                 version=validated_data["version"],
                 status__in=[PluginStatus.AVAILABLE, PluginStatus.REMOVE_SOON],
+                bk_biz_id__in=[0, validated_data["bk_biz_id"]],
             )
         except EventPlugin.DoesNotExist:
             raise ValidationError(detail=_("选择安装的插件不存在或不可用， 请重新确认"))
@@ -488,7 +520,7 @@ class UpdateEventPluginInstanceResource(EventPluginInstanceBaseResource):
             self.instance = EventPluginInstance.objects.get(
                 id=validated_data["id"], bk_biz_id=validated_data["bk_biz_id"]
             )
-        except EventPlugin.DoesNotExist:
+        except (EventPluginInstance.DoesNotExist, EventPlugin.DoesNotExist):
             raise ValidationError(detail=_("修改的插件配置信息在当前业务下不存在， 请确认！"))
 
         self.event_plugin = self.instance.event_plugin

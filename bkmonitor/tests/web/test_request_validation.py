@@ -149,7 +149,14 @@ class TestArchiveBounds(TestCase):
             list(iter_archive_files(dir_buf))
 
     def test_extract_rejects_invalid_paths_and_collisions(self):
-        for bad_name in ("../outside.txt", "/abs/outside.txt", "a/../../outside.txt", "C:drive.txt"):
+        for bad_name in (
+            "../outside.txt",
+            "/abs/outside.txt",
+            "a/../../outside.txt",
+            "C:drive.txt",
+            "./C:drive.txt",
+            "D:/abs.txt",
+        ):
             tar_buf = _make_tar_gz([(bad_name, b"data")])
             tmp_dir = tempfile.mkdtemp()
             try:
@@ -157,6 +164,25 @@ class TestArchiveBounds(TestCase):
                     extract_archive_to_dir(tar_buf, tmp_dir, mode="r:gz")
             finally:
                 shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        # POSIX allows non-drive colons in filenames while Windows rejects any colon component
+        from bkmonitor.utils import archive as archive_mod
+
+        colon_tar = _make_tar_gz([("sub/CPU:high.yaml", b"ok1"), ("CPU:root.yaml", b"ok2")])
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            with mock.patch.object(archive_mod.os, "name", "posix"):
+                extracted = extract_archive_to_dir(colon_tar, tmp_dir, mode="r:gz")
+            self.assertEqual(extracted, ["sub/CPU:high.yaml", "CPU:root.yaml"])
+            self.assertTrue(os.path.exists(os.path.join(tmp_dir, "sub", "CPU:high.yaml")))
+            self.assertTrue(os.path.exists(os.path.join(tmp_dir, "CPU:root.yaml")))
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        with mock.patch.object(archive_mod.os, "name", "nt"):
+            for win_bad in ("sub/CPU:high.yaml", "file.txt:stream", "C:drive.txt"):
+                with self.assertRaises(ArchiveLimitError):
+                    archive_mod.normalize_member_path(win_bad)
 
         # File/directory collision
         collision_buf = _make_tar_gz([("conflict", b"file"), ("conflict/child.txt", b"child")])
@@ -446,6 +472,91 @@ class TestUptimeCheckScriptRendering(TestCase):
             with self.assertRaises(CustomException):
                 serializer.update(fake_task, {"name": "t1", "node_id_list": [10, 20]})
         fake_task.nodes.clear.assert_not_called()
+
+        # ImportUptimeCheckTaskResource isolates same-name updates by bk_biz_id and validates nodes by target business
+        from monitor_web.uptime_check.resources import (
+            FileImportUptimeCheckResource,
+            ImportUptimeCheckTaskResource,
+        )
+
+        import_res = ImportUptimeCheckTaskResource()
+        base_import_data = {
+            "target_conf": {"bk_biz_id": 9, "node_id_list": [20]},
+            "collector_conf": {
+                "groups": "",
+                "protocol": "HTTP",
+                "name": "dup-task",
+                "location": {},
+                "config": {"period": 60, "url_list": ["https://example.test"], "method": "GET"},
+            },
+        }
+        # Even with ENABLE_UPTIMECHECK_TEST=False and target_conf.bk_biz_id=9, biz 9 private node is rejected for biz 2
+        with mock.patch(
+            "monitor_web.uptime_check.resources.UptimeCheckNode.objects.filter",
+            return_value=[unshared_node],
+        ), mock.patch(
+            "monitor_web.uptime_check.resources.settings",
+            SimpleNamespace(ENABLE_UPTIMECHECK_TEST=False),
+        ):
+            with self.assertRaises(CustomException):
+                import_res.create_task(
+                    {
+                        "target_conf": dict(base_import_data["target_conf"]),
+                        "collector_conf": dict(base_import_data["collector_conf"]),
+                    },
+                    bk_biz_id=2,
+                )
+
+        # Common or biz_scope-visible node under target business succeeds and filters existing task by bk_biz_id
+        scoped_import_node = mock.Mock(id=40, bk_biz_id=9, is_common=False, biz_scope=["2"])
+        mock_task_qs = mock.MagicMock()
+        mock_task_qs.__bool__.return_value = False
+        created_task = mock.Mock()
+        with mock.patch(
+            "monitor_web.uptime_check.resources.UptimeCheckNode.objects.filter",
+            return_value=[scoped_import_node],
+        ), mock.patch(
+            "monitor_web.uptime_check.resources.UptimeCheckGroup.objects.filter",
+            return_value=[],
+        ), mock.patch(
+            "monitor_web.uptime_check.resources.UptimeCheckTask.objects.filter",
+            return_value=mock_task_qs,
+        ) as mock_task_filter, mock.patch(
+            "monitor_web.uptime_check.resources.UptimeCheckTask.objects.create",
+            return_value=created_task,
+        ) as mock_task_create, mock.patch(
+            "monitor_web.uptime_check.resources.settings",
+            SimpleNamespace(ENABLE_UPTIMECHECK_TEST=False),
+        ):
+            res_task = import_res.create_task(
+                {
+                    "target_conf": {"bk_biz_id": 9, "node_id_list": [40]},
+                    "collector_conf": dict(base_import_data["collector_conf"]),
+                },
+                bk_biz_id=2,
+            )
+        self.assertIs(res_task, created_task)
+        mock_task_filter.assert_called_once_with(bk_biz_id=2, name="dup-task")
+        mock_task_create.assert_called_once()
+        created_task.nodes.set.assert_called_once_with([scoped_import_node])
+
+        # node_list targeting another business is rejected before creating nodes
+        with mock.patch("monitor_web.uptime_check.resources.ImportUptimeCheckNodeResource") as mock_node_import:
+            with self.assertRaises(CustomException):
+                import_res.get_nodes(
+                    {"target_conf": {"bk_biz_id": 2, "node_list": [{"target_conf": {"bk_biz_id": 9}}]}},
+                    bk_biz_id=2,
+                )
+        mock_node_import.assert_not_called()
+
+        # FileImportUptimeCheckResource includes biz_scope nodes visible to the target business
+        file_import_res = FileImportUptimeCheckResource()
+        with mock.patch(
+            "monitor_web.uptime_check.resources.UptimeCheckNode.objects.all",
+            return_value=[own_node, unshared_node, scoped_import_node],
+        ):
+            file_import_res.perform_request({"bk_biz_id": 2, "task_list": []})
+        self.assertEqual([n.id for n in file_import_res.all_uptime_check_node], [10, 40])
 
         # Cross-business node explicitly listed in biz_scope is allowed and dispatched via common_node_operate
         scoped_node = mock.Mock(
@@ -925,6 +1036,101 @@ class TestAuthAndViewsValidation(TestCase):
             res = ep_resources.GetEventPluginTokenResource().perform_request({"id": "11", "bk_biz_id": 2})
             self.assertEqual(res, {"token": "global-secret"})
 
+        # ImportEventPluginResource and UpdateEventPluginResource enforce ownership across businesses/global plugins
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+
+        fake_handler = mock.Mock()
+        fake_handler.parse.return_value = {"plugin_id": "global_src", "version": "1.0.0"}
+        fake_handler.get_package_dir.return_value = "pkg-dir"
+        biz_req = SimpleNamespace(user=SimpleNamespace(username="tester"), biz_id=2)
+
+        existing_qs = mock.MagicMock()
+        existing_qs.values_list.return_value = [0]
+        with mock.patch.object(
+            ep_resources.PackageHandler, "from_tar_file", return_value=fake_handler
+        ), mock.patch.object(
+            ep_resources, "get_request", return_value=biz_req
+        ), mock.patch.object(
+            ep_resources.EventPlugin.objects, "filter", return_value=existing_qs
+        ), mock.patch.object(
+            ep_resources, "Permission"
+        ) as perm_cls, mock.patch.object(
+            ep_resources.resource.event_plugin, "create_event_plugin"
+        ) as mock_ep_create, mock.patch.object(
+            ep_resources.resource.event_plugin, "update_event_plugin"
+        ) as mock_ep_update:
+            perm_cls.return_value.is_allowed.side_effect = PermissionDeniedError("denied")
+            with self.assertRaises(PermissionDeniedError):
+                ep_resources.ImportEventPluginResource().perform_request(
+                    {"bk_biz_id": 2, "file_data": io.BytesIO(b""), "force_update": True}
+                )
+        mock_ep_create.assert_not_called()
+        mock_ep_update.assert_not_called()
+
+        # Without HTTP request, cross-business import/update fails closed with ValidationError
+        with mock.patch.object(
+            ep_resources.PackageHandler, "from_tar_file", return_value=fake_handler
+        ), mock.patch.object(
+            ep_resources, "get_request", return_value=None
+        ), mock.patch.object(
+            ep_resources.EventPlugin.objects, "filter", return_value=existing_qs
+        ):
+            with self.assertRaises(DRFValidationError):
+                ep_resources.ImportEventPluginResource().perform_request(
+                    {"bk_biz_id": 2, "file_data": io.BytesIO(b""), "force_update": False}
+                )
+
+        # Own-business import succeeds and scopes package_dir update to (plugin_id, bk_biz_id)
+        own_ep_qs = mock.MagicMock()
+        own_ep_qs.values_list.return_value = [2]
+        with mock.patch.object(
+            ep_resources.PackageHandler, "from_tar_file", return_value=fake_handler
+        ), mock.patch.object(
+            ep_resources, "get_request", return_value=biz_req
+        ), mock.patch.object(
+            ep_resources.EventPlugin.objects, "filter", return_value=own_ep_qs
+        ) as mock_ep_filter, mock.patch.object(
+            ep_resources.resource.event_plugin,
+            "create_event_plugin",
+            return_value={"plugin_id": "global_src", "bk_biz_id": 2},
+        ):
+            imported = ep_resources.ImportEventPluginResource().perform_request(
+                {"bk_biz_id": 2, "file_data": io.BytesIO(b""), "force_update": False}
+            )
+        self.assertEqual(imported["package_dir"], "pkg-dir")
+        mock_ep_filter.assert_any_call(plugin_id="global_src", bk_biz_id=2)
+        own_ep_qs.update.assert_called_once_with(package_dir="pkg-dir")
+
+        # UpdateEventPluginResource rejects cross-business update when lacking global permission
+        foreign_ep = SimpleNamespace(plugin_id="biz9_src", version="1.0.0", bk_biz_id=9, plugin_type="http_push")
+        with mock.patch.object(
+            ep_resources.EventPlugin.objects, "get", return_value=foreign_ep
+        ), mock.patch.object(
+            ep_resources, "get_request", return_value=biz_req
+        ), mock.patch.object(
+            ep_resources, "Permission"
+        ) as perm_cls:
+            perm_cls.return_value.is_allowed.side_effect = PermissionDeniedError("denied")
+            with self.assertRaises(PermissionDeniedError):
+                ep_resources.UpdateEventPluginResource().perform_request(
+                    {"plugin_id": "biz9_src", "version": "1.0.0", "bk_biz_id": 2}
+                )
+
+        # CreateEventPluginInstanceResource scopes plugin lookup to global (0) + target bk_biz_id
+        with mock.patch.object(
+            ep_resources.EventPlugin.objects, "get", side_effect=ep_resources.EventPlugin.DoesNotExist
+        ) as mock_install_get:
+            with self.assertRaises(DRFValidationError):
+                ep_resources.CreateEventPluginInstanceResource().validate_request_data(
+                    {
+                        "bk_biz_id": "2",
+                        "plugin_id": "biz9_src",
+                        "version": "1.0.0",
+                        "config_params": {},
+                    }
+                )
+        self.assertEqual(mock_install_get.call_args[1]["bk_biz_id__in"], [0, "2"])
+
         # event_plugin_media allows MANAGE_COLLECTION fallback and sandboxes XML responses
         req = SimpleNamespace(user=SimpleNamespace(username="tester"))
         biz_plugin = SimpleNamespace(bk_biz_id=2, version="1.0.0")
@@ -1131,6 +1337,27 @@ class TestAuthAndViewsValidation(TestCase):
         ):
             with self.assertRaises(EventPluginParseError):
                 PackageHandler.from_tar_file(io.BytesIO(b""))
+
+        # PackageHandler.from_tar_file preserves ..meta.yaml and POSIX colon filenames while skipping traversal
+        saved_paths = []
+        ep_tar = _make_tar_gz(
+            [
+                ("..meta.yaml", b"plugin_id: dotdot"),
+                ("sub/..meta.yaml", b"nested: true"),
+                ("docs/CPU:high.md", b"doc"),
+                ("../escape.yaml", b"bad1"),
+                ("sub/../escape2.yaml", b"bad2"),
+                ("C:drive.yaml", b"bad3"),
+            ]
+        )
+        with mock.patch.object(PackageHandler, "get_media_root", return_value="/tmp/ep_test"), mock.patch(
+            "fta_web.event_plugin.handler.default_storage.save",
+            side_effect=lambda path, content: saved_paths.append(path),
+        ):
+            pkg = PackageHandler.from_tar_file(ep_tar)
+        prefix = os.path.join("/tmp/ep_test", pkg.package_dir) + os.sep
+        saved_rel = [p[len(prefix) :] for p in saved_paths]
+        self.assertEqual(saved_rel, ["..meta.yaml", "sub/..meta.yaml", "docs/CPU:high.md"])
 
         with mock.patch(
             "monitor_web.commons.file_manager.extract_archive_to_dir", side_effect=ArchiveLimitError("limit")
