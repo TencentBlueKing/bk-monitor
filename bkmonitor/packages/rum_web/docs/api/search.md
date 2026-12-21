@@ -1759,7 +1759,7 @@ POST /rum/search/record_detail/
       "key": "key_info",
       "type": "summary_cards",
       "data": {
-        "duration": {"duration": 60300000, "is_active": false},
+        "duration": {"duration": 60300000, "is_active": false, "status": "ended"},
         "loading": {
           "attributes.view.loading_time": 200,
           "attributes.view.loading_time_source": "auto",
@@ -1915,6 +1915,7 @@ POST /rum/search/record_detail/
 | ----------------------- | ------------------------------------------------------------- |
 | `duration`              | 所取结束时间 − 最早快照的 `start_time`，单位微秒（`us`），复用 `view_config` 中的 `duration` 字段 *[1]* |
 | `is_active`             | 与 [`timeline.status`](#2122-response) 共用结束与 4 小时过期判定：未收到 `end` 快照且距离开始时间未满 4 小时时为 `true`，已结束或已过期时为 `false` |
+| `key_info.data.duration.status` | 当前 View 的生命周期状态，取值同 [timeline](#2122-response)。时间信息不足时为 `null` |
 
 - *[1] 在同一应用、会话和页面内，有 `end` 取结束快照，否则取最近快照。*
 
@@ -2039,7 +2040,7 @@ POST /rum/search/timeline/
 | start_time | Number | 会话或 View 的开始时间，Unix 毫秒级时间戳 |
 | end_time   | Number | 会话或 View 的结束或观测截止时间，Unix 毫秒级时间戳 |
 | duration | Number | 会话或 View 的持续时长，单位毫秒 |
-| status | String | 会话或 View 的状态，见下表 |
+| status | String | 按 `session_id` 查询时表示会话状态，按 `view_id` 查询时表示该页面的状态，见下表 |
 | tree       | Array[Node]    | 节点树，顶层为 View 节点，按 `origin_data.start_time` 升序。按 `view_id` 查询时只有一个 View 节点 |
 | records    | Array[TimelineRecord] | 通过 `span_id` 关联节点。每项包含 `origin_data` 中的展示字段和可选的 `sections` |
 
@@ -2109,7 +2110,7 @@ POST /rum/search/timeline/
           "key": "key_info",
           "type": "summary_cards",
           "data": {
-            "duration": {"duration": 60300000, "is_active": false},
+            "duration": {"duration": 60300000, "is_active": false, "status": "ended"},
             "loading": {"attributes.view.loading_type": "initial_load", "attributes.view.loading_time": 200}
           }
         },
@@ -2296,6 +2297,7 @@ View 的 `origin_data.start_time` 取同组 View 快照中最小的有效 `start
 | 时间 | `origin_data.start_time` | 微秒，展示为 `HH:mm:ss` |
 | 路由类型 | `origin_data.attributes.view.loading_type` | -- |
 | 停留时长 | `sections.key_info.data.duration.duration` | 微秒 |
+| 页面状态 | `sections.key_info.data.duration.status` | 每个 View 单独判定，`active` 时同组的 `is_active` 为 `true`，`ended` 和 `expired` 时为 `false`。状态未知时省略这两个字段 |
 | Vitals 值 | `sections.web_vitals.data.<metric>.attributes.vital.value` | `<metric>` 取 `ttfb`、`fcp`、`lcp`、`inp`、`cls` |
 | Vitals 评级 | `sections.web_vitals.data.<metric>.display.rating_config` | -- |
 | 加载时序 | `sections.loading_timing.data` | -- |
@@ -2330,6 +2332,7 @@ View 的 `origin_data.start_time` 取同组 View 快照中最小的有效 `start
 | 页面标题     | `origin_data.attributes.view.url_template`<br />`origin_data.span_name`                               | 优先取页面路径模板，缺失时取 Span 名称                    |
 | 页面链接     | `origin_data.attributes.view.url`                                                                     | 完整 URL                                                  |
 | 进入时间     | `origin_data.start_time`                                                                               | 微秒，展示为 `HH:mm:ss.SSS`                               |
+| 页面状态     | `sections.key_info.data.duration.status` | 缺失时仅单页查询可用 `$.status`，会话时间轴隐藏该页状态标签 |
 | View 排序    | `origin_data.start_time` | 按微秒时间戳切换升降序 |
 | 加载类型     | `origin_data.attributes.view.loading_type`<br />`sections.key_info.data.loading["attributes.view.loading_type"]`                                      | 展示枚举别名                                              |
 | 加载耗时     | `sections.key_info.data.loading["attributes.view.loading_time"]`                                      | 毫秒                                                      |

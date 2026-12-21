@@ -405,7 +405,14 @@ class TestTimelineBuilder:
             ("other-view", 3000),
         ]
 
-    def test_snapshot_selection_uses_end_time_for_node_and_display(self):
+    def test_missing_view_timestamps_omit_lifecycle_fields(self):
+        view = _view(start_time=None, end_time=None, attrs={"view.loading_time": 100})
+        (record,) = build_timeline([view])["records"]
+        key_info = next(section for section in record["sections"] if section["key"] == "key_info")
+        assert "duration" not in key_info["data"]
+
+    def test_snapshot_selection_uses_end_time_for_node_and_display(self, mocker):
+        mocker.patch("rum_web.handlers.builder.lifecycle.time.time", return_value=5 * 3600)
         first = _view("view-first", start_time=1000, end_time=2000)
         middle = _view("view-middle", start_time=1000, end_time=3000, attrs={"view.loading_time": 100})
         latest = _view("view-last", start_time=1000, end_time=4000, attrs={"view.loading_time": 200})
@@ -419,7 +426,7 @@ class TestTimelineBuilder:
         assert "overview" not in record
         key_info = next(section for section in record["sections"] if section["key"] == "key_info")
         assert key_info["data"] == {
-            "duration": {"duration": 3000},
+            "duration": {"duration": 3000, "is_active": False, "status": "expired"},
             "loading": {"attributes.view.loading_time": 200},
         }
 
@@ -458,6 +465,7 @@ class TestTimelineBuilder:
         assert timing["data"]["groups"]
         for record in (detail, node):
             key_info = next(section for section in record["sections"] if section["key"] == "key_info")
+            assert key_info["data"]["duration"]["status"] == "ended"
             assert key_info["data"]["loading"]["attributes.view.loading_time"] == 820
             timing = next(section for section in record["sections"] if section["key"] == "loading_timing")
             assert {point["key"]: point["value"] for point in timing["data"]["milestones"]}["dom_complete"] == 680
@@ -692,6 +700,31 @@ class TestTimelineHandler:
         query.assert_called_once()
         assert query.call_args.kwargs["offset"] == 0
 
+    @pytest.mark.parametrize(("now", "status"), [(4, "active"), (4 * 3600 + 4, "expired")])
+    def test_view_status_is_independent_of_session(self, mocker, now, status):
+        handler = _handler()
+        mocker.patch("rum_web.handlers.builder.lifecycle.time.time", return_value=now)
+        spans = [
+            _span("session", "session", view_id=None, attrs={"session.phase": "start"}),
+            _view("first"),
+            _view("closed", attrs={"view.phase": "end"}, end_time=2_000_000),
+            _view("second", "view-2", start_time=3_000_000),
+        ]
+        mocker.patch.object(handler.query, "query_timeline", return_value=spans)
+
+        result = handler.timeline(session_id="session-1")
+
+        assert result["status"] == status
+        assert {
+            record["span_id"]: section["data"]["duration"]
+            for record in result["records"]
+            for section in record["sections"]
+            if section["key"] == "key_info"
+        } == {
+            "first": {"duration": 1_000_000, "is_active": False, "status": "ended"},
+            "second": {"duration": 0, "is_active": status == "active", "status": status},
+        }
+
     @pytest.mark.parametrize("ended", [False, True])
     def test_single_view_uses_snapshot_start_and_end(self, mocker, ended):
         handler = _handler()
@@ -709,6 +742,8 @@ class TestTimelineHandler:
         assert result["duration"] == 700
         assert result["status"] == ("ended" if ended else "active")
         assert result["tree"] == [{"span_id": "view-span-1"}]
+        key_info = next(section for section in result["records"][0]["sections"] if section["key"] == "key_info")
+        assert key_info["data"]["duration"]["status"] == result["status"]
 
     @pytest.mark.parametrize("scope", [{"session_id": "absent"}, {"view_id": "absent"}])
     def test_missing_record_returns_not_found(self, mocker, scope):

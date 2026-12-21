@@ -1037,7 +1037,11 @@ class TestViewSpanBuilder:
         assert _items(result)["start_time"] == 1788451565200000
         assert _items(result)["end_time"] == 1788451576648200
         assert _items(result, "badges") == {"duration": 11448200, "is_active": False}
-        assert _section(result, "key_info")["data"]["duration"] == {"duration": 11448200, "is_active": False}
+        assert _section(result, "key_info")["data"]["duration"] == {
+            "duration": 11448200,
+            "is_active": False,
+            "status": "ended",
+        }
         assert result["origin_data"] is main
         assert snapshots == before
 
@@ -1073,7 +1077,11 @@ class TestViewSpanBuilder:
         del span["start_time"]
         result = build(span)
         assert result["overview"]["badges"] == []
-        assert _section(result, "key_info")["data"]["duration"] == {"duration": None, "is_active": None}
+        assert _section(result, "key_info")["data"]["duration"] == {
+            "duration": None,
+            "is_active": None,
+            "status": None,
+        }
 
     def test_latest_view_snapshot_overrides_display_fields(self):
         main = _base_view_span()

@@ -172,8 +172,8 @@ export interface IRumTimelineViewVM {
   /** 子树中 xhr / fetch 请求数 */
   requestCount: number;
   spanId: string;
-  /** 会话或 View 状态，来自 timeline 接口 */
-  status: RumTimelineStatusType;
+  /** 当前 View 的生命周期状态，未知时隐藏标签 */
+  status?: RumTimelineStatusType;
   /** View 开始时间，HH:mm:ss.SSS */
   timeText: string;
   title: string;

@@ -195,20 +195,19 @@ export function buildTimelineItems(
 /**
  * @description View 头部视图模型，取值口径见 timeline 接口协议 2.12.3
  * @param formatField 字段格式化函数，路由类型取 view_config 里的枚举别名
- * @param status timeline 接口返回的会话 / View 状态
+ * @param fallbackStatus 兼容旧接口，仅按 view_id 查询时可使用根节点状态
  */
 export function buildViewVM(
   viewNode: IRumTimelineNode,
   recordMap: Map<string, IRumTimelineRecord>,
   currentSpanId: string,
   formatField: (fieldName: string, value: unknown) => string,
-  status: RumTimelineStatusType
+  fallbackStatus?: RumTimelineStatusType
 ): IRumTimelineViewVM {
   const record = recordMap.get(viewNode.span_id);
   const attributes = getAttributes(record);
   const children = viewNode.children ?? [];
   const keyInfo = getSectionData(record, SectionKeyEnum.KEY_INFO);
-  /** 停留时长：key_info.duration 分组下发 { duration（微秒）, is_active } */
   const duration = keyInfo?.duration?.duration;
   const loadingTime = keyInfo?.loading?.['attributes.view.loading_time'];
   const waterfallData = record?.sections?.find(section => section.type === RumSectionTypeEnum.WATERFALL)?.data as
@@ -224,7 +223,7 @@ export function buildViewVM(
     spanId: viewNode.span_id,
     title: urlTemplate || record?.origin_data?.span_name || viewNode.span_id,
     isCurrent: viewNode.span_id === currentSpanId,
-    status,
+    status: keyInfo?.duration?.status ?? fallbackStatus,
     timeText: formatViewTime(record?.origin_data),
     viewportText: formatViewport(attributes),
     url: String(attributes['view.url'] ?? ''),

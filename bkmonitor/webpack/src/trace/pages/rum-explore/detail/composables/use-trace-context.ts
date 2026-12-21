@@ -318,7 +318,13 @@ export function useTraceContext({
   const cards = computed<IRumTimelineCardVM[]>(() =>
     views.value.map(({ node, children }) => ({
       key: node.span_id,
-      view: buildViewVM(node, recordMap.value, currentSpan.value, formatField, timeline.value?.status ?? 'active'),
+      view: buildViewVM(
+        node,
+        recordMap.value,
+        currentSpan.value,
+        formatField,
+        scope === 'view' ? timeline.value?.status : undefined
+      ),
       items: buildTimelineItems(children, buildCtx.value),
     }))
   );
