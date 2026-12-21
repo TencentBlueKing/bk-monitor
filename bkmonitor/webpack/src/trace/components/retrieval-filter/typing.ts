@@ -494,11 +494,6 @@ export const RETRIEVAL_FILTER_PROPS = {
     type: Boolean,
     default: true,
   },
-  /** 点击搜索时一并提交尚未按回车的全文输入 */
-  submitInputOnSearch: {
-    type: Boolean,
-    default: false,
-  },
   // 模式切换中
   modeChangeLoading: {
     type: Boolean,
