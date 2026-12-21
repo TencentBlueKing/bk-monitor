@@ -2225,10 +2225,6 @@ BK_USER_WEB_API_URL_FRONTEND = (
 # GSE消息槽
 GSE_SLOT_ID = int(os.getenv("GSE_SLOT_ID", 0))
 GSE_SLOT_TOKEN = kms.value("gse", "default", "slot_token") if kms.enabled() else os.getenv("GSE_SLOT_TOKEN", "")
-# Enable only when every route to the callback is protected by upstream GSE service authentication.
-GSE_SLOT_CALLBACK_AUTHENTICATED_UPSTREAM = (
-    os.getenv("GSE_SLOT_CALLBACK_AUTHENTICATED_UPSTREAM", "false").lower() == "true"
-)
 # 是否开启公共拨测节点鉴权
 ENABLE_PUBLIC_SYNTHETIC_LOCATION_AUTH = False
 

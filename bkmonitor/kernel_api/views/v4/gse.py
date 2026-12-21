@@ -15,6 +15,6 @@ class BkGseSlotViewSet(ResourceViewSet):
     @classmethod
     def as_view(cls, actions=None, **initkwargs):
         callback = super().as_view(actions, **initkwargs)
-        if actions == {"post": "create"} and settings.GSE_SLOT_CALLBACK_AUTHENTICATED_UPSTREAM:
+        if actions == {"post": "create"} and settings.GSE_SLOT_ID and settings.GSE_SLOT_TOKEN:
             return login_exempt(callback)
         return callback
