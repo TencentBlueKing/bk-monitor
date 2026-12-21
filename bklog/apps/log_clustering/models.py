@@ -409,6 +409,12 @@ class ClusteringConfig(SoftDeleteModel):
     def placeholder_analysis_supported(self) -> bool:
         return self.storage_type == StorageTypeEnum.DORIS.value and bool(self.clustered_rt)
 
+    def legacy_cluster_id(self, default):
+        route = (self.options or {}).get("bkdata_legacy_route") if isinstance(self.options, dict) else None
+        if route and route["index_set"] == self.clustered_rt:
+            return route["cluster_id"]
+        return default
+
     @classmethod
     def get_by_index_set_id(cls, index_set_id: int, raise_exception: bool = True) -> "ClusteringConfig":
         obj = ClusteringConfig.objects.filter(

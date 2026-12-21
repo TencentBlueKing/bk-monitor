@@ -39,7 +39,7 @@ from apps.log_clustering.constants import (
     ClusteringOperationTypeEnum,
 )
 from apps.log_clustering.handlers.pattern import PatternHandler
-from apps.log_clustering.handlers.quix.adapter import FILTER_OP_TO_METHOD, bkdata_label, clustering_table_id
+from apps.log_clustering.handlers.quix.adapter import FILTER_OP_TO_METHOD, bkdata_pattern_label, clustering_table_id
 from apps.log_clustering.handlers.quix.config import pattern_full_lookup_enabled
 from apps.log_clustering.models import LogClusteringOperation, LogClusteringRuntime
 from apps.log_clustering.utils.pattern import to_placeholder_pattern
@@ -122,21 +122,14 @@ def result_query(index_set_id, config, params):
                 raise ValidationError("签名过滤条件与生效的聚类档位不一致")
         if signature_condition(field):
             condition["field"] = SIGNATURE_FIELD
-    return ClusteredLogQuery({**params, "index_set_ids": [index_set_id]}, config.get("clustered_rt"))
+    return ClusteredLogQuery({**params, "index_set_ids": [index_set_id]})
 
 
 class ClusteredLogQuery(UnifyQueryPatternHandler):
-    def __init__(self, params, clustered_rt=None):
-        self.clustered_rt = clustered_rt
-        super().__init__(params)
-
     def init_base_dict(self):
         query = super().init_base_dict()
-        index_set_id = self.index_set_ids[0]
-        query["query_list"][0]["table_id"] = (
-            bkdata_label(index_set_id, "clustered")
-            if self.clustered_rt
-            else BaseIndexSetHandler.get_data_label(index_set_id, clustered_rt=True)
+        query["query_list"][0]["table_id"] = BaseIndexSetHandler.get_data_label(
+            self.index_set_ids[0], clustered_rt=True
         )
         return query
 
@@ -299,7 +292,7 @@ class QuixPatternHandler(PatternHandler):
         if not signatures:
             return []
         label = (
-            bkdata_label(self._index_set_id, "pattern")
+            bkdata_pattern_label(self._index_set_id)
             if self.runtime.active_config.get("pattern_rt")
             else f"{BaseIndexSetHandler.get_data_label(self._index_set_id)}_pattern"
         )

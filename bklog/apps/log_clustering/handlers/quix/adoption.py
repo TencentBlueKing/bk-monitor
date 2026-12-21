@@ -36,13 +36,19 @@ from apps.log_clustering.constants import (
     ClusteringRuntimePhaseEnum,
     StorageTypeEnum,
 )
+from apps.log_clustering.exceptions import QuixClusteringParamsInvalidException
 from apps.log_clustering.handlers.dataflow.dataflow_handler import DataFlowHandler
-from apps.log_clustering.handlers.quix.adapter import bkdata_label, build_clustering_config
+from apps.log_clustering.handlers.quix.adapter import bkdata_pattern_label, build_clustering_config
 from apps.log_clustering.handlers.quix.bkdata import check_source, check_task, input_matches, read_sink, require
 from apps.log_clustering.handlers.quix.query import PATTERN_LOOKUP_GRACE
 from apps.log_clustering.models import ClusteringConfig, LogClusteringOperation, LogClusteringRuntime
+from apps.log_search.handlers.index_set import BaseIndexSetHandler
 from apps.log_search.models import LogIndexSet, Scenario
 from apps.utils.function import get_field_value
+
+
+# 路由先写入 Metadata，再传播至 UQ。只重试只读核验，不重复发布。
+SAMPLE_RETRY_DELAYS = (1, 2, 4)
 
 
 def _fingerprint(value):
@@ -66,6 +72,64 @@ def _business_state(config):
             DataFlowHandler.get_clustering_training_params(config),
         ]
     )
+
+
+def _target(route):
+    return {"index_set": route["index_set"], "cluster_id": route["cluster_id"]}
+
+
+def adoption_routes(index, config, runtime):
+    """重新同步和接管共用结果表身份、字段别名及模板目标。"""
+    require(
+        config.clustered_rt == runtime.sink["legacy_route"]["index_set"]
+        and index.space_uid == runtime.sink["space_uid"],
+        _("接管后的原聚类表或所属空间发生变化"),
+    )
+    result = DataFlowHandler._build_clustered_es_route_params(index, config, runtime)
+    label = bkdata_pattern_label(index.index_set_id)
+    pattern = {
+        **DataFlowHandler._build_clustered_route_base_params(index, config),
+        "data_label": label,
+        "table_id": f"{label}.__default__",
+        "index_set": runtime.active_config["pattern_rt"],
+        "cluster_id": runtime.sink["pattern_cluster_id"],
+        "storage_type": "elasticsearch",
+    }
+    return [result, pattern]
+
+
+def _read_target(route, tenant, biz_id):
+    items = TransferApi.get_result_table_storage_status(
+        {"table_ids": [route["table_id"]], "no_request": True}, bk_tenant_id=tenant
+    )["items"]
+    require(
+        len(items) == 1
+        and items[0]["table_id"] == route["table_id"]
+        and not items[0].get("error")
+        and items[0].get("data"),
+        _("无法读取聚类路由"),
+    )
+    data = items[0]["data"]
+    table = data["result_table"]
+    es = data["storage_configs"]["elasticsearch"]
+    require(
+        table["is_enable"]
+        and not table["is_deleted"]
+        and table["data_label"] == route["data_label"]
+        and table["bk_tenant_id"] == tenant
+        and int(table["bk_biz_id"]) == biz_id
+        and es["source_type"] == Scenario.BKDATA
+        and int(es["storage_cluster_id"]) > 0
+        and not es.get("origin_table_id"),
+        _("路由归属、状态或存储配置不一致"),
+    )
+    return {"index_set": es["index_set"], "cluster_id": int(es["storage_cluster_id"])}
+
+
+def publish_route(route, tenant, biz_id):
+    params = DataFlowHandler._bulk_route_params(route)
+    TransferApi.bulk_create_or_update_log_router({**params, "no_request": True}, bk_tenant_id=tenant)
+    require(_read_target(route, tenant, biz_id) == _target(route), _("聚类路由目标表或集群不一致"))
 
 
 @dataclass(frozen=True)
@@ -153,29 +217,6 @@ class BKDataAdoption:
         )
         return index, config, runtime
 
-    def _routes(self, index, config):
-        base = DataFlowHandler._build_clustered_route_base_params(index, config)
-        routes = []
-        for suffix, rt, cluster in (
-            ("clustered", self.clustered_rt, self.clustered_cluster_id),
-            ("pattern", self.pattern_rt, self.pattern_cluster_id),
-        ):
-            label = bkdata_label(self.index_set_id, suffix)
-            route = {
-                **base,
-                "data_label": label,
-                "table_id": f"{label}.__default__",
-                "index_set": rt,
-                "cluster_id": cluster,
-                "storage_type": "elasticsearch",
-            }
-            if suffix == "clustered":
-                route["query_alias_settings"] = [
-                    {"field_name": QUIX_SIGNATURE_FIELD, "query_alias": alias} for alias in ("signature", "__dist_05")
-                ]
-            routes.append(route)
-        return routes
-
     def _check(self):
         index, config, runtime = self._local()
         require(
@@ -191,7 +232,15 @@ class BKDataAdoption:
             and all(actual.get(k) == v for k, v in DataFlowHandler.get_clustering_training_params(config).items()),
             _("模型配置或控制版本与现有任务不一致"),
         )
-        routes = self._routes(index, config)
+        legacy = {
+            **DataFlowHandler._build_clustered_route_base_params(index, config),
+            "table_id": BaseIndexSetHandler.get_rt_id(index.index_set_id, config.clustered_rt),
+        }
+        original = _read_target(legacy, self.tenant, runtime.bk_biz_id)
+        require(original["index_set"] == config.clustered_rt, _("当前聚类路由未指向原结果表"))
+        require(config.options is None or isinstance(config.options, dict), _("原聚类配置无法保存回退信息"))
+        runtime.sink["legacy_route"] = original
+        routes = adoption_routes(index, config, runtime)
         revision = _fingerprint(
             [
                 runtime.sink,
@@ -206,43 +255,44 @@ class BKDataAdoption:
                 routes,
             ]
         )
-        return runtime, {"revision": revision, "routes": routes}
+        return runtime, {"revision": revision, "routes": routes, "legacy_route": original}
 
     def preview(self):
         return self._check()[1]
 
+    def _locked_config(self, runtime, plan):
+        index, config, current = self._local(lock=True)
+        current.sink["legacy_route"] = plan["legacy_route"]
+        require(
+            not LogClusteringRuntime.objects.select_for_update().filter(index_set_id=self.index_set_id).exists()
+            and current.sink == runtime.sink
+            and current.bk_biz_id == runtime.bk_biz_id
+            and adoption_routes(index, config, current) == plan["routes"],
+            _("预检后索引集配置或绑定发生变化"),
+        )
+        require(
+            _read_target(plan["routes"][0], self.tenant, runtime.bk_biz_id) == plan["legacy_route"],
+            _("原聚类路由已变化，请重新预检"),
+        )
+        return index, config
+
     def stage(self, revision):
-        """只注册隔离的两条路由，发布一半时仍由原链路查询。"""
-        plan = self.preview()
+        """只发布隔离模板路由。提前保存原集群，进程中断后可按已提交的绑定重新同步。"""
+        runtime, plan = self._check()
         require(plan["revision"] == revision, _("接管信息已变化，请重新预检"))
-        for route in plan["routes"]:
-            TransferApi.create_or_update_log_router({**route, "no_request": True}, bk_tenant_id=self.tenant)
+        with transaction.atomic(durable=True):
+            _index, config = self._locked_config(runtime, plan)
+            config.options = {**(config.options or {}), "bkdata_legacy_route": plan["legacy_route"]}
+            config.save(update_fields=["options"])
+            publish_route(plan["routes"][1], self.tenant, runtime.bk_biz_id)
 
-    def _verify_routes(self, runtime, routes):
-        targets = {route["table_id"]: route for route in routes}
-        items = TransferApi.get_result_table_storage_status(
-            {"table_ids": list(targets), "no_request": True}, bk_tenant_id=self.tenant
-        )["items"]
-        require(len(items) == 2 and {item["table_id"] for item in items} == targets.keys(), _("聚类路由不完整"))
-        for item in items:
-            route = targets[item["table_id"]]
-            require(not item.get("error") and item.get("data"), _("无法读取聚类路由"))
-            table = item["data"]["result_table"]
-            es = item["data"]["storage_configs"]["elasticsearch"]
-            require(
-                table["is_enable"]
-                and not table["is_deleted"]
-                and table["data_label"] == route["data_label"]
-                and table["bk_tenant_id"] == self.tenant
-                and int(table["bk_biz_id"]) == runtime.bk_biz_id
-                and es["source_type"] == Scenario.BKDATA
-                and es["index_set"] == route["index_set"]
-                and int(es["storage_cluster_id"]) == route["cluster_id"]
-                and not es.get("origin_table_id"),
-                _("路由所属空间、目标表或集群不一致"),
-            )
-
-        self._verify_samples(runtime, routes[0]["data_label"], routes[1]["data_label"])
+    def _wait_for_samples(self, runtime, clustered, patterns):
+        for delay in SAMPLE_RETRY_DELAYS:
+            try:
+                return self._verify_samples(runtime, clustered, patterns)
+            except QuixClusteringParamsInvalidException:
+                time.sleep(delay)
+        self._verify_samples(runtime, clustered, patterns)
 
     def _verify_samples(self, runtime, clustered, patterns):
         start = int(time.time() * 1000) - 7 * 86400000
@@ -288,7 +338,8 @@ class BKDataAdoption:
         legacy = runtime.active_config["result_mode"] == "append" and all(revision_field not in row for row in rows)
         revisions = {}
         for row in rows:
-            signature = row.get(QUIX_SIGNATURE_FIELD) or row.get("signature")
+            # 旧路由也可能返回 signature，不能把 V3 的读别名当作 V4 已传播。
+            signature = row.get(QUIX_SIGNATURE_FIELD)
             revision = str(row.get(revision_field))
             if (
                 isinstance(signature, str)
@@ -327,31 +378,46 @@ class BKDataAdoption:
                 and doc["pattern"].strip()
                 and version_matches
             ):
-                # 另用页面签名别名下钻，确认同一结果能被检索。
-                match = sample(clustered, [QUIX_SIGNATURE_FIELD], {"signature": [signature]}, 1)[0]
-                require((match.get(QUIX_SIGNATURE_FIELD) or match.get("signature")) == signature, _("签名下钻校验失败"))
+                # 页面与旧告警分别使用这两个别名，两种过滤都必须命中同一物理签名。
+                for alias in ("signature", "__dist_05"):
+                    match = sample(clustered, [QUIX_SIGNATURE_FIELD], {alias: [signature]}, 1)[0]
+                    require(
+                        (match.get(QUIX_SIGNATURE_FIELD) or match.get("signature")) == signature, _("签名下钻校验失败")
+                    )
                 return
         require(False, _("聚类样例与模板的任务、签名或发布版本不匹配"))
+
+    def _switch(self, runtime, target, previous, *, patterns=None):
+        # Metadata 和本地库没有共同事务。写超时也可能已生效，必须补偿并回读。
+        try:
+            publish_route(target, self.tenant, runtime.bk_biz_id)
+            if patterns:
+                self._wait_for_samples(runtime, target["data_label"], patterns["data_label"])
+        except Exception:
+            try:
+                publish_route(previous, self.tenant, runtime.bk_biz_id)
+            except Exception as error:
+                raise RuntimeError(_("聚类路由补偿未确认，请按当前运行绑定重新同步路由")) from error
+            raise
 
     def activate(self, revision):
         runtime, plan = self._check()
         require(plan["revision"] == revision, _("接管信息已变化，请重新预检"))
-        self._verify_routes(runtime, plan["routes"])
-        with transaction.atomic():
-            index, config, current = self._local(lock=True)
-            require(
-                current.sink == runtime.sink
-                and current.bk_biz_id == runtime.bk_biz_id
-                and self._routes(index, config) == plan["routes"],
-                _("预检后索引集配置发生变化"),
-            )
+        result, pattern = plan["routes"]
+        with transaction.atomic(durable=True):
+            index, config = self._locked_config(runtime, plan)
+            require((config.options or {}).get("bkdata_legacy_route") == plan["legacy_route"], _("请重新准备接管"))
+            require(_read_target(pattern, self.tenant, runtime.bk_biz_id) == _target(pattern), _("模板路由目标已变化"))
+            legacy = DataFlowHandler._build_clustered_es_route_params(index, config)
             runtime.save(force_insert=True)
+            self._switch(runtime, result, legacy, patterns=pattern)
 
-    @transaction.atomic
+    @transaction.atomic(durable=True)
     def rollback(self):
-        """仅撤销查询接管，不停止任务，不用 V3 旧配置覆盖接管后的编辑。"""
+        """恢复原结果路由，不停止任务，不用 V3 旧配置覆盖接管后的编辑。"""
+        index, config, current = self._local(lock=True)
         runtime = LogClusteringRuntime.objects.select_for_update().get(index_set_id=self.index_set_id)
-        current = self._local(lock=True)[2]
+        current.sink["legacy_route"] = (config.options or {}).get("bkdata_legacy_route")
         require(
             runtime.is_bkdata
             and runtime.bk_tenant_id == self.tenant
@@ -363,4 +429,11 @@ class BKDataAdoption:
             and runtime.active_config == current.active_config,
             _("运行绑定或配置已变化，请核对后再回退"),
         )
+        result, _pattern = adoption_routes(index, config, runtime)
+        legacy = DataFlowHandler._build_clustered_es_route_params(index, config)
+        require(
+            _read_target(result, self.tenant, runtime.bk_biz_id) in (_target(result), _target(legacy)),
+            _("聚类路由已被其他配置修改"),
+        )
         runtime.delete()
+        self._switch(runtime, legacy, result)

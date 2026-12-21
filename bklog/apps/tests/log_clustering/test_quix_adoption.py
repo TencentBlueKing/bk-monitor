@@ -1,6 +1,6 @@
 from copy import deepcopy
 from dataclasses import replace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.test import TestCase, override_settings
 
@@ -12,6 +12,7 @@ from apps.log_clustering.handlers.quix.operation import POLL_INTERVAL_SECONDS, Q
 from apps.log_clustering.models import ClusteringConfig, LogClusteringOperation, LogClusteringRuntime
 from apps.log_search.handlers.index_set import BaseIndexSetHandler
 from apps.log_search.models import LogIndexSet, Scenario
+from apps.log_search.views.index_set_views import IndexSetViewSet
 
 MODULE = "apps.log_clustering.handlers.quix."
 
@@ -54,6 +55,7 @@ class TestBKDataAdoption(TestCase):
         self.api = self.patch(MODULE + "bkdata.BkDataAccessApi")
         self.transfer = self.patch(MODULE + "adoption.TransferApi")
         self.self_transfer = self.patch(MODULE + "operation.TransferApi")
+        self.patch(MODULE + "adoption.SAMPLE_RETRY_DELAYS", new=())
         self.raw = self.patch(MODULE + "adoption.UnifyQueryApi.query_ts_raw")
         self.fara.get_task.return_value = {"current_generation": 1, "control_version": 3}
         self.fara.get_clustering.return_value = {
@@ -105,17 +107,26 @@ class TestBKDataAdoption(TestCase):
             {"databuses": self.bus, "logclusteringsinks": self.sink}[params["kind"]]
         )
 
-    def patch(self, target, **options):
-        patcher = patch(target, **options)
-        self.addCleanup(patcher.stop)
-        return patcher.start()
+        self.table_id = BaseIndexSetHandler.get_rt_id(1, "old_result")
+        self.routes = {
+            self.table_id: {
+                "table_id": self.table_id,
+                "data_label": "bklog_index_set_1_clustered",
+                "index_set": "old_result",
+                "cluster_id": 8,
+            }
+        }
+        self.transfer.bulk_create_or_update_log_router.side_effect = self.publish
+        self.transfer.get_result_table_storage_status.side_effect = self.read_routes
 
-    def stage(self):
-        plan = self.adopt.preview()
-        self.adopt.stage(plan["revision"])
-        self.assertFalse(LogClusteringRuntime.objects.exists())
-        self.assertEqual(self.transfer.create_or_update_log_router.call_count, 2)
-        self.transfer.get_result_table_storage_status.return_value = {
+    def publish(self, params, **kwargs):
+        (route,) = params["table_info"]
+        self.assertEqual(kwargs["bk_tenant_id"], "tenant")
+        self.assertTrue(route["is_enable"])
+        self.routes[route["table_id"]] = {**route, "data_label": params["data_label"]}
+
+    def read_routes(self, params, **kwargs):
+        return {
             "items": [
                 {
                     "table_id": r["table_id"],
@@ -136,9 +147,22 @@ class TestBKDataAdoption(TestCase):
                         },
                     },
                 }
-                for r in plan["routes"]
+                for table_id in params["table_ids"]
+                if (r := self.routes.get(table_id))
             ]
         }
+
+    def patch(self, target, **options):
+        patcher = patch(target, **options)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def stage(self):
+        plan = self.adopt.preview()
+        self.adopt.stage(plan["revision"])
+        self.assertFalse(LogClusteringRuntime.objects.exists())
+        self.assertEqual(self.transfer.bulk_create_or_update_log_router.call_count, 1)
+        self.assertEqual(self.routes[self.table_id]["index_set"], "old_result")
         self.rows = [{"__log_signature": "a", "__log_cluster_publish_revision": 2, "log": "text"}]
         self.templates = [
             {"signature": "a", "pattern": "text", "task_id": "task", "publish_revision": "2", "index_set_id": "1"}
@@ -146,6 +170,7 @@ class TestBKDataAdoption(TestCase):
         self.raw.side_effect = [
             {"list": self.rows},
             {"list": self.templates},
+            {"list": [{"__log_signature": "a"}]},
             {"list": [{"__log_signature": "a"}]},
         ]
         return plan["revision"]
@@ -174,6 +199,142 @@ class TestBKDataAdoption(TestCase):
         self.fara.create_task.assert_not_called()
         self.api.apply_datalink.assert_not_called()
 
+    def assert_route(self, rt, cluster, aliases):
+        route = self.routes[self.table_id]
+        self.assertEqual(route["data_label"], "bklog_index_set_1_clustered")
+        self.assertEqual((route["index_set"], route["cluster_id"]), (rt, cluster))
+        self.assertEqual({item["query_alias"]: item["field_name"] for item in route["query_alias_settings"]}, aliases)
+
+    def exported_route(self):
+        view = IndexSetViewSet()
+        with patch.object(view, "params_valid", return_value={"page": 1, "pagesize": 10}):
+            data = view.list_es_router(Mock(app=Mock(verified=True))).data
+        (route,) = [entry for entry in data["list"] if entry["data_label"] == "bklog_index_set_1_clustered"]
+        self.assertEqual(route["table_id"], self.table_id)
+        return route["index_set"], route["cluster_id"]
+
+    def test_shared_table_and_aliases_follow_binding_on_resync_and_rollback(self):
+        self.config.options = {"other": True}
+        self.config.save()
+        self.activate()
+        aliases = {"signature": "__log_signature", "__dist_05": "__log_signature"}
+        self.assert_route("result", 1, aliases)
+        self.assertEqual(self.exported_route(), ("result", 1))
+        self.routes.clear()
+        settings = [{"field_name": "log", "query_alias": alias} for alias in ("signature", "__dist_05", "detail")]
+        with patch.object(DataFlowHandler, "_get_clustered_es_field_names", return_value={"log"}) as mapping:
+            DataFlowHandler.sync_clustered_route(1, raise_exception=True, query_alias_settings=settings)
+            index, config = mapping.call_args.args
+            self.assertEqual((index.storage_cluster_id, config.clustered_rt), (1, "result"))
+        self.assert_route("result", 1, {**aliases, "detail": "log"})
+        self.assertIn("bklog_index_set_1_v4_pattern.__default__", self.routes)
+        self.adopt.rollback()
+        self.assert_route("old_result", 8, {"signature": "__dist_05"})
+        self.assertEqual(self.exported_route(), ("old_result", 8))
+        self.config.refresh_from_db()
+        self.assertTrue(self.config.options["other"])
+        self.routes.clear()
+        self.transfer.bulk_create_or_update_log_router.side_effect = self.publish
+        DataFlowHandler.sync_clustered_route(1, raise_exception=True)
+        self.assert_route("old_result", 8, {"signature": "__dist_05"})
+
+    def test_reject_legacy_drift_before_switch_and_foreign_target_on_rollback(self):
+        revision = self.stage()
+        self.routes[self.table_id]["cluster_id"] = 9
+        with self.assertRaises(QuixClusteringParamsInvalidException):
+            self.adopt.activate(revision)
+        self.routes[self.table_id]["cluster_id"] = 8
+        self.adopt.activate(revision)
+        self.routes[self.table_id]["index_set"] = "unrelated"
+        with self.assertRaises(QuixClusteringParamsInvalidException):
+            self.adopt.rollback()
+        self.assertEqual(self.routes[self.table_id]["index_set"], "unrelated")
+        self.assertTrue(LogClusteringRuntime.objects.exists())
+
+    def timeout_once(self):
+        def timeout(params, **kwargs):
+            self.publish(params, **kwargs)
+            self.transfer.bulk_create_or_update_log_router.side_effect = self.publish
+            raise TimeoutError
+
+        self.transfer.bulk_create_or_update_log_router.side_effect = timeout
+
+    def test_compensate_timeout_even_if_metadata_already_applied_and_retry(self):
+        revision = self.stage()
+        self.timeout_once()
+        with self.assertRaises(TimeoutError):
+            self.adopt.activate(revision)
+        self.assertFalse(LogClusteringRuntime.objects.exists())
+        self.assert_route("old_result", 8, {"signature": "__dist_05"})
+        self.adopt.activate(revision)
+        self.timeout_once()
+        with self.assertRaises(TimeoutError):
+            self.adopt.rollback()
+        self.assertTrue(LogClusteringRuntime.objects.exists())
+        self.assert_route("result", 1, {"signature": "__log_signature", "__dist_05": "__log_signature"})
+        self.adopt.rollback()
+        self.assert_route("old_result", 8, {"signature": "__dist_05"})
+
+    def test_resync_recovers_interrupted_activation_from_durable_legacy_target(self):
+        revision = self.stage()
+
+        def fail_restore(params, **kwargs):
+            self.publish(params, **kwargs)
+            self.transfer.bulk_create_or_update_log_router.side_effect = TimeoutError
+            raise TimeoutError
+
+        self.transfer.bulk_create_or_update_log_router.side_effect = fail_restore
+        with self.assertRaisesRegex(RuntimeError, "重新同步"):
+            self.adopt.activate(revision)
+        self.assertEqual(self.routes[self.table_id]["index_set"], "result")
+        self.assertFalse(LogClusteringRuntime.objects.exists())
+        self.transfer.bulk_create_or_update_log_router.side_effect = self.publish
+        DataFlowHandler.sync_clustered_route(1, raise_exception=True)
+        self.assert_route("old_result", 8, {"signature": "__dist_05"})
+
+    def test_index_set_resync_restores_adopted_routes_after_source_success(self):
+        self.activate()
+        self.routes.clear()
+        with (
+            patch.object(
+                BaseIndexSetHandler, "get_index_set_table_info_list", side_effect=[[{"table_id": "source"}], []]
+            ),
+            patch("apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router"),
+        ):
+            BaseIndexSetHandler.sync_router(self.index, raise_exception=True)
+        self.assert_route("result", 1, {"signature": "__log_signature", "__dist_05": "__log_signature"})
+        self.assertIn("bklog_index_set_1_v4_pattern.__default__", self.routes)
+
+    def test_resync_requires_physical_target_readback(self):
+        self.activate()
+        self.routes[self.table_id]["index_set"] = "old_result"
+        self.transfer.bulk_create_or_update_log_router.side_effect = None
+        with self.assertRaises(QuixClusteringParamsInvalidException):
+            DataFlowHandler.sync_clustered_route(1, raise_exception=True)
+        self.assertTrue(LogClusteringRuntime.objects.exists())
+
+    def test_wait_for_propagation_does_not_republish_result_route(self):
+        revision = self.stage()
+        self.raw.side_effect = [
+            {"list": [{"signature": "a", "log": "text"}]},
+            {"list": self.rows},
+            {"list": self.templates},
+            {"list": self.rows},
+            {"list": self.rows},
+        ]
+        with patch(MODULE + "adoption.SAMPLE_RETRY_DELAYS", (0,)):
+            self.adopt.activate(revision)
+        self.assertEqual(self.transfer.bulk_create_or_update_log_router.call_count, 2)
+        self.assertTrue(LogClusteringRuntime.objects.exists())
+
+    def test_alert_drilldown_failure_restores_legacy_route(self):
+        revision = self.stage()
+        self.raw.side_effect = [{"list": self.rows}, {"list": self.templates}, {"list": self.rows}, {"list": []}]
+        with self.assertRaises(QuixClusteringParamsInvalidException):
+            self.adopt.activate(revision)
+        self.assertFalse(LogClusteringRuntime.objects.exists())
+        self.assert_route("old_result", 8, {"signature": "__dist_05"})
+
     def test_wrong_identity_or_changed_plan_fails_closed(self):
         revision = self.adopt.preview()["revision"]
         self.sink["metadata"]["tenant"] = "another"
@@ -188,14 +349,14 @@ class TestBKDataAdoption(TestCase):
         self.config.save()
         with self.assertRaises(QuixClusteringParamsInvalidException):
             self.adopt.stage(revision)
-        self.transfer.create_or_update_log_router.assert_not_called()
+        self.transfer.bulk_create_or_update_log_router.assert_not_called()
 
     def test_unverified_routes_cannot_activate(self):
         revision = self.stage()
         self.templates.clear()
         with self.assertRaises(QuixClusteringParamsInvalidException):
             self.adopt.activate(revision)
-        self.transfer.get_result_table_storage_status.return_value["items"].pop()
+        self.routes.pop("bklog_index_set_1_v4_pattern.__default__")
         with self.assertRaises(QuixClusteringParamsInvalidException):
             self.adopt.activate(revision)
         self.assertFalse(LogClusteringRuntime.objects.exists())
@@ -261,7 +422,7 @@ class TestBKDataAdoption(TestCase):
         self.fara.get_task_parameters.return_value["training"]["parameters"]["min_members"] = 99
         with self.assertRaises(QuixClusteringParamsInvalidException):
             self.adopt.preview()
-        self.transfer.create_or_update_log_router.assert_not_called()
+        self.transfer.bulk_create_or_update_log_router.assert_not_called()
 
     def test_mixed_edit_waits_for_model_and_input(self):
         self.activate()
@@ -372,7 +533,8 @@ class TestBKDataAdoption(TestCase):
         self.assertIsNone(runtime.bk_data_id)
         self.assertEqual(runtime.sink["source_data_id"], 3)
         self.assertEqual(runtime.active_config["result_mode"], "append_clustered_only")
-        result, template, drill = [call.args[0] for call in self.raw.call_args_list]
+        result, template, drill, alert = [call.args[0] for call in self.raw.call_args_list]
+        self.assertEqual(alert["query_list"][0]["conditions"]["field_list"][0]["field_name"], "__dist_05")
         self.assertGreater(int(template["end_time"]), int(result["end_time"]))
         self.assertEqual(template["query_list"][0]["conditions"]["field_list"][1]["value"], ["b", "a"])
         self.assertEqual(drill["query_list"][0]["conditions"]["field_list"][0]["value"], ["a"])
@@ -433,7 +595,7 @@ class TestBKDataAdoption(TestCase):
                 self.assertRaises(QuixClusteringParamsInvalidException),
             ):
                 self.adopt.stage(revision)
-        self.transfer.create_or_update_log_router.assert_not_called()
+        self.transfer.bulk_create_or_update_log_router.assert_not_called()
 
     def test_explicit_default_reference_cannot_cross_tenants(self):
         self.bus["spec"]["sinks"][0]["tenant"] = "default"

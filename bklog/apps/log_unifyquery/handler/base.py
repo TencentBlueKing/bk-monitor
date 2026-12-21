@@ -363,18 +363,6 @@ class UnifyQueryHandler:
 
     @staticmethod
     def _set_scenario_id_proxy_indices(index_set_id, index_info) -> dict:
-        from apps.log_clustering.handlers.quix.adapter import bkdata_label
-        from apps.log_clustering.handlers.quix.query import get_query_runtime
-
-        runtime = get_query_runtime(index_set_id)
-        if runtime and runtime.is_bkdata:
-            index_info.update(
-                scenario_id=Scenario.BKDATA,
-                using_clustering_proxy=True,
-                indices=runtime.active_config["clustered_rt"],
-                clustering_label=bkdata_label(index_set_id, "clustered"),
-            )
-            return index_info
         clustering_config = ClusteringConfig.get_by_index_set_id(index_set_id=index_set_id, raise_exception=False)
         if clustering_config and clustering_config.clustered_rt:
             # 如果是查询bkbase端的表，即场景需要对应改为bkdata
@@ -658,9 +646,7 @@ class UnifyQueryHandler:
             clustered_rt = None
             if index_info.get("using_clustering_proxy", False):
                 clustered_rt = index_info["indices"]
-            query_dict["table_id"] = index_info.get("clustering_label") or BaseIndexSetHandler.get_data_label(
-                index_info["index_set_id"], clustered_rt
-            )
+            query_dict["table_id"] = BaseIndexSetHandler.get_data_label(index_info["index_set_id"], clustered_rt)
 
             if self.agg_field:
                 query_dict["field_name"] = self.agg_field

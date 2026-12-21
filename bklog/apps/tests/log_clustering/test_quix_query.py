@@ -540,11 +540,11 @@ class TestQuixPatternQuery(TestCase):
         self.handler._fill_origin_logs(rows)
         self.assertEqual(rows[0]["origin_log"], "text")
 
-    def test_adopted_results_and_patterns_use_isolated_labels(self):
+    def test_adopted_results_share_clustered_label_and_keep_pattern_isolated(self):
         config = self.runtime.active_config
         config.update(result_mode="append", clustered_rt="result", pattern_rt="templates")
         query = result_query(42, config, self.params).base_dict
-        self.assertEqual(query["query_list"][0]["table_id"], "bklog_index_set_42_v4_clustered")
+        self.assertEqual(query["query_list"][0]["table_id"], "bklog_index_set_42_clustered")
         raw = self.start_patch(MODULE + ".UnifyQueryApi.query_ts_raw", return_value={"list": []})
         policy = self.start_patch(MODULE + ".TransferApi.get_result_table_storage")
         self.handler._signature_patterns(["a"])
