@@ -39,6 +39,7 @@ from apps.log_clustering.constants import (
 from apps.log_clustering.handlers.dataflow.dataflow_handler import DataFlowHandler
 from apps.log_clustering.handlers.quix.adapter import bkdata_label, build_clustering_config
 from apps.log_clustering.handlers.quix.bkdata import check_source, check_task, input_matches, read_sink, require
+from apps.log_clustering.handlers.quix.query import PATTERN_LOOKUP_GRACE
 from apps.log_clustering.models import ClusteringConfig, LogClusteringOperation, LogClusteringRuntime
 from apps.log_search.models import LogIndexSet, Scenario
 from apps.utils.function import get_field_value
@@ -82,6 +83,8 @@ class BKDataAdoption:
     pattern_rt: str
     clustered_cluster_id: int
     pattern_cluster_id: int
+    # 仅独立清洗链路传入源表的 DataId，不占用自采的 bk_data_id。
+    source_data_id: int | None = None
 
     def _local(self, *, lock=False):
         indexes = LogIndexSet.objects
@@ -137,6 +140,10 @@ class BKDataAdoption:
                 "pattern_rt": self.pattern_rt,
             },
         )
+        if self.source_data_id is not None:
+            require(type(self.source_data_id) is int and self.source_data_id > 0, _("源 DataId 无效"))
+            runtime.sink["source_data_id"] = self.source_data_id
+            runtime.active_config["result_mode"] = "append_clustered_only"
         check_source(index, runtime)
         require(
             not LogClusteringOperation.objects.filter(
@@ -174,7 +181,7 @@ class BKDataAdoption:
         require(
             not LogClusteringRuntime.objects.filter(index_set_id=self.index_set_id).exists(), _("索引集已有运行绑定")
         )
-        check_task(runtime, adopting=True)
+        require(check_task(runtime, adopting=True), _("无法确认聚类任务已就绪，请稍后重试"))
         resource, ready = read_sink(runtime)
         require(ready and input_matches(resource, runtime.active_config), _("聚类链路未就绪或输入与页面不一致"))
         params = BkFaraApi.get_task_parameters({"task_id": self.task_id})
@@ -235,15 +242,23 @@ class BKDataAdoption:
                 _("路由所属空间、目标表或集群不一致"),
             )
 
-        def sample(label, columns, filters):
+        self._verify_samples(runtime, routes[0]["data_label"], routes[1]["data_label"])
+
+    def _verify_samples(self, runtime, clustered, patterns):
+        start = int(time.time() * 1000) - 7 * 86400000
+
+        def sample(label, columns, filters, limit, *, template=False):
             end = int(time.time() * 1000)
-            fields = [{"field_name": key, "op": "eq", "value": [str(value)]} for key, value in filters.items()]
+            if template:
+                # 模板按签名覆盖，刷新时间可能晚于结果取样时刻。与页面保持同一查询上界。
+                end += int(PATTERN_LOOKUP_GRACE.total_seconds() * 1000)
+            fields = [{"field_name": key, "op": "eq", "value": values} for key, values in filters.items()]
             result = UnifyQueryApi.query_ts_raw(
                 {
                     "bk_biz_id": runtime.bk_biz_id,
-                    "start_time": str(end - 7 * 86400000),
+                    "start_time": str(start),
                     "end_time": str(end),
-                    "limit": 1,
+                    "limit": limit,
                     "order_by": ["-dtEventTimeStamp"],
                     "allow_partial_es_results": False,
                     "query_list": [
@@ -253,6 +268,7 @@ class BKDataAdoption:
                             "table_id": label,
                             "field_name": "*",
                             "keep_columns": columns,
+                            **({"collapse": {"field": "signature"}} if template else {}),
                             "conditions": {"field_list": fields, "condition_list": ["and"] * max(0, len(fields) - 1)},
                         }
                     ],
@@ -263,28 +279,59 @@ class BKDataAdoption:
                 not (result.get("status") or {}).get("code") and not result.get("is_partial") and result.get("list"),
                 _("聚类路由尚未返回可核对的样本"),
             )
-            return result["list"][0]
+            return result["list"]
 
         log_field = runtime.active_config["input_mapping"]["log"]
-        row = sample(routes[0]["data_label"], [QUIX_SIGNATURE_FIELD, log_field], {})
-        signature = row.get(QUIX_SIGNATURE_FIELD) or row.get("signature")
-        require(signature and get_field_value(row, log_field), _("聚类结果缺少签名或日志样例"))
-        # 原始响应可能只包含物理字段，另用页面的签名别名做条件检索。
-        match = sample(routes[0]["data_label"], [QUIX_SIGNATURE_FIELD], {"signature": signature})
-        require((match.get(QUIX_SIGNATURE_FIELD) or match.get("signature")) == signature, _("签名下钻校验失败"))
-        pattern = sample(
-            routes[1]["data_label"],
-            ["pattern", "task_id", "generation", "signature", "index_set_id"],
-            {"index_set_id": self.index_set_id, "signature": signature},
+        revision_field = "__log_cluster_publish_revision"
+        rows = sample(clustered, [QUIX_SIGNATURE_FIELD, revision_field, log_field], {}, 64)
+        # 旧 append 链路的结果可能没有发布版本，此时仍要求模板提供匹配的 generation。
+        legacy = runtime.active_config["result_mode"] == "append" and all(revision_field not in row for row in rows)
+        revisions = {}
+        for row in rows:
+            signature = row.get(QUIX_SIGNATURE_FIELD) or row.get("signature")
+            revision = str(row.get(revision_field))
+            if (
+                isinstance(signature, str)
+                and signature.strip()
+                and signature != "UNFORMATED"
+                and get_field_value(row, log_field)
+                and (legacy or re.fullmatch(r"[1-9][0-9]*", revision))
+            ):
+                revisions.setdefault(signature, set()).add(revision)
+        require(revisions, _("聚类结果缺少可核对的签名、日志或发布版本"))
+        # generation 由任务与 Sink 的绑定校验。ES 模板使用 publish_revision 标记模型版本。
+        columns = ["pattern", "task_id", "publish_revision", "signature", "index_set_id"]
+        if legacy:
+            columns.append("generation")
+        docs = sample(
+            patterns,
+            columns,
+            {"index_set_id": [str(self.index_set_id)], "signature": list(revisions)},
+            len(revisions),
+            template=True,
         )
-        require(
-            pattern.get("pattern")
-            and pattern["signature"] == signature
-            and str(pattern["index_set_id"]) == str(self.index_set_id)
-            and pattern["task_id"] == self.task_id
-            and int(pattern["generation"]) == runtime.generation,
-            _("聚类样例和模板不属于同一任务"),
-        )
+        for doc in docs:
+            signature = doc.get("signature")
+            if signature not in revisions:
+                continue
+            if legacy:
+                version_matches = "publish_revision" not in doc and str(doc.get("generation")) == str(
+                    runtime.generation
+                )
+            else:
+                version_matches = str(doc.get("publish_revision")) in revisions[signature]
+            if (
+                str(doc.get("index_set_id")) == str(self.index_set_id)
+                and doc.get("task_id") == self.task_id
+                and isinstance(doc.get("pattern"), str)
+                and doc["pattern"].strip()
+                and version_matches
+            ):
+                # 另用页面签名别名下钻，确认同一结果能被检索。
+                match = sample(clustered, [QUIX_SIGNATURE_FIELD], {"signature": [signature]}, 1)[0]
+                require((match.get(QUIX_SIGNATURE_FIELD) or match.get("signature")) == signature, _("签名下钻校验失败"))
+                return
+        require(False, _("聚类样例与模板的任务、签名或发布版本不匹配"))
 
     def activate(self, revision):
         runtime, plan = self._check()

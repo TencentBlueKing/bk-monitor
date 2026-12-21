@@ -518,15 +518,19 @@ class QuixClusteringOperationRunner:
         if not self.operation.request_snapshot.get("update_model"):
             return True
 
+        if self.runtime.is_bkdata:
+            # 重试会复用已保存的请求体，每次重放前仍需校验当前链路归属。
+            bkdata.check_source(LogIndexSet.objects.get(index_set_id=self.runtime.index_set_id), self.runtime)
+            replay = "update_model_parameters" in self.operation.request_payloads
+            if not bkdata.check_task(self.runtime, replaying_model=replay):
+                return False
+            resource, ready = bkdata.read_sink(self.runtime)
+            if not ready:
+                return False
+            bkdata.require(bkdata.input_matches(resource, self.runtime.active_config), "现有聚类链路输入配置已变化")
+
         def build_payload():
             if self.runtime.is_bkdata:
-                bkdata.check_source(LogIndexSet.objects.get(index_set_id=self.runtime.index_set_id), self.runtime)
-                bkdata.check_task(self.runtime)
-                resource, ready = bkdata.read_sink(self.runtime)
-                bkdata.require(
-                    ready and bkdata.input_matches(resource, self.runtime.active_config),
-                    "现有聚类链路未就绪或输入配置已变化",
-                )
                 version = self.runtime.control_version
             else:
                 version = BkFaraApi.get_task_parameters({"task_id": self.runtime.bkfara_task_id})["control_version"]
