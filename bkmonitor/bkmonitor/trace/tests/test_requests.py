@@ -16,8 +16,9 @@ from opentelemetry.instrumentation.requests import RequestsInstrumentor
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.sdk.trace.sampling import ALWAYS_OFF
 from opentelemetry.trace import StatusCode
-from requests import Session
+from requests import Response, Session
 from requests.adapters import HTTPAdapter
 from urllib3.response import HTTPResponse
 
@@ -82,6 +83,186 @@ def test_requests_span_enrichment(monkeypatch, code, stream, expected_status, re
     finally:
         instrumentor.uninstrument()
         provider.shutdown()
+
+
+JSON_HEADERS = {"Content-Type": "application/json", "x-bkapi-request-id": "fixture-request-id"}
+
+
+def send_request(monkeypatch, status, content, *, headers=None, stream=False, sampler=None, after=None):
+    """经 Session 与 RequestsInstrumentor 发一次请求，返回导出的 span 和响应；after(response) 在响应关闭前调用"""
+
+    def send(adapter, request, **kwargs):
+        raw = HTTPResponse(body=BytesIO(content), headers=headers or {}, status=status, preload_content=False)
+        return adapter.build_response(request, raw)
+
+    monkeypatch.setattr(HTTPAdapter, "send", send)
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider(sampler=sampler)
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    instrumentor = RequestsInstrumentor()
+    instrumentor.instrument(tracer_provider=provider, response_hook=requests_response_hook)
+    try:
+        with Session() as session:
+            session.trust_env = False
+            with session.post(
+                "https://api.example.com",
+                json={"metric": "fixture"},
+                headers={"x-bkapi-authorization": '{"bk_username": "fixture-user", "bk_app_secret": "fixture-secret"}'},
+                stream=stream,
+            ) as response:
+                if after:
+                    after(response)
+        return exporter.get_finished_spans(), response
+    finally:
+        instrumentor.uninstrument()
+        provider.shutdown()
+
+
+def test_http_error_records_blueking_error(monkeypatch):
+    body = {"result": False, "code": 1640001, "message": "app is not allowed", "data": None}
+    (span,), _ = send_request(monkeypatch, 400, json.dumps(body).encode(), headers=JSON_HEADERS)
+
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description == "HTTP 400 1640001 app is not allowed"
+    assert span.attributes["http.status_code"] == 400
+    assert span.attributes["http.response.code"] == 1640001
+    assert span.attributes["http.response.message"] == "app is not allowed"
+    assert span.attributes["request_id"] == "fixture-request-id"
+    assert span.attributes["user.username"] == "fixture-user"
+    # 只验证失败时也记录了请求体；请求体的编码方式沿用原有逻辑，与本用例无关
+    assert "metric" in span.attributes["request.body"]
+    assert "http.response.body_excerpt" not in span.attributes
+    assert "fixture-secret" not in str(span.attributes)
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "code", "message", "description"),
+    [
+        # OpenAI 兼容接口
+        (
+            404,
+            {"error": {"message": "model not found", "type": "invalid_request_error", "code": "model_not_found"}},
+            "model_not_found",
+            "model not found",
+            "HTTP 404 model_not_found model not found",
+        ),
+        (
+            429,
+            {"error": {"message": "rate limited", "type": "rate_limit_error", "code": None}},
+            "rate_limit_error",
+            "rate limited",
+            "HTTP 429 rate_limit_error rate limited",
+        ),
+        (401, {"error": "unauthorized"}, None, "unauthorized", "HTTP 401 unauthorized"),
+    ],
+)
+def test_http_error_records_other_error_shapes(monkeypatch, status, body, code, message, description):
+    (span,), _ = send_request(monkeypatch, status, json.dumps(body).encode(), headers=JSON_HEADERS)
+
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description == description
+    assert span.attributes.get("http.response.code") == code
+    assert span.attributes["http.response.message"] == message
+    assert "http.response.body_excerpt" not in span.attributes
+
+
+def test_http_error_with_non_json_body_records_bounded_excerpt(monkeypatch):
+    page = "<html><body><h1>502 Bad Gateway</h1>" + "x" * 5000 + "</body></html>"
+    (span,), _ = send_request(monkeypatch, 502, page.encode(), headers={"Content-Type": "text/html; charset=utf-8"})
+
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description == "HTTP 502"
+    assert span.attributes["http.response.body_excerpt"] == page[:512]
+    assert "http.response.message" not in span.attributes
+    assert "http.response.code" not in span.attributes
+
+
+def test_http_error_with_unrecognized_json_records_excerpt(monkeypatch):
+    content = json.dumps({"detail": "permission denied"}).encode()
+    (span,), _ = send_request(monkeypatch, 403, content, headers=JSON_HEADERS)
+
+    assert span.status.description == "HTTP 403"
+    assert span.attributes["http.response.body_excerpt"] == content.decode()
+
+
+def test_http_error_masks_sensitive_values(monkeypatch):
+    body = {
+        "code": 401,
+        "message": 'invalid bk_token=fixture-v1; "access_token": "fixture-v2", Authorization: Bearer fixture-v3',
+        "errors": (
+            "password=fixture-v4&api_key=fixture-v5, app_secret: fixture-v6, bk_ticket=fixture-v7\nCookie: fixture-v8"
+        ),
+    }
+    (span,), _ = send_request(monkeypatch, 401, json.dumps(body).encode(), headers=JSON_HEADERS)
+
+    recorded = str(span.attributes) + span.status.description
+    for index in range(1, 9):
+        assert f"fixture-v{index}" not in recorded
+    assert span.attributes["http.response.message"].startswith("invalid bk_token=******;")
+    assert "HTTP 401 401 invalid bk_token=******;" in span.status.description
+
+
+def test_http_error_truncates_long_text(monkeypatch):
+    body = {"code": 500, "message": "m" * 5000, "errors": "e" * 5000}
+    (span,), _ = send_request(monkeypatch, 500, json.dumps(body).encode(), headers=JSON_HEADERS)
+
+    assert span.attributes["http.response.message"] == "m" * 1024
+    assert span.attributes["http.response.errors"] == "e" * 1024
+    assert span.status.description == ("HTTP 500 500 " + "m" * 1024)[:256]
+
+
+def test_success_response_truncates_long_text(monkeypatch):
+    body = {"result": False, "code": 91, "message": "m" * 5000, "errors": "e" * 5000}
+    (span,), _ = send_request(monkeypatch, 200, json.dumps(body).encode(), headers=JSON_HEADERS)
+
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.attributes["http.response.code"] == 91
+    assert span.attributes["http.response.message"] == "m" * 1024
+    assert span.attributes["http.response.errors"] == "e" * 1024
+
+
+def test_http_error_is_not_marked_ok_by_business_result(monkeypatch):
+    body = {"result": True, "code": 0, "message": "fixture response"}
+    (span,), _ = send_request(monkeypatch, 400, json.dumps(body).encode(), headers=JSON_HEADERS)
+
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description == "HTTP 400 0 fixture response"
+
+
+def test_streamed_http_error_does_not_read_body(monkeypatch):
+    body = {"code": 1640001, "message": "app is not allowed"}
+    seen = {}
+
+    def after(response):
+        seen["consumed"] = response._content_consumed
+        seen["json"] = response.json()
+
+    (span,), _ = send_request(
+        monkeypatch, 400, json.dumps(body).encode(), headers=JSON_HEADERS, stream=True, after=after
+    )
+
+    assert seen == {"consumed": False, "json": body}
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description == "HTTP 400"
+    assert span.attributes["request_id"] == "fixture-request-id"
+    assert "http.response.message" not in span.attributes
+
+
+@pytest.mark.parametrize("status", [200, 400])
+def test_unsampled_span_does_not_parse_response(monkeypatch, status):
+    calls = []
+    original_json = Response.json
+
+    def json_spy(self, **kwargs):
+        calls.append(self.status_code)
+        return original_json(self, **kwargs)
+
+    monkeypatch.setattr(Response, "json", json_spy)
+    content = json.dumps({"code": 0, "message": "fixture response"}).encode()
+    spans, _ = send_request(monkeypatch, status, content, headers=JSON_HEADERS, sampler=ALWAYS_OFF)
+
+    assert spans == ()
+    assert calls == []
 
 
 @pytest.mark.parametrize(

@@ -9,48 +9,142 @@ specific language governing permissions and limitations under the License.
 """
 
 import json
+import re
+from typing import Any
 
 from opentelemetry.trace import Span, Status, StatusCode
 from requests import PreparedRequest, Response
 
 from bkmonitor.trace.utils import MAX_PARAMS_SIZE, is_blueking_success, jsonify
 
+# 写入 span 的响应文本上限（字符）：错误信息、errors 各 1024，非 JSON 响应体摘录 512，
+# 状态描述 256（完整错误信息在 http.response.message），错误码 128
+MAX_RESPONSE_TEXT_SIZE = 1024
+MAX_BODY_EXCERPT_SIZE = 512
+MAX_STATUS_DESCRIPTION_SIZE = 256
+MAX_RESPONSE_CODE_SIZE = 128
+
+# 敏感字段后面的值替换为 ******，如 token=xxx、"password": "xxx"、Authorization: Bearer xxx
+SENSITIVE_VALUE_PATTERN = re.compile(
+    r"(?i)(password|secret|token|authorization|api[_-]?key|access[_-]?key|bk_ticket|cookie)"
+    r"([\"']?\s*[:=]\s*[\"']?)([^,\n;}&]+)"
+)
+
+
+def mask_and_truncate(value: Any, limit: int) -> str:
+    """脱敏后截断到 limit 个字符；先截到 2 倍长度，避免超长文本整段做正则替换。"""
+    if value is None:
+        return ""
+    text = str(value)[: limit * 2]
+    return SENSITIVE_VALUE_PATTERN.sub(r"\1\2******", text)[:limit]
+
 
 def requests_response_hook(span: Span, request: PreparedRequest, response: Response) -> None:
     """将 requests 的请求和返回中的有用信息记录在 span 中"""
+    # Response 的布尔值等于 response.ok，状态码 >= 400 时为假，判空只能用 is None。
+    # 未采样的 span 不记录属性，不必解析响应体。
+    if response is None or not span.is_recording():
+        return
+
+    request_id = response.headers.get("x-bkapi-request-id") or response.headers.get("x-request-id")
+    if request_id:
+        span.set_attribute("request_id", request_id)
+
+    failed = (response.status_code or 0) >= 400
     # 非流式请求的响应体已由 Session.send 读取。埋点不能提前读取流式响应。
-    if not response or not response._content_consumed:
+    if not response._content_consumed:
+        if failed:
+            span.set_status(Status(StatusCode.ERROR, f"HTTP {response.status_code}"))
         return
 
     try:
         json_result = response.json()
     except Exception:  # pylint: disable=broad-except # noqa
+        json_result = None
+
+    if failed:
+        record_failed_response(span, response, json_result)
+    elif isinstance(json_result, dict):
+        record_blueking_result(span, json_result)
+    else:
         return
 
-    if not isinstance(json_result, dict):
-        return
+    if not request_id and isinstance(json_result, dict) and json_result.get("request_id"):
+        span.set_attribute("request_id", json_result["request_id"])
 
-    code = json_result.get("code", 0)
-    errors = str(json_result.get("errors", ""))
+    record_request(span, request, response)
+
+
+def record_blueking_result(span: Span, json_result: dict) -> None:
+    """HTTP 成功时按蓝鲸接口的 result/code 判定业务成败"""
+    errors = mask_and_truncate(json_result.get("errors", ""), MAX_RESPONSE_TEXT_SIZE)
     if errors:
         span.set_attribute("http.response.errors", errors)
-
-    request_id = (
-        response.headers.get("x-bkapi-request-id")
-        or response.headers.get("x-request-id")
-        or json_result.get("request_id", "")
-    )
-    if request_id:
-        span.set_attribute("request_id", request_id)
 
     if is_blueking_success(json_result):
         span.set_status(Status(StatusCode.OK))
     else:
         span.set_status(Status(StatusCode.ERROR))
 
-    span.set_attribute("http.response.code", code)
-    span.set_attribute("http.response.message", json_result.get("message", ""))
+    span.set_attribute("http.response.code", json_result.get("code", 0))
+    span.set_attribute(
+        "http.response.message", mask_and_truncate(json_result.get("message", ""), MAX_RESPONSE_TEXT_SIZE)
+    )
 
+
+def get_error_code_and_message(json_result: dict) -> tuple[Any, Any]:
+    """从失败响应中取错误码和错误信息：蓝鲸/API 网关 {code, message}，OpenAI 兼容 {error: {code, type, message}}，
+    以及 {error: "..."}"""
+    code, message = json_result.get("code"), json_result.get("message")
+    error = json_result.get("error")
+    if isinstance(error, dict):
+        if code is None:
+            code = error.get("code") or error.get("type")
+        message = message or error.get("message")
+    elif error and not message:
+        message = error
+    return code, message
+
+
+def record_failed_response(span: Span, response: Response, json_result: Any) -> None:
+    """HTTP 状态码 >= 400：记录错误码和错误信息，状态始终为 ERROR，不按响应体里的业务 result 改成 OK"""
+    code, message = get_error_code_and_message(json_result) if isinstance(json_result, dict) else (None, None)
+    if code is not None and not isinstance(code, int | float):
+        code = mask_and_truncate(code, MAX_RESPONSE_CODE_SIZE)
+    message = mask_and_truncate(message, MAX_RESPONSE_TEXT_SIZE)
+
+    if code not in (None, ""):
+        span.set_attribute("http.response.code", code)
+    if message:
+        span.set_attribute("http.response.message", message)
+    else:
+        # 非 JSON 或认不出错误信息的响应（如网关返回的 HTML 错误页），只保留响应体开头一段
+        excerpt = mask_and_truncate(get_body_head(response), MAX_BODY_EXCERPT_SIZE)
+        if excerpt:
+            span.set_attribute("http.response.body_excerpt", excerpt)
+
+    if isinstance(json_result, dict):
+        errors = mask_and_truncate(json_result.get("errors"), MAX_RESPONSE_TEXT_SIZE)
+        if errors:
+            span.set_attribute("http.response.errors", errors)
+
+    description = " ".join(
+        str(part) for part in (f"HTTP {response.status_code}", code, message) if part not in (None, "")
+    )
+    span.set_status(Status(StatusCode.ERROR, description[:MAX_STATUS_DESCRIPTION_SIZE]))
+
+
+def get_body_head(response: Response) -> str:
+    """只解码响应体开头的一段字节，不对整个响应体做编码探测"""
+    head = (response.content or b"")[: MAX_BODY_EXCERPT_SIZE * 4]
+    try:
+        return head.decode(response.encoding or "utf-8", errors="replace").strip()
+    except LookupError:
+        return head.decode("utf-8", errors="replace").strip()
+
+
+def record_request(span: Span, request: PreparedRequest, response: Response) -> None:
+    """记录请求用户和请求体"""
     # 重定向时使用实际产生该响应的请求。
     req = response.request or request
     body = req.body
