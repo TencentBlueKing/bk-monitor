@@ -23,6 +23,11 @@ MAX_RESPONSE_TEXT_SIZE = 1024
 MAX_BODY_EXCERPT_SIZE = 512
 MAX_STATUS_DESCRIPTION_SIZE = 256
 MAX_RESPONSE_CODE_SIZE = 128
+# 摘录只解码响应体开头这么多字节（UTF-8 每个字符最多 4 字节），不对整个响应体解码或做编码探测
+MAX_BODY_EXCERPT_BYTES = MAX_BODY_EXCERPT_SIZE * 4
+# HTTP 失败响应只在不超过这个字节数时按 JSON 解析：蓝鲸、API 网关和 OpenAI 兼容接口的错误信封都只有几百字节，
+# 更大的失败响应（如网关错误页、整页报错）只取摘录，埋点不为它整包解码
+MAX_ERROR_JSON_PARSE_BYTES = 64 * 1024
 
 # 敏感字段后面的值替换为 ******，如 token=xxx、"password": "xxx"、Authorization: Bearer xxx
 SENSITIVE_VALUE_PATTERN = re.compile(
@@ -57,22 +62,34 @@ def requests_response_hook(span: Span, request: PreparedRequest, response: Respo
             span.set_status(Status(StatusCode.ERROR, f"HTTP {response.status_code}"))
         return
 
-    try:
-        json_result = response.json()
-    except Exception:  # pylint: disable=broad-except # noqa
-        json_result = None
-
     if failed:
+        json_result = parse_json(response) if is_small_json_candidate(response) else None
         record_failed_response(span, response, json_result)
-    elif isinstance(json_result, dict):
-        record_blueking_result(span, json_result)
     else:
-        return
+        json_result = parse_json(response)
+        if not isinstance(json_result, dict):
+            return
+        record_blueking_result(span, json_result)
 
     if not request_id and isinstance(json_result, dict) and json_result.get("request_id"):
         span.set_attribute("request_id", json_result["request_id"])
 
     record_request(span, request, response)
+
+
+def parse_json(response: Response) -> Any:
+    try:
+        return response.json()
+    except Exception:  # pylint: disable=broad-except # noqa
+        return None
+
+
+def is_small_json_candidate(response: Response) -> bool:
+    """失败响应是否值得按 JSON 解析：类型头声明了 JSON 或没有类型头，且不超过解析上限"""
+    content_type = response.headers.get("Content-Type", "").lower()
+    if content_type and "json" not in content_type:
+        return False
+    return len(response.content or b"") <= MAX_ERROR_JSON_PARSE_BYTES
 
 
 def record_blueking_result(span: Span, json_result: dict) -> None:
@@ -135,8 +152,8 @@ def record_failed_response(span: Span, response: Response, json_result: Any) -> 
 
 
 def get_body_head(response: Response) -> str:
-    """只解码响应体开头的一段字节，不对整个响应体做编码探测"""
-    head = (response.content or b"")[: MAX_BODY_EXCERPT_SIZE * 4]
+    """只解码响应体开头的一段字节，不经 response.text，不对整个响应体解码或做编码探测；声明的编码不存在时按 UTF-8"""
+    head = (response.content or b"")[:MAX_BODY_EXCERPT_BYTES]
     try:
         return head.decode(response.encoding or "utf-8", errors="replace").strip()
     except LookupError:

@@ -118,6 +118,26 @@ def send_request(monkeypatch, status, content, *, headers=None, stream=False, sa
         provider.shutdown()
 
 
+@pytest.fixture
+def body_reads(monkeypatch):
+    """记录对 Response.json() 和 Response.text 的调用"""
+    reads = []
+    original_json = Response.json
+    original_text = Response.text
+
+    def json_spy(self, **kwargs):
+        reads.append(("json", self.status_code))
+        return original_json(self, **kwargs)
+
+    def text_spy(self):
+        reads.append(("text", self.status_code))
+        return original_text.fget(self)
+
+    monkeypatch.setattr(Response, "json", json_spy)
+    monkeypatch.setattr(Response, "text", property(text_spy))
+    return reads
+
+
 def test_http_error_records_blueking_error(monkeypatch):
     body = {"result": False, "code": 1640001, "message": "app is not allowed", "data": None}
     (span,), _ = send_request(monkeypatch, 400, json.dumps(body).encode(), headers=JSON_HEADERS)
@@ -166,15 +186,53 @@ def test_http_error_records_other_error_shapes(monkeypatch, status, body, code, 
     assert "http.response.body_excerpt" not in span.attributes
 
 
-def test_http_error_with_non_json_body_records_bounded_excerpt(monkeypatch):
-    page = "<html><body><h1>502 Bad Gateway</h1>" + "x" * 5000 + "</body></html>"
+# 一个小于、一个大于 64 KiB 的解析上限：非 JSON 类型的失败响应不论大小都不解析
+@pytest.mark.parametrize("filler", [5000, 70000])
+def test_http_error_with_non_json_body_records_bounded_excerpt(monkeypatch, body_reads, filler):
+    page = "<html><body><h1>502 Bad Gateway</h1>" + "x" * filler + "</body></html>"
     (span,), _ = send_request(monkeypatch, 502, page.encode(), headers={"Content-Type": "text/html; charset=utf-8"})
 
+    assert body_reads == []
     assert span.status.status_code == StatusCode.ERROR
     assert span.status.description == "HTTP 502"
     assert span.attributes["http.response.body_excerpt"] == page[:512]
     assert "http.response.message" not in span.attributes
     assert "http.response.code" not in span.attributes
+
+
+def test_http_error_with_oversized_json_is_not_parsed(monkeypatch, body_reads):
+    content = json.dumps({"code": 500, "message": "fixture message", "data": "d" * 70000}).encode()
+    (span,), _ = send_request(monkeypatch, 500, content, headers=JSON_HEADERS)
+
+    assert body_reads == []
+    assert span.status.description == "HTTP 500"
+    assert span.attributes["http.response.body_excerpt"] == content.decode()[:512]
+    assert "http.response.message" not in span.attributes
+
+
+def test_small_json_error_without_content_type_is_parsed(monkeypatch, body_reads):
+    body = {"code": 1640001, "message": "app is not allowed"}
+    (span,), _ = send_request(monkeypatch, 400, json.dumps(body).encode(), headers={})
+
+    assert ("json", 400) in body_reads
+    assert span.status.description == "HTTP 400 1640001 app is not allowed"
+    assert span.attributes["http.response.code"] == 1640001
+    assert span.attributes["http.response.message"] == "app is not allowed"
+
+
+@pytest.mark.parametrize(
+    ("content_type", "content", "excerpt"),
+    [
+        ("text/plain; charset=gbk", "服务暂时不可用".encode("gbk"), "服务暂时不可用"),
+        ("text/plain; charset=no-such-codec", b"bad \xff\xfe body", "bad �� body"),
+    ],
+)
+def test_http_error_excerpt_decodes_declared_encoding(monkeypatch, body_reads, content_type, content, excerpt):
+    (span,), _ = send_request(monkeypatch, 503, content, headers={"Content-Type": content_type})
+
+    assert body_reads == []
+    assert span.status.description == "HTTP 503"
+    assert span.attributes["http.response.body_excerpt"] == excerpt
 
 
 def test_http_error_with_unrecognized_json_records_excerpt(monkeypatch):
@@ -249,20 +307,12 @@ def test_streamed_http_error_does_not_read_body(monkeypatch):
 
 
 @pytest.mark.parametrize("status", [200, 400])
-def test_unsampled_span_does_not_parse_response(monkeypatch, status):
-    calls = []
-    original_json = Response.json
-
-    def json_spy(self, **kwargs):
-        calls.append(self.status_code)
-        return original_json(self, **kwargs)
-
-    monkeypatch.setattr(Response, "json", json_spy)
+def test_unsampled_span_does_not_parse_response(monkeypatch, body_reads, status):
     content = json.dumps({"code": 0, "message": "fixture response"}).encode()
     spans, _ = send_request(monkeypatch, status, content, headers=JSON_HEADERS, sampler=ALWAYS_OFF)
 
     assert spans == ()
-    assert calls == []
+    assert body_reads == []
 
 
 @pytest.mark.parametrize(
