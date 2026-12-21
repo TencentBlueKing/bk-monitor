@@ -205,7 +205,7 @@ export const useGovernanceStore = defineStore('alarm-governance', () => {
     const current = new AbortController();
     controller = current;
     translate = t;
-    const nextScenario = process.env.NODE_ENV === 'development' ? scenario || 'demo' : '';
+    const nextScenario = process.env.NODE_ENV === 'development' ? scenario : '';
     if (id !== bizId.value || nextScenario !== mockScenario.value) {
       filter.value = { group: 0, search: '', mode: '', status: '' };
     }
@@ -222,11 +222,9 @@ export const useGovernanceStore = defineStore('alarm-governance', () => {
     fields.value = undefined;
     try {
       if (!Number.isSafeInteger(id) || id === 0 || id === -1) throw new Error(t('业务空间尚未解析，暂时无法加载规则'));
-      // 联调前开发构建只允许切换模拟场景。参数缺失、无效或加载失败都不能改走真实接口。
-      const next =
-        process.env.NODE_ENV === 'development'
-          ? (await import('../mock/source')).mockSource(id, nextScenario, t)
-          : realSource(id, t, current.signal);
+      const next = nextScenario
+        ? (await import('../mock/source')).mockSource(id, nextScenario, t)
+        : realSource(id, t, current.signal);
       if (current.signal.aborted) return;
       source.value = next;
       const perms = await next.permissions();
