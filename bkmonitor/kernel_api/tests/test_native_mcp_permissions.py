@@ -5170,6 +5170,7 @@ def test_config_strategy_detail_round_trip(direct_gateway, request_factory, io, 
         "update_time": "current",
         "config_version": "revision",
         "edit_allowed": True,
+        "is_bcs_managed": False,
         "create_user": "creator",
         "update_user": "editor",
         "items": [item],
@@ -5189,7 +5190,9 @@ def test_config_strategy_detail_round_trip(direct_gateway, request_factory, io, 
     assert submit(detail) == 200
     sent = io.dispatch.call_args.args[1]
     assert sent["config_version"] == "revision" and sent["update_time"] == "current"
-    assert not {"version", "edit_allowed", "create_time", "create_user", "update_user"}.intersection(sent)
+    readonly = {"version", "edit_allowed", "is_bcs_managed", "create_time", "create_user", "update_user"}
+    assert readonly.isdisjoint(sent)
+    assert detail["is_bcs_managed"] is False
     expected = {k: v for k, v in item.items() if k not in {"time_delay", "access_lookback_periods"}}
     expected["query_configs"] = [{**query, "id": 4}]
     assert sent["items"] == [expected]

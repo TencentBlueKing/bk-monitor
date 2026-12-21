@@ -75,7 +75,7 @@ def _normalize_query_ids(queries) -> None:
 def project_strategy_update(args: dict) -> dict:
     """保留原始可写配置和并发版本，仅移除详情中的展示字段及后台维护字段。"""
     result = deepcopy(args)
-    for key in ("version", "edit_allowed", "create_time", "create_user", "update_user"):
+    for key in ("version", "edit_allowed", "is_bcs_managed", "create_time", "create_user", "update_user"):
         result.pop(key, None)
     items = result.get("items")
     if isinstance(items, list):
