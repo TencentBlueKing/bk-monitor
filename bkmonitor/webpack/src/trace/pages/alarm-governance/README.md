@@ -14,7 +14,7 @@
 
 ## 接口维护
 
-R3 是文档修订号，仍使用 [R2 接口手册](../../../../docs/alarm-dispatch-api.md) 中的 A5-v2、A6-v2 和能力标记 `dispatch_config_version: 2`。A6-v2 会删除请求里遗漏的已有规则。列表选中项只表示本次修改范围，保存始终从整组开始。
+接口字段和联调示例见 [告警治理与告警分派 API 联调手册 · R3](../../../../docs/alarm-dispatch-api.md)。R3 是文档修订号，调试与保存仍走 [A5-v2](../../../../docs/alarm-dispatch-api.md#a5-v2)、[A6-v2](../../../../docs/alarm-dispatch-api.md#a6-v2)，能力标记仍为 `dispatch_config_version: 2`。A6-v2 会删除请求里遗漏的已有规则。列表选中项只表示本次修改范围，保存始终从整组开始。
 
 1. `services/real.ts` 按组请求 A2，拒绝分页结果。A8 获取组名、优先级、能力和完整设置。请求与响应字段定义在 `typings/api.ts`，双向转换在 `transform.ts`。
 2. `services/save.ts` 将修改合并到完整基线。校验业务、组、原 ID 与用户主动删除的 ID。保留停用配置、未知组设置和原有条件顺序。
