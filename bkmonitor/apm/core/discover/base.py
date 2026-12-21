@@ -14,7 +14,7 @@ import itertools
 import logging
 import time
 from abc import ABC
-from collections import Counter, defaultdict, deque
+from collections import defaultdict
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from typing import Any, NamedTuple
@@ -373,8 +373,7 @@ class TracePageStats:
 @dataclass
 class SpanFetchStats:
     requests: int = 0
-    partial_batches: int = 0
-    skipped_trace_ids: int = 0
+    failed_batches: int = 0
     budget_exhausted: bool = False
 
 
@@ -391,11 +390,8 @@ class TopoHandler:
     TRACE_ID_MAX_SIZE = 50000
     # 每一轮最多分析多少个TraceId
     PER_ROUND_TRACE_ID_MAX_SIZE = 100
-    SPAN_PAGE_SIZE = 2000
-    SPAN_BATCH_MAX_SPANS = 10000
     SPAN_FETCH_MAX_LOOKBACK_DAYS = 1
     SPAN_FETCH_END_BUFFER_SECONDS = 300
-    HEAVY_TRACE_MIN_RATIO = 0.2
     FILTER_KIND = (
         SpanKind.SPAN_KIND_SERVER,
         SpanKind.SPAN_KIND_CLIENT,
@@ -465,7 +461,6 @@ class TopoHandler:
         query_builder: QueryConfigBuilder,
         start_time: int,
         end_time: int,
-        offset: int,
         limit: int,
     ) -> UnifyQuerySet:
         return (
@@ -474,7 +469,6 @@ class TopoHandler:
             .start_time(max(1, start_time) * 1000)
             .end_time(max(1, end_time) * 1000)
             .time_align(False)
-            .offset(offset)
             .limit(limit)
             .add_query(query_builder)
         )
@@ -494,7 +488,6 @@ class TopoHandler:
             query_builder=base_query,
             start_time=slice_start,
             end_time=slice_end,
-            offset=0,
             limit=self.TRACE_ID_SCAN_PAGE_SIZE,
         ).is_scroll()
         batch_size: int = self.PER_ROUND_TRACE_ID_MAX_SIZE
@@ -591,107 +584,6 @@ class TopoHandler:
                 page_stats=page_stats,
             )
 
-    def _fetch_span_batch(
-        self,
-        trace_ids: list[str],
-        retention_start_time: int,
-        end_time: int,
-        keep_columns: list[str],
-        fetch_stats: SpanFetchStats,
-        round_deadline: float | None = None,
-    ) -> tuple[list[dict[str, Any]], str | None]:
-        """通过 QueryBuilder 常规分页按有界回看窗口拉取单批 TraceID 的全部 Span，超限或预算耗尽时返回熔断原因。"""
-        query_builder: QueryConfigBuilder = (
-            TraceQueryGuard.get_q([self._trace_target])
-            .time_field(OtlpKey.END_TIME)
-            .filter(**{f"{OtlpKey.TRACE_ID}__eq": trace_ids})
-            .order_by(f"{OtlpKey.END_TIME} desc", OtlpKey.SPAN_ID)
-            .values(*keep_columns)
-        )
-        spans: list[dict[str, Any]] = []
-
-        for offset in range(0, self.SPAN_BATCH_MAX_SPANS, self.SPAN_PAGE_SIZE):
-            if round_deadline is not None and time.monotonic() >= round_deadline:
-                return spans, "round_budget"
-
-            page_limit: int = min(self.SPAN_PAGE_SIZE, self.SPAN_BATCH_MAX_SPANS - offset)
-            queryset: UnifyQuerySet = self._build_query_set(
-                query_builder=query_builder,
-                start_time=retention_start_time,
-                end_time=end_time,
-                offset=offset,
-                limit=page_limit,
-            )
-            fetch_stats.requests += 1
-            page_rows: list[dict[str, Any]] = list(queryset)
-            spans.extend(page_rows)
-            if len(page_rows) < page_limit:
-                return spans, None
-
-        return spans, "max_spans"
-
-    def _isolate_tripped_batch(
-        self,
-        batch_trace_ids: list[str],
-        batch_spans: list[dict[str, Any]],
-        pending_batches: deque[list[str]],
-    ) -> int:
-        """处理单批熔断：单 ID 或已占满上限的重 Trace 直接跳过，其余高占比嫌疑 ID 拆单复验并优先重查正常 ID，无嫌疑重 Trace 时二分降批。"""
-        if not batch_trace_ids:
-            return 0
-
-        suspect_ids: list[str]
-        confirmed_skip: set[str]
-        if len(batch_trace_ids) == 1:
-            suspect_ids = list(batch_trace_ids)
-            confirmed_skip = set(batch_trace_ids)
-        else:
-            trace_counts: Counter[str] = Counter(
-                str(trace_id) for row in batch_spans if (trace_id := row.get(OtlpKey.TRACE_ID))
-            )
-            ratio_threshold: float = len(batch_spans) * self.HEAVY_TRACE_MIN_RATIO
-            suspect_ids = [tid for tid in batch_trace_ids if trace_counts[tid] >= ratio_threshold]
-            confirmed_skip = {tid for tid in suspect_ids if trace_counts[tid] >= self.SPAN_BATCH_MAX_SPANS}
-
-        if suspect_ids:
-            suspect_set: set[str] = set(suspect_ids)
-            retry_singles: list[str] = [tid for tid in suspect_ids if tid not in confirmed_skip]
-            remaining_trace_ids: list[str] = [tid for tid in batch_trace_ids if tid not in suspect_set]
-            logger.warning(
-                "[trace_discovery] event=span_batch_tripped bk_biz_id=%s app_name=%s task_id=%s "
-                "reason=max_spans batch_trace_count=%s prefix_spans=%s "
-                "skipped_trace_count=%s remaining_trace_count=%s retry_trace_count=%s",
-                self.bk_biz_id,
-                self.app_name,
-                self.task_id,
-                len(batch_trace_ids),
-                len(batch_spans),
-                len(confirmed_skip),
-                len(remaining_trace_ids),
-                len(retry_singles),
-            )
-            for tid in reversed(retry_singles):
-                pending_batches.appendleft([tid])
-            if remaining_trace_ids:
-                pending_batches.appendleft(remaining_trace_ids)
-            return len(confirmed_skip)
-
-        mid: int = len(batch_trace_ids) // 2
-        logger.warning(
-            "[trace_discovery] event=span_batch_halved bk_biz_id=%s app_name=%s task_id=%s "
-            "reason=max_spans batch_trace_count=%s prefix_spans=%s left_count=%s right_count=%s",
-            self.bk_biz_id,
-            self.app_name,
-            self.task_id,
-            len(batch_trace_ids),
-            len(batch_spans),
-            mid,
-            len(batch_trace_ids) - mid,
-        )
-        pending_batches.appendleft(batch_trace_ids[mid:])
-        pending_batches.appendleft(batch_trace_ids[:mid])
-        return 0
-
     def list_span_by_trace_ids(
         self,
         trace_ids: list[str],
@@ -700,7 +592,7 @@ class TopoHandler:
         keep_columns: list[str] | None = None,
         round_deadline: float | None = None,
     ) -> list[dict[str, Any]]:
-        """整页合批常规分页回查 Span；超限时拆离高占比嫌疑重 Trace（单查确认超限才跳过）或二分降批，受整轮预算约束。"""
+        """按有界回看窗口拉取整批 Span；多条 Trace 合计满上限时二分拆批，单条 Trace 最多保留上限条数。"""
         fetch_stats: SpanFetchStats = stats if stats is not None else SpanFetchStats()
         normalized_trace_ids: list[str] = list(dict.fromkeys(str(tid) for tid in trace_ids if tid))
         if not normalized_trace_ids:
@@ -712,58 +604,52 @@ class TopoHandler:
         retention_start_time: int = base_end_time - lookback_days * 86_400
         fetch_end_time: int = max(base_end_time, now) + self.SPAN_FETCH_END_BUFFER_SECONDS
         resolved_keep_columns: list[str] = keep_columns if keep_columns is not None else self.get_span_keep_columns()
+        batch_limit: int = constants.DISCOVER_BATCH_SIZE
+        # 截断时按开始时间升序保留，优先保留窗口内较早开始的 Span。
+        query_builder: QueryConfigBuilder = (
+            TraceQueryGuard.get_q([self._trace_target])
+            .time_field(OtlpKey.END_TIME)
+            .order_by(OtlpKey.START_TIME)
+            .values(*resolved_keep_columns)
+        )
 
-        recovered_spans: list[dict[str, Any]] = []
-        pending_batches: deque[list[str]] = deque([normalized_trace_ids])
-        skipped_count: int = 0
+        def _is_budget_exhausted() -> bool:
+            if round_deadline is not None and time.monotonic() >= round_deadline:
+                fetch_stats.budget_exhausted = True
+            return fetch_stats.budget_exhausted
 
-        while pending_batches:
-            batch_trace_ids: list[str] = pending_batches.popleft()
+        def _fetch(target_ids: list[str]) -> list[dict[str, Any]]:
+            if _is_budget_exhausted():
+                return []
+            queryset: UnifyQuerySet = self._build_query_set(
+                query_builder=query_builder.filter(**{f"{OtlpKey.TRACE_ID}__eq": target_ids}),
+                start_time=retention_start_time,
+                end_time=fetch_end_time,
+                limit=batch_limit,
+            )
+            fetch_stats.requests += 1
             try:
-                batch_spans, trip_reason = self._fetch_span_batch(
-                    batch_trace_ids,
-                    retention_start_time=retention_start_time,
-                    end_time=fetch_end_time,
-                    keep_columns=resolved_keep_columns,
-                    fetch_stats=fetch_stats,
-                    round_deadline=round_deadline,
-                )
+                spans: list[dict[str, Any]] = list(queryset)
             except Exception:
-                skipped_count += len(batch_trace_ids)
+                fetch_stats.failed_batches += 1
                 logger.exception(
                     "[trace_discovery] event=span_fetch_failed bk_biz_id=%s app_name=%s task_id=%s trace_count=%s",
                     self.bk_biz_id,
                     self.app_name,
                     self.task_id,
-                    len(batch_trace_ids),
+                    len(target_ids),
                 )
-                continue
+                return []
 
-            if trip_reason is None:
-                recovered_spans.extend(batch_spans)
-                continue
+            # 预算耗尽时保留已拉回的截断结果，不再继续拆批。
+            if len(spans) < batch_limit or len(target_ids) == 1 or _is_budget_exhausted():
+                return spans
+            # 拆批前释放当前帧对截断结果与 QuerySet 缓存的引用，避免多层递归叠加驻留。
+            del spans, queryset
+            mid: int = len(target_ids) // 2
+            return _fetch(target_ids[:mid]) + _fetch(target_ids[mid:])
 
-            if trip_reason == "round_budget":
-                fetch_stats.budget_exhausted = True
-                unfinished_count: int = len(batch_trace_ids) + sum(len(batch) for batch in pending_batches)
-                skipped_count += unfinished_count
-                logger.warning(
-                    "[trace_discovery] event=span_batch_budget_exhausted bk_biz_id=%s app_name=%s task_id=%s "
-                    "remaining_trace_count=%s prefix_spans=%s",
-                    self.bk_biz_id,
-                    self.app_name,
-                    self.task_id,
-                    unfinished_count,
-                    len(batch_spans),
-                )
-                break
-
-            skipped_count += self._isolate_tripped_batch(batch_trace_ids, batch_spans, pending_batches)
-
-        if skipped_count:
-            fetch_stats.partial_batches += 1
-            fetch_stats.skipped_trace_ids += skipped_count
-        return recovered_spans
+        return _fetch(normalized_trace_ids)
 
     def _discover_handle(self, discoverer: DiscoverBase, spans: list[dict[str, Any]], remain_data: Any) -> bool:
         start: float = time.monotonic()
@@ -945,7 +831,7 @@ class TopoHandler:
             "trace_count=%s span_count=%s service_count=%s fallback_duration_s=%.3f "
             "trace_page_requests=%s trace_page_duration_s=%.3f span_fetch_requests=%s "
             "span_fetch_duration_s=%.3f regular_discovery_duration_s=%.3f "
-            "partial_batches=%s skipped_trace_ids=%s budget_exhausted=%s "
+            "failed_batches=%s budget_exhausted=%s "
             "trace_scan_hits=%s trace_id_limit_reached=%s",
             self.bk_biz_id,
             self.app_name,
@@ -959,11 +845,10 @@ class TopoHandler:
             fetch_stats.requests,
             span_fetch_duration_s,
             discovery_duration_s,
-            fetch_stats.partial_batches,
-            fetch_stats.skipped_trace_ids,
+            fetch_stats.failed_batches,
             budget_exhausted,
             page_stats.scanned_hits,
             page_stats.limit_reached,
         )
-        regular_success: bool = success and fetch_stats.partial_batches == 0 and not budget_exhausted
+        regular_success: bool = success and fetch_stats.failed_batches == 0 and not budget_exhausted
         return regular_success and checkpoint_ready
