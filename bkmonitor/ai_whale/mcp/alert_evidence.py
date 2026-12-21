@@ -358,17 +358,20 @@ _PROMQL_LABEL = re.compile(r'[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*(=~|!~|!=|=)[ \
 _PROMQL_QUOTED = r"""(?:"(?:[^"\\\r\n]|\\.)*"|(?<!\w)'(?:[^'\\\r\n]|\\.)*')"""
 _PROMQL_ARGUMENT = re.compile(rf"(?:{_PROMQL_QUOTED}|`[^`\r\n]*`)")
 _PROMQL_REGEX_TOKEN = re.compile(r"\||\[[\w^.:+ -]+\]|\{[0-9]+(?:,[0-9]*)?\}")
-# PromQL label functions end in a sequence of string arguments after the vector. Match the
-# entire suffix through the final quote, before interpreting regex characters as windows or JSON.
+_PROMQL_LABEL_CALL = r"(?:label_replace|label_join|sort_by_label(?:_desc)?)[ \t]*\("
+_PROMQL_ARGUMENTS = re.compile(
+    rf"(?P<arguments>,[ \t]*{_PROMQL_ARGUMENT.pattern}(?:[ \t]*,[ \t]*{_PROMQL_ARGUMENT.pattern})*)(?=[ \t]*\))"
+)
 _SUGGESTION_BOUNDARY = re.compile(
-    rf"[\r\n]|(?P<arguments>,[ \t]*{_PROMQL_ARGUMENT.pattern}(?:[ \t]*,[ \t]*{_PROMQL_ARGUMENT.pattern})*)(?=[ \t]*\))|"
+    rf"[\r\n(),]|(?P<label_call>(?<![A-Za-z0-9_]){_PROMQL_LABEL_CALL})|"
     r"(?<=[\w:)}])[ \t]*(?P<window>\[[ \t]*[0-9][0-9.smhdwy \t]*(?::[a-zA-Z0-9.: \t-]*)?\])(?!\()|"
     + _DESCRIPTION_CONTAINER.pattern
 )
 _SUGGESTION_LIMIT = 240
 # Bound parser calls for ambiguous prose, even on lines containing many short words.
 _MAX_QUERY_BOUNDARIES = 8
-_PROSE_BOUNDARY = re.compile(r"[^\x00-\x7f]+|[,;!?]+|[.:](?=\s|$)|\s+")
+# A colon can introduce a function without whitespace, but can also be part of a metric name.
+_PROSE_BOUNDARY = re.compile(rf"[^\x00-\x7f]+|[,;!?]+|[.:](?=\s|$)|:(?={_PROMQL_LABEL_CALL})|\s+")
 # Match quoted query arguments as a unit so their contents never become step separators.
 _STEP_TOKEN = re.compile(rf"(?P<quoted>{_PROMQL_QUOTED})|--?>|→")
 
@@ -490,6 +493,23 @@ def _suggestion_line(parts: list[str], has_query: bool) -> str:
     return line
 
 
+def _next_suggestion_boundary(text: str, pos: int, calls: list[bool]) -> re.Match[str] | None:
+    """Protect quoted arguments only in the enclosing PromQL label function, never in prose lists."""
+    for marker in _SUGGESTION_BOUNDARY.finditer(text, pos):
+        if marker["label_call"] or marker[0] == "(":
+            calls.append(bool(marker["label_call"]))
+        elif marker[0] == ")":
+            if calls:
+                calls.pop()
+        elif marker[0] == ",":
+            # Consume the whole suffix before regex characters can be mistaken for windows or JSON.
+            if calls and calls[-1] and (arguments := _PROMQL_ARGUMENTS.match(text, marker.start())):
+                return arguments
+        else:
+            return marker
+    return None
+
+
 def _suggestion_lines(text: str) -> list[str]:
     """Sanitize prose and JSON separately from PromQL, including multiline JSON."""
     if len(text) > MAX_JSON_DECODE_LEN and _DESCRIPTION_CONTAINER.search(text):
@@ -500,17 +520,20 @@ def _suggestion_lines(text: str) -> list[str]:
     has_query = False
     invalid_query = False
     pos = 0
+    calls: list[bool] = []
     decoder = json.JSONDecoder()
-    while marker := _SUGGESTION_BOUNDARY.search(text, pos):
+    while marker := _next_suggestion_boundary(text, pos, calls):
         parts.append(text[pos : marker.start()])
         if marker.group() in ("\r", "\n"):
             if not invalid_query and (line := _suggestion_line(parts, has_query)):
                 lines.append(line)
             parts.clear()
+            calls.clear()
             has_query = invalid_query = False
             pos = marker.end()
             continue
-        if arguments := marker.group("arguments"):
+        if marker.lastgroup == "arguments":
+            arguments = marker[0]
             has_query = True
             # Keep raw string contents, but do not expose Markdown delimiters in tool output.
             if "`" in arguments:

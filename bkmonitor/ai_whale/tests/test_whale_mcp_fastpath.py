@@ -2173,6 +2173,26 @@ def test_promql_suggestion_keeps_quoted_arguments_separate_from_secrets_and_pros
     assert "private_value" not in str(result)
 
 
+def test_promql_suggestion_keeps_quoted_urls_outside_query_arguments():
+    line = '检查 ("https://a.example.org", "https://b.example.org")'
+    expected = '检查 ("a.example.org", "b.example.org")'
+    for value, suggestions in ((line, [expected]), ([line, "retry"], [expected, "retry"])):
+        result = _project_analysis({"handling_suggestions": value})
+        assert result["status"] == "available"
+        assert result["suggestions"] == suggestions
+        assert not result["summary"]
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_promql_suggestion_limits_quoted_arguments_to_their_enclosing_call(nested):
+    inner = 'label_replace(rate(total[5m]), "dst", "$1", "src", "node[12]->(.*)" )'
+    query = f'label_join({inner}, "key", "|", "zone", "dst")' if nested else inner
+    line = f'检查:{query} -> check("https://a.example.org", "https://b.example.org?token=private_value")'
+    result = _project_analysis({"handling_suggestions": line})
+    assert result["suggestions"] == [f'检查:{query} → check("a.example.org", "b.example.org?token=REDACTED")']
+    assert "private_value" not in str(result)
+
+
 @pytest.mark.parametrize("unsafe", ["token=private_value", "<b>text</b>", "[link](https://example.org)", "a\u202eb"])
 def test_promql_suggestion_omits_unsafe_quoted_arguments(unsafe):
     query = f'label_replace(up, "dst", "$1", "src", "{unsafe}")'
