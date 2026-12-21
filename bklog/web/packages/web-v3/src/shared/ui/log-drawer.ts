@@ -55,7 +55,7 @@ export const LogDrawer = defineComponent(
               class: 'bklog-drawer-close',
               'aria-label': t('关闭'),
               onClick: close,
-            }),
+            }, [h('i', { class: 'bk-icon icon-angle-right', 'aria-hidden': 'true' })]),
             h('div', { class: 'bklog-drawer-title' }, [title]),
           ]);
         },

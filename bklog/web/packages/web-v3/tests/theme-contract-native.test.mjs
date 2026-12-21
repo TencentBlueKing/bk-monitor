@@ -78,7 +78,14 @@ test('standard right drawers share a leading arrow without changing the footer l
   const header = rules.get('.bklog-drawer-header');
   assert.equal(header.display, 'flex');
   assert.equal(header.gap, 'var(--bklog-space-16)');
-  assert.equal(rules.get('.bklog-drawer-close::after').transform, 'rotate(45deg)');
+  assert.equal(button['place-items'], 'center');
+  assert.equal(button['font-size'], '24px');
+  assert.equal(rules.has('.bklog-drawer-close::after'), false);
+  for (const state of ['hover', 'active']) {
+    const declarations = rules.get('.bklog-drawer-close:' + state) ?? {};
+    assert.equal(declarations.background, undefined);
+    assert.equal(declarations['background-color'], undefined);
+  }
   assert.doesNotMatch(css, /\.t-drawer__close-btn[^{}]*\.bklog-drawer-close/);
 });
 
@@ -98,6 +105,7 @@ test('the right drawer renders its own button with a string, render function or 
     const html = await renderToString(drawer.children.header());
     assert.equal(html.match(/<button\b/g)?.length, 1);
     assert.match(html, /class="bklog-drawer-close"/);
+    assert.match(html, /<i class="bk-icon icon-angle-right" aria-hidden="true"><\/i>/);
     assert.ok(html.includes(expected), html);
   }
   for (const attrs of [{ header: false }, { placement: 'left' }]) {

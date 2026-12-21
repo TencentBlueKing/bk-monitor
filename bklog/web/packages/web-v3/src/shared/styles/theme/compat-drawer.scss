@@ -30,32 +30,16 @@
   height: 52px;
   padding: 0;
   place-items: center;
+  font-size: 24px;
   color: var(--bklog-text-inverse);
   cursor: pointer;
   background: var(--bklog-brand-primary);
   border: 0;
   border-radius: 0;
 
-  &:hover {
-    background: var(--bklog-brand-hover);
-  }
-
-  &:active {
-    background: var(--bklog-brand-active);
-  }
-
   &:focus-visible {
     outline: var(--bklog-border-width) solid currentColor;
     outline-offset: -2px;
-  }
-
-  &::after {
-    width: 7px;
-    height: 7px;
-    border-top: 2px solid currentColor;
-    border-right: 2px solid currentColor;
-    content: '';
-    transform: rotate(45deg);
   }
 }
 
