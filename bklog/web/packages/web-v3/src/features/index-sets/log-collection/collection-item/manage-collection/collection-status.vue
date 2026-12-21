@@ -192,7 +192,6 @@
           :z-index="detailDrawerZIndex"
           class="bklog-compat-drawer issued-detail"
           attach="body"
-          :close-btn="true"
           close-on-esc-keydown
           close-on-overlay-click
           :footer="false"

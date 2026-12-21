@@ -25,11 +25,12 @@
  */
 
 
+import { LogDrawer as TDrawer } from '@/shared/ui/log-drawer';
 import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { tableFilterOptions } from '@/shared/ui/table/table-state';
 import { AddIcon, SearchIcon } from 'tdesign-icons-vue-next';
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { Button as TButton, Input as TInput, Drawer as TDrawer, Option as TOption, Select as TSelect } from 'tdesign-vue-next';
+import { Button as TButton, Input as TInput, Option as TOption, Select as TSelect } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 import { includesValue } from '@/shared/utils/typed-record';
 import type { Canceler } from 'axios';

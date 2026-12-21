@@ -17,7 +17,6 @@
       :drawer-class-name="['bklog-compat-drawer', 'issued-detail'].filter(Boolean).join(' ')"
       :close-on-overlay-click="true"
       :close-on-esc-keydown="true"
-      :close-btn="true"
       :footer="false"
       :attach="'body'"
       :visible="detail.isShow"

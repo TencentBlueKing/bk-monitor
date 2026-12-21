@@ -1,42 +1,53 @@
 @use './components/actions' as actions;
 
-// V2 right-hand sidesliders close from the leading edge of the title bar.
-.bklog-compat-drawer.t-drawer--right,
-.bklog-cluster-drawer.t-drawer--right {
-  > .t-drawer__content-wrapper:has(> .t-drawer__header) {
-    &:has(> .t-drawer__close-btn > .t-icon-close) > .t-drawer__header {
-      padding-left: 46px;
-    }
+// drawerClassName 在 TDesign 1.20 和 1.21 分别挂在根节点和面板。
+// 只匹配当前面板的公共按钮，不影响嵌套抽屉或自定义标题栏。
+.t-drawer--right > .t-drawer__content-wrapper {
+  &:has(> .t-drawer__close-btn > .bklog-drawer-close) > .t-drawer__header {
+    min-height: 52px;
+    padding-left: 46px;
+  }
 
-    > .t-drawer__close-btn:has(> .t-icon-close) {
-      inset: 0 auto auto 0;
-      width: 30px;
-      height: 52px;
-      color: var(--bklog-text-inverse, #fff);
-      background: var(--bklog-brand-primary, #3a84ff);
-      border-radius: 0;
+  > .t-drawer__close-btn:has(> .bklog-drawer-close) {
+    inset: 0 auto auto 0;
+    width: 30px;
+    height: 52px;
+    border-radius: 0;
+  }
+}
 
-      &:hover {
-        background: var(--bklog-brand-hover, #699df4);
-      }
+.bklog-drawer-close {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  place-items: center;
+  color: var(--bklog-text-inverse);
+  cursor: pointer;
+  background: var(--bklog-brand-primary);
+  border: 0;
+  border-radius: 0;
 
-      &:active {
-        background: var(--bklog-brand-active, #2761dd);
-      }
+  &:hover {
+    background: var(--bklog-brand-hover);
+  }
 
-      > .t-icon-close {
-        display: none;
-      }
+  &:active {
+    background: var(--bklog-brand-active);
+  }
 
-      &::after {
-        width: 7px;
-        height: 7px;
-        border-top: 2px solid currentColor;
-        border-right: 2px solid currentColor;
-        content: '';
-        transform: rotate(45deg);
-      }
-    }
+  &:focus-visible {
+    outline: var(--bklog-border-width) solid currentColor;
+    outline-offset: -2px;
+  }
+
+  &::after {
+    width: 7px;
+    height: 7px;
+    border-top: 2px solid currentColor;
+    border-right: 2px solid currentColor;
+    content: '';
+    transform: rotate(45deg);
   }
 }
 

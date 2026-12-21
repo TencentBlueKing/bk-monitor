@@ -420,7 +420,6 @@ export default defineComponent({
           closeOnOverlayClick={true}
           showOverlay={true}
           closeOnEscKeydown={true}
-          closeBtn={true}
           footer={false}
           attach={'body'}
           visible={showManageDialog.value}

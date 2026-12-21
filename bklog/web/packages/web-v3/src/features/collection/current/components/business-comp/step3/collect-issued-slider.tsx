@@ -804,7 +804,6 @@ export default defineComponent({
         drawerClassName={['bklog-compat-drawer', 'collect-issued-slider-main'].filter(Boolean).join(' ')}
         closeOnOverlayClick={true}
         closeOnEscKeydown={true}
-        closeBtn={true}
         footer={false}
         attach={'body'}
         visible={props.isShow}

@@ -33,7 +33,7 @@ test('globally used native tags are linked to TDesign, not to the compatibility 
   const bootstrap = readFileSync(new URL('../src/app/bootstrap/configure-app.ts', import.meta.url), 'utf8');
   const nativeImports = bootstrap.match(/import\s*{([^{}]*)}\s*from 'tdesign-vue-next';/)?.[1];
   assert.ok(nativeImports);
-  for (const name of ['Form', 'Input', 'InputAdornment', 'Textarea', 'Select', 'Option', 'OptionGroup', 'Drawer', 'Popconfirm', 'Table', 'Dialog']) {
+  for (const name of ['Form', 'Input', 'InputAdornment', 'Textarea', 'Select', 'Option', 'OptionGroup', 'Popconfirm', 'Table', 'Dialog']) {
     assert.match(nativeImports, new RegExp(`\\b${name}\\b`));
     assert.match(bootstrap, new RegExp(`registerComponent\\(app, 'T${name}', ${name}\\)`));
   }
@@ -51,4 +51,20 @@ test('global and local form items use the same TDesign feedback component', () =
     if (!/^(features|shared)\/.*\.(?:vue|[jt]sx?)$/.test(file) || file === 'shared/ui/form/feedback.ts') continue;
     assert.doesNotMatch(readFileSync(new URL(file, src), 'utf8'), nativeItem, file);
   }
+});
+
+test('TDrawer uses the shared close control globally and through local aliases', () => {
+  const source = file => readFileSync(new URL('../src/' + file, import.meta.url), 'utf8');
+  const bootstrap = source('app/bootstrap/configure-app.ts');
+  assert.match(bootstrap, /import { LogDrawer } from '@\/shared\/ui\/log-drawer'/);
+  assert.match(bootstrap, /registerComponent\(app, 'TDrawer', LogDrawer\)/);
+  assert.doesNotMatch(bootstrap, /registerComponent\(app, 'LogDrawer'/);
+  const nativeDrawer = /import\s*{[^{}]*\bDrawer\b[^{}]*}\s*from\s*['"]tdesign-vue-next['"]/;
+  assert.match(source('shared/ui/log-drawer.ts'), nativeDrawer);
+  for (const file of ['shared/lib/demand-import.ts', 'shared/lib/demand-import-lite.ts']) {
+    assert.doesNotMatch(source(file), nativeDrawer);
+  }
+  assert.match(source('features/cleaning/current/clean-template/sync-slider.tsx'),
+    /import { LogDrawer as TDrawer } from '@\/shared\/ui\/log-drawer'/);
+  assert.match(source('features/masking/components/masking-add-rule.tsx'), nativeDrawer);
 });

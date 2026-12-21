@@ -55,3 +55,27 @@ test('theme entry compiles form profiles without pulling business layouts into g
     assert.match(readFileSync(entry,'utf8'), /tdesign-bklog.scss/);
   }
 });
+
+test('standard right drawers share a leading arrow without changing the footer layout', () => {
+  const grok = readFileSync('src/features/grok/current/grok-slider.tsx', 'utf8');
+  assert.match(grok, /<t-drawer\b/);
+  assert.doesNotMatch(grok, /\b(?:close-btn|closeBtn)=/);
+  assert.match(grok, /footer=\{false\}/);
+  assert.match(grok, /class='slider-footer'/);
+
+  const rules = new Map();
+  root.walkRules(rule => {
+    if (rule.selector.includes('.bklog-drawer-close')) {
+      rules.set(rule.selector, Object.fromEntries(rule.nodes.map(node => [node.prop, node.value])));
+    }
+  });
+  const panel = '.t-drawer--right > .t-drawer__content-wrapper';
+  const button = rules.get(panel + ' > .t-drawer__close-btn:has(> .bklog-drawer-close)');
+  assert.equal(button.inset, '0 auto auto 0');
+  assert.equal(button.width, '30px');
+  assert.equal(button.height, '52px');
+  const header = rules.get(panel + ':has(> .t-drawer__close-btn > .bklog-drawer-close) > .t-drawer__header');
+  assert.equal(header['padding-left'], '46px');
+  assert.equal(rules.get('.bklog-drawer-close').background, 'var(--bklog-brand-primary)');
+  assert.equal(rules.get('.bklog-drawer-close::after').transform, 'rotate(45deg)');
+});

@@ -23,6 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+import { LogDrawer as TDrawer } from '@/shared/ui/log-drawer';
 import { renderDrawerDetailSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 
@@ -31,7 +32,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
 
 
 import { useOverlayZIndex } from '@/shared/global/overlay';
-import { Button as TButton, Drawer as TDrawer, Table, TabPanel, Tabs, type PrimaryTableCol } from 'tdesign-vue-next';
+import { Button as TButton, Table, TabPanel, Tabs, type PrimaryTableCol } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { computed, defineComponent, PropType, ref, watch } from 'vue';

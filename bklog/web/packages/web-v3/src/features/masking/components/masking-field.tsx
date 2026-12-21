@@ -25,6 +25,7 @@
  */
 
 
+import { LogDrawer as Sideslider } from '@/shared/ui/log-drawer';
 import { createAnchorPopover } from '@/shared/global/overlay/anchor-popover';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Tag as Tag } from 'tdesign-vue-next';
@@ -39,7 +40,7 @@ import { asDictionary } from '@/shared/utils/typed-record';
 import { Component, Emit, Prop, Ref, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
-import { Dialog, Input, Skeleton, Table, Popup as Popover, Drawer as Sideslider, type PrimaryTableCol } from 'tdesign-vue-next';
+import { Dialog, Input, Skeleton, Table, Popup as Popover, type PrimaryTableCol } from 'tdesign-vue-next';
 import { get } from 'lodash-es';
 import VueDraggable from 'vuedraggable-vue3';
 
@@ -1697,7 +1698,6 @@ export default class MaskingField extends tsc<IProps> {
           }}
           size='640px'
           drawerClassName={['bklog-compat-drawer', this.isMarginRight && 'open-add-rule-sideslider'].filter(Boolean).join(' ')}
-          closeBtn={true}
           attach='body'
           visible={this.isShowRuleSideslider}
           zIndex={this.ruleDrawerZIndex}

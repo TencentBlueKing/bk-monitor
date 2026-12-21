@@ -1455,6 +1455,7 @@
     "shared/ui/loading/status-icon.scss",
     "shared/ui/loading/status-icon.tsx",
     "shared/ui/log-button/index.vue",
+    "shared/ui/log-drawer.ts",
     "shared/ui/log-icon/index.scss",
     "shared/ui/log-icon/index.tsx",
     "shared/ui/step-box/index.vue",
@@ -1515,6 +1516,11 @@
     {
       "from": "app/bootstrap/configure-app.ts",
       "to": "shared/ui/form/feedback.ts",
+      "kind": "module"
+    },
+    {
+      "from": "app/bootstrap/configure-app.ts",
+      "to": "shared/ui/log-drawer.ts",
       "kind": "module"
     },
     {
@@ -5039,6 +5045,11 @@
     },
     {
       "from": "features/cleaning/current/clean-template/detail-slider.tsx",
+      "to": "shared/ui/log-drawer.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/cleaning/current/clean-template/detail-slider.tsx",
       "to": "shared/ui/loading/drawer-skeleton.ts",
       "kind": "module"
     },
@@ -5231,6 +5242,11 @@
       "from": "features/cleaning/current/clean-template/list.tsx",
       "to": "features/cleaning/services/clean.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/cleaning/current/clean-template/sync-slider.tsx",
+      "to": "shared/ui/log-drawer.ts",
+      "kind": "module"
     },
     {
       "from": "features/cleaning/current/clean-template/list.tsx",
@@ -6476,6 +6492,11 @@
       "from": "features/clusters/current/cluster-manage/es-slider.scss",
       "to": "shared/styles/space-tag-option.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/clusters/current/cluster-manage/es-slider.tsx",
+      "to": "shared/ui/log-drawer.ts",
+      "kind": "module"
     },
     {
       "from": "features/clusters/current/cluster-manage/es-slider.tsx",
@@ -9239,6 +9260,11 @@
     },
     {
       "from": "features/collection/current/components/business-comp/step3/report-log-slider.tsx",
+      "to": "shared/ui/log-drawer.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/business-comp/step3/report-log-slider.tsx",
       "to": "shared/global/json-format-wrapper.vue",
       "kind": "module"
     },
@@ -10561,6 +10587,11 @@
       "from": "features/collection/current/components/list-main/table-list/table-list.scss",
       "to": "features/collection/current/components/business-comp/step2/index-set-option.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/collection/current/components/list-main/table-list/table-list.tsx",
+      "to": "shared/ui/log-drawer.ts",
+      "kind": "module"
     },
     {
       "from": "features/collection/current/components/list-main/table-list/table-list.tsx",
@@ -14651,6 +14682,11 @@
       "from": "features/masking/components/masking-field.scss",
       "to": "shared/styles/mixins/scroller.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/masking/components/masking-field.tsx",
+      "to": "shared/ui/log-drawer.ts",
+      "kind": "module"
     },
     {
       "from": "features/masking/components/masking-field.tsx",
@@ -19125,6 +19161,11 @@
     {
       "from": "features/retrieval/workbench/search-result-panel/log-result/full-row-viewer-content.vue",
       "to": "features/retrieval/core/marked-json.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-result/full-row-viewer.vue",
+      "to": "shared/ui/log-drawer.ts",
       "kind": "module"
     },
     {
@@ -27190,6 +27231,11 @@
     {
       "from": "shared/ui/loading/status-icon.tsx",
       "to": "shared/ui/loading/status-icon.scss",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/log-drawer.ts",
+      "to": "shared/composables/use-locale.ts",
       "kind": "module"
     },
     {

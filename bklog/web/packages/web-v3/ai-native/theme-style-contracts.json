@@ -5974,18 +5974,21 @@
         ".t-drawer__content-wrapper",
         ".t-drawer__footer",
         ".t-drawer__header",
-        ".t-icon",
-        ".t-icon-close"
+        ".t-icon"
       ],
       "sharedContracts": [],
-      "semanticDeclarations": 20,
-      "contextualDeclarations": 43,
+      "semanticDeclarations": 22,
+      "contextualDeclarations": 46,
       "localVisualProperties": [
+        "border-bottom",
         "border-radius",
-        "border-right",
-        "border-top"
+        "border-top",
+        "box-shadow",
+        "color",
+        "font-weight",
+        "line-height"
       ],
-      "localVisualDeclarations": 3,
+      "localVisualDeclarations": 9,
       "pendingNormalization": 0
     },
     {

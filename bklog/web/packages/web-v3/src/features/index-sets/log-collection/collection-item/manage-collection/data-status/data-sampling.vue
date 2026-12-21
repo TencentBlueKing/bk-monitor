@@ -92,7 +92,6 @@
       :close-on-overlay-click="true"
       :show-overlay="false"
       :close-on-esc-keydown="true"
-      :close-btn="true"
       :footer="false"
       :attach="'body'"
       :visible="defaultSettings.isShow"

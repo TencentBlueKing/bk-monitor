@@ -12,9 +12,9 @@
  * 用于 hl=1 的独立详情页，避免加载完整组件集合。
  */
 import Vue from 'vue';
-import { Button, Drawer, Empty, Popup, TabPanel, Table, Tabs, Tag } from 'tdesign-vue-next';
+import { Button, Empty, Popup, TabPanel, Table, Tabs, Tag } from 'tdesign-vue-next';
 
-for (const component of [Button, Drawer, Empty, Popup, TabPanel, Table, Tabs, Tag]) {
+for (const component of [Button, Empty, Popup, TabPanel, Table, Tabs, Tag]) {
   const name = (component as { name?: string }).name;
   if (name && typeof Vue.component === 'function' && Vue.component(name)) continue;
   Vue.use(component);

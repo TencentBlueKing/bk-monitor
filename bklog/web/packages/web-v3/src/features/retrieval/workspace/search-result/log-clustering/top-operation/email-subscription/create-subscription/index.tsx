@@ -169,7 +169,6 @@ export default defineComponent({
           drawerClassName={['bklog-compat-drawer', 'quick-create-subscription-slider'].filter(Boolean).join(' ')}
           closeOnOverlayClick={true}
           closeOnEscKeydown={true}
-          closeBtn={true}
           footer={false}
           attach={'body'}
           visible={props.value}

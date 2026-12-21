@@ -293,7 +293,6 @@ export default defineComponent({
         drawerClassName={['bklog-compat-drawer', 'cluster-access-slider-main'].filter(Boolean).join(' ')}
         closeOnOverlayClick={false}
         closeOnEscKeydown={true}
-        closeBtn={true}
         footer={false}
         attach={'body'}
         visible={isShowDialog.value}
