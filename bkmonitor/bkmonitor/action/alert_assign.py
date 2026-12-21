@@ -79,6 +79,12 @@ class UpgradeRuleMatch:
         return [], last_group_index
 
 
+def rule_additional_tags(rule):
+    """分派规则可参与属性裁决的标签，不包含系统维护的降噪标记。"""
+    reserved = {NOISE_TAG, DISPATCH_SUPPRESSED_TAG, AI_SUPPRESSED_TAG}
+    return [tag for tag in rule.get("additional_tags", []) if tag["key"] not in reserved]
+
+
 class AssignRuleMatch:
     """分派规则适配"""
 
@@ -240,8 +246,7 @@ class AssignRuleMatch:
 
     @property
     def additional_tags(self):
-        reserved = {NOISE_TAG, DISPATCH_SUPPRESSED_TAG, AI_SUPPRESSED_TAG}
-        return [tag for tag in self.assign_rule.get("additional_tags", []) if tag["key"] not in reserved]
+        return rule_additional_tags(self.assign_rule)
 
     @property
     def alert_severity(self):
@@ -565,7 +570,7 @@ class AlertAssignMatchManager(AlertMatchContext):
                 if record_history:
                     decision["matched_at"] = group_matched_at[decision["group_id"]]
                     # 等级和标签按独立的层级选择，不能从通知动作是否胜出推断。
-                    if hit.alert_severity or hit.assign_rule.get("additional_tags"):
+                    if hit.alert_severity or hit.additional_tags:
                         decision["attributes_selected"] = hit.apply_attributes
                 self.matched_rule_info["matched_rules"].append(decision)
 

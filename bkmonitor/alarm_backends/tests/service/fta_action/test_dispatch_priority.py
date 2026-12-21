@@ -225,6 +225,14 @@ def test_new_alert_freezes_suppressed_config_without_adding_it_to_runtime_snapsh
     assert cache.mget.call_count == 4
 
 
+def test_reserved_tags_alone_do_not_claim_an_attribute_decision(monkeypatch):
+    cache_rules(monkeypatch, [[rule(1, 100, action("notice"), additional_tags=[{"key": "is_noise", "value": "true"}])]])
+    manager = BackendAssignMatchManager(alert(), cmdb_attrs={}, record_history=True)
+    manager.run_match()
+    assert "attributes_selected" not in manager.matched_rule_info["matched_rules"][0]
+    assert manager.matched_rule_info["additional_tags"] == []
+
+
 def test_group_match_time_belongs_to_first_hit_in_this_alert_only(monkeypatch):
     tiers = [
         [
