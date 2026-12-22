@@ -17,6 +17,7 @@ from apps.exceptions import ValidationError
 from apps.log_admin_resource.handlers.inspection import sanitize_json, sanitize_sensitive_text
 from apps.log_admin_resource.inspection_runtime import apply_runtime_log_filter
 from apps.log_admin_resource.collector_probe_evidence import build_collector_file_log_probe, build_probe_evidence
+from apps.log_admin_resource.gse_agent_probe import build_gse_agent_probe_evidence
 from apps.log_admin_resource.inspection_tasks import (
     TASK_TYPE_K8S_INSPECTION,
     K8sCollectorCandidateStore,
@@ -32,6 +33,7 @@ from apps.log_admin_resource.k8s_inspection import (
     CollectorCandidate,
     collector_child_config_hints,
     collector_daemon_set_contract,
+    daemon_set_selector,
     desired_config_evidence,
     discover_collector_candidates,
     expected_bklog_configs,
@@ -44,8 +46,8 @@ from apps.log_admin_resource.k8s_inspection import (
 )
 from apps.log_admin_resource.k8s_cluster_context import ClusterInspectionContext, load_cluster_context
 from apps.log_admin_resource.k8s_inspection_client import K8sInspectionClient, bounded_text, object_to_dict
-from apps.log_admin_resource.k8s_probe import FixedProbeError, run_fixed_collector_probe
-from apps.log_admin_resource.k8s_source_step import inspect_source_step, source_read_binding
+from apps.log_admin_resource.k8s_probe import FixedProbeError, run_fixed_collector_probe, run_fixed_gse_agent_probe
+from apps.log_admin_resource.k8s_source_step import _collector_has_host_root, inspect_source_step, source_read_binding
 from apps.log_bcs.handlers.bcs_handler import BcsHandler
 from apps.log_databus.models import CollectorConfig, ContainerCollectorConfig
 from apps.log_search.models import Space
@@ -337,6 +339,68 @@ def run_k8s_inspection(task_id: str) -> None:
                 )
                 probes["source_path"] = _timed_probe(source_probe)
                 _save_probe(task_id, "source_path", probes["source_path"])
+
+        if "gse_agent" in groups:
+            if not deep_slot:
+                deep_slot = K8sDeepProbeSlots.claim(selected.pod_uid, task_id)
+                if not deep_slot:
+                    busy_probe = _probe(
+                        "failed",
+                        "collector_probe_concurrency_exceeded",
+                        "at most two deep probes may run against one collector Pod",
+                        {"maximum_concurrency": K8sDeepProbeSlots.MAX_SLOTS},
+                    )
+                    probes["gse_agent"] = busy_probe
+                    _save_probe(task_id, "gse_agent", busy_probe)
+                    _finish(task_id, record, probes, "partial", _task_error("collector_probe_concurrency_exceeded"))
+                    return
+            ResourceInspectionTaskRecord.update(task_id, phase="gse_agent")
+            gse_started = time.monotonic()
+            gse_started_at = timezone.now().isoformat()
+            if not _collector_has_host_root(collector_pod):
+                gse_probe = _probe(
+                    "warning",
+                    "host_root_mount_unavailable",
+                    "the selected collector container does not mount host root at /var/host",
+                    {"host_root": "/var/host"},
+                    started_at=gse_started_at,
+                    started=gse_started,
+                )
+            else:
+                try:
+                    parsed_gse = run_fixed_gse_agent_probe(client, selected, host_root="/var/host")
+                    _revalidate_candidate(client, selected, required_bk_envs)
+                    gse_probe = build_gse_agent_probe_evidence(parsed_gse)
+                    gse_probe["probe_metadata"] = parsed_gse.get("metadata")
+                except SoftTimeLimitExceeded:
+                    raise
+                except FixedProbeError as exc:
+                    gse_probe = _probe(
+                        "failed",
+                        exc.code,
+                        str(exc),
+                        None,
+                        started_at=gse_started_at,
+                        started=gse_started,
+                    )
+                except Exception:
+                    logger.exception("Kubernetes gse_agent probe failed, task_id=%s", task_id)
+                    gse_probe = _probe(
+                        "failed",
+                        "gse_agent_probe_failed",
+                        "host bk-gse-agent inspection could not be completed",
+                        None,
+                        started_at=gse_started_at,
+                        started=gse_started,
+                    )
+                else:
+                    gse_probe.update(
+                        started_at=gse_started_at,
+                        finished_at=timezone.now().isoformat(),
+                        duration_ms=round((time.monotonic() - gse_started) * 1000, 2),
+                    )
+            probes["gse_agent"] = _timed_probe(gse_probe)
+            _save_probe(task_id, "gse_agent", probes["gse_agent"])
 
         task_status = _aggregate_status(probes)
         error = _task_error("no_usable_evidence") if task_status == "failed" else None
@@ -715,14 +779,22 @@ def _discover_candidates(
         key = metadata.get("uid") or f"{metadata.get('namespace')}/{metadata.get('name')}"
         by_uid[str(key)] = value
     pods_by_namespace: dict[str, list[Any]] = {}
-    candidate_namespaces = set()
+    matching_by_namespace: dict[str, list[Any]] = {}
     for value in by_uid.values():
         contract = collector_daemon_set_contract(object_to_dict(value), required_bk_envs=required_bk_envs)
         if contract["contract_matches"] and contract.get("namespace"):
-            candidate_namespaces.add(str(contract["namespace"]))
-    for namespace in sorted(candidate_namespaces):
+            matching_by_namespace.setdefault(str(contract["namespace"]), []).append(value)
+    field_selector = f"spec.nodeName={node_name}" if node_name else None
+    for namespace in sorted(matching_by_namespace):
+        namespace_daemon_sets = matching_by_namespace[namespace]
+        label_selector = daemon_set_selector(namespace_daemon_sets[0]) if len(namespace_daemon_sets) == 1 else None
+        list_kwargs: dict[str, Any] = {}
+        if label_selector:
+            list_kwargs["label_selector"] = label_selector
+        if field_selector:
+            list_kwargs["field_selector"] = field_selector
         try:
-            pods_by_namespace[namespace] = client.list_pods(namespace)
+            pods_by_namespace[namespace] = client.list_pods(namespace, **list_kwargs)
         except Exception:
             pods_by_namespace[namespace] = []
             warnings.append(
