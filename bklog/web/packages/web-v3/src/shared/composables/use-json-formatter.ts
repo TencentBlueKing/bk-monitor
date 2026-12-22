@@ -791,11 +791,26 @@ export default class UseJsonFormatter {
       : val.replace(new RegExp(`(${Object.keys(map).join('|')})`, 'g'), match => map[match]);
   }
 
-  getSplitList(field: any, content: any, options: { usePrecomputedSegments?: boolean } = {}) {
+  // 检索路径可能回退到父对象或去掉数组下标。逐段核对，避免每个叶子都拼接一次完整父对象。
+  private matchesLeaf(segments: PrecomputedSegments[string], text: string) {
+    if (/<mark\b/i.test(text)) return false;
+    let offset = 0;
+    for (const { text: part } of segments) {
+      if (!part || !text.startsWith(part, offset)) return false;
+      offset += part.length;
+    }
+    return offset === text.length;
+  }
+
+  getSplitList(field: any, content: any, options: { usePrecomputedSegments?: boolean; leaf?: boolean } = {}) {
     const fieldName = typeof field === 'string' ? field : field?.field_name;
     const usePrecomputedSegments = options.usePrecomputedSegments ?? true;
     const precomputedSegments = fieldName ? this.config.precomputedSegments?.[fieldName] : undefined;
-    if (usePrecomputedSegments && Array.isArray(precomputedSegments)) {
+    if (
+      usePrecomputedSegments &&
+      Array.isArray(precomputedSegments) &&
+      (!options.leaf || this.matchesLeaf(precomputedSegments, String(content)))
+    ) {
       return precomputedSegments;
     }
 
@@ -1211,6 +1226,7 @@ export default class UseJsonFormatter {
     const isParsedFromJsonStringLeaf =
       !!this.config.options?.parsedFromJsonString || rootNode.closest('[data-json-string-parsed="true"]') !== null;
     const vlaues = this.getSplitList(leafField, renderText, {
+      leaf: true,
       usePrecomputedSegments: !isTruncatable && !isParsedFromJsonStringLeaf,
     });
     if (taskId !== this.segmentTaskId || !rootNode.isConnected) return;

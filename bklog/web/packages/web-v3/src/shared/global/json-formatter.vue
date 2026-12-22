@@ -910,6 +910,8 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
 
   let needsFullUpdate = false;
   const render = () => {
+    // 预览替换为树或分词 DOM 时保留用户正在划选的文本，解除选区后读取最新的 rootList。
+    if (refJsonFormatterCell.value && renderQueue?.deferIfSelected(refJsonFormatterCell.value, render)) return;
     if (released) {
       refJsonFormatterCell.value?.style.removeProperty('height');
       released = false;
