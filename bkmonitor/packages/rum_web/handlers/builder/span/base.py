@@ -178,7 +178,8 @@ class SpanBuilder:
                 continue
             name: str = field.get_full_field_name()
             value: Any = flatten_data.get(name)
-            if value is None or value == "":
+            # 详情结束时间由生命周期决定，汇总的 MAX(end_time) 可能只是最后一次活动时间。
+            if name != "end_time" and (value is None or value == ""):
                 fallback_value: Any = summary_data.get(name)
                 if fallback_value is not None:
                     value = fallback_value

@@ -66,6 +66,7 @@ CLOSE_REASON = FieldSpec(
 CLOSE_TIME = FieldSpec("close_time", _("关闭时间"), FieldUnit.US.value, "long", FieldDisplayType.DATETIME.value, False)
 DURATION = FieldSpec("duration", _("持续时长"), FieldUnit.US.value, "long", FieldDisplayType.DURATION.value, False)
 START_TIME = FieldSpec("start_time", _("开始时间"), FieldUnit.US.value, "long", FieldDisplayType.DATETIME.value, False)
+END_TIME = FieldSpec("end_time", _("结束时间"), FieldUnit.US.value, "long", FieldDisplayType.DATETIME.value, False)
 
 LIFECYCLE_FIELDS: tuple[FieldSpec, ...] = (
     IS_ACTIVE,
@@ -73,4 +74,5 @@ LIFECYCLE_FIELDS: tuple[FieldSpec, ...] = (
     CLOSE_TIME,
     DURATION,
     START_TIME,
+    END_TIME,
 )

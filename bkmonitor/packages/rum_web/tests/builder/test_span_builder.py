@@ -1024,6 +1024,16 @@ class TestVitalSpanBuilder:
 
 
 class TestViewSpanBuilder:
+    def test_end_snapshot_takes_priority_over_later_update(self) -> None:
+        from semconv.rum.view import ViewSpec
+
+        start = _view_snapshot(end_time=REPORT_TIME, **{"view.phase": "start"})
+        end = _view_snapshot(end_time=REPORT_TIME + 1000, **{"view.phase": "end"})
+        update = _view_snapshot(end_time=REPORT_TIME + 2000, **{"view.phase": "update"})
+        result = build(update, [start, end], origin_fields=ViewSpec.fields())
+        assert _items(result)["end_time"] == result["origin_data"]["end_time"] == REPORT_TIME + 1000
+        assert _items(result, "badges") == {"duration": 1000, "is_active": False}
+
     @pytest.mark.parametrize("selected", [0, 1, 2], ids=["start", "update", "end"])
     def test_stay_duration_is_independent_of_selected_snapshot(self, selected):
         snapshots = [
@@ -1298,6 +1308,8 @@ def test_session_overview_missing_lifecycle_and_views():
 
 
 def test_session_counts_and_4h_expiration(mocker):
+    from semconv.rum.session import SessionSpec
+
     mocker.patch(
         "rum_web.handlers.builder.lifecycle.time.time", return_value=(REPORT_TIME + 5 * 3600 * 1_000_000) / 1_000_000
     )
@@ -1317,7 +1329,9 @@ def test_session_counts_and_4h_expiration(mocker):
         "request_error_count": 1,
         "js_error_count": 2,
     }
-    result = build(start, related, summary=summary)
+    result = build(start, related, summary=summary, origin_fields=SessionSpec.fields())
+    assert _items(result)["end_time"] is None
+    assert result["origin_data"]["end_time"] is None
     assert _items(result, "badges") == {"duration": 10000, "is_active": False}
     assert _section(result, "key_info")["data"] == {
         "duration": {"duration": 10000, "is_active": False},
