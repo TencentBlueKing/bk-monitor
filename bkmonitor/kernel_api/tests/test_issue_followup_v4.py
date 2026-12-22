@@ -18,7 +18,7 @@ import pytest
 from django.utils import timezone
 
 from alarm_backends.service.converge.shield.shield_obj import ShieldObj
-from bkmonitor.documents.issue import IssueDocument
+from bkmonitor.documents.issue import IssueDocument, IssueNotFoundError
 from bkmonitor.issue_followup.reminder import upsert_reminder_schedule
 from bkmonitor.models.base import Shield
 from bkmonitor.models.issue import IssueReminderSchedule
@@ -31,7 +31,7 @@ from kernel_api.views.v4.issue import (
     UpdateDeadlineResource,
 )
 
-pytestmark = pytest.mark.django_db
+pytestmark = pytest.mark.django_db(databases="__all__")
 
 
 class TestKernelIssueFollowUpV4:
@@ -44,6 +44,7 @@ class TestKernelIssueFollowUpV4:
             captured_kwargs.update(kwargs)
 
         with (
+            mock.patch.object(IssueDocument, "get_issue_or_raise", side_effect=IssueNotFoundError()),
             mock.patch.object(IssueDocument, "bulk_create", side_effect=fake_bulk_create),
             mock.patch.object(IssueDocument, "_write_activities", return_value=[]),
         ):
@@ -129,16 +130,14 @@ class TestKernelIssueFollowUpV4:
                 "cycle_config": {"type": 1},
                 "dimension_config": {
                     "strategy_id": 100,
-                    "dimension_conditions": [
-                        {"key": "bk_target_ip", "method": "eq", "value": ["192.0.2.10"], "condition": "and"}
-                    ],
+                    "dimension_conditions": [{"key": "host", "method": "eq", "value": ["host-a"], "condition": "and"}],
                 },
                 "is_quick": True,
                 "scope_type": "",
             }
         )
-        assert obj.dimension_check.is_match({"strategy_id": 100, "bk_target_ip": "192.0.2.10"}) is True
-        assert obj.dimension_check.is_match({"strategy_id": 100, "bk_target_ip": "192.0.2.99"}) is False
+        assert obj.dimension_check.is_match({"strategy_id": 100, "host": "host-a"}) is True
+        assert obj.dimension_check.is_match({"strategy_id": 100, "host": "host-b"}) is False
 
     def test_update_deadline_persists_expected_resolve_time(self):
         doc = IssueDocument(

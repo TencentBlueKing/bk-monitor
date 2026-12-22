@@ -123,10 +123,14 @@ class AlertSerializer(BaseSerializer):
         alert_ids = serializers.ListField(required=False, child=serializers.CharField(allow_blank=False))
         dimensions = serializers.DictField(required=False)
         bk_topo_node = serializers.DictField(required=False)
-        dimension_conditions = serializers.ListField(required=False, child=DimensionConditionSlz(required=True))
+        dimension_conditions = serializers.ListField(
+            required=False, child=DimensionConditionSlz(), validators=[validate_shield_dimension_conditions]
+        )
         dimension_conditions_map = serializers.DictField(
             required=False,
-            child=serializers.ListField(child=DimensionConditionSlz(required=True)),
+            child=serializers.ListField(
+                child=DimensionConditionSlz(), validators=[validate_shield_dimension_conditions]
+            ),
         )
 
         def validate(self, attrs):

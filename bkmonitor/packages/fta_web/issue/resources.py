@@ -3846,7 +3846,7 @@ class IssueLogContentResource(Resource):
 
         issue_alert_map: dict[str, AlertDocument] = {}
         raw_buckets = getattr(getattr(alert_data.aggs, "issues", None), "buckets", None)
-        if isinstance(raw_buckets, (dict, AttrDict)):
+        if isinstance(raw_buckets, dict | AttrDict):
             bucket_items = [(k, raw_buckets[k]) for k in raw_buckets]
         elif raw_buckets:
             bucket_items = [(getattr(b, "key", None), b) for b in raw_buckets]

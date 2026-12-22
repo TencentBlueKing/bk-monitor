@@ -892,7 +892,7 @@ class AlertQueryHandler(BaseBizQueryHandler):
                 buckets = aggregation[field].buckets
             from elasticsearch_dsl.utils import AttrDict
 
-            if isinstance(buckets, (dict, AttrDict)):
+            if isinstance(buckets, dict | AttrDict):
                 for bucket_key in buckets:
                     dimensions[field] = bucket_key
                     self._get_buckets(result, dimensions, buckets[bucket_key], agg_fields[1:])

@@ -1209,10 +1209,12 @@ class IssueQueryHandler(BaseBizQueryHandler):
         requested_to_display = {
             issue_id: IssueMergeResolver.resolve_display_id(issue_id, merge_ctx) for issue_id in issue_ids
         }
-        alert_query_issue_ids = IssueMergeResolver.expand_to_full_ids(
-            list(dict.fromkeys(requested_to_display.values())), merge_ctx
-        )
-        if len(alert_query_issue_ids) > 1000:
+        # 按展示 Issue 分批，主单和成员须在同一个 filters 桶内，避免多关联告警跨批重复计数。
+        alert_query_issue_ids = list(dict.fromkeys(requested_to_display.values()))
+        issue_scope_map = {
+            issue_id: IssueMergeResolver.expand_to_full_ids([issue_id], merge_ctx) for issue_id in alert_query_issue_ids
+        }
+        if sum(map(len, issue_scope_map.values())) > 1000:
             raise ValueError("合并展开后的 Issue 数量不能超过 1000")
 
         trend_start = self.trend_start_time
@@ -1225,11 +1227,9 @@ class IssueQueryHandler(BaseBizQueryHandler):
         display_trend: dict[str, dict[int, int]] = {}
         TREND_QUERY_BATCH_SIZE = 100
         for index in range(0, len(alert_query_issue_ids), TREND_QUERY_BATCH_SIZE):
-            batch_issue_ids = alert_query_issue_ids[index : index + TREND_QUERY_BATCH_SIZE]
-            batch_scope_map: dict[str, list[str]] = {}
-            for raw_id in batch_issue_ids:
-                disp = IssueMergeResolver.resolve_display_id(raw_id, merge_ctx)
-                batch_scope_map.setdefault(disp, []).append(raw_id)
+            display_ids = alert_query_issue_ids[index : index + TREND_QUERY_BATCH_SIZE]
+            batch_scope_map = {issue_id: issue_scope_map[issue_id] for issue_id in display_ids}
+            batch_issue_ids = [raw_id for scope in batch_scope_map.values() for raw_id in scope]
             result = IssueAlertDateHistogramResultResource().request(
                 bk_biz_ids=self.bk_biz_ids,
                 # 复用本 handler 已算好的鉴权结果：内层 AlertQueryHandler 若自行调用
@@ -1333,7 +1333,7 @@ class IssueQueryHandler(BaseBizQueryHandler):
             from elasticsearch_dsl.utils import AttrDict
 
             raw_buckets = getattr(getattr(result.aggs, "issues_by_display", None), "buckets", None)
-            if isinstance(raw_buckets, (dict, AttrDict)):
+            if isinstance(raw_buckets, dict | AttrDict):
                 bucket_items = [(k, raw_buckets[k]) for k in raw_buckets]
             elif raw_buckets:
                 bucket_items = [(getattr(b, "key", None), b) for b in raw_buckets]

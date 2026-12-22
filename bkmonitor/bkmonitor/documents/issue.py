@@ -227,7 +227,7 @@ class IssueDocument(BaseDocument):
         member_ids = self._cascade_follow_status(operator, target_status=IssueStatus.RESOLVED, kind="by_main_resolve")
         from bkmonitor.issue_followup.reminder import cancel_reminders_for_issues
 
-        cancel_ids = [self.id, *member_ids] if isinstance(member_ids, (list, tuple, set)) else [self.id]
+        cancel_ids = [self.id, *member_ids] if isinstance(member_ids, list | tuple | set) else [self.id]
         cancel_reminders_for_issues(cancel_ids)
         return activities
 
@@ -249,7 +249,7 @@ class IssueDocument(BaseDocument):
         member_ids = self._cascade_follow_status(operator, target_status=IssueStatus.ARCHIVED, kind="by_main_archive")
         from bkmonitor.issue_followup.reminder import cancel_reminders_for_issues
 
-        cancel_ids = [self.id, *member_ids] if isinstance(member_ids, (list, tuple, set)) else [self.id]
+        cancel_ids = [self.id, *member_ids] if isinstance(member_ids, list | tuple | set) else [self.id]
         cancel_reminders_for_issues(cancel_ids)
         return activities
 

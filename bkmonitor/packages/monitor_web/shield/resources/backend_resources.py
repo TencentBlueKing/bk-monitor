@@ -18,7 +18,7 @@ from typing import Any
 import arrow
 from dateutil import parser as dateutil_parser
 from django.conf import settings
-from django.db import transaction
+from django.db import router, transaction
 from django.db.models import Q
 from django.utils.translation import gettext as _
 from rest_framework.exceptions import ValidationError
@@ -230,6 +230,19 @@ class ShieldDetailResource(Resource):
         return shield_detail
 
 
+def _mark_alerts_shielded_on_commit(alert_ids: list[str], using: str) -> None:
+    """屏蔽规则及外层 Issue 关联一起提交后再更新告警，避免回滚后仍显示已屏蔽。"""
+
+    def update_alerts():
+        now_time = int(time.time())
+        alerts = [AlertDocument(id=alert_id, is_shielded=True, update_time=now_time) for alert_id in alert_ids]
+        AlertDocument.bulk_create(alerts, action=BulkActionType.UPDATE)
+
+    # 规则已经生效，ES 更新异常只记录日志，避免调用方重试创建规则。
+    if alert_ids:
+        transaction.on_commit(update_alerts, using=using, robust=True)
+
+
 class AddShieldResource(Resource, EventDimensionMixin):
     """
     新增屏蔽（通用）
@@ -313,7 +326,7 @@ class AddShieldResource(Resource, EventDimensionMixin):
 
     @staticmethod
     def handle_alert(data):
-        alert_id = data["dimension_config"]["alert_id"] or data["dimension_config"]["alert_ids"][0]
+        alert_id = data["dimension_config"].get("alert_id") or data["dimension_config"]["alert_ids"][0]
         alert = AlertDocument.get(alert_id)
 
         dimension_keys = data.get("dimension_keys")
@@ -337,12 +350,9 @@ class AddShieldResource(Resource, EventDimensionMixin):
                 # 若传递了dimension_keys，则只保留dimension_keys中指定的维度，用于前端动态删除维度信息
                 if dimension_keys is None or dimension_data["key"] in dimension_keys:
                     dimension_config[dimension_data["key"]] = dimension_data["value"]
-                    shield_dimensions.append(dimension)
+                    shield_dimensions.append(dimension_data)
             dimension_config["_dimensions"] = AlertDimensionFormatter.get_dimensions_str(shield_dimensions)
 
-        # 更新alerts的屏蔽状态
-        alert_document = AlertDocument(id=alert_id, is_shielded=True, update_time=int(time.time()))
-        AlertDocument.bulk_create([alert_document], action=BulkActionType.UPDATE)
         return dimension_config
 
     @staticmethod
@@ -402,6 +412,8 @@ class AddShieldResource(Resource, EventDimensionMixin):
             source=data.get("source", ""),
             label=data.get("label"),
         )
+        if data["category"] == ShieldCategory.ALERT:
+            _mark_alerts_shielded_on_commit([dimension_config["_alert_id"]], using=shield_obj._state.db)
         return {"id": shield_obj.id}
 
 
@@ -438,7 +450,7 @@ class BulkAddAlertShieldResource(AddShieldResource):
 
     def handle_alerts(self, data):
         # 批量告警屏蔽支持透传 dimension_conditions（与 handle_alert 口径一致）
-        alert_ids = data["dimension_config"]["alert_ids"] or [data["dimension_config"]["alert_id"]]
+        alert_ids = data["dimension_config"].get("alert_ids") or [data["dimension_config"]["alert_id"]]
         # dimension_config.dimensions 标记告警保留需要匹配的屏蔽维度
         target_dimension_config: dict = data["dimension_config"].get("dimensions", {})
         target_bk_topo_node: dict = data["dimension_config"].get("bk_topo_node", {})
@@ -446,9 +458,6 @@ class BulkAddAlertShieldResource(AddShieldResource):
         dimension_conditions_map: dict = data["dimension_config"].get("dimension_conditions_map") or {}
         alerts = AlertDocument.mget(ids=alert_ids)
         dimension_configs = []
-
-        alert_documents = []
-        now_time = int(time.time())
 
         for alert in alerts:
             dimension_config = {
@@ -480,14 +489,10 @@ class BulkAddAlertShieldResource(AddShieldResource):
                     dimension_data: dict = dimension.to_dict()
                     if target_dimensions is None or dimension_data["key"] in target_dimensions:
                         dimension_config[dimension_data["key"]] = dimension_data["value"]
-                        shield_dimensions.append(dimension)
+                        shield_dimensions.append(dimension_data)
                 dimension_config["_dimensions"] = AlertDimensionFormatter.get_dimensions_str(shield_dimensions)
 
-            alert_documents.append(AlertDocument(id=alert.id, is_shielded=True, update_time=now_time))
             dimension_configs.append(dimension_config)
-
-        # 更新alerts的屏蔽状态
-        AlertDocument.bulk_create(alert_documents, action=BulkActionType.UPDATE)
 
         return dimension_configs
 
@@ -531,10 +536,12 @@ class BulkAddAlertShieldResource(AddShieldResource):
                 )
             )
         created_ids = []
-        with transaction.atomic():
+        db_alias = router.db_for_write(Shield)
+        with transaction.atomic(using=db_alias):
             for shield_obj in shields:
-                shield_obj.save()
+                shield_obj.save(using=db_alias)
                 created_ids.append(shield_obj.id)
+            _mark_alerts_shielded_on_commit([config["_alert_id"] for config in dimension_configs], using=db_alias)
         return {"message": "success", "ids": created_ids}
 
 

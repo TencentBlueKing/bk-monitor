@@ -130,8 +130,8 @@ def normalize_alert_issue_ids(raw_issue_id: Any = None, raw_issue_ids: Any = Non
             val = raw.strip()
             if val and val not in result:
                 result.append(val)
-        elif isinstance(raw, (list, tuple, set, AttrList)) or (
-            hasattr(raw, "__iter__") and not isinstance(raw, (bytes, bytearray, dict, AttrDict))
+        elif isinstance(raw, list | tuple | set | AttrList) or (
+            hasattr(raw, "__iter__") and not isinstance(raw, bytes | bytearray | dict | AttrDict)
         ):
             for item in raw:
                 val = str(item).strip() if item is not None else ""

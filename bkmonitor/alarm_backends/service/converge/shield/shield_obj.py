@@ -457,9 +457,7 @@ class ShieldObj:
         if probe is None or not self.time_check.is_match(probe):
             return None
 
-        if self.config.get("end_policy") != "close" and isinstance(
-            self.time_check, (TimeMatchByWeek, TimeMatchByMonth)
-        ):
+        if self.config.get("end_policy") != "close" and isinstance(self.time_check, TimeMatchByWeek | TimeMatchByMonth):
             system_offset = datetime.fromtimestamp(probe.timestamp).astimezone().utcoffset()
             current_offset = timezone.localtime(probe.datetime).utcoffset()
             if system_offset != current_offset:

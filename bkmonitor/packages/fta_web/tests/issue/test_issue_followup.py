@@ -17,6 +17,7 @@ from unittest import mock
 from unittest.mock import MagicMock, patch
 
 import pytest
+from django.db import connections, router
 from django.utils import timezone
 
 from bkmonitor.documents.base import BulkActionType
@@ -53,6 +54,7 @@ from fta_web.issue.followup_resources import (
     LinkAlertToIssueResource,
     ListIssueShieldsResource,
     UpdateIssueDeadlineResource,
+    _create_single_issue_shield,
 )
 from monitor_adapter.home.views import AUTO_SHOW_ACTION_TO_BATCH_ACTION, BATCH_ACTION_TO_AUTO_SHOW_ACTION
 from monitor_web.shield.resources.backend_resources import EditShieldResource
@@ -215,61 +217,110 @@ class TestFollowUpResourcesFR1:
             mock.patch("fta_web.issue.followup_resources._fetch_alert_in_biz", return_value=alert),
             mock.patch("fta_web.issue.followup_resources.get_request_username", return_value="alice"),
             mock.patch(
-                "fta_web.issue.followup_resources.api.issue.create_from_alert", side_effect=fake_create_from_alert
+                "api.issue.default.CreateFromAlertResource.request", side_effect=fake_create_from_alert
             ) as m_create,
             mock.patch("bkmonitor.documents.alert.AlertDocument.bulk_create"),
-            mock.patch(
-                "fta_web.issue.followup_resources._create_single_issue_shield", side_effect=RuntimeError("shield down")
-            ),
+            patch("fta_web.issue.followup_resources._ensure_downtime_permission"),
+            patch("fta_web.issue.followup_resources.IssueActivityDocument.bulk_create"),
+            patch(
+                "monitor_web.shield.resources.backend_resources.AddShieldResource.request",
+                side_effect=[RuntimeError("shield down"), {"id": 1}, {"id": 2}],
+            ) as add,
         ):
-            res1 = CreateIssueFromAlertResource().request(
-                bk_biz_id=2,
-                alert_id="a_create_1",
-                name="跟进测试",
-                client_request_id="req-idem-001",
-                shield={
-                    "enabled": True,
-                    "begin_time": "2026-12-18 20:00:00",
-                    "end_time": "2026-12-19 20:00:00",
-                },
+            shield = {"enabled": True, "begin_time": "2026-01-01 00:00:00", "end_time": "2026-01-01 01:00:00"}
+            params = dict(
+                bk_biz_id=2, alert_id=alert.id, name="跟进测试", client_request_id="req-idem-001", shield=shield
             )
-            created_issue_id = res1["issue_id"]
-            assert res1["created"] is True
-            assert res1["associated"] is True
-            assert res1["shield_result"]["requested"] is True
+            res1 = CreateIssueFromAlertResource().request(**params)
+            issue_id = res1["issue_id"]
+            assert res1["created"] and res1["associated"]
             assert res1["shield_result"]["status"] == "failed"
-            assert IssueAlertRelation.objects.filter(
-                bk_biz_id=2, alert_id="a_create_1", issue_id=created_issue_id
-            ).exists()
+            assert IssueAlertRelation.objects.filter(bk_biz_id=2, alert_id=alert.id, issue_id=issue_id).exists()
 
-            fake_issue = SimpleNamespace(
-                id=created_issue_id,
-                bk_biz_id="2",
-                name="跟进测试",
-                status=IssueStatus.UNRESOLVED,
-                assignee=["alice"],
+            issue = SimpleNamespace(
+                id=issue_id, bk_biz_id="2", name="跟进测试", status=IssueStatus.UNRESOLVED, assignee=["alice"]
             )
-            # 模拟已有屏蔽关系，确认幂等重试带 shield.enabled=True 不会重复创建屏蔽
-            IssueShieldRelation.objects.create(
-                bk_biz_id=2, issue_id=created_issue_id, shield_id=8801, source="issue_followup"
-            )
-            with mock.patch.object(IssueDocument, "get_issue_or_raise", return_value=fake_issue):
-                res2 = CreateIssueFromAlertResource().request(
-                    bk_biz_id=2,
-                    alert_id="a_create_1",
-                    name="跟进测试",
-                    client_request_id="req-idem-001",
-                    shield={
-                        "enabled": True,
-                        "begin_time": "2026-12-18 20:00:00",
-                        "end_time": "2026-12-19 20:00:00",
-                    },
-                )
-            assert res2["created"] is False
-            assert res2["issue_id"] == created_issue_id
-            assert res2["shield_result"]["status"] == "succeeded"
-            assert res2["shield_result"]["shield_id"] == 8801
+            with patch.object(IssueDocument, "get_issue_or_raise", return_value=issue):
+                retry = CreateIssueFromAlertResource().request(**params)
+                assert retry["created"] is False
+                assert retry["issue_id"] == issue_id
+                assert retry["shield_result"]["status"] == "succeeded"
+                assert retry["shield_result"]["shield_id"] == 1
+                # 详情页为另一条告警新增屏蔽，仍须复用原请求创建的规则。
+                _create_single_issue_shield(2, issue_id, {**shield, "alert_id": "other"}, "alice")
+                replay = CreateIssueFromAlertResource().request(**params)
+                assert replay["shield_result"] == retry["shield_result"]
+            assert add.call_count == 3
             assert m_create.call_count == 1
+
+    @pytest.mark.parametrize("visible", [True, False])
+    def test_retry_uses_reserved_deadline_and_recovers_schedule(self, visible):
+        """首次 RPC 超时可能发生在 ES 落盘之前或之后。两条路径共用同一份预占期限。"""
+        now = timezone.now().replace(microsecond=0)
+        alert = _make_fake_alert()
+        params = dict(bk_biz_id=2, alert_id=alert.id, client_request_id="retry-default")
+        with (
+            patch("fta_web.issue.followup_resources._fetch_alert_in_biz", return_value=alert),
+            patch("fta_web.issue.followup_resources.get_request_username", return_value="tester"),
+            patch("api.issue.default.CreateFromAlertResource.request") as create,
+            patch("fta_web.issue.followup_resources.link_alert_to_issue") as link,
+            patch("fta_web.issue.followup_resources.time") as clock,
+            patch.object(IssueDocument, "get_issue_or_raise") as lookup,
+        ):
+            clock.time.return_value = now.timestamp()
+            create.side_effect = TimeoutError()
+            with pytest.raises(TimeoutError):
+                CreateIssueFromAlertResource().request(**params)
+            schedule = IssueReminderSchedule.objects.get(create_request_id=params["client_request_id"])
+            assert not schedule.is_active
+            issue = SimpleNamespace(id=schedule.issue_id, name="sample", status=IssueStatus.UNRESOLVED, assignee=[])
+            if visible:
+                lookup.return_value = issue
+            else:
+                lookup.side_effect = IssueNotFoundError()
+            clock.time.return_value += 1800
+            create.side_effect = lambda **kwargs: dict(kwargs, status=IssueStatus.UNRESOLVED)
+            result = CreateIssueFromAlertResource().request(**params)
+            schedule.refresh_from_db()
+            assert result["associated"] and schedule.is_active
+            link.assert_called_once()
+            assert create.call_count == (1 if visible else 2)
+            due = int((now + timedelta(hours=24)).timestamp())
+            assert create.call_args.kwargs["expected_resolve_time"] == result["expected_resolve_time"] == due
+            assert int(schedule.expected_resolve_time.timestamp()) == due
+
+    def test_overlapping_create_does_not_reset_claimed_reminder(self):
+        """首个 RPC 返回前，重试先完成补建并派发提醒，随后原请求才恢复执行。"""
+        now = timezone.now().replace(microsecond=0)
+        due = now + timedelta(minutes=10)
+        alert = _make_fake_alert()
+        params = dict(
+            bk_biz_id=2, alert_id=alert.id, client_request_id="overlap", expected_resolve_time=int(due.timestamp())
+        )
+        created_ids = []
+
+        def create(**kwargs):
+            created_ids.append(kwargs["issue_id"])
+            if len(created_ids) == 1:
+                CreateIssueFromAlertResource().request(**params)
+                assert send.call_count == 1
+            return dict(kwargs, status=IssueStatus.UNRESOLVED)
+
+        with (
+            patch("fta_web.issue.followup_resources._fetch_alert_in_biz", return_value=alert),
+            patch("fta_web.issue.followup_resources.get_request_username", return_value="tester"),
+            patch("api.issue.default.CreateFromAlertResource.request", side_effect=create),
+            patch("fta_web.issue.followup_resources.link_alert_to_issue"),
+            patch.object(IssueDocument, "get_issue_or_raise", side_effect=IssueNotFoundError()),
+            patch("bkmonitor.issue_followup.reminder.send_issue_reminder_notice", return_value=(True, "")) as send,
+        ):
+            result = CreateIssueFromAlertResource().request(**params)
+            issue_id = result["issue_id"]
+            assert created_ids == [issue_id, issue_id]
+            issue = SimpleNamespace(id=issue_id, status=IssueStatus.UNRESOLVED)
+            for at in (now, due, due):
+                dispatch_due_issue_reminders(now=at, issue_id=issue_id, known_issues={issue_id: issue})
+            assert [call.kwargs["notice_kind"] for call in send.call_args_list] == ["pre_remind", "timeout"]
 
     def test_create_from_alert_link_failure_exposes_issue_id_in_data_for_retry(self):
         alert = _make_fake_alert(alert_id="a_link_fail", bk_biz_id=2)
@@ -285,7 +336,7 @@ class TestFollowUpResourcesFR1:
         with (
             mock.patch("fta_web.issue.followup_resources._fetch_alert_in_biz", return_value=alert),
             mock.patch("fta_web.issue.followup_resources.get_request_username", return_value="alice"),
-            mock.patch("fta_web.issue.followup_resources.api.issue.create_from_alert", return_value=create_resp),
+            mock.patch("api.issue.default.CreateFromAlertResource.request", return_value=create_resp),
             mock.patch("fta_web.issue.followup_resources.link_alert_to_issue", side_effect=RuntimeError("es timeout")),
         ):
             with pytest.raises(IssueAlertLinkFailedError) as exc_info:
@@ -308,10 +359,10 @@ class TestFollowUpResourcesFR1:
         with (
             mock.patch("fta_web.issue.followup_resources._fetch_alert_in_biz", return_value=alert),
             mock.patch("fta_web.issue.followup_resources.get_request_username", return_value="alice"),
-            mock.patch("fta_web.issue.followup_resources.api.issue.create_from_alert", return_value=create_resp),
+            mock.patch("api.issue.default.CreateFromAlertResource.request", return_value=create_resp),
             mock.patch("bkmonitor.documents.alert.AlertDocument.bulk_create"),
             mock.patch("fta_web.issue.followup_resources.Permission.is_allowed_by_biz", return_value=False),
-            mock.patch("fta_web.issue.followup_resources.resource.shield.add_shield") as mock_add_shield,
+            mock.patch("monitor_web.shield.resources.backend_resources.AddShieldResource.request") as mock_add_shield,
         ):
             res = CreateIssueFromAlertResource().request(
                 bk_biz_id=2,
@@ -433,15 +484,15 @@ class TestShieldEditAndCoverageFR3:
                 "_alert_id": "a_1",
                 "strategy_id": 100,
                 "_severity": 1,
-                "bk_target_ip": "192.0.2.10",
+                "host": "host-a",
                 "device_name": "eth0",
-                "_dimensions": "bk_target_ip=192.0.2.10,device_name=eth0",
+                "_dimensions": "host=host-a,device_name=eth0",
             },
             notice_config={},
             description="old",
             is_quick=True,
         )
-        new_conds = [{"key": "bk_target_ip", "method": "eq", "value": ["192.0.2.10"], "condition": "and"}]
+        new_conds = [{"key": "host", "method": "eq", "value": ["host-a"], "condition": "and"}]
         with mock.patch(
             "monitor_web.shield.resources.backend_resources.handle_shield_time",
             return_value=(now_dt, now_dt + timedelta(hours=24)),
@@ -459,9 +510,9 @@ class TestShieldEditAndCoverageFR3:
         shield.refresh_from_db()
         assert shield.dimension_config["dimension_conditions"] == new_conds
         assert shield.dimension_config["strategy_id"] == 100
-        assert "bk_target_ip" not in shield.dimension_config
+        assert "host" not in shield.dimension_config
         assert "device_name" not in shield.dimension_config
-        assert "192.0.2.10" in shield.dimension_config["_dimensions"]
+        assert "host-a" in shield.dimension_config["_dimensions"]
 
     def test_create_issue_shields_partial_failure_and_list_coverage_unknown(self):
         fake_issue = SimpleNamespace(id="issue_s_1", bk_biz_id="2", status=IssueStatus.UNRESOLVED)
@@ -519,7 +570,7 @@ class TestShieldEditAndCoverageFR3:
             mock.patch.object(IssueDocument, "get_issue_or_raise", return_value=fake_issue),
             mock.patch("bkmonitor.documents.alert.AlertDocument.mget", return_value=[alert_1, alert_other_biz]),
             mock.patch(
-                "fta_web.issue.followup_resources.api.issue.evaluate_shield_coverage",
+                "api.issue.default.EvaluateShieldCoverageResource.request",
                 side_effect=RuntimeError("api unavailable"),
             ) as mock_eval,
         ):
@@ -713,7 +764,7 @@ class TestDeadlineRemindersAndLifecycleFR4FR5:
             mock.patch.object(IssueDocument, "get_issue_or_raise", return_value=fake_issue),
             mock.patch("fta_web.issue.followup_resources.get_request_username", return_value="alice"),
             mock.patch(
-                "fta_web.issue.followup_resources.api.issue.update_deadline",
+                "api.issue.default.UpdateDeadlineResource.request",
                 return_value={"expected_resolve_time": new_due_ts, "activities": []},
             ),
         ):
@@ -1155,7 +1206,6 @@ class TestReviewRegressionRealTypes:
         )
         assert not i_slz.is_valid()
 
-    @pytest.mark.django_db
     def test_failed_create_retry_after_180s_still_activates_schedule_and_sends_reminders(self):
         now_dt = timezone.now()
         due_dt = now_dt + timedelta(minutes=30)
@@ -1176,7 +1226,7 @@ class TestReviewRegressionRealTypes:
         with (
             patch("fta_web.issue.followup_resources.get_request_username", return_value="alice"),
             patch("fta_web.issue.followup_resources._fetch_alert_in_biz", return_value=fake_alert),
-            patch("fta_web.issue.followup_resources.api.issue.create_from_alert", side_effect=RuntimeError("es down")),
+            patch("api.issue.default.CreateFromAlertResource.request", side_effect=RuntimeError("es down")),
         ):
             with pytest.raises(RuntimeError, match="es down"):
                 CreateIssueFromAlertResource().request(
@@ -1204,7 +1254,7 @@ class TestReviewRegressionRealTypes:
                 side_effect=IssueNotFoundError(),
             ),
             patch(
-                "fta_web.issue.followup_resources.api.issue.create_from_alert",
+                "api.issue.default.CreateFromAlertResource.request",
                 return_value={
                     "issue_id": sched.issue_id,
                     "name": "Retry Alert",
@@ -1247,44 +1297,39 @@ class TestReviewRegressionRealTypes:
             )
         assert sent_kinds == ["pre_remind", "timeout"]
 
-    @pytest.mark.django_db
-    def test_inline_shield_dedups_unconditionally_and_rolls_back_on_relation_failure(self):
-        from fta_web.issue.followup_resources import _create_single_issue_shield
+    def test_inline_shield_rolls_back_on_relation_failure(self, django_capture_on_commit_callbacks):
+        now = timezone.now()
+        alert = _make_fake_alert()
+        issue_id = "test-rollback"
+        IssueReminderSchedule.objects.create(bk_biz_id=2, issue_id=issue_id)
+        alias = router.db_for_write(Shield)
+        count = Shield.objects.count()
 
-        fake_alert = SimpleNamespace(
-            id="alert-p1-5",
-            alert_name="Shield Alert",
-            strategy_id=10,
-            event=SimpleNamespace(bk_biz_id=2),
-        )
-        IssueReminderSchedule.objects.create(
-            bk_biz_id=2,
-            issue_id="ISSUE-P1-5",
-            schedule_version=1,
-            is_active=True,
-            create_user="alice",
-            update_user="alice",
-        )
-        item = {
-            "alert_id": "alert-p1-5",
-            "alert_ids": ["alert-p1-5"],
-            "begin_time": "2026-12-22 10:00:00",
-            "end_time": "2026-12-22 12:00:00",
-        }
+        def fail_relation(*args, **kwargs):
+            assert connections[alias].in_atomic_block
+            assert Shield.objects.count() == count + 1
+            raise RuntimeError("relation failed")
+
         with (
             patch("fta_web.issue.followup_resources._ensure_downtime_permission"),
-            patch("fta_web.issue.followup_resources._fetch_alert_in_biz", return_value=fake_alert),
-            patch("fta_web.issue.followup_resources.resource.shield.add_shield", return_value={"id": 8801}) as mock_add,
-            patch("fta_web.issue.followup_resources.IssueActivityDocument.bulk_create"),
+            patch("bkmonitor.documents.alert.AlertDocument.get", return_value=alert),
+            patch("bkmonitor.documents.alert.AlertDocument.bulk_create") as update,
+            patch(
+                "monitor_web.shield.resources.backend_resources.handle_shield_time",
+                return_value=(now, now + timedelta(hours=1)),
+            ),
+            patch("bkmonitor.utils.model_manager.get_global_user", return_value="tester"),
+            patch.object(IssueShieldRelation, "save", side_effect=fail_relation),
+            django_capture_on_commit_callbacks(using=alias, execute=True) as callbacks,
+            pytest.raises(RuntimeError, match="relation failed"),
         ):
-            r1 = _create_single_issue_shield(2, "ISSUE-P1-5", item, "alice", reuse_existing_inline=True)
-            r2 = _create_single_issue_shield(2, "ISSUE-P1-5", item, "alice", reuse_existing_inline=True)
-        assert r1["shield_id"] == 8801
-        assert r2["shield_id"] == 8801
-        assert mock_add.call_count == 1
-        assert IssueShieldRelation.objects.filter(bk_biz_id=2, issue_id="ISSUE-P1-5").count() == 1
+            item = {"alert_id": alert.id, "begin_time": "2026-01-01 00:00:00", "end_time": "2026-01-01 01:00:00"}
+            _create_single_issue_shield(2, issue_id, item, "tester", reuse_existing_inline=True)
+        assert Shield.objects.count() == count
+        assert not IssueShieldRelation.objects.filter(issue_id=issue_id).exists()
+        assert not callbacks
+        update.assert_not_called()
 
-    @pytest.mark.django_db
     def test_list_issue_shields_reconciles_missing_alerts_from_api_as_unknown(self):
         fake_alert_1 = SimpleNamespace(
             id="a-rec-1",
@@ -1302,7 +1347,7 @@ class TestReviewRegressionRealTypes:
             patch("fta_web.issue.followup_resources.IssueDocument.get_issue_or_raise"),
             patch("fta_web.issue.followup_resources.AlertDocument.mget", return_value=[fake_alert_1, fake_alert_2]),
             patch(
-                "fta_web.issue.followup_resources.api.issue.evaluate_shield_coverage",
+                "api.issue.default.EvaluateShieldCoverageResource.request",
                 return_value={
                     "bk_biz_id": 2,
                     "read_partial": True,
