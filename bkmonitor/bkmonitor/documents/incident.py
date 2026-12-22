@@ -41,6 +41,17 @@ def incident_extra_info(document) -> dict:
     return extra.to_dict() if isinstance(extra, AttrDict) else extra or {}
 
 
+def advance_bkfara_reason_time(document, timestamp: int) -> bool:
+    """记录分析或人工编辑的最新时间。重投可能替换快照，不能只依赖快照时间。"""
+    previous = getattr(document.snapshot, "create_time", None)
+    recorded = incident_extra_info(document).get("bkfara_reason_time")
+    latest = max((value for value in (previous, recorded) if type(value) is int), default=0)
+    if not document.extra_info:
+        document.extra_info = {}
+    document.extra_info["bkfara_reason_time"] = max(latest, timestamp)
+    return timestamp > latest
+
+
 class IncidentBaseDocument(BaseDocument):
     def get_index_time(self):
         return self.parse_timestamp_by_id(self.id)

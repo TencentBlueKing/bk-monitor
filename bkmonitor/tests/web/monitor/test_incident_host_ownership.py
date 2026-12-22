@@ -305,6 +305,91 @@ class TestHostOwnershipReviewRegressions(TestHostOwnershipAccess):
                 record.assert_not_called()
                 self.assertNotIn("incident_reason", api.bk_incident.update_incident_detail.call_args.kwargs)
 
+    def test_legacy_update_without_operation_refreshes_only_analysis(self):
+        for updates, expected in (
+            ({}, "updated analysis"),
+            ({"status": {"from": "abnormal", "to": "recovering"}}, "root cause"),
+        ):
+            with self.subTest(updates=updates):
+                incident = self._existing()
+                sync = self._reason_update()
+                del sync["operation"]
+                sync["update_attributes"] = updates
+                self._run_update(sync, incident)
+                self.assertEqual(incident.incident_reason, expected)
+
+    def test_same_analysis_time_preserves_existing_reason_even_without_recorded_time(self):
+        sync = self._reason_update()
+        incident = self._existing()
+        incident.snapshot = SimpleNamespace(create_time=sync["rca_time"])
+        incident.incident_reason = "manual"
+        record, _ = self._run_update(sync, incident)
+        self.assertEqual(incident.incident_reason, "manual")
+        record.assert_not_called()
+
+    def _edit_incident(self, incident, timestamp, **changes):
+        from monitor_web.incident.resources import EditIncidentResource
+
+        resource = object.__new__(EditIncidentResource)
+        with (
+            patch.object(IncidentDocument, "get", return_value=incident),
+            patch.object(IncidentDocument, "bulk_create"),
+            patch.object(EditIncidentResource, "get_remote_incident_api") as remote,
+            patch.object(IncidentOperationManager, "record_user_update_incident"),
+            patch("monitor_web.incident.resources.arrow.get") as get_time,
+            patch("monitor_web.incident.resources.timezone") as timezone,
+        ):
+            timezone.get_current_timezone.return_value.zone = "UTC"
+            get_time.return_value.replace.return_value.timestamp = timestamp
+            remote.return_value.get_incident_detail.return_value = {
+                "incident_id": incident.incident_id,
+                "incident_reason": incident.incident_reason,
+            }
+            remote.return_value.update_incident_detail.return_value = {"updated_at": timestamp}
+            resource.perform_request({"id": incident.id, "incident_id": incident.incident_id, **changes})
+
+    def test_manual_edit_or_clear_rejects_late_and_duplicate_callbacks_until_new_analysis(self):
+        for value in ("manual", "", None):
+            with self.subTest(value=value):
+                incident = self._existing()
+                sync = self._reason_update()
+                edited_at = sync["rca_time"] + 10
+                self._run_update(sync, incident)
+                self._edit_incident(incident, edited_at, incident_reason=value)
+                for offset in (-1, 0, -1):
+                    delayed = self._reason_update()
+                    delayed["rca_time"] = edited_at + offset
+                    record, _ = self._run_update(delayed, incident)
+                    self.assertEqual(incident.incident_reason, value)
+                    record.assert_not_called()
+                newer = self._reason_update()
+                newer["rca_time"] = edited_at + 1
+                self._run_update(newer, incident)
+                self.assertEqual(incident.incident_reason, "updated analysis")
+
+    def test_unrelated_edit_does_not_mark_projected_reason_as_manual(self):
+        incident = self._existing()
+        sync = self._reason_update()
+        self._edit_incident(incident, sync["rca_time"] + 10, incident_name="renamed")
+        self._run_update(sync, incident)
+        self.assertEqual(incident.incident_reason, "updated analysis")
+
+    def test_owner_change_does_not_bypass_manual_reason_protection(self):
+        incident = self._existing()
+        sync = self._host_sync_info()
+        sync["update_attributes"] = {}
+        self._edit_incident(incident, sync["rca_time"], incident_reason="manual")
+        self._run_update(sync, incident)
+        self.assertEqual(incident.assignees, ["host-owner"])
+        self.assertEqual(incident.incident_reason, "manual")
+
+    def test_other_sources_do_not_record_bkfara_edit_time(self):
+        incident = self._existing()
+        incident.extra_info = {NOTICE_SOURCE_KEY: "bkdata"}
+        self._edit_incident(incident, self._base_sync_info()["rca_time"], incident_reason="manual")
+        self.assertEqual(incident.incident_reason, "manual")
+        self.assertEqual(incident.extra_info, {NOTICE_SOURCE_KEY: "bkdata"})
+
     def test_empty_or_unrelated_projection_preserves_reason(self):
         for source, operation, reason in (
             ("bkdata", "fault_updated", "untrusted"),

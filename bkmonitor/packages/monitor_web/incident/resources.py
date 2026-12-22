@@ -35,6 +35,7 @@ from bkmonitor.documents.incident import (
     IncidentDocument,
     IncidentOperationDocument,
     IncidentSnapshotDocument,
+    advance_bkfara_reason_time,
 )
 from bkmonitor.iam import ActionEnum, Permission
 from bkmonitor.utils.request import get_request, get_request_tenant_id, get_request_username
@@ -312,11 +313,14 @@ class IncidentBaseResource(Resource):
 
         return anomaly_count
 
-    def update_incident_document(self, incident_info: dict, update_time: arrow.Arrow) -> None:
+    def update_incident_document(
+        self, incident_info: dict, update_time: arrow.Arrow, *, reason_edited: bool = False
+    ) -> None:
         """更新故障记录，并记录故障流转
 
         :param incident_info: 需要更新的信息
         :param update_time: 更新时间
+        :param reason_edited: 编辑请求是否显式提交根因，包括清空
         """
         incident_document = IncidentDocument.get(incident_info["id"], fetch_remote=False)
         for incident_key, incident_value in incident_info.items():
@@ -355,6 +359,8 @@ class IncidentBaseResource(Resource):
                         )
                 setattr(incident_document, incident_key, incident_value)
 
+        if reason_edited and self.is_bkfara_incident(incident_document):
+            advance_bkfara_reason_time(incident_document, update_time.timestamp)
         incident_document.update_time = update_time.timestamp
         IncidentDocument.bulk_create([incident_document], action=BulkActionType.UPDATE)
 
@@ -1559,6 +1565,8 @@ class EditIncidentResource(IncidentBaseResource):
         self.update_incident_document(
             incident_info,
             arrow.get(updated_incident["updated_at"]).replace(tzinfo=timezone.get_current_timezone().zone),
+            # 远端详情也会带回根因，只有用户显式编辑时才推进保护时间。
+            reason_edited="incident_reason" in validated_request_data,
         )
         return incident_info
 

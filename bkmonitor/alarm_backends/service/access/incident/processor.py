@@ -26,7 +26,12 @@ from bkmonitor.aiops.incident.operation import IncidentOperationManager
 from bkmonitor.aiops.incident.ownership import normalize_host_owners
 from bkmonitor.documents.alert import AlertDocument
 from bkmonitor.documents.base import BulkActionType
-from bkmonitor.documents.incident import IncidentDocument, IncidentSnapshotDocument, incident_extra_info
+from bkmonitor.documents.incident import (
+    IncidentDocument,
+    IncidentSnapshotDocument,
+    advance_bkfara_reason_time,
+    incident_extra_info,
+)
 from constants.alert import EventStatus
 from constants.incident import (
     ASSIGNEE_SOURCE_KEY,
@@ -200,24 +205,28 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
     def refresh_bkfara_reason(
         cls, sync_info: dict, incident_document: IncidentDocument, applied_ownership: bool
     ) -> None:
-        # BKFara 的分析结论随全量快照返回，不一定产生字段变更或负责人变更。
-        if not cls.is_bkfara_notice(sync_info) or "incident_reason" in sync_info.get("update_attributes", {}):
-            return
-        info = sync_info["incident_info"]
-        if not applied_ownership and (
-            sync_info.get("operation") != "fault_updated" or (info.get("extra_info") or {}).get(ASSIGNEE_SOURCE_KEY)
-        ):
-            return
-        # 旧回调也可能替换 snapshot，单独保留已见的最新分析时间以防重复投递。
-        previous = getattr(incident_document.snapshot, "create_time", None)
-        recorded = incident_extra_info(incident_document).get("bkfara_reason_time")
-        latest = max((value for value in (previous, recorded) if type(value) is int), default=0)
         incoming = sync_info.get("rca_time")
-        if type(incoming) is not int:
+        if not cls.is_bkfara_notice(sync_info) or type(incoming) is not int:
             return
-        incident_document.extra_info["bkfara_reason_time"] = max(latest, incoming)
+        newer = advance_bkfara_reason_time(incident_document, incoming)
+        updates = sync_info.get("update_attributes", {})
+        if not newer or "incident_reason" in updates:
+            return
+
+        info = sync_info["incident_info"]
+        if not applied_ownership:
+            # 旧协议没有顶层 operation，只接受无字段变更的更新，避免状态回调携带旧结论。
+            legacy_analysis = (
+                "operation" not in sync_info
+                and sync_info.get("sync_type") == IncidentSyncType.UPDATE.value
+                and not updates
+            )
+            if not legacy_analysis and sync_info.get("operation") != "fault_updated":
+                return
+            if (info.get("extra_info") or {}).get(ASSIGNEE_SOURCE_KEY):
+                return
         reason = info.get("incident_reason")
-        if incoming >= latest and isinstance(reason, str) and reason.strip():
+        if isinstance(reason, str) and reason.strip():
             incident_document.incident_reason = reason
 
     @classmethod
