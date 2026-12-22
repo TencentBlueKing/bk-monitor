@@ -25,9 +25,20 @@
  */
 import { cloneDeep, isEqual } from 'lodash';
 
-import { emptyAnalysis, writeRule } from '../transform';
+import { emptyAnalysis, tagText, writeRule } from '../transform';
 
-import type { BatchKey, ChangeSet, Condition, Mode, Rule, RuleGroup, Translate } from '../typings';
+import type {
+  BatchKey,
+  ChangeSet,
+  Condition,
+  GroupErrors,
+  Mode,
+  Rule,
+  RuleErrors,
+  RuleGroup,
+  SearchLabels,
+  Translate,
+} from '../typings';
 
 /** 处理方式的展示顺序 */
 export const modes: Mode[] = ['dispatch', 'ai', 'noise'];
@@ -66,74 +77,13 @@ export const severityNames = ['不调整', '致命', '预警', '提醒'];
  */
 export const modeList = (rule: Rule) => modes.filter(mode => !!rule[mode]);
 
-/**
- * 草稿的校验反馈集合
- * @description 组级反馈与按行标识索引的规则级反馈分开存放
- */
-export interface DraftErrors {
-  /** 组级字段的反馈 */
-  group: GroupErrors;
-  /** 按草稿行标识索引的规则级反馈 */
-  rows: Map<string, RuleErrors>;
-}
-
-/**
- * 规则组字段的校验反馈
- * @description 仅记录存在错误的字段，取值可直接展示
- */
-export type GroupErrors = Partial<Record<'name' | 'priority' | 'rules', string>>;
-
-/**
- * 规则单元格的校验反馈
- * @description 用于表格单元格级别的错误标注
- */
-export interface RuleCellErrors {
-  /** 处理方式相关的反馈 */
-  actions?: string;
-  /** 匹配条件相关的反馈 */
-  conditions?: string;
-  /** 启用状态相关的反馈 */
-  enabled?: string;
-}
-
-/**
- * 规则字段的校验反馈
- * @description 仅记录存在错误的字段，取值可直接展示；批改时按字段范围裁剪
- */
-export type RuleErrors = Partial<
-  Record<
-    | 'alertChatIds'
-    | 'conditions'
-    | 'enabled'
-    | 'groupId'
-    | 'incidentChatIds'
-    | 'legacy'
-    | 'modes'
-    | 'process'
-    | 'remark'
-    | 'scopes'
-    | 'severity'
-    | 'tags'
-    | 'teams'
-    | 'upgradeInterval'
-    | 'upgradeTeams',
-    string
-  >
->;
-
-/**
- * 搜索时可用的展示名称映射
- * @description 让关键字既能匹配原始 ID 与值，也能匹配字段别名和候选项名称
- */
-interface SearchLabels {
-  /** 字段到别名信息的映射 */
-  fieldMap: Map<string, { alias?: string }>;
-  /** 流程 ID 到展示名称的映射 */
-  processes: Map<number, string>;
-  /** 告警组 ID 到展示名称的映射 */
-  teams: Map<number, string>;
-  /** 字段与值到展示名称的二级映射 */
-  valueNames: Map<string, Map<string, string>>;
+/** 批改只展示当前字段。首次通知组与升级组冲突时，当前可修改的是首次通知组。 */
+export function batchErrorField(field: BatchKey, key: keyof RuleErrors): keyof RuleErrors | undefined {
+  if (field === key) return key;
+  if (field === 'teams' && key === 'upgradeTeams') return 'teams';
+  if (field === 'upgrade' && ['upgradeTeams', 'upgradeInterval', 'modes'].includes(key)) return key;
+  if (field === 'ai' && ['analysis', 'alertChatIds', 'incidentChatIds', 'modes'].includes(key)) return key;
+  return undefined;
 }
 
 /**
@@ -236,7 +186,7 @@ export function matchesRule(rule: Rule, name: string, keyword: string, labels?: 
     contains(name) ||
     contains(rule.groupId) ||
     contains(rule.id) ||
-    rule.tags.some(contains) ||
+    rule.tags.some(tag => contains(tagText(tag))) ||
     contains(rule.noise?.remark) ||
     rule.ai?.alertChatIds.some(contains) ||
     rule.ai?.incidentChatIds.some(contains) ||
@@ -296,7 +246,7 @@ export function patchRule(source: Rule, field: BatchKey, form: Rule): Rule {
       rule.severity = form.severity;
       break;
     case 'tags':
-      rule.tags = [...form.tags];
+      rule.tags = cloneDeep(form.tags);
       break;
     case 'enabled':
       rule.enabled = form.enabled;
@@ -374,13 +324,14 @@ export function retainFieldErrors(errors: RuleErrors, before: Rule, after: Rule)
   if (!isEqual(before.notice?.upgrade?.teams, after.notice?.upgrade?.teams) || !isEqual(before.teams, after.teams)) {
     delete result.upgradeTeams;
   }
-  if (!after.notice?.upgrade?.enabled) {
+  if (!after.notice?.enabled || !after.notice.upgrade?.enabled) {
     delete result.upgradeInterval;
     delete result.upgradeTeams;
   }
   for (const field of ['alertChatIds', 'incidentChatIds', 'legacy'] as const) {
     if (result[field] && !isEqual(before.ai?.[field], after.ai?.[field])) delete result[field];
   }
+  if (!isEqual(before.ai, after.ai)) delete result.analysis;
   if (!isEqual(before.noise?.scopes, after.noise?.scopes)) delete result.scopes;
   if (before.noise?.remark !== after.noise?.remark) delete result.remark;
   if (!isEqual(before, after)) delete result.modes;
@@ -451,8 +402,7 @@ export function ruleErrors(rule: Rule, t: Translate, scope: 'actions' | 'rule' |
 
 /**
  * 切换规则的处理方式并清理互斥配置
- * @description 仅作用于当前选中的草稿副本，克隆原行后切换：启用噪声会清空分派配置与 AI 分析，
- *              启用分派或 AI 时清除噪声；取消编辑由调用方取回打开前的快照
+ * @description 暂存标噪前的处理方式，取消标噪恢复整套配置，直接选择另一种方式仅恢复被选中的配置。
  * @param {Rule} source - 当前草稿规则
  * @param {Mode} mode - 要切换的处理方式
  * @param {boolean} active - 是否启用该方式
@@ -460,20 +410,31 @@ export function ruleErrors(rule: Rule, t: Translate, scope: 'actions' | 'rule' |
  */
 export function toggleMode(source: Rule, mode: Mode, active: boolean): Rule {
   const rule = cloneDeep(source);
+  const previous = rule.noise?.previous;
   if (mode === 'noise') {
-    if (active) {
+    if (!active) {
+      if (previous) Object.assign(rule, previous);
+      rule.noise = undefined;
+    } else if (!rule.noise) {
+      const { ai, dispatch, notice, process, severity, tags, teams } = rule;
+      rule.noise = {
+        scopes: ['dispatch', 'ai'],
+        remark: '',
+        previous: { ai, dispatch, notice, process, severity, tags, teams },
+      };
       clearDispatch(rule);
       rule.ai = undefined;
-      rule.noise = { scopes: ['dispatch', 'ai'], remark: '' };
-    } else rule.noise = undefined;
+    }
   } else {
     if (active) rule.noise = undefined;
     if (mode === 'dispatch') {
       if (active) {
+        if (previous?.dispatch) Object.assign(rule, previous, { ai: undefined });
         rule.dispatch = true;
-        rule.notice ??= { enabled: true };
+        // 恢复仅配置流程的规则时，沿用原来的普通通知设置。
+        if (!previous?.dispatch) rule.notice ??= { enabled: true };
       } else clearDispatch(rule);
-    } else rule.ai = active ? rule.ai || emptyAnalysis() : undefined;
+    } else rule.ai = active ? (rule.ai ?? previous?.ai ?? emptyAnalysis()) : undefined;
   }
   return rule;
 }
@@ -611,25 +572,23 @@ function clearDispatch(rule: Rule) {
   rule.process = undefined;
   rule.severity = 0;
   rule.tags = [];
-  rule.tagNames = {};
 }
 
 /**
  * 校验追加标签列表
  * @description 检查 key:value 或 key=value 格式、非法字符与标签键重复
- * @param {string[]} tags - 待校验的标签列表
+ * @param {Rule['tags']} tags - 待校验的标签列表
  * @param {Translate} t - 文案翻译函数
  * @returns {string} 首个错误文案，通过时为空串
  */
-function validateTags(tags: string[], t: Translate) {
+function validateTags(tags: Rule['tags'], t: Translate) {
   /** 已出现的标签键集合，用于查重 */
   const keys = new Set<string>();
-  for (const tag of tags) {
-    const parts = tag.split(/[:=]/).map(v => v.trim());
-    if (parts.length !== 2 || !parts.every(Boolean) || /[<>&"'`]/.test(tag))
+  for (const { key, value } of tags) {
+    if (!key.trim() || !value.trim() || /[<>&"'`]/.test(key + value))
       return t('标签格式应为 key:value 或 key=value');
-    if (keys.has(parts[0])) return t('标签键不能重复');
-    keys.add(parts[0]);
+    if (keys.has(key)) return t('标签键不能重复');
+    keys.add(key);
   }
   return '';
 }

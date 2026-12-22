@@ -13,24 +13,34 @@
     min-width: 0;
     padding-top: 4px;
     line-height: 20px;
+
+    .ag-rule-group-label {
+      display: block;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
   }
 
-  .t-table table {
-    min-width: 900px;
-  }
+  .t-table {
+    table {
+      min-width: 900px;
+    }
 
-  .t-table td:first-child {
-    text-align: center;
-  }
+    td:first-child {
+      text-align: center;
+    }
 
-  .t-table .ag-validation-tip {
-    scroll-margin-top: 58px;
-  }
+    .ag-validation-tip {
+      scroll-margin-top: 58px;
+    }
 
-  .t-table tr.ag-removed td:not(:last-child) {
-    text-decoration: line-through;
-    background: #f7f9fc;
-    opacity: 0.45;
+    tr.ag-removed td:not(:last-child) {
+      text-decoration: line-through;
+      background: #f7f9fc;
+      opacity: 0.45;
+    }
   }
 
   &.is-config .t-table {
@@ -40,6 +50,12 @@
 
     th {
       background: #edf1f7;
+
+      .ag-rule-column-required::after {
+        margin-left: 4px;
+        color: #e54040;
+        content: '*';
+      }
     }
 
     td {
@@ -77,101 +93,117 @@
     display: flex;
     gap: 16px;
     white-space: nowrap;
-  }
 
-  .ag-row-links .bk-button {
-    min-height: 22px;
-    font-size: 12px;
+    .bk-button {
+      min-height: 22px;
+      font-size: 12px;
+    }
   }
 
   > .bk-button {
     display: block;
     margin: 8px auto;
   }
-}
 
-.ag-table-scroll.is-config {
-  .ag-validation.has-error,
-  .ag-conditions.is-editable,
-  .ag-action-trigger {
-    border-radius: 0;
+  &.is-config {
+    .ag-validation.has-error,
+    .ag-conditions.is-editable,
+    .ag-action-trigger {
+      border-radius: 0;
+    }
+
+    // 匹配规则条件标签间距 8px（设计稿 kv-group gap）。
+    .ag-conditions {
+      gap: 8px;
+    }
+
+    .ag-conditions.is-editable:not(:has(> .ag-condition)),
+    .ag-action-trigger:not(.configured) {
+      min-height: 42px;
+      padding: 8px 12px 8px 16px;
+      border-radius: 0;
+
+      &:not(:hover, :focus-within, .is-open, [aria-expanded='true']) {
+        border-color: transparent;
+      }
+    }
+
+    .ag-conditions.is-editable:not(:has(> .ag-condition)) .ag-add-condition {
+      padding-left: 0;
+    }
+
+    .ag-conditions.is-editable:has(.ag-condition) {
+      padding: 10px 16px;
+    }
+
+    .ag-action-trigger.configured {
+      padding: 10px 12px;
+    }
   }
 
-  // 匹配规则条件标签间距 8px（设计稿 kv-group gap）。
-  .ag-conditions {
-    gap: 8px;
-  }
-
-  .ag-conditions.is-editable:not(:has(> .ag-condition)),
-  .ag-action-trigger:not(.configured) {
-    min-height: 42px;
-    padding: 8px 12px 8px 16px;
-
-    &:not(:hover, :focus-within, .is-open, [aria-expanded='true']) {
+  .ag-conditions.is-editable {
+    &:has(.ag-condition) {
+      padding: 8px;
       border-color: transparent;
+
+      &:hover,
+      &:focus-within,
+      &.is-open {
+        border-color: #3974ff;
+      }
+    }
+
+    &:not(:hover, :focus-within) {
+      .ag-add-condition:not(:first-child) {
+        opacity: 0;
+      }
+
+      .ag-join.is-and {
+        position: absolute;
+        pointer-events: none;
+        opacity: 0;
+      }
     }
   }
 
-  .ag-conditions.is-editable:not(:has(> .ag-condition)) .ag-add-condition {
-    padding-left: 0;
-  }
+  .ag-row-tools {
+    display: flex;
+    gap: 16px;
+    align-items: center;
 
-  .ag-conditions.is-editable:has(.ag-condition) {
-    padding: 10px 16px;
-  }
+    .ag-row-tool-tip {
+      display: inline-flex;
+      flex: none;
 
-  .ag-action-trigger.configured {
-    padding: 10px 12px;
-  }
-}
+      // 禁用时由外层保留 Tippy 触发和禁用光标。
+      &:has(> button:disabled) {
+        cursor: not-allowed;
+      }
 
-.ag-table-scroll .ag-conditions.is-editable:has(.ag-condition) {
-  padding: 8px;
-  border-color: transparent;
+      > button {
+        display: grid;
+        place-items: center;
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        color: #49576b;
+        background: transparent;
+        border: none;
 
-  &:hover,
-  &:focus-within,
-  &.is-open {
-    border-color: #3974ff;
-  }
-}
+        &:hover:not(:disabled) {
+          color: #3974ff;
+        }
 
-.ag-table-scroll .ag-conditions.is-editable:not(:hover, :focus-within) .ag-add-condition:not(:first-child) {
-  opacity: 0;
-}
+        &:disabled {
+          color: #c1cde5;
+          cursor: not-allowed;
+          pointer-events: none;
+        }
 
-.ag-table-scroll .ag-conditions.is-editable:not(:hover, :focus-within) .ag-join.is-and {
-  position: absolute;
-  pointer-events: none;
-  opacity: 0;
-}
-
-.ag-row-tools {
-  display: flex;
-  gap: 16px;
-  align-items: center;
-
-  button {
-    display: grid;
-    place-items: center;
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    color: #49576b;
-    background: transparent;
-    border: none;
-
-    &:hover:not(:disabled) {
-      color: #3974ff;
-    }
-
-    &:disabled {
-      color: #c1cde5;
-      cursor: not-allowed;
-    }
-
-    i {
-      font-size: 18px;
+        i {
+          font-size: 18px;
+        }
+      }
     }
   }
 }

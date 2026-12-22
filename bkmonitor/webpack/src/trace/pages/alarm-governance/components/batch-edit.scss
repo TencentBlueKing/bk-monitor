@@ -1,64 +1,121 @@
-.ag-buttons.ag-action-buttons .bk-button.ag-batch-trigger:not(.is-text) {
+.bk-button.ag-batch-trigger:not(.is-text) {
   min-width: 106px;
+  padding-inline: 15px;
 
-  .ag-chevron-down {
-    color: #7b8ba8;
+  .bk-button-text {
+    gap: 6px;
+    line-height: 22px;
   }
 
-  &:disabled .ag-chevron-down {
+  &:enabled:not(:hover, :active) {
+    &:not(.bk-button-primary) {
+      color: #49576b;
+      border-color: #c1cde5;
+    }
+
+    &.is-outline {
+      color: #3974ff;
+      border-color: #3974ff;
+    }
+  }
+
+  &:disabled {
+    color: #c1cde5;
+    background: #fff;
+    border-color: #dde3f0;
+  }
+
+  .ag-batch-arrow-icon {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    font-size: 14px;
+    line-height: 14px;
+    color: #7b8ba8;
+
+    &::before {
+      display: block;
+      scale: 1.5;
+    }
+  }
+
+  &:disabled .ag-batch-arrow-icon {
     color: #dde3f0;
   }
-
 }
 
 .ag-batch {
-  .ag-buttons {
+  .ag-batch-footer {
+    display: flex;
+    flex: none;
+    gap: 8px;
+    align-items: center;
     justify-content: flex-end;
+    min-width: 0;
   }
 
   .ag-batch-content {
     max-height: 60vh;
-    overflow: auto;
+    overflow: hidden auto;
     font-size: 12px;
     line-height: 20px;
     color: #49576b;
-  }
 
-  .ag-change-list {
-    max-height: 210px;
-    overflow-y: auto;
+    // 组件默认用全高容器旋转箭头，动画中会短暂越过触发器右边界。
+    .bk-select-trigger .angle-down {
+      inset-block: 0;
+      height: 20px;
+      margin-block: auto;
+    }
 
-    > div {
-      margin-top: 8px;
+    .ag-batch-request-error {
+      display: flex;
+      flex: none;
+      gap: 8px;
+      align-items: center;
+      max-height: 25vh;
+      padding: 8px 16px;
+      overflow: auto;
       overflow-wrap: anywhere;
+      background: #ffefd6;
     }
 
-    .ag-before {
-      color: #7b8ba8;
-      text-decoration: line-through;
+    .ag-batch-count {
+      margin-top: 12px;
     }
 
-    .ag-after {
-      color: #3069f0;
+    details {
+      summary {
+        color: #3974ff;
+        cursor: pointer;
+      }
+
+      .ag-change-list {
+        max-height: 210px;
+        overflow-y: auto;
+
+        > div {
+          margin-top: 8px;
+          overflow-wrap: anywhere;
+        }
+
+        .ag-before {
+          color: #7b8ba8;
+          text-decoration: line-through;
+        }
+
+        .ag-after {
+          color: #3069f0;
+        }
+
+        .ag-batch-skip-reason {
+          color: #af6600;
+          overflow-wrap: anywhere;
+        }
+      }
     }
   }
-
-  .ag-batch-count {
-    margin-top: 12px;
-  }
-
-  details summary {
-    color: #3974ff;
-    cursor: pointer;
-  }
-
-  .ag-error {
-    margin-top: 8px;
-  }
-}
-
-.ag-batch .ag-banner {
-  max-height: 25vh;
-  overflow: auto;
-  overflow-wrap: anywhere;
 }

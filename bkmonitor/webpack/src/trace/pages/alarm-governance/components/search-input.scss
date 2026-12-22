@@ -1,16 +1,17 @@
 @use '../styles/input-control';
 
-.ag-search.bk-input {
-  @include input-control.input-appearance;
-}
-
 .ag-search {
   min-width: 0;
 
   .ag-search-icon {
+    flex: none;
     align-self: center;
     margin: 0 7px;
+    line-height: 1;
     color: #7b8ba8;
-    mask-image: url('../../profiling-explore/components/collection/assets/execution-search.svg');
+  }
+
+  &.bk-input {
+    @include input-control.input-appearance;
   }
 }

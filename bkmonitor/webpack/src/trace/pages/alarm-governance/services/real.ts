@@ -39,9 +39,7 @@ import {
 import { readGroup, readMatches, readRule, writeDraft } from '../transform';
 import { useMatchRuleFields } from '@/hooks/use-match-rule-fields';
 
-import type { Translate } from '../typings';
-import type { DebugGroupDTO, GroupDTO, SavedRuleDTO } from '../typings/api';
-import type { GovernanceSource } from './source';
+import type { DebugAlertDTO, DebugGroupDTO, GovernanceSource, GroupDTO, SavedRuleDTO, Translate } from '../typings';
 
 /**
  * 构造真实接口数据源
@@ -59,8 +57,6 @@ export function realSource(bizId: number, t: Translate, signal: AbortSignal): Go
   const options = { needMessage: false, needBiz: false, reject403: true, signal };
 
   return {
-    /** 标识该实现为真实接口数据源 */
-    mock: false,
     /** 创建匹配字段加载器，每次调用生成独立的字段能力集合 */
     createFields: () => useMatchRuleFields(bizId),
     /**
@@ -95,6 +91,13 @@ export function realSource(bizId: number, t: Translate, signal: AbortSignal): Go
      */
     async groups() {
       const data: GroupDTO[] = await listAssignGroup({ ...context }, options);
+      if (
+        !Array.isArray(data) ||
+        data.some(group => !group || !Number.isSafeInteger(group.id) || group.id <= 0) ||
+        new Set(data.map(group => group.id)).size !== data.length
+      ) {
+        throw new Error(t('规则加载失败'));
+      }
       return data.map(readGroup);
     },
     /**
@@ -105,6 +108,9 @@ export function realSource(bizId: number, t: Translate, signal: AbortSignal): Go
      */
     async group(id) {
       const group: GroupDTO = await retrieveAssignGroup(id, { ...context }, options);
+      if (group?.id !== id || (group.bk_biz_id !== bizId && group.bk_biz_id !== 0)) {
+        throw new Error(t('规则组归属不一致'));
+      }
       // 组详情会成为下一次写入的基线，不能像列表展示那样用空对象补齐缺失的 settings。
       if (!group?.settings || typeof group.settings !== 'object' || Array.isArray(group.settings)) {
         throw new Error(t('规则组设置不完整，请重新加载'));
@@ -226,12 +232,32 @@ export function realSource(bizId: number, t: Translate, signal: AbortSignal): Go
         },
         options
       );
-      if (!Array.isArray(groups)) throw new Error(t('调试结果不可用'));
+      if (!Array.isArray(groups) || !groups.every(validDebugGroup)) throw new Error(t('调试结果不可用'));
       return readMatches(groups, draft);
     },
-    /** 提交整组写入请求，载荷直接透传，回读核验由调用方负责 */
+    /** 提交由 writeDraft 生成的整组载荷，回读核验由调用方负责 */
     save: body => batchUpdateV2(body, options),
   };
+}
+
+/**
+ * 校验调试规则和样本列表的结构
+ * @description 规则必须包含生效样本数组。兼容省略压制样本的返回，样本 ID 必须保留为字符串，避免丢失大整数精度。
+ * @param {DebugGroupDTO} group - 调试接口返回的规则组
+ * @returns {boolean} 组内规则及样本列表可用于结果映射
+ */
+function validDebugGroup(group: DebugGroupDTO) {
+  const validSample = (sample: DebugAlertDTO) => typeof sample?.id === 'string';
+  return (
+    Array.isArray(group?.rules) &&
+    group.rules.every(
+      rule =>
+        Array.isArray(rule?.alerts) &&
+        rule.alerts.every(validSample) &&
+        (rule.suppressed_alerts === undefined ||
+          (Array.isArray(rule.suppressed_alerts) && rule.suppressed_alerts.every(validSample)))
+    )
+  );
 }
 
 // A2 是整组写入的底稿。缺失必需数组、错误归属或重复 ID 均不能解释为可提交的空数据。

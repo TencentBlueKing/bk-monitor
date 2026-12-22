@@ -25,16 +25,22 @@
  */
 import { cloneDeep } from 'lodash';
 
-import type { Analysis, GroupData, MatchGroup, Rule, RuleGroup, Sample } from './typings';
 import type {
+  Analysis,
   AnalysisDTO,
   DebugAlertDTO,
   DebugGroupDTO,
   DraftDTO,
+  GroupData,
   GroupDTO,
+  MatchGroup,
+  Rule,
   RuleDTO,
+  RuleGroup,
+  RuleTag,
+  Sample,
   SavedRuleDTO,
-} from './typings/api';
+} from './typings';
 
 /** 新增草稿行的自增序号，用于生成稳定行标识 */
 let nextRow = 0;
@@ -51,6 +57,8 @@ export const newKey = () => `new-${++nextRow}`;
  */
 export const emptyAnalysis = (): Analysis => ({ alertChatIds: [], incidentChatIds: [] });
 
+export const tagText = ({ key, value }: RuleTag) => `${key}:${value}`;
+
 /**
  * 复制一条草稿规则
  * @description 清除原 ID 与省略标记，并为新行生成独立标识；历史 AI 配置改为可编辑的空配置
@@ -62,6 +70,7 @@ export function cloneRule(source: Rule): Rule {
   // 只有原 ID 可以沿用历史配置。复制产生新规则，历史 AI 配置需在新行补齐两类通知群。
   delete rule.id;
   delete rule.omitDispatchConfig;
+  if (rule.noise) delete rule.noise.previous;
   rule.key = newKey();
   if (rule.ai?.legacy) rule.ai = emptyAnalysis();
   return rule;
@@ -84,6 +93,18 @@ export function newRule(groupId?: number): Rule {
     severity: 0,
     tags: [],
   };
+}
+
+/** 复用仍在输入框中的存量标签，新增项只拆分第一个分隔符。 */
+export function parseTags(values: string[], original: RuleTag[] = []): RuleTag[] {
+  const remaining = [...original];
+  return values.map(text => {
+    const existing = remaining.findIndex(tag => tagText(tag) === text);
+    if (existing !== -1) return remaining.splice(existing, 1)[0];
+    const separator = text.search(/[:=]/);
+    if (separator === -1) return { key: text.trim(), value: '' };
+    return { key: text.slice(0, separator).trim(), value: text.slice(separator + 1).trim() };
+  });
 }
 
 /**
@@ -147,10 +168,12 @@ export function readRule(raw: Partial<SavedRuleDTO>, groupId = raw.assign_group_
     },
     process: process?.action_id ? { id: process.action_id, enabled: process.is_enabled !== false } : undefined,
     severity: raw.alert_severity ?? 0,
-    tags: tags.map(item => `${item.key}:${item.value}`),
-    tagNames: Object.fromEntries(
-      tags.map(({ key, value, display_key, display_value }) => [`${key}:${value}`, { display_key, display_value }])
-    ),
+    tags: tags.map(({ key, value, display_key, display_value }) => ({
+      key,
+      value,
+      ...(display_key && { displayKey: display_key }),
+      ...(display_value && { displayValue: display_value }),
+    })),
     ai,
     omitDispatchConfig: raw.id != null && config === undefined,
     noise: noise && { scopes: [...noise.scopes], remark: noise.remark },
@@ -226,7 +249,7 @@ export function readMatches(raw: DebugGroupDTO[], draft?: GroupData): MatchGroup
 
 /**
  * 将调试预览告警转换为前端样本
- * @description 等级优先取调整后的值；ID 转为字符串，缺失字段按空值或空集合回退
+ * @description 保留样本的通知来源和关联指标。等级优先取调整后的值，动作和压制原因缺失时按空集合回退。
  * @param {DebugAlertDTO} raw - 调试预览告警数据
  * @param {boolean} inactive - 是否被本规则完全压制
  * @returns {Sample} 前端告警样本
@@ -235,7 +258,10 @@ export function readSample(raw: DebugAlertDTO, inactive: boolean): Sample {
   return {
     id: String(raw.id),
     name: raw.alert_name,
+    assignMode: raw.assign_mode ?? [],
+    metrics: raw.metrics ?? [],
     content: raw.content ?? '',
+    originSeverity: raw.origin_severity,
     severity: raw.severity ?? raw.origin_severity,
     actions: raw.action_types ?? [],
     suppressed: raw.suppressed_actions ?? {},
@@ -265,7 +291,7 @@ export function writeDraft({ group, rules }: GroupData): DraftDTO {
 
 /**
  * 将草稿规则转换为整组写入的规则结构
- * @description 仅写入白名单字段；停用动作也保留参数；标签按 : 或 = 拆解并附带展示名称；
+ * @description 仅写入白名单字段；停用动作也保留参数；标签直接使用原键值并保留可选的展示名称；
  *              已有 ID 且 omitDispatchConfig 为 true、未新增 AI 或降噪时省略 dispatch_config
  * @param {Rule} rule - 待转换的草稿规则
  * @returns {RuleDTO} 写入用的规则结构
@@ -303,16 +329,12 @@ export function writeRule(rule: Rule): RuleDTO {
       condition: c.join,
     })),
     actions,
-    additional_tags: rule.tags.map(tag => {
-      const [key, value] = tag.split(/[:=]/).map(v => v.trim());
-      const names = rule.tagNames?.[`${key}:${value}`];
-      return {
-        key,
-        value,
-        ...(names?.display_key && { display_key: names.display_key }),
-        ...(names?.display_value && { display_value: names.display_value }),
-      };
-    }),
+    additional_tags: rule.tags.map(({ key, value, displayKey, displayValue }) => ({
+      key,
+      value,
+      ...(displayKey && { display_key: displayKey }),
+      ...(displayValue && { display_value: displayValue }),
+    })),
     alert_severity: rule.severity,
     ...(!rule.omitDispatchConfig || rule.id == null || ai || noise
       ? {

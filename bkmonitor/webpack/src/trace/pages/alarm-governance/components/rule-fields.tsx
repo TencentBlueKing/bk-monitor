@@ -30,15 +30,14 @@ import { Button, Checkbox, Input, Select, Switcher } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
 import { useGovernanceStore } from '../store/governance';
-import { emptyAnalysis } from '../transform';
-import { type RuleErrors, modeNames, modes, severityNames, toggleMode } from '../utils/rules';
+import { emptyAnalysis, parseTags, tagText } from '../transform';
+import { modeNames, modes, severityNames, toggleMode } from '../utils/rules';
 import RuleConditions from './rule-conditions';
 import RuleTagInput from './rule-tag-input';
 import { selectPopoverOptions, selectSlots } from './select-options';
 import ValidationField from './validation-field';
 
-import type { BatchKey, Candidate, Rule, Upgrade } from '../typings';
-import type { NoiseScope } from '../typings/api';
+import type { BatchKey, Candidate, NoiseScope, Rule, RuleErrors, Upgrade } from '../typings';
 
 import './rule-fields.scss';
 
@@ -66,7 +65,15 @@ export const ModePicker = defineComponent({
             onChange={v => this.$emit('change', toggleMode(this.rule, mode, !!v))}
           >
             {this.t(modeNames[mode])}
-            {mode === 'noise' && <span class='ag-hint'>{this.t('与其他处理方式互斥')}</span>}
+            {mode === 'noise' && (
+              <span class='ag-mode-hint'>
+                <i
+                  class='icon-monitor icon-hint ag-hint-icon'
+                  aria-hidden='true'
+                />
+                {this.t('与其他处理方式互斥')}
+              </span>
+            )}
           </Checkbox>
         ))}
       </div>
@@ -129,7 +136,7 @@ export const NoiseFields = defineComponent({
             </Checkbox>
           </div>
         </ValidationField>
-        {retained && <span class='ag-hint'>{t('请至少选择一个降噪方向')}</span>}
+        {retained && <span class='ag-noise-scope-hint'>{t('请至少选择一个降噪方向')}</span>}
         <label>{t('降噪备注')}</label>
         <ValidationField message={this.errors.remark}>
           <Input
@@ -194,7 +201,7 @@ export default defineComponent({
      * @param {boolean} [required] - 是否标记为必填
      * @returns {VNode} 标签节点
      */
-    const label = (text: string, required = false) => <label class={{ 'ag-required': required }}>{t(text)}</label>;
+    const label = (text: string, required = false) => <label class={{ 'ag-field-required-label': required }}>{t(text)}</label>;
     /**
      * 渲染多选下拉框
      * @description 候选项不完整时补回规则已有标识，避免编辑其他字段时误清空；无告警组查看权限时禁用
@@ -267,7 +274,7 @@ export default defineComponent({
                   onChange={conditions => patch({ conditions })}
                 />
               </ValidationField>
-              {batch && <div class='ag-warn'>{t('此操作会整套替换选中规则的匹配条件')}</div>}
+              {batch && <div class='ag-field-batch-warning'>{t('此操作会整套替换选中规则的匹配条件')}</div>}
             </>
           );
         case 'enabled':
@@ -293,10 +300,10 @@ export default defineComponent({
               <ValidationField message={errors.teams}>
                 {select(store.lookups.teams, rule.teams, teams => patch({ teams }))}
               </ValidationField>
-              {!batch && !rule.notice?.enabled && (
+              {!batch && (
                 <Checkbox
-                  modelValue={false}
-                  onChange={() => patch({ notice: { ...rule.notice, enabled: true } })}
+                  modelValue={!!rule.notice?.enabled}
+                  onChange={enabled => patch({ notice: { ...rule.notice, enabled } })}
                 >
                   {t('启用告警通知')}
                 </Checkbox>
@@ -347,7 +354,9 @@ export default defineComponent({
             <>
               {label('追加标签')}
               <ValidationField message={errors.tags}>
-                {tags(rule.tags, t('按回车添加，格式为 key:value'), values => patch({ tags: values }))}
+                {tags(rule.tags.map(tagText), t('按回车添加，格式为 key:value'), values =>
+                  patch({ tags: parseTags(values, rule.tags) })
+                )}
               </ValidationField>
             </>
           );
@@ -368,7 +377,7 @@ export default defineComponent({
               >
                 <Checkbox
                   disabled={!rule.notice?.enabled}
-                  modelValue={!!upgrade?.enabled}
+                  modelValue={!!active}
                   onChange={enabled => setUpgrade({ enabled })}
                 >
                   {t('通知升级')}
@@ -417,8 +426,15 @@ export default defineComponent({
                       type='button'
                       onClick={() => patch({ severity: level })}
                     >
-                      <span class={`ag-severity level-${level}`}>
-                        <i class='icon-monitor icon-mc-alarm-abnormal' />
+                      <span class={`ag-severity-option level-${level}`}>
+                        <i
+                          class={[
+                            'icon-monitor',
+                            'ag-option-severity-icon',
+                            level === 1 ? 'icon-ERROR' : 'icon-mc-alarm-abnormal',
+                          ]}
+                          aria-hidden='true'
+                        />
                         {t(severityNames[level])}
                       </span>
                     </button>
@@ -433,7 +449,9 @@ export default defineComponent({
               {batch && (
                 <ValidationField
                   class='ag-validation-inset'
-                  message={rule.ai ? errors.modes : errors.modes || errors.alertChatIds || errors.incidentChatIds}
+                  message={
+                    rule.ai ? errors.modes : errors.modes || errors.analysis || errors.alertChatIds || errors.incidentChatIds
+                  }
                 >
                   <Checkbox
                     modelValue={!!rule.ai}
@@ -444,7 +462,10 @@ export default defineComponent({
                 </ValidationField>
               )}
               {rule.ai && (
-                <div class='ag-ai-fields'>
+                <ValidationField
+                  class='ag-ai-fields ag-validation-inset'
+                  message={errors.analysis}
+                >
                   <div class='ag-ai-tip'>
                     {t('可前往 BKFARA 配置业务的智能体、Skills、知识库和代码库，提升分析效果。')}
                     {store.source?.resourceUrl ? (
@@ -498,7 +519,7 @@ export default defineComponent({
                       </ValidationField>
                     </>
                   )}
-                </div>
+                </ValidationField>
               )}
             </>
           );

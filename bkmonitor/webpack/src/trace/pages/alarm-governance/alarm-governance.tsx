@@ -43,14 +43,13 @@ import { useAppReadonlyInject } from '@/pages/provider';
 import { useAppStore } from '@/store/modules/app';
 
 import './alarm-governance.scss';
-import './styles/shared.scss';
 
 export default defineComponent({
   name: 'AlarmGovernance',
   setup() {
     /** 国际化翻译函数 */
     const { t } = useI18n();
-    /** 当前路由信息，用于判断页面类型并读取规则组 ID 与模拟场景 */
+    /** 当前路由信息，用于判断页面类型并读取规则组 ID */
     const route = useRoute();
     /** 应用级 store，提供当前业务标识 */
     const app = useAppStore();
@@ -64,20 +63,16 @@ export default defineComponent({
     const config = computed(() => route.name !== 'alarm-governance');
     /** 编辑态的规则组 ID，新建时为 undefined */
     const id = computed(() => (route.name === 'alarm-governance-edit' ? Number(route.params.id) : undefined));
-    /** 开发构建下取自路由 governanceMock 的模拟场景，留空时回退默认场景；生产构建恒为空 */
-    const scenario = computed(() =>
-      process.env.NODE_ENV === 'development' ? String(route.query.governanceMock || '') : ''
-    );
     /**
      * 重新初始化治理数据源
-     * @description 先清理当前编辑流程，再按当前业务、模拟场景与只读态启动数据源，启动过程异步执行且不阻塞
+     * @description 先清理当前编辑流程，再按当前业务与只读态加载权限和规则
      */
     function start() {
       flow.reset();
-      void store.start(Number(app.bizId), scenario.value, t, readonly);
+      void store.start(Number(app.bizId), t, readonly);
     }
-    // 列表和配置页共用数据源。切换业务或 Mock 场景时重新初始化，模块内导航只清理当前编辑流程。
-    watch([() => app.bizId, scenario], start, { immediate: true });
+    // 列表和配置页共用数据源。切换业务时重新初始化，模块内导航只清理当前编辑流程。
+    watch(() => app.bizId, start, { immediate: true });
     watch(
       () => route.fullPath,
       () => flow.reset()
@@ -168,37 +163,44 @@ export default defineComponent({
                       aria-hidden='true'
                     />
                     <span
-                      class='ag-ellipsis'
+                      class='ag-nav-description'
                       v-overflow-tips={{ theme: 'dark text-wrap', allowHTML: false }}
                     >
                       {description}
                     </span>
                   </>
                 )}
-                {store.mockScenario && <span class='ag-mock'>Mock · {store.mockScenario}</span>}
               </div>
             ),
             append: () =>
               !config && (
-                <div class='ag-buttons ag-action-buttons'>
+                <div class='ag-nav-actions'>
                   <Button
-                    disabled={store.loading || denied || !store.source}
+                    disabled={store.loading || !!store.error || denied || !store.source}
                     onClick={() => {
                       flow.results.value = { history: true };
                     }}
                   >
-                    <i class='ag-svg ag-history' />
+                    <i
+                      class='icon-monitor icon-History ag-history-icon'
+                      aria-hidden='true'
+                    />
                     {t('历史命中')}
                   </Button>
                   <Button
-                    disabled={!store.access.manage || !store.supportsR2 || flow.busy.value}
+                    disabled={
+                      store.loading || !!store.error || !store.access.manage || !store.supportsR2 || flow.busy.value
+                    }
                     theme='primary'
                     outline
                     onClick={() => {
                       flow.results.value = { focus: store.filter.group };
                     }}
                   >
-                    <i class='ag-svg ag-debug' />
+                    <i
+                      class='icon-monitor icon-a-debugtiaoshi ag-debug-icon'
+                      aria-hidden='true'
+                    />
                     {t('全局调试')}
                   </Button>
                 </div>
@@ -208,10 +210,10 @@ export default defineComponent({
           needBack={config}
         />
         {!store.loading && !denied && !store.error && !store.supportsR2 && (
-          <div class='ag-banner'>{t('当前环境不支持 R2，已禁用新版编辑与调试')}</div>
+          <div class='ag-page-banner'>{t('当前环境不支持 R2，已禁用新版编辑与调试')}</div>
         )}
-        {!config && !denied && (store.lookupError || store.fieldError) && (
-          <div class='ag-banner'>
+        {!denied && !store.error && (store.lookupError || (!config && store.fieldError)) && (
+          <div class='ag-page-banner'>
             {store.lookupError || store.fieldError}
             <Button
               text
@@ -223,7 +225,7 @@ export default defineComponent({
         )}
         {flow.error.value && !editor && !batch && (
           <div
-            class='ag-banner ag-error'
+            class='ag-page-banner is-error'
             role='alert'
           >
             {flow.error.value}
@@ -266,7 +268,10 @@ export default defineComponent({
           <ResultsDrawer
             request={flow.results.value}
             onClose={errors => {
-              if (config && errors) flow.fieldErrors.value = errors;
+              if (config && errors) {
+                flow.fieldErrors.value = errors;
+                flow.error.value = errors.form || '';
+              }
               flow.results.value = undefined;
             }}
           />

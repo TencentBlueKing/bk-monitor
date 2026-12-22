@@ -27,83 +27,30 @@ import { isEqual } from 'lodash';
 
 import { writeRule } from '../transform';
 
-import type { Catalog, GroupData, Lookups, MatchGroup, Rule, RuleGroup, TimeWindow, Translate } from '../typings';
-import type { DraftDTO, SaveResultDTO } from '../typings/api';
-import type { DraftErrors, RuleErrors } from '../utils/rules';
-import type { useMatchRuleFields } from '@/hooks/use-match-rule-fields';
+import type {
+  ApiFailure,
+  Catalog,
+  DraftErrors,
+  GovernanceSource,
+  GroupData,
+  Rule,
+  RuleErrors,
+  Translate,
+} from '../typings';
 
-/**
- * 当前空间的操作权限集合
- * @description 分别控制规则查看、规则管理与告警组候选拉取
- */
-export interface Access {
-  /** 是否允许管理规则 */
-  manage: boolean;
-  /** 是否允许查看告警组 */
-  teams: boolean;
-  /** 是否允许查看规则 */
-  view: boolean;
-}
+/** 无法关联到组名、优先级或单条规则的表单级校验字段 */
+const formErrorKeys = [
+  'settings',
+  'dispatch_config',
+  'conditions',
+  'actions',
+  'user_groups',
+  'additional_tags',
+  'non_field_errors',
+] as const;
 
-/**
- * 真实接口与模拟数据源共用的能力边界
- * @description 上层的预览、写入与回读只依赖此接口声明的方法，不感知具体数据来源；
- * 未提供 history 时页面展示未接入提示，不能用当前规则调试代替历史
- */
-export interface GovernanceSource {
-  /** 是否使用模拟数据源 */
-  mock: boolean;
-  /** 可选的资源管理页入口地址，缺失时不展示跳转链接 */
-  resourceUrl?: string;
-  /** 新建规则组 */
-  create: (group: RuleGroup) => Promise<RuleGroup>;
-  /** 创建匹配字段加载器 */
-  createFields: () => MatchFields;
-  /** 按时间窗口调试草稿或已保存配置 */
-  debug: (range: TimeWindow, draft?: GroupData) => Promise<MatchGroup[]>;
-  /** 删除规则组 */
-  destroy: (id: number) => Promise<void>;
-  /** 查询单个规则组详情 */
-  group: (id: number) => Promise<RuleGroup>;
-  /** 查询规则组列表 */
-  groups: () => Promise<RuleGroup[]>;
-  /** 查询历史命中结果，未实现时历史入口不可用 */
-  history?: (range: TimeWindow) => Promise<MatchGroup[]>;
-  /** 查询下拉候选数据 */
-  lookups: (teams: boolean) => Promise<Lookups>;
-  /** 查询当前空间的权限集合 */
-  permissions: () => Promise<Access>;
-  /** 批量查询规则组下的原始规则 */
-  rules: (ids: number[]) => Promise<Rule[]>;
-  /** 提交整组写入请求 */
-  save: (body: DraftDTO) => Promise<SaveResultDTO>;
-  /** 模糊查询用户候选 */
-  users: (keyword: string, limit: number) => Promise<{ count: number; list: { id: string; name: string }[] }>;
-}
-
-/**
- * 匹配字段能力集合
- * @description 从字段加载 hook 的返回值中裁剪出配置页实际使用的字段与取值能力
- */
-export type MatchFields = Pick<
-  ReturnType<typeof useMatchRuleFields>,
-  'fetchAllData' | 'fetchStrategyDimensions' | 'fields' | 'getValueFn' | 'valueMap'
->;
-
-/**
- * 接口异常对象的可能结构
- * @description 仅按已知字段逐层解析，不从异常文本推断结构
- */
-interface ApiFailure {
-  /** 嵌套的异常数据 */
-  data?: ApiFailure;
-  /** 错误详情，可为字符串或含提示信息的对象 */
-  error_details?: string | { detail?: unknown; popup_message?: unknown };
-  /** 错误文案 */
-  message?: unknown;
-  /** 按提交下标排列的规则级错误 */
-  rules?: unknown[];
-}
+/** 错误详情用这些值表示弹框样式，正文取 detail 或 message。 */
+const popupMessageThemes = new Set(['error', 'primary', 'warning', 'danger']);
 
 /**
  * 组装规则目录
@@ -125,8 +72,7 @@ export async function catalog(source: GovernanceSource): Promise<Catalog> {
 
 /**
  * 将接口异常转换为可读文案
- * @description 优先取嵌套错误详情与提示信息；提供草稿与翻译函数时按提交下标把规则级错误标注到对应行，
- * 无命中再按已知字段拼装错误信息
+ * @description 将可读错误详情放在摘要首位，再拼接表单级和组级反馈。提供草稿和翻译函数时按提交下标标注行级错误。
  * @param {unknown} error - 捕获到的异常对象或字符串
  * @param {string} fallback - 无法解析时使用的兜底文案
  * @param {GroupData} [draft] - 可选草稿快照，用于定位规则级错误
@@ -134,47 +80,39 @@ export async function catalog(source: GovernanceSource): Promise<Catalog> {
  * @returns {string} 可读的错误文案
  */
 export function errorText(error: unknown, fallback: string, draft?: GroupData, t?: Translate) {
-  const e = error as ApiFailure;
-  const details = e?.data?.error_details ?? e?.error_details;
-  const detail = typeof details === 'string' ? details : details?.popup_message || details?.detail;
-  const message = detail || e?.data?.message || e?.message || (typeof error === 'string' ? error : '');
-  /** 服务端返回的规则级错误列表，按提交下标排列 */
-  const issues = e?.data?.data?.rules ?? e?.data?.rules ?? e?.rules ?? (message as ApiFailure)?.rules;
-  /** 用于按字段提取错误信息的异常主体 */
-  const form = e?.data?.data ?? e?.data ?? e;
-  if (draft && t) {
-    const group = groupMessages(fieldMap(form));
-    // 服务端下标属于实际提交数组，不能按筛选、排序后的表格下标定位。
-    /** 按提交下标标注行号后的规则错误文案 */
-    const rows = (Array.isArray(issues) ? issues : [])
-      .map((issue, i) => {
-        const reason = messages(issue);
-        const id = draft.rules[i]?.id;
-        return reason && t('第 {index} 行，{error}', { index: i + 1, error: (id ? `#${id} · ` : '') + reason });
-      })
-      .filter(Boolean);
-    const reasons = [...Object.values(group), ...rows];
-    if (reasons.length) return reasons.join(' / ');
-  }
-  /** 兜底解析时依次检查的已知字段 */
-  const fields = [
-    'name',
-    'group_name',
-    'priority',
-    'settings',
-    'dispatch_config',
-    'conditions',
-    'actions',
-    'user_groups',
-    'additional_tags',
-  ];
-  return (
-    messages(message) ||
-    fields
-      .map(key => messages(form?.[key]))
-      .filter(Boolean)
-      .join(' · ') ||
-    fallback
+  const { body, detail, message } = readApiFailure(error);
+  if (detail) return detail;
+  // 服务端下标属于实际提交数组，不能按筛选、排序后的表格下标定位。
+  const rows =
+    draft && t && Array.isArray(body.rules)
+      ? body.rules.map((issue, i) => {
+          const reason = messages(issue);
+          const row = draft.rules[i];
+          if (!reason) return '';
+          return t('第 {index} 行，{error}', { index: i + 1, error: (row?.id ? `#${row.id} · ` : '') + reason });
+        })
+      : [messages(body.rules)];
+  return joinMessages([formMessages(body), ...Object.values(groupMessages(body)), ...rows], ' / ') || message || fallback;
+}
+
+/**
+ * 判断写入请求是否被明确拒绝
+ * @description 非 2xx 响应按 HTTP 状态判断。HTTP 200 包装的失败需有后端参数校验标记或结构化字段错误。
+ * @param {unknown} error - 建组或整组保存请求抛出的异常
+ * @returns {boolean} 有明确拒绝证据时为 true，网络异常、超时和无明确类型的错误仍需回读核验
+ */
+export function isWriteRejected(error: unknown) {
+  const failure = error as ApiFailure;
+  const status = failure?.status;
+  if (status != null && status !== 200) return [400, 401, 403, 404, 405, 409, 422].includes(status);
+  if (hasNonValidationCode(failure)) return false;
+  const { body, validationError } = readApiFailure(error);
+  return !!(
+    validationError ||
+    hasValidationStatus(failure) ||
+    formMessages(body) ||
+    Object.keys(groupMessages(body)).length ||
+    (Array.isArray(body.rules) && messages(body.rules))
   );
 }
 
@@ -187,15 +125,24 @@ export function errorText(error: unknown, fallback: string, draft?: GroupData, t
  * @returns {DraftErrors | undefined} 组级与行级字段错误集合
  */
 export function readFieldErrors(error: unknown, draft: GroupData): DraftErrors | undefined {
-  const e = error as ApiFailure;
-  const body = fieldMap(e?.data?.data ?? e?.data ?? e);
+  const failure = error as ApiFailure;
+  if (failure?.status != null && ![200, 400, 422].includes(failure.status)) return;
+  if (hasNonValidationCode(failure)) return;
+  const { body, detail, message, validationError } = readApiFailure(error);
+  const confirmedValidation = validationError || hasValidationStatus(failure);
   /** 汇总后的字段级错误集合 */
-  const result: DraftErrors = { group: groupMessages(body), rows: new Map() };
-  const rules = body.rules ?? fieldMap(body.message).rules;
+  const form = formMessages(body);
+  const result: DraftErrors = { group: groupMessages(body), rows: new Map(), ...(form && { form }) };
+  const rules = body.rules;
+  const unmatched: string[] = [];
   if (Array.isArray(rules))
     rules.forEach((item, index) => {
       const row = draft.rules[index];
-      if (!row || !item) return;
+      if (!item) return;
+      if (!row) {
+        unmatched.push(messages(item));
+        return;
+      }
       const issue = fieldMap(item);
       const errors: RuleErrors = {};
       /**
@@ -214,11 +161,13 @@ export function readFieldErrors(error: unknown, draft: GroupData): DraftErrors |
       add('severity', issue.alert_severity);
       const config = fieldMap(issue.dispatch_config);
       const ai = fieldMap(config.ai_analysis);
+      add('analysis', ai.non_field_errors ?? (Array.isArray(config.ai_analysis) ? config.ai_analysis : undefined));
       add('alertChatIds', ai.alert_chat_ids);
       add('incidentChatIds', ai.incident_chat_ids);
       add('scopes', config.noise_scopes);
       add('remark', config.noise_remark);
-      if (!errors.alertChatIds && !errors.incidentChatIds && !errors.scopes && !errors.remark)
+      if (config.non_field_errors) add('modes', config.non_field_errors);
+      else if (!errors.analysis && !errors.alertChatIds && !errors.incidentChatIds && !errors.scopes && !errors.remark)
         add('modes', issue.dispatch_config);
       if (Array.isArray(issue.actions)) {
         for (const action of issue.actions) {
@@ -229,8 +178,15 @@ export function readFieldErrors(error: unknown, draft: GroupData): DraftErrors |
       }
       if (!errors.process && !errors.upgradeInterval && !errors.upgradeTeams) add('modes', issue.actions);
       if (Object.keys(errors).length) result.rows.set(row.key, errors);
+      else unmatched.push(messages(item));
     });
-  if (result.rows.size || Object.keys(result.group).length) return result;
+  const hasFieldErrors = result.rows.size > 0 || Object.keys(result.group).length > 0;
+  const formFeedback = form || hasFieldErrors || confirmedValidation ? joinMessages([form, ...unmatched], ' · ') : '';
+  if (formFeedback) result.form = formFeedback;
+  if (result.form || hasFieldErrors) return result;
+  if (confirmedValidation && (detail || message)) {
+    return { ...result, form: detail || message };
+  }
 }
 
 /**
@@ -287,35 +243,107 @@ function fieldMap(value: unknown): Record<string, unknown> {
 }
 
 /**
+ * 汇总显示在表单顶部的校验反馈
+ * @param {Record<string, unknown>} body - 归一化后的校验字段
+ * @returns {string} 全表或跨字段的错误提示
+ */
+function formMessages(body: Record<string, unknown>) {
+  return joinMessages(
+    formErrorKeys.map(key => messages(body[key])),
+    ' · '
+  );
+}
+
+/**
  * 提取规则组级错误文案
- * @description 区分异常对象自身的 name 属性与规则组名称字段，避免把异常类型误当作名称错误
- * @param {Record<string, unknown>} body - 按字段读取的异常对象
+ * @description 建组使用 name，整组保存使用 group_name。统一回填到组名称和优先级控件。
+ * @param {Record<string, unknown>} body - 归一化后的校验字段
  * @returns 名称与优先级错误文案
  */
 function groupMessages(body: Record<string, unknown>) {
-  // 异常对象本身也有 name，不能把网络异常类型当成规则组名称错误。
-  const name =
-    messages(body.group_name) ||
-    (!(body instanceof Error) &&
-      (!body.message || Array.isArray(body.name)) &&
-      Object.hasOwn(body, 'name') &&
-      messages(body.name));
+  const name = messages(body.group_name) || messages(body.name);
   const priority = messages(body.priority);
   return { ...(name && { name }), ...(priority && { priority }) };
 }
 
+/** 权限、冲突、超时和网关错误不能作为可修正的字段错误。 */
+function hasNonValidationCode(failure: ApiFailure) {
+  return [failure?.code, failure?.data?.code].some(
+    code => code != null && ([401, 403, 404, 405, 408, 409, 429].includes(code) || (code >= 500 && code < 600))
+  );
+}
+
+function hasValidationStatus(failure: ApiFailure) {
+  return (
+    failure?.status === 400 ||
+    failure?.status === 422 ||
+    [failure, failure?.data].some(layer => layer?.result === false && (layer.code === 400 || layer.code === 422))
+  );
+}
+
+/**
+ * 去重并拼接展示文案，处理错误详情与字段反馈重复的情况
+ * @param {(string | undefined)[]} parts - 按展示顺序排列的可选文案
+ * @param {string} separator - 多条文案之间的分隔符
+ * @returns {string} 合并后的文案
+ */
+function joinMessages(parts: (string | undefined)[], separator: string) {
+  return [...new Set(parts.filter(Boolean))].join(separator);
+}
+
 /**
  * 递归拼装可读错误文案
- * @description 逐层展开对象各字段并过滤空值后拼接，限制递归深度防止异常结构导致无限展开
+ * @description 逐层展开对象各字段并过滤空值和空值占位文本后拼接，限制递归深度防止异常结构导致无限展开
  * @param {unknown} value - 待解析的错误内容
  * @param {number} [depth] - 当前递归深度，默认 0，超过 5 层停止展开
  * @returns {string} 拼装后的错误文案
  */
 function messages(value: unknown, depth = 0): string {
-  if (typeof value === 'string') return value;
+  if (typeof value === 'string') return /^(none|null|undefined)?$/i.test(value.trim()) ? '' : value;
   if (!value || typeof value !== 'object' || depth > 5) return '';
   return Object.values(value)
     .map(item => messages(item, depth + 1))
     .filter(Boolean)
     .join(' · ');
+}
+
+/**
+ * 归一化请求层抛出的失败响应
+ * @description 兼容直接抛出的业务响应和 Axios 的非 2xx 响应，从响应主体及对象类型的 message 中提取校验字段。
+ * 保留后端异常类型，区分被格式化为文本的校验失败和无法判断的写入结果。
+ * @param {unknown} error - 请求层抛出的异常对象或错误文案
+ * @returns 校验字段、可读摘要、回退文案及后端校验标记
+ */
+function readApiFailure(error: unknown) {
+  const failure = error as ApiFailure;
+  const layers = [failure?.data?.data, failure?.data, failure];
+  // 原生 Error 的 name 是异常名称。业务包装中带 message 的字符串 name 也可能是错误类别。
+  const forms = layers.flatMap(layer => [layer instanceof Error ? {} : fieldMap(layer), fieldMap(layer?.message)]);
+  const body = Object.fromEntries(
+    ['name', 'group_name', 'priority', 'rules', ...formErrorKeys].map(key => [
+      key,
+      forms.find(part => messages(part[key]) && (key !== 'name' || !part.message || Array.isArray(part.name)))?.[key],
+    ])
+  );
+  const details = layers.map(layer => layer?.error_details);
+  const detail = details
+    .map(info => {
+      if (typeof info === 'string') return info;
+      const popup = messages(info?.popup_message);
+      return (popupMessageThemes.has(popup) ? '' : popup) || messages(info?.detail) || messages(info?.overview);
+    })
+    .find(Boolean);
+  const message =
+    layers.map(layer => messages(layer?.message)).find(Boolean) || (typeof error === 'string' ? error : '');
+  // Resource.validate_request_data 在执行写入前将参数错误包装成 CustomException。
+  // 3300002 也用于其他自定义异常，必须同时核对异常类型和框架生成的参数校验标记。
+  const validationError = details.some(
+    info =>
+      typeof info !== 'string' &&
+      (info?.type === 'ValidationError' ||
+        (info?.type === 'CustomException' &&
+          info.code === 3300002 &&
+          /Resource\[[^\]]+\] 请求参数格式错误[：:]/.test(messages(info.overview) || message)))
+  );
+  return { body, detail, message, validationError };
 }

@@ -62,6 +62,35 @@ export interface AnalysisDTO {
 }
 
 /**
+ * 接口异常对象的可能结构
+ * @description 仅按已知字段逐层解析，不从异常文本推断结构
+ */
+export interface ApiFailure {
+  /** 后端异常码，需结合异常类型和参数校验标记判断，不能单独表示写入被拒绝 */
+  code?: number;
+  /** 嵌套的异常数据 */
+  data?: ApiFailure;
+  /** 错误文案 */
+  message?: unknown;
+  /** HTTP 成功响应中的业务结果标记 */
+  result?: boolean;
+  /** 非 2xx 时请求层保留的 HTTP 状态码 */
+  status?: number;
+  /** 错误详情，接口可能返回文本，也可能保留后端异常类型和弹框样式 */
+  error_details?:
+    | string
+    | { code?: number; detail?: unknown; overview?: unknown; popup_message?: unknown; type?: string };
+}
+
+/** 告警分派条件键接口返回的单项 */
+export interface AssignConditionKey {
+  /** 条件选择器中显示的字段名 */
+  display_key: string;
+  /** 匹配规则提交时使用的字段键 */
+  key: string;
+}
+
+/**
  * 匹配条件的接口数据结构
  * @description 条件顺序与连接符共同决定匹配范围，值统一为字符串数组
  */
@@ -85,10 +114,16 @@ export interface DebugAlertDTO {
   action_types: ActionType[];
   /** 告警名称 */
   alert_name: string;
+  /** 样本的策略通知来源，不代表本次模拟选中的通知对象 */
+  assign_mode?: string[];
   /** 告警内容，可省略 */
   content?: string;
+  /** 服务端返回的最终分派裁决 */
+  dispatch_result?: DispatchResultDTO;
   /** 告警 ID */
   id: string;
+  /** 样本指标，部分数据仅提供指标 ID */
+  metrics?: { id: string; name?: string }[];
   /** 降噪方向列表 */
   noise_scopes?: NoiseScope[];
   /** 原始等级，用于等级未调整时回退 */
@@ -99,17 +134,6 @@ export interface DebugAlertDTO {
   suppressed_actions?: Partial<Record<ActionType, string>>;
   /** 按降噪方向记录的压制原因 */
   suppressed_noise_scopes?: Partial<Record<NoiseScope, string>>;
-  /** 分派结果，允许携带后端扩展字段 */
-  dispatch_result?: {
-    /** 后端附加的扩展字段 */
-    [key: string]: unknown;
-    /** AI 分析配置，未配置时为 null */
-    ai_analysis?: AnalysisDTO | null;
-    /** 是否标记为噪声 */
-    noise?: boolean;
-    /** 降噪方向列表 */
-    noise_scopes?: NoiseScope[];
-  };
 }
 
 /**
@@ -152,11 +176,24 @@ export interface DispatchDTO {
 }
 
 /**
- * A5-v2 预览与 A6-v2 保存共用的请求主体
- * @description 仅携带白名单内的组与规则配置，不写入样本或本地行键；采样参数只在调用调试接口时追加
+ * 调试样本的最终分派裁决
+ * @description 同一告警在不同规则行中的裁决相同，用于展示整条告警结果。
+ */
+export interface DispatchResultDTO {
+  /** 合并后的 AI 配置，未配置时为 null */
+  ai_analysis?: AnalysisDTO | null;
+  /** 兼容没有降噪方向的旧全局阻断标识 */
+  noise?: boolean;
+  /** 实际拦截的方向 */
+  noise_scopes?: NoiseScope[];
+}
+
+/**
+ * 调试和保存共用的整组草稿
+ * @description 仅携带组及规则配置。调试请求另加采样参数，保存时补齐已存在的组 ID。
  */
 export interface DraftDTO {
-  /** 目标规则组 ID，新建组时省略 */
+  /** 目标规则组 ID，预览尚未创建的组时省略 */
   assign_group_id?: number;
   /** 业务 ID */
   bk_biz_id: number;
@@ -193,6 +230,8 @@ export interface GroupDTO {
   source?: null | string;
   /** 更新时间，可为空 */
   update_time?: null | string;
+  /** 最近修改人，只读 */
+  update_user?: null | string;
 }
 
 /**
@@ -231,6 +270,15 @@ export interface RuleDTO {
 }
 
 /**
+ * A6-v2 整组替换请求
+ * @description 组 ID 来自编辑的规则组或 A3 新建组响应。rules 必须包含保存后要保留的全部规则。
+ */
+export interface SaveDraftDTO extends DraftDTO {
+  /** 已存在的目标规则组 ID */
+  assign_group_id: number;
+}
+
+/**
  * 已保存规则的回读结构
  * @description 在写入结构基础上补齐归属信息，并强制规则 ID 存在
  */
@@ -241,6 +289,8 @@ export interface SavedRuleDTO extends RuleDTO {
   bk_biz_id: number;
   /** 规则 ID */
   id: number;
+  /** 回读的负责人或关注人角色，整组编辑不写此字段 */
+  user_type?: 'follower' | 'main';
 }
 
 /**

@@ -29,9 +29,9 @@ import { Button, Dialog } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
 import { useGovernanceStore } from '../store/governance';
-import { emptyAnalysis, newRule } from '../transform';
+import { emptyAnalysis, newRule, tagText } from '../transform';
 import {
-  type RuleErrors,
+  batchErrorField,
   batchKeys,
   batchNames,
   methodNames,
@@ -44,7 +44,7 @@ import ActionMenu from './action-menu';
 import RuleFields from './rule-fields';
 import { focusFirstError } from './validation-field';
 
-import type { BatchKey, Rule } from '../typings';
+import type { BatchKey, Rule, RuleErrors } from '../typings';
 
 import './batch-edit.scss';
 
@@ -82,7 +82,7 @@ export const BatchMenu = defineComponent({
             >
               {this.t('批量编辑')}
               <i
-                class='ag-svg ag-chevron-down'
+                class='icon-monitor icon-arrow-down ag-batch-arrow-icon'
                 aria-hidden='true'
               />
             </Button>
@@ -164,8 +164,8 @@ export default defineComponent({
         const issues = remote.value.get(next.key);
         if (!issues) continue;
         for (const key of Object.keys(issues) as (keyof RuleErrors)[]) {
-          const field = props.field === 'teams' && key === 'upgradeTeams' ? 'teams' : key;
-          messages[field] ??= `${name} · ${issues[key]}`;
+          const field = batchErrorField(props.field, key);
+          if (field) messages[field] ??= `${name} · ${issues[key]}`;
         }
       }
       return messages;
@@ -238,7 +238,7 @@ export default defineComponent({
             ? (store.processes.get(row.process.id) || row.process.id) + (row.process.enabled ? '' : t('（已停用）'))
             : t('无');
         case 'tags':
-          return row.tags.join(', ');
+          return row.tags.map(tagText).join(', ');
         case 'severity':
           return t(severityNames[row.severity]);
         case 'ai':
@@ -273,7 +273,7 @@ export default defineComponent({
             >
               {this.requestError && (
                 <div
-                  class='ag-banner'
+                  class='ag-batch-request-error'
                   role='alert'
                 >
                   {this.requestError}
@@ -302,7 +302,7 @@ export default defineComponent({
                     <div key={item.row.key}>
                       <strong>{item.name}</strong>
                       {item.reason ? (
-                        <div class='ag-warn'>{item.reason}</div>
+                        <div class='ag-batch-skip-reason'>{item.reason}</div>
                       ) : (
                         <>
                           <div class='ag-before'>{this.describe(item.row) || '--'}</div>
@@ -316,7 +316,7 @@ export default defineComponent({
             </div>
           ),
           footer: () => (
-            <div class='ag-buttons'>
+            <div class='ag-batch-footer'>
               <Button
                 disabled={!this.targets.length}
                 loading={this.busy}

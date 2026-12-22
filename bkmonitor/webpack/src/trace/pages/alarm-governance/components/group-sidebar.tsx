@@ -35,8 +35,7 @@ import SearchInput from './search-input';
 import EmptyStatus from '@/components/empty-status/empty-status';
 import { TraceCellSkeleton } from '@/pages/trace-explore/components/trace-explore-skeleton';
 
-import type { Workflow } from '../hooks/use-workflow';
-import type { RuleGroup } from '../typings';
+import type { RuleGroup, Workflow } from '../typings';
 
 import './group-sidebar.scss';
 
@@ -126,7 +125,7 @@ export default defineComponent({
           >
             <PriorityBadge value={group.priority} />
             <span
-              class='ag-ellipsis'
+              class='ag-side-group-name'
               v-overflow-tips={{ theme: 'dark text-wrap', allowHTML: false }}
             >
               {group.name}
@@ -155,7 +154,7 @@ export default defineComponent({
                     type='button'
                     onClick={toggle}
                   >
-                    <i class='icon-monitor icon-mc-more' />
+                    <i class='icon-monitor icon-mc-more ag-side-more-icon' />
                   </button>
                 ),
               }}
@@ -180,7 +179,10 @@ export default defineComponent({
               type='button'
               onClick={() => this.$emit('select', 0)}
             >
-              <i class='ag-svg ag-all' />
+              <i
+                class='icon-monitor icon-all ag-side-all-icon'
+                aria-hidden='true'
+              />
               {t('全部规则组')}
               <span class='ag-count'>{store.loading ? '--' : store.data.rules.length}</span>
             </button>
@@ -191,14 +193,17 @@ export default defineComponent({
                 type='button'
                 onClick={() => this.$emit('select', defaults.id)}
               >
-                <i class='ag-svg ag-folder' />
+                <i
+                  class='icon-monitor icon-FileFold-Open ag-side-folder-icon'
+                  aria-hidden='true'
+                />
                 {t('默认规则组')}
                 <span class='ag-count'>{defaults ? (counts.get(defaults.id) ?? 0) : '--'}</span>
               </button>
             </div>
             <div class='ag-side-tools'>
               <span
-                class='ag-icon-tip'
+                class='ag-side-add-tip'
                 v-tippy={{ content: t('新建规则组'), theme: 'dark', trigger: 'mouseenter focusin' }}
               >
                 <Button
@@ -208,7 +213,7 @@ export default defineComponent({
                   onClick={() => flow.navigate('alarm-governance-add')}
                 >
                   <i
-                    class='ag-svg ag-add'
+                    class='icon-monitor icon-mc-add ag-side-add-icon'
                     aria-hidden='true'
                   />
                 </Button>
