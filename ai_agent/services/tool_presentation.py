@@ -1181,7 +1181,7 @@ def build_generative_ui_tools(
                     "evidence_refs": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "可选，支撑本结论的本轮成功查询引用 ID（如 ev-1）",
+                        "description": "可选，原样传入支撑本结论的本轮成功查询引用 ID",
                     },
                     "extra_fields": {
                         "type": "array",
@@ -1208,7 +1208,7 @@ def build_generative_ui_tools(
             parameters={
                 "type": "object",
                 "properties": {
-                    "result_ref": {"type": "string", "description": "本轮成功查询工具返回的引用 ID（如 ev-1）"},
+                    "result_ref": {"type": "string", "description": "原样传入本轮成功查询工具返回的引用 ID"},
                     "series_keys": {
                         "type": "array",
                         "items": {"type": "string"},
