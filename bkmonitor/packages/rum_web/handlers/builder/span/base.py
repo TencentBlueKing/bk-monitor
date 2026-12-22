@@ -18,6 +18,7 @@ from django.utils.translation import gettext_lazy as _
 from rum_web.handlers.builder.base import BaseOverview, BaseSection, NamedKeyValueItem
 from rum_web.handlers.builder.hover import get_vital_hover
 from rum_web.handlers.builder.utils import build_rating_config, flatten_rum_data
+from semconv.rum.attributes import span_attributes
 from semconv.rum.constants import RumSpanType
 from semconv.rum.field import FieldSpec
 
@@ -123,18 +124,18 @@ class TerminalItem(NamedKeyValueItem):
 
 class SpanOverview(BaseOverview):
     BADGES: tuple[NamedKeyValueItem, ...] = ()
+    TIME_ITEMS = tuple(
+        NamedKeyValueItem(field.field_name, field.field_alias)
+        for field in (span_attributes.START_TIME, span_attributes.END_TIME)
+    )
     ITEMS: tuple[NamedKeyValueItem, ...] = (
         SpanTypeItem(),
         *named("app_name"),
         ServiceItem(),
         *named("attributes.view.url_template"),
         TerminalItem(),
-        *named(
-            "start_time",
-            "end_time",
-            "attributes.user.id",
-            "resource.deployment.environment.name",
-        ),
+        *TIME_ITEMS,
+        *named("attributes.user.id", "resource.deployment.environment.name"),
     )
 
 
