@@ -225,6 +225,116 @@ def test_create_or_update_aliases_index_not_ready(es_storage, mock_es_client):
     assert mock_es_client.indices.update_aliases.call_count == 1
 
 
+class AliasES:
+    """只保存别名指向的 ES：别名 -> 索引集合"""
+
+    def __init__(self, aliases):
+        self.aliases = {alias: set(indices) for alias, indices in aliases.items()}
+        self.indices = self
+        self.updated = []
+
+    def get_alias(self, name=None, index=None):
+        if name is None:
+            return {index: {}}
+        if not self.aliases.get(name):
+            raise NotFoundError(404, "alias missing", None)
+        return {index: {} for index in self.aliases[name]}
+
+    def update_aliases(self, body, **kwargs):
+        self.updated.append(body["actions"][0]["add"]["alias"])
+        for action in body["actions"]:
+            for operation, target in action.items():
+                bound = self.aliases.setdefault(target["alias"], set())
+                bound.add(target["index"]) if operation == "add" else bound.remove(target["index"])
+        return {"acknowledged": True}
+
+
+def _rotate_aliases(storage, now, latest_index, aliases, ready_indexes, **kwargs):
+    storage.es_client = AliasES(aliases)
+    storage.current_index_info = mock.Mock(return_value={"datetime_object": latest_index[0], "index": latest_index[1]})
+    storage.is_index_ready = mock.Mock(side_effect=lambda index: index in ready_indexes)
+    with mock.patch.object(ESStorage, "now", new_callable=mock.PropertyMock, return_value=now):
+        assert storage.create_or_update_aliases(**kwargs) is True
+    return storage.es_client.aliases
+
+
+@pytest.mark.parametrize(
+    "date_format,slice_gap,now,ahead_time,expected_dates",
+    [
+        # 轮转时间比数据时间早 8 小时换日：02:00 时数据还写前一天的别名
+        ("%Y%m%d", 1440, datetime(2024, 10, 16, 2, 0, tzinfo=tz.tzutc()), 1440, {"20241015", "20241016", "20241017"}),
+        ("%Y%m%d", 1440, datetime(2024, 10, 16, 7, 59, tzinfo=tz.tzutc()), 0, {"20241015", "20241016"}),
+        # 数据时间也换日后，不再改前一天的别名
+        ("%Y%m%d", 1440, datetime(2024, 10, 16, 8, 0, tzinfo=tz.tzutc()), 1440, {"20241016", "20241017"}),
+        # 按小时切分时，数据写的始终是 8 小时前的别名
+        (
+            "%Y%m%d%H",
+            120,
+            datetime(2024, 10, 16, 12, 30, tzinfo=tz.tzutc()),
+            120,
+            {"2024101604", "2024101612", "2024101614"},
+        ),
+        # slice_gap 为 0 时只处理当前周期，不能死循环
+        ("%Y%m%d", 0, datetime(2024, 10, 16, 2, 0, tzinfo=tz.tzutc()), 1440, {"20241015", "20241016"}),
+    ],
+)
+def test_write_alias_in_use_follows_latest_index(
+    es_storage, settings, date_format, slice_gap, now, ahead_time, expected_dates
+):
+    settings.ES_STORAGE_OFFSET_HOURS = 8
+    es_storage.date_format = date_format
+    es_storage.slice_gap = slice_gap
+    old_index = "v2_2_bklog_test_rotation_old_0"
+    latest_index = f"v2_2_bklog_test_rotation_{now.strftime(date_format)}_3"
+    old_aliases = {f"write_{date}_2_bklog_test_rotation": {old_index} for date in expected_dates}
+    old_aliases |= {f"2_bklog_test_rotation_{date}_read": {old_index} for date in expected_dates}
+    untouched = {"write_20241014_2_bklog_test_rotation": {old_index}}
+
+    aliases = _rotate_aliases(es_storage, now, (now, 3), old_aliases | untouched, {latest_index}, ahead_time=ahead_time)
+
+    # 写别名换到最新索引；读别名两边都留，切换前写入的数据仍能查到
+    expected = {f"write_{date}_2_bklog_test_rotation": {latest_index} for date in expected_dates}
+    expected |= {f"2_bklog_test_rotation_{date}_read": {old_index, latest_index} for date in expected_dates}
+    assert aliases == expected | untouched
+
+
+@pytest.mark.parametrize("offset_hours", [0, -5])
+def test_write_alias_already_covered_is_not_processed_twice(es_storage, settings, offset_hours):
+    # 没有偏移，或者偏移为负、轮转时间比数据时间晚：现有周期已经包含数据正在写的别名
+    settings.ES_STORAGE_OFFSET_HOURS = offset_hours
+    now = datetime(2024, 10, 16, 22, 0, tzinfo=tz.tzutc())
+    _rotate_aliases(es_storage, now, (now, 0), {}, {"v2_2_bklog_test_rotation_20241016_0"})
+
+    assert es_storage.es_client.updated == [
+        "write_20241016_2_bklog_test_rotation",
+        "write_20241017_2_bklog_test_rotation",
+    ]
+
+
+def test_write_alias_in_use_does_not_pull_current_alias_back_when_latest_index_not_ready(es_storage, settings):
+    # 前一天的别名还停在更旧的索引上，最新索引 _1 又没有就绪：三个别名都用当天别名已经指向的 _0
+    settings.ES_STORAGE_OFFSET_HOURS = 8
+    now = datetime(2024, 10, 16, 2, 0, tzinfo=tz.tzutc())
+    older, current = "v2_2_bklog_test_rotation_20241015_3", "v2_2_bklog_test_rotation_20241016_0"
+    aliases = _rotate_aliases(
+        es_storage,
+        now,
+        (now, 1),
+        {
+            "write_20241015_2_bklog_test_rotation": {older},
+            "write_20241016_2_bklog_test_rotation": {current},
+            "write_20241017_2_bklog_test_rotation": {current},
+        },
+        {older, current},
+    )
+
+    assert {alias: indices for alias, indices in aliases.items() if alias.startswith("write_")} == {
+        "write_20241015_2_bklog_test_rotation": {current},
+        "write_20241016_2_bklog_test_rotation": {current},
+        "write_20241017_2_bklog_test_rotation": {current},
+    }
+
+
 def test_is_index_ready_rejects_empty_health_response(es_storage, mock_es_client):
     es_storage.es_client = mock_es_client
     mock_es_client.cluster.health.return_value = {"indices": {}}

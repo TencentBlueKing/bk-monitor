@@ -3032,6 +3032,14 @@ class ESStorage(models.Model, StorageResultTable):
             hours=settings.ES_STORAGE_OFFSET_HOURS
         )
 
+    @property
+    def write_now(self):
+        """此刻写入的数据对应的写别名时间。
+
+        写入方按 time_zone 选写别名的日期，不加 ES_STORAGE_OFFSET_HOURS，所以和 self.now 可能不在同一周期。
+        """
+        return self.now - datetime.timedelta(hours=settings.ES_STORAGE_OFFSET_HOURS)
+
     def is_red(self):
         """判断 es 集群是否 red"""
         try:
@@ -3360,14 +3368,21 @@ class ESStorage(models.Model, StorageResultTable):
         )
 
         now_datetime_object = self.now
-
-        now_gap = 0
         index_name = self.index_name
 
-        # 2. 循环，直至超出ahead_time，可以提前创建出未来ahead_time时间的别名,并添加索引完全就绪判断机制（green）
-        while now_gap <= ahead_time:
+        # slice_gap 可能为 0，此时只处理当前周期
+        gaps = range(0, ahead_time + 1, self.slice_gap) if self.slice_gap > 0 else (0,)
+        round_times = [now_datetime_object + datetime.timedelta(minutes=gap) for gap in gaps]
+        # self.now 进入下一周期后，数据还会继续写上一周期的别名，直到 write_now 也进入下一周期。
+        # 这个别名也要指向最新索引，否则数据一直写进旧索引，超过 slice_size 也切不开。
+        # 放在最后处理：最新索引未就绪时，它沿用当前周期别名指向的索引，不能反过来把当前周期带回更旧的索引
+        write_time = self.write_now
+        if write_time.strftime(self.date_format) not in {t.strftime(self.date_format) for t in round_times}:
+            round_times.append(write_time)
+
+        # 2. 逐个周期处理，提前创建出未来ahead_time时间的别名,并添加索引完全就绪判断机制（green）
+        for round_time in round_times:
             # 2.1 当前轮次时间信息
-            round_time = now_datetime_object + datetime.timedelta(minutes=now_gap)
             round_time_str = round_time.strftime(self.date_format)
 
             try:
@@ -3533,12 +3548,10 @@ class ESStorage(models.Model, StorageResultTable):
             finally:
                 # 2.10 结束当前轮次循环，进入下一次循环
                 logger.info(
-                    f"create_or_update_aliases: all operations for index->[{self.table_id}] gap->[{now_gap}] now is done."
+                    "create_or_update_aliases: all operations for index->[%s] round_time_str->[%s] now is done.",
+                    self.table_id,
+                    round_time_str,
                 )
-                # slice_gap maybe zero, will cause dead loop
-                if self.slice_gap <= 0:
-                    return True
-                now_gap += self.slice_gap
 
         return True
 
