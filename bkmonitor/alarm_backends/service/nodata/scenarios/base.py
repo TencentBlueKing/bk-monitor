@@ -9,7 +9,6 @@ specific language governing permissions and limitations under the License.
 """
 
 import itertools
-from itertools import chain
 
 from alarm_backends.constants import NO_DATA_TAG_DIMENSION
 from alarm_backends.core.cache.assign import AssignCacheManager
@@ -17,7 +16,7 @@ from alarm_backends.core.cache.cmdb import HostManager
 from alarm_backends.core.control.item import Item
 from alarm_backends.core.detect_result import CheckResult
 from alarm_backends.service.nodata.scenarios.filters import DimensionRangeFilter
-from api.cmdb.define import ServiceInstance
+from api.cmdb.define import Host, ServiceInstance
 from bkmonitor.utils.cache import mem_cache
 from constants.strategy import HOST_SCENARIO, SERVICE_SCENARIO
 from core.drf_resource import api
@@ -161,8 +160,16 @@ class BaseScenario:
 class HostScenario(BaseScenario):
     scenarios_type = HOST_SCENARIO
 
+    def _get_hosts(self, *, with_topo: bool = False) -> dict[str, Host]:
+        # 与 cmdb_api_list 使用完全相同的参数，复用预热的业务主机列表。
+        # 告警目标不需要云区域名称、动态展示字段和世界 ID。
+        bk_biz_id = int(self.strategy.bk_biz_id)
+        hosts = [Host(host) for host in api.cmdb.get_host_dict_by_biz(bk_biz_id, Host.Fields)]
+        if with_topo:
+            HostManager.fill_attr_to_hosts(bk_biz_id, hosts)
+        return HostManager.to_kv(hosts)
+
     def get_target_instances(self):
-        mem_cache.clear()
         target = self.item.target
         if len(target[0]) == 0:
             return []
@@ -174,26 +181,19 @@ class HostScenario(BaseScenario):
             return None
 
         if target_data["field"] == "bk_target_ip":
-            hosts = set(
-                HostManager.refresh_by_biz(
-                    bk_tenant_id=self.strategy.bk_tenant_id, bk_biz_id=self.strategy.bk_biz_id
-                ).keys()
-            )
+            hosts = self._get_hosts()
             target_instances = [
                 inst
                 for inst in target_data["value"]
-                if "{}|{}".format(inst["bk_target_ip"], inst["bk_target_cloud_id"]) in hosts
+                if HostManager.get_host_key(inst["bk_target_ip"], inst["bk_target_cloud_id"]) in hosts
             ]
         # 动态拓扑
         elif target_data["field"] == "host_topo_node":
             target_instances = []
             target_topo = {"{}|{}".format(inst["bk_obj_id"], inst["bk_inst_id"]) for inst in target_data["value"]}
-            hosts = HostManager.refresh_by_biz(
-                bk_tenant_id=self.strategy.bk_tenant_id, bk_biz_id=self.strategy.bk_biz_id
-            )
+            hosts = self._get_hosts(with_topo=True)
             for host_info in hosts.values():
-                host_topo = {node.id for node in chain(*list(host_info.topo_link.values()))}
-                if host_topo & target_topo:
+                if any(node.id in target_topo for link in host_info.topo_link.values() for node in link):
                     target_instances.append(
                         {"bk_target_ip": host_info.bk_host_innerip, "bk_target_cloud_id": host_info.bk_cloud_id}
                     )
@@ -204,12 +204,11 @@ class HostScenario(BaseScenario):
             condition["value"] = []
             for group in target_data["value"]:
                 condition["value"] += list(group.values())
-            bk_host_ids = AssignCacheManager.parse_dynamic_group(
+            parsed = AssignCacheManager.parse_dynamic_group(
                 bk_tenant_id=self.strategy.bk_tenant_id, condition=condition
-            )["value"]
-            hosts = HostManager.refresh_by_biz(
-                bk_tenant_id=self.strategy.bk_tenant_id, bk_biz_id=self.strategy.bk_biz_id
             )
+            bk_host_ids = set(parsed["value"])
+            hosts = self._get_hosts()
             target_instances = [
                 {"bk_target_ip": host.bk_host_innerip, "bk_target_cloud_id": host.bk_cloud_id}
                 for host in hosts.values()

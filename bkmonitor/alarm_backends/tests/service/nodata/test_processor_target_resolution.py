@@ -25,6 +25,8 @@ from alarm_backends.tests.service.nodata.mock import (
     MockStrategy,
     generate_mock_hosts,
 )
+from alarm_backends.tests.service.nodata.mock_settings import HOST_SCENARIO_GET_HOSTS
+from core.drf_resource import api
 from core.errors.api import BKAPIError
 
 
@@ -170,8 +172,9 @@ def test_process_skips_without_draining_queue_or_advancing_checkpoint_on_cmdb_ra
         processor.strategy_id, item, last_checkpoint=9900, records=records
     )
 
-    mocker.patch(
-        "alarm_backends.service.nodata.scenarios.base.HostManager.refresh_by_biz",
+    mocker.patch.object(
+        api.cmdb,
+        "get_host_dict_by_biz",
         side_effect=BKAPIError(
             system_name="cmdb",
             url="list_biz_hosts_topo",
@@ -201,7 +204,7 @@ def test_process_recovers_buffered_records_on_next_round_after_target_resolution
         MockCheckResult({}),
     )
     refresh_mock = mocker.patch(
-        "alarm_backends.service.nodata.scenarios.base.HostManager.refresh_by_biz",
+        HOST_SCENARIO_GET_HOSTS,
         side_effect=[
             BKAPIError(
                 system_name="cmdb",
@@ -233,8 +236,9 @@ def test_process_skips_on_request_exception_without_touching_queue_or_checkpoint
         processor.strategy_id, item, last_checkpoint=9900, records=records
     )
 
-    mocker.patch(
-        "alarm_backends.service.nodata.scenarios.base.HostManager.refresh_by_biz",
+    mocker.patch.object(
+        api.cmdb,
+        "get_host_dict_by_biz",
         side_effect=requests.ConnectionError("connection reset"),
     )
 
@@ -257,7 +261,7 @@ def test_process_empty_target_instances_is_distinct_from_resolution_failure(mock
         MockCheckResult({}),
     )
     refresh_mock = mocker.patch(
-        "alarm_backends.service.nodata.scenarios.base.HostManager.refresh_by_biz",
+        HOST_SCENARIO_GET_HOSTS,
         return_value={},
     )
 
