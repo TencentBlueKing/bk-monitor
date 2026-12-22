@@ -44,7 +44,13 @@ import EmptyStatus from '@/components/empty-status/empty-status';
 import TextOverflowCopy from '@/components/text-overflow-copy/text-overflow-copy';
 
 import type { BaseTableColumn } from '../../../trace-explore/components/trace-explore-table/typing';
-import type { IIndicesInfo, IRumAppConfig, IStorageField, IStorageInfo } from '../../typings/rum-app-config';
+import type {
+  IIndicesInfo,
+  IRumAppConfig,
+  IRumClusterItem,
+  IStorageField,
+  IStorageInfo,
+} from '../../typings/rum-app-config';
 
 import './storage-status.scss';
 
@@ -81,7 +87,7 @@ export default defineComponent({
     clusterLoading: Boolean,
     /** ES集群列表 */
     clusterList: {
-      type: Array as PropType<{ storage_cluster_id: string; storage_display_name: string }[]>,
+      type: Array as PropType<IRumClusterItem[]>,
       default: () => [],
     },
   },
@@ -107,25 +113,99 @@ export default defineComponent({
       return props.clusterList.map(item => ({ label: item.storage_display_name, value: item.storage_cluster_id }));
     });
 
+    /** 集群 ID 在接口与下拉中可能是 number 或 string */
+    const isSameClusterId = (left?: number | string, right?: number | string) =>
+      left !== undefined && right !== undefined && String(left) === String(right);
+
+    const findCluster = (clusterId?: number | string) =>
+      props.clusterList.find(item => isSameClusterId(item.storage_cluster_id, clusterId));
+
+    /** 当前集群配置，上限取 setup_config，保留合法的 0 */
+    const currentSetupConfig = computed(() => findCluster(storageData.value.es_storage_cluster)?.setup_config);
+    const retentionDaysMax = computed(() => currentSetupConfig.value?.retention_days_max);
+    const numberOfReplicasMax = computed(() => currentSetupConfig.value?.number_of_replicas_max);
+    const esShardsMax = computed(() => currentSetupConfig.value?.es_shards_max);
+    const hasClusterLimits = computed(
+      () => retentionDaysMax.value != null && numberOfReplicasMax.value != null && esShardsMax.value != null
+    );
+    /** 集群列表未就绪或缺少上限时，三项存储字段不可编辑 */
+    const storageLimitEditable = computed(() => !props.clusterLoading && hasClusterLimits.value);
+
     /** 校验各个字段是否符合规范 */
     const checkField = (value: number | string, field: keyof IStorageInfo) => {
       const numValue = Number(value);
       switch (field) {
+        case 'es_retention':
+          if (retentionDaysMax.value == null) return { isPass: false, msg: '' };
+          if (numValue > retentionDaysMax.value) {
+            return { isPass: false, msg: t('最大自定义天数为{n}天', { n: retentionDaysMax.value }) };
+          }
+          break;
         case 'es_number_of_replicas':
           if (numValue < 0) return { isPass: false, msg: t('最小副本数不能小于0') };
-          if (numValue > 1) return { isPass: false, msg: t('最大副本数不能超过1') };
+          if (numberOfReplicasMax.value == null) return { isPass: false, msg: '' };
+          if (numValue > numberOfReplicasMax.value) {
+            return { isPass: false, msg: `${t('最大副本数不能超过')}${numberOfReplicasMax.value}` };
+          }
           break;
         case 'es_slice_size':
           if (numValue < 1) return { isPass: false, msg: t('索引切分大小不能小于1') };
           break;
         case 'es_shards':
           if (numValue < 1) return { isPass: false, msg: t('分片数不能小于1') };
-          if (numValue > 3) return { isPass: false, msg: t('最大分片数不能超过3') };
+          if (esShardsMax.value == null) return { isPass: false, msg: '' };
+          if (numValue > esShardsMax.value) {
+            return { isPass: false, msg: `${t('最大分片数不能超过')}${esShardsMax.value}` };
+          }
           break;
         default:
           break;
       }
       return { isPass: true, msg: '' };
+    };
+
+    /**
+     * 检测当前存储参数是否超过目标集群上限，超限时提示第一项并阻止切换
+     * @param targetCluster 目标集群
+     */
+    const checkClusterValue = (targetCluster: IRumClusterItem) => {
+      const setupConfig = targetCluster.setup_config;
+      if (
+        setupConfig?.retention_days_max == null ||
+        setupConfig.es_shards_max == null ||
+        setupConfig.number_of_replicas_max == null
+      ) {
+        return false;
+      }
+      const { es_number_of_replicas: replicas, es_retention: retention, es_shards: shards } = storageData.value;
+      const exceedItem = [
+        {
+          isExceed: retention > setupConfig.retention_days_max,
+          maxVal: setupConfig.retention_days_max,
+          name: t('过期天数'),
+        },
+        {
+          isExceed: shards > setupConfig.es_shards_max,
+          maxVal: setupConfig.es_shards_max,
+          name: t('分片数'),
+        },
+        {
+          isExceed: replicas > setupConfig.number_of_replicas_max,
+          maxVal: setupConfig.number_of_replicas_max,
+          name: t('副本数'),
+        },
+      ].find(item => item.isExceed);
+      if (exceedItem) {
+        Message({
+          message: t('当前设置的{name}超过最大值{max}, 请调整后再切换集群', {
+            name: exceedItem.name,
+            max: exceedItem.maxVal,
+          }),
+          theme: 'error',
+        });
+        return false;
+      }
+      return true;
     };
 
     /**
@@ -135,6 +215,12 @@ export default defineComponent({
      * @returns
      */
     const handleFieldChange = async (value: number | string, field: keyof IStorageInfo) => {
+      if (field === 'es_storage_cluster') {
+        const targetCluster = findCluster(value);
+        if (!targetCluster || !checkClusterValue(targetCluster)) {
+          return { isPass: false, msg: '' };
+        }
+      }
       const res = checkField(value, field);
       if (!res.isPass) return res;
       const isSuccess = await updateAppStorageConfig({
@@ -395,6 +481,8 @@ export default defineComponent({
       storageData,
       storageDataLoading,
       clusterOptions,
+      retentionDaysMax,
+      storageLimitEditable,
       handleFieldChange,
       indicesInfoColumns,
       indicesInfoDataLoading,
@@ -444,8 +532,9 @@ export default defineComponent({
                 <div class='storage-info-item'>
                   <EditableField
                     confirm={v => this.handleFieldChange(v, 'es_retention')}
+                    editable={this.storageLimitEditable}
                     label={this.t('过期时间')}
-                    maxExpired={3}
+                    maxExpired={this.retentionDaysMax ?? 0}
                     skeletonLoading={this.storageDataLoading}
                     suffix={this.t('天')}
                     type='expired'
@@ -455,6 +544,7 @@ export default defineComponent({
                 <div class='storage-info-item'>
                   <EditableField
                     confirm={v => this.handleFieldChange(v, 'es_number_of_replicas')}
+                    editable={this.storageLimitEditable}
                     label={this.t('副本数')}
                     skeletonLoading={this.storageDataLoading}
                     value={this.storageData.es_number_of_replicas}
@@ -465,6 +555,7 @@ export default defineComponent({
                 <div class='storage-info-item'>
                   <EditableField
                     confirm={v => this.handleFieldChange(v, 'es_shards')}
+                    editable={this.storageLimitEditable}
                     label={this.t('分片数')}
                     skeletonLoading={this.storageDataLoading}
                     value={this.storageData.es_shards}
