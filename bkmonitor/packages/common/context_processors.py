@@ -301,10 +301,6 @@ def get_basic_context(
     except Exception as e:
         logger.error(f"Get AIOPS_INCIDENT_BIZ_WHITE_LIST Failed: {e}")
 
-    # RUM功能
-    if settings.RUM_ENABLED:
-        context["RUM_ACCESS_URL"] = settings.RUM_GUIDE_URLS.get("access_url", "")
-
     return context
 
 
