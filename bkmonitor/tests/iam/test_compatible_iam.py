@@ -3,10 +3,26 @@ import copy
 from unittest import mock
 
 import pytest
+from iam import Action, MultiActionRequest, Resource, Subject
 from iam.exceptions import AuthAPIError
 
+from bkmonitor.iam import compatible as compatible_module
 from bkmonitor.iam.compatible import CompatibleIAM
 from bkmonitor.iam.drf import batch_create_instance
+
+
+class _SingleArgLogger:
+    """Match common.log.logger_traceback single-message signature."""
+
+    def __init__(self):
+        self.warnings = []
+        self.debugs = []
+
+    def debug(self, message=""):
+        self.debugs.append(message)
+
+    def warning(self, message=""):
+        self.warnings.append(message)
 
 
 class _DummyRequest:
@@ -24,7 +40,9 @@ def _build_compatible_iam():
     return iam_client
 
 
-def test_do_policy_query_by_actions_skips_when_v1_returns_none():
+def test_do_policy_query_by_actions_skips_when_v1_returns_none(monkeypatch):
+    strict_logger = _SingleArgLogger()
+    monkeypatch.setattr(compatible_module, "logger", strict_logger)
     iam_client = _build_compatible_iam()
     v2_policies = [
         {
@@ -33,26 +51,57 @@ def test_do_policy_query_by_actions_skips_when_v1_returns_none():
         },
         {
             "action": {"id": "view_apm_application_v2"},
-            "condition": {},
+            "condition": {"op": "in", "field": "apm_application.id", "value": ["1", "2"]},
         },
     ]
     iam_client._client.policy_query_by_actions.side_effect = [
         (True, "ok", v2_policies),
         (False, "action not exist", None),
     ]
-    req = _DummyRequest(
-        {
-            "actions": [{"id": "manage_apm_application_v2"}, {"id": "view_apm_application_v2"}],
-            "resources": [],
-        }
+    req = MultiActionRequest(
+        system="bk_monitorv3",
+        subject=Subject("user", "tester"),
+        actions=[Action("manage_apm_application_v2"), Action("view_apm_application_v2")],
+        resources=[],
+        environment=None,
     )
+    resources = [
+        [Resource("bk_monitorv3", "apm_application", "1", {})],
+        [Resource("bk_monitorv3", "apm_application", "2", {})],
+        [Resource("bk_monitorv3", "apm_application", "3", {})],
+    ]
+
+    result = iam_client.batch_resource_multi_actions_allowed(req, resources)
+
+    assert result == {
+        "1": {"manage_apm_application_v2": True, "view_apm_application_v2": True},
+        "2": {"manage_apm_application_v2": False, "view_apm_application_v2": True},
+        "3": {"manage_apm_application_v2": False, "view_apm_application_v2": False},
+    }
+    assert iam_client._client.policy_query_by_actions.call_count == 2
+    v1_call_data = iam_client._client.policy_query_by_actions.call_args_list[1][0][0]
+    assert v1_call_data["actions"] == [{"id": "manage_apm_application"}, {"id": "view_apm_application"}]
+    assert len(strict_logger.warnings) == 1
+    assert "action not exist" in strict_logger.warnings[0]
+
+
+def test_do_policy_query_by_actions_empty_v1_ok_does_not_warn(monkeypatch):
+    strict_logger = _SingleArgLogger()
+    monkeypatch.setattr(compatible_module, "logger", strict_logger)
+    iam_client = _build_compatible_iam()
+    v2_policies = [
+        {"action": {"id": "view_business_v2"}, "condition": {"op": "eq", "field": "space.id", "value": "2"}},
+    ]
+    iam_client._client.policy_query_by_actions.side_effect = [
+        (True, "ok", v2_policies),
+        (True, "ok", []),
+    ]
+    req = _DummyRequest({"actions": [{"id": "view_business_v2"}], "resources": []})
 
     result = iam_client._do_policy_query_by_actions(req, with_resources=False)
 
     assert result == v2_policies
-    assert iam_client._client.policy_query_by_actions.call_count == 2
-    v1_call_data = iam_client._client.policy_query_by_actions.call_args_list[1][0][0]
-    assert v1_call_data["actions"] == [{"id": "manage_apm_application"}, {"id": "view_apm_application"}]
+    assert strict_logger.warnings == []
 
 
 def test_do_policy_query_by_actions_raises_immediately_when_primary_fails():
@@ -66,7 +115,7 @@ def test_do_policy_query_by_actions_raises_immediately_when_primary_fails():
     assert iam_client._client.policy_query_by_actions.call_count == 1
 
 
-def test_do_policy_query_by_actions_merges_v1_and_patches_resources():
+def test_do_policy_query_by_actions_merges_v1_and_evaluates_end_to_end():
     iam_client = _build_compatible_iam()
     v2_policies = [
         {
@@ -88,8 +137,8 @@ def test_do_policy_query_by_actions_merges_v1_and_patches_resources():
             "condition": {
                 "op": "AND",
                 "content": [
-                    {"op": "in", "field": "biz.id", "value": ["/biz,2/", "/biz,3/"]},
-                    {"op": "any"},
+                    {"op": "in", "field": "biz.id", "value": ["2", "3"]},
+                    {"op": "any", "field": "biz.id", "value": []},
                 ],
             },
         },
@@ -98,9 +147,38 @@ def test_do_policy_query_by_actions_merges_v1_and_patches_resources():
         (True, "ok", v2_policies),
         (True, "ok", v1_policies),
     ]
+    req = MultiActionRequest(
+        system="bk_monitorv3",
+        subject=Subject("user", "tester"),
+        actions=[Action("view_business_v2"), Action("view_host_v2")],
+        resources=[],
+        environment=None,
+    )
+    resources = [
+        [Resource("bk_monitorv3", "space", "2", {})],
+        [Resource("bk_monitorv3", "space", "3", {})],
+        [Resource("bk_monitorv3", "space", "99", {})],
+    ]
+
+    result = iam_client.batch_resource_multi_actions_allowed(req, resources)
+
+    assert result == {
+        "2": {"view_business_v2": True, "view_host_v2": True},
+        "3": {"view_business_v2": True, "view_host_v2": True},
+        "99": {"view_business_v2": False, "view_host_v2": False},
+    }
+
+
+def test_do_policy_query_by_actions_patches_v1_resources_when_with_resources_true():
+    iam_client = _build_compatible_iam()
+    v2_policies = [{"action": {"id": "view_business_v2"}, "condition": {}}]
+    iam_client._client.policy_query_by_actions.side_effect = [
+        (True, "ok", v2_policies),
+        (True, "ok", []),
+    ]
     req = _DummyRequest(
         {
-            "actions": [{"id": "view_business_v2"}, {"id": "view_host_v2"}],
+            "actions": [{"id": "view_business_v2"}],
             "resources": [
                 {
                     "system": "bk_monitorv3",
@@ -112,30 +190,17 @@ def test_do_policy_query_by_actions_merges_v1_and_patches_resources():
         }
     )
 
-    result = iam_client._do_policy_query_by_actions(req, with_resources=True)
+    iam_client._do_policy_query_by_actions(req, with_resources=True)
 
     v1_call_data = iam_client._client.policy_query_by_actions.call_args_list[1][0][0]
     assert v1_call_data["resources"][0]["system"] == "bk_cmdb"
     assert v1_call_data["resources"][0]["type"] == "biz"
     assert v1_call_data["resources"][0]["attribute"]["_bk_iam_path_"] == "/biz,2/"
 
-    assert result[0]["condition"] == {
-        "op": "OR",
-        "content": [
-            {"op": "eq", "field": "space.id", "value": "2"},
-            {"op": "eq", "field": "space.id", "value": "3"},
-        ],
-    }
-    assert result[1]["condition"] == {
-        "op": "AND",
-        "content": [
-            {"op": "in", "field": "space.id", "value": ["/space,2/", "/space,3/"]},
-            {"op": "any"},
-        ],
-    }
 
-
-def test_do_policy_query_skips_failed_v1_query():
+def test_do_policy_query_skips_failed_v1_query(monkeypatch):
+    strict_logger = _SingleArgLogger()
+    monkeypatch.setattr(compatible_module, "logger", strict_logger)
     iam_client = _build_compatible_iam()
     v2_policy = {"op": "eq", "field": "apm_application.id", "value": "1"}
     iam_client._client.policy_query.side_effect = [
@@ -147,6 +212,8 @@ def test_do_policy_query_skips_failed_v1_query():
     result = iam_client._do_policy_query(req, with_resources=False)
 
     assert result == v2_policy
+    assert len(strict_logger.warnings) == 1
+    assert "view_apm_application" in strict_logger.warnings[0]
 
 
 def test_patch_policy_expression_handles_and_list_any_and_non_string():
@@ -156,6 +223,7 @@ def test_patch_policy_expression_handles_and_list_any_and_non_string():
         "content": [
             {"op": "eq", "field": "biz.id", "value": 2},
             {"op": "in", "field": "host._bk_iam_path_", "value": ["/biz,2/", 99]},
+            {"op": "any", "field": "biz.id", "value": []},
             {"op": "any"},
         ],
     }
@@ -167,6 +235,7 @@ def test_patch_policy_expression_handles_and_list_any_and_non_string():
         "content": [
             {"op": "eq", "field": "space.id", "value": 2},
             {"op": "in", "field": "host._bk_iam_path_", "value": ["/space,2/", 99]},
+            {"op": "any", "field": "space.id", "value": []},
             {"op": "any"},
         ],
     }

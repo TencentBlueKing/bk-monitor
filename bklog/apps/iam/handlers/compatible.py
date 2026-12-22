@@ -135,13 +135,14 @@ class CompatibleIAM(IAM):
             self._patch_v1_resources(v1_data.get("resources") or [])
 
             v1_ok, v1_message, v1_action_policies = self._client.policy_query_by_actions(v1_data)
-            if not v1_ok or not v1_action_policies:
+            if not v1_ok:
                 logger.warning(
-                    "[CompatibleIAM] v1 policy_query_by_actions skipped: ok=%s, actions=%s, message=%s",
-                    v1_ok,
+                    "[CompatibleIAM] v1 policy_query_by_actions skipped: actions=%s, message=%s",
                     v1_data["actions"],
                     v1_message,
                 )
+                return action_policies
+            if not v1_action_policies:
                 return action_policies
 
             for v1_policy in v1_action_policies:
