@@ -1,4 +1,5 @@
 @use '../styles/checkbox';
+@use '../styles/severity';
 
 .ag-field {
   display: flex;
@@ -12,6 +13,14 @@
 
   label {
     align-self: flex-start;
+
+    &.ag-field-required-label::after {
+      margin-left: 4px;
+    font-size: 12px;
+    color: #7b8ba8;
+      color: #e54040;
+      content: '*';
+    }
   }
 
   .bk-select,
@@ -32,12 +41,94 @@
   &:last-child {
     margin-bottom: 0;
   }
-}
 
-.ag-severity-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  .ag-field-batch-warning {
+    color: #af6600;
+    overflow-wrap: anywhere;
+  }
+
+  .ag-indented {
+    padding-left: 22px;
+
+    .ag-upgrade {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 6px;
+
+      .ag-validation {
+        width: 80px;
+
+        &.has-error {
+          width: 110px;
+        }
+      }
+
+      .bk-input {
+        height: 26px;
+      }
+    }
+  }
+
+  .ag-severity-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+
+    .ag-severity-options {
+      display: flex;
+
+      button {
+        display: flex;
+        flex: 1;
+        align-items: center;
+        justify-content: center;
+        height: 32px;
+        font-size: 12px;
+        background: white;
+        border: 1px solid #c1cde5;
+
+        &:first-child {
+          border-radius: 4px 0 0 4px;
+        }
+
+        &:last-child {
+          border-radius: 0 4px 4px 0;
+        }
+
+        & + button {
+          margin-left: -1px;
+        }
+
+        &.selected {
+          z-index: 1;
+          background: #e5edff;
+          border-color: #3974ff;
+        }
+
+        .ag-severity-option {
+          display: inline-flex;
+          gap: 4px;
+          align-items: center;
+          color: var(--ag-severity);
+
+          @include severity.severity-colors;
+
+          .ag-option-severity-icon {
+            font-size: 14px;
+          }
+
+          &.level-1 {
+            .ag-option-severity-icon {
+              font-size: 16px;
+              line-height: 1;
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 .ag-mode-picker {
@@ -58,18 +149,17 @@
     line-height: 20px;
   }
 
-  .ag-hint {
+  .ag-mode-hint {
     display: inline-flex;
     gap: 3px;
     align-items: center;
     margin-left: 4px;
 
-    &::before {
+    .ag-hint-icon {
       flex: none;
-      width: 12px;
-      height: 12px;
-      content: '';
-      background: url('../assets/info.svg') no-repeat;
+      font-size: 12px;
+      line-height: 1;
+      color: #93a7cc;
     }
   }
 }
@@ -107,80 +197,32 @@
   }
 }
 
-.ag-ai-tip {
-  padding: 8px 12px;
-  font-size: 12px;
-  color: #49576b;
-  background: #f0f4ff;
-  border: 1px solid #c7d8ff;
-  border-radius: 4px;
-
-  a,
-  .bk-button {
-    padding-left: 6px;
+.ag-noise {
+  .ag-noise-scope-hint {
     font-size: 12px;
+    color: #7b8ba8;
   }
 }
 
-.ag-legacy {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
+.ag-ai-fields {
+  .ag-ai-tip {
+    padding: 8px 12px;
+    font-size: 12px;
+    color: #49576b;
+    background: #f0f4ff;
+    border: 1px solid #c7d8ff;
+    border-radius: 4px;
 
-.ag-indented {
-  padding-left: 22px;
-}
-
-.ag-upgrade {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  margin-bottom: 6px;
-
-  .ag-validation {
-    width: 80px;
+    a,
+    .bk-button {
+      padding-left: 6px;
+      font-size: 12px;
+    }
   }
 
-  .ag-validation.has-error {
-    width: 110px;
-  }
-
-  .bk-input {
-    height: 26px;
-  }
-}
-
-.ag-severity-options {
-  display: flex;
-
-  button {
+  .ag-legacy {
     display: flex;
-    flex: 1;
+    gap: 8px;
     align-items: center;
-    justify-content: center;
-    height: 32px;
-    font-size: 12px;
-    background: white;
-    border: 1px solid #c1cde5;
-
-    &:first-child {
-      border-radius: 4px 0 0 4px;
-    }
-
-    &:last-child {
-      border-radius: 0 4px 4px 0;
-    }
-
-    & + button {
-      margin-left: -1px;
-    }
-
-    &.selected {
-      z-index: 1;
-      background: #e5edff;
-      border-color: #3974ff;
-    }
   }
 }

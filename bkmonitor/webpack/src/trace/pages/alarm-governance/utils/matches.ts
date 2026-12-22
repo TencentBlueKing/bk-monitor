@@ -25,29 +25,7 @@
  */
 import { matchesRule } from './rules';
 
-import type { MatchGroup, Mode, Rule, Sample } from '../typings';
-import type { ActionType, NoiseScope } from '../typings/api';
-
-/**
- * 结果列表的单行数据
- * @description 由规则与告警样本组合而成，携带所在组的展示信息
- */
-export interface MatchRow {
-  /** 该行是否生效 */
-  effective: boolean;
-  /** 所属规则组 ID，尚无 ID 的组为 null */
-  groupId: null | number;
-  /** 所属规则组名称 */
-  groupName: string;
-  /** 行的稳定标识，由组、规则、样本和下标拼成 */
-  key: string;
-  /** 所属规则组优先级 */
-  priority: number;
-  /** 关联的草稿规则对象引用 */
-  rule: Rule;
-  /** 关联的告警样本 */
-  sample: Sample;
-}
+import type { ActionType, MatchGroup, MatchRow, Mode, NoiseScope, Rule, Sample } from '../typings';
 
 /** 各处理方式对应的动作类型，用于判定行的生效与压制 */
 const actionTypes: Record<Mode, ActionType[]> = {
@@ -71,12 +49,6 @@ export function resolveNoiseScopes(result: Sample['result']): NoiseScope[] | 'al
   if (result.noise_scopes?.length) return result.noise_scopes;
   return result.noise ? 'all' : [];
 }
-
-/**
- * 分组后结果组的类型
- * @description 由 groupMatches 的返回值元素推导，附带按规则聚合的行集合
- */
-export type ResultGroup = ReturnType<typeof groupMatches>[number];
 
 /**
  * 统计生效行涉及的告警数

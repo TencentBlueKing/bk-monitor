@@ -8,6 +8,11 @@
     @include severity.severity-colors;
 
     position: relative;
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     padding-left: 8px;
     color: #3069f0;
 
@@ -27,33 +32,53 @@
     }
   }
 
-  .ag-outcome summary {
-    display: flex;
-    gap: 4px;
-    align-items: center;
-    cursor: pointer;
+  .ag-result-group-name {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
-    .ag-ellipsis {
-      text-decoration: underline dotted #7b8ba8;
-      text-underline-offset: 3px;
+  .ag-outcome {
+    summary {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+      cursor: pointer;
+
+      .ag-result-content-preview {
+        display: block;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        text-decoration: underline dotted #7b8ba8;
+        text-underline-offset: 3px;
+      }
+
+      .ag-suppressed {
+        flex: none;
+        color: #af6600;
+      }
     }
-  }
 
-  .ag-suppressed {
-    flex: none;
-    color: #af6600;
-  }
+    .ag-outcome-detail {
+      padding: 8px;
+      margin-top: 8px;
+      overflow-wrap: anywhere;
+      white-space: normal;
+      background: #f7f9fc;
+      border-radius: 4px;
 
-  .ag-outcome-detail {
-    padding: 8px;
-    margin-top: 8px;
-    overflow-wrap: anywhere;
-    white-space: normal;
-    background: #f7f9fc;
-    border-radius: 4px;
+      p {
+        margin: 2px 0;
+      }
 
-    p {
-      margin: 2px 0;
+      .ag-result-suppression-reason {
+        color: #af6600;
+        overflow-wrap: anywhere;
+      }
     }
   }
 }

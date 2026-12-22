@@ -67,6 +67,8 @@ export default defineComponent({
     const cancel = useTemplateRef<ComponentPublicInstance>('cancel');
     /** 当前作为气泡定位基准的触发元素，为空表示气泡关闭 */
     const trigger = usePopupTrigger(panel, close);
+    /** 当前确认气泡实例的根元素，包含内容面板与 Tippy 外壳 */
+    let popup: HTMLElement | undefined;
     /** 按操作类型与规则启用状态计算的确认文案（标题、内容、按钮） */
     const message = computed(() => {
       if (props.action === 'remove')
@@ -82,6 +84,18 @@ export default defineComponent({
      */
     function close() {
       trigger.value = undefined;
+    }
+    /**
+     * 处理确认气泡的焦点离开事件
+     * @description 焦点移至当前气泡外壳、内容或触发器时保持打开，仅移至外部节点时关闭
+     * @param {FocusEvent} event - 失焦事件，通过 relatedTarget 获取下一个焦点目标
+     */
+    function focusout(event: FocusEvent) {
+      /** 失焦后的焦点目标；为空时不主动关闭气泡 */
+      const next = event.relatedTarget;
+      /** 当前实例的完整焦点边界；实例尚未创建时回退到内容面板 */
+      const boundary = popup ?? panel.value;
+      if (next instanceof Node && next !== trigger.value && !boundary?.contains(next)) close();
     }
     /**
      * 切换确认面板的打开状态
@@ -129,6 +143,14 @@ export default defineComponent({
           arrow: true,
           duration: 0,
           zIndex: 3000,
+          /** 保存当前实例的根元素，用于识别内容面板及外壳内的焦点 */
+          onCreate: instance => {
+            popup = instance.popper;
+          },
+          /** 实例销毁时清空根元素引用，避免后续焦点判断使用已销毁的弹层 */
+          onDestroy: () => {
+            popup = undefined;
+          },
           // 默认聚焦取消，避免连续按回车直接执行删除。
           onMount: () => cancel.value?.$el.focus({ preventScroll: true }),
         });
@@ -138,7 +160,7 @@ export default defineComponent({
       { flush: 'post' }
     );
     watch([() => props.row, () => props.disabled, () => props.action], close);
-    return { t, message, trigger, toggle, finish, close };
+    return { t, message, trigger, toggle, finish, close, focusout };
   },
   render() {
     const { action, row, disabled, message, trigger, t } = this;
@@ -192,14 +214,10 @@ export default defineComponent({
               aria-description={message.content}
               aria-label={message.title}
               role='alertdialog'
-              onFocusout={event => {
-                const next = event.relatedTarget;
-                if (next instanceof Node && next !== trigger && !(event.currentTarget as HTMLElement).contains(next))
-                  this.close();
-              }}
+              onFocusout={this.focusout}
             >
               <i
-                class={['ag-confirm-icon', { 'is-danger': remove }]}
+                class={['icon-monitor', 'icon-warning', 'ag-confirm-icon', { 'is-danger': remove }]}
                 aria-hidden='true'
               />
               <div>

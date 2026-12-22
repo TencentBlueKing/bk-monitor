@@ -27,65 +27,14 @@ import { cloneDeep, isEqual } from 'lodash';
 
 import { writeDraft, writeRule } from '../transform';
 import { canEdit, validateChange } from '../utils/rules';
-import { errorText, readFieldErrors, readGroupData, sameSnapshot } from './source';
+import { errorText, isWriteRejected, readFieldErrors, readGroupData, sameSnapshot } from './source';
 
-import type { ChangeSet, GroupData, MatchGroup, Rule, RuleGroup, TimeWindow, Translate } from '../typings';
-import type { DraftDTO, SaveResultDTO } from '../typings/api';
-import type { DraftErrors } from '../utils/rules';
-import type { GovernanceSource } from './source';
-
-/**
- * 保存流程上下文
- * @description 固定一次保存任务使用的数据源、业务空间、组列表与失效判定，供预览、建组、写入和回读复用
- */
-export interface SaveContext {
-  /** 当前业务空间标识 */
-  bizId: number;
-  /** 保存发起时的规则组列表，用于校验变更合法性 */
-  groups: RuleGroup[];
-  /** 保存发起时绑定的数据源 */
-  source: GovernanceSource;
-  /** 国际化翻译函数，用于生成错误提示 */
-  t: Translate;
-  /** 判断保存任务是否仍有效：数据源未切换、仍有管理权限且请求未中止 */
-  active: () => boolean;
-}
-
-/**
- * 单个规则组的保存进度与回执
- * @description 每个规则组独立跟踪预览、写入和核验，批量操作中已确认的组不会参与重试；
- * uncertain 表示建组或整组保存可能已生效，重试前需先查明服务端状态
- */
-export interface SaveEntry {
-  /** 已发起 A6-v2。即使没有收到回执，后端也可能已完成替换。 */
-  attempted?: boolean;
-  /** 本次待写入的变更集及原始基线 */
-  change: ChangeSet;
-  /** 建组成功后回传的已创建规则组 */
-  createdGroup?: RuleGroup;
-  /** 建组成功后分配到的规则组标识 */
-  createdId?: number;
-  /** 已发起 A3，但尚未拿到可核验的组 ID。 */
-  createUnknown?: boolean;
-  /** 当前阶段的可读错误信息 */
-  error?: string;
-  /** 接口返回的字段级错误，按草稿行键关联 */
-  fieldErrors?: DraftErrors;
-  /** 调试得到的命中样本，用于展示保存摘要 */
-  preview?: MatchGroup[];
-  /** 写入请求返回的结果回执 */
-  receipt?: SaveResultDTO;
-  /** 调试通过的可写配置快照，与展示用的命中样本分开保存。 */
-  reviewed?: DraftDTO;
-  /** 回读核验通过后的实际组数据 */
-  saved?: GroupData;
-  /** 该组当前所处的保存阶段 */
-  state: 'confirmed' | 'failed' | 'previewing' | 'ready' | 'saving' | 'uncertain' | 'waiting';
-}
+import type { ChangeSet, GroupData, Rule, SaveContext, SaveDraftDTO, SaveEntry, TimeWindow } from '../typings';
 
 /**
  * 确认并写入单组变更
- * @description 仅在就绪状态执行；复核授权范围与预览快照后检查基线，必要时先建组，再提交写入并回读核验；失败时按是否可能已写入置为待确认或失败状态
+ * @description 复核预览草稿和服务端基线，必要时先建组，再保存并回读。明确拒绝时保留校验反馈，
+ * 写入超时、回执异常或回读失败时保留待确认状态，下次预览先核对服务端结果。
  * @param {SaveContext} ctx - 保存流程上下文
  * @param {SaveEntry} entry - 待写入的组条目，状态与结果原地更新
  * @returns {Promise<void>} 写入流程完成的 Promise
@@ -96,7 +45,8 @@ export async function commitEntry(ctx: SaveContext, entry: SaveEntry) {
   entry.state = 'saving';
   entry.error = '';
   entry.fieldErrors = undefined;
-  let writing: 'create' | 'save' | undefined;
+  /** 仅记录当前正在等待的写入请求，回读阶段的错误不参与写入拒绝判断。 */
+  let pendingWrite: 'create' | 'save' | undefined;
   try {
     assertValid(ctx, entry);
     // 确认只授权本次预览的写入内容。后续仅能补入 A3 分配的组 ID。
@@ -110,9 +60,9 @@ export async function commitEntry(ctx: SaveContext, entry: SaveEntry) {
       assertValid(ctx, entry);
       // 建组和写规则是两次独立请求。先标记建组结果待确认，避免请求超时后直接重复建组。
       entry.createUnknown = true;
-      writing = 'create';
+      pendingWrite = 'create';
       const group = await source.create(draft.group);
-      writing = undefined;
+      pendingWrite = undefined;
       if (
         !Number.isSafeInteger(group.id) ||
         group.id <= 0 ||
@@ -124,27 +74,30 @@ export async function commitEntry(ctx: SaveContext, entry: SaveEntry) {
       entry.createdId = group.id;
       entry.createdGroup = group;
       entry.createUnknown = false;
+      // 以新建接口返回的能力标记校验 A6-v2 写入条件。
       if (!canEdit(group, ctx.bizId)) throw new Error(t('当前规则组不可编辑或不支持 R2'));
       await checkBase(ctx, entry);
     }
     assertValid(ctx, entry);
-    const body = cloneDeep(entry.reviewed);
-    body.assign_group_id = draft.group.id ?? entry.createdId;
+    /** A6-v2 必须指向已存在的组。对新建草稿补上 A3 返回的真实 ID。 */
+    const assignGroupId = draft.group.id ?? entry.createdId;
+    if (assignGroupId == null) throw new Error(t('规则组归属不一致'));
+    const body: SaveDraftDTO = { ...cloneDeep(entry.reviewed), assign_group_id: assignGroupId };
     entry.attempted = true;
-    writing = 'save';
+    pendingWrite = 'save';
     entry.receipt = await source.save(body);
-    writing = undefined;
+    pendingWrite = undefined;
+    // 回执与实际配置都要核验，读失败时保留 attempted 和现有回执供下次核对。
     if (!entry.receipt) throw new Error(t('保存结果未确认'));
-    const current = await readGroupData(source, body.assign_group_id, t);
+    const current = await readGroupData(source, assignGroupId, t);
     if (!verifyWritten(entry, current)) throw new Error(t('回读结果与草稿不一致'));
     entry.saved = current;
     entry.state = 'confirmed';
   } catch (error) {
-    // 只有写接口本身明确拒绝了参数，才能返回原表单。回读失败仍需核验，不能重发。
-    if (writing) entry.fieldErrors = readFieldErrors(error, entry.change.draft);
-    if (entry.fieldErrors) {
-      if (writing === 'create') entry.createUnknown = false;
-      if (writing === 'save') entry.attempted = false;
+    if (pendingWrite && isWriteRejected(error)) {
+      if (pendingWrite === 'create') entry.createUnknown = false;
+      else entry.attempted = false;
+      entry.fieldErrors = readFieldErrors(error, entry.change.draft);
     }
     entry.state = entry.attempted || entry.createUnknown ? 'uncertain' : 'failed';
     entry.error = errorText(error, t('保存失败，请重试'), entry.change.draft, t);
@@ -225,6 +178,7 @@ export async function previewEntry(ctx: SaveContext, entry: SaveEntry, range: Ti
   entry.fieldErrors = undefined;
   entry.preview = undefined;
   entry.reviewed = undefined;
+  let debugging = false;
   try {
     assertValid(ctx, entry);
     await checkBase(ctx, entry);
@@ -233,12 +187,13 @@ export async function previewEntry(ctx: SaveContext, entry: SaveEntry, range: Ti
     const reviewed = writeDraft(draft);
     // 建组成功后重试，调试要替换已创建的空组。保留原草稿形态，供确认时逐字段核对。
     if (entry.createdId) draft.group.id = entry.createdId;
+    debugging = true;
     entry.preview = await ctx.source.debug(range, draft);
     entry.reviewed = reviewed;
     entry.state = 'ready';
   } catch (error) {
     entry.state = entry.attempted || entry.createUnknown ? 'uncertain' : 'failed';
-    entry.fieldErrors = readFieldErrors(error, entry.change.draft);
+    if (debugging) entry.fieldErrors = readFieldErrors(error, entry.change.draft);
     entry.error = errorText(error, ctx.t('调试失败，请重试'), entry.change.draft, ctx.t);
   }
 }
@@ -349,6 +304,7 @@ async function checkBase(ctx: SaveContext, entry: SaveEntry) {
   ) {
     throw new Error(t('规则已被其他人修改，请重新加载后核对'));
   }
+  // 回读确认服务端仍处于原基线，允许重新预览并等待用户确认后再写入。
   entry.attempted = false;
   entry.receipt = undefined;
 }

@@ -29,19 +29,9 @@ import { Dropdown } from 'bkui-vue';
 
 import { usePopupTrigger } from '../hooks/use-popup-trigger';
 
-import './action-menu.scss';
+import type { MenuItem } from '../typings';
 
-/**
- * 下拉操作菜单的单项配置
- */
-interface MenuItem {
-  /** 菜单项图标类名，与 icon-monitor 组合使用，可选 */
-  icon?: string;
-  /** 菜单项展示文案，同时作为渲染 key，列表内需唯一 */
-  label: string;
-  /** 点击菜单项时执行的回调，由菜单组件在关闭浮层之后调用 */
-  select: () => void;
-}
+import './action-menu.scss';
 
 export default defineComponent({
   name: 'GovernanceActionMenu',
