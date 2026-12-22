@@ -70,8 +70,10 @@ class DynamicSettings:
 
     def _redis_cache_for(self, name):
         """可为个别配置指定同一 Redis 的短超时连接池，其余配置沿用原连接。"""
+        if not self.has_redis_cache:
+            return None
         alias = self._redis_aliases.get(name)
-        return caches[alias] if alias and self.has_redis_cache else self._redis_cache
+        return caches[alias] if alias else self._redis_cache
 
     def serialize(self, value):
         """序列化值（仅用于 Redis）"""
