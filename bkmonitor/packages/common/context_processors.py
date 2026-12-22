@@ -303,7 +303,7 @@ def get_basic_context(
 
     # RUM功能
     if settings.RUM_ENABLED:
-        context["RUM_ACCESS_URL"] = settings.RUM_ACCESS_URL
+        context["RUM_ACCESS_URL"] = settings.RUM_GUIDE_URLS.get("access_url", "")
 
     return context
 

@@ -38,11 +38,13 @@ POST /rum/meta/application/access_info/
 
 - GuideUrl
 
-| 参数名称             | 类型   | 描述                                        |
-|----------------------|--------|---------------------------------------------|
-| `access_url`         | String | 接入指引，对应 `RUM_ACCESS_URL`             |
-| `best_practice`      | String | 最佳实践，对应 `RUM_BEST_PRACTICE_URL`      |
-| `metric_description` | String | 指标说明，对应 `RUM_METRIC_DESCRIPTION_URL` |
+接口从全局配置 `RUM_GUIDE_URLS` 读取以下同名字段。`func_introduction`（产品白皮书）仅用于业务介绍页。
+
+| 参数名称             | 类型   | 描述     |
+|----------------------|--------|----------|
+| `access_url`         | String | 接入指引 |
+| `best_practice`      | String | 最佳实践 |
+| `metric_description` | String | 指标说明 |
 
 ```json
 {

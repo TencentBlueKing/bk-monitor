@@ -16,16 +16,18 @@ def test_access_info_keeps_endpoints_out_of_business_metadata(settings, mocker):
     settings.RUM_REPORT_ENDPOINTS = [
         {"endpoint": " https://collector.example.org/gateway/v1/rum/ ", "alias": " 主入口 "},
     ]
-    settings.RUM_ACCESS_URL = "https://docs.example.org/start"
-    settings.RUM_BEST_PRACTICE_URL = "https://docs.example.org/practice"
-    settings.RUM_METRIC_DESCRIPTION_URL = ""
+    settings.RUM_GUIDE_URLS = {
+        "access_url": "https://docs.example.org/start",
+        "best_practice": "https://docs.example.org/practice",
+        "func_introduction": "https://docs.example.org/intro",
+    }
     mocker.patch.object(GetMetaConfigInfoResource, "get_setup_config_value", return_value=1)
 
     setup = GetMetaConfigInfoResource().request(bk_biz_id=APP["bk_biz_id"])["setup"]
     assert "endpoints" not in setup
     assert setup["guide_url"] == {
-        "access_url": settings.RUM_ACCESS_URL,
-        "best_practice": settings.RUM_BEST_PRACTICE_URL,
+        "access_url": settings.RUM_GUIDE_URLS["access_url"],
+        "best_practice": settings.RUM_GUIDE_URLS["best_practice"],
         "metric_description": "",
     }
     assert GetAccessInfoResource().request(APP) == {

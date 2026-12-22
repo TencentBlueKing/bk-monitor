@@ -265,11 +265,8 @@ class GetApplicationInfoByAppNameResource(ApiAuthResource):
 
 
 def _get_guide_urls() -> dict[str, str]:
-    return {
-        "access_url": settings.RUM_ACCESS_URL,
-        "best_practice": settings.RUM_BEST_PRACTICE_URL,
-        "metric_description": settings.RUM_METRIC_DESCRIPTION_URL,
-    }
+    urls: dict[str, str] = settings.RUM_GUIDE_URLS
+    return {key: urls.get(key, "") for key in ("access_url", "best_practice", "metric_description")}
 
 
 _validate_report_url = URLValidator(schemes=["http", "https"])

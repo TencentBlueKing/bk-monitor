@@ -967,8 +967,13 @@ STANDARD_CONFIGS = OrderedDict(
             ),
         ),
         # RUM
-        ("RUM_ACCESS_URL", slz.CharField(label=_("RUM 接入文档链接"), default="", allow_blank=True)),
-        ("RUM_FUNC_INTRODUCTION_URL", slz.CharField(label=_("RUM产品白皮书"), default="", allow_blank=True)),
+        (
+            "RUM_GUIDE_URLS",
+            slz.DictField(
+                label=_("RUM 文档链接"),
+                default={"access_url": "", "func_introduction": "", "best_practice": "", "metric_description": ""},
+            ),
+        ),
         # RUM新版灰度配置
         ("RUM_BIZ_LIST", slz.ListField(label=_("RUM 新版灰度配置"), default=[])),
         # Profiling 主动采集下发的 bkmonitorbeat 插件版本
