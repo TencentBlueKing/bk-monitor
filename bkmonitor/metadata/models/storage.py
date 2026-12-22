@@ -2962,33 +2962,15 @@ class ESStorage(models.Model, StorageResultTable):
         return body
 
     @property
-    def index_re_v1(self):
-        """获取这个存储的正则匹配内容"""
-        pattern = rf"{self.index_name}_(?P<datetime>\d+)_(?P<index>\d+)"
-        return re.compile(pattern)
-
-    @property
     def index_re_v2(self):
         """获取这个存储的正则匹配内容"""
         pattern = rf"^v2_{self.index_name}_(?P<datetime>\d+)_(?P<index>\d+)$"
         return re.compile(pattern)
 
     @property
-    def index_re_common(self):
-        """获取这个存储的正则匹配内容"""
-        pattern = rf"^(v2_)?{self.index_name}_(?P<datetime>\d+)_(?P<index>\d+)$"
-        return re.compile(pattern)
-
-    @property
     def write_alias_re(self):
         """获取写入别名的正则匹配"""
         pattern = rf"write_(?P<datetime>\d+)_{self.index_name}"
-        return re.compile(pattern)
-
-    @property
-    def old_write_alias_re(self):
-        """获取旧版写入别名的正则匹配"""
-        pattern = rf"{self.index_name}_(?P<datetime>\d+)_write"
         return re.compile(pattern)
 
     @property
@@ -3106,29 +3088,9 @@ class ESStorage(models.Model, StorageResultTable):
     def search_format_v2(self):
         return f"v2_{self.index_name}_*"
 
-    def search_format_v1(self):
-        return f"{self.index_name}_*"
-
-    def index_exist(self, request_timeout: int | None = None):
-        """
-        判断该index是否已经存在,优先v2，随后v1
-        :return: True | False
-        """
-        request_kwargs = {"request_timeout": request_timeout} if request_timeout is not None else {}
-        stat_info_list = self.es_client.indices.stats(self.search_format_v2(), **request_kwargs)
-        for stat_index_name in list(stat_info_list["indices"].keys()):
-            re_result = self.index_re_v2.match(stat_index_name)
-            if re_result:
-                logger.debug("table_id->[%s] found v2 index list->[%s]", self.table_id, str(stat_info_list))
-                return True
-        stat_info_list = self.es_client.indices.stats(self.search_format_v1(), **request_kwargs)
-        for stat_index_name in list(stat_info_list["indices"].keys()):
-            re_result = self.index_re_v1.match(stat_index_name)
-            if re_result:
-                logger.info("table_id->[%s] found v1 index list->[%s]", self.table_id, str(stat_info_list))
-                return True
-        logger.info("table_id->[%s] no index", self.table_id)
-        return False
+    def index_exist(self, request_timeout: int | None = None) -> bool:
+        indices, _ = self.get_index_stats(request_timeout=request_timeout)
+        return bool(indices)
 
     def _get_index_infos(
         self, namespaced: str, request_timeout: int | None = None
@@ -3147,38 +3109,19 @@ class ESStorage(models.Model, StorageResultTable):
             ESNamespacedClientType.INDICES.value: self.es_client.indices.stats,
         }[namespaced]
 
-        # 通配符可能命中索引名前缀更长的其他结果表，需先精确过滤再判断索引版本。
-        for index_version, search_format, index_re in (
-            ("v2", self.search_format_v2(), self.index_re_v2),
-            ("v1", self.search_format_v1(), self.index_re_v1),
-        ):
-            raw_index_info_map: dict[str, dict[str, Any]] = getdata(func(index=search_format, **extra))
-            index_info_map = {
-                index_name: index_info
-                for index_name, index_info in raw_index_info_map.items()
-                if index_re.fullmatch(index_name)
-            }
-            if index_info_map:
-                return index_info_map, index_version
-
-        return {}, ""
+        # 通配符可能命中索引名前缀更长的其他结果表。
+        raw_index_info_map = getdata(func(index=self.search_format_v2(), **extra))
+        index_re = self.index_re_v2
+        indices = {
+            index_name: index_info
+            for index_name, index_info in raw_index_info_map.items()
+            if index_re.fullmatch(index_name)
+        }
+        return indices, "v2" if indices else ""
 
     def get_index_names(self, request_timeout: int | None = None) -> list[str]:
-        index_info_map, index_version = self._get_index_infos(
-            ESNamespacedClientType.CAT.value, request_timeout=request_timeout
-        )
-        if index_version == "v2":
-            index_re = self.index_re_v2
-        else:
-            index_re = self.index_re_v1
-
-        index_names: list[str] = []
-        for index_name in index_info_map:
-            if index_re.match(index_name) is None:
-                logger.warning("index->[%s] is not match re, skipped", index_name)
-                continue
-            index_names.append(index_name)
-        return index_names
+        indices, _ = self._get_index_infos(ESNamespacedClientType.CAT.value, request_timeout=request_timeout)
+        return list(indices)
 
     def get_index_stats(self, request_timeout: int | None = None):
         """
@@ -3213,10 +3156,7 @@ class ESStorage(models.Model, StorageResultTable):
             logger.info("index->[%s] has no index now, will raise a fake not found error", self.index_name)
             raise elasticsearch5.NotFoundError(404, f"index {self.index_name} not found", None)
 
-        if index_version == "v2":
-            index_re = self.index_re_v2
-        else:
-            index_re = self.index_re_v1
+        index_re = self.index_re_v2
 
         # 1.1 判断获取最新的index
         max_index = 0
@@ -3276,16 +3216,13 @@ class ESStorage(models.Model, StorageResultTable):
             "index_version": index_version,
             "datetime_object": max_datetime_object,
             "index": max_index,
-            "size": indices[f"{self.make_index_name(max_datetime_object, max_index, index_version)}"]["primaries"][
-                "store"
-            ]["size_in_bytes"],
+            "size": indices[f"{self.make_index_name(max_datetime_object, max_index)}"]["primaries"]["store"][
+                "size_in_bytes"
+            ],
         }
 
-    def make_index_name(self, datetime_object, index, version):
-        """根据传入的时间和index，创建返回一个index名"""
-        if version == "v2":
-            return f"v2_{self.index_name}_{datetime_object.strftime(self.date_format)}_{index}"
-        return f"{self.index_name}_{datetime_object.strftime(self.date_format)}_{index}"
+    def make_index_name(self, datetime_object, index):
+        return f"v2_{self.index_name}_{datetime_object.strftime(self.date_format)}_{index}"
 
     @retry(stop=stop_after_attempt(3), wait=wait_fixed(2))
     def get_client(self):
@@ -3297,190 +3234,6 @@ class ESStorage(models.Model, StorageResultTable):
     def add_field(self, field):
         """需要修改ES的mapping"""
         pass
-
-    def create_index(self, ahead_time=1440):
-        """
-        创建index，具有提前创建index的能力
-        :param ahead_time: 需要提前创建多少分钟后的index
-        :return: True | raise Exception
-        """
-
-        # 判断如果结果表已经废弃了，那么不再进行index的创建
-        if not ResultTable.objects.filter(
-            table_id=self.table_id, is_enable=True, is_deleted=False, bk_tenant_id=self.bk_tenant_id
-        ).exists():
-            logger.info(
-                "table_id->[%s] under bk_tenant_id->[%s] now is delete or disable, no index will create.",
-                self.table_id,
-                self.bk_tenant_id,
-            )
-            return
-
-        # 同时需要增加判断这个结果表是否可能遗留的自定义事件上报，需要考虑自定义上报已经关闭了
-        try:
-            # 查找发现，1. 这个es存储是归属于自定义事件的，而且 2. 不是在启动且未被删除的，那么不需要创建这个索引
-            event_group = EventGroup.objects.get(table_id=self.table_id, bk_tenant_id=self.bk_tenant_id)
-
-            if (not event_group.is_enable or event_group.is_delete) and event_group.manages_result_table:
-                logger.info(
-                    "table_id->[%s] is belong to event group and is disable or deleted, no index will create",
-                    self.table_id,
-                )
-                return
-
-        except EventGroup.DoesNotExist:
-            # 如果查找失败，那么这个存储是日志平台，而且rt没有被删除或废弃，需要继续建立index
-            logger.info(
-                "table_id->[%s] under bk_tenant_id->[%s] belong to log search, will create it.",
-                self.table_id,
-                self.bk_tenant_id,
-            )
-
-        now_time = self.now
-        now_gap = 0
-
-        # 1. 获取客户端 self.es_client
-        # 统一的将所有【.】分割符改为【_】
-        index_name = self.index_name
-
-        # 3. 遍历创建所有的index
-        # 创建的方式，是从近到远的创建
-        while now_gap <= ahead_time:
-            try:
-                delete_index_list = []
-                current_time = now_time + datetime.timedelta(minutes=now_gap)
-                current_time_str = current_time.strftime(self.date_format)
-
-                current_index_wildcard = f"{self.index_name}_{current_time_str}_*"
-
-                # 获取这个index的大小信息，这是需要兼容判断是否有未来数据写入到index上了
-                stat_info = self.es_client.indices.stats(current_index_wildcard)
-                max_index = -1
-
-                # 判断获取最大的index名字
-                for stat_index_name in list(stat_info["indices"].keys()):
-                    re_result = self.index_re.match(stat_index_name)
-                    if re_result is None:
-                        # 去掉一个整体index的计数
-                        logger.warning(f"index->[{index_name}] is not match re, maybe something go wrong?")
-                        continue
-
-                    current_index_count = int(re_result.group("index"))
-                    if max_index < current_index_count:
-                        max_index = current_index_count
-
-                # 获取现在当前最大的index
-                # 注意，这时候的index有可能是-1的名字，例如：2_test_log_20191112_-1
-                max_index_name = f"{self.index_name}_{current_time_str}_{max_index}"
-
-                # 如果已经存在的index，不必重复创建
-                is_index_exists = self.es_client.indices.exists(index=max_index_name)
-                # 如果一个index是不存在的，则默认需要创建
-                should_create = not is_index_exists
-
-                # 判断index如果是存在的，需要判断：
-                # 1. 是否大小需要进行切片分割
-                # 2. 是否字段有变化，需要进行重建
-                if is_index_exists:
-                    # 判断字段是否一致，如果不一致，需要创建新的删除并创建新的
-                    if not self.is_mapping_same(max_index_name):
-                        logger.info(
-                            f"index->[{max_index_name}] is exists, and field type is not the same as database, "
-                            "will create a new index."
-                        )
-                        should_create = True
-
-                    # 判断大小是否有超限，需要切片
-                    try:
-                        size_in_bytes = stat_info["indices"][max_index_name]["total"]["store"]["size_in_bytes"]
-                    except KeyError:
-                        logger.warning(
-                            f"ops, index->[{max_index_name}] is not exists in stat_info, maybe is not exists?"
-                        )
-                    else:
-                        if size_in_bytes / 1024.0 / 1024.0 / 1024.0 > self.slice_size:
-                            logger.info(
-                                f"index->[{max_index_name}] size->[{size_in_bytes}]bytes now is bigger than slice_size->[{self.slice_size}]GB, will "
-                                "create new one"
-                            )
-                            should_create = True
-
-                # 判断是否需要重建了，不用重建的，直接下一个周期
-                if not should_create:
-                    logger.info(f"index->[{max_index_name}] meet all config, nothing will create.")
-                    # gap的更新在finally进行
-                    continue
-
-                # 如果判断要创建index，需要先判断这个index是否有数据了
-                try:
-                    # 如果是存在数据的，需要创建一个新的index
-                    if self.es_client.count(index=max_index_name).get("count", 0) != 0:
-                        logger.info(f"index->[{max_index_name}] already has data, will keep it and create new index.")
-                        # 有数据的，需要增加index
-                        current_index = f"{index_name}_{current_time_str}_{max_index + 1}"
-                        delete_index_list.append(max_index_name)
-
-                    # 不存在数据的，则删除并重新创建
-                    else:
-                        self.es_client.indices.delete(max_index_name)
-
-                        logger.warning(
-                            f"index->[{max_index_name}] is differ from database config, will be delete and recreated."
-                        )
-                        # 创建的新index，使用已有的最大index名即可
-                        # 此处可以保留已有的别名配置，不用删除
-                        current_index = max_index_name
-
-                except (elasticsearch5.NotFoundError, elasticsearch.NotFoundError, elasticsearch6.NotFoundError):
-                    # 很可能是0号或者-1号的index没有创建，所以判断count不存在
-                    logger.warning("index->[{}] may not exists, cannot found count? will create new one.")
-                    # 看下是否-1的index，需要调整为0的
-                    current_index = f"{index_name}_{current_time_str}_0" if max_index == -1 else max_index_name
-
-                # 创建索引需要增加一个请求超时的防御
-                logger.info(f"index->[{index_name}] trying to create, index_body->[{self.index_body}]")
-                try:
-                    response = self._create_index_with_retry(current_index)
-                    metrics.LOG_INDEX_ROTATE_TOTAL.labels(
-                        table_id=self.table_id, storage_cluster_id=self.storage_cluster_id, status="SUCCESS"
-                    ).inc()
-                    logger.info(f"index->[{index_name}] now is created, response->[{response}]")
-                except Exception as e:  # pylint: disable=broad-except
-                    # 统一处理所有异常，区分RetryError和其他异常的错误信息
-                    error_msg = e.__cause__ if isinstance(e, RetryError) else e
-                    logger.error(
-                        "create_index: table_id->[%s] failed to create index,error->[%s]", self.table_id, error_msg
-                    )
-                    metrics.LOG_INDEX_ROTATE_TOTAL.labels(
-                        table_id=self.table_id, storage_cluster_id=self.storage_cluster_id, status="FAILED"
-                    ).inc()
-                    raise  # 重新抛出原异常，保留堆栈信息
-
-                # 需要将对应的别名指向这个新建的index
-                # 新旧类型的alias都会创建，防止transfer未更新导致异常
-                new_current_alias_name = f"write_{current_time_str}_{index_name}"
-                old_current_alias_name = f"{index_name}_{current_time_str}_write"
-
-                self.es_client.indices.put_alias(index=current_index, name=new_current_alias_name)
-                self.es_client.indices.put_alias(index=current_index, name=old_current_alias_name)
-
-                logger.info(
-                    f"index->[{current_index}] now has write alias->[{new_current_alias_name} | {old_current_alias_name}]"
-                )
-
-                # 清理别名
-                if len(delete_index_list) != 0:
-                    self.es_client.indices.delete_alias(index=",".join(delete_index_list), name=old_current_alias_name)
-                    self.es_client.indices.delete_alias(index=",".join(delete_index_list), name=new_current_alias_name)
-                    logger.info(
-                        f"index->[{delete_index_list}] has delete relation to alias->[{old_current_alias_name} | {new_current_alias_name}]"
-                    )
-
-            finally:
-                logger.info(f"all operations for index->[{self.table_id}] gap->[{now_gap}] now is done.")
-                now_gap += self.slice_gap
-
-        return True
 
     @classmethod
     def move_last_day_write_alias(cls, es_storage: Self, force_move: bool = False, dry_run: bool = False):
@@ -3507,7 +3260,10 @@ class ESStorage(models.Model, StorageResultTable):
             dry_run: 是否只进行模拟，不实际执行操作
         """
         # 确定最新的索引名称
-        latest_index_name = sorted(es_storage.get_index_names())[-1]
+        index_names = es_storage.get_index_names()
+        if not index_names:
+            return
+        latest_index_name = max(index_names)
 
         # 确定前一天的读写别名
         last_datetime_object = es_storage.now - datetime.timedelta(minutes=1440)
@@ -3582,9 +3338,7 @@ class ESStorage(models.Model, StorageResultTable):
 
         # 1.获取并组装当前最新的索引信息（索引名称、时间）
         current_index_info = self.current_index_info()
-        last_index_name = self.make_index_name(
-            current_index_info["datetime_object"], current_index_info["index"], current_index_info["index_version"]
-        )
+        last_index_name = self.make_index_name(current_index_info["datetime_object"], current_index_info["index"])
         logger.info(
             "create_or_update_aliases: current_index_info->[%s], last_index_name->[%s]",
             current_index_info,
@@ -3658,8 +3412,9 @@ class ESStorage(models.Model, StorageResultTable):
                         last_index_name,
                     )
                     # 将索引赋值为上次的已就绪索引,为下一轮次作准备
-                    if index_list:
-                        last_index_name = list(index_list)[-1]
+                    ready_indices = [index for index in index_list if self.index_re_v2.fullmatch(index)]
+                    if ready_indices:
+                        last_index_name = ready_indices[-1]
                         logger.info(
                             "create_or_update_aliases: table_id->[%s] will use index->[%s] for next round.",
                             self.table_id,
@@ -3853,7 +3608,7 @@ class ESStorage(models.Model, StorageResultTable):
 
         logger.info("create_index_v2: table_id->[%s] start to create index", self.table_id)
         now_datetime_object = self.now
-        new_index_name = self.make_index_name(now_datetime_object, 0, "v2")
+        new_index_name = self.make_index_name(now_datetime_object, 0)
         # 创建index
         logger.info("create_index_v2: table_id->[%s] start to create index->[%s]", self.table_id, new_index_name)
         try:
@@ -3904,9 +3659,7 @@ class ESStorage(models.Model, StorageResultTable):
         try:
             # 3.1 正常获取并组装当前最新的index信息
             current_index_info = self.current_index_info()
-            last_index_name = self.make_index_name(
-                current_index_info["datetime_object"], current_index_info["index"], current_index_info["index_version"]
-            )
+            last_index_name = self.make_index_name(current_index_info["datetime_object"], current_index_info["index"])
             index_size_in_byte = current_index_info["size"]
 
             logger.info(
@@ -3924,9 +3677,7 @@ class ESStorage(models.Model, StorageResultTable):
             )
             return self.create_index_v2()
 
-        # 4. 兼容旧任务，将不合理的超前index清理掉
-        # 如果最新时间超前了，要对应处理一下,通常发生在旧任务应用新的es代码过程中
-        # 循环处理，以应对预留时间被手动加长,导致超前index有多个的场景
+        # 4. 先清理时间超前的索引，再判断是否需要轮转。
         while now_datetime_object < current_index_info["datetime_object"]:
             # 4.1. 清理超前时间的index
             logger.info(
@@ -3937,9 +3688,7 @@ class ESStorage(models.Model, StorageResultTable):
             self.es_client.indices.delete(index=last_index_name)
             # 重新获取最新的index，这里没做防护，默认存在超前的index，就一定存在不超前的可用index
             current_index_info = self.current_index_info()
-            last_index_name = self.make_index_name(
-                current_index_info["datetime_object"], current_index_info["index"], current_index_info["index_version"]
-            )
+            last_index_name = self.make_index_name(current_index_info["datetime_object"], current_index_info["index"])
 
         should_create = self._should_create_index(force_rotate=force_rotate)
         logger.info("update_index_v2: table_id->[%s] should_create->[%s]", self.table_id, should_create)
@@ -3961,7 +3710,7 @@ class ESStorage(models.Model, StorageResultTable):
         if now_datetime_object.strftime(self.date_format) == current_index_info["datetime_object"].strftime(
             self.date_format
         ):
-            alias_list = self.es_client.indices.get_alias(index=f"*{self.index_name}_*_*")
+            alias_list = self.es_client.indices.get_alias(index=self.search_format_v2())
             filter_result = self.group_expired_alias(alias_list, self.retention)
             bounded_not_expired_alias_length = len(filter_result[last_index_name]["not_expired_alias"])
 
@@ -3999,7 +3748,7 @@ class ESStorage(models.Model, StorageResultTable):
                 )
 
         # 7. 但凡涉及到index新增，都使用v2版本的格式
-        new_index_name = self.make_index_name(now_datetime_object, new_index, "v2")
+        new_index_name = self.make_index_name(now_datetime_object, new_index)
         logger.info("update_index_v2: table_id->[%s] will create new index->[%s]", self.table_id, new_index_name)
 
         # 8. 创建新的index,添加重试机制
@@ -4033,9 +3782,7 @@ class ESStorage(models.Model, StorageResultTable):
         """
         try:
             current_index_info = self.current_index_info()
-            last_index_name = self.make_index_name(
-                current_index_info["datetime_object"], current_index_info["index"], current_index_info["index_version"]
-            )
+            last_index_name = self.make_index_name(current_index_info["datetime_object"], current_index_info["index"])
             index_size_in_byte = current_index_info["size"]
 
             logger.info(
@@ -4260,80 +4007,11 @@ class ESStorage(models.Model, StorageResultTable):
             )
             raise
 
-    def clean_index(self):
-        """
-        清理过期index的操作
-        :return: int(清理的index个数) | raise Exception
-        """
-        # 1. 计算获取当前超时时间节点
-        expired_datetime_point = self.now - datetime.timedelta(days=self.retention)
-        logger.debug(
-            f"going to clean table->[{self.table_id}] es storage index, expired time is->[{expired_datetime_point.strftime(self.date_format)}]"
-        )
-
-        # 2. 获取这个table_id相关的所有index名字
-        index_list = self.es_client.indices.get(f"{self.index_name}*")
-        delete_count = 0
-
-        # 3. 遍历所有的index
-        for index_name in list(index_list.keys()):
-            # 获取这个index对应的时间内容，并反序列到datetime对象
-            result = self.index_re.match(index_name)
-            # 如果拿不到正则的匹配成功，需要跳过
-            if result is None:
-                logger.warning(
-                    f"table_id->[{self.table_id}] got index->[{index_name}] which is not match index_re, something go wrong?"
-                )
-                continue
-
-            # 需要将时间字符串反序列化为datetime object
-            datetime_str = result.group("datetime")
-            try:
-                index_datetime_object = datetime.datetime.strptime(datetime_str, self.date_format)
-            except ValueError:
-                logger.error(
-                    f"table_id->[{self.table_id}] got index->[{index_name}] with datetime_str->[{datetime_str}] which is not match date_format->"
-                    f"[{self.date_format}], something go wrong?"
-                )
-                continue
-
-            # 判断datetime是否已经小于时间节点
-            if index_datetime_object > expired_datetime_point:
-                # 未小于，放过他
-                logger.info(
-                    f"table_id->[{self.table_id}] got index->[{index_name}] which still available, clean later?"
-                )
-                continue
-
-            # 如果小于时间节点，需要将index清理
-            self.es_client.indices.delete(index_name)
-            logger.info(
-                f"table_id->[{self.table_id}] now has delete index_name->[{index_name}] for datetime->[{datetime_str}]"
-            )
-            delete_count += 1
-
-        logging.info(f"table_id->[{self.table_id}] clean es index success with count->[{delete_count}]")
-        return delete_count
-
     def get_alias_datetime_str(self, alias_name):
-        # 判断是否是需要的格式
-        # write_xxx
-        alias_write_re = self.write_alias_re
-        # xxx_read
-        alias_read_re = self.read_alias_re
-        # xxx_write
-        old_write_alias_re = self.old_write_alias_re
-
-        # 匹配并获取时间字符串
-        write_result = alias_write_re.match(alias_name)
-        if write_result is not None:
-            return write_result.group("datetime")
-        read_result = alias_read_re.match(alias_name)
-        if read_result is not None:
-            return read_result.group("datetime")
-        old_write_result = old_write_alias_re.match(alias_name)
-        if old_write_result is not None:
-            return old_write_result.group("datetime")
+        for alias_re in (self.write_alias_re, self.read_alias_re):
+            match = alias_re.fullmatch(alias_name)
+            if match:
+                return match.group("datetime")
         return ""
 
     def clean_index_v2(self):
@@ -4376,7 +4054,7 @@ class ESStorage(models.Model, StorageResultTable):
                 long_term_storage_indices = []
 
         # 获取所有的写入别名
-        alias_list = self.es_client.indices.get_alias(index=f"*{self.index_name}_*_*")
+        alias_list = self.es_client.indices.get_alias(index=self.search_format_v2())
 
         # 获取当前日期的字符串
         now_datetime_str = self.now.strftime(self.date_format)
@@ -4550,7 +4228,7 @@ class ESStorage(models.Model, StorageResultTable):
 
             # 获取该集群的所有写入别名
             try:
-                alias_list = es_client.indices.get_alias(index=f"*{self.index_name}_*_*")
+                alias_list = es_client.indices.get_alias(index=self.search_format_v2())
             except Exception as e:  # pylint: disable=broad-except
                 logger.error(
                     "clean_history_es_index:table_id->[%s] failed to get aliases for cluster_id->[%s]: %s",
@@ -4839,7 +4517,7 @@ class ESStorage(models.Model, StorageResultTable):
         if start_time is not None and start_time > end_time:
             raise ValueError("start_time must not exceed end_time")
 
-        index_pattern = f"{self.index_name}*"
+        index_pattern = self.search_format_v2() if self.need_create_index else f"{self.index_name}*"
         query = None
         if start_time is not None:
             query = {"range": {time_field: {"gte": start_time, "lte": end_time, "format": "epoch_second"}}}
@@ -4899,9 +4577,9 @@ class ESStorage(models.Model, StorageResultTable):
 
         filter_result = {}
 
+        index_re = self.index_re_v2
         for index_name, alias_info in alias_list.items():
-            # 不处理回溯索引
-            if index_name.startswith(self.restore_index_prefix):
+            if index_name.startswith(self.restore_index_prefix) or not index_re.fullmatch(index_name):
                 continue
 
             expired_alias = []
@@ -4989,7 +4667,7 @@ class ESStorage(models.Model, StorageResultTable):
         allocation_type = warm_phase_settings["allocation_type"]
 
         # 获取索引对应的别名
-        alias_list = self.es_client.indices.get_alias(index=f"*{self.index_name}_*_*")
+        alias_list = self.es_client.indices.get_alias(index=self.search_format_v2())
 
         filter_result = self.group_expired_alias(alias_list, self.warm_phase_days, need_delay_delete_alias=False)
 
@@ -5076,7 +4754,7 @@ class ESStorage(models.Model, StorageResultTable):
                 "get_index_info: table_id->[%s],try to get index details for index->[%s]", self.table_id, index_name
             )
 
-            alias_list = self.es_client.indices.get_alias(index=f"*{self.index_name}_*_*")  # 采集项别名信息
+            alias_list = self.es_client.indices.get_alias(index=self.search_format_v2())  # 采集项别名信息
             filter_result = self.group_expired_alias(alias_list, self.retention)
 
             # 索引关联别名信息 {'expired_alias':[],'not_expired_alias':[]}
@@ -5203,7 +4881,7 @@ class ESStorage(models.Model, StorageResultTable):
         return f"{index}_snapshot_{datetime.strftime(self.snapshot_date_format)}"
 
     def expired_index(self):
-        alias_list = self.es_client.indices.get_alias(index=f"*{self.index_name}_*_*")
+        alias_list = self.es_client.indices.get_alias(index=self.search_format_v2())
         expired_index_info = self.group_expired_alias(alias_list, self.retention)
         ret = []
 
@@ -5220,7 +4898,7 @@ class ESStorage(models.Model, StorageResultTable):
         """
         logger.info("get_activated_index_list:try to get activate index list for table_id->[%s]", self.table_id)
         try:
-            alias_list = self.es_client.indices.get_alias(index=f"*{self.index_name}_*_*")
+            alias_list = self.es_client.indices.get_alias(index=self.search_format_v2())
         except Exception as e:  # pylint: disable=broad-except
             logger.error(
                 "get_activate_index_list:table_id->[%s],failed to get alias_list,error->[%s] ,try again later",

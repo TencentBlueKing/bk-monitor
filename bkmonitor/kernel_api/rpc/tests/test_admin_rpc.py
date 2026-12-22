@@ -958,9 +958,7 @@ def test_space_es_usage_builds_exact_table_index_patterns():
 
     assert patterns == [
         "v2_2_bklog_demo_*",
-        "2_bklog_demo_*",
         "v2_space_4779_bklog_demo_*",
-        "space_4779_bklog_demo_*",
     ]
 
 
@@ -1009,11 +1007,11 @@ def test_space_es_usage_cluster_aggregates_physical_storage_rows():
     assert warnings == []
     assert "role" not in payload
     assert payload["summary"]["storage_count"] == 2
-    assert payload["summary"]["index_count"] == 2
-    assert payload["summary"]["docs_count"] == 15
-    assert payload["summary"]["store_size_bytes"] == 1536
-    assert payload["summary"]["shards"] == 5
-    assert payload["summary"]["health_counts"] == {"green": 1, "yellow": 1}
+    assert payload["summary"]["index_count"] == 1
+    assert payload["summary"]["docs_count"] == 10
+    assert payload["summary"]["store_size_bytes"] == 1024
+    assert payload["summary"]["shards"] == 4
+    assert payload["summary"]["health_counts"] == {"green": 1}
     assert storages_by_table["2_bklog.demo"]["role"] == "current"
     assert storages_by_table["2_bklog.demo"]["summary"]["index_count"] == 1
     assert storages_by_table["2_bklog.legacy"]["role"] == "historical"
@@ -1045,7 +1043,7 @@ def test_space_es_usage_query_skips_failed_chunks_without_fallback(monkeypatch):
 
     assert rows == []
     assert warnings[0]["code"] == "SPACE_ES_USAGE_INDEX_QUERY_FAILED"
-    assert calls[0]["index"] == "v2_2_bklog_demo_*,2_bklog_demo_*"
+    assert calls[0]["index"] == "v2_2_bklog_demo_*"
     assert calls[0]["index"] != "*"
 
 
@@ -2722,9 +2720,9 @@ def test_es_analysis_storage_queryset_includes_historical_cluster_records(monkey
     assert es_queryset.ordering == ("table_id",)
 
 
-def test_es_analysis_index_base_parses_v1_and_v2_physical_index_names():
+def test_es_analysis_index_base_only_parses_v2_physical_index_names():
     assert _parse_es_analysis_index_base("v2_2_bklog_demo_2026060612_0") == "2_bklog_demo"
-    assert _parse_es_analysis_index_base("2_bklog_demo_2026060612_0") == "2_bklog_demo"
+    assert _parse_es_analysis_index_base("2_bklog_demo_2026060612_0") is None
     assert _parse_es_analysis_index_base(".security-7") is None
 
 
@@ -2782,7 +2780,7 @@ def test_es_analysis_ambiguous_base_index_goes_to_other_with_warning():
     )
 
     item = _serialize_es_analysis_index_row(
-        {"index": "2_a_b_2026060612_0", "store.size": "2048"},
+        {"index": "v2_2_a_b_2026060612_0", "store.size": "2048"},
         storage_by_base,
         ambiguous_bases,
     )
@@ -2962,7 +2960,6 @@ def test_es_storage_runtime_overview_uses_selected_runtime_cluster_without_mutat
         index_set="system_cpu",
         need_create_index=True,
         search_format_v2=lambda: "v2_system_cpu_*",
-        search_format_v1=lambda: "system_cpu_*",
     )
     runtime_cluster = SimpleNamespace(
         cluster_id=11,

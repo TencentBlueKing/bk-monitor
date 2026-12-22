@@ -931,7 +931,7 @@ def _build_es_index_check(es_storage: models.ESStorage) -> dict[str, Any]:
         result["index_version"] = index_version
 
         if index_version:
-            index_pattern = es_storage.search_format_v2() if index_version == "v2" else es_storage.search_format_v1()
+            index_pattern = es_storage.search_format_v2()
             alias_info = es_storage.es_client.indices.get(index=index_pattern)
         else:
             alias_info = {}
@@ -966,7 +966,6 @@ def _build_es_index_check(es_storage: models.ESStorage) -> dict[str, Any]:
         latest_index_name = es_storage.make_index_name(
             current_index_info["datetime_object"],
             current_index_info["index"],
-            current_index_info["index_version"],
         )
         result["current_index"] = {
             "index_name": latest_index_name,

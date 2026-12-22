@@ -39,7 +39,13 @@ class TestTargetValues(unittest.TestCase):
     def make_storage(self, version=7, indices=None):
         client = Mock()
         client.indices.get.return_value = {"events_a": {}, "events_b": {}} if indices is None else indices
-        return SimpleNamespace(es_client=client, index_name="events", es_version=version)
+        return SimpleNamespace(
+            es_client=client,
+            index_name="events",
+            es_version=version,
+            need_create_index=True,
+            search_format_v2=lambda: "v2_events_*",
+        )
 
     def test_composite_pages_exceed_terms_limit_and_preserve_cursor(self):
         instance = self.make_storage()
@@ -66,7 +72,7 @@ class TestTargetValues(unittest.TestCase):
         self.assertEqual(len(calls), 12)
         instance.es_client.indices.get.assert_not_called()
         for call in calls:
-            self.assertEqual(call["index"], "events*")
+            self.assertEqual(call["index"], "v2_events_*")
             self.assertEqual(
                 call["body"]["query"], {"range": {"event_time": {"gte": 100, "lte": 200, "format": "epoch_second"}}}
             )
