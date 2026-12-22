@@ -54,7 +54,7 @@ MAX_CONF_BYTES=65536
 MAX_WARN_BYTES=262144
 MAX_INFO_BYTES=262144
 MAX_SCAN_CANDIDATES=16
-MAX_PROC_SCAN=2048
+MAX_PROC_SCAN=20000
 MAX_SYMLINK_HOPS=16
 
 output_used_bytes=0
@@ -389,12 +389,16 @@ emit_host_tail_blob() {
 extract_log_dir_from_conf() {
     conf_file=$1
     awk '
-        match($0, /"(log|log_path)"[[:space:]]*:[[:space:]]*"([^"]+)"/) {
-            val = substr($0, RSTART, RLENGTH)
-            sub(/^"(log|log_path)"[[:space:]]*:[[:space:]]*"/, "", val)
-            sub(/"$/, "", val)
-            if (length(val) > 0) {
-                print val
+        {
+            line = $0
+            while (match(line, /"(log|log_path)"[[:space:]]*:[[:space:]]*"([^"]+)"/)) {
+                val = substr(line, RSTART, RLENGTH)
+                sub(/^"(log|log_path)"[[:space:]]*:[[:space:]]*"/, "", val)
+                sub(/"$/, "", val)
+                if (length(val) > 0) {
+                    print val
+                }
+                line = substr(line, RSTART + RLENGTH)
             }
         }
     ' "$conf_file" 2>/dev/null
@@ -438,42 +442,57 @@ derive_agent_dir_from_conf() {
 
 discover_gse_agent_process() {
     # Inspect host /proc read-only to find the active gse_agent process and its config/exe paths.
+    # Uses zero-fork /proc/<pid>/comm pre-filtering when available so busy K8s nodes scan fast
+    # without missing high-PID processes, and prefers a process with a verified -f/--config file.
     proc_root="${prefix}/proc"
     if [ ! -d "$proc_root" ]; then
         return 0
     fi
     scanned=0
+    fallback_pid=""
+    fallback_exe=""
+    fallback_cwd=""
+    fallback_conf_logical=""
+
     for proc_dir in "$proc_root"/[0-9]*; do
         [ -r "$proc_dir/cmdline" ] || continue
         scanned=$((scanned + 1))
         if [ "$scanned" -gt "$MAX_PROC_SCAN" ]; then
             break
         fi
+        if [ -r "$proc_dir/comm" ]; then
+            comm=""
+            IFS= read -r comm < "$proc_dir/comm" 2>/dev/null || true
+            case "$comm" in
+                gse_agent|bk-gse-agent) ;;
+                *) continue ;;
+            esac
+        fi
         argv=$(tr '\000' '\n' < "$proc_dir/cmdline" 2>/dev/null || true)
         [ -n "$argv" ] || continue
         first=$(printf '%s\n' "$argv" | sed -n '1p')
         case "$first" in
             gse_agent|*/gse_agent)
-                proc_pid=${proc_dir##*/}
-                proc_exe=$(readlink "$proc_dir/exe" 2>/dev/null || true)
-                proc_exe=${proc_exe% (deleted)}
-                proc_cwd=$(readlink "$proc_dir/cwd" 2>/dev/null || true)
+                cand_pid=${proc_dir##*/}
+                cand_exe=$(readlink "$proc_dir/exe" 2>/dev/null || true)
+                cand_exe=${cand_exe%" (deleted)"}
+                cand_cwd=$(readlink "$proc_dir/cwd" 2>/dev/null || true)
                 prev=""
-                proc_conf_arg=""
+                cand_conf_arg=""
                 while IFS= read -r arg; do
                     case "$prev" in
                         -f|--config)
-                            proc_conf_arg=$arg
+                            cand_conf_arg=$arg
                             break
                             ;;
                     esac
                     case "$arg" in
                         -f=*)
-                            proc_conf_arg=${arg#-f=}
+                            cand_conf_arg=${arg#-f=}
                             break
                             ;;
                         --config=*)
-                            proc_conf_arg=${arg#--config=}
+                            cand_conf_arg=${arg#--config=}
                             break
                             ;;
                     esac
@@ -481,30 +500,53 @@ discover_gse_agent_process() {
                 done <<EOF
 $argv
 EOF
-                if [ -z "$proc_exe" ]; then
+                if [ -z "$cand_exe" ]; then
                     case "$first" in
-                        /*) proc_exe=$first ;;
+                        /*) cand_exe=$first ;;
                     esac
                 fi
-                if [ -n "$proc_conf_arg" ]; then
-                    case "$proc_conf_arg" in
+                cand_conf_logical=""
+                if [ -n "$cand_conf_arg" ]; then
+                    case "$cand_conf_arg" in
                         /*)
-                            proc_conf_logical=$proc_conf_arg
+                            cand_conf_logical=$cand_conf_arg
                             ;;
                         *)
-                            if [ -n "$proc_cwd" ]; then
-                                proc_conf_logical="${proc_cwd%/}/$proc_conf_arg"
-                            elif [ -n "$proc_exe" ]; then
-                                proc_exe_dir=$(dirname "$proc_exe" 2>/dev/null || true)
-                                proc_conf_logical="${proc_exe_dir%/}/$proc_conf_arg"
+                            if [ -n "$cand_cwd" ]; then
+                                cand_conf_logical="${cand_cwd%/}/$cand_conf_arg"
+                            elif [ -n "$cand_exe" ]; then
+                                cand_exe_dir=$(dirname "$cand_exe" 2>/dev/null || true)
+                                cand_conf_logical="${cand_exe_dir%/}/$cand_conf_arg"
                             fi
                             ;;
                     esac
                 fi
-                break
+                if [ -n "$cand_conf_logical" ]; then
+                    cand_host_conf=$(join_host_path "$cand_conf_logical")
+                    if [ -e "$cand_host_conf" ] || [ -L "$cand_host_conf" ] || resolve_safe_host_path "$cand_host_conf" >/dev/null 2>&1; then
+                        proc_pid=$cand_pid
+                        proc_exe=$cand_exe
+                        proc_cwd=$cand_cwd
+                        proc_conf_logical=$cand_conf_logical
+                        return 0
+                    fi
+                fi
+                if [ -z "$fallback_pid" ]; then
+                    fallback_pid=$cand_pid
+                    fallback_exe=$cand_exe
+                    fallback_cwd=$cand_cwd
+                    fallback_conf_logical=$cand_conf_logical
+                fi
                 ;;
         esac
     done
+
+    if [ -z "$proc_pid" ] && [ -n "$fallback_pid" ]; then
+        proc_pid=$fallback_pid
+        proc_exe=$fallback_exe
+        proc_cwd=$fallback_cwd
+        proc_conf_logical=$fallback_conf_logical
+    fi
 }
 
 emit_kv "protocol" "$PROTOCOL"
@@ -628,15 +670,18 @@ configured_log_dirs=""
 conf_agent_dir=""
 if [ -n "$conf_selected" ]; then
     emit_kv "conf_path" "$conf_selected"
-    conf_logical=$(to_logical_host_path "$conf_selected" 2>/dev/null || true)
-    if [ -n "$conf_logical" ]; then
-        conf_agent_dir=$(derive_agent_dir_from_conf "$conf_logical")
-    fi
     if emit_host_head_blob "gse_agent_conf" "$conf_selected" "$MAX_CONF_BYTES"; then
         resolved_conf=$(resolve_safe_host_file "$conf_selected" 2>/dev/null || true)
         if [ -n "$resolved_conf" ] && [ -r "$resolved_conf" ]; then
             configured_log_dirs=$(extract_log_dir_from_conf "$resolved_conf" || true)
+            conf_logical=$(to_logical_host_path "$resolved_conf" 2>/dev/null || true)
         fi
+    fi
+    if [ -z "${conf_logical-}" ]; then
+        conf_logical=$(to_logical_host_path "$conf_selected" 2>/dev/null || true)
+    fi
+    if [ -n "${conf_logical-}" ]; then
+        conf_agent_dir=$(derive_agent_dir_from_conf "$conf_logical")
     fi
 else
     emit_kv "gse_agent_conf.unavailable" "not_found"

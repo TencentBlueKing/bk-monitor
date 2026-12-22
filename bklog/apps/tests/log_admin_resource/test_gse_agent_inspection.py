@@ -470,6 +470,77 @@ class GseAgentShellProbeAndParserTest(SimpleTestCase):
                 [{"endpoint": "127.0.0.30:28625", "count": 1}],
             )
 
+    def test_shell_probe_prefers_process_with_valid_config_and_parses_single_line_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Unrelated process filtered out by /proc/<pid>/comm.
+            (root / "proc/50").mkdir(parents=True)
+            (root / "proc/50/comm").write_text("nginx\n", encoding="utf-8")
+            (root / "proc/50/cmdline").write_bytes(b"/usr/sbin/nginx\x00")
+
+            # Earlier gse_agent worker without -f must NOT short-circuit discovery.
+            (root / "proc/100").mkdir(parents=True)
+            (root / "proc/100/comm").write_text("gse_agent\n", encoding="utf-8")
+            (root / "proc/100/cmdline").write_bytes(b"gse_agent\x00")
+
+            # High-PID master gse_agent with valid -f pointing to a single-line minified JSON config.
+            conf_dir = root / "srv/min_gse/agent/etc"
+            real_logs = root / "custom_logs"
+            (root / "tmp/empty").mkdir(parents=True)
+            conf_dir.mkdir(parents=True)
+            real_logs.mkdir(parents=True)
+            (root / "proc/9900").mkdir(parents=True)
+            (root / "proc/9900/comm").write_text("gse_agent\n", encoding="utf-8")
+            (root / "proc/9900/cmdline").write_bytes(
+                b"/srv/min_gse/agent/bin/gse_agent\x00-f\x00/srv/min_gse/agent/etc/gse_agent.conf\x00"
+            )
+            (conf_dir / "gse_agent.conf").write_text(
+                '{"plugin":{"log":"/tmp/empty"},"log":"/custom_logs","cloud_id":5}\n',
+                encoding="utf-8",
+            )
+            (real_logs / "bk-gse-agent-system.WARN").write_text(
+                "W1217 14:06:51.000 40001 data_connection.cc:215] [data-connection] make reconnect now. "
+                "peer 127.0.0.21:28625 keepalive-duration(82000ms), max-timeout(75000ms), reconnect(0)\n",
+                encoding="utf-8",
+            )
+
+            proc = _run_shell_probe_against_temp_root(root)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            probe = build_gse_agent_probe_evidence(parse_and_validate_gse_agent_probe_output(proc.stdout))
+
+            self.assertEqual(probe["status"], "success")
+            self.assertEqual(probe["evidence"]["discovery"]["gse_agent_pid"], 9900)
+            self.assertEqual(probe["evidence"]["discovery"]["conf_source"], "process_argument")
+            self.assertEqual(
+                probe["evidence"]["warn_log"]["summary"]["reconnect_endpoint_counts"],
+                [{"endpoint": "127.0.0.21:28625", "count": 1}],
+            )
+
+    def test_shell_probe_derives_agent_logs_from_symlinked_config_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real_etc = root / "srv/real_gse/agent/etc"
+            real_logs = root / "srv/real_gse/agent/logs"
+            etc_gse = root / "etc/gse"
+            real_etc.mkdir(parents=True)
+            real_logs.mkdir(parents=True)
+            etc_gse.mkdir(parents=True)
+
+            # Config has no explicit "log" key; /etc/gse/gse_agent.conf symlinks to real_etc.
+            (real_etc / "gse_agent.conf").write_text('{"cloud_id": 8}\n', encoding="utf-8")
+            os.symlink("/srv/real_gse/agent/etc/gse_agent.conf", etc_gse / "gse_agent.conf")
+            (real_logs / "bk-gse-agent-system.INFO").write_text(
+                "I1217 14:06:30.000 50001 data_connection.cc:100] [data-connection] heartbeat ok 127.0.0.22:28625\n",
+                encoding="utf-8",
+            )
+
+            proc = _run_shell_probe_against_temp_root(root)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            probe = build_gse_agent_probe_evidence(parse_and_validate_gse_agent_probe_output(proc.stdout))
+
+            self.assertEqual(probe["status"], "success")
+            self.assertEqual(probe["evidence"]["info_log"]["summary"]["distinct_endpoints"], ["127.0.0.22:28625"])
+
 
 @override_settings(CACHES=TEST_CACHES)
 class K8sAndHostGseAgentIntegrationTest(SimpleTestCase):
