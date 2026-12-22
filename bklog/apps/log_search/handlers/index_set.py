@@ -660,16 +660,20 @@ class IndexSetHandler(APIModel):
         暂停索引集
         """
         index_set = LogIndexSet.objects.get(index_set_id=self.index_set_id)
-        index_set.is_active = False
-        index_set.save()
+        if index_set.is_active:
+            index_set.is_active = False
+            index_set.save()
+            BaseIndexSetHandler.schedule_sync_router_by_ids(index_set.get_parent_index_set_ids())
 
     def start(self):
         """
         启动索引集
         """
         index_set = LogIndexSet.objects.get(index_set_id=self.index_set_id)
-        index_set.is_active = True
-        index_set.save()
+        if not index_set.is_active:
+            index_set.is_active = True
+            index_set.save()
+            BaseIndexSetHandler.schedule_sync_router_by_ids(index_set.get_parent_index_set_ids())
 
     def add_index(
         self,
@@ -1631,6 +1635,9 @@ class IndexSetHandler(APIModel):
 
             self.data.query_alias_settings = alias_settings
             self.data.save()
+            if self.data.is_group:
+                BaseIndexSetHandler.schedule_sync_router_by_ids([self.index_set_id])
+                return {"index_set_id": self.index_set_id}
             objs = self.data.get_log_index_set_data()
             collector_rts = list(CollectorConfig.objects.filter(is_nanos=True).values_list("table_id", flat=True))
             for obj in objs:
@@ -2250,6 +2257,13 @@ class BaseIndexSetHandler:
         if not isinstance(index_sets, list):
             index_sets = [index_sets]
 
+        # 成员和别名的变更都经由组路由同步，聚类路由另在事务提交后刷新。
+        group_ids = [item.index_set_id for item in index_sets if item.is_group]
+        if group_ids:
+            from apps.log_clustering.handlers.group import schedule_group_clustering_route_sync
+
+            schedule_group_clustering_route_sync(group_ids)
+
         # data_label -> index_set，用于把并发写入的失败归因回具体索引集
         routed_index_sets = {}
         failed_platform_index_set_ids = set()
@@ -2320,13 +2334,21 @@ class BaseIndexSetHandler:
                             params=request_params,
                         )
                         routed_index_sets[data_label] = index_set
-                # 按路由维度独立清理（通过 on_commit 延后至事务提交后执行，避免外层事务回滚导致父索引组丢路由）：
-                # 1. 默认与分析路由均无任何子表时，清理该索引集/索引组的全部路由；
-                # 2. 仅默认路由为空、分析路由仍有效时，仅清理默认及衍生聚类/Pattern 路由，保留 _analysis；
-                # 3. 混合索引组默认路由非空、但分析路由已清空时，仅清理 _analysis，保留默认路由。
-                if not default_has_tables and not analysis_has_tables:
+                # 索引组的聚类路由由告警清理流程接管。
+                if index_set.is_group:
+                    empty_labels = [
+                        label
+                        for label, present in (
+                            (base_data_label, default_has_tables),
+                            (analysis_data_label, analysis_has_tables),
+                        )
+                        if not present
+                    ]
+                    if empty_labels:
+                        cls.schedule_clean_router(index_set, data_label_list=empty_labels)
+                elif not default_has_tables and not analysis_has_tables:
                     cls.schedule_clean_router(index_set)
-                elif not default_has_tables and analysis_has_tables:
+                elif not default_has_tables:
                     cls.schedule_clean_router(
                         index_set,
                         data_label_list=[
@@ -2335,8 +2357,6 @@ class BaseIndexSetHandler:
                             if label != analysis_data_label
                         ],
                     )
-                elif default_has_tables and not analysis_has_tables and index_set.is_group:
-                    cls.schedule_clean_router(index_set, data_label_list=[analysis_data_label])
             except Exception as e:
                 logger.exception("create or update index set(%s) router failed：%s", index_set.index_set_id, e)
                 if index_set.is_platform_index or raise_exception:

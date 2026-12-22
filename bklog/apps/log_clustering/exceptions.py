@@ -171,3 +171,13 @@ class QuixClusteringConfigInvalidException(BaseClusteringException):
 class QuixClusteringParamsInvalidException(BaseClusteringException):
     ERROR_CODE = "037"
     MESSAGE = _("日志聚类轻量化参数不合法: {detail}")
+
+
+class ClusteringGroupLockException(BaseClusteringException):
+    ERROR_CODE = "038"
+    MESSAGE = _("索引组({group_id})聚类操作正在执行，请稍后重试")
+
+
+class ClusteringGroupOperationNotSupportedException(BaseClusteringException):
+    ERROR_CODE = "039"
+    MESSAGE = _("索引组不支持该单索引集聚类操作")

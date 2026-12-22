@@ -179,6 +179,16 @@ class AggsViewSet(APIViewSet):
         }
         """
         data = self.params_valid(DateHistogramSerializer)
+        from apps.log_clustering.handlers.quix.query import apply_query_scope, result_query, signature_condition
+
+        if any(signature_condition(item.get("field", "")) for item in data.get("addition", [])):
+            from apps.log_clustering.handlers.group import GROUP_QUERY_CONFIG, GroupClusteringContext
+            from apps.log_search.models import LogIndexSet
+
+            group = LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).first()
+            if group and GroupClusteringContext(group).runtimes:
+                apply_query_scope(group, data, request)
+                return Response(result_query(index_set_id, GROUP_QUERY_CONFIG, data).date_histogram())
         data["index_set_ids"] = [index_set_id]
         query_handler = UnifyQueryFieldHandler(data, allow_partial_results=True)
         return Response(query_handler.date_histogram())

@@ -46,7 +46,8 @@ class ClusteringAlertCleaner:
     每次执行按当前存量收集，已删除的不再处理，失败后续跑只处理剩余项
     """
 
-    def __init__(self, index_set_id: int):
+    def __init__(self, index_set_id: int, is_group=False):
+        self.is_group = is_group
         self.index_set_id = index_set_id
         self.clustering_config = ClusteringConfig.get_by_index_set_id(index_set_id=index_set_id, raise_exception=False)
 
@@ -76,6 +77,15 @@ class ClusteringAlertCleaner:
                         setting, config_fields
                     ),
                 )
+        if self.is_group:
+            for binding in SignatureStrategySettings.objects.filter(
+                index_set_id=self.index_set_id, strategy_type=StrategiesType.PATTERN_STRATEGY
+            ):
+                if binding.strategy_id:
+                    self._delete_strategy(binding.strategy_id, binding.bk_biz_id, binding.delete)
+                else:
+                    binding.delete()
+            return
         for remark in self._pattern_remarks():
             self._delete_strategy(
                 remark.strategy_id,

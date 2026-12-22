@@ -131,7 +131,9 @@ class IndexGroupHandler(APIModel):
         """
         LogIndexSetData.objects.filter(index_set_id=self.data.index_set_id).delete()
         self.data.delete()
-        BaseIndexSetHandler.schedule_clean_router(self.data)
+        from apps.log_clustering.handlers.group import schedule_group_clustering_route_sync
+
+        schedule_group_clustering_route_sync([self.index_set_id])
 
     def add_child_index_sets(self, child_index_set_ids: list):
         """

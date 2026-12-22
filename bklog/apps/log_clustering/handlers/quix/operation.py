@@ -174,6 +174,7 @@ class QuixClusteringOperationRunner:
         try:
             with transaction.atomic():
                 getattr(self, f"_finish_{self.operation.operation_type}")()
+                self._schedule_parent_group_route_sync()
                 self.operation.status = ClusteringOperationStatusEnum.SUCCESS.value
                 self.operation.next_retry_at = None
                 self.operation.finished_at = timezone.now()
@@ -573,6 +574,18 @@ class QuixClusteringOperationRunner:
                 ClusteringConfig.objects.filter(index_set_id=self.runtime.index_set_id).update(**business_fields)
             self._save_runtime(control_version=current["control_version"])
         return True
+
+    def _schedule_parent_group_route_sync(self):
+        if self.runtime.is_bkdata:
+            return
+        config = self.runtime.active_config or self.runtime.pending_config or {}
+        result_mode = config.get("result_mode", "update_original")
+        from apps.log_clustering.handlers.group import schedule_parent_group_clustering_sync
+
+        schedule_parent_group_clustering_sync(
+            self.runtime.index_set_id,
+            sync_normal_route=result_mode == "update_original",
+        )
 
     def _finish_update(self):
         ClusteringConfig.objects.filter(index_set_id=self.runtime.index_set_id).update(

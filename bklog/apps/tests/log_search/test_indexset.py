@@ -3165,6 +3165,9 @@ class TestPlatformIndexListAndRouter(TestCase):
         cache_patcher = patch("apps.log_search.models.cache.get", return_value=None)
         cache_patcher.start()
         self.addCleanup(cache_patcher.stop)
+        group_sync = patch("apps.log_clustering.tasks.group.sync_group_routes.delay")
+        self.sync_group_routes = group_sync.start()
+        self.addCleanup(group_sync.stop)
         space_detail = MagicMock()
         space_detail.space_type_id = "bkcc"
         space_detail.extend = {}
@@ -3578,6 +3581,9 @@ class TestPlatformIndexListAndRouter(TestCase):
             scenario_id=Scenario.ES,
             is_group=True,
         )
+        from apps.log_clustering.handlers.group import sync_group_clustering_routes
+
+        self.sync_group_routes.side_effect = sync_group_clustering_routes
         space_type, space_id = self.OWNER_SPACE.split("__", 1)
 
         with (
@@ -3696,6 +3702,9 @@ class TestPlatformIndexListAndRouter(TestCase):
             type=IndexSetDataType.INDEX_SET.value,
             apply_status=LogIndexSetData.Status.NORMAL,
         )
+        from apps.log_clustering.handlers.group import sync_group_clustering_routes
+
+        self.sync_group_routes.side_effect = sync_group_clustering_routes
         space_type, space_id = self.OWNER_SPACE.split("__", 1)
 
         with patch(
@@ -3760,6 +3769,9 @@ class TestPlatformIndexListAndRouter(TestCase):
             apply_status=LogIndexSetData.Status.NORMAL,
         )
 
+        from apps.log_clustering.handlers.group import sync_group_clustering_routes
+
+        self.sync_group_routes.side_effect = sync_group_clustering_routes
         with patch(
             "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
         ) as mock_clean_router:
@@ -4020,6 +4032,9 @@ class TestPlatformIndexListAndRouter(TestCase):
             apply_status=LogIndexSetData.Status.NORMAL,
         )
 
+        from apps.log_clustering.handlers.group import sync_group_clustering_routes
+
+        self.sync_group_routes.side_effect = sync_group_clustering_routes
         with patch(
             "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
         ) as mock_clean_router:

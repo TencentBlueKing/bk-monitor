@@ -208,6 +208,22 @@ NEW_SERIES_NOTICE_TEMPLATE = (
 """
 )
 
+_GROUP_NOTICE_FIELDS = """
+**Pattern:** {{ alarm.log_related_fields.pattern or '' }}
+**负责人:** {{ alarm.log_related_fields.owners or '无' }}
+**备注:** {% if alarm.log_related_fields.remark_text %}{{ alarm.log_related_fields.remark_text }}【{{ alarm.log_related_fields.remark_time }}】({{ alarm.log_related_fields.remark_user }} ){% else %}无{% endif %}
+**日志示例:** {{ (alarm.log_related_fields.log or '无') | truncate(1024, true, '...', 0) }}
+{% if alarm.log_related_fields.bklog_link %}[更多日志]({{ alarm.log_related_fields.bklog_link }}){% endif %}
+"""
+GROUP_PATTERN_NOTICE_TEMPLATE = _CLUSTERING_NOTICE_HEADER + _GROUP_NOTICE_FIELDS
+GROUP_COUNT_NOTICE_TEMPLATE = (
+    _CLUSTERING_NOTICE_HEADER
+    + """
+**内容:** {{ alarm.bkm_info.alert_msg }}
+"""
+    + _GROUP_NOTICE_FIELDS
+)
+
 PATTERN_MONITOR_MSG_BY_SWITCH = """
 {{content.level}}
 {{content.begin_time}}
@@ -229,6 +245,7 @@ PATTERN_MONITOR_MSG_BY_SWITCH = """
 class StrategiesType:
     NEW_CLS_strategy = "new_cls_strategy"
     NORMAL_STRATEGY = "normal_strategy"
+    PATTERN_STRATEGY = "pattern_strategy"
 
 
 class StrategiesAlarmLevelEnum(ChoicesEnum):

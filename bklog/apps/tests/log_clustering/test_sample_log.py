@@ -98,7 +98,8 @@ class TestClusteringConfigSampleLogViewPermissions(SimpleTestCase):
         mock_handler_cls.return_value.sample_log.return_value = SAMPLE_RESULT
         view = ClusteringConfigViewSet()
 
-        response = view.sample_log(request=Mock(), index_set_id=TEST_INDEX_SET_ID)
+        with patch.object(ClusteringConfigViewSet, "_is_group", return_value=False):
+            response = view.sample_log(request=Mock(), index_set_id=TEST_INDEX_SET_ID)
 
         mock_handler_cls.assert_called_once_with(index_set_id=TEST_INDEX_SET_ID)
         mock_handler_cls.return_value.sample_log.assert_called_once_with()

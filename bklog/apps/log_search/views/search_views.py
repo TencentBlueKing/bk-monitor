@@ -431,6 +431,12 @@ class SearchViewSet(APIViewSet):
         index_set = self.get_object()
         _apply_index_set_search_bk_biz_id(index_set, data, request)
         signature_filter = any(signature_condition(item.get("field", "")) for item in data.get("addition", []))
+        if signature_filter and index_set.is_group:
+            from apps.log_clustering.handlers.group import GroupClusteringContext, GROUP_QUERY_CONFIG
+
+            if GroupClusteringContext(index_set).runtimes:
+                apply_query_scope(index_set, data, request)
+                return Response(result_query(index_set_id, GROUP_QUERY_CONFIG, data).search())
         if signature_filter or "__dist_05" in (data.get("keyword") or ""):
             runtime = get_query_runtime(index_set_id)
             if runtime and (signature_filter or runtime.is_bkdata):
@@ -1181,6 +1187,17 @@ class SearchViewSet(APIViewSet):
         # 添加索引集自定义配置
         custom_config = IndexSetCustomConfigHandler(index_set_id=int(index_set_id)).get_index_set_config()
         fields.update({"custom_config": custom_config})
+        if index_set_obj.is_group:
+            from apps.log_clustering.handlers.group import GroupClusteringContext
+
+            payload = GroupClusteringContext(index_set_obj).config_payload()
+            active = payload["access_finished"]
+            entry = {
+                "name": "clustering_config",
+                "is_active": active,
+                "extra": {**payload, "collector_config_id": None, "signature_switch": active, "clustering_field": None},
+            }
+            fields["config"] = [c for c in fields.get("config", []) if c["name"] != "clustering_config"] + [entry]
         return Response(fields)
 
     @detail_route(methods=["GET"], url_path="bcs_web_console")
