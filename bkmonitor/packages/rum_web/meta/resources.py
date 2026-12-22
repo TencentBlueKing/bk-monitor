@@ -119,20 +119,19 @@ class CreateApplicationResource(Resource):
         return app
 
 
+class ApplicationNameRequestSerializer(serializers.Serializer):
+    bk_biz_id = serializers.IntegerField(label="业务ID")
+    app_name = serializers.CharField(label="应用名称", max_length=50)
+
+
 class CheckDuplicateAppNameResource(Resource):
-    class RequestSerializer(serializers.Serializer):
-        bk_biz_id = serializers.IntegerField(label="业务ID")
-        app_name = serializers.CharField(label="应用名称", max_length=50)
+    RequestSerializer = ApplicationNameRequestSerializer
 
     class ResponseSerializer(serializers.Serializer):
         exists = serializers.BooleanField(label="是否存在")
 
-    def perform_request(self, validated_request_data):
-        if Application.origin_objects.filter(
-            bk_biz_id=validated_request_data["bk_biz_id"], app_name=validated_request_data["app_name"]
-        ).exists():
-            return {"exists": True}
-        return {"exists": False}
+    def perform_request(self, validated_request_data: dict[str, Any]) -> dict[str, bool]:
+        return {"exists": Application.origin_objects.filter(**validated_request_data).exists()}
 
 
 class DeleteApplicationResource(Resource):
@@ -273,37 +272,33 @@ def _get_guide_urls() -> dict[str, str]:
     }
 
 
-def _normalize_report_endpoint(endpoint: str) -> str:
-    """SDK 自动追加 /v1/rum，保留部署环境的网关前缀。"""
-    if "?" in endpoint or "#" in endpoint:
-        return ""
-    try:
-        URLValidator(schemes=["http", "https"])(endpoint)
-        url = urlsplit(endpoint)
-        if url.username is not None or url.port == 0:
-            return ""
-    except (ValidationError, ValueError):
-        return ""
-    return endpoint.rstrip("/").removesuffix("/v1/rum").rstrip("/")
+_validate_report_url = URLValidator(schemes=["http", "https"])
 
 
 def _get_report_endpoints() -> list[dict[str, str]]:
-    """只下发浏览器可访问的 RUM 配置，按配置顺序保留同一根地址的首个别名。"""
+    """按配置顺序保留每个上报根地址的首个别名。"""
     services = get_valid_custom_report_endpoints(settings.RUM_REPORT_ENDPOINTS, config_name="RUM_REPORT_ENDPOINTS")
-    endpoints: dict[str, str] = {}
+    aliases: dict[str, str] = {}
     for service in services:
-        endpoint: str = _normalize_report_endpoint(service["endpoint"])
-        if endpoint:
-            endpoints.setdefault(endpoint, service["alias"])
-    return [{"endpoint": endpoint, "alias": alias} for endpoint, alias in endpoints.items()]
+        endpoint: str = service["endpoint"]
+        try:
+            _validate_report_url(endpoint)
+            url = urlsplit(endpoint)
+            if url.username is not None or url.port == 0 or "?" in endpoint or "#" in endpoint:
+                continue
+        except (ValidationError, ValueError):
+            continue
+
+        # SDK 自动追加 /v1/rum，去重时保留网关前缀。
+        root: str = endpoint.rstrip("/").removesuffix("/v1/rum").rstrip("/")
+        aliases.setdefault(root, service["alias"])
+    return [{"endpoint": root, "alias": alias} for root, alias in aliases.items()]
 
 
 class GetAccessInfoResource(Resource):
-    """查询 RUM SDK 上报根地址及接入文档，写入 Token 由独立接口提供。"""
+    """查询 RUM SDK 上报地址和接入文档。"""
 
-    class RequestSerializer(serializers.Serializer):
-        bk_biz_id = serializers.IntegerField(label="业务ID")
-        app_name = serializers.CharField(label="应用名称", max_length=50)
+    RequestSerializer = ApplicationNameRequestSerializer
 
     class ResponseSerializer(serializers.Serializer):
         class Meta:

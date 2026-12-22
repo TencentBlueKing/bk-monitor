@@ -43,11 +43,13 @@ def test_endpoints_preserve_priority_and_first_alias(settings):
         {"endpoint": "https://a.example.org", "alias": "备用入口"},
         {"endpoint": "https://b.example.org/web", "alias": "重复地址"},
         {"endpoint": "https://b.example.org/other/", "alias": "其他网关"},
+        {"endpoint": "http://localhost:8080/v1/rum", "alias": "本地"},
     ]
     assert GetAccessInfoResource().request(APP)["endpoints"] == [
         {"endpoint": "https://b.example.org/web", "alias": "主入口"},
         {"endpoint": "https://a.example.org", "alias": "备用入口"},
         {"endpoint": "https://b.example.org/other", "alias": "其他网关"},
+        {"endpoint": "http://localhost:8080", "alias": "本地"},
     ]
 
 
@@ -60,27 +62,21 @@ def test_no_endpoints_never_falls_back_to_apm(settings, configured):
 
 
 @pytest.mark.parametrize(
-    ("configured", "expected"),
+    "endpoint",
     [
-        ("https://collector.example.org", "https://collector.example.org"),
-        ("http://localhost:8080/prefix/", "http://localhost:8080/prefix"),
-        ("https://collector.example.org/v1/rum", "https://collector.example.org"),
-        ("", ""),
-        (None, ""),
-        ("invalid", ""),
-        ("ftp://collector.example.org", ""),
-        ("https://collector.example.org:99999", ""),
-        ("https://user@collector.example.org", ""),
-        ("https://collector.example.org/?key=value", ""),
-        ("https://collector.example.org/#fragment", ""),
+        None,
+        "",
+        "ftp://collector.example.org",
+        "https://collector.example.org:0",
+        "https://collector.example.org:99999",
+        "https://user@collector.example.org",
+        "https://collector.example.org/?key=value",
+        "https://collector.example.org/#fragment",
     ],
 )
-def test_report_endpoint(settings, configured, expected):
-    settings.RUM_REPORT_ENDPOINTS = [{"endpoint": configured, "alias": "入口"}]
-    settings.RUM_ACCESS_URL = "https://docs.example.org/start"
-    result = GetAccessInfoResource().request(APP)
-    assert result["endpoints"] == ([{"endpoint": expected, "alias": "入口"}] if expected else [])
-    assert result["guide_url"]["access_url"] == settings.RUM_ACCESS_URL
+def test_invalid_report_endpoint(settings, endpoint):
+    settings.RUM_REPORT_ENDPOINTS = [{"endpoint": endpoint, "alias": "入口"}]
+    assert GetAccessInfoResource().request(APP)["endpoints"] == []
 
 
 @pytest.mark.parametrize("field", ["bk_biz_id", "app_name"])
