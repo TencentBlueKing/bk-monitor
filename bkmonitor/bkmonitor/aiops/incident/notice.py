@@ -525,6 +525,24 @@ class IncidentNoticeHelper:
             **kwargs,
         )
 
+    @staticmethod
+    def _personal_im_channel() -> str | None:
+        # CMSI 渠道编码因环境而异，拆分收件人前仅查询一次，发送后不换渠道重试。
+        try:
+            enabled = {
+                item["type"]
+                for item in api.cmsi.get_msg_type()
+                if str(item.get("is_active", item.get("enabled", True))).lower() in {"true", "1"}
+            }
+        except Exception:
+            logger.warning("Cannot query CMSI channels, using the original personal IM channel", exc_info=True)
+            return NoticeWay.QY_WEIXIN
+        for channel in (NoticeWay.RTX, NoticeWay.QY_WEIXIN):
+            if channel in enabled:
+                return channel
+        logger.warning("No active CMSI personal IM channel")
+        return None
+
     @classmethod
     def send_incident_notice(
         cls,
@@ -551,11 +569,16 @@ class IncidentNoticeHelper:
         configured_targets = cls._get_configured_notice_targets(incident, notice_config=notice_config)
         if configured_targets:
             for target in configured_targets:
+                sender_way = target["notice_way"]
+                if sender_way == NoticeWay.QY_WEIXIN:
+                    sender_way = cls._personal_im_channel()
+                    if not sender_way:
+                        continue
 
                 def send(receivers):
                     return cls._send_notice_by_way(
                         incident=incident,
-                        notice_way=target["notice_way"],
+                        notice_way=sender_way,
                         receivers=receivers,
                         title=title,
                         operation_type=operation_type,
@@ -594,20 +617,18 @@ class IncidentNoticeHelper:
 
         # 2. 发送个人通知（企业微信、邮件、短信等）
         if user_ids:
-            # 默认通知方式为企业微信
-            notice_ways = [NoticeWay.QY_WEIXIN]
-
-            for notice_way in notice_ways:
+            sender_way = cls._personal_im_channel()
+            if sender_way:
                 personal_result = cls._send_personal_notice(
                     incident=incident,
                     user_ids=user_ids,
-                    notice_way=notice_way,
+                    notice_way=sender_way,
                     title=title,
                     operation_type=operation_type,
                     **kwargs,
                 )
                 if personal_result:
-                    all_results[notice_way] = personal_result
+                    all_results[NoticeWay.QY_WEIXIN] = personal_result
 
         return all_results
 
@@ -714,8 +735,10 @@ class IncidentNoticeHelper:
             return {}
 
         try:
-            # 构建通知上下文
-            context = cls.get_incident_context(incident, title, operation_type, **{**kwargs, "notice_way": notice_way})
+            # 兼容按逻辑渠道配置 Markdown 的环境，避免遗漏转义。
+            logical_way = NoticeWay.ALIASES.get(notice_way, notice_way)
+            render_way = logical_way if logical_way in getattr(settings, "MD_SUPPORTED_NOTICE_WAYS", []) else notice_way
+            context = cls.get_incident_context(incident, title, operation_type, **{**kwargs, "notice_way": render_way})
 
             # 根据通知方式选择模板
             if notice_way == NoticeWay.MAIL:
@@ -731,7 +754,7 @@ class IncidentNoticeHelper:
                 title_template = "notice/incident/markdown_title.jinja"
                 content_template = "notice/incident/markdown_content.jinja"
 
-            cls.prepare_notice_context(context, notice_way)
+            cls.prepare_notice_context(context, render_way)
             # 创建发送器
             sender = IncidentSender(
                 context=context,
@@ -745,7 +768,23 @@ class IncidentNoticeHelper:
                 notice_receivers=user_ids,
             )
 
-            logger.info(f"Sent {notice_way} notice for incident {incident.incident_id} to {len(user_ids)} user(s)")
+            receipts = result if isinstance(result, dict) else {}
+            # 批量语音共用一个回执，其他渠道按接收人返回。
+            if notice_way == NoticeWay.VOICE:
+                batch = receipts.get(",".join(user_ids))
+                confirmed = len(user_ids) if isinstance(batch, dict) and batch.get("result") is True else 0
+            else:
+                confirmed = sum(
+                    isinstance(receipts.get(user), dict) and receipts[user].get("result") is True for user in user_ids
+                )
+            log = logger.info if confirmed == len(user_ids) else logger.warning
+            log(
+                "Incident notice channel=%s incident_id=%s confirmed=%s total=%s",
+                notice_way,
+                incident.incident_id,
+                confirmed,
+                len(user_ids),
+            )
 
             return result
 
