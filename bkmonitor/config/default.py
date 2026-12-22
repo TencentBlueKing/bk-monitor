@@ -2305,8 +2305,6 @@ SYNC_BKBASE_CLUSTER_INFO_UPDATE = os.getenv("SYNC_BKBASE_CLUSTER_INFO_UPDATE", "
 # RUM 接入配置
 BKAPP_RUM_SDK = os.getenv("BKAPP_RUM_SDK", "otlp")  # otlp / ageis
 BKAPP_RUM_ENDPOINT = os.getenv("BKAPP_RUM_ENDPOINT", "")
-# 业务应用接入指引使用的上报地址，按部署环境配置，与监控平台自身上报分开。
-BKAPP_RUM_PLATFORM_ENDPOINT = os.getenv("BKAPP_RUM_PLATFORM_ENDPOINT", "")
 BKAPP_RUM_TOKEN = os.getenv("BKAPP_RUM_TOKEN", "")
 BKAPP_RUM_ENABLED = str(os.getenv("BKAPP_RUM_ENABLED", False)).lower() == "true"
 

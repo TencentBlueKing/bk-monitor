@@ -92,10 +92,10 @@ test('PC bootstrap supplies the deployment version before the SDK starts', t => 
   assert.equal(h.instance.config.resourceAttributes['service.version'], h.owner.footer_version);
 });
 
-test('PC 启动模板分别下发平台自身和业务应用的 RUM 上报地址', () => {
+test('PC 启动模板保留平台自身的上报地址，业务应用上报地址缺省为空', () => {
   const { pcBuildVariates } = require('../webpack/utils');
   assert.match(pcBuildVariates, /^\s*endpoint:\s*[^\n]*\bBKAPP_RUM_ENDPOINT\b/m);
-  assert.match(pcBuildVariates, /^\s*platform_endpoint:\s*[^\n]*\bBKAPP_RUM_PLATFORM_ENDPOINT\b/m);
+  assert.match(pcBuildVariates, /^\s*platform_endpoint:\s*[^\n]*context\.get\('BKAPP_RUM_PLATFORM_ENDPOINT', ''\) \| n,escapejs/m);
 });
 
 test('业务应用上报地址不启用或替换监控平台自身的上报地址', t => {
