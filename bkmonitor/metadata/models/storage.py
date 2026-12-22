@@ -4517,16 +4517,23 @@ class ESStorage(models.Model, StorageResultTable):
         if start_time is not None and start_time > end_time:
             raise ValueError("start_time must not exceed end_time")
 
-        index_pattern = self.search_format_v2() if self.need_create_index else f"{self.index_name}*"
+        index_names = None
+        if self.need_create_index:
+            index_names = self.get_index_names()
+            if not index_names:
+                return []
+
+        index_pattern = f"{self.index_name}*"
         query = None
         if start_time is not None:
             query = {"range": {time_field: {"gte": start_time, "lte": end_time, "format": "epoch_second"}}}
         result = []
         if query is not None and self.es_version >= 7:
+            index = ",".join(index_names) if index_names is not None else index_pattern
             composite = {"size": 1000, "sources": [{"value": {"terms": {"field": tag_name}}}]}
             while True:
                 body = {"size": 0, "query": query, "aggs": {"field_values": {"composite": composite}}}
-                res = self.es_client.search(index=index_pattern, body=body, allow_no_indices=True)
+                res = self.es_client.search(index=index, body=body, allow_no_indices=True)
                 values = res.get("aggregations", {}).get("field_values", {"buckets": []})
                 result.extend(bucket["key"]["value"] for bucket in values["buckets"])
                 if len(values["buckets"]) < composite["size"] or not values.get("after_key"):
@@ -4535,8 +4542,9 @@ class ESStorage(models.Model, StorageResultTable):
             return result
 
         # 保持无时间窗请求与 ES5/6 的逐索引 terms 查询兼容。
-        index_list = self.es_client.indices.get(index_pattern)
-        for index_name in index_list:
+        if index_names is None:
+            index_names = list(self.es_client.indices.get(index_pattern))
+        for index_name in index_names:
             body = {"aggs": {"field_values": {"terms": {"field": tag_name, "size": 10000}}}, "size": 0}
             if query is not None:
                 body["query"] = query

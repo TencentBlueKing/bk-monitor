@@ -73,6 +73,12 @@ class QueryEsResource(Resource):
         }
 
         extra: dict[str, Any] = {}
+        if storage.need_create_index:
+            index_names = storage.get_index_names()
+            if not index_names:
+                return {"hits": {"total": 0, "hits": []}}
+            extra["index_names"] = index_names
+
         if validated_request_data["use_full_index_names"]:
             data_source_info.update(
                 {
@@ -80,11 +86,8 @@ class QueryEsResource(Resource):
                     "version": storage_info["cluster_config"]["version"],
                 }
             )
-            extra["index_names"] = self._process_index_names(storage.get_index_names())
-            if storage.need_create_index and not extra["index_names"]:
-                return {"hits": {"total": 0, "hits": []}}
-        elif storage.need_create_index:
-            extra["index_names"] = [storage.search_format_v2()]
+            if not storage.need_create_index:
+                extra["index_names"] = self._process_index_names(storage.get_index_names())
 
         data = GetEsDataResource().request(
             index_name=validated_request_data["table_id"],
