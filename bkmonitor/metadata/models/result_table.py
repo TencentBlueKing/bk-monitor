@@ -3360,6 +3360,7 @@ class ResultTableOption(OptionBase):
     OPTION_METRIC_GROUP_DIMENSIONS = "metric_group_dimensions"
     OPTION_QUERY_ROUTER_CONFIG = "query_router_config"
     OPTION_DATABUS_PREFER_CLUSTER = "databus_prefer_cluster"
+    OPTION_METRIC_ROLLUP_QUERY = "metric_rollup_query"
     OPTION_DATA_LABEL_ALIASES = "data_label_aliases"
 
     # 选项类型
