@@ -12,6 +12,7 @@ from rum_web.meta.resources import (
     CheckDuplicateAppNameResource,
     CreateApplicationResource,
     DeleteApplicationResource,
+    GetAccessInfoResource,
     GetApplicationInfoByAppNameResource,
     GetDataSamplingResource,
     GetDataViewConfigResource,
@@ -60,6 +61,7 @@ class ApplicationViewSet(ResourceViewSet):
             "stop",
             "setup",
             "nodata_strategy_info",
+            "access_info",
             "query_rum_token",
         ]:
             return [
@@ -137,6 +139,7 @@ class ApplicationViewSet(ResourceViewSet):
             ],
         ),
         ResourceRoute("POST", ListApplicationAsyncResource, endpoint="list_application_async"),
+        ResourceRoute("POST", GetAccessInfoResource, endpoint="access_info"),
         ResourceRoute("POST", QueryRumTokenInfoResource, endpoint="query_rum_token"),
         ResourceRoute("POST", StorageFieldInfoResource, endpoint="storage_field_info"),
     ]

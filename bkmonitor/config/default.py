@@ -723,7 +723,8 @@ BK_DATA_AES_IV = b"bkbkbkbkbkbkbkbk"
 
 # RUM config
 RUM_ENABLED = False
-RUM_ACCESS_URL = ""
+# 按优先级配置浏览器可访问的上报根地址（不含 /v1/rum）和别名。
+RUM_REPORT_ENDPOINTS = []
 RUM_BEST_PRACTICE_URL = ""
 RUM_METRIC_DESCRIPTION_URL = ""
 

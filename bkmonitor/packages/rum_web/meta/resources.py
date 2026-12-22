@@ -11,14 +11,18 @@ specific language governing permissions and limitations under the License.
 import json
 import copy
 from typing import Any
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.core.cache import cache
+from django.core.exceptions import ValidationError
+from django.core.validators import URLValidator
 from django.db.transaction import atomic, on_commit
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
 from bkmonitor.share.api_auth_resource import ApiAuthResource
+from bkmonitor.utils.custom_report_endpoint import get_valid_custom_report_endpoints
 from bkmonitor.utils.user import get_global_user, get_backend_username
 from bkmonitor.utils import group_by
 from common.log import logger
@@ -259,6 +263,66 @@ class GetApplicationInfoByAppNameResource(ApiAuthResource):
             raise ValueError(_("应用不存在"))
 
         return application
+
+
+def _get_guide_urls() -> dict[str, str]:
+    return {
+        "access_url": settings.RUM_ACCESS_URL,
+        "best_practice": settings.RUM_BEST_PRACTICE_URL,
+        "metric_description": settings.RUM_METRIC_DESCRIPTION_URL,
+    }
+
+
+def _normalize_report_endpoint(endpoint: str) -> str:
+    """SDK 自动追加 /v1/rum，保留部署环境的网关前缀。"""
+    if "?" in endpoint or "#" in endpoint:
+        return ""
+    try:
+        URLValidator(schemes=["http", "https"])(endpoint)
+        url = urlsplit(endpoint)
+        if url.username is not None or url.port == 0:
+            return ""
+    except (ValidationError, ValueError):
+        return ""
+    return endpoint.rstrip("/").removesuffix("/v1/rum").rstrip("/")
+
+
+def _get_report_endpoints() -> list[dict[str, str]]:
+    """只下发浏览器可访问的 RUM 配置，按配置顺序保留同一根地址的首个别名。"""
+    services = get_valid_custom_report_endpoints(settings.RUM_REPORT_ENDPOINTS, config_name="RUM_REPORT_ENDPOINTS")
+    endpoints: dict[str, str] = {}
+    for service in services:
+        endpoint: str = _normalize_report_endpoint(service["endpoint"])
+        if endpoint:
+            endpoints.setdefault(endpoint, service["alias"])
+    return [{"endpoint": endpoint, "alias": alias} for endpoint, alias in endpoints.items()]
+
+
+class GetAccessInfoResource(Resource):
+    """查询 RUM SDK 上报根地址及接入文档，写入 Token 由独立接口提供。"""
+
+    class RequestSerializer(serializers.Serializer):
+        bk_biz_id = serializers.IntegerField(label="业务ID")
+        app_name = serializers.CharField(label="应用名称", max_length=50)
+
+    class ResponseSerializer(serializers.Serializer):
+        class Meta:
+            ref_name = "rum_access_info"
+
+        class ReportEndpointSerializer(serializers.Serializer):
+            endpoint = serializers.CharField(label="SDK 上报根地址")
+            alias = serializers.CharField(label="地址别名")
+
+        class GuideUrlSerializer(serializers.Serializer):
+            access_url = serializers.CharField(label="接入文档", allow_blank=True)
+            best_practice = serializers.CharField(label="最佳实践", allow_blank=True)
+            metric_description = serializers.CharField(label="指标说明", allow_blank=True)
+
+        endpoints = ReportEndpointSerializer(label="候选上报地址，默认选中首项", many=True)
+        guide_url = GuideUrlSerializer(label="接入文档链接")
+
+    def perform_request(self, validated_request_data: dict[str, Any]) -> dict[str, Any]:
+        return {"endpoints": _get_report_endpoints(), "guide_url": _get_guide_urls()}
 
 
 class QueryRumTokenInfoResource(Resource):
@@ -665,11 +729,7 @@ class GetMetaConfigInfoResource(Resource):
 
     def setup(self, bk_biz_id):
         return {
-            "guide_url": {
-                "access_url": settings.RUM_ACCESS_URL,
-                "best_practice": settings.RUM_BEST_PRACTICE_URL,
-                "metric_description": settings.RUM_METRIC_DESCRIPTION_URL,
-            },
+            "guide_url": _get_guide_urls(),
             "index_prefix_name": f"{bk_biz_id}_bkrum_",  # 需要按实际确认
             "es_retention_days": {
                 "default": DefaultSetupConfig.DEFAULT_ES_RETENTION_DAYS,
