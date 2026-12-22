@@ -55,7 +55,6 @@ from rum_web.handlers.builder.utils import (
 VITAL_METRICS = ("ttfb", "fcp", "lcp", "inp", "cls")
 MARKER_METRICS = VITAL_METRICS[:3]
 VIEW_SNAPSHOT_FIELDS = (
-    "end_time",
     "elapsed_time",
     "attributes.view.loading_time",
     "attributes.view.loading_time_source",
@@ -308,14 +307,13 @@ class ViewSpanBuilder(SpanBuilder):
             start_time: int | float | None
             start_time, lifecycle_end = view_time_range(views)
             lifecycle: Lifecycle = resolve_lifecycle(views, start_time, lifecycle_end)
-            flatten_data["start_time"] = start_time
         else:
             for field in [key for key in flatten_data if key.startswith(ViewTimingLayout.TIMING_PREFIX)]:
                 flatten_data.pop(field, None)
             lifecycle = resolve_lifecycle([flatten_data, *flat_related], None, None)
             flatten_data["span_name"] = RumSpanType.VIEW.value
-            flatten_data["start_time"] = lifecycle.start_time
-            flatten_data["end_time"] = lifecycle.end_time
+        flatten_data["start_time"] = lifecycle.start_time
+        flatten_data["end_time"] = lifecycle.end_time
         flatten_data["attributes.span_type"] = RumSpanType.VIEW.value
         flatten_data["close_reason"] = "normal" if lifecycle_end is not None else None
         flatten_data["close_time"] = lifecycle_end

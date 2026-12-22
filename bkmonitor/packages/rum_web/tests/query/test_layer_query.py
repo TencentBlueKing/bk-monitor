@@ -1233,6 +1233,7 @@ def test_business_detail_falls_back_and_keeps_spec_origin_data(mocker, mode):
     assert origin["trace_count"] == 3
 
     items = {item["field_name"]: item["value"] for item in detail["overview"]["items"]}
+    assert origin["end_time"] == items["end_time"]
     if mode == "session":
         assert items["display.span_type"] == "Session"
         assert items["enter_url_template"] == "/enter"
