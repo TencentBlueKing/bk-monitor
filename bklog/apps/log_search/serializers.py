@@ -1150,7 +1150,21 @@ class UserIndexSetCustomConfigSerializer(serializers.Serializer):
 
 
 class IndexSetCustomConfigSerializer(UserIndexSetCustomConfigSerializer):
-    pass
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        config = attrs["index_set_config"]
+        if not isinstance(config, dict):
+            raise serializers.ValidationError(_("索引集自定义配置必须是对象"))
+        if "default_filter_fields" not in config:
+            return attrs
+        if attrs["index_set_type"] != IndexSetType.SINGLE.value:
+            raise serializers.ValidationError(_("默认常驻筛选仅支持单索引集"))
+
+        fields = config["default_filter_fields"]
+        if not isinstance(fields, list) or any(not isinstance(name, str) or not name.strip() for name in fields):
+            raise serializers.ValidationError(_("默认常驻筛选必须是非空字段名组成的列表"))
+        attrs["index_set_config"] = {**config, "default_filter_fields": list(dict.fromkeys(fields))}
+        return attrs
 
 
 class SearchConditionSerializer(serializers.Serializer):
