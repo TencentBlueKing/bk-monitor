@@ -64,13 +64,13 @@ def pod_target():
     }
 
 
-def _run_shell_probe_against_temp_root(temp_root: Path) -> subprocess.CompletedProcess:
+def _run_shell_probe_against_temp_root(temp_root: Path, *extra_args: str) -> subprocess.CompletedProcess:
     """Execute gse_agent_inspection.sh against a temporary root by substituting only the test root allowlist."""
     script_text = GSE_AGENT_PROBE_SCRIPT_PATH.read_text(encoding="utf-8")
     root_str = str(temp_root.resolve())
     patched_script = script_text.replace("/|/var/host)", f"/|/var/host|{root_str})")
     return subprocess.run(
-        ["/bin/sh", "-s", "--", root_str],
+        ["/bin/sh", "-s", "--", root_str, *extra_args],
         input=patched_script,
         text=True,
         capture_output=True,
@@ -235,8 +235,16 @@ class K8sNodeFilteredDiscoveryTest(SimpleTestCase):
 
 
 class GseAgentShellProbeAndParserTest(SimpleTestCase):
-    def test_production_script_rejects_disallowed_host_root_arguments(self):
-        for args in ([], ["/tmp"], ["../var/host"], ["/", "/var/host"]):
+    def test_production_script_rejects_disallowed_host_root_and_setup_path_arguments(self):
+        for args in (
+            [],
+            ["/tmp"],
+            ["../var/host"],
+            ["/", "relative/path"],
+            ["/", "/opt/../etc"],
+            ["/", "/opt/gse;id"],
+            ["/", "/opt/gse", "extra"],
+        ):
             proc = subprocess.run(
                 ["/bin/sh", str(GSE_AGENT_PROBE_SCRIPT_PATH), *args],
                 text=True,
@@ -248,6 +256,8 @@ class GseAgentShellProbeAndParserTest(SimpleTestCase):
 
         with self.assertRaises(ValueError):
             gse_agent_probe_arguments("/tmp")
+        self.assertEqual(gse_agent_probe_arguments("/", setup_path="/opt/custom_gse/"), ("/", "/opt/custom_gse"))
+        self.assertEqual(gse_agent_probe_arguments("/", setup_path="/opt/../bad"), ("/",))
 
     def test_shell_probe_end_to_end_reads_config_symlinks_and_parses_reconnect_and_info_summaries(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -374,6 +384,91 @@ class GseAgentShellProbeAndParserTest(SimpleTestCase):
                 self.assertEqual(probe["code"], "gse_agent_permission_denied")
             finally:
                 warn_file.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+    def test_shell_probe_discovers_non_standard_path_from_host_proc_over_stale_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Stale legacy directory under /usr/local/gse that must NOT win over the active process.
+            stale_conf = root / "usr/local/gse/agent/etc"
+            stale_conf.mkdir(parents=True)
+            (stale_conf / "gse_agent.conf").write_text('{"log": "/var/log/stale", "cloud_id": 99}\n', encoding="utf-8")
+
+            # Active custom environment installation root.
+            custom_conf = root / "custom_env/bk_gse/agent/etc"
+            custom_log = root / "custom_data/gse_logs"
+            proc_dir = root / "proc/4242"
+            custom_conf.mkdir(parents=True)
+            custom_log.mkdir(parents=True)
+            proc_dir.mkdir(parents=True)
+
+            (proc_dir / "cmdline").write_bytes(
+                b"/custom_env/bk_gse/agent/bin/gse_agent\x00-f\x00/custom_env/bk_gse/agent/etc/gse_agent.conf\x00"
+            )
+            (custom_conf / "gse_agent.conf").write_text(
+                '{"cloud_id": 7, "log": "/custom_data/gse_logs"}\n', encoding="utf-8"
+            )
+            (custom_log / "bk-gse-agent-system.WARN").write_text(
+                "W1217 14:06:51.000 20001 data_connection.cc:215] [data-connection] make reconnect now. "
+                "peer 127.0.0.20:28625 keepalive-duration(79000ms), max-timeout(75000ms), reconnect(0)\n",
+                encoding="utf-8",
+            )
+
+            proc = _run_shell_probe_against_temp_root(root)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            probe = build_gse_agent_probe_evidence(parse_and_validate_gse_agent_probe_output(proc.stdout))
+
+            self.assertEqual(probe["status"], "success")
+            self.assertEqual(probe["evidence"]["discovery"]["gse_agent_pid"], 4242)
+            self.assertEqual(probe["evidence"]["discovery"]["conf_source"], "process_argument")
+            self.assertEqual(probe["evidence"]["config"]["safe_projection"]["cloud_id"], 7)
+            self.assertEqual(
+                probe["evidence"]["warn_log"]["summary"]["reconnect_endpoint_counts"],
+                [{"endpoint": "127.0.0.20:28625", "count": 1}],
+            )
+
+    def test_shell_probe_uses_setup_path_hint_and_resolves_host_directory_absolute_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Non-standard installation root discovered via NodeMan setup_path hint.
+            conf_dir = root / "srv/tenant_a/gse_custom/agent/etc"
+            real_log_dir = root / "data_disk/real_gse_logs"
+            empty_nested_dir = root / "tmp/empty_dir"
+            conf_dir.mkdir(parents=True)
+            real_log_dir.mkdir(parents=True)
+            empty_nested_dir.mkdir(parents=True)
+            (root / "var/log").mkdir(parents=True)
+
+            # Directory-level host-absolute symlink: /var/log/gse_link -> /data_disk/real_gse_logs
+            os.symlink("/data_disk/real_gse_logs", root / "var/log/gse_link")
+            warn_real = real_log_dir / "bk-gse-agent-system.node.root.log.WARNING.20261217-140000.100"
+            warn_real.write_text(
+                "W1217 14:06:51.000 30001 data_connection.cc:215] [data-connection] make reconnect now. "
+                "peer 127.0.0.30:28625 keepalive-duration(81000ms), max-timeout(75000ms), reconnect(0)\n",
+                encoding="utf-8",
+            )
+            # Second hop host-absolute file symlink inside the symlinked directory.
+            os.symlink(
+                f"/data_disk/real_gse_logs/{warn_real.name}",
+                real_log_dir / "bk-gse-agent-system.WARN",
+            )
+            # First "log" points to an empty nested dir; second "log" points to the host symlinked log dir.
+            (conf_dir / "gse_agent.conf").write_text(
+                '{\n  "nested": {"log": "/tmp/empty_dir"},\n  "log": "/var/log/gse_link",\n  "cloud_id": 3\n}\n',
+                encoding="utf-8",
+            )
+
+            proc = _run_shell_probe_against_temp_root(root, "/srv/tenant_a/gse_custom")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            probe = build_gse_agent_probe_evidence(parse_and_validate_gse_agent_probe_output(proc.stdout))
+
+            self.assertEqual(probe["status"], "success")
+            self.assertEqual(probe["evidence"]["discovery"]["conf_source"], "nodeman_setup_path")
+            self.assertEqual(probe["evidence"]["discovery"]["setup_path_hint"], "/srv/tenant_a/gse_custom")
+            self.assertEqual(probe["evidence"]["config"]["safe_projection"]["cloud_id"], 3)
+            self.assertEqual(
+                probe["evidence"]["warn_log"]["summary"]["reconnect_endpoint_counts"],
+                [{"endpoint": "127.0.0.30:28625", "count": 1}],
+            )
 
 
 @override_settings(CACHES=TEST_CACHES)
@@ -631,3 +726,68 @@ class K8sAndHostGseAgentIntegrationTest(SimpleTestCase):
         self.assertEqual(stored["probes"]["collector_process"]["status"], "success")
         self.assertEqual(stored["probes"]["collector_logs"]["status"], "success")
         self.assertEqual(stored["probes"]["gse_agent"]["status"], "success")
+        self.assertEqual(mock_gse_job.call_args.kwargs["setup_path"], "/usr/local/gse")
+
+    def test_host_inspection_isolates_gse_agent_probe_failure_and_keeps_default_fingerprint(self):
+        from apps.log_admin_resource.collector_probe import FixedProbeError
+
+        collector = SimpleNamespace(
+            collector_config_id=123,
+            bk_biz_id=2,
+            bk_data_id=1001,
+            subscription_id=55,
+            is_active=True,
+            is_container_collector=False,
+            environment="linux",
+        )
+        with (
+            patch(
+                "apps.log_admin_resource.handlers.host_inspection._request_identity", return_value=("reader-a", "t1")
+            ),
+            patch("apps.log_admin_resource.handlers.host_inspection._get_collector", return_value=collector),
+            patch("apps.log_admin_resource.handlers.host_inspection._validate_collector", return_value="t1"),
+            patch("apps.log_admin_resource.handlers.host_inspection._validate_host_membership"),
+            patch("apps.log_admin_resource.tasks.run_host_inspection.apply_async"),
+        ):
+            first = start_host_inspection({"collector_config_id": 123, "bk_host_id": 99})
+            second = start_host_inspection(
+                {"collector_config_id": 123, "bk_host_id": 99, "evidence_groups": ["collector"]}
+            )
+        self.assertEqual(first["task_id"], second["task_id"])
+        self.assertTrue(second["reused"])
+
+        record, _ = ResourceInspectionTaskRecord.create_or_reuse(
+            app_code="reader-a",
+            bk_tenant_id="tenant-a",
+            target={
+                "collector_config_id": 123,
+                "bk_biz_id": 2,
+                "bk_data_id": 1001,
+                "subscription_id": 55,
+                "bk_host_id": 100,
+            },
+            request_options={"evidence_groups": ["gse_agent"]},
+            task_type=TASK_TYPE_HOST_INSPECTION,
+        )
+        nodeman_probe = {
+            "status": "success",
+            "code": "nodeman_resolved",
+            "summary": "ok",
+            "evidence": {"setup_path": "/srv/custom_gse"},
+            "warnings": [],
+        }
+        with (
+            patch("apps.log_admin_resource.tasks._inspect_nodeman", return_value=(nodeman_probe, "/srv/custom_gse")),
+            patch(
+                "apps.log_admin_resource.tasks._run_remote_gse_agent_inspection",
+                side_effect=FixedProbeError("gse_agent_probe_incomplete", "incomplete stream"),
+            ) as mock_gse_job,
+        ):
+            run_host_inspection(record["task_id"])
+
+        mock_gse_job.assert_called_once()
+        self.assertEqual(mock_gse_job.call_args.kwargs["setup_path"], "/srv/custom_gse")
+        stored = ResourceInspectionTaskRecord.load_result(record["task_id"])
+        self.assertNotIn("collector_probe", stored["probes"])
+        self.assertEqual(stored["probes"]["gse_agent"]["status"], "failed")
+        self.assertEqual(stored["probes"]["gse_agent"]["code"], "gse_agent_probe_incomplete")

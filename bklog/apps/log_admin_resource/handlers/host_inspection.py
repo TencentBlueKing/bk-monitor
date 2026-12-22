@@ -196,7 +196,7 @@ def start_host_inspection(params: dict[str, Any]) -> dict[str, Any]:
         "include_source_sample": target["include_source_sample"],
         "runtime_log_options": runtime_log_options,
     }
-    if params.get("evidence_groups") is not None:
+    if evidence_groups != ["collector"]:
         request_options["evidence_groups"] = evidence_groups
 
     try:

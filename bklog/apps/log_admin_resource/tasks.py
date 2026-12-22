@@ -113,9 +113,37 @@ def run_host_inspection(task_id: str) -> None:
         if "gse_agent" in groups:
             if not ResourceInspectionTaskRecord.update(task_id, phase="gse_agent"):
                 raise RuntimeError("inspection task metadata disappeared before gse_agent JOB dispatch")
-            parsed_gse = _run_remote_gse_agent_inspection(record)
-            gse_probe = build_gse_agent_probe_evidence(parsed_gse)
-            gse_probe["probe_metadata"] = parsed_gse.get("metadata")
+            gse_started = time.monotonic()
+            gse_started_at = timezone.now().isoformat()
+            try:
+                parsed_gse = _run_remote_gse_agent_inspection(record, setup_path=setup_path)
+                gse_probe = build_gse_agent_probe_evidence(parsed_gse)
+                gse_probe["probe_metadata"] = parsed_gse.get("metadata")
+            except SoftTimeLimitExceeded:
+                raise
+            except FixedProbeError as error:
+                logger.warning("Resource host gse_agent probe failed, task_id=%s code=%s", task_id, error.code)
+                gse_probe = {
+                    "status": "failed",
+                    "code": error.code,
+                    "summary": sanitize_sensitive_text(str(error)),
+                    "evidence": None,
+                    "warnings": [],
+                }
+            except Exception:
+                logger.exception("Resource host gse_agent probe failed, task_id=%s", task_id)
+                gse_probe = {
+                    "status": "failed",
+                    "code": "gse_agent_probe_failed",
+                    "summary": "host bk-gse-agent inspection could not be completed",
+                    "evidence": None,
+                    "warnings": [],
+                }
+            gse_probe.update(
+                started_at=gse_started_at,
+                finished_at=timezone.now().isoformat(),
+                duration_ms=round((time.monotonic() - gse_started) * 1000, 2),
+            )
             _complete_probe(gse_probe)
             probes["gse_agent"] = gse_probe
             if not ResourceInspectionTaskRecord.set_probe(task_id, "gse_agent", gse_probe):
@@ -439,8 +467,8 @@ def _run_remote_inspection(record: dict[str, Any]) -> dict[str, Any]:
     return parsed
 
 
-def _run_remote_gse_agent_inspection(record: dict[str, Any]) -> dict[str, Any]:
-    probe_arguments = gse_agent_probe_arguments("/")
+def _run_remote_gse_agent_inspection(record: dict[str, Any], *, setup_path: str | None = None) -> dict[str, Any]:
+    probe_arguments = gse_agent_probe_arguments("/", setup_path=setup_path)
     raw_output = _execute_job_script_and_fetch_logs(
         record,
         script_bytes=gse_agent_probe_script(),
@@ -450,6 +478,7 @@ def _run_remote_gse_agent_inspection(record: dict[str, Any]) -> dict[str, Any]:
     parsed = parse_and_validate_gse_agent_probe_output(raw_output)
     parsed["metadata"] = gse_agent_probe_metadata(
         host_root="/",
+        setup_path=setup_path,
         executor="JOB",
         script_language="SHELL",
     )

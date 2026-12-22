@@ -15,10 +15,11 @@ from apps.log_admin_resource.handlers.inspection import sanitize_json, sanitize_
 
 GSE_AGENT_PROBE_SCRIPT_PATH = Path(__file__).resolve().parent / "scripts" / "gse_agent_inspection.sh"
 GSE_AGENT_PROBE_PROTOCOL = "bklog.gse_agent.inspection.probe.v1"
-GSE_AGENT_PROBE_VERSION = "141489826.1"
+GSE_AGENT_PROBE_VERSION = "141489826.2"
 GSE_AGENT_PROBE_ID = "bklog.gse_agent.fixed_read_only"
 MAX_GSE_AGENT_PROBE_OUTPUT_BYTES = 2 * 1024 * 1024
 ALLOWED_HOST_ROOTS = ("/", "/var/host")
+_SAFE_SETUP_PATH_RE = re.compile(r"^/[A-Za-z0-9_./-]{1,511}$")
 
 MAX_RECONNECT_EVENTS = 30
 MAX_RECENT_WARNING_LINES = 50
@@ -70,25 +71,41 @@ def gse_agent_probe_script() -> bytes:
     return GSE_AGENT_PROBE_SCRIPT_PATH.read_bytes()
 
 
-def gse_agent_probe_arguments(host_root: str) -> tuple[str]:
+def _normalize_setup_path(setup_path: str | None) -> str | None:
+    if not setup_path:
+        return None
+    normalized = str(setup_path).strip().rstrip("/")
+    if not normalized or normalized == "/":
+        return None
+    if not _SAFE_SETUP_PATH_RE.fullmatch(normalized) or ".." in normalized.split("/"):
+        return None
+    return normalized
+
+
+def gse_agent_probe_arguments(host_root: str, *, setup_path: str | None = None) -> tuple[str, ...]:
     if host_root not in ALLOWED_HOST_ROOTS:
         raise ValueError(f"host_root must be one of {ALLOWED_HOST_ROOTS}")
+    normalized_setup = _normalize_setup_path(setup_path)
+    if normalized_setup:
+        return (host_root, normalized_setup)
     return (host_root,)
 
 
-def gse_agent_probe_command(host_root: str) -> list[str]:
-    return ["/bin/sh", "-s", "--", *gse_agent_probe_arguments(host_root)]
+def gse_agent_probe_command(host_root: str, *, setup_path: str | None = None) -> list[str]:
+    return ["/bin/sh", "-s", "--", *gse_agent_probe_arguments(host_root, setup_path=setup_path)]
 
 
-def gse_agent_probe_metadata(*, host_root: str, **transport: Any) -> dict[str, Any]:
+def gse_agent_probe_metadata(*, host_root: str, setup_path: str | None = None, **transport: Any) -> dict[str, Any]:
     source = gse_agent_probe_script()
+    normalized_setup = _normalize_setup_path(setup_path)
     return {
         "probe_id": GSE_AGENT_PROBE_ID,
         "probe_protocol": GSE_AGENT_PROBE_PROTOCOL,
         "probe_version": GSE_AGENT_PROBE_VERSION,
         "script_sha256": hashlib.sha256(source).hexdigest(),
-        "command": gse_agent_probe_command(host_root),
+        "command": gse_agent_probe_command(host_root, setup_path=normalized_setup),
         "host_root": host_root,
+        **({"setup_path_hint": normalized_setup} if normalized_setup else {}),
         "mutations_permitted": False,
         **transport,
     }
@@ -174,6 +191,12 @@ def build_gse_agent_probe_evidence(parsed: dict[str, Any]) -> dict[str, Any]:
 
     evidence = {
         "host_root": values.get("host_root"),
+        "discovery": {
+            "gse_agent_pid": _optional_int(values.get("gse_agent_pid")),
+            "conf_source": values.get("conf_source"),
+            "process_exe_path": values.get("process_exe_path"),
+            "setup_path_hint": values.get("setup_path_hint"),
+        },
         "gse_agent_version": sanitize_sensitive_text(values["gse_agent_version"], maximum=256)
         if values.get("gse_agent_version")
         else None,
