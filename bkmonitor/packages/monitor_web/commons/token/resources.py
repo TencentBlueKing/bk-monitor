@@ -63,9 +63,10 @@ class GetApiTokenResource(Resource):
         try:
             with transaction.atomic(using=ApiAuthToken.objects.db):
                 now = timezone.now()
-                # 物理删除同名已过期或已软删记录，避免 AbstractRecordModel 软删除残留触发 name 唯一约束冲突
+                # 物理删除本人同名的已过期或已软删记录，避免 AbstractRecordModel 软删除残留触发 name 唯一约束冲突
                 ApiAuthToken.origin_objects.filter(
                     name=token_name,
+                    create_user=username,
                     bk_tenant_id=bk_tenant_id,
                     type=AuthType.User,
                 ).filter(Q(is_deleted=True) | Q(expire_time__lt=now)).delete()

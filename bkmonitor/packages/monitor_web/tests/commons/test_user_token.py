@@ -137,7 +137,25 @@ def test_concurrent_integrity_error_returns_active_token(mocker):
     assert create_mock.call_count == 1
 
 
-def test_name_collision_with_other_type_tenant_or_owner_is_rejected(mocker):
+@pytest.mark.parametrize(("valid_days", "is_deleted"), [(180, False), (-1, False), (180, True), (-1, True)])
+def test_name_taken_by_another_owner_is_rejected(mocker, valid_days, is_deleted):
+    taken = _create_user_token(
+        mocker,
+        username="judy_real",
+        name=f"{DEFAULT_TENANT_ID}_judy_user_token",
+        expire_time=timezone.now() + timedelta(days=valid_days),
+    )
+    if is_deleted:
+        _soft_delete_token(taken)
+
+    _set_request_user(mocker, "judy")
+    with pytest.raises(IntegrityError):
+        GetApiTokenResource.get_or_create_user_token(bk_tenant_id=DEFAULT_TENANT_ID, username="judy")
+    kept = ApiAuthToken.origin_objects.get(pk=taken.pk)
+    assert (kept.token, kept.create_user, kept.is_deleted) == (taken.token, "judy_real", is_deleted)
+
+
+def test_name_collision_with_other_type_or_tenant_is_rejected(mocker):
     other_type = ApiAuthToken.objects.create(
         name=f"{DEFAULT_TENANT_ID}_frank_user_token",
         type=AuthType.AsCode,
@@ -163,17 +181,6 @@ def test_name_collision_with_other_type_tenant_or_owner_is_rejected(mocker):
     with pytest.raises(IntegrityError):
         GetApiTokenResource.get_or_create_user_token(bk_tenant_id="a", username="b_c")
     assert ApiAuthToken.origin_objects.filter(pk=other_tenant.pk, is_deleted=True).exists()
-
-    other_owner = _create_user_token(
-        mocker,
-        username="judy_real",
-        name=f"{DEFAULT_TENANT_ID}_judy_user_token",
-        expire_time=timezone.now() + timedelta(days=180),
-    )
-    _set_request_user(mocker, "judy")
-    with pytest.raises(IntegrityError):
-        GetApiTokenResource.get_or_create_user_token(bk_tenant_id=DEFAULT_TENANT_ID, username="judy")
-    assert ApiAuthToken.objects.filter(pk=other_owner.pk, is_deleted=False).exists()
 
 
 def test_perform_request_rotates_expired_user_token(mocker):
