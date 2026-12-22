@@ -116,7 +116,7 @@ export default defineComponent({
                       <div class='ag-save-preview-title'>
                         <b>{group.name}</b>
                         <PriorityBadge value={group.priority} />
-                        <span class={['ag-preview-state', state]}>{t(labels[state])}</span>
+                        {state !== 'ready' && <span class={['ag-preview-state', state]}>{t(labels[state])}</span>}
                       </div>
                     </ValidationField>
                     {entry.error && !entry.fieldErrors && (

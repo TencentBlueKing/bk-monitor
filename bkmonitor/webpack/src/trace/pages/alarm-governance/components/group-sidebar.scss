@@ -38,6 +38,7 @@
 
   .ag-side-item {
     height: 38px;
+    padding: 8px 8px 8px 4px;
     font-size: 13px;
     font-weight: 500;
     line-height: 22px;
@@ -135,25 +136,38 @@
     margin-bottom: 2px;
 
     &:has(.ag-group-menu) .ag-count {
-      min-width: 24px;
+      min-width: 16px;
     }
 
     .ag-group-menu {
       position: absolute;
-      top: 6px;
-      right: 6px;
+      top: 50%;
+      right: 8px;
       pointer-events: none;
       opacity: 0;
+      transform: translateY(-50%);
 
       button {
         display: grid;
         place-items: center;
-        width: 26px;
-        height: 26px;
+        width: 16px;
+        height: 16px;
         padding: 0;
+        border-radius: 50%;
+
+        &:hover {
+          color: #3974ff;
+          background: #fff;
+        }
+      }
+
+      &.is-open button {
+        color: #3974ff;
+        background: #fff;
       }
 
       i {
+        margin-top: -2px;
         font-size: 16px;
       }
     }
@@ -163,6 +177,10 @@
     &:focus-within {
       .ag-side-item {
         background-color: #e6ebf5;
+
+        .ag-priority {
+          background-color: #fff;
+        }
       }
 
       .ag-group-menu {
@@ -178,6 +196,10 @@
     &.selected .ag-side-item {
       color: #3974ff;
       background-color: #e5edff;
+
+      .ag-priority {
+        background-color: #fff;
+      }
 
       .ag-count {
         color: inherit;

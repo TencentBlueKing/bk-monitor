@@ -69,18 +69,31 @@ export type Workflow = ReturnType<typeof useWorkflow>;
  * @param {string} confirmText - 确认按钮文案
  * @returns {Promise<boolean>} 用户是否确认
  */
-export function confirmAction(title: string, subTitle: string, confirmText: string) {
+export function confirmAction(
+  title: string,
+  subTitle: string,
+  confirmText: string,
+  options?: { cancelText?: string; confirmButtonTheme?: 'danger' | 'primary' }
+) {
   return new Promise<boolean>(resolve => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
     InfoBox({
       title,
-      subTitle,
+      subTitle: subTitle || undefined,
       confirmText,
-      confirmButtonTheme: 'danger',
-      closeIcon: false,
+      cancelText: options?.cancelText ?? window.i18n.t('取消'),
+      confirmButtonTheme: options?.confirmButtonTheme ?? 'danger',
+      closeIcon: true,
       quickClose: false,
-      escClose: false,
-      onConfirm: () => resolve(true),
-      onCancel: () => resolve(false),
+      escClose: true,
+      onConfirm: () => finish(true),
+      onCancel: () => finish(false),
+      onClose: () => finish(false),
     });
   });
 }
@@ -177,7 +190,10 @@ export function useWorkflow() {
     if (!dirty.value) return true;
     // 主站切空间和子应用路由守卫可能同时触发，同一次离开只让用户决定一次。
     if (!leavePrompt) {
-      leavePrompt = confirmAction(t('确认离开当前页？'), t('未保存的规则修改将丢失'), t('直接离开')).finally(() => {
+      leavePrompt = confirmAction(t('是否放弃本次操作？'), '', t('确定'), {
+        cancelText: t('取消'),
+        confirmButtonTheme: 'primary',
+      }).finally(() => {
         leavePrompt = undefined;
       });
     }

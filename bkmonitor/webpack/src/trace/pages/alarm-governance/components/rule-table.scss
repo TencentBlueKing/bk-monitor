@@ -1,10 +1,10 @@
 @use '../styles/table';
 
 .ag-table-scroll {
-  @include table.table-appearance;
-
   flex: 0 1 auto;
   min-height: 0;
+
+  @include table.table-appearance;
 
   .ag-group-name {
     display: flex;
@@ -43,8 +43,13 @@
     }
 
     td {
-      padding: 2px 8px;
+      padding: 8px 16px;
       vertical-align: top;
+    }
+
+    td:nth-child(2),
+    td:nth-child(3) {
+      padding: 0;
     }
 
     td:first-child,
@@ -53,10 +58,18 @@
       vertical-align: middle;
     }
 
-    td:first-child,
-    td:nth-child(4) {
+    td:first-child {
       padding: 8px;
       text-align: center;
+    }
+
+    td:nth-child(4) {
+      padding: 8px 16px;
+      text-align: left;
+    }
+
+    td:last-child {
+      padding: 10px 16px;
     }
   }
 
@@ -78,19 +91,37 @@
 }
 
 .ag-table-scroll.is-config {
+  .ag-validation.has-error,
+  .ag-conditions.is-editable,
+  .ag-action-trigger {
+    border-radius: 0;
+  }
+
+  // 匹配规则条件标签间距 8px（设计稿 kv-group gap）。
+  .ag-conditions {
+    gap: 8px;
+  }
+
   .ag-conditions.is-editable:not(:has(> .ag-condition)),
   .ag-action-trigger:not(.configured) {
-    min-height: 40px;
-    padding: 6px 11px;
-    border-radius: 0;
+    min-height: 42px;
+    padding: 8px 12px 8px 16px;
 
     &:not(:hover, :focus-within, .is-open, [aria-expanded='true']) {
-      border-color: #dde3f0;
+      border-color: transparent;
     }
   }
 
   .ag-conditions.is-editable:not(:has(> .ag-condition)) .ag-add-condition {
     padding-left: 0;
+  }
+
+  .ag-conditions.is-editable:has(.ag-condition) {
+    padding: 10px 16px;
+  }
+
+  .ag-action-trigger.configured {
+    padding: 10px 12px;
   }
 }
 
@@ -117,7 +148,7 @@
 
 .ag-row-tools {
   display: flex;
-  gap: 8px;
+  gap: 16px;
   align-items: center;
 
   button {
