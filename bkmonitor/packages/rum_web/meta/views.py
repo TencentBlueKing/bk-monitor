@@ -61,7 +61,6 @@ class ApplicationViewSet(ResourceViewSet):
             "stop",
             "setup",
             "nodata_strategy_info",
-            "access_info",
             "query_rum_token",
         ]:
             return [

@@ -1,22 +1,22 @@
 # RUM 元信息接口协议
 
-以下接口均需目标应用的管理权限。响应示例仅展示 `data` 部分。
+响应示例仅展示 `data` 部分。
 
-## 1 access_info - 查询应用接入信息
+## 1 access_info - 查询 RUM 接入信息
 
 POST /rum/meta/application/access_info/
 
 ### 1.1 Request
 
-| 参数名称    | 类型    | 必填 | 描述                       |
-|-------------|---------|------|----------------------------|
-| `bk_biz_id` | Integer | 是   | 业务 ID                    |
-| `app_name`  | String  | 是   | 应用名称，最长 `50` 个字符 |
+需目标业务的查看权限，创建应用前即可查询。
+
+| 参数名称    | 类型    | 必填 | 描述    |
+|-------------|---------|------|---------|
+| `bk_biz_id` | Integer | 是   | 业务 ID |
 
 ```json
 {
-  "bk_biz_id": 7,
-  "app_name": "sample"
+  "bk_biz_id": 7
 }
 ```
 
@@ -54,7 +54,7 @@ POST /rum/meta/application/access_info/
 }
 ```
 
-写入 Token 通过 `POST /rum/meta/application/query_rum_token/` 单独获取。
+获取写入 Token 需目标应用的管理权限，单独调用 `POST /rum/meta/application/query_rum_token/`。
 
 ## 2 setup - 更新应用配置
 
@@ -62,7 +62,7 @@ POST /rum/meta/application/setup/
 
 ### 2.1 Request
 
-未传的顶层字段保持不变。存储和 Apdex 配置各自整组替换，传 `{}` 时跳过该组。
+需目标应用的管理权限。未传的顶层字段保持不变。存储和 Apdex 配置各自整组替换，传 `{}` 时跳过该组。
 
 | 参数名称                   | 类型          | 必填 | 描述                                   |
 |----------------------------|---------------|------|----------------------------------------|

@@ -1,4 +1,4 @@
-"""RUM 接入信息、配置隔离与应用权限。"""
+"""RUM 接入信息、配置隔离与业务权限。"""
 
 import pytest
 from django.urls import resolve
@@ -9,7 +9,7 @@ from bkmonitor.iam import ActionEnum, ResourceEnum
 from rum_web.meta.resources import GetAccessInfoResource, GetMetaConfigInfoResource
 from rum_web.models.application import Application
 
-APP = {"bk_biz_id": 7, "app_name": "sample"}
+BK_BIZ_ID = 7
 
 
 def test_access_info_keeps_endpoints_out_of_business_metadata(settings, mocker):
@@ -22,10 +22,10 @@ def test_access_info_keeps_endpoints_out_of_business_metadata(settings, mocker):
     }
     mocker.patch.object(GetMetaConfigInfoResource, "get_setup_config_value", return_value=1)
 
-    setup = GetMetaConfigInfoResource().request(bk_biz_id=APP["bk_biz_id"])["setup"]
+    setup = GetMetaConfigInfoResource().request(bk_biz_id=BK_BIZ_ID)["setup"]
     assert "endpoints" not in setup
     assert setup["guide_url"] == {"access_url": settings.RUM_GUIDE_URLS["access_url"]}
-    assert GetAccessInfoResource().request(APP) == {
+    assert GetAccessInfoResource().request(bk_biz_id=BK_BIZ_ID) == {
         "endpoints": [{"endpoint": "https://collector.example.org/gateway", "alias": "主入口"}],
         "guide_url": setup["guide_url"],
     }
@@ -42,7 +42,7 @@ def test_endpoints_preserve_priority_and_first_alias(settings):
         {"endpoint": "https://b.example.org/other/", "alias": "其他网关"},
         {"endpoint": "http://localhost:8080/v1/rum", "alias": "本地"},
     ]
-    assert GetAccessInfoResource().request(APP)["endpoints"] == [
+    assert GetAccessInfoResource().request(bk_biz_id=BK_BIZ_ID)["endpoints"] == [
         {"endpoint": "https://b.example.org/web", "alias": "主入口"},
         {"endpoint": "https://a.example.org", "alias": "备用入口"},
         {"endpoint": "https://b.example.org/other", "alias": "其他网关"},
@@ -55,7 +55,7 @@ def test_no_endpoints_never_falls_back_to_apm(settings, configured):
     settings.RUM_REPORT_ENDPOINTS = configured
     settings.CUSTOM_REPORT_ENDPOINTS = [{"endpoint": "cluster.example.org", "alias": "集群内"}]
     settings.CUSTOM_REPORT_DEFAULT_PROXY_DOMAIN = ["proxy.example.org"]
-    assert GetAccessInfoResource().request(APP)["endpoints"] == []
+    assert GetAccessInfoResource().request(bk_biz_id=BK_BIZ_ID)["endpoints"] == []
 
 
 @pytest.mark.parametrize(
@@ -73,29 +73,45 @@ def test_no_endpoints_never_falls_back_to_apm(settings, configured):
 )
 def test_invalid_report_endpoint(settings, endpoint):
     settings.RUM_REPORT_ENDPOINTS = [{"endpoint": endpoint, "alias": "入口"}]
-    assert GetAccessInfoResource().request(APP)["endpoints"] == []
+    assert GetAccessInfoResource().request(bk_biz_id=BK_BIZ_ID)["endpoints"] == []
 
 
-@pytest.mark.parametrize("field", ["bk_biz_id", "app_name"])
-def test_access_info_requires_application_context(field):
-    params = APP.copy()
-    params.pop(field)
-    serializer = GetAccessInfoResource.RequestSerializer(data=params)
+def test_access_info_requires_only_business_id():
+    serializer = GetAccessInfoResource.RequestSerializer(data={})
+    assert set(serializer.fields) == {"bk_biz_id"}
     assert not serializer.is_valid()
-    assert field in serializer.errors
+    assert "bk_biz_id" in serializer.errors
 
 
 @pytest.mark.parametrize("allowed", [True, False])
-def test_access_info_requires_application_management(mocker, allowed):
+def test_access_info_requires_business_view(mocker, allowed):
     path = "/rum/meta/application/access_info/"
-    request = APIRequestFactory().post(path, APP, format="json")
-    lookup = mocker.patch.object(Application, "get_application_id_by_app_name", return_value=19)
+    request = APIRequestFactory().post(path, {"bk_biz_id": BK_BIZ_ID}, format="json")
+    request.biz_id = BK_BIZ_ID
+    mocker.patch("bkmonitor.iam.drf.is_biz_in_tenant", return_value=True)
+    lookup = mocker.patch.object(Application, "get_application_id_by_app_name")
     check = mocker.patch("bkmonitor.iam.drf._fw_check_any", side_effect=None if allowed else PermissionDenied())
     response = resolve(path).func(request)
 
-    lookup.assert_called_once_with(APP["app_name"])
+    lookup.assert_not_called()
+    check.assert_called_once()
+    _, actions, resources = check.call_args.args
+    assert actions == [ActionEnum.VIEW_BUSINESS]
+    assert [(item.type, item.id) for item in resources] == [(ResourceEnum.BUSINESS.id, str(BK_BIZ_ID))]
+    assert response.status_code == (200 if allowed else 403)
+    assert ("endpoints" in response.data) is allowed
+
+
+@pytest.mark.parametrize("endpoint", ["query_rum_token", "setup"])
+def test_token_and_setup_require_application_management(mocker, endpoint):
+    path = f"/rum/meta/application/{endpoint}/"
+    request = APIRequestFactory().post(path, {"bk_biz_id": BK_BIZ_ID, "app_name": "sample"}, format="json")
+    lookup = mocker.patch.object(Application, "get_application_id_by_app_name", return_value=19)
+    check = mocker.patch("bkmonitor.iam.drf._fw_check_any", side_effect=PermissionDenied())
+    response = resolve(path).func(request)
+
+    assert response.status_code == 403
+    lookup.assert_called_once_with("sample")
     _, actions, resources = check.call_args.args
     assert actions == [ActionEnum.MANAGE_RUM_APPLICATION]
     assert [(item.type, item.id) for item in resources] == [(ResourceEnum.RUM_APPLICATION.id, "19")]
-    assert response.status_code == (200 if allowed else 403)
-    assert ("endpoints" in response.data) is allowed

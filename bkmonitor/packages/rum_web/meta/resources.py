@@ -119,13 +119,10 @@ class CreateApplicationResource(Resource):
         return app
 
 
-class ApplicationNameRequestSerializer(serializers.Serializer):
-    bk_biz_id = serializers.IntegerField(label="业务ID")
-    app_name = serializers.CharField(label="应用名称", max_length=50)
-
-
 class CheckDuplicateAppNameResource(Resource):
-    RequestSerializer = ApplicationNameRequestSerializer
+    class RequestSerializer(serializers.Serializer):
+        bk_biz_id = serializers.IntegerField(label="业务ID")
+        app_name = serializers.CharField(label="应用名称", max_length=50)
 
     class ResponseSerializer(serializers.Serializer):
         exists = serializers.BooleanField(label="是否存在")
@@ -294,7 +291,8 @@ def _get_report_endpoints() -> list[dict[str, str]]:
 class GetAccessInfoResource(Resource):
     """查询 RUM SDK 上报地址和接入文档。"""
 
-    RequestSerializer = ApplicationNameRequestSerializer
+    class RequestSerializer(serializers.Serializer):
+        bk_biz_id = serializers.IntegerField(label="业务ID")
 
     class ResponseSerializer(serializers.Serializer):
         class Meta:
