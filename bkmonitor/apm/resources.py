@@ -155,6 +155,7 @@ class CreateApplicationResource(Resource):
         enabled_trace = serializers.BooleanField(label="是否开启 Trace 功能", required=True)
         enabled_metric = serializers.BooleanField(label="是否开启 Metric 功能", required=True)
         enabled_log = serializers.BooleanField(label="是否开启 Log 功能", required=True)
+        metric_rollup_requested = serializers.BooleanField(label="是否申请指标预计算", default=False)
         owners = serializers.ListField(
             label="负责人列表",
             child=serializers.CharField(),
@@ -195,6 +196,7 @@ class CreateApplicationResource(Resource):
             app_alias=validated_data["app_alias"],
             description=validated_data["description"],
             es_storage_config=datasource_options,
+            metric_rollup_requested=validated_data["metric_rollup_requested"],
             options={
                 "is_enabled_profiling": validated_data.get("enabled_profiling", False),
                 "is_enabled_trace": validated_data.get("enabled_trace", False),

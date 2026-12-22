@@ -778,13 +778,6 @@ STANDARD_CONFIGS = OrderedDict(
         ),
         ("APM_CUSTOM_EVENT_REPORT_CONFIG", slz.DictField(label=_("APM事件上报配置"), default={})),
         ("APM_TRACE_DIAGRAM_CONFIG", slz.DictField(label=_("APM Trace 检索图表配置"), default={})),
-        (
-            "APM_METRIC_ROLLUP_DEFAULT_CLUSTERS",
-            slz.DictField(
-                label=_("APM 新应用指标预计算默认集群（按租户）"),
-                default={},
-            ),
-        ),
         ("APM_DORIS_STORAGE_CONFIG", slz.DictField(label=_("APM Doris 存储配置"), default={})),
         ("APM_PROFILE_V4_BIZ_WHITE_LIST", slz.ListField(label=_("APM Profile V4 链路业务白名单"), default=[])),
         (

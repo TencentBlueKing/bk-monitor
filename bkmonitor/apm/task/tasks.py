@@ -683,35 +683,3 @@ def delete_application_async(bk_biz_id, app_name, operator=None):
         EventReportHelper.report(f"删除应用: ({bk_biz_id}){app_name} 失败，操作人: {operator_display_name}")
     application.delete()
     _schedule_trace_scope_index_set_sync(bk_biz_id)
-
-
-@app.task(ignore_result=True, queue="celery_cron")
-def schedule_metric_rollup() -> None:
-    """只扫描到期的应用，丢失投递后下轮可继续。"""
-    from apm.models import MetricRollupBinding
-
-    due = MetricRollupBinding.objects.filter(next_check__lte=timezone.now()).order_by("next_check")
-    for application_id in due.values_list("application_id", flat=True)[:200]:
-        reconcile_metric_rollup.delay(application_id)
-
-
-@app.task(ignore_result=True, queue="celery_cron")
-def reconcile_metric_rollup(application_id: int) -> None:
-    from apm.core.metric_rollup.service import reconcile
-    from apm.models import MetricRollupBinding
-
-    snapshot = MetricRollupBinding.objects.filter(pk=application_id, next_check__lte=timezone.now()).first()
-    if not snapshot:
-        return
-    previous = get_local_tenant_id()
-    try:
-        set_local_tenant_id(snapshot.bk_tenant_id)
-        reconcile(snapshot)
-    except Exception as exc:
-        MetricRollupBinding.objects.filter(pk=application_id, next_check=snapshot.next_check).update(
-            status=f"error:{type(exc).__name__}", next_check=timezone.now() + datetime.timedelta(minutes=5)
-        )
-        logger.exception("APM 指标预计算处理失败 application_id=%s", application_id)
-        raise
-    finally:
-        set_local_tenant_id(previous)
