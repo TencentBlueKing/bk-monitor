@@ -34,9 +34,7 @@ import { modes } from '../utils/rules';
 import { type TimeRangeType, handleTransformToTimestamp } from '@/components/time-range/utils';
 import { getDefaultTimezone } from '@/i18n/dayjs';
 
-import type { MatchGroup, Mode, TimeWindow } from '../typings';
-import type { DraftErrors } from '../utils/rules';
-import type { ResultRequest } from './use-workflow';
+import type { DraftErrors, MatchGroup, Mode, ResultRequest, TimeWindow } from '../typings';
 
 /**
  * 管理结果抽屉的查询、筛选与展开状态

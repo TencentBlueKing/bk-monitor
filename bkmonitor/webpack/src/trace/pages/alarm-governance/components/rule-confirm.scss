@@ -1,101 +1,127 @@
 // 确认层挂到表格外，避免被滚动容器裁切。箭头的水平位置由浮层根据触发器和可用空间计算。
 .tippy-box[data-theme~='light'][data-theme~='ag-rule-confirm'] {
+  box-sizing: border-box;
+  width: min(320px, calc(100vw - 16px));
   padding: 0;
   color: #49576b;
   background: #fff;
-  border: 0;
+  border: 1px solid #dde3f0;
   border-radius: 6px;
-  box-shadow: inset 0 0 0 1px #dde3f0, 0 2px 12px #2325291f;
+  box-shadow: 0 2px 12px #2325291f;
 
   &[data-reference-hidden] {
     visibility: hidden;
   }
 
-  > .tippy-arrow::before {
-    top: -9px;
-    left: -4px;
-    width: 24px;
-    height: 20px;
-    background: url('../assets/confirm-arrow.svg') no-repeat;
-    border: 0;
-    transform-origin: center;
-  }
+  // 保留 Tippy 的箭头定位区域，8 × 4px 的描边箭头与面板边框相接。
+  > .tippy-arrow {
+    filter: drop-shadow(0 2px 4px #1919290f);
 
-  &[data-placement^='top'] > .tippy-arrow::before {
-    top: auto;
-    bottom: -9px;
-    transform: rotate(180deg);
-  }
-}
+    &::before,
+    &::after {
+      position: absolute;
+      top: -4px;
+      left: 4px;
+      width: 8px;
+      height: 4px;
+      content: '';
+      border: 0;
+      transform-origin: center;
+    }
 
-.ag-confirm-panel {
-  display: grid;
-  box-sizing: border-box;
-  grid-template-columns: 36px minmax(0, 1fr);
-  gap: 16px 12px;
-  width: min(320px, calc(100vw - 16px));
-  padding: 16px;
-  font-size: 12px;
-  line-height: 20px;
-  overflow-wrap: anywhere;
+    &::before {
+      background: #dde3f0;
+      clip-path: polygon(50% 0, 100% 100%, 0 100%);
+    }
 
-  .ag-confirm-title {
-    margin-bottom: 8px;
-    font-size: 16px;
-    font-weight: 500;
-    line-height: 24px;
-    color: #232529;
-  }
-
-  .ag-confirm-icon {
-    display: block;
-    width: 36px;
-    height: 36px;
-    background: #fff3e0 url('../assets/confirm-warning.svg') center no-repeat;
-    border-radius: 6px;
-
-    &.is-danger {
-      background-color: #fff0f0;
-      background-image: url('../assets/confirm-danger.svg');
+    &::after {
+      background: #fff;
+      clip-path: polygon(4px 1.4px, 6.6px 4px, 1.4px 4px);
     }
   }
 
-  .ag-confirm-footer {
-    display: flex;
-    grid-column: 1 / -1;
-    gap: 8px;
-    justify-content: flex-end;
+  &[data-placement^='top'] > .tippy-arrow {
+    &::before,
+    &::after {
+      top: auto;
+      bottom: -4px;
+      transform: rotate(180deg);
+    }
+  }
 
-    .bk-button {
-      min-width: 56px;
-      height: 28px;
-      padding: 0 15px;
-      margin: 0;
-      font-size: 12px;
-      line-height: 20px;
-      color: #49576b;
-      border-color: #c1cde5;
+  .ag-confirm-panel {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr);
+    gap: 16px 12px;
+
+    // 外框的 1px 描边计入设计稿的 16px 内容内边距。
+    padding: 15px;
+    font-size: 12px;
+    line-height: 20px;
+    overflow-wrap: anywhere;
+
+    .ag-confirm-title {
+      margin-bottom: 8px;
+      font-size: 16px;
+      font-weight: 500;
+      line-height: 24px;
+      color: #232529;
+    }
+
+    .ag-confirm-icon {
+      display: grid;
+      place-items: center;
+      width: 36px;
+      height: 36px;
+      font-size: 24px;
+      line-height: 1;
+      color: #f5a11d;
+      background: #fff3e0;
       border-radius: 6px;
 
-      &:focus-visible {
-        outline: 2px solid #3974ff;
-        outline-offset: 2px;
+      &.is-danger {
+        color: #e54040;
+        background-color: #fff0f0;
       }
+    }
 
-      &:hover {
-        color: #3974ff;
-        border-color: #3974ff;
-      }
+    .ag-confirm-footer {
+      display: flex;
+      grid-column: 1 / -1;
+      gap: 8px;
+      justify-content: flex-end;
 
-      &.bk-button-primary {
-        color: #fff;
-        background: #3974ff;
-        border-color: #3974ff;
-        box-shadow: 0 2px 4px #3974ff14;
+      .bk-button {
+        min-width: 56px;
+        height: 28px;
+        padding: 0 15px;
+        margin: 0;
+        font-size: 12px;
+        line-height: 20px;
+        color: #49576b;
+        border-color: #c1cde5;
+        border-radius: 6px;
+
+        &:focus-visible {
+          outline: 2px solid #3974ff;
+          outline-offset: 2px;
+        }
 
         &:hover {
-          background: #3069f0;
-          border-color: #3069f0;
+          color: #3974ff;
+          border-color: #3974ff;
+        }
+
+        &.bk-button-primary {
+          color: #fff;
+          background: #3974ff;
+          border-color: #3974ff;
+          box-shadow: 0 2px 4px #3974ff14;
+
+          &:hover {
+            background: #3069f0;
+            border-color: #3069f0;
+          }
         }
       }
     }

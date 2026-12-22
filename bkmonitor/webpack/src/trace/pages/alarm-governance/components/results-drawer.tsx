@@ -30,7 +30,7 @@ import { useI18n } from 'vue-i18n';
 
 import { useResults } from '../hooks/use-results';
 import { modeNames, modes } from '../utils/rules';
-import ActionSummary from './action-summary';
+import ActionSummary, { modeIcons } from './action-summary';
 import PriorityBadge from './priority-badge';
 import ResultTable from './result-table';
 import SearchInput from './search-input';
@@ -39,10 +39,7 @@ import EmptyStatus from '@/components/empty-status/empty-status';
 import TimeRangePicker from '@/components/time-range/time-range';
 import { TraceCellSkeleton } from '@/pages/trace-explore/components/trace-explore-skeleton';
 
-import type { ResultRequest } from '../hooks/use-workflow';
-import type { Mode } from '../typings';
-import type { ResultGroup } from '../utils/matches';
-import type { DraftErrors } from '../utils/rules';
+import type { DraftErrors, Mode, ResultGroup, ResultRequest } from '../typings';
 
 import './results-drawer.scss';
 
@@ -82,12 +79,12 @@ export default defineComponent({
     const panelTitle = (group: ResultGroup) => (
       <div class='ag-panel-title'>
         <b
-          class='ag-ellipsis'
+          class='ag-result-group-label'
           v-overflow-tips={{ theme: 'dark text-wrap', allowHTML: false }}
         >
           {group.name}
         </b>
-        <span class='ag-chip'>{group.rules.length}</span>
+        <span class='ag-panel-rule-count'>{group.rules.length}</span>
         <span class='ag-panel-priority'>
           {t('优先级')}
           <PriorityBadge
@@ -118,7 +115,7 @@ export default defineComponent({
                   rule={match.rule}
                   compact
                 />
-                {match.changed && <span class='ag-chip'>{t('已修改')}</span>}
+                {match.changed && <span class='ag-result-changed-label'>{t('已修改')}</span>}
               </div>
               <ResultTable
                 rows={match.rows}
@@ -141,7 +138,7 @@ export default defineComponent({
       );
     /**
      * 按当前状态选择结果区内容
-     * @description 依次处理接口未接入、规则校验失败、请求错误、加载中、空结果，再区分平铺表格与分组折叠面板
+     * @description 校验失败时在结果区直接展示跨字段反馈，细分到行的反馈随抽屉关闭带回草稿。
      * @returns {VNode} 结果区节点
      */
     const content = () => {
@@ -157,13 +154,14 @@ export default defineComponent({
         return (
           <ValidationField
             class='ag-validation-inset'
-            message={this.error}
+            message={this.draftErrors.form ? undefined : this.error}
           >
             <div
               class='ag-result-validation-note'
               role='alert'
             >
               {t('规则校验未通过')}
+              {this.draftErrors.form && <span>{this.error}</span>}
               <Button
                 theme='primary'
                 text
@@ -282,7 +280,7 @@ export default defineComponent({
                         label: () => (
                           <span class='ag-tab-label'>
                             <i
-                              class={['ag-svg', `ag-mode-${mode}`]}
+                              class={['icon-monitor', modeIcons[mode], 'ag-tab-icon']}
                               aria-hidden='true'
                             />
                             {t(modeNames[mode])}

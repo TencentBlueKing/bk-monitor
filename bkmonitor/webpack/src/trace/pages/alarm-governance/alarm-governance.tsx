@@ -43,7 +43,6 @@ import { useAppReadonlyInject } from '@/pages/provider';
 import { useAppStore } from '@/store/modules/app';
 
 import './alarm-governance.scss';
-import './styles/shared.scss';
 
 export default defineComponent({
   name: 'AlarmGovernance',
@@ -72,7 +71,7 @@ export default defineComponent({
       flow.reset();
       void store.start(Number(app.bizId), t, readonly);
     }
-    // 切换业务重新加载权限和规则，模块内导航只清理当前编辑流程。
+    // 列表和配置页共用数据源。切换业务时重新初始化，模块内导航只清理当前编辑流程。
     watch(() => app.bizId, start, { immediate: true });
     watch(
       () => route.fullPath,
@@ -93,7 +92,7 @@ export default defineComponent({
     const title = !config ? t('告警治理') : id === undefined ? t('新建规则组') : t('编辑规则组');
     /** 列表页标题旁的规则说明文案，空间不足时省略并悬停展示全文 */
     const description = t(
-      '告警分派和 AI 分析分别按规则组优先级生效。标记为噪声只影响勾选的方向，同优先级下优先执行该方向的非噪声规则。独立订阅和策略自带的处理套餐不受影响。'
+      '处理方式按优先级生效，最终被标记为噪声的告警将不会执行任何动作（包括：告警通知、处理套餐、告警分派、AI 分析、故障分析等）'
     );
     /**
      * 清空编辑流程中的错误提示
@@ -164,7 +163,7 @@ export default defineComponent({
                       aria-hidden='true'
                     />
                     <span
-                      class='ag-ellipsis'
+                      class='ag-nav-description'
                       v-overflow-tips={{ theme: 'dark text-wrap', allowHTML: false }}
                     >
                       {description}
@@ -175,25 +174,33 @@ export default defineComponent({
             ),
             append: () =>
               !config && (
-                <div class='ag-buttons ag-action-buttons'>
+                <div class='ag-nav-actions'>
                   <Button
-                    disabled={store.loading || denied || !store.source}
+                    disabled={store.loading || !!store.error || denied || !store.source}
                     onClick={() => {
                       flow.results.value = { history: true };
                     }}
                   >
-                    <i class='ag-svg ag-history' />
+                    <i
+                      class='icon-monitor icon-History ag-history-icon'
+                      aria-hidden='true'
+                    />
                     {t('历史命中')}
                   </Button>
                   <Button
-                    disabled={!store.access.manage || !store.supportsR2 || flow.busy.value}
+                    disabled={
+                      store.loading || !!store.error || !store.access.manage || !store.supportsR2 || flow.busy.value
+                    }
                     theme='primary'
                     outline
                     onClick={() => {
                       flow.results.value = { focus: store.filter.group };
                     }}
                   >
-                    <i class='ag-svg ag-debug' />
+                    <i
+                      class='icon-monitor icon-a-debugtiaoshi ag-debug-icon'
+                      aria-hidden='true'
+                    />
                     {t('全局调试')}
                   </Button>
                 </div>
@@ -203,10 +210,10 @@ export default defineComponent({
           needBack={config}
         />
         {!store.loading && !denied && !store.error && !store.supportsR2 && (
-          <div class='ag-banner'>{t('当前环境不支持 R2，已禁用新版编辑与调试')}</div>
+          <div class='ag-page-banner'>{t('当前环境不支持 R2，已禁用新版编辑与调试')}</div>
         )}
-        {!config && !denied && (store.lookupError || store.fieldError) && (
-          <div class='ag-banner'>
+        {!denied && !store.error && (store.lookupError || (!config && store.fieldError)) && (
+          <div class='ag-page-banner'>
             {store.lookupError || store.fieldError}
             <Button
               text
@@ -218,7 +225,7 @@ export default defineComponent({
         )}
         {flow.error.value && !editor && !batch && (
           <div
-            class='ag-banner ag-error'
+            class='ag-page-banner is-error'
             role='alert'
           >
             {flow.error.value}

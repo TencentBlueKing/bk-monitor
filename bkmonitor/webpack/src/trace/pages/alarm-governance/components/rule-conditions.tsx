@@ -47,8 +47,7 @@ import { type IFilterItem, type IGetValueFnParams, ECondition } from '@/componen
 import UiSelectorOptions from '@/components/retrieval-filter/ui-selector-options';
 import { toMatchField } from '@/hooks/use-match-rule-fields';
 
-import type { MatchFields } from '../services/source';
-import type { Condition } from '../typings';
+import type { Condition, MatchFields } from '../typings';
 
 import './rule-conditions.scss';
 
@@ -351,7 +350,7 @@ export default defineComponent({
           >
             {this.value.length ? (
               <i
-                class='ag-svg ag-add'
+                class='icon-monitor icon-mc-add ag-condition-add-icon'
                 v-tippy={{ content: this.t('添加匹配条件'), theme: 'dark' }}
               />
             ) : (
@@ -366,17 +365,19 @@ export default defineComponent({
             <div
               ref='selector'
               class='ag-condition-selector'
+              aria-busy={this.store.fieldsLoading}
             >
+              {this.store.fieldsLoading && <div role='status'>{this.t('加载中…')}</div>}
               {this.searchError && (
                 <div
-                  class='ag-error'
+                  class='ag-condition-selector-error'
                   role='alert'
                 >
                   {this.searchError}
                 </div>
               )}
               {this.store.fieldError && (
-                <div class='ag-error'>
+                <div class='ag-condition-selector-error'>
                   {this.store.fieldError}{' '}
                   <Button
                     text

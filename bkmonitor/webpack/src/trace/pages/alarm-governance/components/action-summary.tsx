@@ -35,6 +35,13 @@ import type { Mode, Rule } from '../typings';
 
 import './action-summary.scss';
 
+/** 处理方式徽标和结果页签共用的图标类名 */
+export const modeIcons: Record<Mode, string> = {
+  dispatch: 'icon-gaojingfenpai',
+  ai: 'icon-zhinengti',
+  noise: 'icon-jiangzao',
+};
+
 export const ModeBadge = defineComponent({
   name: 'GovernanceModeBadge',
   props: {
@@ -50,7 +57,7 @@ export const ModeBadge = defineComponent({
     return (
       <span class={['ag-mode', this.mode]}>
         <i
-          class={['ag-svg', `ag-mode-${this.mode}`]}
+          class={['icon-monitor', modeIcons[this.mode], 'ag-mode-icon']}
           aria-hidden='true'
         />
         {this.t(modeNames[this.mode])}
@@ -95,7 +102,7 @@ export default defineComponent({
             {values.map((value, i) => (
               <span
                 key={i}
-                class='ag-chip'
+                class='ag-summary-value'
               >
                 {value}
               </span>
@@ -103,12 +110,27 @@ export default defineComponent({
           </div>
         </div>
       );
+    /** 通知升级配置，未配置通知或升级时可能不存在 */
+    const upgrade = rule.notice?.upgrade;
+    /**
+     * 将告警组标识映射为展示名称
+     * @param {number[]} ids - 告警组标识列表
+     * @returns {(number | string)[]} 按原顺序返回名称，未匹配时回退为原始标识
+     */
+    const teamNames = (ids: number[]) => ids.map(id => store.teams.get(id) ?? id);
     const tags = label('追加标签', rule.tags.map(tagText));
     const severity = !!rule.severity && (
       <div class='ag-summary-line'>
         <span class='ag-summary-label'>{t('等级调整')}</span>
-        <span class={`ag-severity level-${rule.severity}`}>
-          <i class='icon-monitor icon-mc-alarm-abnormal' />
+        <span class={`ag-summary-severity level-${rule.severity}`}>
+          <i
+            class={[
+              'icon-monitor',
+              'ag-summary-severity-icon',
+              rule.severity === 1 ? 'icon-ERROR' : 'icon-mc-alarm-abnormal',
+            ]}
+            aria-hidden='true'
+          />
           {t(severityNames[rule.severity])}
         </span>
       </div>
@@ -126,21 +148,13 @@ export default defineComponent({
           {!this.compact && <ModeBadge mode={mode} />}
           <div class='ag-summary-fields'>
             {children}
-            {!rule.dispatch && [tags, severity]}
+            {this.mode && !rule.dispatch && [tags, severity]}
           </div>
         </div>
       );
-    /** 通知升级配置，未配置通知或升级时可能不存在 */
-    const upgrade = rule.notice?.upgrade;
-    /**
-     * 将告警组标识映射为展示名称
-     * @param {number[]} ids - 告警组标识列表
-     * @returns {(number | string)[]} 按原顺序返回名称，未匹配时回退为原始标识
-     */
-    const teamNames = (ids: number[]) => ids.map(id => store.teams.get(id) ?? id);
     return (
       <div class={['ag-summary', { 'is-compact': this.compact }]}>
-        {rule.unsupported && <span class='ag-warn'>{t('规则含有暂不支持的动作')}</span>}
+        {rule.unsupported && <span class='ag-summary-warning'>{t('规则含有暂不支持的动作')}</span>}
         {rule.dispatch &&
           group('dispatch', [
             label('告警组', teamNames(rule.teams)),
@@ -185,6 +199,14 @@ export default defineComponent({
             ),
             rule.noise.remark && label('备注', [rule.noise.remark]),
           ])}
+        {!this.mode && !rule.dispatch && (tags || severity) && (
+          <div class='ag-summary-group'>
+            <div class='ag-summary-fields'>
+              {tags}
+              {severity}
+            </div>
+          </div>
+        )}
       </div>
     );
   },

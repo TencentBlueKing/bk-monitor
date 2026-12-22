@@ -42,6 +42,8 @@ import {
 } from 'trace/components/retrieval-filter/typing';
 import { handleTransformToTimestamp } from 'trace/components/time-range/utils';
 
+import type { AssignConditionKey, TChildOption } from '../pages/alarm-governance/typings';
+
 /* 需要拉取 CMDB 子选项的 key，子选项通过 searchObjectAttribute 获取，自身不放入 fields */
 const CMDB_CHILD_KEYS = ['set', 'module', 'host'];
 /* 需要拉取告警标签子选项的 key，子选项通过 listAlertTags 获取，自身不放入 fields */
@@ -74,9 +76,6 @@ export const toMatchField = (key: string, alias: string): IFilterField => ({
   methods: KEYWORD_METHODS,
 });
 
-/** 子选项归一化中间结构 */
-type TChildOption = { id: string; name: string };
-
 /** CMDB 子选项转换（与 monitor-pc setCMDBOptions 返回结构一致） */
 const toCMDBChild = (parentKey: string, child: { bk_property_id: string; bk_property_name: string }): TChildOption => ({
   id: `${parentKey}.${child.bk_property_id}`,
@@ -105,6 +104,7 @@ const chunkFields = <T>(fields: T[], size: number): T[][] => {
  * 拉取告警策略匹配条件 key 并构造检索过滤器所需的 fields，
  * 同时并行拉取所有字段的候选值（valueMap），并提供检索过滤器所需的 getValueFn。
  * 候选值接口参考 monitor-pc alarm-dispatch 的 allKVOptions。
+ * @param {number} [bizId] - 调用方指定的业务 ID，省略时使用当前页面的业务上下文
  */
 export const useMatchRuleFields = (bizId?: number) => {
   /** 检索过滤器字段列表 */
@@ -126,13 +126,16 @@ export const useMatchRuleFields = (bizId?: number) => {
    */
   const fetchFields = async (range: [number, number], bkBizIds: number[]) => {
     // 主 key 列表
-    let keys: any[] = [];
+    let keys: AssignConditionKey[] = [];
     // 父 key -> 归一化子选项列表（每个接口返回结构不同，各自在 then 里处理）
     const childMap: Record<string, TChildOption[]> = {};
+    /** 显式指定业务时关闭请求层的空间补参，避免查询落到宿主当前空间。 */
+    const keysRequest =
+      bizId === undefined ? getAssignConditionKeys() : getAssignConditionKeys({ bk_biz_id: bizId }, { needBiz: false });
 
     await Promise.all([
       // 主 key 列表：直接赋值，遍历时再决定如何展开
-      getAssignConditionKeys().then((data: any[]) => {
+      keysRequest.then((data: AssignConditionKey[]) => {
         keys = data;
       }),
       // CMDB 子选项：searchObjectAttribute 返回 bk_property_id / bk_property_name

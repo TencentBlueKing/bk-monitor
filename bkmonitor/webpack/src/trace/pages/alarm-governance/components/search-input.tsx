@@ -55,7 +55,7 @@ export default defineComponent({
         v-slots={{
           suffix: () => (
             <i
-              class='ag-svg ag-search-icon'
+              class='icon-monitor icon-mc-search ag-search-icon'
               aria-hidden='true'
             />
           ),

@@ -40,16 +40,10 @@ import ValidationField, { focusFirstError } from './validation-field';
 import EmptyStatus from '@/components/empty-status/empty-status';
 import { TraceCellSkeleton } from '@/pages/trace-explore/components/trace-explore-skeleton';
 
-import type { Rule } from '../typings';
-import type { RuleCellErrors } from '../utils/rules';
+import type { RowOperation, Rule, RuleCellErrors } from '../typings';
 
 import './rule-table.scss';
 
-/**
- * 表格行操作类型
- * @description 覆盖克隆、编辑、插入、删除、启停切换与撤销修改
- */
-export type RowOperation = 'clone' | 'edit' | 'insert' | 'remove' | 'toggle' | 'undo';
 /** 配置态行工具栏按钮定义，依次为操作类型、图标与提示文案键 */
 const rowButtons: [RowOperation, string, string][] = [
   ['clone', 'mc-copy', '克隆规则'],
@@ -231,7 +225,7 @@ export default defineComponent({
             {rowButtons.map(([op, icon, label]) => (
               <span
                 key={op}
-                class='ag-icon-tip'
+                class='ag-row-tool-tip'
                 v-tippy={{ content: t(label), theme: 'dark', trigger: 'mouseenter focusin' }}
               >
                 <button
@@ -273,7 +267,7 @@ export default defineComponent({
      * @param {string} key - 标题文案键
      * @returns {VNode} 配置态下带必填标记的标题节点
      */
-    const title = (key: string) => <span class={{ 'ag-required': config }}>{t(key)}</span>;
+    const title = (key: string) => <span class={{ 'ag-rule-column-required': config }}>{t(key)}</span>;
     /** 表格列定义，按配置态与分组范围动态追加 */
     const columns: TableProps['columns'] = [
       {
@@ -329,7 +323,7 @@ export default defineComponent({
             <div class='ag-group-name'>
               <PriorityBadge value={group.priority} />
               <span
-                class='ag-ellipsis'
+                class='ag-rule-group-label'
                 v-overflow-tips={{ theme: 'dark text-wrap', allowHTML: false }}
               >
                 {group.name}

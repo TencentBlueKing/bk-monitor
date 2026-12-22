@@ -1,5 +1,10 @@
 .ag-summary-dialog {
-  .ag-buttons {
+  .ag-preview-footer {
+    display: flex;
+    flex: none;
+    gap: 8px;
+    align-items: center;
+    min-width: 0;
     justify-content: flex-end;
   }
 
@@ -9,52 +14,72 @@
     font-size: 12px;
     line-height: 20px;
     color: #49576b;
-  }
 
-  .ag-error {
-    margin-top: 8px;
-  }
-}
+    .ag-preview-multi-group-note {
+      color: #af6600;
+      overflow-wrap: anywhere;
+    }
 
-.ag-summary-dialog .ag-banner {
-  max-height: 25vh;
-  overflow: auto;
-  overflow-wrap: anywhere;
-}
+    .ag-preview-item {
+      padding: 12px;
+      margin-top: 10px;
+      line-height: 22px;
+      background: #f7f9fc;
+      border: 1px solid #dde3f0;
+      border-radius: 4px;
 
-.ag-preview-item {
-  padding: 12px;
-  margin-top: 10px;
-  line-height: 22px;
-  background: #f7f9fc;
-  border: 1px solid #dde3f0;
-  border-radius: 4px;
+      .ag-save-preview-title,
+      .ag-preview-result {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        overflow-wrap: anywhere;
+      }
 
-  .ag-save-preview-title,
-  .ag-preview-result {
-    display: flex;
-    gap: 6px;
-    align-items: center;
-    overflow-wrap: anywhere;
-  }
+      .ag-preview-state {
+        flex: none;
+        margin-left: auto;
+        color: #3974ff;
 
-  .ag-preview-state {
-    flex: none;
-    margin-left: auto;
-    color: #3974ff;
-  }
+        &.confirmed {
+          color: #028749;
+        }
 
-  .ag-preview-state.confirmed {
-    color: #028749;
-  }
+        &.failed,
+        &.uncertain {
+          color: #e54040;
+        }
+      }
 
-  .ag-preview-state.failed,
-  .ag-preview-state.uncertain {
-    color: #e54040;
-  }
+      .ag-preview-result {
+        .bk-button {
+          margin-left: auto;
+          font-size: 12px;
+        }
+      }
 
-  .ag-preview-result .bk-button {
-    margin-left: auto;
-    font-size: 12px;
+      .ag-preview-request-error {
+        display: flex;
+        flex: none;
+        gap: 8px;
+        align-items: center;
+        padding: 8px 16px;
+        background: #ffefd6;
+        max-height: 25vh;
+        overflow: auto;
+        overflow-wrap: anywhere;
+      }
+
+      .ag-preview-delete-warning {
+        color: #af6600;
+        overflow-wrap: anywhere;
+      }
+
+      .ag-preview-empty-warning {
+        margin-top: 8px;
+        color: #e54040;
+        overflow-wrap: anywhere;
+      }
+    }
   }
 }

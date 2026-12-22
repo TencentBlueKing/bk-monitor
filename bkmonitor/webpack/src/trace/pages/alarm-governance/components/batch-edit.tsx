@@ -31,7 +31,6 @@ import { useI18n } from 'vue-i18n';
 import { useGovernanceStore } from '../store/governance';
 import { emptyAnalysis, newRule, tagText } from '../transform';
 import {
-  type RuleErrors,
   batchErrorField,
   batchKeys,
   batchNames,
@@ -45,7 +44,7 @@ import ActionMenu from './action-menu';
 import RuleFields from './rule-fields';
 import { focusFirstError } from './validation-field';
 
-import type { BatchKey, Rule } from '../typings';
+import type { BatchKey, Rule, RuleErrors } from '../typings';
 
 import './batch-edit.scss';
 
@@ -83,7 +82,7 @@ export const BatchMenu = defineComponent({
             >
               {this.t('批量编辑')}
               <i
-                class='ag-svg ag-chevron-down'
+                class='icon-monitor icon-arrow-down ag-batch-arrow-icon'
                 aria-hidden='true'
               />
             </Button>
@@ -274,7 +273,7 @@ export default defineComponent({
             >
               {this.requestError && (
                 <div
-                  class='ag-banner'
+                  class='ag-batch-request-error'
                   role='alert'
                 >
                   {this.requestError}
@@ -303,7 +302,7 @@ export default defineComponent({
                     <div key={item.row.key}>
                       <strong>{item.name}</strong>
                       {item.reason ? (
-                        <div class='ag-warn'>{item.reason}</div>
+                        <div class='ag-batch-skip-reason'>{item.reason}</div>
                       ) : (
                         <>
                           <div class='ag-before'>{this.describe(item.row) || '--'}</div>
@@ -317,7 +316,7 @@ export default defineComponent({
             </div>
           ),
           footer: () => (
-            <div class='ag-buttons'>
+            <div class='ag-batch-footer'>
               <Button
                 disabled={!this.targets.length}
                 loading={this.busy}

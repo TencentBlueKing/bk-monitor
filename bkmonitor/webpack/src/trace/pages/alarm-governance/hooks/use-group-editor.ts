@@ -31,19 +31,18 @@ import { useI18n } from 'vue-i18n';
 import { errorText, readGroupData } from '../services/source';
 import { useGovernanceStore } from '../store/governance';
 import { cloneRule, newRule } from '../transform';
-import {
-  type GroupErrors,
-  type RuleCellErrors,
-  groupErrors,
-  nextPriority,
-  retainFieldErrors,
-  ruleErrors,
-  validateChange,
-} from '../utils/rules';
+import { groupErrors, nextPriority, retainFieldErrors, ruleErrors, validateChange } from '../utils/rules';
 
-import type { RowOperation } from '../components/rule-table';
-import type { ChangeSet, GroupData, Rule, RuleGroup } from '../typings';
-import type { Workflow } from './use-workflow';
+import type {
+  ChangeSet,
+  GroupData,
+  GroupErrors,
+  RowOperation,
+  Rule,
+  RuleCellErrors,
+  RuleGroup,
+  Workflow,
+} from '../typings';
 
 /**
  * 管理当前规则组的本地草稿与逐行撤销
@@ -140,7 +139,7 @@ export function useGroupEditor(id: number | undefined, flow: Workflow) {
 
   /**
    * 加载当前组的编辑草稿
-   * @description 已有组按标识回读并校验编辑权限；新建组先检查 R2 能力，再给出空组与一条初始空规则，并记录各行初始快照
+   * @description 已有组回读后校验编辑权限。空目录允许初始化首组草稿，真实组的 R2 能力在建组响应返回后校验。
    */
   async function load() {
     loading.value = true;

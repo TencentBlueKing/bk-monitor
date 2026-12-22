@@ -30,8 +30,8 @@ export default {
   告警治理: 'Alert governance',
   告警治理加载失败: 'Could not load alert governance',
   编辑规则组: 'Edit rule group',
-  '告警分派和 AI 分析分别按规则组优先级生效。标记为噪声只影响勾选的方向，同优先级下优先执行该方向的非噪声规则。独立订阅和策略自带的处理套餐不受影响。':
-    'Alert dispatch and AI analysis follow rule group priorities independently. Noise suppression only affects the selected actions. At equal priority, non-noise rules take precedence for each action. Independent subscriptions and workflows configured on the strategy are unaffected.',
+  '处理方式按优先级生效，最终被标记为噪声的告警将不会执行任何动作（包括：告警通知、处理套餐、告警分派、AI 分析、故障分析等）':
+    'Actions take effect in priority order. Alerts ultimately marked as noise will not trigger any actions, including alert notifications, action packages, alert dispatch, AI analysis, and incident analysis.',
   历史命中: 'Match history',
   全局调试: 'Global simulation',
   '当前环境不支持 R2，已禁用新版编辑与调试':

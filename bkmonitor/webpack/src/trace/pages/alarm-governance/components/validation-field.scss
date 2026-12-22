@@ -61,6 +61,52 @@
     border: 0;
     transform: translateY(-50%);
   }
+
+  > :is(.bk-input, .bk-textarea),
+  > .bk-tag-input > .bk-tag-input-trigger,
+  .bk-select-trigger > .bk-input {
+    @include input-control.input-appearance;
+  }
+
+  .bk-select {
+    @include select-control.select-trigger;
+  }
+
+  .bk-tag-input {
+    .bk-tag-input-trigger {
+      .placeholder {
+        color: #c1cde5;
+      }
+
+      .tag-list .text {
+        color: #49576b;
+        background-color: #edf1f7;
+        border-radius: 4px;
+      }
+    }
+  }
+
+  .bk-input--number-control {
+    align-self: center;
+    width: 16px;
+    height: 20px;
+    padding: 0;
+    margin-right: 3px;
+    overflow: hidden;
+    border-radius: 2px;
+
+    span {
+      justify-content: center;
+      width: 100%;
+      color: #7b8ba8;
+      background-color: #f2f6fc;
+
+      &:not(.is-disabled):hover {
+        color: #3974ff;
+        background-color: #e5edff;
+      }
+    }
+  }
 }
 
 .ag-switch-field {
@@ -74,49 +120,5 @@
 
   .ag-validation-tip {
     right: 1px;
-  }
-}
-
-.ag-validation > :is(.bk-input, .bk-textarea),
-.ag-validation > .bk-tag-input > .bk-tag-input-trigger,
-.ag-validation .bk-select-trigger > .bk-input {
-  @include input-control.input-appearance;
-}
-
-.ag-validation .bk-select {
-  @include select-control.select-trigger;
-}
-
-.ag-validation .bk-tag-input .bk-tag-input-trigger {
-  .placeholder {
-    color: #c1cde5;
-  }
-
-  .tag-list .text {
-    color: #49576b;
-    background-color: #edf1f7;
-    border-radius: 4px;
-  }
-}
-
-.ag-validation .bk-input--number-control {
-  align-self: center;
-  width: 16px;
-  height: 20px;
-  padding: 0;
-  margin-right: 3px;
-  overflow: hidden;
-  border-radius: 2px;
-
-  span {
-    justify-content: center;
-    width: 100%;
-    color: #7b8ba8;
-    background-color: #f2f6fc;
-
-    &:not(.is-disabled):hover {
-      color: #3974ff;
-      background-color: #e5edff;
-    }
   }
 }

@@ -62,6 +62,35 @@ export interface AnalysisDTO {
 }
 
 /**
+ * 接口异常对象的可能结构
+ * @description 仅按已知字段逐层解析，不从异常文本推断结构
+ */
+export interface ApiFailure {
+  /** 后端异常码，需结合异常类型和参数校验标记判断，不能单独表示写入被拒绝 */
+  code?: number;
+  /** 嵌套的异常数据 */
+  data?: ApiFailure;
+  /** 错误文案 */
+  message?: unknown;
+  /** HTTP 成功响应中的业务结果标记 */
+  result?: boolean;
+  /** 非 2xx 时请求层保留的 HTTP 状态码 */
+  status?: number;
+  /** 错误详情，接口可能返回文本，也可能保留后端异常类型和弹框样式 */
+  error_details?:
+    | string
+    | { code?: number; detail?: unknown; overview?: unknown; popup_message?: unknown; type?: string };
+}
+
+/** 告警分派条件键接口返回的单项 */
+export interface AssignConditionKey {
+  /** 条件选择器中显示的字段名 */
+  display_key: string;
+  /** 匹配规则提交时使用的字段键 */
+  key: string;
+}
+
+/**
  * 匹配条件的接口数据结构
  * @description 条件顺序与连接符共同决定匹配范围，值统一为字符串数组
  */
@@ -89,6 +118,8 @@ export interface DebugAlertDTO {
   assign_mode?: string[];
   /** 告警内容，可省略 */
   content?: string;
+  /** 服务端返回的最终分派裁决 */
+  dispatch_result?: DispatchResultDTO;
   /** 告警 ID */
   id: string;
   /** 样本指标，部分数据仅提供指标 ID */
@@ -103,15 +134,6 @@ export interface DebugAlertDTO {
   suppressed_actions?: Partial<Record<ActionType, string>>;
   /** 按降噪方向记录的压制原因 */
   suppressed_noise_scopes?: Partial<Record<NoiseScope, string>>;
-  /** 同一告警的最终裁决。告警详情上的负责人和流程属于 matched_rule_info，不在这里。 */
-  dispatch_result?: {
-    /** AI 分析配置，未配置时为 null */
-    ai_analysis?: AnalysisDTO | null;
-    /** 旧版全局阻断标志，只有无有效方向时才使用 */
-    noise?: boolean;
-    /** 降噪方向列表 */
-    noise_scopes?: NoiseScope[];
-  };
 }
 
 /**
@@ -154,11 +176,24 @@ export interface DispatchDTO {
 }
 
 /**
- * A5-v2 预览与 A6-v2 保存共用的请求主体
- * @description 仅携带白名单内的组与规则配置，不写入样本或本地行键；采样参数只在调用调试接口时追加
+ * 调试样本的最终分派裁决
+ * @description 同一告警在不同规则行中的裁决相同，用于展示整条告警结果。
+ */
+export interface DispatchResultDTO {
+  /** 合并后的 AI 配置，未配置时为 null */
+  ai_analysis?: AnalysisDTO | null;
+  /** 兼容没有降噪方向的旧全局阻断标识 */
+  noise?: boolean;
+  /** 实际拦截的方向 */
+  noise_scopes?: NoiseScope[];
+}
+
+/**
+ * 调试和保存共用的整组草稿
+ * @description 仅携带组及规则配置。调试请求另加采样参数，保存时补齐已存在的组 ID。
  */
 export interface DraftDTO {
-  /** 目标规则组 ID，新建组时省略 */
+  /** 目标规则组 ID，预览尚未创建的组时省略 */
   assign_group_id?: number;
   /** 业务 ID */
   bk_biz_id: number;
@@ -232,6 +267,15 @@ export interface RuleDTO {
   is_enabled: boolean;
   /** 首次通知的告警组 ID 列表 */
   user_groups: number[];
+}
+
+/**
+ * A6-v2 整组替换请求
+ * @description 组 ID 来自编辑的规则组或 A3 新建组响应。rules 必须包含保存后要保留的全部规则。
+ */
+export interface SaveDraftDTO extends DraftDTO {
+  /** 已存在的目标规则组 ID */
+  assign_group_id: number;
 }
 
 /**

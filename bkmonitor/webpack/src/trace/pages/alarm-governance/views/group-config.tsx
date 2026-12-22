@@ -35,7 +35,7 @@ import { useGroupEditor } from '../hooks/use-group-editor';
 import { newRule } from '../transform';
 import EmptyStatus from '@/components/empty-status/empty-status';
 
-import type { Workflow } from '../hooks/use-workflow';
+import type { Workflow } from '../typings';
 
 import './group-config.scss';
 
@@ -103,7 +103,7 @@ export default defineComponent({
             class='ag-basic'
           >
             <div class='ag-config-field'>
-              <label class='ag-required'>{t('规则组名称')}</label>
+              <label class='ag-config-required-label'>{t('规则组名称')}</label>
               <ValidationField message={this.fields.name}>
                 <Input
                   disabled={busy}
@@ -115,7 +115,7 @@ export default defineComponent({
               </ValidationField>
             </div>
             <div class='ag-config-field'>
-              <label class='ag-required'>{t('优先级')}</label>
+              <label class='ag-config-required-label'>{t('优先级')}</label>
               <ValidationField message={this.fields.priority}>
                 <Input
                   disabled={busy}
@@ -131,20 +131,22 @@ export default defineComponent({
           </div>
           <h2 class='ag-config-heading'>{t('规则配置')}</h2>
           <div class='ag-config-toolbar'>
-            <div class='ag-buttons ag-action-buttons'>
+            <div class='ag-config-actions'>
               <Button
+                class='ag-config-create-button'
                 disabled={busy}
                 theme='primary'
                 outline
                 onClick={() => this.insert([newRule(group.id)])}
               >
                 <i
-                  class='ag-svg ag-add'
+                  class='icon-monitor icon-mc-add ag-config-add-icon'
                   aria-hidden='true'
                 />
                 {t('新增规则')}
               </Button>
               <Button
+                class='ag-config-clone-button'
                 disabled={busy || !selected.length}
                 onClick={this.cloneSelected}
               >
@@ -154,7 +156,7 @@ export default defineComponent({
                 disabled={busy || !selected.length}
                 onSelect={field => flow.openBatch(field, this.checked, this.update)}
               />
-              {!!selected.length && <span class='ag-hint'>{t('已选 {n} 条', { n: selected.length })}</span>}
+              {!!selected.length && <span class='ag-config-selection-count'>{t('已选 {n} 条', { n: selected.length })}</span>}
             </div>
           </div>
           <RuleTable
@@ -177,7 +179,7 @@ export default defineComponent({
             }}
             onUpdate={row => this.update([row])}
           />
-          <footer class='ag-config-footer ag-buttons'>
+          <footer class='ag-config-footer'>
             <Button
               disabled={!this.changed || busy}
               loading={flow.busy.value}

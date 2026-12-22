@@ -34,7 +34,7 @@ export const selectSlots = {
   /** 下拉框后缀插槽，渲染向下箭头图标 */
   suffix: () => (
     <i
-      class='ag-svg ag-chevron-down'
+      class='icon-monitor icon-arrow-down ag-select-arrow'
       aria-hidden='true'
     />
   ),

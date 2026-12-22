@@ -33,7 +33,7 @@ import { changedRules } from '../utils/rules';
 import PriorityBadge from './priority-badge';
 import ValidationField from './validation-field';
 
-import type { Workflow } from '../hooks/use-workflow';
+import type { Workflow } from '../typings';
 
 import './save-summary.scss';
 
@@ -92,7 +92,9 @@ export default defineComponent({
             <div class='ag-preview-list'>
               <p>{t('基于最近 7 天内最新 1000 条告警模拟，不会发送通知或触发分析。')}</p>
               {entries.length > 1 && (
-                <p class='ag-warn'>{t('各组独立模拟，结果不可相加。确认后逐组保存，已成功的组不会重复提交。')}</p>
+                <p class='ag-preview-multi-group-note'>
+                  {t('各组独立模拟，结果不可相加。确认后逐组保存，已成功的组不会重复提交。')}
+                </p>
               )}
               {entries.map(entry => {
                 const { change, preview, state } = entry;
@@ -112,7 +114,7 @@ export default defineComponent({
                   >
                     <ValidationField
                       class='ag-validation-inset'
-                      message={entry.fieldErrors ? entry.error : undefined}
+                      message={entry.fieldErrors && !entry.fieldErrors.form ? entry.error : undefined}
                     >
                       <div class='ag-save-preview-title'>
                         <b>{group.name}</b>
@@ -120,9 +122,10 @@ export default defineComponent({
                         <span class={['ag-preview-state', state]}>{t(labels[state])}</span>
                       </div>
                     </ValidationField>
-                    {entry.error && !entry.fieldErrors && (
+                    {/* 表单级反馈和通用请求错误直接显示在摘要顶部。 */}
+                    {entry.error && (!entry.fieldErrors || entry.fieldErrors.form) && (
                       <div
-                        class='ag-banner'
+                        class='ag-preview-request-error'
                         role='alert'
                       >
                         {entry.error}
@@ -136,11 +139,13 @@ export default defineComponent({
                       })}
                     </div>
                     {change.deleted.length > 0 && (
-                      <div class='ag-warn'>
+                      <div class='ag-preview-delete-warning'>
                         {t('将删除规则')} #{change.deleted.join(', #')}
                       </div>
                     )}
-                    {!rules.length && <div class='ag-error'>{t('将清空该组的全部规则，操作无法撤销')}</div>}
+                    {!rules.length && (
+                      <div class='ag-preview-empty-warning'>{t('将清空该组的全部规则，操作无法撤销')}</div>
+                    )}
                     {stats && (
                       <>
                         <div>
@@ -180,11 +185,11 @@ export default defineComponent({
           ),
           /** 渲染弹窗底部操作区，依据重试与清空标记切换主按钮主题、文案与动作 */
           footer: () => (
-            <div class='ag-buttons'>
+            <div class='ag-preview-footer'>
               <Button
                 loading={flow.busy.value}
-                theme={this.destructive && !this.retry ? 'danger' : 'primary'}
-                onClick={() => revise ? flow.dismissSummary() : flow.run(this.retry ? 'preview' : 'commit')}
+                theme={this.destructive && !this.retry && !revise ? 'danger' : 'primary'}
+                onClick={() => (revise ? flow.dismissSummary() : flow.run(this.retry ? 'preview' : 'commit'))}
               >
                 {revise ? t('返回修改') : this.retry ? t('重新核对并预览') : confirmText}
               </Button>

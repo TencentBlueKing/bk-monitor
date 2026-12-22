@@ -30,13 +30,13 @@ import { cloneDeep } from 'lodash';
 import { useI18n } from 'vue-i18n';
 
 import { useGovernanceStore } from '../store/governance';
-import { type RuleErrors, modeList, modeNames, modes, retainFieldErrors, ruleErrors } from '../utils/rules';
+import { modeList, modeNames, modes, retainFieldErrors, ruleErrors } from '../utils/rules';
 import PriorityBadge from './priority-badge';
 import RuleFields, { ModePicker, NoiseFields } from './rule-fields';
 import { selectPopoverOptions, selectSlots } from './select-options';
 import ValidationField, { focusFirstError } from './validation-field';
 
-import type { BatchKey, Mode, Rule } from '../typings';
+import type { BatchKey, Mode, Rule, RuleErrors } from '../typings';
 
 import './rule-editor.scss';
 
@@ -77,7 +77,6 @@ export default defineComponent({
     const { t } = useI18n();
     /** 治理状态仓库：提供规则组、可编辑性判断与候选项加载状态 */
     const store = useGovernanceStore();
-    // 抽屉内只改副本，取消时保留列表或组草稿中的原值。
     /** 抽屉内编辑的规则深拷贝副本 */
     const row = shallowRef(cloneDeep(props.initial));
     /** 表单滚动容器引用，用于定位首个错误提示 */
@@ -95,9 +94,14 @@ export default defineComponent({
       }
       return issues;
     });
-    // 有些存量规则独立设置了级别或标签。修改这些属性无需启用普通通知。
-    const standaloneAttributes = computed(() =>
-      !row.value.dispatch && !props.initial.dispatch && !!(props.initial.severity || props.initial.tags.length)
+    /** 存量规则可保留独立属性，继续编辑这些属性时不需要开启普通分派。 */
+    const standaloneAttributes = computed(
+      () =>
+        !!props.initial.id &&
+        !props.initial.dispatch &&
+        !row.value.dispatch &&
+        !row.value.noise &&
+        !!(props.initial.tags.length || props.initial.severity)
     );
     /** 合并远端与本地错误（本地优先），并把禁用配置区的原因归集到处理方式入口 */
     const errors = computed(() => {
@@ -237,7 +241,7 @@ export default defineComponent({
             <div class='ag-drawer-body'>
               {this.requestError && (
                 <div
-                  class='ag-banner'
+                  class='ag-editor-request-error'
                   role='alert'
                 >
                   {this.requestError}
@@ -250,7 +254,7 @@ export default defineComponent({
                 {!this.actionsOnly && (
                   <>
                     <div class='ag-editor-field'>
-                      <label class='ag-required'>{t('所属规则组')}</label>
+                      <label class='ag-editor-required-label'>{t('所属规则组')}</label>
                       <ValidationField message={errors.groupId}>
                         <Select
                           v-slots={{
@@ -287,7 +291,7 @@ export default defineComponent({
                   </>
                 )}
                 <div class='ag-editor-field'>
-                  <label class='ag-required'>{t('处理方式')}</label>
+                  <label class='ag-editor-required-label'>{t('处理方式')}</label>
                   <ValidationField
                     class='ag-validation-inset'
                     message={errors.modes}
@@ -298,8 +302,9 @@ export default defineComponent({
                     />
                   </ValidationField>
                 </div>
+                {store.lookupsLoading && <div role='status'>{t('加载中…')}</div>}
                 {store.lookupError && (
-                  <div class='ag-error'>
+                  <div class='ag-editor-lookup-error'>
                     {store.lookupError}
                     <Button
                       text

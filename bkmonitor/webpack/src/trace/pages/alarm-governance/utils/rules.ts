@@ -27,7 +27,18 @@ import { cloneDeep, isEqual } from 'lodash';
 
 import { emptyAnalysis, tagText, writeRule } from '../transform';
 
-import type { BatchKey, ChangeSet, Condition, Mode, Rule, RuleGroup, Translate } from '../typings';
+import type {
+  BatchKey,
+  ChangeSet,
+  Condition,
+  GroupErrors,
+  Mode,
+  Rule,
+  RuleErrors,
+  RuleGroup,
+  SearchLabels,
+  Translate,
+} from '../typings';
 
 /** 处理方式的展示顺序 */
 export const modes: Mode[] = ['dispatch', 'ai', 'noise'];
@@ -65,79 +76,6 @@ export const severityNames = ['不调整', '致命', '预警', '提醒'];
  * @returns {Mode[]} 已启用的处理方式列表
  */
 export const modeList = (rule: Rule) => modes.filter(mode => !!rule[mode]);
-
-/**
- * 草稿的校验反馈集合
- * @description 组级反馈与按行标识索引的规则级反馈分开存放
- */
-export interface DraftErrors {
-  /** 后端未提供行号的跨字段错误，只能展示在表单顶部。 */
-  form?: string;
-  /** 组级字段的反馈 */
-  group: GroupErrors;
-  /** 按草稿行标识索引的规则级反馈 */
-  rows: Map<string, RuleErrors>;
-}
-
-/**
- * 规则组字段的校验反馈
- * @description 仅记录存在错误的字段，取值可直接展示
- */
-export type GroupErrors = Partial<Record<'name' | 'priority' | 'rules', string>>;
-
-/**
- * 规则单元格的校验反馈
- * @description 用于表格单元格级别的错误标注
- */
-export interface RuleCellErrors {
-  /** 处理方式相关的反馈 */
-  actions?: string;
-  /** 匹配条件相关的反馈 */
-  conditions?: string;
-  /** 启用状态相关的反馈 */
-  enabled?: string;
-}
-
-/**
- * 规则字段的校验反馈
- * @description 仅记录存在错误的字段，取值可直接展示；批改时按字段范围裁剪
- */
-export type RuleErrors = Partial<
-  Record<
-    | 'alertChatIds'
-    | 'analysis'
-    | 'conditions'
-    | 'enabled'
-    | 'groupId'
-    | 'incidentChatIds'
-    | 'legacy'
-    | 'modes'
-    | 'process'
-    | 'remark'
-    | 'scopes'
-    | 'severity'
-    | 'tags'
-    | 'teams'
-    | 'upgradeInterval'
-    | 'upgradeTeams',
-    string
-  >
->;
-
-/**
- * 搜索时可用的展示名称映射
- * @description 让关键字既能匹配原始 ID 与值，也能匹配字段别名和候选项名称
- */
-interface SearchLabels {
-  /** 字段到别名信息的映射 */
-  fieldMap: Map<string, { alias?: string }>;
-  /** 流程 ID 到展示名称的映射 */
-  processes: Map<number, string>;
-  /** 告警组 ID 到展示名称的映射 */
-  teams: Map<number, string>;
-  /** 字段与值到展示名称的二级映射 */
-  valueNames: Map<string, Map<string, string>>;
-}
 
 /** 批改只展示当前字段。首次通知组与升级组冲突时，当前可修改的是首次通知组。 */
 export function batchErrorField(field: BatchKey, key: keyof RuleErrors): keyof RuleErrors | undefined {
@@ -474,7 +412,10 @@ export function toggleMode(source: Rule, mode: Mode, active: boolean): Rule {
   const rule = cloneDeep(source);
   const previous = rule.noise?.previous;
   if (mode === 'noise') {
-    if (active && !rule.noise) {
+    if (!active) {
+      if (previous) Object.assign(rule, previous);
+      rule.noise = undefined;
+    } else if (!rule.noise) {
       const { ai, dispatch, notice, process, severity, tags, teams } = rule;
       rule.noise = {
         scopes: ['dispatch', 'ai'],
@@ -483,9 +424,6 @@ export function toggleMode(source: Rule, mode: Mode, active: boolean): Rule {
       };
       clearDispatch(rule);
       rule.ai = undefined;
-    } else if (!active) {
-      if (previous) Object.assign(rule, previous);
-      rule.noise = undefined;
     }
   } else {
     if (active) rule.noise = undefined;
@@ -493,10 +431,10 @@ export function toggleMode(source: Rule, mode: Mode, active: boolean): Rule {
       if (active) {
         if (previous?.dispatch) Object.assign(rule, previous, { ai: undefined });
         rule.dispatch = true;
-        // 已有仅 ITSM 的配置不能在恢复时自动增加通知。
+        // 恢复仅配置流程的规则时，沿用原来的普通通知设置。
         if (!previous?.dispatch) rule.notice ??= { enabled: true };
       } else clearDispatch(rule);
-    } else rule.ai = active ? rule.ai ?? previous?.ai ?? emptyAnalysis() : undefined;
+    } else rule.ai = active ? (rule.ai ?? previous?.ai ?? emptyAnalysis()) : undefined;
   }
   return rule;
 }

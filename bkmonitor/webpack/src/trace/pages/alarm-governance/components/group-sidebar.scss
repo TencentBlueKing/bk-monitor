@@ -44,10 +44,28 @@
     color: #232529;
     border-radius: 6px;
 
-    > .ag-svg,
     > .ag-priority {
       min-width: 28px;
       margin-right: 6px;
+    }
+
+    > .ag-side-all-icon {
+      flex: none;
+      min-width: 28px;
+      margin-right: 6px;
+      line-height: 1;
+      color: #7b8ba8;
+      text-align: center;
+    }
+
+    > .ag-side-folder-icon {
+      flex: none;
+      min-width: 28px;
+      margin-right: 6px;
+      font-size: 14px;
+      line-height: 1;
+      color: #7b8ba8;
+      text-align: center;
     }
 
     &:disabled {
@@ -65,8 +83,16 @@
       background: #e5edff;
     }
 
-    &.selected :is(.ag-count, .ag-folder) {
+    &.selected :is(.ag-count, .ag-side-all-icon, .ag-side-folder-icon) {
       color: inherit;
+    }
+
+    > .ag-side-group-name {
+      display: block;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
   }
 
@@ -118,6 +144,28 @@
       font-size: 18px;
       color: #fff;
     }
+
+    .ag-side-add-icon::before {
+      display: block;
+      scale: 1.375;
+    }
+
+    .ag-side-add-tip {
+      display: inline-flex;
+      flex: none;
+
+      &:has(> button:disabled) {
+        cursor: not-allowed;
+      }
+
+      > button:disabled {
+        pointer-events: none;
+      }
+    }
+
+    .bk-button-primary:enabled:not(.is-outline) {
+      box-shadow: 0 2px 4px #3974ff14;
+    }
   }
 
   .ag-side-list {
@@ -153,7 +201,7 @@
         padding: 0;
       }
 
-      i {
+      .ag-side-more-icon {
         font-size: 16px;
       }
     }
@@ -184,39 +232,23 @@
       }
     }
   }
-}
 
-.ag-side .ag-collapse {
-  position: absolute;
-  top: 46%;
-  z-index: 3;
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 64px;
-  padding: 0;
-  color: white;
-  background: #c1cde5;
-  border-radius: 0 4px 4px 0;
+  .ag-collapse {
+    position: absolute;
+    top: 46%;
+    z-index: 3;
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 64px;
+    padding: 0;
+    color: white;
+    background: #c1cde5;
+    border-radius: 0 4px 4px 0;
 
-  &:hover {
-    background: #93a7cc;
-  }
-}
-
-.ag-svg.ag-all {
-  mask-image: url('../assets/all.svg');
-}
-
-.ag-svg.ag-folder {
-  color: #7b8ba8;
-  mask-image: url('../assets/folder.svg');
-  mask-size: 14px 11px;
-}
-
-.ag-side-tools {
-  .bk-button-primary:enabled:not(.is-outline) {
-    box-shadow: 0 2px 4px #3974ff14;
+    &:hover {
+      background: #93a7cc;
+    }
   }
 }
 

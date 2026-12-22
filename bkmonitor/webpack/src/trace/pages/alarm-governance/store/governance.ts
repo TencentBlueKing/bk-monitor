@@ -28,11 +28,19 @@ import { computed, shallowRef } from 'vue';
 import { defineStore } from 'pinia';
 
 import { realSource } from '../services/real';
-import { type Access, type GovernanceSource, type MatchFields, catalog, errorText } from '../services/source';
+import { catalog, errorText } from '../services/source';
 import { canEdit } from '../utils/rules';
 
-import type { SaveContext } from '../services/save';
-import type { Catalog, Lookups, RuleGroup, Translate } from '../typings';
+import type {
+  Access,
+  Catalog,
+  GovernanceSource,
+  Lookups,
+  MatchFields,
+  RuleGroup,
+  SaveContext,
+  Translate,
+} from '../typings';
 
 /**
  * 生成全量拒绝的权限初始值
@@ -62,6 +70,8 @@ export const useGovernanceStore = defineStore('alarm-governance', () => {
   const loading = shallowRef(true);
   /** 列表刷新状态 */
   const refreshing = shallowRef(false);
+  const lookupsLoading = shallowRef(false);
+  const fieldsLoading = shallowRef(false);
   /** 目录加载错误信息 */
   const error = shallowRef('');
   /** 候选数据加载错误信息 */
@@ -86,7 +96,7 @@ export const useGovernanceStore = defineStore('alarm-governance', () => {
     }
     return names;
   });
-  /** 当前空间是否支持 R2 规则能力；无规则组时默认视为支持 */
+  /** 空目录允许调试和新建首组，已有规则组时按其版本判断 R2 能力。 */
   const supportsR2 = computed(() => !data.value.groups.length || data.value.groups.some(group => group.version === 2));
   /**
    * 判断规则组是否可编辑
@@ -151,12 +161,16 @@ export const useGovernanceStore = defineStore('alarm-governance', () => {
    */
   async function loadLookups() {
     const current = source.value;
+    if (!current || lookupsLoading.value) return;
+    lookupsLoading.value = true;
     lookupError.value = '';
     try {
       const list = await current.lookups(access.value.teams);
       if (current === source.value) lookups.value = list;
     } catch (e) {
       if (current === source.value) lookupError.value = errorText(e, translate('告警组或流程加载失败'));
+    } finally {
+      if (current === source.value) lookupsLoading.value = false;
     }
   }
 
@@ -166,14 +180,17 @@ export const useGovernanceStore = defineStore('alarm-governance', () => {
    */
   async function loadFields() {
     const current = source.value;
-    if (!current) return;
-    const next = current.createFields();
-    fields.value = next;
+    if (!current || fieldsLoading.value) return;
+    fieldsLoading.value = true;
     fieldError.value = '';
     try {
+      const next = current.createFields();
+      fields.value = next;
       await next.fetchAllData();
     } catch (e) {
-      if (fields.value === next) fieldError.value = errorText(e, translate('匹配字段加载失败'));
+      if (current === source.value) fieldError.value = errorText(e, translate('匹配字段加载失败'));
+    } finally {
+      if (current === source.value) fieldsLoading.value = false;
     }
   }
 
@@ -186,6 +203,8 @@ export const useGovernanceStore = defineStore('alarm-governance', () => {
     sequence++;
     source.value = undefined;
     access.value = emptyAccess();
+    lookupsLoading.value = false;
+    fieldsLoading.value = false;
   }
 
   /**
@@ -261,13 +280,15 @@ export const useGovernanceStore = defineStore('alarm-governance', () => {
     loading,
     /** 列表刷新状态 */
     refreshing,
+    lookupsLoading,
+    fieldsLoading,
     /** 目录加载错误信息 */
     error,
     /** 候选数据加载错误信息 */
     lookupError,
     /** 匹配字段加载错误信息 */
     fieldError,
-    /** 当前空间是否支持 R2 规则能力 */
+    /** 当前目录是否允许使用 R2 流程 */
     supportsR2,
     /** 判断规则组是否可编辑 */
     editable,

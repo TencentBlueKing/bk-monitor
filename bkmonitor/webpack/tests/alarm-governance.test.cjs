@@ -144,7 +144,7 @@ test('R2 round-trip preserves disabled ITSM, old AI, join order, empty strings a
       ],
       dispatch_config: { ai_analysis: legacy, noise: false },
       alert_severity: 0,
-      additional_tags: [],
+      additional_tags: [{ key: 'env', value: 'prod:canary', display_key: '环境', display_value: '生产' }],
     };
     const rule = readRule(input);
     const { user_type, assign_group_id, ...expected } = input;
@@ -274,11 +274,23 @@ test('通知群和追加标签复制等待实际结果，失败允许重试，�
 test('列表气泡区分启用、停用和删除，取消、重复触发或目标变化均不提交', async ctx => {
   const vue = trace('vue');
   const scope = vue.effectScope();
-  ctx.after(() => scope.stop());
+  const originalNode = globalThis.Node;
+  globalThis.Node = class {};
+  ctx.after(() => {
+    scope.stop();
+    if (originalNode) globalThis.Node = originalNode;
+    else delete globalThis.Node;
+  });
   const events = [];
   let focused = 0;
-  const button = { isConnected: true, focus: () => focused++ };
-  const refs = { control: { $el: button }, panel: {} };
+  const button = Object.assign(new Node(), { isConnected: true, focus: () => focused++ });
+  const content = new Node();
+  const box = new Node();
+  const popup = { contains: target => target === content || target === box };
+  const panel = {
+    contains: target => target === content,
+  };
+  const refs = { control: { $el: button }, panel };
   const popups = new Set();
   const Confirm = load(
     'components/rule-confirm.tsx',
@@ -290,7 +302,14 @@ test('列表气泡区分启用、停用和删除，取消、重复触发或目�
         useTippy: (target, options) => {
           assert.equal(target, button);
           assert.equal(options.content(), refs.panel);
-          return { show: () => popups.add(options), destroy: () => popups.delete(options) };
+          options.onCreate({ popper: popup });
+          return {
+            show: () => popups.add(options),
+            destroy: () => {
+              options.onDestroy();
+              popups.delete(options);
+            },
+          };
         },
       },
       '../hooks/use-popup-trigger': { usePopupTrigger: () => vue.shallowRef() },
@@ -302,7 +321,11 @@ test('列表气泡区分启用、停用和删除，取消、重复触发或目�
   const render = () => Confirm.render.call({ ...props, ...vue.proxyRefs(state) }).children;
   const getPanel = () => render()[1].children[0];
   const actions = () => getPanel().children.find(child => child.props?.class === 'ag-confirm-footer').children;
-  for (const [action, enabled, label] of [['toggle', false, '启用'], ['toggle', true, '停用'], ['remove', true, '删除']]) {
+  for (const [action, enabled, label] of [
+    ['toggle', false, '启用'],
+    ['toggle', true, '停用'],
+    ['remove', true, '删除'],
+  ]) {
     props.action = action;
     props.row = { enabled };
     await vue.nextTick();
@@ -320,6 +343,15 @@ test('列表气泡区分启用、停用和删除，取消、重复触发或目�
     const [submit, cancel] = actions();
     assert.equal(submit.children, label);
     assert.equal(state.trigger.value, button);
+    const focusout = next => getPanel().props.onFocusout({ currentTarget: panel, relatedTarget: next });
+    for (const next of [content, box, button, null]) {
+      focusout(next);
+      assert.equal(state.trigger.value, button, '点击内容或空白处后，焦点移到弹层外壳时应保持打开');
+    }
+    focusout(new Node());
+    assert.equal(state.trigger.value, undefined, 'Tab 将焦点移到弹层外部时应关闭');
+    open();
+    await vue.nextTick();
     cancel.props.onClick();
     await vue.nextTick();
     assert.equal(popups.size, 0);
@@ -762,7 +794,7 @@ test('抽屉首次提交才标错，展开出错区块，连续提交重新定�
   });
   assert.deepEqual(actions.errors.value, { teams: '请选择告警组' });
   const historical = setup('rule-editor', {
-    initial: { ...newRule(), ai: { alertChatIds: ['001'], incidentChatIds: ['002'] }, tags: parseTags(['bad']) },
+    initial: { ...newRule(), id: 1, ai: { alertChatIds: ['001'], incidentChatIds: ['002'] }, tags: parseTags(['bad']) },
     actionsOnly: true,
   });
   historical.submit();
@@ -998,6 +1030,31 @@ test('server validation messages reference submitted rows even if the list has a
   assert.equal(errorText({}, 'error'), 'error');
 });
 
+test('popup style tokens fall back to readable error details', () => {
+  for (const theme of ['error', 'primary', 'warning', 'danger']) {
+    assert.equal(
+      errorText({ data: { error_details: { popup_message: theme, detail: '真实错误详情' } } }, 'fallback'),
+      '真实错误详情'
+    );
+  }
+  assert.equal(
+    errorText(
+      {
+        result: false,
+        code: 500,
+        message: '服务器内部错误',
+        error_details: { type: 'UnknownError', overview: '服务内部异常', detail: 'None', popup_message: 'danger' },
+      },
+      'fallback'
+    ),
+    '服务内部异常'
+  );
+  assert.equal(
+    errorText({ message: '服务器内部错误', error_details: { popup_message: 'danger' } }, 'fallback'),
+    '服务器内部错误'
+  );
+});
+
 test('接口按提交时规则顺序定位嵌套字段，不把异常消息或未知下标标在输入控件上', async () => {
   const {
     change: { draft },
@@ -1230,10 +1287,11 @@ test('rejects unverified receipt IDs, mismatched readback and changed business c
 });
 
 test('real adapter requests complete groups and keeps sample parameters out of R2 writes', async () => {
-  const { rules, groups } = context();
-  const rule = { ...writeRule(rules[0]), assign_group_id: 1, bk_biz_id: 2 };
+  const { rules: [row], groups: [group] } = context();
+  const rule = { ...writeRule(row), assign_group_id: group.id, bk_biz_id: group.bizId };
   const requests = [];
   let response = { data: [rule], result: true };
+  let debugResponse = [];
   let settings;
   function record(method, result) {
     return async (data, options) => {
@@ -1243,7 +1301,7 @@ test('real adapter requests complete groups and keeps sample parameters out of R
   }
   const { realSource } = load('services/real', {
     'monitor-api/modules/assign': {
-      matchDebugV2: record('debug', () => []),
+      matchDebugV2: record('debug', () => debugResponse),
       batchUpdateV2: record('save', () => ({ rules: [rule.id] })),
     },
     'monitor-api/modules/iam': {
@@ -1288,8 +1346,7 @@ test('real adapter requests complete groups and keeps sample parameters out of R
     { data: [{ ...rule, bk_biz_id: 3 }] },
   ])
     await assert.rejects(source.rules([1]), /不完整/);
-  const group = groups.find(group => group.id === 1);
-  const draft = { group, rules: [rules[0]] };
+  const draft = { group, rules: [row] };
   await source.debug(time);
   await source.debug(time, draft);
   await source.save(writeDraft(draft));
@@ -1298,6 +1355,245 @@ test('real adapter requests complete groups and keeps sample parameters out of R
   assert.deepEqual(requests.at(-2).data, { ...preview, ...writeDraft(draft) });
   assert.deepEqual(requests.at(-1).data, writeDraft(draft));
   assert.ok(requests.every(req => req.options.signal === controller.signal && !req.options.needBiz));
+
+  const sample = {
+    id: '9007199254740993',
+    alert_name: 'Example alert',
+    assign_mode: ['by_rule'],
+    metrics: [{ id: 'example.metric' }],
+    action_types: ['notice'],
+  };
+  const debugGroup = { group_id: 1, group_name: 'Group', priority: 1, alerts_count: 1 };
+  debugResponse = [{ ...debugGroup, rules: [{ ...rule, alerts: [sample], suppressed_alerts: [] }] }];
+  const [debugGroupResult] = await source.debug(time, draft);
+  const [mapped] = debugGroupResult.matches[0].samples;
+  assert.equal(mapped.id, sample.id);
+  assert.deepEqual(mapped.assignMode, sample.assign_mode);
+  assert.deepEqual(mapped.metrics, sample.metrics);
+
+  for (debugResponse of [
+    [{ ...debugGroup, rules: null }],
+    [{ ...debugGroup, rules: [{ ...rule, alerts: {} }] }],
+    [{ ...debugGroup, rules: [{ ...rule, alerts: [], suppressed_alerts: {} }] }],
+    [{ ...debugGroup, rules: [{ ...rule, alerts: [null] }] }],
+  ]) {
+    await assert.rejects(source.debug(time, draft), /调试结果不可用/);
+  }
+});
+
+test('resource parameter errors are rejected and empty detail falls back to the actual reason', () => {
+  const { errorText, isWriteRejected } = load('services/source');
+  const overview =
+    '自定义异常：Resource[fta_web.assign.resources.BatchUpdateResource] 请求参数格式错误：(rules) invalid list';
+  const failure = {
+    result: false,
+    code: 3300002,
+    message: overview,
+    error_details: { type: 'CustomException', code: 3300002, overview, detail: 'None', popup_message: 'warning' },
+  };
+  assert.equal(isWriteRejected(failure), true);
+  assert.equal(errorText(failure, 'fallback'), overview);
+  assert.equal(
+    isWriteRejected({
+      ...failure,
+      error_details: { type: 'CustomException', code: 3300002 },
+      message: 'Unknown failure',
+    }),
+    false
+  );
+  for (const detail of ['None', 'null', 'undefined', ' ']) {
+    assert.equal(errorText({ message: detail, error_details: { detail } }, 'fallback'), 'fallback');
+  }
+});
+
+test('save distinguishes rejection from an unknown outcome and checks readback before retrying', async suite => {
+  const { commitEntry, createEntry, previewEntry } = load('services/save');
+  const group = { id: 1, bizId: 2, name: 'Group', priority: 1, settings: {}, version: 2, editable: true };
+  const row = readRule({
+    id: 1,
+    assign_group_id: group.id,
+    bk_biz_id: group.bizId,
+    conditions: [{ field: 'alert.name', value: ['example'] }],
+    user_groups: [1],
+    is_enabled: true,
+  });
+  const base = { group, rules: [row] };
+  const draft = { group, rules: [{ ...row, enabled: false }] };
+  const rejection = {
+    result: false,
+    error_details: { popup_message: 'Server validation failed' },
+    message: { priority: ['Priority rejected'], user_groups: ['Groups conflict'] },
+    data: { rules: [{ is_enabled: ['State rejected'] }] },
+  };
+  const formattedRejection = {
+    result: false,
+    message: 'Invalid rule configuration',
+    error_details: { type: 'ValidationError', popup_message: 'warning', detail: 'Invalid rule configuration' },
+  };
+  const receipt = { assign_group_id: group.id, bk_biz_id: group.bizId, rules: [row.id], aborted_rules: [] };
+  for (const [kind, expected] of [
+    ['rejected', 'failed'],
+    ['http rejection', 'failed'],
+    ['formatted rejection', 'failed'],
+    ['timeout after write', 'uncertain'],
+    ['timeout before write', 'uncertain'],
+    ['readback', 'uncertain'],
+    ['conflicting readback', 'uncertain'],
+  ]) {
+    await suite.test(kind, async () => {
+      let groupReads = 0;
+      let writes = 0;
+      let previews = 0;
+      let storedRules = base.rules;
+      const source = {
+        async group() {
+          groupReads++;
+          // A8 的 400 出现在 A6 已返回回执之后，仍需保留待确认状态。
+          if (groupReads === 2 && kind === 'readback') throw { status: 400, data: { message: 'Readback failed' } };
+          return group;
+        },
+        rules: async () => storedRules,
+        async debug() {
+          previews++;
+          return [];
+        },
+        async save() {
+          writes++;
+          if (kind === 'rejected') throw rejection;
+          if (kind === 'http rejection') throw { status: 422, data: rejection };
+          if (kind === 'formatted rejection') throw formattedRejection;
+          if (kind === 'timeout before write' && writes === 1) throw { status: 504 };
+          storedRules = kind === 'conflicting readback' ? [{ ...draft.rules[0], teams: [2] }] : draft.rules;
+          // 请求层将没有响应的客户端超时折叠为空错误值，服务端仍可能已保存。
+          if (kind === 'timeout after write') throw '';
+          return receipt;
+        },
+      };
+      const ctx = { source, t, bizId: group.bizId, groups: [group], active: () => true };
+      const entry = createEntry({ base, draft, deleted: [] });
+      entry.state = 'ready';
+      entry.reviewed = writeDraft(draft);
+      await commitEntry(ctx, entry);
+      assert.equal(entry.state, expected);
+      assert.equal(entry.attempted, expected === 'uncertain');
+      assert.deepEqual(entry.change.draft, draft);
+      if (kind === 'rejected' || kind === 'http rejection') {
+        assert.equal(entry.error, 'Server validation failed');
+        assert.deepEqual(entry.fieldErrors.group, { priority: 'Priority rejected' });
+        assert.equal(entry.fieldErrors.form, 'Groups conflict');
+        assert.deepEqual(entry.fieldErrors.rows.get(row.key), { enabled: 'State rejected' });
+        assert.equal(groupReads, 1);
+        return;
+      }
+      if (kind === 'formatted rejection') {
+        assert.equal(entry.error, formattedRejection.error_details.detail);
+        assert.equal(groupReads, 1);
+        return;
+      }
+      if (kind === 'readback') assert.deepEqual(entry.receipt, receipt);
+
+      const beforeRetryReads = groupReads;
+      await previewEntry(ctx, entry, time);
+      assert.ok(groupReads > beforeRetryReads);
+      assert.equal(writes, 1);
+      if (kind === 'timeout before write') {
+        assert.equal(entry.state, 'ready');
+        assert.equal(previews, 1);
+        await commitEntry(ctx, entry);
+        assert.equal(entry.state, 'confirmed');
+        assert.equal(writes, 2);
+      } else if (kind === 'conflicting readback') {
+        assert.equal(entry.state, 'uncertain');
+        assert.match(entry.error, /规则已被其他人修改/);
+        assert.equal(previews, 0);
+      } else {
+        assert.equal(entry.state, 'confirmed');
+        assert.equal(previews, 0);
+      }
+    });
+  }
+});
+
+test('first group uses the server-assigned group ID only after creation confirms R2', async () => {
+  const { commitEntry, createEntry, previewEntry } = load('services/save');
+  const group = { bizId: 2, name: 'Group', priority: 1, settings: {}, editable: true };
+  const row = readRule({
+    is_enabled: true,
+    conditions: [{ field: 'alert.name', value: ['example'] }],
+    user_groups: [1],
+  });
+  const base = { group, rules: [] };
+  const draft = { group, rules: [row] };
+  for (const version of [undefined, 2]) {
+    const created = { ...group, id: 7, version };
+    const calls = [];
+    let storedRules = [];
+    const source = {
+      async debug(_range, data) {
+        calls.push('preview');
+        assert.equal(data.group.id, undefined);
+        return [];
+      },
+      async create() {
+        calls.push('create');
+        return created;
+      },
+      group: async () => created,
+      rules: async () => storedRules,
+      async save(body) {
+        calls.push('save');
+        assert.equal(body.assign_group_id, created.id);
+        storedRules = body.rules.map(rule => readRule({ ...rule, id: 1, assign_group_id: created.id, bk_biz_id: 2 }));
+        return { rules: [1], aborted_rules: [], assign_group_id: created.id, bk_biz_id: 2 };
+      },
+    };
+    const ctx = { source, t, bizId: group.bizId, groups: [], active: () => true };
+    const entry = createEntry({ base, draft, deleted: [] });
+    await previewEntry(ctx, entry, time);
+    assert.deepEqual(calls, ['preview']);
+    assert.equal(entry.state, 'ready');
+    await commitEntry(ctx, entry);
+    assert.equal(entry.createdId, created.id);
+    assert.equal(entry.state, version === 2 ? 'confirmed' : 'failed');
+    assert.deepEqual(calls, version === 2 ? ['preview', 'create', 'save'] : ['preview', 'create']);
+  }
+});
+
+test('condition keys use the explicit governance space and retain the default lookup for shared callers', async () => {
+  const keyRequests = [];
+  const emptyList = async () => [];
+  const emptyObject = async () => ({});
+  const { useMatchRuleFields } = load(
+    '../../hooks/use-match-rule-fields',
+    {
+      vue: trace('vue'),
+      window: { bk_biz_id: 3, i18n: { t } },
+      'trace/components/retrieval-filter/typing': { EFieldType: { keyword: 'keyword' } },
+      'trace/components/time-range/utils': {},
+      'monitor-api/modules/assign': {
+        async getAssignConditionKeys(...args) {
+          keyRequests.push(args);
+          return [{ key: 'alert.name', display_key: 'Alert name' }];
+        },
+        searchObjectAttribute: emptyList,
+      },
+      'monitor-api/modules/alert': { alertTopN: emptyObject, listAlertTags: emptyList },
+      'monitor-api/modules/event_plugin': { listEventPlugin: emptyObject },
+      'monitor-api/modules/grafana': {},
+      'monitor-api/modules/model': { groupsIpChooserDynamicGroup: emptyList, listUsersUser: emptyObject },
+      'monitor-api/modules/strategies': {
+        getMetricListV2: emptyObject,
+        getScenarioList: emptyList,
+        plainStrategyList: emptyList,
+      },
+    },
+    new Map()
+  );
+  const fields = useMatchRuleFields(2);
+  await fields.fetchAllData(time);
+  assert.equal(fields.fields.value.find(field => field.name === 'alert.name').alias, 'Alert name');
+  await useMatchRuleFields().fetchAllData(time);
+  assert.deepEqual(keyRequests, [[{ bk_biz_id: 2 }, { needBiz: false }], []]);
 });
 
 test('condition adapter retains OR boundaries on editing and deleting within an expression', () => {
@@ -1889,7 +2185,8 @@ async function verifyStore(environment) {
       listAssignGroup({ bk_biz_id }) {
         catalogs.push(bk_biz_id);
         if (bk_biz_id === 33) throw new Error('offline');
-        return [{ id: 1, bk_biz_id, edit_allowed: true, dispatch_config_version: 2 }];
+        if (bk_biz_id === 35) return [];
+        return [{ id: 1, bk_biz_id, edit_allowed: true, dispatch_config_version: bk_biz_id === 36 ? 1 : 2 }];
       },
       listAssignRule: () => ({ data: [] }),
     },
@@ -1914,11 +2211,17 @@ async function verifyStore(environment) {
   assert.equal(store.access.manage, false);
   assert.equal(store.data.groups[0].bizId, 34);
   assert.equal(store.editable(store.data.groups[0]), false);
+  assert.equal(store.supportsR2, true);
+  await store.start(35, t, false);
+  assert.equal(store.data.groups.length, 0);
+  assert.equal(store.supportsR2, true);
+  await store.start(36, t, false);
+  assert.equal(store.supportsR2, false);
   assert.deepEqual(
     requests.map(request => request.id),
-    [31, 32, 33, 34]
+    [31, 32, 33, 34, 35, 36]
   );
-  assert.deepEqual(catalogs, [33, 34]);
+  assert.deepEqual(catalogs, [33, 34, 35, 36]);
   store.stop();
   assert.equal(requests.at(-1).signal.aborted, true);
   assert.equal(store.source, undefined);
@@ -1927,6 +2230,108 @@ async function verifyStore(environment) {
 for (const environment of ['development', 'production']) {
   test(`Pinia 在 ${environment} 下校验当前空间权限、忽略旧响应并保留加载错误`, () => verifyStore(environment));
 }
+
+test('development entry requests governance APIs and recovers from candidate failures without reloading the catalog', async () => {
+  const vue = require(require.resolve('vue', { paths: [root] }));
+  const pinia = require(require.resolve('pinia', { paths: [root] }));
+  const catalogRequests = [];
+  let finishLookups;
+  let finishFields;
+  let lookupAttempts = 0;
+  let fieldAttempts = 0;
+  let releaseGroups;
+  const { useGovernanceStore } = load(
+    'store/governance',
+    {
+      vue,
+      pinia,
+      process: { env: { NODE_ENV: 'development' } },
+      '@/hooks/use-match-rule-fields': {
+        useMatchRuleFields(bizId) {
+          assert.equal(bizId, 51);
+          return {
+            fields: vue.shallowRef([]),
+            valueMap: vue.shallowRef(new Map()),
+            fetchAllData: () => {
+              fieldAttempts++;
+              if (fieldAttempts === 1) {
+                return new Promise((_, reject) => {
+                  finishFields = () => reject(new Error('fields unavailable'));
+                });
+              }
+              return Promise.resolve();
+            },
+          };
+        },
+      },
+      'monitor-api/modules/iam': {
+        async checkAllowedByActionIds(params) {
+          catalogRequests.push(['permissions', params.bk_biz_id]);
+          return [{ action_id: 'view_rule_v2', is_allowed: true }];
+        },
+      },
+      'monitor-api/modules/model': {
+        listAssignGroup(params) {
+          catalogRequests.push(['groups', params.bk_biz_id]);
+          return new Promise(resolve => {
+            releaseGroups = () =>
+              resolve([{ id: 1, bk_biz_id: 51, name: 'Group', priority: 1, dispatch_config_version: 2 }]);
+          });
+        },
+        async listAssignRule(params) {
+          catalogRequests.push(['rules', params.bk_biz_id, params.assign_group_id]);
+          return { result: true, data: [] };
+        },
+        listActionConfig() {
+          lookupAttempts++;
+          if (lookupAttempts === 1) {
+            return new Promise((_, reject) => {
+              finishLookups = () => reject({ data: { message: 'workflows unavailable' } });
+            });
+          }
+          return Promise.resolve([{ id: 1, name: 'Workflow', plugin_type: 'itsm' }]);
+        },
+      },
+    },
+    new Map()
+  );
+  const store = useGovernanceStore(pinia.createPinia());
+  const starting = store.start(51, t, false);
+  assert.equal(store.loading, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(store.lookupsLoading, true);
+  assert.equal(store.fieldsLoading, true);
+  releaseGroups();
+  await starting;
+  assert.equal(store.loading, false);
+  assert.equal(store.access.manage, false);
+  assert.equal(store.data.groups[0].name, 'Group');
+  assert.deepEqual(catalogRequests, [
+    ['permissions', 51],
+    ['groups', 51],
+    ['rules', 51, 1],
+  ]);
+  assert.equal(store.lookupsLoading, true);
+  assert.equal(store.fieldsLoading, true);
+
+  finishLookups();
+  finishFields();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(store.error, '');
+  assert.equal(store.lookupError, 'workflows unavailable');
+  assert.equal(store.fieldError, 'fields unavailable');
+  assert.equal(store.lookupsLoading, false);
+  assert.equal(store.fieldsLoading, false);
+  const retries = [store.loadLookups(), store.loadFields()];
+  assert.equal(store.lookupsLoading, true);
+  assert.equal(store.fieldsLoading, true);
+  await Promise.all(retries);
+  assert.equal(store.lookupError, '');
+  assert.equal(store.fieldError, '');
+  assert.equal(store.processes.get(1), 'Workflow');
+  assert.equal(catalogRequests.length, 3);
+  store.stop();
+});
 
 test('开发、测试和生产构建均校验列表查看权限与配置管理权限', () => {
   for (const env of ['production', 'development', 'test']) {
