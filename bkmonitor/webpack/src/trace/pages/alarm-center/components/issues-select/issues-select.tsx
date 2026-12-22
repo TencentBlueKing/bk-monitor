@@ -264,7 +264,8 @@ export default defineComponent({
           issueMap.set(String(item.id), item);
         }
         list.value = isLoadMore ? [...list.value, ...issues] : issues;
-        hasMore.value = list.value.length < (res?.total ?? issues.length);
+        // 本页无数据时不再继续加载，避免后端 total 与返回条数不一致时重复触底请求
+        hasMore.value = list.value.length < (res?.total ?? issues.length) && issues.length > 0;
       } catch {
         if (current !== requestId) return;
         loadError.value = t('加载失败');
@@ -303,6 +304,10 @@ export default defineComponent({
         errMsg.value = '';
         fetchList(false);
         loadReceiverGroup();
+      } else {
+        // 收起时取消防抖并清空关键词，避免重新展开仍按上次搜索词请求
+        handleSearchDebounce.cancel();
+        keyword.value = '';
       }
     }
 
@@ -366,6 +371,12 @@ export default defineComponent({
         loadError.value = '';
         loading.value = false;
         scrollLoading.value = false;
+        errMsg.value = '';
+        // 同步通知父组件清空，避免受控值与内部状态、validate() 结果不一致
+        if (props.modelValue) {
+          emit('update:modelValue', '');
+          emit('change', null);
+        }
       }
     );
 
@@ -456,7 +467,10 @@ export default defineComponent({
             </div>
             <div class='issues-select-detail-item'>
               <span class='issues-select-detail-label'>{this.t('负责人')}</span>
-              <span class='issues-select-detail-value'>
+              <span
+                class='issues-select-detail-value'
+                title={this.assigneeList.join('、')}
+              >
                 {this.assigneeList.length
                   ? this.assigneeList.map(name => (
                       <span
@@ -486,7 +500,10 @@ export default defineComponent({
             </div>
             <div class='issues-select-detail-item'>
               <span class='issues-select-detail-label'>{this.t('超时通知提醒人')}</span>
-              <span class='issues-select-detail-value'>
+              <span
+                class='issues-select-detail-value'
+                title={this.remindReceiverList.map(item => item.name).join('、')}
+              >
                 {this.remindReceiverList.length
                   ? this.remindReceiverList.map(item => (
                       <span

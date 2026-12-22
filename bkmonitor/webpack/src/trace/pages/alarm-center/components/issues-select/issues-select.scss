@@ -76,10 +76,11 @@
     border: 1px solid #dcdee5;
     border-radius: 2px;
 
+    // 行高自适应：单行时四行统一 24px（与人员标签等高）保持等距，多标签换行时该行撑高
     .issues-select-detail-item {
       display: flex;
       align-items: center;
-      height: 20px;
+      min-height: 24px;
       font-size: 12px;
       line-height: 20px;
 
@@ -93,10 +94,15 @@
       color: #4e5e7a;
     }
 
+    // 多标签超出时换行，行间距固定 4px，卡片高度随内容自适应
     .issues-select-detail-value {
+      display: flex;
       flex: 1;
+      flex-wrap: wrap;
+      row-gap: 4px;
+      align-items: center;
+      min-width: 0;
       color: #313238;
-      word-break: break-all;
     }
 
     .issues-select-overdue {
@@ -108,6 +114,7 @@
   // 人员标签：背景 #f0f4fa / 圆角 4px / 高 24px / 左 4px 右 8px / 图标 20px
   .issues-select-tag {
     display: inline-flex;
+    flex-shrink: 0;
     gap: 8px;
     align-items: center;
     height: 24px;
