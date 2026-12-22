@@ -1,0 +1,207 @@
+/* stylelint-disable selector-class-pattern */
+.issues-select {
+  .issues-select-title {
+    margin-bottom: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 20px;
+    color: #313238;
+
+    .issues-select-title-text {
+      position: relative;
+
+      &::after {
+        position: absolute;
+        top: 0;
+        right: -8px;
+        font-size: 12px;
+        color: #ea3636;
+        content: '*';
+      }
+    }
+  }
+
+  .issues-select-content {
+    position: relative;
+
+    // 选择框：border #c1cde5 / 圆角 4px / 高 32px / 左右内边距 8px
+    // 同一目标选择器的规则按优先级从低到高排列，避免 no-descending-specificity
+    .issues-select-selector {
+      .bk-select-trigger {
+        .bk-select-tag,
+        .bk-input {
+          height: 32px;
+          padding: 0 28px 0 8px;
+          font-size: 12px;
+          color: #313238;
+          background-color: #fff;
+          border: 1px solid #c1cde5;
+          border-radius: 4px;
+        }
+
+        .bk-select-tag::placeholder,
+        .bk-input::placeholder {
+          color: #8f9fbd;
+        }
+      }
+    }
+
+    &.is-error {
+      .bk-select .bk-select-trigger .bk-select-tag,
+      .bk-select .bk-select-trigger .bk-input {
+        border-color: #ea3636;
+      }
+    }
+
+    .issues-select-selector .bk-select-trigger .bk-select-tag:not(.is-disabled, .is-simplicity):hover {
+      border-color: #979ba5;
+    }
+
+    .issues-select-error {
+      position: absolute;
+      bottom: -18px;
+      left: 0;
+      display: inline-block;
+      font-size: 12px;
+      line-height: 12px;
+      color: #ea3636;
+    }
+  }
+
+  // Issue 原配置（只读）：背景 #f5f7fa / 边框 #dcdee5 / 圆角 2px
+  .issues-select-detail {
+    padding: 12px 24px;
+    margin-top: 16px;
+    background: #f5f7fa;
+    border: 1px solid #dcdee5;
+    border-radius: 2px;
+
+    .issues-select-detail-item {
+      display: flex;
+      align-items: center;
+      height: 20px;
+      font-size: 12px;
+      line-height: 20px;
+
+      & + .issues-select-detail-item {
+        margin-top: 14px;
+      }
+    }
+
+    .issues-select-detail-label {
+      flex: 0 0 116px;
+      color: #4e5e7a;
+    }
+
+    .issues-select-detail-value {
+      flex: 1;
+      color: #313238;
+      word-break: break-all;
+    }
+
+    .issues-select-overdue {
+      margin-left: 8px;
+      color: #ea3636;
+    }
+  }
+
+  // 人员标签：背景 #f0f4fa / 圆角 4px / 高 24px / 左 4px 右 8px / 图标 20px
+  .issues-select-tag {
+    display: inline-flex;
+    gap: 8px;
+    align-items: center;
+    height: 24px;
+    padding: 0 8px 0 4px;
+    margin-right: 4px;
+    font-size: 12px;
+    line-height: 20px;
+    color: #313238;
+    background: #f0f4fa;
+    border-radius: 4px;
+
+    .issues-select-tag-icon {
+      display: inline-flex;
+      flex: 0 0 auto;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+
+      img {
+        display: block;
+        width: 20px;
+        height: 20px;
+      }
+    }
+  }
+
+  .issues-select-tip {
+    margin-top: 8px;
+    font-size: 12px;
+    line-height: 20px;
+    color: #4e5e7a;
+  }
+}
+
+// 下拉面板：圆角 4px、无阴影
+.bk-popover.bk-pop2-content.bk-select-popover.issues-select-popover {
+  border-radius: 4px;
+  box-shadow: none;
+
+  .bk-select-content-wrapper {
+    .bk-select-option {
+      min-height: 32px;
+      padding: 0 12px;
+      font-size: 12px;
+      color: #313238;
+
+      &:hover,
+      &.is-hover {
+        color: #313238;
+        background-color: #f0f4fa;
+      }
+
+      &.is-disabled {
+        color: #c4c6cc;
+        background-color: transparent;
+
+        &:hover,
+        &.is-hover {
+          color: #c4c6cc;
+          background-color: transparent;
+        }
+      }
+    }
+
+    .bk-select-search-wrapper .bk-select-search-input::placeholder {
+      color: #8f9fbd;
+    }
+  }
+
+  .issues-select-option {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    overflow: hidden;
+
+    .issues-select-option-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .issues-select-option-status {
+      margin-left: 4px;
+      color: #4e5e7a;
+      white-space: nowrap;
+    }
+
+    &.is-related {
+      color: #c4c6cc;
+
+      .issues-select-option-status {
+        color: #c4c6cc;
+      }
+    }
+  }
+}
