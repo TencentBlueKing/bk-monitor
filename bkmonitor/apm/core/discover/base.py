@@ -584,19 +584,19 @@ class TopoHandler:
                 page_stats=page_stats,
             )
 
-    def list_span_by_trace_ids(
+    def iter_span_batches(
         self,
         trace_ids: list[str],
         stats: SpanFetchStats | None = None,
         end_time: int | None = None,
         keep_columns: list[str] | None = None,
         round_deadline: float | None = None,
-    ) -> list[dict[str, Any]]:
-        """按有界回看窗口拉取整批 Span；多条 Trace 合计满上限时二分拆批，单条 Trace 最多保留上限条数。"""
+    ) -> Generator[list[dict[str, Any]], None, None]:
+        """按有界回看窗口流式拉取 Span 子批；多条 Trace 合计满上限时单 ID 占满直返或二分拆批，单条最多保留上限条数。"""
         fetch_stats: SpanFetchStats = stats if stats is not None else SpanFetchStats()
         normalized_trace_ids: list[str] = list(dict.fromkeys(str(tid) for tid in trace_ids if tid))
         if not normalized_trace_ids:
-            return []
+            return
 
         now: int = int(time.time())
         base_end_time: int = end_time if end_time is not None else now
@@ -618,9 +618,9 @@ class TopoHandler:
                 fetch_stats.budget_exhausted = True
             return fetch_stats.budget_exhausted
 
-        def _fetch(target_ids: list[str]) -> list[dict[str, Any]]:
+        def _fetch(target_ids: list[str]) -> Generator[list[dict[str, Any]], None, None]:
             if _is_budget_exhausted():
-                return []
+                return
             queryset: UnifyQuerySet = self._build_query_set(
                 query_builder=query_builder.filter(**{f"{OtlpKey.TRACE_ID}__eq": target_ids}),
                 start_time=retention_start_time,
@@ -639,17 +639,29 @@ class TopoHandler:
                     self.task_id,
                     len(target_ids),
                 )
-                return []
+                return
+            finally:
+                del queryset
 
             # 预算耗尽时保留已拉回的截断结果，不再继续拆批。
             if len(spans) < batch_limit or len(target_ids) == 1 or _is_budget_exhausted():
-                return spans
-            # 拆批前释放当前帧对截断结果与 QuerySet 缓存的引用，避免多层递归叠加驻留。
-            del spans, queryset
-            mid: int = len(target_ids) // 2
-            return _fetch(target_ids[:mid]) + _fetch(target_ids[mid:])
+                yield spans
+                return
 
-        return _fetch(normalized_trace_ids)
+            # 单条重 Trace 独占满页时直接交付本页，仅对剩余 ID 继续回查。
+            first_trace_id: Any = spans[0].get(OtlpKey.TRACE_ID)
+            if first_trace_id in target_ids and all(row.get(OtlpKey.TRACE_ID) == first_trace_id for row in spans):
+                yield spans
+                del spans
+                yield from _fetch([tid for tid in target_ids if tid != first_trace_id])
+                return
+
+            del spans
+            mid: int = len(target_ids) // 2
+            yield from _fetch(target_ids[:mid])
+            yield from _fetch(target_ids[mid:])
+
+        yield from _fetch(normalized_trace_ids)
 
     def _discover_handle(self, discoverer: DiscoverBase, spans: list[dict[str, Any]], remain_data: Any) -> bool:
         start: float = time.monotonic()
@@ -732,18 +744,25 @@ class TopoHandler:
                 trace_id_count += len(trace_ids)
 
                 span_fetch_started = time.monotonic()
-                all_spans: list[dict[str, Any]] = self.list_span_by_trace_ids(
+                span_batches = self.iter_span_batches(
                     trace_ids,
                     stats=fetch_stats,
                     end_time=end_time,
                     keep_columns=keep_columns,
                     round_deadline=round_deadline,
                 )
-                span_fetch_duration_s += time.monotonic() - span_fetch_started
-                span_count += len(all_spans)
-                discovery_started = time.monotonic()
-                success = self._discover_spans(all_spans, topo_params_template) and success
-                discovery_duration_s += time.monotonic() - discovery_started
+                try:
+                    for spans in span_batches:
+                        span_fetch_duration_s += time.monotonic() - span_fetch_started
+                        span_count += len(spans)
+                        discovery_started = time.monotonic()
+                        success = self._discover_spans(spans, topo_params_template) and success
+                        discovery_duration_s += time.monotonic() - discovery_started
+                        del spans
+                        span_fetch_started = time.monotonic()
+                    span_fetch_duration_s += time.monotonic() - span_fetch_started
+                finally:
+                    span_batches.close()
                 if fetch_stats.budget_exhausted:
                     break
         finally:

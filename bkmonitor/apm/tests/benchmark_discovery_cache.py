@@ -215,7 +215,14 @@ def measured_run(handler, redis, pages):
 
     with ExitStack() as stack:
         stack.enter_context(mock.patch.object(handler, "list_trace_ids", side_effect=list_pages))
-        stack.enter_context(mock.patch.object(handler, "list_span_by_trace_ids", side_effect=fetch_spans))
+        stack.enter_context(mock.patch.object(handler, "list_span_by_trace_ids", side_effect=fetch_spans, create=True))
+        stack.enter_context(
+            mock.patch.object(
+                handler,
+                "iter_span_batches",
+                side_effect=lambda *args, **kwargs: (batch for batch in (fetch_spans(*args, **kwargs),)),
+            )
+        )
         stack.enter_context(mock.patch.object(QuerySet, "bulk_create", bulk_create))
         for connection in connections.all():
             stack.enter_context(connection.execute_wrapper(execute))

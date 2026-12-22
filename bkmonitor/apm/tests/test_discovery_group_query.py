@@ -322,7 +322,7 @@ def test_fallback_reuses_objects_created_in_regular_round(
     client["attributes"]["peer.service"] = "catalog"
     server = build_trace_span("back", "trace", "server", "client", "GET /catalog", 120000000, 180000000)
     mocker.patch.object(handler, "list_trace_ids", return_value=(page for page in (["trace"],)))
-    mocker.patch.object(handler, "list_span_by_trace_ids", return_value=[root, client, server])
+    mocker.patch.object(handler, "iter_span_batches", return_value=(batch for batch in ([root, client, server],)))
     expected_counts = {
         TopoNode: 3,
         Endpoint: 4,
@@ -369,7 +369,9 @@ def test_fallback_does_not_promote_downstream_endpoint_to_root(
     downstream = build_trace_span("back", "old", "downstream", "root-old", "GET /downstream", 110000000, 130000000)
     root_new = build_trace_span("front", "new", "root-new", "", "GET /new-entry", 180000000, 190000000)
     mocker.patch.object(handler, "list_trace_ids", return_value=(page for page in (["old", "new"],)))
-    mocker.patch.object(handler, "list_span_by_trace_ids", return_value=[root_old, downstream, root_new])
+    mocker.patch.object(
+        handler, "iter_span_batches", return_value=(batch for batch in ([root_old, downstream, root_new],))
+    )
     query.query_group_list.return_value = [root_new, downstream]
 
     assert handler.discover() is True
@@ -489,7 +491,7 @@ def test_repeated_pages_preserve_all_discovery_objects_without_duplicate_creatio
     query.query_group_list.return_value = [client, server, sparse, internal]
     mocker.patch("apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[NodeDiscover, *discovers])
     list_ids = mocker.patch.object(handler, "list_trace_ids")
-    fetch = mocker.patch.object(handler, "list_span_by_trace_ids")
+    fetch = mocker.patch.object(handler, "iter_span_batches")
     snapshots = []
     cache = ApmCacheHandler()
     for page_count in [1, 3]:
@@ -498,7 +500,9 @@ def test_repeated_pages_preserve_all_discovery_objects_without_duplicate_creatio
         for cls in discovers:
             cache.redis_client.delete(cache.get_cache_key(cls._get_cache_type(), 2, "app"))
         list_ids.return_value = ([f"page-{i}"] for i in range(page_count))
-        fetch.return_value = spans * (3 if page_count == 1 else 1)
+        fetch.side_effect = lambda *_args, _n=page_count, **_kwargs: (
+            batch for batch in (spans * (3 if _n == 1 else 1),)
+        )
         assert handler.discover() is True
         snapshot = {}
         for cls in discovers:

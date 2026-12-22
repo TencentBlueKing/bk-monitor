@@ -79,14 +79,14 @@ def test_summary_separates_regular_span_fetch_discovery_and_fallback(discovery, 
     def fetch(*args, **kwargs):
         nonlocal elapsed
         elapsed += 3
-        return [make_span("collector", 2, 9000)]
+        yield [make_span("collector", 2, 9000)]
 
     def process(*args, is_fallback=False):
         nonlocal elapsed
         elapsed += 7 if is_fallback else 2
         return True
 
-    mocker.patch.object(discovery.handler, "list_span_by_trace_ids", side_effect=fetch)
+    mocker.patch.object(discovery.handler, "iter_span_batches", side_effect=fetch)
     mocker.patch.object(discovery.handler, "_discover_spans", side_effect=process)
     with caplog.at_level(logging.INFO, logger="apm"):
         assert discovery.handler.discover() is True
@@ -97,6 +97,7 @@ def test_summary_separates_regular_span_fetch_discovery_and_fallback(discovery, 
 
 def test_regular_discovery_error_closes_pending_trace_pages(discovery, mocker):
     closed = mocker.Mock()
+    span_batches_closed = mocker.Mock()
 
     def pages(*args):
         try:
@@ -105,12 +106,20 @@ def test_regular_discovery_error_closes_pending_trace_pages(discovery, mocker):
         finally:
             closed()
 
+    def batches(*args, **kwargs):
+        try:
+            yield []
+            pytest.fail("unexpected next span batch")
+        finally:
+            span_batches_closed()
+
     discovery.handler.list_trace_ids.side_effect = pages
-    mocker.patch.object(discovery.handler, "list_span_by_trace_ids", return_value=[])
+    mocker.patch.object(discovery.handler, "iter_span_batches", side_effect=batches)
     mocker.patch.object(discovery.handler, "_discover_spans", side_effect=RuntimeError("discover failed"))
     with pytest.raises(RuntimeError, match="discover failed"):
         discovery.handler.discover()
 
+    span_batches_closed.assert_called_once()
     closed.assert_called_once()
     discovery.query.assert_not_called()
 
@@ -584,7 +593,11 @@ def test_regular_discovery_reuses_instances_and_flushes_before_fallback(discover
         "apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[CachedDiscoverer, OtherDiscoverer]
     )
     mocker.patch.object(discovery.handler, "list_trace_ids", side_effect=pages)
-    mocker.patch.object(discovery.handler, "list_span_by_trace_ids", return_value=[make_span("service", 2, 9000)])
+    mocker.patch.object(
+        discovery.handler,
+        "iter_span_batches",
+        side_effect=lambda *_args, **_kwargs: (batch for batch in ([make_span("service", 2, 9000)],)),
+    )
     discovery.client.set(discovery.key, 7000)
     if fail_scan:
         with pytest.raises(RuntimeError, match="scan failed"):

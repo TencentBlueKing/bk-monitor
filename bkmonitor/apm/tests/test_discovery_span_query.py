@@ -596,7 +596,7 @@ def test_get_span_keep_columns_matches_projection_contract(handler: TopoHandler,
         (None, 0, 1, 1, WINDOW_END_S + 300),
     ],
 )
-def test_list_span_by_trace_ids_fetches_single_batch_with_bounded_window_and_restores_empty_attributes(
+def test_iter_span_batches_fetches_single_batch_with_bounded_window_and_restores_empty_attributes(
     handler: TopoHandler,
     mocker,
     shared: bool,
@@ -626,11 +626,14 @@ def test_list_span_by_trace_ids_fetches_single_batch_with_bounded_window_and_res
     query_raw = mocker.patch(QUERY_RAW_TARGET, return_value=make_raw_response(rows))
 
     fetch_stats = SpanFetchStats()
-    spans = handler.list_span_by_trace_ids(
+    batch_iter = handler.iter_span_batches(
         ["trace-a", "trace-b", "trace-a", ""],
         stats=fetch_stats,
         end_time=WINDOW_END_S,
     )
+    # 生成器在迭代取批时才发起请求。
+    query_raw.assert_not_called()
+    (spans,) = list(batch_iter)
 
     assert len(spans) == 3
     assert [span["span_id"] for span in spans] == ["span-1", "span-2", "span-3"]
@@ -750,16 +753,16 @@ def test_discover_recovers_cross_window_parent_root_span_without_shifting_checkp
     assert discover_env.redis_client.get(check_key) == "10000"
 
 
-def test_list_span_by_trace_ids_empty_input_skips_query(handler: TopoHandler, mocker) -> None:
+def test_iter_span_batches_empty_input_skips_query(handler: TopoHandler, mocker) -> None:
     query_raw = mocker.patch(QUERY_RAW_TARGET)
 
-    assert handler.list_span_by_trace_ids([], end_time=WINDOW_END_S) == []
-    assert handler.list_span_by_trace_ids([""], end_time=WINDOW_END_S) == []
+    assert list(handler.iter_span_batches([], end_time=WINDOW_END_S)) == []
+    assert list(handler.iter_span_batches([""], end_time=WINDOW_END_S)) == []
     query_raw.assert_not_called()
 
 
 @pytest.mark.parametrize(
-    "side_effect,expected_span_ids,expected_requests",
+    "side_effect,expected_batches,expected_requests",
     [
         ([RuntimeError("primary query failed")], [], 1),
         (
@@ -768,40 +771,60 @@ def test_list_span_by_trace_ids_empty_input_skips_query(handler: TopoHandler, mo
                 RuntimeError("split query failed"),
                 make_raw_response([make_flat_span("trace-b", "span-2")]),
             ],
-            ["span-2"],
+            [["span-2"]],
             3,
+        ),
+        (
+            [
+                make_raw_response([make_flat_span("trace-a", "span-1"), make_flat_span("trace-a", "span-2")]),
+                RuntimeError("remaining ids query failed"),
+            ],
+            [["span-1", "span-2"]],
+            2,
         ),
     ],
 )
-def test_list_span_by_trace_ids_marks_failed_batch_on_query_error_and_continues_other_half(
+def test_iter_span_batches_marks_failed_batch_on_query_error_and_isolates_sub_batches(
     handler: TopoHandler,
     mocker,
     side_effect: list[Any],
-    expected_span_ids: list[str],
+    expected_batches: list[list[str]],
     expected_requests: int,
 ) -> None:
     mocker.patch("apm.core.discover.base.constants.DISCOVER_BATCH_SIZE", 2)
     mocker.patch(QUERY_RAW_TARGET, side_effect=side_effect)
 
     fetch_stats = SpanFetchStats()
-    spans = handler.list_span_by_trace_ids(["trace-a", "trace-b"], stats=fetch_stats, end_time=WINDOW_END_S)
+    batches = list(handler.iter_span_batches(["trace-a", "trace-b"], stats=fetch_stats, end_time=WINDOW_END_S))
 
-    assert [span["span_id"] for span in spans] == expected_span_ids
+    assert [[span["span_id"] for span in batch] for batch in batches] == expected_batches
     assert fetch_stats == SpanFetchStats(
         requests=expected_requests,
         failed_batches=1,
     )
 
 
-def test_list_span_by_trace_ids_halves_saturated_batch_until_single_trace_keeps_limit(
+def test_iter_span_batches_reuses_single_trace_full_page_and_halves_mixed_overflow(
     handler: TopoHandler, mocker
 ) -> None:
     mocker.patch("apm.core.discover.base.constants.DISCOVER_BATCH_SIZE", 3)
     requested_batches: list[list[str]] = []
     spans_by_trace: dict[str, list[dict[str, Any]]] = {
-        "trace-heavy-1": [make_flat_span("trace-heavy-1", f"h1-{idx}") for idx in range(5)],
-        "trace-heavy-2": [make_flat_span("trace-heavy-2", f"h2-{idx}") for idx in range(5)],
-        **{tid: [make_flat_span(tid, f"{tid}-1"), make_flat_span(tid, f"{tid}-2")] for tid in "abcd"},
+        "trace-heavy-1": [
+            make_flat_span("trace-heavy-1", f"h1-{idx}", extra={"start_time": 1_000 + idx * 10}) for idx in range(5)
+        ],
+        "trace-heavy-2": [
+            make_flat_span("trace-heavy-2", f"h2-{idx}", extra={"start_time": 1_005 + idx * 10}) for idx in range(5)
+        ],
+        "s1": [make_flat_span("s1", "s1-1", extra={"start_time": 5_000})],
+        "s2": [make_flat_span("s2", "s2-1", extra={"start_time": 6_000})],
+        **{
+            tid: [
+                make_flat_span(tid, f"{tid}-1", extra={"start_time": 2_000 + ord(tid) * 10}),
+                make_flat_span(tid, f"{tid}-2", extra={"start_time": 2_005 + ord(tid) * 10}),
+            ]
+            for tid in "abcd"
+        },
     }
 
     def query_raw(**kwargs: Any) -> dict[str, Any]:
@@ -810,33 +833,113 @@ def test_list_span_by_trace_ids_halves_saturated_batch_until_single_trace_keeps_
         assert kwargs["order_by"] == ["start_time"]
         trace_ids = extract_trace_ids(kwargs)
         requested_batches.append(list(trace_ids))
-        matched = [row for tid in trace_ids for row in spans_by_trace[tid]]
+        matched = sorted((row for tid in trace_ids for row in spans_by_trace[tid]), key=lambda row: row["start_time"])
         return make_raw_response(matched[: kwargs["limit"]])
 
     mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
 
-    # 1. 无单条超限但合计溢出时逐层二分，最终拉全所有 Span。
+    # 1. 均匀溢出（无单条超限但合计满页）逐层二分，每次交付不超过上限且完整恢复全部正常 Trace。
     uniform_stats = SpanFetchStats()
-    uniform = handler.list_span_by_trace_ids(list("abcd"), stats=uniform_stats, end_time=WINDOW_END_S)
+    uniform_batches = list(handler.iter_span_batches(list("abcd"), stats=uniform_stats, end_time=WINDOW_END_S))
     assert requested_batches == [list("abcd"), ["a", "b"], ["a"], ["b"], ["c", "d"], ["c"], ["d"]]
-    assert [span["span_id"] for span in uniform] == [f"{tid}-{idx}" for tid in "abcd" for idx in (1, 2)]
+    assert [[span["span_id"] for span in batch] for batch in uniform_batches] == [
+        ["a-1", "a-2"],
+        ["b-1", "b-2"],
+        ["c-1", "c-2"],
+        ["d-1", "d-2"],
+    ]
     assert uniform_stats == SpanFetchStats(requests=7)
 
-    # 2. 多条重 Trace 同批时各自保留上限条数，同批正常 Trace 完整保留。
+    # 2. 单条重 Trace 独占满页时直接复用本页，仅对剩余普通 ID 发起 1 次查询（共 2 次请求）。
     requested_batches.clear()
-    heavy_stats = SpanFetchStats()
-    heavy = handler.list_span_by_trace_ids(
-        ["trace-heavy-1", "trace-heavy-2", "a"], stats=heavy_stats, end_time=WINDOW_END_S
+    single_heavy_stats = SpanFetchStats()
+    single_heavy_batches = list(
+        handler.iter_span_batches(["trace-heavy-1", "s1", "s2"], stats=single_heavy_stats, end_time=WINDOW_END_S)
+    )
+    assert requested_batches == [["trace-heavy-1", "s1", "s2"], ["s1", "s2"]]
+    assert [[span["span_id"] for span in batch] for batch in single_heavy_batches] == [
+        ["h1-0", "h1-1", "h1-2"],
+        ["s1-1", "s2-1"],
+    ]
+    assert single_heavy_stats == SpanFetchStats(requests=2)
+
+    # 3. 多条重 Trace 交错返回占满首页时走二分拆批，拆出单重 Trace 独占满页后复用本页并补齐剩余普通 ID。
+    requested_batches.clear()
+    interleaved_stats = SpanFetchStats()
+    interleaved_batches = list(
+        handler.iter_span_batches(
+            ["trace-heavy-1", "trace-heavy-2", "s1"], stats=interleaved_stats, end_time=WINDOW_END_S
+        )
     )
     assert requested_batches == [
-        ["trace-heavy-1", "trace-heavy-2", "a"],
+        ["trace-heavy-1", "trace-heavy-2", "s1"],
         ["trace-heavy-1"],
-        ["trace-heavy-2", "a"],
-        ["trace-heavy-2"],
-        ["a"],
+        ["trace-heavy-2", "s1"],
+        ["s1"],
     ]
-    assert [span["span_id"] for span in heavy] == ["h1-0", "h1-1", "h1-2", "h2-0", "h2-1", "h2-2", "a-1", "a-2"]
-    assert heavy_stats == SpanFetchStats(requests=5)
+    assert [[span["span_id"] for span in batch] for batch in interleaved_batches] == [
+        ["h1-0", "h1-1", "h1-2"],
+        ["h2-0", "h2-1", "h2-2"],
+        ["s1-1"],
+    ]
+    assert interleaved_stats == SpanFetchStats(requests=4)
+
+
+def test_discover_streams_left_sub_batch_before_querying_right_sub_batch(
+    handler: TopoHandler, discover_env: SimpleNamespace, mocker, caplog: pytest.LogCaptureFixture
+) -> None:
+    mocker.patch("apm.core.discover.base.constants.DISCOVER_BATCH_SIZE", 2)
+    elapsed = 0.0
+    mono_clock = mocker.patch("apm.core.discover.base.time")
+    mono_clock.monotonic.side_effect = lambda: elapsed
+    mono_clock.time.side_effect = lambda: 10_000 + int(elapsed)
+
+    mocker.patch.object(handler, "list_trace_ids", return_value=(page for page in (["trace-a", "trace-b"],)))
+    events: list[tuple[str, list[str]]] = []
+    spans_by_trace = {
+        "trace-a": [
+            make_flat_span("trace-a", "a-1", extra={"start_time": 100}),
+            make_flat_span("trace-a", "a-2", extra={"start_time": 110}),
+        ],
+        "trace-b": [
+            make_flat_span("trace-b", "b-1", extra={"start_time": 105}),
+            make_flat_span("trace-b", "b-2", extra={"start_time": 115}),
+        ],
+    }
+
+    def query_raw(**kwargs: Any) -> dict[str, Any]:
+        nonlocal elapsed
+        elapsed += 3.0
+        trace_ids = list(extract_trace_ids(kwargs))
+        events.append(("query", trace_ids))
+        matched = sorted((row for tid in trace_ids for row in spans_by_trace[tid]), key=lambda row: row["start_time"])
+        return make_raw_response(matched[: kwargs["limit"]])
+
+    def fake_discover_spans(spans: list[dict[str, Any]], template: Any, is_fallback: bool = False) -> bool:
+        nonlocal elapsed
+        elapsed += 5.0 if is_fallback else 2.0
+        if not is_fallback:
+            events.append(("discover", [span["span_id"] for span in spans]))
+        return True
+
+    mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
+    mocker.patch.object(handler, "_discover_spans", side_effect=fake_discover_spans)
+
+    with caplog.at_level(logging.INFO, logger="apm"):
+        assert handler.discover() is True
+
+    # 左半子批查完后立即交付发现器消费，随后才发起右半子批查询。
+    assert events == [
+        ("query", ["trace-a", "trace-b"]),
+        ("query", ["trace-a"]),
+        ("discover", ["a-1", "a-2"]),
+        ("query", ["trace-b"]),
+        ("discover", ["b-1", "b-2"]),
+    ]
+    (summary,) = [record.getMessage() for record in caplog.records if "event=summary" in record.getMessage()]
+    assert "span_count=4" in summary
+    assert "span_fetch_requests=3 span_fetch_duration_s=9.000 regular_discovery_duration_s=4.000" in summary
+    assert "fallback_duration_s=5.000" in summary
 
 
 def test_discover_stops_on_span_fetch_round_deadline_and_enters_fallback(
@@ -1020,7 +1123,7 @@ def test_list_trace_ids_checks_round_deadline_before_first_request(handler: Topo
     assert stats == TracePageStats(budget_exhausted=True)
 
 
-def test_list_span_by_trace_ids_completed_batch_at_round_deadline_does_not_mark_budget_exhausted(
+def test_iter_span_batches_completed_batch_at_round_deadline_does_not_mark_budget_exhausted(
     handler: TopoHandler, mocker
 ) -> None:
     elapsed = 596.0
@@ -1035,15 +1138,15 @@ def test_list_span_by_trace_ids_completed_batch_at_round_deadline_does_not_mark_
     mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
 
     fetch_stats = SpanFetchStats()
-    recovered = handler.list_span_by_trace_ids(
-        ["trace-only"], stats=fetch_stats, end_time=WINDOW_END_S, round_deadline=600.0
+    (recovered,) = list(
+        handler.iter_span_batches(["trace-only"], stats=fetch_stats, end_time=WINDOW_END_S, round_deadline=600.0)
     )
     assert [span["span_id"] for span in recovered] == ["s-1"]
     assert fetch_stats == SpanFetchStats(requests=1, budget_exhausted=False)
 
 
 @pytest.mark.parametrize("current_time", [600.0, 601.0])
-def test_list_span_by_trace_ids_checks_round_deadline_before_first_request(
+def test_iter_span_batches_checks_round_deadline_before_first_request(
     handler: TopoHandler,
     mocker,
     current_time: float,
@@ -1053,10 +1156,12 @@ def test_list_span_by_trace_ids_checks_round_deadline_before_first_request(
     query_raw = mocker.patch(QUERY_RAW_TARGET)
 
     fetch_stats = SpanFetchStats()
-    spans = handler.list_span_by_trace_ids(["trace-a"], stats=fetch_stats, end_time=WINDOW_END_S, round_deadline=600.0)
+    batches = list(
+        handler.iter_span_batches(["trace-a"], stats=fetch_stats, end_time=WINDOW_END_S, round_deadline=600.0)
+    )
 
     query_raw.assert_not_called()
-    assert spans == []
+    assert batches == []
     assert fetch_stats == SpanFetchStats(requests=0, budget_exhausted=True)
 
 
