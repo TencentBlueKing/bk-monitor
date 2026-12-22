@@ -111,7 +111,10 @@ class Template:
             template_id = dimension_map.get(relation.get(dimension_field), 0)
             if not template_id:
                 continue
-            grouped[template_id].add(relation["bk_host_id"])
+            host_id = relation.get("bk_host_id")
+            if host_id is None:
+                continue
+            grouped[template_id].add(host_id)
         return {template_id: sorted(hosts) for template_id, hosts in grouped.items()}
 
     def count_topology_template_nodes(self, dimension_map: dict[int, int] | None = None) -> dict[int, int]:

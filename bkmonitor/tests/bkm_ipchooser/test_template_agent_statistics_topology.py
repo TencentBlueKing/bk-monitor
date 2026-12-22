@@ -339,3 +339,22 @@ def test_batched_agent_status_resolves_tenant_once_and_cleans_connections(mocker
     assert len(states) == 7
     assert tenant_calls == [2]
     assert len(clean_calls) >= 4
+
+
+def test_build_topology_host_map_skips_relation_without_host_id(mocker):
+    """关系记录缺 bk_host_id 时跳过该条，不抛 KeyError（直接加防御）"""
+    handler = _make_service_template()
+    relations = [
+        {"bk_module_id": 10},  # 缺 bk_host_id -> 跳过
+        {"bk_module_id": 10, "bk_host_id": None},  # None -> 跳过
+        {"bk_module_id": 10, "bk_host_id": 101},
+    ]
+    mocker.patch.object(
+        template_handler.BkApi,
+        "search_module",
+        return_value={"count": 1, "info": [{"bk_module_id": 10, "service_template_id": 7}]},
+    )
+
+    result = handler.build_topology_template_host_map(relations, handler.get_topology_dimension_map())
+
+    assert result == {7: [101]}

@@ -68,8 +68,9 @@ def query_agent_states(
     """批量查询主机 Agent 状态。
 
     返回 {bk_host_id: alive}；查询失败时按二分降级拆分重试（最多 max_depth 层，避免故障
-    时重试放大），仍失败的主机不出现在返回值中（调用方标记未知，不伪造 0）。
-    空列表直接返回空字典。bk_tenant_id 可由调用方预先解析并在同一请求内复用。
+    时重试放大）。仍失败的主机不出现在返回值中——注意调用方 count_agent_status 对缺失
+    status 的主机按 NO_ALIVE 计入 not_alive_count，聚合层无法区分「查询失败」与「全部
+    离线」。空列表直接返回空字典；bk_tenant_id 可由调用方预先解析并在同一请求内复用。
     """
     if not host_ids:
         return {}
