@@ -185,12 +185,8 @@ class ApmDataSourceConfigBase(models.Model):
                 if self.DATASOURCE_TYPE == self.TRACE_DATASOURCE:
                     if data_link.trace_transfer_cluster_id:
                         data_link_param["transfer_cluster"] = data_link.trace_transfer_cluster_id
-            if (
-                isinstance(self, TraceDataSource)
-                and self._should_enable_bkdata_datalink(
-                    table_id=table_id or self.result_table_id or self.table_id, bk_tenant_id=bk_tenant_id
-                )
-                and not self._is_tail_sampling_enabled()
+            if isinstance(self, TraceDataSource) and self._should_enable_bkdata_datalink(
+                table_id=table_id or self.result_table_id or self.table_id, bk_tenant_id=bk_tenant_id
             ):
                 data_link_param["created_from"] = "bkdata"
             data_id_info = resource.metadata.create_data_id(
@@ -776,25 +772,22 @@ class TraceDataSource(ApmDataSourceConfigBase):
     def to_json(self):
         return {**super().to_json(), "index_set_id": self.index_set_id}
 
-    def _is_tail_sampling_enabled(self) -> bool:
-        return (
-            BkdataFlowConfig.objects.filter(
-                bk_biz_id=self.bk_biz_id,
-                app_name=self.app_name,
-                flow_type=FlowType.TAIL_SAMPLING.value,
-                flow_id__isnull=False,
-                databus_clean_result_table_id__isnull=False,
-            )
-            .exclude(flow_id="")
-            .exclude(databus_clean_result_table_id="")
-            .exists()
-        )
-
     def _build_result_table_option(self, use_bkbase_v4_link: bool) -> dict[str, Any]:
         """构建结果表 option，通过日志 V4 通用配置声明 APM Trace 数据链路。"""
         option = dict(TRACE_RESULT_TABLE_OPTION)
         if use_bkbase_v4_link:
-            tail_sampling_enabled = self._is_tail_sampling_enabled()
+            tail_sampling_enabled = (
+                BkdataFlowConfig.objects.filter(
+                    bk_biz_id=self.bk_biz_id,
+                    app_name=self.app_name,
+                    flow_type=FlowType.TAIL_SAMPLING.value,
+                    flow_id__isnull=False,
+                    databus_clean_result_table_id__isnull=False,
+                )
+                .exclude(flow_id="")
+                .exclude(databus_clean_result_table_id="")
+                .exists()
+            )
             option[metadata_models.ResultTableOption.OPTION_ENABLE_V4_LOG_DATA_LINK] = not tail_sampling_enabled
             if not tail_sampling_enabled:
                 option[metadata_models.ResultTableOption.OPTION_V4_LOG_DATA_LINK] = self._build_v4_datalink_option()
