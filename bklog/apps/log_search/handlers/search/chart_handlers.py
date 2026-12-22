@@ -405,30 +405,48 @@ class ChartHandler:
         return field_name
 
     @classmethod
-    def get_order_by_clause(cls, index_set_id, sort_list, alias_mappings):
+    def get_order_by_clause(cls, index_set_id, sort_list, alias_mappings, pagination_fields=None):
         """
         获取排序条件
         :param index_set_id: 索引集ID
         :param sort_list: 排序字段
         :param alias_mappings: 别名
+        :param pagination_fields: 分页查询追加的稳定次级排序字段
         """
         if not sort_list:
             sort_list = UnifyQueryMappingHandler.get_sort_list_by_index_id(index_set_id)
             if not sort_list:
                 sort_list = LogIndexSet.get_default_sort_list(index_set_id)
         # 构建 ORDER BY 子句
-        order_by_clause = ""
+        order_by_items = []
+        existing_fields = set()
         for field, direction in sort_list:
             order_field = alias_mappings.get(field, field)
+            order_field_name = str(order_field)
+            existing_fields.add(order_field_name.lower())
             # _ext.a.b的字段名需要转化为JSON_EXTRACT的形式
-            order_field = cls.convert_object_field(order_field)
-            if order_by_clause:
-                order_by_clause += ", "
-            order_by_clause += f"{order_field} {direction.upper()}"
+            converted_field = cls.convert_object_field(order_field_name)
+            existing_fields.add(str(converted_field).lower())
+            order_by_items.append(f"{converted_field} {direction.upper()}")
 
-        if order_by_clause:
-            order_by_clause = f" ORDER BY {order_by_clause}"
-        return order_by_clause
+        if isinstance(pagination_fields, str):
+            pagination_fields = [pagination_fields]
+        for field in pagination_fields or []:
+            if not field:
+                continue
+            physical_field = str(field)
+            if physical_field.lower() in existing_fields:
+                continue
+            converted_field = cls.convert_object_field(physical_field)
+            if str(converted_field).lower() in existing_fields:
+                continue
+            existing_fields.add(physical_field.lower())
+            existing_fields.add(str(converted_field).lower())
+            order_by_items.append(f"{converted_field} DESC")
+
+        if not order_by_items:
+            return ""
+        return f" ORDER BY {', '.join(order_by_items)}"
 
     @classmethod
     def get_grep_condition(cls, grep_nodes, grep_field, alias_mappings):
@@ -481,6 +499,76 @@ class SQLChartHandler(ChartHandler):
     SQL模式查询处理器，用于 grep_query / grep_query_total 入口
     """
 
+    PAGINATION_ORDER_CANDIDATE_GROUPS = (
+        ("gseIndex", "gseindex"),
+        ("iterationIndex", "_iteration_idx"),
+        ("serverIp", "ip"),
+        ("path", "logfile"),
+    )
+    PAGINATION_ORDER_EXCLUDED_FIELDS = frozenset({"dteventtime", "localtime", "thedate", "__shard_key__"})
+    PAGINATION_ORDER_EXCLUDED_TYPES = frozenset({"text", "object"})
+
+    @classmethod
+    def _is_pagination_sortable_field(cls, field: dict) -> bool:
+        """
+        判断字段快照中的字段是否可作为分页稳定排序字段。
+        field_type 缺失/为空或 es_doc_values 非明确 True 时保守排除。
+        """
+        field_name = str(field.get("field_name") or "").strip().lower()
+        if not field_name or field_name in cls.PAGINATION_ORDER_EXCLUDED_FIELDS:
+            return False
+        field_type = str(field.get("field_type") or "").strip().lower()
+        if not field_type or field_type in cls.PAGINATION_ORDER_EXCLUDED_TYPES:
+            return False
+        if field.get("es_doc_values") is not True:
+            return False
+        return True
+
+    def _get_pagination_order_fields(self) -> list[str]:
+        """
+        获取分页 Grep 查询的稳定次级排序字段。
+        字段快照存在时只使用快照中可排序的候选字段；快照缺失/为空时仅使用索引集时间字段兜底。
+        非 BKDATA/LOG 且本索引集 time_field 为空时，时间字段兜底会查询一次 LogIndexSetData。
+        """
+        snapshot = self.data.fields_snapshot
+        fields = snapshot.get("fields") if isinstance(snapshot, dict) else None
+        if isinstance(fields, list) and fields:
+            field_map = {}
+            for field in fields:
+                if not isinstance(field, dict):
+                    continue
+                field_name = field.get("field_name")
+                if isinstance(field_name, str) and field_name.strip():
+                    field_map.setdefault(field_name.strip().lower(), field)
+
+            snapshot_time_field = snapshot.get("time_field") if isinstance(snapshot, dict) else None
+            time_candidates = []
+            if isinstance(snapshot_time_field, str) and snapshot_time_field.strip():
+                time_candidates.append(snapshot_time_field.strip())
+            if not any(candidate.lower() == "dteventtimestamp" for candidate in time_candidates):
+                time_candidates.append("dtEventTimeStamp")
+
+            candidate_groups = (tuple(time_candidates), *self.PAGINATION_ORDER_CANDIDATE_GROUPS)
+            selected_fields = []
+            selected_names = set()
+            for candidates in candidate_groups:
+                for candidate in candidates:
+                    field = field_map.get(candidate.lower())
+                    if not field or not self._is_pagination_sortable_field(field):
+                        continue
+                    actual_field_name = str(field["field_name"]).strip()
+                    if actual_field_name.lower() in selected_names:
+                        break
+                    selected_fields.append(actual_field_name)
+                    selected_names.add(actual_field_name.lower())
+                    break
+            return selected_fields
+
+        time_field = UnifyQueryMappingHandler.get_time_field(self.index_set_id, self.data)
+        if isinstance(time_field, str) and time_field.strip():
+            return [time_field.strip()]
+        return []
+
     def generate_grep_query_sql(self, params, select_clause="*", with_order_by=True, with_pagination=True):
         """
         生成grep查询的SQL语句
@@ -510,10 +598,12 @@ class SQLChartHandler(ChartHandler):
         if where_conditions:
             sql_str += f" WHERE {' AND '.join(where_conditions)}"
         if with_order_by:
+            pagination_fields = self._get_pagination_order_fields() if with_pagination else None
             order_by_clause = self.get_order_by_clause(
                 index_set_id=self.index_set_id,
                 sort_list=params.get("sort_list", []),
                 alias_mappings=alias_mappings,
+                pagination_fields=pagination_fields,
             )
             sql_str += order_by_clause
         if with_pagination:

@@ -1,8 +1,10 @@
-from django.test import TestCase
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
+
+from django.test import SimpleTestCase, TestCase
 
 from apps.exceptions import GrepParseError
 from apps.log_search.handlers.search.chart_handlers import ChartHandler
+from apps.log_search.models import LogIndexSet, Scenario
 from apps.log_search.utils import add_highlight_mark
 from apps.utils.grep_syntax_parse import grep_parser
 
@@ -336,3 +338,66 @@ class TestGrepLogic(TestCase):
                 grep_nodes=grep_parser(param["grep_query"]),
             )
             self.assertEqual(result, param["excepted"])
+
+
+class TestGetOrderByClausePagination(SimpleTestCase):
+    """分页稳定次级排序字段的 get_order_by_clause 精确断言。"""
+
+    def test_pagination_fields_appended_after_user_order_and_alias_mapping(self):
+        result = ChartHandler.get_order_by_clause(
+            index_set_id=INDEX_SET_ID,
+            sort_list=[["level", "asc"], ["app_label", "asc"]],
+            alias_mappings={"app_label": "__ext.app.label"},
+            pagination_fields=["dtEventTimeStamp", "gseIndex", "iterationIndex", "serverIp", "path"],
+        )
+
+        self.assertEqual(
+            result,
+            " ORDER BY level ASC, CAST(__ext['app']['label'] AS TEXT) ASC, "
+            "dtEventTimeStamp DESC, gseIndex DESC, iterationIndex DESC, serverIp DESC, path DESC",
+        )
+
+    def test_pagination_fields_dedup_after_alias_mapping_case_insensitive(self):
+        result = ChartHandler.get_order_by_clause(
+            index_set_id=INDEX_SET_ID,
+            sort_list=[["dteventtimestamp", "asc"], ["ts_alias", "desc"], ["gseIndex", "desc"]],
+            alias_mappings={"ts_alias": "dtEventTimeStamp"},
+            pagination_fields=["dtEventTimeStamp", "gseIndex", "iterationIndex", "serverIp"],
+        )
+
+        self.assertEqual(
+            result,
+            " ORDER BY dteventtimestamp ASC, dtEventTimeStamp DESC, gseIndex DESC, "
+            "iterationIndex DESC, serverIp DESC",
+        )
+
+    def test_pagination_fields_are_not_rewritten_by_alias_mappings(self):
+        result = ChartHandler.get_order_by_clause(
+            index_set_id=INDEX_SET_ID,
+            sort_list=[["level", "asc"]],
+            alias_mappings={"gseIndex": "level"},
+            pagination_fields=["gseIndex"],
+        )
+
+        self.assertEqual(result, " ORDER BY level ASC, gseIndex DESC")
+
+
+class TestGetOrderByClauseDefaultSort(TestCase):
+    """空 sort_list 默认排序回退后再追加次级字段。"""
+
+    def test_empty_sort_list_falls_back_then_appends_pagination_fields(self):
+        index_set = LogIndexSet.objects.create(
+            index_set_name="grep_order_by_default_sort",
+            space_uid="bkcc__2",
+            scenario_id=Scenario.ES,
+            time_field="event_time",
+        )
+
+        result = ChartHandler.get_order_by_clause(
+            index_set_id=index_set.index_set_id,
+            sort_list=[],
+            alias_mappings={},
+            pagination_fields=["gseIndex", "iterationIndex"],
+        )
+
+        self.assertEqual(result, " ORDER BY event_time DESC, gseIndex DESC, iterationIndex DESC")

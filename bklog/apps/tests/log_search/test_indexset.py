@@ -2440,6 +2440,51 @@ class TestSqlAndGrepApi(TestCase):
             "bk_biz_id": 2,
         }
 
+    def _build_grep_snapshot_index_set(
+        self,
+        fields_snapshot,
+        name="grep_snapshot",
+        scenario_id=Scenario.LOG,
+        **extra,
+    ) -> LogIndexSet:
+        """构造支持 Grep 的索引集并写入字段快照。"""
+        return LogIndexSet.objects.create(
+            index_set_name=name,
+            space_uid="bkcc__2",
+            scenario_id=scenario_id,
+            support_doris=True,
+            doris_table_id="db.doris_table_1",
+            fields_snapshot=fields_snapshot,
+            **extra,
+        )
+
+    def _grep_params(self, index_set: LogIndexSet, sort_list=None, begin=0, size=100) -> dict:
+        params = self._base_params(index_set)
+        params.update(
+            {
+                "grep_query": "error",
+                "grep_field": "log",
+                "sort_list": [["level", "asc"]] if sort_list is None else sort_list,
+                "size": size,
+                "begin": begin,
+            }
+        )
+        return params
+
+    @staticmethod
+    def _grep_fields_snapshot() -> dict:
+        return {
+            "time_field": "dtEventTimeStamp",
+            "fields": [
+                {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+                {"field_name": "gseIndex", "field_type": "long", "es_doc_values": True},
+                {"field_name": "iterationIndex", "field_type": "integer", "es_doc_values": True},
+                {"field_name": "serverIp", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "path", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "log", "field_type": "text", "es_doc_values": False},
+            ],
+        }
+
     def _build_uq_handler(self, index_set: LogIndexSet, **overrides) -> UnifyQueryChartHandler:
         """构造 UnifyQueryChartHandler 并 patch 掉网络调用。
 
@@ -2642,6 +2687,345 @@ class TestSqlAndGrepApi(TestCase):
         """普通 ES：空 sort_list 回退到默认时间倒序"""
         index_set = self._build_plain_es_index_set()
         self._assert_default_sort_after_fallback(index_set)
+
+    # ==================================================================
+    # Grep 分页稳定排序
+    # ==================================================================
+
+    def test_grep_pagination_sql_exact_and_consistent_across_begin(self):
+        """分页 Grep SQL 精确包含稳定次级排序，且跨实例不同 begin 的 ORDER BY 一致。"""
+        index_set = self._build_grep_snapshot_index_set(self._grep_fields_snapshot())
+        expected_template = (
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC, dtEventTimeStamp DESC, "
+            "gseIndex DESC, iterationIndex DESC, serverIp DESC, path DESC LIMIT 100 OFFSET {begin}"
+        )
+        first_handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+        second_handler = ChartHandler.get_instance(
+            index_set_id=LogIndexSet.objects.get(index_set_id=index_set.index_set_id).index_set_id,
+            mode="sql",
+        )
+
+        first_sql = first_handler.generate_grep_query_sql(self._grep_params(index_set, begin=0))
+        second_sql = second_handler.generate_grep_query_sql(self._grep_params(index_set, begin=100))
+
+        self.assertEqual(first_sql, expected_template.format(begin=0))
+        self.assertEqual(second_sql, expected_template.format(begin=100))
+        self.assertEqual(first_sql.split(" LIMIT ")[0], second_sql.split(" LIMIT ")[0])
+
+    def test_grep_pagination_sql_filters_unsortable_snapshot_fields(self):
+        """text / es_doc_values=False 的字段不会进入次级排序。"""
+        fields_snapshot = {
+            "time_field": "dtEventTimeStamp",
+            "fields": [
+                {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+                {"field_name": "gseIndex", "field_type": "long", "es_doc_values": True},
+                {"field_name": "iterationIndex", "field_type": "integer", "es_doc_values": False},
+                {"field_name": "serverIp", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "path", "field_type": "text", "es_doc_values": False},
+            ],
+        }
+        index_set = self._build_grep_snapshot_index_set(fields_snapshot, name="grep_filter_fields")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(self._grep_params(index_set))
+
+        self.assertEqual(
+            sql,
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC, dtEventTimeStamp DESC, "
+            "gseIndex DESC, serverIp DESC LIMIT 100 OFFSET 0",
+        )
+
+    def test_grep_pagination_sql_excludes_missing_sort_metadata(self):
+        """field_type 缺失或 es_doc_values 非明确 True 的字段不进入次级排序。"""
+        fields_snapshot = {
+            "time_field": "dtEventTimeStamp",
+            "fields": [
+                {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+                {"field_name": "gseIndex", "field_type": "", "es_doc_values": True},
+                {"field_name": "iterationIndex", "field_type": "integer"},
+                {"field_name": "serverIp", "field_type": "keyword", "es_doc_values": False},
+                {"field_name": "path", "field_type": "keyword", "es_doc_values": True},
+            ],
+        }
+        index_set = self._build_grep_snapshot_index_set(fields_snapshot, name="grep_missing_sort_metadata")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(self._grep_params(index_set))
+
+        self.assertEqual(
+            sql,
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC, dtEventTimeStamp DESC, "
+            "path DESC LIMIT 100 OFFSET 0",
+        )
+
+    def test_grep_pagination_sql_uses_actual_snapshot_field_names(self):
+        """BKDATA 小写命名场景使用快照中的真实字段名拼 SQL。"""
+        fields_snapshot = {
+            "time_field": "dtEventTimeStamp",
+            "fields": [
+                {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+                {"field_name": "gseindex", "field_type": "long", "es_doc_values": True},
+                {"field_name": "_iteration_idx", "field_type": "integer", "es_doc_values": True},
+                {"field_name": "ip", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "logfile", "field_type": "keyword", "es_doc_values": True},
+            ],
+        }
+        index_set = self._build_grep_snapshot_index_set(fields_snapshot, name="grep_bkdata_fields")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(self._grep_params(index_set))
+
+        self.assertEqual(
+            sql,
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC, dtEventTimeStamp DESC, "
+            "gseindex DESC, _iteration_idx DESC, ip DESC, logfile DESC LIMIT 100 OFFSET 0",
+        )
+
+    def test_grep_pagination_sql_snapshot_missing_falls_back_time_field(self):
+        """字段快照缺失/为空时仅使用索引集时间字段兜底。"""
+        expected_sql = (
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC, dtEventTimeStamp DESC LIMIT 100 OFFSET 0"
+        )
+        cases = (
+            ("grep_no_snapshot", None),
+            ("grep_empty_snapshot", {}),
+            ("grep_empty_fields", {"fields": []}),
+        )
+        for name, fields_snapshot in cases:
+            with self.subTest(fields_snapshot=fields_snapshot):
+                index_set = self._build_grep_snapshot_index_set(fields_snapshot, name=name)
+                handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+                sql = handler.generate_grep_query_sql(self._grep_params(index_set))
+
+                self.assertEqual(sql, expected_sql)
+
+    def test_grep_pagination_sql_snapshot_without_candidates_does_not_append(self):
+        """快照存在但无候选字段命中时不追加次级字段。"""
+        fields_snapshot = {
+            "time_field": "custom_time",
+            "fields": [
+                {"field_name": "log", "field_type": "text", "es_doc_values": False},
+                {"field_name": "other_field", "field_type": "keyword", "es_doc_values": True},
+            ],
+        }
+        index_set = self._build_grep_snapshot_index_set(fields_snapshot, name="grep_no_candidates")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(self._grep_params(index_set))
+
+        self.assertEqual(sql, "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC LIMIT 100 OFFSET 0")
+
+    def test_grep_pagination_sql_no_time_field_fallback_no_append(self):
+        """快照缺失且索引集取不到时间字段时不追加未经验证字段。"""
+        index_set = self._build_grep_snapshot_index_set(
+            None,
+            name="grep_no_time_field",
+            scenario_id=Scenario.ES,
+        )
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(self._grep_params(index_set))
+
+        self.assertEqual(sql, "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC LIMIT 100 OFFSET 0")
+
+    def test_grep_pagination_sql_empty_sort_list_uses_default_sort_plus_tiebreakers(self):
+        """空 sort_list 回退默认排序后追加未覆盖的次级排序字段。"""
+        index_set = self._build_grep_snapshot_index_set(self._grep_fields_snapshot(), name="grep_default_sort_sql")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(self._grep_params(index_set, sort_list=[]))
+
+        self.assertEqual(
+            sql,
+            "SELECT * WHERE log LIKE '%error%' ORDER BY dtEventTimeStamp DESC, gseIndex DESC, "
+            "iterationIndex DESC, serverIp DESC, path DESC LIMIT 100 OFFSET 0",
+        )
+
+    def test_grep_pagination_sql_preserves_user_alias_and_direction(self):
+        """用户别名映射和排序方向保持不变。"""
+        index_set = self._build_grep_snapshot_index_set(self._grep_fields_snapshot(), name="grep_alias_sort")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+        params = self._grep_params(index_set, sort_list=[["alias_level", "desc"]])
+        params["alias_mappings"] = {"alias_level": "level"}
+
+        sql = handler.generate_grep_query_sql(params)
+
+        self.assertEqual(
+            sql,
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level DESC, dtEventTimeStamp DESC, "
+            "gseIndex DESC, iterationIndex DESC, serverIp DESC, path DESC LIMIT 100 OFFSET 0",
+        )
+
+    def test_grep_total_sql_unchanged(self):
+        """总数查询不含 ORDER BY / LIMIT / OFFSET 与次级排序字段。"""
+        index_set = self._build_grep_snapshot_index_set(self._grep_fields_snapshot(), name="grep_total_sql")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(
+            self._grep_params(index_set),
+            select_clause="COUNT(*) AS total",
+            with_order_by=False,
+            with_pagination=False,
+        )
+
+        self.assertEqual(sql, "SELECT COUNT(*) AS total WHERE log LIKE '%error%'")
+
+    def test_grep_non_pagination_sql_does_not_append_order_fields(self):
+        """非分页路径保持原 ORDER BY，不追加次级排序字段。"""
+        index_set = self._build_grep_snapshot_index_set(self._grep_fields_snapshot(), name="grep_non_pagination")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(
+            self._grep_params(index_set),
+            with_order_by=True,
+            with_pagination=False,
+        )
+
+        self.assertEqual(sql, "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC")
+
+    def test_grep_pagination_sql_does_not_fetch_field_metadata(self):
+        """分页 SQL 生成不调用 UQ 字段元数据接口，覆盖快照与兜底两条路径。"""
+        snapshot_sql = (
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC, dtEventTimeStamp DESC, "
+            "gseIndex DESC, iterationIndex DESC, serverIp DESC, path DESC LIMIT 100 OFFSET 0"
+        )
+        fallback_sql = (
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC, dtEventTimeStamp DESC LIMIT 100 OFFSET 0"
+        )
+        cases = (
+            ("grep_no_metadata_snapshot", self._grep_fields_snapshot(), snapshot_sql),
+            ("grep_no_metadata_fallback", None, fallback_sql),
+        )
+        for name, fields_snapshot, expected_sql in cases:
+            with self.subTest(fields_snapshot=fields_snapshot):
+                index_set = self._build_grep_snapshot_index_set(fields_snapshot, name=name)
+                handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+                with (
+                    patch(
+                        "apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map",
+                        side_effect=AssertionError("分页 SQL 生成不应调用 UQ 字段元数据接口"),
+                    ) as mock_query_field_map,
+                    patch(
+                        "apps.log_unifyquery.handler.mapping.UnifyQueryMappingHandler.get_all_fields_by_index_id",
+                        side_effect=AssertionError("分页 SQL 生成不应拉取字段列表"),
+                    ) as mock_get_all_fields,
+                ):
+                    sql = handler.generate_grep_query_sql(self._grep_params(index_set))
+
+                mock_query_field_map.assert_not_called()
+                mock_get_all_fields.assert_not_called()
+                self.assertEqual(sql, expected_sql)
+
+    def test_grep_pagination_sql_query_count(self):
+        """字段快照路径不额外查库；非 BKDATA/LOG 且无 time_field 的兜底路径只查一次 LogIndexSetData。"""
+        snapshot_index_set = self._build_grep_snapshot_index_set(
+            self._grep_fields_snapshot(),
+            name="grep_query_count_snapshot",
+        )
+        snapshot_handler = ChartHandler.get_instance(index_set_id=snapshot_index_set.index_set_id, mode="sql")
+        with self.assertNumQueries(0):
+            snapshot_handler.generate_grep_query_sql(self._grep_params(snapshot_index_set))
+
+        log_index_set = self._build_grep_snapshot_index_set(None, name="grep_query_count_log_fallback")
+        log_handler = ChartHandler.get_instance(index_set_id=log_index_set.index_set_id, mode="sql")
+        with self.assertNumQueries(0):
+            log_handler.generate_grep_query_sql(self._grep_params(log_index_set))
+
+        es_index_set = self._build_grep_snapshot_index_set(
+            None,
+            name="grep_query_count_es_fallback",
+            scenario_id=Scenario.ES,
+        )
+        es_handler = ChartHandler.get_instance(index_set_id=es_index_set.index_set_id, mode="sql")
+        with self.assertNumQueries(1):
+            es_handler.generate_grep_query_sql(self._grep_params(es_index_set))
+
+    def test_fetch_grep_query_data_sends_paginated_sql(self):
+        """fetch_grep_query_data 实际下发的 SQL 包含分页稳定次级排序。"""
+        index_set = self._build_grep_snapshot_index_set(self._grep_fields_snapshot(), name="grep_fetch_data_sql")
+        LogIndexSetData.objects.create(
+            index_set_id=index_set.index_set_id,
+            result_table_id="591_grep_fetch_data",
+            scenario_id=Scenario.LOG,
+            bk_biz_id=2,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        with (
+            patch(
+                "apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map",
+                return_value={
+                    "data": [
+                        {"field_name": "dtEventTimeStamp", "field_type": "date", "is_agg": True},
+                        {"field_name": "serverIp", "field_type": "keyword", "is_agg": True},
+                    ]
+                },
+            ),
+            patch(
+                "apps.log_unifyquery.handler.mapping.UnifyQueryMappingHandler.get_meta_schema",
+                return_value=[],
+            ),
+            patch(
+                "apps.log_unifyquery.handler.chart.UnifyQueryApi.query_ts_raw",
+                return_value={"list": [], "total": 0},
+            ) as mock_query_ts_raw,
+        ):
+            result = handler.fetch_grep_query_data(self._grep_params(index_set))
+
+        mock_query_ts_raw.assert_called_once()
+        request_body = mock_query_ts_raw.call_args[0][0]
+        self.assertEqual(
+            request_body["query_list"][0]["sql"],
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC, dtEventTimeStamp DESC, "
+            "gseIndex DESC, iterationIndex DESC, serverIp DESC, path DESC LIMIT 100 OFFSET 0",
+        )
+        self.assertEqual(result["list"], [])
+        self.assertEqual(result["total"], 0)
+        self.assertIsInstance(result["took"], float)
+
+    def test_fetch_grep_query_total_sends_count_sql_without_order_or_pagination(self):
+        """fetch_grep_query_total 实际下发的 SQL 不含 ORDER BY / LIMIT / OFFSET 与次级字段。"""
+        index_set = self._build_grep_snapshot_index_set(self._grep_fields_snapshot(), name="grep_fetch_total_sql")
+        LogIndexSetData.objects.create(
+            index_set_id=index_set.index_set_id,
+            result_table_id="591_grep_fetch_total",
+            scenario_id=Scenario.LOG,
+            bk_biz_id=2,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        with (
+            patch(
+                "apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map",
+                return_value={
+                    "data": [
+                        {"field_name": "dtEventTimeStamp", "field_type": "date", "is_agg": True},
+                        {"field_name": "serverIp", "field_type": "keyword", "is_agg": True},
+                    ]
+                },
+            ),
+            patch(
+                "apps.log_unifyquery.handler.mapping.UnifyQueryMappingHandler.get_meta_schema",
+                return_value=[],
+            ),
+            patch(
+                "apps.log_unifyquery.handler.chart.UnifyQueryApi.query_ts_raw",
+                return_value={"list": [{"total": 7}], "total": 1},
+            ) as mock_query_ts_raw,
+        ):
+            result = handler.fetch_grep_query_total(self._grep_params(index_set))
+
+        mock_query_ts_raw.assert_called_once()
+        request_body = mock_query_ts_raw.call_args[0][0]
+        self.assertEqual(
+            request_body["query_list"][0]["sql"],
+            "SELECT COUNT(*) AS total WHERE log LIKE '%error%'",
+        )
+        self.assertEqual(result["total"], 7)
+        self.assertIsInstance(result["took"], float)
 
     # ==================================================================
     # 生成 SQL 不含 FROM
@@ -4633,3 +5017,54 @@ class TestSyncFieldsSnapshot(TestCase):
         # 快照仍为空，后续 get_fields 会继续回源而不是锁死在空字段上
         with self.assertRaises(GetAllFieldsException):
             index_set.get_fields(use_snapshot=True)
+
+    @patch("apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map")
+    @patch("apps.log_unifyquery.handler.mapping.UnifyQueryMappingHandler.get_meta_schema")
+    def test_snapshot_generation_chain_to_grep_sql(self, mock_get_meta_schema, mock_query_field_map):
+        """真实生成链路：sync_fields_snapshot -> UnifyQueryHandler.fields -> Grep SQL 使用快照真实字段名。"""
+        mock_get_meta_schema.return_value = []
+        mock_query_field_map.return_value = {
+            "data": [
+                {"field_name": "dtEventTimeStamp", "field_type": "date", "is_agg": True},
+                {"field_name": "gseIndex", "field_type": "long", "is_agg": True},
+                {"field_name": "iterationIndex", "field_type": "integer", "is_agg": True},
+                {"field_name": "serverIp", "field_type": "keyword", "is_agg": True},
+                {"field_name": "path", "field_type": "keyword", "is_agg": True},
+                {"field_name": "log", "field_type": "text", "is_agg": False, "is_analyzed": True},
+            ]
+        }
+        index_set = self._build_index_set(DORIS_CLUSTER_TYPE)
+        LogIndexSetData.objects.create(
+            index_set_id=index_set.index_set_id,
+            result_table_id="591_snapshot",
+            scenario_id=Scenario.LOG,
+            bk_biz_id=2,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+
+        fields = index_set.sync_fields_snapshot()
+
+        snapshot_fields = {field["field_name"]: field for field in fields["fields"]}
+        self.assertEqual(snapshot_fields["dtEventTimeStamp"]["field_type"], "date")
+        self.assertTrue(snapshot_fields["dtEventTimeStamp"]["es_doc_values"])
+        self.assertTrue(snapshot_fields["gseIndex"]["es_doc_values"])
+        self.assertFalse(snapshot_fields["log"]["es_doc_values"])
+        index_set.refresh_from_db()
+        self.assertEqual(index_set.fields_snapshot["fields"], fields["fields"])
+
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+        params = {
+            "alias_mappings": {},
+            "addition": [],
+            "sort_list": [["level", "asc"]],
+            "size": 100,
+            "begin": 0,
+            "grep_query": "",
+            "grep_field": "log",
+        }
+        sql = handler.generate_grep_query_sql(params)
+        self.assertEqual(
+            sql,
+            "SELECT * ORDER BY level ASC, dtEventTimeStamp DESC, gseIndex DESC, iterationIndex DESC, "
+            "serverIp DESC, path DESC LIMIT 100 OFFSET 0",
+        )
