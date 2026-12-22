@@ -6,7 +6,7 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.CreateModel(
-            name="MetricDorisBinding",
+            name="MetricRollupBinding",
             fields=[
                 ("application_id", models.BigIntegerField(primary_key=True, serialize=False)),
                 ("bk_tenant_id", models.CharField(max_length=64)),

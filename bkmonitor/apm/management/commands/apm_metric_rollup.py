@@ -12,13 +12,13 @@ import json
 
 from django.core.management.base import BaseCommand, CommandError
 
-from apm.core.metric_doris import configure, route
-from apm.core.metric_rollup import RPC_RULE
-from apm.models import ApmApplication, MetricDorisBinding
+from apm.core.metric_rollup import rpc
+from apm.core.metric_rollup.service import configure, route
+from apm.models import ApmApplication, MetricRollupBinding
 
 
 class Command(BaseCommand):
-    help = "按应用登记或停用 Doris 指标预计算，使用 status 查看异步进度，mapping 输出待验收的查询配置"
+    help = "按应用启停指标预计算。mapping 仅输出对账配置，route-on 和 route-off 分别发布和撤回汇总候选。"
 
     def add_arguments(self, parser):
         parser.add_argument("action", choices=("start", "stop", "status", "mapping", "route-on", "route-off"))
@@ -39,18 +39,19 @@ class Command(BaseCommand):
             elif action in ("start", "stop"):
                 binding = configure(application, action == "start", cluster_id)
             else:
-                binding = MetricDorisBinding.objects.filter(pk=application.pk).first()
+                binding = MetricRollupBinding.objects.filter(pk=application.pk).first()
         except ValueError as exc:
             raise CommandError(str(exc)) from exc
         if action == "mapping":
             if not binding or not binding.aggregate_table_id:
                 raise CommandError("尚未分配汇总逻辑表")
-            patch = {f"{bk_biz_id}-{app_name}": {"pre_calculate": RPC_RULE.query_config(binding.aggregate_table_id)}}
+            patch = {f"{bk_biz_id}-{app_name}": {"pre_calculate": rpc.query_config(binding.aggregate_table_id)}}
             return json.dumps(patch, ensure_ascii=False, indent=2)
         if not binding:
             return "未接入"
         return (
-            f"enabled={binding.enabled} metric_enabled={application.is_enabled_metric} cluster_id={binding.cluster_id} status={binding.status} "
+            f"enabled={binding.enabled} metric_enabled={application.is_enabled_metric} "
+            f"cluster_id={binding.cluster_id} status={binding.status} "
             f"available_from={binding.available_from} publish_pending={binding.publish_pending} "
             f"next_check={binding.next_check} raw={binding.raw_table_id} aggregate={binding.aggregate_table_id}"
         )
