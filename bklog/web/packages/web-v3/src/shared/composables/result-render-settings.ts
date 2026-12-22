@@ -33,7 +33,14 @@ export const resultRenderSettingsKey: InjectionKey<Readonly<ShallowRef<ResultRen
 /** 表格行内共享，离开预渲染区时保留任务，重新进入时继续。 */
 export interface ResultRenderQueue {
   add(task: () => void): void;
+  addDetail(task: () => void): void;
   delete(task: () => void): void;
+  registerCell(cell: {
+    column: () => string;
+    paint: (visible: boolean) => void;
+    release: () => void;
+    resume: () => void;
+  }): () => void;
 }
 
 export const resultRenderQueueKey: InjectionKey<ResultRenderQueue> = Symbol('resultRenderQueue');

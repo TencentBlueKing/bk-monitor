@@ -128,6 +128,18 @@ export default ({ fields: initialFields, onSegmentClick, onSegmentRenderUpdate, 
     rootFieldOperator.clear();
   };
 
+  /** 仅用于表格的单字段单元格；原文模式的多字段和独立展开状态不在此回收。 */
+  const releaseCell = (previewLength: number) => {
+    if (rootFieldOperator.size !== 1) return false;
+    const field = rootFieldOperator.values().next().value;
+    const formatter = field?.editor;
+    const target = formatter?.getTargetRoot();
+    if (!field || !formatter || !target) return false;
+    if (formatter.editor && !formatter.editor.releaseNodes()) return false;
+    target.textContent = String(field.stringValue ?? '--').slice(0, previewLength);
+    return true;
+  };
+
   const updateRootFieldOperator = (rootFieldList: RootField[], depth: number) => {
     syncFieldsFromRootList(rootFieldList);
 
@@ -156,6 +168,7 @@ export default ({ fields: initialFields, onSegmentClick, onSegmentRenderUpdate, 
   return {
     updateRootFieldOperator,
     refreshRootFields,
+    releaseCell,
     setExpand,
     destroy,
   };

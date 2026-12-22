@@ -683,7 +683,9 @@ $invalid-controls: '.bklog-form-item--invalid > .t-form__controls:has(> .t-form_
   }
 }
 
-:root :is(#{$invalid-controls} > .t-form__controls-content, .bklog-form-field--invalid) {
+// 由 LogFormItem 的错误态预留图标位置，仅隐藏原生消息时才检查图标是否已挂载。
+// 避免把祖先 :has() 和下方通用 div/span 后代组合，导致日志分词插入时全表样式失效。
+:root :is(.bklog-form-item--invalid > .t-form__controls > .t-form__controls-content, .bklog-form-field--invalid) {
   $feedback-space: calc(var(--bklog-space-24) + var(--bklog-space-4));
 
   position: relative;

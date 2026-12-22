@@ -1658,6 +1658,19 @@ type?: undefined; class?: undefined;
 
       refResultRowBox.value.scrollLeft = scrollXOffsetLeft;
 
+      // 复用列宽模型，横滚或列宽变化时才更新预绘范围，避免纵滚逐格读 DOM。
+      if (showCtxType.value === 'table' && offsetWidth.value > 0) {
+        const visible = new Set<string>();
+        let left = getFixedColumnsWidth();
+        const right = scrollXOffsetLeft + offsetWidth.value;
+        for (const column of getFieldColumns.value) {
+          if (left > right) break;
+          left += getNumericWidth(column.width, column.minWidth);
+          if (left >= scrollXOffsetLeft) visible.add(column.field);
+        }
+        settingsViewport.setVisibleColumns(visible);
+      }
+
       const headElement = refTableHead.value;
       if (!headElement) {
         return;
@@ -2001,9 +2014,16 @@ type?: undefined; class?: undefined;
     });
     watch([localUpdateCounter, shouldBlockTableRender], hoverTools.refresh, { flush: 'post' });
 
-    const renderHoverOperatorOverlay = () => {
+    // 悬浮变化只更新前后两行和独立工具栏，不让滚动启停触发 renderList 全量 patch。
+    watch(hoverTools.active, (current, previous) => {
+      previous?.element.classList.remove('is-hover-operator-active');
+      current?.element.classList.add('is-hover-operator-active');
+    }, { flush: 'post' });
+
+    const HoverOperatorOverlay = () => {
       const hovered = hoverTools.active.value;
-      if (!hovered) return null;
+      // 保留同级节点，滚动时只卸载操作内容，避免兄弟选择器使整张表的样式失效。
+      if (!hovered) return <div hidden />;
 
       const { data: row, index } = hovered;
       const { top, left, below } = hoverTools.position.value;
@@ -2206,13 +2226,12 @@ type?: undefined; class?: undefined;
       });
     };
 
-    /** 渲染当前页可见行（含日志级别 class、hover 操作态） */
+    /** 渲染当前页可见行（含日志级别 class） */
     const renderRowVNode = () => {
       if (shouldBlockTableRender.value) {
         return null;
       }
 
-      const active = hoverTools.active.value;
       return renderList.map((row, rowIndex) => {
         const renderRow = row.item as Record<string, any>;
         setRowComponentMeta(renderRow, row[ROW_KEY], row.renderMeta);
@@ -2221,13 +2240,7 @@ type?: undefined; class?: undefined;
         return [
           <RowRender
             key={row[ROW_KEY]}
-            class={[
-              'bklog-row-container',
-              logLevel ?? 'normal',
-              {
-                'is-hover-operator-active': active?.key === row[ROW_KEY] && active.data === renderRow,
-              },
-            ]}
+            class={['bklog-row-container', logLevel ?? 'normal']}
             rowIndex={rowIndex}
             settingsViewport={settingsViewport}
             onRowMousedown={handleRowMousedown}
@@ -2463,7 +2476,7 @@ type?: undefined; class?: undefined;
         >
           {renderRowVNode()}
         </div>
-        {renderHoverOperatorOverlay()}
+        <HoverOperatorOverlay />
         {renderFirstPageSkeleton()}
         {getExceptionRender()}
         {renderScrollXBar()}

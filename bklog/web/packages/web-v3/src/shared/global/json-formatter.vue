@@ -694,13 +694,16 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   };
   let measurePending = false;
   let disposed = false;
+  let released = false;
+  let measuredCellHeight = 0;
+  let unregisterCell: (() => void) | undefined;
   const scheduleSetIsOverflowY = () => {
-    if (disposed || measurePending || (renderQueue && !hasRenderedOnce)) return;
+    if (disposed || released || measurePending || (renderQueue && !hasRenderedOnce)) return;
     measurePending = true;
     scheduleLayoutRead(() => {
       measurePending = false;
       const element = refJsonFormatterCell.value as HTMLElement | undefined;
-      if (disposed || !element?.isConnected) return;
+      if (disposed || released || !element?.isConnected) return;
       const { offsetHeight, scrollHeight } = element;
       return () => {
         if (disposed || refJsonFormatterCell.value !== element) return;
@@ -709,7 +712,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
       };
     });
   };
-  const { updateRootFieldOperator, refreshRootFields, setExpand, destroy } = useJsonRoot({
+  const { updateRootFieldOperator, refreshRootFields, setExpand, releaseCell, destroy } = useJsonRoot({
     fields: fieldList.value,
     onSegmentClick,
     onSegmentRenderUpdate: scheduleSetIsOverflowY,
@@ -907,6 +910,10 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
 
   let needsFullUpdate = false;
   const render = () => {
+    if (released) {
+      refJsonFormatterCell.value?.style.removeProperty('height');
+      released = false;
+    }
     if (needsFullUpdate) {
       needsFullUpdate = false;
       updateRootFieldOperator(rootList.value as any, depth.value);
@@ -918,7 +925,16 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
     scheduleSetIsOverflowY();
   };
   const deferredRender = debounce(render);
-  const flushRender = () => renderQueue ? renderQueue.add(render) : deferredRender();
+  const flushRender = () => {
+    if (!renderQueue) {
+      deferredRender();
+    } else if (props.lazyPaint && formatJson.value && !rootList.value[0]?.formatter.isJson) {
+      // 普通字段已经有 Vue 输出的原文；快速滚动时先把时间片留给 JSON 结构。
+      renderQueue.addDetail(render);
+    } else {
+      renderQueue.add(render);
+    }
+  };
   const expandDepth = () => {
     if (!needsFullUpdate) setExpand(depth.value);
   };
@@ -959,6 +975,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
       return;
     }
 
+    measuredCellHeight = measuredHeight;
     const size = `auto ${measuredHeight}px`;
     if (element.style.getPropertyValue('contain-intrinsic-size') !== size) {
       element.style.setProperty('contain-intrinsic-size', size);
@@ -1209,12 +1226,28 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   onMounted(() => {
     scheduleSetIsOverflowY();
     if (canLazyPaint.value) {
-      refJsonFormatterCell.value?.addEventListener('contentvisibilityautostatechange', handleContentVisibilityChange);
+      const cell = refJsonFormatterCell.value as HTMLElement;
+      cell.addEventListener('contentvisibilityautostatechange', handleContentVisibilityChange);
+      unregisterCell = renderQueue?.registerCell({
+        column: () => fieldList.value[0]?.field_name,
+        paint: visible => cell.toggleAttribute('data-viewport-paint', visible),
+        release: () => {
+          if (released || !formatJson.value || !measuredCellHeight || showAllText.value || needsFullUpdate) return;
+          if (!releaseCell(ORIGINAL_VALUE_PREVIEW_TEXT_LENGTH)) return;
+          released = true;
+          // 只保留文本预览和上一轮真实高度，避免回收后滚动锚点漂移。
+          cell.style.height = `${measuredCellHeight}px`;
+        },
+        resume: () => {
+          if (released) debounceUpdate();
+        },
+      });
     }
   });
 
   onBeforeUnmount(() => {
     disposed = true;
+    unregisterCell?.();
     deferredRender.cancel();
     renderQueue?.delete(render);
     renderQueue?.delete(expandDepth);
@@ -1250,6 +1283,12 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
     /** 第二阶段：单元格完成首次渲染与测量后才开启，横向滚出可视区即跳过布局与绘制 */
     &.is-lazy-paint-active {
       content-visibility: auto;
+
+      // 纵向由整行负责跳过；近屏横向可见列不能再等一次浏览器可见性判定。
+      &[data-viewport-paint] {
+        contain: layout style paint;
+        content-visibility: visible;
+      }
     }
 
     &.is-overflow-y {

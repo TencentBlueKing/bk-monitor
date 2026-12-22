@@ -97,6 +97,8 @@ export default class JsonView {
   private renderQueue: Array<(() => void) | undefined>;
   private renderCursor = 0;
   private remainingRows = ROWS_PER_TASK;
+  private nestedValues?: Map<string, ReturnType<typeof parseMarkedJson>>;
+  private manuallyChanged = false;
   renderQueueHandle: number;
   activeDepth: number;
   /** 含嵌套 JSON String 解析结果的标量命中映射 */
@@ -162,7 +164,7 @@ export default class JsonView {
 
   private ensureRenderQueueFlush() {
     if (this.options.queue) {
-      this.options.queue.add(this.flushRenderQueue);
+      this.options.queue.addDetail(this.flushRenderQueue);
       return;
     }
     if (this.renderQueueHandle) {
@@ -281,6 +283,7 @@ export default class JsonView {
       e.stopPropagation();
       e.preventDefault();
       RetrieveHelper.jsonFormatter.setIsExpandNodeClick(true);
+      this.manuallyChanged = true;
       button.remove();
       onExpand();
     });
@@ -405,7 +408,14 @@ export default class JsonView {
     // Nested fields that were initially collapsed. Children remain lazily rendered.
     if (isMarkedJsonLike(target)) {
       // 嵌套 JSON String 同样可能带检索高亮：保留 <mark>，跨结构命中由 parseMarkedJson 收敛
-      const parsed = parseMarkedJson(target, text => this.JSONBigInstance.parse(text));
+      let parsed = this.nestedValues?.get(target);
+      if (!parsed) {
+        parsed = parseMarkedJson(target, text => this.JSONBigInstance.parse(text));
+        if (this.options.queue) {
+          this.nestedValues ??= new Map();
+          this.nestedValues.set(target, parsed);
+        }
+      }
       if (parsed.isJson) {
         formatTarget = parsed.value;
         jsonStringFieldPath = parentPath || this.getRootFieldPath();
@@ -503,6 +513,7 @@ export default class JsonView {
       const storeNode = targetNode.closest('.bklog-json-view-object') as HTMLElement;
       const meta = this.jsonNodeMap.get(storeNode);
       if (meta) {
+        this.manuallyChanged = true;
         RetrieveHelper.jsonFormatter.setIsExpandNodeClick(true);
         const { isExpand, target } = meta;
         meta.isExpand = !isExpand;
@@ -540,9 +551,20 @@ export default class JsonView {
   }
 
   public setValue(val: any, depth = this.options.depth) {
+    if (this.options.jsonValue !== val) this.nestedValues = undefined;
+    this.manuallyChanged = false;
     this.options.depth = depth;
     this.options.jsonValue = val;
     this.setJsonViewSchema(val);
+  }
+
+  /** 离屏只释放展示节点和未执行的闭包，保留已解析的数据及根事件。 */
+  public releaseNodes() {
+    if (this.manuallyChanged || this.targetEl.querySelector('[data-leaf-expanded="1"]')) return false;
+    this.renderTaskId++;
+    this.clearScheduledRender();
+    this.targetEl.replaceChildren();
+    return true;
   }
 
   public initClickEvent(fn?: (event: MouseEvent) => void) {
