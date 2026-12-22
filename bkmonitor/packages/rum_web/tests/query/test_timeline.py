@@ -426,7 +426,7 @@ class TestTimelineBuilder:
         assert "overview" not in record
         key_info = next(section for section in record["sections"] if section["key"] == "key_info")
         assert key_info["data"] == {
-            "duration": {"duration": 3000, "is_active": False, "status": "expired"},
+            "duration": {"duration": 3000, "is_active": False},
             "loading": {"attributes.view.loading_time": 200},
         }
 
@@ -465,7 +465,7 @@ class TestTimelineBuilder:
         assert timing["data"]["groups"]
         for record in (detail, node):
             key_info = next(section for section in record["sections"] if section["key"] == "key_info")
-            assert key_info["data"]["duration"]["status"] == "ended"
+            assert key_info["data"]["duration"]["is_active"] is False
             assert key_info["data"]["loading"]["attributes.view.loading_time"] == 820
             timing = next(section for section in record["sections"] if section["key"] == "loading_timing")
             assert {point["key"]: point["value"] for point in timing["data"]["milestones"]}["dom_complete"] == 680
@@ -700,8 +700,10 @@ class TestTimelineHandler:
         query.assert_called_once()
         assert query.call_args.kwargs["offset"] == 0
 
-    @pytest.mark.parametrize(("now", "status"), [(4, "active"), (4 * 3600 + 4, "expired")])
-    def test_view_status_is_independent_of_session(self, mocker, now, status):
+    @pytest.mark.parametrize(
+        ("now", "session_status", "second_active"), [(4, "active", True), (4 * 3600 + 4, "expired", False)]
+    )
+    def test_session_timeline_reports_activity_per_view(self, mocker, now, session_status, second_active):
         handler = _handler()
         mocker.patch("rum_web.handlers.builder.lifecycle.time.time", return_value=now)
         spans = [
@@ -714,15 +716,15 @@ class TestTimelineHandler:
 
         result = handler.timeline(session_id="session-1")
 
-        assert result["status"] == status
+        assert result["status"] == session_status
         assert {
             record["span_id"]: section["data"]["duration"]
             for record in result["records"]
             for section in record["sections"]
             if section["key"] == "key_info"
         } == {
-            "first": {"duration": 1_000_000, "is_active": False, "status": "ended"},
-            "second": {"duration": 0, "is_active": status == "active", "status": status},
+            "first": {"duration": 1_000_000, "is_active": False},
+            "second": {"duration": 0, "is_active": second_active},
         }
 
     @pytest.mark.parametrize("ended", [False, True])
@@ -743,7 +745,7 @@ class TestTimelineHandler:
         assert result["status"] == ("ended" if ended else "active")
         assert result["tree"] == [{"span_id": "view-span-1"}]
         key_info = next(section for section in result["records"][0]["sections"] if section["key"] == "key_info")
-        assert key_info["data"]["duration"]["status"] == result["status"]
+        assert key_info["data"]["duration"]["is_active"] is (not ended)
 
     @pytest.mark.parametrize("scope", [{"session_id": "absent"}, {"view_id": "absent"}])
     def test_missing_record_returns_not_found(self, mocker, scope):

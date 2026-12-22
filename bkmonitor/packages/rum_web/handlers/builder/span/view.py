@@ -82,12 +82,9 @@ class ViewKeyInfoListSection(KeyValueListSection):
     ITEMS = named("attributes.view.url", "attributes.view.loading_type")
 
 
-_VIEW_DURATION = group("duration", "duration", "is_active", KeyValueItem("status", source="lifecycle_status"))
-
-
 class ViewKeyInfoSection(KeyInfoSection):
     DATA = (
-        _VIEW_DURATION,
+        group("duration", "duration", "is_active"),
         group(
             "loading",
             "attributes.view.loading_time",
@@ -110,7 +107,7 @@ class ViewKeyInfoSection(KeyInfoSection):
 
 class ViewNavigationKeyInfoSection(KeyInfoSection):
     DATA = (
-        _VIEW_DURATION,
+        group("duration", "duration", "is_active"),
         group(
             "loading",
             "attributes.view.loading_time",
@@ -324,7 +321,6 @@ class ViewSpanBuilder(SpanBuilder):
         flatten_data["close_time"] = lifecycle_end
         flatten_data["duration"] = lifecycle.duration
         flatten_data["is_active"] = lifecycle.is_active
-        flatten_data["lifecycle_status"] = lifecycle.status
         vital_map: dict[str, dict[str, Any]] = cls._build_vital_map(flat_related)
         for metric, snapshot in vital_map.items():
             flatten_data[f"web_vitals.{metric}"] = snapshot.get("attributes.vital.value")
