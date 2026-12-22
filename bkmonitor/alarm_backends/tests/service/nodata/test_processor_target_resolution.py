@@ -20,11 +20,14 @@ from alarm_backends.constants import LATEST_NO_DATA_CHECK_POINT, NO_DATA_TAG_DIM
 from alarm_backends.core.cache import key
 from alarm_backends.service.nodata import processor as nodata_processor
 from alarm_backends.service.nodata.processor import CheckProcessor
+from alarm_backends.service.nodata.scenarios import base
 from alarm_backends.tests.service.nodata.mock import (
     MockCheckResult,
     MockStrategy,
     generate_mock_hosts,
 )
+from alarm_backends.tests.service.nodata.mock_settings import HOST_SCENARIO_GET_HOSTS
+from core.drf_resource import api
 from core.errors.api import BKAPIError
 
 
@@ -163,15 +166,40 @@ def _seed_queue_and_checkpoint(strategy_id, item, last_checkpoint: int, records:
     return data_channel, checkpoint_key, checkpoint_field
 
 
-def test_process_skips_without_draining_queue_or_advancing_checkpoint_on_cmdb_rate_limit(mocker):
+@pytest.fixture
+def cold_inventory(mocker):
+    mocker.patch.object(api.cmdb, "get_cached_host_dict_by_biz", return_value=None)
+    return mocker.patch.object(base, "Cache").return_value.lock.return_value
+
+
+@pytest.mark.parametrize("error", [None, redis.ConnectionError("unavailable")])
+def test_process_keeps_queue_and_checkpoint_on_host_lock_failure(mocker, cold_inventory, error):
+    processor, item, _ = _build_processor(mocker)
+    records = [_make_record("192.0.2.1", 9960)]
+    channel, checkpoint, field = _seed_queue_and_checkpoint(processor.strategy_id, item, 9900, records)
+    cold_inventory.acquire.side_effect = error
+    cold_inventory.acquire.return_value = False
+    load = mocker.patch.object(api.cmdb, "get_host_dict_by_biz")
+
+    processor.process(10020)
+
+    load.assert_not_called()
+    cold_inventory.release.assert_not_called()
+    assert key.NO_DATA_LIST_KEY.client.lrange(channel, 0, -1) == records
+    assert key.LAST_CHECKPOINTS_CACHE_KEY.client.hget(checkpoint, field) == "9900"
+    assert processor.outputs == {}
+
+
+def test_process_skips_without_draining_queue_or_advancing_checkpoint_on_cmdb_rate_limit(mocker, cold_inventory):
     processor, item, push_abnormal_data = _build_processor(mocker)
     records = [_make_record("192.0.2.1", 9960), _make_record("192.0.2.2", 9960)]
     data_channel, checkpoint_key, checkpoint_field = _seed_queue_and_checkpoint(
         processor.strategy_id, item, last_checkpoint=9900, records=records
     )
 
-    mocker.patch(
-        "alarm_backends.service.nodata.scenarios.base.HostManager.refresh_by_biz",
+    mocker.patch.object(
+        api.cmdb,
+        "get_host_dict_by_biz",
         side_effect=BKAPIError(
             system_name="cmdb",
             url="list_biz_hosts_topo",
@@ -201,7 +229,7 @@ def test_process_recovers_buffered_records_on_next_round_after_target_resolution
         MockCheckResult({}),
     )
     refresh_mock = mocker.patch(
-        "alarm_backends.service.nodata.scenarios.base.HostManager.refresh_by_biz",
+        HOST_SCENARIO_GET_HOSTS,
         side_effect=[
             BKAPIError(
                 system_name="cmdb",
@@ -226,15 +254,16 @@ def test_process_recovers_buffered_records_on_next_round_after_target_resolution
     assert processor.outputs[item.id] == []
 
 
-def test_process_skips_on_request_exception_without_touching_queue_or_checkpoint(mocker):
+def test_process_skips_on_request_exception_without_touching_queue_or_checkpoint(mocker, cold_inventory):
     processor, item, push_abnormal_data = _build_processor(mocker)
     records = [_make_record("192.0.2.1", 9960)]
     data_channel, checkpoint_key, checkpoint_field = _seed_queue_and_checkpoint(
         processor.strategy_id, item, last_checkpoint=9900, records=records
     )
 
-    mocker.patch(
-        "alarm_backends.service.nodata.scenarios.base.HostManager.refresh_by_biz",
+    mocker.patch.object(
+        api.cmdb,
+        "get_host_dict_by_biz",
         side_effect=requests.ConnectionError("connection reset"),
     )
 
@@ -257,7 +286,7 @@ def test_process_empty_target_instances_is_distinct_from_resolution_failure(mock
         MockCheckResult({}),
     )
     refresh_mock = mocker.patch(
-        "alarm_backends.service.nodata.scenarios.base.HostManager.refresh_by_biz",
+        HOST_SCENARIO_GET_HOSTS,
         return_value={},
     )
 

@@ -9,18 +9,25 @@ specific language governing permissions and limitations under the License.
 """
 
 import itertools
-from itertools import chain
+import logging
 
-from alarm_backends.constants import NO_DATA_TAG_DIMENSION
+from redis.exceptions import RedisError
+
+from alarm_backends.constants import CONST_MINUTES, NO_DATA_TAG_DIMENSION
 from alarm_backends.core.cache.assign import AssignCacheManager
 from alarm_backends.core.cache.cmdb import HostManager
+from alarm_backends.core.cache.key import PUBLIC_KEY_PREFIX
 from alarm_backends.core.control.item import Item
 from alarm_backends.core.detect_result import CheckResult
+from alarm_backends.core.storage.redis import Cache
 from alarm_backends.service.nodata.scenarios.filters import DimensionRangeFilter
-from api.cmdb.define import ServiceInstance
+from api.cmdb.define import Host, ServiceInstance
 from bkmonitor.utils.cache import mem_cache
 from constants.strategy import HOST_SCENARIO, SERVICE_SCENARIO
 from core.drf_resource import api
+from core.errors.alarm_backends import LockError
+
+logger = logging.getLogger("nodata")
 
 SCENARIO_CLS = {}
 
@@ -161,6 +168,41 @@ class BaseScenario:
 class HostScenario(BaseScenario):
     scenarios_type = HOST_SCENARIO
 
+    def _load_host_dicts(self, bk_biz_id: int) -> list[dict]:
+        # 保持原 GetHostByTopoNode 的缓存键。预热任务的字段不同，主机迁移时两份名册可能不一致。
+        fields = api.cmdb.get_host_query_fields()
+        hosts = api.cmdb.get_cached_host_dict_by_biz(bk_biz_id, fields)
+        if hosts is not None:
+            return hosts
+
+        # 只合并同业务的冷缓存回源。锁内再次走原缓存接口，已有结果时不再分页请求 CMDB。
+        lock_key = f"{PUBLIC_KEY_PREFIX}.nodata.hosts.{self.strategy.bk_tenant_id}.{bk_biz_id}"
+        try:
+            lock = Cache("service-lock").lock(lock_key, timeout=CONST_MINUTES, blocking_timeout=5, thread_local=False)
+            acquired = lock.acquire()
+        except RedisError as err:
+            raise LockError(msg="failed to acquire nodata host lock") from err
+        if not acquired:
+            # 等待期间可能已有其他策略写入。仍未就绪时交由 processor 跳过本轮。
+            hosts = api.cmdb.get_cached_host_dict_by_biz(bk_biz_id, fields)
+            if hosts is None:
+                raise LockError(msg="timed out waiting for nodata host inventory")
+            return hosts
+        try:
+            return api.cmdb.get_host_dict_by_biz(bk_biz_id, fields)
+        finally:
+            try:
+                lock.release()
+            except RedisError:
+                logger.warning("Failed to release nodata host lock for business %s", bk_biz_id, exc_info=True)
+
+    def _get_hosts(self, *, with_topo: bool = False) -> dict[str, Host]:
+        bk_biz_id = int(self.strategy.bk_biz_id)
+        hosts = [Host(host) for host in self._load_host_dicts(bk_biz_id)]
+        if with_topo:
+            HostManager.fill_attr_to_hosts(bk_biz_id, hosts)
+        return HostManager.to_kv(hosts)
+
     def get_target_instances(self):
         mem_cache.clear()
         target = self.item.target
@@ -174,26 +216,19 @@ class HostScenario(BaseScenario):
             return None
 
         if target_data["field"] == "bk_target_ip":
-            hosts = set(
-                HostManager.refresh_by_biz(
-                    bk_tenant_id=self.strategy.bk_tenant_id, bk_biz_id=self.strategy.bk_biz_id
-                ).keys()
-            )
+            hosts = self._get_hosts()
             target_instances = [
                 inst
                 for inst in target_data["value"]
-                if "{}|{}".format(inst["bk_target_ip"], inst["bk_target_cloud_id"]) in hosts
+                if HostManager.get_host_key(inst["bk_target_ip"], inst["bk_target_cloud_id"]) in hosts
             ]
         # 动态拓扑
         elif target_data["field"] == "host_topo_node":
             target_instances = []
             target_topo = {"{}|{}".format(inst["bk_obj_id"], inst["bk_inst_id"]) for inst in target_data["value"]}
-            hosts = HostManager.refresh_by_biz(
-                bk_tenant_id=self.strategy.bk_tenant_id, bk_biz_id=self.strategy.bk_biz_id
-            )
+            hosts = self._get_hosts(with_topo=True)
             for host_info in hosts.values():
-                host_topo = {node.id for node in chain(*list(host_info.topo_link.values()))}
-                if host_topo & target_topo:
+                if any(node.id in target_topo for link in host_info.topo_link.values() for node in link):
                     target_instances.append(
                         {"bk_target_ip": host_info.bk_host_innerip, "bk_target_cloud_id": host_info.bk_cloud_id}
                     )
@@ -204,12 +239,11 @@ class HostScenario(BaseScenario):
             condition["value"] = []
             for group in target_data["value"]:
                 condition["value"] += list(group.values())
-            bk_host_ids = AssignCacheManager.parse_dynamic_group(
+            parsed = AssignCacheManager.parse_dynamic_group(
                 bk_tenant_id=self.strategy.bk_tenant_id, condition=condition
-            )["value"]
-            hosts = HostManager.refresh_by_biz(
-                bk_tenant_id=self.strategy.bk_tenant_id, bk_biz_id=self.strategy.bk_biz_id
             )
+            bk_host_ids = set(parsed["value"])
+            hosts = self._get_hosts()
             target_instances = [
                 {"bk_target_ip": host.bk_host_innerip, "bk_target_cloud_id": host.bk_cloud_id}
                 for host in hosts.values()
