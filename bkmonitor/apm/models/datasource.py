@@ -152,11 +152,14 @@ class ApmDataSourceConfigBase(models.Model):
             }
         )
 
-    def create_data_id(self, global_mode: bool = False, data_name: str | None = None) -> int:
+    def create_data_id(
+        self, global_mode: bool = False, data_name: str | None = None, table_id: str | None = None
+    ) -> int:
         """创建 DataID。
 
         :param global_mode: 全局模式，使用特权业务 ID 和 DEFAULT_TENANT_ID，在全局公共空间注册共享数据源。
         :param data_name: 可指定 data_name，若不指定则使用 self.data_name。
+        :param table_id: 共享模式下预留的结果表 ID，用于判断 Trace 链路。
         """
         if global_mode:
             bk_biz_id = settings.BKAPP_ADMIN_BIZ_ID
@@ -182,6 +185,14 @@ class ApmDataSourceConfigBase(models.Model):
                 if self.DATASOURCE_TYPE == self.TRACE_DATASOURCE:
                     if data_link.trace_transfer_cluster_id:
                         data_link_param["transfer_cluster"] = data_link.trace_transfer_cluster_id
+            if (
+                isinstance(self, TraceDataSource)
+                and self._should_enable_bkdata_datalink(
+                    table_id=table_id or self.result_table_id or self.table_id, bk_tenant_id=bk_tenant_id
+                )
+                and not self._is_tail_sampling_enabled()
+            ):
+                data_link_param["created_from"] = "bkdata"
             data_id_info = resource.metadata.create_data_id(
                 {
                     "bk_tenant_id": bk_tenant_id,
@@ -346,7 +357,7 @@ class ApmDataSourceConfigBase(models.Model):
         reserved = shared_cls.reserve()
 
         try:
-            self.create_data_id(global_mode=True, data_name=reserved.data_name)
+            self.create_data_id(global_mode=True, data_name=reserved.data_name, table_id=reserved.table_id)
             self.create_or_update_result_table(global_mode=True, table_id=reserved.table_id, **options)
         except Exception:
             reserved.delete()
@@ -765,22 +776,25 @@ class TraceDataSource(ApmDataSourceConfigBase):
     def to_json(self):
         return {**super().to_json(), "index_set_id": self.index_set_id}
 
+    def _is_tail_sampling_enabled(self) -> bool:
+        return (
+            BkdataFlowConfig.objects.filter(
+                bk_biz_id=self.bk_biz_id,
+                app_name=self.app_name,
+                flow_type=FlowType.TAIL_SAMPLING.value,
+                flow_id__isnull=False,
+                databus_clean_result_table_id__isnull=False,
+            )
+            .exclude(flow_id="")
+            .exclude(databus_clean_result_table_id="")
+            .exists()
+        )
+
     def _build_result_table_option(self, use_bkbase_v4_link: bool) -> dict[str, Any]:
         """构建结果表 option，通过日志 V4 通用配置声明 APM Trace 数据链路。"""
         option = dict(TRACE_RESULT_TABLE_OPTION)
         if use_bkbase_v4_link:
-            tail_sampling_enabled = (
-                BkdataFlowConfig.objects.filter(
-                    bk_biz_id=self.bk_biz_id,
-                    app_name=self.app_name,
-                    flow_type=FlowType.TAIL_SAMPLING.value,
-                    flow_id__isnull=False,
-                    databus_clean_result_table_id__isnull=False,
-                )
-                .exclude(flow_id="")
-                .exclude(databus_clean_result_table_id="")
-                .exists()
-            )
+            tail_sampling_enabled = self._is_tail_sampling_enabled()
             option[metadata_models.ResultTableOption.OPTION_ENABLE_V4_LOG_DATA_LINK] = not tail_sampling_enabled
             if not tail_sampling_enabled:
                 option[metadata_models.ResultTableOption.OPTION_V4_LOG_DATA_LINK] = self._build_v4_datalink_option()
