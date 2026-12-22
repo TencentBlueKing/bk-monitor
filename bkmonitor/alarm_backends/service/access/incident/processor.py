@@ -29,7 +29,7 @@ from bkmonitor.documents.base import BulkActionType
 from bkmonitor.documents.incident import (
     IncidentDocument,
     IncidentSnapshotDocument,
-    advance_bkfara_reason_time,
+    bkfara_reason_time,
     incident_extra_info,
 )
 from constants.alert import EventStatus
@@ -208,9 +208,19 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
         incoming = sync_info.get("rca_time")
         if not cls.is_bkfara_notice(sync_info) or type(incoming) is not int:
             return
-        newer = advance_bkfara_reason_time(incident_document, incoming)
+        latest = bkfara_reason_time(incident_document)
+        if not incident_document.extra_info:
+            incident_document.extra_info = {}
+        extra = incident_document.extra_info
+        # 保存旧快照的时间基准，只有实际写入根因时才推进。
+        extra["bkfara_reason_time"] = latest
         updates = sync_info.get("update_attributes", {})
-        if not newer or "incident_reason" in updates:
+        if "incident_reason" in updates:
+            extra["bkfara_reason_time"] = max(latest, incoming)
+            extra["bkfara_reason_manual"] = True
+            return
+        # 主机负责人可能在同一轮分析后补发，允许补充文本，但不能覆盖人工编辑。
+        if incoming < latest or (incoming == latest and (not applied_ownership or extra.get("bkfara_reason_manual"))):
             return
 
         info = sync_info["incident_info"]
@@ -228,6 +238,8 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
         reason = info.get("incident_reason")
         if isinstance(reason, str) and reason.strip():
             incident_document.incident_reason = reason
+            extra["bkfara_reason_time"] = incoming
+            extra["bkfara_reason_manual"] = False
 
     @classmethod
     def duplicate_host_ownership_event(cls, sync_info: dict, incident_document: IncidentDocument) -> bool:

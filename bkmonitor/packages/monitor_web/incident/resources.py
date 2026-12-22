@@ -35,7 +35,7 @@ from bkmonitor.documents.incident import (
     IncidentDocument,
     IncidentOperationDocument,
     IncidentSnapshotDocument,
-    advance_bkfara_reason_time,
+    bkfara_reason_time,
 )
 from bkmonitor.iam import ActionEnum, Permission
 from bkmonitor.utils.request import get_request, get_request_tenant_id, get_request_username
@@ -360,7 +360,10 @@ class IncidentBaseResource(Resource):
                 setattr(incident_document, incident_key, incident_value)
 
         if reason_edited and self.is_bkfara_incident(incident_document):
-            advance_bkfara_reason_time(incident_document, update_time.timestamp)
+            incident_document.extra_info["bkfara_reason_time"] = max(
+                bkfara_reason_time(incident_document), int(update_time.timestamp)
+            )
+            incident_document.extra_info["bkfara_reason_manual"] = True
         incident_document.update_time = update_time.timestamp
         IncidentDocument.bulk_create([incident_document], action=BulkActionType.UPDATE)
 

@@ -367,6 +367,60 @@ class TestHostOwnershipReviewRegressions(TestHostOwnershipAccess):
                 self._run_update(newer, incident)
                 self.assertEqual(incident.incident_reason, "updated analysis")
 
+    def test_fractional_edit_time_protects_against_delayed_analysis(self):
+        incident = self._existing()
+        sync = self._reason_update()
+        incident.snapshot = SimpleNamespace(create_time=sync["rca_time"] - 1)
+        self._edit_incident(incident, sync["rca_time"] + 10.5, incident_reason="manual")
+        self.assertIs(type(incident.extra_info["bkfara_reason_time"]), int)
+        self._run_update(sync, incident)
+        self.assertEqual(incident.incident_reason, "manual")
+
+    def test_persisted_float_seconds_are_respected_after_readback(self):
+        incident = self._existing()
+        sync = self._reason_update()
+        incident.snapshot = SimpleNamespace(create_time=sync["rca_time"] - 1)
+        incident.extra_info["bkfara_reason_time"] = float(sync["rca_time"] + 1)
+        incident.incident_reason = "manual"
+        self._run_update(sync, incident)
+        self.assertEqual(incident.incident_reason, "manual")
+
+    def test_same_analysis_host_enrichment_updates_snapshot_reason_until_manually_edited(self):
+        for prior_analysis in (False, True):
+            with self.subTest(prior_analysis=prior_analysis):
+                incident = self._existing()
+                sync = self._host_sync_info()
+                sync["update_attributes"] = {}
+                if prior_analysis:
+                    self._run_update(self._reason_update(), incident)
+                incident.snapshot = SimpleNamespace(create_time=sync["rca_time"])
+                self._run_update(sync, incident)
+                self.assertEqual(incident.incident_reason, sync["incident_info"]["incident_reason"])
+                self._run_update(self._reason_update(), incident)
+                self.assertIn("主机负责人", incident.incident_reason)
+
+    def test_rejected_projection_does_not_consume_analysis_time(self):
+        for kind in ("status", "legacy", "invalid_owner", "empty"):
+            with self.subTest(kind=kind):
+                sync = self._reason_update()
+                incident = self._existing()
+                incident.snapshot = SimpleNamespace(create_time=sync["rca_time"] - 1)
+                if kind == "status":
+                    sync["operation"] = "fault_recovered"
+                elif kind == "legacy":
+                    sync.pop("operation")
+                    sync["update_attributes"] = {"incident_name": {"from": "original", "to": "renamed"}}
+                elif kind == "invalid_owner":
+                    sync["incident_info"]["extra_info"] = {ASSIGNEE_SOURCE_KEY: CMDB_HOST_ASSIGNEE_SOURCE}
+                else:
+                    sync["incident_info"]["incident_reason"] = "  "
+                self._run_update(sync, incident)
+                self.assertEqual(incident.incident_reason, "root cause")
+                # Every update replaces the snapshot, including a status-only callback.
+                incident.snapshot = SimpleNamespace(create_time=sync["rca_time"])
+                self._run_update(self._reason_update(), incident)
+                self.assertEqual(incident.incident_reason, "updated analysis")
+
     def test_unrelated_edit_does_not_mark_projected_reason_as_manual(self):
         incident = self._existing()
         sync = self._reason_update()
