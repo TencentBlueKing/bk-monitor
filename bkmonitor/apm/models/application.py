@@ -415,12 +415,8 @@ class MetricRollupBinding(models.Model):
     cluster_id = models.PositiveIntegerField()
     enabled = models.BooleanField(default=True)
     bk_data_id = models.PositiveIntegerField(null=True)
-    source_table_id = models.CharField(max_length=128, default="")
-    available_from = models.BigIntegerField(null=True)
-    publish_pending = models.BooleanField(default=False)
     raw_table_id = models.CharField(max_length=128, default="")
     aggregate_table_id = models.CharField(max_length=128, default="")
-    started_at = models.DateTimeField(null=True)
     next_check = models.DateTimeField(null=True, db_index=True)
     status = models.CharField(max_length=128, default="waiting_for_metric")
 

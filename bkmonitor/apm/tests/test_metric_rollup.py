@@ -8,19 +8,17 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-import json
-from datetime import timedelta
 from io import StringIO
 
 import pytest
 from django.core.management import call_command, CommandError
 from django.utils import timezone
 
-from apm.core.metric_rollup import query, rpc, tables
-from apm.core.metric_rollup.service import configure
+from apm.core.metric_rollup import rpc, tables
+from apm.core.metric_rollup.service import configure, reconcile
 from apm.models import ApmApplication, MetricDataSource, MetricRollupBinding
 from apm.task.tasks import reconcile_metric_rollup, schedule_metric_rollup
-from metadata.models import ResultTable, TimeSeriesGroup
+from metadata.models import ResultTable, ResultTableOption, TimeSeriesGroup
 from metadata.models.data_link import DataBusConfig, MetricDorisPipeline
 from metadata.service.metric_doris import options_for
 from metadata.tests.data_link.test_metric_doris import (
@@ -34,9 +32,8 @@ pytestmark = pytest.mark.django_db(databases=["monitor_api", "default"])
 
 
 @pytest.fixture
-def application(request, mocker, settings):
+def application(request, mocker):
     table_id = request.getfixturevalue("original_table")
-    settings.APM_CUSTOM_METRIC_SDK_MAPPING_CONFIG = {}
     mocker.patch.object(tables, "get_global_user", return_value="tester")
     app = ApmApplication.objects.create(bk_biz_id=2, app_name="pay")
     group = TimeSeriesGroup.objects.create(
@@ -69,15 +66,18 @@ def finish(table_id):
     MetricDorisPipeline.objects.filter(result_table__table_id=table_id).update(phase="")
 
 
-def test_reentrant_commands_and_lifecycle(application, mocker, settings):
-    probe = mocker.patch.object(query, "has_samples", return_value=False)
+def test_reentrant_commands_and_lifecycle(application, mocker):
+    probe = mocker.patch("core.drf_resource.api.unify_query.query_data")
+    publish = mocker.patch("metadata.models.space.space_table_id_redis.SpaceTableIDRedis.push_table_id_detail")
+    source = application.metric_datasource.result_table_id
+    route = ResultTableOption.create_option(
+        source, ResultTableOption.OPTION_METRIC_ROLLUP_QUERY, [{"target_table_id": "other.minute"}], "test", "system"
+    )
     assert "未接入" in command("stop")
     with pytest.raises(CommandError, match="cluster-id"):
         command("start")
     command("start", cluster_id=42)
     command("start")
-    with pytest.raises(CommandError, match="就绪"):
-        command("route-on", available_from=60)
     binding = MetricRollupBinding.objects.get(pk=application.pk)
     assert tick(binding) == "starting_raw"
     raw = pipeline(binding.raw_table_id)
@@ -87,32 +87,18 @@ def test_reentrant_commands_and_lifecycle(application, mocker, settings):
     assert ingest["dimensions"]["target"] == "dimension_target"
     assert ingest["dimensions"]["11"] == "dimension_11"
     assert tick(binding) == "starting_raw"
-    probe.assert_not_called()
-    finish(binding.raw_table_id)
-    assert tick(binding) == "waiting_for_raw_samples"
     assert MetricDorisPipeline.objects.count() == 1
-    probe.return_value = True
+    finish(binding.raw_table_id)
     assert tick(binding) == "starting_aggregate"
     agg = pipeline(binding.aggregate_table_id)
     assert agg.source_id == raw.pk
     assert "le" in agg.layout["labels"]
     assert not set(rpc.WITHOUT).intersection(agg.layout["labels"])
+    assert tick(binding) == "starting_aggregate"
     finish(binding.aggregate_table_id)
-    assert tick(binding) == "ready"
+    assert tick(binding) == "configured"
     assert binding.next_check is None
-    patch = json.loads(command("mapping"))
-    config = patch["2-pay"]["pre_calculate"]
-    assert not config["enabled"]
-    for name in ingest["metrics"]:
-        rule = config["metrics"][name][0]
-        assert rule["metric"] == "metric_value"
-        assert rule["filter_dict"] == {"metric_name__eq": ["sum_without_ip_" + name]}
-        assert rule["drop_labels"] == ["callee_ip", "caller_ip", "instance"]
-    config["enabled"] = True
-    settings.APM_CUSTOM_METRIC_SDK_MAPPING_CONFIG = patch
-    with pytest.raises(CommandError, match="pre_calculate"):
-        command("stop")
-    config["enabled"] = False
+    assert "status=configured" in command("status")
     command("stop")
     command("stop")
     assert tick(binding) == "stopping_aggregate"
@@ -126,13 +112,16 @@ def test_reentrant_commands_and_lifecycle(application, mocker, settings):
     command("start")
     assert tick(binding) == "starting_raw"
     finish(binding.raw_table_id)
-    probe.return_value = False
-    assert tick(binding) == "waiting_for_raw_samples"
-    probe.return_value = True
     assert tick(binding) == "starting_aggregate"
+    finish(binding.aggregate_table_id)
+    assert tick(binding) == "configured"
     assert pipeline(binding.raw_table_id).pk == raw.pk
     assert pipeline(binding.aggregate_table_id).pk == agg.pk
     assert MetricDorisPipeline.objects.count() == 2
+    probe.assert_not_called()
+    publish.assert_not_called()
+    route.refresh_from_db()
+    assert route.get_value() == [{"target_table_id": "other.minute"}]
     assert application.metric_datasource.result_table_id == "original.__default__"
     assert ResultTable.objects.get(table_id="original.__default__").is_enable
     assert DataBusConfig.objects.get(name="original_shipper").consumer_group == "existing_vm_group"
@@ -182,106 +171,17 @@ def test_default_only_applies_to_new_applications(application, mocker, settings)
     assert not MetricDorisPipeline.objects.exists()
 
 
-@pytest.mark.parametrize(("value", "partial", "expected"), [(None, False, False), (0, False, True), (12, True, False)])
-def test_sample_gate(value, partial, expected, mocker):
-    probe = mocker.patch(
-        "apm.core.metric_rollup.query.api.unify_query.query_data",
-        return_value={
-            "series": [{"columns": ["_time", "_value"], "values": [[1, value]]}],
-            "status": {"is_partial": partial},
-        },
-    )
-    mocker.patch.object(query, "bk_biz_id_to_space_uid", return_value="bkcc__2")
-    binding = MetricRollupBinding(
-        bk_tenant_id="system", bk_biz_id=2, app_name="pay", started_at=timezone.now() - timedelta(minutes=1)
-    )
-    assert query.has_samples(binding, "logical") is expected
-    assert probe.call_args.kwargs["query_list"][0]["table_id"] == "logical"
-
-
-@pytest.fixture
-def ready_binding(application, mocker):
-    mocker.patch.object(query, "has_samples", return_value=True)
+def test_reject_changed_aggregate_declaration(application):
     binding = configure(application, True, 42)
     assert tick(binding) == "starting_raw"
     finish(binding.raw_table_id)
-    binding.started_at = timezone.now() - timedelta(hours=1)
-    binding.save()
     assert tick(binding) == "starting_aggregate"
-    finish(binding.aggregate_table_id)
-    assert tick(binding) == "ready"
-    return binding
-
-
-def test_route_checks_current_tables_and_source(ready_binding):
-    end = int(timezone.now().timestamp()) // 60 * 60 - 600
-    shared = MetricDataSource.objects.create(
-        bk_biz_id=3, app_name="other", result_table_id=ready_binding.source_table_id
-    )
-    with pytest.raises(CommandError, match="共享原指标表"):
-        command("route-on", available_from=end)
-    shared.delete()
-
-    agg = pipeline(ready_binding.aggregate_table_id)
+    agg = pipeline(binding.aggregate_table_id)
     option = options_for(agg.result_table)["metric_aggregate"]
-    modify(ready_binding.aggregate_table_id, option={"metric_aggregate": {**option, "output_prefix": "changed_"}})
-    finish(ready_binding.aggregate_table_id)
-    with pytest.raises(CommandError, match="声明"):
-        command("route-on", available_from=end)
-    ready_binding.refresh_from_db()
-    assert ready_binding.available_from is None and not ready_binding.publish_pending
-
-
-def test_rollup_opt_in_and_disable_before_stop(ready_binding, mocker):
-    option_model = query.ResultTableOption
-    name = option_model.OPTION_METRIC_ROLLUP_QUERY
-    other = {"target_table_id": "other.minute", "metrics": ["other"]}
-    option = option_model.create_option("original.__default__", name, [other], "test", "system")
-    publish = mocker.patch.object(query.SpaceTableIDRedis, "push_table_id_detail")
-    binding = ready_binding
-    end = int(timezone.now().timestamp()) // 60 * 60 - 600
-    option.refresh_from_db()
-    assert option.get_value() == [other]
-    with pytest.raises(CommandError, match="完整分钟"):
-        command("route-on", available_from=end + 1)
-    command("route-on", available_from=end)
-    command("route-on", available_from=end)
-    publish.assert_not_called()
-    tick(binding)
-    publish.assert_called_once_with(bk_tenant_id="system", table_id_list=["original.__default__"], is_publish=True)
-    option.refresh_from_db()
-    previous, rule = option.get_value()
-    assert previous == other
-    assert rule["target_table_id"] == binding.aggregate_table_id
-    assert rule["window"] == "1m" and rule["available_from"] == end
-    mapping = rule["rewrite"]["dimensions"]["mapping"]
-    assert mapping["le"] == "le" and mapping["service_name"] == "service_name"
-    assert not set(mapping).intersection(rpc.WITHOUT)
-    for metric in rpc.METRICS:
-        assert rule["rewrite"]["metrics"][metric] == {
-            "field": "metric_value",
-            "filters": {"metric_name": "sum_without_ip_" + metric},
-            "aggregate_method": "sum",
-        }
-    command("route-off")
-    tick(binding)
-    option.refresh_from_db()
-    assert option.get_value() == [other]
-    command("route-on", available_from=end)
-    tick(binding)
-    command("stop")
-    tick(binding)
-    assert binding.publish_pending and not binding.available_from
-    option.refresh_from_db()
-    assert option.get_value() == [other]
-    publish.side_effect = RuntimeError("refresh")
-    with pytest.raises(RuntimeError):
+    modify(binding.aggregate_table_id, option={"metric_aggregate": {**option, "output_prefix": "changed_"}})
+    finish(binding.aggregate_table_id)
+    with pytest.raises(ValueError, match="声明"):
         tick(binding)
-    assert pipeline(binding.aggregate_table_id).result_table.is_enable
-    publish.side_effect = None
-    tick(binding)
-    assert not binding.publish_pending
-    assert tick(binding) == "stopping_aggregate"
 
 
 def test_default_is_applied_after_metric_and_retry_preserves_vm(application, mocker, settings):
@@ -319,28 +219,14 @@ def test_default_is_applied_after_metric_and_retry_preserves_vm(application, moc
     assert not pipeline(binding.raw_table_id).result_table.is_enable
 
 
-@pytest.mark.parametrize("failed", [False, True])
-def test_stop_during_sample_probe_wins(application, mocker, failed):
+def test_stop_supersedes_queued_start(application):
     binding = configure(application, True, 42)
     assert tick(binding) == "starting_raw"
     finish(binding.raw_table_id)
-
-    def stop(*args):
-        configure(application, False, None)
-        if failed:
-            raise RuntimeError("probe")
-        return True
-
-    mocker.patch.object(query, "has_samples", side_effect=stop)
-    if failed:
-        with pytest.raises(RuntimeError, match="probe"):
-            tick(binding)
-        binding.refresh_from_db()
-        assert binding.next_check <= timezone.now()
-    else:
-        tick(binding)
-    assert not binding.enabled
+    configure(application, False, None)
+    reconcile(binding)
     assert MetricDorisPipeline.objects.count() == 1
+    assert pipeline(binding.raw_table_id).result_table.is_enable
     assert tick(binding) == "stopping_raw"
 
 

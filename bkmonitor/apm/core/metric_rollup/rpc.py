@@ -8,8 +8,6 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-from typing import Any
-
 from metadata.models.data_link.metric_options import MetricAggregateOption, MetricIngestOption
 
 METRICS = tuple(
@@ -33,8 +31,6 @@ DIMENSIONS = {
 }
 WITHOUT = ("callee_ip", "caller_ip", "instance")
 OUTPUT_PREFIX = "sum_without_ip_"
-TIME_SHIFT = "-1m"
-DATA_DELAY = "3m"
 
 
 def table_ids(data_id: int, application_id: int) -> tuple[str, str]:
@@ -53,47 +49,3 @@ def aggregate(source_table_id: str) -> MetricAggregateOption:
         window_minutes=1,
         output_prefix=OUTPUT_PREFIX,
     )
-
-
-def rollup(table_id: str, available_from: int) -> dict[str, Any]:
-    # UQ 对未列入 mapping 的维度回退原表，避免新标签在汇总中静默丢失。
-    return {
-        "target_table_id": table_id,
-        "metrics": list(METRICS),
-        "exclude_dimensions": list(WITHOUT),
-        "window": "1m",
-        "data_delay": DATA_DELAY,
-        "available_from": available_from,
-        "rewrite": {
-            "time_shift": TIME_SHIFT,
-            "metrics": {
-                name: {
-                    "field": "metric_value",
-                    "filters": {"metric_name": OUTPUT_PREFIX + name},
-                    "aggregate_method": "sum",
-                }
-                for name in METRICS
-            },
-            "dimensions": {"mapping": {k: v for k, v in DIMENSIONS.items() if v not in WITHOUT}},
-        },
-    }
-
-
-def query_config(table_id: str) -> dict[str, Any]:
-    """供人工对账后按应用合并，禁止随建表自动切换读路径。"""
-    return {
-        "enabled": False,
-        "table_id": table_id,
-        "time_shift": TIME_SHIFT,
-        "data_delay": DATA_DELAY,
-        "metrics": {
-            name: [
-                {
-                    "metric": "metric_value",
-                    "filter_dict": {"metric_name__eq": [OUTPUT_PREFIX + name]},
-                    "drop_labels": list(WITHOUT),
-                }
-            ]
-            for name in METRICS
-        },
-    }
