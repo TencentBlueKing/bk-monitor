@@ -488,10 +488,6 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
             field_map = {name: field for name, field in field_map.items() if name in specs}
         for name, spec in specs.items():
             available = self.MODE == RumQueryMode.SPAN.value or self.use_precomputed or spec.is_real
-            is_list = spec.is_real or self.MODE != RumQueryMode.SPAN.value
-            # 预计算表尚未输出 end_time 时，仅为详情提供字段元信息。
-            if self.use_precomputed and name == "end_time" and name not in field_map:
-                available = is_list = False
             field_type = spec.field_type or FieldTypeEnum.KEYWORD.value
             field_map.setdefault(
                 name,
@@ -501,7 +497,7 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
                     "origin_field": name.split(".", 1)[0],
                     "is_searchable": available,
                     "is_agg": available,
-                    "is_list": is_list,
+                    "is_list": spec.is_real or self.MODE != RumQueryMode.SPAN.value,
                     "supported_operations": self.FIELD_OPERATIONS.get(field_type, []) if available else [],
                 },
             )

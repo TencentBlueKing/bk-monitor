@@ -148,6 +148,7 @@ def test_field_catalog_matches_retained_table_without_uq(mode, expected_raw, exp
     assert fields["duration"]["field_unit"] == "us"
     assert fields["close_time"]["field_display_type"] == "datetime"
     assert fields["end_time"]["field_alias"] == "结束时间"
+    assert fields["end_time"]["is_list"]
     assert fields["end_time"]["field_type"] == "long"
     assert fields["end_time"]["field_unit"] == "us"
     assert fields["end_time"]["field_display_type"] == "datetime"
@@ -190,21 +191,6 @@ def test_list_collapses_before_pagination_and_does_not_filter_analysis_phase(que
     assert f"attributes.{mode}.phase" not in where
     assert "alice" in where and queries[0].query.raw_query_string == "hello"
     assert result[0][query.group_field] == "id1"
-
-
-@pytest.mark.parametrize("mode", ["session", "view"])
-@pytest.mark.parametrize("has_end_time", [False, True])
-def test_precomputed_end_time_uses_storage_capabilities(mode: str, has_end_time: bool) -> None:
-    handler = RumLevelHandlerFactory.create(mode, [target(mode)])
-    name = "end_time" if has_end_time else "max_end_time"
-    with patch.object(BaseQuery, "_query_info_fields", return_value=[{"field_name": name, "field_type": "long"}]):
-        config = handler.view_config(None, None)
-    field = next(item for item in config["fields"] if item["field_name"] == "end_time")
-    assert field["field_alias"] == "结束时间"
-    assert field["is_searchable"] is has_end_time
-    assert field["is_list"] is has_end_time
-    assert bool(field["supported_operations"]) is has_end_time
-    assert not field["is_agg"]
 
 
 @pytest.mark.parametrize("query_class, mode", [(SessionQuery, "session"), (ViewQuery, "view")])
@@ -536,6 +522,7 @@ def test_list_assembly_preserves_page_order_and_does_not_invent_timeout():
     assert rows[0]["is_active"] is None and rows[0]["duration"] is None
     assert rows[0]["close_reason"] is None
     assert rows[1]["duration"] == 100 and rows[1]["start_time"] == 0
+    assert rows[1]["end_time"] == 100
     assert rows[1]["is_active"] is False and rows[1]["close_reason"] == "normal" and rows[1]["close_time"] == 100
 
 
