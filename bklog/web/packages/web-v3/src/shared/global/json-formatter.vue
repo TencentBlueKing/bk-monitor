@@ -106,7 +106,8 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   } from '../../platform/persistence/utils/retrieve-render-meta';
   import { clearWordSplitSourceCache } from '../composables/use-json-formatter';
   import useJsonRoot from '../composables/use-json-root';
-  import { resultRenderSettingsKey } from '../composables/result-render-settings';
+  import { resultRenderQueueKey, resultRenderSettingsKey } from '../composables/result-render-settings';
+  import { scheduleLayoutRead } from '../composables/hooks-helper';
 
   import { BK_LOG_STORAGE } from '../../app/state/store.type.ts';
   import RetrieveHelper, { RetrieveEvent } from '../../features/retrieval/retrieve-helper';
@@ -180,6 +181,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   const isResolved = ref(isRowIntersecting.value);
 
   const rowSettings = props.useRowSettings ? inject(resultRenderSettingsKey, undefined) : undefined;
+  const renderQueue = rowSettings ? inject(resultRenderQueueKey, undefined) : undefined;
   const isFormatDateField = computed(() => rowSettings ? rowSettings.value.formatDate : store.isFormatDate);
   const isWrap = computed(() => store.storage[BK_LOG_STORAGE.TABLE_LINE_IS_WRAP]);
   const isLimitExpandText = computed(() =>
@@ -690,17 +692,31 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   const onSegmentClick = (args: unknown) => {
     emit('menu-click', args);
   };
+  let measurePending = false;
+  let disposed = false;
+  let released = false;
+  let measuredCellHeight = 0;
+  let unregisterCell: (() => void) | undefined;
   const scheduleSetIsOverflowY = () => {
-    nextTick(() => {
-      requestAnimationFrame(() => {
-        setIsOverflowY();
-      });
+    if (disposed || released || measurePending || (renderQueue && !hasRenderedOnce)) return;
+    measurePending = true;
+    scheduleLayoutRead(() => {
+      measurePending = false;
+      const element = refJsonFormatterCell.value as HTMLElement | undefined;
+      if (disposed || released || !element?.isConnected) return;
+      const { offsetHeight, scrollHeight } = element;
+      return () => {
+        if (disposed || refJsonFormatterCell.value !== element) return;
+        hasScrollY.value = offsetHeight > 0 && scrollHeight > offsetHeight;
+        syncLazyPaint(element, offsetHeight);
+      };
     });
   };
-  const { updateRootFieldOperator, refreshRootFields, setExpand, setEditor, destroy } = useJsonRoot({
+  const { updateRootFieldOperator, refreshRootFields, setExpand, releaseCell, destroy } = useJsonRoot({
     fields: fieldList.value,
     onSegmentClick,
     onSegmentRenderUpdate: scheduleSetIsOverflowY,
+    renderQueue,
   });
 
   /**
@@ -893,25 +909,38 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   );
 
   let needsFullUpdate = false;
-  let afterRenderTimer: ReturnType<typeof setTimeout>;
-  const flushRender = debounce(() => {
+  const render = () => {
+    if (released) {
+      refJsonFormatterCell.value?.style.removeProperty('height');
+      released = false;
+    }
     if (needsFullUpdate) {
       needsFullUpdate = false;
       updateRootFieldOperator(rootList.value as any, depth.value);
-      setEditor(depth.value);
     } else {
       refreshRootFields(rootList.value.filter(item => timeFieldNames.value.has(item.name)) as any, depth.value);
     }
     isResolved.value = true;
-    clearTimeout(afterRenderTimer);
-    afterRenderTimer = setTimeout(() => {
-      RetrieveHelper.highlightElement(refJsonFormatterCell.value);
-      hasRenderedOnce = true;
-      setIsOverflowY();
-    });
-  });
+    hasRenderedOnce = true;
+    scheduleSetIsOverflowY();
+  };
+  const deferredRender = debounce(render);
+  const flushRender = () => {
+    if (!renderQueue) {
+      deferredRender();
+    } else if (props.lazyPaint && formatJson.value && !rootList.value[0]?.formatter.isJson) {
+      // 普通字段已经有 Vue 输出的原文；快速滚动时先把时间片留给 JSON 结构。
+      renderQueue.addDetail(render);
+    } else {
+      renderQueue.add(render);
+    }
+  };
+  const expandDepth = () => {
+    if (!needsFullUpdate) setExpand(depth.value);
+  };
   const debounceUpdate = () => {
     needsFullUpdate = true;
+    renderQueue?.delete(expandDepth);
     flushRender();
   };
 
@@ -946,7 +975,11 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
       return;
     }
 
-    element.style.setProperty('contain-intrinsic-size', `auto ${measuredHeight}px`);
+    measuredCellHeight = measuredHeight;
+    const size = `auto ${measuredHeight}px`;
+    if (element.style.getPropertyValue('contain-intrinsic-size') !== size) {
+      element.style.setProperty('contain-intrinsic-size', size);
+    }
     isLazyPaintActive.value = true;
   };
 
@@ -961,18 +994,6 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
 
     isLazyPaintActive.value = false;
     (refJsonFormatterCell.value as HTMLElement | undefined)?.style?.removeProperty('contain-intrinsic-size');
-  };
-
-  const setIsOverflowY = () => {
-    const element = refJsonFormatterCell.value as HTMLElement | undefined;
-    if (!element) {
-      hasScrollY.value = false;
-      return;
-    }
-
-    const { offsetHeight, scrollHeight } = element;
-    hasScrollY.value = offsetHeight > 0 && scrollHeight > offsetHeight;
-    syncLazyPaint(element, offsetHeight);
   };
 
   /**
@@ -1177,8 +1198,9 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   watch(
     () => [depth.value],
     () => {
-      if (rowSettings && needsFullUpdate) return;
-      setExpand(depth.value);
+      if (needsFullUpdate || !isResolved.value) return;
+      if (renderQueue) renderQueue.add(expandDepth);
+      else expandDepth();
     },
   );
 
@@ -1197,20 +1219,38 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
 
   const { addEvent } = useRetrieveEvent();
   addEvent(RetrieveEvent.RESULT_ROW_BOX_RESIZE, () => {
-    setIsOverflowY();
+    scheduleSetIsOverflowY();
     remeasureCollapseAnchor();
   });
 
   onMounted(() => {
-    setIsOverflowY();
+    scheduleSetIsOverflowY();
     if (canLazyPaint.value) {
-      refJsonFormatterCell.value?.addEventListener('contentvisibilityautostatechange', handleContentVisibilityChange);
+      const cell = refJsonFormatterCell.value as HTMLElement;
+      cell.addEventListener('contentvisibilityautostatechange', handleContentVisibilityChange);
+      unregisterCell = renderQueue?.registerCell({
+        column: () => fieldList.value[0]?.field_name,
+        paint: visible => cell.toggleAttribute('data-viewport-paint', visible),
+        release: () => {
+          if (released || !formatJson.value || !measuredCellHeight || showAllText.value || needsFullUpdate) return;
+          if (!releaseCell(ORIGINAL_VALUE_PREVIEW_TEXT_LENGTH)) return;
+          released = true;
+          // 只保留文本预览和上一轮真实高度，避免回收后滚动锚点漂移。
+          cell.style.height = `${measuredCellHeight}px`;
+        },
+        resume: () => {
+          if (released) debounceUpdate();
+        },
+      });
     }
   });
 
   onBeforeUnmount(() => {
-    flushRender.cancel();
-    clearTimeout(afterRenderTimer);
+    disposed = true;
+    unregisterCell?.();
+    deferredRender.cancel();
+    renderQueue?.delete(render);
+    renderQueue?.delete(expandDepth);
     refJsonFormatterCell.value?.removeEventListener('contentvisibilityautostatechange', handleContentVisibilityChange);
     unbindCollapseAnchor();
     destroy();
@@ -1243,6 +1283,12 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
     /** 第二阶段：单元格完成首次渲染与测量后才开启，横向滚出可视区即跳过布局与绘制 */
     &.is-lazy-paint-active {
       content-visibility: auto;
+
+      // 纵向由整行负责跳过；近屏横向可见列不能再等一次浏览器可见性判定。
+      &[data-viewport-paint] {
+        contain: layout style paint;
+        content-visibility: visible;
+      }
     }
 
     &.is-overflow-y {

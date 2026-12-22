@@ -122,6 +122,7 @@
   "tests": [
     "tests/bookmark-source.test.mjs",
     "tests/dashboard-source.test.mjs",
+    "tests/result-settings-viewport.test.mjs",
     "tests/table-sort-source.test.mjs"
   ],
   "sourceMap": "ai-native/source-map.json",
