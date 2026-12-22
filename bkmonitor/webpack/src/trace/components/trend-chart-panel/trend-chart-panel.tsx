@@ -195,7 +195,7 @@ export default defineComponent({
               ) : (
                 <i18n-t
                   class='trend-summary'
-                  keypath='（找到 {0} 条结果，用时 {1} 毫秒）'
+                  keypath='(找到 {0} 条结果，用时 {1} 毫秒)'
                   tag='span'
                 >
                   <span class='count'>{this.total}</span>

@@ -39,12 +39,12 @@ export const getConditionMenuClass = (searchable: boolean, trigger: 'click' | 'c
 };
 
 /**
- * @description 复合列第二行及后续行的正文使用底部溢出提示，共享表格负责默认提示。
+ * @description 列表内溢出提示统一下方展示；复合列次行保留独立的窄主题配置。
  * @param target 触发溢出提示的单元格内容元素
- * @returns 命中复合列次行正文时返回提示配置，其余位置返回 undefined 以沿用默认配置
+ * @returns 下方定位的提示配置，复合列次行额外覆盖主题
  */
 export const resolveEllipsisTippyOptions: ResolveEllipsisTippyOptions = target => {
-  if (!target.closest('.rum-composite-line.is-secondary > .rum-composite-main')) return;
+  if (!target.closest('.rum-composite-line.is-secondary > .rum-composite-main')) return { placement: 'bottom' };
 
   return { animation: false, interactive: false, placement: 'bottom', theme: 'dark max-width-40vw text-wrap' };
 };

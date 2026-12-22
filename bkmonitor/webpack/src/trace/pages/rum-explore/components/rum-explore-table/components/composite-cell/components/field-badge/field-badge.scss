@@ -9,19 +9,17 @@
   }
 
   &.rum-field-badge {
-    $label-scale: 0.88;
-    $label-inset: 0.5 * (1 - $label-scale);
-    $icon-gap: 2px;
-
     --rum-badge-opacity: 10%;
     --rum-badge-text-color: var(--rum-badge-color, var(--rum-badge-tint, #7b8ba8));
     --rum-field-target-hover-color: var(--rum-badge-text-color);
 
     flex-shrink: 0;
-    gap: $icon-gap;
+    gap: 2px;
     justify-content: center;
     min-height: 16px;
     padding: 0 3px;
+    font-family: 'Roboto Mono', Menlo, Monaco, Consolas, 'Courier New', monospace;
+    font-size: 10px;
     font-weight: 500;
     line-height: 16px;
     color: var(--rum-badge-text-color);
@@ -29,6 +27,10 @@
     white-space: nowrap;
     background: color-mix(in srgb, var(--rum-badge-tint, #8f9fbd) var(--rum-badge-opacity), transparent);
     border-radius: 4px;
+
+    &.rum-badge-label {
+      font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    }
 
     &.rum-badge-resource {
       --rum-badge-tint: #a07cde;
@@ -61,17 +63,9 @@
     }
 
     > .rum-field-text {
-      letter-spacing: -0.36px;
-      transform: scale($label-scale);
-    }
-
-    // 用容器宽度扣掉图标和 gap，按文字的单侧缩放留白移动图标。
-    > :is(.icon-monitor, .rum-cell-icon-content) {
-      --rum-badge-icon-shift: #{-100% * $label-inset};
-
-      position: relative;
-      left: calc(100% * $label-inset - $icon-gap * $label-inset);
-      transform: translateX(var(--rum-badge-icon-shift));
+      font: inherit;
+      color: inherit;
+      letter-spacing: 0;
     }
 
     .rum-field-badge-icon {

@@ -122,6 +122,7 @@ class ImportConfigResource(_PlatformImportMixin, Resource):
             configs=params["configs"],
             overwrite=params["overwrite"],
             incremental=params["incremental"],
+            dashboard_overwrite=params.get("dashboard_overwrite", True),
             dashboard_operator=params.get("dashboard_operator"),
         )
 

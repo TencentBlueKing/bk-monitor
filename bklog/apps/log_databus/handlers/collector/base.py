@@ -23,6 +23,7 @@ import base64
 import datetime
 import re
 from collections import defaultdict
+from functools import partial, wraps
 
 import arrow
 from django.conf import settings
@@ -69,6 +70,7 @@ from apps.log_databus.constants import (
 from apps.log_databus.exceptions import (
     CollectNotSuccess,
     CollectNotSuccessNotCanStart,
+    CollectorActiveException,
     CollectorBkDataNameDuplicateException,
     CollectorConfigDataIdNotExistException,
     CollectorConfigNameDuplicateException,
@@ -79,12 +81,14 @@ from apps.log_databus.exceptions import (
     RegexInvalidException,
     RegexMatchException,
     ResultTableNotExistException,
+    StorageSnapshotChanged,
     SubscriptionInfoNotFoundException,
     CollectorIdNotExistException,
 )
 from apps.log_databus.handlers.collector_scenario import CollectorScenario
 from apps.log_databus.handlers.collector_scenario.custom_define import get_custom
 from apps.log_databus.handlers.etl_storage import EtlStorage
+from apps.log_databus.handlers.itsm import CollectorWriteRecovery, ItsmHandler, collector_write_transaction
 from apps.log_databus.handlers.storage import StorageHandler
 from apps.log_databus.nodeman_v3.mode import resolve_nodeman_v3_collector_ids, should_use_nodeman_v3
 from apps.log_databus.models import (
@@ -92,6 +96,7 @@ from apps.log_databus.models import (
     CleanStash,
     CollectorConfig,
     CollectorPlugin,
+    CollectorStartRecovery,
     ContainerCollectorConfig,
     DataLinkConfig,
 )
@@ -131,8 +136,94 @@ NAMESPACE_DATA_SOURCE_ALIAS_MAX_LENGTH = 100
 NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH = 256
 
 
+def serialize_collector_update(method=None, *, lock_initial=False):
+    """首次建表、自定义上报和手动清洗与启停、对账共用采集项锁。"""
+    if method is None:
+        return partial(serialize_collector_update, lock_initial=lock_initial)
+
+    @wraps(method)
+    def locked(self, *args, require_unbound_template=False, **kwargs):
+        initial_write = lock_initial and not self.data.table_id
+        assessment_sn = getattr(self, "assessment_ticket_sn", None) if lock_initial else None
+        if assessment_sn:
+            self.assessment_ticket_sn = None
+        if (
+            not initial_write
+            and not assessment_sn
+            and not require_unbound_template
+            and getattr(self.data, "collector_scenario_id", None) != CollectorScenarioEnum.CUSTOM.value
+        ):
+            return method(self, *args, **kwargs)
+
+        # custom_update / patch_update 嵌套调用清洗写入，只有外层负责恢复和投递。
+        outer_recovery = getattr(self, "write_recovery", None)
+        with transaction.atomic() if outer_recovery else collector_write_transaction() as recovery:
+            try:
+                self.data = CollectorConfig.objects.select_for_update().get(pk=self.data.pk, is_deleted=False)
+            except CollectorConfig.DoesNotExist:
+                raise CollectorConfigNotExistException()
+            if assessment_sn and (self.data.itsm_ticket_sn != assessment_sn or not self.data.itsm_has_success()):
+                raise ValidationError(_("评估工单已变更，请刷新后重试"))
+            if initial_write and not self.data.is_active:
+                raise CollectorActiveException()
+            bound_custom = (
+                self.data.collector_scenario_id == CollectorScenarioEnum.CUSTOM.value
+                and self.data.etl_processor == ETLProcessorChoices.TRANSFER.value
+                and self.data.table_id
+            )
+            if bound_custom and (not outer_recovery or outer_recovery.ticket_sn):
+                from apps.log_databus.handlers.etl.transfer import TransferEtlHandler
+
+                # 必须早于模板校验、清洗详情读取和未传字段的合并。
+                self.data = TransferEtlHandler.reconcile_before_custom_write(
+                    self.data, prepare_v4=kwargs.get("prepare_v4", False)
+                )
+            self.storage_cluster_type = self.data.storage_cluster_type
+            if require_unbound_template and (
+                self.data.clean_template_id is not None or kwargs.get("clean_template_id") is not None
+            ):
+                raise ValidationError(
+                    {"clean_template_id": _("采集项已关联清洗模板，请重新读取后修改模板或解除关联。")}
+                )
+            if outer_recovery:
+                return method(self, *args, **kwargs)
+            if assessment_sn and not self.data.table_id:
+                recovery.ticket_sn = assessment_sn
+            self.write_recovery = recovery
+            try:
+                if not bound_custom:
+                    return method(self, *args, **kwargs)
+                # 在保存点内执行本次更新。回滚后仍持有采集项锁，下一次更新一定能看到恢复记录。
+                with transaction.atomic():
+                    return method(self, *args, **kwargs)
+            except StorageSnapshotChanged as err:
+                # 保留已完成的对账，让调用方重新读取、校验最新配置。此次更新尚未发起写入。
+                dispatch = None
+                failure = err
+            except Exception as err:
+                if recovery.custom_state is None:
+                    raise
+                try:
+                    pending = CollectorStartRecovery.pending(
+                        self.data.pk, CollectorStartRecovery.TABLE, recovery.custom_state
+                    )
+                except Exception:
+                    # 持久化异常时由外层退出事务后重试，保留原始写入错误。
+                    raise err
+                dispatch = recovery.enqueue
+                failure = err
+            finally:
+                self.write_recovery = None
+        if dispatch:
+            dispatch(failure, pending=pending)
+        raise failure
+
+    return locked
+
+
 class CollectorHandler:
     data: CollectorConfig
+    write_recovery: CollectorWriteRecovery | None = None
 
     def __init__(self, collector_config_id=None, data=None):
         self.collector_config_id = collector_config_id
@@ -214,8 +305,6 @@ class CollectorHandler:
         @param context:
         @return:
         """
-        from apps.log_databus.handlers.itsm import ItsmHandler
-
         itsm_info = ItsmHandler().collect_itsm_status(collect_config_id=collector_config["collector_config_id"])
         collector_config.update(
             {
@@ -472,30 +561,48 @@ class CollectorHandler:
         # 结果表修改仍由原有异步任务执行，这里只保证任务在采集项启用前完成提交。
         self.create_or_update_clean_config(is_update=True, params={})
 
-    @transaction.atomic
     def start(self, **kwargs):
         """
         启动采集配置
         :return: task_id
         """
+        with collector_write_transaction() as recovery:
+            return self._start(recovery)
+
+    def _start(self, recovery: CollectorWriteRecovery, *, undo_subscription=None):
         # 与停用态 V4 预置串行，并读取预置完成后的 enable_v4。
         self.data = CollectorConfig.objects.select_for_update().get(pk=self.data.pk)
         self._itsm_start_judge()
+        was_active = self.data.is_active
 
         self._apply_clean_template_before_start()
 
+        # 已批准的首次清洗和启用共用事务。失败时仍保持停用，下次启用可重试。
+        apply_initial_config = (
+            not self.data.is_active
+            and not self.data.table_id
+            and self.data.etl_processor == ETLProcessorChoices.TRANSFER.value
+            and self.data.itsm_has_success()
+            and bool(self.data.itsm_ticket_sn)
+        )
         self.data.is_active = True
         self.data.save()
+        if apply_initial_config:
+            ItsmHandler().apply_approved_config(self.data.pk, self.data.itsm_ticket_sn, recovery=recovery)
+            self.data.refresh_from_db()
 
         # 启用采集项
         if self.data.index_set_id:
             index_set_handler = IndexSetHandler(self.data.index_set_id)
             index_set_handler.start()
 
+        # V2 开订阅的响应也可能丢失。仅在原来停用时登记本次尝试打开的订阅。
+        if undo_subscription and not was_active and self.data.subscription_id:
+            recovery.undo_subscription = partial(undo_subscription, self.data.pk, self.data.subscription_id)
         self._pre_start()
 
-        # 存在RT则启用RT
-        if self.data.table_id:
+        # 首次清洗新建的结果表已启用。
+        if self.data.table_id and not apply_initial_config:
             _, table_id = self.data.table_id.split(".")  # pylint: disable=unused-variable
             etl_storage = EtlStorage.get_instance(self.data.etl_config)
             etl_storage.switch_result_table(collector_config=self.data, is_enable=True)
@@ -509,8 +616,21 @@ class CollectorHandler:
             "action": UserOperationActionEnum.START,
             "params": "",
         }
-        user_operation_record.delay(operation_record)
+        transaction.on_commit(partial(self._record_start, operation_record))
         return True
+
+    @staticmethod
+    def _record_start(operation_record):
+        try:
+            user_operation_record.delay(operation_record)
+        except Exception:
+            # 高优队列不可用时直接执行同一条本地审计写入，不让审计故障回滚采集状态。
+            try:
+                user_operation_record(operation_record)
+            except Exception:
+                logger.exception(
+                    "Failed to record collector start, collector_config_id=%s", operation_record["record_object_id"]
+                )
 
     @abc.abstractmethod
     def _pre_stop(self):
@@ -539,6 +659,15 @@ class CollectorHandler:
             _, table_id = self.data.table_id.split(".")  # pylint: disable=unused-variable
             etl_storage = EtlStorage.get_instance(self.data.etl_config)
             etl_storage.switch_result_table(collector_config=self.data, is_enable=False)
+        elif self.data.itsm_ticket_sn:
+            # 旧工单建表后本地已回滚。只在本次停用提交后通知远端，失败由定时任务重试。
+            for pending in CollectorStartRecovery.objects.filter(
+                collector_config_id=self.data.pk,
+                bk_tenant_id=get_request_tenant_id() or "",
+                action=CollectorStartRecovery.STOPPED_TABLE,
+                retry_at__isnull=False,
+            ):
+                transaction.on_commit(partial(self._stop_unbound_table, pending))
 
         # add user_operation_record
         operation_record = {
@@ -551,6 +680,15 @@ class CollectorHandler:
         }
         user_operation_record.delay(operation_record)
         return True
+
+    @staticmethod
+    def _stop_unbound_table(pending):
+        from apps.log_databus.handlers.etl.transfer import TransferEtlHandler
+
+        try:
+            TransferEtlHandler.stop_superseded_table(pending)
+        except Exception:
+            logger.exception("Failed to stop unbound result table, recovery_id=%s", pending.pk)
 
     def retrieve(self, use_request=True):
         """
@@ -574,6 +712,22 @@ class CollectorHandler:
             collector_config.update({"parent_index_set_ids": parent_index_set_ids})
         return collector_config
 
+    def _check_inherited_storage_days(self, fields, retention, allocation_min_days):
+        # 详情读取早于采集项锁。对账后从当前结果表复核，不能用待切换的目标集群查询。
+        table_id = self.data.table_id
+        if not table_id:
+            raise StorageSnapshotChanged()
+        tables = TransferApi.get_result_table_storage(
+            params={"result_table_list": table_id, "storage_type": self.data.storage_cluster_type}
+        )
+        storage = (tables.get(table_id) or {}).get("storage_config") or {}
+        if "retention" in fields and str(get_storage_retention(storage)) != str(retention):
+            raise StorageSnapshotChanged()
+        # 未查到分层天数不能当成已关闭。显式提交的 0 不参与继承值校验。
+        if "allocation_min_days" in fields and str(storage.get("warm_phase_days")) != str(allocation_min_days):
+            raise StorageSnapshotChanged()
+
+    @serialize_collector_update
     def custom_update(
         self,
         collector_config_name=None,
@@ -597,7 +751,17 @@ class CollectorHandler:
         platform_index_visibility=None,
         platform_index_filter=None,
         owners=None,
+        preserve_storage_fields=None,
+        preserve_base_fields=None,
     ):
+        if preserve_storage_fields and storage_cluster_id:
+            if ("es_shards" in preserve_storage_fields and es_shards != self.data.storage_shards_nums) or (
+                "storage_replies" in preserve_storage_fields and storage_replies != self.data.storage_replies
+            ):
+                raise StorageSnapshotChanged()
+            if "retention" in preserve_storage_fields or "allocation_min_days" in preserve_storage_fields:
+                self._check_inherited_storage_days(preserve_storage_fields, retention, allocation_min_days)
+
         collector_config_update = {
             "collector_config_name": collector_config_name,
             "category_id": category_id,
@@ -616,8 +780,10 @@ class CollectorHandler:
                 f"[modify_data_name] bk_data_id=>{self.data.bk_data_id}, data_name {self.data.bk_data_name}=>{bk_data_name}"
             )
 
+        # self.data 已在采集项锁内重新读取。跳过缺省字段，避免序列化默认值或名称覆盖最新记录。
         for key, value in collector_config_update.items():
-            setattr(self.data, key, value)
+            if not preserve_base_fields or key not in preserve_base_fields:
+                setattr(self.data, key, value)
         try:
             self.data.save()
         except IntegrityError:
@@ -642,24 +808,37 @@ class CollectorHandler:
 
         custom_config = get_custom(self.data.custom_type)
 
-        # otlp 上报自动补充 target_fields、sort_fields 默认值
-        if not target_fields and custom_config.default_target_fields:
-            target_fields = custom_config.default_target_fields.copy()
-        if not sort_fields and custom_config.default_sort_fields:
-            sort_fields = custom_config.default_sort_fields.copy()
+        # 仅初始化索引集时补 OTLP 默认值。已有索引集未传则保留，显式 [] 表示清空。
+        if not self.data.index_set_id:
+            if target_fields is None and custom_config.default_target_fields:
+                target_fields = custom_config.default_target_fields.copy()
+            if sort_fields is None and custom_config.default_sort_fields:
+                sort_fields = custom_config.default_sort_fields.copy()
 
         if etl_params and fields:
             # 1. 传递了清洗参数，则优先级最高
             etl_params, etl_config, fields = etl_params, etl_config, fields
         elif self.data.etl_config:
-            # 2. 如果本身配置过清洗，则直接使用
-            collector_detail = self.retrieve()
+            # 2. 局部更新按锁内核实的当前表解析清洗规则，不回写普通详情缓存里的旧配置。
+            if (
+                storage_cluster_id
+                and self.data.table_id
+                and self.data.etl_processor == ETLProcessorChoices.TRANSFER.value
+            ):
+                table = EtlStorage.read_bound_result_table(self.data)
+                self.write_recovery.current_table = table
+                etl_config = EtlStorage.get_etl_config(table, default=self.data.etl_config)
+                collector_detail = EtlStorage.get_instance(etl_config).parse_result_table_config(
+                    copy.deepcopy(table), fields_dict=self.get_fields_dict(self.data.pk)
+                )
+            else:
+                collector_detail = self.retrieve()
+                etl_config = collector_detail["etl_config"]
             # need drop built in field
             collector_detail["fields"] = map_if(
                 collector_detail["fields"], if_func=lambda field: not field["is_built_in"]
             )
             etl_params = collector_detail["etl_params"]
-            etl_config = collector_detail["etl_config"]
             fields = collector_detail["fields"]
         else:
             # 3. 默认清洗规则，根据自定义类型来
@@ -697,8 +876,12 @@ class CollectorHandler:
                 "platform_index_visibility": platform_index_visibility,
                 "platform_index_filter": platform_index_filter,
             }
-            etl_handler.update_or_create(**etl_params)
-            self._sync_scene_tags_to_index_set(etl_params["labels"])
+            if self.data.etl_processor == ETLProcessorChoices.TRANSFER.value:
+                etl_handler.write_recovery = self.write_recovery
+                etl_handler.update_or_create(**etl_params, sync_scene_tags=True)
+            else:
+                etl_handler.update_or_create(**etl_params)
+                self._sync_scene_tags_to_index_set(etl_params["labels"])
 
         self._authorization_owners(self.data, owners)
 
@@ -713,7 +896,17 @@ class CollectorHandler:
             "action": UserOperationActionEnum.UPDATE,
             "params": model_to_dict(self.data, exclude=["deleted_at", "created_at", "updated_at"]),
         }
-        user_operation_record.delay(operation_record)
+
+        def enqueue_audit():
+            try:
+                user_operation_record.delay(operation_record)
+            except Exception:
+                logger.exception(
+                    "[custom_update] enqueue user_operation_record failed, collector_config_id=%s",
+                    operation_record["record_object_id"],
+                )
+
+        transaction.on_commit(enqueue_audit)
 
     @abc.abstractmethod
     def _pre_destroy(self):

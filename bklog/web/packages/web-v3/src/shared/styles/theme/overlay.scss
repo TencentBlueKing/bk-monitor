@@ -1,0 +1,149 @@
+// V2 business theme: theme.scss and bk-magic-vue/lib/ui/{button,input,loading}.css.
+// Higher specificity than TDesign's :root defaults keeps lazy-loaded CSS from
+// resetting the palette. Existing dark-mode variables remain independent.
+:root {
+  // 与 z-index-manager 的 Z_INDEX_LAYERS 保持一致。运行时由 installZIndexManager 再写入。
+  --bklog-z-base: 1;
+  --bklog-z-raised: 2;
+  --bklog-z-local: 3;
+  --bklog-z-toolbar: 5;
+  --bklog-z-sticky: 6;
+  --bklog-z-field-sticky: 8;
+  --bklog-z-page: 20;
+  --bklog-z-page-top: 40;
+  --bklog-z-float: 80;
+  --bklog-z-nav: 100;
+  --bklog-z-nav-top: 110;
+  --bklog-z-float-fixed: 200;
+  --bklog-z-dropdown: 2000;
+  --bklog-z-overlay: 2000;
+  --bklog-z-popup: 2000;
+  --bklog-z-drawer: 2500;
+  --bklog-z-dialog: 3000;
+  --bklog-z-message: 5000;
+  --bklog-z-message-current: 5000;
+  // 元素级动态层号，由 z-index-manager 按打开顺序写入具体浮层元素，未设置时走 guaranteed-invalid 回退。
+  --bklog-el-z: initial;
+}
+
+// TDesign 默认 popup 5500、dialog 2500、drawer 1500、message 6000，改走同一套变量。
+// 优先级：组件显式内联 style="z-index: N" > watcher 写入的元素级 --bklog-el-z > 全局分层兜底变量。
+body .t-popup {
+  z-index: var(--bklog-el-z, var(--bklog-z-popup));
+}
+
+body .t-drawer {
+  z-index: var(--bklog-el-z, var(--bklog-z-drawer));
+}
+
+body .t-dialog__ctx.t-dialog__ctx--fixed,
+body .t-dialog__ctx.t-dialog__ctx--modeless {
+  z-index: var(--bklog-el-z, var(--bklog-z-dialog));
+}
+
+// @blueking/ip-selector-vue3 自带 BkipDialog：mask/wrapper 默认 1000/2000，低于 tippy，需走统一 dialog 层
+body .bk-native-dialog .bk-dialog-mask,
+body .bk-native-dialog .bk-dialog-wrapper,
+body .bk-dialog-wrapper {
+  z-index: var(--bklog-el-z, var(--bklog-z-dialog)) !important;
+}
+
+// 结果预览等 tippy appendTo body；必须可点且能压过全屏 dialog wrapper（由 watcher 写入 --bklog-el-z）
+body [data-tippy-root] {
+  z-index: var(--bklog-el-z, var(--bklog-z-dropdown));
+}
+
+body [data-tippy-root]:has(.ip-selector-extend-action-popover),
+body [data-tippy-root]:has(.ip-selector-extend-flod-box-popover),
+body [data-tippy-root]:has(.tippy-box[data-theme~='bk-ip-selector-extend-action']) {
+  z-index: var(--bklog-el-z, var(--bklog-z-dropdown)) !important;
+  pointer-events: auto;
+}
+
+body .t-message__list,
+body .t-notification {
+  z-index: var(--bklog-el-z, var(--bklog-z-message-current));
+}
+
+// bk-exception 的 scene 只决定尺寸。文案放在标题里，避免再渲染 scene 字符串。
+.bk-exception {
+  .t-empty__title {
+    margin-block-start: var(--bklog-space-8);
+    font-size: var(--bklog-font-action, 14px);
+    font-weight: 400;
+    line-height: var(--bklog-line-height-action, 22px);
+    color: var(--bklog-standard-control-text-hover, #63656e);
+  }
+
+  .t-empty__description,
+  .bk-exception-text {
+    font-size: var(--bklog-font-body, 12px);
+    line-height: var(--bklog-line-height-body, 20px);
+    color: var(--bklog-standard-control-text, #63656e);
+  }
+}
+
+.bk-exception .t-empty__description,
+.bk-exception .t-empty__action {
+  margin-block-start: var(--bklog-space-8);
+}
+
+.bk-exception-page {
+  .t-empty__title {
+    margin-block-start: var(--bklog-space-16);
+    font-size: var(--bklog-space-20);
+    line-height: calc(var(--bklog-space-24) + var(--bklog-space-4));
+  }
+
+  .t-empty__description,
+  .t-empty__action {
+    margin-block-start: var(--bklog-space-16);
+  }
+
+  .t-empty__description,
+  .page-text {
+    font-size: var(--bklog-font-action);
+    line-height: var(--bklog-line-height-action);
+  }
+}
+
+.bk-exception .t-empty__image {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+}
+
+.bk-exception .exception-image {
+  max-width: 100%;
+  object-fit: contain;
+}
+
+.bk-exception-part .t-empty__image {
+  width: min(100%, var(--bklog-exception-image-part-width));
+  height: var(--bklog-exception-image-part-height);
+  min-block-size: var(--bklog-exception-image-part-height);
+  margin-inline: auto;
+}
+
+.bk-exception-part .exception-image {
+  width: var(--bklog-exception-image-part-width);
+  height: var(--bklog-exception-image-part-height);
+}
+
+.bk-exception-page {
+  --bklog-exception-image-width: 440px;
+  --bklog-exception-image-height: 200px;
+}
+
+.bk-exception-page .t-empty__image {
+  width: min(100%, var(--bklog-exception-image-width));
+  height: var(--bklog-exception-image-height);
+  min-block-size: var(--bklog-exception-image-height);
+  margin-inline: auto;
+}
+
+.bk-exception-page .exception-image {
+  width: var(--bklog-exception-image-width);
+  height: var(--bklog-exception-image-height);
+}

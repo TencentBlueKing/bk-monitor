@@ -8,15 +8,20 @@
 
   /* 高于 View 头部（4）、子 tab（3）、事件表头（2）与吸顶父行（1） */
   z-index: 5;
-  padding: 16px 40px;
-  margin: -16px -40px 0;
+  padding: 16px 40px 12px;
+
+  /*
+   * 吸顶偏移为 -24px（与滚动容器 .rum-detail-card 的上内边距等值），
+   * 上负边距需同步取 -24px 抵消卡片上内边距，使标题行上间距 = 内边距 16px
+   */
+  margin: -24px -40px 0;
   background: #fff;
 
   .timeline-filter-bar-header {
     display: flex;
     gap: 6px;
     align-items: center;
-    margin-bottom: 16px;
+    margin-bottom: 12px;
 
     .timeline-title {
       font-size: 14px;
@@ -40,6 +45,17 @@
       gap: 12px;
       align-items: center;
       margin-left: auto;
+
+      /*
+       * 省略方式胶囊与排序 / 折叠统一配色：容器 #EDF1F7 底、4px 圆角。
+       * 仅在本工具栏内覆盖，避免影响 RumEllipsisMode 在主视图的其它消费方。
+       */
+      .rum-ellipsis-mode {
+        .mode-group {
+          background: #edf1f7;
+          border-radius: 4px;
+        }
+      }
     }
   }
 
@@ -62,17 +78,18 @@
       display: flex;
       align-items: center;
 
+      /* 排序胶囊与类别胶囊统一配色：容器 #EDF1F7 底、4px 圆角（bkui-vue 默认 #F0F1F5 / 2px） */
+      padding: 4px;
+      background-color: #edf1f7;
+      border-radius: 4px;
+
+      .bk-radio-button {
+        border-radius: 4px;
+      }
+
       .icon-monitor {
         margin-right: 4px;
         font-size: 14px;
-      }
-
-      /* 省略方式只展示图标，按钮收成 24×24 */
-      &.is-icon-only {
-        .icon-monitor {
-          margin-right: 0;
-          font-size: 16px;
-        }
       }
     }
 

@@ -1,0 +1,31 @@
+.quick-open-cluster-container {
+  min-width: 1120px;
+  height: 100%;
+  padding: 36px 20px;
+  color: var(--bk-text-strong);
+  min-height: calc(100vh - 220px);
+  display: flex;
+  justify-content: space-between;
+
+  .left-box {
+    font-size: 12px;
+    text-align: left;
+
+    p {
+      margin-top: 8px;
+      color: var(--bk-text-body);
+    }
+  }
+
+  .right-box {
+    width: 54%;
+    min-width: 618px;
+    pointer-events: none;
+
+    img {
+      width: 100%;
+      border: solid var(--bklog-surface-hover) 8px;
+      border-radius: var(--bklog-standard-control-radius);
+    }
+  }
+}

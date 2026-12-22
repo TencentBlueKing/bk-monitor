@@ -59,6 +59,62 @@ def test_session_update_is_authorized_for_the_owner(owner_field):
     api.update_chat_session.assert_not_called()
 
 
+@pytest.mark.parametrize("access_only", [False, True])
+def test_session_detail_created_by_owner_is_accepted_without_list_lookup(access_only):
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    api = interface.api_client.api
+    response = {
+        "result": True,
+        "data": {
+            "session_code": "s1",
+            "created_by": "alice",
+            "updated_by": "alice",
+            "is_temporary": True,
+        },
+    }
+    api.retrieve_chat_session.return_value = response
+
+    assert interface.retrieve_owned_chat_session("s1", username="alice", access_only=access_only) == response
+    api.list_chat_session.assert_not_called()
+
+
+def test_session_detail_created_by_for_another_user_is_rejected():
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    api = interface.api_client.api
+    api.retrieve_chat_session.return_value = {
+        "result": True,
+        "data": {"session_code": "s1", "created_by": "bob", "is_temporary": True},
+    }
+    api.list_chat_session.return_value = {
+        "result": True,
+        "data": {"results": [{"session_code": "s1"}], "count": 1},
+    }
+
+    with pytest.raises(NotFound):
+        interface.retrieve_owned_chat_session("s1", username="alice")
+    api.list_chat_session.assert_not_called()
+
+
+def test_access_only_accepts_created_by_owner_for_temporary_session():
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    api = interface.api_client.api
+    code = "monitor-7-" + "a" * 32
+    api.list_chat_session.return_value = {"result": True, "data": {"results": [], "count": 0}}
+    api.retrieve_chat_session.return_value = {
+        "result": True,
+        "data": {"session_code": code, "created_by": "alice", "is_temporary": True},
+    }
+
+    assert (
+        interface.retrieve_owned_chat_session(code, username="alice", access_only=True)
+        == api.retrieve_chat_session.return_value
+    )
+    api.list_chat_session.assert_called_once()
+
+
 def test_legacy_session_without_owner_is_checked_against_user_session_list(monkeypatch):
     monkeypatch.setattr(settings, "AI_AGENT_STREAM_PROTOCOL", "agui", raising=False)
     interface = AIDevInterface.__new__(AIDevInterface)
@@ -114,13 +170,14 @@ def test_recent_session_access_reads_current_owner_once_per_request():
 
 
 @pytest.mark.parametrize("error", [ReadTimeout, HTTPResponseError, JSONResponseError])
-def test_optional_list_failure_uses_explicit_detail_owner(error):
+@pytest.mark.parametrize("owner_field", ["bk_username", "created_by"])
+def test_optional_list_failure_uses_explicit_detail_owner(error, owner_field):
     interface = AIDevInterface.__new__(AIDevInterface)
     interface.api_client = Mock()
     api = interface.api_client.api
     code = "monitor-7-" + "d" * 32
     api.list_chat_session.side_effect = error()
-    detail = {"result": True, "data": {"bk_username": "alice"}}
+    detail = {"result": True, "data": {owner_field: "alice"}}
     api.retrieve_chat_session.return_value = detail
 
     assert interface.retrieve_owned_chat_session(code, username="alice", access_only=True) == detail
@@ -131,7 +188,7 @@ def test_optional_list_failure_uses_explicit_detail_owner(error):
 
 
 @pytest.mark.parametrize(
-    "session", [{}, {"created_by": "alice"}, {"username": "bob"}, {"username": "alice", "created_by": "bob"}]
+    "session", [{}, {"username": "bob"}, {"username": "alice", "created_by": "bob"}]
 )
 def test_optional_list_timeout_rejects_unverified_detail_without_retry(session):
     interface = AIDevInterface.__new__(AIDevInterface)
@@ -179,7 +236,9 @@ def test_unconfirmed_access_cannot_read_messages(case):
         "malformed": [row],
     }[case]
     api.list_chat_session.return_value = {"result": None if case == "malformed" else case != "failed", "data": data}
-    api.retrieve_chat_session.return_value = {"data": {"created_by": "bob" if case == "stale" else "alice"}}
+    api.retrieve_chat_session.return_value = {
+        "data": {"created_by": "bob"} if case == "stale" else {"session_code": code}
+    }
     with pytest.raises(ValueError, match="会话不可用"):
         prepare_history(interface, code, "alice")
     if case in {"other_user", "conflict", "duplicate"}:

@@ -55,8 +55,13 @@
         }
 
         .chart-trigger-title {
-          font-weight: 700;
-          color: #313238;
+          font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
+          font-size: 12px;
+          font-style: normal;
+          font-weight: 500;
+          line-height: 20px;
+          color: var(--Text-strong, #232529);
+          text-align: right;
         }
       }
     }

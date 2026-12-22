@@ -63,6 +63,8 @@ class DashboardConfigSerializer(BkBizIdSerializer):
 class DashboardImportResource(ImportConfigResource):
     def validate_request_data(self, request_data):
         params = super().validate_request_data(request_data)
+        # 只有 MCP 创建明确禁止覆盖；此内部参数不从用户请求中读取。
+        params["dashboard_overwrite"] = params["overwrite"]
         params["dashboard_operator"] = get_dashboard_import_operator(get_request().user, params["bk_biz_id"])
         return params
 

@@ -66,6 +66,10 @@ uv remove <package>
 
 项目支持 .env 和环境变量两种方式进行配置。
 
+### 数据源默认链路
+
+启用 `METADATA_ENABLE_V2_VM_DATA_LINK` 后，新申请的 `bk_standard`、`bk_exporter` 和 `bk_fta_event` 数据源默认使用 `bkdata`。插件不再需要单独的 V4 开关。显式指定来源时沿用调用方的选择，存量数据源保持原归属。
+
 ### 独立部署的 InfluxDB 初始化密码
 
 首次执行元数据迁移 `0003` 时，依次读取 `BK_MONITOR_INFLUXDB_PASSWORD`、`INFLUXDB_BKMONITORV3_PASS`、`BK_MONITOR_INFLUXDB_PASS`。第一个已定义的变量生效，空字符串表示空密码。由宿主应用提供 InfluxDB 初始化配置时，迁移直接使用宿主的凭据。

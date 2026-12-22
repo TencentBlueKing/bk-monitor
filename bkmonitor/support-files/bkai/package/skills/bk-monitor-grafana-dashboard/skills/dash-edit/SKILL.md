@@ -52,7 +52,7 @@ python scripts/dashboard_tools.py apply --file dashboard.json --ops ops.json --m
 
 7. 若改了 query 或 add_panel：`validate-query` + `extract-promql`。无 `$变量` 时 `execute_range_query`（近 1h，跨度 ≤ 24h）。失败则继续 apply 修复，不要宣称已改好。
 8. `build-save --file dashboard.json --bk-biz-id <id> --folder "<原目录>" --meta meta.json --out save.json`
-9. 确认后，把 `save.json` 里的 `mcp_arguments` **原样**传给 `update_dashboard`。
+9. 禁止提交预览文件。用户确认业务、路径、uid 和变更后，给上一步命令加 `--confirm` 重新生成 `save.json`，检查 `body_param.confirm` 为布尔值 `true`，把新文件里的 `mcp_arguments` **原样**传给 `update_dashboard`。
 10. 用 apply 返回的新 summary 告诉用户改了哪些 `panel_id`。iframe 路径在 summary 的 `iframe_path`。
 
 ## 允许的 op

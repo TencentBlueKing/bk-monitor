@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from rest_framework.exceptions import ValidationError
 
-from ai_whale.mcp.settings import parse_strict_biz_id, web_base_url
+from ai_whale.mcp.settings import parse_strict_biz_id, trusted_web_bases, web_base_url
 
 SCHEMA_VERSION = "1.0"
 AI_WHALE_MCP_SERVER_SUFFIX = "ai-whale"
@@ -32,6 +32,8 @@ WHALE_MCP_TOOLS = frozenset(
 )
 
 ALERT_ID_RE = re.compile(r"^[1-9][0-9]{0,31}\Z")
+TRACE_ID_RE = re.compile(r"^[0-9a-fA-F]{32}\Z")
+APM_APP_NAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,128}\Z")
 SESSION_CODE_RE = re.compile(r"^[A-Za-z0-9_:-]{1,128}\Z")
 MONITOR_SESSION_CODE_RE = re.compile(r"^monitor-(-?[1-9][0-9]{0,18})-([a-f0-9]{32})\Z")
 _AMBIGUOUS_ENCODED_PATH_RE = re.compile(r"%(?:2e|2f|5c|00)", re.IGNORECASE)
@@ -70,7 +72,14 @@ def format_shanghai_iso(value: Any) -> str | None:
     if isinstance(value, int | float):
         if value <= 0:
             return None
-        ts = value / 1000.0 if value > 10_000_000_000 else float(value)
+        if value >= 100_000_000_000_000_000:
+            ts = value / 1_000_000_000.0
+        elif value >= 100_000_000_000_000:
+            ts = value / 1_000_000.0
+        elif value > 10_000_000_000:
+            ts = value / 1000.0
+        else:
+            ts = float(value)
         try:
             return datetime.fromtimestamp(ts, tz=_SHANGHAI_TZ).isoformat()
         except (OverflowError, OSError, ValueError):
@@ -148,17 +157,25 @@ def parse_monitor_web_url(url: str, *, field_name: str = "web_url") -> dict[str,
         raise ValidationError({field_name: "仅支持当前环境的 HTTPS 监控平台链接或站内相对路径"})
     _validate_path_segments(parts.path, field_name)
 
-    configured = web_base_url()
     if parts.scheme:
-        if not configured:
+        bases = trusted_web_bases()
+        if not bases:
             raise ValidationError({field_name: "当前环境未配置可信网页域名，请直接传入 session_code 或 alert_id"})
-        expected = urlsplit(configured)
-        if expected.scheme != "https" or not expected.netloc:
-            raise ValidationError({field_name: "当前环境网页域名配置无效"})
-        if parts.scheme != expected.scheme or parts.netloc.lower() != expected.netloc.lower():
+        host_matched = False
+        path_matched = False
+        for base in bases:
+            expected = urlsplit(base)
+            if expected.scheme != "https" or not expected.netloc:
+                continue
+            if parts.scheme == expected.scheme and parts.netloc.lower() == expected.netloc.lower():
+                host_matched = True
+                prefix = expected.path.rstrip("/")
+                if not prefix or parts.path == prefix or parts.path.startswith(prefix + "/"):
+                    path_matched = True
+                    break
+        if not host_matched:
             raise ValidationError({field_name: "链接域名与当前监控环境不匹配"})
-        prefix = expected.path.rstrip("/")
-        if prefix and parts.path != prefix and not parts.path.startswith(prefix + "/"):
+        if not path_matched:
             raise ValidationError({field_name: "链接路径与当前监控部署前缀不匹配"})
 
     try:
@@ -246,6 +263,28 @@ def build_web_url(bk_biz_id: int | None, *, session_code: str = "", alert_id: st
     if alert_id and ALERT_ID_RE.fullmatch(alert_id):
         return f"{base}/{qs}#/trace/alarm-center/detail/{alert_id}"
     return f"{base}/{qs}"
+
+
+def build_trace_web_url(bk_biz_id: int | None, *, app_name: str = "", trace_id: str = "") -> str | None:
+    """Build a Monitor APM trace detail link when the deployment has a trusted HTTPS base."""
+    base = web_base_url()
+    if not base or bk_biz_id is None:
+        return None
+    clean_app = str(app_name or "").strip()
+    clean_tid = str(trace_id or "").strip()
+    if not APM_APP_NAME_RE.fullmatch(clean_app) or not TRACE_ID_RE.fullmatch(clean_tid) or clean_tid == "0" * 32:
+        return None
+    qs = urlencode({"bizId": str(bk_biz_id)})
+    trace_qs = urlencode(
+        {
+            "app_name": clean_app,
+            "sceneMode": "trace",
+            "search_type": "accurate",
+            "trace_id": clean_tid,
+            "incident_query": json.dumps({"trace_id": clean_tid, "span_id": ""}, separators=(",", ":")),
+        }
+    )
+    return f"{base}/?{qs}#/trace/home?{trace_qs}"
 
 
 def default_session_name(message: str, explicit: str = "") -> str:

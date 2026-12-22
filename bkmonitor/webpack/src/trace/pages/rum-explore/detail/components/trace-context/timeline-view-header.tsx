@@ -116,6 +116,7 @@ export default defineComponent({
           ]}
           onClick={() => emit('toggle')}
         >
+          {/* 列宽与事件行共用一套网格：时间 / 名称（含时间轴）/ 折叠列 / 补充信息区，保证计数与复制图标左右对齐 */}
           <div class='view-main'>
             <span class='view-time'>{data.timeText}</span>
             <span class='view-axis'>
@@ -155,65 +156,67 @@ export default defineComponent({
                 </span>
               ) : null}
             </span>
-            <span
-              class='view-counts'
-              v-bk-tooltips={{ content: countTip, placement: 'bottom' }}
-            >
-              <span class='count-tag is-event'>
-                <i class='icon-monitor icon-sub' />
-                {data.eventCount}
-              </span>
-              {data.errorCount > 0 ? (
-                <span class='count-tag is-error'>
-                  <i class='count-error-icon'>!</i>
-                  {data.errorCount}
-                </span>
-              ) : null}
-            </span>
           </div>
-          {data.urlText || data.url ? (
-            <div class='view-url'>
-              <i
-                class='icon-monitor icon-mc-copy view-url-icon'
-                v-bk-tooltips={{ content: t('复制'), placement: 'bottom' }}
-                onClick={handleCopy}
-              />
-              {props.spanType !== 'view' ? (
+          <span
+            class='view-counts'
+            v-bk-tooltips={{ content: countTip, placement: 'bottom' }}
+          >
+            <span class='count-tag is-event'>
+              <i class='icon-monitor icon-sub' />
+              {data.eventCount}
+            </span>
+            {data.errorCount > 0 ? (
+              <span class='count-tag is-error'>
+                <i class='count-error-icon'>!</i>
+                {data.errorCount}
+              </span>
+            ) : null}
+          </span>
+          <div class='view-right'>
+            {data.urlText || data.url ? (
+              <div class='view-url'>
                 <i
-                  class='icon-monitor icon-fenxiang view-url-icon'
-                  v-bk-tooltips={{ content: t('View 详情'), placement: 'bottom' }}
-                  onClick={handleViewDetail}
+                  class='icon-monitor icon-mc-copy view-url-icon'
+                  v-bk-tooltips={{ content: t('复制'), placement: 'bottom' }}
+                  onClick={handleCopy}
                 />
-              ) : null}
-              <RumEllipsisText
-                class='url-text'
-                mode={props.ellipsis}
-                text={data.urlText || data.url}
-                v-overflow-tips={{
-                  content: data.url || data.urlText,
-                  placement: 'bottom',
-                }}
-              />
+                {props.spanType !== 'view' ? (
+                  <i
+                    class='icon-monitor icon-fenxiang view-url-icon'
+                    v-bk-tooltips={{ content: t('View 详情'), placement: 'bottom' }}
+                    onClick={handleViewDetail}
+                  />
+                ) : null}
+                <RumEllipsisText
+                  class='url-text'
+                  mode={props.ellipsis}
+                  text={data.urlText || data.url}
+                  v-overflow-tips={{
+                    content: data.url || data.urlText,
+                    placement: 'bottom',
+                  }}
+                />
+              </div>
+            ) : null}
+            <div class='view-metrics'>
+              {data.vitalMetrics.map((vital, index) => [
+                index > 0 ? (
+                  <i
+                    key={`divider-${vital.key}`}
+                    class='metric-divider'
+                  />
+                ) : null,
+                <span
+                  key={vital.key}
+                  style={{ '--metric-color': vital.color }}
+                  class={['vital-metric', { 'has-hover': !!vital.hover }]}
+                  {...hoverBindings(hoverInfoRef.value, vital.hover)}
+                >
+                  <span class='vital-label'>{vital.label}</span>
+                  <span class='vital-value'>{vital.valueText}</span>
+                </span>,
+              ])}
             </div>
-          ) : null}
-          <div class='view-metrics'>
-            {data.vitalMetrics.map((vital, index) => [
-              index > 0 ? (
-                <i
-                  key={`divider-${vital.key}`}
-                  class='metric-divider'
-                />
-              ) : null,
-              <span
-                key={vital.key}
-                style={{ '--metric-color': vital.color }}
-                class={['vital-metric', { 'has-hover': !!vital.hover }]}
-                {...hoverBindings(hoverInfoRef.value, vital.hover)}
-              >
-                <span class='vital-label'>{vital.label}</span>
-                <span class='vital-value'>{vital.valueText}</span>
-              </span>,
-            ])}
           </div>
           <div style='display: none'>
             <div ref='hoverInfo'>

@@ -1,0 +1,137 @@
+.grep-cli-codemirror-editor {
+  width: 100%;
+  height: 34px;
+  border: none;
+  border-radius: var(--bklog-standard-control-radius);
+  overflow: hidden;
+  transition: height 0.2s ease;
+
+  &:focus-within {
+    outline: var(--bklog-border-width) solid var(--td-brand-color);
+    outline-offset: calc(-1 * var(--bklog-border-width));
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+
+  &.auto-height {
+    min-height: 34px;
+    max-height: 200px;
+    height: auto !important;
+
+    .cm-editor {
+      height: auto !important;
+      min-height: 34px;
+    }
+
+    .cm-content {
+      min-height: 24px;
+      height: auto;
+    }
+
+    .cm-scroller {
+      overflow-y: auto;
+      max-height: inherit;
+    }
+  }
+
+  .cm-editor {
+    height: 100%;
+    border: none;
+    background-color: transparent;
+
+    &.cm-focused {
+      outline: none;
+    }
+  }
+
+  .cm-content {
+    color: var(--td-text-color-primary);
+    caret-color: var(--td-text-color-primary);
+    padding: 6px 8px;
+    line-height: 1.4;
+    font-size: 12px;
+    font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', 'Consolas', 'source-code-pro', monospace;
+    min-height: 24px;
+  }
+
+  .cm-scroller {
+    overflow: auto;
+  }
+
+  .cm-placeholder,
+  .grep-cli-placeholder {
+    position: absolute;
+    top: 6px;
+    left: 8px;
+    color: var(--td-text-color-placeholder);
+    font-style: italic;
+    pointer-events: none;
+    z-index: var(--bklog-z-base);
+    font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', 'Consolas', 'source-code-pro', monospace;
+    font-size: 12px;
+    line-height: 1.4;
+    user-select: none;
+    opacity: 0.8;
+    transition: opacity 0.2s ease;
+
+    // 确保在内容为空时显示
+    &:not(:focus-within) {
+      opacity: 0.8;
+    }
+
+    // 聚焦时保持可见性
+    &:focus-within {
+      opacity: 0.6;
+    }
+  }
+
+  // CodeMirror 原生 placeholder 样式优化
+  .cm-placeholder {
+    // 移除绝对定位，使用 CodeMirror 原生定位
+    position: static;
+    color: var(--td-text-color-placeholder) !important;
+    font-style: italic !important;
+    opacity: 0.8 !important;
+    display: inline-block;
+    pointer-events: none;
+  }
+
+  // 搜索高亮样式
+  .cm-searchMatch {
+    background-color: var(--td-warning-color-light);
+    color: var(--td-text-color-primary);
+  }
+
+  .cm-searchMatch-selected {
+    background-color: var(--td-warning-color-light);
+    box-shadow: 0 0 0 var(--bklog-border-width) var(--td-warning-color);
+    color: var(--td-text-color-primary);
+  }
+
+  // 选中样式
+  .cm-selectionBackground,
+  .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
+    background-color: var(--td-brand-color-light);
+  }
+
+  // 光标样式
+  .cm-cursor {
+    border-left-color: var(--td-text-color-primary);
+  }
+
+  // 确保行号和侧边栏完全隐藏
+  .cm-gutters {
+    display: none !important;
+    width: 0 !important;
+  }
+
+  .cm-lineNumbers {
+    display: none !important;
+  }
+
+  .cm-foldGutter {
+    display: none !important;
+  }
+}

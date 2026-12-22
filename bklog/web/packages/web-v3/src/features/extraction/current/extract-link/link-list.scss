@@ -1,0 +1,21 @@
+.extract-link-list-container {
+  padding: var(--bklog-space-20) var(--bklog-space-24);
+
+  .extract-toolbar-button {
+    margin: 0 0 var(--bklog-space-16);
+  }
+
+  /*表格内容样式*/
+  .king-table {
+    .task-operation-container {
+      display: flex;
+      align-items: center;
+
+      .task-operation {
+        margin-right: 12px;
+        color: var(--bklog-brand-primary);
+        cursor: pointer;
+      }
+    }
+  }
+}

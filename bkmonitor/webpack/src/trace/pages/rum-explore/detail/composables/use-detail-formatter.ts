@@ -113,6 +113,8 @@ export function useDetailFormatter(fields: MaybeRef<IRumField[]>, originData: Ma
   const resolveCtx = computed<IRumCardResolveCtx>(() => ({
     originData: unref(originData) || {},
     related: {},
+    /** 基座上下文不承载关联数据加载态，由 useDetailSections 按实际请求状态覆盖 */
+    relatedLoading: false,
     getField,
     getFieldAlias,
     formatField,

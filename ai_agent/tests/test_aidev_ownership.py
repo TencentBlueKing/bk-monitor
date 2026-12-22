@@ -34,10 +34,12 @@ def test_session_detail_rejects_conflicting_identity(changes):
         verify_owned_session_response({"data": session}, session_code="session", username="user-a")
 
 
-def test_session_detail_requires_list_lookup_without_explicit_owner():
+def test_session_detail_accepts_explicit_owner_fields():
     verify = dict(session_code="session", username="user-a")
     assert verify_owned_session_response({"data": {"username": "user-a"}}, **verify)
-    assert not verify_owned_session_response({"data": {"created_by": "user-a"}}, **verify)
+    assert verify_owned_session_response({"data": {"bk_username": "user-a"}}, **verify)
+    assert verify_owned_session_response({"data": {"created_by": "user-a"}}, **verify)
+    assert not verify_owned_session_response({"data": {"session_code": "session"}}, **verify)
 
 
 def test_prepare_history_accepts_preclaimed_run_handle(monkeypatch):

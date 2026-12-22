@@ -173,6 +173,12 @@
         align-items: baseline;
       }
 
+      /* 关联数据加载中：主值区以骨架条占位，高度对齐 .card-value 的行高，切换真实值不跳动 */
+      .card-value-skeleton {
+        width: 40%;
+        height: 20px;
+      }
+
       .card-prefix-tag {
         padding: 0 4px;
         font-size: 16px;

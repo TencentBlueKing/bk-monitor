@@ -248,7 +248,8 @@ class QueryHelper:
         # 2. Data
         for query_config in query_body.get("query_configs") or []:
             if query_config.get("metrics"):
-                if query_config["is_time_agg"]:
+                # 存储端按 window 分桶时仍需保留时间聚合，但不经过 Prom 引擎。
+                if query_config["is_time_agg"] and query_config.get("time_alignment", True):
                     return cls._query_data
                 return cls._query_reference
 
@@ -333,6 +334,8 @@ class UnifyQueryCompiler(SQLCompiler):
                 "order_by": query_config_obj.order_by,
                 "is_time_agg": self.query.is_time_agg,
             }
+            if self.query.exact_range:
+                query_config["time_alignment"] = False
             if query_config_obj.interval:
                 query_config["interval"] = query_config_obj.interval
             if query_config_obj.index_set_id:
@@ -362,7 +365,7 @@ class UnifyQueryCompiler(SQLCompiler):
             "start_time": self.query.start_time,
             "end_time": self.query.end_time,
             "search_after_key": self.query.search_after_key,
-            "is_time_align": self.query.is_time_align,
+            "is_time_align": self.query.is_time_align and not self.query.exact_range,
             "is_es_batch": self.query.is_es_batch,
             "is_scroll": self.query.is_scroll,
             "clear_cache": self.query.clear_cache,
@@ -393,6 +396,7 @@ class UnifyQueryConfig:
         self.bk_biz_id: int | None = None
         self.instant: bool = False
         self.is_time_agg: bool = True
+        self.exact_range: bool = False
         self.is_time_align: bool = True
         self.is_es_batch: bool = False
         self.is_scroll: bool = False
@@ -414,6 +418,7 @@ class UnifyQueryConfig:
         obj.bk_biz_id = self.bk_biz_id
         obj.instant = self.instant
         obj.is_time_agg = self.is_time_agg
+        obj.exact_range = self.exact_range
         obj.is_time_align = self.is_time_align
         obj.is_es_batch = self.is_es_batch
         obj.is_scroll = self.is_scroll
@@ -442,8 +447,9 @@ class UnifyQueryConfig:
     def set_instant(self, instant: bool):
         self.instant = instant
 
-    def set_time_agg(self, is_time_agg: bool):
+    def set_time_agg(self, is_time_agg: bool, *, exact_range: bool = False):
         self.is_time_agg = is_time_agg
+        self.exact_range = is_time_agg and exact_range
 
     def set_time_align(self, is_time_align: bool):
         self.is_time_align = is_time_align
@@ -525,7 +531,7 @@ class CompilerMixin:
         """导出 UnifyQuery 查询配置"""
         compiler = self.query.get_compiler(using=self.using)
         __, params = compiler.as_sql()
-        return {
+        config: dict[str, Any] = {
             "bk_biz_id": params["bk_biz_id"],
             "query_configs": params["query_configs"],
             "expression": params["expression"],
@@ -533,6 +539,9 @@ class CompilerMixin:
             "end_time": params["end_time"],
             "time_alignment": params.get("time_alignment", True),
         }
+        if self.query.exact_range:
+            config.update(time_alignment=False, query_method="query_reference")
+        return config
 
 
 class UnifyQuerySet(IterMixin, CompilerMixin):
@@ -598,9 +607,10 @@ class UnifyQuerySet(IterMixin, CompilerMixin):
         clone.query.set_end_time(clone.query.end_time - align_interval)
         return clone
 
-    def time_agg(self, is_time_agg: bool = True) -> "UnifyQuerySet":
+    def time_agg(self, is_time_agg: bool = True, *, exact_range: bool = False) -> "UnifyQuerySet":
+        """启用时间聚合时，exact_range 让首尾桶只统计原始查询范围内的数据，优先于 time_align。"""
         clone = self._clone()
-        clone.query.set_time_agg(is_time_agg)
+        clone.query.set_time_agg(is_time_agg, exact_range=exact_range)
         return clone
 
     def time_align(self, is_time_align: bool = True) -> "UnifyQuerySet":

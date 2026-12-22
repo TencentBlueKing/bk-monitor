@@ -17,7 +17,7 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN 
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 """
 
-from apps.log_databus.constants import CollectorBatchOperationType
+from apps.log_databus.constants import CollectorBatchOperationType, ETLProcessorChoices
 from apps.log_databus.exceptions import CollectorConfigNotExistException
 from apps.log_databus.handlers.collector import CollectorHandler
 from apps.log_databus.handlers.etl import EtlHandler
@@ -92,6 +92,23 @@ class CollectorBatchHandler:
                 "status": "SUCCESS",
                 "description": f"{self.operation} operation executed successfully",
             }
+            if collector.is_custom_scenario and collector.etl_processor == ETLProcessorChoices.TRANSFER.value:
+                # 仅传用户指定的值，待锁内对账完成后再合并清洗草稿和存储配置。
+                try:
+                    EtlHandler.get_instance(collector.collector_config_id).patch_update(
+                        retention=retention if retention > 0 else None,
+                        storage_replies=storage_replies if storage_replies >= 0 else None,
+                        es_shards=es_shards if es_shards > 0 else None,
+                        allocation_min_days=allocation_min_days if allocation_min_days >= 0 else None,
+                        require_active=True,
+                    )
+                except Exception as e:
+                    collector_info.update(
+                        status="FAILED", description=f"Failed to execute {self.operation} operation, reason: {e}"
+                    )
+                results.append(collector_info)
+                continue
+
             handler = CollectorHandler.get_instance(collector.collector_config_id)
             collect_config = handler.retrieve()
             clean_stash = handler.get_clean_stash()

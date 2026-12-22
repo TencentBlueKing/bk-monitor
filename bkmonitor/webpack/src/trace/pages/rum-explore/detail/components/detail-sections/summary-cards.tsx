@@ -150,6 +150,11 @@ export default defineComponent({
           </div>
           {card.sparkline ? (
             renderSparkline(card.sparkline)
+          ) : card.loading ? (
+            /** 依赖关联接口的卡片在数据未就绪时以骨架条占位主值，标题保留，加载完成切换不跳动 */
+            <div class='card-value-row unit-value-row'>
+              <span class='skeleton-element card-value-skeleton' />
+            </div>
           ) : (
             <div class={['card-value-row', { 'unit-value-row': !!card.unit || !!card.growthRate }]}>
               {card.prefixTag ? (

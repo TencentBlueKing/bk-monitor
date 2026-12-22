@@ -472,9 +472,9 @@ View 默认列（响应节选）：
 
 **【必须遵循】当字段的 `extra_config.composite` 存在时，列表页面必须读取该配置，动态渲染复合字段。**
 
-| Span 名称                                                                               | 页面                                                                            | 终端                                                                                  | 错误位置 / 来源                                                                         | ...                                                       |
+| Span 名称                                                                               | 页面                                                                            | 终端                                                                                  | 错误来源 / 位置                                                                         | ...                                                       |
 | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| <img src="assets/composite-span-name.png" width="300" alt="Span 名称按记录类型展示标签和第二行内容" /> | <img src="assets/composite-page.png" width="300" alt="页面路径、视口、加载类型与完整 URL" /> | <img src="assets/composite-environment.png" width="160" alt="浏览器与操作系统、网络质量分两行展示" /> | <img src="assets/composite-error-location.png" width="240" alt="错误文件位置与来源分行展示" /> | 复合字段需按 `extra_config.composite` 配置动态渲染，<br />后续会定义更多复合字段。 |
+| <img src="assets/composite-span-name.png" width="300" alt="Span 名称按记录类型展示标签和第二行内容" /> | <img src="assets/composite-page.png" width="300" alt="页面路径、视口、加载类型与完整 URL" /> | <img src="assets/composite-environment.png" width="160" alt="浏览器与操作系统、网络质量分两行展示" /> | 第一行展示错误来源，第二行按需展示文件位置 | 复合字段需按 `extra_config.composite` 配置动态渲染，<br />后续会定义更多复合字段。 |
 
 不展示空成员和空行，整列为空时显示 `--`。
 
@@ -599,7 +599,7 @@ View 默认列（响应节选）：
 | --- | --- |
 | `attributes.view.url_template` → `/trace/home`<br />`attributes.view.loading_type` → 路由切换<br />`virtual.viewport` → `1440 x 900`<br />`attributes.view.url` → `https://example.com/trace/home` | <pre>第一行：/trace/home [路由切换] [1440 x 900]<br />--------------------------<br />第二行：https://example.com/trace/home</pre> |
 
-**4）错误位置 / 来源**
+**4）错误来源 / 位置**
 
 `fields[]` 中的布局配置：
 
@@ -610,6 +610,7 @@ View 默认列（响应节选）：
     "composite": {
       "primary": "attributes.error.source",
       "sections": [
+        {"items": [{"field_name": "attributes.error.source"}]},
         {
           "items": [
             {"field_name": "attributes.code.filepath"},
@@ -617,8 +618,7 @@ View 默认列（响应节选）：
             {"field_name": "attributes.code.column"}
           ],
           "separator": ":"
-        },
-        {"items": [{"field_name": "attributes.error.source"}]}
+        }
       ]
     }
   }
@@ -637,12 +637,12 @@ View 默认列（响应节选）：
 ```
 
 ```text
-第一行：event-view.js:90:12
+第一行：未捕获的 JS 异常
 --------------------------
-第二行：脚本错误
+第二行：event-view.js:90:12
 ```
 
-来源按 `option_values` 展示别名，截图中的 `window.error` 对应“脚本错误”。
+来源按 `option_values` 展示别名，缺少文件位置时只展示来源。
 
 | record | 列表展示 |
 | --- | --- |
@@ -2039,7 +2039,7 @@ POST /rum/search/timeline/
 | start_time | Number | 会话或 View 的开始时间，Unix 毫秒级时间戳 |
 | end_time   | Number | 会话或 View 的结束或观测截止时间，Unix 毫秒级时间戳 |
 | duration | Number | 会话或 View 的持续时长，单位毫秒 |
-| status | String | 会话或 View 的状态，见下表 |
+| status | String | 按 `session_id` 查询时表示会话状态，按 `view_id` 查询时表示该页面的状态，见下表 |
 | tree       | Array[Node]    | 节点树，顶层为 View 节点，按 `origin_data.start_time` 升序。按 `view_id` 查询时只有一个 View 节点 |
 | records    | Array[TimelineRecord] | 通过 `span_id` 关联节点。每项包含 `origin_data` 中的展示字段和可选的 `sections` |
 
@@ -2296,6 +2296,7 @@ View 的 `origin_data.start_time` 取同组 View 快照中最小的有效 `start
 | 时间 | `origin_data.start_time` | 微秒，展示为 `HH:mm:ss` |
 | 路由类型 | `origin_data.attributes.view.loading_type` | -- |
 | 停留时长 | `sections.key_info.data.duration.duration` | 微秒 |
+| 页面是否活跃 | `sections.key_info.data.duration.is_active` | 页面关闭或过期后为 `false` |
 | Vitals 值 | `sections.web_vitals.data.<metric>.attributes.vital.value` | `<metric>` 取 `ttfb`、`fcp`、`lcp`、`inp`、`cls` |
 | Vitals 评级 | `sections.web_vitals.data.<metric>.display.rating_config` | -- |
 | 加载时序 | `sections.loading_timing.data` | -- |

@@ -265,7 +265,6 @@ export default defineComponent({
               <span
                 class='key-text'
                 v-overflow-tips={{ placement: 'bottom' }}
-                title={row.key}
               >
                 {keyContent}
               </span>
@@ -305,7 +304,7 @@ export default defineComponent({
               />
             </div>
             <div class='value-text'>
-              {isJson && showJson ? <VueJsonPretty data={JSON.parse(row.value)} /> : row.displayValue}
+              {isJson && showJson ? <VueJsonPretty data={JSON.parse(row.value)} /> : row.displayValue || '--'}
             </div>
           </div>
         </div>

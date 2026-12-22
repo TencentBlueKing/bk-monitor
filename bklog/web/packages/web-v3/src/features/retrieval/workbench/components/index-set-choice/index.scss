@@ -1,0 +1,133 @@
+.bklog-v3-indexset-container {
+  height: var(--indexset-root-h);
+  width: var(--indexset-root-w);
+  max-width: var(--indexset-root-max-w);
+  min-width: var(--indexset-root-min-w);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--td-text-color-primary);
+  background: var(--bklog-surface-subtle);
+  border: solid 1px var(--bklog-surface-subtle);
+  border-radius: var(--bklog-standard-control-radius);
+  position: relative;
+  padding: 0 4px 0 8px;
+  cursor: pointer;
+
+  .indexset-value-list {
+    flex: 1;
+    min-width: 0;
+    font-size: 14px;
+    color: var(--td-text-color-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+
+    > div {
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
+    }
+
+    .index-set-value-item {
+      display: block;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .index-set-name {
+      font-size: var(--bklog-font-special);
+      color: var(--bklog-standard-control-text-hover);
+    }
+
+    .index-set-lighten-name {
+      margin-left: 8px;
+      font-family: Roboto-Regular;
+      font-weight: 400;
+      font-size: 12px;
+      color: var(--bk-text-caption);
+    }
+  }
+
+  &.is-multi {
+    text-overflow: inherit;
+
+    .indexset-value-list {
+      gap: var(--bklog-space-4);
+      text-overflow: inherit;
+
+      > div {
+        gap: var(--bklog-space-8);
+      }
+
+      .index-set-value-item {
+        flex: none;
+        max-width: 200px;
+      }
+
+      .index-set-value-collapsed {
+        display: none;
+      }
+
+      // 折叠后保持网格首选宽度，剩余空间只分配给尚未显示完整的名称。
+      &:has(.index-set-value-collapsed) {
+        contain: inline-size;
+        contain-intrinsic-inline-size: var(--indexset-root-max-w);
+
+        .index-set-value-item {
+          flex: 1 1 200px;
+          max-width: max-content;
+        }
+      }
+
+      .bklog-v3-ellipsis-num {
+        flex: none;
+        font-size: var(--bklog-font-body);
+      }
+    }
+  }
+
+  .indexset-shortcut {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    height: 16px;
+    margin-left: var(--bklog-space-8);
+    padding: 0 var(--bklog-space-4);
+    font-family: Arial, sans-serif;
+    font-weight: 500;
+    font-size: 11px;
+    color: var(--bk-text-caption);
+    background: var(--td-bg-color-container);
+    border-radius: var(--bklog-standard-control-radius);
+    pointer-events: none;
+  }
+
+  .bklog-icon {
+    flex-shrink: 0;
+    color: var(--bk-text-caption);
+  }
+
+  &.is-opened {
+    border: 1px solid var(--td-brand-color);
+    background: var(--td-bg-color-container);
+
+    .bklog-icon {
+      transform: rotate(180deg);
+    }
+  }
+}
+
+.bklog-v3-ellipsis-more-tip .index-set-value-item {
+  display: block;
+  overflow-wrap: anywhere;
+  line-height: var(--bklog-line-height-action);
+
+  .index-set-lighten-name {
+    margin-left: var(--bklog-space-8);
+    color: var(--bk-text-caption);
+  }
+}

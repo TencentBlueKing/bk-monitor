@@ -1,0 +1,103 @@
+[data-tippy-root] {
+  [data-theme='log-light'] {
+    border: 1px solid #dcdee5;
+    border-radius: 2px;
+    box-shadow: 0 2px 6px 0 #0000001a;
+
+    .ui-value-select {
+      box-sizing: border-box;
+      width: 100%;
+      max-height: 200px;
+      overflow: auto;
+      font-size: 12px;
+
+      .ui-value-option {
+        box-sizing: border-box;
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        width: 100%;
+        height: 32px;
+        padding: 0 12px;
+        cursor: pointer;
+        background: var(--bklog-surface);
+
+        &:not(.active) {
+          &:hover {
+            background: var(--bklog-surface-hover);
+          }
+        }
+
+        &.active {
+          color: var(--bklog-brand-primary);
+          background: var(--bklog-brand-tint);
+        }
+      }
+    }
+
+    .condition-value-options {
+      display: flex;
+      flex-direction: column;
+      box-sizing: border-box;
+      width: 100%;
+      min-width: 0;
+      min-height: 20px;
+      max-height: 300px;
+      overflow: auto;
+
+      > li {
+        box-sizing: border-box;
+        flex-shrink: 0;
+        &.is-loading {
+          height: auto;
+          padding: 0;
+          cursor: default;
+        }
+        display: inline-block;
+        width: 100%;
+        max-width: 100%;
+        height: 32px;
+        padding: 6px 8px;
+        font-size: 12px;
+        cursor: pointer;
+
+        > div {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        &.empty-section {
+          height: 100px;
+
+          img {
+            width: 120px;
+            height: 60px;
+          }
+
+          .bk-exception {
+            .bk-exception-text {
+              display: flex;
+              justify-content: center;
+            }
+          }
+        }
+
+        &:not(.empty-section) {
+          &.active {
+            background: var(--bklog-surface-hover);
+          }
+
+          &.is-hover,
+          &:hover {
+            background: var(--bklog-surface-hover);
+          }
+
+          &.is-hidden-item {
+            display: none;
+          }
+        }
+      }
+    }
+  }
+}

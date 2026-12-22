@@ -77,6 +77,14 @@ def normalize_json_list(value: Any) -> list[Any]:
     return []
 
 
+def ensure_clean_config_editable(collector: Mapping) -> None:
+    # 日志端默认沿用当前模板，用模板内容覆盖手动提交的清洗参数。
+    if collector.get("clean_template_id") is not None:
+        raise serializers.ValidationError(
+            {"clean_template_id": "该采集项已关联清洗模板，请修改模板，或先解除关联再修改清洗配置。"}
+        )
+
+
 def strip_builtin_clean_fields(fields: list[Any]) -> list[dict[str, Any]]:
     return [field for field in fields if isinstance(field, dict) and not field.get("is_built_in")]
 
@@ -113,6 +121,24 @@ def validate_storage_limits(request_data: dict, setup_config: dict) -> None:
             errors[field] = [f"{field} exceeds the selected storage cluster limit ({limit})."]
     if errors:
         raise serializers.ValidationError(errors)
+
+
+def validate_storage_update(storage: dict, cluster: dict) -> None:
+    """按目标集群能力校验最终要写入的参数，避免部分配置已保存才发现不兼容。"""
+    # Doris 可以没有 ES 专用的冷热分层参数，不向下游补写缺省值。
+    allocation_min_days = storage.get("allocation_min_days", 0)
+    if allocation_min_days > 0 and not cluster.get("enable_hot_warm"):
+        raise serializers.ValidationError(
+            {
+                "allocation_min_days": [
+                    "Target cluster does not enable hot-warm tiering. "
+                    "Confirm the change and explicitly set allocation_min_days=0."
+                ]
+            }
+        )
+    if allocation_min_days > storage["retention"]:
+        raise serializers.ValidationError({"allocation_min_days": ["allocation_min_days cannot exceed retention."]})
+    validate_storage_limits(storage, normalize_json_object(cluster.get("setup_config")))
 
 
 def validate_storage_settings(bk_biz_id: int, request_data: dict, *, resolve=resolve_storage_cluster) -> None:

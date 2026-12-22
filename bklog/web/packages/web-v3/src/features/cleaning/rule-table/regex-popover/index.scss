@@ -1,0 +1,81 @@
+.event-tippy {
+  .event-icons {
+    flex-direction: column;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+  }
+
+  .event-box {
+    min-width: 240px;
+    height: 32px;
+    padding: 0 10px;
+    font-size: 12px;
+    cursor: pointer;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+
+    &:hover {
+      background: #eaf3ff;
+    }
+
+    .event-btn {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: left;
+
+      &:hover {
+        color: var(--bklog-brand-primary);
+      }
+
+      .icon {
+        display: inline-block;
+        font-size: 14px;
+        cursor: pointer;
+      }
+
+      .icon-eye {
+        margin-right: 6px;
+      }
+
+      .icon-copy {
+        margin-left: -4px;
+        font-size: 24px;
+      }
+    }
+
+    .new-link {
+      width: 24px;
+      height: 24px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+
+      &:hover {
+        color: var(--bklog-brand-primary);
+      }
+    }
+  }
+}
+
+.retrieve-event-popover {
+  &.event-anchor {
+    display: inline-block;
+    cursor: pointer;
+
+    &:hover {
+      color: var(--bklog-brand-primary);
+    }
+  }
+
+  mark {
+    color: var(--bk-text-strong);
+    background: #f0f1f5;
+  }
+
+  &.is-inline {
+    display: inline;
+  }
+}

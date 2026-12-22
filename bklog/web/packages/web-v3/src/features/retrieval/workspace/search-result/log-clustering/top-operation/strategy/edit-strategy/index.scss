@@ -1,0 +1,117 @@
+.strategy-container {
+  display: flex;
+  gap: 8px;
+}
+
+:root .t-dialog.strategy-dialog {
+  .header-main {
+    width: 100%;
+    display: flex;
+    align-items: center;
+
+    .title-main {
+      font-size: 20px;
+      font-weight: 400;
+      line-height: 28px;
+      color: var(--bk-text-strong);
+    }
+
+    .split-line {
+      display: inline-block;
+      width: 1px;
+      height: 14px;
+      background: var(--bk-border-strong);
+      margin: 0 var(--bklog-space-8);
+    }
+
+    .title-sub {
+      font-size: var(--bklog-font-action);
+      font-weight: 400;
+      color: var(--bk-text-caption);
+    }
+  }
+
+  .strategy-form {
+    .level-box {
+      width: 100%;
+      min-width: 0;
+    }
+
+    .t-form__label--top {
+      font-size: var(--bklog-font-body);
+      line-height: var(--bklog-line-height-body);
+      color: var(--bk-text-body);
+    }
+
+    .t-input-number {
+      width: 100%;
+    }
+
+    .t-form__controls > .t-tips {
+      margin: var(--bklog-space-8) 0 0;
+      line-height: var(--bklog-line-height-body);
+      color: var(--bk-text-caption);
+    }
+  }
+  .select-group {
+    width: 100%;
+    margin: 16px 0 12px 0;
+
+    .t-button {
+      width: 50%;
+    }
+  }
+
+  .increase-group {
+    margin-bottom: 4px;
+  }
+
+  .info-btn {
+    margin-left: 4px;
+    color: var(--bklog-brand-primary);
+    cursor: pointer;
+  }
+}
+
+.strategy-popover {
+  .operator {
+    margin-left: 6px;
+    color: var(--bklog-brand-primary);
+    cursor: pointer;
+  }
+}
+
+.strategy-create-groups {
+  .t-popup__content {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .t-select__dropdown-inner {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .groups-btn {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    min-height: var(--bklog-control-size-medium);
+    padding: 0 var(--bklog-space-16, 16px);
+    border-top: 1px solid var(--td-component-border);
+    background: var(--td-bg-color-component-disabled);
+    color: var(--td-text-color-secondary);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--td-bg-color-component);
+    }
+
+    .icon-plus-circle {
+      margin-right: 6px;
+      font-size: 16px;
+    }
+  }
+}

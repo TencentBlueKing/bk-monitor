@@ -399,7 +399,7 @@ class AuthenticationMiddleware(MiddlewareMixin):
 
         status, status_code, error_type = "error", 503, ""
         try:
-            if not unified:
+            if not unified and not tool.config_only:
                 tool_args = tool.normalize_standalone_args(tool_args)
             if tool.native_permission:
                 data = execute_native_tool(tool, tool_args, request)
@@ -427,6 +427,15 @@ class AuthenticationMiddleware(MiddlewareMixin):
         except Exception as exc:
             # 所有失败都必须带可读原因：校验、权限、平台业务异常透传自身消息，未知异常至少返回类型和 trace_id。
             error_type = type(exc).__name__
+            if not unified and tool.name == "preview_recording_rule":
+                from core.errors.recording_rule import RecordingRulePreviewError
+                from kernel_api.exceptions import api_exception_handler
+
+                if isinstance(exc, RecordingRulePreviewError):
+                    # 预解析业务错误按原接口约定返回 200 和结构化 errors，其余异常沿用 MCP 转换。
+                    response = api_exception_handler(exc, {"request": request})
+                    status_code, status = response.status_code, "invalid_params"
+                    return JsonResponse(response.data, status=status_code)
             status_code, status, message, data = build_mcp_error(
                 exc, get_mcp_trace_id(request), request.META.get("HTTP_X_BKAPI_REQUEST_ID", "")
             )
@@ -1077,17 +1086,29 @@ class AuthenticationMiddleware(MiddlewareMixin):
         backend_path = getattr(request, "path_info", request.path)
         if backend_path.startswith("/api/v4/ai_whale_mcp/"):
             return self._handle_ai_whale_mcp_auth(request, backend_path)
+
+        from kernel_api.unified_mcp.config import resolve_config_tool
+
+        # Match the registered backend path before login exemptions or alternate auth flows.
+        try:
+            config = resolve_config_tool(backend_path)
+        except Exception as exc:
+            log_mcp_event("routing_failed", request, level=logging.WARNING, error_type=type(exc).__name__)
+            return JsonResponse({"result": False, "message": "MCP routing is unavailable"}, status=503)
+        is_config = config is not None
+        if is_config and request.method != "POST":
+            return HttpResponseForbidden("Configuration operations require POST")
         is_application = is_application_read_route(request.method, backend_path)
         is_mcp_read = backend_path.startswith(MCP_READ_PREFIX)
         is_user_gateway = is_user_gateway_route(backend_path)
         use_apigw_auth = self.use_apigw_auth(request)
         if is_application and not use_apigw_auth:
             return HttpResponseForbidden("Application read APIs require an authenticated gateway application")
-        if is_user_gateway and not use_apigw_auth:
+        if (is_user_gateway or is_config) and not use_apigw_auth:
             return HttpResponseForbidden("User gateway APIs require an authenticated gateway user")
 
         # 登录豁免
-        if not is_application and not is_mcp_read and not is_user_gateway and getattr(view, "login_exempt", False):
+        if not (is_application or is_mcp_read or is_user_gateway or is_config) and getattr(view, "login_exempt", False):
             return None
 
         if use_apigw_auth:
@@ -1098,7 +1119,7 @@ class AuthenticationMiddleware(MiddlewareMixin):
                     log_mcp_event("gateway_auth_denied", request, level=logging.WARNING, reason="invalid_jwt")
                 return HttpResponseForbidden(error_message)
 
-            if is_user_gateway:
+            if is_user_gateway or is_config:
                 if "username" not in request.jwt.user:
                     return HttpResponseForbidden("Gateway user claims are incomplete")
             elif not is_application and ("app_code" not in request.jwt.app or "username" not in request.jwt.user):
@@ -1149,7 +1170,7 @@ class AuthenticationMiddleware(MiddlewareMixin):
 
         is_diagnostic = is_unified_diagnostic_route(request.method, request.path)
         try:
-            resolved_tool = None if is_application else resolve_readonly_tool(request.method, backend_path)
+            resolved_tool = config or (None if is_application else resolve_readonly_tool(request.method, backend_path))
         except Exception as exc:
             log_mcp_event("routing_failed", request, level=logging.WARNING, error_type=type(exc).__name__)
             return JsonResponse({"result": False, "message": "MCP routing is unavailable"}, status=503)
@@ -1158,7 +1179,7 @@ class AuthenticationMiddleware(MiddlewareMixin):
         if resolved_tool is not None or is_diagnostic:
             jwt_client = getattr(request, "jwt", None)
             if not (getattr(jwt_client, "is_valid", False) and jwt_client.user.get("verified") is True and username):
-                return HttpResponseForbidden("Read-only tools require a verified gateway user")
+                return HttpResponseForbidden("Monitor tools require a verified gateway user")
 
         # MCP权限校验（在用户认证完成后）
         if resolved_tool is not None or is_diagnostic or self.use_mcp_auth(request, app_code):

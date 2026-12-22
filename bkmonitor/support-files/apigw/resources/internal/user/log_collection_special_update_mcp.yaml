@@ -5,7 +5,21 @@ paths:
       description: >-
         Update a custom-report collector. Requires confirm=true and collector_config_name. Supports cleaning,
         storage, display, owner, target/sort fields and parent_index_set_ids. Omit parent_index_set_ids to keep
-        current membership; send [] to clear all parent groups. 更新自定义上报采集项，必须确认 confirm=true。支持更新清洗、存储、展示、授权用户、定位/排序字段及归属索引组；不传 parent_index_set_ids 保持不变，传 [] 清空全部归属组。
+        current membership. Send [] to clear all parent groups. Storage, cleaning, target and sort field changes
+        require storage_cluster_id. Omitted storage settings are preserved. Supply any settings that cannot
+        be read from the collector. To change cleaning, provide nonempty etl_config, etl_params and fields together.
+        If a cleaning template is bound, edit the template or unbind it before changing cleaning.
+        To reset to plain text, use update_log_collector_clean_config with etl_config=bk_log_text and fields=[].
+        On a switch to a non-tiered cluster, explicitly set allocation_min_days=0 if previously positive.
+        Omit sort_fields or target_fields to preserve them. Send [] to clear them.
+        更新自定义上报采集项，必须确认 confirm=true。更新存储、清洗、定位或排序字段时必须传 storage_cluster_id。
+        省略的存储参数沿用当前配置，无法读取的参数需显式指定。仅更新展示、授权用户或归属索引组时无需指定集群。
+        切换到不支持冷热分层的集群时，若原冷热生效天数大于 0，须确认后显式指定 allocation_min_days=0。
+        sort_fields 和 target_fields 未传时保持不变，传 [] 表示清空。
+        修改清洗配置须同时提交非空的 etl_config、etl_params 和 fields。已关联模板时，请修改模板或先解除关联。
+        如需恢复纯文本，请使用
+        update_log_collector_clean_config 完整替换，指定 etl_config=bk_log_text 和 fields=[]。
+        不传 parent_index_set_ids 保持不变，传 [] 清空全部归属组。
       tags:
       - log_collection_mcp
       requestBody:
@@ -46,16 +60,18 @@ paths:
                   description: ETL configuration type. 清洗类型。
                 etl_params:
                   type: object
+                  minProperties: 1
                   description: ETL parameters. 清洗参数。
                 fields:
                   type: array
+                  minItems: 1
                   items:
                     type: object
                   description: Cleaned field definitions. 清洗字段配置。
                 storage_cluster_id:
                   type: integer
                   minimum: 1
-                  description: Storage cluster ID. 存储集群ID。
+                  description: Required for storage, cleaning, target or sort changes. 修改存储、清洗、定位或排序字段时必填。
                 storage_cluster_type:
                   type: string
                   description: Storage cluster type. 存储集群类型。
@@ -120,6 +136,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
 
   /mcp/update_third_party_es/:
     post:
@@ -246,6 +263,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/update_bkdata_index_set/:
     post:
       operationId: update_bkdata_index_set
@@ -354,3 +372,4 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
