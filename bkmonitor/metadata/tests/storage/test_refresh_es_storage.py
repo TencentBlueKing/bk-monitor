@@ -14,6 +14,7 @@ from unittest import mock
 import elasticsearch5
 import pytest
 from dateutil import tz
+from django.core.cache.backends.locmem import LocMemCache
 from elasticsearch import NotFoundError
 from tenacity import RetryError
 
@@ -393,6 +394,217 @@ def test_update_index_v2(es_storage, mock_es_client, mocker):
     es_storage.es_client = mock_es_client
     es_storage.update_index_v2()
     es_storage.es_client.indices.delete.assert_any_call(index=EXPECTED_FUTURE_INDEX)
+
+
+@pytest.mark.parametrize("force_rotate", [False, True])
+@pytest.mark.parametrize("visible_docs", [0, 1])
+def test_rotation_keeps_index_bound_to_write_alias(es_storage, mocker, settings, visible_docs, force_rotate):
+    """字段变化触发轮转时，写别名指向的索引即使还查不到数据也不删，数据可能刚写入、还没 refresh"""
+    settings.ES_STORAGE_OFFSET_HOURS = 8
+    now = datetime(2024, 10, 16, 2, 0, tzinfo=tz.tzutc())
+    writing_index = "v2_2_bklog_test_rotation_20241016_0"
+    client = mock.Mock()
+    client.count.return_value = {"count": visible_docs}
+    client.indices.get_alias.return_value = {
+        writing_index: {
+            "aliases": {
+                "write_20241015_2_bklog_test_rotation": {},
+                "write_20241016_2_bklog_test_rotation": {},
+                "2_bklog_test_rotation_20241016_read": {},
+            }
+        }
+    }
+    es_storage.es_client = client
+    es_storage.current_index_info = mock.Mock(
+        return_value={"index_version": "v2", "datetime_object": now.replace(hour=0), "index": 0, "size": 0}
+    )
+    es_storage.is_mapping_same = mock.Mock(return_value=False)
+    es_storage._create_index_with_retry = mock.Mock(return_value={"acknowledged": True})
+    mocker.patch.object(es_storage, "refresh_from_db")
+
+    with mock.patch.object(ESStorage, "now", new_callable=mock.PropertyMock, return_value=now):
+        assert es_storage.update_index_v2(force_rotate=force_rotate) is True
+
+    client.indices.delete.assert_not_called()
+    es_storage._create_index_with_retry.assert_called_once_with("v2_2_bklog_test_rotation_20241016_1")
+
+
+@pytest.mark.parametrize("force_rotate,created", [(False, []), (True, ["v2_2_bklog_test_rotation_20241016_1"])])
+def test_rotation_waits_for_index_without_alias(es_storage, mocker, force_rotate, created):
+    """上一轮建的索引还没绑定别名时不再新建，强制轮转除外"""
+    now = datetime(2024, 10, 16, 2, 0, tzinfo=tz.tzutc())
+    client = mock.Mock()
+    client.count.return_value = {"count": 0}
+    client.indices.get_alias.return_value = {"v2_2_bklog_test_rotation_20241016_0": {"aliases": {}}}
+    es_storage.es_client = client
+    es_storage.current_index_info = mock.Mock(
+        return_value={"index_version": "v2", "datetime_object": now.replace(hour=0), "index": 0, "size": 0}
+    )
+    es_storage.is_mapping_same = mock.Mock(return_value=False)
+    es_storage._create_index_with_retry = mock.Mock(return_value={"acknowledged": True})
+    mocker.patch.object(es_storage, "refresh_from_db")
+
+    with mock.patch.object(ESStorage, "now", new_callable=mock.PropertyMock, return_value=now):
+        es_storage.update_index_v2(force_rotate=force_rotate)
+
+    client.indices.delete.assert_not_called()
+    assert [call.args[0] for call in es_storage._create_index_with_retry.call_args_list] == created
+
+
+class DocsES:
+    """按索引保存别名、已可见和还没 refresh 的数据条数、失败的分片数"""
+
+    def __init__(self, indexes):
+        self.data = {
+            name: {"aliases": [], "visible": 0, "pending": 0, "failed_shards": 0, "refresh_failed": 0} | info
+            for name, info in indexes.items()
+        }
+        self.indices = self
+        self.refreshed = []
+
+    def _shards(self, index):
+        # 没有可用副本的分片只体现在 successful 小于 total，不计入 failed
+        return {"total": 3, "successful": 3 - self.data[index]["failed_shards"], "failed": 0}
+
+    def get_alias(self, index):
+        return {name: {"aliases": dict.fromkeys(info["aliases"], {})} for name, info in self.data.items()}
+
+    def refresh(self, index):
+        self.refreshed.append(index)
+        if self.data[index]["refresh_failed"]:
+            return {"_shards": self._shards(index) | {"failed": self.data[index]["refresh_failed"]}}
+        self.data[index]["visible"] += self.data[index]["pending"]
+        self.data[index]["pending"] = 0
+        return {"_shards": self._shards(index)}
+
+    def count(self, index):
+        return {"count": self.data[index]["visible"], "_shards": self._shards(index)}
+
+    def delete_alias(self, index, name):
+        for alias in name.split(","):
+            self.data[index]["aliases"].remove(alias)
+
+    def delete(self, index):
+        if self.data[index].get("snapshotting"):
+            raise RuntimeError("Cannot delete indices that are being snapshotted")
+        del self.data[index]
+
+
+PREVIOUS_DAY_INDEX = "v2_2_bklog_test_rotation_20241015_0"
+REPLACED_INDEX = "v2_2_bklog_test_rotation_20241016_9"
+LATEST_INDEX = "v2_2_bklog_test_rotation_20241016_10"
+READ_ALIAS = "2_bklog_test_rotation_20241016_read"
+WRITE_ALIAS = "write_20241016_2_bklog_test_rotation"
+
+
+@pytest.fixture
+def clean_rounds(es_storage, mocker):
+    """返回 run(client, 秒数)：在第几秒执行一轮清理"""
+    es_storage.retention = 7
+    mocker.patch.object(es_storage, "can_delete", return_value=True)
+    mocker.patch("metadata.models.storage.cache", LocMemCache("test_clean_replaced_empty_index", {}))
+    clock = mocker.patch("metadata.models.storage.time")
+    now = datetime(2024, 10, 16, 10, 0, tzinfo=tz.tzutc())
+    mocker.patch.object(ESStorage, "now", new_callable=mock.PropertyMock, return_value=now)
+
+    def run(client, seconds):
+        es_storage.es_client = client
+        clock.time.return_value = 1_000_000 + seconds
+        assert es_storage.clean_index_v2() is True
+        return set(client.data)
+
+    yield run
+    LocMemCache("test_clean_replaced_empty_index", {}).clear()
+
+
+def _replaced_es(**replaced):
+    return DocsES(
+        {
+            PREVIOUS_DAY_INDEX: {"aliases": ["2_bklog_test_rotation_20241015_read"]},
+            REPLACED_INDEX: {"aliases": [READ_ALIAS]} | replaced,
+            LATEST_INDEX: {"aliases": [READ_ALIAS, WRITE_ALIAS]},
+        }
+    )
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_replaced_empty_index_is_deleted_after_writes_finish(clean_rounds):
+    # 两轮可能紧挨着执行，要按写别名切走的时长算，不能按轮次算
+    client = _replaced_es()
+    everything = {PREVIOUS_DAY_INDEX, REPLACED_INDEX, LATEST_INDEX}
+    assert clean_rounds(client, 0) == everything
+    assert clean_rounds(client, 5) == everything
+    assert clean_rounds(client, 599) == everything
+    # 最新索引、前一天的索引即使为空也不动
+    assert clean_rounds(client, 600) == {PREVIOUS_DAY_INDEX, LATEST_INDEX}
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize(
+    "replaced",
+    [
+        # 写别名还没切走，或者用户自己绑了别名，都可能还在写
+        {"aliases": [READ_ALIAS, WRITE_ALIAS]},
+        {"aliases": [READ_ALIAS, "user_alias"]},
+        # 前一天的写别名还在，迟到的数据会写进来
+        {"aliases": [READ_ALIAS, "write_20241015_2_bklog_test_rotation"]},
+        {"visible": 1},
+        # 数据已写入但还没 refresh，直接 count 是 0
+        {"pending": 1},
+        {"pending": 1, "refresh_failed": 1},
+        # 有分片没返回，count 为 0 不代表没有数据
+        {"failed_shards": 1},
+        # ES 拒绝删除正在做快照的索引，不能影响后面的清理
+        {"snapshotting": True},
+    ],
+)
+def test_replaced_index_is_kept_when_it_may_have_data(clean_rounds, replaced):
+    client = _replaced_es(**replaced)
+    for seconds in (0, 900, 1800):
+        assert clean_rounds(client, seconds) == {PREVIOUS_DAY_INDEX, REPLACED_INDEX, LATEST_INDEX}
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_wait_restarts_after_write_alias_is_bound_again(clean_rounds):
+    client = _replaced_es()
+    clean_rounds(client, 0)
+    client.data[REPLACED_INDEX]["aliases"].append(WRITE_ALIAS)
+    clean_rounds(client, 300)
+    client.data[REPLACED_INDEX]["aliases"].remove(WRITE_ALIAS)
+    for seconds in (700, 1299):
+        assert REPLACED_INDEX in clean_rounds(client, seconds)
+    assert REPLACED_INDEX not in clean_rounds(client, 1300)
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_deleted_index_is_skipped_by_expired_alias_cleanup(clean_rounds, mocker):
+    # 按天切分的表不一定每天建索引：10-16 建的索引到 10-24 时，10-16 的读别名已过期、10-24 的还没有
+    client = _replaced_es()
+    for index in (REPLACED_INDEX, LATEST_INDEX):
+        client.data[index]["aliases"].append("2_bklog_test_rotation_20241024_read")
+    clean_rounds(client, 0)
+    now = datetime(2024, 10, 24, 10, 0, tzinfo=tz.tzutc())
+    mocker.patch.object(ESStorage, "now", new_callable=mock.PropertyMock, return_value=now)
+
+    assert clean_rounds(client, 900) == {LATEST_INDEX}
+    assert client.data[LATEST_INDEX]["aliases"] == ["2_bklog_test_rotation_20241024_read"]
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_latest_index_waiting_for_alias_is_kept(clean_rounds):
+    # 新索引还没就绪、没有别名时，正在写的是旧索引，两个都不能删
+    client = _replaced_es(aliases=[READ_ALIAS, WRITE_ALIAS])
+    client.data[LATEST_INDEX]["aliases"] = []
+    for seconds in (0, 900):
+        assert clean_rounds(client, seconds) == {PREVIOUS_DAY_INDEX, REPLACED_INDEX, LATEST_INDEX}
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_sliced_indexes_with_data_are_not_refreshed(clean_rounds):
+    client = _replaced_es(visible=1)
+    clean_rounds(client, 0)
+    clean_rounds(client, 900)
+    assert client.refreshed == []
 
 
 def test_filter_reallocate_index_list():

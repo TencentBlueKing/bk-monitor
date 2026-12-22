@@ -444,6 +444,11 @@ DB_DUPLICATE_ID = 1062
 # ES别名延迟过期时间
 ES_ALIAS_EXPIRED_DELAY_DAYS = 1
 
+# 被替换的空索引要等写别名切走多久才能删除，留出时间让切换前发出的写入请求结束
+ES_REPLACED_INDEX_KEEP_SECONDS = 600
+# 首次发现时间的缓存时长。缓存丢失只会重新计时，晚一点删除
+ES_REPLACED_INDEX_CACHE_SECONDS = 24 * 60 * 60
+
 # 无rt表但需要注册gse的data_ids
 NEED_REFRESH_DATA_IDS = [1000, 1100000]
 
