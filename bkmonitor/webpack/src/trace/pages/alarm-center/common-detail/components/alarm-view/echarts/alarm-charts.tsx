@@ -563,10 +563,10 @@ export default defineComponent({
     };
 
     /**
-     * @description 图表series处理：事件散点保持原色，指标曲线按 time_offset 赋互异颜色
+     * @description 事件散点和柱状图沿用各自的配色，指标曲线按 time_offset 分配颜色
      */
     const formatterSeries = seriesList => {
-      const offsetSeenCount = new Map<string, number>();
+      const usedOffsets = new Set<string>();
       let extraColorIndex = 0;
       const nextExtraColor = () => {
         const color = ALARM_SERIES_EXTRA_COMPARE_COLORS[extraColorIndex % ALARM_SERIES_EXTRA_COMPARE_COLORS.length];
@@ -579,21 +579,17 @@ export default defineComponent({
           if (series.alias === 'alertEventTs') return formatterEventScatterSeries(series);
 
           const timeOffset = getAlarmSeriesTimeOffset(series);
-          const seenCount = offsetSeenCount.get(timeOffset) ?? 0;
-          offsetSeenCount.set(timeOffset, seenCount + 1);
-
-          let nextSeries = series;
-          if (timeOffset === 'current') {
-            nextSeries = formatterGraphQueryCurrentSeries(series);
-            // 事件/日志当前柱状图保持既有蓝色与异常点红色，避免图例变紫、柱体仍蓝
-            if (isEventOrLogAlarm.value && nextSeries?.type === 'bar') {
-              return nextSeries;
-            }
+          // 关联告警也会返回柱状图，不能占用同一偏移下首条折线的颜色。
+          if (series.type === 'bar') {
+            return timeOffset === 'current' ? formatterGraphQueryCurrentSeries(series) : series;
           }
 
           const baseColor = resolveAlarmSeriesBaseColor(timeOffset);
-          const color = baseColor && seenCount === 0 ? baseColor : nextExtraColor();
-          return applyAlarmSeriesColor(nextSeries, color);
+          if (baseColor && !usedOffsets.has(timeOffset)) {
+            usedOffsets.add(timeOffset);
+            return applyAlarmSeriesColor(series, baseColor);
+          }
+          return applyAlarmSeriesColor(series, nextExtraColor());
         })
         .filter(Boolean);
     };
