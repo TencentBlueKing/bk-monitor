@@ -38,6 +38,15 @@ export interface IDocLinkData {
   value: string;
 }
 
+export interface IRumRuntimeConfig {
+  enabled?: boolean;
+  endpoint?: string;
+  /** 由当前部署环境提供给业务应用的上报地址，独立于监控平台自身的 endpoint。 */
+  platform_endpoint?: string;
+  sdk?: string;
+  token?: string;
+}
+
 // 项目空间
 export interface ISpaceItem {
   bk_biz_id: number;

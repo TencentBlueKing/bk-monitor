@@ -54,6 +54,7 @@ window.rum = {
   enabled: \${BKAPP_RUM_ENABLED},
   sdk: "\${BKAPP_RUM_SDK}",
   endpoint: "\${BKAPP_RUM_ENDPOINT}",
+  platform_endpoint: "\${BKAPP_RUM_PLATFORM_ENDPOINT | n,escapejs}",
   token: "\${BKAPP_RUM_TOKEN}",
 }
 window.username = "\${request.user.username | n,escapejs}"

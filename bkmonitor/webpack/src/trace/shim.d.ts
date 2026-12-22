@@ -29,7 +29,7 @@ import type i18n from './i18n/i18n';
 import 'vue/dist/vue.d.ts';
 import 'vue/jsx.d.ts';
 
-import type { IBizItem, ISpaceItem } from './typings';
+import type { IBizItem, IRumRuntimeConfig, ISpaceItem } from './typings';
 import type { Dayjs } from 'dayjs';
 import type { querySpaceDirectory } from 'monitor-common/utils/space-directory';
 import type { Vue3WewebData } from 'monitor-pc/types/weweb/weweb';
@@ -75,6 +75,7 @@ declare global {
     mainComponent: any;
     querySpaceDirectory?: typeof querySpaceDirectory;
     rawWindow?: Window;
+    rum?: IRumRuntimeConfig;
     site_url: string;
     source_app: string;
     space_access?: 'allowed' | 'denied' | 'error' | 'not_found';
