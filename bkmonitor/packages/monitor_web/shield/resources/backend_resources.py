@@ -47,7 +47,11 @@ from core.drf_resource.base import Resource
 from core.errors.shield import DuplicateQuickShieldError, ShieldNotExist
 from fta_web.alert.handlers.base import AlertDimensionFormatter
 from monitor_web.alert_events.resources import EventDimensionMixin
-from monitor_web.shield.serializers import SHIELD_SERIALIZER, DimensionConditionSlz
+from monitor_web.shield.serializers import (
+    SHIELD_SERIALIZER,
+    DimensionConditionSlz,
+    validate_shield_dimension_conditions,
+)
 from monitor_web.shield.utils import ShieldDetectManager
 
 
@@ -557,6 +561,9 @@ class EditShieldResource(Resource):
             child=DimensionConditionSlz(required=True),
             label="告警屏蔽维度条件（可选）",
         )
+
+        def validate_dimension_conditions(self, value):
+            return validate_shield_dimension_conditions(value)
 
     def perform_request(self, data):
         try:

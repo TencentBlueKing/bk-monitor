@@ -987,14 +987,26 @@ class EvaluateShieldCoverageResource(Resource):
         now_dt = timezone.now()
 
         read_partial = False
-        alerts = []
+        found_by_id: dict[str, AlertDocument] = {}
+        cross_biz_ids: set[str] = set()
         if alert_ids:
             try:
                 raw_alerts = AlertDocument.mget(ids=alert_ids)
-                alerts = [a for a in raw_alerts if a is not None and self._is_alert_in_biz(a, bk_biz_id)]
+                for a in raw_alerts:
+                    if a is None:
+                        continue
+                    if self._is_alert_in_biz(a, bk_biz_id):
+                        found_by_id[str(a.id)] = a
+                    else:
+                        cross_biz_ids.add(str(a.id))
             except Exception as exc:
                 read_partial = True
                 logger.warning("[issue-followup] mget alerts in evaluate_shield_coverage failed: %s", exc)
+
+        alerts = [found_by_id[aid] for aid in alert_ids if aid in found_by_id]
+        missing_alert_ids = [aid for aid in alert_ids if aid not in found_by_id and aid not in cross_biz_ids]
+        if missing_alert_ids:
+            read_partial = True
 
         active_matchers: list[tuple[int, AlertShieldObj]] = []
         matcher_failed = False
@@ -1058,13 +1070,28 @@ class EvaluateShieldCoverageResource(Resource):
                 }
             )
 
+        for missing_id in missing_alert_ids:
+            unknown_alert_ids.append(missing_id)
+            alerts_coverage.append(
+                {
+                    "alert_id": missing_id,
+                    "strategy_id": 0,
+                    "alert_name": "",
+                    "effective_shield_status": "unknown",
+                    "is_shielded_by_issue_rules": False,
+                    "is_shielded_by_other_rules": False,
+                    "matched_issue_shield_ids": [],
+                    "matched_other_shield_ids": [],
+                }
+            )
+
         return {
             "bk_biz_id": bk_biz_id,
             "read_partial": read_partial,
             "shield_covered_alerts": shield_covered_alerts,
             "alerts_coverage": alerts_coverage,
             "summary": {
-                "total_alerts": len(alerts),
+                "total_alerts": len(alerts_coverage),
                 "covered_count": covered_count,
                 "uncovered_alert_ids": uncovered_alert_ids,
                 "unknown_alert_ids": unknown_alert_ids,

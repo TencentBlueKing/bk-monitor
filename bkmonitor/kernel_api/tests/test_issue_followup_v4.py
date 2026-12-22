@@ -216,3 +216,52 @@ class TestKernelIssueFollowUpV4:
 
         sched = IssueReminderSchedule.objects.get(issue_id=member_doc.id)
         assert sched.is_active is False
+
+
+class TestEvaluateShieldCoverageDegrade:
+    """Gap 2: EvaluateShieldCoverageResource 在 mget 异常或漏返告警时必须以 unknown 保留而非静默丢弃。"""
+
+    def test_mget_exception_returns_unknown_for_all_requested_alerts(self):
+        with mock.patch("bkmonitor.documents.alert.AlertDocument.mget", side_effect=RuntimeError("es timeout")):
+            resp = EvaluateShieldCoverageResource().request(
+                bk_biz_id=2,
+                alert_ids=["a-1", "a-2"],
+                issue_shield_ids=[101],
+            )
+        assert resp["read_partial"] is True
+        assert resp["summary"]["total_alerts"] == 2
+        assert resp["summary"]["covered_count"] == 0
+        assert resp["summary"]["uncovered_alert_ids"] == []
+        assert resp["summary"]["unknown_alert_ids"] == ["a-1", "a-2"]
+        assert [c["effective_shield_status"] for c in resp["alerts_coverage"]] == ["unknown", "unknown"]
+
+    def test_mget_partial_miss_preserves_missing_as_unknown_and_drops_cross_biz(self):
+        in_biz_alert = SimpleNamespace(
+            id="a-ok",
+            strategy_id=10,
+            alert_name="OK Alert",
+            event=SimpleNamespace(bk_biz_id=2),
+        )
+        cross_biz_alert = SimpleNamespace(
+            id="a-cross",
+            strategy_id=20,
+            alert_name="Other Biz",
+            event=SimpleNamespace(bk_biz_id=99),
+        )
+        with (
+            mock.patch("bkmonitor.documents.alert.AlertDocument.mget", return_value=[in_biz_alert, cross_biz_alert]),
+            mock.patch("bkmonitor.models.base.Shield.objects.filter") as mock_filter,
+        ):
+            mock_filter.return_value.order_by.return_value = []
+            resp = EvaluateShieldCoverageResource().request(
+                bk_biz_id=2,
+                alert_ids=["a-ok", "a-missing", "a-cross"],
+                issue_shield_ids=[],
+            )
+        assert resp["read_partial"] is True
+        assert resp["summary"]["total_alerts"] == 2
+        assert resp["summary"]["uncovered_alert_ids"] == ["a-ok"]
+        assert resp["summary"]["unknown_alert_ids"] == ["a-missing"]
+        returned_ids = [c["alert_id"] for c in resp["alerts_coverage"]]
+        assert returned_ids == ["a-ok", "a-missing"]
+        assert "a-cross" not in returned_ids

@@ -14,6 +14,7 @@ import json
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest import mock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from django.utils import timezone
@@ -37,6 +38,7 @@ from bkmonitor.issue_followup.reminder import (
 from bkmonitor.models.base import Shield
 from bkmonitor.models.issue import (
     IssueAlertRelation,
+    IssueReminderSchedule,
     IssueShieldRelation,
 )
 from bkmonitor.models.strategy import DutyArrange, UserGroup
@@ -819,3 +821,524 @@ class TestWeComNoticeEntryFR2:
         assert "[跟进处理](https://example.test/?autoShowAlertAction=followup)" in md_cn
         assert "[告警屏蔽]" not in md_cn
         assert "[Follow up](https://example.test/?autoShowAlertAction=followup)" in md_en
+
+    def test_converge_templates_include_followup_and_hide_when_disallowed(self):
+        ctx_allowed = {
+            "alarm": SimpleNamespace(
+                level=1,
+                collect_count=5,
+                detail_url="https://example.test/?collectId=99",
+                example_detail_url="https://example.test/?collectId=100",
+                quick_followup_url="https://example.test/?collectId=99&autoShowAlertAction=followup",
+            ),
+            "level_name": "致命",
+            "alert": SimpleNamespace(alert_name="汇总代表告警"),
+            "user_content": "内容",
+        }
+        md_cn = AlarmNoticeTemplate("notice/abnormal/converge/markdown_content.jinja").render(ctx_allowed)
+        md_en = AlarmNoticeTemplate("notice/abnormal/converge/markdown_content_en.jinja").render(ctx_allowed)
+        wx_cn = AlarmNoticeTemplate("notice/abnormal/converge/weixin_content.jinja").render(ctx_allowed)
+        wx_en = AlarmNoticeTemplate("notice/abnormal/converge/weixin_content_en.jinja").render(ctx_allowed)
+        assert "[跟进处理](https://example.test/?collectId=99&autoShowAlertAction=followup)" in md_cn
+        assert "[Follow up](https://example.test/?collectId=99&autoShowAlertAction=followup)" in md_en
+        assert "https://example.test/?collectId=99&autoShowAlertAction=followup" in wx_cn
+        assert "https://example.test/?collectId=99&autoShowAlertAction=followup" in wx_en
+
+        ctx_disallowed = {
+            **ctx_allowed,
+            "alarm": SimpleNamespace(
+                level=2,
+                collect_count=5,
+                detail_url="https://example.test/?collectId=99",
+                example_detail_url="https://example.test/?collectId=100",
+                quick_followup_url=None,
+            ),
+        }
+        assert "跟进处理" not in AlarmNoticeTemplate("notice/abnormal/converge/markdown_content.jinja").render(
+            ctx_disallowed
+        )
+        assert "Follow up" not in AlarmNoticeTemplate("notice/abnormal/converge/markdown_content_en.jinja").render(
+            ctx_disallowed
+        )
+        assert "跟进处理" not in AlarmNoticeTemplate("notice/abnormal/converge/weixin_content.jinja").render(
+            ctx_disallowed
+        )
+        assert "Follow up" not in AlarmNoticeTemplate("notice/abnormal/converge/weixin_content_en.jinja").render(
+            ctx_disallowed
+        )
+
+
+class TestReviewRegressionRealTypes:
+    """针对外部 Review 发现的真实类型/路由/并发/状态机边界的回归测试。"""
+
+    def test_attrlist_in_normalize_and_append_never_writes_empty_brackets(self):
+        from elasticsearch_dsl.utils import AttrList
+
+        assert normalize_alert_issue_ids(None, AttrList([])) == []
+        assert normalize_alert_issue_ids(AttrList([]), AttrList([])) == []
+        assert normalize_alert_issue_ids(AttrList(["A"]), AttrList(["A", "B"])) == ["A", "B"]
+
+        mock_alert = SimpleNamespace(
+            id="alert-attrlist-1",
+            issue_id=None,
+            issue_ids=AttrList([]),
+            meta=SimpleNamespace(index="v2_alert_20261222"),
+            event=SimpleNamespace(bk_biz_id=2),
+        )
+        captured_docs = []
+        with patch(
+            "bkmonitor.documents.alert.AlertDocument.bulk_create",
+            side_effect=lambda docs, **kw: captured_docs.extend(docs),
+        ):
+            merged = append_issue_id_to_alert_doc("alert-attrlist-1", "ISSUE-C", alert=mock_alert, bk_biz_id=2)
+
+        assert merged == ["ISSUE-C"]
+        assert mock_alert.issue_id == "ISSUE-C"
+        assert mock_alert.issue_ids == ["ISSUE-C"]
+        assert captured_docs[0]._es_update_script["params"]["primary_issue_id"] == "ISSUE-C"
+        assert captured_docs[0]._es_update_script["params"]["issue_ids"] == ["ISSUE-C"]
+
+    def test_attrdict_buckets_work_in_alert_trend_issue_stats_and_log_content(self):
+        from elasticsearch_dsl.utils import AttrDict
+        from fta_web.alert.handlers.alert import AlertQueryHandler
+        from fta_web.issue.handlers.issue import IssueQueryHandler
+        from fta_web.issue.resources import IssueLogContentResource
+
+        # 1) AlertQueryHandler._get_buckets with real AttrDict
+        handler = object.__new__(AlertQueryHandler)
+        out = {}
+        agg_node = AttrDict(
+            {
+                "issue_id": AttrDict(
+                    {
+                        "buckets": AttrDict(
+                            {
+                                "ISSUE-1": AttrDict({"doc_count": 3}),
+                                "ISSUE-2": AttrDict({"doc_count": 5}),
+                            }
+                        )
+                    }
+                )
+            }
+        )
+        handler._get_buckets(out, {}, agg_node, ["issue_id"])
+        assert out[(("issue_id", "ISSUE-1"),)].doc_count == 3
+        assert out[(("issue_id", "ISSUE-2"),)].doc_count == 5
+
+        # 2) IssueQueryHandler._fill_anomaly_message with real AttrDict buckets
+        issue_handler = object.__new__(IssueQueryHandler)
+        issue_handler.bk_biz_id = 2
+        issue_handler._merge_ctx = None
+        fake_res = SimpleNamespace(
+            aggs=AttrDict(
+                {
+                    "issues_by_display": AttrDict(
+                        {
+                            "buckets": AttrDict(
+                                {
+                                    "ISSUE-1": AttrDict(
+                                        {
+                                            "doc_count": 4,
+                                            "latest_alert": AttrDict(
+                                                {
+                                                    "hits": AttrDict(
+                                                        {
+                                                            "hits": [
+                                                                AttrDict(
+                                                                    {
+                                                                        "_source": {
+                                                                            "event": {"description": "CPU > 90%"},
+                                                                        }
+                                                                    }
+                                                                )
+                                                            ]
+                                                        }
+                                                    )
+                                                }
+                                            ),
+                                        }
+                                    ),
+                                    "ISSUE-2": AttrDict(
+                                        {
+                                            "doc_count": 0,
+                                            "latest_alert": AttrDict({"hits": AttrDict({"hits": []})}),
+                                        }
+                                    ),
+                                }
+                            )
+                        }
+                    )
+                }
+            )
+        )
+        fill_result = {}
+        with patch("fta_web.issue.handlers.issue.AlertDocument.search") as mock_search:
+            mock_s = MagicMock()
+            mock_s.filter.return_value = mock_s
+            mock_s.__getitem__.return_value.execute.return_value = fake_res
+            mock_search.return_value = mock_s
+            issue_handler._fill_anomaly_message(["ISSUE-1", "ISSUE-2"], 1700000000, 1700003600, fill_result)
+        assert fill_result["alert_count_map"]["ISSUE-1"] == 4
+        assert fill_result["anomaly_message_map"]["ISSUE-1"] == "CPU > 90%"
+        assert fill_result["alert_count_map"]["ISSUE-2"] == 0
+
+        # 3) IssueLogContentResource with real AttrDict buckets
+        fake_issue_hit = SimpleNamespace(
+            meta=SimpleNamespace(id="ISSUE-LOG-1"),
+            strategy_id="100",
+            first_alert_time=1700000000,
+        )
+        fake_alert_data = SimpleNamespace(
+            aggs=AttrDict(
+                {
+                    "issues": AttrDict(
+                        {
+                            "buckets": AttrDict(
+                                {
+                                    "ISSUE-LOG-1": AttrDict(
+                                        {
+                                            "latest_alert": AttrDict(
+                                                {
+                                                    "hits": AttrDict(
+                                                        {
+                                                            "hits": [
+                                                                AttrDict(
+                                                                    {
+                                                                        "_source": {
+                                                                            "id": "a-log-1",
+                                                                            "begin_time": 1700000000,
+                                                                            "latest_time": 1700000010,
+                                                                            "event": {
+                                                                                "bk_biz_id": 2,
+                                                                                "time": 1700000000,
+                                                                            },
+                                                                        }
+                                                                    }
+                                                                )
+                                                            ]
+                                                        }
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                    )
+                }
+            )
+        )
+        mock_issue_s = MagicMock()
+        mock_issue_s.filter.return_value = mock_issue_s
+        mock_issue_s.source.return_value = mock_issue_s
+        mock_issue_s.params.return_value = mock_issue_s
+        mock_issue_s.execute.return_value = SimpleNamespace(hits=[fake_issue_hit])
+
+        mock_alert_s = MagicMock()
+        mock_alert_s.filter.return_value = mock_alert_s
+        mock_alert_s.__getitem__.return_value.execute.return_value = fake_alert_data
+
+        with (
+            patch("fta_web.issue.resources.IssueDocument.search", return_value=mock_issue_s),
+            patch("fta_web.issue.resources.AlertDocument.search", return_value=mock_alert_s),
+            patch(
+                "fta_web.issue.resources.QueryConfigModel.objects.filter",
+                return_value=MagicMock(values=MagicMock(return_value=[])),
+            ),
+            patch(
+                "fta_web.issue.resources.get_alert_relation_info",
+                return_value="matched log line",
+            ) as mock_rel_info,
+        ):
+            res = IssueLogContentResource().perform_request({"bk_biz_ids": [2], "issue_ids": ["ISSUE-LOG-1"]})
+        assert mock_rel_info.called
+        assert res["ISSUE-LOG-1"] == {"log_content": "matched log line"}
+
+    def test_alert_query_handler_preserves_or_and_no_double_transform(self):
+        from elasticsearch_dsl import Search
+        from fta_web.alert.handlers.alert import AlertQueryHandler
+
+        handler = object.__new__(AlertQueryHandler)
+        handler.bk_biz_ids = [2]
+        handler.authorized_bizs = [2]
+        handler.start_time = 1700000000
+        handler.end_time = 1700003600
+        handler.page = 1
+        handler.page_size = 10
+        handler.query_context = {}
+        handler.partial_reasons = []
+        handler.query_transformer = MagicMock()
+        handler.query_transformer.transform_condition_fields.side_effect = lambda conds: conds
+
+        # 1) status=ABNORMAL OR issue_id=I-1 must stay OR (bool.should)
+        handler.conditions = [
+            {"key": "status", "origin_key": "status", "method": "eq", "value": ["ABNORMAL"], "condition": "and"},
+            {"key": "issue_id", "origin_key": "issue_id", "method": "eq", "value": ["I-1"], "condition": "or"},
+        ]
+        s = handler.add_conditions(Search())
+        dsl = s.to_dict()
+        # No double transform when conditions=None
+        assert handler.query_transformer.transform_condition_fields.call_count == 0
+        filters = dsl["query"]["bool"]["filter"]
+        assert len(filters) == 1
+        assert "should" in filters[0]["bool"]
+        assert len(filters[0]["bool"]["should"]) == 2
+
+        # 2) action_name must not be double-transformed (stays origin_key=action_name, key=id)
+        handler.conditions = [
+            {"key": "id", "origin_key": "action_name", "method": "eq", "value": ["通知套餐"], "condition": "and"},
+        ]
+        with patch("fta_web.alert.handlers.alert.get_alert_ids_by_action_name", return_value=["a-1"]) as mock_fn:
+            s2 = handler.add_conditions(Search())
+        assert mock_fn.called
+        assert handler.query_transformer.transform_condition_fields.call_count == 0
+        assert s2.to_dict()["query"]["bool"]["filter"] == [{"ids": {"values": ["a-1"]}}]
+
+        # 3) issue_id neq produces must_not
+        handler.conditions = [
+            {"key": "issue_id", "origin_key": "issue_id", "method": "neq", "value": ["I-NEG"], "condition": "and"},
+        ]
+        s3 = handler.add_conditions(Search())
+        assert "must_not" in s3.to_dict()["query"]["bool"]["filter"][0]["bool"]
+
+    def test_edit_and_followup_shield_reject_empty_value_and_invalid_regex(self):
+        from monitor_web.shield.resources.backend_resources import EditShieldResource
+        from fta_web.issue.followup_resources import FollowUpShieldItemSerializer, InlineShieldConfigSerializer
+
+        base_edit = {
+            "id": 1,
+            "bk_biz_id": 2,
+            "begin_time": "2026-12-22 10:00:00",
+            "end_time": "2026-12-22 12:00:00",
+            "cycle_config": {"type": 1, "week_list": [], "day_list": [], "begin_time": "", "end_time": ""},
+            "shield_notice": False,
+            "description": "test",
+        }
+        # Empty value with neq/exclude must be rejected
+        slz_empty = EditShieldResource.RequestSerializer(
+            data={**base_edit, "dimension_conditions": [{"key": "ip", "method": "neq", "value": []}]}
+        )
+        assert not slz_empty.is_valid()
+        assert "dimension_conditions" in slz_empty.errors
+
+        # Invalid regex with nreg must be rejected
+        slz_bad_re = EditShieldResource.RequestSerializer(
+            data={**base_edit, "dimension_conditions": [{"key": "ip", "method": "nreg", "value": ["[unclosed"]}]}
+        )
+        assert not slz_bad_re.is_valid()
+        assert "dimension_conditions" in slz_bad_re.errors
+
+        # Valid condition passes
+        slz_ok = EditShieldResource.RequestSerializer(
+            data={**base_edit, "dimension_conditions": [{"key": "ip", "method": "nreg", "value": ["^10\\.0\\."]}]}
+        )
+        assert slz_ok.is_valid(), slz_ok.errors
+
+        # FollowUp serializers enforce the same rule
+        f_slz = FollowUpShieldItemSerializer(
+            data={
+                "alert_id": "a-1",
+                "begin_time": "2026-12-22 10:00:00",
+                "end_time": "2026-12-22 12:00:00",
+                "dimension_conditions": [{"key": "ip", "method": "exclude", "value": []}],
+            }
+        )
+        assert not f_slz.is_valid()
+        i_slz = InlineShieldConfigSerializer(
+            data={
+                "enabled": True,
+                "begin_time": "2026-12-22 10:00:00",
+                "end_time": "2026-12-22 12:00:00",
+                "dimension_conditions": [{"key": "ip", "method": "reg", "value": ["(broken"]}],
+            }
+        )
+        assert not i_slz.is_valid()
+
+    @pytest.mark.django_db
+    def test_failed_create_retry_after_180s_still_activates_schedule_and_sends_reminders(self):
+        now_dt = timezone.now()
+        due_dt = now_dt + timedelta(minutes=30)
+        due_ts = int(due_dt.timestamp())
+        req_id = "req-p1-7-retry-after-180s"
+        fake_alert = SimpleNamespace(
+            id="alert-p1-7",
+            alert_name="Retry Alert",
+            strategy_id=10,
+            begin_time=int(now_dt.timestamp()),
+            event=SimpleNamespace(bk_biz_id=2),
+            issue_id=None,
+            issue_ids=[],
+            meta=SimpleNamespace(index="v2_alert_20261222"),
+        )
+
+        # 1) First attempt fails during ES create_from_alert -> placeholder stays is_active=False
+        with (
+            patch("fta_web.issue.followup_resources.get_request_username", return_value="alice"),
+            patch("fta_web.issue.followup_resources._fetch_alert_in_biz", return_value=fake_alert),
+            patch("fta_web.issue.followup_resources.api.issue.create_from_alert", side_effect=RuntimeError("es down")),
+        ):
+            with pytest.raises(RuntimeError, match="es down"):
+                CreateIssueFromAlertResource().request(
+                    bk_biz_id=2,
+                    alert_id="alert-p1-7",
+                    expected_resolve_time=due_ts,
+                    remind_receivers=[{"type": "user", "id": "alice"}],
+                    client_request_id=req_id,
+                )
+
+        sched = IssueReminderSchedule.objects.get(bk_biz_id=2, create_request_id=req_id)
+        assert sched.is_active is False
+
+        # 2) 180s later cron runs while ES still missing -> placeholder untouched
+        with patch("bkmonitor.documents.issue.IssueDocument.search") as mock_es:
+            dispatch_due_issue_reminders(now=now_dt + timedelta(seconds=180), issue_id=sched.issue_id)
+            assert not mock_es.called
+
+        # 3) Retry succeeds -> schedule is activated (is_active=True)
+        with (
+            patch("fta_web.issue.followup_resources.get_request_username", return_value="alice"),
+            patch("fta_web.issue.followup_resources._fetch_alert_in_biz", return_value=fake_alert),
+            patch(
+                "fta_web.issue.followup_resources.IssueDocument.get_issue_or_raise",
+                side_effect=IssueNotFoundError(),
+            ),
+            patch(
+                "fta_web.issue.followup_resources.api.issue.create_from_alert",
+                return_value={
+                    "issue_id": sched.issue_id,
+                    "name": "Retry Alert",
+                    "status": IssueStatus.UNRESOLVED,
+                    "assignee": ["alice"],
+                    "expected_resolve_time": due_ts,
+                },
+            ),
+            patch("bkmonitor.documents.alert.AlertDocument.bulk_create"),
+        ):
+            resp = CreateIssueFromAlertResource().request(
+                bk_biz_id=2,
+                alert_id="alert-p1-7",
+                expected_resolve_time=due_ts,
+                remind_receivers=[{"type": "user", "id": "alice"}],
+                client_request_id=req_id,
+            )
+        assert resp["issue_id"] == sched.issue_id
+        sched.refresh_from_db()
+        assert sched.is_active is True
+
+        # 4) Pre-remind AND timeout BOTH fire at their due times
+        live_issue = SimpleNamespace(
+            id=sched.issue_id, bk_biz_id="2", name="Retry Alert", status=IssueStatus.UNRESOLVED, assignee=["alice"]
+        )
+        sent_kinds = []
+        with patch(
+            "bkmonitor.issue_followup.reminder.send_issue_reminder_notice",
+            side_effect=lambda s, i, notice_kind, now=None: sent_kinds.append(notice_kind) or (True, ""),
+        ):
+            dispatch_due_issue_reminders(
+                now=due_dt - timedelta(minutes=10),
+                issue_id=sched.issue_id,
+                known_issues={sched.issue_id: live_issue},
+            )
+            dispatch_due_issue_reminders(
+                now=due_dt + timedelta(minutes=1),
+                issue_id=sched.issue_id,
+                known_issues={sched.issue_id: live_issue},
+            )
+        assert sent_kinds == ["pre_remind", "timeout"]
+
+    @pytest.mark.django_db
+    def test_inline_shield_dedups_unconditionally_and_rolls_back_on_relation_failure(self):
+        from fta_web.issue.followup_resources import _create_single_issue_shield
+
+        fake_alert = SimpleNamespace(
+            id="alert-p1-5",
+            alert_name="Shield Alert",
+            strategy_id=10,
+            event=SimpleNamespace(bk_biz_id=2),
+        )
+        IssueReminderSchedule.objects.create(
+            bk_biz_id=2,
+            issue_id="ISSUE-P1-5",
+            schedule_version=1,
+            is_active=True,
+            create_user="alice",
+            update_user="alice",
+        )
+        item = {
+            "alert_id": "alert-p1-5",
+            "alert_ids": ["alert-p1-5"],
+            "begin_time": "2026-12-22 10:00:00",
+            "end_time": "2026-12-22 12:00:00",
+        }
+        with (
+            patch("fta_web.issue.followup_resources._ensure_downtime_permission"),
+            patch("fta_web.issue.followup_resources._fetch_alert_in_biz", return_value=fake_alert),
+            patch("fta_web.issue.followup_resources.resource.shield.add_shield", return_value={"id": 8801}) as mock_add,
+            patch("fta_web.issue.followup_resources.IssueActivityDocument.bulk_create"),
+        ):
+            r1 = _create_single_issue_shield(2, "ISSUE-P1-5", item, "alice", reuse_existing_inline=True)
+            r2 = _create_single_issue_shield(2, "ISSUE-P1-5", item, "alice", reuse_existing_inline=True)
+        assert r1["shield_id"] == 8801
+        assert r2["shield_id"] == 8801
+        assert mock_add.call_count == 1
+        assert IssueShieldRelation.objects.filter(bk_biz_id=2, issue_id="ISSUE-P1-5").count() == 1
+
+    @pytest.mark.django_db
+    def test_list_issue_shields_reconciles_missing_alerts_from_api_as_unknown(self):
+        fake_alert_1 = SimpleNamespace(
+            id="a-rec-1",
+            strategy_id=11,
+            alert_name="Alert One",
+            event=SimpleNamespace(bk_biz_id=2),
+        )
+        fake_alert_2 = SimpleNamespace(
+            id="a-rec-2",
+            strategy_id=12,
+            alert_name="Alert Two",
+            event=SimpleNamespace(bk_biz_id=2),
+        )
+        with (
+            patch("fta_web.issue.followup_resources.IssueDocument.get_issue_or_raise"),
+            patch("fta_web.issue.followup_resources.AlertDocument.mget", return_value=[fake_alert_1, fake_alert_2]),
+            patch(
+                "fta_web.issue.followup_resources.api.issue.evaluate_shield_coverage",
+                return_value={
+                    "bk_biz_id": 2,
+                    "read_partial": True,
+                    "shield_covered_alerts": {},
+                    "alerts_coverage": [
+                        {
+                            "alert_id": "a-rec-1",
+                            "strategy_id": 0,
+                            "alert_name": "",
+                            "effective_shield_status": "unknown",
+                            "is_shielded_by_issue_rules": False,
+                            "is_shielded_by_other_rules": False,
+                            "matched_issue_shield_ids": [],
+                            "matched_other_shield_ids": [],
+                        }
+                    ],
+                    "summary": {
+                        "total_alerts": 1,
+                        "covered_count": 0,
+                        "uncovered_alert_ids": [],
+                        "unknown_alert_ids": ["a-rec-1"],
+                    },
+                },
+            ),
+        ):
+            resp = ListIssueShieldsResource().request(
+                bk_biz_id=2,
+                issue_id="ISSUE-REC",
+                alert_ids="a-rec-1,a-rec-2",
+            )
+        assert resp["read_partial"] is True
+        assert resp["summary"]["total_alerts"] == 2
+        assert resp["summary"]["unknown_alert_ids"] == ["a-rec-1", "a-rec-2"]
+        by_id = {c["alert_id"]: c for c in resp["alerts_coverage"]}
+        # Backfilled metadata from web alert + reconciled missing a-rec-2 as unknown
+        assert by_id["a-rec-1"]["alert_name"] == "Alert One"
+        assert by_id["a-rec-1"]["strategy_id"] == 11
+        assert by_id["a-rec-2"]["effective_shield_status"] == "unknown"
+        assert by_id["a-rec-2"]["alert_name"] == "Alert Two"

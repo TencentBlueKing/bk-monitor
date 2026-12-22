@@ -1330,9 +1330,11 @@ class IssueQueryHandler(BaseBizQueryHandler):
             msg_map: dict[str, str] = {}
             count_map: dict[str, int] = {}
 
+            from elasticsearch_dsl.utils import AttrDict
+
             raw_buckets = getattr(getattr(result.aggs, "issues_by_display", None), "buckets", None)
-            if isinstance(raw_buckets, dict):
-                bucket_items = list(raw_buckets.items())
+            if isinstance(raw_buckets, (dict, AttrDict)):
+                bucket_items = [(k, raw_buckets[k]) for k in raw_buckets]
             elif raw_buckets:
                 bucket_items = [(getattr(b, "key", None), b) for b in raw_buckets]
             else:

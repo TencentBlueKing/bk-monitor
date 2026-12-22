@@ -3841,11 +3841,13 @@ class IssueLogContentResource(Resource):
             logger.exception("IssueLogContentResource AlertDocument query failed")
             return log_contents
 
-        # 4. 构建 issue_id -> AlertDocument 映射（兼容 filters 聚合 dict 桶与旧单测 list 桶）
+        # 4. 构建 issue_id -> AlertDocument 映射（兼容 filters 聚合 dict/AttrDict 桶与旧单测 list 桶）
+        from elasticsearch_dsl.utils import AttrDict
+
         issue_alert_map: dict[str, AlertDocument] = {}
         raw_buckets = getattr(getattr(alert_data.aggs, "issues", None), "buckets", None)
-        if isinstance(raw_buckets, dict):
-            bucket_items = list(raw_buckets.items())
+        if isinstance(raw_buckets, (dict, AttrDict)):
+            bucket_items = [(k, raw_buckets[k]) for k in raw_buckets]
         elif raw_buckets:
             bucket_items = [(getattr(b, "key", None), b) for b in raw_buckets]
         else:

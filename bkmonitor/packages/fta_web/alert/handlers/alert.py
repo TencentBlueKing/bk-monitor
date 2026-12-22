@@ -807,61 +807,6 @@ class AlertQueryHandler(BaseBizQueryHandler):
 
         return search_object
 
-    def add_conditions(self, search_object, conditions: list = None):
-        """扩展父类条件过滤：对 issue_id 等值查询同时命中单值 issue_id、多值 issue_ids 与 MySQL 关联表。"""
-        raw_conditions = (
-            self.conditions if conditions is None else self.query_transformer.transform_condition_fields(conditions)
-        )
-        if not raw_conditions:
-            return search_object
-
-        from bkmonitor.issue_followup.alert_relation import build_issue_alert_es_query
-        from bkmonitor.models.issue import IssueAlertRelation
-
-        issue_conditions = []
-        other_conditions = []
-        for cond in raw_conditions:
-            origin_key = cond.get("origin_key") or cond.get("key")
-            method = cond.get("method") or "eq"
-            if origin_key == "issue_id" and method in ("eq", "neq") and cond.get("value"):
-                issue_conditions.append(cond)
-            else:
-                other_conditions.append(cond)
-
-        if other_conditions:
-            search_object = super().add_conditions(search_object, conditions=other_conditions)
-
-        # 提取有效业务 ID 集合以命中 IssueAlertRelation(bk_biz_id, issue_id) 前导索引
-        biz_filter_ids = [
-            int(b)
-            for b in (getattr(self, "authorized_bizs", None) or getattr(self, "bk_biz_ids", None) or [])
-            if b and int(b) != -1
-        ]
-
-        for cond in issue_conditions:
-            method = cond.get("method") or "eq"
-            raw_vals = cond["value"] if isinstance(cond["value"], list) else [cond["value"]]
-            ids = [str(v) for v in raw_vals if v]
-            if not ids:
-                continue
-            es_q = build_issue_alert_es_query(ids)
-            try:
-                rel_qs = IssueAlertRelation.objects.filter(issue_id__in=ids)
-                if biz_filter_ids:
-                    rel_qs = rel_qs.filter(bk_biz_id__in=biz_filter_ids)
-                db_alert_ids = list(rel_qs.values_list("alert_id", flat=True)[:1000])
-                if db_alert_ids:
-                    es_q = es_q | Q("terms", _id=db_alert_ids)
-            except Exception:
-                # fail-open：DB 异常时仅按 ES issue_id / issue_ids 过滤
-                pass
-            if method == "neq":
-                search_object = search_object.exclude(es_q)
-            else:
-                search_object = search_object.filter(es_q)
-
-        return search_object
-
     def search_raw(self, show_overview=False, show_aggs=False, show_dsl=False):
         search_object = self.get_search_object()
         search_object = self.add_conditions(search_object)
@@ -945,10 +890,12 @@ class AlertQueryHandler(BaseBizQueryHandler):
                 buckets = aggregation[field].key.value.buckets
             else:
                 buckets = aggregation[field].buckets
-            if isinstance(buckets, dict):
-                for bucket_key, bucket in buckets.items():
+            from elasticsearch_dsl.utils import AttrDict
+
+            if isinstance(buckets, (dict, AttrDict)):
+                for bucket_key in buckets:
                     dimensions[field] = bucket_key
-                    self._get_buckets(result, dimensions, bucket, agg_fields[1:])
+                    self._get_buckets(result, dimensions, buckets[bucket_key], agg_fields[1:])
             else:
                 for bucket in buckets:
                     dimensions[field] = bucket.key
@@ -1193,6 +1140,37 @@ class AlertQueryHandler(BaseBizQueryHandler):
         elif condition["key"] == "query_string":
             # UI 全字段：按字面文本走白名单（foo:bar / CPU AND memory 不解析为 Lucene）
             return self.build_query_string_condition_q(condition.get("value"), context=self.query_context)
+        elif (
+            (condition.get("origin_key") or condition.get("key")) == "issue_id"
+            and condition.get("method") in ("eq", "neq")
+            and condition.get("value")
+        ):
+            # 对 issue_id 过滤同时命中单值 issue_id、多值 issue_ids 与 MySQL 关联表；
+            # 复用父类 add_conditions 的 neq 取反与 AND/OR 组合语义，避免二次字段转换。
+            from bkmonitor.issue_followup.alert_relation import build_issue_alert_es_query
+            from bkmonitor.models.issue import IssueAlertRelation
+
+            raw_vals = condition["value"] if isinstance(condition["value"], list) else [condition["value"]]
+            ids = [str(v) for v in raw_vals if v]
+            if not ids:
+                return Q("bool", must_not=[Q("match_all")])
+            es_q = build_issue_alert_es_query(ids)
+            biz_filter_ids = [
+                int(b)
+                for b in (getattr(self, "authorized_bizs", None) or getattr(self, "bk_biz_ids", None) or [])
+                if b and int(b) != -1
+            ]
+            try:
+                rel_qs = IssueAlertRelation.objects.filter(issue_id__in=ids)
+                if biz_filter_ids:
+                    rel_qs = rel_qs.filter(bk_biz_id__in=biz_filter_ids)
+                db_alert_ids = list(rel_qs.values_list("alert_id", flat=True)[:1000])
+                if db_alert_ids:
+                    es_q = es_q | Q("terms", _id=db_alert_ids)
+            except Exception:
+                # fail-open：DB 异常时仅按 ES issue_id / issue_ids 过滤
+                pass
+            return es_q
         return super().parse_condition_item(condition)
 
     def add_biz_condition(self, search_object):

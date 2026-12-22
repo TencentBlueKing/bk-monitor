@@ -8,10 +8,35 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import re
+
 from rest_framework import serializers
 
 from bkmonitor.utils.range import SUPPORT_COMPOSITE_METHODS, SUPPORT_SIMPLE_METHODS
 from constants.shield import ShieldCategory, ShieldEndPolicy
+
+
+def validate_shield_dimension_conditions(conditions: list[dict]) -> list[dict]:
+    """校验告警屏蔽维度条件，拦截空值反选或非法正则导致的静默放宽全策略风险。"""
+    for idx, cond in enumerate(conditions or []):
+        key = (cond.get("key") or "").strip()
+        if not key:
+            raise serializers.ValidationError(f"dimension_conditions[{idx}].key 不能为空")
+        method = cond.get("method") or "eq"
+        values = cond.get("value")
+        if not isinstance(values, list) or not values:
+            raise serializers.ValidationError(f"dimension_conditions[{idx}].value 不能为空列表")
+        for val in values:
+            if val is None or not str(val).strip():
+                raise serializers.ValidationError(f"dimension_conditions[{idx}].value 不能包含空值")
+            if method in ("reg", "nreg"):
+                try:
+                    re.compile(str(val))
+                except re.error as exc:
+                    raise serializers.ValidationError(
+                        f"dimension_conditions[{idx}] 正则表达式非法 ({val!r}): {exc}"
+                    ) from exc
+    return conditions
 
 
 class DimensionConditionSlz(serializers.Serializer):
