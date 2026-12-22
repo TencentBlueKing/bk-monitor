@@ -2296,7 +2296,7 @@ View 的 `origin_data.start_time` 取同组 View 快照中最小的有效 `start
 | 时间 | `origin_data.start_time` | 微秒，展示为 `HH:mm:ss` |
 | 路由类型 | `origin_data.attributes.view.loading_type` | -- |
 | 停留时长 | `sections.key_info.data.duration.duration` | 微秒 |
-| 页面是否活跃 | `sections.key_info.data.duration.is_active` | 每个 View 独立判定，与 View 详情一致。活跃时为 `true`，已结束或已过期时为 `false`，无法判定时省略该字段 |
+| 页面是否活跃 | `sections.key_info.data.duration.is_active` | 页面关闭或过期后为 `false` |
 | Vitals 值 | `sections.web_vitals.data.<metric>.attributes.vital.value` | `<metric>` 取 `ttfb`、`fcp`、`lcp`、`inp`、`cls` |
 | Vitals 评级 | `sections.web_vitals.data.<metric>.display.rating_config` | -- |
 | 加载时序 | `sections.loading_timing.data` | -- |
