@@ -25,7 +25,7 @@ function setup(testContext, services = {}, rum) {
     vue,
     'vue-i18n': { useI18n: () => ({ t }) },
     dayjs,
-    'monitor-api/modules/rum_meta': {},
+    'monitor-api/modules/rum_meta': { getAccessInfo: async () => ({ endpoints: [] }) },
     'monitor-api/modules/rum_query': {},
     ...services,
   };
@@ -298,13 +298,18 @@ test('验收展示应用和最近 15 分钟，不需要测试代码和编号，�
   }
 });
 
-test('AI 提示词按 Markdown 模板填入实际业务、应用名和部署配置的上报地址', context => {
-  const load = setup(context, {}, { platform_endpoint: 'https://ingest.example.com' });
+test('AI 提示词按 Markdown 模板填入实际业务、应用名和接口返回的上报地址', async context => {
+  const load = setup(context, {
+    'monitor-api/modules/rum_meta': {
+      getAccessInfo: async () => ({ endpoints: [{ endpoint: 'https://ingest.example.com', alias: '主入口' }] }),
+    },
+  });
   const check = load('hooks/use-integration-check').useIntegrationCheck({
     app: { ...app, bk_biz_id: 137 },
     bizName: '商城',
   });
-  assert.equal(check.prompt, [
+  await flush();
+  assert.equal(check.prompt.value, [
     '请使用 `bk-rum-web` Skill，在当前前端项目中接入蓝鲸真实用户监控（RUM）。',
     '',
     '## 接入配置',
@@ -329,8 +334,8 @@ test('AI 提示词按 Markdown 模板填入实际业务、应用名和部署配�
   ].join('\n'));
 });
 
-test('AI 提示词只使用 platform_endpoint，缺失或无效时提示联系管理员', async context => {
-  for (const [platformEndpoint, expected] of [
+test('AI 提示词只使用接入接口首项，缺失或无效时提示联系管理员', async context => {
+  for (const [endpoint, expected] of [
     ['https://ingest.example.com', 'https://ingest.example.com'],
     [' https://ingest.example.org/gateway/v1/rum/ ', 'https://ingest.example.org/gateway'],
     [undefined, ''],
@@ -341,42 +346,117 @@ test('AI 提示词只使用 platform_endpoint，缺失或无效时提示联系�
     ['https://ingest.example.com/?key=1', ''],
   ]) {
     const load = setup(context, {
+      'monitor-api/modules/rum_meta': {
+        getAccessInfo: async () => ({ endpoints: [{ endpoint, alias: '主入口' }] }),
+      },
       'monitor-common/utils': {},
       'bkui-vue': { Button: 'button', Collapse: { CollapsePanel: () => null } },
-    }, { endpoint: 'https://monitor.example.com/v1/rum', platform_endpoint: platformEndpoint });
+    }, { endpoint: 'https://monitor.example.com/v1/rum' });
     const check = load('hooks/use-integration-check').useIntegrationCheck({ app, bizName: 'Test' });
     const AiAccess = load('components/sdk-report/ai-access.tsx').default;
+    await flush();
     const html = await renderToString(vue.h(AiAccess, { check }));
-    assert.equal(check.promptEndpoint, expected);
-    assert.ok(check.prompt.includes(expected ? `\`${expected}\`` : '请向管理员获取 Collector 根地址。'));
+    const prompt = check.prompt.value;
+    assert.ok(prompt.includes(expected ? `\`${expected}\`` : '请向管理员获取 Collector 根地址。'));
     assert.match(html, /将提示词粘贴到项目中已加载 bk-rum-web 的代码助手会话。/);
     assert.doesNotMatch(html, /已写入提示词/);
     assert.equal(html.includes('请向管理员获取 Collector 根地址'), !expected);
     if (expected) assert.doesNotMatch(html, /将提示词粘贴[^<]*<br/);
-    assert.doesNotMatch(check.prompt + html, /monitor\.example\.com/);
-    if (!expected) assert.doesNotMatch(check.prompt, /https?:\/\//);
+    assert.doesNotMatch(prompt + html, /monitor\.example\.com/);
+    if (!expected) assert.doesNotMatch(prompt, /https?:\/\//);
   }
 });
 
-test('OT 手动示例与 AI 提示词均通过正常访问验收，保留各自的上报地址', context => {
-  const load = setup(context, {}, {
-    endpoint: 'https://collector.example.com/gateway/v1/rum/',
-    platform_endpoint: 'https://ingest.example.com',
-  });
-  const check = load('hooks/use-integration-check').useIntegrationCheck({ app, bizName: 'Test' });
-  const guide = load('components/sdk-report/sdk-md').getOtGuide(app.app_name, check.manualEndpoint);
-  assert.equal(check.manualEndpoint, 'https://collector.example.com/gateway');
-  assert.ok(guide.includes(check.manualEndpoint));
-  assert.ok(check.prompt.includes('`https://ingest.example.com`'));
-  assert.ok(!check.prompt.includes(check.manualEndpoint));
-  assert.ok(!guide.includes(check.promptEndpoint));
-  for (const text of [guide, check.prompt]) {
+// 在同一个侧栏实例上切换页签，保留真实的异步请求状态和文案计算。
+function openGuide(context) {
+  const requests = [];
+  const scope = vue.effectScope();
+  context.after(() => scope.stop());
+  const load = setup(context, {
+    'monitor-api/modules/rum_meta': {
+      getAccessInfo: (params, config) => new Promise((resolve, reject) => requests.push({ params, config, resolve, reject })),
+    },
+    'monitor-common/utils': {},
+    'bkui-vue': {
+      Button: 'button', Tag: 'span', Tab: () => null,
+      Collapse: { CollapsePanel: (_, { slots }) => vue.h('div', [slots.header?.(), slots.content?.()]) },
+    },
+    '@/components/markdown-editor/viewer': ({ value }) => vue.h('article', value),
+  }, { endpoint: 'https://monitor.example.com/v1/rum' });
+  const component = load('components/sdk-report/access-guide.tsx').default;
+  const props = { app: { ...app, bk_biz_id: 137 }, bizName: 'Test', initialMode: 'ai' };
+  const state = scope.run(() => component.setup(props));
+  const render = mode => {
+    state.active.value = mode;
+    const root = vue.createSSRApp({ ...component, setup: () => state }, props);
+    root.directive('overflow-tips', {});
+    return renderToString(root);
+  };
+  return { requests, state, render, dispose: () => scope.stop() };
+}
+
+test('接入侧栏只按业务取址一次，AI 和手动示例共用首个地址并保留网关前缀', async context => {
+  const { requests, state, render } = openGuide(context);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].params, { bk_biz_id: 137 });
+  assert.equal(requests[0].config.needMessage, false);
+  for (const mode of ['ai', 'manual']) {
+    const html = await render(mode);
+    assert.match(html, /加载中/);
+    assert.doesNotMatch(html, /复制提示词<\/button>|管理员获取|YOUR_COLLECTOR_ROOT/);
+  }
+  requests[0].resolve({ endpoints: [
+    { endpoint: 'https://collector.example.com/gateway/v1/rum/', alias: '主入口' },
+    { endpoint: 'https://backup.example.com', alias: '备用入口' },
+  ] });
+  await flush();
+  const ai = await render('ai');
+  const manual = await render('manual');
+  assert.match(ai, /复制提示词<\/button>/);
+  assert.match(ai, /<pre>请使用[^<]*collector\.example\.com\/gateway/);
+  assert.match(manual, /<article>[^<]*collector\.example\.com\/gateway/);
+  assert.equal(requests.length, 1);
+  const { check, manualGuide } = state;
+  const guide = manualGuide.value;
+  const prompt = check.prompt.value;
+  assert.ok(prompt.includes('`https://collector.example.com/gateway`'));
+  assert.equal(guide.split("endpoint: 'https://collector.example.com/gateway'").length - 1, 3);
+  for (const text of [guide, prompt]) {
     assert.ok(text.includes(app.app_name));
+    assert.doesNotMatch(text, /monitor\.example\.com|backup\.example\.com|YOUR_COLLECTOR_ROOT/);
     assert.doesNotMatch(text, /integration_check|verifyRum|测试代码|测试事件|验证编号|移除验证代码/);
   }
   assert.match(guide, /最近 15 分钟/);
   assert.ok(!('checkId' in check) && !('testCode' in check));
-  assert.ok(!check.prompt.includes('YOUR_RUM_WRITE_TOKEN'));
+  assert.ok(!prompt.includes('YOUR_RUM_WRITE_TOKEN'));
+});
+
+test('取址失败与未配置分开提示，重试返回空列表才提示联系管理员', async context => {
+  const { requests, state, render } = openGuide(context);
+  requests[0].reject(new Error('offline'));
+  await flush();
+  for (const mode of ['ai', 'manual']) {
+    const html = await render(mode);
+    assert.match(html, /加载失败.*重试/s);
+    assert.doesNotMatch(html, /复制提示词<\/button>|管理员获取|YOUR_COLLECTOR_ROOT/);
+  }
+  const retry = state.check.access.run();
+  requests[1].resolve({ endpoints: [] });
+  await retry;
+  assert.match(await render('ai'), /请向管理员获取 Collector 根地址/);
+  const manual = await render('manual');
+  assert.match(manual, /向当前环境的 RUM 管理员获取/);
+  assert.match(manual, /YOUR_COLLECTOR_ROOT/);
+  assert.doesNotMatch(manual, /monitor\.example\.com|加载失败/);
+});
+
+test('关闭侧栏取消取址，迟到响应不会写入提示词或手动示例', async context => {
+  const { requests, state, dispose } = openGuide(context);
+  dispose();
+  assert.equal(requests[0].config.signal.aborted, true);
+  requests[0].resolve({ endpoints: [{ endpoint: 'https://stale.example.com', alias: '旧业务' }] });
+  await flush();
+  assert.doesNotMatch(state.check.prompt.value + state.manualGuide.value, /stale\.example\.com/);
 });
 
 test('每次点击都以当前秒为截止时间，仅查询所属业务和应用最近 15 分钟的最新一条记录', async context => {
@@ -412,17 +492,18 @@ test('每次点击都以当前秒为截止时间，仅查询所属业务和应�
   assert.equal(requests.length, 2);
 });
 
-test('缺少或不安全的上报地址提示联系管理员，不把凭证带入指引', context => {
+test('缺少或不安全的上报地址提示联系管理员，不把凭证带入指引', async context => {
   const load = setup(context);
   const { getCollectorRoot } = load('utils/integration-check');
   for (const value of [undefined, ' ', '/v1/rum', 'ftp://example.com', 'https://user@host', 'https://host/?key=1', 'https://host/#key']) {
     assert.equal(getCollectorRoot(value), '');
   }
   const check = load('hooks/use-integration-check').useIntegrationCheck({ app, bizName: '#2' });
-  assert.match(check.prompt, /^- 业务 ID：2$/m);
-  assert.match(check.prompt, /^- 上报地址（`transport\.endpoint`）：请向管理员获取 Collector 根地址。$/m);
-  assert.doesNotMatch(check.prompt, /https?:\/\/|undefined|null/);
-  const guide = load('components/sdk-report/sdk-md').getOtGuide(app.app_name, check.manualEndpoint);
+  await flush();
+  assert.match(check.prompt.value, /^- 业务 ID：2$/m);
+  assert.match(check.prompt.value, /^- 上报地址（`transport\.endpoint`）：请向管理员获取 Collector 根地址。$/m);
+  assert.doesNotMatch(check.prompt.value, /https?:\/\/|undefined|null/);
+  const guide = load('components/sdk-report/sdk-md').getOtGuide(app.app_name, check.access.data.value);
   assert.match(guide, /向当前环境的 RUM 管理员获取/);
   assert.doesNotMatch(guide, /collector\.example\.com/);
 });

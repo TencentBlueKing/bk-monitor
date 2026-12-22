@@ -29,6 +29,7 @@ import { Alert, Button, Collapse } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
 import { RUM_CHECK_MINUTES } from '../../utils/integration-check';
+import RumLoadStatus from '../rum-load-status';
 import { copyAccessText } from './copy';
 import { RUM_WEB_VERSION } from './sdk-md';
 import Caret from '@/static/img/rum/caret.svg';
@@ -109,7 +110,7 @@ export default defineComponent({
     return { t, ...props.check, expanded, help, codeBlock };
   },
   render() {
-    const { t, codeBlock, status, promptEndpoint, checking } = this;
+    const { t, codeBlock, status, access, checking } = this;
     const hasData = status?.theme === 'success';
     const statusIcon = status && status.theme !== 'danger' ? alertIcons[status.theme] : undefined;
     return (
@@ -142,16 +143,22 @@ export default defineComponent({
         <section>
           <h3>{t('复制接入提示词')}</h3>
           <div class='rum-step-body'>
-            <p>
-              {t('将提示词粘贴到项目中已加载 bk-rum-web 的代码助手会话。')}
-              {!promptEndpoint && (
-                <>
-                  <br />
-                  {t('请向管理员获取 Collector 根地址，配置 transport.endpoint。')}
-                </>
-              )}
-            </p>
-            {codeBlock('prompt', t('接入提示词'), t('复制提示词'), this.prompt)}
+            {access.loading.value || access.error.value ? (
+              <RumLoadStatus loading={access.loading.value} error={access.error.value} onRetry={access.run} />
+            ) : (
+              <>
+                <p>
+                  {t('将提示词粘贴到项目中已加载 bk-rum-web 的代码助手会话。')}
+                  {!access.data.value && (
+                    <>
+                      <br />
+                      {t('请向管理员获取 Collector 根地址，配置 transport.endpoint。')}
+                    </>
+                  )}
+                </p>
+                {codeBlock('prompt', t('接入提示词'), t('复制提示词'), this.prompt)}
+              </>
+            )}
           </div>
         </section>
         <section>

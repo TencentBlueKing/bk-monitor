@@ -3,8 +3,8 @@ import { computed } from 'vue';
 import dayjs from 'dayjs';
 import { useI18n } from 'vue-i18n';
 
-import { getLatestRumRecord } from '../services/access';
-import { RUM_CHECK_MINUTES, getCollectorRoot } from '../utils/integration-check';
+import { getDefaultEndpoint, getLatestRumRecord } from '../services/access';
+import { RUM_CHECK_MINUTES } from '../utils/integration-check';
 import { useRumRequest } from './use-rum-request';
 
 import type { RumAccessApp } from '../typings/access';
@@ -12,14 +12,15 @@ import type { RumAccessApp } from '../typings/access';
 export function useIntegrationCheck(options: { app: RumAccessApp; bizName: string }) {
   const { t } = useI18n();
   const { app, bizName } = options;
-  const manualEndpoint = getCollectorRoot(window.rum?.endpoint);
-  const promptEndpoint = getCollectorRoot(window.rum?.platform_endpoint);
+  // 两个页签共享当前侧栏的请求。切换业务或应用时，旧实例卸载并取消请求。
+  const access = useRumRequest(signal => getDefaultEndpoint(app.bk_biz_id, signal), '');
+  void access.run();
 
   const business = bizName && bizName !== `#${app.bk_biz_id}`
     ? t('业务：{0}（ID：{1}）', [bizName, app.bk_biz_id])
     : t('业务 ID：{0}', [app.bk_biz_id]);
-  const collector = promptEndpoint ? `\`${promptEndpoint}\`` : t('请向管理员获取 Collector 根地址。');
-  const prompt = [
+  const collector = computed(() => access.data.value ? `\`${access.data.value}\`` : t('请向管理员获取 Collector 根地址。'));
+  const prompt = computed(() => [
     t('请使用 `bk-rum-web` Skill，在当前前端项目中接入蓝鲸真实用户监控（RUM）。'),
     '',
     `## ${t('接入配置')}`,
@@ -27,7 +28,7 @@ export function useIntegrationCheck(options: { app: RumAccessApp; bizName: strin
     `- ${business}`,
     `- ${t('应用名（`application.name`）：`{0}`', [app.app_name])}`,
     `- ${t('上报协议：OT')}`,
-    `- ${t('上报地址（`transport.endpoint`）：{0}', [collector])}`,
+    `- ${t('上报地址（`transport.endpoint`）：{0}', [collector.value])}`,
     '',
     `## ${t('接入要求')}`,
     '',
@@ -41,7 +42,7 @@ export function useIntegrationCheck(options: { app: RumAccessApp; bizName: strin
     t('访问页面并切换路由，确认 `POST /v1/rum` 请求返回 `2xx`，再提醒我在蓝鲸单击「检测数据」。'),
     '',
     t('完成后，列出修改的文件、待确认的配置和验证步骤。'),
-  ].join('\n');
+  ].join('\n'));
 
   const check = useRumRequest(signal => getLatestRumRecord(app, signal), undefined);
 
@@ -69,5 +70,5 @@ export function useIntegrationCheck(options: { app: RumAccessApp; bizName: strin
     return { theme: 'success', message } as const;
   });
 
-  return { appName: app.app_name, manualEndpoint, promptEndpoint, prompt, status, checking: check.loading, detect: check.run };
+  return { appName: app.app_name, access, prompt, status, checking: check.loading, detect: check.run };
 }

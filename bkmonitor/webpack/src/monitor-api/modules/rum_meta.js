@@ -18,6 +18,7 @@ export const noDataStrategyDisable = request('POST', 'rum/meta/application/nodat
 export const getDataViewConfig = request('POST', 'rum/meta/application/data_view_config/');
 export const listApplication = request('POST', 'rum/meta/application/list_application/');
 export const listApplicationAsync = request('POST', 'rum/meta/application/list_application_async/');
+export const getAccessInfo = request('POST', 'rum/meta/application/access_info/');
 export const queryRumTokenInfo = request('POST', 'rum/meta/application/query_rum_token/');
 export const storageFieldInfo = request('POST', 'rum/meta/application/storage_field_info/');
 
@@ -40,6 +41,7 @@ export default {
   getDataViewConfig,
   listApplication,
   listApplicationAsync,
+  getAccessInfo,
   queryRumTokenInfo,
   storageFieldInfo,
 };

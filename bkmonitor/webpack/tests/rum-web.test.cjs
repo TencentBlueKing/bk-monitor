@@ -92,19 +92,10 @@ test('PC bootstrap supplies the deployment version before the SDK starts', t => 
   assert.equal(h.instance.config.resourceAttributes['service.version'], h.owner.footer_version);
 });
 
-test('PC 启动模板保留平台自身的上报地址，业务应用上报地址缺省为空', () => {
+test('PC 启动模板只注入平台自身的上报地址', () => {
   const { pcBuildVariates } = require('../webpack/utils');
   assert.match(pcBuildVariates, /^\s*endpoint:\s*[^\n]*\bBKAPP_RUM_ENDPOINT\b/m);
-  assert.match(pcBuildVariates, /^\s*platform_endpoint:\s*[^\n]*context\.get\('BKAPP_RUM_PLATFORM_ENDPOINT', ''\) \| n,escapejs/m);
-});
-
-test('业务应用上报地址不启用或替换监控平台自身的上报地址', t => {
-  const rum = { enabled: true, platform_endpoint: 'https://ingest.example.com' };
-  const h = harness(t, { window: { rum } });
-  assert.equal(h.instance, undefined);
-  rum.endpoint = 'https://monitor.example.com';
-  const instance = h.exports.initRumWeb(h.router, h.store);
-  assert.equal(instance.config.transport.endpoint, 'https://monitor.example.com/v1/rum');
+  assert.doesNotMatch(pcBuildVariates, /platform_endpoint|BKAPP_RUM_PLATFORM_ENDPOINT/);
 });
 
 test('all requested collectors are enabled and tracing retains the actual API path', t => {

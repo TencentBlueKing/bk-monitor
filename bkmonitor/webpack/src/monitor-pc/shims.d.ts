@@ -28,7 +28,7 @@ import type * as builtin from 'vue-tsx-support/types/builtin-components';
  */
 import 'xss/typings/xss';
 
-import type { IBizItem, IRumRuntimeConfig, ISpaceItem } from './types';
+import type { IBizItem, ISpaceItem } from './types';
 import type VueI18n from 'vue-i18n';
 import type { TranslateResult } from 'vue-i18n';
 
@@ -195,7 +195,13 @@ declare global {
       ee: boolean; // 企业版
       te: boolean; // 内部版
     };
-    rum?: IRumRuntimeConfig;
+    // RUM 监控ot sdk 配置
+    rum?: {
+      enabled?: boolean;
+      endpoint?: string;
+      sdk?: string;
+      token?: string;
+    };
   }
   namespace VueTsxSupport.JSX {
     type Element = base.Element;

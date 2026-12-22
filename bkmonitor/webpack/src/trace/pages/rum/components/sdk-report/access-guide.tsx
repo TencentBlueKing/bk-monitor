@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n';
 
 import { useIntegrationCheck } from '../../hooks/use-integration-check';
 import { queryAppToken } from '../../rum-app-config/services/app-config';
+import RumLoadStatus from '../rum-load-status';
 import AiAccess from './ai-access';
 import { copyAccessText } from './copy';
 import { getOtGuide } from './sdk-md';
@@ -36,7 +37,7 @@ export default defineComponent({
     const active = shallowRef(props.initialMode);
     // 检测结果跟随当前应用，切换接入方式时保留。
     const check = useIntegrationCheck(props);
-    const manualGuide = getOtGuide(props.app.app_name, check.manualEndpoint);
+    const manualGuide = computed(() => getOtGuide(props.app.app_name, check.access.data.value));
     const canCopy = computed(() => props.app.permission?.manage_rum_application_v2 !== false);
     const copying = shallowRef(false);
     const controller = new AbortController();
@@ -58,6 +59,7 @@ export default defineComponent({
   },
   render() {
     const { t, app, active, canCopy } = this;
+    const { loading, error, run } = this.check.access;
     return (
       <div class='rum-access-guide'>
         <div class='rum-access-header'>
@@ -125,7 +127,11 @@ export default defineComponent({
             <section>
               <h3>{t('接入指引')}</h3>
               <div class='rum-step-body'>
-                <Viewer value={this.manualGuide} />
+                {loading.value || error.value ? (
+                  <RumLoadStatus loading={loading.value} error={error.value} onRetry={run} />
+                ) : (
+                  <Viewer value={this.manualGuide} />
+                )}
               </div>
             </section>
           </div>

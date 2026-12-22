@@ -1,7 +1,7 @@
-import { checkDuplicateAppName, createApplication } from 'monitor-api/modules/rum_meta';
+import { checkDuplicateAppName, createApplication, getAccessInfo } from 'monitor-api/modules/rum_meta';
 import { rumRecords } from 'monitor-api/modules/rum_query';
 
-import { RUM_CHECK_MINUTES } from '../utils/integration-check';
+import { RUM_CHECK_MINUTES, getCollectorRoot } from '../utils/integration-check';
 
 import type { RumAccessApp } from '../typings/access';
 import type { IRumRecordListResponse } from '@/pages/rum-explore/typings';
@@ -13,6 +13,13 @@ export async function appNameExists(name: string, bizId: number, signal: AbortSi
 
 export function createRumApp(app: RumAccessApp): Promise<RumAccessApp> {
   return createApplication({ ...app, client_type: 'web', description: '' });
+}
+
+/** 接口按配置顺序返回地址，首项是业务默认值。仅空列表表示未配置。 */
+export async function getDefaultEndpoint(bizId: number, signal: AbortSignal): Promise<string> {
+  const result = await getAccessInfo({ bk_biz_id: bizId }, { signal, needMessage: false });
+  if (!Array.isArray(result?.endpoints)) throw new Error('Invalid RUM access_info response');
+  return getCollectorRoot(result.endpoints[0]?.endpoint);
 }
 
 /** 以每次点击的时间为准。应用下任意类型的上报记录均可用于验收。 */
