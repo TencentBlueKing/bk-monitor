@@ -235,11 +235,17 @@ def test_small_json_error_without_content_type_is_parsed(monkeypatch, body_reads
     [
         ("text/plain; charset=gbk", "服务暂时不可用".encode("gbk"), "服务暂时不可用"),
         ("text/plain; charset=no-such-codec", b"bad \xff\xfe body", "bad �� body"),
+        # Python 有这三种编码，但不支持 errors="replace"，解码直接抛 UnicodeError
+        ("text/html; charset=undefined", "网关错误".encode(), "网关错误"),
+        ("text/html; charset=idna", "网关错误".encode(), "网关错误"),
+        ("text/html; charset=punycode", "网关错误".encode(), "网关错误"),
     ],
 )
 def test_http_error_excerpt_decodes_declared_encoding(monkeypatch, body_reads, content_type, content, excerpt):
-    (span,), _ = send_request(monkeypatch, 503, content, headers={"Content-Type": content_type})
+    (span,), response = send_request(monkeypatch, 503, content, headers={"Content-Type": content_type})
 
+    # 埋点解不了响应体时，调用方仍要拿到原响应
+    assert (response.status_code, response.content) == (503, content)
     assert body_reads == []
     assert span.status.description == "HTTP 503"
     assert span.attributes["http.response.body_excerpt"] == excerpt
@@ -287,6 +293,28 @@ def test_success_response_truncates_long_text(monkeypatch):
     assert span.attributes["http.response.code"] == 91
     assert span.attributes["http.response.message"] == "m" * 1024
     assert span.attributes["http.response.errors"] == "e" * 1024
+
+
+# 错误信息在 emoji 中间被截断时，JSON 里只剩半个代理对
+HALF_EMOJI = {"code": "bad\ud83d", "message": "模型调用失败\ud83d", "errors": ["\ud83d"]}
+
+
+@pytest.mark.parametrize("status", [200, 500])
+def test_unencodable_text_does_not_break_span_export(monkeypatch, status):
+    (span,), _ = send_request(monkeypatch, status, json.dumps(HALF_EMOJI).encode(), headers=JSON_HEADERS)
+
+    assert_exportable(span)
+    assert span.attributes["http.response.code_text"] == "bad?"
+    assert span.attributes["http.response.message"] == "模型调用失败?"
+
+
+def assert_exportable(span):
+    """OTLP 按 UTF-8 编码所有文本：属性编码不了会被丢掉，状态描述编码不了时同一批 span 都发不出去"""
+    texts = [span.status.description or ""]
+    for attributes in (span.attributes, *(event.attributes for event in span.events)):
+        texts.extend(value for value in attributes.values() if isinstance(value, str))
+    for text in texts:
+        text.encode("utf-8")
 
 
 def test_http_error_is_not_marked_ok_by_business_result(monkeypatch):
@@ -370,6 +398,18 @@ def test_set_response_code(code, expected):
         set_response_code(span, code)
     (finished,) = exporter.get_finished_spans()
     assert dict(finished.attributes) == expected
+
+
+def test_django_response_hook_keeps_span_exportable():
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    with provider.get_tracer(__name__).start_as_current_span("fixture") as span:
+        django_response_hook(span, SimpleNamespace(user=None), SimpleNamespace(data={"result": False, **HALF_EMOJI}))
+    (finished,) = exporter.get_finished_spans()
+    assert_exportable(finished)
+    assert finished.attributes["http.response.message"] == "模型调用失败?"
+    assert finished.events[0].attributes["exception.message"]
 
 
 def test_django_response_hook_records_text_code():

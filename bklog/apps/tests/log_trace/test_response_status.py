@@ -90,6 +90,20 @@ class TestHooksRecordTextCode(SimpleTestCase):
         self.assertNotIn("http.response.code", span.attributes)
         self.assertEqual(span.status.status_code, StatusCode.OK)
 
+    def test_unencodable_text(self):
+        """错误信息在 emoji 中间被截断时只剩半个代理对，编码不了 UTF-8，导出时会丢掉这个属性。"""
+        body = {"result": False, "code": "bad\ud83d", "message": "模型调用失败\ud83d", "errors": "\ud83d"}
+        request = SimpleNamespace(body=b"", headers={})
+        response = SimpleNamespace(headers={"Content-Type": "application/json"}, json=lambda: body)
+        for record in (
+            lambda span: requests_callback(span, request, response),
+            lambda span: django_response_hook(span, None, SimpleNamespace(data=body)),
+        ):
+            span = TracerProvider().get_tracer(__name__).start_span("fixture")
+            record(span)
+            recorded = {key: span.attributes[f"http.response.{key}"] for key in ("code_text", "message", "errors")}
+            self.assertEqual(recorded, {"code_text": "bad?", "message": "模型调用失败?", "errors": "?"})
+
     def test_outgoing_response(self):
         request = SimpleNamespace(body=b"", headers={})
         response = SimpleNamespace(headers={"Content-Type": "application/json"}, json=lambda: self.body)
