@@ -9,17 +9,25 @@ specific language governing permissions and limitations under the License.
 """
 
 import itertools
+import logging
 
-from alarm_backends.constants import NO_DATA_TAG_DIMENSION
+from redis.exceptions import RedisError
+
+from alarm_backends.constants import CONST_MINUTES, NO_DATA_TAG_DIMENSION
 from alarm_backends.core.cache.assign import AssignCacheManager
 from alarm_backends.core.cache.cmdb import HostManager
+from alarm_backends.core.cache.key import PUBLIC_KEY_PREFIX
 from alarm_backends.core.control.item import Item
 from alarm_backends.core.detect_result import CheckResult
+from alarm_backends.core.storage.redis import Cache
 from alarm_backends.service.nodata.scenarios.filters import DimensionRangeFilter
 from api.cmdb.define import Host, ServiceInstance
 from bkmonitor.utils.cache import mem_cache
 from constants.strategy import HOST_SCENARIO, SERVICE_SCENARIO
 from core.drf_resource import api
+from core.errors.alarm_backends import LockError
+
+logger = logging.getLogger("nodata")
 
 SCENARIO_CLS = {}
 
@@ -160,16 +168,43 @@ class BaseScenario:
 class HostScenario(BaseScenario):
     scenarios_type = HOST_SCENARIO
 
+    def _load_host_dicts(self, bk_biz_id: int) -> list[dict]:
+        # 保持原 GetHostByTopoNode 的缓存键。预热任务的字段不同，主机迁移时两份名册可能不一致。
+        fields = api.cmdb.get_host_query_fields()
+        hosts = api.cmdb.get_cached_host_dict_by_biz(bk_biz_id, fields)
+        if hosts is not None:
+            return hosts
+
+        # 只合并同业务的冷缓存回源。锁内再次走原缓存接口，已有结果时不再分页请求 CMDB。
+        lock_key = f"{PUBLIC_KEY_PREFIX}.nodata.hosts.{self.strategy.bk_tenant_id}.{bk_biz_id}"
+        try:
+            lock = Cache("service-lock").lock(lock_key, timeout=CONST_MINUTES, blocking_timeout=5, thread_local=False)
+            acquired = lock.acquire()
+        except RedisError as err:
+            raise LockError(msg="failed to acquire nodata host lock") from err
+        if not acquired:
+            # 等待期间可能已有其他策略写入。仍未就绪时交由 processor 跳过本轮。
+            hosts = api.cmdb.get_cached_host_dict_by_biz(bk_biz_id, fields)
+            if hosts is None:
+                raise LockError(msg="timed out waiting for nodata host inventory")
+            return hosts
+        try:
+            return api.cmdb.get_host_dict_by_biz(bk_biz_id, fields)
+        finally:
+            try:
+                lock.release()
+            except RedisError:
+                logger.warning("Failed to release nodata host lock for business %s", bk_biz_id, exc_info=True)
+
     def _get_hosts(self, *, with_topo: bool = False) -> dict[str, Host]:
-        # 与 cmdb_api_list 使用完全相同的参数，复用预热的业务主机列表。
-        # 告警目标不需要云区域名称、动态展示字段和世界 ID。
         bk_biz_id = int(self.strategy.bk_biz_id)
-        hosts = [Host(host) for host in api.cmdb.get_host_dict_by_biz(bk_biz_id, Host.Fields)]
+        hosts = [Host(host) for host in self._load_host_dicts(bk_biz_id)]
         if with_topo:
             HostManager.fill_attr_to_hosts(bk_biz_id, hosts)
         return HostManager.to_kv(hosts)
 
     def get_target_instances(self):
+        mem_cache.clear()
         target = self.item.target
         if len(target[0]) == 0:
             return []

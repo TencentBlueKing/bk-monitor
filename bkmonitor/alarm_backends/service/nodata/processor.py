@@ -22,6 +22,7 @@ from alarm_backends.core.lock.service_lock import service_lock
 from alarm_backends.core.processor.base import BaseAbnormalPushProcessor
 from alarm_backends.service.access.data.token import TokenBucket
 from alarm_backends.service.detect import DataPoint
+from core.errors.alarm_backends import LockError
 from core.errors.api import BKAPIError
 from core.prometheus import metrics
 
@@ -193,7 +194,7 @@ class CheckProcessor(BaseAbnormalPushProcessor):
                     if (not last_point) or (int(last_point) < check_timestamp):
                         try:
                             target_instances_dimensions = item.resolve_target_instances_dimensions()
-                        except (BKAPIError, RequestException) as e:
+                        except (BKAPIError, RequestException, LockError) as e:
                             logger.warning(
                                 "[nodata] strategy(%s) item(%s) checkpoint(%s) "
                                 "skip check because target resolution failed: %s",

@@ -14,11 +14,13 @@ import pytest
 import requests
 from django.conf import settings
 from django.core.cache.backends.locmem import LocMemCache
+from redis.exceptions import LockNotOwnedError
 
 from alarm_backends.core.api_cache.library import cmdb_api_list
 from alarm_backends.core.cache.assign import AssignCacheManager
+from alarm_backends.service.nodata.scenarios import base
 from alarm_backends.service.nodata.scenarios.base import HostScenario
-from api.cmdb import client
+from api.cmdb import client, default as cmdb
 from bkmonitor.utils import cache
 from core.drf_resource import api
 
@@ -50,7 +52,12 @@ def _page(_params):
 
 
 @pytest.fixture
-def inventory(mocker, monkeypatch):
+def host_lock(mocker):
+    return mocker.patch.object(base, "Cache").return_value.lock.return_value
+
+
+@pytest.fixture
+def inventory(mocker, monkeypatch, host_lock):
     monkeypatch.setattr(settings, "ENVIRONMENT", "testing")
     monkeypatch.setattr(settings, "HOST_DYNAMIC_FIELDS", ["extra"])
     # 隔离进程内和跨进程两层缓存，保留真实的序列化、缓存键和分页逻辑。
@@ -58,16 +65,20 @@ def inventory(mocker, monkeypatch):
         backend = LocMemCache(f"nodata-{name}", {})
         backend.clear()
         monkeypatch.setattr(cache, name, backend)
-    monkeypatch.setattr("alarm_backends.service.nodata.scenarios.base.mem_cache", cache.mem_cache)
+    monkeypatch.setattr(base, "mem_cache", cache.mem_cache)
+    monkeypatch.setattr(cmdb, "mem_cache", cache.mem_cache)
     mocker.patch.object(api.cmdb, "get_set", side_effect=AssertionError("unexpected set lookup"))
     mocker.patch.object(api.cmdb, "search_cloud_area", side_effect=AssertionError("unexpected cloud lookup"))
     return mocker.patch.object(client, "list_biz_hosts_topo", side_effect=_page)
 
 
-def test_topology_reuses_prewarmed_hosts_and_filters_after_duplicate_ip_resolution(inventory, mocker):
+def test_topology_uses_original_inventory_after_host_moves(inventory, mocker, host_lock):
+    # 预热时主机还在集群 1，之后迁入集群 2。原查询缓存未命中时应看到新归属。
+    old = _page({})
+    old["info"][-1]["topo"] = old["info"][0]["topo"]
+    inventory.side_effect = [old, _page({})]
     task = next(t for t in cmdb_api_list(1) if t["api"] is api.cmdb.get_host_dict_by_biz)
     task["api"].request.refresh(*task["args"], **task["kwargs"])
-    inventory.assert_called_once()
     cache.mem_cache.clear()
     topo = mocker.patch.object(api.cmdb, "get_topo_tree")
     topo.return_value.convert_to_topo_link.return_value = {
@@ -79,7 +90,34 @@ def test_topology_reuses_prewarmed_hosts_and_filters_after_duplicate_ip_resoluti
     assert _scenario("host_topo_node", [{"bk_obj_id": "set", "bk_inst_id": 2}]).get_target_instances() == [
         {"bk_target_ip": IP, "bk_target_cloud_id": "0"}
     ]
+    assert inventory.call_count == 2
+    assert "extra" in inventory.call_args.args[0]["fields"]
+    host_lock.acquire.assert_called_once()
+    host_lock.release.assert_called_once()
+
+
+def test_reuses_existing_topology_query_cache_without_lock(inventory, host_lock, mocker):
+    mocker.patch.object(api.cmdb, "search_cloud_area", return_value=[])
+    api.cmdb.get_host_by_topo_node(bk_biz_id=1)
+    cache.mem_cache.clear()
+    expected = [{"bk_target_ip": IP, "bk_target_cloud_id": "0"}]
+    assert _scenario("bk_target_ip", expected).get_target_instances() == expected
     inventory.assert_called_once()
+    host_lock.acquire.assert_not_called()
+
+
+@pytest.mark.parametrize("acquired", [True, False])
+def test_other_worker_fills_cache_while_waiting(inventory, host_lock, acquired):
+    def fill_cache():
+        api.cmdb.get_host_dict_by_biz(1, api.cmdb.get_host_query_fields())
+        cache.mem_cache.clear()
+        return acquired
+
+    host_lock.acquire.side_effect = fill_cache
+    expected = [{"bk_target_ip": IP, "bk_target_cloud_id": "0"}]
+    assert _scenario("bk_target_ip", expected).get_target_instances() == expected
+    inventory.assert_called_once()
+    assert host_lock.release.call_count == int(acquired)
 
 
 def test_static_and_dynamic_group_share_business_cache_without_topology(inventory, mocker):
@@ -87,33 +125,42 @@ def test_static_and_dynamic_group_share_business_cache_without_topology(inventor
     group = mocker.patch.object(AssignCacheManager, "parse_dynamic_group", return_value={"value": [2]})
     expected = [{"bk_target_ip": IP, "bk_target_cloud_id": "0"}]
     static = _scenario("bk_target_ip", [{"bk_target_ip": IP, "bk_target_cloud_id": i} for i in (0, 1)])
-    cache.mem_cache.set("other", "kept")
     assert static.get_target_instances() == expected
     assert _scenario("dynamic_group", [{"id": "group"}]).get_target_instances() == expected
     group.assert_called_once_with(bk_tenant_id="tenant", condition={"field": "dynamic_group", "value": ["group"]})
     topo.assert_not_called()
     inventory.assert_called_once()
-    assert cache.mem_cache.get("other") == "kept"
 
     _scenario("bk_target_ip", expected, biz_id=2).get_target_instances()
     assert [call.args[0]["bk_biz_id"] for call in inventory.call_args_list] == [1, 2]
 
 
-def test_cold_cache_failure_is_not_cached_as_empty(inventory):
+def test_cold_cache_failure_is_not_cached_as_empty(inventory, host_lock):
     scenario = _scenario("bk_target_ip", [{"bk_target_ip": IP, "bk_target_cloud_id": "0"}])
     inventory.side_effect = requests.Timeout()
     with pytest.raises(requests.Timeout):
         scenario.get_target_instances()
+    host_lock.release.assert_called_once()
 
     inventory.side_effect = _page
     assert scenario.get_target_instances() == [{"bk_target_ip": IP, "bk_target_cloud_id": "0"}]
     assert inventory.call_count == 2
 
 
+def test_expired_lock_does_not_hide_cmdb_failure_or_discard_success(inventory, host_lock):
+    host_lock.release.side_effect = LockNotOwnedError("expired")
+    inventory.side_effect = [requests.Timeout(), _page({})]
+    expected = [{"bk_target_ip": IP, "bk_target_cloud_id": "0"}]
+    scenario = _scenario("bk_target_ip", expected)
+    with pytest.raises(requests.Timeout):
+        scenario.get_target_instances()
+    assert scenario.get_target_instances() == expected
+
+
 def test_expired_inventory_reloads_changed_membership(inventory):
     scenario = _scenario("bk_target_ip", [{"bk_target_ip": IP, "bk_target_cloud_id": "0"}])
     assert scenario.get_target_instances()
-    cache.mem_cache.clear()
+    # 共享缓存已失效时，不能用进程中的旧副本继续判断。
     cache.cache.clear()
 
     inventory.side_effect = None
