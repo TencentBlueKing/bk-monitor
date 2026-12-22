@@ -74,7 +74,7 @@ class QueryEsResource(Resource):
 
         extra: dict[str, Any] = {}
         if storage.need_create_index:
-            index_names = storage.get_index_names()
+            index_names = storage.get_index_names(merge_by_date=True)
             if not index_names:
                 return {"hits": {"total": 0, "hits": []}}
             extra["index_names"] = index_names

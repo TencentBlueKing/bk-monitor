@@ -3092,9 +3092,7 @@ class ESStorage(models.Model, StorageResultTable):
         indices, _ = self.get_index_stats(request_timeout=request_timeout)
         return bool(indices)
 
-    def _get_index_infos(
-        self, namespaced: str, request_timeout: int | None = None
-    ) -> tuple[dict[str, dict[str, Any]], str]:
+    def _get_raw_index_infos(self, namespaced: str, request_timeout: int | None = None) -> dict[str, dict[str, Any]]:
         extra = {ESNamespacedClientType.CAT.value: {"format": "json"}, ESNamespacedClientType.INDICES.value: {}}[
             namespaced
         ]
@@ -3109,19 +3107,31 @@ class ESStorage(models.Model, StorageResultTable):
             ESNamespacedClientType.INDICES.value: self.es_client.indices.stats,
         }[namespaced]
 
-        # 通配符可能命中索引名前缀更长的其他结果表。
-        raw_index_info_map = getdata(func(index=self.search_format_v2(), **extra))
-        index_re = self.index_re_v2
-        indices = {
-            index_name: index_info
-            for index_name, index_info in raw_index_info_map.items()
-            if index_re.fullmatch(index_name)
-        }
-        return indices, "v2" if indices else ""
+        return getdata(func(index=self.search_format_v2(), **extra))
 
-    def get_index_names(self, request_timeout: int | None = None) -> list[str]:
-        indices, _ = self._get_index_infos(ESNamespacedClientType.CAT.value, request_timeout=request_timeout)
-        return list(indices)
+    def get_index_names(self, request_timeout: int | None = None, *, merge_by_date: bool = False) -> list[str]:
+        raw_index_infos = self._get_raw_index_infos(ESNamespacedClientType.CAT.value, request_timeout)
+        index_re = self.index_re_v2
+        index_names = [name for name in raw_index_infos if index_re.fullmatch(name)]
+        if not merge_by_date:
+            return index_names
+
+        # 复用同一次枚举，只有通配符不会命中其他表时才合并同日切片。
+        prefix = f"v2_{self.index_name}_"
+        conflicting_dates = set()
+        for name in raw_index_infos.keys() - set(index_names):
+            if name.startswith(prefix):
+                date, separator, _ = name[len(prefix) :].partition("_")
+                if separator:
+                    conflicting_dates.add(date)
+
+        targets = {}
+        for name in index_names:
+            date_prefix, _ = name.rsplit("_", 1)
+            date = date_prefix[len(prefix) :]
+            target = f"{date_prefix}_*" if len(date) == 8 and date not in conflicting_dates else name
+            targets[target] = None
+        return list(targets)
 
     def get_index_stats(self, request_timeout: int | None = None):
         """
@@ -3138,7 +3148,11 @@ class ESStorage(models.Model, StorageResultTable):
           }
         }
         """
-        return self._get_index_infos(ESNamespacedClientType.INDICES.value, request_timeout=request_timeout)
+        raw_index_infos = self._get_raw_index_infos(ESNamespacedClientType.INDICES.value, request_timeout)
+        index_re = self.index_re_v2
+        # 通配符可能命中索引名前缀更长的其他结果表。
+        indices = {name: info for name, info in raw_index_infos.items() if index_re.fullmatch(name)}
+        return indices, "v2" if indices else ""
 
     @retry(stop=stop_after_attempt(3), wait=wait_fixed(2), reraise=True)
     def current_index_info(self, request_timeout: int | None = None):
@@ -4517,18 +4531,20 @@ class ESStorage(models.Model, StorageResultTable):
         if start_time is not None and start_time > end_time:
             raise ValueError("start_time must not exceed end_time")
 
+        query = None
+        if start_time is not None:
+            query = {"range": {time_field: {"gte": start_time, "lte": end_time, "format": "epoch_second"}}}
+        use_composite = query is not None and self.es_version >= 7
+
         index_names = None
         if self.need_create_index:
-            index_names = self.get_index_names()
+            index_names = self.get_index_names(merge_by_date=use_composite)
             if not index_names:
                 return []
 
         index_pattern = f"{self.index_name}*"
-        query = None
-        if start_time is not None:
-            query = {"range": {time_field: {"gte": start_time, "lte": end_time, "format": "epoch_second"}}}
         result = []
-        if query is not None and self.es_version >= 7:
+        if use_composite:
             index = ",".join(index_names) if index_names is not None else index_pattern
             composite = {"size": 1000, "sources": [{"value": {"terms": {"field": tag_name}}}]}
             while True:
