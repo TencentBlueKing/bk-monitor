@@ -13,6 +13,7 @@ import uuid
 from django.conf import settings
 from django.db import models, transaction
 from django.db.transaction import atomic
+from django.utils import timezone
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
 
@@ -68,6 +69,7 @@ class ApmApplication(AbstractRecordModel):
         self.is_enabled = True
         self.is_enabled_metric = True
         self.save(update_fields=["is_enabled", "is_enabled_metric"])
+        self._schedule_metric_doris()
 
     def start_profiling(self):
         """开启 Profiling 数据源"""
@@ -128,6 +130,18 @@ class ApmApplication(AbstractRecordModel):
         MetricDataSource.stop(bk_biz_id=self.bk_biz_id, app_name=self.app_name)
         self.is_enabled_metric = False
         self.save(update_fields=["is_enabled_metric"])
+        self._schedule_metric_doris()
+
+    def _schedule_metric_doris(self) -> None:
+        # 仅唤醒已登记的应用。Worker 在事务提交后读取最新开关。
+        MetricDorisBinding.objects.filter(application_id=self.pk).update(next_check=timezone.now())
+
+    def delete(self, *args, **kwargs):
+        # 即使其他数据源停用失败，也要保留指标旁路的清理任务。
+        application_id = self.pk
+        result = super().delete(*args, **kwargs)
+        MetricDorisBinding.objects.filter(application_id=application_id).update(next_check=timezone.now())
+        return result
 
     def stop_log(self):
         LogDataSource.stop(bk_biz_id=self.bk_biz_id, app_name=self.app_name)
@@ -194,6 +208,7 @@ class ApmApplication(AbstractRecordModel):
         except Exception as e:  # noqa
             self.send_datasource_apply_alert(TelemetryDataType.METRIC.value)
             raise e
+        self._schedule_metric_doris()
 
         try:
             if log_storage_config:
@@ -283,6 +298,17 @@ class ApmApplication(AbstractRecordModel):
             token=uuid.uuid4().hex,  # 长度 32，(16 个随机字符的 16 进制表示)
             description=description,
         )
+
+        # 只在创建时记录默认接入意愿，存量应用保存或恢复时不重新套用。
+        cluster_id = settings.APM_METRIC_DORIS_DEFAULT_CLUSTERS.get(bk_tenant_id)
+        if type(cluster_id) is int and cluster_id > 0:
+            MetricDorisBinding.objects.create(
+                application_id=application.pk,
+                bk_tenant_id=bk_tenant_id,
+                bk_biz_id=bk_biz_id,
+                app_name=app_name,
+                cluster_id=cluster_id,
+            )
 
         # step2: 异步创建数据源
         from apm.task.tasks import create_application_async
@@ -387,3 +413,23 @@ class BcsClusterDefaultApplicationRelation(models.Model):
     @property
     def application(self):
         return ApmApplication.objects.filter(bk_biz_id=self.bk_biz_id, app_name=self.app_name).first()
+
+
+class MetricDorisBinding(models.Model):
+    """独立保留应用身份，删除应用后仍需按依赖顺序停用两张表。"""
+
+    application_id = models.BigIntegerField(primary_key=True)
+    bk_tenant_id = models.CharField(max_length=64)
+    bk_biz_id = models.IntegerField()
+    app_name = models.CharField(max_length=50)
+    cluster_id = models.PositiveIntegerField()
+    enabled = models.BooleanField(default=True)
+    bk_data_id = models.PositiveIntegerField(null=True)
+    source_table_id = models.CharField(max_length=128, default="")
+    available_from = models.BigIntegerField(null=True)
+    publish_pending = models.BooleanField(default=False)
+    raw_table_id = models.CharField(max_length=128, default="")
+    aggregate_table_id = models.CharField(max_length=128, default="")
+    started_at = models.DateTimeField(null=True)
+    next_check = models.DateTimeField(null=True, db_index=True)
+    status = models.CharField(max_length=128, default="waiting_for_metric")
