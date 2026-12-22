@@ -718,7 +718,6 @@ BK_DATA_TOKEN_SALT = "bk"
 BK_DATA_AES_IV = b"bkbkbkbkbkbkbkbk"
 
 # RUM config
-RUM_ENABLED = False
 # 按优先级配置浏览器可访问的上报根地址（不含 /v1/rum）和别名。
 RUM_REPORT_ENDPOINTS = []
 RUM_GUIDE_URLS = {}

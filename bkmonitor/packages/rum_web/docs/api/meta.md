@@ -25,7 +25,7 @@ POST /rum/meta/application/access_info/
 | 参数名称    | 类型            | 描述                                                              |
 |-------------|-----------------|-------------------------------------------------------------------|
 | `endpoints` | Array[Endpoint] | 按配置顺序返回有效上报地址，首项为默认地址，无有效地址时返回 `[]` |
-| `guide_url` | GuideUrl        | 接入文档链接，未配置的链接返回 `""`                               |
+| `guide_url` | GuideUrl        | 接入指引                                                          |
 
 - Endpoint
 
@@ -38,12 +38,9 @@ POST /rum/meta/application/access_info/
 
 - GuideUrl
 
-接口从全局配置 `RUM_GUIDE_URLS` 读取以下同名字段。`func_introduction`（产品白皮书）仅用于业务介绍页。
-
-| 参数名称        | 类型   | 描述     |
-|-----------------|--------|----------|
-| `access_url`    | String | 接入指引 |
-| `best_practice` | String | 最佳实践 |
+| 参数名称     | 类型   | 描述                                                           |
+|--------------|--------|----------------------------------------------------------------|
+| `access_url` | String | 接入指引链接，取自 `RUM_GUIDE_URLS.access_url`，未配置返回 `""` |
 
 ```json
 {
@@ -52,8 +49,7 @@ POST /rum/meta/application/access_info/
     {"endpoint": "https://backup.example.org", "alias": "备用入口"}
   ],
   "guide_url": {
-    "access_url": "https://docs.example.org/start",
-    "best_practice": ""
+    "access_url": "https://docs.example.org/start"
   }
 }
 ```

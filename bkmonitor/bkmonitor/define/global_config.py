@@ -593,7 +593,6 @@ ADVANCED_OPTIONS = OrderedDict(
         ("HOME_PAGE_ALARM_GRAPH_LIMIT", slz.IntegerField(label="首页告警图图表数量限制", default=10)),
         ("INITIALIZED_TENANT_LIST", slz.ListField(label="已经初始化的租户列表", default=["system"])),
         # RUM 配置
-        ("RUM_ENABLED", slz.BooleanField(label="RUM总开关", default=False)),
         (
             "RUM_REPORT_ENDPOINTS",
             slz.JSONField(label=_("RUM 浏览器上报地址列表（endpoint 为根地址，alias 为别名，首项优先）"), default=[]),
@@ -969,10 +968,7 @@ STANDARD_CONFIGS = OrderedDict(
         # RUM
         (
             "RUM_GUIDE_URLS",
-            slz.DictField(
-                label=_("RUM 文档链接"),
-                default={"access_url": "", "func_introduction": "", "best_practice": ""},
-            ),
+            slz.DictField(label=_("RUM 文档链接"), default={"access_url": "", "func_introduction": ""}),
         ),
         # RUM新版灰度配置
         ("RUM_BIZ_LIST", slz.ListField(label=_("RUM 新版灰度配置"), default=[])),

@@ -265,8 +265,7 @@ class GetApplicationInfoByAppNameResource(ApiAuthResource):
 
 
 def _get_guide_urls() -> dict[str, str]:
-    urls: dict[str, str] = settings.RUM_GUIDE_URLS
-    return {key: urls.get(key, "") for key in ("access_url", "best_practice")}
+    return {"access_url": settings.RUM_GUIDE_URLS.get("access_url", "")}
 
 
 _validate_report_url = URLValidator(schemes=["http", "https"])
@@ -307,7 +306,6 @@ class GetAccessInfoResource(Resource):
 
         class GuideUrlSerializer(serializers.Serializer):
             access_url = serializers.CharField(label="接入文档", allow_blank=True)
-            best_practice = serializers.CharField(label="最佳实践", allow_blank=True)
 
         endpoints = ReportEndpointSerializer(label="候选上报地址，默认选中首项", many=True)
         guide_url = GuideUrlSerializer(label="接入文档链接")
