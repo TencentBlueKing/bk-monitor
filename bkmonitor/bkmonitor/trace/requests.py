@@ -15,7 +15,7 @@ from typing import Any
 from opentelemetry.trace import Span, Status, StatusCode
 from requests import PreparedRequest, Response
 
-from bkmonitor.trace.utils import MAX_PARAMS_SIZE, is_blueking_success, jsonify
+from bkmonitor.trace.utils import MAX_PARAMS_SIZE, is_blueking_success, jsonify, set_response_code
 
 # 写入 span 的响应文本上限（字符）：错误信息、errors 各 1024，非 JSON 响应体摘录 512，
 # 状态描述 256（完整错误信息在 http.response.message），错误码 128
@@ -103,7 +103,7 @@ def record_blueking_result(span: Span, json_result: dict) -> None:
     else:
         span.set_status(Status(StatusCode.ERROR))
 
-    span.set_attribute("http.response.code", json_result.get("code", 0))
+    set_response_code(span, json_result.get("code", 0))
     span.set_attribute(
         "http.response.message", mask_and_truncate(json_result.get("message", ""), MAX_RESPONSE_TEXT_SIZE)
     )
@@ -130,8 +130,7 @@ def record_failed_response(span: Span, response: Response, json_result: Any) -> 
         code = mask_and_truncate(code, MAX_RESPONSE_CODE_SIZE)
     message = mask_and_truncate(message, MAX_RESPONSE_TEXT_SIZE)
 
-    if code not in (None, ""):
-        span.set_attribute("http.response.code", code)
+    set_response_code(span, code)
     if message:
         span.set_attribute("http.response.message", message)
     else:
