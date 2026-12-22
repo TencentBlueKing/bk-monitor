@@ -125,15 +125,15 @@ export default defineComponent({
   setup(props, { emit }) {
     const store = useApplicationStore();
     const { $t } = useLocale();
+    const refRootElement = ref<HTMLElement>();
     const settingsViewport = useResultSettingsViewport(computed(() => ({
       expandLongFields: store.storage[BK_LOG_STORAGE.IS_LIMIT_EXPAND_VIEW],
       parseJson: store.storage[BK_LOG_STORAGE.TABLE_JSON_FORMAT],
       jsonDepth: store.storage[BK_LOG_STORAGE.TABLE_JSON_FORMAT_DEPTH],
       formatDate: store.isFormatDate,
-    })));
+    })), () => getSelectionRange(refRootElement.value));
 
     // —— DOM 引用 ——
-    const refRootElement= ref<HTMLElement>();
     const refTableHead= ref<HTMLElement>();
     const refTableHeadRow= ref<HTMLElement>();
     const refLoadMoreElement= ref<HTMLElement>();
@@ -2148,7 +2148,8 @@ type?: undefined; class?: undefined;
          * 复制 / 高亮 / 添加到本次检索都会失效。
          */
         const selectionRange = getSelectionRange(refRootElement.value ?? (e.target as Node));
-        if (selectionRange && getSelectionTextByRange(selectionRange).length) {
+        savedSelectionText = getSelectionTextByRange(selectionRange);
+        if (selectionRange && savedSelectionText.length) {
           savedSelection = selectionRange;
           savedSelectionRow = item;
           selectionAnchorPoint = { x: e.clientX, y: e.clientY };

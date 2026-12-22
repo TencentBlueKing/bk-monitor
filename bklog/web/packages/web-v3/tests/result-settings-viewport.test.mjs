@@ -181,6 +181,7 @@ test('fast direction changes prioritize the new leading rows and postpone detail
   left.update(false, true, false, true);
   right.update(false, true, true, true);
   left.addDetail(() => output.push('segments'));
+  left.addStructure(() => output.push('structure'));
   left.add(() => output.push('left'));
   right.add(() => output.push('right'));
   right.update(false, true, false, true);
@@ -188,10 +189,61 @@ test('fast direction changes prioritize the new leading rows and postpone detail
   frames.shift()();
   assert.deepEqual(output, ['left', 'right']);
   assert.equal(frames.length, 0);
+  left.update(true, true, true, true);
+  frames.shift()();
+  assert.deepEqual(output, ['left', 'right', 'structure']);
+  assert.equal(frames.length, 0);
   left.update(true, true, true, false);
   frames.shift()();
-  assert.deepEqual(output, ['left', 'right', 'segments']);
+  assert.deepEqual(output, ['left', 'right', 'structure', 'segments']);
   viewport.dispose();
+});
+
+test('selection pauses only intersecting writes, resumes once and cancels stale callbacks', t => {
+  const previousDocument = globalThis.document;
+  const previousFrame = globalThis.requestAnimationFrame;
+  let notify;
+  let collapsed = false;
+  const frames = [];
+  globalThis.document = {
+    getSelection: () => ({ isCollapsed: collapsed }),
+    addEventListener(type, callback) { if (type === 'selectionchange') notify = callback; },
+    removeEventListener(type, callback) { if (callback === notify) notify = undefined; },
+  };
+  globalThis.requestAnimationFrame = fn => frames.push(fn);
+  t.after(() => {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+    if (previousFrame === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = previousFrame;
+  });
+  const cell = {};
+  let range = { collapsed: false, intersectsNode: node => node === cell, toString: () => 'selected' };
+  const viewport = useResultSettingsViewport(shallowRef({ parseJson: true }), () => range);
+  const queue = viewport.createQueue();
+  queue.update(true, true);
+  const output = [];
+  const write = () => {
+    if (!queue.deferIfSelected(cell, write)) output.push('selected');
+  };
+  const stale = () => assert.fail('cancelled task ran');
+  notify();
+  queue.addDetail(write);
+  queue.addDetail(() => output.push('sibling'));
+  frames.shift()();
+  assert.deepEqual(output, ['sibling']);
+  assert.equal(queue.deferIfSelected(cell, stale), true);
+  queue.delete(stale);
+  collapsed = true;
+  notify();
+  assert.equal(frames.length, 0, 'a retargeted selection with actual text remains protected');
+  range = { ...range, toString: () => '' };
+  notify();
+  frames.shift()();
+  assert.deepEqual(output, ['sibling', 'selected']);
+  assert.equal(queue.deferIfSelected(cell, write), false, 'an empty input caret does not block writes');
+  viewport.dispose();
+  assert.equal(notify, undefined);
 });
 
 test('paint only visible columns and cancel pending eviction when a row returns', t => {
@@ -204,7 +256,8 @@ test('paint only visible columns and cancel pending eviction when a row returns'
   });
   const viewport = useResultSettingsViewport(shallowRef({ parseJson: true }));
   const queue = viewport.createQueue();
-  const row = { ownerDocument: { activeElement: null }, contains: () => false };
+  const root = { activeElement: null };
+  const row = { getRootNode: () => root, contains: node => node !== null };
   let released = 0;
   let painted = false;
   let resumed = 0;
@@ -223,6 +276,11 @@ test('paint only visible columns and cancel pending eviction when a row returns'
   frames.shift()();
   assert.equal(released, 0);
   queue.update(false, false);
+  root.activeElement = {};
+  queue.evict(row);
+  frames.shift()();
+  assert.equal(released, 0, 'focus inside the row shadow root prevents eviction');
+  root.activeElement = null;
   queue.evict(row);
   frames.shift()();
   assert.equal(released, 1);
@@ -242,6 +300,7 @@ test('JSON view cancels queued leaves when replaced or destroyed, including when
   });
   const queue = new Set();
   queue.addDetail = task => queue.add(task);
+  queue.deferIfSelected = () => false;
   const listeners = new Map();
   const previous = globalThis.document;
   globalThis.document = {
@@ -307,6 +366,34 @@ test('rapid JSON node clicks cancel only the previous reset and keep the latest 
   assert.equal(helper.isExpandNodeClick, false);
 });
 
+test('leaf rendering rejects parent or sibling segments but preserves matching highlight metadata', () => {
+  const { default: Formatter } = loadTypeScript(new URL('../src/shared/composables/use-json-formatter.ts', import.meta.url), {
+    '@/app/state/domains/application-store': {},
+    '@/shared/utils/typed-record': { asDictionary: value => value },
+    '@/shared/lib/selection-util': {},
+    '@/features/retrieval/retrieve-helper': {},
+    '@/features/retrieval/core/page-highlight': {},
+    '@/features/retrieval/workbench/search-bar/utils/sql-contains-wildcard': {},
+    '../global/json-view/index': {},
+    '../global/utils/segment-pop-instance': {},
+    '../../platform/persistence/utils/retrieve-render-meta': { splitRenderText: text => [{ text }] },
+    './field-path': {},
+    './hooks-helper': {},
+    './json-segment-ranges': {},
+    './use-segment-pop': { getSegmentContent() {} },
+  });
+  const field = { field_name: 'f', field_type: 'object' };
+  const parent = [{ text: '{"a":1,"b":2}' }];
+  const formatter = new Formatter({ field, precomputedSegments: { f: parent } });
+  assert.equal(formatter.getSplitList(field, 'raw'), parent);
+  assert.deepEqual(formatter.getSplitList(field, '1', { leaf: true }), [{ text: '1' }]);
+  const matching = [{ text: 'a', isMark: true }, { text: 'b' }];
+  formatter.config.precomputedSegments.f = matching;
+  assert.equal(formatter.getSplitList(field, 'ab', { leaf: true }), matching);
+  assert.deepEqual(formatter.getSplitList(field, 'abc', { leaf: true }), [{ text: 'abc' }]);
+  assert.deepEqual(formatter.getSplitList(field, 'ac', { leaf: true }), [{ text: 'ac' }]);
+});
+
 test('four-level rendering shares the initial budget and reads large arrays only up to the requested page', t => {
   let parses = 0;
   let copied;
@@ -318,6 +405,7 @@ test('four-level rendering shares the initial budget and reads large arrays only
       highlightPlainTextIntoFragment: () => ({}),
     },
     '@/features/retrieval/core/marked-json': {
+      applyPrimitiveMarkText: text => text,
       isMarkedJsonLike: text => typeof text === 'string' && text.startsWith('{'),
       parseMarkedJson: (text, parse) => {
         parses++;
@@ -330,10 +418,13 @@ test('four-level rendering shares the initial budget and reads large arrays only
   const previousDocument = globalThis.document;
   const previousWindow = globalThis.window;
   let expandMore;
+  const pending = new Set();
   const create = () => ({
     isConnected: true,
     classList: { add() {} },
-    setAttribute() {},
+    setAttribute(name) { if (name === 'aria-busy') pending.add(this); },
+    hasAttribute(name) { return name === 'aria-busy' && pending.has(this); },
+    removeAttribute(name) { if (name === 'aria-busy') pending.delete(this); },
     append(child) { this.child = child; },
     appendChild() {},
     querySelector: () => null,
@@ -349,12 +440,18 @@ test('four-level rendering shares the initial budget and reads large arrays only
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;
   });
-  const queue = new Set();
-  queue.addDetail = task => queue.add(task);
-  const drain = () => {
-    while (queue.size) {
-      const [run] = queue;
-      queue.delete(run);
+  const structures = new Set();
+  const details = new Set();
+  const queue = {
+    addStructure: task => structures.add(task),
+    addDetail: task => details.add(task),
+    deferIfSelected: () => false,
+    delete(task) { structures.delete(task); details.delete(task); },
+  };
+  const drain = (tasks = details) => {
+    while (tasks.size) {
+      const [run] = tasks;
+      tasks.delete(run);
       run();
     }
   };
@@ -369,8 +466,12 @@ test('four-level rendering shares the initial budget and reads large arrays only
   });
   view.setValue({ a: { b: { c: values } } }, 4);
   assert.ok(reads > 0 && reads < 60);
-  drain();
+  assert.ok(pending.size > 0);
+  drain(structures);
   assert.equal(reads, 500);
+  assert.equal(pending.size, 0);
+  assert.equal(output.length, 0, 'the first page must be complete before tokenization resumes');
+  drain();
   assert.equal(output.length, 500);
   expandMore({ stopPropagation() {}, preventDefault() {} });
   drain();
@@ -396,4 +497,16 @@ test('four-level rendering shares the initial budget and reads large arrays only
   drain();
   assert.equal(parses, 2);
   assert.equal(output.at(-1), 'y');
+  view.setValue(values, 4);
+  assert.ok(structures.size);
+  view.setValue({ n: 9007199254740993n, s: '9007199254740993' }, 4);
+  assert.equal(structures.size, 0);
+  drain();
+  view.handleTargetElementClick({
+    target: {
+      classList: { contains: name => name === 'bklog-json-view-copy' },
+      closest: () => view.targetEl.child.child,
+    },
+  });
+  assert.equal(copied, '{"n":9007199254740993,"s":"9007199254740993"}');
 });

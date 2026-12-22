@@ -44,6 +44,9 @@ const CHILD_RENDER_LIMIT = 500;
 const RENDER_TIME_BUDGET = 8;
 // 同一个同步批次的所有递归层共享额度，避免每层各自铺开几十个子树。
 const ROWS_PER_TASK = 24;
+// 短叶子合批以减少行队列轮转；长叶子不占满整表 4ms 时间片。
+const LEAVES_PER_TASK = 8;
+const LEAF_BUDGET_MS = 1;
 
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
@@ -95,6 +98,7 @@ export default class JsonView {
   JSONBigInstance: ReturnType<typeof JSONBig>;
   renderTaskId: number;
   private renderQueue: Array<(() => void) | undefined>;
+  private pendingChunks?: Set<() => void>;
   private renderCursor = 0;
   private remainingRows = ROWS_PER_TASK;
   private nestedValues?: Map<string, ReturnType<typeof parseMarkedJson>>;
@@ -156,7 +160,18 @@ export default class JsonView {
     return Number.isFinite(value) && value > 0 ? value : fallback;
   }
 
-  // 表格实例只向行队列登记一个入口，离屏时未执行的子树和分词任务保留在实例内。
+  // 表格按树轮转，每次只补一批结构；快滚时可见行仍能补齐，缓冲行只建首批。
+  private flushStructure = () => {
+    const chunks = this.pendingChunks;
+    const next = chunks?.values().next().value;
+    if (!chunks || !next) return;
+    chunks.delete(next);
+    this.remainingRows = ROWS_PER_TASK;
+    next();
+    if (chunks.size) this.options.queue?.addStructure(this.flushStructure);
+  };
+
+  // 叶子分词独立排队，非表格调用方沿用原来的定时器和时间片。
   private scheduleRender(callback: () => void) {
     this.renderQueue.push(callback);
     if (this.renderQueue.length === this.renderCursor + 1) this.ensureRenderQueueFlush();
@@ -178,8 +193,10 @@ export default class JsonView {
   }
 
   private flushRenderQueue = () => {
+    if (this.options.queue?.deferIfSelected(this.targetEl, this.flushRenderQueue)) return;
     const taskId = this.renderTaskId;
-    const startTime = now();
+    const deadline = now() + (this.options.queue ? LEAF_BUDGET_MS : RENDER_TIME_BUDGET);
+    const end = this.options.queue ? this.renderCursor + LEAVES_PER_TASK : Infinity;
     while (this.renderCursor < this.renderQueue.length) {
       this.remainingRows = ROWS_PER_TASK;
       const task = this.renderQueue[this.renderCursor];
@@ -188,7 +205,7 @@ export default class JsonView {
       task?.();
       if (taskId !== this.renderTaskId) return;
       this.renderCursor++;
-      if (this.options.queue || now() - startTime >= RENDER_TIME_BUDGET) break;
+      if (this.renderCursor >= end || now() >= deadline) break;
     }
 
     if (this.renderCursor < this.renderQueue.length) {
@@ -201,6 +218,8 @@ export default class JsonView {
 
   private clearScheduledRender() {
     this.options.queue?.delete(this.flushRenderQueue);
+    this.options.queue?.delete(this.flushStructure);
+    this.pendingChunks?.clear();
     this.renderCursor = 0;
     this.renderQueue.length = 0;
     if (this.renderQueueHandle) {
@@ -302,6 +321,7 @@ export default class JsonView {
     const length = Array.isArray(target) ? target.length : keys!.length;
     let startIndex = 0;
     let renderLimit = Math.min(length, CHILD_RENDER_LIMIT);
+    const appendNext = () => appendChunk(this.getBatchSize());
 
     const appendChunk = (size: number) => {
       if (taskId !== this.renderTaskId) return;
@@ -320,8 +340,22 @@ export default class JsonView {
       if (this.options.queue) this.options.onRender?.();
 
       if (startIndex < renderLimit) {
-        this.scheduleRender(() => appendChunk(this.getBatchSize()));
+        if (!this.options.queue) {
+          this.scheduleRender(appendNext);
+          return;
+        }
+        if (!container.hasAttribute('aria-busy')) {
+          container.setAttribute('aria-busy', 'true');
+          container.setAttribute('data-loading-label', window.$t('加载中...'));
+        }
+        this.pendingChunks ??= new Set();
+        this.pendingChunks.add(appendNext);
+        if (this.pendingChunks.size === 1) this.options.queue.addStructure(this.flushStructure);
         return;
+      }
+      if (container.hasAttribute('aria-busy')) {
+        container.removeAttribute('aria-busy');
+        container.removeAttribute('data-loading-label');
       }
 
       if (startIndex < length) {
@@ -534,7 +568,7 @@ export default class JsonView {
 
       if (this.jsonNodeMap.has(storeNode)) {
         const { target } = this.jsonNodeMap.get(storeNode) ?? {};
-        copyMessage(JSON.stringify(target) || '', window.$t?.('复制成功'));
+        copyMessage(this.JSONBigInstance.stringify(target) || '', window.$t?.('复制成功'));
       }
     }
 

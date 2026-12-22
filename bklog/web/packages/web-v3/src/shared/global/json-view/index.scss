@@ -10,6 +10,12 @@
   .bklog-json-view-child {
     margin-inline-start: var(--bklog-space-12);
 
+    &[aria-busy='true']::after {
+      color: var(--bk-text-caption);
+      user-select: none;
+      content: attr(data-loading-label);
+    }
+
     &.is-collapse {
       display: none;
     }

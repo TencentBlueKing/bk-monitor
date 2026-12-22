@@ -28,8 +28,13 @@ const FRAME_BUDGET_MS = 4;
 const RETAINED_ROWS = 24;
 const SCROLL_SETTLE_MS = 100;
 
+function documentRange() {
+  const selection = document.getSelection();
+  return selection?.rangeCount ? selection.getRangeAt(0) : null;
+}
+
 // 整张表共用一个时间片。按行轮转，视口内没有待办时才消费上下缓冲区。
-function createRenderScheduler() {
+function createRenderScheduler(readSelection = documentRange) {
   const visible = new Set<RenderTask>();
   const buffer = new Set<RenderTask>();
   const trailing = new Set<RenderTask>();
@@ -38,9 +43,15 @@ function createRenderScheduler() {
   let disposed = false;
   // Chromium 读取 Selection.isCollapsed 会同步更新布局，不能在逐格写 DOM 的循环中检查。
   let selection: Range | undefined;
+  const selectionWaiters = new Set<RenderTask>();
   const trackSelection = () => {
-    const current = document.getSelection();
-    selection = current?.rangeCount && !current.isCollapsed ? current.getRangeAt(0) : undefined;
+    const range = readSelection();
+    // Shadow DOM 内输入框的光标可能被映射为包住整个 input 的非折叠 Range。
+    // 仅在两种选区状态冲突时核对文本，避免失焦后仍阻止回收，也不误伤真实划选。
+    selection = range && !range.collapsed && (!document.getSelection()?.isCollapsed || range.toString().length > 0)
+      ? range
+      : undefined;
+    for (const resume of selectionWaiters) resume();
   };
   if (typeof document !== 'undefined') document.addEventListener('selectionchange', trackSelection);
 
@@ -67,21 +78,45 @@ function createRenderScheduler() {
 
   function createQueue() {
     const tasks = new Set<RenderTask>();
+    const structures = new Set<RenderTask>();
     const details = new Set<RenderTask>();
+    let held: Map<RenderTask, Element> | undefined;
     const cells = new Set<Cell>();
     let fast = false;
     let columns: ReadonlySet<string> | undefined;
     let painting = false;
     let evictionTarget: Element | undefined;
     let lane: Set<RenderTask> | undefined;
+    const nextTasks = () => {
+      if (tasks.size) return tasks;
+      if (structures.size && (!fast || lane === visible)) return structures;
+      return fast ? undefined : details;
+    };
     const schedule = () => {
-      if ((tasks.size || (!fast && details.size)) && lane && !disposed) {
+      if (lane && !disposed && nextTasks()?.size) {
         lane.add(run);
         requestFlush();
+      } else {
+        lane?.delete(run);
       }
     };
+    // 只在选区变化时唤醒被保护的内容，避免每帧重试或把其余单元格一起暂停。
+    const resumeSelection = () => {
+      if (!held) return;
+      for (const [task, target] of held) {
+        if (selection?.intersectsNode(target)) continue;
+        held.delete(task);
+        details.add(task);
+      }
+      if (!held.size) selectionWaiters.delete(resumeSelection);
+      schedule();
+    };
+    const cancelHeld = (task: RenderTask) => {
+      if (held?.delete(task) && !held.size) selectionWaiters.delete(resumeSelection);
+    };
     function run() {
-      const pending = tasks.size ? tasks : details;
+      const pending = nextTasks();
+      if (!pending) return;
       const task = pending.values().next().value;
       if (!task) return;
       pending.delete(task);
@@ -92,7 +127,9 @@ function createRenderScheduler() {
     const release = () => {
       const row = evictionTarget;
       evictionTarget = undefined;
-      if (!row || lane || row.contains(row.ownerDocument.activeElement) || selection?.intersectsNode(row)) return;
+      if (!row || lane || selection?.intersectsNode(row)) return;
+      const root = row.getRootNode() as Document | ShadowRoot;
+      if (row.contains(root.activeElement)) return;
       for (const cell of cells) cell.release();
     };
     return {
@@ -113,20 +150,34 @@ function createRenderScheduler() {
         requestFlush();
       },
       add(task: RenderTask) {
+        cancelHeld(task);
         details.delete(task);
         tasks.add(task);
         schedule();
       },
-      addDetail(task: RenderTask) {
-        tasks.delete(task);
-        details.add(task);
-        if (!tasks.size && fast) lane?.delete(run);
+      addStructure(task: RenderTask) {
+        structures.add(task);
         schedule();
       },
-      delete(task: RenderTask) {
+      addDetail(task: RenderTask) {
+        cancelHeld(task);
         tasks.delete(task);
+        details.add(task);
+        schedule();
+      },
+      deferIfSelected(target: Element, task: RenderTask) {
+        if (!selection?.intersectsNode(target)) return false;
+        held ??= new Map();
+        held.set(task, target);
+        selectionWaiters.add(resumeSelection);
+        return true;
+      },
+      delete(task: RenderTask) {
+        cancelHeld(task);
+        tasks.delete(task);
+        structures.delete(task);
         details.delete(task);
-        if (!tasks.size && (fast || !details.size)) lane?.delete(run);
+        if (!nextTasks()?.size) lane?.delete(run);
       },
       update(inView: boolean, nearby: boolean, ahead = true, movingFast = false) {
         const next = inView ? visible : nearby ? (ahead ? buffer : trailing) : undefined;
@@ -147,7 +198,10 @@ function createRenderScheduler() {
         lane?.delete(run);
         lane = undefined;
         tasks.clear();
+        structures.clear();
         details.clear();
+        selectionWaiters.delete(resumeSelection);
+        held?.clear();
         cells.clear();
       },
     };
@@ -157,6 +211,7 @@ function createRenderScheduler() {
     createQueue,
     dispose() {
       disposed = true;
+      selectionWaiters.clear();
       if (typeof document !== 'undefined') document.removeEventListener('selectionchange', trackSelection);
       if (frame !== undefined) cancelAnimationFrame(frame);
       visible.clear();
@@ -167,9 +222,9 @@ function createRenderScheduler() {
   };
 }
 
-export function useResultSettingsViewport(settings: Readonly<Ref<ResultRenderSettings>>) {
+export function useResultSettingsViewport(settings: Readonly<Ref<ResultRenderSettings>>, readSelection?: () => Range | null) {
   type ApplySettings = (snapshot: ResultRenderSettings) => void;
-  const scheduler = createRenderScheduler();
+  const scheduler = createRenderScheduler(readSelection);
   type Row = {
     target: Element;
     apply: ApplySettings;
