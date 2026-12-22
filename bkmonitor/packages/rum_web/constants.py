@@ -63,31 +63,6 @@ ASYNC_COLUMN_API_FAIL_RATE = "api_fail_rate"
 ASYNC_COLUMN_CHOICES = [ASYNC_COLUMN_LCP_P75, ASYNC_COLUMN_JS_ERROR_RATE, ASYNC_COLUMN_API_FAIL_RATE]
 
 
-class DefaultSetupConfig:
-    """RUM 创建应用默认配置"""
-
-    DEFAULT_ES_RETENTION_DAYS = 7
-    DEFAULT_ES_NUMBER_OF_REPLICAS = 1
-    DEFAULT_ES_RETENTION_DAYS_MAX = 7
-    DEFAULT_ES_NUMBER_OF_REPLICAS_MAX = 3
-    PRIVATE_ES_RETENTION_DAYS_MAX = 30
-    PRIVATE_ES_NUMBER_OF_REPLICAS_MAX = 10
-
-
-class BizConfigKey:
-    """业务级配置键名"""
-
-    DEFAULT_ES_RETENTION_DAYS_MAX = "default_es_retention_days_max"
-    PRIVATE_ES_RETENTION_DAYS_MAX = "private_es_retention_days_max"
-    DEFAULT_ES_NUMBER_OF_REPLICAS_MAX = "default_es_number_of_replicas_max"
-    PRIVATE_ES_NUMBER_OF_REPLICAS_MAX = "private_es_number_of_replicas_max"
-
-
-RUM_WEB_CLIENT_CHOICES = [
-    "web",
-]
-
-
 class CalculationMethod:
     # 健康度
     APDEX = "apdex"
