@@ -61,6 +61,7 @@ from fta_web.alert.resources import BaseTopNResource
 from fta_web.alert.serializers import AlertSearchSerializer
 from fta_web.alert.utils import slice_time_interval
 from fta_web.models.alert import SearchHistory, SearchType
+from monitor_web.incident.detail_snapshot import current_snapshot_for_display
 from monitor_web.incident.events.resources import IncidentEventsDetailResource, IncidentEventsSearchResource  # noqa
 from monitor_web.incident.metrics.resources import IncidentMetricsSearchResource  # noqa
 from monitor_web.incident.serializers import IncidentSearchSerializer
@@ -732,7 +733,9 @@ class IncidentDetailResource(IncidentBaseResource):
         incident["snapshots"] = [item.to_dict() for item in self.get_incident_snapshots(incident)]
         incident["bk_biz_name"] = resource.cc.get_app_by_id(incident["bk_biz_id"]).name
         if len(incident["snapshots"]) > 0:
-            incident["current_snapshot"] = incident["snapshots"][-1]
+            incident["current_snapshot"] = current_snapshot_for_display(
+                incident["snapshots"][-1], incident.get("incident_reason")
+            )
             incident["alert_count"] = len(incident["snapshot"]["alerts"])
             incident["incident_root"] = self.get_incident_root_info(snapshot)
 

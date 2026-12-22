@@ -194,9 +194,31 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
             return False
         incident_document.extra_info[ASSIGNEE_SOURCE_KEY] = source
         incident_document.assignees = owners
-        if isinstance(info.get("incident_reason"), str):
-            incident_document.incident_reason = info["incident_reason"]
         return True
+
+    @classmethod
+    def refresh_bkfara_reason(
+        cls, sync_info: dict, incident_document: IncidentDocument, applied_ownership: bool
+    ) -> None:
+        # BKFara 的分析结论随全量快照返回，不一定产生字段变更或负责人变更。
+        if not cls.is_bkfara_notice(sync_info) or "incident_reason" in sync_info.get("update_attributes", {}):
+            return
+        info = sync_info["incident_info"]
+        if not applied_ownership and (
+            sync_info.get("operation") != "fault_updated" or (info.get("extra_info") or {}).get(ASSIGNEE_SOURCE_KEY)
+        ):
+            return
+        # 旧回调也可能替换 snapshot，单独保留已见的最新分析时间以防重复投递。
+        previous = getattr(incident_document.snapshot, "create_time", None)
+        recorded = incident_extra_info(incident_document).get("bkfara_reason_time")
+        latest = max((value for value in (previous, recorded) if type(value) is int), default=0)
+        incoming = sync_info.get("rca_time")
+        if type(incoming) is not int:
+            return
+        incident_document.extra_info["bkfara_reason_time"] = max(latest, incoming)
+        reason = info.get("incident_reason")
+        if incoming >= latest and isinstance(reason, str) and reason.strip():
+            incident_document.incident_reason = reason
 
     @classmethod
     def duplicate_host_ownership_event(cls, sync_info: dict, incident_document: IncidentDocument) -> bool:
@@ -558,6 +580,7 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
             self.mark_incident_source(sync_info, incident_document, process_info)
             previous_owners = list(incident_document.assignees or [])
             applied_ownership = self.apply_bkfara_host_ownership(sync_info, incident_document)
+            self.refresh_bkfara_reason(sync_info, incident_document, applied_ownership)
             updates = sync_info.get("update_attributes", {})
             if incident_extra_info(incident_document).get(ASSIGNEE_SOURCE_KEY) == CMDB_HOST_ASSIGNEE_SOURCE:
                 if applied_ownership and "assignees" in updates:

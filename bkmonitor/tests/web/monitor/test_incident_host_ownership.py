@@ -284,6 +284,68 @@ class TestHostOwnershipReviewRegressions(TestHostOwnershipAccess):
         incident.extra_info = {NOTICE_SOURCE_KEY: BKFARA_NOTICE_SOURCE, ASSIGNEE_SOURCE_KEY: CMDB_HOST_ASSIGNEE_SOURCE}
         return incident
 
+    def _reason_update(self):
+        sync = self._base_sync_info()
+        sync[NOTICE_SOURCE_KEY] = BKFARA_NOTICE_SOURCE
+        sync.update(operation="fault_updated", sync_type="update", update_attributes={})
+        sync["incident_info"]["incident_reason"] = "updated analysis"
+        return sync
+
+    def test_analysis_refresh_without_owner_delta_updates_reason_silently(self):
+        for has_owner in (True, False):
+            with self.subTest(has_owner=has_owner):
+                incident = self._existing()
+                if not has_owner:
+                    incident.extra_info = {}
+                    incident.assignees = []
+                    incident.incident_reason = ""
+                record, api = self._run_update(self._reason_update(), incident)
+                self.assertEqual(incident.incident_reason, "updated analysis")
+                self.assertEqual(incident.assignees, ["saved-owner"] if has_owner else [])
+                record.assert_not_called()
+                self.assertNotIn("incident_reason", api.bk_incident.update_incident_detail.call_args.kwargs)
+
+    def test_empty_or_unrelated_projection_preserves_reason(self):
+        for source, operation, reason in (
+            ("bkdata", "fault_updated", "untrusted"),
+            (BKFARA_NOTICE_SOURCE, "fault_recovered", "status only"),
+            (BKFARA_NOTICE_SOURCE, "fault_updated", None),
+            (BKFARA_NOTICE_SOURCE, "fault_updated", "  "),
+            (BKFARA_NOTICE_SOURCE, "fault_updated", []),
+        ):
+            with self.subTest(source=source, operation=operation, reason=reason):
+                incident = self._existing()
+                sync = self._reason_update()
+                sync[NOTICE_SOURCE_KEY] = source
+                sync["operation"] = operation
+                sync["incident_info"]["incident_reason"] = reason
+                self._run_update(sync, incident)
+                self.assertEqual(incident.incident_reason, "root cause")
+
+    def test_late_analysis_cannot_replace_newer_snapshot_reason(self):
+        sync = self._reason_update()
+        incident = self._existing()
+        incident.snapshot = SimpleNamespace(create_time=sync["rca_time"] + 1)
+        self._run_update(sync, incident)
+        self._run_update(self._reason_update(), incident)
+        self.assertEqual(incident.incident_reason, "root cause")
+
+    def test_invalid_owner_claim_cannot_replace_reason(self):
+        sync = self._reason_update()
+        sync["incident_info"]["extra_info"] = {ASSIGNEE_SOURCE_KEY: CMDB_HOST_ASSIGNEE_SOURCE}
+        incident = self._existing()
+        self._run_update(sync, incident)
+        self.assertEqual(incident.incident_reason, "root cause")
+        self.assertEqual(incident.assignees, ["saved-owner"])
+
+    def test_explicit_reason_change_takes_precedence_over_analysis(self):
+        sync = self._reason_update()
+        sync["update_attributes"]["incident_reason"] = {"from": "root cause", "to": "explicit"}
+        incident = self._existing()
+        record, _ = self._run_update(sync, incident)
+        self.assertEqual(incident.incident_reason, "explicit")
+        record.assert_called_once()
+
     def test_partial_status_update_preserves_owner_and_remote_writeback(self):
         sync = self._host_sync_info()
         sync["incident_info"].pop("extra_info")
