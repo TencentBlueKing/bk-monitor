@@ -629,6 +629,68 @@ class TestNoticeContentSafety(SimpleTestCase):
 
 
 class TestNoticeDeliveryRouting(SimpleTestCase):
+    def test_personal_im_uses_rtx_but_keeps_logical_receipt_and_result_channel(self):
+        incident = SimpleNamespace(
+            incident_id=1,
+            assignees=["owner"],
+            extra_info={
+                NOTICE_SOURCE_KEY: BKFARA_NOTICE_SOURCE,
+                ASSIGNEE_SOURCE_KEY: CMDB_HOST_ASSIGNEE_SOURCE,
+            },
+        )
+        config = {"module": {"im": {"is_select": True, "users": []}}}
+        with (
+            patch.object(IncidentNoticeHelper, "get_incident_context", return_value={"incident_reason": "*test*"}),
+            patch("bkmonitor.aiops.incident.notice.IncidentSender") as sender,
+            patch(
+                "bkmonitor.aiops.incident.notice.dispatch_once", side_effect=lambda key, way, user, send: send()
+            ) as receipt,
+            override_settings(MD_SUPPORTED_NOTICE_WAYS=["rtx"]),
+        ):
+            sender.return_value.send.return_value = {"owner": {"result": True}}
+            result = IncidentNoticeHelper.send_incident_notice(
+                incident, notice_config=config, notice_event_key="event", operation_type=IncidentOperationType.CREATE
+            )
+        self.assertEqual(receipt.call_args.args[1:3], (NoticeWay.QY_WEIXIN, "owner"))
+        self.assertEqual(result, {NoticeWay.QY_WEIXIN: {"owner": {"result": True}}})
+        sender.return_value.send.assert_called_once_with(notice_way="rtx", notice_receivers=["owner"])
+        self.assertEqual(sender.call_args.kwargs["context"]["incident_reason"], r"\*test\*")
+
+    def test_default_personal_im_keeps_failed_receipt_without_retrying_another_channel(self):
+        with (
+            patch.object(IncidentNoticeHelper, "get_incident_context", return_value={}),
+            patch("bkmonitor.aiops.incident.notice.IncidentSender") as sender,
+            patch("bkmonitor.aiops.incident.notice.logger") as logger,
+        ):
+            sender.return_value.send.return_value = {"owner": {"result": False}}
+            result = IncidentNoticeHelper.send_incident_notice(SimpleNamespace(incident_id=1), user_ids=["owner"])
+        sender.return_value.send.assert_called_once_with(notice_way="rtx", notice_receivers=["owner"])
+        self.assertEqual(result, {NoticeWay.QY_WEIXIN: {"owner": {"result": False}}})
+        logger.info.assert_not_called()
+        logger.warning.assert_called_once()
+
+    def test_personal_notice_does_not_log_success_for_incomplete_or_failed_receipts(self):
+        for outcome in ({"result": False}, {}, None):
+            with (
+                self.subTest(outcome=outcome),
+                patch.object(IncidentNoticeHelper, "get_incident_context", return_value={}),
+                patch("bkmonitor.aiops.incident.notice.IncidentSender") as sender,
+                patch("bkmonitor.aiops.incident.notice.logger") as logger,
+            ):
+                response = {"first": {"result": True}}
+                if outcome is not None:
+                    response["second"] = outcome
+                sender.return_value.send.return_value = response
+                result = IncidentNoticeHelper._send_personal_notice(
+                    SimpleNamespace(incident_id=1), ["first", "second"], NoticeWay.MAIL
+                )
+                sender.return_value.send.assert_called_once_with(
+                    notice_way=NoticeWay.MAIL, notice_receivers=["first", "second"]
+                )
+                self.assertIs(result, response)
+                logger.info.assert_not_called()
+                logger.warning.assert_called_once()
+
     def test_queue_acknowledges_completed_sync_without_sleep_or_notification_requeue(self):
         from unittest.mock import Mock
 

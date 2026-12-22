@@ -714,8 +714,11 @@ class IncidentNoticeHelper:
             return {}
 
         try:
-            # 构建通知上下文
-            context = cls.get_incident_context(incident, title, operation_type, **{**kwargs, "notice_way": notice_way})
+            # 保留逻辑渠道作为回执去重键，仅在发送边界转换为 CMSI 渠道。
+            sender_way = NoticeWay.RTX if notice_way == NoticeWay.QY_WEIXIN else notice_way
+            # 兼容按逻辑渠道配置 Markdown 的环境，避免遗漏转义。
+            render_way = notice_way if notice_way in getattr(settings, "MD_SUPPORTED_NOTICE_WAYS", []) else sender_way
+            context = cls.get_incident_context(incident, title, operation_type, **{**kwargs, "notice_way": render_way})
 
             # 根据通知方式选择模板
             if notice_way == NoticeWay.MAIL:
@@ -731,7 +734,7 @@ class IncidentNoticeHelper:
                 title_template = "notice/incident/markdown_title.jinja"
                 content_template = "notice/incident/markdown_content.jinja"
 
-            cls.prepare_notice_context(context, notice_way)
+            cls.prepare_notice_context(context, render_way)
             # 创建发送器
             sender = IncidentSender(
                 context=context,
@@ -741,11 +744,22 @@ class IncidentNoticeHelper:
 
             # 发送通知
             result = sender.send(
-                notice_way=notice_way,
+                notice_way=sender_way,
                 notice_receivers=user_ids,
             )
 
-            logger.info(f"Sent {notice_way} notice for incident {incident.incident_id} to {len(user_ids)} user(s)")
+            receipts = result if isinstance(result, dict) else {}
+            confirmed = sum(
+                isinstance(receipts.get(user), dict) and receipts[user].get("result") is True for user in user_ids
+            )
+            log = logger.info if confirmed == len(user_ids) else logger.warning
+            log(
+                "Incident notice channel=%s incident_id=%s confirmed=%s total=%s",
+                notice_way,
+                incident.incident_id,
+                confirmed,
+                len(user_ids),
+            )
 
             return result
 
