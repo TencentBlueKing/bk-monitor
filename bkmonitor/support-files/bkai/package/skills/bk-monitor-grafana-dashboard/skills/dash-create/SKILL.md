@@ -15,14 +15,14 @@ description: Create a BlueKing iframe Grafana dashboard by generating complete G
 
 1. 确认 `bk_biz_id`、目录（folder 标题）、仪表盘标题、是否覆盖同 uid。
 2. 确认指标与图表：缺指标时先推荐再等用户点头。用户已给出明确 query 则可继续。
-3. 用 `get_dashboard_tree_list` 看目录是否已有同名盘；有则停下来确认。
+3. 用 `get_dashboard_tree_list` 核实目录和目标 uid。整盘重做必须核对原业务、目录和 uid，保留原 uid。新建遇到同名盘或已有 uid 时先停下来确认，禁止自动改成覆盖。
 4. 直接生成完整 Grafana 10 JSON（见下方最小结构），落到
    `output/bk-monitor-grafana-dashboard/<biz>_<slug>/dashboard.json`。
    **只写这一次完整文件。** 之后的校验/修复用 `dashboard_tools.py apply`，禁止再整文件覆盖。
 5. `python scripts/dashboard_tools.py summary --file dashboard.json` 自检 panel 列表。
 6. 对每个有查询的 panel：`validate-query`；再 `extract-promql`，无 `$变量` 时用 `execute_range_query` 探针（近 1h）。
 7. `build-save --file dashboard.json --bk-biz-id <id> --folder "<目录>"`。
-8. 向用户确认后，把返回的 `mcp_arguments` **原样**传给 `dashboard-edit.create_dashboard`。
+8. 先用上一步的结果预览业务、路径和 uid，禁止提交预览参数。用户确认后，给原命令加 `--confirm` 重新生成，检查 `body_param.confirm` 为布尔值 `true`，按已确认的操作原样传递新的 `mcp_arguments`。新建调用 `dashboard-edit.create_dashboard`。整盘重做须明确确认覆盖原 uid，调用 `dashboard-edit.update_dashboard`，禁止调用创建接口。
 9. 成功后把 summary（uid、每个 panel 的 id/title/type）回给用户，方便下一轮走 edit。
 
 ## 生成时必须带上

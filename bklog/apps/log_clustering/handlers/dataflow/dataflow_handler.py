@@ -26,6 +26,7 @@ from dataclasses import asdict
 
 import arrow
 from django.conf import settings
+from django.db import transaction
 from django.utils.translation import gettext as _
 from jinja2 import FileSystemLoader
 from jinja2.sandbox import SandboxedEnvironment as Environment
@@ -45,6 +46,7 @@ from apps.log_clustering.constants import (
     DEFAULT_SIGNATURE_FORMAT_UDF,
     NOT_NEED_EDIT_NODES,
     PatternEnum,
+    QUIX_SIGNATURE_FIELD,
     SIGNATURE_FIELD,
     StorageTypeEnum,
 )
@@ -111,7 +113,7 @@ from apps.log_clustering.handlers.dataflow.data_cls import (
     UpdateModelInstanceCls,
     UpdateOnlineTaskCls,
 )
-from apps.log_clustering.models import ClusteringConfig
+from apps.log_clustering.models import ClusteringConfig, LogClusteringRuntime
 from apps.log_databus.handlers.doris_cluster import DorisClusterHandler
 from apps.log_databus.models import CollectorConfig
 from apps.log_search.constants import DEFAULT_TIME_FIELD, TimeFieldUnitEnum, TimeFieldTypeEnum
@@ -1779,20 +1781,35 @@ class DataFlowHandler(BaseAiopsHandler):
         return field_names or None
 
     @classmethod
-    def _build_clustered_es_route_params(cls, index_set: LogIndexSet, clustering_config: ClusteringConfig) -> dict:
+    def _build_clustered_es_route_params(
+        cls, index_set: LogIndexSet, clustering_config: ClusteringConfig, runtime: LogClusteringRuntime | None = None
+    ) -> dict:
+        # 虚拟表 ID 始终使用 V3 RT 派生。物理表和 ES 集群才随接管状态切换。
+        table_id = BaseIndexSetHandler.get_rt_id(index_set.index_set_id, clustering_config.clustered_rt)
+        index_set = copy.copy(index_set)
+        clustering_config = copy.copy(clustering_config)
+        if runtime is not None:
+            clustering_config.clustered_rt = runtime.active_config["clustered_rt"]
+            index_set.storage_cluster_id = runtime.sink["clustered_cluster_id"]
+            signature_aliases = [
+                {"field_name": QUIX_SIGNATURE_FIELD, "query_alias": alias} for alias in (SIGNATURE_FIELD, "__dist_05")
+            ]
+        else:
+            # BKDATA 源索引集的集群可能为 0，回退后再次同步仍需使用原结果路由的集群。
+            if index_set.index_set_id == clustering_config.index_set_id:
+                index_set.storage_cluster_id = clustering_config.legacy_cluster_id(index_set.storage_cluster_id)
+            signature_aliases = [cls._build_clustered_signature_alias_setting(clustering_config)]
         route_params = {
             **cls._build_clustered_route_base_params(index_set, clustering_config),
             "cluster_id": index_set.storage_cluster_id,
             "index_set": clustering_config.clustered_rt,
-            "table_id": BaseIndexSetHandler.get_rt_id(
-                index_set.index_set_id,
-                clustering_config.clustered_rt,
-            ),
+            "table_id": table_id,
         }
-        signature_alias = cls._build_clustered_signature_alias_setting(clustering_config)
         # 入口索引集的别名是按源表字段配的，聚类结果表的字段集合与源表并不一致。
         # 别名指向的物理字段在聚类结果表里不存在时，改写后一定查不到数据，因此按真实 mapping 裁剪。
-        clustered_field_names = cls._get_clustered_es_field_names(index_set, clustering_config)
+        clustered_field_names = (
+            cls._get_clustered_es_field_names(index_set, clustering_config) if index_set.query_alias_settings else None
+        )
         inherited_alias_settings = []
         for alias_setting in index_set.query_alias_settings or []:
             # 字段集合拿不到时不裁剪：新建聚类和 ES 抖动都会走到这里，
@@ -1809,7 +1826,7 @@ class DataFlowHandler(BaseAiopsHandler):
 
         merged_alias_settings = []
         seen_query_alias = set()
-        for alias_setting in (signature_alias, *inherited_alias_settings):
+        for alias_setting in (*signature_aliases, *inherited_alias_settings):
             query_alias = alias_setting.get("query_alias")
             if not query_alias or query_alias in seen_query_alias:
                 continue
@@ -1825,6 +1842,10 @@ class DataFlowHandler(BaseAiopsHandler):
             route_params = cls._build_clustered_doris_route_params(index_set, clustering_config)
         else:
             route_params = cls._build_clustered_es_route_params(index_set, clustering_config)
+        return cls._bulk_route_params(route_params)
+
+    @staticmethod
+    def _bulk_route_params(route_params):
         route_params = copy.deepcopy(route_params)
         space_type = route_params.pop("space_type")
         space_id = route_params.pop("space_id")
@@ -1854,10 +1875,26 @@ class DataFlowHandler(BaseAiopsHandler):
         回读只能拿到旧值，会让聚类路由和源表路由的别名长期不一致。
         """
         index_set = LogIndexSet.objects.filter(index_set_id=index_set_id).first()
-        clustering_config = ClusteringConfig.get_by_index_set_id(index_set_id=index_set_id, raise_exception=False)
-        if not index_set or not clustering_config:
+        if not index_set:
             return False
-        if not clustering_config.clustered_rt:
+        try:
+            if index_set.scenario_id == Scenario.BKDATA:
+                # 与接管/回退按相同顺序锁定入口，避免旧同步请求在切换完成后覆盖路由。
+                with transaction.atomic():
+                    index_set = LogIndexSet.objects.select_for_update().get(index_set_id=index_set_id)
+                    return cls._sync_clustered_route(index_set, query_alias_settings)
+            return cls._sync_clustered_route(index_set, query_alias_settings)
+        except Exception as error:
+            logger.exception("sync clustered route for index set(%s) failed: %s", index_set_id, error)
+            if raise_exception:
+                raise
+            return False
+
+    @classmethod
+    def _sync_clustered_route(cls, index_set, query_alias_settings):
+        index_set_id = index_set.index_set_id
+        clustering_config = ClusteringConfig.get_by_index_set_id(index_set_id=index_set_id, raise_exception=False)
+        if not clustering_config or not clustering_config.clustered_rt:
             return False
         if (
             clustering_config.storage_type == StorageTypeEnum.DORIS.value
@@ -1872,16 +1909,37 @@ class DataFlowHandler(BaseAiopsHandler):
             # index_set 是这里新查出来的对象，只改内存不落库，避免影响调用方持久化时机
             index_set.query_alias_settings = query_alias_settings
 
-        try:
-            # 构建路由参数需要查询存储集群，失败时同样不能下发路由，否则会落到默认 Doris 集群
-            bulk_route_params = cls._build_clustered_bulk_route_params(index_set, clustering_config)
-            TransferApi.bulk_create_or_update_log_router(bulk_route_params)
-            return True
-        except Exception as error:
-            logger.exception("sync clustered route for index set(%s) failed: %s", index_set_id, error)
-            if raise_exception:
-                raise
-            return False
+        if index_set.scenario_id == Scenario.BKDATA:
+            runtime = (
+                LogClusteringRuntime.objects.select_for_update()
+                .filter(index_set_id=index_set_id, source_type=Scenario.BKDATA)
+                .first()
+            )
+            if runtime:
+                from apps.log_clustering.handlers.quix.adoption import adoption_routes, publish_route
+                from apps.log_clustering.handlers.quix.bkdata import check_source
+
+                check_source(index_set, runtime)
+                result, pattern = adoption_routes(index_set, clustering_config, runtime)
+                publish_route(pattern, runtime.bk_tenant_id, runtime.bk_biz_id)
+                publish_route(result, runtime.bk_tenant_id, runtime.bk_biz_id)
+                return True
+            if (
+                clustering_config.index_set_id == index_set_id
+                and clustering_config.storage_type == StorageTypeEnum.ELASTICSEARCH.value
+                and clustering_config.legacy_cluster_id(None)
+            ):
+                from apps.log_clustering.handlers.quix.adoption import publish_route
+                from apps.log_search.models import Space
+
+                tenant = Space.get_tenant_id(space_uid=index_set.space_uid, is_need_default=False)
+                route = cls._build_clustered_es_route_params(index_set, clustering_config)
+                publish_route(route, tenant, clustering_config.bk_biz_id)
+                return True
+        # 构建路由参数需要查询存储集群，失败时同样不能下发路由，否则会落到默认 Doris 集群
+        bulk_route_params = cls._build_clustered_bulk_route_params(index_set, clustering_config)
+        TransferApi.bulk_create_or_update_log_router(bulk_route_params)
+        return True
 
     def create_predict_flow(self, index_set_id: int):
         clustering_config = ClusteringConfig.get_by_index_set_id(index_set_id=index_set_id)

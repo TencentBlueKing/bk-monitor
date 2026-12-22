@@ -1,0 +1,11 @@
+@use '@/shared/styles/theme/components/contracts' as bklogControls;
+.collection-deploy {
+  .deploy-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 16px;
+    
+    @include bklogControls.filter-input-width(480px, 100%);
+  }
+}

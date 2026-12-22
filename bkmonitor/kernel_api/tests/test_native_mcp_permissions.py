@@ -93,7 +93,7 @@ def request_factory():
         elif method == "HEAD":
             request = factory.head(path, body or {})
         else:
-            request = factory.post(path, json.dumps(body or {}), content_type="application/json")
+            request = factory.generic(method, path, json.dumps(body or {}), content_type="application/json")
         request.META["HTTP_X_BKAPI_MCP_SERVER_NAME"] = "bk-monitor-prod-unified"
         request.user = NS(username="alice", tenant_id="system", is_authenticated=True)
         request.jwt = NS(is_valid=True, user={"username": "alice", "verified": True})
@@ -140,6 +140,14 @@ def io(monkeypatch):
     monkeypatch.setattr(auth, "_log_iam", lambda user: iam)
     monkeypatch.setattr(auth, "log_index_sets", catalog)
     monkeypatch.setattr(auth, "_monitor_permission", lambda user: monitor)
+    # 这里只替换外部角色查询，V4 用户授权组合由 test_user_as_code 覆盖。
+    monkeypatch.setattr(
+        auth,
+        "_can_import_dashboards",
+        lambda user, biz: monitor.iam_client.is_allowed(
+            monitor.make_request("manage_dashboard_v2", [auth._business_resource(biz)])
+        ),
+    )
     dispatcher = ModuleType("kernel_api.unified_mcp.dispatcher")
     dispatcher.dispatch_tool = Mock(return_value={"ok": True})
     monkeypatch.setitem(sys.modules, dispatcher.__name__, dispatcher)
@@ -1293,7 +1301,7 @@ def test_public_tools_publish_executable_permission_and_confirmation_contracts()
     assert export.permission_payload()["action_id"] == "using_log_extract_mcp"
     assert export.permission_payload()["fallback_permission"]["system_id"] == "bk_log_search"
     assert export.permission_payload()["fallback_permission"]["action_id"] == "create_client_log_task"
-    assert export.requires_confirmation is True and export.forwards_confirmation is False
+    assert export.requires_confirmation is True and export.forwards_confirmation is True
     schema = dashboard.schema_payload(catalog.catalog_version)
     assert schema["execution"] == {
         "status": "executable",
@@ -1303,6 +1311,48 @@ def test_public_tools_publish_executable_permission_and_confirmation_contracts()
     assert schema["input_schema"]["properties"]["confirm"]["enum"] == [True]
     assert "confirm" in schema["input_schema"]["required"]
     assert "用户明确确认" in schema["guidelines"][0]
+
+
+def test_standalone_parameters_match_unified_validation():
+    """独立工具的参数不能依赖 Unified 在加载后补齐或隐藏。"""
+    catalog = registry.get_tool_registry()
+    checked = set()
+    for filenames in registry.SOURCE_FILES.values():
+        for filename in filenames:
+            document = yaml.safe_load((registry._catalog_root() / filename).read_bytes())
+            for path_item in document["paths"].values():
+                for operation in path_item.values():
+                    operation_id = operation.get("operationId")
+                    name = registry.PUBLIC_TOOL_NAMES.get(operation_id, operation_id)
+                    if name not in registry.CAPABILITIES:
+                        continue
+                    tool = catalog.get(name)
+                    checked.add(name)
+                    schema = registry._extract_input_schema(operation)
+                    # 旧告警接口保留由 Unified 从业务 ID 派生的兼容参数。
+                    for key in ("properties", "required"):
+                        fields = set(schema.get(key, ())).difference(tool.backend_derived_fields)
+                        assert fields == set(tool.input_schema.get(key, ())), (name, key)
+                    if tool.requires_confirmation or name in {"get_profile_label", "list_time_series_groups"}:
+                        assert operation["requestBody"]["required"] is True, name
+                    if tool.requires_confirmation:
+                        confirm = schema["properties"]["confirm"]
+                        assert confirm["type"] == "boolean" and confirm["enum"] == [True], name
+                        assert "default" not in confirm, name
+                    if name == "list_time_series_groups":
+                        assert schema["properties"]["is_platform"]["enum"] == [False]
+    assert checked == set(catalog.names)
+
+
+@pytest.mark.parametrize(
+    "name", ["search_log_extract_files", "create_log_extract_task", "get_log_extract_download_url"]
+)
+def test_log_extract_forwards_only_explicit_boolean_confirmation(name):
+    tool = registry.get_tool_registry().get(name)
+    assert tool.requires_confirmation and tool.forwards_confirmation
+    args = tool.normalize_standalone_args({"confirm": "true"})
+    assert args["confirm"] == "true"
+    assert not Draft7Validator(tool.input_schema["properties"]["confirm"]).is_valid(args["confirm"])
 
 
 def test_public_schema_converts_openapi_nullable_to_json_schema_null():
@@ -4946,3 +4996,297 @@ def test_active_profiling_status_filter_is_an_array_in_unified_schema():
 
     assert not list(validator.iter_errors({**base, "filters": {"status": ["succeed", "failed"]}}))
     assert list(validator.iter_errors({**base, "filters": {"status": "succeed"}}))
+
+
+def test_config_policy_is_closed_and_independent_of_optional_native_fallback(monkeypatch):
+    from kernel_api.unified_mcp.config import config_tool, resolve_config_tool
+
+    monkeypatch.setattr(settings, "MCP_NATIVE_PERMISSION_TOOLS", [])
+    tools = registry.get_tool_registry().list()
+    changes = [tool for tool in tools if config_tool(tool)]
+    assert len(changes) == 42
+    for source in changes:
+        tool = resolve_config_tool(source.backend_path)
+        assert tool.name == source.name and not source.config_only
+        assert tool.native_only and not tool.legacy_action_ids
+        assert tool.permission_payload()["mode"] == "management"
+        assert not source.native_only
+        assert tool.config_only and tool.requires_confirmation and tool.risk == "mutation"
+        assert tool.input_schema["properties"]["confirm"]["enum"] == [True]
+        assert tool.native_permission["action_id"] == tool.iam_action
+        assert tool.iam_action.startswith("manage_") or tool.iam_action == "using_profiling_collect_mcp"
+    for name in ("run_uptime_check_test", "start_active_profiling", "search_logs", "create_log_extract_task"):
+        assert config_tool(registry.get_tool_registry().get(name)) is None
+    for path in ("/api/v4/ai_whale_mcp/whale_ask/", "/api/v4/unified_mcp/execute_tool/"):
+        assert resolve_config_tool(path) is None
+
+
+@pytest.mark.parametrize(
+    "name,fields,action,forward",
+    [
+        ("create_dashboard", {"configs": {"grafana/a.json": "{}"}}, "manage_dashboard_v2", False),
+        ("update_dashboard", {"configs": {"grafana/b.json": "{}"}}, "manage_dashboard_v2", False),
+        ("create_alarm_strategy", {"name": "sample", "scenario": "os"}, "manage_rule_v2", True),
+        ("delete_recording_rule", {"id": 3}, "manage_recording_rule_v2", True),
+        ("delete_metric_collector", {"id": 4}, "manage_collection_v2", True),
+        ("remove_uptime_check_task", {"task_id": 5}, "manage_synthetic_v2", True),
+    ],
+)
+@pytest.mark.parametrize("marker", [False, True])
+def test_config_user_requests_require_manage_action(direct_gateway, io, name, fields, action, forward, marker):
+    args = {"bk_biz_id": 2, "confirm": True, **fields}
+    io.monitor.iam_client.is_allowed.side_effect = lambda query: query.action.id != action
+    response, _, _, ordinary = direct_gateway(name, args, marker=marker, bearer=True)
+    assert response.status_code == 403
+    ordinary.assert_not_called()
+    io.dispatch.assert_not_called()
+    io.monitor.iam_client.is_allowed.side_effect = lambda query: query.action.id == action
+    response, request, _, ordinary = direct_gateway(name, args, marker=marker, missing_claim="app_code")
+    assert response.status_code == 200, response.content
+    assert request.biz_id == 2 and request.skip_check is False
+    expected = {"bk_biz_id": "2", **fields}
+    if forward:
+        expected["confirm"] = True
+    io.dispatch.assert_called_once_with(name, expected)
+    ordinary.assert_not_called()
+
+
+@pytest.mark.parametrize("confirm", [False, "true", 1, None])
+def test_config_confirmation_is_strict(direct_gateway, io, confirm):
+    args = {"bk_biz_id": "2", "configs": {"grafana/a.json": "{}"}}
+    if confirm is not None:
+        args["confirm"] = confirm
+    response, _, _, _ = direct_gateway("create_dashboard", args)
+    assert response.status_code == 400
+    io.dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [
+        {"verified": False},
+        {"gateway": False},
+        {"method": "GET"},
+        {"method": "PUT", "marker": True},
+        {"verified": False, "spoof_headers": True},
+        {"verified": False, "path": "/api/v4/grafana/create_dashboard.json", "script_name": "/monitor"},
+        {"gateway": False, "bearer": True},
+        {"user_name": "other"},
+    ],
+)
+def test_config_denies_unverified_or_unreviewed_requests(direct_gateway, io, opts):
+    args = {"bk_biz_id": "2", "configs": {"grafana/a.json": "{}"}, "confirm": True}
+    response, _, _, ordinary = direct_gateway("create_dashboard", args, **opts)
+    assert response.status_code == 403
+    ordinary.assert_not_called()
+    io.dispatch.assert_not_called()
+
+
+def test_config_check_never_inherits_query_permission(permission_lookup, io):
+    io.monitor.iam_client.is_allowed.side_effect = lambda query: query.action.id == "using_dashboard_mcp"
+    result = permission_lookup(tool_name="create_dashboard", bk_biz_id=2, for_config=True)
+    assert result["config_action"] == "manage_dashboard_v2"
+    assert result["scopes"][0]["mode"] == "management"
+    assert "legacy_permission" not in result["scopes"][0]
+    assert "fallback_permission" not in result["scopes"][0]
+    assert result["authorized"] is False
+    assert result["scopes"][0]["state"] == "missing"
+    with pytest.raises(ValidationError):
+        permission_lookup(tool_name="search_logs", bk_biz_id=2, for_config=True)
+    io.dispatch.assert_not_called()
+
+
+def test_cli_discovery_reports_management_access_without_granting_writes(request_factory, io, monkeypatch):
+    request = request_factory()
+    lookup = source_method(
+        "kernel_api/resource/unified_mcp.py",
+        "LookupToolResource.perform_request",
+        get_tool_registry=registry.get_tool_registry,
+        permission_state=auth.permission_state,
+        get_request=lambda: request,
+    )
+    query = {
+        "for_cli": True,
+        "category": "dashboard",
+        "capability": "mutation",
+        "bk_biz_id": 2,
+        "page": 1,
+        "page_size": 50,
+        "available_only": True,
+    }
+    check = Mock(return_value=False)
+    monkeypatch.setattr(auth, "_can_import_dashboards", check)
+    io.monitor.iam_client.is_allowed.side_effect = AssertionError("unexpected legacy permission check")
+    assert lookup(NS(), query)["tools"] == []
+    check.return_value = True
+    cards = lookup(NS(), query)["tools"]
+    assert all(card["authorization_options"][0]["minimum_grafana_role"] == "Editor" for card in cards)
+    assert {card["name"] for card in cards} == {"create_dashboard", "update_dashboard"}
+    assert all(card["config_action"] == "manage_dashboard_v2" for card in cards)
+    io.dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["create_dashboard", "update_dashboard"])
+def test_config_dashboard_uses_import_permissions(monkeypatch, direct_gateway, permission_lookup, io, name):
+    check = Mock(return_value=True)
+    monkeypatch.setattr(auth, "_can_import_dashboards", check)
+    io.monitor.iam_client.is_allowed.side_effect = AssertionError("unexpected legacy permission check")
+    params = {"bk_biz_id": 2, "configs": {"grafana/folder/a.json": "{}"}, "confirm": True}
+    assert permission_lookup(tool_name=name, bk_biz_id=2, for_config=True)["authorized"]
+    assert direct_gateway(name, params)[0].status_code == 200
+    check.return_value = False
+    missing = permission_lookup(tool_name=name, bk_biz_id=2, for_config=True)
+    assert not missing["authorized"]
+    assert "Editor" in missing["next_step"]
+    io.monitor.iam_client.get_apply_url.assert_not_called()
+    assert direct_gateway(name, params)[0].status_code == 403
+    io.dispatch.assert_called_once()
+
+
+@pytest.mark.parametrize("id_type", [int, str])
+@pytest.mark.parametrize("route", ["direct", "native", "legacy"])
+def test_config_strategy_detail_round_trip(direct_gateway, request_factory, io, id_type, route):
+    from kernel_api.unified_mcp.config import config_tool
+
+    name = "update_alarm_strategy"
+    tool = registry.get_tool_registry().get(name)
+    if route != "direct":
+        spec = config_tool(tool).native_permission if route == "native" else None
+        selected = replace(tool, native_permission=spec)
+        request = request_factory()
+        perform = source_method(
+            "kernel_api/resource/unified_mcp.py",
+            "ExecuteToolResource.perform_request",
+            normalize_biz_id_arg=auth.normalize_biz_id_arg,
+            get_tool_registry=lambda: NS(get=lambda _: selected),
+            get_request=lambda **kwargs: request,
+            Draft7Validator=Draft7Validator,
+            ValidationError=ValidationError,
+            get_permission_client=lambda: io.monitor,
+            execute_native_tool=auth.execute_native_tool,
+            dispatch_tool=io.dispatch,
+        )
+
+    def submit(args):
+        if route == "direct":
+            return direct_gateway(name, args)[0].status_code
+        try:
+            perform(NS(), {"tool_name": name, "tool_args": args})
+        except ValidationError:
+            return 400
+        return 200
+
+    query = {
+        "id": id_type(4),
+        "alias": "a",
+        "data_source_label": "bk_monitor",
+        "data_type_label": "time_series",
+        "metric_field": "sample_count",
+        "data_label": "sample",
+        "unit": "ms",
+        "agg_interval": 60,
+    }
+    item = {
+        "id": id_type(3),
+        "name": "sample",
+        "query_configs": [query],
+        "no_data_config": {},
+        "target": [],
+        "algorithms": [{"id": 8, "type": "Threshold", "config": [[{"method": "gt", "threshold": 7}]]}],
+        "time_delay": 60,
+        "access_lookback_periods": 2,
+        "query_output_config": {"response_contract": "sample"},
+    }
+    detail = {
+        "id": id_type(1),
+        "bk_biz_id": 2,
+        "name": "sample",
+        "type": "monitor",
+        "source": "bk_monitor",
+        "scenario": "os",
+        "is_enabled": True,
+        "is_invalid": False,
+        "invalid_type": "",
+        "version": "v2",
+        "create_time": "earlier",
+        "update_time": "current",
+        "config_version": "revision",
+        "edit_allowed": True,
+        "is_bcs_managed": False,
+        "create_user": "creator",
+        "update_user": "editor",
+        "items": [item],
+        "detects": [{"id": id_type(5), "level": 2, "trigger_config": {}, "recovery_config": {}}],
+        "notice": {"user_groups": [6], "user_group_list": []},
+        "actions": [{"id": 7, "user_group_list": []}],
+        "labels": [],
+        "app": "",
+        "path": "",
+        "priority": None,
+        "priority_group_key": "",
+        "metric_type": "time_series",
+        "issue_config": None,
+        "confirm": True,
+    }
+    item["algorithms"][0]["config"][0][0]["threshold"] = 9
+    assert submit(detail) == 200
+    sent = io.dispatch.call_args.args[1]
+    assert sent["config_version"] == "revision" and sent["update_time"] == "current"
+    readonly = {"version", "edit_allowed", "is_bcs_managed", "create_time", "create_user", "update_user"}
+    assert readonly.isdisjoint(sent)
+    assert detail["is_bcs_managed"] is False
+    expected = {k: v for k, v in item.items() if k not in {"time_delay", "access_lookback_periods"}}
+    expected["query_configs"] = [{**query, "id": 4}]
+    assert sent["items"] == [expected]
+    assert query["id"] == id_type(4)
+    assert sent["notice"] == {"user_groups": [6]} and sent["actions"] == [{"id": 7}]
+    assert "time_delay" in item
+    for invalid in [
+        {"from_dashboard": {}},
+        {"config_version": None},
+        {"items": [{**item, "unknown": 0}]},
+        {"items": [{**item, "query_configs": [{**query, "id": " 4"}]}]},
+        {"items": [{**item, "query_configs": [{**query, "id": "4\n"}]}]},
+        {"items": [{**item, "query_configs": [{**query, "id": True}]}]},
+        {"confirm": False},
+    ]:
+        assert submit({**detail, **invalid}) == 400
+    io.dispatch.assert_called_once()
+
+
+def test_config_schema_reports_management_action_only():
+    lookup = source_method(
+        "kernel_api/resource/unified_mcp.py",
+        "LookupToolSchemaResource.perform_request",
+        get_tool_registry=registry.get_tool_registry,
+        ValidationError=ValidationError,
+    )
+    schema = lookup(NS(), {"tool_name": "create_dashboard", "for_config": True})
+    assert schema["permission"]["mode"] == "management"
+    assert "MCP 权限优先" not in schema["description"]
+    assert schema["permission"]["action_id"] == "manage_dashboard_v2"
+    assert schema["permission"]["authorization_options"] == [
+        {"minimum_grafana_role": "Editor"},
+        {"business_action": "new_dashboard", "all_dashboards_action": "edit_single_dashboard"},
+    ]
+    assert schema["execution"]["requires_confirmation"] is True
+    assert schema["input_schema"]["properties"]["configs"]["type"] == "object"
+    with pytest.raises(ValidationError):
+        lookup(NS(), {"tool_name": "search_logs", "for_config": True})
+
+
+@pytest.mark.parametrize(
+    "path,content",
+    [
+        ("rule/a.yaml", "{}"),
+        ("grafana/a/b/c.json", "{}"),
+        ("grafana/../a.json", "{}"),
+        ("grafana/b.json", "[]"),
+        ("grafana/b.json", "{"),
+    ],
+)
+def test_config_dashboard_import_rejects_invalid_entries_as_a_batch(direct_gateway, io, path, content):
+    params = {"bk_biz_id": "2", "configs": {"grafana/a.json": "{}", path: content}, "confirm": True}
+    response, *_ = direct_gateway("create_dashboard", params)
+    assert response.status_code == 400
+    io.dispatch.assert_not_called()

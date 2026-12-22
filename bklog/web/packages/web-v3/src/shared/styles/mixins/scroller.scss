@@ -1,0 +1,15 @@
+@mixin scroller($backgroundColor: var(--bk-border-weak), $width: 4px, $trackColor: transparent) {
+  scrollbar-width: thin;
+  scrollbar-color: #{$backgroundColor} #{$trackColor};
+
+  &::-webkit-scrollbar {
+    width: $width;
+    height: $width;
+    background-color: $trackColor;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    background-color: $backgroundColor;
+    border-radius: calc($width / 2);
+  }
+}

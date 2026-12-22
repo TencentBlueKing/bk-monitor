@@ -70,6 +70,7 @@ COMPUTED = {
     "close_time",
     "duration",
     "start_time",
+    "end_time",
 }
 VIEW_RAW = {
     "attributes.view.id",
@@ -146,6 +147,12 @@ def test_field_catalog_matches_retained_table_without_uq(mode, expected_raw, exp
     assert all("supported_span_types" not in group for group in config["groups"])
     assert fields["duration"]["field_unit"] == "us"
     assert fields["close_time"]["field_display_type"] == "datetime"
+    assert fields["end_time"]["field_alias"] == "结束时间"
+    assert fields["end_time"]["is_list"]
+    assert fields["end_time"]["field_type"] == "long"
+    assert fields["end_time"]["field_unit"] == "us"
+    assert fields["end_time"]["field_display_type"] == "datetime"
+    assert "end_time" in next(group["field_names"] for group in config["groups"] if group["name"] == "LIFECYCLE")
     assert fields["frustration_count"]["field_type"] == "long"
 
 
@@ -515,6 +522,7 @@ def test_list_assembly_preserves_page_order_and_does_not_invent_timeout():
     assert rows[0]["is_active"] is None and rows[0]["duration"] is None
     assert rows[0]["close_reason"] is None
     assert rows[1]["duration"] == 100 and rows[1]["start_time"] == 0
+    assert rows[1]["end_time"] == 100
     assert rows[1]["is_active"] is False and rows[1]["close_reason"] == "normal" and rows[1]["close_time"] == 100
 
 
@@ -620,6 +628,7 @@ def test_resource_to_uq_list_and_supplement(mocker, reverse):
     assert row["attributes.view.loading_type"] == "initial_load"
     assert row["attributes.view.url_template"] == "/home"
     assert row["start_time"] == 100 and row["duration"] == 800
+    assert row["end_time"] == 900
     assert row["action_count"] == 7 and row["trace_count"] == 2
     assert row["request_count"] == 3 and row["request_error_count"] == 2
     assert row["frustration_count"] == 2
@@ -1035,6 +1044,7 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
     assert origin["app_name"] == "test"
     assert origin["attributes"][f"{mode}.id"] == "business-id"
     assert origin["start_time"] == 1000
+    assert origin["end_time"] == 5000
     assert origin["duration"] == 4000
     assert origin["is_active"] is False
     assert origin["close_reason"] == "normal"
@@ -1210,6 +1220,7 @@ def test_business_detail_falls_back_and_keeps_spec_origin_data(mocker, mode):
     assert origin["trace_count"] == 3
 
     items = {item["field_name"]: item["value"] for item in detail["overview"]["items"]}
+    assert origin["end_time"] == items["end_time"]
     if mode == "session":
         assert items["display.span_type"] == "Session"
         assert items["enter_url_template"] == "/enter"

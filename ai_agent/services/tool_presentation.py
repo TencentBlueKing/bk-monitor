@@ -112,31 +112,40 @@ _PUBLIC_ARG_WHITELIST = {
 }
 
 
-def sanitize_value(value):
+def is_sensitive_key(key: str, *, dotted_keys: bool = False) -> bool:
+    normalized = re.sub(r"[^a-z0-9]", "", key.lower())
+    if normalized in _SENSITIVE_KEYS or normalized.endswith(
+        (
+            "authorization",
+            "cookie",
+            "password",
+            "passwd",
+            "secret",
+            "apikey",
+            "accesstoken",
+            "refreshtoken",
+            "authtoken",
+            "idtoken",
+            "bktoken",
+            "bkticket",
+        )
+    ):
+        return True
+    return dotted_keys and "." in key and is_sensitive_key(key.rsplit(".", 1)[-1])
+
+
+def sanitize_value(value, *, dotted_keys: bool = False):
     if isinstance(value, dict):
         result = {}
         for key, item in value.items():
-            normalized = re.sub(r"[^a-z0-9]", "", str(key).lower())
-            sensitive = normalized in _SENSITIVE_KEYS or normalized.endswith(
-                (
-                    "authorization",
-                    "cookie",
-                    "password",
-                    "passwd",
-                    "secret",
-                    "apikey",
-                    "accesstoken",
-                    "refreshtoken",
-                    "authtoken",
-                    "idtoken",
-                    "bktoken",
-                    "bkticket",
-                )
-            )
-            result[str(key)] = "[REDACTED]" if sensitive else sanitize_value(item)
+            key = str(key)
+            if is_sensitive_key(key, dotted_keys=dotted_keys):
+                result[key] = "[REDACTED]"
+            else:
+                result[key] = sanitize_value(item, dotted_keys=dotted_keys)
         return result
     if isinstance(value, list | tuple):
-        return [sanitize_value(item) for item in value]
+        return [sanitize_value(item, dotted_keys=dotted_keys) for item in value]
     if isinstance(value, str):
         value = re.sub(r"(https?://)[^/\s@]+@", r"\1[REDACTED]@", value)
         return _SENSITIVE_VALUE.sub(
@@ -1172,7 +1181,7 @@ def build_generative_ui_tools(
                     "evidence_refs": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "可选，支撑本结论的本轮成功查询引用 ID（如 ev-1）",
+                        "description": "可选，原样传入支撑本结论的本轮成功查询引用 ID",
                     },
                     "extra_fields": {
                         "type": "array",
@@ -1199,7 +1208,7 @@ def build_generative_ui_tools(
             parameters={
                 "type": "object",
                 "properties": {
-                    "result_ref": {"type": "string", "description": "本轮成功查询工具返回的引用 ID（如 ev-1）"},
+                    "result_ref": {"type": "string", "description": "原样传入本轮成功查询工具返回的引用 ID"},
                     "series_keys": {
                         "type": "array",
                         "items": {"type": "string"},

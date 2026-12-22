@@ -49,6 +49,7 @@ def equal_filter(field: str, values: types.FilterValue) -> types.Filter:
 class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
     USING: tuple[str, str] = (DataTypeLabel.LOG, DataSourceLabel.BK_RUM)
     DEFAULT_TIME_FIELD: str = "end_time"
+    TIME_AGG_EXACT_RANGE = True
     DEFAULT_SORT = ["-end_time"]
     RECORD_ID_FIELD = "span_id"
     FIELD_OPERATIONS = FIELD_OPERATIONS

@@ -1055,7 +1055,8 @@ def test_batch_mixed_storage_detail_queries_do_not_grow_per_table():
 
 @pytest.mark.django_db(databases="__all__")
 @override_settings(ENABLE_MULTI_TENANT_MODE=True)
-def test_influx_metric_payload_keeps_existing_shape():
+@pytest.mark.parametrize("with_rollup", [False, True])
+def test_influx_metric_payload_keeps_existing_shape(with_rollup):
     table_id = "2_bkmonitor.influx_metric"
     proxy_storage_id = 198501
     _create_result_table(
@@ -1089,9 +1090,13 @@ def test_influx_metric_payload_keeps_existing_shape():
         is_config_by_user=False,
     )
 
+    rules = [{"target_table_id": "summary.minute", "metrics": ["requests"], "exclude_dimensions": ["host"]}]
+    if with_rollup:
+        models.ResultTableOption.create_option(table_id, "metric_rollup_query", rules, "tester", TENANT_ID)
     detail = _push_and_get_detail(bk_tenant_id=TENANT_ID, table_id=table_id)
 
     assert detail == {
+        **({"options": {"metric_rollup_query": rules}} if with_rollup else {}),
         "storage_id": 198502,
         "storage_name": "",
         "cluster_name": "influx-proxy",

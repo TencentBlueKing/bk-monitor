@@ -1,0 +1,92 @@
+.authorization-form {
+  // V2 的 bk-form 为块级布局：标签独占一行，控件占满整行
+  .t-form__controls-content {
+    display: block;
+  }
+
+  // 对齐 V2 normal 错误展示：提示参与布局，避免覆盖下一项标签。
+  .t-form__controls > .t-input__extra {
+    position: static;
+    white-space: normal;
+  }
+
+  .t-date-picker {
+    width: 100%;
+  }
+
+  .alone-authorize-fields > .t-form__item:not(:last-child) {
+    // 与操作实例到截止时间之间现有的 8px 间距保持一致。
+    margin-bottom: 8px;
+  }
+
+  .batch-authorize-fields {
+    > .t-form__item:not(.t-form__item--last),
+    > .t-form > .t-form__item:not(.t-form__item--last) {
+      margin-bottom: 8px;
+    }
+
+    &.has-action-fields > .t-form {
+      margin-top: 8px;
+    }
+  }
+
+  .import-user-content {
+    display: block;
+    margin-bottom: 10px;
+    font-size: var(--bklog-font-body, 12px);
+    line-height: var(--bklog-line-height-body, 20px);
+    color: var(--bklog-standard-control-text, #63656e);
+
+    .t-select__wrap {
+      display: inline-block;
+      width: 120px;
+      margin: 0 4px;
+      vertical-align: middle;
+    }
+
+    .t-input {
+      background-color: transparent;
+      border-color: var(--bklog-standard-control-border, #c4c6cc);
+      border-width: 0 0 1px;
+      border-radius: 0;
+      box-shadow: none;
+
+      &:hover,
+      &.t-input--focused {
+        border-color: var(--bklog-brand-primary, #3a84ff);
+      }
+    }
+  }
+
+  .custom-label {
+    margin-bottom: 6px;
+    font-size: var(--bklog-font-body, 12px);
+    line-height: var(--bklog-line-height-body, 20px);
+    color: var(--bklog-standard-control-text, #63656e);
+
+    .label {
+      &.required::after {
+        display: inline-block;
+        margin-left: 6px;
+        color: var(--bklog-status-error, #ea3636);
+        content: '*';
+      }
+    }
+
+    .hint {
+      margin-left: 10px;
+      line-height: var(--bklog-line-height-body, 20px);
+      color: var(--bklog-status-warning, #ff9c01);
+    }
+  }
+
+  .select-group {
+    display: flex;
+    width: 100%;
+    margin: var(--bklog-space-16) 0 var(--bklog-space-12);
+
+    > .t-button {
+      flex: 1;
+    }
+  }
+}

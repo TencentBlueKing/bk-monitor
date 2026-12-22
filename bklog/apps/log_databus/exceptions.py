@@ -235,6 +235,11 @@ class ESClusterAlreadyExistException(BaseCollectorConfigException):
     MESSAGE = _("ES集群已存在")
 
 
+class StorageSnapshotChanged(BaseCollectorConfigException):
+    ERROR_CODE = "214"
+    MESSAGE = _("采集项存储配置已变更，请刷新后重试")
+
+
 class EtlNotSupportedException(BaseCollectorConfigException):
     ERROR_CODE = "301"
     MESSAGE = _("暫不支持{separator_node_action}类清洗")

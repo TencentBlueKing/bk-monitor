@@ -1,0 +1,28 @@
+.time-compare-popover {
+  .year-on-year {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+}
+
+.compared-select-option {
+  .compared-customize {
+    padding: 4px 0;
+  }
+
+  .customize-option {
+    padding: 0 16px;
+    cursor: pointer;
+  }
+
+  .t-input__wrap {
+    width: 90%;
+    margin: 0 auto;
+  }
+}
+
+.compared-select {
+  flex: 1;
+  margin-left: 20px;
+}

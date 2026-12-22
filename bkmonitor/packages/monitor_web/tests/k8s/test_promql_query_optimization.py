@@ -645,6 +645,167 @@ class TestListResourcesPromqlStrategy(TestCase):
         self.assertEqual([obj.name for obj in result], ["c-a"])
 
 
+class TestNamespaceHistory(TestCase):
+    column = "nw_container_network_receive_bytes_total"
+    end = END_TS // 60 * 60
+    boundary = end - K8S_SHORT_WINDOW_SECONDS - ONE_DAY
+
+    def setUp(self):
+        self.meta = _make_meta(K8sNamespaceMeta)
+        self.uq = self.enterContext(patch("api.unify_query.default.QueryDataByPromqlResource.perform_request"))
+        self.uq.side_effect = self.query
+        self.data = [("a", 0, 60), ("a", 1, 3600)]
+        self.probe = {}
+        self.recent = {}
+        self.calls = []
+        self.markers = None
+
+    def query(self, params):
+        self.calls.append(params)
+        start, end = int(params["start"]), int(params["end"])
+        if params["promql"].startswith("absent_over_time"):
+            if isinstance(self.probe, Exception):
+                raise self.probe
+            markers = self.markers if self.markers is not None else range(start, end + 1, ONE_DAY)
+            series = [_raw_series({}, [[1, ts * 1000] for ts in markers])]
+            return {"series": series, "result_table_id": ["table"], "is_partial": False, **self.probe}
+
+        self.assertEqual(params["step"], "60s")
+        self.assertNotIn("namespace!~", params["promql"])
+        return {
+            "result_table_id": ["table"],
+            "is_partial": False,
+            "series": [
+                _raw_series({"namespace": name}, [[value, (self.end - age) * 1000]])
+                for name, value, age in self.data
+                if start <= self.end - age <= end
+            ],
+            **(self.recent if start == self.boundary else {}),
+        }
+
+    def listing(self, days=7, **kwargs):
+        self.calls.clear()
+        options = {"page_size": 2, "method": "sum", "count_mode": "has_more", "order_by": "-" + self.column}
+        values = self.meta.get_from_promql(self.end - days * ONE_DAY + 17, self.end + 17, **{**options, **kwargs})
+        return [v.namespace for v in values]
+
+    def test_active_namespaces_only_skip_confirmed_days_and_reuse_zero(self):
+        for days in (7, 30):
+            with self.subTest(days=days):
+                latest = []
+                self.assertEqual(self.listing(days, sort_series=latest), ["a"])
+                self.assertEqual(latest[0]["datapoints"], [[0, (self.end - 60) * 1000]])
+                tail, recent, probe = self.calls
+                self.assertEqual(int(tail["start"]), self.end - K8S_SHORT_WINDOW_SECONDS)
+                self.assertEqual(int(recent["end"]) + 60, int(tail["start"]))
+                self.assertEqual(int(probe["end"]), int(recent["start"]))
+                self.assertEqual(int(probe["start"]), self.end - (days - 1) * ONE_DAY - K8S_SHORT_WINDOW_SECONDS)
+                self.assertEqual(probe["step"], "86400s")
+                self.assertTrue(probe["not_time_align"])
+                self.assertFalse(probe.get("reference"))
+                self.assertIn('namespace!~"^(a)$"', probe["promql"])
+                self.assertIn("[86580s]", probe["promql"])
+                self.assertIn("container_network_receive_bytes_total{", probe["promql"])
+                self.assertIn(CLUSTER_ID, probe["promql"])
+                self.assertEqual(probe["match"], tail["match"])
+
+    def test_unknown_days_keep_original_topk_and_historical_extremes(self):
+        # 若排除 a 后重排，d 会提前入榜，旧高值会被遮住。
+        self.data.extend(
+            [
+                ("a", 10, 2 * ONE_DAY),
+                ("b", 9, 2 * ONE_DAY),
+                ("c", 8, 2 * ONE_DAY),
+                ("d", 100, SEVEN_DAYS),
+            ]
+        )
+        self.markers = [self.boundary - i * ONE_DAY for i in range(1, 5)]
+        self.assertEqual(self.listing(), ["a", "d", "b"])
+        self.assertEqual(len(self.calls), 5)
+        for request in self.calls[-2:]:
+            self.assertTrue(request["promql"].startswith("topk(3,"))
+            self.assertEqual(request["promql"], self.calls[0]["promql"])
+        self.assertEqual(int(self.calls[-1]["start"]), self.end - SEVEN_DAYS)
+
+    def test_unreliable_probes_keep_all_minute_queries(self):
+        self.data.append(("old", 8, SEVEN_DAYS))
+        for invalid in (
+            RuntimeError("unavailable"),
+            {"is_partial": True},
+            {"is_partial": None},
+            {"status": {"series_limit_reached": True}},
+            {"result_table_id": []},
+            {"result_table_id": ["other"]},
+            {"series": []},
+            {"series": [_raw_series({}, [[1, (self.boundary - 60) * 1000]])]},
+            {"series": [_raw_series({}, [[0, self.boundary * 1000]])]},
+            {"series": [_raw_series({}, [[0.99999999, self.boundary * 1000]])]},
+        ):
+            with self.subTest(invalid=invalid):
+                self.probe = invalid
+                self.assertEqual(self.listing(), ["a", "old"])
+                self.assertEqual(sum(p["step"] == "60s" for p in self.calls), 8)
+
+    def test_fast_paths_never_probe(self):
+        self.data.extend([("b", 2, 60), ("c", 1, 60)])
+        self.assertEqual(self.listing(), ["b", "c", "a"])
+        self.assertEqual(len(self.calls), 1)
+        self.data = self.data[:2]
+        for days in (2, 3, 32):
+            self.assertEqual(self.listing(days), ["a"])
+            self.assertEqual(len(self.calls), days + 1)
+        self.assertEqual(self.listing(page_size=1), ["a"])
+        self.assertEqual(len(self.calls), 8)
+        self.data.append(("b", 8, 3600))
+        self.assertEqual(self.listing(page_size=1), ["a", "b"])
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.listing(), ["a", "b"])
+        self.assertEqual(len(self.calls), 8)
+
+    def test_unconfirmed_history_does_not_probe(self):
+        for recent in (
+            {"is_partial": None},
+            {"is_partial": True},
+            {"status": {"code": "QUERY_TS_PARTIAL"}},
+            {"result_table_id": ["other"]},
+            {"result_table_id": [{}]},
+            {"series": [_raw_series({"namespace": "a"}, [[None, self.boundary * 1000]])]},
+            {"series": [_raw_series({"namespace": "b"}, [[8, self.boundary * 1000]])]},
+        ):
+            with self.subTest(recent=recent):
+                self.recent = recent
+                self.listing()
+                self.assertEqual(len(self.calls), 8)
+                self.assertTrue(all(p["step"] == "60s" for p in self.calls))
+
+    def test_large_or_joined_namespace_sets_do_not_probe(self):
+        for related in ("service", "ingress"):
+            self.meta = _make_meta(K8sNamespaceMeta)
+            ListK8SResources().add_filter(self.meta, {related: ["example"]})
+            self.listing()
+            self.assertEqual(len(self.calls), 8)
+        self.meta = _make_meta(K8sNamespaceMeta)
+        self.data = [(f"ns-{i}", i, age) for i in range(21) for age in (60, 3600)]
+        self.assertEqual(len(self.listing(page_size=40)), 21)
+        self.assertEqual(len(self.calls), 8)
+
+    def test_other_contracts_do_not_probe(self):
+        for opts in (
+            {"count_mode": "total"},
+            {"count_mode": "none"},
+            {"method": "max"},
+            {"method": "count"},
+            {"order_by": "container_cpu_usage_seconds_total"},
+            {"order_by": "nw_container_network_receive_errors_ratio"},
+        ):
+            with self.subTest(options=opts):
+                self.listing(**opts)
+                self.assertTrue(all(p["step"] == "60s" for p in self.calls))
+        self.meta.federated_resource_filter = object()
+        self.listing()
+        self.assertEqual(len(self.calls), 8)
+
+
 class TestListAndTrendContract(TestCase):
     column = "container_cpu_usage_seconds_total"
     end = END_TS // 60 * 60

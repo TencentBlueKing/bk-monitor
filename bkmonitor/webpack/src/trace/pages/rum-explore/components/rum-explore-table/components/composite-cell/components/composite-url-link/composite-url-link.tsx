@@ -79,7 +79,7 @@ export default defineComponent({
       >
         <CellIcon
           class='rum-composite-url-link-icon'
-          icon='icon-mc-goto'
+          icon='icon-fenxiang'
         />
       </a>
     );

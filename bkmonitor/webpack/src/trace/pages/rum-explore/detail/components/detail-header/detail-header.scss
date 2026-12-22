@@ -14,16 +14,12 @@
     height: 48px;
     background: linear-gradient(135deg, #3a84ff 0%, #3269fe 100%);
     border-radius: 8px;
-    box-shadow: 0 10px 15px 0 rgb(21 75 252 / 20%);
+    box-shadow: 0 10px 15px -3px rgb(21 75 252 / 20%);
 
-    /* 命中 span 类型主题色时，按主题色重算渐变与投影 */
+    /* 命中 span 类型主题色时用该类型实色填充，投影取同色 20%（设计稿各类型均为纯色块，仅默认态为渐变） */
     &.is-themed {
-      background: linear-gradient(
-        135deg,
-        color-mix(in srgb, var(--header-logo-color) 88%, #fff) 0%,
-        color-mix(in srgb, var(--header-logo-color) 82%, #000) 100%
-      );
-      box-shadow: 0 10px 15px 0 color-mix(in srgb, var(--header-logo-color) 20%, transparent);
+      background: var(--header-logo-color);
+      box-shadow: 0 10px 15px -3px color-mix(in srgb, var(--header-logo-color) 20%, transparent);
     }
 
     .logo-icon {

@@ -103,6 +103,7 @@ WEBSOCKET_PHASE: CompositeFieldConfig = {
 }
 ERROR_LOCATION: CompositeFieldConfig = {
     "sections": [
+        {"items": [{"field_name": "attributes.error.source"}]},
         {
             "items": [
                 {"field_name": "attributes.code.filepath"},
@@ -111,7 +112,6 @@ ERROR_LOCATION: CompositeFieldConfig = {
             ],
             "separator": ":",
         },
-        {"items": [{"field_name": "attributes.error.source"}]},
     ],
 }
 RESOURCE_SIZE: CompositeFieldConfig = {

@@ -15,6 +15,30 @@ from kernel_api.resource.log_extract import (
 
 
 @pytest.mark.parametrize(
+    ("resource", "params"),
+    [
+        (
+            SearchLogExtractFilesResource,
+            {"ip_list": [{"bk_host_id": 1}], "path": "/logs", "is_search_child": False, "time_range": "1d"},
+        ),
+        (
+            CreateLogExtractTaskResource,
+            {"ip_list": [{"bk_host_id": 1}], "file_path": ["/logs/a.log"], "filter_type": "", "filter_content": {}},
+        ),
+        (GetLogExtractDownloadUrlResource, {"task_id": 1}),
+    ],
+)
+@pytest.mark.parametrize(
+    "confirmation", [{}, {"confirm": False}, {"confirm": "true"}, {"confirm": 1}, {"confirm": None}]
+)
+def test_log_extract_requires_explicit_confirmation(resource, params, confirmation):
+    serializer = resource.RequestSerializer(data={"bk_biz_id": 1, **params, **confirmation})
+
+    assert not serializer.is_valid()
+    assert set(serializer.errors) == {"confirm"}
+
+
+@pytest.mark.parametrize(
     ("resource", "request_data"),
     [
         (ListLogExtractAllowedPathsResource, {"bk_biz_id": 7}),
@@ -39,6 +63,7 @@ from kernel_api.resource.log_extract import (
         (
             CreateLogExtractTaskResource,
             {
+                "confirm": True,
                 "bk_biz_id": 7,
                 "file_path": ["/data/logs/app.log"],
                 "filter_type": "",
@@ -48,6 +73,7 @@ from kernel_api.resource.log_extract import (
         (
             CreateLogExtractTaskResource,
             {
+                "confirm": True,
                 "bk_biz_id": 7,
                 "ip_list": [{}],
                 "file_path": ["/data/logs/app.log"],
@@ -68,7 +94,7 @@ def test_target_request_serializer_rejects_invalid_selection(resource, request_d
     [
         {"bk_biz_id": 7, "ip_list": [{"bk_host_id": 101}]},
         {"bk_biz_id": 7, "ip_list": [{"bk_host_id": 101, "ip": None}]},
-        {"bk_biz_id": 7, "ip_list": [{"ip": "10.0.0.1", "bk_cloud_id": 0}]},
+        {"bk_biz_id": 7, "ip_list": [{"ip": "127.0.0.1", "bk_cloud_id": 0}]},
         {
             "bk_biz_id": 7,
             "target_node_type": "INSTANCE",
@@ -96,6 +122,7 @@ def test_allowed_paths_request_serializer_accepts_valid_selection(request_data):
 def test_create_task_request_serializer_treats_empty_alternative_as_omitted():
     serializer = CreateLogExtractTaskResource.RequestSerializer(
         data={
+            "confirm": True,
             "bk_biz_id": 7,
             "target_node_type": "INSTANCE",
             "ip_list": [{"bk_host_id": 101}],
@@ -112,13 +139,14 @@ def test_create_task_request_serializer_treats_empty_alternative_as_omitted():
 @pytest.mark.parametrize(
     ("preview_ip_list", "is_valid"),
     [
-        ([{"ip": "10.0.0.1", "bk_cloud_id": 0}], True),
+        ([{"ip": "127.0.0.1", "bk_cloud_id": 0}], True),
         ([{"bk_host_id": 101}], False),
     ],
 )
 def test_create_task_request_serializer_validates_preview_ip_list(preview_ip_list, is_valid):
     serializer = CreateLogExtractTaskResource.RequestSerializer(
         data={
+            "confirm": True,
             "bk_biz_id": 7,
             "ip_list": [{"bk_host_id": 101}],
             "file_path": ["/data/logs/app.log"],
@@ -134,8 +162,9 @@ def test_create_task_request_serializer_validates_preview_ip_list(preview_ip_lis
 def test_search_files_request_serializer_rejects_incomplete_ip():
     serializer = SearchLogExtractFilesResource.RequestSerializer(
         data={
+            "confirm": True,
             "bk_biz_id": 7,
-            "ip_list": [{"ip": "10.0.0.1"}],
+            "ip_list": [{"ip": "127.0.0.1"}],
             "path": "/data/logs",
             "is_search_child": False,
             "time_range": "1d",
@@ -196,12 +225,12 @@ def test_list_topology_builds_business_scope(monkeypatch):
 
 
 def test_search_hosts_builds_business_scope_and_defaults_to_business_root(monkeypatch):
-    response = {"total": 1, "data": [{"host_id": 101, "cloud_id": 0, "ip": "10.0.0.1"}]}
+    response = {"total": 1, "data": [{"host_id": 101, "cloud_id": 0, "ip": "127.0.0.1"}]}
     api_resource = Mock(return_value=response)
     monkeypatch.setattr(api.log_search, "query_log_extract_hosts", api_resource)
 
     result = SearchLogExtractHostsResource().perform_request(
-        {"bk_biz_id": 7, "search_content": "10.0.0.1", "start": 0, "page_size": 20}
+        {"bk_biz_id": 7, "search_content": "127.0.0.1", "start": 0, "page_size": 20}
     )
 
     assert result["data"][0]["bk_host_id"] == 101
@@ -209,7 +238,7 @@ def test_search_hosts_builds_business_scope_and_defaults_to_business_root(monkey
     api_resource.assert_called_once_with(
         scope_list=[{"scope_type": "biz", "scope_id": "7"}],
         node_list=[{"object_id": "biz", "instance_id": 7}],
-        search_content="10.0.0.1",
+        search_content="127.0.0.1",
         start=0,
         page_size=20,
     )
@@ -237,7 +266,9 @@ def test_search_files_limits_returned_records(monkeypatch):
         "time_range": "1d",
     }
 
-    result = SearchLogExtractFilesResource().perform_request(request_data)
+    serializer = SearchLogExtractFilesResource.RequestSerializer(data={**request_data, "confirm": True})
+    assert serializer.is_valid(), serializer.errors
+    result = SearchLogExtractFilesResource().perform_request(serializer.validated_data)
 
     assert result == {"total": 101, "data": files[:100], "truncated": True}
     api_resource.assert_called_once_with(**request_data)
@@ -254,7 +285,7 @@ def test_create_task_translates_nodes_and_defaults_preview_metadata(monkeypatch)
         "filter_type": "",
         "filter_content": {},
     }
-    serializer = CreateLogExtractTaskResource.RequestSerializer(data=request_data)
+    serializer = CreateLogExtractTaskResource.RequestSerializer(data={**request_data, "confirm": True})
 
     assert serializer.is_valid(), serializer.errors
     result = CreateLogExtractTaskResource().perform_request(serializer.validated_data)
@@ -314,7 +345,11 @@ def test_get_download_url_passes_through(monkeypatch):
     api_resource = Mock(return_value="https://example.com/download")
     monkeypatch.setattr(api.log_search, "get_log_extract_download_url", api_resource)
 
-    result = GetLogExtractDownloadUrlResource().perform_request({"bk_biz_id": 7, "task_id": 123})
+    serializer = GetLogExtractDownloadUrlResource.RequestSerializer(
+        data={"bk_biz_id": 7, "task_id": 123, "confirm": True}
+    )
+    assert serializer.is_valid(), serializer.errors
+    result = GetLogExtractDownloadUrlResource().perform_request(serializer.validated_data)
 
     assert result == "https://example.com/download"
     api_resource.assert_called_once_with(bk_biz_id=7, task_id=123, is_url="1")

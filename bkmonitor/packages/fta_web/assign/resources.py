@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from itertools import chain
 
 from django.db import router, transaction
+from django.utils.translation import gettext as _
 from rest_framework import serializers
 
 from bkmonitor.action.alert_assign import AlertAssignMatchManager
@@ -32,6 +33,7 @@ from constants.action import ASSIGN_CONDITION_KEYS, AssignMode
 from core.drf_resource import Resource, api
 from fta_web.alert.handlers.alert import AlertQueryHandler
 from fta_web.alert.handlers.translator import MetricTranslator
+from fta_web.assign.history import SCAN_LIMIT, match_history
 from fta_web.constants import GLOBAL_BIZ_ID
 
 logger = logging.getLogger("root")
@@ -55,6 +57,27 @@ class BatchUpdateResource(Resource, metaclass=abc.ABCMeta):
             group.snippet = ""
             group.save()
             return result
+
+
+class MatchHistoryV2Resource(Resource):
+    """按告警开始时间查询建档时的分派历史。"""
+
+    class RequestSerializer(serializers.Serializer):
+        bk_biz_id = serializers.IntegerField()
+        start_time = serializers.IntegerField(min_value=1, max_value=9_999_999_999)
+        end_time = serializers.IntegerField(min_value=1, max_value=9_999_999_999)
+        assign_group_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), default=list)
+        max_alert_count = serializers.IntegerField(min_value=1, max_value=SCAN_LIMIT, default=SCAN_LIMIT)
+
+        def validate(self, attrs):
+            if attrs["bk_biz_id"] in (GLOBAL_BIZ_ID, -1):
+                raise serializers.ValidationError({"bk_biz_id": _("请选择具体业务或空间")})
+            if not 0 < attrs["end_time"] - attrs["start_time"] <= 7 * 86400:
+                raise serializers.ValidationError({"end_time": _("结束时间须晚于开始时间，查询范围最多 7 天")})
+            return attrs
+
+    def perform_request(self, validated_request_data):
+        return match_history(**validated_request_data)
 
 
 class MatchDebugResource(Resource, metaclass=abc.ABCMeta):

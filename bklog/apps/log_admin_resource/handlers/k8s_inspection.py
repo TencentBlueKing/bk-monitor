@@ -54,6 +54,8 @@ DETAIL_FUNC_NAME = "bklog.collector.k8s_inspection.detail"
 CONFIG_LIST_FUNC_NAME = "bklog.collector.k8s_inspection.configs"
 TARGET_LIST_FUNC_NAME = "bklog.collector.k8s_inspection.targets"
 EVIDENCE_GROUPS = ("control_plane", "sidecar", "collector", "progress")
+OPT_IN_EVIDENCE_GROUPS = ("gse_agent",)
+ALLOWED_EVIDENCE_GROUPS = (*EVIDENCE_GROUPS, *OPT_IN_EVIDENCE_GROUPS)
 DEFAULT_TARGET_LIMIT = 50
 MAX_TARGET_LIMIT = 100
 TARGET_SCAN_PAGE_SIZE = 500
@@ -474,7 +476,7 @@ def start_k8s_inspection(params: dict[str, Any]) -> dict[str, Any]:
     if include_source_sample and not source:
         raise ValidationError("include_source_sample requires an explicit source")
     if any(group != "control_plane" for group in groups) and not target:
-        raise ValidationError("target is required for sidecar, collector or progress evidence")
+        raise ValidationError("target is required for sidecar, collector, progress or gse_agent evidence")
 
     candidate_id = (params.get("collector_candidate_id") or "").strip() or None
     if candidate_id:
@@ -853,7 +855,7 @@ def _select_runnable_evidence_groups(
     skipped = []
     runnable = []
     for group in requested_groups:
-        if group == "control_plane":
+        if group in {"control_plane", "gse_agent"}:
             runnable.append(group)
             continue
         if not identity.get("bk_data_id"):
@@ -976,12 +978,16 @@ def _normalize_target(target: dict[str, Any] | None) -> dict[str, Any] | None:
 
 def _normalize_groups(value: list[str] | None) -> list[str]:
     groups = list(value or ["control_plane"])
-    if "all" in groups:
-        return list(EVIDENCE_GROUPS)
-    unknown = set(groups) - set(EVIDENCE_GROUPS)
+    expanded: list[str] = []
+    for group in groups:
+        if group == "all":
+            expanded.extend(EVIDENCE_GROUPS)
+        else:
+            expanded.append(group)
+    unknown = set(expanded) - set(ALLOWED_EVIDENCE_GROUPS)
     if unknown:
         raise ValidationError(f"unsupported evidence groups: {sorted(unknown)}")
-    return sorted(set(groups), key=EVIDENCE_GROUPS.index)
+    return sorted(set(expanded), key=ALLOWED_EVIDENCE_GROUPS.index)
 
 
 def _start_response(record: dict[str, Any], *, reused: bool) -> dict[str, Any]:
@@ -1132,9 +1138,9 @@ FUNCTIONS = {
                 "evidence_groups": {
                     "type": "array",
                     "minItems": 1,
-                    "maxItems": 5,
+                    "maxItems": len(ALLOWED_EVIDENCE_GROUPS) + 1,
                     "uniqueItems": True,
-                    "items": {"type": "string", "enum": ["all", *EVIDENCE_GROUPS]},
+                    "items": {"type": "string", "enum": ["all", *ALLOWED_EVIDENCE_GROUPS]},
                 },
                 "source": {"type": "string", "minLength": 1, "maxLength": 4096},
                 "source_step": {

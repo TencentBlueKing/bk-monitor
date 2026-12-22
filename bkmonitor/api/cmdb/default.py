@@ -51,7 +51,10 @@ def split_inner_host(bk_host_innerip_str):
     return bk_host_innerip[0]
 
 
-@using_cache(CacheType.DEVOPS, is_cache_func=lambda res: res)
+_biz_host_cache = using_cache(CacheType.DEVOPS, is_cache_func=lambda res: res)
+
+
+@_biz_host_cache
 def get_host_dict_by_biz(bk_biz_id, fields):
     """
     按业务查询主机（未实例化）
@@ -70,6 +73,11 @@ def get_host_dict_by_biz(bk_biz_id, fields):
         if host is not None:
             hosts.append(host)
     return hosts
+
+
+def get_cached_host_dict_by_biz(bk_biz_id: int, fields) -> list[dict] | None:
+    """只读业务主机缓存，沿用 get_host_dict_by_biz 的位置参数和缓存策略。"""
+    return _biz_host_cache.get_cached(get_host_dict_by_biz, (bk_biz_id, fields), {})
 
 
 def _host_from_raw(record, bk_biz_id):
@@ -276,6 +284,11 @@ def _trans_topo_node_to_module_ids(bk_biz_id: int, topo_nodes: dict[str, typing.
     return module_ids
 
 
+def get_host_query_fields(fields=Host.Fields) -> list[str]:
+    """与按拓扑查询主机使用相同的字段集合，避免切换到其他刷新周期的缓存。"""
+    return list(set(list(fields) + settings.HOST_DYNAMIC_FIELDS))
+
+
 class HostRequestSerializer(serializers.Serializer):
     """
     主机查询公共参数
@@ -285,7 +298,7 @@ class HostRequestSerializer(serializers.Serializer):
 
     def to_internal_value(self, data):
         params = super().to_internal_value(data)
-        params["fields"] = list(set(list(params["fields"]) + settings.HOST_DYNAMIC_FIELDS))
+        params["fields"] = get_host_query_fields(params["fields"])
         return params
 
 

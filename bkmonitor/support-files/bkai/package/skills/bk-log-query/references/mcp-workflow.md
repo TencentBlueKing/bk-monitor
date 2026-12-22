@@ -284,9 +284,15 @@ sequenceDiagram
     E-->>A: 主机列表
     A->>E: list_log_extract_allowed_paths(ip_list)
     E-->>A: 允许的路径和文件类型
-    A->>U: 展示目标范围，请求确认
+    opt 需要预览文件
+        A->>U: 展示目标范围，说明会执行作业
+        U->>A: 确认发现文件
+        A->>E: search_log_extract_files(..., confirm=true)
+        E-->>A: 文件列表
+    end
+    A->>U: 展示提取范围，请求确认
     U->>A: 确认提取
-    A->>E: create_log_extract_task(...)
+    A->>E: create_log_extract_task(..., confirm=true)
     E-->>A: task_id
     loop 轮询状态
         A->>E: get_log_extract_task(task_id)
@@ -294,7 +300,7 @@ sequenceDiagram
     end
     A->>U: 任务完成，可下载
     U->>A: 请求下载
-    A->>E: get_log_extract_download_url(task_id)
+    A->>E: get_log_extract_download_url(task_id, confirm=true)
     E-->>A: 下载地址
     A->>U: 提供下载地址
 ```
@@ -347,11 +353,12 @@ sequenceDiagram
 
 #### 4. search_log_extract_files
 
-预览匹配的文件列表（会执行真实 JOB）。
+预览文件会在主机上执行作业。展示主机、路径和时间范围，用户明确确认后再调用。
 
 ```json
 {
   "body_param": {
+    "confirm": true,
     "bk_biz_id": "<bk_biz_id>",
     "ip_list": [
       {"bk_host_id": "${BK_HOST_ID_FROM_SEARCH}"}
@@ -367,11 +374,12 @@ sequenceDiagram
 
 创建提取任务（需用户确认后调用）。
 
-实时 schema 必须同时包含业务、主机、文件路径、过滤类型和过滤内容；缺任一关键字段都不得提交。
+实时 schema 必须同时包含业务、主机、文件路径、过滤类型、过滤内容和 `confirm`，缺任一关键字段都不得提交。
 
 ```json
 {
   "body_param": {
+    "confirm": true,
     "bk_biz_id": "<bk_biz_id>",
     "ip_list": [
       {"bk_host_id": "${BK_HOST_ID_FROM_SEARCH}"}
@@ -407,6 +415,7 @@ sequenceDiagram
 ```json
 {
   "body_param": {
+    "confirm": true,
     "bk_biz_id": "<bk_biz_id>",
     "task_id": "${TASK_ID_FROM_CREATE}"
   }

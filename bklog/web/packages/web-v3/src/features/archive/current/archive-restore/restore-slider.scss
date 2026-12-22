@@ -1,0 +1,35 @@
+.restore-slider-content {
+  min-height: 394px;
+
+  > .bklog-table-empty-region {
+    min-height: inherit;
+  }
+
+  .t-form {
+    padding: 10px 0 36px 36px;
+
+    .t-form__item {
+      width: 500px;
+      max-width: calc(100% - 36px);
+      margin-top: 18px;
+      margin-bottom: 0;
+
+    }
+
+    .t-alert {
+      width: 500px;
+      max-width: calc(100% - 36px);
+      margin-top: 12px;
+    }
+
+    .t-select__wrap,
+    .t-date-picker {
+      width: min(300px, 100%);
+    }
+
+    .user-selector {
+      /* stylelint-disable-next-line declaration-no-important */
+      width: min(500px, 100%) !important;
+    }
+  }
+}

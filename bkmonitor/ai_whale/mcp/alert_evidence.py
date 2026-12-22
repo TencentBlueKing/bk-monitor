@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import math
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Any
 
+import promql_parser
 from django.conf import settings
 from django.db import close_old_connections
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from ai_agent.services.alert_diagnosis_cards import load_and_project_alert_diagnosis
+from ai_agent.services.alert_diagnosis_cards import (
+    MAX_JSON_DECODE_LEN,
+    ROUTE_PARAMETER,
+    decode_json_containers,
+    load_and_project_alert_diagnosis,
+)
 from ai_agent.services.alert_instances import InstanceQuery
 from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError
 from ai_agent.services.alert_timeline import alert_status, alert_timeline
@@ -23,18 +32,23 @@ from ai_agent.services.observability_tools import (
     InlinePermissionDenied,
     inprocess_request_scope,
 )
+from ai_agent.services.tool_presentation import is_sensitive_key, sanitize_value
 from ai_whale.mcp.alert_graph import authorize_graph_query, read_authorized_alert_graph, verify_query_alert
 from ai_whale.mcp.contracts import (
     ALERT_ID_RE,
     SCHEMA_VERSION,
+    TRACE_ID_RE,
+    build_trace_web_url,
     build_web_url,
     format_shanghai_iso,
     parse_monitor_web_url,
     sanitize_untrusted_text,
 )
 from ai_whale.mcp.identity import (
+    AuthorizationUnavailable,
     WhaleActor,
     authorize_business_id,
+    authorize_incident_view,
     authorize_observability_tool,
     resolve_authorized_business,
 )
@@ -47,6 +61,7 @@ _ALERT_DOC_FIELDS = [
     "id",
     "bk_tenant_id",
     "event.bk_biz_id",
+    "event.category",
     "event.target_type",
     "event.target",
     "alert_name",
@@ -65,6 +80,99 @@ _ALERT_DOC_FIELDS = [
     "ack_duration",
     "extra_info",
 ]
+
+
+_JSON_IN_TEXT = re.compile(r"""[\[{]\s*["'{\[]""")
+# Allow colons inside cluster values (host:port) but not in bare bracketed key/value text.
+_DESCRIPTION_CONTAINER = re.compile(r"\{|\[(?![-\w. /]*(?:\([-\w. :/]+\)[-\w. /]*)*\])")
+
+
+def _sanitize_alert_description(value: Any, *, max_length: int = 300) -> str:
+    if not isinstance(value, str):
+        return ""
+    if len(value) > MAX_JSON_DECODE_LEN and ("{" in value or "[" in value):
+        return ""
+    # parse_cluster emits [key(value)-key(value)] without escaping the values. A closing
+    # parenthesis can itself be part of the secret. Omit descriptions with sensitive keys
+    # or embedded containers whose boundaries cannot be recovered from this format.
+    if re.search(r"\([^()]*[\[{]", value):
+        return ""
+    for part in re.finditer(r"[^()\[\]]+", value):
+        if not value.startswith("(", part.end()):
+            continue
+        key = part.group().strip()
+        words = key.rsplit(maxsplit=1)
+        if is_sensitive_key(key, dotted_keys=True) or (
+            len(words) == 2 and is_sensitive_key(words[-1], dotted_keys=True)
+        ):
+            return ""
+    return _sanitize_evidence_text(value, max_length=max_length, container_pattern=_DESCRIPTION_CONTAINER)
+
+
+def _redacted_json(value: dict | list) -> str:
+    return json.dumps(sanitize_value(value, dotted_keys=True), ensure_ascii=False, separators=(",", ":"))
+
+
+def _sanitize_evidence_text(value: Any, *, max_length: int = 160, container_pattern: re.Pattern = _JSON_IN_TEXT) -> str:
+    """Redact structured fields and free-text credentials before display filtering and truncation."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        value = ROUTE_PARAMETER.sub(r":\1", value)
+        # A diagnostic message can have a label before its JSON body. Never echo an
+        # ambiguous fragment if the remaining text is not one complete document.
+        if marker := container_pattern.search(value):
+            if len(value) > MAX_JSON_DECODE_LEN:
+                return ""
+            decoded = decode_json_containers(value[marker.start() :])
+            if not isinstance(decoded, dict | list):
+                return ""
+            value = value[: marker.start()] + _redacted_json(decoded)
+    return sanitize_untrusted_text(sanitize_value(value, dotted_keys=True), max_length=max_length)
+
+
+def _sanitize_dimensions_map(
+    raw_map: dict[Any, Any], *, key_max_length: int = 64, value_max_length: int = 120
+) -> dict[str, str]:
+    """Preserve dimension key context and fail-closed redact JSON containers across all nesting levels."""
+    decoded: dict[str, Any] = {}
+    for raw_key, raw_val in raw_map.items():
+        if raw_key is None:
+            continue
+        key_str = str(raw_key).strip()
+        if not key_str:
+            continue
+        decoded[key_str] = decode_json_containers(raw_val)
+    redacted = sanitize_value(decoded, dotted_keys=True)
+    clean: dict[str, str] = {}
+    for key_str, val in redacted.items():
+        display_val = (
+            json.dumps(val, ensure_ascii=False, separators=(",", ":")) if isinstance(val, dict | list) else val
+        )
+        clean_key = _sanitize_evidence_text(key_str, max_length=key_max_length)
+        if clean_key:
+            clean[clean_key] = sanitize_untrusted_text(display_val, max_length=value_max_length)
+    return clean
+
+
+def _translate_alert_category(raw_category: Any, raw_display: Any = None) -> str:
+    if isinstance(raw_display, str) and raw_display.strip():
+        return _sanitize_evidence_text(raw_display, max_length=64)
+    code = str(raw_category or "").strip()
+    if not code:
+        return ""
+    try:
+        from django.utils.translation import gettext as _
+        from fta_web.alert.handlers.translator import CategoryTranslator
+
+        translated = CategoryTranslator().translate([code]).get(code)
+        translated_text = str(translated or "").strip()
+        fallback_other = str(_("其他-其他"))
+        if translated_text and (translated_text not in {"其他-其他", fallback_other} or code == "other_rt"):
+            return _sanitize_evidence_text(translated_text, max_length=64)
+    except Exception:
+        pass
+    return _sanitize_evidence_text(code, max_length=64)
 
 
 def _make_captured_user(actor: WhaleActor) -> CapturedUserContext:
@@ -164,21 +272,31 @@ def _extract_alert_facts(
     end_int = int(end_raw) if isinstance(end_raw, int | float) and not isinstance(end_raw, bool) else None
     last_int = int(last_raw) if isinstance(last_raw, int | float) and not isinstance(last_raw, bool) else None
 
-    dimensions: dict[str, str] = {}
+    raw_dimensions: dict[str, Any] = {}
     for row in raw.get("dimensions") or []:
         if isinstance(row, dict) and row.get("key") is not None:
-            dimensions[str(row["key"])[:64]] = sanitize_untrusted_text(row.get("value"), max_length=120)
+            raw_dimensions[str(row["key"])] = row.get("value")
+    dimensions = _sanitize_dimensions_map(raw_dimensions, key_max_length=64, value_max_length=120)
 
     def _tri_bool(field: str) -> bool | None:
         val = raw.get(field, getattr(alert_doc, field, None))
         return val if isinstance(val, bool) else None
 
+    description = _sanitize_alert_description(raw.get("description"))
+    raw_event = getattr(alert_doc, "event", None)
+    category_display = _translate_alert_category(
+        raw.get("category") or getattr(raw_event, "category", None),
+        raw.get("category_display"),
+    )
+
     return {
         "alert_id": alert_id,
         "bk_biz_id": bk_biz_id,
-        "alert_name": sanitize_untrusted_text(
+        "alert_name": _sanitize_evidence_text(
             raw.get("alert_name") or getattr(alert_doc, "alert_name", ""), max_length=160
         ),
+        **({"category": category_display} if category_display else {}),
+        **({"description": description} if description else {}),
         "status": status_val,
         "severity": raw.get("severity")
         if isinstance(raw.get("severity"), int)
@@ -215,7 +333,7 @@ def _project_strategy_snapshot(raw: Any, severity: int | None) -> dict[str, Any]
     result: dict[str, Any] = {
         "status": "ok",
         "strategy_id": raw.get("id"),
-        "name": sanitize_untrusted_text(raw.get("name"), max_length=120),
+        "name": _sanitize_evidence_text(raw.get("name"), max_length=120),
         "version": str(raw.get("version") or ""),
     }
     for detect in raw.get("detects") or []:
@@ -231,7 +349,368 @@ def _project_strategy_snapshot(raw: Any, severity: int | None) -> dict[str, Any]
     return result
 
 
-def _project_diagnosis(raw: dict[str, Any]) -> dict[str, Any]:
+_NUMBERED_PREFIX_RE = re.compile(r"^\s*\d+(?:\.(?!\d)|[、)）])\s*")
+_SOURCE_LABELS = frozenset({"数据来源", "结论来源"})
+_SUGGESTION_LABELS = frozenset({"处理建议"})
+_CONCLUSION_LABELS = frozenset({"告警原因", "关联故障结论"})
+_CONCLUSION_METADATA = frozenset({"告警问题", "分析范围", "数据范围", "分析方式", "已核验关联告警", "恢复中"})
+_PROMQL_LABEL = re.compile(r'[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*(=~|!~|!=|=)[ \t]*("(?:[^"\\\r\n]|\\.)*")[ \t]*([,}])')
+_PROMQL_QUOTED = r"""(?:"(?:[^"\\\r\n]|\\.)*"|(?<!\w)'(?:[^'\\\r\n]|\\.)*')"""
+_PROMQL_ARGUMENT = re.compile(rf"(?:{_PROMQL_QUOTED}|`[^`\r\n]*`)")
+_PROMQL_REGEX_TOKEN = re.compile(r"\||\[[\w^.:+ -]+\]|\{[0-9]+(?:,[0-9]*)?\}")
+_PROMQL_LABEL_NAME = r"(?:label_replace|label_join|sort_by_label(?:_desc)?)"
+_PROMQL_LABEL_CALL = rf"{_PROMQL_LABEL_NAME}[ \t]*\("
+_PROMQL_LABEL_START = re.compile(rf"(?<![A-Za-z0-9_]){_PROMQL_LABEL_NAME}(?=[ \t\r\n]*\()")
+_PROMQL_CALL_TOKEN = re.compile(
+    rf"""(?P<quoted>{_PROMQL_ARGUMENT.pattern})|(?P<newline>(?:#[^\r\n]*)?[\r\n][ \t\r\n]*)|[()#'"`]"""
+)
+_PROMQL_ARGUMENTS = re.compile(
+    rf"(?P<arguments>,[ \t]*{_PROMQL_ARGUMENT.pattern}(?:[ \t]*,[ \t]*{_PROMQL_ARGUMENT.pattern})*)(?=[ \t]*\))"
+)
+_SUGGESTION_BOUNDARY = re.compile(
+    rf"[\r\n(),]|(?P<label_call>(?<![A-Za-z0-9_]){_PROMQL_LABEL_CALL})|"
+    r"(?<=[\w:)}])[ \t]*(?P<window>\[[ \t]*[0-9][0-9.smhdwy \t]*(?::[a-zA-Z0-9.: \t-]*)?\])(?!\()|"
+    + _DESCRIPTION_CONTAINER.pattern
+)
+_SUGGESTION_LIMIT = 240
+# Bound parser calls for ambiguous prose, even on lines containing many short words.
+_MAX_QUERY_BOUNDARIES = 8
+# A colon can introduce a function without whitespace, but can also be part of a metric name.
+_PROSE_BOUNDARY = re.compile(rf"[^\x00-\x7f]+|[,;!?]+|[.:](?=\s|$)|:(?={_PROMQL_LABEL_CALL})|\s+")
+# Match quoted query arguments as a unit so their contents never become step separators.
+_STEP_TOKEN = re.compile(rf"(?P<quoted>{_PROMQL_QUOTED})|--?>|→")
+
+
+def _safe_query_literal(value: str, *, regex: bool) -> bool:
+    """Check display safety without rewriting the original literal."""
+    plain = _PROMQL_REGEX_TOKEN.sub("", value) if regex else value
+    # Ignore literal arrows and repeated spaces for the display check only.
+    plain = re.sub(" +", " ", plain.replace("->", "→"))
+    return "](" not in value and sanitize_untrusted_text(plain, max_length=len(plain)) == plain
+
+
+def _safe_selector_value(key: str, op: str, value: str) -> str:
+    """Preserve regex syntax only in validated matchers. Never rewrite a pattern silently."""
+    assignment = f"{key}={value}"
+    if is_sensitive_key(key) or sanitize_value(assignment) != assignment:
+        return '"[REDACTED]"'
+    if r"\"" in value or not _safe_query_literal(value, regex=op in {"=~", "!~"}):
+        return '"[REDACTED]"'
+    return value
+
+
+def _suggestion_selector(text: str, start: int) -> tuple[str, int] | None:
+    """Accept only a complete, single-line PromQL selector, never a partial JSON object."""
+    if text[start] != "{":
+        return None
+    pos = start + 1
+    labels = []
+    while match := _PROMQL_LABEL.match(text, pos):
+        key, op, value, end = match.groups()
+        labels.append(f"{key}{op}{_safe_selector_value(key, op, value)}")
+        pos = match.end()
+        if end == "}":
+            return "{" + ",".join(labels) + "}", pos
+    return None
+
+
+def _suggestion_text(chunk: str) -> str:
+    if not chunk or chunk.isspace():
+        return " " if chunk else ""
+    clean = sanitize_untrusted_text(chunk, max_length=_SUGGESTION_LIMIT + 1)
+    return (" " if chunk[0].isspace() else "") + clean + (" " if chunk[-1].isspace() else "")
+
+
+def _valid_suggestion_comparison(line: str) -> bool:
+    """Require one complete PromQL expression covering all angle brackets in this step."""
+    operators = [i for i, char in enumerate(line) if char in "<>"]
+    starts, ends = [], []
+    for match in _PROSE_BOUNDARY.finditer(line):
+        # Whitespace alone cannot terminate an expression before another operand or operator.
+        if match.end() < operators[0] and (not match.group().isspace() or line[match.start() - 1].isalpha()):
+            starts.append(match.end())
+        elif match.start() > operators[-1] and (not match.group().isspace() or line[match.end()].isalpha()):
+            ends.append(match.start())
+    # Always try the entire line, then boundaries near the operators so long instructions
+    # do not use up the budget. Use the parser only for validation to keep the query spelling.
+    for start in [0, *starts[-_MAX_QUERY_BOUNDARIES:]]:
+        for end in [len(line), *ends[:_MAX_QUERY_BOUNDARIES]]:
+            try:
+                promql_parser.parse(line[start:end])
+            except ValueError:
+                continue
+            return True
+    return False
+
+
+def _suggestion_steps(text: str) -> list[str]:
+    """Split only on normalized arrows, never on operators joined by display sanitization."""
+    if "→" not in text:
+        return [text]
+    steps = []
+    start = 0
+    for match in _STEP_TOKEN.finditer(text):
+        if match[0] == "→":
+            steps.append(text[start : match.start()])
+            start = match.end()
+    steps.append(text[start:])
+    return steps
+
+
+def _suggestion_line(parts: list[str], has_query: bool) -> str:
+    """Even positions are plain text, interleaved with checked query fragments or redacted JSON."""
+    # Normalize step separators before detecting comparisons. In particular, '<-' can be
+    # a real comparison against a negative operand and must not be rewritten.
+    for index in range(0, len(parts), 2):
+        if "->" in parts[index]:
+            parts[index] = _STEP_TOKEN.sub(lambda match: match["quoted"] or "→", parts[index])
+    # A comparison on a bare metric has neither a selector nor a window. Protect its operators
+    # before the plain-text sanitizer strips them, and validate them after redaction.
+    plain = "".join(parts[::2])
+    comparison = "<" in plain or ">" in plain
+    if comparison:
+        # A comment can hide an operator in the same step. A previous step may contain a number like #2.
+        for step in _suggestion_steps(plain):
+            comment = step.lstrip(" #*").partition("#")[2]
+            if "<" in comment or ">" in comment:
+                return ""
+        has_query = True
+    for index in range(0, len(parts), 2):
+        # Redact the whole fragment before separating operators from display text.
+        # A '*' on either side of a selector is not a Markdown bullet.
+        chunk = sanitize_value(parts[index])
+        if has_query:
+            parts[index] = re.sub(r"[^*<>]+", lambda m: _suggestion_text(m.group()), chunk)
+        else:
+            parts[index] = _suggestion_text(chunk)
+    line = _NUMBERED_PREFIX_RE.sub("", "".join(parts).lstrip(" #*")).strip()
+    if not comparison:
+        line = line.rstrip(" #*")
+    if len(line) > _SUGGESTION_LIMIT:
+        return "查询建议过长，已省略。" if has_query else line[: _SUGGESTION_LIMIT - 1] + "…"
+    if "<" in line or ">" in line:
+        # Tags can span step boundaries and can also parse as chained comparisons.
+        if re.search(r"<[a-zA-Z!/][^<>]*>", line):
+            return ""
+        for step in _suggestion_steps(line):
+            if ("<" in step or ">" in step) and not _valid_suggestion_comparison(step.strip()):
+                return ""
+    return line
+
+
+def _multiline_label_call(text: str, start: int) -> tuple[str, int] | None:
+    """Fold only layout whitespace in a complete call. A line comment ends at its newline."""
+    depth = 0
+    parts = []
+    pos = start
+    for token in _PROMQL_CALL_TOKEN.finditer(text, start, start + MAX_JSON_DECODE_LEN):
+        if token["quoted"]:
+            continue
+        if token["newline"]:
+            parts.append(text[pos : token.start()])
+            pos = token.end()
+        elif token[0] == "(":
+            depth += 1
+        elif token[0] == ")":
+            depth -= 1
+            if depth:
+                continue
+            if not parts:
+                return None
+            # Never join unrelated instructions just because their parentheses balance.
+            try:
+                promql_parser.parse(text[start : token.end()])
+            except ValueError:
+                return None
+            parts.append(text[pos : token.end()])
+            return " ".join(parts), token.end()
+        else:
+            return None  # Unclosed quote or comment.
+    return None
+
+
+def _join_multiline_label_calls(text: str) -> str:
+    """Keep function arguments together for the normal selector, window and redaction checks."""
+    if "\n" not in text and "\r" not in text:
+        return text
+    parts = []
+    pos = 0
+    for match in _PROMQL_LABEL_START.finditer(text):
+        if match.start() < pos:
+            continue
+        if not (call := _multiline_label_call(text, match.start())):
+            continue
+        parts.append(text[pos : match.start()])
+        folded, pos = call
+        parts.append(folded)
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
+def _next_suggestion_boundary(text: str, pos: int, calls: list[bool]) -> re.Match[str] | None:
+    """Protect quoted arguments only in the enclosing PromQL label function, never in prose lists."""
+    for marker in _SUGGESTION_BOUNDARY.finditer(text, pos):
+        if marker["label_call"] or marker[0] == "(":
+            calls.append(bool(marker["label_call"]))
+        elif marker[0] == ")":
+            if calls:
+                calls.pop()
+        elif marker[0] == ",":
+            # Consume the whole suffix before regex characters can be mistaken for windows or JSON.
+            if calls and calls[-1] and (arguments := _PROMQL_ARGUMENTS.match(text, marker.start())):
+                return arguments
+        else:
+            return marker
+    return None
+
+
+def _suggestion_lines(text: str) -> list[str]:
+    """Sanitize prose and JSON separately from PromQL, including multiline JSON."""
+    if len(text) > MAX_JSON_DECODE_LEN and _DESCRIPTION_CONTAINER.search(text):
+        return []
+    text = _join_multiline_label_calls(ROUTE_PARAMETER.sub(r":\1", text)) + "\n"
+    lines = []
+    parts = []
+    has_query = False
+    invalid_query = False
+    pos = 0
+    calls: list[bool] = []
+    decoder = json.JSONDecoder()
+    while marker := _next_suggestion_boundary(text, pos, calls):
+        parts.append(text[pos : marker.start()])
+        if marker.group() in ("\r", "\n"):
+            if not invalid_query and (line := _suggestion_line(parts, has_query)):
+                lines.append(line)
+            parts.clear()
+            calls.clear()
+            has_query = invalid_query = False
+            pos = marker.end()
+            continue
+        if marker.lastgroup == "arguments":
+            arguments = marker[0]
+            has_query = True
+            # Keep raw string contents, but do not expose Markdown delimiters in tool output.
+            if "`" in arguments:
+                arguments = _PROMQL_ARGUMENT.sub(
+                    lambda m: json.dumps(m[0][1:-1], ensure_ascii=False) if m[0].startswith("`") else m[0], arguments
+                )
+            if sanitize_value(arguments) != arguments or not _safe_query_literal(arguments, regex=True):
+                invalid_query = True
+            parts.append(arguments)
+            pos = marker.end()
+            continue
+        if window := marker.group("window"):
+            has_query = True
+            try:
+                promql_parser.parse("up" + window)
+            except ValueError:
+                invalid_query = True
+            parts.append(marker.group())
+            pos = marker.end()
+            continue
+        if selector := _suggestion_selector(text, marker.start()):
+            labels, pos = selector
+            has_query = True
+            parts.append(labels)
+            continue
+        try:
+            parsed, end = decoder.raw_decode(text, marker.start())
+        except (ValueError, RecursionError):
+            # A malformed fragment has no reliable end. Do not expose its inner lines.
+            return []
+        redacted = _redacted_json(decode_json_containers(parsed, _depth=1))
+        parts.append(sanitize_untrusted_text(sanitize_value(redacted), max_length=_SUGGESTION_LIMIT))
+        pos = end
+    return lines
+
+
+def _is_linked_diagnosis(raw: dict[str, Any], cards: list[Any]) -> bool:
+    if str(raw.get("source_type") or "") == "incident_context":
+        return True
+    for card in cards:
+        if isinstance(card, dict) and isinstance(card.get("data"), dict) and card["data"].get("variant") == "linked":
+            return True
+    return False
+
+
+def _authorize_diagnosis_panel(
+    actor: WhaleActor | None,
+    bk_biz_id: int | None,
+    alert_id: str,
+    card_type: str,
+    query_context: Any,
+) -> str:
+    """Return one of 'allowed', 'denied', 'unavailable', 'unscoped'."""
+    if card_type in {"alert_conclusion", "alert_dimension", "report", "diagnosis"}:
+        return "allowed"
+    if actor is None or bk_biz_id is None:
+        return "unscoped"
+    ctx = query_context if isinstance(query_context, dict) else {}
+    try:
+        if card_type == "alert_trace":
+            app_name = ctx.get("app_name")
+            if not isinstance(app_name, str) or not app_name.strip() or app_name != app_name.strip():
+                return "unscoped"
+            trace_ctx: dict[str, Any] = {"bk_biz_id": bk_biz_id}
+            if alert_id:
+                trace_ctx["alert_id"] = alert_id
+            authorize_observability_tool(actor, bk_biz_id, "get_alert_traces", resource_context=trace_ctx)
+            authorize_observability_tool(
+                actor, bk_biz_id, "search_spans", resource_context={"bk_biz_id": bk_biz_id, "app_name": app_name}
+            )
+            return "allowed"
+        if card_type == "alert_log":
+            index_set_id = ctx.get("index_set_id")
+            if type(index_set_id) is not int or index_set_id <= 0:
+                return "unscoped"
+            rel_ctx: dict[str, Any] = {"bk_biz_id": bk_biz_id}
+            if alert_id:
+                rel_ctx["alert_id"] = alert_id
+            authorize_observability_tool(actor, bk_biz_id, "get_alert_log_relations", resource_context=rel_ctx)
+            authorize_observability_tool(
+                actor,
+                bk_biz_id,
+                "search_logs",
+                resource_context={"bk_biz_id": bk_biz_id, "index_set_id": index_set_id},
+            )
+            return "allowed"
+        if card_type == "alert_event":
+            resource_ctx: dict[str, Any] = {"bk_biz_id": bk_biz_id}
+            if alert_id:
+                resource_ctx["alert_id"] = alert_id
+            authorize_observability_tool(actor, bk_biz_id, "get_alert_events", resource_context=resource_ctx)
+            return "allowed"
+    except PermissionDenied:
+        return "denied"
+    except (AuthorizationUnavailable, Exception):
+        return "unavailable"
+    return "unscoped"
+
+
+def _extract_plain_diagnosis_summary(raw: dict[str, Any]) -> str:
+    raw_summary = raw.get("summary")
+    if isinstance(raw_summary, dict):
+        candidate = raw_summary.get("conclusion")
+        if isinstance(candidate, str) and candidate.strip():
+            return _sanitize_evidence_text(candidate, max_length=500)
+        return ""
+    if isinstance(raw_summary, str) and raw_summary.strip():
+        return _sanitize_evidence_text(raw_summary, max_length=500)
+    raw_hint = raw.get("hint")
+    if isinstance(raw_hint, str) and raw_hint.strip():
+        return _sanitize_evidence_text(raw_hint, max_length=500)
+    return ""
+
+
+def _project_diagnosis(
+    raw: dict[str, Any],
+    *,
+    actor: WhaleActor | None = None,
+    bk_biz_id: int | None = None,
+    alert_id: str = "",
+    include_traces: bool = True,
+    include_logs: bool = True,
+) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return {"status": "unavailable"}
     status = str(raw.get("status") or "unavailable")
@@ -243,15 +722,293 @@ def _project_diagnosis(raw: dict[str, Any]) -> dict[str, Any]:
         "permission_denied": "forbidden",
     }.get(status, "unavailable")
     out: dict[str, Any] = {"status": mapped, "raw_status": status}
-    if mapped == "available":
-        cards = raw.get("cards") if isinstance(raw.get("cards"), list) else []
-        out["card_types"] = [str(c.get("card_type") or "") for c in cards if isinstance(c, dict)]
-        out["summary"] = sanitize_untrusted_text(raw.get("summary") or raw.get("hint") or "", max_length=400)
-        summary = raw.get("alert_summary") if isinstance(raw.get("alert_summary"), dict) else {}
-        if summary.get("report_note"):
-            out["report_note"] = sanitize_untrusted_text(summary["report_note"], max_length=200)
-    elif raw.get("hint"):
-        out["message"] = sanitize_untrusted_text(raw["hint"], max_length=200)
+    alert_summary = raw.get("alert_summary") if isinstance(raw.get("alert_summary"), dict) else {}
+
+    if mapped != "available":
+        if raw.get("hint"):
+            out["message"] = _sanitize_evidence_text(raw["hint"], max_length=200)
+        if alert_summary.get("trigger_note"):
+            out["trigger_note"] = _sanitize_evidence_text(alert_summary["trigger_note"], max_length=200)
+        return out
+
+    cards = raw.get("cards") if isinstance(raw.get("cards"), list) else []
+    linked = _is_linked_diagnosis(raw, cards)
+    if linked:
+        if actor is None or bk_biz_id is None:
+            return {
+                "status": "forbidden",
+                "raw_status": status,
+                "source_type": "incident_context",
+                "message": "当前账号无权查看关联故障诊断。",
+            }
+        try:
+            authorize_incident_view(actor, bk_biz_id)
+        except PermissionDenied:
+            return {
+                "status": "forbidden",
+                "raw_status": status,
+                "source_type": "incident_context",
+                "message": "当前账号无权查看关联故障诊断。",
+            }
+        except (AuthorizationUnavailable, Exception):
+            return {
+                "status": "unavailable",
+                "raw_status": status,
+                "source_type": "incident_context",
+                "message": "权限服务暂不可用，暂时无法读取关联故障诊断。",
+            }
+
+    source_type = (
+        "incident_context"
+        if linked
+        else ("mock" if raw.get("is_mock") is True or raw.get("source_type") == "mock" else "independent_report")
+    )
+
+    authorized_card_types: list[str] = []
+    omitted_panels: list[str] = []
+    omitted_panel_reasons: dict[str, str] = {}
+    has_conclusion_card = False
+    skipped_by_caller = False
+    conclusion = ""
+    summary_fallback = ""
+    finding_fallback = ""
+    findings: list[dict[str, str]] = []
+    suggestions: list[str] = []
+    dimension_findings: list[dict[str, Any]] = []
+    trace_summary = ""
+    trace_findings: list[dict[str, Any]] = []
+    log_summary = ""
+    log_findings: list[dict[str, Any]] = []
+    event_summary = ""
+    event_groups: list[dict[str, Any]] = []
+
+    for card in cards:
+        if not isinstance(card, dict):
+            continue
+        card_type = str(card.get("card_type") or "").strip().lower()
+        if not card_type:
+            continue
+        if card_type == "alert_trace" and not include_traces:
+            skipped_by_caller = True
+            continue
+        if card_type == "alert_log" and not include_logs:
+            skipped_by_caller = True
+            continue
+        qctx = card.get("query_context") if isinstance(card.get("query_context"), dict) else {}
+        decision = _authorize_diagnosis_panel(actor, bk_biz_id, alert_id, card_type, qctx)
+        if decision != "allowed":
+            omitted_panels.append(card_type)
+            omitted_panel_reasons[card_type] = decision
+            continue
+        authorized_card_types.append(card_type)
+        data = card.get("data") if isinstance(card.get("data"), dict) else {}
+
+        if card_type == "alert_conclusion":
+            has_conclusion_card = True
+            for field in data.get("fields") or []:
+                if not isinstance(field, dict):
+                    continue
+                label = _sanitize_evidence_text(field.get("label"), max_length=40).rstrip("：: ")
+                raw_val = field.get("value")
+                if not isinstance(raw_val, str) or not raw_val.strip():
+                    continue
+                if label in _SOURCE_LABELS:
+                    continue
+                if field.get("panel") == "suggestion" or label in _SUGGESTION_LABELS:
+                    for item in _suggestion_lines(raw_val):
+                        if item and item not in suggestions and len(suggestions) < 6:
+                            suggestions.append(item)
+                    continue
+                clean_val = _sanitize_evidence_text(raw_val, max_length=500)
+                if not clean_val:
+                    continue
+                findings.append({"label": label or "结论", "value": clean_val})
+                # The loader prepends the alert title as a summary field, even for suggestion-only reports.
+                if label in _CONCLUSION_METADATA:
+                    continue
+                if label in _CONCLUSION_LABELS:
+                    conclusion = conclusion or clean_val
+                elif field.get("panel") == "summary":
+                    summary_fallback = summary_fallback or clean_val
+                else:
+                    finding_fallback = finding_fallback or clean_val
+
+        elif card_type == "alert_dimension":
+            for row in (data.get("items") or [])[:5]:
+                if not isinstance(row, dict) or not isinstance(row.get("dimensions"), dict):
+                    continue
+                dims = _sanitize_dimensions_map(row["dimensions"], key_max_length=64, value_max_length=120)
+                if not dims:
+                    continue
+                entry: dict[str, Any] = {"dimensions": dims}
+                if isinstance(row.get("alertCount"), int) and not isinstance(row.get("alertCount"), bool):
+                    entry["alert_count"] = row["alertCount"]
+                if (
+                    isinstance(row.get("score"), int | float)
+                    and not isinstance(row.get("score"), bool)
+                    and math.isfinite(row["score"])
+                ):
+                    entry["score"] = round(float(row["score"]), 4)
+                dimension_findings.append(entry)
+
+        elif card_type == "alert_trace":
+            if isinstance(data.get("summary"), str) and data["summary"].strip():
+                trace_summary = _sanitize_evidence_text(data["summary"], max_length=400)
+            panel_app = str(qctx.get("app_name") or "").strip()
+            for row in (data.get("items") or [])[:5]:
+                if not isinstance(row, dict):
+                    continue
+                raw_row_app = str(row.get("appName") or "").strip()
+                if raw_row_app and panel_app and raw_row_app != panel_app:
+                    continue
+                item_app = _sanitize_evidence_text(raw_row_app or panel_app, max_length=80)
+                tid = str(row.get("traceId") or "").strip()[:64]
+                entry = {}
+                if item_app:
+                    entry["app_name"] = item_app
+                if row.get("serviceName"):
+                    entry["service_name"] = _sanitize_evidence_text(row["serviceName"], max_length=80)
+                if row.get("spanName"):
+                    entry["span_name"] = _sanitize_evidence_text(row["spanName"], max_length=120)
+                if tid:
+                    entry["trace_id"] = tid
+                    trace_link = build_trace_web_url(bk_biz_id, app_name=item_app, trace_id=tid)
+                    if trace_link:
+                        entry["web_url"] = trace_link
+                if row.get("title"):
+                    entry["title"] = _sanitize_evidence_text(row["title"], max_length=120)
+                if row.get("pattern"):
+                    entry["pattern"] = _sanitize_evidence_text(row["pattern"], max_length=200)
+                if row.get("error"):
+                    entry["error"] = _sanitize_evidence_text(row["error"], max_length=240)
+                if isinstance(row.get("logCount"), int) and not isinstance(row.get("logCount"), bool):
+                    entry["count"] = row["logCount"]
+                if any(value != "" for value in entry.values()):
+                    trace_findings.append(entry)
+
+        elif card_type == "alert_log":
+            if isinstance(data.get("summary"), str) and data["summary"].strip():
+                log_summary = _sanitize_evidence_text(data["summary"], max_length=400)
+            # Never project raw log sample bodies (`sample` / `demo_log`); keep only clustering pattern & count.
+            for row in (data.get("items") or [])[:5]:
+                if not isinstance(row, dict):
+                    continue
+                entry = {}
+                if row.get("pattern"):
+                    entry["pattern"] = _sanitize_evidence_text(row["pattern"], max_length=200)
+                if isinstance(row.get("logCount"), int) and not isinstance(row.get("logCount"), bool):
+                    entry["count"] = row["logCount"]
+                if any(value != "" for value in entry.values()):
+                    log_findings.append(entry)
+
+        elif card_type == "alert_event":
+            if isinstance(data.get("summary"), str) and data["summary"].strip():
+                event_summary = _sanitize_evidence_text(data["summary"], max_length=400)
+            for grp in (data.get("groups") or [])[:5]:
+                if not isinstance(grp, dict):
+                    continue
+                grp_items = []
+                for row in (grp.get("items") or [])[:3]:
+                    if not isinstance(row, dict):
+                        continue
+                    evt = {}
+                    for src_k, dst_k, limit in (
+                        ("title", "title", 120),
+                        ("eventName", "event_name", 120),
+                        ("reason", "reason", 200),
+                        ("time", "time", 40),
+                    ):
+                        # Event cards can copy the original description into reason.
+                        sanitize = _sanitize_alert_description if src_k == "reason" else _sanitize_evidence_text
+                        if row.get(src_k) and (clean := sanitize(row[src_k], max_length=limit)):
+                            evt[dst_k] = clean
+                    if evt:
+                        grp_items.append(evt)
+                if grp_items:
+                    event_groups.append(
+                        {
+                            "title": _sanitize_evidence_text(grp.get("title") or grp.get("id"), max_length=80),
+                            "total": grp.get("total") if isinstance(grp.get("total"), int) else len(grp_items),
+                            "items": grp_items,
+                        }
+                    )
+
+    conclusion = conclusion or summary_fallback or finding_fallback
+    if not conclusion and not suggestions:
+        findings.clear()  # Metadata alone does not constitute a diagnosis.
+    if not conclusion and not has_conclusion_card and not skipped_by_caller:
+        conclusion = _extract_plain_diagnosis_summary(raw)
+
+    # Authorization alone does not make a card usable. Filtering can remove every row.
+    content_by_type = {
+        "alert_conclusion": findings or suggestions,
+        "alert_dimension": dimension_findings,
+        "alert_trace": trace_summary or trace_findings,
+        "alert_log": log_summary or log_findings,
+        "alert_event": event_summary or event_groups,
+        "report": conclusion,
+        "diagnosis": conclusion,
+    }
+    visible_card_types = [kind for kind in authorized_card_types if content_by_type.get(kind)]
+    if omitted_panels and not visible_card_types and not conclusion:
+        reasons = set(omitted_panel_reasons.values())
+        if reasons == {"denied"}:
+            return {
+                "status": "forbidden",
+                "raw_status": status,
+                "source_type": source_type,
+                "omitted_panels": omitted_panels,
+                "message": "当前账号缺少查看诊断面板所需的观测权限。",
+            }
+        if "unavailable" in reasons:
+            msg = "权限服务暂不可用，暂时无法核验诊断面板权限。"
+        elif "denied" in reasons:
+            msg = "诊断面板因权限或资源范围不足已省略展示。"
+        else:
+            msg = "诊断面板缺少可核验的资源范围，已省略展示。"
+        return {
+            "status": "unavailable",
+            "raw_status": status,
+            "source_type": source_type,
+            "omitted_panels": omitted_panels,
+            "message": msg,
+        }
+
+    if not visible_card_types and not conclusion:
+        return {
+            "status": "not_found",
+            "raw_status": status,
+            "source_type": source_type,
+            "message": "当前选择范围内没有可展示的诊断内容。",
+        }
+
+    out["source_type"] = source_type
+    out["card_types"] = visible_card_types
+    out["summary"] = conclusion
+    if conclusion:
+        out["conclusion"] = conclusion
+    if findings:
+        out["findings"] = findings
+    if suggestions:
+        out["suggestions"] = suggestions
+    if dimension_findings:
+        out["dimension_findings"] = dimension_findings
+    if trace_summary:
+        out["trace_summary"] = trace_summary
+    if trace_findings:
+        out["trace_findings"] = trace_findings
+    if log_summary:
+        out["log_summary"] = log_summary
+    if log_findings:
+        out["log_findings"] = log_findings
+    if event_summary:
+        out["event_summary"] = event_summary
+    if event_groups:
+        out["event_groups"] = event_groups
+    if omitted_panels:
+        out["omitted_panels"] = omitted_panels
+    if alert_summary.get("report_note"):
+        out["report_note"] = _sanitize_evidence_text(alert_summary["report_note"], max_length=240)
     return out
 
 
@@ -315,11 +1072,22 @@ def _fetch_authorized_traces(actor, bk_biz_id, alert_id):
     try:
         data, _ = _read_authorized_traces(actor, bk_biz_id, alert_id)
     except PermissionDenied:
-        return _project_traces("permission_denied", None)
-    return _project_traces("partial" if data.get("is_partial") else "ok", {"data": data})
+        return _project_traces("permission_denied", None, bk_biz_id=bk_biz_id)
+    return _project_traces("partial" if data.get("is_partial") else "ok", {"data": data}, bk_biz_id=bk_biz_id)
 
 
-def _project_traces(status: str, raw: dict[str, Any] | None) -> dict[str, Any]:
+def _normalize_trace_duration_ms(row: dict[str, Any]) -> float | None:
+    """Convert APM trace_duration (microseconds) to milliseconds, or preserve explicit duration_ms."""
+    raw_us = row.get("trace_duration")
+    if isinstance(raw_us, int | float) and not isinstance(raw_us, bool) and math.isfinite(raw_us) and raw_us >= 0:
+        return round(float(raw_us) / 1000.0, 2)
+    raw_ms = row.get("duration_ms")
+    if isinstance(raw_ms, int | float) and not isinstance(raw_ms, bool) and math.isfinite(raw_ms) and raw_ms >= 0:
+        return round(float(raw_ms), 2)
+    return None
+
+
+def _project_traces(status: str, raw: dict[str, Any] | None, *, bk_biz_id: int | None = None) -> dict[str, Any]:
     if status in {"permission_denied", "unavailable"} or raw is None:
         return {"status": status, "items": []}
     data = raw.get("data")
@@ -327,23 +1095,88 @@ def _project_traces(status: str, raw: dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(rows, list) or not rows:
         return {"status": "partial" if status == "partial" else "empty", "total": 0, "items": []}
     items = []
-    for row in rows[:10]:
+    error_count = 0
+    endpoint_stats: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
         if not isinstance(row, dict):
             continue
-        items.append(
-            {
-                "trace_id": str(row.get("trace_id") or "")[:64],
-                "app_name": sanitize_untrusted_text(row.get("app_name"), max_length=80),
-                "root_service": sanitize_untrusted_text(row.get("root_service"), max_length=80),
-                "root_span_name": sanitize_untrusted_text(row.get("root_span_name"), max_length=120),
-                "error": bool(row.get("error")),
-                "duration_ms": row.get("trace_duration") or row.get("duration_ms"),
+        is_error = bool(row.get("error"))
+        if is_error:
+            error_count += 1
+        duration_ms = _normalize_trace_duration_ms(row)
+        trace_id = str(row.get("trace_id") or "").strip()[:64]
+        raw_root_service = str(row.get("root_service") or "").strip()
+        raw_root_service_span = str(row.get("root_service_span_name") or "").strip()
+
+        # Group by full raw (root_service, root_service_span_name) so display cleaning/truncation never merges distinct endpoints.
+        if raw_root_service or raw_root_service_span:
+            key = (raw_root_service, raw_root_service_span)
+            bucket = endpoint_stats.setdefault(
+                key,
+                {
+                    "_raw_service": raw_root_service,
+                    "_raw_span": raw_root_service_span,
+                    "_sample_trace_id": "",
+                    "_sample_is_error": False,
+                    "count": 0,
+                    "error_count": 0,
+                    "max_duration_ms": None,
+                },
+            )
+            bucket["count"] += 1
+            if is_error:
+                bucket["error_count"] += 1
+            if trace_id and (not bucket["_sample_trace_id"] or (is_error and not bucket["_sample_is_error"])):
+                bucket["_sample_trace_id"] = trace_id
+                bucket["_sample_is_error"] = is_error
+            if duration_ms is not None and (
+                bucket["max_duration_ms"] is None or duration_ms > bucket["max_duration_ms"]
+            ):
+                bucket["max_duration_ms"] = duration_ms
+
+        if len(items) < 10:
+            app_name = _sanitize_evidence_text(row.get("app_name"), max_length=80)
+            root_service = _sanitize_evidence_text(raw_root_service, max_length=80)
+            root_span_name = _sanitize_evidence_text(row.get("root_span_name"), max_length=120)
+            root_service_span_name = _sanitize_evidence_text(raw_root_service_span, max_length=120)
+            error_msg = _sanitize_evidence_text(row.get("error_msg"), max_length=240)
+            start_time = format_shanghai_iso(row.get("min_start_time") or row.get("start_time"))
+            item: dict[str, Any] = {
+                "trace_id": trace_id,
+                "app_name": app_name,
+                "root_service": root_service,
+                "root_span_name": root_span_name,
+                "error": is_error,
+                "duration_ms": duration_ms,
+                "web_url": build_trace_web_url(bk_biz_id, app_name=app_name, trace_id=trace_id),
             }
-        )
+            if root_service_span_name:
+                item["root_service_span_name"] = root_service_span_name
+            if error_msg:
+                item["error_msg"] = error_msg
+            if start_time:
+                item["start_time"] = start_time
+            items.append(item)
+
+    top_endpoints = [
+        {
+            "root_service": _sanitize_evidence_text(b["_raw_service"], max_length=80),
+            "root_service_span_name": _sanitize_evidence_text(b["_raw_span"], max_length=120),
+            "count": b["count"],
+            "error_count": b["error_count"],
+            "max_duration_ms": b["max_duration_ms"],
+            **({"sample_trace_id": b["_sample_trace_id"]} if b["_sample_trace_id"] else {}),
+        }
+        for b in sorted(
+            endpoint_stats.values(),
+            key=lambda e: (-e["error_count"], -e["count"], -(e["max_duration_ms"] or 0.0)),
+        )[:5]
+    ]
     return {
         "status": "partial" if status == "partial" else "ok",
         "total": data.get("total", len(rows)) if isinstance(data, dict) else len(rows),
-        "error_count": sum(1 for item in items if item["error"]),
+        "error_count": error_count,
+        **({"top_endpoints": top_endpoints} if top_endpoints else {}),
         "items": items,
     }
 
@@ -377,7 +1210,7 @@ def _fetch_logs_summary(
     try:
         index_id = scope.index_id(relations)
     except LogScopeError as exc:
-        return {"status": "insufficient_correlation", "reason": sanitize_untrusted_text(str(exc), max_length=160)}
+        return {"status": "insufficient_correlation", "reason": _sanitize_evidence_text(str(exc), max_length=160)}
 
     meta_status, meta_res = _invoke_tool(
         session, {"tool_name": "get_index_set_fields", "tool_args": {"index_set_id": index_id}}
@@ -410,7 +1243,7 @@ def _fetch_logs_summary(
         return {
             "status": "partial",
             "index_set_id": index_id,
-            "reason": sanitize_untrusted_text(str(exc), max_length=160),
+            "reason": _sanitize_evidence_text(str(exc), max_length=160),
         }
 
     return {
@@ -419,7 +1252,7 @@ def _fetch_logs_summary(
         "checked_samples": summary.size,
         "hit_samples": summary.size,
         "trace_ids_count": len(summary.trace_counts),
-        "summary": sanitize_untrusted_text(summary.answer, max_length=320),
+        "summary": _sanitize_evidence_text(summary.answer, max_length=320),
         "window": {
             "start": format_shanghai_iso(scope.start),
             "end": format_shanghai_iso(scope.end),
@@ -460,7 +1293,18 @@ def _fetch_instances_summary(
                     "instance_count": span_summary.instance_count,
                     "pod_count": span_summary.pod_count,
                     "span_count": span_summary.span_count,
-                    "summary": sanitize_untrusted_text(span_summary.answer, max_length=320),
+                    **({"item_kind": span_summary.item_kind} if span_summary.item_kind else {}),
+                    **(
+                        {
+                            "top_items": [
+                                {"name": _sanitize_evidence_text(name, max_length=128), "error_span_count": count}
+                                for name, count in span_summary.top_items
+                            ]
+                        }
+                        if span_summary.top_items
+                        else {}
+                    ),
+                    "summary": _sanitize_evidence_text(span_summary.answer, max_length=700),
                 }
 
     # Fall back to alert target endpoints (K8s / Host) with explicit real target_list counting.
@@ -480,7 +1324,7 @@ def _fetch_instances_summary(
         "status": "insufficient_correlation",
         "correlation_strength": "insufficient",
         "reason": "未从告警上下文与关联目标中定位到具体受影响实例",
-        **({"summary": sanitize_untrusted_text(span_summary.answer, max_length=320)} if span_summary else {}),
+        **({"summary": _sanitize_evidence_text(span_summary.answer, max_length=320)} if span_summary else {}),
     }
 
 
@@ -491,6 +1335,7 @@ def _build_next_actions(
     diagnosis: dict[str, Any] | None,
     traces: dict[str, Any] | None,
     logs: dict[str, Any] | None,
+    metrics: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     actions: list[dict[str, Any]] = []
     if diagnosis and diagnosis.get("status") == "running":
@@ -501,7 +1346,15 @@ def _build_next_actions(
                 "reason": "独立分析任务仍在执行中，可稍后重新读取最新结论",
             }
         )
-    if traces and traces.get("status") == "ok" and traces.get("error_count", 0) > 0:
+    if traces and traces.get("status") in {"ok", "partial"} and traces.get("error_count", 0) > 0:
+        top_tid = ""
+        for item in traces.get("items") or []:
+            if isinstance(item, dict) and item.get("error"):
+                cand = str(item.get("trace_id") or "").strip()
+                if TRACE_ID_RE.fullmatch(cand) and cand != "0" * 32:
+                    top_tid = cand
+                    break
+        trace_hint = f"（优先核查异常 Trace {top_tid}）" if top_tid else ""
         actions.append(
             {
                 "tool": "whale_ask",
@@ -509,12 +1362,14 @@ def _build_next_actions(
                 "arguments": {
                     "new_session": True,
                     "bk_biz_id": bk_biz_id,
-                    "message": f"结合告警 {alert_id} 的异常调用链与耗时分布，分析首个报错节点及根因。",
+                    "message": f"结合告警 {alert_id} 的异常调用链与报错 Span{trace_hint}，下钻首个报错节点、具体错误原因及影响范围。",
                 },
                 "reason": "已命中异常 Trace，可由调用方生成新 idempotency_key 发起多轮链路深度归因",
             }
         )
-    elif logs and logs.get("status") in {"ok", "partial", "linked_only"}:
+    if logs and logs.get("status") in {"ok", "partial", "linked_only"}:
+        idx = logs.get("index_set_id")
+        idx_hint = f"（关联索引集 {idx}）" if type(idx) is int and idx > 0 else ""
         actions.append(
             {
                 "tool": "whale_ask",
@@ -522,9 +1377,28 @@ def _build_next_actions(
                 "arguments": {
                     "new_session": True,
                     "bk_biz_id": bk_biz_id,
-                    "message": f"分析告警 {alert_id} 期间关联日志的主要报错模式与触发原因。",
+                    "message": f"核查告警 {alert_id} 期间关联日志{idx_hint}的主要报错模式，并确认是否能与异常 Trace 对齐。",
                 },
-                "reason": "存在关联日志，可由调用方生成新 idempotency_key 发起聚类分析",
+                "reason": "存在关联日志索引集，可由调用方生成新 idempotency_key 进一步检索报错模式",
+            }
+        )
+    if (
+        len(actions) < 3
+        and diagnosis
+        and diagnosis.get("status") in {"not_found", "unavailable"}
+        and metrics
+        and metrics.get("status") in {"ok", "partial"}
+    ):
+        actions.append(
+            {
+                "tool": "whale_ask",
+                "requires_new_idempotency_key": True,
+                "arguments": {
+                    "new_session": True,
+                    "bk_biz_id": bk_biz_id,
+                    "message": f"基于告警 {alert_id} 的指标峰值变化与时间线，结合关联观测数据排查异常根因与影响范围。",
+                },
+                "reason": "尚无预计算诊断结论，可由调用方生成新 idempotency_key 发起小鲸实时多维排查",
             }
         )
     return actions[:3]
@@ -693,7 +1567,12 @@ def get_alert_evidence(
                         components=["report"],
                         tenant_id=actor.tenant_id,
                         username=actor.username,
-                    )
+                    ),
+                    actor=actor,
+                    bk_biz_id=resolved_biz,
+                    alert_id=alert_id,
+                    include_traces=include_traces,
+                    include_logs=include_logs,
                 ),
             )
         )
@@ -750,9 +1629,10 @@ def get_alert_evidence(
     partial = (
         bool(warnings)
         or strategy_summary["status"] != "ok"
+        or bool(isinstance(results["diagnosis"], dict) and results["diagnosis"].get("omitted_panels"))
         or any(
             isinstance(results[k], dict)
-            and results[k].get("status") in {"partial", "timeout", "unavailable", "permission_denied"}
+            and results[k].get("status") in {"partial", "timeout", "unavailable", "permission_denied", "forbidden"}
             for k in ("metrics", "diagnosis", "instances", "traces", "logs")
         )
     )
@@ -774,6 +1654,7 @@ def get_alert_evidence(
             diagnosis=results["diagnosis"],
             traces=results["traces"],
             logs=results["logs"],
+            metrics=results["metrics"],
         ),
         "partial": partial,
         "warnings": list(dict.fromkeys(warnings)),

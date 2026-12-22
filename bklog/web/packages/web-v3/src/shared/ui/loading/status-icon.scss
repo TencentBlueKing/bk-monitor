@@ -1,0 +1,12 @@
+@use './status-spinner' as *;
+
+.bklog-status-loading-icon {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  @include status-spinner();
+
+  &.is-segments {
+    @include status-spinner-segments();
+  }
+}

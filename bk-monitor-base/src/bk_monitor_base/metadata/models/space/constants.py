@@ -108,7 +108,8 @@ class EtlConfigs(Enum):
     BK_EXPORTER = "bk_exporter"
     BK_STANDARD = "bk_standard"
 
-    # 日志清洗类型
+    # 日志和事件清洗类型
+    BK_FTA_EVENT = "bk_fta_event"
     BK_FLAT_BATCH = "bk_flat_batch"
 
     _choices_labels = (
@@ -142,11 +143,10 @@ ENABLE_V4_DATALINK_ETL_CONFIGS = [
     EtlConfigs.BK_MULTI_TENANCY_SYSTEM_PROC_PERF_ETL_CONFIG.value,
     EtlConfigs.BK_MULTI_TENANCY_SYSTEM_PROC_PORT_ETL_CONFIG.value,
     EtlConfigs.BK_STANDARD_V2_EVENT.value,
+    EtlConfigs.BK_STANDARD.value,
+    EtlConfigs.BK_EXPORTER.value,
+    EtlConfigs.BK_FTA_EVENT.value,
 ]
-
-# 若启用插件接入V4数据链路，则将BK_EXPORTER和BK_STANDARD也加入到V4数据链路
-if settings.metadata.enable_plugin_access_v4_data_link:
-    ENABLE_V4_DATALINK_ETL_CONFIGS.extend([EtlConfigs.BK_EXPORTER.value, EtlConfigs.BK_STANDARD.value])
 
 # 系统内置数据-清洗类型列表
 SYSTEM_BASE_DATA_ETL_CONFIGS = [
@@ -159,6 +159,7 @@ SYSTEM_BASE_DATA_ETL_CONFIGS = [
 
 # 日志/事件 类清洗类型
 LOG_EVENT_ETL_CONFIGS = [
+    EtlConfigs.BK_FTA_EVENT.value,
     EtlConfigs.BK_MULTI_TENANCY_AGENT_EVENT_ETL_CONFIG.value,
     EtlConfigs.BK_FLAT_BATCH.value,
     EtlConfigs.BK_STANDARD_V2_EVENT.value,

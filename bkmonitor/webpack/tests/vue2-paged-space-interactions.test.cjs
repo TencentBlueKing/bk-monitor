@@ -168,10 +168,7 @@ function fixture(api, isSuperUser = false) {
         enter: () => input()['on-enter'](select.keyword),
         groups: () => select.bizListFilter.map(g => [g.name, g.children.map(row => row.id)]),
         button: label => find(select.render(), node => node.type === 'button' && node.children.includes(label)),
-        loading: () => {
-          const list = find(select.render(), node => node.type === List.default);
-          return !!find(create(List.default, list.props).render(), node => node.props?.role === 'status');
-        },
+        loading: () => !!find(select.render(), node => node.props?.role === 'status'),
         blur: () => input()['on-blur'](),
         flushBlur: () => timers.filter(timer => timer.delay === 200).forEach(timer => timer.callback()),
       };
@@ -519,7 +516,8 @@ test('dashboard reopens the same grouped menu and cursor without requesting its 
   assert.deepEqual(d.groups(), groups);
   assert.equal(d.select.demo.id, 8);
   assert.equal(d.select.highlightId, 3);
-  await d.button('加载更多').props.onClick();
+  assert.equal(d.button('加载更多'), undefined);
+  await d.select.loadDirectory(true);
   d.close();
   d.open();
   assert.deepEqual(d.groups().at(-1)[1], [8, 3, 4]);
@@ -748,3 +746,21 @@ for (const admin of [true, false]) {
     assert.ok(f.calls.every(call => call.bk_biz_ids !== '0'));
   });
 }
+
+test('unlaid-out BizSelect list does not auto-paginate, and partial page exposes manual load more', async () => {
+  const f = fixture(p => {
+    if (p.include_demo || p.space_uids) return page();
+    if (p.cursor === 'more') return page([space(22)]);
+    return page([space(21)], true, 'more');
+  });
+  const d = f.dashboard();
+  d.select.bizListRef = { clientHeight: 0, scrollHeight: 0 };
+  d.open();
+  await tick();
+  assert.equal(f.calls.filter(c => c.cursor === 'more').length, 0);
+  const moreBtn = d.button('加载更多');
+  assert.ok(moreBtn, 'manual load more button should be visible on partial page with hasMore');
+  await moreBtn.props.onClick();
+  assert.equal(f.calls.filter(c => c.cursor === 'more').length, 1);
+  assert.deepEqual(d.groups(), [['', [21, 22]]]);
+});

@@ -25,6 +25,7 @@ from constants.alert import DEFAULT_NOTICE_MESSAGE_TEMPLATE
 from constants.shield import ShieldEndPolicy
 from constants.strategy import DATALINK_SOURCE
 from core.drf_resource import resource
+from core.drf_resource.exceptions import CustomException
 from kernel_api.resource.mcp_response import MCPResource as Resource
 from fta_web.alert.resources import AlertTopNResource as FtaAlertTopNResource
 from fta_web.alert.resources import ListAlertTagsResource  # noqa
@@ -646,6 +647,12 @@ class CreateAlarmStrategyResource(Resource):
         return resource.strategies.save_strategy_v2.request(**request_data)
 
 
+class StrategyNotEditable(CustomException):
+    """保留管理接口原有的异常类型，个人直调时明确返回禁止编辑。"""
+
+    status_code = 403
+
+
 class UpdateAlarmStrategyResource(Resource):
     """使用完整配置更新单个告警策略（用于 AI MCP 请求）。"""
 
@@ -700,15 +707,22 @@ class UpdateAlarmStrategyResource(Resource):
         return self._update_config(remove_confirm(validated_request_data))
 
     def _update_config(self, request_data, *, prepare_config=None, audit_operator=None):
-        """Load once, check the version, then prepare and save the complete configuration.
+        """先按读取快照准备配置，保存时在实际写库的事务内再次校验，防止并发覆盖。"""
+        expected_version = request_data["config_version"]
 
-        prepare_config is an internal callback, never a request parameter. It edits a
-        copy so metric normalization still receives the unmodified current snapshot.
-        """
-        # 并发控制只用 config_version 乐观锁，不用 select_for_update。
-        # kernel_api 启用 BackendRouter 后 StrategyModel 常落在 monitor_api 库，
-        # 而 transaction.atomic() 默认作用 default 库；二者不一致时会触发
-        # "select_for_update cannot be used outside of a transaction"。
+        def check_current(row):
+            strategy = Strategy.from_models([row])[0]
+            strategy.restore()
+            config = strategy.to_dict(convert_dashboard=False)
+            # 只相信服务器还原的配置，首次读取和锁内复核都必须允许编辑。
+            if config.get("edit_allowed") is False or config.get("source") == DATALINK_SOURCE:
+                raise StrategyNotEditable(message="该策略不允许编辑")
+            if expected_version != get_strategy_config_version(config):
+                raise ValidationError(
+                    {"config_version": "策略已被其他操作更新，请重新调用 get_alarm_strategy 后再修改"}
+                )
+            return config
+
         try:
             current_strategy = StrategyModel.objects.get(
                 bk_biz_id=request_data["bk_biz_id"],
@@ -716,11 +730,7 @@ class UpdateAlarmStrategyResource(Resource):
             )
         except StrategyModel.DoesNotExist:
             raise ValidationError({"id": f"业务 {request_data['bk_biz_id']} 下不存在策略: {request_data['id']}"})
-        current_strategy_obj = Strategy.from_models([current_strategy])[0]
-        current_strategy_obj.restore()
-        current_config = current_strategy_obj.to_dict(convert_dashboard=False)
-        if request_data["config_version"] != get_strategy_config_version(current_config):
-            raise ValidationError({"config_version": "策略已被其他操作更新，请重新调用 get_alarm_strategy 后再修改"})
+        current_config = check_current(current_strategy)
         if prepare_config is not None:
             prepared_config = deepcopy(current_config)
             prepare_config(prepared_config)
@@ -733,16 +743,15 @@ class UpdateAlarmStrategyResource(Resource):
             serializer = self.RequestSerializer(data=prepared_config)
             serializer.is_valid(raise_exception=True)
             request_data = remove_confirm(serializer.validated_data)
+        if request_data["source"] != current_config.get("source"):
+            raise ValidationError({"source": "更新策略时必须保留 get_alarm_strategy 返回的原始来源。"})
         normalize_strategy_metric_ids(request_data, current_config)
         ensure_strategy_relations_belong_to_biz(request_data["bk_biz_id"], request_data)
         _validate_strategy_before_write(request_data)
-        if audit_operator is not None:
-            # Internal audit attribution only; never accept it from the public serializer
-            # or replace the authenticated request user used by permission checks.
-            save_resource = resource.strategies.save_strategy_v2
-            validated_data = save_resource.validate_request_data(request_data)
-            return save_resource.perform_request(validated_data, audit_operator=audit_operator)
-        return resource.strategies.save_strategy_v2.request(**request_data)
+        # 校验回调和审计人均由内部传递，不接受请求参数指定。
+        save_resource = resource.strategies.save_strategy_v2
+        validated_data = save_resource.validate_request_data(request_data)
+        return save_resource.perform_request(validated_data, audit_operator=audit_operator, check_current=check_current)
 
 
 class SearchAlarmShieldsResource(Resource):

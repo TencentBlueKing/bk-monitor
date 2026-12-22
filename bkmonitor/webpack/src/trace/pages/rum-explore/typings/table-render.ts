@@ -78,6 +78,8 @@ export interface CompositeRenderRule {
   renderPrefix?: (context: CompositeEntryContext) => VNodeChild;
   /** 标签后的入口，例如关联 Session 或 Trace。 */
   renderSuffix?: (context: CompositeEntryContext) => VNodeChild;
+  /** 判断复合成员是否参与渲染，返回 false 时该成员不渲染且不占位。 */
+  shouldRenderMember?: (member: CompositeValue, section: CompositeRow) => boolean;
 }
 
 /** 某条记录中最终可见的复合列行。 */

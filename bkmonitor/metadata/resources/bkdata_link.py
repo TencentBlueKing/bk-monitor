@@ -314,7 +314,6 @@ class QueryDataLinkInfoResource(Resource):
                 last_index_name = es_storage.make_index_name(
                     current_index_info["datetime_object"],
                     current_index_info["index"],
-                    current_index_info["index_version"],
                 )
                 index_details = es_storage.get_index_info(index_name=last_index_name)
                 table_ids_details[table_id] = {
@@ -1741,7 +1740,6 @@ class QueryDataLinkMetadataResource(Resource):
                     out["current_index_name"] = es_storage.make_index_name(
                         current.get("datetime_object"),
                         current.get("index"),
-                        current.get("index_version"),
                     )
                 except Exception as e:  # pylint: disable=broad-except
                     logger.warning("make_index_name failed: %s", e)

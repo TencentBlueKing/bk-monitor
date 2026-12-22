@@ -1,0 +1,145 @@
+.client-log-toolbar {
+    --client-log-input-bg: #111214;
+    --client-log-input-border: #464E5C;
+
+    padding: 8px 12px;
+    border-bottom: 1px solid #000;
+    background: #212429;
+
+    .toolbar-main {
+        display: flex;
+        align-items: center;
+
+        .file-tree-toggle {
+            width: 32px;
+            height: 32px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            border-radius: 4px;
+            margin-right: 94px;
+            flex-shrink: 0;
+
+            .bklog-icon {
+                font-size: 16px;
+                color: var(--bk-text-disabled);
+            }
+
+            &.is-active {
+                background-color: #2F4261;
+
+                .bklog-icon {
+                    color: var(--bk-text-reverse);
+                }
+            }
+
+            &:hover {
+                opacity: 0.85;
+            }
+        }
+
+        .filter-main,
+        .highlight-main {
+            display: flex;
+            flex: 1;
+            min-width: 0;
+
+            .t-tag-input {
+                --bklog-surface-component: #2B2F36;
+                --bklog-surface-component-hover: #383D47;
+                --bklog-text-secondary: var(--bk-text-disabled);
+
+                flex: 1;
+                min-width: 0;
+            }
+
+            .t-input {
+                background: var(--client-log-input-bg);
+                border-color: var(--client-log-input-border);
+                border-radius: 0;
+
+                &:focus-within,
+                &.t-input--focused {
+                    border-color: var(--bklog-brand-primary);
+                    box-shadow: none;
+                }
+
+                .t-input__inner {
+                    color: var(--bk-text-disabled);
+                    background: transparent;
+
+                    &::placeholder {
+                        color: var(--bk-text-caption);
+                    }
+                }
+            }
+
+            .t-tag-input:last-child .t-input {
+                border-radius: 0 var(--bklog-panel-radius) var(--bklog-panel-radius) 0;
+            }
+        }
+
+        .filter-main .t-select__wrap {
+            flex: 0 0 100px;
+            min-width: 0;
+            margin-right: -1px;
+
+            .t-input {
+                border-radius: var(--bklog-panel-radius) 0 0 var(--bklog-panel-radius);
+            }
+        }
+
+        .highlight-main {
+            margin-left: var(--bklog-space-8);
+            font-size: var(--bklog-font-body);
+
+            .prefix-text {
+                display: flex;
+                flex: none;
+                align-items: center;
+                justify-content: center;
+                min-width: 40px;
+                height: var(--bklog-control-size-medium);
+                color: var(--bk-text-disabled);
+                border: var(--bklog-border-width) solid var(--client-log-input-border);
+                border-right: 0;
+                border-radius: var(--bklog-panel-radius) 0 0 var(--bklog-panel-radius);
+            }
+
+            .highlight-control-main {
+                flex: none;
+                white-space: nowrap;
+                background: transparent;
+                border-color: var(--client-log-input-border);
+                border-radius: 0 var(--bklog-panel-radius) var(--bklog-panel-radius) 0;
+
+                .jump-input-wrapper,
+                .jump-btn {
+                    color: var(--bk-text-disabled);
+                }
+
+                .jump-input-wrapper:hover,
+                .jump-input-wrapper.focus {
+                    background: var(--client-log-input-bg);
+                }
+
+                .jump-btn.is-disabled {
+                    color: var(--bk-text-body);
+                }
+            }
+        }
+    }
+}
+
+.t-select__dropdown.filter-select-popover {
+    --bklog-standard-control-text: var(--bk-text-disabled);
+    --bklog-brand-primary: var(--bk-color-brand-03);
+    --bklog-brand-tint: #192943;
+    --bklog-option-surface-hover: var(--bklog-brand-tint);
+
+    .t-popup__content {
+        background: #32373E;
+        border: 1px solid #43474E;
+    }
+}

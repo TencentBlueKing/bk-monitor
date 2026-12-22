@@ -1,0 +1,42 @@
+.auto-refresh-sub-bar {
+  .auto-refresh-dropdown.dropdown-trigger-text {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 20px;
+    margin: 0 2px;
+    line-height: 20px;
+    cursor: pointer;
+    border-radius: var(--bklog-standard-control-radius);
+
+    &:hover {
+      color: var(--bklog-brand-primary);
+      background: var(--bklog-brand-tint);
+    }
+
+    i {
+      flex-shrink: 0;
+      width: 14px;
+      height: 20px;
+      margin: 0 4px 2px 4px;
+      font-size: 14px;
+      line-height: 25px;
+    }
+
+    span {
+      flex-shrink: 0;
+      width: auto;
+      height: 20px;
+      padding: 0 8px 0 0;
+      font-size: var(--bklog-font-body);
+      line-height: 20px;
+    }
+  }
+}
+.custom-border {
+    width: 1px;
+    height: 14px;
+    transform: scaleX(-1);
+    background: var(--bklog-panel-divider);
+}

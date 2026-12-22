@@ -73,6 +73,12 @@ class QueryEsResource(Resource):
         }
 
         extra: dict[str, Any] = {}
+        if storage.need_create_index:
+            index_names = storage.get_index_names(merge_by_date=True)
+            if not index_names:
+                return {"hits": {"total": 0, "hits": []}}
+            extra["index_names"] = index_names
+
         if validated_request_data["use_full_index_names"]:
             data_source_info.update(
                 {
@@ -80,7 +86,8 @@ class QueryEsResource(Resource):
                     "version": storage_info["cluster_config"]["version"],
                 }
             )
-            extra["index_names"] = self._process_index_names(storage.get_index_names())
+            if not storage.need_create_index:
+                extra["index_names"] = self._process_index_names(storage.get_index_names())
 
         data = GetEsDataResource().request(
             index_name=validated_request_data["table_id"],
@@ -125,8 +132,7 @@ class QueryEsResource(Resource):
         cluster: models.ClusterInfo, index_prefix: str, query_body: dict[str, Any]
     ) -> dict[str, Any]:
         return GetEsDataResource().request(
-            # 索引名由结果表 ID 将 . 替换为 _ 得到，GetEsDataResource 会补上 * 以命中同前缀索引
-            index_name=index_prefix.replace(".", "_"),
+            index_name=f"v2_{index_prefix.replace('.', '_')}",
             doc_type="_doc",
             query_body=query_body,
             datasource_info={

@@ -1,0 +1,230 @@
+.bklog-v2-echarts-container {
+  position: relative;
+  overflow: hidden;
+  padding-left: 15px;
+  background-color: var(--td-bg-color-container);
+  border-top-right-radius: var(--bklog-standard-control-radius);
+
+  &.is-fold {
+    height: 36px;
+  }
+
+  // 标题样式
+  .title-wrapper {
+    position: relative;
+    flex: 1;
+    z-index: var(--bklog-z-local);
+    display: flex;
+    align-items: center;
+    height: 36px;
+    width: 100% !important;
+
+    .converge-cycle {
+      display: flex;
+      align-items: center;
+      margin-left: 14px;
+      font-size: 12px;
+      font-weight: normal;
+      color: var(--td-text-color-secondary);
+      white-space: nowrap;
+
+      .chart-back-btn {
+        display: inline-flex;
+        align-items: center;
+        margin-right: 6px;
+        cursor: pointer;
+        color: var(--td-brand-color);
+      }
+
+      .select-custom {
+        display: inline-block;
+        flex: 0 0 85px;
+        width: 85px;
+        padding-left: 5px;
+        color: var(--td-text-color-primary);
+        vertical-align: middle;
+        border: none;
+
+        .t-input {
+          &,
+          &:hover,
+          &:focus,
+          &.t-input--focused {
+            border-color: transparent;
+            box-shadow: none;
+          }
+        }
+
+        .t-input__inner {
+          caret-color: transparent;
+        }
+
+        &.t-select {
+          .t-input {
+            padding: 0 4px;
+          }
+
+          .t-input__inner {
+            font-size: var(--bklog-font-body, 12px);
+            text-align: center;
+          }
+        }
+
+        .bk-select-name {
+          width: 60px;
+          padding-right: 20px;
+          padding-left: 0px;
+          text-align: center;
+        }
+      }
+
+      .bklog-icon {
+        padding: 1px;
+        font-size: 14px;
+        cursor: pointer;
+      }
+    }
+
+    .chart-title {
+      width: 100%;
+      padding: 0 4px;
+      margin-left: -10px;
+      font-size: 12px;
+      color: var(--td-text-color-secondary);
+      border-radius: var(--bklog-standard-control-radius);
+
+      .title-click {
+        display: flex;
+        flex-wrap: nowrap;
+        align-items: center;
+        cursor: pointer;
+      }
+
+      .main-title {
+        display: flex;
+        flex-wrap: nowrap;
+        align-items: center;
+        justify-content: space-between;
+        height: 24px;
+
+        .title-name {
+          height: 20px;
+          overflow: hidden;
+          font-weight: 500;
+          line-height: 20px;
+          color: var(--td-text-color-primary);
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .time-result {
+          .total-count {
+            color: var(--td-error-color);
+          }
+        }
+
+        .icon-down-shape {
+          margin-right: 8px;
+          transition: transform 0.3s;
+
+          &.is-flip {
+            transition: transform 0.3s;
+            transform: rotate(-90deg);
+          }
+        }
+      }
+
+      .sub-title {
+        height: 16px;
+        overflow: hidden;
+        line-height: 16px;
+        color: var(--td-text-color-placeholder);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
+
+    .chart-spin {
+      position: absolute;
+      top: 27px;
+      right: 36px;
+    }
+
+    .trend-chart-progress {
+      display: inline-flex;
+      width: 16px;
+      height: 16px;
+      color: var(--td-brand-color);
+      pointer-events: none;
+
+      svg { animation: trend-chart-progress-rotate 1s linear infinite; }
+
+      @media (prefers-reduced-motion: reduce) {
+        svg { animation: none; }
+      }
+    }
+  }
+
+  // 图表样式
+  .echart-wrapper {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    color: var(--td-text-color-secondary);
+    background-color: var(--td-bg-color-container);
+    background-repeat: repeat;
+    background-position: top;
+    border-radius: var(--bklog-standard-control-radius);
+
+    .trend-chart-loading-overlay {
+      position: absolute;
+      inset: 0;
+      z-index: var(--bklog-z-local, 1);
+      overflow: hidden;
+      background: var(--td-bg-color-container);
+
+      .bk-log-chart-skeleton {
+        height: 100%;
+        margin: 0;
+      }
+
+      .chart-area { box-sizing: border-box; background: var(--td-bg-color-container); }
+      // Dense bars should not create a continuous strip of x-axis placeholders.
+      .x-axis-labels .x-label {
+        display: none;
+        &:nth-child(5n + 1) { display: block; flex-shrink: 0; width: 40px; }
+      }
+      .bar-skeleton { gap: 6px; }
+      .bar-item { flex: 1; min-width: 0; max-width: 24px; }
+    }
+
+    .trend-chart-empty {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 0;
+      gap: var(--bklog-space-8);
+      padding-inline: var(--bklog-space-8);
+      text-align: center;
+      font-size: 12px;
+      line-height: 20px;
+      color: var(--td-text-color-placeholder);
+    }
+
+    .trend-chart-empty-icon {
+      width: min(154px, 100%);
+      height: auto;
+      max-height: calc(100% - var(--bklog-space-20) - var(--bklog-space-8));
+      object-fit: contain;
+    }
+  }
+
+  .bk-loading {
+    z-index: var(--bklog-z-base);
+  }
+}
+
+@keyframes trend-chart-progress-rotate {
+  to { transform: rotate(360deg); }
+}

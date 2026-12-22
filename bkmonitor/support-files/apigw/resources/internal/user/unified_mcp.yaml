@@ -36,6 +36,9 @@ paths:
                 bk_biz_id:
                   type: string
                   description: Optional target space for permission-state filtering. 可选，按目标空间过滤权限状态。
+                for_cli:
+                  type: boolean
+                  description: Use management permissions for supported CLI configuration operations. 对 CLI 配置操作检查对应业务管理权限。
                 available_only:
                   type: boolean
                   default: true
@@ -84,6 +87,9 @@ paths:
               required: [tool_name]
               properties:
                 tool_name: {type: string, description: Exact registered tool name. 底层工具精确名称。}
+                for_config:
+                  type: boolean
+                  description: Return the user configuration contract. 返回用户态配置操作所需的管理权限和参数。
       x-bk-apigateway-resource:
         isPublic: false
         allowApplyPermission: false
@@ -222,6 +228,9 @@ paths:
                   enum: [metrics, log, alert, event, apm, dashboard, relation, alert_handling, log_collection, log_extract, recording_rule, uptime_check, metric_collection, rum, metadata]
                   description: Public tool domain used to select the corresponding IAM action. 公开工具领域，用于选择对应的 IAM 权限点；内部 operation MCP 不进入 Unified 权限查询。
                 tool_name: {type: string, description: Exact underlying tool name. 底层工具精确名称。}
+                for_config:
+                  type: boolean
+                  description: Check the management action for one user configuration API. 仅检查指定配置接口的业务管理权限，需指定业务与工具。
                 resource_context:
                   type: object
                   additionalProperties: false

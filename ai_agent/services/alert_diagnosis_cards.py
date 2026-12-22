@@ -1,5 +1,6 @@
 """Deterministic alert diagnosis projection and 0.1.3 card payload normalizers for AI Whale."""
 
+import json
 import logging
 import math
 import re
@@ -19,6 +20,14 @@ logger = logging.getLogger("ai_whale")
 
 ALERT_DIAGNOSIS_COMPONENTS = ("report", "conclusion", "dimension", "trace", "log", "event")
 _REPORT_ORDER = ("conclusion", "dimension", "trace", "log", "event")
+MAX_JSON_DECODE_LEN = 4096
+_MAX_JSON_DECODE_DEPTH = 6
+_DIMENSION_SEPARATOR = re.compile(r"\s*,\s*")
+_TRACE_TEXT_BRACKET = re.compile(
+    r"\[(?:(?:errno|winerror) -?\d+|trace|debug|info|warn(?:ing)?|error|fatal|critical|(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4})\]",
+    re.IGNORECASE,
+)
+ROUTE_PARAMETER = re.compile(r"(?<=/)\{([A-Za-z_][A-Za-z0-9_.-]*)\}(?=/|[?,\s]|$)")
 _TIMELINE_FIELDS = ("begin_time", "end_time", "first_anomaly_time", "create_time", "latest_time", "duration")
 _ALERT_ID_RE = re.compile(r"^[0-9]{1,32}$")
 _TARGET_LABELS = {
@@ -1404,6 +1413,93 @@ def _sample_to_text(value: Any, *, max_chars: int = 1000) -> str:
     return ""
 
 
+def _parse_joined_dimensions(text: str) -> list:
+    """Recover card items after a plain prefix without splitting commas inside JSON strings."""
+    decoder = json.JSONDecoder()
+    items = []
+    pos = 0
+    while pos < len(text):
+        if text[pos] in "{[":
+            item, end = decoder.raw_decode(text, pos)
+        else:
+            end = text.find(",", pos)
+            if end < 0:
+                end = len(text)
+            item = text[pos:end].strip()
+            if "{" in item or "[" in item:
+                raise ValueError("Ambiguous dimension prefix")
+        items.append(item)
+        if end == len(text):
+            break
+        separator = _DIMENSION_SEPARATOR.match(text, end)
+        if not separator or separator.end() == len(text):
+            raise ValueError("Ambiguous dimension suffix")
+        pos = separator.end()
+    return items
+
+
+def decode_json_containers(value: Any, *, _depth: int = 0) -> Any:
+    """Expose nested JSON keys for redaction before rendering diagnostic cards or MCP evidence."""
+    if isinstance(value, str):
+        # Keep route templates distinct from literal path segments after display filtering removes braces.
+        if "/{" in value and not value.lstrip().startswith(("{", "[")):
+            value = ROUTE_PARAMETER.sub(r":\1", value)
+        if "{" not in value and "[" not in value:
+            return value
+        stripped = value.strip()
+        if _depth >= _MAX_JSON_DECODE_DEPTH or len(stripped) > MAX_JSON_DECODE_LEN:
+            return "[REDACTED]"
+        try:
+            # A value starting with a container must still be a single complete JSON document.
+            parsed = json.loads(stripped) if stripped[0] in "{[" else _parse_joined_dimensions(stripped)
+        except (ValueError, RecursionError):
+            return "[REDACTED]"
+        if isinstance(parsed, dict | list):
+            return decode_json_containers(parsed, _depth=_depth + 1)
+        return "[REDACTED]"
+    if isinstance(value, dict):
+        if _depth >= _MAX_JSON_DECODE_DEPTH:
+            return "[REDACTED]"
+        return {k: decode_json_containers(v, _depth=_depth + 1) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        if _depth >= _MAX_JSON_DECODE_DEPTH:
+            return "[REDACTED]"
+        return [decode_json_containers(item, _depth=_depth + 1) for item in value]
+    return value
+
+
+def _trace_sample_to_text(value: Any, *, max_chars: int = 1000) -> str:
+    """Keep field boundaries through redaction, including dotted keys in nested samples."""
+    from ai_agent.services.tool_presentation import sanitize_value
+
+    if not isinstance(value, str | dict | list):
+        return ""
+    # A log prefix or bracketed IPv6 address is not a JSON array. Any other opening
+    # bracket still goes through the bounded decoder, including after a known prefix.
+    if isinstance(value, str) and "{" not in value and "[" not in _TRACE_TEXT_BRACKET.sub("", value):
+        return sanitize_value(value).strip()[:max_chars]
+    if isinstance(value, list):
+        value = value[:5]
+    try:
+        decoded = decode_json_containers(value)
+        if isinstance(decoded, list):
+            decoded = decoded[:5]
+        safe = sanitize_value(decoded, dotted_keys=True)
+        if isinstance(safe, str):
+            return safe.strip()[:max_chars]
+        if isinstance(safe, list):
+            # Keep the per-sample budget without cutting a structured item in the middle.
+            safe = [
+                item if len(json.dumps(item, ensure_ascii=False, separators=(",", ":"))) <= 200 else "[REDACTED]"
+                for item in safe
+            ]
+        text = json.dumps(safe, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError, RecursionError):
+        return ""
+    # A partial document cannot be safely interpreted by downstream evidence projections.
+    return text if len(text) <= max_chars else ""
+
+
 def _incident_report(raw: dict, components: list[str], alert_id: str) -> dict:
     source = raw["source"]
     incident_id = str(source.get("incident_id") or "")
@@ -1736,7 +1832,7 @@ def project_alert_analysis_result(
                 ):
                     if isinstance(row.get(src_k), str) and row[src_k].strip():
                         item[dst_k] = row[src_k].strip()
-                err_sample = _sample_to_text(row.get("demo_log") or row.get("error"))
+                err_sample = _trace_sample_to_text(row.get("demo_log") or row.get("error"))
                 if err_sample:
                     item["error"] = err_sample
                 count = row.get("log_count")
@@ -1744,14 +1840,16 @@ def project_alert_analysis_result(
                     item["logCount"] = int(count)
                 if len(item) > 1:
                     items.append(item)
-            if not items:
+            summary = analysis.get("trace_summary")
+            summary = summary.strip() if isinstance(summary, str) else ""
+            if not items and not summary:
                 missing_panels.append("trace")
                 continue
             if not readable(comp, scope):
                 continue
             data: dict[str, Any] = {"items": items}
-            if isinstance(analysis.get("trace_summary"), str) and analysis["trace_summary"].strip():
-                data["summary"] = analysis["trace_summary"].strip()
+            if summary:
+                data["summary"] = summary
             cards.append(
                 {
                     "card_type": "alert_trace",

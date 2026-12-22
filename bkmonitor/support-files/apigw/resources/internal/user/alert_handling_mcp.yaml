@@ -351,10 +351,11 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/update_alarm_strategy/:
     post:
       operationId: update_alarm_strategy
-      description: Fully update one existing alarm strategy. You MUST first call get_alarm_strategy, preserve the complete returned configuration, internal IDs and config_version, modify only the requested fields, then submit with confirm=true. Supports PromQL/time-series query changes and log keyword strategies (bk_log_search + log) by editing query_configs.query_string and index_set_id. Query-derived metric_id is synchronized with changed PromQL/physical query fields while unchanged special metric IDs are preserved. A stale config_version is rejected to prevent concurrent overwrite. This never creates a missing strategy. 使用完整配置更新单个已有告警策略。必须先调用get_alarm_strategy，保留全部配置、内部ID和config_version后仅改指定字段。支持修改PromQL/时序查询，也支持日志关键字策略通过query_configs.query_string与index_set_id修改检索语句；旧config_version会被拒绝，且不会自动创建策略。
+      description: Fully update one existing alarm strategy. Use the raw detail (convert_dashboard=false). Read-only metadata, group display lists, time_delay and access_lookback_periods are ignored. You MUST first call get_alarm_strategy, preserve the complete returned configuration, internal IDs and config_version, modify only the requested fields, then submit with confirm=true. Supports PromQL/time-series query changes and log keyword strategies (bk_log_search + log) by editing query_configs.query_string and index_set_id. Query-derived metric_id is synchronized with changed PromQL/physical query fields while unchanged special metric IDs are preserved. A stale config_version is rejected to prevent concurrent overwrite. This never creates a missing strategy. 使用完整配置更新单个已有告警策略。必须先调用get_alarm_strategy，保留全部配置、内部ID和config_version后仅改指定字段。支持修改PromQL/时序查询，也支持日志关键字策略通过query_configs.query_string与index_set_id修改检索语句；旧config_version会被拒绝，且不会自动创建策略。
       tags:
       - alert_handling_mcp
       requestBody:
@@ -391,7 +392,10 @@ paths:
                   type: string
                   description: Business ID. Must match the strategy returned by get_alarm_strategy. 业务ID，必须与原策略一致。
                 id:
-                  type: string
+                  oneOf:
+                  - type: integer
+                  - type: string
+                    pattern: '^[0-9]+$'
                   description: Existing strategy ID from get_alarm_strategy. Required; this tool never creates a new strategy. 已有策略ID，必须来自get_alarm_strategy。
                 name:
                   type: string
@@ -429,7 +433,10 @@ paths:
                     - target
                     properties:
                       id:
-                        type: string
+                        oneOf:
+                        - type: integer
+                        - type: string
+                          pattern: '^[0-9]+$'
                         description: Existing item ID. Preserve it from get_alarm_strategy. 监控项ID，需保留原值。
                       name:
                         type: string
@@ -444,6 +451,9 @@ paths:
                           type: object
                       metric_type:
                         type: string
+                      query_output_config:
+                        type: object
+                        nullable: true
                       query_configs:
                         type: array
                         minItems: 1
@@ -456,7 +466,10 @@ paths:
                           - data_type_label
                           properties:
                             id:
-                              type: string
+                              oneOf:
+                              - type: integer
+                              - type: string
+                                pattern: '^[0-9]+$'
                               description: Existing query config ID. Preserve it when editing. 查询配置ID。
                             alias:
                               type: string
@@ -465,6 +478,37 @@ paths:
                               type: string
                             data_type_label:
                               type: string
+                            data_label:
+                              type: string
+                            unit:
+                              type: string
+                            intelligent_detect:
+                              type: object
+                            extend_fields:
+                              type: object
+                            custom_event_name:
+                              type: string
+                            bkmonitor_strategy_id:
+                              type: integer
+                            alert_name:
+                              type: string
+                            origin_config:
+                              type: object
+                            expression_mode:
+                              type: string
+                            dashboard_uid:
+                              type: string
+                            panel_id:
+                              type: integer
+                            ref_id:
+                              type: string
+                            variables:
+                              type: object
+                            snapshot_config:
+                              type: object
+                            values:
+                              type: array
+                              items: {}
                             metric_id:
                               type: string
                               description: Metric ID. 指标ID。
@@ -483,6 +527,7 @@ paths:
                               description: Log keyword query string for bk_log_search + log strategies, for example level:ERROR AND status:500. This is the primary editable field for log keyword alarms. 日志关键字检索语句（bk_log_search+log），是日志关键字告警的主要可编辑字段。
                             time_field:
                               type: string
+                              nullable: true
                               description: Log time field, commonly dtEventTimeStamp. Preserve unless intentionally changing. 日志时间字段，常见为dtEventTimeStamp；无改动时保留原值。
                             agg_method:
                               type: string
@@ -529,7 +574,10 @@ paths:
                     - recovery_config
                     properties:
                       id:
-                        type: string
+                        oneOf:
+                        - type: integer
+                        - type: string
+                          pattern: '^[0-9]+$'
                       level:
                         type: integer
                       expression:
@@ -595,6 +643,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/search_alarm_shields/:
     post:
       operationId: search_alarm_shields
@@ -867,6 +916,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/update_alarm_shield/:
     post:
       operationId: update_alarm_shield
@@ -995,6 +1045,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/disable_alarm_shield/:
     post:
       operationId: disable_alarm_shield
@@ -1042,6 +1093,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/search_alarm_notice_groups/:
     post:
       operationId: search_alarm_notice_groups
@@ -1198,6 +1250,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/update_alarm_notice_group/:
     post:
       operationId: update_alarm_notice_group
@@ -1289,6 +1342,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/search_alarm_action_configs/:
     get:
       operationId: search_alarm_action_configs
@@ -1455,6 +1509,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/search_alarm_assign_groups/:
     post:
       operationId: search_alarm_assign_groups
@@ -1661,6 +1716,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/delete_alarm_assign_group/:
     post:
       operationId: delete_alarm_assign_group
@@ -1708,3 +1764,4 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true

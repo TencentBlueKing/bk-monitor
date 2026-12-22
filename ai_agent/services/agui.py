@@ -97,7 +97,8 @@ def update_chat_owner(key, owner, ttl=0, *, replacement=None):
 
 def _pending_prefix(record):
     prop = record.get("property") or {}
-    identity = prop.get("turn_id") or (prop.get("builtin_property") or {}).get("message_id") or record.get("id")
+    builtin = prop.get("builtin_property") if isinstance(prop.get("builtin_property"), dict) else {}
+    identity = prop.get("turn_id") or builtin.get("message_id") or record.get("message_id") or record.get("id")
     if not identity:
         return ""
     return "web-pending:" + hashlib.sha256(str(identity).encode()).hexdigest() + ":"
@@ -600,6 +601,8 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                 interrupted, history.failed = True, True
                 logger.error("AG-UI history cleanup failed, error_type=%s", type(error).__name__)
             finally:
+                if generative_ui_collector is not None:
+                    generative_ui_collector.discard_components()
                 run.close()
     blocks = []
     if not interrupted and not history.failed:

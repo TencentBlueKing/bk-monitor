@@ -33,6 +33,7 @@ from core.errors.api import BKAPIError
 from metadata import config
 from metadata.models.data_link.constants import BKBASE_NAMESPACE_BK_LOG, BKBASE_NAMESPACE_BK_MONITOR
 from metadata.models.space.constants import (
+    ENABLE_V4_DATALINK_ETL_CONFIGS,
     LOG_EVENT_ETL_CONFIGS,
     SPACE_UID_HYPHEN,
     SYSTEM_BASE_DATA_ETL_CONFIGS,
@@ -630,7 +631,7 @@ class DataSource(models.Model):
         is_platform_data_id=False,
         authorized_spaces=None,
         space_uid=None,
-        created_from=DataIdCreatedFromSystem.BKGSE.value,
+        created_from: str | None = None,
         bk_biz_id: int | None = None,
         bcs_cluster_id=None,
     ):
@@ -716,16 +717,18 @@ class DataSource(models.Model):
         bkbase_namespace: str | None = None
         bkbase_biz_id: int | None = None
         bkbase_data_name = ""
-        if bk_data_id is None and settings.IS_ASSIGN_DATAID_BY_GSE:
-            # 如果由GSE来分配DataID的话，那么从GSE获取data_id，而不是走数据库的自增id
-            # 现阶段仅支持指标的数据，因为现阶段指标的数据都为单指标单表
-            # 添加过滤条件，只接入单指标单表时序数据到V4链路
-            from metadata.models.space.constants import ENABLE_V4_DATALINK_ETL_CONFIGS
+        allocate_data_id = bk_data_id is None and settings.IS_ASSIGN_DATAID_BY_GSE
+        # 指定已有 DataID 或使用数据库自增时不会自动注册 BKBase。
+        if created_from is None:
+            use_v4 = settings.ENABLE_V2_VM_DATA_LINK and etl_config in ENABLE_V4_DATALINK_ETL_CONFIGS
+            created_from = (
+                DataIdCreatedFromSystem.BKDATA.value
+                if allocate_data_id and use_v4
+                else DataIdCreatedFromSystem.BKGSE.value
+            )
 
-            # 开启V4链路后，特定 etl_config 的 data_id 先由 GSE 分配，再注册到计算平台
-            if (
-                settings.ENABLE_V2_VM_DATA_LINK and etl_config in ENABLE_V4_DATALINK_ETL_CONFIGS
-            ) or created_from == DataIdCreatedFromSystem.BKDATA.value:
+        if allocate_data_id:
+            if created_from == DataIdCreatedFromSystem.BKDATA.value:
                 logger.info(
                     f"apply for data id from gse and register to bkbase,type_label->{type_label},etl_config->{etl_config}"
                 )
@@ -750,9 +753,7 @@ class DataSource(models.Model):
                 # 如果没有指定业务ID，则使用默认业务ID
                 bk_biz_id = get_tenant_datalink_biz_id(bk_tenant_id=bk_tenant_id, bk_biz_id=bk_biz_id).label_biz_id
                 bkbase_biz_id = bk_biz_id
-                bk_data_id = cls.apply_for_data_id_from_gse(bk_tenant_id, operator)
-            else:
-                bk_data_id = cls.apply_for_data_id_from_gse(bk_tenant_id, operator)
+            bk_data_id = cls.apply_for_data_id_from_gse(bk_tenant_id, operator)
 
         # TODO: 通过空间及类型获取默认管道
         space_type_id = space_type_id if space_type_id else SpaceTypes.ALL.value
@@ -838,6 +839,7 @@ class DataSource(models.Model):
                     bk_biz_id=bkbase_biz_id,
                     namespace=bkbase_namespace,
                     bkbase_data_name=bkbase_data_name,
+                    update_created_from=False,
                 )
 
             if space_uid:
@@ -1268,7 +1270,7 @@ class DataSource(models.Model):
 
         if (
             settings.FTA_CLEAN_ENABLED
-            and self.etl_config == "bk_fta_event"
+            and self.etl_config == EtlConfigs.BK_FTA_EVENT.value
             and (settings.FTA_CLEAN_ALL or self.bk_data_id in settings.FTA_CLEAN_DATA_IDS)
         ):
             return

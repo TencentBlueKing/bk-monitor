@@ -162,15 +162,19 @@ def project_alert_graph_result(
             comparison = {"status": "unsupported", "reason": "指标单位与阈值单位不一致"}
         else:
             comparator = _STATIC_THRESHOLD_METHODS[threshold_info["method"]]
-            exceeded = sum(1 for _, v in valid_points if comparator(v, threshold_info["threshold"]))
+            exceeded_pts = [(ts, v) for ts, v in valid_points if comparator(v, threshold_info["threshold"])]
             comparison = {
                 "status": "ok",
                 "method": threshold_info["method"],
                 "threshold": threshold_info["threshold"],
-                "exceeded_points": exceeded,
+                "exceeded_points": len(exceeded_pts),
                 "peak_exceeded": comparator(peak_val, threshold_info["threshold"]),
                 "latest_exceeded": comparator(latest_val, threshold_info["threshold"]),
             }
+            if exceeded_pts:
+                comparison["first_exceeded_time"] = format_shanghai_iso(exceeded_pts[0][0])
+                comparison["last_exceeded_time"] = format_shanghai_iso(exceeded_pts[-1][0])
+                comparison["last_exceeded_value"] = exceeded_pts[-1][1]
 
         projected_series.append(
             {

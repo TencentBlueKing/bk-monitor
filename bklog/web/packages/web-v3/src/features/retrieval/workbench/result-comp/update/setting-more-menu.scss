@@ -1,0 +1,44 @@
+.field-setting-more {
+  .popover-trigger {
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+
+    .bklog-more {
+      font-size: 16px;
+      color: var(--bk-text-caption);
+
+      &:hover {
+        color: var(--bklog-brand-primary);
+      }
+    }
+
+    &.is-active {
+      .bklog-more {
+        color: var(--bklog-brand-primary);
+      }
+    }
+  }
+}
+
+.field-setting-list-menu {
+  width: 58px;
+  padding: 4px 0;
+  pointer-events: all;
+  background: var(--bklog-surface);
+
+  .menu-item {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 32px;
+    font-size: 12px;
+    line-height: 32px;
+    color: var(--bk-text-body);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--bklog-surface-hover);
+    }
+  }
+}
