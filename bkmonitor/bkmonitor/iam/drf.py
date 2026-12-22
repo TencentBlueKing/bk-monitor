@@ -244,25 +244,31 @@ def batch_create_instance(
     :param id_field: 从结果集获取ID字段的方式
     :param instance_create_func: 自定义创建资源实例的函数
     """
+    if not result_list:
+        return []
+
     resources = []
     futures = []
     pool = ThreadPool()
-    for item in result_list:
-        if not id_field(item):
-            continue
-        attribute = extract_attribute(item)
-        if instance_create_func:
-            future = futures.append(pool.apply_async(instance_create_func, kwds=item))
-        else:
-            kwargs = {"instance_id": id_field(item), "attribute": attribute}
-            future = futures.append(pool.apply_async(resource_meta.create_simple_instance, kwds=kwargs))
-        futures.append(future)
+    try:
+        for item in result_list:
+            if not id_field(item):
+                continue
+            attribute = extract_attribute(item)
+            if instance_create_func:
+                futures.append(pool.apply_async(instance_create_func, kwds=item))
+            else:
+                kwargs = {"instance_id": id_field(item), "attribute": attribute}
+                futures.append(pool.apply_async(resource_meta.create_simple_instance, kwds=kwargs))
 
-    for future in futures:
-        try:
-            resources.append([future.get()])
-        except Exception as e:  # pylint: disable=broad-except
-            logger.error(f"[APM] batch_create_instance error: {e}")
+        for future in futures:
+            try:
+                resources.append([future.get()])
+            except Exception as e:  # pylint: disable=broad-except
+                logger.error(f"[APM] batch_create_instance error: {e}")
+    finally:
+        pool.close()
+        pool.join()
 
     return resources
 
