@@ -5,7 +5,7 @@
 {% endif %}
 {% if alarm.detail_url %}
 **{{gettext("—— 更多请查看详情 ——")}}**
-{% if alarm.detail_url %}[汇总详情]({{alarm.detail_url}}) {% else %} {{alert.alert_name | safe}} {% endif %}
+{% if alarm.detail_url %}[汇总详情]({{alarm.detail_url}}){{- "    [跟进处理](%s)" % alarm.quick_followup_url if alarm.quick_followup_url else "" -}} {% else %} {{alert.alert_name | safe}} {% endif %}
 {% endif %}
 
 **{{gettext("—— 摘要其中 1 条告警 ——")}}**

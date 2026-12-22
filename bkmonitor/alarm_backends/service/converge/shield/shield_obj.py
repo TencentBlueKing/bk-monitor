@@ -159,7 +159,7 @@ class ShieldObj:
             # 范围屏蔽支持维度过滤条件（如 regex/nregex），进一步筛选目标范围内的匹配维度
             self._parse_dimension_conditions(clean_dimension)
 
-        if self.config["category"] == ShieldCategory.ALERT:
+        if self.config["category"] in (ShieldCategory.ALERT, ShieldCategory.EVENT):
             # 告警屏蔽（含移动端 EVENT 类型映射）支持维度过滤条件
             has_dimension_conditions = bool(clean_dimension.get("dimension_conditions"))
             self._parse_dimension_conditions(clean_dimension)
@@ -457,9 +457,7 @@ class ShieldObj:
         if probe is None or not self.time_check.is_match(probe):
             return None
 
-        if self.config.get("end_policy") != "close" and isinstance(
-            self.time_check, (TimeMatchByWeek, TimeMatchByMonth)
-        ):
+        if self.config.get("end_policy") != "close" and isinstance(self.time_check, TimeMatchByWeek | TimeMatchByMonth):
             system_offset = datetime.fromtimestamp(probe.timestamp).astimezone().utcoffset()
             current_offset = timezone.localtime(probe.datetime).utcoffset()
             if system_offset != current_offset:

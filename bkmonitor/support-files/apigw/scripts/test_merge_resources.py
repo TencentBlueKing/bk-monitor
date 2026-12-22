@@ -1277,3 +1277,45 @@ def test_rum_mcp_apigw_contract(tmp_path):
             "oauth2PersonalClientEnabled": True,
         }
         assert (tmp_path / "docs" / "zh" / f"{operation_id}.md").is_file()
+
+
+def test_issue_followup_internal_apigw_contract(tmp_path):
+    """告警跟进新增 3 个内部 /app/issue/* 路由在 merge_resources 后与 V4 ViewSet 声明完全一致。"""
+    import shutil
+
+    backend_root = _RESOURCES_DIR.parents[2]
+    view_tree = ast.parse((backend_root / "kernel_api/views/v4/issue.py").read_text())
+    view_routes: dict[str, str] = {}
+    for node in ast.walk(view_tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "ResourceRoute":
+            endpoint_kw = next((kw for kw in node.keywords if kw.arg == "endpoint"), None)
+            if endpoint_kw is not None:
+                view_routes[ast.literal_eval(endpoint_kw.value)] = ast.literal_eval(node.args[0])
+
+    shutil.copytree(_RESOURCES_DIR, tmp_path / "resources")
+    merge_resources_func(tmp_path / "resources")
+    merged = yaml.safe_load((tmp_path / "resources.yaml").read_text())["paths"]
+
+    expected = {
+        "/app/issue/create_from_alert/": ("issue_create_from_alert", "create_from_alert"),
+        "/app/issue/update_deadline/": ("issue_update_deadline", "update_deadline"),
+        "/app/issue/evaluate_shield_coverage/": ("issue_evaluate_shield_coverage", "evaluate_shield_coverage"),
+    }
+    for path, (operation_id, endpoint) in expected.items():
+        assert view_routes[endpoint] == "POST"
+        operation = merged[path]["post"]
+        resource = operation["x-bk-apigateway-resource"]
+        assert operation["operationId"] == operation_id
+        assert resource["isPublic"] is False
+        assert resource["allowApplyPermission"] is True
+        assert resource["backend"] == {
+            "name": "default",
+            "method": "post",
+            "path": f"/api/v4/issue/{endpoint}/",
+            "matchSubpath": False,
+        }
+        assert resource["authConfig"] == {
+            "appVerifiedRequired": True,
+            "userVerifiedRequired": False,
+            "resourcePermissionRequired": True,
+        }
