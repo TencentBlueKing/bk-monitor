@@ -117,7 +117,10 @@ def run_host_inspection(task_id: str) -> None:
             gse_started_at = timezone.now().isoformat()
             try:
                 parsed_gse = _run_remote_gse_agent_inspection(record, setup_path=setup_path)
-                gse_probe = build_gse_agent_probe_evidence(parsed_gse)
+                gse_probe = build_gse_agent_probe_evidence(
+                    parsed_gse,
+                    runtime_log_options=options.get("runtime_log_options"),
+                )
                 gse_probe["probe_metadata"] = parsed_gse.get("metadata")
             except SoftTimeLimitExceeded:
                 raise

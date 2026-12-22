@@ -1,16 +1,16 @@
-"""Fixed read-only probe contract and parser for host bk-gse-agent runtime evidence."""
+"""Fixed read-only probe contract and bounded evidence builder for host bk-gse-agent runtime."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import re
-from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from apps.log_admin_resource.collector_probe import FixedProbeError, parse_probe_output
 from apps.log_admin_resource.handlers.inspection import sanitize_json, sanitize_sensitive_text
+from apps.log_admin_resource.inspection_runtime import filter_runtime_logs
 
 
 GSE_AGENT_PROBE_SCRIPT_PATH = Path(__file__).resolve().parent / "scripts" / "gse_agent_inspection.sh"
@@ -21,11 +21,10 @@ MAX_GSE_AGENT_PROBE_OUTPUT_BYTES = 2 * 1024 * 1024
 ALLOWED_HOST_ROOTS = ("/", "/var/host")
 _SAFE_SETUP_PATH_RE = re.compile(r"^/[A-Za-z0-9_./-]{1,511}$")
 
-MAX_RECONNECT_EVENTS = 30
-MAX_RECENT_WARNING_LINES = 50
-MAX_ACTIVE_CONNECTIONS = 32
-MAX_RECENT_CONNECTION_EVENTS = 30
-MAX_RECENT_INFO_LINES = 50
+_LOG_STREAM_SPECS = (
+    ("warn", "gse_agent_warn_log", "warn_log_path"),
+    ("info", "gse_agent_info_log", "info_log_path"),
+)
 
 _SAFE_CONFIG_KEYS = (
     "enable_static_access",
@@ -51,17 +50,6 @@ _SAFE_CONFIG_KEYS = (
 
 _SENSITIVE_KEY_FRAGMENT = re.compile(
     r"(password|passwd|secret|token|cookie|credential|cert|private_key|ca_file|key_file|auth)", re.IGNORECASE
-)
-_GLOG_HEADER_RE = re.compile(
-    r"^(?P<level>[IWEF])(?P<date>\d{4})\s+(?P<time>\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+(?P<tid>\d+)\s+(?P<source>[^\]]+?)\]\s*(?P<msg>.*)$"
-)
-_KEEPALIVE_RE = re.compile(r"keepalive-duration\((\d+)ms\)", re.IGNORECASE)
-_MAX_TIMEOUT_RE = re.compile(r"max-timeout\((\d+)ms\)", re.IGNORECASE)
-_RECONNECT_COUNT_RE = re.compile(r"reconnect\((\d+)\)", re.IGNORECASE)
-_ENDPOINT_RE = re.compile(r"(?:\b\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}\b|\[[0-9a-fA-F:]+\]:\d{1,5})")
-_DATA_CONN_RE = re.compile(r"data[-_]?connection", re.IGNORECASE)
-_CONN_EVENT_RE = re.compile(
-    r"(make reconnect now|reconnect|connected to|connect to|disconnect|timeout|keepalive)", re.IGNORECASE
 )
 
 
@@ -133,8 +121,12 @@ def parse_and_validate_gse_agent_probe_output(value: str) -> dict[str, Any]:
     return parsed
 
 
-def build_gse_agent_probe_evidence(parsed: dict[str, Any]) -> dict[str, Any]:
-    """Build bounded, sanitized structured evidence from a validated gse_agent probe."""
+def build_gse_agent_probe_evidence(
+    parsed: dict[str, Any],
+    *,
+    runtime_log_options: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build bounded, sanitized raw log and config evidence from a validated gse_agent probe."""
 
     values = parsed.get("values") or {}
     streams = parsed.get("streams") or {}
@@ -166,14 +158,9 @@ def build_gse_agent_probe_evidence(parsed: dict[str, Any]) -> dict[str, Any]:
         )
 
     conf_stream = streams.get("gse_agent_conf") or {}
-    warn_stream = streams.get("gse_agent_warn_log") or {}
-    info_stream = streams.get("gse_agent_info_log") or {}
+    files, unavailable_files = _build_log_files(values, streams)
 
-    conf_projection = _safe_gse_agent_config(str(conf_stream.get("content") or "")) if conf_stream else None
-    warn_summary = _parse_gse_agent_warn(str(warn_stream.get("content") or "")) if warn_stream else None
-    info_summary = _parse_gse_agent_info(str(info_stream.get("content") or "")) if info_stream else None
-
-    has_any_evidence = bool(conf_stream or warn_stream or info_stream)
+    has_any_evidence = bool(conf_stream or files)
     if not has_any_evidence:
         primary_code = _primary_unavailable_code(warnings)
         return {
@@ -185,11 +172,15 @@ def build_gse_agent_probe_evidence(parsed: dict[str, Any]) -> dict[str, Any]:
                 "conf_path": values.get("conf_path"),
                 "log_dir": values.get("log_dir"),
                 "configured_log_dir": values.get("configured_log_dir"),
+                "unavailable_files": unavailable_files,
             },
             "warnings": warnings,
         }
 
-    evidence = {
+    conf_projection = _safe_gse_agent_config(str(conf_stream.get("content") or "")) if conf_stream else None
+    returned_log_bytes = sum(int(item.get("returned_size_bytes") or 0) for item in files)
+
+    evidence: dict[str, Any] = {
         "host_root": values.get("host_root"),
         "discovery": {
             "gse_agent_pid": _optional_int(values.get("gse_agent_pid")),
@@ -212,34 +203,57 @@ def build_gse_agent_probe_evidence(parsed: dict[str, Any]) -> dict[str, Any]:
         },
         "log_dir": values.get("log_dir"),
         "configured_log_dir": values.get("configured_log_dir"),
-        "warn_log": {
-            "path": values.get("warn_log_path"),
-            "resolved_path": values.get("gse_agent_warn_log.resolved_path"),
-            "mtime_epoch": _optional_int(values.get("gse_agent_warn_log.mtime_epoch")),
-            "total_size_bytes": warn_stream.get("total_size_bytes") if warn_stream else None,
-            "returned_size_bytes": warn_stream.get("returned_size_bytes") if warn_stream else None,
-            "truncated": bool(warn_stream.get("truncated")) if warn_stream else False,
-            "unavailable_reason": values.get("gse_agent_warn_log.unavailable"),
-            "summary": warn_summary,
-        },
-        "info_log": {
-            "path": values.get("info_log_path"),
-            "resolved_path": values.get("gse_agent_info_log.resolved_path"),
-            "mtime_epoch": _optional_int(values.get("gse_agent_info_log.mtime_epoch")),
-            "total_size_bytes": info_stream.get("total_size_bytes") if info_stream else None,
-            "returned_size_bytes": info_stream.get("returned_size_bytes") if info_stream else None,
-            "truncated": bool(info_stream.get("truncated")) if info_stream else False,
-            "unavailable_reason": values.get("gse_agent_info_log.unavailable"),
-            "summary": info_summary,
-        },
+        "files": files,
+        "unavailable_files": unavailable_files,
+        "returned_size_bytes": returned_log_bytes,
+        "truncated": any(bool(item.get("truncated")) for item in files),
     }
+
+    sanitized = sanitize_json(evidence, redact_text=True)
+    # Apply caller-supplied literal filtering strictly after redaction so keywords cannot probe secrets.
+    if runtime_log_options:
+        filter_runtime_logs(sanitized, runtime_log_options)
+
     return {
         "status": "success",
         "code": "gse_agent_runtime_inspected",
         "summary": "bounded host bk-gse-agent configuration and system logs were inspected",
-        "evidence": sanitize_json(evidence, redact_text=True),
+        "evidence": sanitized,
         "warnings": warnings,
     }
+
+
+def _build_log_files(
+    values: dict[str, str], streams: dict[str, dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    files: list[dict[str, Any]] = []
+    unavailable_files: list[dict[str, Any]] = []
+    for name, stream_key, path_key in _LOG_STREAM_SPECS:
+        stream = streams.get(stream_key)
+        path = values.get(path_key)
+        unavailable_reason = values.get(f"{stream_key}.unavailable")
+        if stream:
+            files.append(
+                {
+                    "name": name,
+                    "path": path or stream.get("path"),
+                    "resolved_path": values.get(f"{stream_key}.resolved_path"),
+                    "mtime_epoch": _optional_int(values.get(f"{stream_key}.mtime_epoch")),
+                    "total_size_bytes": stream.get("total_size_bytes"),
+                    "returned_size_bytes": stream.get("returned_size_bytes"),
+                    "truncated": bool(stream.get("truncated")),
+                    "content": str(stream.get("content") or ""),
+                }
+            )
+        elif unavailable_reason or path:
+            unavailable_files.append(
+                {
+                    "name": name,
+                    "path": path,
+                    "unavailable_reason": unavailable_reason,
+                }
+            )
+    return files, unavailable_files
 
 
 def _validate_manifest(parsed: dict[str, Any]) -> None:
@@ -362,145 +376,6 @@ def _strip_sensitive_value(value: Any) -> Any:
     if isinstance(value, str):
         return sanitize_sensitive_text(value, maximum=512)
     return value
-
-
-def _parse_gse_agent_warn(content: str) -> dict[str, Any]:
-    lines = content.splitlines()
-    thread_last_endpoint: dict[str, str] = {}
-    reconnect_events: list[dict[str, Any]] = []
-    endpoint_counter: Counter[str] = Counter()
-    keepalive_warning_count = 0
-    recent_warnings: list[str] = []
-
-    for raw_line in lines:
-        line = raw_line.strip()
-        if not line:
-            continue
-        parsed_header = _parse_glog_line(line)
-        tid = parsed_header.get("thread_id")
-        endpoint = _extract_endpoint(line)
-        if tid and endpoint:
-            thread_last_endpoint[tid] = endpoint
-
-        lower = line.lower()
-        is_keepalive = "keepalive-duration" in lower or "max-timeout" in lower
-        if is_keepalive:
-            keepalive_warning_count += 1
-
-        if "make reconnect now" in lower:
-            resolved_endpoint = endpoint or (thread_last_endpoint.get(tid) if tid else None)
-            if resolved_endpoint:
-                endpoint_counter[resolved_endpoint] += 1
-            reconnect_events.append(
-                {
-                    "timestamp": parsed_header.get("timestamp"),
-                    "thread_id": tid,
-                    "endpoint": resolved_endpoint,
-                    "keepalive_duration_ms": _match_int(_KEEPALIVE_RE, line),
-                    "max_timeout_ms": _match_int(_MAX_TIMEOUT_RE, line),
-                    "reconnect_count": _match_int(_RECONNECT_COUNT_RE, line),
-                    "data_connection": bool(_DATA_CONN_RE.search(line)),
-                    "line": sanitize_sensitive_text(line, maximum=512),
-                }
-            )
-
-        if _DATA_CONN_RE.search(line) or is_keepalive or "reconnect" in lower:
-            recent_warnings.append(sanitize_sensitive_text(line, maximum=512))
-
-    return {
-        "scanned_line_count": len(lines),
-        "reconnect_event_count": len(reconnect_events),
-        "keepalive_warning_count": keepalive_warning_count,
-        "reconnect_endpoint_counts": [
-            {"endpoint": ep, "count": count} for ep, count in endpoint_counter.most_common(20)
-        ],
-        "reconnect_events": reconnect_events[-MAX_RECONNECT_EVENTS:],
-        "recent_warning_lines": recent_warnings[-MAX_RECENT_WARNING_LINES:],
-    }
-
-
-def _parse_gse_agent_info(content: str) -> dict[str, Any]:
-    lines = content.splitlines()
-    active_by_thread: dict[str, dict[str, Any]] = {}
-    recent_events: list[dict[str, Any]] = []
-    recent_info_lines: list[str] = []
-
-    for raw_line in lines:
-        line = raw_line.strip()
-        if not line or not _DATA_CONN_RE.search(line):
-            continue
-        parsed_header = _parse_glog_line(line)
-        tid = parsed_header.get("thread_id")
-        endpoint = _extract_endpoint(line)
-        keepalive_ms = _match_int(_KEEPALIVE_RE, line)
-        sanitized_line = sanitize_sensitive_text(line, maximum=512)
-        recent_info_lines.append(sanitized_line)
-
-        if tid:
-            entry = active_by_thread.get(tid) or {"thread_id": tid, "endpoint": None, "last_seen_at": None}
-            if endpoint:
-                entry["endpoint"] = endpoint
-            if parsed_header.get("timestamp"):
-                entry["last_seen_at"] = parsed_header["timestamp"]
-            if keepalive_ms is not None:
-                entry["last_keepalive_duration_ms"] = keepalive_ms
-            active_by_thread[tid] = entry
-
-        if _CONN_EVENT_RE.search(line):
-            recent_events.append(
-                {
-                    "timestamp": parsed_header.get("timestamp"),
-                    "thread_id": tid,
-                    "endpoint": endpoint or (active_by_thread.get(tid, {}).get("endpoint") if tid else None),
-                    "keepalive_duration_ms": keepalive_ms,
-                    "line": sanitized_line,
-                }
-            )
-
-    active_connections = sorted(
-        active_by_thread.values(),
-        key=lambda item: (str(item.get("last_seen_at") or ""), str(item.get("thread_id") or "")),
-        reverse=True,
-    )[:MAX_ACTIVE_CONNECTIONS]
-    distinct_endpoints = sorted({item["endpoint"] for item in active_connections if item.get("endpoint")})
-
-    return {
-        "scanned_line_count": len(lines),
-        "data_connection_line_count": len(recent_info_lines),
-        "observed_data_connection_threads": len(active_by_thread),
-        "distinct_endpoints": distinct_endpoints,
-        "active_data_connections": active_connections,
-        "recent_connection_events": recent_events[-MAX_RECENT_CONNECTION_EVENTS:],
-        "recent_info_lines": recent_info_lines[-MAX_RECENT_INFO_LINES:],
-    }
-
-
-def _parse_glog_line(line: str) -> dict[str, Any]:
-    match = _GLOG_HEADER_RE.match(line)
-    if not match:
-        return {}
-    return {
-        "level": match.group("level"),
-        "timestamp": f"{match.group('date')} {match.group('time')}",
-        "thread_id": match.group("tid"),
-        "source": match.group("source"),
-        "message": match.group("msg"),
-    }
-
-
-def _extract_endpoint(line: str) -> str | None:
-    match = _ENDPOINT_RE.search(line)
-    return match.group(0) if match else None
-
-
-def _match_int(pattern: re.Pattern[str], line: str) -> int | None:
-    match = pattern.search(line)
-    if not match:
-        return None
-    try:
-        return int(match.group(1))
-    except ValueError:
-        return None
 
 
 def _optional_int(value: Any) -> int | None:

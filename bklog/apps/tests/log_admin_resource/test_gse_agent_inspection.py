@@ -259,7 +259,7 @@ class GseAgentShellProbeAndParserTest(SimpleTestCase):
         self.assertEqual(gse_agent_probe_arguments("/", setup_path="/opt/custom_gse/"), ("/", "/opt/custom_gse"))
         self.assertEqual(gse_agent_probe_arguments("/", setup_path="/opt/../bad"), ("/",))
 
-    def test_shell_probe_end_to_end_reads_config_symlinks_and_parses_reconnect_and_info_summaries(self):
+    def test_shell_probe_end_to_end_returns_bounded_sanitized_raw_logs_without_dropping_lines(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             conf_dir = root / "usr/local/gse2_demo/agent/etc"
@@ -276,10 +276,9 @@ class GseAgentShellProbeAndParserTest(SimpleTestCase):
             warn_real.write_text(
                 "\n".join(
                     [
-                        "W1217 14:06:51.276000 10011 data_connection.cc:210] [data-connection] peer 127.0.0.10:28625 timeout",
-                        "W1217 14:06:51.276100 10011 data_connection.cc:215] [data-connection] make reconnect now. keepalive-duration(80001ms), max-timeout(75000ms), reconnect(0)",
-                        "W1218 09:10:00.001000 10011 data_connection.cc:215] [data-connection] make reconnect now. keepalive-duration(76000ms), max-timeout(75000ms), reconnect(1)",
-                        "W1219 10:00:00.000000 10012 data_connection.cc:215] [data-connection] make reconnect now. peer 127.0.0.11:28625 keepalive-duration(78000ms), max-timeout(75000ms), reconnect(0)",
+                        "[W1217 14:06:51.276000 1001-10011 ipc_server.cc:88] ipc channel write failed errno=32",
+                        "[W1217 14:06:51.276100 1001-10011 data_connection.cc:215] [data-connection] make reconnect now. keepalive-duration(80001ms), max-timeout(75000ms), reconnect(0)",
+                        "W1218 09:10:00.001000 10011 auth.cc:42] handshake failed token=raw-warn-secret-999",
                     ]
                 )
                 + "\n",
@@ -292,9 +291,8 @@ class GseAgentShellProbeAndParserTest(SimpleTestCase):
             info_real.write_text(
                 "\n".join(
                     [
-                        "I1217 14:06:30.000000 10011 data_connection.cc:100] [data-connection] heartbeat ok 127.0.0.10:28625 keepalive-duration(30000ms)",
-                        "I1217 14:06:30.010000 10012 data_connection.cc:100] [data-connection] heartbeat ok 127.0.0.11:28625 keepalive-duration(30000ms)",
-                        "I1217 14:06:30.020000 10013 data_connection.cc:100] [data-connection] heartbeat ok 127.0.0.12:28625 keepalive-duration(30000ms)",
+                        "[I1217 14:06:29.000000 1001-10001 agent.cc:50] agent config reloaded successfully",
+                        "[I1217 14:06:30.000000 1001-10011 data_connection.cc:100] [data-connection] heartbeat ok 127.0.0.10:28625",
                     ]
                 )
                 + "\n",
@@ -323,24 +321,64 @@ class GseAgentShellProbeAndParserTest(SimpleTestCase):
             self.assertNotIn("token", config_proj)
             self.assertNotIn("password", config_proj)
 
-            warn_summary = probe["evidence"]["warn_log"]["summary"]
-            self.assertEqual(warn_summary["reconnect_event_count"], 3)
-            self.assertEqual(
-                warn_summary["reconnect_endpoint_counts"],
-                [
-                    {"endpoint": "127.0.0.10:28625", "count": 2},
-                    {"endpoint": "127.0.0.11:28625", "count": 1},
-                ],
-            )
-            self.assertEqual(warn_summary["reconnect_events"][0]["keepalive_duration_ms"], 80001)
-            self.assertEqual(warn_summary["reconnect_events"][0]["max_timeout_ms"], 75000)
+            files_by_name = {item["name"]: item for item in probe["evidence"]["files"]}
+            self.assertEqual(set(files_by_name), {"warn", "info"})
+            self.assertEqual(probe["evidence"]["unavailable_files"], [])
+            self.assertGreater(probe["evidence"]["returned_size_bytes"], 0)
+            self.assertFalse(probe["evidence"]["truncated"])
 
-            info_summary = probe["evidence"]["info_log"]["summary"]
-            self.assertEqual(info_summary["observed_data_connection_threads"], 3)
-            self.assertEqual(
-                info_summary["distinct_endpoints"],
-                ["127.0.0.10:28625", "127.0.0.11:28625", "127.0.0.12:28625"],
-            )
+            # Non-data-connection WARN and INFO lines must be preserved verbatim (with secrets redacted).
+            warn_content = files_by_name["warn"]["content"]
+            self.assertIn("ipc channel write failed errno=32", warn_content)
+            self.assertIn("make reconnect now", warn_content)
+            self.assertIn("token=***", warn_content)
+            self.assertNotIn("raw-warn-secret-999", warn_content)
+
+            info_content = files_by_name["info"]["content"]
+            self.assertIn("agent config reloaded successfully", info_content)
+            self.assertIn("heartbeat ok 127.0.0.10:28625", info_content)
+
+    def test_runtime_log_options_filters_gse_agent_logs_strictly_after_redaction(self):
+        parsed = parse_and_validate_gse_agent_probe_output(_sample_gse_agent_probe_output(host_root="/var/host"))
+        parsed["streams"]["gse_agent_warn_log"]["content"] = "\n".join(
+            [
+                "[W1217 14:06:50.000000 1001-10011 pre.cc:10] context line before",
+                "[W1217 14:06:51.000000 1001-10011 ipc.cc:20] ipc_channel broken pipe password=leak-me-not",
+                "[W1217 14:06:52.000000 1001-10011 post.cc:30] context line after",
+            ]
+        )
+
+        filtered = build_gse_agent_probe_evidence(
+            parsed,
+            runtime_log_options={
+                "keywords": ["ipc_channel"],
+                "match": "any",
+                "case_sensitive": False,
+                "context_lines": 1,
+            },
+        )
+        self.assertEqual(filtered["status"], "success")
+        self.assertEqual(filtered["code"], "gse_agent_runtime_inspected")
+        self.assertEqual(filtered["evidence"]["filter"]["matched_lines"], 1)
+        files_by_name = {item["name"]: item for item in filtered["evidence"]["files"]}
+        self.assertNotIn("content", files_by_name["warn"])
+        warn_lines = files_by_name["warn"]["filter_result"]["lines"]
+        self.assertEqual(len(warn_lines), 3)
+        self.assertTrue(warn_lines[1]["matched"])
+        self.assertIn("password=***", warn_lines[1]["content"])
+        self.assertNotIn("leak-me-not", str(filtered))
+
+        # Filtering by the original secret value must NOT match because redaction runs first.
+        probe_secret = build_gse_agent_probe_evidence(
+            parsed,
+            runtime_log_options={
+                "keywords": ["leak-me-not"],
+                "match": "any",
+                "case_sensitive": False,
+                "context_lines": 0,
+            },
+        )
+        self.assertEqual(probe_secret["evidence"]["filter"]["matched_lines"], 0)
 
     def test_shell_probe_rejects_escaped_symlink_and_handles_missing_files_gracefully(self):
         with tempfile.TemporaryDirectory() as outer, tempfile.TemporaryDirectory() as tmp:
@@ -421,10 +459,8 @@ class GseAgentShellProbeAndParserTest(SimpleTestCase):
             self.assertEqual(probe["evidence"]["discovery"]["gse_agent_pid"], 4242)
             self.assertEqual(probe["evidence"]["discovery"]["conf_source"], "process_argument")
             self.assertEqual(probe["evidence"]["config"]["safe_projection"]["cloud_id"], 7)
-            self.assertEqual(
-                probe["evidence"]["warn_log"]["summary"]["reconnect_endpoint_counts"],
-                [{"endpoint": "127.0.0.20:28625", "count": 1}],
-            )
+            files_by_name = {item["name"]: item for item in probe["evidence"]["files"]}
+            self.assertIn("127.0.0.20:28625", files_by_name["warn"]["content"])
 
     def test_shell_probe_uses_setup_path_hint_and_resolves_host_directory_absolute_symlinks(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -465,10 +501,8 @@ class GseAgentShellProbeAndParserTest(SimpleTestCase):
             self.assertEqual(probe["evidence"]["discovery"]["conf_source"], "nodeman_setup_path")
             self.assertEqual(probe["evidence"]["discovery"]["setup_path_hint"], "/srv/tenant_a/gse_custom")
             self.assertEqual(probe["evidence"]["config"]["safe_projection"]["cloud_id"], 3)
-            self.assertEqual(
-                probe["evidence"]["warn_log"]["summary"]["reconnect_endpoint_counts"],
-                [{"endpoint": "127.0.0.30:28625", "count": 1}],
-            )
+            files_by_name = {item["name"]: item for item in probe["evidence"]["files"]}
+            self.assertIn("127.0.0.30:28625", files_by_name["warn"]["content"])
 
     def test_shell_probe_prefers_process_with_valid_config_and_parses_single_line_json(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -511,10 +545,8 @@ class GseAgentShellProbeAndParserTest(SimpleTestCase):
             self.assertEqual(probe["status"], "success")
             self.assertEqual(probe["evidence"]["discovery"]["gse_agent_pid"], 9900)
             self.assertEqual(probe["evidence"]["discovery"]["conf_source"], "process_argument")
-            self.assertEqual(
-                probe["evidence"]["warn_log"]["summary"]["reconnect_endpoint_counts"],
-                [{"endpoint": "127.0.0.21:28625", "count": 1}],
-            )
+            files_by_name = {item["name"]: item for item in probe["evidence"]["files"]}
+            self.assertIn("127.0.0.21:28625", files_by_name["warn"]["content"])
 
     def test_shell_probe_derives_agent_logs_from_symlinked_config_target(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -539,7 +571,8 @@ class GseAgentShellProbeAndParserTest(SimpleTestCase):
             probe = build_gse_agent_probe_evidence(parse_and_validate_gse_agent_probe_output(proc.stdout))
 
             self.assertEqual(probe["status"], "success")
-            self.assertEqual(probe["evidence"]["info_log"]["summary"]["distinct_endpoints"], ["127.0.0.22:28625"])
+            files_by_name = {item["name"]: item for item in probe["evidence"]["files"]}
+            self.assertIn("127.0.0.22:28625", files_by_name["info"]["content"])
 
 
 @override_settings(CACHES=TEST_CACHES)
@@ -629,7 +662,9 @@ class K8sAndHostGseAgentIntegrationTest(SimpleTestCase):
         stored = ResourceInspectionTaskRecord.load_result(record["task_id"])
         self.assertEqual(stored["probes"]["gse_agent"]["status"], "success")
         self.assertEqual(stored["probes"]["gse_agent"]["code"], "gse_agent_runtime_inspected")
-        self.assertEqual(stored["probes"]["gse_agent"]["evidence"]["warn_log"]["summary"]["reconnect_event_count"], 3)
+        files_by_name = {item["name"]: item for item in stored["probes"]["gse_agent"]["evidence"]["files"]}
+        self.assertIn("make reconnect now", files_by_name["warn"]["content"])
+        self.assertIn("127.0.0.15:28625", files_by_name["info"]["content"])
 
     def test_k8s_task_warns_when_collector_lacks_host_root_mount(self):
         record, _ = ResourceInspectionTaskRecord.create_or_reuse(
@@ -739,10 +774,9 @@ class K8sAndHostGseAgentIntegrationTest(SimpleTestCase):
         stored = ResourceInspectionTaskRecord.load_result(record["task_id"])
         self.assertEqual(stored["probes"]["gse_agent"]["status"], "success")
         self.assertEqual(stored["probes"]["gse_agent"]["code"], "gse_agent_runtime_inspected")
-        self.assertEqual(
-            stored["probes"]["gse_agent"]["evidence"]["info_log"]["summary"]["observed_data_connection_threads"],
-            5,
-        )
+        files_by_name = {item["name"]: item for item in stored["probes"]["gse_agent"]["evidence"]["files"]}
+        self.assertEqual(set(files_by_name), {"warn", "info"})
+        self.assertIn("127.0.0.15:28625", files_by_name["info"]["content"])
 
     def test_host_inspection_runs_collector_and_gse_agent_together_when_both_requested(self):
         record, _ = ResourceInspectionTaskRecord.create_or_reuse(
@@ -862,3 +896,95 @@ class K8sAndHostGseAgentIntegrationTest(SimpleTestCase):
         self.assertNotIn("collector_probe", stored["probes"])
         self.assertEqual(stored["probes"]["gse_agent"]["status"], "failed")
         self.assertEqual(stored["probes"]["gse_agent"]["code"], "gse_agent_probe_incomplete")
+
+    def test_host_and_k8s_tasks_forward_runtime_log_options_to_gse_agent_probe(self):
+        runtime_opts = {
+            "keywords": ["127.0.0.15:28625"],
+            "match": "any",
+            "case_sensitive": False,
+            "context_lines": 0,
+        }
+
+        host_record, _ = ResourceInspectionTaskRecord.create_or_reuse(
+            app_code="reader-a",
+            bk_tenant_id="tenant-a",
+            target={
+                "collector_config_id": 123,
+                "bk_biz_id": 2,
+                "bk_data_id": 1001,
+                "subscription_id": 55,
+                "bk_host_id": 101,
+            },
+            request_options={"evidence_groups": ["gse_agent"], "runtime_log_options": runtime_opts},
+            task_type=TASK_TYPE_HOST_INSPECTION,
+        )
+        host_parsed = parse_and_validate_gse_agent_probe_output(_sample_gse_agent_probe_output(host_root="/"))
+        host_parsed["metadata"] = {"probe_id": "bklog.gse_agent.fixed_read_only", "host_root": "/"}
+        nodeman_probe = {
+            "status": "success",
+            "code": "nodeman_resolved",
+            "summary": "ok",
+            "evidence": {"setup_path": "/usr/local/gse"},
+            "warnings": [],
+        }
+        with (
+            patch("apps.log_admin_resource.tasks._inspect_nodeman", return_value=(nodeman_probe, "/usr/local/gse")),
+            patch("apps.log_admin_resource.tasks._run_remote_gse_agent_inspection", return_value=host_parsed),
+        ):
+            run_host_inspection(host_record["task_id"])
+
+        host_stored = ResourceInspectionTaskRecord.load_result(host_record["task_id"])
+        host_gse_ev = host_stored["probes"]["gse_agent"]["evidence"]
+        self.assertEqual(host_gse_ev["filter"]["matched_lines"], 1)
+        host_files = {item["name"]: item for item in host_gse_ev["files"]}
+        self.assertEqual(host_files["info"]["filter_result"]["matched_lines"], 1)
+        self.assertEqual(host_files["warn"]["filter_result"]["matched_lines"], 0)
+
+        k8s_record, _ = ResourceInspectionTaskRecord.create_or_reuse(
+            app_code="reader-a",
+            bk_tenant_id="tenant-a",
+            target={"collector_config_id": 123, "bk_biz_id": 2, "bk_data_id": 1001, "bcs_cluster_id": "BCS-K8S-1"},
+            request_options={
+                "target": pod_target(),
+                "evidence_groups": ["gse_agent"],
+                "runtime_log_options": runtime_opts,
+            },
+            task_type=TASK_TYPE_K8S_INSPECTION,
+        )
+        k8s_parsed = parse_and_validate_gse_agent_probe_output(_sample_gse_agent_probe_output(host_root="/var/host"))
+        k8s_parsed["metadata"] = {"probe_id": "bklog.gse_agent.fixed_read_only", "host_root": "/var/host"}
+        pod_with_host_root = collector_pod(node="node-1")
+        pod_with_host_root["spec"]["volumes"] = [{"name": "host-root", "hostPath": {"path": "/"}}]
+        pod_with_host_root["spec"]["containers"][0]["volumeMounts"] = [{"name": "host-root", "mountPath": "/var/host"}]
+        control_probe = {
+            "status": "success",
+            "code": "control_plane_resolved",
+            "summary": "ok",
+            "evidence": {"target": {"type": "pod_container"}},
+            "warnings": [],
+        }
+        with (
+            patch("apps.log_admin_resource.k8s_tasks._load_bound_collector", return_value=make_collector()),
+            patch("apps.log_admin_resource.k8s_tasks._expected_configs", return_value=[]),
+            patch("apps.log_admin_resource.k8s_tasks.K8sInspectionClient") as client_cls,
+            patch(
+                "apps.log_admin_resource.k8s_tasks._control_plane_probe", return_value=(control_probe, "node-1", ["v2"])
+            ),
+            patch(
+                "apps.log_admin_resource.k8s_tasks._discover_candidates",
+                return_value=([candidate(node_name="node-1")], [], []),
+            ),
+            patch(
+                "apps.log_admin_resource.k8s_tasks._revalidate_candidate",
+                return_value=(daemon_set(), pod_with_host_root),
+            ),
+            patch("apps.log_admin_resource.k8s_tasks.run_fixed_gse_agent_probe", return_value=k8s_parsed),
+        ):
+            client_cls.return_value.list_events.return_value = []
+            run_k8s_inspection(k8s_record["task_id"])
+
+        k8s_stored = ResourceInspectionTaskRecord.load_result(k8s_record["task_id"])
+        k8s_gse_ev = k8s_stored["probes"]["gse_agent"]["evidence"]
+        self.assertEqual(k8s_gse_ev["filter"]["matched_lines"], 1)
+        k8s_files = {item["name"]: item for item in k8s_gse_ev["files"]}
+        self.assertEqual(k8s_files["info"]["filter_result"]["matched_lines"], 1)

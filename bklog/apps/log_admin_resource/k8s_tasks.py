@@ -370,7 +370,10 @@ def run_k8s_inspection(task_id: str) -> None:
                 try:
                     parsed_gse = run_fixed_gse_agent_probe(client, selected, host_root="/var/host")
                     _revalidate_candidate(client, selected, required_bk_envs)
-                    gse_probe = build_gse_agent_probe_evidence(parsed_gse)
+                    gse_probe = build_gse_agent_probe_evidence(
+                        parsed_gse,
+                        runtime_log_options=options.get("runtime_log_options"),
+                    )
                     gse_probe["probe_metadata"] = parsed_gse.get("metadata")
                 except SoftTimeLimitExceeded:
                     raise
