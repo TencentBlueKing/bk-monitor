@@ -112,7 +112,7 @@ def test_get_rotation_batch_mode(mocker, cluster_id, shadow_ids, skip_ids, expec
         ("prefix", False, "index_missing"),
         ("route", False, "route_changed"),
         ("invalid_settings", False, "invalid_settings"),
-        ("v1_index", True, "current"),
+        ("v1_index", False, "index_missing"),
     ],
 )
 def test_check_rotation_batch_decisions(rotation, change, expected_skip, expected_reason):
@@ -420,7 +420,6 @@ def test_cluster_lock_shadow_mode_runs_original_flow_and_logs_divergences(rotati
     _stub_lifecycle_methods(storage)
 
     base_latest = {
-        "index_version": "v2",
         "datetime_object": datetime.datetime(2001, 1, 2, 0, 0, tzinfo=datetime.UTC),
         "index": 0,
         "size": 1024,
@@ -659,7 +658,6 @@ def test_cluster_lock_shadow_mode_counts_verify_errors_separately(rotation, mock
     _stub_lifecycle_methods(storage)
 
     base_latest = {
-        "index_version": "v2",
         "datetime_object": datetime.datetime(2001, 1, 2, 0, 0, tzinfo=datetime.UTC),
         "index": 0,
         "size": 1024,

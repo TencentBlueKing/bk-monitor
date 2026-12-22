@@ -128,18 +128,15 @@ def iter_rotation_batches(storages, max_age_seconds: float = SNAPSHOT_MAX_AGE_SE
                 yield storage, snapshot
 
 
-def _match_version_indices(storage, index_stats: dict) -> tuple[str, dict]:
-    """按 v2 优先、v1 回退精确匹配当前表的物理索引。"""
-    for version, pattern in (("v2", storage.index_re_v2), ("v1", storage.index_re_v1)):
-        matches = {name: row for name, row in index_stats.items() if pattern.fullmatch(name)}
-        if matches:
-            return version, matches
-    return "", {}
+def _match_indices(storage, index_stats: dict) -> dict:
+    """精确匹配当前表的 v2 物理索引。"""
+    pattern = storage.index_re_v2
+    return {name: row for name, row in index_stats.items() if pattern.fullmatch(name)}
 
 
-def _latest_index_info(storage, matches: dict, version: str) -> dict:
+def _latest_index_info(storage, matches: dict) -> dict:
     """复刻 ESStorage.current_index_info 的最新索引选择逻辑（纯只读）。"""
-    index_re = storage.index_re_v2 if version == "v2" else storage.index_re_v1
+    index_re = storage.index_re_v2
     max_index = 0
     max_datetime_object = None
     for stat_index_name in matches:
@@ -159,9 +156,8 @@ def _latest_index_info(storage, matches: dict, version: str) -> dict:
     if max_datetime_object is None:
         raise ValueError(f"no matched index for {storage.table_id}")
 
-    latest_index_name = storage.make_index_name(max_datetime_object, max_index, version)
+    latest_index_name = storage.make_index_name(max_datetime_object, max_index)
     return {
-        "index_version": version,
         "datetime_object": max_datetime_object,
         "index": max_index,
         "size": matches[latest_index_name]["primaries"]["store"]["size_in_bytes"],
@@ -172,7 +168,7 @@ def _read_rotation_batch(batch) -> RotationBatchSnapshot | None:
     """对同一批次结果表执行 4 次只读 ES 请求：stats、物理索引别名、写别名反查、最新索引 mapping。"""
     fetched_at = time.monotonic()
     client = batch[0].get_client()
-    patterns = [pattern for s in batch for pattern in (s.search_format_v2(), s.search_format_v1())]
+    patterns = [s.search_format_v2() for s in batch]
     index_pattern = ",".join(patterns)
 
     stats = client.indices.stats(
@@ -206,11 +202,11 @@ def _read_rotation_batch(batch) -> RotationBatchSnapshot | None:
     latest_indices = []
     for storage in batch:
         try:
-            version, matches = _match_version_indices(storage, index_stats)
+            matches = _match_indices(storage, index_stats)
             if not matches:
                 continue
-            latest = _latest_index_info(storage, matches, version)
-            latest_index = storage.make_index_name(latest["datetime_object"], latest["index"], version)
+            latest = _latest_index_info(storage, matches)
+            latest_index = storage.make_index_name(latest["datetime_object"], latest["index"])
             if latest_index not in latest_indices:
                 latest_indices.append(latest_index)
         except Exception:
@@ -282,18 +278,18 @@ def check_rotation_batch(
         if not storage.mapping_settings or storage.mapping_settings == "{}":
             return RotationCheckResult(can_skip=False, reason="invalid_settings")
 
-        version, matches = _match_version_indices(storage, snapshot.index_stats)
+        matches = _match_indices(storage, snapshot.index_stats)
         if not matches:
             return RotationCheckResult(can_skip=False, reason="index_missing")
 
-        latest = _latest_index_info(storage, matches, version)
+        latest = _latest_index_info(storage, matches)
         now = storage.now
         if latest["datetime_object"] > now:
             return RotationCheckResult(can_skip=False, reason="ahead_of_now")
         if storage.slice_gap < 0:
             return RotationCheckResult(can_skip=False, reason="invalid_slice_gap")
 
-        index = storage.make_index_name(latest["datetime_object"], latest["index"], version)
+        index = storage.make_index_name(latest["datetime_object"], latest["index"])
         dates = _target_alias_dates(storage, now)
 
         attached_aliases = snapshot.index_aliases.get(index, {}).get("aliases", {})
@@ -328,7 +324,7 @@ def check_shadow_live_divergence(storage, check: RotationCheckResult) -> ShadowV
         return ShadowVerifyResult(status=SHADOW_STATUS_OK)
     try:
         latest = storage.current_index_info()
-        live_index = storage.make_index_name(latest["datetime_object"], latest["index"], latest["index_version"])
+        live_index = storage.make_index_name(latest["datetime_object"], latest["index"])
         now = storage.now
         if latest["datetime_object"] > now:
             return ShadowVerifyResult(status=SHADOW_STATUS_DIVERGENCE, detail=f"live_ahead_of_now:{live_index}")
@@ -387,7 +383,7 @@ def check_shadow_post_divergence(storage, check: RotationCheckResult) -> ShadowV
         return ShadowVerifyResult(status=SHADOW_STATUS_OK)
     try:
         latest = storage.current_index_info()
-        post_index = storage.make_index_name(latest["datetime_object"], latest["index"], latest["index_version"])
+        post_index = storage.make_index_name(latest["datetime_object"], latest["index"])
         if post_index != check.latest_index:
             return ShadowVerifyResult(
                 status=SHADOW_STATUS_DIVERGENCE,
