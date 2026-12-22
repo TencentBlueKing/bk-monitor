@@ -160,10 +160,24 @@ class ListLogExtractAllowedPathsResource(Resource):
         return api.log_search.list_log_extract_allowed_paths(**params)
 
 
+class ConfirmedLogExtractSerializer(serializers.Serializer):
+    """文件发现、创建任务和获取下载地址均需显式确认，确认字段仅由 MCP 消费。"""
+
+    confirm = serializers.BooleanField(required=True, write_only=True)
+
+    def to_internal_value(self, data):
+        attrs = super().to_internal_value(data)
+        # BooleanField 会将 1 和 "true" 转为 True，必须校验原始 JSON 值。
+        if data.get("confirm") is not True:
+            raise serializers.ValidationError({"confirm": "请在用户明确确认本次操作后传入布尔值 true。"})
+        attrs.pop("confirm")
+        return attrs
+
+
 class SearchLogExtractFilesResource(Resource):
     """查询用户日志提取策略允许访问的文件。"""
 
-    class RequestSerializer(serializers.Serializer):
+    class RequestSerializer(ConfirmedLogExtractSerializer):
         bk_biz_id = serializers.IntegerField(required=True)
         ip_list = LogExtractIPSerializer(many=True, allow_empty=False, max_length=10)
         path = serializers.CharField(required=True)
@@ -184,7 +198,7 @@ class SearchLogExtractFilesResource(Resource):
 class CreateLogExtractTaskResource(Resource):
     """创建异步日志提取任务。"""
 
-    class RequestSerializer(serializers.Serializer):
+    class RequestSerializer(ConfirmedLogExtractSerializer):
         bk_biz_id = serializers.IntegerField(required=True)
         target_node_type = serializers.ChoiceField(
             choices=TARGET_NODE_TYPES, required=False, default=TARGET_NODE_TYPE_INSTANCE
@@ -248,7 +262,7 @@ class GetLogExtractTaskResource(Resource):
 class GetLogExtractDownloadUrlResource(Resource):
     """获取已完成日志提取任务的下载地址。"""
 
-    class RequestSerializer(serializers.Serializer):
+    class RequestSerializer(ConfirmedLogExtractSerializer):
         bk_biz_id = serializers.IntegerField(required=True)
         task_id = serializers.IntegerField(required=True, min_value=1)
 

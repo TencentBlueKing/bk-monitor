@@ -1301,7 +1301,7 @@ def test_public_tools_publish_executable_permission_and_confirmation_contracts()
     assert export.permission_payload()["action_id"] == "using_log_extract_mcp"
     assert export.permission_payload()["fallback_permission"]["system_id"] == "bk_log_search"
     assert export.permission_payload()["fallback_permission"]["action_id"] == "create_client_log_task"
-    assert export.requires_confirmation is True and export.forwards_confirmation is False
+    assert export.requires_confirmation is True and export.forwards_confirmation is True
     schema = dashboard.schema_payload(catalog.catalog_version)
     assert schema["execution"] == {
         "status": "executable",
@@ -1311,6 +1311,48 @@ def test_public_tools_publish_executable_permission_and_confirmation_contracts()
     assert schema["input_schema"]["properties"]["confirm"]["enum"] == [True]
     assert "confirm" in schema["input_schema"]["required"]
     assert "用户明确确认" in schema["guidelines"][0]
+
+
+def test_standalone_parameters_match_unified_validation():
+    """独立工具的参数不能依赖 Unified 在加载后补齐或隐藏。"""
+    catalog = registry.get_tool_registry()
+    checked = set()
+    for filenames in registry.SOURCE_FILES.values():
+        for filename in filenames:
+            document = yaml.safe_load((registry._catalog_root() / filename).read_bytes())
+            for path_item in document["paths"].values():
+                for operation in path_item.values():
+                    operation_id = operation.get("operationId")
+                    name = registry.PUBLIC_TOOL_NAMES.get(operation_id, operation_id)
+                    if name not in registry.CAPABILITIES:
+                        continue
+                    tool = catalog.get(name)
+                    checked.add(name)
+                    schema = registry._extract_input_schema(operation)
+                    # 旧告警接口保留由 Unified 从业务 ID 派生的兼容参数。
+                    for key in ("properties", "required"):
+                        fields = set(schema.get(key, ())).difference(tool.backend_derived_fields)
+                        assert fields == set(tool.input_schema.get(key, ())), (name, key)
+                    if tool.requires_confirmation or name in {"get_profile_label", "list_time_series_groups"}:
+                        assert operation["requestBody"]["required"] is True, name
+                    if tool.requires_confirmation:
+                        confirm = schema["properties"]["confirm"]
+                        assert confirm["type"] == "boolean" and confirm["enum"] == [True], name
+                        assert "default" not in confirm, name
+                    if name == "list_time_series_groups":
+                        assert schema["properties"]["is_platform"]["enum"] == [False]
+    assert checked == set(catalog.names)
+
+
+@pytest.mark.parametrize(
+    "name", ["search_log_extract_files", "create_log_extract_task", "get_log_extract_download_url"]
+)
+def test_log_extract_forwards_only_explicit_boolean_confirmation(name):
+    tool = registry.get_tool_registry().get(name)
+    assert tool.requires_confirmation and tool.forwards_confirmation
+    args = tool.normalize_standalone_args({"confirm": "true"})
+    assert args["confirm"] == "true"
+    assert not Draft7Validator(tool.input_schema["properties"]["confirm"]).is_valid(args["confirm"])
 
 
 def test_public_schema_converts_openapi_nullable_to_json_schema_null():

@@ -10,6 +10,7 @@ paths:
           application/json:
             schema:
               type: object
+              required: [bk_biz_id]
               properties:
                 page:
                   type: string
@@ -24,9 +25,10 @@ paths:
                   description: Number of items to retrieve 获取的条数
                 is_platform:
                   type: boolean
+                  enum: [false]
                   default: false
-                  description: Whether to query platform-level data ID 是否查询公共数据
-        required: false
+                  description: Only business-scoped queries are supported. Omit this field or pass false. 仅支持业务范围查询，请省略该字段或传 false。
+        required: true
         description: ''
       x-bk-apigateway-resource:
         isPublic: false

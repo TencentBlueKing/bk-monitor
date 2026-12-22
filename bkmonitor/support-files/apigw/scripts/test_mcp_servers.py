@@ -141,6 +141,22 @@ def test_tools_exist_have_request_schemas_and_cover_reviewed_sources():
     assert declared.isdisjoint(_source_operations("operation_mcp.yaml"))
 
 
+def test_dashboard_write_guidance_matches_tool_arguments():
+    servers = {server["name"]: set(server["resource_names"]) for server in _definition()["stages"][0]["mcp_servers"]}
+    paths = yaml.safe_load((_APIGW_DIR / "resources/internal/user/dashboard_mcp.yaml").read_text())["paths"]
+    detail = paths["/mcp/get_dashboard_detail_by_uid/"]["get"]["operationId"]
+    assert detail in servers["dashboard-query"]
+    assert servers["dashboard-edit"] == {"create_dashboard", "update_dashboard"}
+    for name in servers["dashboard-edit"]:
+        operation = paths[f"/mcp/{name}/"]["post"]
+        schema = operation["requestBody"]["content"]["application/json"]["schema"]
+        assert {"bk_biz_id", "configs", "confirm"} <= set(schema["required"])
+        confirm = schema["properties"]["confirm"]
+        assert "default" not in confirm
+        assert "body_param.confirm" in confirm["description"]
+        assert detail in operation["description"]
+
+
 def test_query_and_write_groups_remain_separate():
     servers = {server["name"]: set(server["resource_names"]) for server in _definition()["stages"][0]["mcp_servers"]}
     assert servers["alarm"] == _source_operations("alert_mcp.yaml")

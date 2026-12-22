@@ -1041,7 +1041,8 @@ class ToolDefinition:
         args = dict(tool_args)
         for name, schema in self.input_schema.get("properties", {}).items():
             value = args.get(name)
-            if not isinstance(value, str):
+            # 显式确认必须来自 JSON 布尔值，不能将字符串 "true" 转成授权。
+            if name == "confirm" or not isinstance(value, str):
                 continue
             if schema.get("type") == "integer" and re.fullmatch(r"[+-]?[0-9]+", value.strip()):
                 args[name] = serializers.IntegerField().run_validation(value)
