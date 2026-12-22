@@ -28,11 +28,17 @@ import { cloneDeep } from 'lodash';
 import type {
   Analysis,
   AnalysisDTO,
+  ConditionDTO,
   DebugAlertDTO,
   DebugGroupDTO,
   DraftDTO,
   GroupData,
   GroupDTO,
+  HistoryAlertDTO,
+  HistoryGroup,
+  HistoryGroupDTO,
+  HistorySample,
+  HistorySampleState,
   MatchGroup,
   Rule,
   RuleDTO,
@@ -149,12 +155,7 @@ export function readRule(raw: Partial<SavedRuleDTO>, groupId = raw.assign_group_
     groupId,
     bizId: raw.bk_biz_id,
     enabled: raw.is_enabled ?? false,
-    conditions: (raw.conditions ?? []).map(item => ({
-      field: item.field,
-      method: item.method ?? 'eq',
-      values: item.value.map(String),
-      join: item.condition ?? '',
-    })),
+    conditions: readConditions(raw.conditions ?? []),
     // 接口没有独立的分派开关。无 AI、无降噪的旧规则仍归入分派，包括只调整等级或标签的规则。
     dispatch: !noise && (!ai || !!raw.user_groups?.length || actions.some(a => a.is_enabled !== false)),
     teams: [...(raw.user_groups || [])],
@@ -199,6 +200,21 @@ function readAnalysis(raw?: AnalysisDTO | null): Analysis | undefined {
 }
 
 /**
+ * 将接口条件转换为规则展示与编辑共用的结构
+ * @description 保留条件顺序和连接关系，统一将条件值转为字符串。
+ * @param {ConditionDTO[]} conditions - 规则配置或历史快照中的条件
+ * @returns {Rule['conditions']} 转换后的规则条件
+ */
+function readConditions(conditions: ConditionDTO[]): Rule['conditions'] {
+  return conditions.map(item => ({
+    field: item.field,
+    method: item.method ?? 'eq',
+    values: item.value.map(String),
+    join: item.condition ?? '',
+  }));
+}
+
+/**
  * 规整通知群 ID 列表
  * @description 去除首尾空白并按首次出现顺序去重
  * @param {string[]} values - 待规整的 ID 列表
@@ -207,6 +223,30 @@ function readAnalysis(raw?: AnalysisDTO | null): Analysis | undefined {
 export const normalizeIds = (values: string[]) => [
   ...new Set(values.map(id => (typeof id === 'string' ? id.trim() : id))),
 ];
+
+/**
+ * 将历史规则组转换为侧栏模型
+ * @description 按响应顺序保留组与规则版本，同一规则 ID 可对应多份快照。快照缺失时保留规则 ID 和样本。
+ * @param {HistoryGroupDTO[]} groups - 接口返回的历史规则组
+ * @returns {HistoryGroup[]} 按历史版本归集的前端数据
+ */
+export function readHistoryGroups(groups: HistoryGroupDTO[]): HistoryGroup[] {
+  return groups.map(group => ({
+    id: group.group_id,
+    name: group.group_name || String(group.group_id),
+    priority: group.priority,
+    matches: group.rules.map(({ alerts, suppressed_alerts, unknown_alerts, history_missing, ...snapshot }) => ({
+      id: snapshot.id,
+      conditions: !history_missing && snapshot.conditions ? readConditions(snapshot.conditions) : undefined,
+      snapshot: history_missing ? undefined : snapshot,
+      samples: [
+        ...alerts.map(sample => readHistorySample(sample, 'effective')),
+        ...suppressed_alerts.map(sample => readHistorySample(sample, 'suppressed')),
+        ...unknown_alerts.map(sample => readHistorySample(sample, 'unknown')),
+      ],
+    })),
+  }));
+}
 
 /**
  * 将调试预览规则组转换为前端命中明细
@@ -249,7 +289,7 @@ export function readMatches(raw: DebugGroupDTO[], draft?: GroupData): MatchGroup
 
 /**
  * 将调试预览告警转换为前端样本
- * @description 保留样本的通知来源和关联指标。等级优先取调整后的值，动作和压制原因缺失时按空集合回退。
+ * @description 等级优先取调整后的值。缺失的动作和压制信息使用空数组或空对象。
  * @param {DebugAlertDTO} raw - 调试预览告警数据
  * @param {boolean} inactive - 是否被本规则完全压制
  * @returns {Sample} 前端告警样本
@@ -258,16 +298,12 @@ export function readSample(raw: DebugAlertDTO, inactive: boolean): Sample {
   return {
     id: String(raw.id),
     name: raw.alert_name,
-    assignMode: raw.assign_mode ?? [],
-    metrics: raw.metrics ?? [],
     content: raw.content ?? '',
-    originSeverity: raw.origin_severity,
     severity: raw.severity ?? raw.origin_severity,
     actions: raw.action_types ?? [],
     suppressed: raw.suppressed_actions ?? {},
     noiseScopes: raw.noise_scopes ?? [],
     blockedScopes: raw.suppressed_noise_scopes ?? {},
-    result: raw.dispatch_result,
     inactive,
   };
 }
@@ -350,5 +386,29 @@ export function writeRule(rule: Rule): RuleDTO {
           },
         }
       : {}),
+  };
+}
+
+/**
+ * 将建档时的历史样本转换为前端结构
+ * @description 可选的告警数据类型供列表选择图标。
+ * @param {HistoryAlertDTO} raw - 接口返回的告警样本
+ * @param {HistorySampleState} state - 根据样本所在数组确定的历史状态
+ * @returns {HistorySample} 用于列表展示和页签归类的样本
+ */
+function readHistorySample(raw: HistoryAlertDTO, state: HistorySampleState): HistorySample {
+  return {
+    id: raw.id,
+    name: raw.alert_name,
+    content: raw.content,
+    dataType: raw.data_type ?? undefined,
+    time: raw.time,
+    severity: raw.severity,
+    state,
+    attributesSelected: raw.attributes_selected,
+    actions: raw.action_types,
+    suppressed: raw.suppressed_actions,
+    noiseScopes: raw.noise_scopes,
+    blockedScopes: raw.suppressed_noise_scopes,
   };
 }

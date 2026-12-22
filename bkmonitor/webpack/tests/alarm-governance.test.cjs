@@ -69,7 +69,7 @@ function load(filename, dependencies = {}, cache = modules) {
 const { cloneRule, parseTags, readMatches, readRule, tagText, writeDraft, writeRule, newRule } = load('transform');
 const { batchReason, patchRule, ruleErrors, toggleMode, validateChange, validateGroup, validateRule } =
   load('utils/rules');
-const { countAlerts, groupMatches, resolveNoiseScopes, resultRows, sampleStats } = load('utils/matches');
+const { countAlerts, groupMatches, resultRows, sampleStats } = load('utils/matches');
 const { catalog, errorText, readFieldErrors, readGroupData } = load('services/source');
 const { createEntry, commitEntry, previewEntry, mergeRows } = load('services/save');
 const t = (text, params) => text.replace(/\{(\w+)\}/g, (_, key) => params[key]);
@@ -78,16 +78,28 @@ const time = [0, 3000000000];
 // 测试只给出待操作的表单输入。没有指定写入预期时，保存必须失败，避免用请求体自动生成成功结果。
 function context({ size = 3, version = 2 } = {}) {
   const groups = [1, 2].map(id => ({
-    id, bizId: 2, name: String(id), priority: id, settings: { public_conditions: false }, editable: true, version,
+    id,
+    bizId: 2,
+    name: String(id),
+    priority: id,
+    settings: { public_conditions: false },
+    editable: true,
+    version,
   }));
-  const row = (id, groupId, config) => readRule({
-    id, assign_group_id: groupId, bk_biz_id: 2, is_enabled: true,
-    conditions: [{ field: 'ip', value: [''] }], ...config,
-  });
+  const row = (id, groupId, config) =>
+    readRule({
+      id,
+      assign_group_id: groupId,
+      bk_biz_id: 2,
+      is_enabled: true,
+      conditions: [{ field: 'ip', value: [''] }],
+      ...config,
+    });
   const ai = { ai_analysis: { alert_chat_ids: ['a'], incident_chat_ids: ['b'] } };
   const rules = [
     row(1, 1, {
-      user_groups: [1], dispatch_config: ai,
+      user_groups: [1],
+      dispatch_config: ai,
       actions: [{ action_type: 'notice', upgrade_config: { is_enabled: true, upgrade_interval: 1, user_groups: [2] } }],
     }),
     row(2, 1, { user_groups: [1], actions: [{ action_type: 'notice' }] }),
@@ -105,6 +117,11 @@ function context({ size = 3, version = 2 } = {}) {
   return { source, bizId: 2, t, active: () => true, groups, rules };
 }
 
+async function entryFor(ctx, id = 1) {
+  const row = ctx.rules.find(item => item.groupId === id);
+  return createEntry((await mergeRows(ctx, [row], [{ ...row, enabled: !row.enabled }]))[0]);
+}
+
 // 回读值由各用例独立指定，不从待测的 A6 传参推导，便于发现遗漏、误删和重复写入。
 function expectWrite(ctx, groupId, expected, removed = []) {
   const read = ctx.source.rules;
@@ -120,13 +137,13 @@ function expectWrite(ctx, groupId, expected, removed = []) {
       const other = read(ids.filter(id => id !== groupId));
       return ids.includes(groupId) ? [...structuredClone(snapshot), ...other] : other;
     };
-    return { bk_biz_id: ctx.bizId, assign_group_id: groupId, rules: snapshot.map(row => row.id), aborted_rules: removed };
+    return {
+      bk_biz_id: ctx.bizId,
+      assign_group_id: groupId,
+      rules: snapshot.map(row => row.id),
+      aborted_rules: removed,
+    };
   };
-}
-
-async function entryFor(ctx, id = 1) {
-  const row = ctx.rules.find(item => item.groupId === id);
-  return createEntry((await mergeRows(ctx, [row], [{ ...row, enabled: !row.enabled }]))[0]);
 }
 
 test('R2 round-trip preserves disabled ITSM, old AI, join order, empty strings and only submits writable fields', () => {
@@ -444,6 +461,102 @@ test('浮层识别微前端内的按钮和内容，空白点击关闭，Esc 还�
   for (const type of ['keydown', 'pointerdown', 'click']) assert.equal(getEventListeners(win, type).length, 0);
 });
 
+test('告警详情重开后可点击内容，旧监听不会关闭新浮层且实例只销毁一次', async ctx => {
+  ctx.mock.timers.enable({ apis: ['setTimeout'] });
+  const vue = trace('vue');
+  const core = trace('@vueuse/core');
+  const win = new EventTarget();
+  const scope = vue.effectScope();
+  const original = globalThis.Element;
+  globalThis.Element = class {};
+  ctx.after(() => {
+    scope.stop();
+    if (original) globalThis.Element = original;
+    else delete globalThis.Element;
+  });
+
+  const instances = [];
+  const outsideHandlers = [];
+  const createTippy = (anchor, options) => {
+    const instance = {
+      anchor,
+      options,
+      popper: new Element(),
+      state: { isDestroyed: false },
+      show() {
+        assert.equal(this.state.isDestroyed, false);
+      },
+      destroy() {
+        assert.equal(this.state.isDestroyed, false);
+        this.state.isDestroyed = true;
+      },
+    };
+    instances.push(instance);
+    return instance;
+  };
+  const { useResultAlertPopover } = load(
+    'hooks/use-result-alert-popover.tsx',
+    {
+      vue: { ...vue, onBeforeUnmount: vue.onScopeDispose },
+      'vue-i18n': { useI18n: () => ({ t }) },
+      'bkui-vue': {},
+      'tippy.js': { default: createTippy },
+      '../components/result-alert-detail': { default: () => null },
+      '@vueuse/core': {
+        onClickOutside(target, handler, options) {
+          outsideHandlers.push(handler);
+          return core.onClickOutside(target, handler, { ...options, window: win });
+        },
+      },
+    },
+    new Map()
+  );
+  const { show, close, renderPopover } = scope.run(() =>
+    useResultAlertPopover({ getAlert: () => ({ status: 'ready', detail: {} }) })
+  );
+  const anchor = Object.assign(new Element(), {
+    isConnected: true,
+    ownerDocument: { createElement: () => new Element() },
+  });
+  const event = { currentTarget: anchor };
+  const row = { key: 'row', sample: { id: '179660162000000001' } };
+  const click = target => {
+    const path = [new Element(), target, win];
+    for (const type of ['pointerdown', 'click']) {
+      win.dispatchEvent(Object.assign(new Event(type), { detail: 1, composedPath: () => path }));
+    }
+    ctx.mock.timers.tick(0);
+  };
+
+  await show(event, row);
+  assert.equal(renderPopover().type, vue.Teleport);
+  assert.equal(renderPopover().props.to, instances[0].options.content);
+  click(instances[0].popper);
+  assert.equal(instances[0].state.isDestroyed, false);
+  click(new Element());
+  assert.equal(instances[0].state.isDestroyed, true);
+  assert.equal(renderPopover(), null);
+
+  await show(event, row);
+  assert.notEqual(instances[1].options.content, instances[0].options.content);
+  assert.equal(renderPopover().props.to, instances[1].options.content);
+  outsideHandlers[0]();
+  click(instances[1].popper);
+  click(anchor);
+  assert.equal(instances[1].state.isDestroyed, false);
+  await show(event, row);
+  assert.equal(instances[1].state.isDestroyed, true);
+  assert.equal(instances.length, 2);
+
+  await show(event, row);
+  instances[2].destroy();
+  close();
+  close();
+  assert.equal(renderPopover(), null);
+  assert.equal(getEventListeners(win, 'pointerdown').length, 0);
+  assert.equal(getEventListeners(win, 'click').length, 0);
+});
+
 test('自定义维度在同一面板内切换到取值，确认前不写入，保留原条件关系与空字符串', async ctx => {
   const vue = trace('vue');
   const scope = vue.effectScope();
@@ -607,7 +720,10 @@ test('R3 取消标噪只恢复编辑中的动作，不覆盖其间的状态或�
   assert.deepEqual(payload.actions, []);
   assert.deepEqual(payload.user_groups, []);
   assert.deepEqual(payload.dispatch_config, {
-    noise: true, noise_scopes: ['dispatch', 'ai'], noise_remark: '', ai_analysis: null,
+    noise: true,
+    noise_scopes: ['dispatch', 'ai'],
+    noise_remark: '',
+    ai_analysis: null,
   });
   assert.equal(cloneRule(noise).noise.previous, undefined);
   noise.enabled = false;
@@ -1166,7 +1282,6 @@ test('preview distinguishes hit count, distinct alerts and partially or fully su
         action_types: ['noise'],
         noise_scopes: ['dispatch'],
         suppressed_noise_scopes: { ai: 'ordinary_at_same_priority' },
-        dispatch_result: { noise: false, noise_scopes: ['dispatch'], ai_analysis: { alert_chat_ids: ['1'] } },
       },
     ],
   };
@@ -1197,69 +1312,322 @@ test('preview distinguishes hit count, distinct alerts and partially or fully su
   assert.equal(resultRows(groups, 'dispatch', 'def')[0].effective, false);
 });
 
-test('R3 调试方向优先于旧阻断标志，区分未返回裁决、无阻断和全局阻断', () => {
-  assert.equal(resolveNoiseScopes(undefined), undefined);
-  assert.deepEqual(resolveNoiseScopes({ noise: false }), []);
-  assert.equal(resolveNoiseScopes({ noise: true }), 'all');
-  assert.equal(resolveNoiseScopes({ noise: true, noise_scopes: [] }), 'all');
-  assert.deepEqual(resolveNoiseScopes({ noise: true, noise_scopes: ['dispatch'] }), ['dispatch']);
-  assert.deepEqual(resolveNoiseScopes({ noise: false, noise_scopes: ['ai'] }), ['ai']);
+test('本地追加等待 300 毫秒，重复操作、切换结果和卸载均不会追加旧批次', ctx => {
+  const vue = trace('vue');
+  const { useResultLimit } = load(
+    'hooks/use-result-limit',
+    {
+      vue,
+      '@vueuse/core': trace('@vueuse/core'),
+    },
+    new Map()
+  );
+  ctx.mock.timers.enable({ apis: ['setTimeout'] });
+  const scope = vue.effectScope();
+  ctx.after(() => scope.stop());
+  const [rows, rules] = scope.run(() => [useResultLimit(50), useResultLimit(10)]);
+
+  rows.loadMore();
+  ctx.mock.timers.tick(299);
+  assert.equal(rows.loading.value, true);
+  assert.equal(rows.limit.value, 50);
+  rows.loadMore();
+  ctx.mock.timers.tick(1);
+  assert.equal(rows.loading.value, false);
+  assert.equal(rows.limit.value, 100);
+
+  rules.loadMore();
+  rules.reset();
+  ctx.mock.timers.tick(300);
+  assert.equal(rules.loading.value, false);
+  assert.equal(rules.limit.value, 10);
+  rules.loadMore();
+  ctx.mock.timers.tick(300);
+  assert.equal(rules.limit.value, 20);
+
+  rules.loadMore();
+  scope.stop();
+  ctx.mock.timers.tick(300);
+  assert.equal(rules.loading.value, false);
+  assert.equal(rules.limit.value, 20);
 });
 
-test('调试明细分开显示样本来源、本行状态与告警裁决，缺字段不推算通知或阻断', async () => {
+test('调试和历史结果保留原有数据列，补数时占稳图标位并禁用正文', async () => {
   const vue = trace('vue');
   const { renderToString } = trace('vue/server-renderer');
-  const ResultTable = load('components/result-table.tsx', {
+  const jsx = { vue, 'vue/jsx-runtime': trace('vue/jsx-runtime') };
+  const hoverActions = [];
+  const ResultAlertCell = load(
+    'components/result-alert-cell.tsx',
+    {
+      ...jsx,
+      'bkui-vue': { Loading: ({ mode }) => vue.h('i', { 'data-mode': mode }) },
+      'tippy.js': {
+        default: (anchor, options) => ({
+          state: { isDestroyed: false },
+          show: () => hoverActions.push({ anchor, text: options.content, allowHTML: options.allowHTML }),
+          destroy: () => hoverActions.push('close'),
+        }),
+      },
+    },
+    new Map()
+  ).default;
+  const ResultTable = load(
+    'components/result-table.tsx',
+    {
+      ...jsx,
+      'vue-i18n': { useI18n: () => ({ t }) },
+      '@blueking/date-picker': {},
+      'monitor-common/utils/alarm-center-router': {},
+      '../store/governance': { useGovernanceStore: () => ({}) },
+      './result-load-more': {},
+      './rule-conditions': {},
+      '@/components/empty-status/empty-status': {},
+      './result-alert-cell': { default: ResultAlertCell },
+      '@blueking/tdesign-ui': {
+        PrimaryTable({ columns, data }) {
+          const [row] = data;
+          assert.equal(columns.find(col => col.colKey === 'time').sorter, !!row.history);
+          const cells = columns.filter(col => ['content', 'match'].includes(col.colKey));
+          return vue.h(
+            'div',
+
+            { 'data-columns': columns.map(col => col.colKey).join(',') },
+            cells.map(col => col.cell(null, { row }))
+          );
+        },
+      },
+    },
+    new Map()
+  ).default;
+
+  const sample = { id: '179660162000000001', content: '告警正文' };
+  const render = ({ alert, history = false, flat = history } = {}) =>
+    renderToString(
+      vue.h(ResultTable, {
+        alertDetails: { getAlert: () => alert },
+        flat,
+        history,
+        rows: [history ? { history, rule: { id: 19 }, sample: { ...sample, time: 1796601620 } } : { sample }],
+      })
+    );
+
+  const queued = await render();
+  assert.match(queued, /data-columns="name,time,content"/);
+  assert.match(queued, /aria-busy="true"/);
+  assert.match(queued, /class="ag-result-alert-icon-slot"[^>]*><i data-mode="spin"/);
+  assert.match(queued, /<button[^>]* disabled/);
+
+  const loading = await render({ flat: true, alert: { status: 'loading', dataType: 'event' } });
+  assert.match(loading, /data-columns="name,time,content,groupName"/);
+  assert.match(loading, /<button[^>]* disabled/);
+  assert.doesNotMatch(loading, /icon-shijianjiansuo/);
+
+  const ready = await render({ history: true, alert: { status: 'ready', dataType: 'event' } });
+  assert.match(ready, /data-columns="name,time,content,groupName,match"/);
+  assert.match(ready, /class="ag-result-alert-icon-slot"[^>]*><i[^>]*icon-shijianjiansuo/);
+  assert.match(ready, /规则 ID · 19/);
+  assert.doesNotMatch(ready, /disabled|data-mode="spin"/);
+
+  const empty = await render({ alert: { status: 'empty' } });
+  assert.match(empty, /class="ag-result-alert-icon-slot"/);
+  assert.doesNotMatch(empty, /disabled|data-mode="spin"/);
+
+  const props = { content: '告警 <原文>', loading: false };
+  let actions;
+  const Harness = vue.defineComponent({
+    setup() {
+      actions = ResultAlertCell.setup(props, { emit: event => hoverActions.push(event) });
+      return () => null;
+    },
+  });
+  await renderToString(vue.h(Harness));
+  const wrapper = {};
+  const target = { clientWidth: 120, scrollWidth: 120, getAttribute: () => null, parentElement: wrapper };
+  const event = { currentTarget: target };
+  actions.showTooltip(event);
+  target.scrollWidth = 180;
+  props.loading = true;
+  actions.showTooltip(event);
+  assert.deepEqual(hoverActions, []);
+
+  props.loading = false;
+  actions.showTooltip(event);
+  actions.openContent(event);
+  actions.hideTooltip();
+  assert.deepEqual(hoverActions, [{ anchor: wrapper, text: props.content, allowHTML: false }, 'close', 'click']);
+});
+
+test('抽屉按已渲染行分批补查，同告警去重，折叠后只查询剩余表格的新增 ID', async ctx => {
+  const vue = trace('vue');
+  const batches = [];
+  const { useResultAlertDetails } = load(
+    'hooks/use-result-alert-details',
+    {
+      vue,
+      '../services/result-alert-content': {
+        fetchResultAlertContent: (bizId, samples, range, signal) =>
+          new Promise((resolve, reject) => batches.push({ bizId, samples, range, signal, resolve, reject })),
+      },
+    },
+    new Map()
+  );
+  const scope = vue.effectScope();
+  ctx.after(() => scope.stop());
+  const queryLoading = vue.shallowRef(false);
+  const details = scope.run(() => useResultAlertDetails({ bizId: 11, range: [1700000000, 1700005000], queryLoading }));
+  const row = number => ({ sample: { id: String(number) } });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const main = Symbol();
+  const collapsed = Symbol();
+  const initial = Array.from({ length: 50 }, (_, index) => row(index + 1));
+  details.setRows(main, initial);
+  details.setRows(collapsed, [row(1), row(51)]);
+  await settle();
+  assert.equal(batches.length, 1);
+  assert.deepEqual(
+    batches[0].samples,
+    initial.map(entry => entry.sample)
+  );
+
+  details.setRows(collapsed, []);
+  details.setRows(main, [...initial, row(52)]);
+  batches[0].resolve(new Map([['1', { dataType: 'event', detail: { name: '只读告警' } }]]));
+  await settle();
+  assert.equal(details.getAlert('1').status, 'ready');
+  assert.equal(details.getAlert('2').status, 'empty');
+  assert.equal(batches.length, 2);
+  assert.deepEqual(batches[1].samples, [row(52).sample]);
+
+  batches[1].reject({ status: 500 });
+  await settle();
+  assert.equal(details.getAlert('52').status, 'error');
+  details.setRows(main, [row(52), row(1)]);
+  await settle();
+  assert.equal(batches.length, 2);
+  details.retry('52');
+  assert.deepEqual(batches[2].samples, [row(52).sample]);
+
+  queryLoading.value = true;
+  assert.equal(batches[2].signal.aborted, true);
+  batches[2].resolve(new Map([['52', { detail: { name: '过期结果' } }]]));
+  await settle();
+  assert.equal(details.getAlert('52'), undefined);
+  details.setRows(main, []);
+  queryLoading.value = false;
+  await settle();
+  assert.equal(batches.length, 3);
+});
+
+test('告警详情批量查询保留字符串 ID，时间覆盖建档与发生，回包按当前业务和 ID 匹配', async () => {
+  const id = '179660162000000002';
+  const old = '179650161000000001';
+  const modelCache = new Map();
+  const { MetricDetailV2 } = load(
+    '../../../monitor-pc/pages/query-template/typings/metric',
+    { '../../../constant/constant': {}, 'monitor-common/utils': { random: () => 'metric' } },
+    modelCache
+  );
+  const { QueryConfig } = load(
+    '../../../monitor-pc/pages/query-template/typings/query-config',
+    { 'monitor-common/utils': { random: () => 'query' } },
+    modelCache
+  );
+  const picked = {
+    name: '数据含义',
+    expression: 'a / b',
+    query_configs: [
+      null,
+      {
+        alias: 'a',
+        metric_id: 'metric-id',
+        agg_method: 'COUNT',
+        agg_interval: 120,
+        agg_dimension: { host: { display_name: '主机' } },
+        agg_condition: [{ key: 'host', method: 'eq', value: ['sample', 10] }],
+        functions: [{ id: 'offset', params: [{ value: 30 }] }],
+      },
+      { alias: 'b', agg_interval: '2m', agg_dimension: ['namespace'] },
+    ],
+  };
+  const signal = new AbortController().signal;
+  const { fetchResultAlertContent } = load(
+    'services/result-alert-content',
+    {
+      'monitor-pc/pages/query-template/components/utils/utils': { getMethodIdForLowerCase: method => method },
+      'monitor-pc/pages/query-template/typings': { MetricDetailV2, QueryConfig },
+      'monitor-api/modules/alert_v2': {
+        async searchAlert(params, options) {
+          assert.deepEqual(params.bk_biz_ids, [11]);
+          assert.deepEqual(params.conditions, [{ key: 'id', method: 'eq', value: [id, old] }]);
+          assert.equal(params.page_size, 2);
+          assert.equal(params.start_time, 1796501610 - 3600);
+          assert.equal(params.end_time, 1796601700 + 3600);
+          assert.equal(params.show_overview, false);
+          assert.equal(params.show_aggs, false);
+          assert.equal(options.signal, signal);
+          assert.equal(options.reject403, true);
+          return {
+            alerts: [
+              { id: old, bk_biz_id: 17, items: [{ name: '其他业务' }] },
+              {
+                id,
+                bk_biz_id: '11',
+                data_type: 'time_series',
+                metric_display: [{ id: 'metric-id', name: '指标名称' }],
+                items: [picked],
+              },
+              { id: '179660162000000003', bk_biz_id: 11 },
+            ],
+          };
+        },
+      },
+    },
+    new Map()
+  );
+  const result = await fetchResultAlertContent(11, [{ id, time: 1796601700 }, { id: old }], [1, 2], signal);
+  assert.deepEqual([...result.keys()], [id]);
+  const { dataType, detail } = result.get(id);
+  const { queries, ...heading } = detail;
+  assert.equal(dataType, 'time_series');
+  assert.deepEqual(heading, { name: '数据含义', expression: 'a / b', originSql: undefined });
+  assert.equal(queries.length, 2);
+  const [query, legacyQuery] = queries;
+  assert.ok(query instanceof QueryConfig);
+  assert.ok(query.metricDetail instanceof MetricDetailV2);
+  assert.equal(query.alias, 'a');
+  assert.equal(query.metricDetail.metric_field_name, '指标名称');
+  assert.equal(query.metricDetail.metric_id, 'metric-id');
+  assert.equal(query.agg_method, 'COUNT');
+  assert.equal(query.agg_interval, 120);
+  assert.deepEqual(query.agg_dimension, ['host']);
+  assert.deepEqual(query.metricDetail.dimensionList, [{ id: 'host', name: '主机' }]);
+  assert.deepEqual(query.agg_condition, [{ key: 'host', method: 'eq', value: ['sample', '10'] }]);
+  assert.deepEqual(query.functions, [{ id: 'offset', params: [{ id: '', value: '30' }] }]);
+  assert.equal(legacyQuery.metric_id, undefined);
+  assert.equal(legacyQuery.agg_interval, 120);
+  assert.deepEqual(legacyQuery.agg_dimension, ['namespace']);
+
+  const vue = trace('vue');
+  const Detail = load('components/result-alert-detail.tsx', {
     vue,
     'vue/jsx-runtime': trace('vue/jsx-runtime'),
     'vue-i18n': { useI18n: () => ({ t }) },
-    'bkui-vue': {},
-    '@blueking/date-picker': {},
-    'monitor-common/utils/alarm-center-router': {},
-    '../store/governance': { useGovernanceStore: () => ({ teams: new Map([[10, '历史告警组']]) }) },
-    './rule-conditions': {},
-    '@/components/empty-status/empty-status': {},
-    '@blueking/tdesign-ui': {
-      PrimaryTable({ columns, data }) {
-        assert.equal(columns.find(col => col.colKey === 'time').sorter, false);
-        return columns.find(col => col.colKey === 'content').cell(null, { row: data[0] });
-      },
+    '@/components/promql-editor/promql-editor': {
+      default: ({ readonly, value }) => vue.h('pre', { 'data-readonly': readonly }, value),
     },
-  }, new Map()).default;
-  const { readSample } = load('transform');
-  const render = (raw, { history = false, effective = true, inactive = false } = {}) => {
-    const sample = readSample({ id: '100', alert_name: 'A', action_types: [], ...raw }, inactive);
-    return renderToString(vue.h(ResultTable, { rows: [{ effective, sample }], history }));
-  };
-  const raw = {
-    assign_mode: ['by_rule', 'only_notice'],
-    metrics: [{ id: 'm1', name: '耗时' }, { id: 'm2' }],
-    origin_severity: 2,
-    severity: 1,
-    action_types: ['ai_analysis'],
-    suppressed_actions: { notice: 'noise_won' },
-    dispatch_result: {
-      noise: true,
-      noise_scopes: ['dispatch'],
-      ai_analysis: { alert_chat_ids: ['a'], incident_chat_ids: ['i'], user_groups: [10] },
+    '@/pages/alarm-center/components/alarm-table/components/query-config-viewer/query-config-viewer': {
+      default: ({ expression, queryConfigs }) => vue.h('div', { 'data-queries': queryConfigs.length }, expression),
     },
-  };
-  const html = await render(raw);
-  for (const text of [
-    '样本通知来源 · 按规则分派, 策略默认通知', '指标 · 耗时, m2', '等级调整 · 预警 → 致命',
-    '本条规则 · 部分生效 AI 分析', '实际拦截 · 告警分派', '历史告警组配置 · 历史告警组',
-    '告警分析通知给 · a', '故障分析通知给 · i',
-  ]) assert.ok(html.includes(text), text);
-  assert.doesNotMatch(html, /实际拦截 · 全部/);
-  assert.match(await render({ dispatch_result: { noise: true } }), /实际拦截 · 全部/);
-  assert.match(await render({ dispatch_result: { noise: false } }), /实际拦截 · 无/);
-  const missing = await render({});
-  assert.match(missing, /暂无裁决信息/);
-  assert.match(missing, /已命中，未返回生效动作/);
-  assert.doesNotMatch(missing, /实际拦截|样本通知来源|等级调整/);
-  assert.match(await render(raw, { effective: false }), /本条规则 · 部分生效 AI 分析/);
-  assert.match(await render({}, { effective: false, inactive: true }), /本条规则 · 已被压制/);
-  assert.doesNotMatch(await render(raw, { history: true }), /样本通知来源|告警最终裁决/);
+  }).default;
+  const { renderToString } = trace('vue/server-renderer');
+  const detailMarkup = await renderToString(vue.h(Detail, { detail }));
+  assert.match(detailMarkup, /数据含义/);
+  assert.match(detailMarkup, /data-queries="2">a \/ b/);
+  assert.doesNotMatch(detailMarkup, /<input|icon-bianji/);
+  const queryMarkup = await renderToString(vue.h(Detail, { detail: { ...detail, originSql: 'sum(metric)' } }));
+  assert.match(queryMarkup, /data-readonly="true">sum\(metric\)/);
+  assert.doesNotMatch(queryMarkup, /data-queries/);
 });
 
 test('rejects unverified receipt IDs, mismatched readback and changed business context', async () => {
@@ -1287,11 +1655,26 @@ test('rejects unverified receipt IDs, mismatched readback and changed business c
 });
 
 test('real adapter requests complete groups and keeps sample parameters out of R2 writes', async () => {
-  const { rules: [row], groups: [group] } = context();
+  const {
+    rules: [row],
+    groups: [group],
+  } = context();
   const rule = { ...writeRule(row), assign_group_id: group.id, bk_biz_id: group.bizId };
   const requests = [];
   let response = { data: [rule], result: true };
   let debugResponse = [];
+  let historyResponse = {
+    groups: [],
+    meta: {
+      start_time: 1,
+      end_time: 100,
+      returned_alert_count: 0,
+      scanned_alert_count: 0,
+      truncated: false,
+      history_complete: true,
+      partial_reasons: [],
+    },
+  };
   let settings;
   function record(method, result) {
     return async (data, options) => {
@@ -1302,6 +1685,7 @@ test('real adapter requests complete groups and keeps sample parameters out of R
   const { realSource } = load('services/real', {
     'monitor-api/modules/assign': {
       matchDebugV2: record('debug', () => debugResponse),
+      matchHistoryV2: record('history', () => historyResponse),
       batchUpdateV2: record('save', () => ({ rules: [rule.id] })),
     },
     'monitor-api/modules/iam': {
@@ -1315,7 +1699,6 @@ test('real adapter requests complete groups and keeps sample parameters out of R
   });
   const controller = new AbortController();
   const source = realSource(2, t, controller.signal);
-  assert.equal(source.history, undefined);
   assert.deepEqual(await source.permissions(), { view: true, manage: false, teams: false });
   assert.deepEqual(await source.rules([]), []);
   await source.rules([1, 3]);
@@ -1323,6 +1706,13 @@ test('real adapter requests complete groups and keeps sample parameters out of R
   assert.deepEqual(requests[1].data, { bk_biz_id: 2, assign_group_ids: '[1,3]' });
   assert.deepEqual(requests[2].data, { bk_biz_id: 2, assign_group_id: 1 });
   assert.equal(requests[2].options.needRes, true);
+  const historySignal = new AbortController();
+  assert.deepEqual(await source.history([1, 100], historySignal.signal), historyResponse);
+  assert.deepEqual(requests.at(-1).data, { bk_biz_id: 2, start_time: 1, end_time: 100, max_alert_count: 1000 });
+  historySignal.abort();
+  assert.equal(requests.at(-1).options.signal.aborted, true);
+  historyResponse = { groups: [] };
+  await assert.rejects(source.history([1, 100], new AbortController().signal), /历史命中结果不可用/);
   await assert.rejects(source.group(1), /设置不完整/);
   settings = { public_conditions: true, extra: { preserve_me: 'yes' } };
   const returned = await source.group(1);
@@ -1354,13 +1744,13 @@ test('real adapter requests complete groups and keeps sample parameters out of R
   assert.deepEqual(requests.at(-3).data, { ...preview, bk_biz_id: 2 });
   assert.deepEqual(requests.at(-2).data, { ...preview, ...writeDraft(draft) });
   assert.deepEqual(requests.at(-1).data, writeDraft(draft));
-  assert.ok(requests.every(req => req.options.signal === controller.signal && !req.options.needBiz));
+  assert.ok(requests.every(req => !req.options.needBiz));
+  assert.ok(requests.filter(req => req.method !== 'history').every(req => req.options.signal === controller.signal));
 
   const sample = {
     id: '9007199254740993',
     alert_name: 'Example alert',
-    assign_mode: ['by_rule'],
-    metrics: [{ id: 'example.metric' }],
+    origin_severity: 2,
     action_types: ['notice'],
   };
   const debugGroup = { group_id: 1, group_name: 'Group', priority: 1, alerts_count: 1 };
@@ -1368,8 +1758,8 @@ test('real adapter requests complete groups and keeps sample parameters out of R
   const [debugGroupResult] = await source.debug(time, draft);
   const [mapped] = debugGroupResult.matches[0].samples;
   assert.equal(mapped.id, sample.id);
-  assert.deepEqual(mapped.assignMode, sample.assign_mode);
-  assert.deepEqual(mapped.metrics, sample.metrics);
+  assert.equal(mapped.severity, sample.origin_severity);
+  assert.deepEqual(mapped.actions, sample.action_types);
 
   for (debugResponse of [
     [{ ...debugGroup, rules: null }],
@@ -1659,6 +2049,7 @@ async function workflowHarness({ routeName = 'alarm-governance-edit', ...options
       handleTransformToTimestamp: value => (typeof value[0] === 'number' ? value : time),
     },
     '@/i18n/dayjs': { getDefaultTimezone: () => 'Asia/Shanghai' },
+    '@/store/modules/authority': { useAuthorityStore: () => ({ getIntanceAuthDetail: () => {} }) },
     window: {
       __BK_WEWEB_DATA__: {
         registerBeforeLeave: callback => {
@@ -1861,7 +2252,9 @@ test('气泡确认后调试失败不写入，重试需再次确认，写入超�
     save(body);
     throw new Error('timeout');
   };
-  ctx.source.debug = async () => { throw new Error('预览失败'); };
+  ctx.source.debug = async () => {
+    throw new Error('预览失败');
+  };
   await flow.confirmRow('remove', rule);
   assert.equal(flow.entries.value[0].state, 'failed');
   assert.equal(flow.busy.value, false);
@@ -1875,7 +2268,10 @@ test('气泡确认后调试失败不写入，重试需再次确认，写入超�
   await flow.run('preview');
   assert.equal(writes, 1);
   assert.equal(flow.entries.value.length, 0);
-  assert.equal(store.data.rules.some(item => item.id === rule.id), false);
+  assert.equal(
+    store.data.rules.some(item => item.id === rule.id),
+    false
+  );
   assert.equal(events.messages.length, 1);
 });
 
@@ -1891,14 +2287,18 @@ test('R3 的双群联合错误定位到 AI 区域，顶层错误不冒充第一�
   assert.equal(top.form, '配置互斥 · 组冲突');
   assert.equal(top.rows.size, 0);
   await previewEntry(ctx, entry, time);
-  ctx.source.save = async () => { throw { status: 502, data: { rules } }; };
+  ctx.source.save = async () => {
+    throw { status: 502, data: { rules } };
+  };
   await commitEntry(ctx, entry);
   assert.equal(entry.state, 'uncertain');
   assert.equal(entry.fieldErrors, undefined);
 });
 
 test('错误详情优先展示，字段仍保留原始定位，网络异常不能误认为组名被拒', async () => {
-  const { change: { draft } } = await entryFor(context());
+  const {
+    change: { draft },
+  } = await entryFor(context());
   const rejection = {
     result: false,
     code: 400,
@@ -1918,7 +2318,9 @@ test('整组校验指向未编辑行或非批改字段，返回时在顶部保�
   const { ctx, flow, flush, unmount } = await workflowHarness();
   testContext.after(unmount);
   const [row, other] = ctx.rules;
-  ctx.source.debug = async () => { throw { data: { rules: [{}, { conditions: ['匹配条件已失效'] }] } }; };
+  ctx.source.debug = async () => {
+    throw { data: { rules: [{}, { conditions: ['匹配条件已失效'] }] } };
+  };
   flow.openEditor(row);
   flow.saveEditor({ ...row, enabled: false });
   await flush();
@@ -1926,7 +2328,9 @@ test('整组校验指向未编辑行或非批改字段，返回时在顶部保�
   assert.ok(flow.error.value.includes(`第 2 行，#${other.id} · 匹配条件已失效`));
   assert.equal(flow.fieldErrors.value.rows.has(row.key), false);
   flow.closePanels();
-  ctx.source.debug = async () => { throw { data: { rules: [{ user_groups: ['旧告警组无效'] }] } }; };
+  ctx.source.debug = async () => {
+    throw { data: { rules: [{ user_groups: ['旧告警组无效'] }] } };
+  };
   flow.openBatch('enabled', [row]);
   flow.saveBatch([row], [{ ...row, enabled: false }]);
   await flush();
@@ -1942,7 +2346,9 @@ test('写入成功后回读即使返回校验错误也不得判定为未写入',
   const save = expectWrite(ctx, 1, entry.change.draft.rules);
   ctx.source.save = async body => {
     const receipt = await save(body);
-    ctx.source.rules = async () => { throw { status: 400, data: { user_groups: ['查询失败'] } }; };
+    ctx.source.rules = async () => {
+      throw { status: 400, data: { user_groups: ['查询失败'] } };
+    };
     return receipt;
   };
   await commitEntry(ctx, entry);
@@ -1965,7 +2371,9 @@ test('建组后保存校验失败回到同一份草稿，纠正后沿用已分�
     return created;
   };
   ctx.source.group = () => created;
-  ctx.source.save = async () => { throw { status: 400, data: { dispatch_config: ['请检查配置'] } }; };
+  ctx.source.save = async () => {
+    throw { status: 400, data: { dispatch_config: ['请检查配置'] } };
+  };
   editor.submit(false);
   await flush();
   await flow.run('commit');
@@ -1989,8 +2397,9 @@ test('建组后保存校验失败回到同一份草稿，纠正后沿用已分�
 function expectDisabled(ctx, selected) {
   return body => {
     const id = body.assign_group_id;
-    const expected = ctx.rules.filter(row => row.groupId === id)
-      .map(row => selected.includes(row) ? { ...row, enabled: false } : row);
+    const expected = ctx.rules
+      .filter(row => row.groupId === id)
+      .map(row => (selected.includes(row) ? { ...row, enabled: false } : row));
     return expectWrite(ctx, id, expected)(body);
   };
 }
@@ -2007,10 +2416,16 @@ test('跨组批改一组校验被拒后继续编辑，只重提未成功组', as
     return save(body);
   };
   flow.openBatch('enabled', rows);
-  flow.saveBatch(rows, rows.map(row => ({ ...row, enabled: false })));
+  flow.saveBatch(
+    rows,
+    rows.map(row => ({ ...row, enabled: false }))
+  );
   await flush();
   await flow.run('commit');
-  assert.deepEqual(flow.entries.value.map(item => item.state), ['confirmed', 'failed']);
+  assert.deepEqual(
+    flow.entries.value.map(item => item.state),
+    ['confirmed', 'failed']
+  );
   await flow.dismissSummary();
   assert.deepEqual(flow.batch.value.rows, [rows[1]]);
   assert.equal(flow.fieldErrors.value.rows.get(rows[1].key).enabled, '该规则暂时锁定');
@@ -2092,9 +2507,13 @@ test('调试及历史的时间输入错误不触发请求，不清空上次有�
   ctx.after(unmount);
   let calls = 0;
   const initial = await store.source.debug(time);
-  store.source.debug = store.source.history = async () => {
+  store.source.debug = async () => {
     calls++;
     return [];
+  };
+  store.source.history = async () => {
+    calls++;
+    return { groups: [], meta: { history_complete: true } };
   };
   for (const history of [true, false]) {
     const result = useResults({ history, initial });
@@ -2122,17 +2541,26 @@ test('debug controller focuses the current group, isolates history and ignores s
   editor.submit(true);
   assert.equal(flow.entries.value.length, 0);
   const request = flow.results.value;
-  const initial = readMatches([{
-    group_id: 2, group_name: request.draft.group.name, priority: 2, alerts_count: 0,
-    rules: [{ ...writeRule(request.draft.rules[0]), alerts: [] }],
-  }], request.draft);
+  const initial = readMatches(
+    [
+      {
+        group_id: 2,
+        group_name: request.draft.group.name,
+        priority: 2,
+        alerts_count: 0,
+        rules: [{ ...writeRule(request.draft.rules[0]), alerts: [] }],
+      },
+    ],
+    request.draft
+  );
   const debug = useResults({ ...request, initial });
-  const history = useResults({ history: true });
+  ctx.source.history = async () => ({ groups: [], meta: { history_complete: true } });
+  const history = useResults({ history: true, range: [1, 100] });
   await flush();
   assert.equal(debug.aggregate.value, true);
   assert.equal(history.aggregate.value, false);
   assert.equal(debug.panels.value[debug.expanded.value[0]].name, 'Draft group');
-  assert.equal(history.unsupported, true);
+  assert.equal(history.completeEmpty.value, true);
   history.search.value = 'Draft group';
   assert.equal(history.rows.value.length, 0);
   assert.equal(debug.search.value, '');
@@ -2175,7 +2603,10 @@ async function verifyStore(environment) {
         requests.push({ id, signal });
         assert.deepEqual(action_ids, ['view_rule_v2', 'manage_rule_v2', 'view_notify_team_v2']);
         const reply = action_ids.map(action_id => ({ action_id, is_allowed: id !== 32 }));
-        if (id === 31) return new Promise(resolve => { release = () => resolve(reply); });
+        if (id === 31)
+          return new Promise(resolve => {
+            release = () => resolve(reply);
+          });
         return reply;
       },
     },
@@ -2205,7 +2636,7 @@ async function verifyStore(environment) {
   await store.start(33, t, false);
   assert.equal(store.error, 'offline');
   assert.equal(store.data.groups.length, 0);
-  assert.equal(store.source.history, undefined);
+  assert.equal(typeof store.source.history, 'function');
   await store.start(34, t, true);
   assert.equal(store.access.view, true);
   assert.equal(store.access.manage, false);

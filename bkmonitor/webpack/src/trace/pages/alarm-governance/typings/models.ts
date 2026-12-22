@@ -252,8 +252,6 @@ export interface RuleTag {
 export interface Sample {
   /** 告警生效的动作类型列表；仅调整等级或标签时可为空 */
   actions: ActionType[];
-  /** 本次模拟所用的历史样本通知来源 */
-  assignMode: string[];
   /** 按降噪方向记录的压制原因 */
   blockedScopes: DebugAlertDTO['suppressed_noise_scopes'];
   /** 告警内容，缺失时为空串 */
@@ -262,16 +260,10 @@ export interface Sample {
   id: string;
   /** 本规则在该告警上完全被压制。部分生效的样本仍在生效列表，压制原因按动作或方向记录。 */
   inactive: boolean;
-  /** 样本关联的指标 */
-  metrics: NonNullable<DebugAlertDTO['metrics']>;
   /** 告警名称 */
   name: string;
   /** 降噪方向列表 */
   noiseScopes: NoiseScope[];
-  /** 模拟调整前的原始等级 */
-  originSeverity?: number;
-  /** 整条告警的最终裁决，缺失时不能推断是否阻断 */
-  result?: DebugAlertDTO['dispatch_result'];
   /** 调整后的等级，缺失时回退原始等级 */
   severity?: number;
   /** 按动作类型记录的压制原因 */
