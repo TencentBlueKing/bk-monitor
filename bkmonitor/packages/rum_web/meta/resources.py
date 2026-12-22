@@ -148,6 +148,16 @@ class DeleteApplicationResource(Resource):
         return True
 
 
+def _report_application_update_after_commit(app: Application) -> None:
+    """上报任务会回查应用，等事务提交后再读取更新人和更新时间。"""
+    from rum_web.tasks import RUMEvent, report_rum_application_event
+
+    on_commit(
+        lambda: report_rum_application_event.delay(app.bk_biz_id, app.application_id, rum_event=RUMEvent.APP_UPDATE),
+        robust=True,
+    )
+
+
 class StartDataSourceResource(Resource):
     class RequestSerializer(serializers.Serializer):
         bk_biz_id = serializers.IntegerField(label="业务ID")
@@ -170,13 +180,7 @@ class StartDataSourceResource(Resource):
         app.is_enabled = True
         app.save(update_fields=["data_status", "is_enabled", "update_user", "update_time"])
 
-        from rum_web.tasks import RUMEvent, report_rum_application_event
-
-        report_rum_application_event.delay(
-            app.bk_biz_id,
-            app.application_id,
-            rum_event=RUMEvent.APP_UPDATE,
-        )
+        _report_application_update_after_commit(app)
         return res
 
 
@@ -198,13 +202,7 @@ class StopDataSourceResource(Resource):
         app.is_enabled = False
         app.save(update_fields=["data_status", "is_enabled", "update_user", "update_time"])
 
-        from rum_web.tasks import RUMEvent, report_rum_application_event
-
-        report_rum_application_event.delay(
-            app.bk_biz_id,
-            app.application_id,
-            rum_event=RUMEvent.APP_UPDATE,
-        )
+        _report_application_update_after_commit(app)
         return res
 
 
@@ -423,15 +421,9 @@ class SetupApplicationResource(Resource):
 
         for processor in dict.fromkeys(need_handle_processors):
             processor.setup()
-        Application.objects.filter(application_id=app.application_id).update(update_user=get_global_user())
+        app.save(update_fields=["update_user", "update_time"])
 
-        from rum_web.tasks import RUMEvent, report_rum_application_event
-
-        report_rum_application_event.delay(
-            app.bk_biz_id,
-            app.application_id,
-            rum_event=RUMEvent.APP_UPDATE,
-        )
+        _report_application_update_after_commit(app)
         return Application.objects.get(application_id=app.application_id)
 
 
