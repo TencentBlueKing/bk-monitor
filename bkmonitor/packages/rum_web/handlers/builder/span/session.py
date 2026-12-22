@@ -19,8 +19,7 @@ class SessionSpanOverview(SpanOverview):
         *named("app_name"),
         NamedKeyValueItem("enter_url_template", _("入口页面")),
         NamedKeyValueItem("exit_url_template", _("退出页面")),
-        *SpanOverview.TIME_ITEMS,
-        *named("attributes.user.id", "resource.deployment.environment.name"),
+        *named("start_time", "end_time", "attributes.user.id", "resource.deployment.environment.name"),
     )
 
 

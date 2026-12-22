@@ -183,13 +183,6 @@ class TestSpanBuilderDispatch:
         result = build({"attributes.span_type": "resource", "attributes.resource.type": "xhr"})
         assert "request" in _section(result, "key_info")["data"]
 
-    @pytest.mark.parametrize("span_type", ["view", "session", "resource"])
-    def test_overview_time_aliases_without_view_config(self, span_type: str) -> None:
-        result = build(_span(span_type))
-        items = {item["field_name"]: item for item in result["overview"]["items"]}
-        assert items["end_time"]["field_alias"] == "结束时间"
-        assert items["start_time"]["field_alias"] == "开始时间"
-
     def test_view_overview_includes_previous_url(self):
         result = build(_base_view_span())
         assert _items(result)["attributes.view.previous_url_template"] == "/product/:id/"

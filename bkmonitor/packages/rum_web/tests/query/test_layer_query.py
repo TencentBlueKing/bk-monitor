@@ -70,6 +70,7 @@ COMPUTED = {
     "close_time",
     "duration",
     "start_time",
+    "end_time",
 }
 VIEW_RAW = {
     "attributes.view.id",
@@ -146,6 +147,11 @@ def test_field_catalog_matches_retained_table_without_uq(mode, expected_raw, exp
     assert all("supported_span_types" not in group for group in config["groups"])
     assert fields["duration"]["field_unit"] == "us"
     assert fields["close_time"]["field_display_type"] == "datetime"
+    assert fields["end_time"]["field_alias"] == "结束时间"
+    assert fields["end_time"]["field_type"] == "long"
+    assert fields["end_time"]["field_unit"] == "us"
+    assert fields["end_time"]["field_display_type"] == "datetime"
+    assert "end_time" in next(group["field_names"] for group in config["groups"] if group["name"] == "LIFECYCLE")
     assert fields["frustration_count"]["field_type"] == "long"
 
 
@@ -184,6 +190,21 @@ def test_list_collapses_before_pagination_and_does_not_filter_analysis_phase(que
     assert f"attributes.{mode}.phase" not in where
     assert "alice" in where and queries[0].query.raw_query_string == "hello"
     assert result[0][query.group_field] == "id1"
+
+
+@pytest.mark.parametrize("mode", ["session", "view"])
+@pytest.mark.parametrize("has_end_time", [False, True])
+def test_precomputed_end_time_uses_storage_capabilities(mode: str, has_end_time: bool) -> None:
+    handler = RumLevelHandlerFactory.create(mode, [target(mode)])
+    name = "end_time" if has_end_time else "max_end_time"
+    with patch.object(BaseQuery, "_query_info_fields", return_value=[{"field_name": name, "field_type": "long"}]):
+        config = handler.view_config(None, None)
+    field = next(item for item in config["fields"] if item["field_name"] == "end_time")
+    assert field["field_alias"] == "结束时间"
+    assert field["is_searchable"] is has_end_time
+    assert field["is_list"] is has_end_time
+    assert bool(field["supported_operations"]) is has_end_time
+    assert not field["is_agg"]
 
 
 @pytest.mark.parametrize("query_class, mode", [(SessionQuery, "session"), (ViewQuery, "view")])
@@ -620,6 +641,7 @@ def test_resource_to_uq_list_and_supplement(mocker, reverse):
     assert row["attributes.view.loading_type"] == "initial_load"
     assert row["attributes.view.url_template"] == "/home"
     assert row["start_time"] == 100 and row["duration"] == 800
+    assert row["end_time"] == 900
     assert row["action_count"] == 7 and row["trace_count"] == 2
     assert row["request_count"] == 3 and row["request_error_count"] == 2
     assert row["frustration_count"] == 2
@@ -1035,6 +1057,7 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
     assert origin["app_name"] == "test"
     assert origin["attributes"][f"{mode}.id"] == "business-id"
     assert origin["start_time"] == 1000
+    assert origin["end_time"] == 5000
     assert origin["duration"] == 4000
     assert origin["is_active"] is False
     assert origin["close_reason"] == "normal"
