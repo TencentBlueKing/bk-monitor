@@ -6,13 +6,13 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.test import APIRequestFactory
 
 from bkmonitor.iam import ActionEnum, ResourceEnum
-from rum_web.meta.resources import GetAccessInfoResource, GetMetaConfigInfoResource
+from rum_web.meta.resources import GetAccessInfoResource
 from rum_web.models.application import Application
 
 BK_BIZ_ID = 7
 
 
-def test_access_info_keeps_endpoints_out_of_business_metadata(settings, mocker):
+def test_access_info_returns_endpoints_and_access_guide(settings):
     settings.RUM_REPORT_ENDPOINTS = [
         {"endpoint": " https://collector.example.org/gateway/v1/rum/ ", "alias": " 主入口 "},
     ]
@@ -20,14 +20,10 @@ def test_access_info_keeps_endpoints_out_of_business_metadata(settings, mocker):
         "access_url": "https://docs.example.org/start",
         "func_introduction": "https://docs.example.org/intro",
     }
-    mocker.patch.object(GetMetaConfigInfoResource, "get_setup_config_value", return_value=1)
 
-    setup = GetMetaConfigInfoResource().request(bk_biz_id=BK_BIZ_ID)["setup"]
-    assert "endpoints" not in setup
-    assert setup["guide_url"] == {"access_url": settings.RUM_GUIDE_URLS["access_url"]}
     assert GetAccessInfoResource().request(bk_biz_id=BK_BIZ_ID) == {
         "endpoints": [{"endpoint": "https://collector.example.org/gateway", "alias": "主入口"}],
-        "guide_url": setup["guide_url"],
+        "guide_url": {"access_url": settings.RUM_GUIDE_URLS["access_url"]},
     }
 
 

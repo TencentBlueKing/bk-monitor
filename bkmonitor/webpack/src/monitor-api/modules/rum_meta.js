@@ -1,6 +1,5 @@
 import { request } from '../base';
 
-export const getMetaConfigInfo = request('POST', 'rum/meta/meta_info/meta_config_info/');
 export const listEsClusterGroups = request('GET', 'rum/meta/meta_info/list_cluster_groups/');
 export const createApplication = request('POST', 'rum/meta/application/create_application/');
 export const checkDuplicateAppName = request('POST', 'rum/meta/application/check_duplicate_app_name/');
@@ -23,7 +22,6 @@ export const queryRumTokenInfo = request('POST', 'rum/meta/application/query_rum
 export const storageFieldInfo = request('POST', 'rum/meta/application/storage_field_info/');
 
 export default {
-  getMetaConfigInfo,
   listEsClusterGroups,
   createApplication,
   checkDuplicateAppName,

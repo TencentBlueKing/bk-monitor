@@ -8,7 +8,6 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-import json
 import copy
 from typing import Any
 from urllib.parse import urlsplit
@@ -31,20 +30,16 @@ from constants.common import DEFAULT_TENANT_ID
 from constants.data_source import ApplicationsResultTableLabel
 from constants.rum import TelemetryDataType
 from core.drf_resource import Resource, api, resource
-from monitor.models import ApplicationConfig
 from monitor_web.constants import AlgorithmType
 from monitor_web.scene_view.resources.base import PageListResource
 from monitor_web.scene_view.table_format import StringTableFormat
 from monitor_web.strategies.user_groups import get_or_create_ops_notice_group
 from rum_web.constants import (
     ASYNC_COLUMN_CHOICES,
-    BizConfigKey,
     DEFAULT_NO_DATA_PERIOD,
-    DefaultSetupConfig,
     NODATA_ERROR_STRATEGY_CONFIG_KEY,
     DataStatus,
     RUM_APPLICATION_DEFAULT_METRIC,
-    RUM_WEB_CLIENT_CHOICES,
 )
 from rum_web.handlers.service_handler import ServiceHandler
 from rum_web.handlers.backend_data_handler import telemetry_handler_registry
@@ -261,10 +256,6 @@ class GetApplicationInfoByAppNameResource(ApiAuthResource):
         return application
 
 
-def _get_guide_urls() -> dict[str, str]:
-    return {"access_url": settings.RUM_GUIDE_URLS.get("access_url", "")}
-
-
 _validate_report_url = URLValidator(schemes=["http", "https"])
 
 
@@ -309,7 +300,10 @@ class GetAccessInfoResource(Resource):
         guide_url = GuideUrlSerializer(label="接入文档链接")
 
     def perform_request(self, validated_request_data: dict[str, Any]) -> dict[str, Any]:
-        return {"endpoints": _get_report_endpoints(), "guide_url": _get_guide_urls()}
+        return {
+            "endpoints": _get_report_endpoints(),
+            "guide_url": {"access_url": settings.RUM_GUIDE_URLS.get("access_url", "")},
+        }
 
 
 class QueryRumTokenInfoResource(Resource):
@@ -699,58 +693,6 @@ class ListApplicationAsyncResource(AsyncColumnsListResource):
             validate_data=validate_data, app_mapping=application_mapping, metric_data=cache_metric_data
         )
         return self.get_async_data(res, validate_data["column"])
-
-
-class GetMetaConfigInfoResource(Resource):
-    """RUM 元信息配置"""
-
-    class RequestSerializer(serializers.Serializer):
-        bk_biz_id = serializers.IntegerField(label="业务ID")
-
-    def get_setup_config_value(self, key: str, bk_biz_id, default=None):
-        """从 ApplicationConfig 表查询业务级配置"""
-        obj = ApplicationConfig.objects.filter(cc_biz_id=bk_biz_id, key=key).first()
-        if obj:
-            return json.loads(obj.value)["_data"]
-        return default
-
-    def setup(self, bk_biz_id):
-        return {
-            "guide_url": _get_guide_urls(),
-            "index_prefix_name": f"{bk_biz_id}_bkrum_",  # 需要按实际确认
-            "es_retention_days": {
-                "default": DefaultSetupConfig.DEFAULT_ES_RETENTION_DAYS,
-                "default_es_max": self.get_setup_config_value(
-                    BizConfigKey.DEFAULT_ES_RETENTION_DAYS_MAX,
-                    bk_biz_id,
-                    DefaultSetupConfig.DEFAULT_ES_RETENTION_DAYS_MAX,
-                ),
-                "private_es_max": self.get_setup_config_value(
-                    BizConfigKey.PRIVATE_ES_RETENTION_DAYS_MAX,
-                    bk_biz_id,
-                    DefaultSetupConfig.PRIVATE_ES_RETENTION_DAYS_MAX,
-                ),
-            },
-            "es_number_of_replicas": {
-                "default": DefaultSetupConfig.DEFAULT_ES_NUMBER_OF_REPLICAS,
-                "default_es_max": self.get_setup_config_value(
-                    BizConfigKey.DEFAULT_ES_NUMBER_OF_REPLICAS_MAX,
-                    bk_biz_id,
-                    DefaultSetupConfig.DEFAULT_ES_NUMBER_OF_REPLICAS_MAX,
-                ),
-                "private_es_max": self.get_setup_config_value(
-                    BizConfigKey.PRIVATE_ES_NUMBER_OF_REPLICAS_MAX,
-                    bk_biz_id,
-                    DefaultSetupConfig.PRIVATE_ES_NUMBER_OF_REPLICAS_MAX,
-                ),
-            },
-        }
-
-    def perform_request(self, validated_request_data):
-        return {
-            "client_type_options": RUM_WEB_CLIENT_CHOICES,
-            "setup": self.setup(validated_request_data["bk_biz_id"]),
-        }
 
 
 class GetStorageInfoResource(Resource):
