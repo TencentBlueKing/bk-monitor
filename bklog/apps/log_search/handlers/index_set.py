@@ -1934,6 +1934,11 @@ class BaseIndexSetHandler:
         删除索引集
         :param index_set_obj: 索引集对象
         """
+        if index_set_obj.is_group:
+            from apps.log_search.handlers.index_group import IndexGroupHandler
+
+            return IndexGroupHandler(index_set_obj.index_set_id).delete_index_group()
+
         self.index_set_obj = index_set_obj
 
         self.pre_delete()

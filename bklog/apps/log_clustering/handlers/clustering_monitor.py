@@ -48,7 +48,6 @@ from apps.log_clustering.constants import (
     DEFAULT_SCENARIO,
     DEFAULT_TIME_FIELD,
     GROUP_COUNT_NOTICE_TEMPLATE,
-    GROUP_PATTERN_NOTICE_TEMPLATE,
     DETECTS,
     ITEM_NAME_CLUSTERING,
     ITEM_NAME_NEW_CLASS,
@@ -727,15 +726,22 @@ class ClusteringMonitorHandler:
         binding = remark_obj
         if self.is_group:
             # 备注和负责人在业务内共享，组策略及其通知组独立归属。
-            binding = SignatureStrategySettings.objects.filter(
+            bindings = SignatureStrategySettings.origin_objects.filter(
                 index_set_id=self.index_set_id, strategy_type=StrategiesType.PATTERN_STRATEGY, remark_id=remark_obj.id
-            ).first() or SignatureStrategySettings(
-                index_set_id=self.index_set_id,
-                strategy_type=StrategiesType.PATTERN_STRATEGY,
-                remark_id=remark_obj.id,
-                bk_biz_id=self.bk_biz_id,
-                signature=params["signature"],
             )
+            binding = bindings.order_by("is_deleted", "-id").first()
+            if not binding or binding.is_deleted:
+                if not params["strategy_enabled"]:
+                    return {"strategy_id": None}
+                # 退场只删除策略，重新接入时复用原通知组，避免同名创建失败。
+                binding = SignatureStrategySettings(
+                    index_set_id=self.index_set_id,
+                    strategy_type=StrategiesType.PATTERN_STRATEGY,
+                    remark_id=remark_obj.id,
+                    bk_biz_id=self.bk_biz_id,
+                    signature=params["signature"],
+                    notice_group_id=binding.notice_group_id if binding else 0,
+                )
 
         if binding.strategy_id:
             conditions = [{"key": "strategy_id", "value": [binding.strategy_id]}]
@@ -844,7 +850,6 @@ class ClusteringMonitorHandler:
                 PatternHandler.sync_notice_owners(binding.notice_group_id, self.bk_biz_id, remark_obj.owners)
             user_groups = [binding.notice_group_id]
 
-        message_template = GROUP_PATTERN_NOTICE_TEMPLATE if self.is_group else PATTERN_MONITOR_MSG_BY_SWITCH
         notice = {
             "config_id": 0,
             "user_groups": user_groups,
@@ -863,17 +868,17 @@ class ClusteringMonitorHandler:
                 "template": [
                     {
                         "signal": "abnormal",
-                        "message_tmpl": message_template,
+                        "message_tmpl": PATTERN_MONITOR_MSG_BY_SWITCH,
                         "title_tmpl": "{{business.bk_biz_name}} - {{alarm.name}}{{alarm.display_type}}",
                     },
                     {
                         "signal": "recovered",
-                        "message_tmpl": message_template,
+                        "message_tmpl": PATTERN_MONITOR_MSG_BY_SWITCH,
                         "title_tmpl": "{{business.bk_biz_name}} - {{alarm.name}}{{alarm.display_type}}",
                     },
                     {
                         "signal": "closed",
-                        "message_tmpl": message_template,
+                        "message_tmpl": PATTERN_MONITOR_MSG_BY_SWITCH,
                         "title_tmpl": "{{business.bk_biz_name}} - {{alarm.name}}{{alarm.display_type}}",
                     },
                 ],

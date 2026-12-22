@@ -5,9 +5,15 @@ from django.core.management import call_command
 
 from django.test import TestCase
 from django.utils import timezone
+from jinja2 import Environment
 
 from apps.exceptions import CreateOrUpdateLogRouterException, ValidationError
-from apps.log_clustering.constants import QUIX_CLUSTERED_LOG_AGG_CONDITION, StrategiesType
+from apps.log_clustering.constants import (
+    NEW_SERIES_NOTICE_TEMPLATE,
+    PATTERN_MONITOR_MSG_BY_SWITCH,
+    QUIX_CLUSTERED_LOG_AGG_CONDITION,
+    StrategiesType,
+)
 from apps.log_clustering.exceptions import ClusteringOwnersNotExistException
 from apps.log_clustering.handlers.clustering_monitor import ClusteringMonitorHandler
 from apps.log_clustering.handlers.group import GroupClusteringContext, sync_group_clustering_routes
@@ -135,6 +141,24 @@ class TestGroupClustering(TestCase):
         self.group.refresh_from_db()
         self.assertEqual(self.group.query_alias_settings, aliases)
 
+    @patch("apps.log_search.handlers.index_set.user_operation_record.delay")
+    @patch("apps.log_clustering.tasks.group.sync_group_routes.delay", side_effect=sync_group_clustering_routes)
+    @patch("apps.log_clustering.handlers.group.TransferApi")
+    @patch("apps.log_clustering.handlers.quix.cleanup.MonitorApi")
+    def test_generic_delete_cleans_group_only(self, monitor, api, delay, record):
+        GroupPatternHandler(self.group, {}).update_group_fields(["host"])
+        SignatureStrategySettings.objects.create(index_set_id=10, bk_biz_id=2, strategy_id=4)
+        with self.captureOnCommitCallbacks(execute=True):
+            IndexSetHandler(10).delete()
+            delay.assert_not_called()
+        record.assert_called_once()
+        delay.assert_called_once_with(10)
+        monitor.delete_alarm_strategy_v3.assert_called_once_with(params={"bk_biz_id": 2, "ids": [4]})
+        self.assertEqual(api.clean_log_router.call_count, 4)
+        self.assertFalse(ClusteringConfig.objects.filter(index_set_id=10).exists())
+        self.assertFalse(LogIndexSetData.objects.filter(index_set_id=10).exists())
+        self.assertTrue(LogIndexSet.objects.filter(index_set_id=1).exists())
+
     @patch("apps.log_clustering.handlers.group.TransferApi")
     @patch("apps.log_clustering.handlers.quix.cleanup.MonitorApi")
     def test_transition_defers_cleanup_then_only_removes_group_bindings(self, monitor, api):
@@ -187,6 +211,24 @@ class TestGroupClustering(TestCase):
             template = params["notice"]["config"]["template"][0]["message_tmpl"]
             self.assertIn("alarm.log_related_fields", template)
             self.assertNotIn("json.loads", template)
+            if key == StrategiesType.NEW_CLS_strategy:
+                self.assertEqual(template, NEW_SERIES_NOTICE_TEMPLATE)
+            else:
+                rendered = (
+                    Environment()
+                    .from_string(template)
+                    .render(
+                        content={},
+                        strategy=SimpleNamespace(items=[SimpleNamespace(query_configs=[{"agg_interval": 60}])]),
+                        alarm={
+                            "bkm_info": {"alert_msg": "突增"},
+                            "current_value": 8,
+                            "log_related_fields": {"log": "x" * 1025},
+                        },
+                    )
+                )
+                self.assertIn("**内容:** 日志聚类检测到异常, 异常类型: 突增, 近 1 分钟出现次数 (8)", rendered)
+                self.assertIn("**日志示例:** " + "x" * 1021 + "...", rendered)
         config = ClusteringConfig.objects.get(index_set_id=10)
         self.assertTrue(config.is_group and config.new_cls_strategy_enable and config.normal_strategy_enable)
         self.assertFalse(config.signature_enable or config.access_finished)
@@ -203,6 +245,8 @@ class TestGroupClustering(TestCase):
         handler.set_clustering_owner({**params, "owners": ["first"]})
         strategy = ClusteringMonitorHandler(10)
         strategy.create_or_update_pattern_strategy({**params, "strategy_enabled": True})
+        notice = monitor.save_alarm_strategy_v3.call_args.kwargs["params"]["notice"]
+        self.assertEqual([t["message_tmpl"] for t in notice["config"]["template"]], [PATTERN_MONITOR_MSG_BY_SWITCH] * 3)
         remark = ClusteringRemark.objects.get()
         self.assertFalse(remark.strategy_id)
         binding = SignatureStrategySettings.objects.get()
@@ -218,6 +262,19 @@ class TestGroupClustering(TestCase):
         strategy.create_or_update_pattern_strategy({**params, "strategy_enabled": True})
         sync.assert_called_with(6, 2, ["third"])
         self.assertEqual(create.call_count, 1)
+
+        self.enterContext(patch("apps.log_clustering.handlers.group.TransferApi"))
+        self.enterContext(patch("apps.log_clustering.handlers.quix.cleanup.MonitorApi"))
+        LogClusteringRuntime.objects.update(phase="stopped")
+        sync_group_clustering_routes(10)
+        handler.set_clustering_owner({**params, "owners": ["fourth"]})
+        LogClusteringRuntime.objects.update(phase="running")
+        monitor.save_alarm_strategy_v3.return_value = {"id": 7}
+        ClusteringMonitorHandler(10).create_or_update_pattern_strategy({**params, "strategy_enabled": True})
+        self.assertNotIn("id", monitor.save_alarm_strategy_v3.call_args.kwargs["params"])
+        self.assertEqual(SignatureStrategySettings.objects.get().strategy_id, 7)
+        sync.assert_called_with(6, 2, ["fourth"])
+        create.assert_called_once()
 
     @patch(
         "apps.log_unifyquery.handler.mapping.UnifyQueryMappingHandler.get_all_fields_by_index_id", return_value=([], [])
