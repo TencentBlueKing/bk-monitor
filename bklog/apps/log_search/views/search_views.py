@@ -436,7 +436,8 @@ class SearchViewSet(APIViewSet):
 
             if GroupClusteringContext(index_set).runtimes:
                 apply_query_scope(index_set, data, request)
-                return Response(result_query(index_set_id, GROUP_QUERY_CONFIG, data).search())
+                query_handler = result_query(index_set_id, GROUP_QUERY_CONFIG, data, allow_partial_results=True)
+                return Response(query_handler.search())
         if signature_filter or "__dist_05" in (data.get("keyword") or ""):
             runtime = get_query_runtime(index_set_id)
             if runtime and (signature_filter or runtime.is_bkdata):

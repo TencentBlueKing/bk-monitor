@@ -103,6 +103,7 @@ class GroupClusteringContext:
             "is_group": True,
             "access_finished": bool(self.runtimes),
             "signature_enable": bool(self.runtimes),
+            "placeholder_analysis_supported": False,
             "group_fields": config.group_fields or [],
             "group_summary": self.summary(),
             "new_cls_strategy_enable": config.new_cls_strategy_enable,

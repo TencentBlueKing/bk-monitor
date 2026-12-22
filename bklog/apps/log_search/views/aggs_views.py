@@ -188,7 +188,8 @@ class AggsViewSet(APIViewSet):
             group = LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).first()
             if group and GroupClusteringContext(group).runtimes:
                 apply_query_scope(group, data, request)
-                return Response(result_query(index_set_id, GROUP_QUERY_CONFIG, data).date_histogram())
+                query_handler = result_query(index_set_id, GROUP_QUERY_CONFIG, data, allow_partial_results=True)
+                return Response(query_handler.date_histogram())
         data["index_set_ids"] = [index_set_id]
         query_handler = UnifyQueryFieldHandler(data, allow_partial_results=True)
         return Response(query_handler.date_histogram())

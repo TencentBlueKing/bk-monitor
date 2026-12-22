@@ -111,7 +111,7 @@ def signature_condition(field):
     return field in (SIGNATURE_FIELD, QUIX_SIGNATURE_FIELD) or field.startswith("__dist_")
 
 
-def result_query(index_set_id, config, params):
+def result_query(index_set_id, config, params, *, allow_partial_results=False):
     threshold = config["distance_threshold"]
     params = deepcopy(params)
     params["addition"] = params.get("addition") or []
@@ -122,7 +122,7 @@ def result_query(index_set_id, config, params):
                 raise ValidationError("签名过滤条件与生效的聚类档位不一致")
         if signature_condition(field):
             condition["field"] = SIGNATURE_FIELD
-    return ClusteredLogQuery({**params, "index_set_ids": [index_set_id]})
+    return ClusteredLogQuery({**params, "index_set_ids": [index_set_id]}, allow_partial_results=allow_partial_results)
 
 
 class ClusteredLogQuery(UnifyQueryPatternHandler):
@@ -339,21 +339,29 @@ def fill_origin_logs(handler, rows, config, extract):
     for row in rows:
         groups[tuple(row["group"])].append(row)
     for group, group_rows in groups.items():
+        filters = handler._query.get("addition", []) + [
+            {"field": key, "operator": "is", "value": [value]} for key, value in zip(handler._group_by, group)
+        ]
         for batch in handler._chunk_values(group_rows, 500):
-            addition = [
-                {"field": key, "operator": "is", "value": [value]} for key, value in zip(handler._group_by, group)
-            ]
-            addition.append(
-                {"field": SIGNATURE_FIELD, "operator": "is one of", "value": [r["signature"] for r in batch]}
-            )
-            params = {**handler._query, "addition": handler._query.get("addition", []) + addition}
-            query = result_query(handler._index_set_id, config, params)
-            request = {**query.base_dict, "limit": len(batch)}
-            request["query_list"][0]["collapse"] = {"field": SIGNATURE_FIELD}
-            hits = query._deal_query_result(query.query_ts_raw(request))["origin_log_list"]
             samples = {}
-            for hit in hits:
-                key = hit.get(QUIX_SIGNATURE_FIELD) or hit.get(SIGNATURE_FIELD)
-                samples[key] = extract(hit)
+            pending = [row["signature"] for row in batch]
+            while pending:
+                condition = {"field": SIGNATURE_FIELD, "operator": "is one of", "value": pending}
+                params = {**handler._query, "addition": [*filters, condition]}
+                query = result_query(handler._index_set_id, config, params)
+                request = {**query.base_dict, "limit": len(pending)}
+                request["query_list"][0]["collapse"] = {"field": SIGNATURE_FIELD}
+                hits = query._deal_query_result(query.query_ts_raw(request))["origin_log_list"]
+                found = set()
+                for hit in hits:
+                    key = hit.get(QUIX_SIGNATURE_FIELD) or hit.get(SIGNATURE_FIELD)
+                    found.add(key)
+                    if key not in samples and (sample := extract(hit)):
+                        samples[key] = sample
+                # 各路分别折叠后，重复签名可能挤掉其他签名。仅补查本轮未返回的签名。
+                missing = [key for key in pending if key not in found]
+                if len(hits) < len(pending) or len(missing) == len(pending):
+                    break
+                pending = missing
             for row in batch:
                 row["origin_log"] = samples.get(row["signature"], "")

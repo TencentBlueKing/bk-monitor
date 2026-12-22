@@ -1636,7 +1636,13 @@ class IndexSetHandler(APIModel):
             self.data.query_alias_settings = alias_settings
             self.data.save()
             if self.data.is_group:
-                BaseIndexSetHandler.schedule_sync_router_by_ids([self.index_set_id])
+                try:
+                    BaseIndexSetHandler.sync_router(self.data, raise_exception=True)
+                except PlatformIndexRouterSyncException as exc:
+                    reason = _("索引组 [ID:{index_set_id}] 别名下发失败，请重试").format(index_set_id=self.index_set_id)
+                    raise CreateOrUpdateLogRouterException(
+                        CreateOrUpdateLogRouterException.MESSAGE.format(reason=reason)
+                    ) from exc
                 return {"index_set_id": self.index_set_id}
             objs = self.data.get_log_index_set_data()
             collector_rts = list(CollectorConfig.objects.filter(is_nanos=True).values_list("table_id", flat=True))
