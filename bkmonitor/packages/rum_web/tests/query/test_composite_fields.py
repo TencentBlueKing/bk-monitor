@@ -54,6 +54,26 @@ def test_span_field_aliases():
     assert aliases["attributes.action.target.height"] == "操作元素高度"
 
 
+def test_network_quality_preserves_raw_values_and_hover():
+    fields = {field["field_name"]: field for field in view_config("span")["fields"]}
+    quality = fields["attributes.network.effective_type"]
+    assert quality["option_values"] == [{"value": value, "alias": value} for value in ("slow-2g", "2g", "3g", "4g")]
+    assert quality["extra_config"]["hover"]
+    assert any(item["alias"] != item["value"] for item in fields["attributes.network.status"]["option_values"])
+
+
+def test_error_source_precedes_optional_code_location():
+    fields = {field["field_name"]: field for field in view_config("span")["fields"]}
+    source, location = fields["attributes.error.source"]["extra_config"]["composite"]["sections"]
+    assert source["items"] == [{"field_name": "attributes.error.source"}]
+    assert [item["field_name"] for item in location["items"]] == [
+        "attributes.code.filepath",
+        "attributes.code.lineno",
+        "attributes.code.column",
+    ]
+    assert location["separator"] == ":"
+
+
 @pytest.mark.parametrize(
     "mode, precomputed", [("span", False), ("view", False), ("view", True), ("session", False), ("session", True)]
 )
