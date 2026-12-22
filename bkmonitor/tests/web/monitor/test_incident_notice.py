@@ -149,3 +149,22 @@ class TestIncidentNoticeTemplates(SimpleTestCase):
                     content = get_template(template_name).render(context)
                     self.assertNotIn("降噪配置", content)
                     self.assertIn("分析过程", content)
+
+
+class TestIncidentImContentLimit(SimpleTestCase):
+    @override_settings(NOTICE_MESSAGE_MAX_LENGTH={"rtx": 4000})
+    def test_rtx_preserves_incident_diagnosis_link(self):
+        from bkmonitor.utils.send import IncidentSender, Sender
+        from constants.action import NoticeWay
+
+        content = "长" * 1500 + "[详情](https://example.invalid/detail)"
+        self.assertEqual(IncidentSender.get_notice_content(NoticeWay.RTX, content), content)
+        self.assertEqual(Sender.get_content_limit(NoticeWay.RTX), 4000)
+
+    @override_settings(NOTICE_MESSAGE_MAX_LENGTH={"rtx": 4000, "qy_weixin": 512, "mail": 256})
+    def test_explicit_personal_and_other_channel_limits_are_preserved(self):
+        from bkmonitor.utils.send import IncidentSender
+        from constants.action import NoticeWay
+
+        self.assertEqual(IncidentSender.get_content_limit(NoticeWay.RTX), 512)
+        self.assertEqual(IncidentSender.get_content_limit(NoticeWay.MAIL), 256)
