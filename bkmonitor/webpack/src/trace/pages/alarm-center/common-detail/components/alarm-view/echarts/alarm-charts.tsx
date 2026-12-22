@@ -66,12 +66,10 @@ const FAILURE_VIEW_MONITOR_CHARTS_KEY = 'FailureViewMonitorCharts';
 const ANOMALY_COLOR = '#E71818';
 /** 事件散点图颜色 */
 const EVENT_SCATTER_COLOR = '#49C4CC';
-/** 告警视图当前曲线颜色，对齐设计稿紫色 */
-const ALARM_SERIES_CURRENT_COLOR = '#B3A4DE';
-/** 周对比曲线颜色，对齐设计稿橙色 */
-const ALARM_SERIES_WEEK_COMPARE_COLOR = '#EEB962';
-/** 天对比曲线颜色，对齐设计稿绿色 */
-const ALARM_SERIES_DAY_COMPARE_COLOR = '#ADD38C';
+/** 沿用设计稿的当前、周、天配色顺序，加深主色以提高细线在告警时段底色上的对比度。 */
+const ALARM_SERIES_CURRENT_COLOR = '#C45A00';
+const ALARM_SERIES_WEEK_COMPARE_COLOR = '#6636D9';
+const ALARM_SERIES_DAY_COMPARE_COLOR = '#007A50';
 /** 其他对比偏移及同偏移多曲线备用色，避开主色、异常点、事件散点和告警等级色 */
 const ALARM_SERIES_EXTRA_COMPARE_COLORS = ['#689DF3', '#BA43A9', '#1F78C1', '#705DA0', '#CCA300'];
 
