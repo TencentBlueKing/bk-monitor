@@ -40,11 +40,10 @@ POST /rum/meta/application/access_info/
 
 接口从全局配置 `RUM_GUIDE_URLS` 读取以下同名字段。`func_introduction`（产品白皮书）仅用于业务介绍页。
 
-| 参数名称             | 类型   | 描述     |
-|----------------------|--------|----------|
-| `access_url`         | String | 接入指引 |
-| `best_practice`      | String | 最佳实践 |
-| `metric_description` | String | 指标说明 |
+| 参数名称        | 类型   | 描述     |
+|-----------------|--------|----------|
+| `access_url`    | String | 接入指引 |
+| `best_practice` | String | 最佳实践 |
 
 ```json
 {
@@ -54,8 +53,7 @@ POST /rum/meta/application/access_info/
   ],
   "guide_url": {
     "access_url": "https://docs.example.org/start",
-    "best_practice": "",
-    "metric_description": ""
+    "best_practice": ""
   }
 }
 ```

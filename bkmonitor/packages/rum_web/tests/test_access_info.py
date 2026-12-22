@@ -28,7 +28,6 @@ def test_access_info_keeps_endpoints_out_of_business_metadata(settings, mocker):
     assert setup["guide_url"] == {
         "access_url": settings.RUM_GUIDE_URLS["access_url"],
         "best_practice": settings.RUM_GUIDE_URLS["best_practice"],
-        "metric_description": "",
     }
     assert GetAccessInfoResource().request(APP) == {
         "endpoints": [{"endpoint": "https://collector.example.org/gateway", "alias": "主入口"}],

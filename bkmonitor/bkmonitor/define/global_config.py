@@ -971,7 +971,7 @@ STANDARD_CONFIGS = OrderedDict(
             "RUM_GUIDE_URLS",
             slz.DictField(
                 label=_("RUM 文档链接"),
-                default={"access_url": "", "func_introduction": "", "best_practice": "", "metric_description": ""},
+                default={"access_url": "", "func_introduction": "", "best_practice": ""},
             ),
         ),
         # RUM新版灰度配置
