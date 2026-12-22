@@ -48,6 +48,6 @@ def set_response_code(span: Span, code: Any) -> None:
     if code is None or code == "":
         return
     if not isinstance(code, bool) and INTEGER_CODE_PATTERN.fullmatch(str(code)):
-        span.set_attribute("http.response.code", code)
+        span.set_attribute("http.response.code", int(code))
     else:
         span.set_attribute("http.response.code_text", str(code)[:MAX_CODE_TEXT_SIZE])

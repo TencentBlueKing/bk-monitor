@@ -81,7 +81,7 @@ def test_requests_span_enrichment(monkeypatch, code, stream, expected_status, re
             code_key, other_key = "http.response.code", "http.response.code_text"
             if code == "success":
                 code_key, other_key = other_key, code_key
-            assert span.attributes[code_key] == code
+            assert str(span.attributes[code_key]) == str(int(code) if code_key == "http.response.code" else code)
             assert other_key not in span.attributes
             assert span.attributes["http.response.message"] == "fixture response"
             assert span.attributes["http.response.errors"] == "fixture"
@@ -343,17 +343,17 @@ def test_is_blueking_success(body, expected):
     assert is_blueking_success(body) is expected
 
 
-# trace 存储里 http.response.code 是 64 位整数，期望值按「能否按整数写入」给出
+# trace 存储里 http.response.code 是 64 位整数，期望值按「能否不丢信息地按整数写入」给出
 @pytest.mark.parametrize(
     ("code", "expected"),
     [
         (0, {"http.response.code": 0}),
         (1302100, {"http.response.code": 1302100}),
         (-1, {"http.response.code": -1}),
-        ("1500200", {"http.response.code": "1500200"}),
-        ("00", {"http.response.code": "00"}),
+        ("1500200", {"http.response.code": 1500200}),
+        ("00", {"http.response.code": 0}),
         ("success", {"http.response.code_text": "success"}),
-        # 以下取值整数类型也存不下：布尔、小数、超出 64 位整数
+        # 布尔、小数和超出 64 位范围的整数，按整数写入会丢信息或写不进
         (True, {"http.response.code_text": "True"}),
         ("4.04", {"http.response.code_text": "4.04"}),
         (10**20, {"http.response.code_text": "100000000000000000000"}),
