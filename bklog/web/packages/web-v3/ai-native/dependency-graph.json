@@ -5244,24 +5244,24 @@
       "kind": "service-call"
     },
     {
+      "from": "features/cleaning/current/clean-template/list.tsx",
+      "to": "features/cleaning/services/clean.ts",
+      "kind": "service-call"
+    },
+    {
+      "from": "features/cleaning/current/clean-template/list.tsx",
+      "to": "features/cleaning/services/clean.ts",
+      "kind": "service-call"
+    },
+    {
+      "from": "features/cleaning/current/clean-template/list.tsx",
+      "to": "features/cleaning/services/clean.ts",
+      "kind": "service-call"
+    },
+    {
       "from": "features/cleaning/current/clean-template/sync-slider.tsx",
       "to": "shared/ui/log-drawer.ts",
       "kind": "module"
-    },
-    {
-      "from": "features/cleaning/current/clean-template/list.tsx",
-      "to": "features/cleaning/services/clean.ts",
-      "kind": "service-call"
-    },
-    {
-      "from": "features/cleaning/current/clean-template/list.tsx",
-      "to": "features/cleaning/services/clean.ts",
-      "kind": "service-call"
-    },
-    {
-      "from": "features/cleaning/current/clean-template/list.tsx",
-      "to": "features/cleaning/services/clean.ts",
-      "kind": "service-call"
     },
     {
       "from": "features/cleaning/current/clean-template/sync-slider.tsx",
@@ -25554,6 +25554,11 @@
       "kind": "type"
     },
     {
+      "from": "shared/composables/use-json-formatter.ts",
+      "to": "shared/composables/result-render-settings.ts",
+      "kind": "type"
+    },
+    {
       "from": "shared/composables/use-json-root.ts",
       "to": "shared/composables/use-json-formatter.ts",
       "kind": "module"
@@ -26350,6 +26355,11 @@
     },
     {
       "from": "shared/global/json-formatter.vue",
+      "to": "shared/composables/hooks-helper.ts",
+      "kind": "module"
+    },
+    {
+      "from": "shared/global/json-formatter.vue",
       "to": "app/state/store.type.ts",
       "kind": "module"
     },
@@ -26392,6 +26402,11 @@
       "from": "shared/global/json-view/index.ts",
       "to": "features/retrieval/core/marked-json.ts",
       "kind": "module"
+    },
+    {
+      "from": "shared/global/json-view/index.ts",
+      "to": "shared/composables/result-render-settings.ts",
+      "kind": "type"
     },
     {
       "from": "shared/global/match-mode/index.tsx",

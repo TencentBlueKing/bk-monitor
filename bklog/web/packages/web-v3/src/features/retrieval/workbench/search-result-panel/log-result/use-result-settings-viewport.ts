@@ -22,59 +22,159 @@ import { type Ref, watch } from 'vue';
 
 import type { ResultRenderSettings } from '@/shared/composables/result-render-settings';
 
+type RenderTask = () => void;
+const FRAME_BUDGET_MS = 6;
+
+// 整张表共用一个时间片。按行轮转，视口内没有待办时才消费上下缓冲区。
+function createRenderScheduler() {
+  const visible = new Set<RenderTask>();
+  const buffer = new Set<RenderTask>();
+  let frame: number | undefined;
+  let disposed = false;
+
+  const requestFlush = () => {
+    if (!disposed && frame === undefined && (visible.size || buffer.size)) {
+      frame = requestAnimationFrame(flush);
+    }
+  };
+  function flush() {
+    const deadline = performance.now() + FRAME_BUDGET_MS;
+    try {
+      do {
+        const lane = visible.size ? visible : buffer;
+        const run = lane.values().next().value;
+        if (!run) break;
+        lane.delete(run);
+        run();
+      } while (performance.now() < deadline);
+    } finally {
+      frame = undefined;
+      requestFlush();
+    }
+  }
+
+  function createQueue() {
+    const tasks = new Set<RenderTask>();
+    let lane: Set<RenderTask> | undefined;
+    const schedule = () => {
+      if (tasks.size && lane && !disposed) {
+        lane.add(run);
+        requestFlush();
+      }
+    };
+    function run() {
+      const task = tasks.values().next().value;
+      if (!task) return;
+      tasks.delete(task);
+      schedule();
+      task();
+    }
+    return {
+      add(task: RenderTask) {
+        tasks.add(task);
+        schedule();
+      },
+      delete(task: RenderTask) {
+        tasks.delete(task);
+        if (!tasks.size) lane?.delete(run);
+      },
+      update(inView: boolean, nearby: boolean) {
+        lane?.delete(run);
+        lane = inView ? visible : nearby ? buffer : undefined;
+        schedule();
+      },
+      dispose() {
+        lane?.delete(run);
+        lane = undefined;
+        tasks.clear();
+      },
+    };
+  }
+
+  return {
+    createQueue,
+    dispose() {
+      disposed = true;
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      visible.clear();
+      buffer.clear();
+    },
+  };
+}
+
 export function useResultSettingsViewport(settings: Readonly<Ref<ResultRenderSettings>>) {
   type ApplySettings = (snapshot: ResultRenderSettings) => void;
-  const rows = new Map<Element, ApplySettings>();
-  const visibleRows = new Set<ApplySettings>();
+  const scheduler = createRenderScheduler();
+  type Row = {
+    apply: ApplySettings;
+    queue: ReturnType<typeof scheduler.createQueue>;
+    visible: boolean;
+    nearby: boolean;
+  };
+  const rows = new Map<Element, Row>();
+  const active = new Set<Row>();
 
-  const updateVisibility = (entries: IntersectionObserverEntry[], applyOnEnter: boolean) => {
+  const updateVisibility = (entries: IntersectionObserverEntry[], key: 'visible' | 'nearby', applyOnEnter = true) => {
     // Only the last record for a row matters if it crossed the edge more than once.
-    const visibility = new Map<ApplySettings, boolean>();
+    const visibility = new Map<Row, boolean>();
     for (const { target, isIntersecting } of entries) {
-      const apply = rows.get(target);
-      if (apply) visibility.set(apply, isIntersecting);
+      const row = rows.get(target);
+      if (row) visibility.set(row, isIntersecting);
     }
-    for (const [apply, visible] of visibility) {
-      if (visible) {
-        const entering = !visibleRows.has(apply);
-        visibleRows.add(apply);
-        if (entering && applyOnEnter) apply(settings.value);
+    for (const [row, intersects] of visibility) {
+      row[key] = intersects;
+      row.queue.update(row.visible, row.nearby);
+      if (row.visible || row.nearby) {
+        const entering = !active.has(row);
+        active.add(row);
+        if (entering && applyOnEnter) row.apply(settings.value);
       } else {
-        visibleRows.delete(apply);
+        active.delete(row);
       }
     }
   };
 
-  // The implicit root accounts for clipping by all scroll ancestors, including embedded hosts.
+  // scrollMargin 同时扩展嵌套滚动容器的裁剪区域；旧浏览器忽略它时仍按真实视口渲染。
   const observer = typeof IntersectionObserver === 'undefined'
     ? undefined
-    : new IntersectionObserver(entries => updateVisibility(entries, true));
+    : new IntersectionObserver(entries => updateVisibility(entries, 'visible'));
+  const margins = { rootMargin: '160px 0px', scrollMargin: '160px 0px' };
+  const prefetch = observer && new IntersectionObserver(entries => updateVisibility(entries, 'nearby'), margins);
   const stop = watch(settings, snapshot => {
-    if (observer) updateVisibility(observer.takeRecords(), false);
-    for (const apply of visibleRows) apply(snapshot);
+    if (observer) updateVisibility(observer.takeRecords(), 'visible', false);
+    if (prefetch) updateVisibility(prefetch.takeRecords(), 'nearby', false);
+    for (const row of active) row.apply(snapshot);
   });
 
   return {
     settings,
-    observe(target: Element, apply: ApplySettings) {
-      rows.set(target, apply);
+    createQueue: scheduler.createQueue,
+    observe(target: Element, apply: ApplySettings, queue = scheduler.createQueue()) {
+      const row = { apply, queue, visible: !observer, nearby: false };
+      rows.set(target, row);
       if (observer) {
         observer.observe(target);
+        prefetch?.observe(target);
       } else {
-        visibleRows.add(apply);
+        queue.update(true, false);
+        active.add(row);
         apply(settings.value);
       }
       return () => {
         observer?.unobserve(target);
+        prefetch?.unobserve(target);
+        queue.dispose();
         rows.delete(target);
-        visibleRows.delete(apply);
+        active.delete(row);
       };
     },
     dispose() {
       stop();
       observer?.disconnect();
+      prefetch?.disconnect();
+      scheduler.dispose();
       rows.clear();
-      visibleRows.clear();
+      active.clear();
     },
   };
 }

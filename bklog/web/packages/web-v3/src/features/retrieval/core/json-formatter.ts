@@ -52,50 +52,28 @@ export default class JsonFormatter {
       this.timeoutId = null;
     }
 
-    // 创建新的 AbortController
     this.abortController = new AbortController();
+    void this.resetAfterClick(this.abortController.signal);
+  }
 
-    // 使用 scheduler 的 postTask 来延迟设置 isExpandNodeClick 为 false
-    // 以避免在展开节点时，快速点击其他节点导致展开节点的点击事件被触发
-    // 100ms 的延迟时间经验值，可以根据实际情况调整
-    // 使用 signal 来取消任务
+  private async resetAfterClick(signal: AbortSignal) {
+    const reset = () => {
+      if (!signal.aborted) this.isExpandNodeClick = false;
+    };
     if (window.scheduler?.postTask) {
       try {
-        window.scheduler.postTask(
-          () => {
-            try {
-              // 检查任务是否已被取消
-              if (!this.abortController?.signal.aborted) {
-                this.isExpandNodeClick = false;
-              }
-            } catch (error) {
-              console.warn('JsonFormatter: Error in postTask callback:', error);
-            }
-          },
-          {
-            priority: 'background',
-            delay: 100,
-            signal: this.abortController.signal,
-          },
-        );
+        // 连续展开/收起时，取消前一次 postTask 会异步拒绝，必须等待并识别原任务的信号。
+        await window.scheduler.postTask(reset, { priority: 'background', delay: 100, signal });
+        return;
       } catch (error) {
+        if (signal.aborted) return;
         console.warn('JsonFormatter: Error scheduling task:', error);
-        // 降级处理：直接使用 setTimeout
-        this.timeoutId = setTimeout(() => {
-          if (!this.abortController?.signal.aborted) {
-            this.isExpandNodeClick = false;
-          }
-          this.timeoutId = null;
-        }, 100);
       }
-    } else {
-      // 降级处理：使用 setTimeout 当 scheduler 不可用时
-      this.timeoutId = setTimeout(() => {
-        if (!this.abortController?.signal.aborted) {
-          this.isExpandNodeClick = false;
-        }
-        this.timeoutId = null;
-      }, 100);
     }
+
+    this.timeoutId = setTimeout(() => {
+      reset();
+      this.timeoutId = null;
+    }, 100);
   }
 }

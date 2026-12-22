@@ -106,7 +106,8 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   } from '../../platform/persistence/utils/retrieve-render-meta';
   import { clearWordSplitSourceCache } from '../composables/use-json-formatter';
   import useJsonRoot from '../composables/use-json-root';
-  import { resultRenderSettingsKey } from '../composables/result-render-settings';
+  import { resultRenderQueueKey, resultRenderSettingsKey } from '../composables/result-render-settings';
+  import { scheduleLayoutRead } from '../composables/hooks-helper';
 
   import { BK_LOG_STORAGE } from '../../app/state/store.type.ts';
   import RetrieveHelper, { RetrieveEvent } from '../../features/retrieval/retrieve-helper';
@@ -180,6 +181,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   const isResolved = ref(isRowIntersecting.value);
 
   const rowSettings = props.useRowSettings ? inject(resultRenderSettingsKey, undefined) : undefined;
+  const renderQueue = rowSettings ? inject(resultRenderQueueKey, undefined) : undefined;
   const isFormatDateField = computed(() => rowSettings ? rowSettings.value.formatDate : store.isFormatDate);
   const isWrap = computed(() => store.storage[BK_LOG_STORAGE.TABLE_LINE_IS_WRAP]);
   const isLimitExpandText = computed(() =>
@@ -690,17 +692,28 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   const onSegmentClick = (args: unknown) => {
     emit('menu-click', args);
   };
+  let measurePending = false;
+  let disposed = false;
   const scheduleSetIsOverflowY = () => {
-    nextTick(() => {
-      requestAnimationFrame(() => {
-        setIsOverflowY();
-      });
+    if (disposed || measurePending || (renderQueue && !hasRenderedOnce)) return;
+    measurePending = true;
+    scheduleLayoutRead(() => {
+      measurePending = false;
+      const element = refJsonFormatterCell.value as HTMLElement | undefined;
+      if (disposed || !element?.isConnected) return;
+      const { offsetHeight, scrollHeight } = element;
+      return () => {
+        if (disposed || refJsonFormatterCell.value !== element) return;
+        hasScrollY.value = offsetHeight > 0 && scrollHeight > offsetHeight;
+        syncLazyPaint(element, offsetHeight);
+      };
     });
   };
-  const { updateRootFieldOperator, refreshRootFields, setExpand, setEditor, destroy } = useJsonRoot({
+  const { updateRootFieldOperator, refreshRootFields, setExpand, destroy } = useJsonRoot({
     fields: fieldList.value,
     onSegmentClick,
     onSegmentRenderUpdate: scheduleSetIsOverflowY,
+    renderQueue,
   });
 
   /**
@@ -893,25 +906,25 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   );
 
   let needsFullUpdate = false;
-  let afterRenderTimer: ReturnType<typeof setTimeout>;
-  const flushRender = debounce(() => {
+  const render = () => {
     if (needsFullUpdate) {
       needsFullUpdate = false;
       updateRootFieldOperator(rootList.value as any, depth.value);
-      setEditor(depth.value);
     } else {
       refreshRootFields(rootList.value.filter(item => timeFieldNames.value.has(item.name)) as any, depth.value);
     }
     isResolved.value = true;
-    clearTimeout(afterRenderTimer);
-    afterRenderTimer = setTimeout(() => {
-      RetrieveHelper.highlightElement(refJsonFormatterCell.value);
-      hasRenderedOnce = true;
-      setIsOverflowY();
-    });
-  });
+    hasRenderedOnce = true;
+    scheduleSetIsOverflowY();
+  };
+  const deferredRender = debounce(render);
+  const flushRender = () => renderQueue ? renderQueue.add(render) : deferredRender();
+  const expandDepth = () => {
+    if (!needsFullUpdate) setExpand(depth.value);
+  };
   const debounceUpdate = () => {
     needsFullUpdate = true;
+    renderQueue?.delete(expandDepth);
     flushRender();
   };
 
@@ -946,7 +959,10 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
       return;
     }
 
-    element.style.setProperty('contain-intrinsic-size', `auto ${measuredHeight}px`);
+    const size = `auto ${measuredHeight}px`;
+    if (element.style.getPropertyValue('contain-intrinsic-size') !== size) {
+      element.style.setProperty('contain-intrinsic-size', size);
+    }
     isLazyPaintActive.value = true;
   };
 
@@ -961,18 +977,6 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
 
     isLazyPaintActive.value = false;
     (refJsonFormatterCell.value as HTMLElement | undefined)?.style?.removeProperty('contain-intrinsic-size');
-  };
-
-  const setIsOverflowY = () => {
-    const element = refJsonFormatterCell.value as HTMLElement | undefined;
-    if (!element) {
-      hasScrollY.value = false;
-      return;
-    }
-
-    const { offsetHeight, scrollHeight } = element;
-    hasScrollY.value = offsetHeight > 0 && scrollHeight > offsetHeight;
-    syncLazyPaint(element, offsetHeight);
   };
 
   /**
@@ -1177,8 +1181,9 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
   watch(
     () => [depth.value],
     () => {
-      if (rowSettings && needsFullUpdate) return;
-      setExpand(depth.value);
+      if (needsFullUpdate || !isResolved.value) return;
+      if (renderQueue) renderQueue.add(expandDepth);
+      else expandDepth();
     },
   );
 
@@ -1197,20 +1202,22 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
 
   const { addEvent } = useRetrieveEvent();
   addEvent(RetrieveEvent.RESULT_ROW_BOX_RESIZE, () => {
-    setIsOverflowY();
+    scheduleSetIsOverflowY();
     remeasureCollapseAnchor();
   });
 
   onMounted(() => {
-    setIsOverflowY();
+    scheduleSetIsOverflowY();
     if (canLazyPaint.value) {
       refJsonFormatterCell.value?.addEventListener('contentvisibilityautostatechange', handleContentVisibilityChange);
     }
   });
 
   onBeforeUnmount(() => {
-    flushRender.cancel();
-    clearTimeout(afterRenderTimer);
+    disposed = true;
+    deferredRender.cancel();
+    renderQueue?.delete(render);
+    renderQueue?.delete(expandDepth);
     refJsonFormatterCell.value?.removeEventListener('contentvisibilityautostatechange', handleContentVisibilityChange);
     unbindCollapseAnchor();
     destroy();
