@@ -118,10 +118,18 @@ class K8sInspectionClient:
         result_dict = object_to_dict(result)
         return list(getattr(result, "items", None) or result_dict.get("items") or [])
 
-    def list_pods(self, namespace: str | None = None, *, label_selector: str | None = None) -> list[Any]:
+    def list_pods(
+        self,
+        namespace: str | None = None,
+        *,
+        label_selector: str | None = None,
+        field_selector: str | None = None,
+    ) -> list[Any]:
         kwargs: dict[str, Any] = {"_request_timeout": K8S_API_TIMEOUT_SECONDS}
         if label_selector:
             kwargs["label_selector"] = label_selector
+        if field_selector:
+            kwargs["field_selector"] = field_selector
         if namespace:
             result = self.bcs.api_instance_core_v1.list_namespaced_pod(namespace=namespace, **kwargs)
         else:
