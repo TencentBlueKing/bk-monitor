@@ -2039,7 +2039,7 @@ POST /rum/search/timeline/
 | start_time | Number | 会话或 View 的开始时间，Unix 毫秒级时间戳 |
 | end_time   | Number | 会话或 View 的结束或观测截止时间，Unix 毫秒级时间戳 |
 | duration | Number | 会话或 View 的持续时长，单位毫秒 |
-| status | String | 会话或 View 的状态，见下表 |
+| status | String | 按 `session_id` 查询时表示会话状态，按 `view_id` 查询时表示该页面的状态，见下表 |
 | tree       | Array[Node]    | 节点树，顶层为 View 节点，按 `origin_data.start_time` 升序。按 `view_id` 查询时只有一个 View 节点 |
 | records    | Array[TimelineRecord] | 通过 `span_id` 关联节点。每项包含 `origin_data` 中的展示字段和可选的 `sections` |
 
@@ -2296,6 +2296,7 @@ View 的 `origin_data.start_time` 取同组 View 快照中最小的有效 `start
 | 时间 | `origin_data.start_time` | 微秒，展示为 `HH:mm:ss` |
 | 路由类型 | `origin_data.attributes.view.loading_type` | -- |
 | 停留时长 | `sections.key_info.data.duration.duration` | 微秒 |
+| 页面是否活跃 | `sections.key_info.data.duration.is_active` | 页面关闭或过期后为 `false` |
 | Vitals 值 | `sections.web_vitals.data.<metric>.attributes.vital.value` | `<metric>` 取 `ttfb`、`fcp`、`lcp`、`inp`、`cls` |
 | Vitals 评级 | `sections.web_vitals.data.<metric>.display.rating_config` | -- |
 | 加载时序 | `sections.loading_timing.data` | -- |
