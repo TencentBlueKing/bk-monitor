@@ -79,7 +79,6 @@ EXPECTED_FUTURE_INDEX = "v2_2_bklog_test_rotation_20241016_0"
 PAST_AVAILABLE_INDEX = "v2_2_bklog_test_rotation_20241015_0"
 PREFIX_COLLISION_TABLE_ID = "2_bklog.application"
 PREFIX_COLLISION_V2_INDEX = "v2_2_bklog_application_extra_20260915_0"
-PREFIX_COLLISION_V1_INDEX = "2_bklog_application_extra_20260915_0"
 VALID_V2_INDEX = "v2_2_bklog_application_20260915_0"
 VALID_V1_INDEX = "2_bklog_application_20260915_0"
 
@@ -109,28 +108,21 @@ def test_get_index_stats_filters_longer_v2_index_prefix(prefix_collision_es_stor
     )
 
 
-def test_get_index_stats_falls_back_to_v1_after_v2_prefix_collision(prefix_collision_es_storage):
-    valid_index_info = {"primaries": {"store": {"size_in_bytes": 1}}}
-    prefix_collision_es_storage.es_client.indices.stats.side_effect = [
-        {"indices": {PREFIX_COLLISION_V2_INDEX: {}}},
-        {"indices": {VALID_V1_INDEX: valid_index_info}},
-    ]
+def test_get_index_stats_ignores_v1_after_v2_prefix_collision(prefix_collision_es_storage):
+    prefix_collision_es_storage.es_client.indices.stats.return_value = {
+        "indices": {PREFIX_COLLISION_V2_INDEX: {}, VALID_V1_INDEX: {}},
+    }
 
-    index_info_map, index_version = prefix_collision_es_storage.get_index_stats()
-
-    assert index_version == "v1"
-    assert index_info_map == {VALID_V1_INDEX: valid_index_info}
-    assert prefix_collision_es_storage.es_client.indices.stats.call_args_list == [
-        mock.call(index=prefix_collision_es_storage.search_format_v2()),
-        mock.call(index=prefix_collision_es_storage.search_format_v1()),
-    ]
+    assert prefix_collision_es_storage.get_index_stats() == ({}, "")
+    prefix_collision_es_storage.es_client.indices.stats.assert_called_once_with(
+        index=prefix_collision_es_storage.search_format_v2()
+    )
 
 
 def test_current_index_info_treats_prefix_collisions_as_not_found(prefix_collision_es_storage):
-    prefix_collision_es_storage.es_client.indices.stats.side_effect = [
-        {"indices": {PREFIX_COLLISION_V2_INDEX: {}}},
-        {"indices": {PREFIX_COLLISION_V1_INDEX: {}}},
-    ]
+    prefix_collision_es_storage.es_client.indices.stats.return_value = {
+        "indices": {PREFIX_COLLISION_V2_INDEX: {}},
+    }
 
     with pytest.raises(elasticsearch5.NotFoundError):
         ESStorage.current_index_info.__wrapped__(prefix_collision_es_storage)
@@ -275,8 +267,13 @@ def test_strict_mode_ignores_diagnostic_alias_read_failure(es_storage, mock_es_c
 
 
 @pytest.mark.django_db(databases="__all__")
-def test_update_index_v2(es_storage, mock_es_client):
+def test_update_index_v2(es_storage, mock_es_client, mocker):
     # 测试超前索引能否正常删除
+    mocker.patch.object(es_storage, "refresh_from_db")
+    mock_es_client.indices.get_alias.return_value = {
+        PAST_AVAILABLE_INDEX: {"aliases": {EXPECTED_CURRENT_ALIAS: {}}},
+    }
+    mock_es_client.count.return_value = {"count": 1}
     mock_es_client.cluster.health.return_value = {
         "indices": {
             EXPECTED_FUTURE_INDEX: {"status": "green"},

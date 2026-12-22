@@ -38,8 +38,15 @@ resources = importlib.import_module(f"{PREFIX}.resources.resources")
 class TestTargetValues(unittest.TestCase):
     def make_storage(self, version=7, indices=None):
         client = Mock()
-        client.indices.get.return_value = {"events_a": {}, "events_b": {}} if indices is None else indices
-        return SimpleNamespace(es_client=client, index_name="events", es_version=version)
+        names = ["v2_events_20260101_0", "v2_events_20260101_1"] if indices is None else list(indices)
+        client.indices.get.return_value = dict.fromkeys(names, {})
+        return SimpleNamespace(
+            es_client=client,
+            index_name="events",
+            es_version=version,
+            need_create_index=True,
+            get_index_names=Mock(return_value=names),
+        )
 
     def test_composite_pages_exceed_terms_limit_and_preserve_cursor(self):
         instance = self.make_storage()
@@ -66,7 +73,7 @@ class TestTargetValues(unittest.TestCase):
         self.assertEqual(len(calls), 12)
         instance.es_client.indices.get.assert_not_called()
         for call in calls:
-            self.assertEqual(call["index"], "events*")
+            self.assertEqual(call["index"], ",".join(instance.get_index_names.return_value))
             self.assertEqual(
                 call["body"]["query"], {"range": {"event_time": {"gte": 100, "lte": 200, "format": "epoch_second"}}}
             )
@@ -107,12 +114,12 @@ class TestTargetValues(unittest.TestCase):
         instance = self.make_storage(indices={})
         self.assertEqual(storage.ESStorage.get_tag_values(instance, "target"), [])
         instance.es_client.search.assert_not_called()
-        instance.es_client.search.return_value = {"hits": {"hits": []}}
         self.assertEqual(storage.ESStorage.get_tag_values(instance, "target", 1, 2), [])
-        self.assertTrue(instance.es_client.search.call_args.kwargs["allow_no_indices"])
+        instance.es_client.search.assert_not_called()
         instance = self.make_storage()
         instance.es_client.search.return_value = {"aggregations": {"field_values": {"buckets": []}}}
         self.assertEqual(storage.ESStorage.get_tag_values(instance, "target", 1, 2), [])
+        self.assertTrue(instance.es_client.search.call_args.kwargs["allow_no_indices"])
 
     def test_invalid_storage_time_window(self):
         for start, end in ((1, None), (None, 2), (3, 2)):

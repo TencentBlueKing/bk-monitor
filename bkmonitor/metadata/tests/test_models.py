@@ -885,7 +885,7 @@ class TestDataSource:
         os.environ["BK_MONITOR_INFLUXDB_PORT"] = "5290"
         for index in range(2):
             host_name = f"BK_INFLUXDB_BKMONITORV3_IP{index}"
-            os.environ[host_name] = f"127.0.0.{index}"
+            os.environ[host_name] = f"127.0.0.{index + 1}"
 
         os.environ["BK_INFLUXDB_PROXY_HOST"] = "test.influxdb.name"
         os.environ["BK_INFLUXDB_PROXY_PORT"] = "10203"
@@ -906,9 +906,9 @@ class TestDataSource:
         assert models.InfluxDBClusterInfo.objects.filter(cluster_name="default").count() == 2
         assert models.InfluxDBHostInfo.objects.all().count() == 2
         ip0 = models.InfluxDBHostInfo.objects.get(host_name="INFLUXDB_IP0")
-        assert ip0.domain_name == "127.0.0.0"
+        assert ip0.domain_name == "127.0.0.1"
         ip1 = models.InfluxDBHostInfo.objects.get(host_name="INFLUXDB_IP1")
-        assert ip1.domain_name == "127.0.0.1"
+        assert ip1.domain_name == "127.0.0.2"
 
         # 判断cluster集群都存在
         assert (
@@ -1323,11 +1323,14 @@ class TestDataSource:
         """
         测试对es storage的新增，更新，清理逻辑
         """
-        now_datetime = datetime.datetime.utcnow()
+        now_datetime = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+        mocker.patch.object(models.ESStorage, "now", new_callable=mocker.PropertyMock, return_value=now_datetime)
 
         date_format = "%Y%m%d%H"
         now_datetime_str = now_datetime.strftime(date_format)
         # 将所有的创建操作mock为成功
+        mocker.patch("elasticsearch5.client.indices.IndicesClient.exists", return_value=False)
+        mocker.patch("metadata.models.ESStorage.is_index_ready", return_value=True)
         mock_es_create = mocker.patch("elasticsearch5.client.indices.IndicesClient.create", return_value=True)
 
         index_item = [{"indices": {"v2_index_test_2020070707_0": {"primaries": {"store": {"size_in_bytes": 566}}}}}]
@@ -1356,7 +1359,7 @@ class TestDataSource:
             index=f"v2_index_test_{now_datetime.strftime(new_es_storage.date_format)}_0",
             params={"request_timeout": 30},
         )
-        mock_es_stat.assert_called_once_with(f"v2_{new_es_storage.index_name}_*")
+        mock_es_stat.assert_called_once_with(index=f"v2_{new_es_storage.index_name}_*")
 
         mock_es_get_alias.assert_any_call(
             name=f"write_{now_datetime.strftime(new_es_storage.date_format)}_{new_es_storage.index_name}"
@@ -1377,22 +1380,24 @@ class TestDataSource:
                         }
                     },
                 ]
-            }
+            },
+            request_timeout=settings.METADATA_REQUEST_ES_TIMEOUT_SECONDS,
         )
         assert 2 == mock_es_update_alias.call_count
 
         # 测试更新逻辑
         # 调整mock的index大小，以触发分片
         new_es_storage.slice_size = 1
-        index_item = [
-            {"indices": {"v2_index_test_2020070707_0": {"primaries": {"store": {"size_in_bytes": 2147483648}}}}}
-        ]
+        new_es_storage.save(update_fields=["slice_size"])
+        index_item = {
+            "indices": {"v2_index_test_2020070707_0": {"primaries": {"store": {"size_in_bytes": 2147483648}}}}
+        }
 
         # 刷新create计数
         mock_es_create = mocker.patch("elasticsearch5.client.indices.IndicesClient.create", return_value=True)
 
         # mock成能够找到目标index的场景
-        mocker.patch("elasticsearch5.client.indices.IndicesClient.stats", side_effect=index_item)
+        mocker.patch("elasticsearch5.client.indices.IndicesClient.stats", return_value=index_item)
 
         # mock掉is_mapping_same,这里只判断mapping相同的场景
         mocker.patch("metadata.models.ESStorage.is_mapping_same", return_value=True)
@@ -1432,9 +1437,8 @@ class TestDataSource:
         mock_es_get_alias = mocker.patch(
             "elasticsearch5.client.indices.IndicesClient.get_alias",
             return_value={
-                f"{new_es_storage.index_name}_2020010306_0": {
+                f"v2_{new_es_storage.index_name}_2020010306_0": {
                     "aliases": {
-                        f"{new_es_storage.index_name}_20200103_write": {},
                         f"write_2020010306_{new_es_storage.index_name}": {},
                     }
                 },
@@ -1444,11 +1448,11 @@ class TestDataSource:
         mocker.patch(
             "elasticsearch5.client.indices.IndicesClient.get_settings",
             return_value={
-                f"{new_es_storage.index_name}_2020010306_0": {
+                f"v2_{new_es_storage.index_name}_2020010306_0": {
                     "settings": {
                         "index": {
                             "number_of_shards": "5",
-                            "provided_name": f"{new_es_storage.index_name}_2020010306_0",
+                            "provided_name": f"v2_{new_es_storage.index_name}_2020010306_0",
                             "creation_date": "1596719538095",
                             "number_of_replicas": "1",
                             "uuid": "CQ4WG4fCRnaEnofju-447Q",
@@ -1463,12 +1467,12 @@ class TestDataSource:
             return_value={
                 "metadata": {
                     "indices": {
-                        f"{new_es_storage.index_name}_2020010306_0": {
+                        f"v2_{new_es_storage.index_name}_2020010306_0": {
                             "state": "open",
                             "settings": {
                                 "index": {
                                     "number_of_shards": "5",
-                                    "provided_name": f"{new_es_storage.index_name}_2020010306_0",
+                                    "provided_name": f"v2_{new_es_storage.index_name}_2020010306_0",
                                     "creation_date": "1596719538095",
                                     "number_of_replicas": "1",
                                     "uuid": "CQ4WG4fCRnaEnofju-447Q",
@@ -1484,7 +1488,7 @@ class TestDataSource:
             "elasticsearch5.client.indices.IndicesClient.stats",
             return_value={
                 "indices": {
-                    f"{new_es_storage.index_name}_2020010306_0": {
+                    f"v2_{new_es_storage.index_name}_2020010306_0": {
                         "uuid": "CQ4WG4fCRnaEnofju-447Q",
                         "primaries": {"docs": {"count": 169, "deleted": 0}, "store": {"size_in_bytes": 647663}},
                         "total": {"docs": {"count": 338, "deleted": 0}, "store": {"size_in_bytes": 1295326}},
@@ -1499,7 +1503,8 @@ class TestDataSource:
         new_es_storage.reallocate_index()
         mock_es_get_alias.assert_called_once()
         mock_es_put_settings.assert_called_once_with(
-            index=f"{new_es_storage.index_name}_2020010306_0", body={"index.routing.allocation.include.bk_tag": "cold"}
+            index=f"v2_{new_es_storage.index_name}_2020010306_0",
+            body={"index.routing.allocation.include.bk_tag": "cold"},
         )
 
         new_es_storage.update_storage(
@@ -1527,19 +1532,20 @@ class TestDataSource:
         mocker.patch(
             "elasticsearch5.client.indices.IndicesClient.get_alias",
             return_value={
-                f"{new_es_storage.index_name}_2020010306_0": {
+                f"v2_{new_es_storage.index_name}_2020010306_0": {
                     "aliases": {
-                        f"{new_es_storage.index_name}_{datetime0_str}_write": {},
+                        f"write_{datetime0_str}_{new_es_storage.index_name}": {},
                         f"write_{datetime2_str}_{new_es_storage.index_name}": {},
                     }
                 },
-                f"{new_es_storage.index_name}_2020010305_0": {
-                    "aliases": {f"{new_es_storage.index_name}_{datetime1_str}_write": {}}
+                f"v2_{new_es_storage.index_name}_2020010305_0": {
+                    "aliases": {f"write_{datetime1_str}_{new_es_storage.index_name}": {}}
                 },
-                f"{new_es_storage.index_name}_2020010304_0": {
-                    "aliases": {f"{new_es_storage.index_name}_{datetime0_str}_write": {}}
+                f"v2_{new_es_storage.index_name}_2020010304_0": {
+                    "aliases": {f"write_{datetime0_str}_{new_es_storage.index_name}": {}}
                 },
-                f"{new_es_storage.index_name}_2020010303_0": {"aliases": {"invalid_alias": {}}},
+                f"v2_{new_es_storage.index_name}_2020010303_0": {"aliases": {"invalid_alias": {}}},
+                f"{new_es_storage.index_name}_2020010306_0": {"aliases": {}},
             },
         )
 
@@ -1551,6 +1557,7 @@ class TestDataSource:
         new_es_storage.clean_index_v2()
 
         mock_es_delete_alias.assert_called_once_with(
-            index=f"{new_es_storage.index_name}_2020010306_0", name=f"{new_es_storage.index_name}_{datetime0_str}_write"
+            index=f"v2_{new_es_storage.index_name}_2020010306_0",
+            name=f"write_{datetime0_str}_{new_es_storage.index_name}",
         )
-        mock_es_delete.assert_called_once_with(index=f"{new_es_storage.index_name}_2020010304_0")
+        mock_es_delete.assert_called_once_with(index=f"v2_{new_es_storage.index_name}_2020010304_0")

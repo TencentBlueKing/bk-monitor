@@ -407,7 +407,7 @@ def _is_index_allowed(es_storage: Any, index: str, warnings: list[dict[str, Any]
                 "details": {"error": str(error)},
             }
         )
-        return es_storage.index_re_common.match(index) is not None
+        return es_storage.index_re_v2.fullmatch(index) is not None
 
 
 @KernelRPCRegistry.register(
