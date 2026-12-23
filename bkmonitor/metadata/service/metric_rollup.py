@@ -16,7 +16,11 @@ from metadata.service.metric_doris import AGGREGATE, get_source_option, options_
 
 def build_rule(pipeline, option, start, end):
     ingest = get_source_option(pipeline.source)
-    dimensions = {key: col for key, col in ingest.dimensions.items() if col in pipeline.layout["labels"]}
+    dimensions = {
+        key: col
+        for key, col in ingest.dimensions.items()
+        if col in pipeline.layout["labels"] and not (option.normalize_callee_method and col == "callee_method")
+    }
     metrics = {
         name: {
             "field": "metric_value",
@@ -77,6 +81,20 @@ def begin_route(pipeline):
         }
 
 
+def _stage_ready(stage, bk_tenant_id):
+    return (
+        stage.result_table.is_enable
+        and not stage.phase
+        and bool(stage.output_id and stage.output.bkbase_table_id)
+        and BkBaseResultTable.objects.filter(
+            bk_tenant_id=bk_tenant_id,
+            data_link_name=stage.data_link_id,
+            bkbase_table_id=stage.output.bkbase_table_id,
+            status="Ok",
+        ).exists()
+    )
+
+
 def reconcile_route(pipeline):
     """在 RT 行锁内推进一次。option 提交后另起事务通知 BMW，失败保留 pending。"""
     route = pipeline.query_route
@@ -91,6 +109,11 @@ def reconcile_route(pipeline):
         route.pop("pending")
         if route.get("removing"):
             pipeline.query_route = None
+        return
+
+    # 明细停用或改配期间，汇总任务即使成功也不能证明新窗口已有完整输入。
+    source_pipeline = getattr(pipeline.source, "metricdorispipeline", None)
+    if source_pipeline is None or not _stage_ready(source_pipeline, pipeline.result_table.bk_tenant_id):
         return
 
     job = pipeline.data_link.doris_jobs.get(name=pipeline.output.name, cluster_id=pipeline.layout["cluster_id"])
@@ -130,19 +153,8 @@ def describe_rollup(bk_tenant_id, table_id):
     stages = [pipeline.source.metricdorispipeline, pipeline] if pipeline.source_id else [pipeline]
     result = {"table_id": table_id, "enabled": pipeline.result_table.is_enable}
     for stage in stages:
-        ready = (
-            stage.result_table.is_enable
-            and not stage.phase
-            and bool(stage.output_id and stage.output.bkbase_table_id)
-            and BkBaseResultTable.objects.filter(
-                bk_tenant_id=bk_tenant_id,
-                data_link_name=stage.data_link_id,
-                bkbase_table_id=stage.output.bkbase_table_id,
-                status="Ok",
-            ).exists()
-        )
         result["aggregate" if stage.source_id else "ingest"] = {
-            "ready": ready,
+            "ready": _stage_ready(stage, bk_tenant_id),
             "phase": stage.phase,
             "status_reason": stage.status_reason,
         }

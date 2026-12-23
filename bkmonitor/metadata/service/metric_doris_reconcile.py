@@ -279,7 +279,7 @@ def reconcile_pipeline(rt_pk):
                         metric_rollup.reconcile_route(pipeline)
                         pipeline.status_reason = ""
                         pipeline.save(update_fields=["query_route", "status_reason"])
-                        if pipeline.phase or pipeline.query_route.get("pending"):
+                        if pipeline.phase or (pipeline.query_route or {}).get("pending"):
                             continue
                         return
                     following = advance(pipeline)

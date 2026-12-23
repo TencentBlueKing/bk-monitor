@@ -863,3 +863,72 @@ def test_counter_route_lifecycle(original_table, mocker):
     reconcile_pipeline(agg.pk)
     assert pipeline(AGG).query_route is None
     assert pipeline(AGG).phase == ""
+
+
+@pytest.mark.parametrize("change", ["disabled", "apply", "unpublished"])
+def test_rollup_freezes_until_ingest_ready(original_table, mocker, change):
+    from metadata.service import metric_rollup
+
+    create(RAW)
+    modify(RAW, option={"metric_ingest": INGEST})
+    create(AGG)
+    modify(AGG, option={"metric_aggregate": {**AGGREGATE, "query": {"source_table_id": original_table}}})
+    raw, agg = pipeline(RAW), pipeline(AGG)
+    MetricDorisPipeline.objects.filter(pk=raw.pk).update(phase="")
+    models.BkBaseResultTable.objects.update_or_create(
+        data_link_name=raw.data_link_id,
+        defaults={
+            "bk_tenant_id": "system",
+            "status": "Ok",
+            "bkbase_table_id": raw.output.bkbase_table_id,
+            "monitor_table_id": RAW,
+        },
+    )
+    now = int(time.time()) // 60 * 60
+    agg.phase = ""
+    metric_rollup.begin_route(agg)
+    agg.query_route["since"] = now - 1200
+    agg.save()
+    agg.data_link.doris_jobs.create(
+        cluster_id=42, name=agg.output.name, interval_minutes=1, remote_id=1, reconcile_status="ready"
+    )
+    mocker.patch.object(doris_job, "connect")
+    coverage = mocker.patch.object(metric_rollup, "_completed_windows", return_value=(now - 600, now))
+    push = mocker.patch.object(metric_rollup.SpaceTableIDRedis, "push_table_id_detail")
+
+    reconcile_pipeline(agg.pk)
+    assert pipeline(AGG).query_route["available_until"] == now
+    coverage.reset_mock()
+    coverage.return_value = (now - 540, now + 60)
+    if change == "disabled":
+        models.ResultTable.objects.filter(pk=raw.pk).update(is_enable=False)
+    elif change == "unpublished":
+        models.BkBaseResultTable.objects.filter(data_link_name=raw.data_link_id).update(status="Pending")
+    else:
+        modify(RAW, option={"metric_ingest": {**INGEST, "metrics": [*INGEST["metrics"], "new_counter"]}})
+        assert pipeline(RAW).phase == "apply"
+    reconcile_pipeline(agg.pk)
+    coverage.assert_not_called()
+    push.assert_called_once()
+    assert pipeline(AGG).query_route["available_until"] == now
+    rules = models.ResultTableOption.objects.get(
+        bk_tenant_id="system", table_id=original_table, name=models.ResultTableOption.OPTION_METRIC_ROLLUP_QUERY
+    ).get_value()
+    assert rules[0]["metrics"] == INGEST["metrics"]
+
+
+def test_rollup_excludes_normalized_callee_method(mocker):
+    from metadata.service import metric_rollup
+
+    ingest = MetricIngestOption(metrics=["requests"], dimensions={"callee_method": "callee_method", "le": "le"})
+    mocker.patch.object(metric_rollup, "get_source_option", return_value=ingest)
+    option = MetricAggregateOption(
+        source_table_id=RAW,
+        normalize_callee_method=True,
+        callee_method_index="calls",
+        query={"source_table_id": "original.__default__"},
+    )
+    agg = SimpleNamespace(source=None, layout=option.layout(ingest), result_table=SimpleNamespace(table_id=AGG))
+    rule = metric_rollup.build_rule(agg, option, 60, 120)
+    assert rule["rewrite"]["dimensions"]["mapping"] == {"le": "le"}
+    assert rule["exclude_dimensions"] == ["callee_method"]
