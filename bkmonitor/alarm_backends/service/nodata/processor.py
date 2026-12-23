@@ -11,7 +11,6 @@ specific language governing permissions and limitations under the License.
 import itertools
 import json
 import logging
-from contextlib import contextmanager
 
 import arrow
 from requests import RequestException
@@ -161,11 +160,7 @@ class CheckProcessor(BaseAbnormalPushProcessor):
         oldest_time = latest_time - max(key.NO_DATA_LIST_KEY.ttl, agg_interval * 5)
 
         def is_expired(record):
-            try:
-                return json.loads(record)["time"] < oldest_time
-            except (ValueError, KeyError, TypeError):
-                # 格式不对的记录拉取时也用不了，留着会挡住后面的清理
-                return True
+            return json.loads(record)["time"] < oldest_time
 
         # 新数据从左侧推入，从右侧开始丢
         while records := client.lrange(data_channel, -10000, -1):
@@ -174,17 +169,6 @@ class CheckProcessor(BaseAbnormalPushProcessor):
                 client.ltrim(data_channel, 0, -expired_count - 1)
             if expired_count < len(records):
                 break
-
-    @contextmanager
-    def trim_expired_data_on_error(self, now_timestamp):
-        """抛出异常时，出错的和还没轮到的监控项这一轮都不检测"""
-        try:
-            yield
-        except Exception:
-            for item in self.strategy.items:
-                if item.no_data_config.get("is_enabled"):
-                    self.trim_expired_data(item, now_timestamp)
-            raise
 
     def handle_data(self, item, check_timestamp, target_instances_dimensions=None):
         # check no data
@@ -210,10 +194,7 @@ class CheckProcessor(BaseAbnormalPushProcessor):
             logger.info(f"[nodata] strategy({self.strategy_id}) 无数据检测完成: 无数据异常记录数({anomaly_count})")
 
     def process(self, now_timestamp):
-        with (
-            service_lock(key.SERVICE_LOCK_NODATA, strategy_id=self.strategy_id),
-            self.trim_expired_data_on_error(now_timestamp),
-        ):
+        with service_lock(key.SERVICE_LOCK_NODATA, strategy_id=self.strategy_id):
             self.strategy.gen_strategy_snapshot()
 
             for item in self.strategy.items:
@@ -261,6 +242,9 @@ class CheckProcessor(BaseAbnormalPushProcessor):
                                 e,
                             )
                             continue
+                        except Exception:
+                            self.trim_expired_data(item, now_timestamp)
+                            raise
 
                         # 目标解析可能耗时较长，若期间锁超时被其他 worker 抢先完成当前周期检测，跳过避免空队列重复检测
                         latest_point = key.LAST_CHECKPOINTS_CACHE_KEY.client.hget(

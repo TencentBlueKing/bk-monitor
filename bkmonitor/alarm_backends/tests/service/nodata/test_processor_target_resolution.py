@@ -8,7 +8,6 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-import copy
 import json
 from contextlib import nullcontext
 
@@ -401,72 +400,17 @@ def test_delayed_tasks_still_find_their_data_after_one_failure(mocker, error):
     assert checked_times == [[9120, 9060]] + [[timestamp] for timestamp in range(9180, 10020, 60)]
 
 
-def test_queues_of_remaining_items_are_trimmed_when_one_item_raises(mocker):
-    processor, item, _ = _build_processor(mocker)
-    disabled_item, last_item = copy.copy(item), copy.copy(item)
-    disabled_item.id, last_item.id = item.id + 1, item.id + 2
-    disabled_item.no_data_config = {"is_enabled": False}
-    processor.strategy.items = [item, disabled_item, last_item]
-    channels = [_seed_queue_and_checkpoint(processor.strategy_id, i, 0, [])[0] for i in processor.strategy.items]
-    for channel in channels:
-        _access_push(channel, [100, 9960])
-    mocker.patch.object(item, "resolve_target_instances_dimensions", side_effect=RuntimeError("unexpected"))
-
-    with pytest.raises(RuntimeError):
-        processor.process(10020)
-
-    assert [_queued_times(channel) for channel in channels] == [[9960], [100, 9960], [9960]]
-
-
-@pytest.mark.parametrize("record", ["not json", "[]", "null", '{"value": 1}', '{"time": null}', '{"time": "9960"}'])
-def test_malformed_records_do_not_block_trimming(mocker, record):
+@pytest.mark.parametrize("error", [requests.ConnectionError("reset"), RuntimeError("unexpected")])
+def test_trim_failure_does_not_hide_the_original_error(mocker, error):
     processor, item, _ = _build_processor(mocker)
     channel, *_ = _seed_queue_and_checkpoint(processor.strategy_id, item, 0, [])
-    client = key.NO_DATA_LIST_KEY.client
-    client.lpush(channel, record, _make_record("192.0.2.1", 100), record, _make_record("192.0.2.1", 9960))
-    mocker.patch.object(item, "resolve_target_instances_dimensions", side_effect=requests.ConnectionError("reset"))
-
-    processor.process(10020)
-
-    assert _queued_times(channel) == [9960]
-
-    # 最新一条格式不对时算不出该留多久，这一轮不清理
-    client.lpush(channel, record)
-    processor.process(20040)
-    assert client.llen(channel) == 2
-
-
-@pytest.mark.parametrize("error", [requests.ConnectionError("reset"), RuntimeError("unexpected")])
-def test_trim_failure_does_not_hide_error_or_affect_other_items(mocker, error):
-    processor, item, _ = _build_processor(mocker)
-    last_item = copy.copy(item)
-    last_item.id = item.id + 1
-    processor.strategy.items = [item, last_item]
-    channel, last_channel = (
-        _seed_queue_and_checkpoint(processor.strategy_id, i, 0, [])[0] for i in processor.strategy.items
-    )
     _access_push(channel, [100, 9960])
-    _access_push(last_channel, [100, 9960])
-    client = key.NO_DATA_LIST_KEY.client
-    lindex = client.lindex
-
-    def lindex_failed_for_first_item(name, index):
-        if name == channel:
-            raise redis.ConnectionError("unavailable")
-        return lindex(name, index)
-
-    mocker.patch.object(client, "lindex", side_effect=lindex_failed_for_first_item)
     mocker.patch.object(item, "resolve_target_instances_dimensions", side_effect=error)
-    mocker.patch.object(last_item, "resolve_target_instances_dimensions", return_value=([], []))
-    check = mocker.patch.object(last_item, "check", return_value=[])
+    mocker.patch.object(key.NO_DATA_LIST_KEY.client, "lindex", side_effect=redis.ConnectionError("unavailable"))
 
-    if isinstance(error, RuntimeError):
-        with pytest.raises(RuntimeError, match="unexpected"):
-            processor.process(10020)
-        assert _queued_times(last_channel) == [9960]
-    else:
+    with pytest.raises(RuntimeError, match="unexpected") if isinstance(error, RuntimeError) else nullcontext():
         processor.process(10020)
-        assert sorted(point.timestamp for point in check.call_args.args[0]) == [100, 9960]
+
     assert _queued_times(channel) == [100, 9960]
 
 
