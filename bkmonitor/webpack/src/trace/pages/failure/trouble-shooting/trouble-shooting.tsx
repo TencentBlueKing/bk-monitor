@@ -101,6 +101,8 @@ export default defineComponent({
     // 子面板请求失败态，与后端 sub_panels.status === 'failed' 分开处理
     const errorList = reactive<Record<string, boolean>>({});
     const pendingDiagnosisKeys = new Set<string>();
+    // 请求进行中若状态或业务范围变化，结束后补发一次最新请求
+    const pendingRefetchKeys = new Set<string>();
     const DIAGNOSIS_DISPLAY_KEYS = [
       'summary',
       'suggestion',
@@ -307,7 +309,7 @@ export default defineComponent({
             text
             onClick={onRetry}
           >
-            {t('重新加载')}
+            {t('重试')}
           </Button>
         )}
       </Exception>
@@ -372,7 +374,10 @@ export default defineComponent({
     };
 
     const getIncidentDiagnosis = (key: string) => {
-      if (pendingDiagnosisKeys.has(key)) return;
+      if (pendingDiagnosisKeys.has(key)) {
+        pendingRefetchKeys.add(key);
+        return;
+      }
       pendingDiagnosisKeys.add(key);
       loadingList[key] = true;
       errorList[key] = false;
@@ -433,6 +438,9 @@ export default defineComponent({
         })
         .finally(() => {
           pendingDiagnosisKeys.delete(key);
+          if (pendingRefetchKeys.delete(key)) {
+            getIncidentDiagnosis(key);
+          }
         });
     };
 
