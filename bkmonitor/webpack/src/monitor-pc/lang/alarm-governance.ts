@@ -175,6 +175,7 @@ export default {
   '人员搜索失败，请重试': 'Failed to search users. Try again.',
   '原始规则不完整，请重新加载': 'The original rules are incomplete. Reload to continue.',
   调试结果不可用: 'Simulation results unavailable',
+  '规则 ID': 'Rule ID',
   '规则 ID 重复或归属不一致': 'Duplicate rule ID or incorrect ownership',
   业务空间已切换: 'The space has changed',
   '建组结果未确认，请刷新列表核对，避免重复创建':

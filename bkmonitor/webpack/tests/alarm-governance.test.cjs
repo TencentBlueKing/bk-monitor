@@ -1352,6 +1352,11 @@ test('本地追加等待 300 毫秒，重复操作、切换结果和卸载均不
   assert.equal(rules.limit.value, 20);
 });
 
+test('告警治理语言包包含规则 ID 英文文案', () => {
+  const lang = load('../../../monitor-pc/lang/alarm-governance').default;
+  assert.equal(lang['规则 ID'], 'Rule ID');
+});
+
 test('调试和历史结果保留原有数据列，补数时占稳图标位并禁用正文', async () => {
   const vue = trace('vue');
   const { renderToString } = trace('vue/server-renderer');
