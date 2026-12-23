@@ -47,6 +47,7 @@ class GetApiTokenResource(Resource):
             raise serializers.ValidationError("个人令牌必须有归属人")
 
         default_name = name = f"{bk_tenant_id}_{username}_user_token"
+        name_length = ApiAuthToken._meta.get_field("name").max_length
         index = 1
 
         while True:
@@ -71,11 +72,12 @@ class GetApiTokenResource(Resource):
                     ).token
             except IntegrityError:
                 # 名称全局唯一。冲突后先重查，并发请求刚建好的令牌直接返回；
-                # 仍没有就是名称被到期或已撤回的记录占着，这些记录要留着备查，往后加序号。
+                # 仍没有就是名称被占着：本人到期或已撤回的记录要留着备查，也可能是别人还在用的，都不能动，往后加序号。
                 if not ApiAuthToken.origin_objects.filter(name=name).exists():
                     raise
                 index += 1
-                name = f"{default_name}_{index}"
+                suffix = f"_{index}"
+                name = f"{default_name[: name_length - len(suffix)]}{suffix}"
 
     @staticmethod
     def _assert_business_token_allowed(token_type, bk_biz_id):

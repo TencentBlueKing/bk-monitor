@@ -227,6 +227,49 @@ def test_name_collision_with_other_type_or_tenant_keeps_both(mocker):
     assert ApiAuthToken.origin_objects.filter(pk=other_tenant.pk, bk_tenant_id="a_b", is_deleted=True).exists()
 
 
+def test_token_of_other_type_or_tenant_is_not_returned(mocker):
+    _create_user_token(
+        mocker,
+        username="ivan",
+        bk_tenant_id="other",
+        expire_time=timezone.now() + timedelta(days=1),
+    )
+    ApiAuthToken.objects.create(
+        name="ivan_as_code",
+        create_user="ivan",
+        type=AuthType.AsCode,
+        bk_tenant_id=DEFAULT_TENANT_ID,
+        namespaces=["biz#2"],
+    )
+
+    token = GetApiTokenResource.get_or_create_user_token(bk_tenant_id=DEFAULT_TENANT_ID, username="ivan")
+
+    created = ApiAuthToken.objects.get(token=token)
+    assert (created.type, created.bk_tenant_id, created.create_user) == (AuthType.User, DEFAULT_TENANT_ID, "ivan")
+
+
+def test_longest_name_can_still_be_renewed(mocker):
+    # 默认名称正好占满字段，加序号时要给序号留出位置
+    username, bk_tenant_id = "u" * 32, "t" * 20
+    expired = _create_user_token(
+        mocker,
+        username=username,
+        bk_tenant_id=bk_tenant_id,
+        expire_time=timezone.now() - timedelta(days=1),
+    )
+    max_length = ApiAuthToken._meta.get_field("name").max_length
+    assert len(expired.name) == max_length
+
+    names = [expired.name]
+    for index in range(2, 4):
+        token = GetApiTokenResource.get_or_create_user_token(bk_tenant_id=bk_tenant_id, username=username)
+        renewed = ApiAuthToken.objects.get(token=token)
+        assert renewed.name.endswith(f"_{index}") and len(renewed.name) == max_length
+        names.append(renewed.name)
+        ApiAuthToken.objects.filter(pk=renewed.pk).update(expire_time=timezone.now() - timedelta(days=1))
+    assert ApiAuthToken.objects.filter(name__in=names).count() == 3
+
+
 def test_perform_request_rotates_expired_user_token(mocker):
     expired = _create_user_token(
         mocker,
