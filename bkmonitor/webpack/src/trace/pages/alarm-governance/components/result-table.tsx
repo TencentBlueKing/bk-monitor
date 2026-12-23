@@ -33,7 +33,7 @@ import { getAlarmCenterDetailUrl } from 'monitor-common/utils/alarm-center-route
 import { useI18n } from 'vue-i18n';
 
 import { useGovernanceStore } from '../store/governance';
-import { reasonKeys, resolveNoiseScopes } from '../utils/matches';
+import { actionLabels, reasonKeys, resolveNoiseScopes } from '../utils/matches';
 import { modeNames, severityNames } from '../utils/rules';
 import RuleConditions from './rule-conditions';
 import EmptyStatus from '@/components/empty-status/empty-status';
@@ -42,8 +42,7 @@ import type { MatchRow } from '../typings';
 
 import './result-table.scss';
 
-/** 动作键与展示文案的映射，文案值会传入 t 作为国际化键 */
-const actionLabels = { notice: '告警通知', itsm: '流程套餐', ai_analysis: 'AI 分析', noise: '标记为噪声' };
+/** 策略允许的通知来源，独立于实际生效的动作。 */
 const assignModeLabels = { by_rule: '按规则分派', only_notice: '策略默认通知' };
 
 export default defineComponent({

@@ -1,0 +1,76 @@
+@use '../styles/severity';
+
+.ag-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  line-height: 22px;
+  text-align: left;
+
+  .ag-summary-group {
+    display: flex;
+    gap: 4px;
+    align-items: flex-start;
+
+    .ag-summary-fields {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+  }
+
+  .ag-summary-line {
+    display: flex;
+    gap: 4px;
+    align-items: flex-start;
+
+    .ag-summary-label {
+      flex: 0 0 84px;
+      color: #7b8ba8;
+    }
+
+    .ag-values {
+      display: flex;
+      flex: 1;
+      flex-wrap: wrap;
+      gap: 4px;
+      align-items: center;
+      min-width: 0;
+      word-break: break-word;
+
+      .ag-summary-value {
+        display: inline-block;
+        max-width: 100%;
+        padding: 0 8px;
+        font-size: 12px;
+        line-height: 22px;
+        color: #49576b;
+        overflow-wrap: anywhere;
+        background: #edf1f7;
+        border-radius: 4px;
+      }
+    }
+
+    .ag-summary-severity {
+      display: inline-flex;
+      gap: 4px;
+      align-items: center;
+      color: var(--ag-severity);
+
+      @include severity.severity-colors;
+
+      .ag-summary-severity-icon {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 18px;
+        height: 18px;
+        font-size: 18px;
+        line-height: 18px;
+      }
+    }
+  }
+}

@@ -158,6 +158,7 @@ export function readRule(raw: Partial<SavedRuleDTO>, groupId = raw.assign_group_
     // 接口没有独立的分派开关。无 AI、无降噪的旧规则仍归入分派，包括只调整等级或标签的规则。
     dispatch: !noise && (!ai || !!raw.user_groups?.length || actions.some(a => a.is_enabled !== false)),
     teams: [...(raw.user_groups || [])],
+    ...(raw.user_type && { userType: raw.user_type }),
     notice: notice && {
       enabled: notice.is_enabled !== false,
       upgrade: upgrade && {

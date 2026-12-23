@@ -39,6 +39,7 @@ import { listAlertLog } from 'monitor-api/modules/alert_v2';
 import EmptyStatus from 'trace/components/empty-status/empty-status';
 import { useI18n } from 'vue-i18n';
 
+import { noticeTaskId } from '../../../services/notice-detail';
 import DetailLoading, { DetailLoadStatus } from '../../detail-loading';
 import NoticeStatusDialog from './components/notice-status-dialog';
 
@@ -59,6 +60,7 @@ const TypeEnum = {
   ACK: 'ACK',
   SEVERITY_UP: 'SEVERITY_UP',
   ACTION: 'ACTION',
+  DISPATCH_NOISE: 'DISPATCH_NOISE',
   ALERT_QOS: 'ALERT_QOS',
   EVENT_DROP: 'EVENT_DROP',
   USER_ACTION: 'USER_ACTION',
@@ -77,6 +79,7 @@ const OperateMap = {
   [TypeEnum.ACK]: `【${window.i18n.t('告警确认')}】`,
   [TypeEnum.SEVERITY_UP]: `【${window.i18n.t('告警级别调整')}】`,
   [TypeEnum.ACTION]: `【${window.i18n.t('处理动作')}】`,
+  [TypeEnum.DISPATCH_NOISE]: `【${window.i18n.t('标记噪声')}】`,
   [TypeEnum.ALERT_QOS]: `【${window.i18n.t('告警流控')}】`,
   [TypeEnum.EVENT_DROP]: `【${window.i18n.t('事件忽略')}】`,
 };
@@ -97,6 +100,9 @@ const iconMap = {
   [TypeEnum.ALERT_QOS]: '🚦',
   [TypeEnum.EVENT_DROP]: '🚫',
 };
+
+const logIcon = (operate: string) =>
+  operate === TypeEnum.DISPATCH_NOISE ? <i class='icon-monitor icon-jiangzao' aria-hidden='true' /> : iconMap[operate];
 
 const getListEventLog = async params => {
   const data = await listAlertLog(params);
@@ -219,6 +225,11 @@ export default defineComponent({
         icon: iconMap[TypeEnum.ACTION],
       },
       {
+        id: TypeEnum.DISPATCH_NOISE,
+        name: t('标记噪声'),
+        icon: logIcon(TypeEnum.DISPATCH_NOISE),
+      },
+      {
         id: TypeEnum.ALERT_QOS,
         name: t('告警流控'),
         icon: iconMap[TypeEnum.ALERT_QOS],
@@ -326,7 +337,7 @@ export default defineComponent({
         const list = await getListEventLog({
           bk_biz_id: props.detail.bk_biz_id,
           id: props.detail.id,
-          offset,
+          ...(recordData.list.length ? { offset } : {}),
           limit: recordData.limit,
           operate: checked.value,
         });
@@ -426,7 +437,7 @@ export default defineComponent({
      * @description 节点过滤选中项改变处理
      * @param val 选中项
      */
-    const handleCheckedChange = (val: string[]) => {
+    const handleCheckedChange = (val: (typeof TypeEnum)[keyof typeof TypeEnum][]) => {
       checked.value = val;
       recordDataReset();
       handleGetLogList();
@@ -456,6 +467,8 @@ export default defineComponent({
       () => [props.detail?.id, props.detail?.bk_biz_id],
       async () => {
         if (props.detail) {
+          noticeStatusDialogState.show = false;
+          noticeStatusDialogState.actionId = '';
           recordDataReset();
           await handleGetLogList();
           nextTick(() => {
@@ -498,8 +511,7 @@ export default defineComponent({
       return (
         <div class='item-title'>
           <span class='item-title-icon'>
-            {iconMap[item.operate]}
-            {/* <i class={['icon-monitor', item.logIcon]} /> */}
+            {logIcon(item.operate)}
           </span>
           <span class='item-title-date'>{item.expand ? item.time : item.expandTime}</span>
         </div>
@@ -533,7 +545,29 @@ export default defineComponent({
           );
         });
       };
-      if (item.contents.length === 1) {
+      if (item.operate === TypeEnum.ACTION) {
+        const parentId = noticeTaskId(item);
+        const [text, label, ...suffix] = item.contents.join('').split('$');
+        const canOpen = this.canOpenActionUrl(item.url);
+        dom = [
+          text,
+          parentId ? (
+            <span class='can-click m0' onClick={() => this.handleNoticeDetail(parentId)}>
+              {' '}{this.$t('点击查看明细')}{' '}
+            </span>
+          ) : label && (
+            <span
+              class={{ 'can-click': canOpen, m0: true }}
+              onClick={canOpen ? () => this.openLink(item.url) : undefined}
+            >
+              {' '}{label}{' '}
+            </span>
+          ),
+          suffix.join('$'),
+        ];
+      } else if (item.operate === TypeEnum.DISPATCH_NOISE) {
+        dom = convergeDom();
+      } else if (item.contents.length === 1) {
         let child = null;
         if (item.operate === 'ANOMALY_NOTICE' && item.shield_type === 'saas_config') {
           child = (
@@ -564,46 +598,6 @@ export default defineComponent({
             {child}
           </span>
         );
-        if (item.operate === TypeEnum.ACTION) {
-          const textList = item.contents[0].split('$');
-          let link = null;
-          if (item.action_plugin_type === 'notice') {
-            link = (
-              <span
-                class='can-click m0'
-                onClick={() => this.handleNoticeDetail(item.action_id)}
-              >
-                {' '}
-                {this.$t('点击查看明细')}{' '}
-              </span>
-            );
-          } else {
-            const canOpen = this.canOpenActionUrl(item.url);
-            link = (
-              <span
-                class={{ 'can-click': canOpen, m0: true }}
-                onClick={canOpen ? () => this.openLink(item.url) : undefined}
-              >
-                {' '}
-                {textList[1]}{' '}
-              </span>
-            );
-          }
-          dom = [
-            // text,
-            textList[0],
-            link,
-            textList[2],
-          ];
-        }
-      } else if (item.operate === 'ANOMALY_NOTICE') {
-        // dom = [
-        //   item.contents[0],
-        //   item.contents[1].map(text => (<span class="notice-group">{text}</span>)),
-        //   item.contents[2],
-        //   <span class="notice-status">{this.alertStatusMap[item.contents[3]]}</span>,
-        //   <span class="can-click" on-click={() => this.handleNoticeDetail(item.offset)}> { this.$t('点击查看明细') } </span>
-        // ]
       } else if (item.operate === TypeEnum.ACK || item.operate === TypeEnum.USER_ACTION) {
         dom = [
           item.contents[0],
@@ -681,7 +675,7 @@ export default defineComponent({
                     <Select.Option
                       id={item.id}
                       key={item.id}
-                      name={`${item.icon} ${item.name}`}
+                      name={typeof item.icon === 'string' ? `${item.icon} ${item.name}` : item.name}
                     >
                       {item.icon} {item.name}
                     </Select.Option>

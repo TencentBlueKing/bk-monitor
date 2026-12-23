@@ -1,0 +1,12 @@
+.adg-notice.ag-summary {
+  padding: 12px;
+
+  .ag-summary-label {
+    flex-basis: auto;
+    color: #49576b;
+
+    &::after {
+      content: '：';
+    }
+  }
+}

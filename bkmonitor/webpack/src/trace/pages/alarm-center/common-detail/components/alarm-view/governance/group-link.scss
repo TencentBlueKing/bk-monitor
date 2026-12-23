@@ -1,0 +1,35 @@
+.adg-group {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+
+  .adg-group-name {
+    min-width: 0;
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    &:hover,
+    &[aria-expanded='true'] {
+      color: #3974ff;
+    }
+  }
+
+  &:not(.is-multiline) {
+    font-weight: 500;
+    color: #232529;
+  }
+
+  &.is-multiline .adg-group-name {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .adg-open {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+  }
+}

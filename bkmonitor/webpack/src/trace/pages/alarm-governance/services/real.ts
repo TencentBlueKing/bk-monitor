@@ -24,19 +24,17 @@
  * IN THE SOFTWARE.
  */
 import { batchUpdateV2, matchDebugV2 } from 'monitor-api/modules/assign';
-import { checkAllowedByActionIds } from 'monitor-api/modules/iam';
 import {
   createAssignGroup,
   destroyAssignGroup,
-  listActionConfig,
   listAssignGroup,
   listAssignRule,
-  listUserGroup,
   listUsersUser,
   retrieveAssignGroup,
 } from 'monitor-api/modules/model';
 
 import { readGroup, readMatches, readRule, writeDraft } from '../transform';
+import { governanceReference, validRule } from './reference';
 import { useMatchRuleFields } from '@/hooks/use-match-rule-fields';
 
 import type { DebugAlertDTO, DebugGroupDTO, GovernanceSource, GroupDTO, SavedRuleDTO, Translate } from '../typings';
@@ -51,6 +49,7 @@ import type { DebugAlertDTO, DebugGroupDTO, GovernanceSource, GroupDTO, SavedRul
  * @returns {GovernanceSource} 真实接口实现
  */
 export function realSource(bizId: number, t: Translate, signal: AbortSignal): GovernanceSource {
+  const reference = governanceReference(bizId, signal);
   /** 请求公共上下文，统一携带当前业务空间标识 */
   const context = { bk_biz_id: bizId };
   /** 请求公共选项：关闭默认消息与业务参数注入，403 正常抛错，并绑定取消信号 */
@@ -59,31 +58,7 @@ export function realSource(bizId: number, t: Translate, signal: AbortSignal): Go
   return {
     /** 创建匹配字段加载器，每次调用生成独立的字段能力集合 */
     createFields: () => useMatchRuleFields(bizId),
-    /**
-     * 查询当前空间的权限集合
-     * @description 一次性取回所需动作的权限判定结果，再分别得出查看、管理与告警组查看权限
-     * @returns 各类权限开关
-     */
-    async permissions() {
-      const rows: { action_id: string; is_allowed: boolean }[] = await checkAllowedByActionIds(
-        {
-          ...context,
-          action_ids: ['view_rule_v2', 'manage_rule_v2', 'view_notify_team_v2'],
-        },
-        options
-      );
-      /**
-       * 判定指定动作是否已授权
-       * @param {string} id - 动作标识
-       * @returns {boolean} 是否允许
-       */
-      const allowed = (id: string) => rows.some(row => row.action_id === id && row.is_allowed === true);
-      return {
-        view: allowed('view_rule_v2'),
-        manage: allowed('manage_rule_v2'),
-        teams: allowed('view_notify_team_v2'),
-      };
-    },
+    permissions: reference.permissions,
     /**
      * 查询规则组列表
      * @description 将接口返回的组结构统一转换为页面使用的组结构
@@ -129,7 +104,7 @@ export function realSource(bizId: number, t: Translate, signal: AbortSignal): Go
       if (ids.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error(t('规则组归属不一致'));
       /** 单个组与多个组分别使用不同的查询参数形式 */
       const filter = ids.length === 1 ? { assign_group_id: ids[0] } : { assign_group_ids: JSON.stringify(ids) };
-      // 保留响应外层检查 _meta，避免把某一页当作整组交给 A6-v2，误删其余页的规则。
+      // A2 是整组写入的底稿。保留响应外层检查 _meta，并拒绝错误归属、残缺或重复的规则。
       const response: { _meta?: unknown; data: SavedRuleDTO[]; result?: boolean } = await listAssignRule(
         { ...context, ...filter },
         { ...options, needRes: true }
@@ -152,16 +127,11 @@ export function realSource(bizId: number, t: Translate, signal: AbortSignal): Go
      * @returns 告警组与流程候选集合
      */
     async lookups(teams) {
-      const [groups, actions] = await Promise.all([
-        teams ? listUserGroup({ ...context }, options) : Promise.resolve([]),
-        listActionConfig({ ...context, with_advance_fields: 'no' }, options),
+      const [groups, processes] = await Promise.all([
+        teams ? reference.teams() : Promise.resolve([]),
+        reference.processes(),
       ]);
-      return {
-        teams: groups.map(({ id, name }) => ({ id, name })),
-        processes: actions
-          .filter(item => ['itsm', 'itsmv4'].includes(item.plugin_type))
-          .map(({ id, name, is_enabled }) => ({ id, name, disabled: is_enabled === false })),
-      };
+      return { teams: groups, processes };
     },
     /**
      * 模糊查询用户候选
@@ -257,30 +227,5 @@ function validDebugGroup(group: DebugGroupDTO) {
         (rule.suppressed_alerts === undefined ||
           (Array.isArray(rule.suppressed_alerts) && rule.suppressed_alerts.every(validSample)))
     )
-  );
-}
-
-// A2 是整组写入的底稿。缺失必需数组、错误归属或重复 ID 均不能解释为可提交的空数据。
-/**
- * 校验原始规则能否作为整组写入底稿
- * @description 校验标识、组归属、业务归属（允许业务标识为 0）、必需数组、条件结构与分发配置非空；
- * 任一不满足即判定不可用，避免把缺失数据解释成可提交的空数据
- * @param {SavedRuleDTO} row - 单条原始规则
- * @param {number[]} ids - 允许归属的规则组标识列表
- * @param {number} bizId - 当前业务空间标识
- * @returns {boolean} 是否可作为写入底稿
- */
-function validRule(row: SavedRuleDTO, ids: number[], bizId: number) {
-  return (
-    row &&
-    Number.isSafeInteger(row.id) &&
-    row.id > 0 &&
-    ids.includes(row.assign_group_id) &&
-    (row.bk_biz_id === bizId || row.bk_biz_id === 0) &&
-    Array.isArray(row.actions) &&
-    Array.isArray(row.user_groups) &&
-    Array.isArray(row.conditions) &&
-    row.conditions.every(item => typeof item?.field === 'string' && Array.isArray(item.value)) &&
-    row.dispatch_config !== null
   );
 }

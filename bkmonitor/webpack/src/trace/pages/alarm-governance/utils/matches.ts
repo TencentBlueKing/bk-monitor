@@ -28,11 +28,13 @@ import { matchesRule } from './rules';
 import type { ActionType, MatchGroup, MatchRow, Mode, NoiseScope, Rule, Sample } from '../typings';
 
 /** 各处理方式对应的动作类型，用于判定行的生效与压制 */
-const actionTypes: Record<Mode, ActionType[]> = {
+export const actionTypes: Record<Mode, ActionType[]> = {
   dispatch: ['notice', 'itsm'],
   ai: ['ai_analysis'],
   noise: ['noise'],
 };
+
+export const actionLabels = { notice: '告警通知', itsm: '流程套餐', ai_analysis: 'AI 分析', noise: '标记为噪声' };
 
 /** 后端压制原因枚举到中文展示文案的映射 */
 export const reasonKeys = {
