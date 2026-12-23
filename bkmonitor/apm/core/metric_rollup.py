@@ -142,52 +142,43 @@ def _set_tables(application: ApmApplication, data_id: int, enabled: bool) -> Non
         )
 
 
-def _status(application: ApmApplication, source: MetricDataSource | None) -> dict:
-    """仅展示接入配置，任务运行和数据可用性由 Metadata 判断。"""
-    submitted = application.metric_rollup_data_id
-    if submitted != (source.bk_data_id if source else None):
-        status = "pending_sync"
-    elif submitted:
-        status = "submitted"
-    else:
-        status = "waiting_for_metric" if application.metric_rollup_requested else "disabled"
-    result = {
-        "bk_tenant_id": application.bk_tenant_id,
-        "bk_biz_id": application.bk_biz_id,
-        "application_id": application.pk,
-        "app_name": application.app_name,
-        "requested": application.metric_rollup_requested,
-        "status": status,
-        "source": source.to_json() if source else None,
-    }
-    if source:
-        result.update(
-            metrics=RPC_METRICS,
-            dimensions=RPC_DIMENSIONS,
-            dimension_filters={"app_name": application.app_name},
-            aggregation={"function": "sum", "without": WITHOUT, "window_minutes": 1},
-        )
-    if submitted:
-        result["raw_table_id"], result["aggregate_table_id"] = _table_ids(application.pk, submitted)
-    return result
+def describe_metric_rollup(application: ApmApplication) -> dict[str, bool]:
+    """仅在当前指标源的明细表和汇总表均已启用且配置生效时返回成功。"""
+    enabled = application.metric_rollup_requested
+    source = _source(application) if enabled else None
+    if not source or source.bk_data_id != application.metric_rollup_data_id:
+        return {"enabled": enabled, "success": False}
 
-
-def describe_metric_rollup(application: ApmApplication) -> dict:
-    return _status(application, _source(application))
+    table_ids = _table_ids(application.pk, source.bk_data_id)
+    # Metadata 停用任务后也会清空 phase，需同时确认两张表仍启用且保留预计算配置。
+    configured = ResultTableOption.objects.filter(
+        bk_tenant_id=application.bk_tenant_id,
+        table_id__in=table_ids,
+        name__in=(ResultTableOption.OPTION_METRIC_INGEST, ResultTableOption.OPTION_METRIC_AGGREGATE),
+    )
+    ready = ResultTable.objects.filter(
+        bk_tenant_id=application.bk_tenant_id,
+        bk_biz_id=application.bk_biz_id,
+        table_id__in=configured.values("table_id"),
+        is_enable=True,
+        is_deleted=False,
+        metricdorispipeline__phase="",
+    )
+    return {"enabled": enabled, "success": ready.count() == len(table_ids)}
 
 
 @transaction.atomic(using=DATABASE_CONNECTION_NAME)
-def sync_metric_rollup(application_id: int, requested: bool | None = None) -> dict | None:
+def sync_metric_rollup(application_id: int, requested: bool | None = None) -> None:
     """串行处理同一应用的申请和指标变更，换源时在同一事务中停旧表、声明新表。"""
     application = ApmApplication.objects.select_for_update().filter(pk=application_id).first()
     if not application:
         if requested is None:
-            return None
+            return
         raise ValueError("应用不存在")
     previous = application.metric_rollup_requested
     old_id = application.metric_rollup_data_id
     if not requested and not previous and not old_id:
-        return _status(application, None)
+        return
     if requested is not None:
         application.metric_rollup_requested = requested
     source = _source(application)
@@ -201,4 +192,3 @@ def sync_metric_rollup(application_id: int, requested: bool | None = None) -> di
         application.save(
             update_fields=["metric_rollup_requested", "metric_rollup_data_id", "update_user", "update_time"]
         )
-    return _status(application, source)

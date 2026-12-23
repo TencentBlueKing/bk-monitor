@@ -17,7 +17,7 @@ from apm.models import ApmApplication
 
 
 class Command(BaseCommand):
-    help = "申请、撤销或查看应用的指标预计算配置。提交成功后由 Metadata 异步执行。"
+    help = "开启、关闭或查看指标预计算是否接入成功。Metadata 异步执行，使用 status 查看结果。"
 
     def add_arguments(self, parser):
         parser.add_argument("action", choices=("request", "cancel", "status"))
@@ -27,10 +27,9 @@ class Command(BaseCommand):
     def handle(self, action, bk_biz_id, app_name, **options):
         try:
             application = ApmApplication.get_application(bk_biz_id, app_name)
-            if action == "status":
-                declaration = describe_metric_rollup(application)
-            else:
-                declaration = sync_metric_rollup(application.pk, requested=action == "request")
+            if action != "status":
+                sync_metric_rollup(application.pk, requested=action == "request")
+                application.refresh_from_db()
+            return json.dumps(describe_metric_rollup(application))
         except ValueError as exc:
             raise CommandError(str(exc)) from exc
-        return json.dumps(declaration, ensure_ascii=False, indent=2)
