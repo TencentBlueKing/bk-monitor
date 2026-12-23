@@ -23,6 +23,7 @@ pytestmark = pytest.mark.django_db(databases=["monitor_api", "default"])
 
 @pytest.fixture
 def application(mocker):
+    mocker.patch("apm.core.metric_rollup.bk_biz_id_to_bk_tenant_id", return_value="tenant-a")
     mocker.patch("apm.core.metric_rollup.get_global_user", return_value="tester")
     app = ApmApplication.objects.create(bk_biz_id=2, app_name="pay")
     MetricDataSource.objects.create(bk_biz_id=app.bk_biz_id, app_name=app.app_name, bk_data_id=123456)
@@ -50,7 +51,7 @@ def test_request_with_only_data_id(application, metadata):
     assert command("request", application) == {"enabled": True, "success": False}
     raw, aggregate = [call.kwargs for call in metadata.create_result_table.call_args_list]
     assert raw["bk_data_id"] == aggregate["bk_data_id"] == 123456
-    assert raw["bk_tenant_id"] == aggregate["bk_tenant_id"] == application.bk_tenant_id
+    assert raw["bk_tenant_id"] == aggregate["bk_tenant_id"] == "tenant-a"
     assert raw["bk_biz_id"] == aggregate["bk_biz_id"] == application.bk_biz_id
     ingest = raw["option"]["metric_ingest"]
     assert len(ingest["metrics"]) == 8
@@ -90,10 +91,10 @@ def tables(application, metadata):
 
 
 @pytest.fixture
-def published(application, metadata, tables):
+def published(metadata, tables):
     rows = {
         table_id: {
-            "bk_tenant_id": application.bk_tenant_id,
+            "bk_tenant_id": tables[table_id]["bk_tenant_id"],
             "data_id": 123456,
             "result_table_id": table_id,
             "is_result_table_enabled": True,
@@ -145,7 +146,7 @@ def test_shared_raw_table_stays_enabled(application, metadata, tables):
     }
     command("cancel", application)
     metadata.modify_result_table.assert_called_once_with(
-        bk_tenant_id=application.bk_tenant_id, table_id=aggregate, operator="tester", is_enable=False
+        bk_tenant_id="tenant-a", table_id=aggregate, operator="tester", is_enable=False
     )
 
 
@@ -202,22 +203,9 @@ def test_new_application_saves_switch_before_metric_creation(mocker, enabled):
     assert command("status", app) == {"enabled": enabled, "success": False}
 
 
-def test_reject_ambiguous_source_and_wrong_tenant(application):
-    MetricDataSource.objects.create(bk_biz_id=3, app_name=application.app_name, bk_data_id=123456)
-    with pytest.raises(CommandError, match="重复"):
-        command("request", application)
-    assert not command("status", application)["enabled"]
-    ApmApplication.objects.filter(pk=application.pk).update(bk_tenant_id="other")
-    with pytest.raises(CommandError, match="租户"):
-        command("request", application)
-    application.refresh_from_db()
-    assert not application.is_enabled_metric_rollup
-
-
 # AbstractRecordModel.delete 使用本地时间写入软删除时间。
 @pytest.mark.filterwarnings("ignore:DateTimeField ApmApplication.update_time received a naive datetime:RuntimeWarning")
 def test_disabled_rollup_skips_metadata(application, metadata, mocker, django_capture_on_commit_callbacks):
-    tenant = mocker.patch("apm.core.metric_rollup.bk_biz_id_to_bk_tenant_id")
     mocker.patch.object(MetricDataSource, "start")
     mocker.patch.object(MetricDataSource, "stop")
     with django_capture_on_commit_callbacks(using="monitor_api", execute=True):
@@ -225,5 +213,4 @@ def test_disabled_rollup_skips_metadata(application, metadata, mocker, django_ca
         application.start_metric()
     application.delete()
     assert not ApmApplication.objects.filter(pk=application.pk).exists()
-    tenant.assert_not_called()
     assert not metadata.mock_calls

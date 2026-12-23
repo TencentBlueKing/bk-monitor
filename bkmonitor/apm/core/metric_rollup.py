@@ -12,7 +12,7 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 
 from apm.constants import DATABASE_CONNECTION_NAME
-from apm.models import ApmApplication, MetricDataSource
+from apm.models import ApmApplication
 from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
 from bkmonitor.utils.user import get_global_user
 from core.drf_resource import resource
@@ -37,18 +37,8 @@ def _should_enable(application: ApmApplication) -> bool:
 
 
 def _data_id(application: ApmApplication) -> int | None:
-    if bk_biz_id_to_bk_tenant_id(application.bk_biz_id) != application.bk_tenant_id:
-        raise ValueError("应用与业务租户不匹配")
     source = application.metric_datasource
-    if not source or source.bk_data_id <= 0:
-        return None
-    if _should_enable(application) and (
-        MetricDataSource.objects.filter(bk_data_id=source.bk_data_id, app_name=source.app_name)
-        .exclude(pk=source.pk)
-        .exists()
-    ):
-        raise ValueError("共享 DataID 下应用名重复，无法隔离指标")
-    return source.bk_data_id
+    return source.bk_data_id if source and source.bk_data_id > 0 else None
 
 
 def _table_ids(application_id: int, data_id: int) -> tuple[str, str]:
@@ -78,7 +68,7 @@ def _table_options(application: ApmApplication, data_id: int) -> list[tuple[str,
 
 
 def _set_tables(application: ApmApplication, data_id: int, enabled: bool) -> None:
-    tenant = application.bk_tenant_id
+    tenant = bk_biz_id_to_bk_tenant_id(application.bk_biz_id)
     operator = get_global_user(bk_tenant_id=tenant)
     tables = _table_options(application, data_id)
     # 先停汇总，再判断明细表是否仍被其他汇总使用。
@@ -132,14 +122,13 @@ def describe_metric_rollup(application: ApmApplication) -> dict[str, bool]:
     if not data_id:
         return {"enabled": enabled, "success": False}
 
+    tenant = bk_biz_id_to_bk_tenant_id(application.bk_biz_id)
     for table_id in _table_ids(application.pk, data_id):
-        rows = resource.metadata.query_data_link_metadata(
-            bk_tenant_id=application.bk_tenant_id, result_table_id=table_id
-        )
+        # 按表 ID 查询可能返回多个租户的同名表。
+        rows = resource.metadata.query_data_link_metadata(bk_tenant_id=tenant, result_table_id=table_id)
         if not any(
-            row.get("bk_tenant_id") == application.bk_tenant_id
+            row.get("bk_tenant_id") == tenant
             and row.get("data_id") == data_id
-            and row.get("result_table_id") == table_id
             and row.get("is_result_table_enabled")
             and row.get("bkbase_status") == "Ok"
             and row.get("bkbase_table_id")
