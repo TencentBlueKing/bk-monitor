@@ -125,7 +125,7 @@ export default defineComponent({
             <>
               <ActionSummary rule={this.rule} />
               <span class='ag-inline-edit'>
-                <i class='icon-monitor icon-mc-edit' />
+                <i class='icon-monitor icon-bianji' />
                 {this.t('编辑')}
               </span>
             </>

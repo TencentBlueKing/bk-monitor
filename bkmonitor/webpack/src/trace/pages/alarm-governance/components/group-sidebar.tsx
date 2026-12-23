@@ -138,7 +138,7 @@ export default defineComponent({
               items={[
                 {
                   label: t('编辑'),
-                  icon: 'icon-mc-edit',
+                  icon: 'icon-bianji',
                   select: () => flow.navigate('alarm-governance-edit', group.id),
                 },
                 { label: t('删除'), icon: 'icon-mc-delete-line', select: () => flow.removeGroup(group) },
