@@ -88,7 +88,7 @@ export default {
     'Part of this time range predates index retention. Results may be incomplete',
   历史查询结果不完整: 'Match history results are incomplete',
   部分历史记录缺少可用于归类的信息: 'Some records contain insufficient evidence to classify their results',
-  '调试数据范围，取当前时间窗口前 1000 条数据': 'Simulation uses the first 1,000 alerts within the selected time range',
+  '调试数据范围，取当前时间窗口前 1000 条数据': 'Simulation uses the latest 1,000 alerts within the selected time range',
   '搜索 告警名称、命中规则': 'Search alert names or matched rules',
   '按当前页签命中记录数统计，同一告警命中多条规则会分别计数':
     'Count hit records in the current tab. An alert matching multiple rules is counted for each rule',
