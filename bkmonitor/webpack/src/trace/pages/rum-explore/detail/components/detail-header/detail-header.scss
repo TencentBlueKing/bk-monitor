@@ -2,7 +2,12 @@
   display: flex;
   gap: 12px;
   align-items: flex-start;
-  padding: 20px 40px;
+  padding: 16px 40px;
+
+  /* 位于滚动卡片 .rum-detail-card（24px 上内边距 / 40px 左右内边距）内：
+     负上边距取消卡片上内边距，使标题区贴卡片顶缘、随内容滚出；
+     负左右边距取消卡片左右内边距，让浅蓝底铺满卡片宽度 */
+  margin: -24px -40px 0;
   background: #f2f6fc;
 
   .header-logo {

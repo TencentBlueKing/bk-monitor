@@ -29,6 +29,7 @@ import {
   EVENTS_FIELD_PREFIX,
   RUM_DETAIL_SPAN_TYPES,
   RumModeEnum,
+  SESSION_ACTIVE_FIELD,
   SESSION_ID_FIELD,
   SPAN_TYPE_FIELD,
   VIEW_ID_FIELD,
@@ -36,6 +37,7 @@ import {
 } from '../../constants';
 import { getRumSpanTypeLabel } from '../../utils/span-type-formatter';
 import ActionTargetCell from './components/action-target-cell/action-target-cell';
+import RumSessionStatus from './components/composite-cell/components/session-status/session-status';
 import CountValue from './components/count-value/count-value';
 import EventsCell from './components/events-cell/events-cell';
 import RelatedDetailTrigger from './components/related-detail-trigger/related-detail-trigger';
@@ -274,6 +276,16 @@ const fieldRules: Readonly<Record<string, FieldRule>> = {
     byMode: {
       [RumModeEnum.SESSION]: {
         renderValue: slot => renderDetail(slot, !!slot.context.rowId),
+      },
+    },
+    composite: {
+      /** 第二行（入口页面）前展示会话存活状态，未知状态不渲染。 */
+      renderPrefix: ({ row, section }) => {
+        if (section.index !== 1) return undefined;
+        const active = row[SESSION_ACTIVE_FIELD];
+        /** 与 timeline-transform 口径一致：仅布尔值才渲染状态，空串等非布尔值视为未知不展示 */
+        if (typeof active !== 'boolean') return undefined;
+        return (<RumSessionStatus active={active} />) as unknown as VNode;
       },
     },
   },

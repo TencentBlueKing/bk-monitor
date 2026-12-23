@@ -1,20 +1,21 @@
 .timeline-filter-bar {
   /*
-   * 吸顶在滚动容器 .rum-detail-card（24px 上内边距）顶部，紧贴抽屉 tab 下缘；
-   * 负 top 与外层左右 -40px + 内边距 40px 让其背景铺满卡片宽度，遮住滚动上来的卡片内容
+   * 吸顶在详情 Tab 栏（.rum-detail-tabs，同为滚动卡片 .rum-detail-card 内元素）下缘：
+   * 负 top 抵消卡片 24px 上内边距后，再顺延一个 Tab 栏高度 --rum-tabs-height，
+   * 外层左右 -40px + 内边距 40px 让其背景铺满卡片宽度，遮住滚动上来的卡片内容
    */
   position: sticky;
-  top: -24px;
+  top: calc(-24px + var(--rum-tabs-height, 0px));
 
-  /* 高于 View 头部（4）、子 tab（3）、事件表头（2）与吸顶父行（1） */
+  /* 高于 Tab 栏（6）以下的所有吸顶元素：View 头部（4）、子 tab（3）、事件表头（2）与吸顶父行（1） */
   z-index: 5;
   padding: 16px 40px 12px;
 
   /*
-   * 吸顶偏移为 -24px（与滚动容器 .rum-detail-card 的上内边距等值），
-   * 上负边距需同步取 -24px 抵消卡片上内边距，使标题行上间距 = 内边距 16px
+   * 标题与详情 Tab 栏已占据卡片顶部，筛选栏不再需要抵消卡片上内边距，
+   * 仅用左右负边距铺满卡片宽度
    */
-  margin: -24px -40px 0;
+  margin: 0 -40px;
   background: #fff;
 
   .timeline-filter-bar-header {

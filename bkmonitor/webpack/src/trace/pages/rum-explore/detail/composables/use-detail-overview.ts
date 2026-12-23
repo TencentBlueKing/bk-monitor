@@ -34,6 +34,7 @@ import {
   BADGE_COLOR,
   DURATION_BADGE_FIELDS,
   EXCEPTION_TYPE_BADGE_FIELD,
+  OVERVIEW_DATETIME_FIELDS,
   OVERVIEW_DERIVED_LINK_FIELDS,
   OVERVIEW_ISOLATED_LINK_FIELDS,
   OVERVIEW_LINK_FIELDS,
@@ -149,6 +150,9 @@ export function useDetailOverview(
       const rawText = String(item.value ?? '');
       const derivedRawValue = derived ? rawText.split(derived.separator)[0].trim() : undefined;
       const isSpanType = item.field_name === 'display.span_type';
+      /** 时间类型字段（与格式化器的日期时间判定口径一致）不支持点击跳转 */
+      const isDateTimeField =
+        OVERVIEW_DATETIME_FIELDS.has(item.field_name) || getField(item.field_name)?.field_display_type === 'datetime';
       result.push({
         key: item.field_name,
         label: item.field_alias || getField(item.field_name)?.alias || item.field_name,
@@ -159,11 +163,12 @@ export function useDetailOverview(
         rawValue: derivedRawValue ?? item.value,
         /** 拼装项回传映射后的检索字段，其余仍用自身字段名 */
         searchKey: derivedKey ?? item.field_name,
-        /** 登记的可跳转字段、当前视角检索字段，或拼装后映射到可检索字段的项 */
+        /** 登记的可跳转字段、当前视角检索字段，或拼装后映射到可检索字段的项；时间类型不支持跳转 */
         isLink:
-          OVERVIEW_LINK_FIELDS.has(item.field_name) ||
-          retrievalFieldSet.value.has(item.field_name) ||
-          (!!derivedKey && retrievalFieldSet.value.has(derivedKey)),
+          !isDateTimeField &&
+          (OVERVIEW_LINK_FIELDS.has(item.field_name) ||
+            retrievalFieldSet.value.has(item.field_name) ||
+            (!!derivedKey && retrievalFieldSet.value.has(derivedKey))),
       });
       return result;
     }, []);
