@@ -33,6 +33,7 @@ import pymysql
 import requests
 from bkcrypto.contrib.django.fields import SymmetricTextField
 from django.conf import settings
+from django.core.cache import cache
 from django.db import models, transaction
 from django.db.models import Q
 from django.db.models.fields import DateTimeField
@@ -74,6 +75,9 @@ from .constants import (
     ES_ALIAS_EXPIRED_DELAY_DAYS,
     ES_INDEX_CHECK_LEVEL,
     ES_READY_STATUS,
+    ES_REPLACED_INDEX_CACHE_SECONDS,
+    ES_REPLACED_INDEX_KEEP_SECONDS,
+    ES_TYPES_WITHOUT_INCLUDE_IN_ALL,
     ESNamespacedClientType,
     EventGroupStatus,
 )
@@ -3032,6 +3036,14 @@ class ESStorage(models.Model, StorageResultTable):
             hours=settings.ES_STORAGE_OFFSET_HOURS
         )
 
+    @property
+    def write_now(self):
+        """此刻写入的数据对应的写别名时间。
+
+        写入方按 time_zone 选写别名的日期，不加 ES_STORAGE_OFFSET_HOURS，所以和 self.now 可能不在同一周期。
+        """
+        return self.now - datetime.timedelta(hours=settings.ES_STORAGE_OFFSET_HOURS)
+
     def is_red(self):
         """判断 es 集群是否 red"""
         try:
@@ -3360,14 +3372,21 @@ class ESStorage(models.Model, StorageResultTable):
         )
 
         now_datetime_object = self.now
-
-        now_gap = 0
         index_name = self.index_name
 
-        # 2. 循环，直至超出ahead_time，可以提前创建出未来ahead_time时间的别名,并添加索引完全就绪判断机制（green）
-        while now_gap <= ahead_time:
+        # slice_gap 可能为 0，此时只处理当前周期
+        gaps = range(0, ahead_time + 1, self.slice_gap) if self.slice_gap > 0 else (0,)
+        round_times = [now_datetime_object + datetime.timedelta(minutes=gap) for gap in gaps]
+        # self.now 进入下一周期后，数据还会继续写上一周期的别名，直到 write_now 也进入下一周期。
+        # 这个别名也要指向最新索引，否则数据一直写进旧索引，超过 slice_size 也切不开。
+        # 放在最后处理：最新索引未就绪时，它沿用当前周期别名指向的索引，不能反过来把当前周期带回更旧的索引
+        write_time = self.write_now
+        if write_time.strftime(self.date_format) not in {t.strftime(self.date_format) for t in round_times}:
+            round_times.append(write_time)
+
+        # 2. 逐个周期处理，提前创建出未来ahead_time时间的别名,并添加索引完全就绪判断机制（green）
+        for round_time in round_times:
             # 2.1 当前轮次时间信息
-            round_time = now_datetime_object + datetime.timedelta(minutes=now_gap)
             round_time_str = round_time.strftime(self.date_format)
 
             try:
@@ -3533,12 +3552,10 @@ class ESStorage(models.Model, StorageResultTable):
             finally:
                 # 2.10 结束当前轮次循环，进入下一次循环
                 logger.info(
-                    f"create_or_update_aliases: all operations for index->[{self.table_id}] gap->[{now_gap}] now is done."
+                    "create_or_update_aliases: all operations for index->[%s] round_time_str->[%s] now is done.",
+                    self.table_id,
+                    round_time_str,
                 )
-                # slice_gap maybe zero, will cause dead loop
-                if self.slice_gap <= 0:
-                    return True
-                now_gap += self.slice_gap
 
         return True
 
@@ -3728,23 +3745,8 @@ class ESStorage(models.Model, StorageResultTable):
             filter_result = self.group_expired_alias(alias_list, self.retention)
             bounded_not_expired_alias_length = len(filter_result[last_index_name]["not_expired_alias"])
 
-            # 7.1 如果last_index存在已经绑定的别名，且其中的数据为空，那么则进行删除重建操作
-            if (bounded_not_expired_alias_length != 0) and (
-                self.es_client.count(index=last_index_name).get("count", 0) == 0
-            ):
-                new_index = current_index_info["index"]
-                self.es_client.indices.delete(index=last_index_name)
-                logger.info(
-                    "update_index_v2: table_id->[%s] has index->[%s] which has bounded alias but not data, "
-                    "will be deleted for new index create.",
-                    self.table_id,
-                    last_index_name,
-                )
-            elif force_rotate:
-                new_index = current_index_info["index"] + 1
-                logger.info("update_index_v2:table_id>[%s],index->[%s],will force_rotate", self.table_id, new_index)
-            # 7.2 若上一轮次发起创建的index还没有绑定的别名（未就绪 / 已就绪但还未进行别名切换），跳过本次轮转，等候其别名绑定
-            elif bounded_not_expired_alias_length == 0:
+            # 7.1 若上一轮次发起创建的index还没有绑定的别名（未就绪 / 已就绪但还未进行别名切换），跳过本次轮转，等候其别名绑定
+            if bounded_not_expired_alias_length == 0 and not force_rotate:
                 logger.info(
                     "update_index_v2: table_id->[%s] index->[%s] has no bounded alias maybe not ready, skip create "
                     "new index",
@@ -3752,14 +3754,17 @@ class ESStorage(models.Model, StorageResultTable):
                     last_index_name,
                 )
                 return
-            # 7.3 否则原来的index不动，新增一个index，并把alias指向过去
-            else:
-                new_index = current_index_info["index"] + 1
-                logger.info(
-                    "update_index_v2: table_id->[%s] index->[%s] has data, so new index will create",
-                    self.table_id,
-                    new_index,
-                )
+
+            # 7.2 否则原来的index不动，新增一个index，并把alias指向过去
+            # 查不到数据的索引也不在这里删：绑定了写别名就可能正在写入，刚写入的数据在 refresh 前查不到，
+            # 删掉会丢这部分数据，新索引绑定别名之前也没有写别名可用。写别名切走之后由 clean_index_v2 清理
+            new_index = current_index_info["index"] + 1
+            logger.info(
+                "update_index_v2: table_id->[%s] index->[%s] will be created, force_rotate->[%s]",
+                self.table_id,
+                new_index,
+                force_rotate,
+            )
 
         # 7. 但凡涉及到index新增，都使用v2版本的格式
         new_index_name = self.make_index_name(now_datetime_object, new_index)
@@ -4028,6 +4033,59 @@ class ESStorage(models.Model, StorageResultTable):
                 return match.group("datetime")
         return ""
 
+    def _clean_replaced_empty_index(self, alias_list, long_term_storage_indices):
+        """
+        删除同一周期内已被新索引替换、且没有数据的索引
+
+        字段变化后会新建索引，没有数据的旧索引还挂在读别名上，带着旧字段类型，会让这段时间的聚合查询报错。
+        写别名切走之前发出的写入可能还没结束，所以只剩读别名满 ES_REPLACED_INDEX_KEEP_SECONDS 才删。
+        还留着以往日期写别名的索引不处理，迟到的数据会写进去，等别名过期后再清理。
+        长期保留的索引不删。没做过快照的可以删，已确认没有数据，不需要等快照。
+        """
+        matches = {name: match for name in alias_list if (match := self.index_re_v2.fullmatch(name))}
+        if not matches:
+            return
+
+        latest_index = max(matches, key=lambda name: (matches[name]["datetime"], int(matches[name]["index"])))
+        for index_name, match in matches.items():
+            if index_name == latest_index or match["datetime"] != matches[latest_index]["datetime"]:
+                continue
+            if index_name in long_term_storage_indices:
+                continue
+            cache_key = f"metadata_es_replaced_empty_index_{self.storage_cluster_id}_{index_name}"
+            if not all(self.read_alias_re.fullmatch(alias) for alias in alias_list[index_name]["aliases"]):
+                # 重新绑上写别名后又要重新计时
+                cache.delete(cache_key)
+                continue
+            if self.es_client.count(index=index_name)["count"]:
+                continue
+
+            # 首次发现时记下时间，之后的轮次再判断是否已满等待时间
+            if cache.add(cache_key, time.time(), ES_REPLACED_INDEX_CACHE_SECONDS):
+                continue
+            if time.time() - cache.get(cache_key, time.time()) < ES_REPLACED_INDEX_KEEP_SECONDS:
+                continue
+
+            # 刚写入的数据 refresh 后才能查到；有分片没成功时数量不可信，不删
+            refreshed = self.es_client.indices.refresh(index=index_name)
+            counted = self.es_client.count(index=index_name)
+            if (
+                counted["count"]
+                or refreshed["_shards"]["failed"]
+                or counted["_shards"]["successful"] != counted["_shards"]["total"]
+            ):
+                continue
+            self.es_client.indices.delete(index=index_name)
+            # 后面还要按 alias_list 清理过期别名，已删的索引不能留在里面
+            alias_list.pop(index_name)
+            cache.delete(cache_key)
+            logger.info(
+                "clean_index_v2: table_id->[%s] empty index->[%s] is replaced by index->[%s], deleted",
+                self.table_id,
+                index_name,
+                latest_index,
+            )
+
     def clean_index_v2(self):
         """
         清理过期的写入别名及index的操作，如果发现某个index已经没有写入别名，那么将会清理该index
@@ -4069,6 +4127,14 @@ class ESStorage(models.Model, StorageResultTable):
 
         # 获取所有的写入别名
         alias_list = self.es_client.indices.get_alias(index=self.search_format_v2())
+
+        try:
+            self._clean_replaced_empty_index(alias_list, long_term_storage_indices)
+        except Exception as e:  # pylint: disable=broad-except
+            # 不影响后面清理过期索引，下一轮再试
+            logger.warning(
+                "clean_index_v2: table_id->[%s] clean replaced empty index failed, error->[%s]", self.table_id, e
+            )
 
         # 获取当前日期的字符串
         now_datetime_str = self.now.strftime(self.date_format)
@@ -4466,7 +4532,7 @@ class ESStorage(models.Model, StorageResultTable):
             except KeyError:
                 logger.info(
                     "is_mapping_same: table_id->[%s] found field->[%s] is missing in current_mapping->[%s], "
-                    "will delete it and recreate.",
+                    "will create new index.",
                     self.table_id,
                     field_name,
                     current_mapping,
@@ -4511,6 +4577,9 @@ class ESStorage(models.Model, StorageResultTable):
                         "is None,"
                         "so nothing will do."
                     )
+                    continue
+
+                if field_config == "include_in_all" and database_config.get("type") in ES_TYPES_WITHOUT_INCLUDE_IN_ALL:
                     continue
 
                 if database_value != current_value:

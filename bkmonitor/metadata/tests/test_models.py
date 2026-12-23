@@ -1383,7 +1383,12 @@ class TestDataSource:
             },
             request_timeout=settings.METADATA_REQUEST_ES_TIMEOUT_SECONDS,
         )
-        assert 2 == mock_es_update_alias.call_count
+        # 当前周期和下一周期，加上数据此刻仍在写的 8 小时前那个周期
+        assert [call.kwargs["body"]["actions"][0]["add"]["alias"] for call in mock_es_update_alias.call_args_list] == [
+            "write_2026010100_index_test",
+            "write_2026010102_index_test",
+            "write_2025123116_index_test",
+        ]
 
         # 测试更新逻辑
         # 调整mock的index大小，以触发分片
