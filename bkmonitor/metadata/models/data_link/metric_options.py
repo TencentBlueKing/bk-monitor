@@ -102,20 +102,12 @@ class MetricIngestOption(BaseModel):
         return {"kind": "Clean", "rules": rules, "filter_rules": condition, "error_strategy": "drop"}
 
 
-class MetricRollupQueryOption(BaseModel):
-    """查询入口是原指标 RT，与计算读取的 Doris 明细 RT 分开声明。"""
-
-    model_config = ConfigDict(extra="forbid")
-    source_table_id: str = Field(min_length=1)
-    data_delay: str = Field(default="3m", pattern=r"^[0-9]+[smh]$")
-
-
 class MetricAggregateOption(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_table_id: str = Field(min_length=1)
     template_key: Literal["sum_without"] = "sum_without"
     time_function: Literal["increase"] | None = None
-    query: MetricRollupQueryOption | None = None
+    query_table_id: str = ""  # 可选，自动登记候选的原始 VM 指标表
     without: list[str] = Field(default_factory=list)
     window_minutes: int = Field(default=1, gt=0)
     interval_minutes: int = Field(default=1, gt=0)

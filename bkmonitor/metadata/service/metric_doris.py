@@ -153,9 +153,9 @@ def declare(rt, options, *, delay=True, target_cluster_id=None):
             )
             if source_cluster != cluster.pk:
                 raise ValueError("指标明细与汇总 RT 应使用同一个 Doris 集群")
-            if option.query:
+            if option.query_table_id:
                 original = ResultTable.objects.get(
-                    bk_tenant_id=rt.bk_tenant_id, table_id=option.query.source_table_id, is_deleted=False
+                    bk_tenant_id=rt.bk_tenant_id, table_id=option.query_table_id, is_deleted=False
                 )
                 if (
                     original.default_storage == "doris"

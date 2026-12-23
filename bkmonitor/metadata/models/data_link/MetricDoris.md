@@ -119,7 +119,7 @@ print(list(p.data_link.doris_jobs.values("name", "remote_id", "reconcile_status"
 
 ## 累计指标与查询分流
 
-将以下字段加到汇总 RT 的 `metric_aggregate` 中。先启用计算，按完整窗口与原指标对账，确认当前 SDK 的指标类型、序列标签和采样口径后，再添加 `query`。
+创建汇总 RT 时，在 `metric_aggregate` 中指定 `query_table_id` 即可登记汇总候选。省略该字段时仅生产数据。
 
 ```json
 {
@@ -130,11 +130,13 @@ print(list(p.data_link.doris_jobs.values("name", "remote_id", "reconcile_status"
   "interval_minutes": 1,
   "lookback_minutes": 10,
   "output_prefix": "inc_",
-  "query": {"source_table_id": "example_vm.__default__", "data_delay": "3m"}
+  "query_table_id": "example_vm.__default__"
 }
 ```
 
-- 外层 `source_table_id` 指向 Doris 明细，`query.source_table_id` 指向同租户、同数据源的原指标表。只有明细覆盖原表所选指标的全部序列时才开启分流。不同应用共享同一原表且仅清洗其中部分应用时，请保留原查询。
+- `source_table_id` 指向 Doris 明细，`query_table_id` 指向同租户、同数据源的原指标表。只有明细覆盖原表所选指标的全部序列时才开启分流。不同应用共享同一原表且仅清洗其中部分应用时，请保留原查询。
 - 一张汇总表统一使用同一时间函数。省略 `time_function` 时按样本求和。增量模式使用顶层 target、指标名和明细声明的全部维度区分序列，同一时刻的重复值取最大值。先计算增量，再丢弃指定维度。窗口左侧额外读取 5 分钟前驱。稀疏序列、冲突采样、迟到超过回看期或 VM 参数不同均需单独对账。
-- 发布前升级全部 UQ 实例，使其识别 `time_function` 和 `available_until`。汇总点使用窗口终点。Metadata 在成功任务覆盖完整窗口后更新原表候选，按最新成功任务的连续覆盖区间推进。缺口前的查询回退原表。移除 `query` 或停用时先撤销候选。回退 UQ 前确认已完成撤销。
-- 使用 `resource.metadata.query_metric_rollup(bk_tenant_id=tenant, table_id=agg)` 查询状态。`success` 表示明细与汇总链路均已发布，`query.published` 表示原表路由刷新完成。`available_from` 和 `available_until` 为包含端点的 Unix 秒。任务成功仅表示窗口已执行，实际数据仍需对账。
+- Metadata 在启用、改配和停用时维护原表候选。规则中的 `retention_days` 取自 Doris 表的保留天数，UQ 根据 UTC+8 日分区计算历史边界。任务就绪后不会为更新路由而轮询 Doris。
+- 使用 `resource.metadata.query_metric_rollup(bk_tenant_id=tenant, table_id=agg)` 查看接入状态。`success` 表示链路已就绪，实际数据完整性由调用方对账确认。
+
+以 APM 为例，预计算启动后继续查原表，显式传 `X-Bk-Query-Flags: {"metric_rollup_query":false}`。运行一周并完成对账后，由 APM 将该请求头中的开关改为 `true`，查询仍使用原指标。切流不需要修改 RTOption，Metadata 不计时、不自动开启。命中 Doris 后，空结果或报错均不会触发 VM 重查。

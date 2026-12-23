@@ -209,6 +209,14 @@ def advance(pipeline):
         options = options_for(rt)
         declare(rt, options, delay=False)
         return "apply" if rt.is_enable and options else "stop"
+    if pipeline.phase == "publish":
+        metric_rollup.publish(pipeline)
+        return ""
+    if pipeline.phase in ("revoke_stop", "revoke_apply"):
+        metric_rollup.publish(pipeline)
+        return pipeline.phase.removeprefix("revoke_")
+    if not raw and pipeline.phase in ("stop", "apply") and metric_rollup.withdraw(pipeline):
+        return f"revoke_{pipeline.phase}"
     if pipeline.phase == "stop":
         if raw:
             link.delete_data_link()
@@ -222,8 +230,7 @@ def advance(pipeline):
     if pipeline.phase == "retire":
         if not pause_jobs(pipeline, include_current=False):
             return "retire"
-        metric_rollup.begin_route(pipeline)
-        return ""
+        return "publish" if metric_rollup.register(pipeline) else ""
 
     binding = binding_for(pipeline.output)
     target = physical_ref(binding)
@@ -269,19 +276,11 @@ def reconcile_pipeline(rt_pk):
         with transaction.atomic(using=DATABASE_CONNECTION_NAME):
             rt = ResultTable.objects.select_for_update().get(pk=rt_pk)
             pipeline = MetricDorisPipeline.objects.select_related("data_link", "output").filter(result_table=rt).first()
-            if not pipeline or not (pipeline.phase or pipeline.query_route):
+            if not pipeline or not pipeline.phase:
                 return
             previous = pipeline.phase
             try:
                 with transaction.atomic(using=DATABASE_CONNECTION_NAME):
-                    if pipeline.query_route:
-                        # 改配、轮转或停用前，先撤回原表候选并确认发布。
-                        metric_rollup.reconcile_route(pipeline)
-                        pipeline.status_reason = ""
-                        pipeline.save(update_fields=["query_route", "status_reason"])
-                        if pipeline.phase or (pipeline.query_route or {}).get("pending"):
-                            continue
-                        return
                     following = advance(pipeline)
             except Exception as exc:
                 pipeline.status_reason = str(exc)
@@ -291,7 +290,7 @@ def reconcile_pipeline(rt_pk):
                 )
                 return
             pipeline.phase, pipeline.status_reason = following, ""
-            pipeline.save(update_fields=["phase", "status_reason", "query_route"])
+            pipeline.save(update_fields=["phase", "status_reason"])
         if not following or following == previous:
             return
 
@@ -300,9 +299,7 @@ def reconcile_pending_pipelines():
     # 慢 Binding / 故障 FE 的网络等待留给独立 RT 任务，避免阻塞其他 Job 的分钟扫描。
     from metadata.task.datalink import reconcile_metric_doris_rt
 
-    for rt_pk in (
-        MetricDorisPipeline.objects.exclude(phase="", query_route__isnull=True).values_list("pk", flat=True).iterator()
-    ):
+    for rt_pk in MetricDorisPipeline.objects.exclude(phase="").values_list("pk", flat=True).iterator():
         try:
             reconcile_metric_doris_rt.delay(rt_pk)
         except Exception:
