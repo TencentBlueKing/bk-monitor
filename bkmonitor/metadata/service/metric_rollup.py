@@ -2,6 +2,8 @@
 
 import json
 from contextlib import closing
+from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 from django.utils import timezone
 
@@ -42,7 +44,7 @@ def build_rule(pipeline, option, start, end):
     }
 
 
-def update_candidate(pipeline, rule):
+def update_candidate(pipeline, rule=None, *, retained_from=None):
     rt = pipeline.result_table
     source = pipeline.query_route["source_table_id"]
     original = ResultTable.objects.select_for_update().get(bk_tenant_id=rt.bk_tenant_id, table_id=source)
@@ -55,7 +57,9 @@ def update_candidate(pipeline, rule):
     rules = option.get_value() if option else []
     for index, item in enumerate(rules):
         if item["target_table_id"] == rt.table_id:
-            if rule:
+            if retained_from is not None:
+                item["available_from"] = retained_from
+            elif rule:
                 rules[index] = rule
             else:
                 rules.pop(index)
@@ -102,6 +106,21 @@ def reconcile_route(pipeline):
         update_candidate(pipeline, None)
         route.update(removing=True, pending=True)
         return
+    # 与 Doris dynamic_partition.start 对齐，按东八区的窗口终点日期保留分区。
+    days = pipeline.result_table.get_storage("doris").expire_days
+    today = timezone.now().astimezone(ZoneInfo("Asia/Shanghai")).replace(hour=0, minute=0, second=0, microsecond=0)
+    retained_from = int((today - timedelta(days=days)).timestamp())
+    if not route.get("removing") and route.get("available_from", retained_from) < retained_from:
+        # 即使任务停产或明细未就绪也要收窄旧候选，不读取尚未生效的明细声明。
+        if route["available_until"] < retained_from:
+            update_candidate(pipeline, None)
+            route.pop("available_from")
+            route.pop("available_until")
+        else:
+            update_candidate(pipeline, retained_from=retained_from)
+            route["available_from"] = retained_from
+        route["pending"] = True
+        return
     if route.get("pending"):
         SpaceTableIDRedis().push_table_id_detail(
             bk_tenant_id=pipeline.result_table.bk_tenant_id, table_id_list=[route["source_table_id"]], is_publish=True
@@ -125,16 +144,15 @@ def reconcile_route(pipeline):
     if not coverage:
         return
     left, end = coverage
+    if end <= route.get("available_until", 0) or end < retained_from:
+        return
     option = MetricAggregateOption.model_validate(options_for(pipeline.result_table)[AGGREGATE])
     window = option.window_minutes * 60
     # 同一代只延伸连续区间，停产超过回看期后跳过中间的缺口。
-    if end <= route.get("available_until", 0):
-        return
     start = left + window
     if route.get("available_until", 0) >= left:
         start = route["available_from"]
-    retention = pipeline.result_table.get_storage("doris").expire_days * 86400
-    start = max(start, (route["since"] + window - 1) // window * window + window, end - retention + window)
+    start = max(start, (route["since"] + window - 1) // window * window + window, retained_from)
     if start > end:
         return
     update_candidate(pipeline, build_rule(pipeline, option, start, end))

@@ -746,16 +746,38 @@ def test_real_offsets_across_stop_and_resume(setup_links, mocker):
         admin.delete_topics([topic])[topic].result(timeout=20)
 
 
-def test_counter_windows_preserve_series_until_after_increase(mocker):
-    """在内存执行实际窗口表达式，仅替换 Doris 日期函数与整数除法。"""
+@pytest.fixture
+def counter_samples(mocker):
+    """在 SQLite 执行生成的窗口 SQL，替换日期、空值等价、整除和分位数函数。"""
     import sqlite3
 
     from metadata.service import metric_aggregate
 
+    class Percentile:
+        def __init__(self):
+            self.values = []
+
+        def step(self, value, fraction):
+            self.values.append(value)
+            self.fraction = fraction
+
+        def finalize(self):
+            values = sorted(self.values)
+            position = (len(values) - 1) * self.fraction
+            index = int(position)
+            return values[index] + (values[min(index + 1, len(values) - 1)] - values[index]) * (position - index)
+
     mocker.patch.object(metric_aggregate, "day_number", return_value="1")
-    sql = metric_aggregate._counter_samples({"database": "main", "table": "raw"}, ["instance"], 60000, 60000)
+    sql = metric_aggregate._counter_samples({"database": "main", "table": "raw"}, ["instance"], 600000, 60000)
     with sqlite3.connect(":memory:") as db:
+        db.create_aggregate("PERCENTILE", 2, Percentile)
         db.execute("CREATE TABLE raw (metric_name, instance, dtEventTimeStamp INTEGER, metric_value, thedate)")
+        yield db, sql.replace(" DIV ", " / ").replace(" <=> ", " IS ")
+
+
+def test_counter_windows_preserve_series_until_after_increase(counter_samples):
+    db, sql = counter_samples
+    with db:
         db.executemany(
             "INSERT INTO raw VALUES ('requests', ?, ?, ?, 1)",
             [
@@ -771,14 +793,44 @@ def test_counter_windows_preserve_series_until_after_increase(mocker):
                 ("c", 80000, 101),
                 ("d", 65000, 2),
                 ("e", 65000, 1000),
+                ("reset", 70000, 100),
+                ("reset", 80000, 5),
+                ("partial", 70000, 100),
+                ("partial", 80000, 95),
             ],
         )
         values = db.execute(
             "WITH bounds AS (SELECT 120000 AS end_ms)"
-            + sql.replace(" DIV ", " / ")
+            + sql
             + " SELECT instance, SUM(metric_value) FROM increments WHERE dtEventTimeStamp > 60000 GROUP BY instance"
         )
-        assert dict(values) == {"a": 10, "b": 11, "c": 3, "d": 2, "e": 0}
+        assert dict(values) == {"a": 10, "b": 11, "c": 3, "d": 2, "e": 0, "reset": 5, "partial": 0}
+
+
+def test_counter_empty_window_with_live_predecessor(counter_samples):
+    db, sql = counter_samples
+    db.executemany(
+        "INSERT INTO raw VALUES ('requests', ?, ?, ?, 1)",
+        [
+            ("sparse", 50000, 100),
+            ("sparse", 130000, 110),
+            ("tail", 50000, 100),
+            ("new", 130000, 110),
+            ("stale", 5000, 100),
+            ("stale", 10000, 101),
+            ("stale", 15000, 102),
+            ("stale", 20000, 103),
+            ("stale", 25000, 104),
+            ("stale", 130000, 110),
+        ],
+    )
+    rows = db.execute(
+        "WITH bounds AS (SELECT 180000 AS end_ms)"
+        + sql
+        + " SELECT instance, dtEventTimeStamp, metric_value, source_sample_count FROM increments WHERE dtEventTimeStamp > 60000"
+    ).fetchall()
+    assert [row for row in rows if row[1] <= 120000] == [("sparse", 120000, 0, 0)]
+    assert ("sparse", 130000, 10, 1) in rows
 
 
 def test_counter_route_lifecycle(original_table, mocker):
@@ -813,7 +865,10 @@ def test_counter_route_lifecycle(original_table, mocker):
     push = mocker.patch.object(metric_rollup.SpaceTableIDRedis, "push_table_id_detail")
     mocker.patch.object(metric_doris_reconcile, "pause_jobs", return_value=True)
     mocker.patch.object(doris_job, "connect")
-    now = int(time.time()) // 60 * 60
+    boundary = int(datetime(2026, 1, 10, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp())
+    now = boundary + 120
+    clock = mocker.patch.object(metric_rollup, "timezone").now
+    clock.return_value = datetime.fromtimestamp(now, ZoneInfo("Asia/Shanghai"))
     coverage = mocker.patch.object(metric_rollup, "_completed_windows", return_value=(now - 600, now))
     agg.data_link.doris_jobs.create(
         cluster_id=42, name=agg.output.name, interval_minutes=1, remote_id=1, reconcile_status="ready"
@@ -849,6 +904,22 @@ def test_counter_route_lifecycle(original_table, mocker):
     reconcile_pipeline(agg.pk)
     assert pipeline(AGG).query_route["available_until"] == now
     push.assert_called_once()
+    # 成功任务没有推进，上海时区的日分区仍会继续过期。
+    assert rule["available_from"] < boundary
+    coverage.return_value = (now - 600, now)
+    clock.return_value = datetime.fromtimestamp(boundary + 7 * 86400, ZoneInfo("Asia/Shanghai"))
+    reconcile_pipeline(agg.pk)
+    option.refresh_from_db()
+    assert option.get_value()[1]["available_from"] == boundary
+    assert pipeline(AGG).query_route["available_until"] == now
+    coverage.return_value = None
+    clock.return_value = datetime.fromtimestamp(boundary + 10 * 86400, ZoneInfo("Asia/Shanghai"))
+    reconcile_pipeline(agg.pk)
+    option.refresh_from_db()
+    assert option.get_value() == [other]
+    assert "available_until" not in pipeline(AGG).query_route
+    assert push.call_count == 3
+    now += 10 * 86400
     coverage.return_value = (now + 120, now + 720)
     reconcile_pipeline(agg.pk)
     option.refresh_from_db()
