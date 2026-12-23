@@ -56,8 +56,6 @@ ACTIONS_TO_UPGRADE = [
     ActionEnum.IMPORT_CONFIG,
     ActionEnum.VIEW_APM_APPLICATION,
     ActionEnum.MANAGE_APM_APPLICATION,
-    ActionEnum.VIEW_INCIDENT,
-    ActionEnum.MANAGE_INCIDENT,
 ]
 
 
@@ -95,8 +93,6 @@ class Command(BaseCommand):
         print(f"delete iam action [{action_id}], result: {result}")
 
     def delete_action_policy(self, system_id, action_id):
-        path = "/api/v1/model/systems/{system_id}/actions/{action_id}/policies".format(
-            system_id=system_id, action_id=action_id
-        )
+        path = f"/api/v1/model/systems/{system_id}/actions/{action_id}/policies"
         ok, message, data = self.iam_client._client._call_iam_api(http_delete, path, data=None)
         return ok, message

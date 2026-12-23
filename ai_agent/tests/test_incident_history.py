@@ -26,7 +26,7 @@ def access(settings, monkeypatch):
     user = SimpleNamespace(username=SCOPE["username"], tenant_id="tenant")
     auth = SimpleNamespace(
         capture=Mock(return_value=user),
-        incident=Mock(return_value="view_incident"),
+        incident=Mock(return_value="view_business_v2"),
         alert=Mock(return_value={"state": "granted"}),
     )
     monkeypatch.setattr(observability_tools, "capture_user_context", auth.capture)
@@ -109,7 +109,7 @@ def test_recheck_once_per_replay_and_keep_ordinary_card_when_access_revoked(acce
     record = _record(ordinary=True)
     allowed = hydrate_history_records([record, record], **SCOPE)
     assert all("protected" in row["content"] for row in allowed)
-    access.incident.assert_called_once_with("request", 7, ("view_incident",))
+    access.incident.assert_called_once_with("request", 7, ("view_business_v2",))
     access.alert.assert_called_once_with("alert-tool", "request", 7, native_only=True)
 
     access.alert.return_value = {"state": "missing"}
