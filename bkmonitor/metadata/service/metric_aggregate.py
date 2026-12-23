@@ -29,39 +29,6 @@ def _counter_delta(previous, current):
                     ELSE {current} END"""
 
 
-def _empty_counter_windows(labels, window_ms, previous_ms):
-    """仅补同一序列两个实点之间、前驱仍有效的完整空窗口。补点不计入原始样本数。"""
-    columns = ["metric_name", *map(quote_identifier, labels)]
-    keys = ", ".join(columns)
-    selected = ", ".join(f"p.{key}" for key in columns)
-    match = " AND ".join(f"p.{key} <=> s.{key}" for key in columns)
-    offsets = " UNION ALL ".join(f"SELECT {offset} AS offset_ms" for offset in range(0, previous_ms, window_ms))
-    # VM 范围查询以最初 20 个采样间隔的 P60 估计采样周期，再按周期放宽抖动容差。
-    return f""", scrape_intervals AS (
-    SELECT {keys}, CAST(PERCENTILE(dtEventTimeStamp - __prev_time, 0.6) AS BIGINT) AS scrape_ms
-    FROM ordered_points WHERE __seq BETWEEN 2 AND 21
-    GROUP BY {keys}
-), gaps AS (
-    SELECT {selected}, p.dtEventTimeStamp AS next_ms, p.__prev_time,
-           (((p.__prev_time - 1) DIV {window_ms}) + 1) * {window_ms} AS first_start,
-           CASE WHEN scrape_ms <= 2000 THEN scrape_ms * 5
-                WHEN scrape_ms <= 4000 THEN scrape_ms * 3
-                WHEN scrape_ms <= 8000 THEN scrape_ms * 2
-                WHEN scrape_ms <= 16000 THEN scrape_ms + scrape_ms DIV 2
-                WHEN scrape_ms <= 32000 THEN scrape_ms + scrape_ms DIV 4
-                ELSE scrape_ms + scrape_ms DIV 8 END AS valid_ms
-    FROM ordered_points p JOIN scrape_intervals s ON {match}
-    WHERE p.dtEventTimeStamp - p.__prev_time > {window_ms}
-), gap_offsets AS ({offsets}), increments AS (
-    SELECT {keys}, dtEventTimeStamp, metric_value, 1 AS source_sample_count FROM deltas
-    UNION ALL
-    SELECT {keys}, first_start + offset_ms + {window_ms}, 0, 0 FROM gaps CROSS JOIN gap_offsets
-    WHERE first_start + offset_ms + {window_ms} < next_ms
-      AND first_start + offset_ms - __prev_time < valid_ms
-      AND first_start + offset_ms - __prev_time < {previous_ms}
-)"""
-
-
 def _counter_samples(source, labels, lookback_ms, window_ms):
     """先按完整序列去重、计算相邻增量，再由外层裁剪回看区间和聚合维度。"""
     keys = ", ".join(["metric_name", *map(quote_identifier, labels)])
@@ -79,19 +46,18 @@ def _counter_samples(source, labels, lookback_ms, window_ms):
     GROUP BY {keys}, dtEventTimeStamp
 ), ordered_points AS (
     SELECT {keys}, dtEventTimeStamp, metric_value,
-           ROW_NUMBER() OVER ({order}) AS __seq,
            LAG(dtEventTimeStamp, 1, NULL) OVER ({order}) AS __prev_time,
            LAG(metric_value, 1, NULL) OVER ({order}) AS __prev_value,
            LEAD(metric_value, 1, NULL) OVER ({order}) AS __next_value
     FROM points
-), deltas AS (
+), increments AS (
     SELECT {keys}, dtEventTimeStamp,
            CASE WHEN __prev_time IS NULL OR __prev_time < ((dtEventTimeStamp - 1) DIV {window_ms}) * {window_ms} - {previous_ms} THEN
                     CASE WHEN metric_value < 10 * (COALESCE({next_delta}, 0) + 1)
                          THEN metric_value ELSE 0 END
                 ELSE {_counter_delta("__prev_value", "metric_value")} END AS metric_value
     FROM ordered_points
-){_empty_counter_windows(labels, window_ms, previous_ms)}"""
+)"""
 
 
 def render_sum_without(config):
@@ -119,9 +85,6 @@ def render_sum_without(config):
     counter = params.get("time_function") == "increase"
     extra = _counter_samples(source, params["series_labels"], lookback_ms, window_ms) if counter else ""
     input_table = "increments" if counter else qualified(source)
-    if counter:
-        columns += ", source_sample_count"
-    count = "SUM(source_sample_count)" if counter else "COUNT(*)"
     partition = (
         "" if counter else f"thedate BETWEEN {day_number(f'end_ms - {lookback_ms}')} AND {day_number('end_ms')} AND "
     )
@@ -133,7 +96,7 @@ WITH bounds AS (
     FROM {input_table} CROSS JOIN bounds
     WHERE {partition}dtEventTimeStamp > end_ms - {lookback_ms} AND dtEventTimeStamp <= end_ms
 )
-SELECT {day_number("window_end")}, window_end, {output}, SUM(metric_value), {count}, NOW(),
+SELECT {day_number("window_end")}, window_end, {output}, SUM(metric_value), COUNT(*), NOW(),
        DATE_FORMAT({window_date("window_end")}, '%Y-%m-%d %H:%i:%s')
 FROM samples GROUP BY {group_columns}"""
     return {

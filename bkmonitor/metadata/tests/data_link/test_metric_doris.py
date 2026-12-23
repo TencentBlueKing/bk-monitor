@@ -748,31 +748,16 @@ def test_real_offsets_across_stop_and_resume(setup_links, mocker):
 
 @pytest.fixture
 def counter_samples(mocker):
-    """在 SQLite 执行生成的窗口 SQL，替换日期、空值等价、整除和分位数函数。"""
+    """在 SQLite 执行生成的窗口 SQL，替换日期和整数除法。"""
     import sqlite3
 
     from metadata.service import metric_aggregate
 
-    class Percentile:
-        def __init__(self):
-            self.values = []
-
-        def step(self, value, fraction):
-            self.values.append(value)
-            self.fraction = fraction
-
-        def finalize(self):
-            values = sorted(self.values)
-            position = (len(values) - 1) * self.fraction
-            index = int(position)
-            return values[index] + (values[min(index + 1, len(values) - 1)] - values[index]) * (position - index)
-
     mocker.patch.object(metric_aggregate, "day_number", return_value="1")
     sql = metric_aggregate._counter_samples({"database": "main", "table": "raw"}, ["instance"], 600000, 60000)
     with sqlite3.connect(":memory:") as db:
-        db.create_aggregate("PERCENTILE", 2, Percentile)
         db.execute("CREATE TABLE raw (metric_name, instance, dtEventTimeStamp INTEGER, metric_value, thedate)")
-        yield db, sql.replace(" DIV ", " / ").replace(" <=> ", " IS ")
+        yield db, sql.replace(" DIV ", " / ")
 
 
 def test_counter_windows_preserve_series_until_after_increase(counter_samples):
@@ -807,30 +792,19 @@ def test_counter_windows_preserve_series_until_after_increase(counter_samples):
         assert dict(values) == {"a": 10, "b": 11, "c": 3, "d": 2, "e": 0, "reset": 5, "partial": 0}
 
 
-def test_counter_empty_window_with_live_predecessor(counter_samples):
+def test_counter_skips_empty_windows_but_keeps_real_zero(counter_samples):
     db, sql = counter_samples
     db.executemany(
-        "INSERT INTO raw VALUES ('requests', ?, ?, ?, 1)",
-        [
-            ("sparse", 50000, 100),
-            ("sparse", 130000, 110),
-            ("tail", 50000, 100),
-            ("new", 130000, 110),
-            ("stale", 5000, 100),
-            ("stale", 10000, 101),
-            ("stale", 15000, 102),
-            ("stale", 20000, 103),
-            ("stale", 25000, 104),
-            ("stale", 130000, 110),
-        ],
+        "INSERT INTO raw VALUES ('requests', 'sparse', ?, ?, 1)",
+        [(50000, 100), (130000, 110), (190000, 110)],
     )
     rows = db.execute(
-        "WITH bounds AS (SELECT 180000 AS end_ms)"
+        "WITH bounds AS (SELECT 240000 AS end_ms)"
         + sql
-        + " SELECT instance, dtEventTimeStamp, metric_value, source_sample_count FROM increments WHERE dtEventTimeStamp > 60000"
+        + " SELECT ((dtEventTimeStamp - 1) / 60000 + 1) * 60000 AS window_end, SUM(metric_value), COUNT(*)"
+        " FROM increments WHERE dtEventTimeStamp > 60000 GROUP BY window_end ORDER BY window_end"
     ).fetchall()
-    assert [row for row in rows if row[1] <= 120000] == [("sparse", 120000, 0, 0)]
-    assert ("sparse", 130000, 10, 1) in rows
+    assert rows == [(180000, 10, 1), (240000, 0, 1)]
 
 
 def test_counter_route_lifecycle(original_table, mocker):
