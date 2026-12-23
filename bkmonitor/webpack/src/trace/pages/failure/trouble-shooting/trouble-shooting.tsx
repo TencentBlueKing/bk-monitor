@@ -103,6 +103,7 @@ export default defineComponent({
     const pendingDiagnosisKeys = new Set<string>();
     // 请求进行中若状态或业务范围变化，结束后补发一次最新请求
     const pendingRefetchKeys = new Set<string>();
+    let isDiagnosisUnmounted = false;
     const DIAGNOSIS_DISPLAY_KEYS = [
       'summary',
       'suggestion',
@@ -292,6 +293,8 @@ export default defineComponent({
     });
 
     onBeforeUnmount(() => {
+      isDiagnosisUnmounted = true;
+      pendingRefetchKeys.clear();
       window.removeEventListener('resize', handleResize);
     });
 
@@ -374,6 +377,7 @@ export default defineComponent({
     };
 
     const getIncidentDiagnosis = (key: string) => {
+      if (isDiagnosisUnmounted) return;
       if (pendingDiagnosisKeys.has(key)) {
         pendingRefetchKeys.add(key);
         return;
@@ -387,6 +391,8 @@ export default defineComponent({
         sub_panel: key,
       })
         .then(res => {
+          // 卸载或已排队补发时丢弃过期结果，避免中间态覆盖终态
+          if (isDiagnosisUnmounted || pendingRefetchKeys.has(key)) return;
           if (key === 'events_analysis') {
             eventsData.value = Object.keys(res.contents).length
               ? (Object.entries(res.contents)
@@ -428,16 +434,21 @@ export default defineComponent({
           extractedInfoList[key] = res.extracted_info || undefined;
           displayInteractionList[key] = res.display?.interaction;
           const { sub_panels } = props.panelConfig;
-          loadingList[key] = sub_panels[key].status === 'running';
+          loadingList[key] = sub_panels?.[key]?.status === 'running';
           errorList[key] = false;
         })
         .catch(() => {
+          if (isDiagnosisUnmounted || pendingRefetchKeys.has(key)) return;
           // 请求失败保留已有内容，由错误态接管展示，避免面板被静默清空
           errorList[key] = true;
           loadingList[key] = false;
         })
         .finally(() => {
           pendingDiagnosisKeys.delete(key);
+          if (isDiagnosisUnmounted) {
+            pendingRefetchKeys.delete(key);
+            return;
+          }
           if (pendingRefetchKeys.delete(key)) {
             getIncidentDiagnosis(key);
           }
@@ -451,11 +462,12 @@ export default defineComponent({
 
     // 获取tab的展示内容：只请求页面实际渲染且 enabled 的子面板
     const getTabContent = () => {
+      if (isDiagnosisUnmounted) return;
       const { status, sub_panels } = props.panelConfig;
       const panels = sub_panels || {};
       let keys = DIAGNOSIS_DISPLAY_KEYS.filter(key => panels[key]?.enabled);
       if (status === 'running') {
-        keys = keys.filter(key => panels[key].status === 'running');
+        keys = keys.filter(key => panels[key]?.status === 'running');
       }
       for (const key of keys) {
         getIncidentDiagnosis(key);
