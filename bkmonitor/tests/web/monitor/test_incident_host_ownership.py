@@ -12,6 +12,7 @@ from constants.incident import (
     ASSIGNEE_SOURCE_KEY,
     BKFARA_NOTICE_SOURCE,
     CMDB_HOST_ASSIGNEE_SOURCE,
+    HOST_OWNER_DIRECT_NOTICE_KEY,
     HOST_OWNERSHIP_EVENT_ID_KEY,
     HOST_OWNERSHIP_REVISION_KEY,
     IncidentOperationType,
@@ -199,16 +200,45 @@ class TestHostOwnershipNotice(SimpleTestCase):
         targets = IncidentNoticeHelper._get_configured_notice_targets(
             incident,
             {
+                HOST_OWNER_DIRECT_NOTICE_KEY: True,
                 "module": {
                     "im": {"is_select": True, "receivers": ["configured-user"]},
                     "email": {"is_select": False, "users": ["disabled-user"]},
                     "group_robot": {"is_select": True, "chat_ids": ["chat-1"]},
-                }
+                },
             },
         )
         self.assertEqual(targets[0]["receivers"], ["configured-user", "host-owner"])
         self.assertEqual(targets[1]["receivers"], ["chat-1"])
         self.assertEqual(len(targets), 2)
+
+    def test_host_direct_notice_requires_explicit_opt_in_after_group_expansion(self):
+        incident = SimpleNamespace(
+            assignees=["owner", "backup"],
+            extra_info={NOTICE_SOURCE_KEY: BKFARA_NOTICE_SOURCE, ASSIGNEE_SOURCE_KEY: CMDB_HOST_ASSIGNEE_SOURCE},
+        )
+        for flag in ({}, {HOST_OWNER_DIRECT_NOTICE_KEY: False}, {HOST_OWNER_DIRECT_NOTICE_KEY: "true"}):
+            with self.subTest(flag=flag):
+                channels = {
+                    key: {"is_select": True, "users": ["owner", "other"], "groups": ["incident-owner"]}
+                    for key in ("im", "sms", "email", "voice_call")
+                }
+                channels["group_robot"] = {"is_select": True, "chat_ids": ["chat"]}
+                targets = IncidentNoticeHelper._get_configured_notice_targets(incident, {**flag, "module": channels})
+                self.assertEqual([target["receivers"] for target in targets], [["other"]] * 4 + [["chat"]])
+                self.assertEqual(incident.assignees, ["owner", "backup"])
+
+    def test_legacy_owner_only_notice_skips_delivery(self):
+        incident = SimpleNamespace(
+            assignees=["owner"],
+            extra_info={NOTICE_SOURCE_KEY: BKFARA_NOTICE_SOURCE, ASSIGNEE_SOURCE_KEY: CMDB_HOST_ASSIGNEE_SOURCE},
+        )
+        config = {"module": {"im": {"is_select": True, "receivers": ["owner"]}}}
+        with patch.object(IncidentNoticeHelper, "_personal_im_channel") as channel:
+            self.assertEqual(
+                IncidentNoticeHelper.send_incident_notice(incident, notice_config=config, user_ids=["owner"]), {}
+            )
+            channel.assert_not_called()
 
     def test_unmarked_incident_does_not_add_new_recipients(self):
         incident = SimpleNamespace(assignees=["host-owner"], extra_info={NOTICE_SOURCE_KEY: BKFARA_NOTICE_SOURCE})
@@ -638,7 +668,7 @@ class TestNoticeDeliveryRouting(SimpleTestCase):
                 ASSIGNEE_SOURCE_KEY: CMDB_HOST_ASSIGNEE_SOURCE,
             },
         )
-        config = {"module": {"im": {"is_select": True, "users": []}}}
+        config = {HOST_OWNER_DIRECT_NOTICE_KEY: True, "module": {"im": {"is_select": True, "users": []}}}
         with (
             patch("bkmonitor.aiops.incident.notice.api") as api,
             patch.object(IncidentNoticeHelper, "get_incident_context", return_value={"incident_reason": "*test*"}),
