@@ -8,7 +8,7 @@
 
 | 参数名称     | 类型     | 必填 | 描述                     |
 |----------|--------|----|------------------------|
-| key      | String | 是  | 查询键                    |
+| key      | String | 是  | 查询键，`*` 表示全文检索，忽略 `operator` |
 | operator | String | 是  | 操作符                    |
 | value    | Array  | 是  | 查询值列表，支持字符串、数值和布尔值  |
 | options  | Object | 否  | 操作符选项，见 Filter.options |
