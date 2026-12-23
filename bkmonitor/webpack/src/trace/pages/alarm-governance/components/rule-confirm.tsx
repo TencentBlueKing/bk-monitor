@@ -203,6 +203,7 @@ export default defineComponent({
             beforeChange={this.toggle}
             disabled={disabled}
             modelValue={row.enabled}
+            size='small'
             theme='primary'
           />
         )}

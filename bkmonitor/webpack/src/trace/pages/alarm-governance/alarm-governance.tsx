@@ -223,7 +223,7 @@ export default defineComponent({
             </Button>
           </div>
         )}
-        {flow.error.value && !editor && !batch && (
+        {!config && flow.error.value && !editor && !batch && (
           <div
             class='ag-page-banner is-error'
             role='alert'

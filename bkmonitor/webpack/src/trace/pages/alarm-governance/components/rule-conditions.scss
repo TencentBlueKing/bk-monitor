@@ -136,6 +136,19 @@
       padding-right: 18px;
     }
 
+    .btn-wrap {
+      top: 4px;
+      right: 4px;
+
+      .delete-btn {
+        margin-left: 0;
+
+        .icon-monitor {
+          color: #7b8ba8;
+        }
+      }
+    }
+
     &:hover {
       background: #e5edff;
     }

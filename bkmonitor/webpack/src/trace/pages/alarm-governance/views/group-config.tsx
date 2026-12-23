@@ -25,7 +25,7 @@
  */
 import { type PropType, defineComponent, nextTick, useTemplateRef, watch } from 'vue';
 
-import { Button, Input } from 'bkui-vue';
+import { Button, Input, PopConfirm } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
 import { BatchMenu } from '../components/batch-edit';
@@ -35,7 +35,7 @@ import { useGroupEditor } from '../hooks/use-group-editor';
 import { newRule } from '../transform';
 import EmptyStatus from '@/components/empty-status/empty-status';
 
-import type { Workflow } from '../typings';
+import type { SaveEntry, Workflow } from '../typings';
 
 import './group-config.scss';
 
@@ -80,7 +80,23 @@ export default defineComponent({
         );
       }
     );
-    return { t, ...editor, submit: (debug: boolean) => reveal(editor.submit(debug)) };
+    /**
+     * 确认保存并在接口字段校验失败时定位首个错误
+     * @description 直接保存明确失败时字段错误已带回本地草稿，立即滚动聚焦；结果未知时由保存摘要接管回读核验
+     * @returns {Promise<SaveEntry | undefined>} 本次写入条目，未发起写入时为 undefined
+     */
+    async function confirmSave() {
+      const entry = await editor.confirmSave();
+      if (entry?.state === 'failed' && props.flow.fieldErrors.value) {
+        await reveal(
+          editor.fields.value.name || editor.fields.value.priority
+            ? { basic: true }
+            : { rowKey: editor.rowErrors.value.keys().next().value }
+        );
+      }
+      return entry;
+    }
+    return { t, ...editor, submit: (debug: boolean) => reveal(editor.submit(debug)), confirmSave };
   },
   render() {
     const { t, flow, group, selected } = this;
@@ -180,14 +196,28 @@ export default defineComponent({
             onUpdate={row => this.update([row])}
           />
           <footer class='ag-config-footer'>
-            <Button
-              disabled={!this.changed || busy}
-              loading={flow.busy.value}
-              theme='primary'
-              onClick={() => this.submit(false)}
+            <PopConfirm
+              cancelText={t('取消')}
+              content={t('保存后将更新该规则组及全部规则配置。')}
+              placement='top-start'
+              popoverOptions={
+                { isShow: this.confirming, trigger: 'manual' } as InstanceType<typeof PopConfirm>['$props']['popoverOptions']
+              }
+              title={t('确认保存？')}
+              confirmText={t('确认保存')}
+              onAfter-hidden={() => this.cancelSave()}
+              onCancel={this.cancelSave}
+              onConfirm={this.confirmSave}
             >
-              {t('保存')}
-            </Button>
+              <Button
+                disabled={!this.changed || busy}
+                loading={flow.busy.value}
+                theme='primary'
+                onClick={() => this.submit(false)}
+              >
+                {t('保存')}
+              </Button>
+            </PopConfirm>
             <Button
               disabled={busy}
               theme='primary'

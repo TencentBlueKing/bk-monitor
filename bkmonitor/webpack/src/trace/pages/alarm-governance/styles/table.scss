@@ -17,15 +17,16 @@
       width: 100%;
     }
 
-    th,
-    td {
+    // 需高于 tdesign `.t-table.t-size-m td` 的内边距规则。
+    tr > th,
+    tr > td {
       padding: 12px;
       font-size: 12px;
       line-height: 20px;
       border-color: #dde3f0;
     }
 
-    th {
+    tr > th {
       position: sticky;
       top: 0;
       z-index: 1;

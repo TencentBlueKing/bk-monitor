@@ -105,6 +105,19 @@ export async function commitEntry(ctx: SaveContext, entry: SaveEntry) {
 }
 
 /**
+ * 跳过调试预览直接写入单组变更
+ * @description 配置页二次确认后调用：以当前草稿生成可写快照并置为待写入状态，再复用 commitEntry 的建组、写入与回读核验
+ * @param {SaveContext} ctx - 保存流程上下文
+ * @param {SaveEntry} entry - 待写入的组条目，状态与结果原地更新
+ * @returns {Promise<void>} 写入流程完成的 Promise
+ */
+export async function commitEntryDirect(ctx: SaveContext, entry: SaveEntry) {
+  entry.reviewed = writeDraft(entry.change.draft);
+  entry.state = 'ready';
+  await commitEntry(ctx, entry);
+}
+
+/**
  * 创建待处理的保存条目
  * @description 深拷贝变更集，避免后续预览和写入改动调用方持有的草稿
  * @param {ChangeSet} change - 待写入的变更集

@@ -116,8 +116,8 @@ export default {
   当告警时长持续超过: 'When an alert lasts more than',
   '分钟，按以下顺序逐个通知': 'minutes, notify the following groups in order',
   '开启 AI 分析': 'Enable AI analysis',
-  '可前往 BKFARA 配置业务的智能体、Skills、知识库和代码库，提升分析效果。':
-    'Configure agents, skills, knowledge bases and code repositories in BKFARA to improve analysis.',
+  '可前往 BKFARA 配置业务智能体、Skills、知识库和源码库。未配置业务智能体时，使用通用智能体分析。':
+    'Configure business agents, Skills, knowledge bases, and code repositories in BKFARA. If no business agent is configured, the general agent will be used for analysis.',
   前往资源管理: 'Manage resources',
   '未配置 BKFARA 资源管理地址': 'The BKFARA resource management URL is not configured',
   重新配置: 'Reconfigure',
@@ -140,6 +140,8 @@ export default {
   保存结果未确认: 'Save not confirmed',
   '草稿已变更，请重新预览': 'The draft has changed. Preview it again.',
   '确认保存规则？': 'Save rule changes?',
+  '确认保存？': 'Confirm save?',
+  '保存后将更新该规则组及全部规则配置。': 'Saving will update this rule group and all its rules.',
   '基于最近 7 天内最新 1000 条告警模拟，不会发送通知或触发分析。':
     'Simulate the latest 1,000 alerts from the past 7 days. No notifications or analyses will be triggered.',
   '各组独立模拟，结果不可相加。确认后逐组保存，已成功的组不会重复提交。':

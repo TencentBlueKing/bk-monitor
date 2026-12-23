@@ -47,9 +47,9 @@ import './rule-table.scss';
 /** 配置态行工具栏按钮定义，依次为操作类型、图标与提示文案键 */
 const rowButtons: [RowOperation, string, string][] = [
   ['clone', 'mc-copy', '克隆规则'],
-  ['insert', 'plus-line', '插入规则'],
-  ['remove', 'minus-line', '删除规则'],
-  ['undo', 'undo', '撤销修改'],
+  ['insert', 'jia', '插入规则'],
+  ['remove', 'jian', '删除规则'],
+  ['undo', 'chehui1', '撤销修改'],
 ];
 
 export default defineComponent({
@@ -338,7 +338,7 @@ export default defineComponent({
     columns.push(
       {
         colKey: 'status',
-        title: config ? t('是否启用') : t('状态'),
+        title: () => (config ? title('是否启用') : t('状态')),
         width: config ? 85 : 65,
         cell: (_, { row }) => {
           const disabled = !this.selectable(row as Rule) || row.unsupported;
@@ -355,6 +355,7 @@ export default defineComponent({
                 }}
                 disabled={disabled}
                 modelValue={row.enabled}
+                size='small'
                 theme='primary'
               />
             </ValidationField>
@@ -371,7 +372,7 @@ export default defineComponent({
       {
         colKey: 'operations',
         title: t('操作'),
-        width: config ? 168 : 100,
+        width: config ? 168 : 92,
         cell: (_, { row }) => renderActions(row as Rule),
       }
     );
@@ -436,7 +437,7 @@ export default defineComponent({
           }
           bordered={config}
           data={this.loading ? skeleton : this.visible}
-          hover={!this.loading}
+          hover={!config && !this.loading}
           needCustomScroll={false}
           rowKey='key'
           selectedRowKeys={this.selected.filter(key => visible.has(key))}

@@ -463,9 +463,16 @@ export default defineComponent({
                   message={errors.analysis}
                 >
                   <div class='ag-ai-tip'>
-                    {t('可前往 BKFARA 配置业务的智能体、Skills、知识库和代码库，提升分析效果。')}
+                    <i
+                      class='icon-monitor icon-hint ag-ai-tip-icon'
+                      aria-hidden='true'
+                    />
+                    <span class='ag-ai-tip-text'>
+                      {t('可前往 BKFARA 配置业务智能体、Skills、知识库和源码库。未配置业务智能体时，使用通用智能体分析。')}
+                    </span>
                     {store.source?.resourceUrl ? (
                       <a
+                        class='ag-ai-tip-action'
                         href={store.source.resourceUrl}
                         rel='noopener noreferrer'
                         target='_blank'
@@ -473,7 +480,10 @@ export default defineComponent({
                         {t('前往资源管理')}
                       </a>
                     ) : (
-                      <span v-tippy={{ content: t('未配置 BKFARA 资源管理地址'), theme: 'dark' }}>
+                      <span
+                        class='ag-ai-tip-action'
+                        v-tippy={{ content: t('未配置 BKFARA 资源管理地址'), theme: 'dark' }}
+                      >
                         <Button
                           disabled
                           text

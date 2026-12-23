@@ -1,17 +1,16 @@
 @use '../styles/table';
 
 .ag-table-scroll {
-  @include table.table-appearance;
-
   flex: 0 1 auto;
   min-height: 0;
+
+  @include table.table-appearance;
 
   .ag-group-name {
     display: flex;
     gap: 4px;
     align-items: center;
     min-width: 0;
-    padding-top: 4px;
     line-height: 20px;
 
     .ag-rule-group-label {
@@ -43,6 +42,17 @@
     }
   }
 
+  &:not(.is-config) .t-table {
+    tr > td:nth-child(n + 4) {
+      padding: 16px 12px;
+    }
+
+    td.t-table__cell-check .t-checkbox {
+      align-items: flex-start;
+      padding-top: 4px;
+    }
+  }
+
   &.is-config .t-table {
     table {
       min-width: 1010px;
@@ -59,8 +69,32 @@
     }
 
     td {
-      padding: 2px 8px;
+      padding: 8px 16px;
       vertical-align: top;
+    }
+
+    td:nth-child(2),
+    td:nth-child(3) {
+      padding: 0;
+    }
+
+    td:nth-child(2),
+    td:nth-child(3) {
+      height: 1px;
+
+      > .ag-validation {
+        height: 100%;
+
+        > .ag-conditions.is-editable {
+          flex: 1;
+          align-content: flex-start;
+        }
+
+        > .ag-action-cell {
+          display: flex;
+          flex: 1;
+        }
+      }
     }
 
     td:first-child,
@@ -69,10 +103,18 @@
       vertical-align: middle;
     }
 
-    td:first-child,
-    td:nth-child(4) {
+    td:first-child {
       padding: 8px;
       text-align: center;
+    }
+
+    td:nth-child(4) {
+      padding: 8px 16px;
+      text-align: left;
+    }
+
+    td:last-child {
+      padding: 10px 16px;
     }
   }
 
@@ -82,9 +124,19 @@
     white-space: nowrap;
 
     .bk-button {
-      min-height: 22px;
+      height: 20px;
+      min-height: 20px;
       font-size: 12px;
+      line-height: 20px;
     }
+  }
+
+  .bk-switcher-small {
+    min-width: 30px;
+  }
+
+  &:not(.is-config) .bk-switcher-small {
+    vertical-align: top;
   }
 
   > .bk-button {
@@ -92,20 +144,48 @@
     margin: 8px auto;
   }
 
+  // 匹配规则条件标签间距：竖向 4px、单行横向 8px。
+  .ag-conditions {
+    gap: 4px 8px;
+  }
+
   &.is-config {
+    .ag-validation.has-error,
+    .ag-conditions.is-editable,
+    .ag-action-trigger {
+      border-radius: 0;
+    }
+
     .ag-conditions.is-editable:not(:has(> .ag-condition)),
     .ag-action-trigger:not(.configured) {
-      min-height: 40px;
-      padding: 6px 11px;
+      min-height: 42px;
+      padding: 8px 12px 8px 16px;
       border-radius: 0;
 
       &:not(:hover, :focus-within, .is-open, [aria-expanded='true']) {
-        border-color: #dde3f0;
+        border-color: transparent;
       }
     }
 
     .ag-conditions.is-editable:not(:has(> .ag-condition)) .ag-add-condition {
       padding-left: 0;
+    }
+
+    .ag-conditions.is-editable:has(.ag-condition) {
+      padding: 10px 16px;
+    }
+
+    .ag-action-trigger.configured {
+      padding: 10px 12px;
+    }
+
+    // 保存中等只读态：单元格外层 padding 已归零，内容层补回与可编辑态一致的内边距，避免贴边挤压。
+    .ag-conditions:not(.is-editable) {
+      padding: 10px 16px;
+    }
+
+    td > .ag-summary {
+      padding: 10px 12px;
     }
   }
 
@@ -136,7 +216,7 @@
 
   .ag-row-tools {
     display: flex;
-    gap: 8px;
+    gap: 16px;
     align-items: center;
 
     .ag-row-tool-tip {

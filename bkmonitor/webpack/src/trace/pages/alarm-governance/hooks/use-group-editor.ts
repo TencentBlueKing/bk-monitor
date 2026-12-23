@@ -41,6 +41,7 @@ import type {
   Rule,
   RuleCellErrors,
   RuleGroup,
+  SaveEntry,
   Workflow,
 } from '../typings';
 
@@ -71,6 +72,10 @@ export function useGroupEditor(id: number | undefined, flow: Workflow) {
   const removed = shallowRef<string[]>([]);
   /** 是否已发起过提交，用于控制错误展示 */
   const submitted = shallowRef(false);
+  /** 保存二次确认框是否打开 */
+  const confirming = shallowRef(false);
+  /** 已通过校验、等待二次确认的变更集，草稿再修改或取消确认后失效 */
+  let pendingChange: ChangeSet | undefined;
   // 已保存的行删除后仍留在表格里供撤销，但不再参与校验、调试和保存。
   /** 参与校验、调试和保存的有效草稿行 */
   const draftRows = computed(() => {
@@ -145,6 +150,8 @@ export function useGroupEditor(id: number | undefined, flow: Workflow) {
     loading.value = true;
     error.value = '';
     submitted.value = false;
+    confirming.value = false;
+    pendingChange = undefined;
     try {
       if (id !== undefined) {
         if (!Number.isSafeInteger(id) || !store.groupMap.has(id)) throw new Error(t('规则组不存在或无权限'));
@@ -181,6 +188,9 @@ export function useGroupEditor(id: number | undefined, flow: Workflow) {
    */
   function clearError() {
     flow.error.value = '';
+    // 草稿一旦变化，待确认的变更集即已过期
+    confirming.value = false;
+    pendingChange = undefined;
   }
 
   /**
@@ -281,8 +291,20 @@ export function useGroupEditor(id: number | undefined, flow: Workflow) {
   }
 
   /**
+   * 建组成功后把本地草稿绑定到已创建的规则组
+   * @description A3 是独立写入。即使下一步失败，也要把本地草稿绑定到已创建的空组。
+   * @param {RuleGroup} created - 建组接口返回的规则组
+   */
+  function bindCreated(created: RuleGroup) {
+    if (base.value.group.id || !alive) return;
+    base.value = { group: created, rules: [] };
+    group.value = { ...created, name: group.value.name, priority: group.value.priority };
+    rows.value = rows.value.map(row => ({ ...row, groupId: created.id }));
+  }
+
+  /**
    * 提交本地草稿
-   * @description 先展示并定位校验错误，校验通过后组装变更集；调试模式只读草稿快照，保存模式交给公共写入流程，并在新组创建后回填组标识
+   * @description 先展示并定位校验错误，校验通过后组装变更集；调试模式只读草稿快照，保存模式先打开二次确认，确认后再交给公共直接写入流程
    * @param {boolean} debug - 是否仅打开调试结果
    * @returns 校验未通过时的定位信息，通过时无返回值
    */
@@ -306,13 +328,30 @@ export function useGroupEditor(id: number | undefined, flow: Workflow) {
       flow.results.value = { draft: cloneDeep(change.draft), focus: group.value.id ?? null };
       return;
     }
-    flow.requestSave([change], created => {
-      // A3 是独立写入。即使下一步失败，也要把本地草稿绑定到已创建的空组。
-      if (base.value.group.id || !alive) return;
-      base.value = { group: created, rules: [] };
-      group.value = { ...created, name: group.value.name, priority: group.value.priority };
-      rows.value = rows.value.map(row => ({ ...row, groupId: created.id }));
-    });
+    pendingChange = change;
+    confirming.value = true;
+  }
+
+  /**
+   * 确认保存待确认的变更集
+   * @description 关闭确认框后直接写入并回读核验，返回写入条目供配置页定位接口字段错误
+   * @returns {Promise<SaveEntry | undefined>} 本次写入条目，未发起写入时为 undefined
+   */
+  async function confirmSave() {
+    const change = pendingChange;
+    confirming.value = false;
+    pendingChange = undefined;
+    if (!change) return;
+    return flow.requestSaveDirect([change], bindCreated);
+  }
+
+  /**
+   * 取消保存二次确认
+   * @description 关闭确认框并丢弃待确认变更集，本地草稿保持不变
+   */
+  function cancelSave() {
+    confirming.value = false;
+    pendingChange = undefined;
   }
 
   void load();
@@ -353,5 +392,11 @@ export function useGroupEditor(id: number | undefined, flow: Workflow) {
     operate,
     /** 提交本地草稿 */
     submit,
+    /** 保存二次确认框是否打开 */
+    confirming,
+    /** 确认保存待确认的变更集 */
+    confirmSave,
+    /** 取消保存二次确认 */
+    cancelSave,
   };
 }
