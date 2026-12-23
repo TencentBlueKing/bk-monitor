@@ -49,8 +49,8 @@ import type { DraftErrors, Mode, ResultGroup, ResultRequest } from '../typings';
 
 import './results-drawer.scss';
 
-/** 聚合视图中每个分组的初始规则数和每批追加量。 */
-const rulesPerPage = 10;
+/** 聚合视图中每个分组初始展示及每批追加的规则数。 */
+const rulesPerPage = 5;
 
 /** 历史窗口不完整的原因码与提示文案。截断数量取接口返回的去重告警数。 */
 const partialReasonLabels = {
@@ -101,8 +101,16 @@ export default defineComponent({
       loadMore: loadMoreRules,
       reset,
     } = useResultLimit(rulesPerPage);
-    watch(results.expanded, reset);
-    return { t, ...results, alertDetails, alertPopover, ruleLimit, loadingMoreRules, loadMoreRules };
+    watch([results.expanded, results.mode, results.aggregate], reset);
+    return {
+      t,
+      ...results,
+      alertDetails,
+      alertPopover,
+      ruleLimit,
+      loadingMoreRules,
+      loadMoreRules,
+    };
   },
   render() {
     const { t, request, historyFailure, historyMeta, search, panels, rows, alertDetails, alertPopover } = this;
@@ -132,30 +140,46 @@ export default defineComponent({
      * @param {ResultGroup} group - 聚合分组数据
      * @returns {VNode} 面板标题节点
      */
-    const panelTitle = (group: ResultGroup) => (
+    const panelTitle = (group: ResultGroup, index: number) => (
       <div class='ag-panel-title'>
-        <b
-          class='ag-result-group-label'
-          v-overflow-tips={{ theme: 'dark text-wrap', allowHTML: false }}
-        >
-          {group.name}
-        </b>
-        <span class='ag-panel-rule-count'>{group.rules.length}</span>
+        <span class='ag-panel-group-name'>
+          <i
+            class={[
+              'ag-panel-arrow',
+              'icon-monitor',
+              this.expanded.includes(index) ? 'icon-mc-arrow-down' : 'icon-mc-arrow-right',
+            ]}
+            aria-hidden='true'
+          />
+          <b
+            class='ag-result-group-label'
+            v-overflow-tips={{ theme: 'dark text-wrap', allowHTML: false }}
+          >
+            {group.name}
+          </b>
+          <span class='ag-panel-rule-count'>{group.rules.length}</span>
+        </span>
         <span class='ag-panel-priority'>
-          {t('优先级')}
+          {t('优先级：')}
           <PriorityBadge
             value={group.priority}
             variant='emphasis'
           />
         </span>
-        <span v-tippy={{ content: t('按所有处理方式的生效次数统计'), theme: 'dark' }}>
-          {t('命中告警')} <b>{group.count}</b>
+        <span
+          v-tippy={{
+            content: t('按当前页签命中记录数统计，同一告警命中多条规则会分别计数'),
+            theme: 'dark',
+          }}
+        >
+          {t('命中告警：')}
+          <b>{group.rowCount}</b>
         </span>
       </div>
     );
     /**
      * 渲染折叠面板内容
-     * @description 仅当分组索引位于展开列表时渲染；逐条展示变更标记、动作摘要与结果表格，并支持每次再加载 10 条规则
+     * @description 仅当分组索引位于展开列表时渲染；逐条展示变更标记、动作摘要与结果表格，并支持分批加载更多规则
      * @param {ResultGroup} group - 聚合分组数据
      * @param {number} index - 分组在折叠列表中的索引，用于判断是否展开
      * @returns {VNode | false} 面板内容节点，未展开时返回 false
@@ -167,6 +191,7 @@ export default defineComponent({
             <div key={match.rule.key}>
               <div class='ag-match-line'>
                 <ActionSummary
+                  groupedDispatch={this.mode === 'dispatch'}
                   mode={this.mode}
                   rule={match.rule}
                   compact
@@ -177,12 +202,13 @@ export default defineComponent({
                 alertDetails={alertDetails}
                 rows={match.rows}
                 timezone={this.timezone}
+                groupedDebug
                 onCloseAlertContent={alertPopover.close}
                 onShowAlertContent={alertPopover.show}
               />
             </div>
           ))}
-          {group.rules.length > rulesPerPage && (
+          {group.rules.length > this.ruleLimit && (
             <ResultLoadMore
               hasMore={group.rules.length > this.ruleLimit}
               loading={this.loadingMoreRules}
@@ -306,7 +332,7 @@ export default defineComponent({
     return (
       <Sideslider
         width={request.history ? 'min(1200px, 100vw)' : 'min(960px, 100vw)'}
-        class='ag-results'
+        class={['ag-results', { 'is-grouped-debug': this.aggregate }]}
         isShow={true}
         transfer={false}
         onClosed={() => this.$emit('close', this.draftErrors)}
@@ -315,7 +341,7 @@ export default defineComponent({
           header: () => (
             <div class='ag-results-title'>
               <span>{title}</span>
-              {!request.history && <span>{t('调试数据范围，取当前时间窗口最新 1000 条数据')}</span>}
+              {!request.history && <span>{t('调试数据范围，取当前时间窗口前 1000 条数据')}</span>}
             </div>
           ),
           default: () => (
@@ -334,7 +360,7 @@ export default defineComponent({
                   />
                 </ValidationField>
                 <SearchInput
-                  placeholder={t('搜索告警名称、命中规则')}
+                  placeholder={t('搜索 告警名称、命中规则')}
                   value={search}
                   onChange={value => {
                     this.search = value;
@@ -362,7 +388,12 @@ export default defineComponent({
                               aria-hidden='true'
                             />
                             {t(modeNames[mode])}
-                            <b v-tippy={{ content: t('按生效告警 ID 去重统计'), theme: 'dark' }}>
+                            <b
+                              v-tippy={{
+                                content: t('按当前页签命中记录数统计，同一告警命中多条规则会分别计数'),
+                                theme: 'dark',
+                              }}
+                            >
                               {this.loading || this.error || (request.history && this.timeError)
                                 ? '--'
                                 : this.totals.get(mode)}
