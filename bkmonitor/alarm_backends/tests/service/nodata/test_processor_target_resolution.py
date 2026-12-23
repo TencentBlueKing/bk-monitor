@@ -418,6 +418,58 @@ def test_queues_of_remaining_items_are_trimmed_when_one_item_raises(mocker):
     assert [_queued_times(channel) for channel in channels] == [[9960], [100, 9960], [9960]]
 
 
+@pytest.mark.parametrize("record", ["not json", "[]", "null", '{"value": 1}', '{"time": null}', '{"time": "9960"}'])
+def test_malformed_records_do_not_block_trimming(mocker, record):
+    processor, item, _ = _build_processor(mocker)
+    channel, *_ = _seed_queue_and_checkpoint(processor.strategy_id, item, 0, [])
+    client = key.NO_DATA_LIST_KEY.client
+    client.lpush(channel, record, _make_record("192.0.2.1", 100), record, _make_record("192.0.2.1", 9960))
+    mocker.patch.object(item, "resolve_target_instances_dimensions", side_effect=requests.ConnectionError("reset"))
+
+    processor.process(10020)
+
+    assert _queued_times(channel) == [9960]
+
+    # 最新一条格式不对时算不出该留多久，这一轮不清理
+    client.lpush(channel, record)
+    processor.process(20040)
+    assert client.llen(channel) == 2
+
+
+@pytest.mark.parametrize("error", [requests.ConnectionError("reset"), RuntimeError("unexpected")])
+def test_trim_failure_does_not_hide_error_or_affect_other_items(mocker, error):
+    processor, item, _ = _build_processor(mocker)
+    last_item = copy.copy(item)
+    last_item.id = item.id + 1
+    processor.strategy.items = [item, last_item]
+    channel, last_channel = (
+        _seed_queue_and_checkpoint(processor.strategy_id, i, 0, [])[0] for i in processor.strategy.items
+    )
+    _access_push(channel, [100, 9960])
+    _access_push(last_channel, [100, 9960])
+    client = key.NO_DATA_LIST_KEY.client
+    lindex = client.lindex
+
+    def lindex_failed_for_first_item(name, index):
+        if name == channel:
+            raise redis.ConnectionError("unavailable")
+        return lindex(name, index)
+
+    mocker.patch.object(client, "lindex", side_effect=lindex_failed_for_first_item)
+    mocker.patch.object(item, "resolve_target_instances_dimensions", side_effect=error)
+    mocker.patch.object(last_item, "resolve_target_instances_dimensions", return_value=([], []))
+    check = mocker.patch.object(last_item, "check", return_value=[])
+
+    if isinstance(error, RuntimeError):
+        with pytest.raises(RuntimeError, match="unexpected"):
+            processor.process(10020)
+        assert _queued_times(last_channel) == [9960]
+    else:
+        processor.process(10020)
+        assert sorted(point.timestamp for point in check.call_args.args[0]) == [100, 9960]
+    assert _queued_times(channel) == [100, 9960]
+
+
 def test_late_data_is_still_checked_when_target_resolution_succeeds(mocker):
     processor, item, _ = _build_processor(mocker)
     channel, *_ = _seed_queue_and_checkpoint(processor.strategy_id, item, 9900, [])

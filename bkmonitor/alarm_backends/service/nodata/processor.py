@@ -139,7 +139,16 @@ class CheckProcessor(BaseAbnormalPushProcessor):
         """
         本轮不检测、数据留到下一轮时，丢掉早于一个有效期的部分。
         access 每次推送都会给整个队列续期，一直检测不了时旧数据不会过期；队列超过上限后，access 连阈值检测的信号也发不出去
+        清理失败只记日志：调用时已经在处理别的错误，不能盖住它，也不能耽误其他监控项
         """
+        try:
+            self._trim_expired_data(item, now_timestamp)
+        except Exception:
+            logger.warning(
+                "[nodata] strategy(%s) item(%s) trim expired data failed", self.strategy_id, item.id, exc_info=True
+            )
+
+    def _trim_expired_data(self, item, now_timestamp):
         data_channel = key.NO_DATA_LIST_KEY.get_key(strategy_id=self.strategy_id, item_id=item.id)
         client = key.NO_DATA_LIST_KEY.client
         latest_record = client.lindex(data_channel, 0)
@@ -152,7 +161,11 @@ class CheckProcessor(BaseAbnormalPushProcessor):
         oldest_time = latest_time - max(key.NO_DATA_LIST_KEY.ttl, agg_interval * 5)
 
         def is_expired(record):
-            return json.loads(record)["time"] < oldest_time
+            try:
+                return json.loads(record)["time"] < oldest_time
+            except (ValueError, KeyError, TypeError):
+                # 格式不对的记录拉取时也用不了，留着会挡住后面的清理
+                return True
 
         # 新数据从左侧推入，从右侧开始丢
         while records := client.lrange(data_channel, -10000, -1):
