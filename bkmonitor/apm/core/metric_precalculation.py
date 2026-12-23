@@ -32,15 +32,17 @@ RPC_DIMENSIONS = """
 WITHOUT = ["callee_ip", "caller_ip", "instance"]
 
 
+def _should_enable(application: ApmApplication) -> bool:
+    return application.metric_precalculation_requested and application.is_enabled and application.is_enabled_metric
+
+
 def _data_id(application: ApmApplication) -> int | None:
     if bk_biz_id_to_bk_tenant_id(application.bk_biz_id) != application.bk_tenant_id:
         raise ValueError("应用与业务租户不匹配")
-    if not (application.metric_precalculation_requested and application.is_enabled and application.is_enabled_metric):
-        return None
     source = application.metric_datasource
     if not source or source.bk_data_id <= 0:
         return None
-    if (
+    if _should_enable(application) and (
         MetricDataSource.objects.filter(bk_data_id=source.bk_data_id, app_name=source.app_name)
         .exclude(pk=source.pk)
         .exists()
@@ -126,8 +128,8 @@ def _set_tables(application: ApmApplication, data_id: int, enabled: bool) -> Non
 def describe_metric_precalculation(application: ApmApplication) -> dict[str, bool]:
     """仅当 Metadata 确认当前两张表的链路均已启用并发布时返回成功。"""
     enabled = application.metric_precalculation_requested
-    data_id = _data_id(application) if enabled else None
-    if not data_id or data_id != application.metric_precalculation_data_id:
+    data_id = _data_id(application) if _should_enable(application) else None
+    if not data_id:
         return {"enabled": enabled, "success": False}
 
     for table_id in _table_ids(application.pk, data_id):
@@ -149,30 +151,18 @@ def describe_metric_precalculation(application: ApmApplication) -> dict[str, boo
 
 @transaction.atomic(using=DATABASE_CONNECTION_NAME)
 def sync_metric_precalculation(application_id: int, requested: bool | None = None) -> None:
-    """串行处理同一应用的申请和指标变更，换源时在同一事务中停旧表、声明新表。"""
+    """按应用开关和指标启停状态，同步当前指标数据源的预计算配置。"""
     application = ApmApplication.objects.select_for_update().filter(pk=application_id).first()
     if not application:
         if requested is None:
             return
         raise ValueError("应用不存在")
-    previous = application.metric_precalculation_requested
-    old_id = application.metric_precalculation_data_id
-    if not requested and not previous and not old_id:
+    if not requested and not application.metric_precalculation_requested:
         return
-    if requested is not None:
+    if requested is not None and requested != application.metric_precalculation_requested:
         application.metric_precalculation_requested = requested
-    new_id = _data_id(application)
-    if old_id and old_id != new_id:
-        _set_tables(application, old_id, False)
-    if new_id:
-        _set_tables(application, new_id, True)
-    if previous != application.metric_precalculation_requested or old_id != new_id:
-        application.metric_precalculation_data_id = new_id
-        application.save(
-            update_fields=[
-                "metric_precalculation_requested",
-                "metric_precalculation_data_id",
-                "update_user",
-                "update_time",
-            ]
-        )
+        application.save(update_fields=["metric_precalculation_requested", "update_user", "update_time"])
+
+    data_id = _data_id(application)
+    if data_id:
+        _set_tables(application, data_id, enabled=_should_enable(application))

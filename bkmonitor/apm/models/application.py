@@ -50,8 +50,6 @@ class ApmApplication(AbstractRecordModel):
     is_enabled_metric = models.BooleanField("是否开启 Metrics 功能", default=True)
     is_enabled_profiling = models.BooleanField("是否开启 Profiling 功能", default=False)
     metric_precalculation_requested = models.BooleanField("是否申请指标预计算", default=False)
-    # 记录应用上次提交的 DataID，换源或移除数据源后仍可停用旧表。
-    metric_precalculation_data_id = models.PositiveIntegerField("已提交预计算的指标数据源", null=True)
     # 租户id
     bk_tenant_id = models.CharField("租户ID", max_length=64, default=DEFAULT_TENANT_ID)
 
