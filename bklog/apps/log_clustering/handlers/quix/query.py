@@ -44,11 +44,13 @@ from apps.log_clustering.handlers.quix.config import pattern_full_lookup_enabled
 from apps.log_clustering.models import LogClusteringOperation, LogClusteringRuntime
 from apps.log_clustering.utils.pattern import to_placeholder_pattern
 from apps.log_search.handlers.index_set import BaseIndexSetHandler
+from apps.log_search.metrics import GROUP_LOOKUP_INCOMPLETE
 from apps.log_search.models import LogIndexSet
 from apps.log_search.utils import get_search_request_scope
 from apps.log_unifyquery.constants import BASE_OP_MAP
 from apps.log_unifyquery.handler.base import UnifyQueryHandler
 from apps.log_unifyquery.handler.pattern import UnifyQueryPatternHandler
+from apps.log_unifyquery.partial import is_partial_result
 from apps.utils.function import get_field_value
 from apps.utils.local import get_local_param, get_request_tenant_id
 from apps.utils.time_handler import generate_time_range
@@ -283,11 +285,46 @@ class QuixPatternHandler(PatternHandler):
         )
 
 
-def lookup_patterns(signatures, label, lookup_start, child_ids, bk_biz_id, tenant_id):
+class GroupLookupBudget:
+    """一次索引组查询内，模板和各分组样例共享反查次数上限。"""
+
+    MAX_REQUESTS = 80
+    MAX_ATTEMPTS = 4
+    MAX_HITS = 2000
+
+    def __init__(self, child_count):
+        self.child_count = child_count
+        # 同一签名在每个子集都命中时，一批也应能在允许的轮次内查完。
+        self.batch_size = min(500, max(1, self.MAX_HITS // child_count) * self.MAX_ATTEMPTS)
+        self.remaining = self.MAX_REQUESTS
+        self.incomplete = set()
+
+    def mark_incomplete(self, kind, reason):
+        if (kind, reason) not in self.incomplete:
+            self.incomplete.add((kind, reason))
+            GROUP_LOOKUP_INCOMPLETE.labels(kind=kind, reason=reason).inc()
+            logger.warning("索引组聚类反查不完整 kind=%s reason=%s", kind, reason)
+
+    def take(self, kind, batch_size, attempt):
+        if not self.remaining or attempt >= self.MAX_ATTEMPTS:
+            self.mark_incomplete(kind, "request_limit" if not self.remaining else "batch_limit")
+            return 0
+        self.remaining -= 1
+        # 各子表独立折叠后再合并裁剪，补查保持首轮窗口，避免重复签名持续挤占名额。
+        return min(batch_size * self.child_count, self.MAX_HITS)
+
+
+def lookup_patterns(signatures, label, lookup_start, child_ids, bk_biz_id, tenant_id, *, budget=None):
     start = str(int(lookup_start.timestamp() * 1000))
     records = {}
-    for batch in PatternHandler._chunk_values(signatures, 500):
+    for batch in PatternHandler._chunk_values(signatures, budget.batch_size if budget else 500):
+        batch_size = len(batch)
+        attempt = 0
         while batch:
+            limit = budget.take("pattern", batch_size, attempt) if budget else len(batch)
+            if not limit:
+                break
+            attempt += 1
             # 模板覆盖写会移动文档时间。每批刷新上界，覆盖查询期间更新的模板。
             end = str(int((timezone.now() + PATTERN_LOOKUP_GRACE).timestamp() * 1000))
             fields = [
@@ -299,7 +336,7 @@ def lookup_patterns(signatures, label, lookup_start, child_ids, bk_biz_id, tenan
                     "bk_biz_id": bk_biz_id,
                     "start_time": start,
                     "end_time": end,
-                    "limit": len(batch),
+                    "limit": limit,
                     "order_by": ["-dtEventTimeStamp"],
                     "metric_merge": "a",
                     "query_list": [
@@ -316,6 +353,8 @@ def lookup_patterns(signatures, label, lookup_start, child_ids, bk_biz_id, tenan
                 },
                 bk_tenant_id=tenant_id,
             )
+            if budget and is_partial_result(result):
+                budget.mark_incomplete("pattern", "partial")
             hits = result["list"]
             for hit in hits:
                 # 跨集群可能分别折叠后返回同一签名，保留时间最新的一条。
@@ -327,13 +366,17 @@ def lookup_patterns(signatures, label, lookup_start, child_ids, bk_biz_id, tenan
             found = {row["signature"] for row in hits}
             missing = [signature for signature in batch if signature not in found]
             # 跨历史集群的重复签名可能占满总条数，只补查被截断的签名。
-            if len(hits) < len(batch) or len(missing) == len(batch):
+            if len(hits) < limit:
+                break
+            if len(missing) == len(batch):
+                if budget:
+                    budget.mark_incomplete("pattern", "no_progress")
                 break
             batch = missing
     return list(records.values())
 
 
-def fill_origin_logs(handler, rows, config, extract):
+def fill_origin_logs(handler, rows, config, extract, *, budget=None):
     # 同组内按签名折叠，避免每个 Pattern 都发一次原文请求。
     groups = defaultdict(list)
     for row in rows:
@@ -342,16 +385,24 @@ def fill_origin_logs(handler, rows, config, extract):
         filters = handler._query.get("addition", []) + [
             {"field": key, "operator": "is", "value": [value]} for key, value in zip(handler._group_by, group)
         ]
-        for batch in handler._chunk_values(group_rows, 500):
+        for batch in handler._chunk_values(group_rows, budget.batch_size if budget else 500):
             samples = {}
             pending = [row["signature"] for row in batch]
+            attempt = 0
             while pending:
+                limit = budget.take("origin_log", len(batch), attempt) if budget else len(pending)
+                if not limit:
+                    break
+                attempt += 1
                 condition = {"field": SIGNATURE_FIELD, "operator": "is one of", "value": pending}
                 params = {**handler._query, "addition": [*filters, condition]}
                 query = result_query(handler._index_set_id, config, params)
-                request = {**query.base_dict, "limit": len(pending)}
+                request = {**query.base_dict, "limit": limit}
                 request["query_list"][0]["collapse"] = {"field": SIGNATURE_FIELD}
-                hits = query._deal_query_result(query.query_ts_raw(request))["origin_log_list"]
+                result = query.query_ts_raw(request)
+                if budget and is_partial_result(result):
+                    budget.mark_incomplete("origin_log", "partial")
+                hits = query._deal_query_result(result)["origin_log_list"]
                 found = set()
                 for hit in hits:
                     key = hit.get(QUIX_SIGNATURE_FIELD) or hit.get(SIGNATURE_FIELD)
@@ -360,7 +411,11 @@ def fill_origin_logs(handler, rows, config, extract):
                         samples[key] = sample
                 # 各路分别折叠后，重复签名可能挤掉其他签名。仅补查本轮未返回的签名。
                 missing = [key for key in pending if key not in found]
-                if len(hits) < len(pending) or len(missing) == len(pending):
+                if len(hits) < limit:
+                    break
+                if len(missing) == len(pending):
+                    if budget:
+                        budget.mark_incomplete("origin_log", "no_progress")
                     break
                 pending = missing
             for row in batch:

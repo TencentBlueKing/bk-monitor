@@ -131,6 +131,7 @@ def test_get_clustering_log_uses_signature_dimension_without_pattern_level() -> 
 @pytest.mark.parametrize("sample", ["nested value", ""])
 def test_group_clustering_notification_uses_child_sample(sample):
     alert = _clustering_alert(["signature"], [], {})
+    alert.event.bk_biz_id = -2
     alert.strategy["labels"] = ["LogClustering/Count/1", "LogClustering/Group/1"]
     patterns = [{"pattern": "p", "owners": [], "remark": [], "origin_log": sample}] if sample else []
     with (
@@ -141,7 +142,11 @@ def test_group_clustering_notification_uses_child_sample(sample):
         uq.return_value.query_log.return_value = ([{"log": "unrelated"}], 1)
         api.log_search.search_pattern.return_value = patterns
         content = get_clustering_log(alert, "1", 0, 60, {"signature": ["s"]}, ["signature"], {"signature": "s"})
-    assert api.log_search.search_pattern.call_args.args[0]["include_origin_log"] is True
+    params = api.log_search.search_pattern.call_args.args[0]
+    assert params["include_origin_log"] is True
+    assert params["bk_biz_id"] == -2
+    assert "bizId" not in params
+    assert "bizId=-2" in json.loads(content)["bklog_link"]
     assert json.loads(content)["log"] == sample
 
 

@@ -2453,6 +2453,7 @@ class BaseIndexSetHandler:
                 self.index_set_obj.tag_ids = tag_ids
 
         # 平台级索引集
+        was_platform_index = self.index_set_obj.is_platform_index
         if self.is_platform_index is not None:
             self.index_set_obj.is_platform_index = self.is_platform_index
             self.index_set_obj.platform_index_visibility = (
@@ -2541,6 +2542,10 @@ class BaseIndexSetHandler:
             parent_index_set_ids = self.index_set_obj.get_parent_index_set_ids()
             parent_index_sets = LogIndexSet.objects.filter(index_set_id__in=parent_index_set_ids)
             self.sync_router(list(parent_index_sets))
+        elif was_platform_index != self.index_set_obj.is_platform_index:
+            from apps.log_clustering.handlers.group import schedule_parent_group_clustering_sync
+
+            schedule_parent_group_clustering_sync(self.index_set_obj.index_set_id)
 
         # 更新字段快照
         self._schedule_index_sync(sync_single_index_set_mapping_snapshot, self.index_set_obj.index_set_id)

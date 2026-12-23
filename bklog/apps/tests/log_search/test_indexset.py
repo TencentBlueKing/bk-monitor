@@ -1162,12 +1162,14 @@ class TestPlatformIndexHandler(TestCase):
             "platform_index_visibility": PLATFORM_VISIBILITY,
             "platform_index_filter": PLATFORM_FILTER,
         }
-        response = self.client.patch(
-            path=f"/api/v1/index_set/{index_set_id}/",
-            data=json.dumps(update_payload),
-            content_type="application/json",
-        )
+        with patch("apps.log_clustering.handlers.group.schedule_parent_group_clustering_sync") as sync:
+            response = self.client.patch(
+                path=f"/api/v1/index_set/{index_set_id}/",
+                data=json.dumps(update_payload),
+                content_type="application/json",
+            )
         self.assertEqual(response.status_code, SUCCESS_STATUS_CODE)
+        sync.assert_called_once_with(index_set_id)
 
         index_set.refresh_from_db()
         self.assertFalse(index_set.is_platform_index)

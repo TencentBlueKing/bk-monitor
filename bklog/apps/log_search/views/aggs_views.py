@@ -186,7 +186,7 @@ class AggsViewSet(APIViewSet):
             from apps.log_search.models import LogIndexSet
 
             group = LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).first()
-            if group and GroupClusteringContext(group).runtimes:
+            if group and GroupClusteringContext(group).can_drill_down():
                 apply_query_scope(group, data, request)
                 query_handler = result_query(index_set_id, GROUP_QUERY_CONFIG, data, allow_partial_results=True)
                 return Response(query_handler.date_histogram())

@@ -6,7 +6,8 @@ from django.db.transaction import atomic
 from apps.log_clustering.constants import SIGNATURE_FIELD, StrategiesType
 from apps.log_clustering.handlers.group import GROUP_QUERY_CONFIG, GroupClusteringContext, group_config
 from apps.log_clustering.handlers.pattern import PatternHandler
-from apps.log_clustering.handlers.quix.query import fill_origin_logs, lookup_patterns, result_query
+from apps.log_clustering.handlers.quix.adapter import build_store_targets
+from apps.log_clustering.handlers.quix.query import GroupLookupBudget, fill_origin_logs, lookup_patterns, result_query
 from apps.log_clustering.models import SignatureStrategySettings
 from apps.log_search.models import LogIndexSet
 from apps.log_unifyquery.partial import is_partial_result
@@ -47,20 +48,32 @@ class GroupPatternHandler(PatternHandler):
             or not self.context.runtimes
         ):
             return []
+        self.lookup_budget = GroupLookupBudget(len(self.context.runtimes))
         rows = super().pattern_search()
         if self._include_origin_log:
-            paths = {
-                self.context.table_id(child_id, "clustered"): rt.active_config["input_mapping"]["log"]
-                for child_id, rt in self.context.runtimes.items()
-            }
-            default = next(iter(paths.values())) if len(set(paths.values())) == 1 else None
-
-            def extract(hit):
-                path = paths.get(hit.get("__result_table"), default)
-                return get_field_value(hit, path) if path else ""
-
-            fill_origin_logs(self, rows, GROUP_QUERY_CONFIG, extract)
+            fill_origin_logs(self, rows, GROUP_QUERY_CONFIG, self._extract_origin_log, budget=self.lookup_budget)
+        if self.lookup_budget.incomplete:
+            for row in rows:
+                row["lookup_incomplete"] = True
         return rows
+
+    @cached_property
+    def log_paths(self):
+        paths = {}
+        for child_id, rt in self.context.runtimes.items():
+            path = rt.active_config["input_mapping"]["log"]
+            paths[self.context.table_id(child_id, "clustered")] = path
+            origin = build_store_targets(rt, rt.active_config.get("result_mode"))["clustered"]["table_id"]
+            # 同一物理表可能对应多个子集，字段不一致时不能猜测样例来源。
+            if paths.setdefault(origin, path) != path:
+                paths[origin] = None
+        if len(set(paths.values())) == 1:
+            paths[None] = next(iter(paths.values()))
+        return paths
+
+    def _extract_origin_log(self, hit):
+        path = self.log_paths.get(hit.get("__result_table"))
+        return get_field_value(hit, path) if path else ""
 
     def _get_pattern_aggs_result(self, index_set_id, query, comparison=False):
         handler = result_query(index_set_id, GROUP_QUERY_CONFIG, {**query, "agg_field": SIGNATURE_FIELD})
@@ -88,4 +101,5 @@ class GroupPatternHandler(PatternHandler):
             [str(key) for key in self.context.runtimes],
             self._query["bk_biz_id"],
             self.context.tenant_id,
+            budget=self.lookup_budget,
         )

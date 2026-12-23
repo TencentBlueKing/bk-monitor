@@ -261,7 +261,7 @@ def get_clustering_log(
                 ]
             )
             pattern_params = {
-                "bizId": alert.event.bk_biz_id,
+                "bk_biz_id": alert.event.bk_biz_id,
                 "addition": addition,
                 "start_time": start_time_str,
                 "end_time": end_time_str,

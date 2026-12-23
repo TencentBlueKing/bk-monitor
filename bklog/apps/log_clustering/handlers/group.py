@@ -3,6 +3,7 @@
 from functools import cached_property
 
 from django.db import transaction
+from rest_framework.exceptions import ValidationError
 
 from apps.api import TransferApi
 from apps.log_clustering.constants import QUIX_SIGNATURE_FIELD, SIGNATURE_FIELD, ClusteringRuntimePhaseEnum as Phase
@@ -54,11 +55,16 @@ class GroupClusteringContext:
         self.group = group
         self.group_id = group.index_set_id
         self.tenant_id = Space.get_tenant_id(space_uid=group.space_uid)
-        self.children = dict(
+        members = (
             LogIndexSet.objects.filter(index_set_id__in=group.get_child_index_set_ids(), is_active=True, is_group=False)
             .order_by("index_set_id")
-            .values_list("index_set_id", "index_set_name")
+            .values_list("index_set_id", "index_set_name", "space_uid", "is_platform_index")
         )
+        # 聚类路由只注册在组空间，不继承平台级子集的行过滤。范围外成员仅计数。
+        self.children = {
+            pk: name for pk, name, space_uid, platform in members if space_uid == group.space_uid and not platform
+        }
+        self.excluded_count = len(members) - len(self.children)
         runtimes = LogClusteringRuntime.objects.filter(
             bk_tenant_id=self.tenant_id, index_set_id__in=self.children
         ).only("index_set_id", "source_type", "table_id", "active_config", "phase")
@@ -73,6 +79,11 @@ class GroupClusteringContext:
             rt.phase in (Phase.ENABLING.value, Phase.DISABLING.value, Phase.REOPENING.value) for rt in runtimes
         )
 
+    def can_drill_down(self):
+        if not self.runtimes and self.excluded_count:
+            raise ValidationError("索引组暂无可用于聚类下钻的同空间非平台级子集")
+        return bool(self.runtimes)
+
     def summary(self):
         unsupported = self.bkdata_ids | set(
             ClusteringConfig.objects.filter(
@@ -86,7 +97,8 @@ class GroupClusteringContext:
         )
         unsupported.difference_update(self.runtimes)
         return {
-            "total_count": len(self.children),
+            "total_count": len(self.children) + self.excluded_count,
+            "excluded_count": self.excluded_count,
             "clustered_count": len(self.runtimes),
             "unsupported_bkdata_count": len(unsupported),
             "children": [
@@ -182,11 +194,12 @@ def sync_group_clustering_routes(group_id):
                     bk_tenant_id=context.tenant_id,
                 )
             return
-        # 子集关闭过程中可以直接重开，待操作落定再决定是否删除策略。
-        if context.transitioning:
+        # 过渡期保留策略；若成员超出纳管范围，先撤下可能仍包含该成员的旧路由。
+        if context.transitioning and not context.excluded_count:
             return
 
-    ClusteringAlertCleaner(group_id, is_group=True).run()
+    if group.is_deleted or not context.transitioning:
+        ClusteringAlertCleaner(group_id, is_group=True).run()
     labels = [f"{label}_clustered", f"{label}_pattern"]
     if group.is_deleted:
         ClusteringConfig.objects.filter(index_set_id=group_id, is_group=True).delete()

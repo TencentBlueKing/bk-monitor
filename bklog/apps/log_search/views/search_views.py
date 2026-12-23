@@ -434,7 +434,7 @@ class SearchViewSet(APIViewSet):
         if signature_filter and index_set.is_group:
             from apps.log_clustering.handlers.group import GroupClusteringContext, GROUP_QUERY_CONFIG
 
-            if GroupClusteringContext(index_set).runtimes:
+            if GroupClusteringContext(index_set).can_drill_down():
                 apply_query_scope(index_set, data, request)
                 query_handler = result_query(index_set_id, GROUP_QUERY_CONFIG, data, allow_partial_results=True)
                 return Response(query_handler.search())

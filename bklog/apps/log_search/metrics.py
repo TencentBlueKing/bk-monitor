@@ -1,8 +1,14 @@
-# -*- coding: utf-8 -*-
 from prometheus_client import Counter, Histogram
 from prometheus_client.utils import INF
 
 from apps.utils.prometheus import register_metric
+
+GROUP_LOOKUP_INCOMPLETE = register_metric(
+    Counter,
+    name="group_clustering_lookup_incomplete",
+    documentation="索引组聚类反查未完成的请求数",
+    labelnames=("kind", "reason"),
+)
 
 DORIS_QUERY_LATENCY = register_metric(
     Histogram,
