@@ -1376,6 +1376,7 @@ test('调试和历史结果保留原有数据列，补数时占稳图标位并�
     'components/result-table.tsx',
     {
       ...jsx,
+      '@vueuse/core': trace('@vueuse/core'),
       'vue-i18n': { useI18n: () => ({ t }) },
       '@blueking/date-picker': {},
       'monitor-common/utils/alarm-center-router': {},
@@ -1456,6 +1457,81 @@ test('调试和历史结果保留原有数据列，补数时占稳图标位并�
   actions.openContent(event);
   actions.hideTooltip();
   assert.deepEqual(hoverActions, [{ anchor: wrapper, text: props.content, allowHTML: false }, 'close', 'click']);
+});
+
+test('结果表加载更多接入 useResultLimit 并透传 loading 与 load 事件', async () => {
+  const vue = trace('vue');
+  const { renderToString } = trace('vue/server-renderer');
+  const jsx = { vue, 'vue/jsx-runtime': trace('vue/jsx-runtime') };
+  const loading = vue.shallowRef(false);
+  const limit = vue.shallowRef(50);
+  let requestedPageSize;
+  let loadMoreCalls = 0;
+  const captured = [];
+  const ResultLoadMore = vue.defineComponent({
+    name: 'ResultLoadMoreStub',
+    props: { hasMore: Boolean, loading: Boolean },
+    setup(props, { attrs }) {
+      captured.push({ hasMore: props.hasMore, loading: props.loading, onLoad: attrs.onLoad });
+      return () => vue.h('div', { class: 'ag-result-load-more-stub', 'data-loading': String(props.loading) });
+    },
+  });
+  const ResultTable = load(
+    'components/result-table.tsx',
+    {
+      ...jsx,
+      'vue-i18n': { useI18n: () => ({ t }) },
+      '@blueking/date-picker': {},
+      'monitor-common/utils/alarm-center-router': {},
+      '../store/governance': { useGovernanceStore: () => ({}) },
+      '../hooks/use-result-limit': {
+        useResultLimit(size) {
+          requestedPageSize = size;
+          return {
+            limit,
+            loading,
+            loadMore: () => {
+              loadMoreCalls += 1;
+            },
+            reset: () => {
+              limit.value = size;
+            },
+          };
+        },
+      },
+      './result-load-more': { default: ResultLoadMore },
+      './rule-conditions': {},
+      '@/components/empty-status/empty-status': {},
+      './result-alert-cell': { default: vue.defineComponent({ render: () => vue.h('span') }) },
+      '@blueking/tdesign-ui': { PrimaryTable: () => vue.h('div', { class: 'ag-table-stub' }) },
+    },
+    new Map()
+  ).default;
+  const rows = Array.from({ length: 60 }, (_, index) => ({
+    sample: { id: String(index + 1), time: 1796601620 + index },
+  }));
+  const render = () =>
+    renderToString(
+      vue.h(ResultTable, {
+        alertDetails: { getAlert: () => undefined },
+        rows,
+      })
+    );
+
+  const first = await render();
+  assert.equal(requestedPageSize, 50);
+  assert.match(first, /data-loading="false"/);
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].hasMore, true);
+  assert.equal(captured[0].loading, false);
+  assert.equal(typeof captured[0].onLoad, 'function');
+  captured[0].onLoad();
+  assert.equal(loadMoreCalls, 1);
+
+  loading.value = true;
+  const second = await render();
+  assert.match(second, /data-loading="true"/);
+  assert.equal(captured.at(-1).loading, true);
 });
 
 test('抽屉按已渲染行分批补查，同告警去重，折叠后只查询剩余表格的新增 ID', async ctx => {

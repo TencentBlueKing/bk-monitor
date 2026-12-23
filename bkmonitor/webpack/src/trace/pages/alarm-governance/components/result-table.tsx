@@ -30,6 +30,7 @@ import { type TableProps, type TableSort, PrimaryTable } from '@blueking/tdesign
 import { getAlarmCenterDetailUrl } from 'monitor-common/utils/alarm-center-router';
 import { useI18n } from 'vue-i18n';
 
+import { useResultLimit } from '../hooks/use-result-limit';
 import { useGovernanceStore } from '../store/governance';
 import { compareHistoryAlerts } from '../utils/matches';
 import ResultAlertCell from './result-alert-cell';
@@ -68,8 +69,8 @@ export default defineComponent({
     const { t } = useI18n();
     /** 当前业务用于构造告警详情链接。 */
     const store = useGovernanceStore();
-    /** 当前展示的条数上限，初始 50；加载更多时递增，数据变化后重置 */
-    const limit = shallowRef(pageSize);
+    /** 当前展示的条数上限与本地追加状态；加载时先展示反馈，数据变化后重置。 */
+    const { limit, loading: loadingMore, loadMore, reset } = useResultLimit(pageSize);
     /** 当前表格排序状态 */
     const sort = shallowRef<TableSort>();
     /** 至少有一条结果带有效时间戳时启用时间列排序。 */
@@ -103,12 +104,12 @@ export default defineComponent({
     watch(
       () => props.rows,
       () => {
-        limit.value = pageSize;
+        reset();
         emit('closeAlertContent');
       }
     );
     watch(sort, () => emit('closeAlertContent'));
-    return { t, store, sort, visibleRows, limit, hasTimes };
+    return { t, store, sort, visibleRows, limit, hasTimes, loadingMore, loadMore };
   },
   render() {
     const { t, store } = this;
@@ -215,9 +216,8 @@ export default defineComponent({
         {this.rows.length > pageSize && (
           <ResultLoadMore
             hasMore={this.rows.length > this.limit}
-            onLoad={() => {
-              this.limit += pageSize;
-            }}
+            loading={this.loadingMore}
+            onLoad={this.loadMore}
           />
         )}
       </div>
