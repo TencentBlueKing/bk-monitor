@@ -23,9 +23,9 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type PropType, defineComponent, shallowRef } from 'vue';
+import { type PropType, computed, defineComponent, onScopeDispose, shallowRef, watch } from 'vue';
 
-import { Alert, Button, Collapse } from 'bkui-vue';
+import { Alert, Button, Collapse, Message } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
 import { RUM_CHECK_MINUTES } from '../../utils/integration-check';
@@ -50,12 +50,53 @@ const alertIcons = { info: Info, warning: Warning, success: Success };
 export default defineComponent({
   name: 'RumAiAccess',
   props: {
+    active: { type: Boolean, default: true },
     check: { type: Object as PropType<ReturnType<typeof useIntegrationCheck>>, required: true },
   },
   emits: { finish: () => true },
   setup(props) {
     const { t } = useI18n();
     const expanded = shallowRef({ install: true, prompt: false, help: false });
+    const previewToken = shallowRef('');
+    const prompt = computed(() => props.check.buildPrompt(previewToken.value));
+    const tokenLoading = shallowRef(false);
+    const tokenError = shallowRef(false);
+    let tokenRequest: AbortController | undefined;
+
+    // 页签和折叠面板隐藏后仍会保留 DOM，收起时清除明文并忽略迟到的响应。
+    function clearPrompt() {
+      tokenRequest?.abort();
+      previewToken.value = '';
+      tokenLoading.value = false;
+      tokenError.value = false;
+      expanded.value = { ...expanded.value, prompt: false };
+    }
+    watch([() => props.active, props.check.canCopyToken], clearPrompt);
+    onScopeDispose(clearPrompt);
+
+    async function handlePrompt(action: 'preview' | 'copy') {
+      if (!props.active || tokenLoading.value) return;
+      if (!props.check.canCopyToken.value || previewToken.value) {
+        if (action === 'copy') copyAccessText(prompt.value);
+        return;
+      }
+      tokenRequest = new AbortController();
+      const { signal } = tokenRequest;
+      tokenLoading.value = true;
+      tokenError.value = false;
+      const token = await props.check.getToken(signal);
+      if (signal.aborted) return;
+      tokenLoading.value = false;
+      if (!token) {
+        tokenError.value = true;
+        if (!expanded.value.prompt) Message({ theme: 'error', message: t('获取 Token 失败，请重试') });
+        return;
+      }
+      // 直接复制折叠的提示词时，凭证只用于本次复制。
+      if (expanded.value.prompt) previewToken.value = token;
+      if (action === 'copy') copyAccessText(props.check.buildPrompt(token));
+    }
+
     const help = [
       [t('浏览器没有 POST'), t('检查 SDK 是否已启动、采集授权、会话采样和 View 是否已建立。')],
       [t('OPTIONS 失败'), t('检查 Collector 的跨域配置是否允许页面 Origin、POST 和鉴权请求头。')],
@@ -66,12 +107,17 @@ export default defineComponent({
 
     function codeBlock(id: 'install' | 'prompt', title: string, action: string, text: string) {
       const open = expanded.value[id];
+      const isPrompt = id === 'prompt';
       return (
         <Collapse.CollapsePanel
           class='rum-code-block'
           modelValue={open}
           alone
-          onUpdate:modelValue={value => (expanded.value = { ...expanded.value, [id]: value })}
+          onUpdate:modelValue={value => {
+            if (isPrompt && !value) return clearPrompt();
+            expanded.value = { ...expanded.value, [id]: value };
+            if (isPrompt) void handlePrompt('preview');
+          }}
         >
           {{
             header: () => (
@@ -87,11 +133,14 @@ export default defineComponent({
                   {title}
                 </button>
                 <Button
+                  disabled={isPrompt && tokenLoading.value}
+                  loading={isPrompt && tokenLoading.value}
                   theme='primary'
                   text
                   onClick={(event: MouseEvent) => {
                     event.stopPropagation();
-                    copyAccessText(text);
+                    if (isPrompt) void handlePrompt('copy');
+                    else copyAccessText(text);
                   }}
                 >
                   <img
@@ -102,19 +151,21 @@ export default defineComponent({
                 </Button>
               </div>
             ),
-            content: () => <pre>{text}</pre>,
+            content: () => isPrompt && (tokenLoading.value || tokenError.value) ? (
+              <RumLoadStatus loading={tokenLoading.value} error={tokenError.value} onRetry={() => handlePrompt('preview')} />
+            ) : <pre>{text}</pre>,
           }}
         </Collapse.CollapsePanel>
       );
     }
-    return { t, ...props.check, expanded, help, codeBlock };
+    return { t, ...props.check, prompt, expanded, help, codeBlock };
   },
   render() {
     const { t, codeBlock, status, access, checking } = this;
     const hasData = status?.theme === 'success';
     const statusIcon = status && status.theme !== 'danger' ? alertIcons[status.theme] : undefined;
     return (
-      <div class='rum-access-steps rum-ai-steps'>
+      <div class='rum-access-steps rum-ai-steps' v-show={this.active}>
         <section>
           <h3>{t('安装 Skill')}</h3>
           <div class='rum-step-body'>
@@ -149,6 +200,7 @@ export default defineComponent({
               <>
                 <p>
                   {t('将提示词粘贴到项目中已加载 bk-rum-web 的代码助手会话。')}
+                  {this.canCopyToken && t('提示词包含上报 Token，请仅在可信环境中使用。')}
                   {!access.data.value && (
                     <>
                       <br />

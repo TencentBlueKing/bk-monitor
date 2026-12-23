@@ -190,6 +190,7 @@ export default {
   '复制 Token': 'Copy token',
   'Token:': 'Token:',
   '获取 Token 失败': 'Failed to retrieve the token',
+  '获取 Token 失败，请重试': 'Failed to retrieve the token. Please try again.',
   '编辑{0}': 'Edit {0}',
   需要应用管理权限: 'Application management permission required',
   '不同协议的数据格式和上报链路有所差异，请根据技术栈选择':
@@ -207,6 +208,8 @@ export default {
   复制提示词: 'Copy prompt',
   '将提示词粘贴到项目中已加载 bk-rum-web 的代码助手会话。':
     'Paste the prompt into a coding assistant chat with bk-rum-web loaded in your project.',
+  '提示词包含上报 Token，请仅在可信环境中使用。':
+    ' The prompt includes the reporting token. Use it only in a trusted environment.',
   '请向管理员获取 Collector 根地址，配置 transport.endpoint。':
     'Ask your administrator for the Collector root URL to set transport.endpoint.',
   '请使用 `bk-rum-web` Skill，在当前前端项目中接入蓝鲸真实用户监控（RUM）。':
@@ -216,6 +219,7 @@ export default {
   '应用名（`application.name`）：`{0}`': 'Application name (`application.name`): `{0}`',
   '上报协议：OT': 'Reporting protocol: OT',
   '上报地址（`transport.endpoint`）：{0}': 'Reporting endpoint (`transport.endpoint`): {0}',
+  '上报 Token（`transport.token`）：`{0}`': 'Reporting token (`transport.token`): `{0}`',
   '请向管理员获取 Collector 根地址。': 'Ask your administrator for the Collector root URL.',
   接入要求: 'Integration requirements',
   '阅读 `.agents/skills/bk-rum-web/SKILL.md` 及相关参考文档，若未安装，请提醒我按指引安装并重新开启会话。':

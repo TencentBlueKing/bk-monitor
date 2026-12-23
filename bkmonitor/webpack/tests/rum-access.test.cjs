@@ -298,7 +298,7 @@ test('验收展示应用和最近 15 分钟，不需要测试代码和编号，�
   }
 });
 
-test('AI 提示词按 Markdown 模板填入实际业务、应用名和接口返回的上报地址', async context => {
+test('AI 提示词按 Markdown 模板填入业务、应用名、上报地址和原始上报 Token', async context => {
   const load = setup(context, {
     'monitor-api/modules/rum_meta': {
       getAccessInfo: async () => ({ endpoints: [{ endpoint: 'https://ingest.example.com', alias: '主入口' }] }),
@@ -309,7 +309,7 @@ test('AI 提示词按 Markdown 模板填入实际业务、应用名和接口返�
     bizName: '商城',
   });
   await flush();
-  assert.equal(check.prompt.value, [
+  assert.equal(check.buildPrompt('offline-sample'), [
     '请使用 `bk-rum-web` Skill，在当前前端项目中接入蓝鲸真实用户监控（RUM）。',
     '',
     '## 接入配置',
@@ -318,6 +318,7 @@ test('AI 提示词按 Markdown 模板填入实际业务、应用名和接口返�
     '- 应用名（`application.name`）：`shop.example.com`',
     '- 上报协议：OT',
     '- 上报地址（`transport.endpoint`）：`https://ingest.example.com`',
+    '- 上报 Token（`transport.token`）：`offline-sample`',
     '',
     '## 接入要求',
     '',
@@ -332,6 +333,79 @@ test('AI 提示词按 Markdown 模板填入实际业务、应用名和接口返�
     '',
     '完成后，列出修改的文件、待确认的配置和验证步骤。',
   ].join('\n'));
+});
+
+function setupPrompt(context, queryRumTokenInfo, canManage = true) {
+  const copies = [];
+  const messages = [];
+  const load = setup(context, {
+    'monitor-api/modules/rum_meta': { getAccessInfo: async () => ({ endpoints: [] }), queryRumTokenInfo },
+    'monitor-common/utils': { copyText: value => Boolean(copies.push(value)) },
+    'bkui-vue': { Button: 'button', Collapse: { CollapsePanel: () => null }, Message: message => messages.push(message) },
+  });
+  const check = load('hooks/use-integration-check').useIntegrationCheck({
+    app: { ...app, permission: { manage_rum_application_v2: canManage } },
+    bizName: 'Test',
+  });
+  const props = vue.shallowReactive({ check, active: true });
+  const scope = vue.effectScope();
+  context.after(() => scope.stop());
+  const component = load('components/sdk-report/ai-access.tsx').default;
+  const state = scope.run(() => component.setup(props));
+  const panel = () => state.codeBlock('prompt', '接入提示词', '复制提示词', state.prompt.value);
+  const expand = value => panel().props['onUpdate:modelValue'](value);
+  const copy = () => {
+    const header = panel().children.header();
+    header.children.find(child => child.props?.onClick).props.onClick({ stopPropagation() {} });
+  };
+  return { copies, messages, props, expand, copy, prompt: state.prompt };
+}
+
+test('提示词按需查询当前应用，预览和复制一致，折叠时直接复制不保留明文', async context => {
+  const requests = [];
+  const { expand, copy, prompt, copies } = setupPrompt(context, async params => {
+    requests.push(params);
+    return 'offline-sample';
+  });
+  assert.equal(requests.length, 0);
+  expand(true);
+  await flush();
+  assert.match(prompt.value, /上报 Token（`transport\.token`）：`offline-sample`/);
+  copy();
+  assert.deepEqual(copies, [prompt.value]);
+  assert.deepEqual(requests, [{ app_name: app.app_name, bk_biz_id: app.bk_biz_id }]);
+  expand(false);
+  assert.doesNotMatch(prompt.value, /offline-sample/);
+  copy();
+  await flush();
+  assert.equal(copies[1], copies[0]);
+  assert.equal(requests.length, 2);
+  assert.doesNotMatch(prompt.value, /offline-sample/);
+});
+
+test('无管理权限仍可复制原提示词，取值失败或切到手动接入时不改剪贴板', async context => {
+  let queries = 0;
+  const readOnly = setupPrompt(context, async () => { queries++; return 'offline-sample'; }, false);
+  readOnly.expand(true);
+  readOnly.copy();
+  assert.equal(queries, 0);
+  assert.deepEqual(readOnly.copies, [readOnly.prompt.value]);
+  assert.doesNotMatch(readOnly.prompt.value, /transport\.token|offline-sample/);
+
+  const pending = Promise.withResolvers();
+  const guide = setupPrompt(context, async () => ++queries === 1 ? '' : pending.promise);
+  guide.copy();
+  await flush();
+  assert.equal(guide.messages[0].theme, 'error');
+  assert.deepEqual(guide.copies, []);
+  guide.copy();
+  guide.props.active = false;
+  await vue.nextTick();
+  pending.resolve('offline-sample');
+  await flush();
+  assert.equal(queries, 2);
+  assert.deepEqual(guide.copies, []);
+  assert.doesNotMatch(guide.prompt.value, /offline-sample/);
 });
 
 test('AI 提示词只使用接入接口首项，缺失或无效时提示联系管理员', async context => {
@@ -356,7 +430,7 @@ test('AI 提示词只使用接入接口首项，缺失或无效时提示联系�
     const AiAccess = load('components/sdk-report/ai-access.tsx').default;
     await flush();
     const html = await renderToString(vue.h(AiAccess, { check }));
-    const prompt = check.prompt.value;
+    const prompt = check.buildPrompt();
     assert.ok(prompt.includes(expected ? `\`${expected}\`` : '请向管理员获取 Collector 根地址。'));
     assert.match(html, /将提示词粘贴到项目中已加载 bk-rum-web 的代码助手会话。/);
     assert.doesNotMatch(html, /已写入提示词/);
@@ -418,7 +492,7 @@ test('接入侧栏只按业务取址一次，AI 和手动示例共用首个地�
   assert.equal(requests.length, 1);
   const { check, manualGuide } = state;
   const guide = manualGuide.value;
-  const prompt = check.prompt.value;
+  const prompt = check.buildPrompt();
   assert.ok(prompt.includes('`https://collector.example.com/gateway`'));
   assert.equal(guide.split("endpoint: 'https://collector.example.com/gateway'").length - 1, 3);
   for (const text of [guide, prompt]) {
@@ -456,7 +530,7 @@ test('关闭侧栏取消取址，迟到响应不会写入提示词或手动示�
   assert.equal(requests[0].config.signal.aborted, true);
   requests[0].resolve({ endpoints: [{ endpoint: 'https://stale.example.com', alias: '旧业务' }] });
   await flush();
-  assert.doesNotMatch(state.check.prompt.value + state.manualGuide.value, /stale\.example\.com/);
+  assert.doesNotMatch(state.check.buildPrompt() + state.manualGuide.value, /stale\.example\.com/);
 });
 
 test('每次点击都以当前秒为截止时间，仅查询所属业务和应用最近 15 分钟的最新一条记录', async context => {
@@ -500,9 +574,10 @@ test('缺少或不安全的上报地址提示联系管理员，不把凭证带�
   }
   const check = load('hooks/use-integration-check').useIntegrationCheck({ app, bizName: '#2' });
   await flush();
-  assert.match(check.prompt.value, /^- 业务 ID：2$/m);
-  assert.match(check.prompt.value, /^- 上报地址（`transport\.endpoint`）：请向管理员获取 Collector 根地址。$/m);
-  assert.doesNotMatch(check.prompt.value, /https?:\/\/|undefined|null/);
+  const prompt = check.buildPrompt();
+  assert.match(prompt, /^- 业务 ID：2$/m);
+  assert.match(prompt, /^- 上报地址（`transport\.endpoint`）：请向管理员获取 Collector 根地址。$/m);
+  assert.doesNotMatch(prompt, /https?:\/\/|undefined|null/);
   const guide = load('components/sdk-report/sdk-md').getOtGuide(app.app_name, check.access.data.value);
   assert.match(guide, /向当前环境的 RUM 管理员获取/);
   assert.doesNotMatch(guide, /collector\.example\.com/);
