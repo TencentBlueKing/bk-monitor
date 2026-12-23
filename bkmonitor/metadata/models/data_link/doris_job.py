@@ -33,6 +33,8 @@ class MetricDorisPipeline(models.Model):
     )
     output = models.ForeignKey("metadata.ResultTableConfig", null=True, on_delete=models.PROTECT)
     layout = models.JSONField(default=dict)
+    # 已注册的原表及连续覆盖区间。声明变更或删除时仍要能撤回旧候选。
+    query_route = models.JSONField(null=True)
     phase = models.CharField(max_length=16, default="apply", db_index=True)
     status_reason = models.TextField(blank=True)
 

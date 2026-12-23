@@ -102,10 +102,20 @@ class MetricIngestOption(BaseModel):
         return {"kind": "Clean", "rules": rules, "filter_rules": condition, "error_strategy": "drop"}
 
 
+class MetricRollupQueryOption(BaseModel):
+    """查询入口是原指标 RT，与计算读取的 Doris 明细 RT 分开声明。"""
+
+    model_config = ConfigDict(extra="forbid")
+    source_table_id: str = Field(min_length=1)
+    data_delay: str = Field(default="3m", pattern=r"^[0-9]+[smh]$")
+
+
 class MetricAggregateOption(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_table_id: str = Field(min_length=1)
     template_key: Literal["sum_without"] = "sum_without"
+    time_function: Literal["increase"] | None = None
+    query: MetricRollupQueryOption | None = None
     without: list[str] = Field(default_factory=list)
     window_minutes: int = Field(default=1, gt=0)
     interval_minutes: int = Field(default=1, gt=0)
@@ -131,6 +141,7 @@ class MetricAggregateOption(BaseModel):
         return {
             "source_table_id": self.source_table_id,
             "labels": labels,
+            **({"time_function": self.time_function, "series_labels": source.labels} if self.time_function else {}),
             "window_minutes": self.window_minutes,
             "output_prefix": self.output_prefix,
             "normalize_callee_method": self.normalize_callee_method,

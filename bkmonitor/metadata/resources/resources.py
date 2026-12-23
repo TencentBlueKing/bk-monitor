@@ -854,6 +854,17 @@ class QueryResultTableSourceResource(Resource):
         return result_table.to_json()
 
 
+class QueryMetricRollupResource(Resource):
+    """按逻辑结果表查询指标预计算链路及已发布的查询范围。"""
+
+    RequestSerializer = QueryResultTableSourceResource.RequestSerializer
+
+    def perform_request(self, validated_request_data):
+        from metadata.service.metric_rollup import describe_rollup
+
+        return describe_rollup(**validated_request_data)
+
+
 class UpgradeResultTableResource(Resource):
     """结果表升级为全局业务表"""
 

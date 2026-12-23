@@ -12,7 +12,7 @@ from metadata.models import BkBaseResultTable, DorisStorage, ResultTable, Space,
 from metadata.models.data_link import DataBusConfig, DorisJobConfig, MetricDorisPipeline
 from metadata.models.data_link.metric_options import MetricAggregateOption, metric_fields
 from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
-from metadata.service import doris_job
+from metadata.service import doris_job, metric_rollup
 from metadata.service.doris_job_config import render_configs, save_configs
 from metadata.service.metric_aggregate import create_aggregate_table, qualified, successful_cutover
 from metadata.service.metric_doris import (
@@ -220,7 +220,10 @@ def advance(pipeline):
         refresh_routes(rt)
         return "retire" if not raw and rt.is_enable and AGGREGATE in options_for(rt) else ""
     if pipeline.phase == "retire":
-        return "" if pause_jobs(pipeline, include_current=False) else "retire"
+        if not pause_jobs(pipeline, include_current=False):
+            return "retire"
+        metric_rollup.begin_route(pipeline)
+        return ""
 
     binding = binding_for(pipeline.output)
     target = physical_ref(binding)
@@ -266,11 +269,19 @@ def reconcile_pipeline(rt_pk):
         with transaction.atomic(using=DATABASE_CONNECTION_NAME):
             rt = ResultTable.objects.select_for_update().get(pk=rt_pk)
             pipeline = MetricDorisPipeline.objects.select_related("data_link", "output").filter(result_table=rt).first()
-            if not pipeline or not pipeline.phase:
+            if not pipeline or not (pipeline.phase or pipeline.query_route):
                 return
             previous = pipeline.phase
             try:
                 with transaction.atomic(using=DATABASE_CONNECTION_NAME):
+                    if pipeline.query_route:
+                        # 改配、轮转或停用前，先撤回原表候选并确认发布。
+                        metric_rollup.reconcile_route(pipeline)
+                        pipeline.status_reason = ""
+                        pipeline.save(update_fields=["query_route", "status_reason"])
+                        if pipeline.phase or pipeline.query_route.get("pending"):
+                            continue
+                        return
                     following = advance(pipeline)
             except Exception as exc:
                 pipeline.status_reason = str(exc)
@@ -280,7 +291,7 @@ def reconcile_pipeline(rt_pk):
                 )
                 return
             pipeline.phase, pipeline.status_reason = following, ""
-            pipeline.save(update_fields=["phase", "status_reason"])
+            pipeline.save(update_fields=["phase", "status_reason", "query_route"])
         if not following or following == previous:
             return
 
@@ -289,7 +300,9 @@ def reconcile_pending_pipelines():
     # 慢 Binding / 故障 FE 的网络等待留给独立 RT 任务，避免阻塞其他 Job 的分钟扫描。
     from metadata.task.datalink import reconcile_metric_doris_rt
 
-    for rt_pk in MetricDorisPipeline.objects.exclude(phase="").values_list("pk", flat=True).iterator():
+    for rt_pk in (
+        MetricDorisPipeline.objects.exclude(phase="", query_route__isnull=True).values_list("pk", flat=True).iterator()
+    ):
         try:
             reconcile_metric_doris_rt.delay(rt_pk)
         except Exception:

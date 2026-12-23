@@ -744,3 +744,122 @@ def test_real_offsets_across_stop_and_resume(setup_links, mocker):
             reader.close()
     finally:
         admin.delete_topics([topic])[topic].result(timeout=20)
+
+
+def test_counter_windows_preserve_series_until_after_increase(mocker):
+    """在内存执行实际窗口表达式，仅替换 Doris 日期函数与整数除法。"""
+    import sqlite3
+
+    from metadata.service import metric_aggregate
+
+    mocker.patch.object(metric_aggregate, "day_number", return_value="1")
+    sql = metric_aggregate._counter_samples({"database": "main", "table": "raw"}, ["instance"], 60000, 60000)
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE raw (metric_name, instance, dtEventTimeStamp INTEGER, metric_value, thedate)")
+        db.executemany(
+            "INSERT INTO raw VALUES ('requests', ?, ?, ?, 1)",
+            [
+                ("a", 120000, 110),
+                ("a", 60000, 100),
+                ("a", 90000, 105),
+                ("a", 90000, 105),
+                ("b", 60000, 200),
+                ("b", 90000, 208),
+                ("b", 120000, 3),
+                ("c", 60000, 100),
+                ("c", 70000, 98),
+                ("c", 80000, 101),
+                ("d", 65000, 2),
+                ("e", 65000, 1000),
+            ],
+        )
+        values = db.execute(
+            "WITH bounds AS (SELECT 120000 AS end_ms)"
+            + sql.replace(" DIV ", " / ")
+            + " SELECT instance, SUM(metric_value) FROM increments WHERE dtEventTimeStamp > 60000 GROUP BY instance"
+        )
+        assert dict(values) == {"a": 10, "b": 11, "c": 3, "d": 2, "e": 0}
+
+
+def test_counter_route_lifecycle(original_table, mocker):
+    from metadata.resources.resources import QueryMetricRollupResource
+    from metadata.service import metric_rollup
+    from metadata.service.doris_job_config import render_configs
+
+    create(RAW)
+    modify(RAW, option={"metric_ingest": INGEST})
+    create(AGG)
+    counter = {**AGGREGATE, "time_function": "increase"}
+    modify(AGG, option={"metric_aggregate": counter})
+    output = pipeline(AGG).output_id
+    assert not QueryMetricRollupResource()(bk_tenant_id="system", table_id=original_table)["success"]
+    counter["query"] = {"source_table_id": original_table}
+    modify(AGG, option={"metric_aggregate": counter})
+    agg = pipeline(AGG)
+    assert agg.output_id == output
+    assert "caller_ip" in agg.layout["series_labels"] and "caller_ip" not in agg.layout["labels"]
+    config = {
+        "template_key": "sum_without",
+        "params": {**agg.layout, "lookback_minutes": 10},
+        "sources": {"raw": {"database": "db", "table": "input"}},
+        "targets": {"aggregate": {"database": "db", "table": "output"}},
+    }
+    sql = render_configs(config)[0]["insert_sql"]
+    assert "LAG(metric_value" in sql and "FROM increments" in sql
+    assert "caller_ip" not in sql.split("WITH bounds")[0]
+    name = models.ResultTableOption.OPTION_METRIC_ROLLUP_QUERY
+    other = {"target_table_id": "other.minute", "metrics": ["other"]}
+    option = models.ResultTableOption.create_option(original_table, name, [other], "test", "system")
+    push = mocker.patch.object(metric_rollup.SpaceTableIDRedis, "push_table_id_detail")
+    mocker.patch.object(metric_doris_reconcile, "pause_jobs", return_value=True)
+    mocker.patch.object(doris_job, "connect")
+    now = int(time.time()) // 60 * 60
+    coverage = mocker.patch.object(metric_rollup, "_completed_windows", return_value=(now - 600, now))
+    agg.data_link.doris_jobs.create(
+        cluster_id=42, name=agg.output.name, interval_minutes=1, remote_id=1, reconcile_status="ready"
+    )
+    for stage in (pipeline(RAW), agg):
+        models.BkBaseResultTable.objects.update_or_create(
+            data_link_name=stage.data_link_id,
+            defaults={
+                "bk_tenant_id": "system",
+                "status": "Ok",
+                "bkbase_table_id": stage.output.bkbase_table_id,
+                "monitor_table_id": stage.result_table.table_id,
+            },
+        )
+    MetricDorisPipeline.objects.filter(pk=agg.source_id).update(phase="")
+    MetricDorisPipeline.objects.filter(pk=agg.pk).update(phase="retire")
+    reconcile_pipeline(agg.pk)
+    agg.refresh_from_db()
+    agg.query_route["since"] = now - 1200
+    agg.save()
+    reconcile_pipeline(agg.pk)
+    push.assert_called_once_with(bk_tenant_id="system", table_id_list=[original_table], is_publish=True)
+    option.refresh_from_db()
+    previous, rule = option.get_value()
+    assert previous == other and rule["available_until"] == now
+    assert rule["rewrite"]["metrics"][INGEST["metrics"][0]]["time_function"] == "increase"
+    assert rule["rewrite"]["dimensions"]["mapping"]["target"] == "dimension_target"
+    assert rule["exclude_dimensions"] == ["caller_ip"]
+    status = QueryMetricRollupResource()(bk_tenant_id="system", table_id=AGG)
+    assert status["success"] and status["query"]["published"]
+
+    coverage.return_value = None
+    reconcile_pipeline(agg.pk)
+    assert pipeline(AGG).query_route["available_until"] == now
+    push.assert_called_once()
+    coverage.return_value = (now + 120, now + 720)
+    reconcile_pipeline(agg.pk)
+    option.refresh_from_db()
+    assert option.get_value()[1]["available_from"] == now + 180
+    modify(AGG, is_enable=False)
+    push.side_effect = RuntimeError("publish failed")
+    reconcile_pipeline(agg.pk)
+    assert pipeline(AGG).phase == "stop"
+    option.refresh_from_db()
+    assert option.get_value() == [other]
+    push.side_effect = None
+    reconcile_pipeline(agg.pk)
+    assert pipeline(AGG).query_route is None
+    assert pipeline(AGG).phase == ""

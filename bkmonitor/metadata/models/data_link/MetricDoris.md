@@ -116,3 +116,25 @@ print(list(p.data_link.doris_jobs.values("name", "remote_id", "reconcile_status"
 `phase` 为空表示本次配置动作已收敛。用实际集群的 `tasks("type"="insert")` 按已登记的 `JobId` 查看执行结果。查询物理表时使用 `DorisStorage.physical_tables["main"]`。按相同事件窗口、输出维度比对明细的 `SUM(metric_value)`、`COUNT(*)` 与汇总的 `metric_value`、`source_sample_count`。
 
 调整回看或周期会自动替换同名 Job。调整分组、归一化或窗口粒度会准备新的物理表和 Job。成功任务覆盖切换窗口后发布历史路由，旧表按原保留期提供原口径的数据。使用逻辑 RT 跨切点查询时只选取各自生效的时间段。
+
+## 累计指标与查询分流
+
+将以下字段加到汇总 RT 的 `metric_aggregate` 中。先启用计算，按完整窗口与原指标对账，确认当前 SDK 的指标类型、序列标签和采样口径后，再添加 `query`。
+
+```json
+{
+  "source_table_id": "example_raw.__default__",
+  "time_function": "increase",
+  "without": ["instance"],
+  "window_minutes": 1,
+  "interval_minutes": 1,
+  "lookback_minutes": 10,
+  "output_prefix": "inc_",
+  "query": {"source_table_id": "example_vm.__default__", "data_delay": "3m"}
+}
+```
+
+- 外层 `source_table_id` 指向 Doris 明细，`query.source_table_id` 指向同租户、同数据源的原指标表。只有明细覆盖原表所选指标的全部序列时才开启分流。不同应用共享同一原表且仅清洗其中部分应用时，请保留原查询。
+- 一张汇总表统一使用同一时间函数。省略 `time_function` 时按样本求和。增量模式使用顶层 target、指标名和明细声明的全部维度区分序列，同一时刻的重复值取最大值。先计算增量，再丢弃指定维度。窗口左侧额外读取 5 分钟前驱。稀疏序列、冲突采样、迟到超过回看期或 VM 参数不同均需单独对账。
+- 发布前升级全部 UQ 实例，使其识别 `time_function` 和 `available_until`。汇总点使用窗口终点。Metadata 在成功任务覆盖完整窗口后更新原表候选，按最新成功任务的连续覆盖区间推进。缺口前的查询回退原表。移除 `query` 或停用时先撤销候选。回退 UQ 前确认已完成撤销。
+- 使用 `resource.metadata.query_metric_rollup(bk_tenant_id=tenant, table_id=agg)` 查询状态。`success` 表示明细与汇总链路均已发布，`query.published` 表示原表路由刷新完成。`available_from` 和 `available_until` 为包含端点的 Unix 秒。任务成功仅表示窗口已执行，实际数据仍需对账。
