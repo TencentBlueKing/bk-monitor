@@ -547,7 +547,7 @@ CAPABILITIES = {
     "get_uptime_check_task_metrics": ("query",),
     "get_uptime_check_task_status": ("detail",),
     "list_uptime_check_groups": ("discovery",),
-    "run_uptime_check_test": ("analysis",),
+    "run_uptime_check_test": ("analysis", "mutation"),
     "add_uptime_check_task": ("mutation",),
     "update_uptime_check_task": ("mutation",),
     "apply_uptime_check_task": ("mutation",),
@@ -1666,8 +1666,8 @@ def get_route_tool(method: str, path: str) -> ToolDefinition | None:
 
 
 def resolve_readonly_tool(method: str, path: str) -> ToolDefinition | None:
-    """从目录识别只读路由和需要同样校验网关用户身份的 pprof 导出。"""
+    """识别只读路由，以及同样需要校验网关用户身份的 pprof 导出和单次拨测。"""
     tool = get_route_tool(method, path)
-    if tool is None or (tool.risk != "query" and tool.name != "export_profile_pprof"):
+    if tool is None or (tool.risk != "query" and tool.name not in {"export_profile_pprof", "run_uptime_check_test"}):
         return None
     return get_tool_registry().get(tool.name)
