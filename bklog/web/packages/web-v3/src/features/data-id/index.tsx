@@ -24,7 +24,9 @@
  * IN THE SOFTWARE.
  */
 
+import { parsePermissionFailure, type PermissionFailure } from '@/platform/http/permission';
 import { ServicesInstance } from '@/platform/services';
+import PermissionNotice from '@/shared/ui/common/permission-notice.vue';
 
 import { defineComponent, onMounted, ref } from 'vue';
 
@@ -38,6 +40,7 @@ export default defineComponent({
     const router = useRouter();
     const route = useRoute();
     const errorMessage = ref('正在解析地址, 请稍候 ...');
+    const permissionFailure = ref<PermissionFailure>();
 
     const linkId = route.params.id as string;
 
@@ -48,7 +51,11 @@ export default defineComponent({
 
     const getLinkParams = () => {
       errorMessage.value = '正在解析地址, 请稍候 ...';
-      ServicesInstance.retrieve.getIndexSetDataByDataId({ query: { bk_data_id: linkId } }, { catchIsShowMessage: false })
+      permissionFailure.value = undefined;
+      ServicesInstance.retrieve.getIndexSetDataByDataId(
+        { query: { bk_data_id: linkId } },
+        { catchIsShowMessage: false, permissionMode: 'local' },
+      )
         .then(resp => {
           if (resp.result) {
             const { index_set_id: indexSetId, space_uid: spaceUid } = resp.data;
@@ -60,10 +67,12 @@ export default defineComponent({
             return;
           }
 
+          permissionFailure.value = parsePermissionFailure(resp);
           errorMessage.value = resp.message || '解析地址失败，请稍后重试！';
         })
         .catch(err => {
-          errorMessage.value = err.message || err || '解析地址失败，请稍后重试！';
+          permissionFailure.value = parsePermissionFailure(err);
+          errorMessage.value = err?.message || err || '解析地址失败，请稍后重试！';
         });
     };
 
@@ -73,7 +82,9 @@ export default defineComponent({
 
     return () => (
       <div class='analysis-animation-container'>
-        <log-illustrated-exception
+        {permissionFailure.value ? (
+          <PermissionNotice failure={permissionFailure.value} onRetry={getLinkParams} />
+        ) : <log-illustrated-exception
           style={{
             marginTop: '10%',
             position: 'absolute',
@@ -85,7 +96,7 @@ export default defineComponent({
           type='search-empty'
         >
           {errorMessage.value}
-        </log-illustrated-exception>
+        </log-illustrated-exception>}
       </div>
     );
   },

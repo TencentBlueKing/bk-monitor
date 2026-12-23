@@ -359,6 +359,7 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 
   import { projectManages } from '@/shared/lib/util';
+  import { checkPermission, requestPermission } from '@/shared/lib/permission-actions';
   import AuthContainerPage from '@/shared/ui/common/auth-container-page';
   import VueDraggable from 'vuedraggable-vue3';
 
@@ -492,9 +493,10 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
                   },
                 ],
               };
-          const res = await useApplicationStore().checkAndGetData(paramData);
+          const res = await checkPermission(useApplicationStore(), paramData, true);
           if (res.isAllowed === false) {
             this.authPageInfo = res.data;
+            return;
           }
           if (isEdit) {
             await this.fetchIndexSetData();
@@ -594,7 +596,7 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
         try {
           this.$el.click(); // 因为下拉在loading上面所以需要关闭下拉
           this.basicLoading = true;
-          const res = await useApplicationStore().getApplyData({
+          const paramData = {
             action_ids: [authorityMap.MANAGE_ES_SOURCE_AUTH],
             resources: [
               {
@@ -602,8 +604,8 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
                 id: option.storage_cluster_id,
               },
             ],
-          });
-          window.open(res.data.apply_url);
+          };
+          await requestPermission(useApplicationStore(), paramData, 'link');
         } catch (err) {
           console.warn(err);
         } finally {

@@ -300,12 +300,15 @@ export default defineComponent({
     /**
      * 获取采集状态
      */
-    const getCollectStatus = (id: number) => {
-      ServicesInstance.collect.getCollectStatus({
+    const getCollectStatus = (id: number, isPolling = false) => {
+      ServicesInstance.collect.getCollectStatus(
+        {
           query: {
             collector_id_list: id,
           },
-        })
+        },
+        ...(isPolling ? [{ permissionMode: 'silent' as const }] : []),
+      )
         .then(res => {
           if (isUnmounted || !res.result) {
             return;
@@ -324,7 +327,7 @@ export default defineComponent({
             // 每 3 秒轮询一次
             if (!isUnmounted) {
               pollingTimer.value = window.setInterval(() => {
-                getCollectStatus(id);
+                getCollectStatus(id, true);
               }, 3000);
             }
           } else {

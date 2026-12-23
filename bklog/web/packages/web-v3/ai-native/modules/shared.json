@@ -3,7 +3,7 @@
   "id": "shared",
   "purpose": "跨域共享组件、hooks、样式与资源",
   "root": "src/shared",
-  "files": 379,
+  "files": 381,
   "entryPoints": [
     "shared/composables/log-query-compiler/detectors/index.ts",
     "shared/composables/log-query-compiler/index.ts",
@@ -50,7 +50,10 @@
     "tests/overlay-registry.test.mjs",
     "tests/result-settings-viewport.test.mjs",
     "tests/theme-contract-native.test.mjs",
-    "tests/worker-message.test.mjs"
+    "tests/worker-message.test.mjs",
+    "tests/permission-handling.test.mjs",
+    "tests/extract-preview-native-table.test.mjs",
+    "tests/fetch-permission.test.mjs"
   ],
   "sourceMap": "ai-native/source-map.json",
   "acceptance": "NEEDS_REVIEW",

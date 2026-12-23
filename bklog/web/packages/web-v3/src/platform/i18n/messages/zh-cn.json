@@ -2775,5 +2775,15 @@
   "step_stop_clustering": "停止聚类计算",
   "step_restore_log_storage": "恢复原日志存储",
   "step_cleanup_alerts": "清理告警与订阅",
-  "step_release_clustering": "释放聚类资源"
+  "step_release_clustering": "释放聚类资源",
+  "permission_access_restricted": "访问受限，请联系管理员确认访问策略。",
+  "permission_job_operator": "提取策略的执行人缺少 JOB 作业平台操作权限，请联系执行人或策略管理员补充权限后重试。",
+  "permission_job_denied": "JOB 作业平台权限不足，请确认任务执行人是否具备所需操作权限。",
+  "permission_unknown_subject": "操作所需权限不足，请联系管理员确认授权对象和所需权限。",
+  "permission_action_required": "当前账号缺少操作权限",
+  "permission_apply": "申请权限",
+  "permission_center": "前往权限中心",
+  "permission_contact": "请联系管理员补充权限后重试。",
+  "permission_retry": "重新加载",
+  "permission_lookup_failed": "无法获取权限信息，请稍后重试。"
 }

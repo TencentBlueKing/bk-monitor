@@ -60,6 +60,7 @@ const worker = {
     }),
 };
 const mod = loadTypeScript(new URL('../src/app/state/actions/retrieve-search-actions.js', import.meta.url), {
+  '@/platform/i18n/i18n': { t: key => key },
   '@/platform/services': {
     ServicesInstance: { retrieve: { getLogTableHead: api, getSceneFields: api }, unionSearch: { unionMapping } },
   },
@@ -396,6 +397,91 @@ test('canceled load-more restores cached rows and totals without presenting an e
     globalThis.window = previousWindow;
     globalThis.document = previousDocument;
   }
+});
+
+test('permission meta is terminal, presented once per request, and never replaces loaded pages', async t => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  globalThis.window = { AJAX_URL_PREFIX: '/api' };
+  globalThis.document = { cookie: '' };
+  t.after(() => {
+    globalThis.window = previousWindow;
+    globalThis.document = previousDocument;
+  });
+  jobs.length = 0;
+  const a = app();
+  const update = t.mock.method(a, 'updateState');
+  const denied = { code: 9900403, result: false, message: 'denied', permission: { actions: [{ name: 'read' }] } };
+  const first = mod.requestIndexSetQueryAction(a);
+  jobs[0].resolve(response(['first'], 2));
+  await first;
+  const more = mod.requestIndexSetQueryAction(a, { isPagination: true });
+  const progress = { stage: 'meta', meta: denied };
+  jobs[1].options.onProgress(progress);
+  jobs[1].options.onProgress(progress);
+  assert.equal(update.mock.callCount(), 1);
+  assert.deepEqual(a.authDialogData.apply_data, denied.permission);
+  jobs[1].resolve({ ...denied, code: String(denied.code) });
+  assert.equal((await more).result, false);
+  assert.equal(update.mock.callCount(), 1);
+  assert.deepEqual(a.indexSetQueryResult.row_keys, ['first']);
+  assert.equal(a.indexSetQueryResult.total, 2);
+  assert.equal(a.indexSetQueryResult.exception_msg, '');
+  assert.equal(a.indexSetQueryResult.is_error, false);
+  assert.equal(a.indexSetQueryResult.is_pagination_loading, false);
+  assert.equal(a.indexItem.begin, 0);
+
+  const retry = mod.requestIndexSetQueryAction(a);
+  jobs[2].options.onProgress(progress);
+  jobs[2].resolve(response(['ignored']));
+  assert.equal((await retry).result, false);
+  assert.equal(a.indexSetQueryResult.exception_msg, 'permission_action_required');
+  assert.deepEqual(a.indexSetQueryResult.row_keys, []);
+  assert.equal(a.searchTotal, 0);
+  assert.equal(a.indexSetQueryResult.is_loading, false);
+  assert.equal(update.mock.callCount(), 2);
+  const background = mod.requestIndexSetQueryAction(a, { from: 'auto_refresh' });
+  jobs[3].resolve(denied);
+  await background;
+  assert.equal(update.mock.callCount(), 2);
+});
+
+test('late, canceled and message-only errors cannot present permission; a current HTTP 403 can', async t => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  globalThis.window = { AJAX_URL_PREFIX: '/api' };
+  globalThis.document = { cookie: '' };
+  t.after(() => {
+    globalThis.window = previousWindow;
+    globalThis.document = previousDocument;
+  });
+  jobs.length = 0;
+  const a = app();
+  const update = t.mock.method(a, 'updateState');
+  const denied = { result: false, status: 403 };
+  const first = mod.requestIndexSetQueryAction(a);
+  jobs[0].resolve(response(['first'], 2));
+  await first;
+  const append = () => mod.requestIndexSetQueryAction(a, { isPagination: true });
+  const old = append();
+  const latest = append();
+  jobs[2].reject(new Error('9900403'));
+  await latest;
+  jobs[1].options.onProgress({ stage: 'meta', meta: denied });
+  jobs[1].resolve(denied);
+  assert.equal((await old).ignored, true);
+  const canceled = append();
+  a.requestPool.execCanceToken('requestIndexSetQueryCancelToken');
+  jobs[3].options.onProgress({ stage: 'meta', meta: denied });
+  jobs[3].reject(denied);
+  assert.equal((await canceled).ignored, true);
+  assert.equal(update.mock.callCount(), 0);
+  const current = append();
+  jobs[4].reject(denied);
+  await current;
+  assert.equal(update.mock.callCount(), 1);
+  assert.equal(a.authDialogData.status, 403);
+  assert.deepEqual(a.indexSetQueryResult.row_keys, ['first']);
+  assert.equal(a.indexSetQueryResult.total, 2);
+  assert.equal(a.indexSetQueryResult.is_loading, false);
 });
 
 test('A → B → A gets fresh fields; stale success, error and finally cannot replace the current index', async () => {

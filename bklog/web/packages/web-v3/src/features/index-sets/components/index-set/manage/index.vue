@@ -80,6 +80,7 @@ import { renderDrawerDetailSkeleton } from '@/shared/ui/loading/drawer-skeleton'
 import { mapState as mapPiniaState } from 'pinia';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { checkPermission } from '@/shared/lib/permission-actions';
 import { useCollectionStore } from '@/app/state/domains/collection-store';
 import { ServicesInstance } from '@/platform/services';
 
@@ -150,7 +151,7 @@ import { ServicesInstance } from '@/platform/services';
               },
             ],
           };
-          const res = await useApplicationStore().checkAndGetData(paramData);
+          const res = await checkPermission(useApplicationStore(), paramData, true);
           if (res.isAllowed === false) {
             this.authPageInfo = res.data;
             // 显示无权限页面

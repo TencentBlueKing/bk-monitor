@@ -24,6 +24,9 @@
  * IN THE SOFTWARE.
  */
 
+import { reportPermissionFailure, type PermissionFailure } from '@/platform/http/permission';
+import { permissionDescription } from '@/shared/lib/permission-actions';
+import i18n from '@/platform/i18n/i18n';
 import { requestJson } from '@/platform/request/index';
 import { IQueryStringSendData } from './index';
 import {
@@ -34,6 +37,8 @@ import {
   TextToQueryResponse,
 } from './interface';
 import { FetchResponse } from '@/platform/request/types';
+
+type PermissionHandler = (failure: PermissionFailure) => void;
 
 /**
  * @description 生成会话代码
@@ -61,7 +66,10 @@ const getSessionCode = () => {
  * @param resp {FetchResponse<T>}
  * @returns {T}
  */
-const resolveResponse = <T = any,>(resp: FetchResponse<T>) => {
+const resolveResponse = <T = any,>(resp: FetchResponse<T>, permissionFailure?: PermissionFailure) => {
+  if (permissionFailure) {
+    throw Object.assign(new Error(i18n.t(permissionDescription(permissionFailure))), { permissionFailure });
+  }
   if (typeof resp.result === 'boolean' && resp.result) {
     return resp.data;
   }
@@ -76,7 +84,7 @@ const resolveResponse = <T = any,>(resp: FetchResponse<T>) => {
 /**
  * @description 创建新会话
  */
-export const createSession = (): Promise<FetchResponse<SessionData>> => {
+export const createSession = (onPermissionFailure?: PermissionHandler): Promise<FetchResponse<SessionData>> => {
   const url = '/ai_assistant/session/';
   const params = {
     created_at: new Date().toISOString(),
@@ -86,7 +94,7 @@ export const createSession = (): Promise<FetchResponse<SessionData>> => {
     session_property: {},
     updated_at: new Date().toISOString(),
   };
-  return requestJson({ url, params });
+  return requestJson({ url, params, onPermissionFailure });
 };
 
 /**
@@ -94,9 +102,12 @@ export const createSession = (): Promise<FetchResponse<SessionData>> => {
  * @param {SessionContentParams} params
  * @returns {Promise<FetchResponse<SessionContentData>>}
  */
-export const createSessionContent = (params: SessionContentParams): Promise<FetchResponse<SessionContentData>> => {
+export const createSessionContent = (
+  params: SessionContentParams,
+  onPermissionFailure?: PermissionHandler,
+): Promise<FetchResponse<SessionContentData>> => {
   const url = '/ai_assistant/session_content/';
-  return requestJson({ url, params });
+  return requestJson({ url, params, onPermissionFailure });
 };
 
 /**
@@ -104,9 +115,12 @@ export const createSessionContent = (params: SessionContentParams): Promise<Fetc
  * @param {ChatCompletionParams} params
  * @returns {Promise<FetchResponse<ChatCompletionData>>}
  */
-export const requestChatCompletion = (params: ChatCompletionParams): Promise<FetchResponse<TextToQueryResponse>> => {
+export const requestChatCompletion = (
+  params: ChatCompletionParams,
+  onPermissionFailure?: PermissionHandler,
+): Promise<FetchResponse<TextToQueryResponse>> => {
   const url = '/ai_assistant/chat_completion/';
-  return requestJson({ url, params });
+  return requestJson({ url, params, onPermissionFailure });
 };
 
 /**
@@ -173,20 +187,19 @@ const getSessionContextParams = (args: IQueryStringSendData & { keyword: string 
  * @param args {IQueryStringSendData & { keyword: string }}
  * @returns {Promise<TextToQueryResponse>}
  */
-export const requestAIResult = (args: IQueryStringSendData & { keyword: string }): Promise<TextToQueryResponse> => {
-  return createSession().then(resp => {
-    const sessionData = resolveResponse(resp);
-    return createSessionContent(getSessionContextParams(args, sessionData.session_code)).then(resp => {
-      const sessionContentData = resolveResponse(resp);
-      return requestChatCompletion({
-        session_content_id: sessionContentData.id,
-        session_code: sessionData.session_code,
-        execute_kwargs: {
-          stream: false,
-        },
-      }).then(resp => {
-        return resolveResponse(resp);
-      });
-    });
-  });
+export const requestAIResult = async (args: IQueryStringSendData & { keyword: string }): Promise<TextToQueryResponse> => {
+  let permissionFailure: PermissionFailure | undefined;
+  const onPermissionFailure = (failure: PermissionFailure) => {
+    permissionFailure = failure;
+    reportPermissionFailure(failure);
+  };
+  const session = resolveResponse(await createSession(onPermissionFailure), permissionFailure);
+  const params = getSessionContextParams(args, session.session_code);
+  const content = resolveResponse(await createSessionContent(params, onPermissionFailure), permissionFailure);
+  const response = await requestChatCompletion({
+    session_content_id: content.id,
+    session_code: session.session_code,
+    execute_kwargs: { stream: false },
+  }, onPermissionFailure);
+  return resolveResponse(response, permissionFailure);
 };

@@ -30,6 +30,7 @@ import { allocateOverlayZIndex } from '@/shared/global/overlay';
 import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
+import { requestPermission } from '@/shared/lib/permission-actions';
 
 
 import { Tag as TTag } from 'tdesign-vue-next';
@@ -577,7 +578,7 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
     (this.$el as any).click(); // 手动关闭下拉
     try {
       this.$emit('update:basic-loading', true);
-      const res = await useApplicationStore().getApplyData({
+      await requestPermission(useApplicationStore(), {
         action_ids: [authorityMap.SEARCH_LOG_AUTH],
         resources: [
           {
@@ -585,8 +586,7 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
             id: item.index_set_id,
           },
         ],
-      });
-      window.open(res.data.apply_url);
+      }, 'link');
     } catch (err) {
       console.warn(err);
     } finally {

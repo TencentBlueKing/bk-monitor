@@ -35,6 +35,7 @@ import { ServicesInstance } from '@/platform/services';
 import { defineComponent, ref, computed, onMounted } from 'vue';
 
 import * as authorityMap from '@/shared/lib/authority-map';
+import { checkPermission, requestPermission } from '@/shared/lib/permission-actions';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import useLocale from '@/shared/composables/use-locale';
 import useRouter from '@/shared/composables/use-router';
@@ -76,7 +77,7 @@ export default defineComponent({
     // 权限校验，校验通过后拉取链路列表
     const checkManageAuth = async () => {
       try {
-        const res = await store.checkAllowed({
+        const res = await checkPermission(store, {
           action_ids: [authorityMap.MANAGE_EXTRACT_AUTH],
           resources: [
             {
@@ -144,7 +145,7 @@ export default defineComponent({
       } else {
         try {
           isButtonLoading.value = true;
-          const res = await store.getApplyData({
+          await requestPermission(store, {
             action_ids: [authorityMap.MANAGE_EXTRACT_AUTH],
             resources: [
               {
@@ -153,7 +154,6 @@ export default defineComponent({
               },
             ],
           });
-          store.updateState({ authDialogData: res.data });
         } catch (err) {
           console.warn(err);
         } finally {

@@ -22,10 +22,13 @@
  */
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { compileTemplate, parse } from '@vue/compiler-sfc';
 import ts from 'typescript';
 import * as Vue from 'vue';
 
+import { loadScriptSetup } from './helpers/load-script-setup.mjs';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 
 function findVNode(node, matches) {
@@ -41,23 +44,27 @@ function findVNode(node, matches) {
   return findVNode(node.children?.default?.() ?? node.children, matches);
 }
 
-test('native extract preview preserves page selection, directory navigation, sorting and loading', async () => {
-  const Table = { name: 'Table' };
-  const Button = { name: 'Button' };
-  const Loading = { name: 'ManagementListLoading' };
-  const EmptyStatus = { name: 'EmptyStatus' };
-  const directory = { path: '/folder', type: 'dir', size: '0' };
-  const files = Array.from({ length: 11 }, (_, i) => ({ path: `/file-${i}`, size: `${i + 1} KB` }));
+const Table = { name: 'Table' };
+const Button = { name: 'Button' };
+const Loading = { name: 'ManagementListLoading' };
+const EmptyStatus = { name: 'EmptyStatus' };
+const PermissionNotice = { name: 'PermissionNotice' };
+const directory = { path: '/folder', type: 'dir', size: '0' };
+const files = Array.from({ length: 11 }, (_, i) => ({ path: `/file-${i}`, size: `${i + 1} KB` }));
+const permission = loadTypeScript(new URL('../src/platform/http/permission.ts', import.meta.url));
+const debounce = fn => Object.assign(fn, { cancel() {} });
+
+function loadTaskPreview(getExplorerList) {
   let onUnmount;
   const component = loadTypeScript(new URL('../src/features/extraction/current/extract-task/task-create/preview-files.tsx', import.meta.url), {
     vue: { ...Vue, onBeforeUnmount: fn => { onUnmount = fn; } },
     'tdesign-vue-next': { Table, Button, Checkbox: {}, Radio: {}, RadioGroup: {}, Alert: {} },
-    'lodash-es': { debounce: fn => Object.assign(fn, { cancel() {} }) },
+    'lodash-es': { debounce },
     '@/app/state/domains/application-store': { useApplicationStore: () => ({}) },
-    '@/platform/services': { ServicesInstance: {
-      extract: { getExplorerList: async ({ data }) => ({ data: data.path === directory.path ? [] : [directory, ...files] }) },
-    } },
+    '@/platform/http/permission': permission,
+    '@/platform/services': { ServicesInstance: { extract: { getExplorerList } } },
     '@/shared/lib/util': { formatDate: String },
+    '@/shared/ui/common/permission-notice.vue': PermissionNotice,
     '@/shared/ui/empty-status/index.vue': EmptyStatus,
     '@/shared/ui/loading/management-list-loading': Loading,
     '@/shared/composables/use-locale': { default: () => ({ t: text => text }), __esModule: true },
@@ -74,7 +81,71 @@ test('native extract preview preserves page selection, directory navigation, sor
     emit: (...args) => events.push(args),
   }));
   const tableProps = () => findVNode(render(), node => node.type === Table).props;
+  return {
+    exposed, events, props, render, tableProps,
+    empty: () => findVNode(tableProps()['v-slots'].empty(), node => node.type === EmptyStatus)?.props,
+    notice: () => findVNode(render(), node => node.type === PermissionNotice)?.props,
+    loading: () => findVNode(render(), node => node.type === Loading).props.loading,
+    changeHosts: () => { props.ipList = []; },
+    dispose() {
+      onUnmount();
+      scope.stop();
+    },
+  };
+}
 
+function loadDownloadPreview(getExplorerList) {
+  const file = new URL('../src/features/extraction/download/create/preview-files.vue', import.meta.url);
+  const component = loadScriptSetup(file, {
+    ServicesInstance: { extract: { getExplorerList } },
+    useApplicationStore: () => ({}),
+    parsePermissionFailure: permission.parsePermissionFailure,
+    debounce, formatDate: String, EmptyStatus, PermissionNotice, ManagementListLoading: Loading,
+  });
+  const events = [];
+  const vm = {
+    ...component.data(),
+    ipList: [], ipSelectNewNameList: [], fileOrPath: '/', downloadFiles: [files[0].path],
+    $emit: (...args) => events.push(args),
+    $t: text => text,
+  };
+  for (const [name, method] of Object.entries(component.methods)) vm[name] = method.bind(vm);
+  for (const [name, get] of Object.entries(component.computed)) Object.defineProperty(vm, name, { get });
+  vm.waitTableSelectionStable = async () => {};
+  component.created.call(vm);
+  component.watch.downloadFiles.handler.call(vm, vm.downloadFiles);
+
+  const { descriptor } = parse(readFileSync(file, 'utf8'));
+  const { code, errors } = compileTemplate({
+    source: descriptor.template.content, filename: file.pathname, id: 'preview', compilerOptions: { mode: 'function' },
+  });
+  assert.deepEqual(errors, []);
+  const render = new Function('Vue', code)({
+    ...Vue,
+    resolveComponent: name => ({
+      't-table': Table, 'empty-status': EmptyStatus, 'management-list-loading': Loading, PermissionNotice,
+    })[name] ?? name,
+    resolveDirective: () => undefined,
+  });
+  const find = type => findVNode(render(vm, []), node => node.type === type);
+  return {
+    exposed: vm, events,
+    tableProps: () => find(Table).props,
+    empty: () => {
+      const props = findVNode(find(Table).children.empty(), node => node.type === EmptyStatus)?.props;
+      return props && { ...props, emptyType: props['empty-type'], permissionFailure: props['permission-failure'] };
+    },
+    notice: () => find(PermissionNotice)?.props,
+    loading: () => find(Loading).props.loading,
+    changeHosts: () => component.watch.ipList.call(vm, []),
+    dispose: () => component.beforeUnmount.call(vm),
+  };
+}
+
+test('native extract preview preserves page selection, directory navigation, sorting and loading', async () => {
+  const { exposed, events, props, render, tableProps, dispose } = loadTaskPreview(
+    async ({ data }) => ({ data: data.path === directory.path ? [] : [directory, ...files] }),
+  );
   try {
     const pending = exposed.handleClone({ ip_list: [], preview_directory: '/', file_path: props.downloadFiles });
     assert.equal(findVNode(render(), node => node.type === Loading).props.loading, true);
@@ -120,7 +191,92 @@ test('native extract preview preserves page selection, directory navigation, sor
     findVNode(empty, node => node.type === Button).props.onClick();
     assert.equal(tableProps().pagination.total, 12);
   } finally {
-    onUnmount();
-    scope.stop();
+    dispose();
   }
 });
+
+const denied = { code: 9900403, message: '策略中的执行人缺少权限' };
+const clone = { ip_list: [], preview_directory: '/root', file_path: [files[0].path] };
+
+for (const [name, load] of [['task', loadTaskPreview], ['download', loadDownloadPreview]]) {
+  test(`${name} preview retries only the denied read and preserves directory history and selection`, async t => {
+    const calls = [];
+    let reject = true;
+    const preview = load(async ({ data }, options) => {
+      calls.push([data.path, options]);
+      if (reject) throw denied;
+      return { data: data.path === directory.path ? [] : [directory, files[0]] };
+    });
+    t.after(preview.dispose);
+    const { exposed, empty, notice, events, tableProps } = preview;
+    await exposed.handleClone(clone);
+    assert.equal(empty().permissionFailure.subject, 'operator');
+    assert.equal(notice(), undefined);
+    assert.deepEqual(calls, [[clone.preview_directory, { permissionMode: 'local' }]]);
+
+    reject = false;
+    await empty().onOperation('refresh');
+    assert.equal(calls[1][0], clone.preview_directory);
+    assert.deepEqual(events.at(-1), ['update:downloadFiles', clone.file_path]);
+    reject = true;
+    const before = events.length;
+    await exposed.getExplorerList(directory);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(events.slice(before), [
+      ['update:fileOrPath', directory.path], ['update:fileOrPath', clone.preview_directory],
+    ]);
+    assert.deepEqual(tableProps().data.map(row => row.path), [directory.path, files[0].path]);
+    assert.deepEqual(tableProps().selectedRowKeys ?? tableProps()['selected-row-keys'], clone.file_path);
+    assert.equal(notice().failure.subject, 'operator');
+    const retry = notice().onRetry;
+    reject = false;
+    await retry();
+    assert.equal(notice(), undefined);
+    await retry();
+    await exposed.getExplorerList({ path: '../' });
+    assert.equal(calls.length, 4);
+    assert.equal(calls[3][0], directory.path);
+    assert.ok(calls.every(([, options]) => options.permissionMode === 'local'));
+    assert.equal(tableProps().data.length, 2);
+    assert.deepEqual(events.at(-1), ['update:fileOrPath', clone.preview_directory]);
+  });
+
+  test(`${name} preview isolates ordinary errors, empty results, late reads and unmount`, async t => {
+    const pending = [];
+    const preview = load(() => {
+      const request = Promise.withResolvers();
+      pending.push(request);
+      return request.promise;
+    });
+    const { exposed, empty, loading, events } = preview;
+    const old = exposed.handleClone(clone);
+    const current = exposed.getExplorerList({});
+    pending[0].reject(denied);
+    await old;
+    assert.equal(loading(), true);
+    pending[1].reject(new Error('unavailable'));
+    await current;
+    assert.equal(empty().emptyType, '500');
+    assert.equal(empty().permissionFailure, undefined);
+    const refresh = empty().onOperation('refresh');
+    pending[2].resolve({ data: [] });
+    await refresh;
+    assert.equal(empty().emptyType, 'search-empty');
+    assert.equal(empty().permissionFailure, undefined);
+
+    const changed = exposed.getExplorerList({});
+    preview.changeHosts();
+    await Vue.nextTick();
+    pending[3].reject(denied);
+    await changed;
+    assert.equal(loading(), false);
+    assert.equal(empty().permissionFailure, undefined);
+    const last = exposed.handleClone(clone);
+    preview.dispose();
+    const count = events.length;
+    pending[4].resolve({ data: [files[0]] });
+    await last;
+    assert.equal(events.length, count);
+    assert.deepEqual(preview.tableProps().data, []);
+  });
+}

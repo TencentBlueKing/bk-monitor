@@ -43,7 +43,8 @@ export interface SearchStreamProgress {
 }
 
 export interface SearchStreamResult {
-  code?: string;
+  apply_url?: string;
+  code?: string | number;
   data: Record<string, any>;
   length: number;
   message?: string;
@@ -52,6 +53,7 @@ export interface SearchStreamResult {
   rowKeys: string[];
   size: number;
   source: 'worker';
+  status?: number;
   timings?: Record<string, number>;
 }
 
@@ -375,8 +377,9 @@ class RetrieveSearchWorkerService {
     // });
 
     pending.resolve({
+      apply_url: message.response?.apply_url,
       code: message.response?.code,
-      data: message.response?.data || {},
+      data: message.response?.data ?? {},
       length: message.size || 0,
       message: message.response?.message,
       permission: message.response?.permission,
@@ -384,6 +387,7 @@ class RetrieveSearchWorkerService {
       rowKeys: message.rowKeys || [],
       size: message.size || 0,
       source: 'worker',
+      status: message.response?.status,
       timings: message.timings,
     });
   }

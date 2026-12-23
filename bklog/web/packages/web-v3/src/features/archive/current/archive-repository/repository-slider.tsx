@@ -43,6 +43,7 @@ import nativeAsset2 from '@/shared/assets/images/cos.png';
 import { defineComponent, ref, reactive, computed, watch } from 'vue';
 
 import * as authorityMap from '@/shared/lib/authority-map';
+import { requestPermission } from '@/shared/lib/permission-actions';
 import useLocale from '@/shared/composables/use-locale';
 
 
@@ -309,7 +310,7 @@ export default defineComponent({
         const event = new Event('click');
         document.dispatchEvent(event);
 
-        const res = await store.getApplyData({
+        const paramData = {
           action_ids: [authorityMap.MANAGE_ES_SOURCE_AUTH],
           resources: [
             {
@@ -317,8 +318,8 @@ export default defineComponent({
               id: option.cluster_config.cluster_id,
             },
           ],
-        });
-        window.open(res.data.apply_url);
+        };
+        await requestPermission(store, paramData, 'link');
       } catch (error) {
         console.warn('权限申请失败:', error);
       }

@@ -26,6 +26,7 @@
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { checkPermission, requestPermission } from '@/shared/lib/permission-actions';
 import { Alert as Alert, Tag as Tag } from 'tdesign-vue-next';
 
 import { Switch as Switcher } from 'tdesign-vue-next';
@@ -325,7 +326,7 @@ export default class MaskingSetting extends tsc<IProps> {
       }
       this.tableLoading = true;
       const params = { space_uid: this.spaceUid, rule_type: this.isPublicList ? 'public' : 'all' }; // 非全局列表 传业务id
-      const authorityRes = await useApplicationStore().checkAndGetData(this.authorityData);
+      const authorityRes = await checkPermission(useApplicationStore(), this.authorityData);
       this.isAllowed = authorityRes.isAllowed;
       const res = await ServicesInstance.masking.getMaskingRuleList({
         params,
@@ -604,8 +605,7 @@ export default class MaskingSetting extends tsc<IProps> {
   /** 申请权限 */
   async getOptionApplyData() {
     try {
-      const res = await useApplicationStore().getApplyData(this.authorityData);
-      useApplicationStore().updateState({ authDialogData: res.data });
+      await requestPermission(useApplicationStore(), this.authorityData);
     } catch (err) {
       console.warn(err);
     }

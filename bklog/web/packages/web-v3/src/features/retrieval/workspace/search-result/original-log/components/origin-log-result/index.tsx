@@ -1,3 +1,23 @@
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+
 import { renderLogTableSkeleton } from '@/shared/ui/loading/list-skeleton';
 /*
  * Tencent is pleased to support the open source community by making
@@ -36,6 +56,8 @@ import SearchBar from '@/features/retrieval/workbench/search-bar/index.vue';
 import { cloneDeep, debounce } from 'lodash-es';
 import RetrieveHelper from '@/features/retrieval/retrieve-helper';
 import { buildHighlightHtml, parseResultMarkedText } from '@/features/retrieval/core/page-highlight';
+import { parsePermissionFailure } from '@/platform/http/permission';
+import { permissionDescription, presentPermission } from '@/shared/lib/permission-actions';
 import { relatedLogSearchRowCacheService, retrieveRowCacheService, retrieveSearchWorkerService } from '@/platform/persistence/index';
 import type { SearchStreamProgress } from '@/platform/persistence/services/retrieve-search-worker.service.ts';
 import type { RetrieveRowRenderMeta } from '@/platform/persistence/utils/retrieve-render-meta';
@@ -176,18 +198,23 @@ export default defineComponent({
     };
 
     /** 将尚未展示的 rowKeys 增量读入 UI（仅追加未缓存 key） */
-    const appendLocalRenderEntries = async (rowKeys: string[]) => {
+    const appendLocalRenderEntries = async (rowKeys: string[], isCurrent: () => boolean) => {
       if (!rowKeys.length) return 0;
       const existing = new Set(cachedRowKeys.value);
       const nextKeys = rowKeys.filter(key => !existing.has(key));
       if (!nextKeys.length) return 0;
       const entries = await relatedLogSearchRowCacheService.getRenderEntries(nextKeys);
+      if (!isCurrent()) return 0;
+      // progress 和最终响应可能并发等待读取同一批行。
+      if (existing.size !== cachedRowKeys.value.length) {
+        for (const key of cachedRowKeys.value) existing.add(key);
+      }
       const rows: any[] = [];
       const metas: (RetrieveRowRenderMeta | undefined)[] = [];
       const keys: string[] = [];
       nextKeys.forEach((key, index) => {
         const entry = entries[index];
-        if (!entry?.row) return;
+        if (!entry?.row || existing.has(key)) return;
         keys.push(key);
         rows.push(entry.row);
         metas.push(entry.renderMeta);
@@ -204,21 +231,24 @@ export default defineComponent({
      * - replace：progress/finish 的 rowKeys 为本次 writer 全量 keys（从 0 递增）
      * - append：Worker writer 仅返回本页新增 keys
      */
-    const syncLocalRenderList = async (rowKeys: string[], mode: 'replace' | 'append') => {
+    const syncLocalRenderList = async (rowKeys: string[], mode: 'replace' | 'append', isCurrent: () => boolean) => {
       if (mode === 'append') {
-        const added = await appendLocalRenderEntries(rowKeys);
+        const added = await appendLocalRenderEntries(rowKeys, isCurrent);
+        if (!isCurrent()) return;
         localStoredRowCount += added;
         return;
       }
 
       const nextKeys = rowKeys.slice(appliedStreamRowCount);
-      const added = await appendLocalRenderEntries(nextKeys);
+      const added = await appendLocalRenderEntries(nextKeys, isCurrent);
+      if (!isCurrent()) return;
       appliedStreamRowCount += added;
       localStoredRowCount = Math.max(localStoredRowCount, appliedStreamRowCount);
 
       if (appliedStreamRowCount < rowKeys.length) {
         const missingKeys = rowKeys.slice(appliedStreamRowCount);
-        const filled = await appendLocalRenderEntries(missingKeys);
+        const filled = await appendLocalRenderEntries(missingKeys, isCurrent);
+        if (!isCurrent()) return;
         appliedStreamRowCount += filled;
         localStoredRowCount = Math.max(localStoredRowCount, appliedStreamRowCount);
       }
@@ -268,32 +298,40 @@ export default defineComponent({
       };
       const { fieldMetadata, fieldNames } = buildOriginLogSearchFieldPayload(store);
       let thisRequestId = '';
+      let denied = false;
+      let finished = false;
+      const requestIndex = props.indexSetId;
+      const requestSpace = store.spaceUid;
 
       const isCurrentRequest = () =>
-        !isUnmounted && currentRequestSeq === requestSeq && requestQueryKey === localQueryKey;
+        !finished && !isUnmounted && currentRequestSeq === requestSeq && requestQueryKey === localQueryKey &&
+        requestIndex === props.indexSetId && requestSpace === store.spaceUid;
+      const canApplyRows = () => !denied && isCurrentRequest();
+      const handlePermission = (response: { message?: string }) => {
+        if (denied) return true;
+        const failure = parsePermissionFailure(response);
+        if (!failure) return false;
+        denied = true;
+        presentPermission(store, failure);
+        if (uiMode === 'replace' || !logList.value.length) setExceptionMsg(t(permissionDescription(failure)));
+        return true;
+      };
 
       const handleProgress = async (progress: SearchStreamProgress) => {
-        if (!isCurrentRequest() || progress.queryKey !== requestQueryKey) return;
+        if (!canApplyRows() || progress.queryKey !== requestQueryKey) return;
 
         if (progress.stage === 'meta' && progress.meta) {
+          if (handlePermission(progress.meta) || progress.meta.result === false) return;
           const metaTotal = normalizeSearchTotal(progress.meta.total);
           if (metaTotal > 0 || begin === 0) {
             total = metaTotal;
-          }
-          if (String(progress.meta.code) === '9900403') {
-            store.updateState({
-              authDialogData: {
-                apply_url: progress.meta?.data?.apply_url ?? progress.meta?.apply_url,
-                apply_data: progress.meta?.permission,
-              },
-            });
-            setExceptionMsg(progress.meta?.message || t('无权限'));
           }
           return;
         }
 
         if (progress.stage === 'row' && progress.rowKeys?.length) {
-          await syncLocalRenderList(progress.rowKeys, syncMode);
+          await syncLocalRenderList(progress.rowKeys, syncMode, canApplyRows);
+          if (!canApplyRows()) return;
           if (isManualSearch && logList.value.length > 0 && choosedIndex.value < 0) {
             handleChooseRow(0, logList.value[0]);
           }
@@ -330,23 +368,14 @@ export default defineComponent({
           return;
         }
 
-        const { code, data, result, message, permission, rowKeys } = workerResult;
-
-        if (code === '9900403') {
-          store.updateState({
-            authDialogData: {
-              apply_url: data?.apply_url,
-              apply_data: permission,
-            },
-          });
-          setExceptionMsg(message || t('无权限'));
-          return;
-        }
+        if (handlePermission(workerResult)) return;
+        const { data, result, message, rowKeys } = workerResult;
 
         if (result) {
+          await syncLocalRenderList(rowKeys, syncMode, canApplyRows);
+          if (!canApplyRows()) return;
           begin += size;
           total = normalizeSearchTotal(data?.total) || total;
-          await syncLocalRenderList(rowKeys, syncMode);
           localStoredRowCount = resolveLocalStoredRowCountAfterResult({
             isStorageAppend,
             requestStartSeq,
@@ -379,6 +408,7 @@ export default defineComponent({
         if (isRequestCanceled(error) || !isCurrentRequest()) {
           return;
         }
+        if (handlePermission(error)) return;
         if (uiMode === 'replace') {
           logList.value = [];
           renderMetaList.value = [];
@@ -389,6 +419,7 @@ export default defineComponent({
         }
         setExceptionMsg(error?.message || t('检索失败'));
       } finally {
+        finished = true;
         if (activeLocalSearchRequestId === thisRequestId) {
           activeLocalSearchRequestId = '';
         }
@@ -736,7 +767,7 @@ export default defineComponent({
         total = outerLogResult.total;
         setExceptionMsg(outerLogResult.is_error ? outerLogResult.exception_msg || '' : '');
         const rowKeys = outerLogResult.row_keys ?? [];
-        cachedRowKeys.value = rowKeys;
+        cachedRowKeys.value = [...rowKeys];
         if (rowKeys.length) {
           const cachedEntries = await retrieveRowCacheService.getRenderEntries(rowKeys);
           const renderRows = cachedEntries.map(entry => entry?.row).filter((item): item is NonNullable<typeof item> => Boolean(item));

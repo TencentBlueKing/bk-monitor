@@ -34,6 +34,7 @@ import { RadioGroup as TRadioGroup, Radio as TRadio, Switch as TSwitch } from 't
 
 import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
+import { parsePermissionFailure, reportPermissionFailure } from '@/platform/http/permission';
 
 import { defineComponent, ref, computed, watch } from 'vue';
 import {
@@ -427,7 +428,7 @@ export default defineComponent({
         connectResult.value = 'success';
 
         // 连通性测试通过之后获取冷热数据
-        const attrsRes = await ServicesInstance.source.getNodeAttrs({ data: postData });
+        const attrsRes = await ServicesInstance.source.getNodeAttrs({ data: postData }, { permissionMode: 'local' });
         hotColdOriginList.value = attrsRes.data || [];
 
         // 新建时默认用节点数作为默认/最大分片数
@@ -436,9 +437,10 @@ export default defineComponent({
           formData.value.setup_config.es_shards_max = hotColdOriginList.value.length;
         }
       } catch (e: any) {
-        console.warn(e);
-        connectResult.value = 'failed';
-        connectFailedMessage.value = e.message;
+        const failure = parsePermissionFailure(e);
+        if (failure) reportPermissionFailure(failure);
+        connectResult.value = failure ? '' : 'failed';
+        connectFailedMessage.value = failure ? '' : e.message;
         hotColdOriginList.value = [];
       } finally {
         connectLoading.value = false;

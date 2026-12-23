@@ -77,9 +77,12 @@
         </template>
       </t-input>
     </div>
-    <div
-      class="flex-box"
-    >
+    <PermissionNotice
+      v-if="denial && filteredExplorerList.length"
+      :failure="denial.failure"
+      @retry="denial.retry"
+    />
+    <div class="flex-box">
       <management-list-loading :loading="isLoading">
         <t-table
           style="background-color: var(--bklog-surface, #fff)"
@@ -117,10 +120,12 @@
           <template #empty>
             <div class="bklog-table-empty-region">
               <empty-status
+                v-if="!isLoading"
                 :empty-type="emptyType"
+                :permission-failure="denial?.failure"
                 @operation="handleOperation"
               >
-                <div v-if="emptyType === 'search-empty'">
+                <div v-if="!denial && emptyType === 'search-empty'">
                   {{ $t('可以尝试{0}或{1}', { 0: $t('调整预览地址'), 1: $t('调整文件日期') }) }}
                 </div>
               </empty-status>
@@ -138,7 +143,9 @@ import { tableTitle } from '@/shared/ui/table/table-state';
   import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { parsePermissionFailure } from '@/platform/http/permission';
 import { ServicesInstance } from '@/platform/services';
+import PermissionNotice from '@/shared/ui/common/permission-notice.vue';
 
   import { debounce } from 'lodash-es';
   import { formatDate } from '@/shared/lib/util';
@@ -152,6 +159,7 @@ import { ServicesInstance } from '@/platform/services';
       ManagementListLoading,
       FileDatePicker,
       EmptyStatus,
+      PermissionNotice,
     },
     props: {
       downloadFiles: {
@@ -191,6 +199,9 @@ import { ServicesInstance } from '@/platform/services';
         isSwitchingFilterData: false,
         historyStack: [], // 预览地址历史
         emptyType: 'empty',
+        explorerRequestVersion: 0,
+        /** @type {{ failure: import('@/platform/http/permission').PermissionFailure, retry: () => void } | undefined} */
+        denial: undefined,
       };
     },
     computed: {
@@ -212,6 +223,10 @@ import { ServicesInstance } from '@/platform/services';
     },
     watch: {
       ipList(val) {
+        this.explorerRequestVersion += 1;
+        this.denial = undefined;
+        this.emptyType = 'empty';
+        this.isLoading = false;
         this.previewIp.splice(0);
         if (val.length) {
           this.previewIp.push(this.getIpListID(val[0]));
@@ -238,7 +253,8 @@ import { ServicesInstance } from '@/platform/services';
         this.filterKeyword = String(val).trim().toLowerCase();
       }, 200);
     },
-    beforeDestroy() {
+    beforeUnmount() {
+      this.explorerRequestVersion += 1;
       this.updateFilterKeyword?.cancel();
     },
     methods: {
@@ -248,62 +264,80 @@ import { ServicesInstance } from '@/platform/services';
         this.filterInputValue = val;
         this.updateFilterKeyword(val);
       },
-      getExplorerList(row) {
-        const { path = this.fileOrPath, size } = row;
-        const cacheList = {
-          exploreList: this.explorerList.splice(0),
-          fileOrPath: path,
-        };
-        this.setSelectedFilePaths([]);
-        this.emitSelectedFiles();
-        if (path === '../' && this.historyStack.length) {
-          // 返回上一级
-          const cache = this.historyStack.pop();
-          this.explorerList = cache.exploreList;
-          const { fileOrPath } = this.historyStack[this.historyStack.length - 1];
-          this.$emit('update:fileOrPath', fileOrPath);
-          return;
-        }
-        this.$emit('update:fileOrPath', path);
-        const ipList = this.getFindIpList();
-
+      async readExplorer(data, onSuccess, onFailure) {
+        const version = ++this.explorerRequestVersion;
+        this.denial = undefined;
+        this.explorerList = [];
         this.isLoading = true;
         this.emptyType = 'search-empty';
-        ServicesInstance.extract.getExplorerList({
-            data: {
-              bk_biz_id: useApplicationStore().bkBizId,
-              ip_list: ipList,
-              path: path || this.fileOrPath,
-              time_range: this.timeRange,
-              start_time: this.timeStringValue[0],
-              end_time: this.timeStringValue[1],
-              is_search_child: this.isSearchChild,
-            },
-          })
-          .then(res => {
-            if (path) {
-              // 指定目录搜索
-              this.historyStack.push(cacheList);
-              const temp = {
-                ...row,
-                path: '../',
-              };
-
-              if (size === '0') this.explorerList = [temp, ...res.data];
-              else this.explorerList = [...res.data];
-            } else {
-              // 搜索按钮
-              this.historyStack = [];
-              this.explorerList = res.data;
-            }
-          })
-          .catch(err => {
-            console.warn(err);
+        this.$emit('update:fileOrPath', data.path);
+        try {
+          const res = await ServicesInstance.extract.getExplorerList({ data }, { permissionMode: 'local' });
+          if (version === this.explorerRequestVersion) onSuccess(res.data);
+        } catch (err) {
+          if (version !== this.explorerRequestVersion) return;
+          const failure = parsePermissionFailure(err, { source: 'extract/getExplorerList' });
+          if (failure) {
+            this.denial = {
+              failure,
+              retry: () => {
+                if (version === this.explorerRequestVersion) return this.readExplorer(data, onSuccess, onFailure);
+              },
+            };
+          } else {
             this.emptyType = '500';
-          })
-          .finally(() => {
-            this.isLoading = false;
-          });
+          }
+          onFailure?.(failure);
+        } finally {
+          if (version === this.explorerRequestVersion) this.isLoading = false;
+        }
+      },
+      getExplorerList(row = {}) {
+        const path = row.path || this.fileOrPath;
+        const clearSelection = () => {
+          this.setSelectedFilePaths([]);
+          this.emitSelectedFiles();
+        };
+        if (path === '../') {
+          if (this.historyStack.length < 2) return;
+          this.explorerRequestVersion += 1;
+          this.denial = undefined;
+          this.isLoading = false;
+          this.emptyType = 'search-empty';
+          clearSelection();
+          this.explorerList = this.historyStack.pop().exploreList;
+          this.$emit('update:fileOrPath', this.historyStack.at(-1).fileOrPath);
+          return;
+        }
+        const enteringDirectory = row.size === '0';
+        const cache = { exploreList: enteringDirectory ? this.explorerList : [], fileOrPath: path };
+        if (!enteringDirectory) {
+          this.historyStack = [];
+          clearSelection();
+        }
+        return this.readExplorer(
+          {
+            bk_biz_id: useApplicationStore().bkBizId,
+            ip_list: this.getFindIpList(),
+            path,
+            time_range: this.timeRange,
+            start_time: this.timeStringValue[0],
+            end_time: this.timeStringValue[1],
+            is_search_child: this.isSearchChild,
+          },
+          rows => {
+            if (enteringDirectory) clearSelection();
+            this.historyStack.push(cache);
+            this.explorerList = enteringDirectory ? [{ ...row, path: '../' }, ...rows] : rows;
+          },
+          failure => {
+            if (enteringDirectory && !failure) clearSelection();
+            if (failure && enteringDirectory) {
+              this.explorerList = cache.exploreList;
+              this.$emit('update:fileOrPath', this.historyStack.at(-1)?.fileOrPath ?? path);
+            }
+          },
+        );
       },
       getFindIpList() {
         const ipList = [];
@@ -334,32 +368,25 @@ import { ServicesInstance } from '@/platform/services';
         const findIpList = this.findPreviewIpListValue(previewIpList, ipList);
         this.previewIp = findIpList.map(item => this.getIpListID(item));
 
-        this.isLoading = true;
-        this.emptyType = 'search-empty';
-        ServicesInstance.extract.getExplorerList({
-            data: {
-              bk_biz_id: useApplicationStore().bkBizId,
-              ip_list: findIpList,
-              path,
-              time_range: timeRange,
-              start_time: startTime,
-              end_time: endTime,
-              is_search_child: isSearchChild,
-            },
-          })
-          .then(res => {
-            this.historyStack = [];
-            this.explorerList = res.data;
+        this.historyStack = [];
+        return this.readExplorer(
+          {
+            bk_biz_id: useApplicationStore().bkBizId,
+            ip_list: findIpList,
+            path,
+            time_range: timeRange,
+            start_time: startTime,
+            end_time: endTime,
+            is_search_child: isSearchChild,
+          },
+          rows => {
+            this.historyStack = [{ exploreList: [], fileOrPath: path }];
+            this.explorerList = rows;
             this.setSelectedFilePaths(downloadFiles);
+            this.emitSelectedFiles();
             this.syncTableSelection();
-          })
-          .catch(e => {
-            console.warn(e);
-            this.emptyType = '500';
-          })
-          .finally(() => {
-            this.isLoading = false;
-          });
+          },
+        );
       },
       findPreviewIpListValue(previewIpList, ipList) {
         // 获取previewIpList对应的ipList参数
@@ -376,16 +403,9 @@ import { ServicesInstance } from '@/platform/services';
         return [];
       },
       handleOperation(type) {
-        if (type === 'clear-filter') {
-          this.params.keyword = '';
-          this.getExplorerList({});
-          return;
-        }
-
-        if (type === 'refresh') {
-          this.emptyType = 'empty';
-          this.getExplorerList({});
-          return;
+        if (type === 'refresh' && this.denial) return this.denial.retry();
+        if (type === 'clear-filter' || type === 'refresh') {
+          return this.getExplorerList({});
         }
       },
       getFilePath(row) {

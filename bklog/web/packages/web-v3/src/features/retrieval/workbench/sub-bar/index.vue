@@ -2,6 +2,7 @@
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
+import { requestPermission } from '@/shared/lib/permission-actions';
 
 import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 
@@ -405,20 +406,17 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
     handleIndexSetSelected({ ids: idxIdList, isUnionIndex: indexSetType.value === 'union', items, pid: idexPidList });
   };
 
-  const handleAuthRequest = item => {
+  const handleAuthRequest = async item => {
     try {
-      store.getApplyData({
-          action_ids: [authorityMap.SEARCH_LOG_AUTH],
-          resources: [
-            {
-              type: 'indices',
-              id: item.index_set_id,
-            },
-          ],
-        })
-        .then(res => {
-          window.open(res.data.apply_url);
-        });
+      await requestPermission(store, {
+        action_ids: [authorityMap.SEARCH_LOG_AUTH],
+        resources: [
+          {
+            type: 'indices',
+            id: item.index_set_id,
+          },
+        ],
+      }, 'link');
     } catch (err) {
       console.warn(err);
     }

@@ -137,7 +137,7 @@ export default defineComponent({
           },
         };
 
-        const response = await ServicesInstance.collect.getSyncRecord(params);
+        const response = await ServicesInstance.collect.getSyncRecord(params, { permissionMode: 'silent' });
         return response.data;
       } catch (error) {
         console.error('获取同步记录状态失败:', error);
@@ -154,7 +154,7 @@ export default defineComponent({
           },
         };
 
-        const response = await ServicesInstance.collect.getFileStatus(params);
+        const response = await ServicesInstance.collect.getFileStatus(params, { permissionMode: 'silent' });
         return response.data;
       } catch (error) {
         console.error('获取文件状态失败:', error);

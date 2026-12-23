@@ -50,7 +50,9 @@
     "tests/async-route-view.test.mjs",
     "tests/monitor-build-tools.test.mjs",
     "tests/state-upgrade.test.mjs",
-    "tests/source-router.test.mjs"
+    "tests/source-router.test.mjs",
+    "tests/permission-handling.test.mjs",
+    "tests/application-query-lifecycle-native.test.mjs"
   ],
   "sourceMap": "ai-native/source-map.json",
   "acceptance": "NEEDS_REVIEW",

@@ -26,6 +26,7 @@
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { checkPermission, presentPermission } from '@/shared/lib/permission-actions';
 import { Alert as Alert, Tag as Tag } from 'tdesign-vue-next';
 
 import { MessagePlugin as TDesignMessage, Button as TButton, Button as Button } from 'tdesign-vue-next';
@@ -450,7 +451,7 @@ export default class AuthorizationList extends tsc<object> {
 
   async checkBizAllow() {
     try {
-      const res = await useApplicationStore().checkAndGetData({
+      const paramData = {
         action_ids: [authorityMap.VIEW_BUSINESS],
         resources: [
           {
@@ -458,9 +459,10 @@ export default class AuthorizationList extends tsc<object> {
             id: this.spaceUid,
           },
         ],
-      });
+      };
+      const res = await checkPermission(useApplicationStore(), paramData, true);
       if (res.isAllowed === false) {
-        useApplicationStore().updateState({ authDialogData: res.data });
+        presentPermission(useApplicationStore(), res.data);
         return false;
       }
       return true;
@@ -487,8 +489,9 @@ export default class AuthorizationList extends tsc<object> {
     const hasManageAuth = await this.checkBizAllow();
     // 空间切换后数据整体变化，清空原有列筛选
     this.resetColumnFilters();
-    this.getResources();
+    this.resourceMaps = {};
     if (hasManageAuth) {
+      this.getResources();
       this.getListData();
       this.getAuthUser();
       this.getBizRoleList();

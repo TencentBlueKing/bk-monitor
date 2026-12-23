@@ -1,7 +1,8 @@
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
-import { computed, nextTick, onBeforeUnmount, ref, type Ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, type Ref } from 'vue';
+import { parsePermissionFailure, type PermissionFailure } from '@/platform/http/permission';
 
 import type { ServiceOperation } from '@/platform/services/runtime/service-client';
 import { getFlatObjValues } from '@/shared/lib/util';
@@ -46,6 +47,13 @@ export const useCommonRelatedLog = (options: RelatedLogCommonOptions) => {
   const dataFilterRef = ref<any>();
   const scrollerRef = ref<HTMLElement>();
   const loading = ref(false);
+  const permissionIssue = shallowRef<{ failure: PermissionFailure; retry: () => void }>();
+  const handlePermission = (error: unknown, retry: () => void) => {
+    const failure = parsePermissionFailure(error);
+    if (!failure) return false;
+    permissionIssue.value = { failure, retry };
+    return true;
+  };
   const logList = ref<any[]>([]);
   const reverseLogList = ref<any[]>([]);
   const filterType = ref('include');
@@ -112,6 +120,7 @@ export const useCommonRelatedLog = (options: RelatedLogCommonOptions) => {
     });
 
   const resetLogs = () => {
+    permissionIssue.value = undefined;
     if (relatedQueryKey) {
       retrieveRowCacheService.clearQuery(relatedQueryKey).catch(error => {
         console.warn('[related-log] clear query rows failed', error);
@@ -218,6 +227,7 @@ export const useCommonRelatedLog = (options: RelatedLogCommonOptions) => {
   };
 
   const request = async (operation: ServiceOperation, data: Record<string, any>, requestId?: string) => {
+    permissionIssue.value = undefined;
     loading.value = true;
     try {
       return await operation(
@@ -252,6 +262,8 @@ export const useCommonRelatedLog = (options: RelatedLogCommonOptions) => {
     dataFilterRef,
     scrollerRef,
     loading,
+    permissionIssue,
+    handlePermission,
     logList,
     reverseLogList,
     filterType,

@@ -100,7 +100,7 @@ test('valid connectivity retains V2 payload, masked-password behavior and node d
     },
     { catchIsShowMessage: false },
   ]);
-  assert.deepEqual(calls[1], [calls[0][0]]);
+  assert.deepEqual(calls[1], [calls[0][0], { permissionMode: 'local' }]);
   assert.equal(formData.value.setup_config.es_shards_default, 1);
   assert.equal(connectResult.value, 'success');
   assert.equal(connectLoading.value, false);

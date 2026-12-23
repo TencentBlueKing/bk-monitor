@@ -3,6 +3,8 @@
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Button as TButton } from 'tdesign-vue-next';
 import { computed, ref } from 'vue';
+import { parsePermissionFailure, type PermissionFailure } from '@/platform/http/permission';
+import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 
 import useLocale from '@/shared/composables/use-locale';
 import useRoute from '@/shared/composables/use-route';
@@ -46,6 +48,7 @@ export const useStandaloneRelatedPage = () => {
   const loading = ref(true);
   const loadingText = ref('Init');
   const error = ref('');
+  const permissionFailure = ref<PermissionFailure>();
   const result = ref<StandaloneSearchResult | null>(null);
   const targetFields = ref<string[]>([]);
   const targetRow = ref<Record<string, any>>({});
@@ -112,6 +115,7 @@ export const useStandaloneRelatedPage = () => {
     loading.value = true;
     loadingText.value = 'Resolve URL';
     error.value = '';
+    permissionFailure.value = undefined;
     pageReady.value = false;
     try {
       loadingText.value = 'Run search';
@@ -123,13 +127,16 @@ export const useStandaloneRelatedPage = () => {
       loadingText.value = 'Render logs';
       pageReady.value = true;
     } catch (e) {
+      permissionFailure.value = parsePermissionFailure(e);
       error.value = e?.message || String(e);
     } finally {
       loading.value = false;
     }
   };
 
-  const renderError = () => (
+  const renderError = () => permissionFailure.value ? (
+    <EmptyStatus permissionFailure={permissionFailure.value} onOperation={() => window.location.reload()} />
+  ) : (
     <log-illustrated-exception
       scene='part'
       type='500'

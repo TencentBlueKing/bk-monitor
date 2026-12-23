@@ -1,5 +1,22 @@
-/* Copyright (C) 2021 THL A29 Limited, a Tencent company.
- * 蓝鲸智云PaaS平台 (BlueKing PaaS), MIT License. */
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { nextTick, onScopeDispose, watch, type WatchStopHandle } from 'vue';
@@ -9,6 +26,7 @@ import { ServicesInstance } from '@/platform/services';
 import useLocale from '@/shared/composables/use-locale';
 import { showClusterSelectError } from '@/shared/lib/collector-api-error';
 import * as authorityMap from '@/shared/lib/authority-map';
+import { requestPermission } from '@/shared/lib/permission-actions';
 export type StorageClusterId = string | number;
 export interface StorageCluster {
   storage_cluster_id: StorageClusterId;
@@ -172,7 +190,7 @@ export function useStorageClusterForm(context: () => StorageFormContext) {
     model.$el.click(); // 因为下拉在loading上面所以需要关闭下拉
     try {
       model.basicLoading = true;
-      const res = await store.getApplyData({
+      const paramData = {
         action_ids: [authorityMap.MANAGE_ES_SOURCE_AUTH],
         resources: [
           {
@@ -180,8 +198,8 @@ export function useStorageClusterForm(context: () => StorageFormContext) {
             id: item.storage_cluster_id,
           },
         ],
-      });
-      window.open(res.data.apply_url, '_blank', 'noopener,noreferrer');
+      };
+      await requestPermission(store, paramData, 'link');
     } catch (err) {
       console.warn(err);
     } finally {

@@ -141,6 +141,8 @@ import { ServicesInstance } from '@/platform/services';
             data: queryData,
           },
           {
+            // 趋势图分段轮询只结束加载，避免与主检索重复提示。
+            permissionMode: 'local',
             cancelToken: new CancelToken(c => {
               logChartCancel = c;
             }),

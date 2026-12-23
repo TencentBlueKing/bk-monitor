@@ -28,6 +28,7 @@
 import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
+import { parsePermissionFailure, type PermissionFailure } from '@/platform/http/permission';
 import { ServicesInstance } from '@/platform/services';
 
 import { defineComponent, onBeforeUnmount, onMounted, ref, computed } from 'vue';
@@ -63,6 +64,7 @@ export default defineComponent({
     const appliedKeyword = ref('');
     const isLoading = ref(false);
     const listFailed = ref(false);
+    const permissionFailure = ref<PermissionFailure>();
     let listRequest = 0;
     const tableData = ref<{
       list: IGrokItem[];
@@ -124,7 +126,7 @@ export default defineComponent({
           query: {
             bk_biz_id: store.storage[BK_LOG_STORAGE.BK_BIZ_ID],
           },
-        });
+        }, { permissionMode: 'local' });
         // 将接口返回的数据转换为过滤器所需的格式
         updatedBys.value = response.data.map((username: string) => ({
           text: username,
@@ -133,6 +135,7 @@ export default defineComponent({
         // 批量获取用户信息，用于更新 text 为 display_name
         tenantManager.batchGetUserDisplayInfo(response.data);
       } catch (error) {
+        if (parsePermissionFailure(error)) return;
         console.warn('获取更新人列表失败:', error);
       }
     };
@@ -159,6 +162,7 @@ export default defineComponent({
       const request = ++listRequest;
       isLoading.value = true;
       listFailed.value = false;
+      permissionFailure.value = undefined;
       try {
         const params = {
           query: {
@@ -177,7 +181,7 @@ export default defineComponent({
             }),
           },
         };
-        const response = await ServicesInstance.grok.getGrokList(params);
+        const response = await ServicesInstance.grok.getGrokList(params, { permissionMode: 'local' });
         if (request !== listRequest) return;
         const formattedList = formatResponseListTimeZoneString(response.data.list || [], {}, [
           'updated_at',
@@ -192,7 +196,8 @@ export default defineComponent({
         pagination.value.count = total;
       } catch (error) {
         if (request !== listRequest) return;
-        console.warn('获取 Grok 数据失败:', error);
+        permissionFailure.value = parsePermissionFailure(error);
+        if (!permissionFailure.value) console.warn('获取 Grok 数据失败:', error);
         tableData.value = { list: [], total: 0 };
         pagination.value.count = 0;
         listFailed.value = true;
@@ -400,6 +405,7 @@ export default defineComponent({
           data={tableData.value.list}
           loading={isLoading.value}
           failed={listFailed.value}
+          permissionFailure={permissionFailure.value}
           onRetry={fetchGrokData}
           updatedBys={updatedBys.value}
           hasFilter={hasFilter.value}

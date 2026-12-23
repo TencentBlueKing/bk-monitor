@@ -28,7 +28,7 @@
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Button as TButton, Dialog as TDialog } from 'tdesign-vue-next';
 import { computed, defineComponent, ref, watch } from 'vue';
-import { join } from '@/shared/global/utils/path';
+import { openPermission, permissionTarget } from '@/shared/lib/permission-actions';
 import { t } from '@/shared/composables/use-locale';
 import useRoute from '@/shared/composables/use-route';
 import useRouter from '@/shared/composables/use-router';
@@ -74,10 +74,8 @@ export default defineComponent({
       isGuideDialogVisible.value = false;
     };
 
-    const handleApplyPermission = () => {
-      const url = (window as any).BK_IAM_URL;
-      url && window.open(join(url, '/apply-join-user-group'));
-    };
+    const hasPermissionCenter = Boolean(permissionTarget());
+    const handleApplyPermission = () => openPermission();
 
     const handleCreateCollection = () => {
       handleCloseGuide();
@@ -274,14 +272,14 @@ export default defineComponent({
                   >
                     {t('关闭')}
                   </TButton>
-                  <TButton
+                  {(!isPermission || hasPermissionCenter) && <TButton
                     class='bklog-icon-label-button'
                     theme='primary'
                     onClick={isPermission ? handleApplyPermission : handleCreateCollection}
                   >
-                    {isPermission ? t('申请权限') : t('创建采集项')}
+                    {isPermission ? t('permission_center') : t('创建采集项')}
                     {isPermission && <i class='bklog-icon bklog-jump' />}
-                  </TButton>
+                  </TButton>}
                 </div>
               </div>
             ),
@@ -442,16 +440,16 @@ export default defineComponent({
                   <i class='bk-icon icon-plus un-authorized-create-icon' />
                   {t('创建采集项')}
                 </TButton>
-              ) : (
+              ) : hasPermissionCenter ? (
                 <TButton
                   class='bklog-icon-label-button'
                   theme='primary'
                   onClick={handleApplyPermission}
                 >
-                  {t('申请权限')}
+                  {t('permission_center')}
                   <i class='bklog-icon bklog-jump' />
                 </TButton>
-              )}
+              ) : <span>{t('permission_contact')}</span>}
               {isIndexset ? (
                 <a
                   class='un-authorized-placeholder'
@@ -485,13 +483,13 @@ export default defineComponent({
               {isIndexset
                 ? [
                     <span>{t('没有采集项创建权限？')}</span>,
-                    <button
+                    hasPermissionCenter ? <button
                       class='un-authorized-text-button'
                       type='button'
                       onClick={handleApplyPermission}
                     >
-                      {t('申请创建权限')}
-                    </button>,
+                      {t('permission_center')}
+                    </button> : <span>{t('permission_contact')}</span>,
                     <span class='un-authorized-footer-divider'>·</span>,
                     <span>{t('其他空间已接入日志？')}</span>,
                     <span>{t('切换空间')}</span>,

@@ -86,6 +86,7 @@ import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import './detail-states.scss';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { checkPermissionList, loadPermission } from '@/shared/lib/permission-actions';
 import { useCollectionStore } from '@/app/state/domains/collection-store';
 
   import { defineAsyncComponent, h } from 'vue';
@@ -248,7 +249,7 @@ import { useCollectionStore } from '@/app/state/domains/collection-store';
           const manageAction = isBkDataOrEs ? authorityMap.MANAGE_INDICES_AUTH : authorityMap.MANAGE_COLLECTION_AUTH;
           const actionIds = isBkDataOrEs ? [viewAction] : [viewAction, manageAction];
 
-          const { data: checkResult } = await ServicesInstance.auth.checkAllowed({
+          const { data: checkResult } = await checkPermissionList(ServicesInstance.auth, {
             data: { action_ids: actionIds, resources },
           });
 
@@ -261,7 +262,7 @@ import { useCollectionStore } from '@/app/state/domains/collection-store';
           const canManage = Boolean(allowedMap[manageAction]);
 
           if (!canView) {
-            const applyRes = await useApplicationStore().getApplyData({
+            const applyRes = await loadPermission(useApplicationStore(), {
               action_ids: [viewAction],
               resources,
             });
@@ -271,7 +272,7 @@ import { useCollectionStore } from '@/app/state/domains/collection-store';
 
           this.editAuth = isBkDataOrEs ? true : canManage;
           if (!canManage && !isBkDataOrEs) {
-            const applyRes = await useApplicationStore().getApplyData({
+            const applyRes = await loadPermission(useApplicationStore(), {
               action_ids: [manageAction],
               resources,
             });

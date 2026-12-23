@@ -32,6 +32,7 @@ import { includesValue } from '@/shared/utils/typed-record';
 import { computed, ref } from 'vue';
 
 import * as authorityMap from '@/shared/lib/authority-map';
+import { loadPermission } from '@/shared/lib/permission-actions';
 import useRoute from '@/shared/composables/use-route';
 import useRouter from '@/shared/composables/use-router';
 
@@ -72,14 +73,16 @@ export function useNavMenu(options: {
     return `${window.location.origin + siteUrl}#/retrieve?spaceUid=${id}`;
   };
 
+  let spaceCheck = 0;
   const checkSpaceAuth = async (space: any) => {
+    const check = ++spaceCheck;
     if (space?.permission?.[authorityMap.VIEW_BUSINESS]) {
       useGlobalsStore().updateAuthContainerInfo(null);
       return;
     }
     try {
       store.updateSpace(space.space_uid);
-      const res = await store.getApplyData({
+      const res = await loadPermission(store, {
         action_ids: [authorityMap.VIEW_BUSINESS],
         resources: [
           {
@@ -88,7 +91,9 @@ export function useNavMenu(options: {
           },
         ],
       });
-      useGlobalsStore().updateAuthContainerInfo(res.data);
+      if (check === spaceCheck && store.spaceUid === space.space_uid) {
+        useGlobalsStore().updateAuthContainerInfo(res.data);
+      }
     } catch (err) {
       console.warn(err);
     }

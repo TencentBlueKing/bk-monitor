@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { createPinia, defineStore } from 'pinia';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 
+const { checkPermission } = loadTypeScript(new URL('../src/shared/lib/permission-actions.ts', import.meta.url));
 const source = path => readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8');
 function method(path, name, dependencies) {
   const text = source(path), ast = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -23,7 +24,8 @@ test('missing space clears masking state and never requests authority or rule da
   const warnings = [], requests = [];
   const run = method('features/masking/components/masking-setting.tsx', 'initTableList', {
     TDesignMessage: { warning: value => warnings.push(value) },
-    useApplicationStore: () => ({ checkAndGetData: () => { requests.push('authority'); } }),
+    checkPermission,
+    useApplicationStore: () => ({ checkAllowed: () => { requests.push('authority'); } }),
     ServicesInstance: { masking: { getMaskingRuleList: () => { requests.push('rules'); } } },
   });
   const context = {
@@ -50,7 +52,8 @@ test('selected space retains permission checks, public/private request modes and
     const run = method('features/masking/components/masking-setting.tsx', 'initTableList', {
       TDesignMessage: { warning: () => assert.fail('unexpected warning') },
       toRaw: value => value,
-      useApplicationStore: () => ({ checkAndGetData: async value => { calls.push(['authority', value]); return { isAllowed: true }; } }),
+      checkPermission,
+      useApplicationStore: () => ({ checkAllowed: async value => { calls.push(['authority', value]); return { isAllowed: true }; } }),
       ServicesInstance: { masking: { getMaskingRuleList: async value => { calls.push(['rules', value]); return { data: [] }; } } },
       useUtils: () => ({ formatResponseListTimeZoneString: value => value }),
     });
