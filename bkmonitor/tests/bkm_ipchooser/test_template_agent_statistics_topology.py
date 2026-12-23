@@ -4,13 +4,14 @@
 - 归组：按模板类型走不同归属键（服务模板=bk_module_id / 集群模板=bk_set_id），主机去重，
   默认维度（template_id=0）被过滤
 - 路由：模板数超过阈值才走拓扑归组，小请求保留逐模板链路
-- 批查：去重后同一主机只查一次；失败按二分降级，拿不到状态不伪造为 0
+- 批查：去重后同一主机只查一次；失败不重试、不伪造状态
 - 回填：跨模板重复主机状态广播到每个模板，统计结果与逐模板一致
+- 关系来源：直查当前拓扑关系，不复用拓扑树缓存
 """
 
 from bkm_ipchooser import config
 from bkm_ipchooser.handlers import template_handler
-from bkm_ipchooser.tools import gse_tool, topo_tool
+from bkm_ipchooser.tools import gse_tool
 
 
 def _make_service_template(bk_biz_id=2):
@@ -79,12 +80,51 @@ def test_set_template_host_map_groups_by_set_template(mocker):
     assert result == {5: [201, 202], 6: [203]}
 
 
+def test_build_topology_host_map_skips_relation_without_host_id(mocker):
+    """关系记录缺 bk_host_id 时跳过该条，不抛 KeyError"""
+    handler = _make_service_template()
+    relations = [
+        {"bk_module_id": 10},  # 缺 bk_host_id -> 跳过
+        {"bk_module_id": 10, "bk_host_id": None},  # None -> 跳过
+        {"bk_module_id": 10, "bk_host_id": 101},
+    ]
+    mocker.patch.object(
+        template_handler.BkApi,
+        "search_module",
+        return_value={"count": 1, "info": [{"bk_module_id": 10, "service_template_id": 7}]},
+    )
+
+    result = handler.build_topology_template_host_map(relations, handler.get_topology_dimension_map())
+
+    assert result == {7: [101]}
+
+
 def test_should_use_topology_threshold():
     handler = _make_service_template()
     threshold = config.IP_CHOOSER_TOPOLOGY_STAT_THRESHOLD
 
     assert handler.should_use_topology(threshold) is False
     assert handler.should_use_topology(threshold + 1) is True
+
+
+def test_fetch_current_host_topo_relations_does_not_use_cache(mocker):
+    """统计用拓扑关系直查 CMDB 当前数据，不读写拓扑树的 5 分钟缓存"""
+    handler = _make_service_template()
+    batch = mocker.patch.object(
+        template_handler.batch_request,
+        "batch_request",
+        return_value=[{"bk_host_id": 1, "bk_module_id": 10, "bk_set_id": 30}],
+    )
+    cache_get = mocker.patch.object(template_handler.topo_tool.cache, "get", side_effect=AssertionError("no cache"))
+    cache_set = mocker.patch.object(template_handler.topo_tool.cache, "set", side_effect=AssertionError("no cache"))
+
+    result = handler.fetch_current_host_topo_relations()
+
+    assert result == [{"bk_host_id": 1, "bk_module_id": 10, "bk_set_id": 30}]
+    assert batch.call_args.kwargs["limit"] == config.IP_CHOOSER_TOPOLOGY_RELATION_PAGE_SIZE
+    assert batch.call_args.kwargs["func"] is template_handler.BkApi.find_host_topo_relation
+    cache_get.assert_not_called()
+    cache_set.assert_not_called()
 
 
 def test_batched_agent_status_dedupes_hosts_across_templates(mocker):
@@ -105,29 +145,25 @@ def test_batched_agent_status_dedupes_hosts_across_templates(mocker):
     assert sum(len(ids) for ids in calls) == 4
 
 
-def test_query_agent_states_splits_on_failure_and_marks_unknown(mocker):
+def test_query_agent_states_does_not_retry_on_failure(mocker):
+    """失败不重试：一批只发一次请求，不因拆分放大请求量"""
     calls = []
 
-    def fake_details(params):
-        ids = [h["host_id"] for h in params["host_list"]]
-        calls.append(ids)
-        if len(ids) > 100:
-            raise RuntimeError("too many hosts")
-        return [{"host_id": host_id, "alive": 1} for host_id in ids]
+    def _fail(params):
+        calls.append(len(params["host_list"]))
+        raise RuntimeError("down")
 
-    mocker.patch.object(gse_tool.host_queries, "details", side_effect=fake_details)
+    mocker.patch.object(gse_tool.host_queries, "details", side_effect=_fail)
 
-    # 250 台 -> 第一次 250 失败 -> 125 失败 -> 62/63 成功
-    states = gse_tool.query_agent_states(list(range(1, 251)), bk_biz_id=2, floor=100)
-
-    assert len(states) == 250
-    assert all(states[host_id] == 1 for host_id in states)
+    assert gse_tool.query_agent_states(list(range(1, 1001)), bk_biz_id=2) == {}
+    assert calls == [1000]
 
 
-def test_query_agent_states_returns_empty_when_failure_below_floor(mocker):
-    mocker.patch.object(gse_tool.host_queries, "details", side_effect=RuntimeError("boom"))
+def test_query_agent_states_empty_input(mocker):
+    details = mocker.patch.object(gse_tool.host_queries, "details")
 
-    assert gse_tool.query_agent_states([101, 102], bk_biz_id=2, floor=100) == {}
+    assert gse_tool.query_agent_states([], bk_biz_id=2) == {}
+    details.assert_not_called()
 
 
 def test_topology_agent_statistics_matches_per_template_result(mocker):
@@ -143,11 +179,7 @@ def test_topology_agent_statistics_matches_per_template_result(mocker):
         {"bk_host_id": 102, "bk_module_id": 12, "bk_set_id": 30},
         {"bk_host_id": 103, "bk_module_id": 12, "bk_set_id": 30},
     ]
-    mocker.patch.object(
-        topo_tool.TopoTool,
-        "get_host_topo_relations",
-        return_value=relations,
-    )
+    mocker.patch.object(handler, "fetch_current_host_topo_relations", return_value=relations)
     mocker.patch.object(
         template_handler.BkApi,
         "search_module",
@@ -200,7 +232,7 @@ def test_agent_statistics_uses_topology_only_above_threshold(mocker):
 
 def test_topology_agent_statistics_falls_back_when_biz_has_no_relations(mocker):
     handler = _make_service_template()
-    mocker.patch.object(topo_tool.TopoTool, "get_host_topo_relations", return_value=[])
+    mocker.patch.object(handler, "fetch_current_host_topo_relations", return_value=[])
 
     assert handler.topology_agent_statistics([{"id": 1, "name": "t", "meta": handler.meta}]) is None
 
@@ -214,7 +246,7 @@ def test_topology_agent_statistics_only_queries_requested_templates(mocker):
         {"bk_host_id": 201, "bk_module_id": 11, "bk_set_id": 30},
         {"bk_host_id": 301, "bk_module_id": 12, "bk_set_id": 30},
     ]
-    mocker.patch.object(topo_tool.TopoTool, "get_host_topo_relations", return_value=relations)
+    mocker.patch.object(handler, "fetch_current_host_topo_relations", return_value=relations)
     mocker.patch.object(
         template_handler.BkApi,
         "search_module",
@@ -247,8 +279,8 @@ def test_topology_agent_statistics_returns_none_when_dimension_map_empty(mocker)
     handler = _make_service_template()
     templates = [{"id": 7, "name": "tpl-7", "meta": handler.meta}]
     mocker.patch.object(
-        topo_tool.TopoTool,
-        "get_host_topo_relations",
+        handler,
+        "fetch_current_host_topo_relations",
         return_value=[{"bk_host_id": 1, "bk_module_id": 10, "bk_set_id": 30}],
     )
     mocker.patch.object(handler, "get_topology_dimension_map", return_value={})
@@ -260,37 +292,13 @@ def test_topology_agent_statistics_returns_none_on_prepare_exception(mocker):
     """拓扑关系拉取异常时降级回退，不中断整个请求"""
     handler = _make_service_template()
     templates = [{"id": 7, "name": "tpl-7", "meta": handler.meta}]
-    mocker.patch.object(topo_tool.TopoTool, "get_host_topo_relations", side_effect=RuntimeError("cmdb down"))
+    mocker.patch.object(handler, "fetch_current_host_topo_relations", side_effect=RuntimeError("cmdb down"))
 
     assert handler.topology_agent_statistics(templates) is None
 
 
-def test_query_agent_states_depth_cap_prevents_retry_amplification(mocker):
-    """持续失败时二分降级受最大深度约束，不会无限放大调用次数"""
-    calls = []
-
-    def _fail(params):
-        calls.append(len(params["host_list"]))
-        raise RuntimeError("down")
-
-    mocker.patch.object(gse_tool.host_queries, "details", side_effect=_fail)
-
-    states = gse_tool.query_agent_states(list(range(1, 9)), bk_biz_id=2, floor=1, max_depth=2)
-
-    assert states == {}
-    # depth 0 -> 1 split x2 -> 2 split x2 = 1+2+4 = 7 calls（8 台，floor=1，max_depth=2）
-    assert len(calls) <= 7
-
-
-def test_query_agent_states_single_host_floor_zero_terminates(mocker):
-    """floor=0 且仅 1 台主机时不得因 mid=0 无限递归"""
-    mocker.patch.object(gse_tool.host_queries, "details", side_effect=RuntimeError("down"))
-
-    assert gse_tool.query_agent_states([101], bk_biz_id=2, floor=0) == {}
-
-
 def test_service_template_dimension_map_narrow_fields(mocker):
-    """Q3：服务模板维度表只取 bk_module_id + service_template_id，与集群模板实现保持一致"""
+    """服务模板维度表只取 bk_module_id + service_template_id，与集群模板实现保持一致"""
     handler = _make_service_template()
     search_module = mocker.patch.object(
         template_handler.BkApi,
@@ -311,7 +319,7 @@ def test_service_template_dimension_map_narrow_fields(mocker):
 
 
 def test_batched_agent_status_resolves_tenant_once_and_cleans_connections(mocker):
-    """Q4：租户只解析一次；并发线程池内每次查询结束后回收连接"""
+    """租户只解析一次；并发线程池内每次查询结束后回收连接"""
     template_host_map = {7: list(range(1, 8))}
     tenant_calls = []
     clean_calls = []
@@ -339,22 +347,3 @@ def test_batched_agent_status_resolves_tenant_once_and_cleans_connections(mocker
     assert len(states) == 7
     assert tenant_calls == [2]
     assert len(clean_calls) >= 4
-
-
-def test_build_topology_host_map_skips_relation_without_host_id(mocker):
-    """关系记录缺 bk_host_id 时跳过该条，不抛 KeyError（直接加防御）"""
-    handler = _make_service_template()
-    relations = [
-        {"bk_module_id": 10},  # 缺 bk_host_id -> 跳过
-        {"bk_module_id": 10, "bk_host_id": None},  # None -> 跳过
-        {"bk_module_id": 10, "bk_host_id": 101},
-    ]
-    mocker.patch.object(
-        template_handler.BkApi,
-        "search_module",
-        return_value={"count": 1, "info": [{"bk_module_id": 10, "service_template_id": 7}]},
-    )
-
-    result = handler.build_topology_template_host_map(relations, handler.get_topology_dimension_map())
-
-    assert result == {7: [101]}

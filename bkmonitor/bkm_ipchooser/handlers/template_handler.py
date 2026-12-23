@@ -126,13 +126,26 @@ class Template:
                 counts[template_id] += 1
         return counts
 
+    def fetch_current_host_topo_relations(self) -> list[dict]:
+        """按页拉取业务当前的主机-拓扑关系。
+
+        不复用拓扑树的 5 分钟缓存：统计需反映 CMDB 当前归属，避免主机迁移后统计与详情
+        不一致。每页条数由 IP_CHOOSER_TOPOLOGY_RELATION_PAGE_SIZE 控制。
+        """
+        return batch_request.batch_request(
+            func=BkApi.find_host_topo_relation,
+            params={"bk_biz_id": self.bk_biz_id, "no_request": True},
+            get_data=lambda x: x["data"],
+            limit=config.IP_CHOOSER_TOPOLOGY_RELATION_PAGE_SIZE,
+        )
+
     def topology_agent_statistics(self, templates: list[dict], only_host_count: bool = False) -> list[dict] | None:
         """基于业务拓扑归组的统计：一次拉全量关系，按模板归组并去重后批量查状态。
 
         拓扑关系或维度表缺失/异常时返回 None，由调用方回退到逐模板链路。
         """
         try:
-            relations = topo_tool.TopoTool.get_host_topo_relations(self.bk_biz_id)
+            relations = self.fetch_current_host_topo_relations()
             if not relations:
                 return None
 

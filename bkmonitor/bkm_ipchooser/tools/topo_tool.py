@@ -59,16 +59,6 @@ class TopoTool:
         return total_host_ids
 
     @classmethod
-    def get_host_topo_relations(cls, bk_biz_id: int) -> list[dict]:
-        """读取业务的主机-拓扑关系，命中 5 分钟缓存则直接复用。"""
-        cache_key = f"host_topo_relations:{bk_biz_id}"
-        host_topo_relations: list[dict] = cache.get(cache_key)
-        if not host_topo_relations:
-            host_topo_relations = resource.ResourceQueryHelper.fetch_host_topo_relations(bk_biz_id)
-            cache.set(cache_key, host_topo_relations, cls.CACHE_5MIN)
-        return host_topo_relations
-
-    @classmethod
     def get_topo_tree_with_count(
         cls,
         bk_biz_id: int,
@@ -86,7 +76,11 @@ class TopoTool:
         ids_gby_module_id: dict[int, list[int]] = defaultdict(list)
         if count_instance_type == constants.InstanceType.HOST.value:
             # 查询业务下全部主机与模块的关系
-            host_topo_relations = cls.get_host_topo_relations(bk_biz_id)
+            cache_key = f"host_topo_relations:{bk_biz_id}"
+            host_topo_relations: list[dict] = cache.get(cache_key)
+            if not host_topo_relations:
+                host_topo_relations = resource.ResourceQueryHelper.fetch_host_topo_relations(bk_biz_id)
+                cache.set(cache_key, host_topo_relations, cls.CACHE_5MIN)
 
             for host_topo_relation in host_topo_relations:
                 bk_host_id: int = host_topo_relation["bk_host_id"]

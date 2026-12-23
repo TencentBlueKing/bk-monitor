@@ -60,42 +60,23 @@ def fill_agent_status(cc_hosts: list[dict], bk_biz_id: int) -> list[dict]:
 def query_agent_states(
     host_ids: list[int],
     bk_biz_id: int,
-    floor: int | None = None,
-    max_depth: int | None = None,
-    _depth: int = 0,
     bk_tenant_id: str | None = None,
 ) -> dict[int, int]:
     """批量查询主机 Agent 状态。
 
-    返回 {bk_host_id: alive}；查询失败时按二分降级拆分重试（最多 max_depth 层，避免故障
-    时重试放大）。仍失败的主机不出现在返回值中——注意调用方 count_agent_status 对缺失
-    status 的主机按 NO_ALIVE 计入 not_alive_count，聚合层无法区分「查询失败」与「全部
-    离线」。空列表直接返回空字典；bk_tenant_id 可由调用方预先解析并在同一请求内复用。
+    返回 {bk_host_id: alive}。**不重试**：查询失败时本批主机不出现在返回值中（避免持续
+    超时时把一批放大成十几次请求）——注意调用方 count_agent_status 对缺失 status 的主机按
+    NO_ALIVE 计入 not_alive_count，聚合层无法区分「查询失败」与「全部离线」。
+    空列表直接返回空字典；bk_tenant_id 可由调用方预先解析并在同一请求内复用。
     """
     if not host_ids:
         return {}
 
-    level = config.IP_CHOOSER_TOPOLOGY_AGENT_FLOOR if floor is None else floor
-    depth_limit = config.IP_CHOOSER_TOPOLOGY_AGENT_MAX_SPLIT_DEPTH if max_depth is None else max_depth
     tenant_id = bk_tenant_id or bk_biz_id_to_bk_tenant_id(bk_biz_id)
     request_params = _build_agent_query_request(host_ids, bk_biz_id, tenant_id)
     try:
         host_info = host_queries.details(request_params) or []
     except Exception as e:
-        if len(host_ids) > level and _depth < depth_limit:
-            mid = max(1, len(host_ids) // 2)
-            logger.warning("获取主机agent状态失败，拆分重试: %s, host_count=%s, depth=%s", e, len(host_ids), _depth)
-            child_kwargs = {
-                "bk_biz_id": bk_biz_id,
-                "floor": level,
-                "max_depth": depth_limit,
-                "_depth": _depth + 1,
-                "bk_tenant_id": tenant_id,
-            }
-            states = {}
-            states.update(query_agent_states(host_ids[:mid], **child_kwargs))
-            states.update(query_agent_states(host_ids[mid:], **child_kwargs))
-            return states
         logger.error("获取主机agent状态失败，本批标记未知: %s, host_count=%s", e, len(host_ids))
         return {}
 
