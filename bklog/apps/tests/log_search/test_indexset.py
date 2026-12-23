@@ -3026,7 +3026,7 @@ class TestSqlAndGrepApi(TestCase):
         with (
             patch(
                 "apps.log_search.models.LogIndexSet.resolve_sql_query_data_label",
-                side_effect=["wrong_route_label", handler.grep_query_data_label],
+                return_value="wrong_route_label",
             ) as mock_resolve,
             patch(
                 "apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map",
@@ -3038,14 +3038,18 @@ class TestSqlAndGrepApi(TestCase):
                 return_value={"list": [], "total": 0},
             ) as mock_query_ts_raw,
             patch.object(handler, "add_unify_doris_query_trace") as mock_trace,
+            patch("apps.log_search.handlers.search.chart_handlers.logger") as mock_logger,
         ):
             result = handler.fetch_grep_query_data(params)
 
         self.assertEqual(mock_resolve.call_count, 2)
+        mock_logger.warning.assert_called_once()
+        mock_logger.debug.assert_not_called()
+        mock_logger.error.assert_not_called()
         mock_query_ts_raw.assert_called_once()
         request_body = mock_query_ts_raw.call_args[0][0]
         self.assertEqual(request_body["query_list"][0]["sql"], fallback_sql)
-        self.assertEqual(request_body["query_list"][0]["table_id"], handler.grep_query_data_label)
+        self.assertEqual(request_body["query_list"][0]["table_id"], "wrong_route_label")
         self.assertEqual(params["sql"], fallback_sql)
         self.assertEqual(result["list"], [])
         self.assertEqual(result["total"], 0)
@@ -3053,7 +3057,7 @@ class TestSqlAndGrepApi(TestCase):
         mock_trace.assert_called_once()
         trace_kwargs = mock_trace.call_args.kwargs
         self.assertEqual(trace_kwargs["sql"], fallback_sql)
-        self.assertEqual(trace_kwargs["data_label"], handler.grep_query_data_label)
+        self.assertEqual(trace_kwargs["data_label"], "wrong_route_label")
 
     def test_fetch_grep_query_total_sends_count_sql_without_order_or_pagination(self):
         """fetch_grep_query_total 实际下发的 SQL 不含 ORDER BY / LIMIT / OFFSET 与次级字段。"""
@@ -5389,6 +5393,112 @@ class TestSyncFieldsSnapshot(TestCase):
                 {"field_name": "container_id", "field_type": "keyword", "es_doc_values": True},
                 {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
             ],
+        )
+
+    @patch("apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map")
+    def test_route_snapshot_group_uses_parent_space_for_field_map(self, mock_query_field_map):
+        """跨空间索引组逐表查字段时应使用路由注册空间（父索引组 space_uid）。"""
+        from bkm_space.utils import space_uid_to_bk_biz_id
+
+        group = LogIndexSet.objects.create(
+            index_set_name="cross_space_group",
+            space_uid="bkcc__10",
+            scenario_id=Scenario.LOG,
+            is_group=True,
+            support_doris=True,
+            doris_table_id="db.group_tbl",
+        )
+        child = LogIndexSet.objects.create(
+            index_set_name="cross_space_child",
+            space_uid="bkcc__2",
+            scenario_id=Scenario.LOG,
+            support_doris=True,
+            doris_table_id="db.child_tbl",
+        )
+        LogIndexSetData.objects.create(
+            index_set_id=group.index_set_id,
+            result_table_id=str(child.index_set_id),
+            type=IndexSetDataType.INDEX_SET.value,
+            scenario_id=Scenario.LOG,
+            bk_biz_id=space_uid_to_bk_biz_id(group.space_uid),
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        mock_query_field_map.return_value = {
+            "data": [
+                {"field_name": "dtEventTimeStamp", "field_type": "bigint", "is_agg": False},
+                {"field_name": "container_id", "field_type": "varchar(64)", "is_agg": False},
+            ]
+        }
+
+        snapshot = group.sync_grep_route_fields_snapshot()
+
+        expected_parent_biz_id = space_uid_to_bk_biz_id(group.space_uid)
+        self.assertNotEqual(expected_parent_biz_id, space_uid_to_bk_biz_id(child.space_uid))
+        self.assertEqual(snapshot["route_data_label"], f"bklog_index_set_{group.index_set_id}_analysis")
+        mock_query_field_map.assert_called_once()
+        request_params = mock_query_field_map.call_args[0][0]
+        self.assertEqual(request_params["bk_biz_id"], expected_parent_biz_id)
+        self.assertEqual(
+            request_params["table_id"],
+            f"bklog_index_set_{group.index_set_id}_db.__analysis__",
+        )
+        self.assertEqual(
+            snapshot["fields"],
+            [
+                {"field_name": "container_id", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+            ],
+        )
+
+    @patch("apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map")
+    def test_route_snapshot_cross_space_group_default_uses_parent_space(self, mock_query_field_map):
+        """跨空间索引组默认路由逐表查字段时同样使用父索引组 space_uid。"""
+        from bkm_space.utils import space_uid_to_bk_biz_id
+
+        group = LogIndexSet.objects.create(
+            index_set_name="cross_space_default_group",
+            space_uid="bkcc__10",
+            scenario_id=Scenario.LOG,
+            is_group=True,
+        )
+        child = self._build_index_set(DORIS_CLUSTER_TYPE)
+        child.space_uid = "bkcc__2"
+        child.save(update_fields=["space_uid"])
+        LogIndexSetData.objects.create(
+            index_set_id=group.index_set_id,
+            result_table_id=str(child.index_set_id),
+            type=IndexSetDataType.INDEX_SET.value,
+            scenario_id=Scenario.LOG,
+            bk_biz_id=space_uid_to_bk_biz_id(group.space_uid),
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        LogIndexSetData.objects.create(
+            index_set_id=child.index_set_id,
+            result_table_id="591_cross_child",
+            scenario_id=Scenario.LOG,
+            bk_biz_id=space_uid_to_bk_biz_id(child.space_uid),
+            storage_cluster_id=STORAGE_CLUSTER_ID,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        mock_query_field_map.return_value = {
+            "data": [{"field_name": "dtEventTimeStamp", "field_type": "bigint", "is_agg": False}]
+        }
+
+        snapshot = group.sync_grep_route_fields_snapshot()
+
+        expected_parent_biz_id = space_uid_to_bk_biz_id(group.space_uid)
+        self.assertNotEqual(expected_parent_biz_id, space_uid_to_bk_biz_id(child.space_uid))
+        self.assertEqual(snapshot["route_data_label"], f"bklog_index_set_{group.index_set_id}")
+        mock_query_field_map.assert_called_once()
+        request_params = mock_query_field_map.call_args[0][0]
+        self.assertEqual(request_params["bk_biz_id"], expected_parent_biz_id)
+        self.assertEqual(
+            request_params["table_id"],
+            f"bklog_index_set_{group.index_set_id}_591_cross_child.__default__",
+        )
+        self.assertEqual(
+            snapshot["fields"],
+            [{"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True}],
         )
 
     def test_update_index_invalidates_route_snapshot(self):

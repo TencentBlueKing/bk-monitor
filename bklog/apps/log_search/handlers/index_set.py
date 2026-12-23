@@ -2251,9 +2251,9 @@ class BaseIndexSetHandler:
         return table_info_list
 
     @classmethod
-    def enumerate_grep_route_tables(cls, index_set: LogIndexSet, is_analysis: bool) -> list[tuple]:
-        """枚举 Grep 实际路由下的目标表，返回 ``(来源索引集, table_id)`` 列表。"""
-        result = []
+    def enumerate_grep_route_tables(cls, index_set: LogIndexSet, is_analysis: bool) -> list[str]:
+        """枚举 Grep 实际路由下的目标表，返回 ``table_id`` 列表。"""
+        table_ids = []
         if index_set.is_group:
             children = LogIndexSet.objects.filter(index_set_id__in=index_set.get_child_index_set_ids())
             for child in children:
@@ -2263,15 +2263,15 @@ class BaseIndexSetHandler:
                     parent_index_set=index_set,
                     for_field_enum=True,
                 )
-                result.extend((child, table_info["table_id"]) for table_info in table_infos)
+                table_ids.extend(table_info["table_id"] for table_info in table_infos)
         else:
             table_infos = cls.get_index_set_table_info_list(
                 index_set=index_set,
                 is_analysis=is_analysis,
                 for_field_enum=True,
             )
-            result.extend((index_set, table_info["table_id"]) for table_info in table_infos)
-        return result
+            table_ids.extend(table_info["table_id"] for table_info in table_infos)
+        return table_ids
 
     @staticmethod
     def _writes_signature_to_source(index_set_id) -> bool:

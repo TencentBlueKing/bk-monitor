@@ -1095,33 +1095,27 @@ class LogIndexSet(SoftDeleteModel):
         if base_changed:
             self._save_grep_route_fields_snapshot(None)
         try:
-            tables = BaseIndexSetHandler.enumerate_grep_route_tables(
+            enumerated_table_ids = BaseIndexSetHandler.enumerate_grep_route_tables(
                 self, is_analysis=route_data_label.endswith("_analysis")
             )
         except Exception:
             # 枚举失败时无法确认表集合是否变化，清空旧路由子快照避免沿用可能过期的交集。
             self._save_grep_route_fields_snapshot(None)
             raise
-        unique_tables = []
-        seen_table_ids = set()
-        for source_index_set, table_id in tables:
-            if table_id in seen_table_ids:
-                continue
-            seen_table_ids.add(table_id)
-            unique_tables.append((source_index_set, table_id))
-        table_ids = sorted(seen_table_ids)
+        unique_table_ids = list(dict.fromkeys(enumerated_table_ids))
+        table_ids = sorted(set(unique_table_ids))
         table_ids_hash = self._stable_sha256(table_ids)
         changed = base_changed or snapshot.get("table_ids_hash") != table_ids_hash
         if changed:
             self._save_grep_route_fields_snapshot(None)
-        if not unique_tables:
+        if not unique_table_ids:
             self._save_grep_route_fields_snapshot(None)
             raise ValueError("grep route has no confirmable target tables")
         try:
             field_sets = []
-            for source_index_set, table_id in unique_tables:
-                bk_biz_id = space_uid_to_bk_biz_id(source_index_set.space_uid)
-                fields = UnifyQueryMappingHandler.get_fields_by_table_id(bk_biz_id, table_id)
+            route_bk_biz_id = space_uid_to_bk_biz_id(self.space_uid)
+            for table_id in unique_table_ids:
+                fields = UnifyQueryMappingHandler.get_fields_by_table_id(route_bk_biz_id, table_id)
                 if not fields:
                     raise ValueError("empty field map for target table")
                 field_sets.append(UnifyQueryMappingHandler.normalize_route_fields(fields))

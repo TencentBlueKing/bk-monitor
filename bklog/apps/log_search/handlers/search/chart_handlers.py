@@ -650,20 +650,14 @@ class SQLChartHandler(ChartHandler):
             # 执行 UnifyQuery 查询
             query_handler = UnifyQueryChartHandler(params)
             if query_handler.table_id != self.grep_query_data_label:
-                logger.debug(
-                    "grep query route mismatch for index set(%s), regenerate sql without order fields",
-                    self.index_set_id,
-                )
                 sql = self.generate_grep_query_sql(params, include_pagination_order_fields=False)
                 params["sql"] = sql
                 trace_params["sql"] = sql
                 query_handler = UnifyQueryChartHandler(params)
-                if query_handler.table_id != self.grep_query_data_label:
-                    logger.error(
-                        "grep query route mismatch persists for index set(%s)",
-                        self.index_set_id,
-                    )
-                    raise IndexSetDorisQueryException()
+                logger.warning(
+                    "grep query route mismatch for index set(%s), executing fallback sql",
+                    self.index_set_id,
+                )
             result = query_handler.get_chart_data()
 
             trace_params.update(
