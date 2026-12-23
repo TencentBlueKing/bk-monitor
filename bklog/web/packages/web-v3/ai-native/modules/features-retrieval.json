@@ -3,7 +3,7 @@
   "id": "features/retrieval",
   "purpose": "检索、查询、字段、结果、收藏、聚类及版本切换",
   "root": "src/features/retrieval",
-  "files": 464,
+  "files": 465,
   "entryPoints": [
     "features/retrieval/log-view/index.vue",
     "features/retrieval/log-view/log-view-control/index.tsx",
@@ -120,8 +120,10 @@
     "shared"
   ],
   "tests": [
+    "tests/application-query-lifecycle-native.test.mjs",
     "tests/bookmark-source.test.mjs",
     "tests/dashboard-source.test.mjs",
+    "tests/indexeddb-diagnostic.test.mjs",
     "tests/result-settings-viewport.test.mjs",
     "tests/table-sort-source.test.mjs"
   ],
