@@ -101,7 +101,7 @@ docker buildx build --platform linux/amd64 --load -f bkmonitor/Dockerfile \
 
 默认安装包版本由 `Dockerfile` 中的 `AI_AGENT_HERMES_PACKAGES` 固定，可按需通过 `--build-arg AI_AGENT_HERMES_PACKAGES=...` 覆盖（支持标准 `pkg==version` 或带 `#sha256=` 的无凭据 HTTPS Wheel 直链）。
 
-如果构建流水线覆盖了上述参数，请同步升级到 `bkai-hermes-core[generative-ui]==0.8.2` 和 `bkai-otel-hermes==1.3.0`。镜像检查会校验 SDK 版本和智能渲染接口。
+如果构建流水线覆盖了上述参数，请同步升级到 `bkai-hermes-core[generative-ui]==0.8.4` 和 `bkai-otel-hermes==1.3.0`。镜像检查会校验 SDK 版本、智能渲染接口与 `hermes_core.whale` 高优会话协议能力（分支会话 Fork、会话文件与多模态上传、`property.docSchema` 技能工具与知识库按轮收敛、模型切换与三态 `reasoning_effort`、生成中补充指令 `chat_steer/`）。
 
 安装脚本 `bkmonitor/scripts/install_ai_agent_runtime.py` 会从 `bkmonitor/pyproject.toml`（主依赖与 `aidev` 依赖组）自动提取宿主已安装版本作为 `-c` 约束文件，配合 `--no-binary=pillow` 与 `--upgrade-strategy=only-if-needed` 执行安装；安装后复核宿主直接依赖零漂移，并运行 `pip check` 与 `check_ai_agent_runtime.py --required`。无需手工维护第二份分平台锁文件，也不与宿主 `uv.lock` 哈希强耦合。
 
