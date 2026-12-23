@@ -185,7 +185,7 @@ def test_manage_non_default_es_storage_only_cleans_history(mocker):
 
     history_clean = mocker.patch.object(es_storage, "clean_history_es_index")
     forbidden_methods = [
-        "get_index_stats",
+        "get_rotation_state",
         "create_index_and_aliases",
         "update_index_and_aliases",
         "create_snapshot",
