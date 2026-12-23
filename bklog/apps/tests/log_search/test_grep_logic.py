@@ -6,6 +6,7 @@ from apps.exceptions import GrepParseError
 from apps.log_search.handlers.search.chart_handlers import ChartHandler
 from apps.log_search.models import LogIndexSet, Scenario
 from apps.log_search.utils import add_highlight_mark
+from apps.log_unifyquery.handler.mapping import UnifyQueryMappingHandler
 from apps.utils.grep_syntax_parse import grep_parser
 
 
@@ -401,3 +402,90 @@ class TestGetOrderByClauseDefaultSort(TestCase):
         )
 
         self.assertEqual(result, " ORDER BY event_time DESC, gseIndex DESC, iterationIndex DESC")
+
+
+class TestRouteFieldNormalization(SimpleTestCase):
+    """路由字段归一化与可排序判定的精确断言。"""
+
+    def test_normalize_route_fields_maps_sql_types_and_excludes_unsortable(self):
+        fields = [
+            {"field_name": "dtEventTimeStamp", "field_type": "bigint", "is_agg": False},
+            {"field_name": "serverIp", "field_type": "varchar(128)", "is_agg": False},
+            {"field_name": "log", "field_type": "text", "is_analyzed": True, "is_agg": False},
+            {"field_name": "__shard_key__", "field_type": "bigint", "is_agg": False},
+            {"field_name": "nested_field", "field_type": "nested", "is_agg": False},
+        ]
+
+        result = UnifyQueryMappingHandler.normalize_route_fields(fields)
+
+        self.assertEqual(
+            result,
+            [
+                {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+                {"field_name": "serverIp", "field_type": "keyword", "es_doc_values": True},
+            ],
+        )
+
+    def test_is_route_sortable_field_requires_confirmed_sortability(self):
+        self.assertIs(
+            UnifyQueryMappingHandler.is_route_sortable_field(
+                {"field_name": "gseIndex", "field_type": "long", "es_doc_values": True}
+            ),
+            True,
+        )
+        self.assertIs(
+            UnifyQueryMappingHandler.is_route_sortable_field(
+                {"field_name": "gseIndex", "field_type": "long", "es_doc_values": "true"}
+            ),
+            False,
+        )
+        self.assertIs(
+            UnifyQueryMappingHandler.is_route_sortable_field(
+                {"field_name": "log", "field_type": "text", "es_doc_values": True}
+            ),
+            False,
+        )
+        self.assertIs(
+            UnifyQueryMappingHandler.is_route_sortable_field(
+                {"field_name": "localTime", "field_type": "keyword", "es_doc_values": True}
+            ),
+            False,
+        )
+
+    def test_normalize_route_fields_keeps_unanalyzed_text_and_excludes_complex_types(self):
+        fields = [
+            {"field_name": "plain_text", "field_type": "text", "is_agg": False},
+            {"field_name": "complex", "field_type": "array<int>", "is_agg": False},
+            {"field_name": "analyzed", "field_type": "text", "is_analyzed": True, "is_agg": False},
+        ]
+
+        result = UnifyQueryMappingHandler.normalize_route_fields(fields)
+
+        self.assertEqual(
+            result,
+            [{"field_name": "plain_text", "field_type": "keyword", "es_doc_values": True}],
+        )
+
+    def test_intersect_route_fields_requires_same_type_and_name_and_uses_custom_time_field(self):
+        field_sets = [
+            [
+                {"field_name": "event_time", "field_type": "date", "es_doc_values": True},
+                {"field_name": "mismatch", "field_type": "long", "es_doc_values": True},
+                {"field_name": "case_field", "field_type": "keyword", "es_doc_values": True},
+            ],
+            [
+                {"field_name": "event_time", "field_type": "date", "es_doc_values": True},
+                {"field_name": "mismatch", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "Case_Field", "field_type": "keyword", "es_doc_values": True},
+            ],
+        ]
+
+        result = LogIndexSet._intersect_route_fields(field_sets, time_field="event_time")
+
+        self.assertEqual(
+            result,
+            {
+                "fields": [{"field_name": "event_time", "field_type": "date", "es_doc_values": True}],
+                "time_field": "event_time",
+            },
+        )

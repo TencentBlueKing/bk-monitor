@@ -67,6 +67,9 @@ from apps.utils.log import logger
 from apps.utils.thread import MultiExecuteFunc
 from bkm_space.utils import space_uid_to_bk_biz_id
 
+ROUTE_SORT_EXCLUDED_FIELDS = frozenset({"dteventtime", "localtime", "thedate", "__shard_key__"})
+ROUTE_SORT_EXCLUDED_TYPES = frozenset({"text", "object", "nested"})
+
 INNER_COMMIT_FIELDS = ["dteventtime", "report_time"]
 INNER_PRODUCE_FIELDS = [
     "dteventtimestamp",
@@ -511,6 +514,47 @@ class UnifyQueryMappingHandler:
         }
         result = UnifyQueryApi.query_field_map(params)
         return result.get("data", [])
+
+    @staticmethod
+    def is_route_sortable_field(field: dict) -> bool:
+        """判断归一化后的字段是否可作为分页稳定排序字段。"""
+        field_name = str(field.get("field_name") or "").strip().lower()
+        if not field_name or field_name in ROUTE_SORT_EXCLUDED_FIELDS:
+            return False
+        field_type = str(field.get("field_type") or "").strip().lower()
+        if not field_type or field_type in ROUTE_SORT_EXCLUDED_TYPES:
+            return False
+        return field.get("es_doc_values") is True
+
+    @staticmethod
+    def normalize_route_fields(fields: list) -> list:
+        """把 UQ field_map 原始字段归一化为只读分页排序候选。"""
+        result = []
+        for field in fields or []:
+            if not isinstance(field, dict):
+                continue
+            field_name = str(field.get("field_name") or "").strip()
+            if not field_name:
+                continue
+            normalized_field = dict(field)
+            # 先对齐现有 Doris 分支（处理 dtEventTimeStamp、is_analyzed、未分词 text 等），
+            # 再补充 SQL 类型映射（如 varchar、array、json 等）。
+            normalized_field["field_type"] = DorisFieldTypeEnum.get_es_field_type(field)
+            normalized_type = str(
+                MixedStorageFieldTypeNormalizer.normalize_field_type(normalized_field) or ""
+            ).strip().lower()
+            es_doc_values = (
+                normalized_type not in ROUTE_SORT_EXCLUDED_TYPES
+                and field_name.lower() not in ROUTE_SORT_EXCLUDED_FIELDS
+            )
+            candidate = {
+                "field_name": field_name,
+                "field_type": normalized_type,
+                "es_doc_values": es_doc_values,
+            }
+            if UnifyQueryMappingHandler.is_route_sortable_field(candidate):
+                result.append(candidate)
+        return result
 
     @classmethod
     def get_fields_by_result_tables(cls, index_set: LogIndexSet) -> dict:

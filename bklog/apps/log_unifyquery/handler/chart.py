@@ -41,16 +41,14 @@ class UnifyQueryChartHandler(UnifyQueryHandler):
         )
 
         for index, index_info in enumerate(self.index_info_list):
-            self.table_id = f"bklog_index_set_{index_info['index_set_id']}_analysis"
-
             index_set_obj = index_info.get("index_set_obj")
-
             if index_set_obj:
-                is_manual_connect_doris = (
-                    True if index_set_obj.support_doris and index_set_obj.doris_table_id else False
+                self.table_id = LogIndexSet.resolve_sql_query_data_label(
+                    index_set_obj,
+                    is_native_doris=native_doris_map.get(index_info["index_set_id"], False),
                 )
-                if not is_manual_connect_doris and native_doris_map.get(index_info["index_set_id"], False):
-                    self.table_id = f"bklog_index_set_{index_info['index_set_id']}"
+            else:
+                self.table_id = LogIndexSet.get_analysis_data_label(index_info["index_set_id"])
 
             query_dict = {
                 "data_source": settings.UNIFY_QUERY_DATA_SOURCE,

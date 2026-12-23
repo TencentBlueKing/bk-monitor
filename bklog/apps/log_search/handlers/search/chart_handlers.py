@@ -56,6 +56,7 @@ from apps.log_search.utils import add_highlight_mark
 from apps.log_unifyquery.handler.chart import UnifyQueryChartHandler
 from apps.log_unifyquery.handler.mapping import UnifyQueryMappingHandler
 from apps.utils.grep_syntax_parse import grep_parser
+from apps.utils.log import logger
 from apps.utils.local import get_request_username
 from apps.utils.lucene import EnhanceLuceneAdapter
 
@@ -73,6 +74,18 @@ class ChartHandler:
                 BaseSearchIndexSetException.MESSAGE.format(index_set_id=self.index_set_id)
             )
         self.is_support_sql_and_grep = LogIndexSet.is_support_sql_and_grep(self.index_set_id, self.data)
+        native_doris_map = LogIndexSet.batch_get_is_native_doris([self.index_set_id])
+        is_native_doris = native_doris_map.get(self.index_set_id, False)
+        self.grep_query_data_label = LogIndexSet.resolve_sql_query_data_label(
+            self.data,
+            is_native_doris=is_native_doris,
+        )
+        is_manual_connect_doris = bool(self.data.support_doris and self.data.doris_table_id)
+        self.pagination_order_disabled = (
+            self.is_support_sql_and_grep
+            and not is_manual_connect_doris
+            and is_native_doris != self.is_support_sql_and_grep
+        )
 
     @classmethod
     def get_instance(cls, index_set_id, mode):
@@ -504,78 +517,71 @@ class SQLChartHandler(ChartHandler):
         ("iterationIndex", "_iteration_idx"),
         ("serverIp", "ip"),
         ("path", "logfile"),
+        ("container_id",),
     )
-    PAGINATION_ORDER_EXCLUDED_FIELDS = frozenset({"dteventtime", "localtime", "thedate", "__shard_key__"})
-    PAGINATION_ORDER_EXCLUDED_TYPES = frozenset({"text", "object"})
 
     @classmethod
     def _is_pagination_sortable_field(cls, field: dict) -> bool:
-        """
-        判断字段快照中的字段是否可作为分页稳定排序字段。
-        field_type 缺失/为空或 es_doc_values 非明确 True 时保守排除。
-        """
-        field_name = str(field.get("field_name") or "").strip().lower()
-        if not field_name or field_name in cls.PAGINATION_ORDER_EXCLUDED_FIELDS:
-            return False
-        field_type = str(field.get("field_type") or "").strip().lower()
-        if not field_type or field_type in cls.PAGINATION_ORDER_EXCLUDED_TYPES:
-            return False
-        if field.get("es_doc_values") is not True:
-            return False
-        return True
+        """判断归一化后的字段是否可作为分页稳定排序字段。"""
+        return UnifyQueryMappingHandler.is_route_sortable_field(field)
 
     def _get_pagination_order_fields(self) -> list[str]:
-        """
-        获取分页 Grep 查询的稳定次级排序字段。
-        字段快照存在时只使用快照中可排序的候选字段；快照缺失/为空时仅使用索引集时间字段兜底。
-        非 BKDATA/LOG 且本索引集 time_field 为空时，时间字段兜底会查询一次 LogIndexSetData。
-        """
-        snapshot = self.data.fields_snapshot
-        fields = snapshot.get("fields") if isinstance(snapshot, dict) else None
-        if isinstance(fields, list) and fields:
-            field_map = {}
-            for field in fields:
-                if not isinstance(field, dict):
+        """只读 Grep 实际路由快照，返回已逐表确认的稳定次级排序字段。"""
+        if self.pagination_order_disabled:
+            return []
+        snapshot = self.data.get_grep_route_fields_snapshot(self.grep_query_data_label)
+        if not snapshot:
+            logger.debug("grep pagination order fields unavailable for index set(%s)", self.index_set_id)
+            return []
+        fields = snapshot.get("fields")
+        if not isinstance(fields, list) or not fields:
+            return []
+        field_map = {}
+        for field in fields:
+            if not isinstance(field, dict):
+                continue
+            field_name = field.get("field_name")
+            if isinstance(field_name, str) and field_name.strip():
+                field_map.setdefault(field_name.strip().lower(), field)
+
+        snapshot_time_field = snapshot.get("time_field")
+        time_candidates = []
+        if isinstance(snapshot_time_field, str) and snapshot_time_field.strip():
+            time_candidates.append(snapshot_time_field.strip())
+        if not any(candidate.lower() == "dteventtimestamp" for candidate in time_candidates):
+            time_candidates.append("dtEventTimeStamp")
+
+        candidate_groups = (tuple(time_candidates), *self.PAGINATION_ORDER_CANDIDATE_GROUPS)
+        selected_fields = []
+        selected_names = set()
+        for candidates in candidate_groups:
+            for candidate in candidates:
+                field = field_map.get(candidate.lower())
+                if not field or not self._is_pagination_sortable_field(field):
                     continue
-                field_name = field.get("field_name")
-                if isinstance(field_name, str) and field_name.strip():
-                    field_map.setdefault(field_name.strip().lower(), field)
-
-            snapshot_time_field = snapshot.get("time_field") if isinstance(snapshot, dict) else None
-            time_candidates = []
-            if isinstance(snapshot_time_field, str) and snapshot_time_field.strip():
-                time_candidates.append(snapshot_time_field.strip())
-            if not any(candidate.lower() == "dteventtimestamp" for candidate in time_candidates):
-                time_candidates.append("dtEventTimeStamp")
-
-            candidate_groups = (tuple(time_candidates), *self.PAGINATION_ORDER_CANDIDATE_GROUPS)
-            selected_fields = []
-            selected_names = set()
-            for candidates in candidate_groups:
-                for candidate in candidates:
-                    field = field_map.get(candidate.lower())
-                    if not field or not self._is_pagination_sortable_field(field):
-                        continue
-                    actual_field_name = str(field["field_name"]).strip()
-                    if actual_field_name.lower() in selected_names:
-                        break
-                    selected_fields.append(actual_field_name)
-                    selected_names.add(actual_field_name.lower())
+                actual_field_name = str(field["field_name"]).strip()
+                if actual_field_name.lower() in selected_names:
                     break
-            return selected_fields
+                selected_fields.append(actual_field_name)
+                selected_names.add(actual_field_name.lower())
+                break
+        return selected_fields
 
-        time_field = UnifyQueryMappingHandler.get_time_field(self.index_set_id, self.data)
-        if isinstance(time_field, str) and time_field.strip():
-            return [time_field.strip()]
-        return []
-
-    def generate_grep_query_sql(self, params, select_clause="*", with_order_by=True, with_pagination=True):
+    def generate_grep_query_sql(
+        self,
+        params,
+        select_clause="*",
+        with_order_by=True,
+        with_pagination=True,
+        include_pagination_order_fields=True,
+    ):
         """
         生成grep查询的SQL语句
         :param params: 查询相关参数
         :param select_clause: SELECT子句内容，默认为 "*"，可传入 "COUNT(*)" 等
         :param with_order_by: 是否包含ORDER BY子句
         :param with_pagination: 是否包含分页条件（LIMIT/OFFSET）
+        :param include_pagination_order_fields: 是否追加分页稳定次级排序字段
         :return: 生成的SQL语句字符串
         """
         alias_mappings = params["alias_mappings"]
@@ -598,7 +604,9 @@ class SQLChartHandler(ChartHandler):
         if where_conditions:
             sql_str += f" WHERE {' AND '.join(where_conditions)}"
         if with_order_by:
-            pagination_fields = self._get_pagination_order_fields() if with_pagination else None
+            pagination_fields = (
+                self._get_pagination_order_fields() if with_pagination and include_pagination_order_fields else None
+            )
             order_by_clause = self.get_order_by_clause(
                 index_set_id=self.index_set_id,
                 sort_list=params.get("sort_list", []),
@@ -641,6 +649,21 @@ class SQLChartHandler(ChartHandler):
 
             # 执行 UnifyQuery 查询
             query_handler = UnifyQueryChartHandler(params)
+            if query_handler.table_id != self.grep_query_data_label:
+                logger.debug(
+                    "grep query route mismatch for index set(%s), regenerate sql without order fields",
+                    self.index_set_id,
+                )
+                sql = self.generate_grep_query_sql(params, include_pagination_order_fields=False)
+                params["sql"] = sql
+                trace_params["sql"] = sql
+                query_handler = UnifyQueryChartHandler(params)
+                if query_handler.table_id != self.grep_query_data_label:
+                    logger.error(
+                        "grep query route mismatch persists for index set(%s)",
+                        self.index_set_id,
+                    )
+                    raise IndexSetDorisQueryException()
             result = query_handler.get_chart_data()
 
             trace_params.update(
