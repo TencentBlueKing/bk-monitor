@@ -1,0 +1,59 @@
+/* stylelint-disable selector-class-pattern */
+.alarm-follow-up-result-dialog {
+  .bk-modal-body {
+    overflow: hidden;
+    border-radius: 6px;
+    box-shadow: 0 2px 16px #1919291f;
+  }
+
+  .bk-dialog-header {
+    padding: 16px 24px 0;
+    font-size: 20px;
+    font-weight: 500;
+    line-height: 28px;
+  }
+
+  .bk-dialog-title {
+    color: #313238;
+  }
+
+  .bk-dialog-content {
+    padding: 16px 24px 24px;
+    margin: 0;
+    color: #313238;
+  }
+
+  .bk-dialog-footer {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    height: 48px;
+    padding: 8px 24px;
+    background-color: #f7f9fc;
+    border-top: 1px solid #e6ebf5;
+  }
+
+  .alarm-follow-up-result-dialog__content {
+    min-height: 40px;
+    font-size: 14px;
+    line-height: 22px;
+  }
+
+  .alarm-follow-up-result-dialog__issue-name {
+    color: #3a84ff;
+    cursor: pointer;
+  }
+
+  .alarm-follow-up-result-dialog__footer {
+    display: flex;
+    justify-content: flex-end;
+    width: 100%;
+  }
+
+  .alarm-follow-up-result-dialog__done {
+    width: 68px;
+    height: 32px;
+    padding: 0;
+  }
+}

@@ -547,6 +547,15 @@ export default {
   'button-低': 'Low',
   'button-富文本编辑': 'Rich Text Editor',
 
+  // 告警跟进
+  告警跟进: 'Alert Follow-up',
+  跟进方式: 'Follow-up Mode',
+  '新建 Issue': 'Create Issue',
+  '关联已有 Issue': 'Link Existing Issue',
+  确认关联: 'Confirm Link',
+  '已关联 Issue': 'Linked Issues',
+  无法定位该告警: 'Unable to locate the alert',
+
   确认拆分: 'Confirm Split',
   '拆分为新 Issue': 'Split to New Issue',
   批量拆分: 'Batch Split',

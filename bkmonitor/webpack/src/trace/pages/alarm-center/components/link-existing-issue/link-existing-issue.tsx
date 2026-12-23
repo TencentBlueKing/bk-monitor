@@ -29,45 +29,42 @@ import { type PropType, computed, defineComponent, onScopeDispose, shallowRef, w
 import { Select } from 'bkui-vue';
 import dayjs from 'dayjs';
 import { debounce } from 'lodash';
-import { useI18n } from 'vue-i18n';
-
 import { issueSearch } from 'monitor-api/modules/issue';
 import { getReceiver } from 'monitor-api/modules/notice_group';
-
-import userGroupIcon from '@/static/img/issues/user-group.svg';
+import { useI18n } from 'vue-i18n';
 
 import { ISSUES_STATUS_MAP, IssueStatusEnum } from '../../alarm-issues/constant';
 
 import type { IssueItem, IssueSearchParams, IssueSearchResponse } from '../../alarm-issues/typing';
 import type { CommonCondition } from '../../typings';
 
-import './issues-select.scss';
+import './link-existing-issue.scss';
 
 /** 每页加载数量 */
 const PAGE_SIZE = 20;
 
-/** 超时通知提醒人项 */
-export interface IssueRemindReceiver {
-  /** 提醒人类型：用户 / 用户组 */
-  type: 'group' | 'user';
-  /** 提醒人 ID（用户组为数字 ID） */
-  id: number | string;
-  /** 提醒人展示名称，后端返回时优先使用 */
-  display_name?: string;
-}
-
 /** 选择模块使用的 Issue 列表项（在 IssueItem 基础上补充跟进相关字段） */
-export interface IssueSelectItem extends IssueItem {
+export interface LinkExistingIssueItem extends IssueItem {
   /** 预期解决时间（Unix 秒），null 表示未设置 */
   expected_resolve_time?: null | number;
   /** 是否已逾期 */
   is_overdue?: boolean;
   /** 超时通知提醒人 */
-  remind_receivers?: IssueRemindReceiver[];
+  remind_receivers?: LinkExistingIssueRemindReceiver[];
+}
+
+/** 超时通知提醒人项 */
+export interface LinkExistingIssueRemindReceiver {
+  /** 提醒人展示名称，后端返回时优先使用 */
+  display_name?: string;
+  /** 提醒人 ID（用户组为数字 ID） */
+  id: number | string;
+  /** 提醒人类型：用户 / 用户组 */
+  type: 'group' | 'user';
 }
 
 export default defineComponent({
-  name: 'IssuesSelect',
+  name: 'LinkExistingIssue',
   props: {
     /** 选中的 Issue ID */
     modelValue: {
@@ -92,13 +89,13 @@ export default defineComponent({
   },
   emits: {
     'update:modelValue': (_val: string) => typeof _val === 'string',
-    change: (_val: IssueSelectItem | null) => _val === null || typeof _val === 'object',
+    change: (_val: LinkExistingIssueItem | null) => _val === null || typeof _val === 'object',
   },
   setup(props, { emit }) {
     const { t } = useI18n();
 
     /** 候选 Issue 列表 */
-    const list = shallowRef<IssueSelectItem[]>([]);
+    const list = shallowRef<LinkExistingIssueItem[]>([]);
     /** 首次加载 / 搜索加载态 */
     const loading = shallowRef(false);
     /** 滚动加载态 */
@@ -116,9 +113,9 @@ export default defineComponent({
     /** 下拉面板是否展开 */
     const isToggle = shallowRef(false);
     /** 当前选中的 Issue */
-    const selected = shallowRef<IssueSelectItem | null>(null);
+    const selected = shallowRef<LinkExistingIssueItem | null>(null);
     /** 已加载 Issue 映射表，用于回显选中项与回传完整对象 */
-    const issueMap = new Map<string, IssueSelectItem>();
+    const issueMap = new Map<string, LinkExistingIssueItem>();
     /** 用户组名称映射表，用于提醒人名称兜底 */
     const groupNameMap = shallowRef(new Map<string, string>());
     /** 用户组名称是否已请求 */
@@ -184,19 +181,19 @@ export default defineComponent({
 
     /**
      * @description 获取 Issue 状态展示文案
-     * @param {IssueSelectItem} item - Issue 列表项
+     * @param {LinkExistingIssueItem} item - Issue 列表项
      * @returns {string} 状态文案
      */
-    function getStatusText(item: IssueSelectItem) {
+    function getStatusText(item: LinkExistingIssueItem) {
       return item.status_display || ISSUES_STATUS_MAP[item.status]?.alias || '--';
     }
 
     /**
      * @description 判断 Issue 是否已关联当前告警
-     * @param {IssueSelectItem} item - Issue 列表项
+     * @param {LinkExistingIssueItem} item - Issue 列表项
      * @returns {boolean} 是否已关联
      */
-    function isRelated(item: IssueSelectItem) {
+    function isRelated(item: LinkExistingIssueItem) {
       return relatedIdSet.value.has(String(item.id));
     }
 
@@ -208,7 +205,7 @@ export default defineComponent({
       if (groupLoaded.value) return;
       groupLoaded.value = true;
       getReceiver()
-        .then((data: Array<{ id: string; children?: Array<Record<string, unknown>> }>) => {
+        .then((data: Array<{ children?: Array<Record<string, unknown>>; id: string }>) => {
           const children = data?.find(item => item.id === 'group')?.children || [];
           const map = new Map<string, string>();
           for (const item of children) {
@@ -259,7 +256,7 @@ export default defineComponent({
           { needMessage: false }
         );
         if (current !== requestId) return;
-        const issues = (res?.issues || []) as IssueSelectItem[];
+        const issues = (res?.issues || []) as LinkExistingIssueItem[];
         for (const item of issues) {
           issueMap.set(String(item.id), item);
         }
@@ -410,27 +407,28 @@ export default defineComponent({
   },
   render() {
     return (
-      <div class='issues-select'>
-        <div class='issues-select-title'>
-          <span class='issues-select-title-text'>{this.t('选择 Issue')}</span>
+      <div class='link-existing-issue'>
+        <div class='link-existing-issue-title'>
+          <span class='link-existing-issue-title-text'>{this.t('选择 Issue')}</span>
+          <span class='link-existing-issue-title-required'>*</span>
         </div>
-        <div class={['issues-select-content', { 'is-error': this.errMsg }]}>
+        <div class={['link-existing-issue-content', { 'is-error': this.errMsg }]}>
           <Select
-            class='issues-select-selector'
+            class='link-existing-issue-selector'
             popoverOptions={{
-              extCls: 'issues-select-popover',
+              extCls: 'link-existing-issue-popover',
             }}
-            modelValue={this.modelValue}
-            filterable
+            disabled={this.disabled}
             filterOption={() => true}
             loading={this.loading}
-            scrollLoading={this.scrollLoading}
+            modelValue={this.modelValue}
             noDataText={this.noDataText}
             placeholder={this.t('请选择 Issue')}
-            disabled={this.disabled}
-            onToggle={this.handleToggle}
+            scrollLoading={this.scrollLoading}
+            filterable
             onScroll-end={this.handleScrollEnd}
             onSearch-change={this.handleSearchDebounce}
+            onToggle={this.handleToggle}
             onUpdate:modelValue={this.handleChange}
           >
             {this.list.map(item => {
@@ -439,17 +437,17 @@ export default defineComponent({
                 <Select.Option
                   id={String(item.id)}
                   key={String(item.id)}
-                  name={item.name}
                   disabled={related}
+                  name={item.name}
                 >
-                  <span class={['issues-select-option', { 'is-related': related }]}>
+                  <span class={['link-existing-issue-option', { 'is-related': related }]}>
                     <span
-                      class='issues-select-option-name'
+                      class='link-existing-issue-option-name'
                       title={item.name}
                     >
                       {item.name}
                     </span>
-                    <span class='issues-select-option-status'>
+                    <span class='link-existing-issue-option-status'>
                       · {related ? this.t('已关联') : this.getStatusText(item)}
                     </span>
                   </span>
@@ -457,67 +455,53 @@ export default defineComponent({
               );
             })}
           </Select>
-          {this.errMsg ? <span class='issues-select-error'>{this.errMsg}</span> : undefined}
+          {this.errMsg ? <span class='link-existing-issue-error'>{this.errMsg}</span> : undefined}
         </div>
         {this.selected ? (
-          <div class='issues-select-detail'>
-            <div class='issues-select-detail-item'>
-              <span class='issues-select-detail-label'>{this.t('状态')}</span>
-              <span class='issues-select-detail-value'>{this.selectedStatusText}</span>
+          <div class='link-existing-issue-detail'>
+            <div class='link-existing-issue-detail-item'>
+              <span class='link-existing-issue-detail-label'>{this.t('状态')}</span>
+              <span class='link-existing-issue-detail-value'>{this.selectedStatusText}</span>
             </div>
-            <div class='issues-select-detail-item'>
-              <span class='issues-select-detail-label'>{this.t('负责人')}</span>
+            <div class='link-existing-issue-detail-item'>
+              <span class='link-existing-issue-detail-label'>{this.t('负责人')}</span>
               <span
-                class='issues-select-detail-value'
+                class='link-existing-issue-detail-value'
                 title={this.assigneeList.join('、')}
               >
                 {this.assigneeList.length
                   ? this.assigneeList.map(name => (
                       <span
-                        class='issues-select-tag'
                         key={name}
+                        class='link-existing-issue-tag'
                       >
-                        <span class='issues-select-tag-icon'>
-                          <img
-                            src={userGroupIcon}
-                            width={20}
-                            height={20}
-                            alt=''
-                          />
-                        </span>
+                        <i class='icon-monitor icon-mc-user-group link-existing-issue-tag-icon' />
                         {name}
                       </span>
                     ))
                   : this.t('未指派')}
               </span>
             </div>
-            <div class='issues-select-detail-item'>
-              <span class='issues-select-detail-label'>{this.t('预期解决时间')}</span>
-              <span class='issues-select-detail-value'>
+            <div class='link-existing-issue-detail-item'>
+              <span class='link-existing-issue-detail-label'>{this.t('预期解决时间')}</span>
+              <span class='link-existing-issue-detail-value'>
                 {this.expectedResolveTimeText}
-                {this.isOverdue ? <span class='issues-select-overdue'>{this.t('已超时')}</span> : undefined}
+                {this.isOverdue ? <span class='link-existing-issue-overdue'>{this.t('已超时')}</span> : undefined}
               </span>
             </div>
-            <div class='issues-select-detail-item'>
-              <span class='issues-select-detail-label'>{this.t('超时通知提醒人')}</span>
+            <div class='link-existing-issue-detail-item'>
+              <span class='link-existing-issue-detail-label'>{this.t('超时通知提醒人')}</span>
               <span
-                class='issues-select-detail-value'
+                class='link-existing-issue-detail-value'
                 title={this.remindReceiverList.map(item => item.name).join('、')}
               >
                 {this.remindReceiverList.length
                   ? this.remindReceiverList.map(item => (
                       <span
-                        class='issues-select-tag'
                         key={item.key}
+                        class='link-existing-issue-tag'
                       >
-                        <span class='issues-select-tag-icon'>
-                          <img
-                            src={userGroupIcon}
-                            width={20}
-                            height={20}
-                            alt=''
-                          />
-                        </span>
+                        <i class='icon-monitor icon-mc-user-group link-existing-issue-tag-icon' />
                         {item.name}
                       </span>
                     ))
@@ -526,7 +510,7 @@ export default defineComponent({
             </div>
           </div>
         ) : undefined}
-        {this.selected ? <div class='issues-select-tip'>{this.tipText}</div> : undefined}
+        {this.selected ? <div class='link-existing-issue-tip'>{this.tipText}</div> : undefined}
       </div>
     );
   },

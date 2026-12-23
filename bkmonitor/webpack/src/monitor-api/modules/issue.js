@@ -17,6 +17,8 @@ export const issueTrend = request('POST', 'fta/issue/issue/trend/');
 export const issueTopN = request('POST', 'fta/issue/issue/top_n/');
 export const issueDetail = request('GET', 'fta/issue/issue/detail/');
 export const alertIssues = request('GET', 'fta/issue/issue/alert_issues/');
+export const issueShields = request('GET', 'fta/issue/issue/shields/');
+export const linkAlert = request('POST', 'fta/issue/issue/link_alert/');
 export const aiAnalysisOverview = request('GET', 'fta/issue/issue/ai_analysis_overview/');
 export const sourceAnalysis = request('GET', 'fta/issue/issue/source_analysis/');
 export const startSourceAnalysis = request('POST', 'fta/issue/issue/start_source_analysis/');
@@ -69,6 +71,8 @@ export default {
   issueTopN,
   issueDetail,
   alertIssues,
+  issueShields,
+  linkAlert,
   aiAnalysisOverview,
   sourceAnalysis,
   startSourceAnalysis,

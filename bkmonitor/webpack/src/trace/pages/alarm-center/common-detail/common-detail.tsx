@@ -29,12 +29,13 @@ import { Tab } from 'bkui-vue';
 import { storeToRefs } from 'pinia';
 
 import { useAlarmCenterDetailStore } from '../../../store/modules/alarm-center-detail';
+import IssuesDetailSideSlider from '../alarm-issues/issues-detail/issues-detail-sideslider';
 import { useAlarmBasicInfo } from '../composables/use-alarm-baseinfo';
 import { AlarmDetail } from '../typings';
 import { ALARM_CENTER_PANEL_TAB_MAP } from '../utils/constant';
-import DetailLoading, { DetailLoadStatus } from './detail-loading';
 import AlarmAlert from './components/alarm-alert/alarm-alert';
 import AlarmConfirmDialog from './components/alarm-alert/alarm-confirm-dialog';
+import AlarmFollowUpDialog from './components/alarm-alert/alarm-follow-up-dialog';
 import QuickShieldDialog from './components/alarm-alert/quick-shield-dialog';
 import AlarmDispatchDialog from './components/alarm-info/alarm-dispatch-dialog';
 import AlarmInfo from './components/alarm-info/alarm-info';
@@ -50,6 +51,7 @@ import PanelLog from './components/panel-log';
 // import PanelMetric from './components/panel-metric';
 import PanelProcess from './components/panel-process';
 import PanelTrace from './components/panel-trace';
+import DetailLoading, { DetailLoadStatus } from './detail-loading';
 
 import type { AlarmCenterPanelTabType } from '@/pages/alarm-center/utils/constant';
 import type { IAuthority } from '@/typings/authority';
@@ -91,6 +93,12 @@ export default defineComponent({
     const alarmConfirmShow = shallowRef(false);
     /** 快速屏蔽弹窗 */
     const quickShieldShow = shallowRef(false);
+    /** 告警跟进主弹窗 */
+    const followUpDialogShow = shallowRef(false);
+    /** 告警跟进中打开的 Issue 详情侧滑 */
+    const followUpIssueDetailShow = shallowRef(false);
+    /** 告警跟进中查看详情的 Issue ID */
+    const followUpIssueDetailId = shallowRef('');
 
     const relatedEventsParams = shallowRef({
       start_time: 0,
@@ -203,6 +211,9 @@ export default defineComponent({
       manualProcessShow.value = false;
       alarmDispatchShow.value = false;
       manualDebugShow.value = false;
+      followUpDialogShow.value = false;
+      followUpIssueDetailShow.value = false;
+      followUpIssueDetailId.value = '';
     });
 
     const getPanelComponent = () => {
@@ -267,6 +278,9 @@ export default defineComponent({
           data={alarmDetail.value}
           onAlarmConfirm={() => {
             handleShowAlarmConfirm(true);
+          }}
+          onFollowUp={() => {
+            followUpDialogShow.value = true;
           }}
           onQuickShield={() => {
             handleShowQuickShield(true);
@@ -338,6 +352,28 @@ export default defineComponent({
           actionIds={actionIds.value}
           alarmBizId={bizId.value}
           mealInfo={mealInfo.value}
+        />
+        <AlarmFollowUpDialog
+          alertId={alarmId.value}
+          bizId={bizId.value}
+          isShow={followUpDialogShow.value}
+          onOpenIssueDetail={(issueId: string) => {
+            followUpIssueDetailId.value = String(issueId);
+            followUpIssueDetailShow.value = true;
+          }}
+          onUpdate:isShow={(v: boolean) => {
+            followUpDialogShow.value = v;
+            if (!v) followUpIssueDetailShow.value = false;
+          }}
+        />
+        <IssuesDetailSideSlider
+          issueBizId={Number(bizId.value)}
+          issueId={followUpIssueDetailId.value}
+          show={followUpIssueDetailShow.value}
+          showStepBtn={false}
+          onUpdate:show={(v: boolean) => {
+            followUpIssueDetailShow.value = v;
+          }}
         />
       </div>
     );

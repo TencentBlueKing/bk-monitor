@@ -39,7 +39,7 @@ export default defineComponent({
   props: {
     data: Object as PropType<AlarmDetail>,
   },
-  emits: ['alarmConfirm', 'quickShield'],
+  emits: ['alarmConfirm', 'quickShield', 'followUp'],
   setup(props, { emit }) {
     const { t } = useI18n();
 
@@ -116,6 +116,11 @@ export default defineComponent({
       emit('quickShield');
     };
 
+    /** 跟进处理 */
+    const handleFollowUp = () => {
+      emit('followUp');
+    };
+
     const handleToShield = () => {
       if (!props.data.shield_id?.[0]) return;
       window.open(
@@ -140,6 +145,7 @@ export default defineComponent({
       renderAlertTips,
       handleAlarmConfirm,
       handleQuickShield,
+      handleFollowUp,
       handleToShield,
       handleEditDataSemantics,
       handleEditConfirm,
@@ -198,6 +204,7 @@ export default defineComponent({
             class='follow-btn'
             size='small'
             theme='primary'
+            onClick={this.handleFollowUp}
           >
             {this.t('跟进处理')}
           </Button>

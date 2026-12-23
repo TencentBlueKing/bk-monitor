@@ -1,47 +1,53 @@
 /* stylelint-disable selector-class-pattern */
-.issues-select {
-  .issues-select-title {
-    margin-bottom: 6px;
-    font-size: 12px;
+.link-existing-issue {
+  .link-existing-issue-title {
+    display: flex;
+    gap: 5px;
+    align-items: center;
+    margin-bottom: 12px;
+    font-size: 14px;
     font-weight: 500;
     line-height: 20px;
     color: #313238;
 
-    .issues-select-title-text {
-      position: relative;
+    .link-existing-issue-title-text {
+      color: #313238;
+    }
 
-      &::after {
-        position: absolute;
-        top: 0;
-        right: -8px;
-        font-size: 12px;
-        color: #ea3636;
-        content: '*';
-      }
+    .link-existing-issue-title-required {
+      font-weight: 400;
+      color: #ea3636;
     }
   }
 
-  .issues-select-content {
+  .link-existing-issue-content {
     position: relative;
 
-    // 选择框：border #c1cde5 / 圆角 4px / 高 32px / 左右内边距 8px
+    // 选择框：border #c1cde5 / 圆角 4px / 高 32px / 文字 14px / 占位 #979ba5
     // 同一目标选择器的规则按优先级从低到高排列，避免 no-descending-specificity
-    .issues-select-selector {
+    .link-existing-issue-selector {
       .bk-select-trigger {
         .bk-select-tag,
         .bk-input {
           height: 32px;
           padding: 0 28px 0 8px;
-          font-size: 12px;
+          font-size: 14px;
           color: #313238;
           background-color: #fff;
           border: 1px solid #c1cde5;
           border-radius: 4px;
+
+          .bk-input--text {
+            padding: 0;
+            font-size: 14px;
+          }
         }
 
         .bk-select-tag::placeholder,
-        .bk-input::placeholder {
-          color: #8f9fbd;
+        .bk-input::placeholder,
+        .bk-input--text::placeholder {
+          font-size: 14px;
+          color: #979ba5;
         }
       }
     }
@@ -53,11 +59,11 @@
       }
     }
 
-    .issues-select-selector .bk-select-trigger .bk-select-tag:not(.is-disabled, .is-simplicity):hover {
+    .link-existing-issue-selector .bk-select-trigger .bk-select-tag:not(.is-disabled, .is-simplicity):hover {
       border-color: #979ba5;
     }
 
-    .issues-select-error {
+    .link-existing-issue-error {
       position: absolute;
       bottom: -18px;
       left: 0;
@@ -69,33 +75,33 @@
   }
 
   // Issue 原配置（只读）：背景 #f5f7fa / 边框 #dcdee5 / 圆角 2px
-  .issues-select-detail {
-    padding: 12px 24px;
+  .link-existing-issue-detail {
+    padding: 16px 24px 20px;
     margin-top: 16px;
     background: #f5f7fa;
     border: 1px solid #dcdee5;
     border-radius: 2px;
 
-    // 行高自适应：单行时四行统一 24px（与人员标签等高）保持等距，多标签换行时该行撑高
-    .issues-select-detail-item {
+    // 四项文字行高 17px，两项之间间距 14px
+    .link-existing-issue-detail-item {
       display: flex;
       align-items: center;
-      min-height: 24px;
-      font-size: 12px;
-      line-height: 20px;
+      min-height: 17px;
+      font-size: 14px;
+      line-height: 17px;
 
-      & + .issues-select-detail-item {
+      & + .link-existing-issue-detail-item {
         margin-top: 14px;
       }
     }
 
-    .issues-select-detail-label {
-      flex: 0 0 116px;
-      color: #4e5e7a;
+    .link-existing-issue-detail-label {
+      flex: 0 0 126px;
+      color: #63656e;
     }
 
     // 多标签超出时换行，行间距固定 4px，卡片高度随内容自适应
-    .issues-select-detail-value {
+    .link-existing-issue-detail-value {
       display: flex;
       flex: 1;
       flex-wrap: wrap;
@@ -105,44 +111,35 @@
       color: #313238;
     }
 
-    .issues-select-overdue {
+    .link-existing-issue-overdue {
       margin-left: 8px;
       color: #ea3636;
     }
   }
 
   // 人员标签：背景 #f0f4fa / 圆角 4px / 高 24px / 左 4px 右 8px / 图标 20px
-  .issues-select-tag {
+  .link-existing-issue-tag {
     display: inline-flex;
     flex-shrink: 0;
     gap: 8px;
     align-items: center;
     height: 24px;
     padding: 0 8px 0 4px;
-    margin-right: 4px;
+    margin: -4px 4px -3px 0;
     font-size: 12px;
     line-height: 20px;
     color: #313238;
     background: #f0f4fa;
     border-radius: 4px;
 
-    .issues-select-tag-icon {
-      display: inline-flex;
+    .link-existing-issue-tag-icon {
       flex: 0 0 auto;
-      align-items: center;
-      justify-content: center;
-      width: 20px;
-      height: 20px;
-
-      img {
-        display: block;
-        width: 20px;
-        height: 20px;
-      }
+      font-size: 20px;
+      line-height: 1;
     }
   }
 
-  .issues-select-tip {
+  .link-existing-issue-tip {
     margin-top: 8px;
     font-size: 12px;
     line-height: 20px;
@@ -151,7 +148,7 @@
 }
 
 // 下拉面板：圆角 4px、无阴影
-.bk-popover.bk-pop2-content.bk-select-popover.issues-select-popover {
+.bk-popover.bk-pop2-content.bk-select-popover.link-existing-issue-popover {
   border-radius: 4px;
   box-shadow: none;
 
@@ -185,19 +182,19 @@
     }
   }
 
-  .issues-select-option {
+  .link-existing-issue-option {
     display: flex;
     flex: 1;
     align-items: center;
     overflow: hidden;
 
-    .issues-select-option-name {
+    .link-existing-issue-option-name {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
 
-    .issues-select-option-status {
+    .link-existing-issue-option-status {
       margin-left: 4px;
       color: #4e5e7a;
       white-space: nowrap;
@@ -206,7 +203,7 @@
     &.is-related {
       color: #c4c6cc;
 
-      .issues-select-option-status {
+      .link-existing-issue-option-status {
         color: #c4c6cc;
       }
     }
