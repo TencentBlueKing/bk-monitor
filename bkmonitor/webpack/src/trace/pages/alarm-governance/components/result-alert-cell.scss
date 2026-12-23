@@ -1,0 +1,69 @@
+.ag-result-alert-cell {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  line-height: 20px;
+
+  // 类型图标、spin 和空占位使用相同的尺寸。
+  .ag-result-alert-icon-slot {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+  }
+
+  .ag-result-alert-icon,
+  .ag-result-alert-spin {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+  }
+
+  .ag-result-alert-icon {
+    --icon-size: 12px;
+
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    font-size: var(--icon-size);
+    line-height: var(--icon-size);
+    color: #7b8ba8;
+    background: #edf1f7;
+    border-radius: 4px;
+  }
+
+  .ag-result-alert-text {
+    flex: 1 0 0;
+    min-width: 0;
+    padding: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    white-space: nowrap;
+    text-decoration: underline;
+    text-decoration-thickness: from-font;
+    text-decoration-skip-ink: none;
+    text-underline-position: from-font;
+    cursor: pointer;
+    background: none;
+    border: 0;
+
+    &:disabled {
+      color: #dcdee5;
+      cursor: not-allowed;
+    }
+
+    &:hover:not(:disabled) {
+      color: #3a84ff;
+    }
+  }
+}

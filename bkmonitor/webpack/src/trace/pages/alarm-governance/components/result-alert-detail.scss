@@ -1,0 +1,31 @@
+.ag-result-alert-detail {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  padding: 12px;
+  line-height: 20px;
+  color: #313238;
+  background: #fff;
+
+  .ag-result-detail-heading {
+    display: flex;
+    gap: 4px;
+    align-items: baseline;
+    overflow-wrap: anywhere;
+
+    > :first-child {
+      flex: none;
+    }
+  }
+
+  .promql-editor {
+    border: 0;
+
+    .monaco-editor {
+      --vscode-editor-background: #f5f7fa;
+      --vscode-editorGutter-background: #f5f7fa;
+    }
+  }
+}

@@ -23,6 +23,8 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+export type { ResultAlertContent, ResultAlertDetail, ResultAlertDetailsState } from './alert-content';
+export type { ResultAlertDTO, ResultAlertQueryDTO, ResultAlertSearchDTO } from './alert-content-api';
 export type {
   ActionDTO,
   ActionType,
@@ -33,9 +35,11 @@ export type {
   DebugAlertDTO,
   DebugGroupDTO,
   DispatchDTO,
-  DispatchResultDTO,
   DraftDTO,
   GroupDTO,
+  HistoryAlertDTO,
+  HistoryGroupDTO,
+  HistoryResultDTO,
   Method,
   NoiseScope,
   RuleDTO,
@@ -43,7 +47,16 @@ export type {
   SavedRuleDTO,
   SaveResultDTO,
 } from './api';
-export type { MatchRow, ResultGroup } from './matches';
+export type {
+  HistoryGroup,
+  HistoryResult,
+  HistoryRow,
+  HistorySample,
+  HistorySampleState,
+  MatchRow,
+  ResultGroup,
+  ResultRow,
+} from './matches';
 export type {
   Analysis,
   BatchKey,
@@ -66,6 +79,7 @@ export type {
   Translate,
   Upgrade,
 } from './models';
+export type { ResultAlertDetailsOptions, UseResultAlertDetailsReturn } from './result-alert-details';
 export type { DraftErrors, GroupErrors, RuleCellErrors, RuleErrors, SearchLabels } from './rules';
 export type { SaveContext, SaveEntry } from './save';
 export type { Access, GovernanceSource, MatchFields } from './source';

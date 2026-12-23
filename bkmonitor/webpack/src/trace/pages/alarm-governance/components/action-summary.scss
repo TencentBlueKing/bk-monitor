@@ -106,13 +106,21 @@
       @include severity.severity-colors;
 
       .ag-summary-severity-icon {
+        --icon-size: 16px;
+
         display: flex;
         align-items: center;
         justify-content: center;
-        width: 18px;
-        height: 18px;
-        font-size: 18px;
-        line-height: 18px;
+        width: var(--icon-size);
+        height: var(--icon-size);
+        font-size: var(--icon-size);
+        line-height: var(--icon-size);
+      }
+
+      &.level-1 {
+        .ag-summary-severity-icon {
+          --icon-size: 18px;
+        }
       }
     }
   }

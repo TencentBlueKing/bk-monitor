@@ -31,7 +31,7 @@ import { useI18n } from 'vue-i18n';
 
 import { useGovernanceStore } from '../store/governance';
 import { emptyAnalysis, parseTags, tagText } from '../transform';
-import { modeNames, modes, severityNames, toggleMode } from '../utils/rules';
+import { modeNames, modes, severityIcons, severityNames, toggleMode } from '../utils/rules';
 import RuleConditions from './rule-conditions';
 import RuleTagInput from './rule-tag-input';
 import { selectPopoverOptions, selectSlots } from './select-options';
@@ -428,11 +428,7 @@ export default defineComponent({
                     >
                       <span class={`ag-severity-option level-${level}`}>
                         <i
-                          class={[
-                            'icon-monitor',
-                            'ag-option-severity-icon',
-                            level === 1 ? 'icon-ERROR' : 'icon-mc-alarm-abnormal',
-                          ]}
+                          class={['icon-monitor', 'ag-option-severity-icon', severityIcons[level]]}
                           aria-hidden='true'
                         />
                         {t(severityNames[level])}

@@ -29,7 +29,7 @@ import { useI18n } from 'vue-i18n';
 
 import { useGovernanceStore } from '../store/governance';
 import { tagText } from '../transform';
-import { modeNames, severityNames } from '../utils/rules';
+import { modeNames, severityIcons, severityNames } from '../utils/rules';
 
 import type { Mode, Rule } from '../typings';
 
@@ -127,7 +127,7 @@ export default defineComponent({
             class={[
               'icon-monitor',
               'ag-summary-severity-icon',
-              rule.severity === 1 ? 'icon-ERROR' : 'icon-mc-alarm-abnormal',
+              severityIcons[rule.severity] ?? 'icon-mc-alarm-abnormal',
             ]}
             aria-hidden='true'
           />

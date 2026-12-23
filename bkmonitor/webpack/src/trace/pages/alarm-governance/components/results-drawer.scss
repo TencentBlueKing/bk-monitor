@@ -4,6 +4,22 @@
 .ag-results {
   @include drawer.drawer-frame;
 
+  // Sideslider 会在内容容器写入内联滚动样式。固定这段高度链，把滚动交给结果区。
+  .bk-modal-content {
+    height: calc(100% - 52px) !important;
+    overflow: hidden !important;
+    scrollbar-gutter: auto !important;
+
+    > div {
+      height: 100%;
+      vertical-align: top;
+    }
+  }
+
+  .bk-sideslider-content {
+    height: 100%;
+  }
+
   .ag-results-title {
     display: flex;
     gap: 8px;
@@ -25,6 +41,7 @@
   }
 
   .ag-results-body {
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     height: 100%;
@@ -358,9 +375,35 @@
       align-items: center;
     }
 
+    .ag-history-notices {
+      display: grid;
+      gap: 4px;
+      justify-items: start;
+      padding: 8px 12px;
+      margin-bottom: 12px;
+      line-height: 20px;
+      color: #8b5700;
+      background: #fff8e8;
+      border-radius: 4px;
+    }
+
     .ag-result-skeleton .trace-cell-skeleton {
       height: 42px;
     }
+  }
+}
+
+// 浮层内容挂载到 body，在抽屉滚动区外定位。
+.ag-result-alert-popover {
+  width: min(480px, calc(100vw - 24px));
+  max-height: min(480px, 60vh);
+  overflow: auto;
+
+  .ag-result-alert-popover-status {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 12px;
   }
 }
 

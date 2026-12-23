@@ -107,23 +107,17 @@ export interface ConditionDTO {
 
 /**
  * 调试预览中的告警样本
- * @description 携带命中动作、压制原因和分派结果，供结果列表与摘要统计使用
+ * @description 携带命中动作和压制信息，供结果列表与摘要统计使用
  */
 export interface DebugAlertDTO {
   /** 告警生效的动作类型列表；仅调整等级或标签时可为空 */
   action_types: ActionType[];
   /** 告警名称 */
   alert_name: string;
-  /** 样本的策略通知来源，不代表本次模拟选中的通知对象 */
-  assign_mode?: string[];
   /** 告警内容，可省略 */
   content?: string;
-  /** 服务端返回的最终分派裁决 */
-  dispatch_result?: DispatchResultDTO;
   /** 告警 ID */
   id: string;
-  /** 样本指标，部分数据仅提供指标 ID */
-  metrics?: { id: string; name?: string }[];
   /** 降噪方向列表 */
   noise_scopes?: NoiseScope[];
   /** 原始等级，用于等级未调整时回退 */
@@ -176,19 +170,6 @@ export interface DispatchDTO {
 }
 
 /**
- * 调试样本的最终分派裁决
- * @description 同一告警在不同规则行中的裁决相同，用于展示整条告警结果。
- */
-export interface DispatchResultDTO {
-  /** 合并后的 AI 配置，未配置时为 null */
-  ai_analysis?: AnalysisDTO | null;
-  /** 兼容没有降噪方向的旧全局阻断标识 */
-  noise?: boolean;
-  /** 实际拦截的方向 */
-  noise_scopes?: NoiseScope[];
-}
-
-/**
  * 调试和保存共用的整组草稿
  * @description 仅携带组及规则配置。调试请求另加采样参数，保存时补齐已存在的组 ID。
  */
@@ -233,6 +214,93 @@ export interface GroupDTO {
   /** 最近修改人，只读 */
   update_user?: null | string;
 }
+
+/** 建档时保存的单条历史命中证据。 */
+export interface HistoryAlertDTO {
+  /** 本条规则实际生效的动作。仅调整属性时可为空。 */
+  action_types: ActionType[];
+  /** 告警名称。 */
+  alert_name: string;
+  /** 等级或标签调整是否入选。false 表示未入选，缺省表示无证据或不适用。 */
+  attributes_selected?: boolean;
+  /** 告警描述文本。 */
+  content: string;
+  /** 告警中心的数据类型，旧响应可能缺失。 */
+  data_type?: null | string;
+  /** 当前告警的建档证据是否完整。 */
+  history_complete: boolean;
+  /** 告警 ID，保留字符串以免丢失大整数精度。 */
+  id: string;
+  /** 本条规则实际拦截的降噪方向。 */
+  noise_scopes: NoiseScope[];
+  /** 告警文档中的级别。 */
+  severity?: number;
+  /** 本条规则按动作记录的压制原因，可与生效动作并存。 */
+  suppressed_actions: Partial<Record<ActionType, string>>;
+  /** 本条规则未能拦截的降噪方向及对应原因。 */
+  suppressed_noise_scopes: Partial<Record<NoiseScope, string>>;
+  /** 告警发生时间，缺省取建档时间，单位为秒。 */
+  time: number;
+}
+
+/** 历史规则组。同一组 ID 的不同名称或优先级版本分别返回。 */
+export interface HistoryGroupDTO {
+  /** 组内各规则生效样本数之和，同一告警命中多条规则时可重复计入。 */
+  alerts_count: number;
+  /** 建档时的规则组 ID。 */
+  group_id: number;
+  /** 建档时的组名称，旧快照可能缺失。 */
+  group_name: null | string;
+  /** 建档时的组优先级，旧快照可能缺失。 */
+  priority: null | number;
+  /** 规则历史版本与各自的命中记录。 */
+  rules: HistoryRuleDTO[];
+}
+
+/** 查询窗口与结果完整性，用于区分完整空窗和部分结果。 */
+export interface HistoryMetaDTO {
+  /** 查询结束时间，单位为秒，不包含该时间点。 */
+  end_time: number;
+  /** 整个查询窗口的历史结果是否完整。 */
+  history_complete: boolean;
+  /** 历史数据缺失、检索失败或达到上限等原因码。 */
+  partial_reasons: string[];
+  /** 本次返回涉及的去重告警数，包含仅有压制或未知记录的告警。 */
+  returned_alert_count: number;
+  /** 进入候选集的去重告警数，先于规则组筛选统计。 */
+  scanned_alert_count: number;
+  /** 查询开始时间，单位为秒，包含该时间点。 */
+  start_time: number;
+  /** 是否因候选扫描或返回数量上限而截断。 */
+  truncated: boolean;
+}
+
+/** 公共请求客户端解包后的历史查询结果。 */
+export interface HistoryResultDTO {
+  /** 按历史配置版本归集的规则组。 */
+  groups: HistoryGroupDTO[];
+  /** 查询窗口、数量与完整性。 */
+  meta: HistoryMetaDTO;
+}
+
+/** 单个历史规则版本及对应的三类告警样本。 */
+export interface HistoryRuleDTO extends HistoryRuleSnapshot {
+  /** 至少有一项动作、降噪方向或属性调整生效的样本。 */
+  alerts: HistoryAlertDTO[];
+  /** 建档时所属的规则组 ID。 */
+  assign_group_id: number;
+  /** 规则快照缺失，仍可查看规则 ID 与样本。 */
+  history_missing?: boolean;
+  /** 建档时的规则 ID。同一 ID 可有多个历史版本。 */
+  id: number;
+  /** 有证据确认整条规则未生效的样本。 */
+  suppressed_alerts: HistoryAlertDTO[];
+  /** 证据不足以判定规则整体是否生效的样本。 */
+  unknown_alerts: HistoryAlertDTO[];
+}
+
+/** 建档时的规则展示配置。旧快照可能只包含部分字段。 */
+export type HistoryRuleSnapshot = Partial<Omit<SavedRuleDTO, 'assign_group_id' | 'id'>>;
 
 /**
  * 匹配操作符

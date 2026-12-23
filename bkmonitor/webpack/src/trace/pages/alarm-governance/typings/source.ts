@@ -24,6 +24,7 @@
  * IN THE SOFTWARE.
  */
 import type { SaveDraftDTO, SaveResultDTO } from './api';
+import type { HistoryResult } from './matches';
 import type { GroupData, Lookups, MatchGroup, Rule, RuleGroup, TimeWindow } from './models';
 import type { useMatchRuleFields } from '@/hooks/use-match-rule-fields';
 
@@ -42,8 +43,8 @@ export interface Access {
 
 /**
  * 告警治理的数据源接口
- * @description 声明权限、目录、预览、写入与回读所需的操作；
- * 未提供 history 时页面展示未接入提示，不能用当前规则调试代替历史
+ * @description 声明权限、目录、历史查询、调试预览、写入与回读所需的操作。
+ * `history` 读取建档时的历史命中快照，`debug` 根据当前配置或草稿试算。
  */
 export interface GovernanceSource {
   /** 可选的资源管理页入口地址，缺失时不展示跳转链接 */
@@ -60,8 +61,8 @@ export interface GovernanceSource {
   group: (id: number) => Promise<RuleGroup>;
   /** 查询规则组列表 */
   groups: () => Promise<RuleGroup[]>;
-  /** 查询历史命中结果，未实现时历史入口不可用 */
-  history?: (range: TimeWindow) => Promise<MatchGroup[]>;
+  /** 查询当前业务在秒级窗口内的建档快照与完整性。取消信号由抽屉按次管理。 */
+  history: (range: TimeWindow, signal: AbortSignal) => Promise<HistoryResult>;
   /** 查询下拉候选数据 */
   lookups: (teams: boolean) => Promise<Lookups>;
   /** 查询当前空间的权限集合 */
