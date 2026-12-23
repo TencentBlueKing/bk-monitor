@@ -12,7 +12,7 @@ import json
 
 from django.core.management.base import BaseCommand, CommandError
 
-from apm.core.metric_precalculation import describe_metric_precalculation, sync_metric_precalculation
+from apm.core.metric_rollup import describe_metric_rollup, sync_metric_rollup
 from apm.models import ApmApplication
 
 
@@ -28,8 +28,8 @@ class Command(BaseCommand):
         try:
             application = ApmApplication.get_application(bk_biz_id, app_name)
             if action != "status":
-                sync_metric_precalculation(application.pk, enabled=action == "request")
+                sync_metric_rollup(application.pk, enabled=action == "request")
                 application.refresh_from_db()
-            return json.dumps(describe_metric_precalculation(application))
+            return json.dumps(describe_metric_rollup(application))
         except ValueError as exc:
             raise CommandError(str(exc)) from exc

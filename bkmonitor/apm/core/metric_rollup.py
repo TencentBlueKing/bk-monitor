@@ -33,7 +33,7 @@ WITHOUT = ["callee_ip", "caller_ip", "instance"]
 
 
 def _should_enable(application: ApmApplication) -> bool:
-    return application.is_enabled_metric_precalculation and application.is_enabled and application.is_enabled_metric
+    return application.is_enabled_metric_rollup and application.is_enabled and application.is_enabled_metric
 
 
 def _data_id(application: ApmApplication) -> int | None:
@@ -125,9 +125,9 @@ def _set_tables(application: ApmApplication, data_id: int, enabled: bool) -> Non
         resource.metadata.modify_result_table(**identity, operator=operator, is_enable=enabled)
 
 
-def describe_metric_precalculation(application: ApmApplication) -> dict[str, bool]:
+def describe_metric_rollup(application: ApmApplication) -> dict[str, bool]:
     """仅当 Metadata 确认当前两张表的链路均已启用并发布时返回成功。"""
-    enabled = application.is_enabled_metric_precalculation
+    enabled = application.is_enabled_metric_rollup
     data_id = _data_id(application) if _should_enable(application) else None
     if not data_id:
         return {"enabled": enabled, "success": False}
@@ -150,18 +150,18 @@ def describe_metric_precalculation(application: ApmApplication) -> dict[str, boo
 
 
 @transaction.atomic(using=DATABASE_CONNECTION_NAME)
-def sync_metric_precalculation(application_id: int, enabled: bool | None = None) -> None:
+def sync_metric_rollup(application_id: int, enabled: bool | None = None) -> None:
     """按应用开关和指标启停状态，同步当前指标数据源的预计算配置。"""
     application = ApmApplication.objects.select_for_update().filter(pk=application_id).first()
     if not application:
         if enabled is None:
             return
         raise ValueError("应用不存在")
-    if not enabled and not application.is_enabled_metric_precalculation:
+    if not enabled and not application.is_enabled_metric_rollup:
         return
-    if enabled is not None and enabled != application.is_enabled_metric_precalculation:
-        application.is_enabled_metric_precalculation = enabled
-        application.save(update_fields=["is_enabled_metric_precalculation", "update_user", "update_time"])
+    if enabled is not None and enabled != application.is_enabled_metric_rollup:
+        application.is_enabled_metric_rollup = enabled
+        application.save(update_fields=["is_enabled_metric_rollup", "update_user", "update_time"])
 
     data_id = _data_id(application)
     if data_id:

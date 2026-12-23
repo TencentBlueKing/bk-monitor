@@ -23,7 +23,7 @@ pytestmark = pytest.mark.django_db(databases=["monitor_api", "default"])
 
 @pytest.fixture
 def application(mocker):
-    mocker.patch("apm.core.metric_precalculation.get_global_user", return_value="tester")
+    mocker.patch("apm.core.metric_rollup.get_global_user", return_value="tester")
     app = ApmApplication.objects.create(bk_biz_id=2, app_name="pay")
     MetricDataSource.objects.create(bk_biz_id=app.bk_biz_id, app_name=app.app_name, bk_data_id=123456)
     return app
@@ -32,7 +32,7 @@ def application(mocker):
 @pytest.fixture
 def metadata(mocker):
     api = mocker.Mock()
-    mocker.patch("apm.core.metric_precalculation.resource", new=mocker.Mock(metadata=api))
+    mocker.patch("apm.core.metric_rollup.resource", new=mocker.Mock(metadata=api))
     api.query_result_table_source.side_effect = ObjectDoesNotExist
     api.query_data_link_metadata.return_value = []
     api.query_data_source.return_value = {"result_table_list": []}
@@ -41,7 +41,7 @@ def metadata(mocker):
 
 def command(action, app):
     out = StringIO()
-    call_command("apm_metric_precalculation", action, bk_biz_id=app.bk_biz_id, app_name=app.app_name, stdout=out)
+    call_command("apm_metric_rollup", action, bk_biz_id=app.bk_biz_id, app_name=app.app_name, stdout=out)
     return json.loads(out.getvalue())
 
 
@@ -154,7 +154,7 @@ def test_conflicting_table_is_not_taken_over(application, metadata, tables):
         command("cancel", application)
     metadata.modify_result_table.assert_not_called()
     application.refresh_from_db()
-    assert application.is_enabled_metric_precalculation
+    assert application.is_enabled_metric_rollup
 
 
 def test_metric_lifecycle(application, metadata, tables, mocker, django_capture_on_commit_callbacks):
@@ -190,14 +190,14 @@ def test_new_application_saves_switch_before_metric_creation(mocker, enabled):
         "shared_datasource_types": [],
     }
     if enabled:
-        params["is_enabled_metric_precalculation"] = True
+        params["is_enabled_metric_rollup"] = True
     serializer = CreateApplicationResource.RequestSerializer(data=params)
     serializer.is_valid(raise_exception=True)
     mocker.patch("apm.resources.ApplicationHelper.get_default_storage_config", return_value={})
     CreateApplicationResource().perform_request({**serializer.validated_data, "bk_tenant_id": "system"})
     app = ApmApplication.get_application(2, "new")
     assert app.metric_datasource is None
-    assert app.is_enabled_metric_precalculation is enabled
+    assert app.is_enabled_metric_rollup is enabled
     assert command("status", app) == {"enabled": enabled, "success": False}
 
 
@@ -210,13 +210,13 @@ def test_reject_ambiguous_source_and_wrong_tenant(application):
     with pytest.raises(CommandError, match="租户"):
         command("request", application)
     application.refresh_from_db()
-    assert not application.is_enabled_metric_precalculation
+    assert not application.is_enabled_metric_rollup
 
 
 # AbstractRecordModel.delete 使用本地时间写入软删除时间。
 @pytest.mark.filterwarnings("ignore:DateTimeField ApmApplication.update_time received a naive datetime:RuntimeWarning")
-def test_disabled_precalculation_skips_metadata(application, metadata, mocker, django_capture_on_commit_callbacks):
-    tenant = mocker.patch("apm.core.metric_precalculation.bk_biz_id_to_bk_tenant_id")
+def test_disabled_rollup_skips_metadata(application, metadata, mocker, django_capture_on_commit_callbacks):
+    tenant = mocker.patch("apm.core.metric_rollup.bk_biz_id_to_bk_tenant_id")
     mocker.patch.object(MetricDataSource, "start")
     mocker.patch.object(MetricDataSource, "stop")
     with django_capture_on_commit_callbacks(using="monitor_api", execute=True):

@@ -7,7 +7,7 @@ class Migration(migrations.Migration):
     operations = [
         migrations.AddField(
             model_name="apmapplication",
-            name="is_enabled_metric_precalculation",
+            name="is_enabled_metric_rollup",
             field=models.BooleanField(default=False, verbose_name="是否开启指标预计算"),
         ),
     ]
