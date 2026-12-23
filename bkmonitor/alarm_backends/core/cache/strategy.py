@@ -1509,6 +1509,27 @@ return dropped
             )
 
     @classmethod
+    def mark_double_check_sum(cls, strategies: list[dict]):
+        """
+        给求和二次确认名单（DOUBLE_CHECK_SUM_STRATEGY_IDS）里的策略带上 double_check_sum=True。
+
+        检测端据此只用查询完整返回的数据检测这些策略；不在名单里的策略不带这个字段。
+        名单改动随下一次全量刷新生效。
+        """
+        configured = settings.DOUBLE_CHECK_SUM_STRATEGY_IDS or []
+        if isinstance(configured, str):
+            # 由环境变量配置时是逗号分隔的字符串
+            configured = configured.split(",")
+        elif not isinstance(configured, list | tuple | set):
+            # 管理后台只校验 JSON，可能存成单个值；只是不带这个字段，不影响写缓存
+            logger.error("mark double check sum strategies failed, reason=LIST_INVALID, value=%r", configured)
+            return
+        strategy_ids = {str(strategy_id).strip() for strategy_id in configured}
+        for strategy in strategies:
+            if str(strategy["id"]) in strategy_ids:
+                strategy["double_check_sum"] = True
+
+    @classmethod
     def refresh_strategy(cls, strategies: list[dict], old_groups=None):
         """
         刷新策略缓存
@@ -1526,6 +1547,7 @@ return dropped
         :param old_groups: 旧的策略分组信息，如果为None，则进行全量更新。否则进行增量更新，删除不在新策略中的旧分组
         """
         cls.add_source_identity(strategies)
+        cls.mark_double_check_sum(strategies)
 
         # 初始化策略分组缓存结构
         strategy_groups = defaultdict(lambda: defaultdict(list))
