@@ -10,10 +10,14 @@ specific language governing permissions and limitations under the License.
 
 from unittest.mock import PropertyMock
 
+import elasticsearch
+import elasticsearch5
+import elasticsearch6
 import pytest
 
 from kernel_api.resource.query import QueryEsResource
 from metadata.models import ESStorage, ResultTable
+from query_api.resources import GetEsDataResource
 
 TABLE_ID = "demo.events"
 OWN_INDICES = ["v2_demo_events_20260101_0", "v2_demo_events_20260101_1", "v2_demo_events_20260102_0"]
@@ -101,9 +105,7 @@ def test_query_es_merges_days_without_conflicts(es_storage, query_es, expected_t
     es_storage.es_client.cat.indices.assert_called_once_with(index="v2_demo_events_*", format="json")
     if expected_targets:
         assert result == {"hits": {"total": 1, "hits": []}}
-        es_storage.es_client.search.assert_called_once_with(
-            index=",".join(expected_targets), doc_type="_doc", body={"size": 0}
-        )
+        es_storage.es_client.search.assert_called_once_with(index=",".join(expected_targets), body={"size": 0})
     else:
         assert result == {"hits": {"total": 0, "hits": []}}
         es_storage.es_client.search.assert_not_called()
@@ -115,4 +117,21 @@ def test_default_external_query_keeps_original_target(es_storage, query_es):
     query_es()
 
     es_storage.es_client.cat.indices.assert_not_called()
-    es_storage.es_client.search.assert_called_once_with(index=f"{TABLE_ID}*", doc_type="_doc", body={"size": 0})
+    es_storage.es_client.search.assert_called_once_with(index=f"{TABLE_ID}*", body={"size": 0})
+
+
+@pytest.mark.parametrize(
+    ("version", "client"), [("5.4.0", elasticsearch5), ("6.8.0", elasticsearch6), ("9.0.0", elasticsearch)]
+)
+def test_search_path_has_no_document_type(version, client, mocker):
+    # ES 8 起 /<索引>/_doc/_search 是写入 ID 为 _search 的文档，查询只能走 /<索引>/_search
+    send = mocker.patch.object(client.Transport, "perform_request", return_value={"hits": {"total": 0, "hits": []}})
+
+    GetEsDataResource().request(
+        index_name="v2_demo_events",
+        index_names=OWN_INDICES[:1],
+        query_body={"size": 0},
+        datasource_info={"domain_name": "es.test", "port": 9200, "version": version, "auth_info": {}},
+    )
+
+    assert send.call_args.args[1] == f"/{OWN_INDICES[0]}/_search"
