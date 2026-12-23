@@ -46,15 +46,15 @@ def equal_filter(field: str, values: types.FilterValue) -> types.Filter:
     return {"key": field, "value": values, "operator": FilterOperator.EQUAL}
 
 
-def full_text_expression(item: types.Filter) -> str:
+def full_text_expression(values: types.FilterValue) -> str:
     """将全文条件渲染为无字段短语，查询和复制语句共用相同的转义与分组。"""
     phrases = []
-    for value in item["value"]:
-        escaped = str(value).replace("\\", "\\\\").replace('"', '\\"')
+    for value in values:
+        text = str(value).lower() if isinstance(value, bool) else str(value)
+        escaped = text.replace("\\", "\\\\").replace('"', '\\"')
         phrases.append(f'"{escaped}"')
-    relation = item.get("options", {}).get("group_relation", OperatorGroupRelation.OR)
-    separator = " AND " if relation == OperatorGroupRelation.AND else " OR "
-    return f"({separator.join(phrases)})" if len(phrases) > 1 else phrases[0]
+    expression = " OR ".join(phrases)
+    return f"({expression})" if len(phrases) > 1 else expression
 
 
 class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
@@ -208,10 +208,10 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
         field_filters = []
         expressions = []
         for item in filters or []:
-            if item["key"] == FULL_TEXT_KEY:
-                expressions.append(full_text_expression(item))
-            else:
+            if item["key"] != FULL_TEXT_KEY:
                 field_filters.append(item)
+            elif item["value"]:
+                expressions.append(full_text_expression(item["value"]))
         if expressions:
             # 已有查询可能含 OR，保留整个表达式的优先级。
             if query_string and query_string.strip() not in {"", "*"}:

@@ -13,7 +13,7 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
 from bkmonitor.utils.time_tools import TIME_ABBREVIATION_MATCH
-from rum_web.constants import FULL_TEXT_KEY, RumQueryMode, RumGroupName
+from rum_web.constants import RumQueryMode, RumGroupName
 from constants.apm import OperatorGroupRelation
 from constants.otel_query import EnabledStatisticsDimension, AggregatedMethod
 
@@ -42,21 +42,6 @@ class FilterSerializer(serializers.Serializer):
     value = serializers.ListSerializer(
         label=_("查询值"), child=FilterValueCharField(allow_blank=True, trim_whitespace=False), allow_empty=True
     )
-
-    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        if attrs["key"] != FULL_TEXT_KEY:
-            return attrs
-
-        # UI 选择器直接输入文本时使用 include，字段条件使用 like。
-        if attrs["operator"] not in {"like", "include"} or attrs["options"].get("is_wildcard"):
-            raise serializers.ValidationError(_("全文检索仅支持不带通配符的包含操作"))
-        # 转语句接口接受 JSON 原值，全文条件与存储查询统一按字符串处理。
-        field = FilterValueCharField(trim_whitespace=False)
-        values = [field.run_validation(value) for value in attrs["value"]]
-        if not values or any(not value.strip() for value in values):
-            raise serializers.ValidationError(_("全文检索内容不能为空"))
-        attrs["value"] = values
-        return attrs
 
 
 class QueryStringFilterSerializer(FilterSerializer):

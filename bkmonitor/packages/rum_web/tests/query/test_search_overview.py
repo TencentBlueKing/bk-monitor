@@ -154,6 +154,7 @@ def test_full_text_preserves_field_filters_and_query_grouping(mocker, applicatio
         {"key": "*", "operator": "like", "value": ["alpha", "beta"]},
         field,
         {"key": "*", "operator": "include", "value": ["gamma"]},
+        {"key": "*", "operator": "like", "value": []},
     ]
     request["query_string"] = "x:1 OR y:2"
     assert RumRecordsResource().request(request) == {"list": []}
@@ -166,41 +167,23 @@ def test_full_text_preserves_field_filters_and_query_grouping(mocker, applicatio
 
 
 @pytest.mark.parametrize(
-    "values,options,expected",
+    "operator,values,expected",
     [
-        (['a[id="b"]:nth-child(1) > c\\'], {}, r'"a[id=\"b\"]:nth-child(1) > c\\"'),
-        (["a OR b", "*?"], {"group_relation": "AND"}, '("a OR b" AND "*?")'),
-        ([True, 123], {}, '("true" OR "123")'),
-        (["0123456789abcdef"], {}, '"0123456789abcdef"'),
+        ("include", ['a[id="b"]:nth-child(1) > c\\'], r'"a[id=\"b\"]:nth-child(1) > c\\"'),
+        ("not_like", ["a OR b", "*?"], '("a OR b" OR "*?")'),
+        ("equal", [True, 123], '("true" OR "123")'),
+        ("contains match phrase", ["0123456789abcdef"], '"0123456789abcdef"'),
     ],
 )
-def test_full_text_search_and_copy_use_same_phrases(mocker, application, values, options, expected):
+def test_full_text_search_and_copy_use_same_phrases(mocker, application, operator, values, expected):
     execute = mocker.patch(
         "bkmonitor.data_source.unify_query.builder.QueryHelper.query", return_value=[{"_result_": 0}]
     )
-    filters = [{"key": "*", "operator": "include", "value": values, "options": options}]
+    filters = [{"key": "*", "operator": operator, "value": values}]
     request = {**REQUEST, "filters": filters, "query_string": "*"}
     assert RumTotalResource().request(request) == {"total": 0}
     assert execute.call_args.kwargs["query_body"]["query_configs"][0]["query_string"] == expected
     assert RumGenerateQueryStringResource().request(request) == expected
-
-
-@pytest.mark.parametrize("resource", [RumTotalResource, RumGenerateQueryStringResource])
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"operator": "not_like"},
-        {"options": {"is_wildcard": True}},
-        {"value": []},
-        {"value": ["  "]},
-        {"value": [{}]},
-    ],
-)
-def test_invalid_full_text_filters_rejected_before_query(application, resource, overrides):
-    item = {"key": "*", "operator": "like", "value": ["abc"], **overrides}
-    with pytest.raises(CustomException):
-        resource().request({**REQUEST, "filters": [item]})
-    application.assert_not_called()
 
 
 @pytest.mark.parametrize("mode,group_by", [("span", ["attributes.span_type"]), ("view", []), ("session", [])])

@@ -8,7 +8,7 @@
 
 | 参数名称     | 类型     | 必填 | 描述                     |
 |----------|--------|----|------------------------|
-| key      | String | 是  | 查询键                    |
+| key      | String | 是  | 查询键，`*` 表示全文检索，忽略 `operator` |
 | operator | String | 是  | 操作符                    |
 | value    | Array  | 是  | 查询值列表，支持字符串、数值和布尔值  |
 | options  | Object | 否  | 操作符选项，见 Filter.options |
@@ -21,16 +21,6 @@
 | group_relation | String  | 否  | 分组关系，枚举值：`AND` / `OR`，默认 `OR` |
 
 `virtual.*` 字段只支持 `equal`、`not_equal`，取值直接传列表或分析接口返回的字符串；`--` 是缺失成员占位符，前端无需拆分。具体可用操作符以 `view_config.fields[].supported_operations` 为准。
-
-#### 全文检索
-
-Span、View 和 Session 均支持在 `filters` 中传入 `key: "*"`。该键由检索接口识别，无需在 `view_config.fields` 中查找。
-
-- `operator` 使用 `like`，兼容 UI 选择器的 `include`。`value` 至少提供一项，每项均不能为空或纯空白。请传原文，后端统一转义反斜杠和双引号。
-- 每个值按无字段短语检索。匹配范围取决于索引和分词配置，`keyword` 字段通常需要完整值。不会自动补充首尾通配符，不支持 `is_wildcard: true`。
-- 同一条件的多个值按 `options.group_relation` 组合，默认 `OR`，可指定 `AND`。不同全文条件、普通字段过滤与已有的 `query_string` 之间取交集。
-
-例如，`{"key":"*","operator":"like","value":["alpha","beta"]}` 对应 `("alpha" OR "beta")`。普通字段仍按结构化条件过滤。
 
 ### 1.2 Hover
 
@@ -780,7 +770,7 @@ POST /rum/search/get_fields_option_values/
 
 POST /rum/search/generate_query_string/
 
-UI 模式切换到语句模式或复制查询语句时，将 `filters` 转成 `query_string`。全文条件按上述规则生成无字段短语，虚拟字段条件由后端展开为原始成员字段的查询表达式。
+UI 模式切换到语句模式或复制查询语句时，将 `filters` 转成 `query_string`。虚拟字段条件由后端展开为原始成员字段的查询表达式。
 
 #### 2.4.1 Request
 

@@ -584,7 +584,8 @@ class BaseRumLevelHandler:
         expressions: list[str] = []
         for f in filters:
             if f["key"] == FULL_TEXT_KEY:
-                expressions.append(full_text_expression(f))
+                if f["value"]:
+                    expressions.append(full_text_expression(f["value"]))
                 continue
             if f["key"] in self.query.virtual_fields:
                 expressions.append(self._virtual_query_string(self.query._build_filters([f])))
