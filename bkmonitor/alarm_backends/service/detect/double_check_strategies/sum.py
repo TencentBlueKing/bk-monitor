@@ -15,7 +15,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar
 
 import arrow
-from django.conf import settings
 from django.utils.translation import gettext as _lazy
 
 from alarm_backends.constants import STD_LOG_DT_FORMAT
@@ -30,6 +29,7 @@ from alarm_backends.service.detect.strategy import (
     HistoryPointFetcher,
     RangeRatioAlgorithmsCollection,
 )
+from bkmonitor.strategy.double_check import get_double_check_sum_strategy_ids
 from constants.data_source import DataSourceLabel, DataTypeLabel
 
 if TYPE_CHECKING:
@@ -39,26 +39,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def make_sure_strategy_ids_type(strategy_ids: str | list[str] | list[int]) -> list[int]:
-    """保证策略ID列表类型"""
-    # "1,2,3,4"
-    if isinstance(strategy_ids, str):
-        parts = strategy_ids.split(",")
-        return [int(x) for x in parts if x]
-
-    return [int(x) for x in strategy_ids]
-
-
-def get_default_strategy_ids():
-    """从 settings 中获取默认的策略ID白名单"""
-    return make_sure_strategy_ids_type(settings.DOUBLE_CHECK_SUM_STRATEGY_IDS)
-
-
 @dataclass
 class DoubleCheckSumStrategy(DoubleCheckStrategy):
     """针对Sum聚合的二次确认策略"""
 
-    match_strategy_ids: list[int] = field(default_factory=get_default_strategy_ids)
+    match_strategy_ids: list[int] = field(default_factory=get_double_check_sum_strategy_ids)
 
     name = "SUM"
     DOUBLE_CHECK_CONTEXT_VALUE = "SUSPECTED_MISSING_POINTS"

@@ -21,6 +21,7 @@ from alarm_backends.core.lock.service_lock import service_lock
 from alarm_backends.core.processor.base import BaseAbnormalPushProcessor
 from alarm_backends.core.storage.redis_cluster import get_node_by_strategy_id
 from alarm_backends.service.detect import DataPoint, acd_batch
+from bkmonitor.strategy.double_check import get_double_check_sum_strategy_ids
 from core.prometheus import metrics
 
 logger = logging.getLogger("detect")
@@ -220,7 +221,7 @@ class DetectProcess(BaseAbnormalPushProcessor):
         # 灰度入口提前（不再放到二次确认代码逻辑中）
         # 基于性能考虑，先将逻辑设置为：没配置灰度，则不开启二次确认。
         # 后续优化性能后，考虑默认开启全量二次确认。
-        if int(self.strategy_id) not in settings.DOUBLE_CHECK_SUM_STRATEGY_IDS:
+        if int(self.strategy_id) not in get_double_check_sum_strategy_ids():
             return
         logger.info(f"[detect] strategy({self.strategy_id}) item({item.id}) 开始异常二次确认流程")
         item.double_check(outputs=self.outputs[item.id])
