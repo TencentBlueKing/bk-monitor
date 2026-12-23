@@ -621,8 +621,11 @@ def _manage_es_storage(es_storage: models.ESStorage, skip_snapshot: RotationBatc
 
         # 结果表查询和前面的批量判断都可能耗时，实际跳过前再检查快照有效期。
         skipped_rotation = skip_snapshot is not None and not skip_snapshot.is_stale()
-        if not skipped_rotation:
-            if not es_storage.index_exist():
+        if skipped_rotation:
+            _, cleanup_candidates = es_storage.get_rotation_state_from_aliases(skip_snapshot.index_aliases)
+        else:
+            index_exists, cleanup_candidates = es_storage.get_rotation_state()
+            if not index_exists:
                 #   如果该table_id的index在es中不存在，说明要走初始化流程
                 logger.info(
                     "manage_es_storage:table_id->[%s] found no index in es,will create new one", es_storage.table_id
@@ -633,7 +636,9 @@ def _manage_es_storage(es_storage: models.ESStorage, skip_snapshot: RotationBatc
                 logger.info(
                     "manage_es_storage:table_id->[%s] found index in es,now try to update it", es_storage.table_id
                 )
-                es_storage.update_index_and_aliases(ahead_time=es_storage.slice_gap)
+                es_storage.update_index_and_aliases(
+                    ahead_time=es_storage.slice_gap, cleanup_candidates=cleanup_candidates
+                )
 
         # 创建快照
         logger.info("manage_es_storage:table_id->[%s] try to create snapshot", es_storage.table_id)
@@ -641,7 +646,7 @@ def _manage_es_storage(es_storage: models.ESStorage, skip_snapshot: RotationBatc
 
         # 清理过期的index
         logger.info("manage_es_storage:table_id->[%s] try to clean index", es_storage.table_id)
-        es_storage.clean_index_v2()
+        es_storage.clean_index_v2(cleanup_candidates=cleanup_candidates)
 
         # 清理历史ES集群中的过期Index
         logger.info("manage_es_storage:table_id->[%s] try to clean index in old es cluster", es_storage.table_id)

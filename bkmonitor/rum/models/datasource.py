@@ -129,6 +129,10 @@ class RumDataSourceConfigBase(models.Model):
             data_link_param = {}
             if RUM_KAFKA_CLUSTER_ID:
                 data_link_param["mq_cluster"] = RUM_KAFKA_CLUSTER_ID  # 从settings中获取
+            if isinstance(self, RumDataSource) and self._should_enable_bkdata_datalink(
+                table_id=self.result_table_id or self.table_id, bk_tenant_id=bk_tenant_id
+            ):
+                data_link_param["created_from"] = "bkdata"
             data_id_info = resource.metadata.create_data_id(
                 {
                     "bk_tenant_id": bk_tenant_id,

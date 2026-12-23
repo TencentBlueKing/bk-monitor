@@ -444,6 +444,9 @@ DB_DUPLICATE_ID = 1062
 # ES别名延迟过期时间
 ES_ALIAS_EXPIRED_DELAY_DAYS = 1
 
+# ES 5 的这些字段类型接受 include_in_all，但 mapping 里不返回，不能用来判断字段是否变化
+ES_TYPES_WITHOUT_INCLUDE_IN_ALL = ("boolean", "geo_point", "binary", "token_count")
+
 # 无rt表但需要注册gse的data_ids
 NEED_REFRESH_DATA_IDS = [1000, 1100000]
 

@@ -175,7 +175,21 @@ def test_check_rotation_batch_decisions(rotation, change, expected_skip, expecte
     assert result.reason == expected_reason
 
 
-def test_cross_day_alias_precreation_triggers_fallback(rotation):
+def test_previous_write_day_alias_triggers_fallback(rotation, settings):
+    storage, client, index = rotation
+    settings.ES_STORAGE_OFFSET_HOURS = 8
+    now = datetime.datetime(2001, 1, 2, 0, 5, tzinfo=datetime.UTC)
+    with patch.object(ESStorage, "now", new_callable=PropertyMock, return_value=now):
+        [(row, snapshot)] = iter_rotation_batches([storage])
+        result = check_rotation_batch(row, snapshot)
+
+    assert result.can_skip is False
+    assert result.reason == "write_alias_mismatch"
+    assert result.target_dates == ("20010101", "20010102", "20010103")
+
+
+def test_cross_day_alias_precreation_triggers_fallback(rotation, settings):
+    settings.ES_STORAGE_OFFSET_HOURS = 8
     storage, client, index = rotation
 
     # 跨日前（23:50）：20010102 与 20010103 别名均已存在 -> 可跳过
@@ -191,7 +205,7 @@ def test_cross_day_alias_precreation_triggers_fallback(rotation):
 
     assert result.can_skip is False
     assert result.reason == "write_alias_mismatch"
-    assert result.target_dates == ("20010103", "20010104")
+    assert result.target_dates == ("20010102", "20010103", "20010104")
 
 
 def test_es56_partial_404_with_new_table_preserves_healthy_tables(rotation):
@@ -282,7 +296,7 @@ def test_queries_are_shared_only_within_cluster_and_tenant(rotation):
 
 
 def _stub_lifecycle_methods(storage):
-    storage.index_exist = Mock(return_value=True)
+    storage.get_rotation_state = Mock(return_value=(True, set()))
     storage.create_index_and_aliases = Mock()
     storage.update_index_and_aliases = Mock()
     storage.create_snapshot = Mock()
@@ -310,9 +324,9 @@ def test_cluster_lock_off_mode_runs_original_flow_without_batch_queries(rotation
 
     mock_iter.assert_not_called()
     client.indices.stats.assert_not_called()
-    storage.index_exist.assert_called_once_with()
-    storage.update_index_and_aliases.assert_called_once_with(ahead_time=1440)
-    storage.clean_index_v2.assert_called_once_with()
+    storage.get_rotation_state.assert_called_once_with()
+    storage.update_index_and_aliases.assert_called_once_with(ahead_time=1440, cleanup_candidates=set())
+    storage.clean_index_v2.assert_called_once_with(cleanup_candidates=set())
     storage.reallocate_index.assert_called_once_with()
     sleep.assert_called_once_with(3)
 
@@ -339,18 +353,18 @@ def test_cluster_lock_skip_mode_skips_only_rotation_and_keeps_cleanup_and_sleep(
     tasks._manage_es_storage_with_cluster_lock([1, 2], cluster_id=1)
 
     # 健康表仅跳过轮转判断与写入，清理/冷热维护与原有节流完全保留
-    storage.index_exist.assert_not_called()
+    storage.get_rotation_state.assert_not_called()
     storage.update_index_and_aliases.assert_not_called()
     storage.create_snapshot.assert_called_once_with()
-    storage.clean_index_v2.assert_called_once_with()
+    storage.clean_index_v2.assert_called_once_with(cleanup_candidates={"v2_sample_logs_20010101_0"})
     storage.clean_history_es_index.assert_called_once_with()
     storage.clean_snapshot.assert_called_once_with()
     storage.reallocate_index.assert_called_once_with()
 
     # 信息缺失的表回退原流程
-    fallback.index_exist.assert_called_once_with()
-    fallback.update_index_and_aliases.assert_called_once_with(ahead_time=1440)
-    fallback.clean_index_v2.assert_called_once_with()
+    fallback.get_rotation_state.assert_called_once_with()
+    fallback.update_index_and_aliases.assert_called_once_with(ahead_time=1440, cleanup_candidates=set())
+    fallback.clean_index_v2.assert_called_once_with(cleanup_candidates=set())
     fallback.reallocate_index.assert_called_once_with()
     assert [call.args[0] for call in sleep.call_args_list] == [3, 3]
 
@@ -370,7 +384,7 @@ def test_skip_mode_lifecycle_error_does_not_count_as_skipped(rotation, mocker, e
 
     tasks._manage_es_storage_with_cluster_lock([1], cluster_id=1)
 
-    storage.index_exist.assert_not_called()
+    storage.get_rotation_state.assert_not_called()
     storage.create_snapshot.assert_called_once_with()
     summary = next(call for call in info_log.call_args_list if "would_skip->[%s]" in call.args[0])
     assert summary.args[4:6] == (1, 0)
@@ -396,9 +410,9 @@ def test_skip_mode_falls_back_if_snapshot_expires_during_result_table_query(rota
 
     tasks._manage_es_storage_with_cluster_lock([1], cluster_id=1)
 
-    storage.index_exist.assert_called_once_with()
-    storage.update_index_and_aliases.assert_called_once_with(ahead_time=storage.slice_gap)
-    storage.clean_index_v2.assert_called_once_with()
+    storage.get_rotation_state.assert_called_once_with()
+    storage.update_index_and_aliases.assert_called_once_with(ahead_time=storage.slice_gap, cleanup_candidates=set())
+    storage.clean_index_v2.assert_called_once_with(cleanup_candidates=set())
     summary = next(call for call in info_log.call_args_list if "would_skip->[%s]" in call.args[0])
     assert summary.args[4:6] == (1, 0)
 
@@ -426,7 +440,7 @@ def test_cluster_lock_shadow_mode_runs_original_flow_and_logs_divergences(rotati
     }
     batch_aliases = client.indices.get_alias.return_value
     if divergence_case == "index_missing":
-        storage.index_exist.return_value = False
+        storage.get_rotation_state.return_value = (False, set())
         storage.current_index_info = Mock(side_effect=elasticsearch5.NotFoundError(404, "index not found", {}))
     elif divergence_case == "live_alias_missing":
         storage.current_index_info = Mock(return_value=base_latest)
@@ -489,13 +503,13 @@ def test_cluster_lock_shadow_mode_runs_original_flow_and_logs_divergences(rotati
     tasks._manage_es_storage_with_cluster_lock([1], cluster_id=1)
 
     # 旁路模式无论是否发现分歧，都始终执行原流程与原节流
-    storage.index_exist.assert_called_once_with()
+    storage.get_rotation_state.assert_called_once_with()
     if divergence_case == "index_missing":
         storage.create_index_and_aliases.assert_called_once_with(1440)
         storage.update_index_and_aliases.assert_not_called()
     else:
-        storage.update_index_and_aliases.assert_called_once_with(ahead_time=1440)
-    storage.clean_index_v2.assert_called_once_with()
+        storage.update_index_and_aliases.assert_called_once_with(ahead_time=1440, cleanup_candidates=set())
+    storage.clean_index_v2.assert_called_once_with(cleanup_candidates=set())
     storage.reallocate_index.assert_called_once_with()
     sleep.assert_called_once_with(3)
 
@@ -598,9 +612,9 @@ def test_cluster_lock_rereads_batch_mode_at_batch_boundary(rotation, mocker):
 
     tasks._manage_es_storage_with_cluster_lock([1, 2], cluster_id=1)
 
-    first.index_exist.assert_not_called()
-    second.index_exist.assert_called_once_with()
-    second.update_index_and_aliases.assert_called_once_with(ahead_time=1440)
+    first.get_rotation_state.assert_not_called()
+    second.get_rotation_state.assert_called_once_with()
+    second.update_index_and_aliases.assert_called_once_with(ahead_time=1440, cleanup_candidates=set())
 
 
 def test_get_rotation_batch_mode_falls_back_to_off_on_settings_error(rotation, mocker):
@@ -627,8 +641,8 @@ def test_get_rotation_batch_mode_falls_back_to_off_on_settings_error(rotation, m
 
     tasks._manage_es_storage_with_cluster_lock([1], cluster_id=1)
 
-    storage.index_exist.assert_called_once_with()
-    storage.update_index_and_aliases.assert_called_once_with(ahead_time=1440)
+    storage.get_rotation_state.assert_called_once_with()
+    storage.update_index_and_aliases.assert_called_once_with(ahead_time=1440, cleanup_candidates=set())
 
 
 def test_cluster_lock_migrated_table_runs_original_flow_even_when_task_cluster_skips(rotation, mocker):
@@ -648,8 +662,8 @@ def test_cluster_lock_migrated_table_runs_original_flow_even_when_task_cluster_s
     tasks._manage_es_storage_with_cluster_lock([1], cluster_id=1)
 
     client.indices.stats.assert_not_called()
-    migrated.index_exist.assert_called_once_with()
-    migrated.update_index_and_aliases.assert_called_once_with(ahead_time=1440)
+    migrated.get_rotation_state.assert_called_once_with()
+    migrated.update_index_and_aliases.assert_called_once_with(ahead_time=1440, cleanup_candidates=set())
 
 
 def test_cluster_lock_shadow_mode_counts_verify_errors_separately(rotation, mocker):

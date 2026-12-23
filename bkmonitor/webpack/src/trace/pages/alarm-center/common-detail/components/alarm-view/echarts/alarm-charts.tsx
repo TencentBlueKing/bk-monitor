@@ -66,6 +66,39 @@ const FAILURE_VIEW_MONITOR_CHARTS_KEY = 'FailureViewMonitorCharts';
 const ANOMALY_COLOR = '#E71818';
 /** 事件散点图颜色 */
 const EVENT_SCATTER_COLOR = '#49C4CC';
+/** 沿用设计稿的当前、周、天配色顺序，加深主色以提高细线在告警时段底色上的对比度。 */
+const ALARM_SERIES_CURRENT_COLOR = '#C45A00';
+const ALARM_SERIES_WEEK_COMPARE_COLOR = '#6636D9';
+const ALARM_SERIES_DAY_COMPARE_COLOR = '#007A50';
+/** 其他对比偏移及同偏移多曲线备用色，避开主色、异常点、事件散点和告警等级色 */
+const ALARM_SERIES_EXTRA_COMPARE_COLORS = ['#689DF3', '#BA43A9', '#1F78C1', '#705DA0', '#CCA300'];
+
+/** 读取系列 time_offset，缺省视为 current，与告警图查询口径一致 */
+const getAlarmSeriesTimeOffset = (series: { raw_data?: { time_offset?: string }; time_offset?: string }) =>
+  series?.time_offset || series?.raw_data?.time_offset || 'current';
+
+/** 按设计稿语义解析当前/周/天对比的基准色，其他偏移返回空串以便继续错开 */
+const resolveAlarmSeriesBaseColor = (timeOffset: string) => {
+  if (timeOffset === 'current') return ALARM_SERIES_CURRENT_COLOR;
+  if (timeOffset === '1w' || timeOffset === '7d') return ALARM_SERIES_WEEK_COMPARE_COLOR;
+  if (timeOffset === '1d') return ALARM_SERIES_DAY_COMPARE_COLOR;
+  return '';
+};
+
+/** 同步曲线、点与图例颜色，避免只改色板下标导致图例仍走 COLOR_LIST */
+const applyAlarmSeriesColor = (
+  series: {
+    itemStyle?: { color?: string };
+    lineStyle?: { color?: string; type?: string; width?: number };
+  },
+  color: string
+) => ({
+  ...series,
+  color,
+  itemStyle: { ...(series.itemStyle ?? {}), color },
+  lineStyle: { ...(series.lineStyle ?? {}), color },
+});
+
 /** 告警产生图标配置 */
 const ALARM_ICON_CONFIG = {
   [AlertLevelEnum.FATAL]: {
@@ -528,14 +561,33 @@ export default defineComponent({
     };
 
     /**
-     * @description 图表series处理
+     * @description 事件散点和柱状图沿用各自的配色，指标曲线按 time_offset 分配颜色
      */
     const formatterSeries = seriesList => {
+      const usedOffsets = new Set<string>();
+      let extraColorIndex = 0;
+      const nextExtraColor = () => {
+        const color = ALARM_SERIES_EXTRA_COMPARE_COLORS[extraColorIndex % ALARM_SERIES_EXTRA_COMPARE_COLORS.length];
+        extraColorIndex += 1;
+        return color;
+      };
+
       return seriesList
         .map(series => {
-          if (series.time_offset === 'current') return formatterGraphQueryCurrentSeries(series);
           if (series.alias === 'alertEventTs') return formatterEventScatterSeries(series);
-          return series;
+
+          const timeOffset = getAlarmSeriesTimeOffset(series);
+          // 关联告警也会返回柱状图，不能占用同一偏移下首条折线的颜色。
+          if (series.type === 'bar') {
+            return timeOffset === 'current' ? formatterGraphQueryCurrentSeries(series) : series;
+          }
+
+          const baseColor = resolveAlarmSeriesBaseColor(timeOffset);
+          if (baseColor && !usedOffsets.has(timeOffset)) {
+            usedOffsets.add(timeOffset);
+            return applyAlarmSeriesColor(series, baseColor);
+          }
+          return applyAlarmSeriesColor(series, nextExtraColor());
         })
         .filter(Boolean);
     };

@@ -5,11 +5,11 @@ spec_version: 2
 release:
   # 发布版本号；
   # 资源配置更新，需更新此版本号才会发布资源版本，此版本号和 sdk 版本号一致，错误设置会影响调用方使用
-  version: 0.0.29
+  version: 0.0.31
   # 版本标题
-  title: "修正 MCP 工具的查询参数和操作确认要求"
+  title: "要求在 MCP 单次拨测前确认执行"
   # 版本描述
-  comment: "明确仪表盘写入确认参数位置，补齐日志提取操作确认要求，修正 APM 和自定义指标的查询参数。"
+  comment: "单次拨测会发起真实网络请求，统一 MCP 与独立拨测工具均需在用户确认后传入 confirm=true。"
 
 # 定义网关基本信息，用于命令 `sync_apigw_config`
 apigateway:

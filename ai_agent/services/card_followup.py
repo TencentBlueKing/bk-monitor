@@ -129,6 +129,7 @@ def resolve_recent_trace_targets(
 ) -> dict | None:
     """从紧邻的已完成助手消息中安全提取已绑定 alert_trace 卡片的合法定位标识（不含错误正文）。"""
     from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
+    from bkmonitor.iam import ActionEnum
     from kernel_api.unified_mcp.permissions import (
         authenticated_session_user,
         ensure_session_monitor_business_permission,
@@ -262,7 +263,7 @@ def resolve_recent_trace_targets(
         with inprocess_request_scope(user, biz_id) as request:
             authenticated_session_user(request, biz_id)
             if needs_incident_check:
-                ensure_session_monitor_business_permission(request, biz_id, ("view_incident",))
+                ensure_session_monitor_business_permission(request, biz_id, (ActionEnum.VIEW_BUSINESS.id,))
             if needs_alert_check:
                 tool = get_tool_registry().get("get_alert_info")
                 if tool is None:
@@ -378,6 +379,7 @@ def followup_time_range(context: dict) -> dict:
 
 def resolve_followup(ref: str, *, session_code: str, username: str, bk_biz_id) -> dict:
     from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
+    from bkmonitor.iam import ActionEnum
     from kernel_api.unified_mcp.permissions import (
         authenticated_session_user,
         ensure_session_monitor_business_permission,
@@ -413,7 +415,7 @@ def resolve_followup(ref: str, *, session_code: str, username: str, bk_biz_id) -
         authenticated_session_user(request, bk_biz_id)
         context.pop("requires_incident_view", None)
         if linked:
-            ensure_session_monitor_business_permission(request, bk_biz_id, ("view_incident",))
+            ensure_session_monitor_business_permission(request, bk_biz_id, (ActionEnum.VIEW_BUSINESS.id,))
         context.pop("requires_alert_view", None)
         if diagnosis or context.get("alert_id"):
             tool = get_tool_registry().get("get_alert_info")

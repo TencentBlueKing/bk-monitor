@@ -49,6 +49,29 @@ class IssuePriority:
     )
 
 
+class IssueSource:
+    """Issue 创建来源"""
+
+    AUTO = "auto"
+    MANUAL = "manual"
+
+    CHOICES = (
+        (AUTO, _("自动聚合")),
+        (MANUAL, _("人工跟进")),
+    )
+
+    LABELS = dict(CHOICES)
+
+
+class IssueFollowUpConstant:
+    """告警跟进与期限提醒常量"""
+
+    FOLLOWUP_API_VERSION = 1
+    DEFAULT_DEADLINE_OFFSET_SECONDS = 24 * 3600
+    PRE_REMIND_LEAD_SECONDS = 15 * 60
+    MANUAL_FINGERPRINT_PREFIX = "manual:"
+
+
 class IssueActivityType:
     CREATE = "create"
     COMMENT = "comment"
@@ -62,6 +85,9 @@ class IssueActivityType:
     SPLIT_FROM = "split_from"
     CREATE_TAPD = "create_tapd"
     TAPD_LINK = "tapd_link"
+    ALERT_LINK = "alert_link"
+    DEADLINE_CHANGE = "deadline_change"
+    SHIELD_CREATE = "shield_create"
 
     CHOICES = (
         (CREATE, _("创建")),
@@ -75,6 +101,9 @@ class IssueActivityType:
         (SPLIT_FROM, _("从主拆分")),
         (CREATE_TAPD, _("创建TAPD")),
         (TAPD_LINK, _("关联TAPD")),
+        (ALERT_LINK, _("关联告警")),
+        (DEADLINE_CHANGE, _("预期解决时间变更")),
+        (SHIELD_CREATE, _("创建屏蔽")),
     )
 
 

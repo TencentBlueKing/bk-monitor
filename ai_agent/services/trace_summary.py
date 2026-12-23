@@ -20,6 +20,7 @@ _DIAGNOSTIC_ATTR_KEYS = (
     "http.status_code",
     "http.response.status_code",
     "http.response.code",
+    "http.response.code_text",
     "http.response.message",
     "http.response.errors",
     "rpc.grpc.status_code",

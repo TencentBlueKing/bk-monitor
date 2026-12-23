@@ -25,6 +25,7 @@ pytestmark = pytest.mark.django_db(databases="__all__")
 
 CMD = "provision_api_auth_token"
 BK_BIZ_ID = 2
+DEFAULT_AS_CODE_NAME = f"{BK_BIZ_ID}_{AuthType.AsCode}"
 
 
 @override_settings(ROLE="api", ENABLE_MULTI_TENANT_MODE=False)
@@ -117,6 +118,99 @@ def test_business_token_creation_uses_model_database_transaction(mocker):
     )
 
     atomic.assert_called_once_with(using=database)
+
+
+def create_token(name, params=None, namespaces=(f"biz#{BK_BIZ_ID}",), token_type=AuthType.AsCode, is_deleted=False):
+    return ApiAuthToken.objects.create(
+        name=name,
+        type=token_type,
+        namespaces=list(namespaces),
+        params=params or {},
+        bk_tenant_id=DEFAULT_TENANT_ID,
+        is_deleted=is_deleted,
+    )
+
+
+def get_token(token_type=AuthType.AsCode):
+    return get_or_create_business_token(
+        bk_tenant_id=DEFAULT_TENANT_ID, bk_biz_id=BK_BIZ_ID, token_type=token_type, operator="operator"
+    )
+
+
+# 后台表单要求 params 非空但不限类型，普通令牌上可能填了非对象的值。
+@pytest.mark.parametrize("params", [{}, {"manage_bcs_rules": False}, 1])
+def test_business_gets_its_own_token_when_platform_token_is_newer(params):
+    business_token = create_token(DEFAULT_AS_CODE_NAME, params)
+    create_token("platform", {"manage_bcs_rules": True})
+
+    assert get_token() == (business_token, False)
+
+
+@pytest.mark.parametrize(
+    "existing_tokens",
+    [
+        [{"name": "platform", "params": {"manage_bcs_rules": True}}],
+        [{"name": "platform", "namespaces": [f"biz#{BK_BIZ_ID}", "biz#all"]}],
+        # 直接在业务原有的令牌上授权，默认名称仍被占用。
+        [{"name": DEFAULT_AS_CODE_NAME, "params": {"manage_bcs_rules": True}}],
+        [
+            {"name": DEFAULT_AS_CODE_NAME, "params": {"manage_bcs_rules": True}},
+            {"name": f"{DEFAULT_AS_CODE_NAME}_2", "params": {"manage_bcs_rules": True}},
+        ],
+        # 业务原有的令牌已撤回，软删除的记录仍占着默认名称。
+        [
+            {"name": DEFAULT_AS_CODE_NAME, "is_deleted": True},
+            {"name": "platform", "params": {"manage_bcs_rules": True}},
+        ],
+    ],
+)
+def test_business_token_is_created_when_only_platform_tokens_are_available(existing_tokens):
+    existing_ids = {create_token(**token).pk for token in existing_tokens}
+
+    auth_token, created = get_token()
+
+    assert created is True
+    assert auth_token.pk not in existing_ids
+    assert (auth_token.namespaces, auth_token.params) == ([f"biz#{BK_BIZ_ID}"], {})
+    assert auth_token.create_user == "operator"
+    assert get_token() == (auth_token, False)
+
+
+@pytest.mark.parametrize("token_type", [AuthType.AsCode, AuthType.Grafana])
+def test_revoked_token_does_not_block_a_new_one(token_type):
+    revoked_token = create_token(f"{BK_BIZ_ID}_{token_type}", token_type=token_type, is_deleted=True)
+
+    auth_token, created = get_token(token_type)
+
+    assert created is True
+    assert auth_token.token != revoked_token.token
+    assert get_token(token_type) == (auth_token, False)
+
+
+def test_unique_conflict_does_not_fall_back_to_platform_token(mocker):
+    business_token = create_token(DEFAULT_AS_CODE_NAME)
+    platform_token = create_token("platform", {"manage_bcs_rules": True})
+    # 首次查询时并发请求还没提交，创建时才撞上同名令牌。
+    before = ApiAuthToken.objects.filter(pk=platform_token.pk)
+    after = ApiAuthToken.objects.filter(pk__in=[business_token.pk, platform_token.pk])
+    mocker.patch.object(ApiAuthToken.objects, "filter", side_effect=[before, after])
+
+    assert get_token() == (business_token, False)
+
+
+def test_integrity_error_not_caused_by_name_is_raised(mocker):
+    create_token("platform", {"manage_bcs_rules": True})
+    mocker.patch.object(ApiAuthToken.objects, "create", side_effect=[IntegrityError("other constraint")])
+
+    with pytest.raises(IntegrityError, match="other constraint"):
+        get_token()
+
+
+def test_other_token_types_keep_returning_the_latest_match():
+    create_token("first", token_type=AuthType.Grafana)
+    latest = create_token("latest", namespaces=[f"biz#{BK_BIZ_ID}", "biz#all"], token_type=AuthType.Grafana)
+
+    assert get_token(AuthType.Grafana) == (latest, False)
 
 
 @override_settings(ROLE="api", ENABLE_MULTI_TENANT_MODE=False)

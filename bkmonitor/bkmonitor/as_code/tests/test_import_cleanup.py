@@ -81,6 +81,8 @@ def test_import_cleanup_preserves_saved_and_unchanged_resources(monkeypatch, non
 
     # 转换阶段只返回需要保存的记录；hash 未变化的记录不会返回。
     strategy = Mock(id=resources["rule"]["saved"].pk)
+    # Mock(name=...) 设置的是 mock 自身的名称，策略名需要单独赋值。
+    strategy.name = resources["rule"]["saved"].name
     monkeypatch.setattr(parse, "convert_rules", Mock(return_value=[make_record(strategy)]))
     for kind, converter in [("notice", "convert_notices"), ("action", "convert_actions")]:
         serializer = Mock(instance=resources[kind]["saved"])

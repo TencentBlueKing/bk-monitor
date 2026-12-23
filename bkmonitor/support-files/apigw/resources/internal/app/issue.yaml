@@ -20,3 +20,57 @@ paths:
           userVerifiedRequired: false
           resourcePermissionRequired: true
         descriptionEn: regenerate issue llm title
+  /app/issue/create_from_alert/:
+    post:
+      operationId: issue_create_from_alert
+      description: 从告警人工新建 Issue（写入 ES 文档、初始化活动日志，不触发 AI 分析）
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/issue/create_from_alert/
+          matchSubpath: false
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: false
+          resourcePermissionRequired: true
+        descriptionEn: create issue from alert
+  /app/issue/update_deadline/:
+    post:
+      operationId: issue_update_deadline
+      description: 更新 Issue 预期解决时间并写入 DEADLINE_CHANGE 活动日志
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/issue/update_deadline/
+          matchSubpath: false
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: false
+          resourcePermissionRequired: true
+        descriptionEn: update issue expected resolve time
+  /app/issue/evaluate_shield_coverage/:
+    post:
+      operationId: issue_evaluate_shield_coverage
+      description: 评估 Issue 关联告警集合在业务生效屏蔽规则下的真实覆盖状态
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/issue/evaluate_shield_coverage/
+          matchSubpath: false
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: false
+          resourcePermissionRequired: true
+        descriptionEn: evaluate issue alert shield coverage

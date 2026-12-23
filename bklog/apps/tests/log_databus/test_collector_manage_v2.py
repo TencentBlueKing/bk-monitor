@@ -22,18 +22,22 @@ the project delivered to anyone in the future.
 from unittest.mock import patch
 
 import arrow
-from django.test import TestCase
+from django.db import connection
+from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils.translation import override
 
 from bkm_space.define import Space, SpaceTypeEnum
 from apps.exceptions import ValidationError
-from apps.log_databus.constants import CollectorSourceEnum
+from apps.log_databus.constants import CollectStatus, CollectorSourceEnum
+from apps.log_databus.handlers.collector import CollectorHandler
 from apps.log_databus.handlers.collector_handler.log import LogCollectorHandler
 from apps.log_databus.models import CollectorConfig
 from apps.log_databus.serializers import LogCollectorSerializer
+from apps.log_search.constants import InnerTag
 from apps.log_search.handlers.index_set import IndexSetHandler
-from apps.log_search.models import LogIndexSet, LogIndexSetData, Scenario
-from apps.utils.local import set_local_param
+from apps.log_search.models import IndexSetTag, LogIndexSet, LogIndexSetData, Scenario, TAG_TYPE_INNER
+from apps.utils.local import get_local_param, set_local_param
 
 # 当前空间为 bkcc 业务空间（"大"的一方）
 CURRENT_SPACE_UID = "bkcc__2"
@@ -607,7 +611,7 @@ class TestLogCollectorHandlerRelatedSpaces(TestCase):
         )
 
         time_value = "2025-02-01 12:30:45+0800"
-        timestamp = arrow.get(time_value[:19], "YYYY-MM-DD HH:mm:ss").int_timestamp
+        timestamp = arrow.get("2025-02-01T04:30:45Z").int_timestamp
         self.assertEqual(
             LogCollectorHandler._field_sort_key(
                 {"updated_at": time_value, "index_set_id": 5}, "updated_at", descending=False
@@ -1386,3 +1390,444 @@ class TestLogCollectorHandlerRelatedSpaces(TestCase):
 
         matched_item = next(item for item in result["list"] if item["index_set_id"] == index_set.index_set_id)
         self.assertEqual(matched_item["bk_data_name"], "2_bkbase.second,2_bkbase.first")
+
+    def test_serializer_accepts_exclude_terminated(self):
+        default_serializer = LogCollectorSerializer(
+            data={"space_uid": CURRENT_SPACE_UID, "page": PAGE, "pagesize": PAGESIZE}
+        )
+        self.assertTrue(default_serializer.is_valid(), default_serializer.errors)
+        self.assertFalse(default_serializer.validated_data["exclude_terminated"])
+
+        enabled_serializer = LogCollectorSerializer(
+            data={
+                "space_uid": CURRENT_SPACE_UID,
+                "page": PAGE,
+                "pagesize": PAGESIZE,
+                "exclude_terminated": True,
+            }
+        )
+        self.assertTrue(enabled_serializer.is_valid(), enabled_serializer.errors)
+        self.assertTrue(enabled_serializer.validated_data["exclude_terminated"])
+
+    def test_exclude_terminated_filters_in_db_without_subscription_status_rpc(self):
+        terminated_collector = CollectorConfig.objects.create(
+            collector_config_name="停用采集项",
+            collector_config_name_en="terminated_collector",
+            bk_biz_id=CURRENT_BK_BIZ_ID,
+            collector_scenario_id="row",
+            category_id="os",
+            is_active=False,
+        )
+        active_index_set = LogIndexSet.objects.create(
+            index_set_name="启用索引集",
+            space_uid=CURRENT_SPACE_UID,
+            scenario_id=Scenario.BKDATA,
+            is_active=True,
+        )
+        terminated_index_set = LogIndexSet.objects.create(
+            index_set_name="停用索引集",
+            space_uid=CURRENT_SPACE_UID,
+            scenario_id=Scenario.BKDATA,
+            is_active=False,
+        )
+
+        with patch.object(LogCollectorHandler, "get_collector_subscription_status") as mock_status:
+            result = LogCollectorHandler(CURRENT_SPACE_UID).get_log_collectors(
+                {
+                    "space_uid": CURRENT_SPACE_UID,
+                    "page": PAGE,
+                    "pagesize": PAGESIZE,
+                    "conditions": [],
+                    "exclude_terminated": True,
+                }
+            )
+
+        mock_status.assert_not_called()
+        returned_collector_ids = {item["collector_config_id"] for item in self._collectors_from_result(result)}
+        returned_index_set_ids = {item["index_set_id"] for item in result["list"] if item.get("index_set_id")}
+        self.assertIn(self.current_collector.pk, returned_collector_ids)
+        self.assertNotIn(terminated_collector.pk, returned_collector_ids)
+        self.assertIn(active_index_set.index_set_id, returned_index_set_ids)
+        self.assertNotIn(terminated_index_set.index_set_id, returned_index_set_ids)
+
+    def test_exclude_not_data_prunes_before_enrichment(self):
+        no_data_tag_id = str(IndexSetTag.get_tag_id(InnerTag.NO_DATA.value, tag_type=TAG_TYPE_INNER))
+        no_data_index_set = LogIndexSet.objects.create(
+            index_set_name="无数据采集索引集",
+            space_uid=CURRENT_SPACE_UID,
+            scenario_id=Scenario.LOG,
+            tag_ids=[no_data_tag_id],
+        )
+        no_data_collector = CollectorConfig.objects.create(
+            collector_config_name="无数据采集项",
+            collector_config_name_en="no_data_collector",
+            bk_biz_id=CURRENT_BK_BIZ_ID,
+            collector_scenario_id="row",
+            category_id="os",
+            index_set_id=no_data_index_set.index_set_id,
+            is_active=True,
+        )
+
+        enriched_collector_ids = []
+
+        def spy_add_cluster_info(data):
+            enriched_collector_ids.extend(item["collector_config_id"] for item in data)
+            return data
+
+        with patch(
+            "apps.log_databus.handlers.collector_handler.log.CollectorHandler.add_cluster_info",
+            side_effect=spy_add_cluster_info,
+        ):
+            result = LogCollectorHandler(CURRENT_SPACE_UID).get_log_collectors(
+                {
+                    "space_uid": CURRENT_SPACE_UID,
+                    "page": PAGE,
+                    "pagesize": PAGESIZE,
+                    "conditions": [],
+                    "exclude_not_data": True,
+                }
+            )
+
+        returned_collector_ids = {item["collector_config_id"] for item in self._collectors_from_result(result)}
+        self.assertIn(self.current_collector.pk, returned_collector_ids)
+        self.assertNotIn(no_data_collector.pk, returned_collector_ids)
+        self.assertNotIn(no_data_collector.pk, enriched_collector_ids)
+
+    def test_deferred_enrichment_only_enriches_current_page_items(self):
+        extra_collector = CollectorConfig.objects.create(
+            collector_config_name="额外采集项",
+            collector_config_name_en="extra_collector",
+            bk_biz_id=CURRENT_BK_BIZ_ID,
+            collector_scenario_id="row",
+            category_id="os",
+            is_active=True,
+        )
+        self._setup_related_space_mocks()
+
+        cluster_batch_sizes = []
+        tags_batch_sizes = []
+
+        def spy_add_cluster_info(data):
+            cluster_batch_sizes.append(len(data))
+            return data
+
+        def spy_add_tags_info(data):
+            tags_batch_sizes.append(len(data))
+            return data
+
+        with (
+            patch(
+                "apps.log_databus.handlers.collector_handler.log.CollectorHandler.add_cluster_info",
+                side_effect=spy_add_cluster_info,
+            ),
+            patch(
+                "apps.log_databus.handlers.collector_handler.log.CollectorHandler.add_tags_info",
+                side_effect=spy_add_tags_info,
+            ),
+        ):
+            result = LogCollectorHandler(CURRENT_SPACE_UID).get_log_collectors(
+                {
+                    "space_uid": CURRENT_SPACE_UID,
+                    "page": 1,
+                    "pagesize": 1,
+                    "conditions": [],
+                    "include_related_spaces": True,
+                    "ordering": "-updated_at",
+                }
+            )
+
+        self.assertEqual(result["total"], 3)
+        self.assertEqual(len(result["list"]), 1)
+        self.assertEqual(cluster_batch_sizes, [1])
+        self.assertEqual(tags_batch_sizes, [1])
+        self.assertIn(
+            result["list"][0]["collector_config_id"],
+            {self.current_collector.pk, self.related_collector.pk, extra_collector.pk},
+        )
+
+    def test_deferred_enrichment_preserves_tag_filter_before_pagination(self):
+        custom_tag = IndexSetTag.objects.create(name="custom_perf_tag", color="blue")
+        tagged_index_set = LogIndexSet.objects.create(
+            index_set_name="带标签采集索引集",
+            space_uid=CURRENT_SPACE_UID,
+            scenario_id=Scenario.LOG,
+            tag_ids=[str(custom_tag.tag_id)],
+        )
+        tagged_collector = CollectorConfig.objects.create(
+            collector_config_name="带标签采集项",
+            collector_config_name_en="tagged_collector",
+            bk_biz_id=CURRENT_BK_BIZ_ID,
+            collector_scenario_id="row",
+            category_id="os",
+            index_set_id=tagged_index_set.index_set_id,
+            is_active=True,
+        )
+
+        result = LogCollectorHandler(CURRENT_SPACE_UID).get_log_collectors(
+            {
+                "space_uid": CURRENT_SPACE_UID,
+                "page": 1,
+                "pagesize": 10,
+                "conditions": [{"key": "tags", "value": [custom_tag.tag_id]}],
+            }
+        )
+
+        self.assertEqual(result["total"], 1)
+        self.assertEqual([item["collector_config_id"] for item in result["list"]], [tagged_collector.pk])
+
+    def test_clean_terminated_avoids_n_plus_one_queries(self):
+        inactive_1 = CollectorConfig.objects.create(
+            collector_config_name="停用1",
+            collector_config_name_en="inactive_1",
+            bk_biz_id=CURRENT_BK_BIZ_ID,
+            collector_scenario_id="row",
+            category_id="os",
+            is_active=False,
+        )
+        inactive_2 = CollectorConfig.objects.create(
+            collector_config_name="停用2",
+            collector_config_name_en="inactive_2",
+            bk_biz_id=CURRENT_BK_BIZ_ID,
+            collector_scenario_id="row",
+            category_id="os",
+            is_active=False,
+        )
+
+        # Standalone call: 1 batch SQL query regardless of item count
+        raw_items = [
+            {"collector_id": self.current_collector.pk, "status": CollectStatus.SUCCESS, "status_name": "SUCCESS"},
+            {"collector_id": inactive_1.pk, "status": CollectStatus.SUCCESS, "status_name": "SUCCESS"},
+            {"collector_id": inactive_2.pk, "status": CollectStatus.RUNNING, "status_name": "RUNNING"},
+        ]
+        with self.assertNumQueries(1):
+            cleaned = CollectorHandler._clean_terminated(raw_items)
+
+        status_by_id = {item["collector_id"]: item["status"] for item in cleaned}
+        self.assertEqual(status_by_id[self.current_collector.pk], CollectStatus.SUCCESS)
+        self.assertEqual(status_by_id[inactive_1.pk], CollectStatus.TERMINATED)
+        self.assertEqual(status_by_id[inactive_2.pk], CollectStatus.RUNNING)
+
+        self.assertNotIn("is_active", cleaned[0])
+        CollectorConfig.objects.filter(pk=inactive_2.pk).update(is_deleted=True)
+        with self.assertNumQueries(1):
+            self.assertEqual(
+                CollectorHandler._clean_terminated([{"collector_id": inactive_2.pk, "status": CollectStatus.RUNNING}]),
+                [],
+            )
+        with self.assertNumQueries(0):
+            self.assertEqual(CollectorHandler._clean_terminated([]), [])
+
+    def test_status_uses_active_flag_after_subscription_query(self):
+        stopping, starting = self.current_collector, self.related_collector
+        CollectorConfig.objects.filter(pk=starting.pk).update(is_active=False)
+
+        def finish_query(return_exception):
+            CollectorConfig.objects.filter(pk=stopping.pk).update(is_active=False)
+            CollectorConfig.objects.filter(pk=starting.pk).update(is_active=True)
+            return {
+                obj.subscription_id: [
+                    {
+                        "subscription_id": obj.subscription_id,
+                        "instances": 1,
+                        "status": [{"status": CollectStatus.SUCCESS, "count": 1}],
+                    }
+                ]
+                for obj in (stopping, starting)
+            }
+
+        with patch("apps.log_databus.handlers.collector.base.MultiExecuteFunc.run", side_effect=finish_query):
+            result = CollectorHandler().get_subscription_status_by_list([stopping.pk, starting.pk])
+        self.assertEqual(
+            {item["collector_id"]: item["status"] for item in result},
+            {stopping.pk: CollectStatus.TERMINATED, starting.pk: CollectStatus.SUCCESS},
+        )
+
+    def test_status_filter_uses_live_collectors_after_subscription_query(self):
+        collector = self.current_collector
+        qs = CollectorConfig.objects.filter(pk=collector.pk)
+
+        def list_during_change(change, status, exclude_terminated=False):
+            def finish_query(return_exception):
+                qs.update(**change)
+                return {
+                    collector.subscription_id: [
+                        {
+                            "subscription_id": collector.subscription_id,
+                            "instances": 1,
+                            "status": [{"status": CollectStatus.SUCCESS, "count": 1}],
+                        }
+                    ]
+                }
+
+            with patch("apps.log_databus.handlers.collector.base.MultiExecuteFunc.run", side_effect=finish_query):
+                return LogCollectorHandler(CURRENT_SPACE_UID).get_log_collectors(
+                    {
+                        "page": 1,
+                        "pagesize": 1,
+                        "conditions": [{"key": "status", "value": [status]}],
+                        "exclude_terminated": exclude_terminated,
+                    }
+                )
+
+        stopped = list_during_change({"is_active": False}, "terminated")
+        self.assertFalse(stopped["list"][0]["is_active"])
+        started = list_during_change({"is_active": True}, "success")
+        self.assertTrue(started["list"][0]["is_active"])
+        excluded = list_during_change({"is_active": False}, "terminated", exclude_terminated=True)
+        self.assertEqual(excluded, {"total": 0, "list": []})
+        qs.update(is_active=True)
+        deleted = list_during_change({"is_active": False, "is_deleted": True}, "success")
+        self.assertEqual(deleted, {"total": 0, "list": []})
+
+    def test_bkdata_enum_queries_shared_table_once(self):
+        for name in ("first", "second"):
+            index_set = LogIndexSet.objects.create(
+                index_set_name=name, space_uid=CURRENT_SPACE_UID, scenario_id=Scenario.BKDATA
+            )
+            LogIndexSetData.objects.create(index_set_id=index_set.pk, result_table_id="shared")
+
+        storage = {"es": {"storage_cluster": {"cluster_name": "cluster"}}}
+        with patch("apps.api.BkDataMetaApi.result_tables.storages", return_value=storage) as fetch:
+            names = LogCollectorHandler(CURRENT_SPACE_UID).get_bkdata_cluster_names()
+        self.assertEqual(names, {"cluster"})
+        fetch.assert_called_once_with({"result_table_id": "shared"})
+
+
+class TestCollectorTagFiltering(TestCase):
+    def setUp(self):
+        self.addCleanup(set_local_param, "time_zone", get_local_param("time_zone"))
+        set_local_param("time_zone", "UTC")
+        self.tag = IndexSetTag.objects.create(name="sample")
+        self.index_set = LogIndexSet.objects.create(
+            index_set_name="source", space_uid=CURRENT_SPACE_UID, scenario_id=Scenario.LOG, tag_ids=[str(self.tag.pk)]
+        )
+        self.collector = CollectorConfig.objects.create(
+            collector_config_name="sample",
+            collector_scenario_id="row",
+            bk_biz_id=CURRENT_BK_BIZ_ID,
+            category_id="os",
+            index_set_id=self.index_set.pk,
+        )
+        self.handler = LogCollectorHandler(CURRENT_SPACE_UID)
+
+    def test_first_no_data_tag_created_during_request_only_affects_next_page_load(self):
+        IndexSetTag.objects.filter(name=InnerTag.NO_DATA.value, tag_type=TAG_TYPE_INNER).delete()
+
+        def mark_no_data(**kwargs):
+            LogIndexSet.set_tag(self.index_set.pk, InnerTag.NO_DATA.value)
+            return {}
+
+        params = {"page": 1, "pagesize": 1, "exclude_not_data": True}
+        with patch.object(CollectorHandler, "bulk_cluster_infos", side_effect=mark_no_data):
+            result = self.handler.get_log_collectors(params)
+        self.assertEqual([tag["tag_id"] for tag in result["list"][0]["tags"]], [self.tag.pk])
+        self.assertEqual(self.handler.get_log_collectors(params), {"total": 0, "list": []})
+
+    @patch.object(IndexSetHandler, "get_cluster_map", return_value={})
+    def test_first_tag_applies_to_independent_index_set_loaded_after_cluster_lookup(self, _cluster_map):
+        independent = LogIndexSet.objects.create(
+            index_set_name="independent", space_uid=CURRENT_SPACE_UID, scenario_id=Scenario.ES
+        )
+        IndexSetTag.objects.filter(name=InnerTag.NO_DATA.value, tag_type=TAG_TYPE_INNER).delete()
+
+        def mark_independent(**kwargs):
+            LogIndexSet.set_tag(independent.pk, InnerTag.NO_DATA.value)
+            return {}
+
+        with patch.object(CollectorHandler, "bulk_cluster_infos", side_effect=mark_independent):
+            result = self.handler.get_log_collectors(
+                {"page": 1, "pagesize": 10, "ordering": "retention", "exclude_not_data": True}
+            )
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["list"][0]["collector_config_id"], self.collector.pk)
+
+    @patch.object(IndexSetHandler, "get_cluster_map", return_value={})
+    def test_tag_membership_is_consistent_during_cluster_lookup(self, _cluster_map):
+        IndexSetTag.get_tag_id(InnerTag.NO_DATA.value, tag_type=TAG_TYPE_INNER)
+
+        def change_tags(**kwargs):
+            LogIndexSet.set_tag(self.index_set.pk, InnerTag.NO_DATA.value)
+            LogIndexSet.delete_tag(self.index_set.pk, self.tag.pk)
+            return {}
+
+        for ordering in ("name", "retention"):
+            with self.subTest(ordering=ordering):
+                LogIndexSet.objects.filter(pk=self.index_set.pk).update(tag_ids=[str(self.tag.pk)])
+                params = {
+                    "page": 1,
+                    "pagesize": 1,
+                    "ordering": ordering,
+                    "exclude_not_data": True,
+                    "conditions": [{"key": "tags", "value": [self.tag.pk]}],
+                }
+                with patch.object(CollectorHandler, "bulk_cluster_infos", side_effect=change_tags) as lookup:
+                    result = self.handler.get_log_collectors(params)
+                lookup.assert_called_once()
+                self.assertEqual(result["total"], 1)
+                self.assertEqual([tag["tag_id"] for tag in result["list"][0]["tags"]], [self.tag.pk])
+                self.assertEqual(self.handler.get_log_collectors(params), {"total": 0, "list": []})
+
+    @patch.object(IndexSetHandler, "get_cluster_map", return_value={})
+    @patch.object(CollectorHandler, "bulk_cluster_infos", return_value={})
+    def test_mixed_tag_filter_reads_membership_once_without_creating_tags(self, _cluster_infos, _cluster_map):
+        LogIndexSet.objects.create(
+            index_set_name="independent", space_uid=CURRENT_SPACE_UID, scenario_id=Scenario.ES, tag_ids=[self.tag.pk]
+        )
+        IndexSetTag.objects.filter(name=InnerTag.NO_DATA.value, tag_type=TAG_TYPE_INNER).delete()
+        with CaptureQueriesContext(connection) as queries:
+            result = self.handler.get_log_collectors(
+                {
+                    "page": 1,
+                    "pagesize": 1,
+                    "ordering": "-name",
+                    "exclude_not_data": True,
+                    "conditions": [{"key": "tags", "value": [self.tag.pk]}],
+                }
+            )
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(result["list"][0]["collector_config_id"], self.collector.pk)
+        self.assertFalse(IndexSetTag.objects.filter(name=InnerTag.NO_DATA.value, tag_type=TAG_TYPE_INNER).exists())
+        membership_reads = [
+            query
+            for query in queries
+            if "tag_ids" in query["sql"]
+            and LogIndexSet._meta.db_table in query["sql"]
+            and " IN (" in query["sql"]
+            and "space_uid" not in query["sql"]
+        ]
+        self.assertEqual(len(membership_reads), 1)
+
+
+class TestCollectorTimeOrdering(TestCase):
+    @override_settings(TIME_ZONE="Asia/Shanghai")
+    @patch.object(CollectorHandler, "bulk_cluster_infos", return_value={})
+    @patch.object(IndexSetHandler, "post_list", side_effect=lambda items: items)
+    def test_mixed_time_order_matches_display_across_pages(self, _post_list, _cluster_infos):
+        self.addCleanup(set_local_param, "time_zone", get_local_param("time_zone"))
+        set_local_param("time_zone", "UTC")
+        collector = CollectorConfig.objects.create(
+            collector_config_name="sample_collector",
+            collector_scenario_id="row",
+            bk_biz_id=CURRENT_BK_BIZ_ID,
+            category_id="os",
+        )
+        index_set = LogIndexSet.objects.create(
+            index_set_name="sample_index", space_uid=CURRENT_SPACE_UID, scenario_id=Scenario.ES
+        )
+        for obj, hour in ((collector, 12), (index_set, 10)):
+            dt = arrow.get(2025, 1, 1, hour).datetime
+            type(obj).objects.filter(pk=obj.pk).update(created_at=dt, updated_at=dt)
+
+        handler = LogCollectorHandler(CURRENT_SPACE_UID)
+        ascending = [("sample_index", "2025-01-01 10:00:00+0000"), ("sample_collector", "2025-01-01 12:00:00+0000")]
+        for field in ("created_at", "updated_at"):
+            for ordering, expected in ((field, ascending), ("-" + field, ascending[::-1])):
+                for conditions in ([], [{"key": "query", "value": ["sample"]}]):
+                    with self.subTest(ordering=ordering, conditions=conditions):
+                        rows = []
+                        for page in (1, 2):
+                            result = handler.get_log_collectors(
+                                {"page": page, "pagesize": 1, "ordering": ordering, "conditions": conditions}
+                            )
+                            rows.extend((item["name"], item[field]) for item in result["list"])
+                        self.assertEqual(rows, expected)

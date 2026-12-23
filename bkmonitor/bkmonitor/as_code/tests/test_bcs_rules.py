@@ -60,6 +60,10 @@ def rules(threshold=1, enabled=True, labels=None):
     }
 
 
+def rule(name, threshold=1):
+    return json.dumps({**json.loads(rules(threshold)["rule/" + PATH]), "name": name})
+
+
 def import_rules(configs, **kwargs):
     assert not parse.import_code_config(BIZ, "bcs", configs, overwrite=True, **kwargs)
 
@@ -432,11 +436,65 @@ def test_old_import_snapshot_distinguishes_toggle_from_edit(changed):
     assert config["items"][0]["algorithms"][0]["config"][0][0]["threshold"] == 3
 
 
-def test_ordinary_import_cannot_overwrite_platform_rule():
+@pytest.mark.parametrize("overwrite", [True, False])
+@pytest.mark.parametrize("name", ["sample", "SAMPLE", "sample "], ids=["same", "case", "trailing_space"])
+def test_platform_name_conflicts_are_reported_before_any_rule_is_written(mocker, name, overwrite):
+    mocker.patch("monitor_web.as_code.resources.send_frontend_report_event")
+    import_rules({**rules(), "rule/second.yaml": rule("second")})
+    assert not parse.import_code_config(BIZ, "other", {"rule/own.yaml": rule("own"), "rule/stale.yaml": rule("stale")})
+
+    def stored(**filters):
+        return list(StrategyModel.objects.filter(**filters).order_by("id").values())
+
+    def import_ordinary(configs):
+        return ImportConfigResource().request(bk_biz_id=BIZ, app="other", configs=configs, overwrite=overwrite)
+
+    before, histories = stored(), StrategyHistoryModel.objects.count()
+    configs = {
+        "rule/first.yaml": rule("first"),
+        "rule/team/conflict.yaml": rule(name),
+        # 已有的普通策略改名，与另一条内置策略重名。
+        "rule/own.yaml": rule("second"),
+        "rule/last.yaml": rule("last"),
+    }
+    result = import_ordinary(configs)
+    assert not result["result"]
+    assert set(result["errors"]) == {"team/conflict.yaml", "own.yaml"}
+    assert f"({name})" in result["errors"]["team/conflict.yaml"]
+    assert "(second)" in result["errors"]["own.yaml"]
+    assert stored() == before and StrategyHistoryModel.objects.count() == histories
+
+    # 按提示改名后整批导入，配置里没有的旧策略照常清理，内置策略始终不变。
+    configs.update({"rule/team/conflict.yaml": rule("renamed"), "rule/own.yaml": rule("own", 2)})
+    assert import_ordinary(configs)["result"]
+    assert {row["name"] for row in stored(app="other")} == {"first", "renamed", "own", "last"}
+    assert stored(app="bcs") == [row for row in before if row["app"] == "bcs"]
+
+
+def test_platform_name_conflicts_are_reported_with_other_rule_errors():
     import_rules(rules())
-    with pytest.raises(ValidationError):
-        parse.import_code_config(BIZ, "other", rules(2), overwrite=True)
-    assert managed().app == "bcs"
+    configs = {"rule/broken.yaml": json.dumps({"name": "broken"}), "rule/conflict.yaml": rule("sample")}
+    assert set(parse.import_code_config(BIZ, "other", configs)) == {"broken.yaml", "conflict.yaml"}
+
+
+def test_unchanged_rule_sharing_a_platform_name_is_still_skipped():
+    configs = {"rule/own.yaml": rule("sample")}
+    assert not parse.import_code_config(BIZ, "other", configs)
+    import_rules(rules())
+    # 两边同时导入可能留下同名策略。普通配置没有改动时不写库，不能因此报错。
+    StrategyModel.objects.filter(pk=managed().pk).update(name="sample")
+    assert not parse.import_code_config(BIZ, "other", configs, overwrite=True)
+
+
+def test_ordinary_import_still_takes_over_other_groups():
+    import_rules(rules())
+    # 每个业务各有一份内置策略，其他业务的同名策略不算冲突。
+    StrategyModel.objects.create(bk_biz_id=BIZ + 1, name="shared", app="bcs", bcs_rule_key=bcs.rule_key(PATH))
+    assert not parse.import_code_config(BIZ, "team_a", {"rule/a.yaml": rule("shared")})
+    shared = StrategyModel.objects.get(bk_biz_id=BIZ, name="shared")
+    assert not parse.import_code_config(BIZ, "team_b", {"rule/b.yaml": rule("shared", 2)}, overwrite=True)
+    shared.refresh_from_db()
+    assert (shared.app, shared.path) == ("team_b", "b.yaml")
 
 
 def test_request_cannot_opt_in_by_uploading_a_flag():

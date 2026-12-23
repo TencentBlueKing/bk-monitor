@@ -55,8 +55,8 @@ from monitor_web.iam.resources import CallbackResource
 from packages.monitor_web.new_report.resources import ReportCallbackResource
 
 
-BATCH_ACTION_TO_AUTO_SHOW_ACTION = {"ack": "confirm", "shield": "shield"}
-AUTO_SHOW_ACTION_TO_BATCH_ACTION = {"confirm": "ack", "shield": "shield"}
+BATCH_ACTION_TO_AUTO_SHOW_ACTION = {"ack": "confirm", "shield": "shield", "followup": "followup"}
+AUTO_SHOW_ACTION_TO_BATCH_ACTION = {"confirm": "ack", "shield": "shield", "followup": "followup"}
 EXTERNAL_PROXY_TOKEN_HEADER = "HTTP_BKMONITOR_EXTERNAL_TOKEN"
 
 

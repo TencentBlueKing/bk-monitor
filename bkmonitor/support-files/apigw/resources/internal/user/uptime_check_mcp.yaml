@@ -365,7 +365,7 @@ paths:
   /mcp/run_uptime_check_test/:
     post:
       operationId: run_uptime_check_test
-      description: 'Execute a one-shot connectivity probe via selected uptime check nodes without saving to database. Use before add_uptime_check_task or update_uptime_check_task to verify target reachability. 使用指定拨测节点执行一次性连通性试探，不落库，建议在新建或修改拨测任务前调用。'
+      description: 'Run a one-shot probe without saving a task. The selected nodes send real network requests. Confirm the targets, protocol and nodes with the user before passing confirm=true. 单次拨测不保存任务，但所选节点会发起真实网络请求。请先与用户确认目标、协议及节点，再传 confirm=true。'
       tags:
       - uptime_check_mcp
       requestBody:
@@ -380,10 +380,15 @@ paths:
               - protocol
               - config
               - node_id_list
+              - confirm
               properties:
                 bk_biz_id:
                   type: string
                   description: Business ID in BlueKing Monitor. 业务 ID。
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
                 protocol:
                   type: string
                   enum:

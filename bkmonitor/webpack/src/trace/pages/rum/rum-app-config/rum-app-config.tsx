@@ -117,6 +117,7 @@ export default defineComponent({
     watch(
       () => route.params.appName,
       () => {
+        sdkGuideShow.value = false;
         appInfo.value = undefined;
         appRequest.run();
         clusterRequest.run();
@@ -188,6 +189,7 @@ export default defineComponent({
         <div class='rum-app-config-page__header'>
           {this.error && !this.appInfo ? null : (
             <AppBasicInfo
+              key={this.appInfo?.application_id}
               data={this.appInfo}
               loading={this.loading}
               onApplicationInfoChange={this.handleAppInfoChange}
@@ -227,10 +229,8 @@ export default defineComponent({
           </div>
         </div>
         <SDKReport
-          appInfo={this.appInfo}
-          mode='guide'
-          show={this.sdkGuideShow}
-          onShowChange={this.handleShowSdkGuide}
+          entry={this.sdkGuideShow && this.appInfo ? { type: 'guide', app: this.appInfo } : null}
+          onClose={() => this.handleShowSdkGuide(false)}
         />
       </div>
     );

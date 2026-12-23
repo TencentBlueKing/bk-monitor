@@ -19,11 +19,11 @@ from alarm_backends.core.cache.key import DATA_LIST_KEY
 from alarm_backends.core.control.strategy import Strategy
 from alarm_backends.service.detect.double_check_strategies.sum import (
     DoubleCheckSumStrategy,
-    make_sure_strategy_ids_type,
 )
 from alarm_backends.service.detect.process import DetectProcess
 from alarm_backends.tests.core.control.double_check import make_item_config
 from bkmonitor.models import CacheNode
+from bkmonitor.strategy.double_check import parse_strategy_ids
 
 pytestmark = pytest.mark.django_db
 
@@ -155,12 +155,8 @@ class TestSumDoubleCheck:
         strategy = Strategy(1, fake_strategy_config)
         # 当前 Strategy 和 Item 事实意义上是一对一
         dc_strategy = DoubleCheckSumStrategy(item=strategy.items[0])
-        dc_strategy.match_strategy_ids = make_sure_strategy_ids_type(strategy_ids)
+        dc_strategy.match_strategy_ids = parse_strategy_ids(strategy_ids)[0]
         assert dc_strategy.check_hit() == hit
-
-    @pytest.mark.parametrize("case", [[1, 2, 3], "1,2,3", "1,2,3,", ["1", "2", "3"]])
-    def test_make_sure_strategy_ids_type(self, case):
-        assert make_sure_strategy_ids_type(case) == [1, 2, 3]
 
     @pytest.mark.parametrize(
         "data_labels_params,hit",

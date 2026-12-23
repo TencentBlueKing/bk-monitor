@@ -37,8 +37,8 @@ import { OVERVIEW_DATETIME_FIELDS } from '../constants';
 import type { IRumField } from '../../typings';
 import type { IRumCardResolveCtx } from '../typings';
 
-/** 详情里的时间字段以微秒存储，按秒级精度展示（设计稿不展示毫秒与时区偏移） */
-const DATETIME_FORMAT = 'YYYY-MM-DD HH:mm:ss';
+/** 详情里的时间字段以微秒存储，统一按毫秒精度 + 时区偏移展示（如 2026-12-22 09:18:46.781+0800） */
+const DATETIME_FORMAT = 'YYYY-MM-DD HH:mm:ss.SSSZZ';
 
 /**
  * @description 构造字段格式化上下文，供卡片描述符与各区块共用

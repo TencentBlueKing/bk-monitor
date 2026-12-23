@@ -1226,6 +1226,21 @@ def test_ai_whale_mcp_apigw_contract(tmp_path):
         assert view_routes[op] == "POST"
         schema = operation["requestBody"]["content"]["application/json"]["schema"]
         assert schema["additionalProperties"] is False
+        if op not in {"whale_list_spaces", "whale_cancel_run"}:
+            # 开启类型转换的客户端会让同一 ID 同时匹配整数和字符串，oneOf 因此拒绝请求。
+            # 字符串分支在前，避免长整数字符串先被转成有精度损失的数字。
+            biz_id = schema["properties"]["bk_biz_id"]
+            assert "oneOf" not in biz_id
+            assert biz_id["anyOf"] == [
+                {"type": "string", "pattern": "^-?[1-9][0-9]{0,18}$"},
+                {"type": "integer"},
+            ]
+        if op == "whale_get_session":
+            assert schema["oneOf"] == [
+                {"required": ["request_id"]},
+                {"required": ["session_code"]},
+                {"required": ["web_url"]},
+            ]
         resource = operation["x-bk-apigateway-resource"]
         assert resource["backend"] == {
             "name": "default",
@@ -1277,3 +1292,45 @@ def test_rum_mcp_apigw_contract(tmp_path):
             "oauth2PersonalClientEnabled": True,
         }
         assert (tmp_path / "docs" / "zh" / f"{operation_id}.md").is_file()
+
+
+def test_issue_followup_internal_apigw_contract(tmp_path):
+    """告警跟进新增 3 个内部 /app/issue/* 路由在 merge_resources 后与 V4 ViewSet 声明完全一致。"""
+    import shutil
+
+    backend_root = _RESOURCES_DIR.parents[2]
+    view_tree = ast.parse((backend_root / "kernel_api/views/v4/issue.py").read_text())
+    view_routes: dict[str, str] = {}
+    for node in ast.walk(view_tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "ResourceRoute":
+            endpoint_kw = next((kw for kw in node.keywords if kw.arg == "endpoint"), None)
+            if endpoint_kw is not None:
+                view_routes[ast.literal_eval(endpoint_kw.value)] = ast.literal_eval(node.args[0])
+
+    shutil.copytree(_RESOURCES_DIR, tmp_path / "resources")
+    merge_resources_func(tmp_path / "resources")
+    merged = yaml.safe_load((tmp_path / "resources.yaml").read_text())["paths"]
+
+    expected = {
+        "/app/issue/create_from_alert/": ("issue_create_from_alert", "create_from_alert"),
+        "/app/issue/update_deadline/": ("issue_update_deadline", "update_deadline"),
+        "/app/issue/evaluate_shield_coverage/": ("issue_evaluate_shield_coverage", "evaluate_shield_coverage"),
+    }
+    for path, (operation_id, endpoint) in expected.items():
+        assert view_routes[endpoint] == "POST"
+        operation = merged[path]["post"]
+        resource = operation["x-bk-apigateway-resource"]
+        assert operation["operationId"] == operation_id
+        assert resource["isPublic"] is False
+        assert resource["allowApplyPermission"] is True
+        assert resource["backend"] == {
+            "name": "default",
+            "method": "post",
+            "path": f"/api/v4/issue/{endpoint}/",
+            "matchSubpath": False,
+        }
+        assert resource["authConfig"] == {
+            "appVerifiedRequired": True,
+            "userVerifiedRequired": False,
+            "resourcePermissionRequired": True,
+        }

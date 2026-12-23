@@ -254,6 +254,7 @@ def _target_alias_dates(storage, now: datetime.datetime) -> tuple[str, ...]:
     """计算当前轮次 create_or_update_aliases(ahead_time=slice_gap) 需要保障的日期集合。"""
     dates = {
         now.strftime(storage.date_format),
+        storage.write_now.strftime(storage.date_format),
         (now + datetime.timedelta(minutes=storage.slice_gap)).strftime(storage.date_format),
     }
     return tuple(sorted(dates))
