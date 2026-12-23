@@ -437,8 +437,8 @@ export default defineComponent({
               const related = this.isRelated(item);
               return (
                 <Select.Option
-                  id={item.id}
-                  key={item.id}
+                  id={String(item.id)}
+                  key={String(item.id)}
                   name={item.name}
                   disabled={related}
                 >
