@@ -55,9 +55,10 @@ def test_request_with_only_data_id(application, metadata):
     ingest = raw["option"]["metric_ingest"]
     assert len(ingest["metrics"]) == 8
     assert ingest["dimension_filters"] == {"app_name": "pay"}
-    assert ingest["dimensions"]["target"] == "dimension_target"
-    assert ingest["dimensions"]["11"] == "dimension_11"
-    assert "le" in ingest["dimensions"]
+    dimensions = ingest["dimensions"]
+    assert dimensions["target"] == "dimension_target"
+    assert {"app_name", "scope_name", "service_name", "le", "caller_ip", "callee_ip", "instance"} <= dimensions.keys()
+    assert dimensions.keys().isdisjoint({"monitor_name", "node", "max_field", "_group", "11"})
     assert aggregate["option"]["metric_aggregate"] == {
         "source_table_id": raw["table_id"],
         "without": ["callee_ip", "caller_ip", "instance"],

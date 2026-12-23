@@ -27,7 +27,7 @@ RPC_DIMENSIONS = """
     user_ext1 user_ext2 user_ext3 code code_type instance container_name caller_server
     caller_service caller_method caller_ip caller_container caller_con_setid caller_group
     callee_server callee_service callee_method callee_ip callee_container callee_con_setid
-    le monitor_name node max_field _group target 11
+    le target
 """.split()
 WITHOUT = ["callee_ip", "caller_ip", "instance"]
 
@@ -59,7 +59,7 @@ def _table_ids(application_id: int, data_id: int) -> tuple[str, str]:
 def _table_options(application: ApmApplication, data_id: int) -> list[tuple[str, str, str, dict]]:
     raw_id, aggregate_id = _table_ids(application.pk, data_id)
     dimensions = {key: key for key in RPC_DIMENSIONS}
-    dimensions.update({"target": "dimension_target", "11": "dimension_11"})
+    dimensions["target"] = "dimension_target"
     ingest = {
         "metrics": list(RPC_METRICS),
         "dimensions": dimensions,
