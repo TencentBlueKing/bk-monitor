@@ -465,3 +465,17 @@ def test_profile_snapshot_waits_for_complete_table_pair(sync_environment, first_
     record.refresh_from_db()
     assert storage.physical_tables == record.physical_tables == {"sample": "db.sample", "label": "db.label"}
     assert record.bkbase_table_id == "2_log_rt"
+
+
+def test_sync_doris_binding_analyzed_fields(sync_environment):
+    _, remote = sync_environment
+    config = remote["spec"]["storage_config"]
+    config["field_config_group"] = {"search_zh": ["message"], "search_en": ["body", "message"], "bloomfilter": ["id"]}
+    _reconcile_data_link_components()
+    binding = models.DorisStorageBindingConfig.objects.get(name="doris_binding")
+    assert binding.analyzed_fields == ["body", "message"]
+
+    config.pop("field_config_group")
+    _reconcile_data_link_components()
+    binding.refresh_from_db()
+    assert binding.analyzed_fields == []

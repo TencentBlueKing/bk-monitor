@@ -972,6 +972,10 @@ def _get_bkbase_components_config(
             extra_config["bkbase_result_table_name"] = spec["data"]["name"]
             extra_config["table_id"] = _get_result_table_id(spec["data"]["name"])
             extra_config["physical_tables"] = _get_doris_physical_tables(config)
+            groups = (spec.get("storage_config") or {}).get("field_config_group") or {}
+            extra_config["analyzed_fields"] = sorted(
+                set(groups.get("search_zh") or []) | set(groups.get("search_en") or [])
+            )
         case DataLinkKind.SURREALDBBINDING.value:
             extra_config["surrealdb_cluster_name"] = spec["storage"]["name"]
             extra_config["bkbase_result_table_name"] = spec["data"]["name"]
@@ -1007,6 +1011,8 @@ def _get_bkbase_components_config(
 
 
 def _should_update_bkbase_component_field(kind: str, field: str, value: Any) -> bool:
+    if kind == DataLinkKind.DORISBINDING.value and field == "analyzed_fields":
+        return True
     if kind == DataLinkKind.FLOW.value:
         return True
     if kind == DataLinkKind.DATABUS.value and field == "options":

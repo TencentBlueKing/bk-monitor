@@ -1461,9 +1461,22 @@ def test_doris_route_appends_only_populated_physical_fields(virtual, physical_ta
             bkbase_table_id=bkbase_rt,
             physical_tables=tables,
         )
+    for name, main, field in (("current", "db.log_*", "body"), ("old", "db.old_*", "title")):
+        models.DorisStorageBindingConfig.objects.create(
+            bk_tenant_id=TENANT_ID,
+            bk_biz_id=2,
+            table_id=entity,
+            name=name,
+            doris_cluster_name="doris-physical",
+            physical_tables={"main": main},
+            analyzed_fields=[field],
+            status="Ok",
+        )
     detail = _push_and_get_detail(bk_tenant_id=TENANT_ID, table_id=table_id)
     assert detail["db"] == "current_rt"
-    if physical_tables:
+    if "main" in physical_tables:
+        assert detail["physical_tables"]["main"] == {"database": "db", "table": "log_*", "analyzed_fields": ["body"]}
+    elif physical_tables:
         assert detail["physical_tables"] == physical_tables
     else:
         assert "physical_tables" not in detail
@@ -1474,7 +1487,7 @@ def test_doris_route_appends_only_populated_physical_fields(virtual, physical_ta
     assert "bkbase_table_id" not in physical_only
     assert "physical_tables" not in empty and "bkbase_table_id" not in empty
     assert old["bkbase_table_id"] == "old_rt"
-    assert old["physical_tables"] == {"main": "db.old_*"}
+    assert old["physical_tables"]["main"] == {"database": "db", "table": "old_*", "analyzed_fields": ["title"]}
 
 
 @pytest.mark.django_db(databases="__all__")

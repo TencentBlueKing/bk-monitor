@@ -12,6 +12,7 @@ import datetime
 import itertools
 import json
 import logging
+from collections import defaultdict
 from collections.abc import Callable
 from contextlib import ExitStack
 from typing import Any
@@ -1149,7 +1150,35 @@ class SpaceTableIDRedis:
             else:
                 continue
 
+        self._append_doris_analyzed_fields(bk_tenant_id, result, record_source_table_id)
         return result, claimed_table_ids
+
+    @staticmethod
+    def _append_doris_analyzed_fields(bk_tenant_id: str, details: dict, source_table_ids: dict[str, str]) -> None:
+        """虚拟表沿用实体表的 Binding，换表前后的分段按各自的物理表匹配。"""
+        routes = defaultdict(list)
+        for table_id, detail in details.items():
+            for route in (detail, *detail["storage_cluster_records"]):
+                main = route.get("physical_tables", {}).get("main")
+                if main:
+                    routes[(source_table_ids[table_id], route["cluster_name"], main)].append(route)
+        if not routes:
+            return
+
+        bindings = models.DorisStorageBindingConfig.objects.filter(
+            bk_tenant_id=bk_tenant_id, table_id__in={key[0] for key in routes}
+        ).values("table_id", "doris_cluster_name", "physical_tables", "analyzed_fields")
+        for binding in bindings:
+            main = binding["physical_tables"].get("main")
+            fields = binding["analyzed_fields"]
+            if not main or not fields:
+                continue
+            for route in routes.get((binding["table_id"], binding["doris_cluster_name"], main), []):
+                database, table = main.split(".", 1)
+                route["physical_tables"] = {
+                    **route["physical_tables"],
+                    "main": {"database": database, "table": table, "analyzed_fields": fields},
+                }
 
     @staticmethod
     def _write_table_id_detail(

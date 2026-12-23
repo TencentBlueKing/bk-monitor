@@ -1038,6 +1038,7 @@ class DorisStorageBindingConfig(DataLinkResourceConfigBase):
     doris_cluster_name = models.CharField(verbose_name="Doris集群名称", max_length=255, default="")
 
     physical_tables = models.JSONField("物理表用途映射", default=dict)
+    analyzed_fields = models.JSONField("分词字段", default=list)
 
     class Meta:
         verbose_name: ClassVar[str] = "Doris存储绑定配置"
