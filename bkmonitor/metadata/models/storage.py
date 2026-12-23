@@ -4033,13 +4033,14 @@ class ESStorage(models.Model, StorageResultTable):
                 return match.group("datetime")
         return ""
 
-    def _clean_replaced_empty_index(self, alias_list):
+    def _clean_replaced_empty_index(self, alias_list, long_term_storage_indices):
         """
         删除同一周期内已被新索引替换、且没有数据的索引
 
         字段变化后会新建索引，没有数据的旧索引还挂在读别名上，带着旧字段类型，会让这段时间的聚合查询报错。
         写别名切走之前发出的写入可能还没结束，所以只剩读别名满 ES_REPLACED_INDEX_KEEP_SECONDS 才删。
         还留着以往日期写别名的索引不处理，迟到的数据会写进去，等别名过期后再清理。
+        长期保留的索引不删。没做过快照的可以删，已确认没有数据，不需要等快照。
         """
         matches = {name: match for name in alias_list if (match := self.index_re_v2.fullmatch(name))}
         if not matches:
@@ -4048,6 +4049,8 @@ class ESStorage(models.Model, StorageResultTable):
         latest_index = max(matches, key=lambda name: (matches[name]["datetime"], int(matches[name]["index"])))
         for index_name, match in matches.items():
             if index_name == latest_index or match["datetime"] != matches[latest_index]["datetime"]:
+                continue
+            if index_name in long_term_storage_indices:
                 continue
             cache_key = f"metadata_es_replaced_empty_index_{self.storage_cluster_id}_{index_name}"
             if not all(self.read_alias_re.fullmatch(alias) for alias in alias_list[index_name]["aliases"]):
@@ -4126,7 +4129,7 @@ class ESStorage(models.Model, StorageResultTable):
         alias_list = self.es_client.indices.get_alias(index=self.search_format_v2())
 
         try:
-            self._clean_replaced_empty_index(alias_list)
+            self._clean_replaced_empty_index(alias_list, long_term_storage_indices)
         except Exception as e:  # pylint: disable=broad-except
             # 不影响后面清理过期索引，下一轮再试
             logger.warning(

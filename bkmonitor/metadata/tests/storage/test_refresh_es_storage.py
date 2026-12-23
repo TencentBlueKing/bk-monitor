@@ -8,6 +8,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import json
 from datetime import datetime
 from unittest import mock
 
@@ -562,6 +563,15 @@ def test_replaced_index_is_kept_when_it_may_have_data(clean_rounds, replaced):
     client = _replaced_es(**replaced)
     for seconds in (0, 900, 1800):
         assert clean_rounds(client, seconds) == {PREVIOUS_DAY_INDEX, REPLACED_INDEX, LATEST_INDEX}
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_long_term_storage_index_is_kept_even_if_empty(clean_rounds, es_storage):
+    es_storage.long_term_storage_settings = json.dumps([REPLACED_INDEX])
+    client = _replaced_es()
+    for seconds in (0, 900):
+        assert clean_rounds(client, seconds) == {PREVIOUS_DAY_INDEX, REPLACED_INDEX, LATEST_INDEX}
+    assert client.data[REPLACED_INDEX]["aliases"] == [READ_ALIAS]
 
 
 @pytest.mark.django_db(databases="__all__")
