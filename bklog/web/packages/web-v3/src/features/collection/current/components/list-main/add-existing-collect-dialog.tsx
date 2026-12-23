@@ -132,7 +132,7 @@ export default defineComponent({
           }
           if (hideNoData.value) {
             params.exclude_not_data = true;
-            params.conditions = [{ key: 'status', value: ['running', 'success', 'failed', 'unknown'] }];
+            params.exclude_terminated = true;
           }
           const res = await ServicesInstance.collect.newCollectList(
             { data: params },
