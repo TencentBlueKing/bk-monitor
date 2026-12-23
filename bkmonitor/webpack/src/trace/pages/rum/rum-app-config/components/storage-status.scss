@@ -10,6 +10,12 @@
   }
 
   .storage-info {
+    .storage-limit-tip {
+      margin-bottom: 8px;
+      font-size: 12px;
+      color: #63656e;
+    }
+
     .storage-status-content {
       padding-bottom: 28px;
       border-bottom: 1px solid #eaebf0;
@@ -44,5 +50,29 @@
   .physical-index,
   .field-info {
     margin-top: 24px;
+  }
+}
+
+.rum-storage-adjustment {
+  line-height: 20px;
+  color: #63656e;
+  overflow-wrap: anywhere;
+
+  .adjustment-field {
+    display: grid;
+    grid-template-columns: minmax(96px, 1fr) minmax(0, 1.5fr) 1fr;
+    gap: 4px 12px;
+    align-items: center;
+    margin-top: 16px;
+  }
+
+  .adjustment-limit {
+    font-size: 12px;
+  }
+
+  .adjustment-error {
+    grid-column: 2 / -1;
+    font-size: 12px;
+    color: #ea3636;
   }
 }

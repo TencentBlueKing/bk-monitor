@@ -216,6 +216,10 @@ export default {
   '当前设置的{name}超过最大值{max}, 请调整后再切换集群':
     'The current setting of {name} exceeds the maximum value {max}, adjust it and then switch clusters',
   确认切换存储集群: 'Confirm to switch the storage cluster',
+  '无法获取该集群的存储上限，请刷新或选择其他集群': 'Storage limits are unavailable. Refresh or select another cluster.',
+  '请先补全或修正{name}': 'Enter a valid value for {name} first.',
+  '请按集群 {name} 的上限调整参数，确认后将一起保存并切换集群。':
+    'Adjust the values to meet the limits of cluster {name}. Confirm to save all changes and switch clusters.',
   生效保留天数: 'Effective retention days',
   上传采集配置文件: 'Upload the collection configuration file',
   '当前您有未恢复告警{0}条,最近{1}新增{2}条': 'You have {0} active alarms, with {2} new alarms in the past {1}',
