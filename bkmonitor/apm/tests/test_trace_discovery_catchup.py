@@ -15,8 +15,8 @@ from redis.lock import Lock
 
 from alarm_backends.core.lock import service_lock
 from alarm_backends.service.scheduler.tasks import cron
-from apm.core.discover.base import TopoHandler
 from apm.constants import ApmCacheType
+from apm.core.discover.base import DiscoverBase, TopoHandler
 from apm.core.handlers.apm_cache_handler import ApmCacheHandler
 from apm.task import tasks
 from core.errors.alarm_backends import CronLeaseLost
@@ -39,9 +39,6 @@ def discovery(mocker):
     query = query_class.return_value.query_group_list
     query.return_value = []
     heartbeat = mocker.patch("apm.core.discover.base.TopoNode.touch_heartbeat", return_value=True)
-    mocker.patch("apm.core.discover.base.ThreadPool").return_value.map_ignore_exception.side_effect = lambda fn, args: [
-        fn(*item) for item in args
-    ]
     return SimpleNamespace(
         handler=handler,
         client=client,
@@ -546,12 +543,12 @@ def test_regular_discovery_reuses_instances_and_flushes_before_fallback(discover
 
     events = []
 
-    class CachedDiscoverer(CachedDiscoverMixin):
+    class CachedDiscoverer(CachedDiscoverMixin, DiscoverBase):
         DISCOVERY_ALL_SPANS = True
         DISCOVERY_REQUIRES_TRACE_CONTEXT = False
 
         def __init__(self, bk_biz_id, app_name, rule_instances=None):
-            self._rule_instances = rule_instances
+            super().__init__(bk_biz_id, app_name, rule_instances)
             self.pages = 0
 
         @classmethod

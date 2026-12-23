@@ -112,6 +112,14 @@ def coverage_snapshot():
     return result, row_counts
 
 
+class _SyncThreadPool:
+    """Keep historical baseline execution in the pytest transaction thread."""
+
+    @staticmethod
+    def map_ignore_exception(func, args, **_kwargs):
+        return [func(*item) for item in args]
+
+
 def baseline_method(revision, cls, name):
     """Compile the unmodified old method, without maintaining a second algorithm."""
     module = importlib.import_module(cls.__module__)
@@ -125,7 +133,7 @@ def baseline_method(revision, cls, name):
         next(node for node in definition.body if isinstance(node, ast.FunctionDef) and node.name == name)
     )
     tree = ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[]))
-    namespace = {**vars(module), "divide_biscuit": divide_biscuit}
+    namespace = {**vars(module), "divide_biscuit": divide_biscuit, "ThreadPool": _SyncThreadPool}
     exec(compile(tree, f"baseline:{relative}:{name}", "exec"), namespace)
     return namespace[name]
 

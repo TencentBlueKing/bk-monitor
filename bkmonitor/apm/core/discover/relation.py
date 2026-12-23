@@ -33,6 +33,9 @@ class RelationDiscover(CachedDiscoverMixin, DiscoverBase):
     MAX_COUNT = 100000
     model = TopoRelation
     RELATION_SPLIT = ":"
+    SPAN_FIELDS: tuple[str, ...] = tuple(
+        OtlpKey.get_attributes_key(key) for key in TraceDataSource.SERVICE_CATEGORY_KIND
+    )
 
     @classmethod
     def _get_cache_type(cls) -> str:

@@ -9,6 +9,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import logging
+from typing import Any
 
 from opentelemetry.semconv.resource import ResourceAttributes
 
@@ -59,52 +60,41 @@ class RootEndpointDiscover(CachedDiscoverMixin, DiscoverBase):
         """从实例数据对象生成业务唯一标识（不包含数据库ID）用于在 discover 过程中匹配已存在的实例"""
         return instance_data.endpoint_name, instance_data.service_name, instance_data.category_id
 
-    def group_by_trace_id(self, spans):
-        """按 trace_id 对 spans 进行分组并排序"""
-        res = {}
-        for span in spans:
-            res.setdefault(span[OtlpKey.TRACE_ID], []).append(span)
-
-        for trace_spans in res.values():
-            trace_spans.sort(key=lambda i: (i[OtlpKey.START_TIME], -i[OtlpKey.ELAPSED_TIME]))
-
-        return res
-
     def get_remain_data(self):
         instances = self.model.objects.filter(bk_biz_id=self.bk_biz_id, app_name=self.app_name)
         return self.process_duplicate_records(instances, True)
 
     def discover(self, origin_data, remain_data: dict[tuple, RootEndpointInstanceData]):
-        """
-        Discover Root Endpoint
-        Rule:
-            Trace Spans Sort by start time + elapsed time
-        """
+        """单次遍历按 (start_time, -elapsed_time, span_id) 选取每条 Trace 的入口 Span 并按业务键去重。"""
         rules, other_rule = self.get_rules()
+        entry_spans: dict[str, tuple[tuple[int, int, str], dict[str, Any]]] = {}
 
-        need_update_instances = list()
-        need_create_instances = set()
-
-        for _, trace_spans in self.group_by_trace_id(origin_data).items():
-            first_span = next(
-                (i for i in trace_spans if i[OtlpKey.KIND] in [SpanKind.SPAN_KIND_SERVER, SpanKind.SPAN_KIND_PRODUCER]),
-                None,
-            )
-
-            if not first_span:
+        for span in origin_data:
+            if span[OtlpKey.KIND] not in (SpanKind.SPAN_KIND_SERVER, SpanKind.SPAN_KIND_PRODUCER):
                 continue
+            trace_id: str | None = span.get(OtlpKey.TRACE_ID)
+            if not trace_id:
+                continue
+            sort_key: tuple[int, int, str] = (
+                span[OtlpKey.START_TIME],
+                -span[OtlpKey.ELAPSED_TIME],
+                span.get(OtlpKey.SPAN_ID) or "",
+            )
+            current = entry_spans.get(trace_id)
+            if current is None or sort_key < current[0]:
+                entry_spans[trace_id] = (sort_key, span)
 
+        found_keys: set[tuple[Any, Any, str]] = set()
+        for _, first_span in entry_spans.values():
             match_rule = self.get_match_rule(first_span, rules, other_rule)
-
             endpoint_name = extract_field_value(match_rule.endpoint_key, first_span)
             service_name = extract_field_value((OtlpKey.RESOURCE, ResourceAttributes.SERVICE_NAME), first_span)
+            found_keys.add((endpoint_name, service_name, match_rule.category_id))
 
-            found_key = (endpoint_name, service_name, match_rule.category_id)
-
-            if found_key in remain_data:
-                need_update_instances.append(remain_data[found_key])
-            else:
-                need_create_instances.add(found_key)
+        need_create_instances: set[tuple[Any, Any, str]] = found_keys.difference(remain_data)
+        need_update_instances: list[RootEndpointInstanceData] = [
+            remain_data[key] for key in found_keys if key in remain_data
+        ]
 
         created_instances = [
             RootEndpoint(
