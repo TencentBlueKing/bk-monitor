@@ -156,7 +156,7 @@ export default defineComponent({
       if (fold.kind === 'children') {
         const related =
           fold.errorCount > 0
-            ? t('该 Action 关联 {count} 个事件，其中 {error} 条失败请求', {
+            ? t('该 Action 关联 {count} 个事件，其中 {error} 条异常事件', {
                 count: fold.count,
                 error: fold.errorCount,
               })

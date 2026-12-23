@@ -656,8 +656,7 @@ export default {
   展开更多: 'Expand more',
   新对话: 'New conversation',
   追问: 'Ask a follow-up question',
-  '该 Action 关联 {count} 个事件，其中 {error} 条失败请求':
-    'This Action is associated with {count} events, of which {error} failed requests',
+  '该 Action 关联 {count} 个事件，其中 {error} 条异常事件': 'This Action is associated with {count} events, of which {error} failed',
   '该 Action 关联 {count} 个事件': 'This Action is associated with {count} events',
   '另外 {count} 条同类事件': 'Additionally, {count} similar events',
   '另外 {count} 条同类事件，其中 {error} 条错误': 'Additionally, {count} similar events, of which {error} failed',

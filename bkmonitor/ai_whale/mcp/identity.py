@@ -341,14 +341,14 @@ def authorize_log_index_sets_batch(
 
 
 def authorize_incident_view(actor: WhaleActor, bk_biz_id: int) -> None:
-    """Verify native view_incident business permission for replaying incident-linked evidence."""
+    """Verify native VIEW_BUSINESS permission for replaying incident-linked evidence."""
     from ai_agent.services.observability_tools import CapturedUserContext, inprocess_request_scope
     from kernel_api.unified_mcp.permissions import ensure_session_monitor_business_permission
 
     captured = CapturedUserContext(user=actor.user, username=actor.username, tenant_id=actor.tenant_id)
     try:
         with inprocess_request_scope(captured, bk_biz_id) as scoped_request:
-            ensure_session_monitor_business_permission(scoped_request, bk_biz_id, ("view_incident",))
+            ensure_session_monitor_business_permission(scoped_request, bk_biz_id, (ActionEnum.VIEW_BUSINESS.id,))
     except (PermissionDenied, ValidationError) as exc:
         raise PermissionDenied("当前账号缺少查看关联故障所需的权限") from exc
     except Exception as exc:

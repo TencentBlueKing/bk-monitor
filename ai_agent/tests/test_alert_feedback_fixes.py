@@ -1918,3 +1918,40 @@ def test_conclusion_card_removes_internal_source_prepends_problem_and_keeps_lega
     monkeypatch.setattr(settings, "AI_WHALE_TRACE_APM_APP_NAME", "demo", raising=False)
     monkeypatch.setattr(settings, "AI_WHALE_TRACE_APM_BIZ_ID", "7", raising=False)
     assert trace_footer("a" * 32).startswith("[查看小鲸执行链路 ↗](https://monitor.example.test/")
+
+
+def test_resolve_recent_trace_targets_linked_incident_checks_view_business(monkeypatch):
+    from rest_framework.exceptions import PermissionDenied
+
+    _mock_user_scope(monkeypatch)
+    biz_check = Mock(return_value="view_business_v2")
+    monkeypatch.setattr(permissions, "ensure_session_monitor_business_permission", biz_check)
+    tid = "c" * 32
+    collector = TurnPublicationCollector(
+        session_code="sess-inc-trace", username="alice", bk_biz_id=7, turn_id="turn-inc", tenant_id="default"
+    )
+    ref = collector.publish(
+        "alert_trace",
+        {"items": [{"id": "t-1", "appName": "demo-app", "traceId": tid}]},
+        source_alert_id="10002",
+        query_context={"trusted_trace_source": "alert_diagnosis", "requires_incident_view": True},
+    )
+    collector.bind(assistant_message_id="msg-inc")
+    last_assistant = {
+        "id": "msg-inc",
+        "role": "assistant",
+        "status": "complete",
+        "property": {"turn_id": "turn-inc", "extra": {GENERATIVE_UI_EXTRA_KEY: [ref]}},
+    }
+
+    resolved = resolve_recent_trace_targets(
+        last_assistant, session_code="sess-inc-trace", username="alice", bk_biz_id=7
+    )
+    assert resolved["mode"] == "unique"
+    assert resolved["target"] == {"app_name": "demo-app", "trace_id": tid}
+    biz_check.assert_called_once()
+    assert biz_check.call_args.args[1:] == (7, ("view_business_v2",))
+
+    biz_check.side_effect = PermissionDenied("no view_business_v2")
+    denied = resolve_recent_trace_targets(last_assistant, session_code="sess-inc-trace", username="alice", bk_biz_id=7)
+    assert denied["mode"] == "permission_denied"

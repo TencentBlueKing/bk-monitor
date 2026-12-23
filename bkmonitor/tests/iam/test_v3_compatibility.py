@@ -320,3 +320,11 @@ def test_drf_saas_denial_reuses_product_bundle_for_every_read_mode(monkeypatch, 
     apply_request = permission._apply_url_request.call_args.args[0]
     assert apply_request.action_ids == tuple(internal_ids)
     assert apply_request.resources[0].id == "-42"
+
+
+def test_iam_delete_action_v1_excludes_non_v2_incident_actions():
+    from bkmonitor.management.commands.iam_delete_action_v1 import ACTIONS_TO_UPGRADE
+
+    assert ActionEnum.VIEW_INCIDENT not in ACTIONS_TO_UPGRADE
+    assert ActionEnum.MANAGE_INCIDENT not in ACTIONS_TO_UPGRADE
+    assert all(action.id.endswith("_v2") for action in ACTIONS_TO_UPGRADE)

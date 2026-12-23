@@ -18,6 +18,7 @@ from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
 from core.drf_resource import resource
 from core.drf_resource.exceptions import CustomException
 from core.drf_resource.viewsets import ResourceRoute, ResourceViewSet
+from fta_web.issue.serializers import IssuePermissionSerializer
 from fta_web.issue.utils.tapd import generate_auth_url, normalize_redirect_url
 
 
@@ -116,33 +117,31 @@ class IssueViewSet(ResourceViewSet):
         """
         Issue 功能专用业务权限校验。
 
-        Issue 接口的 bk_biz_id 来源有三种情况：
-        1. 批量写操作：bk_biz_id 嵌套在请求体的 issues[*].bk_biz_id 中；
-        2. 查询接口（issue/search）：bk_biz_id 以列表形式存放在 bk_biz_ids 字段中；
-        3. 其他接口（GET 接口等）：bk_biz_id 为顶层单值字段，或由框架从 URL 注入 request.biz_id。
-
-        框架默认的 BusinessActionPermission 只提取顶层 bk_biz_id，
-        导致上述情况 1、2 时 request.biz_id 为空，跳过 IAM 校验。
-
-        本类按优先级依次尝试三种来源提取所有唯一 bk_biz_id，
-        对每个业务 ID 分别做 IAM 校验，全部通过才放行。
+        按资源实际接收的业务字段逐个做 IAM 校验，全部通过才放行。
         """
 
         def has_permission(self, request, view):
-            body = request.data or {}
-            issues = body.get("issues") if isinstance(body, dict) else None
+            route = next((route for route in view.resource_routes if route.endpoint == view.action), None)
+            if route is None:
+                return False
 
-            if issues:
-                # 批量写操作：从 issues[*].bk_biz_id 提取
-                biz_ids = {item["bk_biz_id"] for item in issues if isinstance(item, dict) and item.get("bk_biz_id")}
-            elif isinstance(body, dict) and body.get("bk_biz_ids"):
-                # 查询issue列表接口：bk_biz_ids 为列表
-                biz_ids = set(body["bk_biz_ids"])
-            else:
-                # 其他接口：request.biz_id 由 RequestProvider middleware 在 process_view 阶段注入，
-                # 提取来源依次为：URL 路径参数、GET query string（bk_biz_id）、POST 表单（bk_biz_id）、JSON body（bk_biz_id）
-                biz_id = getattr(request, "biz_id", None)
-                biz_ids = {biz_id} if biz_id else set()
+            # 和 ResourceViewSet 使用同一参数来源。前端自动附带的当前空间不一定是操作目标。
+            params = request.query_params if route.method == "GET" else request.data
+            serializer = IssuePermissionSerializer(data=params or {})
+            resource_fields = route.resource_class.RequestSerializer().fields
+            for field in serializer.fields.keys() - resource_fields.keys():
+                serializer.fields.pop(field)
+            try:
+                if not serializer.is_valid():
+                    return False
+            except ValueError:
+                # 非数字的业务空间 UID 在转换为业务 ID 时会抛出 ValueError。
+                return False
+            data = serializer.validated_data
+            biz_ids = set(data.get("bk_biz_ids") or [])
+            biz_ids.update(item["bk_biz_id"] for item in data.get("issues") or [])
+            if data.get("bk_biz_id") is not None:
+                biz_ids.add(data["bk_biz_id"])
 
             if not biz_ids:
                 # 部分接口允许不传业务 ID（见 NO_BIZ_REQUIRED_ENDPOINTS），此时由业务层自行限制数据范围

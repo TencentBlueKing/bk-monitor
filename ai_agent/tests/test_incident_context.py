@@ -138,7 +138,7 @@ def test_incident_card_is_scoped_across_direct_answer_and_history(fetch, setting
     assert "sample" not in str(events) and "错误请求与告警时间重合" not in str(events)
     assert "sample" not in str(span.mock_calls)
     if case != "other_tenant":
-        check.assert_called_once_with("request", 7, ("view_incident",))
+        check.assert_called_once_with("request", 7, ("view_business_v2",))
     if case != "granted":
         assert not collector.refs
         assert "关联故障" not in str(collector.fences)

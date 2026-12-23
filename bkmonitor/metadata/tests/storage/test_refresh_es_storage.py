@@ -8,6 +8,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import json
 from datetime import datetime
 from unittest import mock
 
@@ -18,6 +19,7 @@ from elasticsearch import NotFoundError
 from tenacity import RetryError
 
 from metadata.models import ESStorage
+from metadata.task.tasks import _manage_es_storage
 
 
 @pytest.fixture
@@ -225,6 +227,116 @@ def test_create_or_update_aliases_index_not_ready(es_storage, mock_es_client):
     assert mock_es_client.indices.update_aliases.call_count == 1
 
 
+class AliasES:
+    """只保存别名指向的 ES：别名 -> 索引集合"""
+
+    def __init__(self, aliases):
+        self.aliases = {alias: set(indices) for alias, indices in aliases.items()}
+        self.indices = self
+        self.updated = []
+
+    def get_alias(self, name=None, index=None):
+        if name is None:
+            return {index: {}}
+        if not self.aliases.get(name):
+            raise NotFoundError(404, "alias missing", None)
+        return {index: {} for index in self.aliases[name]}
+
+    def update_aliases(self, body, **kwargs):
+        self.updated.append(body["actions"][0]["add"]["alias"])
+        for action in body["actions"]:
+            for operation, target in action.items():
+                bound = self.aliases.setdefault(target["alias"], set())
+                bound.add(target["index"]) if operation == "add" else bound.remove(target["index"])
+        return {"acknowledged": True}
+
+
+def _rotate_aliases(storage, now, latest_index, aliases, ready_indexes, **kwargs):
+    storage.es_client = AliasES(aliases)
+    storage.current_index_info = mock.Mock(return_value={"datetime_object": latest_index[0], "index": latest_index[1]})
+    storage.is_index_ready = mock.Mock(side_effect=lambda index: index in ready_indexes)
+    with mock.patch.object(ESStorage, "now", new_callable=mock.PropertyMock, return_value=now):
+        assert storage.create_or_update_aliases(**kwargs) is True
+    return storage.es_client.aliases
+
+
+@pytest.mark.parametrize(
+    "date_format,slice_gap,now,ahead_time,expected_dates",
+    [
+        # 轮转时间比数据时间早 8 小时换日：02:00 时数据还写前一天的别名
+        ("%Y%m%d", 1440, datetime(2024, 10, 16, 2, 0, tzinfo=tz.tzutc()), 1440, {"20241015", "20241016", "20241017"}),
+        ("%Y%m%d", 1440, datetime(2024, 10, 16, 7, 59, tzinfo=tz.tzutc()), 0, {"20241015", "20241016"}),
+        # 数据时间也换日后，不再改前一天的别名
+        ("%Y%m%d", 1440, datetime(2024, 10, 16, 8, 0, tzinfo=tz.tzutc()), 1440, {"20241016", "20241017"}),
+        # 按小时切分时，数据写的始终是 8 小时前的别名
+        (
+            "%Y%m%d%H",
+            120,
+            datetime(2024, 10, 16, 12, 30, tzinfo=tz.tzutc()),
+            120,
+            {"2024101604", "2024101612", "2024101614"},
+        ),
+        # slice_gap 为 0 时只处理当前周期，不能死循环
+        ("%Y%m%d", 0, datetime(2024, 10, 16, 2, 0, tzinfo=tz.tzutc()), 1440, {"20241015", "20241016"}),
+    ],
+)
+def test_write_alias_in_use_follows_latest_index(
+    es_storage, settings, date_format, slice_gap, now, ahead_time, expected_dates
+):
+    settings.ES_STORAGE_OFFSET_HOURS = 8
+    es_storage.date_format = date_format
+    es_storage.slice_gap = slice_gap
+    old_index = "v2_2_bklog_test_rotation_old_0"
+    latest_index = f"v2_2_bklog_test_rotation_{now.strftime(date_format)}_3"
+    old_aliases = {f"write_{date}_2_bklog_test_rotation": {old_index} for date in expected_dates}
+    old_aliases |= {f"2_bklog_test_rotation_{date}_read": {old_index} for date in expected_dates}
+    untouched = {"write_20241014_2_bklog_test_rotation": {old_index}}
+
+    aliases = _rotate_aliases(es_storage, now, (now, 3), old_aliases | untouched, {latest_index}, ahead_time=ahead_time)
+
+    # 写别名换到最新索引；读别名两边都留，切换前写入的数据仍能查到
+    expected = {f"write_{date}_2_bklog_test_rotation": {latest_index} for date in expected_dates}
+    expected |= {f"2_bklog_test_rotation_{date}_read": {old_index, latest_index} for date in expected_dates}
+    assert aliases == expected | untouched
+
+
+@pytest.mark.parametrize("offset_hours", [0, -5])
+def test_write_alias_already_covered_is_not_processed_twice(es_storage, settings, offset_hours):
+    # 没有偏移，或者偏移为负、轮转时间比数据时间晚：现有周期已经包含数据正在写的别名
+    settings.ES_STORAGE_OFFSET_HOURS = offset_hours
+    now = datetime(2024, 10, 16, 22, 0, tzinfo=tz.tzutc())
+    _rotate_aliases(es_storage, now, (now, 0), {}, {"v2_2_bklog_test_rotation_20241016_0"})
+
+    assert es_storage.es_client.updated == [
+        "write_20241016_2_bklog_test_rotation",
+        "write_20241017_2_bklog_test_rotation",
+    ]
+
+
+def test_write_alias_in_use_does_not_pull_current_alias_back_when_latest_index_not_ready(es_storage, settings):
+    # 前一天的别名还停在更旧的索引上，最新索引 _1 又没有就绪：三个别名都用当天别名已经指向的 _0
+    settings.ES_STORAGE_OFFSET_HOURS = 8
+    now = datetime(2024, 10, 16, 2, 0, tzinfo=tz.tzutc())
+    older, current = "v2_2_bklog_test_rotation_20241015_3", "v2_2_bklog_test_rotation_20241016_0"
+    aliases = _rotate_aliases(
+        es_storage,
+        now,
+        (now, 1),
+        {
+            "write_20241015_2_bklog_test_rotation": {older},
+            "write_20241016_2_bklog_test_rotation": {current},
+            "write_20241017_2_bklog_test_rotation": {current},
+        },
+        {older, current},
+    )
+
+    assert {alias: indices for alias, indices in aliases.items() if alias.startswith("write_")} == {
+        "write_20241015_2_bklog_test_rotation": {current},
+        "write_20241016_2_bklog_test_rotation": {current},
+        "write_20241017_2_bklog_test_rotation": {current},
+    }
+
+
 def test_is_index_ready_rejects_empty_health_response(es_storage, mock_es_client):
     es_storage.es_client = mock_es_client
     mock_es_client.cluster.health.return_value = {"indices": {}}
@@ -285,6 +397,351 @@ def test_update_index_v2(es_storage, mock_es_client, mocker):
     es_storage.es_client.indices.delete.assert_any_call(index=EXPECTED_FUTURE_INDEX)
 
 
+@pytest.mark.parametrize("force_rotate", [False, True])
+@pytest.mark.parametrize("visible_docs", [0, 1])
+def test_rotation_keeps_index_bound_to_write_alias(es_storage, mocker, settings, visible_docs, force_rotate):
+    """字段变化触发轮转时，写别名指向的索引即使还查不到数据也不删，数据可能刚写入、还没 refresh"""
+    settings.ES_STORAGE_OFFSET_HOURS = 8
+    now = datetime(2024, 10, 16, 2, 0, tzinfo=tz.tzutc())
+    writing_index = "v2_2_bklog_test_rotation_20241016_0"
+    client = mock.Mock()
+    client.count.return_value = {"count": visible_docs}
+    client.indices.get_alias.return_value = {
+        writing_index: {
+            "aliases": {
+                "write_20241015_2_bklog_test_rotation": {},
+                "write_20241016_2_bklog_test_rotation": {},
+                "2_bklog_test_rotation_20241016_read": {},
+            }
+        }
+    }
+    es_storage.es_client = client
+    es_storage.current_index_info = mock.Mock(
+        return_value={"index_version": "v2", "datetime_object": now.replace(hour=0), "index": 0, "size": 0}
+    )
+    es_storage.is_mapping_same = mock.Mock(return_value=False)
+    es_storage._create_index_with_retry = mock.Mock(return_value={"acknowledged": True})
+    mocker.patch.object(es_storage, "refresh_from_db")
+
+    with mock.patch.object(ESStorage, "now", new_callable=mock.PropertyMock, return_value=now):
+        assert es_storage.update_index_v2(force_rotate=force_rotate) is True
+
+    client.indices.delete.assert_not_called()
+    es_storage._create_index_with_retry.assert_called_once_with("v2_2_bklog_test_rotation_20241016_1")
+
+
+@pytest.mark.parametrize("force_rotate,created", [(False, []), (True, ["v2_2_bklog_test_rotation_20241016_1"])])
+def test_rotation_waits_for_index_without_alias(es_storage, mocker, force_rotate, created):
+    """上一轮建的索引还没绑定别名时不再新建，强制轮转除外"""
+    now = datetime(2024, 10, 16, 2, 0, tzinfo=tz.tzutc())
+    client = mock.Mock()
+    client.count.return_value = {"count": 0}
+    client.indices.get_alias.return_value = {"v2_2_bklog_test_rotation_20241016_0": {"aliases": {}}}
+    es_storage.es_client = client
+    es_storage.current_index_info = mock.Mock(
+        return_value={"index_version": "v2", "datetime_object": now.replace(hour=0), "index": 0, "size": 0}
+    )
+    es_storage.is_mapping_same = mock.Mock(return_value=False)
+    es_storage._create_index_with_retry = mock.Mock(return_value={"acknowledged": True})
+    mocker.patch.object(es_storage, "refresh_from_db")
+
+    with mock.patch.object(ESStorage, "now", new_callable=mock.PropertyMock, return_value=now):
+        es_storage.update_index_v2(force_rotate=force_rotate)
+
+    client.indices.delete.assert_not_called()
+    assert [call.args[0] for call in es_storage._create_index_with_retry.call_args_list] == created
+
+
+READ_ALIAS = "2_bklog_test_rotation_20241015_read"
+OLD_INDEX = "v2_2_bklog_test_rotation_20241015_9"
+LATEST_INDEX = "v2_2_bklog_test_rotation_20241015_10"
+
+
+@pytest.fixture
+def rotation(es_storage, mocker, settings):
+    """运行周期任务的别名切换和清理步骤，模拟索引已经创建、等待绑定写别名。"""
+    settings.ES_STORAGE_OFFSET_HOURS = 0
+    es_storage.index_settings = es_storage.mapping_settings = '{"enabled": true}'
+    es_storage.current_index_info = mock.Mock(return_value={"datetime_object": es_storage.now, "index": 10})
+    es_storage.is_index_ready = mock.Mock(return_value=True)
+    for method in (
+        "update_index_v2",
+        "can_delete",
+        "create_snapshot",
+        "clean_history_es_index",
+        "clean_snapshot",
+        "reallocate_index",
+    ):
+        mocker.patch.object(es_storage, method, return_value=True)
+    mocker.patch("metadata.task.tasks.metrics.report_all")
+    mocker.patch.object(ESStorage, "have_snapshot_conf", new_callable=mock.PropertyMock, return_value=True)
+    client = AliasES({READ_ALIAS: {OLD_INDEX}, EXPECTED_CURRENT_ALIAS: {OLD_INDEX}})
+    es_storage.es_client = client
+    client.cat = mock.Mock()
+    client.docs = {OLD_INDEX: 0, LATEST_INDEX: 0}
+
+    def get_alias(name=None, index=None):
+        if name:
+            return AliasES.get_alias(client, name=name)
+        return {
+            key: {"aliases": {alias: {} for alias, bound in client.aliases.items() if key in bound}}
+            for key in client.docs
+        }
+
+    client.indexing = {}
+
+    def stats(index, metric=None):
+        return {
+            "_shards": {"successful": len(client.docs), "total": len(client.docs)},
+            "indices": {
+                key: {
+                    "primaries": {
+                        "docs": {"count": count},
+                        "indexing": client.indexing.get(key, {"index_total": 0, "index_current": 0}),
+                        "store": {"size_in_bytes": 1},
+                    }
+                }
+                for key, count in client.docs.items()
+            },
+        }
+
+    client.get_alias = mock.Mock(side_effect=get_alias)
+    client.stats = mock.Mock(side_effect=stats)
+    client.refresh = mock.Mock(side_effect=AssertionError("unexpected refresh"))
+    client.delete = mock.Mock()
+    client.count = mock.Mock(side_effect=AssertionError("unexpected count"))
+    return client
+
+
+@pytest.mark.parametrize("indices, exists", [([], False), ([LATEST_INDEX], True)])
+def test_rotation_state_ignores_other_tables_and_skips_stats_for_single_index(es_storage, rotation, indices, exists):
+    rotation.docs = dict.fromkeys([*indices, "v2_2_bklog_test_rotation_extra_20241015_0"], 0)
+    assert es_storage.get_rotation_state() == (exists, set())
+    rotation.stats.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize("cross_day", [False, True])
+def test_skip_index_until_round_after_write_alias_switch(es_storage, rotation, cross_day):
+    client = rotation
+    _manage_es_storage(es_storage)
+    assert client.aliases[EXPECTED_CURRENT_ALIAS] == {LATEST_INDEX}
+    client.refresh.assert_not_called()
+    client.stats.assert_not_called()
+    client.delete.assert_not_called()
+
+    next_round = es_storage.now.replace(day=16) if cross_day else es_storage.now
+    if cross_day:
+        client.docs[EXPECTED_FUTURE_INDEX] = 0
+        es_storage.current_index_info.return_value = {"datetime_object": next_round, "index": 0}
+    with mock.patch.object(ESStorage, "now", next_round):
+        _manage_es_storage(es_storage)
+    client.refresh.assert_not_called()
+    client.stats.assert_called_once_with(index=es_storage.search_format_v2(), metric="docs,indexing")
+    client.delete.assert_called_once_with(index=OLD_INDEX)
+    client.count.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_skip_nonempty_protected_and_still_writable_indices(es_storage, rotation):
+    client = rotation
+    previous = "v2_2_bklog_test_rotation_20241014"
+    populated, missing, retained, late, custom = [f"{previous}_{i}" for i in range(5)]
+    client.docs.update({populated: 1, missing: None, retained: 0, late: 0, custom: 0})
+    client.aliases[READ_ALIAS].update(client.docs)
+    client.aliases["write_20241014_2_bklog_test_rotation"] = {late}
+    client.aliases["custom"] = {custom}
+    es_storage.long_term_storage_settings = json.dumps([retained])
+    _manage_es_storage(es_storage)
+    assert client.aliases[EXPECTED_CURRENT_ALIAS] == {LATEST_INDEX}
+    client.refresh.assert_not_called()
+    client.delete.assert_not_called()
+    client.count.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_keep_latest_without_alias_and_previous_write_target(es_storage, rotation):
+    # 最新索引尚未就绪，旧写别名继续服务。序号 10 比 9 新。
+    es_storage.is_index_ready.return_value = False
+    _manage_es_storage(es_storage)
+    assert rotation.aliases[EXPECTED_CURRENT_ALIAS] == {OLD_INDEX}
+    rotation.refresh.assert_not_called()
+    rotation.delete.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_standalone_expiry_does_not_query_empty_indices(es_storage, rotation):
+    rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
+    assert es_storage.clean_index_v2() is True
+    rotation.stats.assert_not_called()
+    rotation.refresh.assert_not_called()
+    rotation.count.assert_not_called()
+    rotation.delete.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize(
+    "indexing",
+    [
+        {"index_total": 1, "index_current": 0},
+        {"index_total": 0, "index_current": 1},
+        {"index_total": 0},
+        {},
+    ],
+)
+def test_keep_index_with_unrefreshed_or_unknown_writes(es_storage, rotation, indexing):
+    rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
+    rotation.indexing[OLD_INDEX] = indexing
+    _manage_es_storage(es_storage)
+    rotation.delete.assert_not_called()
+    rotation.refresh.assert_not_called()
+    rotation.count.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_incomplete_stats_skip_empty_cleanup_but_continue_rotation(es_storage, rotation):
+    rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
+    response = rotation.stats.side_effect(index="*")
+    response["_shards"]["successful"] = 1
+    rotation.stats.side_effect = None
+    rotation.stats.return_value = response
+    _manage_es_storage(es_storage)
+    es_storage.update_index_v2.assert_called_once()
+    rotation.delete.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_concurrent_alias_switch_keeps_old_index_this_round(es_storage, rotation):
+    # 管理接口在周期任务读取初始别名后抢先完成切换。
+    def switch_alias():
+        rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
+        return True
+
+    es_storage.update_index_v2.side_effect = switch_alias
+    _manage_es_storage(es_storage)
+    assert rotation.aliases[EXPECTED_CURRENT_ALIAS] == {LATEST_INDEX}
+    rotation.delete.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_rebound_write_alias_keeps_empty_index(es_storage, rotation):
+    rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
+    es_storage.create_snapshot.side_effect = lambda: rotation.aliases.update(
+        {"write_20241014_2_bklog_test_rotation": {OLD_INDEX}}
+    )
+    _manage_es_storage(es_storage)
+    rotation.stats.assert_not_called()
+    rotation.delete.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_skip_index_temporarily_bound_during_rotation(es_storage, rotation):
+    # 入口、清理时都只剩读别名，但中途被管理接口切回，周期任务又把它切走。
+    rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
+
+    def rebind():
+        rotation.aliases[EXPECTED_CURRENT_ALIAS] = {OLD_INDEX}
+        return True
+
+    es_storage.update_index_v2.side_effect = rebind
+    _manage_es_storage(es_storage)
+    assert rotation.aliases[EXPECTED_CURRENT_ALIAS] == {LATEST_INDEX}
+    rotation.stats.assert_not_called()
+    rotation.delete.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize("visible", [True, False])
+def test_write_completed_during_snapshot_keeps_old_index(es_storage, rotation, visible):
+    rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
+
+    def finish_write():
+        rotation.docs[OLD_INDEX] = int(visible)
+        rotation.indexing[OLD_INDEX] = {"index_total": 1, "index_current": 0}
+
+    es_storage.create_snapshot.side_effect = finish_write
+    _manage_es_storage(es_storage)
+    rotation.stats.assert_called_once_with(index=es_storage.search_format_v2(), metric="docs,indexing")
+    rotation.delete.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_no_stats_when_only_candidate_is_retained(es_storage, rotation):
+    rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
+    es_storage.long_term_storage_settings = json.dumps([OLD_INDEX])
+    _manage_es_storage(es_storage)
+    rotation.stats.assert_not_called()
+    rotation.delete.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_failed_empty_index_stats_does_not_block_expired_alias_cleanup(es_storage, rotation):
+    rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
+    expired = "2_bklog_test_rotation_20240101_read"
+    previous = "v2_2_bklog_test_rotation_20241014_0"
+    rotation.docs[previous] = 1
+    rotation.aliases[expired] = {previous}
+    rotation.aliases[READ_ALIAS].add(previous)
+    rotation.delete_alias = mock.Mock()
+    rotation.stats.side_effect = TimeoutError()
+    _manage_es_storage(es_storage)
+    rotation.delete.assert_not_called()
+    rotation.delete_alias.assert_called_once_with(index=previous, name=expired)
+    es_storage.clean_history_es_index.assert_called_once()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_many_empty_indices_reuse_stats_and_continue_after_delete_failure(es_storage, rotation):
+    client = rotation
+    client.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
+    previous = [f"v2_2_bklog_test_rotation_20241014_{i}" for i in range(150)]
+    client.docs.update(dict.fromkeys(previous, 0))
+    client.aliases[READ_ALIAS].update(previous)
+    client.delete.side_effect = [RuntimeError("snapshot in progress")] + [None] * len(previous)
+    calls = mock.Mock()
+    calls.attach_mock(client.stats, "stats")
+    calls.attach_mock(client.get_alias, "get_alias")
+    calls.attach_mock(client.delete, "delete")
+    _manage_es_storage(es_storage)
+    client.refresh.assert_not_called()
+    client.stats.assert_called_once_with(index=es_storage.search_format_v2(), metric="docs,indexing")
+    assert client.delete.call_args_list == [mock.call(index=name) for name in [OLD_INDEX, *previous]]
+    # 清理时先查别名，再统一判空，紧接着发起删除。
+    calls.assert_has_calls(
+        [
+            mock.call.get_alias(index=es_storage.search_format_v2()),
+            mock.call.stats(index=es_storage.search_format_v2(), metric="docs,indexing"),
+            mock.call.delete(index=OLD_INDEX),
+        ]
+    )
+    client.count.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize("empty_count", [0, 150])
+def test_rotation_query_count_is_independent_of_empty_indices(es_storage, rotation, mocker, empty_count):
+    """走真实的轮转决策和别名更新路径，统计整轮的 ES 读取次数。"""
+    del es_storage.current_index_info
+    mocker.stop(es_storage.update_index_v2)
+    mocker.patch.object(es_storage, "refresh_from_db")
+    rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
+    rotation.docs[OLD_INDEX] = 1
+    older = [f"v2_2_bklog_test_rotation_20241014_{i}" for i in range(empty_count)]
+    rotation.aliases[READ_ALIAS].update(older)
+    rotation.docs.update(dict.fromkeys(older, 0))
+
+    _manage_es_storage(es_storage)
+
+    assert rotation.delete.call_count == empty_count
+    assert rotation.updated == [EXPECTED_CURRENT_ALIAS, EXPECTED_FUTURE_ALIAS]
+    assert rotation.stats.call_count == 3
+    assert all(call.kwargs["index"] == es_storage.search_format_v2() for call in rotation.stats.call_args_list)
+    # 轮转前后各读一次，两个别名各读两次。
+    assert rotation.get_alias.call_count == 6
+    rotation.count.assert_not_called()
+    rotation.refresh.assert_not_called()
+
+
 def test_filter_reallocate_index_list():
     """
     测试冷热切换过程中的double_check是否正常工作
@@ -323,3 +780,36 @@ def test_filter_reallocate_index_list():
     expected = ["v2_test_bklog_report_20241027_9", "v2_test_bklog_report_20241027_1", "v2_test_bklog_report_20241028_6"]
 
     assert reallocate_index_list == expected
+
+
+# ES 5.4 按 {"type": ..., "include_in_all": False} 建索引后 get_mapping 实际返回的内容
+@pytest.mark.parametrize(
+    "database_config, es_config, same",
+    [
+        ({"type": "boolean", "include_in_all": False}, {"type": "boolean"}, True),
+        ({"type": "geo_point", "include_in_all": False}, {"type": "geo_point"}, True),
+        ({"type": "binary", "include_in_all": False}, {"type": "binary"}, True),
+        (
+            {"type": "token_count", "analyzer": "standard", "include_in_all": False},
+            {"type": "token_count", "analyzer": "standard"},
+            True,
+        ),
+        ({"type": "keyword", "include_in_all": False}, {"type": "keyword", "include_in_all": False}, True),
+        # 会返回这个设置的类型，没有返回说明建索引之后才配置，仍要轮转
+        ({"type": "keyword", "include_in_all": False}, {"type": "keyword"}, False),
+        # 类型和其他设置照常比较
+        ({"type": "boolean", "include_in_all": False}, {"type": "keyword"}, False),
+        ({"type": "boolean", "include_in_all": False, "doc_values": False}, {"type": "boolean"}, False),
+    ],
+)
+def test_is_mapping_same_ignores_include_in_all_not_returned_by_es(mocker, database_config, es_config, same):
+    storage = ESStorage(table_id="2_bklog.test_rotation")
+    storage.es_client = mock.Mock()
+    storage.es_client.indices.get_mapping.return_value = {
+        "index": {"mappings": {storage.table_id: {"properties": {"f": es_config}}}}
+    }
+    mocker.patch.object(ESStorage, "es_version", new_callable=mock.PropertyMock, return_value=5)
+    index_body = {"mappings": {storage.table_id: {"properties": {"f": database_config}}}}
+    mocker.patch.object(ESStorage, "index_body", new_callable=mock.PropertyMock, return_value=index_body)
+
+    assert storage.is_mapping_same("index") is same

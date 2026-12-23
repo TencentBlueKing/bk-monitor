@@ -161,6 +161,11 @@ export interface IRumTimelineViewVM {
   errorCount: number;
   /** 子树中的全部 Span 数，展示为事件数 Tag */
   eventCount: number;
+  /**
+   * 页面是否活跃：来自 key_info.duration.is_active，true 活跃 / false 关闭；
+   * 字段缺失或为 null 时表示生命周期未知，不展示状态标签。
+   */
+  isActive?: boolean;
   /** 当前详情的 Span 就是这个 View */
   isCurrent: boolean;
   /** 加载时长文本（view.loading_time），缺失时为空串 */
@@ -172,8 +177,6 @@ export interface IRumTimelineViewVM {
   /** 子树中 xhr / fetch 请求数 */
   requestCount: number;
   spanId: string;
-  /** 会话或 View 状态，来自 timeline 接口 */
-  status: RumTimelineStatusType;
   /** View 开始时间，HH:mm:ss.SSS */
   timeText: string;
   title: string;

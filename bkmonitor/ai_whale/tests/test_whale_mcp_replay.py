@@ -1898,7 +1898,7 @@ def test_seal_unattested_followups_batches_with_real_aidev_interface(monkeypatch
     assert api.update_chat_session_content.call_count == 3
 
 
-def test_incident_linked_card_rechecks_view_incident_in_mcp_replay(monkeypatch, interface):
+def test_incident_linked_card_rechecks_view_business_in_mcp_replay(monkeypatch, interface):
     from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, TurnPublicationCollector
 
     incident_check = Mock()
@@ -1940,6 +1940,98 @@ def test_incident_linked_card_rechecks_view_incident_in_mcp_replay(monkeypatch, 
     incident_check.assert_called_once_with(ACTOR, 7)
 
     incident_check.reset_mock()
-    incident_check.side_effect = PermissionDenied("no view_incident")
+    incident_check.side_effect = PermissionDenied("no view_business_v2")
     denied = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
     assert denied["partial"] and "关联故障提示" not in str(denied) and denied["artifacts"] == []
+
+
+def test_authorize_incident_view_uses_view_business_and_encodes_v3_v4(monkeypatch):
+    from contextlib import nullcontext
+
+    from ai_whale.mcp.identity import AuthorizationUnavailable, authorize_incident_view
+    from bkmonitor.iam import ActionEnum, Permission
+    from bkmonitor.iam.backends.v3.codec import MonitorV3Codec
+    from bkmonitor.iam.backends.v3.provider import V3PermissionProvider
+    from bkmonitor.iam.backends.v4.codec import MonitorV4Codec
+    from bkmonitor.iam.backends.v4.provider import V4PermissionProvider
+    from bkmonitor.iam import definitions
+    from iam import Resource
+    from iam_engine.core.config import AuthMode
+    from kernel_api.unified_mcp import permissions as unified_permissions
+
+    spy = Mock(return_value=ActionEnum.VIEW_BUSINESS.id)
+    monkeypatch.setattr(observability_tools, "inprocess_request_scope", lambda *_a: nullcontext("scoped-req"))
+    monkeypatch.setattr(unified_permissions, "ensure_session_monitor_business_permission", spy)
+
+    authorize_incident_view(ACTOR, 7)
+    spy.assert_called_once_with("scoped-req", 7, ("view_business_v2",))
+
+    spy.side_effect = PermissionDenied("denied")
+    with pytest.raises(PermissionDenied):
+        authorize_incident_view(ACTOR, 7)
+
+    spy.side_effect = RuntimeError("iam down")
+    with pytest.raises(AuthorizationUnavailable):
+        authorize_incident_view(ACTOR, 7)
+
+    # Verify ensure_session_monitor_business_permission encodes ActionEnum.VIEW_BUSINESS.id properly for V3 & V4.
+    monkeypatch.undo()
+    monkeypatch.setattr(unified_permissions, "_validate_business_scope", lambda _user, _biz_id: None)
+    monkeypatch.setattr(
+        unified_permissions,
+        "_business_resource",
+        lambda biz_id: Resource(settings.BK_IAM_SYSTEM_ID, "space", str(biz_id), {"name": str(biz_id)}),
+    )
+    req = SimpleNamespace(user=ACTOR.user)
+
+    # V3 mode: view_business_v2 -> decode -> view_business -> V3 encode -> view_business_v2
+    v3_client = SimpleNamespace(
+        make_resource=lambda rt, rid, ancestors=(), attribute=None: Resource(
+            settings.BK_IAM_SYSTEM_ID, rt, rid, attribute or {}
+        ),
+        make_request=Mock(side_effect=lambda subject_id, action_id, resources: (subject_id, action_id, resources)),
+        is_allowed_with_cache=Mock(return_value=True),
+        is_allowed=Mock(return_value=True),
+    )
+    v3_provider = V3PermissionProvider(
+        v3_client,
+        settings.BK_IAM_SYSTEM_ID,
+        codec=MonitorV3Codec(),
+        schema=definitions,
+        tenant_id=ACTOR.tenant_id,
+        username=ACTOR.username,
+    )
+    v3_perm = Permission(ACTOR.username, bk_tenant_id=ACTOR.tenant_id)
+    v3_perm.skip_check = False
+    v3_perm.mode_provider = SimpleNamespace(get_mode=lambda resources=(): AuthMode.V3)
+    v3_perm._providers = {"v3": v3_provider}
+    monkeypatch.setattr(unified_permissions, "_monitor_permission", lambda _user: v3_perm)
+
+    assert (
+        unified_permissions.ensure_session_monitor_business_permission(req, 7, (ActionEnum.VIEW_BUSINESS.id,))
+        == "view_business_v2"
+    )
+    assert v3_client.make_request.call_args.args[1] == "view_business_v2"
+    v3_client.is_allowed_with_cache.assert_called_once()
+
+    # V4 mode: view_business_v2 -> decode -> view_business -> V4 encode -> view_business
+    v4_client = SimpleNamespace(direct_auth=Mock(return_value=True))
+    v4_provider = V4PermissionProvider(
+        v4_client,
+        codec=MonitorV4Codec(),
+        schema=definitions,
+        system_id=settings.BK_IAM_SYSTEM_ID,
+        tenant_id=ACTOR.tenant_id,
+        username=ACTOR.username,
+    )
+    v4_perm = Permission(ACTOR.username, bk_tenant_id=ACTOR.tenant_id)
+    v4_perm.skip_check = False
+    v4_perm.mode_provider = SimpleNamespace(get_mode=lambda resources=(): AuthMode.V4)
+    v4_perm._providers = {"v4": v4_provider}
+    monkeypatch.setattr(unified_permissions, "_monitor_permission", lambda _user: v4_perm)
+
+    assert (
+        unified_permissions.ensure_session_monitor_business_permission(req, 7, (ActionEnum.VIEW_BUSINESS.id,))
+        == "view_business_v2"
+    )
+    assert v4_client.direct_auth.call_args.kwargs["action_id"] == "view_business"

@@ -1,6 +1,5 @@
 import { request } from '../base';
 
-export const getMetaConfigInfo = request('POST', 'rum/meta/meta_info/meta_config_info/');
 export const listEsClusterGroups = request('GET', 'rum/meta/meta_info/list_cluster_groups/');
 export const createApplication = request('POST', 'rum/meta/application/create_application/');
 export const checkDuplicateAppName = request('POST', 'rum/meta/application/check_duplicate_app_name/');
@@ -18,11 +17,11 @@ export const noDataStrategyDisable = request('POST', 'rum/meta/application/nodat
 export const getDataViewConfig = request('POST', 'rum/meta/application/data_view_config/');
 export const listApplication = request('POST', 'rum/meta/application/list_application/');
 export const listApplicationAsync = request('POST', 'rum/meta/application/list_application_async/');
+export const getAccessInfo = request('POST', 'rum/meta/application/access_info/');
 export const queryRumTokenInfo = request('POST', 'rum/meta/application/query_rum_token/');
 export const storageFieldInfo = request('POST', 'rum/meta/application/storage_field_info/');
 
 export default {
-  getMetaConfigInfo,
   listEsClusterGroups,
   createApplication,
   checkDuplicateAppName,
@@ -40,6 +39,7 @@ export default {
   getDataViewConfig,
   listApplication,
   listApplicationAsync,
+  getAccessInfo,
   queryRumTokenInfo,
   storageFieldInfo,
 };

@@ -53,7 +53,6 @@ import type {
   IRumTimelineSupplementSegment,
   IRumTimelineViewVM,
   IRumTimelineVitalVM,
-  RumTimelineStatusType,
   RumTimelineTagToneType,
 } from '../typings';
 
@@ -195,14 +194,12 @@ export function buildTimelineItems(
 /**
  * @description View 头部视图模型，取值口径见 timeline 接口协议 2.12.3
  * @param formatField 字段格式化函数，路由类型取 view_config 里的枚举别名
- * @param status timeline 接口返回的会话 / View 状态
  */
 export function buildViewVM(
   viewNode: IRumTimelineNode,
   recordMap: Map<string, IRumTimelineRecord>,
   currentSpanId: string,
-  formatField: (fieldName: string, value: unknown) => string,
-  status: RumTimelineStatusType
+  formatField: (fieldName: string, value: unknown) => string
 ): IRumTimelineViewVM {
   const record = recordMap.get(viewNode.span_id);
   const attributes = getAttributes(record);
@@ -210,6 +207,12 @@ export function buildViewVM(
   const keyInfo = getSectionData(record, SectionKeyEnum.KEY_INFO);
   /** 停留时长：key_info.duration 分组下发 { duration（微秒）, is_active } */
   const duration = keyInfo?.duration?.duration;
+  /**
+   * 页面活跃状态取自本页面自身的 key_info.duration.is_active，而非根级会话 status：
+   * 同一会话里可能同时存在已关闭与仍活跃的页面，用会话 status 会误标每个页面。
+   * 仅 true / false 有效，缺失或 null 表示生命周期未知，不展示状态标签。
+   */
+  const isActive = typeof keyInfo?.duration?.is_active === 'boolean' ? keyInfo.duration.is_active : undefined;
   const loadingTime = keyInfo?.loading?.['attributes.view.loading_time'];
   const waterfallData = record?.sections?.find(section => section.type === RumSectionTypeEnum.WATERFALL)?.data as
     | IRumWaterfallData
@@ -224,7 +227,7 @@ export function buildViewVM(
     spanId: viewNode.span_id,
     title: urlTemplate || record?.origin_data?.span_name || viewNode.span_id,
     isCurrent: viewNode.span_id === currentSpanId,
-    status,
+    isActive,
     timeText: formatViewTime(record?.origin_data),
     viewportText: formatViewport(attributes),
     url: String(attributes['view.url'] ?? ''),

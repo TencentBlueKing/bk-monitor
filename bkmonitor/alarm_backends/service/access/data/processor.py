@@ -55,6 +55,7 @@ from bkmonitor.utils.common_utils import count_md5, get_local_ip
 from bkmonitor.utils.consul import BKConsul
 from bkmonitor.utils.local import local
 from bkmonitor.utils.thread_backend import InheritParentThread
+from bkmonitor.strategy.double_check import get_double_check_sum_strategy_ids
 from bkmonitor.strategy.strict_kpi import strict_kpi_access_delay
 from constants.common import DEFAULT_TENANT_ID
 from constants.data_source import DataSourceLabel, DataTypeLabel
@@ -521,7 +522,7 @@ class AccessDataProcess(BaseAccessDataProcess):
                     f"strategy_group_key({self.strategy_group_key}) strategy({first_item.strategy.id}) "
                     f"query records is partial, one of points: {points[:1]}"
                 )
-                configured_strategy_ids = set(settings.DOUBLE_CHECK_SUM_STRATEGY_IDS)
+                configured_strategy_ids = set(get_double_check_sum_strategy_ids())
                 protected_strategy_ids = {
                     item.strategy.id for item in self.items if item.strategy.id in configured_strategy_ids
                 }
