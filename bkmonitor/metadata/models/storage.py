@@ -77,6 +77,7 @@ from .constants import (
     ES_READY_STATUS,
     ES_REPLACED_INDEX_CACHE_SECONDS,
     ES_REPLACED_INDEX_KEEP_SECONDS,
+    ES_TYPES_WITHOUT_INCLUDE_IN_ALL,
     ESNamespacedClientType,
     EventGroupStatus,
 )
@@ -4573,6 +4574,9 @@ class ESStorage(models.Model, StorageResultTable):
                         "is None,"
                         "so nothing will do."
                     )
+                    continue
+
+                if field_config == "include_in_all" and database_config.get("type") in ES_TYPES_WITHOUT_INCLUDE_IN_ALL:
                     continue
 
                 if database_value != current_value:

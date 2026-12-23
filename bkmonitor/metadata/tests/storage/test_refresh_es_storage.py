@@ -645,3 +645,36 @@ def test_filter_reallocate_index_list():
     expected = ["v2_test_bklog_report_20241027_9", "v2_test_bklog_report_20241027_1", "v2_test_bklog_report_20241028_6"]
 
     assert reallocate_index_list == expected
+
+
+# ES 5.4 按 {"type": ..., "include_in_all": False} 建索引后 get_mapping 实际返回的内容
+@pytest.mark.parametrize(
+    "database_config, es_config, same",
+    [
+        ({"type": "boolean", "include_in_all": False}, {"type": "boolean"}, True),
+        ({"type": "geo_point", "include_in_all": False}, {"type": "geo_point"}, True),
+        ({"type": "binary", "include_in_all": False}, {"type": "binary"}, True),
+        (
+            {"type": "token_count", "analyzer": "standard", "include_in_all": False},
+            {"type": "token_count", "analyzer": "standard"},
+            True,
+        ),
+        ({"type": "keyword", "include_in_all": False}, {"type": "keyword", "include_in_all": False}, True),
+        # 会返回这个设置的类型，没有返回说明建索引之后才配置，仍要轮转
+        ({"type": "keyword", "include_in_all": False}, {"type": "keyword"}, False),
+        # 类型和其他设置照常比较
+        ({"type": "boolean", "include_in_all": False}, {"type": "keyword"}, False),
+        ({"type": "boolean", "include_in_all": False, "doc_values": False}, {"type": "boolean"}, False),
+    ],
+)
+def test_is_mapping_same_ignores_include_in_all_not_returned_by_es(mocker, database_config, es_config, same):
+    storage = ESStorage(table_id="2_bklog.test_rotation")
+    storage.es_client = mock.Mock()
+    storage.es_client.indices.get_mapping.return_value = {
+        "index": {"mappings": {storage.table_id: {"properties": {"f": es_config}}}}
+    }
+    mocker.patch.object(ESStorage, "es_version", new_callable=mock.PropertyMock, return_value=5)
+    index_body = {"mappings": {storage.table_id: {"properties": {"f": database_config}}}}
+    mocker.patch.object(ESStorage, "index_body", new_callable=mock.PropertyMock, return_value=index_body)
+
+    assert storage.is_mapping_same("index") is same
