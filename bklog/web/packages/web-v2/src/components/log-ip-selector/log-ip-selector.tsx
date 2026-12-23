@@ -635,9 +635,14 @@ export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps> {
     return res?.data || {};
   }
   async fetchConfig() {
-    const res = await $http.request('ipChooser/globalConfig').catch(() => null);
-    const rootUrl = String(res?.data?.CC_ROOT_URL || '').replace(/\/+$/, '');
     const bizId = this.$store.state.bkBizId;
+    if (!/^[1-9]\d*$/.test(String(bizId))) return {};
+    const res = await $http.request('ipChooser/globalConfig').catch(() => null);
+    const root = res?.data?.CC_ROOT_URL;
+    if (this.$store.state.bkBizId !== bizId || typeof root !== 'string') return {};
+    // 根地址缺失时不可拼成日志平台自身的 /#/business/...，也不要缓存无效业务。
+    const rootUrl = root.trim().replace(/\/+$/, '');
+    if (!/^https?:\/\/[^/?#\\\s@]+(?:\/[^?#\\\s]*)?$/i.test(rootUrl)) return {};
     return {
       // CMDB 动态分组链接
       bk_cmdb_dynamic_group_url: `${rootUrl}/#/business/${bizId}/custom-query`,

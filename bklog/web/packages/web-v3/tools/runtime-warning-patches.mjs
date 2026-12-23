@@ -109,16 +109,6 @@ function patchAiBlueking(code) {
     );
 }
 
-const ipSelectorDescendantFilterFrom = 'l=function(e){e.children.forEach(function(e){a.add(e),l(e)})}';
-const ipSelectorDescendantFilterTo =
-  'l=function(e){e.children.forEach(function(e){(!r||!String(n).startsWith("#")||r("#",e))&&a.add(e),l(e)})}';
-
-export function patchIpSelectorVue3(code) {
-  // 静态拓扑树启用 display-matched-node-descendants 时，根节点匹配会把 0 主机子节点全部加入可见集合；
-  // 递归补充匹配节点的后代前，先按 filterMethod('#', child) 复用“隐藏没有主机的节点”判定。
-  return code.replaceAll(ipSelectorDescendantFilterFrom, ipSelectorDescendantFilterTo);
-}
-
 function patchModule(id, code) {
   const path = id.replaceAll('\\', '/');
   if (path.endsWith('/x-mavon-editor/dist/mavon-editor.js')) {
@@ -136,10 +126,6 @@ function patchModule(id, code) {
   }
   if (path.includes('/ai-blueking/')) {
     const next = patchAiBlueking(code);
-    return next === code ? null : next;
-  }
-  if (path.includes('/@blueking/ip-selector-vue3/') || path.includes('/@blueking+ip-selector-vue3')) {
-    const next = patchIpSelectorVue3(code);
     return next === code ? null : next;
   }
   return null;
@@ -160,7 +146,7 @@ export function runtimeWarningPatchesEsbuildPlugin() {
   return {
     name: 'runtime-warning-patches',
     setup(build) {
-      build.onLoad({ filter: /@vue\+compat|@vue\/compat|vuedraggable|ai-blueking|x-mavon-editor|@blueking[+/]ip-selector-vue3/ }, async (args) => {
+      build.onLoad({ filter: /@vue\+compat|@vue\/compat|vuedraggable|ai-blueking|x-mavon-editor/ }, async (args) => {
         if (!/\.(?:m?js|cjs)$/.test(args.path)) return null;
         const { readFile } = await import('node:fs/promises');
         const source = await readFile(args.path, 'utf8');

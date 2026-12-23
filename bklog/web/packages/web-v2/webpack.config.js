@@ -240,12 +240,6 @@ module.exports = (baseConfig, { app, mobile, production, fta, log: _log, email =
       }),
     );
   }
-  // 修复 @blueking/ip-selector 静态拓扑隐藏空节点被 display-matched-node-descendants 覆盖的问题
-  config.module.rules.push({
-    test: /@blueking[\\/]ip-selector[\\/]dist[\\/]index(?:\.esm)?\.js$/,
-    enforce: 'pre',
-    use: [path.resolve(__dirname, './webpack/patch-ip-selector-loader.js')],
-  });
   // 监控检索构建
   if (isMonitorRetrieveBuild) {
     return createMonitorConfig(config);

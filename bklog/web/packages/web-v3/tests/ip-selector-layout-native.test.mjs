@@ -26,11 +26,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { Teleport } from 'vue';
 import { createZIndexManager } from '../src/shared/global/overlay/z-index-manager.js';
-import { patchIpSelectorVue3 } from '../tools/runtime-warning-patches.mjs';
 import { loadScriptSetup } from './helpers/load-script-setup.mjs';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 
@@ -206,18 +203,24 @@ test('host passes default and named Vue 3 models without rewriting props or list
   app.unmount();
 });
 
-test('V3 and V2 LogIpSelector fetchConfig return all CMDB URLs with normalized rootUrl', async () => {
+test('V3 and V2 LogIpSelector only publish CMDB URLs for a valid root and the original business', async () => {
+  const state = { bkBizId: 100, spaceUid: 'space_100' };
+  let root = 'https://cmdb.example.com/';
+  const globalConfig = async () => {
+    if (root === null) throw new Error('unavailable');
+    return { data: { CC_ROOT_URL: root } };
+  };
   const passthroughDecorator = () => target => target;
   const noopComponent = () => ({ name: 'stub-ip-selector' });
   const v3Module = loadTypeScript(
     new URL('../src/features/collection/ip-selector/log-ip-selector.tsx', import.meta.url),
     {
-      '@/app/state/domains/application-store': { useApplicationStore: () => ({ bkBizId: 100, spaceUid: 'space_100' }) },
+      '@/app/state/domains/application-store': { useApplicationStore: () => state },
       '@/app/state/domains/globals-store': { useGlobalsStore: () => ({ globalsData: {} }) },
       '@/platform/services': {
         ServicesInstance: {
           ipChooser: {
-            globalConfig: async () => ({ data: { CC_ROOT_URL: 'https://cmdb.example.com/' } }),
+            globalConfig,
           },
         },
       },
@@ -249,7 +252,7 @@ test('V3 and V2 LogIpSelector fetchConfig return all CMDB URLs with normalized r
         default: {
           request: async key => {
             assert.equal(key, 'ipChooser/globalConfig');
-            return { data: { CC_ROOT_URL: 'https://cmdb.example.com/' } };
+            return globalConfig();
           },
         },
       },
@@ -257,115 +260,26 @@ test('V3 and V2 LogIpSelector fetchConfig return all CMDB URLs with normalized r
     { experimentalDecorators: true, jsx: 2 },
   );
 
-  const v2Config = await v2Module.default.prototype.fetchConfig.call({
-    $store: { state: { bkBizId: 100 } },
-  });
-  assert.deepEqual(v2Config, v3Config);
-});
-
-test('V3 static topo patch hides zero-host nodes while preserving keyword descendant display', () => {
-  const require = createRequire(import.meta.url);
-  const sdkPath = require.resolve('@blueking/ip-selector-vue3/dist/index.js');
-  const rawSource = readFileSync(sdkPath, 'utf8');
-  const patchedSource = patchIpSelectorVue3(rawSource);
-  assert.notEqual(patchedSource, rawSource, 'patchIpSelectorVue3 must transform the SDK tree filter');
-
-  const match = patchedSource.match(/function a\(e,t\)\{var n=t\.filterKey[\s\S]*?return c\.forEach[\s\S]*?\}\),a\}/);
-  assert.ok(match, 'patched SDK must keep the tree filter function');
-
-  const flatten = roots => {
-    const out = [];
-    const walk = list => list.forEach(node => {
-      out.push(node);
-      if (node.children.length) walk(node.children);
-    });
-    walk(roots);
-    return out;
-  };
-  const runFilter = new Function('o', `${match[0]}; return a;`)(flatten);
-
-  const createNode = (id, name, count, parent = null) => ({
-    id,
-    name,
-    parent,
-    parents: parent ? [...parent.parents, parent] : [],
-    data: { payload: { count } },
-    children: [],
-  });
-
-  const bizA = createNode('#biz#1', 'biz-a', 10);
-  const idlePool = createNode('#set#1', 'idle-pool', 6, bizA);
-  const recycle = createNode('#module#1', 'recycle', 4, idlePool);
-  const fault = createNode('#module#2', 'fault', 0, idlePool);
-  idlePool.children = [recycle, fault];
-  const emptySet = createNode('#set#2', 'empty-set', 0, bizA);
-  bizA.children = [idlePool, emptySet];
-
-  const bizB = createNode('#biz#2', 'biz-b', 0);
-  const bizBEmpty = createNode('#set#3', 'biz-b-empty', 0, bizB);
-  bizB.children = [bizBEmpty];
-
-  const makeFilterMethod = filterWithCount => (keyword, node) => {
-    const key = keyword.slice(1);
-    const nameOk = new RegExp(key, 'i').test(node.name);
-    const countOk = node.parents.length > 0
-      ? !node.parents.some(parent => filterWithCount[parent.id]) || node.data.payload.count > 0
-      : true;
-    return nameOk && countOk;
-  };
-
-  // Hide empty ON + empty search: zero-host nodes under bizA are hidden, root stays visible, bizB unaffected.
-  const hideOnly = runFilter([bizA, bizB], {
-    filterKey: '#',
-    filterMethod: makeFilterMethod({ '#biz#1': true }),
-    displayMatchedNodeDescendants: true,
-  });
-  assert.deepEqual([...hideOnly].map(node => node.name).sort(), ['biz-a', 'biz-b', 'biz-b-empty', 'idle-pool', 'recycle']);
-
-  // Hide empty ON + keyword matching parent: non-empty descendants stay visible, zero-host child stays hidden.
-  const hideAndSearch = runFilter([bizA], {
-    filterKey: '#idle-pool',
-    filterMethod: makeFilterMethod({ '#biz#1': true }),
-    displayMatchedNodeDescendants: true,
-  });
-  assert.deepEqual([...hideAndSearch].map(node => node.name).sort(), ['biz-a', 'idle-pool', 'recycle']);
-
-  // Hide empty OFF + keyword matching parent: original display-matched-node-descendants behavior is preserved.
-  const searchOnly = runFilter([bizA], {
-    filterKey: '#idle-pool',
-    filterMethod: makeFilterMethod({}),
-    displayMatchedNodeDescendants: true,
-  });
-  assert.deepEqual([...searchOnly].map(node => node.name).sort(), ['biz-a', 'fault', 'idle-pool', 'recycle']);
-
-  // Hide empty ON + keyword matching a zero-host node: hidden completely.
-  const searchEmptyNode = runFilter([bizA], {
-    filterKey: '#fault',
-    filterMethod: makeFilterMethod({ '#biz#1': true }),
-    displayMatchedNodeDescendants: true,
-  });
-  assert.deepEqual([...searchEmptyNode], []);
-
-  // All children empty: root remains visible so the user can toggle back.
-  const allEmptyBiz = runFilter([bizB], {
-    filterKey: '#',
-    filterMethod: makeFilterMethod({ '#biz#2': true }),
-    displayMatchedNodeDescendants: true,
-  });
-  assert.deepEqual([...allEmptyBiz].map(node => node.name), ['biz-b']);
-});
-
-test('V2 webpack loader disables display-matched-node-descendants while hiding empty nodes', () => {
-  const require = createRequire(import.meta.url);
-  const { patchIpSelectorSource } = require('../../web-v2/webpack/patch-ip-selector-loader.js');
-  const sample = 'attrs: { data: _setup.rendertopoTreeData, "display-matched-node-descendants": "", "expand-on-click": false }';
-  const patched = patchIpSelectorSource(sample);
-  assert.notEqual(patched, sample);
-
-  const evalAttr = new Function('_setup', `return ({ ${patched} }).attrs["display-matched-node-descendants"];`);
-  assert.equal(evalAttr({ filterKey: '', filterWithCountMap: {} }), false);
-  assert.equal(evalAttr({ filterKey: '', filterWithCountMap: { '#biz#1': true } }), false);
-  assert.equal(evalAttr({ filterKey: 'idle', filterWithCountMap: { '#biz#1': true } }), false);
-  assert.equal(evalAttr({ filterKey: 'idle', filterWithCountMap: {} }), true);
-  assert.equal(evalAttr({ filterKey: 'idle', filterWithCountMap: { '#biz#1': false } }), true);
+  for (const load of [
+    () => v2Module.default.prototype.fetchConfig.call({ $store: { state } }),
+    () => v3Module.default.prototype.fetchConfig.call({}),
+  ]) {
+    root = 'https://cmdb.example.com/';
+    state.bkBizId = 100;
+    assert.deepEqual(await load(), v3Config);
+    root = ' https://cmdb.example.com/sub/// ';
+    assert.equal((await load()).bk_cmdb_set_template_url, 'https://cmdb.example.com/sub/#/business/100/set/template');
+    for (root of [null, '', '  ', 'javascript:void(0)', 'undefined', 'https://cmdb.example.com/?x=1', {}]) {
+      assert.deepEqual(await load(), {});
+    }
+    root = 'https://cmdb.example.com';
+    for (const id of [undefined, '', 0, -1, '1/other']) {
+      state.bkBizId = id;
+      assert.deepEqual(await load(), {});
+    }
+    state.bkBizId = '100';
+    const pending = load();
+    state.bkBizId = 101;
+    assert.deepEqual(await pending, {});
+  }
 });
