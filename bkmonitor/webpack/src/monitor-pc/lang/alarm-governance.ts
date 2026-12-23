@@ -139,6 +139,8 @@ export default {
   保存结果未确认: 'Save not confirmed',
   '草稿已变更，请重新预览': 'The draft has changed. Preview it again.',
   '确认保存规则？': 'Save rule changes?',
+  '确认保存？': 'Confirm save?',
+  '保存后将更新该规则组及全部规则配置。': 'Saving will update this rule group and all its rules.',
   '基于最近 7 天内最新 1000 条告警模拟，不会发送通知或触发分析。':
     'Simulate the latest 1,000 alerts from the past 7 days. No notifications or analyses will be triggered.',
   '各组独立模拟，结果不可相加。确认后逐组保存，已成功的组不会重复提交。':

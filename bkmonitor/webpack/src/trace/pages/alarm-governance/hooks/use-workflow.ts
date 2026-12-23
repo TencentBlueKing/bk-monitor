@@ -52,15 +52,16 @@ import type {
  * @param {string} title - 确认框标题
  * @param {string} subTitle - 确认框补充说明
  * @param {string} confirmText - 确认按钮文案
+ * @param {string} [cancelText] - 取消按钮文案
  * @returns {Promise<boolean>} 用户是否确认
  */
-export function confirmAction(title: string, subTitle: string, confirmText: string) {
+export function confirmAction(title: string, subTitle: string, confirmText: string, cancelText?: string) {
   return new Promise<boolean>(resolve => {
     InfoBox({
       title,
       subTitle,
       confirmText,
-      cancelText: window.i18n.t('取消'),
+      cancelText,
       confirmButtonTheme: 'danger',
       closeIcon: false,
       quickClose: false,
@@ -165,9 +166,11 @@ export function useWorkflow() {
     if (!dirty.value) return true;
     // 主站切空间和子应用路由守卫可能同时触发，同一次离开只让用户决定一次。
     if (!leavePrompt) {
-      leavePrompt = confirmAction(t('确认离开当前页？'), t('未保存的规则修改将丢失'), t('直接离开')).finally(() => {
-        leavePrompt = undefined;
-      });
+      leavePrompt = confirmAction(t('确认离开当前页？'), t('未保存的规则修改将丢失'), t('直接离开'), t('取消')).finally(
+        () => {
+          leavePrompt = undefined;
+        }
+      );
     }
     return leavePrompt;
   }
@@ -436,7 +439,12 @@ export function useWorkflow() {
     );
     if (
       partial &&
-      !(await confirmAction(t('退出保存确认？'), t('已写入的配置不会撤销。请核对最新结果后再编辑。'), t('退出并刷新')))
+      !(await confirmAction(
+        t('退出保存确认？'),
+        t('已写入的配置不会撤销。请核对最新结果后再编辑。'),
+        t('退出并刷新'),
+        t('取消')
+      ))
     )
       return;
     entries.value = [];
@@ -514,7 +522,8 @@ export function useWorkflow() {
           name: original.group.name,
           count: original.rules.length,
         }),
-        t('删除')
+        t('删除'),
+        t('取消')
       );
       if (!ok || !ctx.active()) return;
       // 确认框里展示的是第一次读取的规则数量，等待确认期间若有变化则中止删除。
