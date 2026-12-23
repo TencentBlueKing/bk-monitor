@@ -29,7 +29,7 @@ import { useI18n } from 'vue-i18n';
 
 import { errorText, readFieldErrors } from '../services/source';
 import { useGovernanceStore } from '../store/governance';
-import { countAlerts, groupMatches, resultRows, selectHistoryRows } from '../utils/matches';
+import { groupMatches, resultRows, selectHistoryRows } from '../utils/matches';
 import { modes } from '../utils/rules';
 import { type TimeRangeType, handleTransformToTimestamp } from '@/components/time-range/utils';
 import { getDefaultTimezone } from '@/i18n/dayjs';
@@ -90,8 +90,8 @@ export function useResults(request: ResultRequest) {
   const historySelection = computed(() => selectHistoryRows(history.value?.groups ?? [], search.value, store));
   /** 取指定页签的结果行，保持历史与调试各自的分类语义。 */
   const rowsFor = (key: Mode) => (request.history ? historySelection.value.rows[key] : debugRowsByTab.value.get(key));
-  /** 各页签去重后的告警计数 */
-  const totals = computed(() => new Map(modes.map(key => [key, countAlerts(rowsFor(key))])));
+  /** 各页签展示的命中记录数 */
+  const totals = computed(() => new Map(modes.map(key => [key, rowsFor(key).length])));
   /** 当前页签的结果行 */
   const rows = computed(() => rowsFor(mode.value));
   /** 当前筛选条件下按组聚合的展示面板 */
@@ -226,7 +226,7 @@ export function useResults(request: ResultRequest) {
     mode,
     /** 结果搜索关键字 */
     search,
-    /** 各页签去重后的告警计数 */
+    /** 各页签展示的命中记录数 */
     totals,
     /** 当前页签的结果行 */
     rows,

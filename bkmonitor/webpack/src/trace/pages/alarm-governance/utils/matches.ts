@@ -66,7 +66,7 @@ export function compareHistoryAlerts(a: HistoryRow['sample'], b: HistoryRow['sam
  * @param {MatchRow[]} rows - 已生成的结果行
  * @param {Mode} mode - 当前处理方式
  * @param {string} search - 当前搜索关键字，非空时不补充空明细占位
- * @returns 附带行集合的结果组列表
+ * @returns 附带行集合及与展开区一致的命中记录数的结果组列表
  */
 export function groupMatches(groups: MatchGroup[], rows: MatchRow[], mode: Mode, search: string) {
   // resultRows 保留了样本所属规则的对象引用。按引用聚合可区分同一草稿中多条尚无 ID 的规则。
@@ -83,7 +83,8 @@ export function groupMatches(groups: MatchGroup[], rows: MatchRow[], mode: Mode,
           rows: byRule.get(match.rule) ?? [],
         }))
         .filter(match => match.rows.length || (!search.trim() && match.rule[mode] && !match.samples.length));
-      return { ...group, rules };
+      const rowCount = rules.reduce((total, match) => total + match.rows.length, 0);
+      return { ...group, rules, rowCount };
     })
     .filter(group => group.rules.length);
 }

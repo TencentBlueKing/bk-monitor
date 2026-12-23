@@ -1308,8 +1308,27 @@ test('preview distinguishes hit count, distinct alerts and partially or fully su
   assert.deepEqual(resultRows(groups, 'noise')[0].sample.blockedScopes, { ai: 'ordinary_at_same_priority' });
   const rows = resultRows(groups, 'dispatch');
   assert.equal(countAlerts(rows), 0);
-  assert.equal(groupMatches(groups, rows, 'dispatch', '').length, 2);
+  const dispatchGroups = groupMatches(groups, rows, 'dispatch', '');
+  assert.equal(dispatchGroups.length, 2);
+  assert.deepEqual(
+    dispatchGroups.map(group => group.rowCount),
+    [1, 1]
+  );
   assert.equal(resultRows(groups, 'dispatch', 'def')[0].effective, false);
+});
+
+test('group row count matches expanded records when one alert hits multiple rules', () => {
+  const ctx = context();
+  const sample = { id: '1', alert_name: 'CPU', severity: 2, content: 'CPU' };
+  const alert = { ...sample, action_types: ['ai_analysis'] };
+  const first = { ...writeRule(ctx.rules[0]), alerts: [alert] };
+  const second = { ...writeRule(ctx.rules[0]), id: 2, alerts: [alert] };
+  const groups = readMatches([
+    { group_id: 1, group_name: '1', priority: 1, alerts_count: 2, rules: [first, second] },
+  ]);
+  const rows = resultRows(groups, 'ai');
+  assert.equal(countAlerts(rows), 1);
+  assert.equal(groupMatches(groups, rows, 'ai', '')[0].rowCount, 2);
 });
 
 test('本地追加等待 300 毫秒，重复操作、切换结果和卸载均不会追加旧批次', ctx => {
@@ -2660,6 +2679,29 @@ test('debug controller focuses the current group, isolates history and ignores s
   assert.equal(debug.error.value, 'query failed');
   assert.deepEqual(debug.time.value, [300, 400]);
   assert.equal(history.error.value, '');
+});
+
+test('页签计数与当前页签展示的命中记录数一致', async ctx => {
+  const { useResults, unmount } = await workflowHarness();
+  ctx.after(unmount);
+  const sample = {
+    id: '1',
+    alert_name: 'CPU',
+    severity: 2,
+    content: 'CPU',
+    action_types: ['ai_analysis'],
+  };
+  const rule = {
+    id: 1,
+    dispatch_config: { ai_analysis: { alert_chat_ids: ['a'], incident_chat_ids: ['b'] } },
+    alerts: [sample],
+  };
+  const groups = readMatches([
+    { group_id: 1, group_name: '1', priority: 1, alerts_count: 2, rules: [rule, { ...rule, id: 2 }] },
+  ]);
+  const result = useResults({ history: false, initial: groups });
+  assert.equal(result.rows.value.length, 2);
+  assert.equal(result.totals.value.get('ai'), 2);
 });
 
 async function verifyStore(environment) {

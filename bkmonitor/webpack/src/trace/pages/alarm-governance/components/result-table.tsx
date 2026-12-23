@@ -23,7 +23,17 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type PropType, computed, defineComponent, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
+import {
+  type PropType,
+  computed,
+  defineComponent,
+  onBeforeUnmount,
+  onMounted,
+  shallowRef,
+  useTemplateRef,
+  watch,
+  withDirectives,
+} from 'vue';
 
 import { dayjs } from '@blueking/date-picker';
 import { type TableProps, type TableSort, PrimaryTable } from '@blueking/tdesign-ui';
@@ -31,6 +41,7 @@ import { getAlarmCenterDetailUrl } from 'monitor-common/utils/alarm-center-route
 import { useI18n } from 'vue-i18n';
 
 import { useResultLimit } from '../hooks/use-result-limit';
+import { useVisibleResultRows } from '../hooks/use-visible-result-rows';
 import { useGovernanceStore } from '../store/governance';
 import { compareHistoryAlerts } from '../utils/matches';
 import ResultAlertCell from './result-alert-cell';
@@ -43,6 +54,16 @@ import type { ResultRow, UseResultAlertDetailsReturn } from '../typings';
 import './result-table.scss';
 
 const pageSize = 50;
+const groupedRowHeight = 36;
+const groupedVisibleRows = 8;
+const groupedMaxHeight = (groupedVisibleRows + 1) * groupedRowHeight;
+const groupedScroll: TableProps['scroll'] = {
+  type: 'virtual',
+  isFixedRowHeight: true,
+  rowHeight: groupedRowHeight,
+  threshold: groupedVisibleRows,
+  bufferSize: 4,
+};
 
 export default defineComponent({
   name: 'GovernanceResultTable',
@@ -55,6 +76,8 @@ export default defineComponent({
     history: Boolean,
     /** 是否为平铺视图（不按规则组聚合）；平铺时追加匹配规则组列 */
     flat: Boolean,
+    /** 使用全局调试聚合视图的表格列宽、样式与虚拟滚动加载。 */
+    groupedDebug: Boolean,
     /** 时间列展示所用时区，可选 */
     timezone: String,
   },
@@ -94,13 +117,29 @@ export default defineComponent({
         return ((a.priority ?? 0) - (b.priority ?? 0) || a.groupName.localeCompare(b.groupName)) * factor;
       });
     });
-    /** 表格渲染与存档补查复用同一份排序、截取后的结果。 */
-    const visibleRows = computed(() => sorted.value.slice(0, limit.value));
-    /** 聚合视图下每张子表独立登记，折叠卸载时注销对应的行。 */
+    // TDesign 会写入虚拟行索引，复制行对象以隔离复用同一份数据的平铺视图。
+    const tableRows = computed(() =>
+      props.groupedDebug ? sorted.value.map(row => ({ ...row })) : sorted.value.slice(0, limit.value)
+    );
     const tableKey = Symbol();
-    onMounted(() => props.alertDetails.setRows(tableKey, visibleRows.value));
-    watch(visibleRows, rows => props.alertDetails.setRows(tableKey, rows), { flush: 'post' });
-    onBeforeUnmount(() => props.alertDetails.setRows(tableKey, []));
+    const setDetailRows = (rows: ResultRow[]) => props.alertDetails.setRows(tableKey, rows);
+    const observeRow = props.groupedDebug ? useVisibleResultRows(tableRows, setDetailRows) : undefined;
+    const container = useTemplateRef<HTMLElement>('resultTable');
+
+    if (observeRow) {
+      watch(
+        sorted,
+        () => {
+          const scroller = container.value?.querySelector('.t-table__content');
+          if (scroller) scroller.scrollTop = 0;
+        },
+        { flush: 'post' }
+      );
+    } else {
+      onMounted(() => setDetailRows(tableRows.value));
+      watch(tableRows, setDetailRows, { flush: 'post' });
+    }
+    onBeforeUnmount(() => setDetailRows([]));
     watch(
       () => props.rows,
       () => {
@@ -109,10 +148,12 @@ export default defineComponent({
       }
     );
     watch(sort, () => emit('closeAlertContent'));
-    return { t, store, sort, visibleRows, limit, hasTimes, loadingMore, loadMore };
+    return { t, store, sort, tableRows, observeRow, limit, hasTimes, loadingMore, loadMore };
   },
   render() {
-    const { t, store } = this;
+    const { t, store, groupedDebug } = this;
+    const virtualScrolling = groupedDebug && this.rows.length > groupedVisibleRows;
+    const defaultNameWidth = this.history ? '17%' : this.flat ? '32.23%' : '24%';
     /** 按抽屉当前选择的时区格式化秒级时间。 */
     const formatTime = (time: number) => dayjs.unix(time).tz(this.timezone).format('YYYY-MM-DD HH:mm:ss');
     /** 表格列定义，按平铺与历史视图追加额外列 */
@@ -120,24 +161,27 @@ export default defineComponent({
       {
         colKey: 'name',
         title: t('告警名称'),
-        width: this.history ? '17%' : '24%',
+        width: groupedDebug ? '35.2%' : defaultNameWidth,
         minWidth: 180,
-        cell: (_, { row }) => (
-          <a
-            class={['ag-alert-name', `level-${row.sample.severity}`]}
-            v-overflow-tips={{ theme: 'dark text-wrap', allowHTML: false }}
-            href={getAlarmCenterDetailUrl(row.sample.id, {}, store.bizId)}
-            rel='noopener noreferrer'
-            target='_blank'
-          >
-            {row.sample.name}
-          </a>
-        ),
+        cell: (_, { row }) => {
+          const link = (
+            <a
+              class={['ag-alert-name', `level-${row.sample.severity}`]}
+              v-overflow-tips={{ theme: 'dark text-wrap', allowHTML: false }}
+              href={getAlarmCenterDetailUrl(row.sample.id, {}, store.bizId)}
+              rel='noopener noreferrer'
+              target='_blank'
+            >
+              {row.sample.name}
+            </a>
+          );
+          return this.observeRow ? withDirectives(link, [[this.observeRow, row]]) : link;
+        },
       },
       {
         colKey: 'time',
         title: t('告警时间'),
-        width: this.history ? 144 : 156,
+        width: 144,
         sorter: this.hasTimes,
         cell: (_, { row }) => (
           <span class='ag-result-time'>{Number.isFinite(row.sample.time) ? formatTime(row.sample.time) : '--'}</span>
@@ -168,7 +212,7 @@ export default defineComponent({
         colKey: 'groupName',
         title: t('匹配规则组'),
         sorter: true,
-        width: this.history ? 135 : 145,
+        width: this.history ? 135 : 168,
         cell: (_, { row }) => (
           <span
             class='ag-result-group-name'
@@ -194,26 +238,39 @@ export default defineComponent({
           ),
       });
     return (
-      <div class={['ag-result-table', { 'is-history': this.history }]}>
+      <div
+        ref='resultTable'
+        class={[
+          'ag-result-table',
+          {
+            'is-history': this.history,
+            'is-grouped-debug': groupedDebug,
+            'has-inner-scroll': virtualScrolling,
+          },
+        ]}
+      >
         <PrimaryTable
           v-slots={{
             empty: () => (
               <EmptyStatus
-                textMap={{ empty: t('当前范围内暂无命中') }}
+                textMap={{ empty: t(groupedDebug ? '当前页签暂无可展示告警' : '当前范围内暂无命中') }}
                 type='empty'
               />
             ),
           }}
           columns={columns}
-          data={this.visibleRows}
+          data={this.tableRows}
+          height={virtualScrolling ? groupedMaxHeight : undefined}
+          maxHeight={virtualScrolling ? groupedMaxHeight : undefined}
           needCustomScroll={false}
           rowKey='key'
+          scroll={virtualScrolling ? groupedScroll : undefined}
           sort={this.sort}
           onSortChange={value => {
             this.sort = value;
           }}
         />
-        {this.rows.length > pageSize && (
+        {!groupedDebug && this.rows.length > pageSize && (
           <ResultLoadMore
             hasMore={this.rows.length > this.limit}
             loading={this.loadingMore}
