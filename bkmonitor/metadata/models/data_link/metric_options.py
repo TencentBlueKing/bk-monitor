@@ -106,6 +106,8 @@ class MetricAggregateOption(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_table_id: str = Field(min_length=1)
     template_key: Literal["sum_without"] = "sum_without"
+    time_function: Literal["increase"] | None = None
+    query_table_id: str = ""  # 可选，自动登记候选的原始 VM 指标表
     without: list[str] = Field(default_factory=list)
     window_minutes: int = Field(default=1, gt=0)
     interval_minutes: int = Field(default=1, gt=0)
@@ -131,6 +133,7 @@ class MetricAggregateOption(BaseModel):
         return {
             "source_table_id": self.source_table_id,
             "labels": labels,
+            **({"time_function": self.time_function, "series_labels": source.labels} if self.time_function else {}),
             "window_minutes": self.window_minutes,
             "output_prefix": self.output_prefix,
             "normalize_callee_method": self.normalize_callee_method,

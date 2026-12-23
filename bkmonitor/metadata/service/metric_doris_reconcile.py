@@ -12,7 +12,7 @@ from metadata.models import BkBaseResultTable, DorisStorage, ResultTable, Space,
 from metadata.models.data_link import DataBusConfig, DorisJobConfig, MetricDorisPipeline
 from metadata.models.data_link.metric_options import MetricAggregateOption, metric_fields
 from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
-from metadata.service import doris_job
+from metadata.service import doris_job, metric_rollup
 from metadata.service.doris_job_config import render_configs, save_configs
 from metadata.service.metric_aggregate import create_aggregate_table, qualified, successful_cutover
 from metadata.service.metric_doris import (
@@ -205,6 +205,14 @@ def find_cutover(cur, job, storage, pipeline):
 def advance(pipeline):
     rt, link = pipeline.result_table, pipeline.data_link
     raw = pipeline.source_id is None
+    if pipeline.phase == "publish":
+        metric_rollup.publish(pipeline)
+        return ""
+    if pipeline.phase in ("revoke_stop", "revoke_apply", "revoke_plan"):
+        metric_rollup.publish(pipeline)
+        return pipeline.phase.removeprefix("revoke_")
+    if not raw and pipeline.phase in ("stop", "apply", "plan") and metric_rollup.withdraw(pipeline):
+        return f"revoke_{pipeline.phase}"
     if pipeline.phase == "plan":
         options = options_for(rt)
         declare(rt, options, delay=False)
@@ -220,7 +228,9 @@ def advance(pipeline):
         refresh_routes(rt)
         return "retire" if not raw and rt.is_enable and AGGREGATE in options_for(rt) else ""
     if pipeline.phase == "retire":
-        return "" if pause_jobs(pipeline, include_current=False) else "retire"
+        if not pause_jobs(pipeline, include_current=False):
+            return "retire"
+        return metric_rollup.register(pipeline)
 
     binding = binding_for(pipeline.output)
     target = physical_ref(binding)

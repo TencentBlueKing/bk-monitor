@@ -116,3 +116,27 @@ print(list(p.data_link.doris_jobs.values("name", "remote_id", "reconcile_status"
 `phase` 为空表示本次配置动作已收敛。用实际集群的 `tasks("type"="insert")` 按已登记的 `JobId` 查看执行结果。查询物理表时使用 `DorisStorage.physical_tables["main"]`。按相同事件窗口、输出维度比对明细的 `SUM(metric_value)`、`COUNT(*)` 与汇总的 `metric_value`、`source_sample_count`。
 
 调整回看或周期会自动替换同名 Job。调整分组、归一化或窗口粒度会准备新的物理表和 Job。成功任务覆盖切换窗口后发布历史路由，旧表按原保留期提供原口径的数据。使用逻辑 RT 跨切点查询时只选取各自生效的时间段。
+
+## 累计指标与查询分流
+
+创建汇总 RT 时，在 `metric_aggregate` 中指定 `query_table_id` 即可登记汇总候选。省略该字段时仅生产数据。
+
+```json
+{
+  "source_table_id": "example_raw.__default__",
+  "time_function": "increase",
+  "without": ["instance"],
+  "window_minutes": 1,
+  "interval_minutes": 1,
+  "lookback_minutes": 10,
+  "output_prefix": "inc_",
+  "query_table_id": "example_vm.__default__"
+}
+```
+
+- `source_table_id` 指向 Doris 明细，`query_table_id` 指向同租户、同数据源的原指标表。只有明细覆盖原表所选指标的全部序列时才开启分流。不同应用共享同一原表且仅清洗其中部分应用时，请保留原查询。
+- 一张汇总表统一使用同一时间函数。省略 `time_function` 时按样本求和。增量模式使用顶层 target、指标名和明细声明的全部维度区分序列，同一时刻的重复值取最大值。先计算增量，再丢弃指定维度。窗口左侧额外读取 5 分钟前驱。没有样本的窗口不写入汇总行，有样本且计数器未增长的窗口仍输出 0。跨空窗口的后续采样沿用有效前驱计算增量。稀疏序列、冲突采样、迟到超过回看期或 VM 参数不同均需单独对账。
+- Metadata 在启用、改配和停用时维护原表候选。规则中的 `retention_days` 取自 Doris 表的保留天数，UQ 根据 UTC+8 日分区计算历史边界。任务就绪后不会为更新路由而轮询 Doris。
+- 使用 `resource.metadata.query_metric_rollup(bk_tenant_id=tenant, table_id=agg)` 查看接入状态。`success` 表示链路已就绪，实际数据完整性由调用方对账确认。
+
+以 APM 为例，预计算启动后继续查原表，显式传 `X-Bk-Query-Flags: {"metric_rollup_query":false}`。运行一周并完成对账后，由 APM 将该请求头中的开关改为 `true`，查询仍使用原指标。切流不需要修改 RTOption，Metadata 不计时、不自动开启。命中 Doris 后，空结果或报错均不会触发 VM 重查。
