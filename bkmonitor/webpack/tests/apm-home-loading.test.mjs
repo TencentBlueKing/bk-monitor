@@ -275,6 +275,116 @@ function keyboardSubject() {
   });
 }
 
+function permissionRequests() {
+  const calls = [];
+  const authorityMap = { VIEW_AUTH: 'view', MANAGE_AUTH: 'manage' };
+  const authorityStore = {
+    getAppAuthorityDetail: ({ actionId, applicationId }) => calls.push([actionId, applicationId]),
+  };
+  return { calls, authorityMap, authorityStore };
+}
+
+test('clicking a denied row applies for that application without changing the selected one', () => {
+  const auth = permissionRequests();
+  const rows = [];
+  const menus = [];
+  const { render } = methods(homeFile, ['render'], {
+    ...auth,
+    NavBar: null,
+    DashboardTools: null,
+    ApmHomeResizeLayout: null,
+    AddAppSide: null,
+    ServiceAddSide: null,
+    AppOperateOptions: 'menu',
+    AppHomeList: null,
+    GuidePage: null,
+    h(tag, props) {
+      if (tag === 'li') rows.push(props);
+      if (tag === 'menu') menus.push(props.app);
+    },
+  });
+  const page = keyboardSubject();
+  page.appData = page.appList[0];
+  page.$t = page.$tc = key => key;
+  render.call(page);
+  assert.deepEqual(menus, page.originalAppList);
+  rows[1].onClick();
+  assert.equal(page.appName, 'alpha');
+  rows[2].onClick({ target: { closest: () => null } });
+  assert.equal(page.appName, 'beta');
+  assert.deepEqual(auth.calls, [['view', 1]]);
+});
+
+test('application menus request view before manage for the target row', () => {
+  const auth = permissionRequests();
+  const proto = methods('src/apm/pages/home/components/app-operate-options.tsx', ['options', 'handleShowAuthorityDetail'], {
+    ...auth.authorityMap,
+    authorityStore: auth.authorityStore,
+    OPERATE_OPTIONS: [{ id: 'appConfig' }, { id: 'delete' }],
+  });
+  const menu = Object.create(proto);
+  menu.app = { application_id: 11, permission: { view: false, manage: false } };
+  for (const option of menu.options.popover) {
+    assert.equal(option.authority, false);
+    menu.handleShowAuthorityDetail(option.authorityDetail);
+  }
+  menu.app = { application_id: 22, permission: { view: true, manage: false } };
+  const [config, remove] = menu.options.popover;
+  assert.equal(config.authority, true);
+  assert.equal(remove.authority, false);
+  menu.handleShowAuthorityDetail(remove.authorityDetail);
+  assert.deepEqual(auth.calls, [['view', 11], ['view', 11], ['manage', 22]]);
+});
+
+test('the service list and application pages take the current application at click time', () => {
+  const auth = permissionRequests();
+  const list = methods(listFile, ['handleShowAuthorityDetail'], auth);
+  for (const application_id of [21, 32]) {
+    list.appData = { application_id };
+    list.handleShowAuthorityDetail('view');
+  }
+  for (const file of ['application', 'app-configuration/configuration']) {
+    const page = methods(`src/apm/pages/application/${file}.tsx`, ['handleShowAuthorityDetail'], auth);
+    page.$route = { meta: {} };
+    page.appInfo = { application_id: 43 };
+    page.handleShowAuthorityDetail();
+  }
+  assert.deepEqual(auth.calls, [['view', 21], ['view', 32], ['manage', 43], ['manage', 43]]);
+});
+
+test('service configuration uses the owning application ID even with a linked application', async () => {
+  const auth = permissionRequests();
+  const page = methods('src/apm/pages/service/service-config/basic-info.tsx', ['getServiceInfo', 'handleShowAuthorityDetail'], {
+    ...auth,
+    serviceInfo: async () => ({ application_id: 54, relation: { app_relation: { application_id: 'other-app' } } }),
+  });
+  Object.assign(page, { record: {}, serviceInfo: {}, authority: {}, setRelationInfo() {} });
+  await page.getServiceInfo();
+  page.handleShowAuthorityDetail('view');
+  page.handleShowAuthorityDetail('manage');
+  assert.deepEqual(auth.calls, [['view', 54], ['manage', 54]]);
+});
+
+test('the no-data guide ignores stale permissions when switching applications', async () => {
+  const auth = permissionRequests();
+  const previous = deferred();
+  const page = methods('src/apm/pages/application/app-add/no-data-guide.tsx', [
+    'canManage', 'handleAppNameChange', 'handleGetSecureKey',
+  ], {
+    ...auth,
+    applicationInfoByAppName: async ({ app_name }) =>
+      app_name === 'old' ? previous.promise : { application_id: 65, permission: { manage: false } },
+    queryBkDataToken: () => assert.fail('A denied action must only request permission'),
+  });
+  page.appInfoRequestId = 0;
+  const old = page.handleAppNameChange('old');
+  await page.handleAppNameChange('current');
+  previous.resolve({ application_id: 64, permission: { manage: true } });
+  await old;
+  await page.handleGetSecureKey();
+  assert.deepEqual(auth.calls, [['manage', 65]]);
+});
+
 function keyEvent(key, overrides = {}) {
   const target = {};
   return {

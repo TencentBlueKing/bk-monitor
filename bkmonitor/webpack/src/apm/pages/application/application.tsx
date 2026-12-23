@@ -65,8 +65,11 @@ export default class Application extends tsc<undefined> {
   @Provide('authorityMap') authorityMap = authorityMap;
   // 显示申请权限的详情
   @Provide('handleShowAuthorityDetail')
-  handleShowAuthorityDetail(actionId?: string) {
-    authorityStore.getAuthorityDetail(actionId || this.$route.meta.authority?.map?.MANAGE_AUTH);
+  handleShowAuthorityDetail(actionId?: string | string[]) {
+    authorityStore.getAppAuthorityDetail({
+      actionId: actionId || this.$route.meta.authority?.map?.MANAGE_AUTH || authorityMap.MANAGE_AUTH,
+      applicationId: this.appInfo?.application_id,
+    });
   }
   sceneType: SceneType = 'overview';
 

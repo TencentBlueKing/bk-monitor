@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { Component, Inject, Prop, Watch } from 'vue-property-decorator';
+import { Component, Prop, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import { applicationInfoByAppName, metaConfigInfo, pushUrl, queryBkDataToken } from 'monitor-api/modules/apm_meta';
@@ -32,9 +32,12 @@ import Collapse from 'monitor-pc/components/collapse/collapse';
 import svgIcon from 'monitor-pc/components/svg-icon/svg-icon.vue';
 import MarkdowViewer from 'monitor-ui/markdown-editor/viewer';
 
+import authorityStore from '../../../store/modules/authority';
 import * as authorityMap from '../../home/authority-map';
 import SelectCardItem from './select-card-item';
 import { type ICardItem, type IListDataItem, SystemData } from './utils';
+
+import type { IAppListItem } from '../../home/typings/app';
 
 import './no-data-guide.scss';
 
@@ -57,10 +60,6 @@ export default class NoDataGuide extends tsc<IProps> {
   @Prop({ type: String, default: 'noData' }) type: IProps['type'];
   /** 应用名 */
   @Prop({ type: String, default: '' }) appName: IProps['appName'];
-  /** 插件id */
-
-  @Inject('authority') authority;
-  @Inject('handleShowAuthorityDetail') handleShowAuthorityDetail;
 
   loading = false;
 
@@ -92,7 +91,12 @@ export default class NoDataGuide extends tsc<IProps> {
   systemDataList: IListDataItem[] = [];
 
   /** 应用信息 */
-  appInfo = null;
+  appInfo: Pick<IAppListItem, 'application_id' | 'permission'> = null;
+  appInfoRequestId = 0;
+
+  get canManage() {
+    return this.appInfo?.permission?.[authorityMap.MANAGE_AUTH] ?? false;
+  }
 
   /** 配置说明折叠 */
   isCollapse = false;
@@ -107,17 +111,14 @@ export default class NoDataGuide extends tsc<IProps> {
   }
 
   @Watch('appName', { immediate: true })
-  handleAppNameChange(val: string) {
-    if (val) {
-      this.getAppInfo();
-    }
-  }
-
-  /**
-   * 通过app name来获取应用的信息
-   */
-  async getAppInfo() {
-    this.appInfo = await applicationInfoByAppName({ app_name: this.appName }).catch(() => undefined);
+  async handleAppNameChange(appName: string) {
+    const requestId = ++this.appInfoRequestId;
+    this.appInfo = null;
+    this.secureKey = '';
+    this.secureKeyLoading = false;
+    if (!appName) return;
+    const data = await applicationInfoByAppName({ app_name: appName }).catch(() => null);
+    if (requestId === this.appInfoRequestId) this.appInfo = data;
   }
 
   /** 获取环境 语言 md文档等信息 */
@@ -143,8 +144,17 @@ export default class NoDataGuide extends tsc<IProps> {
 
   /** 获取 secureKey */
   async handleGetSecureKey() {
+    const applicationId = this.appInfo?.application_id;
+    if (!applicationId || this.secureKeyLoading) return;
+    if (!this.canManage) {
+      authorityStore.getAppAuthorityDetail({ actionId: authorityMap.MANAGE_AUTH, applicationId });
+      return;
+    }
+    const requestId = this.appInfoRequestId;
     this.secureKeyLoading = true;
-    this.secureKey = await queryBkDataToken(this.appInfo.application_id).catch(() => '');
+    const secureKey = await queryBkDataToken(applicationId).catch(() => '');
+    if (requestId !== this.appInfoRequestId) return;
+    this.secureKey = secureKey;
     this.secureKeyLoading = false;
   }
 
@@ -263,16 +273,15 @@ export default class NoDataGuide extends tsc<IProps> {
                   <span class='config-value'>
                     {(this.showSecureKey ? this.secureKey : '********') || '●●●●●●●●●●'}
                     {!this.secureKey ? (
-                      <span class={['handle-btn', { 'btn-loading': this.secureKeyLoading }]}>
+                      <span
+                        class={['handle-btn', { 'btn-loading': this.secureKeyLoading }]}
+                        v-show={!!this.appInfo?.application_id}
+                      >
                         <span class='loading' />
                         <span
                           class='handle-text'
-                          v-authority={{ active: !this.authority.MANAGE_AUTH }}
-                          onClick={() => {
-                            this.authority
-                              ? this.handleGetSecureKey()
-                              : this.handleShowAuthorityDetail(authorityMap.MANAGE_AUTH);
-                          }}
+                          v-authority={{ active: !this.canManage }}
+                          onClick={this.handleGetSecureKey}
                         >
                           {this.$t('点击查看')}
                         </span>

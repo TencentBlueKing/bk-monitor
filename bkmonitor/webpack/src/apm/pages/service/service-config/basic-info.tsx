@@ -72,8 +72,11 @@ export default class BasicInfo extends tsc<object> {
   @ProvideReactive('authority') authority: { [propsName: string]: boolean } = {};
   // 显示申请权限的详情
   @Provide('handleShowAuthorityDetail')
-  handleShowAuthorityDetail(actionId: string) {
-    authorityStore.getAuthorityDetail(actionId || this.$route.meta.authority?.map?.MANAGE_AUTH);
+  handleShowAuthorityDetail(actionId?: string | string[]) {
+    authorityStore.getAppAuthorityDetail({
+      actionId: actionId || this.$route.meta.authority?.map?.MANAGE_AUTH || authorityMap.MANAGE_AUTH,
+      applicationId: this.serviceInfo.application_id,
+    });
   }
 
   isLoading = false;
@@ -102,6 +105,7 @@ export default class BasicInfo extends tsc<object> {
     labels: [],
   };
   serviceInfo: IServiceInfo = {
+    application_id: null,
     topo_key: '',
     instance_count: 0,
     labels: [],
@@ -325,6 +329,8 @@ export default class BasicInfo extends tsc<object> {
     this.record.data = { createUser, createTime, updateTime, updateUser };
     this.uriList = (relation.uri_relation || []).map(item => item.uri);
     Object.assign(this.serviceInfo, {
+      // 顶层 ID 属于当前服务所在应用，relation.app_relation 指向另一个关联应用。
+      application_id: data.application_id,
       topo_key: topoKey,
       extra_data: extraData || {},
       relation,
