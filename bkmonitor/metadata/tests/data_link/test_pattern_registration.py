@@ -326,7 +326,7 @@ def test_pattern_mapping_allows_periodic_alias_maintenance(log_datalink, mocker,
     for method in ("create_snapshot", "clean_index_v2", "clean_history_es_index", "clean_snapshot", "reallocate_index"):
         mocker.patch.object(storage, method)
     _manage_es_storage(storage)
-    update.assert_called_once_with(ahead_time=storage.slice_gap)
+    update.assert_called_once_with(ahead_time=storage.slice_gap, cleanup_candidates=set())
 
 
 def test_register_managed_pattern_once_per_index(log_datalink):

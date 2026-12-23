@@ -3349,11 +3349,13 @@ class ESStorage(models.Model, StorageResultTable):
         force_rotate: bool = False,
         is_moving_cluster: bool = False,
         strict: bool = False,
+        cleanup_candidates: set[str] | None = None,
     ):
         """
         更新alias，如果有已存在的alias，则将其指向最新的index，并根据ahead_time前向预留一定的alias
         只有当即将切换的索引完全就绪时，才进行索引-别名的绑定关系切换，防止数据丢失
         :param strict: 严格模式下索引未就绪或别名操作失败时直接抛出，供存储切换前同步准备使用
+        :param cleanup_candidates: 本轮清理候选，切走写别名时从中移除旧索引
         """
 
         logger.info("create_or_update_aliases: start to create or update aliases for table_id->[%s]", self.table_id)
@@ -3474,6 +3476,9 @@ class ESStorage(models.Model, StorageResultTable):
 
                 # 2.7 如果需要删除的列表不为空，则添加对应的 `remove` 操作
                 if delete_list:
+                    # 其他入口可能在轮转中途把写别名切回旧索引，留到下一轮再清理。
+                    if cleanup_candidates is not None:
+                        cleanup_candidates.difference_update(delete_list)
                     for _index in delete_list:
                         actions.append({"remove": {"index": _index, "alias": round_alias_name}})
                     logger.info(
@@ -3563,7 +3568,9 @@ class ESStorage(models.Model, StorageResultTable):
         # 2. 更新对应的别名<->索引绑定关系
         return self.create_or_update_aliases(ahead_time, strict=strict)
 
-    def update_index_and_aliases(self, ahead_time=1440, is_moving_cluster=False, strict: bool = False):
+    def update_index_and_aliases(
+        self, ahead_time=1440, is_moving_cluster=False, strict: bool = False, cleanup_candidates: set[str] | None = None
+    ):
         logger.info(
             "update_index_and_aliases: table_id->[%s], try to update index and aliases,is_moving_cluster->[%s]",
             self.table_id,
@@ -3578,6 +3585,7 @@ class ESStorage(models.Model, StorageResultTable):
             ahead_time=ahead_time,
             is_moving_cluster=is_moving_cluster,
             strict=strict,
+            cleanup_candidates=cleanup_candidates,
         )
 
     @retry(
@@ -4032,40 +4040,46 @@ class ESStorage(models.Model, StorageResultTable):
         return ""
 
     def get_rotation_state(self) -> tuple[bool, set[str]]:
-        """在轮转开始时判断索引是否存在，记下已经换下且没有写入的旧索引。"""
-        pattern = self.search_format_v2()
-        # 先记录别名，避免管理接口在本轮中途切走写别名，旧索引被当轮删除。
-        aliases = self.es_client.indices.get_alias(index=pattern)
+        """轮转前只按别名筛选旧索引。是否为空留到实际清理前再判断。"""
+        aliases = self.es_client.indices.get_alias(index=self.search_format_v2())
         index_re = self.index_re_v2
         matches = {name: match for name in aliases if (match := index_re.fullmatch(name))}
         if len(matches) < 2:
             return bool(matches), set()
 
-        # 轮转入口原有的全表统计只需 docs 和 indexing。统计不完整时继续轮转，跳过空索引清理。
-        stats = self.es_client.indices.stats(index=pattern, metric="docs,indexing")
-        shards = stats["_shards"]
-        if shards["successful"] != shards["total"]:
-            return True, set()
-
         # 最新索引可能还在等待绑定别名。本轮开始时仍有写别名的索引，下一轮再处理。
         latest = max(matches, key=lambda name: (matches[name]["datetime"], int(matches[name]["index"])))
         read_alias_re = self.read_alias_re
-        empty_indices = set()
-        for name in matches:
-            if name == latest or not all(read_alias_re.fullmatch(alias) for alias in aliases[name]["aliases"]):
-                continue
+        candidates = {
+            name
+            for name in matches
+            if name != latest and all(read_alias_re.fullmatch(alias) for alias in aliases[name]["aliases"])
+        }
+        return True, candidates
+
+    def _get_empty_indices(self, candidates: list[str]) -> list[str]:
+        """一次读取主分片统计。尚未 refresh 的写入可能在 docs.count 中不可见。"""
+        if not candidates:
+            return []
+
+        stats = self.es_client.indices.stats(index=self.search_format_v2(), metric="docs,indexing")
+        shards = stats["_shards"]
+        if shards["successful"] != shards["total"]:
+            return []
+
+        empty_indices = []
+        for name in candidates:
             primary = stats["indices"].get(name, {}).get("primaries", {})
             indexing = primary.get("indexing", {})
-            # 尚未 refresh 的写入可能在 docs.count 中不可见，只清理从未写入的空切片。
             if (
                 primary.get("docs", {}).get("count") == 0
                 and indexing.get("index_total") == 0
                 and indexing.get("index_current") == 0
             ):
-                empty_indices.add(name)
-        return True, empty_indices
+                empty_indices.append(name)
+        return empty_indices
 
-    def clean_index_v2(self, empty_indices: set[str] | None = None):
+    def clean_index_v2(self, cleanup_candidates: set[str] | None = None):
         """清理轮转前已换下的空索引、过期别名和过期索引。"""
         # 没有快照任务可以直接删除
         # 有快照任务需要判断是否可以删除
@@ -4104,8 +4118,6 @@ class ESStorage(models.Model, StorageResultTable):
         # 获取所有的写入别名
         alias_list = self.es_client.indices.get_alias(index=self.search_format_v2())
 
-        read_alias_re = self.read_alias_re
-
         # 获取当前日期的字符串
         now_datetime_str = self.now.strftime(self.date_format)
 
@@ -4125,6 +4137,31 @@ class ESStorage(models.Model, StorageResultTable):
             ).values_list("index_name", flat=True)
         )
 
+        # 复用清理时的别名，排除重新绑定的索引。将判空放在别名切换和快照处理之后。
+        if cleanup_candidates:
+            read_alias_re = self.read_alias_re
+            candidates = [
+                name
+                for name in filter_result
+                if name in cleanup_candidates
+                and name not in long_term_storage_indices
+                and all(read_alias_re.fullmatch(alias) for alias in alias_list[name]["aliases"])
+            ]
+            try:
+                empty_indices = self._get_empty_indices(candidates)
+            except Exception:
+                logger.exception("clean_index_v2: failed to check empty indices for table->[%s]", self.table_id)
+                empty_indices = []
+
+            # 优先删除空索引，避免等待其他索引的过期清理。
+            for name in empty_indices:
+                filter_result.pop(name)
+                try:
+                    self.es_client.indices.delete(index=name)
+                    logger.info("clean_index_v2: deleted replaced empty index->[%s]", name)
+                except Exception:
+                    logger.exception("clean_index_v2: failed to delete empty index->[%s]", name)
+
         for index_name, alias_info in filter_result.items():
             # 回溯的索引不经过正常删除的逻辑删除
             if index_name.startswith(self.restore_index_prefix):
@@ -4140,19 +4177,6 @@ class ESStorage(models.Model, StorageResultTable):
                     self.table_id,
                     index_name,
                 )
-                continue
-
-            # 复用过期清理的别名查询，跳过重新绑定了写别名或自定义别名的索引。
-            if (
-                empty_indices
-                and index_name in empty_indices
-                and all(read_alias_re.fullmatch(alias) for alias in alias_list[index_name]["aliases"])
-            ):
-                try:
-                    self.es_client.indices.delete(index=index_name)
-                    logger.info("clean_index_v2: deleted replaced empty index->[%s]", index_name)
-                except Exception:
-                    logger.exception("clean_index_v2: failed to delete empty index->[%s]", index_name)
                 continue
 
             # 如果index_name中包含now_datetime_str，说明是新索引，跳过
