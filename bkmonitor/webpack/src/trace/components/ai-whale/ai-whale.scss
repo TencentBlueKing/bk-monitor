@@ -1,4 +1,14 @@
 /* stylelint-disable selector-class-pattern */
+.ai-whale-toast-host {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+
+  > * {
+    pointer-events: auto;
+  }
+}
+
 .ai-whale-window {
   position: fixed;
   box-sizing: border-box;
@@ -27,7 +37,7 @@
     background: #fff;
   }
 
-  // 展开收起侧栏、缩小高度时的过渡，与 ai-blueking 一致
+  // 展开、收起侧栏时过渡，手动拖动时跟随指针
   &.is-animating {
     transition:
       left 0.3s cubic-bezier(0.4, 0, 0.2, 1),
@@ -41,9 +51,19 @@
     text-shadow: none !important;
   }
 
-  // chat-x 的输入提示按行拼接，保留换行
-  .ai-slash-input-wrapper [contenteditable='true']:empty::before {
-    white-space: pre-line;
+  // 提示脱离可编辑行，避免伪元素占用首行干扰空光标定位。继承输入区排版，兼顾停靠模式的不同内边距。
+  .ai-chat-input-container .ai-slash-input[contenteditable='true']:empty {
+    position: relative;
+
+    &::before {
+      position: absolute;
+      inset: 0 0 auto;
+      padding: inherit;
+      font: inherit;
+      white-space: pre-line;
+      pointer-events: none;
+      user-select: none;
+    }
   }
 
   &.is-full-screen {
@@ -72,10 +92,76 @@
       flex: 1;
     }
 
+    .ai-chat-container-resize-layout > main > .ai-shortcut-render .shortcut-footer > button:disabled {
+      cursor: not-allowed;
+      opacity: 0.5;
+    }
+
+    // 分隔线位置由 chat-x 管理。视口收窄时用剩余空间排主栏，避免缓存的侧栏宽度挤掉输入框。
+    .ai-chat-container-resize-layout > aside {
+      max-width: max(50%, calc(100% - 400px));
+    }
+
     .ai-chat-container-resize-layout > main {
       display: flex;
+      flex: 1 1 0;
       flex-direction: column;
       overflow: hidden;
+    }
+  }
+
+  &__unsent {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    align-items: center;
+    padding: 6px 12px;
+    margin: 0 16px 8px;
+    font-size: 12px;
+    line-height: 20px;
+    color: #63656e;
+    background: #fff4e2;
+    border-radius: 4px;
+
+    span {
+      flex: 1 1 96px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    button {
+      padding: 0;
+      font: inherit;
+      color: #1768ef;
+      cursor: pointer;
+      background: transparent;
+      border: 0;
+
+      &:disabled {
+        color: #979ba5;
+        cursor: not-allowed;
+      }
+    }
+  }
+
+  &__error {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 12px;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+
+    button {
+      padding: 6px 12px;
+      color: #3a84ff;
+      cursor: pointer;
+      background: #fff;
+      border: 1px solid #a3c5fd;
+      border-radius: 4px;
     }
   }
 
@@ -98,58 +184,78 @@
 
   &__resize {
     position: absolute;
-    z-index: 3;
+
+    // 高于标题栏，顶部和两个上角才不会被拖动窗口的手势截获。
+    z-index: 6;
+    touch-action: none;
+    user-select: none;
 
     &.is-left,
     &.is-right {
-      top: 0;
-      bottom: 10px;
-      width: 4px;
+      top: 18px;
+      bottom: 18px;
+      width: 6px;
       cursor: ew-resize;
     }
 
-    &.is-left {
+    &.is-top,
+    &.is-bottom {
+      right: 18px;
+      left: 18px;
+      height: 6px;
+      cursor: ns-resize;
+    }
+
+    &.is-top-left,
+    &.is-top-right,
+    &.is-bottom-left,
+    &.is-bottom-right {
+      width: 18px;
+      height: 18px;
+    }
+
+    &.is-top-left,
+    &.is-bottom-right {
+      cursor: nwse-resize;
+    }
+
+    &.is-top-right,
+    &.is-bottom-left {
+      cursor: nesw-resize;
+    }
+
+    &.is-top,
+    &.is-top-left,
+    &.is-top-right {
+      top: 0;
+    }
+
+    &.is-bottom,
+    &.is-bottom-left,
+    &.is-bottom-right {
+      bottom: 0;
+    }
+
+    &.is-left,
+    &.is-top-left,
+    &.is-bottom-left {
       left: 0;
     }
 
-    // 内嵌时左边缘铺满高度，拖动改变小鲸宽度
+    &.is-right,
+    &.is-top-right,
+    &.is-bottom-right {
+      right: 0;
+    }
+
     &.is-dock {
+      top: 0;
       bottom: 0;
-      width: 6px;
 
       &:hover {
         background: #3a84ff;
         opacity: 0.4;
       }
-    }
-
-    &.is-right {
-      right: 0;
-    }
-
-    &.is-bottom {
-      right: 10px;
-      bottom: 0;
-      left: 10px;
-      height: 4px;
-      cursor: ns-resize;
-    }
-
-    &.is-bottom-left,
-    &.is-bottom-right {
-      bottom: 0;
-      width: 10px;
-      height: 10px;
-    }
-
-    &.is-bottom-left {
-      left: 0;
-      cursor: nesw-resize;
-    }
-
-    &.is-bottom-right {
-      right: 0;
-      cursor: nwse-resize;
     }
   }
 
@@ -240,6 +346,7 @@
   align-items: center;
   height: 48px;
   padding: 0 14px;
+  touch-action: none;
   cursor: move;
   user-select: none;
   border-bottom: 1px solid transparent;
@@ -282,7 +389,7 @@
   &__actions {
     display: flex;
     flex-shrink: 0;
-    gap: 12px;
+    gap: 8px;
     align-items: center;
   }
 
@@ -290,6 +397,7 @@
     flex-shrink: 0;
     width: 1px;
     height: 8px;
+    margin-right: 4px;
     background: #dcdee5;
   }
 
@@ -305,7 +413,7 @@
     cursor: pointer;
     background: transparent;
     border: 0;
-    border-radius: 2px;
+    border-radius: 3px;
 
     &:hover,
     &.is-active {
@@ -392,6 +500,15 @@
 
   .tippy-arrow {
     color: #333;
+  }
+
+  &[data-theme~='ai-whale-assistant-tooltip'] {
+    line-height: 14px;
+    background-color: #313238;
+
+    .tippy-content {
+      padding: 6px 10px;
+    }
   }
 }
 
@@ -493,12 +610,10 @@
 
 .ai-whale-nimbus {
   position: fixed;
-  right: 16px;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 48px;
-  height: 48px;
+  touch-action: none;
   cursor: pointer;
   user-select: none;
   outline: none;
@@ -507,6 +622,7 @@
   box-shadow: 0 0 4px #1919291f;
   transition:
     right 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+    left 0.3s cubic-bezier(0.4, 0, 0.2, 1),
     transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 
   &.is-dragging {
@@ -518,15 +634,15 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 40px;
-    height: 40px;
+    width: 83.33%;
+    height: 83.33%;
     pointer-events: none;
     background: #f0f5ff;
     border-radius: 50%;
 
     img {
-      width: 32px;
-      height: 32px;
+      width: 80%;
+      height: 80%;
     }
   }
 
@@ -551,19 +667,36 @@
     transition: opacity 0.3s;
   }
 
+  &.is-left &__mini {
+    right: auto;
+    left: -6px;
+  }
+
+  &:focus-visible {
+    outline: 2px solid #3a84ff;
+  }
+
   &:hover &__mini,
-  &:focus-visible &__mini {
+  &:focus-within &__mini {
     pointer-events: auto;
     opacity: 1;
   }
 
-  // 最小化后贴到右边缘，只露出一部分，悬停时滑出
   &.is-minimize {
-    right: 0;
-    transform: translateX(26px);
+    transform: translateX(54%);
 
-    &:hover {
-      transform: translateX(-5px);
+    &:hover,
+    &:focus-within {
+      transform: translateX(-6px);
+    }
+
+    &.is-left {
+      transform: translateX(-54%);
+
+      &:hover,
+      &:focus-within {
+        transform: translateX(6px);
+      }
     }
   }
 }
@@ -784,48 +917,4 @@
 
 .ai-whale-window.is-docked .ai-chat-input-container .send-message-icon svg {
   display: none;
-}
-
-.ai-whale-suggestions {
-  min-width: 0;
-  padding: 0;
-  margin: 8px 0 0;
-  border: 0;
-
-  legend {
-    padding: 0;
-    margin-bottom: 4px;
-    font-size: 12px;
-    color: #4d4f56;
-  }
-
-  &__options {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  button {
-    max-width: 100%;
-    min-height: 28px;
-    padding: 3px 10px;
-    font-size: 14px;
-    color: #2762c9;
-    text-align: start;
-    overflow-wrap: anywhere;
-    cursor: pointer;
-    background: #f0f5ff;
-    border: 1px solid #b8d1fa;
-    border-radius: 14px;
-
-    &:focus-visible {
-      outline: 2px solid #2762c9;
-      outline-offset: 2px;
-    }
-  }
-
-  kbd {
-    margin-inline-start: 6px;
-    font-size: 12px;
-  }
 }

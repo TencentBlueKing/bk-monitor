@@ -23,17 +23,30 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type IRequestConfig, type IResponse, resolveRequestValue, useChatHelper } from '@blueking/chat-helper';
+import {
+  type IRequestConfig,
+  type IResponse,
+  type ISSEProtocol,
+  resolveRequestValue,
+  useChatHelper,
+} from '@blueking/chat-helper';
 import { getCookie, random } from 'monitor-common/utils/utils';
+
+import type { AgentMessageCapabilities } from './selection-tools';
 
 export type AiWhaleChatHelper = ReturnType<typeof useChatHelper>;
 
 export interface AiWhaleRequestContext {
+  invalidSessionMessage?: string;
+  protocol?: ISSEProtocol;
   /** 当前请求归属的业务 ID */
-  getBizId: () => number | null;
-  isActive?: () => boolean;
+  getBizId: () => null | number;
   /** 当前页面路由名，后端用它区分提问来源 */
   getRouteName?: () => string;
+  isActive?: () => boolean;
+  onCapabilities?: (capabilities: AgentMessageCapabilities) => void;
+  onUserMessageSaved?: (code: string, id: number | string) => void;
+  onStreamRequest?: (code: string, messageId?: string) => void;
 }
 
 type Payload = Record<string, any>;
@@ -55,7 +68,7 @@ const isRecord = (value: unknown): value is Payload =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 /** 监控的非 CMDB 空间使用负数 ID；0、-1 不代表可用于小鲸的具体业务。 */
-export const normalizeBizId = (value: unknown): number | null => {
+export const normalizeBizId = (value: unknown): null | number => {
   if (typeof value !== 'number' && !(typeof value === 'string' && /^-?[0-9]+$/.test(value.trim()))) return null;
   const id = Number(value);
   return Number.isSafeInteger(id) && id !== 0 && id !== -1 ? id : null;
@@ -100,6 +113,12 @@ const normalizeResponseData = (body: Payload, config: IRequestConfig) => {
         results: data.map(omitSessionStatus),
       };
     }
+    if (method === 'GET' && url === SESSION_URL && Array.isArray(data?.results)) {
+      return { ...data, results: data.results.map(omitSessionStatus) };
+    }
+    if (method === 'POST' && url === SESSION_URL && isRecord(requestData)) {
+      return { ...requestData, ...(isRecord(data) ? (omitSessionStatus(data) as Payload) : {}) };
+    }
     // 改名接口只返回回执，补回会话编号和请求字段，避免 chat-helper 用空值覆盖本地会话
     const sessionCode = method === 'GET' ? undefined : url.match(SESSION_DETAIL_PATTERN)?.[1];
     if (sessionCode) {
@@ -117,12 +136,24 @@ const normalizeResponseData = (body: Payload, config: IRequestConfig) => {
   }
   // 指令缺少 components 时 chat-helper 的字段转换会抛错
   if (url === AGENT_INFO_URL && isRecord(data?.conversation_settings)) {
-    const commands = data.conversation_settings.commands || [];
+    const commands = Array.isArray(data.conversation_settings.commands) ? data.conversation_settings.commands : [];
     return {
       ...data,
       conversation_settings: {
         ...data.conversation_settings,
-        commands: commands.map((command: Payload) => ({ ...command, components: command.components || [] })),
+        // 将接口级回填字段映射为 helper 能识别的组件配置，避免它在 DTO 转换时被丢掉。
+        commands: commands.filter(isRecord).map((command: Payload) => {
+          const fillKey = command.enable_fill_back && command.fill_back_component_key;
+          const components = Array.isArray(command.components) ? command.components.filter(isRecord) : [];
+          return {
+            ...command,
+            components: components.map((field: Payload) => ({
+              ...field,
+              fill_back: fillKey ? field.key === fillKey : field.fill_back,
+              default: command.form_model?.[field.key] ?? field.default,
+            })),
+          };
+        }),
       },
     };
   }
@@ -152,14 +183,16 @@ export const createAiWhaleChatHelper = (context: AiWhaleRequestContext): AiWhale
     if (token) headers.Authorization = `Bearer ${token}`;
 
     let data = config.data as Payload | undefined;
-    if (method === 'POST' && url === SESSION_CONTENT_URL && data?.role === 'user' && !data.message_id) {
-      data = { ...data, message_id: `monitor-${random(32, HEX)}` };
+    if (method === 'POST' && url === SESSION_CONTENT_URL && data?.role === 'user') {
+      data = { ...data, message_id: data.message_id || `monitor-${random(32, HEX)}` };
       pendingMessageIds.set(data.session_code, data.message_id);
     }
+    if (url === 'session_content/stop/' && data) pendingMessageIds.delete(data.session_code);
     if (url === CHAT_COMPLETION_URL && data) {
       // 只发 text/event-stream 时后端协商失败返回 406
       headers.Accept = 'text/event-stream, application/json';
       const messageId = pendingMessageIds.get(data.session_code);
+      context.onStreamRequest?.(data.session_code, messageId);
       if (messageId) {
         data = { ...data, messageId };
         pendingMessageIds.delete(data.session_code);
@@ -171,11 +204,37 @@ export const createAiWhaleChatHelper = (context: AiWhaleRequestContext): AiWhale
   const handleResponse = (response: IResponse): IResponse => {
     const body = response.data;
     if (!isRecord(body)) return response;
+    const { url = '', method = 'GET', data: requestData, params } = response.config;
+    // helper 在 chooseSession 返回前就会写 current，必须在进入 SDK 前拦截错配的详情和保存回执。
+    if (body.code === 0 || body.code === 'success') {
+      // 当前 helper 的智能体转换只保留已知字段。在转换前读取三项消息权限，刷新时同步清除撤掉的配置。
+      if (url === AGENT_INFO_URL) {
+        const { msg_edit, msg_delete, msg_rebuild } = body.data?.capabilities || {};
+        context.onCapabilities?.({ msg_edit, msg_delete, msg_rebuild });
+      }
+      const detailCode = url.match(SESSION_DETAIL_PATTERN)?.[1];
+      const writing = method === 'POST' && (url === SESSION_URL || url === SESSION_CONTENT_URL);
+      const expected = detailCode || (writing && isRecord(requestData) && requestData.session_code);
+      const actual = body.data?.session_code;
+      if (expected && (actual || method === 'GET') && actual !== expected)
+        throw new Error(context.invalidSessionMessage);
+      // SDK 随后会替换临时提问，在此之前把已校验的保存回执交给当前轮次。
+      if (writing && url === SESSION_CONTENT_URL && isRecord(requestData) && requestData.role === 'user' && body.data?.id != null)
+        context.onUserMessageSaved?.(requestData.session_code, body.data.id);
+      if (
+        url === 'session_content/content/' &&
+        Array.isArray(body.data) &&
+        body.data.some(row => row?.session_code && row.session_code !== params?.session_code)
+      ) {
+        throw new Error(context.invalidSessionMessage);
+      }
+    }
     const data = normalizeResponseData(body, response.config);
     return data === body.data ? response : { ...response, data: { ...body, data } };
   };
 
   return useChatHelper({
+    protocol: context.protocol,
     requestData: { urlPrefix: getAiWhaleUrlPrefix() },
     interceptors: { request: handleRequest, response: handleResponse },
   });

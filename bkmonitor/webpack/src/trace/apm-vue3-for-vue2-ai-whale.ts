@@ -30,12 +30,11 @@
 import { applyRuntimeClassPrefix, RUNTIME_CLASS_PREFIX } from './common/class-prefix';
 import { mountAiWhale as mount } from './components/ai-whale/mount-ai-whale';
 
-import type { AiWhaleMountOptions } from 'monitor-pc/components/ai-whale/types';
+import type { MountAiWhale } from './components/ai-whale/mount-options';
 
 import 'monitor-static/icons/monitor-icons.css';
 import 'monitor-static/styles/skeleton.scss';
 
 applyRuntimeClassPrefix();
 
-export const mountAiWhale = (el: HTMLElement, options: AiWhaleMountOptions) =>
-  mount(el, { ...options, prefix: RUNTIME_CLASS_PREFIX });
+export const mountAiWhale: MountAiWhale = (el, options) => mount(el, { ...options, prefix: RUNTIME_CLASS_PREFIX });
