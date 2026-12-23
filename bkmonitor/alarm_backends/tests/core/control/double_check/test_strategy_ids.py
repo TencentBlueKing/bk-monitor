@@ -27,9 +27,16 @@ from bkmonitor.strategy.double_check import parse_strategy_ids
         (2, [2], []),
         ([], [], []),
         (None, [], []),
-        # 认不出的只跳过它自己
-        ([1, "abc,2", "-3", 1.0, True], [1, 2], ["abc", "-3", "1.0", "True"]),
+        ([2, None, ""], [2], []),
+        # 认不出的只跳过它自己，原样返回
+        ([1, "abc,2", "-3", "0"], [1, 2], ["abc", "-3", "0"]),
+        ([2, [1, 8, 3]], [2], [[1, 8, 3]]),
+        ([2, {"id": 8}], [2], [{"id": 8}]),
+        ([2, False, 3, True], [2, 3], [False, True]),
+        ([2, -1, 0], [2], [-1, 0]),
+        ([1, 2.0], [1], [2.0]),
     ],
 )
 def test_parse_strategy_ids(value, strategy_ids, unknown):
-    assert parse_strategy_ids(value) == (strategy_ids, unknown)
+    # 按 repr 比：False == 0、2.0 == 2，直接比分不出来
+    assert repr(parse_strategy_ids(value)) == repr((strategy_ids, unknown))
