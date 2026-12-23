@@ -24,7 +24,62 @@
  * IN THE SOFTWARE.
  */
 import type { groupMatches } from '../utils/matches';
-import type { Rule, Sample } from './models';
+import type { HistoryMetaDTO, HistoryRuleSnapshot } from './api';
+import type { Condition, Rule, Sample } from './models';
+
+/** 历史规则组的单个版本，保留建档时的名称、优先级及匹配明细。 */
+export interface HistoryGroup {
+  id: number;
+  matches: HistoryMatch[];
+  /** 历史组名称缺失时展示组 ID。 */
+  name: string;
+  /** 历史优先级，缺失时排序置后。 */
+  priority: null | number;
+}
+
+/** 历史规则版本及其对应的告警样本。 */
+export interface HistoryMatch {
+  /** 建档时的条件。缺省表示条件不可用，空数组表示快照中没有条件。 */
+  conditions?: Condition[];
+  id: number;
+  /** 合并后的三类样本，通过各自的 state 保留原归类。 */
+  samples: HistorySample[];
+  /** 缺快照时只允许展示历史 ID 与样本。 */
+  snapshot?: HistoryRuleSnapshot;
+}
+
+/** 同一查询窗口的历史快照和完整性信息。 */
+export interface HistoryResult {
+  groups: HistoryGroup[];
+  meta: HistoryMetaDTO;
+}
+
+/** 历史平铺行。effective 表示当前页签生效，sample.state 表示规则在告警上的整体状态。 */
+export interface HistoryRow extends Omit<MatchRow, 'priority' | 'rule' | 'sample'> {
+  /** 区分历史与调试行的排序和展示。 */
+  history: true;
+  priority: null | number;
+  rule: HistoryMatch;
+  sample: HistorySample;
+}
+
+/** 建档时的命中证据，疑似命中与确认压制分别保留。 */
+export interface HistorySample extends Pick<
+  Sample,
+  'actions' | 'blockedScopes' | 'content' | 'id' | 'name' | 'noiseScopes' | 'severity' | 'suppressed'
+> {
+  /** 是否入选等级或标签调整。缺省时表示未知或不适用。 */
+  attributesSelected?: boolean;
+  /** 用于告警内容前缀图标，缺失时仍可查看告警存档。 */
+  dataType?: string;
+  /** 后端对该告警在当前规则下的归类。 */
+  state: HistorySampleState;
+  /** 告警时间，单位为秒，用于查询窗口、表格展示和排序。 */
+  time: number;
+}
+
+/** 规则在单条告警上的生效、压制或未知状态。 */
+export type HistorySampleState = 'effective' | 'suppressed' | 'unknown';
 
 /**
  * 结果列表的单行数据
@@ -52,3 +107,6 @@ export interface MatchRow {
  * @description 由 groupMatches 的返回值元素推导，附带按规则聚合的行集合
  */
 export type ResultGroup = ReturnType<typeof groupMatches>[number];
+
+/** 历史与调试共用表格所接受的结果行。 */
+export type ResultRow = HistoryRow | MatchRow;

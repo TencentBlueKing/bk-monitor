@@ -1,0 +1,81 @@
+.ag-result-load-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 56px;
+  padding: 8px 16px;
+  background: #f8faff;
+  border-top: 1px solid #dde3f0;
+
+  .bk-button.ag-result-load-more-button {
+    min-width: 112px;
+    min-height: 32px;
+    padding-inline: 12px;
+    font-size: 12px;
+    font-weight: 500;
+    color: #3069f0;
+    background: #fff;
+    border: 1px solid #c1cde5;
+    border-radius: 4px;
+    transition:
+      color 120ms ease,
+      background-color 120ms ease,
+      border-color 120ms ease;
+
+    .bk-button-text {
+      display: inline-flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .ag-result-load-more-spin {
+      display: inline-flex;
+      flex: 0 0 16px;
+      align-items: center;
+      justify-content: center;
+      width: 16px;
+      height: 16px;
+    }
+
+    // 以下状态选择器特异性低于下方的 hover/active，需按 no-descending-specificity 规则排在其前
+    &:focus-visible {
+      outline: 2px solid #3974ff;
+      outline-offset: 2px;
+    }
+
+    &:is(:disabled, [aria-disabled='true']) {
+      color: #6b7891;
+      cursor: not-allowed;
+      background: #f2f5fa;
+      border-color: #dde3f0;
+    }
+
+    &[aria-disabled='true'] {
+      cursor: wait;
+    }
+
+    &:hover:not(:disabled, [aria-disabled='true']) {
+      color: #1e55cd;
+      background: #f0f5ff;
+      border-color: #82a5ff;
+    }
+
+    &:active:not(:disabled, [aria-disabled='true']) {
+      color: #1847b0;
+      background: #e3edff;
+      border-color: #3974ff;
+    }
+  }
+
+  .ag-result-load-more-end {
+    font-size: 12px;
+    line-height: 20px;
+    color: #6b7891;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ag-result-load-more .bk-button.ag-result-load-more-button {
+    transition: none;
+  }
+}
