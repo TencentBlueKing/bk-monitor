@@ -29,31 +29,41 @@ import { useI18n } from 'vue-i18n';
 
 import { errorText, readFieldErrors } from '../services/source';
 import { useGovernanceStore } from '../store/governance';
-import { countAlerts, groupMatches, resultRows } from '../utils/matches';
+import { countAlerts, groupMatches, resultRows, selectHistoryRows } from '../utils/matches';
 import { modes } from '../utils/rules';
 import { type TimeRangeType, handleTransformToTimestamp } from '@/components/time-range/utils';
 import { getDefaultTimezone } from '@/i18n/dayjs';
+import { useAuthorityStore } from '@/store/modules/authority';
 
-import type { DraftErrors, MatchGroup, Mode, ResultRequest, TimeWindow } from '../typings';
+import type { ApiFailure, DraftErrors, HistoryResult, MatchGroup, Mode, ResultRequest, TimeWindow } from '../typings';
+
+/** 查询历史命中需要同时具备当前业务的规则查看和事件查看权限。 */
+const historyActions = ['view_rule_v2', 'view_event_v2'];
+/** 历史接口允许的最长查询窗口，单位为秒。 */
+const maxHistoryWindow = 7 * 24 * 60 * 60;
 
 /**
  * 管理结果抽屉的查询、筛选与展开状态
- * @description 调试、历史与保存预览共用同一套结果筛选逻辑，每次打开抽屉独立维护查询条件和展开状态；
- * 结果按页签与搜索条件派生，历史入口缺少数据源能力时直接展示未接入状态
+ * @description 调试与历史结果分别派生，抽屉统一管理窗口、筛选条件和查询生命周期
  * @param {ResultRequest} request - 结果请求参数，包含草稿、初始样本、时间窗口与聚焦组
  * @returns 结果页状态引用、派生数据与查询方法
  */
 export function useResults(request: ResultRequest) {
   const { t } = useI18n();
   const store = useGovernanceStore();
+  const authorityStore = useAuthorityStore();
   /** 当前空间绑定的数据源引用 */
   const source = store.source;
-  /** 历史入口是否缺少数据源能力：仅历史请求且数据源未实现 history 时为真 */
-  const unsupported = request.history && !source.history;
-  /** 当前展示的按组归集命中样本 */
+  /** 按组归集的调试样本，也可由保存预览直接提供。 */
   const groups = shallowRef<MatchGroup[]>(request.initial ?? []);
+  /** 当前窗口的历史记录和完整性，随查询结果一次更新。 */
+  const history = shallowRef<HistoryResult>();
+  /** 需要专门呈现的历史查询失败类型。普通失败使用 error。 */
+  const historyFailure = shallowRef<'permission' | 'unsupported'>();
   /** 查询时间范围；预览窗口为秒级时间戳并转为毫秒，缺省最近 7 天；展开保存摘要时固定为 A5 预览实际使用的窗口，避免相对时间随确认时长变化 */
   const time = shallowRef<TimeRangeType>(request.range?.map(seconds => seconds * 1000) ?? ['now-7d', 'now']);
+  /** 最近一次成功查询的秒级窗口；保存预览初次使用已有结果对应的窗口。 */
+  const resultRange = shallowRef<TimeWindow>(request.range);
   /** 时间展示所用时区 */
   const timezone = shallowRef(getDefaultTimezone());
   /** 当前选中的处理方式页签 */
@@ -72,19 +82,30 @@ export function useResults(request: ResultRequest) {
   const aggregate = shallowRef(!request.history);
   /** 当前展开的分组标识列表 */
   const expanded = shallowRef<number[]>([]);
-  // 三个页签共用同一批样本。搜索先过滤明细，再分别按告警 ID 去重计数，切换页签不重新调试。
-  /** 各页签对应的结果行集合 */
-  const rowsByTab = computed(
+  /** 调试样本在各页签下的明细。搜索与页签切换直接派生当前结果。 */
+  const debugRowsByTab = computed(
     () => new Map(modes.map(key => [key, resultRows(groups.value, key, search.value, store)]))
   );
+  /** 历史页签明细及整窗无法归类的标记，均从当前接口响应派生。 */
+  const historySelection = computed(() => selectHistoryRows(history.value?.groups ?? [], search.value, store));
+  /** 取指定页签的结果行，保持历史与调试各自的分类语义。 */
+  const rowsFor = (key: Mode) => (request.history ? historySelection.value.rows[key] : debugRowsByTab.value.get(key));
   /** 各页签去重后的告警计数 */
-  const totals = computed(() => new Map(modes.map(key => [key, countAlerts(rowsByTab.value.get(key))])));
+  const totals = computed(() => new Map(modes.map(key => [key, countAlerts(rowsFor(key))])));
   /** 当前页签的结果行 */
-  const rows = computed(() => rowsByTab.value.get(mode.value));
+  const rows = computed(() => rowsFor(mode.value));
   /** 当前筛选条件下按组聚合的展示面板 */
-  const panels = computed(() => groupMatches(groups.value, rows.value, mode.value, search.value));
+  const panels = computed(() =>
+    groupMatches(groups.value, debugRowsByTab.value.get(mode.value), mode.value, search.value)
+  );
+  const historyMeta = computed(() => history.value?.meta);
+  /** 接口确认全窗口完整且无历史组时，才展示完整空窗。 */
+  const completeEmpty = computed(() => historyMeta.value?.history_complete && !history.value.groups.length);
+  const unclassifiedHistory = computed(() => historySelection.value.unclassified);
   /** 查询序号，用于丢弃乱序返回的旧结果 */
   let sequence = 0;
+  /** 当前历史请求的控制器，供切换时间或卸载抽屉时取消。 */
+  let pendingHistory: AbortController | undefined;
 
   /**
    * 聚焦展开指定的结果分组
@@ -109,18 +130,22 @@ export function useResults(request: ResultRequest) {
 
   /**
    * 按时间范围查询命中结果
-   * @description 历史未接入时直接返回；校验并转换时间范围，无效时仅提示并保留上一次有效结果；
-   * 以请求序号淘汰乱序返回，失败时清空结果并解析字段级错误与错误信息
+   * @description 校验并转换时间范围，以请求序号淘汰乱序返回，按入口分别处理查询失败
    * @param {TimeRangeType} [value] - 时间范围，默认取当前选择值
-   * @param {boolean} [initial] - 是否为首次查询，首次成功后选择初始页签
+   * @param {boolean} [initial] - 是否为首次调试查询，成功后按结果选择初始页签
    */
   async function query(value = time.value, initial = false) {
-    if (unsupported) return;
     // 先递增序号，即使新的时间范围无效，也能阻止上一次请求继续更新列表。
     /** 本次查询序号，用于丢弃乱序返回的旧结果 */
     const seq = ++sequence;
+    pendingHistory?.abort();
+    if (request.history) {
+      historyFailure.value = undefined;
+      error.value = '';
+      time.value = [...value];
+    }
     timeError.value = '';
-    /** 转换后的调试时间窗口 */
+    /** 转为接口使用的秒级时间窗口。 */
     let range: TimeWindow;
     try {
       if (value?.length === 2) range = handleTransformToTimestamp(value);
@@ -132,30 +157,69 @@ export function useResults(request: ResultRequest) {
       loading.value = false;
       return;
     }
+    if (request.history) {
+      const validSeconds = range.every(seconds => Number.isSafeInteger(seconds) && seconds > 0 && seconds < 1e10);
+      if (!validSeconds || range[1] - range[0] > maxHistoryWindow) {
+        timeError.value = t(validSeconds ? '历史命中查询时间范围不能超过 7 天' : '请选择有效的时间范围');
+        loading.value = false;
+        return;
+      }
+      // 新窗口开始加载时清空上一窗口的历史记录及完整性提示。
+      history.value = undefined;
+    }
     error.value = '';
     draftErrors.value = undefined;
     loading.value = true;
+    const controller = request.history ? new AbortController() : undefined;
+    pendingHistory = controller;
     try {
       time.value = [...value];
-      const result = await (request.history ? source.history(range) : source.debug(range, request.draft));
-      if (seq !== sequence) return;
-      groups.value = result;
-      if (initial) chooseInitialTab();
+      if (controller) {
+        const result = await source.history(range, controller.signal);
+        if (seq !== sequence) return;
+        history.value = result;
+      } else {
+        const result = await source.debug(range, request.draft);
+        if (seq !== sequence) return;
+        groups.value = result;
+        if (initial) chooseInitialTab();
+      }
+      resultRange.value = range;
     } catch (e) {
-      if (seq === sequence) {
+      if (seq !== sequence || controller?.signal.aborted) return;
+      if (request.history) {
+        const failure = e as ApiFailure;
+        const status = failure?.status ?? failure?.data?.status;
+        // 请求层使用 403 或 499 表示权限拒绝，404 表示当前环境未提供历史路由。
+        if (status === 403 || status === 499) historyFailure.value = 'permission';
+        else if (status === 404) historyFailure.value = 'unsupported';
+      } else {
         groups.value = [];
         if (request.draft && !request.initial) draftErrors.value = readFieldErrors(e, request.draft);
-        error.value = errorText(e, request.history ? t('历史命中查询失败') : t('调试失败，请重试'), request.draft, t);
       }
+      error.value = errorText(e, request.history ? t('历史命中查询失败') : t('调试失败，请重试'), request.draft, t);
     } finally {
-      if (seq === sequence) loading.value = false;
+      if (seq === sequence) {
+        loading.value = false;
+        pendingHistory = undefined;
+      }
     }
   }
   if (request.initial) chooseInitialTab();
   else void query(time.value, true);
   onBeforeUnmount(() => {
     sequence++;
+    pendingHistory?.abort();
   });
+
+  /**
+   * 打开当前业务的历史查询权限申请窗口
+   * @returns 权限申请信息加载完成的 Promise
+   */
+  function applyHistoryPermission() {
+    const bizId = store.bizId;
+    return authorityStore.getIntanceAuthDetail(historyActions, [{ id: bizId, type: 'space' }], bizId);
+  }
 
   return {
     /** 当前选中的处理方式页签 */
@@ -180,10 +244,18 @@ export function useResults(request: ResultRequest) {
     timeError,
     /** 草稿相关的字段级错误 */
     draftErrors,
-    /** 历史查询所需能力是否未接入 */
-    unsupported,
+    /** 历史查询的权限或路由错误类型。 */
+    historyFailure,
+    /** 当前历史结果的窗口元信息，供抽屉展示部分结果提示。 */
+    historyMeta,
+    completeEmpty,
+    /** 当前窗口是否存在缺少页签归类证据的记录。 */
+    unclassifiedHistory,
+    applyHistoryPermission,
     /** 查询时间范围 */
     time,
+    /** 当前结果实际使用的秒级窗口。 */
+    resultRange,
     /** 时间展示所用时区 */
     timezone,
     /** 按时间范围查询命中结果 */

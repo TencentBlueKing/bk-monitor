@@ -124,7 +124,11 @@ export default defineComponent({
         <span class='ag-summary-label'>{t('等级调整')}</span>
         <span class={`ag-summary-severity level-${rule.severity}`}>
           <i
-            class={['icon-monitor', 'ag-summary-severity-icon', severityIcons[rule.severity]]}
+            class={[
+              'icon-monitor',
+              'ag-summary-severity-icon',
+              severityIcons[rule.severity] ?? 'icon-mc-alarm-abnormal',
+            ]}
             aria-hidden='true'
           />
           {t(severityNames[rule.severity])}
