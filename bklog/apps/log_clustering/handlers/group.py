@@ -18,13 +18,18 @@ from bkm_space.utils import parse_space_uid, space_uid_to_bk_biz_id
 GROUP_QUERY_CONFIG = {"distance_threshold": DISTANCE_THRESHOLD}
 
 
-def group_config(group):
-    config = ClusteringConfig.objects.filter(index_set_id=group.index_set_id, is_group=True).first()
+def group_config(group, *, for_update=False):
+    configs = ClusteringConfig.objects.filter(index_set_id=group.index_set_id, is_group=True)
+    if for_update:
+        # 首次写入尚无配置行可锁，先锁索引组，再读取最新配置。
+        LogIndexSet.objects.filter(is_group=True).select_for_update().get(pk=group.pk)
+        configs = configs.select_for_update()
+    config = configs.first()
     if config:
         return config
     # 只读请求使用内存默认值，首次配置分组字段或策略时再落库。
     biz_id = space_uid_to_bk_biz_id(group.space_uid)
-    return ClusteringConfig(
+    config = ClusteringConfig(
         index_set_id=group.index_set_id,
         bk_biz_id=biz_id,
         related_space_pre_bk_biz_id=biz_id,
@@ -39,6 +44,9 @@ def group_config(group):
         clustering_fields="",
         group_fields=[],
     )
+    if for_update:
+        config.save()
+    return config
 
 
 class GroupClusteringContext:
@@ -101,6 +109,7 @@ class GroupClusteringContext:
             "index_set_id": self.group_id,
             "index_set_name": self.group.index_set_name,
             "is_group": True,
+            "clustering_fields": "",
             "access_finished": bool(self.runtimes),
             "signature_enable": bool(self.runtimes),
             "placeholder_analysis_supported": False,
@@ -117,7 +126,11 @@ class GroupClusteringContext:
     def aliases(self):
         if not self.group.query_alias_settings:
             return {}
-        return IndexSetHandler.get_rt_alias_settings(self.group_id, self.group.query_alias_settings)[0]
+        return IndexSetHandler.get_rt_alias_settings(
+            self.group_id,
+            self.group.query_alias_settings,
+            required_table_ids={rt.table_id for rt in self.runtimes.values()},
+        )[0]
 
     @cached_property
     def nanos_tables(self):

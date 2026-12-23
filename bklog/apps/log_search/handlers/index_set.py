@@ -1591,13 +1591,15 @@ class IndexSetHandler(APIModel):
         return query_alias_mappings, alias_field_map
 
     @classmethod
-    def get_rt_alias_settings(cls, index_set_id, alias_settings):
+    def get_rt_alias_settings(cls, index_set_id, alias_settings, *, required_table_ids: set[str] | None = None):
         """获取每个 RT 对应的别名配置列表。"""
         index_set = LogIndexSet.objects.filter(index_set_id=index_set_id).first()
         # 手工接入 Doris 的别名不按 RT 过滤，字段 mapping 无需在此解析。
         if index_set and str(IndexSetTag.get_tag_id("Doris", tag_type=TAG_TYPE_INNER)) in list(index_set.tag_ids):
             return defaultdict(list), defaultdict(list)
-        multi_result = UnifyQueryMappingHandler.get_fields_by_result_tables(index_set)
+        multi_result = UnifyQueryMappingHandler.get_fields_by_result_tables(
+            index_set, required_table_ids=required_table_ids
+        )
         return cls._build_rt_alias_settings(multi_result, alias_settings)
 
     @transaction.atomic()

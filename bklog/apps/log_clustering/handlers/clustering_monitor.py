@@ -47,8 +47,9 @@ from apps.log_clustering.constants import (
     DEFAULT_PATTERN_MONITOR_MSG,
     DEFAULT_SCENARIO,
     DEFAULT_TIME_FIELD,
-    GROUP_COUNT_NOTICE_TEMPLATE,
     DETECTS,
+    GROUP_COUNT_NOTICE_TEMPLATE,
+    GROUP_PATTERN_NOTICE_TEMPLATE,
     ITEM_NAME_CLUSTERING,
     ITEM_NAME_NEW_CLASS,
     LEGACY_NEW_CLASS_AGG_CONDITION,
@@ -117,12 +118,11 @@ class ClusteringMonitorHandler:
     def _prepare_group_strategy(self):
         if not self.is_group:
             return
-        from apps.log_clustering.handlers.group import GroupClusteringContext
+        from apps.log_clustering.handlers.group import GroupClusteringContext, group_config
 
         if not GroupClusteringContext(self.index_set).runtimes:
             raise ValidationError(_("索引组暂无已接入聚类的有效子索引集"))
-        if not self.clustering_config.pk:
-            self.clustering_config.save()
+        self.clustering_config = group_config(self.index_set, for_update=True)
 
     def _strategy_labels(self, index_set_id):
         labels = [*DEFAULT_LABEL, f"LogClustering/Count/{index_set_id}"]
@@ -664,7 +664,13 @@ class ClusteringMonitorHandler:
         return strategy_id
 
     def create_or_update_clustering_strategy(self, strategy_type, params=None):
-        self._prepare_group_strategy()
+        if self.is_group:
+            with atomic():
+                self._prepare_group_strategy()
+                return self._save_clustering_strategy(strategy_type, params)
+        return self._save_clustering_strategy(strategy_type, params)
+
+    def _save_clustering_strategy(self, strategy_type, params):
         # 接入流程不传表单，沿用原有模板同步数据源和模型配置。
         if params is not None:
             strategy = self._bound_strategy(strategy_type)
@@ -748,16 +754,15 @@ class ClusteringMonitorHandler:
             result_data = MonitorApi.search_alarm_strategy_v3({"bk_biz_id": self.bk_biz_id, "conditions": conditions})
             if not result_data["strategy_config_list"]:
                 binding.strategy_id = 0
-                binding.save()
 
         if params["strategy_enabled"] and not remark_obj.owners:
             raise ClusteringOwnersNotExistException()
+        enabled_field = "enabled" if self.is_group else "strategy_enabled"
+        setattr(binding, enabled_field, params["strategy_enabled"])
         if not params["strategy_enabled"] and not binding.strategy_id:
+            # 远端策略已删除时也要修正本地开关，保留通知组供重开复用。
+            binding.save(update_fields=["strategy_id", enabled_field])
             return {"strategy_id": None}
-        if self.is_group:
-            binding.enabled = params["strategy_enabled"]
-        else:
-            binding.strategy_enabled = params["strategy_enabled"]
 
         # 获取维度条件
         groups = params.get("groups", {})
@@ -850,6 +855,7 @@ class ClusteringMonitorHandler:
                 PatternHandler.sync_notice_owners(binding.notice_group_id, self.bk_biz_id, remark_obj.owners)
             user_groups = [binding.notice_group_id]
 
+        message_template = GROUP_PATTERN_NOTICE_TEMPLATE if self.is_group else PATTERN_MONITOR_MSG_BY_SWITCH
         notice = {
             "config_id": 0,
             "user_groups": user_groups,
@@ -868,17 +874,17 @@ class ClusteringMonitorHandler:
                 "template": [
                     {
                         "signal": "abnormal",
-                        "message_tmpl": PATTERN_MONITOR_MSG_BY_SWITCH,
+                        "message_tmpl": message_template,
                         "title_tmpl": "{{business.bk_biz_name}} - {{alarm.name}}{{alarm.display_type}}",
                     },
                     {
                         "signal": "recovered",
-                        "message_tmpl": PATTERN_MONITOR_MSG_BY_SWITCH,
+                        "message_tmpl": message_template,
                         "title_tmpl": "{{business.bk_biz_name}} - {{alarm.name}}{{alarm.display_type}}",
                     },
                     {
                         "signal": "closed",
-                        "message_tmpl": PATTERN_MONITOR_MSG_BY_SWITCH,
+                        "message_tmpl": message_template,
                         "title_tmpl": "{{business.bk_biz_name}} - {{alarm.name}}{{alarm.display_type}}",
                     },
                 ],

@@ -9,8 +9,8 @@ from jinja2 import Environment
 
 from apps.exceptions import CreateOrUpdateLogRouterException, ValidationError
 from apps.log_clustering.constants import (
+    GROUP_PATTERN_NOTICE_TEMPLATE,
     NEW_SERIES_NOTICE_TEMPLATE,
-    PATTERN_MONITOR_MSG_BY_SWITCH,
     QUIX_CLUSTERED_LOG_AGG_CONDITION,
     StrategiesType,
 )
@@ -25,13 +25,17 @@ from apps.log_clustering.models import (
     LogClusteringRuntime,
     SignatureStrategySettings,
 )
-from apps.utils.local import set_local_param, del_local_param
+from apps.log_clustering.serializers import ScenarioConfigSerializer
+from apps.log_clustering.tasks.group import sync_group_routes
 from apps.log_search.constants import IndexSetDataType
+from apps.log_search.exceptions import GetAllFieldsException
 from apps.log_search.handlers.index_set import IndexSetHandler
 from apps.log_search.views.search_views import SearchViewSet
 from apps.log_search.views.aggs_views import AggsViewSet
 from apps.log_clustering.handlers.quix.query import ClusteredLogQuery
 from apps.log_search.models import LogIndexSet, LogIndexSetData, Scenario
+from apps.log_unifyquery.handler.mapping import UnifyQueryMappingHandler
+from apps.utils.local import del_local_param, set_local_param
 
 
 class TestGroupClustering(TestCase):
@@ -94,6 +98,7 @@ class TestGroupClustering(TestCase):
             self.assertTrue(table["follow_origin_storage"])
             self.assertIn({"field_name": "__log_signature", "query_alias": "signature"}, table["query_alias_settings"])
         payload = GroupClusteringContext(self.group).config_payload()
+        self.assertEqual(payload["clustering_fields"], "")
         self.assertIs(payload["placeholder_analysis_supported"], False)
         summary = payload["group_summary"]
         self.assertEqual((summary["total_count"], summary["clustered_count"]), (3, 2))
@@ -105,6 +110,54 @@ class TestGroupClustering(TestCase):
         self.assertEqual(summary["unsupported_bkdata_count"], 1)
         with self.assertRaises(ValidationError):
             ClusteringMonitorHandler(10).create_or_update_clustering_strategy(StrategiesType.NORMAL_STRATEGY, {})
+
+    def test_report_serializer_keeps_log_display_mode(self):
+        serializer = ScenarioConfigSerializer(data={"log_col_show_type": "log"}, partial=True)
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(serializer.validated_data["log_col_show_type"], "log")
+
+    @patch("apps.log_clustering.handlers.group.TransferApi")
+    @patch.object(UnifyQueryMappingHandler, "get_fields_by_table_id")
+    def test_group_alias_mapping_handles_failures_and_empty_fields(self, fields, api):
+        alias = {"field_name": "host", "query_alias": "node"}
+        self.group.query_alias_settings = [alias]
+        self.group.save()
+        indexes = [{"result_table_id": f"test.source{i}"} for i in (1, 2, 3)]
+        self.enterContext(patch.object(LogIndexSet, "get_indexes", return_value=indexes))
+
+        def mapping(table_id, **kwargs):
+            if "source1" in table_id:
+                return [{"field_name": "host"}]
+            if "source2" in table_id and empty:
+                return []
+            raise RuntimeError("mapping failed")
+
+        fields.side_effect = mapping
+        empty = False
+        with self.assertRaises(GetAllFieldsException):
+            sync_group_clustering_routes(10)
+        api.bulk_create_or_update_log_router.assert_not_called()
+        empty = True
+        sync_group_clustering_routes(10)
+        tables = api.bulk_create_or_update_log_router.call_args_list[0].args[0]["table_info"]
+        self.assertIn(alias, tables[0]["query_alias_settings"])
+        self.assertEqual([a["query_alias"] for a in tables[1]["query_alias_settings"]], ["signature"])
+        self.assertFalse(any("source3" in call.kwargs["table_id"] for call in fields.call_args_list))
+
+    @patch("apps.log_clustering.tasks.group.RedisLock")
+    def test_lock_retry_covers_lease(self, lock):
+        lock.return_value.acquire.return_value = False
+        with patch.object(sync_group_routes, "retry", side_effect=RuntimeError) as retry:
+            for attempt in range(sync_group_routes.retry_kwargs["max_retries"]):
+                sync_group_routes.push_request(retries=attempt)
+                try:
+                    with self.assertRaises(RuntimeError):
+                        sync_group_routes.run(10)
+                finally:
+                    sync_group_routes.pop_request()
+        delays = [call.kwargs["countdown"] for call in retry.call_args_list]
+        self.assertFalse(sync_group_routes.retry_jitter)
+        self.assertGreater(sum(delays), lock.call_args.kwargs["ttl"])
 
     @patch("apps.log_clustering.tasks.group.sync_group_routes.delay")
     @patch("apps.log_search.handlers.index_set.TransferApi")
@@ -195,13 +248,14 @@ class TestGroupClustering(TestCase):
 
     @patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi.save_alarm_strategy_v3")
     def test_new_series_and_count_use_group_route(self, save):
+        strategy = ClusteringMonitorHandler(10)
         GroupPatternHandler(self.group, {}).update_group_fields(["host"])
         for key, dimensions in [
             (StrategiesType.NEW_CLS_strategy, ["signature", "host"]),
             (StrategiesType.NORMAL_STRATEGY, ["signature"]),
         ]:
             save.return_value = {"id": 7}
-            ClusteringMonitorHandler(10).create_or_update_clustering_strategy(key, {"user_groups": [1]})
+            strategy.create_or_update_clustering_strategy(key, {"user_groups": [1]})
             params = save.call_args.kwargs["params"]
             query = params["items"][0]["query_configs"][0]
             self.assertEqual(query["agg_dimension"], dimensions)
@@ -233,6 +287,47 @@ class TestGroupClustering(TestCase):
         self.assertTrue(config.is_group and config.new_cls_strategy_enable and config.normal_strategy_enable)
         self.assertFalse(config.signature_enable or config.access_finished)
 
+    @patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi.save_alarm_strategy_v3")
+    def test_first_group_fields_reuses_concurrently_created_strategy_config(self, save):
+        handler = GroupPatternHandler(self.group, {})
+        save.return_value = {"id": 7}
+        ClusteringMonitorHandler(10).create_or_update_clustering_strategy(
+            StrategiesType.NEW_CLS_strategy, {"user_groups": [1]}
+        )
+        with patch.object(ClusteringMonitorHandler, "resave_new_cls_clustering_strategy") as resave:
+            handler.update_group_fields(["host"])
+        resave.assert_called_once()
+        config = ClusteringConfig.objects.get(index_set_id=10)
+        self.assertTrue(config.new_cls_strategy_enable)
+        self.assertEqual(config.group_fields, ["host"])
+
+    @patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi")
+    def test_disable_missing_remote_and_stale_local_strategy(self, monitor):
+        monitor.search_alarm_strategy_v3.return_value = {"strategy_config_list": []}
+        params = {"signature": "a", "origin_pattern": "p", "groups": {}, "strategy_enabled": False}
+        handler = GroupPatternHandler(self.group, {})
+        handler.set_clustering_owner({**params, "owners": ["first"]})
+        remark = ClusteringRemark.objects.get()
+        binding = SignatureStrategySettings.objects.create(
+            index_set_id=10,
+            strategy_type=StrategiesType.PATTERN_STRATEGY,
+            remark_id=remark.id,
+            signature="a",
+            bk_biz_id=2,
+            strategy_id=5,
+            notice_group_id=6,
+        )
+        for strategy_id in (5, 0):
+            binding.strategy_id = strategy_id
+            binding.enabled = True
+            binding.save()
+            ClusteringMonitorHandler(10).create_or_update_pattern_strategy(params)
+            binding.refresh_from_db()
+            self.assertEqual((binding.strategy_id, binding.enabled, binding.notice_group_id), (0, False, 6))
+        monitor.search_alarm_strategy_v3.assert_called_once()
+        monitor.save_alarm_strategy_v3.assert_not_called()
+        handler.set_clustering_owner({**params, "owners": []})
+
     @patch.object(PatternHandler, "sync_notice_owners")
     @patch("apps.log_clustering.handlers.clustering_monitor.MonitorUtils.save_notice_group", return_value={"id": 6})
     @patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi")
@@ -246,7 +341,21 @@ class TestGroupClustering(TestCase):
         strategy = ClusteringMonitorHandler(10)
         strategy.create_or_update_pattern_strategy({**params, "strategy_enabled": True})
         notice = monitor.save_alarm_strategy_v3.call_args.kwargs["params"]["notice"]
-        self.assertEqual([t["message_tmpl"] for t in notice["config"]["template"]], [PATTERN_MONITOR_MSG_BY_SWITCH] * 3)
+        self.assertEqual([t["message_tmpl"] for t in notice["config"]["template"]], [GROUP_PATTERN_NOTICE_TEMPLATE] * 3)
+        fields = {"log": "x" * 5000, "owners": "first", "pattern": "example", "remark_text": "备注", "bklog_link": "/"}
+        body = (
+            Environment()
+            .from_string(GROUP_PATTERN_NOTICE_TEMPLATE)
+            .render(content={}, alarm={"log_related_fields": fields})
+        )
+        for value in (
+            "**Pattern:** example",
+            "**负责人:** first",
+            "**备注:** 备注",
+            "x" * 1021 + "...",
+            "[更多日志](/)",
+        ):
+            self.assertIn(value, body)
         remark = ClusteringRemark.objects.get()
         self.assertFalse(remark.strategy_id)
         binding = SignatureStrategySettings.objects.get()

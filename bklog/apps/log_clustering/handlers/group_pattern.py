@@ -1,6 +1,7 @@
 from functools import cached_property
 
 from django.conf import settings
+from django.db.transaction import atomic
 
 from apps.log_clustering.constants import SIGNATURE_FIELD, StrategiesType
 from apps.log_clustering.handlers.group import GROUP_QUERY_CONFIG, GroupClusteringContext, group_config
@@ -35,13 +36,9 @@ class GroupPatternHandler(PatternHandler):
     def _resolve_row_strategy(self, exact):
         return self.bindings.get(exact["id"], (0, False)) if exact else (0, False)
 
+    @atomic
     def update_group_fields(self, group_fields):
-        if not self._clustering_config.pk:
-            self._clustering_config.group_fields = group_fields
-            self._clustering_config.save()
-            from apps.models import model_to_dict
-
-            return model_to_dict(self._clustering_config)
+        self._clustering_config = group_config(self.group, for_update=True)
         return super().update_group_fields(group_fields)
 
     def pattern_search(self):

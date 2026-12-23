@@ -213,7 +213,7 @@ NEW_SERIES_NOTICE_TEMPLATE = (
 )
 GROUP_COUNT_NOTICE_TEMPLATE = _CLUSTERING_NOTICE_HEADER + _COUNT_NOTICE_CONTENT + _CLUSTERING_NOTICE_FIELDS
 
-PATTERN_MONITOR_MSG_BY_SWITCH = """
+_PATTERN_NOTICE_HEADER = """
 {{content.level}}
 {{content.begin_time}}
 {{content.time}}
@@ -227,8 +227,11 @@ PATTERN_MONITOR_MSG_BY_SWITCH = """
 {{content.dimension}}
 {{content.detail}}
 {{content.assign_detail}}
-{{content.related_info}}
 """
+PATTERN_MONITOR_MSG_BY_SWITCH = _PATTERN_NOTICE_HEADER + "{{content.related_info}}\n"
+GROUP_PATTERN_NOTICE_TEMPLATE = (
+    _PATTERN_NOTICE_HEADER + "**Pattern:** {{ alarm.log_related_fields.pattern or '无' }}\n" + _CLUSTERING_NOTICE_FIELDS
+)
 
 
 class StrategiesType:

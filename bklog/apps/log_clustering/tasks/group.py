@@ -4,7 +4,9 @@ from apps.utils.lock import RedisLock
 from apps.utils.task import high_priority_task
 
 
-@high_priority_task(ignore_result=True, autoretry_for=(Exception,), retry_backoff=True, retry_kwargs={"max_retries": 5})
+@high_priority_task(
+    ignore_result=True, autoretry_for=(Exception,), retry_backoff=4, retry_jitter=False, retry_kwargs={"max_retries": 5}
+)
 def sync_group_routes(group_id):
     lock = RedisLock(f"bklog:group_clustering:{group_id}", ttl=60)
     if not lock.acquire():

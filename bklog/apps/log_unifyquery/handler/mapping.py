@@ -513,7 +513,7 @@ class UnifyQueryMappingHandler:
         return result.get("data", [])
 
     @classmethod
-    def get_fields_by_result_tables(cls, index_set: LogIndexSet) -> dict:
+    def get_fields_by_result_tables(cls, index_set: LogIndexSet, *, required_table_ids: set[str] | None = None) -> dict:
         """按 RT 查询 UQ mapping，返回与 ES mapping 的非合并结果一致的结构。"""
         from apps.log_search.handlers.index_set import BaseIndexSetHandler
 
@@ -526,6 +526,8 @@ class UnifyQueryMappingHandler:
 
         for index in indexes:
             result_table_id = index["result_table_id"]
+            if required_table_ids is not None and result_table_id not in required_table_ids:
+                continue
             multi_execute_func.append(
                 result_key=result_table_id,
                 func=cls.get_fields_by_table_id,
@@ -551,7 +553,8 @@ class UnifyQueryMappingHandler:
                 continue
             successful_result[result_table_id] = (field_result, [])
 
-        if not successful_result and first_exception:
+        # 聚类路由全量替换别名，必需表查询异常时整批重试，正常空映射仍可注册。
+        if first_exception and (required_table_ids is not None or not successful_result):
             raise GetAllFieldsException(
                 GetAllFieldsException.MESSAGE.format(index_set_id=index_set.index_set_id, e=first_exception)
             )
