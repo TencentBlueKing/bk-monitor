@@ -378,25 +378,6 @@ def test_strict_mode_ignores_diagnostic_alias_read_failure(es_storage, mock_es_c
     es_storage._update_aliases_with_retry.assert_called_once()
 
 
-@pytest.mark.django_db(databases="__all__")
-def test_update_index_v2(es_storage, mock_es_client, mocker):
-    # 测试超前索引能否正常删除
-    mocker.patch.object(es_storage, "refresh_from_db")
-    mock_es_client.indices.get_alias.return_value = {
-        PAST_AVAILABLE_INDEX: {"aliases": {EXPECTED_CURRENT_ALIAS: {}}},
-    }
-    mock_es_client.count.return_value = {"count": 1}
-    mock_es_client.cluster.health.return_value = {
-        "indices": {
-            EXPECTED_FUTURE_INDEX: {"status": "green"},
-            PAST_AVAILABLE_INDEX: {"status": "green"},  # 设置索引状态为 green，表示就绪
-        }
-    }
-    es_storage.es_client = mock_es_client
-    es_storage.update_index_v2()
-    es_storage.es_client.indices.delete.assert_any_call(index=EXPECTED_FUTURE_INDEX)
-
-
 @pytest.mark.parametrize("force_rotate", [False, True])
 @pytest.mark.parametrize("visible_docs", [0, 1])
 def test_rotation_keeps_index_bound_to_write_alias(es_storage, mocker, settings, visible_docs, force_rotate):
@@ -461,6 +442,7 @@ class DocsES:
             for name, info in indexes.items()
         }
         self.indices = self
+        self.cat = self
         self.refreshed = []
 
     def _shards(self, index):
@@ -480,6 +462,14 @@ class DocsES:
 
     def count(self, index):
         return {"count": self.data[index]["visible"], "_shards": self._shards(index)}
+
+    def stats(self, index, **kwargs):
+        return {
+            "indices": {
+                name: {"primaries": {"store": {"size_in_bytes": info.get("gb", 0) * 1024**3}}}
+                for name, info in self.data.items()
+            }
+        }
 
     def delete_alias(self, index, name):
         for alias in name.split(","):
@@ -563,6 +553,69 @@ def test_replaced_index_is_kept_when_it_may_have_data(clean_rounds, replaced):
     client = _replaced_es(**replaced)
     for seconds in (0, 900, 1800):
         assert clean_rounds(client, seconds) == {PREVIOUS_DAY_INDEX, REPLACED_INDEX, LATEST_INDEX}
+
+
+def _rotate_index(es_storage, mocker, client, now):
+    """执行一次 update_index_v2，返回新建的索引"""
+    mocker.patch.object(es_storage, "refresh_from_db")
+    mocker.patch.object(ESStorage, "now", new_callable=mock.PropertyMock, return_value=now)
+    es_storage.es_client = client
+    es_storage.current_index_info = lambda: ESStorage.current_index_info(es_storage)
+    es_storage._create_index_with_retry = mock.Mock(return_value={"acknowledged": True})
+    es_storage.update_index_v2()
+    return [call.args[0] for call in es_storage._create_index_with_retry.call_args_list]
+
+
+@pytest.mark.parametrize("gb,created", [(0, []), (11, ["v2_2_bklog_test_rotation_20241016_1"])])
+def test_ahead_index_is_kept_and_sliced_by_size(es_storage, mocker, settings, gb, created):
+    """ES_STORAGE_OFFSET_HOURS 从 8 调到 0，时间回到 10-15，数据还在写 10-16 的索引，写满后要能切到新索引"""
+    settings.ES_STORAGE_OFFSET_HOURS = 0
+    write_alias = "write_20241015_2_bklog_test_rotation"
+    indexes = {PREVIOUS_DAY_INDEX: {"visible": 1}, EXPECTED_FUTURE_INDEX: {"gb": gb, "aliases": [write_alias]}}
+    client = DocsES(indexes)
+
+    assert _rotate_index(es_storage, mocker, client, datetime(2024, 10, 15, 23, 0, tzinfo=tz.tzutc())) == created
+    assert set(client.data) == set(indexes)
+
+
+@pytest.mark.parametrize("hour", [0, 7, 8, 23])
+def test_index_of_current_day_is_kept_when_time_zone_is_positive(es_storage, mocker, settings, hour):
+    """now 已经加过 time_zone，10-16 全天写的都是 10-16 的索引"""
+    settings.ES_STORAGE_OFFSET_HOURS = 8
+    es_storage.time_zone = 8
+    client = DocsES({PREVIOUS_DAY_INDEX: {"visible": 1}, EXPECTED_FUTURE_INDEX: {}})
+
+    assert _rotate_index(es_storage, mocker, client, datetime(2024, 10, 16, hour, 0, tzinfo=tz.tzutc())) == []
+    assert EXPECTED_FUTURE_INDEX in client.data
+
+
+def _es_with_unready_ahead_index():
+    """还没就绪的索引没有别名：过去的可以处理，当天和超前的马上要写；超前索引的别名都过期后按过期处理"""
+    past, today, ahead = (f"v2_2_bklog_test_rotation_202410{day}_1" for day in (15, 16, 17))
+    expired = "v2_2_bklog_test_rotation_20241017_0"
+    aliases = ["write_20241001_2_bklog_test_rotation"]
+    return DocsES({past: {}, today: {}, ahead: {}, expired: {"aliases": aliases}}), {past, expired}, {today, ahead}
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_unready_ahead_index_is_not_cleaned(clean_rounds):
+    client, _, new_indexes = _es_with_unready_ahead_index()
+    assert clean_rounds(client, 0) == new_indexes
+
+
+def test_unready_ahead_index_is_not_moved_to_warm_nodes(es_storage, mocker):
+    client, old_indexes, _ = _es_with_unready_ahead_index()
+    now = datetime(2024, 10, 16, 10, 0, tzinfo=tz.tzutc())
+    mocker.patch.object(ESStorage, "now", new_callable=mock.PropertyMock, return_value=now)
+    index_list = mocker.patch("metadata.models.storage.IndexList")
+    index_list.return_value.indices = []
+    es_storage.es_client = client
+    es_storage.warm_phase_days = 1
+    es_storage.warm_phase_settings = dict.fromkeys(("allocation_attr_name", "allocation_attr_value", "allocation_type"))
+
+    es_storage.reallocate_index()
+
+    assert set(index_list.call_args.kwargs["index_names"]) == old_indexes
 
 
 @pytest.mark.django_db(databases="__all__")
