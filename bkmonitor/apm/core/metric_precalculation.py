@@ -35,7 +35,7 @@ WITHOUT = ["callee_ip", "caller_ip", "instance"]
 def _data_id(application: ApmApplication) -> int | None:
     if bk_biz_id_to_bk_tenant_id(application.bk_biz_id) != application.bk_tenant_id:
         raise ValueError("应用与业务租户不匹配")
-    if not (application.metric_rollup_requested and application.is_enabled and application.is_enabled_metric):
+    if not (application.metric_precalculation_requested and application.is_enabled and application.is_enabled_metric):
         return None
     source = application.metric_datasource
     if not source or source.bk_data_id <= 0:
@@ -123,11 +123,11 @@ def _set_tables(application: ApmApplication, data_id: int, enabled: bool) -> Non
         resource.metadata.modify_result_table(**identity, operator=operator, is_enable=enabled)
 
 
-def describe_metric_rollup(application: ApmApplication) -> dict[str, bool]:
+def describe_metric_precalculation(application: ApmApplication) -> dict[str, bool]:
     """仅当 Metadata 确认当前两张表的链路均已启用并发布时返回成功。"""
-    enabled = application.metric_rollup_requested
+    enabled = application.metric_precalculation_requested
     data_id = _data_id(application) if enabled else None
-    if not data_id or data_id != application.metric_rollup_data_id:
+    if not data_id or data_id != application.metric_precalculation_data_id:
         return {"enabled": enabled, "success": False}
 
     for table_id in _table_ids(application.pk, data_id):
@@ -148,26 +148,31 @@ def describe_metric_rollup(application: ApmApplication) -> dict[str, bool]:
 
 
 @transaction.atomic(using=DATABASE_CONNECTION_NAME)
-def sync_metric_rollup(application_id: int, requested: bool | None = None) -> None:
+def sync_metric_precalculation(application_id: int, requested: bool | None = None) -> None:
     """串行处理同一应用的申请和指标变更，换源时在同一事务中停旧表、声明新表。"""
     application = ApmApplication.objects.select_for_update().filter(pk=application_id).first()
     if not application:
         if requested is None:
             return
         raise ValueError("应用不存在")
-    previous = application.metric_rollup_requested
-    old_id = application.metric_rollup_data_id
+    previous = application.metric_precalculation_requested
+    old_id = application.metric_precalculation_data_id
     if not requested and not previous and not old_id:
         return
     if requested is not None:
-        application.metric_rollup_requested = requested
+        application.metric_precalculation_requested = requested
     new_id = _data_id(application)
     if old_id and old_id != new_id:
         _set_tables(application, old_id, False)
     if new_id:
         _set_tables(application, new_id, True)
-    if previous != application.metric_rollup_requested or old_id != new_id:
-        application.metric_rollup_data_id = new_id
+    if previous != application.metric_precalculation_requested or old_id != new_id:
+        application.metric_precalculation_data_id = new_id
         application.save(
-            update_fields=["metric_rollup_requested", "metric_rollup_data_id", "update_user", "update_time"]
+            update_fields=[
+                "metric_precalculation_requested",
+                "metric_precalculation_data_id",
+                "update_user",
+                "update_time",
+            ]
         )
