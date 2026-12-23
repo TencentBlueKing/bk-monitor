@@ -912,7 +912,7 @@ def test_remove_rollup_declaration_withdraws_old_candidate(original_table, mocke
     push.assert_called_once_with(bk_tenant_id="system", table_id_list=[original_table], is_publish=True)
 
 
-@pytest.mark.parametrize("change", ["disabled", "apply", "unpublished"])
+@pytest.mark.parametrize("change", ["disabled", "apply", "routes", "unpublished"])
 def test_rollup_waits_for_ingest_before_registration(original_table, mocker, change):
     from metadata.service import metric_rollup
 
@@ -921,7 +921,7 @@ def test_rollup_waits_for_ingest_before_registration(original_table, mocker, cha
     create(AGG)
     modify(AGG, option={"metric_aggregate": {**AGGREGATE, "query_table_id": original_table}})
     raw, agg = pipeline(RAW), pipeline(AGG)
-    MetricDorisPipeline.objects.filter(pk=raw.pk).update(phase="apply" if change == "apply" else "")
+    MetricDorisPipeline.objects.filter(pk=raw.pk).update(phase=change if change in ("apply", "routes") else "")
     if change == "disabled":
         models.ResultTable.objects.filter(pk=raw.pk).update(is_enable=False)
     models.BkBaseResultTable.objects.update_or_create(
@@ -933,8 +933,56 @@ def test_rollup_waits_for_ingest_before_registration(original_table, mocker, cha
             "monitor_table_id": RAW,
         },
     )
-    assert not metric_rollup.register(agg)
+    push = mocker.patch.object(metric_rollup.SpaceTableIDRedis, "push_table_id_detail")
+    MetricDorisPipeline.objects.filter(pk=agg.pk).update(phase="retire")
+    reconcile_pipeline(agg.pk)
+    assert pipeline(AGG).phase == "retire"
     assert not metric_rollup.source_options(agg).exists()
+    push.assert_not_called()
+
+    models.ResultTable.objects.filter(pk=raw.pk).update(is_enable=True)
+    models.BkBaseResultTable.objects.filter(data_link_name=raw.data_link_id).update(status="Ok")
+    MetricDorisPipeline.objects.filter(pk=raw.pk).update(phase="routes")
+    reconcile_pipeline(raw.pk)
+    assert pipeline(RAW).phase == ""
+    reconcile_pipeline(agg.pk)
+    assert pipeline(AGG).phase == ""
+    assert metric_rollup.source_options(agg).get().get_value()[0]["target_table_id"] == AGG
+    push.assert_called_once_with(bk_tenant_id="system", table_id_list=[original_table], is_publish=True)
+
+
+def test_rollup_revoke_before_failed_plan(original_table, mocker):
+    from metadata.service import metric_rollup
+
+    create(RAW)
+    modify(RAW, option={"metric_ingest": INGEST})
+    create(AGG)
+    modify(AGG, option={"metric_aggregate": {**AGGREGATE, "query_table_id": original_table}})
+    other = {"target_table_id": "other.minute"}
+    option = models.ResultTableOption.create_option(
+        original_table,
+        models.ResultTableOption.OPTION_METRIC_ROLLUP_QUERY,
+        [other, {"target_table_id": AGG}],
+        "test",
+        "system",
+    )
+    agg = pipeline(AGG)
+    MetricDorisPipeline.objects.filter(pk=agg.pk).update(phase="plan")
+    push = mocker.patch.object(
+        metric_rollup.SpaceTableIDRedis, "push_table_id_detail", side_effect=RuntimeError("publish failed")
+    )
+    declare = mocker.patch.object(metric_doris_reconcile, "declare", side_effect=ValueError("invalid layout"))
+    reconcile_pipeline(agg.pk)
+    assert pipeline(AGG).phase == "revoke_plan"
+    declare.assert_not_called()
+    push.side_effect = None
+    reconcile_pipeline(agg.pk)
+    push.assert_called_with(bk_tenant_id="system", table_id_list=[original_table], is_publish=True)
+    assert push.call_count == 2
+    assert pipeline(AGG).phase == "plan"
+    assert pipeline(AGG).status_reason == "invalid layout"
+    option.refresh_from_db()
+    assert option.get_value() == [other]
 
 
 def test_rollup_excludes_normalized_callee_method(mocker):

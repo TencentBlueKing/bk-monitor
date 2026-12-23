@@ -855,7 +855,7 @@ class QueryResultTableSourceResource(Resource):
 
 
 class QueryMetricRollupResource(Resource):
-    """按逻辑结果表查询指标预计算链路及已发布的查询范围。"""
+    """按逻辑结果表查询指标预计算链路的接入状态。"""
 
     RequestSerializer = QueryResultTableSourceResource.RequestSerializer
 

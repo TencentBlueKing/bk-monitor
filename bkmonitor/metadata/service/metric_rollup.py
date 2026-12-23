@@ -58,14 +58,15 @@ def withdraw(pipeline):
     return changed
 
 
-def register(pipeline):
+def register(pipeline) -> str:
+    """返回下一阶段。只有未配置查询入口时才跳过注册并结束。"""
     option = MetricAggregateOption.model_validate(options_for(pipeline.result_table)[AGGREGATE])
     tenant = pipeline.result_table.bk_tenant_id
     if not option.query_table_id:
-        return False
+        return ""
     source_pipeline = getattr(pipeline.source, "metricdorispipeline", None)
     if source_pipeline is None or not _stage_ready(source_pipeline, tenant):
-        return False
+        return "retire"
     original = ResultTable.objects.select_for_update().get(bk_tenant_id=tenant, table_id=option.query_table_id)
     name = ResultTableOption.OPTION_METRIC_ROLLUP_QUERY
     stored = (
@@ -86,7 +87,7 @@ def register(pipeline):
         stored.save(update_fields=["value"])
     else:
         ResultTableOption.create_option(original.table_id, name, [rule], original.creator, tenant)
-    return True
+    return "publish"
 
 
 def publish(pipeline):

@@ -205,18 +205,18 @@ def find_cutover(cur, job, storage, pipeline):
 def advance(pipeline):
     rt, link = pipeline.result_table, pipeline.data_link
     raw = pipeline.source_id is None
+    if pipeline.phase == "publish":
+        metric_rollup.publish(pipeline)
+        return ""
+    if pipeline.phase in ("revoke_stop", "revoke_apply", "revoke_plan"):
+        metric_rollup.publish(pipeline)
+        return pipeline.phase.removeprefix("revoke_")
+    if not raw and pipeline.phase in ("stop", "apply", "plan") and metric_rollup.withdraw(pipeline):
+        return f"revoke_{pipeline.phase}"
     if pipeline.phase == "plan":
         options = options_for(rt)
         declare(rt, options, delay=False)
         return "apply" if rt.is_enable and options else "stop"
-    if pipeline.phase == "publish":
-        metric_rollup.publish(pipeline)
-        return ""
-    if pipeline.phase in ("revoke_stop", "revoke_apply"):
-        metric_rollup.publish(pipeline)
-        return pipeline.phase.removeprefix("revoke_")
-    if not raw and pipeline.phase in ("stop", "apply") and metric_rollup.withdraw(pipeline):
-        return f"revoke_{pipeline.phase}"
     if pipeline.phase == "stop":
         if raw:
             link.delete_data_link()
@@ -230,7 +230,7 @@ def advance(pipeline):
     if pipeline.phase == "retire":
         if not pause_jobs(pipeline, include_current=False):
             return "retire"
-        return "publish" if metric_rollup.register(pipeline) else ""
+        return metric_rollup.register(pipeline)
 
     binding = binding_for(pipeline.output)
     target = physical_ref(binding)
