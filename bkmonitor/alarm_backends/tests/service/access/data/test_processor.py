@@ -58,7 +58,7 @@ class TestAccessDataProcess:
 
     @pytest.mark.parametrize(
         ("configured_strategy_ids", "expected"),
-        [([2], []), ([3], query_record)],
+        [([2], []), ([3], query_record), (["2"], []), (["7, 2"], []), (["3,abc"], query_record)],
     )
     def test_partial_query_uses_all_shared_group_members(self, configured_strategy_ids, expected):
         first_item = mock.MagicMock()

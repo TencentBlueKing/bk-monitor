@@ -38,7 +38,7 @@ def cached(monkeypatch):
     return refresh
 
 
-@pytest.mark.parametrize("configured", [[2], ["2"], "2", "2,", " 2 , 7"])
+@pytest.mark.parametrize("configured", [[2], ["2"], ["7, 2"], "2", 2])
 def test_only_listed_strategies_are_marked(cached, settings, configured):
     settings.DOUBLE_CHECK_SUM_STRATEGY_IDS = configured
 
@@ -51,7 +51,7 @@ def test_only_listed_strategies_are_marked(cached, settings, configured):
     assert strategies[12] == {"id": 12, **unlisted}
 
 
-@pytest.mark.parametrize("configured", [[], "", None, 2, True])
+@pytest.mark.parametrize("configured", [[], "", None, ["abc"]])
 def test_no_strategy_is_marked_without_a_list(cached, settings, configured):
     settings.DOUBLE_CHECK_SUM_STRATEGY_IDS = configured
 
