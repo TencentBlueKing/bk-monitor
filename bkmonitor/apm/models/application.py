@@ -289,16 +289,7 @@ class ApmApplication(AbstractRecordModel):
     @classmethod
     @atomic(using=DATABASE_CONNECTION_NAME)
     def create_application(
-        cls,
-        bk_tenant_id,
-        bk_biz_id,
-        app_name,
-        app_alias,
-        description,
-        es_storage_config,
-        options: dict | None = None,
-        *,
-        is_enabled_metric_rollup: bool = False,
+        cls, bk_tenant_id, bk_biz_id, app_name, app_alias, description, es_storage_config, options: dict | None = None
     ):
         cls.check_application(bk_biz_id, app_name)
 
@@ -310,7 +301,6 @@ class ApmApplication(AbstractRecordModel):
             app_alias=app_alias,
             token=uuid.uuid4().hex,  # 长度 32，(16 个随机字符的 16 进制表示)
             description=description,
-            is_enabled_metric_rollup=is_enabled_metric_rollup,
         )
 
         # step2: 异步创建数据源

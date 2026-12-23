@@ -16,7 +16,6 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.core.management import call_command, CommandError
 
 from apm.models import ApmApplication, MetricDataSource
-from apm.resources import CreateApplicationResource
 
 pytestmark = pytest.mark.django_db(databases=["monitor_api", "default"])
 
@@ -126,10 +125,14 @@ def test_unconfirmed_access(application, published, table, field, value):
     assert command("status", application) == {"enabled": True, "success": False}
 
 
-def test_cancel_and_reenable(application, metadata, tables):
+def test_repeat_request_and_cancel(application, metadata, tables):
     raw, aggregate = tables
-    assert command("cancel", application) == {"enabled": False, "success": False}
-    command("request", application)
+    assert command("request", application)["enabled"]
+    for _ in range(2):
+        assert command("cancel", application) == {"enabled": False, "success": False}
+    for _ in range(2):
+        assert command("request", application)["enabled"]
+    assert metadata.create_result_table.call_count == 2
     assert [(c.kwargs["table_id"], c.kwargs["is_enable"]) for c in metadata.modify_result_table.call_args_list] == [
         (aggregate, False),
         (raw, False),
@@ -178,29 +181,19 @@ def test_metric_lifecycle(application, metadata, tables, mocker, django_capture_
     ]
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_new_application_saves_switch_before_metric_creation(mocker, enabled):
-    mocker.patch("apm.task.tasks.create_application_async.apply_async")
-    params = {
-        "bk_biz_id": 2,
-        "app_name": "new",
-        "app_alias": "new",
-        "enabled_metric": True,
-        "enabled_log": False,
-        "enabled_trace": False,
-        "enabled_profiling": False,
-        "shared_datasource_types": [],
-    }
-    if enabled:
-        params["is_enabled_metric_rollup"] = True
-    serializer = CreateApplicationResource.RequestSerializer(data=params)
-    serializer.is_valid(raise_exception=True)
-    mocker.patch("apm.resources.ApplicationHelper.get_default_storage_config", return_value={})
-    CreateApplicationResource().perform_request({**serializer.validated_data, "bk_tenant_id": "system"})
-    app = ApmApplication.get_application(2, "new")
-    assert app.metric_datasource is None
-    assert app.is_enabled_metric_rollup is enabled
-    assert command("status", app) == {"enabled": enabled, "success": False}
+def test_retry_request_after_aggregate_creation_failed(application, metadata):
+    metadata.create_result_table.side_effect = [None, ValueError("汇总表创建失败")]
+    with pytest.raises(CommandError, match="汇总表创建失败"):
+        command("request", application)
+    assert not command("status", application)["enabled"]
+
+    # 重试时明细表已存在，只需补建汇总表。
+    raw, aggregate = metadata.create_result_table.call_args_list
+    metadata.query_result_table_source.side_effect = [{**raw.kwargs, "is_enable": True}, ObjectDoesNotExist]
+    metadata.create_result_table.reset_mock(side_effect=True)
+    assert command("request", application)["enabled"]
+    metadata.create_result_table.assert_called_once_with(**aggregate.kwargs)
+    metadata.modify_result_table.assert_not_called()
 
 
 # AbstractRecordModel.delete 使用本地时间写入软删除时间。
