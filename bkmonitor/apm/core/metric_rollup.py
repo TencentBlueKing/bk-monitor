@@ -8,6 +8,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 
 from apm.constants import DATABASE_CONNECTION_NAME
@@ -15,8 +16,6 @@ from apm.models import ApmApplication, MetricDataSource
 from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
 from bkmonitor.utils.user import get_global_user
 from core.drf_resource import resource
-from metadata.models import DataSourceResultTable, ResultTable, ResultTableOption, TimeSeriesGroup
-from metadata.models.data_link.metric_options import MetricAggregateOption, MetricIngestOption
 
 RPC_METRICS = tuple(
     f"rpc_{side}_handled_{suffix}"
@@ -33,13 +32,13 @@ RPC_DIMENSIONS = """
 WITHOUT = ["callee_ip", "caller_ip", "instance"]
 
 
-def _source(application: ApmApplication) -> MetricDataSource | None:
+def _data_id(application: ApmApplication) -> int | None:
     if bk_biz_id_to_bk_tenant_id(application.bk_biz_id) != application.bk_tenant_id:
         raise ValueError("应用与业务租户不匹配")
     if not (application.metric_rollup_requested and application.is_enabled and application.is_enabled_metric):
         return None
     source = application.metric_datasource
-    if not source or not source.is_ready() or source.bk_data_id <= 0 or source.time_series_group_id <= 0:
+    if not source or source.bk_data_id <= 0:
         return None
     if (
         MetricDataSource.objects.filter(bk_data_id=source.bk_data_id, app_name=source.app_name)
@@ -47,20 +46,7 @@ def _source(application: ApmApplication) -> MetricDataSource | None:
         .exists()
     ):
         raise ValueError("共享 DataID 下应用名重复，无法隔离指标")
-    if not TimeSeriesGroup.objects.filter(
-        pk=source.time_series_group_id,
-        bk_tenant_id=application.bk_tenant_id,
-        bk_biz_id__in=(0, application.bk_biz_id),
-        bk_data_id=source.bk_data_id,
-        table_id=source.result_table_id,
-        is_delete=False,
-    ).exists():
-        raise ValueError("原指标时序组与应用或数据源不匹配")
-    if not DataSourceResultTable.get_primary_relations(
-        bk_tenant_id=application.bk_tenant_id, table_id=source.result_table_id, bk_data_id=source.bk_data_id
-    ).exists():
-        raise ValueError("原指标表与数据源不匹配")
-    return source
+    return source.bk_data_id
 
 
 def _table_ids(application_id: int, data_id: int) -> tuple[str, str]:
@@ -72,43 +58,41 @@ def _table_options(application: ApmApplication, data_id: int) -> list[tuple[str,
     raw_id, aggregate_id = _table_ids(application.pk, data_id)
     dimensions = {key: key for key in RPC_DIMENSIONS}
     dimensions.update({"target": "dimension_target", "11": "dimension_11"})
-    ingest = MetricIngestOption(
-        metrics=list(RPC_METRICS), dimensions=dimensions, dimension_filters={"app_name": application.app_name}
-    )
-    aggregate = MetricAggregateOption(
-        source_table_id=raw_id,
-        without=WITHOUT,
-        window_minutes=1,
-        output_prefix="sum_without_ip_",
-    )
+    ingest = {
+        "metrics": list(RPC_METRICS),
+        "dimensions": dimensions,
+        "dimension_filters": {"app_name": application.app_name},
+    }
+    aggregate = {
+        "source_table_id": raw_id,
+        "without": WITHOUT,
+        "window_minutes": 1,
+        "output_prefix": "sum_without_ip_",
+    }
     return [
-        (raw_id, "APM 指标明细", ResultTableOption.OPTION_METRIC_INGEST, ingest.model_dump(exclude_unset=True)),
-        (
-            aggregate_id,
-            "APM 指标分钟汇总",
-            ResultTableOption.OPTION_METRIC_AGGREGATE,
-            aggregate.model_dump(exclude_unset=True),
-        ),
+        (raw_id, "APM 指标明细", "metric_ingest", ingest),
+        (aggregate_id, "APM 指标分钟汇总", "metric_aggregate", aggregate),
     ]
 
 
 def _set_tables(application: ApmApplication, data_id: int, enabled: bool) -> None:
-    tables = _table_options(application, data_id)
     tenant = application.bk_tenant_id
     operator = get_global_user(bk_tenant_id=tenant)
-    # Metadata 在事务提交后执行任务。启用时先声明来源，停用时先撤销汇总。
+    tables = _table_options(application, data_id)
+    # 先停汇总，再判断明细表是否仍被其他汇总使用。
     if not enabled:
         tables.reverse()
     for table_id, name, key, option in tables:
-        rt = ResultTable.objects.select_for_update().filter(bk_tenant_id=tenant, table_id=table_id).first()
-        if not rt:
+        identity = {"bk_tenant_id": tenant, "table_id": table_id}
+        try:
+            table = resource.metadata.query_result_table_source(**identity)
+        except ObjectDoesNotExist:
             if enabled:
                 resource.metadata.create_result_table(
-                    bk_tenant_id=tenant,
+                    **identity,
                     bk_biz_id=application.bk_biz_id,
                     bk_data_id=data_id,
                     operator=operator,
-                    table_id=table_id,
                     table_name_zh=name,
                     data_label=table_id.split(".")[0],
                     schema_type="free",
@@ -118,53 +102,49 @@ def _set_tables(application: ApmApplication, data_id: int, enabled: bool) -> Non
                     option={key: option},
                 )
             continue
-        # 不接管同名表，也不覆盖链路侧单独调整的并发、调度和回看参数。
-        stored = ResultTableOption.batch_result_table_option([table_id], bk_tenant_id=tenant)[table_id].get(key)
+        # 只操作本应用的表，启停不覆盖链路侧的调度配置。
+        stored = table["option"].get(key, {})
         if (
-            rt.is_deleted
-            or rt.bk_biz_id != application.bk_biz_id
-            or rt.default_storage != "doris"
-            or not stored
-            or rt.get_related_datasource().bk_data_id != data_id
+            table["table_id"] != table_id
+            or table["bk_biz_id"] != application.bk_biz_id
+            or table["bk_data_id"] != data_id
             or any(stored.get(k) != v for k, v in option.items())
         ):
-            raise ValueError(f"预计算表归属或规则不匹配 {table_id}")
-        if rt.is_enable == enabled:
+            raise ValueError(f"预计算表归属或用途不匹配 {table_id}")
+        if table["is_enable"] == enabled:
             continue
-        if (
-            not enabled
-            and key == ResultTableOption.OPTION_METRIC_INGEST
-            and rt.metric_aggregates.filter(result_table__is_enable=True).exists()
-        ):
-            continue
-        resource.metadata.modify_result_table(
-            bk_tenant_id=tenant, table_id=table_id, operator=operator, is_enable=enabled
-        )
+        if not enabled and key == "metric_ingest":
+            source = resource.metadata.query_data_source(bk_tenant_id=tenant, bk_data_id=data_id)
+            if any(
+                rt["option"].get("metric_aggregate", {}).get("source_table_id") == table_id
+                for rt in source["result_table_list"]
+            ):
+                continue
+        resource.metadata.modify_result_table(**identity, operator=operator, is_enable=enabled)
 
 
 def describe_metric_rollup(application: ApmApplication) -> dict[str, bool]:
-    """仅在当前指标源的明细表和汇总表均已启用且配置生效时返回成功。"""
+    """仅当 Metadata 确认当前两张表的链路均已启用并发布时返回成功。"""
     enabled = application.metric_rollup_requested
-    source = _source(application) if enabled else None
-    if not source or source.bk_data_id != application.metric_rollup_data_id:
+    data_id = _data_id(application) if enabled else None
+    if not data_id or data_id != application.metric_rollup_data_id:
         return {"enabled": enabled, "success": False}
 
-    table_ids = _table_ids(application.pk, source.bk_data_id)
-    # Metadata 停用任务后也会清空 phase，需同时确认两张表仍启用且保留预计算配置。
-    configured = ResultTableOption.objects.filter(
-        bk_tenant_id=application.bk_tenant_id,
-        table_id__in=table_ids,
-        name__in=(ResultTableOption.OPTION_METRIC_INGEST, ResultTableOption.OPTION_METRIC_AGGREGATE),
-    )
-    ready = ResultTable.objects.filter(
-        bk_tenant_id=application.bk_tenant_id,
-        bk_biz_id=application.bk_biz_id,
-        table_id__in=configured.values("table_id"),
-        is_enable=True,
-        is_deleted=False,
-        metricdorispipeline__phase="",
-    )
-    return {"enabled": enabled, "success": ready.count() == len(table_ids)}
+    for table_id in _table_ids(application.pk, data_id):
+        rows = resource.metadata.query_data_link_metadata(
+            bk_tenant_id=application.bk_tenant_id, result_table_id=table_id
+        )
+        if not any(
+            row.get("bk_tenant_id") == application.bk_tenant_id
+            and row.get("data_id") == data_id
+            and row.get("result_table_id") == table_id
+            and row.get("is_result_table_enabled")
+            and row.get("bkbase_status") == "Ok"
+            and row.get("bkbase_table_id")
+            for row in rows
+        ):
+            return {"enabled": enabled, "success": False}
+    return {"enabled": enabled, "success": True}
 
 
 @transaction.atomic(using=DATABASE_CONNECTION_NAME)
@@ -181,8 +161,7 @@ def sync_metric_rollup(application_id: int, requested: bool | None = None) -> No
         return
     if requested is not None:
         application.metric_rollup_requested = requested
-    source = _source(application)
-    new_id = source.bk_data_id if source else None
+    new_id = _data_id(application)
     if old_id and old_id != new_id:
         _set_tables(application, old_id, False)
     if new_id:
