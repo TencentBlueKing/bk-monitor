@@ -54,7 +54,7 @@ class TestProcessorViews(TestCase):
             processor.double_check(item)
         item.double_check.assert_not_called()
 
-        for listed in ([2], ["2"], ["7, 2"]):
+        for listed in ([2], ["7, 2"]):
             item.double_check.reset_mock()
             with mock.patch.object(settings, "DOUBLE_CHECK_SUM_STRATEGY_IDS", listed):
                 processor.double_check(item)

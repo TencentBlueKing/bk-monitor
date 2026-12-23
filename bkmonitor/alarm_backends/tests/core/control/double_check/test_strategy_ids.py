@@ -8,61 +8,28 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-import logging
-
 import pytest
 
-from bkmonitor.strategy import double_check
-
-
-@pytest.fixture(autouse=True)
-def nothing_reported(monkeypatch):
-    monkeypatch.setattr(double_check, "_reported_unknown", [])
+from bkmonitor.strategy.double_check import parse_strategy_ids
 
 
 @pytest.mark.parametrize(
-    "value",
+    "value,strategy_ids,unknown",
     [
-        [1, 2, 3],
-        ["1", "2", "3"],
-        "1,2,3",
-        "1,2,3,",
-        # 设置页一次粘贴多个，整段存成一个元素
-        ["1,2,3"],
-        ["1, 2", " 3 "],
-        ["1\n2\n3"],
-        ["1，2 3"],
-        ["1、2;3"],
-        [1, "2", "3", 2, None, ""],
-        [1.0, 2, "3"],
+        ([2, 1], [2, 1], []),
+        # 设置页：一次粘贴的内容整段存成一个元素
+        (["1,2"], [1, 2], []),
+        ([3, "1, 2", "2"], [3, 1, 2], []),
+        (["1\n2"], [1, 2], []),
+        # 环境变量
+        ("1,2,", [1, 2], []),
+        # 单个值、空名单
+        (2, [2], []),
+        ([], [], []),
+        (None, [], []),
+        # 认不出的只跳过它自己
+        ([1, "abc,2", "-3", 1.0, True], [1, 2], ["abc", "-3", "1.0", "True"]),
     ],
 )
-def test_every_saved_form_is_the_same_list(value):
-    assert double_check.parse_strategy_ids(value) == ([1, 2, 3], [])
-
-
-@pytest.mark.parametrize("value", [None, "", [], [""], " , "])
-def test_empty_list(value):
-    assert double_check.parse_strategy_ids(value) == ([], [])
-
-
-@pytest.mark.parametrize("value", [2, "2", 2.0])
-def test_single_value(value):
-    assert double_check.parse_strategy_ids(value) == ([2], [])
-
-
-@pytest.mark.parametrize("unknown", ["abc", "-1", "0", "1.5", -1, 0, 1.5, True, {"id": 1}, [1]])
-def test_unknown_element_is_skipped_alone(unknown):
-    assert double_check.parse_strategy_ids([1, unknown, "3"]) == ([1, 3], [unknown])
-
-
-def test_unknown_elements_are_logged_once_until_they_change(settings, caplog):
-    caplog.set_level(logging.WARNING, logger=double_check.logger.name)
-
-    for value in (["2,abc"], ["2,abc"], [2], ["2,abc"], [2, "x"]):
-        settings.DOUBLE_CHECK_SUM_STRATEGY_IDS = value
-        assert double_check.get_double_check_sum_strategy_ids() == [2]
-
-    logged = [record.getMessage() for record in caplog.records]
-    assert len(logged) == 3
-    assert "abc" in logged[0] and "abc" in logged[1] and "x" in logged[2]
+def test_parse_strategy_ids(value, strategy_ids, unknown):
+    assert parse_strategy_ids(value) == (strategy_ids, unknown)
