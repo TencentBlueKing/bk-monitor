@@ -525,7 +525,10 @@ def _manage_es_storage(es_storage: models.ESStorage):
             )
             return
 
-        if not es_storage.index_exist():
+        # 保留判断索引是否存在时的统计，清理时复用。
+        index_stats, _ = es_storage.get_index_stats()
+        switched_indices = set()
+        if not index_stats:
             #   如果该table_id的index在es中不存在，说明要走初始化流程
             logger.info(
                 "manage_es_storage:table_id->[%s] found no index in es,will create new one", es_storage.table_id
@@ -534,7 +537,7 @@ def _manage_es_storage(es_storage: models.ESStorage):
         else:
             # 否则走更新流程
             logger.info("manage_es_storage:table_id->[%s] found index in es,now try to update it", es_storage.table_id)
-            es_storage.update_index_and_aliases(ahead_time=es_storage.slice_gap)
+            es_storage.update_index_and_aliases(ahead_time=es_storage.slice_gap, switched_indices=switched_indices)
 
         # 创建快照
         logger.info("manage_es_storage:table_id->[%s] try to create snapshot", es_storage.table_id)
@@ -542,7 +545,7 @@ def _manage_es_storage(es_storage: models.ESStorage):
 
         # 清理过期的index
         logger.info("manage_es_storage:table_id->[%s] try to clean index", es_storage.table_id)
-        es_storage.clean_index_v2()
+        es_storage.clean_index_v2(index_stats=index_stats, switched_indices=switched_indices)
 
         # 清理历史ES集群中的过期Index
         logger.info("manage_es_storage:table_id->[%s] try to clean index in old es cluster", es_storage.table_id)

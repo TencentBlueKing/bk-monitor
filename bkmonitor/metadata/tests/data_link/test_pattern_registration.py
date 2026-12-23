@@ -321,12 +321,12 @@ def test_pattern_mapping_allows_periodic_alias_maintenance(log_datalink, mocker,
     assert json.loads(storage.mapping_settings) == (existing_mapping or {"properties": {}})
     assert storage.index_body["mappings"]["properties"]["signature"]["type"] == "keyword"
 
-    mocker.patch.object(storage, "index_exist", return_value=True)
+    mocker.patch.object(storage, "get_index_stats", return_value=({"index": {}}, "v2"))
     update = mocker.patch.object(storage, "update_index_and_aliases")
     for method in ("create_snapshot", "clean_index_v2", "clean_history_es_index", "clean_snapshot", "reallocate_index"):
         mocker.patch.object(storage, method)
     _manage_es_storage(storage)
-    update.assert_called_once_with(ahead_time=storage.slice_gap)
+    update.assert_called_once_with(ahead_time=storage.slice_gap, switched_indices=set())
 
 
 def test_register_managed_pattern_once_per_index(log_datalink):
