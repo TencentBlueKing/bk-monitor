@@ -28,7 +28,7 @@ class Command(BaseCommand):
         try:
             application = ApmApplication.get_application(bk_biz_id, app_name)
             if action != "status":
-                sync_metric_precalculation(application.pk, requested=action == "request")
+                sync_metric_precalculation(application.pk, enabled=action == "request")
                 application.refresh_from_db()
             return json.dumps(describe_metric_precalculation(application))
         except ValueError as exc:

@@ -154,7 +154,7 @@ def test_conflicting_table_is_not_taken_over(application, metadata, tables):
         command("cancel", application)
     metadata.modify_result_table.assert_not_called()
     application.refresh_from_db()
-    assert application.metric_precalculation_requested
+    assert application.is_enabled_metric_precalculation
 
 
 def test_metric_lifecycle(application, metadata, tables, mocker, django_capture_on_commit_callbacks):
@@ -176,8 +176,8 @@ def test_metric_lifecycle(application, metadata, tables, mocker, django_capture_
     ]
 
 
-@pytest.mark.parametrize("requested", [False, True])
-def test_new_application_records_request_before_metric_creation(mocker, requested):
+@pytest.mark.parametrize("enabled", [False, True])
+def test_new_application_saves_switch_before_metric_creation(mocker, enabled):
     mocker.patch("apm.task.tasks.create_application_async.apply_async")
     params = {
         "bk_biz_id": 2,
@@ -189,16 +189,16 @@ def test_new_application_records_request_before_metric_creation(mocker, requeste
         "enabled_profiling": False,
         "shared_datasource_types": [],
     }
-    if requested:
-        params["metric_precalculation_requested"] = True
+    if enabled:
+        params["is_enabled_metric_precalculation"] = True
     serializer = CreateApplicationResource.RequestSerializer(data=params)
     serializer.is_valid(raise_exception=True)
     mocker.patch("apm.resources.ApplicationHelper.get_default_storage_config", return_value={})
     CreateApplicationResource().perform_request({**serializer.validated_data, "bk_tenant_id": "system"})
     app = ApmApplication.get_application(2, "new")
     assert app.metric_datasource is None
-    assert app.metric_precalculation_requested is requested
-    assert command("status", app) == {"enabled": requested, "success": False}
+    assert app.is_enabled_metric_precalculation is enabled
+    assert command("status", app) == {"enabled": enabled, "success": False}
 
 
 def test_reject_ambiguous_source_and_wrong_tenant(application):
@@ -210,12 +210,12 @@ def test_reject_ambiguous_source_and_wrong_tenant(application):
     with pytest.raises(CommandError, match="租户"):
         command("request", application)
     application.refresh_from_db()
-    assert not application.metric_precalculation_requested
+    assert not application.is_enabled_metric_precalculation
 
 
 # AbstractRecordModel.delete 使用本地时间写入软删除时间。
 @pytest.mark.filterwarnings("ignore:DateTimeField ApmApplication.update_time received a naive datetime:RuntimeWarning")
-def test_unrequested_application_skips_metadata(application, metadata, mocker, django_capture_on_commit_callbacks):
+def test_disabled_precalculation_skips_metadata(application, metadata, mocker, django_capture_on_commit_callbacks):
     tenant = mocker.patch("apm.core.metric_precalculation.bk_biz_id_to_bk_tenant_id")
     mocker.patch.object(MetricDataSource, "start")
     mocker.patch.object(MetricDataSource, "stop")

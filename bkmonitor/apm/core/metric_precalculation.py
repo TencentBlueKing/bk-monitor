@@ -33,7 +33,7 @@ WITHOUT = ["callee_ip", "caller_ip", "instance"]
 
 
 def _should_enable(application: ApmApplication) -> bool:
-    return application.metric_precalculation_requested and application.is_enabled and application.is_enabled_metric
+    return application.is_enabled_metric_precalculation and application.is_enabled and application.is_enabled_metric
 
 
 def _data_id(application: ApmApplication) -> int | None:
@@ -127,7 +127,7 @@ def _set_tables(application: ApmApplication, data_id: int, enabled: bool) -> Non
 
 def describe_metric_precalculation(application: ApmApplication) -> dict[str, bool]:
     """仅当 Metadata 确认当前两张表的链路均已启用并发布时返回成功。"""
-    enabled = application.metric_precalculation_requested
+    enabled = application.is_enabled_metric_precalculation
     data_id = _data_id(application) if _should_enable(application) else None
     if not data_id:
         return {"enabled": enabled, "success": False}
@@ -150,18 +150,18 @@ def describe_metric_precalculation(application: ApmApplication) -> dict[str, boo
 
 
 @transaction.atomic(using=DATABASE_CONNECTION_NAME)
-def sync_metric_precalculation(application_id: int, requested: bool | None = None) -> None:
+def sync_metric_precalculation(application_id: int, enabled: bool | None = None) -> None:
     """按应用开关和指标启停状态，同步当前指标数据源的预计算配置。"""
     application = ApmApplication.objects.select_for_update().filter(pk=application_id).first()
     if not application:
-        if requested is None:
+        if enabled is None:
             return
         raise ValueError("应用不存在")
-    if not requested and not application.metric_precalculation_requested:
+    if not enabled and not application.is_enabled_metric_precalculation:
         return
-    if requested is not None and requested != application.metric_precalculation_requested:
-        application.metric_precalculation_requested = requested
-        application.save(update_fields=["metric_precalculation_requested", "update_user", "update_time"])
+    if enabled is not None and enabled != application.is_enabled_metric_precalculation:
+        application.is_enabled_metric_precalculation = enabled
+        application.save(update_fields=["is_enabled_metric_precalculation", "update_user", "update_time"])
 
     data_id = _data_id(application)
     if data_id:

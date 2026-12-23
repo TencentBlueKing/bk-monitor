@@ -49,7 +49,7 @@ class ApmApplication(AbstractRecordModel):
     is_enabled_trace = models.BooleanField("是否开启 Traces 功能", default=True)
     is_enabled_metric = models.BooleanField("是否开启 Metrics 功能", default=True)
     is_enabled_profiling = models.BooleanField("是否开启 Profiling 功能", default=False)
-    metric_precalculation_requested = models.BooleanField("是否申请指标预计算", default=False)
+    is_enabled_metric_precalculation = models.BooleanField("是否开启指标预计算", default=False)
     # 租户id
     bk_tenant_id = models.CharField("租户ID", max_length=64, default=DEFAULT_TENANT_ID)
 
@@ -146,7 +146,7 @@ class ApmApplication(AbstractRecordModel):
         from apm.core.metric_precalculation import sync_metric_precalculation
 
         # 删除流程中其他数据源可能提前报错，不能依赖 stop_metric 已执行。
-        sync_metric_precalculation(self.pk, requested=False)
+        sync_metric_precalculation(self.pk, enabled=False)
         return super().delete(*args, **kwargs)
 
     def stop_log(self):
@@ -300,7 +300,7 @@ class ApmApplication(AbstractRecordModel):
         es_storage_config,
         options: dict | None = None,
         *,
-        metric_precalculation_requested: bool = False,
+        is_enabled_metric_precalculation: bool = False,
     ):
         cls.check_application(bk_biz_id, app_name)
 
@@ -312,7 +312,7 @@ class ApmApplication(AbstractRecordModel):
             app_alias=app_alias,
             token=uuid.uuid4().hex,  # 长度 32，(16 个随机字符的 16 进制表示)
             description=description,
-            metric_precalculation_requested=metric_precalculation_requested,
+            is_enabled_metric_precalculation=is_enabled_metric_precalculation,
         )
 
         # step2: 异步创建数据源
