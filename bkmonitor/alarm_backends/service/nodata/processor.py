@@ -8,8 +8,10 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import itertools
 import json
 import logging
+from contextlib import contextmanager
 
 import arrow
 from requests import RequestException
@@ -133,6 +135,44 @@ class CheckProcessor(BaseAbnormalPushProcessor):
                 f"[nodata] strategy({self.strategy_id}) item({item.id}) check_timestamp({check_timestamp}) 拉取数据({len(self.inputs[item.id])})条"
             )
 
+    def trim_expired_data(self, item, now_timestamp):
+        """
+        本轮不检测、数据留到下一轮时，丢掉早于一个有效期的部分。
+        access 每次推送都会给整个队列续期，一直检测不了时旧数据不会过期；队列超过上限后，access 连阈值检测的信号也发不出去
+        """
+        data_channel = key.NO_DATA_LIST_KEY.get_key(strategy_id=self.strategy_id, item_id=item.id)
+        client = key.NO_DATA_LIST_KEY.client
+        latest_record = client.lindex(data_channel, 0)
+        if not latest_record:
+            return
+
+        # 有效期与 access 推送时设置的一致。数据晚到时从刚推入的数据往前算；任务积压时从本轮的时间往前算，后面几轮还要用这些数据
+        agg_interval = min(query_config["agg_interval"] for query_config in item.query_configs)
+        latest_time = min(json.loads(latest_record)["time"], now_timestamp)
+        oldest_time = latest_time - max(key.NO_DATA_LIST_KEY.ttl, agg_interval * 5)
+
+        def is_expired(record):
+            return json.loads(record)["time"] < oldest_time
+
+        # 新数据从左侧推入，从右侧开始丢
+        while records := client.lrange(data_channel, -10000, -1):
+            expired_count = len(list(itertools.takewhile(is_expired, reversed(records))))
+            if expired_count:
+                client.ltrim(data_channel, 0, -expired_count - 1)
+            if expired_count < len(records):
+                break
+
+    @contextmanager
+    def trim_expired_data_on_error(self, now_timestamp):
+        """抛出异常时，出错的和还没轮到的监控项这一轮都不检测"""
+        try:
+            yield
+        except Exception:
+            for item in self.strategy.items:
+                if item.no_data_config.get("is_enabled"):
+                    self.trim_expired_data(item, now_timestamp)
+            raise
+
     def handle_data(self, item, check_timestamp, target_instances_dimensions=None):
         # check no data
         data_points = self.inputs[item.id]
@@ -157,7 +197,10 @@ class CheckProcessor(BaseAbnormalPushProcessor):
             logger.info(f"[nodata] strategy({self.strategy_id}) 无数据检测完成: 无数据异常记录数({anomaly_count})")
 
     def process(self, now_timestamp):
-        with service_lock(key.SERVICE_LOCK_NODATA, strategy_id=self.strategy_id):
+        with (
+            service_lock(key.SERVICE_LOCK_NODATA, strategy_id=self.strategy_id),
+            self.trim_expired_data_on_error(now_timestamp),
+        ):
             self.strategy.gen_strategy_snapshot()
 
             for item in self.strategy.items:
@@ -195,6 +238,7 @@ class CheckProcessor(BaseAbnormalPushProcessor):
                         try:
                             target_instances_dimensions = item.resolve_target_instances_dimensions()
                         except (BKAPIError, RequestException, LockError) as e:
+                            self.trim_expired_data(item, now_timestamp)
                             logger.warning(
                                 "[nodata] strategy(%s) item(%s) checkpoint(%s) "
                                 "skip check because target resolution failed: %s",

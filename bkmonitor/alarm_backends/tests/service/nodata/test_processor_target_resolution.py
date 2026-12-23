@@ -8,6 +8,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import copy
 import json
 from contextlib import nullcontext
 
@@ -337,6 +338,96 @@ def test_process_unexpected_error_before_pull_preserves_queue_and_checkpoint(moc
 
     assert key.NO_DATA_LIST_KEY.client.llen(data_channel) == 2
     assert key.LAST_CHECKPOINTS_CACHE_KEY.client.hget(checkpoint_key, checkpoint_field) == "9900"
+
+
+def _access_push(channel, timestamps):
+    """与 access 一致，从左侧推入。同一批里有多个序列时，时间不是递增的"""
+    key.NO_DATA_LIST_KEY.client.lpush(channel, *[_make_record("192.0.2.1", timestamp) for timestamp in timestamps])
+
+
+def _queued_times(channel):
+    return [json.loads(record)["time"] for record in key.NO_DATA_LIST_KEY.client.lrange(channel, 0, -1)][::-1]
+
+
+@pytest.mark.parametrize("error", [requests.ConnectionError("reset"), RuntimeError("unexpected")])
+@pytest.mark.parametrize(
+    "agg_interval,pushed,kept",
+    [
+        # 有效期 10 分钟，正好 10 分钟的留下
+        (60, [9000, 9359, 9360, 9960], [9360, 9960]),
+        # 周期长时有效期是 5 个周期
+        (600, [6900, 6959, 6960, 9960], [6960, 9960]),
+        # 最后一批有两个序列，各带两个点
+        (60, [9239, 9240, 9900, 9840, 9900, 9840], [9240, 9900, 9840, 9900, 9840]),
+        # 按队列里的数据时间算，整体晚到一小时的数据不丢
+        (60, [6300, 6360], [6300, 6360]),
+        (60, [], []),
+        # 积压超过一批
+        (60, [100] * 10001 + [9960], [9960]),
+    ],
+)
+def test_queue_keeps_only_recent_data_while_target_resolution_fails(mocker, error, agg_interval, pushed, kept):
+    processor, item, _ = _build_processor(mocker)
+    item.query_configs[0]["agg_interval"] = agg_interval
+    channel, *_ = _seed_queue_and_checkpoint(processor.strategy_id, item, 0, [])
+    if pushed:
+        _access_push(channel, pushed)
+    mocker.patch.object(item, "resolve_target_instances_dimensions", side_effect=error)
+
+    with pytest.raises(RuntimeError) if isinstance(error, RuntimeError) else nullcontext():
+        processor.process(10020)
+
+    assert _queued_times(channel) == kept
+
+
+@pytest.mark.parametrize("error", [requests.ConnectionError("reset"), RuntimeError("unexpected")])
+def test_delayed_tasks_still_find_their_data_after_one_failure(mocker, error):
+    """任务积压 15 分钟后连续执行，第一轮失败，后面每一轮都要能取到自己那个周期的数据"""
+    processor, item, _ = _build_processor(mocker)
+    channel, *_ = _seed_queue_and_checkpoint(processor.strategy_id, item, 0, [])
+    _access_push(channel, range(9060, 10020, 60))
+    mocker.patch.object(item, "resolve_target_instances_dimensions", side_effect=[error] + [([], [])] * 15)
+    checked_times = []
+    mocker.patch.object(
+        item, "check", side_effect=lambda points, *args, **kwargs: checked_times.append([p.timestamp for p in points])
+    )
+
+    with pytest.raises(RuntimeError) if isinstance(error, RuntimeError) else nullcontext():
+        processor.process(9120)
+    for now_timestamp in range(9180, 10080, 60):
+        processor.inputs = {item.id: []}
+        processor.process(now_timestamp)
+
+    assert checked_times == [[9120, 9060]] + [[timestamp] for timestamp in range(9180, 10020, 60)]
+
+
+def test_queues_of_remaining_items_are_trimmed_when_one_item_raises(mocker):
+    processor, item, _ = _build_processor(mocker)
+    disabled_item, last_item = copy.copy(item), copy.copy(item)
+    disabled_item.id, last_item.id = item.id + 1, item.id + 2
+    disabled_item.no_data_config = {"is_enabled": False}
+    processor.strategy.items = [item, disabled_item, last_item]
+    channels = [_seed_queue_and_checkpoint(processor.strategy_id, i, 0, [])[0] for i in processor.strategy.items]
+    for channel in channels:
+        _access_push(channel, [100, 9960])
+    mocker.patch.object(item, "resolve_target_instances_dimensions", side_effect=RuntimeError("unexpected"))
+
+    with pytest.raises(RuntimeError):
+        processor.process(10020)
+
+    assert [_queued_times(channel) for channel in channels] == [[9960], [100, 9960], [9960]]
+
+
+def test_late_data_is_still_checked_when_target_resolution_succeeds(mocker):
+    processor, item, _ = _build_processor(mocker)
+    channel, *_ = _seed_queue_and_checkpoint(processor.strategy_id, item, 9900, [])
+    _access_push(channel, [6360, 9960])
+    mocker.patch.object(item, "resolve_target_instances_dimensions", return_value=([], []))
+    check = mocker.patch.object(item, "check", return_value=[])
+
+    processor.process(10020)
+
+    assert sorted(point.timestamp for point in check.call_args.args[0]) == [6360, 9960]
 
 
 def test_handle_data_backward_compat_without_pre_resolved_targets(mocker):
