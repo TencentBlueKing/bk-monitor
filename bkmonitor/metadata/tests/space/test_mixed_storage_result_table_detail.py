@@ -1462,11 +1462,15 @@ def test_doris_route_appends_only_populated_physical_fields(virtual, physical_ta
             physical_tables=tables,
         )
     for name, main, field in (("current", "db.log_*", "body"), ("old", "db.old_*", "title")):
+        models.ResultTableConfig.objects.create(
+            bk_tenant_id=TENANT_ID, bk_biz_id=2, table_id=entity, name=name, bkbase_table_id=f"{name}_rt"
+        )
         models.DorisStorageBindingConfig.objects.create(
             bk_tenant_id=TENANT_ID,
             bk_biz_id=2,
             table_id=entity,
             name=name,
+            bkbase_result_table_name=name,
             doris_cluster_name="doris-physical",
             physical_tables={"main": main},
             analyzed_fields=[field],
@@ -1594,3 +1598,38 @@ def test_push_doris_detail_uses_segment_own_result_table():
     history = {segment["db"]: segment for segment in detail["storage_cluster_records"]}
     assert history["2_bkm_doris_rotate_v1"]["physical_tables"] == {"main": "mapleleaf_2.bkm_doris_rotate_v1"}
     assert history["2_bkm_doris_rotate_v2"]["physical_tables"] == {"main": "mapleleaf_2.bkm_doris_rotate_v2"}
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_doris_binding_replacement_and_legacy_name():
+    table_id = "example.logs"
+    models.ResultTableConfig.objects.create(
+        bk_tenant_id=TENANT_ID, bk_biz_id=2, table_id=table_id, name="active", bkbase_table_id="current_rt"
+    )
+    for name, status, main, fields in [
+        ("active", "Ok", "db.logs", []),
+        ("retired", "Terminated", "db.logs", ["title"]),
+        ("legacy", "Ok", "logs", ["title"]),
+    ]:
+        models.DorisStorageBindingConfig.objects.create(
+            bk_tenant_id=TENANT_ID,
+            bk_biz_id=2,
+            table_id=table_id,
+            name=name,
+            status=status,
+            bkbase_result_table_name="active",
+            doris_cluster_name="cluster",
+            physical_tables={"main": main},
+            analyzed_fields=fields,
+        )
+    detail = {
+        "db": "current_rt",
+        "cluster_name": "cluster",
+        "physical_tables": {"main": "db.logs"},
+        "storage_cluster_records": [
+            {"db": "current_rt", "cluster_name": "cluster", "physical_tables": {"main": "logs"}}
+        ],
+    }
+    SpaceTableIDRedis._append_doris_analyzed_fields(TENANT_ID, {table_id: detail}, {table_id: table_id})
+    assert detail["physical_tables"] == {"main": "db.logs"}
+    assert detail["storage_cluster_records"][0]["physical_tables"] == {"main": "logs"}

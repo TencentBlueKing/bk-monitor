@@ -28,6 +28,7 @@ from constants.common import DEFAULT_TENANT_ID
 from core.drf_resource import api
 from metadata import config, models
 from metadata.models.constants import DEFAULT_MEASUREMENT, DataIdCreatedFromSystem
+from metadata.models.data_link.constants import DataLinkResourceStatus
 from metadata.models.record_rule.constants import RECORD_RULE_V4_DELETED_RETENTION_DAYS
 from metadata.models.space import utils
 from metadata.models.space.constants import (
@@ -1159,22 +1160,41 @@ class SpaceTableIDRedis:
         routes = defaultdict(list)
         for table_id, detail in details.items():
             for route in (detail, *detail["storage_cluster_records"]):
-                main = route.get("physical_tables", {}).get("main")
-                if main:
-                    routes[(source_table_ids[table_id], route["cluster_name"], main)].append(route)
+                match route.get("physical_tables"):
+                    case {"main": str(main)}:
+                        routes[(source_table_ids[table_id], route["cluster_name"], route["db"], main)].append(route)
         if not routes:
             return
 
-        bindings = models.DorisStorageBindingConfig.objects.filter(
-            bk_tenant_id=bk_tenant_id, table_id__in={key[0] for key in routes}
-        ).values("table_id", "doris_cluster_name", "physical_tables", "analyzed_fields")
+        rt = models.ResultTableConfig.objects.filter(
+            bk_tenant_id=bk_tenant_id, namespace=OuterRef("namespace"), name=OuterRef("bkbase_result_table_name")
+        )
+        bindings = (
+            models.DorisStorageBindingConfig.objects.filter(
+                bk_tenant_id=bk_tenant_id,
+                table_id__in={key[0] for key in routes},
+                status=DataLinkResourceStatus.OK.value,
+            )
+            .annotate(rt_id=rt.values("bkbase_table_id")[:1])
+            .values("table_id", "doris_cluster_name", "rt_id", "physical_tables", "analyzed_fields")
+            .order_by("-id")
+        )
         for binding in bindings:
-            main = binding["physical_tables"].get("main")
+            match binding["physical_tables"]:
+                case {"main": str(main)}:
+                    key = (binding["table_id"], binding["doris_cluster_name"], binding["rt_id"], main)
+                case _:
+                    continue
+            # 同一物理表使用最新就绪的 Binding，空列表表示已经取消分词。
+            matched = routes.pop(key, [])
             fields = binding["analyzed_fields"]
-            if not main or not fields:
+            if not matched or not fields:
                 continue
-            for route in routes.get((binding["table_id"], binding["doris_cluster_name"], main), []):
-                database, table = main.split(".", 1)
+            try:
+                database, table = models.DorisStorage._split_physical_table_name(main)
+            except ValueError:
+                continue
+            for route in matched:
                 route["physical_tables"] = {
                     **route["physical_tables"],
                     "main": {"database": database, "table": table, "analyzed_fields": fields},
