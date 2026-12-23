@@ -378,25 +378,6 @@ def test_strict_mode_ignores_diagnostic_alias_read_failure(es_storage, mock_es_c
     es_storage._update_aliases_with_retry.assert_called_once()
 
 
-@pytest.mark.django_db(databases="__all__")
-def test_update_index_v2(es_storage, mock_es_client, mocker):
-    # 测试超前索引能否正常删除
-    mocker.patch.object(es_storage, "refresh_from_db")
-    mock_es_client.indices.get_alias.return_value = {
-        PAST_AVAILABLE_INDEX: {"aliases": {EXPECTED_CURRENT_ALIAS: {}}},
-    }
-    mock_es_client.count.return_value = {"count": 1}
-    mock_es_client.cluster.health.return_value = {
-        "indices": {
-            EXPECTED_FUTURE_INDEX: {"status": "green"},
-            PAST_AVAILABLE_INDEX: {"status": "green"},  # 设置索引状态为 green，表示就绪
-        }
-    }
-    es_storage.es_client = mock_es_client
-    es_storage.update_index_v2()
-    es_storage.es_client.indices.delete.assert_any_call(index=EXPECTED_FUTURE_INDEX)
-
-
 @pytest.mark.parametrize("force_rotate", [False, True])
 @pytest.mark.parametrize("visible_docs", [0, 1])
 def test_rotation_keeps_index_bound_to_write_alias(es_storage, mocker, settings, visible_docs, force_rotate):
@@ -740,6 +721,72 @@ def test_rotation_query_count_is_independent_of_empty_indices(es_storage, rotati
     assert rotation.get_alias.call_count == 6
     rotation.count.assert_not_called()
     rotation.refresh.assert_not_called()
+
+
+@pytest.fixture
+def rotate_index(es_storage, rotation, mocker):
+    """在给定时间走一次真实的轮转决策，返回要新建的索引"""
+    del es_storage.current_index_info
+    mocker.stop(es_storage.update_index_v2)
+    mocker.patch.object(es_storage, "refresh_from_db")
+    es_storage._create_index_with_retry = mock.Mock(return_value={"acknowledged": True})
+
+    def run(now):
+        with mock.patch.object(ESStorage, "now", now):
+            es_storage.update_index_v2()
+        return [call.args[0] for call in es_storage._create_index_with_retry.call_args_list]
+
+    return run
+
+
+@pytest.mark.parametrize("slice_size, created", [(10, []), (0, ["v2_2_bklog_test_rotation_20241016_1"])])
+def test_ahead_index_is_kept_and_sliced_by_size(es_storage, rotation, rotate_index, slice_size, created):
+    """ES_STORAGE_OFFSET_HOURS 从 8 调到 0，时间回到 10-15，数据还在写 10-16 的索引，写满后要能切到新索引"""
+    es_storage.slice_size = slice_size
+    rotation.docs = {LATEST_INDEX: 1, EXPECTED_FUTURE_INDEX: 0}
+    rotation.aliases = {EXPECTED_CURRENT_ALIAS: {EXPECTED_FUTURE_INDEX}}
+
+    assert rotate_index(datetime(2024, 10, 15, 23, 0, tzinfo=tz.tzutc())) == created
+    rotation.delete.assert_not_called()
+
+
+@pytest.mark.parametrize("hour", [0, 7, 8, 23])
+def test_index_of_current_day_is_kept_when_time_zone_is_positive(es_storage, rotation, rotate_index, hour):
+    """now 已经加过 time_zone，10-16 全天写的都是 10-16 的索引"""
+    es_storage.time_zone = 8
+    rotation.docs = {LATEST_INDEX: 1, EXPECTED_FUTURE_INDEX: 0}
+
+    assert rotate_index(datetime(2024, 10, 16, hour, 0, tzinfo=tz.tzutc())) == []
+    rotation.delete.assert_not_called()
+
+
+@pytest.fixture
+def unready_ahead_index(es_storage, rotation):
+    """还没就绪的索引没有别名：过去的可以处理，当天和超前的马上要写；超前索引的别名都过期后按过期处理"""
+    past, today, ahead, expired = (f"v2_2_bklog_test_rotation_202410{day}" for day in ("15_1", "16_1", "17_1", "17_0"))
+    rotation.docs = dict.fromkeys((past, today, ahead, expired), 0)
+    rotation.aliases = {"write_20240901_2_bklog_test_rotation": {expired}}
+    with mock.patch.object(ESStorage, "now", datetime(2024, 10, 16, 10, 0, tzinfo=tz.tzutc())):
+        yield {past, expired}
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_unready_ahead_index_is_not_cleaned(es_storage, rotation, mocker, unready_ahead_index):
+    mocker.patch.object(ESStorage, "have_snapshot_conf", new_callable=mock.PropertyMock, return_value=False)
+    es_storage.clean_index_v2()
+    assert {call.kwargs["index"] for call in rotation.delete.call_args_list} == unready_ahead_index
+
+
+def test_unready_ahead_index_is_not_moved_to_warm_nodes(es_storage, mocker, unready_ahead_index):
+    mocker.stop(es_storage.reallocate_index)
+    index_list = mocker.patch("metadata.models.storage.IndexList")
+    index_list.return_value.indices = []
+    es_storage.warm_phase_days = 1
+    es_storage.warm_phase_settings = dict.fromkeys(("allocation_attr_name", "allocation_attr_value", "allocation_type"))
+
+    es_storage.reallocate_index()
+
+    assert set(index_list.call_args.kwargs["index_names"]) == unready_ahead_index
 
 
 def test_filter_reallocate_index_list():

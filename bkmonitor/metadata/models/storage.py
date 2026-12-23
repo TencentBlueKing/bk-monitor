@@ -3713,18 +3713,9 @@ class ESStorage(models.Model, StorageResultTable):
             )
             return self.create_index_v2()
 
-        # 4. 先清理时间超前的索引，再判断是否需要轮转。
-        while now_datetime_object < current_index_info["datetime_object"]:
-            # 4.1. 清理超前时间的index
-            logger.info(
-                "update_index_v2: table_id->[%s] last_index->[%s] is ahead of now ,will delete it",
-                self.table_id,
-                last_index_name,
-            )
-            self.es_client.indices.delete(index=last_index_name)
-            # 重新获取最新的index，这里没做防护，默认存在超前的index，就一定存在不超前的可用index
-            current_index_info = self.current_index_info()
-            last_index_name = self.make_index_name(current_index_info["datetime_object"], current_index_info["index"])
+        # 4. 最新索引的日期可能晚于当前时间：time_zone 大于 0 的表当天头几个小时，或者 ES_STORAGE_OFFSET_HOURS 调小之后。
+        # 写别名总是切到最新索引，数据正在写进去，不能删。之后按它的日期继续切分，用当前日期建的索引成不了最新索引
+        now_datetime_object = max(now_datetime_object, current_index_info["datetime_object"])
 
         should_create = self._should_create_index(force_rotate=force_rotate, current_index_info=current_index_info)
         logger.info("update_index_v2: table_id->[%s] should_create->[%s]", self.table_id, should_create)
@@ -4039,6 +4030,11 @@ class ESStorage(models.Model, StorageResultTable):
                 return match.group("datetime")
         return ""
 
+    def _is_ahead_index_without_alias(self, index_name: str, alias_list: dict) -> bool:
+        """最新索引的日期晚于当前时间时，按它的日期新建的索引在就绪之前没有别名，就绪后马上要写，不能当成过期索引处理"""
+        index_datetime_str = self.index_re_v2.fullmatch(index_name)["datetime"]
+        return index_datetime_str > self.now.strftime(self.date_format) and not alias_list[index_name]["aliases"]
+
     def get_rotation_state(self) -> tuple[bool, set[str]]:
         """轮转前只按别名筛选旧索引。是否为空留到实际清理前再判断。"""
         aliases = self.es_client.indices.get_alias(index=self.search_format_v2())
@@ -4180,9 +4176,9 @@ class ESStorage(models.Model, StorageResultTable):
                 continue
 
             # 如果index_name中包含now_datetime_str，说明是新索引，跳过
-            if now_datetime_str in index_name:
+            if now_datetime_str in index_name or self._is_ahead_index_without_alias(index_name, alias_list):
                 logger.info(
-                    "clean_index_v2:table_id->[%s] index->[%s] contains now_datetime_str->[%s] ,skip",
+                    "clean_index_v2:table_id->[%s] index->[%s] is new, now_datetime_str->[%s] ,skip",
                     self.table_id,
                     index_name,
                     now_datetime_str,
@@ -4780,7 +4776,9 @@ class ESStorage(models.Model, StorageResultTable):
         reallocate_index_list = [
             index_name
             for index_name, alias in filter_result.items()
-            if not alias["not_expired_alias"] and not any(date in index_name for date in date_range)
+            if not alias["not_expired_alias"]
+            and not any(date in index_name for date in date_range)
+            and not self._is_ahead_index_without_alias(index_name, alias_list)
         ]
 
         logger.info(
