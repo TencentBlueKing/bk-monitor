@@ -212,6 +212,12 @@ ADVANCED_OPTIONS = OrderedDict(
             "MCP_LOG_IAM_PROFILE",
             slz.DictField(label="MCP原生日志IAM配置（mode=v3-current及gateway_url）", default={}),
         ),
+        (
+            "MCP_LOG_INDEX_CATALOG_TTL",
+            slz.IntegerField(
+                label="MCP只读索引集归属缓存秒数（0 关闭跨请求复用）", default=30, min_value=0, max_value=30
+            ),
+        ),
         ("MCP_MAX_TIME_SPAN_SECONDS", slz.IntegerField(label="MCP查询跨度限制", default=86400)),
         (
             "MCP_MAX_RESPONSE_BYTES",
