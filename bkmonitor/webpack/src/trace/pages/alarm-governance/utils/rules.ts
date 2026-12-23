@@ -69,6 +69,8 @@ export const methodNames = {
 };
 /** 等级调整选项的展示名称，下标即等级值，0 表示不调整 */
 export const severityNames = ['不调整', '致命', '预警', '提醒'];
+/** 等级调整选项的图标类名，下标即等级值，0 表示不调整 */
+export const severityIcons = ['', 'icon-danger', 'icon-mind-fill', 'icon-tips'];
 /**
  * 取规则当前启用的处理方式
  * @description 按固定的展示顺序返回，用于互斥校验与结果分组

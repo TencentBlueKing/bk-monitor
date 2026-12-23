@@ -223,20 +223,6 @@ export default defineComponent({
             </Button>
           </div>
         )}
-        {flow.error.value && !editor && !batch && (
-          <div
-            class='ag-page-banner is-error'
-            role='alert'
-          >
-            {flow.error.value}
-            <Button
-              text
-              onClick={clear}
-            >
-              {t('关闭')}
-            </Button>
-          </div>
-        )}
         {page()}
         {editor && (
           <RuleEditor

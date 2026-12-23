@@ -24,12 +24,11 @@
  * IN THE SOFTWARE.
  */
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue';
-
 import { InfoBox, Message } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
 
-import { commitEntry, createEntry, mergeRows, previewEntry } from '../services/save';
+import { commitEntry, commitEntryDirect, createEntry, mergeRows, previewEntry } from '../services/save';
 import { errorText, readGroupData, sameSnapshot } from '../services/source';
 import { useGovernanceStore } from '../store/governance';
 import { batchErrorField, changedRules, validateChange } from '../utils/rules';
@@ -55,31 +54,19 @@ import type {
  * @param {string} confirmText - 确认按钮文案
  * @returns {Promise<boolean>} 用户是否确认
  */
-export function confirmAction(
-  title: string,
-  subTitle: string,
-  confirmText: string,
-  options?: { cancelText?: string; confirmButtonTheme?: 'danger' | 'primary' }
-) {
+export function confirmAction(title: string, subTitle: string, confirmText: string) {
   return new Promise<boolean>(resolve => {
-    let settled = false;
-    const finish = (value: boolean) => {
-      if (settled) return;
-      settled = true;
-      resolve(value);
-    };
     InfoBox({
       title,
-      subTitle: subTitle || undefined,
+      subTitle,
       confirmText,
-      cancelText: options?.cancelText ?? window.i18n.t('取消'),
-      confirmButtonTheme: options?.confirmButtonTheme ?? 'danger',
-      closeIcon: true,
+      cancelText: window.i18n.t('取消'),
+      confirmButtonTheme: 'danger',
+      closeIcon: false,
       quickClose: false,
-      escClose: true,
-      onConfirm: () => finish(true),
-      onCancel: () => finish(false),
-      onClose: () => finish(false),
+      escClose: false,
+      onConfirm: () => resolve(true),
+      onCancel: () => resolve(false),
     });
   });
 }
@@ -178,10 +165,7 @@ export function useWorkflow() {
     if (!dirty.value) return true;
     // 主站切空间和子应用路由守卫可能同时触发，同一次离开只让用户决定一次。
     if (!leavePrompt) {
-      leavePrompt = confirmAction(t('是否放弃本次操作？'), '', t('确定'), {
-        cancelText: t('取消'),
-        confirmButtonTheme: 'primary',
-      }).finally(() => {
+      leavePrompt = confirmAction(t('确认离开当前页？'), t('未保存的规则修改将丢失'), t('直接离开')).finally(() => {
         leavePrompt = undefined;
       });
     }
@@ -279,6 +263,57 @@ export function useWorkflow() {
     allocated = onCreated;
     entries.value = changes.map(createEntry);
     void run('preview');
+  }
+
+  /**
+   * 直接发起整组保存
+   * @description 跳过调试预览与保存摘要，校验通过后直接写入并回读核验；失败或结果未知时按接口返回信息弹出错误提示，并停留在当前页面
+   * @param {ChangeSet[]} changes - 待写入的变更集列表（配置页一次仅提交一组）
+   * @param {(group: RuleGroup) => void} [onCreated] - 建组成功后的回调，用于回填本地草稿
+   * @returns {Promise<SaveEntry | undefined>} 本次写入条目，未发起写入时为 undefined
+   */
+  async function requestSaveDirect(changes: ChangeSet[], onCreated?: (group: RuleGroup) => void) {
+    if (busy.value || !changes.length || !store.access.manage) return;
+    for (const change of changes) {
+      const issue = validateChange(change, store.bizId, store.data.groups, t);
+      if (issue) {
+        error.value = `${change.draft.group.name} · ${issue}`;
+        return;
+      }
+    }
+    error.value = '';
+    fieldErrors.value = undefined;
+    allocated = onCreated;
+    const pending = changes.map(createEntry);
+    const ctx = store.saveContext();
+    busy.value = true;
+    try {
+      for (const entry of pending) {
+        if (!active || !ctx.active()) return entry;
+        await commitEntryDirect(ctx, entry);
+        if (!active || !ctx.active()) return entry;
+        if (entry.createdGroup) allocated?.(entry.createdGroup);
+      }
+      const failed = pending.find(entry => entry.state === 'failed' || entry.state === 'uncertain');
+      if (failed) {
+        entries.value = [];
+        if (failed.fieldErrors) fieldErrors.value = failed.fieldErrors;
+        const message = revisionMessage(failed) || failed.error || t('保存失败，请重试');
+        error.value = message;
+        Message({ theme: 'error', message });
+        return failed;
+      }
+      await complete();
+      return pending[pending.length - 1];
+    } catch (e) {
+      if (active && ctx.active()) {
+        const message = errorText(e, t('保存失败，请重试'));
+        error.value = message;
+        Message({ theme: 'error', message });
+      }
+    } finally {
+      if (active && ctx.source === store.source) busy.value = false;
+    }
   }
 
   /**
@@ -554,6 +589,8 @@ export function useWorkflow() {
     requestRows,
     /** 发起整组保存流程 */
     requestSave,
+    /** 直接发起整组保存（跳过预览与保存摘要） */
+    requestSaveDirect,
     /** 按顺序执行各组的预览或确认 */
     run,
     /** 关闭保存摘要 */

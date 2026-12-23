@@ -29,7 +29,7 @@ import { useI18n } from 'vue-i18n';
 
 import { useGovernanceStore } from '../store/governance';
 import { tagText } from '../transform';
-import { modeNames, severityNames } from '../utils/rules';
+import { modeNames, severityIcons, severityNames } from '../utils/rules';
 
 import type { Mode, Rule } from '../typings';
 
@@ -124,11 +124,7 @@ export default defineComponent({
         <span class='ag-summary-label'>{t('等级调整')}</span>
         <span class={`ag-summary-severity level-${rule.severity}`}>
           <i
-            class={[
-              'icon-monitor',
-              'ag-summary-severity-icon',
-              rule.severity === 1 ? 'icon-ERROR' : 'icon-mc-alarm-abnormal',
-            ]}
+            class={['icon-monitor', 'ag-summary-severity-icon', severityIcons[rule.severity]]}
             aria-hidden='true'
           />
           {t(severityNames[rule.severity])}

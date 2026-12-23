@@ -51,12 +51,12 @@
     align-items: center;
     width: 100%;
     min-width: 0;
+    min-height: 36px;
+    padding: 4px 8px;
     font: inherit;
     color: #c1cde5;
     text-align: left;
     white-space: normal;
-    min-height: 36px;
-    padding: 4px 8px;
     background: white;
     border: 1px solid #c1cde5;
     border-radius: 4px;
@@ -84,17 +84,33 @@
       }
 
       .ag-inline-edit {
-        display: flex;
-        visibility: hidden;
-        gap: 4px;
+        box-sizing: border-box;
+        display: inline-flex;
+        gap: 3px;
         align-items: center;
+        align-self: flex-start;
+        height: 22px;
+        padding: 2px 4px;
         margin-top: 4px;
+        font-size: 12px;
+        line-height: 20px;
         color: #3974ff;
+        white-space: nowrap;
+        background: #fff;
+        border: 1px solid #edf1f7;
+        border-radius: 4px;
+        opacity: 0;
+        transition: opacity 0.15s;
+
+        i {
+          font-size: 16px;
+          line-height: 1;
+        }
       }
 
       &:hover .ag-inline-edit,
       &:focus-visible .ag-inline-edit {
-        visibility: visible;
+        opacity: 1;
       }
     }
   }
