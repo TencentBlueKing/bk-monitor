@@ -2781,7 +2781,8 @@ def test_diagnosis_projection_extracts_structured_fields_and_enforces_panel_and_
     }
     assert _project_diagnosis(linked_raw)["status"] == "forbidden"
     monkeypatch.setattr(
-        "ai_whale.mcp.alert_evidence.authorize_incident_view", Mock(side_effect=PermissionDenied("no view_incident"))
+        "ai_whale.mcp.alert_evidence.authorize_incident_view",
+        Mock(side_effect=PermissionDenied("no view_business_v2")),
     )
     denied_inc = _project_diagnosis(linked_raw, actor=_actor(), bk_biz_id=2, alert_id="99001")
     assert denied_inc["status"] == "forbidden"

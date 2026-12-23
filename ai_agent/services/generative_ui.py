@@ -1398,6 +1398,7 @@ def requires_alert_view(record: dict, *, linked: bool) -> bool:
 
 def _can_replay_diagnosis(username, biz_id, tenant_id, incident):
     from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
+    from bkmonitor.iam import ActionEnum
     from kernel_api.unified_mcp.permissions import ensure_session_monitor_business_permission, session_permission_state
     from kernel_api.unified_mcp.registry import get_tool_registry
 
@@ -1409,7 +1410,7 @@ def _can_replay_diagnosis(username, biz_id, tenant_id, incident):
             return False
         with inprocess_request_scope(user, biz_id) as request:
             if incident:
-                ensure_session_monitor_business_permission(request, biz_id, ("view_incident",))
+                ensure_session_monitor_business_permission(request, biz_id, (ActionEnum.VIEW_BUSINESS.id,))
             tool = get_tool_registry().get("get_alert_info")
             # Web 诊断回放与手动分析共用原生告警查看权限，MCP 工具权限不能替代它。
             state = session_permission_state(tool, request, biz_id, native_only=True)

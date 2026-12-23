@@ -732,6 +732,7 @@ def build_generative_ui_tools(
 
     from ai_agent.services.direct_trace import alert_timing_span
     from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
+    from bkmonitor.iam import ActionEnum
     from kernel_api.unified_mcp.permissions import (
         AuthorizationUnavailable,
         UnsupportedLogIndexSet,
@@ -845,9 +846,9 @@ def build_generative_ui_tools(
                 if linked:
                     if not collector.tenant_id:
                         return _err("permission_denied", "无法核实当前会话的租户。")
-                    # 已通过告警权限和归属检查，故障不可见时仍可返回监控自己的时间线。
+                    # 已通过告警权限和归属检查，故障模块统一校验 VIEW_BUSINESS；不可见时仍可返回监控自己的时间线。
                     try:
-                        ensure_session_monitor_business_permission(request, biz_id, ("view_incident",))
+                        ensure_session_monitor_business_permission(request, biz_id, (ActionEnum.VIEW_BUSINESS.id,))
                     except (PermissionDenied, AuthorizationUnavailable) as error:
                         unavailable = isinstance(error, AuthorizationUnavailable)
                         # 仅带回已鉴权的监控告警字段，不能带出故障摘要及报告说明。
