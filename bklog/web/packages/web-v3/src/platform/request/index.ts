@@ -158,6 +158,7 @@ const notifyPermission = (args: RequestOptions, status: number, body?: unknown) 
     // 提示层异常不能替换原响应或解析错误。
     console.warn('[bklog] Permission notification failed');
   }
+  return failure;
 };
 
 /** 原始响应（含下载流）只检查状态码，响应体交给调用方读取。 */
@@ -174,7 +175,10 @@ export const request = (args: RequestOptions): Promise<Response> =>
  * @param method 'POST' | 'GET' | 'PUT'
  * @returns {Promise<FetchResponse<T>>}
  */
-export const requestJson = async <T = any>(args: RequestOptions): Promise<FetchResponse<T>> => {
+export const requestJson = async <T = any>(args: RequestOptions & {
+  /** 串行请求不能把未被权限回调接管、缺少 result 的 HTTP 错误当作下一步的成功输入。 */
+  rejectHttpErrors?: boolean;
+}): Promise<FetchResponse<T>> => {
   const response = await fetchResponse(args);
   let data: FetchResponse<T>;
   try {
@@ -184,7 +188,12 @@ export const requestJson = async <T = any>(args: RequestOptions): Promise<FetchR
     notifyPermission(args, response.status, error);
     throw error;
   }
-  notifyPermission(args, response.status, data);
+  const failure = notifyPermission(args, response.status, data);
+  if (args.rejectHttpErrors && !response.ok && !failure) {
+    throw Object.assign(new Error(data?.message || response.statusText || `HTTP ${response.status}`), {
+      status: response.status, code: data?.code,
+    });
+  }
   return data;
 };
 

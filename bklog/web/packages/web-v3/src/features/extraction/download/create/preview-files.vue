@@ -125,9 +125,9 @@
                 :permission-failure="denial?.failure"
                 @operation="handleOperation"
               >
-                <div v-if="!denial && emptyType === 'search-empty'">
-                  {{ $t('可以尝试{0}或{1}', { 0: $t('调整预览地址'), 1: $t('调整文件日期') }) }}
-                </div>
+                <template v-if="!denial && emptyType === 'search-empty' && !filterKeyword" #default>
+                  <div>{{ $t('可以尝试{0}或{1}', { 0: $t('调整预览地址'), 1: $t('调整文件日期') }) }}</div>
+                </template>
               </empty-status>
             </div>
           </template>
@@ -404,9 +404,13 @@ import PermissionNotice from '@/shared/ui/common/permission-notice.vue';
       },
       handleOperation(type) {
         if (type === 'refresh' && this.denial) return this.denial.retry();
-        if (type === 'clear-filter' || type === 'refresh') {
-          return this.getExplorerList({});
+        if (type === 'clear-filter') {
+          this.updateFilterKeyword.cancel();
+          this.filterInputValue = '';
+          this.filterKeyword = '';
+          return;
         }
+        if (type === 'refresh') return this.getExplorerList({});
       },
       getFilePath(row) {
         return String(row?.path ?? '');

@@ -81,9 +81,12 @@ function loadTaskPreview(getExplorerList) {
     emit: (...args) => events.push(args),
   }));
   const tableProps = () => findVNode(render(), node => node.type === Table).props;
+  const emptyNode = () => findVNode(tableProps()['v-slots'].empty(), node => node.type === EmptyStatus);
   return {
     exposed, events, props, render, tableProps,
-    empty: () => findVNode(tableProps()['v-slots'].empty(), node => node.type === EmptyStatus)?.props,
+    empty: () => emptyNode()?.props,
+    hasCustomEmpty: () => Boolean(emptyNode().children || emptyNode().props['v-slots']?.default),
+    filter: value => findVNode(render(), node => node.props?.class === 'preview-file-filter-input').props.onChange(value),
     notice: () => findVNode(render(), node => node.type === PermissionNotice)?.props,
     loading: () => findVNode(render(), node => node.type === Loading).props.loading,
     changeHosts: () => { props.ipList = []; },
@@ -128,11 +131,14 @@ function loadDownloadPreview(getExplorerList) {
     resolveDirective: () => undefined,
   });
   const find = type => findVNode(render(vm, []), node => node.type === type);
+  const emptyNode = () => findVNode(find(Table).children.empty(), node => node.type === EmptyStatus);
   return {
     exposed: vm, events,
     tableProps: () => find(Table).props,
+    hasCustomEmpty: () => Boolean(emptyNode().children?.default),
+    filter: vm.handleFilterChange,
     empty: () => {
-      const props = findVNode(find(Table).children.empty(), node => node.type === EmptyStatus)?.props;
+      const props = emptyNode()?.props;
       return props && { ...props, emptyType: props['empty-type'], permissionFailure: props['permission-failure'] };
     },
     notice: () => find(PermissionNotice)?.props,
@@ -199,6 +205,24 @@ const denied = { code: 9900403, message: '策略中的执行人缺少权限' };
 const clone = { ip_list: [], preview_directory: '/root', file_path: [files[0].path] };
 
 for (const [name, load] of [['task', loadTaskPreview], ['download', loadDownloadPreview]]) {
+  test(`${name} preview leaves the refresh and clear-filter controls available outside permission failures`, async t => {
+    let count = 0;
+    const preview = load(async () => {
+      if (++count === 1) throw new Error('unavailable');
+      return { data: [files[0]] };
+    });
+    t.after(preview.dispose);
+    await preview.exposed.getExplorerList({});
+    assert.equal(preview.empty().emptyType, '500');
+    assert.equal(preview.hasCustomEmpty(), false);
+    await preview.empty().onOperation('refresh');
+    preview.filter('not-found');
+    assert.equal(preview.tableProps().data.length, 0);
+    assert.equal(preview.hasCustomEmpty(), false);
+    await preview.empty().onOperation('clear-filter');
+    assert.equal(preview.tableProps().data[0].path, files[0].path);
+  });
+
   test(`${name} preview retries only the denied read and preserves directory history and selection`, async t => {
     const calls = [];
     let reject = true;

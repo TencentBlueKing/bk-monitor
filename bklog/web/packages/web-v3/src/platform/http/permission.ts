@@ -33,6 +33,7 @@ export interface PermissionFailure {
 export interface PermissionData {
   system_name?: string;
   actions?: Array<{
+    id?: string;
     name?: string;
     related_resource_types?: Array<{ instances?: Array<Array<{ name?: string; type_name?: string; id?: string }>> }>;
   }>;
@@ -49,6 +50,13 @@ export function isPermissionFailure(value: unknown): value is PermissionFailure 
     (subject === 'current' || subject === 'operator' || subject === 'unknown');
 }
 
+function hasPermissionActions(permission: Record<string, unknown>) {
+  return Array.isArray(permission.actions) && permission.actions.some(action => {
+    const { id, name } = object(action);
+    return (typeof id === 'string' && !!id.trim()) || (typeof name === 'string' && !!name.trim());
+  });
+}
+
 /** IAM and JOB share a code; its JSON type is not a reliable source or subject indicator. */
 export function parsePermissionFailure(error: unknown, options: PermissionContext = {}): PermissionFailure | undefined {
   const outer = object(error);
@@ -62,21 +70,24 @@ export function parsePermissionFailure(error: unknown, options: PermissionContex
   if (error instanceof Error && isPermissionFailure(outer.permissionFailure)) return outer.permissionFailure;
 
   const data = object(body.data);
-  const permission = object(body.permission ?? data.apply_data ?? body.apply_data);
-  const hasActions = Array.isArray(permission.actions) && permission.actions.some(action => {
-    const { id, name } = object(action);
-    return (typeof id === 'string' && !!id.trim()) || (typeof name === 'string' && !!name.trim());
-  });
+  // The exception and the serialized response may carry the same IAM detail at different levels.
+  const candidates = [body.permission, data.permission, data.apply_data, body.apply_data].map(object);
+  const permission = candidates.find(hasPermissionActions);
+  const hasActions = !!permission;
   const url = data.apply_url ?? body.apply_url;
   const denied = code === '9900403' || code === '4003' || code === '4005';
   if (!denied && status !== 403 && !(body.result === false && hasActions)) return;
 
   // A strategy can run under a different identity. Never extract the user, path or a URL from the message.
   const message = typeof body.message === 'string' ? body.message : '';
+  // A gateway or business rejection can also use HTTP 403. Keep its own diagnostic unless
+  // there is permission evidence. A JSON parse exception is not a server diagnostic.
+  if (!denied && !hasActions && !(body instanceof Error) && (code || message.trim())) return;
   const fileList = options.source === 'extract/getExplorerList' ||
     /\/log_extract\/explorer\/list_file\/?(?:\?|$)/.test(options.source ?? '');
   const operator = fileList && code === '9900403' && /策略中的执行人|strategy.{0,60}operator/i.test(message);
-  const job = permission.system_id === 'bk_job' || permission.system_id === 'job' ||
+  // A JOB marker can be separate from the actions. Do not infer the current IAM user in that case.
+  const job = candidates.some(item => item.system_id === 'bk_job' || item.system_id === 'job') ||
     (code === '9900403' && (operator || /^\s*\[JOB(?:作业平台)?-API\]/i.test(message) || (fileList && !hasActions)));
   // A link or a shared error code alone does not establish whose permission is missing.
   const iam = !job && hasActions;
@@ -86,7 +97,7 @@ export function parsePermissionFailure(error: unknown, options: PermissionContex
     code, status,
     system: job ? 'job' : iam ? 'iam' : 'unknown',
     subject: job && operator ? 'operator' : iam ? 'current' : 'unknown',
-    apply_data: hasActions ? permission as PermissionData : undefined,
+    apply_data: permission as PermissionData | undefined,
     apply_url: iam && typeof url === 'string' ? url : undefined,
   };
 }
@@ -97,9 +108,14 @@ export function permissionEvent(code: unknown) {
   if (String(code) === '4005') return 'show-apply-perm-modal';
 }
 
+/** Only the original string code bypassed generic error settings. It does not establish IAM identity. */
+export function isLegacyPermissionCode(code: unknown) {
+  return code === '9900403';
+}
+
 /** Explicit globalError:false callers own business failures; preserve the old IAM rejection contract. */
 export function shouldRejectPermission(code: unknown, globalError?: boolean) {
-  return globalError !== false || code === '9900403';
+  return globalError !== false || isLegacyPermissionCode(code);
 }
 
 let onFailure: ((failure: PermissionFailure) => void) | undefined;

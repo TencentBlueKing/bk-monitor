@@ -28,7 +28,7 @@
 import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
-import { parsePermissionFailure, type PermissionFailure } from '@/platform/http/permission';
+import { parsePermissionFailure, reportPermissionFailure, type PermissionFailure } from '@/platform/http/permission';
 import { ServicesInstance } from '@/platform/services';
 
 import { defineComponent, onBeforeUnmount, onMounted, ref, computed } from 'vue';
@@ -120,13 +120,14 @@ export default defineComponent({
     const editGrokData = ref<IGrokItem | null>(null);
 
     // 获取更新人列表
-    const fetchUpdatedByList = async () => {
+    const fetchUpdatedByList = async (request: number) => {
       try {
         const response = await ServicesInstance.grok.getUpdatedByList({
           query: {
             bk_biz_id: store.storage[BK_LOG_STORAGE.BK_BIZ_ID],
           },
         }, { permissionMode: 'local' });
+        if (request !== listRequest) return;
         // 将接口返回的数据转换为过滤器所需的格式
         updatedBys.value = response.data.map((username: string) => ({
           text: username,
@@ -135,7 +136,8 @@ export default defineComponent({
         // 批量获取用户信息，用于更新 text 为 display_name
         tenantManager.batchGetUserDisplayInfo(response.data);
       } catch (error) {
-        if (parsePermissionFailure(error)) return;
+        const failure = parsePermissionFailure(error);
+        if (failure) return failure;
         console.warn('获取更新人列表失败:', error);
       }
     };
@@ -208,8 +210,14 @@ export default defineComponent({
 
     // 统一获取数据的方法
     const fetchAllData = async () => {
-      // 并行获取两个数据源
-      await Promise.all([fetchGrokData(), fetchUpdatedByList()]);
+      const space = store.spaceUid;
+      const list = fetchGrokData();
+      const request = listRequest;
+      const [, filterFailure] = await Promise.all([list, fetchUpdatedByList(request)]);
+      // 列表拒绝由表格就地展示；只有筛选项单独被拒绝时才走全局提示。
+      if (filterFailure && request === listRequest && space === store.spaceUid && !permissionFailure.value) {
+        reportPermissionFailure(filterFailure);
+      }
     };
 
     // 防抖版本的请求数据

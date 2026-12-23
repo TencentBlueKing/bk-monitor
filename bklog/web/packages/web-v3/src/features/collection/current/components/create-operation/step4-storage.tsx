@@ -344,7 +344,7 @@ export default defineComponent({
 
       try {
         loading.value = true;
-        const res = await ServicesInstance.collect.getStorage({ query: queryParams }, { catchIsShowMessage: false });
+        const res = await ServicesInstance.collect.getStorage({ query: queryParams }, { catchIsShowMessage: false, permissionMode: 'local' });
 
         if (res.data) {
           storageList.value = sortByPermission(res.data);
@@ -443,7 +443,7 @@ export default defineComponent({
             {
               params: { collector_config_id: route.params.collectorId },
             },
-            { catchIsShowMessage: false },
+            { catchIsShowMessage: false, permissionMode: 'local' },
           )
           .then(res => {
             if (res?.data) {

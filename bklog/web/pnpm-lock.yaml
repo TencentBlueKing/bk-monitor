@@ -272,8 +272,8 @@ importers:
   scripts:
     devDependencies:
       '@bkagents/agent-runtime':
-        specifier: 0.0.4
-        version: 0.0.4(ws@8.23.1)(zod@4.6.7)
+        specifier: 0.0.5
+        version: 0.0.5(ws@8.23.1)(zod@4.6.7)
       axios:
         specifier: 1.15.2
         version: 1.15.2
@@ -862,8 +862,8 @@ packages:
     resolution: {integrity: sha512-mE7CnaDw8d6YZeACu9N6OVAI/XJ0G4QmWGBfQ0jC+1UOvZheAwPeygLhDZ1sCce9lR4q/NuCfa4r6Jqs86Mgcg==}
     engines: {node: '>=6.9.0'}
 
-  '@bkagents/agent-runtime@0.0.4':
-    resolution: {integrity: sha512-uOsMupMcm28knWvu60AHyuCuVvDEsNu7EleMpYHSnyLU3Z5EefxFX8rYm0EMAgE3dloc6vvPCmzOulVHIBSeBQ==}
+  '@bkagents/agent-runtime@0.0.5':
+    resolution: {integrity: sha512-w1W0HrgJQp2x2I9mUBJxU51728NIn6uHObYRTmNu1YQemTf70H60SZz/dk8Re3KS1427uEQugOLCBFqrBQUBTQ==}
     engines: {node: '>=26.12.1 <27'}
     hasBin: true
 
@@ -8779,7 +8779,7 @@ snapshots:
       '@babel/helper-string-parser': 7.29.17
       '@babel/helper-validator-identifier': 7.29.17
 
-  '@bkagents/agent-runtime@0.0.4(ws@8.23.1)(zod@4.6.7)':
+  '@bkagents/agent-runtime@0.0.5(ws@8.23.1)(zod@4.6.7)':
     dependencies:
       '@babel/parser': 7.29.11
       '@cursor/sdk': 1.5.5(zod@4.6.7)

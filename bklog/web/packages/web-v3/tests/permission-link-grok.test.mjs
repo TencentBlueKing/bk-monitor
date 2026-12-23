@@ -75,6 +75,41 @@ for (const feature of ['sharing', 'data-id']) {
   });
 }
 
+test('Grok reports a denied updater filter only when the list has no permission notice of its own', async t => {
+  const report = t.mock.fn();
+  permission.installPermissionReporter(report);
+  t.after(() => permission.installPermissionReporter(undefined));
+  for (const scenario of ['list-denied', 'unmounted', 'filter-only']) {
+    let mount, dispose;
+    const component = loadTypeScript(source('features/grok/current/index.tsx'), {
+      ...shared,
+      vue: { ...vue, onMounted: fn => { mount = fn; }, onBeforeUnmount: fn => { dispose = fn; } },
+      'lodash-es': { debounce: fn => Object.assign(fn, { cancel() {} }) },
+      'tdesign-vue-next': {},
+      '@/shared/ui/dialog/show-confirmation': {},
+      '@/shared/composables/use-locale': { t: key => key },
+      '@/shared/composables/use-utils': () => ({ formatResponseListTimeZoneString: rows => rows }),
+      '@/features/retrieval/core/tenant-manager': { tenantManager: { on() {}, off() {} } },
+      '@/features/management/manage-v2/hooks/use-adaptive-pagination': () => ({ limit: vue.ref(10) }),
+      './grok-slider': {}, './grok-table': {},
+      '@/platform/services': { ServicesInstance: { grok: {
+        getGrokList: async () => {
+          if (scenario === 'list-denied') throw { code: 4003 };
+          return { data: { list: [], total: 0 } };
+        },
+        getUpdatedByList: async () => { throw { code: 4005 }; },
+      } } },
+    }, jsx).default;
+    component.setup();
+    mount();
+    if (scenario === 'unmounted') dispose();
+    await setImmediate();
+    assert.equal(report.mock.callCount(), scenario === 'filter-only' ? 1 : 0);
+    if (scenario !== 'unmounted') dispose();
+  }
+  assert.equal(report.mock.calls[0].arguments[0].code, '4005');
+});
+
 test('Grok suggestions ignore stale denials and clear permission state on retry', async t => {
   const requests = [];
   const component = loadTypeScript(source('features/grok/current/components/grok-popover-list.tsx'), {

@@ -95,6 +95,22 @@ test('A failed permission notification does not replace the response or its pars
   assert.equal(warning.mock.callCount(), 2);
 });
 
+test('diagnostic 403 keeps the Fetch body and stops the AI chain without an application prompt', async t => {
+  const body = { message: 'request validation failed' };
+  const { args, failures, fetch, permission, request } = setup(t, [
+    Response.json(body, { status: 403 }), Response.json(body, { status: 403 }),
+  ]);
+  assert.deepEqual(await request.requestJson(args), body);
+  const { requestAIResult } = loadTypeScript(source('shared/global/ai-assitant/ai-request.tsx'), {
+    '@/platform/i18n/i18n': { t: key => key },
+    '@/platform/http/permission': permission,
+    '@/platform/request/index': request,
+  });
+  await assert.rejects(requestAIResult({}), error => error.message === body.message && !error.permissionFailure);
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.deepEqual(failures, []);
+});
+
 test('AI stops at the denied step, including HTTP failures without a result field', async t => {
   const { failures, fetch, permission, request } = setup(t, [
     Response.json({ result: true, data: { session_code: 'test' } }),

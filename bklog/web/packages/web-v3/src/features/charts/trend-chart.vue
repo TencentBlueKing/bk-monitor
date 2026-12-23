@@ -141,8 +141,8 @@ import { ServicesInstance } from '@/platform/services';
             data: queryData,
           },
           {
-            // 趋势图分段轮询只结束加载，避免与主检索重复提示。
-            permissionMode: 'local',
+            // 首段可能独立于主检索被拒绝；只有后续分段轮询保持静默。
+            permissionMode: isInit ? 'global' : 'silent',
             cancelToken: new CancelToken(c => {
               logChartCancel = c;
             }),

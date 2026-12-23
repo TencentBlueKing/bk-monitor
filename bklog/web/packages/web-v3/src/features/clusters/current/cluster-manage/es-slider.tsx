@@ -424,7 +424,7 @@ export default defineComponent({
         }
 
         connectLoading.value = true;
-        await ServicesInstance.source.connectivityDetect({ data: postData }, { catchIsShowMessage: false });
+        await ServicesInstance.source.connectivityDetect({ data: postData }, { catchIsShowMessage: false, permissionMode: 'local' });
         connectResult.value = 'success';
 
         // 连通性测试通过之后获取冷热数据

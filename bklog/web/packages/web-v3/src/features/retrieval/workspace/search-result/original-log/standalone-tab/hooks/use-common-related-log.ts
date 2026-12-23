@@ -237,6 +237,7 @@ export const useCommonRelatedLog = (options: RelatedLogCommonOptions) => {
         },
         {
           catchIsShowMessage: false,
+          permissionMode: 'local',
           requestId,
         },
       );

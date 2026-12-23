@@ -131,6 +131,12 @@ test('worker transports HTTP and stream failures without writing rows or discard
   const empty = await run();
   assert.equal(empty.status, 403);
   assert.equal(empty.result, false);
+  const { parsePermissionFailure } = loadTypeScript(new URL('../src/platform/http/permission.ts', import.meta.url));
+  assert.equal(parsePermissionFailure(empty)?.kind, 'restricted');
+  response = Response.json({ message: 'invalid request' }, { status: 403 });
+  const diagnostic = await run();
+  assert.equal(diagnostic.message, 'invalid request');
+  assert.equal(parsePermissionFailure(diagnostic), undefined);
   response = new Response(`${JSON.stringify({ event: 'meta', ...denied })}\n{"event":"done"}`, {
     status: 403, headers: { 'content-type': 'application/x-ndjson' },
   });

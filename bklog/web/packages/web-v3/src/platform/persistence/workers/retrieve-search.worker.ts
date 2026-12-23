@@ -101,7 +101,9 @@ const failedSearch = (envelope: Record<string, any>, timings: Record<string, num
   response: {
     code: cloneSearchMeta(envelope?.code),
     data: cloneSearchMeta(envelope?.data),
-    message: envelope?.message || (status ? `Search request failed with status ${status}` : undefined),
+    // 空 403 的本地化提示由主线程决定，不能把合成文案当成网关返回的诊断。
+    message: envelope?.message || (status && !parsePermissionFailure(envelope, { status })
+      ? `Search request failed with status ${status}` : undefined),
     permission: cloneSearchMeta(envelope?.permission ?? envelope?.apply_data),
     apply_url: envelope?.apply_url,
     status: status ?? cloneSearchMeta(envelope?.status),

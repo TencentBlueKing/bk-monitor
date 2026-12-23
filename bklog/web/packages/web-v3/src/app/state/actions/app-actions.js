@@ -157,8 +157,10 @@ export function getApplyDataAction(_application, paramData) {
       data: paramData,
     })
     .then((res) => {
-      cacheApi('auth/getApplyData', JSON.stringify(paramData || {}), res.data || {});
-      return res;
+      // 无权限页以申请数据是否存在决定是否显示业务表单，缺少申请详情不能变成放行。
+      const data = res.data ?? {};
+      cacheApi('auth/getApplyData', JSON.stringify(paramData || {}), data);
+      return { ...res, data };
     });
 }
 
@@ -168,6 +170,7 @@ export async function checkAndGetDataAction(application, paramData) {
   if (!current()) throw new DOMException('Permission scope changed', 'AbortError');
   if (check.isAllowed) return check;
   const { data } = await getApplyDataAction(application, paramData);
+  if (!current()) throw new DOMException('Permission scope changed', 'AbortError');
   return { ...check, data };
 }
 

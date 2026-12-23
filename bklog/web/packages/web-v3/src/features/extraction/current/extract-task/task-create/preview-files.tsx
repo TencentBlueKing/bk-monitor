@@ -368,9 +368,14 @@ export default defineComponent({
 
     const handleOperation = (type: string) => {
       if (type === 'refresh' && denial.value) return denial.value.retry();
-      if (type === 'clear-filter' || type === 'refresh') {
-        return getExplorerList({});
+      if (type === 'clear-filter') {
+        updateFilterKeyword.cancel();
+        filterInputValue.value = '';
+        filterKeyword.value = '';
+        currentPage.value = 1;
+        return;
       }
+      if (type === 'refresh') return getExplorerList({});
     };
 
     const handleSelect = (selection: (string | number)[]) => {
@@ -549,11 +554,10 @@ export default defineComponent({
                             emptyType={emptyType.value}
                             permissionFailure={denial.value?.failure}
                             onOperation={handleOperation}
-                          >
-                            {!denial.value && emptyType.value === 'search-empty' && (
-                              <div>{t('可以尝试{0}或{1}', { 0: t('调整预览地址'), 1: t('调整文件日期') })}</div>
-                            )}
-                          </EmptyStatus>
+                            v-slots={!denial.value && emptyType.value === 'search-empty' && !filterKeyword.value ? {
+                              default: () => <div>{t('可以尝试{0}或{1}', { 0: t('调整预览地址'), 1: t('调整文件日期') })}</div>,
+                            } : {}}
+                          />
                         )}
                       </div>
                     </>

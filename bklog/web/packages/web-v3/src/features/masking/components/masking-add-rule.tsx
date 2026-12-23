@@ -394,7 +394,7 @@ export default class MaskingAddRule extends tsc<IProps> {
       operator: this.formData.operator,
       params: operatorParams,
     };
-    await ServicesInstance.masking.desensitizeDebug({ data }, { catchIsShowMessage: false })
+    await ServicesInstance.masking.desensitizeDebug({ data }, { catchIsShowMessage: false, permissionMode: 'local' })
       .then(res => {
         this.debugLog = res.data;
         this.debugErrorTipsStr = '';

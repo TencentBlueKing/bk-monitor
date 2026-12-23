@@ -98,7 +98,7 @@ export function useStorageClusterForm(context: () => StorageFormContext) {
         {
           query: queryData,
         },
-        { catchIsShowMessage: false },
+        { catchIsShowMessage: false, permissionMode: 'local' },
       );
       if (res.data) {
         // 根据权限排序

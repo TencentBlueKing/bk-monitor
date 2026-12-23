@@ -94,7 +94,7 @@ export const createSession = (onPermissionFailure?: PermissionHandler): Promise<
     session_property: {},
     updated_at: new Date().toISOString(),
   };
-  return requestJson({ url, params, onPermissionFailure });
+  return requestJson({ url, params, onPermissionFailure, rejectHttpErrors: true });
 };
 
 /**
@@ -107,7 +107,7 @@ export const createSessionContent = (
   onPermissionFailure?: PermissionHandler,
 ): Promise<FetchResponse<SessionContentData>> => {
   const url = '/ai_assistant/session_content/';
-  return requestJson({ url, params, onPermissionFailure });
+  return requestJson({ url, params, onPermissionFailure, rejectHttpErrors: true });
 };
 
 /**
@@ -120,7 +120,7 @@ export const requestChatCompletion = (
   onPermissionFailure?: PermissionHandler,
 ): Promise<FetchResponse<TextToQueryResponse>> => {
   const url = '/ai_assistant/chat_completion/';
-  return requestJson({ url, params, onPermissionFailure });
+  return requestJson({ url, params, onPermissionFailure, rejectHttpErrors: true });
 };
 
 /**

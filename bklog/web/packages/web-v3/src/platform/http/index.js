@@ -37,7 +37,8 @@ import { bus } from '@/shared/lib/bus';
 import { showCaughtApiError } from '@/shared/lib/collector-api-error';
 import { permissionDescription, permissionScope, presentPermission } from '@/shared/lib/permission-actions';
 import {
-  installPermissionReporter, parsePermissionFailure, permissionEvent, reportPermissionFailure, shouldRejectPermission,
+  installPermissionReporter, isLegacyPermissionCode, parsePermissionFailure, permissionEvent, reportPermissionFailure,
+  shouldRejectPermission,
 } from '@/platform/http/permission';
 import { makeMessage, readBlobRespToJson } from '@/shared/lib/util';
 import i18n from '@/platform/i18n/i18n';
@@ -309,10 +310,17 @@ function getPromise(method, url, data, userConfig = {}) {
   return promise;
 }
 
+function ownsGlobalPermission(config) {
+  return (config.permissionMode ?? 'global') === 'global' && !config.signal?.aborted &&
+    (config.isCurrentPermissionScope?.() ?? true);
+}
+
 // A request has one presentation owner. Local consumers still receive the structured rejection.
 function rejectPermission(failure, body, config, reject, original) {
   const message = i18n.t(permissionDescription(failure));
-  const error = Object.assign(new Error(message), {
+  // Callers may render error.message directly. Keep the server diagnostic out of UI state.
+  const cause = typeof body?.message === 'string' ? { message: body.message } : undefined;
+  const error = Object.assign(new Error(message, { cause }), {
     code: body?.code ?? failure.code,
     status: failure.status,
     data: body?.data ?? {},
@@ -320,18 +328,24 @@ function rejectPermission(failure, body, config, reject, original) {
     permissionFailure: failure,
     response: original?.response,
   });
-  if ((config.permissionMode ?? 'global') === 'global' && config.globalError !== false && config.catchIsShowMessage !== false &&
-      !config.signal?.aborted && (config.isCurrentPermissionScope?.() ?? true)) {
+  if (ownsGlobalPermission(config)) {
+    const showMessage = config.globalError !== false && config.catchIsShowMessage !== false;
     if (/\/iam\/meta\/(?:check_allowed|get_apply_data)\/?(?:\?|$)/.test(config.url ?? '')) {
       // An unavailable IAM service is not a negative authorization decision.
       const lookupMessage = i18n.t('permission_lookup_failed');
-      showCaughtApiError(lookupMessage, config.headers?.Traceparent, { catchIsShowMessage: true });
+      if (showMessage) showCaughtApiError(lookupMessage, config.headers?.Traceparent, { catchIsShowMessage: true });
       return reject(new Error(lookupMessage));
     }
-    const event = permissionEvent(failure.code);
-    const handled = event && bus.events?.[event]?.length;
-    if (event) bus.$emit(event, body?.data);
-    if (!handled) reportPermissionFailure(failure);
+    if (failure.kind === 'restricted') {
+      if (showMessage) showCaughtApiError(message, config.headers?.Traceparent);
+      return reject(error);
+    }
+    // Legacy events and the IAM dialog are not ordinary error toasts. A declared local/silent
+    // owner still takes precedence, and the fallback only runs when nobody handled the event.
+    const event = config.globalError !== false && permissionEvent(failure.code);
+    const legacyDialog = !original && isLegacyPermissionCode(body?.code) && failure.subject === 'current';
+    if (event && bus.events?.[event]?.length) bus.$emit(event, body?.data);
+    else if (legacyDialog || showMessage) reportPermissionFailure(failure);
   }
   return reject(error);
 }
@@ -378,9 +392,23 @@ function handleReject(error, config, reject) {
     return reject(error);
   }
 
-  const failure = parsePermissionFailure(error, { source: config.url });
-  if (failure) return rejectPermission(failure, error.response?.data ?? error, config, reject, error);
   const traceparent = config?.headers?.Traceparent;
+  // Business envelopes were already classified in handleResponse before projecting their fields.
+  if (error.response) {
+    const { status, data } = error.response;
+    const failure = parsePermissionFailure(error, { source: config.url });
+    if (failure) return rejectPermission(failure, data, config, reject, error);
+    if (status === 403) {
+      const message = data?.message || error.message || i18n.t('permission_access_restricted');
+      if (config.globalError !== false && config.catchIsShowMessage !== false && config.permissionMode !== 'silent' &&
+          !config.signal?.aborted && (config.isCurrentPermissionScope?.() ?? true)) {
+        showCaughtApiError(message, traceparent);
+      }
+      return reject(Object.assign(new Error(message), {
+        code: data?.code ?? error.code, status, data: data?.data, response: error.response,
+      }));
+    }
+  }
 
   // 捕获 http status 错误
   if (config.globalError && error.response) {

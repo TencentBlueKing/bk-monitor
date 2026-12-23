@@ -48,6 +48,11 @@ export function permissionTarget(input?: Application | PermissionFailure, settin
   const origin = settings?.location?.origin;
   const center = asUrl(settings?.BK_IAM_URL, origin);
   const apply = asUrl(settings?.BK_IAM_APPLY_URL, origin);
+  // Older hosts only supplied the IAM root. The denied page used its group application route.
+  if (input === undefined && !apply && center) {
+    center.pathname = `${center.pathname.replace(/\/+$/, '')}/apply-join-user-group`;
+    return { url: center.href, exact: false };
+  }
   if (!isPermissionFailure(input) || input.subject === 'current') {
     const path = input?.apply_url;
     if (typeof path === 'string' && /^\/(?!\/)/.test(path) && !/[\\\s]/.test(path) && !path.includes('${')) {
@@ -84,12 +89,13 @@ export function permissionRows(input?: Application, showId = false) {
   const data = input?.apply_data;
   if (!Array.isArray(data?.actions)) return [];
   return data.actions.flatMap((action, rowKey) => {
-    if (typeof action?.name !== 'string' || !action.name) return [];
+    const permission = [action?.name, action?.id].find(value => typeof value === 'string' && value.trim());
+    if (!permission) return [];
     const resources = Array.isArray(action.related_resource_types) ? action.related_resource_types : [];
     const sources = resources.flatMap(resource => Array.isArray(resource?.instances) ? resource.instances.flat() : [])
       .filter(item => typeof item?.name === 'string')
       .map(item => `${item.type_name ? `${item.type_name}：` : ''}${showId && item.id != null ? `[${item.id}] ` : ''}${item.name}`);
-    return [{ rowKey, system: typeof data.system_name === 'string' ? data.system_name : '', permission: action.name, sources }];
+    return [{ rowKey, system: typeof data.system_name === 'string' ? data.system_name : '', permission, sources }];
   });
 }
 
@@ -102,21 +108,53 @@ export function closePermission(store: Pick<PermissionStore, 'updateState'>) {
   store.updateState({ authDialogData: null });
 }
 
+// router.replace 会回写检索条件。只忽略已知的筛选和分页字段，保留索引集、采集配置等资源标识。
+const transientQueryKeys = ['start_time', 'end_time', 'keyword', 'addition', 'page', 'pageSize', 'page_size', 'pagesize'];
+
+function permissionRoute(hash: string, spaceUid: PermissionStore['spaceUid']) {
+  const separator = hash.indexOf('?');
+  if (separator < 0) return hash;
+  const path = hash.slice(0, separator);
+  const query = new URLSearchParams(hash.slice(separator + 1));
+  for (const key of transientQueryKeys) query.delete(key);
+  // 初始化补写当前空间不算切换；URL 先于 store 切到其他空间时仍须拦截。
+  if (spaceUid != null && query.getAll('spaceUid').length === 1 && query.get('spaceUid') === String(spaceUid)) {
+    query.delete('spaceUid');
+  }
+  query.sort();
+  const search = query.toString();
+  return search ? `${path}?${search}` : path;
+}
+
 export function permissionScope(store: Pick<PermissionStore, 'spaceUid' | 'userMeta'>) {
   const { spaceUid, userMeta } = store;
   const tenant = userMeta?.bk_tenant_id;
-  const route = globalThis.window?.location?.hash;
-  return () => spaceUid === store.spaceUid && tenant === store.userMeta?.bk_tenant_id &&
-    route === globalThis.window?.location?.hash;
+  const route = globalThis.window?.location?.hash ?? '';
+  return () => {
+    if (spaceUid !== store.spaceUid || tenant !== store.userMeta?.bk_tenant_id) return false;
+    const current = globalThis.window?.location?.hash ?? '';
+    return route === current || permissionRoute(route, spaceUid) === permissionRoute(current, spaceUid);
+  };
 }
 
 /** Keep the per-resource decision list for screens that check several actions at once. */
-export async function checkPermissionList<P, R extends { data: Array<{ is_allowed: boolean }> }>(
+export async function checkPermissionList<
+  P extends { data: { action_ids: string[] } },
+  R extends { data: Array<{ action_id?: string; is_allowed: boolean }> },
+>(
   service: { checkAllowed(params: P): Promise<R> }, params: P,
 ) {
   const response = await service.checkAllowed(params);
   const { data } = response;
-  if (!Array.isArray(data) || !data.length || data.some(item => typeof item?.is_allowed !== 'boolean')) {
+  const requested = params.data.action_ids;
+  if (!Array.isArray(data) || !data.length || data.length !== requested.length ||
+      data.some(item => typeof item?.is_allowed !== 'boolean')) {
+    throw new Error('Invalid permission check response');
+  }
+  // Only a single decision can safely be matched without an action id on older servers.
+  if (data.length === 1 && data[0].action_id === undefined) return response;
+  const returned = new Set(data.map(item => item.action_id));
+  if (returned.size !== data.length || requested.some(id => !returned.has(id))) {
     throw new Error('Invalid permission check response');
   }
   return response;
