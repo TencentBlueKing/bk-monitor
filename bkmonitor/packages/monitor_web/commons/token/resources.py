@@ -12,7 +12,6 @@ from datetime import timedelta
 from typing import Any, cast
 
 from django.db import IntegrityError, transaction
-from django.db.models import Q
 from django.utils import timezone
 from rest_framework import serializers
 
@@ -44,46 +43,39 @@ class GetApiTokenResource(Resource):
         """
         获取或创建用户令牌，半年有效
         """
-        token_name = f"{bk_tenant_id}_{username}_user_token"
+        if not username:
+            raise serializers.ValidationError("个人令牌必须有归属人")
 
-        def _get_active_token():
-            auth_token = ApiAuthToken.objects.filter(
-                create_user=username,
-                type=AuthType.User,
-                bk_tenant_id=bk_tenant_id,
-            ).last()
-            if auth_token and not (auth_token.expire_time and auth_token.expire_time < timezone.now()):
-                return auth_token
-            return None
+        default_name = name = f"{bk_tenant_id}_{username}_user_token"
+        index = 1
 
-        auth_token = _get_active_token()
-        if auth_token:
-            return auth_token.token
-
-        try:
-            with transaction.atomic(using=ApiAuthToken.objects.db):
-                now = timezone.now()
-                # 物理删除本人同名的已过期或已软删记录，避免 AbstractRecordModel 软删除残留触发 name 唯一约束冲突
-                ApiAuthToken.origin_objects.filter(
-                    name=token_name,
-                    create_user=username,
-                    bk_tenant_id=bk_tenant_id,
-                    type=AuthType.User,
-                ).filter(Q(is_deleted=True) | Q(expire_time__lt=now)).delete()
-
-                return ApiAuthToken.objects.create(
-                    name=token_name,
-                    create_user=username,
-                    type=AuthType.User,
-                    bk_tenant_id=bk_tenant_id,
-                    namespaces=["biz#all"],
-                    expire_time=now + timedelta(days=180),
-                ).token
-        except IntegrityError:
-            auth_token = _get_active_token()
+        while True:
+            now = timezone.now()
+            auth_token = (
+                ApiAuthToken.objects.filter(create_user=username, type=AuthType.User, bk_tenant_id=bk_tenant_id)
+                .exclude(expire_time__lt=now)
+                .last()
+            )
             if auth_token:
                 return auth_token.token
-            raise
+
+            try:
+                with transaction.atomic(using=ApiAuthToken.objects.db):
+                    return ApiAuthToken.objects.create(
+                        name=name,
+                        create_user=username,
+                        type=AuthType.User,
+                        bk_tenant_id=bk_tenant_id,
+                        namespaces=["biz#all"],
+                        expire_time=now + timedelta(days=180),
+                    ).token
+            except IntegrityError:
+                # 名称全局唯一。冲突后先重查，并发请求刚建好的令牌直接返回；
+                # 仍没有就是名称被到期或已撤回的记录占着，这些记录要留着备查，往后加序号。
+                if not ApiAuthToken.origin_objects.filter(name=name).exists():
+                    raise
+                index += 1
+                name = f"{default_name}_{index}"
 
     @staticmethod
     def _assert_business_token_allowed(token_type, bk_biz_id):

@@ -13,6 +13,7 @@ from datetime import timedelta
 import pytest
 from django.db import IntegrityError
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 
 from bkmonitor.models import ApiAuthToken
 from bkmonitor.models.token import AuthType
@@ -82,7 +83,6 @@ def test_expired_user_token_rotates_repeatedly(mocker):
     second_token = GetApiTokenResource.get_or_create_user_token(bk_tenant_id=DEFAULT_TENANT_ID, username="alice")
 
     assert second_token != expired.token
-    assert not ApiAuthToken.origin_objects.filter(pk=expired.pk).exists()
     assert (
         GetApiTokenResource.get_or_create_user_token(bk_tenant_id=DEFAULT_TENANT_ID, username="alice") == second_token
     )
@@ -90,8 +90,40 @@ def test_expired_user_token_rotates_repeatedly(mocker):
     ApiAuthToken.objects.filter(token=second_token).update(expire_time=timezone.now() - timedelta(seconds=10))
     third_token = GetApiTokenResource.get_or_create_user_token(bk_tenant_id=DEFAULT_TENANT_ID, username="alice")
 
-    assert third_token not in {expired.token, second_token}
-    assert ApiAuthToken.origin_objects.filter(name=f"{DEFAULT_TENANT_ID}_alice_user_token").count() == 1
+    default_name = f"{DEFAULT_TENANT_ID}_alice_user_token"
+    assert list(
+        ApiAuthToken.origin_objects.filter(create_user="alice").order_by("pk").values_list("name", "token")
+    ) == [
+        (default_name, expired.token),
+        (f"{default_name}_2", second_token),
+        (f"{default_name}_3", third_token),
+    ]
+
+
+def test_valid_user_token_is_reused_when_a_newer_one_expired(mocker):
+    valid = _create_user_token(mocker, username="alice", expire_time=timezone.now() + timedelta(days=30))
+    _create_user_token(mocker, username="alice", name="alice_newer", expire_time=timezone.now() - timedelta(days=1))
+
+    token = GetApiTokenResource.get_or_create_user_token(bk_tenant_id=DEFAULT_TENANT_ID, username="alice")
+
+    assert token == valid.token
+
+
+def test_user_token_without_expire_time_is_reused(mocker):
+    permanent = _create_user_token(mocker, username="alice", expire_time=None)
+
+    token = GetApiTokenResource.get_or_create_user_token(bk_tenant_id=DEFAULT_TENANT_ID, username="alice")
+
+    assert token == permanent.token
+
+
+def test_user_token_requires_owner(mocker):
+    _set_request_user(mocker, "")
+
+    with pytest.raises(ValidationError):
+        GetApiTokenResource().perform_request({"bk_tenant_id": DEFAULT_TENANT_ID, "type": "user"})
+
+    assert not ApiAuthToken.origin_objects.filter(type=AuthType.User).exists()
 
 
 def test_soft_deleted_user_token_does_not_block_recreation(mocker):
@@ -100,13 +132,14 @@ def test_soft_deleted_user_token_does_not_block_recreation(mocker):
         username="carol",
         expire_time=timezone.now() + timedelta(days=30),
     )
-    # 模拟历史过期软删除残留或通过撤回接口软删除后的状态
+    # 撤回接口软删除后的状态，撤回记录之后还要能查到
     _soft_delete_token(old)
+    revoked = ApiAuthToken.origin_objects.filter(pk=old.pk).values().get()
 
     new_token = GetApiTokenResource.get_or_create_user_token(bk_tenant_id=DEFAULT_TENANT_ID, username="carol")
 
     assert new_token != old.token
-    assert not ApiAuthToken.origin_objects.filter(pk=old.pk).exists()
+    assert ApiAuthToken.origin_objects.filter(pk=old.pk).values().get() == revoked
     active = ApiAuthToken.objects.get(
         bk_tenant_id=DEFAULT_TENANT_ID,
         create_user="carol",
@@ -137,8 +170,18 @@ def test_concurrent_integrity_error_returns_active_token(mocker):
     assert create_mock.call_count == 1
 
 
+def test_unrelated_integrity_error_is_raised(mocker):
+    _set_request_user(mocker, "erin")
+    create_mock = mocker.patch.object(ApiAuthToken.objects, "create", side_effect=IntegrityError("duplicate token"))
+
+    with pytest.raises(IntegrityError):
+        GetApiTokenResource.get_or_create_user_token(bk_tenant_id=DEFAULT_TENANT_ID, username="erin")
+
+    assert create_mock.call_count == 1
+
+
 @pytest.mark.parametrize(("valid_days", "is_deleted"), [(180, False), (-1, False), (180, True), (-1, True)])
-def test_name_taken_by_another_owner_is_rejected(mocker, valid_days, is_deleted):
+def test_name_taken_by_another_owner_keeps_both(mocker, valid_days, is_deleted):
     taken = _create_user_token(
         mocker,
         username="judy_real",
@@ -147,15 +190,16 @@ def test_name_taken_by_another_owner_is_rejected(mocker, valid_days, is_deleted)
     )
     if is_deleted:
         _soft_delete_token(taken)
+    before = ApiAuthToken.origin_objects.filter(pk=taken.pk).values().get()
 
     _set_request_user(mocker, "judy")
-    with pytest.raises(IntegrityError):
-        GetApiTokenResource.get_or_create_user_token(bk_tenant_id=DEFAULT_TENANT_ID, username="judy")
-    kept = ApiAuthToken.origin_objects.get(pk=taken.pk)
-    assert (kept.token, kept.create_user, kept.is_deleted) == (taken.token, "judy_real", is_deleted)
+    token = GetApiTokenResource.get_or_create_user_token(bk_tenant_id=DEFAULT_TENANT_ID, username="judy")
+
+    assert ApiAuthToken.objects.get(create_user="judy", type=AuthType.User).token == token
+    assert ApiAuthToken.origin_objects.filter(pk=taken.pk).values().get() == before
 
 
-def test_name_collision_with_other_type_or_tenant_is_rejected(mocker):
+def test_name_collision_with_other_type_or_tenant_keeps_both(mocker):
     other_type = ApiAuthToken.objects.create(
         name=f"{DEFAULT_TENANT_ID}_frank_user_token",
         type=AuthType.AsCode,
@@ -165,9 +209,9 @@ def test_name_collision_with_other_type_or_tenant_is_rejected(mocker):
     _soft_delete_token(other_type)
 
     _set_request_user(mocker, "frank")
-    with pytest.raises(IntegrityError):
-        GetApiTokenResource.get_or_create_user_token(bk_tenant_id=DEFAULT_TENANT_ID, username="frank")
-    assert ApiAuthToken.origin_objects.filter(pk=other_type.pk, is_deleted=True).exists()
+    token = GetApiTokenResource.get_or_create_user_token(bk_tenant_id=DEFAULT_TENANT_ID, username="frank")
+    assert ApiAuthToken.objects.get(create_user="frank", type=AuthType.User).token == token
+    assert ApiAuthToken.origin_objects.filter(pk=other_type.pk, type=AuthType.AsCode, is_deleted=True).exists()
 
     other_tenant = _create_user_token(
         mocker,
@@ -178,9 +222,9 @@ def test_name_collision_with_other_type_or_tenant_is_rejected(mocker):
     _soft_delete_token(other_tenant)
 
     _set_request_user(mocker, "b_c")
-    with pytest.raises(IntegrityError):
-        GetApiTokenResource.get_or_create_user_token(bk_tenant_id="a", username="b_c")
-    assert ApiAuthToken.origin_objects.filter(pk=other_tenant.pk, is_deleted=True).exists()
+    token = GetApiTokenResource.get_or_create_user_token(bk_tenant_id="a", username="b_c")
+    assert ApiAuthToken.objects.get(create_user="b_c", bk_tenant_id="a", type=AuthType.User).token == token
+    assert ApiAuthToken.origin_objects.filter(pk=other_tenant.pk, bk_tenant_id="a_b", is_deleted=True).exists()
 
 
 def test_perform_request_rotates_expired_user_token(mocker):
@@ -193,8 +237,7 @@ def test_perform_request_rotates_expired_user_token(mocker):
     new_token = GetApiTokenResource().perform_request({"bk_tenant_id": DEFAULT_TENANT_ID, "type": "user"})
 
     assert new_token != expired.token
-    assert not ApiAuthToken.origin_objects.filter(pk=expired.pk).exists()
-    active = ApiAuthToken.objects.get(
+    active = ApiAuthToken.objects.exclude(pk=expired.pk).get(
         bk_tenant_id=DEFAULT_TENANT_ID,
         create_user="heidi",
         type=AuthType.User,
