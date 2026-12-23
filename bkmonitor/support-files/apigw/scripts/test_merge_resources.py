@@ -1226,6 +1226,21 @@ def test_ai_whale_mcp_apigw_contract(tmp_path):
         assert view_routes[op] == "POST"
         schema = operation["requestBody"]["content"]["application/json"]["schema"]
         assert schema["additionalProperties"] is False
+        if op not in {"whale_list_spaces", "whale_cancel_run"}:
+            # 开启类型转换的客户端会让同一 ID 同时匹配整数和字符串，oneOf 因此拒绝请求。
+            # 字符串分支在前，避免长整数字符串先被转成有精度损失的数字。
+            biz_id = schema["properties"]["bk_biz_id"]
+            assert "oneOf" not in biz_id
+            assert biz_id["anyOf"] == [
+                {"type": "string", "pattern": "^-?[1-9][0-9]{0,18}$"},
+                {"type": "integer"},
+            ]
+        if op == "whale_get_session":
+            assert schema["oneOf"] == [
+                {"required": ["request_id"]},
+                {"required": ["session_code"]},
+                {"required": ["web_url"]},
+            ]
         resource = operation["x-bk-apigateway-resource"]
         assert resource["backend"] == {
             "name": "default",

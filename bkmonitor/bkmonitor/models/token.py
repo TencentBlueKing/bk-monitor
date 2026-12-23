@@ -185,6 +185,15 @@ class ApiAuthToken(AbstractRecordModel):
         """
         return namespace in self.namespaces or "biz#all" in self.namespaces
 
+    @property
+    def can_manage_bcs_rules(self) -> bool:
+        """
+        是否有 BCS 内置策略的平台维护权限：全业务令牌，或管理员单独授权的令牌
+        """
+        # 后台表单要求 params 非空但不限类型，普通令牌上可能填了非对象的值
+        params = self.params if isinstance(self.params, dict) else {}
+        return self.type == AuthType.AsCode and ("biz#all" in self.namespaces or params.get("manage_bcs_rules") is True)
+
     def is_expired(self):
         """
         判断token是否过期

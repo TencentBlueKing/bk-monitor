@@ -46,6 +46,7 @@ from bkmonitor.models import (
 from bkmonitor.utils.common_utils import chunks, count_md5
 from bkmonitor.utils.kubernetes import is_k8s_target
 from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
+from bkmonitor.strategy.double_check import parse_strategy_ids
 from bkmonitor.strategy.strict_kpi import KPI_STRICT_LEGACY_ROUTE_KEY, strict_kpi_access_delay
 from constants.cmdb import TargetNodeType
 from constants.data_source import DataSourceLabel, DataTypeLabel, UnifyQueryDataSources
@@ -1509,6 +1510,21 @@ return dropped
             )
 
     @classmethod
+    def mark_double_check_sum(cls, strategies: list[dict]):
+        """
+        给求和二次确认名单（DOUBLE_CHECK_SUM_STRATEGY_IDS）里的策略带上 double_check_sum=True。
+
+        检测端据此只用查询完整返回的数据检测这些策略；不在名单里的策略不带这个字段。
+        名单改动随下一次全量刷新生效。
+        """
+        strategy_ids, unknown = parse_strategy_ids(settings.DOUBLE_CHECK_SUM_STRATEGY_IDS)
+        if unknown:
+            logger.warning("skip unknown strategy ids(%s) in DOUBLE_CHECK_SUM_STRATEGY_IDS", unknown)
+        for strategy in strategies:
+            if strategy["id"] in strategy_ids:
+                strategy["double_check_sum"] = True
+
+    @classmethod
     def refresh_strategy(cls, strategies: list[dict], old_groups=None):
         """
         刷新策略缓存
@@ -1526,6 +1542,7 @@ return dropped
         :param old_groups: 旧的策略分组信息，如果为None，则进行全量更新。否则进行增量更新，删除不在新策略中的旧分组
         """
         cls.add_source_identity(strategies)
+        cls.mark_double_check_sum(strategies)
 
         # 初始化策略分组缓存结构
         strategy_groups = defaultdict(lambda: defaultdict(list))
