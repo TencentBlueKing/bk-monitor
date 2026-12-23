@@ -124,8 +124,8 @@ export default class ApmServiceList extends tsc<
   }
 
   @Provide('handleShowAuthorityDetail')
-  handleShowAuthorityDetail(actionIds: string | string[]) {
-    authorityStore.getAuthorityDetail(actionIds);
+  handleShowAuthorityDetail(actionId: string | string[]) {
+    authorityStore.getAppAuthorityDetail({ actionId, applicationId: this.appData?.application_id });
   }
 
   @Watch('appName', { immediate: true })
