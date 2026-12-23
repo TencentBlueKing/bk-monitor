@@ -540,6 +540,7 @@ export default {
   重新打开: 'Reopen',
   添加跟进信息: 'Add Follow-up Information',
   批量添加跟进信息: 'Batch Add Follow-up Information',
+  跟进处理: 'Follow-up Processing',
   未指派: 'Unassigned',
   'button-高': 'High',
   'button-中': 'Medium',

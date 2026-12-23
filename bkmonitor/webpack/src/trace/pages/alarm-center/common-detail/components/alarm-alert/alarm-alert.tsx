@@ -167,7 +167,7 @@ export default defineComponent({
         </div>
 
         <div class='tools'>
-          {this.status === 'ABNORMAL' && [
+          {this.status === 'ABNORMAL' && (
             <Button
               key='shield'
               class='shield-btn'
@@ -177,28 +177,41 @@ export default defineComponent({
             >
               <i class='icon-monitor icon-mc-notice-shield' />
               <span class='btn-text'>{this.t('快捷屏蔽')}</span>
-            </Button>,
-            !this.data?.is_ack && (
-              <Button
-                key='confirm'
-                class='confirm-btn'
-                size='small'
-                theme='primary'
-                onClick={this.handleAlarmConfirm}
-              >
-                {this.t('告警确认')}
-              </Button>
-            ),
-          ]}
+            </Button>
+          )}
 
           {this.status === 'SHIELDED_ABNORMAL' && (
             <Button
+              key='to-shield'
               theme='primary'
               text
               onClick={this.handleToShield}
             >
               <i class='icon-monitor icon-fenxiang' />
               <span class='btn-text'>{this.t('屏蔽策略')}</span>
+            </Button>
+          )}
+
+          {/* 跟进处理：告警状态不限制跟进，已确认 / 已屏蔽 / 已恢复 / 已关闭均可进入 */}
+          <Button
+            key='follow'
+            class='follow-btn'
+            size='small'
+            theme='primary'
+          >
+            {this.t('跟进处理')}
+          </Button>
+
+          {this.status === 'ABNORMAL' && !this.data?.is_ack && (
+            <Button
+              key='confirm'
+              class='confirm-btn'
+              size='small'
+              theme='primary'
+              outline
+              onClick={this.handleAlarmConfirm}
+            >
+              {this.t('告警确认')}
             </Button>
           )}
         </div>

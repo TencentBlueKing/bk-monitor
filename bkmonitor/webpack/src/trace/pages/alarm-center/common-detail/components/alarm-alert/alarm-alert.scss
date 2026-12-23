@@ -105,10 +105,23 @@
       }
     }
 
+    .follow-btn,
     .confirm-btn {
+      min-width: 96px;
+      height: 32px;
+      padding: 0 16px;
       font-size: 12px;
-      height: 28px;
       border-radius: 4px;
+    }
+
+    .follow-btn {
+      box-shadow: 0 2px 4px 0 #3974ff1f;
+    }
+
+    .confirm-btn {
+      &.bk-button-primary.is-outline:not(:hover, :active) {
+        border-color: #c1cde5;
+      }
     }
   }
 
