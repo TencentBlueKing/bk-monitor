@@ -16,7 +16,12 @@ import pytest
 from bkmonitor.data_source.utils.apm import LevelTarget, TraceDatasourceTarget
 from core.drf_resource.exceptions import CustomException
 from rum_web.handlers.level.factory import RumLevelHandlerFactory
-from rum_web.query.resources import RumTimeSeriesResource, RumTotalResource
+from rum_web.query.resources import (
+    RumGenerateQueryStringResource,
+    RumRecordsResource,
+    RumTimeSeriesResource,
+    RumTotalResource,
+)
 
 
 REQUEST = {"bk_biz_id": 2, "app_name": "test", "start_time": 1785999600, "end_time": 1786000200}
@@ -135,6 +140,67 @@ def application(mocker):
             bk_biz_id=2, app_name="test", span_result_table_id="bk_rum.test.span", retention_days=3
         ),
     )
+
+
+@pytest.mark.parametrize("mode", ["span", "view", "session"])
+def test_full_text_preserves_field_filters_and_query_grouping(mocker, application, mode):
+    execute = mocker.patch("bkmonitor.data_source.unify_query.builder.QueryHelper.query", return_value=[])
+    field = {"key": "attributes.user.id", "operator": "equal", "value": ["u1"]}
+    request = {**REQUEST, "mode": mode, "filters": [field]}
+    assert RumRecordsResource().request(request) == {"list": []}
+    original = execute.call_args.kwargs["query_body"]["query_configs"][0]
+
+    request["filters"] = [
+        {"key": "*", "operator": "like", "value": ["alpha", "beta"]},
+        field,
+        {"key": "*", "operator": "include", "value": ["gamma"]},
+    ]
+    request["query_string"] = "x:1 OR y:2"
+    assert RumRecordsResource().request(request) == {"list": []}
+    config = execute.call_args.kwargs["query_body"]["query_configs"][0]
+    assert config["filter_dict"] == original["filter_dict"]
+    assert config["query_string"] == '(x:1 OR y:2) AND ("alpha" OR "beta") AND "gamma"'
+    assert RumGenerateQueryStringResource().request(request) == (
+        '("alpha" OR "beta") AND attributes.user.id: "u1" AND "gamma"'
+    )
+
+
+@pytest.mark.parametrize(
+    "values,options,expected",
+    [
+        (['a[id="b"]:nth-child(1) > c\\'], {}, r'"a[id=\"b\"]:nth-child(1) > c\\"'),
+        (["a OR b", "*?"], {"group_relation": "AND"}, '("a OR b" AND "*?")'),
+        ([True, 123], {}, '("true" OR "123")'),
+        (["0123456789abcdef"], {}, '"0123456789abcdef"'),
+    ],
+)
+def test_full_text_search_and_copy_use_same_phrases(mocker, application, values, options, expected):
+    execute = mocker.patch(
+        "bkmonitor.data_source.unify_query.builder.QueryHelper.query", return_value=[{"_result_": 0}]
+    )
+    filters = [{"key": "*", "operator": "include", "value": values, "options": options}]
+    request = {**REQUEST, "filters": filters, "query_string": "*"}
+    assert RumTotalResource().request(request) == {"total": 0}
+    assert execute.call_args.kwargs["query_body"]["query_configs"][0]["query_string"] == expected
+    assert RumGenerateQueryStringResource().request(request) == expected
+
+
+@pytest.mark.parametrize("resource", [RumTotalResource, RumGenerateQueryStringResource])
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"operator": "not_like"},
+        {"options": {"is_wildcard": True}},
+        {"value": []},
+        {"value": ["  "]},
+        {"value": [{}]},
+    ],
+)
+def test_invalid_full_text_filters_rejected_before_query(application, resource, overrides):
+    item = {"key": "*", "operator": "like", "value": ["abc"], **overrides}
+    with pytest.raises(CustomException):
+        resource().request({**REQUEST, "filters": [item]})
+    application.assert_not_called()
 
 
 @pytest.mark.parametrize("mode,group_by", [("span", ["attributes.span_type"]), ("view", []), ("session", [])])
