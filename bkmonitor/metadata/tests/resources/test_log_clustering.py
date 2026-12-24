@@ -803,7 +803,7 @@ def test_resave_rejects_a_concurrent_es_storage_change(clustering_datalink, bkba
     assert before["source_revision"] != after["source_revision"]
 
     save = ModifyResultTableResource()
-    request = {
+    stale_request = {
         "bk_tenant_id": "system",
         "table_id": LOG_TABLE_ID,
         "operator": "test",
@@ -811,7 +811,7 @@ def test_resave_rejects_a_concurrent_es_storage_change(clustering_datalink, bkba
     }
     modify = mocker.patch.object(models.ResultTable, "modify")
     with pytest.raises(ValidationError, match="storage changed"):
-        save.request(request)
+        save.request(stale_request)
     modify.assert_not_called()
 
     mocker.patch(
@@ -819,8 +819,13 @@ def test_resave_rejects_a_concurrent_es_storage_change(clustering_datalink, bkba
     )
     mocker.patch.object(save, "_notify_bkdata_if_needed")
     mocker.patch.object(save, "_push_result_table_routes")
-    request["clustering_source"]["revision"] = after["source_revision"]
-    save.request(request)
+    current_request = {
+        "bk_tenant_id": "system",
+        "table_id": LOG_TABLE_ID,
+        "operator": "test",
+        "clustering_source": {"data_id": source.bk_data_id, "revision": after["source_revision"]},
+    }
+    save.request(current_request)
     modify.assert_called_once()
     assert (
         models.ResultTableOption.objects.get(
