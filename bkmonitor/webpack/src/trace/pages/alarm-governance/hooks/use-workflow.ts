@@ -26,10 +26,11 @@
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue';
 
 import { InfoBox, Message } from 'bkui-vue';
+import { cloneDeep, isEqual } from 'lodash';
 import { useI18n } from 'vue-i18n';
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
 
-import { commitEntryDirect, createEntry, mergeRows } from '../services/save';
+import { commitEntryDirect, mergeRows, reuseEntry } from '../services/save';
 import { errorText, readGroupData, sameSnapshot } from '../services/source';
 import { useGovernanceStore } from '../store/governance';
 import { batchErrorField, changedRules, validateChange } from '../utils/rules';
@@ -43,6 +44,7 @@ import type {
   RuleErrors,
   RuleGroup,
   SaveEntry,
+  UnsettledSave,
 } from '../typings';
 
 /**
@@ -107,6 +109,8 @@ export function useWorkflow() {
   let allocated: (group: RuleGroup) => void;
   /** 当前工作流是否仍然挂载 */
   let active = true;
+  /** 上次写入结果未知的条目与对应的行级请求，重试时复用条目以先回读核验，避免重复写入 */
+  let unsettled: undefined | UnsettledSave;
 
   /**
    * 跳转到指定路由
@@ -140,6 +144,7 @@ export function useWorkflow() {
     groupDirty.value = false;
     busy.value = false;
     allocated = undefined;
+    unsettled = undefined;
     revision.value++;
   }
 
@@ -222,7 +227,9 @@ export function useWorkflow() {
     error.value = '';
     fieldErrors.value = undefined;
     allocated = onCreated;
-    const pending = changes.map(createEntry);
+    // 上次结果未知的组复用原条目，由 checkBase 先回读核验是否已写入，避免重复追加或重复建组。
+    const retained = unsettled?.entries ?? [];
+    const pending = changes.map(change => reuseEntry(retained, change));
     const ctx = store.saveContext();
     busy.value = true;
     try {
@@ -234,21 +241,7 @@ export function useWorkflow() {
       }
       const failed = pending.find(entry => entry.state === 'failed' || entry.state === 'uncertain');
       if (failed) {
-        if (failed.fieldErrors) fieldErrors.value = failed.fieldErrors;
-        const message = revisionMessage(failed) || failed.error || t('保存失败，请重试');
-        error.value = message;
-        Message({ theme: 'error', message });
-        // 跨组批改中已成功的组不能再次提交：退出本次选择并刷新列表，保留批改窗口继续修正失败的组。
-        const confirmed = new Set(
-          pending.filter(entry => entry.state === 'confirmed').map(entry => entry.saved.group.id)
-        );
-
-        if (confirmed.size) {
-          if (batch.value)
-            batch.value = { ...batch.value, rows: batch.value.rows.filter(row => !confirmed.has(row.groupId)) };
-          revision.value++;
-          await store.refresh();
-        }
+        await settleFailure(pending, failed);
         return failed;
       }
       await complete();
@@ -262,6 +255,34 @@ export function useWorkflow() {
     } finally {
       if (active && ctx.source === store.source) busy.value = false;
     }
+  }
+
+  /**
+   * 处理整组写入失败或结果未知后的收尾
+   * @description 提示失败原因；保留结果未知的条目供同一请求重试时先回读核验；
+   * 跨组批改中已成功的组不能再次提交，退出本次选择并刷新列表，保留批改窗口继续修正其余组；
+   * 结果未知时同样刷新列表，使其反映服务端实际状态
+   * @param {SaveEntry[]} pending - 本次全部保存条目
+   * @param {SaveEntry} failed - 首个失败或结果未知的条目
+   */
+  async function settleFailure(pending: SaveEntry[], failed: SaveEntry) {
+    if (failed.fieldErrors) fieldErrors.value = failed.fieldErrors;
+    const message = revisionMessage(failed) || failed.error || t('保存失败，请重试');
+    error.value = message;
+    Message({ theme: 'error', message });
+    const confirmed = new Set(pending.filter(entry => entry.state === 'confirmed').map(entry => entry.saved.group.id));
+    const uncertain = pending.filter(entry => entry.state === 'uncertain');
+    unsettled = uncertain.length
+      ? {
+          entries: uncertain,
+          changes: pending.filter(entry => entry.state !== 'confirmed').map(entry => entry.change),
+        }
+      : undefined;
+    if (!confirmed.size && !uncertain.length) return;
+    if (batch.value && confirmed.size)
+      batch.value = { ...batch.value, rows: batch.value.rows.filter(row => !confirmed.has(row.groupId)) };
+    revision.value++;
+    await store.refresh();
   }
 
   /**
@@ -292,10 +313,18 @@ export function useWorkflow() {
     error.value = '';
     const ctx = store.saveContext();
     try {
-      const changes = await mergeRows(ctx, originals, updates, deleted);
+      const request = { originals, updates, deleted };
+      // 同一请求重试且上次结果未知时沿用原变更集，重读基线会把已生效的写入当作新增或冲突。
+      const changes =
+        unsettled?.request && isEqual(unsettled.request, request)
+          ? unsettled.changes
+          : await mergeRows(ctx, originals, updates, deleted);
       if (!active || !ctx.active()) return;
       busy.value = false;
+      const previous = unsettled;
       await requestSaveDirect(changes);
+      // 本次产生了新的未知结果，记录其行级请求，同一请求重试时才沿用原变更集。
+      if (unsettled && unsettled !== previous) unsettled.request = cloneDeep(request);
     } catch (e) {
       if (active && ctx.source === store.source) {
         busy.value = false;

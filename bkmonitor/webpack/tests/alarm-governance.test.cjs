@@ -2339,7 +2339,7 @@ test('列表单行气泡确认后只提交一次，直接整组保存并回读�
   assert.deepEqual(events.dialogs, []);
 });
 
-test('气泡确认后写入超时只提示错误并保持空闲，再次确认回读发现已删除时不重复写入', async testContext => {
+test('气泡确认后写入超时只提示错误并保持空闲，再次确认复用原条目回读发现已删除时直接收尾且不重复写入', async testContext => {
   const { ctx, flow, store, events, unmount } = await workflowHarness({ routeName: 'alarm-governance' });
   testContext.after(unmount);
   const rule = ctx.rules[0];
@@ -2359,12 +2359,53 @@ test('气泡确认后写入超时只提示错误并保持空闲，再次确认�
   );
   await flow.confirmRow('remove', rule);
   assert.equal(writes, 1);
-  assert.ok(flow.error.value.includes('规则已被其他人修改'));
+  assert.equal(flow.error.value, '');
   assert.equal(flow.busy.value, false);
-  assert.equal(events.messages.length, 1);
+  assert.deepEqual(
+    events.messages.map(item => item.theme),
+    ['error', 'success']
+  );
   assert.equal(
     store.data.rules.some(item => item.id === rule.id),
-    true
+    false
+  );
+});
+
+test('列表新增规则写入超时后重试复用原条目回读核验，已生效时不重复追加', async testContext => {
+  const { ctx, flow, store, events, flush, unmount } = await workflowHarness({ routeName: 'alarm-governance' });
+  testContext.after(unmount);
+  const draft = {
+    ...toggleMode(newRule(1), 'noise', true),
+    bizId: 2,
+    conditions: [{ field: 'ip', method: 'eq', values: [''], join: '' }],
+  };
+  const saved = { ...draft, id: 9001 };
+  const save = expectWrite(ctx, 1, [...ctx.rules.filter(item => item.groupId === 1), saved]);
+  let writes = 0;
+  ctx.source.save = body => {
+    writes++;
+    save(body);
+    throw new Error('timeout');
+  };
+  flow.openEditor(draft);
+  flow.saveEditor(draft);
+  await flush();
+  assert.equal(writes, 1);
+  assert.ok(flow.editor.value);
+  assert.equal(flow.busy.value, false);
+  flow.saveEditor(draft);
+  await flush();
+  assert.equal(writes, 1);
+  assert.equal(flow.error.value, '');
+  assert.equal(flow.editor.value, undefined);
+  assert.deepEqual(
+    events.messages.map(item => item.theme),
+    ['error', 'success']
+  );
+  assert.equal(store.data.rules.filter(item => item.id === 9001).length, 1);
+  assert.equal(
+    store.data.rules.filter(item => item.groupId === 1).length,
+    ctx.rules.filter(item => item.groupId === 1).length + 1
   );
 });
 
