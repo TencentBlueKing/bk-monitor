@@ -143,7 +143,7 @@ export default defineComponent({
     function renderSortTool() {
       return (
         <div class='timeline-tool'>
-          <span class='timeline-tool-label'>{t('排序方式')}：</span>
+          <span class='timeline-tool-label'>{t('View 排序方式')}：</span>
           <Radio.Group
             class='timeline-tool-capsule'
             modelValue={props.sort}

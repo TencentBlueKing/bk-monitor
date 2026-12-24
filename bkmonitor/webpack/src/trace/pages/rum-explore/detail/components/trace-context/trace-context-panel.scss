@@ -116,6 +116,13 @@
     .col-name {
       text-indent: 26px;
     }
+
+    /* 可排序列头：列名 + 双三角排序图标，图标跟在文字后，间距对齐设计稿（4px） */
+    .col-sort-header {
+      display: inline-flex;
+      gap: 4px;
+      align-items: center;
+    }
   }
 
   /* 卡片内子 tab：事件列表 / 页面加载时序，下划线样式。
@@ -127,9 +134,9 @@
     top: calc(20px + var(--rum-tabs-height, 0px) + var(--timeline-sticky-top, 0px));
     z-index: 3;
     display: flex;
-    gap: 24px;
+    gap: 32px;
     align-items: center;
-    padding: 0 24px;
+    margin: 0 16px;
     background: #fff;
     border-bottom: 1px solid #e4e9f2;
 

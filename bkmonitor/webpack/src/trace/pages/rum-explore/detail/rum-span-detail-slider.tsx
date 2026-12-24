@@ -272,6 +272,13 @@ export default defineComponent({
         traceContext.filterCategory.value = category;
         traceContext.updateSearchValues([]);
       },
+      /** View「访问概况」计数卡（请求 / 错误 / 动作）：切到链路上下文，按卡片口径写入搜索框并高亮定位（不再走类别裁行） */
+      locateCategory: category => {
+        activeTab.value = RumDetailTabEnum.TRACE_CONTEXT;
+        /** 清空类别筛查避免与搜索条件互相收紧，统一以关键字高亮定位 */
+        traceContext.filterCategory.value = RumTimelineFilterCategoryEnum.ALL;
+        traceContext.locateByCategory(category);
+      },
       /** WebSocket「查看连接记录」：切到链路上下文 Tab，按连接 ID + Websocket 类型写入搜索条件并定位首个命中 */
       locateConnectionRecords: connectionId => {
         activeTab.value = RumDetailTabEnum.TRACE_CONTEXT;
@@ -532,6 +539,9 @@ export default defineComponent({
         sessionTimeline.filterCategory.value = RumTimelineFilterCategoryEnum.ALL;
         sessionTimeline.collapseSameTypes.value = true;
         sessionTimeline.collapseActionChildren.value = true;
+        /** 清空两套时间轴的「排序模式」卡片，下次打开恢复「连续同类事件」合并 */
+        traceContext.clearEventSorting();
+        sessionTimeline.clearEventSorting();
         locateSignal.value = 0;
         locateActive.value = false;
         errorStackLocateSignal.value = 0;
@@ -846,6 +856,7 @@ export default defineComponent({
               sort={ctx.sortOrder.value}
               spanType={isSession.value ? RumModeEnum.SESSION : spanType.value}
               onFold={ctx.handleToggleFold}
+              onSortChange={(cardKey, field, order) => ctx.setEventSorting(cardKey, field, order)}
               onSpanClick={handleTimelineSpanClick}
               onTraceClick={handleTimelineTraceClick}
               onViewClick={handleTimelineViewClick}

@@ -41,7 +41,7 @@ import {
 } from '../constants';
 import { RumSectionTypeEnum } from '../constants';
 
-import type { IRumTraceInfo } from '../../typings';
+import type { IRumTraceInfo, RumSortOrder } from '../../typings';
 import type { IRumWaterfallData } from '../typings';
 import type {
   IRumTimelineFoldTag,
@@ -49,6 +49,7 @@ import type {
   IRumTimelineRecord,
   IRumTimelineScript,
   IRumTimelineSpanVM,
+  RumTimelineSortFieldType,
   IRumTimelineSupplementPanel,
   IRumTimelineSupplementSegment,
   IRumTimelineViewVM,
@@ -500,7 +501,33 @@ function collectFoldGroups(nodes: IRumTimelineNode[], ctx: IRumTimelineFoldCtx):
   return groups;
 }
 
-/** @description 视口尺寸文本，宽高任一缺失时返回空串 */
+/**
+ * @description 按排序态重排顶层节点：与 `buildTimelineItems` 的顶层行序一致（排序键缺失排末尾、等值稳定），
+ * 供命中项翻页定位按当前展示顺序收集时使用。
+ */
+export function sortTopLevelNodes(
+  nodes: IRumTimelineNode[],
+  field: RumTimelineSortFieldType,
+  order: RumSortOrder,
+  recordMap: Map<string, IRumTimelineRecord>
+): IRumTimelineNode[] {
+  if (!field || !order) return nodes;
+  const key = SORT_KEY_MAP[field];
+  const direction = order === 'asc' ? 1 : -1;
+  return nodes
+    .map((node, index) => ({ node, index }))
+    .sort((a, b) => {
+      const diff = compareSortValue(
+        buildSortKeys(recordMap.get(a.node.span_id))[key],
+        buildSortKeys(recordMap.get(b.node.span_id))[key],
+        direction
+      );
+      return diff === 0 ? a.index - b.index : diff;
+    })
+    .map(entry => entry.node);
+}
+
+/** 视口尺寸文本，宽高任一缺失时返回空串 */
 function formatViewport(attributes: Record<string, any>): string {
   const width = attributes['browser.viewport.width'];
   const height = attributes['browser.viewport.height'];
@@ -619,6 +646,73 @@ function buildSizeText(spanType: string, record?: IRumTimelineRecord): string {
   return isValidNumber(size) ? formatUnitValue(Number(size), 'bytes') : '--';
 }
 
+/** 「资源大小」列排序键：resource.size（字节），非 Resource 或缺失时为 null */
+function buildSortSize(spanType: string, record?: IRumTimelineRecord): null | number {
+  if (spanType !== 'resource') return null;
+  const size = getAttributes(record)['resource.size'];
+  return isValidNumber(size) ? Number(size) : null;
+}
+
+/** 可排序列字段 → 行上的排序键 */
+const SORT_KEY_MAP: Record<Exclude<RumTimelineSortFieldType, ''>, 'sortDuration' | 'sortSize' | 'sortStartTime'> = {
+  time: 'sortStartTime',
+  size: 'sortSize',
+  duration: 'sortDuration',
+};
+
+/** 行 / 节点的三个排序键：与展示文本同源，非法或缺失为 null（缺失值统一排末尾） */
+function buildSortKeys(record?: IRumTimelineRecord): {
+  sortDuration: null | number;
+  sortSize: null | number;
+  sortStartTime: null | number;
+} {
+  const origin = record?.origin_data ?? {};
+  const spanType = String(getAttributes(record).span_type ?? '');
+  return {
+    sortStartTime: isValidNumber(origin.start_time) ? Number(origin.start_time) : null,
+    sortDuration: isValidNumber(origin.elapsed_time) ? Number(origin.elapsed_time) : null,
+    sortSize: buildSortSize(spanType, record),
+  };
+}
+
+/** 比较两个排序键：缺失值（null）统一排到末尾，与方向无关；其余按 direction（1 升序 / -1 降序）比较 */
+function compareSortValue(av: null | number, bv: null | number, direction: number): number {
+  if (av === null && bv === null) return 0;
+  if (av === null) return 1;
+  if (bv === null) return -1;
+  return (av - bv) * direction;
+}
+
+/**
+ * @description 按排序态重排事件列表行：只对顶层行（depth = 0）成组重排，子事件跟随父行，
+ * 保持缩进引导线与吸顶分组的父子连续关系；排序键缺失值统一排末尾，等值按原始顺序稳定排列。
+ */
+export function sortTimelineItems(
+  items: IRumTimelineSpanVM[],
+  field: RumTimelineSortFieldType,
+  order: RumSortOrder
+): IRumTimelineSpanVM[] {
+  if (!field || !order) return items;
+  const key = SORT_KEY_MAP[field];
+  const direction = order === 'asc' ? 1 : -1;
+  /** 收集每条顶层行及其后续的子事件行，作为一个整体参与排序 */
+  const groups: IRumTimelineSpanVM[][] = [];
+  for (const item of items) {
+    if (item.depth === 0 || !groups.length) {
+      groups.push([item]);
+    } else {
+      groups[groups.length - 1].push(item);
+    }
+  }
+  return groups
+    .map((group, index) => ({ group, index }))
+    .sort((a, b) => {
+      const diff = compareSortValue(a.group[0][key], b.group[0][key], direction);
+      return diff === 0 ? a.index - b.index : diff;
+    })
+    .flatMap(entry => entry.group);
+}
+
 function buildSpanVM(
   node: IRumTimelineNode,
   ctx: IRumTimelineBuildCtx,
@@ -650,6 +744,8 @@ function buildSpanVM(
     folds,
     supplement: buildSupplement(spanType, record),
     sizeText: buildSizeText(spanType, record),
+    /** 与展示文本同源的原始数值，供表头按「时间」「资源大小」「耗时」排序；缺失为 null 排到末尾 */
+    ...buildSortKeys(record),
     traceId,
     trace: ctx.traceInfoMap.get(traceId),
     isCurrent,
